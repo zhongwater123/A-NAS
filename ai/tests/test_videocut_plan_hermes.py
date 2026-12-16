@@ -284,13 +284,17 @@ class PlanHermesTest(unittest.TestCase):
                 self.run_main(*more)
             self.assertIn(why, said.getvalue())
 
-    def test_a_pushing_variant_leaves_the_brief_tools_out_of_the_planning_policy(self):
+    def planning_policy(self):
+        """The planning instance's policy as the package builds it: the assistant's, with VideoCut's server."""
         assistant = Path(self.hermes.__file__).resolve().parents[1] / "assistant"
-        policy = (assistant / "managed-config.yaml").read_text(encoding="utf-8").replace(
+        return (assistant / "managed-config.yaml").read_text(encoding="utf-8").replace(
             "mcp_servers:\n", "mcp_servers:\n" + (assistant / "videocut-mcp.yaml").read_text(encoding="utf-8"), 1)
+
+    def test_a_pushing_variant_leaves_the_brief_tools_out_of_the_planning_policy(self):
+        policy = self.planning_policy()
         path = self.folder / "config.yaml"
         path.write_text(policy, encoding="utf-8")
-        with self.hermes.policy_for(self.ev.VARIANTS["pushed"], str(path)):
+        with self.hermes.policy_for(self.ev.VARIANTS["pushed-rules-first"], str(path)):
             changed = path.read_text(encoding="utf-8")
         self.assertEqual(path.read_text(encoding="utf-8"), policy)
         added = [line for line in changed.splitlines() if line not in policy.splitlines()]
@@ -310,19 +314,33 @@ class PlanHermesTest(unittest.TestCase):
         with self.assertRaises(ValueError):
             self.hermes.excluding("mcp_servers:\n  anas:\n    tools:\n", self.hermes.BRIEF_TOOLS)
 
+    def test_the_products_variant_runs_this_checkouts_server(self):
+        policy = self.planning_policy()
+        path, server = self.folder / "config.yaml", self.folder / "anas_videocut_mcp.py"
+        path.write_text(policy, encoding="utf-8")
+        with self.assertRaisesRegex(FileNotFoundError, "setup copies"), self.hermes.policy_for(self.ev.VARIANTS["pushed"], str(path), str(server)):
+            pass
+        server.write_text("", encoding="utf-8")
+        with self.hermes.policy_for(self.ev.VARIANTS["pushed"], str(path), str(server)):
+            changed = path.read_text(encoding="utf-8")
+        self.assertEqual(path.read_text(encoding="utf-8"), policy)
+        self.assertEqual([line for line in changed.splitlines() if line not in policy.splitlines()], [f"    args: [{server}]"])
+        self.assertNotIn("exclude", changed)
+
     def test_a_policy_a_killed_run_left_changed_is_put_back_first(self):
-        policy = "mcp_servers:\n  videocut:\n    tools:\n      resources: false\n"
-        path = self.folder / "config.yaml"
+        policy = self.planning_policy()
+        path, server = self.folder / "config.yaml", self.folder / "anas_videocut_mcp.py"
+        server.write_text("", encoding="utf-8")
         for name in ("baseline", "pushed"):
             with self.subTest(name):
                 path.write_text(policy, encoding="utf-8")
-                with mock.patch.object(self.hermes, "put_back"), self.hermes.policy_for(self.ev.VARIANTS["pushed"], str(path)):
+                with mock.patch.object(self.hermes, "put_back"), self.hermes.policy_for(self.ev.VARIANTS["pushed"], str(path), str(server)):
                     pass  # left as a killed process leaves it
-                self.assertIn("exclude:", path.read_text(encoding="utf-8"))
-                with self.hermes.policy_for(self.ev.VARIANTS[name], str(path)):
-                    self.assertEqual(path.read_text(encoding="utf-8").count("exclude:"), 1 if name == "pushed" else 0)
+                self.assertIn(str(server), path.read_text(encoding="utf-8"))
+                with self.hermes.policy_for(self.ev.VARIANTS[name], str(path), str(server)):
+                    self.assertEqual(path.read_text(encoding="utf-8").count(str(server)), 1 if name == "pushed" else 0)
                 self.assertEqual(path.read_text(encoding="utf-8"), policy)
-                self.assertEqual([p.name for p in self.folder.iterdir()], ["config.yaml"])
+                self.assertFalse(Path(f"{path}.before").exists())
 
     def test_a_request_costs_deepseeks_price_at_its_time(self):
         usage = {"prompt_tokens": 1_000_000, "prompt_cache_hit_tokens": 600_000, "prompt_cache_miss_tokens": 400_000,

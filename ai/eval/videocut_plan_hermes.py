@@ -12,8 +12,11 @@ setup (docs/development/ai-development.md, 经真实 Hermes 跑): that instance 
 copy of the planning policy, and the gateway logs whole messages (GATEWAY_LOG_MESSAGES=1), from which the tokens,
 the cost and what the model was shown are read. One round at a time,
 for a member has one planning instance. Before each round the member's Hermes home is what it was when the run began,
-so that no round learns from another; after it, the planning instance is stopped. A variant that pushes the briefs
-has the two brief tools left out of the planning instance's policy (tools.exclude) for its rounds.
+so that no round learns from another; after it, the planning instance is stopped. pushed, the product as it is,
+has the planning instance run this checkout's MCP server, which setup copies beside the policy's copy (SERVED): the
+installed one may be older. Another variant that pushes the briefs has the two brief tools left out of the installed
+server (tools.exclude) for its rounds; baseline, which reads them, needs an installed server that still has them,
+one from before 改动 4 of docs/specs/videocut-plan-prompt.md.
 
 The rounds are kept as videocut_plan_eval keeps them, under --out/runs, and its report reads them:
 
@@ -59,6 +62,10 @@ PRICES = {"deepseek-flash": (0.006, 0.3, 1.2), "deepseek-v4-pro": (0.044, 1.32, 
 PEAK_HOURS = (range(1, 4), range(6, 10))
 # The tools a pushing variant's planning instance leaves out: the program hands the briefs on itself.
 BRIEF_TOOLS = (ev.NAMES["brief"], ev.NAMES["shots-brief"])
+# The videocut server the planning policy runs, and the copy of this checkout's that videocut_plan_hermes_env.sh setup
+# puts beside the policy's copy, which the product's variant runs.
+INSTALLED = "/usr/lib/a-nas/assistant/anas_videocut_mcp.py"
+SERVED = "/usr/lib/a-nas/assistant/managed-plan-eval/videocut/anas_videocut_mcp.py"
 
 
 def load_planner(path: str):
@@ -86,8 +93,16 @@ def excluding(policy: str, tools: tuple[str, ...]) -> str:
     return "".join(lines[:start] + entry + lines[end:])
 
 
+def served_from(policy: str, server: str) -> str:
+    """The planning instance's policy with the videocut server run from another file."""
+    line = f"    args: [{INSTALLED}]\n"
+    if policy.count(line) != 1:
+        raise ValueError(f"the planning policy does not run the videocut server from {INSTALLED} once")
+    return policy.replace(line, f"    args: [{server}]\n")
+
+
 @contextlib.contextmanager
-def policy_for(variant: ev.Variant, path: str):
+def policy_for(variant: ev.Variant, path: str, server: str = SERVED):
     """The planning instance's policy as the variant needs it while its rounds are played, then as it was. A copy of
     it is kept beside it meanwhile: one still there is what a run killed outright did not put back, and is put back
     first, whatever the variant."""
@@ -98,7 +113,12 @@ def policy_for(variant: ev.Variant, path: str):
         yield
         return
     original = policy.read_text(encoding="utf-8")
-    changed = excluding(original, BRIEF_TOOLS)
+    if variant.product:
+        if not Path(server).is_file():
+            raise FileNotFoundError(f"{server}: videocut_plan_hermes_env.sh setup copies this checkout's server there")
+        changed = served_from(original, server)
+    else:
+        changed = excluding(original, BRIEF_TOOLS)
     ev.write_new(before, original)
     try:
         policy.write_text(changed, encoding="utf-8")

@@ -6,7 +6,8 @@
 #   videocut_plan_hermes_env.sh teardown ACCOUNT
 #
 # setup points the member's planning instance at the evaluation's VideoCut stand-in (/run/vc-eval/videocut.sock)
-# and at a copy of the planning policy that a pushing variant may change, stops the member's everyday VNAS,
+# and at a copy of the planning policy that a pushing variant may change, puts this checkout's videocut MCP server
+# beside that copy (managed-plan-eval/videocut/, which the product's variant, pushed, runs), stops the member's everyday VNAS,
 # curator and scheduled tasks (they share the Hermes home every round resets), and has the gateway log whole messages. VideoCut and
 # every other member's VNAS stay as they are. teardown undoes it, and keeps of the gateway's log, for the time
 # whole messages were logged, only how many messages each request had, as the product logs it. A setup that fails undoes itself.
@@ -72,6 +73,9 @@ setup)
   install -d -m 0755 /run/vc-eval
   rm -rf "$lib/managed-plan-eval"
   cp -a "$lib/managed-plan" "$lib/managed-plan-eval"
+  repo=$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)
+  install -d -m 0755 "$lib/managed-plan-eval/videocut"
+  install -m 0644 "$repo/ai/assistant/anas_videocut_mcp.py" "$repo/ai/assistant/anas_window_call.py" "$lib/managed-plan-eval/videocut/"
   # The unit's binds again, with VideoCut's socket replaced by the stand-in's (a reset list, so that no two binds
   # share a destination). systemd keeps BindPaths and BindReadOnlyPaths in one list, which an empty assignment of
   # either clears: both kinds are given again.

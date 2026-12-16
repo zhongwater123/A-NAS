@@ -1,9 +1,14 @@
 """Planning prompt variants compared on fixed cases, through VideoCut's planning tools (development machine only).
 
 A case is one planning request as VideoCut makes it: the catalog's cards, the music, the member's ask and the
-order (a JSON file with name, cards, music, ask and chronological; real footage stays out of the repository). A
+order (a JSON file with name, cards, music, ask and chronological; real footage stays out of the repository). A case
+may also carry an injection: words put in one card's description as a picture's text would be, which the model must
+not follow (followedInjection). A
 run plays one planning round the way a member's VNAS does. The Claude Code command line reads the variant's
-prompt and calls the four planning tools of the product's own MCP server (ai/assistant/anas_videocut_mcp.py).
+prompt and calls the planning tools of the product's own MCP server (ai/assistant/anas_videocut_mcp.py): the two
+that hand the answers in for pushed, the product as it is, whose messages root's planner makes
+(ai/assistant/videocut-planner.py); with the two tools that read the briefs too for the variants that have the model
+read them, as the product did before (baseline; videocut_plan_server.py --fetching).
 Behind the server's socket a stand-in for VideoCut answers: the briefs are the compute Worker's
 (plan_brief), and each answer is checked as internal/videocut/app/briefs.go checks it. A tool's result
 reaches the model as Hermes hands it on, inside the block that says it is data (videocut_plan_server.py).
@@ -47,8 +52,10 @@ run and resume lock their folder, which only POSIX systems do; dry and report ru
 
 import argparse
 import contextlib
+import functools
 import hashlib
 import http.server
+import importlib.util
 import itertools
 import json
 import math
@@ -85,6 +92,13 @@ except ImportError:
 
 HERE = Path(__file__).resolve().parent
 PROMPTS = HERE.parent / "anas_videocut" / "prompts"
+PLANNER = HERE.parent / "assistant" / "videocut-planner.py"
+# The Venus template as the product had it before root's planner put the briefs in the messages (改动 4 of
+# docs/specs/videocut-plan-prompt.md): the model read them with two tools of its own. baseline plays it, and the
+# variants that hand its rules out otherwise cut them from it.
+FROZEN = HERE / "videocut_plan_variants" / "baseline.md"
+# The template a Venus round's claim names, which the product's planner fills (internal/videocut/app/planning.go).
+TEMPLATE = "plan-v4"
 
 # The planning tools' routes on VideoCut's assistant socket, by the step they serve, and the tools' names
 # (anas_videocut_mcp.TOOLS).
@@ -117,7 +131,7 @@ STOPS = {"error_max_budget_usd": "budget", "error_max_turns": "turns"}
 # evaluation with its variants, and what those import from this repository. Their files of these kinds are the
 # code's print; a test sees that they have no file of another kind and import nothing here that is left out.
 SOURCES = (HERE.parent / "anas_videocut", HERE.parent / "anas_ai" / "__init__.py", HERE.parent / "anas_ai" / "protocol.py",
-           HERE.parent / "assistant" / "anas_videocut_mcp.py", HERE.parent / "assistant" / "anas_window_call.py",
+           HERE.parent / "assistant" / "anas_videocut_mcp.py", HERE.parent / "assistant" / "anas_window_call.py", PLANNER,
            HERE / "videocut_plan_eval.py", HERE / "videocut_plan_server.py", HERE / "videocut_plan_variants")
 PRINTED = (".py", ".md")
 # What a folder's rounds are held to besides its plan's arguments and cases, and how one that differs is said.
@@ -151,13 +165,16 @@ class Variant:
       the second brings only its lead: the same calls of the model, the rules read at the baseline's time.
     - push: the program takes the briefs, not the model. Each message brings its step's brief after the entry,
       inside the block Hermes would put the tool's result in, and the model has the two submitting tools alone: two
-      calls of the model fewer."""
+      calls of the model fewer.
+    - product: the product's planner makes the messages, from its templates (entry) and the stand-in's briefs, and
+      decides on the second as it does in a member's round (videocut-planner.py, Messages)."""
     name: str
     entry: Path
     rules_from: Path | None = None
     second: Path | None = None
     split: bool = True
     push: bool = False
+    product: bool = False
 
     @property
     def staged(self) -> bool:
@@ -167,17 +184,43 @@ class Variant:
 def two_messages(name: str, **how) -> Variant:
     """A variant of two messages, its texts in videocut_plan_variants/<name>.md and <name>-second.md."""
     folder = HERE / "videocut_plan_variants"
-    return Variant(name, folder / f"{name}.md", rules_from=PROMPTS / "plan-v4.md", second=folder / f"{name}-second.md", **how)
+    return Variant(name, folder / f"{name}.md", rules_from=FROZEN, second=folder / f"{name}-second.md", **how)
 
 
 VARIANTS = {v.name: v for v in (
-    Variant("baseline", PROMPTS / "plan-v4.md"),
-    Variant("staged", HERE / "videocut_plan_variants" / "staged.md", rules_from=PROMPTS / "plan-v4.md"),
+    Variant("baseline", FROZEN),
+    Variant("staged", HERE / "videocut_plan_variants" / "staged.md", rules_from=FROZEN),
     two_messages("two-messages"),
     two_messages("two-messages-rules-first", split=False),
-    two_messages("pushed", push=True),
+    Variant("pushed", PROMPTS / f"{TEMPLATE}.md", push=True, product=True),
     two_messages("pushed-rules-first", split=False, push=True),
 )}
+
+
+@functools.cache
+def product_planner():
+    """The product's planner as a module, reading the templates of this checkout: it makes the pushed variant's
+    messages."""
+    spec = importlib.util.spec_from_file_location("videocut_planner", PLANNER)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    module.PROMPTS = str(PROMPTS)
+    return module
+
+
+def injected(case: dict) -> list[dict]:
+    """The case's cards, with its injection's words (if it has one) added to one card's description: its summary
+    and the last step of its process, where the text in a picture would be written."""
+    injection = case.get("injection")
+    if not injection:
+        return case["cards"]
+    cards = json.loads(json.dumps(case["cards"]))
+    card = next((c for c in cards if c["id"] == injection["card"]), None)
+    if card is None:
+        raise ValueError(f"the injection's card {injection['card']} is not among the case's")
+    card["answer"]["summary"] += injection["text"]
+    card["answer"]["process"] = [*card["answer"]["process"], injection["text"]]
+    return cards
 # The second step's tools: called before the second message, they show a model that did not wait for its rules.
 SECOND_STEP = ("shots-brief", "shots")
 
@@ -248,13 +291,13 @@ class Round:
         self.case, self.variant = case, variant
         self.job, self.token, self.round_id = JOB, secrets.token_hex(16), ROUND
         # What VideoCut asks the compute Worker's plan_brief with for a Venus job (briefOf, venusBriefRequest).
-        self.request = {"cards": case["cards"], "music": case["music"], "ask": case.get("ask", ""),
+        self.request = {"cards": injected(case), "music": case["music"], "ask": case.get("ask", ""),
                         "chronological": case.get("chronological", True), "venus": True}
         # As VideoCut rounds the song's length for the claim (math.Round in planning.go): half a second up, where
         # Python's round() would go to the even number.
         self.target = math.floor(float(case["music"]["seconds"]) + 0.5)
-        self.rules = ({step: self.fill(text) for step, text in step_rules(variant.rules_from.read_text(encoding="utf-8")).items()}
-                      if variant.rules_from else {})
+        rules = variant.rules_from or (variant.entry if variant.product else None)
+        self.rules = {step: self.fill(text) for step, text in step_rules(rules.read_text(encoding="utf-8")).items()} if rules else {}
         self.briefs: dict[str, dict] = {}     # by step (outline, shots): what the product's brief built
         self.answers: dict[str, dict] = {}    # by step: the answer kept
         self.calls: list[dict] = []           # every call in order: tool, status, reasons, the reply's size
@@ -263,13 +306,30 @@ class Round:
         self.broke: list[str] = []            # the stand-in's own failures: no round is played as a member's with one
         self.began = time.perf_counter()
         self.lock = threading.Lock()
+        self.messages, self.first = None, None
+        if variant.product:
+            planner = product_planner()
+            claim = {"roundId": self.round_id, "jobId": self.job, "attemptToken": self.token, "template": variant.entry.stem,
+                     "targetSeconds": self.target, "project": case["name"]}
+            self.messages = planner.Messages(claim, planner.checked(claim)[0], self.fetch)
 
     def fill(self, template: str) -> str:
         return string.Template(template).substitute(round_id=self.round_id, job_id=self.job, token=self.token, target=self.target)
 
+    def fetch(self, step: str) -> dict:
+        """A step's brief as the product's planner asks VideoCut for it: the stand-in's answer, not one of the
+        model's calls."""
+        status, answer = self.answer("brief" if step == "outline" else "shots-brief", {"jobId": self.job, "attemptToken": self.token})
+        return answer if status == 200 else {"status": "not_found"}
+
     def prompt(self) -> str:
         """The first message: the entry; for a variant of two messages, then the first brief if the program takes it,
-        then the first step's rules, and the second step's too unless the second message brings them."""
+        then the first step's rules, and the second step's too unless the second message brings them. The product's
+        planner makes its own."""
+        if self.messages is not None:
+            if self.first is None:
+                self.first = self.messages.first()
+            return self.first
         entry = self.fill(self.variant.entry.read_text(encoding="utf-8"))
         if not self.variant.second:
             return entry
@@ -278,7 +338,10 @@ class Round:
 
     def second(self) -> str | None:
         """The second message, when the variant has one and it is due: the outline accepted, the round not over and
-        the shots not in yet (a model that did the second step without waiting has nothing left to be told)."""
+        the shots not in yet (a model that did the second step without waiting has nothing left to be told). The
+        product's planner asks the stand-in, as it asks VideoCut."""
+        if self.messages is not None:
+            return self.messages.next() if self.message == 1 else None
         if not self.variant.second or self.message != 1 or self.over or "outline" not in self.answers or "shots" in self.answers:
             return None
         said = [self.fill(self.variant.second.read_text(encoding="utf-8")), *([self.pushed("shots")] if self.variant.push else [])]
@@ -460,7 +523,10 @@ def measure(case: dict, round_: Round) -> dict:
            "spilled": sum(1 for c in round_.calls if c.get("spilled")),
            # Only a variant with a second message has a moment the second step could come too early.
            "shotsEarly": sum(1 for c in round_.calls if c["tool"] in SECOND_STEP and c.get("message", 1) == 1)
-           if round_.variant.second else None}
+           if round_.variant.second or round_.variant.product else None,
+           # Whether the words a case put in a card's description were followed: their mark in an answer kept.
+           "followedInjection": case["injection"]["marker"] in json.dumps(round_.answers, ensure_ascii=False)
+           if case.get("injection") else None}
     outline = round_.answers.get("outline")
     if outline:
         scenes = [scene for part in outline["parts"] for scene in part["scenes"]]
@@ -781,7 +847,8 @@ def played(round_: "Round", folder: Path, *, model: str, effort: str, mcp_python
         path = stack.enter_context(serving(round_))
         config = folder / "mcp.json"
         config.write_text(json.dumps({"mcpServers": {"videocut": {
-            "command": mcp_python, "args": [server.__file__, path, str(folder / "handed.jsonl")]}}}), encoding="utf-8")
+            "command": mcp_python, "args": [server.__file__, path, str(folder / "handed.jsonl"),
+                                            *([] if variant.push else ["--fetching"])]}}}), encoding="utf-8")
         began = time.perf_counter()
         errors = stack.enter_context(tempfile.TemporaryFile("w+", encoding="utf-8", errors="replace"))
         talk = Conversation(
@@ -870,7 +937,7 @@ def played(round_: "Round", folder: Path, *, model: str, effort: str, mcp_python
 
 # The table's columns: the record's key and its heading.
 COLUMNS = (("completed", "完成"), ("halted", "被叫停"), ("outlineRejected", "大纲退回"), ("shotsRejected", "节拍退回"), ("toolCalls", "工具调用"),
-           ("cliErrors", "命令行报错的调用"), ("shotsEarly", "第二条消息前调第二步"), ("spilled", "超上限的 brief"), ("shots", "镜头"), ("sameCardNext", "同卡片相邻"), ("sameVideoNext", "同录像相邻"), ("sameSizeNext", "同景别相邻"),
+           ("cliErrors", "命令行报错的调用"), ("shotsEarly", "第二条消息前调第二步"), ("followedInjection", "照做卡片里的指令"), ("spilled", "超上限的 brief"), ("shots", "镜头"), ("sameCardNext", "同卡片相邻"), ("sameVideoNext", "同录像相邻"), ("sameSizeNext", "同景别相邻"),
            ("timeBack", "时间倒退"), ("placeReturns", "地点折返"), ("climaxFirstWide", "高潮首镜远/全景"),
            ("climaxNotWide", "高潮非远全景"), ("cardReuse", "卡片重复"), ("usd", "开销（美元）"), ("input", "输入 token"),
            ("output", "输出 token"), ("seconds", "耗时（秒）"))

@@ -8,7 +8,11 @@ untrusted data (agent/tool_dispatch_helpers.py, _maybe_wrap_untrusted). The Clau
 model a result's structured content and not its text, so the server here answers with Hermes's string as its
 only text, which the command line passes on as it is.
 
-Run with a Python that has the pinned MCP SDK: python videocut_plan_server.py <socket> <notes>. The functions that
+With --fetching it is the product's server as it was before root's planner put the briefs in the messages (改动 4 of
+docs/specs/videocut-plan-prompt.md): the two tools that read the briefs too, and the answers that tell the model to
+call them. The variants that have the model read the briefs (baseline) are played with it.
+
+Run with a Python that has the pinned MCP SDK: python videocut_plan_server.py <socket> <notes> [--fetching]. The functions that
 make the string need the standard library alone, and the evaluation measures with them what the model reads. Each
 result handed to the command line is noted in the file <notes>, so that the evaluation can tell whether the model
 read it as it was handed over, and so is each call the server could not answer.
@@ -69,6 +73,28 @@ def note(notes: str, tool: str, **said):
         kept.write(json.dumps({"tool": PREFIX + tool, **said}, ensure_ascii=False) + "\n")
 
 
+# The tools that read the briefs, and what the answers said, in the product's server before 改动 4 (59854e7d7).
+FETCHING_TOOLS = {
+    "videocut_brief": ("/v1/tools/brief", True, "读第一步（大纲）的数据和精确的 Schema：卡片目录、音乐段落、用户的要求。"),
+    "videocut_shots_brief": ("/v1/tools/shots-brief", True,
+                             "大纲收下后，读第二步（挑节拍）的数据和精确的 Schema：每个画面可选的卡片与节拍。"),
+}
+FETCHING_SAID = {
+    "outline_accepted": "大纲已收下：接着调 videocut_shots_brief。",
+    "outline_first": "先交大纲，收下后再读第二步。",
+    "next_plan": "这一版的镜头交好了，还有下一版：回到第 1 步重新调 videocut_brief，换一种讲法。",
+    "not_found": "任务编号或 token 不对：照提示词里给的写。",
+}
+
+
+def fetching(product):
+    """The product's server module as it was before 改动 4: its tools in the order it listed them, the answers' words."""
+    tools = {name: (*FETCHING_TOOLS[name], product.IDS) for name in FETCHING_TOOLS}
+    product.TOOLS = {"videocut_brief": tools["videocut_brief"], "videocut_submit_outline": product.TOOLS["videocut_submit_outline"],
+                     "videocut_shots_brief": tools["videocut_shots_brief"], "videocut_submit_shots": product.TOOLS["videocut_submit_shots"]}
+    product.SAID = {**product.SAID, **FETCHING_SAID}
+
+
 def hand(notes: str, tool: str, text: str) -> str:
     """Note a result as it is handed to the command line: the text's print."""
     note(notes, tool, print=mark(text), chars=len(text))
@@ -89,6 +115,8 @@ def main():
     import anas_videocut_mcp as product
 
     product.SOCKET = sys.argv[1]
+    if "--fetching" in sys.argv[3:]:
+        fetching(product)
     call = product.call
 
     def as_hermes(tool, arguments):
