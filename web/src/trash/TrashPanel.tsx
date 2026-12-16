@@ -9,9 +9,11 @@ import { errorText } from "../api/errorMessages";
 import type { RestoredEntry, Space, TrashItem } from "../api.generated";
 import { formatShortDay } from "../backup/format";
 import { listEntries, listSpaces } from "../files/api";
+import { onTrashed } from "../files/changes";
 import { formatBytes } from "../lib/bytes";
 import { spaceLabel } from "../lib/spaces";
 import type { TransferLocation } from "../transfers/api";
+import { useWindowShown } from "../ui/useWindowShown";
 import { useToasts } from "../ui/workspace";
 import workspaceStyles from "../ui/workspace.module.css";
 import { listTrash as listPageTrash, purgePage, restorePage } from "../workspace/api";
@@ -97,8 +99,13 @@ export function TrashPanel({
         defaultOptions: { queries: { retry: false, gcTime: 0, refetchOnWindowFocus: false, networkMode: "always" } },
       }),
   );
+  const root = useRef<HTMLDivElement>(null);
+  const shown = useWindowShown(root);
   const bin = useQuery(
     {
+      // A minimized window reads nothing. Shown again, it reads once, which
+      // also finds what was deleted over SMB meanwhile.
+      enabled: shown,
       queryKey: ["trash", userId, workspace],
       queryFn: ({ signal }) => readBin(workspace, userId, signal),
       // Once the desktop knows that the account uses 共享工作区, the pages are
@@ -112,6 +119,20 @@ export function TrashPanel({
     },
     client,
   );
+  // What 文件管理 and 备份中心 put in the bin appears while this window is
+  // open. A batch reports every item, and each read goes through all the
+  // deleted files, so one read follows the last of them.
+  useEffect(() => {
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const stop = onTrashed(() => {
+      clearTimeout(timer);
+      timer = setTimeout(() => void client.invalidateQueries(), 400);
+    });
+    return () => {
+      stop();
+      clearTimeout(timer);
+    };
+  }, [client]);
   const items = bin.data?.items;
   const spaces = useMemo(() => bin.data?.spaces ?? [], [bin.data]);
   const error = bin.error ? messageOf(bin.error) : "";
@@ -135,7 +156,6 @@ export function TrashPanel({
   // menuItem is the item the right-click menu was opened on.
   const [menuItem, setMenuItem] = useState<BinItem>();
   const { toast, element: toasts } = useToasts(styles.trToasts);
-  const root = useRef<HTMLDivElement>(null);
   // anchor is the item last picked, where a Shift-click's range starts.
   const anchor = useRef("");
   // Buttons are disabled while a batch runs, which drops focus to the page;

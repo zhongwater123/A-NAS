@@ -4,6 +4,7 @@ import type { FileEntry, Space, Volume } from "../api.generated";
 import { listVolumes } from "../settings/api";
 import { transferStore } from "../transfers/store";
 import { listEntries, listSpaces } from "./api";
+import { onRestored } from "./changes";
 import { FileFolder, messageOf } from "./model";
 
 type ListingRevision = { spaceID: string; parentID: string; revision: number };
@@ -99,21 +100,25 @@ export function useFileListing() {
       });
     return () => request.abort();
   }, [spaceID, parentID, revision]);
-  // Files uploaded into this space show up without a manual refresh.
-  const uploadedHere = useEffectEvent((spaceId: string) => spaceId === spaceID);
+  // Files uploaded into this space, and those 回收站 or 备份中心 puts back,
+  // show up without a manual refresh; one read follows a run of them.
+  const arrivedHere = useEffectEvent((spaceId: string) => spaceId === spaceID);
   const refreshHere = useEffectEvent(() => {
     reload();
     void refreshVolume();
   });
   useEffect(() => {
     let timer: ReturnType<typeof setTimeout> | undefined;
-    const stop = transferStore.onUploaded((target) => {
-      if (!uploadedHere(target.spaceId)) return;
+    const arrived = (spaceId: string) => {
+      if (!arrivedHere(spaceId)) return;
       clearTimeout(timer);
       timer = setTimeout(() => refreshHere(), 400);
-    });
+    };
+    const stopUploads = transferStore.onUploaded((target) => arrived(target.spaceId));
+    const stopRestores = onRestored(arrived);
     return () => {
-      stop();
+      stopUploads();
+      stopRestores();
       clearTimeout(timer);
     };
   }, []);

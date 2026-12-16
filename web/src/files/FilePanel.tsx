@@ -985,7 +985,7 @@ export function FilePanel({
         />
       )}
 
-      {versionsOf && <VersionsDialog {...versionsOf} onClose={() => setVersionsOf(undefined)} onChanged={refreshAll} />}
+      {versionsOf && <VersionsDialog {...versionsOf} onClose={() => setVersionsOf(undefined)} />}
       {viewingIndex >= 0 && (
         <FileViewer
           entries={viewable}
