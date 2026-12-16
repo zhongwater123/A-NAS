@@ -186,14 +186,16 @@ func startProgram(t *testing.T, state, volume string) (stop func()) {
 	if err := command.Start(); err != nil {
 		t.Fatal(err)
 	}
-	ended := make(chan error, 1)
-	go func() { ended <- command.Wait() }()
-	stopped := false
+	var exit error
+	ended := make(chan struct{})
+	go func() {
+		defer close(ended)
+		exit = command.Wait()
+	}()
 	t.Cleanup(func() {
-		if !stopped {
-			_ = command.Process.Kill()
-			<-ended
-		}
+		// Nothing to kill once it has stopped.
+		_ = command.Process.Kill()
+		<-ended
 		_ = log.Close()
 		if t.Failed() {
 			if said, err := os.ReadFile(log.Name()); err == nil {
@@ -207,10 +209,9 @@ func startProgram(t *testing.T, state, volume string) (stop func()) {
 			t.Fatal(err)
 		}
 		select {
-		case err := <-ended:
-			stopped = true
-			if err != nil {
-				t.Errorf("the program ended with %v, want a clean stop", err)
+		case <-ended:
+			if exit != nil {
+				t.Errorf("the program ended with %v, want a clean stop", exit)
 			}
 		case <-time.After(30 * time.Second):
 			t.Fatal("the program did not stop")

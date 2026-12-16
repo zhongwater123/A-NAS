@@ -95,7 +95,7 @@ func TestTheRestoreBringsBackWhatThePreinstCopied(t *testing.T) {
 		t.Fatal("the preinst's list of stores is not where this test looks for it")
 	}
 	databases := []string{"var/lib/a-nas/control.db", "var/lib/a-nas/files.db"}
-	for _, store := range strings.Fields(string(listed[1])) {
+	for store := range strings.FieldsSeq(string(listed[1])) {
 		databases = append(databases, "srv/a-nas/data/"+store)
 	}
 	// Every database has a log with committed changes, except files.db and
