@@ -23,7 +23,16 @@ import { type Caller, messageOf, type Place, placeViewing } from "./model";
 import type { PhotoActions } from "./usePhotoActions";
 import type { ViewerActions } from "./Viewer";
 
+// The photo of the view that is open, and where in the window its tile was.
+export interface OpenPhoto {
+  id: string;
+  origin?: DOMRect;
+}
+
 interface Options {
+  viewer?: OpenPhoto;
+  setViewer: (photo?: OpenPhoto) => void;
+  setFocused: (asset?: PhotoAsset) => void;
   /** A photo to show on its own, asked for by another window; onIntentHandled hands it back once shown. */
   intent?: { assetId: string };
   onIntentHandled?(handled: { assetId: string }): void;
@@ -43,6 +52,9 @@ interface Options {
 // one another window asked to show, or a slideshow. viewerActions is what the
 // viewer does with them, mostly the window's own actions.
 export function useViewer({
+  viewer,
+  setViewer,
+  setFocused,
   intent,
   onIntentHandled,
   viewAssets,
@@ -57,9 +69,6 @@ export function useViewer({
   root,
 }: Options) {
   const { trash, download, copyTo, setPicker, babies, setChannelPicker } = actions;
-  const [viewer, setViewer] = useState<{ id: string; origin?: DOMRect }>();
-  // One photo another window asked to show, viewed on its own over the current place.
-  const [focused, setFocused] = useState<PhotoAsset>();
   // The photo a full-screen slideshow started from.
   const [slideshow, setSlideshow] = useState<string>();
   const renamed = useRef(false);
@@ -102,7 +111,7 @@ export function useViewer({
   const openViewer = useCallback(
     (asset: PhotoAsset, image: HTMLImageElement | null) =>
       setViewer({ id: asset.id, origin: image?.getBoundingClientRect() }),
-    [],
+    [setViewer],
   );
 
   const viewerIndex = viewer ? viewAssets.findIndex((asset) => asset.id === viewer.id) : -1;
@@ -166,7 +175,7 @@ export function useViewer({
     return () => {
       current = false;
     };
-  }, [intent]);
+  }, [intent, setViewer, setFocused]);
   const focusedActions: ViewerActions = {
     ...viewerActions,
     trash: (asset) => {
@@ -189,13 +198,9 @@ export function useViewer({
       setRefreshKey((value) => value + 1);
     }
     root.current?.focus();
-  }, [root, setRefreshKey]);
+  }, [root, setViewer, setRefreshKey]);
 
   return {
-    viewer,
-    setViewer,
-    focused,
-    setFocused,
     slideshow,
     setSlideshow,
     openViewer,

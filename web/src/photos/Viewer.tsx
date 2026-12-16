@@ -14,6 +14,7 @@ import {
 } from "lucide-react";
 import {
   KeyboardEvent,
+  type ReactNode,
   type Ref,
   useCallback,
   useEffect,
@@ -56,6 +57,9 @@ interface Props {
   // A changed photo, such as a new name, for the views to show.
   onChanged: (asset: PhotoAsset) => void;
   actions: ViewerActions;
+  // The window's toasts and the progress of its actions, shown over the photo:
+  // the viewer covers the rest of the window.
+  notices?: ReactNode;
 }
 
 const idleDelay = 2600;
@@ -190,6 +194,7 @@ export function Viewer({
   onInfo,
   onChanged,
   actions,
+  notices,
 }: Props) {
   const asset = assets[index];
   const root = useRef<HTMLDivElement>(null);
@@ -570,6 +575,21 @@ export function Viewer({
               <ChevronRight />
             </button>
           )}
+          {/* oxlint-disable-next-line jsx-a11y/click-events-have-key-events, jsx-a11y/no-static-element-interactions */}
+          <div
+            // A toast leaves with the button pressed in it, such as 撤销. The
+            // viewer takes the focus first, so its keys go on working.
+            onClick={(event) => {
+              if ((event.target as HTMLElement).closest("button:not([aria-expanded])"))
+                root.current?.focus({ preventScroll: true });
+            }}
+            // The space bar presses the focused button instead of starting the slideshow.
+            onKeyDown={(event) => {
+              if (event.key === " ") event.stopPropagation();
+            }}
+          >
+            {notices}
+          </div>
         </div>
 
         <div ref={strip} className={styles.phFilmstrip} aria-label="胶片条">

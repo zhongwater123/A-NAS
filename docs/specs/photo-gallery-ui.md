@@ -190,6 +190,7 @@
 - Given：用户点开一张照片。
 - When：查看器打开。
 - Then：照片从网格位置放大进入；先显示缩略图，清晰预览载入后替换，并预载前后各一张；底部胶片条可以跳到其他照片；滚轮或双击缩放、拖动平移，切换照片时复位；鼠标闲置时界面自动隐藏；信息栏可以收起并在本机记住；空格或幻灯片按钮全屏播放幻灯片（见“幻灯片”）。快捷键：←/→ 切换、Esc 关闭、I 切换信息栏、空格幻灯片、Delete 移到回收站（可撤销）。
+- 在查看器里删除、复制或加入相册时，进度、结果与“撤销”“查看”显示在照片下部，在视频控制条与胶片条之上；撤销后仍留在查看器，“查看”关闭查看器并打开那个图库或相册。
 - 清晰预览无法显示时提示“重试预览”，仍可切图、关闭或用原有的下载入口。能显示的缩略图仍保留；本次预览失败后不会自动重试。
 
 ### 本地 AI 进度
@@ -261,7 +262,7 @@
 
 ## 验收证据
 
-- 前端：[`PhotosPanel.test.tsx`](../../web/src/photos/PhotosPanel.test.tsx)（时间线、上传、查看器、选择与批量操作、相册、回收站、AI 聚合首页与分组、两段式搜索结果、检测结果与找相似、以图搜图的选择/拖入/粘贴/失败重试/过期后重发、只读查看、服务不可用）与 [`layout.test.ts`](../../web/src/photos/layout.test.ts)（等高行、时间线条目与分隔线）。
+- 前端：[`PhotosPanel.test.tsx`](../../web/src/photos/PhotosPanel.test.tsx)（时间线、上传、查看器、选择与批量操作、相册、回收站、AI 聚合首页与分组、两段式搜索结果、检测结果与找相似、以图搜图的选择/拖入/粘贴/失败重试/过期后重发、只读查看、服务不可用）、[`PhotosPanel.viewer.test.tsx`](../../web/src/photos/PhotosPanel.viewer.test.tsx)（查看器里的操作结果）与 [`layout.test.ts`](../../web/src/photos/layout.test.ts)（等高行、时间线条目与分隔线）。
 - 后端：[按月时间线](../../internal/photos/timeline_test.go)、[月份计数与跨月回拨](../../internal/photos/timeline_months_test.go)、[搜索的两段与分页](../../internal/photos/search_test.go)、[AI 聚合与“分组不参与搜索”](../../internal/photos/ailabels_test.go)、[以图搜图](../../internal/photos/imagesearch_test.go)、[API](../../internal/photosapi/handler_test.go)（[以图搜图](../../internal/photosapi/imagesearch_test.go)）与 [OpenAPI 契约](../../internal/httpapi/openapi_test.go)。
 - 2026-10-10 在本地 systemd 环境（真实安装器、相册服务与 AI Worker，178 张测试照片）中用 Edge 无头浏览器以真实鼠标事件核对：Ctrl+滚轮缩放后指针下照片保持原位、框选与拖动勾选、拖到侧栏相册、拖入上传、查看器展开与收回动画、窄窗口布局。
 - 以图搜图，2026-10-13：
