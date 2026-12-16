@@ -10,6 +10,7 @@ import feedbackStyles from "../ui/feedback.module.css";
 import type { PhotoAsset } from "./api";
 import { assetsLabel } from "./model";
 import styles from "./photos.module.css";
+import { useReturnFocus } from "./useReturnFocus";
 
 interface Props {
   assets: PhotoAsset[];
@@ -30,6 +31,7 @@ export function ChannelPicker({ assets, babies, sharedLibraryId, onDone, onClose
   const [text, setText] = useState("");
   const [busy, setBusy] = useState<string>();
   const [problem, setProblem] = useState("");
+  const returnFocus = useReturnFocus();
   // Another try keeps the copies made and the keys that name each request.
   const copies = useRef(new Map<string, string>());
   const keys = useRef(new Map<string, string>());
@@ -113,6 +115,7 @@ export function ChannelPicker({ assets, babies, sharedLibraryId, onDone, onClose
           className={`${feedbackStyles.phDialog} ${styles.phPicker}`}
           aria-describedby={undefined}
           onInteractOutside={(event) => event.preventDefault()}
+          onCloseAutoFocus={returnFocus}
         >
           <header>
             <Dialog.Title asChild>
