@@ -256,7 +256,7 @@ func TestAnAccountChangeIsFinishedThoughThePageGoesAway(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = store.Close() })
-	host := &leavingHost{hostDouble: hostDouble{grants: map[string]bool{}}}
+	host := &leavingHost{grants: map[string]bool{}}
 	service := accounts.NewService(store, host, accounts.Options{PasswordCost: cheapPasswords})
 	// change runs one change whose page goes away during the host's part.
 	change := func(name string, run func(context.Context) error) {
