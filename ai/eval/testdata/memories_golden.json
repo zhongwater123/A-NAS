@@ -1,0 +1,859 @@
+{
+ "g1": [
+  {
+   "facts": {
+    "cities": [],
+    "days": null,
+    "destinations": [],
+    "end": "2023-05-03T18:00:00",
+    "home_cities": [],
+    "key": "on_this_day:05-03:2023",
+    "kind": "on_this_day",
+    "label": null,
+    "located": 0,
+    "people": [
+     [
+      "小明",
+      6
+     ]
+    ],
+    "photos": 10,
+    "provinces": [],
+    "start": "2023-05-03T10:00:00",
+    "subjects": [],
+    "today": "2026-11-12"
+   },
+   "title": [
+    "3 年前的今天",
+    "2023 年 5 月 3 日 · 和小明"
+   ]
+  },
+  {
+   "facts": {
+    "cities": [],
+    "days": null,
+    "destinations": [],
+    "end": "2023-05-03T18:00:00",
+    "home_cities": [],
+    "key": "event:2023-05-03T10:00",
+    "kind": "event",
+    "label": null,
+    "located": 0,
+    "people": [
+     [
+      "小明",
+      6
+     ],
+     [
+      "奶奶",
+      5
+     ]
+    ],
+    "photos": 10,
+    "provinces": [],
+    "start": "2023-05-03T10:00:00",
+    "subjects": [],
+    "today": "2026-11-12"
+   },
+   "title": [
+    "小明和奶奶的一天",
+    "2023 年 · 10 张"
+   ]
+  },
+  {
+   "facts": {
+    "cities": [
+     [
+      "白鹭",
+      9
+     ]
+    ],
+    "days": null,
+    "destinations": [],
+    "end": "2023-05-03T18:00:00",
+    "home_cities": [
+     "青石"
+    ],
+    "key": "event:2023-05-03T11:00",
+    "kind": "event",
+    "label": null,
+    "located": 9,
+    "people": [],
+    "photos": 10,
+    "provinces": [],
+    "start": "2023-05-03T10:00:00",
+    "subjects": [],
+    "today": "2026-11-12"
+   },
+   "title": [
+    "在白鹭的一天",
+    "2023 年 · 10 张"
+   ]
+  },
+  {
+   "facts": {
+    "cities": [
+     [
+      "青石",
+      9
+     ]
+    ],
+    "days": null,
+    "destinations": [],
+    "end": "2023-05-03T18:00:00",
+    "home_cities": [
+     "青石"
+    ],
+    "key": "event:2023-05-03T12:00",
+    "kind": "event",
+    "label": null,
+    "located": 9,
+    "people": [],
+    "photos": 10,
+    "provinces": [],
+    "start": "2023-05-03T10:00:00",
+    "subjects": [],
+    "today": "2026-11-12"
+   },
+   "title": [
+    "2023 年 5 月 3 日",
+    "10 张"
+   ]
+  },
+  {
+   "facts": {
+    "cities": [],
+    "days": null,
+    "destinations": [],
+    "end": "2026-11-01T00:00:00",
+    "home_cities": [],
+    "key": "person_recent:小明:2026-3",
+    "kind": "person_recent",
+    "label": null,
+    "located": 0,
+    "people": [],
+    "photos": 10,
+    "provinces": [],
+    "start": "2026-08-20T00:00:00",
+    "subjects": [
+     "小明"
+    ],
+    "today": "2026-11-12"
+   },
+   "title": [
+    "最近的小明",
+    "8 月 20 日 到 11 月 1 日 · 10 张"
+   ]
+  },
+  {
+   "facts": {
+    "cities": [],
+    "days": null,
+    "destinations": [],
+    "end": "2023-05-03T18:00:00",
+    "home_cities": [],
+    "key": "person_together:小明+小红:2023",
+    "kind": "person_together",
+    "label": null,
+    "located": 0,
+    "people": [],
+    "photos": 10,
+    "provinces": [],
+    "start": "2023-05-03T10:00:00",
+    "subjects": [
+     "小明",
+     "小红"
+    ],
+    "today": "2026-11-12"
+   },
+   "title": [
+    "小明和小红",
+    "2023 年的合照"
+   ]
+  },
+  {
+   "facts": {
+    "cities": [],
+    "days": null,
+    "destinations": [],
+    "end": "2025-06-01T00:00:00",
+    "home_cities": [],
+    "key": "person_years:小明",
+    "kind": "person_years",
+    "label": null,
+    "located": 0,
+    "people": [],
+    "photos": 10,
+    "provinces": [],
+    "start": "2019-01-01T00:00:00",
+    "subjects": [
+     "小明"
+    ],
+    "today": "2026-11-12"
+   },
+   "title": [
+    "小明这些年",
+    "2019–2025"
+   ]
+  },
+  {
+   "facts": {
+    "cities": [],
+    "days": null,
+    "destinations": [],
+    "end": "2023-02-20T00:00:00",
+    "home_cities": [],
+    "key": "theme:snow:2023",
+    "kind": "theme",
+    "label": "雪",
+    "located": 0,
+    "people": [],
+    "photos": 10,
+    "provinces": [],
+    "start": "2023-01-05T00:00:00",
+    "subjects": [],
+    "today": "2026-11-12"
+   },
+   "title": [
+    "雪，2023 年",
+    "10 张 · 1–2 月"
+   ]
+  },
+  {
+   "facts": {
+    "cities": [],
+    "days": 4,
+    "destinations": [
+     "白鹭",
+     "云溪"
+    ],
+    "end": "2023-05-04T00:00:00",
+    "home_cities": [],
+    "key": "trip:2023-05-01",
+    "kind": "trip",
+    "label": null,
+    "located": 0,
+    "people": [],
+    "photos": 10,
+    "provinces": [],
+    "start": "2023-05-01T00:00:00",
+    "subjects": [],
+    "today": "2026-11-12"
+   },
+   "title": [
+    "白鹭、云溪",
+    "2023 年 5 月 · 4 天"
+   ]
+  },
+  {
+   "facts": {
+    "cities": [],
+    "days": 3,
+    "destinations": [],
+    "end": "2023-06-03T00:00:00",
+    "home_cities": [],
+    "key": "trip:2023-06-01",
+    "kind": "trip",
+    "label": null,
+    "located": 0,
+    "people": [],
+    "photos": 10,
+    "provinces": [],
+    "start": "2023-06-01T00:00:00",
+    "subjects": [],
+    "today": "2026-11-12"
+   },
+   "title": [
+    "2023 年 6 月的旅行",
+    "2023 年 6 月 · 3 天"
+   ]
+  }
+ ],
+ "g4": {
+  "facts": {
+   "cities": [],
+   "days": null,
+   "destinations": [],
+   "end": "2023-05-03T18:00:00",
+   "home_cities": [],
+   "key": "event:2023-05-03T10:00",
+   "kind": "event",
+   "label": null,
+   "located": 0,
+   "people": [
+    [
+     "小明",
+     6
+    ],
+    [
+     "奶奶",
+     5
+    ]
+   ],
+   "photos": 10,
+   "provinces": [],
+   "start": "2023-05-03T10:00:00",
+   "subjects": [],
+   "today": "2026-11-12"
+  },
+  "key_photos": [
+   "p1",
+   "p2"
+  ],
+  "library_names": [
+   "小明",
+   "奶奶",
+   "老张"
+  ],
+  "place_names": [
+   "白鹭",
+   "青石"
+  ],
+  "plans": [
+   {
+    "plan": {
+     "segments": [
+      {
+       "line": "一早出门",
+       "photos": [
+        "p1"
+       ],
+       "weight": 6
+      },
+      {
+       "line": "风筝飞起来了",
+       "photos": [
+        "p2"
+       ],
+       "weight": 3
+      }
+     ],
+     "subtitle": "10 张",
+     "title": "小明和奶奶放风筝"
+    },
+    "problems": []
+   },
+   {
+    "plan": {
+     "segments": [
+      {
+       "line": "一早出门",
+       "photos": [
+        "p1"
+       ],
+       "weight": 6
+      },
+      {
+       "line": "风筝飞起来了",
+       "photos": [
+        "p2"
+       ],
+       "weight": 3
+      }
+     ],
+     "subtitle": "和老张去青石",
+     "title": "小明和奶奶放风筝"
+    },
+    "problems": [
+     "出现了卡片之外的人名“老张”",
+     "出现了卡片之外的地名“青石”"
+    ]
+   },
+   {
+    "plan": {
+     "segments": [
+      {
+       "line": "一早出门",
+       "photos": [
+        "p1"
+       ],
+       "weight": 6
+      },
+      {
+       "line": "风筝飞起来了",
+       "photos": [
+        "p2"
+       ],
+       "weight": 3
+      }
+     ],
+     "subtitle": "七个人 · 12 张",
+     "title": "小明和奶奶放风筝"
+    },
+    "problems": [
+     "“七个人”和照片描述里的人数对不上；照片张数不是人数",
+     "数字 [7, 12] 在卡片里找不到"
+    ]
+   },
+   {
+    "plan": {
+     "segments": [
+      {
+       "line": "x",
+       "photos": [
+        "p1",
+        "p1"
+       ],
+       "weight": 0
+      }
+     ],
+     "subtitle": "10 张",
+     "title": "小明和奶奶放风筝"
+    },
+    "problems": [
+     "第 1 段放了 2 张照片；每段只放一张",
+     "第 1 段的 weight 要是 1–10 的整数",
+     "照片 ['p1'] 用了不止一次"
+    ]
+   },
+   {
+    "plan": {
+     "segments": [
+      {
+       "line": "一早出门",
+       "photos": [
+        "p1"
+       ],
+       "weight": 6
+      },
+      {
+       "line": "风筝飞起来了",
+       "photos": [
+        "p2"
+       ],
+       "weight": 3
+      }
+     ],
+     "subtitle": "4111 1111 1111 1111",
+     "title": "小明和奶奶放风筝"
+    },
+    "problems": [
+     "数字 [1111, 4111] 在卡片里找不到",
+     "含有证件号、银行卡号或手机号"
+    ]
+   }
+  ]
+ },
+ "s1": {
+  "exposure": {
+   "brightness": 121.5,
+   "clipped_high": 0.0,
+   "clipped_low": 0.03125
+  },
+  "laplacian": [
+   [
+    154,
+    80,
+    80,
+    80,
+    80,
+    80,
+    -688,
+    518
+   ],
+   [
+    74,
+    0,
+    0,
+    0,
+    0,
+    -512,
+    512,
+    -74
+   ],
+   [
+    74,
+    0,
+    0,
+    0,
+    -512,
+    512,
+    0,
+    -74
+   ],
+   [
+    74,
+    0,
+    0,
+    -512,
+    512,
+    0,
+    0,
+    -74
+   ],
+   [
+    74,
+    0,
+    -512,
+    512,
+    0,
+    0,
+    0,
+    -74
+   ],
+   [
+    74,
+    -512,
+    512,
+    0,
+    0,
+    0,
+    0,
+    -74
+   ],
+   [
+    -694,
+    512,
+    0,
+    0,
+    0,
+    0,
+    0,
+    -330
+   ],
+   [
+    506,
+    -80,
+    -80,
+    -80,
+    -80,
+    -80,
+    -336,
+    870
+   ]
+  ],
+  "picture": [
+   [
+    0,
+    37,
+    74,
+    111,
+    148,
+    185,
+    222,
+    3
+   ],
+   [
+    40,
+    77,
+    114,
+    151,
+    188,
+    225,
+    6,
+    43
+   ],
+   [
+    80,
+    117,
+    154,
+    191,
+    228,
+    9,
+    46,
+    83
+   ],
+   [
+    120,
+    157,
+    194,
+    231,
+    12,
+    49,
+    86,
+    123
+   ],
+   [
+    160,
+    197,
+    234,
+    15,
+    52,
+    89,
+    126,
+    163
+   ],
+   [
+    200,
+    237,
+    18,
+    55,
+    92,
+    129,
+    166,
+    203
+   ],
+   [
+    240,
+    21,
+    58,
+    95,
+    132,
+    169,
+    206,
+    243
+   ],
+   [
+    24,
+    61,
+    98,
+    135,
+    172,
+    209,
+    246,
+    27
+   ]
+  ],
+  "sharpness": 85625.0,
+  "sharpness_tiles": 129794.75
+ },
+ "s2": {
+  "cosine": 0.95,
+  "photos": [
+   {
+    "key": "a",
+    "seconds": 0,
+    "vector": [
+     1.0,
+     0.0,
+     0.0
+    ]
+   },
+   {
+    "key": "b",
+    "seconds": 2,
+    "vector": [
+     0.9950371902099893,
+     0.09950371902099893,
+     0.0
+    ]
+   },
+   {
+    "key": "c",
+    "seconds": 4,
+    "vector": [
+     0.9889363528682975,
+     0.14834045293024462,
+     0.0
+    ]
+   },
+   {
+    "key": "d",
+    "seconds": 30,
+    "vector": [
+     0.9950371902099893,
+     0.09950371902099893,
+     0.0
+    ]
+   },
+   {
+    "key": "e",
+    "seconds": 31,
+    "vector": [
+     0.0,
+     1.0,
+     0.0
+    ]
+   },
+   {
+    "key": "f",
+    "seconds": 32,
+    "vector": [
+     0.0,
+     0.9987523388778446,
+     0.04993761694389223
+    ]
+   }
+  ],
+  "stacks": [
+   [
+    "a",
+    "b",
+    "c"
+   ],
+   [
+    "e",
+    "f"
+   ]
+  ],
+  "window_seconds": 10
+ },
+ "s3": {
+  "document_queries": [
+   "证件",
+   "身份证",
+   "银行卡",
+   "驾驶证",
+   "护照",
+   "票据",
+   "发票",
+   "小票",
+   "收据",
+   "银行回单",
+   "转账记录",
+   "截图",
+   "手机截图",
+   "文档",
+   "文件",
+   "合同",
+   "表格",
+   "名片",
+   "快递单",
+   "病历",
+   "说明书",
+   "证书",
+   "document",
+   "form",
+   "receipt",
+   "invoice",
+   "ID card",
+   "screenshot"
+  ],
+  "reason": [
+   {
+    "document": 0.9,
+    "line": 0.7,
+    "ocr_kind": "invoice",
+    "reason": "ocr:invoice",
+    "screenshot": true
+   },
+   {
+    "document": 0.9,
+    "line": 0.7,
+    "ocr_kind": "plain",
+    "reason": "document",
+    "screenshot": true
+   },
+   {
+    "document": 0.5,
+    "line": 0.7,
+    "ocr_kind": null,
+    "reason": "screenshot",
+    "screenshot": true
+   },
+   {
+    "document": null,
+    "line": 0.7,
+    "ocr_kind": "plain",
+    "reason": null,
+    "screenshot": false
+   }
+  ],
+  "screenshot": [
+   {
+    "height": 2400,
+    "media_type": "image/png",
+    "name": "Screenshot_2024.png",
+    "screenshot": true,
+    "taken_at": "2024-01-01T00:00:00",
+    "width": 1080
+   },
+   {
+    "height": 600,
+    "media_type": "image/png",
+    "name": "IMG_1.PNG",
+    "screenshot": true,
+    "taken_at": null,
+    "width": 800
+   },
+   {
+    "height": 2400,
+    "media_type": "image/jpeg",
+    "name": "a.jpg",
+    "screenshot": true,
+    "taken_at": null,
+    "width": 1080
+   },
+   {
+    "height": 2400,
+    "media_type": "image/jpeg",
+    "name": "a.jpg",
+    "screenshot": false,
+    "taken_at": "2024-01-01T00:00:00",
+    "width": 1080
+   },
+   {
+    "height": 4000,
+    "media_type": "image/jpeg",
+    "name": "a.jpg",
+    "screenshot": false,
+    "taken_at": null,
+    "width": 3000
+   },
+   {
+    "height": 1000,
+    "media_type": "image/jpeg",
+    "name": "微信截图_1.jpg",
+    "screenshot": true,
+    "taken_at": "2024-01-01T00:00:00",
+    "width": 1000
+   }
+  ]
+ },
+ "s4": {
+  "faces": [
+   {
+    "blink": 0.8,
+    "kind": "face",
+    "width": 80
+   },
+   {
+    "blink": 0.1,
+    "kind": "face",
+    "width": 80
+   },
+   {
+    "blink": 0.9,
+    "kind": "face",
+    "width": 30
+   },
+   {
+    "blink": null,
+    "kind": "face",
+    "width": 90
+   },
+   {
+    "blink": 0.9,
+    "kind": "cat",
+    "width": 90
+   }
+  ],
+  "result": {
+   "any_closed": 1.0,
+   "closed_share": 0.5,
+   "countable_faces": 2
+  }
+ },
+ "s5": {
+  "haversine_km": 170.50727557067816,
+  "nearest": [
+   {
+    "lat": 20.23,
+    "lon": 140.47,
+    "place": 9990001
+   },
+   {
+    "lat": 19.3,
+    "lon": 139.2,
+    "place": 9990002
+   },
+   {
+    "lat": 0.0,
+    "lon": 0.0,
+    "place": null
+   }
+  ],
+  "places": [
+   {
+    "id": 9990001,
+    "lat": 20.22222,
+    "lon": 140.45806
+   },
+   {
+    "id": 9990002,
+    "lat": 19.29365,
+    "lon": 139.16142
+   }
+  ]
+ }
+}
