@@ -105,9 +105,11 @@ func (f *Fake) ReadLogs(_ context.Context, q Query) (Page, error) {
 	for index := range all {
 		all[index].Cursor = "s=0;i=" + strconv.FormatInt(int64(index+1), 16)
 	}
+	// A cursor past the newest line, which any well-formed one may be, stands
+	// just after it.
 	position := func(cursor string) int {
-		index, _ := strconv.ParseInt(strings.TrimPrefix(cursor, "s=0;i="), 16, 64)
-		return int(index) - 1
+		index, _ := strconv.ParseInt(strings.TrimPrefix(cursor, "s=0;i="), 16, 0)
+		return min(int(index), len(all)+1) - 1
 	}
 	page := Page{Items: []Entry{}}
 	// seen are the lines journalctl would print: the services and times asked
