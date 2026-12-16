@@ -402,7 +402,7 @@ def assembled(template, message):
     """One of a round's messages (MESSAGES) for the template a claim names, the round's own fields left to fill: its
     mode's parts (plan-defaults.md, where plan-<mode>.md says nothing) in the fragments, each part written once."""
     mode = TEMPLATES[template]
-    said = {**parts("plan-defaults"), **parts("plan-" + mode.replace("_", "-"))}
+    said = {**parts("plan-defaults"), **parts("plan-cutting"), **parts("plan-" + mode.replace("_", "-"))}
     kept = {field: "$" + field for field in ROUND_FIELDS}
     blocks = []
     for name in MESSAGES[message]:
