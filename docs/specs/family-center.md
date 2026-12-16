@@ -1,6 +1,6 @@
 # 家庭中心：宝宝频道
 
-状态：M1 与从相册加入 implemented；M2 其余部分（认领、隐藏）draft
+状态：partial（M1 与从相册加入 implemented；M2 其余部分：认领、隐藏 draft）
 更新时间：2026-12-01
 
 ## 目标

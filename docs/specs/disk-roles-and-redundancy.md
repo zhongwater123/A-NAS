@@ -1,6 +1,6 @@
 # 硬盘用途与数据卷冗余
 
-状态：M1 implemented；M2 implemented，待实机验收；M3 draft
+状态：partial（M1、M2 implemented；M3 draft）
 更新时间：2026-12-15
 
 ## 目标
