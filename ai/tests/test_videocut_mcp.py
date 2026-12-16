@@ -41,7 +41,7 @@ def root_planner():
 
 def two_versions_prompt():
     """A two-version round's first message as root's planner puts it together, the round's own fields unfilled."""
-    return root_planner().assembled("two_versions-v3", "first")
+    return root_planner().assembled("two_versions-v4", "first")
 
 
 def videocut_server():
@@ -213,7 +213,7 @@ class RoundTests(unittest.TestCase):
         self.asked = []
 
     def hand(self, **other):
-        self.planner.hand_round("alice", {**STANDING, "template": "venus-v3", **other})
+        self.planner.hand_round("alice", {**STANDING, "template": "venus-v4", **other})
 
     def submit(self, action="accept", tool="videocut_submit_outline"):
         """The status of a submission whose conversation's client answers the server's question with action: a word, an

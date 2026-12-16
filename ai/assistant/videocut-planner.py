@@ -93,7 +93,7 @@ SOURCES = {"outline": "videocut_brief", "shots": "videocut_shots_brief"}
 # The templates a claim may name, <mode>-v<version>, and their modes; the version counts the changes of one mode's
 # words. VideoCut names one by the job (templateOf in internal/videocut/app/planning.go); both sides' tests and the
 # compute Worker's read internal/videocut/domain/testdata/plan-templates.json.
-TEMPLATES = {"two_versions-v3": "two_versions", "recut-v3": "recut", "venus-v3": "venus"}
+TEMPLATES = {"two_versions-v4": "two_versions", "recut-v4": "recut", "venus-v4": "venus"}
 # A round's messages, each in order, a blank line between two (assembled): the fragments PROMPTS/<name>.md, the brief
 # (materials) and parts of the mode's (length, now_outline, now_shots) or of one mode alone (versions, recut, recut_shots).
 # Each is for one step and ends with it: the step's rules and its half of the sample come in the first message for

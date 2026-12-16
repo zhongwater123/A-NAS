@@ -315,7 +315,7 @@ PRD 3.1：每个卡位 6 到 8 个，不含已在片中的同一片段与黑名�
 |---|---|
 | `internal/videocut/db/schema.go`、`db/jobs.go`、`db/venus.go`、新 `db/venustimeline.go` | 迁移；任务挂 Venus 作品、领取按可空读；失败落库；时间线表 |
 | `internal/videocut/app/steps.go`、`runner.go` | `venus` 种类的步骤表；各步骤与 `checkAssets` 按种类不停下等成员；`settleJob` 对 `venus` 种类翻译失败、跳过 `releaseSong` |
-| `internal/videocut/app/planning.go`、`briefs.go` | `templateOf` 给 `venus` 种类 `plan-v4`（#1178 起叫 `venus-v1`，#1179 起 `venus-v2`，#1180 起 `venus-v3`）；模板校验认它（#1178 删掉） |
+| `internal/videocut/app/planning.go`、`briefs.go` | `templateOf` 给 `venus` 种类 `plan-v4`（#1178 起叫 `venus-v1`，#1179 起 `venus-v2`，#1180 起 `venus-v3`，2026-12-16 起 `venus-v4`）；模板校验认它（#1178 删掉） |
 | 新 `internal/videocut/app/venusjob.go` | 建任务（`venusJobFor`）、让位并建任务（`startQueuedVenus`）、清扫补建、收尾、结局翻译、`POST /retry`（新写，参照 `Replan`） |
 | `internal/videocut/db/venus.go` 的 `StartQueuedVenus`；`app/venus.go` 的 `DeleteVenusProject`、`SweepVenus`、`sweepVenusEvery`；`app/projects.go` 的 `RemoveAccount` | `StartQueuedVenus` 返回被启动的作品 id、按 `queued_at` 取；三处调用改调 `startQueuedVenus`；清扫加补建；`sweepVenusEvery` 进循环前先跑一次 `SweepVenus`；`app/venusassets.go` 的 `arrived` 转排队中时写 `queued_at` |
 | 新 `internal/videocut/app/venusmusic.go` | 歌的步骤与 `GET /song` |

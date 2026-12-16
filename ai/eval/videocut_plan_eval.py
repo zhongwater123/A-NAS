@@ -100,7 +100,7 @@ PLANNER = HERE.parent / "assistant" / "videocut-planner.py"
 FROZEN = HERE / "videocut_plan_variants" / "baseline.md"
 # The template a Venus round's claim names, which the product's planner puts together from the fragments in PROMPTS
 # (internal/videocut/app/planning.go, videocut-planner.py's assembled).
-TEMPLATE = "venus-v3"
+TEMPLATE = "venus-v4"
 
 # The planning tools' routes on VideoCut's assistant socket, by the step they serve, and the tools' names
 # (anas_videocut_mcp.TOOLS).

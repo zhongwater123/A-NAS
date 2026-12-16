@@ -1,18 +1,18 @@
 [
   {
-    "template": "two_versions-v3",
+    "template": "two_versions-v4",
     "mode": "two_versions",
     "request": [],
     "data": []
   },
   {
-    "template": "recut-v3",
+    "template": "recut-v4",
     "mode": "recut",
     "request": ["change", "base"],
     "data": ["change", "base"]
   },
   {
-    "template": "venus-v3",
+    "template": "venus-v4",
     "mode": "venus",
     "request": ["venus"],
     "data": []
