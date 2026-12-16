@@ -114,6 +114,8 @@ if [[ "${1:-}" != --inside ]]; then
     "$legacy_product"/DEBIAN/{preinst,postinst,prerm} "$legacy_product/usr/sbin/a-nas-check"
   sed -i -e '/^Sockets=anas-photos-grants\.socket$/d' -e 's/ anas-photos-grants\.socket//g' \
     "$legacy_product/usr/lib/systemd/system/anas-photos.service"
+  # Its planning instance binds no planning round's job and token, nor makes the directory for them.
+  sed -i '/anas-videocut-planner\/%i/d' "$legacy_product/usr/lib/systemd/system/anas-assistant-plan@.service"
   ! grep -rqE 'anas-videocut|anas-photos-grants' "$legacy_product/DEBIAN" "$legacy_product/usr/sbin/a-nas-check" \
     "$legacy_product/usr/lib/systemd/system" ||
     { echo "the previous release still names the VideoCut service or its grant socket" >&2; exit 2; }

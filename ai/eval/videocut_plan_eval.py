@@ -8,7 +8,8 @@ run plays one planning round the way a member's VNAS does. The Claude Code comma
 prompt and calls the planning tools of the product's own MCP server (ai/assistant/anas_videocut_mcp.py): the two
 that hand the answers in for pushed, the product as it is, whose messages root's planner makes
 (ai/assistant/videocut-planner.py); with the two tools that read the briefs too for the variants that have the model
-read them, as the product did before (baseline; videocut_plan_server.py --fetching).
+read them, as the product did before (baseline; videocut_plan_server.py --fetching). Every variant but pushed says
+the round's job and token in its message, for the model to copy into each call; pushed's server has them itself.
 Behind the server's socket a stand-in for VideoCut answers: the briefs are the compute Worker's
 (plan_brief), and each answer is checked as internal/videocut/app/briefs.go checks it. A tool's result
 reaches the model as Hermes hands it on, inside the block that says it is data (videocut_plan_server.py).
@@ -99,7 +100,7 @@ PLANNER = HERE.parent / "assistant" / "videocut-planner.py"
 FROZEN = HERE / "videocut_plan_variants" / "baseline.md"
 # The template a Venus round's claim names, which the product's planner puts together from the fragments in PROMPTS
 # (internal/videocut/app/planning.go, videocut-planner.py's assembled).
-TEMPLATE = "venus-v2"
+TEMPLATE = "venus-v3"
 
 # The planning tools' routes on VideoCut's assistant socket, by the step they serve, and the tools' names
 # (anas_videocut_mcp.TOOLS).
@@ -325,8 +326,15 @@ class Round:
         # Python's round() would go to the even number.
         self.target = math.floor(float(case["music"]["seconds"]) + 0.5)
         rules = variant.rules_from.read_text(encoding="utf-8") if variant.rules_from else None
+        self.claim, self.messages, self.first = None, None, None
         if variant.product:
-            rules = "\n\n".join(product_planner().assembled(variant.template, message) for message in ("first", "shots"))
+            planner = product_planner()
+            # The round as VideoCut's claim names it to root's planner.
+            self.claim = {"roundId": self.round_id, "jobId": self.job, "attemptToken": self.token, "template": variant.template,
+                          "targetSeconds": self.target, "project": case["name"]}
+            texts = planner.checked(self.claim)[0]
+            self.messages = planner.Messages(self.claim, texts, self.fetch)
+            rules = "\n\n".join(texts[message] for message in ("first", "shots"))
         self.rules = {step: self.fill(text) for step, text in step_rules(rules).items()} if rules else {}
         self.briefs: dict[str, dict] = {}     # by step (outline, shots): what the product's brief built
         self.answers: dict[str, dict] = {}    # by step: the answer kept
@@ -336,12 +344,6 @@ class Round:
         self.broke: list[str] = []            # the stand-in's own failures: no round is played as a member's with one
         self.began = time.perf_counter()
         self.lock = threading.Lock()
-        self.messages, self.first = None, None
-        if variant.product:
-            planner = product_planner()
-            claim = {"roundId": self.round_id, "jobId": self.job, "attemptToken": self.token, "template": variant.template,
-                     "targetSeconds": self.target, "project": case["name"]}
-            self.messages = planner.Messages(claim, planner.checked(claim)[0], self.fetch)
 
     def fill(self, template: str) -> str:
         return string.Template(template).substitute(round_id=self.round_id, job_id=self.job, token=self.token, target=self.target)
@@ -531,6 +533,23 @@ def film(case: dict, round_: Round) -> list[dict]:
                               "place": planrules.place(card["answer"])})
             shots += sorted(taken, key=lambda shot: shot["order"])
     return shots
+
+
+def written(value: object) -> dict:
+    """A JSON object a model wrote, as an object or as a string of one; an empty one when it is neither."""
+    if isinstance(value, str):
+        with contextlib.suppress(ValueError):
+            value = json.loads(value)
+    return value if isinstance(value, dict) else {}
+
+
+def misplaced(calls: list[tuple[str, object]]) -> int:
+    """In how many submissions of the second step, each (tool, arguments) as the model wrote them, unmet stood inside
+    parts: what the product's server mends (mended in anas_videocut_mcp.py), so that the stand-in, which sees the
+    mended answer, cannot count it. Counted for every variant, also those whose server mends nothing."""
+    answers = [written(written(arguments).get("answer")) for tool, arguments in calls if tool.endswith(NAMES["shots"])]
+    return sum("unmet" not in answer and isinstance(answer.get("parts"), dict) and isinstance(answer["parts"].get("unmet"), list)
+               for answer in answers)
 
 
 def returns(places: list[str]) -> int:
@@ -878,7 +897,8 @@ def played(round_: "Round", folder: Path, *, model: str, effort: str, mcp_python
         config = folder / "mcp.json"
         config.write_text(json.dumps({"mcpServers": {"videocut": {
             "command": mcp_python, "args": [server.__file__, path, str(folder / "handed.jsonl"),
-                                            *([] if variant.push else ["--fetching"])]}}}), encoding="utf-8")
+                                            *(["--round", json.dumps(round_.claim)] if variant.product else
+                                              ["--naming" if variant.push else "--fetching"])]}}}), encoding="utf-8")
         began = time.perf_counter()
         errors = stack.enter_context(tempfile.TemporaryFile("w+", encoding="utf-8", errors="replace"))
         talk = Conversation(
@@ -954,6 +974,7 @@ def played(round_: "Round", folder: Path, *, model: str, effort: str, mcp_python
         "case": case["name"], "variant": variant.name, "model": model, "effort": effort, "budget": budget,
         "cli": began_with.get("claude_code_version"), "promptChars": len(prompt),
         "rulesChars": sum(len(text) for text in round_.rules.values()), "messages": said, **measure(case, round_),
+        "unmetMisplaced": misplaced([(str(block.get("name")), block.get("input")) for block in blocks(stream) if block.get("type") == "tool_use"]),
         "silent": str(cli.get("result") or "").strip() == SILENT, "usd": cli.get("total_cost_usd") if whole else None,
         "input": sum(turn.get(key) or 0 for turn in usage for key in ("input_tokens", "cache_creation_input_tokens", "cache_read_input_tokens")) if whole else None,
         "output": sum(turn.get("output_tokens") or 0 for turn in usage) if whole else None,
@@ -966,7 +987,7 @@ def played(round_: "Round", folder: Path, *, model: str, effort: str, mcp_python
 
 
 # The table's columns: the record's key and its heading.
-COLUMNS = (("completed", "完成"), ("halted", "被叫停"), ("outlineRejected", "大纲退回"), ("shotsRejected", "节拍退回"), ("toolCalls", "工具调用"),
+COLUMNS = (("completed", "完成"), ("halted", "被叫停"), ("outlineRejected", "大纲退回"), ("shotsRejected", "节拍退回"), ("unmetMisplaced", "unmet 放进 parts"), ("toolCalls", "工具调用"),
            ("cliErrors", "命令行报错的调用"), ("shotsEarly", "第二条消息前调第二步"), ("followedInjection", "照做卡片里的指令"), ("spilled", "超上限的 brief"), ("shots", "镜头"), ("sameCardNext", "同卡片相邻"), ("sameVideoNext", "同录像相邻"), ("sameSizeNext", "同景别相邻"),
            ("timeBack", "时间倒退"), ("placeReturns", "地点折返"), ("climaxFirstWide", "高潮首镜远/全景"),
            ("climaxNotWide", "高潮非远全景"), ("cardReuse", "卡片重复"), ("usd", "开销（美元）"), ("input", "输入 token"),

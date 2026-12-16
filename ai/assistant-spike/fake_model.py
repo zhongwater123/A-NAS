@@ -30,7 +30,7 @@ from http.server import BaseHTTPRequestHandler
 
 SOCK, LOG = sys.argv[1], sys.argv[2]
 # Words of the first line of a planning round's first message (plan-common.md, its kind as plan-defaults.md says it);
-# its ids and token are filled in after them. ai/tests/test_videocut_plan_eval.py holds them to the planner's message.
+# the round has no id or token there (the MCP server adds them). ai/tests/test_videocut_plan_eval.py holds them to the planner's message.
 PLAN_PROMPT = "剪辑中心的一轮剪辑规划"
 PLAN_SLEEP = float(os.environ.get("FAKE_MODEL_PLAN_SLEEP", "0") or 0)
 PLAN_SKILL = "videocut-planning-notes"
@@ -137,15 +137,10 @@ def planning(messages):
                  if PLAN_PROMPT in said), "")
 
 
-def plan(messages, tools, prompt):
+def plan(messages, tools):
     """VNAS's next step in a planning round: a call of a videocut tool, or the last answer of a message."""
-    job = re.search(r"任务编号 (job:[A-Z2-7]+)", prompt)
-    token = re.search(r"token 是 ([0-9a-f]+)", prompt)
     named = {short: next((t for t in tools if t.endswith(short)), short)
              for short in ("videocut_submit_outline", "videocut_submit_shots")}
-    if not job or not token:
-        return {"text": "提示词里没有任务编号或 token"}
-    ids = {"jobId": job.group(1), "attemptToken": token.group(1)}
     last = messages[-1] if messages else {}
     if last.get("role") == "user":
         # A message of the planner's: the step its brief is for, named on the block that holds it.
@@ -155,7 +150,7 @@ def plan(messages, tools, prompt):
             return {"text": "简报读不到：" + said[:200]}
         submit = "videocut_submit_shots" if 'source="videocut_shots_brief"' in said else "videocut_submit_outline"
         first = sum(1 for m in messages if m.get("role") == "user") == 1
-        return {"tool": named[submit], "args": json.dumps({**ids, "answer": least(brief["schema"], [0])}, ensure_ascii=False),
+        return {"tool": named[submit], "args": json.dumps({"answer": least(brief["schema"], [0])}, ensure_ascii=False),
                 **({"sleep": PLAN_SLEEP} if first else {})}
     if last.get("role") != "tool":
         return {"text": "[SILENT]"}
@@ -205,7 +200,7 @@ def decide(messages, tools=()):
         return review_of_plan(messages)
     if prompt and tools:
         # A request without tools is Hermes asking for a title.
-        return plan(messages, tools, prompt)
+        return plan(messages, tools)
     sentence = cut_page(messages)
     if sentence and tools and not said.startswith("Review the conversation above"):
         return cut(messages, tools, sentence)

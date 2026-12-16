@@ -176,6 +176,18 @@ for unit in anas-assistant@alice.service anas-assistant-cron@alice.service anas-
   check "$unit does not bind VideoCut's socket" \
     test -n "$(binds "$unit")" -a "$(grep -cF "$videocut_socket" <<<"$(binds "$unit")")" = 0
 done
+# The running round's job and token (videocut-planner.py, ROUNDS): her everyday VNAS runs under the
+# same UID, so it must neither bind their folder nor be able to enter it.
+plan_rounds=/run/anas-videocut-planner
+check "a member's planning instance binds the folder of her round" \
+  grep -Fq "$plan_rounds/alice:/run/anas-assistant-videocut/round" <<<"$(binds anas-assistant-plan@alice.service)"
+for unit in anas-assistant@alice.service anas-assistant-cron@alice.service anas-assistant-curator@alice.service; do
+  check "$unit does not bind it" \
+    test -n "$(binds "$unit")" -a "$(grep -cF "$plan_rounds" <<<"$(binds "$unit")")" = 0
+done
+check "the rounds' directory is root's alone" test "$(stat -c '%a %U' "$plan_rounds" 2>/dev/null)" = "700 root"
+check "a member cannot list it" denied alice ls "$plan_rounds"
+check "without the bind, the sandbox's path is the empty mount point" test -z "$(ls -A /run/anas-assistant-videocut/round)"
 check "her planning instance does not bind the companion's socket either" \
   test -n "$(binds anas-assistant-plan@alice.service)" -a "$(grep -cF "$companion_socket" <<<"$(binds anas-assistant-plan@alice.service)")" = 0
 plan_environment=$(systemctl show -p Environment --value anas-assistant-plan@alice.service || true)

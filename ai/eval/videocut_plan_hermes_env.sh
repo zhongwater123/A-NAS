@@ -59,6 +59,9 @@ undo() {
     python3 -c "$scrub" "$file" || { echo "$file still holds whole messages" >&2; failed=1; }
   done
   try systemctl start anas-assistant-gateway.service
+  if [[ -e /run/vc-eval/round-added ]]; then
+    try rm -rf /run/anas-videocut-planner /run/anas-assistant-videocut/round
+  fi
   try rm -rf /usr/lib/a-nas/assistant/managed-plan-eval /run/vc-eval
   try systemctl unmask --runtime "${others[@]}"
   try systemctl start "anas-assistant-api@$account.socket" "anas-assistant-curator@$account.timer"
@@ -82,6 +85,16 @@ setup)
   binds=$(systemctl cat "$unit" | grep -E '^Bind(ReadOnly)?Paths=' | sed -e 's#^BindReadOnlyPaths=-/run/a-nas-videocut-assistant/assistant.sock:#BindReadOnlyPaths=/run/vc-eval/videocut.sock:#')
   grep -q '^BindReadOnlyPaths=/run/vc-eval/videocut.sock:/run/anas-assistant-videocut/videocut.sock$' <<<"$binds" ||
     { echo "the unit binds VideoCut's socket otherwise than expected" >&2; exit 1; }
+  # Where this checkout's planner and MCP server hand a round over (hand_round in videocut-planner.py). A package from
+  # before that has neither the directories nor the bind.
+  round=/run/anas-videocut-planner/$account:/run/anas-assistant-videocut/round
+  if ! grep -q '^BindReadOnlyPaths=-*/run/anas-videocut-planner/' <<<"$binds"; then
+    touch /run/vc-eval/round-added
+    install -d -m 0700 /run/anas-videocut-planner
+    install -d -g "$account" -m 0750 "/run/anas-videocut-planner/$account"
+    install -d -m 0755 "${round#*:}"
+    binds+=$'\n'BindReadOnlyPaths=$round
+  fi
   install -d "/etc/systemd/system/$unit.d"
   {
     echo '[Service]'

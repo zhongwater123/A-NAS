@@ -40,14 +40,14 @@ import (
 const (
 	// TwoVersionsTemplate is a first-release job's: two 方案 for the member
 	// to choose between.
-	TwoVersionsTemplate = "two_versions-v2"
+	TwoVersionsTemplate = "two_versions-v3"
 	// RecutTemplate is a recut's (#596): one 方案, starting from the
 	// version's plan and changing only what the member's sentence asks.
-	RecutTemplate = "recut-v2"
+	RecutTemplate = "recut-v3"
 	// VenusTemplate is a Venus job's (#852, docs/architecture/venus-generate.md
 	// 决策 3): one 方案, a slot a shot taken from the beat's middle, two
 	// spare beats, no merged chorus shots.
-	VenusTemplate = "venus-v2"
+	VenusTemplate = "venus-v3"
 )
 
 // templateOf is the template a job with these settings is planned with.
