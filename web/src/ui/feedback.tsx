@@ -14,6 +14,7 @@ type DialogRequest =
       value: string;
       confirm: string;
       maxLength: number;
+      selection?: [number, number];
       resolve: (value?: string) => void;
     }
   | {
@@ -26,11 +27,20 @@ type DialogRequest =
     };
 
 // useDialogs replaces window.prompt and window.confirm with dialogs inside
-// the photos window; each call resolves when the dialog closes.
+// the photos window; each call resolves when the dialog closes. A prompt
+// selects its whole value for typing over, or the selection it is given: a
+// file's name without its extension, as 文件管理 does.
 export function useDialogs() {
   const [request, setRequest] = useState<DialogRequest>();
   const prompt = useCallback(
-    (options: { title: string; label: string; value?: string; confirm?: string; maxLength?: number }) =>
+    (options: {
+      title: string;
+      label: string;
+      value?: string;
+      confirm?: string;
+      maxLength?: number;
+      selection?: [number, number];
+    }) =>
       new Promise<string | undefined>((resolve) =>
         setRequest({ kind: "prompt", value: "", confirm: "确定", maxLength: 100, ...options, resolve }),
       ),
@@ -56,11 +66,13 @@ function Dialog({ request, onClose }: { request: DialogRequest; onClose: (value?
   const input = useRef<HTMLInputElement>(null);
   const button = useRef<HTMLButtonElement>(null);
   useEffect(() => {
+    const selection = request.kind === "prompt" ? request.selection : undefined;
     if (input.current) {
       input.current.focus();
-      input.current.select();
+      if (selection) input.current.setSelectionRange(...selection);
+      else input.current.select();
     } else button.current?.focus();
-  }, []);
+  }, [request]);
   const submit = (event: FormEvent) => {
     event.preventDefault();
     if (request.kind === "prompt") {

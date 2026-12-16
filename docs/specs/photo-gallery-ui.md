@@ -221,6 +221,7 @@
 - Given：用户新建或重命名相册、重命名照片、删除相册、永久删除照片或清空回收站。
 - When：操作需要输入或确认。
 - Then：使用相册窗口内的对话框，不使用浏览器原生弹窗；危险操作用红色按钮并写明后果。
+- 重命名照片或视频时先选中扩展名之前的部分；新名称没有照片或视频的扩展名时，补回原来的扩展名。改名后查看器标题立即显示新名称。
 - “加入相册”“添加照片”“加入宝宝频道”打开时，按键只作用于对话框：Esc 只关闭它，Delete 与方向键不影响后面的查看器；关闭后焦点回到打开它的按钮。
 
 ## 只读接口
@@ -264,7 +265,7 @@
 
 ## 验收证据
 
-- 前端：[`PhotosPanel.test.tsx`](../../web/src/photos/PhotosPanel.test.tsx)（时间线、上传、查看器、选择与批量操作、相册、回收站、AI 聚合首页与分组、两段式搜索结果、检测结果与找相似、以图搜图的选择/拖入/粘贴/失败重试/过期后重发、只读查看、服务不可用）、[`PhotosPanel.viewer.test.tsx`](../../web/src/photos/PhotosPanel.viewer.test.tsx)（查看器里的操作结果、打开在查看器与相册上的对话框）、[`useRowFit.test.tsx`](../../web/src/photos/useRowFit.test.tsx)（顶栏放不下时逐级收起）与 [`layout.test.ts`](../../web/src/photos/layout.test.ts)（等高行、时间线条目与分隔线）。
+- 前端：[`PhotosPanel.test.tsx`](../../web/src/photos/PhotosPanel.test.tsx)（时间线、上传、查看器、选择与批量操作、相册、回收站、AI 聚合首页与分组、两段式搜索结果、检测结果与找相似、以图搜图的选择/拖入/粘贴/失败重试/过期后重发、只读查看、服务不可用）、[`PhotosPanel.viewer.test.tsx`](../../web/src/photos/PhotosPanel.viewer.test.tsx)（查看器里的操作结果与改名、打开在查看器与相册上的对话框）、[`useRowFit.test.tsx`](../../web/src/photos/useRowFit.test.tsx)（顶栏放不下时逐级收起）与 [`layout.test.ts`](../../web/src/photos/layout.test.ts)（等高行、时间线条目与分隔线）。
 - 后端：[按月时间线](../../internal/photos/timeline_test.go)、[月份计数与跨月回拨](../../internal/photos/timeline_months_test.go)、[搜索的两段与分页](../../internal/photos/search_test.go)、[AI 聚合与“分组不参与搜索”](../../internal/photos/ailabels_test.go)、[以图搜图](../../internal/photos/imagesearch_test.go)、[API](../../internal/photosapi/handler_test.go)（[以图搜图](../../internal/photosapi/imagesearch_test.go)）与 [OpenAPI 契约](../../internal/httpapi/openapi_test.go)。
 - 2026-10-10 在本地 systemd 环境（真实安装器、相册服务与 AI Worker，178 张测试照片）中用 Edge 无头浏览器以真实鼠标事件核对：Ctrl+滚轮缩放后指针下照片保持原位、框选与拖动勾选、拖到侧栏相册、拖入上传、查看器展开与收回动画、窄窗口布局。
 - 以图搜图，2026-10-13：

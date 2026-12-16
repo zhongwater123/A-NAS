@@ -9,6 +9,7 @@ import {
   useState,
 } from "react";
 
+import { extensionOf, isPreviewableImage, isVideoFile } from "../lib/fileTypes";
 import type { useDialogs, useToasts } from "../ui/feedback";
 import {
   attachLiveVideo,
@@ -27,6 +28,23 @@ import type { ViewerActions } from "./Viewer";
 export interface OpenPhoto {
   id: string;
   origin?: DOMRect;
+}
+
+// baseLength is how long a name is without its extension. What follows the dot
+// in “丽江 10.1” is part of a date, not an extension.
+function baseLength(name: string) {
+  const extension = extensionOf(name);
+  return name.length - (/^\.\d*[a-z][a-z\d]*$/.test(extension) ? extension.length : 0);
+}
+
+// keepExtension gives a new name the old one's extension when it was typed
+// without, so the photo still opens on a computer it is downloaded to. The
+// extension of another kind of photo or video stays as it was typed.
+function keepExtension(typed: string, old: string) {
+  const extension = old.slice(baseLength(old));
+  if (typed.toLowerCase().endsWith(extension.toLowerCase()) || isPreviewableImage(typed) || isVideoFile(typed))
+    return typed;
+  return typed.replace(/\.$/, "") + extension;
 }
 
 interface Options {
@@ -81,14 +99,17 @@ export function useViewer({
     if (person) setPlace({ kind: "person", viewing, person });
   };
   const renameOne = async (asset: PhotoAsset) => {
-    const name = await dialogs.prompt({
-      title: "重命名照片",
+    const typed = await dialogs.prompt({
+      title: asset.video ? "重命名视频" : "重命名照片",
       label: "名称",
       value: asset.name,
       confirm: "重命名",
       maxLength: 255,
+      selection: [0, baseLength(asset.name)],
     });
-    if (!name || name === asset.name) return undefined;
+    if (!typed) return undefined;
+    const name = keepExtension(typed, asset.name);
+    if (name === asset.name) return undefined;
     try {
       const value = await renamePhoto(asset.id, name);
       renamed.current = true;

@@ -210,3 +210,88 @@ describe("添加照片 to an album", () => {
     await waitFor(() => expect(open).toHaveFocus());
   });
 });
+
+describe("renaming in the viewer", () => {
+  // The names asked for, in order; the list keeps the old name, as it does
+  // until the viewer closes.
+  const asked: string[] = [];
+  const renaming = (photo: PhotoAsset) => {
+    let name = photo.name;
+    asked.length = 0;
+    server.use(
+      http.get("/api/v1/photos/assets/{assetId}", ({ response }) =>
+        response(200).json({ ...photo, name, tags: ["旅行"], albums: [{ id: "album:trip", name: "云南" }] }),
+      ),
+      http.patch("/api/v1/photos/assets/{assetId}", async ({ request, response }) => {
+        name = (await request.json()).name ?? name;
+        asked.push(name);
+        return response(200).json({ ...photo, name });
+      }),
+      ...photosHandlers({ timelines: { [privateLibrary.id]: () => [photo] } }),
+    );
+  };
+  // rename types over what the dialog selects, as a member does.
+  const rename = async (user: ReturnType<typeof userEvent.setup>, title: string, typed: string) => {
+    await user.click(await screen.findByRole("button", { name: title }));
+    const dialog = await screen.findByRole("dialog", { name: title });
+    expect(within(dialog).getByRole("textbox", { name: "名称" })).toHaveFocus();
+    await user.keyboard(`${typed}{Enter}`);
+  };
+
+  it("keeps the extension of a name typed over, and shows the new name on the viewer at once", async () => {
+    renaming(asset("photo:a", { name: "IMG_2041.JPG" }));
+    const user = userEvent.setup();
+    panel();
+    await openPhoto(user, "IMG_2041.JPG");
+    await rename(user, "重命名照片", "洱海日出");
+
+    const viewer = await viewerOf("洱海日出.JPG");
+    expect(asked).toEqual(["洱海日出.JPG"]);
+    expect(within(viewer).getByText(/· 洱海日出\.JPG$/)).toBeVisible();
+    expect(within(viewer).getByRole("button", { name: "跳到 洱海日出.JPG" })).toBeVisible();
+    expect(within(viewer).queryByText(/IMG_2041/)).toBeNull();
+    // Its tags and albums stay: the answer to a rename leaves them out.
+    expect(within(viewer).getByRole("button", { name: "旅行" })).toBeVisible();
+    expect(within(viewer).getByRole("button", { name: "云南" })).toBeVisible();
+
+    // A download right after it has the new name too.
+    const downloads: string[] = [];
+    vi.spyOn(HTMLAnchorElement.prototype, "click").mockImplementation(function (this: HTMLAnchorElement) {
+      downloads.push(this.download);
+    });
+    await user.click(within(viewer).getByRole("button", { name: "下载原图" }));
+    expect(downloads).toEqual(["洱海日出.JPG"]);
+  });
+
+  it.each([
+    ["adds the extension to a name whose dot is in a date", "photo.jpg", "丽江 10.1", "丽江 10.1.jpg"],
+    ["keeps the extension typed instead", "photo.jpg", "洱海.png", "洱海.png"],
+    ["adds none to a name without one", "微信图片 10.1", "洱海", "洱海"],
+  ])("%s", async (_, old, typed, name) => {
+    renaming(asset("photo:a", { name: old }));
+    const user = userEvent.setup();
+    panel();
+    await openPhoto(user, old);
+    await user.click(await screen.findByRole("button", { name: "重命名照片" }));
+    const field = within(await screen.findByRole("dialog", { name: "重命名照片" })).getByRole("textbox");
+    await user.clear(field);
+    await user.type(field, `${typed}{Enter}`);
+    expect(await viewerOf(name)).toBeVisible();
+    expect(asked).toEqual([name]);
+  });
+
+  it("calls a video a video", async () => {
+    renaming(asset("photo:v", { name: "VID_0001.mp4", mediaType: "video/mp4", video: { duration: 12 } }));
+    server.use(
+      http.get("/api/v1/photos/assets/{assetId}/video/playback", ({ response }) =>
+        response(200).json({ mode: "direct", duration: 12 }),
+      ),
+    );
+    const user = userEvent.setup();
+    panel();
+    await openPhoto(user, "VID_0001.mp4");
+    await rename(user, "重命名视频", "洱海骑行");
+    expect(await viewerOf("洱海骑行.mp4")).toBeVisible();
+    expect(asked).toEqual(["洱海骑行.mp4"]);
+  });
+});

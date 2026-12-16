@@ -20,6 +20,7 @@ import {
   useEffect,
   useEffectEvent,
   useLayoutEffect,
+  useMemo,
   useRef,
   useState,
 } from "react";
@@ -196,12 +197,16 @@ export function Viewer({
   actions,
   notices,
 }: Props) {
-  const asset = assets[index];
+  const listed = assets[index];
+  const [details, setDetails] = useState<PhotoAsset>();
+  // The list keeps a photo's old name until the viewer closes; its details
+  // have the new one as soon as it is renamed here.
+  const name = listed && details?.id === listed.id ? details.name : listed?.name;
+  const asset = useMemo(() => (listed && name ? { ...listed, name } : listed), [listed, name]);
   const root = useRef<HTMLDivElement>(null);
   const stage = useRef<HTMLDivElement>(null);
   const zoom = useRef<ReactZoomPanPinchContentRef>(null);
   const player = useRef<VideoControls>(null);
-  const [details, setDetails] = useState<PhotoAsset>();
   const [entering, setEntering] = useState(Boolean(origin));
   const [closing, setClosing] = useState(false);
   const [idle, setIdle] = useState(false);
@@ -598,7 +603,7 @@ export function Viewer({
               type="button"
               key={item.id}
               className={start + offset === index ? styles.current : ""}
-              aria-label={`跳到 ${item.name}`}
+              aria-label={`跳到 ${item.id === asset.id ? asset.name : item.name}`}
               aria-current={start + offset === index}
               onClick={() => onIndex(start + offset)}
               style={{ aspectRatio: `${Math.min(2, Math.max(0.5, (item.width || 1) / (item.height || 1)))}` }}
@@ -624,6 +629,12 @@ export function Viewer({
             onChanged={(value) => {
               setDetails(value);
               onChanged(value);
+            }}
+            onRenamed={(name) => {
+              // Only the name: the answer to a rename leaves out the tags and
+              // albums shown here.
+              setDetails((shown) => ({ ...(shown ?? asset), name }));
+              onChanged({ ...asset, name });
             }}
           />
         )}
