@@ -101,8 +101,7 @@ interface Entry extends LocalEntry {
   // The server has the entry as it is now.
   told: boolean;
   fileId?: string;
-  // A transfer's outcome publishes no snapshot (noteTransfer), so
-  // getSnapshot() may hold an older value: read these only in this store.
+  // Not published (noteTransfer): read these only in this store.
   thumbnailSent?: boolean;
   thumbnailFailures?: number;
   // Read again after it failed: selected again once it reads (重试成功自动勾回).

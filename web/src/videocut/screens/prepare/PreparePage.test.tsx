@@ -101,15 +101,16 @@ async function prepare(names: string[], poll = 30): Promise<Project> {
 // openDraft is a pending work made in another tab, or before a reload: the
 // NAS has its files read, this tab has none of them.
 function openDraft(names: string[]): Project {
-  return fake.create(`create:${names.join()}`, names.map((name) => listed(name))).project;
+  return fake.create(
+    `create:${names.join()}`,
+    names.map((name) => listed(name)),
+  ).project;
 }
 
-// openWork opens project's prepare page from the start page's 作品 and
-// answers its 按天概览.
 async function openWork(project: Project, poll = 30) {
   render(<VideoCutPanel poll={poll} />);
   await userEvent.click(await screen.findByRole("button", { name: project.name }));
-  return within(await screen.findByRole("region", { name: "按天概览" }));
+  await screen.findByRole("region", { name: "按天概览" });
 }
 
 const frames = () => [...screen.getByRole("region", { name: "按天概览" }).querySelectorAll("img")];
@@ -473,16 +474,17 @@ describe("the prepare page's files", () => {
     // The existing files are already imported, as when reopening a work.
     const files = Array.from({ length: 198 }, (_, i) => listed(`${i}.mov`));
     const { project } = fake.create("create:near-limit", files);
-    // The page's own polling: the tests' 30 ms keeps 198 files busy on CI.
-    const overview = await openWork(project, 5_000);
+    // Polls as slowly as the page does by default (VideoCutPanel): the
+    // tests' 30 ms keeps 198 files busy on CI.
+    await openWork(project, 5_000);
     picked.files = [video("x.mov"), video("y.mov"), video("z.mov")];
     await userEvent.click(screen.getByRole("button", { name: "+ 添加素材" }));
     expect(await screen.findByText("一个作品最多200段，1段没有加入")).toBeInTheDocument();
     const saved = fake.project(project.id);
     expect(saved.fileCount).toBe(200);
     expect(saved.files.slice(198).map(({ name }) => name)).toEqual(["x.mov", "y.mov"]);
-    expect(await overview.findByRole("checkbox", { name: "勾选 y.mov" })).toBeChecked();
-    expect(overview.queryByRole("checkbox", { name: "勾选 z.mov" })).toBeNull();
+    await waitFor(() => expect(box("y.mov")).toBeChecked());
+    expect(screen.queryByRole("checkbox", { name: "勾选 z.mov" })).toBeNull();
   });
 
   it("offers no 重试 while a file is read again, and says nothing failed once it reads", async () => {
