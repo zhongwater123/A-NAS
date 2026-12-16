@@ -206,3 +206,126 @@ func TestAResetLeavesItsTraceOrDoesNotHappen(t *testing.T) {
 		t.Fatalf("the administrator's own LastCredentialReset() = %#v, %v; want none", reset, err)
 	}
 }
+
+// leavingHost stands in for the Host Agent while the page that asked for an
+// account change goes away: the request ends as the host starts to work, and
+// the host's client gives up with it.
+type leavingHost struct {
+	hostDouble
+	leave context.CancelFunc
+}
+
+func (h *leavingHost) work(ctx context.Context) error {
+	if h.leave != nil {
+		h.leave()
+	}
+	return ctx.Err()
+}
+
+func (h *leavingHost) SetCredential(ctx context.Context, request accounts.CredentialRequest) error {
+	if err := h.work(ctx); err != nil {
+		return err
+	}
+	return h.hostDouble.SetCredential(ctx, request)
+}
+
+func (h *leavingHost) DisableCredential(ctx context.Context, _ string) error { return h.work(ctx) }
+
+func (h *leavingHost) EnableCredential(ctx context.Context, _ accounts.EnableRequest) error {
+	return h.work(ctx)
+}
+
+func (h *leavingHost) GrantViewing(ctx context.Context, request accounts.ViewingRequest) error {
+	if err := h.work(ctx); err != nil {
+		return err
+	}
+	return h.hostDouble.GrantViewing(ctx, request)
+}
+
+func (h *leavingHost) RevokeViewing(ctx context.Context, grantID string) error {
+	if err := h.work(ctx); err != nil {
+		return err
+	}
+	return h.hostDouble.RevokeViewing(ctx, grantID)
+}
+
+func TestAnAccountChangeIsFinishedThoughThePageGoesAway(t *testing.T) {
+	ctx := context.Background()
+	store, err := accounts.OpenSQLite(filepath.Join(t.TempDir(), "control.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = store.Close() })
+	host := &leavingHost{hostDouble: hostDouble{grants: map[string]bool{}}}
+	service := accounts.NewService(store, host, accounts.Options{PasswordCost: cheapPasswords})
+	// change runs one change whose page goes away during the host's part.
+	change := func(name string, run func(context.Context) error) {
+		t.Helper()
+		request, leave := context.WithCancel(ctx)
+		defer leave()
+		host.leave = leave
+		if err := run(request); err != nil {
+			t.Fatalf("%s: %v", name, err)
+		}
+		if request.Err() == nil {
+			t.Fatalf("%s did not reach the host", name)
+		}
+		host.leave = nil
+	}
+	signsIn := func(password string) accounts.Session {
+		t.Helper()
+		session, err := service.Authenticate(ctx, "alice", password)
+		if err != nil {
+			t.Fatalf("sign in with %q: %v", password, err)
+		}
+		return session
+	}
+
+	var admin, alice accounts.User
+	change("setup", func(ctx context.Context) (err error) {
+		admin, err = service.SetupAdministrator(ctx, "owner", "correct horse battery staple")
+		return err
+	})
+	change("create", func(ctx context.Context) (err error) {
+		alice, err = service.CreateMember(ctx, admin, "alice", "alice password for testing")
+		return err
+	})
+	old := signsIn("alice password for testing")
+
+	// The reset ends what the old password opened.
+	change("reset", func(ctx context.Context) error {
+		return service.ResetCredential(ctx, admin, alice.ID, "temporary password 1")
+	})
+	if _, err := service.ResolveSession(ctx, old.Token); err == nil {
+		t.Fatal("a sign-in from before the reset still works")
+	}
+	if _, err := service.Authenticate(ctx, "alice", "alice password for testing"); err == nil {
+		t.Fatal("the password from before the reset still signs in")
+	}
+	alice = signsIn("temporary password 1").User
+	change("password change", func(ctx context.Context) error {
+		return service.ChangePassword(ctx, alice, "temporary password 1", "alice new password")
+	})
+	signsIn("alice new password")
+
+	var grant accounts.ViewingGrant
+	change("viewing", func(ctx context.Context) (err error) {
+		grant, err = service.StartViewing(ctx, admin, alice.ID, "correct horse battery staple", "find a lost file")
+		return err
+	})
+	change("end of viewing", func(ctx context.Context) error { return service.EndViewing(ctx, admin, grant.ID) })
+	if len(host.grants) != 0 {
+		t.Fatalf("Host Agent grants = %v, want none", host.grants)
+	}
+	// An ended grant leaves room for the next one.
+	if _, err := service.StartViewing(ctx, admin, alice.ID, "correct horse battery staple", "find another file"); err != nil {
+		t.Fatalf("viewing again: %v", err)
+	}
+
+	change("disable", func(ctx context.Context) error { return service.DisableUser(ctx, admin, alice.ID) })
+	if _, err := service.Authenticate(ctx, "alice", "alice new password"); err == nil {
+		t.Fatal("a disabled account signs in")
+	}
+	change("enable", func(ctx context.Context) error { return service.EnableUser(ctx, admin, alice.ID) })
+	signsIn("alice new password")
+}
