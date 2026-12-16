@@ -31,6 +31,7 @@ import argparse
 import asyncio
 import contextlib
 import importlib.util
+import itertools
 import json
 import os
 import subprocess
@@ -462,20 +463,19 @@ def played(args: argparse.Namespace, cases: list[dict], home: Path, parser: argp
 
 def rounds(args: argparse.Namespace, plan: dict, cases: list[dict], planner, home: Path, kept: Path):
     """Play the rounds of the folder's plan that are not there yet."""
-    for name in plan["args"]["variants"]:
+    # The variants take turns, so that the time of day and the gateway's state favour none of them.
+    for n, case, name in itertools.product(range(1, args.repeats + 1), cases, plan["args"]["variants"]):
         variant = ev.VARIANTS[name]
+        folder = args.out / "runs" / f"{case['name']}-{name}-{n}"
+        if (folder / "run.json").exists():
+            old = ev.record_at(folder / "run.json")
+            if not (args.retry_errors and old.get("error")):
+                continue
         with policy_for(variant, args.policy):
-            for case in cases:
-                for n in range(1, args.repeats + 1):
-                    folder = args.out / "runs" / f"{case['name']}-{name}-{n}"
-                    if (folder / "run.json").exists():
-                        old = ev.record_at(folder / "run.json")
-                        if not (args.retry_errors and old.get("error")):
-                            continue
-                    record = play(planner, case, variant, folder, account=args.account, model=args.model,
-                                  socket=args.socket, log=args.gateway_log, home=home, kept=kept, limit=args.timeout)
-                    print(f"{folder.name}: completed={record['completed']} usd={record['usd']} turns={record['turns']} "
-                          f"seconds={record['seconds']} {record['stopped'] or record['error']}", file=sys.stderr, flush=True)
+            record = play(planner, case, variant, folder, account=args.account, model=args.model,
+                          socket=args.socket, log=args.gateway_log, home=home, kept=kept, limit=args.timeout)
+        print(f"{folder.name}: completed={record['completed']} usd={record['usd']} turns={record['turns']} "
+              f"seconds={record['seconds']} {record['stopped'] or record['error']}", file=sys.stderr, flush=True)
 
 
 if __name__ == "__main__":

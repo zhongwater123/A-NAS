@@ -98,8 +98,8 @@ PLANNER = HERE.parent / "assistant" / "videocut-planner.py"
 # variants that hand its rules out otherwise cut them from it.
 FROZEN = HERE / "videocut_plan_variants" / "baseline.md"
 # The template a Venus round's claim names, which the product's planner puts together from the fragments in PROMPTS
-# (internal/videocut/app/planning.go, videocut-planner.py's entry).
-TEMPLATE = "venus-v1"
+# (internal/videocut/app/planning.go, videocut-planner.py's assembled).
+TEMPLATE = "venus-v2"
 
 # The planning tools' routes on VideoCut's assistant socket, by the step they serve, and the tools' names
 # (anas_videocut_mcp.TOOLS).
@@ -116,7 +116,7 @@ REASON_CHARS = 300
 # base32 characters. The round's token is 32 hexadecimal characters, new for every round.
 JOB, ROUND = "job:EVAL" + "A" * 22, "round:EVAL" + "A" * 22
 # What VideoCut says with a status (toolMessages in briefs.go); a refusal has its reasons instead.
-MESSAGES = {"accepted": "已收下", "round_over": "这一轮已结束", "outline_first": "先交大纲"}
+MESSAGES = {"accepted": "已收下", "round_over": "这一轮已结束", "outline_first": "大纲还没收下"}
 # A submission without an answer.
 MISSING = object()
 
@@ -169,7 +169,10 @@ class Variant:
       inside the block Hermes would put the tool's result in, and the model has the two submitting tools alone: two
       calls of the model fewer.
     - product: the product's planner makes the messages, from its fragments (template) and the stand-in's briefs,
-      and decides on the second as it does in a member's round (videocut-planner.py, Messages)."""
+      and decides on the second as it does in a member's round (videocut-planner.py, Messages). How the product's
+      words were laid out before, with all the rules in the first message, was played from b29047b99, and the layout
+      it has now from a8bbec83e, where it was called pushed-step-by-step
+      (docs/decisions/2026-12-14-videocut-plan-materials-in-messages.md)."""
     name: str
     entry: Path | None
     rules_from: Path | None = None
@@ -268,8 +271,30 @@ def check(schema: dict, answer: object, step: str) -> list[str]:
         most = MAX_DESIGN if step == "outline" and path == ("design",) else MAX_RUNES
         if len(text) > most:
             reasons.append(f"/{'/'.join(path)}：{len(text)} 字，超过 {most} 字")
-    if step == "outline" and total > MAX_TEXT:
-        reasons.append(f"文字合计 {total} 字，超过 {MAX_TEXT} 字")
+    if step == "outline":
+        if total > MAX_TEXT:
+            reasons.append(f"文字合计 {total} 字，超过 {MAX_TEXT} 字")
+        reasons += repeats(schema, answer)
+    return reasons
+
+
+def repeats(schema: dict, outline: dict) -> list[str]:
+    """Where an outline asks twice for the same, as VideoCut's outlineRepeats says it: a query another picture asks
+    already, a card another picture takes already. A card named twice in one picture is still that picture's, and
+    with fewer cards in the catalog than parts a card may be used again."""
+    reasons, queries, cards = [], {}, {}
+    catalog = schema.get("$defs", {}).get("cardId", {}).get("enum", [])
+    parts = outline.get("parts", [])
+    short = 0 < len(catalog) < len(parts)
+    for i, part in enumerate(parts):
+        for j, scene in enumerate(part.get("scenes", [])):
+            at = f"/parts/{i}/scenes/{j}"
+            query = scene["query"].strip()
+            if queries.setdefault(query, at) != at:
+                reasons.append(f"{at}/query：“{query}”和 {queries[query]}/query 重复，所有部分的 query 要互不重复")
+            for k, card in enumerate(scene["cards"]):
+                if cards.setdefault(card, at) != at and not short:
+                    reasons.append(f"{at}/cards/{k}：卡片 {card} 已经放进 {cards[card]}，一张卡片只放进一个画面")
     return reasons
 
 
@@ -299,8 +324,9 @@ class Round:
         # As VideoCut rounds the song's length for the claim (math.Round in planning.go): half a second up, where
         # Python's round() would go to the even number.
         self.target = math.floor(float(case["music"]["seconds"]) + 0.5)
-        rules = variant.rules_from.read_text(encoding="utf-8") if variant.rules_from else \
-            product_planner().entry(variant.template) if variant.product else None
+        rules = variant.rules_from.read_text(encoding="utf-8") if variant.rules_from else None
+        if variant.product:
+            rules = "\n\n".join(product_planner().assembled(variant.template, message) for message in ("first", "shots"))
         self.rules = {step: self.fill(text) for step, text in step_rules(rules).items()} if rules else {}
         self.briefs: dict[str, dict] = {}     # by step (outline, shots): what the product's brief built
         self.answers: dict[str, dict] = {}    # by step: the answer kept

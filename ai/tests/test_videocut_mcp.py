@@ -21,7 +21,7 @@ def two_versions_prompt():
     """A two-version round's first message as root's planner puts it together, the round's own fields unfilled."""
     planner = companion_tests._exec("videocut_planner", PLANNER)
     planner.PROMPTS = str(PROMPTS)
-    return planner.entry("two_versions-v1")
+    return planner.assembled("two_versions-v2", "first")
 
 
 def videocut_server():
@@ -70,12 +70,28 @@ class VideoCutToolTests(unittest.TestCase):
 
     def test_the_model_has_the_two_submitting_tools_alone(self):
         """Root's planner puts each step's brief in a message (改动 4 of docs/specs/videocut-plan-prompt.md): the
-        model is not offered a tool to read one, and is told to wait for the next message, not to call for it."""
+        model is not offered a tool to read one. An answer says what happened alone (改动 6): what to do next, wait
+        for the next message among it, is said once, in the first message, for each of the answers' words."""
         self.assertEqual(list(self.module.TOOLS), ["videocut_submit_outline", "videocut_submit_shots"])
-        for status in ("outline_accepted", "next_plan"):
-            self.assertIn("等下一条消息", self.module.SAID[status])
-        for said in self.module.SAID.values():
-            self.assertNotIn("brief", said)
+        prompt = two_versions_prompt()
+        rules = prompt[prompt.index("## 工具的回答"):prompt.index("$materials")]
+        for status, said in self.module.SAID.items():
+            with self.subTest(status=status):
+                self.assertNotIn("brief", said)
+                for step in ("[SILENT]", "等下一条消息", "再交", "停下"):
+                    self.assertNotIn(step, said)
+        # The words of each answer that the first message says what to do at.
+        words = {"outline_accepted": "大纲已收下", "shots_accepted": "全部方案都已收下", "next_plan": "还有下一版",
+                 "rejected": "不合格", "outline_first": "大纲还没收下", "cancelled": "任务已取消", "round_over": "这一轮已结束",
+                 "not_found": "任务编号或 token 不对", "unavailable": "剪辑中心暂时连不上"}
+        for status, word in words.items():
+            self.assertIn(word, self.module.SAID[status], status)
+            self.assertIn(f"“{word}”", rules, status)
+        # A tool's description says what it does, when to call it, what it returns and how to mend a refusal.
+        for name, (_route, _read_only, description, _properties) in self.module.TOOLS.items():
+            with self.subTest(tool=name):
+                for word in ("交第", "调用", "返回", "accepted", "rejected", "改好再交", "not_found"):
+                    self.assertIn(word, description)
 
     def test_each_acceptance_says_the_next_step_and_none_reads_as_another(self):
         self.center(200, {"status": "accepted"})

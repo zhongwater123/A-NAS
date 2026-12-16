@@ -53,12 +53,16 @@ const (
 	ToolNextPlan = "next_plan"
 )
 
+// toolMessages say what happened, never what to do next: the planning's
+// messages say that, once (plan-common.md, 工具的回答; docs/specs/
+// videocut-plan-prompt.md, 改动 6). A 方案 with another to come is not
+// "已收下", which the model reads as the end of the round.
 var toolMessages = map[string]string{
 	ToolAccepted:     "已收下",
 	ToolCancelled:    "任务已取消",
 	ToolRoundOver:    "这一轮已结束",
-	ToolOutlineFirst: "先交大纲",
-	ToolNextPlan:     "这一版已收下，接着做下一版",
+	ToolOutlineFirst: "大纲还没收下",
+	ToolNextPlan:     "这一版的节拍收好了，还有下一版",
 }
 
 func toolAnswer(status string, reasons ...string) domain.ToolAnswer {
@@ -497,10 +501,67 @@ func checkAnswer(schema, answer json.RawMessage, step string) []string {
 			reasons = append(reasons, fmt.Sprintf("/%s：%d 字，超过 %d 字", strings.Join(path, "/"), n, most))
 		}
 	})
-	if step == StepOutline && total > maxAnswerText {
-		reasons = append(reasons, fmt.Sprintf("文字合计 %d 字，超过 %d 字", total, maxAnswerText))
+	if step == StepOutline {
+		if total > maxAnswerText {
+			reasons = append(reasons, fmt.Sprintf("文字合计 %d 字，超过 %d 字", total, maxAnswerText))
+		}
+		reasons = append(reasons, outlineRepeats(schema, answer)...)
 	}
 	return reasons
+}
+
+// outlineRepeats says where an outline asks twice for the same: a query
+// another picture already asks, and a card another picture already takes.
+// The schema cannot say either (docs/specs/videocut-plan-prompt.md, 改动 6).
+// Two pictures with one query are filled with the same beats, and a card in
+// two pictures shows the same footage twice in the film. A card named twice
+// in one picture is still one picture's: the second step lists it once.
+// Where the catalog has fewer cards than the outline has parts, cards may be
+// used again: each part must have a picture with one (pick_schema in
+// ai/anas_videocut/algo/plan.py), so no outline could do without.
+func outlineRepeats(schema, answer json.RawMessage) []string {
+	var picked pickedDoc
+	if json.Unmarshal(answer, &picked) != nil {
+		return nil // its schema, checked before, says these fields' types
+	}
+	var reasons []string
+	queries, cards := map[string]string{}, map[string]string{}
+	short := tooFewCards(schema, len(picked.Parts))
+	for i, part := range picked.Parts {
+		for j, scene := range part.Scenes {
+			at := fmt.Sprintf("/parts/%d/scenes/%d", i, j)
+			query := strings.TrimSpace(scene.Query)
+			if first, seen := queries[query]; seen {
+				reasons = append(reasons, fmt.Sprintf("%s/query：“%s”和 %s/query 重复，所有部分的 query 要互不重复", at, query, first))
+			} else {
+				queries[query] = at
+			}
+			for k, card := range scene.Cards {
+				first, seen := cards[card]
+				if !seen {
+					cards[card] = at
+				} else if first != at && !short {
+					reasons = append(reasons, fmt.Sprintf("%s/cards/%d：卡片 %s 已经放进 %s，一张卡片只放进一个画面", at, k, card, first))
+				}
+			}
+		}
+	}
+	return reasons
+}
+
+// tooFewCards reports whether an outline's schema, which lists the catalog's
+// cards once, in $defs, has fewer of them than parts.
+func tooFewCards(schema json.RawMessage, parts int) bool {
+	var catalog struct {
+		Defs struct {
+			CardID struct {
+				Enum []string `json:"enum"`
+			} `json:"cardId"`
+		} `json:"$defs"`
+	}
+	err := json.Unmarshal(schema, &catalog)
+	cards := len(catalog.Defs.CardID.Enum)
+	return err == nil && cards > 0 && cards < parts
 }
 
 // isEnumerated: enumerated values, such as card and beat names, are not text.

@@ -32,7 +32,7 @@ import (
 // until the job comes to them.
 
 // The templates a round's claim names, <mode>-v<version>: the planner puts
-// the mode's first message together from the fragments in
+// the mode's messages together from the fragments in
 // ai/anas_videocut/prompts/ and refuses a name it does not have. The version
 // counts the changes of one mode's words. domain/testdata/plan-templates.json
 // lists them with what each mode's brief request asks (briefRequest); the
@@ -40,14 +40,14 @@ import (
 const (
 	// TwoVersionsTemplate is a first-release job's: two 方案 for the member
 	// to choose between.
-	TwoVersionsTemplate = "two_versions-v1"
+	TwoVersionsTemplate = "two_versions-v2"
 	// RecutTemplate is a recut's (#596): one 方案, starting from the
 	// version's plan and changing only what the member's sentence asks.
-	RecutTemplate = "recut-v1"
+	RecutTemplate = "recut-v2"
 	// VenusTemplate is a Venus job's (#852, docs/architecture/venus-generate.md
 	// 决策 3): one 方案, a slot a shot taken from the beat's middle, two
 	// spare beats, no merged chorus shots.
-	VenusTemplate = "venus-v1"
+	VenusTemplate = "venus-v2"
 )
 
 // templateOf is the template a job with these settings is planned with.

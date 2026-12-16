@@ -12,14 +12,14 @@ INTERVAL seconds it gives one member with a job waiting for a plan a round, one 
    Hermes's own login (/auth/password-login, the instance's secret as the member's password) on the socket of the
    member's planning instance (PLAN_SOCKETS/<account>.sock, which starts it), then Hermes's JSON-RPC on /api/ws:
    client.capabilities, session.create, session.title (project and round), the round reported started with the
-   conversation's stored id, and prompt.submit with the claim's template (entry: the fragments in PROMPTS put together
-   for its mode) filled with the claim's checked ids, token and target seconds and the brief, fenced as data
+   conversation's stored id, and prompt.submit with the claim's template (assembled: the fragments in PROMPTS put
+   together for its mode) filled with the claim's checked ids, token and target seconds and the brief, fenced as data
    (materials). The planning instance gives the
    model the two videocut tools that hand the answers in, with memory and skills, and nothing else.
 4. Wait: events until the message's message.complete; every approval Hermes asks for is refused. Then VideoCut, not
    the model, says whether the round goes on (Messages): the second step's brief once the outline is taken, the next
-   方案's first once its shots are, each the next message in the same conversation (PROMPTS/plan-shots.md,
-   plan-next.md). The whole conversation has TURN seconds, as VideoCut ends a round 65 minutes after it started.
+   方案's first once its shots are, each the next message in the same conversation, holding its own step's rules the
+   first time that step comes (MESSAGES). The whole conversation has TURN seconds, as VideoCut ends a round 65 minutes after it started.
    Then, the round reported, the conversation stays open until Hermes's background review of it says what it learned,
    at most REVIEW seconds: a review whose client is gone is reclaimed with its session about 20 seconds later. A
    review Hermes began after an earlier message is cancelled by the next one; the last covers the whole conversation.
@@ -84,16 +84,23 @@ BRIEF_AGAIN = 10
 # templates know them by, those of the tools that read them before the planner did.
 BRIEFS = {"outline": "/v1/tools/brief", "shots": "/v1/tools/shots-brief"}
 SOURCES = {"outline": "videocut_brief", "shots": "videocut_shots_brief"}
-# The messages after the first: the second step's brief, and the next 方案's first.
-FOLLOWING = {"shots": "plan-shots", "next": "plan-next"}
 # The templates a claim may name, <mode>-v<version>, and their modes; the version counts the changes of one mode's
 # words. VideoCut names one by the job (templateOf in internal/videocut/app/planning.go); both sides' tests and the
 # compute Worker's read internal/videocut/domain/testdata/plan-templates.json.
-TEMPLATES = {"two_versions-v1": "two_versions", "recut-v1": "recut", "venus-v1": "venus"}
-# A round's first message, in order, a blank line between two (entry): the fragments PROMPTS/<name>.md, the brief
-# (materials) and the parts of a mode that only some modes have (versions, recut).
-FIRST = ("plan-common", "versions", "plan-stop", "$materials", "recut", "plan-step-1", "plan-step-2")
-# What the planner fills in for the round (Messages.text); entry leaves them as they are.
+TEMPLATES = {"two_versions-v2": "two_versions", "recut-v2": "recut", "venus-v2": "venus"}
+# A round's messages, each in order, a blank line between two (assembled): the fragments PROMPTS/<name>.md, the brief
+# (materials) and parts of the mode's (now_outline, now_shots) or of one mode alone (versions, recut, recut_shots).
+# Each is for one step and ends with it: the step's rules and its half of the sample come in the first message for
+# that step, after the data, and a later 方案's two messages (next, shots-again) refer back to them. What holds for
+# the whole round is in the first alone, what the model does with each tool's answer among it (plan-common's
+# 工具的回答, which versions adds to; the answers say what happened alone).
+MESSAGES = {
+    "first": ("plan-common", "versions", "$materials", "recut", "plan-step-1", "plan-sample-outline", "now_outline"),
+    "shots": ("plan-shots", "$materials", "recut_shots", "plan-step-2", "plan-sample-shots", "now_shots"),
+    "next": ("plan-next", "$materials", "now_outline"),
+    "shots-again": ("plan-shots-again", "$materials", "now_shots"),
+}
+# What the planner fills in for the round (Messages.text); assembled leaves them as they are.
 ROUND_FIELDS = ("round_id", "job_id", "token", "target", "materials")
 # A part of a mode's file (PROMPTS/plan-defaults.md, plan-<mode>.md) begins after its marker's line.
 PART = re.compile(r"^<!-- ([a-z_]+) -->\n", re.M)
@@ -332,14 +339,14 @@ def parts(name):
     return {key: text.strip("\n") for key, text in zip(split[::2], split[1::2], strict=True)}
 
 
-def entry(template):
-    """A round's first message for the template a claim names, the round's own fields left to fill: its mode's parts
-    (plan-defaults.md, where plan-<mode>.md says nothing) in the fragments (FIRST), each part written once."""
+def assembled(template, message):
+    """One of a round's messages (MESSAGES) for the template a claim names, the round's own fields left to fill: its
+    mode's parts (plan-defaults.md, where plan-<mode>.md says nothing) in the fragments, each part written once."""
     mode = TEMPLATES[template]
     said = {**parts("plan-defaults"), **parts("plan-" + mode.replace("_", "-"))}
     kept = {field: "$" + field for field in ROUND_FIELDS}
     blocks = []
-    for name in FIRST:
+    for name in MESSAGES[message]:
         if name.startswith("plan-"):
             blocks.append(string.Template(prompt_file(name).strip("\n")).substitute(said, **kept))
         elif name == "$materials":
@@ -351,7 +358,7 @@ def entry(template):
 
 def checked(claim):
     """The claim's template and the conversation's title, once its ids, token and target seconds are what a round's
-    are and the texts its messages are filled from can be read: (texts by name, title)."""
+    are and the texts its messages are filled from can be read: (texts by message, title)."""
     template = claim.get("template", "")
     if not isinstance(template, str) or template not in TEMPLATES:
         raise ValueError(f"template {template!r}")
@@ -361,7 +368,7 @@ def checked(claim):
     target = claim.get("targetSeconds")
     if not isinstance(target, int) or isinstance(target, bool) or not 1 <= target <= 3600:
         raise ValueError("targetSeconds is not a whole number of seconds")
-    texts = {template: entry(template), **{name: prompt_file(name) for name in FOLLOWING.values()}}
+    texts = {message: assembled(template, message) for message in MESSAGES}
     project = claim.get("project") if isinstance(claim.get("project"), str) else ""
     project = "".join(ch for ch in project if ch.isprintable()).strip()[:60] or "未命名项目"
     # Hermes keeps the previous rounds in history and requires unique titles.
@@ -403,17 +410,19 @@ def brief_once(account, claim, step):
 
 
 class Messages:
-    """The round's messages to the model, each the brief VideoCut gives for it in its template. The first is the
-    claim's template, with the rules of both steps, and the first step's brief; after a message's turn the next is
-    due only when VideoCut says so (fetch asks it, never the model): the second step's brief, once the outline is
-    taken, or the next 方案's first, once its shots are. stopped says why none was."""
+    """The round's messages to the model, each the brief VideoCut gives for it in its text (MESSAGES). The first
+    brings the first step's; after a message's turn the next is due only when VideoCut says so (fetch asks it, never
+    the model): the second step's brief, once the outline is taken, or the next 方案's first, once its shots are.
+    The second step's rules come with the first of its briefs in the conversation, whichever 方案 that is for: a
+    round may start at the second. stopped says why none was due."""
 
     def __init__(self, claim, texts, fetch):
         self.claim, self.texts, self.fetch = claim, texts, fetch
         self.step, self.plan, self.stopped = None, 0, ""
+        self.ruled = False  # whether the second step's rules are in the conversation
 
-    def text(self, name, step, answer):
-        return string.Template(self.texts[name]).substitute(
+    def text(self, message, step, answer):
+        return string.Template(self.texts[message]).substitute(
             round_id=self.claim["roundId"], job_id=self.claim["jobId"], token=self.claim["attemptToken"],
             target=self.claim["targetSeconds"], materials=materials(step, answer))
 
@@ -430,20 +439,21 @@ class Messages:
             why = Over if answer["status"] in OVER else Broken
             raise why(f"VideoCut gave no brief for the round: {STOPPED.get(answer['status'], answer['status'])}")
         self.step, self.plan = "outline", self.plan_of(answer)
-        return self.text(self.claim["template"], "outline", answer)
+        return self.text("first", "outline", answer)
 
     def next(self):
         """The next message once a message's turn completed, or None when VideoCut has none due."""
         if self.step == "outline":
             answer = self.fetch("shots")
             if briefed(answer):
-                self.step = "shots"
-                return self.text(FOLLOWING["shots"], "shots", answer)
+                message = "shots-again" if self.ruled else "shots"
+                self.step, self.ruled = "shots", True
+                return self.text(message, "shots", answer)
         else:
             answer = self.fetch("outline")
             if briefed(answer) and self.plan_of(answer) > self.plan:
                 self.step, self.plan = "outline", self.plan_of(answer)
-                return self.text(FOLLOWING["next"], "outline", answer)
+                return self.text("next", "outline", answer)
             if briefed(answer):
                 return None  # the same 方案 still: its shots, the last, are in
         self.stopped = STOPPED.get(answer["status"], answer["status"])

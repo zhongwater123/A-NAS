@@ -45,7 +45,8 @@ def pick_schema(cards: list[dict], m: dict) -> dict:
     def part(slots: int) -> dict:
         # A part has no more pictures than its music part has slots: a picture without a slot is never filled
         # (music.slotted), and the film could not be cut. prefixItems gives each part its own limit. The card ids
-        # are written once, in $defs: in each part they were the catalog again (#1136).
+        # are written once, in $defs: in each part they were the catalog again (#1136). VideoCut counts
+        # them there (tooFewCards in internal/videocut/app/briefs.go), and so does the evaluation (repeats).
         return {"type": "object", "required": ["name", "summary", "link", "scenes"], "properties": {
             "name": {"type": "string"}, "summary": {"type": "string"}, "link": {"type": "string"},
             "scenes": {"type": "array", "minItems": 1, "maxItems": slots, "items": {
