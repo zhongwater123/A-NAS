@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 )
@@ -72,5 +73,86 @@ INSERT INTO jobs(object_id,derivation,state,not_before,lease_until,attempts,crea
 	if err := db.QueryRowContext(ctx, "SELECT state, error_class FROM jobs WHERE object_id = ? AND derivation = ?",
 		exhausted, facesDerivation).Scan(&state, &class); err != nil || state != "failed" || class != jobErrorInterrupted {
 		t.Fatalf("exhausted lease = %q/%q, %v; want failed/interrupted", state, class, err)
+	}
+}
+
+// An import queues a job per photo and claims them one at a time, so a claim
+// must not read the queue: SQLite walks jobs_ready from the job due first.
+func TestClaimingAJobDoesNotSortTheQueue(t *testing.T) {
+	db, err := openCatalog(filepath.Join(t.TempDir(), "catalog.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = db.Close() })
+	rows, err := db.QueryContext(t.Context(), "EXPLAIN QUERY PLAN "+claimQuery(false, jobReadyOrder, "TRUE"), thumbnailDerivation, formatTime(time.Now()))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rows.Close()
+	var plan []string
+	for rows.Next() {
+		var id, parent, unused int
+		var detail string
+		if err := rows.Scan(&id, &parent, &unused, &detail); err != nil {
+			t.Fatal(err)
+		}
+		plan = append(plan, detail)
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatal(err)
+	}
+	joined := strings.Join(plan, "; ")
+	// Only jobs due at the same instant are sorted, by object.
+	if !strings.Contains(joined, "SEARCH j USING INDEX jobs_ready (state=? AND not_before<?)") ||
+		!strings.Contains(joined, "USE TEMP B-TREE FOR LAST TERM OF ORDER BY") {
+		t.Fatalf("plan = %s; want a walk of jobs_ready in due order", joined)
+	}
+}
+
+// Expired leases and pending jobs are read apart, and still leave in the order
+// they came due.
+func TestClaimsFollowTheDueOrderAcrossStates(t *testing.T) {
+	ctx := t.Context()
+	db, err := openCatalog(filepath.Join(t.TempDir(), "catalog.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = db.Close() })
+	now := time.Date(2026, time.December, 16, 0, 0, 0, 0, time.UTC)
+	s := &Service{db: db, now: func() time.Time { return now }}
+	at := func(minutes int) string { return formatTime(now.Add(time.Duration(minutes) * time.Minute)) }
+	for i, job := range []struct {
+		state, notBefore string
+		lease            any
+	}{
+		{"pending", at(-3), nil},
+		{"running", at(-4), at(-1)},
+		{"running", at(-2), at(-1)},
+		{"pending", at(-1), nil},
+		{"running", at(-9), at(1)},
+		{"pending", at(1), nil},
+	} {
+		object := fmt.Sprintf("%064x", i)
+		if _, err := db.ExecContext(ctx, "INSERT INTO objects(id,size_bytes,media_type,created_at) VALUES(?,1,'image/jpeg','')", object); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := db.ExecContext(ctx, "INSERT INTO jobs(object_id,derivation,state,not_before,lease_until,created_at) VALUES(?,?,?,?,?,'')",
+			object, thumbnailDerivation, job.state, job.notBefore, job.lease); err != nil {
+			t.Fatal(err)
+		}
+	}
+	var order []string
+	for {
+		job, err := s.claimJob(ctx, thumbnailDerivation)
+		if errors.Is(err, sql.ErrNoRows) {
+			break
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+		order = append(order, strings.TrimLeft(job.objectID, "0"))
+	}
+	if got := strings.Join(order, ","); got != "1,,2,3" {
+		t.Fatalf("claimed %q; want the expired and pending jobs in due order, 1,0,2,3", got)
 	}
 }

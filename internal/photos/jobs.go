@@ -269,21 +269,11 @@ WHERE derivation = ? AND state = 'running' AND lease_until <= ? AND attempts >= 
 	}
 	var job claimedJob
 	err := s.withTx(ctx, func(tx *sql.Tx) error {
-		now := formatTime(s.now())
-		args := []any{derivation, now, now}
-		var objectFilter string
+		args := []any{derivation, formatTime(s.now())}
 		if objectID != "" {
-			// A companion scan for this original can use the jobs primary key.
-			objectFilter = " AND j.object_id = ?"
 			args = append(args, objectID)
 		}
-		if err := tx.QueryRowContext(ctx, `
-SELECT j.object_id, j.derivation, j.attempts, o.orientation, v.object_id IS NOT NULL, IFNULL(v.duration, 0)
-FROM jobs j JOIN objects o ON o.id = j.object_id LEFT JOIN videos v ON v.object_id = j.object_id
-WHERE j.derivation = ? AND ((j.state = 'pending' AND j.not_before <= ?) OR (j.state = 'running' AND j.lease_until <= ?))`+objectFilter+`
-  AND (`+ready+`)
-ORDER BY `+order+`
-LIMIT 1`, args...).Scan(&job.objectID, &job.derivation, &job.attempts, &job.orientation, &job.video, &job.duration); err != nil {
+		if err := tx.QueryRowContext(ctx, claimQuery(objectID != "", order, ready), args...).Scan(&job.objectID, &job.derivation, &job.attempts, &job.orientation, &job.video, &job.duration); err != nil {
 			return err
 		}
 		job.attempts++
@@ -293,6 +283,31 @@ LIMIT 1`, args...).Scan(&job.objectID, &job.derivation, &job.attempts, &job.orie
 		return err
 	})
 	return job, err
+}
+
+// claimQuery selects the first job of derivation ?1 that is due at ?2, of the
+// original ?3 when ofObject.
+func claimQuery(ofObject bool, order, ready string) string {
+	first := func(due string) string {
+		if ofObject {
+			// A companion scan for this original can use the jobs primary key.
+			due += " AND j.object_id = ?3"
+		}
+		return `
+SELECT j.object_id, j.derivation, j.attempts, o.orientation, v.object_id IS NOT NULL AS video, IFNULL(v.duration, 0) AS duration, j.not_before
+FROM jobs j JOIN objects o ON o.id = j.object_id LEFT JOIN videos v ON v.object_id = j.object_id
+WHERE j.derivation = ?1 AND ` + due + ` AND (` + ready + `)
+ORDER BY ` + order + ` LIMIT 1`
+	}
+	const pending, expired = "j.state = 'pending' AND j.not_before <= ?2", "j.state = 'running' AND j.lease_until <= ?2"
+	jobs := first("((" + pending + ") OR (" + expired + "))")
+	if order == jobReadyOrder {
+		// Each state alone walks jobs_ready from the job due first and stops at
+		// the first one it may take. With both in one OR, SQLite reads and sorts
+		// the whole queue to return one row, for every photo of an import.
+		jobs = "SELECT * FROM (" + first(pending) + ") UNION ALL SELECT * FROM (" + first(expired) + ") ORDER BY not_before, object_id LIMIT 1"
+	}
+	return "SELECT object_id, derivation, attempts, orientation, video, duration FROM (" + jobs + ")"
 }
 
 // JobRecovery counts the jobs RecoverJobs put back in the queue.
