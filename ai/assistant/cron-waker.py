@@ -227,7 +227,12 @@ def run_cycle():
     fork = multiprocessing.get_context("fork")
     for account in accounts():
         worker = fork.Process(target=look, args=(account,))
-        worker.start()
+        try:
+            worker.start()
+        except OSError as error:
+            worker.close()
+            print(f"skipped {account}: {type(error).__name__}", file=sys.stderr, flush=True)
+            continue
         worker.join(ACCOUNT_TIMEOUT)
         if worker.is_alive():
             worker.kill()

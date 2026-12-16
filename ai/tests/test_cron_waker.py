@@ -257,6 +257,20 @@ class WakeTests(unittest.TestCase):
             self.assertTrue(self.starts(["a"], 0))
             self.assertTrue(self.starts(["a"], 1))
 
+    def test_failed_fork_does_not_skip_the_next_member(self):
+        with patch.object(waker, "accounts", return_value=["alice", "bob"]), patch.object(
+            waker.multiprocessing, "get_context"
+        ) as context, contextlib.redirect_stderr(io.StringIO()) as said:
+            worker = context.return_value.Process.return_value
+            worker.start.side_effect = [BlockingIOError(), None]
+            worker.is_alive.return_value = False
+            worker.exitcode = 0
+            waker.run_cycle()
+        self.assertIn("skipped alice: BlockingIOError", said.getvalue())
+        self.assertEqual(context.return_value.Process.call_args.kwargs["args"], ("bob",))
+        worker.join.assert_called_once_with(waker.ACCOUNT_TIMEOUT)
+        self.assertEqual(worker.close.call_count, 2)
+
     def test_one_members_failure_hang_or_death_does_not_skip_the_next(self):
         looked = Path(waker.STATE) / "looked"
 
