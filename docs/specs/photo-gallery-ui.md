@@ -150,6 +150,7 @@
 - 应用图标（2026-10-13 用户要求彩色平面简约风格）：白色平底，不加光泽与阴影；图形是一张珊瑚色照片斜叠在一张风景照后面，风景照里有蓝天、黄色太阳、青色山峰和绿色山丘，约占图标的七成（用户要求放大）。桌面、程序坞、启动器与窗口标题栏共用同一个图形，窗口标题栏里也是白色底（其他应用仍是深色底）。
 - 照片占据窗口主体：顶栏半透明悬浮在照片上方，显示当前位置、搜索、网格缩放和上传；照片从顶栏下方滚过。
 - 窄侧栏可收起：上方切换“我的图库”和“共享图库”，下面是图库（2026-10-20 前叫“照片”）、AI 聚合、回收站和相册列表；管理员只读查看成员时多出该成员图库；底部是本地 AI 进度。窗口宽度小于 720px 时侧栏默认收起。
+- 顶栏按实际剩余的宽度收起控件，侧栏停靠时也算在内，“上传”和选中照片后的操作不会被挤出窗口：放不下时先收起缩放滑条（保留放大、缩小按钮），“添加照片”只留图标；仍放不下时，搜索框和缩放换到第二行，选中后的操作只留图标。名称显示不全时，悬停可看全名。
 - 选中照片后，底部浮出操作栏；照片可以直接拖到侧栏的相册上。
 - 打开照片时从网格位置放大进入查看器，关闭时缩回原位；用户开启系统“减少动态效果”时不播放过渡动画。
 - 查看器在窄窗口中（2026-11-09）：窗口宽度小于 720px 时，信息栏在照片下方展开，占查看器高度的 55%，不再放在照片右侧；顶栏和左右切换按钮留在照片上，不压住信息栏。照片区域宽度不超过 480px 时，顶栏按钮缩小，“动态”只显示图标；标题宽度不足 140px 时，按钮换到标题下面一行。
@@ -263,7 +264,7 @@
 
 ## 验收证据
 
-- 前端：[`PhotosPanel.test.tsx`](../../web/src/photos/PhotosPanel.test.tsx)（时间线、上传、查看器、选择与批量操作、相册、回收站、AI 聚合首页与分组、两段式搜索结果、检测结果与找相似、以图搜图的选择/拖入/粘贴/失败重试/过期后重发、只读查看、服务不可用）、[`PhotosPanel.viewer.test.tsx`](../../web/src/photos/PhotosPanel.viewer.test.tsx)（查看器里的操作结果、打开在查看器与相册上的对话框）与 [`layout.test.ts`](../../web/src/photos/layout.test.ts)（等高行、时间线条目与分隔线）。
+- 前端：[`PhotosPanel.test.tsx`](../../web/src/photos/PhotosPanel.test.tsx)（时间线、上传、查看器、选择与批量操作、相册、回收站、AI 聚合首页与分组、两段式搜索结果、检测结果与找相似、以图搜图的选择/拖入/粘贴/失败重试/过期后重发、只读查看、服务不可用）、[`PhotosPanel.viewer.test.tsx`](../../web/src/photos/PhotosPanel.viewer.test.tsx)（查看器里的操作结果、打开在查看器与相册上的对话框）、[`useRowFit.test.tsx`](../../web/src/photos/useRowFit.test.tsx)（顶栏放不下时逐级收起）与 [`layout.test.ts`](../../web/src/photos/layout.test.ts)（等高行、时间线条目与分隔线）。
 - 后端：[按月时间线](../../internal/photos/timeline_test.go)、[月份计数与跨月回拨](../../internal/photos/timeline_months_test.go)、[搜索的两段与分页](../../internal/photos/search_test.go)、[AI 聚合与“分组不参与搜索”](../../internal/photos/ailabels_test.go)、[以图搜图](../../internal/photos/imagesearch_test.go)、[API](../../internal/photosapi/handler_test.go)（[以图搜图](../../internal/photosapi/imagesearch_test.go)）与 [OpenAPI 契约](../../internal/httpapi/openapi_test.go)。
 - 2026-10-10 在本地 systemd 环境（真实安装器、相册服务与 AI Worker，178 张测试照片）中用 Edge 无头浏览器以真实鼠标事件核对：Ctrl+滚轮缩放后指针下照片保持原位、框选与拖动勾选、拖到侧栏相册、拖入上传、查看器展开与收回动画、窄窗口布局。
 - 以图搜图，2026-10-13：
