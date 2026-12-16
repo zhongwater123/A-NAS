@@ -42,7 +42,8 @@ function stateOf(space: Space, data: SpaceData = {}): SpaceState {
   const schedule = data.scheduleError ? undefined : data.schedule;
   let tone: Tone = "idle";
   if (data.offline || (schedule?.enabled && schedule.lastRun?.status === "failed")) tone = "danger";
-  else if (schedule?.enabled) tone = "ok";
+  // A schedule protects nothing before its first snapshot.
+  else if (schedule?.enabled) tone = data.snapshots?.length === 0 ? "idle" : "ok";
   else if (data.snapshots?.length) tone = "attention";
   if (protectionReadState(data) === "unconfirmed" && tone !== "danger") tone = "attention";
   return { space, data, tone };
@@ -50,8 +51,17 @@ function stateOf(space: Space, data: SpaceData = {}): SpaceState {
 
 const kicker: Record<Tone, string> = { ok: "防误删已开启", attention: "部分开启", danger: "需要处理", idle: "未开启" };
 
+// firstSnapshotText says when the schedules take the first snapshot of names,
+// or of every space without names: 共享空间明天 03:00 拍第一份快照.
+function firstSnapshotText(names: string, nextRunAt: string | undefined): string {
+  if (!nextRunAt) return `${names}等待第一份快照`;
+  // 12 分钟后, 明天 03:00, 即将开始: a figure next to Chinese text gets a space.
+  const when = formatUntil(nextRunAt).replace(/^\d/, " $&").replace(/\d$/, "$& ");
+  return `${names}${when}拍第一份快照`.trimStart();
+}
+
 export function OverviewPage() {
-  const { spaces, data, navigate } = useBackup();
+  const { spaces, data, navigate, canManage, createSnapshot } = useBackup();
   const states = spaces.map((space) => stateOf(space, data[space.id]));
   const reads = states.map((state) => protectionReadState(state.data));
   const loading = reads.includes("reading");
@@ -63,6 +73,8 @@ export function OverviewPage() {
   // Only the spaces this person can set up are worth a button.
   const manageable = unscheduled.filter((state) => state.data.schedule?.canManage);
   const troubled = states.filter((state) => state.tone === "danger");
+  // Scheduled spaces that have no snapshot yet: nothing can be found there.
+  const waiting = scheduled.filter((state) => state.data.snapshots?.length === 0);
   // Totals, earliest/latest dates and coverage describe all spaces, not
   // the subset that happened to answer.
   const all = incomplete
@@ -79,6 +91,7 @@ export function OverviewPage() {
   const plans = new Set(scheduled.map((state) => describeSchedule(state.data.schedule!)));
 
   let tone: Tone;
+  let label = "";
   let headline: string;
   let detail: string;
   if (loading) {
@@ -97,6 +110,14 @@ export function OverviewPage() {
     tone = "danger";
     headline = "最近一次定时快照没有成功";
     detail = `${troubled.map((state) => spaceLabel(state.space)).join("、")}的定时快照失败：${runErrorText(troubled[0].data.schedule!)}。15 分钟后会自动重试。`;
+  } else if (waiting.length > 0 && scheduled.length === states.length) {
+    const some = waiting.length < states.length;
+    const names = some ? waiting.map((state) => spaceLabel(state.space)).join("、") : "";
+    const next = waiting.flatMap((state) => state.data.schedule?.nextRunAt ?? []).sort()[0];
+    tone = some ? "attention" : "idle";
+    label = some ? "部分空间还没有快照" : "还没有快照";
+    headline = firstSnapshotText(names, next);
+    detail = `第一份快照拍好之前，${some ? "那里" : ""}误删、改坏的文件不能从快照找回。`;
   } else if (scheduled.length > 0 && scheduled.length === states.length) {
     tone = "ok";
     headline = "误删、改坏的文件都能找回";
@@ -116,6 +137,8 @@ export function OverviewPage() {
       : "快照会定时冻结空间里的全部文件，之后误删、改坏的文件都能从中找回。";
   }
   const needsSchedule = !incomplete && manageable.length > 0 && !troubled.length;
+  const firstToTake =
+    incomplete || needsSchedule || troubled.length ? undefined : waiting.find((state) => canManage(state.space));
 
   return (
     <div className={styles.bkPage}>
@@ -130,7 +153,7 @@ export function OverviewPage() {
         <ProtectionRing states={loading ? [] : states} />
         <div className={styles.bkHeroCopy}>
           <span className={`${styles.bkHeroKicker} ${styles[tone] ?? ""}`}>
-            {loading ? "正在检查…" : unconfirmed && !offline ? "未确认" : kicker[tone]}
+            {loading ? "正在检查…" : unconfirmed && !offline ? "未确认" : label || kicker[tone]}
           </span>
           {loading ? (
             <div className={styles.bkSkeleton} aria-hidden="true">
@@ -208,6 +231,21 @@ export function OverviewPage() {
                   找回文件
                 </button>
               </>
+            ) : firstToTake ? (
+              <>
+                <button
+                  type="button"
+                  className={workspaceStyles.bkPrimary}
+                  onClick={() => createSnapshot(firstToTake.space)}
+                >
+                  <Camera />
+                  立即创建快照
+                </button>
+                <button type="button" className={workspaceStyles.bkSecondary} onClick={() => navigate("find")}>
+                  <FileSearch />
+                  找回文件
+                </button>
+              </>
             ) : (
               <>
                 <button type="button" className={workspaceStyles.bkPrimary} onClick={() => navigate("find")}>
@@ -224,7 +262,10 @@ export function OverviewPage() {
         </div>
       </section>
 
-      <Coverage protectedNow={all.length > 0} incomplete={incomplete} />
+      <Coverage
+        protectedNow={all.length > 0 && states.every((state) => state.data.snapshots?.length)}
+        partly={incomplete || all.length > 0}
+      />
 
       <div className={styles.bkSpaceGrid}>
         {states.map((state) => (
@@ -238,7 +279,7 @@ export function OverviewPage() {
 // Coverage says plainly what snapshots guard against and what they do not,
 // next to the status rather than at the bottom of the page, so "protected"
 // is never read as "backed up".
-function Coverage({ protectedNow, incomplete }: { protectedNow: boolean; incomplete: boolean }) {
+function Coverage({ protectedNow, partly }: { protectedNow: boolean; partly: boolean }) {
   const { navigate } = useBackup();
   return (
     <section className={styles.bkCoverage} aria-label="能防范什么">
@@ -249,7 +290,7 @@ function Coverage({ protectedNow, incomplete }: { protectedNow: boolean; incompl
           <p>
             {protectedNow
               ? "删掉的到“找回文件”恢复；改坏的文档，在文件管理中右键它，选“历史版本”换回。"
-              : incomplete
+              : partly
                 ? "有快照的空间可以找回误删、改坏的文件。各空间的状态请看下方。"
                 : "有了快照之后，就能找回误删、改坏的文件。"}
           </p>

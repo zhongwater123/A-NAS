@@ -508,7 +508,9 @@ function SidebarStatus({ spaces, data }: { spaces: Space[]; data: Record<string,
   const reading = reads.includes("reading");
   const failed = spaces.some((space) => data[space.id]?.schedule?.lastRun?.status === "failed");
   const scheduled = spaces.filter((space) => data[space.id]?.schedule?.enabled).length;
-  const tone = offline || unconfirmed || failed ? "warning" : !reading && scheduled === spaces.length ? "ok" : "idle";
+  // Scheduled is not yet protected: a space without a snapshot has nothing to find.
+  const protectedNow = scheduled === spaces.length && spaces.every((space) => data[space.id]?.snapshots?.length);
+  const tone = offline || unconfirmed || failed ? "warning" : !reading && protectedNow ? "ok" : "idle";
   const text = offline
     ? "数据卷离线"
     : unconfirmed

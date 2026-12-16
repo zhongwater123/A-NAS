@@ -317,6 +317,58 @@ describe("BackupCenter", () => {
     expect(await screen.findByRole("heading", { name: "定时快照" })).toBeTruthy();
   });
 
+  const tomorrow = new Date(2026, 9, 13, 3).toISOString();
+  it("does not call files recoverable before the first snapshot, and offers to take it", async () => {
+    const snapshots: Snapshot[] = [];
+    serve({
+      snapshots,
+      schedules: [
+        schedule(personal, { enabled: true, nextRunAt: tomorrow }),
+        schedule(shared, { enabled: true, nextRunAt: tomorrow }),
+      ],
+    });
+    server.use(
+      http.post("/api/v1/spaces/{spaceId}/snapshots", async ({ params, request, response }) => {
+        const taken = { ...manual, id: "snapshot:first", spaceId: params.spaceId, name: (await request.json()).name };
+        snapshots.push(taken);
+        return response(201).json(taken);
+      }),
+    );
+    const user = userEvent.setup();
+    render(<BackupCenter userId={owner} isAdmin />);
+    expect(await screen.findByRole("heading", { name: "明天 03:00 拍第一份快照" })).toBeVisible();
+    const hero = screen.getByRole("region", { name: "保护状态" });
+    expect(within(hero).getByText("还没有快照")).toBeVisible();
+    expect(within(hero).queryByText("防误删已开启")).toBeNull();
+
+    // With the personal space's taken, only the shared space is still waiting.
+    await user.click(within(hero).getByRole("button", { name: "立即创建快照" }));
+    const dialog = await screen.findByRole("dialog", { name: "创建快照" });
+    expect(within(dialog).getByText("个人空间")).toBeVisible();
+    await user.click(within(dialog).getByRole("button", { name: "创建快照" }));
+    expect(await within(hero).findByRole("heading", { name: "共享空间明天 03:00 拍第一份快照" })).toBeVisible();
+    expect(within(hero).getByText("部分空间还没有快照")).toBeVisible();
+    expect(within(screen.getByRole("region", { name: "能防范什么" })).queryByText("已防护")).toBeNull();
+    await user.click(within(hero).getByRole("button", { name: "立即创建快照" }));
+    expect(within(await screen.findByRole("dialog", { name: "创建快照" })).getByText("共享空间")).toBeVisible();
+  });
+
+  it("tells a member about the shared space's first snapshot without offering to take it", async () => {
+    serve({
+      snapshots: [nightly],
+      schedules: [
+        schedule(personal, { enabled: true, nextRunAt: tomorrow }),
+        // The server leaves the time out when it has none to give.
+        schedule(shared, { enabled: true, canManage: false }),
+      ],
+    });
+    render(<BackupCenter userId={owner} isAdmin={false} />);
+    expect(await screen.findByRole("heading", { name: "共享空间等待第一份快照" })).toBeVisible();
+    const hero = screen.getByRole("region", { name: "保护状态" });
+    expect(within(hero).queryByRole("button", { name: "立即创建快照" })).toBeNull();
+    expect(within(hero).getByRole("button", { name: "找回文件" })).toBeVisible();
+  });
+
   it.each([
     ["schedule only", false],
     ["snapshots and schedule", true],
@@ -398,6 +450,7 @@ describe("BackupCenter", () => {
       const user = userEvent.setup();
       render(<BackupCenter userId={owner} isAdmin />);
       expect(await screen.findByRole("heading", { name: "误删、改坏的文件都能找回" })).toBeVisible();
+      expect(within(screen.getByRole("region", { name: "能防范什么" })).getByText("已防护")).toBeVisible();
       const nav = screen.getByRole("navigation", { name: "备份中心导航" });
       await user.click(within(nav).getByRole("button", { name: "快照" }));
       await user.click(screen.getByRole("radio", { name: "共享空间" }));
