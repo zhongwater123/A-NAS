@@ -92,6 +92,10 @@
 - [2026-12-04：Venus 的生成与编排怎样做（#852）](2026-12-04-venus-generate.md)
 - [2026-12-11：Venus 体验与验收反馈：封面、选文件夹、自定义风格、导入歌试听与全屏](2026-12-11-venus-acceptance-feedback.md)
 - [2026-12-11：Venus 换曲库时，已开始生成的作品怎么办](2026-12-11-venus-catalog-replacement.md)
+- [2026-12-14：剪辑规划的材料由发起方放进消息：取法、消息怎样拼、大纲何时算收下、时限](2026-12-14-videocut-plan-materials-in-messages.md)（pending）
+- [2026-12-15：剪辑规划：一个部分给几个画面](2026-12-15-videocut-one-picture-a-shot.md)
+- [2026-12-15：剪辑规划：每条消息只放当前这一步的规则](2026-12-15-videocut-each-message-one-step.md)
+- [2026-12-15：剪辑规划：这一轮的任务编号和 token 怎样不经过模型](2026-12-15-videocut-round-credentials.md)
 
 ### 家庭待办
 

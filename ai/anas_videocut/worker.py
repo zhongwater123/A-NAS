@@ -32,11 +32,13 @@ Operations:
                 (clear) and call again. "pins" (#596) lists the film's slots
                 in order, each with the beat that leads it, for a film edited
                 after it was made.
+  retrieve      local JD ranking of the supplied catalogue descriptions and visual scores.
   likeness      how alike two beats look: arrays a and b (float32, n × d),
                 the window vectors each beat covers; answers the cosine of
                 their means (#596: which neighbour a deleted shot's slot goes
                 to).
-  plan          the request of a planning step: "step" pick or shots.
+  plan_brief    a planning step's data and exact schema: "step" pick or shots
+                (ops/brief.py).
   shots_answer  the second step's answer, back to lists.
 """
 
@@ -64,8 +66,8 @@ from .algo import (
     plan as planrules,
     quality as qualityrules,
 )
-from .algo.options import Case, CutOptions
 from .ops import brief, music as music_ops
+from .retrieval import retrieve
 
 log = logging.getLogger("anas_videocut")
 
@@ -287,20 +289,6 @@ def op_likeness(_request, arrays):
     return {"likeness": float(x @ y) / norm}
 
 
-def options(request):
-    return Case(**request["case"]), CutOptions(**request.get("options", {}))
-
-
-def op_plan(request, _arrays):
-    case, opts = options(request)
-    if request.get("step") == "pick":
-        system, user, schema = planrules.pick_request(case, opts, request["cards"], request["music"])
-        return {"system": system, "user": user, "schema": schema}
-    if request.get("step") == "shots":
-        return planrules.shots_request(case, opts, request["picked"], request["cards"], request["music"])
-    raise Refused("step is pick or shots")
-
-
 def spanned(cards):
     """The cards with each beat's span, which the plan's units read. The eighth version set them once a card was
     described (cards.beat_spans); the photo library keeps the reader's description as it is, without them."""
@@ -328,8 +316,8 @@ def op_shots_answer(request, _arrays):
     return {"raw": raw, "answer": answer}
 
 
-OPS = {"cards": op_cards, "quality_part": op_quality_part, "quality": op_quality, "catalog": op_catalog,
-       "clear": op_clear, "fill": op_fill, "plan": op_plan, "shots_answer": op_shots_answer, "music": music_ops.op_music,
+OPS = {"retrieve": retrieve, "cards": op_cards, "quality_part": op_quality_part, "quality": op_quality, "catalog": op_catalog,
+       "clear": op_clear, "fill": op_fill, "shots_answer": op_shots_answer, "music": music_ops.op_music,
        "plan_brief": op_plan_brief, "likeness": op_likeness}
 
 

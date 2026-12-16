@@ -2,7 +2,7 @@ import type { ReactNode } from "react";
 
 import type { Project } from "../../api/client";
 import { useCatalog } from "../../app/features";
-import { clock } from "../../lib/time";
+import { clock, knownLength } from "../../lib/time";
 import { messages } from "../../ui/messages";
 import styles from "./making.module.css";
 
@@ -24,7 +24,8 @@ const CUSTOM_SHOWN = 12;
  */
 export function SettingsReadOnly({ work }: { work: Project }) {
   const catalog = useCatalog().data;
-  const { song, aspect, style, styleText = "", filmDuration } = work.settings;
+  const { song, aspect, style, styleText = "" } = work.settings;
+  const filmDuration = knownLength(work.settings.filmDuration);
 
   return (
     <section className={styles.settings} aria-label={messages.makingInspector}>

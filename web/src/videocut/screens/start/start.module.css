@@ -8,14 +8,19 @@
 
 .panel {
   display: grid;
-  gap: var(--space-2);
   align-content: start;
 }
 
+/* The two lines over the panel, in the middle (PRD M1 “方案A居中导入”, 36
+   字号; the prototype's .s-hero): the second 12 under the first, the panel
+   40 under both. */
 .headline {
   margin: 0;
-  font-size: 28px;
-  font-weight: 600;
+  font-size: 36px;
+  font-weight: 400;
+  line-height: 1.25;
+  letter-spacing: -0.01em;
+  text-align: center;
 }
 
 .headline em {
@@ -29,32 +34,25 @@
   color: var(--vn-muted);
 }
 
-/* 选择文件夹 sits inside the empty panel, under 选择视频, as its own button:
-   one button may not hold another. */
-.empty {
-  position: relative;
+.subhead {
+  margin-top: var(--space-3);
+  font-size: var(--vn-text-14);
+  text-align: center;
 }
 
-.folder {
-  position: absolute;
-  bottom: var(--space-4);
-  left: 50%;
-  transform: translateX(-50%);
-}
-
+/* The empty panel (PRD M2-1, the prototype's .s-import .empty): 240 high,
+   what to do, what it takes and the buttons in its middle; a click anywhere
+   on it opens the picker. */
 .dropZone {
-  width: 100%;
-  padding-bottom: var(--space-6);
-  display: grid;
-  gap: var(--space-2);
-  place-items: center;
-  align-content: center;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
   height: 240px;
   border: 1px dashed var(--vn-line);
   border-radius: var(--radius-sm);
   background: var(--vn-surface);
   color: var(--vn-text);
-  font: inherit;
   cursor: pointer;
 }
 
@@ -63,8 +61,43 @@
   border-color: var(--vn-brand);
 }
 
+.dropZone strong {
+  font-size: var(--vn-text-16);
+  font-weight: 400;
+}
+
 .dropZone small {
+  margin-top: 6px;
   color: var(--vn-muted);
+  font-size: var(--vn-text-11);
+}
+
+/* 选择视频, 18 under the words (the prototype's 36 high button). */
+.dropZone .primary {
+  height: 36px;
+  margin-top: 18px;
+  padding: 0 18px;
+  font-size: var(--vn-text-14);
+}
+
+/* 选择文件夹: small underlined words close under 选择视频 (用户 12-16), 24
+   high to be clicked. */
+.folder {
+  height: 24px;
+  margin-top: 4px;
+  padding: 0 var(--space-2);
+  border: 0;
+  background: none;
+  color: var(--vn-text);
+  font: inherit;
+  font-size: var(--vn-text-12);
+  text-decoration: underline;
+  text-underline-offset: 3px;
+  cursor: pointer;
+}
+
+.folder:hover {
+  color: var(--vn-brand);
 }
 
 .primary {
@@ -213,7 +246,7 @@
   }
 
   .headline {
-    font-size: 20px;
+    font-size: 26px;
   }
 }
 
@@ -291,13 +324,16 @@
 
 .dropTarget {
   display: grid;
+  margin-top: 40px;
 }
 
-/* 删除作品's 正在处理的任务会停止。: a line of its own, smaller (M1-2). The
-   dialog's description is a paragraph, so a block span, not another one. */
+/* 删除作品's lines under what it asks (M1-2, the prototype's .lab and .sec):
+   what goes in grey, 正在处理的任务会停止。 smaller. */
+.deleteNote,
 .deleteBusy {
-  display: block;
-  margin-top: var(--space-1);
   color: var(--vn-muted);
-  font-size: var(--vn-text-12);
+}
+
+.deleteBusy {
+  font-size: var(--vn-text-11);
 }

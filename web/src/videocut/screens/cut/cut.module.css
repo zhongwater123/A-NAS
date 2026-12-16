@@ -15,24 +15,27 @@
 .download {
   min-height: 28px;
   border: 0;
-  border-radius: var(--radius-sm);
   font: inherit;
   white-space: nowrap;
   cursor: pointer;
 }
 
+/* 反馈 is the prototype's .btn.ghost: grey, a fill under the pointer. */
 .feedback {
-  padding: 0 var(--space-3);
+  padding: 0 10px;
+  border-radius: 4px;
   background: none;
-  color: var(--vn-text);
+  color: var(--vn-muted);
 }
 
 .feedback:hover:not(:disabled) {
   background: var(--vn-raised);
+  color: var(--vn-text);
 }
 
 .download {
   padding: 0;
+  border-radius: var(--radius-sm);
   background: none;
   color: var(--vn-text);
 }
@@ -44,9 +47,11 @@
 /* 导出 is an ActionButton (its minimum width keeps 导出 and 导出中 alike):
    button.export outranks its .action for the brand's fill. */
 button.export {
+  padding: 0 var(--space-3);
   border-color: transparent;
   background: var(--vn-brand);
-  color: #fff;
+  color: #141414;
+  font-weight: 500;
 }
 
 button.export:hover:not(:disabled) {
@@ -54,14 +59,18 @@ button.export:hover:not(:disabled) {
 }
 
 .feedback:disabled {
-  opacity: 0.4;
+  opacity: 0.35;
   cursor: default;
 }
+/* 分镜 scrolls inside its 12 px padding, so the bar is at the inspector's
+   edge (the prototype's .insp-body). Its head row is the prototype's
+   .clip-sub: 镜头 N · the part, and × to take the selection away. */
 .thisShot {
   display: grid;
   grid-auto-rows: min-content;
   gap: var(--space-3);
   min-height: 0;
+  padding: var(--space-3);
   overflow: auto;
 }
 
@@ -70,8 +79,17 @@ button.export:hover:not(:disabled) {
   margin: 0;
 }
 
+.shotHead {
+  display: flex;
+  gap: var(--space-2);
+  align-items: center;
+  min-height: 28px;
+}
+
 .thisShot h2 {
-  font-size: var(--vn-text-14);
+  flex: 1;
+  font-size: var(--vn-text-13);
+  font-weight: 500;
 }
 
 .candidates h3 {
@@ -80,12 +98,35 @@ button.export:hover:not(:disabled) {
   font-weight: 500;
 }
 
+.stillBox {
+  position: relative;
+}
+
 .still {
+  display: block;
   width: 100%;
   aspect-ratio: 16 / 9;
-  border-radius: var(--radius-sm);
+  border-radius: 4px;
   background: var(--vn-raised);
   object-fit: cover;
+}
+
+/* The range on the left, the length and the bars on the right, small white
+   text on the still, no block behind them (#clip-range, #clip-dur). */
+.stillFacts {
+  position: absolute;
+  right: var(--space-2);
+  bottom: 6px;
+  left: var(--space-2);
+  display: flex;
+  gap: var(--space-2);
+  margin: 0;
+  color: rgba(255, 255, 255, 0.8);
+  font-size: var(--vn-text-11);
+}
+
+.stillFacts > :first-child {
+  flex: 1;
 }
 
 .facts {
@@ -121,22 +162,36 @@ button.export:hover:not(:disabled) {
 .candidateGrid {
   display: grid;
   grid-template-columns: repeat(3, minmax(0, 1fr));
-  gap: var(--space-2);
+  gap: 6px;
 }
 
-.candidate {
+/* A candidate is the prototype's .cands .thumb: the frame, 3 px corners,
+   outlined in orange under the pointer. 分镜's show the frame alone; 助手's
+   search results keep their length under it in small grey (Reply).
+   button.candidate outranks ActionButton's .action. */
+button.candidate {
   display: grid;
-  gap: var(--space-1);
+  gap: 2px;
   min-width: 0;
-  padding: var(--space-1);
+  min-height: 0;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--vn-muted);
+  font-size: var(--vn-text-11);
 }
 
 .candidate img {
   width: 100%;
   aspect-ratio: 16 / 9;
-  border-radius: var(--radius-xs);
-  background: var(--vn-bg);
+  border-radius: 3px;
+  background: var(--vn-raised);
   object-fit: cover;
+}
+
+.candidate:hover:not(:disabled) img {
+  outline: 1px solid var(--vn-brand);
+  outline-offset: -1px;
 }
 
 /* 调整入点 (M7-2): the label and 源素材 on one row, the bar 28 high under
@@ -207,7 +262,11 @@ button.export:hover:not(:disabled) {
    wide over the page's backdrop (the prototype's #dlg-add): a head row with
    the shot it fills and 关闭, then the days, each a date column and a grid
    of six, the list scrolling past 360 high (.addday, .addgrid). */
+/* The prototype's #btn-add-clip: a + before the words. */
 .addFootage {
+  display: inline-flex;
+  gap: 6px;
+  align-items: center;
   justify-content: center;
 }
 
@@ -421,25 +480,37 @@ button.export:hover:not(:disabled) {
   outline-offset: -1px;
 }
 
-/* 撤销、重做、刷新 (M6-5): three icons in the top bar. */
+/* 撤销、重做、刷新 (M6-5): the prototype's #hist, a 1 × 20 divider then
+   three 28 px ghost icon buttons (ui/venus.module.css .iconButton) 8 apart. */
 .history {
   display: flex;
-  gap: 2px;
+  gap: var(--space-2);
   align-items: center;
+}
+
+.history::before {
+  width: 1px;
+  height: 20px;
+  margin: 0 6px;
+  background: var(--vn-line);
+  content: "";
 }
 
 /* AI 助手 (M8): the conversation scrolls between its title and the box;
    the member's lines on the right, the replies on the left, each with its
    赞 and 踩 under it (prototype .msg-u, .msg-a, .fb, .fbpanel). */
+/* As the prototype's #insp-ai: the title and the conversation scroll
+   inside a 12 px padding; 针对第 N 镜 (28 high) and the box (40 high) run
+   edge to edge under it, each with a line above. */
 .assistant {
   display: grid;
   grid-template-rows: auto minmax(0, 1fr) auto auto;
-  gap: var(--space-2);
   min-height: 0;
 }
 
 .assistant h2 {
   margin: 0;
+  padding: var(--space-3) var(--space-3) 0;
   font-size: var(--vn-text-14);
 }
 
@@ -448,6 +519,7 @@ button.export:hover:not(:disabled) {
   flex-direction: column;
   gap: 10px;
   min-height: 0;
+  padding: var(--space-3);
   overflow: auto;
 }
 
@@ -597,6 +669,7 @@ button.export:hover:not(:disabled) {
   align-items: center;
   min-height: 28px;
   margin: 0;
+  padding: 0 var(--space-3);
   border-top: 1px solid var(--vn-line);
   color: var(--vn-muted);
   font-size: var(--vn-text-11);
@@ -604,8 +677,13 @@ button.export:hover:not(:disabled) {
 
 .box {
   display: flex;
-  gap: var(--space-2);
+  gap: 6px;
   align-items: center;
+  height: 40px;
+  /* No padding above and below: the 32 px input centred in the 39 px left
+     under the line (the prototype's 4 px would leave 31 and push it over). */
+  padding: 0 var(--space-3);
+  border-top: 1px solid var(--vn-line);
 }
 
 .box input {
@@ -613,8 +691,8 @@ button.export:hover:not(:disabled) {
   min-width: 0;
   height: 32px;
   padding: 0 10px;
-  border: 1px solid var(--vn-line);
-  border-radius: var(--radius-sm);
+  border: 1px solid var(--vn-line-2);
+  border-radius: 4px;
   background: var(--vn-bg);
   color: var(--vn-text);
   font: inherit;

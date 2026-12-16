@@ -418,7 +418,7 @@ videocut/
 | `quality` | 相册 | 一张卡片的全部位移与各帧数值 | 模糊、抖动、遮挡、失焦与不可用原因 | `domain/picture.py`、`domain/quality.py` |
 | `catalog` | 剪辑中心 | 卡片、描述、画质、选项 | 可用卡片的目录文本 | `domain/catalog.py` |
 | `music` | 剪辑中心 | allin1 的结构（节拍、重拍、段落与标签）、响度序列、目标秒数、起点 | 选段、音乐段落、小节槽 | `domain/music.py` |
-| `plan` | 剪辑中心 | 目录、音乐段落、要求、顺序；第二步再加第一步的答案 | 一步规划的数据、这一轮的精确 Schema 与规则模板的版本；规则本身见“规划” | `domain/plan.py`（`pick_request`、`shots_request`）、`domain/prompts.py`、`domain/music.py` 的音乐说明 |
+| `plan_brief` | 剪辑中心 | 目录、音乐段落、要求、顺序，Venus 的 `venus`、重剪的 `change` 与 `base`；第二步再加第一步的答案 | 一步规划的数据与这一轮的精确 Schema；规则不在这里，见“规划” | `domain/plan.py`（`pick_request`、`shots_request` 的 Schema 与数据，拼文字的部分 #1178 删掉）、`domain/music.py` 的音乐段落 |
 | `shots_answer` | 剪辑中心 | 第二步的答案 | 整理后的镜头 | `domain/plan.py` |
 | `fill` | 剪辑中心 | 大纲、镜头、卡片、槽、窗口向量、已知的无遮挡区间；可选的 `pins`（按成片顺序列出每个槽与钉住的节拍，#596） | 时间线（每个镜头的起止帧）与没填满的槽；或者 `need`：还缺哪一段的无遮挡区间 | `domain/fill.py` |
 | `likeness` | 剪辑中心 | 两个节拍各自覆盖的窗口向量 | 两组均值的余弦（#596：删除一镜时选哪一边延长） | 新增，第八版没有 |
@@ -563,33 +563,38 @@ videocut/
 - 套接字：systemd 的 `anas-videocut-assistant.socket` 持有宿主机上的 `/run/a-nas-videocut-assistant/assistant.sock`，权限 0666，所在目录只有 root 能进；只绑定进规划进程，在沙箱里是 `/run/anas-assistant-videocut/videocut.sock`。
 - 剪辑中心用 `SO_PEERCRED` 取得对端 UID，经 Host Agent 按 UID 认出在用的账号，只回答这位成员自己的任务。UID 0 的对端（规划发起方）用 `X-A-NAS-Account` 指明成员。
 - 套接字上有两类调用：MCP 服务器的工具（下表，`/v1/tools/*`），和规划发起方的 `claim`、`started`、`abandon`、`end`（`/v1/rounds/*`）。
-- 同一个 UID 在沙箱里还能用终端（成员平时的 VNAS），所以工具调用要带着进行中那一轮的 token，套接字还限制请求大小（80 KiB）与频率（每位成员每秒 5 次，突发 20 次）。
+- 同一个 UID 在沙箱里还能用终端（成员平时的 VNAS），所以工具调用要带着进行中那一轮的 token。token 由规划发起方交给规划实例里的 MCP 服务器，不进提示词，平时的 VNAS 读不到（[决定](../decisions/2026-12-15-videocut-round-credentials.md)）。套接字还限制请求大小（80 KiB）与频率（每位成员每秒 5 次，突发 20 次）。
 
 | 工具 | 输入 | 输出 |
 |---|---|---|
-| `videocut_brief`（`readOnlyHint`） | `jobId`、`attemptToken` | 第一步的数据（卡片目录、音乐段落、成员的要求）与这一轮的精确 Schema |
-| `videocut_submit_outline` | `jobId`、`attemptToken`、大纲 | `accepted`，附下一步该调什么；或 `rejected` 与原因，让模型改了再交 |
-| `videocut_shots_brief`（`readOnlyHint`） | `jobId`、`attemptToken` | 第二步的数据（按收下的大纲生成的画面与可选节拍）与精确 Schema；大纲还没收下时回答“先交大纲” |
-| `videocut_submit_shots` | `jobId`、`attemptToken`、镜头 | 同 `videocut_submit_outline`；还有方案要规划时回答 `next_plan`，全部收下时回答“做完了，只回答 [SILENT]” |
+| `videocut_submit_outline` | 大纲（`answer`）；`jobId`、`attemptToken` 由 MCP 服务器带上 | `accepted`（“大纲已收下”），或 `rejected` 与原因。回答只报结果，接下来做什么写在第一条消息的“工具的回答”（`plan-common.md`，[#1179](https://github.com/zhongwater123/A-NAS/issues/1179)） |
+| `videocut_submit_shots` | 镜头（`answer`），同上 | 同 `videocut_submit_outline`；还有方案要规划时回答 `next_plan`（“还有下一版”），全部收下时回答 `accepted`（“全部方案都已收下”） |
+
+两步的数据与精确 Schema 不是模型调工具取的：规划发起方在同一个套接字上调 `/v1/tools/brief`（第一步：卡片目录、音乐段落、成员的要求）与 `/v1/tools/shots-brief`（第二步：按收下的大纲生成的画面与可选节拍；大纲还没收下时回答 `outline_first`），放进发给模型的消息（[决定记录](../decisions/2026-12-14-videocut-plan-materials-in-messages.md)）。
 
 - **一轮规划两个方案**：一次生成只用掉规划授权 5 轮中的 1 轮。
-  - 工具作用于“当前方案”：第一个还没存进相册、第二步还没有答案的方案；按 `plan_answers` 判断，不看 `plans`，因为模型交完方案一时任务可能还没来得及取走。方案一的镜头收下、后面还有方案时回答 `next_plan`，同一次调用重试也得到同样的回答；模板要求模型回到 `videocut_brief` 做下一版。
+  - 工具作用于“当前方案”：第一个还没存进相册、第二步还没有答案的方案；按 `plan_answers` 判断，不看 `plans`，因为模型交完方案一时任务可能还没来得及取走。方案一的镜头收下、后面还有方案时回答 `next_plan`，同一次调用重试也得到同样的回答；发起方随后取下一版第一步的材料，再发一条消息。
   - 方案二的输入键：第一步是 `planKey(方案一第一步的键, 2)`，第二步仍是 `shotsKey(本方案第一步的键, 本方案的大纲)`。任务的步骤与工具用同一对函数，所以答案存进 `plan_answers` 的键就是步骤要找的键。
-  - brief：第一步的 brief 两个方案相同，存在方案一的键下，只做一次；第二步的按各自的键存。方案二的 `videocut_brief` 在返回前另拼上 `plan` 与 `earlierOutlines`（方案一收下的大纲），让它换一种讲法；这两项不存进 `plan_briefs`。
+  - brief：第一步的 brief 两个方案相同，存在方案一的键下，只做一次；第二步的按各自的键存。方案二第一步的 brief 在返回前另拼上 `plan` 与 `earlierOutlines`（方案一收下的大纲），让它换一种讲法；这两项不存进 `plan_briefs`。
   - 一轮的身份只记方案一第一步的键（`rounds.input_key`），领取时也按它连接 `steps`。
   - 这一轮在方案二交齐之前结束：方案一照常往下做、存进相册，1 分钟后自动再要一轮，只规划方案二（2026-11-25 用户[决定](../decisions/2026-11-25-montage-planning-retries.md)；原来按 #514 停下等成员）。
-- **答案的上限**写在 brief 的 Schema 里，模型交之前就知道：每个方案的场景数等于段落数（`prefixItems`，`items: false`）；文字答案每项最多 120 字，全部文字最多 1,500 字，枚举不计（[#607](https://github.com/zhongwater123/A-NAS/pull/607)）。
+- **答案的上限**模型交之前就知道：每个方案的场景数等于段落数，写在 brief 的 Schema 里（`prefixItems`，`items: false`）；文字的上限写在提示词里，由 `checkAnswer` 检查：大纲的 `design` 最多 300 字，其余每项最多 120 字，全部文字最多 1,500 字，枚举不计（[#607](https://github.com/zhongwater123/A-NAS/pull/607)）。Schema 表达不了的两条也由 `checkAnswer` 检查（`outlineRepeats`，[#1179](https://github.com/zhongwater123/A-NAS/issues/1179)）：大纲所有画面的 `query` 互不重复（去掉首尾空白后比较），一张卡片只放进一个画面（同一个画面里写两遍不算；目录里的卡片比段落少时不查这一条，因为每段至少要一个有卡片的画面，不重复用就交不出合格的大纲）；不合格的原因写明重复的位置和它第一次出现的位置。提示词里仍写着这两条（规则 8、9）。`design` 原来也是 120 字，评测中 48 轮有 27 次因它超字数被退回，2026-12-12 维护者放宽到 300 字（[#1136](https://github.com/zhongwater123/A-NAS/issues/1136)）。
 
 **规则、数据与 Schema 分开**
 - 第八版的提示词把规则和数据写在一起，Schema 又按每个任务动态生成：卡片 ID 是枚举，段落数固定，第二步的画面和可选节拍取决于第一步的答案。交给 VNAS 时拆成三样：
   - **规则**：与答案无关的说明，即第八版两步的 system 文字、体裁规则、开头结尾与音乐结构的规则，写进这次对话的提示词，一开始就给出。Hermes 把所有 MCP 工具的结果都包成“不可信数据”交给模型，规则放在工具结果里会被当成数据。
-  - **数据**：卡片目录、音乐段落、成员的要求、第二步的画面与节拍，由两个 brief 工具在需要时返回。
-  - **精确 Schema**：这一轮的枚举与数量限制也由 brief 工具返回。submit 工具的 inputSchema 只写通用结构，精确校验在剪辑中心做。
-- **规则是固定的模板**：源文件在 `ai/anas_videocut/prompts/`，按版本命名（现在是 `plan-v2.md`，一轮规划两个方案；工具名写全 `mcp__videocut__` 前缀）；软件包只把它装进规划进程读的 `/usr/lib/a-nas/assistant/videocut-prompts/`，不装进计算 Worker 的 `/usr/lib/a-nas/ai/anas_videocut/`（Worker 不读模板）。规划发起方按领取回答里的模板版本选取，只填进经过校验的几项：轮次与任务编号、token、目标秒数。所以剪辑中心决定不了提示词；它被攻破时还能经工具结果诱导模型，剩下的风险见“规划授权”。
-- 拆分改变了第八版的提示词，所以规划不在黄金比对之内，靠固定样本上的人工对比验收（规格的“剪辑行为迁移”）。
-- 后台对话里没有人回答审批，规划发起方对审批请求一律答拒绝。提示词仍要求不把描述写进记忆。
+  - **数据**：卡片目录、音乐段落、成员的要求、第二步的画面与节拍，由规划发起方在需要时向剪辑中心取（两个 brief 路由），圈在 `<videocut_data>` 块里放进消息，声明是素材，不是指令。
+  - **精确 Schema**：这一轮的枚举与数量限制也在 brief 里，随数据放进消息。submit 工具的 inputSchema 只写通用结构，精确校验在剪辑中心做。第一步的卡片 ID 只在 `$defs` 写一次，各段用 `$ref` 引用（[#1136](https://github.com/zhongwater123/A-NAS/issues/1136)）；Schema 只在 brief 里，不进工具的 inputSchema，不受模型服务对 `$ref` 的限制。
+- **规则是固定的片段**：源文件在 `ai/anas_videocut/prompts/`，每段只写一次（[#1178](https://github.com/zhongwater123/A-NAS/issues/1178)）。领取回答里的模板名是“模式-v版本”：`two_versions-v3`（首版，一轮两个方案）、`recut-v3`（重剪）、`venus-v3`（Venus），版本号只数同一模式的改动（v2 是 [#1179](https://github.com/zhongwater123/A-NAS/issues/1179) 按规格改动 6 改写的规则，v3 是 [#1180](https://github.com/zhongwater123/A-NAS/issues/1180) 去掉任务编号与 token）。规划发起方（`ai/assistant/videocut-planner.py` 的 `MESSAGES`）按顺序拼每条消息，段与段空一行，模式没有的段跳过。**每条消息只放当前这一步的规则和样例，最后一行写明现在只做哪一步、用哪个工具交**（[2026-12-15 用户的决定](../decisions/2026-12-15-videocut-each-message-one-step.md)）：
+  - 第一条（第一步）：`plan-common.md`（角色、术语、做法和每种工具回答之后做什么，整轮只说这一次）、出两版的 `versions`、`length`（目标秒数；它之前的文字各轮相同，能进缓存）、第一步的材料、重剪的 `recut`、`plan-step-1.md`、`plan-sample-outline.md`（一份虚构的合格方案的大纲）、`now_outline`。
+  - 第二条（第二步）：`plan-shots.md`、第二步的材料、重剪的 `recut_shots`、`plan-step-2.md`（含冲突时的取舍）、`plan-sample-shots.md`（同一份方案的节拍）、`now_shots`。
+  - 出两版的下一版：`plan-next.md`、材料、`now_outline`；然后 `plan-shots-again.md`、材料、`now_shots`。规则前两条给过，只指回去。一轮从第二版开始时，第二步仍用第二条的拼法。
 
-**校验错误怎样退回**：服务器用低层的 `Server` 实现，参数在工具里自己校验，不合格时返回普通结果 `status: "rejected"`，不用 `isError`。原因是 Hermes 把 `isError` 计入熔断：连续 3 次后，这个服务器 60 秒内的调用一律不可达（[Hermes 研究](../research/hermes-agent-runtime.md)）。剪辑服务回答 400 时，MCP 服务器也把它转成 `rejected`。
+  规则编号 1–34 各模式相同，模式只换某一条的内容；工具的回答只报结果，接下来做什么只写在消息里。片段里的 `$名字` 由模式自己的文件（`plan-two-versions.md`、`plan-recut.md`、`plan-venus.md`）里的同名一段填，没写的用 `plan-defaults.md` 的；`plan-defaults.md` 的开头写着怎样拼。工具名写全 `mcp__videocut__` 前缀。软件包只把它们装进规划进程读的 `/usr/lib/a-nas/assistant/videocut-prompts/`，不装进计算 Worker 的 `/usr/lib/a-nas/ai/anas_videocut/`（Worker 不读规则，按请求里的 `venus`、`change` 给数据）。发起方只认自己有的模板名，只填进经过校验的两项：目标秒数和材料。所以剪辑中心决定不了提示词；它被攻破时还能经工具结果诱导模型，剩下的风险见“规划授权”。模板名、各模式的请求带哪几项、只有哪个模式的数据带哪几项，写在 [`plan-templates.json`](../../internal/videocut/domain/testdata/plan-templates.json)，剪辑中心、发起方与计算 Worker 的测试都读它（[跨进程契约](../development/testing.md#跨进程契约)）。
+- 拆分改变了第八版的提示词，所以规划不在黄金比对之内，靠固定样本上的人工对比验收（规格的“剪辑行为迁移”）。
+- 后台对话里没有人回答审批，规划发起方对审批请求一律答拒绝，只有 MCP 服务器问“是不是这一轮的”例外。提示词仍要求不把描述写进记忆。
+
+**校验错误怎样退回**：服务器用低层的 `Server` 实现，参数在工具里自己校验，不合格时返回普通结果 `status: "rejected"`，不用 `isError`。原因是 Hermes 把 `isError` 计入熔断：连续 3 次后，这个服务器 60 秒内的调用一律不可达（[Hermes 研究](../research/hermes-agent-runtime.md)）。剪辑服务回答 400 时，MCP 服务器也把它转成 `rejected`。第二步的答案把 `unmet` 写进了 `parts` 里时，MCP 服务器先把它挪出来再交，其他写法不动（[决定](../decisions/2026-12-15-videocut-round-credentials.md#程序纠正放错位置的-unmet)）。
 
 ### 规划授权
 
@@ -624,7 +629,7 @@ videocut/
 
 ### 去重与结果关联
 
-- `attemptToken` 在领取这一轮时生成，记进 `rounds`；规划发起方把它填进提示词，模型调工具时带上。没有进行中的一轮时，`brief` 和 `submit` 都拒绝。
+- `attemptToken` 在领取这一轮时生成，记进 `rounds`；规划发起方把它交给规划实例里的 MCP 服务器，由服务器在交答案时带上，模型看不到（[决定](../decisions/2026-12-15-videocut-round-credentials.md)）。没有进行中的一轮时，`brief` 和 `submit` 都拒绝。
 - 每一步只收第一份通过校验的答案，后来的提交回答“已收下”，不覆盖。
 - 一轮结束（报告结束、作废或超时）后，带这一轮 token 的答案回答“这一轮已结束”。
 - 剪辑中心在等待规划时重启：一轮进行中就不另开新的一轮，直到它结束或超时。这样不会重复调用模型，满足 #514“调用成功但本地提交中断，不能无条件再次触发模型调用”的要求。
@@ -710,8 +715,8 @@ videocut/
 |---|---|---|
 | 素材范围 | 项目的素材集合非空；只用 `project_assets` 里的视频；选中为空时不会退回“全部” | 请求回答 400 |
 | 歌曲 | 见“配乐”的“不可用” | 这首歌不可选，写明原因 |
-| 第一步答案 | 符合 Schema；段落数与音乐段落一致；引用的卡片都在本次目录里；文字字段（例如素材里找不到的内容）每项不超过 80 字，合计不超过 2 KiB | `rejected` 退回给 VNAS 改；连续 3 次不合格则 `needs_input(plan_invalid)` |
-| 第二步答案 | 符合 Schema；节拍属于所引用的卡片 | 同上 |
+| 第一步答案 | 符合 Schema；段落数与音乐段落一致；引用的卡片都在本次目录里；`design` 不超过 300 字，其余文字字段每项不超过 120 字，合计不超过 1,500 字；所有画面的 `query` 互不重复；一张卡片只放进一个画面（卡片比段落少时不查） | `rejected` 退回给 VNAS 改；连续 3 次不合格，这一轮结束，任务另起一轮规划 |
+| 第二步答案 | 符合 Schema；节拍属于所引用的卡片；文字字段每项不超过 120 字 | 同上 |
 | 时间线 | 每个镜头的起止有限、起点小于终点、不超出原片时长；引用属于本项目；槽位不重叠；各镜头帧数之和等于音乐选段的帧数；没有空槽；镜头不超过 100 个（`assemble` 上限的前提） | `failed`，不渲染，不报成功 |
 | 要求 | 不超过默认规则的字数上限 | 请求回答 400 |
 | 成片 | 时长与时间线一致（误差 ≤ 0.1 秒）；1920×1080；30 帧；有音轨 | `failed`，丢弃文件 |
@@ -917,8 +922,8 @@ web/src/videocut/
 - 粗预览的片段随修改稿一起回答：没改过的槽取版本时间线里的镜头，改过的槽取所选节拍的起点与一个槽长。没改过的槽从版本镜头的起点按原速放这一镜的长度，镜头在版本里放慢过、或并了被删镜头的槽时会比卡片剩下的长，这时只放到卡片结尾（也不过视频结尾）。镜头清单的原片起止取同一段。
 
 **候选**：`GET /drafts/{id}/candidates?shot=&q=&size=&scene=&landscape=`
-- 依次是同一张卡片里没用到的节拍、`shots` 步骤结果里这个画面的备用节拍、`searchWindows` 的结果。`q` 去掉首尾空白再算字数，和相册一样；写了 `q` 时最多列 60 个；没写 `q` 时不调搜索，按拍摄先后列出筛选下的全部节拍。搜不了时的错误码与重洗相同。
-- 窗口换算成节拍：节拍的分数取它覆盖的窗口里最高的一个（同原型），只用来排序，不设门槛。
+- 依次是同一张卡片里没用到的节拍、`shots` 步骤结果里这个画面的备用节拍、检索或浏览的结果。`q` 去掉首尾空白再算字数，和相册一样；写了 `q` 时最多列 6 个；没写 `q` 时不调搜索，按拍摄先后列出筛选下的全部节拍。搜不了时的错误码与重洗相同。
+- 文字搜索用[三路检索与统一校准](videocut-jd.md)，分数为 RRF 融合分。先去掉已列出的候选，按景别、场景和方向过滤，再用逻辑回归逐条筛选，最后截取前六：删掉的位置由后面的相关片段补上，与助手的“找片段”相同。
 - 景别取节拍描述的 `shot_size`，场景取卡片描述的 `scene`；筛选都在剪辑中心做，不进相册的检索。回答附场景的列表与个数。
 - 每个候选标明够不够长、已用在第几镜、横竖。
 
@@ -949,7 +954,7 @@ web/src/videocut/
 **重剪的规划**
 - `POST /versions/{id}/recut` 加进 `protocol.PlanningRoutes`，成为第五条登记规划授权的请求，行为与另外四条相同（见“规划授权”）。
 - brief 多两项：`base` 是来源版本收下的大纲与镜头，`edit` 版本取它所来自的规划，手动改的镜头不带；`change` 是这句话。`base` 取两步规划交回的原文，带各部分与各画面的衔接（`link`）；上一次没找到的内容（`unmet`）不带，由新的一轮自己写。卡片号按视频在任务里的先后编号（`v{n}-{序号}`），重剪任务移除了视频、或视频重新分析过时，卡片重新编号，`base` 里的旧编号会指向别的画面。所以建任务时同时记下 `base` 用到的每张卡片在视频里的位置（`settings_json` 的 `recut.cards`：视频、起止与各节拍的时刻），到出 brief 时按这一次的目录对齐：同一个视频里同一位置的卡片还在，就换成它现在的编号；不在了（视频已移除，或重新切过、重新描述过），就从大纲各场的 `cards` 与各画面的 `beats` 里去掉，一场或一个画面一张都不剩时去掉这一项，模板写明这时照它的 `query`、`shows` 与 `link` 从这一次的卡片里重新挑，其余照 `base` 保留（[`recut.go`](../../internal/videocut/app/recut.go) 的 `alignBase`）。重剪要等素材分析做完才出 brief，所以正在分析的素材也按做完后的卡片对齐。
-- 模板 `plan-v3.md` 是 `plan-v2.md` 的重剪版：两步的规则与 v2 逐字相同（[`test_videocut_worker.py`](../../ai/tests/test_videocut_worker.py) 的 `test_the_recut_template_starts_from_base_and_changes_only_what_change_asks` 断言），去掉了出两版、换一种讲法的流程（只出一版），写明 `change` 只当作剪辑要求读，并加“重剪”一节的五条：`change` 没提到的部分、画面、卡片与节拍照 `base` 保留，顺序不变；要改的地方按规则重新安排，可以调整紧挨着的一两个画面；`design` 照 `base` 写，再加一句说明改了什么；要的内容卡片里找不到时照 `base` 保留并写进 `unmet`；`base` 里不合现在规则的地方照规则改。第二步的数据照旧等大纲交回后才给。规划发起方按领取回答里的模板名加载 `<模板>.md`，v2 与 v3 都随软件包装进 `videocut-prompts`，一个任务用哪个由剪辑中心按任务种类给出（生成 v2，重剪 v3）。
+- 重剪的模板 `recut-v3` 和首版共用两步的规则（[`test_videocut_planner.py`](../../ai/tests/test_videocut_planner.py) 的 `test_a_recut_starts_from_base_with_the_same_steps_rules` 断言），没有出两版、换一种讲法的流程（只出一版），写明 `change` 只当作剪辑要求读，并加“重剪”一节（`plan-recut.md`）的五条：`change` 没提到的部分、画面、卡片与节拍照 `base` 保留，顺序不变；要改的地方按规则重新安排，可以调整紧挨着的一两个画面；`design` 照 `base` 写，再加一句说明改了什么；要的内容卡片里找不到时照 `base` 保留并写进 `unmet`；`base` 的画面没有卡片或节拍（原来的视频已经移除或重新分析过）时重新挑。顾不全时先满足这一步的规则和 Schema（`base` 里不合现在规则的地方照规则改），再是 `change`，最后是 `base`。第二步的数据照旧等大纲交回后才给。一个任务用哪个模板由剪辑中心按任务种类给出（`templateOf`：生成 `two_versions-v3`，重剪 `recut-v3`，Venus `venus-v3`）。
 - 这句话照“一句话要求”限 200 字：服务端只查它不为空、不超过 200 字（[`recut.go`](../../internal/videocut/app/recut.go)）。“不支持的要求”的词表只在网页里（[`words.ts`](../../web/src/videocut/lib/words.ts) 的 `limitsOf`，写要求的页面在输入框下提示，不拦着继续），而重剪还没有网页入口，所以现在没有哪一处拿这句话对词表。[ADR 0039](../adr/0039-edit-montage-films-as-server-side-drafts-saved-as-new-versions.md) 第 7 项要它也过词表，这一条还没做，随新界面的 ADR 定在哪一侧做（[#632](https://github.com/zhongwater123/A-NAS/issues/632)）。
 
 **缩略图**：`GET /projects/{id}/frames/{assetId}?t=<毫秒>`

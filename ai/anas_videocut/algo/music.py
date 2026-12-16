@@ -4,8 +4,6 @@
 """
 
 import itertools
-import statistics
-from pathlib import PurePath
 
 import numpy as np
 
@@ -77,23 +75,6 @@ def from_structure(st: dict, rms: np.ndarray, times: np.ndarray, target: float) 
     return {"song": st["song"], "tempo": st["bpm"], "bar": round(bar, 2), "structure": st["segments"],
             "excerpt": [round(start, 2), round(end, 2)], "seconds": round(end - start, 2),
             "parts": parts(segs, i, j, start, end, bars)}
-
-
-def music_note(m: dict) -> str:
-    """第一步读到的音乐段落和对各段的要求。"""
-    lines = [f"成片配乐：{PurePath(m['song']).stem}，取其中 {m['seconds']:.0f} 秒，按音乐分成 {len(m['parts'])} 段，"
-             "成片的部分和音乐段一一对应；镜头由程序卡在音乐的小节上切："]
-    for n, part in enumerate(m["parts"], 1):
-        sl = [b - a for a, b in part["slots"]]
-        lines.append(f"第 {n} 段 {part['start']:.0f}–{part['end']:.0f} 秒，{part['level']}，能放 {len(sl)} 个镜头（每个约 {statistics.median(sl):.1f} 秒）")
-    lines += ["- 进入高潮段前的最后一个画面处在“还没”的状态：人正要到达某处但还没到；镜头在往前冲或往上升；"
-              "画面被挡住、被框住、很窄；人在准备或期待；动作在加速或悬在半空；从暗到亮、从小到大的前一刻。"
-              "高潮段的第一个画面紧接着放全片最开阔、最宏大的全景或远景，作为释放；",
-              "- 高潮段的第一个画面必须是全景或远景；高潮段全部用全景、远景和宏大的场面；",
-              "- 高潮段的宏大场面要多样，同一类景物的画面不超过三个；",
-              "- 音乐段落的交界就是换场景的地方，过渡画面放在交界处；高潮段只放最精彩的画面，不放过渡画面；",
-              "- 每部分的画面个数不超过这一段能放的镜头数。"]
-    return "\n" + "\n".join(lines) + "\n"
 
 
 TAKE_MOST = 6.0     # 秒：高潮段一个镜头最长（和 plan.CAP 相同）

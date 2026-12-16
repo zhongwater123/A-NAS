@@ -28,12 +28,15 @@ const (
 )
 
 // Limits of an answer's text (docs/architecture/videocut-center.md, 校验).
-// The prompt (plan-v2.md) says the same: 120 characters a field, 1,500 in
-// all of an outline, card and beat names not counted. Bytes undercounted
-// Chinese threefold: 2 KiB was about 680 characters, less than an outline of
-// four parts needs.
+// The prompts (plan-step-1.md, plan-step-2.md) say the same: 120 characters a
+// field, 300 for an outline's design, 1,500 in all of an outline, card and
+// beat names not counted. Bytes undercounted Chinese threefold: 2 KiB was
+// about 680 characters, less than an outline of four parts needs. design asks
+// for the whole film in 2–3 sentences: at 120 characters it was refused in 27
+// of 48 evaluation rounds (#1136), so the maintainer allowed 300.
 const (
 	maxAnswerRunes = 120
+	maxDesignRunes = 300
 	maxAnswerText  = 1500
 	maxAnswerBytes = 64 << 10
 )
@@ -50,12 +53,16 @@ const (
 	ToolNextPlan = "next_plan"
 )
 
+// toolMessages say what happened, never what to do next: the planning's
+// messages say that, once (plan-common.md, 工具的回答; docs/specs/
+// videocut-plan-prompt.md, 改动 6). A 方案 with another to come is not
+// "已收下", which the model reads as the end of the round.
 var toolMessages = map[string]string{
 	ToolAccepted:     "已收下",
 	ToolCancelled:    "任务已取消",
 	ToolRoundOver:    "这一轮已结束",
-	ToolOutlineFirst: "先交大纲",
-	ToolNextPlan:     "这一版已收下，接着做下一版",
+	ToolOutlineFirst: "大纲还没收下",
+	ToolNextPlan:     "这一版的节拍收好了，还有下一版",
 }
 
 func toolAnswer(status string, reasons ...string) domain.ToolAnswer {
@@ -174,20 +181,13 @@ func (s *Store) briefOf(ctx context.Context, jobID, step, key string, input func
 	if err != nil {
 		return videocutcompute.PlanBrief{}, err
 	}
-	request := venusBriefRequest(videocutcompute.PlanBriefRequest{Step: step, Cards: in.Cards, Music: in.Music, Ask: in.Settings.Ask,
-		Chronological: in.Settings.Chronological, Picked: in.Picked}, in.Settings)
-	if recut := in.Settings.Recut; recut != nil {
-		request.Change = recut.Change
-		if request.Base, err = alignBase(recut.Base, recut.Cards, in.Cards); err != nil {
-			return videocutcompute.PlanBrief{}, err
-		}
+	request, err := briefRequest(step, in)
+	if err != nil {
+		return videocutcompute.PlanBrief{}, err
 	}
 	brief, err = s.jobCompute.PlanBrief(ctx, request)
 	if err != nil {
 		return videocutcompute.PlanBrief{}, err
-	}
-	if want := templateOf(in.Settings); brief.Template != want {
-		return videocutcompute.PlanBrief{}, fmt.Errorf("the compute Worker briefs for %q, VideoCut for %q", brief.Template, want)
 	}
 	encoded, err := json.Marshal(brief)
 	if err != nil {
@@ -196,6 +196,23 @@ func (s *Store) briefOf(ctx context.Context, jobID, step, key string, input func
 	// The same inputs give the same brief, whoever built it first.
 	err = s.db.KeepPlanBrief(ctx, jobID, step, key, string(encoded))
 	return brief, err
+}
+
+// briefRequest is what the compute Worker briefs a step from: the input,
+// and what the job's mode asks of the data (templateOf): venus a slot a shot,
+// a recut its sentence and the plan it starts from. Which mode asks which is
+// in domain/testdata/plan-templates.json, which the Worker's tests read too.
+func briefRequest(step string, in domain.PlanInput) (videocutcompute.PlanBriefRequest, error) {
+	request := venusBriefRequest(videocutcompute.PlanBriefRequest{Step: step, Cards: in.Cards, Music: in.Music, Ask: in.Settings.Ask,
+		Chronological: in.Settings.Chronological, Picked: in.Picked}, in.Settings)
+	if recut := in.Settings.Recut; recut != nil {
+		request.Change = recut.Change
+		var err error
+		if request.Base, err = alignBase(recut.Base, recut.Cards, in.Cards); err != nil {
+			return videocutcompute.PlanBriefRequest{}, err
+		}
+	}
+	return request, nil
 }
 
 // shotsTaken reports whether both steps of a 方案 have their answers.
@@ -474,16 +491,77 @@ func checkAnswer(schema, answer json.RawMessage, step string) []string {
 		if isEnumerated(path) {
 			return
 		}
-		n := utf8.RuneCountInString(text)
+		n, most := utf8.RuneCountInString(text), maxAnswerRunes
+		// The outline's own design, not any field of that name wherever the schema may come to have one.
+		if step == StepOutline && len(path) == 1 && path[0] == "design" {
+			most = maxDesignRunes
+		}
 		total += n
-		if n > maxAnswerRunes {
-			reasons = append(reasons, fmt.Sprintf("/%s：%d 字，超过 %d 字", strings.Join(path, "/"), n, maxAnswerRunes))
+		if n > most {
+			reasons = append(reasons, fmt.Sprintf("/%s：%d 字，超过 %d 字", strings.Join(path, "/"), n, most))
 		}
 	})
-	if step == StepOutline && total > maxAnswerText {
-		reasons = append(reasons, fmt.Sprintf("文字合计 %d 字，超过 %d 字", total, maxAnswerText))
+	if step == StepOutline {
+		if total > maxAnswerText {
+			reasons = append(reasons, fmt.Sprintf("文字合计 %d 字，超过 %d 字", total, maxAnswerText))
+		}
+		reasons = append(reasons, outlineRepeats(schema, answer)...)
 	}
 	return reasons
+}
+
+// outlineRepeats says where an outline asks twice for the same: a query
+// another picture already asks, and a card another picture already takes.
+// The schema cannot say either (docs/specs/videocut-plan-prompt.md, 改动 6).
+// Two pictures with one query are filled with the same beats, and a card in
+// two pictures shows the same footage twice in the film. A card named twice
+// in one picture is still one picture's: the second step lists it once.
+// Where the catalog has fewer cards than the outline has parts, cards may be
+// used again: each part must have a picture with one (pick_schema in
+// ai/anas_videocut/algo/plan.py), so no outline could do without.
+func outlineRepeats(schema, answer json.RawMessage) []string {
+	var picked pickedDoc
+	if json.Unmarshal(answer, &picked) != nil {
+		return nil // its schema, checked before, says these fields' types
+	}
+	var reasons []string
+	queries, cards := map[string]string{}, map[string]string{}
+	short := tooFewCards(schema, len(picked.Parts))
+	for i, part := range picked.Parts {
+		for j, scene := range part.Scenes {
+			at := fmt.Sprintf("/parts/%d/scenes/%d", i, j)
+			query := strings.TrimSpace(scene.Query)
+			if first, seen := queries[query]; seen {
+				reasons = append(reasons, fmt.Sprintf("%s/query：“%s”和 %s/query 重复，所有部分的 query 要互不重复", at, query, first))
+			} else {
+				queries[query] = at
+			}
+			for k, card := range scene.Cards {
+				first, seen := cards[card]
+				if !seen {
+					cards[card] = at
+				} else if first != at && !short {
+					reasons = append(reasons, fmt.Sprintf("%s/cards/%d：卡片 %s 已经放进 %s，一张卡片只放进一个画面", at, k, card, first))
+				}
+			}
+		}
+	}
+	return reasons
+}
+
+// tooFewCards reports whether an outline's schema, which lists the catalog's
+// cards once, in $defs, has fewer of them than parts.
+func tooFewCards(schema json.RawMessage, parts int) bool {
+	var catalog struct {
+		Defs struct {
+			CardID struct {
+				Enum []string `json:"enum"`
+			} `json:"cardId"`
+		} `json:"$defs"`
+	}
+	err := json.Unmarshal(schema, &catalog)
+	cards := len(catalog.Defs.CardID.Enum)
+	return err == nil && cards > 0 && cards < parts
 }
 
 // isEnumerated: enumerated values, such as card and beat names, are not text.

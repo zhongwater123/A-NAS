@@ -147,7 +147,7 @@ func (plan recutPlan) cards() []string {
 // rename passes each card the plan names, by its scenes' cards and its
 // pictures' beats, through to: a card it answers false for is left out, and
 // a scene or picture left with none says none, so that the round picks them
-// again by what it asks for (plan-v3.md).
+// again by what it asks for (the recut's words, prompts/plan-recut.md).
 func (plan recutPlan) rename(to func(card string) (string, bool)) {
 	forEachIn(plan.Outline["parts"], "scenes", func(scene map[string]any) {
 		renameIn(scene, "cards", to)

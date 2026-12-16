@@ -4,6 +4,8 @@
 .root {
   --vn-brand: #f2862b;
   --vn-danger: #e23d6e;
+  /* Magenta as words: 4.5 to 1 on the dark fills (PRD 设计准则, --dgT). */
+  --vn-danger-text: #ee5c86;
   --vn-bg: #14161a;
   --vn-surface: #1d2026;
   --vn-raised: #262a31;
@@ -25,6 +27,17 @@
   font-size: var(--vn-text-13);
   container-type: size;
   container-name: venus;
+}
+
+/* Thin dark scrollbars, as the prototype's: the system's are white on a
+   light theme (12-11 验收反馈). The colour inherits; the width does not. */
+.root {
+  scrollbar-color: var(--vn-line-2) transparent;
+}
+
+.root,
+.root * {
+  scrollbar-width: thin;
 }
 
 /* 退出全屏 at the right end of a top bar (ExitFullScreen). */
@@ -79,12 +92,14 @@
   color: var(--vn-muted);
 }
 
+/* The prototype's .btn: 28 high, 4 px corners, a fill and no frame; 0.35
+   when it cannot be clicked. */
 .action {
   min-width: 72px;
   min-height: 28px;
-  padding: 0 var(--space-3);
-  border: 1px solid var(--vn-line);
-  border-radius: var(--radius-sm);
+  padding: 0 10px;
+  border: 1px solid transparent;
+  border-radius: 4px;
   background: var(--vn-raised);
   color: var(--vn-text);
   font: inherit;
@@ -92,14 +107,64 @@
 }
 
 .action:disabled {
-  opacity: 0.4;
+  opacity: 0.35;
   cursor: default;
 }
 
+/* The prototype's .btn.icon.ghost: a 28 px icon button, grey, a fill under
+   the pointer; .small is 24 (.btn.sm). Placed after .action, so it wins for
+   an ActionButton (撤销, 重做). */
+.iconButton {
+  display: inline-grid;
+  place-items: center;
+  width: 28px;
+  min-width: 0;
+  height: 28px;
+  padding: 0;
+  border: 0;
+  border-radius: 4px;
+  background: none;
+  color: var(--vn-muted);
+  cursor: pointer;
+}
+
+.iconButton.small {
+  width: 24px;
+  height: 24px;
+}
+
+/* With a fill at rest: the prototype's .btn.icon (播放, 发送); the plain
+   .iconButton is its .btn.icon.ghost. */
+.iconButton.filled {
+  background: var(--vn-raised);
+  color: var(--vn-text);
+}
+
+.iconButton:hover:not(:disabled) {
+  background: var(--vn-raised);
+  color: var(--vn-text);
+}
+
+.iconButton:disabled {
+  opacity: 0.35;
+  cursor: default;
+}
+
+/* What cannot be undone says so in magenta words on the button's own fill
+   (PRD A.1 “删除（洋红）”, the prototype's color: var(--dgT)). */
 .danger {
-  border-color: transparent;
-  background: var(--vn-danger);
-  color: #fff;
+  color: var(--vn-danger-text);
+}
+
+/* The prototype's .btn.ghost (取消): no fill until the pointer is on it. */
+.quiet {
+  background: none;
+  color: var(--vn-muted);
+}
+
+.quiet:hover {
+  background: var(--vn-raised);
+  color: var(--vn-text);
 }
 
 .toasts {
@@ -184,8 +249,47 @@
   transform: translate(-50%, -50%);
 }
 
-.dialogActions {
+/* ConfirmDialog (PRD A.1, the prototype's .dlg of #dlg-del): a 44 head with
+   the title and ×, the message, a foot with the two buttons, a line between
+   each; framed and 8 at the corners. */
+.confirm {
+  display: flex;
+  flex-direction: column;
+  gap: 0;
+  padding: 0;
+  border: 1px solid var(--vn-line-2);
+  border-radius: 8px;
+  box-shadow: 0 12px 32px rgba(0, 0, 0, 0.45);
+}
+
+.confirmHead {
+  display: flex;
+  gap: var(--space-2);
+  align-items: center;
+  height: 44px;
+  padding: 0 var(--space-4);
+  border-bottom: 1px solid var(--vn-line);
+}
+
+.confirmHead h2 {
+  flex: 1;
+  margin: 0;
+  font-size: var(--vn-text-14);
+  font-weight: 500;
+}
+
+/* The message's lines, 6 apart. */
+.confirmBody {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: var(--space-4);
+}
+
+.confirmFoot {
   display: flex;
   gap: var(--space-2);
   justify-content: flex-end;
+  padding: var(--space-3) var(--space-4);
+  border-top: 1px solid var(--vn-line);
 }

@@ -72,7 +72,8 @@ type pickedDoc struct {
 		Name    string `json:"name"`
 		Summary string `json:"summary"`
 		Scenes  []struct {
-			Query string `json:"query"`
+			Query string   `json:"query"`
+			Cards []string `json:"cards"`
 		} `json:"scenes"`
 	} `json:"parts"`
 }
@@ -93,8 +94,9 @@ type beatAbout struct {
 }
 
 type cardAbout struct {
-	Scene string      `json:"scene"`
-	Beats []beatAbout `json:"beats"`
+	Summary string      `json:"summary"`
+	Scene   string      `json:"scene"`
+	Beats   []beatAbout `json:"beats"`
 }
 
 // editSource is what editing a version reads: its timeline, and its job's

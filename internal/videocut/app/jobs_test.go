@@ -245,7 +245,8 @@ func (c *compute) Likeness(_ context.Context, a, b []float32, dimensions int) (f
 }
 
 // PlanBrief briefs either step with a schema that wants a non-empty list of
-// parts, each a name of at most the catalog's card ids. As the Worker's
+// parts, each a name of at most the catalog's card ids, written once in
+// $defs as the Worker's are. As the Worker's
 // plan_brief, it reads each card's beats by their number among the card's
 // times, and the second step's from the outline taken.
 func (c *compute) PlanBrief(_ context.Context, request videocutcompute.PlanBriefRequest) (videocutcompute.PlanBrief, error) {
@@ -273,9 +274,9 @@ func (c *compute) PlanBrief(_ context.Context, request videocutcompute.PlanBrief
 		return videocutcompute.PlanBrief{}, fmt.Errorf("%w: TypeError: 'NoneType' object is not subscriptable", videocutcompute.ErrWorkerRefused)
 	}
 	enum, _ := json.Marshal(ids)
-	schema := `{"type":"object","required":["parts"],"properties":{"parts":{"type":"array","minItems":1,"items":{"type":"object",
-		"required":["name","cards"],"properties":{"name":{"type":"string"},"cards":{"type":"array","items":{"enum":` + string(enum) + `}}}}}}}`
-	brief := videocutcompute.PlanBrief{Data: json.RawMessage(`{"step":"` + request.Step + `"}`), Schema: json.RawMessage(schema), Template: "plan-v2"}
+	schema := `{"$defs":{"cardId":{"enum":` + string(enum) + `}},"type":"object","required":["parts"],"properties":{"parts":{"type":"array","minItems":1,"items":{"type":"object",
+		"required":["name","cards"],"properties":{"name":{"type":"string"},"cards":{"type":"array","items":{"$ref":"#/$defs/cardId"}}}}}}}`
+	brief := videocutcompute.PlanBrief{Data: json.RawMessage(`{"step":"` + request.Step + `"}`), Schema: json.RawMessage(schema)}
 	if request.Step == "shots" {
 		brief.Slots, brief.Pictures = json.RawMessage(`[[[[0,2],[2,4]]]]`), []int{1}
 	}
@@ -283,7 +284,7 @@ func (c *compute) PlanBrief(_ context.Context, request videocutcompute.PlanBrief
 }
 
 // outlined reports whether picked is an outline with parts, which the
-// Worker's shots_request and shots_answer subscript.
+// Worker's shots_plan and shots_answer subscript.
 func outlined(picked json.RawMessage) bool {
 	var outline struct {
 		Parts []json.RawMessage `json:"parts"`
@@ -1494,4 +1495,15 @@ func TestAJobKeepsTheNumberOfPlansItStartedWith(t *testing.T) {
 	if _, err := app.Open(context.Background(), t.TempDir(), app.Options{Grants: env.lib, Plans: app.MaxPlans + 1}); err == nil {
 		t.Fatal("a store for three 方案 a job was opened")
 	}
+}
+
+// Stand in for a worker that selected just the highlighted windows.
+func (*compute) Retrieve(_ context.Context, r videocutcompute.RetrievalRequest) ([]videocutcompute.SearchMatch, error) {
+	var matches []videocutcompute.SearchMatch
+	for i, d := range r.Documents {
+		if d.Visual != nil && *d.Visual == 0.9 {
+			matches = append(matches, videocutcompute.SearchMatch{Index: i, Score: 1.0 / 61, Text: &videocutcompute.SearchText{Dense: .7}})
+		}
+	}
+	return matches, nil
 }

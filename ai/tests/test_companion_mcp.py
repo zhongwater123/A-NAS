@@ -12,6 +12,7 @@ packages (ai/assistant-spike/build-runtime.sh):
     PYTHONPATH=<runtime venv>/lib/python3.14/site-packages <runtime python> -m unittest tests.test_companion_mcp
 """
 
+import contextlib
 import importlib.util
 import json
 import os
@@ -64,14 +65,18 @@ def load(name="anas_companion_mcp", source=SOURCE):
     """A server module with stand-ins for the MCP SDK and anyio."""
     stdio = _module("mcp.server.stdio", stdio_server=None)
     server = _module("mcp.server", Server=_Server, stdio=stdio)
-    to_thread = _module("anyio.to_thread", run_sync=lambda function, *args: function(*args))
+
+    async def run_sync(function, *args):
+        return function(*args)
+
+    to_thread = _module("anyio.to_thread", run_sync=run_sync)
     stand_ins = {
         "mcp": _module("mcp", server=server),
         "mcp.server": server,
         "mcp.server.stdio": stdio,
         "mcp_types": _module("mcp_types", CallToolResult=_Result, ListToolsResult=_Result, TextContent=_Result,
                              ImageContent=_Result, Tool=_Result),
-        "anyio": _module("anyio", to_thread=to_thread, run=None),
+        "anyio": _module("anyio", to_thread=to_thread, run=None, move_on_after=contextlib.nullcontext),
         "anyio.to_thread": to_thread,
     }
     saved = {name: sys.modules.get(name) for name in stand_ins}
@@ -126,7 +131,7 @@ class _Companion:
 
     def listen(self, handler):
         service = _Service(self.path, handler)
-        threading.Thread(target=service.serve_forever, daemon=True).start()
+        threading.Thread(target=service.serve_forever, args=(0.01,), daemon=True).start()  # seconds until it sees shutdown
         self.case.addCleanup(service.server_close)
         self.case.addCleanup(service.shutdown)
 

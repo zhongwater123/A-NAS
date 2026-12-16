@@ -77,7 +77,7 @@ scripts/build-system-test-image.sh && make app-docker-test
 | `internal/sharefiles` 的 `TestBtrfsCaptureAtomicAndPublishedCopyIndependent`、`TestShareACLMatrix` | 要 root 与 Btrfs | 同上，[`btrfs.sh`](../../internal/sharefiles/testdata/btrfs.sh) 要求它们出现并通过 |
 | [真实编解码器的 6 个测试](#真实编解码器的测试) | 缺 FFmpeg 或 libheif 时跳过 | 系统测试作业，[`codec-test.sh`](../../scripts/codec-test.sh) 要求它们出现并通过 |
 | `internal/appstore/engine` 的 5 个真实 Docker 测试 | 构建标签 `dockerintegration` | 系统测试作业，[`app-docker-test.sh`](../../scripts/app-docker-test.sh) 要求它们出现并通过 |
-| `ai/tests` 中伙伴与桌面 MCP 服务器的 `SdkPathTests`、`test_worker.ScorerBundleTest` | 缺 MCP SDK 或 pydantic | `make ai-sdk-test`，缺 SDK 即失败 |
+| `ai/tests` 中伙伴与桌面 MCP 服务器的 `SdkPathTests`、剪辑 MCP 服务器的 `SdkRoundTests`、`test_videocut_plan_server`、`test_worker.ScorerBundleTest` | 缺 MCP SDK 或 pydantic | `make ai-sdk-test`，缺 SDK 即失败 |
 | `internal/httpapi` 的 `TestTheProductServiceKeepsToTheContractForWhatAToolAsks` | 没有 `ANAS_CONTRACT_TOOL` 时跳过：直接 `go test`，以及 `make race-test` | `make test` 安装 Schemathesis 并设置它；工具装不上、或没有问到该问的操作即失败，见[服务端的契约测试](api-contract.md#服务端的契约测试) |
 | `deploy/network/test_phone_hotspot.py` 的 2 个网络测试 | 要隔离的 root 网络 | 系统测试（[`system-test.sh`](../../scripts/system-test.sh)） |
 
@@ -160,7 +160,7 @@ npm run dev
 | `make ops-check` | 运行 `deploy/docker`、`deploy/network` 与 `scripts` 下的 Python 测试（后者是 [CI 的范围判定](#ci)）；对每个受 Git 跟踪的 `*.sh` 运行 ShellCheck（`.shellcheckrc`）与 `bash -n`；用 actionlint 校验 `.github/workflows`，其中 `run:` 脚本也经 ShellCheck，版本由 `tools/actionlint/go.mod` 固定，首次运行经 `go tool` 构建；zizmor 检查工作流与 Dependabot 配置的安全问题（见[安全扫描](#安全扫描)）；由 `tools/depcheck` 确认 Dependabot 不把 0.x 的 Web 包放进分组，再核对单元与安装器的约定；ShellCheck 的版本由 Makefile 的 `SHELLCHECK_VERSION` 固定（不同版本判断不同），CI 按哈希安装同一版本 |
 | `make vendor-check` | [`scripts/check-dsh-pet-vendor.sh`](../../scripts/check-dsh-pet-vendor.sh) 离线核对复制进来的 dsh-pet：清单的池等于 `install-media-pool.sh` 固定的池与 README 记录的池，README 列出的补丁与补丁目录一致，每个复制文件的文件头写着固定的提交，目录里的文件正是 `dsh-pet/files.sha256` 列出的、内容与复制脚本写下的一致（手工改过任何一个文件都通不过）。给 `DSH_PET=<检出>`（可再给 `DSH_PET_MOV_ZIP=<zip>`）时在临时目录重新引入、要求没有差异，并确认改过的检出被拒绝；重新引入要装有 json5 的 Python，开发机 B 上给 `VENDOR_PYTHON=~/.local/opt/ai-tools/bin/python`。CI 没有检出与 zip，只运行离线部分并打印 SKIP，完整检查是提里程碑或升级前的本地步骤，见[虚拟伙伴](../specs/virtual-companion.md#验收证据) |
 
-`make check` 另运行 `make ai-sdk-test`：在 `build/companion-mcp-sdk` 里按 [`ai/assistant/companion-mcp-sdk.txt`](../../ai/assistant/companion-mcp-sdk.txt) 带哈希装 Hermes 锁定的 MCP SDK（首次运行从 PyPI 下载），在真实 SDK 下运行伙伴与桌面的 MCP 服务器测试；缺 SDK 即失败，不跳过。只在有 SDK 时才运行的测试要写进这个目标，否则 `make check` 中没有地方运行它。它用 `python3 -m venv` 建环境并在其中运行 pip，需要 Python 带 `ensurepip`：Debian 与 Ubuntu 上是 `python3-venv` 软件包，[`scripts/check-dev-env.sh`](../../scripts/check-dev-env.sh) 会检查。
+`make check` 另运行 `make ai-sdk-test`：在 `build/companion-mcp-sdk` 里按 [`ai/assistant/companion-mcp-sdk.txt`](../../ai/assistant/companion-mcp-sdk.txt) 带哈希装 Hermes 锁定的 MCP SDK（首次运行从 PyPI 下载），在真实 SDK 下运行伙伴、桌面、剪辑与规划评测的 MCP 服务器测试；缺 SDK 即失败，不跳过。只在有 SDK 时才运行的测试要写进这个目标，否则 `make check` 中没有地方运行它。它用 `python3 -m venv` 建环境并在其中运行 pip，需要 Python 带 `ensurepip`：Debian 与 Ubuntu 上是 `python3-venv` 软件包，[`scripts/check-dev-env.sh`](../../scripts/check-dev-env.sh) 会检查。
 
 lychee 从发布页下载，核对 SHA-256（与 CI 中的一致）后放进 `PATH`：
 
@@ -264,6 +264,8 @@ docker run --rm --privileged -e CGO_ENABLED=1 \
 - 这类接缝的样例（请求、回答、编号与 token 的格式）只放一处，两边的测试都读它；或者一边的测试从另一边的实现读出格式，例如 [`planner_ids_test.go`](../../internal/videocut/app/planner_ids_test.go) 从规划发起方读出它认的编号，用剪辑中心真实生成的编号核对。
 - 能生成就生成：接缝两边有一边能导出 JSON Schema 时，另一边按它校验，不再手写一份。
 - 剪辑中心的领取、简报、答案、填槽请求与选段还没有共用的样例（[规划会话的“测试”](../architecture/videocut-planning-session.md#测试)）；简报请求里只有 Venus 风格换成的 `ask` 与 `chronological` 有：[`venus-style-planning.json`](../../internal/videocut/domain/testdata/venus-style-planning.json)。
+- 规划的模板清单 [`plan-templates.json`](../../internal/videocut/domain/testdata/plan-templates.json)：领取回答里的模板名（`template`）、它的模式（`mode`）、这个模式的简报请求比别的多带哪几项（`request`）、只有这个模式的数据带的字段（`data`，它的规则提到这些字段）。剪辑中心的测试核对 `templateOf` 与简报请求，规划发起方的测试核对它认的模板名与拼出的文字，计算 Worker 的测试核对它给的数据。加模式或改版本号时先改这份清单。
+- 交答案前的确认 [`plan-round-confirm.json`](../../internal/videocut/domain/testdata/plan-round-confirm.json)：MCP 服务器问的话，和真实 Hermes 据此发给规划发起方的审批请求。MCP 服务器与规划发起方的测试都读它；`round.json` 的格式由 MCP 服务器的测试用规划发起方的 `hand_round` 真写一份来核对。升级 Hermes 时重录。
 
 ## 系统测试
 
@@ -316,7 +318,7 @@ root 集成测试与相册冒烟都由测试进程直接启动服务，覆盖不
   - 沙箱探针在沙箱外运行时，要报出具体的发现；
   - 助手探针的 `expect_refused` 写明预期的错误；沙箱中看不到的目标用 `expect_hidden`，由系统测试在沙箱外确认存在。
 - 部署前按 [system-test 的真实模型变体](../../.agents/skills/system-test/SKILL.md#变体)复测；模型准备见[AI 开发与评估](ai-development.md)。
-- CI 没有 Hermes 的运行环境，AI 助手与剪辑规划在 CI 里只查沙箱与布局。这两项的改动合入后、交部署之前，设 `ANAS_SYSTEM_TEST_ASSISTANT_RUNTIME` 跑一次（[变体](../../.agents/skills/system-test/SKILL.md#变体)）：它让真实的 Hermes 走一遍对话，并让脚本化模型在规划进程里走一遍剪辑规划。
+- CI 没有 Hermes 的运行环境，AI 助手与剪辑规划在 CI 里只查沙箱与布局。这两项的改动合入后、交部署之前，设 `ANAS_SYSTEM_TEST_ASSISTANT_RUNTIME` 跑一次（[变体](../../.agents/skills/system-test/SKILL.md#变体)）：它让真实的 Hermes 走一遍对话，并让脚本化模型在规划进程里走一遍剪辑规划（后一半现在跳过，见[规划会话的测试](../architecture/videocut-planning-session.md#测试)）。
 
 ## CI
 

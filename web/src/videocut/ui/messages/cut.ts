@@ -6,6 +6,8 @@ export const cut = {
   makingInspector: "生成设置",
   playhead: "播放头",
   shot: (slot: number) => `镜头 ${slot}`,
+  // After 镜头 N in 分镜's head: the part it is in (the prototype's .clip-sub).
+  shotPart: (part: string) => ` · ${part}`,
   shotsAfterGenerating: "生成完成后出现",
   // The top bar: the film's length after its name, once it is made (M6-6),
   // and the line under it while the network is down (PRD A.2).
@@ -14,6 +16,7 @@ export const cut = {
   // The player (M6-1): the transport row, the shot under the picture, and
   // a shot whose video has not loaded, or failed to in 10 seconds.
   player: "播放器",
+  transport: "播放控制",
   play: "播放",
   pause: "暂停",
   fullScreen: "全屏",
@@ -24,6 +27,8 @@ export const cut = {
   playingShot: (part: string, slot: number) => `${part} · 镜头 ${slot}`,
   // The shot track (M6-2).
   shotTrack: "镜头轨",
+  // The shot track's label in the tracks' left column (the prototype's .tl-lbl).
+  shots: "镜头",
   shotCount: (n: number) => `${n} 个镜头`,
   // A part is named by the song's section it is cut from, numbered where the
   // section comes more than once (the user's ask of 12-08).

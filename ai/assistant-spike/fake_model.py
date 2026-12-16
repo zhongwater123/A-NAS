@@ -12,8 +12,9 @@ test), logs every request (which tools Hermes offered), and answers deterministi
 The log also counts the image parts a request carried (#113).
 
 A conversation whose prompt is VideoCut's planning template (ai/anas_videocut/prompts) is planned as
-VNAS would, with the least that passes: it reads each brief, writes the smallest answer its schema allows and
-hands it in, through both steps of every 方案, until the tools say all are taken. With FAKE_MODEL_PLAN_SLEEP set,
+VNAS would, with the least that passes: it reads the brief each of root's planner's messages brings, writes the
+smallest answer its schema allows and hands it in, then waits for the next message, through both steps of every 方案,
+until the tools say all are taken. With FAKE_MODEL_PLAN_SLEEP set,
 its first call waits that many seconds, a model call longer than any short timeout on the way. Hermes's background
 review of such a conversation writes a skill (PLAN_SKILL).
 """
@@ -28,8 +29,9 @@ import uuid
 from http.server import BaseHTTPRequestHandler
 
 SOCK, LOG = sys.argv[1], sys.argv[2]
-# The first line of the planning template; its ids and token are filled in after it.
-PLAN_PROMPT = "这是剪辑中心的一轮剪辑规划"
+# Words of the first line of a planning round's first message (plan-common.md, its kind as plan-defaults.md says it);
+# the round has no id or token there (the MCP server adds them). ai/tests/test_videocut_plan_eval.py holds them to the planner's message.
+PLAN_PROMPT = "剪辑中心的一轮剪辑规划"
 PLAN_SLEEP = float(os.environ.get("FAKE_MODEL_PLAN_SLEEP", "0") or 0)
 PLAN_SKILL = "videocut-planning-notes"
 
@@ -85,34 +87,48 @@ def brief_in(content):
     return None
 
 
-def least(schema, counter):
-    """The smallest value the schema accepts. counter spreads enumerated values (cards, beats) over the answer."""
+def least(schema, counter, root=None):
+    """The smallest value the schema accepts. counter spreads enumerated values (cards, beats) over the answer.
+    root: the whole schema, whose $defs a local $ref names (the outline's card ids)."""
+    root = schema if root is None else root
+    schema = resolved(schema, root)
     if "enum" in schema:
         counter[0] += 1
         return schema["enum"][(counter[0] - 1) % len(schema["enum"])]
     kind = schema.get("type")
     if kind == "object":
         properties = schema.get("properties") or {}
-        return {name: least(properties.get(name) or {}, counter) for name in schema.get("required") or []}
+        return {name: least(properties.get(name) or {}, counter, root) for name in schema.get("required") or []}
     if kind == "array":
         if "prefixItems" in schema:
-            return [least(item, counter) for item in schema["prefixItems"]]
-        item = schema.get("items") if isinstance(schema.get("items"), dict) else {}
+            return [least(item, counter, root) for item in schema["prefixItems"]]
+        item = resolved(schema.get("items") if isinstance(schema.get("items"), dict) else {}, root)
         values = []
         for _ in range(schema.get("minItems", 0)):
-            value = least(item, counter)
+            value = least(item, counter, root)
             # A list of enumerated values names each at most once, as the rules ask.
             while "enum" in item and value in values and len(values) < len(item["enum"]):
-                value = least(item, counter)
+                value = least(item, counter, root)
             values.append(value)
         return values
     if kind == "string":
-        return "系统测试"
+        # Told apart by the cards named so far: VideoCut takes no two pictures of an outline with one query.
+        return f"系统测试 {counter[0]}"
     if kind in ("integer", "number"):
         return schema.get("minimum", 0)
     if kind == "boolean":
         return False
     return None
+
+
+def resolved(schema, root):
+    """schema, or what its local $ref ("#/$defs/name") names in root."""
+    ref = schema.get("$ref")
+    if not isinstance(ref, str) or not ref.startswith("#/"):
+        return schema
+    for key in ref[2:].split("/"):
+        root = root[key]
+    return root
 
 
 def planning(messages):
@@ -121,36 +137,25 @@ def planning(messages):
                  if PLAN_PROMPT in said), "")
 
 
-def plan(messages, tools, prompt):
-    """VNAS's next step in a planning round: a call of a videocut tool, or the last answer."""
-    job = re.search(r"任务编号 (job:[A-Z2-7]+)", prompt)
-    token = re.search(r"token 是 ([0-9a-f]+)", prompt)
+def plan(messages, tools):
+    """VNAS's next step in a planning round: a call of a videocut tool, or the last answer of a message."""
     named = {short: next((t for t in tools if t.endswith(short)), short)
-             for short in ("videocut_brief", "videocut_submit_outline", "videocut_shots_brief", "videocut_submit_shots")}
-    if not job or not token:
-        return {"text": "提示词里没有任务编号或 token"}
-    ids = {"jobId": job.group(1), "attemptToken": token.group(1)}
-    called = None
-    for m in messages:
-        for call in m.get("tool_calls") or []:
-            called = call.get("function", {}).get("name") or ""
+             for short in ("videocut_submit_outline", "videocut_submit_shots")}
     last = messages[-1] if messages else {}
-    if called is None:
-        return {"tool": named["videocut_brief"], "args": json.dumps(ids), "sleep": PLAN_SLEEP}
-    if last.get("role") != "tool":
-        return {"text": "[SILENT]"}
-    said = "\n".join(strings_of(last.get("content")))
-    if called.endswith(("videocut_brief", "videocut_shots_brief")):
+    if last.get("role") == "user":
+        # A message of the planner's: the step its brief is for, named on the block that holds it.
+        said = text_of(last.get("content"))
         brief = brief_in(last.get("content"))
         if brief is None:
             return {"text": "简报读不到：" + said[:200]}
-        submit = "videocut_submit_outline" if called.endswith("videocut_brief") else "videocut_submit_shots"
-        return {"tool": named[submit], "args": json.dumps({**ids, "answer": least(brief["schema"], [0])}, ensure_ascii=False)}
-    if called.endswith("videocut_submit_outline") and "大纲已收下" in said:
-        return {"tool": named["videocut_shots_brief"], "args": json.dumps(ids)}
-    if called.endswith("videocut_submit_shots") and "还有下一版" in said:
-        return {"tool": named["videocut_brief"], "args": json.dumps(ids)}
-    if called.endswith("videocut_submit_shots") and "全部方案都已收下" in said:
+        submit = "videocut_submit_shots" if 'source="videocut_shots_brief"' in said else "videocut_submit_outline"
+        first = sum(1 for m in messages if m.get("role") == "user") == 1
+        return {"tool": named[submit], "args": json.dumps({"answer": least(brief["schema"], [0])}, ensure_ascii=False),
+                **({"sleep": PLAN_SLEEP} if first else {})}
+    if last.get("role") != "tool":
+        return {"text": "[SILENT]"}
+    said = "\n".join(strings_of(last.get("content")))
+    if any(word in said for word in ("大纲已收下", "还有下一版", "全部方案都已收下")):
         return {"text": "[SILENT]"}
     return {"text": "规划停下：" + said[:300]}
 
@@ -195,7 +200,7 @@ def decide(messages, tools=()):
         return review_of_plan(messages)
     if prompt and tools:
         # A request without tools is Hermes asking for a title.
-        return plan(messages, tools, prompt)
+        return plan(messages, tools)
     sentence = cut_page(messages)
     if sentence and tools and not said.startswith("Review the conversation above"):
         return cut(messages, tools, sentence)
@@ -327,12 +332,17 @@ class TCPServer(socketserver.ThreadingMixIn, socketserver.TCPServer):
     allow_reuse_address = True
 
 
-if SOCK.startswith("tcp:"):
-    host, port = SOCK[4:].rsplit(":", 1)
-    with TCPServer((host, int(port)), Handler) as server:
+def main():
+    if SOCK.startswith("tcp:"):
+        host, port = SOCK[4:].rsplit(":", 1)
+        with TCPServer((host, int(port)), Handler) as server:
+            server.serve_forever()
+    if os.path.exists(SOCK):
+        os.unlink(SOCK)
+    with Server(SOCK, Handler) as server:
+        os.chmod(SOCK, 0o666)  # noqa: S103  the sandboxed assistant connects as another user
         server.serve_forever()
-if os.path.exists(SOCK):
-    os.unlink(SOCK)
-with Server(SOCK, Handler) as server:
-    os.chmod(SOCK, 0o666)  # noqa: S103  the sandboxed assistant connects as another user
-    server.serve_forever()
+
+
+if __name__ == "__main__":
+    main()

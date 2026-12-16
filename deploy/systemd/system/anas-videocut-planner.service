@@ -27,6 +27,8 @@ NoNewPrivileges=true
 # instances' secrets in the Host Agent's own state, which only root reads; a grant counts only
 # as root's own file there (videocut-planner.py). The sockets it connects to are root's.
 ReadOnlyPaths=-/run/a-nas-videocut -/var/lib/a-nas-host/assistant/plans -/var/lib/a-nas-host/assistant/tokens
+# The running round's job and token, for the member's planning instance (tmpfiles.d/a-nas.conf).
+ReadWritePaths=/run/anas-videocut-planner
 
 [Install]
 WantedBy=multi-user.target

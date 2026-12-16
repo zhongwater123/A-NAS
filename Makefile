@@ -315,6 +315,12 @@ ops-check:
 	test "$$(grep -c 'videocut-assistant' deploy/systemd/system/anas-assistant@.service)" = 0
 	grep -Fq 'BindReadOnlyPaths=-/run/a-nas-videocut-assistant/assistant.sock:/run/anas-assistant-videocut/videocut.sock' scripts/lib/assistant-units.sh
 	grep -Fq 'HERMES_TUI_TOOLSETS=videocut,memory,skills' scripts/lib/assistant-units.sh
+	@# The running round's job and token: in root's own directory, bound into the members' planning instances alone.
+	grep -Fqx 'd /run/anas-videocut-planner 0700 root root -' deploy/tmpfiles.d/a-nas.conf
+	grep -Fqx 'ReadWritePaths=/run/anas-videocut-planner' deploy/systemd/system/anas-videocut-planner.service
+	grep -Fq '"/run/anas-videocut-planner"' ai/assistant/videocut-planner.py
+	test "$$(grep -c 'anas-videocut-planner' deploy/systemd/system/anas-assistant@.service)" = 0
+	grep -Fq 'BindReadOnlyPaths=-/run/anas-videocut-planner/%i:/run/anas-assistant-videocut/round' scripts/lib/assistant-units.sh
 	grep -Fqx 'ExecStart=/usr/lib/a-nas/assistant/runtime/venv/bin/python -I /usr/lib/a-nas/assistant/videocut-planner.py' deploy/systemd/system/anas-videocut-planner.service
 	grep -Fqx 'ConditionPathExists=/etc/credstore.encrypted/a-nas-assistant-deepseek' deploy/systemd/system/anas-videocut-planner.service
 	test "$$(grep -c '^      systemctl stop anas-videocut-assistant.socket || true$$' deploy/debian/a-nas/DEBIAN/prerm)" = 2
@@ -342,6 +348,8 @@ ops-check:
 	@# Every model role the AI Worker's unit names is one the package links (scripts/lib/content.sh).
 	for role in model:litertlm detector:onnx face-detector:onnx face-embedder:onnx animal-embedder:onnx ocr-model:gguf ocr-mmproj:gguf aesthetic-scorer:bundle; do \
 		grep -Eq "^  $${role}:" scripts/lib/content.sh && grep -Fq "/usr/lib/a-nas/ai/$${role%%:*}.$${role#*:} " deploy/systemd/system/anas-ai.service || { echo "model role $$role" >&2; exit 1; }; done
+	grep -Fq '  videocut-jd:bundle:videocut-jd' scripts/lib/content.sh
+	grep -Fq '/usr/lib/a-nas/ai/videocut-jd.bundle' deploy/systemd/system/anas-videocut-compute.service
 	! grep -q '^CPUQuota=' deploy/systemd/system/anas-ai.service
 	grep -Fq 'echo "CPUQuota=' deploy/site/a-nas-generator.sh
 	! grep -Eq '^Memory(High|Max)=' deploy/systemd/system/anas-ai.service
@@ -485,8 +493,9 @@ ai-lint:
 ai-test:
 	cd ai && PYTHONDONTWRITEBYTECODE=1 python3 -m unittest discover -s tests -t .
 
-# The companion's and the desktop's MCP servers under the real MCP SDK
-# (ai/tests/test_companion_mcp.py, test_desktop_mcp.py), which make ai-test has
+# The companion's, the desktop's and VideoCut's MCP servers, and the planning
+# evaluation's, under the real MCP SDK (ai/tests/test_companion_mcp.py,
+# test_desktop_mcp.py, test_videocut_mcp.py, test_videocut_plan_server.py), which make ai-test has
 # not got and the assistant's runtime is not built here for: a virtual
 # environment of its own with the SDK Hermes's lock pins
 # (ai/assistant/companion-mcp-sdk.txt). Without the SDK it fails. A test that
@@ -498,7 +507,7 @@ $(AI_SDK_STAMP): ai/assistant/companion-mcp-sdk.txt
 	$(call pinned-venv,$(AI_SDK_VENV),$<)
 
 ai-sdk-test: $(AI_SDK_STAMP)
-	cd ai && ANAS_COMPANION_MCP_SDK=required PYTHONDONTWRITEBYTECODE=1 $(abspath $(AI_SDK_VENV))/bin/python -m unittest tests.test_companion_mcp tests.test_desktop_mcp tests.test_worker.ScorerBundleTest
+	cd ai && ANAS_COMPANION_MCP_SDK=required PYTHONDONTWRITEBYTECODE=1 $(abspath $(AI_SDK_VENV))/bin/python -m unittest tests.test_companion_mcp tests.test_desktop_mcp tests.test_videocut_mcp.SdkRoundTests tests.test_videocut_plan_server tests.test_worker.ScorerBundleTest
 
 # Modifies accounts, groups, and Samba state: disposable privileged container only.
 root-integration-test:

@@ -24,17 +24,18 @@ type PlanBriefRequest struct {
 	Change string          `json:"change,omitempty"`
 	Base   json.RawMessage `json:"base,omitempty"`
 	// Venus, for a Venus film (#852, docs/architecture/venus-generate.md
-	// 决策 3): briefed for plan-v4, a slot a shot. A first-release request
+	// 决策 3): a slot a shot, two spare beats. A first-release request
 	// leaves it out and is briefed as before.
 	Venus bool `json:"venus,omitempty"`
 }
 
 // PlanBrief is a step's brief: Data and Schema go to the model; Slots and
-// Pictures stay here, for the fill and to turn the answer back.
+// Pictures stay here, for the fill and to turn the answer back. The request
+// decides the data (internal/videocut/domain/testdata/plan-templates.json);
+// the brief does not name a template.
 type PlanBrief struct {
 	Data     json.RawMessage `json:"data"`
 	Schema   json.RawMessage `json:"schema"`
-	Template string          `json:"template"`
 	Slots    json.RawMessage `json:"slots,omitempty"`
 	Pictures []int           `json:"pictures,omitempty"`
 }
@@ -201,3 +202,30 @@ var ErrWorkerRefused = errors.New("the worker refused the input")
 // MaxComputeArrayBytes is how much the compute Worker takes in input arrays
 // in all (worker.MAX_ARRAY_BYTES).
 const MaxComputeArrayBytes = 64 << 20
+
+// RetrievalRequest lists documents in catalog order. No paths or grant identifiers
+// cross the worker boundary. Peak covers even windows outside the catalog.
+type RetrievalRequest struct {
+	Query     string           `json:"query"`
+	Peak      float64          `json:"peak"`
+	Documents []SearchDocument `json:"documents"`
+}
+
+type SearchDocument struct {
+	Scene   string   `json:"scene"`
+	Summary string   `json:"summary"`
+	What    string   `json:"what"`
+	Visual  *float64 `json:"visual,omitempty"`
+}
+
+// SearchText holds raw similarities, independent of RRF contributions.
+type SearchText struct {
+	Dense float64 `json:"dense"`
+	BM25  float64 `json:"bm25"`
+}
+
+type SearchMatch struct {
+	Text  *SearchText `json:"text"`
+	Index int         `json:"index"`
+	Score float64     `json:"score"`
+}

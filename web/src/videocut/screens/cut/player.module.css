@@ -1,9 +1,10 @@
 /* 播放器 (M6-1): the picture takes the room the transport row leaves, as
    large as a 16:9 frame can be; the page never scrolls for it. */
+/* As the prototype's .f-stage: the picture 16 in from every side, the
+   transport row 40 high under a line, edge to edge. */
 .player {
   display: grid;
   grid-template-rows: minmax(0, 1fr) auto;
-  gap: var(--space-2);
   min-width: 0;
   min-height: 0;
   background: var(--vn-bg);
@@ -13,6 +14,7 @@
   display: grid;
   place-items: center;
   min-height: 0;
+  margin: var(--space-4);
   container-type: size;
 }
 
@@ -68,42 +70,45 @@
   cursor: pointer;
 }
 
+/* 段落 · 镜头 N: plain small text in the lower left, no block behind it
+   (the prototype's #frame-cap; PRD v0.1: none behind what cannot be clicked). */
 .playingShot {
   position: absolute;
-  bottom: var(--space-2);
-  left: var(--space-2);
-  padding: 2px var(--space-2);
-  border-radius: var(--radius-xs);
-  background: rgba(0, 0, 0, 0.55);
-  color: #fff;
-  font-size: var(--vn-text-12);
+  bottom: 10px;
+  left: var(--space-3);
+  color: rgba(255, 255, 255, 0.6);
+  font-size: var(--vn-text-11);
 }
 
 .transport {
   display: flex;
-  gap: var(--space-3);
+  gap: var(--space-2);
   align-items: center;
-  min-height: 32px;
+  height: 40px;
+  padding: 0 var(--space-4);
+  border-top: 1px solid var(--vn-line);
 }
 
-.button {
-  display: grid;
-  place-items: center;
-  width: 28px;
-  height: 28px;
-  border: 0;
-  border-radius: var(--radius-sm);
-  background: none;
-  color: var(--vn-text);
-  cursor: pointer;
+/* While the film is made: there, greyed (the prototype's .is-wait .f-transport). */
+.transport[data-making] {
+  opacity: 0.35;
 }
 
-.button[aria-pressed="true"] {
+.transport [aria-pressed="true"] {
   color: var(--vn-brand);
 }
 
+/* 0:32.4 in 14 medium, / 1:00 after it in grey (the prototype's #tc). */
 .time {
+  margin-left: 6px;
+  font-size: var(--vn-text-14);
+  font-weight: 500;
   font-variant-numeric: tabular-nums;
+}
+
+.length {
+  color: var(--vn-muted);
+  font-weight: 400;
 }
 
 .spacer {
@@ -114,5 +119,5 @@
    what cannot be clicked). */
 .aspect {
   color: var(--vn-muted);
-  font-size: var(--vn-text-12);
+  font-size: var(--vn-text-11);
 }

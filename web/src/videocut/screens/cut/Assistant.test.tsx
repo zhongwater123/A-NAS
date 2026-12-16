@@ -55,6 +55,22 @@ async function selectShot(slot: number) {
   await userEvent.click(screen.getByRole("tab", { name: messages.assistant }));
 }
 
+// holdReply keeps 助手's replies back until the function it returns is called.
+function holdReply(): () => void {
+  let answer: () => void = () => undefined;
+  const held = new Promise<void>((resolve) => {
+    answer = resolve;
+  });
+  server.use(
+    http.post("/api/v1/videocut/projects/{projectId}/assistant", async ({ params, request, response }) => {
+      const body = await request.json();
+      await held;
+      return response(200).json(fake.ask(params.projectId, body.text, body.slot));
+    }),
+  );
+  return answer;
+}
+
 // sentRequests records the bodies sent to a path ending so, from here on.
 function sentRequests(ending: string) {
   const bodies: unknown[] = [];
@@ -112,17 +128,7 @@ describe("AI 助手 (M8-1)", () => {
   });
 
   it("keeps the box closed, 处理中…, while the reply is awaited, and says no 搜索中… (the prototype's)", async () => {
-    let answer: () => void = () => undefined;
-    const held = new Promise<void>((resolve) => {
-      answer = resolve;
-    });
-    server.use(
-      http.post("/api/v1/videocut/projects/{projectId}/assistant", async ({ params, request, response }) => {
-        const body = await request.json();
-        await held;
-        return response(200).json(fake.ask(params.projectId, body.text, body.slot));
-      }),
-    );
+    const answer = holdReply();
     await openFilm();
     await say("找一段有海的");
     await waitFor(() => expect(box()).toBeDisabled());
@@ -275,17 +281,7 @@ describe("AI 助手 (M8-1)", () => {
   });
 
   it("leaves the focus where the member put it while the reply was awaited", async () => {
-    let answer: () => void = () => undefined;
-    const held = new Promise<void>((resolve) => {
-      answer = resolve;
-    });
-    server.use(
-      http.post("/api/v1/videocut/projects/{projectId}/assistant", async ({ params, request, response }) => {
-        const body = await request.json();
-        await held;
-        return response(200).json(fake.ask(params.projectId, body.text, body.slot));
-      }),
-    );
+    const answer = holdReply();
     await openFilm();
     await say("加个字幕");
     const play = screen.getByRole("button", { name: messages.play });
@@ -452,6 +448,20 @@ describe("AI 助手 (M8-1)", () => {
     expect(within(assistant()).queryByText(chat.target(3))).toBeNull();
     expect(screen.getByRole("button", { name: messages.shot(3) })).toHaveAttribute("aria-pressed", "false");
     expect(screen.getByRole("tab", { name: messages.thisShot })).toBeDisabled();
+    // The × goes with its line: the focus goes to the box, not the page's top.
+    expect(box()).toHaveFocus();
+  });
+
+  it("hands the focus to 助手's panel when 针对第 N 镜's × is pressed with the box shut", async () => {
+    const answer = holdReply();
+    await openFilm();
+    await selectShot(3);
+    await say("找一段有海的");
+    await waitFor(() => expect(box()).toBeDisabled());
+    await userEvent.click(within(assistant()).getByRole("button", { name: chat.untarget }));
+    expect(screen.getByRole("tabpanel", { name: messages.assistant })).toHaveFocus();
+    answer();
+    await waitFor(() => expect(box()).toBeEnabled());
   });
 
   it("keeps the conversation across the tabs", async () => {
