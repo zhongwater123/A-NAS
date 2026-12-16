@@ -38,6 +38,13 @@ func routedProduct(t *testing.T) (http.Handler, *http.Cookie) {
 // of a member.
 func routedSessions(t *testing.T) (http.Handler, accounts.Session, accounts.Session) {
 	t.Helper()
+	product, _, owner, member := routedAccounts(t)
+	return product, owner, member
+}
+
+// routedAccounts is routedSessions with the account service behind them.
+func routedAccounts(t *testing.T) (http.Handler, *accounts.Service, accounts.Session, accounts.Session) {
+	t.Helper()
 	ctx := context.Background()
 	store, err := accounts.OpenSQLite(filepath.Join(t.TempDir(), "accounts.db"))
 	if err != nil {
@@ -73,7 +80,7 @@ func routedSessions(t *testing.T) (http.Handler, accounts.Session, accounts.Sess
 		AssistantKey: assistantkeyapi.New(nil, nil),
 		Logger:       slog.New(slog.NewTextHandler(io.Discard, nil)),
 	})
-	return product, owner, member
+	return product, service, owner, member
 }
 
 var pathParameter = regexp.MustCompile(`\{[^}]+\}`)
@@ -211,5 +218,63 @@ func TestMembersAreRefusedEveryAdministratorRoute(t *testing.T) {
 	}
 	if checked < 20 {
 		t.Fatalf("checked only %d administrator routes", checked)
+	}
+}
+
+// Someone whose password an administrator chose can do nothing but choose
+// their own: every operation that takes a session refuses theirs, reads and
+// writes alike, except the ones listed here, which are what choosing a
+// password and reading the notice about it need.
+func TestAPasswordAnAdministratorChoseOpensNothingButItsChange(t *testing.T) {
+	allowed := map[string]bool{
+		"GET /api/v1/session":                                     true,
+		"DELETE /api/v1/session":                                  true,
+		"POST /api/v1/session/password":                           true,
+		"GET /api/v1/notifications":                               true,
+		"POST /api/v1/notifications/{notificationId}/acknowledge": true,
+	}
+	product, service, owner, member := routedAccounts(t)
+	ctx := context.Background()
+	if err := service.ResetCredential(ctx, owner.User, member.User.ID, "chosen by the administrator"); err != nil {
+		t.Fatal(err)
+	}
+	session, err := service.Authenticate(signedInDirectly(ctx), "member", "chosen by the administrator")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !session.User.MustChangePassword {
+		t.Fatal("the member need not change the password, so the walk below shows nothing")
+	}
+	refused := 0
+	for path, item := range openapitest.Document(t).Paths.Map() {
+		target := "http://127.0.0.1:8080" + pathParameter.ReplaceAllString(path, "x")
+		for method, operation := range item.Operations() {
+			name := method + " " + path
+			marker := operation.Extensions["x-anas-posture"]
+			public := operation.Security != nil && len(*operation.Security) == 0
+			if public || marker == "agent" || marker == "device" {
+				continue
+			}
+			if allowed[name] {
+				delete(allowed, name)
+				continue
+			}
+			refused++
+			request := httptest.NewRequest(method, target, strings.NewReader("{}"))
+			request.Header.Set("Content-Type", "application/json")
+			request.Header.Set("X-CSRF-Token", session.CSRFToken)
+			request.AddCookie(&http.Cookie{Name: "anas_session", Value: session.Token})
+			recorder := httptest.NewRecorder()
+			product.ServeHTTP(recorder, request)
+			if recorder.Code != http.StatusForbidden || answerCode(recorder) != "password_change_required" {
+				t.Errorf("%s = %d %s, want 403 password_change_required", name, recorder.Code, recorder.Body.String())
+			}
+		}
+	}
+	if refused < 200 {
+		t.Fatalf("walked only %d operations", refused)
+	}
+	for name := range allowed {
+		t.Errorf("%s is allowed here but is no operation of the contract", name)
 	}
 }
