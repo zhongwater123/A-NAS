@@ -306,9 +306,11 @@ function Entry({
       <div className={styles.fcBy}>
         <MemberFace accountId={record.authorId} username={record.authorName} className={styles.fcFaceTiny} />
         <b>{author.role || author.name}</b>
-        <span>{verb}</span>
-        <span className={styles.fcDot}>·</span>
-        <span>{shortDate(record.occurredOn)}</span>
+        <span className={styles.fcByWhat}>
+          <span>{verb}</span>
+          <span className={styles.fcDot}>·</span>
+          <span>{shortDate(record.occurredOn)}</span>
+        </span>
         <span className={styles.fcByActions}>
           <ReactionPicker onReact={(name) => void reactTo(name)} />
           <button type="button" className={styles.fcByAction} onClick={() => setTalking(true)}>
