@@ -47,6 +47,10 @@ var databaseSchema = sqlitedb.Schema{
 	Steps: []sqlitedb.Step{{
 		Up:   "ALTER TABLE snapshot_schedules ADD COLUMN cadence_revision INTEGER NOT NULL DEFAULT 0",
 		Down: "ALTER TABLE snapshot_schedules DROP COLUMN cadence_revision",
+	}, {
+		// An item's rows in the recycle bin, without reading every file's.
+		Up:   "CREATE INDEX entries_by_trash ON entries(trash_id) WHERE trash_id IS NOT NULL",
+		Down: "DROP INDEX entries_by_trash",
 	}},
 }
 

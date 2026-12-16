@@ -3,6 +3,7 @@ package systemlog_test
 import (
 	"context"
 	"net/url"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -80,6 +81,30 @@ func TestParseQueryAcceptsOnlyAllowlistedFiltersAndJournalCursors(t *testing.T) 
 	} {
 		if _, err := systemlog.ParseQuery(bad); err == nil {
 			t.Errorf("ParseQuery(%v) accepted", bad)
+		}
+	}
+}
+
+// A cursor comes from the address bar, so ParseQuery accepts ones no line has.
+func TestFakeReadsFromACursorPastItsNewestLine(t *testing.T) {
+	now := time.Date(2026, 10, 12, 12, 0, 0, 0, time.UTC)
+	fake := systemlog.NewFake(func() time.Time { return now })
+	newest, err := fake.ReadLogs(t.Context(), systemlog.Query{Limit: 5})
+	if err != nil || len(newest.Items) != 5 {
+		t.Fatalf("newest page = %+v, %v", newest, err)
+	}
+	for _, cursor := range []string{"s=0;i=ffff", "s=0;i=" + strings.Repeat("f", 64)} {
+		before, err := systemlog.ParseQuery(url.Values{"before": {cursor}, "limit": {"5"}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		page, err := fake.ReadLogs(t.Context(), before)
+		if err != nil || !reflect.DeepEqual(page.Items, newest.Items) {
+			t.Errorf("before %s = %+v, %v, want the newest page", cursor, page.Items, err)
+		}
+		page, err = fake.ReadLogs(t.Context(), systemlog.Query{Limit: 5, After: cursor})
+		if err != nil || len(page.Items) != 0 {
+			t.Errorf("after %s = %+v, %v, want nothing", cursor, page.Items, err)
 		}
 	}
 }

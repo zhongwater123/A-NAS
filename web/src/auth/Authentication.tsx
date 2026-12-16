@@ -143,7 +143,7 @@ export function Authentication({
             icon={<LockKeyhole />}
             name="password"
             type="password"
-            minLength={12}
+            minLength={setup ? 12 : undefined}
             required
             autoComplete={setup ? "new-password" : "current-password"}
             hint={setup ? passwordRuleText : undefined}

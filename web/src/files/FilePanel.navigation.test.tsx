@@ -414,7 +414,9 @@ describe("explicit file locations", () => {
     for (const [index, name] of ["恢复甲.bin", "恢复乙.bin"].entries()) {
       await user.click(await screen.findByRole("button", { name: "恢复 " + name }));
       const notice = await screen.findByText((text) => text.startsWith(`已恢复“${name}”到`));
-      expect(screen.queryByRole("row", { name: new RegExp(name) })).toBeNull();
+      // The open folder reads itself again soon after a restore. Let that be
+      // over, so that the reads below are only those of 在文件管理中显示.
+      expect(await screen.findByRole("row", { name: new RegExp(name) })).toBeTruthy();
       const before = paths.length;
       await user.click(
         within(notice.closest<HTMLElement>("[role=status]")!).getByRole("button", { name: "在文件管理中显示" }),

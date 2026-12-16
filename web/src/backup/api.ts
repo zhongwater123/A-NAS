@@ -1,6 +1,7 @@
 import { APIError, call, client } from "../api/client";
 import { errorText } from "../api/errorMessages";
 import type { Snapshot, SnapshotEntry, SnapshotSchedule, SnapshotScheduleSettings } from "../api.generated";
+import { announceRestored, announceTrashed } from "../files/changes";
 import { compareEntries } from "../lib/fileNames";
 
 export type {
@@ -49,16 +50,31 @@ export const snapshotDownloadURL = (snapshotId: string, entryId: string) =>
 // restoreEntry copies a file or a whole folder into parentId of the
 // snapshot's space. With replace, a file of that name goes to the recycle bin
 // and the restored file takes its place.
-export const restoreEntry = (snapshotId: string, entryId: string, parentId: string, name: string, replace = false) =>
-  call(
+export async function restoreEntry(
+  snapshotId: string,
+  entryId: string,
+  parentId: string,
+  name: string,
+  replace = false,
+) {
+  const restored = await call(
     client.POST("/api/v1/snapshots/{snapshotId}/entries/{entryId}/restore", {
       params: { path: { snapshotId, entryId } },
       body: replace ? { parentId, name, replace } : { parentId, name },
     }),
   );
+  announceRestored(restored.spaceId);
+  if (replace) announceTrashed();
+  return restored;
+}
 // restoreSnapshot copies everything a snapshot holds into a new folder.
-export const restoreSnapshot = (snapshotId: string, parentId: string, name: string) =>
-  call(client.POST("/api/v1/snapshots/{snapshotId}/restore", { ...snapshot(snapshotId), body: { parentId, name } }));
+export async function restoreSnapshot(snapshotId: string, parentId: string, name: string) {
+  const folder = await call(
+    client.POST("/api/v1/snapshots/{snapshotId}/restore", { ...snapshot(snapshotId), body: { parentId, name } }),
+  );
+  announceRestored(folder.spaceId);
+  return folder;
+}
 export const listRemovedEntries = (spaceId: string, signal?: AbortSignal) =>
   call(client.GET("/api/v1/spaces/{spaceId}/removed-entries", { ...space(spaceId), signal }));
 // listVersions reads the versions snapshots hold of a file in the space.

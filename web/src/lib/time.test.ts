@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
 
 import {
+  aboutDuration,
   calendarDate,
   calendarDays,
   calendarLabel,
@@ -50,6 +51,14 @@ describe("date-only values", () => {
     expect(untilNextDay(new Date(2026, 0, 1, 23, 59), 60_000)).toBe(120_000);
     expect(untilNextDay(new Date(2026, 0, 1, 0, 0), 0)).toBe(86_400_000);
   });
+});
+
+it("says about how long is left in whole minutes", () => {
+  expect(aboutDuration(5)).toBe("约 1 分钟");
+  expect(aboutDuration(600)).toBe("约 10 分钟");
+  expect(aboutDuration(3590)).toBe("约 1 小时");
+  expect(aboutDuration(5400)).toBe("约 1 小时 30 分钟");
+  expect(aboutDuration(7190)).toBe("约 2 小时");
 });
 
 describe("shared local time formatting", () => {

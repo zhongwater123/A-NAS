@@ -1,7 +1,5 @@
 import {
   ArrowDown,
-  ArrowLeft,
-  ArrowRight,
   ArrowUp,
   ArrowUpDown,
   ChevronDown,
@@ -9,7 +7,6 @@ import {
   ClipboardPaste,
   Copy,
   Download,
-  Ellipsis,
   FolderOpen,
   FolderPlus,
   Grid2X2,
@@ -71,18 +68,6 @@ export function FileNavigationBar({
   return (
     <div className={styles.fileNavigationBar}>
       <div className={styles.fileHistoryActions}>
-        <button
-          className={styles.fileIconButton}
-          aria-label="后退"
-          title="后退"
-          disabled={!trail.length || loading}
-          onClick={() => onNavigate(trail.length - 1)}
-        >
-          <ArrowLeft />
-        </button>
-        <button className={styles.fileIconButton} aria-label="前进" title="前进" disabled>
-          <ArrowRight />
-        </button>
         <button
           className={styles.fileIconButton}
           aria-label="向上一级"
@@ -178,7 +163,14 @@ export function FileCommandBar({
   const { sortBy, direction } = order;
   return (
     <div className={styles.fileActionBar} aria-label="文件命令">
-      <button className={styles.fileCommandButton} disabled={!canCreate} onClick={onToggleCreate}>
+      {/* A narrow window shows the icons alone, so every command is named here too. */}
+      <button
+        className={styles.fileCommandButton}
+        aria-label="新建"
+        title="新建文件夹"
+        disabled={!canCreate}
+        onClick={onToggleCreate}
+      >
         <FolderPlus />
         <span>新建</span>
       </button>
@@ -244,15 +236,6 @@ export function FileCommandBar({
         <span>重命名</span>
       </button>
       <button
-        className={`${styles.fileCommandButton} ${styles.fileCommandOptional}`}
-        aria-label="共享"
-        title="共享功能规划中"
-        disabled
-      >
-        <Share2 />
-        <span>共享</span>
-      </button>
-      <button
         className={`${styles.fileCommandButton} ${styles.danger}`}
         aria-label="删除"
         title="移到回收站"
@@ -276,6 +259,8 @@ export function FileCommandBar({
       <div className={styles.fileViewControl}>
         <button
           className={styles.fileCommandButton}
+          aria-label="查看"
+          title="切换列表或图标视图"
           aria-expanded={viewMenuOpen}
           onClick={() => onViewMenuOpen(!viewMenuOpen)}
         >
@@ -308,14 +293,6 @@ export function FileCommandBar({
           </div>
         )}
       </div>
-      <button
-        className={`${styles.fileCommandButton} ${styles.fileCommandOptional}`}
-        aria-label="更多操作"
-        title="更多操作"
-        disabled
-      >
-        <Ellipsis />
-      </button>
       {activity && (
         <span className={styles.fileActivity} role="status">
           <span className="loader" />

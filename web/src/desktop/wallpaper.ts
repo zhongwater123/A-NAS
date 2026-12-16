@@ -1,7 +1,7 @@
 import { type CSSProperties, useEffect, useSyncExternalStore } from "react";
 
 import type { Wallpaper, WallpaperStyle } from "../api.generated";
-import defaultWallpaperURL from "../assets/a-nas-wallpaper.png";
+import defaultWallpaperURL from "../assets/a-nas-wallpaper.webp";
 import { readWallpaper, wallpaperImageURL } from "./api";
 
 // Every desktop draws the wallpaper an administrator chose in 设置 → 个性化.

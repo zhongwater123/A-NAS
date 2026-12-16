@@ -1228,6 +1228,7 @@ small.tone-uncertain {
 }
 .sh-job-main {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: 11px;
   padding: 10px 12px;
@@ -1256,9 +1257,10 @@ small.tone-uncertain {
   color: var(--sh-danger);
   background: var(--sh-danger-soft);
 }
+/* As wide as the state and a short place need; on a phone the actions go to a line of their own. */
 .sh-job-text {
   min-width: 0;
-  flex: 1;
+  flex: 1 1 150px;
   display: grid;
   gap: 3px;
 }
@@ -1301,6 +1303,16 @@ small.tone-uncertain {
 }
 .sh-job progress::-moz-progress-bar {
   background: var(--sh-accent-bright);
+}
+.sh-job-actions {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: 6px;
+  margin-left: auto;
+}
+.sh-job-actions:empty {
+  display: none;
 }
 .sh-job-history {
   display: inline-flex;

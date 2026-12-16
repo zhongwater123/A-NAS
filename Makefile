@@ -405,11 +405,11 @@ go-lint:
 
 # Fails on known vulnerabilities in what ships: Go code the product can reach
 # (govulncheck, pinned by the tool directive in go.mod, with the database from
-# vuln.go.dev), the packages of the AI and web search runtimes (pip-audit,
-# pinned by ai/requirements-dev.txt, with PyPI's advisories; web search follows
-# SearXNG's pins, so an advisory there moves its commit) and the Web UI's
-# runtime packages (npm audit, with the registry's advisories). A new advisory
-# fails it without a change; fix that first (AGENTS.md).
+# vuln.go.dev), the packages of the AI, music analysis and web search runtimes
+# (pip-audit, pinned by ai/requirements-dev.txt, with PyPI's advisories; web
+# search follows SearXNG's pins, so an advisory there moves its commit) and the
+# Web UI's runtime packages (npm audit, with the registry's advisories). A new
+# advisory fails it without a change; fix that first (AGENTS.md).
 # It also checks the Go tools the checks run, each from its own module under
 # tools/: Dependabot updates only the tool itself there, so an advisory in the
 # rest of the module would otherwise show only as a Dependabot alert. As for
@@ -420,6 +420,8 @@ vuln-check:
 	@mkdir -p $(BUILD_DIR)
 	python3 scripts/audit-wheel-lock.py ai/requirements.txt > $(BUILD_DIR)/ai-audit-requirements.txt
 	$(PIP_AUDIT) --strict --disable-pip --require-hashes --progress-spinner off -r $(BUILD_DIR)/ai-audit-requirements.txt
+	python3 scripts/audit-wheel-lock.py deploy/montage-music/requirements.txt > $(BUILD_DIR)/montage-music-audit-requirements.txt
+	$(PIP_AUDIT) --strict --disable-pip --require-hashes --progress-spinner off -r $(BUILD_DIR)/montage-music-audit-requirements.txt
 	$(PIP_AUDIT) --disable-pip --require-hashes --progress-spinner off -r deploy/search/requirements.txt
 	cd web && $(NPM) audit --omit=dev
 

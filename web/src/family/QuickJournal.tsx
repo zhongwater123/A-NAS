@@ -18,7 +18,9 @@ export function QuickJournal({
 }: {
   baby: FamilyBaby;
   onAdded: (record: FamilyRecord) => void;
-  onMore: (text: string) => void;
+  // onMore continues the entry in the full composer, and has saved called
+  // once it was saved there; given up there, the line keeps the text.
+  onMore: (text: string, saved: () => void) => void;
 }) {
   const family = useFamily();
   const me = family.overview.members.find((member) => member.accountId === family.userId);
@@ -33,6 +35,12 @@ export function QuickJournal({
     setOpen(false);
     field.current?.blur();
   };
+  // begin empties the line for the next entry.
+  const begin = () => {
+    setKey(requestKey());
+    setText("");
+    close();
+  };
   const save = async () => {
     const value = text.trim();
     if (!value || busy) return;
@@ -44,9 +52,7 @@ export function QuickJournal({
         occurredOn: today(),
         requestKey: key,
       });
-      setKey(requestKey());
-      setText("");
-      close();
+      begin();
       onAdded(record);
     } catch (caught) {
       family.toast({ text: familyError(caught), tone: "error" });
@@ -87,7 +93,7 @@ export function QuickJournal({
               exit={{ opacity: 0, y: -6 }}
               transition={{ duration: 0.18 }}
             >
-              <button type="button" className={styles.fcLink} onClick={() => onMore(text)} disabled={busy}>
+              <button type="button" className={styles.fcLink} onClick={() => onMore(text, begin)} disabled={busy}>
                 <ImagePlus size={14} /> 加照片
               </button>
               <span className={styles.fcGrow} />

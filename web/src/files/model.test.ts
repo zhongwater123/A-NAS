@@ -5,6 +5,7 @@ import {
   browserItem,
   duplicateFileName,
   FileBrowserItem,
+  numberedFileName,
   personalFileResources,
   SelectionState,
   selectionCommands,
@@ -138,9 +139,32 @@ describe("file manager labels", () => {
   });
 
   it("names a copy before its extension", () => {
-    expect(duplicateFileName("report.txt")).toBe("report - 副本.txt");
-    expect(duplicateFileName("archive.tar.gz")).toBe("archive.tar - 副本.gz");
-    expect(duplicateFileName(".env")).toBe(".env - 副本");
-    expect(duplicateFileName("notes")).toBe("notes - 副本");
+    const file = (name: string) => ({ name, kind: "file" as const });
+    expect(duplicateFileName(file("report.txt"), 0)).toBe("report - 副本.txt");
+    expect(duplicateFileName(file("archive.tar.gz"), 1)).toBe("archive.tar - 副本 (2).gz");
+    expect(duplicateFileName(file(".env"), 0)).toBe(".env - 副本");
+    expect(duplicateFileName(file("notes"), 0)).toBe("notes - 副本");
+    expect(numberedFileName(file("report.txt"), 0)).toBe("report.txt");
+    expect(numberedFileName(file("report.txt"), 2)).toBe("report (2).txt");
+  });
+
+  it("takes a folder's whole name as its name", () => {
+    const folder = { name: "v1.2", kind: "directory" as const };
+    expect(duplicateFileName(folder, 0)).toBe("v1.2 - 副本");
+    expect(numberedFileName(folder, 1)).toBe("v1.2 (1)");
+  });
+
+  it("fits the suffix even when the extension would leave no room for a stem", () => {
+    const file = { name: "a." + "x".repeat(253), kind: "file" as const };
+    for (const name of [numberedFileName(file, 1), duplicateFileName(file, 0)]) {
+      expect(name.startsWith("a.")).toBe(true);
+      expect(new TextEncoder().encode(name).length).toBe(255);
+    }
+  });
+
+  it("shortens a name that the number would take past the limit", () => {
+    const name = numberedFileName({ name: `${"长".repeat(83)}.txt`, kind: "file" }, 1);
+    expect(name).toBe(`${"长".repeat(82)} (1).txt`);
+    expect(new TextEncoder().encode(name).length).toBeLessThanOrEqual(255);
   });
 });
