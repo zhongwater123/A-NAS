@@ -152,7 +152,12 @@ func (s *Service) aptInstalledSizes(ctx context.Context, keys []string) (map[str
 func (s *Service) previewCandidateSpace(ctx context.Context, state *State) {
 	state.SpaceEstimateIncomplete = false
 	if state.Candidate != "" && (state.Phase == PhaseAvailable || state.Phase == PhaseReady) {
-		estimate, _ := s.aptUnpackEstimate(ctx, s.releaseArguments(ctx, state.Candidate), true)
+		packages, err := s.releaseArguments(ctx, state.Candidate)
+		if err != nil {
+			state.SpaceEstimateIncomplete = true
+			return
+		}
+		estimate, _ := s.aptUnpackEstimate(ctx, packages, true)
 		state.SpaceEstimateIncomplete = estimate.incomplete
 	}
 }

@@ -1,6 +1,6 @@
 # 运行实验 NAS 本地控制台
 
-状态：implemented, display and pointer verified; dedicated account verified on the Experimental NAS (2026-10-28); hardware video decoding verified on the Experimental NAS (2026-10-29); confinement and VT recovery pending
+状态：partial（实验 NAS 上已验证：显示与指针、专用账号 2026-10-28、视频硬件解码 2026-10-29；浏览器限制与 VT 恢复还没有验证）
 更新时间：2026-11-11
 
 ## 目的

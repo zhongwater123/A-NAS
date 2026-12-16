@@ -35,6 +35,26 @@ func openSQLite(driverName, path string) (*Store, error) {
 func (s *Store) Close() error { return s.db.Close() }
 
 func (s *Store) migrate(ctx context.Context) error {
+	// Before #1217 took step 2, a preview of #1218 used it for the
+	// snapshot index. Only that exact Down identifies the preview. Undo
+	// its index through the normal migrator, then apply both in order.
+	var version int
+	if err := s.db.QueryRowContext(ctx, "PRAGMA user_version").Scan(&version); err != nil {
+		return err
+	}
+	if version == 2 {
+		var preview bool
+		if err := s.db.QueryRowContext(ctx, "SELECT EXISTS(SELECT 1 FROM schema_downgrades WHERE version = 2 AND statements = ?)", databaseSchema.Steps[2].Down).Scan(&preview); err != nil {
+			return err
+		}
+		if preview {
+			common := databaseSchema
+			common.Steps = common.Steps[:1]
+			if err := sqlitedb.Migrate(ctx, s.db, common); err != nil {
+				return err
+			}
+		}
+	}
 	return sqlitedb.Migrate(ctx, s.db, databaseSchema)
 }
 
@@ -51,6 +71,11 @@ var databaseSchema = sqlitedb.Schema{
 		// An item's rows in the recycle bin, without reading every file's.
 		Up:   "CREATE INDEX entries_by_trash ON entries(trash_id) WHERE trash_id IS NOT NULL",
 		Down: "DROP INDEX entries_by_trash",
+	}, {
+		// One folder of a snapshot, without reading the whole snapshot's
+		// rows: opening a folder asks once, restoring one once per folder.
+		Up:   "CREATE INDEX snapshot_entries_by_parent ON snapshot_entries(snapshot_id, parent_id)",
+		Down: "DROP INDEX snapshot_entries_by_parent",
 	}},
 }
 

@@ -64,24 +64,40 @@ func TestHotspotRadioFollowsVersionsThatProvideIt(t *testing.T) {
 	host.radioReleases = map[string]bool{"2": true, "3": true}
 	service := &Service{Commands: host}
 	ctx := t.Context()
-	if slices.Contains(service.releaseArguments(ctx, "3"), hotspotRadio+"=3") {
+	arguments := func(version string) []string {
+		t.Helper()
+		packages, err := service.releaseArguments(ctx, version)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return packages
+	}
+	landed := func(version string) bool {
+		t.Helper()
+		whole, err := service.landed(ctx, version)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return whole
+	}
+	if slices.Contains(arguments("3"), hotspotRadio+"=3") {
 		t.Fatal("the update opted in to an absent package")
 	}
 	host.installed[hotspotRadio] = "2"
 	for _, version := range []string{"2", "3"} {
-		if !slices.Contains(service.releaseArguments(ctx, version), hotspotRadio+"="+version) {
+		if !slices.Contains(arguments(version), hotspotRadio+"="+version) {
 			t.Fatalf("the installed radio package does not follow release %s", version)
 		}
 	}
-	if slices.Contains(service.releaseArguments(ctx, "1"), hotspotRadio+"=1") || !service.landed(ctx, "1") {
+	if slices.Contains(arguments("1"), hotspotRadio+"=1") || !landed("1") {
 		t.Fatal("a legacy release must not request a radio package that did not exist")
 	}
 	host.installed["a-nas"], host.installed["a-nas-host"] = "3", "3"
-	if service.landed(ctx, "3") {
+	if landed("3") {
 		t.Fatal("an older installed radio package was counted as a complete update")
 	}
 	host.installed[hotspotRadio] = "3"
-	if !service.landed(ctx, "3") {
+	if !landed("3") {
 		t.Fatal("the complete release was not recognized")
 	}
 }
@@ -118,7 +134,7 @@ func (h *fakeHost) Run(_ context.Context, name string, args ...string) ([]byte, 
 			}
 			return []byte("installed " + version), nil
 		}
-		return nil, errors.New("not installed")
+		return []byte("dpkg-query: no packages found matching " + args[2]), exitStatus(1)
 	case "dpkg":
 		switch args[0] {
 		case "--configure":
@@ -461,6 +477,46 @@ func TestBootFinishesAnInterruptedInstall(t *testing.T) {
 	}
 }
 
+// dpkg-query exits 1 for a package it does not know and 2 when it cannot
+// read its database. The second says nothing of what is installed: a whole
+// install is not undone for it, nor is a package of the release left out.
+func TestAFailedPackageQueryDecidesNothing(t *testing.T) {
+	host := newFakeHost()
+	service, _ := newService(t, host)
+	run(t, service, RequestCheck)
+	state := load(t, service)
+	state.Phase, state.Target, state.From, state.By = PhaseInstalling, "2", "1", "owner"
+	if err := service.Store.Save(state); err != nil {
+		t.Fatal(err)
+	}
+	host.installed["a-nas"], host.installed["a-nas-host"] = "2", "2"
+	unreadable := answering{Commands: host, answers: map[string]answer{
+		"dpkg-query --show --showformat=${db:Status-Status} ${Version}": {
+			output: "dpkg-query: error: failed to open package info file", err: exitStatus(2)},
+	}}
+	service.Commands, host.calls = unreadable, nil
+	if err := service.Run(t.Context(), Request{Kind: RequestBoot}); err == nil {
+		t.Fatal("the run says nothing of the failed query")
+	}
+	if state := load(t, service); state.Phase != PhaseInstalling || state.Target != "2" || len(state.Rejected) != 0 || host.ran("apt-get") {
+		t.Fatalf("state = %+v, calls %v; want the install left for the next run", state, host.calls)
+	}
+	// The next run reads dpkg and finds the install whole.
+	service.Commands = host
+	if state := run(t, service, RequestTick); state.Phase != PhaseUpToDate || state.Current != "2" {
+		t.Fatalf("state = %+v", state)
+	}
+
+	// Nor is a-nas "not installed" when the query fails.
+	service.Commands = unreadable
+	if state := run(t, service, RequestCheck); state.LastCheckProblem == nil || state.LastCheckProblem.Code != ProblemCandidate {
+		t.Fatalf("last check = %+v", state.LastCheckProblem)
+	}
+	if packages, err := service.releaseArguments(t.Context(), "2"); err == nil {
+		t.Fatalf("packages = %v, want an error: the console may be installed", packages)
+	}
+}
+
 func TestBootGoesBackWhenTheInterruptedInstallDidNotLand(t *testing.T) {
 	host := newFakeHost()
 	service, _ := newService(t, host)
@@ -481,7 +537,7 @@ func TestBootOffersAnInstallThatChangedNothingAgain(t *testing.T) {
 	service, _ := newService(t, host)
 	// The power went before apt changed anything.
 	state := State{Phase: PhaseInstalling, Current: "1", Candidate: "2", Target: "2", From: "1", By: "owner", Settings: DefaultSettings(),
-		DpkgBefore: service.dpkgDigest(context.Background())}
+		DpkgBefore: packageDigest(t, service)}
 	if err := service.Store.Save(state); err != nil {
 		t.Fatal(err)
 	}
@@ -495,7 +551,7 @@ func TestAnInstallCutWhileADependencyUnpackedGoesBack(t *testing.T) {
 	host := newFakeHost()
 	service, _ := newService(t, host)
 	state := State{Phase: PhaseInstalling, Current: "1", Target: "2", From: "1", Settings: DefaultSettings(),
-		DpkgBefore: service.dpkgDigest(context.Background())}
+		DpkgBefore: packageDigest(t, service)}
 	if err := service.Store.Save(state); err != nil {
 		t.Fatal(err)
 	}
@@ -1292,5 +1348,36 @@ func TestRestoringTheDatabasesTakesTheWorkspaceServiceAlong(t *testing.T) {
 		if restored := host.ran("sh -c"); (err == nil) != tc.restored || restored != tc.restored {
 			t.Errorf("%s: err = %v, restored = %t; calls = %v", tc.name, err, restored, host.calls)
 		}
+	}
+}
+
+func packageDigest(t *testing.T, service *Service) string {
+	t.Helper()
+	digest, err := service.dpkgDigest(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	return digest
+}
+
+func TestUnreadablePackageListDoesNotRejectAnUntouchedInstall(t *testing.T) {
+	host := newFakeHost()
+	service, _ := newService(t, host)
+	state := State{Phase: PhaseInstalling, Current: "1", Candidate: "2", Target: "2", From: "1", By: "owner", Settings: DefaultSettings(), DpkgBefore: packageDigest(t, service)}
+	if err := service.Store.Save(state); err != nil {
+		t.Fatal(err)
+	}
+	service.Commands = answering{Commands: host, answers: map[string]answer{
+		"dpkg-query --show --showformat=${db:Status-Status} ${binary:Package}": {err: exitStatus(2)},
+	}}
+	if err := service.Run(t.Context(), Request{Kind: RequestBoot}); err == nil {
+		t.Fatal("unreadable package list did not fail recovery")
+	}
+	if got := load(t, service); got.Phase != PhaseInstalling || got.DpkgBefore != state.DpkgBefore || len(got.Rejected) != 0 || host.ran("apt-get") {
+		t.Fatalf("state = %+v, calls %v", got, host.calls)
+	}
+	service.Commands = host
+	if got := run(t, service, RequestTick); got.Phase != PhaseReady || got.Candidate != "2" || len(got.Rejected) != 0 {
+		t.Fatalf("after retry: %+v", got)
 	}
 }

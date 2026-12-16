@@ -46,6 +46,10 @@ def call(path, request, image=None, images=None, *, timeout=5):
             if not part:
                 raise EOFError("Worker closed inside the response body")
             body += part
+        # One request per connection. Wait for the Worker to close its end
+        # before a recovery test counts the process's open descriptors.
+        if conn.recv(1):
+            raise ValueError("Worker sent data after the response")
         return json.loads(body)
 
 
