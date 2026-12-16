@@ -167,3 +167,17 @@ func TestParseLogsKeepsTheEndOfALineThatNeverEnds(t *testing.T) {
 		t.Fatalf("%d lines, %v; want one with its last %d bytes", len(lines), err, maxLogBytes)
 	}
 }
+
+func TestParseLogsBoundsTerminatedLinesAcrossChunksAndFrames(t *testing.T) {
+	prefix := strings.Repeat("x", maxLogBytes)
+	for name, input := range map[string]io.Reader{
+		"tty":    io.MultiReader(strings.NewReader(prefix), strings.NewReader("end\n")),
+		"frame":  bytes.NewReader(frame(1, prefix+"end\n")),
+		"frames": io.MultiReader(bytes.NewReader(frame(2, prefix)), bytes.NewReader(frame(2, "end\n"))),
+	} {
+		lines, err := parseLogs(input, name == "tty")
+		if err != nil || len(lines) != 1 || len(lines[0].Text) != maxLogBytes || !strings.HasSuffix(lines[0].Text, "end") {
+			t.Fatalf("%s: %d lines, %v; want the last MiB of one line", name, len(lines), err)
+		}
+	}
+}

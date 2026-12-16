@@ -261,8 +261,9 @@ func parseLogs(r io.Reader, tty bool) ([]containers.LogLine, error) {
 	add := func(stream, raw string) {
 		line := parseLogLine(stream, strings.TrimRight(raw, "\r\n"))
 		lines, kept = append(lines, line), kept+len(line.Text)
-		for kept > maxLogBytes && len(lines) > 1 {
+		for kept > maxLogBytes || len(lines) > containers.MaxLogLines {
 			kept -= len(lines[0].Text)
+			lines[0] = containers.LogLine{}
 			lines = lines[1:]
 		}
 	}
@@ -275,6 +276,14 @@ func parseLogs(r io.Reader, tty bool) ([]containers.LogLine, error) {
 		}
 		for {
 			line, rest, ended := bytes.Cut(chunk, []byte{'\n'})
+			// Bound the pending line before copying it, even when one
+			// Docker frame holds the whole line and its newline.
+			if len(line) >= maxLogBytes {
+				buffer.Reset()
+				line = line[len(line)-maxLogBytes:]
+			} else if excess := buffer.Len() + len(line) - maxLogBytes; excess > 0 {
+				buffer.Next(excess)
+			}
 			buffer.Write(line)
 			if !ended {
 				break
@@ -283,8 +292,6 @@ func parseLogs(r io.Reader, tty bool) ([]containers.LogLine, error) {
 			buffer.Reset()
 			chunk = rest
 		}
-		// What never ends a line, as a progress display, keeps its end too.
-		buffer.Next(max(0, buffer.Len()-maxLogBytes))
 	}
 
 	stdout := frameWriter(func(frame []byte) { emit("stdout", frame) })
