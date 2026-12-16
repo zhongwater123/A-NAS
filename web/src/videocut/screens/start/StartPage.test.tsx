@@ -783,8 +783,16 @@ describe("the start page", () => {
     expect(cards[1]).toHaveAccessibleDescription("导入中 0/1");
     expect(cards[2]).toHaveAccessibleDescription("已完成 · 0:30");
 
-    await userEvent.click(within(cards[0].closest("article") as HTMLElement).getByRole("button", { name: "删除" }));
-    const dialog = await screen.findByRole("alertdialog");
+    const remove = within(cards[0].closest("article") as HTMLElement).getByRole("button", { name: "删除" });
+    await userEvent.click(remove);
+    // × in the head closes it and deletes nothing (the prototype's #dlg-del).
+    await userEvent.click(
+      within(await screen.findByRole("alertdialog", { name: "删除作品" })).getByRole("button", { name: "关闭" }),
+    );
+    expect(screen.queryByRole("alertdialog")).toBeNull();
+    expect(fake.list().items.map((item) => item.id)).toEqual([older.id, newer.id, SAMPLE_ID]);
+    await userEvent.click(remove);
+    const dialog = await screen.findByRole("alertdialog", { name: "删除作品" });
     expect(dialog).toHaveTextContent(`删除「${older.name}」？`);
     expect(dialog).toHaveTextContent("成片和编排会删除，不可恢复。正在处理的任务会停止。");
     // The task's line stands on its own under the body (M1-2, 用户 12-11).
@@ -811,7 +819,7 @@ describe("the start page", () => {
     const works = await screen.findByRole("region", { name: "作品" });
     const sample = await within(works).findByRole("button", { name: "示例" });
     await userEvent.click(within(sample.closest("article") as HTMLElement).getByRole("button", { name: "删除" }));
-    const dialog = await screen.findByRole("alertdialog");
+    const dialog = await screen.findByRole("alertdialog", { name: "删除作品" });
     expect(dialog).toHaveTextContent("删除示例作品？");
     expect(dialog).toHaveTextContent("只是不再显示，不影响其他人。");
     await userEvent.click(within(dialog).getByRole("button", { name: "删除" }));

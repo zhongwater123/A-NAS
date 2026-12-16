@@ -293,11 +293,13 @@
   display: grid;
 }
 
-/* 删除作品's 正在处理的任务会停止。: a line of its own, smaller (M1-2). The
-   dialog's description is a paragraph, so a block span, not another one. */
+/* 删除作品's lines under what it asks (M1-2, the prototype's .lab and .sec):
+   what goes in grey, 正在处理的任务会停止。 smaller. */
+.deleteNote,
 .deleteBusy {
-  display: block;
-  margin-top: var(--space-1);
   color: var(--vn-muted);
-  font-size: var(--vn-text-12);
+}
+
+.deleteBusy {
+  font-size: var(--vn-text-11);
 }
