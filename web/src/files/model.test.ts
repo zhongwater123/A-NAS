@@ -154,6 +154,14 @@ describe("file manager labels", () => {
     expect(numberedFileName(folder, 1)).toBe("v1.2 (1)");
   });
 
+  it("fits the suffix even when the extension would leave no room for a stem", () => {
+    const file = { name: "a." + "x".repeat(253), kind: "file" as const };
+    for (const name of [numberedFileName(file, 1), duplicateFileName(file, 0)]) {
+      expect(name.startsWith("a.")).toBe(true);
+      expect(new TextEncoder().encode(name).length).toBe(255);
+    }
+  });
+
   it("shortens a name that the number would take past the limit", () => {
     const name = numberedFileName({ name: `${"长".repeat(83)}.txt`, kind: "file" }, 1);
     expect(name).toBe(`${"长".repeat(82)} (1).txt`);

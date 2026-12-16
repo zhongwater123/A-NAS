@@ -120,6 +120,7 @@ describe("batch paste", () => {
     await start();
     const retry = await screen.findByRole("button", { name: "重试读取目录" });
     expect(button("继续剩余 2 项")).toBeDisabled();
+    expect(button("核对后跳过此项")).toBeDisabled();
     await user.click(retry);
     await fileRow("B.bin");
     expect(button("继续剩余 2 项")).toBeEnabled();
@@ -206,6 +207,20 @@ describe("batch paste", () => {
     await user.click(await fileRow("B.bin"));
     await user.keyboard("{Control>}v{/Control}");
     expect(written()).toEqual([sources[0].id, sources[1].id]);
+  });
+
+  it("lets the member check and skip a cross-space move whose reply was lost", async () => {
+    const { user, start, named } = setup("剪切", "lost");
+    await start();
+    await fileRow("B.bin");
+    await user.click(button("继续剩余 2 项"));
+    await waitFor(() => expect(screen.getByRole("alert")).toHaveTextContent("内容已不存在"));
+    expect(named()).toEqual(["A.bin", "B.bin", "B.bin"]);
+    await waitFor(() => expect(button("核对后跳过此项")).toBeEnabled());
+    await user.click(button("核对后跳过此项"));
+    await fileRow("C.bin");
+    expect(named()).toEqual(["A.bin", "B.bin", "B.bin", "C.bin"]);
+    expect(screen.queryByRole("alert")).toBeNull();
   });
 
   it("a rejected move to another folder does not clear the original lost-reply stop", async () => {

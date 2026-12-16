@@ -552,7 +552,7 @@ export function FilePanel({
     const start = continuation ? sources.findIndex((source) => source.id === continuation.sourceID) : 0;
     const pending = sources.slice(start);
     const otherStops = clipboard.stops?.filter((stop) => stop !== continuation) ?? [];
-    // Skipping a folder that was to go into itself answers for that folder only.
+    // A skip after checking an uncertain write applies only to that item, as does skipping a folder inside itself.
     const choice = continuation?.refused === "name" ? answer : continuation?.choice;
     // Names that differ only in case count as the same one.
     const taken = new Set(entries.map((entry) => entry.name.toLowerCase()));
@@ -565,16 +565,16 @@ export function FilePanel({
       const here = source.spaceId === spaceID && (source.parentId ?? "") === parentID;
       if (mode === "move" && here) return true;
       const stopped = continuation?.sourceID === source.id ? continuation : undefined;
-      if (stopped?.refused && answer === "skip") return false;
+      if (stopped && answer === "skip") return false;
       if (trail.some((folder) => folder.id === source.id)) throw new Error("a folder cannot go into itself");
       // After an unknown result the same name goes out again: if that write
-      // landed, the server reports the name as taken and no second copy is made.
+      // landed, the name can be taken or a cross-space move can have consumed the source ID.
       const resent = stopped && !stopped.refused ? stopped.name : undefined;
       // A copy beside its original always takes another name, without asking.
       const nameAt = (number: number) => (here ? duplicateFileName : numberedFileName)(source, number);
       const renames = here || choice === "rename";
       let number = 0;
-      while (renames && taken.has(nameAt(number).toLowerCase())) number++;
+      while (!resent && renames && taken.has(nameAt(number).toLowerCase())) number++;
       for (let tries = 1; ; tries++, number++) {
         targetName = resent ?? nameAt(number);
         try {
@@ -863,6 +863,9 @@ export function FilePanel({
             </span>
             <button disabled={!available.paste || !listingFresh} onClick={() => void pasteEntry(stoppedHere)}>
               继续剩余 {unpasted} 项
+            </button>
+            <button disabled={!available.paste || !listingFresh} onClick={() => void pasteEntry(stoppedHere, "skip")}>
+              核对后跳过此项
             </button>
           </div>
         )}
