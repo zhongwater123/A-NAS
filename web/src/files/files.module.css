@@ -593,6 +593,38 @@
   min-width: 0;
   flex: 1;
 }
+.file-browser > .paste-conflict {
+  flex-wrap: wrap;
+  color: var(--color-text);
+  background: var(--color-warning-soft);
+}
+.file-browser > .paste-conflict > svg {
+  color: var(--color-warning);
+}
+.file-browser > .paste-conflict > span {
+  flex-basis: 240px;
+}
+.paste-conflict > div {
+  display: flex;
+  gap: 6px;
+  margin-left: auto;
+}
+.paste-conflict button {
+  min-height: 28px;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 0 9px;
+  border: 1px solid var(--color-line-strong);
+  border-radius: var(--radius-xs);
+  color: var(--color-text);
+  background: var(--color-surface);
+  font-size: 11px;
+}
+.paste-conflict button svg {
+  width: 13px;
+  height: 13px;
+}
 .file-clipboard-state {
   min-height: 25px;
   flex: none;

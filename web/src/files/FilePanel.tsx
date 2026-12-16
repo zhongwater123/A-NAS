@@ -1,4 +1,4 @@
-import { CircleAlert, FolderPlus, FolderUp, ShieldCheck } from "lucide-react";
+import { CircleAlert, CopyPlus, FolderPlus, FolderUp, ShieldCheck, SkipForward } from "lucide-react";
 import {
   FormEvent,
   DragEvent as ReactDragEvent,
@@ -11,6 +11,7 @@ import {
   useState,
 } from "react";
 
+import { APIError } from "../api/client";
 import type { FileEntry, Space } from "../api.generated";
 import { VersionsDialog } from "../backup/VersionsDialog";
 import { nameErrorText, nameProblem } from "../lib/fileNames";
@@ -43,7 +44,9 @@ import {
   formatFileDate,
   isViewable,
   messageOf,
+  numberedFileName,
   othersSpace,
+  type PasteConflictChoice,
   personalFileResources,
   selectionCommands,
   sortedBy,
@@ -61,11 +64,19 @@ type StoppedPaste = {
   parentID: string;
   sourceID: string;
   confirmed: number;
-  remaining: number;
+  skipped: number;
   name: string;
   reason: string;
+  // Why nothing was written: the name is taken there, or a folder was to go
+  // into itself. Without it the result is unknown, as after a lost response.
+  refused?: "name" | "inside";
+  // The answer to this paste's earlier name conflict, which covers later ones.
+  choice?: PasteConflictChoice;
 };
 type PasteClipboard = FileClipboard & { stops?: StoppedPaste[] };
+
+// The server answers a taken name before it writes anything.
+const nameTaken = (caught: unknown) => caught instanceof APIError && caught.code === "name_conflict";
 
 type StoppedRemoval = {
   spaceID: string;
@@ -76,6 +87,10 @@ type StoppedRemoval = {
   reason: string;
   listingWasReady: boolean;
 };
+
+// A paste looks for a free name starting from what the list shows as taken.
+// The limit only ends a search that the server would refuse forever.
+const maxNameTries = 100;
 
 interface FilePanelProps {
   userID: string;
@@ -136,6 +151,10 @@ export function FilePanel({
   const [collapsedSpaceIDs, setCollapsedSpaceIDs] = useState<string[]>([]);
   const [clipboard, setClipboard] = useState<PasteClipboard>();
   const stoppedHere = clipboard?.stops?.find((stop) => stop.spaceID === spaceID && stop.parentID === parentID);
+  const unpasted =
+    clipboard && stoppedHere
+      ? clipboard.entries.length - clipboard.entries.findIndex((entry) => entry.id === stoppedHere.sourceID)
+      : 0;
   const [activity, setActivity] = useState("");
   const [creatingDirectory, setCreatingDirectory] = useState(false);
   const [renaming, setRenaming] = useState<FileEntry>();
@@ -522,49 +541,89 @@ export function FilePanel({
         .catch(() => setError("无法读取拖入的文件，请改用上传按钮选择"));
     },
   };
-  const pasteEntry = async (continuation?: StoppedPaste) => {
-    if (!clipboard || !available.paste || continuation !== stoppedHere || (continuation && !listingFresh)) return;
-    const { entries, mode } = clipboard;
+  const pasteEntry = async (continuation?: StoppedPaste, answer?: PasteConflictChoice) => {
+    if (!clipboard || !available.paste || continuation !== stoppedHere) return;
+    // An unknown result has to be checked against a fresh list first; a
+    // refusal certainly wrote nothing.
+    if (continuation && !continuation.refused && !listingFresh) return;
+    const { entries: sources, mode } = clipboard;
     const updateThisClipboard = (next: PasteClipboard | undefined) =>
       setClipboard((current) => (current === clipboard ? next : current));
-    // Copies can still be pasted in full elsewhere. Acknowledged moves, on the
-    // other hand, have consumed their source even if the next paste is elsewhere.
-    const confirmed = continuation?.confirmed ?? 0;
-    const pending = mode === "copy" ? entries.slice(confirmed) : entries;
+    const start = continuation ? sources.findIndex((source) => source.id === continuation.sourceID) : 0;
+    const pending = sources.slice(start);
     const otherStops = clipboard.stops?.filter((stop) => stop !== continuation) ?? [];
+    // Skipping a folder that was to go into itself answers for that folder only.
+    const choice = continuation?.refused === "name" ? answer : continuation?.choice;
+    // Names that differ only in case count as the same one.
+    const taken = new Set(entries.map((entry) => entry.name.toLowerCase()));
+    const skipped: FileEntry[] = [];
     let done = 0;
     let targetName = "";
+    // place writes one entry here, or returns false when it skips it.
+    const place = async (source: FileEntry): Promise<boolean> => {
+      targetName = source.name;
+      const here = source.spaceId === spaceID && (source.parentId ?? "") === parentID;
+      if (mode === "move" && here) return true;
+      const stopped = continuation?.sourceID === source.id ? continuation : undefined;
+      if (stopped?.refused && answer === "skip") return false;
+      if (trail.some((folder) => folder.id === source.id)) throw new Error("a folder cannot go into itself");
+      // After an unknown result the same name goes out again: if that write
+      // landed, the server reports the name as taken and no second copy is made.
+      const resent = stopped && !stopped.refused ? stopped.name : undefined;
+      // A copy beside its original always takes another name, without asking.
+      const nameAt = (number: number) => (here ? duplicateFileName : numberedFileName)(source, number);
+      const renames = here || choice === "rename";
+      let number = 0;
+      while (renames && taken.has(nameAt(number).toLowerCase())) number++;
+      for (let tries = 1; ; tries++, number++) {
+        targetName = resent ?? nameAt(number);
+        try {
+          if (mode === "copy") await copyFile(source.id, parentID, targetName, spaceID);
+          else await moveFile(source.id, parentID, targetName, spaceID);
+          taken.add(targetName.toLowerCase());
+          return true;
+        } catch (caught) {
+          if (!nameTaken(caught)) throw caught;
+          if (choice === "skip" && !here) return false;
+          if (resent || !renames || tries >= maxNameTries) throw caught;
+        }
+      }
+    };
+    // Copies can still be pasted in full elsewhere. Acknowledged moves, on the
+    // other hand, have consumed their source even if the next paste is
+    // elsewhere; what was skipped is still cut.
+    const settle = (stop?: StoppedPaste) => {
+      const left =
+        mode === "copy" ? sources : [...sources.slice(0, start), ...skipped, ...pending.slice(done + skipped.length)];
+      const leftIDs = new Set(left.map((entry) => entry.id));
+      // A rejection elsewhere cannot resolve an unacknowledged write here.
+      const stops = otherStops.filter((prior) => leftIDs.has(prior.sourceID));
+      updateThisClipboard(left.length ? { mode, entries: left, stops: stop ? [...stops, stop] : stops } : undefined);
+    };
     setActivity(`${mode === "copy" ? "正在复制" : "正在移动"} ${pending.length} 个项目…`);
     try {
       for (const source of pending) {
-        const here = source.spaceId === spaceID && (source.parentId ?? "") === parentID;
-        targetName = mode === "copy" && here ? duplicateFileName(source.name) : source.name;
-        if (mode === "copy") await copyFile(source.id, parentID, targetName, spaceID);
-        else if (!here) await moveFile(source.id, parentID, targetName, spaceID);
-        done++;
+        if (await place(source)) done++;
+        else skipped.push(source);
       }
-      updateThisClipboard(mode === "move" ? undefined : { ...clipboard, stops: otherStops });
+      settle();
       setSelectedItemID("");
       setSelectedItemIDs([]);
     } catch (caught) {
       // A lost response does not prove the write failed. Keep the first
       // unacknowledged item; never replay it merely because the list refreshed.
-      const stop = {
+      const source = pending[done + skipped.length];
+      const inside = trail.some((folder) => folder.id === source.id);
+      settle({
         spaceID,
         parentID,
-        sourceID: pending[done].id,
-        confirmed: confirmed + done,
-        remaining: pending.length - done,
+        sourceID: source.id,
+        confirmed: (continuation?.confirmed ?? 0) + done,
+        skipped: (continuation?.skipped ?? 0) + skipped.length,
         name: targetName,
-        reason: messageOf(caught),
-      };
-      const remainingEntries = mode === "move" ? pending.slice(done) : entries;
-      const remainingMoveIDs = mode === "move" ? new Set(remainingEntries.map((entry) => entry.id)) : undefined;
-      updateThisClipboard({
-        mode,
-        entries: remainingEntries,
-        // A rejection elsewhere cannot resolve an unacknowledged write here.
-        stops: [...otherStops.filter((prior) => !remainingMoveIDs || remainingMoveIDs.has(prior.sourceID)), stop],
+        reason: inside ? "文件夹不能放进它自己里面" : messageOf(caught),
+        refused: inside ? "inside" : nameTaken(caught) ? "name" : undefined,
+        choice,
       });
     } finally {
       reload();
@@ -773,7 +832,29 @@ export function FilePanel({
           </div>
         )}
 
-        {stoppedHere && !viewing && (
+        {stoppedHere?.refused && !viewing && (
+          <div className={`${styles.statusBanner} ${styles.pasteConflict}`} role="alert">
+            <CircleAlert />
+            <span>
+              已粘贴 {stoppedHere.confirmed} 项，{stoppedHere.skipped > 0 && `跳过 ${stoppedHere.skipped} 项，`}还剩{" "}
+              {unpasted} 项。“{stoppedHere.name}”未粘贴：{stoppedHere.reason}。
+              {stoppedHere.refused === "name" && unpasted > 1 && "这一批的同名项目都按你的选择处理。"}
+            </span>
+            <div>
+              <button disabled={!available.paste} onClick={() => void pasteEntry(stoppedHere, "skip")}>
+                <SkipForward />
+                跳过
+              </button>
+              {stoppedHere.refused === "name" && (
+                <button disabled={!available.paste} onClick={() => void pasteEntry(stoppedHere, "rename")}>
+                  <CopyPlus />
+                  保留两者
+                </button>
+              )}
+            </div>
+          </div>
+        )}
+        {stoppedHere && !stoppedHere.refused && !viewing && (
           <div className={`${styles.statusBanner} ${styles.error}`} role="alert">
             <CircleAlert />
             <span>
@@ -781,7 +862,7 @@ export function FilePanel({
               。请先核对目标目录。
             </span>
             <button disabled={!available.paste || !listingFresh} onClick={() => void pasteEntry(stoppedHere)}>
-              继续剩余 {stoppedHere.remaining} 项
+              继续剩余 {unpasted} 项
             </button>
           </div>
         )}
