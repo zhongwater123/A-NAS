@@ -527,7 +527,7 @@ class PlannerTests(unittest.TestCase):
             self.assertLessEqual(set(re.findall(r"(样例-\d+)/\d", text)), samples, f"message {n}")
             said.append("照第一条消息里“工具的回答”做" in text)
         self.assertEqual(said, [False] + [True] * (len(texts) - 1))
-        self.assertEqual({number for number in rules if number.isdigit()}, {str(number) for number in range(1, 35)})
+        self.assertEqual({number for number in rules if number.isdigit()}, {str(number) for number in range(1, 35)} - {"28"})  # 28 was taken out, its number left empty
 
     def test_a_round_that_starts_at_the_second_plan_ends_with_it(self):
         self.member("alice")
