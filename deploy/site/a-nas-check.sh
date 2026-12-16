@@ -120,7 +120,7 @@ package_unit_overrides() {
     return
   fi
   while IFS= read -r unit; do
-    [[ "$unit" =~ ^/usr/lib/systemd/system/[^/]+\.(service|socket|slice|path)$ ]] || continue
+    [[ "$unit" =~ ^/usr/lib/systemd/system/[^/]+\.(service|socket|slice|path|timer)$ ]] || continue
     listed=1
     [[ -e "/etc/systemd/system/${unit##*/}" ]] && leftovers+="${unit##*/} "
   done <<<"$files"

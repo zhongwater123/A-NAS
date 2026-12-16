@@ -11,6 +11,7 @@ import unittest
 SCRIPT = Path(__file__).resolve().parent.parent / "deploy/site/a-nas-check.sh"
 API_UNIT = "/usr/lib/systemd/system/anas-api.service"
 SOCKET_UNIT = "/usr/lib/systemd/system/anas-ai.socket"
+TIMER_UNIT = "/usr/lib/systemd/system/anas-update.timer"
 CLEAN = "PASS no unit in /etc/systemd/system overrides the package's"
 
 COMMANDS = r'''
@@ -114,6 +115,11 @@ class UnitInventoryTest(unittest.TestCase):
         result, failures = inventory_check(override="anas-api.service")
         self.assertEqual((result.returncode, failures), (1, ["unit-overrides"]))
         self.assertIn("the package's: anas-api.service", result.stdout)
+
+    def test_a_timer_of_the_package_is_checked_too(self):
+        result, failures = inventory_check(f"{API_UNIT}\n{TIMER_UNIT}", override="anas-update.timer")
+        self.assertEqual((result.returncode, failures), (1, ["unit-overrides"]))
+        self.assertIn("the package's: anas-update.timer", result.stdout)
 
     def test_failed_list_does_not_pass_even_with_plausible_partial_output(self):
         for files in ("", API_UNIT):
