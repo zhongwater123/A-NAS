@@ -17,12 +17,12 @@ import type { MissingDisk, StoragePlan, Volume, VolumeConversion, VolumeLayout, 
 import { HostState } from "../desktop/api";
 import type { HostStateView } from "../desktop/useHostState";
 import { formatBytes, formatNominalCapacity } from "../lib/bytes";
+import { aboutDuration } from "../lib/time";
 import { continueVolumeConversion, listUnfinishedStoragePlans, listVolumes, StorageStep } from "./api";
 import { HostStateBanner, HostStatePending, isStale } from "./hostState";
 import {
   conversionPercent,
   fits,
-  formatRemaining,
   layoutLabel,
   layouts,
   multiDiskLayouts,
@@ -532,7 +532,7 @@ function ConversionProgress({
       </div>
       <p>
         已转换 {formatBytes(conversion.convertedBytes)}，共 {formatBytes(conversion.totalBytes)}
-        {running && left !== undefined ? ` · 预计还需${formatRemaining(left)}` : ""}
+        {running && left !== undefined ? ` · 预计还需${aboutDuration(left)}` : ""}
       </p>
       <p className={styles.volConvertNote}>
         {running

@@ -60,7 +60,7 @@
 
 ## 边界与失败
 
-- Caddy 监听所有地址的 TCP 80，以明文 HTTP 转发到只监听回环的 `127.0.0.1:8080`，并为每个请求设置 `X-Forwarded-For`；配置见 [`deploy/caddy/Caddyfile`](../../deploy/caddy/Caddyfile)。
+- Caddy 监听所有地址的 TCP 80，以明文 HTTP 转发到只监听回环的 `127.0.0.1:8080`，并为每个请求设置 `X-Forwarded-For`；配置见 [`deploy/caddy/Caddyfile`](../../deploy/caddy/Caddyfile)。桌面的代码与样式（`/assets/*`）由 Caddy 按浏览器支持的 zstd 或 gzip 压缩，手机热点与互联网入口相同；API、文件与媒体不压缩。
 - 应用中心与 Docker 的写请求、终端握手接受 `localhost`、回环地址和任意 IP 字面量作为 `Host`，其他域名返回 403 以阻止 DNS 重绑定；浏览器 `Origin` 必须与 `Host` 同源。产品接口的写请求另需会话的 CSRF 令牌。
 - 经 Caddy 的登录即使申请本机会话，也只得到 12 小时会话（[会话规则](basic-storage-and-sharing.md#角色与可见性)）。
 - 登录失败有次数限制（[#175](https://github.com/zhongwater123/A-NAS/issues/175)），按会话绑定的客户端计数：同一客户端对同一账号名连续失败 5 次，或对所有账号名合计连续失败 20 次后，每次再尝试都要先等待，等待从 30 秒起随每次失败翻倍，最长 15 分钟；等待期间登录返回 `429 too_many_attempts` 与 `Retry-After`，页面提示“登录失败次数过多，请稍后再试”，即使密码正确也不登录，也不记审计。登录成功清除该客户端的失败计数，其他客户端不受影响。计数只在内存中，产品服务重启后清零。

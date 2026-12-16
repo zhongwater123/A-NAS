@@ -71,6 +71,8 @@ Windows SMB ── SMB3 ── 个人子卷 / Shared 子卷
 
 文件服务在同一 Go 包内分开维护两项基础约束：[`catalog.go`](../../internal/files/catalog.go) 打开并迁移 `files.db`，[`volume.go`](../../internal/files/volume.go) 核对挂载的数据卷。文件读写、空间授权和对账仍由文件服务协调，不另设接口。
 
+`files.db` 的回收站索引排在快照目录索引之前。早期快照预览库把后者记为第 2 步，打开时按保存的反向 SQL 识别，只撤销该索引，再按顺序建两个索引。已有文件和快照记录保留，回退到第 2 步只去掉快照目录索引。见[迁移回归测试](../../internal/files/schema_test.go)。
+
 ## 身份与一致性
 
 - 磁盘以 WWN（缺少时为规范化型号与序列号）派生的 `disk:*` ID 标识，执行前重新验证型号、容量、传输类型和指纹。缺少或重复硬件身份时只生成 `observation:*` 展示键，不能用于操作，也不能当作稳定身份保存；状态观测保留设备角色、占用和文件系统事实，并把单个设备的异常传到产品 API。资格与显示规则见[基础存储规格](../specs/basic-storage-and-sharing.md#服务与错误)。

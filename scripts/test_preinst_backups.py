@@ -22,11 +22,31 @@ DATA = {
     "var/lib/a-nas/control.db-shm": b"control SHM",
     "srv/a-nas/data/photos/catalog.db": b"photo database",
     "srv/a-nas/data/photos/catalog.db-wal": b"photo WAL",
+    "srv/a-nas/data/shares/catalog.db": b"share database",
+    "srv/a-nas/data/shares/catalog.db-wal": b"share WAL",
+    "srv/a-nas/data/family/family.db": b"family database",
+    "srv/a-nas/data/family/family.db-wal": b"family WAL",
+    "srv/a-nas/data/montage/montage.db": b"montage database",
+    "srv/a-nas/data/montage/montage.db-wal": b"montage WAL",
+    "srv/a-nas/data/workspace/workspace.db": b"workspace database",
+    "srv/a-nas/data/workspace/workspace.db-wal": b"workspace WAL",
+}
+# The services that write the databases above, and the socket through which a
+# connection would start the montage service again.
+WRITERS = {
+    "anas-api.service",
+    "anas-photos.service",
+    "anas-shares.service",
+    "anas-family.service",
+    "anas-montage.service",
+    "anas-workspace.service",
+    "anas-montage-assistant.socket",
 }
 STAND_INS = {
     "getent": "exit 2",
     "systemctl": """
 echo "systemctl $1" >> "$FIXTURE/order"
+[ "$1" != stop ] || echo "$*" >> "$FIXTURE/stops"
 case "$1" in
   is-active) [ "$3" = anas-api.service ] ;;
   start) echo "$*" >> "$FIXTURE/starts" ;;
@@ -166,7 +186,7 @@ class PreinstBackupsTest(unittest.TestCase):
             if path.startswith("var"):
                 backup = self.system / name / "system-disk" / Path(path).name
             else:
-                backup = self.volume / name / "photos" / Path(path).name
+                backup = self.volume / name / Path(path).parent.name / Path(path).name
             if path.endswith("-shm"):
                 self.assertFalse(backup.exists())
             else:
@@ -298,6 +318,15 @@ class PreinstBackupsTest(unittest.TestCase):
         self.assertEqual(ran.returncode, 0, ran.stderr)
         order = (self.root / "order").read_text().splitlines()
         self.assertEqual(order, ["systemctl stop", "systemctl stop", "date"])
+
+    def test_every_writer_stops_before_the_copies(self):
+        (self.root / "run/systemd/system").mkdir(parents=True)
+        ran = self.upgrade()
+        self.assertEqual(ran.returncode, 0, ran.stderr)
+        stopped = [line.split()[1:] for line in (self.root / "stops").read_text().splitlines()]
+        self.assertEqual({unit for units in stopped for unit in units}, WRITERS)
+        # The socket first: after it nothing starts the montage service again.
+        self.assertEqual(stopped[0], ["anas-montage-assistant.socket"])
 
     def test_staging_that_a_power_cut_left_goes_with_the_next_upgrade(self):
         for path in (self.system, self.volume):

@@ -73,3 +73,47 @@ func TestAFolderOfASnapshotIsReadWithoutTheWholeSnapshot(t *testing.T) {
 		t.Fatalf("plan = %q, want a search by folder", plan)
 	}
 }
+
+// Both early builds used step two. The same database must survive a
+// downgrade to the shipped step two and another upgrade, with its rows.
+func TestSnapshotPreviewIndexFollowsTrashIndex(t *testing.T) {
+	for _, preview := range []bool{false, true} {
+		ctx := t.Context()
+		db, err := sqlitedb.Open(filepath.Join(t.TempDir(), "files.db"), sqlitedb.Options{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = db.Close() })
+		previous := databaseSchema
+		previous.Steps = previous.Steps[:2]
+		initial := previous
+		if preview {
+			initial.Steps = []sqlitedb.Step{previous.Steps[0], databaseSchema.Steps[2]}
+		}
+		if err := sqlitedb.Migrate(ctx, db, initial); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := db.ExecContext(ctx, `INSERT INTO snapshots(id,space_id,name,created_by,created_at) VALUES('s','space','first','owner','now');
+        INSERT INTO snapshot_entries(id,snapshot_id,name,kind,size_bytes,backend_key) VALUES('e','s','photo','file',12,'key')`); err != nil {
+			t.Fatal(err)
+		}
+		store := &Store{db: db}
+		for _, indexes := range []int{2, 1, 2} {
+			if indexes == 1 {
+				err = sqlitedb.Migrate(ctx, db, previous)
+			} else {
+				err = store.migrate(ctx)
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			var count, size int
+			if err := db.QueryRowContext(ctx, "SELECT count(*) FROM sqlite_schema WHERE type='index' AND name IN ('entries_by_trash','snapshot_entries_by_parent')").Scan(&count); err != nil || count != indexes {
+				t.Fatalf("preview %v: indexes=%d want %d, err=%v", preview, count, indexes, err)
+			}
+			if err := db.QueryRowContext(ctx, "SELECT size_bytes FROM snapshot_entries WHERE id='e'").Scan(&size); err != nil || size != 12 {
+				t.Fatalf("size=%d err=%v", size, err)
+			}
+		}
+	}
+}

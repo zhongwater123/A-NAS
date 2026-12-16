@@ -960,6 +960,9 @@ lasting_login() { # URL USER PASSWORD JAR -> the session JSON of a login that as
 check "Caddy serves the LAN entry" systemctl is-active --quiet caddy
 check "anas-site.service replaced Caddy's own configuration" grep -Fqx '# Managed by A-NAS.' /etc/caddy/Caddyfile
 check "LAN entry reaches the Product Service" test "$(curl -fsS "$lan/healthz" | jq -r .status)" = ok
+desktop_script=$(curl -fsS "$lan/" | sed -n 's|.*src="\(/assets/[^"]*\.js\)".*|\1|p' | sed -n 1p)
+check "the LAN entry compresses the desktop's code" \
+  test "$(curl -fsS -o /dev/null -H 'Accept-Encoding: gzip' -w '%header{content-encoding}' "$lan$desktop_script")" = gzip
 check "local console login lasts until sign-out" \
   test "$(lasting_login "$api" alice "$alice_password" /tmp/console.jar | jq -r .expiresAt)" = 9999-12-31T23:59:59Z
 lan_session=$(lasting_login "$lan" alice "$alice_password" /tmp/lan.jar || true)
@@ -2739,7 +2742,8 @@ check "web search turned off stays off across an upgrade" test "$(systemctl is-a
 rm -f /var/lib/a-nas-host/web-search-disabled
 systemctl start anas-search
 check "the upgrade copied the databases first" \
-  test -n "$(find /var/backups/a-nas -path '*/system-disk/control.db')" -a -n "$(find "$data/.a-nas-backups" -path '*/photos/catalog.db')"
+  test -n "$(find /var/backups/a-nas -path '*/system-disk/control.db')" -a -n "$(find "$data/.a-nas-backups" -path '*/photos/catalog.db')" \
+  -a -n "$(find "$data/.a-nas-backups" -path '*/shares/catalog.db')" -a -n "$(find "$data/.a-nas-backups" -path '*/family/family.db')"
 check "the databases' copies are root's alone" \
   test "$(stat -c '%U %a' /var/backups/a-nas):$(stat -c '%U %a' "$data/.a-nas-backups")" = 'root 700:root 700'
 # The data volume's copies share the catalog's blocks: reflinked, not
