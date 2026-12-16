@@ -369,6 +369,53 @@ class PlanHermesTest(unittest.TestCase):
             (self.folder / f"{self.log.name}.{n}").write_text(json.dumps({**lines[0], "t": t}) + "\n", encoding="utf-8")
         self.assertEqual([r["t"] for r in self.hermes.requests(self.log, "alice", 5, 20)], [6, 8, 10])
 
+    def test_a_log_rotated_while_it_is_read_loses_no_request_and_counts_none_twice(self):
+        line = {"account": "alice", "path": "/v1/chat/completions"}
+        for name, t in ((self.log.name, 10), (f"{self.log.name}.1", 8), (f"{self.log.name}.2", 6)):
+            (self.folder / name).write_text(json.dumps({**line, "t": t}) + "\n", encoding="utf-8")
+        opening, rotated = Path.open, []
+
+        def rotating(path, *args, **kwargs):
+            opened = opening(path, *args, **kwargs)
+            if not rotated:
+                # The gateway's RotatingFileHandler, between two of the opens: each log to the next name.
+                rotated.append(path)
+                for n in range(self.hermes.GATEWAY_LOGS_KEPT - 1, 0, -1):
+                    older = self.folder / f"{self.log.name}.{n}"
+                    if older.exists():
+                        older.rename(self.folder / f"{self.log.name}.{n + 1}")
+                self.log.rename(self.folder / f"{self.log.name}.1")
+                self.log.write_text("", encoding="utf-8")
+            return opened
+
+        with mock.patch.object(Path, "open", rotating):
+            found = self.hermes.requests(self.log, "alice", 5, 20)
+        self.assertTrue(rotated)
+        self.assertEqual([r["t"] for r in found], [6, 8, 10])
+
+    def test_what_hermes_asks_after_the_round_ended_is_not_the_rounds(self):
+        def stop(account):
+            self.stopped.append(account)
+            # Hermes looks back on the conversation until it is stopped: a request begun after the round.
+            with self.log.open("a", encoding="utf-8") as log:
+                log.write(json.dumps({"t": time.time(), "account": account, "path": "/v1/chat/completions", "status": 200,
+                                      "usage": {"prompt_tokens": 9000, "completion_tokens": 900}}) + "\n")
+
+        with mock.patch.object(self.hermes, "stop", stop):
+            record, _ = self.play("baseline", [[["brief"]]])
+        self.assertEqual((record["turns"], record["input"]), (1, 1000))
+
+    def test_two_runs_never_play_with_one_member_at_once(self):
+        mock.patch.stopall()
+        with mock.patch.object(self.hermes, "stop", self.stopped.append):
+            self.assertEqual(self.run_main("--repeats", "0"), 0)
+            for held in (self.folder / "alice" / "hermes", self.folder):  # the home; the socket's and policy's folder
+                with self.hermes.alone(held), self.assertRaises(SystemExit), \
+                        contextlib.redirect_stderr(io.StringIO()) as said:
+                    self.run_main("--repeats", "0")
+                self.assertIn("another run is playing", said.getvalue())
+            self.assertEqual(self.run_main("--repeats", "0"), 0)
+
 
 if __name__ == "__main__":
     unittest.main()
