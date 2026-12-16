@@ -125,7 +125,7 @@ func TestAnInterruptedRevertFromTheOlderUpdaterStillFinishes(t *testing.T) {
 	// Older updater persisted only the operation, not the preceding display.
 	state.Phase, state.Reverting = PhaseRollingBack, true
 	state.Target, state.From, state.By = state.Previous, state.Current, "owner"
-	state.DpkgBefore = service.dpkgDigest(t.Context())
+	state.DpkgBefore = packageDigest(t, service)
 	if err := service.Store.Save(state); err != nil {
 		t.Fatal(err)
 	}

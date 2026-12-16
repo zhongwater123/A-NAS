@@ -452,14 +452,14 @@ func (s *Service) landed(ctx context.Context, version string) (bool, error) {
 }
 
 // dpkgDigest sums what dpkg records of every package it knows: status,
-// name and version; "" when dpkg cannot be read.
-func (s *Service) dpkgDigest(ctx context.Context) string {
+// name and version. An unreadable database is not evidence of a change.
+func (s *Service) dpkgDigest(ctx context.Context) (string, error) {
 	output, err := s.Commands.Run(ctx, "dpkg-query", "--show", "--showformat=${db:Status-Status} ${binary:Package} ${Version}\n")
 	if err != nil {
-		return ""
+		return "", fmt.Errorf("read all package versions: %w", err)
 	}
 	sum := sha256.Sum256(output)
-	return hex.EncodeToString(sum[:])
+	return hex.EncodeToString(sum[:]), nil
 }
 
 // untouched reports whether an install or revert that stopped changed
@@ -467,8 +467,12 @@ func (s *Service) dpkgDigest(ctx context.Context) string {
 // each dependency. It is asked after dpkg --configure -a, which finishes a
 // dependency apt had unpacked, so dpkg's audit could no longer tell. A state
 // saved without the digest cannot tell either, and counts as changed.
-func (s *Service) untouched(ctx context.Context, state *State) bool {
-	return state.DpkgBefore != "" && s.dpkgDigest(ctx) == state.DpkgBefore
+func (s *Service) untouched(ctx context.Context, state *State) (bool, error) {
+	if state.DpkgBefore == "" {
+		return false, nil
+	}
+	current, err := s.dpkgDigest(ctx)
+	return current == state.DpkgBefore, err
 }
 
 // candidate is the version of a-nas apt would install.
@@ -730,14 +734,23 @@ func (s *Service) install(ctx context.Context, state *State, by string) error {
 	if _, ok := s.roomFor(ctx, state, packages, true, ProblemInstall); !ok {
 		return nil
 	}
+	before, err := s.dpkgDigest(ctx)
+	if err != nil {
+		state.Problem = &Problem{Code: ProblemInstall, Detail: err.Error()}
+		return nil
+	}
 	state.Phase, state.Target, state.From, state.By = PhaseInstalling, state.Candidate, state.Current, by
 	state.StartedAt, state.Problem, state.BackupName = s.now(), nil, ""
-	state.DpkgBefore = s.dpkgDigest(ctx)
+	state.DpkgBefore = before
 	if err := s.Store.Save(*state); err != nil {
 		return err
 	}
 	if problem := s.installPackages(ctx, packages); problem != nil {
-		if s.untouched(ctx, state) {
+		unchanged, err := s.untouched(ctx, state)
+		if err != nil {
+			return err
+		}
+		if unchanged {
 			s.notInstalled(state, problem)
 			return nil
 		}
@@ -905,9 +918,14 @@ func (s *Service) revert(ctx context.Context, state *State, by string) error {
 		state.Previous = ""
 		return nil
 	}
+	before, err := s.dpkgDigest(ctx)
+	if err != nil {
+		s.revertRefused(state, by, err.Error())
+		return err
+	}
 	state.RevertBefore = &RevertDisplay{Phase: state.Phase, Problem: state.Problem}
 	state.Phase, state.Reverting, state.Target, state.From, state.By = PhaseRollingBack, true, state.Previous, state.Current, by
-	state.StartedAt, state.Problem, state.DpkgBefore = s.now(), nil, s.dpkgDigest(ctx)
+	state.StartedAt, state.Problem, state.DpkgBefore = s.now(), nil, before
 	if err := s.Store.Save(*state); err != nil {
 		return err
 	}
@@ -925,8 +943,12 @@ func (s *Service) reverting(ctx context.Context, state *State) error {
 		problem = s.checkInstalled(ctx)
 	}
 	if problem != nil {
+		unchanged, err := s.untouched(ctx, state)
+		if err != nil {
+			return err
+		}
 		state.Problem = problem
-		if !s.untouched(ctx, state) {
+		if !unchanged {
 			// Persist the reason and the direction before apt touches From.
 			if err := s.Store.Save(*state); err != nil {
 				return err
@@ -1025,20 +1047,24 @@ func (s *Service) boot(ctx context.Context, state *State) error {
 	output, configureErr := s.Commands.Run(ctx, "dpkg", "--configure", "-a")
 	audit := s.auditPackages(ctx)
 	clean := configureErr == nil && audit == nil
-	landed := false
 	if state.Phase == PhaseInstalling && clean {
-		var err error
-		if landed, err = s.landed(ctx, state.Target); err != nil {
+		landed, err := s.landed(ctx, state.Target)
+		if err != nil {
 			return fmt.Errorf("cannot tell how far the interrupted install of %s came: %w", state.Target, err)
+		}
+		if landed {
+			return s.verify(ctx, state)
+		}
+		unchanged, err := s.untouched(ctx, state)
+		if err != nil {
+			return err
+		}
+		if unchanged {
+			s.notInstalled(state, &Problem{Code: ProblemInstall, Detail: "the install was interrupted before it changed anything"})
+			return nil
 		}
 	}
 	switch {
-	case landed:
-		return s.verify(ctx, state)
-	case state.Phase == PhaseInstalling && clean && s.untouched(ctx, state):
-		// Stopped before it changed anything.
-		s.notInstalled(state, &Problem{Code: ProblemInstall, Detail: "the install was interrupted before it changed anything"})
-		return nil
 	case state.Phase == PhaseInstalling:
 		detail := "the install was interrupted"
 		if configureErr != nil {

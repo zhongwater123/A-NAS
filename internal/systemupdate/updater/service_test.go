@@ -537,7 +537,7 @@ func TestBootOffersAnInstallThatChangedNothingAgain(t *testing.T) {
 	service, _ := newService(t, host)
 	// The power went before apt changed anything.
 	state := State{Phase: PhaseInstalling, Current: "1", Candidate: "2", Target: "2", From: "1", By: "owner", Settings: DefaultSettings(),
-		DpkgBefore: service.dpkgDigest(context.Background())}
+		DpkgBefore: packageDigest(t, service)}
 	if err := service.Store.Save(state); err != nil {
 		t.Fatal(err)
 	}
@@ -551,7 +551,7 @@ func TestAnInstallCutWhileADependencyUnpackedGoesBack(t *testing.T) {
 	host := newFakeHost()
 	service, _ := newService(t, host)
 	state := State{Phase: PhaseInstalling, Current: "1", Target: "2", From: "1", Settings: DefaultSettings(),
-		DpkgBefore: service.dpkgDigest(context.Background())}
+		DpkgBefore: packageDigest(t, service)}
 	if err := service.Store.Save(state); err != nil {
 		t.Fatal(err)
 	}
@@ -1348,5 +1348,36 @@ func TestRestoringTheDatabasesTakesTheWorkspaceServiceAlong(t *testing.T) {
 		if restored := host.ran("sh -c"); (err == nil) != tc.restored || restored != tc.restored {
 			t.Errorf("%s: err = %v, restored = %t; calls = %v", tc.name, err, restored, host.calls)
 		}
+	}
+}
+
+func packageDigest(t *testing.T, service *Service) string {
+	t.Helper()
+	digest, err := service.dpkgDigest(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	return digest
+}
+
+func TestUnreadablePackageListDoesNotRejectAnUntouchedInstall(t *testing.T) {
+	host := newFakeHost()
+	service, _ := newService(t, host)
+	state := State{Phase: PhaseInstalling, Current: "1", Candidate: "2", Target: "2", From: "1", By: "owner", Settings: DefaultSettings(), DpkgBefore: packageDigest(t, service)}
+	if err := service.Store.Save(state); err != nil {
+		t.Fatal(err)
+	}
+	service.Commands = answering{Commands: host, answers: map[string]answer{
+		"dpkg-query --show --showformat=${db:Status-Status} ${binary:Package}": {err: exitStatus(2)},
+	}}
+	if err := service.Run(t.Context(), Request{Kind: RequestBoot}); err == nil {
+		t.Fatal("unreadable package list did not fail recovery")
+	}
+	if got := load(t, service); got.Phase != PhaseInstalling || got.DpkgBefore != state.DpkgBefore || len(got.Rejected) != 0 || host.ran("apt-get") {
+		t.Fatalf("state = %+v, calls %v", got, host.calls)
+	}
+	service.Commands = host
+	if got := run(t, service, RequestTick); got.Phase != PhaseReady || got.Candidate != "2" || len(got.Rejected) != 0 {
+		t.Fatalf("after retry: %+v", got)
 	}
 }
