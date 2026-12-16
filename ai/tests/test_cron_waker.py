@@ -1,13 +1,17 @@
 """The root scheduler must survive member-controlled job files."""
 
+import contextlib
 import importlib.util
+import io
 import json
 import os
+import signal
 import socketserver
 import subprocess
 import sys
 import tempfile
 import threading
+import time
 import unittest
 from datetime import UTC, datetime
 from http.server import BaseHTTPRequestHandler
@@ -253,14 +257,29 @@ class WakeTests(unittest.TestCase):
             self.assertTrue(self.starts(["a"], 0))
             self.assertTrue(self.starts(["a"], 1))
 
-    def test_an_account_failure_or_timeout_does_not_skip_the_next_account(self):
-        for error in (RuntimeError("bad job"), subprocess.TimeoutExpired("worker", 10)):
-            with self.subTest(error=type(error).__name__), \
-                 patch.object(waker, "accounts", return_value=["alice", "bob"]), \
-                 patch.object(waker.subprocess, "run", side_effect=[error, None]) as run:
-                waker.run_cycle()
-                self.assertEqual([call.args[0][-1] for call in run.call_args_list], ["alice", "bob"])
-                self.assertTrue(all(call.kwargs["timeout"] == waker.ACCOUNT_TIMEOUT for call in run.call_args_list))
+    def test_one_members_failure_hang_or_death_does_not_skip_the_next(self):
+        looked = Path(waker.STATE) / "looked"
+
+        def wake(account):
+            if account == "fails":
+                raise RuntimeError("bad job")
+            if account == "hangs":
+                time.sleep(60)
+            if account == "dies":
+                os.kill(os.getpid(), signal.SIGKILL)
+            looked.write_text(f"{account} {os.getpid()}")
+
+        said = io.StringIO()
+        with patch.object(waker, "accounts", return_value=["fails", "hangs", "dies", "bob"]), \
+             patch.object(waker, "wake", wake), patch.object(waker, "ACCOUNT_TIMEOUT", 0.5), \
+             contextlib.redirect_stderr(said):
+            waker.run_cycle()
+        account, process = looked.read_text().split()
+        self.assertEqual(account, "bob")
+        self.assertNotEqual(int(process), os.getpid(), "a member was looked at in the waker's own process")
+        self.assertEqual([line for line in said.getvalue().splitlines() if "bob" in line], [])
+        for skipped in ("hangs", "dies"):
+            self.assertIn(f"skipped {skipped}: exit code -9", said.getvalue())
 
 
 if __name__ == "__main__":
