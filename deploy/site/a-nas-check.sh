@@ -149,11 +149,11 @@ else
   fail anas-site "anas-site.service failed; see journalctl -u anas-site"
 fi
 
-for unit in anas-host-agent.service anas-api.service anas-photos.service anas-shares.service anas-family.service anas-montage.service \
-  anas-workspace.service anas-ai.socket anas-ffmpeg.socket anas-photos-grants.socket anas-montage-compute.socket anas-montage-assistant.socket \
-  anas-vectors-proxy@a-nas-photos.socket smbd.service; do
-  # A unit that is starting or restarting, as smbd does when the Host Agent
-  # writes Samba's configuration, gets time to finish.
+# unit_active UNIT reports whether it runs. A unit that is starting or
+# restarting, as smbd does when the Host Agent writes Samba's configuration,
+# gets time to finish.
+unit_active() {
+  local unit=$1
   for _ in $(seq 1 30); do
     case "$(systemctl is-active "$unit")" in activating | reloading | deactivating) sleep 1 ;; *) break ;; esac
   done
@@ -162,6 +162,11 @@ for unit in anas-host-agent.service anas-api.service anas-photos.service anas-sh
   else
     fail "unit:$unit" "$unit is $(systemctl is-active "$unit"); see journalctl -u $unit"
   fi
+}
+for unit in anas-host-agent.service anas-api.service anas-photos.service anas-shares.service anas-family.service anas-montage.service \
+  anas-workspace.service anas-ai.socket anas-ffmpeg.socket anas-photos-grants.socket anas-montage-compute.socket anas-montage-assistant.socket \
+  anas-vectors-proxy@a-nas-photos.socket smbd.service; do
+  unit_active "$unit"
 done
 # Stopped is a valid state for web search: the administrator turns it off.
 echo "INFO web search: $(systemctl is-active anas-search.service)"
@@ -177,15 +182,13 @@ if [[ -e /etc/a-nas/internet.env ]]; then
 else
   echo "INFO internet entry: off"
 fi
-# VNAS runs while the administrator's model key is saved, and with it the montage center's
-# planner, which hands the planning to members' planning instances.
+# VNAS runs while the administrator's model key is saved: the gateway to the model, the waker
+# of scheduled tasks, and the montage center's planner, which hands the planning to members'
+# planning instances. postinst lets a failure to start them pass, so only this tells.
 if [[ -e /etc/credstore.encrypted/a-nas-assistant-deepseek ]]; then
-  if systemctl is-active --quiet anas-montage-planner.service; then
-    pass "anas-montage-planner.service is active"
-  else
-    fail unit:anas-montage-planner.service \
-      "anas-montage-planner.service is $(systemctl is-active anas-montage-planner.service); see journalctl -u anas-montage-planner"
-  fi
+  for unit in anas-assistant-gateway.service anas-assistant-cron-waker.service anas-montage-planner.service; do
+    unit_active "$unit"
+  done
 else
   echo "INFO VNAS and the montage center's planner: off without the model key"
 fi
