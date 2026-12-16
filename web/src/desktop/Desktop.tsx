@@ -428,7 +428,7 @@ export function Desktop({
         </ShellPart>
 
         <ShellPart name="desktop icons">
-          <DesktopGrid apps={launcherApps} phone={phone} />
+          <DesktopGrid apps={launcherApps.filter((app) => !app.searchOnly)} phone={phone} />
         </ShellPart>
 
         <ShellPart name="status bar">

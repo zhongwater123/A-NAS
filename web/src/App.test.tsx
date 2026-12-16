@@ -1133,6 +1133,85 @@ describe("A-NAS v1.0.1 desktop", () => {
     expect(screen.getByRole("dialog", { name: "设置" })).toBeTruthy();
   });
 
+  it("opens the app a search names before the ones it only describes", async () => {
+    serveDesktop({ webSearch: webSearchStatus() });
+    serveWindows();
+    const user = userEvent.setup();
+    render(<App />);
+    await screen.findAllByRole("button", { name: "打开网页搜索" });
+    const rail = screen.getByRole("complementary", { name: "系统快捷栏" });
+    await user.click(within(rail).getByRole("button", { name: "全部应用" }));
+    const launcher = screen.getByRole("dialog", { name: "全部应用" });
+    const found = () => {
+      const tiles = within(launcher).queryAllByRole("button");
+      return tiles.map((button) => button.getAttribute("aria-label"));
+    };
+    const search = within(launcher).getByRole("searchbox", { name: "搜索应用" });
+    // Every word must match, in the name or the keywords.
+    await user.type(search, "中心 视频");
+    expect(found()).toEqual(["打开影视中心"]);
+    await user.clear(search);
+    // 设置 switches web search, and its icon comes first.
+    await user.type(search, "网页搜索");
+    expect(found()).toEqual(["打开网页搜索", "打开设置"]);
+    await user.keyboard("{Enter}");
+    expect(screen.getByRole("dialog", { name: "网页搜索" })).toBeVisible();
+    expect(screen.queryByRole("dialog", { name: "设置" })).toBeNull();
+  });
+
+  // The launcher's words for 设置 are kept apart from the window, which the desktop loads only when it opens.
+  it("finds 设置 by the name of every section the account has, and by no administrator's section for a member", async () => {
+    const open = async (role: "admin" | "member") => {
+      serveDesktop({ session: signIn({ role }) });
+      serveWindows();
+      const view = render(<App />);
+      const desktop = await screen.findByRole("region", { name: "桌面应用" });
+      fireEvent.click(within(desktop).getByRole("button", { name: "打开设置" }));
+      const nav = await screen.findByRole("navigation", { name: "设置分区" });
+      const sections = within(nav)
+        .getAllByRole("button")
+        .map((button) => button.getAttribute("aria-label") ?? button.textContent);
+      fireEvent.click(screen.getByRole("button", { name: "全部应用" }));
+      const launcher = screen.getByRole("dialog", { name: "全部应用" });
+      const search = within(launcher).getByRole("searchbox", { name: "搜索应用" });
+      const finds = (query: string) => {
+        fireEvent.change(search, { target: { value: query } });
+        return within(launcher).queryByRole("button", { name: "打开设置" }) !== null;
+      };
+      return { sections, finds, unmount: view.unmount };
+    };
+
+    const admin = await open("admin");
+    expect(admin.sections).toContain("网络");
+    expect(admin.sections.filter((section) => !admin.finds(section))).toEqual([]);
+    expect(["改密码", "壁纸", "硬盘", "添加成员", "热点"].filter((query) => !admin.finds(query))).toEqual([]);
+    admin.unmount();
+
+    const member = await open("member");
+    const others = admin.sections.filter((section) => !member.sections.includes(section));
+    expect(others).toContain("网络");
+    expect(member.sections.filter((section) => !member.finds(section))).toEqual([]);
+    expect(member.finds("改密码")).toBe(true);
+    expect([...others, "壁纸", "成员", "热点"].filter(member.finds)).toEqual([]);
+  });
+
+  it("finds 分享 in the launcher only when searched for, as the rail shows it already", async () => {
+    serveDesktop();
+    serveWindows();
+    const user = userEvent.setup();
+    render(<App />);
+    const desktop = await screen.findByRole("region", { name: "桌面应用" });
+    expect(within(desktop).queryByRole("button", { name: "打开分享" })).toBeNull();
+    const rail = screen.getByRole("complementary", { name: "系统快捷栏" });
+    await user.click(within(rail).getByRole("button", { name: "全部应用" }));
+    const launcher = screen.getByRole("dialog", { name: "全部应用" });
+    expect(within(launcher).queryByRole("button", { name: "打开分享" })).toBeNull();
+    await user.type(within(launcher).getByRole("searchbox", { name: "搜索应用" }), "分享");
+    expect(within(launcher).getByRole("button", { name: "打开分享" })).toBeVisible();
+    await user.keyboard("{Enter}");
+    expect(screen.getByRole("dialog", { name: "分享" })).toBeVisible();
+  });
+
   it("closes the launcher with Escape and returns focus to the rail", async () => {
     serveDesktop();
     const user = userEvent.setup();

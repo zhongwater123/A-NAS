@@ -157,13 +157,14 @@ interface AppDefinition {
   // The window fills the screen in the browser's full screen in place of being
   // maximized, the full screen its content also offers (照片打分, windowFullscreen.ts).
   fullscreen?: boolean;
-  // The app's desktop icon and launcher entry. Apps without one open from
-  // elsewhere, such as 分享 from the system rail.
-  launcher?: {
+  // The app's desktop icon and launcher entry.
+  launcher: {
     // Saved icon arrangements name the icon by this id, so it stays when the app is renamed.
     id: string;
     // Keywords let the launcher find an app by what it holds, not only by its name.
     keywords: string | ((context: WindowContext) => string);
+    // An app with a fixed place elsewhere has no icon: only the launcher's search finds it.
+    searchOnly?: boolean;
     // Docker and the App Center run containers with root-equivalent engine access.
     adminOnly?: boolean;
     // An app that is not ready shows a disabled icon marked 规划中.
@@ -186,6 +187,8 @@ const definitions = {
     icon: Share2,
     tone: "share",
     bounds: { x: 214, y: 56, width: 1160, height: 700 },
+    // The system rail opens it, with the count of what is new.
+    launcher: { id: "shares", keywords: "发送 收到 私聊 share", searchOnly: true },
     render: () => <SharesPanel />,
   },
   files: {
@@ -228,9 +231,19 @@ const definitions = {
     bounds: { x: 240, y: 56, width: 1020, height: 700 },
     launcher: {
       id: "settings",
-      // The administrator terminal lives in Settings → 终端, so searching for it in the launcher finds 设置.
+      // Every section the account has in the window, by its name, and what people call what it holds.
+      // Settings' own search has more words (settings/search.ts), which other apps' searches would run into.
       keywords: ({ isAdmin }) =>
-        `账号 密码 smb 用户 成员 权限 存储 磁盘 数据卷 系统 日志 审计 登录记录 活动 log${isAdmin ? " 终端 shell 命令行 bash 网页搜索开关" : ""}`,
+        [
+          "我的账号 头像 昵称 修改密码 登录记录 smb 概览 系统健康 温度 风扇 关于本机 存储 磁盘 硬盘 数据卷 容量",
+          "任务管理器 性能 进程 cpu 内存 日志 审计 活动记录 log",
+          ...(isAdmin
+            ? [
+                "网络 热点 wifi 系统更新 升级 用户与权限 添加成员 个性化 壁纸 背景 息屏 屏保",
+                "网页搜索开关 墨水屏 vnas deepseek 密钥 终端 shell 命令行 bash",
+              ]
+            : []),
+        ].join(" "),
     },
     render: ({ session, changeUser, logout, intents, intentHandled }) => (
       <SettingsWindow
@@ -443,8 +456,7 @@ export const windowIDs = Object.keys(apps) as WindowID[];
 export function desktopApps(context: WindowContext, isOpen: (id: WindowID) => boolean): DesktopApp[] {
   return windowIDs.flatMap((id): DesktopApp[] => {
     const { title, icon: Icon, tone, launcher } = apps[id];
-    if (!launcher || (launcher.adminOnly && !context.isAdmin) || (launcher.visible && !launcher.visible(context)))
-      return [];
+    if ((launcher.adminOnly && !context.isAdmin) || (launcher.visible && !launcher.visible(context))) return [];
     if (launcher.ready && !launcher.ready(context))
       return [{ id: launcher.id, label: title, ariaLabel: `${title}，规划中`, tone, icon: <Icon />, disabled: true }];
     const keywords = typeof launcher.keywords === "function" ? launcher.keywords(context) : launcher.keywords;
@@ -472,6 +484,7 @@ export function desktopApps(context: WindowContext, isOpen: (id: WindowID) => bo
         // A Latin name keeps a space after 打开, as in 打开 Docker.
         ariaLabel: `打开${/^[A-Za-z]/.test(title) ? " " : ""}${title}`,
         keywords,
+        searchOnly: launcher.searchOnly,
         tone,
         icon: <Icon />,
         active: isOpen(id),
