@@ -1,8 +1,9 @@
 import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { useRef, useState } from "react";
-import { describe, expect, it, vi } from "vitest";
+import { type ReactNode, useRef, useState } from "react";
+import { afterEach, describe, expect, it, vi } from "vitest";
 
+import { recordPointer } from "../lib/touch";
 import { useDialogs } from "./feedback";
 import { Modal, ModalClose } from "./modal";
 
@@ -113,6 +114,66 @@ describe("Modal", () => {
     await waitFor(() => expect(screen.queryByRole("dialog", { name: "改个名字" })).toBeNull());
     expect(screen.getByRole("dialog", { name: "写点什么" })).toBeTruthy();
     expect(onClose).not.toHaveBeenCalled();
+  });
+
+  describe("where it starts", () => {
+    afterEach(() => recordPointer(""));
+    // started opens a dialog with the given body by a click, or a tap.
+    async function started(body: ReactNode, pointer = "mouse") {
+      function Opener() {
+        const root = useRef<HTMLDivElement>(null);
+        const [open, setOpen] = useState(false);
+        return (
+          <div ref={root}>
+            <button type="button" onClick={() => setOpen(true)}>
+              打开
+            </button>
+            {open && (
+              <Modal title="对话框" container={root} onClose={() => setOpen(false)}>
+                {body}
+              </Modal>
+            )}
+          </div>
+        );
+      }
+      render(<Opener />);
+      recordPointer(pointer);
+      fireEvent.click(screen.getByRole("button", { name: "打开" }));
+      return screen.findByRole("dialog", { name: "对话框" });
+    }
+
+    it("is the first thing to type or choose in, not the × or the date", async () => {
+      await started(
+        <>
+          <input type="file" aria-label="照片" />
+          <input type="date" aria-label="日期" defaultValue="2026-10-12" />
+          <input aria-label="已停用" disabled />
+          <select aria-label="类别" />
+          <input aria-label="标题" />
+        </>,
+      );
+      expect(screen.getByRole("combobox", { name: "类别" })).toHaveFocus();
+    });
+
+    it("is the field that asks for it", async () => {
+      await started(
+        <>
+          <input aria-label="标题" />
+          <textarea aria-label="正文" autoFocus />
+        </>,
+      );
+      expect(screen.getByRole("textbox", { name: "正文" })).toHaveFocus();
+    });
+
+    it("is the dialog itself when nothing is typed in it", async () => {
+      const dialog = await started(<input type="checkbox" aria-label="妈妈" />);
+      expect(dialog).toHaveFocus();
+    });
+
+    it("is the dialog itself after a tap, so no keyboard covers it", async () => {
+      const dialog = await started(<input aria-label="标题" />, "touch");
+      expect(dialog).toHaveFocus();
+    });
   });
 
   it("neither closes nor asks while it is busy", async () => {

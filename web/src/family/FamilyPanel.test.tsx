@@ -623,6 +623,15 @@ describe("FamilyPanel", () => {
     expect(line).toHaveValue("");
   });
 
+  it("takes the height typed right after the measurement dialog opens", async () => {
+    server.use(...familyHandlers());
+    render(<FamilyPanel userId="user:mom" onShowPhoto={vi.fn()} />);
+    await userEvent.click(await screen.findByRole("button", { name: "身高体重" }));
+    const dialog = await screen.findByRole("dialog", { name: "记录身高体重" });
+    await userEvent.keyboard("71.5");
+    expect(within(dialog).getByRole("spinbutton", { name: "身长 / 身高（cm）" })).toHaveValue(71.5);
+  });
+
   it("asks before a journal that was not saved is given up", async () => {
     server.use(...familyHandlers({ records: [familyRecord()] }));
     render(<FamilyPanel userId="user:mom" onShowPhoto={vi.fn()} />);

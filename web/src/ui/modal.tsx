@@ -7,6 +7,7 @@ import { Dialog } from "radix-ui";
 import { type ReactNode, type RefObject, useRef, useState } from "react";
 
 import { composing } from "../lib/keys";
+import { lastPointerWasTouch } from "../lib/touch";
 import styles from "./modal.module.css";
 
 // ModalClose is the dialog's own 取消: it closes it as the × does, so it
@@ -15,6 +16,10 @@ export const ModalClose = Dialog.Close;
 
 // field is what the member fills in, as opposed to the dialog's buttons.
 const field = "input:not([type=file], [type=hidden]), select, textarea";
+// first is a field to start in. Typing would change a date, which the forms
+// fill in already, and Space a checkbox, which some act on at once.
+const first =
+  "input:enabled:not([type=file], [type=hidden], [type=date], [type=checkbox], [type=radio]), select:enabled, textarea:enabled";
 
 export function Modal({
   title,
@@ -69,6 +74,15 @@ export function Modal({
             if (event.target.matches(field)) edited.current = event.target;
           }}
           onInteractOutside={(event) => event.preventDefault()}
+          onOpenAutoFocus={(event) => {
+            // Radix would start on the ×, where typing is lost and Enter
+            // closes the dialog. It does not ask when a field with autoFocus
+            // has the focus already. After a tap no field takes it, since
+            // that would raise the keyboard over the dialog.
+            event.preventDefault();
+            const start = lastPointerWasTouch() ? null : content.current?.querySelector<HTMLElement>(first);
+            (start ?? content.current)?.focus();
+          }}
           onEscapeKeyDown={(event) => {
             // Radix hears Escape anywhere on the page. One that drops pinyin
             // candidates, or is meant for a dialog opened over this one or

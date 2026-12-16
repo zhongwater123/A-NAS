@@ -140,6 +140,26 @@ describe("TodosPanel", () => {
     expect(within(open).getByText("交物业费")).toBeTruthy();
   });
 
+  it("takes what is typed right after 新建 or 编辑", async () => {
+    const served = todosHandlers({ todos: [rent] });
+    server.use(...served.handlers);
+    const user = userEvent.setup();
+    render(<TodosPanel userId="user:mom" />);
+    await user.click(await screen.findByRole("button", { name: "新建" }));
+    const added = await screen.findByRole("dialog", { name: "新建待办" });
+    await user.keyboard("交水费");
+    await user.click(within(added).getByRole("button", { name: "保存" }));
+    await waitFor(() => expect(served.sent.added).toMatchObject([{ title: "交水费" }]));
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+
+    // The menu it was chosen from gives the focus back to its button as it
+    // closes, which must not take it from the dialog.
+    await user.click(screen.getByRole("button", { name: "更多操作：交物业费" }));
+    await user.click(await screen.findByRole("menuitem", { name: "编辑" }));
+    const dialog = await screen.findByRole("dialog", { name: "编辑待办" });
+    await waitFor(() => expect(within(dialog).getByRole("textbox", { name: "什么事" })).toHaveFocus());
+  });
+
   it("asks before a to-do that was not saved is given up, and not when nothing changed", async () => {
     const served = todosHandlers({ todos: [rent] });
     server.use(...served.handlers);
