@@ -3,6 +3,7 @@ package files
 import (
 	"database/sql"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/zhongwater123/A-NAS/internal/sqlitedb"
@@ -50,5 +51,25 @@ func TestScheduleRevisionMigrationKeepsScheduleAndReceipt(t *testing.T) {
 				t.Fatalf("revision = %d, err = %v", count, err)
 			}
 		}
+	}
+}
+
+// A snapshot holds a row for every file of its space, and restoring one asks
+// for its folders one after another: each must read its own rows only.
+func TestAFolderOfASnapshotIsReadWithoutTheWholeSnapshot(t *testing.T) {
+	ctx := t.Context()
+	store, err := OpenSQLite(filepath.Join(t.TempDir(), "files.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = store.Close() })
+	var id, parent, unused int
+	var plan string
+	if err := store.db.QueryRowContext(ctx, "EXPLAIN QUERY PLAN SELECT * FROM snapshot_entries WHERE snapshot_id = ? AND parent_id = ? ORDER BY kind, name COLLATE NOCASE",
+		"snapshot", "folder").Scan(&id, &parent, &unused, &plan); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(plan, "(snapshot_id=? AND parent_id=?)") {
+		t.Fatalf("plan = %q, want a search by folder", plan)
 	}
 }

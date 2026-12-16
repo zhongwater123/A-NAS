@@ -47,6 +47,11 @@ var databaseSchema = sqlitedb.Schema{
 	Steps: []sqlitedb.Step{{
 		Up:   "ALTER TABLE snapshot_schedules ADD COLUMN cadence_revision INTEGER NOT NULL DEFAULT 0",
 		Down: "ALTER TABLE snapshot_schedules DROP COLUMN cadence_revision",
+	}, {
+		// One folder of a snapshot, without reading the whole snapshot's
+		// rows: opening a folder asks once, restoring one once per folder.
+		Up:   "CREATE INDEX snapshot_entries_by_parent ON snapshot_entries(snapshot_id, parent_id)",
+		Down: "DROP INDEX snapshot_entries_by_parent",
 	}},
 }
 
