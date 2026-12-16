@@ -180,10 +180,17 @@ def reprice(out: Path, model: str) -> int:
 
 def requests(log: Path, account: str, began: float, ended: float) -> list[dict]:
     """The gateway's records of the member's requests to the model between began and ended, oldest first: from the
-    rotated logs too, for with whole messages in it the log may be rotated during a round."""
-    found = []
-    for path in (*(Path(f"{log}.{n}") for n in range(GATEWAY_LOGS_KEPT, 0, -1)), log):
-        with contextlib.suppress(FileNotFoundError), path.open(encoding="utf-8") as lines:
+    rotated logs too, for with whole messages in it the log may be rotated during a round. All are opened, newest
+    first, before any is read, and each file once: one the gateway rotates meanwhile is found again under the next
+    name, and none is missed between two names."""
+    found, opened = [], {}
+    with contextlib.ExitStack() as files:
+        for path in (log, *(Path(f"{log}.{n}") for n in range(1, GATEWAY_LOGS_KEPT + 1))):
+            with contextlib.suppress(FileNotFoundError):
+                lines = files.enter_context(path.open(encoding="utf-8"))
+                at = os.fstat(lines.fileno())
+                opened.setdefault((at.st_dev, at.st_ino), lines)
+        for lines in reversed(opened.values()):
             for line in lines:
                 with contextlib.suppress(ValueError):
                     record = json.loads(line)
@@ -304,6 +311,22 @@ def copy(home: Path, to: Path):
     os.replace(partial, to)
 
 
+@contextlib.contextmanager
+def alone(*folders: Path):
+    """Held while a run plays: one run at a time with what it changes, the member's Hermes home, the stand-in's
+    socket's folder and the policy's, each folder locked once. The locks are the process's, and go with it however it
+    ends. Refused names a folder another run holds."""
+    with contextlib.ExitStack() as held:
+        for folder in dict.fromkeys(os.path.realpath(folder) for folder in folders):
+            opened = os.open(folder, os.O_RDONLY)
+            held.callback(os.close, opened)
+            try:
+                ev.fcntl.flock(opened, ev.fcntl.LOCK_EX | ev.fcntl.LOCK_NB)
+            except OSError:
+                raise ev.Refused(folder) from None
+        yield
+
+
 def stop(account: str):
     subprocess.run(["/usr/bin/systemctl", "stop", f"anas-assistant-plan@{account}.service"], check=False)
 
@@ -319,10 +342,19 @@ def play(planner, case: dict, variant: ev.Variant, folder: Path, *, account: str
     (folder / "second.txt").unlink(missing_ok=True)  # an earlier try's
     stop(account)
     reset(home, kept)
-    began, clock, stopped = time.time(), time.perf_counter(), None
+    began, clock, stopped, ended = time.time(), time.perf_counter(), None, []
+
+    async def conversation():
+        try:
+            return await converse(planner, round_, folder, account, limit)
+        finally:
+            # Hermes looks back on a conversation once it has ended, with a request or two of its own, until the
+            # planning instance is stopped: those are not the round's.
+            ended.append(time.time())
+
     try:
         with ev.serving(round_, socket):
-            error, said, words = asyncio.run(converse(planner, round_, folder, account, limit))
+            error, said, words = asyncio.run(conversation())
     except ev.Late:
         # It was played and did not complete: it counts, as the command line's rounds stopped for time do.
         error, said, words, stopped = "", round_.message, "", "time"
@@ -332,7 +364,7 @@ def play(planner, case: dict, variant: ev.Variant, folder: Path, *, account: str
         stop(account)
     seconds = round(time.perf_counter() - clock, 1)
     # The gateway writes a request's record once its answer has gone back, before Hermes reads the answer.
-    found = requests(log, account, began, time.time())
+    found = requests(log, account, began, ended[0] if ended else time.time())
     (folder / "requests.jsonl").write_text("".join(json.dumps(r, ensure_ascii=False) + "\n" for r in found), encoding="utf-8")
     conversations = [r["messages"] for r in found if isinstance(r.get("messages"), list)]
     if not error and round_.broke:
@@ -384,6 +416,15 @@ def main(argv: list[str] | None = None) -> int:
     home = HOMES / args.account / "hermes"
     if not home.is_dir():
         parser.error(f"{home} is not there: is {args.account} a member with VNAS?")
+    try:
+        with alone(home, Path(args.socket).parent, Path(args.policy).parent):
+            return played(args, cases, home, parser)
+    except ev.Refused as held:
+        parser.error(f"another run is playing with {held}: wait for it, or stop it")
+
+
+def played(args: argparse.Namespace, cases: list[dict], home: Path, parser: argparse.ArgumentParser) -> int:
+    """A run's rounds, alone with the member's home, the stand-in's socket and the policy."""
     # A folder holds one comparison and what it was made with, as the command line's does (videocut_plan_eval's
     # plan.json): a run goes on with a folder only when its arguments, cases and code are the same.
     made_from = ev.code_print() + ev.server.mark(Path(__file__).read_text(encoding="utf-8") + Path(args.planner).read_text(encoding="utf-8"))
