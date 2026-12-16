@@ -60,6 +60,22 @@ func TestTheProgramDeletesDueAccountsAndTakesScheduledSnapshots(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	// The shared space has had its default schedule, a snapshot a day, for
+	// ten days, and no snapshot yet. The member comes later, so that nothing
+	// is due in their space: a deletion that meets a snapshot of it is put
+	// off for longer than this test waits.
+	fileStore, err := files.OpenSQLite(filepath.Join(state, "files.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = fileStore.Close() }()
+	tenDaysAgo := time.Now().AddDate(0, 0, -10)
+	fileService := files.NewLocalService(fileStore, volume, users, files.Options{
+		AllowUnverifiedVolume: true, Now: func() time.Time { return tenDaysAgo },
+	})
+	if err := fileService.RunDueSnapshots(ctx, users, logger); err != nil {
+		t.Fatal(err)
+	}
 	member, err := users.CreateMember(ctx, owner, "member", "initial member password")
 	if err != nil {
 		t.Fatal(err)
@@ -102,20 +118,6 @@ func TestTheProgramDeletesDueAccountsAndTakesScheduledSnapshots(t *testing.T) {
 		t.Fatalf("the member's place in the family = %q before the deletion", status)
 	}
 
-	// The shared space has had its default schedule, a snapshot a day, for
-	// ten days, and no snapshot yet.
-	fileStore, err := files.OpenSQLite(filepath.Join(state, "files.db"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer func() { _ = fileStore.Close() }()
-	tenDaysAgo := time.Now().AddDate(0, 0, -10)
-	fileService := files.NewLocalService(fileStore, volume, users, files.Options{
-		AllowUnverifiedVolume: true, Now: func() time.Time { return tenDaysAgo },
-	})
-	if err := fileService.RunDueSnapshots(ctx, users, logger); err != nil {
-		t.Fatal(err)
-	}
 	lastRun := func() *files.ScheduleRun {
 		t.Helper()
 		schedule, err := fileService.SnapshotSchedule(ctx, owner, "space:shared")
@@ -180,8 +182,9 @@ func startProgram(t *testing.T, state, volume string) (stop func()) {
 			command.Env = append(command.Env, setting)
 		}
 	}
+	// TMPDIR because the app center's stand-in leaves its directory behind.
 	command.Env = append(command.Env, runProgram+"=1", "ANAS_HOSTSTATE_MODE=fake", "ANAS_HTTP_ADDR=127.0.0.1:0",
-		"ANAS_STATE_DIR="+state, "ANAS_DATA_MOUNT="+volume)
+		"ANAS_STATE_DIR="+state, "ANAS_DATA_MOUNT="+volume, "TMPDIR="+t.TempDir())
 	command.Stdout, command.Stderr = log, log
 	if err := command.Start(); err != nil {
 		t.Fatal(err)
