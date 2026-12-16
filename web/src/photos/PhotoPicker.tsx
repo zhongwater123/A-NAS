@@ -1,9 +1,8 @@
 import { X } from "lucide-react";
-import { Dialog } from "radix-ui";
 import { useCallback, useRef, useState } from "react";
 
 import feedbackStyles from "../ui/feedback.module.css";
-import { useReturnFocus } from "../ui/useReturnFocus";
+import { PickerDialog } from "../ui/PickerDialog";
 import { AssetGrid } from "./AssetGrid";
 import { listTimeline, type PhotoAlbum, type PhotoAsset } from "./api";
 import { Empty } from "./Collections";
@@ -37,7 +36,6 @@ export function PhotoPicker({ album, title, videos = false, onAdd, onClose }: Pr
   const [rowHeight, setRowHeight] = useState(140);
   const [error, setError] = useState("");
   const scroller = useRef<ScrollerHandle>(null);
-  const returnFocus = useReturnFocus();
   const load = useCallback(
     async (cursor: string) => {
       let page = await listTimeline(album.libraryId, cursor, 200);
@@ -55,71 +53,51 @@ export function PhotoPicker({ album, title, videos = false, onAdd, onClose }: Pr
   const unit = videos ? "个视频" : "张";
   const chosen = assets.filter((asset) => selection.selected.has(asset.id));
   return (
-    <Dialog.Root open modal={false} onOpenChange={(open) => !open && onClose()}>
-      <div
-        className={feedbackStyles.phDialogBackdrop}
-        onPointerDown={(event) => {
-          if (event.target === event.currentTarget) onClose();
-        }}
-      >
-        <Dialog.Content
-          className={`${feedbackStyles.phDialog} ${styles.phPhotoPicker}`}
-          aria-describedby={undefined}
-          onInteractOutside={(event) => event.preventDefault()}
-          onCloseAutoFocus={returnFocus}
-        >
-          <header>
-            <Dialog.Title asChild>
-              <h3>{heading}</h3>
-            </Dialog.Title>
-            <small>
-              {chosen.length
-                ? `已选 ${chosen.length} ${unit}`
-                : `点选${videos ? "视频" : "照片"}，可以按住勾选圈拖动或框选`}
-            </small>
-            <Dialog.Close className={feedbackStyles.phDialogClose} aria-label="关闭">
-              <X />
-            </Dialog.Close>
-          </header>
-          <div className={styles.phPhotoPickerGrid}>
-            <AssetGrid
-              listKey={`picker:${album.libraryId}:${videos ? "videos" : "all"}`}
-              load={load}
-              onError={setError}
-              empty={
-                videos ? (
-                  <Empty icon={<X />} title="没有视频" text={error || "这个图库还没有视频。"} />
-                ) : (
-                  <Empty icon={<X />} title="没有照片" text={error || "这个图库还没有照片。"} />
-                )
-              }
-              rowHeight={rowHeight}
-              onZoom={(factor) => setRowHeight((value) => clampRowHeight(value * factor))}
-              selected={selection.selected}
-              onOpen={(asset) => selection.toggle(asset, false)}
-              onToggle={selection.toggle}
-              onBeginSwipe={selection.beginSwipe}
-              onMarquee={selection.marquee}
-              onGestureEnd={selection.endGesture}
-              onBackgroundClick={() => undefined}
-              onSelectGroup={selection.setGroup}
-              onAssets={setAssets}
-              hidden={noHidden}
-              refreshKey={0}
-              scroller={scroller}
-              topInset={8}
-            />
-          </div>
-          <footer className={feedbackStyles.phDialogActions}>
-            <button type="button" onClick={onClose}>
-              取消
-            </button>
-            <button type="button" className="primary" disabled={!chosen.length} onClick={() => onAdd(chosen)}>
-              {chosen.length ? `添加 ${chosen.length} ${unit}` : "添加"}
-            </button>
-          </footer>
-        </Dialog.Content>
+    <PickerDialog
+      title={heading}
+      className={styles.phPhotoPicker}
+      onClose={onClose}
+      summary={
+        chosen.length ? `已选 ${chosen.length} ${unit}` : `点选${videos ? "视频" : "照片"}，可以按住勾选圈拖动或框选`
+      }
+    >
+      <div className={styles.phPhotoPickerGrid}>
+        <AssetGrid
+          listKey={`picker:${album.libraryId}:${videos ? "videos" : "all"}`}
+          load={load}
+          onError={setError}
+          empty={
+            videos ? (
+              <Empty icon={<X />} title="没有视频" text={error || "这个图库还没有视频。"} />
+            ) : (
+              <Empty icon={<X />} title="没有照片" text={error || "这个图库还没有照片。"} />
+            )
+          }
+          rowHeight={rowHeight}
+          onZoom={(factor) => setRowHeight((value) => clampRowHeight(value * factor))}
+          selected={selection.selected}
+          onOpen={(asset) => selection.toggle(asset, false)}
+          onToggle={selection.toggle}
+          onBeginSwipe={selection.beginSwipe}
+          onMarquee={selection.marquee}
+          onGestureEnd={selection.endGesture}
+          onBackgroundClick={() => undefined}
+          onSelectGroup={selection.setGroup}
+          onAssets={setAssets}
+          hidden={noHidden}
+          refreshKey={0}
+          scroller={scroller}
+          topInset={8}
+        />
       </div>
-    </Dialog.Root>
+      <footer className={feedbackStyles.phDialogActions}>
+        <button type="button" onClick={onClose}>
+          取消
+        </button>
+        <button type="button" className="primary" disabled={!chosen.length} onClick={() => onAdd(chosen)}>
+          {chosen.length ? `添加 ${chosen.length} ${unit}` : "添加"}
+        </button>
+      </footer>
+    </PickerDialog>
   );
 }

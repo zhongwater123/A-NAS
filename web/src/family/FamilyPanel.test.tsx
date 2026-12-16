@@ -653,7 +653,9 @@ describe("FamilyPanel", () => {
     // Photos chosen are lost with the dialog too.
     await userEvent.clear(text);
     const photo = new File(["x"], "公园.jpg", { type: "image/jpeg" });
-    fireEvent.drop(dialog.querySelector("[class*=fc-drop]")!, { dataTransfer: { files: [photo], types: ["Files"] } });
+    fireEvent.drop(within(dialog).getByRole("button", { name: "选择或拖入文件" }), {
+      dataTransfer: { files: [photo], types: ["Files"] },
+    });
     await userEvent.click(within(dialog).getByRole("button", { name: "关闭" }));
     await userEvent.click(await screen.findByRole("button", { name: "放弃" }));
     await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
