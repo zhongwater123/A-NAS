@@ -7,12 +7,12 @@
 # /opt/a-nas/montage-music-runtimes/<id> (scripts/build-content-packages.sh
 # --montage-music). NATTEN and madmom publish no wheels for that Python:
 # deploy/montage-music/sources.json pins their sources, which this script
-# downloads, checks and compiles in the builder image. madmom's source is
-# GitHub's archive of a commit, without the git submodule of model files
-# (CC BY-NC-SA 4.0); an empty madmom/models/__init__.py takes its place, and
-# the build fails if any such file is in the runtime. The ID derives from the
-# lock, the sources and the Python version (scripts/lib/content.sh); an
-# existing tarball for that ID is reused.
+# downloads, checks and compiles in the builder image, NATTEN with the patch
+# named there. madmom's source is GitHub's archive of a commit, without the git
+# submodule of model files (CC BY-NC-SA 4.0); an empty madmom/models/__init__.py
+# takes its place, and the build fails if any such file is in the runtime. The
+# ID derives from the lock, the sources and the Python version
+# (scripts/lib/content.sh); an existing tarball for that ID is reused.
 #
 # Usage: scripts/build-montage-music-runtime.sh [IMAGE]
 #        scripts/build-montage-music-runtime.sh --lock [UV-OPTION...]
@@ -62,6 +62,9 @@ while IFS=$'\t' read -r -u 3 url file size sha; do
   ensure_runtime_source "$url" "$sources/$file" "$size" "$sha"
 done 3<<<"$source_rows"
 natten=$(jq -er '.packages[] | select(.name == "natten") | .file' "$music/sources.json")
+patch=$(jq -er '.packages[] | select(.name == "natten") | .patch' "$music/sources.json")
+jq -er '.packages[] | select(.name == "natten") | .patchSha256 + "  " + .patch' "$music/sources.json" |
+  (cd "$music" && sha256sum --check --quiet --strict - >&2)
 madmom=$(jq -er '.packages[] | select(.name == "madmom") | .file' "$music/sources.json")
 
 id=$(montage_music_runtime_id "$repo")
@@ -90,9 +93,12 @@ if [[ ! -f "$tarball" ]]; then
     fi
     printf '%s\n' '# Left empty by scripts/build-montage-music-runtime.sh: madmom'\"'\"'s model files' \
       '# (CC BY-NC-SA 4.0) are not part of the A-NAS runtime.' > /tmp/madmom/madmom/models/__init__.py
+    mkdir /tmp/natten
+    tar -C /tmp/natten --strip-components=1 -xzf /sources/$natten
+    patch -d /tmp/natten -p1 --fuzz=0 < /music/$patch
     rm -rf /out/wheels.partial && mkdir /out/wheels.partial
     \"\$runtime/bin/python\" -m pip wheel --quiet --no-deps --no-build-isolation --wheel-dir /out/wheels.partial \
-      /sources/$natten /tmp/madmom
+      /tmp/natten /tmp/madmom
     uv pip install --quiet --python \"\$runtime/bin/python\" --no-deps --compile-bytecode /out/wheels.partial/*.whl
     problems=\$(\"\$runtime/bin/python\" -m pip check)
     if [[ \"\$problems\" != 'No broken requirements found.' ]]; then

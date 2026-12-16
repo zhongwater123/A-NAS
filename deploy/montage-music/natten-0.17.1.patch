@@ -1,0 +1,58 @@
+--- a/csrc/CMakeLists.txt
++++ b/csrc/CMakeLists.txt
+@@ -11,7 +11,12 @@
+ find_package(CUDA 11.0 REQUIRED)
+ message("Building NATTEN with CUDA.")
+ endif()
+-set(CXX_STD "17" CACHE STRING "C++ standard")
++set(CXX_STD "20" CACHE STRING "C++ standard")
++# setup.py names a build type only on Windows; without one the kernels are
++# compiled unoptimized.
++if(NOT CMAKE_BUILD_TYPE)
++set(CMAKE_BUILD_TYPE Release)
++endif()
+ 
+ 
+ if(NOT DEFINED PYTHON_PATH)
+@@ -81,7 +86,7 @@
+ endif()
+ 
+ set(CMAKE_C_FLAGS    "${CMAKE_C_FLAGS}")
+-set(CMAKE_CXX_FLAGS  "${CMAKE_CXX_FLAGS} -std=c++17")
++set(CMAKE_CXX_FLAGS  "${CMAKE_CXX_FLAGS} -std=c++20")
+ set(CMAKE_CUDA_FLAGS "-Xcompiler -Wall -ldl")
+ 
+ set(CMAKE_C_FLAGS_DEBUG    "${CMAKE_C_FLAGS_DEBUG}    -Wall -O0")
+--- a/src/natten/autotuner/misc.py
++++ b/src/natten/autotuner/misc.py
+@@ -24,7 +24,7 @@
+ from typing import Optional
+ 
+ import torch
+-from torch.cuda import _device_t
++from torch.types import Device as _device_t
+ 
+ from ..types import DimensionType
+ 
+--- a/src/natten/context.py
++++ b/src/natten/context.py
+@@ -24,7 +24,7 @@
+ from typing import Any, Dict, Optional
+ 
+ import torch
+-from torch.cuda import _device_t
++from torch.types import Device as _device_t
+ 
+ from .utils import log
+ from .utils.misc import get_device_cc
+--- a/src/natten/utils/misc.py
++++ b/src/natten/utils/misc.py
+@@ -24,7 +24,7 @@
+ from typing import Optional
+ 
+ import torch
+-from torch.cuda import _device_t
++from torch.types import Device as _device_t
+ 
+ 
+ def get_device_cc(device_index: Optional[_device_t] = None) -> int:
