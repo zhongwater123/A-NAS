@@ -60,6 +60,27 @@ schemas:
     properties:
       screen: { $ref: "#/schemas/EinkScreen" }
       token: { type: string, description: "The device token, shown this once; write it into the screen." }
+  EinkVisitor:
+    type: object
+    additionalProperties: false
+    required: [ssid, passwordConfigured]
+    properties:
+      ssid: { type: string, description: "The guests' Wi-Fi; empty until an administrator saves one." }
+      passwordConfigured: { type: boolean, description: "False for an open network. The password itself is never returned." }
+      until: { type: string, format: date-time, description: "When visitor mode turns itself off; absent while it is off." }
+  EinkVisitorWiFi:
+    type: object
+    additionalProperties: false
+    required: [ssid]
+    properties:
+      ssid: { type: string, minLength: 1, description: "1–32 bytes, without control characters." }
+      password: { type: string, description: "Empty for an open network, else 8–63 printable ASCII characters; left out, the saved one stays." }
+  EinkVisitorSwitch:
+    type: object
+    additionalProperties: false
+    required: [on]
+    properties:
+      on: { type: boolean }
   EinkAnswer:
     type: object
     additionalProperties: false
