@@ -12,9 +12,9 @@ import (
 	"github.com/zhongwater123/A-NAS/internal/videocutcompute"
 )
 
-// A Venus job's brief request says so and is briefed for plan-v4; it names
-// no starred cards, which the fill puts in. A first-release request carries
-// no venus field and keeps its template (#852).
+// A Venus job's brief request says so and is planned with VenusTemplate; it
+// names no starred cards, which the fill puts in. A first-release request
+// carries no venus field and keeps its template (#852).
 func TestOnlyAVenusBriefRequestSaysVenus(t *testing.T) {
 	cards := []videocutcompute.CatalogCard{{ID: "v1-0", Video: "asset:a"}, {ID: "v2-0", Video: "asset:b"}, {ID: "v2-1", Video: "asset:b"}}
 	plain := domain.JobSettings{Ask: "多一点海"}
@@ -23,7 +23,7 @@ func TestOnlyAVenusBriefRequestSaysVenus(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if strings.Contains(string(encoded), `"venus"`) || strings.Contains(string(encoded), `"starred"`) || templateOf(plain) != PlanTemplate {
+	if strings.Contains(string(encoded), `"venus"`) || strings.Contains(string(encoded), `"starred"`) || templateOf(plain) != TwoVersionsTemplate {
 		t.Fatalf("a first-release request: %s, %s", encoded, templateOf(plain))
 	}
 	venus := domain.JobSettings{Venus: &domain.VenusJobSettings{Starred: []string{"asset:b"}}}

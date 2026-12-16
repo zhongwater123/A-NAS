@@ -1498,20 +1498,10 @@ ExecStart=
 ExecStart=/usr/bin/python3 /usr/local/lib/videocut-compute-fixture.py
 EOF
   cat > /usr/local/lib/videocut-compute-fixture.py <<'PY'
-import glob
 import json
 import os
 import socket
 from anas_ai import protocol
-
-# The templates VideoCut fills, as installed: a recut's (#596) carries a change.
-INSTALLED = {os.path.basename(p)[:-3] for p in glob.glob("/usr/lib/a-nas/assistant/videocut-prompts/plan-v*.md")}
-
-
-def template(request):
-    want = "plan-v3" if request.get("change") else "plan-v2"
-    return want if want in INSTALLED else ""
-
 
 def with_body(request, fds):
     """The request with the fields of its "body" array, a sealed file of JSON (internal/videocutcompute)."""
@@ -1542,7 +1532,7 @@ def pick_brief(request):
                   "prefixItems": [part(len(p["slots"])) for p in parts], "items": False}}}
     data = {"catalog": [f"{card['id']} | {card['answer']['summary']}" for card in request["cards"]],
             "partCount": len(parts), "targetSeconds": round(request["music"]["seconds"])}
-    return {"data": data, "schema": schema, "template": template(request)}
+    return {"data": data, "schema": schema}
 
 
 def shots_brief(request):
@@ -1562,7 +1552,7 @@ def shots_brief(request):
     schema = {"type": "object", "required": ["parts", "unmet"], "properties": {
         "unmet": {"type": "array", "items": {"type": "string"}},
         "parts": {"type": "object", "required": list(parts), "properties": parts}}}
-    return {"data": {"design": request["picked"]["design"], "parts": list(parts)}, "schema": schema, "template": template(request),
+    return {"data": {"design": request["picked"]["design"], "parts": list(parts)}, "schema": schema,
             "slots": slots, "pictures": pictures}
 
 
@@ -1618,6 +1608,10 @@ if probe:
 else:
     assert answer["blur"] == 2.0 and answer["shake"] == 0.0 and answer["reasons"] == [], answer
 PY
+# What root's planner puts a round's messages together from (ai/assistant/videocut-planner.py):
+# every file of the checkout's, so that a new fragment needs no line here.
+check "the prompt fragments of planning are installed" \
+  diff -r /src/ai/anas_videocut/prompts /usr/lib/a-nas/assistant/videocut-prompts
 check "the compute socket is available to the photo service" \
   test "$(stat -c '%a %G' /run/a-nas-videocut-compute/compute.sock)" = "660 a-nas-photos"
 check "the photo service can activate the compute worker" \

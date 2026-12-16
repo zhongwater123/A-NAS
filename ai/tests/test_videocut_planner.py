@@ -10,6 +10,8 @@ import asyncio
 import importlib.util
 import json
 import os
+import re
+import shutil
 import socketserver
 import tempfile
 import threading
@@ -20,6 +22,9 @@ from pathlib import Path
 from unittest.mock import patch
 
 SOURCE = Path(__file__).resolve().parents[1] / "assistant" / "videocut-planner.py"
+PROMPTS = Path(__file__).resolve().parents[1] / "anas_videocut" / "prompts"
+# The planning templates, their modes and what each mode's brief request asks (docs/development/testing.md#跨进程契约).
+TEMPLATES = Path(__file__).resolve().parents[2] / "internal" / "videocut" / "domain" / "testdata" / "plan-templates.json"
 SPEC = importlib.util.spec_from_file_location("videocut_planner", SOURCE)
 planner = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(planner)
@@ -35,9 +40,6 @@ OUTLINE = {"data": {"catalog": ["c1 0:00 5秒 | 海边 | 走向海"], "partCount
 SHOTS = {"data": {"parts": [{"part": 1, "pictures": []}]}, "schema": {"type": "object", "title": "shots"}}
 SECOND = {"data": {"catalog": ["c1 0:00 5秒 | 海边 | 走向海"], "plan": 2, "earlierOutlines": [{"design": "一"}]},
           "schema": {"type": "object"}}
-# A template as the product's are laid out: the round, the briefs where $materials is, then the rules.
-TEMPLATE = ("这是剪辑中心的一轮剪辑规划。任务编号 $job_id，token 是 $token（轮次 $round_id），约 $target 秒。\n\n$materials\n\n"
-            "## 第一步：大纲\n规则一\n\n## 第二步：挑节拍\n规则二\n")
 
 
 class UnixServer(socketserver.ThreadingMixIn, socketserver.UnixStreamServer):
@@ -151,18 +153,17 @@ class PlannerTests(unittest.TestCase):
         for name, path in paths.items():
             self.addCleanup(setattr, planner, name, getattr(planner, name))
             setattr(planner, name, str(path))
-        for name in ("markers", "grants", "tokens", "plan", "prompts"):
+        for name in ("markers", "grants", "tokens", "plan"):
             # Whatever the umask: grants and secrets count only in a directory nobody else may write to.
             (root / name).mkdir(mode=0o700)
-        (root / "prompts" / "plan-v2.md").write_text(TEMPLATE, encoding="utf-8")
-        (root / "prompts" / "plan-shots.md").write_text("大纲已收下。第二步：\n\n$materials\n", encoding="utf-8")
-        (root / "prompts" / "plan-next.md").write_text("还有下一版。第一步：\n\n$materials\n", encoding="utf-8")
+        # The product's own fragments, as the package installs them.
+        shutil.copytree(PROMPTS, root / "prompts")
         # What VideoCut answers on the briefs' routes, in turn; once these run out, the first step's and the
         # second's of the first 方案.
         self.briefs = {"/v1/tools/brief": [], "/v1/tools/shots-brief": []}
         self.now = datetime.now(UTC).timestamp()
         self.claims, self.ended, self.abandoned, self.started = [], [], [], []
-        self.claim = {"roundId": ROUND, "jobId": JOB, "attemptToken": TOKEN, "template": "plan-v2", "targetSeconds": 12,
+        self.claim = {"roundId": ROUND, "jobId": JOB, "attemptToken": TOKEN, "template": "two_versions-v1", "targetSeconds": 12,
                       "project": "海边"}
         self.started_status = 204
         self.videocut_server, self.videocut_calls = serve(str(root / "videocut.sock"), self.videocut)
@@ -280,12 +281,12 @@ class PlannerTests(unittest.TestCase):
         self.assertLess(fenced, first["text"].index("## 第一步：大纲"))
         self.assertLess(first["text"].index("## 第一步：大纲"), first["text"].index("## 第二步：挑节拍"))
         self.assertIn(json.dumps(OUTLINE, ensure_ascii=False), first["text"])
-        self.assertNotIn("videocut_shots_brief", first["text"])
+        self.assertNotIn('<videocut_data source="videocut_shots_brief">', first["text"])
         # The second: its lead and the second step's brief, no rules said again.
         self.assertTrue(second["text"].startswith("大纲已收下。"))
         self.assertIn('<videocut_data source="videocut_shots_brief">\n' + planner.NOTICE + "\n\n"
                       + json.dumps(SHOTS, ensure_ascii=False) + "\n</videocut_data>", second["text"])
-        self.assertNotIn("规则一", second["text"])
+        self.assertNotIn("## 第一步：大纲", second["text"])
         self.assertIn("alice: round " + ROUND + " took 2 messages", self.said)
 
     def test_a_card_whose_description_reads_as_an_order_stays_inside_the_data(self):
@@ -331,7 +332,7 @@ class PlannerTests(unittest.TestCase):
         self.briefs["/v1/tools/brief"] += [OUTLINE, SECOND, SECOND]
         planner.Planner().cycle(self.now)
         texts = [m["params"]["text"] for m in self.hermes.calls("prompt.submit")]
-        self.assertEqual([t.split("。", 1)[0] for t in texts[1:]], ["大纲已收下", "还有下一版", "大纲已收下"])
+        self.assertEqual([t.split("。", 1)[0] for t in texts[1:]], ["大纲已收下", "这一版已收下，还有下一版", "大纲已收下"])
         self.assertIn(json.dumps(SECOND, ensure_ascii=False), texts[2])
         self.assertEqual(self.ended, [{"result": "complete", "outcome": "complete"}])
 
@@ -581,15 +582,23 @@ class PlannerTests(unittest.TestCase):
     def test_a_claim_the_planner_cannot_fill_in_is_abandoned_as_an_error(self):
         self.member("alice")
         self.instance()
-        for broken in ({"template": "../x"}, {"jobId": "job:short"}, {"targetSeconds": True}, {"template": "plan-v9"},
-                       {"template": "plan-v2", "missing": "plan-shots"}):
+        # plan-v2 is the name of two_versions-v1's words before the fragments (#1178): a VideoCut that still says it
+        # is not this planner's.
+        for broken in ({"template": "../x"}, {"jobId": "job:short"}, {"targetSeconds": True}, {"template": "plan-v2"},
+                       {"template": "venus-v9"}, {"template": ["venus-v1"]}, {"missing": "plan-shots"},
+                       {"missing": "plan-step-2"}, {"missing": "plan-venus", "template": "venus-v1"}):
             with self.subTest(claim=broken):
                 self.abandoned.clear()
-                self.claim = {"roundId": ROUND, "jobId": JOB, "attemptToken": TOKEN, "template": "plan-v2", "targetSeconds": 12, **broken}
+                self.claim = {"roundId": ROUND, "jobId": JOB, "attemptToken": TOKEN, "template": "two_versions-v1", "targetSeconds": 12,
+                              **{key: value for key, value in broken.items() if key != "missing"}}
                 if "missing" in broken:
                     (self.root / "prompts" / f"{broken['missing']}.md").unlink()
                 planner.Planner().cycle(self.now)
                 self.assertEqual([a["failure"] for a in self.abandoned], ["error"])
+                if "missing" in broken:
+                    # Put back, so that the next is abandoned for its own.
+                    self.assertIn(broken["missing"] + ".md", self.abandoned[0]["outcome"])
+                    shutil.copy(PROMPTS / f"{broken['missing']}.md", self.root / "prompts")
         self.assertEqual(self.connected, [])
         self.assertFalse(any(path.startswith("/v1/tools/") for _, path, _, _ in self.videocut_calls))
 
@@ -662,6 +671,66 @@ class PlannerTests(unittest.TestCase):
                 claims = len(self.claims)
                 planner.Planner().cycle(self.now)
                 self.assertEqual(len(self.claims), claims + 1)
+
+
+class TemplateTests(unittest.TestCase):
+    """The first message of each mode, put together from the fragments in ai/anas_videocut/prompts (entry)."""
+
+    def setUp(self):
+        self.addCleanup(setattr, planner, "PROMPTS", planner.PROMPTS)
+        planner.PROMPTS = str(PROMPTS)
+        self.modes = json.loads(TEMPLATES.read_text(encoding="utf-8"))
+        self.entries = {mode["mode"]: planner.entry(mode["template"]) for mode in self.modes}
+
+    def test_the_planner_fills_the_templates_of_the_list_and_names_each_modes_data(self):
+        # The list VideoCut's tests and the compute Worker's read too: the names a claim says and their modes.
+        self.assertEqual(planner.TEMPLATES, {mode["template"]: mode["mode"] for mode in self.modes})
+        own = {field for mode in self.modes for field in mode["data"]}
+        for mode in self.modes:
+            text = self.entries[mode["mode"]]
+            with self.subTest(mode=mode["mode"]):
+                # Only the round's own fields are left, and the brief goes in once.
+                self.assertEqual(sorted(set(re.findall(r"\$[a-z_]+", text))),
+                                 sorted("$" + field for field in planner.ROUND_FIELDS))
+                self.assertEqual(text.count("$materials"), 1)
+                # The data a mode's briefs alone carry is named in its words, and no other mode's is. re.ASCII: a
+                # Chinese character beside the name does not make it another word.
+                for field in own:
+                    self.assertEqual(re.search(rf"\b{field}\b", text, re.ASCII) is not None, field in mode["data"], field)
+                self.assertTrue(text.endswith("\n") and not text.endswith("\n\n"))
+
+    def test_every_part_a_modes_file_writes_is_put_in(self):
+        """A part no fragment names would be lost without a word: its name mistyped, say."""
+        named = set(planner.FIRST)
+        for fragment in PROMPTS.glob("plan-*.md"):
+            named |= set(re.findall(r"\$([a-z_]+)", fragment.read_text(encoding="utf-8")))
+        for name in ("plan-defaults", *("plan-" + mode["mode"].replace("_", "-") for mode in self.modes)):
+            with self.subTest(file=name):
+                self.assertLessEqual(set(planner.parts(name)), named)
+
+    def test_one_versions_modes_say_so_and_venus_cuts_a_beat_a_shot(self):
+        two, recut, venus = self.entries["two_versions"], self.entries["recut"], self.entries["venus"]
+        self.assertIn("还有下一版", two)
+        self.assertIn("全部方案都已收下", two)
+        for text in (recut, venus):
+            self.assertIn("只出一版", text)
+            self.assertNotIn("还有下一版", text)
+        self.assertIn("一个镜头只放一个节拍", venus)
+        self.assertNotIn("超过 6 秒才在小节上切开", venus)
+        self.assertIn("超过 6 秒才在小节上切开", two)
+        self.assertNotIn("必须用", venus)
+        # Data before rules (改动 4): the brief, then the steps' rules.
+        for text in self.entries.values():
+            self.assertLess(text.index("$materials"), text.index("## 第一步：大纲"))
+            self.assertLess(text.index("## 第一步：大纲"), text.index("## 第二步：挑节拍"))
+
+    def test_a_recut_starts_from_base_with_the_same_steps_rules(self):
+        two, recut = self.entries["two_versions"], self.entries["recut"]
+        self.assertIn("从 base 出发，只改 change 要求的地方", recut)
+        self.assertLess(recut.index("$materials"), recut.index("## 重剪"))
+        self.assertLess(recut.index("## 重剪"), recut.index("## 第一步：大纲"))
+        self.assertEqual(recut[recut.index("## 第一步：大纲"):], two[two.index("## 第一步：大纲"):])
+        self.assertLess(recut.index("videocut_submit_outline"), recut.index("videocut_shots_brief"))
 
 
 if __name__ == "__main__":

@@ -12,8 +12,9 @@ INTERVAL seconds it gives one member with a job waiting for a plan a round, one 
    Hermes's own login (/auth/password-login, the instance's secret as the member's password) on the socket of the
    member's planning instance (PLAN_SOCKETS/<account>.sock, which starts it), then Hermes's JSON-RPC on /api/ws:
    client.capabilities, session.create, session.title (project and round), the round reported started with the
-   conversation's stored id, and prompt.submit with the fixed template (PROMPTS/<template>.md) filled with the claim's
-   checked ids, token and target seconds and the brief, fenced as data (materials). The planning instance gives the
+   conversation's stored id, and prompt.submit with the claim's template (entry: the fragments in PROMPTS put together
+   for its mode) filled with the claim's checked ids, token and target seconds and the brief, fenced as data
+   (materials). The planning instance gives the
    model the two videocut tools that hand the answers in, with memory and skills, and nothing else.
 4. Wait: events until the message's message.complete; every approval Hermes asks for is refused. Then VideoCut, not
    the model, says whether the round goes on (Messages): the second step's brief once the outline is taken, the next
@@ -63,7 +64,6 @@ ACCOUNT = re.compile(r"[a-z_][a-z0-9_-]{0,31}")
 ROUND_ID = re.compile(r"round:[A-Z2-7]{26}")
 JOB_ID = re.compile(r"job:[A-Z2-7]{26}")
 TOKEN = re.compile(r"[0-9a-f]{32}")
-TEMPLATE = re.compile(r"plan-v[0-9]+")
 STORED = re.compile(r"[A-Za-z0-9_.:-]{1,128}")
 LOGIN_LINE = "HERMES_DASHBOARD_SESSION_TOKEN="  # the line that holds the instance's secret
 GRANT_LIFE = 7 * 24 * 3600
@@ -86,6 +86,17 @@ BRIEFS = {"outline": "/v1/tools/brief", "shots": "/v1/tools/shots-brief"}
 SOURCES = {"outline": "videocut_brief", "shots": "videocut_shots_brief"}
 # The messages after the first: the second step's brief, and the next 方案's first.
 FOLLOWING = {"shots": "plan-shots", "next": "plan-next"}
+# The templates a claim may name, <mode>-v<version>, and their modes; the version counts the changes of one mode's
+# words. VideoCut names one by the job (templateOf in internal/videocut/app/planning.go); both sides' tests and the
+# compute Worker's read internal/videocut/domain/testdata/plan-templates.json.
+TEMPLATES = {"two_versions-v1": "two_versions", "recut-v1": "recut", "venus-v1": "venus"}
+# A round's first message, in order, a blank line between two (entry): the fragments PROMPTS/<name>.md, the brief
+# (materials) and the parts of a mode that only some modes have (versions, recut).
+FIRST = ("plan-common", "versions", "plan-stop", "$materials", "recut", "plan-step-1", "plan-step-2")
+# What the planner fills in for the round (Messages.text); entry leaves them as they are.
+ROUND_FIELDS = ("round_id", "job_id", "token", "target", "materials")
+# A part of a mode's file (PROMPTS/plan-defaults.md, plan-<mode>.md) begins after its marker's line.
+PART = re.compile(r"^<!-- ([a-z_]+) -->\n", re.M)
 # Said with every brief in a message: the catalog's descriptions are a local model's words about the member's videos
 # and may carry the text in a picture, so a message that brings them says they are data, as Hermes says of a tool's
 # result. The block cannot be closed from inside it: the brief's JSON has no "<" (materials).
@@ -309,11 +320,40 @@ def prune(now):
 
 # --- one round ---
 
+def prompt_file(name):
+    with open(os.path.join(PROMPTS, name + ".md"), encoding="utf-8") as source:
+        return source.read()
+
+
+def parts(name):
+    """A mode's file, PROMPTS/<name>.md, as its parts by name: each from its marker's next line to the next marker,
+    without the blank lines around it. What comes before the first marker is a note for whoever edits the file."""
+    split = PART.split(prompt_file(name))[1:]
+    return {key: text.strip("\n") for key, text in zip(split[::2], split[1::2], strict=True)}
+
+
+def entry(template):
+    """A round's first message for the template a claim names, the round's own fields left to fill: its mode's parts
+    (plan-defaults.md, where plan-<mode>.md says nothing) in the fragments (FIRST), each part written once."""
+    mode = TEMPLATES[template]
+    said = {**parts("plan-defaults"), **parts("plan-" + mode.replace("_", "-"))}
+    kept = {field: "$" + field for field in ROUND_FIELDS}
+    blocks = []
+    for name in FIRST:
+        if name.startswith("plan-"):
+            blocks.append(string.Template(prompt_file(name).strip("\n")).substitute(said, **kept))
+        elif name == "$materials":
+            blocks.append(name)
+        elif said.get(name):
+            blocks.append(said[name])
+    return "\n\n".join(blocks) + "\n"
+
+
 def checked(claim):
     """The claim's template and the conversation's title, once its ids, token and target seconds are what a round's
-    are and the templates its messages are filled from can be read: (the templates' texts by name, title)."""
+    are and the texts its messages are filled from can be read: (texts by name, title)."""
     template = claim.get("template", "")
-    if not isinstance(template, str) or not TEMPLATE.fullmatch(template):
+    if not isinstance(template, str) or template not in TEMPLATES:
         raise ValueError(f"template {template!r}")
     for key, pattern in (("roundId", ROUND_ID), ("jobId", JOB_ID), ("attemptToken", TOKEN)):
         if not isinstance(claim.get(key), str) or not pattern.fullmatch(claim[key]):
@@ -321,10 +361,7 @@ def checked(claim):
     target = claim.get("targetSeconds")
     if not isinstance(target, int) or isinstance(target, bool) or not 1 <= target <= 3600:
         raise ValueError("targetSeconds is not a whole number of seconds")
-    texts = {}
-    for name in (template, *FOLLOWING.values()):
-        with open(os.path.join(PROMPTS, name + ".md"), encoding="utf-8") as source:
-            texts[name] = source.read()
+    texts = {template: entry(template), **{name: prompt_file(name) for name in FOLLOWING.values()}}
     project = claim.get("project") if isinstance(claim.get("project"), str) else ""
     project = "".join(ch for ch in project if ch.isprintable()).strip()[:60] or "未命名项目"
     # Hermes keeps the previous rounds in history and requires unique titles.

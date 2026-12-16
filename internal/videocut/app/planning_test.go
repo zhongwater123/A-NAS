@@ -128,7 +128,7 @@ func TestARoundPlansBothStepsAndTheFilmIsMade(t *testing.T) {
 		t.Fatalf("Bob's claim = %v", err)
 	}
 	claim, err := env.store.ClaimRound(ctx, "user:alice")
-	if err != nil || claim.JobID != job.ID || claim.Template != app.PlanTemplate || claim.TargetSeconds != 4 || len(claim.AttemptToken) != 32 ||
+	if err != nil || claim.JobID != job.ID || claim.Template != app.TwoVersionsTemplate || claim.TargetSeconds != 4 || len(claim.AttemptToken) != 32 ||
 		claim.Project != "海边" {
 		t.Fatalf("claim = %+v, %v", claim, err)
 	}

@@ -31,21 +31,24 @@ import (
 // steps have input keys of their own (planKey), and their answers wait there
 // until the job comes to them.
 
-// PlanTemplate is the version of the prompt template the planner fills
-// (ai/anas_videocut/prompts/); a claim answers it, and a planner that has
-// another refuses the round.
-const PlanTemplate = "plan-v2"
-
-// RecutTemplate is the template a recut's round fills: plan-v2's, starting
-// from the version's plan and changing only what the member's sentence asks
-// (#596).
-const RecutTemplate = "plan-v3"
-
-// VenusTemplate is the template a Venus job's round fills (#852,
-// docs/architecture/venus-generate.md 决策 3): plan-v2's rules for one
-// version, a slot a shot taken from the beat's middle, two spare beats, no
-// merged chorus shots.
-const VenusTemplate = "plan-v4"
+// The templates a round's claim names, <mode>-v<version>: the planner puts
+// the mode's first message together from the fragments in
+// ai/anas_videocut/prompts/ and refuses a name it does not have. The version
+// counts the changes of one mode's words. domain/testdata/plan-templates.json
+// lists them with what each mode's brief request asks (briefRequest); the
+// tests of this package, of the planner and of the compute Worker read it.
+const (
+	// TwoVersionsTemplate is a first-release job's: two 方案 for the member
+	// to choose between.
+	TwoVersionsTemplate = "two_versions-v1"
+	// RecutTemplate is a recut's (#596): one 方案, starting from the
+	// version's plan and changing only what the member's sentence asks.
+	RecutTemplate = "recut-v1"
+	// VenusTemplate is a Venus job's (#852, docs/architecture/venus-generate.md
+	// 决策 3): one 方案, a slot a shot taken from the beat's middle, two
+	// spare beats, no merged chorus shots.
+	VenusTemplate = "venus-v1"
+)
 
 // templateOf is the template a job with these settings is planned with.
 func templateOf(settings domain.JobSettings) string {
@@ -55,7 +58,7 @@ func templateOf(settings domain.JobSettings) string {
 	case settings.Recut != nil:
 		return RecutTemplate
 	}
-	return PlanTemplate
+	return TwoVersionsTemplate
 }
 
 const (

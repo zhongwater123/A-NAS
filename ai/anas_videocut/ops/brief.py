@@ -1,29 +1,24 @@
 """What the member's VNAS reads to plan a film (docs/architecture/videocut-center.md, 规划): the eighth version's two
-requests split into rules, data and the exact schema. The rules are the fixed template in prompts/; the data and the
-schema come back from the videocut tools' briefs, which call this through the compute Worker's plan_brief.
+requests split into rules, data and the exact schema. The rules are the fragments in prompts/, which root's planner
+puts together for the round's mode (ai/assistant/videocut-planner.py); the data and the schema are VideoCut's briefs,
+which call this through the compute Worker's plan_brief.
 
-The data is what pick_request and shots_request put in their text, as fields: the catalog lines, the music's parts,
-the outline's pictures with their beats. The schemas are theirs, unchanged. The domain stays as the eighth version
-wrote it; this module only rearranges what it builds.
+The data is what the eighth version's requests said in their text, as fields: the catalog lines, the music's parts,
+the outline's pictures with their beats. The schemas are algo/plan.py's. What a request asks decides the data: venus
+a slot a shot, change and base a recut's; internal/videocut/domain/testdata/plan-templates.json says which mode asks
+which, and the tests of VideoCut, of the planner and of this module read it.
 """
 
 import statistics
 from pathlib import PurePath
 
 from ..algo import plan as planrules
-from ..algo.catalog import MARK, card_mark
 from ..algo.options import Case, CutOptions
-from ..algo.prompts import CARD_MARKS
 
-# The template the data and the schema go with (prompts/<TEMPLATE>.md); a recut's (#596) starts from a version's plan.
-TEMPLATE = "plan-v2"
-RECUT_TEMPLATE = "plan-v3"
-# A Venus film's (#852, docs/architecture/venus-generate.md 决策 3): one version, a slot a shot, two spare beats. The
-# request says venus; a first-release request does not and is briefed as before. Starred videos are not marked: the
-# fill puts them in (venusfill.go).
-VENUS_TEMPLATE = "plan-v4"
 # What a member who asked for nothing gets: the eighth version's cases each wrote their own.
 DEFAULT_INSTRUCTION = "按拍摄时间顺序，把这些素材剪成一个有开头、中间和结尾的短片"
+# What each line of the first step's catalog says (pick_brief writes them), in the brief's lineFormat.
+LINE_FORMAT = "每行：卡片 id {where}起始时间 时长 | 场景 | 过程（这张卡片里依次发生的事）"
 
 
 def case_of(request):
@@ -42,7 +37,8 @@ def numbered(cards):
 
 
 def music_parts(m):
-    """The music's parts as the first step reads them (music.music_note's data, without its rules)."""
+    """The music's parts as the first step reads them: the eighth version's music note as data, its rules in
+    prompts/plan-step-1.md."""
     return {"song": PurePath(m["song"]).stem, "seconds": round(m["seconds"]),
             "parts": [{"part": n, "from": round(p["start"]), "to": round(p["end"]), "level": p["level"],
                        "shots": len(p["slots"]), "shotSeconds": round(statistics.median([b - a for a, b in p["slots"]]), 1)}
@@ -50,17 +46,15 @@ def music_parts(m):
 
 
 def recut(request, data):
-    """A recut's brief also carries the member's sentence and the plan it starts from: base holds the version's
+    """A recut's brief (#596) also carries the member's sentence and the plan it starts from: base holds the version's
     outline and, for each part and picture, the beats it was cut with, what it shows and how it links."""
-    if request.get("venus"):
-        return data, VENUS_TEMPLATE
-    if not request.get("change"):
-        return data, TEMPLATE
+    if request.get("venus") or not request.get("change"):
+        return data
     base = request.get("base") or {}
     outline = base.get("outline") or {}
     shots = [[{"beats": pic.get("beats", []), "shows": pic.get("shows", ""), "link": pic.get("link", "")}
               for pic in part.get("pictures", [])] for part in base.get("shots") or []]
-    return {**data, "change": request["change"], "base": {"outline": outline, "shots": shots}}, RECUT_TEMPLATE
+    return {**data, "change": request["change"], "base": {"outline": outline, "shots": shots}}
 
 
 def pick_brief(request):
@@ -68,29 +62,28 @@ def pick_brief(request):
     case, opts = case_of(request)
     cards, m = numbered(request["cards"]), request["music"]
     many = len({c["video"] for c in cards}) > 1
-    _system, _user, schema = planrules.pick_request(case, opts, cards, m)
     lines = []
     for c in cards:
         where = f"视频{int(c['video'])} " if many else ""
         lines.append(f"{c['id']} {where}{planrules.clock(c['start'])} {c['end'] - c['start']:.0f}秒 | {planrules.place(c['answer'])} | "
-                     + " → ".join(c["answer"]["process"])
-                     + (f" | {card_mark(opts.labels, c['id'], len(c['answer']['beats']))}" if opts.labels else ""))
+                     + " → ".join(c["answer"]["process"]))
     data = {"instruction": opts.instruction(case), "minutes": round(sum(c["end"] - c["start"] for c in cards) / 60, 1),
-            "cardCount": len(cards), "lineFormat": CARD_MARKS[0].format(where="所在视频 " if many else ""),
+            "cardCount": len(cards), "lineFormat": LINE_FORMAT.format(where="所在视频 " if many else ""),
             "catalog": lines, "music": music_parts(m), "order": "free" if opts.free_order else "shooting",
             "partCount": len(m["parts"]), "targetSeconds": round(m["seconds"])}
-    data, template = recut(request, data)
-    return {"data": data, "schema": schema, "template": template}
+    return {"data": recut(request, data), "schema": planrules.pick_schema(cards, m)}
 
 
 def shots_brief(request):
     """The second step: {data, schema, slots, pictures}. request: picked (the outline taken), cards (the catalog, in
-    shooting order, so the videos are numbered as in the first step), music, ask, chronological. slots and pictures stay with VideoCut: the fill reads the slots, and the
-    answer is turned back with the pictures (shots_answer)."""
+    shooting order, so the videos are numbered as in the first step), music, ask, chronological, and venus for a Venus
+    film (#852, docs/architecture/venus-generate.md 决策 3: a slot a shot, two spare beats; starred videos are not
+    marked, the fill puts them in, venusfill.go). slots and pictures stay with VideoCut: the fill reads the slots, and
+    the answer is turned back with the pictures (shots_answer)."""
     case, opts = case_of(request)
     m, picked = request["music"], request["picked"]
     cards = {c["id"]: c for c in numbered(request["cards"])}
-    built = planrules.shots_request(case, opts, picked, cards, m, venus=bool(request.get("venus")))
+    built = planrules.shots_plan(picked, cards, m, venus=bool(request.get("venus")))
     slots = built["slots"]
     parts = []
     for n, (p, secs) in enumerate(zip(picked["parts"], built["seconds"], strict=True), 1):
@@ -104,9 +97,7 @@ def shots_brief(request):
                 a = c["answer"]
                 beats = []
                 for (j, _start, length), b in zip(planrules.units(c, planrules.CAP), a["beats"], strict=True):
-                    mark = MARK.get(opts.labels.get(f"{cid}/{j}", ""), "")
-                    beats.append({"beat": f"{cid}/{j}", "shotSize": b["shot_size"], "seconds": round(length),
-                                  "what": b["what"], **({"mark": mark} if mark else {})})
+                    beats.append({"beat": f"{cid}/{j}", "shotSize": b["shot_size"], "seconds": round(length), "what": b["what"]})
                 choices.append({"card": cid, "video": int(c["video"]),
                                 "from": planrules.clock(c["start"]), "to": planrules.clock(c["end"]),
                                 "scene": planrules.place(a), "summary": a["summary"], "beats": beats})
@@ -115,6 +106,4 @@ def shots_brief(request):
         parts.append({"part": n, "name": p["name"], "summary": p["summary"], "link": p["link"], "pictures": pictures})
     data = {"instruction": opts.instruction(case), "targetSeconds": round(m["seconds"]), "design": picked["design"],
             "parts": parts}
-    data, template = recut(request, data)
-    return {"data": data, "schema": built["schema"], "template": template, "slots": built["slots"],
-            "pictures": built["pictures"]}
+    return {"data": recut(request, data), "schema": built["schema"], "slots": built["slots"], "pictures": built["pictures"]}

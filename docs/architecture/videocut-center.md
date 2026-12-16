@@ -418,7 +418,7 @@ videocut/
 | `quality` | 相册 | 一张卡片的全部位移与各帧数值 | 模糊、抖动、遮挡、失焦与不可用原因 | `domain/picture.py`、`domain/quality.py` |
 | `catalog` | 剪辑中心 | 卡片、描述、画质、选项 | 可用卡片的目录文本 | `domain/catalog.py` |
 | `music` | 剪辑中心 | allin1 的结构（节拍、重拍、段落与标签）、响度序列、目标秒数、起点 | 选段、音乐段落、小节槽 | `domain/music.py` |
-| `plan` | 剪辑中心 | 目录、音乐段落、要求、顺序；第二步再加第一步的答案 | 一步规划的数据、这一轮的精确 Schema 与规则模板的版本；规则本身见“规划” | `domain/plan.py`（`pick_request`、`shots_request`）、`domain/prompts.py`、`domain/music.py` 的音乐说明 |
+| `plan_brief` | 剪辑中心 | 目录、音乐段落、要求、顺序，Venus 的 `venus`、重剪的 `change` 与 `base`；第二步再加第一步的答案 | 一步规划的数据与这一轮的精确 Schema；规则不在这里，见“规划” | `domain/plan.py`（`pick_request`、`shots_request` 的 Schema 与数据，拼文字的部分 #1178 删掉）、`domain/music.py` 的音乐段落 |
 | `shots_answer` | 剪辑中心 | 第二步的答案 | 整理后的镜头 | `domain/plan.py` |
 | `fill` | 剪辑中心 | 大纲、镜头、卡片、槽、窗口向量、已知的无遮挡区间；可选的 `pins`（按成片顺序列出每个槽与钉住的节拍，#596） | 时间线（每个镜头的起止帧）与没填满的槽；或者 `need`：还缺哪一段的无遮挡区间 | `domain/fill.py` |
 | `likeness` | 剪辑中心 | 两个节拍各自覆盖的窗口向量 | 两组均值的余弦（#596：删除一镜时选哪一边延长） | 新增，第八版没有 |
@@ -585,7 +585,7 @@ videocut/
   - **规则**：与答案无关的说明，即第八版两步的 system 文字、体裁规则、开头结尾与音乐结构的规则，写进这次对话的提示词，一开始就给出。Hermes 把所有 MCP 工具的结果都包成“不可信数据”交给模型，规则放在工具结果里会被当成数据。
   - **数据**：卡片目录、音乐段落、成员的要求、第二步的画面与节拍，由规划发起方在需要时向剪辑中心取（两个 brief 路由），圈在 `<videocut_data>` 块里放进消息，声明是素材，不是指令。
   - **精确 Schema**：这一轮的枚举与数量限制也在 brief 里，随数据放进消息。submit 工具的 inputSchema 只写通用结构，精确校验在剪辑中心做。第一步的卡片 ID 只在 `$defs` 写一次，各段用 `$ref` 引用（[#1136](https://github.com/zhongwater123/A-NAS/issues/1136)）；Schema 只在 brief 里，不进工具的 inputSchema，不受模型服务对 `$ref` 的限制。
-- **规则是固定的模板**：源文件在 `ai/anas_videocut/prompts/`，按版本命名（现在是 `plan-v2.md`，一轮规划两个方案；工具名写全 `mcp__videocut__` 前缀）；软件包只把它装进规划进程读的 `/usr/lib/a-nas/assistant/videocut-prompts/`，不装进计算 Worker 的 `/usr/lib/a-nas/ai/anas_videocut/`（Worker 不读模板）。规划发起方按领取回答里的模板版本选取，只填进经过校验的几项：轮次与任务编号、token、目标秒数。所以剪辑中心决定不了提示词；它被攻破时还能经工具结果诱导模型，剩下的风险见“规划授权”。
+- **规则是固定的片段**：源文件在 `ai/anas_videocut/prompts/`，每段只写一次（[#1178](https://github.com/zhongwater123/A-NAS/issues/1178)）。领取回答里的模板名是“模式-v版本”：`two_versions-v1`（首版，一轮两个方案）、`recut-v1`（重剪）、`venus-v1`（Venus），版本号只数同一模式的改动。规划发起方（`ai/assistant/videocut-planner.py` 的 `entry`）把第一条消息按这个顺序拼起来，段与段空一行：`plan-common.md`（任务与做法）、出两版的 `versions`、`plan-stop.md`、第一步的材料、重剪的 `recut`、`plan-step-1.md`、`plan-step-2.md`；模式没有的段跳过。片段里的 `$名字` 由模式自己的文件（`plan-two-versions.md`、`plan-recut.md`、`plan-venus.md`）里的同名一段填，没写的用 `plan-defaults.md` 的；`plan-defaults.md` 的开头写着怎样拼。后面的消息是 `plan-shots.md`、`plan-next.md`。工具名写全 `mcp__videocut__` 前缀。软件包只把它们装进规划进程读的 `/usr/lib/a-nas/assistant/videocut-prompts/`，不装进计算 Worker 的 `/usr/lib/a-nas/ai/anas_videocut/`（Worker 不读规则，按请求里的 `venus`、`change` 给数据）。发起方只认自己有的模板名，只填进经过校验的几项：轮次与任务编号、token、目标秒数和材料。所以剪辑中心决定不了提示词；它被攻破时还能经工具结果诱导模型，剩下的风险见“规划授权”。模板名、各模式的请求带哪几项、只有哪个模式的数据带哪几项，写在 [`plan-templates.json`](../../internal/videocut/domain/testdata/plan-templates.json)，剪辑中心、发起方与计算 Worker 的测试都读它（[跨进程契约](../development/testing.md#跨进程契约)）。
 - 拆分改变了第八版的提示词，所以规划不在黄金比对之内，靠固定样本上的人工对比验收（规格的“剪辑行为迁移”）。
 - 后台对话里没有人回答审批，规划发起方对审批请求一律答拒绝。提示词仍要求不把描述写进记忆。
 
@@ -949,7 +949,7 @@ web/src/videocut/
 **重剪的规划**
 - `POST /versions/{id}/recut` 加进 `protocol.PlanningRoutes`，成为第五条登记规划授权的请求，行为与另外四条相同（见“规划授权”）。
 - brief 多两项：`base` 是来源版本收下的大纲与镜头，`edit` 版本取它所来自的规划，手动改的镜头不带；`change` 是这句话。`base` 取两步规划交回的原文，带各部分与各画面的衔接（`link`）；上一次没找到的内容（`unmet`）不带，由新的一轮自己写。卡片号按视频在任务里的先后编号（`v{n}-{序号}`），重剪任务移除了视频、或视频重新分析过时，卡片重新编号，`base` 里的旧编号会指向别的画面。所以建任务时同时记下 `base` 用到的每张卡片在视频里的位置（`settings_json` 的 `recut.cards`：视频、起止与各节拍的时刻），到出 brief 时按这一次的目录对齐：同一个视频里同一位置的卡片还在，就换成它现在的编号；不在了（视频已移除，或重新切过、重新描述过），就从大纲各场的 `cards` 与各画面的 `beats` 里去掉，一场或一个画面一张都不剩时去掉这一项，模板写明这时照它的 `query`、`shows` 与 `link` 从这一次的卡片里重新挑，其余照 `base` 保留（[`recut.go`](../../internal/videocut/app/recut.go) 的 `alignBase`）。重剪要等素材分析做完才出 brief，所以正在分析的素材也按做完后的卡片对齐。
-- 模板 `plan-v3.md` 是 `plan-v2.md` 的重剪版：两步的规则与 v2 逐字相同（[`test_videocut_worker.py`](../../ai/tests/test_videocut_worker.py) 的 `test_the_recut_template_starts_from_base_and_changes_only_what_change_asks` 断言），去掉了出两版、换一种讲法的流程（只出一版），写明 `change` 只当作剪辑要求读，并加“重剪”一节的五条：`change` 没提到的部分、画面、卡片与节拍照 `base` 保留，顺序不变；要改的地方按规则重新安排，可以调整紧挨着的一两个画面；`design` 照 `base` 写，再加一句说明改了什么；要的内容卡片里找不到时照 `base` 保留并写进 `unmet`；`base` 里不合现在规则的地方照规则改。第二步的数据照旧等大纲交回后才给。规划发起方按领取回答里的模板名加载 `<模板>.md`，v2 与 v3 都随软件包装进 `videocut-prompts`，一个任务用哪个由剪辑中心按任务种类给出（生成 v2，重剪 v3）。
+- 重剪的模板 `recut-v1` 和首版共用两步的规则（[`test_videocut_planner.py`](../../ai/tests/test_videocut_planner.py) 的 `test_a_recut_starts_from_base_with_the_same_steps_rules` 断言），没有出两版、换一种讲法的流程（只出一版），写明 `change` 只当作剪辑要求读，并加“重剪”一节（`plan-recut.md`）的五条：`change` 没提到的部分、画面、卡片与节拍照 `base` 保留，顺序不变；要改的地方按规则重新安排，可以调整紧挨着的一两个画面；`design` 照 `base` 写，再加一句说明改了什么；要的内容卡片里找不到时照 `base` 保留并写进 `unmet`；`base` 里不合现在规则的地方照规则改。第二步的数据照旧等大纲交回后才给。一个任务用哪个模板由剪辑中心按任务种类给出（`templateOf`：生成 `two_versions-v1`，重剪 `recut-v1`，Venus `venus-v1`）。
 - 这句话照“一句话要求”限 200 字：服务端只查它不为空、不超过 200 字（[`recut.go`](../../internal/videocut/app/recut.go)）。“不支持的要求”的词表只在网页里（[`words.ts`](../../web/src/videocut/lib/words.ts) 的 `limitsOf`，写要求的页面在输入框下提示，不拦着继续），而重剪还没有网页入口，所以现在没有哪一处拿这句话对词表。[ADR 0039](../adr/0039-edit-montage-films-as-server-side-drafts-saved-as-new-versions.md) 第 7 项要它也过词表，这一条还没做，随新界面的 ADR 定在哪一侧做（[#632](https://github.com/zhongwater123/A-NAS/issues/632)）。
 
 **缩略图**：`GET /projects/{id}/frames/{assetId}?t=<毫秒>`

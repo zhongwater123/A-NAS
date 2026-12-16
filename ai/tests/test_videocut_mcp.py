@@ -13,7 +13,15 @@ from pathlib import Path
 from tests import test_companion_mcp as companion_tests
 
 SOURCE = Path(__file__).resolve().parents[1] / "assistant" / "anas_videocut_mcp.py"
-PROMPT = Path(__file__).resolve().parents[1] / "anas_videocut" / "prompts" / "plan-v2.md"
+PLANNER = Path(__file__).resolve().parents[1] / "assistant" / "videocut-planner.py"
+PROMPTS = Path(__file__).resolve().parents[1] / "anas_videocut" / "prompts"
+
+
+def two_versions_prompt():
+    """A two-version round's first message as root's planner puts it together, the round's own fields unfilled."""
+    planner = companion_tests._exec("videocut_planner", PLANNER)
+    planner.PROMPTS = str(PROMPTS)
+    return planner.entry("two_versions-v1")
 
 
 def videocut_server():
@@ -75,13 +83,14 @@ class VideoCutToolTests(unittest.TestCase):
         shots = self.said(self.module.call("videocut_submit_shots", {"jobId": "job:X", "attemptToken": "t", "answer": {}}))
         self.assertIn("大纲已收下", outline)
         self.assertIn("全部方案都已收下", shots)
-        # The model stops at 全部方案都已收下 and goes on at 还有下一版 (plan-v2.md): neither may be read in the other.
+        # The model stops at 全部方案都已收下 and goes on at 还有下一版 (a two-version round's words): neither may be
+        # read in the other.
         next_plan = self.module.SAID["next_plan"]
         self.assertIn("还有下一版", next_plan)
         self.assertNotIn("已收下", next_plan)
         for said in (outline, shots):
             self.assertNotIn("还有下一版", said)
-        prompt = PROMPT.read_text(encoding="utf-8")
+        prompt = two_versions_prompt()
         for word in ("大纲已收下", "还有下一版", "全部方案都已收下", "mcp__videocut__"):
             self.assertIn(word, prompt)
 

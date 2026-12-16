@@ -276,7 +276,7 @@ func (c *compute) PlanBrief(_ context.Context, request videocutcompute.PlanBrief
 	enum, _ := json.Marshal(ids)
 	schema := `{"$defs":{"cardId":{"enum":` + string(enum) + `}},"type":"object","required":["parts"],"properties":{"parts":{"type":"array","minItems":1,"items":{"type":"object",
 		"required":["name","cards"],"properties":{"name":{"type":"string"},"cards":{"type":"array","items":{"$ref":"#/$defs/cardId"}}}}}}}`
-	brief := videocutcompute.PlanBrief{Data: json.RawMessage(`{"step":"` + request.Step + `"}`), Schema: json.RawMessage(schema), Template: "plan-v2"}
+	brief := videocutcompute.PlanBrief{Data: json.RawMessage(`{"step":"` + request.Step + `"}`), Schema: json.RawMessage(schema)}
 	if request.Step == "shots" {
 		brief.Slots, brief.Pictures = json.RawMessage(`[[[[0,2],[2,4]]]]`), []int{1}
 	}
@@ -284,7 +284,7 @@ func (c *compute) PlanBrief(_ context.Context, request videocutcompute.PlanBrief
 }
 
 // outlined reports whether picked is an outline with parts, which the
-// Worker's shots_request and shots_answer subscript.
+// Worker's shots_plan and shots_answer subscript.
 func outlined(picked json.RawMessage) bool {
 	var outline struct {
 		Parts []json.RawMessage `json:"parts"`

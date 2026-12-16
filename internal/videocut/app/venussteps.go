@@ -20,12 +20,12 @@ import (
 // StepVenusSong is a Venus job's song step.
 const StepVenusSong = "venus-song"
 
-// venusPromptVersion is the version of a Venus job's planning (plan-v4 and
-// its brief); a new one plans again.
+// venusPromptVersion is the version of a Venus job's planning (VenusTemplate
+// and its brief); a new one plans again.
 const venusPromptVersion = "venus-plan/v1"
 
 // venusSteps are a Venus job's steps, in order. The planning steps are the
-// first release's, for one 方案, with plan-v4 (决策 3).
+// first release's, for one 方案, with VenusTemplate (决策 3).
 func (s *Store) venusSteps() []step {
 	return []step{
 		{name: "analysis", key: s.venusAnalysisKey, do: s.analyse,

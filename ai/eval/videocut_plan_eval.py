@@ -97,8 +97,9 @@ PLANNER = HERE.parent / "assistant" / "videocut-planner.py"
 # docs/specs/videocut-plan-prompt.md): the model read them with two tools of its own. baseline plays it, and the
 # variants that hand its rules out otherwise cut them from it.
 FROZEN = HERE / "videocut_plan_variants" / "baseline.md"
-# The template a Venus round's claim names, which the product's planner fills (internal/videocut/app/planning.go).
-TEMPLATE = "plan-v4"
+# The template a Venus round's claim names, which the product's planner puts together from the fragments in PROMPTS
+# (internal/videocut/app/planning.go, videocut-planner.py's entry).
+TEMPLATE = "venus-v1"
 
 # The planning tools' routes on VideoCut's assistant socket, by the step they serve, and the tools' names
 # (anas_videocut_mcp.TOOLS).
@@ -154,8 +155,9 @@ CLI_KEPT = ("CLAUDE_CODE_OAUTH_TOKEN", "CLAUDE_CONFIG_DIR", "CLAUDE_CODE_USE_BED
 @dataclass(frozen=True)
 class Variant:
     """How the rules reach the model. entry is the first message, a template as the planner fills them
-    (videocut-planner.py). A variant that hands the steps' rules out apart from the entry cuts them from the product's
-    template (rules_from), so that two variants differ in when the rules are read and not in what they say:
+    (videocut-planner.py); the product's variant names the template its claim says instead (template). A variant that
+    hands the steps' rules out apart from the entry cuts them from the frozen template (rules_from), so that two
+    variants differ in when the rules are read and not in what they say:
 
     - staged: the entry holds no step's rules, and each brief brings its own step's (rules). The tool's result is
       what Hermes marks as data, not instructions, so this is a comparison only, not a way the product may take.
@@ -166,15 +168,16 @@ class Variant:
     - push: the program takes the briefs, not the model. Each message brings its step's brief after the entry,
       inside the block Hermes would put the tool's result in, and the model has the two submitting tools alone: two
       calls of the model fewer.
-    - product: the product's planner makes the messages, from its templates (entry) and the stand-in's briefs, and
-      decides on the second as it does in a member's round (videocut-planner.py, Messages)."""
+    - product: the product's planner makes the messages, from its fragments (template) and the stand-in's briefs,
+      and decides on the second as it does in a member's round (videocut-planner.py, Messages)."""
     name: str
-    entry: Path
+    entry: Path | None
     rules_from: Path | None = None
     second: Path | None = None
     split: bool = True
     push: bool = False
     product: bool = False
+    template: str = ""
 
     @property
     def staged(self) -> bool:
@@ -192,7 +195,7 @@ VARIANTS = {v.name: v for v in (
     Variant("staged", HERE / "videocut_plan_variants" / "staged.md", rules_from=FROZEN),
     two_messages("two-messages"),
     two_messages("two-messages-rules-first", split=False),
-    Variant("pushed", PROMPTS / f"{TEMPLATE}.md", push=True, product=True),
+    Variant("pushed", None, push=True, product=True, template=TEMPLATE),
     two_messages("pushed-rules-first", split=False, push=True),
 )}
 
@@ -296,8 +299,9 @@ class Round:
         # As VideoCut rounds the song's length for the claim (math.Round in planning.go): half a second up, where
         # Python's round() would go to the even number.
         self.target = math.floor(float(case["music"]["seconds"]) + 0.5)
-        rules = variant.rules_from or (variant.entry if variant.product else None)
-        self.rules = {step: self.fill(text) for step, text in step_rules(rules.read_text(encoding="utf-8")).items()} if rules else {}
+        rules = variant.rules_from.read_text(encoding="utf-8") if variant.rules_from else \
+            product_planner().entry(variant.template) if variant.product else None
+        self.rules = {step: self.fill(text) for step, text in step_rules(rules).items()} if rules else {}
         self.briefs: dict[str, dict] = {}     # by step (outline, shots): what the product's brief built
         self.answers: dict[str, dict] = {}    # by step: the answer kept
         self.calls: list[dict] = []           # every call in order: tool, status, reasons, the reply's size
@@ -309,7 +313,7 @@ class Round:
         self.messages, self.first = None, None
         if variant.product:
             planner = product_planner()
-            claim = {"roundId": self.round_id, "jobId": self.job, "attemptToken": self.token, "template": variant.entry.stem,
+            claim = {"roundId": self.round_id, "jobId": self.job, "attemptToken": self.token, "template": variant.template,
                      "targetSeconds": self.target, "project": case["name"]}
             self.messages = planner.Messages(claim, planner.checked(claim)[0], self.fetch)
 

@@ -264,6 +264,7 @@ docker run --rm --privileged -e CGO_ENABLED=1 \
 - 这类接缝的样例（请求、回答、编号与 token 的格式）只放一处，两边的测试都读它；或者一边的测试从另一边的实现读出格式，例如 [`planner_ids_test.go`](../../internal/videocut/app/planner_ids_test.go) 从规划发起方读出它认的编号，用剪辑中心真实生成的编号核对。
 - 能生成就生成：接缝两边有一边能导出 JSON Schema 时，另一边按它校验，不再手写一份。
 - 剪辑中心的领取、简报、答案、填槽请求与选段还没有共用的样例（[规划会话的“测试”](../architecture/videocut-planning-session.md#测试)）；简报请求里只有 Venus 风格换成的 `ask` 与 `chronological` 有：[`venus-style-planning.json`](../../internal/videocut/domain/testdata/venus-style-planning.json)。
+- 规划的模板清单 [`plan-templates.json`](../../internal/videocut/domain/testdata/plan-templates.json)：领取回答里的模板名（`template`）、它的模式（`mode`）、这个模式的简报请求比别的多带哪几项（`request`）、只有这个模式的数据带的字段（`data`，它的规则提到这些字段）。剪辑中心的测试核对 `templateOf` 与简报请求，规划发起方的测试核对它认的模板名与拼出的文字，计算 Worker 的测试核对它给的数据。加模式或改版本号时先改这份清单。
 
 ## 系统测试
 

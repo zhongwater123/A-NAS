@@ -37,6 +37,11 @@ const (
 	renderVersion  = "render/v1"
 )
 
+// recutKey sets a recut's planning key apart from the plain plan's: the
+// recut template's name until the templates were made of fragments (#1178),
+// which left its words as they were and so its keys.
+const recutKey = "plan-v3"
+
 func digest(parts ...string) string {
 	sum := sha256.New()
 	for _, part := range parts {
@@ -163,7 +168,7 @@ func (s *Store) steps(kind string, plans int) []step {
 				parts := []string{run.keys["catalog"], run.settings.Ask, fmt.Sprint(run.settings.Chronological), run.keys["song"], promptVersion}
 				if recut := run.settings.Recut; recut != nil {
 					// A recut plans anew from its version's plan and sentence.
-					parts = append(parts, RecutTemplate, recut.Change, string(recut.Base))
+					parts = append(parts, recutKey, recut.Change, string(recut.Base))
 				}
 				return digest(parts...), nil
 			}, do: s.pick, load: func(run *jobRun, b []byte) error { run.picked = b; return nil }},
