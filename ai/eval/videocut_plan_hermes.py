@@ -103,22 +103,33 @@ def served_from(policy: str, server: str) -> str:
 
 @contextlib.contextmanager
 def policy_for(variant: ev.Variant, path: str, server: str = SERVED):
-    """The planning instance's policy as the variant needs it while its rounds are played, then as it was."""
+    """The planning instance's policy as the variant needs it while its rounds are played, then as it was. A copy of
+    it is kept beside it meanwhile: one still there is what a run killed outright did not put back, and is put back
+    first, whatever the variant."""
+    policy, before = Path(path), Path(f"{path}.before")
+    if before.exists():
+        put_back(policy, before)
     if not variant.push:
         yield
         return
-    original = Path(path).read_text(encoding="utf-8")
+    original = policy.read_text(encoding="utf-8")
     if variant.product:
         if not Path(server).is_file():
             raise FileNotFoundError(f"{server}: videocut_plan_hermes_env.sh setup copies this checkout's server there")
         changed = served_from(original, server)
     else:
         changed = excluding(original, BRIEF_TOOLS)
-    Path(path).write_text(changed, encoding="utf-8")
+    ev.write_new(before, original)
     try:
+        policy.write_text(changed, encoding="utf-8")
         yield
     finally:
-        Path(path).write_text(original, encoding="utf-8")
+        put_back(policy, before)
+
+
+def put_back(policy: Path, before: Path):
+    policy.write_text(before.read_text(encoding="utf-8"), encoding="utf-8")
+    before.unlink()
 
 
 def peak(t: float) -> bool:
@@ -205,13 +216,17 @@ def shown(messages: list, tools: tuple[str, ...]) -> list[int]:
 
 
 def cut(round_: ev.Round, messages: list, stopped: str | None = None) -> bool:
-    """Whether a brief reached the model shorter or other than the stand-in's imitation of Hermes says it would:
-    each call of a brief tool paired, in order, with what the model was shown for it. A stopped round may lack the
-    last: the gateway logs a request once it is answered, and the one that brought the brief was not."""
-    briefs = ("brief", "shots-brief")
-    sent = [call.get("chars") for call in round_.calls if call["tool"] in briefs]
-    seen = shown(messages, tuple(ev.NAMES[tool] for tool in briefs))
-    return any(chars is not None and (seen[n] != chars if n < len(seen) else not stopped) for n, chars in enumerate(sent))
+    """Whether the model was never shown a brief as long as the stand-in's imitation of Hermes says it is. The two
+    sides are not paired by their order: calls made together reach the stand-in in any, and one that the MCP server or
+    Hermes answered itself never reaches it. A stopped round may lack its last brief: the gateway logs a request once
+    it is answered, and the one that brought the brief was not."""
+    for tool in ("brief", "shots-brief"):
+        calls = [call for call in round_.calls if call["tool"] == tool]
+        seen = shown(messages, (ev.NAMES[tool],))
+        unseen = {call["chars"] for call in calls if call["status"] == "brief"} - set(seen)
+        if unseen and not (stopped and len(seen) < len(calls)):
+            return True
+    return False
 
 
 async def turn(hermes, session: str, limit: float) -> tuple[str, str, str]:

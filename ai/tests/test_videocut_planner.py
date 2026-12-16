@@ -347,7 +347,8 @@ class PlannerTests(unittest.TestCase):
     def test_a_round_videocut_gives_no_first_brief_for_is_abandoned_before_any_conversation(self):
         self.member("alice")
         self.instance()
-        for answers, failure in (([{"status": "round_over"}], "error"), ([503, 503], "unreachable"), ([500, 500], "error")):
+        for answers, failure in (([{"status": "round_over"}], "unreachable"), ([{"status": "cancelled"}], "unreachable"),
+                                 ([{"status": "outline_first"}], "error"), ([503, 503], "unreachable"), ([500, 500], "error")):
             with self.subTest(answers=answers):
                 self.abandoned.clear()
                 self.briefs["/v1/tools/brief"] += answers
@@ -395,12 +396,46 @@ class PlannerTests(unittest.TestCase):
                 ScriptedHermes.complete(ws)  # the second message's turn never ends
 
         self.turn = slow_second
-        with patch.object(planner, "TURN", 0.5):
+        with patch.object(planner, "TURN", 0.5), patch.object(planner, "LEAST", 0):
             planner.Planner().cycle(self.now)
         self.assertEqual(len(self.hermes.calls("prompt.submit")), 2)
         self.assertEqual(self.ended, [{"result": "timeout", "outcome": "the conversation had not ended after 0.5 s, at message 2"}])
         self.assertEqual(len(self.hermes.calls("session.interrupt")), 1)
         self.assertEqual(list(self.counts().values()), [1], "the model called a videocut tool in the first message")
+
+    def test_no_message_is_sent_without_the_time_to_answer_it(self):
+        """VideoCut took its time to give the second brief: the model is not called only to be interrupted."""
+        self.member("alice")
+        self.instance()
+        with patch.object(planner, "TURN", 30):
+            planner.Planner().cycle(self.now)
+        self.assertEqual(len(self.hermes.calls("prompt.submit")), 1)
+        self.assertEqual(self.hermes.calls("session.interrupt"), [])
+        self.assertEqual(self.ended, [{"result": "timeout", "outcome": "less than 60 s of 30 s left for message 2"}])
+
+    def test_a_round_done_at_the_last_moment_is_complete(self):
+        self.member("alice")
+        self.instance()
+        self.briefs["/v1/tools/brief"] += [SECOND, SECOND]
+        self.briefs["/v1/tools/shots-brief"].append({"status": "round_over"})
+        with patch.object(planner, "TURN", 30):
+            planner.Planner().cycle(self.now)
+        self.assertEqual([e["result"] for e in self.ended], ["complete"])
+
+    def test_only_the_review_after_the_last_message_is_waited_for(self):
+        self.member("alice")
+        self.instance()
+
+        def reviewed_once(ws):
+            ws.event("message.complete", {"text": "[SILENT]", "status": "complete"})
+            if len(ws.calls("prompt.submit")) == 1:
+                ws.event("review.summary", {"text": "第一条消息之后的复盘"})
+
+        self.turn = reviewed_once
+        with patch.object(planner, "REVIEW", 0.2):
+            planner.Planner().cycle(self.now)
+        self.assertEqual(len(self.hermes.calls("prompt.submit")), 2)
+        self.assertTrue(any("said nothing within" in line for line in self.said), self.said)
 
     def test_retry_sends_its_prompt_with_the_failed_round_still_in_hermes_history(self):
         self.member("alice")

@@ -10,7 +10,7 @@
 # beside that copy (managed-plan-eval/videocut/, which the product's variant, pushed, runs), stops the member's everyday VNAS,
 # curator and scheduled tasks (they share the Hermes home every round resets), and has the gateway log whole messages. VideoCut and
 # every other member's VNAS stay as they are. teardown undoes it, and keeps of the gateway's log, for the time
-# whole messages were logged, only how many messages each request had, as the product logs it.
+# whole messages were logged, only how many messages each request had, as the product logs it. A setup that fails undoes itself.
 set -euo pipefail
 what=${1:?setup or teardown}
 account=${2:?the member whose planning instance plays the rounds}
@@ -40,10 +40,36 @@ os.chmod(path + ".tmp", stat.st_mode)
 os.replace(path + ".tmp", path)
 PY
 )
+failed=0
+try() { "$@" || { echo "failed: $*" >&2; failed=1; }; }
+# What setup did, undone, also when it stopped halfway. A step that fails is said and the rest still done: the member's
+# tasks must not stay masked because the gateway did not start.
+undo() {
+  local log=/var/log/anas-assistant-gateway/requests.jsonl file
+  try systemctl stop "$unit"
+  try rm -f "/etc/systemd/system/$unit.d/vc-eval.conf" /etc/systemd/system/anas-assistant-gateway.service.d/vc-eval.conf
+  rmdir "/etc/systemd/system/$unit.d" 2>/dev/null || true
+  rmdir /etc/systemd/system/anas-assistant-gateway.service.d 2>/dev/null || true
+  try systemctl daemon-reload
+  # The gateway keeps its log open, and would go on writing to the file scrub replaces: it is off meanwhile, and comes
+  # back also when a file could not be scrubbed.
+  try systemctl stop anas-assistant-gateway.service
+  for file in "$log" "$log".1 "$log".2 "$log".3 "$log".4; do
+    [[ -f $file ]] || continue
+    python3 -c "$scrub" "$file" || { echo "$file still holds whole messages" >&2; failed=1; }
+  done
+  try systemctl start anas-assistant-gateway.service
+  try rm -rf /usr/lib/a-nas/assistant/managed-plan-eval /run/vc-eval
+  try systemctl unmask --runtime "${others[@]}"
+  try systemctl start "anas-assistant-api@$account.socket" "anas-assistant-curator@$account.timer"
+  grep -c '"messages": \[' "$log" || true
+  try systemctl is-active anas-assistant-gateway.service
+}
 case $what in
 setup)
   lib=/usr/lib/a-nas/assistant
   test ! -e "/etc/systemd/system/$unit.d/vc-eval.conf" || { echo "already set up" >&2; exit 1; }
+  trap 'trap - EXIT; echo "setup failed: undoing it" >&2; undo; exit 1' EXIT
   install -d -m 0755 /run/vc-eval
   rm -rf "$lib/managed-plan-eval"
   cp -a "$lib/managed-plan" "$lib/managed-plan-eval"
@@ -76,29 +102,11 @@ setup)
   systemctl is-active anas-assistant-gateway.service
   systemctl show "$unit" -p Environment | tr ' ' '\n' | grep HERMES_MANAGED_DIR
   systemctl show "$unit" -p BindReadOnlyPaths | tr ' ' '\n' | grep -E 'videocut'
+  trap - EXIT
   ;;
 teardown)
-  systemctl stop "$unit" || true
-  rm -f "/etc/systemd/system/$unit.d/vc-eval.conf" /etc/systemd/system/anas-assistant-gateway.service.d/vc-eval.conf
-  rmdir "/etc/systemd/system/$unit.d" 2>/dev/null || true
-  rmdir /etc/systemd/system/anas-assistant-gateway.service.d 2>/dev/null || true
-  systemctl daemon-reload
-  # The gateway keeps its log open, and would go on writing to the file scrub replaces: it is off meanwhile, and comes
-  # back also when a file could not be scrubbed.
-  systemctl stop anas-assistant-gateway.service
-  log=/var/log/anas-assistant-gateway/requests.jsonl
-  left=0
-  for file in "$log" "$log".1 "$log".2 "$log".3 "$log".4; do
-    [[ -f $file ]] || continue
-    python3 -c "$scrub" "$file" || { echo "$file still holds whole messages" >&2; left=1; }
-  done
-  systemctl start anas-assistant-gateway.service
-  rm -rf /usr/lib/a-nas/assistant/managed-plan-eval /run/vc-eval
-  systemctl unmask --runtime "${others[@]}"
-  systemctl start "anas-assistant-api@$account.socket" "anas-assistant-curator@$account.timer"
-  grep -c '"messages": \[' "$log" || true
-  systemctl is-active anas-assistant-gateway.service
-  exit "$left"
+  undo
+  exit "$failed"
   ;;
 *)
   echo "setup or teardown" >&2
