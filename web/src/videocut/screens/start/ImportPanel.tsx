@@ -88,15 +88,36 @@ export function ImportPanel() {
             onChooseFolder={folders ? chooseFolder : undefined}
           />
         ) : local.entries.length === 0 ? (
-          <div className={styles.empty}>
-            {/* The whole empty panel opens the picker, as its button does. */}
-            <button type="button" className={styles.dropZone} onClick={choose}>
-              <strong>{messages.dropHere}</strong>
-              <small>{messages.dropHint}</small>
-              <span className={styles.primary}>{messages.chooseVideos}</span>
+          // The whole empty panel opens the picker (PRD M2-1 点任意处或按钮):
+          // the pointer's short cut to 选择视频, which the keyboard reaches
+          // as the button it is.
+          // oxlint-disable-next-line jsx-a11y/click-events-have-key-events, jsx-a11y/no-static-element-interactions -- 选择视频 inside is the control
+          <div className={styles.dropZone} onClick={choose}>
+            <strong>{messages.dropHere}</strong>
+            <small>{messages.dropHint}</small>
+            {/* A button's click stays its own: the panel does not open its
+                picker as well. */}
+            <button
+              type="button"
+              className={styles.primary}
+              onClick={(event) => {
+                event.stopPropagation();
+                choose();
+              }}
+            >
+              {messages.chooseVideos}
             </button>
+            {/* 选择文件夹 right under 选择视频, in small underlined words
+                (用户 12-16): the second way in, not a second button. */}
             {folders && (
-              <button type="button" className={`${styles.link} ${styles.folder}`} onClick={chooseFolder}>
+              <button
+                type="button"
+                className={styles.folder}
+                onClick={(event) => {
+                  event.stopPropagation();
+                  chooseFolder();
+                }}
+              >
                 {messages.chooseFolder}
               </button>
             )}

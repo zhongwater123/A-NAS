@@ -1,0 +1,145 @@
+package app
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"math"
+	"slices"
+
+	"github.com/zhongwater123/A-NAS/internal/videocut/domain"
+	"github.com/zhongwater123/A-NAS/internal/videocutcompute"
+)
+
+// errRetrievalLocal marks a failure on VideoCut's side of retrieval (its
+// compute worker, grant lookup or wiring), not the photo library's window
+// search: it must not mark search as down for every project.
+var errRetrievalLocal = errors.New("retrieval failed outside the window search")
+
+func localRetrievalError(err error) error {
+	return errors.Join(domain.ErrSearchUnavailable, errRetrievalLocal, err)
+}
+
+type rankedBeat struct {
+	domain.SearchBeat
+	score float64
+}
+
+// retrieve is shared by both interactive text searches. Generation and
+// shuffle have separate, batch picture queries and no query-level gate.
+func (s *Store) retrieve(ctx context.Context, grant, query string, input domain.VenusSearchInput, videos []videoHead) ([]rankedBeat, error) {
+	if s.search == nil {
+		return nil, domain.ErrSearchUnavailable
+	}
+	if s.jobCompute == nil || s.grants == nil {
+		return nil, localRetrievalError(errors.New("no compute worker or grants"))
+	}
+	hits, err := s.search.SearchWindows(ctx, grant, []string{query}, searchWindows)
+	if err != nil {
+		return nil, err
+	}
+	if len(hits) != 1 {
+		return nil, localRetrievalError(fmt.Errorf("the search answered %d lists for 1 text", len(hits)))
+	}
+	if len(hits[0]) == 0 {
+		// The calibrated gate requires a visual peak.
+		return nil, nil
+	}
+
+	// A text hit need not appear in the library's top 200 windows. Check
+	// current visibility and object identity before sending any descriptions.
+	ids := make([]string, 0, len(videos))
+	for _, v := range videos {
+		ids = append(ids, v.AssetID)
+	}
+	assets, err := s.lookupAssets(ctx, grant, ids)
+	if err != nil {
+		if ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
+		return nil, localRetrievalError(err)
+	}
+	visible := map[string]int{}
+	for i, a := range assets {
+		if searchableAsset(a) {
+			visible[a.AssetID] = i
+		}
+	}
+	// A video recorded before object identities were kept (no ObjectID) is
+	// checked for availability alone, as grantAvailable does. A visible video
+	// without windows still has its beats searched by their words.
+	shown := map[string]bool{}
+	spans := map[string]map[int][2]float64{}
+	input.Windows = map[string][][2]float64{}
+	for _, v := range videos {
+		i, ok := visible[v.AssetID]
+		if !ok || (v.ObjectID != "" && assets[i].ObjectID != v.ObjectID) {
+			continue
+		}
+		shown[v.AssetID] = true
+		// Windows still being made, or failed, give no visual score.
+		if !allDone(assets[i].Windows) {
+			continue
+		}
+		spans[v.AssetID] = map[int][2]float64{}
+		for _, w := range v.Windows {
+			span := [2]float64{float64(w.StartMs) / 1000, float64(w.EndMs) / 1000}
+			spans[v.AssetID][w.Index] = span
+			input.Windows[v.AssetID] = append(input.Windows[v.AssetID], span)
+		}
+	}
+	var windows []domain.VenusWindowHit
+	request := videocutcompute.RetrievalRequest{Query: query, Peak: math.Inf(-1)}
+	for _, h := range hits[0] {
+		if span, ok := spans[h.AssetID][h.Window]; ok && !math.IsNaN(h.Score) && !math.IsInf(h.Score, 0) {
+			request.Peak = max(request.Peak, h.Score)
+			windows = append(windows, domain.VenusWindowHit{Video: h.AssetID, Start: span[0], End: span[1], Score: h.Score})
+		}
+	}
+	if len(windows) == 0 {
+		// No usable window remains to supply the required visual peak.
+		return nil, nil
+	}
+	beats := domain.SearchFootage(input, windows)
+	beats = slices.DeleteFunc(beats, func(b domain.SearchBeat) bool { return !shown[b.Video] })
+	if len(beats) == 0 {
+		return nil, nil
+	}
+	var last string
+	var about cardAbout
+	for _, b := range beats {
+		id, n, _ := domain.SplitBeat(b.Beat)
+		if id != last {
+			last = id
+			about = cardAbout{}
+			if raw := input.In.Cards[id].Answer; len(raw) > 0 {
+				if err := json.Unmarshal(raw, &about); err != nil {
+					// One unreadable card is searched without its words
+					// rather than failing every search of the project.
+					s.logger.WarnContext(ctx, "a card's description cannot be read for search", "card", id, "error", err)
+					about = cardAbout{}
+				}
+			}
+		}
+		doc := videocutcompute.SearchDocument{Scene: about.Scene, Summary: about.Summary, Visual: b.Visual}
+		if n > 0 && n <= len(about.Beats) {
+			doc.What = about.Beats[n-1].What
+		}
+		request.Documents = append(request.Documents, doc)
+	}
+	matches, err := s.jobCompute.Retrieve(ctx, request)
+	if ctx.Err() != nil {
+		return nil, ctx.Err()
+	}
+	if err != nil {
+		return nil, localRetrievalError(err)
+	}
+	out := make([]rankedBeat, 0, len(matches))
+	for _, m := range matches {
+		beat := beats[m.Index]
+		beat.Dense, beat.BM25 = m.Text.Dense, m.Text.BM25
+		out = append(out, rankedBeat{beat, m.Score})
+	}
+	return out, nil
+}

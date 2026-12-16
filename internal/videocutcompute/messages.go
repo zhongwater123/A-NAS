@@ -202,3 +202,30 @@ var ErrWorkerRefused = errors.New("the worker refused the input")
 // MaxComputeArrayBytes is how much the compute Worker takes in input arrays
 // in all (worker.MAX_ARRAY_BYTES).
 const MaxComputeArrayBytes = 64 << 20
+
+// RetrievalRequest lists documents in catalog order. No paths or grant identifiers
+// cross the worker boundary. Peak covers even windows outside the catalog.
+type RetrievalRequest struct {
+	Query     string           `json:"query"`
+	Peak      float64          `json:"peak"`
+	Documents []SearchDocument `json:"documents"`
+}
+
+type SearchDocument struct {
+	Scene   string   `json:"scene"`
+	Summary string   `json:"summary"`
+	What    string   `json:"what"`
+	Visual  *float64 `json:"visual,omitempty"`
+}
+
+// SearchText holds raw similarities, independent of RRF contributions.
+type SearchText struct {
+	Dense float64 `json:"dense"`
+	BM25  float64 `json:"bm25"`
+}
+
+type SearchMatch struct {
+	Text  *SearchText `json:"text"`
+	Index int         `json:"index"`
+	Score float64     `json:"score"`
+}

@@ -19,6 +19,7 @@ TARGET_PYTHON=3.13
 # a tarball whose manifest lists the members to unpack, is a directory there.
 ai_roles=(
   model:litertlm:embeddinggemma-2-740m
+  videocut-jd:bundle:videocut-jd
   detector:onnx:dfine-m-obj365
   face-detector:onnx:yunet-2026may
   face-embedder:onnx:auraface-v1

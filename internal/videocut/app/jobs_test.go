@@ -1496,3 +1496,14 @@ func TestAJobKeepsTheNumberOfPlansItStartedWith(t *testing.T) {
 		t.Fatal("a store for three 方案 a job was opened")
 	}
 }
+
+// Stand in for a worker that selected just the highlighted windows.
+func (*compute) Retrieve(_ context.Context, r videocutcompute.RetrievalRequest) ([]videocutcompute.SearchMatch, error) {
+	var matches []videocutcompute.SearchMatch
+	for i, d := range r.Documents {
+		if d.Visual != nil && *d.Visual == 0.9 {
+			matches = append(matches, videocutcompute.SearchMatch{Index: i, Score: 1.0 / 61, Text: &videocutcompute.SearchText{Dense: .7}})
+		}
+	}
+	return matches, nil
+}
