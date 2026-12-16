@@ -129,17 +129,15 @@ function Delete({ work, onDone }: { work: ProjectSummary; onDone: () => void }) 
   const toast = useToast();
   return (
     <ConfirmDialog
-      title={work.sample ? messages.deleteSampleTitle : messages.deleteTitle(work.name)}
+      title={messages.deleteHeading}
+      // The prototype's #dlg-del (M1-2): what is asked, what goes with it in
+      // grey, and for a project at work a smaller line of its own.
       message={
-        work.sample ? (
-          messages.deleteSampleBody
-        ) : (
-          <>
-            {messages.deleteBody}
-            {/* Its own smaller line under the body, as in the PRD's dialog (M1-2). */}
-            {BUSY.has(work.state) && <span className={styles.deleteBusy}>{messages.deleteBusy}</span>}
-          </>
-        )
+        <>
+          <span>{work.sample ? messages.deleteSampleTitle : messages.deleteTitle(work.name)}</span>
+          <span className={styles.deleteNote}>{work.sample ? messages.deleteSampleBody : messages.deleteBody}</span>
+          {!work.sample && BUSY.has(work.state) && <span className={styles.deleteBusy}>{messages.deleteBusy}</span>}
+        </>
       }
       confirm={messages.delete}
       onCancel={onDone}

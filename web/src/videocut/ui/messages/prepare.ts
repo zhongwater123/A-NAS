@@ -62,6 +62,10 @@ export const prepare = {
   music: "配乐",
   listen: (title: string) => `试听 ${title}`,
   stopListening: (title: string) => `停止 ${title}`,
+  // What the pointer reads on 试听 and 听整首 (the prototype's titles).
+  listenTip: "试听15秒",
+  listenFromStart: "从头试听",
+  wholeTip: "从头播放整首",
   listening: "试听中",
   unusableSong: "不可用",
   whole: "听整首",

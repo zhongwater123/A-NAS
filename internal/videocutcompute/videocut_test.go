@@ -186,3 +186,45 @@ func TestTheVideoCutServicesCallsReachTheWorker(t *testing.T) {
 		t.Fatalf("Likeness() = %v, want %v", alike, want)
 	}
 }
+
+// Use the same fixture as ai/tests/test_videocut_retrieval.py across the real socket.
+// Only the model and tokenizer are substituted in the standard test runtime.
+func TestRetrieveAcrossWorker(t *testing.T) {
+	raw, err := os.ReadFile("../../ai/tests/jd.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var request videocutcompute.RetrievalRequest
+	if err := json.Unmarshal(raw, &request); err != nil {
+		t.Fatal(err)
+	}
+	prelude := `
+from anas_videocut import retrieval
+import numpy as np
+def encode(texts):
+    return np.array([[1, 0] if "鲸鱼" in t else [0, 1] for t in texts])
+retrieval.providers = lambda: (encode, list)
+`
+	if os.Getenv("ANAS_JD_MODEL") != "" {
+		prelude = ""
+	}
+	client := startWorker(t, prelude)
+	got, err := client.Retrieve(t.Context(), request)
+	if err != nil || len(got) != 3 || got[0].Index != 1 || got[0].Score != 3.0/61 || got[0].Text.Dense <= 0 || got[0].Text.BM25 <= 0 || got[2].Text.BM25 != 0 {
+		t.Fatalf("retrieve: %v, %v", got, err)
+	}
+	request.Query = "不存在"
+	request.Peak = .5
+	got, err = client.Retrieve(t.Context(), request)
+	if err != nil || len(got) != 0 {
+		t.Fatalf("empty: %v, %v", got, err)
+	}
+}
+
+func TestRetrieveRejectsLegacyWorkerWithoutRawScores(t *testing.T) {
+	client := startWorker(t, `worker.OPS["retrieve"] = lambda request, arrays: {"matches": [{"index": 0, "score": .02}]}`)
+	_, err := client.Retrieve(t.Context(), videocutcompute.RetrievalRequest{Query: "鲸鱼", Documents: []videocutcompute.SearchDocument{{Scene: "海面"}}})
+	if !errors.Is(err, videocutcompute.ErrWorkerRefused) {
+		t.Fatalf("legacy matches without scores: %v", err)
+	}
+}

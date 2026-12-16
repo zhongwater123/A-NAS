@@ -23,6 +23,8 @@ export const start = {
   works: "作品",
   feedback: "反馈",
   delete: "删除",
+  // The confirmation: its head, what it asks, and what goes (M1-2, A.1).
+  deleteHeading: "删除作品",
   deleteTitle: (name: string) => `删除「${name}」？`,
   deleteBody: "成片和编排会删除，不可恢复。",
   deleteBusy: "正在处理的任务会停止。",

@@ -304,6 +304,11 @@ function SongRow({
         type="button"
         className={styles.listen}
         aria-label={previewing ? messages.stopListening(title) : messages.listen(title)}
+        // On hover: what a click does (the prototype's title; PRD 图标按钮都有tooltip).
+        // A song not analysed yet has no highlight and plays from its start.
+        title={
+          previewing ? messages.stop : song.highlightStart === undefined ? messages.listenFromStart : messages.listenTip
+        }
         onClick={() => listen.preview(song)}
       >
         {previewing ? "■" : "▶"}
@@ -324,7 +329,7 @@ function SongRow({
         {previewing && <span className={styles.muted}>{messages.listening}</span>}
         {mode === "whole" && <span className={styles.muted}>{messages.playing}</span>}
         {(mode === "highlight" || mode === "heard") && (
-          <button type="button" className={styles.link} onClick={() => listen.whole(song)}>
+          <button type="button" className={styles.link} title={messages.wholeTip} onClick={() => listen.whole(song)}>
             {messages.whole}
           </button>
         )}
