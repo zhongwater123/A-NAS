@@ -8,7 +8,7 @@ import type { ComponentProps } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import App from "./App";
-import type { AppShortcut, MemberShareJob, Transfer } from "./api.generated";
+import type { AppShortcut, MemberShareJob, TodoReminder, Transfer } from "./api.generated";
 import { resetSystemUpdate } from "./systemupdate/status";
 import { finishExitAnimation } from "./test/animation";
 import { deferred } from "./test/deferred";
@@ -1229,6 +1229,32 @@ describe("A-NAS v1.0.1 desktop", () => {
     expect(screen.queryByRole("dialog", { name: "全部应用" })).toBeNull();
     expect(trigger.getAttribute("aria-expanded")).toBe("false");
     expect(document.activeElement).toBe(trigger);
+  });
+
+  it("keeps the share reminders in one stack with the other reminders", async () => {
+    serveDesktop();
+    const due: TodoReminder = {
+      key: "todo:rent:0:today",
+      todoId: "rent",
+      stage: "today",
+      title: "交物业费",
+      category: "other",
+      due: "2026-10-07",
+      scope: "shared",
+    };
+    server.use(
+      ...sharesHandlers({ received: [memberShare({ recipients: [recipient("user:owner")] })], userId: "user:owner" }),
+      http.get("/api/v1/todos/reminders", ({ response }) => response(200).json({ items: [due] })),
+    );
+    render(<App />);
+    const shares = await screen.findByRole("complementary", { name: "分享通知" });
+    const todos = await screen.findByRole("status", { name: "待办提醒" });
+    expect(within(shares).getByText("1 个收到的分享有新内容")).toBeVisible();
+    // Each in a layer of its own, one lay over the other. What holds both is the stack, which sets
+    // them one under another, and not the whole desktop.
+    let stack: HTMLElement | null = shares;
+    while (stack && !stack.contains(todos)) stack = stack.parentElement;
+    expect(stack).not.toContainElement(screen.getByRole("complementary", { name: "系统快捷栏" }));
   });
 
   it("signs out only from the account menu", async () => {

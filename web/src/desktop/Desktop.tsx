@@ -179,6 +179,8 @@ export function Desktop({
     window.addEventListener("resize", fit);
     return () => window.removeEventListener("resize", fit);
   }, [windowLayer]);
+  // 分享's toasts come from its provider, around the desktop, into the stack of notices.
+  const [shareNotices, setShareNotices] = useState<HTMLElement | null>(null);
   // Where other windows asked an app to go. Each request is a new object, so
   // asking for the same place twice shows it twice.
   const [intents, setIntents] = useState<WindowIntents>({});
@@ -393,6 +395,7 @@ export function Desktop({
       active={focusedID === "shares"}
       windowVisible={windows.some((window) => window.id === "shares" && window.open && !window.minimized)}
       onOpen={openShares}
+      notices={shareNotices}
     >
       {/* A click on the wallpaper is a pointer shortcut for 显示桌面, which the
           system rail offers to the keyboard. */}
@@ -510,6 +513,8 @@ export function Desktop({
               />
             </Suspense>
           </ShellPart>
+          {/* At the bottom: 分享's toasts hide sooner than the rest, which then stay where they are. */}
+          <div className={styles.shareNotices} ref={setShareNotices} />
         </div>
         <ShellPart name="companion">
           <Companion
