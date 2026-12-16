@@ -94,6 +94,16 @@ export function untilNextDay(now: TimeValue = Date.now(), after = minute): numbe
   return midnight.getTime() - date.getTime() + after;
 }
 
+// aboutDuration says how long is left: “约 10 分钟”, “约 1 小时 30 分钟”. It
+// rounds up to whole minutes before splitting them, so that a minute short of
+// two hours does not read “1 小时 60 分钟”.
+export function aboutDuration(seconds: number): string {
+  const minutes = Math.max(1, Math.ceil(seconds / 60));
+  if (minutes < 60) return `约 ${minutes} 分钟`;
+  const rest = minutes % 60;
+  return `约 ${Math.floor(minutes / 60)} 小时${rest ? ` ${rest} 分钟` : ""}`;
+}
+
 export function calendarDate(value: TimeValue, now: TimeValue = Date.now(), weekday?: "short" | "long"): string {
   const date = new Date(value);
   const label = formatDate(date, {

@@ -960,6 +960,9 @@ lasting_login() { # URL USER PASSWORD JAR -> the session JSON of a login that as
 check "Caddy serves the LAN entry" systemctl is-active --quiet caddy
 check "anas-site.service replaced Caddy's own configuration" grep -Fqx '# Managed by A-NAS.' /etc/caddy/Caddyfile
 check "LAN entry reaches the Product Service" test "$(curl -fsS "$lan/healthz" | jq -r .status)" = ok
+desktop_script=$(curl -fsS "$lan/" | sed -n 's|.*src="\(/assets/[^"]*\.js\)".*|\1|p' | sed -n 1p)
+check "the LAN entry compresses the desktop's code" \
+  test "$(curl -fsS -o /dev/null -H 'Accept-Encoding: gzip' -w '%header{content-encoding}' "$lan$desktop_script")" = gzip
 check "local console login lasts until sign-out" \
   test "$(lasting_login "$api" alice "$alice_password" /tmp/console.jar | jq -r .expiresAt)" = 9999-12-31T23:59:59Z
 lan_session=$(lasting_login "$lan" alice "$alice_password" /tmp/lan.jar || true)

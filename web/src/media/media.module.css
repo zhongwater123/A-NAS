@@ -1902,12 +1902,6 @@
   letter-spacing: -0.4px;
   text-shadow: 0 4px 30px rgba(0, 0, 0, 0.45);
 }
-.mc-detail-episode {
-  margin: 8px 0 0;
-  color: #cfd7e3;
-  font-size: 15px;
-  font-weight: 600;
-}
 .mc-detail-meta {
   display: flex;
   flex-wrap: wrap;

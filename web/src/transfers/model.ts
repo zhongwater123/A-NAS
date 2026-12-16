@@ -1,6 +1,7 @@
 import { errorCodeText } from "../api/errorMessages";
 import { formatRate } from "../lib/bytes";
 import { spaceLabel } from "../lib/spaces";
+import { aboutDuration } from "../lib/time";
 import type { Transfer, TransferDirection, TransferLocation } from "./api";
 import type { ExternalUpload, Hold, LocalUpload, TransferRates, TransferSnapshot, UploadPhase } from "./store";
 
@@ -294,11 +295,7 @@ export function locationParts(location?: TransferLocation): string[] {
 export function formatRemaining(bytes: number, bytesPerSecond: number): string {
   if (bytesPerSecond < 1 || bytes <= 0) return "";
   const seconds = bytes / bytesPerSecond;
-  if (seconds < 60) return "不到 1 分钟";
-  if (seconds < 3600) return `约 ${Math.ceil(seconds / 60)} 分钟`;
-  const hours = Math.floor(seconds / 3600);
-  const minutes = Math.round((seconds % 3600) / 60);
-  return minutes ? `约 ${hours} 小时 ${minutes} 分钟` : `约 ${hours} 小时`;
+  return seconds < 60 ? "不到 1 分钟" : aboutDuration(seconds);
 }
 
 // speedText is a speed and, while bytes are left, about how long they take.

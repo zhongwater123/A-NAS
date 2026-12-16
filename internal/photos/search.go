@@ -426,12 +426,14 @@ func scopeIDs(scope []any) []string {
 // and for each name the photos of every person by that name, keyed by
 // library and content object.
 func (s *Service) peopleInQuery(ctx context.Context, query string, scope []any) (string, []string, []map[string]bool, error) {
+	// Most searches name nobody. CROSS JOIN keeps SQLite from starting at the
+	// faces: it finds the people the query names and reads only their photos.
 	rows, err := s.db.QueryContext(ctx, `
 SELECT pe.name, po.library_id || char(0) || o.object_id FROM people pe
-JOIN person_occurrences po ON po.person_id = pe.id AND po.library_id = pe.library_id
+CROSS JOIN person_occurrences po ON po.person_id = pe.id AND po.library_id = pe.library_id
 JOIN occurrences o ON o.id = po.occurrence_id
-WHERE pe.name <> '' AND pe.library_id IN (`+sqlitedb.Placeholders(len(scope))+`)
-  AND pe.library_id IN (SELECT id FROM libraries WHERE people = 1)`, scope...)
+WHERE pe.name <> '' AND instr(?, pe.name) > 0 AND pe.library_id IN (`+sqlitedb.Placeholders(len(scope))+`)
+  AND pe.library_id IN (SELECT id FROM libraries WHERE people = 1)`, append([]any{query}, scope...)...)
 	if err != nil {
 		return "", nil, nil, err
 	}
