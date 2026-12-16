@@ -623,6 +623,46 @@ describe("FamilyPanel", () => {
     expect(line).toHaveValue("");
   });
 
+  it("asks before a journal that was not saved is given up", async () => {
+    server.use(...familyHandlers({ records: [familyRecord()] }));
+    render(<FamilyPanel userId="user:mom" onShowPhoto={vi.fn()} />);
+    const composer = async () => {
+      await userEvent.click(await screen.findByRole("button", { name: "日志" }));
+      return screen.findByRole("dialog", { name: "记录日志" });
+    };
+    let dialog = await composer();
+    await userEvent.click(within(dialog).getByRole("button", { name: "取消" }));
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+
+    dialog = await composer();
+    const text = within(dialog).getByRole("textbox", { name: "内容" });
+    await userEvent.type(text, "写了一大段");
+    await userEvent.click(within(dialog).getByRole("button", { name: "取消" }));
+    await userEvent.click(await screen.findByRole("button", { name: "继续编辑" }));
+    expect(text).toHaveValue("写了一大段");
+
+    // Photos chosen are lost with the dialog too.
+    await userEvent.clear(text);
+    const photo = new File(["x"], "公园.jpg", { type: "image/jpeg" });
+    fireEvent.drop(dialog.querySelector("[class*=fc-drop]")!, { dataTransfer: { files: [photo], types: ["Files"] } });
+    await userEvent.click(within(dialog).getByRole("button", { name: "关闭" }));
+    await userEvent.click(await screen.findByRole("button", { name: "放弃" }));
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+  });
+
+  it("asks before a new baby that was not added is given up", async () => {
+    server.use(...familyHandlers());
+    render(<FamilyPanel userId="user:mom" onShowPhoto={vi.fn()} />);
+    await userEvent.click(await screen.findByRole("button", { name: "添加宝宝" }));
+    const dialog = await screen.findByRole("dialog", { name: "添加宝宝" });
+    await userEvent.type(within(dialog).getByRole("textbox", { name: "姓名" }), "李豆豆");
+    await userEvent.keyboard("{Escape}");
+    expect(await screen.findByRole("alertdialog", { name: "放弃未保存的内容？" })).toBeTruthy();
+    await userEvent.keyboard("{Escape}");
+    await waitFor(() => expect(screen.queryByRole("alertdialog")).toBeNull());
+    expect(within(dialog).getByRole("textbox", { name: "姓名" })).toHaveValue("李豆豆");
+  });
+
   it("starts a photo record from files dropped on the channel", async () => {
     server.use(...familyHandlers());
     render(<FamilyPanel userId="user:mom" onShowPhoto={vi.fn()} />);

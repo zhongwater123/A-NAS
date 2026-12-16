@@ -3,7 +3,7 @@ import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } fro
 
 import { errorText } from "../api/errorMessages";
 import { listPhotoLibraries, type PhotoAsset, uploadPhoto } from "../photos/api";
-import { Modal } from "../ui/modal";
+import { Modal, ModalClose } from "../ui/modal";
 import {
   addRecord,
   addRecording,
@@ -99,6 +99,19 @@ export function Composer({
   const [audio, setAudio] = useState<{ blob: Blob; name: string } | undefined>(
     draft.audio && { blob: draft.audio, name: draft.audio.name },
   );
+  const [recording, setRecording] = useState(false);
+  // Everything the member can fill in, to tell it from what the composer
+  // opened with. A file or a recording counts from the start, however it came.
+  const filled = JSON.stringify([
+    occurredOn,
+    text.trim(),
+    [kept.length, picked.length, also.length],
+    [height, weight, head],
+    [vaccineCode, vaccineName, dose, clinic, batch],
+    title,
+  ]);
+  const [opened] = useState(filled);
+  const dirty = filled !== opened || files.length > 0 || recording || Boolean(audio);
   const [busy, setBusy] = useState(false);
   const [progress, setProgress] = useState<number>();
   const [problem, setProblem] = useState("");
@@ -321,14 +334,15 @@ export function Composer({
       title={heading}
       container={family.container}
       busy={busy}
+      dirty={dirty}
       wide={kind === "photos" || kind === "journal"}
       onClose={onClose}
       footer={
         <>
           <span className={styles.fcGrow} />
-          <button type="button" className={styles.fcSecondary} onClick={onClose} disabled={busy}>
+          <ModalClose className={styles.fcSecondary} disabled={busy}>
             取消
-          </button>
+          </ModalClose>
           <button type="button" className={styles.fcPrimary} onClick={() => void save()} disabled={!ready || busy}>
             {busy ? "正在保存…" : warning ? "仍然保存" : "保存"}
           </button>
@@ -423,7 +437,15 @@ export function Composer({
           </Field>
         </div>
       )}
-      {kind === "recording" && !editing && <AudioPicker audio={audio} onAudio={setAudio} disabled={busy} />}
+      {kind === "recording" && !editing && (
+        <AudioPicker
+          audio={audio}
+          onAudio={setAudio}
+          recording={recording}
+          onRecording={setRecording}
+          disabled={busy}
+        />
+      )}
       {(kind !== "photos" || editing) && !autoKey && (
         <Field label={kind === "measurement" ? "测量日期" : kind === "vaccine" ? "接种日期" : "日期"}>
           <input
@@ -758,10 +780,14 @@ function PhotoPicker({
 function AudioPicker({
   audio,
   onAudio,
+  recording,
+  onRecording: setRecording,
   disabled,
 }: {
   audio?: { blob: Blob; name: string };
   onAudio: (audio?: { blob: Blob; name: string }) => void;
+  recording: boolean;
+  onRecording: (recording: boolean) => void;
   disabled: boolean;
 }) {
   const input = useRef<HTMLInputElement>(null);
@@ -769,7 +795,6 @@ function AudioPicker({
   // The recording being made; aborting it releases the microphone, also one
   // the browser grants after the editor closed.
   const attempt = useRef<AbortController | undefined>(undefined);
-  const [recording, setRecording] = useState(false);
   const [seconds, setSeconds] = useState(0);
   const [problem, setProblem] = useState("");
   const canRecord =
