@@ -629,6 +629,10 @@ describe("MediaCenter", () => {
     render(<MediaCenter userId="user:admin" isAdmin />);
     await user.click(await screen.findByRole("button", { name: "新建媒体库" }));
     const dialog = await screen.findByRole("dialog", { name: "新建媒体库" });
+    // Nor is a type: the one that tells films, shows and home videos apart is chosen.
+    const kinds = within(dialog).getAllByRole("radio");
+    expect(kinds[0].textContent).toContain("混合");
+    expect(kinds.map((kind) => kind.getAttribute("aria-checked"))).toEqual(["true", "false", "false", "false"]);
     // A name is not needed to go on.
     await user.click(within(dialog).getByRole("button", { name: "下一步" }));
 
@@ -645,10 +649,16 @@ describe("MediaCenter", () => {
     await waitFor(() => expect(creates.sent).toHaveLength(1));
     expect(creates.sent[0].input).toEqual({
       name: "电影",
-      kind: "movies",
+      kind: "mixed",
       folderIds: ["file:movies"],
       spaceId: "space:shared",
     });
+  });
+
+  it("keeps the type of a library being edited", async () => {
+    render(<LibraryDialog library={library} spaces={[sharedSpace]} isAdmin onClose={vi.fn()} onSaved={vi.fn()} />);
+    const dialog = await screen.findByRole("dialog", { name: "编辑媒体库" });
+    expect(within(dialog).getByRole("radio", { checked: true }).textContent).toContain("电影");
   });
 
   it("takes files dropped on the home page into an upload instead of letting the browser open them", async () => {
