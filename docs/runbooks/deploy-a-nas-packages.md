@@ -98,7 +98,7 @@ A-NAS 以签名软件源中的 Debian 软件包发布（[ADR 0034](../adr/0034-r
    - 显式写出 `a-nas-docker-policy`，使其保留为手动安装的宿主机保护。它不与产品一起降级；即使回滚到尚不依赖它的历史版本，`apt autoremove` 也不会删掉它。不要为回滚而卸载此包。
    - `a-nas-host` 带上 Caddy、Docker、WireGuard 与 nftables，Caddy 与 Docker 不低于这一版固定的版本，低了 apt 就升级它们；Docker 升级时它与全部容器重启。Caddy 装上即提供局域网入口（[启用局域网 Web 访问](enable-lan-web-access.md)）；Docker 在地址池写好之前不启动，应用中心按[容器代理手册](install-container-agent.md)打开。`a-nas-check` 的 `INFO` 行列出这几项的状态。
    - `--force-confold` 保留 A-NAS 与管理员改过的配置文件，例如 `/etc/caddy/Caddyfile`；没有它时，上游包改了自带的配置文件，apt 会停下来询问。
-   - 预期：`preinst` 输出数据库副本的位置（升级时），`postinst` 最后运行 `a-nas-check`，全部 `PASS`。如果读不到 `a-nas` 软件包的单元清单，或清单没有产品单元，不把“没有旧单元覆盖”算作通过；先核对包管理器的文件记录。
+   - 预期：`preinst` 输出数据库副本的位置（升级时），`postinst` 最后运行 `a-nas-check`，全部 `PASS`。如果读不到 `a-nas` 软件包的单元清单，或清单没有产品单元，不把“没有旧单元覆盖”算作通过；先核对包管理器的文件记录。已保存 VNAS 的模型密钥时，还检查 VNAS 的模型网关、定时任务唤醒器与剪辑规划器都在运行。
    - 完成标准：`a-nas-check` 退出码为 0。
 7. NAS（root）：本机设置改了之后（`site.conf`、`internet.env`），不用重装，运行：
    ```bash
