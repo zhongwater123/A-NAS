@@ -282,6 +282,45 @@ export function MediaCenter({ userId, isAdmin }: { userId: string; isAdmin: bool
     [onError],
   );
 
+  // Marking a show marks every episode, which forgets which of them were
+  // watched and where one was left, and nothing brings that back. So it asks
+  // first, unless the episodes hold no such record. The episodes are read
+  // again: a card does not know of one that is only half watched.
+  const ask = dialogs.confirm;
+  const markWatched = useCallback(
+    async (title: Title, watched: boolean) => {
+      try {
+        if (title.type === "show") {
+          const episodes = (await getShow(title.id)).seasonList.flatMap((season) => season.episodes);
+          const seen = episodes.filter((episode) => episode.progress?.watched).length;
+          const started = episodes.filter((episode) => episode.progress?.position && !episode.progress.watched).length;
+          const loses = started > 0 || (seen > 0 && !(watched && seen === episodes.length));
+          const state = watched ? "已看" : "未看";
+          const counts = [`共 ${episodes.length} 集`, seen && `已看 ${seen} 集`, started && `${started} 集看到一半`];
+          if (
+            loses &&
+            !(await ask({
+              title: `把“${title.title}”全部标记为${state}？`,
+              message:
+                watched || started
+                  ? `${counts.filter(Boolean).join("，")}。标记后 ${episodes.length} 集都算${state}，现在的观看进度不能恢复。`
+                  : `${seen} 集的已看记录会清除，不能恢复。`,
+              confirm: `全部标记为${state}`,
+              danger: true,
+            }))
+          )
+            return;
+        }
+        await setWatched(title.id, watched);
+        toast({ text: watched ? "已标记为已看" : "已标记为未看" });
+        refresh();
+      } catch (caught) {
+        onError(messageOf(caught));
+      }
+    },
+    [ask, toast, refresh, onError],
+  );
+
   const actions: MediaActions = useMemo(
     () => ({
       open: (title) => {
@@ -299,15 +338,7 @@ export function MediaCenter({ userId, isAdmin }: { userId: string; isAdmin: bool
           (caught) => onError(messageOf(caught)),
         );
       },
-      setWatched: (title, watched) => {
-        setWatched(title.id, watched).then(
-          () => {
-            toast({ text: watched ? "已标记为已看" : "已标记为未看" });
-            refresh();
-          },
-          (caught) => onError(messageOf(caught)),
-        );
-      },
+      setWatched: (title, watched) => void markWatched(title, watched),
       addToCollection: (title) => setPicker(title),
       rename: (title) => setRenaming(title),
       renamed: (message) => {
@@ -316,7 +347,7 @@ export function MediaCenter({ userId, isAdmin }: { userId: string; isAdmin: bool
         refresh();
       },
     }),
-    [navigate, playTitle, toast, refresh, onError, follow],
+    [navigate, playTitle, markWatched, toast, refresh, onError, follow],
   );
 
   const openLibraryDialog = async (library?: MediaLibrary) => {
