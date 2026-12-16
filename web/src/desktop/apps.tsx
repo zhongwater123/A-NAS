@@ -51,7 +51,7 @@ const WorkspacePanel = lazyCode(() => import("../workspace/WorkspacePanel").then
 
 // What another window can ask an app to show when it opens it.
 export interface WindowIntentPayloads {
-  // A folder the transfer center, the trash or the backup center asks the file manager to show.
+  // A folder the transfer center, the trash, the backup center or 分享 asks the file manager to show.
   files: TransferLocation;
   // A photo another window names, such as one the assistant found.
   photos: { assetId: string };
@@ -189,7 +189,7 @@ const definitions = {
     bounds: { x: 214, y: 56, width: 1160, height: 700 },
     // The system rail opens it, with the count of what is new.
     launcher: { id: "shares", keywords: "发送 收到 私聊 share", searchOnly: true },
-    render: () => <SharesPanel />,
+    render: ({ open }) => <SharesPanel onShowInFiles={(location) => open("files", location)} />,
   },
   files: {
     title: "文件管理",

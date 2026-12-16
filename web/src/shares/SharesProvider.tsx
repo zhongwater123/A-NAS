@@ -17,6 +17,7 @@ import { ErrorBoundary } from "react-error-boundary";
 
 import type { FileEntry } from "../api.generated";
 import { usePeople } from "../people/people";
+import type { TransferLocation } from "../transfers/api";
 import { CodeMissing, lazyCode } from "../ui/lazyCode";
 import {
   countUnread,
@@ -51,6 +52,10 @@ interface SharesContext {
   compose: (entries: FileEntry[]) => void;
   refresh: () => void;
   thread: (focus?: Focus) => void;
+  // Where this sign-in's saves went, by job: the job itself does not say. Kept
+  // here rather than in the window, which shows one share and may be closed.
+  places: Record<string, TransferLocation>;
+  placed: (jobId: string, place: TransferLocation) => void;
 }
 const Context = createContext<SharesContext | undefined>(undefined);
 export function useShares() {
@@ -256,6 +261,11 @@ function Provider({
   const thread = useCallback((value?: Focus) => {
     currentThread.current = value;
   }, []);
+  const [places, setPlaces] = useState<Record<string, TransferLocation>>({});
+  const placed = useCallback(
+    (jobId: string, place: TransferLocation) => setPlaces((previous) => ({ ...previous, [jobId]: place })),
+    [],
+  );
   const dismiss = (key: string) => setToasts((previous) => previous.filter((item) => item.key !== key));
   // Toast enrichment and dismissal are local to the provider. Do not send
   // a new context value to the rail, the share window or a long conversation.
@@ -270,8 +280,10 @@ function Provider({
       compose: setDraft,
       refresh: changed,
       thread,
+      places,
+      placed,
     }),
-    [userId, inFront, pollWindow, focus, unread, open, changed, thread],
+    [userId, inFront, pollWindow, focus, unread, open, changed, thread, places, placed],
   );
   return (
     <Context.Provider value={value}>

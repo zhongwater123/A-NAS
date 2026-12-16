@@ -3,6 +3,7 @@ import { Inbox, Search, Send, Share2, X } from "lucide-react";
 import { useLayoutEffect, useRef, useState } from "react";
 
 import { usePeople } from "../people/people";
+import type { TransferLocation } from "../transfers/api";
 import { listShares, type Share } from "./api";
 import { Avatar, nameOf, names, PeopleStack } from "./avatars";
 import { errorText, isUnread, phaseLabel, phaseOf, receipt, remaining, shareTitle, topLevel, when } from "./format";
@@ -30,7 +31,8 @@ function allShares(data: InfiniteData<Page, number>): Share[] {
   return [...byId.values()];
 }
 
-export function SharesPanel() {
+// onShowInFiles opens the file manager at the folder a share was saved in.
+export function SharesPanel({ onShowInFiles }: { onShowInFiles?: (place: TransferLocation) => void }) {
   const { userId, focus, unread, windowVisible } = useShares();
   const [direction, setDirection] = useState<Direction>("received");
   const [selected, setSelected] = useState<string>();
@@ -172,6 +174,7 @@ export function SharesPanel() {
             preferredRecipient={focus?.id === selected ? focus.recipientId : undefined}
             onBack={() => setSelected(undefined)}
             onDirection={(value) => setDirection(value)}
+            onShowInFiles={onShowInFiles}
           />
         ) : (
           <div className={styles.shPlaceholder}>

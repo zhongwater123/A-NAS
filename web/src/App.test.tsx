@@ -8,7 +8,7 @@ import type { ComponentProps } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import App from "./App";
-import type { AppShortcut, Transfer } from "./api.generated";
+import type { AppShortcut, MemberShareJob, Transfer } from "./api.generated";
 import { resetSystemUpdate } from "./systemupdate/status";
 import { finishExitAnimation } from "./test/animation";
 import { deferred } from "./test/deferred";
@@ -19,6 +19,7 @@ import { containerSnapshot, dockerHandlers } from "./test/handlers/docker";
 import { entry, filesHandlers, folder, ownSpace, sharedSpace, space } from "./test/handlers/files";
 import { photosHandlers } from "./test/handlers/photos";
 import { settingsHandlers, terminalHandlers } from "./test/handlers/settings";
+import { memberShare, recipient, saveJob, sharedAt, sharesHandlers } from "./test/handlers/shares";
 import { serveDesktop, session } from "./test/handlers/shell";
 import { storagePlan } from "./test/handlers/storage";
 import { taskManagerHandlers } from "./test/handlers/taskmanager";
@@ -70,10 +71,10 @@ vi.mock("./shares/SharesPanel", async (importOriginal) => {
   const { useShares } = await import("./shares/SharesProvider");
   return {
     ...actual,
-    SharesPanel() {
+    SharesPanel(props: ComponentProps<typeof actual.SharesPanel>) {
       useShares();
       panels.sharesRenders++;
-      return <actual.SharesPanel />;
+      return <actual.SharesPanel {...props} />;
     },
   };
 });
@@ -1589,6 +1590,39 @@ describe("Windows opening each other from the file manager", () => {
     expect(within(dialog).getByRole("button", { name: "分享" }).hasAttribute("disabled")).toBe(false);
     await user.click(within(dialog).getByRole("button", { name: "分享" }));
     expect(await screen.findByRole("dialog", { name: "分享给成员" })).toBeTruthy();
+  });
+
+  it("shows in the file manager where a share was saved", async () => {
+    serveDesktop();
+    const received = [memberShare({ recipients: [recipient("user:owner", { viewedAt: sharedAt, lastMessage: 0 })] })];
+    const jobs: MemberShareJob[] = [];
+    const inbox = folder("收件箱", { spaceId: ownSpace.id });
+    server.use(
+      ...sharesHandlers({ received, jobs, userId: "user:owner" }),
+      ...filesHandlers({
+        spaces: [ownSpace],
+        entries: [inbox, entry("计划.txt", { spaceId: ownSpace.id, parentId: inbox.id })],
+      }),
+      http.post("/api/v1/shares/{shareId}/save", ({ response }) => {
+        const job = saveJob({ userId: "user:owner", status: "completed", entryIds: ["e1"], completedIds: ["e1"] });
+        jobs.push(job);
+        return response(202).json(job);
+      }),
+    );
+    const user = userEvent.setup();
+    render(<App />);
+    const rail = await screen.findByRole("complementary", { name: "系统快捷栏" });
+    await user.click(within(rail).getByRole("button", { name: "打开分享" }));
+    const shares = await screen.findByRole("dialog", { name: "分享" });
+    await user.click(await within(shares).findByRole("button", { name: /Alice.*计划.txt/ }));
+    await user.click(await within(shares).findByRole("button", { name: "保存全部" }));
+    const picker = within(await screen.findByRole("dialog", { name: "保存到我的空间" }));
+    await user.click(await picker.findByRole("button", { name: "收件箱" }));
+    await waitFor(() => expect(picker.getByRole("button", { name: "保存到此文件夹" })).toBeEnabled());
+    await user.click(picker.getByRole("button", { name: "保存到此文件夹" }));
+    await user.click(await within(shares).findByRole("button", { name: "在文件管理中显示" }));
+    const manager = await screen.findByRole("dialog", { name: "文件管理" });
+    expect(await within(manager).findByRole("row", { name: /计划.txt/ })).toBeVisible();
   });
 
   it("enables file management and opens the photo library from its 图库 row", async () => {

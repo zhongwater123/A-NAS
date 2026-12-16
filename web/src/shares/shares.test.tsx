@@ -5,12 +5,13 @@ import { useEffect } from "react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 
 import type { CreateMemberShare, MemberShareJob, SaveMemberShare, Space } from "../api.generated";
-import { filesHandlers } from "../test/handlers/files";
+import { filesHandlers, folder } from "../test/handlers/files";
 import {
   memberShare,
   message,
   notice,
   readCursors,
+  saveJob,
   shareCreations,
   sharedAt,
   shareSaves,
@@ -293,6 +294,103 @@ it("saves a subset in a writable folder and reloads persisted jobs after reopeni
   );
   await user.click(await screen.findByRole("button", { name: /资料 等 2 项/ }));
   expect(await screen.findByText("正在保存")).toBeTruthy();
+});
+
+// savesAt answers a save with a job that is already done. Its ids are the
+// selected ones with their folders, as the NAS lists what it makes.
+function savesAt(entryIds: string[], jobs: MemberShareJob[]) {
+  return http.post("/api/v1/shares/{shareId}/save", ({ params, response }) => {
+    const job = saveJob({
+      id: `job${jobs.length + 1}`,
+      shareId: params.shareId,
+      status: "completed",
+      bytesDone: 2,
+      entryIds,
+      completedIds: entryIds,
+    });
+    jobs.push(job);
+    return response(202).json(job);
+  });
+}
+
+it("keeps where a share was saved while other shares are read, and leads to that folder", async () => {
+  const tree = memberShare({
+    entries: [
+      { id: "dir", path: "资料", isDir: true, size: 0 },
+      { id: "nested", path: "资料/照片", isDir: true, size: 0 },
+      { id: "child", path: "资料/照片/海边.jpg", isDir: false, size: 2 },
+      { id: "empty", path: "资料/空", isDir: true, size: 0 },
+    ],
+  });
+  const other = memberShare({ id: "s2", entries: [{ id: "note", path: "便条.txt", isDir: false, size: 1 }] });
+  const jobs: MemberShareJob[] = [];
+  const inbox = folder("收件箱", { id: "destination", spaceId: mine.id });
+  server.use(
+    ...sharesHandlers({ received: [tree, other], jobs }),
+    ...filesHandlers({ spaces: [mine], entries: [inbox] }),
+    savesAt(["dir", "nested", "child"], jobs),
+  );
+  const shown = vi.fn();
+  const user = userEvent.setup();
+  const shares = (open: boolean) => (
+    <SharesProvider userId="bob" active onOpen={() => undefined}>
+      {open && <SharesPanel onShowInFiles={shown} />}
+    </SharesProvider>
+  );
+  const view = render(shares(true));
+  await user.click(await screen.findByRole("button", { name: /资料/ }));
+  await user.click(await within(files()).findByRole("button", { name: "资料" }));
+  await user.click(within(files()).getByRole("button", { name: "照片" }));
+  await user.click(screen.getByRole("button", { name: "保存 海边.jpg" }));
+  const picker = within(await screen.findByRole("dialog", { name: "保存到我的空间" }));
+  await user.click(await picker.findByRole("button", { name: "收件箱" }));
+  await waitFor(() => expect(picker.getByRole("button", { name: "保存到此文件夹" })).toBeEnabled());
+  await user.click(picker.getByRole("button", { name: "保存到此文件夹" }));
+  const saved = async () => {
+    const job = await within(files()).findByLabelText("保存任务");
+    await waitFor(() => expect(job).toHaveTextContent("已保存 到 个人空间 / 收件箱"));
+    // The photo alone: the folders above it are made for it and were not chosen.
+    expect(job).toHaveTextContent("1 个文件");
+    expect(job).not.toHaveTextContent("3");
+    return job;
+  };
+  await saved();
+
+  await user.click(screen.getByRole("button", { name: /便条.txt/ }));
+  expect(await within(files()).findByRole("button", { name: "便条.txt" })).toBeVisible();
+  await user.click(screen.getByRole("button", { name: /Alice.*资料/ }));
+  await saved();
+  // The window closed and opened again keeps it as well.
+  view.rerender(shares(false));
+  view.rerender(shares(true));
+  await user.click(await screen.findByRole("button", { name: /Alice.*资料/ }));
+  await user.click(within(await saved()).getByRole("button", { name: "在文件管理中显示" }));
+  expect(shown).toHaveBeenCalledExactlyOnceWith({
+    spaceId: "mine",
+    spaceKind: "private",
+    folders: [{ id: "destination", name: "收件箱" }],
+  });
+});
+
+it("counts a save of empty folders alone in folders, and names no place it was not told", async () => {
+  const tree = memberShare({
+    entries: [
+      { id: "dir", path: "资料", isDir: true, size: 0 },
+      { id: "empty", path: "资料/空", isDir: true, size: 0 },
+      { id: "child", path: "资料/计划.txt", isDir: false, size: 2 },
+    ],
+  });
+  const job = saveJob({ status: "completed", bytesDone: 0, bytesTotal: 0, entryIds: ["dir", "empty"] });
+  server.use(...sharesHandlers({ received: [tree], jobs: [{ ...job, completedIds: job.entryIds }] }));
+  render(
+    <SharesProvider userId="bob" active onOpen={() => undefined}>
+      <SharesPanel onShowInFiles={() => undefined} />
+    </SharesProvider>,
+  );
+  await userEvent.click(await screen.findByRole("button", { name: /资料/ }));
+  const row = await screen.findByLabelText("保存任务");
+  expect(row).toHaveTextContent("已保存1 个文件夹");
+  expect(within(row).queryByRole("button", { name: "在文件管理中显示" })).toBeNull();
 });
 
 it("summarises overlapping selections in manifest order and submits the original selection", async () => {
