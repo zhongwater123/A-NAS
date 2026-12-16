@@ -155,7 +155,12 @@ export function Composer({
       ? draft.milestone.title
       : `记录${kindLabels[kind]}`;
 
-  const addFiles = (list: FileList | File[]) => setFiles((current) => [...current, ...pendingOf(list)]);
+  // The list is read at once: the picker empties its FileList for the next
+  // choice before React runs an update that is not the first in line.
+  const addFiles = (list: FileList | File[]) => {
+    const added = pendingOf(list);
+    setFiles((current) => [...current, ...added]);
+  };
 
   // sharedLibrary is where a record's photos live.
   const sharedLibrary = async () => {

@@ -672,6 +672,33 @@ describe("FamilyPanel", () => {
     expect(within(dialog).getByRole("textbox", { name: "姓名" })).toHaveValue("李豆豆");
   });
 
+  it("keeps every photo chosen after the first, though the picker empties its list", async () => {
+    server.use(...familyHandlers());
+    render(<FamilyPanel userId="user:mom" onShowPhoto={vi.fn()} />);
+    await userEvent.click(await screen.findByRole("button", { name: "日志" }));
+    const dialog = await screen.findByRole("dialog", { name: "记录日志" });
+    await userEvent.type(within(dialog).getByRole("textbox", { name: "内容" }), "公园");
+    const picker = dialog.querySelector<HTMLInputElement>("input[type=file]")!;
+    // Browsers clear the same FileList when the input's value is emptied;
+    // jsdom and user-event leave the one they handed out as it was.
+    const choose = (name: string) => {
+      const list = [new File(["clip"], name, { type: "video/mp4" })];
+      Object.defineProperty(picker, "files", { configurable: true, get: () => list });
+      Object.defineProperty(picker, "value", {
+        configurable: true,
+        get: () => "",
+        set: () => {
+          list.length = 0;
+        },
+      });
+      fireEvent.change(picker);
+    };
+    choose("滑梯.mp4");
+    choose("秋千.mp4");
+    expect(await within(dialog).findByText("滑梯.mp4")).toBeTruthy();
+    expect(within(dialog).getByText("秋千.mp4")).toBeTruthy();
+  });
+
   it("starts a photo record from files dropped on the channel", async () => {
     server.use(...familyHandlers());
     render(<FamilyPanel userId="user:mom" onShowPhoto={vi.fn()} />);
