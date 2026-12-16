@@ -164,6 +164,27 @@ class PlanHermesTest(unittest.TestCase):
         record, _ = self.play("baseline", [[["brief"]]], show=lambda text: text[:100])
         self.assertEqual(record["error"], "a brief was cut before the model read it")
 
+    def test_a_brief_is_looked_for_whatever_the_order_of_the_calls(self):
+        def conversation(*results):
+            return [message for n, (name, length) in enumerate(results) for message in (
+                {"role": "assistant", "tool_calls": [{"id": f"c{n}", "function": {"name": f"mcp_videocut_{name}"}}]},
+                {"role": "tool", "tool_call_id": f"c{n}", "content": "x" * length})]
+
+        brief, again = {"tool": "brief", "status": "brief", "chars": 900}, {"tool": "shots-brief", "status": "brief", "chars": 700}
+        early = {"tool": "shots-brief", "status": "outline_first"}
+        for why, calls, results, stopped, cut in (
+                ("calls made together reach the stand-in in the other order", [early, brief], [("videocut_brief", 900), ("videocut_shots_brief", 80)], None, False),
+                ("a call answered before the stand-in", [brief], [("videocut_brief", 60), ("videocut_brief", 900)], None, False),
+                ("a call whose answer came too late, made again", [brief, brief], [("videocut_brief", 60), ("videocut_brief", 900)], None, False),
+                ("the second step's brief cut", [early, brief, again],
+                 [("videocut_shots_brief", 80), ("videocut_brief", 900), ("videocut_shots_brief", 300)], None, True),
+                ("one tool's brief as long as the other's is not that one", [brief, again], [("videocut_shots_brief", 900), ("videocut_shots_brief", 700)], None, True),
+                ("the last brief not logged, the round stopped", [brief, again], [("videocut_brief", 900)], "time", False),
+                ("the last brief not logged, the round ended", [brief, again], [("videocut_brief", 900)], None, True),
+                ("cut, and then the round stopped", [brief], [("videocut_brief", 300)], "time", True)):
+            with self.subTest(why):
+                self.assertEqual(self.hermes.cut(types.SimpleNamespace(calls=calls), conversation(*results), stopped), cut)
+
     def test_a_round_the_gateway_has_no_request_of_is_an_error(self):
         with mock.patch.object(self.hermes, "requests", lambda *args: []):
             record, _ = self.play("baseline", [[["brief"]]])
@@ -282,6 +303,20 @@ class PlanHermesTest(unittest.TestCase):
             self.hermes.excluding(changed, self.hermes.BRIEF_TOOLS)
         with self.assertRaises(ValueError):
             self.hermes.excluding("mcp_servers:\n  anas:\n    tools:\n", self.hermes.BRIEF_TOOLS)
+
+    def test_a_policy_a_killed_run_left_changed_is_put_back_first(self):
+        policy = "mcp_servers:\n  videocut:\n    tools:\n      resources: false\n"
+        path = self.folder / "config.yaml"
+        for name in ("baseline", "pushed"):
+            with self.subTest(name):
+                path.write_text(policy, encoding="utf-8")
+                with mock.patch.object(self.hermes, "put_back"), self.hermes.policy_for(self.ev.VARIANTS["pushed"], str(path)):
+                    pass  # left as a killed process leaves it
+                self.assertIn("exclude:", path.read_text(encoding="utf-8"))
+                with self.hermes.policy_for(self.ev.VARIANTS[name], str(path)):
+                    self.assertEqual(path.read_text(encoding="utf-8").count("exclude:"), 1 if name == "pushed" else 0)
+                self.assertEqual(path.read_text(encoding="utf-8"), policy)
+                self.assertEqual([p.name for p in self.folder.iterdir()], ["config.yaml"])
 
     def test_a_request_costs_deepseeks_price_at_its_time(self):
         usage = {"prompt_tokens": 1_000_000, "prompt_cache_hit_tokens": 600_000, "prompt_cache_miss_tokens": 400_000,
