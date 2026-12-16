@@ -93,6 +93,36 @@ describe("a conversation on screen", () => {
     expect(result.current.messages[1].pending).toBe(false);
   });
 
+  it("ignores the last turn's history when the next one has already loaded", async () => {
+    server.use(...assistantHandlers());
+    const { result, emit } = openThread();
+    await waitFor(() => expect(result.current.liveId).toBe("live1"));
+    await waitFor(() => expect(result.current.loading).toBe(false));
+    let release: (messages: SessionMessage[]) => void = () => undefined;
+    const older = new Promise<SessionMessage[]>((resolve) => {
+      release = resolve;
+    });
+    const read = vi
+      .spyOn(await import("./api"), "sessionMessages")
+      .mockReturnValueOnce(older)
+      .mockResolvedValueOnce([...rows.slice(0, 2), ...rows.slice(-2)]);
+    try {
+      for (const question of ["打开相册", "再打开文件管理"]) {
+        await act(() => result.current.send(question));
+        emit("message.complete", { status: "complete" });
+      }
+      await waitFor(() => expect(result.current.messages.at(-1)?.id).toBe("row-17"));
+      const current = result.current.messages;
+      await act(async () => {
+        release(rows.slice(0, 2));
+        await older;
+      });
+      expect(result.current.messages).toEqual(current);
+    } finally {
+      read.mockRestore();
+    }
+  });
+
   it("keeps a message sent while the history of the last turn is still being read", async () => {
     server.use(...assistantHandlers());
     const { result, emit } = openThread();

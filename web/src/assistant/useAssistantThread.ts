@@ -159,10 +159,15 @@ export function useAssistantThread(
 
   // A message sent while the history was being read is not in it: that message
   // and what followed stay below it, until the end of their turn reads again.
+  // Several turns can finish before the first history request completes.
+  // Only the latest read may replace local ids with their stored row ids.
+  const historyRead = useRef(0);
   const reload = useCallback(async (id: string) => {
+    const read = ++historyRead.current;
     const before = sent.current;
-    const stored = fromTranscript(await sessionMessages(id));
-    if (shown.current !== id) return;
+    const rows = await sessionMessages(id);
+    if (shown.current !== id || read !== historyRead.current) return;
+    const stored = fromTranscript(rows);
     const since = sent.current === before ? undefined : sent.current;
     setMessages((list) => {
       const from = since ? list.findIndex((message) => message.id === since) : -1;
