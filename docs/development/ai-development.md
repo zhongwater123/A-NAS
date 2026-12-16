@@ -199,7 +199,8 @@ bash ai/eval/videocut_plan_hermes_env.sh teardown admin
 - 结果目录和命令行评测的一样自带 `plan.json`（参数、case 全文、代码摘要）：同一条命令再跑一次会接着跑没跑的轮次（`--retry-errors` 重跑出错的），参数、case 或代码变了就拒绝，要换 `--out`。每次跑完或中断，都把成员的 Hermes 目录还原成这一次开跑前的样子。进程被直接杀掉时来不及还原 Hermes 目录和规划策略的副本，同一条命令再跑时先还原。出表用 `python -m eval.videocut_plan_eval report --out <目录>/results-hermes`。
 - 用规划实例自己的 Python：它有 websockets 与 jsonschema，NumPy 要另外解一个和它版本相同的 wheel 放进 `PYTHONPATH`。
 - 几种写法轮流跑（第 1 轮的每个 case 各种写法都跑一遍，再跑第 2 轮），时段和网关状态不偏向哪一种。比较开销仍要按同一个价格算：DeepSeek 低谷半价，跨过分界时汇总表的开销不能直接比，和别次的结果比也一样（2026-12-15 还没有轮流跑时，实际 +50%，表里显示 −2%）。用各轮 `requests.jsonl` 里的 token 数按同一价格重算。
-- 每一轮结束就停掉规划实例，不等 Hermes 事后的回顾，所以开销不含回顾那一两次请求。
+- 每一轮结束就停掉规划实例，不等 Hermes 事后的回顾；开销只算对话结束前开始的请求，不含回顾那一两次。
+- 同一个成员、同一个替身 socket 或规划策略副本所在的目录，同时只能有一个 run：第二个直接拒绝，不会去动第一个正在用的 Hermes 目录和策略。
 - 跑的期间不要以这个成员的身份做剪辑：规划器会把这个成员的轮次交给已经改绑替身的规划实例。
 
 ## 关联
