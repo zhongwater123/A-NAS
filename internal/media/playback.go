@@ -246,7 +246,7 @@ func (s *Service) cachedSubtitle(video *videoRow, track string, modified time.Ti
 	if s.cacheDir == "" {
 		return convert()
 	}
-	name := cacheName(video.ID) + "-" + track + "-" + modified.UTC().Format("20060102150405") + ".vtt"
+	name := cacheName(video.ID) + "-" + track + "-" + modified.UTC().Format("20060102150405.999999999") + ".vtt"
 	cached := filepath.Join(s.cacheDir, "subtitles", name)
 	if data, err := os.ReadFile(cached); err == nil {
 		return data, nil
@@ -275,7 +275,7 @@ func (s *Service) externalSubtitle(ctx context.Context, actor accounts.User, vid
 	}
 	// The cache keeps the subtitle's own file and time: its place in the list
 	// moves when another one is added, and replacing it leaves the video alone.
-	return s.cachedSubtitle(video, "x"+cacheName(subtitle.EntryID), content.ModifiedAt, func() ([]byte, error) {
+	return s.cachedSubtitle(video, "x"+cacheName(subtitle.EntryID)+"-"+strconv.FormatInt(content.SizeBytes, 10), content.ModifiedAt, func() ([]byte, error) {
 		head := make([]byte, 64<<10)
 		read, _ := io.ReadFull(content.Reader, head)
 		if _, err := content.Reader.Seek(0, io.SeekStart); err != nil {

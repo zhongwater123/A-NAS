@@ -602,14 +602,17 @@ func TestSubtitlesFollowTheirOwnFiles(t *testing.T) {
 	}
 	read("first")
 	// An earlier name takes the first place in the list.
-	env.write(t, env.shared, "电影/Heat (1995).chs.srt", "added")
-	read("added")
-	env.write(t, env.shared, "电影/Heat (1995).chs.srt", "replaced")
-	later := time.Now().Add(time.Minute)
-	if err := os.Chtimes(filepath.Join(env.spaceRoot(env.shared), "电影", "Heat (1995).chs.srt"), later, later); err != nil {
-		t.Fatal(err)
+	// Replacing a file in place can keep both its size and the whole second.
+	const path = "电影/Heat (1995).chs.srt"
+	second := time.Now().Truncate(time.Second)
+	for i, text := range []string{"added", "other"} {
+		env.write(t, env.shared, path, text)
+		stamp := second.Add(time.Duration(i+1) * 100 * time.Millisecond)
+		if err := os.Chtimes(filepath.Join(env.spaceRoot(env.shared), path), stamp, stamp); err != nil {
+			t.Fatal(err)
+		}
+		read(text)
 	}
-	read("replaced")
 }
 
 func TestStreamsSubtitlesAndArtworkGoThroughTheProcessor(t *testing.T) {
