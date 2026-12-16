@@ -1,6 +1,6 @@
 import { QueryClient, QueryObserver } from "@tanstack/react-query";
 import { useSyncExternalStore } from "react";
-import { type DetailedError, Upload } from "tus-js-client";
+import type { DetailedError, Upload } from "tus-js-client";
 
 import { APIError, csrfHeader, passWriteGate, sessionEnded } from "../api/client";
 import { today } from "../lib/time";
@@ -306,6 +306,7 @@ export class TransferStore {
   private listeners = new Set<() => void>();
   private uploadedListeners = new Set<(target: UploadTarget) => void>();
   private running = new Map<string, Upload>();
+  private loadingEngine = false;
   // Speeds count the bytes every transfer moved: this browser's uploads as
   // they are sent, and the NAS's other transfers by what each poll adds.
   private moved = { upload: 0, download: 0, batches: new Map<string, number>() };
@@ -334,6 +335,8 @@ export class TransferStore {
   private emitTimer?: ReturnType<typeof setTimeout>;
   private holdTimers = new Map<Hold, ReturnType<typeof setInterval>>();
   private listening = false;
+
+  constructor(private engine?: typeof Upload) {}
 
   subscribe = (listener: () => void) => {
     this.listeners.add(listener);
@@ -368,6 +371,7 @@ export class TransferStore {
   reset() {
     for (const upload of this.running.values()) void upload.abort(false);
     this.following.abort();
+    this.loadingEngine = false;
     this.following = new AbortController();
     this.followUps = 0;
     this.redos.clear();
@@ -977,15 +981,43 @@ export class TransferStore {
   }
 
   private schedule() {
-    if (this.changing || this.snapshot.holds.length || !this.userID) return;
+    if (this.changing || this.loadingEngine || this.snapshot.holds.length || !this.userID) return;
     const active = this.snapshot.uploads.filter((upload) => upload.phase === "running").length;
     const ready = this.snapshot.uploads
       .filter((upload) => upload.phase === "queued" && (!this.clearing || upload.target.destination))
       .slice(0, Math.max(0, parallelUploads - active));
-    for (const upload of ready) this.start(upload);
+    if (!ready.length) return;
+    if (!this.engine) {
+      void this.loadEngine(this.following.signal);
+      return;
+    }
+    for (const upload of ready) this.start(upload, this.engine);
   }
 
-  private start(task: LocalUpload) {
+  // Leave files queued (even empty ones can still be canceled). On arrival,
+  // schedule from the current queue, never from a pre-import list of files.
+  private async loadEngine(signal: AbortSignal) {
+    this.loadingEngine = true;
+    try {
+      const { Upload } = await import("tus-js-client");
+      if (signal.aborted) return;
+      this.engine = Upload;
+    } catch {
+      if (signal.aborted) return;
+      this.loadingEngine = false;
+      const error = { code: "upload_engine_unavailable", message: "Upload client could not load" };
+      this.set({
+        uploads: this.snapshot.uploads.map((item) =>
+          item.phase === "queued" ? { ...item, phase: "failed", error } : item,
+        ),
+      });
+      return;
+    }
+    this.loadingEngine = false;
+    this.schedule();
+  }
+
+  private start(task: LocalUpload, Engine: typeof Upload) {
     this.update(task.key, { phase: "running", error: undefined, hold: undefined });
     // A resumed upload counts only the bytes it sends from now on.
     this.sent.set(task.key, task.transferred);
@@ -994,7 +1026,7 @@ export class TransferStore {
     // reports a lost upload instead of quietly starting a second one.
     const resuming = Boolean(task.transferId);
     const destination = task.target.destination;
-    const upload: Upload = new Upload(task.file, {
+    const upload: Upload = new Engine(task.file, {
       endpoint: resuming ? null : (destination?.endpoint ?? uploadEndpoint),
       uploadUrl: !resuming
         ? null
