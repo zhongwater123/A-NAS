@@ -1,4 +1,4 @@
-import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { HttpResponse } from "msw";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -96,6 +96,38 @@ describe("MusicPanel", () => {
     const console = screen.getByRole("contentinfo", { name: "播放控制" });
     expect(within(console).getByText("晴天")).toBeTruthy();
     expect(within(console).getByRole("button", { name: "播放队列" }).textContent).toBe("3");
+  });
+
+  it("keeps the song picked after one failed to play", async () => {
+    server.use(...musicHandlers({ tracks: library }));
+    const audio: HTMLMediaElement[] = [];
+    vi.spyOn(HTMLMediaElement.prototype, "play").mockImplementation(function (this: HTMLMediaElement) {
+      audio.push(this);
+      return Promise.resolve();
+    });
+    render(<MusicPanel userId="user:u1" />);
+    await screen.findByText("以父之名");
+    const titles = screen
+      .getAllByRole("row")
+      .map((row) => library.find((item) => within(row).queryByText(item.title))?.title)
+      .filter((title) => title !== undefined);
+    fireEvent.doubleClick(rowOf(titles[0]));
+    await waitFor(() => expect(audio).toHaveLength(1));
+    const bar = within(screen.getByRole("contentinfo", { name: "播放控制" }));
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    try {
+      // Left alone, the failed song gives way to the next one.
+      fireEvent(audio[0], new Event("error"));
+      act(() => vi.advanceTimersByTime(1200));
+      expect(bar.getByText(titles[1])).toBeTruthy();
+      // A song picked in the meantime stays.
+      fireEvent(audio[0], new Event("error"));
+      fireEvent.doubleClick(rowOf(titles[0]));
+      act(() => vi.advanceTimersByTime(1200));
+      expect(bar.getByText(titles[0])).toBeTruthy();
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("retries the initial library read inside the music window", async () => {

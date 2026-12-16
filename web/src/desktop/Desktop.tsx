@@ -17,6 +17,7 @@ import { ErrorBoundary } from "react-error-boundary";
 import type { Session, User } from "../api.generated";
 import { assistantStatus } from "../assistant/api";
 import { TaskToasts } from "../assistant/TaskToasts";
+import { resetTaskNotices } from "../assistant/taskNotices";
 import { whenText } from "../assistant/taskTime";
 import { Companion } from "../companion/Companion";
 import { useDeviceTrouble } from "../companion/health";
@@ -152,6 +153,7 @@ export function Desktop({
     return () => {
       document.removeEventListener("visibilitychange", refresh);
       forgetPeople();
+      resetTaskNotices();
     };
   }, [session.user.id]);
   const changeUser = useCallback(

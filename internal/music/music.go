@@ -367,13 +367,17 @@ func (s *Service) Lyrics(ctx context.Context, actor accounts.User, id string) (s
 	return lyrics, nil
 }
 
+// withCover matches the tracks with a cover. SQLite uses the indexes, which
+// leave out tracks without one, only where the query does too.
+const withCover = "WHERE (embedded_cover = ? AND embedded_cover <> '') OR (folder_cover = ? AND folder_cover <> '')"
+
 // CoverPath returns the rendition of a cover that belongs to a track of the
 // member's library.
 func (s *Service) CoverPath(ctx context.Context, actor accounts.User, id, size string) (string, error) {
 	if !validCoverID(id) {
 		return "", ErrNotFound
 	}
-	rows, err := s.store.queryRows(ctx, "WHERE embedded_cover = ? OR folder_cover = ?", id, id)
+	rows, err := s.store.queryRows(ctx, withCover, id, id)
 	if err != nil {
 		return "", err
 	}

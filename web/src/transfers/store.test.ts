@@ -193,6 +193,22 @@ describe("the upload queue", () => {
     expect(store.unfinished()).toBe(3);
   });
 
+  it.each([
+    ["pausing everything", () => store.pauseAll(), "paused"],
+    ["pausing a batch", (batch: string) => store.pauseBatch(batch), "paused"],
+    ["canceling a batch", (batch: string) => store.cancelBatch(batch), "canceled"],
+  ])("starts none of the queued files when %s", (_, change, phase) => {
+    const batch = store.enqueue(
+      ["a.jpg", "b.jpg", "c.jpg", "d.jpg", "e.jpg", "f.jpg"].map((name) => ({ file: file(name) })),
+      target,
+    );
+    change(batch);
+    expect(tus.uploads).toHaveLength(3);
+    expect(phases()).toEqual(Array(6).fill(phase));
+    store.enqueue([{ file: file("later.jpg") }], target);
+    expect(tus.uploads).toHaveLength(4);
+  });
+
   it("asks once about taken names and remembers the answer for the batch", () => {
     const batch = store.enqueue([{ file: file("a.jpg") }, { file: file("b.jpg") }], target);
     tus.uploads[0].fail("POST", 409, "name_conflict");

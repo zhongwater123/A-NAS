@@ -654,17 +654,32 @@ export class TransferStore {
     });
   }
 
+  // together changes several uploads and only then lets queued files start.
+  // Stopping them one by one would start the next queued file each time and
+  // stop it in the same tick, which tus-js-client does not notice: it clears
+  // the abort just before it sends, so the whole file would still go up.
+  private changing = false;
+  private together(uploads: LocalUpload[], change: (key: string) => void) {
+    this.changing = true;
+    try {
+      for (const upload of uploads) change(upload.key);
+    } finally {
+      this.changing = false;
+    }
+    this.schedule();
+  }
+
   pauseBatch(batch: string) {
-    for (const upload of this.batchUploads(batch)) this.pause(upload.key);
+    this.together(this.batchUploads(batch), (key) => this.pause(key));
   }
   resumeBatch(batch: string) {
     for (const upload of this.batchUploads(batch)) this.resume(upload.key);
   }
   cancelBatch(batch: string) {
-    for (const upload of this.batchUploads(batch)) this.cancel(upload.key);
+    this.together(this.batchUploads(batch), (key) => this.cancel(key));
   }
   pauseAll() {
-    for (const upload of this.snapshot.uploads) this.pause(upload.key);
+    this.together(this.snapshot.uploads, (key) => this.pause(key));
   }
   resumeAll() {
     for (const upload of this.snapshot.uploads) if (upload.phase === "paused") this.resume(upload.key);
@@ -962,7 +977,7 @@ export class TransferStore {
   }
 
   private schedule() {
-    if (this.snapshot.holds.length || !this.userID) return;
+    if (this.changing || this.snapshot.holds.length || !this.userID) return;
     const active = this.snapshot.uploads.filter((upload) => upload.phase === "running").length;
     const ready = this.snapshot.uploads
       .filter((upload) => upload.phase === "queued" && (!this.clearing || upload.target.destination))

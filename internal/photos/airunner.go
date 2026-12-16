@@ -45,6 +45,8 @@ type aiRunner struct {
 	need uint64
 	// scanned counts face and pet scans stored since people last clustered.
 	scanned int
+	// settled is the Catalog in which clustering last found nothing to place.
+	settled catalogState
 }
 
 func newAIRunner(lib *Service) *aiRunner {
@@ -886,6 +888,19 @@ func (r *aiRunner) clustered() {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	r.scanned = 0
+}
+
+// peopleSettled reports whether clustering found nothing to place in state.
+func (r *aiRunner) peopleSettled(state catalogState) bool {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.settled == state
+}
+
+func (r *aiRunner) settlePeople(state catalogState) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.settled = state
 }
 
 // wakeUp tells the runner there is work, without waiting for its next look.
