@@ -183,7 +183,9 @@ export function Timeline({
 
   if (failure) return <p className={styles.fcFailure}>{failure}</p>;
   if (!records) return <span className="loader" aria-label="正在读取时间线" />;
-  const quick = <QuickJournal baby={baby} onAdded={onAdded} onMore={(text) => onEdit({ kind: "journal", text })} />;
+  const quick = (
+    <QuickJournal baby={baby} onAdded={onAdded} onMore={(text, saved) => onEdit({ kind: "journal", text, saved })} />
+  );
   if (records.length === 0)
     return (
       <div className={styles.fcTimelineBody}>

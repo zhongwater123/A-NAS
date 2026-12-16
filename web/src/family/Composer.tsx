@@ -38,6 +38,9 @@ export interface Draft {
   files?: File[];
   audio?: File;
   text?: string;
+  // saved hears that the record was saved, for the line a journal was begun
+  // on to let go of its copy of the text.
+  saved?: () => void;
 }
 
 // A file chosen to upload, and how far it got: once uploaded, its photo.
