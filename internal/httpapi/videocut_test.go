@@ -749,3 +749,7 @@ func (idleCompute) ShotsAnswer(context.Context, json.RawMessage, json.RawMessage
 func (idleCompute) Clear(context.Context, videocutcompute.ClearRequest, []byte, []byte, []byte, int, int) ([2]float64, error) {
 	return [2]float64{}, errors.New("no job runs here")
 }
+
+func (idleCompute) Retrieve(context.Context, videocutcompute.RetrievalRequest) ([]videocutcompute.SearchMatch, error) {
+	return nil, nil
+}

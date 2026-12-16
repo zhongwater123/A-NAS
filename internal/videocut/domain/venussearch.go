@@ -1,7 +1,6 @@
 package domain
 
 import (
-	"cmp"
 	"math"
 	"slices"
 )
@@ -11,21 +10,6 @@ import (
 // search found are relevant, which of them the member may put in, in what
 // order, and the part of its video each would play. Pure: what the photo
 // library found is handed in.
-
-// The relevance threshold (决策 3.3). The scores of a search bunch together,
-// so no fixed bar is used: the best beat must stand VenusSearchGap above
-// the median of the windows the library answered, or the footage has none of
-// it; then the beats within VenusSearchWindow of the best are the relevant
-// ones. Placeholders, the agent-demo's numbers, until 12d measures them on
-// the evaluation footage (docs/research/); the library answers at most 200
-// windows (photos.MaxWindowMatches), so with more than about 7 minutes of
-// footage the median is of the best windows only, higher than the
-// library's, and "nothing found" comes more often (user's decision of
-// 12-05).
-const (
-	VenusSearchGap    = 0.09
-	VenusSearchWindow = 0.06
-)
 
 // VenusSearchMax is how many beats a search offers at most (M8-2: 上限 6).
 const VenusSearchMax = 6
@@ -71,26 +55,24 @@ type VenusSearch struct {
 	None  string
 }
 
-// VenusSearchHits reads hits, the windows a search for one text found, as
-// the beats of the catalog to offer (决策 3): a beat scores the best of the
-// windows whose middle falls in it, found at that window's middle (at), or
-// one too short for any borrows its video's window nearest it; relevant if it passes the threshold;
-// offered unless the film plays it, the selected shot deleted it, or its
-// video has no known length. The relevant go by score, then in shooting
-// order, those of another orientation than the film's after the rest
-// (M7-1); at most VenusSearchMax. Each plays a part of its video around at,
-// as long as the selected shot, or without one as the beat itself, taken as
-// replacing takes it (PRD 3.1).
-func VenusSearchHits(input VenusSearchInput, hits []VenusWindowHit) VenusSearch {
+// SearchBeat keeps frame location separate from the fused ranking.
+type SearchBeat struct {
+	Beat, Video    string
+	Start, End, At float64
+	Visual         *float64
+	Dense, BM25    float64
+}
+
+// SearchFootage keeps text-only candidates at the beat midpoint.
+func SearchFootage(input VenusSearchInput, hits []VenusWindowHit) []SearchBeat {
 	in := input.In
 	type found struct {
 		beat, video string
 		start, end  float64
-		order       int
 		score, at   float64
 	}
 	// Every beat of the catalog, of videos of no known length too: those
-	// count for the threshold, and say why nothing is offered.
+	// can say why nothing is offered.
 	var beats []*found
 	byVideo := map[string][]*found{}
 	for _, id := range in.Catalog {
@@ -103,7 +85,7 @@ func VenusSearchHits(input VenusSearchInput, hits []VenusWindowHit) VenusSearch 
 			if end <= start {
 				continue
 			}
-			b := &found{beat: BeatID(card.ID, n), video: card.Video, start: start, end: end, order: len(beats), score: math.Inf(-1)}
+			b := &found{beat: BeatID(card.ID, n), video: card.Video, start: start, end: end, score: math.Inf(-1)}
 			beats = append(beats, b)
 			byVideo[card.Video] = append(byVideo[card.Video], b)
 		}
@@ -112,14 +94,14 @@ func VenusSearchHits(input VenusSearchInput, hits []VenusWindowHit) VenusSearch 
 	// to before its end, so that a middle on a boundary is the later beat's
 	// (as agent-demo's vectors.py, the user's decision of 12-05). A window
 	// across a boundary scores one beat only, and at is inside that beat.
-	var scores []float64
+
 	var valid []VenusWindowHit
 	owned := map[*found]bool{}
 	for _, hit := range hits {
 		if math.IsNaN(hit.Score) || math.IsInf(hit.Score, 0) {
 			continue
 		}
-		scores = append(scores, hit.Score)
+
 		valid = append(valid, hit)
 		middle := (hit.Start + hit.End) / 2
 		for _, b := range byVideo[hit.Video] {
@@ -136,7 +118,7 @@ func VenusSearchHits(input VenusSearchInput, hits []VenusWindowHit) VenusSearch 
 	// not only those answered) borrows the window of its video nearest its
 	// middle, the earlier on a tie: scored as that window was answered, if it
 	// was, its frame kept inside the beat. A beat long enough whose windows
-	// were not answered is not found.
+	// were not answered has no visual score.
 	answered := map[venusSpan]float64{}
 	for _, hit := range valid {
 		key := venusSpan{hit.Video, hit.Start, hit.End}
@@ -163,68 +145,87 @@ func VenusSearchHits(input VenusSearchInput, hits []VenusWindowHit) VenusSearch 
 			b.score, b.at = score, min(max((nearest[0]+nearest[1])/2, b.start), b.end)
 		}
 	}
-	best := math.Inf(-1)
+	out := make([]SearchBeat, 0, len(beats))
 	for _, b := range beats {
-		best = max(best, b.score)
+		row := SearchBeat{Beat: b.beat, Video: b.video, Start: b.start, End: b.end, At: (b.start + b.end) / 2}
+		if !math.IsInf(b.score, -1) {
+			row.Visual = &b.score
+			row.At = b.at
+		}
+		out = append(out, row)
 	}
-	if math.IsInf(best, -1) || best-median(scores) < VenusSearchGap {
-		return VenusSearch{None: VenusFoundNothing}
+	return out
+}
+
+// SegmentProbability is the raw-score LR fitted by videocut_fit_segments.py.
+// Missing windows (e.g. outside the top 200) have no observed similarity.
+// Impute the training mean, giving the visual term zero standardized weight.
+func (b SearchBeat) SegmentProbability() float64 {
+	z := -1.734867499196044
+	z += 1.0485382221532284 * ((b.Dense - 0.4168827599345672) / 0.14092106734164833)
+	if b.Visual != nil {
+		z += 1.1190412571741715 * ((*b.Visual - 0.6691088648857894) / 0.04445329130466212)
 	}
-	var offered []*found
-	used := false
+	z += 0.4424837834654933 * ((b.BM25 - 1.7194035810859427) / 2.7654168266581274)
+	return 1 / (1 + math.Exp(-z))
+}
+
+// KeepSegment only decides inclusion. Never use this score for ordering.
+func (b SearchBeat) KeepSegment() bool { return b.SegmentProbability() >= 0.3 }
+
+// VenusSearchHits skips in-film and blocked beats, videos of unknown duration
+// and beats that fail KeepSegment. It then puts orientation mismatches last
+// and takes the first VenusSearchMax, so an irrelevant beat never takes the
+// place of a relevant one of the other orientation.
+func VenusSearchHits(input VenusSearchInput, beats []SearchBeat) VenusSearch {
+	in := input.In
+	var offered []SearchBeat
+	// Only relevant beats explain why nothing was offered (决策 3 第 6 条).
+	used, short := false, false
 	for _, b := range beats {
+		if !b.KeepSegment() {
+			continue
+		}
 		switch {
-		case b.score < best-VenusSearchWindow:
-		case input.InFilm[b.beat] || slices.Contains(input.Blocked, b.beat):
+		case input.InFilm[b.Beat] || slices.Contains(input.Blocked, b.Beat):
 			used = true
-		case venusRound3(in.Videos[b.video].Duration) <= 0:
+		case venusRound3(in.Videos[b.Video].Duration) <= 0:
+			short = true
 		default:
 			offered = append(offered, b)
 		}
 	}
 	if len(offered) == 0 {
-		if used {
+		switch {
+		case used:
 			return VenusSearch{None: VenusFoundUsed}
+		case short:
+			return VenusSearch{None: VenusFoundTooShort}
 		}
-		return VenusSearch{None: VenusFoundTooShort}
+		return VenusSearch{None: VenusFoundNothing}
 	}
-	slices.SortStableFunc(offered, func(a, b *found) int {
-		fa, fb := in.fitted(a.video), in.fitted(b.video)
+	slices.SortStableFunc(offered, func(a, b SearchBeat) int {
+		fa, fb := in.fitted(a.Video), in.fitted(b.Video)
 		switch {
 		case fa != fb && fb:
 			return -1
 		case fa != fb:
 			return 1
 		}
-		return cmp.Or(cmp.Compare(b.score, a.score), cmp.Compare(a.order, b.order))
+		return 0
 	})
 	offered = offered[:min(len(offered), VenusSearchMax)]
 	items := make([]VenusCandidate, len(offered))
 	for i, b := range offered {
-		video := in.Videos[b.video]
-		at := venusRound3(min(max(b.at, 0), video.Duration))
+		video := in.Videos[b.Video]
+		at := venusRound3(min(max(b.At, 0), video.Duration))
 		length := input.Length
 		if length <= 0 {
-			length = b.end - b.start
+			length = b.End - b.Start
 		}
 		from, to, _ := venusTake(video.Duration, at, length)
-		items[i] = VenusCandidate{Beat: b.beat, AssetID: b.video, From: from, To: to, Duration: venusRound3(to - from),
-			Fitted: in.fitted(b.video), TakenAt: video.TakenAt, At: &at}
+		items[i] = VenusCandidate{Beat: b.Beat, AssetID: b.Video, From: from, To: to, Duration: venusRound3(to - from),
+			Fitted: in.fitted(b.Video), TakenAt: video.TakenAt, At: &at}
 	}
 	return VenusSearch{Items: items}
-}
-
-// median is the middle of values, the mean of the two middle ones for an
-// even count; +Inf for none, so that no best stands above it (a search with
-// no window found nothing anyway).
-func median(values []float64) float64 {
-	if len(values) == 0 {
-		return math.Inf(1)
-	}
-	sorted := slices.Sorted(slices.Values(values))
-	n := len(sorted)
-	if n%2 == 1 {
-		return sorted[n/2]
-	}
-	return (sorted[n/2-1] + sorted[n/2]) / 2
 }

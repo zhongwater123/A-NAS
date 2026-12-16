@@ -12,6 +12,7 @@ import (
 	"github.com/zhongwater123/A-NAS/internal/photos"
 	"github.com/zhongwater123/A-NAS/internal/videocut/app"
 	"github.com/zhongwater123/A-NAS/internal/videocut/domain"
+	"github.com/zhongwater123/A-NAS/internal/videocutcompute"
 )
 
 // assistantSearch stands in for the photo library's window search: each text
@@ -83,8 +84,13 @@ type searchEnv struct {
 
 func newSearchEnv(t *testing.T) *searchEnv {
 	t.Helper()
+	return newSearchEnvWithWorker(t, &compute{})
+}
+
+func newSearchEnvWithWorker(t *testing.T, worker app.Compute) *searchEnv {
+	t.Helper()
 	search := &assistantSearch{}
-	e := &searchEnv{uploadEnv: newVenusJobEnvSearching(t, &planner{}, &compute{}, search), search: search}
+	e := &searchEnv{uploadEnv: newVenusJobEnvSearching(t, &planner{}, worker, search), search: search}
 	project := e.generating("k1", "a.mov", "b.mov")
 	e.sweepAfter(time.Second)
 	if made := e.runVenus(project.ID); made.State != domain.VenusReady {
@@ -220,6 +226,24 @@ func TestASearchOffersTheBeatsItFoundAroundTheirHits(t *testing.T) {
 	}
 	if item := reply.Group.Items[0]; item.Beat != second || item.From != 8 || item.To != 10 {
 		t.Fatalf("without a shot %+v", item)
+	}
+}
+
+type failingRetrieval struct{ compute }
+
+func (*failingRetrieval) Retrieve(context.Context, videocutcompute.RetrievalRequest) ([]videocutcompute.SearchMatch, error) {
+	return nil, domain.ErrSearchModel
+}
+
+func TestRetrievalWorkerFailureKeepsAssistantSearchEnabled(t *testing.T) {
+	e := newSearchEnvWithWorker(t, &failingRetrieval{})
+	e.search.set(hot(e.assets, 4), nil)
+	result, reply, _ := e.ask(nil)
+	if result.Status != domain.ToolStatusUnavailable || reply.Kind != domain.AssistantSearchUnavailable {
+		t.Fatalf("worker failure: %+v %+v", result, reply)
+	}
+	if !e.store.AssistantStatus(t.Context()).Search {
+		t.Fatal("worker failure disabled search")
 	}
 }
 

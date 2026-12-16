@@ -1,0 +1,9 @@
+{
+  "query": "鲸鱼",
+  "peak": 0.9,
+  "documents": [
+    {"scene": "草地", "summary": "远景", "what": "小狗", "visual": 0.65},
+    {"scene": "海面", "summary": "近景", "what": "鲸鱼", "visual": 0.8},
+    {"scene": "山地", "summary": "鲸鱼", "what": "树"}
+  ]
+}

@@ -24,6 +24,7 @@
 # htdemucs), which are not in the repository while their licence is pending: they come from
 # Hugging Face (docs/runbooks/enable-montage-music.md). Both forms need jq and gh signed in to an account that can read
 # (for --publish, write) the repository; ANAS_ASSETS_REPO names another one.
+# VideoCut's search model (videocut-jd) is also left out until its release is published.
 set -euo pipefail
 
 repo=$(cd "$(dirname "$0")/.." && pwd)
@@ -47,6 +48,8 @@ if [[ $# -eq 0 ]]; then
   for manifest in "$repo"/deploy/models/*.json; do
     case ${manifest##*/} in
       qwen35-4b-aesthetic-scorer.json | allin1-harmonix-all.json | htdemucs.json) ;;
+      # Not in A-NAS-assets yet (#1189): give its manifest explicitly once published.
+      videocut-jd.json) ;;
       *) set -- "$@" "$manifest" ;;
     esac
   done
@@ -63,6 +66,7 @@ layout() {
     dinov2-small) echo pets/dinov2-small ;;
     qwen3.5-4b-q4_k_m | qwen3.5-4b-mmproj-f16) echo ocr/qwen3.5-4b ;;
     qwen35-4b-aesthetic-scorer) echo aesthetic/qwen35-4b-aesthetic-scorer ;;
+    videocut-jd) echo videocut/jd ;;
     allin1-harmonix-all) echo videocut-music/allin1 ;;
     htdemucs) echo videocut-music/htdemucs ;;
     *) return 1 ;;
