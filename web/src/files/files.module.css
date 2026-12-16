@@ -1650,9 +1650,6 @@
     min-width: 26px;
     padding-inline: 4px;
   }
-  .file-command-optional {
-    display: none;
-  }
 }
 @container filewindow (max-width: 760px) {
   .file-manager {
@@ -1673,5 +1670,22 @@
   }
   .file-space-select {
     display: block;
+  }
+  /* The space picker joins the path in the first row, so the search box takes
+     the next one. */
+  .file-navigation-bar {
+    grid-template-columns: auto minmax(0, 1fr) minmax(0, 1fr);
+  }
+  .file-search {
+    grid-column: 1 / -1;
+  }
+}
+/* A phone has no room for both: the path gets a row, not the buttons' column. */
+@container filewindow (max-width: 440px) {
+  .file-navigation-bar {
+    grid-template-columns: auto minmax(0, 1fr);
+  }
+  .file-breadcrumb {
+    grid-column: 1 / -1;
   }
 }
