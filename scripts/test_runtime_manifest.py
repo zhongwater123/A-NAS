@@ -78,6 +78,9 @@ class CachedRuntime:
                         "sha256": sha(archive),
                     }
                 )
+            patch = b"synthetic natten patch"
+            self.put("deploy/montage-music/natten.patch", patch)
+            packages[0] |= {"patch": "natten.patch", "patchSha256": sha(patch)}
             sources = json.dumps({"packages": packages}).encode()
             self.put("deploy/montage-music/requirements.txt", lock)
             self.put("deploy/montage-music/sources.json", sources)
@@ -275,6 +278,12 @@ printf %s 'synthetic runtime' > "$TEST_TARBALL.partial"
         self.assert_success(fixture)
         fixture.wrapper("jq", 'if [[ "$*" == *"@tsv"* ]]; then "$real" "$@" | head -n1; exit 43; fi')
         self.assert_failure(fixture, previous=fixture.expected_bytes())
+
+    def test_a_patch_other_than_the_pinned_one_fails_the_build(self):
+        fixture = self.runtime("montage-music")
+        self.assert_success(fixture)
+        fixture.put("deploy/montage-music/natten.patch", b"another patch")
+        self.assert_failure(fixture, previous=fixture.expected_bytes(), diagnostic=b"natten.patch: FAILED")
 
     def test_montage_requires_successful_wheel_reads_as_before(self):
         for failed_wheels in ("missing", "incomplete", "read-failure"):
