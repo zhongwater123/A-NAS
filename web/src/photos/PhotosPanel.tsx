@@ -30,7 +30,7 @@ import { usePanelInput } from "./usePanelInput";
 import { usePhotoActions } from "./usePhotoActions";
 import { usePlace } from "./usePlace";
 import { usePlaceUploads } from "./usePlaceUploads";
-import { useViewer } from "./useViewer";
+import { type OpenPhoto, useViewer } from "./useViewer";
 import { Viewer } from "./Viewer";
 
 interface Props {
@@ -61,7 +61,15 @@ export function PhotosPanel({ userId, userName, isAdmin, intent, onIntentHandled
   const [drawer, setDrawer] = useState(false);
   const [viewAssets, setViewAssets] = useState<PhotoAsset[]>([]);
   const selection = useSelection(viewAssets);
-  const view = usePlace({ clearSelection: selection.clear, setDrawer });
+  // The photo open over the window: one of the view's, or one another window
+  // asked to show, viewed on its own over the current place.
+  const [viewer, setViewer] = useState<OpenPhoto>();
+  const [focused, setFocused] = useState<PhotoAsset>();
+  const closePhoto = useCallback(() => {
+    setViewer(undefined);
+    setFocused(undefined);
+  }, []);
+  const view = usePlace({ clearSelection: selection.clear, setDrawer, closePhoto });
   const {
     place,
     setPlace,
@@ -186,19 +194,10 @@ export function PhotosPanel({ userId, userName, isAdmin, intent, onIntentHandled
     dropOnLibrary,
   } = actions;
 
-  const {
+  const { slideshow, setSlideshow, openViewer, viewerIndex, viewerActions, focusedActions, closeViewer } = useViewer({
     viewer,
     setViewer,
-    focused,
     setFocused,
-    slideshow,
-    setSlideshow,
-    openViewer,
-    viewerIndex,
-    viewerActions,
-    focusedActions,
-    closeViewer,
-  } = useViewer({
     intent,
     onIntentHandled,
     viewAssets,
@@ -339,6 +338,23 @@ export function PhotosPanel({ userId, userName, isAdmin, intent, onIntentHandled
           : { kind: "timeline", libraryId: library.id },
     );
 
+  // The viewer covers the window, so what the window has to say shows in the
+  // viewer while one is open.
+  const photoOpen = Boolean(viewer && viewerIndex >= 0 && !slideshow);
+  const focusedOpen = Boolean(focused && !viewer);
+  const progress = busy && (
+    <div className={styles.phBusy} role="status">
+      <span className={styles.phSpinner} />
+      {busy.label} {busy.done}/{busy.total}
+    </div>
+  );
+  const notices = (
+    <>
+      {toastElement}
+      {progress}
+    </>
+  );
+
   return (
     <div
       ref={root}
@@ -441,7 +457,7 @@ export function PhotosPanel({ userId, userName, isAdmin, intent, onIntentHandled
           imageDragOver={imageDragOver}
           pickSearchImage={pickSearchImage}
         />
-        {toastElement}
+        {!photoOpen && !focusedOpen && toastElement}
         <UploadTray
           items={uploads.items}
           run={uploads.run}
@@ -453,7 +469,7 @@ export function PhotosPanel({ userId, userName, isAdmin, intent, onIntentHandled
       </main>
 
       {dragging && <DropOverlay target={uploadTarget} search={Boolean(imageOver)} />}
-      {viewer && viewerIndex >= 0 && !slideshow && (
+      {viewer && photoOpen && (
         <Viewer
           assets={viewAssets}
           index={viewerIndex}
@@ -469,9 +485,10 @@ export function PhotosPanel({ userId, userName, isAdmin, intent, onIntentHandled
           onInfo={setInfo}
           onChanged={() => undefined}
           actions={viewerActions}
+          notices={notices}
         />
       )}
-      {focused && !viewer && (
+      {focused && focusedOpen && (
         <Viewer
           assets={[focused]}
           index={0}
@@ -486,6 +503,7 @@ export function PhotosPanel({ userId, userName, isAdmin, intent, onIntentHandled
           onInfo={setInfo}
           onChanged={() => undefined}
           actions={focusedActions}
+          notices={notices}
         />
       )}
       {slideshow && (
@@ -503,12 +521,7 @@ export function PhotosPanel({ userId, userName, isAdmin, intent, onIntentHandled
       )}
       <ActionDialogs place={place} caller={caller} actions={actions} />
       {dialogs.dialog}
-      {busy && !selection.selected.size && (
-        <div className={styles.phBusy} role="status">
-          <span className={styles.phSpinner} />
-          {busy.label} {busy.done}/{busy.total}
-        </div>
-      )}
+      {!photoOpen && !focusedOpen && !selection.selected.size && progress}
     </div>
   );
 }

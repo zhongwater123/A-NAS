@@ -19,6 +19,8 @@ export interface DesktopApp {
   ariaLabel: string;
   // Extra search terms for the launcher.
   keywords?: string;
+  // The launcher's search finds it, but it has no icon of its own: it opens from elsewhere.
+  searchOnly?: boolean;
   tone: string;
   icon: ReactNode;
   onClick?: () => void;

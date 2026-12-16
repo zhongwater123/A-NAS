@@ -14,11 +14,13 @@ import {
 } from "lucide-react";
 import {
   KeyboardEvent,
+  type ReactNode,
   type Ref,
   useCallback,
   useEffect,
   useEffectEvent,
   useLayoutEffect,
+  useMemo,
   useRef,
   useState,
 } from "react";
@@ -56,6 +58,9 @@ interface Props {
   // A changed photo, such as a new name, for the views to show.
   onChanged: (asset: PhotoAsset) => void;
   actions: ViewerActions;
+  // The window's toasts and the progress of its actions, shown over the photo:
+  // the viewer covers the rest of the window.
+  notices?: ReactNode;
 }
 
 const idleDelay = 2600;
@@ -190,13 +195,18 @@ export function Viewer({
   onInfo,
   onChanged,
   actions,
+  notices,
 }: Props) {
-  const asset = assets[index];
+  const listed = assets[index];
+  const [details, setDetails] = useState<PhotoAsset>();
+  // The list keeps a photo's old name until the viewer closes; its details
+  // have the new one as soon as it is renamed here.
+  const name = listed && details?.id === listed.id ? details.name : listed?.name;
+  const asset = useMemo(() => (listed && name ? { ...listed, name } : listed), [listed, name]);
   const root = useRef<HTMLDivElement>(null);
   const stage = useRef<HTMLDivElement>(null);
   const zoom = useRef<ReactZoomPanPinchContentRef>(null);
   const player = useRef<VideoControls>(null);
-  const [details, setDetails] = useState<PhotoAsset>();
   const [entering, setEntering] = useState(Boolean(origin));
   const [closing, setClosing] = useState(false);
   const [idle, setIdle] = useState(false);
@@ -570,6 +580,21 @@ export function Viewer({
               <ChevronRight />
             </button>
           )}
+          {/* oxlint-disable-next-line jsx-a11y/click-events-have-key-events, jsx-a11y/no-static-element-interactions */}
+          <div
+            // A toast leaves with the button pressed in it, such as 撤销. The
+            // viewer takes the focus first, so its keys go on working.
+            onClick={(event) => {
+              if ((event.target as HTMLElement).closest("button:not([aria-expanded])"))
+                root.current?.focus({ preventScroll: true });
+            }}
+            // The space bar presses the focused button instead of starting the slideshow.
+            onKeyDown={(event) => {
+              if (event.key === " ") event.stopPropagation();
+            }}
+          >
+            {notices}
+          </div>
         </div>
 
         <div ref={strip} className={styles.phFilmstrip} aria-label="胶片条">
@@ -578,7 +603,7 @@ export function Viewer({
               type="button"
               key={item.id}
               className={start + offset === index ? styles.current : ""}
-              aria-label={`跳到 ${item.name}`}
+              aria-label={`跳到 ${item.id === asset.id ? asset.name : item.name}`}
               aria-current={start + offset === index}
               onClick={() => onIndex(start + offset)}
               style={{ aspectRatio: `${Math.min(2, Math.max(0.5, (item.width || 1) / (item.height || 1)))}` }}
@@ -604,6 +629,12 @@ export function Viewer({
             onChanged={(value) => {
               setDetails(value);
               onChanged(value);
+            }}
+            onRenamed={(name) => {
+              // Only the name: the answer to a rename leaves out the tags and
+              // albums shown here.
+              setDetails((shown) => ({ ...(shown ?? asset), name }));
+              onChanged({ ...asset, name });
             }}
           />
         )}

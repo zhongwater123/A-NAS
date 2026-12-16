@@ -8,7 +8,7 @@ import type { ComponentProps } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import App from "./App";
-import type { AppShortcut, Transfer } from "./api.generated";
+import type { AppShortcut, MemberShareJob, TodoReminder, Transfer } from "./api.generated";
 import { resetSystemUpdate } from "./systemupdate/status";
 import { finishExitAnimation } from "./test/animation";
 import { deferred } from "./test/deferred";
@@ -19,6 +19,7 @@ import { containerSnapshot, dockerHandlers } from "./test/handlers/docker";
 import { entry, filesHandlers, folder, ownSpace, sharedSpace, space } from "./test/handlers/files";
 import { photosHandlers } from "./test/handlers/photos";
 import { settingsHandlers, terminalHandlers } from "./test/handlers/settings";
+import { memberShare, recipient, saveJob, sharedAt, sharesHandlers } from "./test/handlers/shares";
 import { serveDesktop, session } from "./test/handlers/shell";
 import { storagePlan } from "./test/handlers/storage";
 import { taskManagerHandlers } from "./test/handlers/taskmanager";
@@ -70,10 +71,10 @@ vi.mock("./shares/SharesPanel", async (importOriginal) => {
   const { useShares } = await import("./shares/SharesProvider");
   return {
     ...actual,
-    SharesPanel() {
+    SharesPanel(props: ComponentProps<typeof actual.SharesPanel>) {
       useShares();
       panels.sharesRenders++;
-      return <actual.SharesPanel />;
+      return <actual.SharesPanel {...props} />;
     },
   };
 });
@@ -332,6 +333,41 @@ describe("A-NAS v1.0.1 desktop", () => {
     await user.click(screen.getByRole("button", { name: "登录" }));
     expect(await screen.findByRole("region", { name: "桌面应用" })).toBeTruthy();
     expect(logins).toEqual([{ username: "owner", password: "correct horse battery staple" }]);
+  });
+
+  it("sends a short password to sign in and shows the server's answer", async () => {
+    const logins: unknown[] = [];
+    serveDesktop();
+    server.use(
+      http.get("/api/v1/session", ({ response }) => response.untyped(sessionExpired())),
+      http.post("/api/v1/session", async ({ request, response }) => {
+        logins.push(await request.json());
+        return response(401).json(apiError("invalid_credentials"));
+      }),
+    );
+    const user = userEvent.setup();
+    render(<App />);
+    await user.type(await screen.findByLabelText("账号"), "owner");
+    const password = screen.getByLabelText("密码");
+    // jsdom holds no form back for a minimum length; a browser does, with a bubble over the button.
+    expect(password).not.toHaveAttribute("minlength");
+    await user.type(password, "correct");
+    await user.click(screen.getByRole("button", { name: "登录" }));
+    expect(await screen.findByRole("alert")).toHaveTextContent("账号或密码不正确");
+    expect(logins).toEqual([{ username: "owner", password: "correct" }]);
+  });
+
+  it("asks for a password of twelve characters when the device is set up", async () => {
+    // /api/v1/setup/admin is not served: a request to it fails the test.
+    serveDesktop({ setup: { setupRequired: true } });
+    const user = userEvent.setup();
+    render(<App />);
+    await user.type(await screen.findByLabelText("账号"), "owner");
+    const password = screen.getByLabelText("密码");
+    expect(password).toHaveAttribute("minlength", "12");
+    await user.type(password, "correct");
+    await user.click(screen.getByRole("button", { name: "创建管理员并启用" }));
+    expect(await screen.findByRole("alert")).toHaveTextContent(/12/);
   });
 
   it("asks for a session that lasts until sign-out on the local console", async () => {
@@ -1133,6 +1169,85 @@ describe("A-NAS v1.0.1 desktop", () => {
     expect(screen.getByRole("dialog", { name: "设置" })).toBeTruthy();
   });
 
+  it("opens the app a search names before the ones it only describes", async () => {
+    serveDesktop({ webSearch: webSearchStatus() });
+    serveWindows();
+    const user = userEvent.setup();
+    render(<App />);
+    await screen.findAllByRole("button", { name: "打开网页搜索" });
+    const rail = screen.getByRole("complementary", { name: "系统快捷栏" });
+    await user.click(within(rail).getByRole("button", { name: "全部应用" }));
+    const launcher = screen.getByRole("dialog", { name: "全部应用" });
+    const found = () => {
+      const tiles = within(launcher).queryAllByRole("button");
+      return tiles.map((button) => button.getAttribute("aria-label"));
+    };
+    const search = within(launcher).getByRole("searchbox", { name: "搜索应用" });
+    // Every word must match, in the name or the keywords.
+    await user.type(search, "中心 视频");
+    expect(found()).toEqual(["打开影视中心"]);
+    await user.clear(search);
+    // 设置 switches web search, and its icon comes first.
+    await user.type(search, "网页搜索");
+    expect(found()).toEqual(["打开网页搜索", "打开设置"]);
+    await user.keyboard("{Enter}");
+    expect(screen.getByRole("dialog", { name: "网页搜索" })).toBeVisible();
+    expect(screen.queryByRole("dialog", { name: "设置" })).toBeNull();
+  });
+
+  // The launcher's words for 设置 are kept apart from the window, which the desktop loads only when it opens.
+  it("finds 设置 by the name of every section the account has, and by no administrator's section for a member", async () => {
+    const open = async (role: "admin" | "member") => {
+      serveDesktop({ session: signIn({ role }) });
+      serveWindows();
+      const view = render(<App />);
+      const desktop = await screen.findByRole("region", { name: "桌面应用" });
+      fireEvent.click(within(desktop).getByRole("button", { name: "打开设置" }));
+      const nav = await screen.findByRole("navigation", { name: "设置分区" });
+      const sections = within(nav)
+        .getAllByRole("button")
+        .map((button) => button.getAttribute("aria-label") ?? button.textContent);
+      fireEvent.click(screen.getByRole("button", { name: "全部应用" }));
+      const launcher = screen.getByRole("dialog", { name: "全部应用" });
+      const search = within(launcher).getByRole("searchbox", { name: "搜索应用" });
+      const finds = (query: string) => {
+        fireEvent.change(search, { target: { value: query } });
+        return within(launcher).queryByRole("button", { name: "打开设置" }) !== null;
+      };
+      return { sections, finds, unmount: view.unmount };
+    };
+
+    const admin = await open("admin");
+    expect(admin.sections).toContain("网络");
+    expect(admin.sections.filter((section) => !admin.finds(section))).toEqual([]);
+    expect(["改密码", "壁纸", "硬盘", "添加成员", "热点"].filter((query) => !admin.finds(query))).toEqual([]);
+    admin.unmount();
+
+    const member = await open("member");
+    const others = admin.sections.filter((section) => !member.sections.includes(section));
+    expect(others).toContain("网络");
+    expect(member.sections.filter((section) => !member.finds(section))).toEqual([]);
+    expect(member.finds("改密码")).toBe(true);
+    expect([...others, "壁纸", "成员", "热点"].filter(member.finds)).toEqual([]);
+  });
+
+  it("finds 分享 in the launcher only when searched for, as the rail shows it already", async () => {
+    serveDesktop();
+    serveWindows();
+    const user = userEvent.setup();
+    render(<App />);
+    const desktop = await screen.findByRole("region", { name: "桌面应用" });
+    expect(within(desktop).queryByRole("button", { name: "打开分享" })).toBeNull();
+    const rail = screen.getByRole("complementary", { name: "系统快捷栏" });
+    await user.click(within(rail).getByRole("button", { name: "全部应用" }));
+    const launcher = screen.getByRole("dialog", { name: "全部应用" });
+    expect(within(launcher).queryByRole("button", { name: "打开分享" })).toBeNull();
+    await user.type(within(launcher).getByRole("searchbox", { name: "搜索应用" }), "分享");
+    expect(within(launcher).getByRole("button", { name: "打开分享" })).toBeVisible();
+    await user.keyboard("{Enter}");
+    expect(screen.getByRole("dialog", { name: "分享" })).toBeVisible();
+  });
+
   it("closes the launcher with Escape and returns focus to the rail", async () => {
     serveDesktop();
     const user = userEvent.setup();
@@ -1149,6 +1264,32 @@ describe("A-NAS v1.0.1 desktop", () => {
     expect(screen.queryByRole("dialog", { name: "全部应用" })).toBeNull();
     expect(trigger.getAttribute("aria-expanded")).toBe("false");
     expect(document.activeElement).toBe(trigger);
+  });
+
+  it("keeps the share reminders in one stack with the other reminders", async () => {
+    serveDesktop();
+    const due: TodoReminder = {
+      key: "todo:rent:0:today",
+      todoId: "rent",
+      stage: "today",
+      title: "交物业费",
+      category: "other",
+      due: "2026-10-07",
+      scope: "shared",
+    };
+    server.use(
+      ...sharesHandlers({ received: [memberShare({ recipients: [recipient("user:owner")] })], userId: "user:owner" }),
+      http.get("/api/v1/todos/reminders", ({ response }) => response(200).json({ items: [due] })),
+    );
+    render(<App />);
+    const shares = await screen.findByRole("complementary", { name: "分享通知" });
+    const todos = await screen.findByRole("status", { name: "待办提醒" });
+    expect(within(shares).getByText("1 个收到的分享有新内容")).toBeVisible();
+    // Each in a layer of its own, one lay over the other. What holds both is the stack, which sets
+    // them one under another, and not the whole desktop.
+    let stack: HTMLElement | null = shares;
+    while (stack && !stack.contains(todos)) stack = stack.parentElement;
+    expect(stack).not.toContainElement(screen.getByRole("complementary", { name: "系统快捷栏" }));
   });
 
   it("signs out only from the account menu", async () => {
@@ -1510,6 +1651,39 @@ describe("Windows opening each other from the file manager", () => {
     expect(within(dialog).getByRole("button", { name: "分享" }).hasAttribute("disabled")).toBe(false);
     await user.click(within(dialog).getByRole("button", { name: "分享" }));
     expect(await screen.findByRole("dialog", { name: "分享给成员" })).toBeTruthy();
+  });
+
+  it("shows in the file manager where a share was saved", async () => {
+    serveDesktop();
+    const received = [memberShare({ recipients: [recipient("user:owner", { viewedAt: sharedAt, lastMessage: 0 })] })];
+    const jobs: MemberShareJob[] = [];
+    const inbox = folder("收件箱", { spaceId: ownSpace.id });
+    server.use(
+      ...sharesHandlers({ received, jobs, userId: "user:owner" }),
+      ...filesHandlers({
+        spaces: [ownSpace],
+        entries: [inbox, entry("计划.txt", { spaceId: ownSpace.id, parentId: inbox.id })],
+      }),
+      http.post("/api/v1/shares/{shareId}/save", ({ response }) => {
+        const job = saveJob({ userId: "user:owner", status: "completed", entryIds: ["e1"], completedIds: ["e1"] });
+        jobs.push(job);
+        return response(202).json(job);
+      }),
+    );
+    const user = userEvent.setup();
+    render(<App />);
+    const rail = await screen.findByRole("complementary", { name: "系统快捷栏" });
+    await user.click(within(rail).getByRole("button", { name: "打开分享" }));
+    const shares = await screen.findByRole("dialog", { name: "分享" });
+    await user.click(await within(shares).findByRole("button", { name: /Alice.*计划.txt/ }));
+    await user.click(await within(shares).findByRole("button", { name: "保存全部" }));
+    const picker = within(await screen.findByRole("dialog", { name: "保存到我的空间" }));
+    await user.click(await picker.findByRole("button", { name: "收件箱" }));
+    await waitFor(() => expect(picker.getByRole("button", { name: "保存到此文件夹" })).toBeEnabled());
+    await user.click(picker.getByRole("button", { name: "保存到此文件夹" }));
+    await user.click(await within(shares).findByRole("button", { name: "在文件管理中显示" }));
+    const manager = await screen.findByRole("dialog", { name: "文件管理" });
+    expect(await within(manager).findByRole("row", { name: /计划.txt/ })).toBeVisible();
   });
 
   it("enables file management and opens the photo library from its 图库 row", async () => {

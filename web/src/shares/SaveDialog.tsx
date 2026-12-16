@@ -5,6 +5,7 @@ import type { FileEntry, Space } from "../api.generated";
 import { createDirectory, listSpaces } from "../files/api";
 import { foldersOnly, usePickerEntries } from "../files/usePickerEntries";
 import { formatBytes } from "../lib/bytes";
+import type { TransferLocation } from "../transfers/api";
 import { type Job, requestKey, type Share, saveShare } from "./api";
 import { errorText, leaf } from "./format";
 import palette from "./palette.module.css";
@@ -62,7 +63,7 @@ export function SaveDialog({
   share: Share;
   entryIds: string[];
   onClose: () => void;
-  onSaved: (job: Job, place: string) => void;
+  onSaved: (job: Job, place: TransferLocation) => void;
 }) {
   const [spaces, setSpaces] = useState<Space[]>([]);
   const [spaceId, setSpaceId] = useState("");
@@ -111,16 +112,19 @@ export function SaveDialog({
   const { chosen, bytes } = useMemo(() => summarizeSelection(share.entries, entryIds), [share.entries, entryIds]);
   const summary = chosen.length === 1 ? leaf(chosen[0].path) : `${leaf(chosen[0]?.path ?? "")} 等 ${chosen.length} 项`;
   const space = spaces.find((item) => item.id === spaceId);
-  const place = [space ? spaceName(space) : "", ...trail.map((entry) => entry.name)].filter(Boolean).join(" / ");
   const save = async () => {
-    if (busy || loading || !spaceId) return;
+    if (busy || loading || !space) return;
     const target = { rootId: spaceId, parentId };
     const signature = JSON.stringify({ entryIds, target });
     setWorking("save");
     setError("");
     try {
       if (attempt.current?.signature !== signature) attempt.current = { signature, key: requestKey() };
-      onSaved(await saveShare(share.id, { requestId: attempt.current.key, entryIds, target }), place);
+      onSaved(await saveShare(share.id, { requestId: attempt.current.key, entryIds, target }), {
+        spaceId,
+        spaceKind: space.kind,
+        folders: trail.map(({ id, name }) => ({ id, name })),
+      });
     } catch (error) {
       setError(errorText(error));
     } finally {

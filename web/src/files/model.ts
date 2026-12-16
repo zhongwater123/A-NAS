@@ -215,8 +215,39 @@ export function fileSortLabel(sort: FileSort): string {
   return { manual: "手动排序", name: "名称", modifiedAt: "修改时间", type: "类型", sizeBytes: "大小" }[sort];
 }
 
-export function duplicateFileName(name: string): string {
-  const dot = name.lastIndexOf(".");
-  if (dot <= 0) return `${name} - 副本`;
-  return `${name.slice(0, dot)} - 副本${name.slice(dot)}`;
+// What the person answered to a paste's name conflicts; the wording and the
+// names follow the uploads' (transfers/TransferCenter.tsx).
+export type PasteConflictChoice = "skip" | "rename";
+
+const nameEncoder = new TextEncoder();
+
+// withSuffix puts suffix before a file's extension, or after a folder's whole
+// name, and shortens the rest when that would pass the 255-byte limit, as the
+// server does for uploads (internal/files/upload.go).
+function withSuffix({ name, kind }: Pick<FileEntry, "name" | "kind">, suffix: string): string {
+  const dot = kind === "file" ? name.lastIndexOf(".") : -1;
+  const extension = dot > 0 ? name.slice(dot) : "";
+  const stem = dot > 0 ? name.slice(0, dot) : name;
+  const tail = suffix + extension;
+  // encodeInto stops at a complete character. If even the first character
+  // cannot fit beside the extension, treat the entire name as a stem.
+  const remaining = 255 - nameEncoder.encode(tail).length;
+  if (remaining > 0) {
+    const { read } = nameEncoder.encodeInto(stem, new Uint8Array(remaining));
+    if (read) return stem.slice(0, read) + tail;
+  }
+  const { read } = nameEncoder.encodeInto(name, new Uint8Array(255 - nameEncoder.encode(suffix).length));
+  return name.slice(0, read) + suffix;
+}
+
+// numberedFileName is the name that keeps both: the entry's own for 0, then
+// "name (1).ext", "name (2).ext"…
+export function numberedFileName(entry: Pick<FileEntry, "name" | "kind">, number: number): string {
+  return number ? withSuffix(entry, ` (${number})`) : entry.name;
+}
+
+// duplicateFileName names a copy beside its original: "name - 副本.ext" for 0,
+// then "name - 副本 (2).ext", "name - 副本 (3).ext"…
+export function duplicateFileName(entry: Pick<FileEntry, "name" | "kind">, number: number): string {
+  return withSuffix(entry, number ? ` - 副本 (${number + 1})` : " - 副本");
 }

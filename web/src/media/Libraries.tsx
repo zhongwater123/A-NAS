@@ -31,10 +31,11 @@ import { Menu } from "./Cards";
 import { ago } from "./format";
 import styles from "./media.module.css";
 
+// The order the library dialog offers them in.
 export const kindInfo: Record<LibraryKind, { label: string; icon: ReactNode; text: string }> = {
+  mixed: { label: "混合", icon: <Layers />, text: "自动区分电影、剧集与其他视频" },
   movies: { label: "电影", icon: <Film />, text: "每个视频都是一部电影，按片名与年份识别" },
   shows: { label: "电视剧", icon: <Tv />, text: "按剧集文件夹、季与集号整理成剧" },
-  mixed: { label: "混合", icon: <Layers />, text: "自动区分电影、剧集与其他视频" },
   other: { label: "其他", icon: <Video />, text: "家庭录像、短片等，按文件名展示" },
 };
 
@@ -303,7 +304,9 @@ export function LibraryDialog({
   const usable = spaces.filter((space) => !space.viewing && (space.kind === "private" || isAdmin));
   const [step, setStep] = useState<1 | 2>(1);
   const [name, setName] = useState(library?.name ?? "");
-  const [kind, setKind] = useState<LibraryKind>(library?.kind ?? "movies");
+  // Mixed suits whatever the folders hold; any other type files every video
+  // as that one, so a show in a movie library becomes a film per episode.
+  const [kind, setKind] = useState<LibraryKind>(library?.kind ?? "mixed");
   const [spaceId, setSpaceId] = useState(
     library?.spaceId ?? usable.find((space) => space.kind === "shared")?.id ?? usable[0]?.id ?? "",
   );

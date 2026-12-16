@@ -4,7 +4,7 @@ import { APIError } from "../api/client";
 import { errorText } from "../api/errorMessages";
 import { formatYuan, parseYuan, yuanText } from "../lib/money";
 import { nameOfAccount, usePeople } from "../people/people";
-import { Modal } from "../ui/modal";
+import { Modal, ModalClose } from "../ui/modal";
 import {
   addTodo,
   CATEGORIES,
@@ -63,6 +63,14 @@ export function TodoDialog({
   const cents = amount.trim() ? parseYuan(amount) : undefined;
   const amountWrong = amount.trim() !== "" && cents === undefined;
   const ready = length > 0 && length <= TITLE_MAX && !amountWrong;
+  const fields = {
+    title: title.trim(),
+    category,
+    ...(due ? { due } : {}),
+    ...(ownerId ? { ownerId } : {}),
+    ...(cents === undefined ? {} : { amountCents: cents }),
+  };
+  const dirty = amountWrong || !sameFields(fields, todo ?? recovery?.existing ?? { title: "" });
   // Only active accounts are offered; a to-do's owner whose account was
   // disabled or is gone stays chosen, under the name it had.
   const owners = active.map((owner) => ({ id: owner.id, name: nameOfAccount(people, owner.id, owner.username) }));
@@ -73,13 +81,6 @@ export function TodoDialog({
     if (!ready || busy || needsEdit) return;
     setBusy(true);
     setProblem("");
-    const fields = {
-      title: title.trim(),
-      category,
-      ...(due ? { due } : {}),
-      ...(ownerId ? { ownerId } : {}),
-      ...(cents === undefined ? {} : { amountCents: cents }),
-    };
     try {
       if (editingTodo) onSaved(await updateTodo(editingTodo.id, { ...fields, version: editingTodo.version }), false);
       else {
@@ -115,13 +116,14 @@ export function TodoDialog({
       title={editingTodo ? "编辑待办" : "新建待办"}
       container={container}
       busy={busy}
+      dirty={dirty}
       onClose={onClose}
       footer={
         <>
           <span className={styles.tdGrow} />
-          <button type="button" className={styles.tdSecondary} onClick={onClose} disabled={busy}>
+          <ModalClose className={styles.tdSecondary} disabled={busy}>
             取消
-          </button>
+          </ModalClose>
           {!needsEdit && (
             <button type="submit" form="td-dialog-form" className={styles.tdPrimary} disabled={!ready || busy}>
               {busy ? "正在保存…" : "保存"}

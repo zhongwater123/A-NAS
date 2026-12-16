@@ -32,9 +32,13 @@ const placeKey = (place: Place) => {
 export function usePlace({
   clearSelection,
   setDrawer,
+  closePhoto,
 }: {
   clearSelection: () => void;
   setDrawer: (open: boolean) => void;
+  // Leaves the photo open over the place, also when the place stays: a
+  // toast's 查看 can be pressed in the viewer.
+  closePhoto: () => void;
 }) {
   const [place, setPlaceState] = useState<Place>();
   const [count, setCount] = useState<number>();
@@ -73,6 +77,7 @@ export function usePlace({
   const setPlace = useCallback(
     (next: Place) => {
       setDrawer(false);
+      closePhoto();
       if (placeKey(next) === (placeRef.current && placeKey(placeRef.current))) return;
       const leaving = placeRef.current;
       if (
@@ -95,7 +100,7 @@ export function usePlace({
       setImageResult(next.kind === "image" && isEncoded(next.query) ? {} : undefined);
       setQuery(next.kind === "search" ? next.query : "");
     },
-    [clearSelection, setDrawer],
+    [clearSelection, setDrawer, closePhoto],
   );
 
   return {

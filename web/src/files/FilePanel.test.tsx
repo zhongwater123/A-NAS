@@ -243,6 +243,31 @@ describe("file manager", () => {
     expect(item("b").querySelector('[aria-label="已置顶"]')).toBeNull();
   });
 
+  it("offers only commands that can work, each named where its text is hidden", async () => {
+    serve({
+      spaces: [ownSpace],
+      entries: [
+        folder("家庭", { id: "file:1", spaceId: ownSpace.id }),
+        entry("A.txt", { id: "file:2", spaceId: ownSpace.id, parentId: "file:1" }),
+      ],
+    });
+    const user = userEvent.setup();
+    renderFiles();
+    await user.dblClick(await screen.findByText("家庭"));
+    await user.click(await screen.findByText("A.txt"));
+    await user.click(screen.getByRole("button", { name: "复制" }));
+    // One file selected, one copied, inside a folder: nothing is left to wait for.
+    const buttons = [
+      screen.getByRole("button", { name: "刷新文件列表" }).parentElement!,
+      screen.getByLabelText("文件命令"),
+    ].flatMap((bar) => within(bar).getAllByRole("button"));
+    expect(buttons.filter((button) => button.hasAttribute("disabled"))).toEqual([]);
+    expect(buttons.map((button) => button.getAttribute("aria-label")).join(" ")).toBe(
+      "向上一级 刷新文件列表 新建 分享 剪切 复制 粘贴 下载 重命名 删除 切换排序方向 查看",
+    );
+    expect(buttons.filter((button) => !button.title)).toEqual([]);
+  });
+
   it("enables file management and lists only the signed-in user's spaces", async () => {
     const writes = fileWrites();
     serve({

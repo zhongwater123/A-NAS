@@ -13,10 +13,12 @@ import {
   useRef,
   useState,
 } from "react";
+import { createPortal } from "react-dom";
 import { ErrorBoundary } from "react-error-boundary";
 
 import type { FileEntry } from "../api.generated";
 import { usePeople } from "../people/people";
+import type { TransferLocation } from "../transfers/api";
 import { CodeMissing, lazyCode } from "../ui/lazyCode";
 import {
   countUnread,
@@ -51,6 +53,10 @@ interface SharesContext {
   compose: (entries: FileEntry[]) => void;
   refresh: () => void;
   thread: (focus?: Focus) => void;
+  // Where this sign-in's saves went, by job: the job itself does not say. Kept
+  // here rather than in the window, which shows one share and may be closed.
+  places: Record<string, TransferLocation>;
+  placed: (jobId: string, place: TransferLocation) => void;
 }
 const Context = createContext<SharesContext | undefined>(undefined);
 export function useShares() {
@@ -63,17 +69,28 @@ export function SharesProvider({
   active,
   windowVisible = true,
   onOpen,
+  notices,
   children,
 }: {
   userId: string;
   active: boolean;
   windowVisible?: boolean;
   onOpen: () => void;
+  // Where the toasts go: the desktop's stack of notices, which sets them under
+  // the other features'. Without one they stay where the provider is.
+  notices?: HTMLElement | null;
   children: ReactNode;
 }) {
   // A keyed inner provider makes account changes discard messages, recipients and jobs immediately.
   return (
-    <Provider key={userId} userId={userId} active={active} windowVisible={windowVisible} onOpen={onOpen}>
+    <Provider
+      key={userId}
+      userId={userId}
+      active={active}
+      windowVisible={windowVisible}
+      onOpen={onOpen}
+      notices={notices}
+    >
       {children}
     </Provider>
   );
@@ -111,12 +128,14 @@ function Provider({
   active,
   windowVisible,
   onOpen,
+  notices: noticeStack,
   children,
 }: {
   userId: string;
   active: boolean;
   windowVisible: boolean;
   onOpen: () => void;
+  notices?: HTMLElement | null;
   children: ReactNode;
 }) {
   const [queries] = useState(sharesQueryClient);
@@ -256,6 +275,13 @@ function Provider({
   const thread = useCallback((value?: Focus) => {
     currentThread.current = value;
   }, []);
+  const [places, setPlaces] = useState<Record<string, TransferLocation>>({});
+  const placed = useCallback(
+    (jobId: string, place: TransferLocation) => setPlaces((previous) => ({ ...previous, [jobId]: place })),
+    [],
+  );
+  // Rendered from here, not by the desktop, so a toast that comes or goes renders no window.
+  const stacked = (shown: ReactNode) => (noticeStack ? createPortal(shown, noticeStack) : shown);
   const dismiss = (key: string) => setToasts((previous) => previous.filter((item) => item.key !== key));
   // Toast enrichment and dismissal are local to the provider. Do not send
   // a new context value to the rail, the share window or a long conversation.
@@ -270,8 +296,10 @@ function Provider({
       compose: setDraft,
       refresh: changed,
       thread,
+      places,
+      placed,
     }),
-    [userId, inFront, pollWindow, focus, unread, open, changed, thread],
+    [userId, inFront, pollWindow, focus, unread, open, changed, thread, places, placed],
   );
   return (
     <Context.Provider value={value}>
@@ -302,77 +330,79 @@ function Provider({
           </Suspense>
         </ErrorBoundary>
       )}
-      {(toasts.length > 0 || pollError || composerFailure || summary) && (
-        <aside className={`${palette.shPalette} ${styles.shToasts}`} aria-label="分享通知" aria-live="polite">
-          {composerFailure && (
-            <div className={`${styles.shToast} ${styles.shToastPlain}`} role="alert">
-              <span className={styles.shToastMark}>
-                <Share2 />
-              </span>
-              <p>{composerFailure}</p>
-              <button className={styles.shToastClose} aria-label="关闭提示" onClick={() => setComposerFailure("")}>
-                <X />
-              </button>
-            </div>
-          )}
-          {pollError && (
-            <div className={`${styles.shToast} ${styles.shToastPlain}`} role="status">
-              <span className={styles.shToastMark}>
-                <Share2 />
-              </span>
-              <p>分享通知暂不可用：{pollError}</p>
-              <button
-                className={styles.shToastClose}
-                aria-label="关闭通知错误"
-                onClick={() => setClosedError(notices.error)}
-              >
-                <X />
-              </button>
-            </div>
-          )}
-          {summary && (
-            <SummaryToast
-              unread={summary}
-              onOpen={() => {
-                open("");
-                setSummary(undefined);
-              }}
-              onClose={() => setSummary(undefined)}
-            />
-          )}
-          {toasts
-            .slice(-3)
-            .reverse()
-            .map((toast) => (
-              <NoticeToast
-                key={toast.key}
-                toast={toast}
-                onEnrich={(value) =>
-                  setToasts((previous) =>
-                    previous.map((item) => (item.key === toast.key ? { ...item, ...value } : item)),
-                  )
-                }
+      {stacked(
+        (toasts.length > 0 || pollError || composerFailure || summary) && (
+          <aside className={`${palette.shPalette} ${styles.shToasts}`} aria-label="分享通知" aria-live="polite">
+            {composerFailure && (
+              <div className={`${styles.shToast} ${styles.shToastPlain}`} role="alert">
+                <span className={styles.shToastMark}>
+                  <Share2 />
+                </span>
+                <p>{composerFailure}</p>
+                <button className={styles.shToastClose} aria-label="关闭提示" onClick={() => setComposerFailure("")}>
+                  <X />
+                </button>
+              </div>
+            )}
+            {pollError && (
+              <div className={`${styles.shToast} ${styles.shToastPlain}`} role="status">
+                <span className={styles.shToastMark}>
+                  <Share2 />
+                </span>
+                <p>分享通知暂不可用：{pollError}</p>
+                <button
+                  className={styles.shToastClose}
+                  aria-label="关闭通知错误"
+                  onClick={() => setClosedError(notices.error)}
+                >
+                  <X />
+                </button>
+              </div>
+            )}
+            {summary && (
+              <SummaryToast
+                unread={summary}
                 onOpen={() => {
-                  open(toast.shareId, toast.kind === "message" ? toast.recipientId : undefined);
-                  dismiss(toast.key);
-                }}
-                onClose={() => dismiss(toast.key)}
-              />
-            ))}
-          {toasts.length > 3 && (
-            <div className={styles.shToastMore}>
-              <button
-                onClick={() => {
                   open("");
-                  setToasts([]);
+                  setSummary(undefined);
                 }}
-              >
-                还有 {toasts.length - 3} 条提醒
-              </button>
-              <button onClick={() => setToasts([])}>全部关闭</button>
-            </div>
-          )}
-        </aside>
+                onClose={() => setSummary(undefined)}
+              />
+            )}
+            {toasts
+              .slice(-3)
+              .reverse()
+              .map((toast) => (
+                <NoticeToast
+                  key={toast.key}
+                  toast={toast}
+                  onEnrich={(value) =>
+                    setToasts((previous) =>
+                      previous.map((item) => (item.key === toast.key ? { ...item, ...value } : item)),
+                    )
+                  }
+                  onOpen={() => {
+                    open(toast.shareId, toast.kind === "message" ? toast.recipientId : undefined);
+                    dismiss(toast.key);
+                  }}
+                  onClose={() => dismiss(toast.key)}
+                />
+              ))}
+            {toasts.length > 3 && (
+              <div className={styles.shToastMore}>
+                <button
+                  onClick={() => {
+                    open("");
+                    setToasts([]);
+                  }}
+                >
+                  还有 {toasts.length - 3} 条提醒
+                </button>
+                <button onClick={() => setToasts([])}>全部关闭</button>
+              </div>
+            )}
+          </aside>
+        ),
       )}
     </Context.Provider>
   );
