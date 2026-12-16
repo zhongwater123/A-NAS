@@ -118,6 +118,35 @@ describe("the start page", () => {
     expect(within(back).getAllByText("已导入")).toHaveLength(2);
   });
 
+  it("has 选择文件夹 right under 选择视频, each opening its own picker (M2-1, 用户 12-16)", async () => {
+    // A browser that picks folders.
+    Object.defineProperty(HTMLInputElement.prototype, "webkitdirectory", { configurable: true, value: false });
+    // Each picker opened: whether it was the folder's.
+    const opened: boolean[] = [];
+    const click = vi.spyOn(HTMLInputElement.prototype, "click").mockImplementation(function (this: HTMLInputElement) {
+      opened.push(this.hasAttribute("webkitdirectory"));
+    });
+    onTestFinished(() => {
+      click.mockRestore();
+      delete (HTMLInputElement.prototype as { webkitdirectory?: boolean }).webkitdirectory;
+      // The videos' picker waits in the page until a file is chosen (chooseFiles).
+      for (const input of document.querySelectorAll("body > input[type=file]")) input.remove();
+    });
+    render(<VideoCutPanel poll={30} />);
+    const words = await screen.findByText("把这趟旅行的视频拖到这里");
+    const panel = within(screen.getByRole("region", { name: "导入" }));
+    const videos = panel.getByRole("button", { name: "选择视频" });
+    const folder = panel.getByRole("button", { name: "选择文件夹" });
+    expect(videos.nextElementSibling).toBe(folder);
+    await userEvent.click(folder);
+    expect(opened).toEqual([true]);
+    await userEvent.click(videos);
+    expect(opened).toEqual([true, false]);
+    // Anywhere else on the empty panel opens the videos' picker (PRD M2-1 点任意处).
+    await userEvent.click(words);
+    expect(opened).toEqual([true, false, false]);
+  });
+
   it("offers no 选择文件夹 where the browser cannot pick a folder (iOS Safari, 交叉评审)", async () => {
     // jsdom has no webkitdirectory, as iOS Safari.
     render(<VideoCutPanel poll={30} />);
