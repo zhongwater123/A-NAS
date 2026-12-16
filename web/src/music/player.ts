@@ -150,6 +150,8 @@ export function usePlayer({ storageKey, tracks, ready, onPlayed, onError }: Opti
   const offset = useRef(0);
   const listened = useRef({ seconds: 0, last: 0, counted: false });
   const errors = useRef(0);
+  // The wait before an unplayable song is skipped.
+  const skip = useRef<number>(undefined);
   const reportPlayed = useEffectEvent(onPlayed);
   const reportError = useEffectEvent(onError);
 
@@ -272,6 +274,8 @@ export function usePlayer({ storageKey, tracks, ready, onPlayed, onError }: Opti
   }, [state, save]);
 
   const go = useCallback((index: number, play = true) => {
+    // Any choice of a song stands: the failed one is no longer waiting to be skipped.
+    window.clearTimeout(skip.current);
     wantPlay.current = play;
     resumeAt.current = 0;
     setGeneration((value) => value + 1);
@@ -365,9 +369,10 @@ export function usePlayer({ storageKey, tracks, ready, onPlayed, onError }: Opti
       errors.current += 1;
       // Skip an unplayable file, but stop rather than spin through a queue
       // that cannot play at all.
-      if (wantPlay.current && errors.current < 3 && stateRef.current.queue.length > 1)
-        window.setTimeout(() => next(true), 1200);
-      else {
+      if (wantPlay.current && errors.current < 3 && stateRef.current.queue.length > 1) {
+        window.clearTimeout(skip.current);
+        skip.current = window.setTimeout(() => next(true), 1200);
+      } else {
         wantPlay.current = false;
         setPlaying(false);
       }
@@ -394,6 +399,7 @@ export function usePlayer({ storageKey, tracks, ready, onPlayed, onError }: Opti
   // Closing the window stops the music.
   useEffect(
     () => () => {
+      window.clearTimeout(skip.current);
       save();
       // A remount, as StrictMode does in development, loads the track again
       // where it was.

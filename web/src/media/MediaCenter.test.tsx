@@ -629,6 +629,10 @@ describe("MediaCenter", () => {
     render(<MediaCenter userId="user:admin" isAdmin />);
     await user.click(await screen.findByRole("button", { name: "新建媒体库" }));
     const dialog = await screen.findByRole("dialog", { name: "新建媒体库" });
+    // Nor is a type: the one that tells films, shows and home videos apart is chosen.
+    const kinds = within(dialog).getAllByRole("radio");
+    expect(kinds[0].textContent).toContain("混合");
+    expect(kinds.map((kind) => kind.getAttribute("aria-checked"))).toEqual(["true", "false", "false", "false"]);
     // A name is not needed to go on.
     await user.click(within(dialog).getByRole("button", { name: "下一步" }));
 
@@ -645,10 +649,16 @@ describe("MediaCenter", () => {
     await waitFor(() => expect(creates.sent).toHaveLength(1));
     expect(creates.sent[0].input).toEqual({
       name: "电影",
-      kind: "movies",
+      kind: "mixed",
       folderIds: ["file:movies"],
       spaceId: "space:shared",
     });
+  });
+
+  it("keeps the type of a library being edited", async () => {
+    render(<LibraryDialog library={library} spaces={[sharedSpace]} isAdmin onClose={vi.fn()} onSaved={vi.fn()} />);
+    const dialog = await screen.findByRole("dialog", { name: "编辑媒体库" });
+    expect(within(dialog).getByRole("radio", { checked: true }).textContent).toContain("电影");
   });
 
   it("takes files dropped on the home page into an upload instead of letting the browser open them", async () => {
@@ -1233,6 +1243,74 @@ describe("MediaCenter", () => {
         movieLists().some((query) => query.get("sort") === "name" && query.get("library") === "library:kids"),
       ).toBe(true),
     );
+  });
+
+  it("asks before marking a whole show forgets how far it was watched", async () => {
+    const seen = { position: 0, duration: 2700, watched: true };
+    const half = { position: 900, duration: 2700, watched: false };
+    const blossoms = (...progress: Array<typeof seen | undefined>): ShowDetail => ({
+      ...show,
+      episodes: progress.length,
+      watchedEpisodes: progress.filter((item) => item?.watched).length,
+      collections: [],
+      seasonList: [
+        {
+          number: 1,
+          episodes: progress.map((item, index) => ({
+            id: `video:blossoms-${index + 1}`,
+            season: 1,
+            episode: index + 1,
+            title: `第 ${index + 1} 集`,
+            addedAt: "2026-10-08T00:00:00Z",
+            artwork: art,
+            duration: 2700,
+            progress: item,
+          })),
+        },
+      ],
+    });
+    const shows = [blossoms(undefined, undefined, undefined)];
+    const marks: Array<{ titleId: string; watched: boolean }> = [];
+    serve([library], { shows });
+    server.use(
+      http.put("/api/v1/media/titles/{titleId}/watched", async ({ params, request, response }) => {
+        const { watched } = await request.json();
+        marks.push({ titleId: params.titleId, watched });
+        shows[0] = watched ? blossoms(seen, seen, seen) : blossoms(undefined, undefined, undefined);
+        return response(204).empty();
+      }),
+    );
+    const user = userEvent.setup();
+    render(<MediaCenter userId="user:admin" isAdmin />);
+    const recent = await screen.findByRole("region", { name: "最近添加" });
+
+    // Half an episode is all there is to lose; only the episodes know of it.
+    shows[0] = blossoms(half, undefined, undefined);
+    await user.click(within(recent).getByRole("button", { name: "繁花的更多操作" }));
+    await user.click(await screen.findByRole("menuitem", { name: "标记为已看" }));
+    let question = await screen.findByRole("dialog", { name: "把“繁花”全部标记为已看？" });
+    expect(question.textContent).toContain("共 3 集，1 集看到一半。标记后 3 集都算已看，现在的观看进度不能恢复。");
+    await user.click(within(question).getByRole("button", { name: "取消" }));
+    expect(marks).toEqual([]);
+
+    shows[0] = blossoms(seen, half, undefined);
+    await user.click(within(recent).getByRole("button", { name: "打开繁花" }));
+    await user.click(await screen.findByRole("button", { name: "全部标记为已看" }));
+    question = await screen.findByRole("dialog", { name: "把“繁花”全部标记为已看？" });
+    expect(question.textContent).toContain("共 3 集，已看 1 集，1 集看到一半。");
+    await user.click(within(question).getByRole("button", { name: "全部标记为已看" }));
+    await waitFor(() => expect(marks).toEqual([{ titleId: show.id, watched: true }]));
+
+    await user.click(await screen.findByRole("button", { name: "全部标记为未看" }));
+    question = await screen.findByRole("dialog", { name: "把“繁花”全部标记为未看？" });
+    expect(question.textContent).toContain("3 集的已看记录会清除，不能恢复。");
+    await user.click(within(question).getByRole("button", { name: "全部标记为未看" }));
+    await waitFor(() => expect(marks).toHaveLength(2));
+
+    // Nothing watched, nothing to lose.
+    await user.click(await screen.findByRole("button", { name: "全部标记为已看" }));
+    await waitFor(() => expect(marks).toHaveLength(3));
+    expect(screen.queryByRole("dialog")).toBeNull();
   });
 
   it("picks another episode or another film without leaving the player", async () => {

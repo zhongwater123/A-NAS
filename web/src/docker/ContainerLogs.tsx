@@ -37,7 +37,9 @@ export function ContainerLogs({ item }: { item: ContainerSummary }) {
         if (!(error instanceof DOMException && error.name === "AbortError")) setFailure("无法读取日志");
       })
       .finally(() => {
-        if (active.current === controller) setLoading(false);
+        if (active.current !== controller) return;
+        active.current = undefined;
+        setLoading(false);
       });
   }, [item.id, tail]);
   const load = useCallback(() => {
@@ -59,7 +61,9 @@ export function ContainerLogs({ item }: { item: ContainerSummary }) {
   useEffect(() => {
     if (!follow) return;
     const timer = window.setInterval(() => {
-      if (!document.hidden) void load();
+      // A read slower than the interval is left to finish: starting again each
+      // time would never show a line.
+      if (!document.hidden && !active.current) void load();
     }, logFollowInterval);
     return () => window.clearInterval(timer);
   }, [follow, load]);

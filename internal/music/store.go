@@ -41,6 +41,13 @@ func (s *Store) Close() error { return s.db.Close() }
 var databaseSchema = sqlitedb.Schema{
 	Name:     "music.db",
 	Baseline: sqlitedb.Statements(schema),
+	Steps: []sqlitedb.Step{{
+		// A page of albums asks for every cover on it, and each request checks
+		// that a track of the member's library has it (CoverPath).
+		Up: `CREATE INDEX tracks_embedded_cover ON tracks(embedded_cover) WHERE embedded_cover <> '';
+CREATE INDEX tracks_folder_cover ON tracks(folder_cover) WHERE folder_cover <> '';`,
+		Down: "DROP INDEX tracks_embedded_cover; DROP INDEX tracks_folder_cover;",
+	}},
 }
 
 const schema = `

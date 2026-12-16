@@ -141,7 +141,14 @@ describe("剪辑中心：新建项目", () => {
     const region = await openNew();
     expect(await within(region).findByRole("button", { name: /从我的图库选/ })).toBeInTheDocument();
     expect(within(region).queryByRole("button", { name: /bob/ })).not.toBeInTheDocument();
-    await userEvent.click(within(region).getByRole("button", { name: /从共享图库选/ }));
+    const choose = within(region).getByRole("button", { name: /从共享图库选/ });
+    await userEvent.click(choose);
+    await screen.findByRole("dialog", { name: "从共享图库选视频" });
+    // Escape leaves the choosing, and the focus is back where it was.
+    await userEvent.keyboard("{Escape}");
+    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+    await waitFor(() => expect(choose).toHaveFocus());
+    await userEvent.click(choose);
     const picker = await screen.findByRole("dialog", { name: "从共享图库选视频" });
     await userEvent.click(await within(picker).findByRole("button", { name: "查看 photo:clip.mp4" }));
     expect(within(picker).queryByRole("button", { name: "查看 photo:still.jpg" })).not.toBeInTheDocument();

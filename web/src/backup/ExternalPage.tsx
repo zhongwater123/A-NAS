@@ -10,6 +10,7 @@ export function ExternalPage() {
   const { navigate, spaces, data } = useBackup();
   const incomplete = spaces.some((space) => protectionReadState(data[space.id]) !== "ready");
   const allScheduled = !incomplete && spaces.length > 0 && spaces.every((space) => data[space.id]?.schedule?.enabled);
+  const allHaveSnapshots = spaces.every((space) => data[space.id]?.snapshots?.length);
   return (
     <div className={`${styles.bkPage} bk-external-page`}>
       <header className={styles.bkPageHead}>
@@ -116,7 +117,7 @@ export function ExternalPage() {
           <h4>在此之前</h4>
           <p>
             {allScheduled
-              ? "请把重要的照片和文档另外复制一份到电脑或外接设备上。每个空间都已开启定时快照，误删的文件可以找回。"
+              ? `请把重要的照片和文档另外复制一份到电脑或外接设备上。每个空间都已开启定时快照${allHaveSnapshots ? "，误删的文件可以找回" : ""}。`
               : incomplete
                 ? "部分空间的快照保护状态暂未确认。请把重要的照片和文档另外复制一份到电脑或外接设备上。"
                 : "请把重要的照片和文档另外复制一份到电脑或外接设备上，并为每个空间开启定时快照。"}

@@ -51,7 +51,7 @@ until ssh -o ServerAliveInterval=30 "$host" \
 
 不要用 `pgrep -f` 判断任务是否还在：远端的 `bash -c` 自己的命令行里就带着那个名字，循环永远不会结束。
 
-要中途停掉，杀整个进程组：`ssh "$host" "kill -- -\$(cat ~/$dir/pid)"`。`setsid` 让这个进程号同时是进程组号；只杀 `bash run.sh` 一个进程，make 与测试进程会成为孤儿留下来（2026-11-26 试过）。
+要中途停掉，杀整个会话：`ssh "$host" "pkill -s \$(cat ~/$dir/pid)"`。`setsid` 让这个进程号同时是会话号。不要用 `kill -- -<进程号>` 杀进程组：脚本里的 `timeout` 自成一个进程组，门禁会留下来继续占着槽位（2026-12-16 实测）；只杀 `bash run.sh` 一个进程，make 与测试进程也会成为孤儿（2026-11-26 试过）。
 
 **3. 取结果并清理：**
 

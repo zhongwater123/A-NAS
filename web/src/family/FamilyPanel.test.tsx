@@ -588,6 +588,119 @@ describe("FamilyPanel", () => {
     expect(await screen.findByText("第一次自己翻身", { selector: "blockquote" })).toBeTruthy();
   });
 
+  it("clears the line at the top once the dialog it continued in saved the entry", async () => {
+    let added: FamilyRecordInput | undefined;
+    const before = familyRecord();
+    const written = familyRecord({ id: "rec_more", text: "带了照片的日志", authorId: "user:mom", authorName: "mom" });
+    server.use(
+      ...familyHandlers({ records: [before] }),
+      http.post("/api/v1/family/babies/{babyId}/records", async ({ request, response }) => {
+        added = await request.json();
+        return response(201).json(written);
+      }),
+    );
+    render(<FamilyPanel userId="user:mom" onShowPhoto={vi.fn()} />);
+    const line = await screen.findByRole("textbox", { name: "写日志" });
+    await userEvent.type(line, "带了照片的日志");
+
+    // Giving up on the photos leaves what was written.
+    await userEvent.click(screen.getByRole("button", { name: "加照片" }));
+    let dialog = await screen.findByRole("dialog", { name: "记录日志" });
+    await userEvent.click(within(dialog).getByRole("button", { name: "取消" }));
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    expect(line).toHaveValue("带了照片的日志");
+
+    await userEvent.click(screen.getByRole("button", { name: "加照片" }));
+    dialog = await screen.findByRole("dialog", { name: "记录日志" });
+    server.use(
+      http.get("/api/v1/family/babies/{babyId}/records", ({ response }) =>
+        response(200).json({ records: [written, before] }),
+      ),
+    );
+    await userEvent.click(within(dialog).getByRole("button", { name: "保存" }));
+    await waitFor(() => expect(added?.text).toBe("带了照片的日志"));
+    expect(await screen.findByText("带了照片的日志", { selector: "blockquote" })).toBeTruthy();
+    expect(line).toHaveValue("");
+  });
+
+  it("takes the height typed right after the measurement dialog opens", async () => {
+    server.use(...familyHandlers());
+    render(<FamilyPanel userId="user:mom" onShowPhoto={vi.fn()} />);
+    await userEvent.click(await screen.findByRole("button", { name: "身高体重" }));
+    const dialog = await screen.findByRole("dialog", { name: "记录身高体重" });
+    await userEvent.keyboard("71.5");
+    expect(within(dialog).getByRole("spinbutton", { name: "身长 / 身高（cm）" })).toHaveValue(71.5);
+  });
+
+  it("asks before a journal that was not saved is given up", async () => {
+    server.use(...familyHandlers({ records: [familyRecord()] }));
+    render(<FamilyPanel userId="user:mom" onShowPhoto={vi.fn()} />);
+    const composer = async () => {
+      await userEvent.click(await screen.findByRole("button", { name: "日志" }));
+      return screen.findByRole("dialog", { name: "记录日志" });
+    };
+    let dialog = await composer();
+    await userEvent.click(within(dialog).getByRole("button", { name: "取消" }));
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+
+    dialog = await composer();
+    const text = within(dialog).getByRole("textbox", { name: "内容" });
+    await userEvent.type(text, "写了一大段");
+    await userEvent.click(within(dialog).getByRole("button", { name: "取消" }));
+    await userEvent.click(await screen.findByRole("button", { name: "继续编辑" }));
+    expect(text).toHaveValue("写了一大段");
+
+    // Photos chosen are lost with the dialog too.
+    await userEvent.clear(text);
+    const photo = new File(["x"], "公园.jpg", { type: "image/jpeg" });
+    fireEvent.drop(within(dialog).getByRole("button", { name: "选择或拖入文件" }), {
+      dataTransfer: { files: [photo], types: ["Files"] },
+    });
+    await userEvent.click(within(dialog).getByRole("button", { name: "关闭" }));
+    await userEvent.click(await screen.findByRole("button", { name: "放弃" }));
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+  });
+
+  it("asks before a new baby that was not added is given up", async () => {
+    server.use(...familyHandlers());
+    render(<FamilyPanel userId="user:mom" onShowPhoto={vi.fn()} />);
+    await userEvent.click(await screen.findByRole("button", { name: "添加宝宝" }));
+    const dialog = await screen.findByRole("dialog", { name: "添加宝宝" });
+    await userEvent.type(within(dialog).getByRole("textbox", { name: "姓名" }), "李豆豆");
+    await userEvent.keyboard("{Escape}");
+    expect(await screen.findByRole("alertdialog", { name: "放弃未保存的内容？" })).toBeTruthy();
+    await userEvent.keyboard("{Escape}");
+    await waitFor(() => expect(screen.queryByRole("alertdialog")).toBeNull());
+    expect(within(dialog).getByRole("textbox", { name: "姓名" })).toHaveValue("李豆豆");
+  });
+
+  it("keeps every photo chosen after the first, though the picker empties its list", async () => {
+    server.use(...familyHandlers());
+    render(<FamilyPanel userId="user:mom" onShowPhoto={vi.fn()} />);
+    await userEvent.click(await screen.findByRole("button", { name: "日志" }));
+    const dialog = await screen.findByRole("dialog", { name: "记录日志" });
+    await userEvent.type(within(dialog).getByRole("textbox", { name: "内容" }), "公园");
+    const picker = dialog.querySelector<HTMLInputElement>("input[type=file]")!;
+    // Browsers clear the same FileList when the input's value is emptied;
+    // jsdom and user-event leave the one they handed out as it was.
+    const choose = (name: string) => {
+      const list = [new File(["clip"], name, { type: "video/mp4" })];
+      Object.defineProperty(picker, "files", { configurable: true, get: () => list });
+      Object.defineProperty(picker, "value", {
+        configurable: true,
+        get: () => "",
+        set: () => {
+          list.length = 0;
+        },
+      });
+      fireEvent.change(picker);
+    };
+    choose("滑梯.mp4");
+    choose("秋千.mp4");
+    expect(await within(dialog).findByText("滑梯.mp4")).toBeTruthy();
+    expect(within(dialog).getByText("秋千.mp4")).toBeTruthy();
+  });
+
   it("starts a photo record from files dropped on the channel", async () => {
     server.use(...familyHandlers());
     render(<FamilyPanel userId="user:mom" onShowPhoto={vi.fn()} />);
@@ -759,6 +872,17 @@ describe("FamilyPanel", () => {
     server.use(...familyHandlers({ overview: familyOverview({ babies: [] }) }));
     render(<FamilyPanel userId="user:mom" onShowPhoto={vi.fn()} />);
     expect(await screen.findByRole("heading", { name: "还没有宝宝" })).toBeTruthy();
+  });
+
+  it.each([
+    ["2026-10-01", "距满月还有 20 天"],
+    ["2025-11-01", "距周岁还有 20 天"],
+    ["2024-11-01", "距 2 岁生日还有 20 天"],
+  ])("counts down to the next big day of a baby born on %s", async (birthDate, said) => {
+    server.use(...familyHandlers({ overview: familyOverview({ babies: [familyBaby({ birthDate })] }) }));
+    render(<FamilyPanel userId="user:mom" onShowPhoto={vi.fn()} />);
+    const side = await screen.findByRole("complementary", { name: "小米粒的资料" });
+    expect(side.textContent).toContain(said);
   });
 
   it("folds the vaccine ages already done in the booklet", async () => {

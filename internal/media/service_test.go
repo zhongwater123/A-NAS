@@ -580,6 +580,41 @@ func TestPlaybackExplainsWhyTheOriginalDoesNotPlay(t *testing.T) {
 	}
 }
 
+// A subtitle file added or replaced after another was watched is the one the
+// player gets: the video's own time does not change with it.
+func TestSubtitlesFollowTheirOwnFiles(t *testing.T) {
+	env := newTestEnv(t, &fakeProcessor{})
+	env.write(t, env.shared, "电影/Heat (1995).mkv", video("matroska,webm", "h264", "aac", 1080, 10200))
+	env.write(t, env.shared, "电影/Heat (1995).en.srt", "first")
+	library := env.library(t, env.admin, env.shared, LibraryMovies, "电影")
+	env.media.processPending(withSessions(t, env))
+	movies, _ := env.media.Titles(env.ctx, env.bob, TitleQuery{Category: "movie"})
+	id := movies.Items[0].ID
+	read := func(want string) {
+		t.Helper()
+		if err := env.media.Scan(env.ctx, env.admin, library.ID); err != nil {
+			t.Fatal(err)
+		}
+		data, err := env.media.Subtitle(env.ctx, env.bob, id, "x0")
+		if err != nil || !strings.HasSuffix(string(data), want) {
+			t.Fatalf("Subtitle() = %q, %v; want %q", data, err, want)
+		}
+	}
+	read("first")
+	// An earlier name takes the first place in the list.
+	// Replacing a file in place can keep both its size and the whole second.
+	const path = "电影/Heat (1995).chs.srt"
+	second := time.Now().Truncate(time.Second)
+	for i, text := range []string{"added", "other"} {
+		env.write(t, env.shared, path, text)
+		stamp := second.Add(time.Duration(i+1) * 100 * time.Millisecond)
+		if err := os.Chtimes(filepath.Join(env.spaceRoot(env.shared), path), stamp, stamp); err != nil {
+			t.Fatal(err)
+		}
+		read(text)
+	}
+}
+
 func TestStreamsSubtitlesAndArtworkGoThroughTheProcessor(t *testing.T) {
 	processor := &fakeProcessor{}
 	env := newTestEnv(t, processor)

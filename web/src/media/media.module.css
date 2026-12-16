@@ -788,6 +788,9 @@
 .mc-home-rows {
   position: relative;
   display: grid;
+  /* An automatic column is as wide as its longest shelf, which then has
+     nothing left to scroll. */
+  grid-template-columns: minmax(0, 1fr);
   gap: 6px;
   margin-top: -26px;
 }

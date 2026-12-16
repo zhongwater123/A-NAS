@@ -5,6 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { FileEntry } from "../api.generated";
 import * as settingsApi from "../settings/api";
 import * as api from "./api";
+import { announceRestored } from "./changes";
 import { useFileListing } from "./useFileListing";
 
 const entry = (id: string): FileEntry => ({
@@ -126,6 +127,27 @@ describe("file listing request lifetime", () => {
     });
     await waitFor(() => expect(api.listEntries).toHaveBeenCalledTimes(3));
     expect(api.listEntries).toHaveBeenLastCalledWith("space:a", "folder:b", expect.any(AbortSignal));
+  });
+
+  it("reads the open folder once after files are put back into its space", async () => {
+    const { result } = renderHook(() => useFileListing());
+    await waitFor(() => expect(result.current.listingFresh).toBe(true));
+    vi.mocked(api.listEntries).mockResolvedValue([entry("restored")]);
+    vi.useFakeTimers();
+    try {
+      act(() => announceRestored("space:b"));
+      await act(() => vi.advanceTimersByTimeAsync(1000));
+      expect(api.listEntries).toHaveBeenCalledTimes(1);
+      act(() => {
+        announceRestored("space:a");
+        announceRestored("space:a");
+      });
+      await act(() => vi.advanceTimersByTimeAsync(1000));
+      expect(api.listEntries).toHaveBeenCalledTimes(2);
+      expect(result.current.entries.map((item) => item.id)).toEqual(["restored"]);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("cancels the old refresh and keeps the newest result for the same folder", async () => {

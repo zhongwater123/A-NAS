@@ -3,6 +3,7 @@ package updater
 import (
 	"bufio"
 	"bytes"
+	"cmp"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -43,6 +44,11 @@ const (
 // bootWait is how long a run after a restart waits for systemd to reach
 // boot-complete.target, which the boot health check holds back.
 const bootWait = 15 * time.Minute
+
+// downloadStall is how long a download may bring no byte before the run gives
+// up. The next run continues from what is on disk; waiting would hold the
+// updates until systemd ends this one after two hours.
+const downloadStall = 2 * time.Minute
 
 // ImageService carries out requests on a device that runs the A-NAS image
 // (ADR 0034 decision 2, docs/specs/system-update.md). A release there is a
@@ -103,6 +109,8 @@ type ImageService struct {
 	// BootWait is how long a run after a restart waits for the boot to
 	// complete; 0 is bootWait.
 	BootWait time.Duration
+	// Stall is how long a download may bring no byte; 0 is downloadStall.
+	Stall time.Duration
 }
 
 // NewImageService is the service with the device's paths and the address in
@@ -784,6 +792,11 @@ func (s *ImageService) get(ctx context.Context, name, target string, size int64,
 	if err != nil {
 		return err
 	}
+	stall := cmp.Or(s.Stall, downloadStall)
+	ctx, cancel := context.WithCancelCause(ctx)
+	defer cancel(nil)
+	stalled := time.AfterFunc(stall, func() { cancel(fmt.Errorf("no data for %s", stall)) })
+	defer stalled.Stop()
 	request, err := http.NewRequestWithContext(ctx, http.MethodGet, strings.TrimSuffix(address, "/")+"/"+name, nil)
 	if err != nil {
 		return err
@@ -793,7 +806,7 @@ func (s *ImageService) get(ctx context.Context, name, target string, size int64,
 	}
 	response, err := s.HTTP.Do(request)
 	if err != nil {
-		return fmt.Errorf("download %s: %w", name, err)
+		return fmt.Errorf("download %s: %w", name, cmp.Or(context.Cause(ctx), err))
 	}
 	defer func() { _ = response.Body.Close() }()
 	flags := os.O_CREATE | os.O_WRONLY | os.O_TRUNC
@@ -817,12 +830,16 @@ func (s *ImageService) get(ctx context.Context, name, target string, size int64,
 	reader := io.LimitReader(response.Body, limit)
 	written := offset
 	_, err = io.Copy(out, &progressReader{reader: reader, add: func(n int) {
+		stalled.Reset(stall)
 		written += int64(n)
 		if progress != nil {
 			progress(written)
 		}
 	}})
-	if err == nil {
+	stalled.Stop()
+	if err != nil {
+		err = cmp.Or(context.Cause(ctx), err)
+	} else {
 		err = out.Sync()
 	}
 	if closeErr := out.Close(); err == nil {
