@@ -4,6 +4,7 @@
 
 ## 索引
 
+- [2026-12-16：AI Worker 恢复测试偶尔多算一个描述符](2026-12-16-worker-recovery-socket-count.md)
 - [2026-12-16：全量包清单读取失败引发误回退](2026-12-16-interrupted-install-package-list.md)
 - [2026-12-15：读取容器日志拖延安装失败后的回滚](2026-12-15-app-logs-delay-rollback.md)
 - [2026-12-06：向量索引的就绪脚本把启动中的 Qdrant 当成已退出](2026-12-06-vector-readiness-takes-a-starting-qdrant-for-exited.md)
