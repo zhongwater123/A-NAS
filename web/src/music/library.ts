@@ -237,6 +237,17 @@ export type PinyinMatch = (text: string, query: string) => boolean;
 
 const normalize = (value = "") => value.normalize("NFKC").toLocaleLowerCase("zh-CN");
 const hasHan = (value: string) => /\p{Script=Han}/u.test(value);
+const pinyinText = /^[a-z\s]+$/;
+
+function searchTerms(rawQuery: string) {
+  const query = normalize(rawQuery.trim());
+  return { query, words: query.split(/\s+/) };
+}
+
+// A single word can need pinyin even if the others match by text.
+export function canMatchPinyin(rawQuery: string): boolean {
+  return searchTerms(rawQuery).words.some((word) => pinyinText.test(word));
+}
 
 // matchScore ranks how well text matches a query: 0 is no match.
 function matchScore(text: string | undefined, query: string, pinyin?: PinyinMatch): number {
@@ -245,7 +256,7 @@ function matchScore(text: string | undefined, query: string, pinyin?: PinyinMatc
   if (value === query) return 4;
   if (value.startsWith(query)) return 3;
   if (value.includes(query)) return 2;
-  if (pinyin && /^[a-z\s]+$/.test(query) && hasHan(text) && pinyin(text, query.replace(/\s+/g, ""))) return 1;
+  if (pinyin && pinyinText.test(query) && hasHan(text) && pinyin(text, query.replace(/\s+/g, ""))) return 1;
   return 0;
 }
 
@@ -258,9 +269,8 @@ export interface SearchResults {
 // search matches every word of the query against titles, artists and albums,
 // by text or, for Hanzi, by pinyin, and orders closer matches first.
 export function search(index: LibraryIndex, rawQuery: string, pinyin?: PinyinMatch): SearchResults {
-  const query = normalize(rawQuery.trim());
+  const { query, words } = searchTerms(rawQuery);
   if (!query) return { tracks: [], albums: [], artists: [] };
-  const words = query.split(/\s+/);
   const scoreAll = (fields: Array<string | undefined>, weights: number[]) => {
     let total = 0;
     for (const word of words) {

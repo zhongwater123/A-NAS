@@ -41,6 +41,7 @@ import {
 import { type Music, MusicContext, type Place } from "./context";
 import {
   buildIndex,
+  canMatchPinyin,
   formatDuration,
   type PinyinMatch,
   qualityOf,
@@ -163,7 +164,7 @@ export function MusicPanel({ userId, onOpenFiles }: Props) {
     "title",
   );
   const [searches, setSearches] = useStoredState<string[]>(`a-nas.music.${userId}.searches`, []);
-  const [pinyin, setPinyin] = useState<PinyinMatch>();
+  const [pinyinState, setPinyin] = useState<{ userId: string; value: PinyinMatch | "failed" }>();
   const { prompt, confirm, dialog } = useDialogs();
   const { toast, element: toasts } = useToasts();
   const appRef = useRef<HTMLDivElement>(null);
@@ -472,22 +473,30 @@ export function MusicPanel({ userId, onOpenFiles }: Props) {
     rescan();
   };
 
-  // Search loads pinyin matching the first time it is used.
+  // Typing another eligible word reuses the same in-flight load. A failure
+  // leaves text search available; only the retry button starts another load.
   const searching = place.kind === "search";
+  const needsPinyin = searching && canMatchPinyin(query);
+  const pinyin = pinyinState?.userId === userId ? pinyinState.value : undefined;
   useEffect(() => {
-    if (!searching || pinyin) return;
+    if (!needsPinyin || pinyin) return;
     let live = true;
     loadPinyin().then(
       (match) => {
-        if (live) setPinyin(() => match);
+        if (live) setPinyin({ userId, value: match });
       },
-      () => undefined,
+      () => {
+        if (live) setPinyin({ userId, value: "failed" });
+      },
     );
     return () => {
       live = false;
     };
-  }, [searching, pinyin]);
-  const results = useMemo(() => search(index, deferredQuery, pinyin), [index, deferredQuery, pinyin]);
+  }, [needsPinyin, pinyin, userId]);
+  const matcher = pinyin === "failed" ? undefined : pinyin;
+  const results = useMemo(() => search(index, deferredQuery, matcher), [index, deferredQuery, matcher]);
+  const pinyinStatus =
+    needsPinyin && query === deferredQuery && typeof pinyin !== "function" ? (pinyin ?? "loading") : undefined;
   useEffect(() => {
     const term = query.trim();
     if (!term || !searching) return;
@@ -664,7 +673,8 @@ export function MusicPanel({ userId, onOpenFiles }: Props) {
             onInput={setQuery}
             results={results}
             history={searches}
-            pinyinReady={Boolean(pinyin)}
+            pinyinStatus={pinyinStatus}
+            onRetryPinyin={() => setPinyin(undefined)}
             onPick={(term) => {
               setQuery(term);
               searchRef.current?.focus();
