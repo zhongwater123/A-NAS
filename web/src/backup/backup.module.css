@@ -1593,6 +1593,17 @@
 .bk-schedule-summary p {
   color: var(--bk-ink-2);
 }
+.bk-schedule-review {
+  width: 100%;
+  border-collapse: collapse;
+  text-align: left;
+  color: var(--bk-ink-2);
+}
+.bk-schedule-review :is(th, td) {
+  padding: 5px 8px 5px 0;
+  border-bottom: 1px solid var(--bk-line);
+  text-align: left;
+}
 .bk-row {
   display: grid;
   grid-template-columns: 52px minmax(0, 1fr);
