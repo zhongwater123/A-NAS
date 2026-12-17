@@ -120,9 +120,7 @@ export function Sidebar({
           {link({ kind: "recent" }, <Clock3 />, "最近播放", is("recent"))}
           <DropLink
             active={is("favorites")}
-            onDrop={(ids) => {
-              for (const id of ids) if (!music.favorites.has(id)) music.toggleFavorite(id);
-            }}
+            onDrop={(ids) => music.markFavorites(ids, true)}
             onClick={() => onPlace({ kind: "favorites" })}
           >
             <Heart />

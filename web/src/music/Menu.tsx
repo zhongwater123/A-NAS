@@ -131,9 +131,7 @@ export function TrackMenu({ menu, onClose, onRemoveFromPlaylist, onInfo }: Props
       {item(
         allFavorite ? <HeartOff /> : <Heart />,
         allFavorite ? "取消收藏" : ids.length > 1 ? `收藏这 ${ids.length} 首` : "收藏",
-        () => {
-          for (const id of ids) if (music.favorites.has(id) === allFavorite) music.toggleFavorite(id);
-        },
+        () => music.markFavorites(ids, !allFavorite),
       )}
       {single && <hr />}
       {single && item(<Disc3 />, "查看专辑", () => music.open({ kind: "album", id: single.albumId }))}
