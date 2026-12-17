@@ -1324,13 +1324,12 @@ describe("BackupCenter", () => {
 
   it("does not report a complete search when one space is unavailable and the other has no match", async () => {
     let sharedOffline = true;
-    let personalOffline = false;
     const searched: string[] = [];
     serve();
     server.use(
       http.get("/api/v1/spaces/{spaceId}/snapshot-search", ({ params, response }) => {
         searched.push(params.spaceId);
-        return (params.spaceId === shared.id && sharedOffline) || (params.spaceId === personal.id && personalOffline)
+        return params.spaceId === shared.id && sharedOffline
           ? HttpResponse.error()
           : response(200).json({ items: [], truncated: false });
       }),
@@ -1343,16 +1342,15 @@ describe("BackupCenter", () => {
     expect(screen.queryByText("没有找到“合同”")).toBeNull();
     expect(screen.getByText("在已查找的空间中没有找到“合同”")).toBeTruthy();
 
-    personalOffline = true;
     await user.click(screen.getByRole("button", { name: "重试查找" }));
-    expect(await screen.findByRole("alert")).toHaveTextContent("网络连接中断，请检查网络后重试");
+    await waitFor(() => expect(searched).toHaveLength(3));
+    expect(await screen.findByText(/共享空间暂时无法查找/)).toBeTruthy();
     expect(screen.queryByText("没有找到“合同”")).toBeNull();
-    personalOffline = false;
     sharedOffline = false;
     await user.click(screen.getByRole("button", { name: "重试查找" }));
     expect(await screen.findByText("没有找到“合同”")).toBeTruthy();
     expect(screen.queryByText(/共享空间暂时无法查找/)).toBeNull();
-    expect(searched.sort()).toEqual([personal.id, personal.id, personal.id, shared.id, shared.id, shared.id]);
+    expect(searched.sort()).toEqual([personal.id, shared.id, shared.id, shared.id]);
   });
 
   it("does not say all files are present when only the newest snapshots were compared", async () => {

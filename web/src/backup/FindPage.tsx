@@ -1,6 +1,8 @@
+import type { QueryClient } from "@tanstack/react-query";
 import { ArchiveRestore, ChevronRight, Download, FileSearch, History, Layers, Search, X } from "lucide-react";
-import { ReactNode, useEffect, useMemo, useState } from "react";
+import { type ReactNode, useState } from "react";
 
+import { watchSession } from "../api/client";
 import type { Space } from "../api.generated";
 import { formatBytes } from "../lib/bytes";
 import { spaceLabel } from "../lib/spaces";
@@ -9,7 +11,6 @@ import workspaceStyles from "../ui/workspace.module.css";
 import {
   listRemovedEntries,
   messageOf,
-  type RemovedEntry,
   type SnapshotMatch,
   type SnapshotVersion,
   searchSnapshots,
@@ -17,32 +18,12 @@ import {
 } from "./api";
 import { useBackup } from "./BackupCenter";
 import styles from "./backup.module.css";
+import { type FindProgress, type FindScope, useFindReads } from "./findReads";
 import { formatCount, formatDateTime, formatDay } from "./format";
 import { snapshotTitle } from "./SnapshotsPage";
 
 const collapsedVersions = 3;
 const allSpaces = "all";
-
-interface Found<T> {
-  space: Space;
-  item: T;
-}
-
-// gather asks every space in scope and keeps what the reachable ones return:
-// one space being unavailable should not hide the others' results.
-async function gather<T>(spaces: Space[], load: (space: Space) => Promise<{ items: T[]; truncated: boolean }>) {
-  const settled = await Promise.allSettled(spaces.map(async (space) => ({ space, ...(await load(space)) })));
-  const reached = settled.flatMap((result) => (result.status === "fulfilled" ? [result.value] : []));
-  const failed = settled.flatMap((result, index) =>
-    result.status === "rejected" ? [{ space: spaces[index], reason: result.reason }] : [],
-  );
-  if (!reached.length && failed.length) throw failed[0].reason;
-  return {
-    items: reached.flatMap(({ space, items }) => items.map((item): Found<T> => ({ space, item }))),
-    truncated: reached.some((result) => result.truncated),
-    unreachable: failed.map((failure) => failure.space),
-  };
-}
 
 function ReadNotice({
   children,
@@ -65,69 +46,62 @@ function ReadNotice({
   );
 }
 
-export function FindPage() {
-  const { spaces, data, restored } = useBackup();
+function ReadFeedback({ progress, search }: { progress: FindProgress; search: boolean }) {
+  if (progress.expired) return <Notice tone="danger">登录已过期，请重新登录。</Notice>;
+  const action = search ? "查找" : "比对";
+  const result = search ? "文件" : "项目";
+  const failed = progress.completed === 0 && !progress.pending.length;
+  return (
+    <>
+      {progress.pending.length > 0 && (
+        <div className={`${styles.bkLoading} ${styles.inline}`} role="status">
+          <Spinner />
+          <span>{search ? "正在查找…" : "正在比对快照与现在的空间…"}</span>
+          <span>{progress.pending.map(spaceLabel).join("、")}</span>
+        </div>
+      )}
+      {progress.failed.length > 0 && (
+        <ReadNotice label={`重试${action}`} onRetry={progress.retry} failed={failed}>
+          {progress.failed.map(({ space }) => spaceLabel(space)).join("、")}
+          暂时无法{action}，结果中不含它的{result}。{failed && ` ${messageOf(progress.failed[0].reason)}`}
+        </ReadNotice>
+      )}
+      {progress.unavailable.length > 0 && (
+        <Notice>
+          {progress.unavailable.map(spaceLabel).join("、")}当前不可读取，结果中不含它的{result}。
+        </Notice>
+      )}
+    </>
+  );
+}
+
+export function FindPage({ shown, queryClient }: { shown: boolean; queryClient: QueryClient }) {
+  const { userId, spaces, data, restored } = useBackup();
+  const [owner] = useState(() => ({ userId, sameSession: watchSession() }));
   // People rarely remember which space a lost file lived in, so finding
   // starts across all of them.
-  const [scope, setScope] = useState(allSpaces);
+  const [chosen, setScope] = useState(allSpaces);
   const [query, setQuery] = useState("");
-  const [result, setResult] = useState<{
-    query: string;
-    items: Found<SnapshotMatch>[];
-    truncated: boolean;
-    unreachable: Space[];
-  }>();
-  const [loading, setLoading] = useState(false);
-  const [error, setError] = useState("");
-  const [attempt, setAttempt] = useState(0);
-  const retry = () => setAttempt((value) => value + 1);
-  const targets = useMemo(
-    () => (scope === allSpaces ? spaces : spaces.filter((space) => space.id === scope)),
-    [scope, spaces],
-  );
-  const noSnapshots = targets.every(({ id }) => !data[id]?.error && data[id]?.snapshots?.length === 0);
+  const scope = spaces.some(({ id }) => id === chosen) ? chosen : allSpaces;
+  const targets = scope === allSpaces ? spaces : spaces.filter(({ id }) => id === scope);
+  const text = query.trim();
+  // The input and scope can stay while the window is minimized. The result
+  // owner cannot: opening, changing the term/range or switching account
+  // must not reuse a settled or still-running lookup from the prior reader.
+  const request = JSON.stringify([userId, scope, text, targets.map(({ id }) => id)]);
+  const reading: FindScope = {
+    client: queryClient,
+    userId,
+    spaces: targets,
+    sameSession: owner.sameSession,
+    revision: () => restored,
+  };
+  const noSnapshots =
+    targets.length > 0 && targets.every(({ id }) => !data[id]?.error && data[id]?.snapshots?.length === 0);
   const where = targets.length === 1 ? spaceLabel(targets[0]) : "所有空间";
 
-  const [searchedBefore, setSearchedBefore] = useState({ query, targets, restored, attempt });
-  if (
-    searchedBefore.query !== query ||
-    searchedBefore.targets !== targets ||
-    searchedBefore.restored !== restored ||
-    searchedBefore.attempt !== attempt
-  ) {
-    setSearchedBefore({ query, targets, restored, attempt });
-    setError("");
-    setResult(undefined);
-    setLoading(Boolean(query.trim() && targets.length));
-  }
-  useEffect(() => {
-    const text = query.trim();
-    if (!text || !targets.length) return;
-    const controller = new AbortController();
-    // A restore can bring a path back into a space; restored reruns the search.
-    const timer = window.setTimeout(() => {
-      gather(targets, (space) => searchSnapshots(space.id, text, controller.signal))
-        .then((found) => {
-          if (controller.signal.aborted) return;
-          // Exact names first, as each space already orders its own results.
-          const exact = (match: SnapshotMatch) => (match.name.toLowerCase() === text.toLowerCase() ? 0 : 1);
-          found.items.sort((a, b) => exact(a.item) - exact(b.item));
-          setResult({ query: text, ...found });
-          setLoading(false);
-        })
-        .catch((caught) => {
-          if (!controller.signal.aborted) {
-            setError(messageOf(caught));
-            setLoading(false);
-          }
-        });
-    }, 280);
-    return () => {
-      window.clearTimeout(timer);
-      controller.abort();
-    };
-  }, [query, targets, restored, attempt]);
-
+  if (owner.userId !== userId || !owner.sameSession())
+    return <Notice tone="danger">登录状态已更改，请重新打开。</Notice>;
   if (!spaces.length) return null;
   return (
     <div className={`${styles.bkPage} bk-find-page`}>
@@ -180,7 +154,6 @@ export function FindPage() {
           aria-label="在快照中查找"
           onChange={(event) => setQuery(event.target.value)}
         />
-        {loading && <Spinner small />}
         {query && (
           <button type="button" className={workspaceStyles.bkIconButton} aria-label="清除" onClick={() => setQuery("")}>
             <X />
@@ -188,54 +161,61 @@ export function FindPage() {
         )}
       </label>
 
-      {error ? (
-        <ReadNotice failed label="重试查找" onRetry={retry}>
-          {error}
-        </ReadNotice>
-      ) : !query.trim() ? (
-        noSnapshots ? (
+      {shown &&
+        (text ? (
+          <SearchResults
+            key={request}
+            scope={reading}
+            text={text}
+            suggestAll={targets.length === 1 && spaces.length > 1}
+          />
+        ) : noSnapshots ? (
           <EmptyState icon={<FileSearch />} title={`${where}还没有快照`}>
             有了快照之后，就可以在这里找回过去的文件。
           </EmptyState>
         ) : (
-          <RemovedList key={scope} spaces={targets} />
-        )
-      ) : result && result.query === query.trim() ? (
-        <>
-          {result.unreachable.length > 0 && (
-            <ReadNotice label="重试查找" onRetry={retry}>
-              {result.unreachable.map(spaceLabel).join("、")}暂时无法查找，结果中不含它的文件。
-            </ReadNotice>
-          )}
-          {result.items.length === 0 ? (
-            <EmptyState
-              icon={<FileSearch />}
-              title={`${result.unreachable.length ? "在已查找的空间中" : ""}没有找到“${result.query}”`}
-            >
-              {targets.length === 1 && spaces.length > 1
-                ? "换一个更短的关键词，或者在全部空间中查找。"
-                : "换一个更短的关键词试试，例如只输入名称里的一两个字。"}
-            </EmptyState>
-          ) : (
-            <>
-              <p className={styles.bkResultCount}>
-                找到 {result.items.length} 项{result.truncated ? "，结果较多，只显示前一部分；请输入更完整的名称" : ""}
-              </p>
-              <ul className={styles.bkMatches} data-vnas-private="快照里找到的文件">
-                {result.items.map(({ space, item }) => (
-                  <MatchCard key={`${space.id}:${item.path}`} space={space} match={item} query={result.query} />
-                ))}
-              </ul>
-            </>
-          )}
-        </>
-      ) : (
-        <div className={`${styles.bkLoading} ${styles.inline}`}>
-          <Spinner />
-          正在查找…
-        </div>
-      )}
+          <RemovedList key={request} scope={reading} />
+        ))}
     </div>
+  );
+}
+
+function SearchResults({ scope, text, suggestAll }: { scope: FindScope; text: string; suggestAll: boolean }) {
+  const result = useFindReads(scope, (spaceId, signal) => searchSnapshots(spaceId, text, signal), 280);
+  const { progress } = result;
+  const exact = (match: SnapshotMatch) => Number(match.name.toLowerCase() !== text.toLowerCase());
+  // Order depends on the spaces and matches, not the order responses arrived.
+  const items = result.items.sort((a, b) => exact(a.item) - exact(b.item));
+  const partial = progress.pending.length > 0 || progress.failed.length > 0 || progress.unavailable.length > 0;
+  return (
+    <>
+      <ReadFeedback progress={progress} search />
+      {items.length > 0 ? (
+        <>
+          <p className={styles.bkResultCount}>
+            {partial ? "目前找到" : "找到"} {items.length} 项
+            {result.truncated ? "，结果较多，只显示前一部分；请输入更完整的名称" : ""}
+          </p>
+          <ul className={styles.bkMatches} data-vnas-private="快照里找到的文件">
+            {items.map(({ space, item }) => (
+              <MatchCard key={JSON.stringify([space.id, item.path])} space={space} match={item} query={text} />
+            ))}
+          </ul>
+        </>
+      ) : progress.completed > 0 && !progress.pending.length ? (
+        <>
+          {result.truncated && <Notice>只查找了部分结果，不能据此判断未查找的快照。</Notice>}
+          <EmptyState
+            icon={<FileSearch />}
+            title={`${result.truncated ? "在已查找的快照中" : partial ? "在已查找的空间中" : ""}没有找到“${text}”`}
+          >
+            {suggestAll
+              ? "换一个更短的关键词，或者在全部空间中查找。"
+              : "换一个更短的关键词试试，例如只输入名称里的一两个字。"}
+          </EmptyState>
+        </>
+      ) : null}
+    </>
   );
 }
 
@@ -340,69 +320,27 @@ function MatchCard({ space, match, query }: { space: Space; match: SnapshotMatch
 
 // RemovedList shows what the snapshots hold that is no longer in the spaces,
 // most recently gone first: what people look for when they cannot recall a name.
-function RemovedList({ spaces }: { spaces: Space[] }) {
-  const { restore, restored, openTrash } = useBackup();
-  const [result, setResult] = useState<{ items: Found<RemovedEntry>[]; truncated: boolean; unreachable: Space[] }>();
-  const [error, setError] = useState("");
-  const [attempt, setAttempt] = useState(0);
-  const retry = () => {
-    setResult(undefined);
-    setError("");
-    setAttempt((value) => value + 1);
-  };
-
-  // A restore brings items back into the space, so the list reloads.
-  const [listedBefore, setListedBefore] = useState({ spaces, restored });
-  if (listedBefore.spaces !== spaces || listedBefore.restored !== restored) {
-    setListedBefore({ spaces, restored });
-    setError("");
-  }
-  useEffect(() => {
-    const controller = new AbortController();
-    gather(spaces, (space) => listRemovedEntries(space.id, controller.signal))
-      .then((found) => {
-        if (controller.signal.aborted) return;
-        // Each space lists its newest losses first; together they keep that order.
-        found.items.sort((a, b) => b.item.lastSeenAt.localeCompare(a.item.lastSeenAt));
-        setResult(found);
-      })
-      .catch((caught) => {
-        if (!controller.signal.aborted) setError(messageOf(caught));
-      });
-    return () => controller.abort();
-  }, [spaces, restored, attempt]);
-
-  if (error)
-    return (
-      <ReadNotice failed label="重试比对" onRetry={retry}>
-        {error}
-      </ReadNotice>
-    );
-  if (!result)
-    return (
-      <div className={`${styles.bkLoading} ${styles.inline}`}>
-        <Spinner />
-        正在比对快照与现在的空间…
-      </div>
-    );
-  const incomplete = result.unreachable.length > 0 && (
-    <ReadNotice label="重试比对" onRetry={retry}>
-      {result.unreachable.map(spaceLabel).join("、")}暂时无法比对，结果中不含它的项目。
-    </ReadNotice>
-  );
-  if (!result.items.length) {
+function RemovedList({ scope }: { scope: FindScope }) {
+  const { restore, openTrash } = useBackup();
+  const result = useFindReads(scope, listRemovedEntries);
+  const { progress } = result;
+  const items = result.items.sort((a, b) => b.item.lastSeenAt.localeCompare(a.item.lastSeenAt));
+  const feedback = <ReadFeedback progress={progress} search={false} />;
+  if (!items.length) {
     const title = result.truncated
       ? "已比对的快照中没有最近删除或移走的项目"
-      : incomplete
+      : progress.failed.length || progress.unavailable.length
         ? "已比对的空间没有最近删除或移走的项目"
         : "快照里的文件都还在";
     return (
       <>
-        {incomplete}
+        {feedback}
         {result.truncated && <Notice>只比对了较新的快照，更早的快照未纳入结果。</Notice>}
-        <EmptyState icon={<FileSearch />} title={title}>
-          想找改坏之前的版本，可以在上面输入文件名。
-        </EmptyState>
+        {progress.completed > 0 && !progress.pending.length && (
+          <EmptyState icon={<FileSearch />} title={title}>
+            想找改坏之前的版本，可以在上面输入文件名。
+          </EmptyState>
+        )}
       </>
     );
   }
@@ -417,12 +355,12 @@ function RemovedList({ spaces }: { spaces: Space[] }) {
           <p>快照里有、现在空间里找不到的文件和文件夹，最近不见的在前。</p>
         </div>
         <span>
-          {formatCount(result.items.length)} 项{result.truncated ? "，只显示最近的一部分" : ""}
+          {formatCount(items.length)} 项{result.truncated ? "，只显示最近的一部分" : ""}
         </span>
       </header>
-      {incomplete}
+      {feedback}
       <ul className={styles.bkRemovedList}>
-        {result.items.map(({ space, item }) => {
+        {items.map(({ space, item }) => {
           const folders = item.path.split("/").slice(0, -1);
           const size =
             item.kind === "directory"
@@ -433,7 +371,7 @@ function RemovedList({ spaces }: { spaces: Space[] }) {
             ? `${formatDateTime(item.lastSeenAt)} 的快照里还有，${formatDateTime(item.goneBy)} 的快照里已没有：在这之间被删除、移走或改了名`
             : `最近一份快照（${formatDateTime(item.lastSeenAt)}）之后被删除、移走或改了名`;
           return (
-            <li key={`${space.id}:${item.path}`}>
+            <li key={JSON.stringify([space.id, item.path])}>
               <EntryIcon kind={item.kind} />
               <div className={styles.bkRemovedCopy}>
                 <strong title={item.name}>
