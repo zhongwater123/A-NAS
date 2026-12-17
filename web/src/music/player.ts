@@ -142,7 +142,7 @@ export function usePlayer({ storageKey, tracks, ready, onPlayed, onError }: Opti
     stateRef.current = state;
     tracksRef.current = tracks;
   });
-  const loaded = useRef<{ generation: number; id: string; failed?: boolean }>(undefined);
+  const loaded = useRef<{ generation: number; id: string; failed?: boolean; releasedOnPause?: boolean }>(undefined);
   const wantPlay = useRef(false);
   const resumeAt = useRef(saved?.position ?? 0);
   // Where the current source starts in the track. A decoded track cannot
@@ -230,14 +230,18 @@ export function usePlayer({ storageKey, tracks, ready, onPlayed, onError }: Opti
     audio.muted = state.muted;
   }, [media, state.volume, state.muted]);
 
-  const positionNow = useCallback(() => offset.current + (media().currentTime || 0), [media]);
+  const positionNow = useCallback(() => {
+    const audio = media();
+    const released = loaded.current?.releasedOnPause && !audio.getAttribute("src");
+    return offset.current + (released ? 0 : audio.currentTime || 0);
+  }, [media]);
   const decoding = useCallback(
     () => Boolean(loaded.current && tracksRef.current.get(loaded.current.id)?.transcode),
     [],
   );
 
-  // moveTo jumps within the current track: a decoded track reloads its
-  // stream from there and keeps playing if it was.
+  // A loaded decoder seeks by replacing its current source. Once a timed
+  // pause has released it, changing the position must not reopen that stream.
   const moveTo = useCallback(
     (seconds: number) => {
       const target = Math.max(0, seconds);
@@ -246,10 +250,12 @@ export function usePlayer({ storageKey, tracks, ready, onPlayed, onError }: Opti
       if (source && decoding()) {
         const playing = !audio.paused && wantPlay.current;
         cancelPending();
-        loaded.current = { generation: source.generation, id: source.id };
         offset.current = target;
-        audio.src = streamURL(source.id, target);
-        if (playing) start();
+        if (!source.releasedOnPause || audio.getAttribute("src")) {
+          loaded.current = { generation: source.generation, id: source.id };
+          audio.src = streamURL(source.id, target);
+          if (playing) start();
+        }
         time.set({ buffered: target });
       } else audio.currentTime = target;
       listened.current.last = target;
@@ -261,7 +267,10 @@ export function usePlayer({ storageKey, tracks, ready, onPlayed, onError }: Opti
   // release lets go of a decoded stream, which holds a media worker process
   // while it is open; playing loads it again from the same place.
   const release = useCallback(
-    (at: number) => {
+    (at: number, timedPause = false) => {
+      const source = loaded.current;
+      // An ended or failed stream still follows its normal seek/recovery path.
+      if (source) source.releasedOnPause = timedPause && !source.failed && !wantPlay.current;
       offset.current = at;
       const audio = media();
       audio.removeAttribute("src");
@@ -468,7 +477,10 @@ export function usePlayer({ storageKey, tracks, ready, onPlayed, onError }: Opti
       return;
     }
     if (wantPlay.current && !audio.paused) return;
-    if (missing) audio.src = streamURL(source.id, offset.current);
+    if (missing) {
+      source.releasedOnPause = false;
+      audio.src = streamURL(source.id, offset.current);
+    }
     start();
   }, [media, decoding, go, start]);
 
@@ -482,7 +494,7 @@ export function usePlayer({ storageKey, tracks, ready, onPlayed, onError }: Opti
     if (playing || !current?.transcode) return;
     const timer = window.setTimeout(() => {
       const audio = media();
-      if (audio.paused && audio.getAttribute("src") && decoding()) release(positionNow());
+      if (audio.paused && audio.getAttribute("src") && decoding()) release(positionNow(), true);
     }, 30_000);
     return () => window.clearTimeout(timer);
   }, [media, current, decoding, playing, positionNow, release]);
