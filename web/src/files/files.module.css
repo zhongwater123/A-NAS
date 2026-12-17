@@ -1600,31 +1600,54 @@
   max-height: 100%;
   overflow-y: auto;
   outline: none;
+  border-color: var(--color-line-strong);
+  background: var(--color-surface);
+  box-shadow: var(--shadow-window);
+}
+.file-drop-review .file-confirm-icon {
+  color: var(--color-warning);
+  background: var(--color-warning-soft);
+}
+.file-drop-review h3 {
+  color: var(--color-text);
+}
+.file-drop-review p {
+  color: var(--color-muted);
 }
 .file-drop-details {
   grid-column: 1 / -1;
   display: grid;
-  gap: 7px;
+  gap: var(--space-2);
 }
 .file-drop-details summary {
-  color: #455b70;
+  color: var(--color-text);
   cursor: pointer;
 }
 .file-drop-details ul {
   max-height: 9em;
-  margin: 5px 0 0;
+  margin: var(--space-1) 0 0;
   overflow-y: auto;
-  padding-inline-start: 20px;
-  color: #455b70;
+  padding-inline-start: var(--space-5);
+  color: var(--color-muted);
   overflow-wrap: anywhere;
 }
 .file-drop-review .file-confirm-actions {
   flex-wrap: wrap;
 }
-.file-drop-review :global(.primary) {
-  color: #fff;
-  border-color: #2876c8;
-  background: #2876c8;
+.file-drop-review .file-confirm-actions button {
+  color: var(--color-text);
+  border-color: var(--color-muted);
+  background: var(--color-surface);
+}
+.file-drop-review .file-confirm-actions :global(.primary) {
+  color: var(--color-surface);
+  border-color: var(--color-accent);
+  background: var(--color-accent);
+}
+.file-drop-details summary:focus-visible,
+.file-drop-review .file-confirm-actions button:focus-visible {
+  outline: 2px solid var(--color-accent);
+  outline-offset: 2px;
 }
 
 /* A finger (lib/touch.ts) needs a taller target; the bar has no room to make
