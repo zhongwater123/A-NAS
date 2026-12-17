@@ -7,11 +7,12 @@ const maxUnconfirmed = 16;
 
 function refusedBeforeAcceptance(error: unknown) {
   // passWriteGate throws its own refusal before fetch. The share handlers'
-  // exact invalid request response also precedes creating a share or job.
+  // exact invalid-request and busy responses also precede creating a share or job.
   return (
     error instanceof APIError &&
     ((error.status === 403 && error.code === "not_allowed_for_vnas") ||
-      (error.status === 400 && error.code === "invalid_share_request"))
+      (error.status === 400 && error.code === "invalid_share_request") ||
+      (error.status === 429 && error.code === "share_busy"))
   );
 }
 

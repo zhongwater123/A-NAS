@@ -191,59 +191,69 @@ it("reuses the original save request after trying another target whose result is
   });
 });
 
-it("bounds uncertain intents without using capacity for a definite fresh refusal", async () => {
-  const sent: CreateMemberShare[] = [];
-  server.use(
-    ...sharesHandlers({ members: [bob, carol] }),
-    http.post("/api/v1/shares", async ({ request, response }) => {
-      const body = await request.json();
-      sent.push(body);
-      if (
-        body.message?.startsWith("拒绝示例") ||
-        (body.message === "第 0 版" && sent.filter(({ message }) => message === "第 0 版").length === 2)
-      ) {
-        return response("default").json(apiError("invalid_share_request"), { status: 400 });
-      }
-      return HttpResponse.error();
-    }),
-  );
-  const onCreated = vi.fn();
-  render(<ShareComposer entries={sources} onClose={() => {}} onCreated={onCreated} />);
-  await choosePeople();
-  const send = async (words: string, notice: string) => {
-    fireEvent.change(message(), { target: { value: words } });
-    fireEvent.click(sentButton());
-    expect(await screen.findByRole("alert")).toHaveTextContent(notice);
-  };
-  const release = setWriteGate(async () => false);
-  try {
-    for (let i = 0; i < 17; i++) await send(`未授权示例 ${i}`, "没有允许 VNAS 这一步");
-    expect(sent).toHaveLength(0);
-  } finally {
-    release();
-  }
-  for (let i = 0; i < 17; i++) await send(`拒绝示例 ${i}`, "请求无效");
-  expect(new Set(sent.map(({ requestId }) => requestId)).size).toBe(17);
-  await send("拒绝示例 16", "请求无效");
-  expect(sent[17]).toEqual(sent[16]);
+it.each([
+  { status: 400, code: "invalid_share_request", notice: "请求无效" },
+  { status: 429, code: "share_busy", notice: "正在处理的分享任务较多" },
+] as const)(
+  "bounds uncertain intents without using capacity for a fresh $code refusal",
+  async ({ status, code, notice }) => {
+    const sent: CreateMemberShare[] = [];
+    server.use(
+      ...sharesHandlers({ members: [bob, carol] }),
+      http.post("/api/v1/shares", async ({ request, response }) => {
+        const body = await request.json();
+        sent.push(body);
+        if (
+          body.message?.startsWith("拒绝示例") ||
+          (body.message === "第 0 版" && sent.filter(({ message }) => message === "第 0 版").length === 2)
+        ) {
+          return response("default").json(apiError(code), { status });
+        }
+        if (body.message === "第 15 版" && code === "share_busy")
+          return response("default").json(apiError("request_failed"), { status: 429 });
+        return HttpResponse.error();
+      }),
+    );
+    const onCreated = vi.fn();
+    render(<ShareComposer entries={sources} onClose={() => {}} onCreated={onCreated} />);
+    await choosePeople();
+    const send = async (words: string, notice: string) => {
+      fireEvent.change(message(), { target: { value: words } });
+      fireEvent.click(sentButton());
+      expect(await screen.findByRole("alert")).toHaveTextContent(notice);
+    };
+    const release = setWriteGate(async () => false);
+    try {
+      for (let i = 0; i < 17; i++) await send(`未授权示例 ${i}`, "没有允许 VNAS 这一步");
+      expect(sent).toHaveLength(0);
+    } finally {
+      release();
+    }
+    for (let i = 0; i < 17; i++) await send(`拒绝示例 ${i}`, notice);
+    expect(new Set(sent.map(({ requestId }) => requestId)).size).toBe(17);
+    await send("拒绝示例 16", notice);
+    expect(sent[17]).toEqual(sent[16]);
 
-  const start = sent.length;
-  for (let i = 0; i < 16; i++) await send(`第 ${i} 版`, "连接中断");
-  expect(new Set(sent.slice(start).map(({ requestId }) => requestId)).size).toBe(16);
-  await send("第 16 版", "本次分享内容未发送");
-  expect(sent).toHaveLength(start + 16);
-  expect(message()).toHaveValue("第 16 版");
+    const start = sent.length;
+    for (let i = 0; i < 16; i++) {
+      await send(`第 ${i} 版`, i === 15 && code === "share_busy" ? "请求失败" : "连接中断");
+    }
+    expect(new Set(sent.slice(start).map(({ requestId }) => requestId)).size).toBe(16);
+    await send("第 16 版", "本次分享内容未发送");
+    expect(sent).toHaveLength(start + 16);
+    expect(message()).toHaveValue("第 16 版");
 
-  // A fresh refusal of an existing uncertain key does not create space.
-  await send("第 0 版", "请求无效");
-  expect(sent.at(-1)).toEqual(sent[start]);
-  await send("第 16 版", "本次分享内容未发送");
-  expect(sent).toHaveLength(start + 17);
-  await send("第 0 版", "连接中断");
-  expect(sent).toHaveLength(start + 18);
-  expect(sent.at(-1)).toEqual(sent[start]);
-  expect(onCreated).not.toHaveBeenCalled();
-});
+    // A fresh refusal of an existing uncertain key does not create space.
+    await send("第 0 版", notice);
+    expect(sent.at(-1)).toEqual(sent[start]);
+    await send("第 16 版", "本次分享内容未发送");
+    expect(sent).toHaveLength(start + 17);
+    await send("第 0 版", "连接中断");
+    expect(sent).toHaveLength(start + 18);
+    expect(sent.at(-1)).toEqual(sent[start]);
+    expect(onCreated).not.toHaveBeenCalled();
+  },
+);
 
 it.each(["share", "save"] as const)(
   "does not settle an old %s reply after session renewal, but can explicitly retry under the same member",
