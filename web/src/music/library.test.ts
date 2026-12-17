@@ -101,6 +101,38 @@ describe("buildIndex", () => {
     ).toEqual(["b1", "b2"]);
   });
 
+  it("keeps a folder queue in order without mixing the same path in another space", () => {
+    const { folders } = buildIndex([
+      track("side-b", { folder: "音乐/CD2/现场", discNo: 2, trackNo: 1 }),
+      track("direct-2", { folder: "音乐", trackNo: 2 }),
+      track("root"),
+      track("same-1", { folder: "音乐/CD2/现场", discNo: 1, trackNo: 1, name: "同名.flac" }),
+      track("same-2", { folder: "音乐/CD2/现场", discNo: 1, trackNo: 1, name: "同名.flac" }),
+      track("cd10", { folder: "音乐/CD10" }),
+      track("direct-1", { folder: "音乐", trackNo: 1 }),
+      track("private", { spaceId: "space:private", folder: "音乐/CD2/现场" }),
+    ]);
+
+    const shared = folders.get(folderKey("space:shared", ""))!;
+    const music = folders.get(folderKey("space:shared", "音乐"))!;
+    const show = folders.get(folderKey("space:shared", "音乐/CD2/现场"))!;
+    const privateRoot = folders.get(folderKey("space:private", ""))!;
+
+    expect([shared.total, music.total, show.total, privateRoot.total]).toEqual([7, 6, 3, 1]);
+    expect(music.folders.map((folder) => folder.name)).toEqual(["CD2", "CD10"]);
+    expect(folderTracks(shared).map((item) => item.id)).toEqual([
+      "root",
+      "direct-1",
+      "direct-2",
+      "same-1",
+      "same-2",
+      "side-b",
+      "cd10",
+    ]);
+    expect(folderTracks(privateRoot).map((item) => item.id)).toEqual(["private"]);
+    expect(folderTracks(show)).not.toBe(show.tracks);
+  });
+
   it("collects genres", () => {
     expect(index.genres.map((genre) => [genre.name, genre.tracks.length])).toEqual([
       ["流行", 2],

@@ -173,32 +173,31 @@ export function buildIndex(tracks: Track[]): LibraryIndex {
 // key "" path is each space's root.
 function buildFolders(tracks: Track[]): Map<string, Folder> {
   const folders = new Map<string, Folder>();
+  const parentFirst: Folder[] = [];
   const ensure = (spaceId: string, path: string): Folder => {
     const key = folderKey(spaceId, path);
     let folder = folders.get(key);
     if (folder) return folder;
-    folder = { key, spaceId, path, name: path.split("/").at(-1) ?? "", folders: [], tracks: [], total: 0 };
+    const slash = path.lastIndexOf("/");
+    folder = { key, spaceId, path, name: path.slice(slash + 1), folders: [], tracks: [], total: 0 };
     folders.set(key, folder);
     if (path) {
-      const parent = ensure(spaceId, path.includes("/") ? path.slice(0, path.lastIndexOf("/")) : "");
+      const parent = ensure(spaceId, path.slice(0, Math.max(0, slash)));
       parent.folders.push(folder);
     }
+    parentFirst.push(folder);
     return folder;
   };
   for (const track of tracks) {
     const folder = ensure(track.spaceId, track.folder);
     folder.tracks.push(track);
-    for (let current: Folder | undefined = folder; current; ) {
-      current.total += 1;
-      const parentPath: string | undefined = current.path
-        ? current.path.includes("/")
-          ? current.path.slice(0, current.path.lastIndexOf("/"))
-          : ""
-        : undefined;
-      current = parentPath === undefined ? undefined : folders.get(folderKey(track.spaceId, parentPath));
-    }
   }
-  for (const folder of folders.values()) {
+  // Creation finishes after the parent, even when another child comes later.
+  // Count the children once, rather than walking all ancestors for each song.
+  for (let at = parentFirst.length - 1; at >= 0; at -= 1) {
+    const folder = parentFirst[at];
+    folder.total = folder.tracks.length;
+    for (const child of folder.folders) folder.total += child.total;
     folder.folders.sort((left, right) => compareText(left.name, right.name));
     folder.tracks.sort(byAlbumOrder);
   }
@@ -211,7 +210,15 @@ export const sourceFolder = (index: LibraryIndex, source: MusicSource) =>
 
 // folderTracks lists every track in a folder and below it, in folder order.
 export function folderTracks(folder: Folder): Track[] {
-  return [...folder.tracks, ...folder.folders.flatMap(folderTracks)];
+  const tracks = [...folder.tracks];
+  const pending = [...folder.folders].reverse();
+  // A stack visits each folder once, keeping the sorted siblings in order.
+  while (pending.length) {
+    const current = pending.pop()!;
+    for (const track of current.tracks) tracks.push(track);
+    for (let i = current.folders.length - 1; i >= 0; i -= 1) pending.push(current.folders[i]);
+  }
+  return tracks;
 }
 
 export type SongSort = "title" | "artist" | "album" | "added" | "duration";
