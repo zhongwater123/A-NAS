@@ -204,6 +204,110 @@ it("does not enable save on a failed, stale, or malformed conflict read and retr
   expect(reads).toBe(5);
 });
 
+it("keeps the draft out of reconciliation until the latest list meets the response and editor contracts", async () => {
+  const fixture = todosHandlers();
+  server.use(...fixture.handlers);
+  const latest = { ...before, category: "contract" as const, version: 4 };
+  const rejected = [
+    Response.json({ items: [{ ...latest, source: undefined }] }),
+    Response.json({ items: [{ ...latest, remindRound: undefined, createdAt: undefined }] }),
+    Response.json({ items: [latest], extra: true }),
+    Response.json({ items: [{ ...latest, due: "2027-02-29" }] }),
+    list({ ...latest, createdAt: "2026-12-17" }),
+    list({ ...latest, amountCents: Number.MAX_SAFE_INTEGER + 1 }),
+    list({ ...latest, version: Number.MAX_SAFE_INTEGER + 1 }),
+    list({ ...latest, title: "   " }),
+    list(latest, { ...latest, title: "同编号的另一个" }),
+    Response.json({ items: [latest] }, { status: 201 }),
+  ];
+  let reads = 0;
+  const patches: TodoEdit[] = [];
+  server.use(
+    http.get("/api/v1/todos", () => {
+      reads += 1;
+      return reads === 1 ? list(before) : (rejected[reads - 2] ?? list(latest));
+    }),
+    http.patch("/api/v1/todos/{todoId}", async ({ request }) => {
+      patches.push(await request.json());
+      return changed();
+    }),
+  );
+
+  render(<TodosPanel userId={account} />);
+  const user = await openEdit();
+  fireEvent.change(titleInput(), { target: { value: "本次物业费" } });
+  await user.click(save());
+
+  for (let attempt = 0; attempt < rejected.length; attempt += 1) {
+    await waitFor(() => expect(reads).toBe(attempt + 2));
+    expect(await dialog().findByRole("alert")).toHaveTextContent("暂未读到更新的版本");
+    expect(titleInput()).toHaveValue("本次物业费");
+    expect(save()).toBeDisabled();
+    expect(dialog().queryByRole("region", { name: "最新版待办" })).not.toBeInTheDocument();
+    expect(patches).toHaveLength(1);
+    await user.click(dialog().getByRole("button", { name: "重新读取待办" }));
+  }
+  expect(await dialog().findByRole("region", { name: "最新版待办" })).toHaveTextContent("合同");
+  expect(save()).toBeDisabled();
+  expect(patches).toHaveLength(1);
+  expect(fixture.sent.added).toEqual([]);
+});
+
+it.each([
+  { owner: "", label: "empty" },
+  { owner: undefined, label: "omitted" },
+])("lets a valid newer version with $label owner advance only after explicit review and save", async ({ owner }) => {
+  const fixture = todosHandlers();
+  server.use(...fixture.handlers);
+  const latest = {
+    ...before,
+    ownerId: owner,
+    category: "contract" as const,
+    due: "2028-02-29",
+    amountCents: 0,
+    version: 4,
+    createdAt: "2026-12-17T10:00:00.123456789+08:00",
+  };
+  let remote = before;
+  const patches: TodoEdit[] = [];
+  server.use(
+    http.get("/api/v1/todos", () => list(remote)),
+    http.patch("/api/v1/todos/{todoId}", async ({ request, response }) => {
+      const edit = await request.json();
+      patches.push(edit);
+      if (patches.length === 1) {
+        remote = latest;
+        return changed();
+      }
+      remote = { ...latest, title: edit.title, ownerId: edit.ownerId, version: 5 };
+      return response(200).json(remote);
+    }),
+  );
+  render(<TodosPanel userId={account} />);
+  const user = await openEdit();
+  fireEvent.change(titleInput(), { target: { value: "本次物业费" } });
+  await user.click(save());
+
+  expect(await dialog().findByRole("region", { name: "最新版待办" })).toHaveTextContent("全家");
+  expect(save()).toBeDisabled();
+  expect(patches).toHaveLength(1);
+  await user.click(apply());
+  expect(dialog().getByLabelText("谁的")).toHaveValue("");
+  expect(amountInput()).toHaveValue("0");
+  expect(dueInput()).toHaveValue("2028-02-29");
+  expect(patches).toHaveLength(1);
+  await user.click(save());
+  await waitFor(() => expect(patches).toHaveLength(2));
+  expect(patches[1]).toEqual({
+    title: "本次物业费",
+    category: "contract",
+    due: "2028-02-29",
+    amountCents: 0,
+    version: 4,
+  });
+  expect(fixture.sent.added).toEqual([]);
+});
+
 it.each(["absent row", "denied list", "edit not found"] as const)(
   "does not display an inaccessible item's old values or let the draft save after %s",
   async (kind) => {

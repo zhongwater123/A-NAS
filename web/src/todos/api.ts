@@ -21,13 +21,8 @@ const todo = (todoId: string) => ({ params: { path: { todoId } } });
 const requestTodos = (signal?: AbortSignal) => client.GET("/api/v1/todos", { signal });
 export const listTodos = async (signal?: AbortSignal) => (await call(requestTodos(signal))).items;
 
-function isTodoDate(value: string) {
-  const at = Date.parse(value);
-  return /^\d{4}-\d{2}-\d{2}$/.test(value) && Number.isFinite(at) && new Date(at).toISOString().startsWith(value);
-}
-
-// The edit replaces every field, so recovery needs a recognizable list and
-// complete editable values, not a nominal success with missing content.
+// Editing replaces every field. Only conflict recovery loads this validator;
+// desktop reminders and the ordinary list do not need it.
 export async function listTodosForEdit(signal: AbortSignal) {
   const body = await call(
     requestTodos(signal).then((result) => {
@@ -35,28 +30,24 @@ export async function listTodosForEdit(signal: AbortSignal) {
       return result;
     }),
   );
-  if (
-    !Array.isArray(body?.items) ||
-    body.items.some(
-      (todo) =>
-        typeof todo?.id !== "string" ||
-        !todo.id ||
-        typeof todo.title !== "string" ||
-        [...todo.title.trim()].length < 1 ||
-        [...todo.title.trim()].length > TITLE_MAX ||
-        !CATEGORIES.includes(todo.category) ||
-        (todo.due !== undefined && (typeof todo.due !== "string" || !isTodoDate(todo.due))) ||
-        (todo.ownerId !== undefined && (typeof todo.ownerId !== "string" || !todo.ownerId)) ||
-        (todo.ownerName !== undefined && typeof todo.ownerName !== "string") ||
-        (todo.amountCents !== undefined && (!Number.isSafeInteger(todo.amountCents) || todo.amountCents < 0)) ||
-        (todo.scope !== "shared" && todo.scope !== "private") ||
-        (todo.status !== "open" && todo.status !== "done" && todo.status !== "ignored") ||
-        !Number.isSafeInteger(todo.version) ||
-        todo.version < 1,
-    ) ||
-    new Set(body.items.map((todo) => todo.id)).size !== body.items.length
-  ) {
-    throw new APIError(0, "malformed_response");
+  const { validateListTodos } = await import("../todos.validators.generated");
+  if (!validateListTodos(body)) throw new APIError(0, "malformed_response");
+
+  const ids = new Set<string>();
+  for (const { id, title, version, amountCents } of body.items) {
+    // Only rows that can round-trip through this editor may become a new base.
+    const length = [...title.trim()].length;
+    if (
+      !id ||
+      ids.has(id) ||
+      !length ||
+      length > TITLE_MAX ||
+      !Number.isSafeInteger(version) ||
+      (amountCents !== undefined && !Number.isSafeInteger(amountCents))
+    ) {
+      throw new APIError(0, "malformed_response");
+    }
+    ids.add(id);
   }
   return body.items;
 }
