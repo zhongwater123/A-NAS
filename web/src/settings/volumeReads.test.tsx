@@ -10,6 +10,7 @@ import { settingsHandlers } from "../test/handlers/settings";
 import { storagePlan, volume } from "../test/handlers/storage";
 import { apiError, http, server } from "../test/server";
 import { SettingsPanel, type SettingsSection } from "./SettingsPanel";
+import styles from "./settings.module.css";
 import type { StoragePlanSlot } from "./storagePlanSlot";
 
 const owner = session();
@@ -95,6 +96,7 @@ afterEach(() => {
   setPageHidden(false);
   setSession();
   vi.restoreAllMocks();
+  vi.unstubAllGlobals();
 });
 
 it.each(["old online snapshot", "old error"])("keeps a newer explicit result after the %s arrives", async (old) => {
@@ -313,4 +315,173 @@ it("bounds a hung read and offers a GET-only retry, with no automatic burst", as
   await advance(0);
   expect(meter()).toHaveAttribute("aria-valuenow", "39");
   expect(other).toEqual([]);
+});
+
+/** jsdom has no container layout: report what the settings CSS renders, at
+ * the 640px boundary, while keeping the actual panel, callbacks and reads. */
+function settingsLayout(initialWidth: number) {
+  let width = initialWidth;
+  const resized = new Set<() => void>();
+  const computed = getComputedStyle;
+  vi.stubGlobal("getComputedStyle", (element: Element, pseudo?: string | null) => {
+    const style = computed(element, pseudo);
+    const compact = width <= 640;
+    const pane = element.closest("[data-pane]")?.getAttribute("data-pane");
+    const display = element.hasAttribute("data-settings-main")
+      ? compact && pane === "sections"
+        ? "none"
+        : "block"
+      : element.classList.contains(styles.setBack)
+        ? compact
+          ? "grid"
+          : "none"
+        : element.classList.contains(styles.setSide)
+          ? compact && pane === "page"
+            ? "none"
+            : "flex"
+          : undefined;
+    if (!display) return style;
+    return new Proxy(style, {
+      get(target, key) {
+        if (key === "display") return display;
+        if (key === "getPropertyValue")
+          return (name: string) => (name === "display" ? display : target.getPropertyValue(name));
+        const member = Reflect.get(target, key);
+        return typeof member === "function" ? member.bind(target) : member;
+      },
+    });
+  });
+  vi.stubGlobal(
+    "ResizeObserver",
+    class {
+      constructor(private readonly measure: () => void) {}
+      observe() {
+        resized.add(this.measure);
+      }
+      disconnect() {
+        resized.delete(this.measure);
+      }
+    },
+  );
+  return (next: number, deliver = true) =>
+    act(() => {
+      width = next;
+      if (deliver) for (const notify of resized) notify();
+    });
+}
+
+it("reads only the actual visible volume page at 640 and 641px, and retires its requests when minimized", async () => {
+  setSession(owner);
+  const resize = settingsLayout(640);
+  const old = deferred<Response>();
+  const { signals, other } = volumeReads((read) => {
+    if (read === 1) return volumes();
+    if (read === 2) return old.promise;
+    return volumes(usage(read === 3 ? 39 : 45, { state: "degraded" }));
+  });
+  const view = render(<Settings signedIn={owner} start="account" />);
+  await act(async () => undefined);
+  expect(signals).toHaveLength(0);
+
+  fireEvent.click(screen.getByRole("button", { name: "返回设置列表" }));
+  fireEvent.click(section("存储"));
+  expect(await screen.findByRole("button", { name: "初始化数据卷…" })).toBeEnabled();
+  fireEvent.click(screen.getByRole("button", { name: "返回设置列表" }));
+  resize(640);
+  await act(async () => undefined);
+  expect(signals).toHaveLength(1);
+
+  // The choice to show the section list is unchanged, but wide CSS shows
+  // the current storage page again. Its previous empty response is history.
+  resize(641);
+  await waitFor(() => expect(signals).toHaveLength(2));
+  expect(screen.getByText("上次读取未发现数据卷")).toBeVisible();
+  expect(screen.queryByRole("button", { name: "初始化数据卷…" })).not.toBeInTheDocument();
+  resize(900);
+  expect(signals).toHaveLength(2);
+
+  view.rerender(<Settings signedIn={owner} start="account" hidden />);
+  await waitFor(() => expect(signals[1].aborted).toBe(true));
+  resize(880);
+  expect(signals).toHaveLength(2);
+  view.rerender(<Settings signedIn={owner} start="account" />);
+  expect(await screen.findByText("缺少硬盘", { exact: true })).toBeVisible();
+  expect(meter()).toHaveAttribute("aria-valuenow", "39");
+  await act(async () => old.resolve(volumes(usage(10))));
+  expect(meter()).toHaveAttribute("aria-valuenow", "39");
+  expect(signals).toHaveLength(3);
+
+  refresh();
+  await waitFor(() => expect(meter()).toHaveAttribute("aria-valuenow", "45"));
+  expect(signals).toHaveLength(4);
+  fireEvent.click(section("我的账号"));
+  await act(async () => undefined);
+  expect(signals).toHaveLength(4);
+  expect(other.every((method) => method === "GET")).toBe(true);
+});
+
+it("does not resume while a restored narrow window still displays only the section list", async () => {
+  const resize = settingsLayout(640);
+  const obsolete = deferred<Response>();
+  const { signals } = volumeReads((read) => (read === 2 ? obsolete.promise : volumes(usage(read === 1 ? 15 : 39))));
+  const view = render(<Settings />);
+  expect(await screen.findByText("在线", { exact: true })).toBeVisible();
+  fireEvent.click(screen.getByRole("button", { name: "返回设置列表" }));
+  resize(641);
+  await waitFor(() => expect(signals).toHaveLength(2));
+
+  view.rerender(<Settings hidden />);
+  await waitFor(() => expect(signals[1].aborted).toBe(true));
+  // No resize callback happens while this minimized page has no layout.
+  resize(640, false);
+  view.rerender(<Settings />);
+  await act(async () => undefined);
+  expect(signals).toHaveLength(2);
+
+  fireEvent.click(section("存储"));
+  await waitFor(() => expect(meter()).toHaveAttribute("aria-valuenow", "39"));
+  await act(async () => obsolete.resolve(volumes(usage(5))));
+  expect(meter()).toHaveAttribute("aria-valuenow", "39");
+  expect(signals).toHaveLength(3);
+});
+
+it.each([
+  ["conversion", { conversion: { state: "running" } }],
+  ["spread", { spread: { state: "waiting", unusableBytes: "unknown" } }],
+  ["missing disk", { missingDisks: [{ model: "Fixture disk" }] }],
+  ["empty actionable identity", { id: "" }],
+  ["unknown list field", undefined],
+] as const)("rejects an invalid %s in a successful read instead of trusting it", async (_name, invalid) => {
+  const { signals, other } = volumeReads((read) => {
+    if (read === 1) return volumes(usage(39));
+    if (read === 2) {
+      if (!invalid) return Response.json({ items: [], partial: true });
+      return Response.json({ items: [{ ...usage(10), ...invalid }] });
+    }
+    return volumes(usage(45, { conversion: { state: "waiting", totalBytes: 80, convertedBytes: 2 } }));
+  });
+  render(<Settings />);
+  expect(await screen.findByText("在线", { exact: true })).toBeVisible();
+
+  refresh();
+  expect(await screen.findByRole("alert")).toHaveTextContent("服务返回的内容不完整");
+  expect(screen.getByText("上次：在线", { exact: true })).toBeVisible();
+  expect(meter()).toHaveAttribute("aria-valuenow", "39");
+
+  retry();
+  await waitFor(() => expect(meter()).toHaveAttribute("aria-valuenow", "45"));
+  expect(signals).toHaveLength(3);
+  expect(other).toEqual([]);
+});
+
+it("does not accept a structurally valid list at the wrong success status", async () => {
+  const { signals } = volumeReads((read) =>
+    read === 1 ? Response.json({ items: [] }, { status: 201 }) : volumes(usage(39)),
+  );
+  render(<Settings />);
+  expect(await screen.findByRole("alert")).toHaveTextContent("服务返回的内容不完整");
+  expect(screen.queryByText("尚未创建数据卷")).not.toBeInTheDocument();
+  retry();
+  await waitFor(() => expect(meter()).toHaveAttribute("aria-valuenow", "39"));
+  expect(signals).toHaveLength(2);
 });

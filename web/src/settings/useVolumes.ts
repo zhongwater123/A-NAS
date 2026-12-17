@@ -4,7 +4,7 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, use
 import { APIError, watchSession } from "../api/client";
 import { errorText } from "../api/errorMessages";
 import type { Session, StoragePlan, Volume } from "../api.generated";
-import { readSettingsVolumes } from "./api";
+import { readSettingsVolumes } from "./volumeApi";
 
 export interface VolumesView {
   items?: Volume[];

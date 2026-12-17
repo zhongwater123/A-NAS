@@ -1,6 +1,5 @@
 import { APIError, call, client } from "../api/client";
-import type { DeletionChoice, HealthFinding, StoragePlan, ViewingGrant, Volume, VolumeLayout } from "../api.generated";
-import { layouts } from "./layouts";
+import type { DeletionChoice, HealthFinding, StoragePlan, ViewingGrant, VolumeLayout } from "../api.generated";
 
 export type HealthFindingCode = HealthFinding["code"];
 export type ViewingScope = ViewingGrant["scope"];
@@ -51,31 +50,9 @@ function receiptStatus<Result extends { response: Response }>(result: Result, ex
   return result;
 }
 
-const requestVolumes = (signal?: AbortSignal) => client.GET("/api/v1/volumes", { signal });
+export const requestVolumes = (signal?: AbortSignal) => client.GET("/api/v1/volumes", { signal });
 export const listVolumes = async () => (await call(requestVolumes())).items;
 
-const volumeStates = new Set<Volume["state"]>(["creating", "available", "degraded", "unavailable", "read_only"]);
-
-export async function readSettingsVolumes(signal: AbortSignal) {
-  const data = await call(requestVolumes(signal).then((result) => receiptStatus(result, 200)));
-  // An unrecognizable response is not an empty volume list, and must not
-  // offer to initialize or change a volume. Check the fields those choices use.
-  if (
-    !Array.isArray(data?.items) ||
-    data.items.some(
-      (item) =>
-        typeof item?.id !== "string" ||
-        !item.id ||
-        !Array.isArray(item.diskIds) ||
-        item.diskIds.some((id: unknown) => typeof id !== "string") ||
-        !Object.hasOwn(layouts, item.layout) ||
-        !volumeStates.has(item.state),
-    )
-  ) {
-    throw new APIError(0, "malformed_response");
-  }
-  return data.items;
-}
 export const createStoragePlan = (diskIds: string[], layout?: VolumeLayout) =>
   call(client.POST("/api/v1/storage/plans", { body: { diskIds, layout } }));
 export const continueVolumeConversion = (volumeId: string) =>
