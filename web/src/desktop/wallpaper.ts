@@ -1,5 +1,6 @@
-import { type CSSProperties, useEffect, useSyncExternalStore } from "react";
+import { type CSSProperties, createContext, use, useCallback, useEffect, useMemo, useRef, useState } from "react";
 
+import { watchSession } from "../api/client";
 import type { Wallpaper, WallpaperStyle } from "../api.generated";
 import defaultWallpaperURL from "../assets/a-nas-wallpaper.webp";
 import { readWallpaper, wallpaperImageURL } from "./api";
@@ -14,49 +15,136 @@ export const wallpaperRefreshMs = 60_000;
 export const wallpaperBackdrop = "#031127";
 const defaultWallpaperSize = { width: 1448, height: 1086 };
 
-let current: Wallpaper | undefined;
-const listeners = new Set<() => void>();
+export type WallpaperWrite = (signal: AbortSignal, assertCurrent: () => void) => Promise<Wallpaper>;
+type WallpaperView = { wallpaper: Wallpaper | undefined; busy: boolean };
+type WallpaperOwner = WallpaperView & {
+  save: (action: WallpaperWrite, optimisticStyle?: WallpaperStyle) => Promise<boolean>;
+  refreshOnOpen: () => void;
+};
+type Lease = { userId: string; sessionToken: string };
+type Opening = {
+  lease: Lease;
+  signedIn: () => boolean;
+  accepted?: Wallpaper;
+  read?: AbortController;
+  write?: AbortController;
+  refreshAfterSave: boolean;
+};
 
-export function publishWallpaper(next: Wallpaper) {
-  current = next;
-  listeners.forEach((listener) => listener());
+export const WallpaperContext = createContext<WallpaperOwner | undefined>(undefined);
+
+export function useWallpaper() {
+  const owner = use(WallpaperContext);
+  if (!owner) throw new Error("Wallpaper requires a desktop owner");
+  return owner;
 }
 
-function subscribe(listener: () => void) {
-  listeners.add(listener);
-  return () => {
-    listeners.delete(listener);
-  };
+function cancelRead(opening: Opening) {
+  const read = opening.read;
+  opening.read = undefined;
+  read?.abort();
 }
 
-// useWallpaper is undefined until the first read, so a chosen wallpaper does
-// not flash the default one first; a failed read shows the default.
-export function useWallpaper(): Wallpaper | undefined {
-  const wallpaper = useSyncExternalStore(subscribe, () => current);
+// The signed-in desktop owns both its drawing and the Settings preview.
+// App keys the desktop by account; no wallpaper data is kept across desktops.
+export function useWallpaperOwner(userId: string, sessionToken: string): WallpaperOwner {
+  const lease = useMemo(() => ({ userId, sessionToken }), [userId, sessionToken]);
+  const [view, setView] = useState<(WallpaperView & { lease: Lease }) | undefined>();
+  if (view && view.lease !== lease) setView(undefined);
+  const current = useRef<Opening>(undefined);
+  const owns = useCallback((opening: Opening) => current.current === opening && opening.signedIn(), []);
+
+  const refresh = useCallback(
+    (opening: Opening) => {
+      if (!owns(opening) || document.hidden) return;
+      if (opening.write) {
+        // A requested refresh waits for the receipt rather than reading an
+        // older server value over the chosen preview.
+        opening.refreshAfterSave = true;
+        return;
+      }
+      cancelRead(opening);
+      const read = new AbortController();
+      opening.read = read;
+      const publish = (wallpaper?: Wallpaper) => {
+        if (!owns(opening) || opening.read !== read) return;
+        opening.read = undefined;
+        if (!wallpaper && opening.accepted) return;
+        opening.accepted = wallpaper ?? { style: "fill" };
+        setView({ lease: opening.lease, wallpaper: opening.accepted, busy: false });
+      };
+      void readWallpaper(read.signal).then(publish, () => publish());
+    },
+    [owns],
+  );
+
   useEffect(() => {
-    let active = true;
-    const load = () => {
-      void readWallpaper()
-        .then((next) => {
-          if (active) publishWallpaper(next);
-        })
-        .catch(() => {
-          if (active && !current) publishWallpaper({ style: "fill" });
-        });
-    };
+    const opening: Opening = { lease, signedIn: watchSession(), refreshAfterSave: false };
+    current.current = opening;
+    const load = () => refresh(opening);
+    const visibility = () => (document.hidden ? cancelRead(opening) : load());
     load();
     const timer = window.setInterval(load, wallpaperRefreshMs);
-    const visible = () => {
-      if (!document.hidden) load();
-    };
-    document.addEventListener("visibilitychange", visible);
+    document.addEventListener("visibilitychange", visibility);
     return () => {
-      active = false;
+      current.current = undefined;
       window.clearInterval(timer);
-      document.removeEventListener("visibilitychange", visible);
+      document.removeEventListener("visibilitychange", visibility);
+      cancelRead(opening);
+      opening.write?.abort();
     };
-  }, []);
-  return wallpaper;
+  }, [lease, refresh]);
+
+  const refreshOnOpen = useCallback(() => {
+    const opening = current.current;
+    // An opening needs a fresh read, but can use one this desktop has
+    // already started. It does not install a second timer or listener.
+    if (opening?.lease === lease && !opening.read) refresh(opening);
+  }, [lease, refresh]);
+
+  const save = useCallback<WallpaperOwner["save"]>(
+    async (action, optimisticStyle) => {
+      const opening = current.current;
+      if (!opening || opening.lease !== lease || !owns(opening) || opening.write) return false;
+      const write = new AbortController();
+      opening.write = write;
+      cancelRead(opening);
+      const previous = opening.accepted;
+      setView({
+        lease,
+        wallpaper: previous && optimisticStyle ? { ...previous, style: optimisticStyle } : previous,
+        busy: true,
+      });
+      try {
+        const confirmed = await action(write.signal, () => {
+          write.signal.throwIfAborted();
+          if (!owns(opening)) throw new DOMException("Wallpaper session changed", "AbortError");
+        });
+        if (!owns(opening)) return false;
+        opening.accepted = confirmed;
+        return true;
+      } catch (caught) {
+        // No read that started before this attempt can become the rollback.
+        if (!owns(opening)) return false;
+        throw caught;
+      } finally {
+        if (owns(opening)) {
+          opening.write = undefined;
+          setView({ lease: opening.lease, wallpaper: opening.accepted, busy: false });
+          if (opening.refreshAfterSave) {
+            opening.refreshAfterSave = false;
+            refresh(opening);
+          }
+        }
+      }
+    },
+    [lease, owns, refresh],
+  );
+  const shown = view?.lease === lease ? view : undefined;
+  return useMemo(
+    () => ({ wallpaper: shown?.wallpaper, busy: shown?.busy ?? false, save, refreshOnOpen }),
+    [shown, save, refreshOnOpen],
+  );
 }
 
 // WallpaperPicture is a picture as the desktop draws it, at its own size.
