@@ -6504,6 +6504,9 @@ export interface components {
             restoring?: boolean;
             spread?: components["schemas"]["VolumeSpread"];
         };
+        VolumeList: {
+            items: components["schemas"]["Volume"][];
+        };
         /** @description Present while data or metadata are outside the layout's Btrfs profiles, after disks were added. */
         VolumeConversion: {
             /**
@@ -10114,6 +10117,7 @@ export type Wallpaper = components['schemas']['Wallpaper'];
 export type WallpaperStyleChange = components['schemas']['WallpaperStyleChange'];
 export type VolumeLayout = components['schemas']['VolumeLayout'];
 export type Volume = components['schemas']['Volume'];
+export type VolumeList = components['schemas']['VolumeList'];
 export type VolumeConversion = components['schemas']['VolumeConversion'];
 export type VolumeSpread = components['schemas']['VolumeSpread'];
 export type StorageAction = components['schemas']['StorageAction'];
@@ -11538,9 +11542,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": {
-                        items: components["schemas"]["Volume"][];
-                    };
+                    "application/json": components["schemas"]["VolumeList"];
                 };
             };
         };
