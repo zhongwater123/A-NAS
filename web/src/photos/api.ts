@@ -275,7 +275,8 @@ export const matchPhotoAssets = async (libraryId: string, files: PhotoFileKey[])
       client.POST("/api/v1/photos/libraries/{libraryId}/asset-matches", { ...library(libraryId), body: { files } }),
     )
   ).items;
-export const getPhoto = (assetId: string) => call(client.GET("/api/v1/photos/assets/{assetId}", asset(assetId)));
+export const getPhoto = (assetId: string, signal?: AbortSignal) =>
+  call(client.GET("/api/v1/photos/assets/{assetId}", { ...asset(assetId), signal }));
 export const renamePhoto = (assetId: string, name: string) =>
   call(client.PATCH("/api/v1/photos/assets/{assetId}", { ...asset(assetId), body: { name } }));
 export const copyPhoto = (assetId: string, libraryId: string) =>
