@@ -31,7 +31,7 @@ const idlePollInterval = 10_000;
 const listReadLimit = 30_000;
 
 type View = { kind: "discover" } | { kind: "installed" } | { kind: "category"; id: string };
-type Modal = { kind: "install" | "uninstall"; appId: string };
+type Modal = { kind: "install"; appId: string; observing: boolean } | { kind: "uninstall"; appId: string };
 
 // onOpenDocker shows an installed app's containers in the Docker window.
 export function AppCenterPanel({ onOpenDocker }: { onOpenDocker?: (appID: string) => void }) {
@@ -43,6 +43,7 @@ export function AppCenterPanel({ onOpenDocker }: { onOpenDocker?: (appID: string
   const [selected, setSelected] = useState<string>();
   const [modal, setModal] = useState<Modal>();
   const main = useRef<HTMLElement>(null);
+  const searchField = useRef<HTMLInputElement>(null);
   // A write can finish after the whole window has closed.
   const afterChange = async () => {
     if (main.current) await refresh();
@@ -72,7 +73,9 @@ export function AppCenterPanel({ onOpenDocker }: { onOpenDocker?: (appID: string
   }, [currentId]);
   useEffect(() => {
     if (modal || !opener.current) return;
-    if (opener.current.isConnected) opener.current.focus();
+    const target =
+      opener.current.isConnected && opener.current !== document.body ? opener.current : searchField.current;
+    target?.focus();
     opener.current = null;
   }, [modal]);
 
@@ -86,7 +89,7 @@ export function AppCenterPanel({ onOpenDocker }: { onOpenDocker?: (appID: string
   };
   const install = (app: CatalogApp) => {
     if (!current) show(app);
-    openModal({ kind: "install", appId: app.id });
+    openModal({ kind: "install", appId: app.id, observing: app.state === "installing" });
   };
   const navigate = (next: View) => {
     listScroll.current = 0;
@@ -95,6 +98,12 @@ export function AppCenterPanel({ onOpenDocker }: { onOpenDocker?: (appID: string
     setView(next);
   };
   const closeModal = useCallback(() => setModal(undefined), []);
+  const closeInstallation = useCallback(() => {
+    if (modal?.kind === "install" && !modalApp) {
+      setSelected((current) => (current === modal.appId ? undefined : current));
+    }
+    closeModal();
+  }, [closeModal, modal, modalApp]);
 
   if (!list && error === "apps_disabled") {
     return (
@@ -184,6 +193,7 @@ export function AppCenterPanel({ onOpenDocker }: { onOpenDocker?: (appID: string
         <label className={styles.acSearch}>
           <Search />
           <input
+            ref={searchField}
             value={query}
             onChange={(event) => {
               setQuery(event.target.value);
@@ -253,14 +263,16 @@ export function AppCenterPanel({ onOpenDocker }: { onOpenDocker?: (appID: string
         {modal?.kind !== "install" && offline}
         {page}
       </main>
-      {modal?.kind === "install" && modalApp && (
+      {modal?.kind === "install" && (
         <InstallSheet
-          key={modalApp.id}
+          key={modal.appId}
+          appId={modal.appId}
+          observing={modal.observing}
           app={modalApp}
           busyApp={busyApp}
           offline={offline}
           onChanged={afterChange}
-          onClose={closeModal}
+          onClose={closeInstallation}
         />
       )}
       {modal?.kind === "uninstall" && modalApp && (
