@@ -125,6 +125,22 @@ export function moveRows<T>(items: T[], positions: number[], target: number): T[
   return [...kept.slice(0, at), ...positions.map((position) => items[position]), ...kept.slice(at)];
 }
 
+// The server reads the playlist in the same transaction as the replacement.
+// Matching counts alone cannot distinguish a stale order or duplicate slots.
+function confirmsTrackEdit(saved: Playlist, list: Playlist, trackIds: string[]) {
+  return (
+    saved?.id === list.id &&
+    saved.createdAt === list.createdAt &&
+    typeof saved.name === "string" &&
+    saved.name.trim() !== "" &&
+    typeof saved.updatedAt === "string" &&
+    Number.isFinite(Date.parse(saved.updatedAt)) &&
+    Array.isArray(saved.trackIds) &&
+    saved.trackIds.length === trackIds.length &&
+    trackIds.every((id, position) => saved.trackIds[position] === id)
+  );
+}
+
 // MusicPanel is the music window: navigation on the left, the library in
 // the middle and the player console along the bottom. The library is
 // indexed on the NAS; this window loads it once and derives every view.
@@ -353,6 +369,40 @@ export function MusicPanel({ userId, onOpenFiles }: Props) {
   }, []);
   const back = () => setHistory((current) => (current.length > 1 ? current.slice(0, -1) : current));
 
+  // A PATCH replaces all tracks. Keep writes to the same playlist from
+  // crossing, and expire its undo as soon as the next edit starts, even if
+  // the new receipt is lost. Other playlists are independent.
+  const playlistEdits = useRef(new Map<string, { pending: boolean }>());
+  useLayoutEffect(() => () => playlistEdits.current.clear(), [userId]);
+  const editPlaylist = useCallback(
+    async <T,>(
+      id: string,
+      request: () => Promise<T>,
+      commit: (saved: T, current: () => boolean) => void,
+      rollback?: () => void,
+    ) => {
+      if (playlistEdits.current.get(id)?.pending) {
+        toast({ tone: "error", text: "这个歌单正在保存，请稍后再试" });
+        return;
+      }
+      const edit = { pending: true };
+      playlistEdits.current.set(id, edit);
+      const current = () => playlistEdits.current.get(id) === edit;
+      try {
+        const saved = await request();
+        if (current()) commit(saved, current);
+      } catch (caught) {
+        if (!current()) return;
+        rollback?.();
+        toast({ tone: "error", text: messageOf(caught) });
+      } finally {
+        edit.pending = false;
+        // A menu opened during the write might address rows we just replaced.
+        if (current()) setMenu((open) => (open?.target.playlist?.id === id ? undefined : open));
+      }
+    },
+    [toast],
+  );
   const replacePlaylist = (list: Playlist) =>
     setPlaylists((current) => current.map((item) => (item.id === list.id ? list : item)));
   const createPlaylistFlow = useCallback(
@@ -380,22 +430,39 @@ export function MusicPanel({ userId, onOpenFiles }: Props) {
         void createPlaylistFlow(ids);
         return;
       }
-      addToPlaylist(playlistId, ids).then(
+      void editPlaylist(
+        playlistId,
+        () => addToPlaylist(playlistId, ids),
         (list) => {
           replacePlaylist(list);
           toast({ tone: "done", text: `已加入歌单“${list.name}”${ids.length > 1 ? `（${ids.length} 首）` : ""}` });
         },
-        (caught: unknown) => toast({ tone: "error", text: messageOf(caught) }),
       );
     },
-    [createPlaylistFlow, toast],
+    [createPlaylistFlow, editPlaylist, toast],
   );
-  const changePlaylist = (list: Playlist, trackIds: string[]) => {
-    replacePlaylist({ ...list, trackIds });
-    updatePlaylist(list.id, { trackIds }).then(replacePlaylist, (caught: unknown) => {
-      replacePlaylist(list);
-      toast({ tone: "error", text: messageOf(caught) });
-    });
+  const changePlaylist = (
+    list: Playlist,
+    trackIds: string[],
+    onSaved?: (saved: Playlist, current: () => boolean) => void,
+  ) => {
+    void editPlaylist(
+      list.id,
+      () => {
+        replacePlaylist({ ...list, trackIds });
+        return updatePlaylist(list.id, { trackIds });
+      },
+      (saved, current) => {
+        if (!confirmsTrackEdit(saved, list, trackIds)) {
+          replacePlaylist(list);
+          toast({ tone: "error", text: "歌单修改未确认，请重新打开音乐窗口核对" });
+          return;
+        }
+        replacePlaylist(saved);
+        onSaved?.(saved, current);
+      },
+      () => replacePlaylist(list),
+    );
   };
   const renamePlaylist = async (list: Playlist) => {
     const name = await prompt({
@@ -406,9 +473,7 @@ export function MusicPanel({ userId, onOpenFiles }: Props) {
       maxLength: 80,
     });
     if (!name || name === list.name) return;
-    updatePlaylist(list.id, { name }).then(replacePlaylist, (caught: unknown) =>
-      toast({ tone: "error", text: messageOf(caught) }),
-    );
+    await editPlaylist(list.id, () => updatePlaylist(list.id, { name }), replacePlaylist);
   };
   const removePlaylist = async (list: Playlist) => {
     const ok = await confirm({
@@ -418,14 +483,15 @@ export function MusicPanel({ userId, onOpenFiles }: Props) {
       danger: true,
     });
     if (!ok) return;
-    try {
-      await deletePlaylist(list.id);
-      setPlaylists((current) => current.filter((item) => item.id !== list.id));
-      setHistory([{ kind: "songs" }]);
-      toast({ tone: "done", text: `已删除歌单“${list.name}”` });
-    } catch (caught) {
-      toast({ tone: "error", text: messageOf(caught) });
-    }
+    await editPlaylist(
+      list.id,
+      () => deletePlaylist(list.id),
+      () => {
+        setPlaylists((current) => current.filter((item) => item.id !== list.id));
+        setHistory([{ kind: "songs" }]);
+        toast({ tone: "done", text: `已删除歌单“${list.name}”` });
+      },
+    );
   };
   const removeFromPlaylist = (playlistId: string, positions: number[]) => {
     const list = playlists.find((item) => item.id === playlistId);
@@ -434,12 +500,23 @@ export function MusicPanel({ userId, onOpenFiles }: Props) {
     changePlaylist(
       list,
       list.trackIds.filter((_, position) => !drop.has(position)),
+      (saved, current) => {
+        toast({
+          tone: "done",
+          text: `已从“${saved.name}”移除 ${drop.size} 首`,
+          action: {
+            label: "撤销",
+            run: () => {
+              if (!current()) {
+                toast({ tone: "error", text: "歌单已有其他操作，无法撤销这次移除" });
+                return;
+              }
+              changePlaylist(saved, list.trackIds);
+            },
+          },
+        });
+      },
     );
-    toast({
-      tone: "done",
-      text: `已从“${list.name}”移除 ${positions.length} 首`,
-      action: { label: "撤销", run: () => changePlaylist(list, list.trackIds) },
-    });
   };
 
   const clearHistory = async () => {

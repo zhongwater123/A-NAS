@@ -77,6 +77,7 @@
 
 ## 边界与失败
 
+- **歌单移除与撤销**：只移除选中的那几行，保留暂不可用的歌曲和未选中的重复项。服务返回的歌单与预期顺序一致后才提供撤销。同一音乐窗口内，同一歌单保存期间需等它完成后再编辑；开始其他编辑后，旧撤销不再写回整张歌单。不同歌单互不阻塞。拖动期间列表更新时，不按旧行位置排序。这不防止其他窗口或设备同时改写歌单。
 - **授权**：音乐库不是受管存储，而是对个人空间与共享空间里普通文件的索引（[ADR 0018](../adr/0018-index-music-in-place-through-the-file-broker.md)）。列目录、读取标签与封面、播放都经文件服务进行，生产中由文件代理以登录成员本人的 Linux 身份读取（[ADR 0008](../adr/0008-use-unified-linux-identities-and-filesystem-acls.md)），内核按 ACL 决定能否读取。成员只看到自己的个人空间与共享空间；管理员查看模式下看到的成员个人空间不进入管理员的音乐库。播放接口只接受音乐库中、属于调用者音乐文件夹的歌曲。
 - **后台扫描**需要成员的会话：扫描在打开窗口或点击重新扫描时开始，会话结束即停止，下次打开继续。同一时间只有一个成员的扫描在读文件；扫描进行中再次请求只会在结束后再扫一遍。状态接口报告扫描已结束时，同一响应中的歌曲数与版本号已包含这次扫描的结果，窗口据此停止轮询（[调查记录](../investigations/2026-11-09-music-status-idle-with-stale-count.md)）。扫描状态只保存在内存中，产品服务重启后下次打开重新扫描。
 - **派生数据**：歌曲索引与封面缩略图是派生数据，保存在产品服务状态目录（系统盘）的 `music.db` 与 `music-covers/` 中，可删除后由扫描重建。封面以内容的 SHA-256 命名，同一张封面只存一份 240 px 与 720 px 两种 JPEG；请求封面时只有调用者音乐库中引用它的歌曲才能取得。收藏、播放记录、歌单和音乐文件夹是用户数据，按成员保存在同一数据库中，以文件在空间内的稳定 ID 引用歌曲。
@@ -89,7 +90,7 @@
 
 - [共享来源测试](../../internal/music/scan_sources_test.go) 覆盖另一位成员已先扫描改名后的目录。当前成员只更新来源路径时也要推进音乐库版本，窗口才能重新读取歌曲。
 - Go：[音乐库测试](../../internal/music/music_test.go) 用真实生成的 MP3（ID3v2 标签、GBK 文本、内嵌封面与 USLT 歌词）和 FLAC（Vorbis 注释）覆盖标签、封面、`.lrc`、按帧计算的时长、成员隔离、改名后保留身份与收藏、删除、扫描结束时状态已带上扫描结果（`TestStatusReadsTheScanBeforeTheLibrary`）、音乐文件夹与歌单权限；[元数据测试](../../internal/music/metadata_test.go) 覆盖 GBK 修复不误伤拉丁文名、歌手与类型拆分、文件名推断和专辑分组；[HTTP 测试](../../internal/httpapi/music_test.go) 对照 [OpenAPI](../../api/openapi.yaml) 校验每个接口的请求与响应，并覆盖未登录、缺少 CSRF、Range 播放与带起点的解码流；[文件服务测试](../../internal/files/service_test.go) 覆盖按文件夹列出子树。需要解码的格式：音乐库测试用替身 Worker 覆盖探测标签（大小写与拼写不同的标签名、GBK）、24 位与 DSD 采样率的选择、超过结尾的起点、Worker 暂时不可达时文件、时长与内嵌封面留到下次扫描（`TestLengthsAndCoversWaitForAWorkerThatIsAway`）、没有 Worker 时按文件名收录；[FFmpeg Worker 测试](../../internal/ffmpegworker/worker_test.go) 覆盖 `audio` 请求的范围校验与 FFmpeg 参数。装有 FFmpeg 时 `TestRealFFmpegAudio` 与 `TestRealFFmpegDecodesThroughTheWorker` 用真实 FFmpeg 把 AIFF、WMA、WavPack 解码为 48 kHz/24 位 FLAC，并从真实文件读出标签与时长后经音乐库播放；已在 Debian 13 与 FFmpeg 7.1.5 的容器中通过。
-- 前端：[音乐库模型测试](../../web/src/music/library.test.ts) 覆盖专辑、歌手、类型、文件夹的整理、排序、拼音搜索、LRC 与歌单排序；[窗口测试](../../web/src/music/MusicPanel.test.tsx) 覆盖加载并开始扫描、双击播放、拖动解码中的歌曲时带新起点重新请求、收藏、从右键菜单新建歌单与空音乐库。
+- 前端：[音乐库模型测试](../../web/src/music/library.test.ts) 覆盖专辑、歌手、类型、文件夹的整理、排序、拼音搜索、LRC 与歌单排序；[窗口测试](../../web/src/music/MusicPanel.test.tsx) 覆盖加载并开始扫描、双击播放、拖动解码中的歌曲时带新起点重新请求、收藏、从右键菜单新建歌单、含离线项和重复歌曲的移除与撤销、保存失败和空音乐库。
 - 浏览器检查：Fake 模式本地栈中用合成的 39 首示例歌曲（FLAC/WAV/GBK 标签 MP3、内嵌与文件夹封面、`.lrc` 歌词）检查首次扫描、播放与自动下一首、歌词滚动、拼音搜索、队列、专辑/类型/文件夹/歌手视图、新建歌单、音乐文件夹选择，以及 1440×900 最大化与 660 px 窄窗口布局；在 Debian 13 + FFmpeg 7.1.5 容器中运行的栈上，用 FFmpeg 生成的 ALAC（带封面）、WavPack、AIFF（ID3）与 WMA 检查了标签、封面、时长、播放与拖动后从新起点继续播放。
 
 ## 关联
