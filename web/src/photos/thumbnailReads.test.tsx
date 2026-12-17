@@ -248,7 +248,9 @@ it("coalesces staggered receipts without waiting for a stalled neighbor", async 
     return answer.promise;
   });
   vi.spyOn(photosAPI, "listTimelineMonths").mockResolvedValue([{ month: "2026-05", photos: 2000, videos: 0 }]);
-  vi.spyOn(photosAPI, "listTimelineMonth").mockResolvedValue({ items: photos });
+  server.use(
+    http.get("/api/v1/photos/libraries/{libraryId}/timeline", ({ response }) => response(200).json({ items: photos })),
+  );
   const view = render(
     <Timeline
       {...grid()}
@@ -263,8 +265,7 @@ it("coalesces staggered receipts without waiting for a stalled neighbor", async 
     />,
   );
   try {
-    await act(async () => {});
-    expect(imageSource(photos[0])).toMatch(/\/original$/);
+    await vi.waitFor(() => expect(imageSource(photos[0])).toMatch(/\/original$/));
     await tick();
     expect(releases).toHaveLength(8);
     const before = reports.mock.calls.length;
@@ -284,6 +285,141 @@ it("coalesces staggered receipts without waiting for a stalled neighbor", async 
   } finally {
     view.unmount();
     await act(async () => releases.forEach((resolve) => resolve()));
+    vi.restoreAllMocks();
+  }
+});
+
+function heldTransport() {
+  const calls: Array<{ id: string; signal: AbortSignal; finish: () => void }> = [];
+  const running = new Set<string>();
+  let peak = 0;
+  let overlapped = false;
+  vi.spyOn(photosAPI, "getPhoto").mockImplementation((id, signal) => {
+    const response = deferred<PhotoAsset>();
+    if (running.has(id)) overlapped = true;
+    running.add(id);
+    peak = Math.max(peak, running.size);
+    calls.push({ id, signal: signal!, finish: () => response.resolve(asset(id)) });
+    // Deliberately ignore cancellation. No slot is released by abort alone.
+    return response.promise.finally(() => running.delete(id));
+  });
+  return {
+    calls,
+    peak: () => peak,
+    overlapped: () => overlapped,
+    finishAll: () => act(async () => calls.forEach((call) => call.finish())),
+  };
+}
+
+function gallery(key: string, items: PhotoAsset[]) {
+  return <AssetGrid {...grid()} listKey={key} load={async () => ({ items })} onError={noop} empty={null} />;
+}
+
+it("does not release actual transport permits or repeat an ID when a new grid mounts after abort", async () => {
+  vi.useFakeTimers();
+  const rows = Array.from({ length: 30 }, (_, i) => pending("lease:" + i));
+  const transport = heldTransport();
+  const old = render(gallery("old-view", rows));
+  let next: ReturnType<typeof render> | undefined;
+  try {
+    await vi.waitFor(() => expect(imageSource(rows[0])).toMatch(/\/original$/));
+    await tick();
+    expect(transport.calls).toHaveLength(8);
+    const first = transport.calls[0];
+    const photo = rows.find((row) => row.id === first.id)!;
+    old.unmount();
+    expect(transport.calls.every((call) => call.signal.aborted)).toBe(true);
+
+    next = render(gallery("fresh-view", rows));
+    await vi.waitFor(() => expect(imageSource(photo)).toMatch(/\/original$/));
+    await tick(12_000);
+    expect(transport.calls).toHaveLength(8);
+
+    // Only one old transport truly stops; one fresh read may now start.
+    await act(async () => first.finish());
+    expect(imageSource(photo)).toMatch(/\/original$/);
+    await tick();
+    expect(transport.calls).toHaveLength(9);
+    const latest = transport.calls[8];
+    expect(latest.id).toBe(first.id);
+    expect(latest.signal.aborted).toBe(false);
+    expect(transport.peak()).toBe(8);
+    expect(transport.overlapped()).toBe(false);
+
+    await act(async () => latest.finish());
+    await tick(17);
+    expect(imageSource(photo)).toMatch(/\/thumbnail$/);
+  } finally {
+    old.unmount();
+    next?.unmount();
+    await transport.finishAll();
+    vi.restoreAllMocks();
+  }
+});
+
+it("cancels a hidden tab's requests and ignores a receipt from before showing it again", async () => {
+  vi.useFakeTimers();
+  const row = pending("photo:visibility");
+  let hidden = false;
+  vi.spyOn(document, "hidden", "get").mockImplementation(() => hidden);
+  const transport = heldTransport();
+  const view = render(gallery("visibility", [row]));
+  const show = async (hide: boolean) =>
+    act(async () => {
+      hidden = hide;
+      document.dispatchEvent(new Event("visibilitychange"));
+    });
+  try {
+    await act(async () => {});
+    await tick();
+    expect(transport.calls).toHaveLength(1);
+    await show(true);
+    expect(transport.calls[0].signal.aborted).toBe(true);
+    await tick(6000);
+    await show(false);
+    await tick();
+    expect(transport.calls).toHaveLength(1);
+
+    await act(async () => transport.calls[0].finish());
+    await tick(17);
+    expect(imageSource(row)).toMatch(/\/original$/);
+    await tick();
+    expect(transport.calls).toHaveLength(2);
+    await act(async () => transport.calls[1].finish());
+    await tick(17);
+    expect(imageSource(row)).toMatch(/\/thumbnail$/);
+    expect(transport.overlapped()).toBe(false);
+  } finally {
+    view.unmount();
+    await transport.finishAll();
+    vi.restoreAllMocks();
+  }
+});
+
+it("gives a second mounted photo grid a turn at the shared physical cap", async () => {
+  vi.useFakeTimers();
+  const first = Array.from({ length: 30 }, (_, i) => pending("grid:first:" + i));
+  const second = Array.from({ length: 30 }, (_, i) => pending("grid:second:" + i));
+  const transport = heldTransport();
+  const view = render(
+    <>
+      {gallery("first-grid", first)}
+      {gallery("second-grid", second)}
+    </>,
+  );
+  try {
+    await act(async () => {});
+    await tick();
+    expect(transport.calls).toHaveLength(8);
+    expect(transport.calls.every((call) => call.id.startsWith("grid:first:"))).toBe(true);
+    await transport.finishAll();
+    await tick();
+    expect(transport.calls).toHaveLength(16);
+    expect(transport.calls.slice(8).every((call) => call.id.startsWith("grid:second:"))).toBe(true);
+    expect(transport.peak()).toBe(8);
+  } finally {
+    view.unmount();
+    await transport.finishAll();
     vi.restoreAllMocks();
   }
 });

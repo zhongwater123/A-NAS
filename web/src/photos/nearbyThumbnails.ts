@@ -1,3 +1,4 @@
+import { QueryClient, QueryObserver } from "@tanstack/react-query";
 import { useEffectEvent, useLayoutEffect, useRef } from "react";
 
 import { APIError, watchSession } from "../api/client";
@@ -37,106 +38,168 @@ export interface ThumbnailTarget {
   foreground: boolean;
 }
 
-interface Try {
+interface Target {
   readonly libraryId: string;
   foreground: boolean;
-  checks: number;
-  done: boolean;
 }
 
-type Receipt = { id: string; photo: Try; result: Outcome };
+type Receipt = { id: string; target: Target; result: Outcome };
+
+const receipts = ["still-photo-thumbnail"] as const;
+const receiptKey = (id: string, libraryId: string) => [...receipts, id, libraryId] as const;
+
+// Query may cancel a receipt before the underlying transport has released
+// it. This is only physical admission, shared across departing/new
+// scrollers, not a cache or an alternate request lifecycle.
+const leased = new Set<string>();
+// A still-photo picker and the grid behind it can both be visible. Give
+// eligible scrollers turns at the shared admission limit.
+const turns = new Set<symbol>();
+
+async function readThumbnail(id: string, libraryId: string, querySignal: AbortSignal): Promise<Outcome | null> {
+  querySignal.throwIfAborted();
+  const transfer = new AbortController();
+  const cancel = () => {
+    window.clearTimeout(timeout);
+    transfer.abort();
+  };
+  const timeout = window.setTimeout(cancel, readLimit);
+  querySignal.addEventListener("abort", cancel, { once: true });
+  try {
+    const received = await getPhoto(id, transfer.signal);
+    transfer.signal.throwIfAborted();
+    return received?.id === id &&
+      received.libraryId === libraryId &&
+      (received.thumbnail === "ready" || received.thumbnail === "failed")
+      ? { libraryId, thumbnail: received.thumbnail }
+      : null;
+  } catch (error) {
+    transfer.signal.throwIfAborted();
+    throw error;
+  } finally {
+    window.clearTimeout(timeout);
+    querySignal.removeEventListener("abort", cancel);
+  }
+}
 
 function photoChecks(onSettled: (states: ThumbnailStates) => void) {
   const sameSession = watchSession();
-  const near = new Map<string, Try>();
-  const active = new Map<string, () => void>();
+  const turn = Symbol();
+  const queries = new QueryClient({
+    defaultOptions: {
+      queries: {
+        retry: false,
+        gcTime: Infinity,
+        refetchOnWindowFocus: false,
+        refetchOnReconnect: false,
+        networkMode: "always",
+      },
+    },
+  });
+  const wanted = new Map<string, Target>();
   const drained: Receipt[] = [];
   let scope: string | undefined;
-  let timer: number | undefined;
   let frame: number | undefined;
   let retired = false;
   let signedOut = false;
 
-  function stopReading() {
-    for (const cancel of active.values()) cancel();
+  const canRead = () => !retired && !signedOut && sameSession() && !document.hidden;
+  const alarm = {
+    queryKey: ["nearby-thumbnail-round"] as const,
+    // The observer drives admission on its interval. Each admitted photo
+    // has its own query, so a slow photo does not delay the next round.
+    queryFn: check,
+    initialData: 0,
+    staleTime: Infinity,
+    refetchOnMount: false,
+    refetchInterval: interval,
+  };
+  const clock = new QueryObserver(queries, { ...alarm, enabled: false });
+  queries.mount();
+  const stopClock = clock.subscribe(() => undefined);
+
+  function withdrawReads() {
+    discardReceipts();
+    queries.removeQueries({ queryKey: receipts });
+  }
+
+  function candidates() {
+    return Array.from(wanted, ([id, target]) => {
+      const key = receiptKey(id, target.libraryId);
+      const state = queries.getQueryState<Outcome | null>(key);
+      const attempts = (state?.dataUpdateCount ?? 0) + (state?.errorUpdateCount ?? 0);
+      const last = Math.max(state?.dataUpdatedAt ?? 0, state?.errorUpdatedAt ?? 0);
+      return { id, target, key, attempts, last, state };
+    }).filter(({ attempts, state }) => attempts < maxChecks && !state?.data);
   }
 
   function plan() {
-    const waiting =
-      !retired &&
-      !signedOut &&
-      sameSession() &&
-      !document.hidden &&
-      [...near.values()].some((photo) => !photo.done && photo.checks < maxChecks);
-    if (waiting) {
-      timer ??= window.setInterval(check, interval);
-    } else {
-      window.clearInterval(timer);
-      timer = undefined;
+    if (retired) return;
+    if (!signedOut && !sameSession()) {
+      signedOut = true;
+      withdrawReads();
     }
+    const enabled = canRead() && candidates().length > 0;
+    if (enabled) turns.add(turn);
+    else turns.delete(turn);
+    if (clock.options.enabled !== enabled) clock.setOptions({ ...alarm, enabled });
   }
 
-  async function read(id: string, photo: Try): Promise<Receipt | undefined> {
-    photo.checks++;
-    const controller = new AbortController();
-    const { signal } = controller;
-    const timeout = window.setTimeout(() => controller.abort(), readLimit);
-    active.set(id, () => {
-      window.clearTimeout(timeout);
-      controller.abort();
-    });
-    try {
-      const received = await getPhoto(id, signal);
-      if (
-        !signal.aborted &&
-        sameSession() &&
-        near.get(id) === photo &&
-        received?.id === id &&
-        received.libraryId === photo.libraryId &&
-        (received.thumbnail === "ready" || received.thumbnail === "failed")
-      ) {
-        photo.done = true;
-        return { id, photo, result: { libraryId: photo.libraryId, thumbnail: received.thumbnail } };
-      }
-    } catch (error) {
-      // The API client already ends the session. Don't start more reads
-      // while the signed-out desktop is taking this grid down.
-      if (!signal.aborted && error instanceof APIError && error.status === 401) {
-        signedOut = true;
-        stopReading();
-      }
-    } finally {
-      window.clearTimeout(timeout);
-      active.delete(id);
-    }
+  function start({ id, target, key }: ReturnType<typeof candidates>[number]) {
+    if (leased.has(id) || leased.size >= maxReading) return false;
+    leased.add(id);
+    let enteredTransport = false;
+    void queries
+      .query({
+        queryKey: key,
+        queryFn: ({ signal }) => {
+          enteredTransport = true;
+          return readThumbnail(id, target.libraryId, signal).finally(() => leased.delete(id));
+        },
+      })
+      .then(
+        (result) => {
+          if (result && canRead() && wanted.get(id) === target) {
+            drained.push({ id, target, result });
+            frame ??= window.requestAnimationFrame(publish);
+          }
+        },
+        (error) => {
+          // The common API client ends authentication. Quiesce this queue
+          // until its window leaves, including when the shell hasn't left yet.
+          if (canRead() && wanted.get(id) === target && error instanceof APIError && error.status === 401) {
+            signedOut = true;
+            withdrawReads();
+          }
+        },
+      )
+      .finally(() => {
+        // If Query did not run the function (for example, retired before
+        // starting it), there is no underlying transport to wait for.
+        if (!enteredTransport) leased.delete(id);
+        plan();
+      });
+    return true;
   }
 
   function check() {
-    if (!sameSession()) {
-      stopReading();
+    if (!canRead()) {
       plan();
-      return;
+      return 0;
     }
-    if (retired || signedOut || document.hidden || active.size >= maxReading) return;
-    const batch = [...near.entries()]
-      .filter(([id, photo]) => !active.has(id) && !photo.done && photo.checks < maxChecks)
-      .sort(([, a], [, b]) => a.checks - b.checks || Number(b.foreground) - Number(a.foreground))
-      .slice(0, maxReading - active.size);
-    // First checks have priority over repeats. For the same number of
-    // attempts, prefer the viewport, then rotate within that priority.
-    for (const [id, photo] of batch) {
-      near.delete(id);
-      near.set(id, photo);
-    }
-    for (const [id, photo] of batch) {
-      void read(id, photo).then((receipt) => {
-        if (receipt && !retired && !document.hidden) {
-          drained.push(receipt);
-          frame ??= window.requestAnimationFrame(publish);
-        }
-        plan();
-      });
-    }
+    if (leased.size >= maxReading || turns.values().next().value !== turn) return 0;
+    turns.delete(turn);
+    turns.add(turn);
+    const batch = candidates()
+      .filter(({ id, state }) => !leased.has(id) && state?.fetchStatus !== "fetching")
+      .sort(
+        (a, b) =>
+          a.attempts - b.attempts || Number(b.target.foreground) - Number(a.target.foreground) || a.last - b.last,
+      )
+      .slice(0, maxReading - leased.size);
+    let admitted = 0;
+    for (const candidate of batch) if (start(candidate)) admitted++;
+    return admitted;
   }
 
   // Several detail replies can finish in different turns in one frame. Apply
@@ -144,9 +207,9 @@ function photoChecks(onSettled: (states: ThumbnailStates) => void) {
   function publish() {
     frame = undefined;
     const results = drained.splice(0);
-    if (retired || signedOut || !sameSession() || document.hidden) return;
+    if (!canRead()) return;
     const ready = new Map<string, Outcome>();
-    for (const { id, photo, result } of results) if (near.get(id) === photo) ready.set(id, result);
+    for (const { id, target, result } of results) if (wanted.get(id) === target) ready.set(id, result);
     if (ready.size) onSettled(ready);
   }
 
@@ -158,11 +221,10 @@ function photoChecks(onSettled: (states: ThumbnailStates) => void) {
 
   function visibility() {
     if (document.hidden) {
-      stopReading();
-      discardReceipts();
-      // New visible demand gets its own budget, even if the old tab spent it
-      // before going away. No paused response can mutate that demand.
-      for (const [id, photo] of near) near.set(id, { ...photo, done: false, checks: 0 });
+      withdrawReads();
+      // A new visible occurrence has its own Query budget, and no paused
+      // receipt can apply to it even if Hide and Show arrive together.
+      for (const [id, target] of wanted) wanted.set(id, { ...target });
     }
     plan();
   }
@@ -170,45 +232,44 @@ function photoChecks(onSettled: (states: ThumbnailStates) => void) {
   return {
     show(key: string | undefined, assets: ThumbnailTarget[]) {
       if (key !== scope) {
-        discardReceipts();
-        near.clear();
-        stopReading();
+        wanted.clear();
+        withdrawReads();
         signedOut = false;
         scope = key;
-        window.clearInterval(timer);
-        timer = undefined;
+        // The new scope starts its own interval and rejoins at the back.
+        turns.delete(turn);
+        if (clock.options.enabled) clock.setOptions({ ...alarm, enabled: false });
       }
-      const wanted = new Map<string, ThumbnailTarget>();
+      const inView = new Map<string, ThumbnailTarget>();
       if (key !== undefined)
         for (const target of assets) {
           const { asset } = target;
-          if (isStillPhoto(asset) && asset.thumbnail === "pending" && (!wanted.has(asset.id) || target.foreground))
-            wanted.set(asset.id, target);
+          if (isStillPhoto(asset) && asset.thumbnail === "pending" && (!inView.has(asset.id) || target.foreground))
+            inView.set(asset.id, target);
         }
-      for (const [id, photo] of near) {
-        const target = wanted.get(id);
-        if (target?.asset.libraryId === photo.libraryId) {
-          photo.foreground = target.foreground;
+      for (const [id, target] of wanted) {
+        const interest = inView.get(id);
+        if (interest?.asset.libraryId === target.libraryId) {
+          target.foreground = interest.foreground;
           continue;
         }
-        near.delete(id);
-        // Keep the slot until fetch actually settles, even when the same
-        // item comes back into view before the abort has been observed.
-        active.get(id)?.();
+        wanted.delete(id);
+        queries.removeQueries({ queryKey: receiptKey(id, target.libraryId), exact: true });
       }
-      for (const [id, target] of wanted)
-        if (!near.has(id))
-          near.set(id, { libraryId: target.asset.libraryId, foreground: target.foreground, done: false, checks: 0 });
-      if (!near.size) discardReceipts();
+      for (const [id, target] of inView)
+        if (!wanted.has(id)) wanted.set(id, { libraryId: target.asset.libraryId, foreground: target.foreground });
+      if (!wanted.size) discardReceipts();
       plan();
     },
     visibility,
     stop() {
       retired = true;
+      turns.delete(turn);
+      wanted.clear();
       discardReceipts();
-      near.clear();
-      stopReading();
-      plan();
+      stopClock();
+      queries.clear();
+      queries.unmount();
     },
   };
 }
