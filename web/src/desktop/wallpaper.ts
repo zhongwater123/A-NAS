@@ -1,4 +1,15 @@
-import { type CSSProperties, createContext, use, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { QueryClient, useMutation, useQuery } from "@tanstack/react-query";
+import {
+  type CSSProperties,
+  createContext,
+  use,
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  useSyncExternalStore,
+} from "react";
 
 import { watchSession } from "../api/client";
 import type { Wallpaper, WallpaperStyle } from "../api.generated";
@@ -21,15 +32,14 @@ type WallpaperOwner = WallpaperView & {
   save: (action: WallpaperWrite, optimisticStyle?: WallpaperStyle) => Promise<boolean>;
   refreshOnOpen: () => void;
 };
-type Lease = { userId: string; sessionToken: string };
-type Opening = {
-  lease: Lease;
-  signedIn: () => boolean;
-  accepted?: Wallpaper;
-  read?: AbortController;
-  write?: AbortController;
-  refreshAfterSave: boolean;
-};
+const fallbackWallpaper: Wallpaper = { style: "fill" };
+const keyFor = (epoch: number) => ["desktop", "wallpaper", epoch] as const;
+
+function subscribeVisibility(notify: () => void) {
+  document.addEventListener("visibilitychange", notify);
+  return () => document.removeEventListener("visibilitychange", notify);
+}
+const pageVisible = () => !document.hidden;
 
 export const WallpaperContext = createContext<WallpaperOwner | undefined>(undefined);
 
@@ -39,111 +49,140 @@ export function useWallpaper() {
   return owner;
 }
 
-function cancelRead(opening: Opening) {
-  const read = opening.read;
-  opening.read = undefined;
-  read?.abort();
-}
-
-// The signed-in desktop owns both its drawing and the Settings preview.
-// App keys the desktop by account; no wallpaper data is kept across desktops.
+// The query client belongs to one signed-in desktop, shared by the drawing
+// and the settings preview. Changing the session discards the entire cache.
 export function useWallpaperOwner(userId: string, sessionToken: string): WallpaperOwner {
-  const lease = useMemo(() => ({ userId, sessionToken }), [userId, sessionToken]);
-  const [view, setView] = useState<(WallpaperView & { lease: Lease }) | undefined>();
-  if (view && view.lease !== lease) setView(undefined);
-  const current = useRef<Opening>(undefined);
-  const owns = useCallback((opening: Opening) => current.current === opening && opening.signedIn(), []);
+  const [client] = useState(() => new QueryClient());
+  const [scope, setScope] = useState({ userId, sessionToken, epoch: 0 });
+  if (scope.userId !== userId || scope.sessionToken !== sessionToken) {
+    setScope({ userId, sessionToken, epoch: scope.epoch + 1 });
+  }
+  const wallpaperKey = useMemo(() => keyFor(scope.epoch), [scope.epoch]);
+  const visible = useSyncExternalStore(subscribeVisibility, pageVisible);
+  const active = useRef<{ scope: typeof scope; signedIn: () => boolean }>(undefined);
+  const writing = useRef<{ scope: typeof scope; controller: AbortController }>(undefined);
+  const refreshAfterSave = useRef(false);
+  const owns = useCallback(() => active.current?.scope === scope && active.current.signedIn(), [scope]);
 
-  const refresh = useCallback(
-    (opening: Opening) => {
-      if (!owns(opening) || document.hidden) return;
-      if (opening.write) {
-        // A requested refresh waits for the receipt rather than reading an
-        // older server value over the chosen preview.
-        opening.refreshAfterSave = true;
-        return;
-      }
-      cancelRead(opening);
-      const read = new AbortController();
-      opening.read = read;
-      const publish = (wallpaper?: Wallpaper) => {
-        if (!owns(opening) || opening.read !== read) return;
-        opening.read = undefined;
-        if (!wallpaper && opening.accepted) return;
-        opening.accepted = wallpaper ?? { style: "fill" };
-        setView({ lease: opening.lease, wallpaper: opening.accepted, busy: false });
-      };
-      void readWallpaper(read.signal).then(publish, () => publish());
+  useEffect(() => {
+    active.current = { scope, signedIn: watchSession() };
+    return () => {
+      active.current = undefined;
+      refreshAfterSave.current = false;
+      writing.current?.controller.abort();
+      writing.current = undefined;
+      void client.cancelQueries({ queryKey: wallpaperKey, exact: true });
+    };
+  }, [client, scope, wallpaperKey]);
+  useEffect(() => {
+    client.mount();
+    return () => client.unmount();
+  }, [client]);
+
+  const query = useQuery(
+    {
+      queryKey: wallpaperKey,
+      queryFn: async ({ signal }) => {
+        if (!owns() || document.hidden || writing.current?.scope === scope) {
+          throw new DOMException("Wallpaper read inactive", "AbortError");
+        }
+        const result = await readWallpaper(signal);
+        signal.throwIfAborted();
+        if (!owns() || document.hidden) throw new DOMException("Wallpaper read inactive", "AbortError");
+        if (!result) throw new Error("Wallpaper unavailable");
+        return result;
+      },
+      enabled: visible,
+      refetchInterval: () => (writing.current ? false : wallpaperRefreshMs),
+      refetchOnWindowFocus: false,
+      refetchOnReconnect: false,
+      retry: false,
+      gcTime: 0,
     },
-    [owns],
+    client,
   );
 
   useEffect(() => {
-    const opening: Opening = { lease, signedIn: watchSession(), refreshAfterSave: false };
-    current.current = opening;
-    const load = () => refresh(opening);
-    const visibility = () => (document.hidden ? cancelRead(opening) : load());
-    load();
-    const timer = window.setInterval(load, wallpaperRefreshMs);
-    document.addEventListener("visibilitychange", visibility);
-    return () => {
-      current.current = undefined;
-      window.clearInterval(timer);
-      document.removeEventListener("visibilitychange", visibility);
-      cancelRead(opening);
-      opening.write?.abort();
-    };
-  }, [lease, refresh]);
+    if (!visible) void client.cancelQueries({ queryKey: wallpaperKey, exact: true });
+  }, [client, visible, wallpaperKey]);
 
+  const refetch = query.refetch;
   const refreshOnOpen = useCallback(() => {
-    const opening = current.current;
-    // An opening needs a fresh read, but can use one this desktop has
-    // already started. It does not install a second timer or listener.
-    if (opening?.lease === lease && !opening.read) refresh(opening);
-  }, [lease, refresh]);
+    if (!owns() || document.hidden) return;
+    if (writing.current?.scope === scope) refreshAfterSave.current = true;
+    else void refetch({ cancelRefetch: false });
+  }, [scope, owns, refetch]);
 
+  const mutation = useMutation(
+    {
+      retry: false,
+      mutationFn: ({
+        action,
+        controller,
+        epoch,
+      }: {
+        action: WallpaperWrite;
+        controller: AbortController;
+        optimisticStyle?: WallpaperStyle;
+        epoch: number;
+      }) => {
+        const assertCurrent = () => {
+          controller.signal.throwIfAborted();
+          if (epoch !== scope.epoch || !owns()) throw new DOMException("Wallpaper session changed", "AbortError");
+        };
+        assertCurrent();
+        return action(controller.signal, assertCurrent);
+      },
+    },
+    client,
+  );
+  useEffect(() => {
+    const onVisibility = () => {
+      if (!document.hidden) refreshOnOpen();
+    };
+    document.addEventListener("visibilitychange", onVisibility);
+    return () => document.removeEventListener("visibilitychange", onVisibility);
+  }, [refreshOnOpen]);
+  const mutate = mutation.mutateAsync;
   const save = useCallback<WallpaperOwner["save"]>(
     async (action, optimisticStyle) => {
-      const opening = current.current;
-      if (!opening || opening.lease !== lease || !owns(opening) || opening.write) return false;
-      const write = new AbortController();
-      opening.write = write;
-      cancelRead(opening);
-      const previous = opening.accepted;
-      setView({
-        lease,
-        wallpaper: previous && optimisticStyle ? { ...previous, style: optimisticStyle } : previous,
-        busy: true,
-      });
+      if (!owns() || writing.current) return false;
+      const controller = new AbortController();
+      const attempt = { scope, controller };
+      writing.current = attempt;
       try {
-        const confirmed = await action(write.signal, () => {
-          write.signal.throwIfAborted();
-          if (!owns(opening)) throw new DOMException("Wallpaper session changed", "AbortError");
-        });
-        if (!owns(opening)) return false;
-        opening.accepted = confirmed;
+        await client.cancelQueries({ queryKey: wallpaperKey, exact: true });
+        if (!owns()) return false;
+        const confirmed = await mutate({ action, controller, optimisticStyle, epoch: scope.epoch });
+        if (!owns()) return false;
+        client.setQueryData(wallpaperKey, confirmed);
         return true;
       } catch (caught) {
-        // No read that started before this attempt can become the rollback.
-        if (!owns(opening)) return false;
+        if (!owns()) return false;
         throw caught;
       } finally {
-        if (owns(opening)) {
-          opening.write = undefined;
-          setView({ lease: opening.lease, wallpaper: opening.accepted, busy: false });
-          if (opening.refreshAfterSave) {
-            opening.refreshAfterSave = false;
-            refresh(opening);
+        if (writing.current === attempt) {
+          writing.current = undefined;
+          if (refreshAfterSave.current) {
+            refreshAfterSave.current = false;
+            refreshOnOpen();
           }
         }
       }
     },
-    [lease, owns, refresh],
+    [client, mutate, owns, refreshOnOpen, scope, wallpaperKey],
   );
-  const shown = view?.lease === lease ? view : undefined;
+  const wallpaper = query.data ?? (query.isError ? fallbackWallpaper : undefined);
+  const busy = mutation.isPending && mutation.variables?.epoch === scope.epoch;
+  const style = busy ? mutation.variables?.optimisticStyle : undefined;
   return useMemo(
-    () => ({ wallpaper: shown?.wallpaper, busy: shown?.busy ?? false, save, refreshOnOpen }),
-    [shown, save, refreshOnOpen],
+    () => ({
+      wallpaper: wallpaper && style ? { ...wallpaper, style } : wallpaper,
+      busy,
+      save,
+      refreshOnOpen,
+    }),
+    [wallpaper, style, busy, save, refreshOnOpen],
   );
 }
 
