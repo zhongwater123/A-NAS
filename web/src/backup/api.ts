@@ -1,6 +1,6 @@
 import { APIError, call, client } from "../api/client";
 import { errorText } from "../api/errorMessages";
-import type { Snapshot, SnapshotEntry, SnapshotSchedule, SnapshotScheduleSettings } from "../api.generated";
+import type { FileEntry, Snapshot, SnapshotEntry, SnapshotSchedule, SnapshotScheduleSettings } from "../api.generated";
 import { announceRestored, announceTrashed } from "../files/changes";
 import { compareEntries } from "../lib/fileNames";
 
@@ -47,24 +47,49 @@ export const listSnapshotEntries = async (snapshotId: string, parentId = "") =>
   ).items.sort(compareEntries);
 export const snapshotDownloadURL = (snapshotId: string, entryId: string) =>
   `/api/v1/snapshots/${encodeURIComponent(snapshotId)}/entries/${encodeURIComponent(entryId)}/content`;
+// The in-place command only confirms a 201 with a saved file's identity.
+// Validate it before telling other windows to refresh for a known write.
+function isRestoredFile(entry: FileEntry | undefined) {
+  return (
+    entry?.kind === "file" &&
+    typeof entry.id === "string" &&
+    entry.id.length > 0 &&
+    typeof entry.spaceId === "string" &&
+    entry.spaceId.length > 0 &&
+    typeof entry.name === "string" &&
+    entry.name.length > 0 &&
+    (entry.parentId === undefined || typeof entry.parentId === "string") &&
+    Number.isInteger(entry.sizeBytes) &&
+    entry.sizeBytes >= 0 &&
+    typeof entry.modifiedAt === "string" &&
+    Number.isFinite(Date.parse(entry.modifiedAt))
+  );
+}
+
 // restoreEntry copies a file or a whole folder into parentId of the
-// snapshot's space. With replace, a file of that name goes to the recycle bin
+// snapshot's space. With a replacement, a file of that name goes to the recycle bin
 // and the restored file takes its place.
 export async function restoreEntry(
   snapshotId: string,
   entryId: string,
   parentId: string,
   name: string,
-  replace = false,
+  replacement?: { previousFileId: string },
 ) {
-  const restored = await call(
-    client.POST("/api/v1/snapshots/{snapshotId}/entries/{entryId}/restore", {
-      params: { path: { snapshotId, entryId } },
-      body: replace ? { parentId, name, replace } : { parentId, name },
-    }),
-  );
+  const pending = client.POST("/api/v1/snapshots/{snapshotId}/entries/{entryId}/restore", {
+    params: { path: { snapshotId, entryId } },
+    body: replacement ? { parentId, name, replace: true } : { parentId, name },
+  });
+  const restored = await call(pending);
+  if (replacement) {
+    const { status } = (await pending).response;
+    // The restored file is newly created, whether in place or numbered.
+    if (status !== 201 || !isRestoredFile(restored) || restored.id === replacement.previousFileId) {
+      throw new APIError(status, "malformed_response");
+    }
+  }
   announceRestored(restored.spaceId);
-  if (replace) announceTrashed();
+  if (replacement) announceTrashed();
   return restored;
 }
 // restoreSnapshot copies everything a snapshot holds into a new folder.

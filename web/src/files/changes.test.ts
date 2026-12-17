@@ -55,7 +55,9 @@ describe("what other windows hear about files", () => {
     const item = trashItem("a.txt", { spaceId: ownSpace.id });
     server.use(
       ...trashHandlers(() => [item]).handlers,
-      ...restores(({ entryId, body }) => (entryId ? entry : folder)(body.name)).handlers,
+      ...restores(({ entryId, body }) =>
+        entryId ? entry(body.name, body.replace ? { id: "file:restored-version" } : {}) : folder(body.name),
+      ).handlers,
     );
     await restoreTrash(item.id, item.name);
     expect(restored).toHaveBeenLastCalledWith(ownSpace.id);
@@ -65,7 +67,7 @@ describe("what other windows hear about files", () => {
     expect(restored).toHaveBeenCalledTimes(3);
     expect(trashed).not.toHaveBeenCalled();
     // The file a version takes the place of goes to the recycle bin.
-    await restoreEntry("snapshot:1", "entry:a", "", "a.txt", true);
+    await restoreEntry("snapshot:1", "entry:a", "", "a.txt", { previousFileId: item.entryId });
     expect(restored).toHaveBeenCalledTimes(4);
     expect(trashed).toHaveBeenCalledTimes(1);
   });
