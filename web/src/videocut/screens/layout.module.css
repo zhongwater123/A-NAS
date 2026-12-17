@@ -211,7 +211,7 @@
 }
 
 /* 分镜 with no shot selected. Disabled alone (while the film exports) is not
-   greyed here: the whole inspector fades then. */
+   greyed here: the inspector, or under 1200 its content, fades then. */
 .tab[aria-disabled="true"] {
   opacity: 0.4;
 }
@@ -313,7 +313,7 @@
    their buttons disabled; the player stays as it is (M9-2). As the
    prototype draws it: each block whole at 0.6, tabs and icons included,
    each looking as it does otherwise, only fainter. Under 1200 wide the
-   panel open over the player fades with the rest, as in the prototype. */
+   panel opens over the player and only its content fades (below). */
 .cut[data-exporting="true"] .inspector,
 .cut[data-exporting="true"] .rail,
 .cut[data-exporting="true"] .tracks {
@@ -383,6 +383,15 @@
   }
   .inspectorBody[data-making] > .inspectorHead {
     display: flex;
+  }
+  /* Over the player, a faded panel would let the transport row show through
+     (16:9 and full screen under 发送, #952): the panel stays opaque and only
+     what is in it fades while the film exports. */
+  .cut[data-exporting="true"] .inspector {
+    opacity: 1;
+  }
+  .cut[data-exporting="true"] .inspectorBody {
+    opacity: 0.6;
   }
 }
 
