@@ -33,6 +33,7 @@ import {
   useElapsed,
 } from "./model";
 import { AppIcon, JobOutput, Layer, Logins, Progress, RichText } from "./parts";
+import { readInTime } from "./readInTime";
 
 interface SheetProps {
   app: CatalogApp;
@@ -43,6 +44,9 @@ interface SheetProps {
 // Planning and reserving each have a 20s agent deadline. Preparation has
 // a separate minute. Bound the receipt wait, not the background install.
 const receiptLimit = 120_000;
+// Center.Plan reads the catalog, looks up the Host identity and then asks
+// the container agent to render the plan. Two agent calls can each take 20 s.
+const planReadLimit = 60_000;
 
 // The list has a server start time, not a request ID. A same-second or
 // older record cannot establish a newer job; never compare it to this browser's clock.
@@ -81,33 +85,60 @@ export function InstallSheet({
   const mounted = useRef(false);
   const deadline = useRef<number | undefined>(undefined);
 
-  const fetchPlan = useCallback(
-    () =>
-      readPlan(app.id)
-        .then(setPlan)
-        .catch((error: unknown) => {
-          setFailure(describeError(error));
-        })
-        .finally(() => setPlanning(false)),
-    [app.id],
-  );
+  const planRead = useRef<AbortController>(undefined);
+  const retirePlan = useCallback(() => {
+    const previous = planRead.current;
+    planRead.current = undefined;
+    previous?.abort();
+  }, []);
+  const fetchPlan = useCallback(async () => {
+    retirePlan();
+    const read = new AbortController();
+    planRead.current = read;
+    try {
+      const next = await readInTime((signal) => readPlan(app.id, signal), read.signal, planReadLimit);
+      if (planRead.current === read) setPlan(next);
+    } catch (error) {
+      if (planRead.current !== read) return;
+      setFailure(
+        error instanceof DOMException && error.name === "TimeoutError"
+          ? "读取安装计划超时，未提交安装"
+          : describeError(error),
+      );
+    } finally {
+      if (planRead.current === read) {
+        planRead.current = undefined;
+        setPlanning(false);
+      }
+    }
+  }, [app.id, retirePlan]);
   const loadPlan = useCallback(() => {
     setPlanning(true);
     setPlan(undefined);
     return fetchPlan();
   }, [fetchPlan]);
-  // Plan once per opening; a retry reloads explicitly.
+  const dismiss = useCallback(() => {
+    retirePlan();
+    onClose();
+  }, [onClose, retirePlan]);
+  // Plan once per opening; hiding or restoring the window does not replan.
   const planOnOpen = useEffectEvent(() => {
     if (!submitted) void fetchPlan();
   });
   useEffect(() => {
     mounted.current = true;
-    planOnOpen();
+    // Let cleanup retire a development effect replay before it starts a plan.
+    let open = true;
+    queueMicrotask(() => {
+      if (open) planOnOpen();
+    });
     return () => {
+      open = false;
       mounted.current = false;
+      retirePlan();
       window.clearTimeout(deadline.current);
     };
-  }, []);
+  }, [retirePlan]);
 
   const confirm = async () => {
     if (!plan) return;
@@ -167,7 +198,7 @@ export function InstallSheet({
     failed: "安装失败",
   };
   return (
-    <Layer label={labels[stage]} onDismiss={submitting ? undefined : onClose}>
+    <Layer label={labels[stage]} onDismiss={submitting ? undefined : dismiss}>
       {offline}
       {stage === "plan" && (
         <Review
@@ -182,7 +213,7 @@ export function InstallSheet({
             setFailure(undefined);
             void loadPlan();
           }}
-          onClose={onClose}
+          onClose={dismiss}
         />
       )}
       {stage === "unconfirmed" && (
@@ -240,7 +271,13 @@ function Review({ app, plan, planning, submitting, failure, busyApp, onConfirm, 
       <SheetHead
         app={app}
         title={`安装 ${app.title}`}
-        detail={plan ? `版本 ${plan.version || app.version} · 确认后 A-NAS 将执行下列操作` : "正在生成安装计划…"}
+        detail={
+          plan
+            ? `版本 ${plan.version || app.version} · 确认后 A-NAS 将执行下列操作`
+            : planning
+              ? "正在生成安装计划…"
+              : "没有取得可确认的安装计划"
+        }
         onClose={submitting ? undefined : onClose}
       />
       <div className={styles.acSheetBody}>
