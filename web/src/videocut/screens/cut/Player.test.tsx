@@ -550,6 +550,14 @@ describe("the player (M6-1)", () => {
     load(back());
 
     await showPart("主歌");
+    // On screen until the shot jumped to has its frame (#952).
+    expect(front()).toBe(original);
+    load(
+      found(
+        pictures().find((video) => video.getAttribute("src")?.includes("/assets/c/")),
+        "shot 3's picture",
+      ),
+    );
     expect(front()).not.toBe(original);
     expect(original).toHaveAttribute("src");
 
@@ -588,6 +596,116 @@ describe("the player (M6-1)", () => {
     expect(seeks(ready)).toEqual([]);
     expect(player.getView().picture).toBe(true);
     close();
+  });
+
+  // A jump (a card clicked mid-shot, the playhead dragged) to another
+  // picture keeps the one on screen until the picture jumped to has its
+  // frame: one waiting at its shot's in point showed that frame first (#952).
+  describe("through a jump", () => {
+    // pool is a player of three one-second shots at 0, 10 and 20 s of
+    // their videos, its first two pictures loaded. A seek lasts until the
+    // test says it is done (seeked).
+    const pool = () => {
+      const seeking = new Set<HTMLMediaElement>();
+      vi.spyOn(HTMLMediaElement.prototype, "seeking", "get").mockImplementation(function (this: HTMLMediaElement) {
+        return seeking.has(this);
+      });
+      const time = Object.getOwnPropertyDescriptor(HTMLMediaElement.prototype, "currentTime");
+      vi.spyOn(HTMLMediaElement.prototype, "currentTime", "set").mockImplementation(function (
+        this: HTMLMediaElement,
+        t: number,
+      ) {
+        time?.set?.call(this, t);
+        seeking.add(this);
+      });
+      const made = previewPool(
+        [1, 1, 1],
+        [
+          { from: 0, to: 1, speed: 1 },
+          { from: 10, to: 11, speed: 1 },
+          { from: 20, to: 21, speed: 1 },
+        ],
+      );
+      const seeked = (video: HTMLVideoElement) =>
+        act(() => {
+          seeking.delete(video);
+          video.dispatchEvent(new Event("seeked"));
+        });
+      const view = made.player.getView();
+      for (const video of [made.videos[view.front], made.videos[view.next]]) {
+        seeking.delete(video);
+        load(video);
+      }
+      return { ...made, seeked };
+    };
+
+    it("keeps the picture on screen until the one jumped to is done seeking", () => {
+      const { player, videos, store, seeked, close } = pool();
+      const before = player.getView().visible;
+      store.set({ playhead: 1.5 });
+      const view = player.getView();
+      const jumped = videos[view.front];
+      expect(view.front).not.toBe(before);
+      expect(view.visible).toBe(before);
+      expect(view.picture).toBe(true);
+      expect(jumped.currentTime).toBe(10.5);
+      seeked(jumped);
+      expect(player.getView().visible).toBe(player.getView().front);
+      close();
+    });
+
+    it("shows it once the browser shows its frame there: not the one before its seek, nor one of an earlier jump", () => {
+      const asked = new Map<HTMLVideoElement, VideoFrameRequestCallback[]>();
+      Object.defineProperty(HTMLVideoElement.prototype, "requestVideoFrameCallback", {
+        configurable: true,
+        value(this: HTMLVideoElement, callback: VideoFrameRequestCallback) {
+          asked.set(this, [...(asked.get(this) ?? []), callback]);
+          return 0;
+        },
+      });
+      try {
+        const { player, videos, store, close } = pool();
+        const tell = (video: HTMLVideoElement, mediaTime: number) =>
+          act(() => {
+            const callbacks = asked.get(video) ?? [];
+            asked.delete(video);
+            for (const callback of callbacks) callback(0, { mediaTime } as VideoFrameCallbackMetadata);
+          });
+        const first = player.getView().visible;
+        store.set({ playhead: 1.5 });
+        const second = videos[player.getView().front];
+        store.set({ playhead: 2.5 });
+        const third = videos[player.getView().front];
+        expect(third).not.toBe(second);
+        tell(second, 10.5);
+        tell(third, 20);
+        expect(player.getView().visible).toBe(first);
+        // At 60 fps the frame for 20.5 s starts 3 ms before it.
+        tell(third, 20.497);
+        expect(videos[player.getView().visible]).toBe(third);
+        close();
+      } finally {
+        Reflect.deleteProperty(HTMLVideoElement.prototype, "requestVideoFrameCallback");
+      }
+    });
+
+    it("says the shot jumped to failed after its own wait, though the picture before stays on screen meanwhile", () => {
+      vi.useFakeTimers();
+      try {
+        const { player, store, close } = pool();
+        player.setWait(1000);
+        const first = player.getView().visible;
+        store.set({ playhead: 2.5 });
+        expect(player.getView().visible).toBe(first);
+        expect(player.getView().failed).toBe(false);
+        act(() => vi.advanceTimersByTime(1000));
+        expect(player.getView().failed).toBe(true);
+        expect(player.getView().visible).toBe(player.getView().front);
+        close();
+      } finally {
+        vi.useRealTimers();
+      }
+    });
   });
 
   it("keeps a decoded foreground proxy through a quick paused return while it is still loading (#952)", () => {

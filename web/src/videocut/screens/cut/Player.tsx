@@ -32,7 +32,7 @@ export function Player({ workId, aspect }: { workId: string; aspect: string }) {
               key={index}
               ref={ref}
               className={styles.picture}
-              data-front={view.front === index}
+              data-front={view.visible === index}
               data-next={view.next === index}
               muted
               playsInline

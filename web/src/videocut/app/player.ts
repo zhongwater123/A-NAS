@@ -52,6 +52,14 @@ const DRIFT = 0.3;
 // Times closer than this are the same time.
 const SAME = 0.001;
 const PICTURE_COUNT = 6;
+// A frame this close to the time asked for is that time's: a frame shows
+// from its own time until the next one's, so the frame for 0.918s of a
+// 60fps video is the one at 0.9167s, and at 24fps up to 42ms before.
+const FRAME_SLACK = 0.05;
+// How long after its seek is done a picture is put on screen when the
+// browser tells no frame of it (requestVideoFrameCallback missing, or not
+// called for a hidden <video>).
+const SETTLE = 100;
 
 // shotIndexAt is the index of the shot playing t seconds into the film; at
 // the film's very end, the last one's, which holds its last frame.
@@ -84,7 +92,8 @@ type Proxy = ProjectAsset["proxy"];
 
 export interface PlayerView {
   playing: boolean;
-  front: number; // the <video> showing
+  front: number; // the <video> playing the shot the playhead is in
+  visible: number; // the <video> on screen: front, or the one before while front seeks to a jump (hold)
   next: number; // the next shot's <video>, or -1 at the end
   picture: boolean; // whether it has a frame to show; without, the shot is grey and says 加载中
   failed: boolean; // no frame for PICTURE_WAIT, or its proxy could not be made: it says 这段画面加载失败, with 重试
@@ -147,11 +156,23 @@ const begin = (element: HTMLMediaElement, refused: (error: unknown) => void = ()
   void Promise.resolve(element.play()).catch(refused);
 };
 
+// afterPaint runs once the page has drawn what it shows now: the frame
+// after the next.
+const afterPaint = (run: () => void) => requestAnimationFrame(() => requestAnimationFrame(run));
+
 // An AbortError is a play() cut short by a pause or a new source, not a failure.
 const aborted = (error: unknown) => error instanceof DOMException && error.name === "AbortError";
 
 export class FilmPlayer {
-  private view: PlayerView = { playing: false, front: 0, next: -1, picture: false, failed: false, awaiting: false };
+  private view: PlayerView = {
+    playing: false,
+    front: 0,
+    visible: 0,
+    next: -1,
+    picture: false,
+    failed: false,
+    awaiting: false,
+  };
   private readonly listeners = new Set<() => void>();
   private readonly troubles = new Set<(trouble: Trouble) => void>();
   // A shot in front with no frame: which shot is waited for, and since when.
@@ -159,6 +180,15 @@ export class FilmPlayer {
   private waitTimer: ReturnType<typeof setTimeout> | undefined;
   private wait = 10_000;
   private failedShot: string | undefined; // the shot in front said to have failed
+  private frontShows = false; // whether the picture in front has a frame of its shot (lookAgain)
+  // The picture kept on screen while the one in front seeks to a jump, and
+  // the jump's number: a frame told for an earlier jump does not end it.
+  private held: Picture | undefined;
+  private jumps = 0;
+  private settling = -1; // the jump whose picture in front is done seeking: SETTLE runs for it
+  private holdTimer: ReturnType<typeof setTimeout> | undefined;
+  private layLater: (() => void) | undefined; // the next shot's, in the picture held: laid once it is revealed
+  private laid = 0; // each shot laid in front: a next shot's picture laid late is laid only for the last
   private readonly failures = new Map<string, number>(); // by shot, in this opening; a frame clears it
   private reloads = 0; // makes each 重试's address new
   private refreshes = 0; // the 刷新 last followed (useCutStore's reloads): each makes every address new
@@ -345,7 +375,8 @@ export class FilmPlayer {
       this.part = undefined;
       this.stopWaiting();
       this.failedShot = undefined;
-      this.setView({ front: 0, next: -1, picture: false, failed: false, awaiting: false });
+      this.frontShows = false;
+      this.setView({ front: 0, visible: 0, next: -1, picture: false, failed: false, awaiting: false });
     };
   }
 
@@ -407,7 +438,12 @@ export class FilmPlayer {
     const audio = this.audio;
     if (!film || !audio || this.view.playing) return;
     for (const picture of this.pictures) {
-      if (picture !== this.pictures[this.view.front] && picture !== this.next && this.loading(picture)) {
+      if (
+        picture !== this.pictures[this.view.front] &&
+        picture !== this.next &&
+        picture !== this.held &&
+        this.loading(picture)
+      ) {
         this.unload(picture);
       }
     }
@@ -531,6 +567,11 @@ export class FilmPlayer {
   // turned to front is the one waiting at its in point: it plays from there,
   // and is put where the song is only if that is more than DRIFT away, so
   // the frame it has ready is not thrown away by a seek.
+  //
+  // A jump to another picture keeps the one on screen there until the new
+  // one has the frame jumped to (hold): a picture waiting at its shot's in
+  // point would otherwise show that frame first, then the one clicked
+  // (#952: a click in a card lands mid-shot since 8b1d98182).
   private show(t: number, jump: boolean, prepare = true) {
     const film = this.film;
     if (!film || this.pictures.length < 2) return;
@@ -540,6 +581,10 @@ export class FilmPlayer {
     const key = keyOf(shot);
     let front = this.view.front;
     let exact = jump;
+    let turnedAt: number | undefined; // where in its video the shot laid again in front is
+    let keep: Picture | undefined; // the picture to hold on screen meanwhile, on a jump
+    let layBehind: (() => void) | undefined; // readies the next shot's picture
+    const onScreen = this.pictures[this.view.visible];
     if (key !== this.showing) {
       // Another shot in front: it is waited for afresh, and a failure said
       // of the last one goes with it.
@@ -558,6 +603,8 @@ export class FilmPlayer {
         Math.abs(prepared.element.currentTime - at) <= (jump ? SAME : DRIFT);
       const turned = usePrepared ? prepared : this.pictureFor(film.workId, shot, at, previous);
       front = this.pictures.indexOf(turned);
+      turnedAt = at;
+      if (jump && onScreen && onScreen !== turned && this.canHold(onScreen)) keep = onScreen;
       const retry = turned !== previous && turned.failed && this.proxyOf(shot) === "ready";
       if (turned.shot !== key || retry || (turned !== previous && turned !== this.next)) {
         this.load(turned, shot, { at, again: retry });
@@ -574,12 +621,13 @@ export class FilmPlayer {
       turned.used = ++this.pictureUse;
       this.showing = key;
       this.shown = index;
+      this.layLater = undefined;
       const behind = next && this.pictureFor(film.workId, next, next.from, prepared, turned);
       this.next = behind;
       for (const picture of this.pictures) {
         if (picture === turned) continue;
         halt(picture.element);
-        if (picture === behind || picture.proxy === undefined) continue;
+        if (picture === behind || picture === keep || picture.proxy === undefined) continue;
         // Leave at most the previous foreground transfer in flight while
         // paused so a quick return to it keeps the already decoded frame.
         const returning = !this.view.playing && picture === previous && hasFrame(picture);
@@ -591,14 +639,80 @@ export class FilmPlayer {
         // Retry an idle prefetch once when it takes the next slot. Later
         // seeks within the current shot keep that request.
         const retryBehind = behind !== prepared && behind.failed && this.proxyOf(next) === "ready";
-        this.load(behind, next, { next: true, again: retryBehind });
         behind.used = ++this.pictureUse;
+        const laying = ++this.laid;
+        layBehind = () => {
+          if (laying !== this.laid || this.next !== behind || this.pictures[this.view.visible] === behind) return;
+          this.load(behind, next, { next: true, again: retryBehind });
+        };
+        // The picture on screen may be the one the next shot is best laid
+        // in (A, B, A: its video is here). Laid at once, it would show the
+        // next shot's in point before the page draws the change of picture:
+        // a <video>'s frame goes to the screen as soon as it is decoded.
+        if (behind !== onScreen) layBehind();
       }
       this.setView({ front, next: behind ? this.pictures.indexOf(behind) : -1 });
     }
-    this.place(this.pictures[front], shot, t, exact);
+    const shown = this.pictures[front];
+    this.place(shown, shot, t, exact);
+    if (turnedAt !== undefined) {
+      const late = layBehind && this.next === onScreen ? layBehind : undefined;
+      if (keep && !this.framedAt(shown, turnedAt)) {
+        this.hold(keep, shown, turnedAt);
+        this.layLater = late;
+      } else {
+        this.reveal();
+        if (late) afterPaint(late);
+      }
+    }
     this.lookAgain();
     if (prepare) this.preparePart();
+  }
+
+  // canHold is whether a picture shows a frame that may stay on screen
+  // through a jump: loaded, not failed.
+  private canHold(picture: Picture) {
+    return picture.proxy !== undefined && !picture.failed && picture.framed;
+  }
+
+  // framedAt is whether a picture has the frame at a time in its video loaded.
+  private framedAt(picture: Picture, at: number) {
+    return hasFrame(picture) && Math.abs(picture.element.currentTime - at) <= FRAME_SLACK;
+  }
+
+  // hold keeps a picture on screen while the one in front seeks to at, until
+  // the browser shows its frame there (requestVideoFrameCallback, asked for
+  // as the seek starts: asked once it is done, the frame may have gone by),
+  // SETTLE after the seek is done (lookAgain), or the wait for a shot is up.
+  private hold(keep: Picture, front: Picture, at: number) {
+    this.held = keep;
+    const jump = ++this.jumps;
+    clearTimeout(this.holdTimer);
+    this.holdTimer = setTimeout(() => this.reveal(jump), this.wait);
+    this.setView({ visible: this.pictures.indexOf(keep) });
+    const element = front.element;
+    if (!("requestVideoFrameCallback" in element)) return;
+    const shown: VideoFrameRequestCallback = (_, frame) => {
+      if (jump !== this.jumps) return;
+      // The first frame told may be the one it had before the seek.
+      if (Math.abs(frame.mediaTime - at) <= FRAME_SLACK) this.reveal(jump);
+      else element.requestVideoFrameCallback(shown);
+    };
+    element.requestVideoFrameCallback(shown);
+  }
+
+  // reveal puts the picture in front on screen, ending a hold: only the
+  // given jump's, when one is given.
+  private reveal(jump?: number) {
+    if (jump !== undefined && jump !== this.jumps) return;
+    if (this.held) this.jumps++;
+    this.held = undefined;
+    clearTimeout(this.holdTimer);
+    this.holdTimer = undefined;
+    this.setView({ visible: this.view.front });
+    const lay = this.layLater;
+    this.layLater = undefined;
+    if (lay) afterPaint(lay);
   }
 
   private loading(picture: Picture) {
@@ -627,7 +741,9 @@ export class FilmPlayer {
     const spare =
       this.pictures.find((picture) => picture.proxy === undefined) ??
       this.pictures
-        .filter((picture) => picture !== front && picture !== this.next && picture.part !== part)
+        .filter(
+          (picture) => picture !== front && picture !== this.next && picture !== this.held && picture.part !== part,
+        )
         .sort((a, b) => a.used - b.used)[0];
     if (!spare) return;
     this.load(spare, shot);
@@ -651,6 +767,10 @@ export class FilmPlayer {
   }
 
   private unload(picture: Picture) {
+    if (picture === this.held) {
+      this.layLater = undefined;
+      this.reveal();
+    }
     picture.proxy = undefined;
     picture.shot = undefined;
     picture.part = undefined;
@@ -768,9 +888,35 @@ export class FilmPlayer {
     } else if (shot && shot !== this.waitingFor && shot !== this.failedShot && !this.offline) {
       this.startWaiting(shot);
     }
+    // A hold ends once the picture in front is done seeking, or will not
+    // show its shot soon: failed, or its proxy not made. What is waited for
+    // and said to fail is the front's, whatever the screen still shows.
+    this.frontShows = shows;
+    if (this.held) {
+      if (!picture || picture.failed || proxy !== "ready" || (shot !== undefined && shot === this.failedShot)) {
+        this.reveal();
+      } else if (hasFrame(picture)) {
+        this.settle(picture);
+      }
+    }
     const awaiting =
       shot !== undefined && (proxy === "pending" || this.proxyOf(film?.shots[this.shown + 1]) === "pending");
-    this.setView({ picture: shows, failed: !shows && shot !== undefined && shot === this.failedShot, awaiting });
+    this.setView({
+      picture: shows || this.held !== undefined,
+      failed: !shows && shot !== undefined && shot === this.failedShot,
+      awaiting,
+    });
+  }
+
+  // settle ends a hold whose picture in front is done seeking: at once where
+  // the browser tells no frames, else SETTLE later if none was told by then.
+  private settle(front: Picture) {
+    if (!("requestVideoFrameCallback" in front.element)) return this.reveal();
+    if (this.settling === this.jumps) return;
+    const jump = this.jumps;
+    this.settling = jump;
+    clearTimeout(this.holdTimer);
+    this.holdTimer = setTimeout(() => this.reveal(jump), SETTLE);
   }
 
   private startWaiting(shot: string) {
@@ -791,7 +937,7 @@ export class FilmPlayer {
   private waited(shot: string) {
     this.waitTimer = undefined;
     this.waitingFor = undefined;
-    if (shot !== this.showing || this.view.picture || this.offline) return;
+    if (shot !== this.showing || this.frontShows || this.offline) return;
     this.failedShot = shot;
     const times = (this.failures.get(shot) ?? 0) + 1;
     this.failures.set(shot, times);
