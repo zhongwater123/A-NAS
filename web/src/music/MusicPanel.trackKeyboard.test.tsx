@@ -1,4 +1,4 @@
-import { fireEvent, render, screen, within } from "@testing-library/react";
+import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, expect, it, vi } from "vitest";
 
@@ -32,31 +32,72 @@ it("keyboard activates the second track and restores focus after actions menu", 
   expect(row).toHaveAttribute("aria-selected", "true");
   expect(grid).toHaveAttribute("aria-activedescendant", row.id);
   const play = screen.getByRole("menuitem", { name: "播放" });
-  expect(play).toHaveFocus();
+  await waitFor(() => expect(play).toHaveFocus());
   fireEvent.keyDown(play, { key: "ArrowDown" });
   const next = screen.getByRole("menuitem", { name: "下一首播放" });
-  expect(next).toHaveFocus();
+  await waitFor(() => expect(next).toHaveFocus());
   fireEvent.keyDown(next, { key: "ArrowDown" });
   const enqueue = screen.getByRole("menuitem", { name: "添加到播放队列" });
-  expect(enqueue).toHaveFocus();
+  await waitFor(() => expect(enqueue).toHaveFocus());
   fireEvent.keyDown(enqueue, { key: "ArrowDown" });
   const playlists = screen.getByRole("menuitem", { name: "添加到歌单" });
-  expect(playlists).toHaveFocus();
+  await waitFor(() => expect(playlists).toHaveFocus());
   fireEvent.keyDown(playlists, { key: "ArrowRight" });
   const create = screen.getByRole("menuitem", { name: "新建歌单…" });
-  expect(create).toHaveFocus();
+  await waitFor(() => expect(create).toHaveFocus());
   fireEvent.keyDown(create, { key: "ArrowLeft" });
-  expect(playlists).toHaveFocus();
-  expect(screen.queryByRole("menuitem", { name: "新建歌单…" })).toBeNull();
+  await waitFor(() => expect(playlists).toHaveFocus());
+  expect(playlists).toHaveAttribute("aria-expanded", "false");
   fireEvent.keyDown(playlists, { key: "Escape" });
-  expect(screen.queryByRole("menu")).toBeNull();
+  await waitFor(() => expect(screen.queryByRole("menu")).toBeNull());
   expect(grid).toHaveFocus();
   fireEvent.keyDown(grid, { key: "ContextMenu" });
-  expect(screen.getByRole("menuitem", { name: "播放" })).toHaveFocus();
+  await waitFor(() => expect(screen.getByRole("menuitem", { name: "播放" })).toHaveFocus());
   await userEvent.setup().tab();
-  expect(screen.queryByRole("menu")).toBeNull();
+  await waitFor(() => expect(screen.queryByRole("menu")).toBeNull());
   expect(grid).not.toHaveFocus();
   fireEvent.contextMenu(row);
   expect(await screen.findByRole("menuitem", { name: "下一首播放" })).toBeVisible();
   expect(within(grid).getByText("Fixture 2")).toBeVisible();
+});
+
+it("keeps row-button select-all and gives pointer context to the selected positional row", async () => {
+  setSession(session({ id: "user:u1" }, { csrfToken: "synthetic" }));
+  vi.spyOn(HTMLMediaElement.prototype, "pause").mockImplementation(() => {});
+  vi.spyOn(HTMLMediaElement.prototype, "load").mockImplementation(() => {});
+  vi.spyOn(HTMLMediaElement.prototype, "play").mockResolvedValue();
+  const source = vi.spyOn(HTMLMediaElement.prototype, "src", "set");
+  server.use(
+    ...musicHandlers({ tracks: [track("file:a", { title: "Fixture 1" }), track("file:b", { title: "Fixture 2" })] }),
+  );
+  render(
+    <>
+      <button type="button">Fixture outside</button>
+      <MusicPanel userId="user:u1" />
+    </>,
+  );
+  const first = (await screen.findByText("Fixture 1")).closest<HTMLElement>("[role=row]")!;
+  const second = screen.getByText("Fixture 2").closest<HTMLElement>("[role=row]")!;
+  const grid = screen.getByRole("grid", { name: "歌曲" });
+  const outside = screen.getByRole("button", { name: "Fixture outside" });
+  outside.focus();
+  expect(fireEvent.keyDown(outside, { key: "a", ctrlKey: true })).toBe(true);
+  expect(first).toHaveAttribute("aria-selected", "false");
+  const favorite = within(first).getByRole("button", { name: "收藏" });
+  favorite.focus();
+  expect(fireEvent.keyDown(favorite, { key: "a", metaKey: true })).toBe(false);
+  expect(first).toHaveAttribute("aria-selected", "true");
+  expect(second).toHaveAttribute("aria-selected", "true");
+
+  fireEvent.click(first);
+  grid.focus();
+  fireEvent.keyDown(grid, { key: "Home" });
+  expect(grid).toHaveAttribute("aria-activedescendant", first.id);
+  fireEvent.contextMenu(second);
+  expect(second).toHaveAttribute("aria-selected", "true");
+  expect(grid).toHaveAttribute("aria-activedescendant", second.id);
+  await userEvent.setup().keyboard("{Escape}");
+  await waitFor(() => expect(grid).toHaveFocus());
+  fireEvent.keyDown(grid, { key: "Enter" });
+  await waitFor(() => expect(source.mock.calls.some(([url]) => url.includes("file%3Ab"))).toBe(true));
 });

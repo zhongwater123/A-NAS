@@ -134,12 +134,27 @@ export function TrackList({
   };
 
   const openMenu = (event: Parameters<typeof music.showMenu>[0], position: number) => {
+    setActive(position);
     if (!selected.has(position)) {
       setSelected(new Set([position]));
       setAnchor(position);
     }
     const { rows, ids } = chosen(position);
-    music.showMenu(event, { ids, playlist: playlist ? { id: playlist.id, positions: rows } : undefined });
+    const grid = listRef.current;
+    const before = grid?.ownerDocument.activeElement;
+    const origin =
+      event.keyboardOrigin ??
+      (grid && {
+        isCurrent: () => grid.isConnected && owner.current === scope,
+        restoreFocus: () => {
+          if (grid.isConnected && owner.current === scope && before instanceof HTMLElement && grid.contains(before))
+            before.focus({ preventScroll: true });
+        },
+      });
+    music.showMenu(
+      { clientX: event.clientX, clientY: event.clientY, keyboardOrigin: origin ?? undefined },
+      { ids, playlist: playlist ? { id: playlist.id, positions: rows } : undefined },
+    );
   };
 
   const startDrag = (event: DragEvent, position: number) => {
@@ -181,9 +196,22 @@ export function TrackList({
   const items = virtualizer.getVirtualItems();
   const activeRow = items.find((item) => item.index === active);
   const onKey = (event: KeyboardEvent<HTMLDivElement>) => {
-    // A song's own controls handle their own keys.
-    if (event.target !== event.currentTarget || !tracks.length || event.altKey) return;
+    if (!tracks.length || event.altKey) return;
     const grid = event.currentTarget;
+    const target = event.target;
+    if (
+      (event.key === "a" || event.key === "A") &&
+      (event.ctrlKey || event.metaKey) &&
+      target instanceof HTMLElement &&
+      grid.contains(target) &&
+      !target.closest("input, textarea, select, [contenteditable=true]")
+    ) {
+      event.preventDefault();
+      setSelected(new Set(tracks.map((_, i) => i)));
+      return;
+    }
+    // A song's own controls handle their remaining keys.
+    if (target !== grid) return;
     let position = active;
     if (position === undefined && selected.size) {
       for (const row of selected) if (position === undefined || row < position) position = row;
@@ -191,9 +219,6 @@ export function TrackList({
     if (event.key === "Enter" && position !== undefined) {
       event.preventDefault();
       onPlay(position);
-    } else if ((event.key === "a" || event.key === "A") && (event.ctrlKey || event.metaKey)) {
-      event.preventDefault();
-      setSelected(new Set(tracks.map((_, i) => i)));
     } else if (!event.ctrlKey && !event.metaKey) {
       const key = event.key;
       if (key === "ArrowDown" || key === "ArrowUp" || key === "Home" || key === "End") {
