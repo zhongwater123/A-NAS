@@ -58,11 +58,28 @@ export function protectionReadState(data?: SpaceData): "reading" | "unconfirmed"
   return data?.snapshots && data.schedule ? "ready" : "reading";
 }
 
+type SpaceDetail = "snapshots" | "schedule";
+
+interface SpaceRead {
+  started: number;
+  paired: number;
+  applied: Record<SpaceDetail, number>;
+  saves: number;
+  saved?: SnapshotSchedule;
+}
+
+function withSpaceData(current: Record<string, SpaceData>, id: string, patch: SpaceData) {
+  return { ...current, [id]: { ...current[id], ...patch } };
+}
+
 interface Backup {
   userId: string;
   isAdmin: boolean;
   spaces: Space[];
+  // The overview and protection summary use complete pairs, not details that
+  // happen to settle first. The two detail pages read the latest of their own.
   data: Record<string, SpaceData>;
+  detailData: Record<string, SpaceData>;
   spaceId: string;
   setSpaceId: (id: string) => void;
   // focus is a snapshot the snapshots page should open; it calls
@@ -154,7 +171,8 @@ export function BackupCenter({
   const [spaceId, setSpaceId] = useState("");
   const [focus, setFocus] = useState<string>();
   const [data, setData] = useState<Record<string, SpaceData>>({});
-  const spaceReads = useRef(new Map<string, { started: number; applied: number; saves: number }>());
+  const [detailData, setDetailData] = useState<Record<string, SpaceData>>({});
+  const spaceReads = useRef(new Map<string, SpaceRead>());
   const manual = useRef<AbortSignal | null>(null);
   const [creating, setCreating] = useState<Space>();
   const [restores, setRestores] = useState<RestoreJob[]>([]);
@@ -196,31 +214,46 @@ export function BackupCenter({
   }, [spaceAttempt]);
 
   const loadSpace = useCallback(async (id: string, signal: AbortSignal) => {
-    const read = spaceReads.current.get(id) ?? { started: 0, applied: 0, saves: 0 };
+    const read: SpaceRead = spaceReads.current.get(id) ?? {
+      started: 0,
+      paired: 0,
+      applied: { snapshots: 0, schedule: 0 },
+      saves: 0,
+    };
     spaceReads.current.set(id, read);
     const attempt = ++read.started;
     const before = read.saves;
-    const [snapshots, schedule] = await Promise.allSettled([listSnapshots(id, signal), getSchedule(id, signal)]);
-    // Allow progress while newer reads wait, but never replace a newer
-    // applied result or update after the polling lifecycle ends.
-    if (signal.aborted || attempt < read.applied) return;
-    read.applied = attempt;
-    // A confirmed schedule save makes an earlier read's value or error
-    // stale for this space, but the separate snapshot list still applies.
+    const publishDetail = (resource: SpaceDetail, patch: SpaceData) => {
+      if (!signal.aborted && attempt >= read.applied[resource] && (resource !== "schedule" || read.saves === before)) {
+        read.applied[resource] = attempt;
+        setDetailData((current) => withSpaceData(current, id, patch));
+      }
+      return patch;
+    };
+    const [snapshots, schedule] = await Promise.all([
+      listSnapshots(id, signal).then(
+        (items) => publishDetail("snapshots", { snapshots: items, error: undefined, offline: false }),
+        (caught: unknown) => publishDetail("snapshots", { error: messageOf(caught), offline: isVolumeOffline(caught) }),
+      ),
+      getSchedule(id, signal).then(
+        (plan) => publishDetail("schedule", { schedule: plan, scheduleError: undefined }),
+        (caught: unknown) => publishDetail("schedule", { scheduleError: messageOf(caught) }),
+      ),
+    ]);
+    // For protection, only publish a complete pair, never an older applied
+    // pair or one whose polling lifecycle has already ended.
+    if (signal.aborted || attempt < read.paired) return;
+    read.paired = attempt;
     const scheduleIsCurrent = read.saves === before;
-    setData((current) => ({
-      ...current,
-      [id]: {
-        ...current[id],
-        snapshots: snapshots.status === "fulfilled" ? snapshots.value : current[id]?.snapshots,
-        ...(scheduleIsCurrent && {
-          schedule: schedule.status === "fulfilled" ? schedule.value : current[id]?.schedule,
-          scheduleError: schedule.status === "rejected" ? messageOf(schedule.reason) : undefined,
-        }),
-        error: snapshots.status === "rejected" ? messageOf(snapshots.reason) : undefined,
-        offline: snapshots.status === "rejected" && isVolumeOffline(snapshots.reason),
-      },
-    }));
+    const saved = read.saved;
+    setData((current) =>
+      withSpaceData(current, id, {
+        ...snapshots,
+        // A confirmed save supersedes the old schedule result. If this was
+        // the first pair, the save has only reached the detail page so far.
+        ...(scheduleIsCurrent ? schedule : !current[id] && saved ? { schedule: saved } : {}),
+      }),
+    );
   }, []);
 
   const refresh = useCallback(
@@ -285,11 +318,13 @@ export function BackupCenter({
   );
   const setSchedule = useCallback((schedule: SnapshotSchedule) => {
     const read = spaceReads.current.get(schedule.spaceId);
-    if (read) read.saves++;
-    setData((current) => ({
-      ...current,
-      [schedule.spaceId]: { ...current[schedule.spaceId], schedule, scheduleError: undefined },
-    }));
+    if (read) {
+      read.saves++;
+      read.saved = schedule;
+    }
+    const patch = { schedule, scheduleError: undefined };
+    setDetailData((current) => withSpaceData(current, schedule.spaceId, patch));
+    setData((current) => (current[schedule.spaceId] ? withSpaceData(current, schedule.spaceId, patch) : current));
   }, []);
   const restore = useCallback((request: RestoreRequest) => {
     setRestores((current) => [...current, { key: ++restoreKey.current, request, background: false }]);
@@ -308,6 +343,7 @@ export function BackupCenter({
       isAdmin,
       spaces: spaces ?? [],
       data,
+      detailData,
       spaceId,
       setSpaceId,
       focus,
@@ -328,6 +364,7 @@ export function BackupCenter({
       isAdmin,
       spaces,
       data,
+      detailData,
       spaceId,
       focus,
       consumeFocus,

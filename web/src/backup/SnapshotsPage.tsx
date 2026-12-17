@@ -67,10 +67,21 @@ export const snapshotTitle = (snapshot: Pick<Snapshot, "name" | "origin">) =>
   snapshot.origin === "scheduled" && snapshot.name.startsWith("定时快照 ") ? "定时快照" : snapshot.name;
 
 export function SnapshotsPage() {
-  const { spaces, data, spaceId, setSpaceId, focus, consumeFocus, canManage, createSnapshot, navigate, refresh } =
-    useBackup();
+  const {
+    spaces,
+    data,
+    detailData,
+    spaceId,
+    setSpaceId,
+    focus,
+    consumeFocus,
+    canManage,
+    createSnapshot,
+    navigate,
+    refresh,
+  } = useBackup();
   const space = spaces.find((item) => item.id === spaceId) ?? spaces[0];
-  const spaceData = space ? data[space.id] : undefined;
+  const spaceData = space ? detailData[space.id] : undefined;
   const snapshots = spaceData?.snapshots;
   const [selectedId, setSelectedId] = useState<string>();
   const [showDetail, setShowDetail] = useState(false);
@@ -121,7 +132,10 @@ export function SnapshotsPage() {
       </div>
     );
   const selected = snapshots?.find((snapshot) => snapshot.id === selectedId);
-  const manage = canManage(space);
+  const manage = spaceData?.schedule?.canManage ?? canManage(space);
+  // A fast list can open the browser before the schedule says who manages
+  // this space. The existing role fallback still applies once the pair settles.
+  const manageSelected = manage && Boolean(spaceData?.schedule || data[space.id]);
 
   return (
     <div ref={root} className={`${styles.bkPage} ${styles.bkSnapshotsPage}`}>
@@ -246,7 +260,7 @@ export function SnapshotsPage() {
             <SnapshotBrowser
               key={selected.id}
               snapshot={selected}
-              manage={manage}
+              manage={manageSelected}
               onBack={twoPane ? undefined : () => setShowDetail(false)}
             />
           )}
