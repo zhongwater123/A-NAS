@@ -7,7 +7,7 @@ import { describe, expect, it, vi } from "vitest";
 import type { Space, TrashItem } from "../api.generated";
 import { deleteFile } from "../files/api";
 import { deferred } from "../test/deferred";
-import { filesHandlers, fileWrites, folder } from "../test/handlers/files";
+import { entry, filesHandlers, folder } from "../test/handlers/files";
 import { type Restore, restoredAs, trashHandlers, trashItem } from "../test/handlers/trash";
 import { other, reader, version, workspaceHandlers, workspacePage, workspaceStore } from "../test/handlers/workspace";
 import { apiError, http, server } from "../test/server";
@@ -27,6 +27,14 @@ vi.stubGlobal(
   },
 );
 
+function trashInFiles(result: TrashItem) {
+  server.use(http.delete("/api/v1/files/{fileId}", ({ response }) => response(200).json(result), { once: true }));
+  return deleteFile(
+    entry(result.name, { id: result.entryId, spaceId: result.spaceId, kind: result.kind }),
+    result.originalPath,
+  );
+}
+
 const personal: Space = {
   id: "space:personal",
   kind: "private",
@@ -43,7 +51,7 @@ function item(overrides: Partial<TrashItem>): TrashItem {
     id: "trash:plan",
     entryId: "file:plan",
     spaceId: personal.id,
-    sizeBytes: 2.3 * 1024 ** 2,
+    sizeBytes: Math.round(2.3 * 1024 ** 2),
     originalPath: "文档/项目",
     deletedAt: at(-60_000),
     purgeAt: at(30 * day - 60_000),
@@ -179,13 +187,12 @@ describe("TrashPanel", () => {
     const items: TrashItem[] = [];
     const read = vi.fn(() => [...items]);
     serve(read);
-    server.use(...fileWrites().handlers);
     render(<Bin />);
     await screen.findByText("回收站是空的");
     items.push(plan);
-    await deleteFile(plan.entryId);
+    await trashInFiles(plan);
     items.push(photos);
-    await deleteFile(photos.entryId);
+    await trashInFiles(photos);
     await waitFor(() => expect(names()).toEqual(["计划.docx", "旅行照片"]));
     expect(read).toHaveBeenCalledTimes(2);
   });
@@ -194,7 +201,6 @@ describe("TrashPanel", () => {
     const items = [plan];
     const read = vi.fn(() => [...items]);
     serve(read);
-    server.use(...fileWrites().handlers);
     const frame = (hidden: boolean) => (
       <div data-window-id="trash" hidden={hidden}>
         <Bin />
@@ -204,7 +210,7 @@ describe("TrashPanel", () => {
     await waitFor(() => expect(names()).toEqual(["计划.docx"]));
     rerender(frame(true));
     items.push(photos);
-    await deleteFile(photos.entryId);
+    await trashInFiles(photos);
     await new Promise((resolve) => setTimeout(resolve, 600)); // Longer than the panel waits for a batch to end.
     expect(read).toHaveBeenCalledTimes(1);
     items.push(orphan); // Deleted over SMB, which no window hears.

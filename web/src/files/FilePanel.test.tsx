@@ -326,11 +326,9 @@ describe("file manager", () => {
   });
 
   it("moves a cut file into the space it is pasted in", async () => {
-    const writes = fileWrites();
-    serve({
-      spaces: [ownSpace, sharedSpace],
-      entries: [entry("Heat (1995).mp4", { id: "file:film", spaceId: ownSpace.id })],
-    });
+    const film = entry("Heat (1995).mp4", { id: "file:film", spaceId: ownSpace.id });
+    const writes = fileWrites([film]);
+    serve({ spaces: [ownSpace, sharedSpace], entries: [film] });
     server.use(...writes.handlers);
     const user = userEvent.setup();
     renderFiles();

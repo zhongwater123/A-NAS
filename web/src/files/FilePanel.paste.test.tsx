@@ -361,7 +361,8 @@ describe("pasting onto taken names", () => {
     await fileRow("B.bin"); // It landed before the response was lost.
     await user.click(unknown);
     const alert = await screen.findByRole("alert");
-    await waitFor(() => expect(alert).toHaveTextContent("“B.bin”未粘贴：这里已有同名项目"));
+    await waitFor(() => expect(alert).toHaveTextContent("“B.bin”的本次请求被拒绝：这里已有同名项目"));
+    expect(alert).toHaveTextContent("此前发送的这项结果仍未确认");
     expect(named()).toEqual(["A.bin", "A (1).bin", "B.bin", "B.bin"]);
     await user.click(screen.getByRole("button", { name: "跳过" }));
     await fileRow("C.bin");
