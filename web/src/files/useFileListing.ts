@@ -1,4 +1,5 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { QueryClient, useQuery } from "@tanstack/react-query";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 
 import type { FileEntry, Space, Volume } from "../api.generated";
 import { listVolumes } from "../settings/api";
@@ -7,7 +8,8 @@ import { listEntries, listSpaces } from "./api";
 import { onRestored } from "./changes";
 import { FileFolder, messageOf } from "./model";
 
-type ListingRevision = { spaceID: string; parentID: string; revision: number };
+type DirectoryVisit = { spaceID: string; parentID: string; number: number };
+type ListingKey = readonly ["files", "directory", string, string, number, number];
 type VolumeReads = {
   retired: boolean;
   latest: number;
@@ -16,26 +18,25 @@ type VolumeReads = {
 };
 
 const refreshDelay = 400;
+const refreshLimit = 2000;
+const noEntries: FileEntry[] = [];
 
 // useFileListing follows the open space and folder: the spaces there are,
 // the folder's entries and the data volume, each read again as it changes.
 export function useFileListing() {
   const [spaces, setSpaces] = useState<Space[]>([]);
   const [spaceID, setSpaceID] = useState("");
-  const [entries, setFolderEntries] = useState<FileEntry[]>([]);
   const [volume, setVolume] = useState<Volume>();
   const [trail, setTrail] = useState<FileFolder[]>([]);
-  const [phase, setPhase] = useState<"idle" | "loading" | "refreshing">("idle");
   // An operation error can clear independently of a failed directory read.
   const [error, setError] = useState("");
-  const [listingError, setListingError] = useState("");
   const [spaceError, setSpaceError] = useState("");
   const [discoveringSpaces, setDiscoveringSpaces] = useState(true);
   const spaceRequest = useRef<AbortController>(null);
   const parentID = trail.at(-1)?.id ?? "";
 
-  // A completed operation invalidates the open listing, even if its caller
-  // retained reload before navigating elsewhere. The effect owns the request.
+  // An operation may retain reload across navigation, or ask for a new
+  // location during render. This only marks a revision; Query reads after commit.
   const [revision, setRevision] = useState(0);
   const reload = useCallback(() => setRevision((value) => value + 1), []);
   const volumeReads = useRef<VolumeReads>(null);
@@ -97,93 +98,136 @@ export function useFileListing() {
       setTrail([]);
     }
   }
-  // Never show the previous folder's entries under the new breadcrumb.
-  const [listedFor, setListedFor] = useState<ListingRevision>();
-  if (listedFor?.spaceID !== spaceID || listedFor.parentID !== parentID || listedFor.revision !== revision) {
-    if (listedFor?.spaceID !== spaceID || listedFor.parentID !== parentID) setFolderEntries([]);
-    setListedFor({ spaceID, parentID, revision });
-    setPhase(spaceID ? "loading" : "idle");
-    setListingError("");
+  // A directory reached again is another visit, even when its IDs match an
+  // unfinished earlier visit. Manual reload uses a fresh key too, so it can
+  // replace a cold request rather than joining it.
+  const [visit, setVisit] = useState<DirectoryVisit>({ spaceID, parentID, number: 0 });
+  const visitNumber = visit.number + Number(visit.spaceID !== spaceID || visit.parentID !== parentID);
+  if (visitNumber !== visit.number) setVisit({ spaceID, parentID, number: visitNumber });
+  const queryKey = useMemo<ListingKey>(
+    () => ["files", "directory", spaceID, parentID, visitNumber, revision],
+    [spaceID, parentID, visitNumber, revision],
+  );
+  const [client] = useState(
+    () =>
+      new QueryClient({
+        defaultOptions: {
+          queries: {
+            retry: false,
+            gcTime: 0,
+            staleTime: Infinity,
+            refetchOnWindowFocus: false,
+            refetchOnReconnect: false,
+            networkMode: "always",
+          },
+        },
+      }),
+  );
+  const listing = useQuery(
+    {
+      queryKey,
+      enabled: Boolean(spaceID),
+      queryFn: async ({ signal }) => {
+        // Never send an abandoned render/StrictMode visit.
+        await Promise.resolve();
+        signal.throwIfAborted();
+        return listEntries(spaceID, parentID, signal);
+      },
+    },
+    client,
+  );
+
+  const [operationKey, setOperationKey] = useState(queryKey);
+  if (operationKey !== queryKey) {
+    setOperationKey(queryKey);
     setError("");
   }
-  useEffect(() => {
+  // Query holds the current read. Retain only the last displayed rows for
+  // this same visit so a manual replacement can fail without an empty list.
+  const [shown, setShown] = useState<{ visit: number; entries: FileEntry[] }>();
+  if (listing.data && (shown?.visit !== visitNumber || shown.entries !== listing.data))
+    setShown({ visit: visitNumber, entries: listing.data });
+  else if (shown && shown.visit !== visitNumber) setShown(undefined);
+  const entries = listing.data ?? (shown?.visit === visitNumber ? shown.entries : noEntries);
+  // On a background retry with no successful rows yet, Query clears the
+  // error while fetching. Keep its visible explanation until it succeeds.
+  const [lastFailure, setLastFailure] = useState<{ key: ListingKey; error: Error }>();
+  if (listing.error && (lastFailure?.key !== queryKey || lastFailure.error !== listing.error))
+    setLastFailure({ key: queryKey, error: listing.error });
+  else if (lastFailure && (lastFailure.key !== queryKey || listing.isSuccess)) setLastFailure(undefined);
+  const failed = listing.error ?? (listing.isFetching && lastFailure?.key === queryKey ? lastFailure.error : undefined);
+  const listingError = failed ? messageOf(failed) : "";
+
+  const [pendingNotice, setPendingNotice] = useState<ListingKey>();
+  useLayoutEffect(() => {
     if (!spaceID) return;
-    const request = new AbortController();
-    const reads = volumeReads.current;
-    // Navigation and explicit reloads replace this visit. Uploads and restores
-    // in the space must not cancel a slow read, including the first one.
-    let reading = false;
+    const watched = client.getQueryCache().find({ queryKey, exact: true });
+    if (!watched) return;
+    let retired = false;
     let due = false;
     let quiet: ReturnType<typeof setTimeout> | undefined;
     let deadline: ReturnType<typeof setTimeout> | undefined;
-
-    async function read() {
-      reading = true;
-      try {
-        const items = await listEntries(spaceID, parentID, request.signal);
-        if (!request.signal.aborted) {
-          setFolderEntries(items);
-          setListingError("");
-        }
-      } catch (caught) {
-        if (!request.signal.aborted) setListingError(messageOf(caught));
-      } finally {
-        if (!request.signal.aborted) {
-          reading = false;
-          setPhase(due || deadline !== undefined ? "refreshing" : "idle");
-          if (due) refresh();
-        }
-      }
-    }
 
     function clearTimers() {
       clearTimeout(quiet);
       clearTimeout(deadline);
       deadline = undefined;
     }
-    function refreshDirtyVolume() {
-      if (reads?.dirty && !reads.retired) void refreshVolume();
+    function refreshDirtyVolume(reads = volumeReads.current) {
+      if (reads?.dirty && !reads.retired && volumeReads.current === reads) void refreshVolume();
     }
-    function refresh() {
-      if (request.signal.aborted) return;
-      clearTimers();
-      if (reading) {
-        due = true;
-        return;
-      }
+    function flush() {
+      if (retired || !due || client.getQueryState(queryKey)?.fetchStatus !== "idle") return;
       due = false;
       refreshDirtyVolume();
-      void read();
+      void client.refetchQueries({ queryKey, exact: true }, { cancelRefetch: false });
+    }
+    function refresh() {
+      clearTimers();
+      due = true;
+      flush();
     }
     function arrived(spaceId: string) {
-      if (spaceId !== spaceID || request.signal.aborted) return;
+      if (spaceId !== spaceID || retired) return;
+      const reads = volumeReads.current;
       if (reads) reads.dirty = true;
       if (due) return;
-      // Read once after a burst, or at least schedule a read every two
-      // seconds during continuous arrivals. Only one follow-up can be due.
+      // Only the upload/restore notification policy is coalesced here.
+      // Query supplies request status and owns every actual read.
       if (deadline === undefined) {
-        deadline = setTimeout(refresh, 2000);
-        setPhase((current) => (current === "loading" ? current : "refreshing"));
+        deadline = setTimeout(refresh, refreshLimit);
+        setPendingNotice(queryKey);
       }
       clearTimeout(quiet);
       quiet = setTimeout(refresh, refreshDelay);
     }
+
+    const stopSettled = client.getQueryCache().subscribe((event) => {
+      if (
+        retired ||
+        event.type !== "updated" ||
+        event.query.queryHash !== watched.queryHash ||
+        event.query.state.fetchStatus !== "idle"
+      )
+        return;
+      // Do not start a follow-up inside the previous Query's settle dispatch.
+      if (due) queueMicrotask(flush);
+      else if (deadline === undefined) setPendingNotice((current) => (current === queryKey ? undefined : current));
+    });
     const stopUploads = transferStore.onUploaded((target) => arrived(target.spaceId));
     const stopRestores = onRestored(arrived);
-    void read();
     return () => {
-      request.abort();
+      retired = true;
+      stopSettled();
       stopUploads();
       stopRestores();
       clearTimers();
-      // The folder's pending read is obsolete, but the local data volume
-      // changes across folders. Merge any unserved update into one read.
-      if (reads?.dirty && !reads.retired && reads.deferred === undefined) {
-        reads.deferred = setTimeout(refreshDirtyVolume, refreshDelay);
-      }
+      // The folder is obsolete; the shared capacity read isn't.
+      const reads = volumeReads.current;
+      if (reads?.dirty && !reads.retired && reads.deferred === undefined)
+        reads.deferred = setTimeout(() => refreshDirtyVolume(reads), refreshDelay);
     };
-  }, [spaceID, parentID, revision, refreshVolume]);
-
+  }, [client, queryKey, refreshVolume, spaceID]);
   return {
     spaces,
     spaceID,
@@ -193,7 +237,7 @@ export function useFileListing() {
     trail,
     setTrail,
     parentID,
-    loading: phase === "loading",
+    loading: Boolean(spaceID) && !listing.isFetched,
     listingError,
     spaceError,
     discoveringSpaces,
@@ -204,6 +248,6 @@ export function useFileListing() {
     refreshVolume,
     // Keep the last rows visible during automatic reads. Interrupted writes
     // still need an up-to-date listing before they can continue.
-    listingFresh: Boolean(spaceID) && phase === "idle" && !listingError,
+    listingFresh: Boolean(spaceID) && listing.isSuccess && !listing.isFetching && pendingNotice !== queryKey,
   };
 }

@@ -1,7 +1,9 @@
+import { focusManager, onlineManager } from "@tanstack/react-query";
 import { act, renderHook, waitFor } from "@testing-library/react";
 import { StrictMode } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
+import { APIError } from "../api/client";
 import type { FileEntry, Volume } from "../api.generated";
 import * as settingsApi from "../settings/api";
 import { transferStore } from "../transfers/store";
@@ -25,8 +27,15 @@ function pendingList() {
     resolve = done;
     reject = fail;
   });
-  vi.mocked(api.listEntries).mockReturnValueOnce(promise);
-  return { resolve, reject };
+  let start!: () => void;
+  const started = new Promise<void>((ready) => {
+    start = ready;
+  });
+  vi.mocked(api.listEntries).mockImplementationOnce(() => {
+    start();
+    return promise;
+  });
+  return { resolve, reject, started };
 }
 
 beforeEach(() => {
@@ -45,6 +54,9 @@ describe("file listing request lifetime", () => {
     const { result } = renderHook(() => useFileListing());
     await waitFor(() => expect(result.current.spaceID).toBe("space:a"));
     act(() => result.current.setTrail([{ id: "only-in-a", name: "A" }]));
+    await waitFor(() =>
+      expect(api.listEntries).toHaveBeenLastCalledWith("space:a", "only-in-a", expect.any(AbortSignal)),
+    );
     vi.mocked(api.listSpaces).mockResolvedValue([result.current.spaces[1]]);
     vi.mocked(api.listEntries).mockClear();
     await act(async () => {
@@ -109,8 +121,11 @@ describe("file listing request lifetime", () => {
     const { result } = renderHook(() => useFileListing());
     await waitFor(() => expect(api.listEntries).toHaveBeenCalledTimes(1));
     act(() => result.current.setSpaceID("space:b"));
+    await b.started;
     act(() => result.current.setSpaceID("space:a"));
+    await secondA.started;
     await act(async () => secondA.resolve([entry("new-a")]));
+    await waitFor(() => expect(result.current.entries.map(({ id }) => id)).toEqual(["new-a"]));
     await act(async () => b.reject(new Error("old-b")));
     await act(async () => firstA.resolve([entry("old-a")]));
     expect(result.current.entries.map((item) => item.id)).toEqual(["new-a"]);
@@ -208,13 +223,14 @@ describe("file listing request lifetime", () => {
     act(() => {
       void result.current.reload();
     });
+    await current.started;
     const first = vi.mocked(api.listEntries).mock.calls[0][2];
     const latest = vi.mocked(api.listEntries).mock.calls[1][2];
     expect(first?.aborted).toBe(true);
     expect(latest?.aborted).toBe(false);
     await act(async () => current.resolve([entry("refreshed")]));
     await act(async () => old.resolve([entry("obsolete")]));
-    expect(result.current.entries.map((item) => item.id)).toEqual(["refreshed"]);
+    await waitFor(() => expect(result.current.entries.map((item) => item.id)).toEqual(["refreshed"]));
   });
 });
 
@@ -338,8 +354,13 @@ describe("automatic directory refresh", () => {
     act(() => announceRestored("space:a"));
     // This navigation leaves a deferred volume read behind, which belongs
     // to the hook rather than to the directory we just left.
+    const left = pendingList();
     act(() => result.current.setTrail([{ id: "left", name: "Left" }]));
+    await left.started;
+    const signal = vi.mocked(api.listEntries).mock.lastCall?.[2];
     unmount();
+    expect(signal?.aborted).toBe(true);
+    await act(async () => left.resolve([entry("obsolete")]));
     act(() => announceRestored("space:a"));
     await advance(2500);
     expect(api.listEntries).toHaveBeenCalledTimes(3);
@@ -408,5 +429,72 @@ describe("automatic directory refresh", () => {
     await act(async () => fail(new Error("stale")));
     expect(settingsApi.listVolumes).toHaveBeenCalledTimes(2);
     expect(result.current.volume?.availableBytes).toBe(10);
+  });
+});
+
+describe("listing with a native query", () => {
+  afterEach(() => vi.useRealTimers());
+
+  it("reads over the LAN even when reported offline and does not re-read on focus or reconnect", async () => {
+    const wasOnline = onlineManager.isOnline();
+    onlineManager.setOnline(false);
+    focusManager.setFocused(false);
+    try {
+      const first = pendingList();
+      const { result, unmount } = renderHook(() => useFileListing());
+      await first.started;
+      await act(async () => first.reject(new APIError(503, "volume_unavailable")));
+      await waitFor(() => expect(result.current.listingError).toContain("数据卷当前不可用"));
+      expect(result.current.listingFresh).toBe(false);
+
+      act(() => {
+        onlineManager.setOnline(true);
+        focusManager.setFocused(true);
+      });
+      expect(api.listEntries).toHaveBeenCalledTimes(1);
+      const manual = pendingList();
+      act(() => result.current.reload());
+      await manual.started;
+      await act(async () => manual.resolve([entry("first confirmed read")]));
+      await waitFor(() => expect(result.current.entries).toEqual([entry("first confirmed read")]));
+      expect(result.current.listingFresh).toBe(true);
+      expect(api.listEntries).toHaveBeenCalledTimes(2);
+      unmount();
+    } finally {
+      onlineManager.setOnline(wasOnline);
+      focusManager.setFocused(undefined);
+    }
+  });
+
+  it.each([
+    [503, "volume_unavailable", "数据卷当前不可用"],
+    [403, "forbidden", "没有权限"],
+    [404, "not_found", "已不存在"],
+  ] as const)("retains only the current directory's rows after explicit same-scope %s", async (status, code, copy) => {
+    const { result } = await openFolder();
+    const prior = result.current.entries;
+    const failed = pendingList();
+    act(() => result.current.reload());
+    await failed.started;
+    expect(result.current.entries).toBe(prior);
+    expect(result.current.loading).toBe(true);
+    expect(result.current.listingFresh).toBe(false);
+    await act(async () => failed.reject(new APIError(status, code)));
+    await advance(1);
+    expect(result.current.listingError).toContain(copy);
+    expect(result.current.entries).toBe(prior);
+    expect(result.current.listingFresh).toBe(false);
+    await advance(5000);
+    expect(api.listEntries).toHaveBeenCalledTimes(1);
+    const elsewhere = pendingList();
+    act(() => result.current.setTrail([{ id: "other", name: "Same shown name" }]));
+    await elsewhere.started;
+    expect(result.current.entries).toEqual([]);
+    expect(result.current.listingError).toBe("");
+    await act(async () => elsewhere.resolve([entry("other-folder")]));
+    await advance(1);
+    expect(result.current.entries).toEqual([entry("other-folder")]);
+    expect(result.current.listingFresh).toBe(true);
+    expect(api.listEntries).toHaveBeenCalledTimes(2);
   });
 });
