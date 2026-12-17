@@ -236,6 +236,14 @@ export function classifyUploadError(error: Error, upload?: LocalUpload): Classif
   }
   const failure = (kind: FailureKind, fallback: string): ClassifiedFailure =>
     classified(kind, status, code || fallback, message);
+  // Accept both the new initial-creation response and an older NAS's 423.
+  if (
+    (status === 422 || status === 423) &&
+    detailed.originalRequest.getMethod() === "POST" &&
+    code === "upload_receipt_pending"
+  ) {
+    return classified("invalid", status, "upload_creation_unconfirmed", message);
+  }
   switch (status) {
     case 401:
       return failure("session", "authentication_required");
@@ -257,12 +265,6 @@ export function classifyUploadError(error: Error, upload?: LocalUpload): Classif
     case 410:
       return failure("canceled", "canceled");
     case 423: {
-      // tusd finalizes a zero-byte upload on POST. A pending response
-      // may already have saved it, but tus-js-client has no upload URL on
-      // a non-2xx creation response. Retrying here would create it again.
-      if (detailed.originalRequest.getMethod() === "POST" && code === "upload_receipt_pending") {
-        return classified("invalid", status, "upload_creation_unconfirmed", message);
-      }
       const terminal = response.getHeader?.("Upload-Receipt-State");
       if (terminal === "unknown") return classified("invalid", status, "upload_result_unknown", message);
       if (terminal === "failed") return classified("invalid", status, "upload_receipt_failed", message);
