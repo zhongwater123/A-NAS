@@ -72,6 +72,7 @@ interface Props extends Pick<SearchBox, "dragging" | "imageOver" | "imageDrop" |
   setAISettings: (open: boolean) => void;
   setPhotoPicker: (album: PhotoAlbum) => void;
   reportError: (message: string) => void;
+  retireGrid: () => void;
 }
 
 // PlaceView fills the window under the toolbar with the place: a grid of its
@@ -102,6 +103,7 @@ export function PlaceView({
   setAISettings,
   setPhotoPicker,
   reportError,
+  retireGrid,
   dragging,
   imageOver,
   imageDrop,
@@ -123,10 +125,7 @@ export function PlaceView({
     setSearchPeople,
     similarReady,
     setSimilarReady,
-    imageResult,
     setImageResult,
-    imageAttempt,
-    setImageAttempt,
   } = view;
   const things = found ? joinWords(found.words) : "";
   // Search results: the name matches, the photos whose text holds the query
@@ -191,11 +190,11 @@ export function PlaceView({
           pending={pending}
           onRetryUpload={uploads.retry}
           onReloaded={uploads.prune}
+          onError={reportError}
           onCount={(total, videos) => {
             setCount(total);
             setVideoCount(videos ?? 0);
           }}
-          onError={reportError}
           empty={emptyTimeline}
         />
       );
@@ -204,10 +203,10 @@ export function PlaceView({
         <AssetGrid
           key={place.album.id}
           {...grid}
+          onRetire={retireGrid}
           listKey={place.album.id}
           load={(cursor) => listAlbumPhotos(place.album.id, cursor)}
           onCount={setCount}
-          onError={reportError}
           empty={
             <Empty
               icon={<Images />}
@@ -234,12 +233,12 @@ export function PlaceView({
         <AssetGrid
           key={`trash:${place.libraryId}`}
           {...grid}
+          onRetire={retireGrid}
           onOpen={(asset) => selection.toggle(asset, false)}
           onDragIds={undefined}
           listKey={`trash:${place.libraryId}`}
           load={async () => ({ items: await listPhotoTrash(place.libraryId) })}
           onCount={setCount}
-          onError={reportError}
           badge={(asset) =>
             asset.trash && <span className={styles.phTileDays}>{daysLeft(asset.trash.purgeAfter)} 天后删除</span>
           }
@@ -284,8 +283,14 @@ export function PlaceView({
       }
       return (
         <AssetGrid
-          key={`search:${place.query}:${scope}`}
           {...grid}
+          onRetire={() => {
+            retireGrid();
+            setClosest(undefined);
+            setTextBand(undefined);
+            setFound(undefined);
+            setSearchPeople(undefined);
+          }}
           listKey={`search:${place.viewing}:${place.query}:${scope}`}
           load={(cursor) => searchPhotos(place.query, place.viewing, cursor, scope)}
           onPage={(page, first) => {
@@ -301,7 +306,6 @@ export function PlaceView({
             }
           }}
           onCount={setCount}
-          onError={reportError}
           badge={scope ? undefined : sourceBadge}
           splits={searchSplits}
           empty={
@@ -326,13 +330,13 @@ export function PlaceView({
         <AssetGrid
           key={`similar:${place.asset.id}`}
           {...grid}
+          onRetire={retireGrid}
           listKey={`similar:${place.viewing}:${place.asset.id}`}
           load={(cursor) => listSimilarPhotos(place.asset.id, place.viewing, cursor)}
           onPage={(page, first) => {
             if (first) setSimilarReady((page as PhotoSimilarPage).ready);
           }}
           onCount={setCount}
-          onError={reportError}
           badge={sourceBadge}
           empty={
             similarReady === false ? (
@@ -350,8 +354,9 @@ export function PlaceView({
     case "image":
       return (
         <AssetGrid
-          key={`image:${place.query.key}:${imageAttempt}`}
+          key={`image:${place.query.key}`}
           {...grid}
+          onRetire={retireGrid}
           listKey={`image:${place.viewing}:${place.query.key}`}
           load={(cursor) => imageSearchPage(place.query, place.viewing, cursor)}
           errorDomain="imageSearch"
@@ -361,37 +366,37 @@ export function PlaceView({
           onCount={setCount}
           badge={sourceBadge}
           loading={<ImageReading query={place.query} topInset={topInset} />}
-          onError={(message) => {
-            if (imageResult === undefined) setImageResult({ error: message });
-            else reportError(message);
+          onError={(message, initial) => {
+            if (initial) setImageResult({ error: message });
           }}
+          renderInitialError={(message, retry) => (
+            <Empty
+              icon={<CircleAlert />}
+              title="没能识别这张图片"
+              text={message}
+              action={
+                <div className={styles.phEmptyActions}>
+                  <button
+                    type="button"
+                    className={styles.phButton}
+                    onClick={() => {
+                      setImageResult(undefined);
+                      retry();
+                    }}
+                  >
+                    <RefreshCw />
+                    重试
+                  </button>
+                  <button type="button" className={`${styles.phButton} primary`} onClick={pickSearchImage}>
+                    <Camera />
+                    换一张
+                  </button>
+                </div>
+              }
+            />
+          )}
           empty={
-            imageResult?.error ? (
-              <Empty
-                icon={<CircleAlert />}
-                title="没能识别这张图片"
-                text={imageResult.error}
-                action={
-                  <div className={styles.phEmptyActions}>
-                    <button
-                      type="button"
-                      className={styles.phButton}
-                      onClick={() => {
-                        setImageResult(undefined);
-                        setImageAttempt((value) => value + 1);
-                      }}
-                    >
-                      <RefreshCw />
-                      重试
-                    </button>
-                    <button type="button" className={`${styles.phButton} primary`} onClick={pickSearchImage}>
-                      <Camera />
-                      换一张
-                    </button>
-                  </div>
-                }
-              />
-            ) : ai && ai.ready === 0 && ai.pending > 0 ? (
+            ai && ai.ready === 0 && ai.pending > 0 ? (
               <Empty
                 icon={<Hourglass />}
                 title="照片还在整理中"
@@ -408,10 +413,10 @@ export function PlaceView({
         <AssetGrid
           key={`cluster:${place.label.id}`}
           {...grid}
+          onRetire={retireGrid}
           listKey={`cluster:${place.viewing}:${place.label.id}`}
           load={(cursor) => listLabelPhotos(place.label.id, place.viewing, cursor)}
           onCount={setCount}
-          onError={reportError}
           badge={sourceBadge}
           empty={
             <Empty icon={<Shapes />} title="这一类里没有照片了" text="被移出的照片仍在图库中，只是不再归在这一类。" />
@@ -423,10 +428,10 @@ export function PlaceView({
         <AssetGrid
           key={`person:${place.person.id}`}
           {...grid}
+          onRetire={retireGrid}
           listKey={`person:${place.person.id}`}
           load={(cursor) => listPersonPhotos(place.person.id, cursor)}
           onCount={setCount}
-          onError={reportError}
           empty={
             <Empty
               icon={<UserRound />}
@@ -441,10 +446,10 @@ export function PlaceView({
         <AssetGrid
           key={`tag:${place.tag.name}`}
           {...grid}
+          onRetire={retireGrid}
           listKey={`tag:${place.viewing}:${place.tag.name}`}
           load={(cursor) => listTagPhotos(place.tag.name, place.viewing, cursor)}
           onCount={setCount}
-          onError={reportError}
           badge={sourceBadge}
           empty={
             <Empty icon={<Hash />} title="没有带这个标签的照片了" text="在照片信息里给照片加上标签，就会出现在这里。" />

@@ -34,7 +34,6 @@ export function PhotoPicker({ album, title, videos = false, onAdd, onClose }: Pr
   const [assets, setAssets] = useState<PhotoAsset[]>([]);
   const selection = useSelection(assets);
   const [rowHeight, setRowHeight] = useState(140);
-  const [error, setError] = useState("");
   const scroller = useRef<ScrollerHandle>(null);
   const load = useCallback(
     async (cursor: string) => {
@@ -65,12 +64,12 @@ export function PhotoPicker({ album, title, videos = false, onAdd, onClose }: Pr
         <AssetGrid
           listKey={`picker:${album.libraryId}:${videos ? "videos" : "all"}`}
           load={load}
-          onError={setError}
+          onRetire={selection.clear}
           empty={
             videos ? (
-              <Empty icon={<X />} title="没有视频" text={error || "这个图库还没有视频。"} />
+              <Empty icon={<X />} title="没有视频" text="这个图库还没有视频。" />
             ) : (
-              <Empty icon={<X />} title="没有照片" text={error || "这个图库还没有照片。"} />
+              <Empty icon={<X />} title="没有照片" text="这个图库还没有照片。" />
             )
           }
           rowHeight={rowHeight}
