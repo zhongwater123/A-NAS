@@ -131,6 +131,8 @@ const WINDOW_SCHEMAS = [
   // The App Center orders jobs by their server timestamps. Validate dates
   // here without shipping Zod or tightening unrelated shell responses.
   { schema: "AppJob", file: "appcenter.validators.generated.ts", dates: true },
+  // A workspace upload receipt and the subsequent complete page list.
+  { schema: ["WorkspacePage", "WorkspacePageList"], file: "workspace.validators.generated.ts" },
   // A reply draft is cleared only after a complete message receipt.
   { schema: "MemberShareMessage", file: "shares.validators.generated.ts", dates: true },
 ];
@@ -140,9 +142,13 @@ for (const { schema, file, dates } of WINDOW_SCHEMAS) {
     compiler.addFormat("date-time", regexes.datetime({ offset: true }));
     compiler.addSchema(bundle, "openapi.json");
   }
-  const name = `validate${schema}`;
-  compiler.addSchema({ $ref: `openapi.json${pointer("components", "schemas", schema)}` }, name);
-  const windowCode = standaloneCode(compiler, { [name]: name });
+  const windowExports = {};
+  for (const item of [schema].flat()) {
+    const name = `validate${item}`;
+    compiler.addSchema({ $ref: `openapi.json${pointer("components", "schemas", item)}` }, name);
+    windowExports[name] = name;
+  }
+  const windowCode = standaloneCode(compiler, windowExports);
   if (/\brequire\(/.test(windowCode)) throw new Error(`${name} needs Ajv at run time`);
   writeFileSync(
     join(dirname(outPath), file),
