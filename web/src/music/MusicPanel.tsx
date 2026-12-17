@@ -22,7 +22,6 @@ import {
   clearRecent,
   createPlaylist,
   deletePlaylist,
-  type Favorite,
   getMusicStatus,
   type MusicLibrary,
   type MusicSources,
@@ -131,7 +130,10 @@ export function moveRows<T>(items: T[], positions: number[], target: number): T[
 export function MusicPanel({ userId, onOpenFiles }: Props) {
   const [library, setLibrary] = useState<MusicLibrary>();
   const [status, setStatus] = useState<MusicStatus>();
-  const [favorites, setFavorites] = useState<Favorite[]>([]);
+  // Oldest first: appending to the set keeps new favorites in the order clicked.
+  const [favorites, setFavorites] = useState<ReadonlySet<string>>(() => new Set());
+  const favoritesRef = useRef(favorites);
+  const favoriteWrites = useRef(new Map<string, Promise<boolean>>());
   const [recent, setRecent] = useState<PlayRecord[]>([]);
   const [playlists, setPlaylists] = useState<Playlist[]>([]);
   const [sources, setSourcesState] = useState<MusicSources>();
@@ -140,12 +142,13 @@ export function MusicPanel({ userId, onOpenFiles }: Props) {
   const [scanStartFailed, setScanStartFailed] = useState(false);
   const catalogScope = useRef(0);
   const [previousSourceVersion, setPreviousSourceVersion] = useState<number>();
-  useLayoutEffect(
-    () => () => {
+  useLayoutEffect(() => {
+    const writes = favoriteWrites.current;
+    return () => {
       catalogScope.current += 1;
-    },
-    [userId],
-  );
+      writes.clear();
+    };
+  }, [userId]);
   const [history, setHistory] = useState<Place[]>([{ kind: "songs" }]);
   const place = history[history.length - 1];
   const [query, setQuery] = useState("");
@@ -199,7 +202,8 @@ export function MusicPanel({ userId, onOpenFiles }: Props) {
       ([tracks, favoriteItems, plays, lists, folders]) => {
         if (signal.aborted) return;
         setLibrary(tracks);
-        setFavorites(favoriteItems);
+        favoritesRef.current = new Set(favoriteItems.map((item) => item.trackId).reverse());
+        setFavorites(favoritesRef.current);
         setRecent(plays);
         setPlaylists(lists);
         setSourcesState(folders);
@@ -314,33 +318,51 @@ export function MusicPanel({ userId, onOpenFiles }: Props) {
     onError,
   });
 
-  const favoriteSet = useMemo(() => new Set(favorites.map((item) => item.trackId)), [favorites]);
-  // Quick toggles see each other's changes before the next render.
-  const favoritesRef = useRef(favoriteSet);
-  useLayoutEffect(() => {
-    favoritesRef.current = favoriteSet;
-  });
-  const toggleFavorite = useCallback(
-    (trackId: string) => {
-      const on = !favoritesRef.current.has(trackId);
-      favoritesRef.current = new Set(favoritesRef.current);
-      if (on) favoritesRef.current.add(trackId);
-      else favoritesRef.current.delete(trackId);
-      setFavorites((current) =>
-        on
-          ? [{ trackId, addedAt: new Date().toISOString() }, ...current]
-          : current.filter((item) => item.trackId !== trackId),
-      );
-      setFavorite(trackId, on).catch((caught: unknown) => {
-        setFavorites((current) =>
-          on
-            ? current.filter((item) => item.trackId !== trackId)
-            : [{ trackId, addedAt: new Date().toISOString() }, ...current],
+  // A playlist can contain the same track more than once. Apply the target
+  // once per track, including when another gesture arrives before render.
+  const applyFavorites = useCallback((ids: readonly string[], on: boolean) => {
+    const changed: string[] = [];
+    let next: Set<string> | undefined;
+    for (const id of ids) {
+      if ((next ?? favoritesRef.current).has(id) === on) continue;
+      next ??= new Set(favoritesRef.current);
+      if (on) next.add(id);
+      else next.delete(id);
+      changed.push(id);
+    }
+    if (next) {
+      favoritesRef.current = next;
+      setFavorites(next);
+    }
+    return changed;
+  }, []);
+  const markFavorites = useCallback(
+    (ids: readonly string[], on: boolean) => {
+      const writes = favoriteWrites.current;
+      for (const id of applyFavorites(ids, on)) {
+        // Send immediately. On failure fall back to the preceding outcome
+        // for this track, but never roll back a newer click.
+        const previous = writes.get(id) ?? !on;
+        const result: Promise<boolean> = setFavorite(id, on).then(
+          () => on,
+          (caught: unknown) => {
+            if (writes.get(id) === result) toast({ tone: "error", text: messageOf(caught) });
+            return previous;
+          },
         );
-        toast({ tone: "error", text: messageOf(caught) });
-      });
+        writes.set(id, result);
+        void result.then((saved) => {
+          if (writes.get(id) !== result) return;
+          writes.delete(id);
+          if (saved !== on) applyFavorites([id], saved);
+        });
+      }
     },
-    [toast],
+    [applyFavorites, toast],
+  );
+  const toggleFavorite = useCallback(
+    (id: string) => markFavorites([id], !favoritesRef.current.has(id)),
+    [markFavorites],
   );
 
   const open = useCallback((next: Place) => {
@@ -502,9 +524,10 @@ export function MusicPanel({ userId, onOpenFiles }: Props) {
     () => ({
       index,
       player,
-      favorites: favoriteSet,
+      favorites,
       playlists,
       open,
+      markFavorites,
       toggleFavorite,
       addToPlaylist: addToPlaylistFlow,
       showMenu: (point, target) => {
@@ -512,7 +535,7 @@ export function MusicPanel({ userId, onOpenFiles }: Props) {
         setMenu({ x: point.clientX - (box?.left ?? 0), y: point.clientY - (box?.top ?? 0), target });
       },
     }),
-    [index, player, favoriteSet, playlists, open, toggleFavorite, addToPlaylistFlow],
+    [index, player, favorites, playlists, open, markFavorites, toggleFavorite, addToPlaylistFlow],
   );
 
   const onKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
@@ -537,12 +560,16 @@ export function MusicPanel({ userId, onOpenFiles }: Props) {
   };
 
   const plays = useMemo(() => new Map(recent.map((play) => [play.trackId, play.plays])), [recent]);
+  const favoriteIds = useMemo(
+    () => [...favorites].filter((id) => index.byId.has(id)).reverse(),
+    [favorites, index.byId],
+  );
   const counts = {
     tracks: index.tracks.length,
     albums: index.albums.filter((album) => album.id !== "album:unknown").length,
     artists: index.artists.length,
     genres: index.genres.length,
-    favorites: favorites.filter((item) => index.byId.has(item.trackId)).length,
+    favorites: favoriteIds.length,
   };
 
   let content;
@@ -642,7 +669,7 @@ export function MusicPanel({ userId, onOpenFiles }: Props) {
         content = <RecentView recent={recent} onClear={() => void clearHistory()} />;
         break;
       case "favorites":
-        content = <FavoritesView order={favorites.map((item) => item.trackId)} />;
+        content = <FavoritesView order={favoriteIds} />;
         break;
       case "playlist": {
         const list = playlists.find((item) => item.id === place.id);

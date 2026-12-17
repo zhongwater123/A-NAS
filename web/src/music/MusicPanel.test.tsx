@@ -7,13 +7,14 @@ import { setSession } from "../api/client";
 import { session } from "../test/fixtures";
 import { musicFavorites, musicHandlers, musicPlaylists, musicStatus } from "../test/handlers/music";
 import { sizedScrollers } from "../test/layout";
-import { http, server } from "../test/server";
-import type { Track } from "./api";
+import { apiError, http, server } from "../test/server";
+import * as api from "./api";
+import { dragType } from "./context";
 import { MusicPanel } from "./MusicPanel";
 import styles from "./music.module.css";
 import { track } from "./testTracks";
 
-const library: Track[] = [
+const library: api.Track[] = [
   track("file:a1", {
     title: "晴天",
     artist: "周杰伦",
@@ -73,6 +74,30 @@ function rowOf(title: string): HTMLElement {
   const row = screen.getAllByRole("row").find((candidate) => within(candidate).queryByText(title));
   if (!row) throw new Error(`no row shows ${title}`);
   return row;
+}
+
+// The first song occupies two positions, but has just one favorite state.
+async function selectPlaylist(favoriteIds: string[] = []) {
+  const date = "2026-10-10T00:00:00Z";
+  server.use(
+    ...musicHandlers({
+      tracks: library,
+      favorites: favoriteIds.map((trackId) => ({ trackId, addedAt: date })),
+      playlists: [
+        {
+          id: "playlist:1",
+          name: "单曲重复",
+          trackIds: ["file:a1", "file:a1", "file:b1"],
+          createdAt: date,
+          updatedAt: date,
+        },
+      ],
+    }),
+  );
+  render(<MusicPanel userId="user:u1" />);
+  fireEvent.click(await screen.findByRole("button", { name: /单曲重复/ }));
+  fireEvent.keyDown(screen.getByRole("grid", { name: "歌曲" }), { key: "a", ctrlKey: true });
+  return rowOf("晴天");
 }
 
 describe("MusicPanel", () => {
@@ -550,6 +575,115 @@ describe("MusicPanel", () => {
     expect(await screen.findByRole("heading", { name: "我的收藏" })).toBeTruthy();
     expect(rowOf("晴天")).toBeTruthy();
     expect(screen.queryByText("以父之名")).toBeNull();
+  });
+
+  it.each([
+    {
+      before: ["file:a2", "file:offline"],
+      changed: ["file:a1", "file:b1"],
+      on: true,
+      titles: ["Lantern Light", "晴天", "以父之名"],
+    },
+    { before: ["file:b1"], changed: ["file:a1"], on: true, titles: ["晴天", "Lantern Light"] },
+    { before: ["file:a1", "file:b1", "file:a2"], changed: ["file:a1", "file:b1"], on: false, titles: ["以父之名"] },
+  ])(
+    "applies the menu's favorite target once per track, starting with $before",
+    async ({ before, changed, on, titles }) => {
+      const favorites = musicFavorites();
+      server.use(...favorites.handlers);
+      const row = await selectPlaylist(before);
+      fireEvent.contextMenu(row);
+      fireEvent.click(screen.getByRole("menuitem", { name: on ? "收藏这 3 首" : "取消收藏" }));
+      await waitFor(() => expect(favorites.sent).toEqual(changed.map((trackId) => ({ trackId, favorite: on }))));
+      expect(within(screen.getByRole("grid")).getAllByRole("button", { name: on ? "取消收藏" : "收藏" })).toHaveLength(
+        3,
+      );
+      fireEvent.click(screen.getByRole("button", { name: /我的收藏/ }));
+      const rows = screen.getAllByRole("row").slice(1);
+      expect(rows).toHaveLength(titles.length);
+      titles.forEach((title, i) => expect(within(rows[i]).getByText(title)).toBeTruthy());
+    },
+  );
+
+  it("drops the full selection on 我的收藏 without toggling repeats or existing favorites off", async () => {
+    const favorites = musicFavorites();
+    server.use(...favorites.handlers);
+    const row = await selectPlaylist(["file:b1"]);
+    const data = new Map<string, string>();
+    const dataTransfer = {
+      get types() {
+        return Array.from(data.keys());
+      },
+      setData: (type: string, value: string) => data.set(type, value),
+      getData: (type: string) => data.get(type) ?? "",
+      setDragImage: vi.fn(),
+    };
+    fireEvent.dragStart(row, { dataTransfer });
+    expect(JSON.parse(dataTransfer.getData(dragType)).ids).toEqual(["file:a1", "file:a1", "file:b1"]);
+    const target = screen.getByRole("button", { name: /我的收藏/ });
+    expect(fireEvent.dragOver(target, { dataTransfer })).toBe(false);
+    fireEvent.drop(target, { dataTransfer });
+    await waitFor(() => expect(favorites.sent).toEqual([{ trackId: "file:a1", favorite: true }]));
+    expect(within(screen.getByRole("grid")).getAllByRole("button", { name: "取消收藏" })).toHaveLength(3);
+  });
+
+  it("rolls back only the rejected favorite in a playlist selection", async () => {
+    server.use(
+      http.put("/api/v1/music/favorites/{trackId}", ({ params, response }) =>
+        params.trackId === "file:a1" ? response(404).json(apiError("not_found")) : response(204).empty(),
+      ),
+    );
+    const row = await selectPlaylist();
+    fireEvent.contextMenu(row);
+    fireEvent.click(screen.getByRole("menuitem", { name: "收藏这 3 首" }));
+    expect(await screen.findByText("内容已不存在")).toBeTruthy();
+    expect(within(row).getByRole("button", { name: "收藏" })).toBeTruthy();
+    expect(within(rowOf("Lantern Light")).getByRole("button", { name: "取消收藏" })).toBeTruthy();
+  });
+
+  it.each([
+    { scenario: "keeps a newer favorite", readd: true },
+    { scenario: "returns to the initial state if the removal also failed", readd: false },
+  ])("$scenario when the earlier batch request fails late", async ({ readd }) => {
+    let release!: () => void;
+    const pending = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const save = vi.spyOn(api, "setFavorite");
+    server.use(
+      http.delete("/api/v1/music/favorites/{trackId}", ({ response }) =>
+        readd ? response(204).empty() : HttpResponse.error(),
+      ),
+      http.put(
+        "/api/v1/music/favorites/{trackId}",
+        async ({ response }) => {
+          await pending;
+          return response(404).json(apiError("not_found"));
+        },
+        { once: true },
+      ),
+      http.put("/api/v1/music/favorites/{trackId}", ({ response }) => response(204).empty()),
+    );
+    const row = await selectPlaylist(["file:b1"]);
+    fireEvent.contextMenu(row);
+    fireEvent.click(screen.getByRole("menuitem", { name: "收藏这 3 首" }));
+    try {
+      fireEvent.click(within(row).getByRole("button", { name: "取消收藏" }));
+      if (readd) fireEvent.click(within(row).getByRole("button", { name: "收藏" }));
+      expect(save.mock.calls.map(([, on]) => on)).toEqual(readd ? [true, false, true] : [true, false]);
+      await act(async () => {
+        if (readd) await Promise.all(save.mock.results.slice(1).map(({ value }) => value));
+        else await expect(save.mock.results[1].value).rejects.toMatchObject({ code: "network_error" });
+      });
+    } finally {
+      await act(async () => {
+        release();
+        await expect(save.mock.results[0].value).rejects.toMatchObject({ status: 404 });
+      });
+    }
+    expect(within(row).getByRole("button", { name: readd ? "取消收藏" : "收藏" })).toBeTruthy();
+    expect(screen.queryByText("内容已不存在")).toBeNull();
+    expect(screen.queryAllByText("网络连接中断，请检查网络后重试")).toHaveLength(readd ? 0 : 1);
   });
 
   it("leaves Enter on a song's own button to that button, with songs selected", async () => {
