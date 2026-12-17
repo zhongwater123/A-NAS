@@ -18,7 +18,7 @@ import { listSpaces } from "../files/api";
 import { spaceLabel } from "../lib/spaces";
 import type { TransferLocation } from "../transfers/api";
 import { useWindowShown } from "../ui/useWindowShown";
-import { Dialog, Spinner, type Toast, useToasts } from "../ui/workspace";
+import { Dialog, Notice, Spinner, type Toast, useToasts } from "../ui/workspace";
 import workspaceStyles from "../ui/workspace.module.css";
 import {
   createSnapshot,
@@ -35,7 +35,13 @@ import { FindPage } from "./FindPage";
 import { defaultSnapshotName, spaceAudience } from "./format";
 import { OverviewPage } from "./OverviewPage";
 import { SpaceIcon } from "./parts";
-import { type Crumb, RestoreDialog, type RestoreRequest } from "./RestoreDialog";
+import {
+  type Crumb,
+  type RestoreAttempt,
+  RestoreDialog,
+  type RestoreRequest,
+  restoreReviewText,
+} from "./RestoreDialog";
 import { SchedulesPage } from "./SchedulesPage";
 import { SnapshotsPage } from "./SnapshotsPage";
 
@@ -122,6 +128,7 @@ interface RestoreJob {
   key: number;
   request: RestoreRequest;
   background: boolean;
+  review?: RestoreAttempt;
 }
 
 // Finding a lost file is why most people open the backup center, so it
@@ -343,7 +350,7 @@ export function BackupCenter({
     ],
   );
 
-  const background = restores.filter((job) => job.background);
+  const background = restores.filter((job) => job.background && !job.review);
   const sidebarOpen = !narrow || drawer;
 
   return (
@@ -418,6 +425,29 @@ export function BackupCenter({
               <strong>备份中心</strong>
             </div>
           )}
+          {restores.map((job) => {
+            const attempt = job.review;
+            if (!attempt) return null;
+            return (
+              <Notice key={job.key} tone="danger">
+                <div>
+                  <p>{restoreReviewText(attempt)}</p>
+                  {showInFiles && (
+                    <button
+                      type="button"
+                      className={workspaceStyles.bkLink}
+                      onClick={() => showInFiles(job.request.space, attempt.folders)}
+                    >
+                      核对目标文件夹
+                    </button>
+                  )}
+                  <button type="button" className={workspaceStyles.bkLink} onClick={() => finishRestore(job.key)}>
+                    关闭这条提醒
+                  </button>
+                </div>
+              </Notice>
+            );
+          })}
           {!spaces ? (
             <div className={styles.bkLoading}>
               {failure ? (
@@ -465,34 +495,42 @@ export function BackupCenter({
             }}
           />
         )}
-        {restores.map((job) => (
-          <RestoreDialog
-            key={job.key}
-            request={job.request}
-            onClose={() => finishRestore(job.key)}
-            onBackground={() =>
-              setRestores((current) =>
-                current.map((item) => (item.key === job.key ? { ...item, background: true } : item)),
-              )
-            }
-            onRestored={(entry: FileEntry, location: string, folders: Crumb[]) => {
-              finishRestore(job.key);
-              setRestored((count) => count + 1);
-              toast(
-                `已恢复“${entry.name}”到 ${location}`,
-                "success",
-                showInFiles
-                  ? { label: "在文件管理中显示", run: () => showInFiles(job.request.space, folders) }
-                  : undefined,
-              );
-            }}
-            onFailed={(message) => {
-              finishRestore(job.key);
-              toast(message, "error");
-            }}
-            onOpenTrash={onOpenTrash}
-          />
-        ))}
+        {restores
+          .filter((job) => !job.review)
+          .map((job) => (
+            <RestoreDialog
+              key={job.key}
+              request={job.request}
+              onClose={() => finishRestore(job.key)}
+              onBackground={() =>
+                setRestores((current) =>
+                  current.map((item) => (item.key === job.key ? { ...item, background: true } : item)),
+                )
+              }
+              onRestored={(entry: FileEntry, location: string, folders: Crumb[]) => {
+                finishRestore(job.key);
+                setRestored((count) => count + 1);
+                toast(
+                  `已恢复“${entry.name}”到 ${location}`,
+                  "success",
+                  showInFiles
+                    ? { label: "在文件管理中显示", run: () => showInFiles(job.request.space, folders) }
+                    : undefined,
+                );
+              }}
+              onReview={(attempt) =>
+                setRestores((current) =>
+                  current.map((item) => (item.key === job.key ? { ...item, review: attempt } : item)),
+                )
+              }
+              onCheckTarget={showInFiles && ((folders) => showInFiles(job.request.space, folders))}
+              onFailed={(message) => {
+                finishRestore(job.key);
+                toast(message, "error");
+              }}
+              onOpenTrash={onOpenTrash}
+            />
+          ))}
         {toasts}
       </div>
     </BackupContext.Provider>
