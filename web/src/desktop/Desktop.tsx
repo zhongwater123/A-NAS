@@ -52,13 +52,13 @@ import {
   windowIDs,
 } from "./apps";
 import { DesktopGrid } from "./DesktopGrid";
-import { Dock } from "./Dock";
 import styles from "./desktop.module.css";
 import { NotificationCenter } from "./NotificationCenter";
 import { StatusBar } from "./StatusBar";
 import { DesktopView, SystemRail } from "./SystemRail";
 import { useHostState } from "./useHostState";
 import { useReadOnShow } from "./useReadOnShow";
+import { WindowDock } from "./WindowDock";
 import { useWallpaper, wallpaperBackground } from "./wallpaper";
 import { closedWindow, type DesktopArea, MAXIMIZED_INSET, windowReducer } from "./windows";
 
@@ -464,7 +464,7 @@ export function Desktop({
         </SettingsStateContext.Provider>
 
         <ShellPart name="dock">
-          <Dock
+          <WindowDock
             entries={windows
               .filter((window) => window.open)
               .sort((a, b) => a.opened - b.opened)
