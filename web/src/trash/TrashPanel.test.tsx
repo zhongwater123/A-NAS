@@ -43,7 +43,7 @@ function item(overrides: Partial<TrashItem>): TrashItem {
     id: "trash:plan",
     entryId: "file:plan",
     spaceId: personal.id,
-    sizeBytes: 2.3 * 1024 ** 2,
+    sizeBytes: Math.round(2.3 * 1024 ** 2),
     originalPath: "文档/项目",
     deletedAt: at(-60_000),
     purgeAt: at(30 * day - 60_000),
@@ -88,6 +88,19 @@ function serve(items: TrashItem[] | (() => TrashItem[]), restore?: Restore) {
     ...trash.handlers,
   );
   return trash;
+}
+
+function serveProject(restored: ReturnType<typeof restoredAs>) {
+  server.use(
+    ...filesHandlers({
+      spaces: [personal, shared],
+      entries: [
+        folder("文档", { id: "dir:docs", spaceId: personal.id }),
+        folder("项目", { id: "dir:project", parentId: "dir:docs", spaceId: personal.id }),
+        restored,
+      ],
+    }),
+  );
 }
 
 // Bin is the recycle bin of alice, who does not use 共享工作区 unless a test
@@ -455,31 +468,34 @@ describe("TrashPanel", () => {
 
   it("restores to the original folder at once and shows where it went", async () => {
     const shown = vi.fn();
-    const { restores } = serve([plan, photos]);
+    const receipt = restoredAs(plan, plan.name, { parentId: "dir:project" });
+    const { restores } = serve([plan, photos], () => receipt);
+    serveProject(receipt);
     const user = userEvent.setup();
     render(<Bin onShowInFiles={shown} />);
     await user.click(await screen.findByRole("button", { name: "恢复 计划.docx" }));
-    expect(await screen.findByText("已恢复“计划.docx”到 个人空间 / 文档 / 项目")).toBeTruthy();
+    expect(await screen.findByText("已恢复“计划.docx”到 个人空间")).toBeTruthy();
     expect(screen.queryByRole("dialog")).toBeNull();
     expect(restores).toEqual([{ trashId: plan.id, parentId: "", name: "计划.docx", conflict: "ask" }]);
     await waitFor(() => expect(names()).toEqual(["旅行照片"]));
-    await user.click(screen.getByRole("button", { name: "在文件管理中显示" }));
+    await user.click(screen.getByRole("button", { name: "打开恢复目录" }));
     await waitFor(() =>
       expect(shown).toHaveBeenCalledWith({
         spaceId: personal.id,
         spaceKind: "private",
-        folders: [{ id: "dir:docs", name: "文档" }],
+        folders: [
+          { id: "dir:docs", name: "文档" },
+          { id: "dir:project", name: "项目" },
+        ],
       }),
     );
   });
 
   it("keeps both when the name is taken where the item goes back", async () => {
     const shown = vi.fn();
-    const { restores } = serve([plan], (_id, body) =>
-      body.conflict === "ask"
-        ? "name_conflict"
-        : restoredAs(plan, "计划 (恢复).docx", { parentId: "dir:project", modifiedAt: at(0) }),
-    );
+    const receipt = restoredAs(plan, "计划 (恢复).docx", { parentId: "dir:project", modifiedAt: at(0) });
+    const { restores } = serve([plan], (_id, body) => (body.conflict === "ask" ? "name_conflict" : receipt));
+    serveProject(receipt);
     const user = userEvent.setup();
     render(<Bin onShowInFiles={shown} />);
     await user.click(await screen.findByRole("button", { name: "恢复 计划.docx" }));
@@ -493,18 +509,21 @@ describe("TrashPanel", () => {
     expect(document.activeElement).toBe(keep);
     await user.click(keep);
 
-    expect(await screen.findByText("已恢复“计划 (恢复).docx”到 个人空间 / 文档 / 项目")).toBeTruthy();
+    expect(await screen.findByText("已恢复“计划 (恢复).docx”到 个人空间")).toBeTruthy();
     expect(restores).toEqual([
       { trashId: plan.id, parentId: "", name: "计划.docx", conflict: "ask" },
       { trashId: plan.id, parentId: "", name: "计划.docx", conflict: "rename" },
     ]);
     expect(screen.getByText("回收站是空的")).toBeTruthy();
-    await user.click(screen.getByRole("button", { name: "在文件管理中显示" }));
+    await user.click(screen.getByRole("button", { name: "打开恢复目录" }));
     await waitFor(() =>
       expect(shown).toHaveBeenCalledWith({
         spaceId: personal.id,
         spaceKind: "private",
-        folders: [{ id: "dir:docs", name: "文档" }],
+        folders: [
+          { id: "dir:docs", name: "文档" },
+          { id: "dir:project", name: "项目" },
+        ],
       }),
     );
   });
@@ -550,9 +569,7 @@ describe("TrashPanel", () => {
       within(await within(dialog).findByRole("group", { name: "同名项目" })).getByRole("button", { name: /替换/ }),
     );
 
-    expect(
-      await screen.findByText("已恢复“计划.docx”到 个人空间 / 文档 / 项目，原来的同名文件已移到回收站"),
-    ).toBeTruthy();
+    expect(await screen.findByText("已恢复“计划.docx”到 个人空间根目录，原来的同名文件已移到回收站")).toBeTruthy();
     expect(restores).toEqual([
       { trashId: plan.id, parentId: "", name: "计划.docx", conflict: "ask" },
       { trashId: plan.id, parentId: "", name: "计划 2.docx", conflict: "ask" },
@@ -668,7 +685,7 @@ describe("TrashPanel", () => {
     await screen.findByRole("region", { name: "回收站项目" });
     expect(within(row("笔记.txt")).getByTitle("原文件夹已不在，恢复后放在个人空间")).toBeTruthy();
     await user.click(screen.getByRole("button", { name: "恢复 笔记.txt" }));
-    expect(await screen.findByText("已恢复“笔记.txt”到 个人空间")).toBeTruthy();
+    expect(await screen.findByText("已恢复“笔记.txt”到 个人空间根目录")).toBeTruthy();
   });
 
   it("keeps only the selected items that still exist after refresh", async () => {
@@ -784,7 +801,7 @@ describe("TrashPanel", () => {
     const menu = await screen.findByRole("menu");
     expect(within(menu).getByRole("menuitem", { name: "打开原位置" }).getAttribute("aria-disabled")).toBe("true");
     await user.click(within(menu).getByRole("menuitem", { name: "恢复" }));
-    expect(await screen.findByText("已恢复“笔记.txt”到 个人空间")).toBeTruthy();
+    expect(await screen.findByText("已恢复“笔记.txt”到 个人空间根目录")).toBeTruthy();
     expect(restores.map((restore) => restore.trashId)).toEqual([orphan.id]);
 
     await user.click(screen.getByRole("checkbox", { name: "全选" }));

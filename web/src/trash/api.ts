@@ -7,15 +7,27 @@ export const listTrash = async (signal?: AbortSignal) => (await call(client.GET(
 // name_conflict, rename keeps both under "name (恢复)", replace (files only)
 // sends the file of that name to the recycle bin.
 export type RestoreConflict = TrashRestore["conflict"];
+const requestRestore = (trashId: string, name: string, conflict: RestoreConflict) =>
+  client.POST("/api/v1/trash/{trashId}/restore", {
+    params: { path: { trashId } },
+    body: { parentId: "", name, conflict },
+  });
+
 export async function restoreTrash(trashId: string, name: string, conflict: RestoreConflict = "ask") {
-  const restored = await call(
-    client.POST("/api/v1/trash/{trashId}/restore", {
-      params: { path: { trashId } },
-      body: { parentId: "", name, conflict },
-    }),
-  );
+  const restored = await call(requestRestore(trashId, name, conflict));
   announceRestored(restored.spaceId);
   return restored;
 }
+
+// Single restore notices need the HTTP receipt as well as its entry.
+// The panel confirms the scope before announcing success to other windows.
+export const restoreTrashReceipt = (trashId: string, name: string, conflict: RestoreConflict) =>
+  call(
+    requestRestore(trashId, name, conflict).then(({ data: entry, ...result }) => ({
+      ...result,
+      data: { status: result.response.status, entry },
+    })),
+  );
+export type RestoreReceipt = Awaited<ReturnType<typeof restoreTrashReceipt>>;
 export const purgeTrash = (trashId: string) =>
   call(client.DELETE("/api/v1/trash/{trashId}", { params: { path: { trashId } } }));
