@@ -8,12 +8,12 @@ import { session } from "../test/fixtures";
 import { musicFavorites, musicHandlers, musicPlaylists, musicStatus } from "../test/handlers/music";
 import { sizedScrollers } from "../test/layout";
 import { http, server } from "../test/server";
-import type { Track } from "./api";
+import * as api from "./api";
 import { MusicPanel } from "./MusicPanel";
 import styles from "./music.module.css";
 import { track } from "./testTracks";
 
-const library: Track[] = [
+const library: api.Track[] = [
   track("file:a1", {
     title: "晴天",
     artist: "周杰伦",
@@ -377,6 +377,68 @@ describe("MusicPanel", () => {
     fireEvent.click(first);
     expect(first.closest("p")).toHaveClass(styles.active);
     expect(second.closest("p")).not.toHaveClass(styles.active);
+  });
+
+  it.each(["专辑", "歌手"])("does not rebuild %s covers when changing the volume", async (tab) => {
+    const cover = vi.spyOn(api, "coverURL");
+    server.use(...musicHandlers({ tracks: library.map((item) => ({ ...item, coverId: item.albumId })) }));
+    render(<MusicPanel userId="user:u1" />);
+    await screen.findByText("音乐库已是最新");
+
+    // Count the grid's render work, not downloads or elapsed time.
+    cover.mockClear();
+    fireEvent.click(screen.getByRole("button", { name: new RegExp(`^${tab}`) }));
+    expect(cover).toHaveBeenCalledWith("album:yhm", "large");
+    cover.mockClear();
+    const volume = screen.getByRole("slider", { name: "音量" });
+    volume.focus();
+    fireEvent.keyDown(volume, { key: "ArrowDown" });
+    expect(volume).toHaveAttribute("aria-valuenow", "75");
+    expect(volume).toHaveFocus();
+    expect(cover).not.toHaveBeenCalled();
+  });
+
+  it("moves the album highlight when the next song comes from another card's menu", async () => {
+    server.use(...musicHandlers({ tracks: library }));
+    render(<MusicPanel userId="user:u1" />);
+    await screen.findByText("晴天");
+    fireEvent.click(screen.getByRole("button", { name: /^专辑/ }));
+    const first = screen.getByRole("button", { name: "播放专辑 叶惠美" });
+    const second = screen.getByRole("button", { name: "播放专辑 Midnight" });
+    fireEvent.click(first);
+    expect(played.at(-1)).toContain("file%3Aa2/stream");
+    expect(first.closest("article")).toHaveClass(styles.playing);
+    expect(second.closest("article")).not.toHaveClass(styles.playing);
+
+    fireEvent.contextMenu(second);
+    fireEvent.click(screen.getByRole("menuitem", { name: "下一首播放" }));
+    fireEvent.click(screen.getByRole("button", { name: "下一首" }));
+    expect(played.at(-1)).toContain("file%3Ab1/stream");
+    expect(first.closest("article")).not.toHaveClass(styles.playing);
+    expect(second.closest("article")).toHaveClass(styles.playing);
+  });
+
+  it.each([
+    ["专辑", "播放专辑 叶惠美", "打开专辑 叶惠美"],
+    ["歌手", "播放 周杰伦 的歌曲", "打开歌手 周杰伦"],
+  ])("uses the rescanned tracks even when a %s card keeps its key", async (tab, play, open) => {
+    server.use(...musicHandlers({ tracks: library }));
+    render(<MusicPanel userId="user:u1" />);
+    await screen.findByText("音乐库已是最新");
+    fireEvent.click(screen.getByRole("button", { name: new RegExp(`^${tab}`) }));
+    expect(screen.getByRole("button", { name: play })).toBeTruthy();
+
+    const replacement = { ...library[0], id: "file:new", title: "新歌曲" };
+    server.use(
+      http.post("/api/v1/music/library/scan", ({ response }) => response(202).json(musicStatus(1, { version: 2 }))),
+      http.get("/api/v1/music/tracks", ({ response }) => response(200).json({ version: 2, items: [replacement] })),
+    );
+    fireEvent.click(screen.getByRole("button", { name: "重新扫描音乐库" }));
+    await screen.findByText("1 首歌曲");
+    fireEvent.click(screen.getByRole("button", { name: play }));
+    expect(played.at(-1)).toContain("file%3Anew/stream");
+    fireEvent.click(screen.getByRole("button", { name: open }));
+    await waitFor(() => expect(rowOf("新歌曲")).toBeTruthy());
   });
 
   it("restarts a decoded track's stream from where the listener seeks", async () => {

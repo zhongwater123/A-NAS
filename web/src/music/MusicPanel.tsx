@@ -498,6 +498,10 @@ export function MusicPanel({ userId, onOpenFiles }: Props) {
     return () => window.clearTimeout(timer);
   }, [query, searching, setSearches]);
 
+  const showMenu = useCallback<Music["showMenu"]>((point, target) => {
+    const box = appRef.current?.getBoundingClientRect();
+    setMenu({ x: point.clientX - (box?.left ?? 0), y: point.clientY - (box?.top ?? 0), target });
+  }, []);
   const music: Music = useMemo(
     () => ({
       index,
@@ -507,12 +511,9 @@ export function MusicPanel({ userId, onOpenFiles }: Props) {
       open,
       toggleFavorite,
       addToPlaylist: addToPlaylistFlow,
-      showMenu: (point, target) => {
-        const box = appRef.current?.getBoundingClientRect();
-        setMenu({ x: point.clientX - (box?.left ?? 0), y: point.clientY - (box?.top ?? 0), target });
-      },
+      showMenu,
     }),
-    [index, player, favoriteSet, playlists, open, toggleFavorite, addToPlaylistFlow],
+    [index, player, favoriteSet, playlists, open, toggleFavorite, addToPlaylistFlow, showMenu],
   );
 
   const onKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
