@@ -1,4 +1,4 @@
-import { QueryClient, useQueries } from "@tanstack/react-query";
+import { QueryClient, queryOptions, skipToken, useQueries } from "@tanstack/react-query";
 import { CalendarClock, Camera, FileSearch, HardDriveUpload, LayoutDashboard, PanelLeft } from "lucide-react";
 import {
   createContext,
@@ -60,18 +60,27 @@ export function protectionReadState(data?: SpaceData): "reading" | "unconfirmed"
   return data?.snapshots && data.schedule ? "ready" : "reading";
 }
 
-type SpaceDetail = "snapshots" | "schedule";
+// Each resource is stored by Query. The separate pair query is the only
+// poll driver and is the only source for the Overview's completed read.
+const spaceKey = (user: string, space: string) => ["backup", user, space] as const;
+const snapshotsKey = (user: string, space: string) => [...spaceKey(user, space), "snapshots"] as const;
+const scheduleKey = (user: string, space: string) => [...spaceKey(user, space), "schedule"] as const;
+const pairKey = (user: string, space: string) => [...spaceKey(user, space), "pair"] as const;
+const pollKey = (user: string, space: string) => [...spaceKey(user, space), "poll"] as const;
+type DetailState = SpaceData & { round: number };
+type PairState = DetailState & { settled: boolean; scheduleSavedAt?: number };
 
-interface SpaceRead {
-  started: number;
-  paired: number;
-  applied: Record<SpaceDetail, number>;
-  saves: number;
-  saved?: SnapshotSchedule;
+function snapshotRead(snapshots?: Snapshot[], error?: unknown): SpaceData {
+  return {
+    snapshots,
+    error: error == null ? undefined : spaceReadError(error),
+    offline: error != null && isVolumeOffline(error),
+    snapshotsTimedOut: readTimedOut(error),
+  };
 }
 
-function withSpaceData(current: Record<string, SpaceData>, id: string, patch: SpaceData) {
-  return { ...current, [id]: { ...current[id], ...patch } };
+function scheduleRead(schedule?: SnapshotSchedule, error?: unknown): SpaceData {
+  return { schedule, scheduleError: error == null ? undefined : spaceReadError(error) };
 }
 
 interface Backup {
@@ -209,10 +218,6 @@ export function BackupCenter({
   const [failure, setFailure] = useState("");
   const [spaceId, setSpaceId] = useState("");
   const [focus, setFocus] = useState<string>();
-  const [data, setData] = useState<Record<string, SpaceData>>({});
-  const [detailData, setDetailData] = useState<Record<string, SpaceData>>({});
-  const spaceReads = useRef(new Map<string, SpaceRead>());
-  const manual = useRef<AbortSignal | null>(null);
   const [creating, setCreating] = useState<Space>();
   const [restores, setRestores] = useState<RestoreJob[]>([]);
   const [restored, setRestored] = useState(0);
@@ -221,6 +226,7 @@ export function BackupCenter({
   const root = useRef<HTMLDivElement>(null);
   const shown = useWindowShown(root);
   const [client] = useState(() => new QueryClient());
+  const readRound = useRef(0);
   const restoreKey = useRef(0);
   const { toast, element: toasts } = useToasts();
   const narrow = width < narrowWidth;
@@ -252,70 +258,78 @@ export function BackupCenter({
     return () => controller.abort();
   }, [spaceAttempt]);
 
-  const loadSpace = useCallback(async (id: string, signal: AbortSignal) => {
-    const signedIn = watchSession();
-    const owns = () => {
-      const element = root.current;
-      // The actual frame can be hidden before useWindowShown updates React.
-      return !!element && !signal.aborted && signedIn() && !element.closest("[data-window-id]")?.hasAttribute("hidden");
-    };
-    if (!owns()) return;
-    const read: SpaceRead = spaceReads.current.get(id) ?? {
-      started: 0,
-      paired: 0,
-      applied: { snapshots: 0, schedule: 0 },
-      saves: 0,
-    };
-    spaceReads.current.set(id, read);
-    const attempt = ++read.started;
-    const before = read.saves;
-    const publishDetail = (resource: SpaceDetail, patch: SpaceData) => {
-      if (owns() && attempt >= read.applied[resource] && (resource !== "schedule" || read.saves === before)) {
-        read.applied[resource] = attempt;
-        setDetailData((current) => withSpaceData(current, id, patch));
+  const loadPair = useCallback(
+    async (id: string, round: number, signal: AbortSignal): Promise<SpaceData> => {
+      const signedIn = watchSession();
+      const owns = () => {
+        const element = root.current;
+        return (
+          !!element && !signal.aborted && signedIn() && !element.closest("[data-window-id]")?.hasAttribute("hidden")
+        );
+      };
+      if (!owns()) return {};
+      const snapshotReadKey = snapshotsKey(userId, id);
+      const scheduleReadKey = scheduleKey(userId, id);
+      const publish = (key: typeof snapshotReadKey | typeof scheduleReadKey, patch: SpaceData) => {
+        if (owns()) {
+          client.setQueryData<DetailState>(key, (known) =>
+            known && known.round > round ? known : { ...known, ...patch, round },
+          );
+        }
+        return patch;
+      };
+      // Explicit refreshes may overlap a poll or one another. Give each
+      // attempt its own short-lived keys, and let Query own the actual reads.
+      // A useful earlier return can be shown until a later round settles.
+      const snapshotsAttempt = [...snapshotReadKey, round];
+      const scheduleAttempt = [...scheduleReadKey, round];
+      const cancel = () => {
+        void client.cancelQueries({ queryKey: snapshotsAttempt, exact: true });
+        void client.cancelQueries({ queryKey: scheduleAttempt, exact: true });
+      };
+      signal.addEventListener("abort", cancel, { once: true });
+      try {
+        const [snapshots, schedule] = await Promise.all([
+          client
+            .fetchQuery({
+              queryKey: snapshotsAttempt,
+              queryFn: ({ signal: detail }) => readSpaceInTime(detail, (child) => listSnapshots(id, child)),
+              retry: false,
+              gcTime: 0,
+            })
+            .then(
+              (items) => publish(snapshotReadKey, snapshotRead(items)),
+              (error: unknown) =>
+                publish(snapshotReadKey, {
+                  error: spaceReadError(error),
+                  offline: isVolumeOffline(error),
+                  snapshotsTimedOut: readTimedOut(error),
+                }),
+            ),
+          client
+            .fetchQuery({
+              queryKey: scheduleAttempt,
+              queryFn: ({ signal: detail }) => readSpaceInTime(detail, (child) => getSchedule(id, child)),
+              retry: false,
+              gcTime: 0,
+            })
+            .then(
+              (plan) => publish(scheduleReadKey, scheduleRead(plan)),
+              (error: unknown) => publish(scheduleReadKey, { scheduleError: spaceReadError(error) }),
+            ),
+        ]);
+        if (!owns()) return {};
+        const paired = client.setQueryData<PairState>(pairKey(userId, id), (known) => {
+          if (known && known.round > round) return known;
+          const keepSaved = (known?.scheduleSavedAt ?? 0) > round;
+          return { ...known, ...snapshots, ...(keepSaved ? {} : schedule), round, settled: true };
+        });
+        return paired ?? {};
+      } finally {
+        signal.removeEventListener("abort", cancel);
       }
-      return patch;
-    };
-    const [snapshots, schedule] = await Promise.all([
-      readSpaceInTime(signal, (child) => listSnapshots(id, child)).then(
-        (items) =>
-          publishDetail("snapshots", { snapshots: items, error: undefined, offline: false, snapshotsTimedOut: false }),
-        (caught: unknown) =>
-          publishDetail("snapshots", {
-            error: spaceReadError(caught),
-            offline: isVolumeOffline(caught),
-            snapshotsTimedOut: readTimedOut(caught),
-          }),
-      ),
-      readSpaceInTime(signal, (child) => getSchedule(id, child)).then(
-        (plan) => publishDetail("schedule", { schedule: plan, scheduleError: undefined }),
-        (caught: unknown) => publishDetail("schedule", { scheduleError: spaceReadError(caught) }),
-      ),
-    ]);
-    // For protection, only publish a complete pair, never an older applied
-    // pair or one whose polling lifecycle has already ended.
-    if (!owns() || attempt < read.paired) return;
-    read.paired = attempt;
-    const scheduleIsCurrent = read.saves === before;
-    const saved = read.saved;
-    setData((current) =>
-      withSpaceData(current, id, {
-        ...snapshots,
-        // A confirmed save supersedes the old schedule result. If this was
-        // the first pair, the save has only reached the detail page so far.
-        ...(scheduleIsCurrent ? schedule : !current[id] && saved ? { schedule: saved } : {}),
-      }),
-    );
-  }, []);
-
-  const refresh = useCallback(
-    async (id?: string) => {
-      const signal = manual.current;
-      if (!signal) return;
-      const targets = id ? [id] : (spaces ?? []).map((space) => space.id);
-      await Promise.all(targets.map((target) => loadSpace(target, signal)));
     },
-    [loadSpace, spaces],
+    [client, userId],
   );
 
   useEffect(() => {
@@ -323,36 +337,86 @@ export function BackupCenter({
     return () => client.unmount();
   }, [client]);
 
-  // A manual refresh may overlap polling and must not cancel a useful
-  // earlier response. Both kinds of reads stop when the window is hidden.
-  useEffect(() => {
-    if (!shown) return;
-    const controller = new AbortController();
-    manual.current = controller.signal;
-    return () => {
-      manual.current = null;
-      controller.abort();
-    };
-  }, [shown]);
-
   useQueries(
     {
-      queries: shown
-        ? (spaces ?? []).map(({ id }) => ({
-            queryKey: ["backup", userId, id],
-            queryFn: async ({ signal }: { signal: AbortSignal }) => {
-              await loadSpace(id, signal);
-              return null;
-            },
-            // Refocus only catches up on a missed poll, not every tab switch.
-            staleTime: refreshEvery,
-            refetchInterval: refreshEvery,
-            retry: false,
-            gcTime: 0,
-          }))
-        : [],
+      queries: (spaces ?? []).map(({ id }) => ({
+        queryKey: pollKey(userId, id),
+        queryFn: ({ signal }: { signal: AbortSignal }) => loadPair(id, ++readRound.current, signal),
+        enabled: shown,
+        staleTime: refreshEvery,
+        refetchInterval: refreshEvery,
+        retry: false,
+      })),
     },
     client,
+  );
+  const pairs = useQueries(
+    {
+      queries: (spaces ?? []).map(({ id }) =>
+        queryOptions<PairState>({ queryKey: pairKey(userId, id), queryFn: skipToken }),
+      ),
+    },
+    client,
+  );
+  const snapshots = useQueries(
+    {
+      queries: (spaces ?? []).map(({ id }) =>
+        queryOptions<DetailState>({ queryKey: snapshotsKey(userId, id), queryFn: skipToken }),
+      ),
+    },
+    client,
+  );
+  const schedules = useQueries(
+    {
+      queries: (spaces ?? []).map(({ id }) =>
+        queryOptions<DetailState>({ queryKey: scheduleKey(userId, id), queryFn: skipToken }),
+      ),
+    },
+    client,
+  );
+
+  useEffect(() => {
+    if (!shown) return;
+    return () => {
+      const queryKey = ["backup", userId];
+      void client.cancelQueries({ queryKey });
+      // Reopen with a fresh pair even if the earlier cached result is recent.
+      void client.invalidateQueries({
+        queryKey,
+        predicate: ({ queryKey: key }) => key[3] === "poll",
+        refetchType: "none",
+      });
+    };
+  }, [client, shown, userId]);
+
+  const data = Object.fromEntries(
+    (spaces ?? []).flatMap((space, index) => {
+      const pair = pairs[index].data;
+      return pair?.settled ? [[space.id, pair]] : [];
+    }),
+  );
+  const detailData = Object.fromEntries(
+    (spaces ?? []).map((space, index) => [space.id, { ...snapshots[index].data, ...schedules[index].data }]),
+  );
+
+  const refresh = useCallback(
+    async (id?: string) => {
+      const element = root.current;
+      if (!shown || !element || element.closest("[data-window-id]")?.hasAttribute("hidden")) return;
+      const targets = id ? [id] : (spaces ?? []).map((space) => space.id);
+      await Promise.allSettled(
+        targets.map((target) => {
+          const round = ++readRound.current;
+          return client.fetchQuery({
+            queryKey: [...spaceKey(userId, target), "refresh", round],
+            queryFn: ({ signal }) => loadPair(target, round, signal),
+            retry: false,
+            gcTime: 0,
+          });
+        }),
+      );
+    },
+    [client, loadPair, shown, spaces, userId],
   );
 
   const navigate = useCallback((next: Page, options?: { spaceId?: string; focus?: string }) => {
@@ -368,16 +432,21 @@ export function BackupCenter({
       data[space.id]?.schedule?.canManage ?? (space.kind === "shared" ? isAdmin : space.ownerUserId === userId),
     [data, isAdmin, userId],
   );
-  const setSchedule = useCallback((schedule: SnapshotSchedule) => {
-    const read = spaceReads.current.get(schedule.spaceId);
-    if (read) {
-      read.saves++;
-      read.saved = schedule;
-    }
-    const patch = { schedule, scheduleError: undefined };
-    setDetailData((current) => withSpaceData(current, schedule.spaceId, patch));
-    setData((current) => (current[schedule.spaceId] ? withSpaceData(current, schedule.spaceId, patch) : current));
-  }, []);
+  const setSchedule = useCallback(
+    (schedule: SnapshotSchedule) => {
+      const round = ++readRound.current;
+      const patch = scheduleRead(schedule);
+      client.setQueryData<DetailState>(scheduleKey(userId, schedule.spaceId), { ...patch, round });
+      client.setQueryData<PairState>(pairKey(userId, schedule.spaceId), (known) => ({
+        round: 0,
+        settled: false,
+        ...known,
+        ...patch,
+        scheduleSavedAt: round,
+      }));
+    },
+    [client, userId],
+  );
   const restore = useCallback((request: RestoreRequest) => {
     setRestores((current) => [...current, { key: ++restoreKey.current, request, background: false }]);
   }, []);
