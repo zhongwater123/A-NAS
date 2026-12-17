@@ -127,7 +127,7 @@ function tiersAfter(tiers: RetentionTiers, from: Frequency, to: Frequency): Rete
 }
 
 export function SchedulesPage() {
-  const { spaces, data } = useBackup();
+  const { spaces, detailData } = useBackup();
   return (
     <div className={`${styles.bkPage} bk-schedules-page`}>
       <header className={styles.bkPageHead}>
@@ -138,7 +138,7 @@ export function SchedulesPage() {
       </header>
       <div className={styles.bkScheduleList}>
         {spaces.map((space) => {
-          const { schedule, scheduleError } = data[space.id] ?? {};
+          const { schedule, scheduleError } = detailData[space.id] ?? {};
           return (
             <Fragment key={space.id}>
               {scheduleError && (
