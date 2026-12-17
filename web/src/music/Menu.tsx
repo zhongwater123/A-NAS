@@ -12,9 +12,9 @@ import {
   Plus,
   Trash2,
 } from "lucide-react";
-import { ReactNode, useEffect, useLayoutEffect, useRef, useState } from "react";
+import { KeyboardEvent as ReactKeyboardEvent, ReactNode, useEffect, useLayoutEffect, useRef, useState } from "react";
 
-import { type MenuTarget, useMusic } from "./context";
+import { type MenuTarget, type TrackMenuOrigin, useMusic } from "./context";
 import { artistKey, artistsOf } from "./library";
 import styles from "./music.module.css";
 
@@ -22,6 +22,7 @@ export interface MenuState {
   x: number;
   y: number;
   target: MenuTarget;
+  keyboardOrigin?: TrackMenuOrigin;
 }
 
 interface Props {
@@ -38,6 +39,17 @@ export function TrackMenu({ menu, onClose, onRemoveFromPlaylist, onInfo }: Props
   const ref = useRef<HTMLDivElement>(null);
   const [position, setPosition] = useState({ left: menu.x, top: menu.y, flip: false });
   const [submenu, setSubmenu] = useState(false);
+  const subMenuRef = useRef<HTMLDivElement>(null);
+  const submenuTrigger = useRef<HTMLButtonElement>(null);
+  const enterSubmenu = useRef(false);
+  useLayoutEffect(() => {
+    if (menu.keyboardOrigin) ref.current?.querySelector<HTMLButtonElement>("[role=menuitem]")?.focus();
+  }, [menu]);
+  useLayoutEffect(() => {
+    if (!submenu || !enterSubmenu.current) return;
+    enterSubmenu.current = false;
+    subMenuRef.current?.querySelector<HTMLButtonElement>("[role=menuitem]")?.focus();
+  }, [submenu]);
   // Leaving closes the submenu after a moment, so the pointer can cross
   // over to it without it vanishing.
   const closing = useRef<number>(undefined);
@@ -63,7 +75,7 @@ export function TrackMenu({ menu, onClose, onRemoveFromPlaylist, onInfo }: Props
       if (!ref.current?.contains(event.target as Node)) onClose();
     };
     const escape = (event: KeyboardEvent) => {
-      if (event.key === "Escape") onClose();
+      if (event.key === "Escape" && !event.defaultPrevented) onClose();
     };
     window.addEventListener("pointerdown", close, true);
     window.addEventListener("keydown", escape);
@@ -75,15 +87,68 @@ export function TrackMenu({ menu, onClose, onRemoveFromPlaylist, onInfo }: Props
     };
   }, [onClose]);
 
+  const focusSubmenu = () => {
+    if (submenu) subMenuRef.current?.querySelector<HTMLButtonElement>("[role=menuitem]")?.focus();
+    else {
+      enterSubmenu.current = true;
+      openSubmenu();
+    }
+  };
+  const onKey = (event: ReactKeyboardEvent<HTMLDivElement>) => {
+    if (!menu.keyboardOrigin || !(event.target instanceof HTMLButtonElement)) return;
+    const group = event.target.closest("[role=menu]");
+    if (!group) return;
+    const nested = group !== ref.current;
+    if (event.key === "Escape" || (event.key === "ArrowLeft" && nested)) {
+      event.preventDefault();
+      event.stopPropagation();
+      if (nested) {
+        setSubmenu(false);
+        submenuTrigger.current?.focus();
+      } else {
+        menu.keyboardOrigin.restoreFocus();
+        onClose();
+      }
+      return;
+    }
+    if (event.key === "ArrowRight" && event.target === submenuTrigger.current) {
+      event.preventDefault();
+      focusSubmenu();
+      return;
+    }
+    const key = event.key;
+    if (key !== "ArrowDown" && key !== "ArrowUp" && key !== "Home" && key !== "End") return;
+    event.preventDefault();
+    const buttons = Array.from(group.querySelectorAll<HTMLButtonElement>("[role=menuitem]:enabled")).filter(
+      (button) => button.closest("[role=menu]") === group,
+    );
+    if (!buttons.length) return;
+    const at = buttons.indexOf(event.target);
+    const next =
+      key === "Home"
+        ? 0
+        : key === "End"
+          ? buttons.length - 1
+          : (at + (key === "ArrowDown" ? 1 : -1) + buttons.length) % buttons.length;
+    buttons[next]?.focus();
+  };
+
   const { ids, playlist } = menu.target;
   const single = ids.length === 1 ? music.index.byId.get(ids[0]) : undefined;
   const allFavorite = ids.every((id) => music.favorites.has(id));
   const act = (run: () => void) => () => {
-    run();
+    if (!menu.keyboardOrigin || menu.keyboardOrigin.isCurrent()) run();
+    if (menu.keyboardOrigin && ref.current?.contains(document.activeElement)) menu.keyboardOrigin.restoreFocus();
     onClose();
   };
   const item = (icon: ReactNode, label: string, run: () => void, danger = false) => (
-    <button type="button" role="menuitem" className={danger ? styles.danger : ""} onClick={act(run)}>
+    <button
+      type="button"
+      role="menuitem"
+      tabIndex={menu.keyboardOrigin ? -1 : undefined}
+      className={danger ? styles.danger : ""}
+      onClick={act(run)}
+    >
       {icon}
       <span>{label}</span>
     </button>
@@ -96,19 +161,38 @@ export function TrackMenu({ menu, onClose, onRemoveFromPlaylist, onInfo }: Props
       role="menu"
       style={{ left: position.left, top: position.top }}
       onContextMenu={(event) => event.preventDefault()}
+      onKeyDown={onKey}
+      onBlur={(event) => {
+        if (menu.keyboardOrigin && !event.currentTarget.contains(event.relatedTarget)) onClose();
+      }}
     >
       {ids.length > 1 && <p className={styles.muMenuTitle}>已选 {ids.length} 首歌曲</p>}
       {item(<Play />, "播放", () => music.player.play(ids, 0))}
       {item(<ListStart />, "下一首播放", () => music.player.playNext(ids))}
       {item(<ListEnd />, "添加到播放队列", () => music.player.enqueue(ids))}
       <div className={styles.muMenuSub} onPointerEnter={openSubmenu} onPointerLeave={leaveSubmenu}>
-        <button type="button" role="menuitem" aria-haspopup="menu" aria-expanded={submenu} onClick={openSubmenu}>
+        <button
+          ref={submenuTrigger}
+          type="button"
+          role="menuitem"
+          tabIndex={menu.keyboardOrigin ? -1 : undefined}
+          aria-haspopup="menu"
+          aria-expanded={submenu}
+          onClick={(event) => {
+            if (menu.keyboardOrigin && event.detail === 0) focusSubmenu();
+            else openSubmenu();
+          }}
+        >
           <ListPlus />
           <span>添加到歌单</span>
           <ChevronRight className={styles.muMenuChevron} />
         </button>
         {submenu && (
-          <div className={`${styles.muMenu} ${styles.muSubmenu}${position.flip ? ` ${styles.flip}` : ""}`} role="menu">
+          <div
+            ref={subMenuRef}
+            className={`${styles.muMenu} ${styles.muSubmenu}${position.flip ? ` ${styles.flip}` : ""}`}
+            role="menu"
+          >
             {item(<Plus />, "新建歌单…", () => music.addToPlaylist(undefined, ids))}
             {music.playlists.length > 0 && <hr />}
             <div className={styles.muSubmenuList}>
@@ -117,6 +201,7 @@ export function TrackMenu({ menu, onClose, onRemoveFromPlaylist, onInfo }: Props
                   key={list.id}
                   type="button"
                   role="menuitem"
+                  tabIndex={menu.keyboardOrigin ? -1 : undefined}
                   onClick={act(() => music.addToPlaylist(list.id, ids))}
                 >
                   <span>{list.name}</span>

@@ -509,7 +509,12 @@ export function MusicPanel({ userId, onOpenFiles }: Props) {
       addToPlaylist: addToPlaylistFlow,
       showMenu: (point, target) => {
         const box = appRef.current?.getBoundingClientRect();
-        setMenu({ x: point.clientX - (box?.left ?? 0), y: point.clientY - (box?.top ?? 0), target });
+        setMenu({
+          x: point.clientX - (box?.left ?? 0),
+          y: point.clientY - (box?.top ?? 0),
+          target,
+          keyboardOrigin: point.keyboardOrigin,
+        });
       },
     }),
     [index, player, favoriteSet, playlists, open, toggleFavorite, addToPlaylistFlow],
