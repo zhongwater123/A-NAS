@@ -6,11 +6,12 @@ import { createDirectory, listSpaces } from "../files/api";
 import { foldersOnly, usePickerEntries } from "../files/usePickerEntries";
 import { formatBytes } from "../lib/bytes";
 import type { TransferLocation } from "../transfers/api";
-import { type Job, requestKey, type Share, saveShare } from "./api";
+import { type Job, type Share, saveShare } from "./api";
 import { errorText, leaf } from "./format";
 import palette from "./palette.module.css";
 import { EntryTile } from "./parts";
 import styles from "./shares.module.css";
+import { useDialogAttempts } from "./useDialogAttempts";
 
 // The spaces as the file manager names them: the shared space's stored name
 // is "Shared", which the desktop shows as 共享空间 everywhere else.
@@ -73,7 +74,7 @@ export function SaveDialog({
   const busy = working !== "";
   const [loadingSpaces, setLoadingSpaces] = useState(true);
   const [naming, setNaming] = useState<string>();
-  const attempt = useRef<{ signature: string; key: string } | undefined>(undefined);
+  const begin = useDialogAttempts();
   const layer = useRef<HTMLDivElement>(null);
   const parentId = trail.at(-1)?.id ?? "";
   const listing = usePickerEntries(spaceId, parentId, foldersOnly);
@@ -114,21 +115,28 @@ export function SaveDialog({
   const space = spaces.find((item) => item.id === spaceId);
   const save = async () => {
     if (busy || loading || !space) return;
+    const request = begin();
+    if (!request) return;
     const target = { rootId: spaceId, parentId };
-    const signature = JSON.stringify({ entryIds, target });
+    const signature = JSON.stringify({ shareId: share.id, entryIds, target });
     setWorking("save");
     setError("");
     try {
-      if (attempt.current?.signature !== signature) attempt.current = { signature, key: requestKey() };
-      onSaved(await saveShare(share.id, { requestId: attempt.current.key, entryIds, target }), {
+      const result = await request.send(signature, (requestId) => saveShare(share.id, { requestId, entryIds, target }));
+      if (!request.current()) return;
+      if (!result.submitted) {
+        setError("本次保存未提交。已有多次提交结果未确认，仍可回到原目标重试；请先核对已有保存任务。");
+        return;
+      }
+      onSaved(result.data, {
         spaceId,
         spaceKind: space.kind,
         folders: trail.map(({ id, name }) => ({ id, name })),
       });
     } catch (error) {
-      setError(errorText(error));
+      if (request.current()) setError(errorText(error));
     } finally {
-      setWorking("");
+      if (request.finish()) setWorking("");
     }
   };
   const create = async () => {
