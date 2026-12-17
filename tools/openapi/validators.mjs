@@ -128,6 +128,9 @@ const WINDOW_SCHEMAS = [
   { schema: "StoragePlan", file: "storage.validators.generated.ts" },
   // Photos verifies an undo against the returned asset (web/src/photos/undoReceipts.ts).
   { schema: "PhotoAsset", file: "photos.validators.generated.ts" },
+  // The timeline groups photographs by their browser-local dates. A shape
+  // or timestamp failure ends this page before any of its photos are shown.
+  { schema: "PhotoTimeline", file: "photo-timeline.validators.generated.ts", dates: true },
   // The App Center orders jobs by their server timestamps. Validate dates
   // here without shipping Zod or tightening unrelated shell responses.
   { schema: "AppJob", file: "appcenter.validators.generated.ts", dates: true },

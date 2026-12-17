@@ -72,6 +72,7 @@ interface Props extends Pick<SearchBox, "dragging" | "imageOver" | "imageDrop" |
   setAISettings: (open: boolean) => void;
   setPhotoPicker: (album: PhotoAlbum) => void;
   reportError: (message: string) => void;
+  retireGrid: () => void;
 }
 
 // PlaceView fills the window under the toolbar with the place: a grid of its
@@ -102,6 +103,7 @@ export function PlaceView({
   setAISettings,
   setPhotoPicker,
   reportError,
+  retireGrid,
   dragging,
   imageOver,
   imageDrop,
@@ -191,6 +193,7 @@ export function PlaceView({
           pending={pending}
           onRetryUpload={uploads.retry}
           onReloaded={uploads.prune}
+          onUnavailable={retireGrid}
           onCount={(total, videos) => {
             setCount(total);
             setVideoCount(videos ?? 0);

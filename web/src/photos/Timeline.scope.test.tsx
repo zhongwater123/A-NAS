@@ -10,6 +10,7 @@ import { http, server } from "../test/server";
 import * as photosAPI from "./api";
 import styles from "./photos.module.css";
 import { Timeline } from "./Timeline";
+import * as timelineAPI from "./timelineApi";
 
 sizedScrollers();
 afterEach(() => vi.restoreAllMocks());
@@ -45,7 +46,7 @@ function timelineOptions() {
 it("does not request the next month page after the timeline closes", async () => {
   const held = deferred();
   const details = vi
-    .spyOn(photosAPI, "listTimelineMonth")
+    .spyOn(timelineAPI, "listTimelineMonth")
     .mockImplementationOnce(async () => {
       await held.promise;
       return { items: [], next: "page2" };
@@ -70,7 +71,7 @@ it("does not load details for a superseded library's successful month index", as
   });
   const options = timelineOptions();
   const months = vi.spyOn(photosAPI, "listTimelineMonths");
-  const details = vi.spyOn(photosAPI, "listTimelineMonth");
+  const details = vi.spyOn(timelineAPI, "listTimelineMonth");
   const example = asset("photo:synthetic");
   let background = false;
   server.use(
