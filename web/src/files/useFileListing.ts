@@ -1,5 +1,6 @@
-import { useCallback, useEffect, useEffectEvent, useRef, useState } from "react";
+import { useCallback, useEffect, useEffectEvent, useLayoutEffect, useRef, useState } from "react";
 
+import { APIError } from "../api/client";
 import type { FileEntry, Space, Volume } from "../api.generated";
 import { listVolumes } from "../settings/api";
 import { transferStore } from "../transfers/store";
@@ -21,6 +22,9 @@ export function useFileListing() {
   // An operation error can clear independently of a failed directory read.
   const [error, setError] = useState("");
   const [listingError, setListingError] = useState("");
+  // An explicit refusal lasts for this directory visit; a retry or another
+  // transient failure is not evidence the cached rows are actionable again.
+  const [denial, setDenial] = useState({ unavailable: false, epoch: 0 });
   const [spaceError, setSpaceError] = useState("");
   const [discoveringSpaces, setDiscoveringSpaces] = useState(true);
   const spaceRequest = useRef<AbortController>(null);
@@ -76,13 +80,17 @@ export function useFileListing() {
   // Never show the previous folder's entries under the new breadcrumb.
   const [listedFor, setListedFor] = useState<ListingRevision>();
   if (listedFor?.spaceID !== spaceID || listedFor.parentID !== parentID || listedFor.revision !== revision) {
-    if (listedFor?.spaceID !== spaceID || listedFor.parentID !== parentID) setFolderEntries([]);
+    if (listedFor?.spaceID !== spaceID || listedFor.parentID !== parentID) {
+      setFolderEntries([]);
+      setDenial((current) => (current.unavailable ? { ...current, unavailable: false } : current));
+    }
     setListedFor({ spaceID, parentID, revision });
     setLoading(Boolean(spaceID));
     setListingError("");
     setError("");
   }
-  useEffect(() => {
+  // Retire the old directory read as soon as the new visit commits.
+  useLayoutEffect(() => {
     if (!spaceID) return;
     const request = new AbortController();
     void listEntries(spaceID, parentID, request.signal)
@@ -90,10 +98,14 @@ export function useFileListing() {
         if (!request.signal.aborted) {
           setFolderEntries(items);
           setListingError("");
+          setDenial((current) => (current.unavailable ? { ...current, unavailable: false } : current));
         }
       })
       .catch((caught: unknown) => {
-        if (!request.signal.aborted) setListingError(messageOf(caught));
+        if (request.signal.aborted) return;
+        setListingError(messageOf(caught));
+        if (caught instanceof APIError && (caught.status === 403 || caught.status === 404))
+          setDenial((current) => ({ unavailable: true, epoch: current.epoch + 1 }));
       })
       .finally(() => {
         if (!request.signal.aborted) setLoading(false);
@@ -134,6 +146,8 @@ export function useFileListing() {
     parentID,
     loading,
     listingError,
+    listingUnavailable: denial.unavailable,
+    listingDenialEpoch: denial.epoch,
     spaceError,
     discoveringSpaces,
     error,
