@@ -38,12 +38,49 @@ export const fileDownloadURL = (fileId: string) => `/api/v1/files/${encodeURICom
 export const fileRenderedPreviewURL = (fileId: string, size: "thumbnail" | "preview") =>
   `/api/v1/files/${encodeURIComponent(fileId)}/preview?size=${size}`;
 export const filePreviewURL = (fileId: string) => `${fileDownloadURL(fileId)}?disposition=inline`;
-export async function readFileTextPreview(fileId: string, signal?: AbortSignal) {
+// A preview shows the complete text or nothing. The listing size can be out
+// of date. Return null for bodies that exceed maxBytes, not a text prefix.
+export async function readFileTextPreview(
+  fileId: string,
+  maxBytes: number,
+  signal?: AbortSignal,
+): Promise<string | null> {
   const { data, response } = await client.GET("/api/v1/files/{fileId}/content", {
     params: { path: { fileId } },
-    parseAs: "text",
+    parseAs: "stream",
     signal,
   });
-  if (!response.ok) throw new APIError(response.status, "preview_failed", "无法读取文件预览");
-  return data ?? "";
+  if (!response.ok || response.status === 206) {
+    // We did not request a range. Do not present a partial response as a file.
+    void data?.cancel().catch(() => undefined);
+    throw new APIError(response.status, "preview_failed", "无法读取文件预览");
+  }
+  if (!data) return "";
+
+  const encoding = response.headers.get("Content-Encoding")?.toLowerCase();
+  const length = response.headers.get("Content-Length");
+  if ((!encoding || encoding === "identity") && length && /^\d+$/.test(length) && Number(length) > maxBytes) {
+    void data.cancel().catch(() => undefined);
+    return null;
+  }
+
+  const reader = data.getReader();
+  const decoder = new TextDecoder();
+  let bytes = 0;
+  let text = "";
+  try {
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) return text + decoder.decode();
+      bytes += value.byteLength;
+      if (bytes > maxBytes) {
+        // Report the limit without waiting for the transport to finish closing.
+        void reader.cancel().catch(() => undefined);
+        return null;
+      }
+      text += decoder.decode(value, { stream: true });
+    }
+  } finally {
+    reader.releaseLock();
+  }
 }
