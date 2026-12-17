@@ -47,8 +47,8 @@
 - [照片打分](photo-scoring.md)（implemented；可移除模块）
 - [硬盘用途与数据卷冗余](disk-roles-and-redundancy.md)（partial）
 - [家庭待办](family-todos.md)（implemented）
-- [墨水屏（第一批：配对、客厅待办屏）](eink-screens.md)（draft）
-- [墨水屏（第二批：屏的岗位、宝宝、玄关、NAS 健康、VNAS 调屏）](eink-screens-second-batch.md)（draft）
+- [墨水屏（第一批：配对、客厅待办屏）](eink-screens.md)（implemented）
+- [墨水屏（第二批：屏的岗位、宝宝、玄关、NAS 健康、VNAS 调屏）](eink-screens-second-batch.md)（implemented）
 - [剪辑中心](montage-center.md)（implemented；首版，之后的改版在 `videocut-center` 分支）
 - [共享工作区](shared-workspace.md)（partial；共享页面与 agent 修改）
 
