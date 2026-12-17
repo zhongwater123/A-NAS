@@ -4,6 +4,10 @@ import { type RefObject, useEffect, useState } from "react";
 // (desktop/windowSnapshot.ts); ui does not import the desktop.
 const WINDOW_ID = "data-window-id";
 
+export function appWindowShown(element: HTMLElement): boolean {
+  return !element.closest(`[${WINDOW_ID}]`)?.hasAttribute("hidden");
+}
+
 // useWindowShown follows the hidden attribute of the app window root is in;
 // outside one, as in a test of a panel alone, it is shown. The desktop keeps
 // a minimized window mounted and only hides its frame (AppWindow), so what a

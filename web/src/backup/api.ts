@@ -78,8 +78,8 @@ export async function restoreSnapshot(snapshotId: string, parentId: string, name
 export const listRemovedEntries = (spaceId: string, signal?: AbortSignal) =>
   call(client.GET("/api/v1/spaces/{spaceId}/removed-entries", { ...space(spaceId), signal }));
 // listVersions reads the versions snapshots hold of a file in the space.
-export const listVersions = (fileId: string) =>
-  call(client.GET("/api/v1/files/{fileId}/versions", { params: { path: { fileId } } }));
+export const listVersions = (fileId: string, signal?: AbortSignal) =>
+  call(client.GET("/api/v1/files/{fileId}/versions", { params: { path: { fileId } }, signal }));
 export const getSchedule = (spaceId: string, signal?: AbortSignal) =>
   call(client.GET("/api/v1/spaces/{spaceId}/snapshot-schedule", { ...space(spaceId), signal }));
 export const saveSchedule = (spaceId: string, settings: ScheduleSettings) =>

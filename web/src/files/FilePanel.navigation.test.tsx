@@ -415,15 +415,15 @@ describe("explicit file locations", () => {
       await user.click(await screen.findByRole("button", { name: "恢复 " + name }));
       const notice = await screen.findByText((text) => text.startsWith(`已恢复“${name}”到`));
       // The open folder reads itself again soon after a restore. Let that be
-      // over, so that the reads below are only those of 在文件管理中显示.
+      // over, so that the reads below are only those of 打开恢复目录.
       expect(await screen.findByRole("row", { name: new RegExp(name) })).toBeTruthy();
       const before = paths.length;
       await user.click(
-        within(notice.closest<HTMLElement>("[role=status]")!).getByRole("button", { name: "在文件管理中显示" }),
+        within(notice.closest<HTMLElement>("[role=status]")!).getByRole("button", { name: "打开恢复目录" }),
       );
-      // Trash first looks up a child by name at the root. Only the last
-      // read is the FilePanel listing we want, and it is made once.
-      const expected = inFolder ? ["", parentId] : [parentId];
+      // A non-root Show verifies the directory ID and then the restored
+      // entry there; only the last read is the FilePanel listing.
+      const expected = inFolder ? ["", parentId, parentId] : [parentId];
       await waitFor(() => expect(paths.slice(before)).toEqual(expected));
       expect(await screen.findByRole("row", { name: new RegExp(name) })).toBeTruthy();
       expect(handled).toHaveLength(index + 1);
