@@ -1,4 +1,4 @@
-import { call, client, rawBody } from "../api/client";
+import { call, client, rawBody, requireNoContent } from "../api/client";
 import { requestKey } from "../api/requestKey";
 import type { components } from "../api.generated";
 import { isLocalConsole } from "../lib/localConsole";
@@ -68,7 +68,8 @@ export async function listTrash(signal?: AbortSignal): Promise<WorkspaceTrashedP
 }
 export const restorePage = (pageId: string) =>
   call(client.POST("/api/v1/workspace/trash/{pageId}/restore", page(pageId)));
-export const purgePage = (pageId: string) => call(client.DELETE("/api/v1/workspace/trash/{pageId}", page(pageId)));
+export const purgePage = (pageId: string) =>
+  call(requireNoContent(client.DELETE("/api/v1/workspace/trash/{pageId}", page(pageId))));
 
 const versionPath = (pageId: string, version: number) =>
   `/api/v1/workspace/pages/${encodeURIComponent(pageId)}/versions/${version}`;
