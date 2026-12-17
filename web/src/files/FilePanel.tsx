@@ -15,23 +15,24 @@ import { APIError } from "../api/client";
 import type { FileEntry, Space } from "../api.generated";
 import { VersionsDialog } from "../backup/VersionsDialog";
 import { nameErrorText, nameProblem } from "../lib/fileNames";
-import { carriesFiles, PickedFile, pickedFromDrop } from "../lib/pickedFiles";
+import { carriesFiles, type PickedFile } from "../lib/pickedFiles";
 import { spaceLabel as kindLabel } from "../lib/spaces";
 import { lastPointerWasTouch, touchScreen } from "../lib/touch";
 import { displayName, usePeople } from "../people/people";
 import { endViewing } from "../settings/api";
 import { useShares } from "../shares/SharesProvider";
 import type { TransferLocation } from "../transfers/api";
-import { transferStore } from "../transfers/store";
+import { transferStore, type UploadTarget } from "../transfers/store";
 import { copyFile, createDirectory, deleteFile, moveFile } from "./api";
 import { FileContextMenu, FileContextMenuState } from "./FileContextMenu";
 import { DeleteDialog, RenameDialog, type RenameError } from "./FileDialogs";
+import { FileDropReview } from "./FileDropReview";
 import { FileInspector } from "./FileInspector";
 import { FileList } from "./FileList";
 import { FileSidebar } from "./FileSidebar";
 import { FileStatusBar } from "./FileStatusBar";
 import { FileCommandBar, FileCommands, FileNavigationBar, FileOrderBar } from "./FileToolbar";
-import { FileUploadControl } from "./FileUploadControl";
+import { type FilePicker, FileUploadControl } from "./FileUploadControl";
 import { FileViewer } from "./FileViewer";
 import styles from "./files.module.css";
 import {
@@ -56,6 +57,7 @@ import {
 import { useDragReorder } from "./useDragReorder";
 import { useFileListing } from "./useFileListing";
 import { FileSort, isPinned, reorderFiles, sortFiles, useFileOrder } from "./useFileOrder";
+import { useFolderDrop } from "./useFolderDrop";
 import { usePaneWidths } from "./usePaneWidths";
 import { useTextPreview } from "./useTextPreview";
 
@@ -91,6 +93,10 @@ type StoppedRemoval = {
 // A paste looks for a free name starting from what the list shows as taken.
 // The limit only ends a search that the server would refuse forever.
 const maxNameTries = 100;
+
+const enqueueDrop = (files: PickedFile[], target: UploadTarget) => {
+  transferStore.enqueue(files, target);
+};
 
 interface FilePanelProps {
   userID: string;
@@ -243,20 +249,6 @@ export function FilePanel({
       window.removeEventListener("resize", close);
     };
   }, [contextMenu]);
-  // A dialog, the viewer or the menu takes the focus with it to the page when
-  // it goes; the list takes it back, so the keys go on working, as in the
-  // trash. Focus that went somewhere else, such as another window, stays there.
-  const overlay = Boolean(contextMenu || pendingDelete || renaming || viewingID || versionsOf);
-  useEffect(() => {
-    // The list stays mounted under every dialog, so this is the one to focus.
-    const list = listRef.current;
-    if (!overlay || !list) return;
-    return () => {
-      if (list.isConnected && (!document.activeElement || document.activeElement === document.body))
-        list.focus({ preventScroll: true });
-    };
-  }, [overlay]);
-
   const selectedSpace = spaces.find((space) => space.id === spaceID);
   const viewing = selectedSpace?.viewing;
   const showResources = selectedSpace?.kind === "private" && !viewing && trail.length === 0;
@@ -305,6 +297,42 @@ export function FilePanel({
   const selectedSpaceLabel = selectedSpace
     ? spaceLabel(selectedSpace, ownerName(selectedSpace))
     : kindLabel({ kind: "private" });
+  const uploadTarget: UploadTarget | undefined =
+    selectedSpace && !viewing
+      ? { spaceId: selectedSpace.id, spaceKind: selectedSpace.kind, parentId: parentID, folders: trail }
+      : undefined;
+  const pickerRef = useRef<FilePicker>(null);
+  const dropDestination = [selectedSpaceLabel, ...trail.map((item) => item.name)].join(" › ");
+  const dropReadError = "无法读取拖入的文件，请改用上传按钮选择";
+  const dropped = useFolderDrop(uploadTarget ? orderScope : undefined, uploadTarget, dropDestination, enqueueDrop, () =>
+    setError(dropReadError),
+  );
+  const dropReview =
+    dropped.drop?.kind === "review" &&
+    !contextMenu &&
+    !pendingDelete &&
+    !renaming &&
+    !viewingID &&
+    !versionsOf &&
+    !creatingDirectory &&
+    !activity &&
+    !uploadMenuOpen
+      ? dropped.drop
+      : undefined;
+  // A dialog, the viewer or the menu takes the focus with it to the page when
+  // it goes; the list takes it back, so the keys go on working, as in the
+  // trash. Focus that went somewhere else, such as another window, stays there.
+  const overlay = Boolean(contextMenu || pendingDelete || renaming || viewingID || versionsOf || dropReview);
+  useEffect(() => {
+    // The list stays mounted under every dialog, so this is the one to focus.
+    const list = listRef.current;
+    if (!overlay || !list) return;
+    return () => {
+      if (list.isConnected && (!document.activeElement || document.activeElement === document.body))
+        list.focus({ preventScroll: true });
+    };
+  }, [overlay]);
+
   const available = selectionCommands({
     items: selectedItems,
     item: selectedItem,
@@ -505,13 +533,9 @@ export function FilePanel({
   // Uploads run in the transfer center, so the folder stays usable and a
   // failed file does not stop the others.
   const upload = (picked: PickedFile[]) => {
-    if (!picked.length || !selectedSpace || viewing) return;
-    transferStore.enqueue(picked, {
-      spaceId: selectedSpace.id,
-      spaceKind: selectedSpace.kind,
-      parentId: parentID,
-      folders: trail,
-    });
+    if (!picked.length || !uploadTarget) return;
+    dropped.reset();
+    transferStore.enqueue(picked, uploadTarget);
   };
   const dragEvents = {
     onDragEnter: (event: ReactDragEvent) => {
@@ -523,7 +547,7 @@ export function FilePanel({
     onDragOver: (event: ReactDragEvent) => {
       if (!carriesFiles(event.dataTransfer)) return;
       event.preventDefault();
-      event.dataTransfer.dropEffect = viewing || !spaceID ? "none" : "copy";
+      event.dataTransfer.dropEffect = uploadTarget ? "copy" : "none";
     },
     onDragLeave: (event: ReactDragEvent) => {
       if (!carriesFiles(event.dataTransfer)) return;
@@ -535,10 +559,11 @@ export function FilePanel({
       event.preventDefault();
       dragDepth.current = 0;
       setDragging(false);
-      if (viewing || !spaceID) return;
-      void pickedFromDrop(event.dataTransfer)
-        .then(upload)
-        .catch(() => setError("无法读取拖入的文件，请改用上传按钮选择"));
+      if (!uploadTarget) return;
+      setUploadMenuOpen(false);
+      if (error === dropReadError) setError("");
+      pickerRef.current?.retire();
+      dropped.readDrop(event.dataTransfer);
     },
   };
   const pasteEntry = async (continuation?: StoppedPaste, answer?: PasteConflictChoice) => {
@@ -708,7 +733,7 @@ export function FilePanel({
   const keyDown = (event: ReactKeyboardEvent<HTMLDivElement>) => {
     const fromItem = event.target instanceof Element && event.target.closest("[data-file-item]") !== null;
     if (event.target !== event.currentTarget && !fromItem) return;
-    if (contextMenu || pendingDelete || renaming || viewingID || versionsOf || activity) return;
+    if (contextMenu || pendingDelete || renaming || viewingID || versionsOf || dropReview || activity) return;
     const command = event.ctrlKey || event.metaKey;
     const key = event.key.length === 1 ? event.key.toLowerCase() : event.key;
     // 图库, 音乐 and 影视 are not files: selecting them would turn off copy, cut and delete.
@@ -802,6 +827,15 @@ export function FilePanel({
           <div className={`${styles.statusBanner} ${styles.error}`}>
             <CircleAlert />
             {error}
+          </div>
+        )}
+        {dropped.drop?.kind === "reading" && (
+          <div className={styles.statusBanner}>
+            <FolderUp />
+            <span role="status">正在读取拖入的文件…</span>
+            <button type="button" onClick={dropped.cancel}>
+              取消读取
+            </button>
           </div>
         )}
         {readError && (
@@ -925,7 +959,15 @@ export function FilePanel({
           shellRef={listRef}
         />
         {!viewing && spaceID && (
-          <FileUploadControl menuOpen={uploadMenuOpen} onMenuOpen={setUploadMenuOpen} onUpload={upload} />
+          <FileUploadControl
+            key={orderScope}
+            pickerRef={pickerRef}
+            enabled={Boolean(uploadTarget)}
+            menuOpen={Boolean(uploadTarget) && uploadMenuOpen}
+            onMenuOpen={setUploadMenuOpen}
+            onBeforePick={dropped.reset}
+            onUpload={upload}
+          />
         )}
         {dragging && (
           <div className={`${styles.fileDropOverlay} ${viewing ? styles.refused : ""}`} aria-hidden="true">
@@ -988,6 +1030,15 @@ export function FilePanel({
         />
       )}
 
+      {dropReview && (
+        <FileDropReview
+          scan={dropReview.scan}
+          destination={dropReview.attempt.destination}
+          onCancel={dropped.cancel}
+          onConfirm={dropped.confirm}
+          onPick={(kind) => dropped.chooseInstead(() => pickerRef.current?.choose(kind))}
+        />
+      )}
       {versionsOf && <VersionsDialog {...versionsOf} onClose={() => setVersionsOf(undefined)} />}
       {viewingIndex >= 0 && (
         <FileViewer
