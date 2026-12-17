@@ -13,7 +13,7 @@ import { useAssetPages } from "./useAssetPages";
 interface Props extends GridProps {
   // listKey names the list; a new key starts it over.
   listKey: string;
-  load: (cursor: string) => Promise<PhotoPage>;
+  load: (cursor: string, signal: AbortSignal) => Promise<PhotoPage>;
   onPage?: (page: PhotoPage, first: boolean) => void;
   onCount?: (photos: number | undefined) => void;
   onError?: (message: string, initial: boolean) => void;

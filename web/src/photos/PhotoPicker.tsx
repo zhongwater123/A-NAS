@@ -36,12 +36,13 @@ export function PhotoPicker({ album, title, videos = false, onAdd, onClose }: Pr
   const [rowHeight, setRowHeight] = useState(140);
   const scroller = useRef<ScrollerHandle>(null);
   const load = useCallback(
-    async (cursor: string) => {
-      let page = await listTimeline(album.libraryId, cursor, 200);
+    async (cursor: string, signal: AbortSignal) => {
+      let page = await listTimeline(album.libraryId, cursor, 200, signal);
       if (!videos) return page;
       let items = page.items.filter((asset) => asset.video);
       for (let passed = 0; !items.length && page.next && passed < PAGES_PASSED; passed++) {
-        page = await listTimeline(album.libraryId, page.next, 200);
+        signal.throwIfAborted();
+        page = await listTimeline(album.libraryId, page.next, 200, signal);
         items = page.items.filter((asset) => asset.video);
       }
       return { ...page, items };

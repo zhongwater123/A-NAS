@@ -205,7 +205,7 @@ export function PlaceView({
           {...grid}
           onRetire={retireGrid}
           listKey={place.album.id}
-          load={(cursor) => listAlbumPhotos(place.album.id, cursor)}
+          load={(cursor, signal) => listAlbumPhotos(place.album.id, cursor, undefined, signal)}
           onCount={setCount}
           empty={
             <Empty
@@ -237,7 +237,7 @@ export function PlaceView({
           onOpen={(asset) => selection.toggle(asset, false)}
           onDragIds={undefined}
           listKey={`trash:${place.libraryId}`}
-          load={async () => ({ items: await listPhotoTrash(place.libraryId) })}
+          load={async (_, signal) => ({ items: await listPhotoTrash(place.libraryId, signal) })}
           onCount={setCount}
           badge={(asset) =>
             asset.trash && <span className={styles.phTileDays}>{daysLeft(asset.trash.purgeAfter)} 天后删除</span>
@@ -292,7 +292,7 @@ export function PlaceView({
             setSearchPeople(undefined);
           }}
           listKey={`search:${place.viewing}:${place.query}:${scope}`}
-          load={(cursor) => searchPhotos(place.query, place.viewing, cursor, scope)}
+          load={(cursor, signal) => searchPhotos(place.query, place.viewing, cursor, scope, undefined, signal)}
           onPage={(page, first) => {
             if (first && "closest" in page) {
               setClosest((page as PhotoSearchPage).closest);
@@ -332,7 +332,7 @@ export function PlaceView({
           {...grid}
           onRetire={retireGrid}
           listKey={`similar:${place.viewing}:${place.asset.id}`}
-          load={(cursor) => listSimilarPhotos(place.asset.id, place.viewing, cursor)}
+          load={(cursor, signal) => listSimilarPhotos(place.asset.id, place.viewing, cursor, undefined, signal)}
           onPage={(page, first) => {
             if (first) setSimilarReady((page as PhotoSimilarPage).ready);
           }}
@@ -358,7 +358,7 @@ export function PlaceView({
           {...grid}
           onRetire={retireGrid}
           listKey={`image:${place.viewing}:${place.query.key}`}
-          load={(cursor) => imageSearchPage(place.query, place.viewing, cursor)}
+          load={(cursor, signal) => imageSearchPage(place.query, place.viewing, cursor, signal)}
           errorDomain="imageSearch"
           onPage={(_, first) => {
             if (first) setImageResult({});
@@ -415,7 +415,7 @@ export function PlaceView({
           {...grid}
           onRetire={retireGrid}
           listKey={`cluster:${place.viewing}:${place.label.id}`}
-          load={(cursor) => listLabelPhotos(place.label.id, place.viewing, cursor)}
+          load={(cursor, signal) => listLabelPhotos(place.label.id, place.viewing, cursor, undefined, signal)}
           onCount={setCount}
           badge={sourceBadge}
           empty={
@@ -430,7 +430,7 @@ export function PlaceView({
           {...grid}
           onRetire={retireGrid}
           listKey={`person:${place.person.id}`}
-          load={(cursor) => listPersonPhotos(place.person.id, cursor)}
+          load={(cursor, signal) => listPersonPhotos(place.person.id, cursor, undefined, signal)}
           onCount={setCount}
           empty={
             <Empty
@@ -448,7 +448,7 @@ export function PlaceView({
           {...grid}
           onRetire={retireGrid}
           listKey={`tag:${place.viewing}:${place.tag.name}`}
-          load={(cursor) => listTagPhotos(place.tag.name, place.viewing, cursor)}
+          load={(cursor, signal) => listTagPhotos(place.tag.name, place.viewing, cursor, undefined, signal)}
           onCount={setCount}
           badge={sourceBadge}
           empty={

@@ -12,6 +12,7 @@ import { apiError, http, server } from "../test/server";
 import { AssetGrid } from "./AssetGrid";
 import { listAlbumPhotos, type PhotoPage } from "./api";
 import type { GridProps } from "./grid";
+import { imageSearchPage } from "./imageSearch";
 import { PhotosPanel } from "./PhotosPanel";
 import styles from "./photos.module.css";
 
@@ -150,7 +151,7 @@ it.each([
     <AssetGrid
       {...grid()}
       listKey={trip.id}
-      load={(cursor) => listAlbumPhotos(trip.id, cursor)}
+      load={(cursor, signal) => listAlbumPhotos(trip.id, cursor, undefined, signal)}
       onCount={count}
       empty={<div>这个相册没有照片</div>}
     />,
@@ -190,13 +191,13 @@ it.each(["echo", "cycle", "invalid"] as const)(
     });
     render(<AssetGrid {...grid()} listKey="short" load={load} onAssets={onAssets} onCount={count} empty="empty" />);
     expect(await screen.findByText(/分页状态已失效/)).toBeInTheDocument();
-    expect(load.mock.calls).toEqual([[""], ["second"], ["third"], ["fourth"]]);
+    expect(load.mock.calls.map(([cursor]) => cursor)).toEqual(["", "second", "third", "fourth"]);
     expect(onAssets).toHaveBeenLastCalledWith([a]);
     expect(count).toHaveBeenLastCalledWith(undefined);
     expect(screen.queryByText("empty")).not.toBeInTheDocument();
     await userEvent.click(screen.getByRole("button", { name: "重新载入" }));
     expect(await screen.findByRole("button", { name: "查看 photo:b.jpg" })).toBeInTheDocument();
-    expect(load.mock.calls).toEqual([[""], ["second"], ["third"], ["fourth"], [""]]);
+    expect(load.mock.calls.map(([cursor]) => cursor)).toEqual(["", "second", "third", "fourth", ""]);
     expect(onAssets).toHaveBeenLastCalledWith([a, b]);
     expect(count).toHaveBeenLastCalledWith(2);
   },
@@ -208,7 +209,7 @@ it.each(["changed", "unmounted"] as const)("does not report an old read from a %
   const formerError = vi.fn();
   const newPage = vi.fn();
   const newError = vi.fn();
-  const oldLoad = vi.fn(() => former.promise);
+  const oldLoad = vi.fn((_cursor: string, _signal: AbortSignal) => former.promise);
   const old = (
     <AssetGrid
       {...grid()}
@@ -220,7 +221,7 @@ it.each(["changed", "unmounted"] as const)("does not report an old read from a %
     />
   );
   const mounted = render(old);
-  await waitFor(() => expect(oldLoad).toHaveBeenCalledExactlyOnceWith(""));
+  await waitFor(() => expect(oldLoad).toHaveBeenCalledExactlyOnceWith("", expect.any(AbortSignal)));
   if (exit === "unmounted") mounted.unmount();
   else {
     mounted.rerender(
@@ -235,6 +236,7 @@ it.each(["changed", "unmounted"] as const)("does not report an old read from a %
     );
     expect(await screen.findByRole("button", { name: "查看 photo:new.jpg" })).toBeInTheDocument();
   }
+  await waitFor(() => expect(oldLoad.mock.calls[0][1].aborted).toBe(true));
   await act(async () => {
     if (exit === "unmounted") former.reject(new TypeError("offline"));
     else former.resolve({ items: [asset("photo:former")] });
@@ -253,7 +255,7 @@ it("keeps accepted rows across a failed refresh and ignores a late former tail",
   const count = vi.fn();
   const onPage = vi.fn();
   let firstReads = 0;
-  const load = vi.fn(async (cursor: string): Promise<PhotoPage> => {
+  const load = vi.fn(async (cursor: string, _signal: AbortSignal): Promise<PhotoPage> => {
     if (cursor) return formerTail.promise;
     firstReads++;
     if (firstReads === 1) return { items: [a], next: "former-tail" };
@@ -263,7 +265,7 @@ it("keeps accepted rows across a failed refresh and ignores a late former tail",
   const props = { ...grid(), listKey: "same", load, onCount: count, onPage, empty: "empty" };
   const view = render(<AssetGrid {...props} />);
   expect(await screen.findByRole("button", { name: "查看 photo:a.jpg" })).toBeInTheDocument();
-  await waitFor(() => expect(load.mock.calls).toEqual([[""], ["former-tail"]]));
+  await waitFor(() => expect(load.mock.calls.map(([cursor]) => cursor)).toEqual(["", "former-tail"]));
   view.rerender(<AssetGrid {...props} refreshKey={1} />);
   expect(await screen.findByText(/没能刷新照片/)).toBeInTheDocument();
   expect(screen.getByRole("button", { name: "查看 photo:a.jpg" })).toBeInTheDocument();
@@ -273,7 +275,8 @@ it("keeps accepted rows across a failed refresh and ignores a late former tail",
   await act(async () => formerTail.resolve({ items: [asset("photo:stale")] }));
   expect(screen.queryByRole("button", { name: "查看 photo:stale.jpg" })).not.toBeInTheDocument();
   expect(screen.queryByRole("button", { name: "查看 photo:a.jpg" })).not.toBeInTheDocument();
-  expect(load.mock.calls).toEqual([[""], ["former-tail"], [""], [""]]);
+  expect(load.mock.calls.map(([cursor]) => cursor)).toEqual(["", "former-tail", "", ""]);
+  expect(load.mock.calls[1][1].aborted).toBe(true);
   expect(count).toHaveBeenLastCalledWith(1);
   expect(onPage.mock.calls).toEqual([
     [{ items: [a], next: "former-tail" }, true],
@@ -346,4 +349,211 @@ it("retires selection and first-page metadata when a text search switches to a s
   }
   expect(await screen.findByRole("checkbox", check)).not.toBeChecked();
   expect(screen.queryByText(/旧查询结果人物/)).not.toBeInTheDocument();
+});
+
+it("starts a fresh first read without refetching the loaded album history, including under StrictMode", async () => {
+  const next = deferred<void>();
+  const reads: string[] = [];
+  readAlbum(async (cursor) => {
+    reads.push(cursor);
+    if (cursor) return HttpResponse.json({ items: [asset("photo:tail")] });
+    if (reads.length === 1) return HttpResponse.json({ items: firstPage, next: "old-tail" });
+    await next.promise;
+    return HttpResponse.json({ items: [asset("photo:fresh")] });
+  });
+  const count = vi.fn();
+  const options = {
+    ...grid(),
+    empty: "empty",
+    listKey: trip.id,
+    load: (cursor: string, signal: AbortSignal) => listAlbumPhotos(trip.id, cursor, undefined, signal),
+    onCount: count,
+  };
+  const view = render(<AssetGrid {...options} />, { reactStrictMode: true });
+  const scroller = view.container.querySelector<HTMLElement>("." + styles.phScroll)!;
+  await selectFirst();
+  expect(reads).toEqual([""]);
+  scrollEnd(scroller);
+  await waitFor(() => expect(count).toHaveBeenLastCalledWith(201));
+  scroller.scrollTop = 0;
+  fireEvent.scroll(scroller);
+  await selectFirst();
+  try {
+    view.rerender(<AssetGrid {...options} refreshKey={1} />);
+    expect(await screen.findByText("正在刷新照片")).toBeInTheDocument();
+    expect(await selectFirst()).toBeInTheDocument();
+    await waitFor(() => expect(reads).toEqual(["", "old-tail", ""]));
+    expect(count).toHaveBeenLastCalledWith(undefined);
+  } finally {
+    next.resolve();
+  }
+  expect(await screen.findByRole("button", { name: "查看 photo:fresh.jpg" })).toBeInTheDocument();
+  expect(count).toHaveBeenLastCalledWith(1);
+  expect(reads).toEqual(["", "old-tail", ""]);
+});
+
+it("aborts the old text-search GET when PhotosPanel changes search scope", async () => {
+  const requested = deferred<AbortSignal>();
+  const released = deferred<void>();
+  const calls: string[] = [];
+  const match = asset("photo:verified", { libraryId: sharedLibrary.id });
+  server.use(...photosHandlers());
+  server.use(
+    http.get("/api/v1/photos/search", async ({ query, request, response }) => {
+      const library = query.get("library") ?? "";
+      calls.push(library);
+      if (!library) {
+        requested.resolve(request.signal);
+        await released.promise;
+      }
+      return response(200).json({
+        items: library ? [match] : [asset("photo:obsolete")],
+        semantic: true,
+        closest: 1,
+        names: 0,
+        texts: 0,
+        people: library ? [] : ["旧人物"],
+      });
+    }),
+  );
+  render(<PhotosPanel userId="user:alice" userName="alice" isAdmin={false} />);
+  const search = await screen.findByRole("searchbox", { name: "搜索照片" });
+  fireEvent.change(search, { target: { value: "晚霞" } });
+  fireEvent.submit(search.closest("form")!);
+  const signal = await requested.promise;
+  try {
+    await userEvent.click(
+      within(screen.getByRole("radiogroup", { name: "搜索范围" })).getByRole("radio", { name: "共享" }),
+    );
+    expect(await screen.findByRole("button", { name: "查看 photo:verified.jpg" })).toBeInTheDocument();
+    await waitFor(() => expect(signal.aborted).toBe(true));
+    expect(calls).toEqual(["", sharedLibrary.id]);
+  } finally {
+    await act(async () => released.resolve());
+  }
+  expect(screen.queryByText(/旧人物/)).not.toBeInTheDocument();
+  expect(screen.queryByRole("button", { name: "查看 photo:obsolete.jpg" })).toBeNull();
+});
+
+const image = () => ({
+  key: "image-fixture",
+  name: "fixture.jpg",
+  blob: new Blob(["fixture"], { type: "image/jpeg" }),
+  url: "blob:fixture",
+  width: 16,
+  height: 16,
+});
+
+it("preserves the existing one-time image search encoding recovery, with no pagination-driven extra POST", async () => {
+  const query = image();
+  let encodes = 0;
+  const reads: string[] = [];
+  server.use(
+    http.post("/api/v1/photos/image-searches", ({ response }) => response(201).json({ id: "image:" + ++encodes })),
+    http.get("/api/v1/photos/image-searches/{searchId}/assets", ({ params, response }) => {
+      reads.push(params.searchId);
+      return reads.length === 1
+        ? response(404).json(apiError("search_expired"))
+        : response(200).json({ items: [asset("photo:matched")] });
+    }),
+  );
+  render(
+    <AssetGrid
+      {...grid()}
+      listKey="image"
+      load={(cursor, signal) => imageSearchPage(query, "", cursor, signal)}
+      errorDomain="imageSearch"
+      empty="empty"
+    />,
+    { reactStrictMode: true },
+  );
+  expect(await screen.findByRole("button", { name: "查看 photo:matched.jpg" })).toBeInTheDocument();
+  expect(reads).toEqual(["image:1", "image:2"]);
+  expect(encodes).toBe(2);
+});
+
+it("does not re-encode if an old image search expires after the session changes", async () => {
+  const asked = deferred<void>();
+  const release = deferred<void>();
+  let encodes = 0;
+  let reads = 0;
+  server.use(
+    http.post("/api/v1/photos/image-searches", ({ response }) => response(201).json({ id: "image:" + ++encodes })),
+    http.get("/api/v1/photos/image-searches/{searchId}/assets", async ({ response }) => {
+      reads++;
+      asked.resolve();
+      await release.promise;
+      return response(404).json(apiError("search_expired"));
+    }),
+  );
+  const old = imageSearchPage(image(), "", "", new AbortController().signal);
+  await asked.promise;
+  setSession(session({ id: "user:alice", username: "alice" }, { csrfToken: "new-session" }));
+  release.resolve();
+  await expect(old).rejects.toMatchObject({ name: "AbortError" });
+  expect({ encodes, reads }).toEqual({ encodes: 1, reads: 1 });
+});
+
+it("offers the shared expiry message and restarts an image search only when explicitly requested", async () => {
+  const query = image();
+  let encodes = 0;
+  const reads: string[] = [];
+  server.use(
+    http.post("/api/v1/photos/image-searches", ({ response }) => response(201).json({ id: "image:" + ++encodes })),
+    http.get("/api/v1/photos/image-searches/{searchId}/assets", ({ params, response }) => {
+      reads.push(params.searchId);
+      return reads.length < 3
+        ? response(404).json(apiError("search_expired"))
+        : response(200).json({ items: [asset("photo:matched")] });
+    }),
+  );
+  const shown = vi.fn();
+  render(
+    <AssetGrid
+      {...grid()}
+      listKey="expired-image"
+      load={(cursor, signal) => imageSearchPage(query, "", cursor, signal)}
+      errorDomain="imageSearch"
+      onPage={shown}
+      empty="empty"
+    />,
+  );
+  expect(await screen.findByText("这次图片搜索已过期，请重新载入。")).toBeInTheDocument();
+  expect(shown).not.toHaveBeenCalled();
+  expect(encodes).toBe(2);
+  expect(reads).toEqual(["image:1", "image:2"]);
+  await userEvent.click(screen.getByRole("button", { name: "重新载入" }));
+  expect(await screen.findByRole("button", { name: "查看 photo:matched.jpg" })).toBeInTheDocument();
+  expect(encodes).toBe(2);
+  expect(reads).toEqual(["image:1", "image:2", "image:2"]);
+});
+
+it("rejects a malformed tail atomically and offers only the same cursor read", async () => {
+  const reads: string[] = [];
+  readAlbum((cursor) => {
+    reads.push(cursor);
+    if (!cursor) return HttpResponse.json({ items: [asset("photo:a")], next: "tail" });
+    return reads.length === 2
+      ? HttpResponse.json({ items: [asset("photo:unconfirmed")], next: 200 })
+      : HttpResponse.json({ items: [asset("photo:b")] });
+  });
+  const count = vi.fn();
+  render(
+    <AssetGrid
+      {...grid()}
+      listKey="malformed"
+      load={(cursor, signal) => listAlbumPhotos(trip.id, cursor, undefined, signal)}
+      onCount={count}
+      empty="empty"
+    />,
+  );
+  expect(await screen.findByText(/服务返回的内容不完整/)).toBeInTheDocument();
+  expect(screen.getByRole("button", { name: "查看 photo:a.jpg" })).toBeInTheDocument();
+  expect(screen.queryByRole("button", { name: "查看 photo:unconfirmed.jpg" })).toBeNull();
+  expect(count).toHaveBeenLastCalledWith(undefined);
+  expect(reads).toEqual(["", "tail"]);
+  await userEvent.click(screen.getByRole("button", { name: "重试" }));
+  expect(await screen.findByRole("button", { name: "查看 photo:b.jpg" })).toBeInTheDocument();
+  expect(reads).toEqual(["", "tail", "tail"]);
+  expect(count).toHaveBeenLastCalledWith(2);
 });

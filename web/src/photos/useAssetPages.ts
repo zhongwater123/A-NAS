@@ -1,4 +1,5 @@
-import { useEffectEvent, useLayoutEffect, useRef, useState } from "react";
+import { CancelledError, type InfiniteData, QueryClient, useInfiniteQuery } from "@tanstack/react-query";
+import { useEffect, useEffectEvent, useMemo, useRef, useState } from "react";
 
 import { APIError, watchSession } from "../api/client";
 import { type ErrorDomain, errorText } from "../api/errorMessages";
@@ -9,163 +10,183 @@ interface Failure {
   cursor: string;
   message: string;
 }
-type Read = { visit: number } & (
-  | { kind: "loading"; cursor: string }
-  | { kind: "ready"; next?: string }
-  | { kind: "failed"; failure: Failure }
-);
 
 interface Options {
   refreshKey: number;
-  load: (cursor: string) => Promise<PhotoPage>;
+  load: (cursor: string, signal: AbortSignal) => Promise<PhotoPage>;
   onPage?: (page: PhotoPage, first: boolean) => void;
   onError?: (message: string, initial: boolean) => void;
   onRetire?: () => void;
   errorDomain: ErrorDomain;
 }
 
-interface Visit {
-  number: number;
-  // Even a loader that cannot be cancelled must not publish after retirement.
-  signedIn: () => boolean;
-  cursors: Set<string>;
-  ids: Set<string>;
-  inFlight?: boolean;
-  failure?: Failure;
+type Pages = InfiniteData<PhotoPage, string>;
+
+interface Presentation {
+  epoch: number;
+  accepted: Pages;
+  assets: PhotoAsset[];
 }
 
-const restartFailure = (cursor: string): Failure => ({
-  kind: "restart",
-  cursor,
-  message: "分页状态已失效，请重新载入照片。",
-});
+const listMessage = (code: string) => errorText(new APIError(0, code), "photoList");
 
 function failureOf(error: unknown, cursor: string, domain: ErrorDomain): Failure {
   if (error instanceof APIError) {
-    if (error.status === 401) return { kind: "login", cursor, message: "登录已失效或账号不可用，请重新登录" };
-    if (error.status === 403) return { kind: "unavailable", cursor, message: "没有权限查看这些照片。" };
+    if (error.status === 401) return { kind: "login", cursor, message: listMessage("authentication_required") };
+    if (error.status === 403) return { kind: "unavailable", cursor, message: listMessage("forbidden") };
     if (error.status === 404) {
       if (domain === "imageSearch" && error.code === "search_expired")
-        return { kind: "restart", cursor, message: "这次图片搜索已过期，请重新载入。" };
-      return { kind: "unavailable", cursor, message: "这个列表已不存在，或你已无法查看。" };
+        return { kind: "restart", cursor, message: errorText(error, domain) };
+      return { kind: "unavailable", cursor, message: listMessage("not_found") };
     }
-    if (error.status === 400 && error.code === "invalid_cursor" && cursor) return restartFailure(cursor);
+    if (error.status === 400 && error.code === "invalid_cursor" && cursor)
+      return { kind: "restart", cursor, message: listMessage("invalid_cursor") };
   }
-  return { kind: "retry", cursor, message: errorText(error, domain) || "载入中断，请重试。" };
+  return { kind: "retry", cursor, message: errorText(error, domain) || listMessage("read_interrupted") };
 }
 
-// A listKey change remounts its grid. A refresh on the same list keeps the
-// accepted rows on screen until the first page of a fresh visit succeeds.
-export function useAssetPages(options: Options) {
-  const [assets, setAssets] = useState<PhotoAsset[]>();
-  const [read, setRead] = useState<Read>({ visit: 0, kind: "loading", cursor: "" });
-  const sequence = useRef(0);
-  const visit = useRef<Visit>(undefined);
-  const callbacks = useRef(options);
-  useLayoutEffect(() => {
-    callbacks.current = options;
-  });
-
-  const fetchPage = async (current: Visit, cursor: string) => {
-    const active = () => visit.current === current && current.signedIn();
-    if (!active() || current.inFlight || current.cursors.has(cursor)) return;
-    current.inFlight = true;
-    current.failure = undefined;
-    setRead({ visit: current.number, kind: "loading", cursor });
-    // Don't send even a synchronous loader if this visit is replaced in
-    // the same commit, for example by StrictMode's setup/cleanup check.
-    await Promise.resolve();
-    if (!active()) return;
-
-    const fail = (failure: Failure) => {
-      current.inFlight = false;
-      current.failure = failure;
-      setRead({ visit: current.number, kind: "failed", failure });
-      const unavailable = failure.kind === "unavailable" || failure.kind === "login";
-      if (unavailable) {
-        setAssets(undefined);
-        callbacks.current.onRetire?.();
-      }
-      callbacks.current.onError?.(failure.message, unavailable || assets === undefined);
-    };
-
-    let page: PhotoPage;
-    try {
-      page = await callbacks.current.load(cursor);
-      if (!active()) return;
-      // These lists don't all share a response validator. Don't interpret a
-      // malformed envelope as a successfully empty or terminal page.
-      if (
-        !Array.isArray(page?.items) ||
-        page.items.some((asset) => typeof asset?.id !== "string") ||
-        (page.next !== undefined && typeof page.next !== "string")
-      )
-        throw new APIError(0, "malformed_response");
-    } catch (error) {
-      if (active()) fail(failureOf(error, cursor, callbacks.current.errorDomain));
-      return;
-    }
-
-    // Cursors are opaque. An empty or overlapping page can still advance
-    // (e.g. a filtered picker), but a repeated cursor stops the automatic read.
-    if (page.next && (page.next === cursor || current.cursors.has(page.next))) {
-      fail(restartFailure(cursor));
-      return;
-    }
-    const accepted = page.items.filter((asset) => {
-      if (current.ids.has(asset.id)) return false;
-      current.ids.add(asset.id);
+// Query owns the pages. Their presentation can keep a ready thumbnail
+// across append, and is the fallback only while a fresh first page is pending
+// or failed transiently. It never supplies a cursor or a count.
+function present(accepted: Pages, epoch: number, old: Presentation | undefined): Presentation {
+  const prefix = old?.epoch === epoch && old.accepted.pages.every((page, i) => page === accepted.pages[i]);
+  const previous = prefix ? old.assets : undefined;
+  const ids = new Set(previous?.map((asset) => asset.id));
+  const added = accepted.pages.slice(prefix ? old.accepted.pages.length : 0).flatMap((page) =>
+    page.items.filter((asset) => {
+      if (ids.has(asset.id)) return false;
+      ids.add(asset.id);
       return true;
+    }),
+  );
+  const assets = previous ? (added.length ? [...previous, ...added] : previous) : added;
+  return { epoch, accepted, assets };
+}
+
+// listKey already keys the owning grid. A new epoch asks for the first page,
+// rather than refetching all of an InfiniteQuery's previously loaded pages.
+export function useAssetPages(options: Options) {
+  const [client] = useState(
+    () =>
+      new QueryClient({
+        defaultOptions: {
+          queries: {
+            gcTime: 0,
+            retry: false,
+            staleTime: Infinity,
+            refetchOnWindowFocus: false,
+            refetchOnReconnect: false,
+            networkMode: "always",
+          },
+        },
+      }),
+  );
+  const [requested, setRequested] = useState({ refreshKey: options.refreshKey, epoch: 0 });
+  const epoch = requested.epoch + Number(requested.refreshKey !== options.refreshKey);
+  if (epoch !== requested.epoch) setRequested({ refreshKey: options.refreshKey, epoch });
+
+  const scope = useMemo(() => ({ key: ["photos", "asset-pages", epoch] as const, signedIn: watchSession() }), [epoch]);
+  const read = useInfiniteQuery<PhotoPage, Error, Pages, typeof scope.key, string>(
+    {
+      queryKey: scope.key,
+      initialPageParam: "",
+      getNextPageParam: (page) => page.next || undefined,
+      queryFn: async ({ pageParam, signal }) => {
+        // A visit replaced before the subscription settles (including
+        // StrictMode) should not have sent even its first read.
+        await Promise.resolve();
+        signal.throwIfAborted();
+        if (!scope.signedIn()) throw new CancelledError({ revert: true });
+        const page = await options.load(pageParam, signal);
+        signal.throwIfAborted();
+        if (!scope.signedIn()) throw new CancelledError({ revert: true });
+        // Consumers include distinct search envelopes. Check the shared
+        // pagination fields before the result can masquerade as complete.
+        if (
+          !Array.isArray(page?.items) ||
+          page.items.some((asset) => typeof asset?.id !== "string") ||
+          (page.next !== undefined && typeof page.next !== "string")
+        )
+          throw new APIError(0, "malformed_response");
+        const used = client.getQueryData<Pages>(scope.key)?.pageParams;
+        if (page.next && (page.next === pageParam || used?.includes(page.next)))
+          throw new APIError(400, "invalid_cursor");
+        return page;
+      },
+    },
+    client,
+  );
+
+  const nextCursor = read.data?.pages.at(-1)?.next;
+  const signedIn = scope.signedIn();
+  const failure = useMemo(
+    () =>
+      signedIn && read.error && !read.isFetching
+        ? failureOf(read.error, nextCursor || "", options.errorDomain)
+        : undefined,
+    [read.error, read.isFetching, nextCursor, options.errorDomain, signedIn],
+  );
+  const unavailable = failure?.kind === "unavailable" || failure?.kind === "login";
+  const retired = unavailable || !signedIn;
+  const [display, setDisplay] = useState<Presentation>();
+  if (retired) {
+    if (display) setDisplay(undefined);
+  } else if (read.data && display?.accepted !== read.data) {
+    setDisplay(present(read.data, epoch, display));
+  }
+  const assets = retired ? undefined : display?.assets;
+  const setAssets = (update: (rows: PhotoAsset[] | undefined) => PhotoAsset[] | undefined) => {
+    if (!scope.signedIn()) return;
+    setDisplay((current) => {
+      if (!current) return current;
+      const assets = update(current.assets);
+      return assets && assets !== current.assets ? { ...current, assets } : current;
     });
-    current.cursors.add(cursor);
-    current.inFlight = false;
-    if (!cursor) setAssets(accepted);
-    else if (accepted.length) setAssets((value) => [...(value ?? []), ...accepted]);
-    setRead({ visit: current.number, kind: "ready", next: page.next });
-    callbacks.current.onPage?.(page, !cursor);
   };
 
-  const startOver = () => {
-    const next: Visit = { number: ++sequence.current, signedIn: watchSession(), cursors: new Set(), ids: new Set() };
-    visit.current = next;
-    void fetchPage(next, "");
-  };
-  const refresh = useEffectEvent(startOver);
-  useLayoutEffect(() => {
-    refresh();
-    return () => {
-      visit.current = undefined;
-    };
-  }, [options.refreshKey]);
+  const lastPageNotice = useRef<{ epoch: number; count: number }>(undefined);
+  const lastFailureNotice = useRef<Failure>(undefined);
+  const pageAccepted = useEffectEvent((page: PhotoPage, first: boolean) => options.onPage?.(page, first));
+  const readFailed = useEffectEvent((failure: Failure, unavailable: boolean) => {
+    if (unavailable) options.onRetire?.();
+    options.onError?.(failure.message, unavailable || assets === undefined);
+  });
+  useEffect(() => {
+    if (!read.data || retired || !scope.signedIn()) return;
+    const notified = lastPageNotice.current;
+    const start = notified?.epoch === epoch ? notified.count : 0;
+    const pages = read.data.pages;
+    lastPageNotice.current = { epoch, count: pages.length };
+    for (let i = start; i < pages.length; i++) pageAccepted(pages[i], i === 0);
+  }, [read.data, retired, epoch, scope]);
+  useEffect(() => {
+    if (!failure || lastFailureNotice.current === failure || !scope.signedIn()) return;
+    lastFailureNotice.current = failure;
+    readFailed(failure, unavailable);
+  }, [failure, unavailable, scope]);
 
-  const failure = read.kind === "failed" ? read.failure : undefined;
+  const loadNext = () => {
+    if (scope.signedIn()) void read.fetchNextPage({ cancelRefetch: false });
+  };
   const retry =
     failure && failure.kind !== "login"
       ? () => {
-          const current = visit.current;
-          if (!current || !current.signedIn() || current.failure !== failure) return;
-          if (failure.kind === "retry") void fetchPage(current, failure.cursor);
-          else startOver();
+          if (!scope.signedIn()) return;
+          if (failure.kind !== "retry") setRequested({ refreshKey: options.refreshKey, epoch: epoch + 1 });
+          else if (failure.cursor) loadNext();
+          else void read.refetch({ cancelRefetch: false });
         }
       : undefined;
-  const next = read.kind === "ready" ? read.next : undefined;
-  const loadNext = () => {
-    const current = visit.current;
-    if (next && current && !current.failure) void fetchPage(current, next);
-  };
-  const cursor = next ?? (read.kind === "loading" ? read.cursor : failure?.cursor);
-  // Empty/overlapping pages may not change the virtual range otherwise.
-  const footer = assets !== undefined && cursor ? `more:${read.visit}:${JSON.stringify(cursor)}` : undefined;
-  const refreshing = read.kind === "loading" && !read.cursor && assets !== undefined;
   return {
     assets,
     setAssets,
-    complete: read.kind === "ready" && !next,
-    footer,
-    refreshing,
+    complete: !failure && !retired && Boolean(read.data) && !nextCursor,
+    // Empty or overlapping pages can advance without changing any visible row.
+    footer: assets !== undefined && nextCursor ? `more:${epoch}:${JSON.stringify(nextCursor)}` : undefined,
+    refreshing: read.isFetching && !read.data && assets !== undefined,
     failure,
     retry,
-    next,
+    next: !read.isFetching && !failure && !retired ? nextCursor : undefined,
     loadNext,
   };
 }
