@@ -231,6 +231,43 @@ export function sortTracks(tracks: Track[], sort: SongSort, descending = false):
   return descending ? sorted.reverse() : sorted;
 }
 
+interface FoldedField {
+  raw: string;
+  value: string;
+  han: boolean | undefined;
+}
+
+type FoldSearchField = (text?: string) => FoldedField | undefined;
+const fieldFoldCountLimit = 32_768;
+const fieldFoldUnitLimit = 1_048_576;
+let searchFieldFolds: WeakMap<LibraryIndex, FoldSearchField> | undefined;
+
+// Only a nonempty search prepares text, and only the current library index
+// owns its folds. A full cache keeps its entries and folds misses normally;
+// a scan larger than the budget cannot churn the entire cache on each query.
+function foldFieldsFor(index: LibraryIndex): FoldSearchField {
+  const indexes = (searchFieldFolds ??= new WeakMap());
+  const existing = indexes.get(index);
+  if (existing) return existing;
+  const fields = new Map<string, FoldedField>();
+  let units = 0;
+  const fold: FoldSearchField = (text) => {
+    if (!text) return undefined;
+    const cached = fields.get(text);
+    if (cached) return cached;
+    const value = normalize(text);
+    const field: FoldedField = { raw: text, value: value === text ? text : value, han: undefined };
+    const added = text.length + value.length;
+    if (fields.size < fieldFoldCountLimit && added <= fieldFoldUnitLimit - units) {
+      fields.set(text, field);
+      units += added;
+    }
+    return field;
+  };
+  indexes.set(index, fold);
+  return fold;
+}
+
 // PinyinMatch tells whether Hanzi text matches a pinyin query such as "zjl"
 // or "zhoujielun"; search loads it on first use.
 export type PinyinMatch = (text: string, query: string) => boolean;
@@ -249,14 +286,21 @@ export function canMatchPinyin(rawQuery: string): boolean {
   return searchTerms(rawQuery).words.some((word) => pinyinText.test(word));
 }
 
-// matchScore ranks how well text matches a query: 0 is no match.
-function matchScore(text: string | undefined, query: string, pinyin?: PinyinMatch): number {
-  if (!text) return 0;
-  const value = normalize(text);
-  if (value === query) return 4;
-  if (value.startsWith(query)) return 3;
-  if (value.includes(query)) return 2;
-  if (pinyin && pinyinText.test(query) && hasHan(text) && pinyin(text, query.replace(/\s+/g, ""))) return 1;
+interface SearchTerm {
+  text: string;
+  romanized?: string;
+}
+
+// A folded field keeps the original spelling for pinyin. Even the Han check
+// uses the original text, not the normalized compatibility characters.
+function matchScore(field: FoldedField | undefined, term: SearchTerm, pinyin?: PinyinMatch): number {
+  if (!field) return 0;
+  const { value } = field;
+  if (value === term.text) return 4;
+  if (value.startsWith(term.text)) return 3;
+  if (value.includes(term.text)) return 2;
+  if (term.romanized !== undefined && (field.han ??= hasHan(field.raw)) && pinyin?.(field.raw, term.romanized))
+    return 1;
   return 0;
 }
 
@@ -271,42 +315,63 @@ export interface SearchResults {
 export function search(index: LibraryIndex, rawQuery: string, pinyin?: PinyinMatch): SearchResults {
   const { query, words } = searchTerms(rawQuery);
   if (!query) return { tracks: [], albums: [], artists: [] };
-  const scoreAll = (fields: Array<string | undefined>, weights: number[]) => {
+  const prepare = (text: string): SearchTerm => ({
+    text,
+    romanized: pinyin && pinyinText.test(text) ? text.replace(/\s+/g, "") : undefined,
+  });
+  const terms = words.map(prepare);
+  const whole = pinyin && terms.length > 1 ? prepare(query) : undefined;
+  const fold = foldFieldsFor(index);
+  const scoreAll = (title?: string, credit?: string, album?: string) => {
+    const heading = fold(title),
+      artist = fold(credit),
+      collection = fold(album);
     let total = 0;
-    for (const word of words) {
-      let best = 0;
-      fields.forEach((field, position) => {
-        best = Math.max(best, matchScore(field, word, pinyin) * weights[position]);
-      });
+    for (const term of terms) {
+      const best = Math.max(
+        matchScore(heading, term, pinyin) * 3,
+        matchScore(artist, term, pinyin) * 2,
+        matchScore(collection, term, pinyin),
+      );
       if (!best) {
         // A whole query in pinyin may span words: "zhou jie lun".
-        if (words.length > 1 && pinyin && fields.some((field) => matchScore(field, query, pinyin))) return 1;
+        if (
+          whole &&
+          (matchScore(heading, whole, pinyin) ||
+            matchScore(artist, whole, pinyin) ||
+            matchScore(collection, whole, pinyin))
+        )
+          return 1;
         return 0;
       }
       total += best;
     }
     return total;
   };
-  const rank = <T>(items: T[], score: (item: T) => number, name: (item: T) => string) =>
-    items
-      .map((item) => ({ item, score: score(item) }))
-      .filter((entry) => entry.score > 0)
+  const rank = <T>(items: T[], score: (item: T) => number, name: (item: T) => string) => {
+    const matched: Array<{ item: T; score: number }> = [];
+    for (const item of items) {
+      const value = score(item);
+      if (value > 0) matched.push({ item, score: value });
+    }
+    return matched
       .sort((left, right) => right.score - left.score || compareText(name(left.item), name(right.item)))
       .map((entry) => entry.item);
+  };
   return {
     tracks: rank(
       index.tracks,
-      (track) => scoreAll([track.title, artistLine(track), track.album], [3, 2, 1]),
+      (track) => scoreAll(track.title, artistLine(track), track.album),
       (track) => track.title,
     ),
     albums: rank(
-      index.albums.filter((album) => album.id !== "album:unknown"),
-      (album) => scoreAll([album.title, album.artist], [3, 2]),
+      index.albums,
+      (album) => (album.id === "album:unknown" ? 0 : scoreAll(album.title, album.artist)),
       (album) => album.title,
     ),
     artists: rank(
       index.artists,
-      (artist) => scoreAll([artist.name], [3]),
+      (artist) => scoreAll(artist.name),
       (artist) => artist.name,
     ),
   };
