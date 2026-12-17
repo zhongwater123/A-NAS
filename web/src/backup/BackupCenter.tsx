@@ -445,7 +445,7 @@ export function BackupCenter({
             <div className={styles.bkPageScroll}>
               {page === "overview" && <OverviewPage />}
               {page === "snapshots" && <SnapshotsPage />}
-              {page === "find" && <FindPage />}
+              {page === "find" && <FindPage shown={shown} queryClient={client} />}
               {page === "schedules" && <SchedulesPage />}
               {page === "external" && <ExternalPage />}
             </div>
