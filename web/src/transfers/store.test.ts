@@ -209,6 +209,155 @@ describe("the upload queue", () => {
     expect(tus.uploads).toHaveLength(4);
   });
 
+  it.each(["batch", "all"])("publishes one complete queue per %s control, including new starts", async (scope) => {
+    const files = Array.from({ length: 64 }, (_, i) => ({ file: file(`f${i}`), directories: ["A", "B"] }));
+    const batch = store.enqueue(files, target);
+    const before = store.getSnapshot().uploads;
+    const seen: string[][] = [];
+    const stop = store.subscribe(() => seen.push(phases()));
+    const pause = () => (scope === "all" ? store.pauseAll() : store.pauseBatch(batch));
+    const resume = () => (scope === "all" ? store.resumeAll() : store.resumeBatch(batch));
+    pause();
+    pause();
+    expect(seen).toHaveLength(1);
+    expect(seen[0]).toEqual(Array(64).fill("paused"));
+    expect(tus.uploads.map((upload) => upload.aborted)).toEqual([1, 1, 1]);
+    expect(before[0].phase).toBe("running");
+    expect(before[3].phase).toBe("queued");
+
+    resume();
+    resume();
+    expect(seen).toHaveLength(2);
+    expect(seen[1]).toEqual(before.map((upload) => upload.phase));
+    expect(tus.uploads.slice(3).map((upload) => upload.file.name)).toEqual(["f0", "f1", "f2"]);
+    expect(tus.uploads[3].options.metadata.relativePath).toBe("A/B");
+    expect(store.getSnapshot().uploads[3].file).toBe(files[3].file);
+
+    const settled = before.map(({ key }) => store.settled(key));
+    store.cancelBatch(batch);
+    store.cancelBatch(batch);
+    stop();
+    expect(seen).toHaveLength(3);
+    expect(seen[2]).toEqual(Array(64).fill("canceled"));
+    expect(tus.uploads.map((upload) => upload.aborted)).toEqual(Array(6).fill(1));
+    expect((await Promise.all(settled)).map((upload) => upload?.phase)).toEqual(Array(64).fill("canceled"));
+  });
+
+  it("fills freed slots from other batches and keeps each known upload pending until its own receipt", async () => {
+    listed = ["a", "b"].map((id) => transfer({ id, direction: "upload", state: "running", finishedAt: undefined }));
+    const batch = store.enqueue([{ file: file("a") }, { file: file("b") }], target);
+    store.enqueue(
+      ["c", "d", "e", "f"].map((name) => ({ file: file(name) })),
+      target,
+    );
+    tus.uploads[0].created("a");
+    tus.uploads[1].created("b");
+    const before = store.getSnapshot().uploads;
+    const seen: string[][] = [];
+    const stop = store.subscribe(() => seen.push(phases()));
+    store.pauseBatch(batch);
+    store.pauseBatch(batch);
+    expect(seen).toEqual([["paused", "paused", "running", "running", "running", "queued"]]);
+    expect(store.getSnapshot().uploads[2]).toBe(before[2]);
+    expect(tus.uploads.map((upload) => upload.file.name)).toEqual(["a", "b", "c", "d", "e"]);
+    stop();
+    await vi.waitFor(() => expect(calls).toHaveLength(2));
+    store.resumeBatch(batch);
+    expect(phases().slice(0, 2)).toEqual(["queued", "queued"]);
+    tus.uploads[2].options.onSuccess();
+    expect(tus.uploads[5].options).toMatchObject({ endpoint: null, uploadUrl: "/api/v1/uploads/a" });
+    store.cancelBatch(batch);
+    store.cancelBatch(batch);
+    expect(phases()).toEqual(["canceling", "canceling", "completed", "running", "running", "running"]);
+    await vi.waitFor(() => expect(phases().slice(0, 2)).toEqual(["canceled", "canceled"]));
+    expect(calls.map((call) => call.path).sort()).toEqual([
+      "/api/v1/transfers/a/cancel",
+      "/api/v1/transfers/a/pause",
+      "/api/v1/transfers/b/cancel",
+      "/api/v1/transfers/b/pause",
+    ]);
+  });
+
+  it("does not let stopped attempts update or finish their replacement", async () => {
+    const batch = store.enqueue([{ file: file("a") }], target);
+    const old = tus.uploads[0];
+    const preparing = old.options.onBeforeRequest({
+      getMethod: () => "POST",
+      getURL: () => "/api/v1/uploads",
+      setHeader: vi.fn(),
+    });
+    store.pauseBatch(batch);
+    store.resumeBatch(batch);
+    await expect(preparing).rejects.toThrow("Upload stopped");
+    const current = tus.uploads[1];
+    current.created("new");
+    old.created("old");
+    old.options.onProgress(8);
+    old.options.onSuccess();
+    expect(old.fail("PATCH", 503)).toBe(false);
+    expect(store.getSnapshot().uploads[0]).toMatchObject({ phase: "running", transferId: "new", transferred: 0 });
+    store.cancelBatch(batch);
+    expect(current.aborted).toBe(1);
+  });
+
+  it("resumes only paused files globally, and only recoverable failures in a batch", async () => {
+    const batch = store.enqueue(
+      [{ file: file("empty", 0) }, { file: file("terminal") }, { file: file("retry") }, { file: file("pause") }],
+      target,
+    );
+    tus.uploads[1].created("terminal");
+    tus.uploads[1].fail("HEAD", 423, "", "failed");
+    tus.uploads[2].fail("POST", 400);
+    const reopened = store.reopened(store.getSnapshot().uploads[2].key);
+    store.pauseAll();
+    expect(phases()).toEqual(["running", "failed", "failed", "paused"]);
+    tus.uploads[0].fail("POST", 423, "upload_receipt_pending");
+    store.resumeAll();
+    expect(phases()).toEqual(["failed", "failed", "failed", "running"]);
+    store.resumeBatch(batch);
+    expect(await reopened).toBe(true);
+    expect(phases()).toEqual(["failed", "failed", "running", "running"]);
+    store.cancelBatch(batch);
+    expect(phases()).toEqual(["failed", "failed", "canceled", "canceled"]);
+    expect(tus.uploads.slice(4).map((upload) => upload.file.name)).toEqual(["pause", "retry"]);
+    expect(calls).toEqual([]);
+  });
+
+  it("follows the same files when dismissing an earlier record shifts their rows", async () => {
+    store.enqueue(
+      ["first", "second", "third"].map((name) => ({ file: file(name) })),
+      target,
+    );
+    const [first, second, third] = store.getSnapshot().uploads;
+    store.cancel(first.key);
+    tus.uploads[1].fail("POST", 400);
+    const gone = store.reopened(first.key);
+    const reopened = store.reopened(second.key);
+    const settled = store.settled(third.key);
+    store.dismiss(first.key);
+    expect(await gone).toBe(false);
+    store.cancel(third.key);
+    store.dismiss(second.key);
+    expect(await reopened).toBe(false);
+    expect(await settled).toMatchObject({ key: third.key, phase: "canceled" });
+  });
+
+  it("runs a destination follow-up once without resending the file or blocking a newly queued upload", () => {
+    const batch = store.enqueue([{ file: file("photo") }], {
+      ...target,
+      destination: { endpoint: "/api/v1/photos/uploads", metadata: { libraryId: "library:mine" } },
+    });
+    const [photo] = store.getSnapshot().uploads;
+    tus.uploads[0].options.onSuccess();
+    const redo = vi.fn(() => store.enqueue([{ file: file("next") }], target));
+    store.refuse(photo.key, { code: "photos_unavailable", message: "" }, "相册服务暂时不可用", false, redo);
+    store.resumeBatch(batch);
+    store.resumeBatch(batch);
+    expect(redo).toHaveBeenCalledOnce();
+    expect(phases()).toEqual(["completed", "running"]);
+    expect(tus.uploads.map((upload) => upload.file.name)).toEqual(["photo", "next"]);
+  });
+
   it("asks once about taken names and remembers the answer for the batch", () => {
     const batch = store.enqueue([{ file: file("a.jpg") }, { file: file("b.jpg") }], target);
     tus.uploads[0].fail("POST", 409, "name_conflict");

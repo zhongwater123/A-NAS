@@ -54,6 +54,40 @@ it("does not replay a committed upload after a lost PATCH reply and history remo
   }
 });
 
+it("sends only the current attempt after a batch pause and resume during tus preparation", async () => {
+  const store = new TransferStore();
+  const requests: string[] = [];
+  server.use(
+    ...transfersHandlers().handlers,
+    http.post("*/api/v1/uploads", () => {
+      requests.push("POST");
+      return new HttpResponse(null, {
+        status: 201,
+        headers: { Location: "/api/v1/uploads/current", "Tus-Resumable": "1.0.0" },
+      });
+    }),
+    http.patch("*/api/v1/uploads/current", () => {
+      requests.push("PATCH");
+      return new HttpResponse(null, { status: 204, headers: { "Upload-Offset": "5", "Tus-Resumable": "1.0.0" } });
+    }),
+  );
+  try {
+    store.attach("user:alice");
+    const batch = store.enqueue([{ file: new File(["hello"], "a.txt") }], {
+      spaceId: "space:shared",
+      spaceKind: "shared",
+      parentId: "",
+      folders: [],
+    });
+    store.pauseBatch(batch);
+    store.resumeBatch(batch);
+    await waitFor(() => expect(store.getSnapshot().uploads[0].phase).toBe("completed"));
+    expect(requests).toEqual(["POST", "PATCH"]);
+  } finally {
+    store.reset();
+  }
+});
+
 // An upload is a write like any other, though tus-js-client sends it and not
 // the API client: one that a step of VNAS starts waits for the member.
 it.each([

@@ -20,6 +20,8 @@ import {
 } from "./api";
 import { RateMeter } from "./meter";
 
+type UploadControl = "pause" | "resume" | "cancel";
+
 export type ConflictPolicy = "ask" | "rename" | "replace";
 export type ConflictChoice = "skip" | "rename" | "replace";
 export type UploadPhase =
@@ -454,27 +456,11 @@ export class TransferStore {
   }
 
   pause(key: string) {
-    const upload = this.find(key);
-    if (!upload || sendingEmptyFile(upload) || !["queued", "running", "waiting"].includes(upload.phase)) return;
-    this.stop(key);
-    this.update(key, { phase: "paused", speed: 0, hold: undefined });
-    if (upload.transferId && !upload.target.destination) void pauseTransfer(upload.transferId).catch(() => undefined);
-    this.schedule();
+    this.control("pause", (upload) => upload.key === key);
   }
 
   resume(key: string) {
-    const upload = this.find(key);
-    if (!upload || !["paused", "failed", "waiting"].includes(upload.phase)) return;
-    if (upload.refused?.lasting || unknownOutcome(upload) || hasFailedReceipt(upload)) return;
-    const redo = upload.phase === "failed" ? this.redos.get(key) : undefined;
-    if (redo) {
-      this.redos.delete(key);
-      this.update(key, { phase: "completed", error: undefined, refused: undefined, finishedAt: Date.now() });
-      redo();
-      return;
-    }
-    this.update(key, { phase: "queued", error: undefined, hold: undefined, refused: undefined });
-    this.schedule();
+    this.control("resume", (upload) => upload.key === key);
   }
 
   // refuse fails a sent file its destination would not take, as the photo
@@ -516,32 +502,7 @@ export class TransferStore {
   }
 
   cancel(key: string) {
-    const upload = this.find(key);
-    if (!upload || !unfinishedPhases.concat("failed").includes(upload.phase)) return;
-    if (upload.phase === "canceling" || hasFailedReceipt(upload) || unknownOutcome(upload)) return;
-    this.redos.delete(key);
-    this.stop(key);
-    if (sendingEmptyFile(upload)) {
-      this.update(key, {
-        phase: "failed",
-        speed: 0,
-        error: { code: "upload_creation_unconfirmed", message: "creation interrupted" },
-      });
-      this.schedule();
-      return;
-    }
-    const waitForNAS = Boolean(upload.transferId && !upload.target.destination);
-    this.update(key, {
-      phase: waitForNAS ? "canceling" : "canceled",
-      cancelUnconfirmed: undefined,
-      speed: 0,
-      hold: undefined,
-      finishedAt: waitForNAS ? undefined : Date.now(),
-    });
-    const destination = upload.target.destination;
-    if (upload.transferId && destination) void terminate(uploadAddress(destination, upload.transferId));
-    else if (upload.transferId) void this.settleCancellation(upload, upload.transferId, "cancel");
-    this.schedule();
+    this.control("cancel", (upload) => upload.key === key);
   }
 
   // A manual check reads the receipt without sending another cancellation.
@@ -623,66 +584,137 @@ export class TransferStore {
   // settled resolves once an upload has completed, failed, been canceled or
   // skipped, or is gone; a retry makes it unsettled again.
   settled(key: string): Promise<LocalUpload | undefined> {
-    return new Promise((resolve) => {
-      const check = () => {
-        const upload = this.find(key);
-        if (upload && !settledPhases.includes(upload.phase)) return false;
-        resolve(upload);
-        return true;
-      };
-      if (check()) return;
-      const stop = this.subscribe(() => {
-        if (check()) stop();
-      });
-    });
+    return new Promise((resolve) => this.followPhase(key, "settled", resolve));
   }
 
   // reopened resolves true once a settled upload is sent again, as a retry
   // in the transfer center does, and false once it is gone.
   reopened(key: string): Promise<boolean> {
-    return new Promise((resolve) => {
-      const check = () => {
-        const upload = this.find(key);
-        if (upload && settledPhases.includes(upload.phase)) return false;
-        resolve(Boolean(upload));
-        return true;
-      };
-      if (check()) return;
-      const stop = this.subscribe(() => {
-        if (check()) stop();
-      });
+    return new Promise((resolve) => this.followPhase(key, "reopened", (upload) => resolve(Boolean(upload))));
+  }
+
+  // A photo batch can have a follower per file. State changes preserve row
+  // order; check the key before reusing a position in case history shrank.
+  private followPhase(key: string, when: "settled" | "reopened", done: (upload?: LocalUpload) => void) {
+    let index = -1;
+    const check = () => {
+      const { uploads } = this.snapshot;
+      if (uploads[index]?.key !== key) index = uploads.findIndex((upload) => upload.key === key);
+      const upload = uploads[index];
+      if (upload && settledPhases.includes(upload.phase) !== (when === "settled")) return false;
+      done(upload);
+      return true;
+    };
+    if (check()) return;
+    const stop = this.subscribe(() => {
+      if (check()) stop();
     });
   }
 
-  // together changes several uploads and only then lets queued files start.
-  // Stopping them one by one would start the next queued file each time and
-  // stop it in the same tick, which tus-js-client does not notice: it clears
-  // the abort just before it sends, so the whole file would still go up.
-  private changing = false;
-  private together(uploads: LocalUpload[], change: (key: string) => void) {
-    this.changing = true;
-    try {
-      for (const upload of uploads) change(upload.key);
-    } finally {
-      this.changing = false;
-    }
-    this.schedule();
-  }
-
   pauseBatch(batch: string) {
-    this.together(this.batchUploads(batch), (key) => this.pause(key));
+    this.control("pause", (upload) => upload.batch === batch);
   }
   resumeBatch(batch: string) {
-    for (const upload of this.batchUploads(batch)) this.resume(upload.key);
+    this.control("resume", (upload) => upload.batch === batch);
   }
   cancelBatch(batch: string) {
-    this.together(this.batchUploads(batch), (key) => this.cancel(key));
+    this.control("cancel", (upload) => upload.batch === batch);
   }
   pauseAll() {
-    this.together(this.snapshot.uploads, (key) => this.pause(key));
+    this.control("pause", () => true);
   }
   resumeAll() {
-    for (const upload of this.snapshot.uploads) if (upload.phase === "paused") this.resume(upload.key);
+    this.control("resume", (upload) => upload.phase === "paused");
+  }
+
+  // Change every selected row before filling any slots. Starting a queued
+  // file just to stop it in this same tick can still send it with tus.
+  // Include the new starts in the same notification, not one per file.
+  private controlling?: "changing" | "starting";
+  private get changing() {
+    return this.controlling === "changing";
+  }
+  private control(action: UploadControl, selected: (upload: LocalUpload) => boolean) {
+    const after: (() => void)[] = [];
+    let changed = false;
+    let schedule = false;
+    const uploads = this.snapshot.uploads.map((upload) => {
+      if (!selected(upload)) return upload;
+      const change = this.controlChange(upload, action, after);
+      if (!change) return upload;
+      changed = true;
+      if (change.phase !== "completed") schedule = true;
+      return { ...upload, ...change };
+    });
+    if (!changed) return;
+    const outer = this.controlling;
+    const signal = this.following.signal;
+    this.controlling = "changing";
+    try {
+      this.set({ uploads });
+      for (const effect of after) {
+        if (signal.aborted) break;
+        effect();
+      }
+      // A destination retry may itself enqueue work.
+      if (!outer && (schedule || this.snapshot.uploads !== uploads)) {
+        this.controlling = "starting";
+        this.schedule();
+      }
+    } finally {
+      this.controlling = outer;
+      if (!outer) this.notify();
+    }
+  }
+
+  // Single and bulk controls have the same eligibility and side effects.
+  // Stop the current attempt now; send requests and run destination retries
+  // only after the new phases are visible to their callbacks.
+  private controlChange(
+    upload: LocalUpload,
+    action: UploadControl,
+    after: (() => void)[],
+  ): Partial<LocalUpload> | undefined {
+    const { key, phase, transferId } = upload;
+    if (action === "pause") {
+      if (sendingEmptyFile(upload) || !["queued", "running", "waiting"].includes(phase)) return;
+      this.stop(key);
+      if (transferId && !upload.target.destination)
+        after.push(() => void pauseTransfer(transferId).catch(() => undefined));
+      return { phase: "paused", speed: 0, hold: undefined };
+    }
+    if (unknownOutcome(upload) || hasFailedReceipt(upload)) return;
+    if (action === "resume") {
+      if (upload.refused?.lasting || !["paused", "failed", "waiting"].includes(phase)) return;
+      const redo = phase === "failed" ? this.redos.get(key) : undefined;
+      if (redo) {
+        this.redos.delete(key);
+        after.push(redo);
+        return { phase: "completed", error: undefined, refused: undefined, finishedAt: Date.now() };
+      }
+      return { phase: "queued", error: undefined, hold: undefined, refused: undefined };
+    }
+    if (phase === "canceling" || !(unfinishedPhases.includes(phase) || phase === "failed")) return;
+    this.redos.delete(key);
+    this.stop(key);
+    if (sendingEmptyFile(upload)) {
+      return {
+        phase: "failed",
+        speed: 0,
+        error: { code: "upload_creation_unconfirmed", message: "creation interrupted" },
+      };
+    }
+    const destination = upload.target.destination;
+    if (transferId && destination) after.push(() => void terminate(uploadAddress(destination, transferId)));
+    else if (transferId) after.push(() => void this.settleCancellation(upload, transferId, "cancel"));
+    const waitForNAS = Boolean(transferId && !destination);
+    return {
+      phase: waitForNAS ? "canceling" : "canceled",
+      cancelUnconfirmed: undefined,
+      speed: 0,
+      hold: undefined,
+      finishedAt: waitForNAS ? undefined : Date.now(),
+    };
   }
 
   // resolveConflicts answers the name conflicts of a batch; with remember
@@ -1019,10 +1051,15 @@ export class TransferStore {
       // the upload is the write a VNAS step may have to ask the member about
       // (a conflict answered with 替换); its parts follow from it.
       onBeforeRequest: async (request) => {
+        if (!current()) throw new Error("Upload stopped");
         for (const [name, value] of Object.entries(csrfHeader(request.getMethod()))) request.setHeader(name, value);
-        if (request.getMethod() === "POST") await passWriteGate("POST", request.getURL());
+        if (request.getMethod() === "POST") {
+          await passWriteGate("POST", request.getURL());
+          if (!current()) throw new Error("Upload stopped");
+        }
       },
       onUploadUrlAvailable: () => {
+        if (!current()) return;
         const id = upload.url ? decodeURIComponent(upload.url.slice(upload.url.lastIndexOf("/") + 1)) : "";
         // tus-js-client falls back to POST inside its HEAD handler when
         // endpoint is set. Once created, only this URL may be retried.
@@ -1032,11 +1069,20 @@ export class TransferStore {
         }
         if (id && id !== this.find(task.key)?.transferId) this.update(task.key, { transferId: id });
       },
-      onProgress: (sent) => this.progress(task.key, sent),
-      onShouldRetry: (error) => retryable(classifyUploadError(error, task)),
-      onError: (error) => this.failed(task.key, error),
-      onSuccess: () => this.succeeded(task.key),
+      onProgress: (sent) => {
+        if (current()) this.progress(task.key, sent);
+      },
+      onShouldRetry: (error) => current() && retryable(classifyUploadError(error, task)),
+      onError: (error) => {
+        if (current()) this.failed(task.key, error);
+      },
+      onSuccess: () => {
+        if (current()) this.succeeded(task.key);
+      },
     });
+    // A quick stop and resume reuses the key, not the tus attempt. The old
+    // instance may still be preparing its file or waiting at the write gate.
+    const current = () => this.running.get(task.key) === upload;
     this.running.set(task.key, upload);
     upload.start();
   }
@@ -1348,6 +1394,11 @@ export class TransferStore {
   // set replaces the snapshot; progress is announced at most every 150 ms.
   private set(change: Partial<TransferSnapshot>, immediate = true) {
     this.snapshot = { ...this.snapshot, ...change };
+    if (this.controlling) return;
+    this.notify(immediate);
+  }
+
+  private notify(immediate = true) {
     if (immediate) {
       clearTimeout(this.emitTimer);
       this.emitTimer = undefined;
