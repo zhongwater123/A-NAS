@@ -35,6 +35,7 @@ import { loadPinyin } from "../music/pinyin";
 import { displayName } from "../people/people";
 import { hasNewVersion, useSystemUpdate, waitsForRestart } from "../systemupdate/status";
 import { useToasts } from "../ui/feedback";
+import { useWindowShown } from "../ui/useWindowShown";
 import { AccountSection } from "./AccountSection";
 import { AssistantSection } from "./AssistantSection";
 import { EinkSection } from "./EinkSection";
@@ -44,7 +45,7 @@ import { NetworkSection } from "./NetworkSection";
 import { OverviewSection } from "./OverviewSection";
 import { PersonalizationSection } from "./PersonalizationSection";
 import { Avatar, type SettingsKit, SettingsKitContext } from "./parts";
-import { StorageSection, useVolumes } from "./StorageSection";
+import { StorageSection } from "./StorageSection";
 import { SystemUpdateSection } from "./SystemUpdateSection";
 import { type SearchEntry, searchEntries, searchSettings } from "./search";
 // After the sections' stylesheets, which these rules follow.
@@ -55,6 +56,7 @@ import { TerminalSection } from "./TerminalSection";
 import { TaskManagerSection } from "./taskmanager/TaskManagerSection";
 import type { SessionStatus } from "./terminal";
 import { UsersSection } from "./UsersSection";
+import { useVolumes } from "./useVolumes";
 import { WebSearchSection } from "./WebSearchSection";
 
 export type SettingsSection =
@@ -146,7 +148,6 @@ export function SettingsPanel({
   // "登录记录" in My account opens the logs on sign-ins.
   const [logsPreset, setLogsPreset] = useState<LogsPreset>();
   const planFlow = useStoragePlan(storagePlan);
-  const volumes = useVolumes(planFlow.plan?.state);
   // A new version is marked in the sidebar and listed in the overview.
   const { status, error: updateReadError } = useSystemUpdate(isAdmin);
   const update = updateReadError !== undefined && hasNewVersion(status) ? undefined : status;
@@ -175,6 +176,12 @@ export function SettingsPanel({
   };
 
   const shell = useRef<HTMLDivElement>(null);
+  const shown = useWindowShown(shell);
+  const volumes = useVolumes(
+    planFlow.plan,
+    session,
+    shown && pane === "page" && (current === "overview" || current === "storage"),
+  );
   const main = useRef<HTMLDivElement>(null);
   const { toast, element: toasts } = useToasts();
   const kit = useMemo<SettingsKit>(
