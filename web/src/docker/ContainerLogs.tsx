@@ -1,12 +1,12 @@
+import { isCancelledError, skipToken, useQuery } from "@tanstack/react-query";
 import { CircleAlert, Download, RefreshCw, Search, X } from "lucide-react";
-import { ReactNode, useCallback, useEffect, useEffectEvent, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { ReactNode, useLayoutEffect, useMemo, useRef, useState } from "react";
 
-import { watchSession } from "../api/client";
 import { ContainerLogLine, ContainerSummary, readContainerLogs } from "./api";
 import styles from "./docker.module.css";
 import { formatClock } from "./model";
 import { IconAction } from "./parts";
-import type { DockerReadWindow } from "./readWindow";
+import { type DockerReadWindow, readWhileShown, useDockerQueryClient } from "./readWindow";
 
 export const logFollowInterval = 3_000;
 const tailOptions = [200, 500];
@@ -18,73 +18,60 @@ export function ContainerLogs({
   item: ContainerSummary;
   readWindow: DockerReadWindow;
 }) {
-  const [lines, setLines] = useState<ContainerLogLine[]>();
-  const [failure, setFailure] = useState<string>();
-  const [loading, setLoading] = useState(true);
   const [tail, setTail] = useState(tailOptions[0]);
   // A stopped container writes nothing new, so following starts off for it.
   const [follow, setFollow] = useState(item.state === "running");
   const [query, setQuery] = useState("");
-  const [updatedAt, setUpdatedAt] = useState<number>();
   const body = useRef<HTMLDivElement>(null);
   // Whether the view sticks to the newest line; scrolling up to read releases it.
   const pinned = useRef(true);
-  const active = useRef<AbortController | undefined>(undefined);
-
-  const scope = useMemo(() => ({ id: item.id, tail }), [item.id, tail]);
-  const settled = useRef<typeof scope | undefined>(undefined);
-  const cancel = useCallback(() => {
-    const previous = active.current;
-    active.current = undefined;
-    previous?.abort();
-  }, []);
-
-  const load = useCallback(async () => {
-    if (!canRead()) return;
-    cancel();
-    const controller = new AbortController();
-    active.current = controller;
-    const signedIn = watchSession();
-    const owns = () => active.current === controller && canRead() && signedIn();
-    setLoading(true);
-    try {
-      const read = await readContainerLogs(scope.id, scope.tail, controller.signal);
-      if (!owns()) return;
-      settled.current = scope;
-      setLines(read);
-      setFailure(undefined);
-      setUpdatedAt(Date.now());
-    } catch (error) {
-      if (!owns() || (error instanceof DOMException && error.name === "AbortError")) return;
-      settled.current = scope;
-      setFailure("无法读取日志");
-    } finally {
-      if (active.current === controller) {
-        active.current = undefined;
-        setLoading(false);
-      }
-    }
-  }, [canRead, cancel, scope]);
-
-  const resume = useEffectEvent(() => {
-    if (active.current) return;
-    // An initial read (also for stopped containers) or changed tail still
-    // needs its result. A settled, manually paused view stays as it was.
-    if (follow || settled.current !== scope) void load();
-    else setLoading(false);
-  });
-  useLayoutEffect(() => cancel, [cancel, scope, shown]);
-  useEffect(() => {
-    if (shown && canRead()) resume();
-  }, [shown, canRead, scope]);
-  useEffect(() => {
-    if (!shown || !follow) return;
-    const timer = window.setInterval(() => {
-      // A slow read is left to finish instead of starting it over.
-      if (!active.current) void load();
-    }, logFollowInterval);
-    return () => window.clearInterval(timer);
-  }, [shown, follow, load]);
+  const client = useDockerQueryClient();
+  const key = useMemo(() => ["docker", "logs", item.id, tail] as const, [item.id, tail]);
+  const confirmedKey = ["docker", "last-logs", item.id] as const;
+  const confirmed = useQuery<{ lines: ContainerLogLine[]; at: number }>(
+    {
+      queryKey: confirmedKey,
+      queryFn: skipToken,
+    },
+    client,
+  );
+  const logs = useQuery(
+    {
+      queryKey: key,
+      queryFn: async ({ signal }) => {
+        try {
+          await readWhileShown(
+            canRead,
+            signal,
+            (readSignal) => readContainerLogs(item.id, tail, readSignal),
+            (lines) => client.setQueryData(confirmedKey, { lines, at: Date.now() }),
+          );
+          return { failed: false };
+        } catch (error) {
+          if (isCancelledError(error)) throw error;
+          // A settled failure still satisfies this view's initial read until a
+          // manual refresh or the next interval; keep the last confirmed lines.
+          return { failed: true };
+        }
+      },
+      enabled: shown,
+      staleTime: follow ? 0 : Infinity,
+      refetchInterval: follow ? logFollowInterval : false,
+      refetchOnWindowFocus: false,
+      refetchOnReconnect: false,
+    },
+    client,
+  );
+  useLayoutEffect(() => {
+    if (!shown) void client.cancelQueries({ queryKey: key, exact: true });
+  }, [client, key, shown]);
+  const lines = confirmed.data?.lines;
+  const updatedAt = confirmed.data?.at;
+  const failure = logs.data?.failed ? "无法读取日志" : undefined;
+  const loading = logs.isFetching;
+  const load = () => {
+    if (canRead()) void logs.refetch({ cancelRefetch: false });
+  };
   // Set scrollTop rather than call scrollIntoView: recent Chromium returns a
   // Promise from it, and the log view once crashed the desktop on unmount.
   useLayoutEffect(() => {

@@ -1,3 +1,4 @@
+import { useQuery } from "@tanstack/react-query";
 import {
   Box,
   Boxes,
@@ -23,9 +24,9 @@ import {
   useState,
 } from "react";
 
-import { APIError, watchSession } from "../api/client";
+import { APIError } from "../api/client";
 import { readApps } from "../appcenter/api";
-import { applyContainerAction, ContainerAction, ContainerSnapshot, ContainerSummary, readContainers } from "./api";
+import { applyContainerAction, ContainerAction, ContainerSummary, readContainers } from "./api";
 import { ContainerDetail, DetailTab } from "./ContainerDetail";
 import { ContainerPage } from "./ContainerList";
 import styles from "./docker.module.css";
@@ -44,7 +45,7 @@ import {
   standaloneTitle,
 } from "./model";
 import { ContainerGlyph, Empty, Layer } from "./parts";
-import { type DockerReadWindow, useDockerReadWindow } from "./readWindow";
+import { type DockerReadWindow, readWhileShown, useDockerQueryClient, useDockerReadWindow } from "./readWindow";
 
 export const containerPollInterval = 5_000;
 
@@ -537,56 +538,32 @@ function actionFailure(error: unknown, action: ContainerAction): string {
   return `${actionLabels[action]}失败，请查看日志`;
 }
 
-function useContainerSnapshot({ shown, canRead }: DockerReadWindow) {
-  const [snapshot, setSnapshot] = useState<ContainerSnapshot>();
-  const [error, setError] = useState<string>();
-  const [refreshing, setRefreshing] = useState(true);
-  const active = useRef<AbortController | undefined>(undefined);
-  const cancel = useCallback(() => {
-    const previous = active.current;
-    active.current = undefined;
-    previous?.abort();
-  }, []);
+const inventoryKey = ["docker", "inventory"] as const;
 
+function useContainerSnapshot({ shown, canRead }: DockerReadWindow) {
+  const client = useDockerQueryClient();
+  const query = useQuery(
+    {
+      queryKey: inventoryKey,
+      queryFn: ({ signal }) => readWhileShown(canRead, signal, readContainers),
+      enabled: shown,
+      refetchInterval: containerPollInterval,
+      refetchOnWindowFocus: false,
+      refetchOnReconnect: false,
+    },
+    client,
+  );
+  useLayoutEffect(() => {
+    if (!shown) void client.cancelQueries({ queryKey: inventoryKey, exact: true });
+  }, [client, shown]);
   const refresh = useCallback(async () => {
     if (!canRead()) return;
-    cancel();
-    const controller = new AbortController();
-    active.current = controller;
-    const signedIn = watchSession();
-    const owns = () => active.current === controller && canRead() && signedIn();
-    setRefreshing(true);
-    try {
-      const read = await readContainers(controller.signal);
-      if (!owns()) return;
-      setSnapshot(read);
-      setError(undefined);
-    } catch (failure) {
-      if (!owns() || (failure instanceof DOMException && failure.name === "AbortError")) return;
-      setError(failure instanceof APIError ? failure.code : "request_failed");
-    } finally {
-      if (active.current === controller) {
-        active.current = undefined;
-        setRefreshing(false);
-      }
-    }
-  }, [canRead, cancel]);
-
-  useEffect(() => {
-    if (!shown || !canRead()) return;
-    const poll = () => {
-      // A read slower than the interval is left to finish.
-      if (!active.current) void refresh();
-    };
-    poll();
-    const interval = window.setInterval(poll, containerPollInterval);
-    return () => {
-      window.clearInterval(interval);
-      cancel();
-    };
-  }, [shown, canRead, cancel, refresh]);
-
-  return { snapshot, error, refreshing, refresh };
+    await client.cancelQueries({ queryKey: inventoryKey, exact: true });
+    if (canRead()) await client.refetchQueries({ queryKey: inventoryKey, exact: true, type: "active" });
+  }, [canRead, client]);
+  const failure = query.error;
+  const error = failure ? (failure instanceof APIError ? failure.code : "request_failed") : undefined;
+  return { snapshot: query.data, error, refreshing: query.isFetching, refresh };
 }
 
 // Catalog names and web ports for App Center projects. Docker still works

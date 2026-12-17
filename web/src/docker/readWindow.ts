@@ -1,5 +1,7 @@
+import { CancelledError, QueryClient } from "@tanstack/react-query";
 import { type RefObject, useCallback, useEffect, useState } from "react";
 
+import { watchSession } from "../api/client";
 import { useWindowShown } from "../ui/useWindowShown";
 
 export interface DockerReadWindow {
@@ -24,4 +26,34 @@ export function useDockerReadWindow(root: RefObject<HTMLDivElement | null>): Doc
     return !!element && !document.hidden && !element.closest("[data-window-id]")?.hasAttribute("hidden");
   }, [root]);
   return { shown: windowShown && pageShown, canRead };
+}
+
+// Local to a mounted reader: closing it discards this view's query cache.
+export function useDockerQueryClient() {
+  const [client] = useState(() => new QueryClient({ defaultOptions: { queries: { retry: false, gcTime: 0 } } }));
+  useEffect(() => {
+    client.mount();
+    return () => client.unmount();
+  }, [client]);
+  return client;
+}
+
+export async function readWhileShown<T>(
+  canRead: () => boolean,
+  signal: AbortSignal,
+  read: (signal: AbortSignal) => Promise<T>,
+  accept?: (data: T) => void,
+): Promise<T> {
+  const signedIn = watchSession();
+  const check = () => {
+    if (!canRead() || !signedIn() || signal.aborted) throw new CancelledError({ revert: true });
+  };
+  check();
+  const value = await read(signal).finally(() => {
+    // Also fence transports that finish after body decoding despite abort.
+    check();
+  });
+  check();
+  accept?.(value);
+  return value;
 }
