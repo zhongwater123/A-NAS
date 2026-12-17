@@ -198,7 +198,7 @@ export interface Split {
 }
 
 // flatEntries lays out a list without dates, such as an album or search
-// results; "more" asks for the next page when it scrolls into view. Photos
+// results; the footer supplies a key for its current pagination position. Photos
 // after a split follow a divider in rows of their own, labelled with its
 // title. A split waits until a photo after it is loaded; of splits at the
 // same place, the last stands.
@@ -206,7 +206,7 @@ export function flatEntries(
   assets: PhotoAsset[],
   width: number,
   rowHeight: number,
-  more: boolean,
+  footer: string | undefined,
   end = "",
   splits: Split[] = [],
 ): Entry[] {
@@ -232,7 +232,7 @@ export function flatEntries(
     label = split.title;
   }
   entries.push(...rowEntries(assets.slice(start), width, rowHeight, label, "row"));
-  if (more) entries.push({ kind: "more", key: "more", size: sizes.more, label: "" });
+  if (footer) entries.push({ kind: "more", key: footer, size: sizes.more, label: "" });
   else if (end && assets.length) entries.push({ kind: "end", key: "end", size: sizes.end, label: "", text: end });
   return entries;
 }
