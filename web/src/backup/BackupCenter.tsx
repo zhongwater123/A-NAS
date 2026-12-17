@@ -69,8 +69,8 @@ interface Backup {
   // consumeFocus once it has, so later refreshes keep the person's choice.
   focus?: string;
   consumeFocus: () => void;
-  // restored counts finished restores, so views of what is in a space reload.
-  restored: number;
+  // A finished restore invalidates live comparisons in its destination space.
+  restoredBySpace: ReadonlyMap<string, number>;
   navigate: (page: Page, options?: { spaceId?: string; focus?: string }) => void;
   refresh: (spaceId?: string) => Promise<void>;
   setSchedule: (schedule: SnapshotSchedule) => void;
@@ -158,7 +158,7 @@ export function BackupCenter({
   const manual = useRef<AbortSignal | null>(null);
   const [creating, setCreating] = useState<Space>();
   const [restores, setRestores] = useState<RestoreJob[]>([]);
-  const [restored, setRestored] = useState(0);
+  const [restoredBySpace, setRestoredBySpace] = useState<ReadonlyMap<string, number>>(() => new Map());
   const [width, setWidth] = useState(1000);
   const [drawer, setDrawer] = useState(false);
   const root = useRef<HTMLDivElement>(null);
@@ -312,7 +312,7 @@ export function BackupCenter({
       setSpaceId,
       focus,
       consumeFocus,
-      restored,
+      restoredBySpace,
       navigate,
       refresh,
       setSchedule,
@@ -331,7 +331,7 @@ export function BackupCenter({
       spaceId,
       focus,
       consumeFocus,
-      restored,
+      restoredBySpace,
       navigate,
       refresh,
       setSchedule,
@@ -477,7 +477,10 @@ export function BackupCenter({
             }
             onRestored={(entry: FileEntry, location: string, folders: Crumb[]) => {
               finishRestore(job.key);
-              setRestored((count) => count + 1);
+              setRestoredBySpace((before) => {
+                const spaceId = job.request.space.id;
+                return new Map(before).set(spaceId, (before.get(spaceId) ?? 0) + 1);
+              });
               toast(
                 `已恢复“${entry.name}”到 ${location}`,
                 "success",

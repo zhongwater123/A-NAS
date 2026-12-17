@@ -66,7 +66,7 @@ function ReadNotice({
 }
 
 export function FindPage() {
-  const { spaces, data, restored } = useBackup();
+  const { spaces, data, restoredBySpace } = useBackup();
   // People rarely remember which space a lost file lived in, so finding
   // starts across all of them.
   const [scope, setScope] = useState(allSpaces);
@@ -85,6 +85,7 @@ export function FindPage() {
     () => (scope === allSpaces ? spaces : spaces.filter((space) => space.id === scope)),
     [scope, spaces],
   );
+  const restored = targets.reduce((count, { id }) => count + (restoredBySpace.get(id) ?? 0), 0);
   const noSnapshots = targets.every(({ id }) => !data[id]?.error && data[id]?.snapshots?.length === 0);
   const where = targets.length === 1 ? spaceLabel(targets[0]) : "所有空间";
 
@@ -198,7 +199,7 @@ export function FindPage() {
             有了快照之后，就可以在这里找回过去的文件。
           </EmptyState>
         ) : (
-          <RemovedList key={scope} spaces={targets} />
+          <RemovedList key={scope} spaces={targets} restored={restored} />
         )
       ) : result && result.query === query.trim() ? (
         <>
@@ -340,38 +341,34 @@ function MatchCard({ space, match, query }: { space: Space; match: SnapshotMatch
 
 // RemovedList shows what the snapshots hold that is no longer in the spaces,
 // most recently gone first: what people look for when they cannot recall a name.
-function RemovedList({ spaces }: { spaces: Space[] }) {
-  const { restore, restored, openTrash } = useBackup();
-  const [result, setResult] = useState<{ items: Found<RemovedEntry>[]; truncated: boolean; unreachable: Space[] }>();
-  const [error, setError] = useState("");
+function RemovedList({ spaces, restored }: { spaces: Space[]; restored: number }) {
+  const { restore, openTrash } = useBackup();
   const [attempt, setAttempt] = useState(0);
-  const retry = () => {
-    setResult(undefined);
-    setError("");
-    setAttempt((value) => value + 1);
-  };
+  const retry = () => setAttempt((value) => value + 1);
+  const request = useMemo(() => ({ spaces, restored, attempt }), [spaces, restored, attempt]);
+  const [read, setRead] = useState<{
+    request: typeof request;
+    result?: Awaited<ReturnType<typeof gather<RemovedEntry>>>;
+    error?: string;
+  }>();
 
-  // A restore brings items back into the space, so the list reloads.
-  const [listedBefore, setListedBefore] = useState({ spaces, restored });
-  if (listedBefore.spaces !== spaces || listedBefore.restored !== restored) {
-    setListedBefore({ spaces, restored });
-    setError("");
-  }
   useEffect(() => {
     const controller = new AbortController();
-    gather(spaces, (space) => listRemovedEntries(space.id, controller.signal))
+    gather(request.spaces, (space) => listRemovedEntries(space.id, controller.signal))
       .then((found) => {
         if (controller.signal.aborted) return;
         // Each space lists its newest losses first; together they keep that order.
         found.items.sort((a, b) => b.item.lastSeenAt.localeCompare(a.item.lastSeenAt));
-        setResult(found);
+        setRead({ request, result: found });
       })
       .catch((caught) => {
-        if (!controller.signal.aborted) setError(messageOf(caught));
+        if (!controller.signal.aborted) setRead({ request, error: messageOf(caught) });
       });
     return () => controller.abort();
-  }, [spaces, restored, attempt]);
+  }, [request]);
 
+  // Only a comparison started after the restore can say what is still missing.
+  const { error, result } = read?.request === request ? read : {};
   if (error)
     return (
       <ReadNotice failed label="重试比对" onRetry={retry}>

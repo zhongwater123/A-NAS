@@ -10,8 +10,9 @@ import {
   RefreshCw,
   Trash2,
 } from "lucide-react";
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useEffectEvent, useMemo, useRef, useState } from "react";
 
+import { APIError } from "../api/client";
 import { formatBytes } from "../lib/bytes";
 import { spaceLabel } from "../lib/spaces";
 import { rowGestures } from "../ui/rowGestures";
@@ -19,6 +20,7 @@ import { Dialog, EmptyState, EntryIcon, Notice, Spinner } from "../ui/workspace"
 import workspaceStyles from "../ui/workspace.module.css";
 import {
   deleteSnapshot,
+  isVolumeOffline,
   keepSnapshot,
   listSnapshotEntries,
   messageOf,
@@ -257,43 +259,68 @@ export function SnapshotsPage() {
 }
 
 function SnapshotBrowser({ snapshot, manage, onBack }: { snapshot: Snapshot; manage: boolean; onBack?: () => void }) {
-  const { spaces, refresh, restore, toast, restored } = useBackup();
+  const { spaces, refresh, restore, toast, restoredBySpace } = useBackup();
   const space = spaces.find((item) => item.id === snapshot.spaceId)!;
+  const restored = restoredBySpace.get(snapshot.spaceId) ?? 0;
   const [trail, setTrail] = useState<Crumb[]>([]);
-  const [entries, setEntries] = useState<SnapshotEntry[]>();
-  const [error, setError] = useState("");
   const [selected, setSelected] = useState<string>();
   const [confirming, setConfirming] = useState(false);
   const [busy, setBusy] = useState(false);
   const [onlyChanged, setOnlyChanged] = useState(false);
   const parentId = trail.at(-1)?.id ?? "";
+  const snapshotId = snapshot.id;
+  const [attempt, setAttempt] = useState(0);
+  const request = useMemo(
+    () => ({ snapshotId, parentId, restored, attempt }),
+    [snapshotId, parentId, restored, attempt],
+  );
+  const [listing, setListing] = useState<{ entries: SnapshotEntry[]; request: typeof request }>();
+  const [failure, setFailure] = useState<{ message: string; request: typeof request }>();
 
-  // Another level starts empty; a restore changes what differs from the
-  // space, so the level reloads.
-  const [listedFor, setListedFor] = useState({ snapshotId: snapshot.id, parentId, restored });
-  if (listedFor.snapshotId !== snapshot.id || listedFor.parentId !== parentId || listedFor.restored !== restored) {
-    if (listedFor.snapshotId !== snapshot.id || listedFor.parentId !== parentId) setEntries(undefined);
-    setListedFor({ snapshotId: snapshot.id, parentId, restored });
-    setError("");
+  // Another level starts empty; a restore only invalidates its live comparison.
+  const [listedFor, setListedFor] = useState(request);
+  if (listedFor !== request) {
+    if (listedFor.snapshotId !== snapshotId || listedFor.parentId !== parentId) setListing(undefined);
+    setListedFor(request);
     setSelected(undefined);
   }
+  // The older effect may still finish between the new commit and its cleanup.
+  const ownsRead = useEffectEvent((started: typeof request) => started === request);
   useEffect(() => {
     let live = true;
-    listSnapshotEntries(snapshot.id, parentId)
+    listSnapshotEntries(request.snapshotId, request.parentId)
       .then((items) => {
-        if (live) setEntries(items);
+        if (live && ownsRead(request)) setListing({ entries: items, request });
       })
       .catch((caught) => {
-        if (live) setError(messageOf(caught));
+        if (!live || !ownsRead(request)) return;
+        // A transient read failure does not invalidate the known snapshot rows.
+        // Missing, forbidden, or unavailable snapshots must be read again first.
+        const temporary =
+          caught instanceof APIError &&
+          (caught.code === "network_error" || (caught.status >= 500 && !isVolumeOffline(caught)));
+        if (!temporary)
+          setListing((previous) =>
+            previous?.request.snapshotId === request.snapshotId && previous.request.parentId === request.parentId
+              ? undefined
+              : previous,
+          );
+        setFailure({ message: messageOf(caught), request });
       });
     return () => {
       live = false;
     };
-  }, [snapshot.id, parentId, restored]);
+  }, [request]);
 
-  const changed = entries?.filter((entry) => entry.change) ?? [];
-  const removedCount = changed.filter((entry) => entry.change === "removed").length;
-  const modifiedCount = changed.length - removedCount;
+  // Snapshot rows still describe the immutable copy, but their comparison
+  // with the live space is stale until the post-restore read has answered.
+  const entries =
+    listing?.request.snapshotId === snapshotId && listing.request.parentId === parentId ? listing.entries : undefined;
+  const compared = listing?.request === request;
+  const error = failure?.request === request ? failure.message : "";
+  const changed = compared ? entries?.filter((entry) => entry.change) : undefined;
+  const removedCount = changed?.filter((entry) => entry.change === "removed").length ?? 0;
+  const modifiedCount = (changed?.length ?? 0) - removedCount;
   const shown = onlyChanged ? changed : entries;
 
   const open = (entry: SnapshotEntry) => {
@@ -447,11 +474,17 @@ function SnapshotBrowser({ snapshot, manage, onBack }: { snapshot: Snapshot; man
             className={onlyChanged ? `${styles.active} ${workspaceStyles.active}` : ""}
             onClick={() => setOnlyChanged(true)}
           >
-            与现在不同{entries ? <span className={styles.bkCount}>{changed.length}</span> : null}
+            与现在不同{changed ? <span className={styles.bkCount}>{changed.length}</span> : null}
           </button>
         </div>
       </div>
-      {entries && changed.length > 0 && !onlyChanged && (
+      {entries && !compared && !onlyChanged && !error && (
+        <div className={`${styles.bkLoading} ${styles.inline}`}>
+          <Spinner small />
+          正在比对快照与现在的空间…
+        </div>
+      )}
+      {changed && changed.length > 0 && !onlyChanged && (
         <p className={styles.bkDiffSummary}>
           与现在的{spaceLabel(space)}相比，这里
           {removedCount > 0 && (
@@ -485,13 +518,25 @@ function SnapshotBrowser({ snapshot, manage, onBack }: { snapshot: Snapshot; man
             操作
           </span>
         </div>
-        {error ? (
-          <Notice tone="danger">{error}</Notice>
-        ) : !shown ? (
-          <div className={`${styles.bkLoading} ${styles.inline}`}>
-            <Spinner small />
-            正在读取…
-          </div>
+        {error && (
+          <Notice tone="danger">
+            <span>{entries ? `未能比对快照与现在的空间。${error}` : error}</span>
+            <button
+              type="button"
+              className={workspaceStyles.bkLink}
+              onClick={() => setAttempt((attempt) => attempt + 1)}
+            >
+              重试读取
+            </button>
+          </Notice>
+        )}
+        {!shown ? (
+          !error && (
+            <div className={`${styles.bkLoading} ${styles.inline}`}>
+              <Spinner small />
+              正在读取…
+            </div>
+          )
         ) : shown.length === 0 ? (
           <p className={styles.bkEntriesEmpty}>
             {onlyChanged ? "这一层与现在的空间相同" : trail.length ? "这个文件夹是空的" : "这份快照里没有文件"}
@@ -525,7 +570,7 @@ function SnapshotBrowser({ snapshot, manage, onBack }: { snapshot: Snapshot; man
                 ) : (
                   <span>{entry.name}</span>
                 )}
-                {entry.change && (
+                {compared && entry.change && (
                   <span
                     className={`${styles.bkChange} ${styles[entry.change] ?? ""}`}
                     title={changeBadge[entry.change].title}
