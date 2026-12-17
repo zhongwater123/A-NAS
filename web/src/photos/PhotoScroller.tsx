@@ -15,9 +15,11 @@ import {
   useState,
 } from "react";
 
+import { useWindowShown } from "../ui/useWindowShown";
 import type { PhotoAsset } from "./api";
 import type { Box, Entry, PendingPhoto } from "./layout";
 import { fullMonthLabel } from "./model";
+import { type ThumbnailStates, useNearbyThumbnails } from "./nearbyThumbnails";
 import styles from "./photos.module.css";
 
 export interface ScrollerHandle {
@@ -42,6 +44,7 @@ interface Props {
   renderEntry: (entry: Entry) => ReactNode;
   // onRange gets the entries in and near view, to load what they need.
   onRange?: (entries: Entry[]) => void;
+  thumbnailRead?: { scope: string; onSettled: (states: ThumbnailStates) => void };
   onZoom?: (factor: number) => void;
   onMarquee?: (ids: string[], additive: boolean) => void;
   onMarqueeEnd?: () => void;
@@ -101,6 +104,7 @@ export function PhotoScroller({
   renderPending,
   renderEntry,
   onRange,
+  thumbnailRead,
   onZoom,
   onMarquee,
   onMarqueeEnd,
@@ -171,6 +175,22 @@ export function PhotoScroller({
   useLayoutEffect(() => keepPlace(entries), [entries]);
 
   const items = virtualizer.getVirtualItems();
+  // Know which pending photos have a mounted tile, not just which month or
+  // page was fetched. This doesn't depend on the month/page range key:
+  // resize or refresh can change photos without changing that key.
+  const shown = useWindowShown(scrollRef);
+  const offset = virtualizer.scrollOffset ?? 0;
+  const viewport = virtualizer.scrollRect?.height ?? 0;
+  const interest =
+    thumbnailRead && shown
+      ? items.flatMap((item) => {
+          const entry = entries[item.index];
+          if (entry?.kind !== "row") return [];
+          const foreground = item.end > offset + topInset && item.start < offset + viewport;
+          return entry.boxes.map(({ item: asset }) => ({ asset, foreground }));
+        })
+      : [];
+  useNearbyThumbnails(thumbnailRead?.scope, interest, thumbnailRead?.onSettled);
   // The range changes when other entries come into view, or when entries
   // that need loading do, as when a refresh brings new months.
   const inView = items.map((item) => entries[item.index]).filter(Boolean);
@@ -403,8 +423,6 @@ export function PhotoScroller({
     [scrollRef, contentPoint, assetAt, index, virtualizer, entries, topInset],
   );
 
-  const offset = virtualizer.scrollOffset ?? 0;
-  const viewport = virtualizer.scrollRect?.height ?? 0;
   // The floating date names the day at the top of the view, unless a day's
   // own header is there or about to arrive.
   const topEntry = floatingLabel && offset > 8 ? entryAt(offset + topInset + 1) : -1;
