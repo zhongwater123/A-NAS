@@ -15,7 +15,7 @@ import {
 
 import { rowGestures } from "../ui/rowGestures";
 import type { Track } from "./api";
-import { Cover, carriesTracks, dragType, Equalizer, readDrag, useMusic } from "./context";
+import { Cover, carriesTracks, dragType, Equalizer, useMusic } from "./context";
 import { artistKey, artistLine, artistsOf, formatDuration, lossless, qualityOf, unknownAlbum } from "./library";
 import styles from "./music.module.css";
 
@@ -28,8 +28,8 @@ export interface TrackListProps {
   // An extra column, such as when a track was played.
   extra?: { label: string; render: (track: Track, position: number) => ReactNode };
   onPlay: (position: number) => void;
-  // Rows of a playlist can be dragged into a new order.
-  playlist?: { id: string; reorder: (from: number[], to: number) => void };
+  // The memoized visible-to-original mapping also identifies this projection.
+  playlist?: { id: string; slots: readonly number[]; reorder: (fromSlots: number[], toRow: number) => void };
 }
 
 const rowHeight = 54;
@@ -60,7 +60,9 @@ export function TrackList({
   const listRef = useRef<HTMLDivElement>(null);
   const [selected, setSelected] = useState<ReadonlySet<number>>(new Set());
   const [anchor, setAnchor] = useState(-1);
-  const [dropAt, setDropAt] = useState<number>();
+  const playlistDrag = useRef<{ slots: readonly number[]; from: number[]; data: string }>(undefined);
+  const [drop, setDrop] = useState<{ row: number; slots: readonly number[] }>();
+  const dropAt = drop?.slots === playlist?.slots ? drop?.row : undefined;
   const [margin, setMargin] = useState(0);
   useLayoutEffect(() => {
     const list = listRef.current;
@@ -128,7 +130,10 @@ export function TrackList({
       setAnchor(position);
     }
     const { rows, ids } = chosen(position);
-    music.showMenu(event, { ids, playlist: playlist ? { id: playlist.id, positions: rows } : undefined });
+    music.showMenu(event, {
+      ids,
+      playlist: playlist ? { id: playlist.id, positions: rows.map((row) => playlist.slots[row]) } : undefined,
+    });
   };
 
   const startDrag = (event: DragEvent, position: number) => {
@@ -138,30 +143,43 @@ export function TrackList({
     }
     const { rows, ids } = chosen(position);
     event.dataTransfer.effectAllowed = playlist ? "copyMove" : "copy";
-    event.dataTransfer.setData(
-      dragType,
-      JSON.stringify({ ids, playlist: playlist ? { id: playlist.id, positions: rows } : undefined }),
-    );
+    const data = JSON.stringify({ ids, playlist: playlist ? { id: playlist.id, positions: rows } : undefined });
+    event.dataTransfer.setData(dragType, data);
+    // Only this list may move these slots. The IDs in the transferable
+    // payload still work for copying into a different list or the queue.
+    playlistDrag.current = playlist
+      ? { slots: playlist.slots, from: rows.map((row) => playlist.slots[row]), data }
+      : undefined;
     event.dataTransfer.setDragImage(dragLabel(ids.length), 16, 16);
+  };
+
+  const finishDrag = () => {
+    playlistDrag.current = undefined;
+    setDrop(undefined);
   };
 
   const dropProps = (position: number) =>
     playlist
       ? {
           onDragOver: (event: DragEvent) => {
-            if (!carriesTracks(event.dataTransfer)) return;
+            if (playlistDrag.current?.slots !== playlist.slots || !carriesTracks(event.dataTransfer)) return;
             event.preventDefault();
             const box = (event.currentTarget as HTMLElement).getBoundingClientRect();
-            setDropAt(event.clientY > box.top + box.height / 2 ? position + 1 : position);
+            const row = event.clientY > box.top + box.height / 2 ? position + 1 : position;
+            setDrop((current) =>
+              current?.row === row && current.slots === playlist.slots ? current : { row, slots: playlist.slots },
+            );
           },
           onDrop: (event: DragEvent) => {
-            const payload = readDrag(event.dataTransfer);
+            const drag = playlistDrag.current;
             const target = dropAt ?? position;
-            setDropAt(undefined);
-            if (!payload || payload.playlist?.id !== playlist.id) return;
+            finishDrag();
+            // A save/rollback or library read may have shifted the rows
+            // underneath the drag, even when the picked songs still exist.
+            if (drag?.slots !== playlist.slots || drag.data !== event.dataTransfer.getData(dragType)) return;
             event.preventDefault();
             event.stopPropagation();
-            playlist.reorder(payload.playlist.positions, target);
+            playlist.reorder(drag.from, target);
             setSelected(new Set());
           },
         }
@@ -190,8 +208,9 @@ export function TrackList({
       aria-rowcount={tracks.length}
       tabIndex={0}
       onKeyDown={onKey}
+      onDragEnd={finishDrag}
       onDragLeave={(event) => {
-        if (!event.currentTarget.contains(event.relatedTarget as Node)) setDropAt(undefined);
+        if (!event.currentTarget.contains(event.relatedTarget as Node)) setDrop(undefined);
       }}
     >
       <div className={styles.muTrackHead} role="row">

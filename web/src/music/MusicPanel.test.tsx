@@ -4,6 +4,7 @@ import { HttpResponse } from "msw";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { setSession } from "../api/client";
+import { deferred } from "../test/deferred";
 import { session } from "../test/fixtures";
 import { musicFavorites, musicHandlers, musicPlaylists, musicStatus } from "../test/handlers/music";
 import { sizedScrollers } from "../test/layout";
@@ -579,6 +580,245 @@ describe("MusicPanel", () => {
     await user.click(screen.getByRole("button", { name: "创建" }));
     await waitFor(() => expect(playlists.created).toEqual([{ name: "夜跑", trackIds: ["file:b1"] }]));
     expect(await screen.findByRole("button", { name: /夜跑/ })).toBeTruthy();
+  });
+
+  describe("playlist removal", () => {
+    const [a, b, c] = library.map((song) => song.id);
+    const offline = "file:offline";
+    const date = "2026-10-10T00:00:00Z";
+    const list = { id: "playlist:1", name: "夜跑", trackIds: [a, b, c], createdAt: date, updatedAt: date };
+    const other = { ...list, id: "playlist:2", name: "午后", trackIds: [c] };
+
+    async function openList(trackIds = list.trackIds) {
+      server.use(...musicHandlers({ tracks: library, playlists: [{ ...list, trackIds }, other] }));
+      render(<MusicPanel userId="user:u1" />);
+      fireEvent.click(await screen.findByRole("button", { name: /夜跑/ }));
+    }
+
+    function recordEdits(ready?: Promise<void>) {
+      const writes: string[][] = [];
+      server.use(
+        http.patch("/api/v1/music/playlists/{playlistId}", async ({ request, response }) => {
+          const { trackIds = [] } = await request.json();
+          writes.push(trackIds);
+          if (ready) await ready;
+          return response(200).json({ ...list, trackIds });
+        }),
+      );
+      return writes;
+    }
+
+    function beginDrag(row: HTMLElement) {
+      const items = new Map<string, string>();
+      const dataTransfer = {
+        get types() {
+          return [...items.keys()];
+        },
+        setData: (type: string, value: string) => items.set(type, value),
+        getData: (type: string) => items.get(type) ?? "",
+        setDragImage: vi.fn(),
+      };
+      fireEvent.dragStart(row, { dataTransfer });
+      return dataTransfer;
+    }
+
+    function remove(row: HTMLElement) {
+      fireEvent.contextMenu(row);
+      fireEvent.click(screen.getByRole("menuitem", { name: "从歌单移除" }));
+    }
+
+    function append(name: RegExp) {
+      fireEvent.contextMenu(rowOf("晴天"));
+      fireEvent.click(screen.getByRole("menuitem", { name: "添加到歌单" }));
+      fireEvent.click(screen.getByRole("menuitem", { name }));
+    }
+
+    it("removes selected slots across hidden entries and duplicates, then undoes only after confirmation", async () => {
+      const original = [offline, a, offline, b, a, c];
+      const kept = [offline, a, offline, c];
+      const saving = deferred();
+      const writes = recordEdits(saving.promise);
+      await openList(original);
+      const [, first, second, third] = screen.getAllByRole("row");
+      expect(within(first).getByText("晴天")).toBeTruthy();
+      expect(within(third).getByText("晴天")).toBeTruthy();
+      fireEvent.click(second);
+      fireEvent.click(third, { ctrlKey: true });
+      remove(third);
+      try {
+        await waitFor(() => expect(writes).toHaveLength(1));
+        expect(writes[0]).toEqual(kept);
+        expect(screen.queryByText(/已从“夜跑”移除/)).toBeNull();
+        expect(screen.queryByRole("button", { name: "撤销" })).toBeNull();
+      } finally {
+        saving.resolve();
+      }
+      expect(await screen.findByText("已从“夜跑”移除 2 首")).toBeTruthy();
+      expect(screen.getByText(/2 首暂不可用/)).toBeTruthy();
+      fireEvent.click(screen.getByRole("button", { name: "撤销" }));
+      await waitFor(() => expect(writes).toEqual([kept, original]));
+      expect(screen.getAllByRole("row")).toHaveLength(5);
+      expect(played).toEqual([]);
+    });
+
+    it("does not overwrite a later append with an old undo", async () => {
+      const writes = recordEdits();
+      server.use(
+        http.post("/api/v1/music/playlists/{playlistId}/tracks", async ({ request, response }) => {
+          const { trackIds } = await request.json();
+          return response(200).json({ ...list, trackIds: [a, c, ...trackIds] });
+        }),
+      );
+      await openList();
+      remove(rowOf("以父之名"));
+      const undo = await screen.findByRole("button", { name: "撤销" });
+      append(/夜跑/);
+      expect(await screen.findByText("已加入歌单“夜跑”")).toBeTruthy();
+      fireEvent.click(undo);
+      expect(screen.getByText(/无法撤销这次移除/)).toBeTruthy();
+      expect(writes).toEqual([[a, c]]);
+      expect(within(screen.getByRole("grid")).getAllByText("晴天")).toHaveLength(2);
+    });
+
+    it("reorders visible tracks around hidden slots and expires the older undo", async () => {
+      const writes = recordEdits();
+      await openList([offline, a, b, c]);
+      remove(rowOf("以父之名"));
+      const undo = await screen.findByRole("button", { name: "撤销" });
+      fireEvent.drop(rowOf("晴天"), { dataTransfer: beginDrag(rowOf("Lantern Light")) });
+      await waitFor(() => expect(writes).toHaveLength(2));
+      fireEvent.click(undo);
+      expect(screen.getByText(/无法撤销这次移除/)).toBeTruthy();
+      expect(writes).toEqual([
+        [offline, a, c],
+        [offline, c, a],
+      ]);
+      expect(within(screen.getAllByRole("row")[1]).getByText("Lantern Light")).toBeTruthy();
+      expect(played).toEqual([]);
+    });
+
+    it.each([
+      {
+        failure: "removal",
+        original: [offline, a, b, offline, b, c],
+        removed: [offline, a, offline, b, c],
+        reordered: [offline, c, a, b, offline, b],
+      },
+      {
+        failure: "undo",
+        original: [offline, a, b, c],
+        removed: [offline, a, c],
+        reordered: [offline, c, a],
+      },
+    ])("ignores a stale drag after a failed $failure without blocking a fresh reorder", async (fixture) => {
+      const undoing = fixture.failure === "undo";
+      const saving = deferred();
+      const writes: string[][] = [];
+      server.use(
+        http.patch("/api/v1/music/playlists/{playlistId}", async ({ request, response }) => {
+          const { trackIds = [] } = await request.json();
+          writes.push(trackIds);
+          if (writes.length === (undoing ? 2 : 1)) {
+            await saving.promise;
+            return response(422).json({ error: { code: "validation_failed", message: "invalid" } });
+          }
+          return response(200).json({ ...list, trackIds });
+        }),
+      );
+      await openList(fixture.original);
+      remove(rowOf("以父之名"));
+      let dataTransfer: ReturnType<typeof beginDrag>;
+      let source: HTMLElement;
+      try {
+        if (undoing) {
+          fireEvent.click(await screen.findByRole("button", { name: "撤销" }));
+          source = rowOf("晴天");
+          fireEvent.click(source);
+          fireEvent.click(rowOf("Lantern Light"), { ctrlKey: true });
+        } else {
+          // After the first copy was hidden, the second "以父之名" reused its DOM row.
+          source = rowOf("以父之名");
+        }
+        dataTransfer = beginDrag(source);
+      } finally {
+        saving.resolve();
+      }
+      expect(await screen.findByText("填写的内容不符合要求")).toBeTruthy();
+      expect(rowOf(undoing ? "晴天" : "以父之名")).toBe(source);
+
+      fireEvent.drop(rowOf(undoing ? "Lantern Light" : "晴天"), { dataTransfer });
+      expect(within(screen.getAllByRole("row")[1]).getByText("晴天")).toBeTruthy();
+
+      fireEvent.drop(rowOf("晴天"), { dataTransfer: beginDrag(rowOf("Lantern Light")) });
+      const expected = undoing ? [fixture.removed, fixture.original] : [fixture.removed];
+      await waitFor(() => expect(writes).toEqual([...expected, fixture.reordered]));
+      expect(within(screen.getAllByRole("row")[1]).getByText("Lantern Light")).toBeTruthy();
+    });
+
+    it("keeps other playlists editable and reports a delayed failure without offering undo", async () => {
+      const saving = deferred();
+      const appends: string[] = [];
+      server.use(
+        http.patch("/api/v1/music/playlists/{playlistId}", async ({ response }) => {
+          await saving.promise;
+          return response(422).json({ error: { code: "validation_failed", message: "invalid" } });
+        }),
+        http.post("/api/v1/music/playlists/{playlistId}/tracks", ({ params, response }) => {
+          appends.push(params.playlistId);
+          return response(200).json({ ...other, trackIds: [c, a] });
+        }),
+      );
+      await openList();
+      remove(rowOf("以父之名"));
+      try {
+        append(/夜跑/);
+        expect(screen.getByText(/这个歌单正在保存/)).toBeTruthy();
+        append(/午后/);
+        expect(await screen.findByText("已加入歌单“午后”")).toBeTruthy();
+        expect(appends).toEqual([other.id]);
+      } finally {
+        saving.resolve();
+      }
+      expect(await screen.findByText("填写的内容不符合要求")).toBeTruthy();
+      expect(rowOf("以父之名")).toBeTruthy();
+      expect(screen.queryByText(/已从“夜跑”移除/)).toBeNull();
+      expect(screen.queryByRole("button", { name: "撤销" })).toBeNull();
+      fireEvent.click(screen.getByRole("button", { name: /午后/ }));
+      expect(rowOf("晴天")).toBeTruthy();
+    });
+
+    it.each([
+      { problem: "wrong playlist", receipt: { ...other, trackIds: [a, c] } },
+      { problem: "wrong order", receipt: { ...list, trackIds: [c, a] } },
+    ])("rejects a successful response with the $problem", async ({ receipt }) => {
+      server.use(http.patch("/api/v1/music/playlists/{playlistId}", ({ response }) => response(200).json(receipt)));
+      await openList();
+      remove(rowOf("以父之名"));
+      expect(await screen.findByText(/歌单修改未确认/)).toBeTruthy();
+      expect(rowOf("以父之名")).toBeTruthy();
+      expect(screen.queryByRole("button", { name: "撤销" })).toBeNull();
+      expect(screen.queryByText(/已从“夜跑”移除/)).toBeNull();
+    });
+
+    it("keeps the confirmed removal if undo fails", async () => {
+      const writes: string[][] = [];
+      server.use(
+        http.patch("/api/v1/music/playlists/{playlistId}", async ({ request, response }) => {
+          const { trackIds = [] } = await request.json();
+          writes.push(trackIds);
+          return writes.length === 1 ? response(200).json({ ...list, trackIds }) : HttpResponse.error();
+        }),
+      );
+      await openList();
+      remove(rowOf("以父之名"));
+      fireEvent.click(await screen.findByRole("button", { name: "撤销" }));
+      expect(await screen.findByText(/网络连接中断/)).toBeTruthy();
+      expect(screen.queryByText("以父之名")).toBeNull();
+      expect(writes).toEqual([
+        [a, c],
+        [a, b, c],
+      ]);
+    });
   });
 
   it("explains how to add music when the library is empty", async () => {

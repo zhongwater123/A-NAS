@@ -720,22 +720,24 @@ export function PlaylistView({
   const { scrollRef } = useList();
   // Rows keep their playlist positions so edits address the right entry
   // even when tracks missing from the library are hidden.
-  const rows = useMemo(
-    () =>
-      (playlist?.trackIds ?? []).flatMap((id, position) => {
-        const track = music.index.byId.get(id);
-        return track ? [{ track, position }] : [];
-      }),
-    [playlist, music.index.byId],
-  );
+  const { tracks, slots } = useMemo(() => {
+    const tracks: Track[] = [];
+    const slots: number[] = [];
+    for (const [position, id] of (playlist?.trackIds ?? []).entries()) {
+      const track = music.index.byId.get(id);
+      if (!track) continue;
+      tracks.push(track);
+      slots.push(position);
+    }
+    return { tracks, slots };
+  }, [playlist, music.index.byId]);
   if (!playlist)
     return (
       <div className={styles.muView}>
         <Empty icon={<ListMusic />} title="歌单不存在" />
       </div>
     );
-  const tracks = rows.map((row) => row.track);
-  const missing = playlist.trackIds.length - rows.length;
+  const missing = playlist.trackIds.length - slots.length;
   return (
     <div className={styles.muView} ref={scrollRef}>
       <Hero
@@ -767,7 +769,7 @@ export function PlaylistView({
           </>
         }
       />
-      {rows.length ? (
+      {tracks.length ? (
         <TrackList
           tracks={tracks}
           scrollRef={scrollRef}
@@ -779,11 +781,8 @@ export function PlaylistView({
           }
           playlist={{
             id: playlist.id,
-            reorder: (from, to) =>
-              onReorder(
-                from.map((row) => rows[row].position),
-                to < rows.length ? rows[to].position : playlist.trackIds.length,
-              ),
+            slots,
+            reorder: (from, to) => onReorder(from, slots[to] ?? playlist.trackIds.length),
           }}
         />
       ) : (
