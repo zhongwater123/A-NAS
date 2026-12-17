@@ -1,9 +1,9 @@
 import { ArrowLeft, Wallpaper as WallpaperIcon, X } from "lucide-react";
 import { useCallback, useEffect, useState } from "react";
 
-import type { Wallpaper, WallpaperStyle } from "../api.generated";
+import type { WallpaperStyle } from "../api.generated";
 import { uploadWallpaper } from "../desktop/api";
-import { wallpaperBackdrop } from "../desktop/wallpaper";
+import { useWallpaper, wallpaperBackdrop } from "../desktop/wallpaper";
 import { DesktopPreview } from "./DesktopPreview";
 import { ImageSources } from "./ImageSources";
 import { Banner, messageOf } from "./parts";
@@ -25,10 +25,11 @@ export function WallpaperDialog({
 }: {
   style: WallpaperStyle;
   onClose: () => void;
-  onSaved: (wallpaper: Wallpaper) => void;
+  onSaved: () => void;
 }) {
   const { picked, opening, error, setError, open, reset } = useImageDraft();
   const [saving, setSaving] = useState(false);
+  const { busy, save: saveWallpaper } = useWallpaper();
 
   const close = useCallback(() => {
     if (!saving) onClose();
@@ -42,11 +43,17 @@ export function WallpaperDialog({
   }, [close]);
 
   const save = async () => {
-    if (!picked) return;
+    if (!picked || busy) return;
     setSaving(true);
     setError("");
     try {
-      onSaved(await uploadWallpaper(await scaleToJPEG(picked.image)));
+      const saved = await saveWallpaper(async (signal, assertCurrent) => {
+        const picture = await scaleToJPEG(picked.image);
+        assertCurrent();
+        return uploadWallpaper(picture, signal);
+      });
+      if (saved) onSaved();
+      else setSaving(false);
     } catch (caught) {
       setError(messageOf(caught));
       setSaving(false);
@@ -107,7 +114,7 @@ export function WallpaperDialog({
               <button className={styles.setBtn} onClick={close} disabled={saving}>
                 取消
               </button>
-              <button className={`${styles.setBtn} primary`} onClick={() => void save()} disabled={saving}>
+              <button className={`${styles.setBtn} primary`} onClick={() => void save()} disabled={saving || busy}>
                 {saving ? "正在保存…" : "设为壁纸"}
               </button>
             </footer>

@@ -1,15 +1,31 @@
-import { fireEvent, render, screen, within } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
+import { HttpResponse } from "msw";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { setSession } from "../api/client";
+import type { Session } from "../api.generated";
+import { useWallpaperOwner, WallpaperContext, wallpaperBackground } from "../desktop/wallpaper";
+import { deferred } from "../test/deferred";
 import { session } from "../test/fixtures";
 import { type PersonalizationOptions, personalizationHandlers } from "../test/handlers/settings";
 import { stubPictures } from "../test/pictures";
-import { server } from "../test/server";
+import { apiError, http, server } from "../test/server";
 import { PersonalizationSection } from "./PersonalizationSection";
 
 const signedIn = session();
+function Panel({ settings = true, auth = signedIn }: { settings?: boolean; auth?: Session }) {
+  const owner = useWallpaperOwner(auth.user.id, auth.csrfToken);
+  return (
+    <WallpaperContext value={owner}>
+      <div role="img" aria-label="模拟桌面" style={wallpaperBackground(owner.wallpaper)} />
+      {settings && <PersonalizationSection />}
+    </WallpaperContext>
+  );
+}
+
+const desktop = () => screen.getByRole("img", { name: "模拟桌面" });
+const stylesGroup = () => within(screen.getByRole("radiogroup", { name: "壁纸样式" }));
 
 // serve answers 个性化 and returns what the page sent.
 function serve(options: PersonalizationOptions = {}) {
@@ -29,7 +45,7 @@ describe("Settings → 个性化", () => {
   it("chooses when the local screen goes black", async () => {
     const sent = serve();
     const user = userEvent.setup();
-    render(<PersonalizationSection />);
+    render(<Panel />);
     const choices = screen.getByRole("radiogroup", { name: "息屏时间" });
     expect(await within(choices).findByRole("radio", { name: "30 分钟", checked: true })).toBeTruthy();
     expect(screen.getByRole("figure", { name: "3 分钟后播放屏保，33 分钟后黑屏" })).toBeTruthy();
@@ -47,7 +63,7 @@ describe("Settings → 个性化", () => {
   it("puts the previous choices back when saving fails", async () => {
     serve({ refuse: true });
     const user = userEvent.setup();
-    render(<PersonalizationSection />);
+    render(<Panel />);
     const sleep = screen.getByRole("radiogroup", { name: "息屏时间" });
     await within(sleep).findByRole("radio", { name: "30 分钟", checked: true });
     await user.click(within(sleep).getByRole("radio", { name: "1 小时" }));
@@ -63,7 +79,7 @@ describe("Settings → 个性化", () => {
   it("draws the wallpaper in the chosen style for everyone", async () => {
     const sent = serve();
     const user = userEvent.setup();
-    render(<PersonalizationSection />);
+    render(<Panel />);
     expect(await screen.findByText("默认壁纸")).toBeTruthy();
     expect(screen.queryByRole("button", { name: "恢复默认" })).toBeNull();
     const styles = screen.getByRole("radiogroup", { name: "壁纸样式" });
@@ -79,11 +95,199 @@ describe("Settings → 个性化", () => {
     expect(sent.styles).toEqual([{ style: "tile" }]);
   });
 
+  it("uses one owner for overlapping reads, then keeps the chosen preview ahead of a held older read", async () => {
+    serve();
+    const initial = deferred();
+    const obsolete = deferred();
+    const saving = deferred();
+    const external = deferred();
+    let reads = 0;
+    let writes = 0;
+    let previousRead: AbortSignal | undefined;
+    server.use(
+      http.get("/api/v1/wallpaper", async ({ request, response }) => {
+        switch (++reads) {
+          case 1:
+            await initial.promise;
+            return response(200).json({ style: "fill" });
+          case 2:
+            previousRead = request.signal;
+            await obsolete.promise;
+            return response(200).json({ style: "center" });
+          default:
+            await external.promise;
+            return response(200).json({ style: "fit" });
+        }
+      }),
+      http.patch("/api/v1/wallpaper", async ({ request, response }) => {
+        writes++;
+        expect(await request.json()).toEqual({ style: "tile" });
+        await saving.promise;
+        return response(200).json({ style: "tile" });
+      }),
+    );
+    const panel = render(<Panel settings={false} />);
+    try {
+      await waitFor(() => expect(reads).toBe(1));
+      panel.rerender(<Panel />);
+      expect(stylesGroup().getByRole("radio", { name: "填充" })).toBeDisabled();
+      initial.resolve();
+      await stylesGroup().findByRole("radio", { name: "填充", checked: true });
+      expect(reads).toBe(1);
+
+      panel.rerender(<Panel settings={false} />);
+      panel.rerender(<Panel />);
+      await waitFor(() => expect(previousRead).toBeDefined());
+      expect(reads).toBe(2);
+      fireEvent.click(stylesGroup().getByRole("radio", { name: "平铺" }));
+      await waitFor(() => expect(writes).toBe(1));
+      expect(previousRead?.aborted).toBe(true);
+      expect(desktop().style.backgroundRepeat).toBe("repeat");
+      expect(stylesGroup().getByRole("radio", { name: "平铺", checked: true })).toBeDisabled();
+
+      fireEvent(document, new Event("visibilitychange"));
+      fireEvent(document, new Event("visibilitychange"));
+      await act(async () => obsolete.resolve());
+      expect(reads).toBe(2);
+      expect(desktop().style.backgroundRepeat).toBe("repeat");
+      saving.resolve();
+      await waitFor(() => expect(reads).toBe(3));
+      expect(stylesGroup().getByRole("radio", { name: "平铺", checked: true })).toBeEnabled();
+      expect(desktop().style.backgroundRepeat).toBe("repeat");
+      external.resolve();
+      await stylesGroup().findByRole("radio", { name: "适应", checked: true });
+      expect(desktop().style.backgroundSize).toBe("contain");
+      expect(writes).toBe(1);
+    } finally {
+      initial.resolve();
+      obsolete.resolve();
+      saving.resolve();
+      external.resolve();
+    }
+  });
+
+  it("rolls a failed save back to the last accepted wallpaper, not a pre-save read", async () => {
+    serve();
+    const obsolete = deferred();
+    const failing = deferred();
+    let reads = 0;
+    let writes = 0;
+    let previousRead: AbortSignal | undefined;
+    server.use(
+      http.get("/api/v1/wallpaper", async ({ request, response }) => {
+        if (++reads === 1) return response(200).json({ style: "fill" });
+        if (reads === 2) {
+          previousRead = request.signal;
+          await obsolete.promise;
+          return response(200).json({ style: "center" });
+        }
+        return response(200).json({ style: "stretch" });
+      }),
+      http.patch("/api/v1/wallpaper", async ({ response }) => {
+        writes++;
+        await failing.promise;
+        return response.untyped(HttpResponse.json(apiError("unavailable"), { status: 503 }));
+      }),
+    );
+    render(<Panel />);
+    try {
+      await stylesGroup().findByRole("radio", { name: "填充", checked: true });
+      fireEvent(document, new Event("visibilitychange"));
+      await waitFor(() => expect(previousRead).toBeDefined());
+      fireEvent.click(stylesGroup().getByRole("radio", { name: "平铺" }));
+      await waitFor(() => expect(writes).toBe(1));
+      expect(stylesGroup().getByRole("radio", { name: "平铺", checked: true })).toBeDisabled();
+      failing.resolve();
+      await screen.findByRole("alert");
+      expect(previousRead?.aborted).toBe(true);
+      expect(stylesGroup().getByRole("radio", { name: "填充", checked: true })).toBeEnabled();
+      await act(async () => obsolete.resolve());
+      expect(desktop().style.backgroundSize).toBe("cover");
+      expect(reads).toBe(2);
+      fireEvent(document, new Event("visibilitychange"));
+      await stylesGroup().findByRole("radio", { name: "拉伸", checked: true });
+      expect(desktop().style.backgroundSize).toBe("100% 100%");
+      expect(writes).toBe(1);
+    } finally {
+      obsolete.resolve();
+      failing.resolve();
+    }
+  });
+
+  it("a newer visible read owns the desktop even when the older hidden read later returns", async () => {
+    serve();
+    const obsolete = deferred();
+    let reads = 0;
+    let oldSignal: AbortSignal | undefined;
+    let hidden = true;
+    const hiddenDescriptor = Object.getOwnPropertyDescriptor(document, "hidden")!;
+    Object.defineProperty(document, "hidden", { configurable: true, get: () => hidden });
+    server.use(
+      http.get("/api/v1/wallpaper", async ({ request, response }) => {
+        if (++reads === 1) {
+          oldSignal = request.signal;
+          await obsolete.promise;
+          return response(200).json({ style: "fill" });
+        }
+        return response(200).json({ style: "fit" });
+      }),
+    );
+    render(<Panel />);
+    try {
+      expect(reads).toBe(0);
+      expect(desktop().style.backgroundImage).toBe("none");
+      hidden = false;
+      fireEvent(document, new Event("visibilitychange"));
+      await waitFor(() => expect(oldSignal).toBeDefined());
+      hidden = true;
+      fireEvent(document, new Event("visibilitychange"));
+      expect(oldSignal?.aborted).toBe(true);
+      expect(reads).toBe(1);
+      hidden = false;
+      fireEvent(document, new Event("visibilitychange"));
+      await stylesGroup().findByRole("radio", { name: "适应", checked: true });
+      await act(async () => obsolete.resolve());
+      expect(desktop().style.backgroundSize).toBe("contain");
+      expect(reads).toBe(2);
+    } finally {
+      obsolete.resolve();
+      Object.defineProperty(document, "hidden", hiddenDescriptor);
+    }
+  });
+
+  it("does not submit a prepared wallpaper from the previous session", async () => {
+    stubPictures();
+    let encoded: BlobCallback | undefined;
+    vi.spyOn(HTMLCanvasElement.prototype, "toBlob").mockImplementation((callback) => {
+      encoded = callback;
+    });
+    const sent = serve();
+    const user = userEvent.setup();
+    const panel = render(<Panel />);
+    await user.click(await screen.findByRole("button", { name: "更换图片…" }));
+    const dialog = screen.getByRole("dialog", { name: "更换壁纸" });
+    await user.upload(
+      within(dialog).getByLabelText("从本机选择图片"),
+      new File(["fixture"], "synthetic.png", { type: "image/png" }),
+    );
+    await user.click(await within(dialog).findByRole("button", { name: "设为壁纸" }));
+    expect(encoded).toBeDefined();
+
+    const nextSession = session(signedIn.user, { csrfToken: "fixture-second-session" });
+    setSession(nextSession);
+    // Authentication changes before the new Desktop prop/lease has committed.
+    await act(async () => encoded?.(new Blob(["synthetic"], { type: "image/jpeg" })));
+    panel.rerender(<Panel auth={nextSession} />);
+    await stylesGroup().findByRole("radio", { name: "填充", checked: true });
+    expect(sent.images).toHaveLength(0);
+    expect(desktop().style.backgroundImage).not.toContain("/api/v1/wallpaper/image");
+  });
+
   it("sets a picture from this computer as the wallpaper after showing it on the desktop", async () => {
     const pictures = stubPictures({ width: 5000, height: 2500 });
     const sent = serve();
     const user = userEvent.setup();
-    render(<PersonalizationSection />);
+    render(<Panel />);
     await user.click(await screen.findByRole("button", { name: "更换图片…" }));
     const dialog = screen.getByRole("dialog", { name: "更换壁纸" });
     await user.upload(
@@ -109,7 +313,7 @@ describe("Settings → 个性化", () => {
     const pictures = stubPictures({ hold: true });
     const sent = serve();
     const user = userEvent.setup();
-    render(<PersonalizationSection />);
+    render(<Panel />);
     await user.click(await screen.findByRole("button", { name: "更换图片…" }));
     const dialog = screen.getByRole("dialog", { name: "更换壁纸" });
     await user.upload(within(dialog).getByLabelText("从本机选择图片"), pictures.file("older.png"));
@@ -134,7 +338,7 @@ describe("Settings → 个性化", () => {
     const pictures = stubPictures({ hold: true });
     const sent = serve();
     const user = userEvent.setup();
-    render(<PersonalizationSection />);
+    render(<Panel />);
     await user.click(await screen.findByRole("button", { name: "更换图片…" }));
     const dialog = screen.getByRole("dialog", { name: "更换壁纸" });
     await user.upload(within(dialog).getByLabelText("从本机选择图片"), pictures.file("older.png"));
@@ -161,7 +365,7 @@ describe("Settings → 个性化", () => {
       const pictures = stubPictures({ hold: true });
       const sent = serve();
       const user = userEvent.setup();
-      render(<PersonalizationSection />);
+      render(<Panel />);
       await user.click(await screen.findByRole("button", { name: "更换图片…" }));
       const dialog = screen.getByRole("dialog", { name: "更换壁纸" });
       await user.upload(within(dialog).getByLabelText("从本机选择图片"), pictures.file("older.png"));
@@ -204,7 +408,7 @@ describe("Settings → 个性化", () => {
     const pictures = stubPictures({ hold: true });
     const sent = serve();
     const user = userEvent.setup();
-    render(<PersonalizationSection />);
+    render(<Panel />);
     const choose = await screen.findByRole("button", { name: "更换图片…" });
     await user.click(choose);
     const dialog = screen.getByRole("dialog", { name: "更换壁纸" });
@@ -227,7 +431,7 @@ describe("Settings → 个性化", () => {
       wallpaper: { style: "center", image: { version: "0123456789abcdef", width: 800, height: 600 } },
     });
     const user = userEvent.setup();
-    render(<PersonalizationSection />);
+    render(<Panel />);
     await user.click(await screen.findByRole("button", { name: "恢复默认" }));
     const confirm = screen.getByRole("group", { name: "确认恢复默认壁纸" });
     expect(sent.resets).toBe(0);
