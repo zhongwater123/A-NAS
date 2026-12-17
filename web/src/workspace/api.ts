@@ -1,4 +1,4 @@
-import { call, client, rawBody } from "../api/client";
+import { APIError, call, client, rawBody } from "../api/client";
 import { requestKey } from "../api/requestKey";
 import type { components } from "../api.generated";
 import { isLocalConsole } from "../lib/localConsole";
@@ -19,9 +19,16 @@ const page = (pageId: string) => ({ params: { path: { pageId } } });
 // A page is sent as its file: the contract types text/html as a string.
 const html = (file: Blob) => ({ ...rawBody(file), headers: { "Content-Type": "text/html" } });
 
-export async function listPages(signal?: AbortSignal): Promise<WorkspacePageSummary[]> {
-  return (await call(client.GET("/api/v1/workspace/pages", { signal }))).items;
-}
+// A complete snapshot or a creation receipt must use the success status in
+// the workspace contract. A different 2xx is not a completed operation.
+const expectedStatus = (status: number) => ({
+  onResponse({ response }: { response: Response }) {
+    if (response.ok && response.status !== status) throw new APIError(response.status, "malformed_response");
+  },
+});
+
+export const readPageList = (signal?: AbortSignal) =>
+  call(client.GET("/api/v1/workspace/pages", { signal, middleware: [expectedStatus(200)] }));
 
 export const getPage = (pageId: string, signal?: AbortSignal) =>
   call(client.GET("/api/v1/workspace/pages/{pageId}", { ...page(pageId), signal }));
@@ -45,7 +52,13 @@ export async function pollPage(pageId: string, cached: WorkspacePage | undefined
 }
 
 export const createPage = (file: File) =>
-  call(client.POST("/api/v1/workspace/pages", { params: { query: { name: file.name } }, ...html(file) }));
+  call(
+    client.POST("/api/v1/workspace/pages", {
+      params: { query: { name: file.name } },
+      ...html(file),
+      middleware: [expectedStatus(201)],
+    }),
+  );
 
 // saveVersion uploads file as the version after baseVersion; another version
 // saved since answers 409 page_changed.
