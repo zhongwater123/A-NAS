@@ -1,4 +1,5 @@
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
 import { HttpResponse } from "msw";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 
@@ -240,4 +241,48 @@ it("ignores a held old-account verification when another account gets its own de
   } finally {
     held.resolve();
   }
+});
+
+it("keeps desktop focus inside a mandatory account notice until an explicit action", async () => {
+  const initial = deferred();
+  let posts = 0;
+  server.use(
+    http.get("/api/v1/notifications", async ({ response }) => {
+      await initial.promise;
+      return response(200).json({ items: [a] });
+    }),
+    http.post("/api/v1/notifications/{notificationId}/acknowledge", ({ response }) => {
+      posts++;
+      return response(204).empty();
+    }),
+  );
+  const user = userEvent.setup();
+  render(
+    <>
+      <button type="button">桌面操作</button>
+      <NotificationCenter />
+    </>,
+  );
+  const outside = button("桌面操作");
+  outside.focus();
+  initial.resolve();
+  const modal = await alert();
+  await waitFor(() => expect(modal).toHaveFocus());
+  await user.tab();
+  const confirm = within(modal).getByRole("button", { name: "知道了" });
+  expect(confirm).toHaveFocus();
+  await user.tab();
+  expect(confirm).toHaveFocus();
+  await user.tab({ shift: true });
+  expect(confirm).toHaveFocus();
+  await user.keyboard("{Escape}");
+  expect(modal).toBeVisible();
+  fireEvent.pointerDown(outside);
+  expect(modal).toBeVisible();
+  expect(outside).not.toHaveFocus();
+  expect(posts).toBe(0);
+  await user.click(confirm);
+  await waitFor(() => expect(screen.queryByRole("alertdialog")).toBeNull());
+  await waitFor(() => expect(outside).toHaveFocus());
+  expect(posts).toBe(1);
 });

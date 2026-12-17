@@ -2112,6 +2112,17 @@ button.net-rates {
   padding: 16px;
   background: rgba(12, 18, 32, 0.42);
 }
+.notice-fallback {
+  position: fixed;
+  inset: 16px 16px auto;
+  z-index: 80;
+  display: flex;
+  justify-content: center;
+  pointer-events: none;
+}
+.notice-fallback button {
+  pointer-events: auto;
+}
 .notice-card {
   width: min(460px, 100%);
   max-height: 100%;

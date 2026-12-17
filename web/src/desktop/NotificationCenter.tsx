@@ -1,8 +1,10 @@
-import { useCallback, useEffect, useId, useRef, useState } from "react";
+import { Suspense, useCallback, useEffect, useId, useRef, useState } from "react";
+import { ErrorBoundary } from "react-error-boundary";
 
 import { APIError, client, failure, watchSession } from "../api/client";
 import type { Notification } from "../api.generated";
 import { fullName, type People, usePeople } from "../people/people";
+import { lazyCode } from "../ui/lazyCode";
 import styles from "./desktop.module.css";
 
 type Phase = "unread" | "confirming" | "uncertain" | "checking" | "check-failed" | "checked" | "deferred";
@@ -12,6 +14,7 @@ const empty: Inbox = { items: [], phase: "unread" };
 // As with App Center reads, do not make a desktop user wait for the
 // browser's own connection timeout. A timed-out POST has an unknown outcome.
 const waitLimit = 30_000;
+const BlockingAlert = lazyCode(() => import("../ui/BlockingAlert").then((module) => module.BlockingAlert));
 
 async function pendingNotices(signal: AbortSignal): Promise<Notification[]> {
   const { data, error, response } = await client.GET("/api/v1/notifications", {
@@ -56,7 +59,6 @@ export function NotificationCenter() {
   // button, so two quick clicks cannot post two batches.
   const inbox = useRef(empty);
   const pending = useRef<Attempt>(undefined);
-  const card = useRef<HTMLElement>(null);
   const statusId = useId();
   const publish = useCallback((next: Inbox) => {
     inbox.current = next;
@@ -86,22 +88,8 @@ export function NotificationCenter() {
   }, [cancel, publish, sameSession]);
 
   const visible = shown.phase !== "deferred" && shown.items.length > 0;
-  useEffect(() => {
-    if (!visible) return;
-    const previous = document.activeElement;
-    const fallback = card.current
-      ?.closest(`.${styles.desktopShell}`)
-      ?.querySelector<HTMLElement>(`.${styles.systemRail} button`);
-    card.current?.focus({ preventScroll: true });
-    return () => {
-      if (previous instanceof HTMLElement && previous !== document.body && previous.isConnected) {
-        previous.focus({ preventScroll: true });
-      } else if (fallback?.isConnected) {
-        fallback.focus({ preventScroll: true });
-      }
-    };
-  }, [visible]);
-
+  const [loadedNotice, setLoadedNotice] = useState(false);
+  if (visible && !loadedNotice) setLoadedNotice(true);
   const sessionActive = () => {
     if (sameSession()) return true;
     cancel();
@@ -180,7 +168,6 @@ export function NotificationCenter() {
     publish({ ...inbox.current, phase: "deferred" });
   };
 
-  if (!visible) return null;
   const { items, phase } = shown;
   const confirming = phase === "confirming";
   const checking = phase === "checking";
@@ -198,56 +185,80 @@ export function NotificationCenter() {
             : phase === "checked"
               ? "这些通知仍待确认。"
               : undefined;
+  if (!loadedNotice) return null;
   return (
-    <div className={styles.noticeLayer}>
-      <section
-        ref={card}
-        className={styles.noticeCard}
-        role="alertdialog"
-        aria-label="账号通知"
-        aria-describedby={message ? statusId : undefined}
-        tabIndex={-1}
-      >
-        <p className={styles.sectionLabel}>ACCOUNT NOTICE</p>
-        <h2>账号通知</h2>
-        <ul>
-          {items.map((item) => (
-            <li key={item.id}>{describeNotification(item, people)}</li>
-          ))}
-        </ul>
-        {message && (
-          <p id={statusId} role="status" className={styles.noticeHint}>
-            {message}
-          </p>
-        )}
-        <div className={styles.noticeActions}>
-          <button
-            type="button"
-            className="primary"
-            aria-disabled={busy || undefined}
-            onClick={canCheck || checking ? check : acknowledge}
-          >
-            {confirming
-              ? "确认中…"
-              : checking
-                ? "检查中…"
-                : canCheck
-                  ? "检查通知"
-                  : phase === "checked"
-                    ? "确认剩余通知"
-                    : "知道了"}
-          </button>
-          {phase !== "unread" && (
-            <button type="button" onClick={defer}>
-              稍后处理
+    <ErrorBoundary
+      fallback={
+        <div className={styles.noticeFallback}>
+          <div className={styles.noticeCard} role="alert">
+            无法打开账号通知。通知没有被确认。
+            <button type="button" onClick={() => window.location.reload()}>
+              刷新页面
             </button>
-          )}
+          </div>
         </div>
-        {phase !== "unread" && (
-          <p className={styles.noticeHint}>稍后处理只关闭本次提醒。刷新页面或重新登录时，仍待确认的通知会再显示。</p>
-        )}
-      </section>
-    </div>
+      }
+    >
+      <Suspense
+        fallback={
+          <div className={styles.noticeFallback}>
+            <p className={styles.noticeCard} role="status">
+              正在打开账号通知…
+            </p>
+          </div>
+        }
+      >
+        <BlockingAlert
+          open={visible}
+          title="账号通知"
+          descriptionId={message ? statusId : undefined}
+          layerClassName={styles.noticeLayer}
+          cardClassName={styles.noticeCard}
+          leading={<p className={styles.sectionLabel}>ACCOUNT NOTICE</p>}
+          returnFallback={(anchor) =>
+            anchor?.closest(`.${styles.desktopShell}`)?.querySelector<HTMLElement>(`.${styles.systemRail} button`)
+          }
+          mayRestoreFocus={sameSession}
+        >
+          <ul>
+            {items.map((item) => (
+              <li key={item.id}>{describeNotification(item, people)}</li>
+            ))}
+          </ul>
+          {message && (
+            <p id={statusId} role="status" className={styles.noticeHint}>
+              {message}
+            </p>
+          )}
+          <div className={styles.noticeActions}>
+            <button
+              type="button"
+              className="primary"
+              aria-disabled={busy || undefined}
+              onClick={canCheck || checking ? check : acknowledge}
+            >
+              {confirming
+                ? "确认中…"
+                : checking
+                  ? "检查中…"
+                  : canCheck
+                    ? "检查通知"
+                    : phase === "checked"
+                      ? "确认剩余通知"
+                      : "知道了"}
+            </button>
+            {phase !== "unread" && (
+              <button type="button" onClick={defer}>
+                稍后处理
+              </button>
+            )}
+          </div>
+          {phase !== "unread" && (
+            <p className={styles.noticeHint}>稍后处理只关闭本次提醒。刷新页面或重新登录时，仍待确认的通知会再显示。</p>
+          )}
+        </BlockingAlert>
+      </Suspense>
+    </ErrorBoundary>
   );
 }
 
