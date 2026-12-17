@@ -153,6 +153,8 @@ export function FilePanel({
     parentID,
     loading,
     listingError,
+    listingUnavailable,
+    listingDenialEpoch,
     spaceError,
     discoveringSpaces,
     error,
@@ -182,8 +184,9 @@ export function FilePanel({
   const [creatingDirectory, setCreatingDirectory] = useState(false);
   const [renaming, setRenaming] = useState<FileEntry>();
   // Why the last save in the rename dialog failed.
-  const [renameError, setRenameError] = useState<RenameError>();
+  const [renameError, setRenameError] = useState<RenameError & { afterRequest?: true }>();
   const [pendingDelete, setPendingDelete] = useState<FileEntry[]>();
+  const [confirmationEpoch, setConfirmationEpoch] = useState(listingDenialEpoch);
   // History keeps the file's opening location even when a transfer opens another folder.
   const [versionsOf, setVersionsOf] = useState<{ file: FileEntry; space: Space; folders: string[] }>();
   const [failedPreviewID, setFailedPreviewID] = useState("");
@@ -340,14 +343,21 @@ export function FilePanel({
     busy: Boolean(activity),
   });
   // At a stopped destination, only the explicit continuation may send writes.
-  const can = stoppedHere ? { ...available, paste: false } : available;
-  const canRemove = can.mutate && (!removalHere || listingFresh);
+  const can =
+    stoppedHere || listingUnavailable
+      ? { ...available, paste: available.paste && !stoppedHere, rename: available.rename && !listingUnavailable }
+      : available;
+  const canRemove = can.mutate && !listingUnavailable && (!removalHere || listingFresh);
+  // A successful tail can arrive in the same render batch as a denial. It
+  // allows a new confirmation but cannot restore a draft opened before it.
+  const confirmationUnavailable = listingUnavailable || confirmationEpoch !== listingDenialEpoch;
   const retired = useMemo(() => {
-    if (renaming) return changedTargets(entries, [renaming, ...(pendingDelete ?? [])]);
-    if (pendingDelete) return changedTargets(entries, pendingDelete);
-  }, [entries, renaming, pendingDelete]);
-  const [reselect, setReselect] = useState(false);
-  if (reselect && (moved || requested || selectedItems.length)) setReselect(false);
+    const targets = renaming ? [renaming, ...(pendingDelete ?? [])] : pendingDelete;
+    if (targets?.length)
+      return confirmationUnavailable ? new Set(targets.map((entry) => entry.id)) : changedTargets(entries, targets);
+  }, [entries, confirmationUnavailable, renaming, pendingDelete]);
+  const [reselect, setReselect] = useState<"changed" | "unavailable">();
+  if (reselect && (moved || requested || selectedItems.length)) setReselect(undefined);
   if (!activity && !moved && retired) {
     setRenaming(undefined);
     setPendingDelete(undefined);
@@ -356,7 +366,9 @@ export function FilePanel({
     const visible = new Set(selectedItems.map((item) => item.id));
     setSelectedItemIDs((ids) => ids.filter((id) => !retired.has(id) && !visible.has(id)));
     setSelectedItemID("");
-    setReselect(true);
+    if (confirmationUnavailable && renaming && renameError?.afterRequest)
+      setError(`“${renaming.name}”的重命名未确认：${renameError.text}`);
+    setReselect(confirmationUnavailable ? (listingUnavailable ? undefined : "unavailable") : "changed");
   } else if (pendingDelete && !activity && !canRemove) setPendingDelete(undefined);
   const canCreate = Boolean(spaceID) && !viewing && !activity;
   const canReorder = order.sortBy === "manual" && !normalizedQuery && !loading && !activity;
@@ -670,7 +682,7 @@ export function FilePanel({
   };
   const renameEntry = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
-    if (!renaming || activity || viewing || retired) return;
+    if (!renaming || activity || viewing || retired || confirmationUnavailable) return;
     const name = String(new FormData(event.currentTarget).get("name"));
     const problem = name === renaming.name ? undefined : nameProblem(name);
     if (problem) {
@@ -685,13 +697,13 @@ export function FilePanel({
       setSelectedItemIDs([]);
       reload();
     } catch (caught) {
-      setRenameError({ text: messageOf(caught), invalidName: nameErrorText(caught) !== undefined });
+      setRenameError({ text: messageOf(caught), invalidName: nameErrorText(caught) !== undefined, afterRequest: true });
     } finally {
       setActivity("");
     }
   };
   const removeEntry = async () => {
-    if (!pendingDelete?.length || !canRemove || retired) return;
+    if (!pendingDelete?.length || !canRemove || retired || confirmationUnavailable) return;
     const location = { spaceID: pendingDelete[0].spaceId, parentID: pendingDelete[0].parentId ?? "" };
     let confirmed = 0;
     setActivity(`正在移动 ${pendingDelete.length} 个项目…`);
@@ -728,13 +740,17 @@ export function FilePanel({
     paste: () => void pasteEntry(),
     download: () => download(can.entries),
     rename: () => {
+      if (!can.rename) return;
+      setConfirmationEpoch(listingDenialEpoch);
       setRenameError(undefined);
       setRenaming(selectedEntry);
     },
     versions: () => openVersions(selectedEntry),
     pin: togglePinned,
     remove: () => {
-      if (canRemove) setPendingDelete(can.entries);
+      if (!canRemove) return;
+      setConfirmationEpoch(listingDenialEpoch);
+      setPendingDelete(can.entries);
     },
   };
   // The list's keys do what the toolbar and the context menu do, as in a
@@ -844,16 +860,23 @@ export function FilePanel({
         {reselect && (
           <div className={`${styles.statusBanner} ${styles.error}`} role="alert">
             <CircleAlert />
-            所选项目已变化，请核对列表后重新选择。
+            {reselect === "changed"
+              ? "所选项目已变化，请核对列表后重新选择。"
+              : "目录曾无法读取，请核对列表后重新选择。"}
           </div>
         )}
-        {readError && (
+        {(readError || listingUnavailable) && (
           <div className={`${styles.statusBanner} ${styles.error} ${styles.readError}`}>
             <CircleAlert />
-            <span role="alert">{readError}</span>
-            <button onClick={spaceError && spaceID ? () => void loadSpaces() : refreshAll}>
-              {spaceError ? "重试读取空间" : "重试读取目录"}
-            </button>
+            <span role="alert">
+              {readError}
+              {listingUnavailable && <>{readError && "。"}目录读取成功前，不能重命名或移到回收站。</>}
+            </span>
+            {readError && (
+              <button onClick={spaceError && spaceID ? () => void loadSpaces() : refreshAll}>
+                {spaceError ? "重试读取空间" : "重试读取目录"}
+              </button>
+            )}
           </div>
         )}
         {viewing && (
