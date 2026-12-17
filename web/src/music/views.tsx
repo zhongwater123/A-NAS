@@ -16,11 +16,11 @@ import {
   Tags,
   Trash2,
 } from "lucide-react";
-import { MouseEvent, ReactNode, useMemo, useRef } from "react";
+import { MouseEvent, memo, ReactNode, useMemo, useRef } from "react";
 
 import { spaceLabel } from "../lib/spaces";
 import { coverURL, type MusicSources, type Playlist, type Play as PlayRecord, type Track } from "./api";
-import { Cover, Mosaic, useMusic } from "./context";
+import { Cover, Mosaic, type Music, useMusic } from "./context";
 import {
   type Album,
   type Artist,
@@ -198,26 +198,50 @@ export function SongsView({
 
 // --- Albums ----------------------------------------------------------------
 
-function albumMenu(music: ReturnType<typeof useMusic>, event: MouseEvent, tracks: Track[]) {
+// A volume change replaces the player, but it does not change how a card
+// opens, plays or shows its menu. Keep the grid off that update path.
+function useCardActions({ open, showMenu, player: { play } }: Music) {
+  return useMemo(() => ({ open, showMenu, play }), [open, showMenu, play]);
+}
+
+function albumMenu(music: Pick<Music, "showMenu">, event: MouseEvent, tracks: Track[]) {
   event.preventDefault();
   music.showMenu(event, { ids: tracks.map((track) => track.id) });
 }
 
-export function AlbumCard({ album }: { album: Album }) {
+function AlbumCards({ albums }: { albums: Album[] }) {
   const music = useMusic();
-  const ids = album.tracks.map((track) => track.id);
-  const playing = music.player.current?.albumId === album.id;
+  const actions = useCardActions(music);
+  const current = music.player.current?.albumId;
+  return useMemo(
+    () =>
+      albums.map((album) => (
+        <AlbumCard key={album.id} album={album} actions={actions} playing={current === album.id} />
+      )),
+    [albums, actions, current],
+  );
+}
+
+const AlbumCard = memo(function AlbumCard({
+  album,
+  actions,
+  playing,
+}: {
+  album: Album;
+  actions: ReturnType<typeof useCardActions>;
+  playing: boolean;
+}) {
   return (
     <article
       className={`${styles.muCard}${playing ? ` ${styles.playing}` : ""}`}
-      onContextMenu={(event) => albumMenu(music, event, album.tracks)}
+      onContextMenu={(event) => albumMenu(actions, event, album.tracks)}
     >
       <div className={styles.muCardMedia}>
         <button
           type="button"
           className={styles.muCardArt}
           aria-label={`打开专辑 ${album.title}`}
-          onClick={() => music.open({ kind: "album", id: album.id })}
+          onClick={() => actions.open({ kind: "album", id: album.id })}
         >
           <Cover id={album.coverId} name={album.title} size="large" />
         </button>
@@ -225,12 +249,21 @@ export function AlbumCard({ album }: { album: Album }) {
           type="button"
           className={styles.muCardPlay}
           aria-label={`播放专辑 ${album.title}`}
-          onClick={() => music.player.play(ids, 0)}
+          onClick={() =>
+            actions.play(
+              album.tracks.map((track) => track.id),
+              0,
+            )
+          }
         >
           <Play />
         </button>
       </div>
-      <button type="button" className={styles.muCardTitle} onClick={() => music.open({ kind: "album", id: album.id })}>
+      <button
+        type="button"
+        className={styles.muCardTitle}
+        onClick={() => actions.open({ kind: "album", id: album.id })}
+      >
         {album.title}
       </button>
       <p className={styles.muCardMeta}>
@@ -239,7 +272,7 @@ export function AlbumCard({ album }: { album: Album }) {
       </p>
     </article>
   );
-}
+});
 
 type AlbumSort = "title" | "artist" | "year" | "added";
 
@@ -271,9 +304,7 @@ export function AlbumsView({ sort, onSort }: { sort: AlbumSort; onSort: (sort: A
       </Heading>
       {albums.length ? (
         <div className={styles.muGrid}>
-          {albums.map((album) => (
-            <AlbumCard key={album.id} album={album} />
-          ))}
+          <AlbumCards albums={albums} />
         </div>
       ) : (
         <Empty icon={<Disc3 />} title="还没有专辑">
@@ -329,9 +360,7 @@ export function AlbumView({ album }: { album?: Album }) {
         <section className={styles.muSection}>
           <h2>更多来自 {album.artist}</h2>
           <div className={styles.muGrid}>
-            {more.slice(0, 12).map((other) => (
-              <AlbumCard key={other.id} album={other} />
-            ))}
+            <AlbumCards albums={more.slice(0, 12)} />
           </div>
         </section>
       )}
@@ -341,19 +370,32 @@ export function AlbumView({ album }: { album?: Album }) {
 
 // --- Artists ----------------------------------------------------------------
 
-export function ArtistCard({ artist }: { artist: Artist }) {
-  const music = useMusic();
+function ArtistCards({ artists }: { artists: Artist[] }) {
+  const actions = useCardActions(useMusic());
+  return useMemo(
+    () => artists.map((artist) => <ArtistCard key={artist.key} artist={artist} actions={actions} />),
+    [artists, actions],
+  );
+}
+
+const ArtistCard = memo(function ArtistCard({
+  artist,
+  actions,
+}: {
+  artist: Artist;
+  actions: ReturnType<typeof useCardActions>;
+}) {
   return (
     <article
       className={`${styles.muCard} ${styles.artist}`}
-      onContextMenu={(event) => albumMenu(music, event, artist.tracks)}
+      onContextMenu={(event) => albumMenu(actions, event, artist.tracks)}
     >
       <div className={styles.muCardMedia}>
         <button
           type="button"
           className={styles.muCardArt}
           aria-label={`打开歌手 ${artist.name}`}
-          onClick={() => music.open({ kind: "artist", key: artist.key })}
+          onClick={() => actions.open({ kind: "artist", key: artist.key })}
         >
           <Cover id={artist.coverId} name={artist.name} kind="artist" size="large" />
         </button>
@@ -362,7 +404,7 @@ export function ArtistCard({ artist }: { artist: Artist }) {
           className={styles.muCardPlay}
           aria-label={`播放 ${artist.name} 的歌曲`}
           onClick={() =>
-            music.player.play(
+            actions.play(
               artist.tracks.map((track) => track.id),
               0,
             )
@@ -374,7 +416,7 @@ export function ArtistCard({ artist }: { artist: Artist }) {
       <button
         type="button"
         className={styles.muCardTitle}
-        onClick={() => music.open({ kind: "artist", key: artist.key })}
+        onClick={() => actions.open({ kind: "artist", key: artist.key })}
       >
         {artist.name}
       </button>
@@ -384,7 +426,7 @@ export function ArtistCard({ artist }: { artist: Artist }) {
       </p>
     </article>
   );
-}
+});
 
 export function ArtistsView() {
   const { index } = useMusic();
@@ -393,9 +435,7 @@ export function ArtistsView() {
       <Heading title="歌手" meta={`${index.artists.length} 位歌手`} />
       {index.artists.length ? (
         <div className={`${styles.muGrid} ${styles.artists}`}>
-          {index.artists.map((artist) => (
-            <ArtistCard key={artist.key} artist={artist} />
-          ))}
+          <ArtistCards artists={index.artists} />
         </div>
       ) : (
         <Empty icon={<Mic2 />} title="还没有歌手" />
@@ -432,9 +472,7 @@ export function ArtistView({ artist, plays }: { artist?: Artist; plays: Map<stri
         <section className={styles.muSection}>
           <h2>专辑</h2>
           <div className={styles.muGrid}>
-            {artist.albums.map((album) => (
-              <AlbumCard key={album.id} album={album} />
-            ))}
+            <AlbumCards albums={artist.albums} />
           </div>
         </section>
       )}
@@ -879,9 +917,7 @@ export function SearchView({
         <section className={styles.muSection}>
           <h2>歌手</h2>
           <div className={`${styles.muGrid} ${styles.artists} single-row`}>
-            {results.artists.slice(0, 6).map((artist) => (
-              <ArtistCard key={artist.key} artist={artist} />
-            ))}
+            <ArtistCards artists={results.artists.slice(0, 6)} />
           </div>
         </section>
       )}
@@ -889,9 +925,7 @@ export function SearchView({
         <section className={styles.muSection}>
           <h2>专辑</h2>
           <div className={`${styles.muGrid} single-row`}>
-            {results.albums.slice(0, 6).map((album) => (
-              <AlbumCard key={album.id} album={album} />
-            ))}
+            <AlbumCards albums={results.albums.slice(0, 6)} />
           </div>
         </section>
       )}
