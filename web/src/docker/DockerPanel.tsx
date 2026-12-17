@@ -23,7 +23,7 @@ import {
   useState,
 } from "react";
 
-import { APIError } from "../api/client";
+import { APIError, watchSession } from "../api/client";
 import { readApps } from "../appcenter/api";
 import { applyContainerAction, ContainerAction, ContainerSnapshot, ContainerSummary, readContainers } from "./api";
 import { ContainerDetail, DetailTab } from "./ContainerDetail";
@@ -44,6 +44,7 @@ import {
   standaloneTitle,
 } from "./model";
 import { ContainerGlyph, Empty, Layer } from "./parts";
+import { type DockerReadWindow, useDockerReadWindow } from "./readWindow";
 
 export const containerPollInterval = 5_000;
 
@@ -70,7 +71,9 @@ export function DockerPanel({
   onIntentHandled?: (handled: { project: string }) => void;
   onOpenStore?: () => void;
 }) {
-  const { snapshot, error, refreshing, refresh } = useContainerSnapshot();
+  const shell = useRef<HTMLDivElement>(null);
+  const readWindow = useDockerReadWindow(shell);
+  const { snapshot, error, refreshing, refresh } = useContainerSnapshot(readWindow);
   const apps = useInstalledApps();
   const [view, setView] = useState<View>({ kind: "containers", filter: "all" });
   const [query, setQuery] = useState("");
@@ -137,7 +140,7 @@ export function DockerPanel({
 
   if (!snapshot && !error) {
     return (
-      <div className={`${styles.dkShell} ${styles.single}`}>
+      <div className={`${styles.dkShell} ${styles.single}`} ref={shell}>
         <div className={styles.dkLoading}>
           <span className="loader" />
           <p>正在连接 Docker…</p>
@@ -147,7 +150,7 @@ export function DockerPanel({
   }
   if (!snapshot && error === "containers_disabled") {
     return (
-      <div className={`${styles.dkShell} ${styles.single}`}>
+      <div className={`${styles.dkShell} ${styles.single}`} ref={shell}>
         <Empty icon={<Container />} title="Docker 未启用">
           <p>安装 Docker 与 A-NAS 容器代理后即可在这里管理容器。</p>
         </Empty>
@@ -156,7 +159,7 @@ export function DockerPanel({
   }
   if (!snapshot) {
     return (
-      <div className={`${styles.dkShell} ${styles.single}`}>
+      <div className={`${styles.dkShell} ${styles.single}`} ref={shell}>
         <Empty icon={<CircleAlert />} title="无法连接 Docker 引擎" tone="error">
           <p>请确认 Docker 与容器代理正在运行。</p>
           <button className={`${styles.dkBtn} primary`} onClick={() => void refresh()}>
@@ -213,6 +216,7 @@ export function DockerPanel({
       <ContainerDetail
         key={current.id}
         item={current}
+        readWindow={readWindow}
         app={appFor(groupKey(current), apps)}
         tab={selected!.tab}
         backLabel={pageTitle}
@@ -296,7 +300,7 @@ export function DockerPanel({
   };
 
   return (
-    <div className={styles.dkShell}>
+    <div className={styles.dkShell} ref={shell}>
       <nav className={styles.dkNav} aria-label="Docker 导航" inert={Boolean(confirm)}>
         <label className={styles.dkSearch}>
           <Search />
@@ -533,53 +537,54 @@ function actionFailure(error: unknown, action: ContainerAction): string {
   return `${actionLabels[action]}失败，请查看日志`;
 }
 
-function useContainerSnapshot() {
+function useContainerSnapshot({ shown, canRead }: DockerReadWindow) {
   const [snapshot, setSnapshot] = useState<ContainerSnapshot>();
   const [error, setError] = useState<string>();
-  // The first read starts with the panel.
   const [refreshing, setRefreshing] = useState(true);
   const active = useRef<AbortController | undefined>(undefined);
+  const cancel = useCallback(() => {
+    const previous = active.current;
+    active.current = undefined;
+    previous?.abort();
+  }, []);
 
-  const read = useCallback(() => {
-    active.current?.abort();
+  const refresh = useCallback(async () => {
+    if (!canRead()) return;
+    cancel();
     const controller = new AbortController();
     active.current = controller;
-    return readContainers(controller.signal)
-      .then((read) => {
-        setSnapshot(read);
-        setError(undefined);
-      })
-      .catch((failure: unknown) => {
-        if (failure instanceof DOMException && failure.name === "AbortError") return;
-        setError(failure instanceof APIError ? failure.code : "request_failed");
-      })
-      .finally(() => {
-        if (active.current !== controller) return;
+    const signedIn = watchSession();
+    const owns = () => active.current === controller && canRead() && signedIn();
+    setRefreshing(true);
+    try {
+      const read = await readContainers(controller.signal);
+      if (!owns()) return;
+      setSnapshot(read);
+      setError(undefined);
+    } catch (failure) {
+      if (!owns() || (failure instanceof DOMException && failure.name === "AbortError")) return;
+      setError(failure instanceof APIError ? failure.code : "request_failed");
+    } finally {
+      if (active.current === controller) {
         active.current = undefined;
         setRefreshing(false);
-      });
-  }, []);
-  const refresh = useCallback(() => {
-    setRefreshing(true);
-    return read();
-  }, [read]);
+      }
+    }
+  }, [canRead, cancel]);
 
   useEffect(() => {
-    void read();
-    const interval = window.setInterval(() => {
+    if (!shown || !canRead()) return;
+    const poll = () => {
       // A read slower than the interval is left to finish.
-      if (!document.hidden && !active.current) void refresh();
-    }, containerPollInterval);
-    const resume = () => {
-      if (!document.hidden) void refresh();
+      if (!active.current) void refresh();
     };
-    document.addEventListener("visibilitychange", resume);
+    poll();
+    const interval = window.setInterval(poll, containerPollInterval);
     return () => {
       window.clearInterval(interval);
-      document.removeEventListener("visibilitychange", resume);
-      active.current?.abort();
+      cancel();
     };
-  }, [read, refresh]);
+  }, [shown, canRead, cancel, refresh]);
 
   return { snapshot, error, refreshing, refresh };
 }

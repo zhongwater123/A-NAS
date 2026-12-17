@@ -1,15 +1,23 @@
 import { CircleAlert, Download, RefreshCw, Search, X } from "lucide-react";
-import { ReactNode, useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
+import { ReactNode, useCallback, useEffect, useEffectEvent, useLayoutEffect, useMemo, useRef, useState } from "react";
 
+import { watchSession } from "../api/client";
 import { ContainerLogLine, ContainerSummary, readContainerLogs } from "./api";
 import styles from "./docker.module.css";
 import { formatClock } from "./model";
 import { IconAction } from "./parts";
+import type { DockerReadWindow } from "./readWindow";
 
 export const logFollowInterval = 3_000;
 const tailOptions = [200, 500];
 
-export function ContainerLogs({ item }: { item: ContainerSummary }) {
+export function ContainerLogs({
+  item,
+  readWindow: { shown, canRead },
+}: {
+  item: ContainerSummary;
+  readWindow: DockerReadWindow;
+}) {
   const [lines, setLines] = useState<ContainerLogLine[]>();
   const [failure, setFailure] = useState<string>();
   const [loading, setLoading] = useState(true);
@@ -23,50 +31,60 @@ export function ContainerLogs({ item }: { item: ContainerSummary }) {
   const pinned = useRef(true);
   const active = useRef<AbortController | undefined>(undefined);
 
-  const fetchLogs = useCallback(() => {
-    active.current?.abort();
+  const scope = useMemo(() => ({ id: item.id, tail }), [item.id, tail]);
+  const settled = useRef<typeof scope | undefined>(undefined);
+  const cancel = useCallback(() => {
+    const previous = active.current;
+    active.current = undefined;
+    previous?.abort();
+  }, []);
+
+  const load = useCallback(async () => {
+    if (!canRead()) return;
+    cancel();
     const controller = new AbortController();
     active.current = controller;
-    return readContainerLogs(item.id, tail, controller.signal)
-      .then((read) => {
-        setLines(read);
-        setFailure(undefined);
-        setUpdatedAt(Date.now());
-      })
-      .catch((error: unknown) => {
-        if (!(error instanceof DOMException && error.name === "AbortError")) setFailure("无法读取日志");
-      })
-      .finally(() => {
-        if (active.current !== controller) return;
+    const signedIn = watchSession();
+    const owns = () => active.current === controller && canRead() && signedIn();
+    setLoading(true);
+    try {
+      const read = await readContainerLogs(scope.id, scope.tail, controller.signal);
+      if (!owns()) return;
+      settled.current = scope;
+      setLines(read);
+      setFailure(undefined);
+      setUpdatedAt(Date.now());
+    } catch (error) {
+      if (!owns() || (error instanceof DOMException && error.name === "AbortError")) return;
+      settled.current = scope;
+      setFailure("无法读取日志");
+    } finally {
+      if (active.current === controller) {
         active.current = undefined;
         setLoading(false);
-      });
-  }, [item.id, tail]);
-  const load = useCallback(() => {
-    setLoading(true);
-    return fetchLogs();
-  }, [fetchLogs]);
+      }
+    }
+  }, [canRead, cancel, scope]);
 
-  // Another container or tail length loads at once.
-  const logsFor = JSON.stringify([item.id, tail]);
-  const [logsBefore, setLogsBefore] = useState(logsFor);
-  if (logsBefore !== logsFor) {
-    setLogsBefore(logsFor);
-    setLoading(true);
-  }
+  const resume = useEffectEvent(() => {
+    if (active.current) return;
+    // An initial read (also for stopped containers) or changed tail still
+    // needs its result. A settled, manually paused view stays as it was.
+    if (follow || settled.current !== scope) void load();
+    else setLoading(false);
+  });
+  useLayoutEffect(() => cancel, [cancel, scope, shown]);
   useEffect(() => {
-    void fetchLogs();
-    return () => active.current?.abort();
-  }, [fetchLogs]);
+    if (shown && canRead()) resume();
+  }, [shown, canRead, scope]);
   useEffect(() => {
-    if (!follow) return;
+    if (!shown || !follow) return;
     const timer = window.setInterval(() => {
-      // A read slower than the interval is left to finish: starting again each
-      // time would never show a line.
-      if (!document.hidden && !active.current) void load();
+      // A slow read is left to finish instead of starting it over.
+      if (!active.current) void load();
     }, logFollowInterval);
     return () => window.clearInterval(timer);
-  }, [follow, load]);
+  }, [shown, follow, load]);
   // Set scrollTop rather than call scrollIntoView: recent Chromium returns a
   // Promise from it, and the log view once crashed the desktop on unmount.
   useLayoutEffect(() => {
