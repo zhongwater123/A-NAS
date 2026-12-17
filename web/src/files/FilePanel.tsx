@@ -78,6 +78,29 @@ type PasteClipboard = FileClipboard & { stops?: StoppedPaste[] };
 // The server answers a taken name before it writes anything.
 const nameTaken = (caught: unknown) => caught instanceof APIError && caught.code === "name_conflict";
 
+// Check the entire original selection, not the visible rows that survived a
+// refresh. A stable ID can now have another name or parent. Only an accepted
+// directory read replaces entries here; loading and failure keep the old ones.
+function changedTargets(entries: FileEntry[], targets: FileEntry[]) {
+  const missing = new Map(targets.map((entry) => [entry.id, entry]));
+  for (const entry of entries) {
+    const target = missing.get(entry.id);
+    if (!target) continue;
+    if (
+      target.spaceId !== entry.spaceId ||
+      (target.parentId ?? "") !== (entry.parentId ?? "") ||
+      target.name !== entry.name ||
+      target.kind !== entry.kind
+    )
+      break;
+    missing.delete(entry.id);
+    if (!missing.size) return;
+  }
+  // Disarm the whole batch, including its unchanged rows. Enter or Delete
+  // after focus returns to the list must not act on the remaining subset.
+  return new Set(targets.map((entry) => entry.id));
+}
+
 type StoppedRemoval = {
   spaceID: string;
   parentID: string;
@@ -319,8 +342,22 @@ export function FilePanel({
   // At a stopped destination, only the explicit continuation may send writes.
   const can = stoppedHere ? { ...available, paste: false } : available;
   const canRemove = can.mutate && (!removalHere || listingFresh);
-  // A refresh can invalidate a confirmation before the person submits it.
-  if (pendingDelete && !activity && !canRemove) setPendingDelete(undefined);
+  const retired = useMemo(() => {
+    if (renaming) return changedTargets(entries, [renaming, ...(pendingDelete ?? [])]);
+    if (pendingDelete) return changedTargets(entries, pendingDelete);
+  }, [entries, renaming, pendingDelete]);
+  const [reselect, setReselect] = useState(false);
+  if (reselect && (moved || requested || selectedItems.length)) setReselect(false);
+  if (!activity && !moved && retired) {
+    setRenaming(undefined);
+    setPendingDelete(undefined);
+    // A selected row hidden by search can now match. Leave only those
+    // still hidden, so focus returning to the list has no active target.
+    const visible = new Set(selectedItems.map((item) => item.id));
+    setSelectedItemIDs((ids) => ids.filter((id) => !retired.has(id) && !visible.has(id)));
+    setSelectedItemID("");
+    setReselect(true);
+  } else if (pendingDelete && !activity && !canRemove) setPendingDelete(undefined);
   const canCreate = Boolean(spaceID) && !viewing && !activity;
   const canReorder = order.sortBy === "manual" && !normalizedQuery && !loading && !activity;
   const reorderPeers =
@@ -633,7 +670,7 @@ export function FilePanel({
   };
   const renameEntry = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
-    if (!renaming) return;
+    if (!renaming || activity || viewing || retired) return;
     const name = String(new FormData(event.currentTarget).get("name"));
     const problem = name === renaming.name ? undefined : nameProblem(name);
     if (problem) {
@@ -654,7 +691,7 @@ export function FilePanel({
     }
   };
   const removeEntry = async () => {
-    if (!pendingDelete?.length || !canRemove) return;
+    if (!pendingDelete?.length || !canRemove || retired) return;
     const location = { spaceID: pendingDelete[0].spaceId, parentID: pendingDelete[0].parentId ?? "" };
     let confirmed = 0;
     setActivity(`正在移动 ${pendingDelete.length} 个项目…`);
@@ -802,6 +839,12 @@ export function FilePanel({
           <div className={`${styles.statusBanner} ${styles.error}`}>
             <CircleAlert />
             {error}
+          </div>
+        )}
+        {reselect && (
+          <div className={`${styles.statusBanner} ${styles.error}`} role="alert">
+            <CircleAlert />
+            所选项目已变化，请核对列表后重新选择。
           </div>
         )}
         {readError && (

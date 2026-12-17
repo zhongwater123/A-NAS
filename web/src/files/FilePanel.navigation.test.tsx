@@ -11,6 +11,7 @@ import { apiError, http, server } from "../test/server";
 import type { TransferLocation } from "../transfers/api";
 import { transferStore } from "../transfers/store";
 import { TrashPanel } from "../trash/TrashPanel";
+import { announceRestored } from "./changes";
 import { FilePanel } from "./FilePanel";
 
 const space = { id: "space:shared", kind: "shared" as const, name: "Shared", createdAt: "2026-10-26T00:00:00Z" };
@@ -493,6 +494,166 @@ describe("explicit file locations", () => {
     } finally {
       releaseOld();
     }
+  });
+});
+
+describe("file confirmations across a directory refresh", () => {
+  const peer = entry("B.bin");
+  const extra = entry("C.bin");
+  const refresh = () => fireEvent.click(screen.getByRole("button", { name: "刷新文件列表" }));
+
+  async function open(action: "rename" | "trash") {
+    const writes = fileWrites();
+    const reads = vi.fn();
+    const entries = [file, peer];
+    serve({ spaces: [space], entries, onList: reads });
+    server.use(...writes.handlers);
+    const user = userEvent.setup();
+    const view = renderFiles();
+    await user.click(await screen.findByRole("row", { name: /A\.bin/ }));
+    if (action === "rename") {
+      await user.keyboard("{F2}draft");
+      expect(screen.getByLabelText("新名称")).toHaveValue("draft.bin");
+    } else {
+      await user.keyboard("{Control>}a{/Control}{Delete}");
+      expect(screen.getByRole("alertdialog")).toHaveTextContent("2 个项目");
+    }
+    return { user, view, entries, writes, reads };
+  }
+
+  it.each([
+    { action: "rename", change: "missing", replacement: [] },
+    { action: "rename", change: "renamed", replacement: [{ ...file, name: "new.bin" }] },
+    { action: "rename", change: "replaced", replacement: [entry(file.name)] },
+    { action: "trash", change: "missing", replacement: [] },
+    { action: "trash", change: "renamed", replacement: [{ ...file, name: "new.bin" }] },
+    { action: "trash", change: "changed kind", replacement: [folder(file.name, { id: file.id })] },
+  ] as const)("retires the full $action selection after one target is $change", async ({ action, replacement }) => {
+    const { user, entries, writes, reads } = await open(action);
+    entries.splice(0, 1, ...replacement, extra);
+    refresh();
+    await screen.findByRole("row", { name: /C\.bin/ });
+    expect(screen.queryByRole("alertdialog")).toBeNull();
+    expect(screen.queryByLabelText("新名称")).toBeNull();
+    expect(screen.getByRole("row", { name: /B\.bin/ })).toHaveAttribute("aria-selected", "false");
+    expect(screen.getByRole("alert")).toHaveTextContent("请核对列表后重新选择");
+    await waitFor(() => expect(screen.getByRole("table", { name: "文件列表" }).parentElement).toHaveFocus());
+    await user.keyboard("{Enter}{Delete}");
+
+    // Even a later read of exactly the original rows cannot reopen the dialog.
+    entries.splice(0, entries.length, file, peer);
+    refresh();
+    expect(await screen.findByRole("row", { name: /A\.bin/ })).toHaveAttribute("aria-selected", "false");
+    expect(screen.queryByRole("row", { name: /C\.bin/ })).toBeNull();
+    expect(screen.queryByRole("alertdialog")).toBeNull();
+    expect(screen.queryByLabelText("新名称")).toBeNull();
+    expect(reads).toHaveBeenCalledTimes(3);
+    expect(writes.moves).toEqual([]);
+    expect(writes.trashed).toEqual([]);
+    await user.click(screen.getByRole("row", { name: /B\.bin/ }));
+    expect(screen.queryByRole("alert")).toBeNull();
+  });
+
+  it.each(["rename", "trash"] as const)(
+    "retains %s through a delayed failure and unrelated refresh",
+    async (action) => {
+      const { user, entries, writes, reads } = await open(action);
+      const pending = action === "rename" ? screen.getByLabelText("新名称") : screen.getByRole("alertdialog");
+      let release!: () => void;
+      const held = new Promise<void>((resolve) => (release = resolve));
+      const called = vi.fn();
+      server.use(
+        http.get("/api/v1/spaces/{spaceId}/entries", async ({ response }) => {
+          if (called.mock.calls.length) return;
+          called();
+          await held;
+          return response(423).json(apiError("volume_unavailable"));
+        }),
+      );
+      try {
+        // The file manager refreshes behind an open dialog after a restore.
+        act(() => announceRestored(space.id));
+        await waitFor(() => expect(called).toHaveBeenCalledOnce());
+        expect(pending).toBeInTheDocument();
+      } finally {
+        await act(async () => release());
+      }
+      await screen.findByText(/数据卷当前不可用/);
+      expect(pending).toBeInTheDocument();
+
+      entries.splice(0, 1, { ...file, parentId: "", sizeBytes: 4 }, extra);
+      fireEvent.click(screen.getByRole("button", { name: "重试读取目录" }));
+      await screen.findByRole("row", { name: /C\.bin/ });
+      expect(pending).toBeInTheDocument();
+      expect(reads).toHaveBeenCalledTimes(2);
+      if (action === "rename") {
+        expect(pending).toHaveValue("draft.bin");
+        await user.click(screen.getByRole("button", { name: "保存" }));
+        await waitFor(() => expect(writes.moves).toEqual([{ fileId: file.id, parentId: "", name: "draft.bin" }]));
+      } else {
+        await user.click(within(pending).getByRole("button", { name: "移到回收站" }));
+        await waitFor(() => expect(writes.trashed).toEqual([file.id, peer.id]));
+      }
+    },
+  );
+
+  async function filterSelection() {
+    const entries = [file, peer, extra];
+    const writes = fileWrites();
+    serve({ spaces: [space], entries });
+    server.use(...writes.handlers);
+    const user = userEvent.setup();
+    renderFiles();
+    await user.click(await screen.findByRole("row", { name: /A\.bin/ }));
+    await user.keyboard("{Control>}a{/Control}");
+    await user.type(screen.getByRole("searchbox"), "A.bin");
+    return { user, entries, writes };
+  }
+
+  it.each(["重命名", "删除"])("does not hand the %s shortcut to a newly visible row", async (name) => {
+    const { user, entries, writes } = await filterSelection();
+    await user.click(screen.getByRole("button", { name }));
+    if (name === "重命名") expect(screen.getByLabelText("新名称")).toHaveValue(file.name);
+    else expect(screen.getByRole("alertdialog")).toHaveTextContent(file.name);
+
+    // A is gone; B now matches the search. C remains hidden throughout.
+    entries.splice(0, 2, { ...peer, name: "A.bin (2)" });
+    refresh();
+    expect(await screen.findByRole("row", { name: /A\.bin \(2\)/ })).toHaveAttribute("aria-selected", "false");
+    expect(screen.getByRole("alert")).toHaveTextContent("请核对列表后重新选择");
+    await waitFor(() => expect(screen.getByRole("table", { name: "文件列表" }).parentElement).toHaveFocus());
+    await user.keyboard("{Enter}{Delete}");
+    expect(screen.queryByLabelText("新名称")).toBeNull();
+    expect(screen.queryByRole("alertdialog")).toBeNull();
+    await user.clear(screen.getByRole("searchbox"));
+    expect(screen.getByRole("row", { name: /C\.bin/ })).toHaveAttribute("aria-selected", "true");
+    expect(writes.moves).toEqual([]);
+    expect(writes.trashed).toEqual([]);
+  });
+
+  it("checks only the targets of the filtered confirmation, not the hidden selection", async () => {
+    const { user, entries, writes } = await filterSelection();
+    await user.click(screen.getByRole("button", { name: "删除" }));
+    const dialog = screen.getByRole("alertdialog");
+    expect(dialog).toHaveTextContent("A.bin");
+    entries.splice(1, 1);
+    refresh();
+    await screen.findByText("已筛选 1/2 项");
+    await user.click(within(dialog).getByRole("button", { name: "移到回收站" }));
+    await waitFor(() => expect(screen.queryByRole("alertdialog")).toBeNull());
+    expect(writes.trashed).toEqual([file.id]);
+  });
+
+  it("does not restore a pending rename when returning to its folder", async () => {
+    const { entries, view, writes } = await open("rename");
+    entries.push(directory, entry("inside.bin", { parentId: directory.id }));
+    view.rerender(fileWindow({ spaceId: space.id, spaceKind: space.kind, folders: [directory] }));
+    await screen.findByRole("row", { name: /inside\.bin/ });
+    expect(screen.queryByLabelText("新名称")).toBeNull();
+    view.rerender(fileWindow({ spaceId: space.id, spaceKind: space.kind, folders: [] }));
+    await screen.findByRole("row", { name: /A\.bin/ });
+    expect(screen.queryByLabelText("新名称")).toBeNull();
+    expect(writes.moves).toEqual([]);
   });
 });
 
