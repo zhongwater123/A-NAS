@@ -2,7 +2,7 @@ import { CircleAlert, RotateCcw } from "lucide-react";
 import { ReactNode, useCallback, useEffect, useEffectEvent, useLayoutEffect, useMemo, useRef, useState } from "react";
 
 import { APIError, watchSession } from "../api/client";
-import { listTimelineMonth, listTimelineMonths, type PhotoAsset, type PhotoMonth } from "./api";
+import { listTimelineMonths, type PhotoAsset, type PhotoMonth } from "./api";
 import { Empty, EmptyPlace, Loading } from "./Collections";
 import { DayHeader, type GridProps, gridInset, scrubberInset, usePendingThumbnails, useTileRenderer } from "./grid";
 import { type Entry, type MonthProgress, type MonthState, type PendingPhoto, timelineEntries } from "./layout";
@@ -10,6 +10,7 @@ import { countLabel, fullMonthLabel, messageOf, momentOf } from "./model";
 import { PhotoScroller, useContentWidth } from "./PhotoScroller";
 import styles from "./photos.module.css";
 import { PendingTile } from "./Tile";
+import { listTimelineMonth } from "./timelineApi";
 
 interface Props extends GridProps {
   libraryId: string;
@@ -78,12 +79,9 @@ async function readMonth(
     const cursor = read.cursor;
     const page = await listTimelineMonth(libraryId, month, cursor, signal);
     if (!currentVisit(visit)) return;
-    if (
-      !Array.isArray(page?.items) ||
-      page.items.some((asset) => typeof asset?.id !== "string" || asset.libraryId !== libraryId) ||
-      (page.next !== undefined && typeof page.next !== "string")
-    )
-      throw new APIError(0, "malformed_response");
+    // Shape and timestamps are checked by the reader. Library identity
+    // depends on this particular request and isn't part of that schema.
+    if (page.items.some((asset) => asset.libraryId !== libraryId)) throw new APIError(0, "malformed_response");
     if (page.next && (page.next === cursor || read.cursors.has(page.next))) throw new RestartMonth();
     read.cursors.add(cursor);
     for (const asset of page.items) {

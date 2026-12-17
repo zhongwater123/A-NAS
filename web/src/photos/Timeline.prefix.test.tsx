@@ -357,3 +357,57 @@ it("keeps a deep scrub position in the same month when its held remainder shrink
     tail.resolve();
   }
 });
+
+it.each([
+  ["missing filename", { items: [{ ...photo(1), name: undefined }] }],
+  ["invalid thumbnail status", { items: [{ ...photo(1), thumbnail: "working" }] }],
+  ["invalid capture date", { items: [{ ...photo(1), takenAt: "2025-02-31T12:00:00Z" }] }],
+  ["non-string cursor", { items: [photo(1)], next: 2 }],
+  ["wrong library after shape validation", { items: [{ ...photo(1), libraryId: sharedLibrary.id }] }],
+] as const)("does not publish a tail with %s and retries only its cursor", async (_, invalid) => {
+  const prefix = photo(0);
+  const validTail = { ...photo(2), importedAt: "2025-05-28T14:30:00.123456789+08:00" };
+  const requests: string[] = [];
+  serve(
+    () => [{ month, photos: 3, videos: 0 }],
+    (query) => {
+      const cursor = query.get("cursor") ?? "";
+      requests.push(cursor);
+      if (!cursor) return HttpResponse.json({ items: [prefix], next: "tail" });
+      if (requests.length === 2) return HttpResponse.json({ ...invalid, items: [validTail, ...invalid.items] });
+      return HttpResponse.json({ items: [validTail] });
+    },
+  );
+  const props = options();
+  render(<Timeline {...props} />);
+  expect(await screen.findByRole("button", { name: name(0) })).toBeInTheDocument();
+  expect(await screen.findByRole("alert")).toHaveTextContent("服务返回的内容不完整");
+  expect(screen.queryByRole("button", { name: name(2) })).not.toBeInTheDocument();
+  expect(props.onAssets).toHaveBeenLastCalledWith([prefix]);
+  expect(props.onCount).toHaveBeenLastCalledWith(3, 0);
+  await userEvent.click(screen.getByRole("button", { name: "重试" }));
+  expect(await screen.findByRole("button", { name: name(2) })).toBeInTheDocument();
+  expect(requests).toEqual(["", "tail", "tail"]);
+  expect(props.onAssets).toHaveBeenLastCalledWith([prefix, validTail]);
+  expect(props.onCount).toHaveBeenLastCalledWith(2, 0);
+});
+
+it("does not report a malformed first timeline page as a genuine empty month", async () => {
+  let reads = 0;
+  serve(
+    () => [{ month, photos: 1, videos: 0 }],
+    (query) => {
+      expect(query.has("cursor")).toBe(false);
+      return HttpResponse.json(++reads === 1 ? { items: null } : { items: [photo(0)] });
+    },
+  );
+  const props = options();
+  render(<Timeline {...props} />);
+  expect(await screen.findByRole("alert")).toHaveTextContent("服务返回的内容不完整");
+  expect(screen.queryByText("图库没有照片")).not.toBeInTheDocument();
+  expect(props.onAssets).toHaveBeenLastCalledWith([]);
+  expect(props.onCount).toHaveBeenLastCalledWith(1, 0);
+  await userEvent.click(screen.getByRole("button", { name: "重试" }));
+  expect(await screen.findByRole("button", { name: name(0) })).toBeInTheDocument();
+  expect(reads).toBe(2);
+});
