@@ -12,6 +12,7 @@ import {
   useState,
 } from "react";
 
+import { watchSession } from "../api/client";
 import type { FileEntry, Space } from "../api.generated";
 import { BackupCenterIcon } from "../desktop/AppIconArtwork";
 import { listSpaces } from "../files/api";
@@ -47,6 +48,7 @@ export interface SpaceData {
   // Why the snapshots could not be listed; offline is the data volume.
   error?: string;
   offline?: boolean;
+  snapshotsTimedOut?: boolean;
   scheduleError?: string;
 }
 
@@ -133,7 +135,44 @@ export function SpaceReadRetry({ space }: { space: Space }) {
 }
 
 const refreshEvery = 60_000;
+const spaceReadLimit = 30_000;
 const narrowWidth = 720;
+
+// A stalled GET must release its poll, even if its transport is already
+// decoding a reply and does not settle on abort. Each leg has its own signal;
+// hiding the window cancels the pair, but one deadline never cancels its sibling.
+async function readSpaceInTime<T>(parent: AbortSignal, request: (signal: AbortSignal) => Promise<T>): Promise<T> {
+  parent.throwIfAborted();
+  const child = new AbortController();
+  let rejectRead: (reason: unknown) => void = () => undefined;
+  const interrupted = new Promise<never>((_, reject) => {
+    rejectRead = reject;
+  });
+  const interrupt = (reason: unknown) => {
+    rejectRead(reason);
+    child.abort(reason);
+  };
+  const cancel = () => interrupt(parent.reason);
+  parent.addEventListener("abort", cancel, { once: true });
+  const timer = window.setTimeout(
+    () => interrupt(new DOMException("Backup read took too long", "TimeoutError")),
+    spaceReadLimit,
+  );
+  try {
+    return await Promise.race([interrupted, request(child.signal)]);
+  } finally {
+    window.clearTimeout(timer);
+    parent.removeEventListener("abort", cancel);
+  }
+}
+
+function readTimedOut(error: unknown) {
+  return error instanceof DOMException && error.name === "TimeoutError";
+}
+
+function spaceReadError(error: unknown) {
+  return readTimedOut(error) ? "读取超时。" : messageOf(error);
+}
 
 interface RestoreJob {
   key: number;
@@ -214,6 +253,13 @@ export function BackupCenter({
   }, [spaceAttempt]);
 
   const loadSpace = useCallback(async (id: string, signal: AbortSignal) => {
+    const signedIn = watchSession();
+    const owns = () => {
+      const element = root.current;
+      // The actual frame can be hidden before useWindowShown updates React.
+      return !!element && !signal.aborted && signedIn() && !element.closest("[data-window-id]")?.hasAttribute("hidden");
+    };
+    if (!owns()) return;
     const read: SpaceRead = spaceReads.current.get(id) ?? {
       started: 0,
       paired: 0,
@@ -224,25 +270,31 @@ export function BackupCenter({
     const attempt = ++read.started;
     const before = read.saves;
     const publishDetail = (resource: SpaceDetail, patch: SpaceData) => {
-      if (!signal.aborted && attempt >= read.applied[resource] && (resource !== "schedule" || read.saves === before)) {
+      if (owns() && attempt >= read.applied[resource] && (resource !== "schedule" || read.saves === before)) {
         read.applied[resource] = attempt;
         setDetailData((current) => withSpaceData(current, id, patch));
       }
       return patch;
     };
     const [snapshots, schedule] = await Promise.all([
-      listSnapshots(id, signal).then(
-        (items) => publishDetail("snapshots", { snapshots: items, error: undefined, offline: false }),
-        (caught: unknown) => publishDetail("snapshots", { error: messageOf(caught), offline: isVolumeOffline(caught) }),
+      readSpaceInTime(signal, (child) => listSnapshots(id, child)).then(
+        (items) =>
+          publishDetail("snapshots", { snapshots: items, error: undefined, offline: false, snapshotsTimedOut: false }),
+        (caught: unknown) =>
+          publishDetail("snapshots", {
+            error: spaceReadError(caught),
+            offline: isVolumeOffline(caught),
+            snapshotsTimedOut: readTimedOut(caught),
+          }),
       ),
-      getSchedule(id, signal).then(
+      readSpaceInTime(signal, (child) => getSchedule(id, child)).then(
         (plan) => publishDetail("schedule", { schedule: plan, scheduleError: undefined }),
-        (caught: unknown) => publishDetail("schedule", { scheduleError: messageOf(caught) }),
+        (caught: unknown) => publishDetail("schedule", { scheduleError: spaceReadError(caught) }),
       ),
     ]);
     // For protection, only publish a complete pair, never an older applied
     // pair or one whose polling lifecycle has already ended.
-    if (signal.aborted || attempt < read.paired) return;
+    if (!owns() || attempt < read.paired) return;
     read.paired = attempt;
     const scheduleIsCurrent = read.saves === before;
     const saved = read.saved;

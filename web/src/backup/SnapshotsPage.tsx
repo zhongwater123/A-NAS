@@ -83,6 +83,9 @@ export function SnapshotsPage() {
   const space = spaces.find((item) => item.id === spaceId) ?? spaces[0];
   const spaceData = space ? detailData[space.id] : undefined;
   const snapshots = spaceData?.snapshots;
+  // A local timeout leaves a previous non-empty list worth seeing, but not
+  // new proof that any snapshot is still there or available to act on.
+  const showPrevious = Boolean(spaceData?.snapshotsTimedOut && snapshots?.length);
   const [selectedId, setSelectedId] = useState<string>();
   const [showDetail, setShowDetail] = useState(false);
   const [width, setWidth] = useState(1000);
@@ -174,11 +177,13 @@ export function SnapshotsPage() {
         </div>
       </header>
 
-      {spaceData?.error ? (
+      {spaceData?.error && (
         <Notice tone={spaceData.offline ? "warning" : "danger"}>
           {spaceData.offline ? "数据卷当前不可用，恢复后才能浏览快照。" : spaceData.error}
+          {showPrevious && "仍显示上次读取的快照列表。"}
         </Notice>
-      ) : !snapshots ? (
+      )}
+      {spaceData?.error && !showPrevious ? null : !snapshots ? (
         <div className={`${styles.bkLoading} ${styles.inline}`}>
           <Spinner />
           正在读取快照…
@@ -209,8 +214,8 @@ export function SnapshotsPage() {
           快照会冻结空间此刻的全部文件。之后误删或改坏文件，可以从快照里找回。
         </EmptyState>
       ) : (
-        <div className={`${styles.bkSnapshots}${twoPane ? "" : ` ${styles.stacked}`}`}>
-          {(twoPane || !showDetail) && (
+        <div className={`${styles.bkSnapshots}${twoPane && !showPrevious ? "" : ` ${styles.stacked}`}`}>
+          {(showPrevious || twoPane || !showDetail) && (
             <div className={styles.bkTimeline} role="listbox" aria-label="快照列表">
               {groups.map((group) => (
                 <div key={group.day} className={styles.bkTimelineGroup}>
@@ -226,6 +231,7 @@ export function SnapshotsPage() {
                         type="button"
                         role="option"
                         aria-selected={snapshot.id === selected?.id}
+                        disabled={showPrevious}
                         className={`${styles.bkSnap}${snapshot.id === selected?.id ? ` ${styles.active} ${workspaceStyles.active}` : ""}${snapshot.origin === "manual" ? ` ${workspaceStyles.manual}` : ""}`}
                         onClick={() => {
                           setSelectedId(snapshot.id);
@@ -256,7 +262,7 @@ export function SnapshotsPage() {
               ))}
             </div>
           )}
-          {selected && (twoPane || showDetail) && (
+          {!showPrevious && selected && (twoPane || showDetail) && (
             <SnapshotBrowser
               key={selected.id}
               snapshot={selected}
