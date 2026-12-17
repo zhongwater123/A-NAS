@@ -1,7 +1,9 @@
 import { waitFor } from "@testing-library/react";
 import { HttpResponse, http } from "msw";
+import { Upload } from "tus-js-client";
 import { expect, it, vi } from "vitest";
 
+import pendingCreation from "../../../internal/httpapi/testdata/tus-empty-creation-pending.json";
 import { setWriteGate } from "../api/client";
 import { transfersHandlers } from "../test/handlers/transfers";
 import { server } from "../test/server";
@@ -103,6 +105,49 @@ it.each([
     expect(asked).toEqual(["POST /api/v1/uploads"]);
   } finally {
     release();
+    store.reset();
+  }
+});
+
+it.each(["legacy", "current"] as const)("does not resend an uncertain empty creation (%s)", async (client) => {
+  const store = new TransferStore();
+  const requests: string[] = [];
+  server.use(
+    ...transfersHandlers().handlers,
+    http.post("*/api/v1/uploads", ({ request }) => {
+      requests.push(request.headers.get("Upload-Length") ?? "missing");
+      return new HttpResponse(pendingCreation.body, {
+        status: pendingCreation.status,
+        headers: pendingCreation.headers,
+      });
+    }),
+  );
+  const file = new File([], "empty.txt");
+  try {
+    if (client === "legacy") {
+      // Old store treats an initial 422 as invalid, while 423 is busy.
+      const ended = new Promise<Error>((resolve) =>
+        new Upload(file, {
+          endpoint: "/api/v1/uploads",
+          storeFingerprintForResuming: false,
+          retryDelays: [0, 1],
+          onShouldRetry: (error) => error.originalResponse?.getStatus() === 423,
+          onError: resolve,
+        }).start(),
+      );
+      expect(await ended).toBeInstanceOf(Error);
+    } else {
+      store.attach("user:alice");
+      store.enqueue([{ file }], { spaceId: "space:shared", spaceKind: "shared", parentId: "", folders: [] });
+      await waitFor(() =>
+        expect(store.getSnapshot().uploads[0]).toMatchObject({
+          phase: "failed",
+          error: { code: "upload_creation_unconfirmed" },
+        }),
+      );
+    }
+    expect(requests).toEqual(["0"]);
+  } finally {
     store.reset();
   }
 });
