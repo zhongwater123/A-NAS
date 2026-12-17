@@ -1,8 +1,18 @@
 import { QueryClient, useQuery } from "@tanstack/react-query";
 import { CircleAlert, Compass, PackageCheck, RotateCw, Search, ShieldCheck, ShoppingBag, X } from "lucide-react";
-import { KeyboardEvent, ReactNode, useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
+import {
+  KeyboardEvent,
+  ReactNode,
+  type RefObject,
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useRef,
+  useState,
+} from "react";
 
 import { APIError } from "../api/client";
+import { useWindowShown } from "../ui/useWindowShown";
 import { AppDetail } from "./AppDetail";
 import { CatalogApp, readApps } from "./api";
 import styles from "./appcenter.module.css";
@@ -10,6 +20,7 @@ import { CategoryPage, CategoryTile, Discover, Installed, listedAsInstalled, Sea
 import { InstallSheet, UninstallDialog } from "./InstallSheet";
 import { categories, categoryOf, isBusy, search } from "./model";
 import { preloadMarkdown } from "./parts";
+import { readInTime } from "./readInTime";
 
 const busyPollInterval = 1_500;
 const idlePollInterval = 10_000;
@@ -17,19 +28,22 @@ const idlePollInterval = 10_000;
 // (requestTimeout in internal/appstore/agent/agent.go) and then answers 503, so
 // a read still open 10 s later lost its connection. The browser itself may
 // keep such a read open for minutes.
-const readLimit = 30_000;
+const listReadLimit = 30_000;
 
 type View = { kind: "discover" } | { kind: "installed" } | { kind: "category"; id: string };
-type Modal = { kind: "install" | "uninstall"; appId: string };
+type Modal = { kind: "install"; appId: string; observing: boolean } | { kind: "uninstall"; appId: string };
 
 // onOpenDocker shows an installed app's containers in the Docker window.
 export function AppCenterPanel({ onOpenDocker }: { onOpenDocker?: (appID: string) => void }) {
-  const { list, error, refresh } = useAppList();
+  const shell = useRef<HTMLDivElement>(null);
+  const shown = useWindowShown(shell, false);
+  const { list, error, refresh } = useAppList(shown);
   const [view, setView] = useState<View>({ kind: "discover" });
   const [query, setQuery] = useState("");
   const [selected, setSelected] = useState<string>();
   const [modal, setModal] = useState<Modal>();
   const main = useRef<HTMLElement>(null);
+  const searchField = useRef<HTMLInputElement>(null);
   // A write can finish after the whole window has closed.
   const afterChange = async () => {
     if (main.current) await refresh();
@@ -59,7 +73,9 @@ export function AppCenterPanel({ onOpenDocker }: { onOpenDocker?: (appID: string
   }, [currentId]);
   useEffect(() => {
     if (modal || !opener.current) return;
-    if (opener.current.isConnected) opener.current.focus();
+    const target =
+      opener.current.isConnected && opener.current !== document.body ? opener.current : searchField.current;
+    target?.focus();
     opener.current = null;
   }, [modal]);
 
@@ -73,7 +89,7 @@ export function AppCenterPanel({ onOpenDocker }: { onOpenDocker?: (appID: string
   };
   const install = (app: CatalogApp) => {
     if (!current) show(app);
-    openModal({ kind: "install", appId: app.id });
+    openModal({ kind: "install", appId: app.id, observing: app.state === "installing" });
   };
   const navigate = (next: View) => {
     listScroll.current = 0;
@@ -82,17 +98,23 @@ export function AppCenterPanel({ onOpenDocker }: { onOpenDocker?: (appID: string
     setView(next);
   };
   const closeModal = useCallback(() => setModal(undefined), []);
+  const closeInstallation = useCallback(() => {
+    if (modal?.kind === "install" && !modalApp) {
+      setSelected((current) => (current === modal.appId ? undefined : current));
+    }
+    closeModal();
+  }, [closeModal, modal, modalApp]);
 
   if (!list && error === "apps_disabled") {
     return (
-      <FullState icon={<ShoppingBag />} title="应用中心未启用">
+      <FullState shell={shell} icon={<ShoppingBag />} title="应用中心未启用">
         <p>安装 Docker 与 A-NAS 容器代理后即可从这里安装应用。</p>
       </FullState>
     );
   }
   if (!list && error) {
     return (
-      <FullState icon={<CircleAlert />} title="无法连接应用中心" tone="error">
+      <FullState shell={shell} icon={<CircleAlert />} title="无法连接应用中心" tone="error">
         <p>请确认容器代理正在运行。</p>
         <button className={`${styles.acBtn} primary`} onClick={() => void refresh()}>
           <RotateCw />
@@ -166,11 +188,12 @@ export function AppCenterPanel({ onOpenDocker }: { onOpenDocker?: (appID: string
     (next.kind !== "category" || (view.kind === "category" && view.id === next.id));
 
   return (
-    <div className={styles.acShell}>
+    <div className={styles.acShell} ref={shell}>
       <nav className={styles.acNav} aria-label="应用中心导航" inert={Boolean(modal)}>
         <label className={styles.acSearch}>
           <Search />
           <input
+            ref={searchField}
             value={query}
             onChange={(event) => {
               setQuery(event.target.value);
@@ -240,14 +263,16 @@ export function AppCenterPanel({ onOpenDocker }: { onOpenDocker?: (appID: string
         {modal?.kind !== "install" && offline}
         {page}
       </main>
-      {modal?.kind === "install" && modalApp && (
+      {modal?.kind === "install" && (
         <InstallSheet
-          key={modalApp.id}
+          key={modal.appId}
+          appId={modal.appId}
+          observing={modal.observing}
           app={modalApp}
           busyApp={busyApp}
           offline={offline}
           onChanged={afterChange}
-          onClose={closeModal}
+          onClose={closeInstallation}
         />
       )}
       {modal?.kind === "uninstall" && modalApp && (
@@ -284,18 +309,20 @@ function NavItem({
 }
 
 function FullState({
+  shell,
   icon,
   title,
   tone,
   children,
 }: {
+  shell: RefObject<HTMLDivElement | null>;
   icon: ReactNode;
   title: string;
   tone?: "error";
   children: ReactNode;
 }) {
   return (
-    <div className={`${styles.acShell} ${styles.single}`}>
+    <div className={`${styles.acShell} ${styles.single}`} ref={shell}>
       <div className={`${styles.acEmpty} ${styles.full}`}>
         <span className={`${styles.acEmptyArt} ${styles[tone ?? ""] ?? ""}`}>{icon}</span>
         <h3>{title}</h3>
@@ -305,16 +332,7 @@ function FullState({
   );
 }
 
-// readAppsInTime fails a read that readLimit did not bring an answer to.
-// AbortSignal.any would join the two signals, but Safari has it only since 17.4.
-function readAppsInTime(cancelled: AbortSignal) {
-  const read = new AbortController();
-  cancelled.addEventListener("abort", () => read.abort(cancelled.reason), { once: true });
-  const limit = setTimeout(() => read.abort(new DOMException("no answer in time", "TimeoutError")), readLimit);
-  return readApps(read.signal).finally(() => clearTimeout(limit));
-}
-
-function useAppList() {
+function useAppList(shown: boolean) {
   // The catalog can include generated logins. Keep it inside this window,
   // with no shared cache for another opening or another account.
   const [client] = useState(
@@ -334,12 +352,15 @@ function useAppList() {
   } = useQuery(
     {
       queryKey: ["app-center"],
+      // Read enabled from the real tab state as well as the desktop frame.
+      // Focus and frame restoration both reuse an active query of this key.
+      enabled: () => shown && document.visibilityState !== "hidden",
       // The browser may report offline even while the local NAS is reachable.
       networkMode: "always",
-      queryFn: ({ signal }) => readAppsInTime(signal),
+      queryFn: ({ signal }) => readInTime(readApps, signal, listReadLimit),
       // TanStack waits on an in-flight read instead of aborting it at the
       // next interval or when the page becomes visible again, so only
-      // readLimit ends a read that never answers.
+      // listReadLimit ends a read that never answers.
       refetchInterval: ({ state }) => (state.data?.apps.some(isBusy) ? busyPollInterval : idlePollInterval),
       refetchIntervalInBackground: false,
     },

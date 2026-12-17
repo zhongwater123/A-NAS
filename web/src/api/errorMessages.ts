@@ -108,6 +108,7 @@ const domains = {
     not_found: "内容不存在或已被移除。",
   },
   apps: {
+    plan_read_timeout: "读取安装计划超时，未提交安装",
     plan_changed: "应用清单已变化，请重新确认安装计划",
     app_busy: "另一个应用正在安装或卸载，请稍候",
     already_installed: "该应用已经安装",
