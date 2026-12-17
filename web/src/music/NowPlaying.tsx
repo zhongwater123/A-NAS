@@ -1,8 +1,9 @@
+import { type QueryClient, useQuery } from "@tanstack/react-query";
 import { ChevronDown, Disc3, Mic2 } from "lucide-react";
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useId, useRef, useState } from "react";
 
-import { APIError } from "../api/client";
-import { coverURL, getLyrics } from "./api";
+import { APIError, watchSession } from "../api/client";
+import { coverURL, getLyrics, type Track } from "./api";
 import { Cover, useMusic } from "./context";
 import {
   activeLine,
@@ -18,42 +19,82 @@ import {
 import styles from "./music.module.css";
 import { usePlaybackTime } from "./player";
 
-type LyricsState = { trackId: string; lyrics?: Lyrics; missing?: boolean; failed?: boolean };
-// A song without lyrics has none to load; one with lyrics has nothing until they arrive.
-const lyricsOf = (track: { id: string; lyrics?: unknown } | undefined): LyricsState | undefined =>
-  track && !track.lyrics ? { trackId: track.id, missing: true } : undefined;
+type LyricReceipt = { kind: "ready"; lyrics: Lyrics } | { kind: "missing" } | { kind: "denied" };
+
+function useLyrics(track: Track | undefined, userId: string, client: QueryClient) {
+  const [sameSession] = useState(watchSession);
+  // A reopened reader must start fresh even before zero-time cache cleanup.
+  const reader = useId();
+  const authorized = sameSession();
+  const available = Boolean(track?.lyrics);
+  const trackId = track?.id;
+  // Scanning replaces every track object. Read again only when this file,
+  // its sidecar location or known availability changes, not on other songs'
+  // progress. The API has no separate content revision for .lrc files.
+  const read = useQuery(
+    {
+      queryKey: [
+        "music",
+        "lyrics",
+        userId,
+        reader,
+        authorized,
+        trackId,
+        track?.spaceId,
+        track?.folder,
+        track?.name,
+        track?.sizeBytes,
+        track?.addedAt,
+        available,
+      ],
+      enabled: Boolean(trackId && available && authorized),
+      staleTime: Infinity,
+      refetchOnWindowFocus: false,
+      refetchOnReconnect: false,
+      queryFn: async ({ signal }): Promise<LyricReceipt> => {
+        if (!trackId || !sameSession()) return { kind: "denied" };
+        try {
+          const text = await getLyrics(trackId, signal);
+          signal.throwIfAborted();
+          return sameSession() ? { kind: "ready", lyrics: parseLyrics(text) } : { kind: "denied" };
+        } catch (error) {
+          signal.throwIfAborted();
+          const status = error instanceof APIError ? error.status : undefined;
+          // Replace previous lyrics on a decisive response. An error that
+          // keeps old data could show revoked lyrics after a later retry.
+          if (!sameSession() || status === 401 || status === 403) return { kind: "denied" };
+          if (status === 404) return { kind: "missing" };
+          throw error;
+        }
+      },
+    },
+    client,
+  );
+  const denied = !authorized || read.data?.kind === "denied";
+  return {
+    lyrics: !denied && available && read.data?.kind === "ready" ? read.data.lyrics : undefined,
+    loading: available && !denied && read.isPending,
+    denied,
+    failed: read.isError,
+    fetching: read.isFetching,
+    reload: available && !denied ? () => void read.refetch({ cancelRefetch: false }) : undefined,
+  };
+}
 
 // NowPlaying is the immersive view of the playing song: large art on a
 // blurred backdrop and lyrics that follow the music.
-export function NowPlaying({ onClose }: { onClose: () => void }) {
+export function NowPlaying({
+  userId,
+  queryClient,
+  onClose,
+}: {
+  userId: string;
+  queryClient: QueryClient;
+  onClose: () => void;
+}) {
   const music = useMusic();
   const track = music.player.current;
-  const [state, setState] = useState(() => lyricsOf(track));
-  const [trackBefore, setTrackBefore] = useState(track);
-  if (trackBefore !== track) {
-    setTrackBefore(track);
-    if (track) setState(lyricsOf(track));
-  }
-  useEffect(() => {
-    if (!track?.lyrics) return;
-    let live = true;
-    getLyrics(track.id).then(
-      (text) => {
-        if (live) setState({ trackId: track.id, lyrics: parseLyrics(text) });
-      },
-      (error: unknown) => {
-        if (live)
-          setState({
-            trackId: track.id,
-            missing: error instanceof APIError && error.status === 404,
-            failed: !(error instanceof APIError && error.status === 404),
-          });
-      },
-    );
-    return () => {
-      live = false;
-    };
-  }, [track]);
+  const read = useLyrics(track, userId, queryClient);
   useEffect(() => {
     const escape = (event: KeyboardEvent) => {
       if (event.key === "Escape") onClose();
@@ -63,7 +104,7 @@ export function NowPlaying({ onClose }: { onClose: () => void }) {
   }, [onClose]);
 
   if (!track) return null;
-  const current = state?.trackId === track.id ? state : undefined;
+  const lyrics = read.lyrics?.lines.length ? read.lyrics : undefined;
   return (
     <section className={styles.muStage} aria-label="正在播放">
       {track.coverId && (
@@ -111,13 +152,33 @@ export function NowPlaying({ onClose }: { onClose: () => void }) {
           </p>
         </div>
         <div className={styles.muStageLyrics}>
-          {current?.lyrics?.lines.length ? (
-            <LyricsView lyrics={current.lyrics} />
+          <div className={styles.muLyricsActions}>
+            {lyrics && (read.fetching || read.failed) && (
+              <span role="status">
+                {read.fetching ? "正在重新读取歌词…" : "歌词未能更新，显示的是上次读取的内容。"}
+              </span>
+            )}
+            {read.reload && (
+              <button type="button" disabled={read.fetching} onClick={read.reload}>
+                重新读取歌词
+              </button>
+            )}
+          </div>
+          {lyrics ? (
+            <LyricsView lyrics={lyrics} />
           ) : (
             <div className={styles.muStageNolyrics}>
               <Mic2 />
-              <p>{!current ? "正在载入歌词…" : current.failed ? "歌词暂时无法读取" : "暂无歌词"}</p>
-              {current && !current.failed && (
+              <p role="status">
+                {read.denied
+                  ? "无法读取这首歌的歌词"
+                  : read.loading
+                    ? "正在载入歌词…"
+                    : read.failed
+                      ? "歌词暂时无法读取"
+                      : "暂无歌词"}
+              </p>
+              {!read.denied && !read.loading && !read.failed && (
                 <small>
                   把同名的 .lrc 歌词文件放在歌曲旁边，例如“{track.name.replace(/\.[^.]+$/, "")}
                   .lrc”，就能在这里看到随音乐滚动的歌词。
@@ -162,7 +223,7 @@ function LyricsView({ lyrics }: { lyrics: Lyrics }) {
     const line = element.children[active] as HTMLElement | undefined;
     if (!line) return;
     element.scrollTo({ top: line.offsetTop - element.clientHeight / 2 + line.clientHeight / 2, behavior: "smooth" });
-  }, [active]);
+  }, [active, lyrics]);
 
   return (
     <div
@@ -180,6 +241,7 @@ function LyricsView({ lyrics }: { lyrics: Lyrics }) {
           {lyrics.synced ? (
             <button
               type="button"
+              aria-current={at === active || undefined}
               onClick={() => {
                 manual.current = 0;
                 player.seek(line.time);
