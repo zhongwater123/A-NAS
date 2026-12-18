@@ -1,8 +1,8 @@
 // What the ViewModel tells the member (docs/specs/videocut-web-layers.md,
 // 事件): app/ never says it in words, nor shows a toast; it sends an
 // Announcement, data only, and the View (Announcer.tsx) decides what it says
-// and how. Named apart from the page's tracked events (app/track.ts) and the
-// desktop's notices (app/notices.ts).
+// and how. Named apart from the page's tracked events (app/cut/track.ts) and the
+// desktop's notices (app/shell/notices.ts).
 //
 // One channel a 剪辑中心 window, made with its providers (VenusProviders.tsx)
 // and given to app/ by context: useAnnounce sends, useAnnouncements listens.
@@ -10,10 +10,10 @@
 // once the Announcer listens, so what is sent as the window mounts is not lost.
 import { createContext, useContext, useEffect, useEffectEvent } from "react";
 
-import type { Project } from "../api/client";
-import type { Failure } from "../model/errors";
+import type { Project } from "../../api/client";
+import type { Failure } from "../../model/errors";
 
-export { type Failure, failureOf } from "../model/errors";
+export { type Failure, failureOf } from "../../model/errors";
 
 /** Why a change to the work is held back (useCutStore's refusal). */
 export type Refusal = "busy" | "sample" | "readOnly" | "notMade";

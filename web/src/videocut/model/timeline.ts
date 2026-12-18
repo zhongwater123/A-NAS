@@ -2,7 +2,7 @@
 // candidates), in the window's cache, and the one way the film changes: an
 // edit, an undo or a redo on the revision it was read at
 // (docs/specs/venus.md#镜头操作). No lock, history or announcement here:
-// those are app/editor.ts's.
+// those are app/cut/editor.ts's.
 import { type QueryClient, queryOptions } from "@tanstack/react-query";
 
 import { APIError } from "../../api/client";

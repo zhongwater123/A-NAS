@@ -27,8 +27,7 @@ import {
 } from "react";
 
 import type { Shot } from "../../api/client";
-import { useCutStore } from "../../app/cutStore";
-import { useEditor } from "../../app/editor";
+import { useCutScreen } from "../../app/cut";
 import { clock, timecode } from "../../lib/time";
 import { useActionLock } from "../../ui/lock";
 import { messages } from "../../ui/messages";
@@ -63,9 +62,8 @@ const KEY_STEPS: Record<string, number> = {
   PageDown: -10,
 };
 
-export function InPoint({ workId, shot }: { workId: string; shot: Shot }) {
-  const editor = useEditor(workId);
-  const store = useCutStore();
+export function InPoint({ shot }: { shot: Shot }) {
+  const { editor, store } = useCutScreen();
   const locked = useActionLock();
   // The in point while the window is dragged, before it is let go, or
   // where the keys left it, before it is sent; of the slot it was made on,

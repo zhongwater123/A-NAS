@@ -2,11 +2,11 @@ import { act, cleanup, renderHook } from "@testing-library/react";
 import { http as anyRequest, HttpResponse } from "msw";
 import { afterEach, beforeEach, describe, expect, it, type MockInstance, vi } from "vitest";
 
-import { setSession } from "../../api/client";
-import { session } from "../../test/fixtures";
-import { server } from "../../test/server";
-import type { AssistantReply, Edit, PageEvent, Project } from "../api/client";
-import { VenusFake } from "../mocks/fake";
+import { setSession } from "../../../api/client";
+import { session } from "../../../test/fixtures";
+import { server } from "../../../test/server";
+import type { AssistantReply, Edit, PageEvent, Project } from "../../api/client";
+import { VenusFake } from "../../mocks/fake";
 import {
   exportEnded,
   exportStarted,
@@ -20,10 +20,10 @@ import {
   trackProjectEvent,
   trackSearch,
   trackShot,
-} from "../model/track";
+} from "../../model/track";
 import { useTracking } from "./track";
 
-// How the film page's events are sent (app/track.ts; the user's decisions
+// How the film page's events are sent (app/cut/track.ts; the user's decisions
 // of 12-05): when, in what batches, and what is sent again.
 interface Sent {
   key: string;

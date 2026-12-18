@@ -1,11 +1,19 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { use, useMemo, useRef, useState } from "react";
 
-import { useLocalAnswers, useUploadingHere, useUploadLabel } from "./app/features";
-import { NavContext, type Route } from "./app/nav";
-import { ShownProvider, useWindowShown } from "./app/shown";
-import { useWorkAnnouncements } from "./app/workAnnouncements";
-import { isGone, Poll, useWork } from "./app/works";
+import {
+  isGone,
+  NavContext,
+  Poll,
+  type Route,
+  ShownProvider,
+  useLocalAnswers,
+  useUploadingHere,
+  useUploadLabel,
+  useWindowShown,
+  useWork,
+  useWorkAnnouncements,
+} from "./app/shell";
 import { pageOf } from "./lib/pages";
 import { CutPage } from "./screens/cut/CutPage";
 import layout from "./screens/layout.module.css";

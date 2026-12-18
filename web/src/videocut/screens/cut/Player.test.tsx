@@ -8,8 +8,7 @@ import "../../../test/resizeObserver";
 
 import { http, server } from "../../../test/server";
 import type { Timeline } from "../../api/client";
-import { CutProvider, createCutStore, select } from "../../app/cutStore";
-import { PictureWait } from "../../app/player";
+import { CutScreen, createCutStore, PictureWait, select } from "../../app/cut";
 import { SLOWEST } from "../../lib/shots";
 import { VenusFake } from "../../mocks/fake";
 import { videocutHandlers } from "../../mocks/handlers";
@@ -771,9 +770,9 @@ describe("the player (M6-1)", () => {
     const { unmount } = render(
       <QueryClientProvider client={client}>
         <VenusProviders>
-          <CutProvider store={cutStore}>
+          <CutScreen workId={workId} store={cutStore}>
             <ShotTrack workId={workId} />
-          </CutProvider>
+          </CutScreen>
         </VenusProviders>
       </QueryClientProvider>,
     );
@@ -1187,9 +1186,9 @@ describe("the shot track (M6-2)", () => {
     const track = () => (
       <QueryClientProvider client={client}>
         <VenusProviders>
-          <CutProvider store={store}>
+          <CutScreen workId={workId} store={store}>
             <ShotTrack workId={workId} />
-          </CutProvider>
+          </CutScreen>
         </VenusProviders>
       </QueryClientProvider>
     );
@@ -1221,9 +1220,9 @@ describe("the shot track (M6-2)", () => {
     render(
       <QueryClientProvider client={client}>
         <VenusProviders>
-          <CutProvider store={createCutStore({ mode: "ready" })}>
+          <CutScreen workId={workId} store={createCutStore({ mode: "ready" })}>
             <ShotTrack workId={workId} />
-          </CutProvider>
+          </CutScreen>
         </VenusProviders>
       </QueryClientProvider>,
     );
@@ -1248,9 +1247,9 @@ describe("the shot track (M6-2)", () => {
     render(
       <QueryClientProvider client={client}>
         <VenusProviders>
-          <CutProvider store={cutStore}>
+          <CutScreen workId={workId} store={cutStore}>
             <ShotTrack workId={workId} />
-          </CutProvider>
+          </CutScreen>
         </VenusProviders>
       </QueryClientProvider>,
     );

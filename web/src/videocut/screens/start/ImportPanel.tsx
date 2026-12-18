@@ -8,11 +8,17 @@ import { type DragEvent, useEffect, useMemo, useRef, useState } from "react";
 import { carriesFiles, chooseFiles, pickedFromDrop, pickedFromInput } from "../../../lib/pickedFiles";
 import { isIOS } from "../../../lib/touch";
 import type { Project } from "../../api/client";
-import { failureOf } from "../../app/announce";
-import { leavePanel, useLocalImport } from "../../app/features";
-import { type Added, ListEmptied, type LocalEntry, projectFileKey } from "../../app/localFiles";
-import { useNav } from "../../app/nav";
-import { isGone, useWork } from "../../app/works";
+import {
+  type Added,
+  failureOf,
+  isGone,
+  ListEmptied,
+  type LocalEntry,
+  projectFileKey,
+  useNav,
+  useWork,
+} from "../../app/shell";
+import { useStartScreen } from "../../app/start";
 import { daysName } from "../../lib/days";
 import { ACCEPT } from "../../lib/localRead";
 import { editable } from "../../lib/pages";
@@ -34,7 +40,7 @@ function told(added: Added, given: number): string[] {
 }
 
 export function ImportPanel() {
-  const local = useLocalImport();
+  const local = useStartScreen().importing;
   const toast = useToast();
   const [over, setOver] = useState(false);
   const take = (files: File[]) =>
@@ -177,13 +183,14 @@ function ProjectList({
   onChoose: () => void;
   onChooseFolder?: () => void;
 }) {
+  const { leavePanel } = useStartScreen().importing;
   const work = useWork(workId);
   const state = work.data?.state;
   // Gone only by the server's not_found: a failed read may succeed the next time.
   const gone = isGone(work.error);
   useEffect(() => {
     if (gone || (state && !editable(state))) leavePanel(workId);
-  }, [gone, state, workId]);
+  }, [gone, state, workId, leavePanel]);
   return (
     <FileList
       entries={entries}
@@ -208,7 +215,7 @@ function FileList({
   project?: Project;
   onClose?: () => void;
 }) {
-  const local = useLocalImport();
+  const local = useStartScreen().importing;
   const nav = useNav();
   const toast = useToast();
   const read = entries.filter((entry) => entry.state === "read" || entry.state === "failed").length;

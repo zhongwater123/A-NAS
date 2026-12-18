@@ -9,7 +9,7 @@ import { useState } from "react";
 
 import { chooseFiles } from "../../../lib/pickedFiles";
 import type { Project } from "../../api/client";
-import { useProjectFiles, useUpload } from "../../app/features";
+import { useProjectFiles, useUpload } from "../../app/prepare";
 import { ACCEPT } from "../../lib/localRead";
 import { editable as isEditable, waitsForUploadSlot } from "../../lib/pages";
 import { ConfirmDialog } from "../../ui/ConfirmDialog";

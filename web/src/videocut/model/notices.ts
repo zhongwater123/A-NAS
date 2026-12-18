@@ -1,5 +1,5 @@
 // The desktop's notices of 剪辑中心 (docs/specs/videocut-center.md, 桌面提示):
-// the read, asked once a minute while the page is visible (app/notices.ts).
+// the read, asked once a minute while the page is visible (app/shell/notices.ts).
 import { queryOptions } from "@tanstack/react-query";
 
 import { listNotices } from "../api/client";

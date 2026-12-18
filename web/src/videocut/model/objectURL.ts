@@ -1,6 +1,6 @@
 // An object URL a blob's users share, revoked once none is left. Revoking
 // waits a turn, so a component unmounted and mounted again at once, as
-// React's StrictMode does, keeps the same live URL. app/resources.ts's
+// React's StrictMode does, keeps the same live URL. app/shell/resources.ts's
 // useObjectURL holds one while a page shows it (页面级).
 const shared = new WeakMap<Blob, { url: string; users: number }>();
 

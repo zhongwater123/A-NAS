@@ -1,6 +1,6 @@
 // Where the page loads a project's media from: frames for shot cards and
 // candidates, the preview's song and pictures, and the exported film. The
-// pages get these from app/media.ts, never from api/.
+// pages get these from app/shell/media.ts, never from api/.
 import { fileThumbnailURL, filmURL, projectSongURL, proxyURL, frameURL as served, songAudioURL } from "../api/client";
 
 export { fileThumbnailURL, filmURL, projectSongURL, proxyURL, songAudioURL };

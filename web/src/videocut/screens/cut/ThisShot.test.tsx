@@ -10,7 +10,7 @@ import "../../../test/resizeObserver";
 import { publishFocusedWindow } from "../../../desktop/focusedWindow";
 import { WINDOW_ID } from "../../../desktop/windowSnapshot";
 import { http, server } from "../../../test/server";
-import { CutProvider, createCutStore } from "../../app/cutStore";
+import { CutScreen, createCutStore } from "../../app/cut";
 import { VenusFake } from "../../mocks/fake";
 import { videocutHandlers } from "../../mocks/handlers";
 import { keys } from "../../model/works";
@@ -128,9 +128,9 @@ describe("分镜: replacing a shot with a candidate (M7-1)", () => {
     render(
       <QueryClientProvider client={client}>
         <VenusProviders>
-          <CutProvider store={createCutStore({ mode: "exporting" })}>
+          <CutScreen workId={workId} store={createCutStore({ mode: "exporting" })}>
             <ThisShot workId={workId} slot={2} />
-          </CutProvider>
+          </CutScreen>
         </VenusProviders>
       </QueryClientProvider>,
     );

@@ -7,11 +7,8 @@
 import { useEffect, useRef, useState } from "react";
 
 import type { Project } from "../../api/client";
-import { useProjectFiles, useSelection } from "../../app/features";
-import type { LocalEntry } from "../../app/localFiles";
-import { fileThumbnailURL } from "../../app/media";
-import { useObjectURL, usePreview } from "../../app/resources";
-import type { SelectionChange } from "../../app/works";
+import { usePrepareScreen, useProjectFiles } from "../../app/prepare";
+import { fileThumbnailURL, type LocalEntry, type SelectionChange, useObjectURL, usePreview } from "../../app/shell";
 import { dayOf } from "../../lib/days";
 import { editable as isEditable } from "../../lib/pages";
 import { clock } from "../../lib/time";
@@ -47,7 +44,7 @@ const dayLabel = (day: string | undefined) =>
   day ? `${day.slice(5)} ${weekday.format(new Date(`${day}T00:00:00Z`))}` : messages.unknownDay;
 
 export function DayOverview({ work }: { work: Project }) {
-  const selection = useSelection(work.id);
+  const { selection } = usePrepareScreen();
   const files = useProjectFiles(work);
   const toast = useToast();
   const [first, setFirst] = useState<Orientation>();

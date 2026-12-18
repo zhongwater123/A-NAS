@@ -50,7 +50,7 @@ function found<T>(value: T | null | undefined, what: string): T {
 }
 
 // pageState is the page's shared state as the player sees it, as
-// app/cutStore's store keeps it: a change that changes nothing tells no one.
+// app/cut/cutStore's store keeps it: a change that changes nothing tells no one.
 function pageState(): PlayheadStore & { set: (change: Partial<PlayheadState>) => void } {
   let state: PlayheadState = { playhead: 0, activePart: 1, dragging: false, reloads: 0 };
   const listeners = new Set<() => void>();

@@ -3,10 +3,10 @@
 // end. trackPick is passed on to the pages.
 import { useEffect, useRef } from "react";
 
-import type { Project } from "../api/client";
-import { exportDoneAt, exportEnded, openTracking } from "../model/track";
+import type { Project } from "../../api/client";
+import { exportDoneAt, exportEnded, openTracking } from "../../model/track";
 
-export { trackPick } from "../model/track";
+export { trackPick } from "../../model/track";
 
 /**
  * useTracking tracks the film page of a work while it shows (page.enter,
@@ -39,7 +39,7 @@ export function useTracking(work: Project) {
   }, [id]);
 
   // An export is done when the film's exportedAt is new, and failed when its
-  // exportFailure is (as app/workAnnouncements.ts tells them). A film 导出 answered
+  // exportFailure is (as app/shell/workAnnouncements.ts tells them). A film 导出 answered
   // with, new to the page, was kept done already (useExport).
   const before = useRef<Project | undefined>(undefined);
   useEffect(() => {

@@ -8,21 +8,21 @@
 //
 // What plays is each video's preview proxy, made by the server ahead of time,
 // which may take minutes after the video is uploaded. Whether it is made is
-// the project's video list's, which app/player.ts reads (useImported) and
+// the project's video list's, which app/cut/player.ts reads (useImported) and
 // gives here (setProxies): a shot whose proxy is pending shows 加载中 for as
 // long as it takes, and the list is read again as the page polls while the
 // shot showing or the next one waits, until it is made and loaded again; one
 // that could not be made says 这段画面加载失败 at once
 // (docs/architecture/venus-preview-proxy.md, decision 7).
 //
-// The playhead is the page's (PlayheadStore, which app/cutStore's store
+// The playhead is the page's (PlayheadStore, which app/cut/cutStore's store
 // is): the player writes it as the song plays, and whatever else writes it
 // (a shot selected, a part clicked, the playhead dragged, an edit playing
 // again from its first changed shot) is a seek the player follows. Playing
 // or paused is the player's alone; the shot track, which may not call it,
 // writes dragging, and the player pauses.
 //
-// No React: app/player.ts makes one per page and binds it to the page's
+// No React: app/cut/player.ts makes one per page and binds it to the page's
 // elements and data (docs/specs/videocut-web-layers.md, step 5).
 import type { ProjectAsset, Shot } from "../api/client";
 import { rateOf, SAME, shotAt, shotIndexAt, sourceAt } from "../lib/shots";
@@ -35,7 +35,7 @@ const DRIFT = 0.3;
  * What the player reads and writes of the page's shared state: the
  * playhead and the part it shows (written as the song plays), whether the
  * member drags the playhead, and how many times 刷新 was asked for.
- * app/cutStore's CutStore is one.
+ * app/cut/cutStore's CutStore is one.
  */
 export interface PlayheadState {
   playhead: number; // seconds into the film

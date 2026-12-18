@@ -3,7 +3,7 @@
 import { act, render, screen } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
-import type { UploadStall } from "./app/features";
+import { type UploadStall } from "./app/shell";
 import { UploadStallBanner } from "./UploadStallBanner";
 import { messages } from "./ui/messages";
 import { VenusProviders } from "./VenusProviders";
@@ -13,14 +13,14 @@ const stalls = vi.hoisted(() => ({
   listeners: new Set<() => void>(),
 }));
 
-vi.mock("./app/features", async (original) => {
+vi.mock("./app/shell/uploads", async (original) => {
   const { useSyncExternalStore } = await import("react");
   const subscribe = (listener: () => void) => {
     stalls.listeners.add(listener);
     return () => stalls.listeners.delete(listener);
   };
   return {
-    ...(await original<typeof import("./app/features")>()),
+    ...(await original<typeof import("./app/shell/uploads")>()),
     useUploadStall: (workId: string) => useSyncExternalStore(subscribe, () => stalls.now.get(workId)),
   };
 });

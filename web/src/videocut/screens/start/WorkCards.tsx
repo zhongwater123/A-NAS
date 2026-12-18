@@ -6,12 +6,17 @@
 import { useState } from "react";
 
 import type { ProjectSummary } from "../../api/client";
-import { useFeedback, useLocalFiles } from "../../app/features";
-import { useEntryOf } from "../../app/localFiles";
-import { fileThumbnailURL, frameURL } from "../../app/media";
-import { useNav } from "../../app/nav";
-import { useObjectURL } from "../../app/resources";
-import { useRemoveWork, useWork, useWorks } from "../../app/works";
+import {
+  fileThumbnailURL,
+  frameURL,
+  useEntryOf,
+  useLocalFiles,
+  useNav,
+  useObjectURL,
+  useWork,
+  useWorks,
+} from "../../app/shell";
+import { useStartScreen } from "../../app/start";
 import { draftCoverFile } from "../../lib/cover";
 import { clock } from "../../lib/time";
 import { failureReason } from "../../lib/words";
@@ -66,7 +71,7 @@ export function WorkCards() {
 
 function Card({ work, onDelete }: { work: ProjectSummary; onDelete: () => void }) {
   const nav = useNav();
-  const feedback = useFeedback();
+  const { feedback } = useStartScreen();
   return (
     <article className={styles.card}>
       <button
@@ -125,7 +130,7 @@ function LocalCover({ projectId }: { projectId: string }) {
 }
 
 function Delete({ work, onDone }: { work: ProjectSummary; onDone: () => void }) {
-  const remove = useRemoveWork();
+  const remove = useStartScreen().removeWork;
   const toast = useToast();
   return (
     <ConfirmDialog

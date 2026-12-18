@@ -5,10 +5,10 @@
 // alone to write, from the project's state.
 import { createContext, type ReactNode, useCallback, useContext, useState, useSyncExternalStore } from "react";
 
-import type { AssistantReply } from "../api/client";
-import type { CutMode } from "../lib/pages";
-import { requestKey } from "../model/requestKey";
-import { type Failure, failureOf, type Refusal, useAnnounce } from "./announce";
+import type { AssistantReply } from "../../api/client";
+import type { CutMode } from "../../lib/pages";
+import { requestKey } from "../../model/requestKey";
+import { type Failure, failureOf, type Refusal, useAnnounce } from "../shell/announce";
 
 // The inspector's two tabs once the film is made (M8-1): 助手 and 分镜.
 export type InspectorTab = "assistant" | "shot";

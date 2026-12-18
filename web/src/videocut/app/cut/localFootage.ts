@@ -9,7 +9,7 @@
 // the page's lock or goes on the undo stack until it is put in
 // (docs/specs/venus.md#镜头操作).
 //
-// The waiting is the page's (页面级, app/resources.ts's perPage): it goes
+// The waiting is the page's (页面级, app/shell/resources.ts's perPage): it goes
 // with the page. Where PRD and the prototype say nothing, the slot is left
 // as it is and the member is told (each 待产品确认, build/pr-880-section.md):
 // - the upload stops (the queue fails or cancels it, the network goes
@@ -24,13 +24,13 @@
 import { type QueryClient, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useSyncExternalStore } from "react";
 
-import type { ProjectAsset } from "../api/client";
-import { analysisOf, createFootageSender, type FootageStop } from "../model/footage";
-import { importedQuery, shotNow } from "../model/timeline";
-import { type Announce, useAnnounce } from "./announce";
+import type { ProjectAsset } from "../../api/client";
+import { analysisOf, createFootageSender, type FootageStop } from "../../model/footage";
+import { importedQuery, shotNow } from "../../model/timeline";
+import { type Announce, useAnnounce } from "../shell/announce";
+import { perPage } from "../shell/resources";
 import { type CutStore, useCutStore } from "./cutStore";
 import { useEditor } from "./editor";
-import { perPage } from "./resources";
 
 export type FootagePhase = "uploading" | "analysing";
 

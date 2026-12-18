@@ -2,7 +2,7 @@
 // 资源分级). Register a new one by its level before writing it.
 import { useCallback, useEffect, useEffectEvent, useRef, useSyncExternalStore } from "react";
 
-import { holdObjectURL, objectURLOf } from "../model/objectURL";
+import { holdObjectURL, objectURLOf } from "../../model/objectURL";
 
 // singlePlayer allows one playing element at a time: a new one pauses the
 // last, so nothing plays in the background. It does not clear the source:
@@ -76,7 +76,7 @@ export function usePageLeave(leave: () => void, back?: () => void) {
 
 // perPage makes one of something for each film page, by the page's shared
 // state (its CutStore), and lets it go with the page: the film's preview
-// (app/player.ts, model/player.ts's FilmPlayer) is one, the same for every part of the page that asks.
+// (app/cut/player.ts, model/player.ts's FilmPlayer) is one, the same for every part of the page that asks.
 export function perPage<Page extends object, T>(make: (page: Page) => T): (page: Page) => T {
   const made = new WeakMap<Page, T>();
   return (page) => {

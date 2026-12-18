@@ -8,10 +8,10 @@ import "../test/resizeObserver";
 
 import { http, server } from "../test/server";
 import { getTimeline, type Project } from "./api/client";
-import { CutProvider, type CutStore, createCutStore } from "./app/cutStore";
-import { useEditor } from "./app/editor";
-import { useExport } from "./app/features";
-import { useExportFailure, useWorkAnnouncements } from "./app/workAnnouncements";
+import { CutProvider, type CutStore, createCutStore } from "./app/cut/cutStore";
+import { useEditor } from "./app/cut/editor";
+import { useExport, useExportFailure } from "./app/cut/export";
+import { useWorkAnnouncements } from "./app/shell";
 import { VenusFake } from "./mocks/fake";
 import { videocutHandlers } from "./mocks/handlers";
 import { localImport } from "./model/localImport";

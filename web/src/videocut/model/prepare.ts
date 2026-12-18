@@ -1,7 +1,7 @@
 // The prepare page's data (M3, M4): the catalog, the song's parts, the
 // project's 勾选 and 星标 and settings, 开始生成 and its retries, and
 // resuming an interrupted upload. Query and mutation options and plain
-// requests; app/features.ts runs them through TanStack Query's hooks.
+// requests; app/ runs them through TanStack Query's hooks.
 import { mutationOptions, type QueryClient, queryOptions } from "@tanstack/react-query";
 
 import { APIError } from "../../api/client";

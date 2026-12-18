@@ -160,8 +160,10 @@ internal/videocutcompute/   计算工人的客户端与消息类型
 | 范围 | 禁止 |
 |---|---|
 | `model/**` | `react`、`react-dom`；`@tanstack/react-query` 的 hook（`importNames`，查询与变更选项、`QueryClient` 放行）；`app/`、`ui/`、`screens/` |
-| `app/**` | 剪辑的 `ui/`、`screens/`（站点的 `../../ui/` 放行）；接口文件夹、相册的 `photos/api`、传输中心的 `transfers/store` 只许 `import type`。产品文件另由 `no-restricted-globals` 禁 `fetch`、`XMLHttpRequest`、`setTimeout`、`setInterval`、`requestAnimationFrame`（`drag.ts` 放行 `setTimeout`），`app/thin.test.ts` 查没有 `class` |
+| `app/**` | 剪辑的 `ui/`、`screens/`（站点的 `../../../ui/` 放行）；接口文件夹、相册的 `photos/api`、传输中心的 `transfers/store` 只许 `import type`。产品文件另由 `no-restricted-globals` 禁 `fetch`、`XMLHttpRequest`、`setTimeout`、`setInterval`、`requestAnimationFrame`（`cut/drag.ts` 放行 `setTimeout`）。`app/thin.test.ts` 查没有 `class`、产品文件只在 `shell/` 与三个屏幕文件夹里、`shell/` 不引用屏幕、屏幕之间不互相引用 |
 | `screens/**`、根上的 `*.tsx` | `model/`；接口文件夹只许 `import type`；`screens/**` 另禁 `@tanstack/react-query` |
+| `screens/<页>/**`（含测试） | 另两个屏幕的 `app/<页>`；`app/` 任何文件夹里的部件文件（只经 `index.ts` 取 `app/<页>` 与 `app/shell`） |
+| 根上的 `*.tsx` | `app/start`、`app/prepare`、`app/cut`；`app/` 的部件文件（只经 `app/shell` 的 `index.ts`） |
 | `ui/**` | `app/`、`model/`；接口文件夹（类型也不许）。`ui/errors.ts` 例外，只放行站点的 `src/api/errorMessages.ts` |
 | `lib/**` | 接口文件夹只许 `import type`；`react` |
 
@@ -816,14 +818,16 @@ web/src/videocut/
   VideoCutNotices.tsx   View：桌面外壳里的剪辑中心提醒
   screens/              View：start/、prepare/、cut/，只管显示，把点击转成命令
   ui/                   UI 组件库：插槽占位、提示文案表、确认弹窗、覆盖提示条、空态、视觉变量、错误的说法
-  app/                  ViewModel：页面状态、命令、事件（announce.ts），绑定 model/ 的薄 hook；没有请求、引擎类与计时器
+  app/                  ViewModel：每屏一个，绑定 model/ 的薄 hook；没有请求、引擎类与计时器
+    shell/              几屏共用：事件通道 announce.ts、导航、作品、本机文件、资源、上传、曲库与开始生成
+    start/ prepare/ cut/  各屏的 ViewModel：screen.tsx 的 provider 与 useStartScreen() 等，index.ts 是页面唯一的入口
   model/                Model：请求、查询键与查询和变更选项、缓存、冲突时重读、桌面级的上传与本机导入、埋点的发送、成片的播放引擎（player.ts）
   api/                  接口客户端：只用 api/openapi.yaml 生成的类型
   mocks/                MSW 替身，按生成类型写
   lib/                  纯函数：状态到页面的对应、时间轴换算、某一时刻放哪一镜（shots.ts）、本机读元数据与首帧
 ```
 
-依赖只能向下：View 用 `app/`、`ui/`、`lib/`；`app/` 用 `model/`、`lib/` 与接口文件夹的类型；`model/` 用 `api/`、站点的 `src/api/`、相册与传输中心的客户端、`lib/`。`app/` 不写文案、不弹 toast：要告诉成员的事发一个**事件**（`app/announce.ts` 的 `Announcement`，只有数据），根上的 `Announcer` 决定说哪句、用 toast。`app/` 只绑定 `model/` 定义的查询与命令（`useQuery`、`useMutation` 在 `app/`，`model/` 因此不依赖 React），播放引擎 `FilmPlayer` 在 `model/player.ts`，`app/player.ts` 每个成片页做一个、把页面的元素与数据交给它；请求的失败经 `model/errors.ts` 拆成 `Failure`，View 用 `ui/errors.ts` 说。View 要用的纯函数（媒体地址、本机文件的键）由 `app/` 转出，不转出单例、请求与查询键。越层引用由 Oxlint 拦下（见“代码结构”）。
+依赖只能向下：View 用 `app/`、`ui/`、`lib/`；`app/` 用 `model/`、`lib/` 与接口文件夹的类型；`model/` 用 `api/`、站点的 `src/api/`、相册与传输中心的客户端、`lib/`。`app/` 按屏幕分（第 6 步）：每屏的页面根挂一次 provider（`<CutScreen>` 等），屏幕里的组件用 `useCutScreen()` 这样的 hook 取这一屏的状态与命令，按功能分组（`editor`、`player`、`assistant`……）；每秒变很多次的（播放头）与带组件自己参数的（某一槽的候选）是同一入口导出的读取 hook，组件自己订阅。页面只从自己屏幕的 `index.ts` 与 `app/shell` 取。`app/` 不写文案、不弹 toast：要告诉成员的事发一个**事件**（`app/shell/announce.ts` 的 `Announcement`，只有数据），根上的 `Announcer` 决定说哪句、用 toast。`app/` 只绑定 `model/` 定义的查询与命令（`useQuery`、`useMutation` 在 `app/`，`model/` 因此不依赖 React），播放引擎 `FilmPlayer` 在 `model/player.ts`，`app/cut/player.ts` 每个成片页做一个、把页面的元素与数据交给它；请求的失败经 `model/errors.ts` 拆成 `Failure`，View 用 `ui/errors.ts` 说。View 要用的纯函数（媒体地址、本机文件的键）由 `app/` 转出，不转出单例、请求与查询键。越层引用由 Oxlint 拦下（见“代码结构”）。
 
 **外壳**：窗口只记一个路由，在开始页，或者打开了哪个项目。打开项目后进哪个页面、成片页显示哪种状态（生成中、失败、正常、导出中），由服务端的项目状态按[作品状态机](../specs/venus.md#作品状态机)决定，对应关系只写在 `lib/` 的一个纯函数里；页面自己不跳转，只调 `useNav` 的“回开始页”“打开项目”。
 
@@ -853,7 +857,7 @@ web/src/videocut/
 - 提示文案都在 `ui/messages/`，按页面分文件，几个人加文案时不在同一个文件里冲突；键名不能重复，由测试检查。骨架先放了它自己用到的句子，各功能落地时补上附录 A 的其余部分。分头开发时各守的约定见 [web/src/videocut/AGENTS.md](../../web/src/videocut/AGENTS.md)。
 - `useLocalImport`、`useUpload`、`usePlayer`、`useFeedback` 只有签名和最小实现，真实逻辑在各功能 issue 里补；`useFeedback` 要等桌面的问题反馈能从外部打开（T11）。
 - 镜头轨、段落总览和作品卡片的插槽里先放了最简单的按钮，只为走通流程和测试，功能落地时整块替换。
-- 快捷键在 `app/shortcuts.ts`：监听整个文档，不只页面，因为点过的按钮在处理中会变灰，焦点就落到了页面外；只在剪辑中心是桌面的焦点窗口时响应，输入框里的按键不算。
+- 快捷键在 `app/cut/shortcuts.ts`：监听整个文档，不只页面，因为点过的按钮在处理中会变灰，焦点就落到了页面外；只在剪辑中心是桌面的焦点窗口时响应，输入框里的按键不算。
 - 示例作品整页上锁（`useCutStore` 的 `sample`）：能看候选，按钮都是灰的，不等服务端拒绝。
 - 样板链路 M7-1（[#699](https://github.com/zhongwater123/A-NAS/issues/699)）在 `screens/cut/ThisShot.tsx`：读用能力接口（`useCandidates`），改只经 `useEditor`，加锁、重放、提示都交给它们；其他镜头操作照它写。
 - 只提示一次的事（导出完成、导出失败、跳过的段数）按事件自己的时间（`exportedAt`、`exportFailure.at`）记在浏览器里，不靠页面看到过“导出中”。页面看着导出完成时自动下载；自动下载可能被浏览器悄悄拦下，所以那条 toast 总带“点此下载”。页面没开时导出完成，下次打开不自动下载、也不提示，靠“导出”左侧的“下载”链接。作品的提示条在离开作品时清掉。
@@ -877,7 +881,7 @@ web/src/videocut/
 
 - **播放头**：播放时每帧都在变。`useCutStore` 按字段订阅，只用选中镜头的组件不因播放头重绘；播放头的连续位置只给三条轨的指针用。
 - **从本机添加素材**（M7-4）：上传和分析不经过 `useEditor` 的锁，只在 `useCutStore` 里记下等待的槽，镜头卡据此显示“上传中 → 分析中”。分析完后，`useEditor` 照普通操作把它放进槽里，算一步撤销；这个槽在等待期间被改过就不放（[规格](../specs/venus.md#镜头操作)）。
-- **候选拖到镜头卡**（M8-2）：拖放的数据格式由骨架定在 `app/drag.ts`（节拍与命中帧的秒数），助手用 `dragCandidate` 写，镜头轨在拖过时用 `carriesCandidate` 判断、放下时用 `droppedCandidate` 读，再调 `useEditor` 的替换。
+- **候选拖到镜头卡**（M8-2）：拖放的数据格式由骨架定在 `app/cut/drag.ts`（节拍与命中帧的秒数），助手用 `dragCandidate` 写，镜头轨在拖过时用 `carriesCandidate` 判断、放下时用 `droppedCandidate` 读，再调 `useEditor` 的替换。
 - **助手的对话**：存在成片页的共享状态里（`useCutStore` 的 `chat`，由 `useAssistant` 写），不存在 M8 组件里，切页签、收起面板都不丢；请求失败时也在对话里记一条失败。离开成片页时随共享状态一起清空；进行中的请求那时还不取消，取消与 30 秒超时由 M8 补全 `useAssistant` 时做。
 - **修订号**：镜头操作和撤销带时间线的修订号，冲突时服务端拒绝、网页重新读取。规则见 [ADR 0041](../adr/0041-edit-venus-films-on-one-timeline-per-project.md)，它取代了 ADR 0039；现有修改稿的代码（`drafts`、`/drafts` 接口）在契约定下后由后端改造或删除。
 

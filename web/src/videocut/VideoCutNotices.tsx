@@ -6,7 +6,7 @@
 import { Clapperboard } from "lucide-react";
 
 import { DeskNotice } from "../ui/DeskNotice";
-import { useNotices, type VideoCutNotice } from "./app/notices";
+import { useNotices, type VideoCutNotice } from "./app/shell";
 import { forMember } from "./lib/words";
 import styles from "./ui/notices.module.css";
 

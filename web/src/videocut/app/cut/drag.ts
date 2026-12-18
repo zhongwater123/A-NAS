@@ -8,7 +8,7 @@ const TYPE = "application/x-venus-candidate";
 export interface DraggedCandidate {
   beat: string; // the beat to put in, as useEditor's replace takes it
   at?: number; // where the search hit, seconds into the video: the shot is cut around it
-  reply?: string; // the reply it is a search result of (M8-2), as the page's events tell a result taken (app/track.ts)
+  reply?: string; // the reply it is a search result of (M8-2), as the page's events tell a result taken (app/cut/track.ts)
 }
 
 /** Starts a candidate's drag (dragstart): what the drop reads. */

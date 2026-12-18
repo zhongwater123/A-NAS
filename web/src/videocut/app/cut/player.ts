@@ -16,16 +16,16 @@ import {
   useSyncExternalStore,
 } from "react";
 
-import type { Shot } from "../api/client";
-import { FilmPlayer, type PlayerView } from "../model/player";
-import { useAnnounce } from "./announce";
+import type { Shot } from "../../api/client";
+import { FilmPlayer, type PlayerView } from "../../model/player";
+import { useAnnounce } from "../shell/announce";
+import { perPage } from "../shell/resources";
+import { useInterval } from "../shell/works";
 import { type CutStore, useCut, useCutStore } from "./cutStore";
-import { useImported, useSongStructure, useTimeline } from "./features";
+import { useImported, useSongStructure, useTimeline } from "./film";
 import { useNetwork } from "./network";
-import { perPage } from "./resources";
-import { useInterval } from "./works";
 
-export type { PlayerView, Trouble } from "../model/player";
+export type { PlayerView, Trouble } from "../../model/player";
 
 const PICTURE_COUNT = 6;
 

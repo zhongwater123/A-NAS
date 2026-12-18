@@ -3,8 +3,8 @@ import { act, renderHook } from "@testing-library/react";
 import type { ReactNode } from "react";
 import { expect, it } from "vitest";
 
-import type { Timeline } from "../api/client";
-import { keys } from "../model/works";
+import type { Timeline } from "../../api/client";
+import { keys } from "../../model/works";
 import { CutProvider, createCutStore } from "./cutStore";
 import { useFollowSelection } from "./player";
 

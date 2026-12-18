@@ -3,8 +3,8 @@ import { act, renderHook } from "@testing-library/react";
 import type { ReactNode } from "react";
 import { describe, expect, it } from "vitest";
 
-import { APIError } from "../../api/client";
-import { keys } from "../model/works";
+import { APIError } from "../../../api/client";
+import { keys } from "../../model/works";
 import { useNetwork, useOffline } from "./network";
 
 // useOffline (PRD A.2 网络中断): the browser offline, or two reads in a row

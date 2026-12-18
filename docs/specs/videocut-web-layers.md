@@ -1,6 +1,6 @@
 # 剪辑中心网页的 MVVM 分层
 
-状态：前五步已实现，第 6 步（每屏一个 ViewModel）在实现；第 5 步（播放引擎移出 `app/`）与第 6 步都是 2026-12-18 架构负责人在前面几步做完后加的（PR [#1273](https://github.com/zhongwater123/A-NAS/pull/1273)，待审核人评审，未合入）
+状态：六步已实现；第 5 步（播放引擎移出 `app/`）与第 6 步都是 2026-12-18 架构负责人在前面几步做完后加的（PR [#1273](https://github.com/zhongwater123/A-NAS/pull/1273)，待审核人评审，未合入）
 更新时间：2026-12-18
 
 功能 issue [#1272](https://github.com/zhongwater123/A-NAS/issues/1272)，审核人 ReparoOculus（2026-12-18 用户指定），开发 PR 由审核人再审一次。不拆实施子票（用户 2026-12-18 定：能不拆就不拆）：全部工作由 #1272 跟踪，按“方案”最后一节的六步写成提交。
@@ -58,7 +58,7 @@
 几条具体约定：
 
 - **`model/` 不用 React**：它导出普通函数、对象和 TanStack Query 的查询选项与变更选项（`queryOptions`、`mutationOptions`），带缓存的操作收 `QueryClient` 参数。`useQuery`、`useMutation` 这些 hook 只在 `app/` 里调；轮询间隔依赖窗口是否显示（`useShown`），由 `app/` 算好传进去。这样 `model/` 的测试不用渲染组件。
-- **`app/` 是薄的**（第 5 步，架构负责人 2026-12-18 定）：`app/` 只绑定 `model/` 定义的查询与命令。`useQuery`、`useMutation` 作为薄绑定留在 `app/`，这样 `model/` 永远不依赖 React。`app/` 里没有 `fetch`，没有引擎类，除拖动时悬停翻段（`app/drag.ts`）这类交互状态的计时器外没有计时器。所以成片的播放引擎 `FilmPlayer`（逐帧的 `requestAnimationFrame` 循环、等画面的计时器、音画同步）在 `model/player.ts`，`app/player.ts` 只剩 `usePlayer`、`usePlayerView`、`usePlayerMedia`、`useFollowSelection` 几个薄 hook。`FilmPlayer` 读写页面状态只经 `model/player.ts` 自己的小接口 `PlayheadStore`（播放头、当前段落、是否在拖、刷新次数与订阅），`app/cutStore` 的 `CutStore` 按结构满足它，`model/` 不引用 `app/`。怎么检查见“依赖规则”。
+- **`app/` 是薄的**（第 5 步，架构负责人 2026-12-18 定）：`app/` 只绑定 `model/` 定义的查询与命令。`useQuery`、`useMutation` 作为薄绑定留在 `app/`，这样 `model/` 永远不依赖 React。`app/` 里没有 `fetch`，没有引擎类，除拖动时悬停翻段（`app/cut/drag.ts`）这类交互状态的计时器外没有计时器。所以成片的播放引擎 `FilmPlayer`（逐帧的 `requestAnimationFrame` 循环、等画面的计时器、音画同步）在 `model/player.ts`，`app/cut/player.ts` 只剩 `usePlayer`、`usePlayerView`、`usePlayerMedia`、`useFollowSelection` 几个薄 hook。`FilmPlayer` 读写页面状态只经 `model/player.ts` 自己的小接口 `PlayheadStore`（播放头、当前段落、是否在拖、刷新次数与订阅），`app/cut/cutStore.tsx` 的 `CutStore` 按结构满足它，`model/` 不引用 `app/`。怎么检查见“依赖规则”。
 - **单例在 `model/`**：桌面级的 `venusUpload`、`localImport` 本来就是普通对象，带 `subscribe`/`getSnapshot`，不收 `toast`，原样搬进 `model/`，`app/` 用 `useSyncExternalStore` 订阅。传输中心 `transferStore` 的订阅（今天 `app/features.ts` 的 `useUploadingHere`、`useUploadStall` 直接订阅它）也挪进 `model/uploads.ts`。今天带宿主、会弹 toast 的只有页面级的 `footage`（`app/localFootage.ts`，由成片页的 `useFootageHost` 绑定 `workId`、`QueryClient`、`toast` 与 `place` 回调），它的拆法见“逐文件迁移”。
 - **错误**：`model/errors.ts` 把请求的失败拆成数据 `Failure = { code?: string; status?: number; message?: string; cause: unknown }`。`app/` 不再 `instanceof APIError`，按 `code`、`status` 分支；事件里带的也是 `Failure`。View 经 `ui/errors.ts` 说话：要分支的（422 的上限 `limitText`、`edit_refused` 用服务端的原话）读 `status`、`code`、`message`；其余把 `cause` 交给站点的 `errorText` 取通用文案（断网、401、5xx 的说法都在它里面，不另抄一份）。`ui/errors.ts` 是 `ui/` 里唯一引用站点 `src/api/errorMessages.ts` 的文件；后者是错误码与规则的文案表，自己引用 `APIError` 和账号、文件名、网络设置的规则文案，不发请求。
 - **View 需要的纯函数由 `app/` 转出**：帧、缩略图、配乐的地址（`frameURL` 等）、本机文件的键（`projectFileKey`）、记住的上一首歌这类，`app/` 原样再导出，View 的引用路径不变。只转出纯函数和类型，不转出单例、请求函数和查询键。
@@ -366,6 +366,6 @@ app/
 - 架构：[剪辑中心技术设计 · Venus 改版的网页结构](../architecture/videocut-center.md#venus-改版的网页结构)、[Web 桌面结构与约定](../architecture/web-desktop.md)
 - 规格：[Venus](venus.md)、[Venus 成片页](venus-cut.md)
 - ADR：不涉及
-- 代码：[`web/src/videocut/`](../../web/src/videocut/)、[`web/.oxlintrc.json`](../../web/.oxlintrc.json)、播放引擎 [`model/player.ts`](../../web/src/videocut/model/player.ts)、样板 [`app/editor.ts`](../../web/src/videocut/app/editor.ts) 与 [`screens/cut/ThisShot.tsx`](../../web/src/videocut/screens/cut/ThisShot.tsx)、局部规则 [`web/src/videocut/AGENTS.md`](../../web/src/videocut/AGENTS.md)
+- 代码：[`web/src/videocut/`](../../web/src/videocut/)、[`web/.oxlintrc.json`](../../web/.oxlintrc.json)、播放引擎 [`model/player.ts`](../../web/src/videocut/model/player.ts)、样板 [`app/cut/editor.ts`](../../web/src/videocut/app/cut/editor.ts)、成片页的 ViewModel [`app/cut/screen.tsx`](../../web/src/videocut/app/cut/screen.tsx) 与 [`screens/cut/ThisShot.tsx`](../../web/src/videocut/screens/cut/ThisShot.tsx)、局部规则 [`web/src/videocut/AGENTS.md`](../../web/src/videocut/AGENTS.md)
 - 分支规则：[剪辑中心分支与公共代码](../development/videocut-center-branch.md)
 - issue：[#1272](https://github.com/zhongwater123/A-NAS/issues/1272)；先前的分层重构 [#639](https://github.com/zhongwater123/A-NAS/issues/639)、骨架 [#695](https://github.com/zhongwater123/A-NAS/issues/695)、样板链路 [#699](https://github.com/zhongwater123/A-NAS/issues/699)

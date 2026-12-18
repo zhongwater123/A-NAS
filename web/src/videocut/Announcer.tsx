@@ -1,9 +1,8 @@
-// Announcer says what the ViewModel announces (app/announce.ts): it alone
+// Announcer says what the ViewModel announces (app/shell/announce.ts): it alone
 // turns an announcement into words, from ui/messages/, and into a toast,
 // with the action a toast offers. One a window, inside its toasts
 // (VenusProviders.tsx). Every kind is said: a kind left out fails the type check.
-import { type Announcement, useAnnouncements } from "./app/announce";
-import { downloadFilm } from "./app/media";
+import { type Announcement, downloadFilm, useAnnouncements } from "./app/shell";
 import { megabytes } from "./lib/size";
 import { failureText } from "./ui/errors";
 import { messages } from "./ui/messages";

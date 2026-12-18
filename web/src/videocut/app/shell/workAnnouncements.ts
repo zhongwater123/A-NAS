@@ -1,20 +1,19 @@
 // useWorkAnnouncements: what happens once when a project's state changes
-// (only the shell mounts it, once; a failed export is useExportFailure's,
-// below). A finished export and the files analysis left out are told once on
+// (only the shell mounts it, once; a failed export is the film page's
+// useExportFailure, app/cut/export.ts). A finished export and the files analysis left out are told once on
 // this device, whether the page saw the work go on or opens the project
 // later: "told" is remembered by the event itself (exportedAt, the files
-// skipped). Each is an announcement (app/announce.ts): the View says it.
+// skipped). Each is an announcement (app/shell/announce.ts): the View says it.
 // No project state is the banner's: an interrupted upload is said where the
 // page shows its progress (PRD A.2), queueing in M5-1's estimate line, and a
 // download to start by hand is 下载 beside 导出 in the film page's top bar
 // (M9-1). An upload that does not move is (UploadStallBanner.tsx).
 import { useEffect, useRef } from "react";
 
-import type { Project } from "../api/client";
-import { hasFilm } from "../lib/pages";
-import { exportedKey, workTold } from "../model/told";
+import type { Project } from "../../api/client";
+import { hasFilm } from "../../lib/pages";
+import { exportedKey, workTold } from "../../model/told";
 import { useAnnounce } from "./announce";
-import { useExport } from "./features";
 import { downloadFilm } from "./media";
 
 const making = new Set<Project["state"]>(["uploading", "queued", "generating"]);
@@ -47,19 +46,4 @@ export function useWorkAnnouncements(work: Project | undefined) {
       announce({ kind: "exported", workId: work.id, size: film.size });
     }
   }, [work, announce]);
-}
-
-// useExportFailure tells a failed export once, on this device ("told" by
-// exportFailure.at), always with 重试: retrying has no limit (M9-4). The
-// film page mounts it, under its store: a failed export has a film, so it
-// always shows there, and 重试 goes through useExport, under the page's lock
-// like every edit.
-export function useExportFailure(work: Project) {
-  const announce = useAnnounce();
-  const { start } = useExport(work.id);
-  const failed = work.exportFailure;
-  useEffect(() => {
-    if (!failed || !tell(`exportFailed:${work.id}:${failed.at}`)) return;
-    announce({ kind: "exportFailed", reason: failed.reason, retries: failed.retries, retry: () => void start() });
-  }, [work.id, failed, announce, start]);
 }

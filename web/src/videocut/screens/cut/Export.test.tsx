@@ -6,7 +6,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import "../../../test/resizeObserver";
 import { http, server } from "../../../test/server";
 import type { Project } from "../../api/client";
-import { CutProvider, type CutState, createCutStore } from "../../app/cutStore";
+import { CutScreen, type CutState, createCutStore } from "../../app/cut";
 import { VenusFake } from "../../mocks/fake";
 import { videocutHandlers } from "../../mocks/handlers";
 import { messages } from "../../ui/messages";
@@ -17,8 +17,8 @@ import { ExportButtons, FeedbackButton } from "./Export";
 // The top bar's export, download and feedback (M9), on the stand-ins.
 // 问题反馈 cannot be opened from Venus yet (#784): the tests open it here.
 const feedback = vi.hoisted(() => ({ available: false, open: vi.fn() }));
-vi.mock("../../app/features", async (original) => ({
-  ...(await original<typeof import("../../app/features")>()),
+vi.mock("../../app/shell/feedback", async (original) => ({
+  ...(await original<typeof import("../../app/shell/feedback")>()),
   useFeedback: () => feedback,
 }));
 
@@ -244,10 +244,10 @@ describe("when 导出 cannot be clicked (PRD A.5)", () => {
     render(
       <QueryClientProvider client={client}>
         <VenusProviders>
-          <CutProvider store={store}>
+          <CutScreen workId={work.id} store={store}>
             <FeedbackButton work={work} />
             <ExportButtons work={work} />
-          </CutProvider>
+          </CutScreen>
         </VenusProviders>
       </QueryClientProvider>,
     );

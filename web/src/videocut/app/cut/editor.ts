@@ -5,7 +5,7 @@
 // read again (model/timeline.ts), and this opening's undo and redo are
 // cleared. After an edit the timeline is the server's answer, the shot track
 // turns to the first changed shot's part, the preview plays again from that
-// shot, and the member is told what was done (app/announce.ts).
+// shot, and the member is told what was done (app/shell/announce.ts).
 //
 // Undo and redo are the server's (timeline/undo, timeline/redo; the user's
 // decision of 12-04), one step each (M6-5). Whether this opening may undo
@@ -13,12 +13,12 @@
 // and canRedo only bound it.
 import { useQueryClient } from "@tanstack/react-query";
 
-import type { Edit } from "../api/client";
-import { changeTimeline, shotNow, timelineRevision } from "../model/timeline";
-import { trackShot } from "../model/track";
-import { type Announcement, useAnnounce } from "./announce";
+import type { Edit } from "../../api/client";
+import { changeTimeline, shotNow, timelineRevision } from "../../model/timeline";
+import { trackShot } from "../../model/track";
+import { type Announcement, useAnnounce } from "../shell/announce";
 import { type History, noHistory, readOnly, refusal, useCut, useCutStore, useLocked } from "./cutStore";
-import { useTimeline } from "./features";
+import { useTimeline } from "./film";
 
 // What each kind of change leaves this opening to undo and redo (the
 // revision is the answer's, written with it).
@@ -45,7 +45,7 @@ export function useEditor(workId: string) {
   // run makes one change, under the page's lock; it answers whether it was
   // made. done is what it tells; an edit PRD A.3 has no line for says nothing.
   // after is what this opening may then undo and redo; change is the edit,
-  // undo or redo, as the page's events keep it once made (app/track.ts).
+  // undo or redo, as the page's events keep it once made (app/cut/track.ts).
   const run = async (
     done: Announcement | undefined,
     after: Omit<History, "revision">,
@@ -107,7 +107,7 @@ export function useEditor(workId: string) {
     reorderParts: (from: number, to: number) =>
       edit({ kind: "edited", edit: "reorder_parts" }, { kind: "reorder_parts", from, to }),
     // 已导入素材 put in (M7-4), and a video from this computer put in once
-    // uploaded and analysed (app/localFootage.ts): each says it its own way.
+    // uploaded and analysed (app/cut/localFootage.ts): each says it its own way.
     place: (slot: number, assetId: string) =>
       edit({ kind: "edited", edit: "place", slot }, { kind: "place", slot, assetId }),
     placeUploaded: (slot: number, assetId: string) =>

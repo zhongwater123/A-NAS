@@ -359,7 +359,7 @@ function open(workId: string, state: Project["state"]): () => void {
   };
 }
 
-/** Starts tracking a work's film page, shown in state; the answer stops it, as the member leaves (app/track.ts). */
+/** Starts tracking a work's film page, shown in state; the answer stops it, as the member leaves (app/cut/track.ts). */
 export const openTracking = open;
 
 /** The exportedAt of the film this opening kept done already (useExport), if any. */

@@ -5,7 +5,7 @@
 // the two parts' shots (useEditor's reorderParts); the target is outlined
 // while the drag is over it, and a drop anywhere else does nothing. A
 // candidate of the assistant held over a block for half a second turns the
-// shot track to it, the selection kept (M8-2, app/drag.ts).
+// shot track to it, the selection kept (M8-2, app/cut/drag.ts).
 //
 // 1023 wide and less, or under 800 high, the row gives way to PartChips in
 // the shot track's tool row: the names alone, clicked but not dragged (the
@@ -16,17 +16,14 @@
 import { type CSSProperties, type DragEvent, useRef, useState } from "react";
 
 import type { Timeline } from "../../api/client";
-import { select, useCut, useCutStore } from "../../app/cutStore";
-import { useTurnWhileDragging } from "../../app/drag";
-import { useEditor } from "../../app/editor";
-import { useSongStructure, useTimeline } from "../../app/features";
+import { select, useCut, useCutScreen, useSongStructure, useTimeline, useTurnWhileDragging } from "../../app/cut";
 import { clock } from "../../lib/time";
 import { messages } from "../../ui/messages";
 import { partName } from "./partName";
 import styles from "./parts.module.css";
 
 // A part dragged carries its index under this type, so a drop knows it from
-// a candidate (app/drag.ts) or a file.
+// a candidate (app/cut/drag.ts) or a file.
 const PART = "application/x-venus-part";
 
 type Part = Timeline["parts"][number];
@@ -40,8 +37,7 @@ function useParts(workId: string, making: boolean) {
 }
 
 export function PartOverview({ workId, making }: { workId: string; making: boolean }) {
-  const store = useCutStore();
-  const editor = useEditor(workId);
+  const { store, editor } = useCutScreen();
   const exporting = useCut((state) => state.mode === "exporting");
   const busy = useCut((state) => state.busy);
   const activePart = useCut((state) => state.activePart);
@@ -154,7 +150,7 @@ export function PartOverview({ workId, making }: { workId: string; making: boole
  * song's parts, outlined and not clicked, as the blocks then (PRD A.2).
  */
 export function PartChips({ workId, making = false }: { workId: string; making?: boolean }) {
-  const store = useCutStore();
+  const { store } = useCutScreen();
   const { parts } = useParts(workId, making);
   const activePart = useCut((state) => state.activePart);
   const locked = useCut((state) => state.busy || state.mode === "exporting");

@@ -136,7 +136,7 @@
   - 本标签页还有这个作品的上传任务、而且没有因需要成员处理的失败而停下时，上传中断不切页、不出横幅，由上传资源在网络恢复后调 `POST /resume` 接着传（`pageOf` 的 `uploadingHere`，[`lib/pages.ts`](../../web/src/videocut/lib/pages.ts)）；只有拿不到文件或任务已停下时才进准备页（2026-12-04 用户决定：代码按[规格](../specs/venus.md#作品状态机)改）。上传中断不弹横幅：准备页在导入进度行的位置显示“文件在本机，重新选择文件继续”和“选择文件”，本标签页还有部分文件时另有“继续上传”（[`ImportStatus.tsx`](../../web/src/videocut/screens/prepare/ImportStatus.tsx)）；成片页的“上传中断·重新选择文件继续”文案已备好，等生成中态（M5-1）放进去（2026-12-04 PRD v0.5 附录 A.2）。
   - 服务端在上传中断时仍收晚到的带 `fileId` 的 `POST /assets`，记下中断前已传完的段，项目状态等 `POST /resume` 再改。续传重新登记规划授权，有待传文件时再检查上传名额。登记失败或名额还被占用时，原标签页的上传资源稍后重试。
   - Venus 上传资源在网络恢复、看到项目是上传中断时，仍调 `POST /resume`，用于恢复后一时没有段传完的情况。这时不切页，也不出“重新选择文件”的提示。标签页关掉以后才需要重新选择文件。
-- **上传卡住**：上传队列挂起（卷满、卷不可用、断网、会话过期）、成员在传输中心暂停，或相册与作品的请求一直出错重试时，网页继续尝试报到。即使报到成功，连续 5 分钟没有进展也会释放上传名额。作品窗口顶部的横幅说明原因（`useUploadStall`，[`app/features.ts`](../../web/src/videocut/app/features.ts)），恢复后横幅消失（2026-12-04 用户决定）。
+- **上传卡住**：上传队列挂起（卷满、卷不可用、断网、会话过期）、成员在传输中心暂停，或相册与作品的请求一直出错重试时，网页继续尝试报到。即使报到成功，连续 5 分钟没有进展也会释放上传名额。作品窗口顶部的横幅说明原因（`useUploadStall`，[`app/shell/uploads.ts`](../../web/src/videocut/app/shell/uploads.ts)），恢复后横幅消失（2026-12-04 用户决定）。
 
 ## 接口变更
 
@@ -261,5 +261,5 @@
 - 研究：[本机导入要多久](../research/venus-local-import.md)
 - 技术设计：[剪辑中心](videocut-center.md#venus-改版的网页结构)、[配乐](videocut-music.md)
 - ADR：[0019](../adr/0019-resume-uploads-over-tus-with-broker-held-files.md)、[0038](../adr/0038-keep-montage-media-in-the-photo-library.md)、[0041](../adr/0041-edit-venus-films-on-one-timeline-per-project.md)
-- 代码：[`web/src/videocut/app/features.ts`](../../web/src/videocut/app/features.ts)、[`web/src/videocut/model/localImport.ts`](../../web/src/videocut/model/localImport.ts)、[`web/src/videocut/lib/localRead.ts`](../../web/src/videocut/lib/localRead.ts)、[`internal/videocut/app/venus.go`](../../internal/videocut/app/venus.go)、[`web/src/photos/api.ts`](../../web/src/photos/api.ts)、[`web/src/transfers/store.ts`](../../web/src/transfers/store.ts)、[`internal/transfersapi/uploads.go`](../../internal/transfersapi/uploads.go)、[`internal/videocut/protocol/handler.go`](../../internal/videocut/protocol/handler.go)
+- 代码：[`web/src/videocut/app/start/`](../../web/src/videocut/app/start/)、[`web/src/videocut/app/prepare/`](../../web/src/videocut/app/prepare/)、[`web/src/videocut/model/localImport.ts`](../../web/src/videocut/model/localImport.ts)、[`web/src/videocut/lib/localRead.ts`](../../web/src/videocut/lib/localRead.ts)、[`internal/videocut/app/venus.go`](../../internal/videocut/app/venus.go)、[`web/src/photos/api.ts`](../../web/src/photos/api.ts)、[`web/src/transfers/store.ts`](../../web/src/transfers/store.ts)、[`internal/transfersapi/uploads.go`](../../internal/transfersapi/uploads.go)、[`internal/videocut/protocol/handler.go`](../../internal/videocut/protocol/handler.go)
 - Issue：[#709](https://github.com/zhongwater123/A-NAS/issues/709)、[#952](https://github.com/zhongwater123/A-NAS/issues/952)

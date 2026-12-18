@@ -3,12 +3,12 @@ import { act, renderHook } from "@testing-library/react";
 import type { ReactNode } from "react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
-import { http, server } from "../../test/server";
-import { VenusFake } from "../mocks/fake";
-import { videocutHandlers } from "../mocks/handlers";
+import { http, server } from "../../../test/server";
+import { VenusFake } from "../../mocks/fake";
+import { videocutHandlers } from "../../mocks/handlers";
+import { ShownProvider } from "../shell/shown";
+import { useAssistant, useAssistantLeave, useAssistantWarm, useKeepAssistantWarm, WARM_AGAIN } from "./assistant";
 import { CutProvider, createCutStore, select } from "./cutStore";
-import { useAssistant, useAssistantLeave, useAssistantWarm, useKeepAssistantWarm, WARM_AGAIN } from "./features";
-import { ShownProvider } from "./shown";
 
 let fake: VenusFake;
 beforeEach(() => {

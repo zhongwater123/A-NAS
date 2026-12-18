@@ -2,7 +2,7 @@
 // ASSISTANT_TIMEOUT; a reply's 赞 or 踩; reaching the member's model ahead
 // (a warm-up query per opening of the film page); and leaving the
 // conversation with the page. The conversation itself is the page's
-// (useCutStore's chat, app/features.ts's useAssistant).
+// (useCutStore's chat, app/cut/assistant.ts's useAssistant).
 import { type QueryClient, queryOptions } from "@tanstack/react-query";
 
 import { APIError } from "../../api/client";

@@ -16,7 +16,7 @@
 // 本机文件 (#880), the second tab: the prototype's drop zone opens the
 // system's picker, or takes a video dropped on it; the dialog closes and the
 // video uploads, is analysed and goes in the slot by itself
-// (app/localFootage.ts), the shot card saying 上传中, then 分析中. One video
+// (app/cut/localFootage.ts), the shot card saying 上传中, then 分析中. One video
 // for a slot: of several dropped, the first that can be uploaded (the
 // prototype's addLocalFile puts one in, however many were picked; 待产品确认).
 // One that cannot (not a video Venus takes, over 4 GiB) is said as the start
@@ -27,10 +27,8 @@ import { Dialog, Tabs } from "radix-ui";
 import { type DragEvent, useState } from "react";
 
 import { carriesFiles, chooseFiles, pickedFromDrop } from "../../../lib/pickedFiles";
-import { useEditor } from "../../app/editor";
-import { useImported, useTimeline } from "../../app/features";
-import { localFootageServed, useLocalFootage } from "../../app/localFootage";
-import { frameURL } from "../../app/media";
+import { localFootageServed, useCutScreen, useImported, useLocalFootage, useTimeline } from "../../app/cut";
+import { frameURL } from "../../app/shell";
 import { dayOf } from "../../lib/days";
 import { ACCEPT, refusal } from "../../lib/localRead";
 import { ActionButton } from "../../ui/ActionButton";
@@ -71,7 +69,7 @@ export function byDay(videos: readonly Video[]): { day?: string; videos: Video[]
 
 export function AddFootage({ workId, slot, part }: { workId: string; slot: number; part: string }) {
   const [open, setOpen] = useState(false);
-  const editor = useEditor(workId);
+  const { editor } = useCutScreen();
   const footage = useLocalFootage();
   const toast = useToast();
   const root = useWindowRoot();

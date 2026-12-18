@@ -4,7 +4,7 @@
 // stalled and goes when it moves, or when another project is opened.
 import { useEffect } from "react";
 
-import { useUploadStall } from "./app/features";
+import { useUploadStall } from "./app/shell";
 import { useBanner } from "./ui/Banner";
 import { uploadFailureText } from "./ui/errors";
 import { messages } from "./ui/messages";

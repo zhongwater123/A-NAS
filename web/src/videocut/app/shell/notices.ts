@@ -4,9 +4,9 @@
 import { QueryClient, useQuery } from "@tanstack/react-query";
 import { useEffect, useReducer, useState } from "react";
 
-import type { VideoCutNotice } from "../api/client";
-import { noticesKey, noticesQuery, POLL_MS } from "../model/notices";
-import { toldList } from "../model/told";
+import type { VideoCutNotice } from "../../api/client";
+import { noticesKey, noticesQuery, POLL_MS } from "../../model/notices";
+import { toldList } from "../../model/told";
 
 export type { VideoCutNotice };
 

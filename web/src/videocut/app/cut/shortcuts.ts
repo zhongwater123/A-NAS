@@ -7,8 +7,8 @@
 // typed into a text field is not the film's.
 import { type RefObject, useEffect, useEffectEvent, useRef } from "react";
 
-import { focusedWindow } from "../../desktop/focusedWindow";
-import { WINDOW_ID } from "../../desktop/windowSnapshot";
+import { focusedWindow } from "../../../desktop/focusedWindow";
+import { WINDOW_ID } from "../../../desktop/windowSnapshot";
 
 const typing = (target: EventTarget | null) =>
   target instanceof HTMLInputElement ||

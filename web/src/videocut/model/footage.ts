@@ -3,7 +3,7 @@
 // project (POST .../assets without fileId). The same file chosen for two
 // slots is uploaded once; let go by the last slot that wants it, its upload
 // is canceled. Which slot waits, the page's lock, and what the member is
-// told are app/localFootage.ts's; so is reading the project's videos until
+// told are app/cut/localFootage.ts's; so is reading the project's videos until
 // one is analysed (a query of the page).
 import { addFootage, type ProjectAsset } from "../api/client";
 import { photoAlbum } from "./album";
