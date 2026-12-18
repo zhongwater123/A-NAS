@@ -373,6 +373,7 @@ function MemberMusicPanel({ userId, onOpenFiles }: Props) {
     storageKey: `a-nas.music.${userId}.player`,
     tracks: index.byId,
     ready: Boolean(library),
+    admissionBlocked: sourcePending,
     onPlayed,
     onError,
   });
