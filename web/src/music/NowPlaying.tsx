@@ -1,5 +1,6 @@
+import { type QueryClient, skipToken, useQuery } from "@tanstack/react-query";
 import { ChevronDown, Disc3, Mic2 } from "lucide-react";
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useRef } from "react";
 
 import { APIError } from "../api/client";
 import { coverURL, getLyrics } from "./api";
@@ -18,42 +19,43 @@ import {
 import styles from "./music.module.css";
 import { usePlaybackTime } from "./player";
 
-type LyricsState = { trackId: string; lyrics?: Lyrics; missing?: boolean; failed?: boolean };
-// A song without lyrics has none to load; one with lyrics has nothing until they arrive.
-const lyricsOf = (track: { id: string; lyrics?: unknown } | undefined): LyricsState | undefined =>
-  track && !track.lyrics ? { trackId: track.id, missing: true } : undefined;
-
 // NowPlaying is the immersive view of the playing song: large art on a
 // blurred backdrop and lyrics that follow the music.
-export function NowPlaying({ onClose }: { onClose: () => void }) {
+export function NowPlaying({
+  client,
+  userId,
+  catalogVersion,
+  onClose,
+}: {
+  client: QueryClient;
+  userId: string;
+  catalogVersion: number | undefined;
+  onClose: () => void;
+}) {
   const music = useMusic();
   const track = music.player.current;
-  const [state, setState] = useState(() => lyricsOf(track));
-  const [trackBefore, setTrackBefore] = useState(track);
-  if (trackBefore !== track) {
-    setTrackBefore(track);
-    if (track) setState(lyricsOf(track));
-  }
-  useEffect(() => {
-    if (!track?.lyrics) return;
-    let live = true;
-    getLyrics(track.id).then(
-      (text) => {
-        if (live) setState({ trackId: track.id, lyrics: parseLyrics(text) });
-      },
-      (error: unknown) => {
-        if (live)
-          setState({
-            trackId: track.id,
-            missing: error instanceof APIError && error.status === 404,
-            failed: !(error instanceof APIError && error.status === 404),
-          });
-      },
-    );
-    return () => {
-      live = false;
-    };
-  }, [track]);
+  const trackId = track?.lyrics ? track.id : undefined;
+  const lyrics = useQuery(
+    {
+      queryKey: ["music", "lyrics", userId, trackId, catalogVersion],
+      gcTime: 0,
+      retry: false,
+      refetchOnWindowFocus: false,
+      refetchOnReconnect: false,
+      queryFn:
+        trackId === undefined
+          ? skipToken
+          : async ({ signal }) => {
+              try {
+                return parseLyrics(await getLyrics(trackId, signal));
+              } catch (error) {
+                if (error instanceof APIError && error.status === 404) return null;
+                throw error;
+              }
+            },
+    },
+    client,
+  );
   useEffect(() => {
     const escape = (event: KeyboardEvent) => {
       if (event.key === "Escape") onClose();
@@ -63,7 +65,8 @@ export function NowPlaying({ onClose }: { onClose: () => void }) {
   }, [onClose]);
 
   if (!track) return null;
-  const current = state?.trackId === track.id ? state : undefined;
+  const loading = trackId !== undefined && lyrics.isPending;
+  const failed = trackId !== undefined && lyrics.isError;
   return (
     <section className={styles.muStage} aria-label="正在播放">
       {track.coverId && (
@@ -111,13 +114,23 @@ export function NowPlaying({ onClose }: { onClose: () => void }) {
           </p>
         </div>
         <div className={styles.muStageLyrics}>
-          {current?.lyrics?.lines.length ? (
-            <LyricsView lyrics={current.lyrics} />
+          {lyrics.data?.lines.length ? (
+            <LyricsView lyrics={lyrics.data} />
           ) : (
             <div className={styles.muStageNolyrics}>
               <Mic2 />
-              <p>{!current ? "正在载入歌词…" : current.failed ? "歌词暂时无法读取" : "暂无歌词"}</p>
-              {current && !current.failed && (
+              <p>{loading ? "正在载入歌词…" : failed ? "歌词暂时无法读取" : "暂无歌词"}</p>
+              {failed && (
+                <button
+                  type="button"
+                  className={styles.muPrimary}
+                  disabled={lyrics.isFetching}
+                  onClick={() => void lyrics.refetch()}
+                >
+                  重试读取歌词
+                </button>
+              )}
+              {!loading && !failed && (
                 <small>
                   把同名的 .lrc 歌词文件放在歌曲旁边，例如“{track.name.replace(/\.[^.]+$/, "")}
                   .lrc”，就能在这里看到随音乐滚动的歌词。

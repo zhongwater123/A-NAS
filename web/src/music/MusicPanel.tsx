@@ -712,7 +712,14 @@ export function MusicPanel({ userId, onOpenFiles }: Props) {
           </div>
           {overlay === "queue" && <QueuePanel onClose={() => setOverlay(undefined)} />}
         </main>
-        {overlay === "lyrics" && player.current && <NowPlaying onClose={() => setOverlay(undefined)} />}
+        {overlay === "lyrics" && player.current && (
+          <NowPlaying
+            client={client}
+            userId={userId}
+            catalogVersion={library?.version}
+            onClose={() => setOverlay(undefined)}
+          />
+        )}
         <PlayerBar view={overlay} onView={setOverlay} />
         {menu && (
           <TrackMenu
