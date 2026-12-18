@@ -1,22 +1,30 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { use, useMemo, useRef, useState } from "react";
 
-import { useUploadStallBanner, useWorkEvents } from "./app/events";
-import { useLocalAnswers, useUploadingHere } from "./app/features";
-import { NavContext, type Route } from "./app/nav";
-import { ShownProvider, useWindowShown } from "./app/shown";
-import { isGone, Poll, useWork } from "./app/works";
+import {
+  isGone,
+  NavContext,
+  Poll,
+  type Route,
+  ShownProvider,
+  useLocalAnswers,
+  useUploadingHere,
+  useUploadLabel,
+  useWindowShown,
+  useWork,
+  useWorkAnnouncements,
+} from "./app/shell";
 import { pageOf } from "./lib/pages";
 import { CutPage } from "./screens/cut/CutPage";
 import layout from "./screens/layout.module.css";
 import { PreparePage } from "./screens/prepare/PreparePage";
 import { StartPage } from "./screens/start/StartPage";
-import { BannerProvider } from "./ui/Banner";
+import { UploadStallBanner } from "./UploadStallBanner";
 import { Empty } from "./ui/Empty";
 import { messages } from "./ui/messages";
-import { ToastProvider } from "./ui/Toast";
 import styles from "./ui/venus.module.css";
 import { WindowRoot } from "./ui/windowRoot";
+import { VenusProviders } from "./VenusProviders";
 
 // VideoCutPanel is the 剪辑中心 window as Venus (docs/specs/venus.md): the
 // start page, or a project opened, which shows the prepare or the film page
@@ -47,6 +55,7 @@ export function VideoCutPanel({ poll = 5_000 }: { poll?: number }) {
   );
   const root = useRef<HTMLDivElement>(null);
   const shown = useWindowShown(root);
+  useUploadLabel(messages.uploadLabel);
   return (
     <QueryClientProvider client={client}>
       <LocalAnswers />
@@ -55,13 +64,11 @@ export function VideoCutPanel({ poll = 5_000 }: { poll?: number }) {
           <NavContext.Provider value={nav}>
             <div className={styles.root} ref={root}>
               <WindowRoot.Provider value={root}>
-                <ToastProvider>
-                  <BannerProvider>
-                    <div className={layout.content}>
-                      {route.page === "start" ? <StartPage /> : <WorkRoute key={route.workId} workId={route.workId} />}
-                    </div>
-                  </BannerProvider>
-                </ToastProvider>
+                <VenusProviders>
+                  <div className={layout.content}>
+                    {route.page === "start" ? <StartPage /> : <WorkRoute key={route.workId} workId={route.workId} />}
+                  </div>
+                </VenusProviders>
               </WindowRoot.Provider>
             </div>
           </NavContext.Provider>
@@ -79,10 +86,18 @@ function LocalAnswers() {
 }
 
 function WorkRoute({ workId }: { workId: string }) {
+  return (
+    <>
+      <UploadStallBanner workId={workId} />
+      <WorkPage workId={workId} />
+    </>
+  );
+}
+
+function WorkPage({ workId }: { workId: string }) {
   const work = useWork(workId);
   const uploadingHere = useUploadingHere(workId);
-  useWorkEvents(work.data);
-  useUploadStallBanner(workId);
+  useWorkAnnouncements(work.data);
   // A failed read that is not isGone keeps what was read before, or offers
   // to read again.
   if (isGone(work.error)) return <Empty text={messages.workGone} />;

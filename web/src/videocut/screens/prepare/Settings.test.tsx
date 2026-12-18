@@ -4,10 +4,10 @@ import { HttpResponse } from "msw";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { http, server } from "../../../test/server";
-import { localImport } from "../../app/localImport";
-import { venusUpload } from "../../app/venusUpload";
 import { CUSTOM_STYLE, VenusFake } from "../../mocks/fake";
 import { videocutHandlers } from "../../mocks/handlers";
+import { localImport } from "../../model/localImport";
+import { venusUpload } from "../../model/venusUpload";
 import { VideoCutPanel } from "../../VideoCutPanel";
 
 // The picker opens with chooseFiles; here it hands over chosen.

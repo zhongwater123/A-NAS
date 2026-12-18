@@ -6,10 +6,8 @@ import { type ReactNode, useEffect, useEffectEvent, useRef, useState } from "rea
 
 import { chooseFiles } from "../../../lib/pickedFiles";
 import type { Catalog, Project } from "../../api/client";
-import { useCatalog, useSettings } from "../../app/features";
-import { lastSongOf, rememberSong } from "../../app/lastSong";
-import { projectSongURL, songAudioURL } from "../../app/media";
-import { usePreview } from "../../app/resources";
+import { usePrepareScreen } from "../../app/prepare";
+import { projectSongURL, songAudioURL, useCatalog, usePreview } from "../../app/shell";
 import { editable } from "../../lib/pages";
 import { clock } from "../../lib/time";
 import { messages } from "../../ui/messages";
@@ -130,7 +128,7 @@ function useListen(imported?: string) {
  */
 export function MusicPicker({ work }: { work: Project }) {
   const catalog = useCatalog().data;
-  const settings = useSettings(work.id);
+  const { settings } = usePrepareScreen();
   const toast = useToast();
   const song = work.settings.song;
   const importedRow = song?.source === "imported" ? `${IMPORTED_ROW}${song.id}` : undefined;
@@ -140,7 +138,7 @@ export function MusicPicker({ work }: { work: Project }) {
   // song found unusable then is replaced by the server (song.replaced).
   const before = editable(work.state);
   // The last catalog song the project had ready, kept on this device
-  // (app/lastSong.ts), so a reload or a window opened again keeps it: an
+  // (model/lastSong.ts, given by usePrepareScreen), so a reload or a window opened again keeps it: an
   // imported song found unusable before generating goes back to it
   // (这首歌识别不到节拍，换一首). A song gone from the catalog, as when it is
   // replaced, goes to the catalog's default.
@@ -151,7 +149,7 @@ export function MusicPicker({ work }: { work: Project }) {
   const [retry, setRetry] = useState(0);
   const retryTimer = useRef<ReturnType<typeof setTimeout>>(undefined);
   useEffect(() => () => clearTimeout(retryTimer.current), []);
-  const { set } = settings;
+  const { set, lastSongOf, rememberSong } = settings;
   useEffect(() => {
     if (song?.source === "builtin" && song.status === "ready") rememberSong(work.id, song.id);
     if (song?.status !== "unusable" || !before || !catalog) return;
@@ -172,7 +170,7 @@ export function MusicPicker({ work }: { work: Project }) {
       clearTimeout(retryTimer.current);
       retryTimer.current = setTimeout(() => setRetry((n) => n + 1), RETRY_AFTER);
     });
-  }, [work.id, song?.id, song?.source, song?.status, before, catalog, toast, set, retry]);
+  }, [work.id, song?.id, song?.source, song?.status, before, catalog, toast, set, retry, lastSongOf, rememberSong]);
 
   // 配乐 and the film's length, shown before the catalog is in too: the
   // length is the work's own (交叉评审).
@@ -383,7 +381,7 @@ function Library({
 /** 比例 (M4-2): by the selected files until the member chooses one. */
 export function AspectPicker({ work }: { work: Project }) {
   const catalog = useCatalog().data;
-  const settings = useSettings(work.id);
+  const { settings } = usePrepareScreen();
   const { aspect, aspectMode } = work.settings;
   return (
     <section className={styles.setting} aria-label={messages.aspect}>
@@ -417,7 +415,7 @@ export function AspectPicker({ work }: { work: Project }) {
  */
 export function StylePicker({ work }: { work: Project }) {
   const catalog = useCatalog().data;
-  const settings = useSettings(work.id);
+  const { settings } = usePrepareScreen();
   const { style } = work.settings;
   // A saved 自定义 shows the catalog default (用户 12-11, 交叉评审 #1076).
   const selectedStyle = catalog?.styles.some((item) => item.id === style) ? style : catalog?.defaults.style;

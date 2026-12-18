@@ -194,6 +194,6 @@
 - 决定：[预览的代理片（12-04）](../decisions/2026-12-02-venus-cut-page.md#预览的代理片12-04)、[代理片转码（12-07）](../decisions/2026-12-02-venus-cut-page.md#代理片转码92812-07)
 - 调研：[成片页预览的代理片](../research/venus-cut-preview-proxy.md)
 - 规格：[Venus](venus.md)、[Venus 成片页](venus-cut.md)
-- 代码：[`internal/videocut/app/venusmedia.go`](../../internal/videocut/app/venusmedia.go)（`Proxies` 接口）、[`web/src/videocut/app/player.ts`](../../web/src/videocut/app/player.ts)（播放器）、[`internal/videocut/domain/venusproxy.go`](../../internal/videocut/domain/venusproxy.go)、[`internal/ffmpegworker/edit.go`](../../internal/ffmpegworker/edit.go)（编辑操作的线程数与 nice）
+- 代码：[`internal/videocut/app/venusmedia.go`](../../internal/videocut/app/venusmedia.go)（`Proxies` 接口）、[`web/src/videocut/model/player.ts`](../../web/src/videocut/model/player.ts)（播放器）、[`internal/videocut/domain/venusproxy.go`](../../internal/videocut/domain/venusproxy.go)、[`internal/ffmpegworker/edit.go`](../../internal/ffmpegworker/edit.go)（编辑操作的线程数与 nice）
 - 测试：[`internal/videocut/app/venusmedia_test.go`](../../internal/videocut/app/venusmedia_test.go)
 - issue：[#928](https://github.com/zhongwater123/A-NAS/issues/928)（父 issue [#689](https://github.com/zhongwater123/A-NAS/issues/689)）
