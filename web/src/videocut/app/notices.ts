@@ -4,14 +4,13 @@
 import { QueryClient, useQuery } from "@tanstack/react-query";
 import { useEffect, useReducer, useState } from "react";
 
-import { listNotices, type VideoCutNotice } from "../api/client";
+import type { VideoCutNotice } from "../api/client";
+import { noticesKey, noticesQuery, POLL_MS } from "../model/notices";
 import { toldList } from "./told";
 
 export type { VideoCutNotice };
 
-const POLL_MS = 60_000;
 const seen = toldList("videocut-notices-seen");
-const noticesKey = ["videocut", "notices"] as const;
 
 const key = (notice: VideoCutNotice) => `${notice.jobId}:${notice.kind}:${notice.detail ?? ""}`;
 const visible = () => document.visibilityState === "visible";
@@ -34,8 +33,7 @@ export function useNotices(): { notices: VideoCutNotice[]; dismiss: () => void }
   const [shown, setShown] = useState(visible);
   const { data } = useQuery(
     {
-      queryKey: noticesKey,
-      queryFn: ({ signal }) => listNotices(signal),
+      ...noticesQuery(),
       enabled: shown,
       refetchInterval: POLL_MS,
       refetchIntervalInBackground: false,

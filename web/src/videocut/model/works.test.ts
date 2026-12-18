@@ -1,7 +1,8 @@
 import { describe, expect, it } from "vitest";
 
+import type { SelectionChange } from "../api/client";
 import { VenusFake } from "../mocks/fake";
-import { type SelectionChange, selected } from "./works";
+import { selected } from "./works";
 
 const file = (name: string) => ({
   name,

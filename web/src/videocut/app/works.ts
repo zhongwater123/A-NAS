@@ -1,12 +1,13 @@
 // Projects through TanStack Query (#271): the list and one project, read
 // every few seconds while the window shows (shown.ts) and stopped while it
-// is minimized. A project's state decides its page (lib/pages.ts).
-import { type QueryClient, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+// is minimized (the reads are model/works.ts's). A project's state decides
+// its page (lib/pages.ts).
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { createContext, useCallback, useContext } from "react";
 
-import { deleteProject, getProject, isGone, listProjects, type Project, type SelectionChange } from "../api/client";
+import type { Project, SelectionChange } from "../api/client";
 import { venusUpload } from "../model/venusUpload";
-import { keys } from "../model/works";
+import { isGone, keys, putWork, removeWork, workQuery, worksQuery } from "../model/works";
 import { localImport } from "./localImport";
 import { useShown } from "./shown";
 
@@ -14,40 +15,6 @@ import { useShown } from "./shown";
 export const Poll = createContext(5_000);
 
 export type { SelectionChange };
-
-// The 勾选 and 星标 changes of a project not answered yet (useSelection).
-export const selectionKey = (workId: string) => ["videocut", "selection", workId] as const;
-
-// selected is a project with 勾选 and 星标 changed as the server will
-// change them: in order, so a later change of a file wins, and keeping a
-// star within 勾选 as the server does (starring selects, leaving a file out
-// unstars it).
-export function selected(work: Project, changes: readonly SelectionChange[]): Project {
-  if (changes.length === 0) return work;
-  const files = new Map(work.files.map((file) => [file.id, file]));
-  for (const { fileId, selected: chosen, starred } of changes) {
-    const file = files.get(fileId);
-    if (!file) continue;
-    const next = { ...file };
-    if (chosen !== undefined) next.selected = chosen;
-    if (starred !== undefined) next.starred = starred;
-    if (starred) next.selected = true;
-    if (chosen === false) next.starred = false;
-    files.set(fileId, next);
-  }
-  return { ...work, files: work.files.map((file) => files.get(file.id) ?? file) };
-}
-
-// withPending is a project the server answered with, as the page shows it:
-// with the 勾选 and 星标 not answered yet, so a read or the answer to
-// something else does not put back what was there before a click.
-function withPending(client: QueryClient, work: Project): Project {
-  const pending = client.getMutationCache().findAll({ mutationKey: selectionKey(work.id), status: "pending" });
-  return selected(
-    work,
-    pending.flatMap((mutation) => (mutation.state.variables as SelectionChange[] | undefined) ?? []),
-  );
-}
 
 /** How often what the page shows is read again: every Poll, and not while the window is minimized. */
 export function useInterval(): number | false {
@@ -58,13 +25,10 @@ export function useInterval(): number | false {
 
 /** The member's projects, newest first, and last the sample every member has (M1-1). */
 export function useWorks() {
-  return useQuery({
-    queryKey: keys.works,
-    queryFn: ({ signal }) => listProjects(signal),
-    refetchInterval: useInterval(),
-  });
+  return useQuery({ ...worksQuery(), refetchInterval: useInterval() });
 }
 
+// Whether a read failed for the project being gone; the View asks it.
 export { isGone };
 
 /** One project: its state, progress and settings, read again while its work goes on, and no more once it is gone. */
@@ -72,9 +36,8 @@ export function useWork(workId: string, enabled = true) {
   const interval = useInterval();
   const client = useQueryClient();
   return useQuery({
-    queryKey: keys.work(workId),
+    ...workQuery(client, workId),
     enabled,
-    queryFn: ({ signal }) => getProject(workId, signal).then((work) => withPending(client, work)),
     refetchInterval: (query) => (isGone(query.state.error) ? false : interval),
   });
 }
@@ -83,7 +46,7 @@ export function useWork(workId: string, enabled = true) {
 export function useRemoveWork() {
   const client = useQueryClient();
   return useMutation({
-    mutationFn: (workId: string) => deleteProject(workId),
+    mutationFn: removeWork,
     onSuccess: (_, workId) => {
       // Its files read in the browser go with it (资源分级), and so do the
       // uploads of its videos still on their way: its work stops.
@@ -99,5 +62,5 @@ export function useRemoveWork() {
 // same function while the page does.
 export function useSetWork() {
   const client = useQueryClient();
-  return useCallback((work: Project) => client.setQueryData(keys.work(work.id), withPending(client, work)), [client]);
+  return useCallback((work: Project) => putWork(client, work), [client]);
 }

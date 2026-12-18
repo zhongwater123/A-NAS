@@ -11,6 +11,7 @@ import {
   editTimeline,
   getTimeline,
   listCandidates,
+  listImported,
   redoTimeline,
   type Shot,
   type Timeline,
@@ -28,6 +29,13 @@ export const candidatesQuery = (workId: string, slot: number) =>
     queryKey: keys.candidates(workId, slot),
     queryFn: ({ signal }) => listCandidates(workId, slot, signal),
   });
+
+/**
+ * 添加素材 · 已导入素材 (M7-4): the project's uploaded and analysed videos,
+ * each with whether its preview proxy is made.
+ */
+export const importedQuery = (workId: string) =>
+  queryOptions({ queryKey: keys.imported(workId), queryFn: ({ signal }) => listImported(workId, signal) });
 
 /** The revision of the timeline in the cache; undefined while none is read. */
 export const timelineRevision = (client: QueryClient, workId: string): number | undefined =>

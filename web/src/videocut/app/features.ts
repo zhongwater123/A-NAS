@@ -2,38 +2,31 @@
 // signatures are the skeleton's (#695); what is marked for a feature is
 // filled in by that feature's issue without changing how pages call it.
 
-import { type QueryClient, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useCallback, useEffect, useSyncExternalStore } from "react";
 
-import { APIError } from "../../api/client";
-import { requestKey } from "../../api/requestKey";
+import type { AssistantRating, Project, SettingsChange } from "../api/client";
+import { askAssistant, KEEP_WARM, leave, rate as rateReply, warmQuery, warmTried } from "../model/assistant";
+import { startExport } from "../model/export";
 import {
-  type AssistantRating,
-  ask,
-  exportFilm,
-  generate,
-  getCatalog,
-  getSongStructure,
-  importSong,
-  isPastImport,
-  isUploadBusy,
-  leaveConversation,
-  listImported,
-  type Project,
-  prepareFailed,
-  type ResumeFiles,
-  rateReply,
-  resumeUpload,
-  retry,
-  type SettingsChange,
-  updateSelection,
-  updateSettings,
-  warmConversation,
-} from "../api/client";
-import { candidatesQuery, timelineQuery } from "../model/timeline";
+  catalogQuery,
+  changeSettings,
+  prepareAgain,
+  resumeWithFiles,
+  retryGeneration,
+  selectionMutation,
+  sendSong,
+  settingsScope,
+  songQuery,
+  songScope,
+  startGeneration,
+  uploadAfter,
+} from "../model/prepare";
+import { requestKey } from "../model/requestKey";
+import { candidatesQuery, importedQuery, timelineQuery } from "../model/timeline";
 import { subscribeUploads, type UploadStall, uploadingHere, uploadStall } from "../model/uploads";
 import { setUploadLabel, venusUpload } from "../model/venusUpload";
-import { keys } from "../model/works";
+import { keys, type SelectionChange } from "../model/works";
 import { failureOf, useAnnounce } from "./announce";
 import { awaitingReply, type ChatEntry, noHistory, useCut, useCutStore, useLocked } from "./cutStore";
 import {
@@ -50,7 +43,9 @@ import { usePageLeave } from "./resources";
 import { useShown } from "./shown";
 import { exportedKey, workTold } from "./told";
 import { exportEnded, exportStarted, trackSearch, trackShot } from "./track";
-import { type SelectionChange, selected, selectionKey, useSetWork } from "./works";
+import { useSetWork } from "./works";
+
+export { ASSISTANT_TIMEOUT, KEEP_WARM, WARM_AGAIN } from "../model/assistant";
 
 /**
  * The name Venus's uploads have in the transfer center, in the View's words:
@@ -62,20 +57,13 @@ export function useUploadLabel(label: string) {
 }
 
 /** The songs, aspects and styles a film can take (M4). */
-export const useCatalog = () =>
-  useQuery({ queryKey: keys.catalog, queryFn: ({ signal }) => getCatalog(signal), staleTime: Infinity });
+export const useCatalog = () => useQuery(catalogQuery());
 
 /** The film as it is, once made. */
 export const useTimeline = (workId: string, enabled = true) => useQuery({ ...timelineQuery(workId), enabled });
 
 /** The parts and slots the song makes, before the timeline is (the tracks of 生成中). */
-export const useSongStructure = (workId: string, enabled = true) =>
-  useQuery({
-    queryKey: keys.song(workId),
-    queryFn: ({ signal }) => getSongStructure(workId, signal),
-    retry: false,
-    enabled,
-  });
+export const useSongStructure = (workId: string, enabled = true) => useQuery({ ...songQuery(workId), enabled });
 
 /** A slot's candidates, at most six (M7-1). */
 export const useCandidates = (workId: string, slot: number | null) =>
@@ -89,11 +77,7 @@ export const useCandidates = (workId: string, slot: number | null) =>
  * decision 7).
  */
 export const useImported = (workId: string, poll: number | false = false) =>
-  useQuery({
-    queryKey: keys.imported(workId),
-    queryFn: ({ signal }) => listImported(workId, signal),
-    refetchInterval: poll,
-  });
+  useQuery({ ...importedQuery(workId), refetchInterval: poll });
 
 // useWorkMutation is an operation that answers with the project: the
 // answer goes into the cache, so the shell moves on without the next read.
@@ -101,32 +85,6 @@ export const useImported = (workId: string, poll: number | false = false) =>
 function useWorkMutation<T = void>(call: (input: T) => Promise<Project>, scope?: { id: string }) {
   const setWork = useSetWork();
   return useMutation({ mutationFn: call, onSuccess: setWork, scope });
-}
-
-// A project's settings go in two queues, and 开始生成 waits for both, so a
-// change still on its way, as words saved as the field is left, is kept
-// before the settings become the snapshot. The song has its own: a song
-// imported takes its time to upload, and a song of the catalog chosen
-// after it must still land last, while the aspect and style need not wait
-// for either.
-const settingsScope = (workId: string) => ({ id: `settings:${workId}` });
-const songScope = (workId: string) => ({ id: `song:${workId}` });
-
-// preparationSettled waits for a pending song upload or selection edit
-// before the server snapshots the inputs. Settings share the start's scope.
-function preparationSettled(client: QueryClient, workId: string) {
-  const cache = client.getMutationCache();
-  const scopes = [songScope(workId).id, selectionKey(workId).join("/")];
-  const busy = () =>
-    cache.getAll().some((m) => m.state.status === "pending" && scopes.some((id) => id === m.options.scope?.id));
-  if (!busy()) return Promise.resolve();
-  return new Promise<void>((resolve) => {
-    const unsubscribe = cache.subscribe(() => {
-      if (busy()) return;
-      unsubscribe();
-      resolve();
-    });
-  });
 }
 
 /**
@@ -157,31 +115,7 @@ function useSay() {
 export function useSelection(workId: string) {
   const say = useSay();
   const client = useQueryClient();
-  const setWork = useSetWork();
-  const mutationKey = selectionKey(workId);
-  const work = { queryKey: keys.work(workId), exact: true };
-  const mutation = useMutation({
-    mutationKey,
-    scope: { id: mutationKey.join("/") },
-    mutationFn: (files: SelectionChange[]) => updateSelection(workId, files),
-    onMutate: async (files) => {
-      // A read in flight would put back what was there before the change.
-      await client.cancelQueries(work);
-      client.setQueryData<Project>(keys.work(workId), (now) => now && selected(now, files));
-    },
-    // The change answered is still counted while its answer is handled.
-    onSuccess: async (answer) => {
-      if (client.isMutating({ mutationKey }) > 1) return;
-      // A read sent before the server took the change would put it back.
-      await client.cancelQueries(work);
-      setWork(answer);
-    },
-    // Not waited for: the refused change counts as pending until this
-    // returns, and the read would put it back (works.ts).
-    onError: () => {
-      void client.invalidateQueries(work);
-    },
-  });
+  const mutation = useMutation(selectionMutation(client, workId));
   return {
     select: (fileId: string, selected: boolean) => mutation.mutateAsync([{ fileId, selected }]),
     star: (fileId: string, starred: boolean) => mutation.mutateAsync([{ fileId, starred }]),
@@ -201,9 +135,9 @@ export function useSelection(workId: string) {
  */
 export function useSettings(workId: string) {
   const say = useSay();
-  const mutation = useWorkMutation((change: SettingsChange) => updateSettings(workId, change), settingsScope(workId));
-  const chosen = useWorkMutation((change: SettingsChange) => updateSettings(workId, change), songScope(workId));
-  const imported = useWorkMutation((file: File) => importSong(workId, file), songScope(workId));
+  const mutation = useWorkMutation((change: SettingsChange) => changeSettings(workId, change), settingsScope(workId));
+  const chosen = useWorkMutation((change: SettingsChange) => changeSettings(workId, change), songScope(workId));
+  const imported = useWorkMutation((file: File) => sendSong(workId, file), songScope(workId));
   const { mutateAsync: change } = mutation;
   const { mutateAsync: choose } = chosen;
   const { mutateAsync: send } = imported;
@@ -225,20 +159,10 @@ export function useGenerate(workId: string) {
   // Once generating was asked for, the desktop's Venus upload takes the
   // selected files to the photo library (#780).
   const client = useQueryClient();
-  const start = useWorkMutation(
-    () =>
-      observeUploadSlot(
-        client,
-        workId,
-        preparationSettled(client, workId)
-          .then(() => repeatUploadAdmission((key) => generate(workId, key)))
-          .then(uploadAfter),
-      ),
-    settingsScope(workId),
-  );
+  const start = useWorkMutation(() => startGeneration(client, workId), settingsScope(workId));
   // A failure in the upload step is retried by uploading again (失败 · 上传).
-  const again = useWorkMutation(() => retry(workId).then(uploadAfter));
-  const prepare = useWorkMutation(() => prepareFailed(workId));
+  const again = useWorkMutation(() => retryGeneration(workId));
+  const prepare = useWorkMutation(() => prepareAgain(workId));
   // The page fires these and forgets them.
   return {
     start: () => say(start.mutateAsync()).then(() => undefined),
@@ -246,28 +170,6 @@ export function useGenerate(workId: string) {
     prepare: () => say(prepare.mutateAsync()).then(() => undefined),
     starting: start.isPending || again.isPending || prepare.isPending,
   };
-}
-
-// uploadAfter starts the desktop's Venus upload of a project that is
-// uploading, and answers it.
-function uploadAfter(project: Project) {
-  if (project.state === "uploading") venusUpload.start(project);
-  return project;
-}
-
-// An upload may have taken the slot after the last read. Keep the button
-// blocked immediately on the refusal; the next project poll reopens it.
-function observeUploadSlot(client: QueryClient, workId: string, request: Promise<Project>): Promise<Project> {
-  return request.catch((error: unknown) => {
-    if (isUploadBusy(error)) {
-      client.setQueryData<Project>(keys.work(workId), (work) =>
-        work && (work.state === "pending" || work.state === "upload_interrupted")
-          ? { ...work, uploadBlocked: true }
-          : work,
-      );
-    }
-    throw error;
-  });
 }
 
 /**
@@ -289,29 +191,6 @@ export function useUploadStall(workId: string): UploadStall | undefined {
   return useSyncExternalStore(subscribeUploads, () => uploadStall(workId));
 }
 
-async function repeatUploadAdmission(admit: (key: string) => Promise<Project>) {
-  venusUpload.watchAdmission();
-  const key = requestKey();
-  let delay = 500;
-  let awaitingOutcome = false;
-  for (;;) {
-    try {
-      return await admit(key);
-    } catch (error) {
-      // The selection may already be committed. Keep its file handles and
-      // repeat the same request until the server can establish the outcome.
-      const uncertain =
-        error instanceof APIError &&
-        (!["assistant_unavailable", "videocut_unavailable"].includes(error.code) || awaitingOutcome) &&
-        (error.status === 0 || error.status === 408 || error.status >= 500);
-      if (!uncertain) throw error;
-      awaitingOutcome = true;
-      await new Promise((resolve) => setTimeout(resolve, delay));
-      delay = Math.min(delay * 2, 5000);
-    }
-  }
-}
-
 /**
  * The upload of the selected files, as the desktop's Venus upload has it
  * in this tab (venusUpload.ts): state is undefined where this tab uploads
@@ -325,15 +204,7 @@ export function useUpload(work: Project) {
   const setWork = useSetWork();
   const resume = useMutation({
     mutationFn: ({ chosen, confirmedMissing }: { chosen: File[]; confirmedMissing: readonly string[] }) =>
-      venusUpload.withManualResume(work.id, () =>
-        localImport.resumeWithFiles(work, chosen, confirmedMissing, (files: ResumeFiles) =>
-          observeUploadSlot(
-            client,
-            work.id,
-            repeatUploadAdmission((key) => resumeUpload(work.id, key, undefined, files)),
-          ),
-        ),
-      ),
+      resumeWithFiles(client, work, chosen, confirmedMissing),
     onError(error) {
       if (error instanceof ResumeSelectionChanged) return announce({ kind: "resumeSelectionChanged" });
       const failure = failureOf(error);
@@ -419,7 +290,8 @@ export function useLocalImport() {
       try {
         afterSkip(panel, await localImport.skip(panel, fileId, key));
       } catch (error) {
-        const pastImport = isPastImport(error);
+        // The project is generated: its list takes nothing more.
+        const pastImport = failureOf(error).code === "project_state";
         if (isCurrent()) announce({ kind: "removeFailed", tooLate: pastImport });
         if (!pastImport) return;
         await client.invalidateQueries({ queryKey: keys.work(panel) });
@@ -507,36 +379,10 @@ export function useAssistantLeave(workId: string) {
     () => {
       const { chat, opening } = store.get();
       if (chat.length === 0 && !warmTried(client, workId, opening)) return;
-      leaveConversation(workId, opening).catch(() => undefined);
+      leave(workId, opening);
     },
     () => store.set({ opening: requestKey() }),
   );
-}
-
-// WARM_AGAIN is how long a warm-up the server answered holds: the page
-// reaches the member's model ahead again only after it.
-export const WARM_AGAIN = 30_000;
-// KEEP_WARM is how often the film page reaches it while shown: well within
-// the two and a half minutes the server keeps the connection after, so the
-// model, which stops once nothing is connected, keeps running.
-export const KEEP_WARM = 60_000;
-
-// A warm-up is a query of the opening (#963 review): TanStack Query keeps
-// one going at a time, holds one answered for WARM_AGAIN, and tries again on
-// the next ask after one that failed. Another opening is another query.
-// Not under the work's key: refreshing the work does not reach the model.
-const warmKey = (workId: string, opening: string) => ["videocut", "warm", workId, opening] as const;
-const warmOf = (workId: string, opening: string) => ({
-  queryKey: warmKey(workId, opening),
-  queryFn: () => warmConversation(workId, opening).then(() => true),
-  staleTime: WARM_AGAIN,
-});
-
-// warmTried is whether this opening reached for the model: a warmed opening
-// is left as one asked, even when the answer did not come.
-function warmTried(client: QueryClient, workId: string, opening: string): boolean {
-  const state = client.getQueryState(warmKey(workId, opening));
-  return !!state && (state.dataUpdateCount > 0 || state.errorUpdateCount > 0 || state.fetchStatus === "fetching");
 }
 
 /**
@@ -548,8 +394,8 @@ function warmTried(client: QueryClient, workId: string, opening: string): boolea
 export function useAssistantWarm(workId: string) {
   const client = useQueryClient();
   const opening = useCut((state) => state.opening);
-  useQuery(warmOf(workId, opening));
-  return useCallback(() => void client.prefetchQuery(warmOf(workId, opening)), [client, workId, opening]);
+  useQuery(warmQuery(workId, opening));
+  return useCallback(() => void client.prefetchQuery(warmQuery(workId, opening)), [client, workId, opening]);
 }
 
 /**
@@ -562,17 +408,13 @@ export function useKeepAssistantWarm(workId: string, enabled: boolean) {
   const opening = useCut((state) => state.opening);
   const shown = useShown();
   useQuery({
-    ...warmOf(workId, opening),
+    ...warmQuery(workId, opening),
     enabled: enabled && shown,
     refetchInterval: KEEP_WARM,
     refetchIntervalInBackground: false,
     refetchOnWindowFocus: true,
   });
 }
-
-// ASSISTANT_TIMEOUT is how long the page waits for a reply (M8-1): then the
-// request is given up, and the box is free again.
-export const ASSISTANT_TIMEOUT = 30_000;
 
 /**
  * A sentence to the assistant (M8), about a shot when slot is given. The
@@ -599,25 +441,19 @@ export function useAssistant(workId: string) {
       const add = (entry: ChatEntry) => store.set({ chat: [...store.get().chat, entry] });
       add(slot === undefined ? { from: "member", text } : { from: "member", text, slot });
       const searched = trackSearch(workId, text);
-      const given = new AbortController();
-      const timer = setTimeout(() => given.abort(), ASSISTANT_TIMEOUT);
-      try {
-        const reply = await ask(workId, text, slot, store.get().opening, given.signal);
-        add({ from: "assistant", reply });
-        searched(reply);
-        return reply;
-      } catch (error) {
-        const down = error instanceof APIError && error.status === 503;
-        add({
-          from: "assistant",
-          failed: given.signal.aborted ? "timeout" : down ? "searchUnavailable" : "failed",
-        });
-        // The page's events say a 503 apart too (#980 review).
-        searched({ failed: given.signal.aborted ? "timeout" : down ? "unavailable" : "error" });
-        throw error;
-      } finally {
-        clearTimeout(timer);
+      const answer = await askAssistant(workId, text, slot, store.get().opening);
+      if ("reply" in answer) {
+        add({ from: "assistant", reply: answer.reply });
+        searched(answer.reply);
+        return answer.reply;
       }
+      add({ from: "assistant", failed: answer.failed });
+      // The page's events say a 503 apart too (#980 review).
+      searched({
+        failed:
+          answer.failed === "searchUnavailable" ? "unavailable" : answer.failed === "timeout" ? "timeout" : "error",
+      });
+      throw answer.error;
     },
   });
   const rate = useCallback(
@@ -683,7 +519,7 @@ export function useExport(workId: string) {
     if (store.get().sample) {
       let sample: Project;
       try {
-        sample = await exportFilm(workId);
+        sample = await startExport(workId);
       } catch (error) {
         announce({ kind: "failed", failure: failureOf(error) });
         return false;
@@ -692,7 +528,7 @@ export function useExport(workId: string) {
       return true;
     }
     return locked(async () => {
-      const answer = await exportFilm(workId);
+      const answer = await startExport(workId);
       if (answer.state === "exported") {
         download(answer, true);
         setWork(answer);
