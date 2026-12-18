@@ -1,11 +1,11 @@
 # 剪辑中心网页的 MVVM 分层
 
-状态：五步已实现，第 5 步（播放引擎移出 `app/`）是 2026-12-18 架构负责人在前四步做完后加的（PR [#1273](https://github.com/zhongwater123/A-NAS/pull/1273)，待审核人评审，未合入）
+状态：前五步已实现，第 6 步（每屏一个 ViewModel）在实现；第 5 步（播放引擎移出 `app/`）与第 6 步都是 2026-12-18 架构负责人在前面几步做完后加的（PR [#1273](https://github.com/zhongwater123/A-NAS/pull/1273)，待审核人评审，未合入）
 更新时间：2026-12-18
 
-功能 issue [#1272](https://github.com/zhongwater123/A-NAS/issues/1272)，审核人 ReparoOculus（2026-12-18 用户指定），开发 PR 由审核人再审一次。不拆实施子票（用户 2026-12-18 定：能不拆就不拆）：全部工作由 #1272 跟踪，按“方案”最后一节的五步写成提交。
+功能 issue [#1272](https://github.com/zhongwater123/A-NAS/issues/1272)，审核人 ReparoOculus（2026-12-18 用户指定），开发 PR 由审核人再审一次。不拆实施子票（用户 2026-12-18 定：能不拆就不拆）：全部工作由 #1272 跟踪，按“方案”最后一节的六步写成提交。
 
-**结论**：成员看到的行为不变。改完后，提示文案与界面组件只在 View 一侧，请求、缓存、冲突重读、轮询与播放引擎收进新的 `model/`，`app/` 只剩页面状态、命令与事件，以及对 `model/` 的薄绑定；依赖方向写成 Oxlint 规则，越层引用在 `make check` 里失败。分头开发的人改一块界面不必读数据逻辑，改数据逻辑不必碰文案，各层能单独测。
+**结论**：成员看到的行为不变。改完后，提示文案与界面组件只在 View 一侧，请求、缓存、冲突重读、轮询与播放引擎收进新的 `model/`，`app/` 只剩页面状态、命令与事件，以及对 `model/` 的薄绑定，并按屏幕分：开始页、准备页、成片页各一个 ViewModel，几屏共用的在 `app/shell/`；依赖方向写成 Oxlint 规则，越层引用在 `make check` 里失败。分头开发的人改一块界面不必读数据逻辑，改数据逻辑不必碰文案，各层能单独测。
 
 ## 目标
 
@@ -23,7 +23,7 @@
 
 - 不改任何行为：页面、文案、提示的时机与次数、请求与轮询都不变。
 - 服务端 Go 与 Python 不动。
-- 不按页面拆 `app/features.ts`（见“考虑过的替代方案”），不改 `ui/` 组件的外观与 API。
+- 不改 `ui/` 组件的外观与 API。起草时这里还有一条“不按页面拆 `app/features.ts`”：第 6 步按屏幕拆了它，为什么改见 D3。
 - 剪辑中心以外的网页不跟着改。
 
 ## 现状与前提
@@ -50,7 +50,7 @@
 |---|---|---|---|
 | View | `VideoCutPanel.tsx`、`VideoCutNotices.tsx`、`Announcer.tsx`（都在 `web/src/videocut/` 根上）、`screens/` | 订阅 ViewModel 的状态与事件、调用命令；决定怎么显示，比如哪个事件用 toast、哪个用提示条、说哪句话 | 引用 `model/`、调接口、读写查询缓存 |
 | UI 组件库 | `ui/` | 显示组件（`ActionButton`、`ConfirmDialog`、`Empty`、`Slot` 等）、`Toast`/`Banner` 提示服务、`ui/messages/` 文案、错误文案的入口 `ui/errors.ts` | 引用 `app/`、`model/`、接口文件夹（`ui/errors.ts` 例外，见下） |
-| ViewModel | `app/` | 页面状态（`useCutStore`、导航、窗口是否显示）、命令（加锁 → 调 model → 解锁、重放、更新选中 → 发出事件）、事件、绑定 `model/` 定义的查询与命令的 hook | 引用 `ui/`、写文案、从接口文件夹取值（类型可以）；发请求（`fetch`）、写引擎类、用计时器（拖动悬停这类交互状态的除外，见下） |
+| ViewModel | `app/`（第 6 步起按屏幕分文件夹，见“每屏一个 ViewModel”） | 页面状态（`useCutStore`、导航、窗口是否显示）、命令（加锁 → 调 model → 解锁、重放、更新选中 → 发出事件）、事件、绑定 `model/` 定义的查询与命令的 hook | 引用 `ui/`、写文案、从接口文件夹取值（类型可以）；发请求（`fetch`）、写引擎类、用计时器（拖动悬停这类交互状态的除外，见下） |
 | Model | `model/`（新增）、`api/`、`lib/`、`mocks/` | `model/`：请求包装、查询键、查询与变更选项、缓存的读写、修订号冲突时重读、桌面级的上传与本机导入、埋点的发送、浏览器里记住的东西、成片的播放引擎（`model/player.ts`） | 回调界面、引用 React 与 TanStack Query 的 hook、引用 `ui/`、`app/`、`screens/` |
 
 依赖方向：View → `ui/`、`app/`、`lib/`；`app/` → `model/`、`lib/`、接口文件夹的类型；`model/` → `api/`、站点的 `src/api/`、`lib/`、相册与传输中心的客户端；`lib/` 只是纯函数，谁都能用，规则不变。
@@ -154,7 +154,7 @@ export async function changeTimeline(client: QueryClient, workId: string, revisi
 
 ### 逐文件迁移
 
-“留在 `app/`”的文件，导出的 hook 与函数只增不改；“搬进 `model/`”的，`app/` 用到它们的地方改引用路径，View 用到的纯函数由 `app/` 转出。测试文件随产品文件一起搬。
+这张表是前五步的去向，路径是当时平铺的 `app/`；第 6 步再把留在 `app/` 的文件分进屏幕文件夹，见下一节。“留在 `app/`”的文件，导出的 hook 与函数只增不改；“搬进 `model/`”的，`app/` 用到它们的地方改引用路径，View 用到的纯函数由 `app/` 转出。测试文件随产品文件一起搬。
 
 | 现文件（行数） | 去向 | 要改的 |
 |---|---|---|
@@ -182,6 +182,44 @@ export async function changeTimeline(client: QueryClient, workId: string, revisi
 
 View 一侧要改的只有这几处（另有 `app/localFiles.ts` 的 4 个页面，见上表）：`screens/cut/InPoint.tsx` 不再读查询缓存，改用 `useEditor` 新给的 `shotNow(slot)`（调用时读，见“样板”）；`screens/start/ImportPanel.tsx` 的 `limitText` 改从 `ui/errors.ts` 取；用 `partName` 的 4 个页面改引用路径；`VideoCutPanel.tsx` 挂上 `Announcer` 与事件通道。三个直接包 `ToastProvider` 的组件测试（`Player`、`ThisShot`、`Export`）改用一个公共的 `VenusProviders`，它和 `VideoCutPanel` 用的是同一套。
 
+### 每屏一个 ViewModel（第 6 步）
+
+前五步做完，`app/` 仍按部件切：页面状态在 `cutStore`，镜头操作在 `editor`，其余在 585 行的 `features.ts`（`app/` 内外 30 个文件引用它，含测试）。每个页面自己从好几处拼出要用的东西，成片页的 `CutPage.tsx` 要从 `app/` 的 9 个文件取。第 6 步改成每屏一个 ViewModel，页面只从它和几屏共用的外壳取（架构负责人 2026-12-18 定）。只搬家和重新分组，不改行为。
+
+目标结构（每个文件夹的 `index.ts` 是它唯一的入口）：
+
+```text
+app/
+  shell/    几屏共用：事件通道 announce、导航 nav、窗口是否显示 shown、桌面提示 notices、作品 works、
+            本机文件 localFiles、资源 resources、地址与下载 media、上传 uploads、
+            曲库与开始生成 making、问题反馈 feedback、请求被拒时说一声的 say、只做一次的事 workAnnouncements
+  start/    开始页：导入面板 localImport，screen.tsx
+  prepare/  准备页：文件与勾选 files，设置与记住的上一首歌 settings，screen.tsx
+  cut/      成片页：页面状态 cutStore、editor、player、drag、shortcuts、localFootage、network、track，
+            查询 film，助手 assistant，导出 export，刷新 refresh，screen.tsx
+  thin.test.ts
+```
+
+`features.ts` 拆完删掉。只转一手的 `told.ts`、`lastSong.ts` 也删掉：`Making.tsx` 要的“告诉过没有”、`Settings.tsx` 要的上一首歌改由屏幕对象给。
+
+**入口**：每屏的 `index.ts` 导出一个 provider 组件和一个 hook。页面根挂一次 provider，provider 建好这一屏的对象放进 context；屏幕里的任何组件（页面根也一样）调 hook 取它。
+
+| 屏幕 | provider | hook | 对象 |
+|---|---|---|---|
+| 开始页 | `<StartScreen>` | `useStartScreen()` | `importing`（导入面板的文件、加文件、下一步、重试、移除，与 `leavePanel`）、`removeWork`、`feedback` |
+| 准备页 | `<PrepareScreen work>` | `usePrepareScreen()` | `work`、`selection`（勾选、星标）、`settings`（设置、导入配乐、上一首歌的读与记）、`generate`（开始生成）、`noneHere` |
+| 成片页 | `<CutScreen workId store>` | `useCutScreen()` | `workId`、`store`（页面状态 `CutStore`）、`editor`、`player`（播放、暂停、定位到镜头、重试画面）、`assistant`（发送、评分）、`exporting`、`refresh`、`offline`、`feedback`、`making`（生成中与生成失败用的重试、回去准备、本标签页是否在上传、`tell`） |
+
+- **按功能分组**（`editor`、`player` 这样的名字），不分成 `{ state, commands }`：一个组件通常只用一两组，按功能找比按“是状态还是命令”找直接；一组里的状态和命令本来一起用（`editor.canUndo` 与 `editor.undo`）。
+- **作品只给 provider 一次**，hook 不收参数：一屏里只有一个作品。简报写的是 `usePrepareScreen(workId)`、`useCutScreen(workId)`，参数挪到了 provider 上。
+- **子组件经屏幕的 context 取，不经 props**：成片页的树深（`ShotTrack.tsx` 514 行，里面还有卡片与槽），逐层传 props 要改每个组件的签名；单独渲染一个组件的测试也只要换一个 provider。三屏都这样。
+- **对象里不放的**：每秒变很多次的状态和带组件自己参数的订阅。放进对象，provider 一变整页就跟着重画，播放头每帧都变。它们是同一个入口导出的读取 hook，由用它的组件自己订阅：成片页的 `useCut(select)`（页面状态的一片）、`useTimeline`、`useSongStructure`、`useCandidates(slot)`、`useImported(poll)`、`usePlayerView`、`usePlayerMedia`、`useAssistantWarm`、`useLocalFootage`、`useFootageHost`、`useTurnWhileDragging`、`useShortcuts`；准备页的 `useProjectFiles(work)`（读文件的进度）、`useUpload(work)`（上传的进度）；外壳的 `useLocalFiles`、`useWorks`、`useWork`、`useCatalog`、`usePreview`、`useObjectURL`、`useNav`。
+- **成片页只做一次的事**（埋点、导出失败的提示、助手对话随页面离开、让助手的模型保持运行、选中镜头时移动播放头）由页面根调 `useCutPage(work)`，不放进 provider：只渲染一个组件的测试不该跑它们。
+- **重画**：对象一变，取它的组件就重画。今天的 `CutPage` 已经订阅 `useEditor`、`usePlayer`、`useOffline`、`useRefresh`，它一重画整页都重画，所以成片页多出来的只有助手发送中这一处；准备页多了勾选与设置保存中的重画。成员看到的不变。
+- **`cutStore`、`network`、`track` 放 `cut/`**：简报把它们列进外壳，但只有成片页用：页面状态只在成片页建，网络中断只有成片页说，埋点只记成片页。放进外壳等于让另两屏也能取，屏幕的边界就虚了。几屏都用的 `useGenerate`（准备页开始生成、成片页生成失败时重试）、`useCatalog`、`useFeedback`、`useUploadingHere` 在外壳。
+
+**边界**：`screens/<页>/**`（测试也算）只从 `app/<页>` 与 `app/shell` 取 `app/` 的东西，两者都只经 `index.ts`：不引用别的屏幕的 ViewModel，也不引用屏幕文件夹里的部件文件。根上的 View 文件（`VideoCutPanel.tsx` 等）只从 `app/shell` 取。`app/` 内部：`shell/` 不引用任何屏幕，屏幕之间不互相引用。检查见“依赖规则”。
+
 ### 依赖规则（Oxlint）
 
 写进 `web/.oxlintrc.json` 的 `overrides`（公共代码的分类见“现状与前提”），规则用 `no-restricted-imports`，随 `npm run lint`（`make check` 的一部分）运行。规则只认写出来的路径，所以要按文件所在的深度写：`app/`、`model/`、`ui/` 都是平的，`../ui` 指剪辑自己的 `ui/`，`../../ui` 是站点的 `src/ui/`（`app/shown.ts` 从站点的 `../../ui/useWindowShown` 转出，`ui/VideoCutNotices.tsx` 用站点的 `DeskNotice`），只禁前者；`screens/` 多一层（`../../model`），根上的文件少一层（`./model`）。接口文件夹沿用现有两条的写法：任何层级指向剪辑的 `api/` 或站点的 `src/api/` 都只放行类型。
@@ -195,6 +233,8 @@ View 一侧要改的只有这几处（另有 `app/localFiles.ts` 的 4 个页面
 | `src/videocut/ui/errors.ts` | 同上，但放行站点的 `src/api/errorMessages.ts`：写成排在后面的单独一条 override，后面的覆盖前面的；放行用 `group` 的 `!` 取反（`"!../../api/errorMessages"`），不依赖正则的前瞻 |
 
 `app/` 的产品文件另有一条 `no-restricted-globals`：禁 `fetch`、`XMLHttpRequest`、`setTimeout`、`setInterval`、`requestAnimationFrame`，`app/drag.ts` 用单独一条 override 放行 `setTimeout`（拖动悬停翻段的计时器），`app/` 的测试不受这一条约束。它只认直接用的全局名，`window.setTimeout` 这类写法拦不住，评审时看。`app/` 里有没有 `class` 由 `app/thin.test.ts` 读源文件查：Oxlint 1.95 没有禁语法的规则（没有 `no-restricted-syntax`）。
+
+第 6 步的屏幕边界：`screens/start/**`、`screens/prepare/**`、`screens/cut/**` 各一条 override（它们的测试各一条，排在后面），在原有 `screens/**` 那几条之外禁 `^\.\./\.\./app/[^/]+/`（任何文件夹里的部件文件）与另两个屏幕（成片页禁 `^\.\./\.\./app/(start|prepare)$`）；根上的 `*.tsx` 禁 `^\./app/(start|prepare|cut)(/|$)` 与 `^\./app/[^/]+/`。Oxlint 用的 Rust 正则没有前瞻，写不出“除了 `cut` 与 `shell`”，所以由 `app/thin.test.ts` 保证 `app/` 的产品文件只在这四个文件夹里；`app/` 内部谁不引用谁（外壳不引用屏幕、屏幕之间不互相引用）也由它读源文件查，免得为每个文件夹再抄一份 `app/**` 的整条规则。`app/` 深了一层，原有的 `^\.\./(ui|screens)` 改成 `^\.\./\.\./(ui|screens)`，相册与传输中心改成 `^\.\./\.\./\.\./(…)`，放行计时器的文件改成 `app/cut/drag.ts`。
 
 `ui/messages/` 比 `ui/` 深一层，所以 `ui/**` 的 `app/`、`model/` 写成 `^(\.\./)+(app|model)(/|$)`：站点没有 `src/app/`、`src/model/`，不会误拦。
 
@@ -210,7 +250,7 @@ View 一侧要改的只有这几处（另有 `app/localFiles.ts` 的 4 个页面
 
 ### 提交划分
 
-不建子票。开发在本规格所在的分支与同一个 PR（#1273）里做，分下面五步，每步一个或几个提交，提交说明引用 #1272；进展与每步的验收证据写在 #1272 的评论里。每个提交单独通过 `npx vitest run src/videocut`、`npm run typecheck`、`npm run lint`。
+不建子票。开发在本规格所在的分支与同一个 PR（#1273）里做，分下面六步，每步一个或几个提交，提交说明引用 #1272；进展与每步的验收证据写在 #1272 的评论里。每个提交单独通过 `npx vitest run src/videocut`、`npm run typecheck`、`npm run lint`。
 
 | 步 | 提交 | 这一步的验收 |
 |---|---|---|
@@ -219,10 +259,13 @@ View 一侧要改的只有这几处（另有 `app/localFiles.ts` 的 4 个页面
 | 3 其余数据逻辑进 `model/` | 分三个提交：桌面级单例与上传的订阅（`venusUpload`、`localImport`、`importTracking`、`album`、并发池、`model/uploads.ts`）；查询与请求（`features`、`works`、`notices`、`network`）；其余（`track`、`told`、`lastSong`、`media`、`localFootage`） | `app/` 只从接口文件夹取类型；`model/` 里没有 React；搬家的测试照旧通过 |
 | 4 依赖规则与文档 | Oxlint 规则；改写 `docs/architecture/videocut-center.md` 的“代码结构”与“Venus 改版的网页结构”、`web/src/videocut/AGENTS.md` 的“分层”与“镜头操作只经 `useEditor`”两条 | 规则对故意写错的引用逐条报错；`make docs-check` |
 | 5 播放引擎移出 `app/` | 先改本规格（一个提交）；再一个提交：`model/player.ts`（`FilmPlayer` 与 `PlayheadStore`）、`lib/shots.ts`、`model/objectURL.ts`，`releaseMedia` 进 `model/media.ts`，`app/player.ts` 只剩薄 hook；`app/` 的 `no-restricted-globals` 与 `app/thin.test.ts`；技术设计与链到 `app/player.ts` 的文档改路径 | `app/` 的产品文件没有 `fetch`、`class`，计时器只有 `drag.ts` 的；`model/player.test.ts` 不渲染组件测引擎；组件测试不改断言通过；Fake 预览里真的播放：播放与暂停、拖动定位、切换镜头、画面等待与配乐出错 |
+| 6 每屏一个 ViewModel | 先改本规格（一个提交）；再一个提交：`app/` 分成 `shell/`、`start/`、`prepare/`、`cut/`，删 `features.ts`、`told.ts`、`lastSong.ts`；三屏的 provider 与 hook，页面改用它们；Oxlint 的屏幕边界与 `app/thin.test.ts` 的文件夹检查；文档改路径 | 页面只引用自己的屏幕与外壳，根上的文件只引用外壳，故意写错的引用逐条被拦；组件测试只改引用路径与包装组件；Fake 预览走开始、准备、成片三页，成片页含编辑、撤销与重做、助手、导出 |
 
 第 3 步最大，分三个提交，评审时可以一个提交一个提交地看。
 
 第 5 步是前四步做完后加的（架构负责人 2026-12-18 定）：前四步做完，`app/player.ts` 仍有约 660 行的播放引擎（逐帧循环、计时器、音画同步），ViewModel 并不薄；按“`app/` 是薄的”这条约定把它挪进 `model/`，并把约定写成检查。
+
+第 6 步也是这样加的（架构负责人 2026-12-18 定）：前五步做完，`app/` 薄了，但仍按部件切，每个页面自己从 `cutStore`、`editor`、`features` 等好几处拼；改成每屏一个 ViewModel，页面要的东西只从一处取。
 
 ## 考虑过的替代方案
 
@@ -230,7 +273,7 @@ View 一侧要改的只有这几处（另有 `app/localFiles.ts` 的 4 个页面
 
 - **D1 传输中心的批次名**：`model/album.ts` 往传输中心排队时要给一个名字（今天是 `ui/messages/shared.ts` 的“剪辑 · 素材”），`model/` 不能引用 `ui/`。默认：`VideoCutPanel` 把它交给 `app/`，`app/` 在窗口挂载时设进 `model/venusUpload`（上传只能从窗口里发起，刷新后不自动续传，所以设名字总在第一次上传之前）。另一种：这一句挪进 `model/` 作为常量，`model/` 成为唯一写中文的例外；没选，是为了让文案只在 `ui/messages/`。
 - **D2 `VideoCutNotices` 放哪**：默认挪到 `web/src/videocut/` 根上，和 `VideoCutPanel.tsx` 一样算 View，`Desktop.tsx` 改一行引用路径（公共代码的分类见“现状与前提”）。另一种：`ui/VideoCutNotices.tsx` 改成只收 props 的显示组件，同名文件留在原地，数据由根上的新文件传入；它同样要改 `Desktop.tsx` 的引用，还多一个文件，所以没选。
-- **D3 `features.ts` 拆不拆**：默认不拆，只把数据部分搬走，页面的 21 处引用不动。按页面拆成 `prepare`、`assistant`、`export` 等文件能让文件更小，但和搬数据逻辑混在一个 PR 里，评审时分不清哪些是搬家、哪些是改动；可以以后单独做。
+- **D3 `features.ts` 拆不拆**：起草时默认不拆，只把数据部分搬走，页面的 21 处引用不动：按页面拆和搬数据逻辑混在一起，评审时分不清哪些是搬家、哪些是改动。第 6 步改了（架构负责人 2026-12-18 定）：数据逻辑在第 3 步已经单独搬完，拆分可以单独成一步来评；剩下的 585 行按屏幕分进 `app/start/`、`app/prepare/`、`app/cut/` 与 `app/shell/`。
 - **D4 测试是否受规则约束**：默认不受，测试要给 `model/` 放替身。另一种是把测试也纳入、替身改走 MSW；部分测试（如 `vi.mock` 相册上传）今天没有 MSW 的对应，改动面更大。
 - **`model/` 用不用 React hook**：考虑过让 `model/` 直接导出 `useTimelineQuery` 这类 hook，`app/` 少一层。没选：那样 `model/` 的测试要渲染组件，“不引用 React”的规则也写不出来。
 - **事件带不带文案**：考虑过让事件直接带 `ui/messages/` 的键名，`Announcer` 只查表。没选：键名的类型来自 `ui/messages/`，`app/` 就又依赖了 `ui/`。
@@ -287,6 +330,12 @@ View 一侧要改的只有这几处（另有 `app/localFiles.ts` 的 4 个页面
 - When：在 `app/` 的产品文件里调 `fetch(`、`setTimeout(`（`drag.ts` 以外）或 `requestAnimationFrame(`，或写一个 `class`
 - Then：前三个 `npm run lint` 报错；`class` 让 `npx vitest run src/videocut` 里的 `app/thin.test.ts` 失败，说出文件名
 
+### 页面越过自己的屏幕被拦
+
+- Given：第 6 步完成
+- When：在 `screens/cut/` 的文件里引用 `../../app/prepare` 或 `../../app/cut/editor`；在 `app/shell/` 的文件里引用 `../cut`
+- Then：前两个 `npm run lint` 报错；第三个让 `app/thin.test.ts` 失败，说出文件名
+
 ### 播放照旧
 
 - Given：Fake 预览里的成片页
@@ -297,7 +346,7 @@ View 一侧要改的只有这几处（另有 `app/localFiles.ts` 的 4 个页面
 
 - 每个提交：`npx vitest run src/videocut`、`npm run typecheck`、`npm run lint` 通过；组件测试（跑在 MSW 替身 `VenusFake` 上）不改断言，只有引用路径与测试的包装组件可以改。读旧数据形状的单元测试（上传失败的字符串、助手失败的句子）随本规格改的形状改断言，第 1 步记了是哪几处。命令输出与提交号按步记在 #1272 的评论里。
 - 依赖规则：在迁移完成的代码上，对每条 override 各写一个故意错的引用，`npm run lint` 都报错；结果记在 #1272 第 4 步的评论里。
-- [Fake 预览](../../.agents/skills/fake-preview/SKILL.md)（构建时加 `VITE_VIDEOCUT_STANDINS=1`）里走一遍三个页面：导入与建作品、生成完成的提示、替换与撤销的 toast、导出完成的“点此下载”与导出失败的“重试”、上传卡住的提示条、窗口关掉再开后桌面级上传仍在。截图附在 PR 里。第 5 步另在成片页真的播放：播放与暂停、拖动定位、切换镜头、画面等待与配乐出错。镜头的变速由规划给出，页面没有改速度的控件，所以变速只由 `model/player.test.ts` 与 `Player.test.tsx` 的测试覆盖。
+- [Fake 预览](../../.agents/skills/fake-preview/SKILL.md)（构建时加 `VITE_VIDEOCUT_STANDINS=1`）里走一遍三个页面：导入与建作品、生成完成的提示、替换与撤销的 toast、导出完成的“点此下载”与导出失败的“重试”、上传卡住的提示条、窗口关掉再开后桌面级上传仍在。截图附在 PR 里。第 5 步另在成片页真的播放：播放与暂停、拖动定位、切换镜头、画面等待与配乐出错。镜头的变速由规划给出，页面没有改速度的控件，所以变速只由 `model/player.test.ts` 与 `Player.test.tsx` 的测试覆盖。第 6 步另走一遍三页：开始页的导入与建作品，准备页的勾选、设置与开始生成，成片页的替换、撤销与重做、助手、导出。
 - 交 PR 评审前在共享开发服务器上跑一次 `make check`（[check-on-shared-server](../../.agents/skills/check-on-shared-server/SKILL.md)）。
 - 不需要黄金比对：那只用于 Python 算法。
 
@@ -305,7 +354,7 @@ View 一侧要改的只有这几处（另有 `app/localFiles.ts` 的 4 个页面
 
 - **提示的时机与顺序变了**：今天 toast 在命令里同步弹出，改成事件后经通道转一手。通道同步转发、没订阅者时排队，同一命令里先后发的几个事件保持先后。哪条测试按 toast 出现的先后断言，就是这条风险的检查。
 - **单例比页面活得久**：桌面级的 `venusUpload`、`localImport` 在窗口关掉后还在跑，它们今天就不提示，搬家不改这一点。页面级的 `footage` 今天靠成片页挂载时 `bind` 宿主、离开时解绑，宿主不在就不提示、不放入；拆开后 `app/localFootage.ts` 跟着成片页挂载与卸载，离开后不再调 `placeUploaded`、不再发事件，和今天一样。
-- **和开着的 PR 冲突**：#1271、#1102 改 `app/player.ts`、`app/localImport.ts`。开工前先看它们是否已合入；没合的，迁移这两个文件的提交放在第 3 步的最后，等它们合入后再变基。第 5 步把 `FilmPlayer` 搬出 `app/player.ts`：#1271 改的正是它（约 880 行增删），后合入的一方要把改动移到 `model/player.ts` 与 `model/player.test.ts`，`git` 不会自动认出搬家，要手工重放。
+- **和开着的 PR 冲突**：#1271、#1102 改 `app/player.ts`、`app/localImport.ts`。开工前先看它们是否已合入；没合的，迁移这两个文件的提交放在第 3 步的最后，等它们合入后再变基。第 5 步把 `FilmPlayer` 搬出 `app/player.ts`：#1271 改的正是它（约 880 行增删），后合入的一方要把改动移到 `model/player.ts` 与 `model/player.test.ts`，`git` 不会自动认出搬家，要手工重放。第 6 步又改了 `screens/cut/` 的引用和 `app/` 的全部路径：#1271 也改 `screens/` 与播放器，同样由后合入的一方手工重放。
 - **转出让分层流于形式**：`app/` 转出纯函数是为了让 View 不引用 `model/`。只许转出纯函数与类型，评审时核对没有转出单例、请求函数或查询键。
 - **改动面大**：`app/` 的 23 个产品文件都要改或搬家，`screens/` 与外壳里引用 `app/` 的 33 个文件（含测试）中，用到搬走部分的要改引用路径。靠分步提交与每个提交都过三项检查控制。
 - **规则写不准**：Oxlint 的规则只认写出来的路径，`../../api` 是剪辑的还是站点的分不出，所以对两个都只放行类型（与现有规则一致）。第 4 步用故意写错的引用逐条试。
