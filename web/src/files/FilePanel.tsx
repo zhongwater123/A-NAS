@@ -23,6 +23,7 @@ import { endViewing } from "../settings/api";
 import { useShares } from "../shares/SharesProvider";
 import type { TransferLocation } from "../transfers/api";
 import { transferStore } from "../transfers/store";
+import { useWindowShown } from "../ui/useWindowShown";
 import { copyFile, createDirectory, deleteFile, moveFile } from "./api";
 import { FileContextMenu, FileContextMenuState } from "./FileContextMenu";
 import { DeleteDialog, RenameDialog, type RenameError } from "./FileDialogs";
@@ -183,6 +184,7 @@ export function FilePanel({
   }
   const managerRef = useRef<HTMLDivElement>(null);
   const listRef = useRef<HTMLDivElement>(null);
+  const windowShown = useWindowShown(managerRef);
   const dragDepth = useRef(0);
   const panes = usePaneWidths(managerRef);
   const { order, save: saveOrder, storageError, scope: orderScope } = useFileOrder(userID, spaceID, parentID);
@@ -219,26 +221,23 @@ export function FilePanel({
     if (intent) intentHandled(intent);
   }, [intent]);
   useEffect(() => {
-    if (!pendingDelete && !renaming && !viewMenuOpen && !contextMenu && !uploadMenuOpen) return;
+    if (!pendingDelete && !renaming && !viewMenuOpen && !uploadMenuOpen) return;
     const closeOnEscape = (event: KeyboardEvent) => {
       if (event.key !== "Escape" || activity) return;
       setPendingDelete(undefined);
       setRenaming(undefined);
       setViewMenuOpen(false);
-      setContextMenu(undefined);
       setUploadMenuOpen(false);
     };
     window.addEventListener("keydown", closeOnEscape);
     return () => window.removeEventListener("keydown", closeOnEscape);
-  }, [pendingDelete, renaming, viewMenuOpen, contextMenu, uploadMenuOpen, activity]);
+  }, [pendingDelete, renaming, viewMenuOpen, uploadMenuOpen, activity]);
   useEffect(() => {
     if (!contextMenu) return;
     const close = () => setContextMenu(undefined);
-    window.addEventListener("pointerdown", close);
     window.addEventListener("blur", close);
     window.addEventListener("resize", close);
     return () => {
-      window.removeEventListener("pointerdown", close);
       window.removeEventListener("blur", close);
       window.removeEventListener("resize", close);
     };
@@ -246,7 +245,7 @@ export function FilePanel({
   // A dialog, the viewer or the menu takes the focus with it to the page when
   // it goes; the list takes it back, so the keys go on working, as in the
   // trash. Focus that went somewhere else, such as another window, stays there.
-  const overlay = Boolean(contextMenu || pendingDelete || renaming || viewingID || versionsOf);
+  const overlay = Boolean(pendingDelete || renaming || viewingID || versionsOf);
   useEffect(() => {
     // The list stays mounted under every dialog, so this is the one to focus.
     const list = listRef.current;
@@ -275,6 +274,14 @@ export function FilePanel({
   // shows: an item the search hides is not acted on, and comes back selected
   // when the search is cleared.
   const selectedSet = new Set(selectedItemIDs);
+  // The menu is portaled outside the window and must not survive a hidden
+  // frame or a refresh/search that removes its target from the visible list.
+  if (
+    contextMenu &&
+    (!windowShown || (contextMenu.item && !visibleItems.some(({ id }) => id === contextMenu.item?.id)))
+  ) {
+    setContextMenu(undefined);
+  }
   const selectedItems = visibleItems.filter((item) => selectedSet.has(item.id));
   const picking = longPressed && selectedItems.length > 0;
   const selectedItem = selectedItems.find((item) => item.id === selectedItemID) ?? selectedItems.at(-1);
@@ -451,21 +458,23 @@ export function FilePanel({
     setSelectedItemIDs(ids);
     setSelectedItemID(ids.at(-1) ?? "");
   };
+  const openContextMenu = (x: number, y: number, item?: FileBrowserItem, trigger?: HTMLElement) => {
+    if (item && !selectedSet.has(item.id)) selectItem(item);
+    setContextMenu({ x, y, item, trigger });
+  };
   const showContextMenu = (event: ReactMouseEvent, item?: FileBrowserItem) => {
     event.preventDefault();
     event.stopPropagation();
-    if (item && !selectedSet.has(item.id)) selectItem(item);
     if (item) setLongPressed(lastPointerWasTouch());
-    const bounds = managerRef.current?.getBoundingClientRect();
-    if (!bounds) return;
-    const width = 178;
-    const height = item ? 320 : 170;
-    const edge = 8;
-    setContextMenu({
-      x: Math.max(edge, Math.min(event.clientX - bounds.left, bounds.width - width - edge)),
-      y: Math.max(edge, Math.min(event.clientY - bounds.top, bounds.height - height - edge)),
-      item,
-    });
+    const target = event.target instanceof Element ? event.target.closest<HTMLElement>("[data-file-item]") : null;
+    openContextMenu(event.clientX, event.clientY, item, target ?? undefined);
+  };
+  const returnToContextSource = () => {
+    const list = listRef.current;
+    if (!list?.isConnected || list.closest("[hidden], [inert]")) return;
+    const source = contextMenu?.trigger;
+    if (source && !list.contains(source)) return;
+    (source ?? list).focus({ preventScroll: true });
   };
   const stopViewing = async () => {
     if (!viewing) return;
@@ -706,11 +715,40 @@ export function FilePanel({
   // icon view's cards are buttons). Nothing happens while the context menu, a
   // dialog, the viewer or an operation is under way: the menu takes Esc.
   const keyDown = (event: ReactKeyboardEvent<HTMLDivElement>) => {
-    const fromItem = event.target instanceof Element && event.target.closest("[data-file-item]") !== null;
+    const fromItem = event.target instanceof Element ? event.target.closest<HTMLElement>("[data-file-item]") : null;
     if (event.target !== event.currentTarget && !fromItem) return;
     if (contextMenu || pendingDelete || renaming || viewingID || versionsOf || activity) return;
     const command = event.ctrlKey || event.metaKey;
     const key = event.key.length === 1 ? event.key.toLowerCase() : event.key;
+    if (key === "ContextMenu" || (event.shiftKey && key === "F10")) {
+      const item = fromItem && visibleItems.find((candidate) => candidate.id === fromItem.dataset.fileItem);
+      if (fromItem && !item) return;
+      event.preventDefault();
+      event.stopPropagation();
+      if (event.repeat) return;
+      const source = fromItem ?? event.currentTarget;
+      const bounds = source.getBoundingClientRect();
+      setLongPressed(false);
+      openContextMenu(bounds.left + Math.min(24, bounds.width), bounds.bottom, item || undefined, source);
+      return;
+    }
+    if (fromItem?.role === "row" && !event.shiftKey && !command) {
+      const target =
+        key === "ArrowDown"
+          ? fromItem.nextElementSibling
+          : key === "ArrowUp"
+            ? fromItem.previousElementSibling
+            : key === "Home"
+              ? fromItem.parentElement?.querySelector("[data-file-item]")
+              : key === "End"
+                ? fromItem.parentElement?.lastElementChild
+                : undefined;
+      if (target instanceof HTMLElement && target.dataset.fileItem) {
+        event.preventDefault();
+        target.focus();
+        return;
+      }
+    }
     // 图库, 音乐 and 影视 are not files: selecting them would turn off copy, cut and delete.
     if (command && key === "a") selectBox(visibleItems.flatMap((item) => (item.entry ? [item.id] : [])));
     else if (command && key === "c" && can.mutate) commands.copy();
@@ -971,22 +1009,21 @@ export function FilePanel({
         onVersions={openVersions}
       />
 
-      {contextMenu && (
-        <FileContextMenu
-          menu={contextMenu}
-          viewing={Boolean(viewing)}
-          can={can}
-          commands={commands}
-          canCreate={!viewing && !activity}
-          canRefresh={Boolean(spaceID) && !loading}
-          canRemove={canRemove}
-          onOpen={openItem}
-          onDownload={download}
-          onCreateDirectory={() => setCreatingDirectory(true)}
-          onRefresh={refreshAll}
-          onClose={() => setContextMenu(undefined)}
-        />
-      )}
+      <FileContextMenu
+        menu={contextMenu}
+        viewing={Boolean(viewing)}
+        can={can}
+        commands={commands}
+        canCreate={!viewing && !activity}
+        canRefresh={Boolean(spaceID) && !loading}
+        canRemove={canRemove}
+        onOpen={openItem}
+        onDownload={download}
+        onCreateDirectory={() => setCreatingDirectory(true)}
+        onRefresh={refreshAll}
+        onClose={() => setContextMenu(undefined)}
+        returnFocus={returnToContextSource}
+      />
 
       {versionsOf && <VersionsDialog {...versionsOf} onClose={() => setVersionsOf(undefined)} />}
       {viewingIndex >= 0 && (

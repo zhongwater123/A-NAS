@@ -47,11 +47,13 @@ export function Menu({
 export function MenuItem({
   className = "",
   current,
+  disabled,
   onSelect,
   children,
 }: {
   className?: string;
   current?: boolean;
+  disabled?: boolean;
   onSelect: () => void;
   children: ReactNode;
 }) {
@@ -59,6 +61,7 @@ export function MenuItem({
     <DropdownMenu.Item
       className={`${styles.floatingItem} ${className}`}
       data-current={current || undefined}
+      disabled={disabled}
       onSelect={onSelect}
     >
       {children}
@@ -81,6 +84,8 @@ export function MenuAt({
   onClose,
   returnFocus,
   keepOpenOn,
+  vnasPrivate,
+  leaveOnTab = false,
   children,
 }: {
   at: { x: number; y: number } | null;
@@ -89,6 +94,8 @@ export function MenuAt({
   onClose: () => void;
   returnFocus: () => void;
   keepOpenOn?: string;
+  vnasPrivate?: string;
+  leaveOnTab?: boolean;
   children: ReactNode;
 }) {
   const elsewhere = useRef(false);
@@ -116,6 +123,7 @@ export function MenuAt({
       <DropdownMenu.Portal>
         <DropdownMenu.Content
           aria-label={label}
+          data-vnas-private={vnasPrivate}
           // Named by label, not by the empty trigger Radix would name it after.
           aria-labelledby={undefined}
           className={`${styles.floating} ${className}`}
@@ -131,6 +139,19 @@ export function MenuAt({
           }}
           // returnFocus has placed the focus already; not on the empty trigger.
           onCloseAutoFocus={(event) => event.preventDefault()}
+          onKeyDownCapture={
+            leaveOnTab
+              ? (event) => {
+                  if (event.key !== "Tab" || event.ctrlKey || event.altKey || event.metaKey) return;
+                  // Radix traps Tab inside its menu. Leave from the invoking
+                  // control while preserving native forward/backward order.
+                  event.stopPropagation();
+                  returnFocus();
+                  elsewhere.current = false;
+                  onClose();
+                }
+              : undefined
+          }
         >
           {children}
         </DropdownMenu.Content>
