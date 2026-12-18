@@ -4,9 +4,9 @@ import type { ReactNode } from "react";
 import { expect, it } from "vitest";
 
 import type { Timeline } from "../api/client";
+import { keys } from "../model/works";
 import { CutProvider, createCutStore } from "./cutStore";
 import { useFollowSelection } from "./player";
-import { keys } from "./works";
 
 const shot = (slot: number) => ({
   slot,

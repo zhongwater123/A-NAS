@@ -26,12 +26,12 @@ import { useEffect, useSyncExternalStore } from "react";
 
 import { requestKey } from "../../api/requestKey";
 import { addFootage, listImported, type ProjectAsset, type Timeline } from "../api/client";
+import { keys } from "../model/works";
 import { photoAlbum } from "./album";
 import { type Announce, failureOf, useAnnounce } from "./announce";
 import { type CutStore, useCutStore } from "./cutStore";
 import { useEditor } from "./editor";
 import { perPage } from "./resources";
-import { keys } from "./works";
 
 export type FootagePhase = "uploading" | "analysing";
 

@@ -15,12 +15,10 @@ import {
   generate,
   getCatalog,
   getSongStructure,
-  getTimeline,
   importSong,
   isPastImport,
   isUploadBusy,
   leaveConversation,
-  listCandidates,
   listImported,
   type Project,
   prepareFailed,
@@ -33,6 +31,8 @@ import {
   updateSettings,
   warmConversation,
 } from "../api/client";
+import { candidatesQuery, timelineQuery } from "../model/timeline";
+import { keys } from "../model/works";
 import { heldUpload, photoAlbum, type UploadHold } from "./album";
 import { failureOf, useAnnounce } from "./announce";
 import { awaitingReply, type ChatEntry, noHistory, useCut, useCutStore, useLocked } from "./cutStore";
@@ -51,7 +51,7 @@ import { useShown } from "./shown";
 import { exportedKey, workTold } from "./told";
 import { exportEnded, exportStarted, trackSearch, trackShot } from "./track";
 import { setUploadLabel, type UploadFailure, venusUpload } from "./venusUpload";
-import { keys, type SelectionChange, selected, selectionKey, useSetWork } from "./works";
+import { type SelectionChange, selected, selectionKey, useSetWork } from "./works";
 
 // The desktop's Venus upload goes to the member's photo library (#780).
 venusUpload.setAlbum(photoAlbum);
@@ -70,8 +70,7 @@ export const useCatalog = () =>
   useQuery({ queryKey: keys.catalog, queryFn: ({ signal }) => getCatalog(signal), staleTime: Infinity });
 
 /** The film as it is, once made. */
-export const useTimeline = (workId: string, enabled = true) =>
-  useQuery({ queryKey: keys.timeline(workId), queryFn: ({ signal }) => getTimeline(workId, signal), enabled });
+export const useTimeline = (workId: string, enabled = true) => useQuery({ ...timelineQuery(workId), enabled });
 
 /** The parts and slots the song makes, before the timeline is (the tracks of 生成中). */
 export const useSongStructure = (workId: string, enabled = true) =>
@@ -84,11 +83,7 @@ export const useSongStructure = (workId: string, enabled = true) =>
 
 /** A slot's candidates, at most six (M7-1). */
 export const useCandidates = (workId: string, slot: number | null) =>
-  useQuery({
-    queryKey: keys.candidates(workId, slot ?? 0),
-    queryFn: ({ signal }) => listCandidates(workId, slot ?? 0, signal),
-    enabled: slot !== null,
-  });
+  useQuery({ ...candidatesQuery(workId, slot ?? 0), enabled: slot !== null });
 
 /**
  * 添加素材 · 已导入素材 (M7-4): the project's uploaded and analysed videos,

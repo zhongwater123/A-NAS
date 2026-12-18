@@ -2,10 +2,10 @@
 // wrapper (docs/specs/venus.md#镜头操作). One at a time: while one is being
 // made, or the film is not there to edit (生成中, 导出中), the next is
 // refused. Each names the timeline's revision; a revision that moved on is
-// read again, and this opening's undo and redo are cleared. After an edit
-// the timeline is the server's answer, the shot track turns to the first
-// changed shot's part, the preview plays again from that shot, and the
-// member is told what was done (app/announce.ts).
+// read again (model/timeline.ts), and this opening's undo and redo are
+// cleared. After an edit the timeline is the server's answer, the shot track
+// turns to the first changed shot's part, the preview plays again from that
+// shot, and the member is told what was done (app/announce.ts).
 //
 // Undo and redo are the server's (timeline/undo, timeline/redo; the user's
 // decision of 12-04), one step each (M6-5). Whether this opening may undo
@@ -13,12 +13,12 @@
 // and canRedo only bound it.
 import { useQueryClient } from "@tanstack/react-query";
 
-import { type Edit, editTimeline, redoTimeline, type Timeline, undoTimeline } from "../api/client";
+import type { Edit } from "../api/client";
+import { changeTimeline, shotNow, timelineRevision } from "../model/timeline";
 import { type Announcement, useAnnounce } from "./announce";
 import { type History, noHistory, readOnly, refusal, useCut, useCutStore, useLocked } from "./cutStore";
 import { useTimeline } from "./features";
 import { trackShot } from "./track";
-import { keys } from "./works";
 
 // What each kind of change leaves this opening to undo and redo (the
 // revision is the answer's, written with it).
@@ -42,30 +42,21 @@ export function useEditor(workId: string) {
   const mayUndo = ours && history.undo && timeline.canUndo;
   const mayRedo = ours && history.redo && timeline.canRedo;
 
-  // What a slot may take changes with the film: a beat taken out is a
-  // candidate again, and the one put in is not. The lists are emptied at
-  // once and read again in the background, so none is clicked stale and a
-  // slow read does not hold the lock.
-  const freshCandidates = () => void client.resetQueries({ queryKey: keys.allCandidates(workId) });
-
   // run makes one change, under the page's lock; it answers whether it was
   // made. done is what it tells; an edit PRD A.3 has no line for says nothing.
-  // after is what this opening may then undo and redo; op is the change, as
-  // the page's events keep it once made (app/track.ts).
+  // after is what this opening may then undo and redo; change is the edit,
+  // undo or redo, as the page's events keep it once made (app/track.ts).
   const run = async (
     done: Announcement | undefined,
     after: Omit<History, "revision">,
-    op: Edit | "undo" | "redo",
-    call: (revision: number) => Promise<Timeline>,
-    swapped = false,
+    change: Edit | "undo" | "redo",
   ): Promise<boolean> => {
     // No timeline read yet: there is nothing on the page to edit.
-    const revision = client.getQueryData<Timeline>(keys.timeline(workId))?.revision;
+    const revision = timelineRevision(client, workId);
     if (revision === undefined) return false;
     return locked(
       async () => {
-        const timeline = await call(revision);
-        client.setQueryData(keys.timeline(workId), timeline);
+        const timeline = await changeTimeline(client, workId, revision, change);
         // The shot track turns to where the change is, and the preview plays
         // from the first shot changed; the selection stays.
         const first = timeline.changedSlots?.[0];
@@ -79,35 +70,27 @@ export function useEditor(workId: string) {
         // from another part of their videos: the member may replace them
         // (spec M6-3; the user's decision of 12-03, 待产品确认). Said of the
         // swap only, not again when it is redone.
-        const unfilled = timeline.unfilledSlots?.length ?? 0;
-        if (swapped && unfilled > 0) announce({ kind: "unfilled", count: unfilled });
-        if (swapped && timeline.droppedAnchors) announce({ kind: "anchorsLeftOut", count: timeline.droppedAnchors });
-        freshCandidates();
-        trackShot(workId, op, timeline.changedSlots);
+        if (change !== "undo" && change !== "redo" && change.kind === "reorder_parts") {
+          const unfilled = timeline.unfilledSlots?.length ?? 0;
+          if (unfilled > 0) announce({ kind: "unfilled", count: unfilled });
+          if (timeline.droppedAnchors) announce({ kind: "anchorsLeftOut", count: timeline.droppedAnchors });
+        }
+        trackShot(workId, change, timeline.changedSlots);
       },
       async ({ code }) => {
-        // The film changed elsewhere: read again, and nothing of this
-        // opening is left to undo or redo (PRD M10-1).
-        if (code === "timeline_conflict") {
-          store.set({ history: noHistory });
-          await client.invalidateQueries({ queryKey: keys.timeline(workId) });
-        }
+        // The film changed elsewhere: nothing of this opening is left to
+        // undo or redo (PRD M10-1); model/timeline.ts read it again.
+        if (code === "timeline_conflict") store.set({ history: noHistory });
         // The server has no step for it after all: neither has this opening.
         if (code === "nothing_to_undo") store.set({ history: { ...store.get().history, undo: false } });
         if (code === "nothing_to_redo") store.set({ history: { ...store.get().history, redo: false } });
-        // The film changed elsewhere, or the beat clicked is no longer one the
-        // slot may take: the lists are as stale as after an edit.
-        if (code === "timeline_conflict" || code === "edit_refused") freshCandidates();
       },
     );
   };
 
-  const edit = (done: Announcement | undefined, change: Edit) =>
-    run(done, afterEdit, change, (revision) => editTimeline(workId, revision, change), change.kind === "reorder_parts");
-  const undo = () =>
-    run({ kind: "edited", edit: "undo" }, afterUndo, "undo", (revision) => undoTimeline(workId, revision));
-  const redo = () =>
-    run({ kind: "edited", edit: "redo" }, afterEdit, "redo", (revision) => redoTimeline(workId, revision));
+  const edit = (done: Announcement | undefined, change: Edit) => run(done, afterEdit, change);
+  const undo = () => run({ kind: "edited", edit: "undo" }, afterUndo, "undo");
+  const redo = () => run({ kind: "edited", edit: "redo" }, afterEdit, "redo");
 
   return {
     // at is a search result's hit frame (M8-2): the shot is taken around it.
@@ -123,10 +106,8 @@ export function useEditor(workId: string) {
       edit({ kind: "edited", edit: "move_shot", slot, to }, { kind: "move_shot", slot, to }),
     reorderParts: (from: number, to: number) =>
       edit({ kind: "edited", edit: "reorder_parts" }, { kind: "reorder_parts", from, to }),
-    // 已导入素材 put in (M7-4) says 已替换镜头 N, as the prototype's addFromLib
-    // (replaceAt) does (the user's decision of 12-04); a video from this
-    // computer, put in once uploaded and analysed (app/localFootage.ts),
-    // says 新素材已放进镜头 N (done.place, the prototype's addLocalFile).
+    // 已导入素材 put in (M7-4), and a video from this computer put in once
+    // uploaded and analysed (app/localFootage.ts): each says it its own way.
     place: (slot: number, assetId: string) =>
       edit({ kind: "edited", edit: "place", slot }, { kind: "place", slot, assetId }),
     placeUploaded: (slot: number, assetId: string) =>
@@ -139,6 +120,10 @@ export function useEditor(workId: string) {
     // lock's reason is said instead.
     undoByKey: () => (mayUndo || refusal(store.get()) ? void undo() : announce({ kind: "nothingToUndo" })),
     redoByKey: () => (mayRedo || refusal(store.get()) ? void redo() : announce({ kind: "nothingToRedo" })),
+    // A slot's shot as the cache has it when called, not when drawn: a move
+    // of its in point sent after another edit ended must find what the slot
+    // shows by then (#980 review).
+    shotNow: (slot: number) => shotNow(client, workId, slot),
     canUndo: mayUndo && !held,
     canRedo: mayRedo && !held,
     busy,

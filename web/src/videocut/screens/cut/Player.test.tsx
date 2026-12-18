@@ -5,13 +5,14 @@ import { HttpResponse } from "msw";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import "../../../test/resizeObserver";
+
 import { http, server } from "../../../test/server";
 import type { Timeline } from "../../api/client";
 import { CutProvider, createCutStore, select } from "../../app/cutStore";
 import { FilmPlayer, PictureWait, SLOWEST } from "../../app/player";
-import { keys } from "../../app/works";
 import { VenusFake } from "../../mocks/fake";
 import { videocutHandlers } from "../../mocks/handlers";
+import { keys } from "../../model/works";
 import { messages } from "../../ui/messages";
 import { VenusProviders } from "../../VenusProviders";
 import { VideoCutPanel } from "../../VideoCutPanel";

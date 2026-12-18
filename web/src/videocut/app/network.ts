@@ -7,7 +7,7 @@ import { hashKey, type QueryKey, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useState, useSyncExternalStore } from "react";
 
 import { APIError } from "../../api/client";
-import { keys } from "./works";
+import { keys } from "../model/works";
 
 // IN_A_ROW is how many reads in a row must fail at the network: one alone
 // may be a moment's gap (each read is already tried twice, VideoCutPanel).
