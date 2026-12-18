@@ -18,7 +18,7 @@ const album = vi.hoisted(() => ({
   uploads: [] as { file: File; resolve: (assetId: string) => void; reject: (error: Error) => void }[],
   canceled: [] as File[],
 }));
-vi.mock("../../app/album", () => ({
+vi.mock("../../model/album", () => ({
   photoAlbum: {
     known: async (files: File[]) => files.map(() => undefined),
     upload: (files: File[]) =>

@@ -5,9 +5,9 @@ import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 
 import { WindowFullscreenContext } from "../../../desktop/windowFullscreen";
 import { http, server } from "../../../test/server";
 import { localImport } from "../../app/localImport";
-import { venusUpload } from "../../app/venusUpload";
 import { SAMPLE_ID, VenusFake } from "../../mocks/fake";
 import { videocutHandlers } from "../../mocks/handlers";
+import { venusUpload } from "../../model/venusUpload";
 import { VideoCutPanel } from "../../VideoCutPanel";
 
 // The browser's reading stands in here: jsdom decodes no video. A held

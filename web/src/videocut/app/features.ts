@@ -7,7 +7,6 @@ import { useCallback, useEffect, useSyncExternalStore } from "react";
 
 import { APIError } from "../../api/client";
 import { requestKey } from "../../api/requestKey";
-import { transferStore } from "../../transfers/store";
 import {
   type AssistantRating,
   ask,
@@ -32,8 +31,9 @@ import {
   warmConversation,
 } from "../api/client";
 import { candidatesQuery, timelineQuery } from "../model/timeline";
+import { subscribeUploads, type UploadStall, uploadingHere, uploadStall } from "../model/uploads";
+import { setUploadLabel, venusUpload } from "../model/venusUpload";
 import { keys } from "../model/works";
-import { heldUpload, photoAlbum, type UploadHold } from "./album";
 import { failureOf, useAnnounce } from "./announce";
 import { awaitingReply, type ChatEntry, noHistory, useCut, useCutStore, useLocked } from "./cutStore";
 import {
@@ -50,11 +50,7 @@ import { usePageLeave } from "./resources";
 import { useShown } from "./shown";
 import { exportedKey, workTold } from "./told";
 import { exportEnded, exportStarted, trackSearch, trackShot } from "./track";
-import { setUploadLabel, type UploadFailure, venusUpload } from "./venusUpload";
 import { type SelectionChange, selected, selectionKey, useSetWork } from "./works";
-
-// The desktop's Venus upload goes to the member's photo library (#780).
-venusUpload.setAlbum(photoAlbum);
 
 /**
  * The name Venus's uploads have in the transfer center, in the View's words:
@@ -280,58 +276,17 @@ function observeUploadSlot(client: QueryClient, workId: string, request: Promise
  * interruption then stays on the film page, unsaid (lib/pages.ts).
  */
 export function useUploadingHere(workId: string) {
-  return useSyncExternalStore(venusUpload.subscribe, () => {
-    const here = venusUpload.getSnapshot()[workId];
-    return Boolean(here && !here.stopped && !here.stalled);
-  });
+  return useSyncExternalStore(venusUpload.subscribe, () => uploadingHere(workId));
 }
 
-// Both stores a stalled upload is read from.
-const subscribeUploads = (listener: () => void) => {
-  const fromVenus = venusUpload.subscribe(listener);
-  const fromQueue = transferStore.subscribe(listener);
-  return () => {
-    fromVenus();
-    fromQueue();
-  };
-};
-
-/** Why an upload does not move: what holds it, or the failure it keeps trying again after. */
-export type UploadStall = { held: UploadHold } | { failure: UploadFailure };
-
-// The last stall read, kept so that useSyncExternalStore sees the same
-// object while it has not changed.
-let lastStall: UploadStall | undefined;
-const sameStall = (stall: UploadStall | undefined) => {
-  if (
-    stall &&
-    lastStall &&
-    ("held" in stall
-      ? "held" in lastStall && lastStall.held === stall.held
-      : "failure" in lastStall && lastStall.failure === stall.failure)
-  ) {
-    return lastStall;
-  }
-  lastStall = stall;
-  return stall;
-};
+export type { UploadStall };
 
 /**
- * Why this tab's upload of a project does not move: the transfer queue holds
- * it (a full or missing volume, no network, an ended session), the member
- * paused it, or the library or project keeps failing and it tries again.
- * Undefined while it moves, or once it stopped on a failure the member mends
- * from the prepare page (#719 review). It goes on reporting meanwhile: the
- * server leaves it uploading. The View says it (UploadStallBanner.tsx).
+ * Why this tab's upload of a project does not move (model/uploads.ts's
+ * uploadStall), while it does not. The View says it (UploadStallBanner.tsx).
  */
 export function useUploadStall(workId: string): UploadStall | undefined {
-  return useSyncExternalStore(subscribeUploads, () => {
-    const state = venusUpload.getSnapshot()[workId];
-    if (!state || state.stopped) return undefined;
-    const held = heldUpload(venusUpload.left(workId), workId);
-    if (held) return sameStall({ held });
-    return state.failure ? sameStall({ failure: state.failure }) : undefined;
-  });
+  return useSyncExternalStore(subscribeUploads, () => uploadStall(workId));
 }
 
 async function repeatUploadAdmission(admit: (key: string) => Promise<Project>) {

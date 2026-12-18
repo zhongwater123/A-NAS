@@ -2,7 +2,7 @@ import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
-import { pool } from "../app/resources";
+import { pool } from "../model/pool";
 import { metadataOf, readFirstFrame, readMetadata, refusal, takenAt, UnreadableError } from "./localRead";
 import { inLocalOffset } from "./time";
 

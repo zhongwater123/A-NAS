@@ -17,9 +17,9 @@ import {
 import type { Metadata } from "../lib/localRead";
 import { SAMPLE_ID, VenusFake } from "../mocks/fake";
 import { videocutHandlers } from "../mocks/handlers";
-import { createImportTracking } from "./importTracking";
+import { createImportTracking } from "../model/importTracking";
+import { pool } from "../model/pool";
 import { createLocalImport, type ImportAPI, ListEmptied, type LocalImport, missingFiles } from "./localImport";
-import { pool } from "./resources";
 
 const modified = Date.parse("2026-11-20T08:00:00Z");
 const video = (name: string, bytes = 10) => new File([new Uint8Array(bytes)], name, { lastModified: modified });

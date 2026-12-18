@@ -5,10 +5,10 @@ import { type QueryClient, useMutation, useQuery, useQueryClient } from "@tansta
 import { createContext, useCallback, useContext } from "react";
 
 import { deleteProject, getProject, isGone, listProjects, type Project, type SelectionChange } from "../api/client";
+import { venusUpload } from "../model/venusUpload";
 import { keys } from "../model/works";
 import { localImport } from "./localImport";
 import { useShown } from "./shown";
-import { venusUpload } from "./venusUpload";
 
 // Poll is how often projects are read again: 5 seconds, less in tests.
 export const Poll = createContext(5_000);

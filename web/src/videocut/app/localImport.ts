@@ -27,8 +27,8 @@ import {
 } from "../api/client";
 import { type Metadata, readFirstFrame, readMetadata, refusal } from "../lib/localRead";
 import { isUnsent } from "../lib/pages";
-import { createImportTracking } from "./importTracking";
-import { importPool, pool } from "./resources";
+import { createImportTracking } from "../model/importTracking";
+import { importPool, pool } from "../model/pool";
 
 export const MAX_FILES = 200;
 const REPORT_EVERY = 30_000;

@@ -3,9 +3,9 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { APIError } from "../../api/client";
 import { http, server } from "../../test/server";
 import { getProject, giveVideo, report, resumeUpload } from "../api/client";
+import { keyOf, type LocalEntry } from "../app/localImport";
 import { VenusFake } from "../mocks/fake";
 import { videocutHandlers } from "../mocks/handlers";
-import { keyOf, type LocalEntry } from "./localImport";
 import { type Album, createVenusUpload, UploadStopped, type VenusUpload } from "./venusUpload";
 
 const modified = Date.parse("2026-11-20T08:00:00Z");
