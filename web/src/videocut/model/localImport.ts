@@ -6,8 +6,6 @@
 // read, or failed, is told to the server at once once its project exists,
 // and the project is reported (报到) every 30 seconds while some of its
 // files are still waiting to be read.
-import { useCallback, useMemo } from "react";
-
 import { APIError } from "../../api/client";
 import { requestKey } from "../../api/requestKey";
 import {
@@ -27,8 +25,8 @@ import {
 } from "../api/client";
 import { type Metadata, readFirstFrame, readMetadata, refusal } from "../lib/localRead";
 import { isUnsent } from "../lib/pages";
-import { createImportTracking } from "../model/importTracking";
-import { importPool, pool } from "../model/pool";
+import { createImportTracking } from "./importTracking";
+import { importPool, pool } from "./pool";
 
 export const MAX_FILES = 200;
 const REPORT_EVERY = 30_000;
@@ -874,17 +872,4 @@ export function noneHere(project: Project, entries: readonly LocalEntry[]) {
 export function localFileOf(entries: readonly LocalEntry[], projectId: string, file: Project["files"][number]) {
   const key = projectFileKey(file);
   return entries.find((entry) => entry.projectId === projectId && entry.key === key)?.file;
-}
-
-/**
- * The local entry of a project's file, for its frame and its state here:
- * the project's entries by key, made once as they change, not searched for
- * each file a page draws.
- */
-export function useEntryOf(entries: readonly LocalEntry[], projectId: string) {
-  const byKey = useMemo(
-    () => new Map(entries.filter((entry) => entry.projectId === projectId).map((entry) => [entry.key, entry])),
-    [entries, projectId],
-  );
-  return useCallback((file: Project["files"][number]) => byKey.get(projectFileKey(file)), [byKey]);
 }

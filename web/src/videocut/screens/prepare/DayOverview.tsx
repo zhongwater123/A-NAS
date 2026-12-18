@@ -8,7 +8,7 @@ import { useEffect, useRef, useState } from "react";
 
 import type { Project } from "../../api/client";
 import { useProjectFiles, useSelection } from "../../app/features";
-import type { LocalEntry } from "../../app/localImport";
+import type { LocalEntry } from "../../app/localFiles";
 import { fileThumbnailURL } from "../../app/media";
 import { useObjectURL, usePreview } from "../../app/resources";
 import type { SelectionChange } from "../../app/works";

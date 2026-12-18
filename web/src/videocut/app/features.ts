@@ -8,6 +8,7 @@ import { useCallback, useEffect, useSyncExternalStore } from "react";
 import type { AssistantRating, Project, SettingsChange } from "../api/client";
 import { askAssistant, KEEP_WARM, leave, rate as rateReply, warmQuery, warmTried } from "../model/assistant";
 import { startExport } from "../model/export";
+import { type LocalImport, localImport, missingFiles, noneHere, ResumeSelectionChanged } from "../model/localImport";
 import {
   catalogQuery,
   changeSettings,
@@ -31,14 +32,7 @@ import { setUploadLabel, venusUpload } from "../model/venusUpload";
 import { keys, type SelectionChange } from "../model/works";
 import { failureOf, useAnnounce } from "./announce";
 import { awaitingReply, type ChatEntry, noHistory, useCut, useCutStore, useLocked } from "./cutStore";
-import {
-  type LocalImport,
-  localImport,
-  missingFiles,
-  noneHere,
-  ResumeSelectionChanged,
-  useEntryOf,
-} from "./localImport";
+import { useEntryOf } from "./localFiles";
 import { downloadFilm } from "./media";
 import { useNav } from "./nav";
 import { usePageLeave } from "./resources";

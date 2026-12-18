@@ -10,7 +10,7 @@ import { isIOS } from "../../../lib/touch";
 import type { Project } from "../../api/client";
 import { failureOf } from "../../app/announce";
 import { leavePanel, useLocalImport } from "../../app/features";
-import { type Added, ListEmptied, type LocalEntry, projectFileKey } from "../../app/localImport";
+import { type Added, ListEmptied, type LocalEntry, projectFileKey } from "../../app/localFiles";
 import { useNav } from "../../app/nav";
 import { isGone, useWork } from "../../app/works";
 import { daysName } from "../../lib/days";

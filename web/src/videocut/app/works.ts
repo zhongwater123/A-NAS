@@ -6,9 +6,9 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { createContext, useCallback, useContext } from "react";
 
 import type { Project, SelectionChange } from "../api/client";
+import { localImport } from "../model/localImport";
 import { venusUpload } from "../model/venusUpload";
 import { isGone, keys, putWork, removeWork, workQuery, worksQuery } from "../model/works";
-import { localImport } from "./localImport";
 import { useShown } from "./shown";
 
 // Poll is how often projects are read again: 5 seconds, less in tests.

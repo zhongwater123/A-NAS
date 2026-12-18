@@ -14,9 +14,9 @@
 import { APIError } from "../../api/client";
 import { requestKey } from "../../api/requestKey";
 import { getProject, giveVideo, isPastImport, isUploadBusy, type Project, report, resumeUpload } from "../api/client";
-import { type LocalEntry, localFileOf, localImport } from "../app/localImport";
 import { shotAt } from "../lib/cover";
 import { isUnsent, waitsForUploadSlot } from "../lib/pages";
+import { type LocalEntry, localFileOf, localImport } from "./localImport";
 
 const REPORT_EVERY = 15_000;
 // Do not wake a queued transfer without a recent heartbeat. The server

@@ -9,7 +9,7 @@ import { useEffect, useRef, useState } from "react";
 import { chooseFiles } from "../../../lib/pickedFiles";
 import type { Project } from "../../api/client";
 import { useLocalFiles, useProjectFiles } from "../../app/features";
-import { projectFileKey } from "../../app/localImport";
+import { projectFileKey } from "../../app/localFiles";
 import { daysList } from "../../lib/days";
 import { ACCEPT } from "../../lib/localRead";
 import { editable } from "../../lib/pages";

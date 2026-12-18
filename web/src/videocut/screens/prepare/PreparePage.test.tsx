@@ -5,10 +5,10 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { http, server } from "../../../test/server";
 import type { Project } from "../../api/client";
-import { localImport } from "../../app/localImport";
 import { VenusFake } from "../../mocks/fake";
 import { videocutHandlers } from "../../mocks/handlers";
 import { photoAlbum } from "../../model/album";
+import { localImport } from "../../model/localImport";
 import { venusUpload } from "../../model/venusUpload";
 import { VideoCutPanel } from "../../VideoCutPanel";
 

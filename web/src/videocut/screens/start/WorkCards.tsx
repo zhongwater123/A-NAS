@@ -7,7 +7,7 @@ import { useState } from "react";
 
 import type { ProjectSummary } from "../../api/client";
 import { useFeedback, useLocalFiles } from "../../app/features";
-import { useEntryOf } from "../../app/localImport";
+import { useEntryOf } from "../../app/localFiles";
 import { fileThumbnailURL, frameURL } from "../../app/media";
 import { useNav } from "../../app/nav";
 import { useObjectURL } from "../../app/resources";

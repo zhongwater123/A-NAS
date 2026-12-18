@@ -21,7 +21,7 @@ import {
   updateSelection,
   updateSettings,
 } from "../api/client";
-import { localImport } from "../app/localImport";
+import { localImport } from "./localImport";
 import { venusUpload } from "./venusUpload";
 import { keys, putWork, type SelectionChange, selected, selectionKey } from "./works";
 
