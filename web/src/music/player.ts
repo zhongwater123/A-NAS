@@ -111,6 +111,7 @@ interface Options {
   ready: boolean;
   onPlayed: (trackId: string) => void;
   onError: (track: Track) => void;
+  onStartBlocked?: () => void;
 }
 
 function load(key: string): Saved | undefined {
@@ -124,7 +125,7 @@ function load(key: string): Saved | undefined {
 
 // usePlayer plays the queue through one audio element that lives as long as
 // the music window, so playback continues while the window is minimized.
-export function usePlayer({ storageKey, tracks, ready, onPlayed, onError }: Options): Player {
+export function usePlayer({ storageKey, tracks, ready, onPlayed, onError, onStartBlocked }: Options): Player {
   const saved = useMemo(() => load(storageKey), [storageKey]);
   const [state, setState] = useState<QueueState>(() =>
     saved ? { ...initialQueue, ...saved, queue: saved.queue, index: saved.index } : initialQueue,
@@ -138,9 +139,11 @@ export function usePlayer({ storageKey, tracks, ready, onPlayed, onError }: Opti
   // The controls below read the latest queue and library without changing identity.
   const stateRef = useRef(state);
   const tracksRef = useRef(tracks);
+  const startBlocked = useRef(onStartBlocked);
   useLayoutEffect(() => {
     stateRef.current = state;
     tracksRef.current = tracks;
+    startBlocked.current = onStartBlocked;
   });
   const loaded = useRef<{ generation: number; id: string; failed?: boolean; releasedOnPause?: boolean }>(undefined);
   const wantPlay = useRef(false);
@@ -195,6 +198,7 @@ export function usePlayer({ storageKey, tracks, ready, onPlayed, onError }: Opti
         if (!(error instanceof DOMException && error.name === "NotSupportedError")) wantPlay.current = false;
         setLoading(false);
         setPlaying(false);
+        if (error instanceof DOMException && error.name === "NotAllowedError") startBlocked.current?.();
       });
   }, [media]);
 

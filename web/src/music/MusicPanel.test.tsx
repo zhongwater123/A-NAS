@@ -590,3 +590,59 @@ describe("MusicPanel", () => {
     expect(openFiles).toHaveBeenCalled();
   });
 });
+
+it("does not report that playback skipped a sole failed song", async () => {
+  const [song] = library;
+  server.use(...musicHandlers({ tracks: [song] }));
+  const audio: HTMLMediaElement[] = [];
+  vi.spyOn(HTMLMediaElement.prototype, "play").mockImplementation(function (this: HTMLMediaElement) {
+    audio.push(this);
+    return Promise.resolve();
+  });
+  render(<MusicPanel userId="user:u1" />);
+  await screen.findByText(song.title);
+  fireEvent.doubleClick(rowOf(song.title));
+  await waitFor(() => expect(audio).toHaveLength(1));
+  fireEvent(audio[0], new Event("error"));
+  expect(await screen.findByText(`无法播放“${song.title}”`, { exact: false })).toHaveTextContent(
+    `无法播放“${song.title}”`,
+  );
+  expect(screen.queryByText(/已跳过/)).not.toBeInTheDocument();
+  expect(within(screen.getByRole("contentinfo", { name: "播放控制" })).getByText(song.title)).toBeInTheDocument();
+});
+
+it("explains a browser-blocked play when no media error comes and permits explicit retry", async () => {
+  const [song] = library;
+  server.use(...musicHandlers({ tracks: [song] }));
+  const play = vi
+    .spyOn(HTMLMediaElement.prototype, "play")
+    .mockRejectedValueOnce(new DOMException("play refused", "NotAllowedError"))
+    .mockResolvedValue(undefined);
+  render(<MusicPanel userId="user:u1" />);
+  await screen.findByText(song.title);
+  fireEvent.doubleClick(rowOf(song.title));
+  expect(await screen.findByText("浏览器阻止了播放，请再次点按播放")).toBeInTheDocument();
+  const controls = within(screen.getByRole("contentinfo", { name: "播放控制" }));
+  expect(controls.getByText(song.title)).toBeInTheDocument();
+  expect(play).toHaveBeenCalledTimes(1);
+  fireEvent.click(controls.getByRole("button", { name: "播放" }));
+  await waitFor(() => expect(play).toHaveBeenCalledTimes(2));
+});
+
+it("ignores a late browser refusal after choosing another song", async () => {
+  let rejectOld: (error: unknown) => void = () => {};
+  const old = new Promise<void>((_resolve, reject) => {
+    rejectOld = reject;
+  });
+  server.use(...musicHandlers({ tracks: library }));
+  const play = vi.spyOn(HTMLMediaElement.prototype, "play").mockReturnValueOnce(old).mockResolvedValue(undefined);
+  render(<MusicPanel userId="user:u1" />);
+  await screen.findByText(library[0].title);
+  fireEvent.doubleClick(rowOf(library[0].title));
+  await waitFor(() => expect(play).toHaveBeenCalledTimes(1));
+  fireEvent.doubleClick(rowOf(library[1].title));
+  await waitFor(() => expect(play).toHaveBeenCalledTimes(2));
+  await act(async () => rejectOld(new DOMException("late refusal", "NotAllowedError")));
+  expect(screen.queryByText("浏览器阻止了播放，请再次点按播放")).not.toBeInTheDocument();
+  expect(within(screen.getByRole("contentinfo", { name: "播放控制" })).getByText(library[1].title)).toBeInTheDocument();
+});

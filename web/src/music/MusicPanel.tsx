@@ -299,9 +299,7 @@ export function MusicPanel({ userId, onOpenFiles }: Props) {
     (track: Track) => {
       toast({
         tone: "error",
-        text: track.transcode
-          ? `无法播放“${track.title}”：设备暂时无法转码这个文件`
-          : `无法播放“${track.title}”，已跳过`,
+        text: track.transcode ? `无法播放“${track.title}”的转码音频` : `无法播放“${track.title}”`,
       });
     },
     [toast],
@@ -312,6 +310,7 @@ export function MusicPanel({ userId, onOpenFiles }: Props) {
     ready: Boolean(library),
     onPlayed,
     onError,
+    onStartBlocked: () => toast({ tone: "error", text: "浏览器阻止了播放，请再次点按播放" }),
   });
 
   const favoriteSet = useMemo(() => new Set(favorites.map((item) => item.trackId)), [favorites]);
