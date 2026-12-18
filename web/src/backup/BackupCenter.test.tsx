@@ -1322,6 +1322,53 @@ describe("BackupCenter", () => {
     });
   });
 
+  it("shows a personal match while the unrelated shared search is pending", async () => {
+    let release = () => {};
+    const hold = new Promise<void>((done) => {
+      release = done;
+    });
+    let ready = false;
+    const match: SnapshotMatch = {
+      path: "文档/账目.docx",
+      name: "账目.docx",
+      kind: "file",
+      inSpace: false,
+      versions: [
+        {
+          snapshotId: nightly.id,
+          snapshotName: nightly.name,
+          origin: "scheduled",
+          createdAt: nightly.createdAt,
+          entryId: plan.id,
+          sizeBytes: 2048,
+          snapshots: 1,
+          oldestAt: nightly.createdAt,
+        },
+      ],
+    };
+    serve();
+    server.use(
+      http.get("/api/v1/spaces/{spaceId}/snapshot-search", async ({ params, response }) => {
+        if (params.spaceId === shared.id) {
+          await hold;
+          return response(200).json({ items: [], truncated: false });
+        }
+        ready = true;
+        return response(200).json({ items: [match], truncated: false });
+      }),
+    );
+    try {
+      const user = userEvent.setup();
+      render(<BackupCenter userId={owner} isAdmin />);
+      await user.click(await screen.findByRole("button", { name: "找回文件" }));
+      await user.type(screen.getByRole("textbox", { name: "在快照中查找" }), "账目");
+      await waitFor(() => expect(ready).toBe(true));
+      await screen.findByRole("link", { name: "下载这个版本的 账目.docx" }, { timeout: 1200 });
+    } finally {
+      release();
+    }
+  });
+
   it("does not report a complete search when one space is unavailable and the other has no match", async () => {
     let sharedOffline = true;
     let personalOffline = false;
@@ -1343,16 +1390,29 @@ describe("BackupCenter", () => {
     expect(screen.queryByText("没有找到“合同”")).toBeNull();
     expect(screen.getByText("在已查找的空间中没有找到“合同”")).toBeTruthy();
 
-    personalOffline = true;
     await user.click(screen.getByRole("button", { name: "重试查找" }));
+    await waitFor(() => expect(searched.filter((id) => id === shared.id)).toHaveLength(2));
+    expect(searched.filter((id) => id === personal.id)).toHaveLength(1);
+    expect(await screen.findByText(/共享空间暂时无法查找/)).toBeTruthy();
+
+    personalOffline = true;
+    await user.type(screen.getByRole("textbox", { name: "在快照中查找" }), "甲");
     expect(await screen.findByRole("alert")).toHaveTextContent("网络连接中断，请检查网络后重试");
     expect(screen.queryByText("没有找到“合同”")).toBeNull();
     personalOffline = false;
     sharedOffline = false;
     await user.click(screen.getByRole("button", { name: "重试查找" }));
-    expect(await screen.findByText("没有找到“合同”")).toBeTruthy();
+    expect(await screen.findByText("没有找到“合同甲”")).toBeTruthy();
     expect(screen.queryByText(/共享空间暂时无法查找/)).toBeNull();
-    expect(searched.sort()).toEqual([personal.id, personal.id, personal.id, shared.id, shared.id, shared.id]);
+    expect(searched.sort()).toEqual([
+      personal.id,
+      personal.id,
+      personal.id,
+      shared.id,
+      shared.id,
+      shared.id,
+      shared.id,
+    ]);
   });
 
   it("does not say all files are present when only the newest snapshots were compared", async () => {
