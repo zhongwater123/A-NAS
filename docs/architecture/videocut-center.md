@@ -155,7 +155,7 @@ internal/videocutcompute/   计算工人的客户端与消息类型
 
 规则在 `.golangci.yml` 的 `videocut-domain`、`videocut-db`、`videocut-app`、`videocut-app-photos`、`videocut-outer`、`videocut-users`，随 `make check` 的 `go-lint` 运行；除 `videocut-users` 外，测试文件不受约束（`app` 的测试会用 `external` 的替身）。`internal/photos` 放行的是 `app` 的 `draftops.go`、`editing.go`、`editjobs.go`、`ports.go`、`projects.go`、`render.go`、`steps.go`；拆层后 `domain` 已不引用它。
 
-**网页**：只有 `api/` 调后端，类型来自生成的 `api.generated.ts`；桌面判断要不要显示剪辑中心的 `videoCutEnabled` 也在 `api/`（`status.ts`，单独一个小文件，因为桌面一开始就加载它）。`lib/` 引用 `api/` 只能是 `import type`，也不引用 React（Oxlint 的 `no-restricted-imports`）。规则看的是写出来的导入路径，分不出 `../../api` 指向剪辑的 `api/` 还是全站的 `src/api/`，所以对 `lib/` 里任何层级、指向这两个 `api/` 的相对导入都只放行类型。页面现在还直接引用 `api/`，“页面层不直接调接口”的检查等新界面把调用挪进 `app/` 后再加。
+**网页**：只有 `api/` 调后端，类型来自生成的 `api.generated.ts`；桌面判断要不要显示剪辑中心的 `videoCutEnabled` 也在 `api/`（`status.ts`，单独一个小文件，因为桌面一开始就加载它）。`lib/` 引用 `api/` 只能是 `import type`，也不引用 React（Oxlint 的 `no-restricted-imports`）。规则看的是写出来的导入路径，分不出 `../../api` 指向剪辑的 `api/` 还是全站的 `src/api/`，所以对 `lib/` 里任何层级、指向这两个 `api/` 的相对导入都只放行类型。页面与 `ui/` 也只能从这两个 `api/` 取类型（[#690](https://github.com/zhongwater123/A-NAS/issues/690) 起，同一条规则写在 `src/videocut/screens/**`、`src/videocut/ui/**` 上），调接口只经 `app/` 的 hook。按 MVVM 重新分层、新增 `model/` 的方案见[网页的 MVVM 分层](videocut-web-layers.md)（draft，[#1272](https://github.com/zhongwater123/A-NAS/issues/1272)）。
 
 **算法（Python）**：`algo/` 只引用标准库、NumPy 和自己，`ops/` 不引用 `worker.py`，由 `ai/tests/test_videocut_layers.py` 检查。
 
@@ -809,6 +809,8 @@ web/src/videocut/
 ```
 
 依赖只能向下：`screens/` 用 `app/`、`ui/`、`lib/`；`app/` 用 `api/`、`lib/`。`screens/`、`ui/` 直接 import `api/` 时，由 Oxlint 的 `no-restricted-imports` 拦下。
+
+这是现在的结构。[#1272](https://github.com/zhongwater123/A-NAS/issues/1272) 要把它改成 MVVM：`ui/` 成为只给页面用的组件库，`app/` 只做 ViewModel（状态、命令、事件）、不再直接弹 toast，新增 `model/` 接手请求、缓存与冲突处理；方案、逐文件迁移与依赖规则见[网页的 MVVM 分层](videocut-web-layers.md)（draft，评审通过后开发，落地时改写本节）。
 
 **外壳**：窗口只记一个路由，在开始页，或者打开了哪个项目。打开项目后进哪个页面、成片页显示哪种状态（生成中、失败、正常、导出中），由服务端的项目状态按[作品状态机](../specs/venus.md#作品状态机)决定，对应关系只写在 `lib/` 的一个纯函数里；页面自己不跳转，只调 `useNav` 的“回开始页”“打开项目”。
 
