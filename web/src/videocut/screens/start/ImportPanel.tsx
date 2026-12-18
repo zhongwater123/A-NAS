@@ -8,14 +8,16 @@ import { type DragEvent, useEffect, useMemo, useRef, useState } from "react";
 import { carriesFiles, chooseFiles, pickedFromDrop, pickedFromInput } from "../../../lib/pickedFiles";
 import { isIOS } from "../../../lib/touch";
 import type { Project } from "../../api/client";
+import { failureOf } from "../../app/announce";
 import { leavePanel, useLocalImport } from "../../app/features";
 import { type Added, ListEmptied, type LocalEntry, projectFileKey } from "../../app/localImport";
 import { useNav } from "../../app/nav";
-import { isGone, limitText, useWork } from "../../app/works";
+import { isGone, useWork } from "../../app/works";
 import { daysName } from "../../lib/days";
 import { ACCEPT } from "../../lib/localRead";
 import { editable } from "../../lib/pages";
 import { clock } from "../../lib/time";
+import { limitText } from "../../ui/errors";
 import { messages } from "../../ui/messages";
 import { useToast } from "../../ui/Toast";
 import styles from "./start.module.css";
@@ -226,7 +228,7 @@ function FileList({
       // Every file was taken off while it was made: the list is empty, as
       // asked. A limit, as the projects a member keeps, is said as it is.
       (error: unknown) => {
-        if (!(error instanceof ListEmptied)) toast(limitText(error) ?? messages.createFailed);
+        if (!(error instanceof ListEmptied)) toast(limitText(failureOf(error)) ?? messages.createFailed);
       },
     );
   };

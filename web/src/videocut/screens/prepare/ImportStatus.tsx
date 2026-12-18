@@ -13,6 +13,7 @@ import { useProjectFiles, useUpload } from "../../app/features";
 import { ACCEPT } from "../../lib/localRead";
 import { editable as isEditable, waitsForUploadSlot } from "../../lib/pages";
 import { ConfirmDialog } from "../../ui/ConfirmDialog";
+import { uploadFailureText } from "../../ui/errors";
 import { messages } from "../../ui/messages";
 import { useToast } from "../../ui/Toast";
 import styles from "./prepare.module.css";
@@ -119,7 +120,7 @@ export function ImportStatus({ work }: { work: Project }) {
           )}
           {uploadBlocked && <span className={styles.muted}>{messages.uploadBusy}</span>}
           {upload.state?.failure && (
-            <span className={styles.muted}>{messages.uploadFailure(upload.state.failure)}</span>
+            <span className={styles.muted}>{messages.uploadFailure(uploadFailureText(upload.state.failure))}</span>
           )}
         </p>
       ) : (

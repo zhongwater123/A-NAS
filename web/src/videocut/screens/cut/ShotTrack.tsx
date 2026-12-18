@@ -24,12 +24,12 @@ import { useEditor } from "../../app/editor";
 import { useSongStructure, useTimeline } from "../../app/features";
 import { useFootageHost, useLocalFootage } from "../../app/localFootage";
 import { frameURL } from "../../app/media";
-import { partName } from "../../app/parts";
 import { shotAt } from "../../app/player";
 import { trackPick } from "../../app/track";
 import { clock, duration } from "../../lib/time";
 import { messages } from "../../ui/messages";
 import { DragPartsHint, PartChips } from "./PartOverview";
+import { partName } from "./partName";
 import styles from "./tracks.module.css";
 
 // A drag stops just short of the part's end, so the playhead stays in it.

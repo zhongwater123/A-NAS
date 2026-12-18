@@ -5,14 +5,10 @@
 // alone to write, from the project's state.
 import { createContext, type ReactNode, useCallback, useContext, useState, useSyncExternalStore } from "react";
 
-import { APIError } from "../../api/client";
-import { errorText } from "../../api/errorMessages";
 import { requestKey } from "../../api/requestKey";
 import type { AssistantReply } from "../api/client";
 import type { CutMode } from "../lib/pages";
-import { forMember } from "../lib/words";
-import { messages } from "../ui/messages";
-import { useToast } from "../ui/Toast";
+import { type Failure, failureOf, type Refusal, useAnnounce } from "./announce";
 
 // The inspector's two tabs once the film is made (M8-1): 助手 and 分镜.
 export type InspectorTab = "assistant" | "shot";
@@ -20,7 +16,8 @@ export type InspectorTab = "assistant" | "shot";
 // One line of the conversation with the assistant (M8): what the member sent
 // (slot is the shot asked about: the selected one, or the one under the
 // playhead when it was sent), and what came back: a reply, or why
-// none came (failed, the sentence to show). It is the page's, not the
+// none came (failed: timed out, the search out of reach, or failed otherwise;
+// the View says it). It is the page's, not the
 // assistant panel's, so turning to 分镜 and back loses nothing, and it goes
 // when the member leaves the page. A reply keeps the member's 赞 or 踩 as
 // the server took it (M8-7); a 踩 is sent only with its reasons (提交).
@@ -28,7 +25,10 @@ export type InspectorTab = "assistant" | "shot";
 export type ChatEntry =
   | { from: "member"; text: string; slot?: number }
   | { from: "assistant"; reply: AssistantReply; rating?: "up" | "down" }
-  | { from: "assistant"; failed: string };
+  | { from: "assistant"; failed: ChatFailure };
+
+/** Why the assistant's reply did not come (M8-1, #952 P2-2). */
+export type ChatFailure = "timeout" | "searchUnavailable" | "failed";
 
 /** Whether the assistant's reply to the last sentence is still awaited. */
 export const awaitingReply = (state: CutState) => state.chat.at(-1)?.from === "member";
@@ -114,41 +114,35 @@ export function createCutStore(initial: Partial<CutState> = {}): CutStore {
 export const select = (slot: number | null): Partial<CutState> =>
   slot === null ? { selectedSlot: null, inspectorTab: "assistant" } : { selectedSlot: slot, inspectorTab: "shot" };
 
-// refusal is what the member is told when a change to the work is held back
-// (while one is being made, whenever the film is not there to edit, and
-// always for the sample), or undefined when it may go ahead.
-export const refusal = (state: CutState): string | undefined =>
+// refusal is why a change to the work is held back (while one is being
+// made, whenever the film is not there to edit, and always for the sample),
+// or undefined when it may go ahead.
+export const refusal = (state: CutState): Refusal | undefined =>
   state.busy
-    ? messages.busy
+    ? "busy"
     : state.sample
-      ? messages.sampleReadOnly
+      ? "sample"
       : state.mode === "ready"
         ? undefined
         : state.mode === "exporting"
-          ? messages.readOnly
-          : messages.notMade;
+          ? "readOnly"
+          : "notMade";
 
 // readOnly is whether changes to the work are held back.
 export const readOnly = (state: CutState) => refusal(state) !== undefined;
 
-// failureText is what a change that failed says: an edit the server refused
-// (edit_refused, 422) in the server's words, as the contract has it, such as
-// 这段素材已经在成片里了 (M7-4, #952 P2-4); anything else as errors are.
-const failureText = (error: unknown) =>
-  (error instanceof APIError && error.code === "edit_refused" && forMember(error.message)) ||
-  errorText(error, "videocut");
-
-// useLocked runs one change to the work under the page's lock: refused, with
-// a toast, while readOnly holds; locked while it runs; a failure is told by
-// a toast after failed has had its say. It answers whether the change was made.
+// useLocked runs one change to the work under the page's lock: refused,
+// and said so, while readOnly holds; locked while it runs; a failure is said
+// after failed has had its say (an edit the server refused, in the server's
+// words: ui/errors.ts). It answers whether the change was made.
 export function useLocked() {
   const store = useCutStore();
-  const toast = useToast();
+  const announce = useAnnounce();
   return useCallback(
-    async (change: () => Promise<void>, failed?: (error: unknown) => Promise<void>): Promise<boolean> => {
+    async (change: () => Promise<void>, failed?: (failure: Failure) => Promise<void>): Promise<boolean> => {
       const refused = refusal(store.get());
       if (refused) {
-        toast(refused);
+        announce({ kind: "refused", reason: refused });
         return false;
       }
       store.set({ busy: true });
@@ -156,14 +150,15 @@ export function useLocked() {
         await change();
         return true;
       } catch (error) {
-        await failed?.(error);
-        toast(failureText(error));
+        const failure = failureOf(error);
+        await failed?.(failure);
+        announce({ kind: "failed", failure });
         return false;
       } finally {
         store.set({ busy: false });
       }
     },
-    [store, toast],
+    [store, announce],
   );
 }
 

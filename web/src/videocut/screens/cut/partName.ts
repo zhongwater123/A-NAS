@@ -3,8 +3,8 @@
 // section comes more than once. Sections stay with the places when parts
 // are reordered, so the names do too; the content word the timeline also
 // keeps (VideoCutPart.label) is no longer shown.
-import type { Timeline } from "../api/client";
-import { messages } from "../ui/messages";
+import type { Timeline } from "../../api/client";
+import { messages } from "../../ui/messages";
 
 type Placed = Pick<Timeline["parts"][number], "index" | "section">;
 

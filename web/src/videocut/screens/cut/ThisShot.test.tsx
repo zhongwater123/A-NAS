@@ -14,7 +14,7 @@ import { keys } from "../../app/works";
 import { VenusFake } from "../../mocks/fake";
 import { videocutHandlers } from "../../mocks/handlers";
 import { messages } from "../../ui/messages";
-import { ToastProvider } from "../../ui/Toast";
+import { VenusProviders } from "../../VenusProviders";
 import { VideoCutPanel } from "../../VideoCutPanel";
 import { ThisShot } from "./ThisShot";
 
@@ -126,11 +126,11 @@ describe("分镜: replacing a shot with a candidate (M7-1)", () => {
     client.setQueryData(keys.timeline(workId), fake.timeline(workId));
     render(
       <QueryClientProvider client={client}>
-        <ToastProvider>
+        <VenusProviders>
           <CutProvider store={createCutStore({ mode: "exporting" })}>
             <ThisShot workId={workId} slot={2} />
           </CutProvider>
-        </ToastProvider>
+        </VenusProviders>
       </QueryClientProvider>,
     );
     const panel = screen.getByRole("region", { name: "分镜" });

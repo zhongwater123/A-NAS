@@ -24,11 +24,40 @@ const REPORT_EVERY = 15_000;
 const CONFIRMED_FOR = 70_000;
 const TRY_AGAIN = 5_000;
 
+// The transfer center's name for Venus's uploads (#780), in the View's
+// words: the window sets it as it mounts (app/'s useUploadLabel), before any
+// upload, which only a window starts (docs/specs/videocut-web-layers.md, D1).
+let label = "";
+/** Names Venus's batches in the transfer center from now on. */
+export function setUploadLabel(text: string) {
+  label = text;
+}
+/** The name Venus's batches take in the transfer center. */
+export const uploadLabel = () => label;
+
+/** Why the photo library's part stopped: no personal library, canceled, or refused or failed. */
+export type StopReason = "noLibrary" | "canceled" | "failed";
+
 /**
  * A failure of the photo library's part that trying again would not mend:
- * the member canceled the upload, or the library refused or failed it.
+ * the member canceled the upload, or the library refused or failed it. Its
+ * message is the library's own words, when it gave some; the View says the
+ * reason (ui/errors.ts).
  */
-export class UploadStopped extends Error {}
+export class UploadStopped extends Error {
+  constructor(
+    readonly reason: StopReason,
+    detail = "",
+  ) {
+    super(detail);
+  }
+}
+
+/** Why the last try of an upload failed: the library's reason, if it stopped, and the words of what failed. */
+export interface UploadFailure {
+  reason?: StopReason;
+  message: string;
+}
 
 // lasting says whether trying again would fail the same way: a refusal
 // (4xx but an ended session, a timeout or too many requests), or
@@ -51,7 +80,7 @@ const gone = (error: unknown) =>
 // mend it.
 const fromAlbum = (error: unknown) =>
   error instanceof APIError && (error.status === 404 || error.status === 409)
-    ? new UploadStopped(error.message)
+    ? new UploadStopped("failed", error.message)
     : error;
 
 /** The photo library's uploads, as Venus needs them. */
@@ -96,7 +125,7 @@ export interface UploadState {
   // Selected files this tab does not have (chosen again after a reload).
   missing: number;
   // Why the last try failed, until one succeeds.
-  failure?: string;
+  failure?: UploadFailure;
   // The upload stopped on that failure: resume starts it again.
   stopped?: boolean;
   stalled?: boolean;
@@ -155,7 +184,9 @@ export function createVenusUpload({
         });
       });
     }
-    return new Map(files.map((file) => [file, sending.get(file) ?? Promise.reject(new UploadStopped("not queued"))]));
+    return new Map(
+      files.map((file) => [file, sending.get(file) ?? Promise.reject(new UploadStopped("failed", "not queued"))]),
+    );
   };
   let snapshot: Readonly<Record<string, UploadState>> = {};
   const listeners = new Set<() => void>();
@@ -213,7 +244,10 @@ export function createVenusUpload({
 
   const fail = (job: Job, error: unknown) => {
     if (!current(job)) return;
-    job.state.failure = error instanceof Error ? error.message : String(error);
+    job.state.failure =
+      error instanceof UploadStopped
+        ? { reason: error.reason, message: error.message }
+        : { message: error instanceof Error ? error.message : String(error) };
     // A project that went on or went away needs nothing more from this tab.
     if (gone(error)) return abandon(job, error instanceof APIError && error.status === 404);
     if (lasting(error)) {

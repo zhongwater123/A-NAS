@@ -4,8 +4,7 @@
 // transfer queue (tus, resumable) as one batch, each answered with the video it became.
 import { listPhotoLibraries, matchPhotoAssets, photoDestination, waitForPhotoUpload } from "../../photos/api";
 import { type Hold, type LocalUpload, transferStore } from "../../transfers/store";
-import { messages } from "../ui/messages";
-import { type Album, UploadStopped } from "./venusUpload";
+import { type Album, UploadStopped, uploadLabel } from "./venusUpload";
 
 // The member's own library, the private one not viewed for someone else.
 // It is asked each time rather than kept: a tab signed in again may be
@@ -13,7 +12,7 @@ import { type Album, UploadStopped } from "./venusUpload";
 // nothing.
 async function personalLibrary() {
   const own = (await listPhotoLibraries()).find((library) => library.kind === "private" && !library.viewing);
-  if (!own) throw new UploadStopped(messages.noLibrary);
+  if (!own) throw new UploadStopped("noLibrary");
   return own.id;
 }
 
@@ -121,7 +120,7 @@ export const photoAlbum: Album = {
           spaceKind: "private",
           folders: [],
           parentId: "",
-          label: messages.uploadLabel,
+          label: uploadLabel(),
           destination: {
             ...photoDestination(libraryId, { reuse: true, venusProject: id }),
             ...scope,
@@ -146,14 +145,11 @@ export const photoAlbum: Album = {
         const sent = entry.key ? await transferStore.settled(entry.key) : undefined;
         // Canceled, failed or gone from the queue: trying again would only queue it again.
         if (sent?.phase !== "completed" || !sent.transferId)
-          throw new UploadStopped(
-            sent?.phase === "canceled" || entry.withdrawn ? messages.uploadCanceled : messages.uploadFailed,
-          );
+          throw new UploadStopped(sent?.phase === "canceled" || entry.withdrawn ? "canceled" : "failed");
         const status = await waitForPhotoUpload(sent.transferId);
         // A terminal album result no longer needs the bytes' resumable URL.
         void sent.forgetResume?.().catch(() => undefined);
-        if (status.state !== "done" || !status.assetId)
-          throw new UploadStopped(status.error?.message || messages.uploadFailed);
+        if (status.state !== "done" || !status.assetId) throw new UploadStopped("failed", status.error?.message);
         return status.assetId;
       } finally {
         if (entry.key) pausedForVenus.delete(entry.key);

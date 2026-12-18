@@ -472,7 +472,11 @@ describe("the desktop's Venus upload", () => {
     upload.setAlbum(album);
     upload.start(project);
     await vi.waitFor(() =>
-      expect(upload.getSnapshot()[project.id]).toMatchObject({ stopped: true, failure: "canceled", given: 0 }),
+      expect(upload.getSnapshot()[project.id]).toMatchObject({
+        stopped: true,
+        failure: { reason: "canceled" },
+        given: 0,
+      }),
     );
     const reports = calls.report.mock.calls.length;
     await new Promise((wait) => setTimeout(wait, 100));
@@ -494,7 +498,7 @@ describe("the desktop's Venus upload", () => {
     const upload = venus(entries, calls, 30_000, 60_000);
     upload.setAlbum(album);
     upload.start(project);
-    await vi.waitFor(() => expect(upload.getSnapshot()[project.id]?.failure).toBe("Failed to fetch"));
+    await vi.waitFor(() => expect(upload.getSnapshot()[project.id]?.failure?.message).toBe("Failed to fetch"));
     fake.remove(project.id);
     window.dispatchEvent(new Event("online"));
     await vi.waitFor(() => expect(upload.getSnapshot()[project.id]).toBeUndefined());
@@ -515,7 +519,7 @@ describe("the desktop's Venus upload", () => {
     const upload = venus(entries, calls, 20);
     upload.setAlbum(album);
     upload.start(project);
-    await vi.waitFor(() => expect(upload.getSnapshot()[project.id]?.failure).toBe("authentication_required"));
+    await vi.waitFor(() => expect(upload.getSnapshot()[project.id]?.failure?.message).toBe("authentication_required"));
     expect(upload.getSnapshot()[project.id]?.stopped).toBeUndefined();
     // Signed in again: the transfer queue finishes the file, and it is given.
     signedOut = false;
@@ -561,7 +565,10 @@ describe("the desktop's Venus upload", () => {
     upload.setAlbum(album);
     upload.start(project);
     await vi.waitFor(() =>
-      expect(upload.getSnapshot()[project.id]).toMatchObject({ stopped: true, failure: "upload gone" }),
+      expect(upload.getSnapshot()[project.id]).toMatchObject({
+        stopped: true,
+        failure: { reason: "failed", message: "upload gone" },
+      }),
     );
   });
 

@@ -24,12 +24,10 @@
 import { type QueryClient, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useSyncExternalStore } from "react";
 
-import { errorText } from "../../api/errorMessages";
 import { requestKey } from "../../api/requestKey";
 import { addFootage, listImported, type ProjectAsset, type Timeline } from "../api/client";
-import { messages } from "../ui/messages";
-import { useToast } from "../ui/Toast";
 import { photoAlbum } from "./album";
+import { type Announce, failureOf, useAnnounce } from "./announce";
 import { type CutStore, useCutStore } from "./cutStore";
 import { useEditor } from "./editor";
 import { perPage } from "./resources";
@@ -68,7 +66,7 @@ interface Waiting {
 interface Host {
   workId: string;
   client: QueryClient;
-  toast: (text: string) => void;
+  announce: Announce;
   place: (slot: number, assetId: string) => Promise<boolean>;
 }
 
@@ -145,7 +143,7 @@ function createFootage(store: CutStore) {
   const interrupt = (which: Waiting[]) => {
     const uploading = which.filter((job) => !job.ended && job.phase === "uploading");
     for (const job of uploading) end(job);
-    if (uploading.length) host?.toast(messages.footageInterrupted);
+    if (uploading.length) host?.announce({ kind: "footageInterrupted" });
   };
 
   // A network gone down stops the uploads under way (PRD M7-4: 中途断网).
@@ -172,7 +170,7 @@ function createFootage(store: CutStore) {
     if (job.ended || !host) return;
     if (shotOf(job.slot) !== job.was) {
       end(job);
-      return host.toast(messages.footageKept(job.slot));
+      return host.announce({ kind: "footageKept", slot: job.slot });
     }
     await host.place(job.slot, assetId);
     end(job);
@@ -203,7 +201,7 @@ function createFootage(store: CutStore) {
     } catch (error) {
       if (job.ended) return;
       end(job);
-      return host?.toast(errorText(error, "videocut"));
+      return host?.announce({ kind: "failed", failure: failureOf(error) });
     }
     if (job.ended) return;
     // Given: the upload is done, and nothing is left to cancel. The page's
@@ -229,7 +227,7 @@ function createFootage(store: CutStore) {
         const analysis = videos.find((video) => video.assetId === job.assetId)?.analysis;
         if (analysis === "skipped") {
           end(job);
-          host?.toast(messages.skipped(1));
+          host?.announce({ kind: "skipped", count: 1 });
         } else if (analysis === "done") queue(job, job.assetId);
       }
     },
@@ -268,17 +266,17 @@ const footageOf = perPage(createFootage);
 /**
  * The page's waiting for videos from this computer, for the shot track,
  * which lives as long as the made film does: it gives the waiting the page's
- * client, toast and useEditor, and when it goes, so does the waiting.
+ * client, announcements and useEditor, and when it goes, so does the waiting.
  */
 export function useFootageHost(workId: string) {
   const store = useCutStore();
   const client = useQueryClient();
-  const toast = useToast();
+  const announce = useAnnounce();
   const { placeUploaded } = useEditor(workId);
   const footage = footageOf(store);
   // Bound after each draw, so the latest is used; bound again after a
   // StrictMode remount, whose cleanup left.
-  useEffect(() => footage.bind({ workId, client, toast, place: placeUploaded }));
+  useEffect(() => footage.bind({ workId, client, announce, place: placeUploaded }));
   useEffect(() => () => footage.leave(), [footage]);
   // While a video is analysed, the project's videos are read every
   // footageTiming.poll, in the cache 已导入素材 reads (so the dialog lists it

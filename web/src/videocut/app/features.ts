@@ -6,7 +6,6 @@ import { type QueryClient, useMutation, useQuery, useQueryClient } from "@tansta
 import { useCallback, useEffect, useSyncExternalStore } from "react";
 
 import { APIError } from "../../api/client";
-import { errorText } from "../../api/errorMessages";
 import { requestKey } from "../../api/requestKey";
 import { transferStore } from "../../transfers/store";
 import {
@@ -34,9 +33,8 @@ import {
   updateSettings,
   warmConversation,
 } from "../api/client";
-import { messages } from "../ui/messages";
-import { useToast } from "../ui/Toast";
-import { heldUpload, photoAlbum } from "./album";
+import { heldUpload, photoAlbum, type UploadHold } from "./album";
+import { failureOf, useAnnounce } from "./announce";
 import { awaitingReply, type ChatEntry, noHistory, useCut, useCutStore, useLocked } from "./cutStore";
 import {
   type LocalImport,
@@ -46,17 +44,26 @@ import {
   ResumeSelectionChanged,
   useEntryOf,
 } from "./localImport";
-import { downloadTold } from "./media";
+import { downloadFilm } from "./media";
 import { useNav } from "./nav";
 import { usePageLeave } from "./resources";
 import { useShown } from "./shown";
 import { exportedKey, workTold } from "./told";
 import { exportEnded, exportStarted, trackSearch, trackShot } from "./track";
-import { venusUpload } from "./venusUpload";
+import { setUploadLabel, type UploadFailure, venusUpload } from "./venusUpload";
 import { keys, type SelectionChange, selected, selectionKey, useSetWork } from "./works";
 
 // The desktop's Venus upload goes to the member's photo library (#780).
 venusUpload.setAlbum(photoAlbum);
+
+/**
+ * The name Venus's uploads have in the transfer center, in the View's words:
+ * the window gives it as it mounts, before any upload, which only a window
+ * starts (docs/specs/videocut-web-layers.md, D1).
+ */
+export function useUploadLabel(label: string) {
+  useEffect(() => setUploadLabel(label), [label]);
+}
 
 /** The songs, aspects and styles a film can take (M4). */
 export const useCatalog = () =>
@@ -132,19 +139,19 @@ function preparationSettled(client: QueryClient, workId: string) {
 }
 
 /**
- * say runs a request the page fires and forgets: a refusal is said here, in
- * api/errorMessages.ts's words, never thrown at the page, which hears
- * undefined for it. The same function while the page is.
+ * say runs a request the page fires and forgets: a refusal is said here (the
+ * announcement failed, in api/errorMessages.ts's words), never thrown at the
+ * page, which hears undefined for it. The same function while the page is.
  */
 function useSay() {
-  const toast = useToast();
+  const announce = useAnnounce();
   return useCallback(
     <T>(run: Promise<T>): Promise<T | undefined> =>
       run.catch((error: unknown) => {
-        toast(errorText(error, "videocut"));
+        announce({ kind: "failed", failure: failureOf(error) });
         return undefined;
       }),
-    [toast],
+    [announce],
   );
 }
 
@@ -294,21 +301,41 @@ const subscribeUploads = (listener: () => void) => {
   };
 };
 
+/** Why an upload does not move: what holds it, or the failure it keeps trying again after. */
+export type UploadStall = { held: UploadHold } | { failure: UploadFailure };
+
+// The last stall read, kept so that useSyncExternalStore sees the same
+// object while it has not changed.
+let lastStall: UploadStall | undefined;
+const sameStall = (stall: UploadStall | undefined) => {
+  if (
+    stall &&
+    lastStall &&
+    ("held" in stall
+      ? "held" in lastStall && lastStall.held === stall.held
+      : "failure" in lastStall && lastStall.failure === stall.failure)
+  ) {
+    return lastStall;
+  }
+  lastStall = stall;
+  return stall;
+};
+
 /**
- * Why this tab's upload of a project does not move, in words: the transfer
- * queue holds it (a full or missing volume, no network, an ended session),
- * the member paused it, or the library or project keeps failing and it
- * tries again. Undefined while it moves, or once it stopped on a failure
- * the member mends from the prepare page (#719 review). It goes on
- * reporting meanwhile: the server leaves it uploading.
+ * Why this tab's upload of a project does not move: the transfer queue holds
+ * it (a full or missing volume, no network, an ended session), the member
+ * paused it, or the library or project keeps failing and it tries again.
+ * Undefined while it moves, or once it stopped on a failure the member mends
+ * from the prepare page (#719 review). It goes on reporting meanwhile: the
+ * server leaves it uploading. The View says it (UploadStallBanner.tsx).
  */
-export function useUploadStall(workId: string): string | undefined {
+export function useUploadStall(workId: string): UploadStall | undefined {
   return useSyncExternalStore(subscribeUploads, () => {
     const state = venusUpload.getSnapshot()[workId];
     if (!state || state.stopped) return undefined;
     const held = heldUpload(venusUpload.left(workId), workId);
-    if (held) return messages.uploadHeld[held];
-    return state.failure ? messages.uploadRetrying(state.failure) : undefined;
+    if (held) return sameStall({ held });
+    return state.failure ? sameStall({ failure: state.failure }) : undefined;
   });
 }
 
@@ -342,7 +369,7 @@ async function repeatUploadAdmission(admit: (key: string) => Promise<Project>) {
  * 重新选择文件继续), and the upload with it, with the files this tab has.
  */
 export function useUpload(work: Project) {
-  const toast = useToast();
+  const announce = useAnnounce();
   const uploads = useSyncExternalStore(venusUpload.subscribe, venusUpload.getSnapshot);
   const client = useQueryClient();
   const setWork = useSetWork();
@@ -358,22 +385,21 @@ export function useUpload(work: Project) {
         ),
       ),
     onError(error) {
-      if (error instanceof ResumeSelectionChanged) {
-        toast(messages.resumeSelectionChanged);
-        return;
-      }
-      toast(
-        error instanceof APIError && error.code === "nothing_selected"
-          ? messages.resumeNeedsOriginal
-          : errorText(error, "videocut"),
-      );
+      if (error instanceof ResumeSelectionChanged) return announce({ kind: "resumeSelectionChanged" });
+      const failure = failureOf(error);
+      announce(failure.code === "nothing_selected" ? { kind: "resumeNeedsOriginal" } : { kind: "failed", failure });
     },
     onSuccess({ project, added, failed, skipped }) {
-      if (added.format) toast(messages.skippedFormat(added.format));
-      if (added.tooLarge) toast(messages.skippedLarge(added.tooLarge));
-      if (added.overLimit) toast(messages.reachedLimit(added.overLimit));
-      if (failed) toast(messages.resumeExtraUnreadable(failed));
-      if (skipped) toast(messages.resumeSkipped(skipped));
+      if (added.format || added.tooLarge || added.overLimit || failed || skipped) {
+        announce({
+          kind: "filesSkipped",
+          format: added.format,
+          tooLarge: added.tooLarge,
+          overLimit: added.overLimit,
+          unreadable: failed,
+          skipped,
+        });
+      }
       setWork(uploadAfter(project));
     },
   });
@@ -407,7 +433,7 @@ export function useLocalAnswers(store: LocalImport = localImport) {
  */
 export function useLocalImport() {
   const { creating, entries, panel, panelVersion } = useLocalFiles();
-  const toast = useToast();
+  const announce = useAnnounce();
   const setWork = useSetWork();
   const client = useQueryClient();
   const afterSkip = useAfterSkip();
@@ -444,7 +470,7 @@ export function useLocalImport() {
         afterSkip(panel, await localImport.skip(panel, fileId, key));
       } catch (error) {
         const pastImport = isPastImport(error);
-        if (isCurrent()) toast(pastImport ? messages.removeTooLate : messages.removeFailed);
+        if (isCurrent()) announce({ kind: "removeFailed", tooLate: pastImport });
         if (!pastImport) return;
         await client.invalidateQueries({ queryKey: keys.work(panel) });
       }
@@ -616,7 +642,7 @@ export const ASSISTANT_TIMEOUT = 30_000;
  */
 export function useAssistant(workId: string) {
   const store = useCutStore();
-  const toast = useToast();
+  const announce = useAnnounce();
   const mutation = useMutation({
     mutationFn: async ({ text, slot }: { text: string; slot?: number }) => {
       if (awaitingReply(store.get())) throw new Error("a reply is awaited");
@@ -634,11 +660,7 @@ export function useAssistant(workId: string) {
         const down = error instanceof APIError && error.status === 503;
         add({
           from: "assistant",
-          failed: given.signal.aborted
-            ? messages.chat.timeout
-            : down
-              ? messages.chat.searchUnavailable
-              : messages.chat.failed,
+          failed: given.signal.aborted ? "timeout" : down ? "searchUnavailable" : "failed",
         });
         // The page's events say a 503 apart too (#980 review).
         searched({ failed: given.signal.aborted ? "timeout" : down ? "unavailable" : "error" });
@@ -653,7 +675,7 @@ export function useAssistant(workId: string) {
       try {
         await rateReply(workId, messageId, rating);
       } catch (error) {
-        toast(errorText(error, "videocut"));
+        announce({ kind: "failed", failure: failureOf(error) });
         return false;
       }
       const rated = (entry: ChatEntry): ChatEntry => {
@@ -666,7 +688,7 @@ export function useAssistant(workId: string) {
       store.set({ chat: store.get().chat.map(rated) });
       return true;
     },
-    [workId, store, toast],
+    [workId, store, announce],
   );
   return { send: mutation.mutateAsync, sending: mutation.isPending, rate };
 }
@@ -680,12 +702,12 @@ export function useAssistant(workId: string) {
  * The sample's film is rendered in advance (the contract's exportVideoCutFilm):
  * its export changes nothing and locks nothing, so it is not held back as
  * the sample's edits are; the download starts at once, and the toast offers
- * it again, as after any export (app/events.ts).
+ * it again, as after any export (app/workAnnouncements.ts).
  * A work exported and not changed since answers exported, its film not
  * rendered again (the user's decision of 12-11): it downloads at once too,
  * its export.start and export.done marked reused. A film made on another
  * device since the page last read the work is downloaded and kept done here
- * alone. It is told before the page has it, so useWorkEvents does not download
+ * alone. It is told before the page has it, so useWorkAnnouncements does not download
  * it again and useTracking keeps no second export.done for it.
  * start answers whether the export started; a refusal is told here, never
  * thrown. It stays the same function while the page does.
@@ -693,7 +715,7 @@ export function useAssistant(workId: string) {
 export function useExport(workId: string) {
   const locked = useLocked();
   const store = useCutStore();
-  const toast = useToast();
+  const announce = useAnnounce();
   const setWork = useSetWork();
   const client = useQueryClient();
   const start = useCallback(async () => {
@@ -702,7 +724,8 @@ export function useExport(workId: string) {
       const exportedAt = made.film?.exportedAt;
       const size = made.film?.size;
       if (exportedAt) workTold.remember([exportedKey(workId, exportedAt)]);
-      downloadTold(toast, workId, size);
+      downloadFilm(workId);
+      announce({ kind: "exported", workId, size });
       const mark = reused ? { reused } : {};
       exportStarted(workId, mark);
       exportEnded(workId, "export.done", { bytes: size, ...mark }, exportedAt);
@@ -712,7 +735,7 @@ export function useExport(workId: string) {
       try {
         sample = await exportFilm(workId);
       } catch (error) {
-        toast(errorText(error, "videocut"));
+        announce({ kind: "failed", failure: failureOf(error) });
         return false;
       }
       download(sample, false);
@@ -733,7 +756,7 @@ export function useExport(workId: string) {
       setWork(answer);
       await client.invalidateQueries({ queryKey: keys.works });
     });
-  }, [locked, store, toast, setWork, client, workId]);
+  }, [locked, store, announce, setWork, client, workId]);
   return { start };
 }
 
@@ -750,7 +773,7 @@ export function useExport(workId: string) {
 export function useRefresh(workId: string) {
   const client = useQueryClient();
   const store = useCutStore();
-  const toast = useToast();
+  const announce = useAnnounce();
   const refresh = useCallback(async () => {
     const { reloads } = store.get();
     store.set({ history: noHistory, reloads: reloads + 1 });
@@ -764,9 +787,9 @@ export function useRefresh(workId: string) {
     ]);
     // Done once the timeline is read again: only then is it said, and kept (app/track.ts).
     if (client.getQueryState(keys.timeline(workId))?.status !== "success") return;
-    toast(messages.refreshed);
+    announce({ kind: "refreshed" });
     trackShot(workId, "refresh");
-  }, [client, store, toast, workId]);
+  }, [client, store, announce, workId]);
   return { refresh: () => void refresh() };
 }
 

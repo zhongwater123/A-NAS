@@ -144,6 +144,29 @@
           }
         ]
       }
+    },
+    {
+      // ui/errors.ts says a failure in words: the one file of videocut/ui/ that takes the site's error words
+      // (src/api/errorMessages.ts, a table that sends no request). As a later override it takes the place of the
+      // rule above for this file.
+      "files": ["src/videocut/ui/errors.ts"],
+      "rules": {
+        "no-restricted-imports": [
+          "error",
+          {
+            "patterns": [
+              {
+                "group": ["../api", "../api/*", "../../api", "../../api/*", "!../../api/errorMessages"],
+                "message": "videocut/ui/errors.ts takes only the site's error words from an api/ folder."
+              },
+              {
+                "regex": "^\\.\\./(app|model)(/|$)",
+                "message": "videocut/ui/ is used by the View and does not use videocut/app/ or videocut/model/."
+              }
+            ]
+          }
+        ]
+      }
     }
   ],
   "ignorePatterns": ["src/assistant/hermes/**", "src/companion/dsh-pet/**", "src/*.generated.ts"]

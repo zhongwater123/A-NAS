@@ -5,13 +5,13 @@ import { type ReactNode, useEffect, useLayoutEffect, useRef, useState } from "re
 import type { Project } from "../../api/client";
 import { CutProvider, createCutStore, type InspectorTab, select, useCut, useCutStore } from "../../app/cutStore";
 import { useEditor } from "../../app/editor";
-import { useExportFailure } from "../../app/events";
 import { useAssistantLeave, useKeepAssistantWarm, useRefresh, useTimeline } from "../../app/features";
 import { useNav } from "../../app/nav";
 import { useOffline } from "../../app/network";
 import { useFollowSelection, usePlayer } from "../../app/player";
 import { useShortcuts } from "../../app/shortcuts";
 import { useTracking } from "../../app/track";
+import { useExportFailure } from "../../app/workAnnouncements";
 import { type CutMode, cutModeOf, isMaking, statusOf } from "../../lib/pages";
 import { clock, knownLength } from "../../lib/time";
 import { ExitFullScreen } from "../../ui/ExitFullScreen";

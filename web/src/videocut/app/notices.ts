@@ -1,5 +1,5 @@
 // The desktop's notices of 剪辑中心 (docs/specs/videocut-center.md, 桌面提示),
-// for ui/VideoCutNotices. Each notice shows once on this device until the job
+// for VideoCutNotices.tsx. Each notice shows once on this device until the job
 // moves on, or the reason it waits changes.
 import { QueryClient, useQuery } from "@tanstack/react-query";
 import { useEffect, useReducer, useState } from "react";

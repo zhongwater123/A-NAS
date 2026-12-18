@@ -5,20 +5,20 @@ import type { ReactNode } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import "../test/resizeObserver";
+
 import { http, server } from "../test/server";
 import { getTimeline, type Project } from "./api/client";
 import { CutProvider, type CutStore, createCutStore } from "./app/cutStore";
 import { useEditor } from "./app/editor";
-import { useExportFailure, useWorkEvents } from "./app/events";
 import { useExport } from "./app/features";
 import { localImport } from "./app/localImport";
 import { venusUpload } from "./app/venusUpload";
+import { useExportFailure, useWorkAnnouncements } from "./app/workAnnouncements";
 import { keys } from "./app/works";
 import { VenusFake } from "./mocks/fake";
 import { videocutHandlers } from "./mocks/handlers";
-import { BannerProvider } from "./ui/Banner";
 import { messages } from "./ui/messages";
-import { ToastProvider } from "./ui/Toast";
+import { VenusProviders } from "./VenusProviders";
 import { VideoCutPanel } from "./VideoCutPanel";
 
 const file = (name: string) => ({ name, size: 1000, modifiedAt: "2026-11-20T08:00:00Z", read: true, duration: 8 });
@@ -57,9 +57,9 @@ function madeFilm(key: string) {
 function wrapperFor(client: QueryClient, store: CutStore) {
   return ({ children }: { children: ReactNode }) => (
     <QueryClientProvider client={client}>
-      <ToastProvider>
+      <VenusProviders>
         <CutProvider store={store}>{children}</CutProvider>
-      </ToastProvider>
+      </VenusProviders>
     </QueryClientProvider>
   );
 }
@@ -158,12 +158,8 @@ describe("what the shell tells once", () => {
       state: "exported",
       film: { duration: 6, exportedAt: "2026-12-03T10:00:00Z" },
     };
-    const shell = ({ children }: { children: ReactNode }) => (
-      <ToastProvider>
-        <BannerProvider>{children}</BannerProvider>
-      </ToastProvider>
-    );
-    const { rerender } = renderHook((work: Project) => useWorkEvents(work), {
+    const shell = ({ children }: { children: ReactNode }) => <VenusProviders>{children}</VenusProviders>;
+    const { rerender } = renderHook((work: Project) => useWorkAnnouncements(work), {
       wrapper: shell,
       initialProps: exporting,
     });
@@ -242,12 +238,8 @@ describe("what the shell tells once", () => {
     const queued = fake.create("k11", [file("q2.mp4")]).project;
     fake.generate(queued.id, "g2");
     expect(fake.step(queued.id).state).toBe("queued");
-    const shell = ({ children }: { children: ReactNode }) => (
-      <ToastProvider>
-        <BannerProvider>{children}</BannerProvider>
-      </ToastProvider>
-    );
-    const { rerender } = renderHook((work: Project) => useWorkEvents(work), {
+    const shell = ({ children }: { children: ReactNode }) => <VenusProviders>{children}</VenusProviders>;
+    const { rerender } = renderHook((work: Project) => useWorkAnnouncements(work), {
       wrapper: shell,
       initialProps: fake.project(queued.id),
     });

@@ -6,7 +6,6 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import { http, server } from "../../test/server";
 import { VenusFake } from "../mocks/fake";
 import { videocutHandlers } from "../mocks/handlers";
-import { messages } from "../ui/messages";
 import { CutProvider, createCutStore, select } from "./cutStore";
 import { useAssistant, useAssistantLeave, useAssistantWarm, useKeepAssistantWarm, WARM_AGAIN } from "./features";
 import { ShownProvider } from "./shown";
@@ -84,7 +83,7 @@ describe("the film page's shared state", () => {
     await act(() => expect(sent).rejects.toBeInstanceOf(Error));
     expect(store.get().chat).toEqual([
       { from: "member", text: "找一段海" },
-      { from: "assistant", failed: messages.chat.searchUnavailable },
+      { from: "assistant", failed: "searchUnavailable" },
     ]);
   });
 

@@ -20,9 +20,9 @@ import { select, useCut, useCutStore } from "../../app/cutStore";
 import { useTurnWhileDragging } from "../../app/drag";
 import { useEditor } from "../../app/editor";
 import { useSongStructure, useTimeline } from "../../app/features";
-import { partName } from "../../app/parts";
 import { clock } from "../../lib/time";
 import { messages } from "../../ui/messages";
+import { partName } from "./partName";
 import styles from "./parts.module.css";
 
 // A part dragged carries its index under this type, so a drop knows it from

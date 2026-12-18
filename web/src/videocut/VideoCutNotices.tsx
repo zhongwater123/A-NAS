@@ -5,10 +5,10 @@
 // only shows these; planning runs on the device whether it is open or not.
 import { Clapperboard } from "lucide-react";
 
-import { DeskNotice } from "../../ui/DeskNotice";
-import { useNotices, type VideoCutNotice } from "../app/notices";
-import { forMember } from "../lib/words";
-import styles from "./notices.module.css";
+import { DeskNotice } from "../ui/DeskNotice";
+import { useNotices, type VideoCutNotice } from "./app/notices";
+import { forMember } from "./lib/words";
+import styles from "./ui/notices.module.css";
 
 export function VideoCutNotices({ onOpen }: { onOpen: () => void }) {
   const { notices, dismiss } = useNotices();

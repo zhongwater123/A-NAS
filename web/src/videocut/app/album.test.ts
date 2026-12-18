@@ -2,7 +2,6 @@ import { describe, expect, it, vi } from "vitest";
 
 import { http, server } from "../../test/server";
 import { type LocalUpload, transferStore } from "../../transfers/store";
-import { messages } from "../ui/messages";
 import { heldUpload, photoAlbum, watchConfirmedUploadBytes } from "./album";
 
 const at = "2026-11-01T00:00:00Z";
@@ -155,7 +154,7 @@ describe("Venus's photo library", () => {
     const file = new File(["a"], "a.mov", { lastModified: 1 });
     const [sent] = photoAlbum.upload([file]);
     photoAlbum.cancel([file]);
-    await expect(sent).rejects.toThrow(messages.uploadCanceled);
+    await expect(sent).rejects.toMatchObject({ reason: "canceled" });
     expect(transferStore.getSnapshot().uploads.some((upload) => upload.file === file)).toBe(false);
   });
 });

@@ -13,7 +13,7 @@ import { keys } from "../../app/works";
 import { VenusFake } from "../../mocks/fake";
 import { videocutHandlers } from "../../mocks/handlers";
 import { messages } from "../../ui/messages";
-import { ToastProvider } from "../../ui/Toast";
+import { VenusProviders } from "../../VenusProviders";
 import { VideoCutPanel } from "../../VideoCutPanel";
 import layout from "../layout.module.css";
 import { ShotTrack } from "./ShotTrack";
@@ -968,11 +968,11 @@ describe("the player (M6-1)", () => {
     const before = fake.timeline(workId).revision;
     const { unmount } = render(
       <QueryClientProvider client={client}>
-        <ToastProvider>
+        <VenusProviders>
           <CutProvider store={cutStore}>
             <ShotTrack workId={workId} />
           </CutProvider>
-        </ToastProvider>
+        </VenusProviders>
       </QueryClientProvider>,
     );
     // The film starts exporting under a drag: the card drops back.
@@ -1384,11 +1384,11 @@ describe("the shot track (M6-2)", () => {
     const store = createCutStore({ mode: "ready" });
     const track = () => (
       <QueryClientProvider client={client}>
-        <ToastProvider>
+        <VenusProviders>
           <CutProvider store={store}>
             <ShotTrack workId={workId} />
           </CutProvider>
-        </ToastProvider>
+        </VenusProviders>
       </QueryClientProvider>
     );
     const band = () => found(card(1).parentElement?.querySelector("[data-drag]"), "band");
@@ -1418,11 +1418,11 @@ describe("the shot track (M6-2)", () => {
     });
     render(
       <QueryClientProvider client={client}>
-        <ToastProvider>
+        <VenusProviders>
           <CutProvider store={createCutStore({ mode: "ready" })}>
             <ShotTrack workId={workId} />
           </CutProvider>
-        </ToastProvider>
+        </VenusProviders>
       </QueryClientProvider>,
     );
     const ticks = (slot: number) => found(card(slot).parentElement, "column").querySelectorAll("[data-beat]");
@@ -1445,11 +1445,11 @@ describe("the shot track (M6-2)", () => {
     const cutStore = createCutStore({ mode: "ready" });
     render(
       <QueryClientProvider client={client}>
-        <ToastProvider>
+        <VenusProviders>
           <CutProvider store={cutStore}>
             <ShotTrack workId={workId} />
           </CutProvider>
-        </ToastProvider>
+        </VenusProviders>
       </QueryClientProvider>,
     );
     const column = (slot: number) => found(card(slot).parentElement, "column");

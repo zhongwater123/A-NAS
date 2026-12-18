@@ -6,7 +6,6 @@ import { useCutStore } from "../../app/cutStore";
 import { useEditor } from "../../app/editor";
 import { useCandidates, useTimeline } from "../../app/features";
 import { frameURL } from "../../app/media";
-import { partName } from "../../app/parts";
 import { clock, duration } from "../../lib/time";
 import { ActionButton } from "../../ui/ActionButton";
 import { Empty } from "../../ui/Empty";
@@ -15,6 +14,7 @@ import { AddFootage } from "./AddFootage";
 import styles from "./cut.module.css";
 import { DeleteShot } from "./DeleteShot";
 import { InPoint } from "./InPoint";
+import { partName } from "./partName";
 import { Untarget } from "./Untarget";
 
 export function ThisShot({ workId, slot }: { workId: string; slot: number }) {

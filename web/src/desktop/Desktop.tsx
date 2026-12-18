@@ -74,9 +74,7 @@ const EDGE = 8;
 // 家庭中心's hint, 剪辑中心's notices and 待办's reminder load after the
 // desktop, so their code and styles stay out of the first load.
 const FamilyNotices = lazyCode(() => import("../family/FamilyNotices").then((module) => module.FamilyNotices));
-const VideoCutNotices = lazyCode(() =>
-  import("../videocut/ui/VideoCutNotices").then((module) => module.VideoCutNotices),
-);
+const VideoCutNotices = lazyCode(() => import("../videocut/VideoCutNotices").then((module) => module.VideoCutNotices));
 const TodoNotices = lazyCode(() => import("../todos/TodoNotices").then((module) => module.TodoNotices));
 
 // An app's access read again that says the same keeps the old value.

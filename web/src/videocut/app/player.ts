@@ -32,8 +32,7 @@ import {
 } from "react";
 
 import type { ProjectAsset, Shot } from "../api/client";
-import { messages } from "../ui/messages";
-import { useToast } from "../ui/Toast";
+import { useAnnounce } from "./announce";
 import { type CutState, type CutStore, useCut, useCutStore } from "./cutStore";
 import { useImported, useSongStructure, useTimeline } from "./features";
 import { projectSongURL, proxyURL } from "./media";
@@ -845,7 +844,7 @@ export function usePlayerMedia(workId: string) {
   const [pictures] = useState(() => Array.from({ length: PICTURE_COUNT }, () => createRef<HTMLVideoElement>()));
   const timeline = useTimeline(workId, false).data;
   const song = useSongStructure(workId);
-  const toast = useToast();
+  const announce = useAnnounce();
   const wait = useContext(PictureWait);
   // As every poll of the page, it stops while the window is minimized.
   const interval = useInterval();
@@ -866,10 +865,7 @@ export function usePlayerMedia(workId: string) {
   }, [player, pictures]);
   // A song that fails to play pauses, and says so (the user's default of
   // 12-04); a shot's picture failing a third time or more says to contact us (M6-1).
-  useEffect(
-    () => player.onTrouble((trouble) => toast(trouble === "song" ? messages.songFailed : messages.tooManyRetries)),
-    [player, toast],
-  );
+  useEffect(() => player.onTrouble((trouble) => announce({ kind: "playTrouble", trouble })), [player, announce]);
   useEffect(() => {
     if (!timeline || songFrom === undefined) return;
     player.setFilm({ workId, shots: timeline.shots, duration: timeline.duration, songFrom });

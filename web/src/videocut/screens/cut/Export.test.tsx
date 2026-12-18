@@ -10,7 +10,7 @@ import { CutProvider, type CutState, createCutStore } from "../../app/cutStore";
 import { VenusFake } from "../../mocks/fake";
 import { videocutHandlers } from "../../mocks/handlers";
 import { messages } from "../../ui/messages";
-import { ToastProvider } from "../../ui/Toast";
+import { VenusProviders } from "../../VenusProviders";
 import { VideoCutPanel } from "../../VideoCutPanel";
 import { ExportButtons, FeedbackButton } from "./Export";
 
@@ -243,12 +243,12 @@ describe("when 导出 cannot be clicked (PRD A.5)", () => {
     const client = new QueryClient();
     render(
       <QueryClientProvider client={client}>
-        <ToastProvider>
+        <VenusProviders>
           <CutProvider store={store}>
             <FeedbackButton work={work} />
             <ExportButtons work={work} />
           </CutProvider>
-        </ToastProvider>
+        </VenusProviders>
       </QueryClientProvider>,
     );
     return store;

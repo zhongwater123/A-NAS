@@ -159,5 +159,5 @@ export function Assistant({ workId, tag = messages.chat.defaultTag }: { workId: 
 function Line({ workId, tag, entry }: { workId: string; tag: string; entry: ChatEntry }) {
   if (entry.from === "member") return <p className={styles.said}>{entry.text}</p>;
   if ("reply" in entry) return <Reply workId={workId} tag={tag} reply={entry.reply} rating={entry.rating} />;
-  return <p className={styles.line}>{entry.failed}</p>;
+  return <p className={styles.line}>{messages.chat[entry.failed]}</p>;
 }

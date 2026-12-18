@@ -9,12 +9,12 @@ import { type ReactNode, type RefObject, useRef, useSyncExternalStore } from "re
 
 import { useCut } from "../../app/cutStore";
 import { useTimeline } from "../../app/features";
-import { partName } from "../../app/parts";
 import { shotAt, usePlayer, usePlayerMedia, usePlayerView } from "../../app/player";
 import { clock, timecode } from "../../lib/time";
 import { messages } from "../../ui/messages";
 import venus from "../../ui/venus.module.css";
 import layout from "../layout.module.css";
+import { partName } from "./partName";
 import styles from "./player.module.css";
 
 export function Player({ workId, aspect }: { workId: string; aspect: string }) {
