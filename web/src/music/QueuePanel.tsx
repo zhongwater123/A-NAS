@@ -1,11 +1,79 @@
 import { GripVertical, ListMusic, X } from "lucide-react";
-import { DragEvent, useState } from "react";
+import { DragEvent, memo, useCallback, useMemo, useState } from "react";
 
+import type { Track } from "./api";
 import { Cover, carriesTracks, Equalizer, readDrag, useMusic } from "./context";
 import { artistLine, formatDuration } from "./library";
 import styles from "./music.module.css";
 
 const queueDrag = "application/x-anas-music-queue";
+
+const accepts = (event: DragEvent) =>
+  carriesTracks(event.dataTransfer) || Array.from(event.dataTransfer.types).includes(queueDrag);
+
+const QueueRow = memo(function QueueRow({
+  position,
+  track,
+  target,
+  onTarget,
+  onDrop,
+  jump,
+  remove,
+}: {
+  position: number;
+  track?: Track;
+  target: boolean;
+  onTarget: (position: number) => void;
+  onDrop: (event: DragEvent, position: number) => void;
+  jump: (position: number) => void;
+  remove: (position: number) => void;
+}) {
+  return (
+    <div
+      className={`${styles.muQueueItem}${target ? ` ${styles.dropBefore}` : ""}`}
+      draggable
+      onDragStart={(event) => {
+        event.dataTransfer.effectAllowed = "move";
+        event.dataTransfer.setData(queueDrag, String(position));
+      }}
+      onDragOver={(event) => {
+        if (accepts(event)) {
+          event.preventDefault();
+          event.stopPropagation();
+          onTarget(position);
+        }
+      }}
+      onDrop={(event) => {
+        event.stopPropagation();
+        onDrop(event, position);
+      }}
+      onDoubleClick={() => jump(position)}
+    >
+      <GripVertical className={styles.muGrip} />
+      <button
+        type="button"
+        className={styles.muQueueJump}
+        onClick={() => jump(position)}
+        aria-label={`播放 ${track?.title ?? "歌曲"}`}
+      >
+        <Cover id={track?.coverId} name={track?.album || track?.title || ""} />
+        <span>
+          <strong>{track?.title ?? "不可用的歌曲"}</strong>
+          <small>{track ? artistLine(track) : ""}</small>
+        </span>
+      </button>
+      <em>{formatDuration(track?.durationMs)}</em>
+      <button
+        type="button"
+        className={`${styles.muIconButton} ${styles.small}`}
+        aria-label={`从队列移除 ${track?.title ?? "歌曲"}`}
+        onClick={() => remove(position)}
+      >
+        <X />
+      </button>
+    </div>
+  );
+});
 
 // QueuePanel lists what is playing and what plays next. Rows can be dragged
 // into a new order, and songs dragged in from a list join the end.
@@ -14,25 +82,32 @@ export function QueuePanel({ onClose }: { onClose: () => void }) {
   const { player, index } = music;
   const [dropAt, setDropAt] = useState<number>();
   const [over, setOver] = useState(false);
-  const upcoming = player.queue
-    .map((id, position) => ({ id, position, track: index.byId.get(id) }))
-    .slice(player.index + 1);
+  const { queue, index: currentIndex, move, enqueue } = player;
+  const upcoming = useMemo(() => {
+    const start = currentIndex + 1;
+    return queue.slice(start).map((id, offset) => ({
+      id,
+      position: start + offset,
+      track: index.byId.get(id),
+    }));
+  }, [queue, currentIndex, index.byId]);
   const current = player.current;
 
-  const onDrop = (event: DragEvent, at?: number) => {
-    event.preventDefault();
-    setDropAt(undefined);
-    setOver(false);
-    const from = event.dataTransfer.getData(queueDrag);
-    if (from !== "") {
-      if (at !== undefined) player.move(Number(from), at);
-      return;
-    }
-    const payload = readDrag(event.dataTransfer);
-    if (payload) player.enqueue(payload.ids);
-  };
-  const accepts = (event: DragEvent) =>
-    carriesTracks(event.dataTransfer) || Array.from(event.dataTransfer.types).includes(queueDrag);
+  const onDrop = useCallback(
+    (event: DragEvent, at?: number) => {
+      event.preventDefault();
+      setDropAt(undefined);
+      setOver(false);
+      const from = event.dataTransfer.getData(queueDrag);
+      if (from !== "") {
+        if (at !== undefined) move(Number(from), at);
+        return;
+      }
+      const payload = readDrag(event.dataTransfer);
+      if (payload) enqueue(payload.ids);
+    },
+    [move, enqueue],
+  );
 
   return (
     <aside
@@ -79,50 +154,16 @@ export function QueuePanel({ onClose }: { onClose: () => void }) {
         )}
         {upcoming.length > 0 && <h3>接下来播放</h3>}
         {upcoming.map(({ id, position, track }) => (
-          <div
+          <QueueRow
             key={`${id}:${position}`}
-            className={`${styles.muQueueItem}${dropAt === position ? ` ${styles.dropBefore}` : ""}`}
-            draggable
-            onDragStart={(event) => {
-              event.dataTransfer.effectAllowed = "move";
-              event.dataTransfer.setData(queueDrag, String(position));
-            }}
-            onDragOver={(event) => {
-              if (accepts(event)) {
-                event.preventDefault();
-                event.stopPropagation();
-                setDropAt(position);
-              }
-            }}
-            onDrop={(event) => {
-              event.stopPropagation();
-              onDrop(event, position);
-            }}
-            onDoubleClick={() => player.jump(position)}
-          >
-            <GripVertical className={styles.muGrip} />
-            <button
-              type="button"
-              className={styles.muQueueJump}
-              onClick={() => player.jump(position)}
-              aria-label={`播放 ${track?.title ?? "歌曲"}`}
-            >
-              <Cover id={track?.coverId} name={track?.album || track?.title || ""} />
-              <span>
-                <strong>{track?.title ?? "不可用的歌曲"}</strong>
-                <small>{track ? artistLine(track) : ""}</small>
-              </span>
-            </button>
-            <em>{formatDuration(track?.durationMs)}</em>
-            <button
-              type="button"
-              className={`${styles.muIconButton} ${styles.small}`}
-              aria-label={`从队列移除 ${track?.title ?? "歌曲"}`}
-              onClick={() => player.remove(position)}
-            >
-              <X />
-            </button>
-          </div>
+            position={position}
+            track={track}
+            target={dropAt === position}
+            onTarget={setDropAt}
+            onDrop={onDrop}
+            jump={player.jump}
+            remove={player.remove}
+          />
         ))}
         {!player.queue.length && (
           <div className={styles.muQueueEmpty}>
