@@ -32,6 +32,8 @@ export interface Music {
   index: LibraryIndex;
   player: Player;
   favorites: ReadonlySet<string>;
+  favoritesReady?: boolean;
+  playlistsReady?: boolean;
   playlists: Playlist[];
   open: (place: Place) => void;
   toggleFavorite: (trackId: string) => void;

@@ -354,7 +354,8 @@ function TrackRow({
           type="button"
           className={favorite ? styles.on : ""}
           aria-label={favorite ? "取消收藏" : "收藏"}
-          aria-pressed={favorite}
+          aria-pressed={music.favoritesReady === false ? undefined : favorite}
+          disabled={music.favoritesReady === false}
           onClick={(event) => {
             event.stopPropagation();
             music.toggleFavorite(track.id);

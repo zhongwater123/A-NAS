@@ -32,6 +32,7 @@ interface Props {
   counts: { tracks: number; albums: number; artists: number; genres: number; favorites: number };
   onPlace: (place: Place) => void;
   onQuery: (query: string) => void;
+  playlistUnavailable?: ReactNode;
   onCreatePlaylist: (ids?: string[]) => void;
   onRescan: () => void;
   onSources: () => void;
@@ -50,6 +51,7 @@ export function Sidebar({
   counts,
   onPlace,
   onQuery,
+  playlistUnavailable,
   onCreatePlaylist,
   onRescan,
   onSources,
@@ -133,7 +135,13 @@ export function Sidebar({
 
         <div className={`${styles.muNavLabel} ${styles.withAction}`}>
           <span>歌单</span>
-          <button type="button" aria-label="新建歌单" title="新建歌单" onClick={() => onCreatePlaylist()}>
+          <button
+            type="button"
+            aria-label="新建歌单"
+            title="新建歌单"
+            disabled={music.playlistsReady === false}
+            onClick={() => onCreatePlaylist()}
+          >
             <Plus />
           </button>
         </div>
@@ -155,17 +163,19 @@ export function Sidebar({
               </DropLink>
             );
           })}
-          <DropLink
-            active={false}
-            className={styles.muNewPlaylist}
-            onDrop={(ids) => onCreatePlaylist(ids)}
-            onClick={() => onCreatePlaylist()}
-          >
-            <span className={`${styles.muNavThumb} ${styles.add}`}>
-              <Plus />
-            </span>
-            <span>{music.playlists.length ? "新建歌单" : "新建第一个歌单"}</span>
-          </DropLink>
+          {playlistUnavailable || (
+            <DropLink
+              active={false}
+              className={styles.muNewPlaylist}
+              onDrop={(ids) => onCreatePlaylist(ids)}
+              onClick={() => onCreatePlaylist()}
+            >
+              <span className={`${styles.muNavThumb} ${styles.add}`}>
+                <Plus />
+              </span>
+              <span>{music.playlists.length ? "新建歌单" : "新建第一个歌单"}</span>
+            </DropLink>
+          )}
         </div>
       </div>
 

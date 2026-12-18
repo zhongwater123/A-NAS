@@ -101,40 +101,46 @@ export function TrackMenu({ menu, onClose, onRemoveFromPlaylist, onInfo }: Props
       {item(<Play />, "播放", () => music.player.play(ids, 0))}
       {item(<ListStart />, "下一首播放", () => music.player.playNext(ids))}
       {item(<ListEnd />, "添加到播放队列", () => music.player.enqueue(ids))}
-      <div className={styles.muMenuSub} onPointerEnter={openSubmenu} onPointerLeave={leaveSubmenu}>
-        <button type="button" role="menuitem" aria-haspopup="menu" aria-expanded={submenu} onClick={openSubmenu}>
-          <ListPlus />
-          <span>添加到歌单</span>
-          <ChevronRight className={styles.muMenuChevron} />
-        </button>
-        {submenu && (
-          <div className={`${styles.muMenu} ${styles.muSubmenu}${position.flip ? ` ${styles.flip}` : ""}`} role="menu">
-            {item(<Plus />, "新建歌单…", () => music.addToPlaylist(undefined, ids))}
-            {music.playlists.length > 0 && <hr />}
-            <div className={styles.muSubmenuList}>
-              {music.playlists.map((list) => (
-                <button
-                  key={list.id}
-                  type="button"
-                  role="menuitem"
-                  onClick={act(() => music.addToPlaylist(list.id, ids))}
-                >
-                  <span>{list.name}</span>
-                  <small>{list.trackIds.length}</small>
-                </button>
-              ))}
+      {music.playlistsReady !== false && (
+        <div className={styles.muMenuSub} onPointerEnter={openSubmenu} onPointerLeave={leaveSubmenu}>
+          <button type="button" role="menuitem" aria-haspopup="menu" aria-expanded={submenu} onClick={openSubmenu}>
+            <ListPlus />
+            <span>添加到歌单</span>
+            <ChevronRight className={styles.muMenuChevron} />
+          </button>
+          {submenu && (
+            <div
+              className={`${styles.muMenu} ${styles.muSubmenu}${position.flip ? ` ${styles.flip}` : ""}`}
+              role="menu"
+            >
+              {item(<Plus />, "新建歌单…", () => music.addToPlaylist(undefined, ids))}
+              {music.playlists.length > 0 && <hr />}
+              <div className={styles.muSubmenuList}>
+                {music.playlists.map((list) => (
+                  <button
+                    key={list.id}
+                    type="button"
+                    role="menuitem"
+                    onClick={act(() => music.addToPlaylist(list.id, ids))}
+                  >
+                    <span>{list.name}</span>
+                    <small>{list.trackIds.length}</small>
+                  </button>
+                ))}
+              </div>
             </div>
-          </div>
-        )}
-      </div>
-      <hr />
-      {item(
-        allFavorite ? <HeartOff /> : <Heart />,
-        allFavorite ? "取消收藏" : ids.length > 1 ? `收藏这 ${ids.length} 首` : "收藏",
-        () => {
-          for (const id of ids) if (music.favorites.has(id) === allFavorite) music.toggleFavorite(id);
-        },
+          )}
+        </div>
       )}
+      <hr />
+      {music.favoritesReady !== false &&
+        item(
+          allFavorite ? <HeartOff /> : <Heart />,
+          allFavorite ? "取消收藏" : ids.length > 1 ? `收藏这 ${ids.length} 首` : "收藏",
+          () => {
+            for (const id of ids) if (music.favorites.has(id) === allFavorite) music.toggleFavorite(id);
+          },
+        )}
       {single && <hr />}
       {single && item(<Disc3 />, "查看专辑", () => music.open({ kind: "album", id: single.albumId }))}
       {single && item(<Mic2 />, "查看歌手", () => music.open({ kind: "artist", key: artistKey(artistsOf(single)[0]) }))}

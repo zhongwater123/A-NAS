@@ -33,7 +33,7 @@ const listSources = (signal?: AbortSignal) => call(client.GET("/api/v1/music/sou
 export const setSources = (custom: boolean, items: Array<{ spaceId: string; folderId?: string }>) =>
   call(client.PUT("/api/v1/music/sources", { body: { custom, items } }));
 
-const listFavorites = async (signal?: AbortSignal) =>
+export const listFavorites = async (signal?: AbortSignal) =>
   (await call(client.GET("/api/v1/music/favorites", { signal }))).items;
 export const setFavorite = (trackId: string, favorite: boolean) =>
   call(
@@ -42,11 +42,12 @@ export const setFavorite = (trackId: string, favorite: boolean) =>
       : client.DELETE("/api/v1/music/favorites/{trackId}", track(trackId)),
   );
 
-const listRecent = async (signal?: AbortSignal) => (await call(client.GET("/api/v1/music/recent", { signal }))).items;
+export const listRecent = async (signal?: AbortSignal) =>
+  (await call(client.GET("/api/v1/music/recent", { signal }))).items;
 export const clearRecent = () => call(client.DELETE("/api/v1/music/recent"));
 export const recordPlay = (trackId: string) => call(client.POST("/api/v1/music/plays", { body: { trackId } }));
 
-const listPlaylists = async (signal?: AbortSignal) =>
+export const listPlaylists = async (signal?: AbortSignal) =>
   (await call(client.GET("/api/v1/music/playlists", { signal }))).items;
 export const createPlaylist = (name: string, trackIds: string[] = []) =>
   call(client.POST("/api/v1/music/playlists", { body: { name, trackIds } }));
@@ -59,11 +60,4 @@ export const deletePlaylist = (playlistId: string) =>
 
 // The music window opens on one set of reads. Closing it or retrying that
 // set does not need the obsolete requests to finish.
-export const readMusicWindow = (signal: AbortSignal) =>
-  Promise.all([
-    readTracks(signal),
-    listFavorites(signal),
-    listRecent(signal),
-    listPlaylists(signal),
-    listSources(signal),
-  ]);
+export const readMusicWindow = (signal: AbortSignal) => Promise.all([readTracks(signal), listSources(signal)]);
