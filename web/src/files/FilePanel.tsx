@@ -407,20 +407,22 @@ export function FilePanel({
   const openVersions = (file?: FileEntry) => {
     if (file && selectedSpace) setVersionsOf({ file, space: selectedSpace, folders: trail.map((item) => item.name) });
   };
-  const showViewer = (entry: FileEntry) => {
+  const showViewer = (entry: FileEntry, keepSelection = false) => {
     setLongPressed(false);
     setViewingID(entry.id);
-    setSelectedItemIDs([entry.id]);
-    setSelectedItemID(entry.id);
+    if (!keepSelection) {
+      setSelectedItemIDs([entry.id]);
+      setSelectedItemID(entry.id);
+    }
   };
   const openResource = (resource: FileResource) => {
     if (resource === "photos") onOpenPhotos();
     else if (resource === "movies") onOpenMedia();
     else onOpenMusic();
   };
-  const openItem = (item: FileBrowserItem) => {
+  const openItem = (item: FileBrowserItem, keepSelection = false) => {
     if (item.entry?.kind === "directory") openDirectory(item.entry);
-    else if (item.entry?.kind === "file" && isViewable(item.name)) showViewer(item.entry);
+    else if (item.entry?.kind === "file" && isViewable(item.name)) showViewer(item.entry, keepSelection);
     else if (item.entry?.kind === "file") download([item.entry]);
     else if (item.resource) openResource(item.resource);
   };
@@ -756,8 +758,13 @@ export function FilePanel({
     else if (command && key === "v" && can.paste) commands.paste();
     else if ((key === "Delete" || (event.metaKey && key === "Backspace")) && canRemove) commands.remove();
     else if (key === "F2" && can.rename) commands.rename();
-    // The one item still selected, which a Ctrl click may have left apart from the last one clicked.
-    else if (key === "Enter" && selectedItems.length === 1) openItem(selectedItems[0]);
+    else if (key === "Enter" && fromItem?.role === "row") {
+      if (command || event.shiftKey || event.altKey) return;
+      const focused = visibleItems.find((item) => item.id === fromItem.dataset.fileItem);
+      // Focus can move without changing the selection used by batch commands.
+      if (!focused || focused.planned) return;
+      openItem(focused, true);
+    } else if (key === "Enter" && selectedItems.length === 1) openItem(selectedItems[0]);
     else if (key === "Escape" && selectedItemIDs.length) selectBox([]);
     else return;
     event.preventDefault();
