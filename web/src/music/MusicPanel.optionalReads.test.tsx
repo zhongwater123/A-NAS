@@ -108,3 +108,86 @@ it.each([
     }
   },
 );
+
+it.each([
+  { endpoint: "favorites", navigation: "我的收藏", label: "收藏" },
+  { endpoint: "recent", navigation: "最近播放", label: "最近播放" },
+])("offers $label retry even when the verified catalog is empty", async ({ endpoint, navigation, label }) => {
+  const id = "user:emptyCatalog";
+  let reads = 0;
+  let scans = 0;
+  localStorage.clear();
+  setSession(session({ id, username: "empty", role: "member" }, { csrfToken: "fixture" }));
+  server.use(...musicHandlers({ tracks: [] }));
+  server.use(
+    http.get("*/api/v1/music/" + endpoint, () =>
+      ++reads === 1
+        ? HttpResponse.json({ message: "fixture unavailable" }, { status: 503 })
+        : HttpResponse.json({ items: [] }),
+    ),
+    http.post("*/api/v1/music/library/scan", () => {
+      scans++;
+      return HttpResponse.json({ version: 1, tracks: 0, scan: { state: "idle", done: 0, total: 0 } }, { status: 202 });
+    }),
+  );
+  render(<MusicPanel userId={id} />);
+  await waitFor(() => expect(scans).toBe(1));
+  fireEvent.click(screen.getByRole("button", { name: navigation }));
+  const retry = await screen.findByRole("button", { name: "重试读取" + label });
+  fireEvent.click(retry);
+  await waitFor(() => expect(retry).not.toBeInTheDocument());
+  expect(reads).toBe(2);
+  expect(scans).toBe(1);
+});
+
+it("reconciles one confirmed play when a manual recent retry finished during its POST", async () => {
+  const id = "user:recentRetry";
+  localStorage.clear();
+  setSession(session({ id, username: "race", role: "member" }, { csrfToken: "fixture" }));
+  const song = track("retry-song", { title: "Recorded while retry reads", durationMs: 200_000 });
+  const play = vi.spyOn(HTMLMediaElement.prototype, "play").mockResolvedValue(undefined);
+  let reads = 0;
+  let plays = 0;
+  let release!: () => void;
+  const receipt = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  server.use(...musicHandlers({ tracks: [song] }));
+  server.use(
+    http.get("*/api/v1/music/recent", () => {
+      if (++reads === 1) return HttpResponse.json({ message: "fixture unavailable" }, { status: 503 });
+      if (reads === 2) return HttpResponse.json({ items: [] });
+      return HttpResponse.json({ items: [{ trackId: song.id, playedAt: "2026-12-18T05:00:00Z", plays }] });
+    }),
+    http.post("*/api/v1/music/plays", async () => {
+      plays++;
+      await receipt;
+      return new HttpResponse(null, { status: 204 });
+    }),
+  );
+  try {
+    render(<MusicPanel userId={id} />);
+    fireEvent.doubleClick(await screen.findByText(song.title));
+    await waitFor(() => expect(play).toHaveBeenCalledOnce());
+    const audio = play.mock.contexts[0] as HTMLMediaElement;
+    fireEvent.click(screen.getByRole("button", { name: "最近播放" }));
+    const retry = await screen.findByRole("button", { name: "重试读取最近播放" });
+    act(() => {
+      for (let seconds = 1; seconds <= 10; seconds++) {
+        audio.currentTime = seconds;
+        fireEvent.timeUpdate(audio);
+      }
+    });
+    await waitFor(() => expect(plays).toBe(1));
+    fireEvent.click(retry);
+    expect(await screen.findByText("还没有播放记录")).toBeInTheDocument();
+    expect(reads).toBe(2);
+    release();
+    await waitFor(() => expect(screen.getAllByText(song.title)).toHaveLength(2));
+    expect(reads).toBe(3);
+    expect(plays).toBe(1);
+  } finally {
+    release();
+    play.mockRestore();
+  }
+});

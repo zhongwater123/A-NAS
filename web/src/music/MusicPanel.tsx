@@ -96,10 +96,15 @@ function useOptionalCollection<T>(
   read: (signal?: AbortSignal) => Promise<T[]>,
 ) {
   const key = useMemo(() => ["music", userId, scope], [scope, userId]);
+  const started = useRef(0);
+  const readVersion = useCallback(() => started.current, []);
   const query = useQuery(
     {
       queryKey: key,
-      queryFn: ({ signal }) => read(signal),
+      queryFn: ({ signal }) => {
+        started.current += 1;
+        return read(signal);
+      },
       staleTime: Infinity,
       refetchOnReconnect: false,
     },
@@ -113,7 +118,7 @@ function useOptionalCollection<T>(
     },
     [client, key],
   );
-  return { ...query, items: query.data ?? emptyCollection, ready: query.data !== undefined, change, key };
+  return { ...query, items: query.data ?? emptyCollection, ready: query.data !== undefined, change, key, readVersion };
 }
 
 const topLevel = new Set<Place["kind"]>([
@@ -315,12 +320,13 @@ export function MusicPanel({ userId, onOpenFiles }: Props) {
       : undefined;
   const retryCatalog = () => void catalog.refetch();
 
-  const recentKey = recentRead.key;
+  const { key: recentKey, readVersion: recentReadVersion } = recentRead;
   const onPlayed = useCallback(
     (trackId: string) => {
       const filter = { queryKey: recentKey, exact: true } as const;
       const owner = client.getQueryCache().find(filter);
       const overlapping = owner?.state.fetchStatus === "fetching";
+      const requestedAt = recentReadVersion();
       setRecent((current) => [
         {
           trackId,
@@ -333,7 +339,8 @@ export function MusicPanel({ userId, onOpenFiles }: Props) {
         .then(async () => {
           // A read begun before the play receipt may have captured older history.
           // Retire only this member's still-owned read, then reconcile once.
-          if (!owner?.isActive() || (!overlapping && owner.state.fetchStatus !== "fetching")) return;
+          if (!owner?.isActive() || client.getQueryCache().find(filter) !== owner) return;
+          if (!overlapping && recentReadVersion() === requestedAt) return;
           await client.cancelQueries(filter);
           if (owner.isActive() && client.getQueryCache().find(filter) === owner) {
             await client.refetchQueries({ ...filter, type: "active" }, { cancelRefetch: false });
@@ -341,7 +348,7 @@ export function MusicPanel({ userId, onOpenFiles }: Props) {
         })
         .catch(() => undefined);
     },
-    [client, recentKey, setRecent],
+    [client, recentKey, recentReadVersion, setRecent],
   );
   const onError = useCallback(
     (track: Track) => {
@@ -647,6 +654,22 @@ export function MusicPanel({ userId, onOpenFiles }: Props) {
         )}
       </div>
     );
+  } else if (place.kind === "recent" && !recentReady) {
+    content = (
+      <UnavailableCollection
+        label="最近播放"
+        failed={recentRead.isError && !recentRead.isFetching}
+        retry={() => void recentRead.refetch({ cancelRefetch: false })}
+      />
+    );
+  } else if (place.kind === "favorites" && !favoritesReady) {
+    content = (
+      <UnavailableCollection
+        label="收藏"
+        failed={favoriteRead.isError && !favoriteRead.isFetching}
+        retry={() => void favoriteRead.refetch({ cancelRefetch: false })}
+      />
+    );
   } else if (!library.items.length && catalogRefresh && place.kind !== "playlist") {
     content = (
       <div className={`${styles.muView} ${styles.muWelcome}`}>
@@ -697,26 +720,10 @@ export function MusicPanel({ userId, onOpenFiles }: Props) {
         content = <FoldersView folderKey={place.key} sources={sources} />;
         break;
       case "recent":
-        content = recentReady ? (
-          <RecentView recent={recent} onClear={() => void clearHistory()} />
-        ) : (
-          <UnavailableCollection
-            label="最近播放"
-            failed={recentRead.isError && !recentRead.isFetching}
-            retry={() => void recentRead.refetch({ cancelRefetch: false })}
-          />
-        );
+        content = <RecentView recent={recent} onClear={() => void clearHistory()} />;
         break;
       case "favorites":
-        content = favoritesReady ? (
-          <FavoritesView order={favorites.map((item) => item.trackId)} />
-        ) : (
-          <UnavailableCollection
-            label="收藏"
-            failed={favoriteRead.isError && !favoriteRead.isFetching}
-            retry={() => void favoriteRead.refetch({ cancelRefetch: false })}
-          />
-        );
+        content = <FavoritesView order={favorites.map((item) => item.trackId)} />;
         break;
       case "playlist": {
         const list = playlists.find((item) => item.id === place.id);
