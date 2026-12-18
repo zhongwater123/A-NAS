@@ -67,7 +67,8 @@ const SETTLE = 100;
 interface Landing {
   picture: Picture;
   at: number;
-  settling: boolean; // done seeking at at: SETTLE runs
+  frame?: number; // the requestVideoFrameCallback asked for
+  settle?: ReturnType<typeof setTimeout>; // done seeking at at: SETTLE runs
 }
 
 // shotIndexAt is the index of the shot playing t seconds into the film; at
@@ -194,7 +195,6 @@ export class FilmPlayer {
   // meanwhile: what is told for an earlier jump is not this one's.
   private landing: Landing | undefined;
   private held: Picture | undefined;
-  private settleTimer: ReturnType<typeof setTimeout> | undefined;
   private layLater: (() => void) | undefined; // the next shot's, in the picture held: laid once it is revealed
   private laid = 0; // each shot laid in front: a next shot's picture laid late is laid only for the last
   private readonly failures = new Map<string, number>(); // by shot, in this opening; a frame clears it
@@ -666,17 +666,19 @@ export class FilmPlayer {
     const shown = this.pictures[front];
     this.place(shown, shot, t, exact);
     if (turnedAt !== undefined) {
-      const late = layBehind && this.next === onScreen ? layBehind : undefined;
+      // The next shot laid in the picture on screen waits till that is off it.
+      if (layBehind && this.next === onScreen) this.layLater = layBehind;
       // Another picture, or the one an earlier jump still seeks: the frame
-      // it has is not the one jumped to. Within the shot on screen, the
-      // frame shown stays through the seek, as it does without a jump.
+      // it has is not the one jumped to. Within the picture on screen (the
+      // shot in front, or the one held, clicked again), the frame shown
+      // stays through the seek, as it does without a jump.
       const seeking = this.landing?.picture === shown;
       this.dropLanding();
-      if (jump && (shown !== before || seeking) && !this.framedAt(shown, turnedAt)) {
-        this.land(shown, turnedAt, keep, late);
+      const elsewhere = seeking || (shown !== before && shown !== onScreen);
+      if (jump && elsewhere && !this.framedAt(shown, turnedAt)) {
+        this.land(shown, turnedAt, keep);
       } else {
         this.reveal();
-        if (late) afterPaint(late);
       }
     }
     this.lookAgain();
@@ -701,16 +703,14 @@ export class FilmPlayer {
   // is done there (settle). Till then the shot has no frame: it is waited
   // for, and fails after the wait, as any shot (lookAgain, waited). A frame
   // told late, the request let through at last, still shows it.
-  private land(front: Picture, at: number, keep: Picture | undefined, late: (() => void) | undefined) {
-    const landing: Landing = { picture: front, at, settling: false };
+  private land(front: Picture, at: number, keep: Picture | undefined) {
+    const landing: Landing = { picture: front, at };
     this.landing = landing;
     if (keep) {
       this.held = keep;
-      this.layLater = late;
       this.setView({ visible: this.pictures.indexOf(keep) });
     } else {
       this.reveal();
-      if (late) afterPaint(late);
     }
     const element = front.element;
     if (!("requestVideoFrameCallback" in element)) return;
@@ -718,23 +718,25 @@ export class FilmPlayer {
       if (this.landing !== landing) return;
       // The first frame told may be the one it had before the seek.
       if (!this.onTarget(frame.mediaTime)) {
-        element.requestVideoFrameCallback(shown);
+        landing.frame = element.requestVideoFrameCallback(shown);
         return;
       }
       front.framed = true;
       this.landed();
     };
-    element.requestVideoFrameCallback(shown);
+    landing.frame = element.requestVideoFrameCallback(shown);
   }
 
   // onTarget is whether the frame at time in the video in front is the one
-  // its jump seeks to: within a frame of it, or after it while the film
-  // plays, as the picture goes on from there with the song.
+  // its jump seeks to: within a frame of it, or, once its seek is done,
+  // after it while the film plays, as the picture goes on from there with
+  // the song. One told while it seeks may be the frame it had before.
   private onTarget(time: number) {
     const landing = this.landing;
     if (!landing) return false;
     const after = time - landing.at;
-    return Math.abs(after) <= FRAME_SLACK || (this.view.playing && after > 0 && after <= DRIFT);
+    if (Math.abs(after) <= FRAME_SLACK) return true;
+    return this.view.playing && !landing.picture.element.seeking && after > 0 && after <= DRIFT;
   }
 
   // settle ends a jump whose picture is done seeking where it was sent: at
@@ -743,12 +745,11 @@ export class FilmPlayer {
   private settle() {
     const landing = this.landing;
     const element = landing?.picture.element;
-    if (!landing || !element || landing.settling) return;
+    if (!landing || !element || landing.settle !== undefined) return;
     if (!hasFrame(landing.picture) || !this.onTarget(element.currentTime)) return;
     if (!("requestVideoFrameCallback" in element)) return this.dropLanding();
-    landing.settling = true;
-    this.settleTimer = setTimeout(() => {
-      landing.settling = false;
+    landing.settle = setTimeout(() => {
+      landing.settle = undefined;
       if (this.landing !== landing || !hasFrame(landing.picture) || !this.onTarget(element.currentTime)) return;
       this.landed();
     }, SETTLE);
@@ -760,9 +761,11 @@ export class FilmPlayer {
   }
 
   private dropLanding() {
+    const landing = this.landing;
+    if (!landing) return;
     this.landing = undefined;
-    clearTimeout(this.settleTimer);
-    this.settleTimer = undefined;
+    clearTimeout(landing.settle);
+    if (landing.frame !== undefined) landing.picture.element.cancelVideoFrameCallback?.(landing.frame);
   }
 
   // reveal puts the picture in front on screen, ending a hold.
@@ -930,7 +933,8 @@ export class FilmPlayer {
       // Sent elsewhere, as the song went on: the frame waited for is there.
       if (this.landing?.picture === picture) {
         this.landing.at = at;
-        this.landing.settling = false;
+        clearTimeout(this.landing.settle);
+        this.landing.settle = undefined;
       }
     }
     if (element.playbackRate !== rateOf(shot)) element.playbackRate = rateOf(shot);
@@ -966,14 +970,20 @@ export class FilmPlayer {
       this.startWaiting(shot);
     }
     // A hold ends once the picture in front shows the frame jumped to, or
-    // will not show it soon: failed, waited for in vain, or its proxy not
-    // made. What is waited for and said to fail is the front's, whatever
-    // the screen still shows; it comes on screen in the same change of view
-    // as 加载失败, its frame not shown at all.
+    // will not show it soon: failed, waited for in vain, its proxy not made,
+    // or the network down (not waited for then: the shot says 加载中 rather
+    // than keep another's picture). What is waited for and said to fail is
+    // the front's, whatever the screen still shows; it comes on screen in
+    // the same change of view as 加载失败, its frame not shown at all.
     this.frontShows = shows;
     const unheld =
       this.held !== undefined &&
-      (shows || !picture || picture.failed || proxy !== "ready" || (shot !== undefined && shot === this.failedShot));
+      (shows ||
+        !picture ||
+        picture.failed ||
+        proxy !== "ready" ||
+        this.offline ||
+        (shot !== undefined && shot === this.failedShot));
     if (unheld) this.unhold();
     const awaiting =
       shot !== undefined && (proxy === "pending" || this.proxyOf(film?.shots[this.shown + 1]) === "pending");

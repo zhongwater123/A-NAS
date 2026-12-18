@@ -610,12 +610,12 @@ describe("the player (M6-1)", () => {
       vi.spyOn(HTMLMediaElement.prototype, "seeking", "get").mockImplementation(function (this: HTMLMediaElement) {
         return seeking.has(this);
       });
-      const time = Object.getOwnPropertyDescriptor(HTMLMediaElement.prototype, "currentTime");
+      const setTime = found(Object.getOwnPropertyDescriptor(HTMLMediaElement.prototype, "currentTime")?.set, "setter");
       vi.spyOn(HTMLMediaElement.prototype, "currentTime", "set").mockImplementation(function (
         this: HTMLMediaElement,
         t: number,
       ) {
-        time?.set?.call(this, t);
+        setTime.call(this, t);
         seeking.add(this);
       });
       const made = previewPool(
@@ -739,6 +739,29 @@ describe("the player (M6-1)", () => {
       }
     });
 
+    it("keeps the picture held on screen when its own shot is clicked again before the jump is done", () => {
+      const { player, videos, store, seeked, close } = pool();
+      const first = videos[player.getView().visible];
+      store.set({ playhead: 1.5 });
+      store.set({ playhead: 0.5 });
+      expect(videos[player.getView().front]).toBe(first);
+      expect(videos[player.getView().visible]).toBe(first);
+      expect(player.getView().picture).toBe(true);
+      seeked(first);
+      expect(player.getView()).toMatchObject({ picture: true, failed: false });
+      close();
+    });
+
+    it("on 刷新 through a jump, shows the shot in front loading again rather than the one held", () => {
+      const { player, store, close } = pool();
+      store.set({ playhead: 1.5 });
+      expect(player.getView().visible).not.toBe(player.getView().front);
+      act(() => store.set({ reloads: store.get().reloads + 1 }));
+      const view = player.getView();
+      expect(view).toMatchObject({ visible: view.front, picture: false, failed: false });
+      close();
+    });
+
     it("leaves a shot jumped to after another alone when the other's seek ends late", () => {
       vi.useFakeTimers();
       try {
@@ -785,7 +808,7 @@ describe("the player (M6-1)", () => {
       }
     });
 
-    it("does not say a shot failed while the network is down, its seek not ended", () => {
+    it("does not say a shot failed while the network is down, its seek not ended, nor keep another shot's picture", () => {
       vi.useFakeTimers();
       try {
         const { player, store, close } = pool();
@@ -793,7 +816,8 @@ describe("the player (M6-1)", () => {
         player.setOffline(true);
         store.set({ playhead: 1.5 });
         act(() => vi.advanceTimersByTime(2000));
-        expect(player.getView().failed).toBe(false);
+        const view = player.getView();
+        expect(view).toMatchObject({ failed: false, picture: false, visible: view.front });
         close();
       } finally {
         vi.useRealTimers();
