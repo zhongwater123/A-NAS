@@ -3,7 +3,7 @@
 状态：draft
 更新时间：2026-12-18
 
-功能 issue [#1272](https://github.com/zhongwater123/A-NAS/issues/1272)。审核人在 issue 里评论“方案已过，可以开工”之前不写代码；实施子票在方案通过后再拆（拟拆的子票见“方案”的最后一节）。
+功能 issue [#1272](https://github.com/zhongwater123/A-NAS/issues/1272)，审核人 ReparoOculus（2026-12-18 用户指定），开发 PR 由审核人再审一次。不拆实施子票（用户 2026-12-18 定：能不拆就不拆）：全部工作由 #1272 跟踪，按“方案”最后一节的四步写成提交。
 
 **结论**：成员看到的行为不变。改完后，提示文案与界面组件只在 View 一侧，请求、缓存、冲突重读与轮询收进新的 `model/`，`app/` 只剩页面状态、命令与事件；依赖方向写成 Oxlint 规则，越层引用在 `make check` 里失败。分头开发的人改一块界面不必读数据逻辑，改数据逻辑不必碰文案，各层能单独测。
 
@@ -88,7 +88,7 @@ export type Announcement =
   | { kind: "playTrouble"; trouble: "song" | "picture" };
 ```
 
-下表是基线上 `app/` 产品文件里全部的提示调用（`toast(`、`banner.show`/`hide`、`downloadTold(`、`host.toast`）与迁移后的去处，子票 1 逐行勾掉，当作验收清单；表外不许再有。
+下表是基线上 `app/` 产品文件里全部的提示调用（`toast(`、`banner.show`/`hide`、`downloadTold(`、`host.toast`）与迁移后的去处，第 1 步逐行勾掉，当作验收清单；表外不许再有。
 
 | 现在的位置 | 说什么 | 迁移后 |
 |---|---|---|
@@ -195,20 +195,20 @@ View 一侧要改的只有这几处：`screens/cut/InPoint.tsx` 不再读查询�
 
 测试文件照旧在这些范围里，只多放行 `model/`：再加一条排在后面的 override，`files` 写 `src/videocut/screens/**/*.test.tsx` 与根上的 `*.test.tsx`，规则里去掉 `model/` 那一条，其余（接口文件夹只取类型）照旧，所以 #690 的规则对测试不放宽。`lib/**` 的规则不变。
 
-这里有两处 Oxlint 的行为本规格没有实测：同一条规则落在几条 override 上时，是否排在后面的整条覆盖前面的（`ui/errors.ts` 与测试的放行都靠它），以及 `importNames` 能否只禁 `@tanstack/react-query` 的几个名字。子票 4 的第一步先在基线上各写一条试过，行为不符就改写法（比如把 `ui/errors.ts` 从 `ui/**` 的 `files` 里列举排除），再写其余规则。
+这里有两处 Oxlint 的行为本规格没有实测：同一条规则落在几条 override 上时，是否排在后面的整条覆盖前面的（`ui/errors.ts` 与测试的放行都靠它），以及 `importNames` 能否只禁 `@tanstack/react-query` 的几个名字。第 4 步先在基线上各写一条试过，行为不符就改写法（比如把 `ui/errors.ts` 从 `ui/**` 的 `files` 里列举排除），再写其余规则。
 
-### 拟拆的子票与提交划分
+### 提交划分
 
-方案通过后（剪辑小组开发流程的步骤 3；流程还是草稿，拟并入 `CONTRIBUTING.md`）再建子票，都挂在 #1272 下；开发在本规格所在的分支与同一个 PR 里做，每张子票对应一个或几个提交，提交说明引用子票号。每个提交单独通过 `npx vitest run src/videocut`、`npm run typecheck`、`npm run lint`。
+不建子票。开发在本规格所在的分支与同一个 PR（#1273）里做，分下面四步，每步一个或几个提交，提交说明引用 #1272；进展与每步的验收证据写在 #1272 的评论里。每个提交单独通过 `npx vitest run src/videocut`、`npm run typecheck`、`npm run lint`。
 
-| 子票 | 提交 | 子票的验收 |
+| 步 | 提交 | 这一步的验收 |
 |---|---|---|
 | 1 事件通道 | `app/announce.ts`、`Announcer.tsx`、`UploadStallBanner.tsx`、`VenusProviders`；`model/errors.ts`（`Failure`）与 `ui/errors.ts`；9 个文件不再引用 `ui/`；`parts.ts` 挪进 `screens/cut/`，`VideoCutNotices` 挪到根上，`limitText` 挪进 `ui/errors.ts` | “事件”一节的提示调用对照表逐行勾完，`app/` 的产品文件不再有 `toast(`、`banner.`、`downloadTold(`；`app/` 的产品文件不引用剪辑的 `ui/`；组件测试不改断言通过 |
 | 2 样板：拆 `useEditor` | `model/works.ts`（查询键）、`model/timeline.ts`，`app/editor.ts` 只剩取修订号、锁、重放与事件，新增 `shotNow`；`InPoint.tsx` 改用 `shotNow` | `ThisShot`、`ShotEdits`（含入点）、`UndoButton` 的测试不改断言通过 |
 | 3 其余数据逻辑进 `model/` | 分三个提交：桌面级单例与上传的订阅（`venusUpload`、`localImport`、`importTracking`、`album`、并发池、`model/uploads.ts`）；查询与请求（`features`、`works`、`notices`、`network`）；其余（`track`、`told`、`lastSong`、`media`、`localFootage`） | `app/` 只从接口文件夹取类型；`model/` 里没有 React；搬家的测试照旧通过 |
 | 4 依赖规则与文档 | Oxlint 规则；改写 `docs/architecture/videocut-center.md` 的“代码结构”与“Venus 改版的网页结构”、`web/src/videocut/AGENTS.md` 的“分层”与“镜头操作只经 `useEditor`”两条 | 规则对故意写错的引用逐条报错；`make docs-check` |
 
-子票 3 最大。如果评审时希望更细，可以按它的三个提交拆成三张子票。
+第 3 步最大，分三个提交，评审时可以一个提交一个提交地看。
 
 ## 考虑过的替代方案
 
@@ -269,8 +269,8 @@ View 一侧要改的只有这几处：`screens/cut/InPoint.tsx` 不再读查询�
 
 ## 验收证据
 
-- 每个提交：`npx vitest run src/videocut`、`npm run typecheck`、`npm run lint` 通过；组件测试（跑在 MSW 替身 `VenusFake` 上）不改断言，只有引用路径与测试的包装组件可以改。命令输出与提交号记在对应子票的评论里。
-- 依赖规则：在迁移完成的代码上，对每条 override 各写一个故意错的引用，`npm run lint` 都报错；结果记在子票 4。
+- 每个提交：`npx vitest run src/videocut`、`npm run typecheck`、`npm run lint` 通过；组件测试（跑在 MSW 替身 `VenusFake` 上）不改断言，只有引用路径与测试的包装组件可以改。命令输出与提交号按步记在 #1272 的评论里。
+- 依赖规则：在迁移完成的代码上，对每条 override 各写一个故意错的引用，`npm run lint` 都报错；结果记在 #1272 第 4 步的评论里。
 - [Fake 预览](../../.agents/skills/fake-preview/SKILL.md)（构建时加 `VITE_VIDEOCUT_STANDINS=1`）里走一遍三个页面：导入与建作品、生成完成的提示、替换与撤销的 toast、导出完成的“点此下载”与导出失败的“重试”、上传卡住的提示条、窗口关掉再开后桌面级上传仍在。截图附在 PR 里。
 - 交 PR 评审前在共享开发服务器上跑一次 `make check`（[check-on-shared-server](../../.agents/skills/check-on-shared-server/SKILL.md)）。
 - 不需要黄金比对：那只用于 Python 算法。
@@ -279,11 +279,11 @@ View 一侧要改的只有这几处：`screens/cut/InPoint.tsx` 不再读查询�
 
 - **提示的时机与顺序变了**：今天 toast 在命令里同步弹出，改成事件后经通道转一手。通道同步转发、没订阅者时排队，同一命令里先后发的几个事件保持先后。哪条测试按 toast 出现的先后断言，就是这条风险的检查。
 - **单例比页面活得久**：桌面级的 `venusUpload`、`localImport` 在窗口关掉后还在跑，它们今天就不提示，搬家不改这一点。页面级的 `footage` 今天靠成片页挂载时 `bind` 宿主、离开时解绑，宿主不在就不提示、不放入；拆开后 `app/localFootage.ts` 跟着成片页挂载与卸载，离开后不再调 `placeUploaded`、不再发事件，和今天一样。
-- **和开着的 PR 冲突**：#1271、#1102 改 `app/player.ts`、`app/localImport.ts`。开工前先看它们是否已合入；没合的，迁移这两个文件的提交放在子票 3 的最后，等它们合入后再变基。
+- **和开着的 PR 冲突**：#1271、#1102 改 `app/player.ts`、`app/localImport.ts`。开工前先看它们是否已合入；没合的，迁移这两个文件的提交放在第 3 步的最后，等它们合入后再变基。
 - **转出让分层流于形式**：`app/` 转出纯函数是为了让 View 不引用 `model/`。只许转出纯函数与类型，评审时核对没有转出单例、请求函数或查询键。
 - **改动面大**：`app/` 的 23 个产品文件都要改或搬家，`screens/` 与外壳里引用 `app/` 的 33 个文件（含测试）中，用到搬走部分的要改引用路径。靠分步提交与每个提交都过三项检查控制。
-- **规则写不准**：Oxlint 的规则只认写出来的路径，`../../api` 是剪辑的还是站点的分不出，所以对两个都只放行类型（与现有规则一致）。子票 4 用故意写错的引用逐条试。
-- **时间窗口**：用户说的“这两天没人动 `app/`”是一次做完的前提。超过窗口还没合入，别人的功能 PR 会和搬家冲突；那时先合已经完成的子票（每个提交都能单独通过检查），剩下的另排。
+- **规则写不准**：Oxlint 的规则只认写出来的路径，`../../api` 是剪辑的还是站点的分不出，所以对两个都只放行类型（与现有规则一致）。第 4 步用故意写错的引用逐条试。
+- **时间窗口**：用户说的“这两天没人动 `app/`”是一次做完的前提。超过窗口还没合入，别人的功能 PR 会和搬家冲突；那时先合已经完成的几步（每个提交都能单独通过检查），剩下的另排。
 - **回退**：每个提交都能单独通过检查，出问题时按提交 `git revert`，不必整体回退；Oxlint 规则在最后一个提交，回退它不影响已迁好的代码。
 
 ## 关联
