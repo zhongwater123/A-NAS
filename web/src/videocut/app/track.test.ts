@@ -20,8 +20,8 @@ import {
   trackProjectEvent,
   trackSearch,
   trackShot,
-  useTracking,
-} from "./track";
+} from "../model/track";
+import { useTracking } from "./track";
 
 // How the film page's events are sent (app/track.ts; the user's decisions
 // of 12-05): when, in what batches, and what is sent again.

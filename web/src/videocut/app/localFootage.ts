@@ -24,11 +24,10 @@
 import { type QueryClient, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useSyncExternalStore } from "react";
 
-import { requestKey } from "../../api/requestKey";
-import { addFootage, listImported, type ProjectAsset, type Timeline } from "../api/client";
-import { photoAlbum } from "../model/album";
-import { keys } from "../model/works";
-import { type Announce, failureOf, useAnnounce } from "./announce";
+import type { ProjectAsset } from "../api/client";
+import { analysisOf, createFootageSender, type FootageStop } from "../model/footage";
+import { importedQuery, shotNow } from "../model/timeline";
+import { type Announce, useAnnounce } from "./announce";
 import { type CutStore, useCutStore } from "./cutStore";
 import { useEditor } from "./editor";
 import { perPage } from "./resources";
@@ -70,16 +69,10 @@ interface Host {
   place: (slot: number, assetId: string) => Promise<boolean>;
 }
 
-// An upload of a file, shared by the slots waiting for it.
-interface Sending {
-  video: Promise<string>;
-  users: number;
-}
-
 function createFootage(store: CutStore) {
   let host: Host | undefined;
   const jobs = new Map<number, Waiting>();
-  const sending = new Map<File, Sending>();
+  const sender = createFootageSender();
   let snapshot: Readonly<Record<number, FootagePhase>> = {};
   const listeners = new Set<() => void>();
 
@@ -91,43 +84,8 @@ function createFootage(store: CutStore) {
 
   const shotOf = (slot: number) => {
     if (!host) return undefined;
-    const shot = host.client.getQueryData<Timeline>(keys.timeline(host.workId))?.shots.find((s) => s.slot === slot);
+    const shot = shotNow(host.client, host.workId, slot);
     return shot && `${shot.beat}|${shot.assetId}|${shot.from}|${shot.to}`;
-  };
-
-  // upload takes a file to the library, or finds it there (reuse), once for
-  // all the slots that want it; let go by the last of them, it is canceled.
-  const upload = (file: File): Promise<string> => {
-    const known = sending.get(file);
-    if (known) {
-      known.users += 1;
-      return known.video;
-    }
-    const entry: Sending = { users: 1, video: Promise.resolve("") };
-    entry.video = (async () => {
-      const [found] = await photoAlbum.known([file]);
-      if (found) return found;
-      // Let go while the library was asked: not queued at all.
-      if (entry.users === 0) throw new Error("canceled");
-      const [sent] = photoAlbum.upload([file]);
-      return sent;
-    })();
-    // Settled, it is no longer an upload to share or cancel.
-    const settled = () => {
-      if (sending.get(file) === entry) sending.delete(file);
-    };
-    entry.video.then(settled, settled);
-    sending.set(file, entry);
-    return entry.video;
-  };
-
-  const letGo = (file: File) => {
-    const entry = sending.get(file);
-    if (!entry) return;
-    entry.users -= 1;
-    if (entry.users > 0) return;
-    sending.delete(file);
-    photoAlbum.cancel([file]);
   };
 
   // end stops waiting for a slot; one still uploading lets its upload go.
@@ -135,7 +93,7 @@ function createFootage(store: CutStore) {
     if (job.ended) return;
     job.ended = true;
     if (jobs.get(job.slot) === job) jobs.delete(job.slot);
-    if (job.phase === "uploading") letGo(job.file);
+    if (job.phase === "uploading") sender.letGo(job.file);
     changed();
   };
 
@@ -186,24 +144,21 @@ function createFootage(store: CutStore) {
   };
 
   async function run(job: Waiting) {
-    let assetId: string;
+    const workId = host?.workId;
+    if (!workId) return;
+    let assetId: string | undefined;
     try {
-      assetId = await upload(job.file);
-    } catch {
-      return interrupt([job]);
-    }
-    if (job.ended || !host) return;
-    // The upload is done: a refusal to give the video to the project (an
-    // export begun meanwhile, the network) is not an upload interrupted, and
-    // is said in the API's words. The slot stays as it was.
-    try {
-      await addFootage(host.workId, assetId, requestKey());
+      assetId = await sender.send(workId, job.file, () => !job.ended && !!host);
     } catch (error) {
+      const stop = error as FootageStop;
+      if ("interrupted" in stop) return interrupt([job]);
+      // Uploaded but refused by the project (an export begun meanwhile, the
+      // network): said in the API's words. The slot stays as it was.
       if (job.ended) return;
       end(job);
-      return host?.announce({ kind: "failed", failure: failureOf(error) });
+      return host?.announce({ kind: "failed", failure: stop.refused });
     }
-    if (job.ended) return;
+    if (assetId === undefined || job.ended) return;
     // Given: the upload is done, and nothing is left to cancel. The page's
     // query reads the project's videos while one is analysed (analysed).
     job.assetId = assetId;
@@ -224,7 +179,7 @@ function createFootage(store: CutStore) {
       // end takes a job out as it goes, which a Map's iteration allows.
       for (const job of jobs.values()) {
         if (job.ended || job.queued || job.phase !== "analysing" || !job.assetId) continue;
-        const analysis = videos.find((video) => video.assetId === job.assetId)?.analysis;
+        const analysis = analysisOf(videos, job.assetId);
         if (analysis === "skipped") {
           end(job);
           host?.announce({ kind: "skipped", count: 1 });
@@ -285,8 +240,7 @@ export function useFootageHost(workId: string) {
   const waiting = useSyncExternalStore(footage.subscribe, footage.getSnapshot);
   const analysing = Object.values(waiting).includes("analysing");
   const { data: videos } = useQuery({
-    queryKey: keys.imported(workId),
-    queryFn: ({ signal }) => listImported(workId, signal),
+    ...importedQuery(workId),
     enabled: analysing,
     refetchInterval: analysing && footageTiming.poll,
     refetchIntervalInBackground: true,

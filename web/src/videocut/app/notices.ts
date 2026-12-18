@@ -6,7 +6,7 @@ import { useEffect, useReducer, useState } from "react";
 
 import type { VideoCutNotice } from "../api/client";
 import { noticesKey, noticesQuery, POLL_MS } from "../model/notices";
-import { toldList } from "./told";
+import { toldList } from "../model/told";
 
 export type { VideoCutNotice };
 

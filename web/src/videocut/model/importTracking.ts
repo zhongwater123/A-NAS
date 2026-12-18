@@ -1,7 +1,7 @@
 import { currentSessionEpoch } from "../../api/client";
 import { requestKey } from "../../api/requestKey";
 import type { PageEvent } from "../api/client";
-import { trackProjectEvent } from "../app/track";
+import { trackProjectEvent } from "./track";
 
 interface Batch {
   id: string;

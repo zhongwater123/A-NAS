@@ -12,10 +12,10 @@ import { useEffect, useRef } from "react";
 
 import type { Project } from "../api/client";
 import { hasFilm } from "../lib/pages";
+import { exportedKey, workTold } from "../model/told";
 import { useAnnounce } from "./announce";
 import { useExport } from "./features";
 import { downloadFilm } from "./media";
-import { exportedKey, workTold } from "./told";
 
 const making = new Set<Project["state"]>(["uploading", "queued", "generating"]);
 const { tell } = workTold;

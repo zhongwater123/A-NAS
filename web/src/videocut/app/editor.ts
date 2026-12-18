@@ -15,10 +15,10 @@ import { useQueryClient } from "@tanstack/react-query";
 
 import type { Edit } from "../api/client";
 import { changeTimeline, shotNow, timelineRevision } from "../model/timeline";
+import { trackShot } from "../model/track";
 import { type Announcement, useAnnounce } from "./announce";
 import { type History, noHistory, readOnly, refusal, useCut, useCutStore, useLocked } from "./cutStore";
 import { useTimeline } from "./features";
-import { trackShot } from "./track";
 
 // What each kind of change leaves this opening to undo and redo (the
 // revision is the answer's, written with it).

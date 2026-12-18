@@ -32,10 +32,10 @@ import {
 } from "react";
 
 import type { ProjectAsset, Shot } from "../api/client";
+import { projectSongURL, proxyURL } from "../model/media";
 import { useAnnounce } from "./announce";
 import { type CutState, type CutStore, useCut, useCutStore } from "./cutStore";
 import { useImported, useSongStructure, useTimeline } from "./features";
-import { projectSongURL, proxyURL } from "./media";
 import { useNetwork } from "./network";
 import { perPage, releaseMedia } from "./resources";
 import { useInterval } from "./works";
