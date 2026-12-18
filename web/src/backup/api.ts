@@ -47,33 +47,18 @@ export const listSnapshotEntries = async (snapshotId: string, parentId = "") =>
   ).items.sort(compareEntries);
 export const snapshotDownloadURL = (snapshotId: string, entryId: string) =>
   `/api/v1/snapshots/${encodeURIComponent(snapshotId)}/entries/${encodeURIComponent(entryId)}/content`;
-// restoreEntry copies a file or a whole folder into parentId of the
-// snapshot's space. With replace, a file of that name goes to the recycle bin
-// and the restored file takes its place.
-export async function restoreEntry(
-  snapshotId: string,
-  entryId: string,
-  parentId: string,
-  name: string,
-  replace = false,
-) {
+// Only history replacement may put the current file of this name in the
+// recycle bin. Ordinary copies use restoreCopy for their own receipts.
+export async function restoreEntry(snapshotId: string, entryId: string, parentId: string, name: string, replace: true) {
   const restored = await call(
     client.POST("/api/v1/snapshots/{snapshotId}/entries/{entryId}/restore", {
       params: { path: { snapshotId, entryId } },
-      body: replace ? { parentId, name, replace } : { parentId, name },
+      body: { parentId, name, replace },
     }),
   );
   announceRestored(restored.spaceId);
-  if (replace) announceTrashed();
+  announceTrashed();
   return restored;
-}
-// restoreSnapshot copies everything a snapshot holds into a new folder.
-export async function restoreSnapshot(snapshotId: string, parentId: string, name: string) {
-  const folder = await call(
-    client.POST("/api/v1/snapshots/{snapshotId}/restore", { ...snapshot(snapshotId), body: { parentId, name } }),
-  );
-  announceRestored(folder.spaceId);
-  return folder;
 }
 export const listRemovedEntries = (spaceId: string, signal?: AbortSignal) =>
   call(client.GET("/api/v1/spaces/{spaceId}/removed-entries", { ...space(spaceId), signal }));
