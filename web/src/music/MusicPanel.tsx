@@ -153,7 +153,9 @@ export function MusicPanel({ userId, onOpenFiles }: Props) {
   const [overlay, setOverlay] = useState<"lyrics" | "queue">();
   const [menu, setMenu] = useState<MenuState>();
   const [info, setInfo] = useState<string>();
-  const [sourcesOpen, setSourcesOpen] = useState(false);
+  const [sourcesOwner, setSourcesOwner] = useState<string>();
+  const sourcesOpen = sourcesOwner === userId;
+  if (sourcesOwner && !sourcesOpen) setSourcesOwner(undefined);
   const [songSort, setSongSort] = useStoredState<{ by: SongSort; descending: boolean }>("a-nas.music.songSort", {
     by: "title",
     descending: false,
@@ -467,7 +469,7 @@ export function MusicPanel({ userId, onOpenFiles }: Props) {
     setPreviousSourceVersion(library?.version);
     setStatus(undefined);
     setSourcesState(saved);
-    setSourcesOpen(false);
+    setSourcesOwner(undefined);
     setHistory([{ kind: "songs" }]);
     rescan();
   };
@@ -608,7 +610,7 @@ export function MusicPanel({ userId, onOpenFiles }: Props) {
         progress={progress}
         volumeOffline={status?.scan.error === "volume_unavailable"}
         onOpenFiles={onOpenFiles}
-        onSources={() => setSourcesOpen(true)}
+        onSources={() => setSourcesOwner(userId)}
         onRescan={rescan}
       />
     );
@@ -697,7 +699,7 @@ export function MusicPanel({ userId, onOpenFiles }: Props) {
           onQuery={setQuery}
           onCreatePlaylist={(ids) => void createPlaylistFlow(ids)}
           onRescan={rescan}
-          onSources={() => setSourcesOpen(true)}
+          onSources={() => setSourcesOwner(userId)}
         />
         <main className={`${styles.muMain}${history.length > 1 ? ` ${styles.hasBack}` : ""}`}>
           <div className={styles.muTopbar}>
@@ -724,7 +726,7 @@ export function MusicPanel({ userId, onOpenFiles }: Props) {
         )}
         {infoTrack && <TrackInfo track={infoTrack} sources={sources} onClose={() => setInfo(undefined)} />}
         {sourcesOpen && sources && (
-          <SourcesDialog sources={sources} onSave={saveSources} onClose={() => setSourcesOpen(false)} />
+          <SourcesDialog sources={sources} onSave={saveSources} onClose={() => setSourcesOwner(undefined)} />
         )}
         {dialog}
         {toasts}
