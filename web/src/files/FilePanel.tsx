@@ -727,7 +727,13 @@ export function FilePanel({
     setActivity(`正在重命名“${renaming.name}”…`);
     try {
       await moveFile(renaming, renaming.parentId ?? "", name);
-      if (activeVisit.current !== visit) return;
+      const currentVisit = activeVisit.current;
+      if (currentVisit !== visit) {
+        // A different visit must not revive the old dialog, but a matched
+        // receipt still changes the listing if that directory is open again.
+        if (currentVisit && currentVisit.scope === visit?.scope) reload();
+        return;
+      }
       setRenaming(undefined);
       setSelectedItemID("");
       setSelectedItemIDs([]);

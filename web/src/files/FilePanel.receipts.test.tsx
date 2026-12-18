@@ -231,7 +231,8 @@ it("does not revive an old rename or receipt notice after leaving and reopening 
     release = resolve;
   });
   const writes = vi.spyOn(fileAPI, "moveFile");
-  const { user } = setup([a, alternate]);
+  const listed = vi.fn();
+  const { user } = setup([a, alternate], listed);
   server.use(
     http.patch("/api/v1/files/{fileId}", async ({ response }) => {
       await held;
@@ -251,18 +252,86 @@ it("does not revive an old rename or receipt notice after leaving and reopening 
     await row(alternate.name);
     await user.click(button(/个人空间 owner/));
     await row(a.name);
+    const readsBeforeReceipt = listed.mock.calls.length;
     await act(async () => {
       release();
       await Promise.allSettled([writes.mock.results[0]?.value]);
     });
     expect(screen.queryByRole("form", { name: /重命名/ })).toBeNull();
     expect(screen.queryByRole("alert", { name: "重命名结果" })).toBeNull();
+    expect(listed.mock.calls).toHaveLength(readsBeforeReceipt);
     expect(writes).toHaveBeenCalledTimes(1);
   } finally {
     release();
     writes.mockRestore();
   }
 });
+
+it.each(["reopened", "other parent", "other space"] as const)(
+  "refreshes only the affected listing after a valid delayed rename receipt (%s)",
+  async (destination) => {
+    let release = () => {};
+    const held = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const writes = vi.spyOn(fileAPI, "moveFile");
+    const localFolder = { ...alternate, id: "folder:local", name: "个人子目录", spaceId: ownSpace.id };
+    const marker = entry("在子目录.bin", { spaceId: ownSpace.id, parentId: localFolder.id });
+    const entries = [a, alternate, localFolder, marker];
+    const listed = vi.fn();
+    const { user } = setup(entries, listed);
+    server.use(
+      http.patch("/api/v1/files/{fileId}", async ({ response }) => {
+        await held;
+        const renamed = { ...a, name: "待确认.bin" };
+        entries[0] = renamed;
+        return response(200).json(renamed);
+      }),
+    );
+    try {
+      await user.click(await row(a.name));
+      await user.click(button("重命名"));
+      const form = screen.getByRole("form", { name: /重命名/ });
+      await user.clear(within(form).getByLabelText("新名称"));
+      await user.type(within(form).getByLabelText("新名称"), "待确认.bin");
+      await user.click(within(form).getByRole("button", { name: "保存" }));
+      await waitFor(() => expect(writes).toHaveBeenCalledTimes(1));
+
+      if (destination === "other parent") {
+        await user.dblClick(await row(localFolder.name));
+        await row(marker.name);
+      } else {
+        await user.click(button(/共享空间 共享/));
+        await row(alternate.name);
+        if (destination === "reopened") {
+          await user.click(button(/个人空间 owner/));
+          await row(a.name);
+        }
+      }
+      const readsBeforeReceipt = listed.mock.calls.length;
+      await act(async () => {
+        release();
+        await Promise.allSettled([writes.mock.results[0]?.value]);
+      });
+      expect(screen.queryByRole("form", { name: /重命名/ })).toBeNull();
+      if (destination === "reopened") {
+        await row("待确认.bin");
+        expect(listed.mock.calls).toHaveLength(readsBeforeReceipt + 1);
+        expect(listed.mock.calls.at(-1)).toEqual([ownSpace.id, ""]);
+        expect(screen.queryByRole("row", { name: /A\.bin/ })).toBeNull();
+      } else {
+        await row(destination === "other parent" ? marker.name : alternate.name);
+        expect(listed.mock.calls).toHaveLength(readsBeforeReceipt);
+        expect(screen.queryByRole("row", { name: /待确认\.bin/ })).toBeNull();
+      }
+      expect(screen.queryByRole("alert", { name: "重命名结果" })).toBeNull();
+      expect(writes).toHaveBeenCalledTimes(1);
+    } finally {
+      release();
+      writes.mockRestore();
+    }
+  },
+);
 
 it("checks the target after a cross-space move refusal that may follow a completed copy", async () => {
   const entries = [a, c, alternate];
