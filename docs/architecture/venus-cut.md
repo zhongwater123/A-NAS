@@ -54,7 +54,7 @@ M6-1 要求点镜头半秒内开播、连续播 10 条无黑场、音乐不断�
 
 PRD 12-02 版去掉导出中的横幅。顶栏的状态由外壳按项目状态写，所以由骨架在顶栏留固定位置，按原型的顺序“小字·反馈·下载·导出”：`M9-2` 插槽放导出中的小字，`M9-3` 放“反馈”，`M9-1` 放“下载”链接和“导出”按钮（固定最小宽度）。小字原来也放在 `M9-1` 里，那样排不出原型的顺序，12-04 用户定小字单独一个插槽；顶栏下沿的 2 px 进度线由 `CutPage` 按项目的导出进度画；去掉 `mode === "exporting"` 时的覆盖层（原来盖在页面上的那个 `M9-2` 插槽；现在的 `M9-2` 在顶栏里），检查器、时间轴、右侧栏的变灰由 `ActionLock` 和页面状态做。
 
-骨架 `app/events.ts` 里另外几处提示条也按 PRD 12-02 版改，[剪辑中心技术设计](videocut-center.md#venus-改版的网页结构)“提示条”一节同步改：
+骨架 `app/events.ts` 里另外几处提示条也按 PRD 12-02 版改（这个文件在 [MVVM 第 1 步](../specs/videocut-web-layers.md)拆掉了：只做一次的事在 [`app/shell/workAnnouncements.ts`](../../web/src/videocut/app/shell/workAnnouncements.ts)，导出失败的 `useExportFailure` 在 [`app/cut/export.ts`](../../web/src/videocut/app/cut/export.ts)，它们发的事件由 [`Announcer.tsx`](../../web/src/videocut/Announcer.tsx) 说成 toast），[剪辑中心技术设计](videocut-center.md#venus-改版的网页结构)“提示条”一节同步改：
 
 - 排队中：不走提示条，由 M5-1 的估时行显示。
 - 导出后的手动下载（成片页开着时的补救、成片页没开时完成的导出）：不走提示条，用“导出”左侧的“下载”链接；自动下载后的提示改用 toast，且总带“点此下载”，因为浏览器悄悄拦下下载时页面收不到信号，不做拦截检测（2026-12-02 用户（陈信）定，见规格“待定”下的“已定”）。
