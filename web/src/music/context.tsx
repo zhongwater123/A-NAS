@@ -1,7 +1,8 @@
 import { Disc3, ListMusic, Mic2, Music2 } from "lucide-react";
-import { createContext, useContext, useState } from "react";
+import { createContext, type ReactNode, type RefObject, useContext, useState } from "react";
 
 import { coverURL, type Playlist } from "./api";
+import { CoverRecoveryProvider, useFailedCoverRecovery } from "./coverRecovery";
 import { hue, type LibraryIndex } from "./library";
 import styles from "./music.module.css";
 import type { Player } from "./player";
@@ -41,6 +42,14 @@ export interface Music {
 }
 
 export const MusicContext = createContext<Music | null>(null);
+
+export function MusicProviders({ value, shown, children }: { value: Music; shown: boolean; children: ReactNode }) {
+  return (
+    <MusicContext.Provider value={value}>
+      <CoverRecoveryProvider shown={shown}>{children}</CoverRecoveryProvider>
+    </MusicContext.Provider>
+  );
+}
 
 export function useMusic(): Music {
   const music = useContext(MusicContext);
@@ -87,8 +96,6 @@ export function Cover({
   className?: string;
 }) {
   const [failed, setFailed] = useState<string>();
-  const Icon = fallbackIcons[kind];
-  const shade = hue(name || kind);
   if (id && failed !== id) {
     return (
       <span className={`${styles.muCover} ${styles[kind] ?? ""} ${className}`}>
@@ -96,8 +103,26 @@ export function Cover({
       </span>
     );
   }
+  return id ? (
+    <RecoveringCoverFallback name={name} kind={kind} className={className} retry={() => setFailed(undefined)} />
+  ) : (
+    <CoverFallback name={name} kind={kind} className={className} />
+  );
+}
+
+type FallbackProps = { name: string; kind: CoverKind; className: string };
+
+function RecoveringCoverFallback(props: FallbackProps & { retry: () => void }) {
+  const root = useFailedCoverRecovery(props.retry);
+  return <CoverFallback {...props} root={root} />;
+}
+
+function CoverFallback({ name, kind, className, root }: FallbackProps & { root?: RefObject<HTMLSpanElement | null> }) {
+  const Icon = fallbackIcons[kind];
+  const shade = hue(name || kind);
   return (
     <span
+      ref={root}
       className={`${styles.muCover} ${styles[kind] ?? ""} ${styles.fallback} ${className}`}
       style={{ background: `linear-gradient(140deg, hsl(${shade} 62% 72%), hsl(${(shade + 40) % 360} 58% 52%))` }}
     >

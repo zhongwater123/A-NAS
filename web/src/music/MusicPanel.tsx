@@ -38,7 +38,7 @@ import {
   type Track,
   updatePlaylist,
 } from "./api";
-import { type Music, MusicContext, type Place } from "./context";
+import { type Music, MusicProviders, type Place } from "./context";
 import {
   buildIndex,
   formatDuration,
@@ -677,7 +677,7 @@ export function MusicPanel({ userId, onOpenFiles }: Props) {
 
   const infoTrack = info ? index.byId.get(info) : undefined;
   return (
-    <MusicContext.Provider value={music}>
+    <MusicProviders value={music} shown={shown}>
       <div
         className={`${styles.muApp}${overlay === "lyrics" && player.current ? ` ${styles.staged}` : ""}`}
         ref={appRef}
@@ -729,7 +729,7 @@ export function MusicPanel({ userId, onOpenFiles }: Props) {
         {dialog}
         {toasts}
       </div>
-    </MusicContext.Provider>
+    </MusicProviders>
   );
 }
 
