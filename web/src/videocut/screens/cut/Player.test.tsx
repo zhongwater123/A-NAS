@@ -834,6 +834,7 @@ describe("the player (M6-1)", () => {
         load(third);
         seeked(third);
         expect(player.getView()).toMatchObject({ still: false, visible: videos.indexOf(third), picture: true });
+        expect(canvas.width).toBe(0);
         detach();
         close();
       } finally {
@@ -900,9 +901,9 @@ describe("the player (M6-1)", () => {
         seeked(jumped);
         Object.defineProperty(jumped, "currentTime", { configurable: true, get: () => 10.5 });
         audio.currentTime = 1.5;
-        act(() => player.pause());
         expect(player.getView().visible).toBe(first);
-        act(() => vi.advanceTimersByTime(100));
+        // Its frame there is in: it shows at once.
+        act(() => player.pause());
         expect(videos[player.getView().visible]).toBe(jumped);
         act(() => vi.advanceTimersByTime(2000));
         expect(player.getView()).toMatchObject({ failed: false, picture: true, playing: false });
@@ -910,6 +911,29 @@ describe("the player (M6-1)", () => {
       } finally {
         vi.useRealTimers();
         restore();
+      }
+    });
+
+    it("lays the next shot when paused after the song went into it, a jump's picture not landed yet", () => {
+      vi.useFakeTimers();
+      try {
+        const { player, videos, audio, store, seeked, close } = pool();
+        player.setWait(1000);
+        player.play();
+        store.set({ playhead: 1.9 });
+        audio.currentTime = 2.05;
+        act(() => player.pause());
+        const third = videos[player.getView().front];
+        expect(third.getAttribute("src")).toMatch(/\/asset-2\/proxy/);
+        expect(third.currentTime).toBeCloseTo(20.05);
+        load(third);
+        seeked(third);
+        expect(videos[player.getView().visible]).toBe(third);
+        act(() => vi.advanceTimersByTime(2000));
+        expect(player.getView()).toMatchObject({ failed: false, picture: true });
+        close();
+      } finally {
+        vi.useRealTimers();
       }
     });
 

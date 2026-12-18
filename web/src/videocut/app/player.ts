@@ -198,7 +198,6 @@ export class FilmPlayer {
   // meanwhile: what is told for an earlier jump is not this one's.
   private landing: Landing | undefined;
   private held: Picture | undefined;
-  private still = false; // a still is on screen in place of the picture held (holdStill)
   private stillCanvas: HTMLCanvasElement | null = null;
   private layLater: (() => void) | undefined; // the next shot's, in the picture held: laid once it is revealed
   private laid = 0; // each shot laid in front: a next shot's picture laid late is laid only for the last
@@ -398,7 +397,6 @@ export class FilmPlayer {
       this.stopWaiting();
       this.failedShot = undefined;
       this.frontShows = false;
-      this.still = false;
       this.setView({ front: 0, visible: 0, still: false, next: -1, picture: false, failed: false, awaiting: false });
     };
   }
@@ -504,7 +502,9 @@ export class FilmPlayer {
     // Where the song got to since the last frame.
     if (played && audio && film) {
       this.write(Math.min(Math.max(audio.currentTime - film.songFrom, 0), film.duration));
-      if (this.landing) this.reland();
+      // A jump made playing whose picture has not landed: its target is
+      // where the song stopped, a frame with the song no longer the one.
+      if (this.landing && !this.dragging) this.show(this.written, true, false);
       // The song can cross a part boundary before the picture updates.
       if (prepare && film.shots[this.shown]?.part === this.part) this.preparePart();
     }
@@ -725,12 +725,10 @@ export class FilmPlayer {
   private land(front: Picture, at: number, keep: Picture | undefined, quiet = false) {
     const landing: Landing = { picture: front, at, quiet };
     this.landing = landing;
-    if (keep) {
-      if (!this.holdStill(keep)) {
-        this.held = keep;
-        this.setView({ visible: this.pictures.indexOf(keep) });
-      }
-    } else if (!this.still) {
+    if (keep && !this.holdStill(keep)) {
+      this.held = keep;
+      this.setView({ visible: this.pictures.indexOf(keep) });
+    } else if (!keep && !this.view.still) {
       this.reveal();
     }
     const element = front.element;
@@ -800,18 +798,34 @@ export class FilmPlayer {
   private holdStill(keep: Picture) {
     const canvas = this.stillCanvas;
     const video = keep.element;
-    if (!canvas || !this.view.playing || keep === this.next || !this.loading(keep) || !hasFrame(keep)) return false;
-    if (!video.videoWidth || !video.videoHeight) return false;
-    const context = canvas.getContext("2d");
+    if (
+      !canvas ||
+      !this.view.playing ||
+      keep === this.next ||
+      !this.loading(keep) ||
+      !hasFrame(keep) ||
+      !video.videoWidth ||
+      !video.videoHeight
+    ) {
+      return false;
+    }
+    const context = canvas.getContext("2d", { alpha: false });
     if (!context) return false;
-    canvas.width = video.videoWidth;
-    canvas.height = video.videoHeight;
+    // As large as it shows, at most the video's own size.
+    const scale = Math.min(
+      1,
+      Math.max(
+        (canvas.clientWidth * devicePixelRatio) / video.videoWidth,
+        (canvas.clientHeight * devicePixelRatio) / video.videoHeight,
+      ) || 1,
+    );
+    canvas.width = Math.round(video.videoWidth * scale);
+    canvas.height = Math.round(video.videoHeight * scale);
     try {
       context.drawImage(video, 0, 0, canvas.width, canvas.height);
     } catch {
       return false;
     }
-    this.still = true;
     this.setView({ visible: -1, still: true });
     this.letGo(keep);
     return true;
@@ -822,6 +836,7 @@ export class FilmPlayer {
   // it would take the network from the shot playing (#1271 review). Paused,
   // a quick return to it keeps its frame (show).
   private letGo(picture: Picture) {
+    if (!this.view.playing || !this.loading(picture)) return;
     const { proxy, shot } = picture;
     afterPaint(() => {
       if (!this.view.playing || picture.proxy !== proxy || picture.shot !== shot || !this.loading(picture)) return;
@@ -837,8 +852,8 @@ export class FilmPlayer {
 
   // reveal puts the picture in front on screen, ending a hold.
   private reveal() {
-    this.setView({ visible: this.view.front, still: false });
     this.unhold();
+    this.setView({ visible: this.view.front, still: false });
   }
 
   // unhold ends a hold: the picture in front goes on screen in the same
@@ -847,7 +862,11 @@ export class FilmPlayer {
   private unhold() {
     const held = this.held;
     this.held = undefined;
-    this.still = false;
+    // A still let go keeps no bitmap of a whole frame.
+    if (this.view.still && this.stillCanvas) {
+      this.stillCanvas.width = 0;
+      this.stillCanvas.height = 0;
+    }
     const lay = this.layLater;
     this.layLater = undefined;
     if (lay) afterPaint(lay);
@@ -865,25 +884,6 @@ export class FilmPlayer {
     const at = sourceAt(shot, this.written).at;
     if (this.framedAt(picture, at)) return;
     this.land(picture, at, undefined, true);
-    this.lookAgain();
-  }
-
-  // reland takes where the song was paused as a jump's target, the jump's
-  // picture not landed yet: playing, a frame with the song was the one, but
-  // paused, only the frame there is. Paused in the next shot, that is laid.
-  private reland() {
-    const film = this.film;
-    const landing = this.landing;
-    if (!film || !landing) return;
-    const index = shotIndexAt(film.shots, this.written);
-    const shot = film.shots[index];
-    if (!shot) return;
-    if (index !== this.shown) {
-      this.show(this.written, true, false);
-      return;
-    }
-    landing.at = sourceAt(shot, this.written).at;
-    if (!this.framedAt(landing.picture, landing.at)) this.place(landing.picture, shot, this.written, true);
     this.lookAgain();
   }
 
@@ -1079,7 +1079,7 @@ export class FilmPlayer {
     // the front's, whatever the screen still shows; it comes on screen in
     // the same change of view as 加载失败, its frame not shown at all.
     this.frontShows = shows;
-    const holding = this.held !== undefined || this.still;
+    const holding = this.held !== undefined || this.view.still;
     const unheld =
       holding &&
       (shows ||
