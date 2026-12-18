@@ -639,6 +639,28 @@ describe("the player (M6-1)", () => {
       return { ...made, seeked };
     };
 
+    // frames stands in for requestVideoFrameCallback: tell calls back what
+    // a video asked for, with the time of the frame it shows.
+    const frames = () => {
+      const asked = new Map<HTMLVideoElement, VideoFrameRequestCallback[]>();
+      Object.defineProperty(HTMLVideoElement.prototype, "requestVideoFrameCallback", {
+        configurable: true,
+        value(this: HTMLVideoElement, callback: VideoFrameRequestCallback) {
+          asked.set(this, [...(asked.get(this) ?? []), callback]);
+          return 0;
+        },
+      });
+      return {
+        tell: (video: HTMLVideoElement, mediaTime: number) =>
+          act(() => {
+            const callbacks = asked.get(video) ?? [];
+            asked.delete(video);
+            for (const callback of callbacks) callback(0, { mediaTime } as VideoFrameCallbackMetadata);
+          }),
+        restore: () => Reflect.deleteProperty(HTMLVideoElement.prototype, "requestVideoFrameCallback"),
+      };
+    };
+
     it("keeps the picture on screen until the one jumped to is done seeking", () => {
       const { player, videos, store, seeked, close } = pool();
       const before = player.getView().visible;
@@ -655,22 +677,9 @@ describe("the player (M6-1)", () => {
     });
 
     it("shows it once the browser shows its frame there: not the one before its seek, nor one of an earlier jump", () => {
-      const asked = new Map<HTMLVideoElement, VideoFrameRequestCallback[]>();
-      Object.defineProperty(HTMLVideoElement.prototype, "requestVideoFrameCallback", {
-        configurable: true,
-        value(this: HTMLVideoElement, callback: VideoFrameRequestCallback) {
-          asked.set(this, [...(asked.get(this) ?? []), callback]);
-          return 0;
-        },
-      });
+      const { tell, restore } = frames();
       try {
         const { player, videos, store, close } = pool();
-        const tell = (video: HTMLVideoElement, mediaTime: number) =>
-          act(() => {
-            const callbacks = asked.get(video) ?? [];
-            asked.delete(video);
-            for (const callback of callbacks) callback(0, { mediaTime } as VideoFrameCallbackMetadata);
-          });
         const first = player.getView().visible;
         store.set({ playhead: 1.5 });
         const second = videos[player.getView().front];
@@ -685,7 +694,7 @@ describe("the player (M6-1)", () => {
         expect(videos[player.getView().visible]).toBe(third);
         close();
       } finally {
-        Reflect.deleteProperty(HTMLVideoElement.prototype, "requestVideoFrameCallback");
+        restore();
       }
     });
 
@@ -704,6 +713,117 @@ describe("the player (M6-1)", () => {
         close();
       } finally {
         vi.useRealTimers();
+      }
+    });
+
+    // The next shot's picture has shown its in point already: until its
+    // seek into the shot is done, that frame is not the shot's, and the
+    // wait for it runs.
+    it("says a shot laid ready behind failed when its seek into it does not end, its in point never shown", () => {
+      vi.useFakeTimers();
+      try {
+        const { player, videos, store, close } = pool();
+        player.setWait(1000);
+        const before = player.getView().visible;
+        store.set({ playhead: 1.5 });
+        const jumped = videos[player.getView().front];
+        act(() => vi.advanceTimersByTime(999));
+        expect(player.getView().visible).toBe(before);
+        expect(player.getView().failed).toBe(false);
+        act(() => vi.advanceTimersByTime(1));
+        expect(player.getView()).toMatchObject({ failed: true, picture: false });
+        expect(videos[player.getView().visible]).toBe(jumped);
+        close();
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
+    it("leaves a shot jumped to after another alone when the other's seek ends late", () => {
+      vi.useFakeTimers();
+      try {
+        const { player, videos, store, seeked, close } = pool();
+        player.setWait(1000);
+        const first = player.getView().visible;
+        store.set({ playhead: 1.5 });
+        const second = videos[player.getView().front];
+        act(() => vi.advanceTimersByTime(600));
+        store.set({ playhead: 2.5 });
+        const third = videos[player.getView().front];
+        seeked(second);
+        act(() => vi.advanceTimersByTime(600));
+        expect(player.getView()).toMatchObject({ visible: first, failed: false, picture: true });
+        load(third);
+        seeked(third);
+        expect(videos[player.getView().visible]).toBe(third);
+        expect(player.getView()).toMatchObject({ failed: false, picture: true });
+        close();
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
+    it("shows the shot again on 重试 at the playhead, after its seek failed to end", () => {
+      vi.useFakeTimers();
+      try {
+        const { player, videos, store, seeked, close } = pool();
+        player.setWait(1000);
+        store.set({ playhead: 1.5 });
+        const jumped = videos[player.getView().front];
+        act(() => vi.advanceTimersByTime(1000));
+        expect(player.getView().failed).toBe(true);
+        act(() => player.retryPicture());
+        expect(jumped.getAttribute("src")).toMatch(/\?retry=1$/);
+        expect(jumped.currentTime).toBe(10.5);
+        load(jumped);
+        seeked(jumped);
+        expect(videos[player.getView().visible]).toBe(jumped);
+        expect(player.getView()).toMatchObject({ failed: false, picture: true });
+        close();
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
+    it("does not say a shot failed while the network is down, its seek not ended", () => {
+      vi.useFakeTimers();
+      try {
+        const { player, store, close } = pool();
+        player.setWait(1000);
+        player.setOffline(true);
+        store.set({ playhead: 1.5 });
+        act(() => vi.advanceTimersByTime(2000));
+        expect(player.getView().failed).toBe(false);
+        close();
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
+    it("shows a shot jumped to while playing once its frame comes late, at the song's time, and plays on with the song", async () => {
+      const { tell, restore } = frames();
+      try {
+        const { player, videos, audio, store, seeked, close } = pool();
+        player.play();
+        const first = player.getView().visible;
+        store.set({ playhead: 1.5 });
+        const jumped = videos[player.getView().front];
+        expect(player.getView().visible).toBe(first);
+        // The in point it showed is not the shot's frame; one the song has
+        // gone past since the click, played on from where it was sent, is.
+        tell(jumped, 10);
+        expect(player.getView().visible).toBe(first);
+        seeked(jumped);
+        tell(jumped, 10.75);
+        expect(videos[player.getView().visible]).toBe(jumped);
+        expect(player.getView()).toMatchObject({ failed: false, picture: true, playing: true });
+        audio.currentTime = 1.9;
+        await act(() => new Promise((done) => requestAnimationFrame(done)));
+        expect(jumped.currentTime).toBeCloseTo(10.9);
+        expect(videos[player.getView().visible]).toBe(jumped);
+        close();
+      } finally {
+        restore();
       }
     });
   });
