@@ -32,7 +32,8 @@
 
 - **`app/` 引用 `ui/`**：9 个文件——`album`、`cutStore`、`editor`、`events`、`features`、`localFootage`、`media`、`parts`、`player`，用的是 `ui/Toast`、`ui/Banner` 与 `ui/messages`。ViewModel 自己弹 toast、拼文案，还把文案当数据传：`cutStore` 的 `refusal` 答一句话，`useUploadStall` 答一句话，助手对话里失败的一条存的是句子，`album` 把文案塞进 `UploadStopped` 再一路传到提示条。
 - **`app/` 引用接口文件夹**：16 个文件。13 个取值：`album`（相册的 `photos/api` 与传输中心）、`cutStore`、`editor`、`features`、`importTracking`、`localFootage`、`localImport`、`media`、`network`（只用 `APIError` 判断错误）、`notices`、`track`、`venusUpload`、`works`，共约 4000 行，其中大的是 `localImport.ts` 890 行、`features.ts` 782 行、`venusUpload.ts` 556 行、`track.ts` 516 行；3 个只取类型：`events`、`parts`、`player`（897 行）。请求、TanStack Query 的键与缓存、冲突处理和锁、提示写在同一个函数里，`useEditor` 是典型。
-- **View 越过 ViewModel**：`ui/VideoCutNotices.tsx` 引用 `app/notices`（`ui/` 依赖了 `app/`）；`screens/cut/InPoint.tsx` 直接用 `useQueryClient` 与 `keys` 读查询缓存；页面直接引用桌面级单例模块 `localImport`、`venusUpload` 的类型与辅助函数，`screens/start/ImportPanel.tsx` 用 `works.ts` 的 `limitText` 取错误文案。
+- **View 越过 ViewModel**：`ui/VideoCutNotices.tsx` 引用 `app/notices`（`ui/` 依赖了 `app/`）；`screens/cut/InPoint.tsx` 直接用 `useQueryClient` 与 `keys` 读查询缓存；页面直接引用桌面级单例模块 `localImport`、`venusUpload` 的类型与辅助函数，`screens/start/ImportPanel.tsx` 用 `works.ts` 的 `limitText` 取错误文案。`app/features.ts` 还直接订阅传输中心的 `transferStore`（`useUploadingHere`、`useUploadStall`）。
+- **提示调用**：`app/` 的产品文件里有 32 处 `toast(`、`banner.show`/`hide` 与 `host.toast` 调用，另有 2 处调用 `downloadTold`（它里面的那一处 `toast(` 已算在 32 处里），逐处见“事件”一节的对照表。
 - **已有的检查**：`web/.oxlintrc.json` 已经限制 `src/videocut/lib/**` 与 `src/videocut/screens/**`、`src/videocut/ui/**` 只能从 `api/` 文件夹取类型（`no-restricted-imports`，#639、#690）。`app/` 与 `ui/` 之间、View 与 `app/` 的哪部分之间没有规则。
 - **开着的 PR 改同一批文件**：[#1271](https://github.com/zhongwater123/A-NAS/pull/1271) 改 `app/player.ts`，[#1102](https://github.com/zhongwater123/A-NAS/pull/1102) 改 `app/localImport.ts`。
 - **公共代码**（按[剪辑中心分支与公共代码](../development/videocut-center-branch.md)分类）：开发会改到 `web/src/videocut/` 以外的两个文件，其余都在剪辑中心代码里。
@@ -57,10 +58,10 @@
 几条具体约定：
 
 - **`model/` 不用 React**：它导出普通函数、对象和 TanStack Query 的查询选项与变更选项（`queryOptions`、`mutationOptions`），带缓存的操作收 `QueryClient` 参数。`useQuery`、`useMutation` 这些 hook 只在 `app/` 里调；轮询间隔依赖窗口是否显示（`useShown`），由 `app/` 算好传进去。这样 `model/` 的测试不用渲染组件。
-- **桌面级的单例在 `model/`**：`venusUpload`、`localImport` 与新拆出的 `footage` 都是普通对象，带 `subscribe`/`getSnapshot`，`app/` 用 `useSyncExternalStore` 订阅。它们不再收 `toast`，有话要说时只改自己的状态或答结果，由 `app/` 转成事件。
-- **错误的判断**：`app/` 不再 `instanceof APIError`，改用 `model/errors.ts` 的 `errorCode(error)`；错误文案由 View 经 `ui/errors.ts` 取（它是 `ui/` 里唯一引用站点 `src/api/errorMessages.ts` 的文件，后者只有错误码到文案的对照）。
+- **单例在 `model/`**：桌面级的 `venusUpload`、`localImport` 本来就是普通对象，带 `subscribe`/`getSnapshot`，不收 `toast`，原样搬进 `model/`，`app/` 用 `useSyncExternalStore` 订阅。传输中心 `transferStore` 的订阅（今天 `app/features.ts` 的 `useUploadingHere`、`useUploadStall` 直接订阅它）也挪进 `model/uploads.ts`。今天带宿主、会弹 toast 的只有页面级的 `footage`（`app/localFootage.ts`，由成片页的 `useFootageHost` 绑定 `workId`、`QueryClient`、`toast` 与 `place` 回调），它的拆法见“逐文件迁移”。
+- **错误**：`model/errors.ts` 把请求的失败拆成数据 `Failure = { code?: string; status?: number; message?: string; cause: unknown }`。`app/` 不再 `instanceof APIError`，按 `code`、`status` 分支；事件里带的也是 `Failure`。View 经 `ui/errors.ts` 说话：要分支的（422 的上限 `limitText`、`edit_refused` 用服务端的原话）读 `status`、`code`、`message`；其余把 `cause` 交给站点的 `errorText` 取通用文案（断网、401、5xx 的说法都在它里面，不另抄一份）。`ui/errors.ts` 是 `ui/` 里唯一引用站点 `src/api/errorMessages.ts` 的文件；后者是错误码与规则的文案表，自己引用 `APIError` 和账号、文件名、网络设置的规则文案，不发请求。
 - **View 需要的纯函数由 `app/` 转出**：帧、缩略图、配乐的地址（`frameURL` 等）、本机文件的键（`projectFileKey`）、记住的上一首歌这类，`app/` 原样再导出，View 的引用路径不变。只转出纯函数和类型，不转出单例、请求函数和查询键。
-- **测试文件不受分层规则约束**：组件测试要给 `model/` 放替身（如今的 `vi.mock("../../app/album")` 会变成 `model/album`），和 Go 的 depguard 一样只管产品代码。
+- **测试只多放行 `model/`**：组件测试要给 `model/` 放替身（如今的 `vi.mock("../../app/album")` 会变成 `model/album`），所以 `screens/` 的测试可以引用 `model/`；其余规则（包括 #690 定下的“只从接口文件夹取类型”）对测试照旧适用。写法见“依赖规则”。
 
 ### 事件
 
@@ -75,16 +76,44 @@ export type Announcement =
   | { kind: "anchorsLeftOut"; count: number }
   | { kind: "nothingToUndo" } | { kind: "nothingToRedo" }
   | { kind: "refused"; reason: Refusal }         // 锁住了：busy | sample | readOnly | notMade
-  | { kind: "failed"; error: unknown }           // 请求被拒：View 用 ui/errors.ts 说
+  | { kind: "failed"; failure: Failure }         // 请求被拒：View 用 ui/errors.ts 说（edit_refused 用服务端原话）
   | { kind: "generated" } | { kind: "fewAssets" } | { kind: "skipped"; count: number }
   | { kind: "exported"; workId: string; size?: number }                       // View 加“点此下载”，调 app 的 downloadFilm
   | { kind: "exportFailed"; reason: ExportFailureReason; retries: number; retry: () => void }
   | { kind: "refreshed" }
-  | …;  // 上传与本机导入、本机素材、播放器的几种，迁移时按现有 toast 逐条补齐
+  | { kind: "resumeSelectionChanged" } | { kind: "resumeNeedsOriginal" }
+  | { kind: "filesSkipped"; format: number; tooLarge: number; overLimit: number; unreadable: number; skipped: number }
+  | { kind: "removeFailed"; tooLate: boolean }
+  | { kind: "footageInterrupted" } | { kind: "footageKept"; slot: number }
+  | { kind: "playTrouble"; trouble: "song" | "picture" };
 ```
 
-- **谁发**：`app/` 的命令与状态监听。`useWorkEvents`（项目状态变化时只做一次的事）改名 `useWorkAnnouncements`，照旧只在外壳挂一份；它算出要说什么，自己不弹。
-- **谁显示**：新的 `Announcer.tsx`（View，挂在 `VideoCutPanel` 的 `ToastProvider` 与 `BannerProvider` 里面），按 `kind` 决定 toast 还是提示条、说 `ui/messages/` 的哪一句、动作按钮叫什么。它用 `switch` 穷举 `kind`，漏了一种类型检查就失败。上传卡住的提示条（今天 `app/events.ts` 的 `useUploadStallBanner`）也搬进来：`useUploadStall` 改答 `{ held: Hold } | { failure: UploadFailure } | undefined`，文字由 `Announcer` 定。
+下表是基线上 `app/` 产品文件里全部的提示调用（`toast(`、`banner.show`/`hide`、`downloadTold(`、`host.toast`）与迁移后的去处，子票 1 逐行勾掉，当作验收清单；表外不许再有。
+
+| 现在的位置 | 说什么 | 迁移后 |
+|---|---|---|
+| `editor.ts:79` | 镜头操作做成了（`done`，替换、删除、移动、段落互换、放入、撤销、重做） | `edited` |
+| `editor.ts:85`、`:86` | 段落互换后补的槽、没放进的锚点 | `unfilled`、`anchorsLeftOut` |
+| `editor.ts:138`、`:139` | 没有可撤销、可重做的 | `nothingToUndo`、`nothingToRedo` |
+| `cutStore.tsx:151` | 锁住时的原因 | `refused` |
+| `cutStore.tsx:160` | 改动失败（`edit_refused` 用服务端原话） | `failed` |
+| `events.ts:33`、`:34`、`:36` | 生成完成、素材少、跳过的段数 | `generated`、`fewAssets`、`skipped` |
+| `events.ts:45`、`features.ts:705`、`media.ts:28` | 导出完成，带“点此下载” | `exported`；`downloadTold` 删掉 |
+| `events.ts:56`、`:57`、`:59` | 上传卡住的提示条：显示、撤下、离开作品时撤下 | 不是事件：View 组件 `UploadStallBanner`（见下） |
+| `events.ts:80` | 导出失败，带“重试” | `exportFailed`，仍由成片页的 `useExportFailure` 发（见下） |
+| `features.ts:144` | `useSay` 包的请求被拒 | `failed` |
+| `features.ts:362`、`:365` | 续传时选的文件变了、要原文件，或其他失败 | `resumeSelectionChanged`、`resumeNeedsOriginal`、`failed` |
+| `features.ts:372`–`:376` | 加文件时跳过的格式、过大、超上限、读不了、跳过 | `filesSkipped`（View 按非零的字段各说一句，顺序照旧） |
+| `features.ts:447` | 移除文件太晚或失败 | `removeFailed` |
+| `features.ts:656`、`:715` | 助手评分失败、开始导出失败 | `failed` |
+| `features.ts:767` | 已刷新 | `refreshed` |
+| `localFootage.ts:148`、`:175` | 本机素材上传中断、槽改过没放 | `footageInterrupted`、`footageKept` |
+| `localFootage.ts:206`、`:232` | 交给项目被拒、分析失败跳过 | `failed`、`skipped`（`count: 1`） |
+| `player.ts:870` | 配乐或画面多次加载失败 | `playTrouble` |
+
+- **谁发**：`app/` 的命令与状态监听。`useWorkEvents`（项目状态变化时只做一次的事）改名 `useWorkAnnouncements`，照旧只在外壳挂一份；它算出要说什么，自己不弹。`useExportFailure` 留在成片页（`CutPage` 的 `CutProvider` 下面）：它的“重试”要经 `useExport` 走页面锁，离开成片页就没有 `useCutStore`，不能并进外壳；它改为发 `exportFailed`。两者都放在 `app/workAnnouncements.ts`。
+- **谁显示**：新的 `Announcer.tsx`（View，挂在 `VideoCutPanel` 的 `ToastProvider` 与 `BannerProvider` 里面），按 `kind` 决定说 `ui/messages/` 的哪一句、动作按钮叫什么。它用 `switch` 穷举 `kind`，漏了一种类型检查就失败。
+- **提示条不走事件**：上传卡住的提示条是跟着作品的状态，不是一次性的事：换作品、离开时要撤下，事件表达不了“撤下”，面板级的 `Announcer` 也不知道当前是哪个作品。今天 `app/events.ts` 的 `useUploadStallBanner` 改成根上的 View 组件 `UploadStallBanner.tsx`，收 `workId`，仍挂在 `VideoCutPanel` 的 `WorkRoute` 里，读 `app/` 的 `useUploadStall(workId)`（改答 `{ held: Hold } | { failure: UploadFailure } | undefined`），显示与撤下照旧由它调 `useBanner`。
 - **动作**：toast 上的按钮是命令。“重试”需要那次导出的上下文，所以 `exportFailed` 直接带一个 `retry` 命令；“点此下载”只要作品 ID，由 View 调 `app/` 的 `downloadFilm`。按钮的文字、显示多久（今天有动作的 6 秒、没有的 1.8 秒）仍归 `ui/Toast`。
 - **通道**：每个剪辑窗口一条，和 `QueryClient` 一起建在 `VideoCutPanel` 里，经 context 给 `app/`：`useAnnounce()` 拿到发送函数，`Announcer` 用 `useAnnouncements(listener)` 订阅。没有订阅者时先排队，`Announcer` 挂上后依次送出，免得挂载那一刻发的事件丢掉。
 - **页面自己说的话不动**：页面上直接调 `useToast`、`useBanner` 的 27 处本来就在 View 里（比如导入面板的“没能建作品”），照旧。
@@ -99,25 +128,32 @@ export type Announcement =
 ```ts
 export function timelineQuery(workId: string): QueryOptions<Timeline>;     // 今天 features.ts 的 useTimeline 的键与 queryFn
 export function candidatesQuery(workId: string, slot: number): QueryOptions<Candidate[]>;
-// 发一次镜头操作、撤销或重做：从缓存取修订号（还没读到时答 undefined，什么都不发），
-// 成功后把服务端答的时间线写进缓存、清空候选让它后台重读，答这条时间线。
-// 被拒时先做数据上的善后再原样抛出：修订号冲突就重读时间线，冲突或 edit_refused 就清空候选。
-export async function changeTimeline(client: QueryClient, workId: string, change: Edit | "undo" | "redo"): Promise<Timeline | undefined>;
+// 缓存里时间线的修订号；还没读到时答 undefined。
+export function timelineRevision(client: QueryClient, workId: string): number | undefined;
+// 缓存里某一镜此刻的样子（调用时读，不是渲染时）；没有时答 undefined。
+export function shotNow(client: QueryClient, workId: string, slot: number): Shot | undefined;
+// 在给定的修订号上发一次镜头操作、撤销或重做：成功后把服务端答的时间线写进缓存、
+// 清空候选让它后台重读，答这条时间线。被拒时先做数据上的善后再原样抛出：
+// 修订号冲突就重读时间线，冲突或 edit_refused 就清空候选。
+export async function changeTimeline(client: QueryClient, workId: string, revision: number, change: Edit | "undo" | "redo"): Promise<Timeline>;
 ```
 
-**`app/editor.ts`**（留下的）：`useEditor` 的签名与返回值不变（`replace`、`remove`、`setInPoint`、`moveShot`、`reorderParts`、`place`、`placeUploaded`、`undo`、`redo`、`undoByKey`、`redoByKey`、`canUndo`、`canRedo`、`busy`、`locked`），内部只剩：
+**`app/editor.ts`**（留下的）：`useEditor` 已有的返回值（`replace`、`remove`、`setInPoint`、`moveShot`、`reorderParts`、`place`、`placeUploaded`、`undo`、`redo`、`undoByKey`、`redoByKey`、`canUndo`、`canRedo`、`busy`、`locked`）只增不改，新增 `shotNow(slot)`（见下）。每个操作的顺序与今天（`app/editor.ts:68`–`70`）相同：
 
-1. 经 `useLocked` 加锁，锁住时发 `refused`；
-2. 调 `changeTimeline`；
-3. 成功：写本次打开的撤销记录（`history`），把播放头与当前段落移到第一个改动的镜头，发 `edited`（段落互换另发 `unfilled`、`anchorsLeftOut`），记埋点 `trackShot`；
-4. 被拒：按 `errorCode(error)` 清撤销记录（冲突清空、`nothing_to_undo`/`nothing_to_redo` 各清一边），发 `failed`；
-5. 解锁（`useLocked` 负责）。
+1. 用 `timelineRevision` 取修订号；没读到就答 `false` 返回，不加锁、不发事件（今天导出中、时间线还没读到时按 Ctrl+Z 不说话，按钮也不闪）；
+2. 经 `useLocked` 加锁，锁住时发 `refused`；
+3. 调 `changeTimeline`；
+4. 成功：写本次打开的撤销记录（`history`），把播放头与当前段落移到第一个改动的镜头，发 `edited`（段落互换另发 `unfilled`、`anchorsLeftOut`），记埋点 `trackShot`；
+5. 被拒：按 `Failure` 的 `code` 清撤销记录（冲突清空、`nothing_to_undo`/`nothing_to_redo` 各清一边），发 `failed`；
+6. 解锁（`useLocked` 负责）。
 
 `useLocked` 留在 `app/cutStore.tsx`，同样改为发 `refused`、`failed`。拆完 `editor.ts` 不再引用 `ui/`，也不从接口文件夹取值。
 
+**`shotNow(slot)`**：`screens/cut/InPoint.tsx:112` 在异步的 `send()` 里、等别的编辑结束之后才读缓存，要的是那一刻这一镜放的是什么：方向键调入点停顿期间这一镜被删掉、替换或撤销了，旧素材的入点就不能发到补进来的新素材上（#980 的评审）。所以 `useEditor` 给的是调用时读缓存的函数（包 `model/` 的 `shotNow`），不是渲染时的值；`InPoint.tsx` 用它代替 `useQueryClient` 与 `keys`，判断不变。
+
 ### 逐文件迁移
 
-“留在 `app/`”的文件签名不变；“搬进 `model/`”的，`app/` 用到它们的地方改引用路径，View 用到的纯函数由 `app/` 转出。测试文件随产品文件一起搬。
+“留在 `app/`”的文件，导出的 hook 与函数只增不改；“搬进 `model/`”的，`app/` 用到它们的地方改引用路径，View 用到的纯函数由 `app/` 转出。测试文件随产品文件一起搬。
 
 | 现文件（行数） | 去向 | 要改的 |
 |---|---|---|
@@ -125,15 +161,15 @@ export async function changeTimeline(client: QueryClient, workId: string, change
 | `cutStore.tsx`（187） | 留在 `app/` | `refusal` 答原因码；`useLocked` 发事件；本次打开的 ID 用 `model/` 转出的 `requestKey` |
 | `drag.ts`（90） | 留在 `app/` | 不改 |
 | `editor.ts`（145） | 拆成 `model/timeline.ts` + `app/editor.ts` | 见上一节 |
-| `events.ts`（82） | `app/workAnnouncements.ts` | 只算事件；提示条部分搬进 `Announcer.tsx` |
-| `features.ts`（782） | 留在 `app/`，数据部分搬进 `model/` | 查询选项（曲库、时间线、歌的段落、候选、已导入素材）进 `model/timeline.ts`、`model/prepare.ts`；设置与配乐的两条队列、`preparationSettled`、勾选的乐观更新（变更选项）进 `model/prepare.ts`；助手的请求、预热、30 秒超时进 `model/assistant.ts`；导出与重试的请求进 `model/export.ts`。hook 名与签名不变；`useSay` 改发 `failed`；`venusUpload.setAlbum(photoAlbum)` 的组装挪进 `model/` |
+| `events.ts`（82） | `useWorkEvents`、`useExportFailure` 进 `app/workAnnouncements.ts`；`useUploadStallBanner` 成为根上的 View 组件 `UploadStallBanner.tsx` | `useWorkEvents` 改名 `useWorkAnnouncements`、仍挂外壳；`useExportFailure` 仍挂成片页；两者只发事件。提示条组件仍挂 `WorkRoute` |
+| `features.ts`（782） | 留在 `app/`，数据部分搬进 `model/` | 查询选项（曲库、时间线、歌的段落、候选、已导入素材）进 `model/timeline.ts`、`model/prepare.ts`；设置与配乐的两条队列、`preparationSettled`、勾选的乐观更新（变更选项）进 `model/prepare.ts`；助手的请求、预热、30 秒超时进 `model/assistant.ts`；导出与重试的请求进 `model/export.ts`；`useUploadingHere`、`useUploadStall` 对 `venusUpload` 与传输中心 `transferStore` 的订阅进 `model/uploads.ts`，`app/` 只订阅它。hook 名与签名只增不改；`useSay` 改发 `failed`；`venusUpload.setAlbum(photoAlbum)` 的组装挪进 `model/` |
 | `importTracking.ts`（120） | `model/importTracking.ts` | 不改 |
 | `lastSong.ts`（37） | `model/lastSong.ts` | `app/` 转出给 `screens/prepare/Settings.tsx` |
-| `localFootage.ts`（308） | 拆成 `model/footage.ts` + `app/localFootage.ts` | 上传、交给项目、轮询到分析完进 `model/`；等待的槽、等锁空闲、槽被改过就不放、放入与中断的事件留在 `app/` |
+| `localFootage.ts`（308） | 拆成 `model/footage.ts` + `app/localFootage.ts` | 今天的 `footage` 是页面级的，`useFootageHost` 绑一个带 `workId`、`QueryClient`、`toast`、`place` 的宿主（`:236` 的 `bind`）。拆开后 `model/footage.ts` 只管一段素材的上传、交给项目（`addFootage`）、轮询已导入素材到分析完，`QueryClient` 作参数传入，每段答一个 promise：分析完给 `assetId`，中断或被拒给 `Failure`；它不收 `toast` 和 `place`。等待的槽、等锁空闲、槽被改过就不放、断网中断与串行放入留在 `app/localFootage.ts`：拿到 `assetId` 后由它调 `useEditor` 的 `placeUploaded`，并发 `footageInterrupted`、`footageKept`、`failed`、`skipped` |
 | `localImport.ts`（890） | `model/localImport.ts`，`useEntryOf` 留在 `app/localImport.ts` | 不再引用 `app/resources`（并发池挪走，见 `resources.ts`）；`app/` 转出 `projectFileKey`、`ListEmptied` 与类型 |
 | `media.ts`（52） | 地址进 `model/media.ts`，`downloadFilm` 留在 `app/media.ts` | 删 `downloadTold`，改发 `exported`；`app/media.ts` 转出地址函数 |
 | `nav.tsx`（19）、`shown.ts`（9）、`shortcuts.ts`（100） | 留在 `app/` | 不改 |
-| `network.ts`（63） | 留在 `app/` | 改用 `errorCode` |
+| `network.ts`（63） | 留在 `app/` | 改用 `Failure` 判断错误 |
 | `notices.ts`（68） | 查询选项进 `model/notices.ts`，hook 留在 `app/` | `ui/VideoCutNotices.tsx` 搬到根上的 `VideoCutNotices.tsx`（D2） |
 | `parts.ts`（16） | `screens/cut/partName.ts` | 它只拼文案 |
 | `player.ts`（897） | 留在 `app/` | 播放出错改发事件 |
@@ -143,21 +179,23 @@ export async function changeTimeline(client: QueryClient, workId: string, change
 | `venusUpload.ts`（556） | `model/venusUpload.ts` | 失败原因改成原因码 |
 | `works.ts`（122） | 查询键、`selected`、`selectionKey` 与请求进 `model/works.ts`，`Poll`、`useWorks`、`useWork`、`useRemoveWork`、`useSetWork` 留在 `app/` | `limitText` 挪到 `ui/errors.ts` |
 
-View 一侧要改的只有这几处：`screens/cut/InPoint.tsx` 不再读查询缓存，改用 `useEditor` 新给的“这一镜现在的样子”（或 `useTimeline` 的数据）；`screens/start/ImportPanel.tsx` 的 `limitText` 改从 `ui/errors.ts` 取；用 `partName` 的 4 个页面改引用路径；`VideoCutPanel.tsx` 挂上 `Announcer` 与事件通道。三个直接包 `ToastProvider` 的组件测试（`Player`、`ThisShot`、`Export`）改用一个公共的 `VenusProviders`，它和 `VideoCutPanel` 用的是同一套。
+View 一侧要改的只有这几处：`screens/cut/InPoint.tsx` 不再读查询缓存，改用 `useEditor` 新给的 `shotNow(slot)`（调用时读，见“样板”）；`screens/start/ImportPanel.tsx` 的 `limitText` 改从 `ui/errors.ts` 取；用 `partName` 的 4 个页面改引用路径；`VideoCutPanel.tsx` 挂上 `Announcer` 与事件通道。三个直接包 `ToastProvider` 的组件测试（`Player`、`ThisShot`、`Export`）改用一个公共的 `VenusProviders`，它和 `VideoCutPanel` 用的是同一套。
 
 ### 依赖规则（Oxlint）
 
-写进 `web/.oxlintrc.json` 的 `overrides`（公共代码的分类见“现状与前提”），规则用 `no-restricted-imports`，随 `npm run lint`（`make check` 的一部分）运行。与现有两条一样，规则只认写出来的路径，所以对每个层级的相对路径都要写到。
+写进 `web/.oxlintrc.json` 的 `overrides`（公共代码的分类见“现状与前提”），规则用 `no-restricted-imports`，随 `npm run lint`（`make check` 的一部分）运行。规则只认写出来的路径，所以要按文件所在的深度写：`app/`、`model/`、`ui/` 都是平的，`../ui` 指剪辑自己的 `ui/`，`../../ui` 是站点的 `src/ui/`（`app/shown.ts` 从站点的 `../../ui/useWindowShown` 转出，`ui/VideoCutNotices.tsx` 用站点的 `DeskNotice`），只禁前者；`screens/` 多一层（`../../model`），根上的文件少一层（`./model`）。接口文件夹沿用现有两条的写法：任何层级指向剪辑的 `api/` 或站点的 `src/api/` 都只放行类型。
 
 | 范围 | 禁止 |
 |---|---|
-| `src/videocut/model/**` | `react`、`react-dom`；`@tanstack/react-query` 的 hook（`importNames` 列出 `useQuery`、`useMutation`、`useQueryClient` 等）；`ui/`、`app/`、`screens/` |
-| `src/videocut/app/**` | `ui/`；接口文件夹只许 `import type`（videocut 的 `api/`、站点的 `src/api/`、相册的 `photos/api`）；`screens/` |
-| `src/videocut/screens/**`、根上的 `*.tsx` | `model/`；接口文件夹只许 `import type`（`screens/` 现有的规则）；`screens/**` 另禁 `@tanstack/react-query`（只有 `VideoCutPanel.tsx` 建 `QueryClient`） |
-| `src/videocut/ui/**` | `app/`、`model/`、接口文件夹（类型也不许） |
+| `src/videocut/model/**` | `react`、`react-dom`；`@tanstack/react-query` 的 hook（`importNames` 列出 `useQuery`、`useMutation`、`useQueryClient` 等）；`^\.\./(ui\|app\|screens)(/\|$)` |
+| `src/videocut/app/**` | `^\.\./(ui\|screens)(/\|$)`（剪辑自己的 `ui/`、`screens/`；站点的 `../../ui/` 放行）；只许 `import type`：接口文件夹（剪辑的 `api/`、站点的 `src/api/`）、相册的 `photos/api`、传输中心的 `transfers/store` |
+| `src/videocut/screens/**`、根上的 `*.tsx` | 剪辑的 `model/`；接口文件夹只许 `import type`（`screens/` 现有的规则）；`screens/**` 另禁 `@tanstack/react-query`（只有 `VideoCutPanel.tsx` 建 `QueryClient`） |
+| `src/videocut/ui/**` | `^\.\./(app\|model)(/\|$)`；接口文件夹（类型也不许） |
 | `src/videocut/ui/errors.ts` | 同上，但放行站点的 `src/api/errorMessages.ts`：写成排在后面的单独一条 override，后面的覆盖前面的，不依赖正则的前瞻 |
 
-测试文件（`*.test.ts`、`*.test.tsx`）不在这些范围里：每条 override 用 `files` 写产品文件的范围，再排除测试。`lib/**` 的规则不变。
+测试文件照旧在这些范围里，只多放行 `model/`：再加一条排在后面的 override，`files` 写 `src/videocut/screens/**/*.test.tsx` 与根上的 `*.test.tsx`，规则里去掉 `model/` 那一条，其余（接口文件夹只取类型）照旧，所以 #690 的规则对测试不放宽。`lib/**` 的规则不变。
+
+这里有两处 Oxlint 的行为本规格没有实测：同一条规则落在几条 override 上时，是否排在后面的整条覆盖前面的（`ui/errors.ts` 与测试的放行都靠它），以及 `importNames` 能否只禁 `@tanstack/react-query` 的几个名字。子票 4 的第一步先在基线上各写一条试过，行为不符就改写法（比如把 `ui/errors.ts` 从 `ui/**` 的 `files` 里列举排除），再写其余规则。
 
 ### 拟拆的子票与提交划分
 
@@ -165,9 +203,9 @@ View 一侧要改的只有这几处：`screens/cut/InPoint.tsx` 不再读查询�
 
 | 子票 | 提交 | 子票的验收 |
 |---|---|---|
-| 1 事件通道 | `app/announce.ts`、`Announcer.tsx`、`VenusProviders`；9 个文件不再引用 `ui/`；`parts.ts` 挪进 `screens/cut/`，`VideoCutNotices` 挪到根上，`limitText` 挪进 `ui/errors.ts` | `app/` 的产品文件不引用 `ui/`；组件测试不改断言通过 |
-| 2 样板：拆 `useEditor` | `model/errors.ts`、`model/works.ts`（查询键）、`model/timeline.ts`，`app/editor.ts` 只剩锁、重放与事件 | `ThisShot`、`ShotEdits`、`UndoButton` 的测试不改断言通过 |
-| 3 其余数据逻辑进 `model/` | 分三个提交：桌面级单例（`venusUpload`、`localImport`、`importTracking`、`album`、并发池）；查询与请求（`features`、`works`、`notices`、`network`，`InPoint.tsx` 不再读缓存）；其余（`track`、`told`、`lastSong`、`media`、`localFootage`） | `app/` 只从接口文件夹取类型；`model/` 里没有 React；搬家的测试照旧通过 |
+| 1 事件通道 | `app/announce.ts`、`Announcer.tsx`、`UploadStallBanner.tsx`、`VenusProviders`；`model/errors.ts`（`Failure`）与 `ui/errors.ts`；9 个文件不再引用 `ui/`；`parts.ts` 挪进 `screens/cut/`，`VideoCutNotices` 挪到根上，`limitText` 挪进 `ui/errors.ts` | “事件”一节的提示调用对照表逐行勾完，`app/` 的产品文件不再有 `toast(`、`banner.`、`downloadTold(`；`app/` 的产品文件不引用剪辑的 `ui/`；组件测试不改断言通过 |
+| 2 样板：拆 `useEditor` | `model/works.ts`（查询键）、`model/timeline.ts`，`app/editor.ts` 只剩取修订号、锁、重放与事件，新增 `shotNow`；`InPoint.tsx` 改用 `shotNow` | `ThisShot`、`ShotEdits`（含入点）、`UndoButton` 的测试不改断言通过 |
+| 3 其余数据逻辑进 `model/` | 分三个提交：桌面级单例与上传的订阅（`venusUpload`、`localImport`、`importTracking`、`album`、并发池、`model/uploads.ts`）；查询与请求（`features`、`works`、`notices`、`network`）；其余（`track`、`told`、`lastSong`、`media`、`localFootage`） | `app/` 只从接口文件夹取类型；`model/` 里没有 React；搬家的测试照旧通过 |
 | 4 依赖规则与文档 | Oxlint 规则；改写 `docs/architecture/videocut-center.md` 的“代码结构”与“Venus 改版的网页结构”、`web/src/videocut/AGENTS.md` 的“分层”与“镜头操作只经 `useEditor`”两条 | 规则对故意写错的引用逐条报错；`make docs-check` |
 
 子票 3 最大。如果评审时希望更细，可以按它的三个提交拆成三张子票。
@@ -182,6 +220,8 @@ View 一侧要改的只有这几处：`screens/cut/InPoint.tsx` 不再读查询�
 - **D4 测试是否受规则约束**：默认不受，测试要给 `model/` 放替身。另一种是把测试也纳入、替身改走 MSW；部分测试（如 `vi.mock` 相册上传）今天没有 MSW 的对应，改动面更大。
 - **`model/` 用不用 React hook**：考虑过让 `model/` 直接导出 `useTimelineQuery` 这类 hook，`app/` 少一层。没选：那样 `model/` 的测试要渲染组件，“不引用 React”的规则也写不出来。
 - **事件带不带文案**：考虑过让事件直接带 `ui/messages/` 的键名，`Announcer` 只查表。没选：键名的类型来自 `ui/messages/`，`app/` 就又依赖了 `ui/`。
+- **`failed` 带原始的错误对象**：初稿让 `failed` 带 `error: unknown`，由 `ui/errors.ts` 调 `errorText`。评审指出 422 的上限与 `edit_refused` 的原话要 `instanceof APIError` 才分得出，`ui/errors.ts` 照规则引用不了 `APIError`；改成 `model/errors.ts` 拆好的 `Failure`，分支只读字段，`cause` 只交给 `errorText` 取通用文案。
+- **提示条也走事件**：考虑过让上传卡住的提示条和 toast 一样经 `Announcer`。没选：提示条要随作品撤下，事件说不出“撤下”，`Announcer` 也不知道当前作品，所以它留在 `WorkRoute` 下的 View 组件里。
 
 ## 场景
 
@@ -203,6 +243,24 @@ View 一侧要改的只有这几处：`screens/cut/InPoint.tsx` 不再读查询�
 - When：替身让导出完成；另一次让导出失败 3 次
 - Then：完成时自动下载，toast 带“点此下载”；失败时 toast 带“重试”，第 3 次起加“多次失败，请联系我们”
 
+### 调入点时这一镜被换掉
+
+- Given：成片页，选中第 4 镜，用方向键调它的入点
+- When：方向键停下、入点还没发出时，点删除第 4 镜（补进了别的素材）
+- Then：旧素材的入点不发到新素材上，与迁移前一致（`InPoint.tsx` 经 `shotNow` 在发送那一刻读这一镜）
+
+### 换作品时撤下上传卡住的提示条
+
+- Given：作品 A 的上传卡住，提示条在显示
+- When：回开始页，打开作品 B
+- Then：提示条撤下；B 自己卡住时才再显示
+
+### 时间线还没读到时不说话
+
+- Given：成片页在导出中，时间线还没读到
+- When：按 Ctrl+Z
+- Then：不弹提示，不加锁，与迁移前一致；可以改动的作品在时间线读到之前点镜头操作，按钮也不会因为加锁又解锁而闪一下
+
 ### 越层引用被拦
 
 - Given：迁移完成
@@ -220,7 +278,7 @@ View 一侧要改的只有这几处：`screens/cut/InPoint.tsx` 不再读查询�
 ## 边界与失败
 
 - **提示的时机与顺序变了**：今天 toast 在命令里同步弹出，改成事件后经通道转一手。通道同步转发、没订阅者时排队，同一命令里先后发的几个事件保持先后。哪条测试按 toast 出现的先后断言，就是这条风险的检查。
-- **桌面级单例比窗口活得久**：上传与本机导入在窗口关掉后还在跑，今天靠窗口挂载时 `bind` 一个带 `toast` 的宿主，关掉时解绑。改成 `app/` 在窗口挂载时订阅、卸载时退订，没有窗口时的结果和今天一样不提示。
+- **单例比页面活得久**：桌面级的 `venusUpload`、`localImport` 在窗口关掉后还在跑，它们今天就不提示，搬家不改这一点。页面级的 `footage` 今天靠成片页挂载时 `bind` 宿主、离开时解绑，宿主不在就不提示、不放入；拆开后 `app/localFootage.ts` 跟着成片页挂载与卸载，离开后不再调 `placeUploaded`、不再发事件，和今天一样。
 - **和开着的 PR 冲突**：#1271、#1102 改 `app/player.ts`、`app/localImport.ts`。开工前先看它们是否已合入；没合的，迁移这两个文件的提交放在子票 3 的最后，等它们合入后再变基。
 - **转出让分层流于形式**：`app/` 转出纯函数是为了让 View 不引用 `model/`。只许转出纯函数与类型，评审时核对没有转出单例、请求函数或查询键。
 - **改动面大**：`app/` 的 23 个产品文件都要改或搬家，`screens/` 与外壳里引用 `app/` 的 33 个文件（含测试）中，用到搬走部分的要改引用路径。靠分步提交与每个提交都过三项检查控制。
