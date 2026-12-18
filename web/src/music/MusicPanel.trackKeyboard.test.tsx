@@ -6,7 +6,7 @@ import { setSession } from "../api/client";
 import { session } from "../test/fixtures";
 import { musicHandlers } from "../test/handlers/music";
 import { sizedScrollers } from "../test/layout";
-import { server } from "../test/server";
+import { http, server } from "../test/server";
 import { MusicPanel } from "./MusicPanel";
 import { track } from "./testTracks";
 
@@ -100,4 +100,54 @@ it("keeps row-button select-all and gives pointer context to the selected positi
   await waitFor(() => expect(grid).toHaveFocus());
   fireEvent.keyDown(grid, { key: "Enter" });
   await waitFor(() => expect(source.mock.calls.some(([url]) => url.includes("file%3Ab"))).toBe(true));
+});
+
+it.each([true, false])("limits the final playlist fallback to a keyboard origin (%s)", async (keyboard) => {
+  setSession(session({ id: "user:u1" }, { csrfToken: "synthetic" }));
+  const date = "2026-10-10T00:00:00Z";
+  const list = { id: "playlist:fixture", name: "夜跑", trackIds: ["file:a"], createdAt: date, updatedAt: date };
+  let release!: () => void;
+  const ready = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  const writes: string[][] = [];
+  server.use(
+    ...musicHandlers({ tracks: [track("file:a", { title: "Fixture 1" })], playlists: [list] }),
+    http.patch("/api/v1/music/playlists/{playlistId}", async ({ request, response }) => {
+      const { trackIds = [] } = await request.json();
+      writes.push(trackIds);
+      await ready;
+      return response(200).json({ ...list, trackIds });
+    }),
+  );
+  render(<MusicPanel userId="user:u1" />);
+  fireEvent.click(await screen.findByRole("button", { name: /夜跑/ }));
+  const grid = await screen.findByRole("grid", { name: "歌曲" });
+  if (keyboard) {
+    grid.focus();
+    fireEvent.keyDown(grid, { key: "ArrowDown" });
+    fireEvent.keyDown(grid, { key: "F10", shiftKey: true });
+  } else {
+    fireEvent.contextMenu(within(grid).getByText("Fixture 1"));
+  }
+  const remove = screen.getByRole("menuitem", { name: "从歌单移除" });
+  if (keyboard) {
+    remove.focus();
+    fireEvent.keyDown(remove, { key: "Enter" });
+  } else {
+    fireEvent.click(remove);
+  }
+  const rename = screen.getByRole("button", { name: "重命名歌单" });
+  try {
+    await waitFor(() => expect(writes).toEqual([[]]));
+    const empty = await screen.findByText("歌单还是空的");
+    const region = empty.closest('[role="region"]');
+    expect(region).not.toBeNull();
+    if (keyboard) expect(region).toHaveFocus();
+    else expect(region).not.toHaveFocus();
+  } finally {
+    rename.focus();
+    release();
+  }
+  expect(rename).toHaveFocus();
 });

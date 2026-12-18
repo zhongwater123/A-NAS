@@ -26,6 +26,7 @@ export type Place =
 export interface TrackMenuOrigin {
   isCurrent: () => boolean;
   restoreFocus: () => void;
+  allowFocusAfterPlaylistRemoval?: () => void;
 }
 
 export interface MenuTarget {

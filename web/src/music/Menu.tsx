@@ -99,7 +99,16 @@ export function TrackMenu({ menu, onClose, onRemoveFromPlaylist, onInfo }: Props
       {single && item(<Mic2 />, "查看歌手", () => music.open({ kind: "artist", key: artistKey(artistsOf(single)[0]) }))}
       {single && item(<Info />, "歌曲信息", () => onInfo(single.id))}
       {playlist && <hr />}
-      {playlist && item(<Trash2 />, "从歌单移除", () => onRemoveFromPlaylist(playlist.id, playlist.positions), true)}
+      {playlist &&
+        item(
+          <Trash2 />,
+          "从歌单移除",
+          () => {
+            menu?.keyboardOrigin?.allowFocusAfterPlaylistRemoval?.();
+            onRemoveFromPlaylist(playlist.id, playlist.positions);
+          },
+          true,
+        )}
     </MenuAt>
   );
 }
