@@ -1,5 +1,7 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 
+import { releaseMedia } from "./media";
+
 // media.ts reads the build's flag when it loads, so each case loads it anew.
 async function frameURLIn(standIns: string) {
   vi.stubEnv("VITE_VIDEOCUT_STANDINS", standIns);
@@ -27,5 +29,34 @@ describe("frameURL", () => {
     expect((await frameURLIn(""))("sample", "sample-asset:1", 2)).toBe(
       "/api/v1/videocut/projects/sample/assets/sample-asset%3A1/frame?t=2000",
     );
+  });
+});
+
+describe("releaseMedia", () => {
+  afterEach(() => vi.restoreAllMocks());
+
+  const withNetwork = (state: number) => {
+    const element = document.createElement("video");
+    element.setAttribute("src", "/proxy");
+    vi.spyOn(element, "networkState", "get").mockReturnValue(state);
+    const pause = vi.spyOn(element, "pause").mockImplementation(() => undefined);
+    vi.spyOn(element, "paused", "get").mockReturnValue(false);
+    const load = vi.spyOn(element, "load").mockImplementation(() => undefined);
+    return { element, pause, load };
+  };
+
+  it("stops a download in flight: pauses, drops the address and loads the empty element", () => {
+    const { element, pause, load } = withNetwork(HTMLMediaElement.NETWORK_LOADING);
+    releaseMedia(element);
+    expect(pause).toHaveBeenCalled();
+    expect(element.hasAttribute("src")).toBe(false);
+    expect(load).toHaveBeenCalledOnce();
+  });
+
+  it("drops an address not yet selected without loading", () => {
+    const { element, load } = withNetwork(HTMLMediaElement.NETWORK_EMPTY);
+    releaseMedia(element);
+    expect(element.hasAttribute("src")).toBe(false);
+    expect(load).not.toHaveBeenCalled();
   });
 });

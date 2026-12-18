@@ -160,12 +160,12 @@ internal/videocutcompute/   计算工人的客户端与消息类型
 | 范围 | 禁止 |
 |---|---|
 | `model/**` | `react`、`react-dom`；`@tanstack/react-query` 的 hook（`importNames`，查询与变更选项、`QueryClient` 放行）；`app/`、`ui/`、`screens/` |
-| `app/**` | 剪辑的 `ui/`、`screens/`（站点的 `../../ui/` 放行）；接口文件夹、相册的 `photos/api`、传输中心的 `transfers/store` 只许 `import type` |
+| `app/**` | 剪辑的 `ui/`、`screens/`（站点的 `../../ui/` 放行）；接口文件夹、相册的 `photos/api`、传输中心的 `transfers/store` 只许 `import type`。产品文件另由 `no-restricted-globals` 禁 `fetch`、`XMLHttpRequest`、`setTimeout`、`setInterval`、`requestAnimationFrame`（`drag.ts` 放行 `setTimeout`），`app/thin.test.ts` 查没有 `class` |
 | `screens/**`、根上的 `*.tsx` | `model/`；接口文件夹只许 `import type`；`screens/**` 另禁 `@tanstack/react-query` |
 | `ui/**` | `app/`、`model/`；接口文件夹（类型也不许）。`ui/errors.ts` 例外，只放行站点的 `src/api/errorMessages.ts` |
 | `lib/**` | 接口文件夹只许 `import type`；`react` |
 
-规则看的是写出来的导入路径，分不出 `../../api` 指向剪辑的 `api/` 还是全站的 `src/api/`，所以对任何层级、指向这两个 `api/` 的相对导入一视同仁。同一条规则落在几条 override 上时，排在后面的整条替换前面的（2026-12-18 实测，Oxlint 1.95），`ui/errors.ts` 与测试的放行都靠它：`screens/` 的测试多放行 `model/` 与 `@tanstack/react-query`（要给 `model/` 放替身、自己建 `QueryClient`），接口文件夹仍只取类型（#690）；`app/` 的测试只守“不用 `ui/`、`screens/`”；根上的测试驱动整个窗口与 `app/` 的 hook，不受约束。
+规则看的是写出来的导入路径，分不出 `../../api` 指向剪辑的 `api/` 还是全站的 `src/api/`，所以对任何层级、指向这两个 `api/` 的相对导入一视同仁。同一条规则落在几条 override 上时，排在后面的整条替换前面的（2026-12-18 实测，Oxlint 1.95），`ui/errors.ts` 与测试的放行都靠它：`screens/` 的测试多放行 `model/` 与 `@tanstack/react-query`（要给 `model/` 放替身、自己建 `QueryClient`），接口文件夹仍只取类型（#690）；`app/` 的测试只守“不用 `ui/`、`screens/`”，可以用计时器；根上的测试驱动整个窗口与 `app/` 的 hook，不受约束。
 
 **算法（Python）**：`algo/` 只引用标准库、NumPy 和自己，`ops/` 不引用 `worker.py`，由 `ai/tests/test_videocut_layers.py` 检查。
 
@@ -816,14 +816,14 @@ web/src/videocut/
   VideoCutNotices.tsx   View：桌面外壳里的剪辑中心提醒
   screens/              View：start/、prepare/、cut/，只管显示，把点击转成命令
   ui/                   UI 组件库：插槽占位、提示文案表、确认弹窗、覆盖提示条、空态、视觉变量、错误的说法
-  app/                  ViewModel：页面状态、命令、事件（announce.ts）
-  model/                Model：请求、查询键与查询和变更选项、缓存、冲突时重读、桌面级的上传与本机导入、埋点的发送
+  app/                  ViewModel：页面状态、命令、事件（announce.ts），绑定 model/ 的薄 hook；没有请求、引擎类与计时器
+  model/                Model：请求、查询键与查询和变更选项、缓存、冲突时重读、桌面级的上传与本机导入、埋点的发送、成片的播放引擎（player.ts）
   api/                  接口客户端：只用 api/openapi.yaml 生成的类型
   mocks/                MSW 替身，按生成类型写
-  lib/                  纯函数：状态到页面的对应、时间轴换算、本机读元数据与首帧
+  lib/                  纯函数：状态到页面的对应、时间轴换算、某一时刻放哪一镜（shots.ts）、本机读元数据与首帧
 ```
 
-依赖只能向下：View 用 `app/`、`ui/`、`lib/`；`app/` 用 `model/`、`lib/` 与接口文件夹的类型；`model/` 用 `api/`、站点的 `src/api/`、相册与传输中心的客户端、`lib/`。`app/` 不写文案、不弹 toast：要告诉成员的事发一个**事件**（`app/announce.ts` 的 `Announcement`，只有数据），根上的 `Announcer` 决定说哪句、用 toast；请求的失败经 `model/errors.ts` 拆成 `Failure`，View 用 `ui/errors.ts` 说。View 要用的纯函数（媒体地址、本机文件的键）由 `app/` 转出，不转出单例、请求与查询键。越层引用由 Oxlint 拦下（见“代码结构”）。
+依赖只能向下：View 用 `app/`、`ui/`、`lib/`；`app/` 用 `model/`、`lib/` 与接口文件夹的类型；`model/` 用 `api/`、站点的 `src/api/`、相册与传输中心的客户端、`lib/`。`app/` 不写文案、不弹 toast：要告诉成员的事发一个**事件**（`app/announce.ts` 的 `Announcement`，只有数据），根上的 `Announcer` 决定说哪句、用 toast。`app/` 只绑定 `model/` 定义的查询与命令（`useQuery`、`useMutation` 在 `app/`，`model/` 因此不依赖 React），播放引擎 `FilmPlayer` 在 `model/player.ts`，`app/player.ts` 每个成片页做一个、把页面的元素与数据交给它；请求的失败经 `model/errors.ts` 拆成 `Failure`，View 用 `ui/errors.ts` 说。View 要用的纯函数（媒体地址、本机文件的键）由 `app/` 转出，不转出单例、请求与查询键。越层引用由 Oxlint 拦下（见“代码结构”）。
 
 **外壳**：窗口只记一个路由，在开始页，或者打开了哪个项目。打开项目后进哪个页面、成片页显示哪种状态（生成中、失败、正常、导出中），由服务端的项目状态按[作品状态机](../specs/venus.md#作品状态机)决定，对应关系只写在 `lib/` 的一个纯函数里；页面自己不跳转，只调 `useNav` 的“回开始页”“打开项目”。
 

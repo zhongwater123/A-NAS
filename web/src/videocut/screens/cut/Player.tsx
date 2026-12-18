@@ -9,7 +9,8 @@ import { type ReactNode, type RefObject, useRef, useSyncExternalStore } from "re
 
 import { useCut } from "../../app/cutStore";
 import { useTimeline } from "../../app/features";
-import { shotAt, usePlayer, usePlayerMedia, usePlayerView } from "../../app/player";
+import { usePlayer, usePlayerMedia, usePlayerView } from "../../app/player";
+import { shotAt } from "../../lib/shots";
 import { clock, timecode } from "../../lib/time";
 import { messages } from "../../ui/messages";
 import venus from "../../ui/venus.module.css";

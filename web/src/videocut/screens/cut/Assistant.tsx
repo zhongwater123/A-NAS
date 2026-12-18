@@ -10,7 +10,7 @@ import { type FormEvent, useEffect, useRef, useState } from "react";
 
 import { awaitingReply, type ChatEntry, useCut, useCutStore } from "../../app/cutStore";
 import { useAssistant, useAssistantWarm, useTimeline } from "../../app/features";
-import { shotAt } from "../../app/player";
+import { shotAt } from "../../lib/shots";
 import { messages } from "../../ui/messages";
 import venus from "../../ui/venus.module.css";
 import styles from "./cut.module.css";

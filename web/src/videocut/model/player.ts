@@ -1,0 +1,773 @@
+// The film page's preview engine (M6-1; docs/architecture/venus-cut.md,
+// decision 1). Nothing is rendered: the song plays in one <audio>, and its
+// time, less where in the song the film starts, is the playhead. The front
+// and next pictures take turns. The next waits at its in point, so the turn
+// is made on the song's time, without waiting for a seek. The song never
+// waits for a picture: a shot whose video has not loaded, or cannot be,
+// shows grey and 加载中 while the song goes on.
+//
+// What plays is each video's preview proxy, made by the server ahead of time,
+// which may take minutes after the video is uploaded. Whether it is made is
+// the project's video list's, which app/player.ts reads (useImported) and
+// gives here (setProxies): a shot whose proxy is pending shows 加载中 for as
+// long as it takes, and the list is read again as the page polls while the
+// shot showing or the next one waits, until it is made and loaded again; one
+// that could not be made says 这段画面加载失败 at once
+// (docs/architecture/venus-preview-proxy.md, decision 7).
+//
+// The playhead is the page's (PlayheadStore, which app/cutStore's store
+// is): the player writes it as the song plays, and whatever else writes it
+// (a shot selected, a part clicked, the playhead dragged, an edit playing
+// again from its first changed shot) is a seek the player follows. Playing
+// or paused is the player's alone; the shot track, which may not call it,
+// writes dragging, and the player pauses.
+//
+// No React: app/player.ts makes one per page and binds it to the page's
+// elements and data (docs/specs/videocut-web-layers.md, step 5).
+import type { ProjectAsset, Shot } from "../api/client";
+import { rateOf, SAME, shotAt, shotIndexAt, sourceAt } from "../lib/shots";
+import { projectSongURL, proxyURL, releaseMedia } from "./media";
+
+// A picture this far from where the song says it should be is put back there.
+const DRIFT = 0.3;
+
+/**
+ * What the player reads and writes of the page's shared state: the
+ * playhead and the part it shows (written as the song plays), whether the
+ * member drags the playhead, and how many times 刷新 was asked for.
+ * app/cutStore's CutStore is one.
+ */
+export interface PlayheadState {
+  playhead: number; // seconds into the film
+  activePart: number; // the part the shot track shows
+  dragging: boolean; // the member drags the playhead: the player pauses when it starts
+  reloads: number; // 刷新 asked for: the pictures are loaded anew on each
+}
+
+export interface PlayheadStore {
+  get: () => PlayheadState;
+  set: (change: Partial<Pick<PlayheadState, "playhead" | "activePart">>) => void;
+  subscribe: (listener: () => void) => () => void;
+}
+
+// A shot as the preview loads it: another video, piece or speed in the same
+// slot after an edit is another picture to load.
+const keyOf = (shot: Shot) => `${shot.slot}:${shot.assetId}:${shot.from}:${shot.to}:${shot.speed}`;
+
+// Proxy is whether a video's preview proxy is made.
+type Proxy = ProjectAsset["proxy"];
+
+export interface PlayerView {
+  playing: boolean;
+  front: number; // the <video> showing
+  next: number; // the next shot's <video>, or -1 at the end
+  picture: boolean; // whether it has a frame to show; without, the shot is grey and says 加载中
+  failed: boolean; // no frame for PICTURE_WAIT, or its proxy could not be made: it says 这段画面加载失败, with 重试
+  awaiting: boolean; // the shot showing, or the next, waits for its proxy: the video list is read again as the page polls
+}
+
+// What the player tells the page about: the song failing to play, and a
+// shot's picture failing for the third time or more in this opening.
+export type Trouble = "song" | "picture";
+
+// A shot whose picture has failed this many times in this opening also says
+// to contact us (M6-1: 连续失败3次起).
+const CONTACT_FROM = 3;
+
+/** The film the player plays: its shots, how long it is, and where in the song it starts. */
+export interface Film {
+  workId: string;
+  shots: readonly Shot[];
+  duration: number;
+  songFrom: number; // seconds into the song the film starts at
+}
+
+interface Picture {
+  element: HTMLVideoElement;
+  used: number;
+  proxy?: string; // project's proxy address, independent of the shot and request options
+  shot?: string; // the shot it is loaded for (keyOf)
+  part?: number;
+  failed: boolean; // its video could not be loaded
+  retried?: number; // the new address 重试, or its proxy made at last, gave that shot: kept while it stays loaded here
+  prefetched: boolean; // its address was asked for as the next shot's, its proxy not known to be made (prefetch=1)
+  // Whether it has shown a frame of its shot. A seek within the shot keeps
+  // the last frame on screen, so it is not grey again until it is given
+  // another shot, though a browser drops readyState below HAVE_CURRENT_DATA
+  // the moment currentTime is set (Chromium does, until seeked). Another
+  // shot of the same video keeps the address but not the frame: until its
+  // seek is done, what shows is the shot before (#919 review).
+  framed: boolean;
+}
+
+// hasFrame is whether a picture has the frame at its current time loaded.
+const hasFrame = (picture: Picture) =>
+  !picture.element.seeking && picture.element.readyState >= HTMLMediaElement.HAVE_CURRENT_DATA;
+
+// loadedWell is whether a picture's video came: it has shown a frame and
+// has not failed. The video list may have said its proxy was not made long
+// after it was; a picture that loaded all the same is not loaded again.
+const loadedWell = (picture: Picture) => !picture.failed && (picture.framed || hasFrame(picture));
+
+const halt = (element: HTMLMediaElement) => {
+  if (!element.paused) element.pause();
+};
+
+// begin asks an element to play; a refusal is told to refused. jsdom's
+// play() answers nothing, a browser's a promise.
+const begin = (element: HTMLMediaElement, refused: (error: unknown) => void = () => undefined) => {
+  void Promise.resolve(element.play()).catch(refused);
+};
+
+// An AbortError is a play() cut short by a pause or a new source, not a failure.
+const aborted = (error: unknown) => error instanceof DOMException && error.name === "AbortError";
+
+export class FilmPlayer {
+  private view: PlayerView = { playing: false, front: 0, next: -1, picture: false, failed: false, awaiting: false };
+  private readonly listeners = new Set<() => void>();
+  private readonly troubles = new Set<(trouble: Trouble) => void>();
+  // A shot in front with no frame: which shot is waited for, and since when.
+  private waitingFor: string | undefined;
+  private waitTimer: ReturnType<typeof setTimeout> | undefined;
+  private wait = 10_000;
+  private failedShot: string | undefined; // the shot in front said to have failed
+  private readonly failures = new Map<string, number>(); // by shot, in this opening; a frame clears it
+  private reloads = 0; // makes each 重试's address new
+  private refreshes = 0; // the 刷新 last followed (useCutStore's reloads): each makes every address new
+  private offline = false; // the network is down: a picture failing is the top bar's to say
+  private audio: HTMLAudioElement | null = null;
+  private pictures: Picture[] = [];
+  private next: Picture | undefined;
+  private pictureUse = 0;
+  private film: Film | null = null;
+  private showing: string | undefined; // the shot the front picture shows (keyOf)
+  private shown = -1; // its index in the film
+  private proxies = new Map<string, Proxy>(); // by video, as the video list last said
+  private written = 0; // the playhead as the player last wrote or followed it
+  private part: number | undefined; // the part the playhead was last in
+  private dragging = false; // whether the member was dragging the playhead
+  private frame = 0;
+  private attempt = 0; // a play refused late does not pause a later play
+  private buffering = false; // playing, the song is out of data: the pictures wait for it
+
+  constructor(private readonly store: PlayheadStore) {}
+
+  readonly subscribe = (listener: () => void) => {
+    this.listeners.add(listener);
+    return () => {
+      this.listeners.delete(listener);
+    };
+  };
+
+  readonly getView = () => this.view;
+
+  /**
+   * Told each time the song fails to load or play (the play pressed, or the
+   * song erring, paused or playing), and each time a shot's picture fails
+   * for the third time or more in this opening.
+   */
+  readonly onTrouble = (listener: (trouble: Trouble) => void) => {
+    this.troubles.add(listener);
+    return () => {
+      this.troubles.delete(listener);
+    };
+  };
+
+  private tell(trouble: Trouble) {
+    for (const listener of this.troubles) listener(trouble);
+  }
+
+  // songFailed pauses, and tells it.
+  private songFailed() {
+    this.pause(false);
+    this.tell("song");
+  }
+
+  /** How long a shot in front may show no frame before it says it failed. */
+  setWait(ms: number) {
+    this.wait = ms;
+  }
+
+  /**
+   * Whether the network is down, or in doubt. While it is, a shot with no
+   * frame says 加载中 and no more: the top bar says the network is down. A
+   * failure said of the shot in front just before is taken back, its count
+   * with it: it was the network's (PRD M6-1: down is 网络中断, not a shot
+   * that failed). Back up, the shot in front is waited for again from now.
+   */
+  setOffline(offline: boolean) {
+    if (this.offline === offline) return;
+    this.offline = offline;
+    const shot = this.failedShot;
+    if (offline && shot !== undefined) {
+      const times = (this.failures.get(shot) ?? 1) - 1;
+      if (times > 0) this.failures.set(shot, times);
+      else this.failures.delete(shot);
+      this.failedShot = undefined;
+    }
+    this.lookAgain();
+  }
+
+  /** 重试 on a shot that failed: its picture alone is loaded again, from a new address. */
+  readonly retryPicture = () => {
+    const film = this.film;
+    const shot = film ? film.shots[shotIndexAt(film.shots, this.written)] : undefined;
+    const picture = this.pictures[this.view.front];
+    if (!shot || !picture || keyOf(shot) !== this.failedShot) return;
+    this.failedShot = undefined;
+    this.waitingFor = undefined;
+    this.load(picture, shot, { again: true });
+    this.place(picture, shot, this.written, true);
+    this.lookAgain();
+  };
+
+  // reloadAll is 刷新's part (M6-5): the film stops, every shot's picture is
+  // loaded again from a new address, as each will be from now on, and the
+  // failures counted so far start again.
+  private reloadAll() {
+    this.pause(false);
+    this.failures.clear();
+    this.failedShot = undefined;
+    this.stopWaiting();
+    for (const picture of this.pictures) {
+      this.unload(picture);
+    }
+    this.showing = undefined;
+    this.show(this.written, true);
+  }
+
+  private setView(change: Partial<PlayerView>) {
+    const keys = Object.keys(change) as (keyof PlayerView)[];
+    if (keys.every((key) => this.view[key] === change[key])) return;
+    this.view = { ...this.view, ...change };
+    for (const listener of this.listeners) listener();
+  }
+
+  /** Gives the player its song and pictures; it answers how to take them back, let go. */
+  attach(audio: HTMLAudioElement, ...videos: HTMLVideoElement[]): () => void {
+    this.audio = audio;
+    this.pictures = videos.map((element) => ({ element, used: 0, failed: false, framed: false, prefetched: false }));
+    const off: (() => void)[] = [];
+    const on = (target: EventTarget, type: string, listener: () => void) => {
+      target.addEventListener(type, listener);
+      off.push(() => target.removeEventListener(type, listener));
+    };
+    on(audio, "timeupdate", () => this.tick());
+    on(audio, "ended", () => this.finish());
+    // A song that cannot be loaded, or breaks off as it plays, is told now,
+    // paused or not (PRD A.3: 配乐加载或播放失败); play pressed on it later
+    // is refused and told again.
+    on(audio, "error", () => this.songFailed());
+    // The song is the clock, and others may stop or start it: a media key,
+    // the system's media controls, a headset's button. Paused or played
+    // from outside, the film follows; the player's own pause and play have
+    // already set playing by the time these come.
+    on(audio, "pause", () => {
+      if (this.view.playing) this.pause();
+    });
+    on(audio, "play", () => {
+      if (this.view.playing) return;
+      if (this.film) this.play();
+      else halt(audio);
+    });
+    // Out of data (a seek, the first play before it has loaded): the
+    // pictures wait with it, and go on from where it is once it plays again.
+    on(audio, "waiting", () => {
+      if (!this.view.playing) return;
+      this.buffering = true;
+      for (const picture of this.pictures) halt(picture.element);
+    });
+    on(audio, "playing", () => {
+      if (!this.buffering) return;
+      this.buffering = false;
+      this.tick();
+    });
+    for (const picture of this.pictures) {
+      on(picture.element, "error", () => {
+        picture.failed = true;
+        this.lookAgain();
+        this.preparePart();
+      });
+      on(picture.element, "emptied", () => {
+        picture.framed = false;
+        this.lookAgain();
+      });
+      for (const type of ["loadeddata", "canplay", "seeked", "waiting", "playing", "suspend"]) {
+        on(picture.element, type, () => {
+          if (hasFrame(picture)) picture.framed = true;
+          this.lookAgain();
+          this.preparePart();
+        });
+      }
+    }
+    off.push(this.store.subscribe(() => this.follow()));
+    this.written = this.store.get().playhead;
+    this.dragging = this.store.get().dragging;
+    this.refreshes = this.store.get().reloads;
+    return () => {
+      this.pause(false);
+      for (const undo of off) undo();
+      releaseMedia(audio);
+      for (const picture of this.pictures) this.unload(picture);
+      this.audio = null;
+      this.pictures = [];
+      this.next = undefined;
+      this.film = null;
+      this.showing = undefined;
+      this.part = undefined;
+      this.stopWaiting();
+      this.failedShot = undefined;
+      this.setView({ front: 0, next: -1, picture: false, failed: false, awaiting: false });
+    };
+  }
+
+  /** The film to play: on every new timeline, what shows is laid again where the playhead is. */
+  setFilm(film: Film) {
+    const audio = this.audio;
+    if (!audio) return;
+    const song = projectSongURL(film.workId);
+    if (audio.getAttribute("src") !== song) audio.src = song;
+    const before = this.film;
+    this.film = film;
+    this.showing = undefined;
+    // A new song, or the film starting elsewhere in it, moves the song too.
+    if (before && before.workId !== film.workId) {
+      for (const picture of this.pictures) this.unload(picture);
+      this.next = undefined;
+    }
+    if (!before || before.workId !== film.workId || before.songFrom !== film.songFrom) {
+      this.seek(this.store.get().playhead);
+    } else {
+      this.show(this.written, true);
+    }
+  }
+
+  /**
+   * Whether each video's proxy is made, as the video list says. A picture
+   * loaded for a video whose proxy was pending and now is made is loaded
+   * again, from a new address: the browser was told 409 for it, and asks
+   * nothing more by itself. One that loaded all the same (the list said
+   * pending after it was made) is left playing. One that could not be made,
+   * in front, fails now.
+   */
+  setProxies(assets: readonly ProjectAsset[]) {
+    const before = this.proxies;
+    this.proxies = new Map(assets.map((asset) => [asset.assetId, asset.proxy]));
+    const film = this.film;
+    this.pictures.forEach((picture, index) => {
+      if (index !== this.view.front && picture !== this.next) return;
+      const shot = film?.shots.find((s) => keyOf(s) === picture.shot);
+      if (!shot || before.get(shot.assetId) !== "pending" || this.proxyOf(shot) !== "ready") return;
+      if (loadedWell(picture)) return;
+      // Made, it is asked for as any shot is: no prefetch.
+      this.load(picture, shot, { again: true });
+      if (index === this.view.front && picture.shot === this.showing) this.place(picture, shot, this.written, true);
+    });
+    this.lookAgain();
+    this.preparePart();
+  }
+
+  // proxyOf is whether a shot's proxy is made. A video the list does not
+  // have, as before it is read, is taken as made: asked for, it shows, or
+  // says it failed after the wait.
+  private proxyOf(shot: Shot | undefined): Proxy {
+    return (shot && this.proxies.get(shot.assetId)) ?? "ready";
+  }
+
+  readonly play = () => {
+    const film = this.film;
+    const audio = this.audio;
+    if (!film || !audio || this.view.playing) return;
+    for (const picture of this.pictures) {
+      if (picture !== this.pictures[this.view.front] && picture !== this.next && this.loading(picture)) {
+        this.unload(picture);
+      }
+    }
+    // Played to the end, it stays on the last frame; played again from
+    // there, it starts from the beginning (the product manager's decision
+    // of 12-04).
+    if (this.written >= film.duration - SAME) this.seek(0, false);
+    const attempt = ++this.attempt;
+    this.setView({ playing: true });
+    begin(audio, (error) => {
+      if (attempt !== this.attempt) return;
+      if (aborted(error)) this.pause(false);
+      else this.songFailed();
+    });
+    // A picture paused where the song is plays on from there: a seek would
+    // throw away the frame it shows (#846 review).
+    this.show(this.written, !this.inPlace(this.written));
+    const loop = () => {
+      this.tick();
+      if (this.view.playing) this.frame = requestAnimationFrame(loop);
+    };
+    this.frame = requestAnimationFrame(loop);
+  };
+
+  readonly pause = (prepare = true) => {
+    this.attempt++;
+    this.buffering = false;
+    cancelAnimationFrame(this.frame);
+    const audio = this.audio;
+    const film = this.film;
+    const played = this.view.playing;
+    this.setView({ playing: false });
+    if (audio) halt(audio);
+    for (const picture of this.pictures) halt(picture.element);
+    // Where the song got to since the last frame.
+    if (played && audio && film) {
+      this.write(Math.min(Math.max(audio.currentTime - film.songFrom, 0), film.duration));
+      // The song can cross a part boundary before the picture updates.
+      if (prepare && film.shots[this.shown]?.part === this.part) this.preparePart();
+    }
+  };
+
+  readonly toggle = () => (this.view.playing ? this.pause() : this.play());
+
+  // follow takes a playhead someone else wrote as a seek, and pauses when
+  // the member starts dragging the playhead.
+  private follow() {
+    const { dragging, reloads } = this.store.get();
+    const started = dragging && !this.dragging;
+    const ended = !dragging && this.dragging;
+    this.dragging = dragging;
+    if (started) this.pause();
+    if (reloads !== this.refreshes) {
+      this.refreshes = reloads;
+      this.reloadAll();
+    }
+    const t = this.store.get().playhead;
+    if (Math.abs(t - this.written) > SAME) this.seek(t);
+    else if (ended) this.preparePart();
+  }
+
+  private seek(t: number, prepare = true) {
+    this.written = t;
+    const film = this.film;
+    const audio = this.audio;
+    if (!film || !audio) return;
+    const at = Math.min(Math.max(t, 0), film.duration);
+    audio.currentTime = film.songFrom + at;
+    this.write(at);
+    this.show(at, true, prepare);
+  }
+
+  // tick follows the song while it plays.
+  private tick() {
+    const film = this.film;
+    const audio = this.audio;
+    if (!film || !audio || !this.view.playing) return;
+    const t = audio.currentTime - film.songFrom;
+    if (t >= film.duration - SAME) {
+      this.finish();
+      return;
+    }
+    this.write(Math.max(t, 0));
+    this.show(Math.max(t, 0), false);
+  }
+
+  // finish stops at the end of the film, on its last frame.
+  private finish() {
+    const film = this.film;
+    if (!film) return;
+    this.attempt++;
+    this.buffering = false;
+    cancelAnimationFrame(this.frame);
+    if (this.audio) halt(this.audio);
+    this.setView({ playing: false });
+    this.write(film.duration);
+    this.show(film.duration, true);
+  }
+
+  // write writes the playhead, and the part it is in, in one change: written
+  // apart, the part's change would reach follow with the playhead not yet
+  // written, and it would seek the song back to it.
+  private write(t: number) {
+    this.written = t;
+    this.store.set({ playhead: t, ...this.turnTo(t) });
+  }
+
+  // turnTo is the change that shows the playhead's part on the shot track
+  // once the playhead crosses into it; the selection and the inspector stay
+  // as they are.
+  private turnTo(t: number): Partial<Pick<PlayheadState, "activePart">> {
+    const part = shotAt(this.film?.shots, t)?.part;
+    if (part === undefined || part === this.part) return {};
+    this.part = part;
+    return this.store.get().activePart === part ? {} : { activePart: part };
+  }
+
+  // show puts the shot playing at t in front, with the next one waiting
+  // behind. A new shot, or a jump, lays both again; within a shot it only
+  // keeps the picture with the song. Played into the next shot, the picture
+  // turned to front is the one waiting at its in point: it plays from there,
+  // and is put where the song is only if that is more than DRIFT away, so
+  // the frame it has ready is not thrown away by a seek.
+  private show(t: number, jump: boolean, prepare = true) {
+    const film = this.film;
+    if (!film || this.pictures.length < 2) return;
+    const index = shotIndexAt(film.shots, t);
+    const shot = film.shots[index];
+    if (!shot) return;
+    const key = keyOf(shot);
+    let front = this.view.front;
+    let exact = jump;
+    if (key !== this.showing) {
+      // Another shot in front: it is waited for afresh, and a failure said
+      // of the last one goes with it.
+      this.failedShot = undefined;
+      this.stopWaiting();
+    }
+    if (jump || key !== this.showing) {
+      const previous = this.pictures[front];
+      const next = film.shots[index + 1];
+      const at = sourceAt(shot, t).at;
+      const prepared = this.next;
+      const usePrepared =
+        prepared?.shot === key &&
+        !prepared.failed &&
+        hasFrame(prepared) &&
+        Math.abs(prepared.element.currentTime - at) <= (jump ? SAME : DRIFT);
+      const turned = usePrepared ? prepared : this.pictureFor(film.workId, shot, at, previous);
+      front = this.pictures.indexOf(turned);
+      const retry = turned !== previous && turned.failed && this.proxyOf(shot) === "ready";
+      if (turned.shot !== key || retry || (turned !== previous && turned !== this.next)) {
+        this.load(turned, shot, { at, again: retry });
+        exact = true;
+      }
+      // Turned to front, a shot whose proxy is not made yet is asked for
+      // again, as the one watched: asked for as the next, the server let
+      // the shot watched before go first. One whose video came all the same
+      // plays on from what it has.
+      if (turned.prefetched && this.proxyOf(shot) === "pending" && !loadedWell(turned)) {
+        this.load(turned, shot, { again: true, at });
+        exact = true;
+      }
+      turned.used = ++this.pictureUse;
+      this.showing = key;
+      this.shown = index;
+      const behind = next && this.pictureFor(film.workId, next, next.from, prepared, turned);
+      this.next = behind;
+      for (const picture of this.pictures) {
+        if (picture === turned) continue;
+        halt(picture.element);
+        if (picture === behind || picture.proxy === undefined) continue;
+        // Leave at most the previous foreground transfer in flight while
+        // paused so a quick return to it keeps the already decoded frame.
+        const returning = !this.view.playing && picture === previous && hasFrame(picture);
+        if (!loadedWell(picture) || (this.loading(picture) && !returning)) {
+          this.unload(picture);
+        }
+      }
+      if (behind && next) {
+        // Retry an idle prefetch once when it takes the next slot. Later
+        // seeks within the current shot keep that request.
+        const retryBehind = behind !== prepared && behind.failed && this.proxyOf(next) === "ready";
+        this.load(behind, next, { next: true, again: retryBehind });
+        behind.used = ++this.pictureUse;
+      }
+      this.setView({ front, next: behind ? this.pictures.indexOf(behind) : -1 });
+    }
+    this.place(this.pictures[front], shot, t, exact);
+    this.lookAgain();
+    if (prepare) this.preparePart();
+  }
+
+  private loading(picture: Picture) {
+    return picture.proxy !== undefined && picture.element.networkState === HTMLMediaElement.NETWORK_LOADING;
+  }
+
+  // While paused, the visible part is where the next click can land. Prepare
+  // one ready proxy at a time once the active requests no longer need the network.
+  private preparePart() {
+    const film = this.film;
+    const part = film?.shots[this.shown]?.part;
+    const front = this.pictures[this.view.front];
+    if (!film || part === undefined || !front || this.view.playing || this.offline || this.dragging) return;
+    const nextNeedsFrame =
+      this.next && !this.next.failed && this.proxyOf(film.shots[this.shown + 1]) === "ready" && !hasFrame(this.next);
+    if (!hasFrame(front) || nextNeedsFrame || this.pictures.some((picture) => this.loading(picture))) {
+      return;
+    }
+    const shot = film.shots.find(
+      (shot) =>
+        shot.part === part &&
+        this.proxies.get(shot.assetId) === "ready" &&
+        !this.pictures.some((picture) => picture.proxy === proxyURL(film.workId, shot.assetId)),
+    );
+    if (!shot) return;
+    const spare =
+      this.pictures.find((picture) => picture.proxy === undefined) ??
+      this.pictures
+        .filter((picture) => picture !== front && picture !== this.next && picture.part !== part)
+        .sort((a, b) => a.used - b.used)[0];
+    if (!spare) return;
+    this.load(spare, shot);
+    spare.used = ++this.pictureUse;
+  }
+
+  private pictureFor(workId: string, shot: Shot, at: number, preferred?: Picture, excluded?: Picture): Picture {
+    const available = this.pictures.filter((picture) => picture !== excluded);
+    const key = keyOf(shot);
+    const proxy = proxyURL(workId, shot.assetId);
+    if (preferred && preferred !== excluded && preferred.shot === key) return preferred;
+    const matching = available.filter((picture) => picture.proxy === proxy);
+    const ready = matching.filter((picture) => loadedWell(picture));
+    return (
+      ready.find((picture) => hasFrame(picture) && Math.abs(picture.element.currentTime - at) <= SAME) ??
+      matching.find((picture) => picture.shot === key) ??
+      ready[0] ??
+      available.find((picture) => picture.proxy === undefined || picture.failed) ??
+      available.reduce((oldest, picture) => (picture.used < oldest.used ? picture : oldest))
+    );
+  }
+
+  private unload(picture: Picture) {
+    picture.proxy = undefined;
+    picture.shot = undefined;
+    picture.part = undefined;
+    picture.failed = false;
+    picture.framed = false;
+    picture.prefetched = false;
+    picture.retried = undefined;
+    releaseMedia(picture.element);
+  }
+
+  // load readies a picture for a shot, waiting at its in point. Again (重试,
+  // or its proxy made at last), its address takes a new query, so the
+  // browser loads it anew. The next shot's is asked for as a prefetch while
+  // its proxy is not known to be made; made, it takes the address the shot
+  // watched would, and the browser keeps one copy of the video.
+  private load(picture: Picture, shot: Shot, { again = false, next = false, at = shot.from } = {}) {
+    const film = this.film;
+    if (!film) return;
+    const element = picture.element;
+    const key = keyOf(shot);
+    // The same shot laid again (a jump, play, the timeline read again) keeps
+    // its address, as prefetch or not and with the number 重试 gave it:
+    // another would cut the load short.
+    const same = picture.shot === key;
+    const proxy = proxyURL(film.workId, shot.assetId);
+    // A successful request (including one first made as a prefetch) can
+    // serve another shot of this proxy without changing src and aborting
+    // its range request. A failed/pending prefetch still gets promoted.
+    const reuse = !again && picture.proxy === proxy && (same || loadedWell(picture));
+    const prefetch = reuse ? picture.prefetched : next && this.proxies.get(shot.assetId) !== "ready";
+    if (!reuse) picture.retried = again ? ++this.reloads : undefined;
+    // 刷新 makes every other address new (reloadAll forgets the shots laid,
+    // and with them any 重试 address).
+    const url = proxyURL(
+      film.workId,
+      shot.assetId,
+      picture.retried !== undefined
+        ? { prefetch, retry: picture.retried }
+        : { prefetch, refresh: this.refreshes > 0 ? this.refreshes : undefined },
+    );
+    picture.prefetched = prefetch;
+    picture.proxy = proxy;
+    const moved = element.getAttribute("src") !== url;
+    if (moved) {
+      picture.failed = false;
+      element.src = url;
+    }
+    if (moved || picture.shot !== key) picture.framed = false;
+    // Waiting for this shot at its in point already (the next shot behind,
+    // laid again on a jump within this one), or showing the frame wanted
+    // for another shot of the same video at the same time: no seek, which
+    // would only drop the frame on screen until seeked.
+    const waiting = !moved && Math.abs(element.currentTime - at) <= SAME && (picture.shot === key || hasFrame(picture));
+    picture.shot = key;
+    picture.part = shot.part;
+    element.defaultPlaybackRate = rateOf(shot);
+    element.playbackRate = rateOf(shot);
+    if (!waiting) element.currentTime = at;
+  }
+
+  // inPlace is whether the picture in front is the shot playing at t and
+  // within DRIFT of where the song has it: played from there, it needs no seek.
+  private inPlace(t: number) {
+    const film = this.film;
+    const shot = film ? film.shots[shotIndexAt(film.shots, t)] : undefined;
+    const picture = this.pictures[this.view.front];
+    if (!shot || !picture || picture.shot !== keyOf(shot) || this.showing !== keyOf(shot)) return false;
+    return Math.abs(picture.element.currentTime - sourceAt(shot, t).at) <= DRIFT;
+  }
+
+  // place keeps the front picture where the song is: at the right frame
+  // after a jump, within DRIFT of it while it plays, at the shot's rate,
+  // playing while the song plays, and holding its last frame once a shot
+  // slowed past SLOWEST has run out of video.
+  private place(picture: Picture, shot: Shot, t: number, jump: boolean) {
+    const element = picture.element;
+    const { at, held } = sourceAt(shot, t);
+    const playing = this.view.playing;
+    const delta = Math.abs(element.currentTime - at);
+    if (held) {
+      halt(element);
+      if (delta > SAME) element.currentTime = at;
+      return;
+    }
+    const drifted = element.readyState >= HTMLMediaElement.HAVE_CURRENT_DATA && !element.seeking;
+    if ((jump && delta > SAME) || (playing && drifted && delta > DRIFT)) element.currentTime = at;
+    if (element.playbackRate !== rateOf(shot)) element.playbackRate = rateOf(shot);
+    const moving = playing && !this.buffering;
+    if (moving && element.paused) begin(element);
+    else if (!moving) halt(element);
+  }
+
+  // lookAgain says whether the front picture has a frame to show: one loaded
+  // now, or the last one shown, which stays on screen through a seek. A
+  // frame clears the shot's failures; without one, the shot is waited for
+  // from the moment it came to the front, paused or not (the user's
+  // decision of 12-04 on PRD M6-1's 10 seconds). A shot whose proxy is not
+  // made yet is not: it says 加载中 until it is. One whose proxy could not
+  // be made has failed already, and is not counted towards 联系我们: no
+  // network or retry is at fault.
+  private lookAgain() {
+    const picture = this.pictures[this.view.front];
+    if (picture && hasFrame(picture)) picture.framed = true;
+    const shows = !!picture && !picture.failed && picture.framed;
+    const shot = this.showing;
+    const film = this.film;
+    const proxy = shot === undefined ? "ready" : this.proxyOf(film?.shots[this.shown]);
+    if (shows) {
+      this.stopWaiting();
+      if (shot) this.failures.delete(shot);
+      this.failedShot = undefined;
+    } else if (proxy !== "ready") {
+      this.stopWaiting();
+      this.failedShot = proxy === "failed" ? shot : undefined;
+    } else if (shot && shot !== this.waitingFor && shot !== this.failedShot && !this.offline) {
+      this.startWaiting(shot);
+    }
+    const awaiting =
+      shot !== undefined && (proxy === "pending" || this.proxyOf(film?.shots[this.shown + 1]) === "pending");
+    this.setView({ picture: shows, failed: !shows && shot !== undefined && shot === this.failedShot, awaiting });
+  }
+
+  private startWaiting(shot: string) {
+    this.stopWaiting();
+    this.waitingFor = shot;
+    this.waitTimer = setTimeout(() => this.waited(shot), this.wait);
+  }
+
+  private stopWaiting() {
+    clearTimeout(this.waitTimer);
+    this.waitTimer = undefined;
+    this.waitingFor = undefined;
+  }
+
+  // waited: the shot in front had no frame for the whole wait. It failed,
+  // unless the network is down (the top bar says so; it is waited for again
+  // once the network is back) or another shot came in front meanwhile.
+  private waited(shot: string) {
+    this.waitTimer = undefined;
+    this.waitingFor = undefined;
+    if (shot !== this.showing || this.view.picture || this.offline) return;
+    this.failedShot = shot;
+    const times = (this.failures.get(shot) ?? 0) + 1;
+    this.failures.set(shot, times);
+    this.lookAgain();
+    if (times >= CONTACT_FROM) this.tell("picture");
+  }
+}

@@ -203,6 +203,55 @@
               }
             ]
           }
+        ],
+        "no-restricted-globals": [
+          "error",
+          {
+            "name": "fetch",
+            "message": "videocut/app/ sends no request: videocut/model/ defines it, and app/ binds it with useQuery or useMutation."
+          },
+          {
+            "name": "XMLHttpRequest",
+            "message": "videocut/app/ sends no request: videocut/model/ defines it, and app/ binds it with useQuery or useMutation."
+          },
+          {
+            "name": "setTimeout",
+            "message": "videocut/app/ keeps no timer or frame loop: an engine is videocut/model/'s (docs/specs/videocut-web-layers.md, step 5)."
+          },
+          {
+            "name": "setInterval",
+            "message": "videocut/app/ keeps no timer or frame loop: an engine is videocut/model/'s (docs/specs/videocut-web-layers.md, step 5)."
+          },
+          {
+            "name": "requestAnimationFrame",
+            "message": "videocut/app/ keeps no timer or frame loop: an engine is videocut/model/'s (docs/specs/videocut-web-layers.md, step 5)."
+          }
+        ]
+      }
+    },
+    {
+      // The one timer videocut/app/ keeps: turning to a part when a drag hovers on it (interaction state, not an
+      // engine). As a later override this rule takes the place of the one above for this file.
+      "files": ["src/videocut/app/drag.ts"],
+      "rules": {
+        "no-restricted-globals": [
+          "error",
+          {
+            "name": "fetch",
+            "message": "videocut/app/ sends no request: videocut/model/ defines it, and app/ binds it with useQuery or useMutation."
+          },
+          {
+            "name": "XMLHttpRequest",
+            "message": "videocut/app/ sends no request: videocut/model/ defines it, and app/ binds it with useQuery or useMutation."
+          },
+          {
+            "name": "setInterval",
+            "message": "videocut/app/ keeps no timer or frame loop: an engine is videocut/model/'s (docs/specs/videocut-web-layers.md, step 5)."
+          },
+          {
+            "name": "requestAnimationFrame",
+            "message": "videocut/app/ keeps no timer or frame loop: an engine is videocut/model/'s (docs/specs/videocut-web-layers.md, step 5)."
+          }
         ]
       }
     },
@@ -319,10 +368,11 @@
       }
     },
     {
-      // videocut/app/'s tests set up a session and errors and read through the stand-ins' requests; they still do
-      // not use videocut/ui/ or screens/.
+      // videocut/app/'s tests set up a session and errors and read through the stand-ins' requests, and may wait;
+      // they still do not use videocut/ui/ or screens/.
       "files": ["src/videocut/app/**/*.test.ts", "src/videocut/app/**/*.test.tsx"],
       "rules": {
+        "no-restricted-globals": "off",
         "no-restricted-imports": [
           "error",
           {

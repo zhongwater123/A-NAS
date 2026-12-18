@@ -24,3 +24,17 @@ const SAMPLE = "sample";
 // frameURL is a frame of one of the project's videos, seconds in.
 export const frameURL = (workId: string, assetId: string, seconds = 0) =>
   standIns && workId === SAMPLE ? drawnFrame(assetId, seconds) : served(workId, assetId, Math.round(seconds * 1000));
+
+/**
+ * The preview's song and pictures (页面级): the player sets their sources, not
+ * React, and lets them go when the player leaves the page, so nothing goes on
+ * downloading. An element that never loaded has nothing to let go, but
+ * still drops its address: a src set in the current task reads
+ * NETWORK_EMPTY until resource selection runs, and would load after all.
+ */
+export function releaseMedia(element: HTMLMediaElement) {
+  if (!element.paused) element.pause();
+  element.removeAttribute("src");
+  if (element.networkState === HTMLMediaElement.NETWORK_EMPTY) return;
+  element.load();
+}

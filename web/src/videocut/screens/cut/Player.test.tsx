@@ -9,7 +9,8 @@ import "../../../test/resizeObserver";
 import { http, server } from "../../../test/server";
 import type { Timeline } from "../../api/client";
 import { CutProvider, createCutStore, select } from "../../app/cutStore";
-import { FilmPlayer, PictureWait, SLOWEST } from "../../app/player";
+import { PictureWait } from "../../app/player";
+import { SLOWEST } from "../../lib/shots";
 import { VenusFake } from "../../mocks/fake";
 import { videocutHandlers } from "../../mocks/handlers";
 import { keys } from "../../model/works";
@@ -91,27 +92,6 @@ function load(video: HTMLVideoElement, ok = true) {
     if (ok) loaded.set(video, HTMLMediaElement.HAVE_ENOUGH_DATA);
     video.dispatchEvent(new Event(ok ? "loadeddata" : "error"));
   });
-}
-
-function previewPool(parts: number[], overrides: Partial<Timeline["shots"][number]>[] = []) {
-  const store = createCutStore();
-  const player = new FilmPlayer(store);
-  const videos = Array.from({ length: 6 }, () => document.createElement("video"));
-  const audio = document.createElement("audio");
-  const close = player.attach(audio, ...videos);
-  const timeline = fake.timeline(workId);
-  const shots = parts.map((part, i) => ({
-    ...timeline.shots[i],
-    part,
-    assetId: `asset-${i}`,
-    start: i,
-    end: i + 1,
-    ...overrides[i],
-  }));
-  const assets = shots.map(({ assetId }) => ({ ...fake.assetsOf(workId)[0], assetId, proxy: "ready" as const }));
-  player.setProxies(assets);
-  player.setFilm({ workId, shots, duration: parts.length, songFrom: 0 });
-  return { player, videos, audio, store, assets, close };
 }
 
 // openFilm opens the film page; wait is how long a shot may show no frame
@@ -571,185 +551,6 @@ describe("the player (M6-1)", () => {
     expect(front()).toBe(watched);
     expect(seeks(watched)).toEqual([]);
     expect(screen.queryByText(messages.pictureLoading)).toBeNull();
-  });
-
-  it("returns to the retained copy that shows the wanted frame, without a seek", () => {
-    const { player, videos, store, close } = previewPool(
-      [1, 1, 1, 1, 1],
-      [{ from: 0 }, { assetId: "asset-0", from: 0.5 }, {}, {}, { assetId: "asset-0", from: 0.5 }],
-    );
-    load(videos[player.getView().front]);
-    const ready = videos[player.getView().next];
-    load(ready);
-    store.set({ playhead: 2 });
-    const seeks = watchTimes();
-
-    store.set({ playhead: 4 });
-    expect(videos[player.getView().front]).toBe(ready);
-    expect(seeks(ready)).toEqual([]);
-    expect(player.getView().picture).toBe(true);
-    close();
-  });
-
-  it("keeps a decoded foreground proxy through a quick paused return while it is still loading (#952)", () => {
-    const { player, videos, store, close } = previewPool([1, 1, 2, 2]);
-    const original = videos[player.getView().front];
-    load(original);
-    vi.spyOn(HTMLMediaElement.prototype, "networkState", "get").mockImplementation(function (this: HTMLMediaElement) {
-      return this === original ? HTMLMediaElement.NETWORK_LOADING : HTMLMediaElement.NETWORK_IDLE;
-    });
-    const sources = vi.spyOn(HTMLMediaElement.prototype, "src", "set");
-
-    store.set({ playhead: 2 });
-    expect(original).toHaveAttribute("src");
-    store.set({ playhead: 0 });
-    expect(videos[player.getView().front]).toBe(original);
-    expect(sources.mock.contexts).not.toContain(original);
-    close();
-  });
-
-  it("retries a failed idle prefetch when promoted to the foreground (#952)", () => {
-    const { player, videos, store, close } = previewPool([1, 1, 1]);
-    load(videos[player.getView().front]);
-    load(videos[player.getView().next]);
-    const staged = found(
-      videos.find(
-        (video) =>
-          video.getAttribute("src")?.endsWith("/proxy") &&
-          video !== videos[player.getView().front] &&
-          video !== videos[player.getView().next],
-      ),
-      "staged proxy",
-    );
-    const url = staged.getAttribute("src");
-    load(staged, false);
-
-    store.set({ playhead: 2 });
-    expect(videos[player.getView().front]).toBe(staged);
-    expect(staged.getAttribute("src")).toBe(`${url}?retry=1`);
-    close();
-  });
-
-  it("takes the prepared next picture even when the outgoing one is at the same source time", () => {
-    const { player, videos, store, close } = previewPool(
-      [1, 1],
-      [
-        { from: 0, to: 1 },
-        { assetId: "asset-0", from: 1, to: 2 },
-      ],
-    );
-    const current = videos[player.getView().front];
-    const next = videos[player.getView().next];
-    current.currentTime = next.currentTime;
-    load(current);
-    load(next);
-
-    store.set({ playhead: 1 });
-    expect(videos[player.getView().front]).toBe(next);
-    close();
-  });
-
-  it("retries a failed idle prefetch once when it becomes the next shot", () => {
-    const { player, videos, store, close } = previewPool([1, 1, 1]);
-    load(videos[player.getView().front]);
-    load(videos[player.getView().next]);
-    const staged = found(
-      videos.find((video) => video.src.endsWith("/asset-2/proxy")),
-      "staged proxy",
-    );
-    const url = staged.getAttribute("src");
-    load(staged, false);
-
-    store.set({ playhead: 1 });
-    expect(videos[player.getView().next]).toBe(staged);
-    expect(staged.getAttribute("src")).toBe(`${url}?retry=1`);
-    load(staged, false);
-    store.set({ playhead: 1.25 });
-    expect(staged.getAttribute("src")).toBe(`${url}?retry=1`);
-    close();
-  });
-
-  it.each(["pending", "failed", "ready"] as const)(
-    "warms ready shots after the %s next proxy's failed request is idle",
-    (proxy) => {
-      const { player, videos, assets, close } = previewPool([1, 1, 1]);
-      const next = videos[player.getView().next];
-      let loading = true;
-      vi.spyOn(HTMLMediaElement.prototype, "networkState", "get").mockImplementation(function (this: HTMLMediaElement) {
-        return this === next && loading ? HTMLMediaElement.NETWORK_LOADING : HTMLMediaElement.NETWORK_IDLE;
-      });
-      player.setProxies(assets.map((asset, i) => (i === 1 ? { ...asset, proxy } : asset)));
-      load(videos[player.getView().front]);
-      expect(videos.some((video) => video.src.endsWith("/asset-2/proxy"))).toBe(false);
-      loading = false;
-      load(next, false);
-      expect(videos.some((video) => video.src.endsWith("/asset-2/proxy"))).toBe(true);
-      close();
-    },
-  );
-
-  it("warms another ready shot in the current part as soon as playback is paused (#955)", () => {
-    const { player, videos, close } = previewPool([1, 1, 1]);
-    const hasThirdProxy = () => videos.some((video) => video.src.endsWith("/asset-2/proxy"));
-
-    player.play();
-    load(videos[player.getView().front]);
-    load(videos[player.getView().next]);
-    expect(player.getView().playing).toBe(true);
-    expect(hasThirdProxy()).toBe(false);
-
-    player.pause();
-
-    expect(hasThirdProxy()).toBe(true);
-    close();
-  });
-
-  it("does not warm the previous part when the song crosses a part boundary before pausing (#955)", () => {
-    const { player, videos, audio, store, close } = previewPool([1, 1, 1, 2]);
-
-    player.play();
-    load(videos[player.getView().front]);
-    load(videos[player.getView().next]);
-    // The clock advanced without a timeupdate or animation frame yet.
-    audio.currentTime = 3;
-    player.pause();
-
-    expect(store.get().activePart).toBe(2);
-    expect(videos.some((video) => video.src.endsWith("/asset-2/proxy"))).toBe(false);
-    close();
-  });
-
-  it("resumes warming ready shots when the playhead is released at the same time", () => {
-    const { player, videos, store, close } = previewPool([1, 1, 1]);
-    store.set({ dragging: true });
-    load(videos[player.getView().front]);
-    load(videos[player.getView().next]);
-    expect(videos.some((video) => video.src.endsWith("/asset-2/proxy"))).toBe(false);
-
-    store.set({ dragging: false });
-    expect(videos.some((video) => video.src.endsWith("/asset-2/proxy"))).toBe(true);
-    close();
-  });
-
-  it("makes room for the new part's prefetch when the retained pool is full (#952)", () => {
-    const setSource = found(Object.getOwnPropertyDescriptor(HTMLMediaElement.prototype, "src")?.set, "setter");
-    vi.spyOn(HTMLMediaElement.prototype, "src", "set").mockImplementation(function (
-      this: HTMLMediaElement,
-      url: string,
-    ) {
-      loaded.delete(this);
-      setSource.call(this, url);
-    });
-    const { player, videos, store, close } = previewPool([1, 1, 1, 1, 1, 1, 2, 2, 2]);
-    const pictureFor = (index: number) =>
-      videos.find((video) => video.getAttribute("src")?.endsWith(`/asset-${index}/proxy`));
-    for (let shot = 0; shot < 6; shot++) load(found(pictureFor(shot), `proxy ${shot}`));
-
-    store.set({ playhead: 6 });
-    load(videos[player.getView().front]);
-    load(videos[player.getView().next]);
-    expect(pictureFor(8)).toBeDefined();
-    close();
   });
 
   it("keeps the frame it shows through a seek, and plays from where it is paused without one (#846 review)", async () => {

@@ -10,7 +10,7 @@
 基线：`origin/videocut-center` 的 `a50d8c0f`（2026-12-07）。
 
 - **读的一侧已有**（第 10 步，#885）：`getVideoCutProxy` 经 [`venusmedia.go`](../../internal/videocut/app/venusmedia.go) 的 `Proxies` 接口打开代理片，支持 Range；`Options.Proxies` 为空时每段都回 `ErrProxyNotReady`。错误定义在 [`domain/venusproxy.go`](../../internal/videocut/domain/venusproxy.go)。契约里素材的 `proxy` 是可选的，网页没拿到时当作已转好（[决定](../decisions/2026-12-02-venus-cut-page.md#预览的代理片12-04)）。
-- **网页只拉一次**：播放器 [`app/player.ts`](../../web/src/videocut/app/player.ts) 的 `load` 给每个镜头设一次地址；拿到 409 后不会再拉，10 秒后报“这段画面加载失败”，只有成员点“重试”才重拉。所以代理片晚一点转好，网页也看不到，要补网页一侧（决策 7）。
+- **网页只拉一次**：播放器 [`model/player.ts`](../../web/src/videocut/model/player.ts) 的 `load` 给每个镜头设一次地址；拿到 409 后不会再拉，10 秒后报“这段画面加载失败”，只有成员点“重试”才重拉。所以代理片晚一点转好，网页也看不到，要补网页一侧（决策 7）。
 - **视频交来的时点**：上传的视频经 `AddVenusAsset`，成片页新加的经 `addCutVenusAsset`（[`venusassets.go`](../../internal/videocut/app/venusassets.go)），这时 `venus_files` 记下 `asset_id` 与 `object_id`（#852 J1）。读原片照 `frameOf` 的做法：用项目授权 `grants.Open(grantID, assetID)` 打开，核对 `object_id`（这行 `object_id` 为空时不比）。
 - **同一个资产可能交来两次**：网页上传带 `reuse`（[`model/album.ts`](../../web/src/videocut/model/album.ts)），相册遇到内容相同的文件返回已有的资产（[`photos/uploads.go`](../../internal/photos/uploads.go) 的 `Reuse`）。所以同一项目里两个内容相同的本机文件会拿到同一个 `asset_id`；`AddVenusAsset` 不查重，只有 `addCutVenusAsset` 用 `holds` 查。
 - **`venus_files` 是整行保存的**：[`db/venus.go`](../../internal/videocut/db/venus.go) 从内存里的项目整行 upsert，列表里没有的行先删再插。挂在这张表上的列，任何“先读后存”的路径都可能把它写回旧值。
@@ -85,7 +85,7 @@
 
 两层记在两列，节流也分开算，所以成员 10 秒内换看另一个镜头，那个镜头照样排到第一；项目一层后来再被要（比如预取），也只刷新 `wanted_at`，抹不掉正在看的那段在 `asked_at` 上的领先。第一稿两层共用 `wanted_at`、被要的那段多加 1 毫秒，项目一层刷新时会把它和其余拉平，由交来的先后决定谁先，预取的可能排到正在看的前面（#942 评审）。
 
-**正在看的镜头先于预取的**：播放器给当前镜头设好地址后，紧接着给下一个镜头设地址预取（`app/player.ts` 的 `load`）。两个都是 `pending` 时，若都按“新的先”，后到的预取请求会排到正在看的前面。所以预取的地址带 `prefetch=1`（`getVideoCutProxy` 加这个可选查询参数），服务端对它只做项目一层的插队，不做镜头一层。网页只在素材列表还说下一个镜头是 `pending` 时才带 `prefetch=1`；已知转好的，预取和正在看用同一个地址，浏览器只存一份（#939 评审）。
+**正在看的镜头先于预取的**：播放器给当前镜头设好地址后，紧接着给下一个镜头设地址预取（`model/player.ts` 的 `load`）。两个都是 `pending` 时，若都按“新的先”，后到的预取请求会排到正在看的前面。所以预取的地址带 `prefetch=1`（`getVideoCutProxy` 加这个可选查询参数），服务端对它只做项目一层的插队，不做镜头一层。网页只在素材列表还说下一个镜头是 `pending` 时才带 `prefetch=1`；已知转好的，预取和正在看用同一个地址，浏览器只存一份（#939 评审）。
 
 **`pending` 的镜头网页照样要设地址**：插队靠这次请求触发。决策 7 只是不让它走 10 秒报失败，地址照设，拿到 409 也不重拉；转好后由轮询换上。
 
@@ -129,7 +129,7 @@
 - 当前镜头或下一个镜头是 `pending` 时，网页每 5 秒重拉一次素材列表；变成 `ready` 就重载这个镜头的地址。没有 `pending` 的镜头时不轮询。轮询用页面已有的 `useInterval()`，和别的轮询一样，窗口最小化时停、恢复后接着查（#939 评审）。
 - 只重载还没出过画面或已经失败的镜头。素材列表有缓存、只在等待时才轮询，它说的 `pending` 可能早已过时：服务端早已转好、画面已经出来的镜头，列表后来才说 `ready`，不丢掉已缓冲的画面重拉（#939 评审）。预取的镜头转到前台时同样处理。
 - 素材列表说 `failed` 时，镜头立刻显示“这段画面加载失败”，不再等 10 秒：网页已经知道拉不到了。已导入素材里照[决定记录](../decisions/2026-12-02-venus-cut-page.md)第 46 条置灰、标“无法预览”。
-- 代码在 `app/player.ts` 与素材列表的查询（`useImported`），是网页一侧的改动，单列为实施顺序的第 5 项，在本 PR 里做（12-07 [决定](../decisions/2026-12-02-venus-cut-page.md#代理片转码92812-07)）。成片页规格 M6-1 的“10 秒报失败”跟着加了这个例外。
+- 代码在 `model/player.ts`（当时在 `app/player.ts`）与素材列表的查询（`useImported`），是网页一侧的改动，单列为实施顺序的第 5 项，在本 PR 里做（12-07 [决定](../decisions/2026-12-02-venus-cut-page.md#代理片转码92812-07)）。成片页规格 M6-1 的“10 秒报失败”跟着加了这个例外。
 
 ### 8. 缩略图优先从代理片取，取过的存起来（12-08 演示后加）
 
@@ -195,7 +195,7 @@
 | `internal/videocut/app/venusmedia.go` | 去掉“owner is still to be decided”的注释；回 `ErrProxyNotReady` 时插队 |
 | `api/components/videocut.yaml` | `proxy` 改回必填；`getVideoCutProxy` 加可选的 `prefetch` 查询参数；运行 `make api` 更新生成的类型 |
 | `internal/videocut/app/store.go` | 启动时清理、对账，起 `RunVenusProxies` |
-| `web/src/videocut/app/player.ts`、`model/media.ts` 的 `proxyURL`、素材列表的查询 | 决策 7：`pending` 不报失败，每 5 秒查，`ready` 就重载，`failed` 立刻报失败；预取的地址带 `prefetch=1`（决策 4） |
+| `web/src/videocut/model/player.ts`、`model/media.ts` 的 `proxyURL`、素材列表的查询 | 决策 7：`pending` 不报失败，每 5 秒查，`ready` 就重载，`failed` 立刻报失败；预取的地址带 `prefetch=1`（决策 4） |
 
 ## 实施顺序
 
@@ -240,6 +240,6 @@
 - ADR：[ADR 0017](../adr/0017-run-the-media-center-through-the-file-broker.md)（Worker 只收只读描述符）、[ADR 0006](../adr/0006-use-a-managed-photo-library.md)（资产内容不可变）
 - 决定：[预览的代理片（12-04）](../decisions/2026-12-02-venus-cut-page.md#预览的代理片12-04)、[代理片转码（12-07）](../decisions/2026-12-02-venus-cut-page.md#代理片转码92812-07)、[FFmpeg 槽位](../decisions/2026-10-21-ffmpeg-worker-slots-and-memory.md)
 - 调研：[成片页预览的代理片](../research/venus-cut-preview-proxy.md)
-- 代码：[`venusmedia.go`](../../internal/videocut/app/venusmedia.go)、[`venusexport.go`](../../internal/videocut/app/venusexport.go)、[`venusassets.go`](../../internal/videocut/app/venusassets.go)、[`db/venus.go`](../../internal/videocut/db/venus.go)、[`ffmpegworker/command.go`](../../internal/ffmpegworker/command.go)、[`ffmpegworker/client.go`](../../internal/ffmpegworker/client.go)、[`ffmpegworker/edit.go`](../../internal/ffmpegworker/edit.go)、[`ffmpegworker/admission.go`](../../internal/ffmpegworker/admission.go)、[`web/src/videocut/app/player.ts`](../../web/src/videocut/app/player.ts)
+- 代码：[`venusmedia.go`](../../internal/videocut/app/venusmedia.go)、[`venusexport.go`](../../internal/videocut/app/venusexport.go)、[`venusassets.go`](../../internal/videocut/app/venusassets.go)、[`db/venus.go`](../../internal/videocut/db/venus.go)、[`ffmpegworker/command.go`](../../internal/ffmpegworker/command.go)、[`ffmpegworker/client.go`](../../internal/ffmpegworker/client.go)、[`ffmpegworker/edit.go`](../../internal/ffmpegworker/edit.go)、[`ffmpegworker/admission.go`](../../internal/ffmpegworker/admission.go)、[`web/src/videocut/model/player.ts`](../../web/src/videocut/model/player.ts)
 - issue：[#928](https://github.com/zhongwater123/A-NAS/issues/928)（父 issue [#689](https://github.com/zhongwater123/A-NAS/issues/689)）
 - 实现 PR：[#943](https://github.com/zhongwater123/A-NAS/pull/943)（Worker 的 `proxy` 操作，第 1 项）、[#942](https://github.com/zhongwater123/A-NAS/pull/942)（第 2–4 项）、[#939](https://github.com/zhongwater123/A-NAS/pull/939)（第 5 项）；本文标“评审”的地方是这三个 PR 评审后改的做法

@@ -4,7 +4,7 @@ Venus 的三个页面，几个人按 PRD 编号分头开发，各自合并后要
 
 - **只替换自己的插槽：** 把写着自己 PRD 编号的 `<Slot id="…" />` 换成组件，组件放在对应页面的 `screens/` 目录。不改 `screens/layout.module.css`，不挪别人的插槽；放不下就提给骨架负责人。
 - **骨架不顺手改：** `VideoCutPanel.tsx` 与根上的其他组件、`app/`、`model/`、`ui/`、`lib/pages.ts` 大家共用，要改先提 issue 或在 PR 里说明，经骨架负责人审，不在功能 PR 里顺带重写。`app/features.ts` 里留给某功能补的 hook，由那个功能补全，签名不变。
-- **分层（[MVVM](../../../docs/specs/videocut-web-layers.md)）：** 页面只用 `app/` 的 hook 与它转出的函数，不 import `model/`、`api/`；`ui/` 不 import `app/`、`model/`；`app/` 不写文案、不弹 toast，发事件（`app/announce.ts`）；请求与缓存在 `model/`，不用 React。Oxlint 拦，不许改规则绕过。
+- **分层（[MVVM](../../../docs/specs/videocut-web-layers.md)）：** 页面只用 `app/` 的 hook 与它转出的函数，不 import `model/`、`api/`；`ui/` 不 import `app/`、`model/`；`app/` 不写文案、不弹 toast，发事件（`app/announce.ts`）；请求、缓存与播放引擎在 `model/`，不用 React；`app/` 无 `fetch`、类、计时器。Oxlint 拦，不许改规则绕过。
 - **镜头操作只经 `useEditor`：** 加锁、修订号、重放与事件都在里面；按钮用 `ui/ActionButton`，它自己读操作锁。成片页各块只读写 `useCutStore`，不互相调用。
 - **不另做公共组件：** 提示用 `useToast`，覆盖提示用 `useBanner`，确认用 `ConfirmDialog`，空态用 `Empty`；时间与数字用 `lib/time.ts` 或 `Intl`。
 - **文案写进自己页面的文件：** `ui/messages/` 按页面分文件，几页共用的放 `shared.ts`；组件里不写中文，键名不重复（测试会查）。

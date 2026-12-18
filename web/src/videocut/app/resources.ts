@@ -2,6 +2,8 @@
 // 资源分级). Register a new one by its level before writing it.
 import { useCallback, useEffect, useEffectEvent, useRef, useSyncExternalStore } from "react";
 
+import { holdObjectURL, objectURLOf } from "../model/objectURL";
+
 // singlePlayer allows one playing element at a time: a new one pauses the
 // last, so nothing plays in the background. It does not clear the source:
 // React set it and would not set it again, so the element could not play
@@ -74,7 +76,7 @@ export function usePageLeave(leave: () => void, back?: () => void) {
 
 // perPage makes one of something for each film page, by the page's shared
 // state (its CutStore), and lets it go with the page: the film's preview
-// (app/player.ts) is one, the same for every part of the page that asks.
+// (app/player.ts, model/player.ts's FilmPlayer) is one, the same for every part of the page that asks.
 export function perPage<Page extends object, T>(make: (page: Page) => T): (page: Page) => T {
   const made = new WeakMap<Page, T>();
   return (page) => {
@@ -88,34 +90,6 @@ export function perPage<Page extends object, T>(make: (page: Page) => T): (page:
 }
 
 /**
- * The preview's song and pictures (页面级): the page sets their sources, not
- * React, and lets them go when the player leaves the page, so nothing goes on
- * downloading. An element that never loaded has nothing to let go, but
- * still drops its address: a src set in the current task reads
- * NETWORK_EMPTY until resource selection runs, and would load after all.
- */
-export function releaseMedia(element: HTMLMediaElement) {
-  if (!element.paused) element.pause();
-  element.removeAttribute("src");
-  if (element.networkState === HTMLMediaElement.NETWORK_EMPTY) return;
-  element.load();
-}
-
-// An object URL a blob's users share, revoked once none is left. Revoking
-// waits a turn, so a component unmounted and mounted again at once, as
-// React's StrictMode does, keeps the same live URL.
-const shared = new WeakMap<Blob, { url: string; users: number }>();
-
-function sharedURL(blob: Blob) {
-  let entry = shared.get(blob);
-  if (!entry) {
-    entry = { url: URL.createObjectURL(blob), users: 0 };
-    shared.set(blob, entry);
-  }
-  return entry;
-}
-
-/**
  * An object URL for a page's own use (页面级), revoked when the page lets it
  * go. The URL is made when the component mounts, never while it renders: a
  * render React throws away leaves nothing to revoke. Rendering only reads the
@@ -126,19 +100,11 @@ export function useObjectURL(blob: Blob | undefined): string | undefined {
   const subscribe = useCallback(
     (changed: () => void) => {
       if (!blob) return () => undefined;
-      const entry = sharedURL(blob);
-      entry.users += 1;
+      const release = holdObjectURL(blob);
       changed();
-      return () => {
-        entry.users -= 1;
-        setTimeout(() => {
-          if (entry.users > 0 || shared.get(blob) !== entry) return;
-          URL.revokeObjectURL(entry.url);
-          shared.delete(blob);
-        });
-      };
+      return release;
     },
     [blob],
   );
-  return useSyncExternalStore(subscribe, () => (blob ? shared.get(blob)?.url : undefined));
+  return useSyncExternalStore(subscribe, () => (blob ? objectURLOf(blob) : undefined));
 }
