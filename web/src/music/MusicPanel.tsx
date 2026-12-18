@@ -11,6 +11,7 @@ import {
   useState,
 } from "react";
 
+import { watchSession } from "../api/client";
 import { errorText } from "../api/errorMessages";
 import { formatBytes } from "../lib/bytes";
 import { spaceLabel } from "../lib/spaces";
@@ -22,14 +23,16 @@ import {
   clearRecent,
   createPlaylist,
   deletePlaylist,
-  type Favorite,
   getMusicStatus,
+  listFavorites,
+  listPlaylists,
+  listRecent,
+  listSources,
   type MusicLibrary,
   type MusicSources,
   type MusicStatus,
   type Playlist,
   type Play as PlayRecord,
-  readMusicWindow,
   readTracks,
   recordPlay,
   scanMusic,
@@ -38,7 +41,7 @@ import {
   type Track,
   updatePlaylist,
 } from "./api";
-import { type Music, MusicContext, type Place } from "./context";
+import { type Music, MusicContext, MusicReadNotice, type Place } from "./context";
 import {
   buildIndex,
   formatDuration,
@@ -51,6 +54,7 @@ import {
 } from "./library";
 import { type MenuState, TrackMenu } from "./Menu";
 import { NowPlaying } from "./NowPlaying";
+import { openingKeys, useOpeningResource } from "./opening";
 import { PlayerBar } from "./PlayerBar";
 import { loadPinyin } from "./pinyin";
 import { usePlayer } from "./player";
@@ -82,6 +86,8 @@ interface Props {
   onOpenFiles?: () => void;
 }
 
+const emptyRecent: PlayRecord[] = [];
+const emptyPlaylists: Playlist[] = [];
 const statusPoll = 1500;
 // While a scan runs the library reloads at most this often.
 const reloadInterval = 5000;
@@ -128,24 +134,40 @@ export function moveRows<T>(items: T[], positions: number[], target: number): T[
 // MusicPanel is the music window: navigation on the left, the library in
 // the middle and the player console along the bottom. The library is
 // indexed on the NAS; this window loads it once and derives every view.
-export function MusicPanel({ userId, onOpenFiles }: Props) {
+export function MusicPanel(props: Props) {
+  return <MemberMusicPanel key={props.userId} {...props} />;
+}
+
+function MemberMusicPanel({ userId, onOpenFiles }: Props) {
+  const [stillSignedIn] = useState(watchSession);
   const [library, setLibrary] = useState<MusicLibrary>();
   const [status, setStatus] = useState<MusicStatus>();
-  const [favorites, setFavorites] = useState<Favorite[]>([]);
-  const [recent, setRecent] = useState<PlayRecord[]>([]);
-  const [playlists, setPlaylists] = useState<Playlist[]>([]);
-  const [sources, setSourcesState] = useState<MusicSources>();
   const [loadFailure, setLoadFailure] = useState("");
   const [loadAttempt, setLoadAttempt] = useState(0);
   const [scanStartFailed, setScanStartFailed] = useState(false);
   const catalogScope = useRef(0);
+  const [sourceRevision, setSourceRevision] = useState(0);
   const [previousSourceVersion, setPreviousSourceVersion] = useState<number>();
-  useLayoutEffect(
-    () => () => {
+  const windowLifetime = useRef<AbortController>(null);
+  useLayoutEffect(() => {
+    const lifetime = new AbortController();
+    windowLifetime.current = lifetime;
+    return () => {
+      lifetime.abort();
       catalogScope.current += 1;
-    },
-    [userId],
-  );
+    };
+  }, []);
+  const sessionActive = useCallback(() => {
+    // The desktop reports a 401 before React has necessarily unmounted
+    // this window. Retire requests still waiting at the write gate.
+    if (stillSignedIn()) return true;
+    windowLifetime.current?.abort();
+    return false;
+  }, [stillSignedIn]);
+  const writeSignal = useCallback(() => {
+    const signal = windowLifetime.current?.signal;
+    return sessionActive() && !signal?.aborted ? signal : undefined;
+  }, [sessionActive]);
   const [history, setHistory] = useState<Place[]>([{ kind: "songs" }]);
   const place = history[history.length - 1];
   const [query, setQuery] = useState("");
@@ -170,62 +192,84 @@ export function MusicPanel({ userId, onOpenFiles }: Props) {
   const searchRef = useRef<HTMLInputElement>(null);
   const index = useMemo(() => buildIndex(library?.items ?? []), [library]);
 
-  const startScan = useCallback(
-    (signal?: AbortSignal) => {
-      const scope = catalogScope.current;
-      void scanMusic().then(
-        (started) => {
-          if (signal?.aborted || scope !== catalogScope.current) return;
-          setScanStartFailed(false);
-          setStatus(started);
-        },
-        (caught: unknown) => {
-          if (signal?.aborted || scope !== catalogScope.current) return;
-          setScanStartFailed(true);
-          toast({ tone: "error", text: messageOf(caught) });
-        },
-      );
-    },
-    [toast],
-  );
-  const rescan = useCallback(() => startScan(), [startScan]);
-
-  // Reading the indexed library and starting a background scan are separate:
-  // a scan that did not start must not hide songs we can already play.
-  useEffect(() => {
-    const controller = new AbortController();
-    const { signal } = controller;
-    void readMusicWindow(signal).then(
-      ([tracks, favoriteItems, plays, lists, folders]) => {
-        if (signal.aborted) return;
-        setLibrary(tracks);
-        setFavorites(favoriteItems);
-        setRecent(plays);
-        setPlaylists(lists);
-        setSourcesState(folders);
-        startScan(signal);
-      },
-      (caught: unknown) => {
-        if (signal.aborted) return;
-        controller.abort();
-        setLoadFailure(messageOf(caught));
-      },
-    );
-    return () => controller.abort();
-  }, [loadAttempt, startScan]);
-
-  const scanning = status?.scan.state === "scanning";
-  const shown = useWindowShown(appRef);
   const [client] = useState(() => new QueryClient({ defaultOptions: { queries: { retry: false, gcTime: 0 } } }));
   useEffect(() => {
     client.mount();
     return () => client.unmount();
   }, [client]);
+  const startScan = useCallback(() => {
+    const scope = catalogScope.current;
+    const signal = writeSignal();
+    if (!signal) return;
+    void scanMusic(signal).then(
+      (started) => {
+        if (signal.aborted || !sessionActive() || scope !== catalogScope.current) return;
+        setScanStartFailed(false);
+        setStatus(started);
+      },
+      (caught: unknown) => {
+        if (signal.aborted || !sessionActive() || scope !== catalogScope.current) return;
+        setScanStartFailed(true);
+        toast({ tone: "error", text: messageOf(caught) });
+      },
+    );
+  }, [sessionActive, toast, writeSignal]);
+  const rescan = () => {
+    if (library) startScan();
+  };
+
+  // Only the indexed tracks gate playback and the automatic scan. The
+  // other opening reads run in parallel and recover independently.
+  useEffect(() => {
+    const controller = new AbortController();
+    const { signal } = controller;
+    void readTracks(signal).then(
+      (tracks) => {
+        if (signal.aborted || !sessionActive()) return;
+        setLibrary(tracks);
+        startScan();
+      },
+      (caught: unknown) => {
+        if (signal.aborted || !sessionActive()) return;
+        controller.abort();
+        void client.cancelQueries({ queryKey: openingKeys(loadAttempt) });
+        setLoadFailure(messageOf(caught));
+      },
+    );
+    return () => controller.abort();
+  }, [client, loadAttempt, sessionActive, startScan]);
+
+  const opening = !loadFailure;
+  const [earlyPlays, setEarlyPlays] = useState(0);
+  const [recentRevision, setRecentRevision] = useState(0);
+  const favoritesRead = useOpeningResource(client, loadAttempt, "favorites", listFavorites, opening, sessionActive);
+  const playlistsRead = useOpeningResource(client, loadAttempt, "playlists", listPlaylists, opening, sessionActive);
+  const sourcesRead = useOpeningResource(client, loadAttempt, "sources", listSources, opening, sessionActive);
+  const recentRead = useOpeningResource(
+    client,
+    loadAttempt,
+    `recent:${recentRevision}`,
+    listRecent,
+    opening && !earlyPlays,
+    sessionActive,
+  );
+  const { data: favorites, update: setFavorites } = favoritesRead;
+  const { data: playlistItems, update: setPlaylists } = playlistsRead;
+  const { data: sources, update: setSourcesState } = sourcesRead;
+  const { data: recentItems, update: setRecent, cancel: cancelRecentRead } = recentRead;
+  const favoritesReady = Boolean(library && favorites);
+  const playlistsReady = Boolean(library && playlistItems);
+  const playlistsPending = playlistsReady ? undefined : playlistsRead.pending;
+  const playlists = playlistItems ?? emptyPlaylists;
+  const recent = recentItems ?? emptyRecent;
+
+  const scanning = status?.scan.state === "scanning";
+  const shown = useWindowShown(appRef);
 
   const polling = shown && scanning;
   useQuery(
     {
-      queryKey: ["music", "status", userId, sources, polling],
+      queryKey: ["music", "status", userId, sourceRevision, polling],
       enabled: polling,
       initialData: null,
       staleTime: Infinity,
@@ -233,7 +277,7 @@ export function MusicPanel({ userId, onOpenFiles }: Props) {
       queryFn: async ({ signal }) => {
         const scope = catalogScope.current;
         const next = await getMusicStatus(signal);
-        if (!signal.aborted && scope === catalogScope.current) setStatus(next);
+        if (!signal.aborted && sessionActive() && scope === catalogScope.current) setStatus(next);
         return null;
       },
     },
@@ -251,7 +295,7 @@ export function MusicPanel({ userId, onOpenFiles }: Props) {
         "music",
         "tracks",
         userId,
-        sources,
+        sourceRevision,
         previousSourceVersion,
         shown,
         scanning ? "partial" : status?.version,
@@ -266,6 +310,7 @@ export function MusicPanel({ userId, onOpenFiles }: Props) {
         const next = await readTracks(signal);
         if (
           !signal.aborted &&
+          sessionActive() &&
           scope === catalogScope.current &&
           (!status || scanning || next.version >= status.version)
         ) {
@@ -284,17 +329,35 @@ export function MusicPanel({ userId, onOpenFiles }: Props) {
       : undefined;
   const retryCatalog = () => void catalog.refetch();
 
-  const onPlayed = useCallback((trackId: string) => {
-    setRecent((current) => [
-      {
-        trackId,
-        playedAt: new Date().toISOString(),
-        plays: (current.find((play) => play.trackId === trackId)?.plays ?? 0) + 1,
-      },
-      ...current.filter((play) => play.trackId !== trackId),
-    ]);
-    recordPlay(trackId).catch(() => undefined);
-  }, []);
+  const onPlayed = useCallback(
+    (trackId: string) => {
+      const signal = writeSignal();
+      if (!signal) return;
+      const updated = setRecent((current) => [
+        {
+          trackId,
+          playedAt: new Date().toISOString(),
+          plays: (current.find((play) => play.trackId === trackId)?.plays ?? 0) + 1,
+        },
+        ...current.filter((play) => play.trackId !== trackId),
+      ]);
+      if (!updated) {
+        // Discard an initial read that might not include this play. Once
+        // early writes settle, Recent reads the server, never replays a POST.
+        cancelRecentRead();
+        setEarlyPlays((pending) => pending + 1);
+      }
+      void recordPlay(trackId, signal)
+        .catch(() => undefined)
+        .finally(() => {
+          if (!updated) {
+            setEarlyPlays((pending) => pending - 1);
+            setRecentRevision((current) => current + 1);
+          }
+        });
+    },
+    [cancelRecentRead, setRecent, writeSignal],
+  );
   const onError = useCallback(
     (track: Track) => {
       toast({
@@ -310,11 +373,12 @@ export function MusicPanel({ userId, onOpenFiles }: Props) {
     storageKey: `a-nas.music.${userId}.player`,
     tracks: index.byId,
     ready: Boolean(library),
+    admissionBlocked: sourcePending,
     onPlayed,
     onError,
   });
 
-  const favoriteSet = useMemo(() => new Set(favorites.map((item) => item.trackId)), [favorites]);
+  const favoriteSet = useMemo(() => new Set(favorites?.map((item) => item.trackId)), [favorites]);
   // Quick toggles see each other's changes before the next render.
   const favoritesRef = useRef(favoriteSet);
   useLayoutEffect(() => {
@@ -322,6 +386,8 @@ export function MusicPanel({ userId, onOpenFiles }: Props) {
   });
   const toggleFavorite = useCallback(
     (trackId: string) => {
+      const signal = writeSignal();
+      if (!favoritesReady || !signal) return;
       const on = !favoritesRef.current.has(trackId);
       favoritesRef.current = new Set(favoritesRef.current);
       if (on) favoritesRef.current.add(trackId);
@@ -331,7 +397,7 @@ export function MusicPanel({ userId, onOpenFiles }: Props) {
           ? [{ trackId, addedAt: new Date().toISOString() }, ...current]
           : current.filter((item) => item.trackId !== trackId),
       );
-      setFavorite(trackId, on).catch((caught: unknown) => {
+      setFavorite(trackId, on, signal).catch((caught: unknown) => {
         setFavorites((current) =>
           on
             ? current.filter((item) => item.trackId !== trackId)
@@ -340,7 +406,7 @@ export function MusicPanel({ userId, onOpenFiles }: Props) {
         toast({ tone: "error", text: messageOf(caught) });
       });
     },
-    [toast],
+    [favoritesReady, setFavorites, toast, writeSignal],
   );
 
   const open = useCallback((next: Place) => {
@@ -352,15 +418,24 @@ export function MusicPanel({ userId, onOpenFiles }: Props) {
     });
   }, []);
   const back = () => setHistory((current) => (current.length > 1 ? current.slice(0, -1) : current));
+  const openSources = () => {
+    if (!library) return;
+    if (sources) setSourcesOpen(true);
+    else open({ kind: "folders" });
+  };
 
-  const replacePlaylist = (list: Playlist) =>
-    setPlaylists((current) => current.map((item) => (item.id === list.id ? list : item)));
+  const replacePlaylist = useCallback(
+    (list: Playlist) => setPlaylists((current) => current.map((item) => (item.id === list.id ? list : item))),
+    [setPlaylists],
+  );
   const createPlaylistFlow = useCallback(
     async (ids: string[] = []) => {
+      if (!playlistsReady || !writeSignal()) return;
       const name = await prompt({ title: "新建歌单", label: "歌单名称", confirm: "创建", maxLength: 80 });
-      if (!name) return;
+      const signal = writeSignal();
+      if (!name || !signal) return;
       try {
-        const list = await createPlaylist(name, ids);
+        const list = await createPlaylist(name, ids, signal);
         setPlaylists((current) => [...current, list]);
         toast({
           tone: "done",
@@ -371,16 +446,17 @@ export function MusicPanel({ userId, onOpenFiles }: Props) {
         toast({ tone: "error", text: messageOf(caught) });
       }
     },
-    [open, prompt, toast],
+    [open, playlistsReady, prompt, setPlaylists, toast, writeSignal],
   );
   const addToPlaylistFlow = useCallback(
     (playlistId: string | undefined, ids: string[]) => {
-      if (!ids.length) return;
+      const signal = writeSignal();
+      if (!ids.length || !playlistsReady || !signal) return;
       if (!playlistId) {
         void createPlaylistFlow(ids);
         return;
       }
-      addToPlaylist(playlistId, ids).then(
+      addToPlaylist(playlistId, ids, signal).then(
         (list) => {
           replacePlaylist(list);
           toast({ tone: "done", text: `已加入歌单“${list.name}”${ids.length > 1 ? `（${ids.length} 首）` : ""}` });
@@ -388,16 +464,19 @@ export function MusicPanel({ userId, onOpenFiles }: Props) {
         (caught: unknown) => toast({ tone: "error", text: messageOf(caught) }),
       );
     },
-    [createPlaylistFlow, toast],
+    [createPlaylistFlow, playlistsReady, replacePlaylist, toast, writeSignal],
   );
   const changePlaylist = (list: Playlist, trackIds: string[]) => {
+    const signal = writeSignal();
+    if (!playlistsReady || !signal) return;
     replacePlaylist({ ...list, trackIds });
-    updatePlaylist(list.id, { trackIds }).then(replacePlaylist, (caught: unknown) => {
+    updatePlaylist(list.id, { trackIds }, signal).then(replacePlaylist, (caught: unknown) => {
       replacePlaylist(list);
       toast({ tone: "error", text: messageOf(caught) });
     });
   };
   const renamePlaylist = async (list: Playlist) => {
+    if (!playlistsReady || !writeSignal()) return;
     const name = await prompt({
       title: "重命名歌单",
       label: "歌单名称",
@@ -405,21 +484,24 @@ export function MusicPanel({ userId, onOpenFiles }: Props) {
       confirm: "保存",
       maxLength: 80,
     });
-    if (!name || name === list.name) return;
-    updatePlaylist(list.id, { name }).then(replacePlaylist, (caught: unknown) =>
+    const signal = writeSignal();
+    if (!name || name === list.name || !signal) return;
+    updatePlaylist(list.id, { name }, signal).then(replacePlaylist, (caught: unknown) =>
       toast({ tone: "error", text: messageOf(caught) }),
     );
   };
   const removePlaylist = async (list: Playlist) => {
+    if (!playlistsReady || !writeSignal()) return;
     const ok = await confirm({
       title: "删除歌单",
       message: <>删除“{list.name}”后无法恢复。歌单里的歌曲文件不会被删除。</>,
       confirm: "删除",
       danger: true,
     });
-    if (!ok) return;
+    const signal = writeSignal();
+    if (!ok || !signal) return;
     try {
-      await deletePlaylist(list.id);
+      await deletePlaylist(list.id, signal);
       setPlaylists((current) => current.filter((item) => item.id !== list.id));
       setHistory([{ kind: "songs" }]);
       toast({ tone: "done", text: `已删除歌单“${list.name}”` });
@@ -443,30 +525,36 @@ export function MusicPanel({ userId, onOpenFiles }: Props) {
   };
 
   const clearHistory = async () => {
+    if (!recentItems || !writeSignal()) return;
     const ok = await confirm({
       title: "清空播放记录",
       message: "最近播放的列表会被清空，不影响歌曲和收藏。",
       confirm: "清空",
       danger: true,
     });
-    if (!ok) return;
-    clearRecent().then(
-      () => setRecent([]),
+    const signal = writeSignal();
+    if (!ok || !signal) return;
+    clearRecent(signal).then(
+      () => setRecent(() => []),
       (caught: unknown) => toast({ tone: "error", text: messageOf(caught) }),
     );
   };
 
   const saveSources = async (custom: boolean, items: Array<{ spaceId: string; folderId?: string }>) => {
+    const signal = writeSignal();
+    if (!sources || !signal) return;
     const requestedIn = catalogScope.current;
     const saved = await setSources(
       custom,
       items.map(({ spaceId, folderId }) => ({ spaceId, folderId })),
+      signal,
     );
-    if (requestedIn !== catalogScope.current) return;
+    if (!sessionActive() || requestedIn !== catalogScope.current) return;
     catalogScope.current += 1;
+    setSourceRevision((current) => current + 1);
     setPreviousSourceVersion(library?.version);
     setStatus(undefined);
-    setSourcesState(saved);
+    setSourcesState(() => saved);
     setSourcesOpen(false);
     setHistory([{ kind: "songs" }]);
     rescan();
@@ -503,7 +591,9 @@ export function MusicPanel({ userId, onOpenFiles }: Props) {
       index,
       player,
       favorites: favoriteSet,
+      favoritesReady,
       playlists,
+      playlistsPending,
       open,
       toggleFavorite,
       addToPlaylist: addToPlaylistFlow,
@@ -512,7 +602,7 @@ export function MusicPanel({ userId, onOpenFiles }: Props) {
         setMenu({ x: point.clientX - (box?.left ?? 0), y: point.clientY - (box?.top ?? 0), target });
       },
     }),
-    [index, player, favoriteSet, playlists, open, toggleFavorite, addToPlaylistFlow],
+    [index, player, favoriteSet, favoritesReady, playlists, playlistsPending, open, toggleFavorite, addToPlaylistFlow],
   );
 
   const onKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
@@ -542,7 +632,7 @@ export function MusicPanel({ userId, onOpenFiles }: Props) {
     albums: index.albums.filter((album) => album.id !== "album:unknown").length,
     artists: index.artists.length,
     genres: index.genres.length,
-    favorites: favorites.filter((item) => index.byId.has(item.trackId)).length,
+    favorites: favorites?.filter((item) => index.byId.has(item.trackId)).length ?? 0,
   };
 
   let content;
@@ -589,6 +679,24 @@ export function MusicPanel({ userId, onOpenFiles }: Props) {
         )}
       </div>
     );
+  } else if (place.kind === "favorites" && !favoritesReady) {
+    content = (
+      <div className={styles.muView}>
+        <MusicReadNotice name="收藏" read={favoritesRead.pending} />
+      </div>
+    );
+  } else if (place.kind === "recent" && !recentItems) {
+    content = (
+      <div className={styles.muView}>
+        <MusicReadNotice name="播放记录" read={recentRead.pending} />
+      </div>
+    );
+  } else if (place.kind === "folders" && !sources) {
+    content = (
+      <div className={styles.muView}>
+        <MusicReadNotice name="音乐文件夹" read={sourcesRead.pending} />
+      </div>
+    );
   } else if (!library.items.length && catalogRefresh && place.kind !== "playlist") {
     content = (
       <div className={`${styles.muView} ${styles.muWelcome}`}>
@@ -608,7 +716,7 @@ export function MusicPanel({ userId, onOpenFiles }: Props) {
         progress={progress}
         volumeOffline={status?.scan.error === "volume_unavailable"}
         onOpenFiles={onOpenFiles}
-        onSources={() => setSourcesOpen(true)}
+        onSources={openSources}
         onRescan={rescan}
       />
     );
@@ -642,7 +750,7 @@ export function MusicPanel({ userId, onOpenFiles }: Props) {
         content = <RecentView recent={recent} onClear={() => void clearHistory()} />;
         break;
       case "favorites":
-        content = <FavoritesView order={favorites.map((item) => item.trackId)} />;
+        content = <FavoritesView order={favorites?.map((item) => item.trackId) ?? []} />;
         break;
       case "playlist": {
         const list = playlists.find((item) => item.id === place.id);
@@ -689,6 +797,7 @@ export function MusicPanel({ userId, onOpenFiles }: Props) {
           query={query}
           searchRef={searchRef}
           status={status}
+          libraryReady={Boolean(library)}
           scanStartFailed={scanStartFailed}
           catalogRefresh={catalogRefresh}
           onRetryCatalog={retryCatalog}
@@ -697,7 +806,7 @@ export function MusicPanel({ userId, onOpenFiles }: Props) {
           onQuery={setQuery}
           onCreatePlaylist={(ids) => void createPlaylistFlow(ids)}
           onRescan={rescan}
-          onSources={() => setSourcesOpen(true)}
+          onSources={openSources}
         />
         <main className={`${styles.muMain}${history.length > 1 ? ` ${styles.hasBack}` : ""}`}>
           <div className={styles.muTopbar}>

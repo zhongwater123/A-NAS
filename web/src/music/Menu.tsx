@@ -14,7 +14,7 @@ import {
 } from "lucide-react";
 import { ReactNode, useEffect, useLayoutEffect, useRef, useState } from "react";
 
-import { type MenuTarget, useMusic } from "./context";
+import { type MenuTarget, MusicReadNotice, useMusic } from "./context";
 import { artistKey, artistsOf } from "./library";
 import styles from "./music.module.css";
 
@@ -109,32 +109,39 @@ export function TrackMenu({ menu, onClose, onRemoveFromPlaylist, onInfo }: Props
         </button>
         {submenu && (
           <div className={`${styles.muMenu} ${styles.muSubmenu}${position.flip ? ` ${styles.flip}` : ""}`} role="menu">
-            {item(<Plus />, "新建歌单…", () => music.addToPlaylist(undefined, ids))}
-            {music.playlists.length > 0 && <hr />}
-            <div className={styles.muSubmenuList}>
-              {music.playlists.map((list) => (
-                <button
-                  key={list.id}
-                  type="button"
-                  role="menuitem"
-                  onClick={act(() => music.addToPlaylist(list.id, ids))}
-                >
-                  <span>{list.name}</span>
-                  <small>{list.trackIds.length}</small>
-                </button>
-              ))}
-            </div>
+            {music.playlistsPending ? (
+              <MusicReadNotice name="歌单" read={music.playlistsPending} />
+            ) : (
+              <>
+                {item(<Plus />, "新建歌单…", () => music.addToPlaylist(undefined, ids))}
+                {music.playlists.length > 0 && <hr />}
+                <div className={styles.muSubmenuList}>
+                  {music.playlists.map((list) => (
+                    <button
+                      key={list.id}
+                      type="button"
+                      role="menuitem"
+                      onClick={act(() => music.addToPlaylist(list.id, ids))}
+                    >
+                      <span>{list.name}</span>
+                      <small>{list.trackIds.length}</small>
+                    </button>
+                  ))}
+                </div>
+              </>
+            )}
           </div>
         )}
       </div>
       <hr />
-      {item(
-        allFavorite ? <HeartOff /> : <Heart />,
-        allFavorite ? "取消收藏" : ids.length > 1 ? `收藏这 ${ids.length} 首` : "收藏",
-        () => {
-          for (const id of ids) if (music.favorites.has(id) === allFavorite) music.toggleFavorite(id);
-        },
-      )}
+      {music.favoritesReady &&
+        item(
+          allFavorite ? <HeartOff /> : <Heart />,
+          allFavorite ? "取消收藏" : ids.length > 1 ? `收藏这 ${ids.length} 首` : "收藏",
+          () => {
+            for (const id of ids) if (music.favorites.has(id) === allFavorite) music.toggleFavorite(id);
+          },
+        )}
       {single && <hr />}
       {single && item(<Disc3 />, "查看专辑", () => music.open({ kind: "album", id: single.albumId }))}
       {single && item(<Mic2 />, "查看歌手", () => music.open({ kind: "artist", key: artistKey(artistsOf(single)[0]) }))}

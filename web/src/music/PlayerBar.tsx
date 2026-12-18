@@ -192,15 +192,17 @@ export function PlayerBar({ view, onView }: Props) {
                 ))}
               </span>
             </div>
-            <button
-              type="button"
-              className={`${styles.muIconButton} ${styles.like}${favorite ? ` ${styles.on}` : ""}`}
-              aria-label={favorite ? "取消收藏" : "收藏"}
-              aria-pressed={favorite}
-              onClick={() => music.toggleFavorite(track.id)}
-            >
-              <Heart />
-            </button>
+            {music.favoritesReady && (
+              <button
+                type="button"
+                className={`${styles.muIconButton} ${styles.like}${favorite ? ` ${styles.on}` : ""}`}
+                aria-label={favorite ? "取消收藏" : "收藏"}
+                aria-pressed={favorite}
+                onClick={() => music.toggleFavorite(track.id)}
+              >
+                <Heart />
+              </button>
+            )}
           </>
         ) : (
           <p className={styles.muNowIdle}>选一首歌开始播放</p>

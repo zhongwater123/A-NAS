@@ -109,6 +109,8 @@ interface Options {
   // Whether the library has loaded, so a restored queue can drop tracks
   // that are gone.
   ready: boolean;
+  // Keep an admitted stream, but do not start another from a retired catalog.
+  admissionBlocked?: boolean;
   onPlayed: (trackId: string) => void;
   onError: (track: Track) => void;
 }
@@ -124,7 +126,7 @@ function load(key: string): Saved | undefined {
 
 // usePlayer plays the queue through one audio element that lives as long as
 // the music window, so playback continues while the window is minimized.
-export function usePlayer({ storageKey, tracks, ready, onPlayed, onError }: Options): Player {
+export function usePlayer({ storageKey, tracks, ready, admissionBlocked = false, onPlayed, onError }: Options): Player {
   const saved = useMemo(() => load(storageKey), [storageKey]);
   const [state, setState] = useState<QueueState>(() =>
     saved ? { ...initialQueue, ...saved, queue: saved.queue, index: saved.index } : initialQueue,
@@ -138,9 +140,11 @@ export function usePlayer({ storageKey, tracks, ready, onPlayed, onError }: Opti
   // The controls below read the latest queue and library without changing identity.
   const stateRef = useRef(state);
   const tracksRef = useRef(tracks);
+  const admissionRef = useRef(admissionBlocked);
   useLayoutEffect(() => {
     stateRef.current = state;
     tracksRef.current = tracks;
+    admissionRef.current = admissionBlocked;
   });
   const loaded = useRef<{ generation: number; id: string }>(undefined);
   const wantPlay = useRef(false);
@@ -177,6 +181,7 @@ export function usePlayer({ storageKey, tracks, ready, onPlayed, onError }: Opti
   }, [ready, tracks]);
 
   const start = useCallback(() => {
+    if (admissionRef.current) return;
     wantPlay.current = true;
     const result = media().play();
     if (result)
@@ -192,16 +197,17 @@ export function usePlayer({ storageKey, tracks, ready, onPlayed, onError }: Opti
   // (a new generation), so choosing the playing track restarts it.
   const [generation, setGeneration] = useState(0);
   useEffect(() => {
-    if (!currentId || !ready) return;
+    if (!currentId || !ready || admissionBlocked) return;
     if (loaded.current?.generation === generation && loaded.current.id === currentId) return;
-    loaded.current = { generation, id: currentId };
     const track = tracksRef.current.get(currentId);
-    const duration = (track?.durationMs ?? 0) / 1000;
+    if (!track) return;
+    loaded.current = { generation, id: currentId };
+    const duration = (track.durationMs ?? 0) / 1000;
     // A track that had played to its end starts again from the beginning.
     const resume = duration && resumeAt.current > duration - 2 ? 0 : resumeAt.current;
     const audio = media();
     audio.preload = "metadata";
-    if (track?.transcode) {
+    if (track.transcode) {
       offset.current = resume;
       resumeAt.current = 0;
       audio.src = streamURL(currentId, resume);
@@ -212,7 +218,7 @@ export function usePlayer({ storageKey, tracks, ready, onPlayed, onError }: Opti
     listened.current = { seconds: 0, last: resume, counted: false };
     time.set({ position: resume, duration, buffered: 0 });
     if (wantPlay.current) start();
-  }, [media, currentId, generation, ready, start, time]);
+  }, [admissionBlocked, media, currentId, generation, ready, start, time]);
 
   useEffect(() => {
     const audio = media();
@@ -230,6 +236,7 @@ export function usePlayer({ storageKey, tracks, ready, onPlayed, onError }: Opti
   // stream from there and keeps playing if it was.
   const moveTo = useCallback(
     (seconds: number) => {
+      if (admissionRef.current) return;
       const target = Math.max(0, seconds);
       const id = loaded.current?.id;
       const audio = media();
@@ -274,6 +281,7 @@ export function usePlayer({ storageKey, tracks, ready, onPlayed, onError }: Opti
   }, [state, save]);
 
   const go = useCallback((index: number, play = true) => {
+    if (admissionRef.current) return;
     // Any choice of a song stands: the failed one is no longer waiting to be skipped.
     window.clearTimeout(skip.current);
     wantPlay.current = play;
@@ -284,6 +292,7 @@ export function usePlayer({ storageKey, tracks, ready, onPlayed, onError }: Opti
 
   const next = useCallback(
     (automatic = false) => {
+      if (admissionRef.current) return;
       const value = stateRef.current;
       if (!value.queue.length) return;
       if (value.index < value.queue.length - 1) go(value.index + 1);
@@ -348,6 +357,11 @@ export function usePlayer({ storageKey, tracks, ready, onPlayed, onError }: Opti
       setPlaying(true);
     };
     const onEnded = () => {
+      if (admissionRef.current) {
+        wantPlay.current = false;
+        setPlaying(false);
+        return;
+      }
       const heard = listened.current;
       if (!heard.counted && loaded.current) {
         heard.counted = true;
@@ -417,6 +431,9 @@ export function usePlayer({ storageKey, tracks, ready, onPlayed, onError }: Opti
     if (!stateRef.current.queue.length) return;
     const audio = media();
     if (audio.paused) {
+      if (admissionRef.current) return;
+      const current = stateRef.current.queue[stateRef.current.index];
+      if (!current || !tracksRef.current.has(current)) return;
       if (!audio.getAttribute("src")) {
         const id = loaded.current?.id;
         if (id && decoding()) {
@@ -453,7 +470,7 @@ export function usePlayer({ storageKey, tracks, ready, onPlayed, onError }: Opti
 
   const play = useCallback(
     (ids: string[], startAt = 0) => {
-      if (!ids.length) return;
+      if (admissionRef.current || !ids.length) return;
       const first = Math.min(Math.max(0, startAt), ids.length - 1);
       setState((value) =>
         value.shuffle
@@ -472,7 +489,7 @@ export function usePlayer({ storageKey, tracks, ready, onPlayed, onError }: Opti
 
   const playShuffled = useCallback(
     (ids: string[]) => {
-      if (!ids.length) return;
+      if (admissionRef.current || !ids.length) return;
       setState((value) => ({ ...value, shuffle: true, queue: shuffled(ids), original: ids, index: 0 }));
       go(0);
     },
@@ -481,7 +498,7 @@ export function usePlayer({ storageKey, tracks, ready, onPlayed, onError }: Opti
 
   const insert = useCallback(
     (ids: string[], after: boolean) => {
-      if (!ids.length) return;
+      if (admissionRef.current || !ids.length) return;
       const wasEmpty = !stateRef.current.queue.length;
       setState((value) => {
         if (!value.queue.length) return { ...value, queue: ids, index: 0, original: value.shuffle ? ids : undefined };
@@ -499,6 +516,7 @@ export function usePlayer({ storageKey, tracks, ready, onPlayed, onError }: Opti
 
   const remove = useCallback(
     (index: number) => {
+      if (admissionRef.current) return;
       const value = stateRef.current;
       if (index < 0 || index >= value.queue.length) return;
       const queue = value.queue.filter((_, position) => position !== index);

@@ -28,11 +28,34 @@ export interface MenuTarget {
   playlist?: { id: string; positions: number[] };
 }
 
+export interface PendingMusicRead {
+  failed: boolean;
+  retry: () => void;
+}
+
+// An unknown collection is not an empty one.
+export function MusicReadNotice({ name, read }: { name: string; read: PendingMusicRead }) {
+  return (
+    <div>
+      <p className={styles.muMenuTitle} role="status">
+        {read.failed ? `暂时无法读取${name}` : `正在读取${name}…`}
+      </p>
+      {read.failed && (
+        <button type="button" className={styles.muSecondary} onClick={read.retry}>
+          重试读取{name}
+        </button>
+      )}
+    </div>
+  );
+}
+
 export interface Music {
   index: LibraryIndex;
   player: Player;
   favorites: ReadonlySet<string>;
+  favoritesReady: boolean;
   playlists: Playlist[];
+  playlistsPending?: PendingMusicRead;
   open: (place: Place) => void;
   toggleFavorite: (trackId: string) => void;
   showMenu: (point: { clientX: number; clientY: number }, target: MenuTarget) => void;

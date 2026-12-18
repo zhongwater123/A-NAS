@@ -17,7 +17,7 @@ import { DragEvent, ReactNode, RefObject, useState } from "react";
 
 import { errorCodeText } from "../api/errorMessages";
 import type { MusicStatus } from "./api";
-import { carriesTracks, Mosaic, type Place, readDrag, useMusic } from "./context";
+import { carriesTracks, Mosaic, MusicReadNotice, type Place, readDrag, useMusic } from "./context";
 import styles from "./music.module.css";
 import { playlistCovers } from "./views";
 
@@ -26,6 +26,7 @@ interface Props {
   query: string;
   searchRef: RefObject<HTMLInputElement | null>;
   status?: MusicStatus;
+  libraryReady: boolean;
   scanStartFailed: boolean;
   catalogRefresh?: "reading" | "failed";
   onRetryCatalog: () => void;
@@ -44,6 +45,7 @@ export function Sidebar({
   query,
   searchRef,
   status,
+  libraryReady,
   scanStartFailed,
   catalogRefresh,
   onRetryCatalog,
@@ -120,9 +122,13 @@ export function Sidebar({
           {link({ kind: "recent" }, <Clock3 />, "最近播放", is("recent"))}
           <DropLink
             active={is("favorites")}
-            onDrop={(ids) => {
-              for (const id of ids) if (!music.favorites.has(id)) music.toggleFavorite(id);
-            }}
+            onDrop={
+              music.favoritesReady
+                ? (ids) => {
+                    for (const id of ids) if (!music.favorites.has(id)) music.toggleFavorite(id);
+                  }
+                : undefined
+            }
             onClick={() => onPlace({ kind: "favorites" })}
           >
             <Heart />
@@ -133,44 +139,52 @@ export function Sidebar({
 
         <div className={`${styles.muNavLabel} ${styles.withAction}`}>
           <span>歌单</span>
-          <button type="button" aria-label="新建歌单" title="新建歌单" onClick={() => onCreatePlaylist()}>
-            <Plus />
-          </button>
-        </div>
-        <div className={`${styles.muNav} ${styles.muPlaylists}`}>
-          {music.playlists.map((playlist) => {
-            const active = place.kind === "playlist" && place.id === playlist.id;
-            return (
-              <DropLink
-                key={playlist.id}
-                active={active}
-                onDrop={(ids) => music.addToPlaylist(playlist.id, ids)}
-                onClick={() => onPlace({ kind: "playlist", id: playlist.id })}
-              >
-                <span className={styles.muNavThumb}>
-                  <Mosaic coverIds={playlistCovers(playlist, music.index)} name={playlist.name} />
-                </span>
-                <span>{playlist.name}</span>
-                <small>{playlist.trackIds.length || ""}</small>
-              </DropLink>
-            );
-          })}
-          <DropLink
-            active={false}
-            className={styles.muNewPlaylist}
-            onDrop={(ids) => onCreatePlaylist(ids)}
-            onClick={() => onCreatePlaylist()}
-          >
-            <span className={`${styles.muNavThumb} ${styles.add}`}>
+          {libraryReady && !music.playlistsPending && (
+            <button type="button" aria-label="新建歌单" title="新建歌单" onClick={() => onCreatePlaylist()}>
               <Plus />
-            </span>
-            <span>{music.playlists.length ? "新建歌单" : "新建第一个歌单"}</span>
-          </DropLink>
+            </button>
+          )}
         </div>
+        {libraryReady &&
+          (music.playlistsPending ? (
+            <MusicReadNotice name="歌单" read={music.playlistsPending} />
+          ) : (
+            <div className={`${styles.muNav} ${styles.muPlaylists}`}>
+              {music.playlists.map((playlist) => {
+                const active = place.kind === "playlist" && place.id === playlist.id;
+                return (
+                  <DropLink
+                    key={playlist.id}
+                    active={active}
+                    onDrop={(ids) => music.addToPlaylist(playlist.id, ids)}
+                    onClick={() => onPlace({ kind: "playlist", id: playlist.id })}
+                  >
+                    <span className={styles.muNavThumb}>
+                      <Mosaic coverIds={playlistCovers(playlist, music.index)} name={playlist.name} />
+                    </span>
+                    <span>{playlist.name}</span>
+                    <small>{playlist.trackIds.length || ""}</small>
+                  </DropLink>
+                );
+              })}
+              <DropLink
+                active={false}
+                className={styles.muNewPlaylist}
+                onDrop={(ids) => onCreatePlaylist(ids)}
+                onClick={() => onCreatePlaylist()}
+              >
+                <span className={`${styles.muNavThumb} ${styles.add}`}>
+                  <Plus />
+                </span>
+                <span>{music.playlists.length ? "新建歌单" : "新建第一个歌单"}</span>
+              </DropLink>
+            </div>
+          ))}
       </div>
 
       <LibraryCard
         status={status}
+        libraryReady={libraryReady}
         scanStartFailed={scanStartFailed}
         catalogRefresh={catalogRefresh}
         onRetryCatalog={onRetryCatalog}
@@ -192,7 +206,7 @@ function DropLink({
 }: {
   active: boolean;
   className?: string;
-  onDrop: (ids: string[]) => void;
+  onDrop?: (ids: string[]) => void;
   onClick: () => void;
   children: ReactNode;
 }) {
@@ -204,7 +218,7 @@ function DropLink({
       aria-current={active ? "page" : undefined}
       onClick={onClick}
       onDragOver={(event: DragEvent) => {
-        if (carriesTracks(event.dataTransfer)) {
+        if (onDrop && carriesTracks(event.dataTransfer)) {
           event.preventDefault();
           event.dataTransfer.dropEffect = "copy";
           setOver(true);
@@ -213,6 +227,7 @@ function DropLink({
       onDragLeave={() => setOver(false)}
       onDrop={(event: DragEvent) => {
         setOver(false);
+        if (!onDrop) return;
         const payload = readDrag(event.dataTransfer);
         if (!payload) return;
         event.preventDefault();
@@ -228,6 +243,7 @@ const phaseLabels = { listing: "正在查找音乐文件", reading: "正在读�
 
 function LibraryCard({
   status,
+  libraryReady,
   scanStartFailed,
   catalogRefresh,
   onRetryCatalog,
@@ -236,6 +252,7 @@ function LibraryCard({
   onSources,
 }: {
   status?: MusicStatus;
+  libraryReady: boolean;
   scanStartFailed: boolean;
   catalogRefresh?: Props["catalogRefresh"];
   onRetryCatalog: () => void;
@@ -289,7 +306,7 @@ function LibraryCard({
         className={`${styles.muIconButton} ${styles.small}`}
         aria-label={action}
         title={action}
-        disabled={scanning || readInProgress}
+        disabled={!libraryReady || scanning || readInProgress}
         onClick={catalogRefresh ? onRetryCatalog : onRescan}
       >
         {scanning || readInProgress ? <Loader2 className={styles.spin} /> : <RefreshCw />}
@@ -299,6 +316,7 @@ function LibraryCard({
         className={`${styles.muIconButton} ${styles.small}`}
         aria-label="音乐文件夹"
         title="音乐文件夹"
+        disabled={!libraryReady}
         onClick={onSources}
       >
         <FolderCog />
