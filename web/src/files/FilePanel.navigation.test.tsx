@@ -564,7 +564,7 @@ describe("file operations across navigation", () => {
 
   it("acts on the selection with the keyboard once a row is pressed", async () => {
     const other = entry("C.bin", { id: "file:c", spaceId: space.id, sizeBytes: 1, modifiedAt: "2026-10-26T00:00:00Z" });
-    const writes = fileWrites();
+    const writes = fileWrites([file, other, directory]);
     serve({ spaces: [space], entries: [file, other, directory] });
     server.use(...writes.handlers);
     const user = userEvent.setup();
@@ -628,7 +628,7 @@ describe("file operations across navigation", () => {
     // A stale entry may differ from the breadcrumb: rename must never turn
     // that mismatch into a move, even independently of the listing guard.
     const original = { ...file, parentId };
-    const writes = fileWrites();
+    const writes = fileWrites([original]);
     serve({ spaces: [space] });
     server.use(
       // The root lists the entry whatever parent it names.
@@ -693,6 +693,8 @@ describe("file operations across navigation", () => {
     await user.click(within(confirm).getByRole("button", { name: "移到回收站" }));
     await waitFor(() => expect(screen.queryByRole("alertdialog")).toBeNull());
     expect(await screen.findByText("数据卷当前不可用，请检查存储状态后重试")).toBeTruthy();
+    expect(screen.getByRole("alert", { name: "移到回收站结果" })).toHaveTextContent("的请求被拒绝");
+    expect(screen.getByRole("alert", { name: "移到回收站结果" })).not.toHaveTextContent("结果未确认");
   });
 
   it("refocuses the name after every refused save, and marks it invalid only for name errors", async () => {
