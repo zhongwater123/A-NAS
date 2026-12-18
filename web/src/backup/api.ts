@@ -29,12 +29,24 @@ export const maxKeep = 100;
 const space = (spaceId: string) => ({ params: { path: { spaceId } } });
 const snapshot = (snapshotId: string) => ({ params: { path: { snapshotId } } });
 
-export const listSnapshots = async (spaceId: string, signal?: AbortSignal) =>
-  (await call(client.GET("/api/v1/spaces/{spaceId}/snapshots", { ...space(spaceId), signal }))).items;
+export const listSnapshots = async (spaceId: string, signal?: AbortSignal) => {
+  const { items } = await call(client.GET("/api/v1/spaces/{spaceId}/snapshots", { ...space(spaceId), signal }));
+  if (!Array.isArray(items) || items.some((item) => item?.spaceId !== spaceId)) {
+    throw new APIError(200, "malformed_response");
+  }
+  return items;
+};
 export const createSnapshot = (spaceId: string, name: string) =>
   call(client.POST("/api/v1/spaces/{spaceId}/snapshots", { ...space(spaceId), body: { name } }));
 export const deleteSnapshot = (snapshotId: string) =>
-  call(client.DELETE("/api/v1/snapshots/{snapshotId}", snapshot(snapshotId)));
+  call(
+    client.DELETE("/api/v1/snapshots/{snapshotId}", snapshot(snapshotId)).then((result) => {
+      if (result.response.ok && result.response.status !== 204) {
+        throw new APIError(result.response.status, "malformed_response");
+      }
+      return result;
+    }),
+  );
 export const keepSnapshot = (snapshotId: string) =>
   call(client.POST("/api/v1/snapshots/{snapshotId}/keep", snapshot(snapshotId)));
 // listSnapshotEntries lists a snapshot's folder in 文件管理's order, so the

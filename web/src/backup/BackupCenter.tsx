@@ -38,6 +38,7 @@ import { SpaceIcon } from "./parts";
 import { type Crumb, RestoreDialog, type RestoreRequest } from "./RestoreDialog";
 import { SchedulesPage } from "./SchedulesPage";
 import { SnapshotsPage } from "./SnapshotsPage";
+import { useSnapshotManagement } from "./useSnapshotManagement";
 
 export type Page = "overview" | "snapshots" | "find" | "schedules" | "external";
 
@@ -73,6 +74,7 @@ interface Backup {
   restored: number;
   navigate: (page: Page, options?: { spaceId?: string; focus?: string }) => void;
   refresh: (spaceId?: string) => Promise<void>;
+  snapshotManagement: ReturnType<typeof useSnapshotManagement>;
   setSchedule: (schedule: SnapshotSchedule) => void;
   canManage: (space: Space) => boolean;
   createSnapshot: (space: Space) => void;
@@ -221,6 +223,7 @@ export function BackupCenter({
         offline: snapshots.status === "rejected" && isVolumeOffline(snapshots.reason),
       },
     }));
+    return snapshots.status === "fulfilled" ? snapshots.value : undefined;
   }, []);
 
   const refresh = useCallback(
@@ -232,6 +235,15 @@ export function BackupCenter({
     },
     [loadSpace, spaces],
   );
+
+  const readManagedSnapshot = useCallback(
+    async (id: string) => {
+      const signal = manual.current;
+      return signal ? loadSpace(id, signal) : undefined;
+    },
+    [loadSpace],
+  );
+  const snapshotManagement = useSnapshotManagement(userId, readManagedSnapshot, toast);
 
   useEffect(() => {
     client.mount();
@@ -315,6 +327,7 @@ export function BackupCenter({
       restored,
       navigate,
       refresh,
+      snapshotManagement,
       setSchedule,
       canManage,
       createSnapshot: setCreating,
@@ -334,6 +347,7 @@ export function BackupCenter({
       restored,
       navigate,
       refresh,
+      snapshotManagement,
       setSchedule,
       canManage,
       restore,
