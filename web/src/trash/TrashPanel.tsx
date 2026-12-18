@@ -107,6 +107,7 @@ function AccountTrashPanel({ workspace, userId, onShowInFiles, onOpenWorkspace }
     void client.cancelQueries({ queryKey });
     void client.resetQueries({ queryKey });
   }, [client, userId, workspace]);
+  const [purging, setPurging] = useState<{ items: BinItem[]; everything: boolean }>();
   // Coalesce a batch of file trash events without reloading unrelated sources.
   useEffect(() => {
     let timer: ReturnType<typeof setTimeout> | undefined;
@@ -151,7 +152,6 @@ function AccountTrashPanel({ workspace, userId, onShowInFiles, onOpenWorkspace }
   const [restoring, setRestoring] = useState<ReadonlySet<string>>(new Set());
   // taken is the item whose name was found taken where it goes back.
   const [taken, setTaken] = useState<TrashItem>();
-  const [purging, setPurging] = useState<{ items: BinItem[]; everything: boolean }>();
   // conflicts are the items of a selection whose name was taken where they
   // go back, waiting for the user to say what to do with them.
   const [conflicts, setConflicts] = useState<{ items: TrashItem[]; outcome: BatchOutcome }>();
