@@ -67,7 +67,7 @@ describe("what other windows hear about files", () => {
     expect(restored).toHaveBeenCalledTimes(3);
     expect(trashed).not.toHaveBeenCalled();
     // The file a version takes the place of goes to the recycle bin.
-    await restoreEntry("snapshot:1", "entry:a", "", "a.txt", { previousFileId: item.entryId });
+    await restoreEntry("snapshot:1", "entry:a", "", "a.txt", { previousFileId: item.entryId, spaceId: sharedSpace.id });
     expect(restored).toHaveBeenCalledTimes(4);
     expect(trashed).toHaveBeenCalledTimes(1);
   });

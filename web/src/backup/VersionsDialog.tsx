@@ -188,9 +188,9 @@ function FileVersions({ file, space, folders, onClose }: VersionsDialogProps) {
     try {
       const restored = await restoreEntry(version.snapshotId, version.entryId, target.parentId ?? "", target.name, {
         previousFileId: target.id,
+        spaceId: target.spaceId,
       });
-      const sameFolder = restored.spaceId === target.spaceId && (restored.parentId ?? "") === (target.parentId ?? "");
-      const inPlace = sameFolder && restored.name === target.name;
+      const inPlace = restored.name === target.name;
       setReplacing(undefined);
       setUnconfirmed(undefined);
       clearHistory();

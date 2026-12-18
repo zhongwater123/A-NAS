@@ -231,20 +231,10 @@ describe("VersionsDialog", () => {
     expect(within(within(refreshed).getAllByRole("listitem")[1]).getByText("当前版本")).toBeTruthy();
   });
 
-  it.each([
-    {
-      scenario: "a numbered copy in the original folder",
-      copyName: "计划 (1).docx",
-      parentId: plan.parentId,
-      prefix: "个人空间 / 文档 / ",
-    },
-    {
-      scenario: "the same name in a different folder",
-      copyName: plan.name,
-      parentId: "file:archive",
-      prefix: "个人空间 / 归档 / ",
-    },
-  ])("reports $scenario and keeps the original file's history", async ({ copyName, parentId, prefix }) => {
+  it("reports a numbered copy in the original folder and keeps the original file's history", async () => {
+    const copyName = "计划 (1).docx";
+    const parentId = plan.parentId;
+    const prefix = "个人空间 / 文档 / ";
     const asked: string[] = [];
     const restored = restores(() => ({
       ...plan,
@@ -261,7 +251,7 @@ describe("VersionsDialog", () => {
           asked.push(fileId);
           if (fileId === "file:plan-copy")
             return {
-              path: `${parentId === plan.parentId ? "文档" : "归档"}/${copyName}`,
+              path: `文档/${copyName}`,
               name: copyName,
               kind: "file",
               inSpace: true,
@@ -380,6 +370,16 @@ describe("VersionsDialog", () => {
     [
       "an invalid receipt timestamp",
       () => HttpResponse.json({ ...plan, id: "file:saved", modifiedAt: "2026-02-30T12:00:00Z" }, { status: 201 }),
+      "",
+    ],
+    [
+      "a receipt from a different folder",
+      () => HttpResponse.json({ ...plan, id: "file:saved", parentId: "file:archive" }, { status: 201 }),
+      "",
+    ],
+    [
+      "a receipt from a different space",
+      () => HttpResponse.json({ ...plan, id: "file:saved", spaceId: sharedSpace.id }, { status: 201 }),
       "",
     ],
     ["a complete receipt that names the old file", () => HttpResponse.json(plan, { status: 201 }), ""],

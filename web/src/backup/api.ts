@@ -56,7 +56,7 @@ export async function restoreEntry(
   entryId: string,
   parentId: string,
   name: string,
-  replacement?: { previousFileId: string },
+  replacement?: { previousFileId: string; spaceId: string },
 ) {
   const pending = client.POST("/api/v1/snapshots/{snapshotId}/entries/{entryId}/restore", {
     params: { path: { snapshotId, entryId } },
@@ -65,13 +65,14 @@ export async function restoreEntry(
   const restored = await call(pending);
   if (replacement) {
     const { status } = (await pending).response;
-    // The restored file is newly created, whether in place or numbered.
+    // Both replacement and numbered fallback create a fresh file in the requested folder.
     if (
       status !== 201 ||
       !validateFileEntry(restored) ||
       restored?.kind !== "file" ||
       !restored.id ||
-      !restored.spaceId ||
+      restored.spaceId !== replacement.spaceId ||
+      (restored.parentId ?? "") !== parentId ||
       !restored.name ||
       restored.id === replacement.previousFileId
     ) {
