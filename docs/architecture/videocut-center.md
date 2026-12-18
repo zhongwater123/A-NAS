@@ -827,7 +827,7 @@ web/src/videocut/
   lib/                  纯函数：状态到页面的对应、时间轴换算、某一时刻放哪一镜（shots.ts）、本机读元数据与首帧
 ```
 
-依赖只能向下：View 用 `app/`、`ui/`、`lib/`；`app/` 用 `model/`、`lib/` 与接口文件夹的类型；`model/` 用 `api/`、站点的 `src/api/`、相册与传输中心的客户端、`lib/`。`app/` 按屏幕分（第 6 步）：每屏的页面根挂一次 provider（`<CutScreen>` 等），屏幕里的组件用 `useCutScreen()` 这样的 hook 取这一屏的状态与命令，按功能分组（`editor`、`player`、`assistant`……）；每秒变很多次的（播放头）与带组件自己参数的（某一槽的候选）是同一入口导出的读取 hook，组件自己订阅。页面只从自己屏幕的 `index.ts` 与 `app/shell` 取。`app/` 不写文案、不弹 toast：要告诉成员的事发一个**事件**（`app/shell/announce.ts` 的 `Announcement`，只有数据），根上的 `Announcer` 决定说哪句、用 toast。`app/` 只绑定 `model/` 定义的查询与命令（`useQuery`、`useMutation` 在 `app/`，`model/` 因此不依赖 React），播放引擎 `FilmPlayer` 在 `model/player.ts`，`app/cut/player.ts` 每个成片页做一个、把页面的元素与数据交给它；请求的失败经 `model/errors.ts` 拆成 `Failure`，View 用 `ui/errors.ts` 说。View 要用的纯函数（媒体地址、本机文件的键）由 `app/` 转出，不转出单例、请求与查询键。越层引用由 Oxlint 拦下（见“代码结构”）。
+依赖只能向下：View 用 `app/`、`ui/`、`lib/`；`app/` 用 `model/`、`lib/` 与接口文件夹的类型；`model/` 用 `api/`、站点的 `src/api/`、相册与传输中心的客户端、`lib/`。`app/` 按屏幕分（[第 6 步](../specs/videocut-web-layers.md)）：每屏的页面根挂一次 provider（`<CutScreen>` 等），屏幕里的组件用 `useCutScreen()` 这样的 hook 取这一屏的状态与命令，按功能分组（`editor`、`player`、`assistant`……）；每秒变很多次的（播放头）与带组件自己参数的（某一槽的候选）是同一入口导出的读取 hook，组件自己订阅。页面只从自己屏幕的 `index.ts` 与 `app/shell` 取。`app/` 不写文案、不弹 toast：要告诉成员的事发一个**事件**（`app/shell/announce.ts` 的 `Announcement`，只有数据），根上的 `Announcer` 决定说哪句、用 toast。`app/` 只绑定 `model/` 定义的查询与命令（`useQuery`、`useMutation` 在 `app/`，`model/` 因此不依赖 React），播放引擎 `FilmPlayer` 在 `model/player.ts`，`app/cut/player.ts` 每个成片页做一个、把页面的元素与数据交给它；请求的失败经 `model/errors.ts` 拆成 `Failure`，View 用 `ui/errors.ts` 说。View 要用的纯函数（媒体地址、本机文件的键）由 `app/` 转出，不转出单例、请求与查询键。越层引用由 Oxlint 拦下（见“代码结构”）。
 
 **外壳**：窗口只记一个路由，在开始页，或者打开了哪个项目。打开项目后进哪个页面、成片页显示哪种状态（生成中、失败、正常、导出中），由服务端的项目状态按[作品状态机](../specs/venus.md#作品状态机)决定，对应关系只写在 `lib/` 的一个纯函数里；页面自己不跳转，只调 `useNav` 的“回开始页”“打开项目”。
 
@@ -849,7 +849,7 @@ web/src/videocut/
 
 布局按[窗口大小](../specs/venus.md#窗口大小)的规则，用容器查询随窗口的宽和高变化（`container-type: size`），不按屏幕，因为桌面窗口能拖大小。三个页面都有窄窗口的规则，不只成片页。规格里的尺寸指窗口，容器查询量的是窗口内容：比窗口窄 2 像素（边框）、矮 51 像素（边框与标题栏），所以分档写成 1197、1021、897、717 宽与 748 高（`screens/layout.module.css`）。没有“请放大窗口”，实际下限是桌面窗口的最小宽度 520（[12-09 的决定](../decisions/2026-12-02-venus-cut-page.md#12-09-的决定)）：1023 及以下的顶栏压缩、镜头卡变窄在 1021 档，PRD M6-6 在这一档不显示的总时长、比例标签与全屏，由功能组件挂上 `wideOnly` 这个类；开始页作品卡在 897 档改为两列；准备页在 717 档改为设置在上、素材在下。
 
-**能力接口**：页面只通过 `app/` 的 hook 拿功能。签名先写死，背后在 MSW 替身上跑通；后端接口合入一个，就去掉对应的替身。骨架（[#695](https://github.com/zhongwater123/A-NAS/issues/695)）的做法：
+**能力接口**：页面只通过 `app/` 拿功能。签名先写死，背后在 MSW 替身上跑通；后端接口合入一个，就去掉对应的替身。骨架（[#695](https://github.com/zhongwater123/A-NAS/issues/695)）的做法：
 
 - 数据都经 TanStack Query，查询键集中在 `model/works.ts`，查询与变更选项也在 `model/`，hook 只在 `app/` 里调；项目每 5 秒读一次，窗口最小化时停；`VideoCutPanel` 的 `poll` 只给测试缩短间隔。
 - `useCutStore` 是一个小的外部存储，用 `useCut(取值函数)` 按字段订阅（`useSyncExternalStore`），不引入状态库。
@@ -876,6 +876,8 @@ web/src/videocut/
 | `useWorkAnnouncements` | 项目状态变化时只做一次的事：生成完成与“N 段无法分析，已跳过”、导出完成自动下载，都发事件。按前后两次状态比较触发，只在外壳里挂一份；导出失败带“重试”的事件由成片页的 `useExportFailure` 发（重试要经页面锁） |
 | `usePlayer`、`useCandidates`、`useAssistant`、`useExport`、`useFeedback` | 预览播放、候选、助手、导出下载、打开桌面的问题反馈 |
 | `useImported` | 成片页“添加素材 · 已导入素材”：本项目已上传、已分析的素材，缩略图从服务端取 |
+
+这张表是 `app/` 里的能力；[MVVM 第 6 步](../specs/videocut-web-layers.md)起，页面不直接调其中多数：`useEditor`、`usePlayer`、`useAssistant`、`useExport`、`useFeedback`、`useSelection`、`useSettings`、`useGenerate`、`useLocalImport` 由各屏的 ViewModel 组进屏幕对象（`useCutScreen().editor`、`usePrepareScreen().settings`、`useStartScreen().importing` 等）；`useCut`、`useCandidates`、`useImported`、`useUpload`、`useWorks`、`useNav` 这类每秒多变或带组件参数的仍由组件自己从屏幕的 `index.ts` 或 `app/shell` 调。
 
 时间轴、播放器、检查器、助手互不调用，只读写 `useCutStore`：点镜头卡只写“选中镜头”，播放器和检查器各自跟着变；替换、删除这类改动只走 `useEditor`。页面状态只有外壳能改，来自服务端的项目状态。
 

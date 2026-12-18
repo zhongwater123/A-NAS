@@ -11,7 +11,7 @@
 
 - **网页**：骨架已有（[#695](https://github.com/zhongwater123/A-NAS/issues/695)）。
   - `screens/start/StartPage.tsx` 与 `screens/prepare/PreparePage.tsx` 只有布局和 `<Slot id="M…">` 占位。
-  - `app/features.ts` 里的 `useLocalImport` 只记文件列表、建项目，不读文件。`read` 固定为 `false`。
+  - `app/features.ts` 里的 `useLocalImport` 只记文件列表、建项目，不读文件（[MVVM 第 6 步](../specs/videocut-web-layers.md)拆掉了 `features.ts`，`useLocalImport` 现在在 `app/start/localImport.ts`）。`read` 固定为 `false`。
   - `useSelection`、`useSettings`、`useGenerate` 已接契约。
   - `useUpload` 只有“上传中断后继续”。
 - **契约**：Venus 的接口都在 `api/paths/videocut.yaml`。下面这些已能覆盖开始页与准备页的大部分：

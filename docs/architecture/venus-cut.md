@@ -26,11 +26,11 @@ M6-1 要求点镜头半秒内开播、连续播 10 条无黑场、音乐不断�
 - 配乐用一个 `<audio>`，从 `getVideoCutSongAudio` 取（支持 Range）；它的 `currentTime` 换算成成片时间就是播放头。
 - 当前镜头和下一镜的 `<video>` 交替，下一镜提前载入代理片（`getVideoCutProxy`）并跳到 `from`。以配乐时间为准切换，不等 `seeked`。`speed` 小于 1 的镜头设 `playbackRate`。播放器最多保留六个元素以复用已经载入的代理片。暂停且当前请求空闲时，逐个预载当前段落已转好的其他代理片。切换时优先复用已经出画的元素，播放时继续优先加载当前和下一镜。
 - **放慢的边界**：浏览器的 `playbackRate` 只支持约 0.0625–16，超出会抛 `NotSupportedError`。预览里 `speed` 低于 0.0625 的镜头按 0.0625 放，放完原片后停在最后一帧直到这一镜结束；导出渲染用 FFmpeg 的 `setpts`，不受这个限制（见决策 6）。所以契约的 `speed` 只要求大于 0。
-- 播放头写进 `useCutStore`，每帧都变，所以只有三条轨的指针和时码订阅它。`usePlayer` 现在的签名会返回 `playhead`，用它的播放器组件就会每帧重画；骨架调整时去掉这个返回值，播放头只经 `useCut((s) => s.playhead)` 按需订阅。播放器、`<video>` 与 `<audio>` 都是页面级资源（`app/resources.ts`），离开成片页时释放。
+- 播放头写进 `useCutStore`，每帧都变，所以只有三条轨的指针和时码订阅它。`usePlayer` 现在的签名会返回 `playhead`，用它的播放器组件就会每帧重画；骨架调整时去掉这个返回值，播放头只经 `useCut((s) => s.playhead)` 按需订阅。播放器、`<video>` 与 `<audio>` 都是页面级资源（`app/shell/resources.ts`），离开成片页时释放。
 - 时间线变了（编辑、撤销、换序）时，从 `changedSlots` 的第一个开始重放；正在播的就是那一镜时从它的起点重放。
-- 这一镜的画面还没出来时显示灰块“加载中”，配乐不停；这一镜轮到显示后满 10 秒（暂停也算）还没出画面，换成“这段画面加载失败”+“重试”，“重试”给代理片地址加一个变化的参数、只重拉这一镜；同一镜在本次打开内失败到第 3 次起提示“多次失败，请联系我们”。断网时（浏览器离线，或项目、时间线请求连续 2 次在网络层失败，`app/network.ts`）不逐镜报错，顶栏下一行“网络中断，请重试”；从第一次网络层失败起画面就不再计失败，确认断网时收回前台这一镜刚报的失败（[决定记录](../decisions/2026-12-02-venus-cut-page.md)第 10、11 条）。
+- 这一镜的画面还没出来时显示灰块“加载中”，配乐不停；这一镜轮到显示后满 10 秒（暂停也算）还没出画面，换成“这段画面加载失败”+“重试”，“重试”给代理片地址加一个变化的参数、只重拉这一镜；同一镜在本次打开内失败到第 3 次起提示“多次失败，请联系我们”。断网时（浏览器离线，或项目、时间线请求连续 2 次在网络层失败，`app/cut/network.ts`）不逐镜报错，顶栏下一行“网络中断，请重试”；从第一次网络层失败起画面就不再计失败，确认断网时收回前台这一镜刚报的失败（[决定记录](../decisions/2026-12-02-venus-cut-page.md)第 10、11 条）。
 
-这块逻辑放进 `app/player.ts` 的 `usePlayer`（签名只去掉 `playhead`，其余补全），播放引擎本身在 `model/player.ts`（[MVVM 第 5 步](../specs/videocut-web-layers.md)）；`M6-1` 插槽里只放画面、传输行与全屏按钮。
+这块逻辑放进 `app/player.ts` 的 `usePlayer`（签名只去掉 `playhead`，其余补全；[MVVM 第 6 步](../specs/videocut-web-layers.md)起在 `app/cut/player.ts`，页面经 `useCutScreen().player` 取），播放引擎本身在 `model/player.ts`（[MVVM 第 5 步](../specs/videocut-web-layers.md)）；`M6-1` 插槽里只放画面、传输行与全屏按钮。
 
 **预览的画面从哪来**：所有素材都预先转成 720p、H.264、30 帧、无声的 MP4 代理片，照 PRD v0.4“代理片一律转 H.264”。依据是第 0 步（[#841](https://github.com/zhongwater123/A-NAS/issues/841)）的实测（调研记录 `docs/research/venus-cut-preview-proxy.md`，随 #841 合入），2026-12-04 用户（陈信）定“照 PRD 全部预转”（[决定](../decisions/2026-12-02-venus-cut-page.md#预览的代理片12-04)）。
 
@@ -48,7 +48,7 @@ M6-1 要求点镜头半秒内开播、连续播 10 条无黑场、音乐不断�
 - 助手的对话放进 `useCutStore`（技术设计已定“存在成片页的共享状态里”，但字段还没有），切页签不丢、离开成片页清空。
 - 候选拖到镜头卡的拖放数据格式由骨架定在 `app/`（技术设计已定，代码还没有），助手与镜头轨按同一格式读写。
 
-这是骨架代码（`app/cutStore.tsx`、`CutPage.tsx`、`app/` 的拖放格式），按 [web/src/videocut/AGENTS.md](../../web/src/videocut/AGENTS.md) 单独一个子 issue，由骨架负责人审。“分镜”的改名 #719 已做。
+这是骨架代码（`app/cutStore.tsx`、`CutPage.tsx`、`app/` 的拖放格式；[MVVM 第 6 步](../specs/videocut-web-layers.md)起在 `app/cut/cutStore.tsx` 与 `app/cut/drag.ts`），按 [web/src/videocut/AGENTS.md](../../web/src/videocut/AGENTS.md) 单独一个子 issue，由骨架负责人审。“分镜”的改名 #719 已做。
 
 ### 3. 导出中只在顶栏显示（要改骨架）
 
