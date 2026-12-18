@@ -22,8 +22,8 @@ export const getMusicStatus = (signal: AbortSignal) => call(client.GET("/api/v1/
 export const scanMusic = () => call(client.POST("/api/v1/music/library/scan"));
 export const readTracks = (signal?: AbortSignal) => call(client.GET("/api/v1/music/tracks", { signal }));
 export const listTracks = () => readTracks();
-export const getLyrics = async (trackId: string) =>
-  (await call(client.GET("/api/v1/music/tracks/{trackId}/lyrics", track(trackId)))).text;
+export const getLyrics = async (trackId: string, signal: AbortSignal) =>
+  (await call(client.GET("/api/v1/music/tracks/{trackId}/lyrics", { ...track(trackId), signal }))).text;
 export const streamURL = (trackId: string, start = 0) =>
   `/api/v1/music/tracks/${id(trackId)}/stream${start > 0 ? `?start=${start.toFixed(3)}` : ""}`;
 export const coverURL = (coverId: string, size: "small" | "large" = "small") =>
