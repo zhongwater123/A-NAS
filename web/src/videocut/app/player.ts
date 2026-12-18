@@ -67,6 +67,7 @@ const SETTLE = 100;
 interface Landing {
   picture: Picture;
   at: number;
+  quiet?: boolean; // where a drag was let go: the picture in front stays on screen through the seek
   frame?: number; // the requestVideoFrameCallback asked for
   settle?: ReturnType<typeof setTimeout>; // done seeking at at: SETTLE runs
 }
@@ -103,7 +104,8 @@ type Proxy = ProjectAsset["proxy"];
 export interface PlayerView {
   playing: boolean;
   front: number; // the <video> playing the shot the playhead is in
-  visible: number; // the <video> on screen: front, or the one before while front seeks to a jump (hold)
+  visible: number; // the <video> on screen: front, or the one before while front seeks to a jump (hold); -1 under a still
+  still: boolean; // a still of the picture before is on screen instead of it, its download let go (holdStill)
   next: number; // the next shot's <video>, or -1 at the end
   picture: boolean; // whether it has a frame to show; without, the shot is grey and says 加载中
   failed: boolean; // no frame for PICTURE_WAIT, or its proxy could not be made: it says 这段画面加载失败, with 重试
@@ -178,6 +180,7 @@ export class FilmPlayer {
     playing: false,
     front: 0,
     visible: 0,
+    still: false,
     next: -1,
     picture: false,
     failed: false,
@@ -195,6 +198,8 @@ export class FilmPlayer {
   // meanwhile: what is told for an earlier jump is not this one's.
   private landing: Landing | undefined;
   private held: Picture | undefined;
+  private still = false; // a still is on screen in place of the picture held (holdStill)
+  private stillCanvas: HTMLCanvasElement | null = null;
   private layLater: (() => void) | undefined; // the next shot's, in the picture held: laid once it is revealed
   private laid = 0; // each shot laid in front: a next shot's picture laid late is laid only for the last
   private readonly failures = new Map<string, number>(); // by shot, in this opening; a frame clears it
@@ -298,6 +303,7 @@ export class FilmPlayer {
     for (const picture of this.pictures) {
       this.unload(picture);
     }
+    this.reveal();
     this.showing = undefined;
     this.show(this.written, true);
   }
@@ -307,6 +313,14 @@ export class FilmPlayer {
     if (keys.every((key) => this.view[key] === change[key])) return;
     this.view = { ...this.view, ...change };
     for (const listener of this.listeners) listener();
+  }
+
+  /** Gives the player the canvas a still of the picture on screen is drawn in (holdStill). */
+  attachStill(canvas: HTMLCanvasElement): () => void {
+    this.stillCanvas = canvas;
+    return () => {
+      this.stillCanvas = null;
+    };
   }
 
   /** Gives the player its song and pictures; it answers how to take them back, let go. */
@@ -384,7 +398,8 @@ export class FilmPlayer {
       this.stopWaiting();
       this.failedShot = undefined;
       this.frontShows = false;
-      this.setView({ front: 0, visible: 0, next: -1, picture: false, failed: false, awaiting: false });
+      this.still = false;
+      this.setView({ front: 0, visible: 0, still: false, next: -1, picture: false, failed: false, awaiting: false });
     };
   }
 
@@ -489,6 +504,7 @@ export class FilmPlayer {
     // Where the song got to since the last frame.
     if (played && audio && film) {
       this.write(Math.min(Math.max(audio.currentTime - film.songFrom, 0), film.duration));
+      if (this.landing) this.reland();
       // The song can cross a part boundary before the picture updates.
       if (prepare && film.shots[this.shown]?.part === this.part) this.preparePart();
     }
@@ -511,6 +527,7 @@ export class FilmPlayer {
     const t = this.store.get().playhead;
     if (Math.abs(t - this.written) > SAME) this.seek(t);
     else if (ended) this.preparePart();
+    if (ended) this.dragEnded();
   }
 
   private seek(t: number, prepare = true) {
@@ -614,7 +631,9 @@ export class FilmPlayer {
       const turned = usePrepared ? prepared : this.pictureFor(film.workId, shot, at, previous);
       front = this.pictures.indexOf(turned);
       turnedAt = at;
-      if (jump && onScreen && onScreen !== turned && this.canHold(onScreen)) keep = onScreen;
+      // Dragged, the picture follows the playhead at once (#1271 review):
+      // held, it would wait for each place dragged past, and show none.
+      if (jump && !this.dragging && onScreen && onScreen !== turned && this.canHold(onScreen)) keep = onScreen;
       const retry = turned !== previous && turned.failed && this.proxyOf(shot) === "ready";
       if (turned.shot !== key || retry || (turned !== previous && turned !== this.next)) {
         this.load(turned, shot, { at, again: retry });
@@ -675,7 +694,7 @@ export class FilmPlayer {
       const seeking = this.landing?.picture === shown;
       this.dropLanding();
       const elsewhere = seeking || (shown !== before && shown !== onScreen);
-      if (jump && elsewhere && !this.framedAt(shown, turnedAt)) {
+      if (jump && !this.dragging && elsewhere && !this.framedAt(shown, turnedAt)) {
         this.land(shown, turnedAt, keep);
       } else {
         this.reveal();
@@ -703,13 +722,15 @@ export class FilmPlayer {
   // is done there (settle). Till then the shot has no frame: it is waited
   // for, and fails after the wait, as any shot (lookAgain, waited). A frame
   // told late, the request let through at last, still shows it.
-  private land(front: Picture, at: number, keep: Picture | undefined) {
-    const landing: Landing = { picture: front, at };
+  private land(front: Picture, at: number, keep: Picture | undefined, quiet = false) {
+    const landing: Landing = { picture: front, at, quiet };
     this.landing = landing;
     if (keep) {
-      this.held = keep;
-      this.setView({ visible: this.pictures.indexOf(keep) });
-    } else {
+      if (!this.holdStill(keep)) {
+        this.held = keep;
+        this.setView({ visible: this.pictures.indexOf(keep) });
+      }
+    } else if (!this.still) {
       this.reveal();
     }
     const element = front.element;
@@ -771,9 +792,52 @@ export class FilmPlayer {
     if (landing.frame !== undefined) landing.picture.element.cancelVideoFrameCallback?.(landing.frame);
   }
 
+  // holdStill holds a still of keep in its place, drawn on the still
+  // canvas, when the film plays and keep's video is still loading with no
+  // other use (#1271 review): its download is let go once the still is on
+  // screen, and the shot jumped to has the network to itself. Paused, a
+  // picture loading keeps its transfer, for a quick return to it.
+  private holdStill(keep: Picture) {
+    const canvas = this.stillCanvas;
+    const video = keep.element;
+    if (!canvas || !this.view.playing || keep === this.next || !this.loading(keep) || !hasFrame(keep)) return false;
+    if (!video.videoWidth || !video.videoHeight) return false;
+    const context = canvas.getContext("2d");
+    if (!context) return false;
+    canvas.width = video.videoWidth;
+    canvas.height = video.videoHeight;
+    try {
+      context.drawImage(video, 0, 0, canvas.width, canvas.height);
+    } catch {
+      return false;
+    }
+    this.still = true;
+    this.setView({ visible: -1, still: true });
+    this.letGo(keep);
+    return true;
+  }
+
+  // letGo unloads a picture a jump kept on screen once the page has drawn
+  // it gone, if the film plays and its video still loads for nothing else:
+  // it would take the network from the shot playing (#1271 review). Paused,
+  // a quick return to it keeps its frame (show).
+  private letGo(picture: Picture) {
+    const { proxy, shot } = picture;
+    afterPaint(() => {
+      if (!this.view.playing || picture.proxy !== proxy || picture.shot !== shot || !this.loading(picture)) return;
+      const inUse =
+        picture === this.pictures[this.view.front] ||
+        picture === this.pictures[this.view.visible] ||
+        picture === this.next ||
+        picture === this.held ||
+        picture === this.landing?.picture;
+      if (!inUse) this.unload(picture);
+    });
+  }
+
   // reveal puts the picture in front on screen, ending a hold.
   private reveal() {
-    this.setView({ visible: this.view.front });
+    this.setView({ visible: this.view.front, still: false });
     this.unhold();
   }
 
@@ -781,10 +845,46 @@ export class FilmPlayer {
   // change of view. The next shot's picture, if it is the one held, is laid
   // once the page has drawn that change.
   private unhold() {
+    const held = this.held;
     this.held = undefined;
+    this.still = false;
     const lay = this.layLater;
     this.layLater = undefined;
     if (lay) afterPaint(lay);
+    if (held) this.letGo(held);
+  }
+
+  // dragEnded waits for where a drag was let go as for a click's jump, the
+  // picture in front staying on screen meanwhile: it sought on through the
+  // drag, and its frame there may not have come, nor ever come.
+  private dragEnded() {
+    const film = this.film;
+    const picture = this.pictures[this.view.front];
+    const shot = film?.shots[this.shown];
+    if (!picture || !shot || this.landing || picture.proxy === undefined) return;
+    const at = sourceAt(shot, this.written).at;
+    if (this.framedAt(picture, at)) return;
+    this.land(picture, at, undefined, true);
+    this.lookAgain();
+  }
+
+  // reland takes where the song was paused as a jump's target, the jump's
+  // picture not landed yet: playing, a frame with the song was the one, but
+  // paused, only the frame there is. Paused in the next shot, that is laid.
+  private reland() {
+    const film = this.film;
+    const landing = this.landing;
+    if (!film || !landing) return;
+    const index = shotIndexAt(film.shots, this.written);
+    const shot = film.shots[index];
+    if (!shot) return;
+    if (index !== this.shown) {
+      this.show(this.written, true, false);
+      return;
+    }
+    landing.at = sourceAt(shot, this.written).at;
+    if (!this.framedAt(landing.picture, landing.at)) this.place(landing.picture, shot, this.written, true);
+    this.lookAgain();
   }
 
   private loading(picture: Picture) {
@@ -979,8 +1079,9 @@ export class FilmPlayer {
     // the front's, whatever the screen still shows; it comes on screen in
     // the same change of view as 加载失败, its frame not shown at all.
     this.frontShows = shows;
+    const holding = this.held !== undefined || this.still;
     const unheld =
-      this.held !== undefined &&
+      holding &&
       (shows ||
         !picture ||
         picture.failed ||
@@ -988,11 +1089,14 @@ export class FilmPlayer {
         this.offline ||
         (shot !== undefined && shot === this.failedShot));
     if (unheld) this.unhold();
+    // Where a drag was let go, the picture in front stays on screen through
+    // its seek, as within a shot: 加载中 only if it has no frame at all.
+    const quiet = !!this.landing?.quiet && !!picture && picture.framed && !picture.failed && shot !== this.failedShot;
     const awaiting =
       shot !== undefined && (proxy === "pending" || this.proxyOf(film?.shots[this.shown + 1]) === "pending");
     this.setView({
-      ...(unheld ? { visible: this.view.front } : {}),
-      picture: shows || this.held !== undefined,
+      ...(unheld ? { visible: this.view.front, still: false } : {}),
+      picture: shows || (holding && !unheld) || quiet,
       failed: !shows && shot !== undefined && shot === this.failedShot,
       awaiting,
     });
@@ -1067,6 +1171,7 @@ export function usePlayerView(): PlayerView {
 export function usePlayerMedia(workId: string) {
   const player = players(useCutStore());
   const audio = useRef<HTMLAudioElement>(null);
+  const still = useRef<HTMLCanvasElement>(null);
   const [pictures] = useState(() => Array.from({ length: PICTURE_COUNT }, () => createRef<HTMLVideoElement>()));
   const timeline = useTimeline(workId, false).data;
   const song = useSongStructure(workId);
@@ -1089,6 +1194,7 @@ export function usePlayerMedia(workId: string) {
     if (!audio.current || videos.length !== pictures.length) return;
     return player.attach(audio.current, ...videos);
   }, [player, pictures]);
+  useEffect(() => (still.current ? player.attachStill(still.current) : undefined), [player]);
   // A song that fails to play pauses, and says so (the user's default of
   // 12-04); a shot's picture failing a third time or more says to contact us (M6-1).
   useEffect(
@@ -1102,7 +1208,7 @@ export function usePlayerMedia(workId: string) {
   useEffect(() => {
     if (assets) player.setProxies(assets);
   }, [player, assets]);
-  return { audio, pictures };
+  return { audio, pictures, still };
 }
 
 /** Mounted once by the film page: the playhead goes to a shot when it is selected. */

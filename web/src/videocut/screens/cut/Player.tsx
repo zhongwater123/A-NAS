@@ -19,7 +19,7 @@ import styles from "./player.module.css";
 
 export function Player({ workId, aspect }: { workId: string; aspect: string }) {
   const screen = useRef<HTMLDivElement>(null);
-  const { audio, pictures } = usePlayerMedia(workId);
+  const { audio, pictures, still } = usePlayerMedia(workId);
   const view = usePlayerView();
   const { toggle, retryPicture } = usePlayer(workId);
   const length = useTimeline(workId, false).data?.duration ?? 0;
@@ -39,6 +39,8 @@ export function Player({ workId, aspect }: { workId: string; aspect: string }) {
               preload="auto"
             />
           ))}
+          {/* The picture before a jump, drawn still while the one jumped to loads (#1271 review). */}
+          <canvas ref={still} className={styles.picture} data-front={view.still} aria-hidden="true" />
           {!view.picture &&
             (view.failed ? (
               // Ten seconds without a frame (M6-1), or a proxy that could not be

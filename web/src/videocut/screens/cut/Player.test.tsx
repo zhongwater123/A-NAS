@@ -739,6 +739,200 @@ describe("the player (M6-1)", () => {
       }
     });
 
+    // #1271 review: dragged across shots, the picture follows the playhead
+    // at once; where the drag is let go is waited for as a click's jump.
+    it("follows a drag across shots at once, and says no failure however long the drag goes on", () => {
+      vi.useFakeTimers();
+      try {
+        const { player, store, close } = pool();
+        player.setWait(1000);
+        store.set({ dragging: true });
+        for (let step = 0; step < 6; step++) {
+          store.set({ playhead: 1.1 + step * 0.1 });
+          expect(player.getView().visible).toBe(player.getView().front);
+          act(() => vi.advanceTimersByTime(300));
+        }
+        expect(player.getView()).toMatchObject({ failed: false, picture: true });
+        close();
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
+    it("waits for where a drag is let go, the picture staying on screen, and says the shot failed if it never comes", () => {
+      vi.useFakeTimers();
+      try {
+        const { player, videos, store, seeked, close } = pool();
+        player.setWait(1000);
+        store.set({ dragging: true });
+        store.set({ playhead: 1.3 });
+        store.set({ playhead: 1.6 });
+        const dragged = videos[player.getView().front];
+        store.set({ dragging: false });
+        act(() => vi.advanceTimersByTime(999));
+        expect(videos[player.getView().visible]).toBe(dragged);
+        expect(player.getView()).toMatchObject({ failed: false, picture: true });
+        act(() => vi.advanceTimersByTime(1));
+        expect(player.getView()).toMatchObject({ failed: true, picture: false });
+        // Its frame there comes at last: the shot shows.
+        seeked(dragged);
+        expect(player.getView()).toMatchObject({ failed: false, picture: true });
+        close();
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
+    it("lets a drag let go where the picture has its frame show it, with no wait", () => {
+      vi.useFakeTimers();
+      try {
+        const { player, videos, store, seeked, close } = pool();
+        player.setWait(1000);
+        store.set({ dragging: true });
+        store.set({ playhead: 1.6 });
+        seeked(videos[player.getView().front]);
+        store.set({ dragging: false });
+        act(() => vi.advanceTimersByTime(2000));
+        expect(player.getView()).toMatchObject({ failed: false, picture: true });
+        close();
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
+    // #1271 review: playing, the picture kept through a jump does not go on
+    // taking the network from the one jumped to. loading says which videos
+    // still download.
+    const loading = (...videos: HTMLVideoElement[]) =>
+      vi.spyOn(HTMLMediaElement.prototype, "networkState", "get").mockImplementation(function (this: HTMLMediaElement) {
+        return videos.includes(this as HTMLVideoElement)
+          ? HTMLMediaElement.NETWORK_LOADING
+          : HTMLMediaElement.NETWORK_IDLE;
+      });
+    const paint = () => act(() => vi.advanceTimersByTime(40));
+
+    it("playing, holds a still of the picture before in its place, and lets its download go at once", () => {
+      vi.useFakeTimers();
+      try {
+        const { player, videos, store, seeked, close } = pool();
+        const first = videos[player.getView().visible];
+        loading(first);
+        vi.spyOn(HTMLVideoElement.prototype, "videoWidth", "get").mockReturnValue(1280);
+        vi.spyOn(HTMLVideoElement.prototype, "videoHeight", "get").mockReturnValue(720);
+        const drawImage = vi.fn();
+        const canvas = document.createElement("canvas");
+        Object.defineProperty(canvas, "getContext", { value: () => ({ drawImage }) });
+        const detach = player.attachStill(canvas);
+        player.play();
+        store.set({ playhead: 2.5 });
+        const third = videos[player.getView().front];
+        expect(drawImage).toHaveBeenCalledWith(first, 0, 0, 1280, 720);
+        expect(player.getView()).toMatchObject({ still: true, visible: -1, picture: true });
+        paint();
+        expect(first).not.toHaveAttribute("src");
+        expect(player.getView()).toMatchObject({ still: true, front: videos.indexOf(third) });
+        load(third);
+        seeked(third);
+        expect(player.getView()).toMatchObject({ still: false, visible: videos.indexOf(third), picture: true });
+        detach();
+        close();
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
+    it("playing without a still, lets the held picture's download go once the one jumped to shows", () => {
+      vi.useFakeTimers();
+      try {
+        const { player, videos, store, seeked, close } = pool();
+        const first = videos[player.getView().visible];
+        loading(first);
+        player.play();
+        store.set({ playhead: 2.5 });
+        const third = videos[player.getView().front];
+        expect(player.getView().visible).toBe(videos.indexOf(first));
+        paint();
+        expect(first).toHaveAttribute("src");
+        load(third);
+        seeked(third);
+        paint();
+        expect(first).not.toHaveAttribute("src");
+        close();
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
+    it("paused, keeps the picture before and its download through a jump, for a quick return to it", () => {
+      vi.useFakeTimers();
+      try {
+        const { player, videos, store, seeked, close } = pool();
+        const first = videos[player.getView().visible];
+        loading(first);
+        const canvas = document.createElement("canvas");
+        Object.defineProperty(canvas, "getContext", { value: () => ({ drawImage: vi.fn() }) });
+        player.attachStill(canvas);
+        store.set({ playhead: 2.5 });
+        expect(player.getView()).toMatchObject({ still: false, visible: videos.indexOf(first) });
+        const third = videos[player.getView().front];
+        load(third);
+        seeked(third);
+        paint();
+        expect(first).toHaveAttribute("src");
+        close();
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
+    // Paused right after a jump made playing, before its picture is shown:
+    // the frame wanted is where the song stopped, not where it was clicked.
+    it("shows a jump's picture paused before it landed, at where the song stopped, with no failure", () => {
+      const { restore } = frames();
+      vi.useFakeTimers();
+      try {
+        const { player, videos, audio, store, seeked, close } = pool();
+        player.setWait(1000);
+        player.play();
+        const first = player.getView().visible;
+        store.set({ playhead: 1.1 });
+        const jumped = videos[player.getView().front];
+        seeked(jumped);
+        Object.defineProperty(jumped, "currentTime", { configurable: true, get: () => 10.5 });
+        audio.currentTime = 1.5;
+        act(() => player.pause());
+        expect(player.getView().visible).toBe(first);
+        act(() => vi.advanceTimersByTime(100));
+        expect(videos[player.getView().visible]).toBe(jumped);
+        act(() => vi.advanceTimersByTime(2000));
+        expect(player.getView()).toMatchObject({ failed: false, picture: true, playing: false });
+        close();
+      } finally {
+        vi.useRealTimers();
+        restore();
+      }
+    });
+
+    it("sends a jump's picture to where the song stopped when paused away from it, and waits for it there", () => {
+      vi.useFakeTimers();
+      try {
+        const { player, videos, audio, store, seeked, close } = pool();
+        player.setWait(1000);
+        player.play();
+        store.set({ playhead: 1.1 });
+        const jumped = videos[player.getView().front];
+        audio.currentTime = 1.5;
+        act(() => player.pause());
+        expect(jumped.currentTime).toBeCloseTo(10.5);
+        seeked(jumped);
+        expect(videos[player.getView().visible]).toBe(jumped);
+        expect(player.getView()).toMatchObject({ failed: false, picture: true });
+        close();
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
     it("keeps the picture held on screen when its own shot is clicked again before the jump is done", () => {
       const { player, videos, store, seeked, close } = pool();
       const first = videos[player.getView().visible];
