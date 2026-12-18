@@ -741,12 +741,55 @@ describe("the player (M6-1)", () => {
 
     // #1271 review: dragged across shots, the picture follows the playhead
     // at once; where the drag is let go is waited for as a click's jump.
+    it("takes a press on the track that does not move as a click: the picture before stays till the one jumped to is there", () => {
+      const { player, videos, store, seeked, close } = pool();
+      const first = player.getView().visible;
+      store.set({ dragging: true });
+      store.set({ playhead: 1.5 });
+      const jumped = videos[player.getView().front];
+      expect(player.getView().visible).toBe(first);
+      store.set({ dragging: false });
+      expect(player.getView()).toMatchObject({ visible: first, picture: true });
+      seeked(jumped);
+      expect(videos[player.getView().visible]).toBe(jumped);
+      close();
+    });
+
+    it("lets the picture follow once a press moves on, from the move", () => {
+      const { player, store, close } = pool();
+      const first = player.getView().visible;
+      store.set({ dragging: true });
+      store.set({ playhead: 1.3 });
+      expect(player.getView().visible).toBe(first);
+      store.set({ playhead: 1.5 });
+      expect(player.getView().visible).toBe(player.getView().front);
+      expect(player.getView().picture).toBe(true);
+      close();
+    });
+
+    it("keeps the picture a drag was let go on when its shot is clicked before it got there", () => {
+      const { player, videos, store, seeked, close } = pool();
+      store.set({ dragging: true });
+      store.set({ playhead: 1.3 });
+      store.set({ playhead: 1.6 });
+      const dragged = videos[player.getView().front];
+      store.set({ dragging: false });
+      store.set({ playhead: 1.8 });
+      expect(videos[player.getView().front]).toBe(dragged);
+      expect(videos[player.getView().visible]).toBe(dragged);
+      expect(player.getView().picture).toBe(true);
+      seeked(dragged);
+      expect(player.getView()).toMatchObject({ picture: true, failed: false });
+      close();
+    });
+
     it("follows a drag across shots at once, and says no failure however long the drag goes on", () => {
       vi.useFakeTimers();
       try {
         const { player, store, close } = pool();
         player.setWait(1000);
         store.set({ dragging: true });
+        store.set({ playhead: 0.5 }); // the press, in the shot on screen
         for (let step = 0; step < 6; step++) {
           store.set({ playhead: 1.1 + step * 0.1 });
           expect(player.getView().visible).toBe(player.getView().front);

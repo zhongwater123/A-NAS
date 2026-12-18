@@ -216,6 +216,7 @@ export class FilmPlayer {
   private written = 0; // the playhead as the player last wrote or followed it
   private part: number | undefined; // the part the playhead was last in
   private dragging = false; // whether the member was dragging the playhead
+  private dragMoves = 0; // the playheads written in this drag: the press's, then each move's
   private frame = 0;
   private attempt = 0; // a play refused late does not pause a later play
   private buffering = false; // playing, the song is out of data: the pictures wait for it
@@ -519,14 +520,19 @@ export class FilmPlayer {
     const started = dragging && !this.dragging;
     const ended = !dragging && this.dragging;
     this.dragging = dragging;
-    if (started) this.pause();
+    if (started) {
+      this.dragMoves = 0;
+      this.pause();
+    }
     if (reloads !== this.refreshes) {
       this.refreshes = reloads;
       this.reloadAll();
     }
     const t = this.store.get().playhead;
-    if (Math.abs(t - this.written) > SAME) this.seek(t);
-    else if (ended) this.preparePart();
+    if (Math.abs(t - this.written) > SAME) {
+      if (dragging) this.dragMoves++;
+      this.seek(t);
+    } else if (ended) this.preparePart();
     if (ended) this.dragEnded();
   }
 
@@ -612,6 +618,11 @@ export class FilmPlayer {
     let layBehind: (() => void) | undefined; // readies the next shot's picture
     const onScreen = this.pictures[this.view.visible];
     const before = this.pictures[front];
+    // Dragged, the picture follows the playhead at once (#1271 review):
+    // held, it would wait for each place dragged past, and show none. The
+    // press that starts a drag is a click till the playhead moves on: it
+    // jumps as one, keeping the picture on screen (#1271 review).
+    const following = this.dragging && this.dragMoves > 1;
     if (key !== this.showing) {
       // Another shot in front: it is waited for afresh, and a failure said
       // of the last one goes with it.
@@ -631,9 +642,7 @@ export class FilmPlayer {
       const turned = usePrepared ? prepared : this.pictureFor(film.workId, shot, at, previous);
       front = this.pictures.indexOf(turned);
       turnedAt = at;
-      // Dragged, the picture follows the playhead at once (#1271 review):
-      // held, it would wait for each place dragged past, and show none.
-      if (jump && !this.dragging && onScreen && onScreen !== turned && this.canHold(onScreen)) keep = onScreen;
+      if (jump && !following && onScreen && onScreen !== turned && this.canHold(onScreen)) keep = onScreen;
       const retry = turned !== previous && turned.failed && this.proxyOf(shot) === "ready";
       if (turned.shot !== key || retry || (turned !== previous && turned !== this.next)) {
         this.load(turned, shot, { at, again: retry });
@@ -692,10 +701,13 @@ export class FilmPlayer {
       // shot in front, or the one held, clicked again), the frame shown
       // stays through the seek, as it does without a jump.
       const seeking = this.landing?.picture === shown;
+      // Clicked again in the picture a drag was let go on, still seeking
+      // there: it stays on screen, as within a shot (#1271 review).
+      const quiet = seeking && !!this.landing?.quiet;
       this.dropLanding();
       const elsewhere = seeking || (shown !== before && shown !== onScreen);
-      if (jump && !this.dragging && elsewhere && !this.framedAt(shown, turnedAt)) {
-        this.land(shown, turnedAt, keep);
+      if (jump && !following && elsewhere && !this.framedAt(shown, turnedAt)) {
+        this.land(shown, turnedAt, keep, quiet);
       } else {
         this.reveal();
       }
