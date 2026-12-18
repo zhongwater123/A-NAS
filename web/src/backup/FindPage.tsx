@@ -1,3 +1,4 @@
+import { useQueries } from "@tanstack/react-query";
 import { ArchiveRestore, ChevronRight, Download, FileSearch, History, Layers, Search, X } from "lucide-react";
 import { ReactNode, useEffect, useMemo, useState } from "react";
 
@@ -66,67 +67,63 @@ function ReadNotice({
 }
 
 export function FindPage() {
-  const { spaces, data, restored } = useBackup();
+  const { spaces, data, restored, userId, queryClient } = useBackup();
   // People rarely remember which space a lost file lived in, so finding
   // starts across all of them.
   const [scope, setScope] = useState(allSpaces);
   const [query, setQuery] = useState("");
-  const [result, setResult] = useState<{
-    query: string;
-    items: Found<SnapshotMatch>[];
-    truncated: boolean;
-    unreachable: Space[];
-  }>();
-  const [loading, setLoading] = useState(false);
-  const [error, setError] = useState("");
-  const [attempt, setAttempt] = useState(0);
-  const retry = () => setAttempt((value) => value + 1);
+  const text = query.trim();
+  const [settledText, setSettledText] = useState("");
+  useEffect(() => {
+    const timer = window.setTimeout(() => setSettledText(text), 280);
+    return () => window.clearTimeout(timer);
+  }, [text]);
   const targets = useMemo(
     () => (scope === allSpaces ? spaces : spaces.filter((space) => space.id === scope)),
     [scope, spaces],
   );
   const noSnapshots = targets.every(({ id }) => !data[id]?.error && data[id]?.snapshots?.length === 0);
   const where = targets.length === 1 ? spaceLabel(targets[0]) : "所有空间";
-
-  const [searchedBefore, setSearchedBefore] = useState({ query, targets, restored, attempt });
-  if (
-    searchedBefore.query !== query ||
-    searchedBefore.targets !== targets ||
-    searchedBefore.restored !== restored ||
-    searchedBefore.attempt !== attempt
-  ) {
-    setSearchedBefore({ query, targets, restored, attempt });
-    setError("");
-    setResult(undefined);
-    setLoading(Boolean(query.trim() && targets.length));
-  }
-  useEffect(() => {
-    const text = query.trim();
-    if (!text || !targets.length) return;
-    const controller = new AbortController();
-    // A restore can bring a path back into a space; restored reruns the search.
-    const timer = window.setTimeout(() => {
-      gather(targets, (space) => searchSnapshots(space.id, text, controller.signal))
-        .then((found) => {
-          if (controller.signal.aborted) return;
-          // Exact names first, as each space already orders its own results.
-          const exact = (match: SnapshotMatch) => (match.name.toLowerCase() === text.toLowerCase() ? 0 : 1);
-          found.items.sort((a, b) => exact(a.item) - exact(b.item));
-          setResult({ query: text, ...found });
-          setLoading(false);
-        })
-        .catch((caught) => {
-          if (!controller.signal.aborted) {
-            setError(messageOf(caught));
-            setLoading(false);
-          }
-        });
-    }, 280);
-    return () => {
-      window.clearTimeout(timer);
-      controller.abort();
-    };
-  }, [query, targets, restored, attempt]);
+  const reads = useQueries(
+    {
+      queries:
+        text && text === settledText
+          ? targets.map(({ id }) => ({
+              queryKey: ["backup-search", userId, scope, restored, text, id],
+              queryFn: ({ signal }: { signal: AbortSignal }) => searchSnapshots(id, text, signal),
+              retry: false,
+              gcTime: 0,
+              refetchOnWindowFocus: false,
+              refetchOnReconnect: false,
+            }))
+          : [],
+    },
+    queryClient,
+  );
+  const pending = reads.filter((read) => read.isPending || read.isFetching).length;
+  const loading = Boolean(text && (text !== settledText || pending));
+  const failed = reads.flatMap((read, index) =>
+    read.isError && !read.isFetching ? [{ read, space: targets[index] }] : [],
+  );
+  const retry = () => {
+    for (const { read } of failed) void read.refetch({ cancelRefetch: false });
+  };
+  const reached = reads.flatMap((read, index) =>
+    read.isSuccess && read.data ? [{ space: targets[index], ...read.data }] : [],
+  );
+  const error = !loading && !reached.length && failed.length ? messageOf(failed[0].read.error) : "";
+  const exact = (match: SnapshotMatch) => (match.name.toLowerCase() === text.toLowerCase() ? 0 : 1);
+  const items: Found<SnapshotMatch>[] = reached
+    .flatMap(({ space, items }) => items.map((item) => ({ space, item })))
+    .sort((a, b) => exact(a.item) - exact(b.item));
+  const result = reached.length
+    ? {
+        query: text,
+        items,
+        truncated: reached.some((read) => read.truncated),
+        unreachable: failed.map(({ space }) => space),
+      }
+    : undefined;
 
   if (!spaces.length) return null;
   return (
@@ -207,7 +204,8 @@ export function FindPage() {
               {result.unreachable.map(spaceLabel).join("、")}暂时无法查找，结果中不含它的文件。
             </ReadNotice>
           )}
-          {result.items.length === 0 ? (
+          {loading && <Notice tone="warning">还有空间正在查找，以下结果暂不完整。</Notice>}
+          {result.items.length === 0 && loading ? null : result.items.length === 0 ? (
             <EmptyState
               icon={<FileSearch />}
               title={`${result.unreachable.length ? "在已查找的空间中" : ""}没有找到“${result.query}”`}

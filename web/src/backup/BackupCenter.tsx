@@ -63,6 +63,7 @@ interface Backup {
   isAdmin: boolean;
   spaces: Space[];
   data: Record<string, SpaceData>;
+  queryClient: QueryClient;
   spaceId: string;
   setSpaceId: (id: string) => void;
   // focus is a snapshot the snapshots page should open; it calls
@@ -308,6 +309,7 @@ export function BackupCenter({
       isAdmin,
       spaces: spaces ?? [],
       data,
+      queryClient: client,
       spaceId,
       setSpaceId,
       focus,
@@ -328,6 +330,7 @@ export function BackupCenter({
       isAdmin,
       spaces,
       data,
+      client,
       spaceId,
       focus,
       consumeFocus,
