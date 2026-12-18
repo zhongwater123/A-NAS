@@ -2197,61 +2197,39 @@
   font-weight: 700;
 }
 
-/* Context menu */
+/* Music-specific layout inside the shared point menu. */
 .mu-menu {
-  position: absolute;
-  z-index: 40;
   min-width: 200px;
   display: grid;
   gap: 1px;
   padding: 6px;
-  border-radius: var(--radius-lg);
-  background: rgba(255, 255, 255, 0.97);
-  box-shadow:
-    0 14px 40px rgba(20, 24, 34, 0.2),
-    0 0 0 1px rgba(20, 24, 34, 0.07);
-  backdrop-filter: blur(18px);
-  animation: mu-fade 0.12s ease;
 }
-.mu-menu button {
-  height: 32px;
+.mu-menu [role="menuitem"] {
+  min-height: 32px;
   display: flex;
   align-items: center;
   gap: 10px;
-  border: 0;
   border-radius: var(--radius-sm);
   padding: 0 10px;
-  background: transparent;
   text-align: left;
+  color: inherit;
+  border: 0;
   white-space: nowrap;
 }
-.mu-menu button > svg {
+.mu-menu [role="menuitem"] > svg {
   width: 15px;
   height: 15px;
-  color: var(--mu-ink-2);
+  flex: none;
 }
-.mu-menu button > span {
+.mu-menu [role="menuitem"] > span {
   flex: 1;
   overflow: hidden;
   text-overflow: ellipsis;
 }
-.mu-menu button small {
-  color: var(--mu-muted);
+.mu-menu [role="menuitem"] small {
   font-size: 11px;
 }
-.mu-menu button:hover,
-.mu-menu button[aria-expanded="true"] {
-  color: var(--mu-accent-ink);
-  background: var(--mu-accent-soft);
-}
-.mu-menu button:hover > svg {
-  color: var(--mu-accent);
-}
-.mu-menu button.danger:hover {
-  color: #c62f3e;
-  background: rgba(217, 58, 74, 0.1);
-}
-.mu-menu button.danger:hover > svg {
+.mu-menu [role="menuitem"].danger {
   color: #c62f3e;
 }
 .mu-menu hr {
@@ -2259,30 +2237,18 @@
   height: 1px;
   margin: 4px 0;
   border: 0;
-  background: var(--mu-line);
+  background: var(--color-line-strong);
 }
 .mu-menu-title {
   margin: 4px 10px 6px;
-  color: var(--mu-muted);
   font-size: 11.5px;
   font-weight: 600;
 }
-.mu-menu-sub {
-  position: relative;
-  display: grid;
-}
 .mu-menu-chevron {
-  width: 14px !important;
-  height: 14px !important;
+  margin-inline-start: auto;
 }
 .mu-submenu {
-  top: -6px;
-  left: calc(100% + 2px);
   max-width: 260px;
-}
-.mu-submenu.flip {
-  left: auto;
-  right: calc(100% + 2px);
 }
 .mu-submenu-list {
   max-height: 260px;
@@ -2552,4 +2518,9 @@
   .mu-extras .mu-icon-button:first-child {
     display: none;
   }
+}
+
+.mu-tracks:focus-visible [data-keyboard-active] {
+  outline: 2px solid var(--mu-accent);
+  outline-offset: -2px;
 }

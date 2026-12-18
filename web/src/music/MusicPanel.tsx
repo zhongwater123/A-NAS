@@ -216,6 +216,7 @@ export function MusicPanel({ userId, onOpenFiles }: Props) {
 
   const scanning = status?.scan.state === "scanning";
   const shown = useWindowShown(appRef);
+  if (!shown && menu) setMenu(undefined);
   const [client] = useState(() => new QueryClient({ defaultOptions: { queries: { retry: false, gcTime: 0 } } }));
   useEffect(() => {
     client.mount();
@@ -508,8 +509,12 @@ export function MusicPanel({ userId, onOpenFiles }: Props) {
       toggleFavorite,
       addToPlaylist: addToPlaylistFlow,
       showMenu: (point, target) => {
-        const box = appRef.current?.getBoundingClientRect();
-        setMenu({ x: point.clientX - (box?.left ?? 0), y: point.clientY - (box?.top ?? 0), target });
+        setMenu({
+          x: point.clientX,
+          y: point.clientY,
+          target,
+          keyboardOrigin: point.keyboardOrigin,
+        });
       },
     }),
     [index, player, favoriteSet, playlists, open, toggleFavorite, addToPlaylistFlow],
@@ -517,6 +522,7 @@ export function MusicPanel({ userId, onOpenFiles }: Props) {
 
   const onKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
     const target = event.target as HTMLElement;
+    if (event.defaultPrevented || target.closest("[role=menu]")) return;
     const typing = Boolean(target.closest("input, textarea, select, [contenteditable=true]"));
     if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "f") {
       event.preventDefault();
@@ -714,14 +720,12 @@ export function MusicPanel({ userId, onOpenFiles }: Props) {
         </main>
         {overlay === "lyrics" && player.current && <NowPlaying onClose={() => setOverlay(undefined)} />}
         <PlayerBar view={overlay} onView={setOverlay} />
-        {menu && (
-          <TrackMenu
-            menu={menu}
-            onClose={() => setMenu(undefined)}
-            onRemoveFromPlaylist={removeFromPlaylist}
-            onInfo={setInfo}
-          />
-        )}
+        <TrackMenu
+          menu={shown ? menu : undefined}
+          onClose={() => setMenu(undefined)}
+          onRemoveFromPlaylist={removeFromPlaylist}
+          onInfo={setInfo}
+        />
         {infoTrack && <TrackInfo track={infoTrack} sources={sources} onClose={() => setInfo(undefined)} />}
         {sourcesOpen && sources && (
           <SourcesDialog sources={sources} onSave={saveSources} onClose={() => setSourcesOpen(false)} />

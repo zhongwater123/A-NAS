@@ -1,5 +1,5 @@
 import { DropdownMenu } from "radix-ui";
-import { type ReactNode, useRef } from "react";
+import { type ReactNode, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 
 import styles from "./floating.module.css";
@@ -47,21 +47,24 @@ export function Menu({
 export function MenuItem({
   className = "",
   current,
+  asButton = false,
   onSelect,
   children,
 }: {
   className?: string;
   current?: boolean;
-  onSelect: () => void;
+  asButton?: boolean;
+  onSelect: (event: Event) => void;
   children: ReactNode;
 }) {
   return (
     <DropdownMenu.Item
+      asChild={asButton}
       className={`${styles.floatingItem} ${className}`}
       data-current={current || undefined}
       onSelect={onSelect}
     >
-      {children}
+      {asButton ? <button type="button">{children}</button> : children}
     </DropdownMenu.Item>
   );
 }
@@ -81,6 +84,7 @@ export function MenuAt({
   onClose,
   returnFocus,
   keepOpenOn,
+  leaveOnTab = false,
   children,
 }: {
   at: { x: number; y: number } | null;
@@ -89,6 +93,7 @@ export function MenuAt({
   onClose: () => void;
   returnFocus: () => void;
   keepOpenOn?: string;
+  leaveOnTab?: boolean;
   children: ReactNode;
 }) {
   const elsewhere = useRef(false);
@@ -118,6 +123,7 @@ export function MenuAt({
           aria-label={label}
           // Named by label, not by the empty trigger Radix would name it after.
           aria-labelledby={undefined}
+          style={at ? undefined : { display: "none" }}
           className={`${styles.floating} ${className}`}
           align="start"
           sideOffset={4}
@@ -131,10 +137,62 @@ export function MenuAt({
           }}
           // returnFocus has placed the focus already; not on the empty trigger.
           onCloseAutoFocus={(event) => event.preventDefault()}
+          onKeyDownCapture={
+            leaveOnTab
+              ? (event) => {
+                  if (event.key !== "Tab" || event.ctrlKey || event.altKey || event.metaKey) return;
+                  // Leave from the invoking control, not from the end of the
+                  // portal. Stop the menu's Tab handling but allow native Tab.
+                  event.stopPropagation();
+                  returnFocus();
+                  elsewhere.current = false;
+                  onClose();
+                }
+              : undefined
+          }
         >
           {children}
         </DropdownMenu.Content>
       </DropdownMenu.Portal>
     </DropdownMenu.Root>
+  );
+}
+
+// A submenu uses the same Radix keyboard, collision and dismissal handling
+// as its parent, even when it grows beyond the parent card.
+export function MenuSub({
+  trigger,
+  className = "",
+  children,
+}: {
+  trigger: ReactNode;
+  className?: string;
+  children: ReactNode;
+}) {
+  const [open, setOpen] = useState(false);
+  const anchor = useRef<HTMLButtonElement>(null);
+  return (
+    <DropdownMenu.Sub open={open} onOpenChange={setOpen}>
+      <DropdownMenu.SubTrigger asChild className={styles.floatingItem}>
+        <button ref={anchor} type="button">
+          {trigger}
+        </button>
+      </DropdownMenu.SubTrigger>
+      <DropdownMenu.Portal>
+        <DropdownMenu.SubContent
+          className={`${styles.floating} ${className}`}
+          style={open ? undefined : { display: "none" }}
+          onFocusOutside={(event) => {
+            // Moving the pointer from the trigger can briefly focus its
+            // parent menu before the pointer reaches this portaled submenu.
+            if (event.target === anchor.current?.closest("[role=menu]")) event.preventDefault();
+          }}
+          sideOffset={4}
+          collisionPadding={8}
+        >
+          {children}
+        </DropdownMenu.SubContent>
+      </DropdownMenu.Portal>
+    </DropdownMenu.Sub>
   );
 }

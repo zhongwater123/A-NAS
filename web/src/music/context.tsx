@@ -23,6 +23,12 @@ export type Place =
 
 // MenuTarget is what a context menu acts on. Positions name the rows of a
 // playlist, where one track can appear twice.
+export interface TrackMenuOrigin {
+  isCurrent: () => boolean;
+  restoreFocus: () => void;
+  allowFocusAfterPlaylistRemoval?: () => void;
+}
+
 export interface MenuTarget {
   ids: string[];
   playlist?: { id: string; positions: number[] };
@@ -35,7 +41,7 @@ export interface Music {
   playlists: Playlist[];
   open: (place: Place) => void;
   toggleFavorite: (trackId: string) => void;
-  showMenu: (point: { clientX: number; clientY: number }, target: MenuTarget) => void;
+  showMenu: (point: { clientX: number; clientY: number; keyboardOrigin?: TrackMenuOrigin }, target: MenuTarget) => void;
   // A missing playlist ID asks for a new playlist's name first.
   addToPlaylist: (playlistId: string | undefined, ids: string[]) => void;
 }
