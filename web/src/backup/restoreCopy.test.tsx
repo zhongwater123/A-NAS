@@ -115,7 +115,12 @@ describe("ordinary snapshot restore receipts", () => {
       expect(result.getByRole("alert")).toHaveTextContent(["共享空间", ...folders.map(({ name }) => name)].join(" / "));
       expect(result.queryByRole("button", { name: /^恢复$/ })).toBeNull();
       await user.click(result.getByRole("button", { name: "核对目标文件夹" }));
-      expect(showInFiles).toHaveBeenCalledExactlyOnceWith({ spaceId: sharedSpace.id, spaceKind: "shared", folders });
+      expect(showInFiles).toHaveBeenCalledExactlyOnceWith({
+        spaceId: sharedSpace.id,
+        spaceKind: "shared",
+        folders,
+        receiptTarget: true,
+      });
       await user.click(result.getByRole("button", { name: "完成" }));
       const parentId = folders.at(-1)?.id ?? "";
       const previousReads = reads.mock.calls.length;
@@ -163,7 +168,12 @@ describe("ordinary snapshot restore receipts", () => {
     await user.click(nav().getByRole("button", { name: "快照" }));
     expect(warning).toBeInTheDocument();
     await user.click(screen.getByRole("button", { name: "核对目标文件夹" }));
-    expect(showInFiles).toHaveBeenCalledExactlyOnceWith({ spaceId: sharedSpace.id, spaceKind: "shared", folders });
+    expect(showInFiles).toHaveBeenCalledExactlyOnceWith({
+      spaceId: sharedSpace.id,
+      spaceKind: "shared",
+      folders,
+      receiptTarget: true,
+    });
     expect(warning).toBeInTheDocument();
     await user.click(screen.getByRole("button", { name: "关闭这条提醒" }));
     expect(warning).not.toBeInTheDocument();

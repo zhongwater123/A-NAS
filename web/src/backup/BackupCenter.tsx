@@ -15,8 +15,8 @@ import {
 import type { FileEntry, Space } from "../api.generated";
 import { BackupCenterIcon } from "../desktop/AppIconArtwork";
 import { listSpaces } from "../files/api";
+import type { FileLocationIntent } from "../files/model";
 import { spaceLabel } from "../lib/spaces";
-import type { TransferLocation } from "../transfers/api";
 import { useWindowShown } from "../ui/useWindowShown";
 import { Dialog, Notice, Spinner, type Toast, useToasts } from "../ui/workspace";
 import workspaceStyles from "../ui/workspace.module.css";
@@ -85,7 +85,7 @@ interface Backup {
   restore: (request: RestoreRequest) => void;
   toast: (text: string, tone?: Toast["tone"], action?: Toast["action"]) => void;
   // showInFiles opens the file manager at a folder of a space.
-  showInFiles?: (space: Space, folders: Crumb[]) => void;
+  showInFiles?: (space: Space, folders: Crumb[], receiptTarget?: true) => void;
   openTrash?: () => void;
 }
 
@@ -151,7 +151,7 @@ export function BackupCenter({
 }: {
   userId: string;
   isAdmin: boolean;
-  onShowInFiles?: (location: TransferLocation) => void;
+  onShowInFiles?: (location: FileLocationIntent) => void;
   onOpenTrash?: () => void;
 }) {
   const [page, setPage] = useState<Page>("overview");
@@ -305,7 +305,13 @@ export function BackupCenter({
   const showInFiles = useMemo(
     () =>
       onShowInFiles &&
-      ((space: Space, folders: Crumb[]) => onShowInFiles({ spaceId: space.id, spaceKind: space.kind, folders })),
+      ((space: Space, folders: Crumb[], receiptTarget?: true) =>
+        onShowInFiles({
+          spaceId: space.id,
+          spaceKind: space.kind,
+          folders,
+          ...(receiptTarget ? { receiptTarget } : {}),
+        })),
     [onShowInFiles],
   );
 
@@ -436,7 +442,7 @@ export function BackupCenter({
                     <button
                       type="button"
                       className={workspaceStyles.bkLink}
-                      onClick={() => showInFiles(job.request.space, attempt.folders)}
+                      onClick={() => showInFiles(job.request.space, attempt.folders, true)}
                     >
                       核对目标文件夹
                     </button>
@@ -523,7 +529,7 @@ export function BackupCenter({
                   current.map((item) => (item.key === job.key ? { ...item, review: attempt } : item)),
                 )
               }
-              onCheckTarget={showInFiles && ((folders) => showInFiles(job.request.space, folders))}
+              onCheckTarget={showInFiles && ((folders) => showInFiles(job.request.space, folders, true))}
               onFailed={(message) => {
                 finishRestore(job.key);
                 toast(message, "error");
