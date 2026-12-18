@@ -850,6 +850,36 @@ describe("the player (M6-1)", () => {
         restore();
       }
     });
+
+    // A hidden <video> may tell no frame at all, and the fallback's timer
+    // may run late (a busy page, a tab in the background): by then the
+    // picture has played on with the song, well past where it was sent.
+    it("shows a shot jumped to while playing when the fallback runs late, its picture gone on with the song", () => {
+      const { restore } = frames();
+      vi.useFakeTimers();
+      try {
+        const { player, videos, audio, store, seeked, close } = pool();
+        player.play();
+        const first = player.getView().visible;
+        store.set({ playhead: 1.1 });
+        const jumped = videos[player.getView().front];
+        seeked(jumped);
+        expect(player.getView().visible).toBe(first);
+        // Before the fallback runs, the song and the picture are 0.6 s on.
+        Object.defineProperty(jumped, "currentTime", { configurable: true, get: () => 10.7 });
+        audio.currentTime = 1.7;
+        act(() => vi.advanceTimersToNextFrame());
+        expect(store.get().playhead).toBeCloseTo(1.7);
+        expect(player.getView().visible).toBe(first);
+        act(() => vi.advanceTimersByTime(100));
+        expect(videos[player.getView().visible]).toBe(jumped);
+        expect(player.getView()).toMatchObject({ failed: false, picture: true, playing: true });
+        close();
+      } finally {
+        vi.useRealTimers();
+        restore();
+      }
+    });
   });
 
   it("keeps a decoded foreground proxy through a quick paused return while it is still loading (#952)", () => {

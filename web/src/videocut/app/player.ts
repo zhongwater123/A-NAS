@@ -728,15 +728,18 @@ export class FilmPlayer {
   }
 
   // onTarget is whether the frame at time in the video in front is the one
-  // its jump seeks to: within a frame of it, or, once its seek is done,
-  // after it while the film plays, as the picture goes on from there with
-  // the song. One told while it seeks may be the frame it had before.
+  // its jump seeks to: within a frame of it, or, once its seek is done and
+  // while the film plays, past it and with the song (within DRIFT of where
+  // the song has the shot now, as place keeps it), however late this is
+  // asked: the picture went on from there with the song. One told while it
+  // seeks may be the frame it had before.
   private onTarget(time: number) {
     const landing = this.landing;
     if (!landing) return false;
-    const after = time - landing.at;
-    if (Math.abs(after) <= FRAME_SLACK) return true;
-    return this.view.playing && !landing.picture.element.seeking && after > 0 && after <= DRIFT;
+    if (Math.abs(time - landing.at) <= FRAME_SLACK) return true;
+    const shot = this.film?.shots[this.shown];
+    if (!this.view.playing || landing.picture.element.seeking || !shot || time <= landing.at) return false;
+    return Math.abs(time - sourceAt(shot, this.written).at) <= DRIFT;
   }
 
   // settle ends a jump whose picture is done seeking where it was sent: at
