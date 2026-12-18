@@ -377,6 +377,11 @@ describe("VersionsDialog", () => {
     ["a server error", () => HttpResponse.json(apiError("internal_error"), { status: 500 }), ""],
     ["a name conflict", () => HttpResponse.json(apiError("name_conflict"), { status: 409 }), "目标位置已有同名项目"],
     ["an incomplete receipt", () => HttpResponse.json({ id: "file:saved" }, { status: 201 }), ""],
+    [
+      "an invalid receipt timestamp",
+      () => HttpResponse.json({ ...plan, id: "file:saved", modifiedAt: "2026-02-30T12:00:00Z" }, { status: 201 }),
+      "",
+    ],
     ["a complete receipt that names the old file", () => HttpResponse.json(plan, { status: 201 }), ""],
     ["a different 2xx", () => HttpResponse.json({ ...plan, id: "file:queued" }, { status: 202 }), ""],
   ] as const)(
