@@ -12,7 +12,7 @@
 - **读的一侧已有**（第 10 步，#885）：`getVideoCutProxy` 经 [`venusmedia.go`](../../internal/videocut/app/venusmedia.go) 的 `Proxies` 接口打开代理片，支持 Range；`Options.Proxies` 为空时每段都回 `ErrProxyNotReady`。错误定义在 [`domain/venusproxy.go`](../../internal/videocut/domain/venusproxy.go)。契约里素材的 `proxy` 是可选的，网页没拿到时当作已转好（[决定](../decisions/2026-12-02-venus-cut-page.md#预览的代理片12-04)）。
 - **网页只拉一次**：播放器 [`app/player.ts`](../../web/src/videocut/app/player.ts) 的 `load` 给每个镜头设一次地址；拿到 409 后不会再拉，10 秒后报“这段画面加载失败”，只有成员点“重试”才重拉。所以代理片晚一点转好，网页也看不到，要补网页一侧（决策 7）。
 - **视频交来的时点**：上传的视频经 `AddVenusAsset`，成片页新加的经 `addCutVenusAsset`（[`venusassets.go`](../../internal/videocut/app/venusassets.go)），这时 `venus_files` 记下 `asset_id` 与 `object_id`（#852 J1）。读原片照 `frameOf` 的做法：用项目授权 `grants.Open(grantID, assetID)` 打开，核对 `object_id`（这行 `object_id` 为空时不比）。
-- **同一个资产可能交来两次**：网页上传带 `reuse`（[`app/album.ts`](../../web/src/videocut/app/album.ts)），相册遇到内容相同的文件返回已有的资产（[`photos/uploads.go`](../../internal/photos/uploads.go) 的 `Reuse`）。所以同一项目里两个内容相同的本机文件会拿到同一个 `asset_id`；`AddVenusAsset` 不查重，只有 `addCutVenusAsset` 用 `holds` 查。
+- **同一个资产可能交来两次**：网页上传带 `reuse`（[`model/album.ts`](../../web/src/videocut/model/album.ts)），相册遇到内容相同的文件返回已有的资产（[`photos/uploads.go`](../../internal/photos/uploads.go) 的 `Reuse`）。所以同一项目里两个内容相同的本机文件会拿到同一个 `asset_id`；`AddVenusAsset` 不查重，只有 `addCutVenusAsset` 用 `holds` 查。
 - **`venus_files` 是整行保存的**：[`db/venus.go`](../../internal/videocut/db/venus.go) 从内存里的项目整行 upsert，列表里没有的行先删再插。挂在这张表上的列，任何“先读后存”的路径都可能把它写回旧值。
 - **相册资产内容不可变**（[ADR 0006](../adr/0006-use-a-managed-photo-library.md)）：同一个 `asset_id` 的内容不会变，`object_id` 核对只是多一层保险。进回收站是暂时状态：在回收站时授权打不开，`lookup` 回 `GrantTrashed`，恢复后又能打开（`internal/photos/grants_test.go`）。
 - **导出的写法可以照搬**：导出有自己的协程 `RunVenusExports`（[`venusexport.go`](../../internal/videocut/app/venusexport.go)），按库里的顺序一次做一个，有唤醒通道；服务启动时 `restartVenusExports` 把渲染到一半的放回去、删掉中间文件；`removeOrphanFilms` 删掉没有项目的成片。
@@ -195,7 +195,7 @@
 | `internal/videocut/app/venusmedia.go` | 去掉“owner is still to be decided”的注释；回 `ErrProxyNotReady` 时插队 |
 | `api/components/videocut.yaml` | `proxy` 改回必填；`getVideoCutProxy` 加可选的 `prefetch` 查询参数；运行 `make api` 更新生成的类型 |
 | `internal/videocut/app/store.go` | 启动时清理、对账，起 `RunVenusProxies` |
-| `web/src/videocut/app/player.ts`、`app/media.ts` 的 `proxyURL`、素材列表的查询 | 决策 7：`pending` 不报失败，每 5 秒查，`ready` 就重载，`failed` 立刻报失败；预取的地址带 `prefetch=1`（决策 4） |
+| `web/src/videocut/app/player.ts`、`model/media.ts` 的 `proxyURL`、素材列表的查询 | 决策 7：`pending` 不报失败，每 5 秒查，`ready` 就重载，`failed` 立刻报失败；预取的地址带 `prefetch=1`（决策 4） |
 
 ## 实施顺序
 

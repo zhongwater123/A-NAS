@@ -168,10 +168,10 @@ sudo -u a-nas-videocut /usr/lib/a-nas/anas-api videocut-export events > events.c
 
 ## 数据流
 
-- **打开成片页**：外壳按项目状态给出页面状态；生成中读 `useSongStructure` 画空段落块与音乐轴，已完成读 `useTimeline`。项目每 5 秒读一次（骨架已有），状态从生成中变为已完成时 `useWorkEvents` 提示一次。
+- **打开成片页**：外壳按项目状态给出页面状态；生成中读 `useSongStructure` 画空段落块与音乐轴，已完成读 `useTimeline`。项目每 5 秒读一次（骨架已有），状态从生成中变为已完成时 `useWorkAnnouncements` 发一次事件，由 `Announcer` 提示。
 - **镜头操作**：组件 → `useEditor`（加锁、带 `baseRevision`）→ `editVideoCutTimeline` / `undoVideoCutTimeline` → 新时间线写进查询缓存 → 播放器从 `changedSlots` 的第一个重放、toast。409 冲突时重新读时间线并清空撤销。
 - **助手**：输入 → `useAssistant`（一次一条，30 秒超时）→ 回复存进成片页共享状态里的对话 → M8 组件按 `kind` 渲染；点候选 → `useEditor` 的 `replace`（带 `at`）；拖候选 → 骨架定的拖放数据格式 → 镜头卡读到后调 `useEditor`。
-- **导出**：`useExport` → `exportVideoCutFilm` → 项目变为导出中，页面只读；轮询项目拿 `exportProgress`；变为已导出时 `useWorkEvents` 触发下载（骨架已做），失败时按 `exportFailure.at` 提示一次。
+- **导出**：`useExport` → `exportVideoCutFilm` → 项目变为导出中，页面只读；轮询项目拿 `exportProgress`；变为已导出时 `useWorkAnnouncements` 触发下载（骨架已做），失败时按 `exportFailure.at` 提示一次。
 - **添加本机文件**（M7-4）：选文件 → 桌面级上传队列（与 #709 的 #780 同一条）→ `addVideoCutProjectAsset` 不带 `fileId` → 等分析完 → `useEditor` 的 `place`；等待的槽记在 `useCutStore.waitingSlots`（骨架已有）。服务端（#880）：视频记成作品 `venus_files` 里 `added_on_cut`、不勾选的一行（不进生成快照与导入清单），sweep 推进它的分析；`place` 时 `editSources` 经作品授权现读它的分析，全部卡片并进来源（决定记录第 36–39 条）。
 
 ## 失败路径

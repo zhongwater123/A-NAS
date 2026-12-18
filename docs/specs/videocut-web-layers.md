@@ -1,6 +1,6 @@
 # 剪辑中心网页的 MVVM 分层
 
-状态：draft
+状态：四步已实现（PR [#1273](https://github.com/zhongwater123/A-NAS/pull/1273)，待审核人评审，未合入）
 更新时间：2026-12-18
 
 功能 issue [#1272](https://github.com/zhongwater123/A-NAS/issues/1272)，审核人 ReparoOculus（2026-12-18 用户指定），开发 PR 由审核人再审一次。不拆实施子票（用户 2026-12-18 定：能不拆就不拆）：全部工作由 #1272 跟踪，按“方案”最后一节的四步写成提交。
@@ -165,8 +165,8 @@ export async function changeTimeline(client: QueryClient, workId: string, revisi
 | `features.ts`（782） | 留在 `app/`，数据部分搬进 `model/` | 查询选项（曲库、时间线、歌的段落、候选、已导入素材）进 `model/timeline.ts`、`model/prepare.ts`；设置与配乐的两条队列、`preparationSettled`、勾选的乐观更新（变更选项）进 `model/prepare.ts`；助手的请求、预热、30 秒超时进 `model/assistant.ts`；导出与重试的请求进 `model/export.ts`；`useUploadingHere`、`useUploadStall` 对 `venusUpload` 与传输中心 `transferStore` 的订阅进 `model/uploads.ts`，`app/` 只订阅它。hook 名与签名只增不改；`useSay` 改发 `failed`；`venusUpload.setAlbum(photoAlbum)` 的组装挪进 `model/` |
 | `importTracking.ts`（120） | `model/importTracking.ts` | 不改 |
 | `lastSong.ts`（37） | `model/lastSong.ts` | `app/` 转出给 `screens/prepare/Settings.tsx` |
-| `localFootage.ts`（308） | 拆成 `model/footage.ts` + `app/localFootage.ts` | 今天的 `footage` 是页面级的，`useFootageHost` 绑一个带 `workId`、`QueryClient`、`toast`、`place` 的宿主（`:236` 的 `bind`）。拆开后 `model/footage.ts` 只管一段素材的上传、交给项目（`addFootage`）、轮询已导入素材到分析完，`QueryClient` 作参数传入，每段答一个 promise：分析完给 `assetId`，中断或被拒给 `Failure`；它不收 `toast` 和 `place`。等待的槽、等锁空闲、槽被改过就不放、断网中断与串行放入留在 `app/localFootage.ts`：拿到 `assetId` 后由它调 `useEditor` 的 `placeUploaded`，并发 `footageInterrupted`、`footageKept`、`failed`、`skipped` |
-| `localImport.ts`（890） | `model/localImport.ts`，`useEntryOf` 留在 `app/localImport.ts` | 不再引用 `app/resources`（并发池挪走，见 `resources.ts`）；`app/` 转出 `projectFileKey`、`ListEmptied` 与类型 |
+| `localFootage.ts`（308） | 拆成 `model/footage.ts` + `app/localFootage.ts` | 今天的 `footage` 是页面级的，`useFootageHost` 绑一个带 `workId`、`QueryClient`、`toast`、`place` 的宿主（`:236` 的 `bind`）。拆开后 `model/footage.ts` 只管一段素材的上传（同一个文件几个槽共用一次上传，最后一个放手的取消）与交给项目（`addFootage`），每段答一个 promise：交给项目后给 `assetId`，中断或被拒给原因（被拒带 `Failure`）；它不收 `toast` 和 `place`，另给按已导入素材判断分析结果的纯函数。等待的槽、等锁空闲、槽被改过就不放、断网中断与串行放入留在 `app/localFootage.ts`：拿到 `assetId` 后由它调 `useEditor` 的 `placeUploaded`，并发 `footageInterrupted`、`footageKept`、`failed`、`skipped`。分析中轮询已导入素材也留在 `app/`（`useFootageHost` 的 `useQuery` 用 `model/` 的 `importedQuery`）：起草时写成 `model/` 轮询，实现时改回和窗口里其他轮询一样由 `app/` 的 hook 做，hook 只在 `app/`，时机与今天相同 |
+| `localImport.ts`（890） | `model/localImport.ts`，`useEntryOf` 留在 app 的 `app/localFiles.ts` | 不再引用 `app/resources`（并发池挪走，见 `resources.ts`）；`app/localFiles.ts` 转出 `projectFileKey`、`ListEmptied` 与类型。起草时写的是留在同名的 `app/localImport.ts`：那样 git 不把旧文件认作搬走，#1102 合进来会在 `app/localImport.ts` 冲突；改名后 `git merge-tree` 试合 #1102 无冲突，代价是 4 个页面改引用路径 |
 | `media.ts`（52） | 地址进 `model/media.ts`，`downloadFilm` 留在 `app/media.ts` | 删 `downloadTold`，改发 `exported`；`app/media.ts` 转出地址函数 |
 | `nav.tsx`（19）、`shown.ts`（9）、`shortcuts.ts`（100） | 留在 `app/` | 不改 |
 | `network.ts`（63） | 留在 `app/` | 改用 `Failure` 判断错误 |
@@ -179,7 +179,7 @@ export async function changeTimeline(client: QueryClient, workId: string, revisi
 | `venusUpload.ts`（556） | `model/venusUpload.ts` | 失败原因改成原因码 |
 | `works.ts`（122） | 查询键、`selected`、`selectionKey` 与请求进 `model/works.ts`，`Poll`、`useWorks`、`useWork`、`useRemoveWork`、`useSetWork` 留在 `app/` | `limitText` 挪到 `ui/errors.ts` |
 
-View 一侧要改的只有这几处：`screens/cut/InPoint.tsx` 不再读查询缓存，改用 `useEditor` 新给的 `shotNow(slot)`（调用时读，见“样板”）；`screens/start/ImportPanel.tsx` 的 `limitText` 改从 `ui/errors.ts` 取；用 `partName` 的 4 个页面改引用路径；`VideoCutPanel.tsx` 挂上 `Announcer` 与事件通道。三个直接包 `ToastProvider` 的组件测试（`Player`、`ThisShot`、`Export`）改用一个公共的 `VenusProviders`，它和 `VideoCutPanel` 用的是同一套。
+View 一侧要改的只有这几处（另有 `app/localFiles.ts` 的 4 个页面，见上表）：`screens/cut/InPoint.tsx` 不再读查询缓存，改用 `useEditor` 新给的 `shotNow(slot)`（调用时读，见“样板”）；`screens/start/ImportPanel.tsx` 的 `limitText` 改从 `ui/errors.ts` 取；用 `partName` 的 4 个页面改引用路径；`VideoCutPanel.tsx` 挂上 `Announcer` 与事件通道。三个直接包 `ToastProvider` 的组件测试（`Player`、`ThisShot`、`Export`）改用一个公共的 `VenusProviders`，它和 `VideoCutPanel` 用的是同一套。
 
 ### 依赖规则（Oxlint）
 
@@ -191,11 +191,19 @@ View 一侧要改的只有这几处：`screens/cut/InPoint.tsx` 不再读查询�
 | `src/videocut/app/**` | `^\.\./(ui\|screens)(/\|$)`（剪辑自己的 `ui/`、`screens/`；站点的 `../../ui/` 放行）；只许 `import type`：接口文件夹（剪辑的 `api/`、站点的 `src/api/`）、相册的 `photos/api`、传输中心的 `transfers/store` |
 | `src/videocut/screens/**`、根上的 `*.tsx` | 剪辑的 `model/`；接口文件夹只许 `import type`（`screens/` 现有的规则）；`screens/**` 另禁 `@tanstack/react-query`（只有 `VideoCutPanel.tsx` 建 `QueryClient`） |
 | `src/videocut/ui/**` | `^\.\./(app\|model)(/\|$)`；接口文件夹（类型也不许） |
-| `src/videocut/ui/errors.ts` | 同上，但放行站点的 `src/api/errorMessages.ts`：写成排在后面的单独一条 override，后面的覆盖前面的，不依赖正则的前瞻 |
+| `src/videocut/ui/errors.ts` | 同上，但放行站点的 `src/api/errorMessages.ts`：写成排在后面的单独一条 override，后面的覆盖前面的；放行用 `group` 的 `!` 取反（`"!../../api/errorMessages"`），不依赖正则的前瞻 |
 
-测试文件照旧在这些范围里，只多放行 `model/`：再加一条排在后面的 override，`files` 写 `src/videocut/screens/**/*.test.tsx` 与根上的 `*.test.tsx`，规则里去掉 `model/` 那一条，其余（接口文件夹只取类型）照旧，所以 #690 的规则对测试不放宽。`lib/**` 的规则不变。
+`ui/messages/` 比 `ui/` 深一层，所以 `ui/**` 的 `app/`、`model/` 写成 `^(\.\./)+(app|model)(/|$)`：站点没有 `src/app/`、`src/model/`，不会误拦。
 
-这里有两处 Oxlint 的行为本规格没有实测：同一条规则落在几条 override 上时，是否排在后面的整条覆盖前面的（`ui/errors.ts` 与测试的放行都靠它），以及 `importNames` 能否只禁 `@tanstack/react-query` 的几个名字。第 4 步先在基线上各写一条试过，行为不符就改写法（比如把 `ui/errors.ts` 从 `ui/**` 的 `files` 里列举排除），再写其余规则。
+测试文件照旧在这些范围里，各去掉测试必需的那几条，写成排在后面的 override：
+
+- `screens/**/*.test.tsx`：多放行 `model/`（`vi.mock` 替身、读查询键）与 `@tanstack/react-query`（组件测试自己建 `QueryClient`、包 `QueryClientProvider`；起草时漏了这一条），接口文件夹仍只取类型，#690 的规则不放宽。
+- `app/**` 的测试：只守“不用 `ui/`、`screens/`”。它们要设登录会话（`setSession`）、造 `APIError`，`app/` 的测试以前不在任何规则里。
+- 根上的 `*.test.tsx`：不受约束。`VideoCutPanel.test.tsx` 驱动整个窗口与 `app/` 的 hook、经替身的请求读数据（`getTimeline`），以前也不在规则里。
+
+`lib/**` 的规则不变。
+
+起草时没实测的两处 Oxlint 行为（1.95），第 1 步与第 4 步实测：同一条规则落在几条 override 上时，排在后面的**整条替换**前面的（`ui/errors.ts` 的 override 只写 `app/`、`model/` 时，原有的接口文件夹规则不再报）；`paths` 的 `importNames` 能只禁 `@tanstack/react-query` 的几个名字（`useQuery` 报错，`queryOptions` 不报）。
 
 ### 提交划分
 
@@ -269,7 +277,7 @@ View 一侧要改的只有这几处：`screens/cut/InPoint.tsx` 不再读查询�
 
 ## 验收证据
 
-- 每个提交：`npx vitest run src/videocut`、`npm run typecheck`、`npm run lint` 通过；组件测试（跑在 MSW 替身 `VenusFake` 上）不改断言，只有引用路径与测试的包装组件可以改。命令输出与提交号按步记在 #1272 的评论里。
+- 每个提交：`npx vitest run src/videocut`、`npm run typecheck`、`npm run lint` 通过；组件测试（跑在 MSW 替身 `VenusFake` 上）不改断言，只有引用路径与测试的包装组件可以改。读旧数据形状的单元测试（上传失败的字符串、助手失败的句子）随本规格改的形状改断言，第 1 步记了是哪几处。命令输出与提交号按步记在 #1272 的评论里。
 - 依赖规则：在迁移完成的代码上，对每条 override 各写一个故意错的引用，`npm run lint` 都报错；结果记在 #1272 第 4 步的评论里。
 - [Fake 预览](../../.agents/skills/fake-preview/SKILL.md)（构建时加 `VITE_VIDEOCUT_STANDINS=1`）里走一遍三个页面：导入与建作品、生成完成的提示、替换与撤销的 toast、导出完成的“点此下载”与导出失败的“重试”、上传卡住的提示条、窗口关掉再开后桌面级上传仍在。截图附在 PR 里。
 - 交 PR 评审前在共享开发服务器上跑一次 `make check`（[check-on-shared-server](../../.agents/skills/check-on-shared-server/SKILL.md)）。

@@ -114,10 +114,10 @@ anas-photos
 
 | 层 | 网页 `web/src/videocut/` | 服务端 `internal/videocut/` | 算法 `ai/anas_videocut/` |
 |---|---|---|---|
-| 入口与组装 | `VideoCutPanel.tsx` | `videocut.go` | `worker.py` 的启动部分 |
-| 页面层 / 通信协议 | `screens/`、`ui/` | `protocol/` | `worker.py`（收发消息） |
-| 中间层 | `app/` | `app/` | `ops/` |
-| 外部与数据 | `api/` | `db/`、`external/` | 没有：只算不存 |
+| 入口与组装 | `VideoCutPanel.tsx`、`VenusProviders.tsx` | `videocut.go` | `worker.py` 的启动部分 |
+| 页面层 / 通信协议 | View：`screens/` 与根上的组件；组件库 `ui/` | `protocol/` | `worker.py`（收发消息） |
+| 中间层 | ViewModel：`app/` | `app/` | `ops/` |
+| 外部与数据 | Model：`model/`、`api/`、`mocks/` | `db/`、`external/` | 没有：只算不存 |
 | 规则与算法 | `lib/` | `domain/` | `algo/` |
 
 **服务端（Go）**：
@@ -155,7 +155,17 @@ internal/videocutcompute/   计算工人的客户端与消息类型
 
 规则在 `.golangci.yml` 的 `videocut-domain`、`videocut-db`、`videocut-app`、`videocut-app-photos`、`videocut-outer`、`videocut-users`，随 `make check` 的 `go-lint` 运行；除 `videocut-users` 外，测试文件不受约束（`app` 的测试会用 `external` 的替身）。`internal/photos` 放行的是 `app` 的 `draftops.go`、`editing.go`、`editjobs.go`、`ports.go`、`projects.go`、`render.go`、`steps.go`；拆层后 `domain` 已不引用它。
 
-**网页**：只有 `api/` 调后端，类型来自生成的 `api.generated.ts`；桌面判断要不要显示剪辑中心的 `videoCutEnabled` 也在 `api/`（`status.ts`，单独一个小文件，因为桌面一开始就加载它）。`lib/` 引用 `api/` 只能是 `import type`，也不引用 React（Oxlint 的 `no-restricted-imports`）。规则看的是写出来的导入路径，分不出 `../../api` 指向剪辑的 `api/` 还是全站的 `src/api/`，所以对 `lib/` 里任何层级、指向这两个 `api/` 的相对导入都只放行类型。页面与 `ui/` 也只能从这两个 `api/` 取类型（[#690](https://github.com/zhongwater123/A-NAS/issues/690) 起，同一条规则写在 `src/videocut/screens/**`、`src/videocut/ui/**` 上），调接口只经 `app/` 的 hook。按 MVVM 重新分层、新增 `model/` 的方案见[网页的 MVVM 分层规格](../specs/videocut-web-layers.md)（draft，[#1272](https://github.com/zhongwater123/A-NAS/issues/1272)）。
+**网页**（MVVM，[#1272](https://github.com/zhongwater123/A-NAS/issues/1272)，[规格](../specs/videocut-web-layers.md)）：只有 `model/` 调后端，经 `api/` 的客户端，类型来自生成的 `api.generated.ts`；桌面判断要不要显示剪辑中心的 `videoCutEnabled` 也在 `api/`（`status.ts`，单独一个小文件，因为桌面一开始就加载它）。依赖方向写成 Oxlint 的 `no-restricted-imports`，随 `npm run lint`（`make check` 的一部分）运行：
+
+| 范围 | 禁止 |
+|---|---|
+| `model/**` | `react`、`react-dom`；`@tanstack/react-query` 的 hook（`importNames`，查询与变更选项、`QueryClient` 放行）；`app/`、`ui/`、`screens/` |
+| `app/**` | 剪辑的 `ui/`、`screens/`（站点的 `../../ui/` 放行）；接口文件夹、相册的 `photos/api`、传输中心的 `transfers/store` 只许 `import type` |
+| `screens/**`、根上的 `*.tsx` | `model/`；接口文件夹只许 `import type`；`screens/**` 另禁 `@tanstack/react-query` |
+| `ui/**` | `app/`、`model/`；接口文件夹（类型也不许）。`ui/errors.ts` 例外，只放行站点的 `src/api/errorMessages.ts` |
+| `lib/**` | 接口文件夹只许 `import type`；`react` |
+
+规则看的是写出来的导入路径，分不出 `../../api` 指向剪辑的 `api/` 还是全站的 `src/api/`，所以对任何层级、指向这两个 `api/` 的相对导入一视同仁。同一条规则落在几条 override 上时，排在后面的整条替换前面的（2026-12-18 实测，Oxlint 1.95），`ui/errors.ts` 与测试的放行都靠它：`screens/` 的测试多放行 `model/` 与 `@tanstack/react-query`（要给 `model/` 放替身、自己建 `QueryClient`），接口文件夹仍只取类型（#690）；`app/` 的测试只守“不用 `ui/`、`screens/`”；根上的测试驱动整个窗口与 `app/` 的 hook，不受约束。
 
 **算法（Python）**：`algo/` 只引用标准库、NumPy 和自己，`ops/` 不引用 `worker.py`，由 `ai/tests/test_videocut_layers.py` 检查。
 
@@ -799,18 +809,21 @@ videocut/
 
 ```
 web/src/videocut/
-  VideoCutPanel.tsx   外壳：按项目状态选页面
-  screens/            页面层：start/、prepare/、cut/，只管显示，把点击转成调用
-  app/                中间层：能力接口、成片页共享状态、资源工具
-  api/                底层接口：只用 api/openapi.yaml 生成的类型
-  mocks/              MSW 替身，按生成类型写
-  ui/                 公共组件：插槽占位、提示文案表、确认弹窗、覆盖提示条、空态、视觉变量
-  lib/                纯函数：状态到页面的对应、时间轴换算、本机读元数据与首帧
+  VideoCutPanel.tsx     外壳：按项目状态选页面，建 QueryClient
+  VenusProviders.tsx    toast、提示条与事件通道，窗口和组件测试共用
+  Announcer.tsx         View：把 app/ 发的事件说成 ui/messages/ 的句子与 toast
+  UploadStallBanner.tsx View：上传卡住时的提示条，跟着作品
+  VideoCutNotices.tsx   View：桌面外壳里的剪辑中心提醒
+  screens/              View：start/、prepare/、cut/，只管显示，把点击转成命令
+  ui/                   UI 组件库：插槽占位、提示文案表、确认弹窗、覆盖提示条、空态、视觉变量、错误的说法
+  app/                  ViewModel：页面状态、命令、事件（announce.ts）
+  model/                Model：请求、查询键与查询和变更选项、缓存、冲突时重读、桌面级的上传与本机导入、埋点的发送
+  api/                  接口客户端：只用 api/openapi.yaml 生成的类型
+  mocks/                MSW 替身，按生成类型写
+  lib/                  纯函数：状态到页面的对应、时间轴换算、本机读元数据与首帧
 ```
 
-依赖只能向下：`screens/` 用 `app/`、`ui/`、`lib/`；`app/` 用 `api/`、`lib/`。`screens/`、`ui/` 直接 import `api/` 时，由 Oxlint 的 `no-restricted-imports` 拦下。
-
-这是现在的结构。[#1272](https://github.com/zhongwater123/A-NAS/issues/1272) 要把它改成 MVVM：`ui/` 成为只给页面用的组件库，`app/` 只做 ViewModel（状态、命令、事件）、不再直接弹 toast，新增 `model/` 接手请求、缓存与冲突处理；方案、逐文件迁移与依赖规则见[网页的 MVVM 分层规格](../specs/videocut-web-layers.md)（draft，审核人过了方案再开发，落地时改写本节）。
+依赖只能向下：View 用 `app/`、`ui/`、`lib/`；`app/` 用 `model/`、`lib/` 与接口文件夹的类型；`model/` 用 `api/`、站点的 `src/api/`、相册与传输中心的客户端、`lib/`。`app/` 不写文案、不弹 toast：要告诉成员的事发一个**事件**（`app/announce.ts` 的 `Announcement`，只有数据），根上的 `Announcer` 决定说哪句、用 toast；请求的失败经 `model/errors.ts` 拆成 `Failure`，View 用 `ui/errors.ts` 说。View 要用的纯函数（媒体地址、本机文件的键）由 `app/` 转出，不转出单例、请求与查询键。越层引用由 Oxlint 拦下（见“代码结构”）。
 
 **外壳**：窗口只记一个路由，在开始页，或者打开了哪个项目。打开项目后进哪个页面、成片页显示哪种状态（生成中、失败、正常、导出中），由服务端的项目状态按[作品状态机](../specs/venus.md#作品状态机)决定，对应关系只写在 `lib/` 的一个纯函数里；页面自己不跳转，只调 `useNav` 的“回开始页”“打开项目”。
 
@@ -824,7 +837,7 @@ web/src/videocut/
 
 插槽之外由骨架自己维护、功能组件不各自做的：
 
-- **提示条**：一条覆盖在内容上方的通道，不随页面状态出现或消失，任何状态下都能显示，也不挤压布局。网络中断、上传中断走这条通道。其余按 PRD 12-02 版不走提示条（[成片页技术设计](venus-cut.md#3-导出中只在顶栏显示要改骨架)）：导出中只在顶栏，`M9-1` 里放“下载”链接、导出中的小字和“导出”按钮，顶栏下沿 2 px 的进度线由骨架画；排队中在 M5-1 的估时行；导出后的手动下载用“导出”左侧的“下载”链接。toast 走公共的 `Toast`：导出完成的 toast 总带“点此下载”，因为浏览器悄悄拦下下载时页面收不到信号；导出失败（M9-4）每次都带“重试”，连续失败 3 次起再加“多次失败，请联系我们”。
+- **提示条**：一条覆盖在内容上方的通道，不随页面状态出现或消失，任何状态下都能显示，也不挤压布局。网络中断、上传中断走这条通道。其余按 PRD 12-02 版不走提示条（[成片页技术设计](venus-cut.md#3-导出中只在顶栏显示要改骨架)）：导出中只在顶栏，`M9-1` 里放“下载”链接、导出中的小字和“导出”按钮，顶栏下沿 2 px 的进度线由骨架画；排队中在 M5-1 的估时行；导出后的手动下载用“导出”左侧的“下载”链接。toast 走公共的 `Toast`，由 `Announcer` 按事件弹：导出完成的 toast 总带“点此下载”，因为浏览器悄悄拦下下载时页面收不到信号；导出失败（M9-4）每次都带“重试”，连续失败 3 次起再加“多次失败，请联系我们”。
 - **顶栏的状态标签**：生成中、生成失败、导出中，由外壳按项目状态写。会出现和消失的东西都在顶栏留白的右端左侧，占留白的位置，不挤动别的元素：状态标签在撤销之后，“下载”与导出中的小字在“导出”左侧。
 - **生成中态的时间轴**：段落轨按所选歌先画出空段落块，音乐轴照常显示，镜头轨显示“生成完成后出现”（M5-1）。所以 M6-3、M6-4、M6-2 三个插槽在生成中也显示，各自有生成中的样子；契约里歌的段落结构要能在时间线生成前单独取到。
 - **检查器的两个页签**：生成后检查器头行是“助手”“分镜”两个页签，选哪个记在 `useCutStore` 的 `inspectorTab`。点镜头卡选中并切到“分镜”（`select`），点页签只换页签，所以切回助手时选中不丢；取消选中时回到助手。1200 宽以上没选中镜头时“分镜”灰掉不可点。分镜底部没有输入框（M8-3 不做），助手只在“助手”页签。镜头操作处理超过 1 秒时头行显示“处理中”。
@@ -834,7 +847,7 @@ web/src/videocut/
 
 **能力接口**：页面只通过 `app/` 的 hook 拿功能。签名先写死，背后在 MSW 替身上跑通；后端接口合入一个，就去掉对应的替身。骨架（[#695](https://github.com/zhongwater123/A-NAS/issues/695)）的做法：
 
-- 数据都经 TanStack Query，查询键集中在 `app/works.ts`；项目每 5 秒读一次，窗口最小化时停；`VideoCutPanel` 的 `poll` 只给测试缩短间隔。
+- 数据都经 TanStack Query，查询键集中在 `model/works.ts`，查询与变更选项也在 `model/`，hook 只在 `app/` 里调；项目每 5 秒读一次，窗口最小化时停；`VideoCutPanel` 的 `poll` 只给测试缩短间隔。
 - `useCutStore` 是一个小的外部存储，用 `useCut(取值函数)` 按字段订阅（`useSyncExternalStore`），不引入状态库。
 - 操作锁经 `ui/lock.ts` 的 `ActionLock` 传给 `ActionButton`：成片页按“处理中或不是可改状态”设锁，`ui/` 不必依赖 `app/`。
 - 提示文案都在 `ui/messages/`，按页面分文件，几个人加文案时不在同一个文件里冲突；键名不能重复，由测试检查。骨架先放了它自己用到的句子，各功能落地时补上附录 A 的其余部分。分头开发时各守的约定见 [web/src/videocut/AGENTS.md](../../web/src/videocut/AGENTS.md)。
@@ -856,7 +869,7 @@ web/src/videocut/
 | `useGenerate`、`useUpload` | 开始生成、三条进度与重试；把勾选的文件交给上传队列 |
 | `useEditor` | 全部镜头操作与撤销：按音乐槽指明位置，带时间线修订号，冲突时重新读取；统一加锁（一次只处理一条），生成中、导出中拒绝；完成后刷新时间线、从改动的那一镜重放、给出提示 |
 | `useCutStore` | 成片页共享的选中镜头、检查器的页签、当前段落、播放头、操作锁、页面状态、等待放入本机素材的槽，以及和助手的对话 |
-| `useWorkEvents` | 项目状态变化时只做一次的事：生成完成提示与“N 段无法分析，已跳过”、导出完成自动下载、导出失败提示、上传中断提示。按前后两次状态比较触发，只在外壳里挂一份 |
+| `useWorkAnnouncements` | 项目状态变化时只做一次的事：生成完成与“N 段无法分析，已跳过”、导出完成自动下载，都发事件。按前后两次状态比较触发，只在外壳里挂一份；导出失败带“重试”的事件由成片页的 `useExportFailure` 发（重试要经页面锁） |
 | `usePlayer`、`useCandidates`、`useAssistant`、`useExport`、`useFeedback` | 预览播放、候选、助手、导出下载、打开桌面的问题反馈 |
 | `useImported` | 成片页“添加素材 · 已导入素材”：本项目已上传、已分析的素材，缩略图从服务端取 |
 
@@ -898,7 +911,7 @@ web/src/videocut/
 - **导出**（T8 的默认做法）：渲染好的文件存在项目里，`GET /projects/{id}/film` 带 `Content-Disposition: attachment` 下载，支持 Range。
 - **报到**：沿用规格的默认做法，每 30 秒一次，2 分钟收不到即判定。
 
-**还没实现时**：剪辑服务给还没实现的操作挂一个回答 501 `not_implemented` 的路由，因为产品服务的路由测试要求契约里的每个操作都有路由；契约里这些操作也声明了 501，生成的类型与契约测试才认得这个回答。“开始生成”与“重试”的路由仍先记下 anas-api 登记的规划授权，再回答 501。网页在测试里用 `web/src/videocut/mocks/` 的 MSW 替身应答：`VenusFake` 在内存里按状态机走，读一次项目就前进一步，轮询的页面能从上传一路走到已完成、导出。`handlers.test.ts` 核对替身覆盖契约里的每个操作（开关与桌面提示由桌面自己的处理器应答），并核对 `handlers.ts` 的 `served` 正好是契约里不再声明 501 的那些。后端每接好一个操作，就删掉 501 路由和契约里的 501，把它加进 `served`；替身留着，网页的组件测试照样在替身上走完整流程（2026-12-01 起，[#771](https://github.com/zhongwater123/A-NAS/issues/771)：开始页、准备页的验收要求在替身上走通，删了替身就没法测）。Fake 预览构建网页时设 `VITE_VIDEOCUT_STANDINS=1`，页面的 `fetch` 先问还没实现的那些操作的替身（`mocks/browser.ts` 的 `standIns`，用 MSW 的 `getResponse`），其余发给服务端；不用 Service Worker，因为桌面只发 `/assets/` 下的文件。别的构建不带替身。图片与视频由 `<img>`、`<video>` 直接请求，不经 `fetch`：作品自己的帧与代理片由服务端回答（#885；转码还没做，代理片一律回 409，页面显示“加载中”）；示例作品的帧服务端还不给（501，等 #852 G7），预览构建里由 `app/media.ts` 画一张写着素材与时刻的占位图；示例的代理片与成片仍然没有。
+**还没实现时**：剪辑服务给还没实现的操作挂一个回答 501 `not_implemented` 的路由，因为产品服务的路由测试要求契约里的每个操作都有路由；契约里这些操作也声明了 501，生成的类型与契约测试才认得这个回答。“开始生成”与“重试”的路由仍先记下 anas-api 登记的规划授权，再回答 501。网页在测试里用 `web/src/videocut/mocks/` 的 MSW 替身应答：`VenusFake` 在内存里按状态机走，读一次项目就前进一步，轮询的页面能从上传一路走到已完成、导出。`handlers.test.ts` 核对替身覆盖契约里的每个操作（开关与桌面提示由桌面自己的处理器应答），并核对 `handlers.ts` 的 `served` 正好是契约里不再声明 501 的那些。后端每接好一个操作，就删掉 501 路由和契约里的 501，把它加进 `served`；替身留着，网页的组件测试照样在替身上走完整流程（2026-12-01 起，[#771](https://github.com/zhongwater123/A-NAS/issues/771)：开始页、准备页的验收要求在替身上走通，删了替身就没法测）。Fake 预览构建网页时设 `VITE_VIDEOCUT_STANDINS=1`，页面的 `fetch` 先问还没实现的那些操作的替身（`mocks/browser.ts` 的 `standIns`，用 MSW 的 `getResponse`），其余发给服务端；不用 Service Worker，因为桌面只发 `/assets/` 下的文件。别的构建不带替身。图片与视频由 `<img>`、`<video>` 直接请求，不经 `fetch`：作品自己的帧与代理片由服务端回答（#885；转码还没做，代理片一律回 409，页面显示“加载中”）；示例作品的帧服务端还不给（501，等 #852 G7），预览构建里由 `model/media.ts` 画一张写着素材与时刻的占位图；示例的代理片与成片仍然没有。
 
 在后端接好“生成”与“导出”之前，`videocut-center` 上没有能出片的接口，首版出片的系统测试与 VNAS 规划的端到端测试也先跳过（`scripts/system-test.sh`、`ai/assistant-spike/system-test.sh` 里写明了原因）。这期间不要用 `videocut-center` 重新部署实验 NAS，需要成片时用设备上已经装好的版本出。
 
