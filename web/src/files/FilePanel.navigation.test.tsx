@@ -843,3 +843,57 @@ it("retains a warm receipt folder during a missing and transient response", asyn
   await screen.findByRole("row", { name: /核对文件.txt/ });
   expect(reads).toEqual(["", "folder:receipt", "folder:receipt", "folder:receipt"]);
 });
+
+it("uses one new-folder policy before and after a receipt target listing is confirmed", async () => {
+  const parentId = "folder:receipt";
+  const intent = {
+    spaceId: space.id,
+    spaceKind: "shared" as const,
+    receiptTarget: true as const,
+    folders: [{ id: parentId, name: "归档" }],
+  };
+  let available = false;
+  const requests: { parentId?: string; name: string }[] = [];
+  serve({ spaces: [space], entries: [file] });
+  server.use(
+    http.get("/api/v1/spaces/{spaceId}/entries", ({ query, response }) =>
+      query.get("parentId") === parentId && !available
+        ? response.untyped(Response.json(apiError("request_failed"), { status: 503 }))
+        : response(200).json({ items: [] }),
+    ),
+    http.post("/api/v1/spaces/{spaceId}/directories", async ({ request, response }) => {
+      const body = await request.json();
+      requests.push(body);
+      return response(201).json(folder(body.name, { spaceId: space.id, parentId }));
+    }),
+  );
+  const user = userEvent.setup();
+  render(fileWindow(intent));
+  await screen.findByRole("alert");
+  expect(screen.getByRole("button", { name: /^新建$/ })).toBeDisabled();
+  const list = screen.getByRole("table", { name: "文件列表" });
+  fireEvent.contextMenu(list);
+  expect(screen.getByRole("menuitem", { name: "新建文件夹" })).toBeDisabled();
+  await user.keyboard("{Escape}");
+
+  available = true;
+  await user.click(screen.getByRole("button", { name: "重试读取目录" }));
+  await waitFor(() => expect(screen.getByRole("button", { name: /^新建$/ })).toBeEnabled());
+  fireEvent.contextMenu(list);
+  await user.click(screen.getByRole("menuitem", { name: "新建文件夹" }));
+  const form = screen.getByRole("form", { name: "新建文件夹" });
+  await user.type(within(form).getByRole("textbox"), "已核对");
+  available = false;
+  await user.click(screen.getByRole("button", { name: "刷新文件列表" }));
+  await screen.findByRole("alert");
+  expect(within(form).getByRole("button", { name: "创建" })).toBeDisabled();
+  fireEvent.submit(form);
+  expect(requests).toEqual([]);
+
+  available = true;
+  await user.click(screen.getByRole("button", { name: "重试读取目录" }));
+  await waitFor(() => expect(within(form).getByRole("button", { name: "创建" })).toBeEnabled());
+  await user.click(within(form).getByRole("button", { name: "创建" }));
+  await waitFor(() => expect(requests).toEqual([{ parentId, name: "已核对" }]));
+  await waitFor(() => expect(form).not.toBeInTheDocument());
+});

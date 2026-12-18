@@ -497,6 +497,7 @@ export function FilePanel({
   };
   const makeDirectory = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
+    if (!canCreate) return;
     const form = event.currentTarget;
     const name = String(new FormData(form).get("name"));
     const problem = nameProblem(name);
@@ -918,7 +919,7 @@ export function FilePanel({
           >
             <FolderPlus />
             <input autoFocus name="name" aria-label="新文件夹名称" placeholder="输入文件夹名称" required />
-            <button disabled={Boolean(activity)}>创建</button>
+            <button disabled={!canCreate}>创建</button>
             <button type="button" onClick={() => setCreatingDirectory(false)}>
               取消
             </button>
@@ -999,7 +1000,7 @@ export function FilePanel({
           viewing={Boolean(viewing)}
           can={can}
           commands={commands}
-          canCreate={!viewing && !activity}
+          canCreate={canCreate}
           canRefresh={Boolean(spaceID) && !loading}
           canRemove={canRemove}
           onOpen={openItem}
