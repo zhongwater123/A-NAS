@@ -67,12 +67,16 @@ function Option({
 // both, replace the file of that name, or restore under another name.
 export function TakenDialog({
   item,
+  blocked,
+  canRestore,
   location,
   onClose,
   onRestored,
   onGone,
 }: {
   item: TrashItem;
+  blocked: boolean;
+  canRestore: () => boolean;
   location: string;
   onClose: () => void;
   onRestored: (restored: RestoredEntry, asked: string, choice: RestoreConflict) => void;
@@ -93,7 +97,7 @@ export function TakenDialog({
 
   const restore = async (choice: RestoreConflict, asked: string, event?: FormEvent) => {
     event?.preventDefault();
-    if (!asked || busy) return;
+    if (!asked || busy || !canRestore()) return;
     setBusy(choice);
     setError("");
     try {
@@ -134,7 +138,7 @@ export function TakenDialog({
               type="submit"
               form="tr-rename-form"
               className={`${styles.trBtn} ${styles.solid}`}
-              disabled={Boolean(busy) || !name.trim()}
+              disabled={Boolean(busy) || blocked || !name.trim()}
             >
               {busy ? <Spinner /> : null}
               恢复
@@ -144,6 +148,7 @@ export function TakenDialog({
       }
     >
       <Subjects items={[item]} detail={() => location} />
+      {blocked && <UnverifiedTarget />}
       {taken ? (
         <section className={styles.trTaken} role="group" aria-label="同名项目">
           {/* The title says it of the item's own name; another name tried and taken is named. */}
@@ -154,7 +159,7 @@ export function TakenDialog({
               title="保留两者"
               detail={`恢复为“${restoredName(taken, item.kind)}”`}
               busy={busy === "rename"}
-              disabled={Boolean(busy)}
+              disabled={Boolean(busy) || blocked}
               onClick={() => void restore("rename", taken)}
             />
             {file && (
@@ -163,7 +168,7 @@ export function TakenDialog({
                 title="替换"
                 detail={`现有的“${taken}”移到回收站`}
                 busy={busy === "replace"}
-                disabled={Boolean(busy)}
+                disabled={Boolean(busy) || blocked}
                 onClick={() => void restore("replace", taken)}
               />
             )}
@@ -214,10 +219,12 @@ export function TakenDialog({
 // name is taken where it goes back.
 export function ConflictDialog({
   items,
+  blocked,
   locate,
   onChoose,
 }: {
   items: TrashItem[];
+  blocked: boolean;
   locate: (item: TrashItem) => string;
   onChoose: (choice: RestoreConflict | "skip") => void;
 }) {
@@ -241,17 +248,28 @@ export function ConflictDialog({
             跳过
           </button>
           {files > 0 && (
-            <button type="button" className={`${styles.trBtn} ${styles.outline}`} onClick={() => onChoose("replace")}>
+            <button
+              type="button"
+              className={`${styles.trBtn} ${styles.outline}`}
+              disabled={blocked}
+              onClick={() => onChoose("replace")}
+            >
               替换
             </button>
           )}
-          <button type="button" className={`${styles.trBtn} ${styles.solid}`} onClick={() => onChoose("rename")}>
+          <button
+            type="button"
+            className={`${styles.trBtn} ${styles.solid}`}
+            disabled={blocked}
+            onClick={() => onChoose("rename")}
+          >
             保留两者
           </button>
         </>
       }
     >
       <Subjects items={items} detail={locate} />
+      {blocked && <UnverifiedTarget />}
       <p className={styles.trDialogText}>
         保留两者时，恢复的项目改用“名称 (恢复)”这样的新名称。
         {files > 0
@@ -267,12 +285,14 @@ export function PurgeDialog({
   items,
   everything,
   busy,
+  blocked,
   onClose,
   onConfirm,
 }: {
   items: BinItem[];
   everything: boolean;
   busy: boolean;
+  blocked: boolean;
   onClose: () => void;
   onConfirm: () => void;
 }) {
@@ -295,13 +315,19 @@ export function PurgeDialog({
           >
             取消
           </button>
-          <button type="button" className={`${styles.trBtn} ${styles.danger}`} disabled={busy} onClick={onConfirm}>
+          <button
+            type="button"
+            className={`${styles.trBtn} ${styles.danger}`}
+            disabled={busy || blocked}
+            onClick={onConfirm}
+          >
             {busy ? <Spinner /> : null}
             {everything ? "清空回收站" : "永久删除"}
           </button>
         </>
       }
     >
+      {blocked && !busy && <UnverifiedTarget />}
       {!everything && <Subjects items={items} detail={(item) => sizeOf(item)} />}
       <p className={styles.trDialogText}>
         {everything
@@ -311,6 +337,14 @@ export function PurgeDialog({
             : `所选的 ${items.length} 个项目（共 ${size}）将被立即删除，无法再恢复。`}
       </p>
     </Dialog>
+  );
+}
+
+function UnverifiedTarget() {
+  return (
+    <p className={styles.trDialogText} role="status">
+      暂时无法核对所选项目。请等待读取完成，或取消后重试读取。
+    </p>
   );
 }
 

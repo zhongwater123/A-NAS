@@ -77,7 +77,7 @@ export function expiryOf(
 // space root when that folder is gone.
 export function locationOf(item: TrashItem, space?: Pick<Space, "kind">): { folders: string[]; text: string } {
   const folders = item.originalGone || !item.originalPath ? [] : item.originalPath.split("/");
-  return { folders, text: [spaceLabel(space), ...folders].join(" / ") };
+  return { folders, text: [space ? spaceLabel(space) : "空间未确认", ...folders].join(" / ") };
 }
 
 // restoredName suggests a free name beside a taken one: 计划 (恢复).txt,
