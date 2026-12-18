@@ -1,3 +1,4 @@
+import { useQuery } from "@tanstack/react-query";
 import {
   ArchiveRestore,
   ArrowLeft,
@@ -10,7 +11,7 @@ import {
   RefreshCw,
   Trash2,
 } from "lucide-react";
-import { useEffect, useEffectEvent, useMemo, useRef, useState } from "react";
+import { useEffect, useId, useMemo, useRef, useState } from "react";
 
 import { APIError } from "../api/client";
 import { formatBytes } from "../lib/bytes";
@@ -259,7 +260,7 @@ export function SnapshotsPage() {
 }
 
 function SnapshotBrowser({ snapshot, manage, onBack }: { snapshot: Snapshot; manage: boolean; onBack?: () => void }) {
-  const { spaces, refresh, restore, toast, restoredBySpace } = useBackup();
+  const { userId, queryClient, spaces, refresh, restore, toast, restoredBySpace } = useBackup();
   const space = spaces.find((item) => item.id === snapshot.spaceId)!;
   const restored = restoredBySpace.get(snapshot.spaceId) ?? 0;
   const [trail, setTrail] = useState<Crumb[]>([]);
@@ -269,55 +270,50 @@ function SnapshotBrowser({ snapshot, manage, onBack }: { snapshot: Snapshot; man
   const [onlyChanged, setOnlyChanged] = useState(false);
   const parentId = trail.at(-1)?.id ?? "";
   const snapshotId = snapshot.id;
-  const [attempt, setAttempt] = useState(0);
-  const request = useMemo(
-    () => ({ snapshotId, parentId, restored, attempt }),
-    [snapshotId, parentId, restored, attempt],
+  const instance = useId();
+  const folder = useMemo(
+    () => ["backup", userId, space.id, "snapshot-folder", instance, snapshotId, parentId] as const,
+    [userId, space.id, instance, snapshotId, parentId],
   );
-  const [listing, setListing] = useState<{ entries: SnapshotEntry[]; request: typeof request }>();
-  const [failure, setFailure] = useState<{ message: string; request: typeof request }>();
-
-  // Another level starts empty; a restore only invalidates its live comparison.
-  const [listedFor, setListedFor] = useState(request);
-  if (listedFor !== request) {
-    if (listedFor.snapshotId !== snapshotId || listedFor.parentId !== parentId) setListing(undefined);
-    setListedFor(request);
+  const {
+    data,
+    error: readError,
+    isFetching,
+    refetch,
+  } = useQuery(
+    {
+      queryKey: folder,
+      queryFn: async ({ signal }) => ({ entries: await listSnapshotEntries(snapshotId, parentId, signal), restored }),
+      gcTime: 0,
+      staleTime: Infinity,
+      retry: false,
+      refetchOnWindowFocus: false,
+      refetchOnReconnect: false,
+    },
+    queryClient,
+  );
+  const [selectionScope, setSelectionScope] = useState({ folder, restored });
+  if (selectionScope.folder !== folder || selectionScope.restored !== restored) {
+    setSelectionScope({ folder, restored });
     setSelected(undefined);
   }
-  // The older effect may still finish between the new commit and its cleanup.
-  const ownsRead = useEffectEvent((started: typeof request) => started === request);
+  const lastComparison = useRef({ folder, restored });
   useEffect(() => {
-    let live = true;
-    listSnapshotEntries(request.snapshotId, request.parentId)
-      .then((items) => {
-        if (live && ownsRead(request)) setListing({ entries: items, request });
-      })
-      .catch((caught) => {
-        if (!live || !ownsRead(request)) return;
-        // A transient read failure does not invalidate the known snapshot rows.
-        // Missing, forbidden, or unavailable snapshots must be read again first.
-        const temporary =
-          caught instanceof APIError &&
-          (caught.code === "network_error" || (caught.status >= 500 && !isVolumeOffline(caught)));
-        if (!temporary)
-          setListing((previous) =>
-            previous?.request.snapshotId === request.snapshotId && previous.request.parentId === request.parentId
-              ? undefined
-              : previous,
-          );
-        setFailure({ message: messageOf(caught), request });
-      });
-    return () => {
-      live = false;
-    };
-  }, [request]);
+    const previous = lastComparison.current;
+    lastComparison.current = { folder, restored };
+    if (previous.folder !== folder || previous.restored === restored) return;
+    // On restoration, refresh the existing folder query. TanStack retains its
+    // immutable rows while the new live comparison is in flight.
+    void queryClient.cancelQueries({ queryKey: folder, exact: true });
+    void refetch();
+  }, [folder, restored, queryClient, refetch]);
 
-  // Snapshot rows still describe the immutable copy, but their comparison
-  // with the live space is stale until the post-restore read has answered.
-  const entries =
-    listing?.request.snapshotId === snapshotId && listing.request.parentId === parentId ? listing.entries : undefined;
-  const compared = listing?.request === request;
-  const error = failure?.request === request ? failure.message : "";
+  const temporary =
+    readError instanceof APIError &&
+    (readError.code === "network_error" || (readError.status >= 500 && !isVolumeOffline(readError)));
+  const entries = !readError || temporary ? data?.entries : undefined;
+  const compared = !readError && !isFetching && data?.restored === restored;
+  const error = !isFetching && readError ? messageOf(readError) : "";
   const changed = compared ? entries?.filter((entry) => entry.change) : undefined;
   const removedCount = changed?.filter((entry) => entry.change === "removed").length ?? 0;
   const modifiedCount = (changed?.length ?? 0) - removedCount;
@@ -524,7 +520,7 @@ function SnapshotBrowser({ snapshot, manage, onBack }: { snapshot: Snapshot; man
             <button
               type="button"
               className={workspaceStyles.bkLink}
-              onClick={() => setAttempt((attempt) => attempt + 1)}
+              onClick={() => void refetch({ cancelRefetch: false })}
             >
               重试读取
             </button>

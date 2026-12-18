@@ -1017,6 +1017,33 @@ describe("BackupCenter", () => {
     );
   });
 
+  it("cancels a pending snapshot-folder read when leaving Snapshots", async () => {
+    let release = () => {};
+    const pending = new Promise<void>((resolve) => (release = resolve));
+    let requestSignal: AbortSignal | undefined;
+    serve();
+    server.use(
+      http.get("/api/v1/snapshots/{snapshotId}/entries", async ({ params, request, response }) => {
+        if (params.snapshotId !== nightly.id) return;
+        requestSignal = request.signal;
+        await pending;
+        return response(200).json({ items: [] });
+      }),
+    );
+    const user = userEvent.setup();
+    render(<BackupCenter userId={owner} isAdmin />);
+    const nav = within(await screen.findByRole("navigation", { name: "备份中心导航" }));
+    try {
+      await user.click(nav.getByRole("button", { name: "快照" }));
+      await waitFor(() => expect(requestSignal).toBeDefined());
+      expect(requestSignal?.aborted).toBe(false);
+      await user.click(nav.getByRole("button", { name: "概览" }));
+      await waitFor(() => expect(requestSignal?.aborted).toBe(true));
+    } finally {
+      release();
+    }
+  });
+
   it("restores a folder with Enter without also opening its row", async () => {
     serve();
     const user = userEvent.setup();

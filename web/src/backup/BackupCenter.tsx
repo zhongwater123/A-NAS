@@ -60,6 +60,7 @@ export function protectionReadState(data?: SpaceData): "reading" | "unconfirmed"
 
 interface Backup {
   userId: string;
+  queryClient: QueryClient;
   isAdmin: boolean;
   spaces: Space[];
   data: Record<string, SpaceData>;
@@ -305,6 +306,7 @@ export function BackupCenter({
   const context = useMemo<Backup>(
     () => ({
       userId,
+      queryClient: client,
       isAdmin,
       spaces: spaces ?? [],
       data,
@@ -325,6 +327,7 @@ export function BackupCenter({
     }),
     [
       userId,
+      client,
       isAdmin,
       spaces,
       data,

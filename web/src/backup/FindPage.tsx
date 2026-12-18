@@ -1,3 +1,4 @@
+import { useQuery } from "@tanstack/react-query";
 import { ArchiveRestore, ChevronRight, Download, FileSearch, History, Layers, Search, X } from "lucide-react";
 import { ReactNode, useEffect, useMemo, useState } from "react";
 
@@ -9,7 +10,6 @@ import workspaceStyles from "../ui/workspace.module.css";
 import {
   listRemovedEntries,
   messageOf,
-  type RemovedEntry,
   type SnapshotMatch,
   type SnapshotVersion,
   searchSnapshots,
@@ -342,33 +342,28 @@ function MatchCard({ space, match, query }: { space: Space; match: SnapshotMatch
 // RemovedList shows what the snapshots hold that is no longer in the spaces,
 // most recently gone first: what people look for when they cannot recall a name.
 function RemovedList({ spaces, restored }: { spaces: Space[]; restored: number }) {
-  const { restore, openTrash } = useBackup();
-  const [attempt, setAttempt] = useState(0);
-  const retry = () => setAttempt((value) => value + 1);
-  const request = useMemo(() => ({ spaces, restored, attempt }), [spaces, restored, attempt]);
-  const [read, setRead] = useState<{
-    request: typeof request;
-    result?: Awaited<ReturnType<typeof gather<RemovedEntry>>>;
-    error?: string;
-  }>();
-
-  useEffect(() => {
-    const controller = new AbortController();
-    gather(request.spaces, (space) => listRemovedEntries(space.id, controller.signal))
-      .then((found) => {
-        if (controller.signal.aborted) return;
+  const { userId, queryClient, restore, openTrash } = useBackup();
+  const read = useQuery(
+    {
+      queryKey: ["backup", userId, "removed-comparison", spaces.map((space) => space.id), restored],
+      queryFn: async ({ signal }) => {
+        const found = await gather(spaces, (space) => listRemovedEntries(space.id, signal));
+        signal.throwIfAborted();
         // Each space lists its newest losses first; together they keep that order.
-        found.items.sort((a, b) => b.item.lastSeenAt.localeCompare(a.item.lastSeenAt));
-        setRead({ request, result: found });
-      })
-      .catch((caught) => {
-        if (!controller.signal.aborted) setRead({ request, error: messageOf(caught) });
-      });
-    return () => controller.abort();
-  }, [request]);
-
+        return { ...found, items: found.items.toSorted((a, b) => b.item.lastSeenAt.localeCompare(a.item.lastSeenAt)) };
+      },
+      gcTime: 0,
+      staleTime: Infinity,
+      retry: false,
+      refetchOnWindowFocus: false,
+      refetchOnReconnect: false,
+    },
+    queryClient,
+  );
+  const retry = () => void read.refetch({ cancelRefetch: false });
   // Only a comparison started after the restore can say what is still missing.
-  const { error, result } = read?.request === request ? read : {};
+  const result = read.isFetching || read.error ? undefined : read.data;
+  const error = !read.isFetching && read.error ? messageOf(read.error) : "";
   if (error)
     return (
       <ReadNotice failed label="重试比对" onRetry={retry}>
