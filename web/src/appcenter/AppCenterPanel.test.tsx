@@ -447,11 +447,13 @@ describe("AppCenterPanel", () => {
 
   it("follows an install from its plan through progress to opening the app", async () => {
     let memos = app("memos", { webPort: 5230, notes: "默认账号 `admin`" });
+    // The install receipt and every catalog update describe the same job.
+    const install = job();
     const posts = serve(
       () => [memos],
       () => {
-        memos = { ...memos, state: "installing", job: job({ output: ["Pulling images"] }) };
-        return job();
+        memos = { ...memos, state: "installing", job: { ...install, output: ["Pulling images"] } };
+        return install;
       },
     );
     const open = vi.spyOn(window, "open").mockReturnValue(null);
@@ -474,7 +476,7 @@ describe("AppCenterPanel", () => {
       state: "installed",
       running: 1,
       total: 1,
-      job: job({ state: "succeeded", output: ["Started"] }),
+      job: { ...install, state: "succeeded", output: ["Started"] },
     };
     await refresh();
     const done = await screen.findByRole("dialog", { name: "安装完成" });
