@@ -1017,6 +1017,33 @@ describe("BackupCenter", () => {
     );
   });
 
+  it("cancels a pending snapshot-folder read when leaving Snapshots", async () => {
+    let release = () => {};
+    const pending = new Promise<void>((resolve) => (release = resolve));
+    let requestSignal: AbortSignal | undefined;
+    serve();
+    server.use(
+      http.get("/api/v1/snapshots/{snapshotId}/entries", async ({ params, request, response }) => {
+        if (params.snapshotId !== nightly.id) return;
+        requestSignal = request.signal;
+        await pending;
+        return response(200).json({ items: [] });
+      }),
+    );
+    const user = userEvent.setup();
+    render(<BackupCenter userId={owner} isAdmin />);
+    const nav = within(await screen.findByRole("navigation", { name: "备份中心导航" }));
+    try {
+      await user.click(nav.getByRole("button", { name: "快照" }));
+      await waitFor(() => expect(requestSignal).toBeDefined());
+      expect(requestSignal?.aborted).toBe(false);
+      await user.click(nav.getByRole("button", { name: "概览" }));
+      await waitFor(() => expect(requestSignal?.aborted).toBe(true));
+    } finally {
+      release();
+    }
+  });
+
   it("restores a folder with Enter without also opening its row", async () => {
     serve();
     const user = userEvent.setup();
@@ -1033,54 +1060,265 @@ describe("BackupCenter", () => {
     expect(within(place).queryByRole("button", { name: "文档", hidden: true })).toBeNull();
   });
 
-  it("marks what differs from the space now and restores a whole snapshot into a new folder", async () => {
-    const removedFile: SnapshotEntry = {
-      id: "entry:photo",
-      snapshotId: nightly.id,
+  it.each(["success", "network error", "missing snapshot"] as const)(
+    "checks what differs again after restoring a whole snapshot into a new folder (%s)",
+    async (comparison) => {
+      const removedFile: SnapshotEntry = {
+        id: "entry:photo",
+        snapshotId: nightly.id,
+        name: "照片.jpg",
+        kind: "file",
+        sizeBytes: 4096,
+        modifiedAt: hoursAgo(60),
+        change: "removed",
+      };
+      const readme: SnapshotEntry = {
+        id: "entry:readme",
+        snapshotId: nightly.id,
+        name: "说明.txt",
+        kind: "file",
+        sizeBytes: 12,
+        modifiedAt: hoursAgo(60),
+      };
+      const restored = restores(({ body }) => ({
+        id: "file:whole",
+        spaceId: personal.id,
+        name: body.name,
+        kind: "directory",
+        sizeBytes: 0,
+        modifiedAt: hoursAgo(0),
+      }));
+      const rows: SnapshotEntry[] = [{ ...folder, change: "inside" }, removedFile, readme];
+      const reloaded = vi.fn();
+      let release = () => {};
+      const pending = new Promise<void>((resolve) => (release = resolve));
+      serve({ snapshotEntries: [...rows, plan] });
+      server.use(
+        ...restored.handlers,
+        http.get("/api/v1/snapshots/{snapshotId}/entries", async ({ params, query, response }) => {
+          if (!restored.sent.length || params.snapshotId !== nightly.id || query.get("parentId")) return;
+          reloaded();
+          if (reloaded.mock.calls.length === 1) {
+            await pending;
+            if (comparison === "network error") return HttpResponse.error();
+            if (comparison === "missing snapshot") return response(404).json(apiError("not_found"));
+          }
+          // The whole restore made a copy; it did not change the original paths.
+          return response(200).json({ items: rows });
+        }),
+      );
+      const user = userEvent.setup();
+      render(<BackupCenter userId={owner} isAdmin />);
+      await user.click(
+        within(await screen.findByRole("navigation", { name: "备份中心导航" })).getByRole("button", { name: "快照" }),
+      );
+      const browser = await screen.findByRole("region", { name: `快照 ${nightly.name}` });
+      expect(await within(browser).findByText("内有变化")).toBeTruthy();
+      expect(within(browser).getByText("已不在空间中")).toBeTruthy();
+      expect(within(browser).getByText(/1 项已不在空间中/)).toBeTruthy();
+      await user.click(within(browser).getByRole("radio", { name: /与现在不同/ }));
+      expect(within(browser).queryByText("说明.txt")).toBeNull();
+      expect(within(browser).getByText("照片.jpg")).toBeTruthy();
+
+      await user.click(within(browser).getByRole("button", { name: "全部恢复" }));
+      const dialog = await screen.findByRole("dialog", { name: "恢复整份快照" });
+      const name = within(dialog).getByRole("textbox", { name: "恢复后的名称" }) as HTMLInputElement;
+      expect(name.value).toMatch(/^定时快照 \d\d-\d\d \d\d\.\d\d$/);
+      try {
+        await user.click(within(dialog).getByRole("button", { name: "恢复" }));
+        expect(await screen.findByText(`已恢复“${name.value}”到 个人空间`)).toBeTruthy();
+        await waitFor(() => expect(reloaded).toHaveBeenCalledOnce());
+        const differences = within(browser).getByRole("radio", { name: "与现在不同" });
+        expect(differences).toHaveAttribute("aria-checked", "true");
+        expect(within(browser).getByText("正在读取…")).toBeVisible();
+        expect(within(browser).queryByText("这一层与现在的空间相同")).toBeNull();
+        expect(within(browser).queryByText("照片.jpg")).toBeNull();
+
+        // The separate "all" view can still use the immutable snapshot rows.
+        await user.click(within(browser).getByRole("radio", { name: "全部" }));
+        expect(within(browser).getByText("正在比对快照与现在的空间…")).toBeVisible();
+        expect(within(browser).getByRole("link", { name: "下载 照片.jpg" })).toHaveAttribute(
+          "href",
+          `/api/v1/snapshots/${encodeURIComponent(nightly.id)}/entries/${encodeURIComponent(removedFile.id)}/content`,
+        );
+        expect(within(browser).getByRole("button", { name: "恢复 照片.jpg" })).toBeEnabled();
+        expect(within(browser).queryByText("已不在空间中")).toBeNull();
+        expect(within(browser).queryByText(/项已不在空间中/)).toBeNull();
+        await user.click(differences);
+
+        release();
+        if (comparison !== "success") {
+          expect(await within(browser).findByRole("alert")).toBeVisible();
+          expect(within(browser).queryByText("这一层与现在的空间相同")).toBeNull();
+          expect(within(browser).queryByText("已不在空间中")).toBeNull();
+
+          await user.click(within(browser).getByRole("radio", { name: "全部" }));
+          const historical = within(browser).queryByRole("link", { name: "下载 照片.jpg" });
+          if (comparison === "network error") {
+            expect(historical).toBeInTheDocument();
+            expect(within(browser).getByRole("button", { name: "恢复 照片.jpg" })).toBeEnabled();
+          } else {
+            expect(historical).toBeNull();
+            expect(within(browser).queryByRole("button", { name: "恢复 照片.jpg" })).toBeNull();
+          }
+          expect(within(browser).queryByText("已不在空间中")).toBeNull();
+          await user.click(differences);
+          await user.click(within(browser).getByRole("button", { name: "重试读取" }));
+          await waitFor(() => expect(reloaded).toHaveBeenCalledTimes(2));
+        }
+        expect(await within(browser).findByText("已不在空间中")).toBeVisible();
+        expect(within(browser).getByRole("button", { name: "恢复 照片.jpg" })).toBeEnabled();
+        expect(restored.sent).toEqual([{ snapshotId: nightly.id, body: { parentId: "", name: name.value } }]);
+      } finally {
+        release();
+      }
+    },
+  );
+
+  it.each(["original name", "renamed copy", "original name followed by a failed comparison"] as const)(
+    "refreshes recently removed files after restoring to the %s",
+    async (destination) => {
+      const missing: RemovedEntry = {
+        path: "照片.jpg",
+        name: "照片.jpg",
+        kind: "file",
+        sizeBytes: 4096,
+        fileCount: 1,
+        snapshotId: nightly.id,
+        snapshotName: nightly.name,
+        origin: "scheduled",
+        entryId: "entry:photo",
+        lastSeenAt: nightly.createdAt,
+      };
+      const restored = restores(({ body }) => ({
+        id: "file:restored",
+        spaceId: personal.id,
+        name: body.name,
+        kind: "file",
+        sizeBytes: missing.sizeBytes,
+        modifiedAt: hoursAgo(0),
+      }));
+      const reloaded = vi.fn();
+      let release = () => {};
+      const pending = new Promise<void>((resolve) => (release = resolve));
+      const name = destination === "renamed copy" ? "照片副本.jpg" : missing.name;
+      serve({ removed: { [personal.id]: [missing] } });
+      server.use(
+        ...restored.handlers,
+        http.get("/api/v1/spaces/{spaceId}/removed-entries", async ({ params, response }) => {
+          if (params.spaceId !== personal.id || !restored.sent.length) return;
+          reloaded();
+          await pending;
+          if (destination === "original name followed by a failed comparison" && reloaded.mock.calls.length === 1)
+            return HttpResponse.error();
+          return response(200).json({ items: destination === "renamed copy" ? [missing] : [], truncated: false });
+        }),
+      );
+      const user = userEvent.setup();
+      render(<BackupCenter userId={owner} isAdmin />);
+      try {
+        await user.click(await screen.findByRole("button", { name: "找回文件" }));
+        await user.click(await screen.findByRole("button", { name: "恢复 照片.jpg" }));
+        const dialog = within(await screen.findByRole("dialog", { name: "恢复文件" }));
+        const submit = dialog.getByRole("button", { name: "恢复" });
+        await waitFor(() => expect(submit).toBeEnabled());
+        if (destination === "renamed copy") {
+          const field = dialog.getByRole("textbox", { name: "恢复后的名称" });
+          await user.clear(field);
+          await user.type(field, name);
+        }
+        await user.click(submit);
+        expect(await screen.findByText(`已恢复“${name}”到 个人空间`)).toBeVisible();
+        await waitFor(() => expect(reloaded).toHaveBeenCalledOnce());
+        expect(screen.getByText(/正在比对快照与现在的空间/)).toBeVisible();
+        expect(screen.queryByRole("button", { name: "恢复 照片.jpg" })).toBeNull();
+        expect(screen.queryByRole("link", { name: "下载 照片.jpg" })).toBeNull();
+
+        release();
+        if (destination === "original name followed by a failed comparison") {
+          expect(await screen.findByText(/个人空间暂时无法比对/)).toBeVisible();
+          expect(screen.queryByRole("button", { name: "恢复 照片.jpg" })).toBeNull();
+          await user.click(screen.getByRole("button", { name: "重试比对" }));
+          await waitFor(() => expect(reloaded).toHaveBeenCalledTimes(2));
+        }
+        if (destination !== "renamed copy") {
+          expect(await screen.findByText("快照里的文件都还在")).toBeVisible();
+          expect(screen.queryByRole("button", { name: "恢复 照片.jpg" })).toBeNull();
+        } else {
+          expect(await screen.findByRole("button", { name: "恢复 照片.jpg" })).toBeVisible();
+        }
+        expect(restored.sent).toEqual([
+          { snapshotId: nightly.id, entryId: missing.entryId, body: { parentId: "", name } },
+        ]);
+      } finally {
+        release();
+      }
+    },
+  );
+
+  it("keeps another space's comparison usable when a background restore finishes", async () => {
+    const missing: RemovedEntry = {
+      path: "照片.jpg",
       name: "照片.jpg",
       kind: "file",
       sizeBytes: 4096,
-      modifiedAt: hoursAgo(60),
-      change: "removed",
-    };
-    const readme: SnapshotEntry = {
-      id: "entry:readme",
+      fileCount: 1,
       snapshotId: nightly.id,
-      name: "说明.txt",
-      kind: "file",
-      sizeBytes: 12,
-      modifiedAt: hoursAgo(60),
+      snapshotName: nightly.name,
+      origin: "scheduled",
+      entryId: "entry:photo",
+      lastSeenAt: nightly.createdAt,
     };
-    const restored = restores(({ body }) => ({
-      id: "file:whole",
-      spaceId: personal.id,
-      name: body.name,
-      kind: "directory",
-      sizeBytes: 0,
-      modifiedAt: hoursAgo(0),
-    }));
-    serve({ snapshotEntries: [{ ...folder, change: "inside" }, removedFile, readme, plan] });
-    server.use(...restored.handlers);
+    const recipe: RemovedEntry = {
+      ...missing,
+      path: "菜谱.docx",
+      name: "菜谱.docx",
+      snapshotId: familyShot.id,
+      entryId: "entry:recipe",
+    };
+    const reads = vi.spyOn(backupAPI, "listRemovedEntries");
+    const readShared = () => reads.mock.calls.filter(([spaceId]) => spaceId === shared.id).length;
+    const onRestore = vi.fn();
+    let release = () => {};
+    const saving = new Promise<void>((resolve) => (release = resolve));
+    serve({ removed: { [personal.id]: [missing], [shared.id]: [recipe] } });
+    server.use(
+      http.post("/api/v1/snapshots/{snapshotId}/entries/{entryId}/restore", async ({ request, response }) => {
+        onRestore(await request.json());
+        await saving;
+        return response(201).json({
+          id: "file:restored",
+          spaceId: personal.id,
+          name: missing.name,
+          kind: "file",
+          sizeBytes: missing.sizeBytes,
+          modifiedAt: hoursAgo(0),
+        });
+      }),
+    );
     const user = userEvent.setup();
     render(<BackupCenter userId={owner} isAdmin />);
-    await user.click(
-      within(await screen.findByRole("navigation", { name: "备份中心导航" })).getByRole("button", { name: "快照" }),
-    );
-    const browser = await screen.findByRole("region", { name: `快照 ${nightly.name}` });
-    expect(await within(browser).findByText("内有变化")).toBeTruthy();
-    expect(within(browser).getByText("已不在空间中")).toBeTruthy();
-    expect(within(browser).getByText(/1 项已不在空间中/)).toBeTruthy();
-    await user.click(within(browser).getByRole("radio", { name: /与现在不同/ }));
-    expect(within(browser).queryByText("说明.txt")).toBeNull();
-    expect(within(browser).getByText("照片.jpg")).toBeTruthy();
+    try {
+      await user.click(await screen.findByRole("button", { name: "找回文件" }));
+      await user.click(await screen.findByRole("button", { name: "恢复 照片.jpg" }));
+      const dialog = within(await screen.findByRole("dialog", { name: "恢复文件" }));
+      const submit = dialog.getByRole("button", { name: "恢复" });
+      await waitFor(() => expect(submit).toBeEnabled());
+      await user.click(submit);
+      await user.click(await dialog.findByRole("button", { name: "在后台继续" }));
+      await user.click(screen.getByRole("radio", { name: "共享空间" }));
+      await screen.findByRole("button", { name: "恢复 菜谱.docx" });
+      const readsBefore = readShared();
 
-    await user.click(within(browser).getByRole("button", { name: "全部恢复" }));
-    const dialog = await screen.findByRole("dialog", { name: "恢复整份快照" });
-    const name = within(dialog).getByRole("textbox", { name: "恢复后的名称" }) as HTMLInputElement;
-    expect(name.value).toMatch(/^定时快照 \d\d-\d\d \d\d\.\d\d$/);
-    await user.click(within(dialog).getByRole("button", { name: "恢复" }));
-    expect(await screen.findByText(`已恢复“${name.value}”到 个人空间`)).toBeTruthy();
-    expect(restored.sent).toEqual([{ snapshotId: nightly.id, body: { parentId: "", name: name.value } }]);
+      release();
+      expect(await screen.findByText("已恢复“照片.jpg”到 个人空间")).toBeVisible();
+      expect(screen.getByRole("button", { name: "恢复 菜谱.docx" })).toBeVisible();
+      expect(readShared()).toBe(readsBefore);
+      expect(onRestore.mock.calls).toEqual([[{ parentId: "", name: missing.name }]]);
+    } finally {
+      release();
+      reads.mockRestore();
+    }
   });
 
   it("lists what is gone from every space before anything is typed", async () => {
