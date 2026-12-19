@@ -6,6 +6,7 @@ import {
   MouseEvent as ReactMouseEvent,
   useEffect,
   useEffectEvent,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
@@ -23,6 +24,7 @@ import { endViewing } from "../settings/api";
 import { useShares } from "../shares/SharesProvider";
 import type { TransferLocation } from "../transfers/api";
 import { transferStore } from "../transfers/store";
+import { useToasts } from "../ui/feedback";
 import { copyFile, createDirectory, deleteFile, moveFile } from "./api";
 import { FileContextMenu, FileContextMenuState } from "./FileContextMenu";
 import { DeleteDialog, RenameDialog, type RenameError } from "./FileDialogs";
@@ -55,7 +57,7 @@ import {
 } from "./model";
 import { useDragReorder } from "./useDragReorder";
 import { useFileListing } from "./useFileListing";
-import { FileSort, isPinned, reorderFiles, sortFiles, useFileOrder } from "./useFileOrder";
+import { FileSort, fileOrderKey, isPinned, reorderFiles, sortFiles, useFileOrder } from "./useFileOrder";
 import { usePaneWidths } from "./usePaneWidths";
 import { useTextPreview } from "./useTextPreview";
 
@@ -157,6 +159,7 @@ export function FilePanel({
       : 0;
   const [activity, setActivity] = useState("");
   const [creatingDirectory, setCreatingDirectory] = useState(false);
+  const { toast, element: creationToasts } = useToasts();
   const [renaming, setRenaming] = useState<FileEntry>();
   // Why the last save in the rename dialog failed.
   const [renameError, setRenameError] = useState<RenameError>();
@@ -186,6 +189,16 @@ export function FilePanel({
   const dragDepth = useRef(0);
   const panes = usePaneWidths(managerRef);
   const { order, save: saveOrder, storageError, scope: orderScope } = useFileOrder(userID, spaceID, parentID);
+
+  // Returning to the same folder is a new visit, even though its listing
+  // must still reflect completed writes in that folder.
+  const activeVisit = useRef<{ scope: string; userID: string } | undefined>(undefined);
+  useLayoutEffect(() => {
+    activeVisit.current = { scope: orderScope, userID };
+    return () => {
+      activeVisit.current = undefined;
+    };
+  }, [orderScope, userID]);
 
   // A location change can also come from the space list when the current
   // space disappears. Only a refresh in place can retain an open viewer.
@@ -481,8 +494,17 @@ export function FilePanel({
       setActivity("");
     }
   };
+  const refreshListingAfterWrite = (visibleScope: string, mayMoveSource = false) => {
+    // A write changes the destination's contents and may change its directory
+    // row in the containing list. A cut item's source path may have changed
+    // since it entered the clipboard, so a move conservatively rereads.
+    const containingScope = fileOrderKey(userID, spaceID, trail.at(-2)?.id ?? "");
+    if (mayMoveSource || visibleScope === orderScope || visibleScope === containingScope) reload();
+  };
   const makeDirectory = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
+    const visit = activeVisit.current;
+    if (!canCreate || !visit) return;
     const form = event.currentTarget;
     const name = String(new FormData(form).get("name"));
     const problem = nameProblem(name);
@@ -490,14 +512,22 @@ export function FilePanel({
       setError(problem);
       return;
     }
+    const locationName = [selectedSpaceLabel, ...trail.map(({ name }) => name)].join(" / ");
     setActivity(`正在创建“${name}”…`);
     try {
       await createDirectory(spaceID, parentID, name);
-      form.reset();
-      setCreatingDirectory(false);
-      reload();
+      const visible = activeVisit.current;
+      if (visible?.userID !== visit.userID) return;
+      if (visible === visit && form.isConnected) {
+        form.reset();
+        setCreatingDirectory(false);
+      }
+      refreshListingAfterWrite(visible.scope);
     } catch (caught) {
-      setError(messageOf(caught));
+      const visible = activeVisit.current;
+      if (visible === visit && form.isConnected) setError(messageOf(caught));
+      else if (visible?.userID === visit.userID)
+        toast({ tone: "error", text: `“${locationName} / ${name}”的创建结果未确认：${messageOf(caught)}` });
     } finally {
       setActivity("");
     }
@@ -547,6 +577,7 @@ export function FilePanel({
     // refusal certainly wrote nothing.
     if (continuation && !continuation.refused && !listingFresh) return;
     const { entries: sources, mode } = clipboard;
+    const visit = activeVisit.current;
     const updateThisClipboard = (next: PasteClipboard | undefined) =>
       setClipboard((current) => (current === clipboard ? next : current));
     const start = continuation ? sources.findIndex((source) => source.id === continuation.sourceID) : 0;
@@ -607,8 +638,10 @@ export function FilePanel({
         else skipped.push(source);
       }
       settle();
-      setSelectedItemID("");
-      setSelectedItemIDs([]);
+      if (visit && activeVisit.current === visit) {
+        setSelectedItemID("");
+        setSelectedItemIDs([]);
+      }
     } catch (caught) {
       // A lost response does not prove the write failed. Keep the first
       // unacknowledged item; never replay it merely because the list refreshed.
@@ -626,8 +659,11 @@ export function FilePanel({
         choice,
       });
     } finally {
-      reload();
-      await refreshVolume();
+      const visible = activeVisit.current;
+      if (visible?.userID === userID) {
+        refreshListingAfterWrite(visible.scope, mode === "move");
+        await refreshVolume();
+      }
       setActivity("");
     }
   };
@@ -988,6 +1024,7 @@ export function FilePanel({
         />
       )}
 
+      {creationToasts}
       {versionsOf && <VersionsDialog {...versionsOf} onClose={() => setVersionsOf(undefined)} />}
       {viewingIndex >= 0 && (
         <FileViewer

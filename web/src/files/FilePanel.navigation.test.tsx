@@ -5,7 +5,15 @@ import { useState } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { SharesProvider } from "../shares/SharesProvider";
-import { entry, type FilesOptions, type FileWrite, filesHandlers, fileWrites, folder } from "../test/handlers/files";
+import {
+  entry,
+  type FilesOptions,
+  type FileWrite,
+  filesHandlers,
+  fileWrites,
+  folder,
+  ownSpace,
+} from "../test/handlers/files";
 import { restoredAs, trashHandlers, trashItem } from "../test/handlers/trash";
 import { apiError, http, server } from "../test/server";
 import type { TransferLocation } from "../transfers/api";
@@ -529,37 +537,322 @@ describe("file operations across navigation", () => {
     }
   });
 
-  it("keeps the current folder visible when a paste in the previous folder finishes", async () => {
-    let finishCopy!: () => void;
-    const copied = new Promise<void>((resolve) => {
-      finishCopy = resolve;
+  function delayedPaste(mode: "copy" | "move", lostReply = false) {
+    const keep = entry("Keep.bin", { ...file, id: "file:keep", name: "Keep.bin" });
+    const nested = entry("B.bin", { id: "file:b", parentId: directory.id });
+    const personal = entry("Personal.bin", { id: "file:personal", spaceId: ownSpace.id });
+    const entries = [file, directory, keep, nested, personal];
+    const listed: [string, string][] = [];
+    const writes: FileWrite[] = [];
+    let release!: () => void;
+    const responsePending = new Promise<void>((resolve) => {
+      release = resolve;
     });
-    const currentFile = entry("B.bin", { ...file, id: "file:b", parentId: directory.id, name: "B.bin" });
-    const listed: string[] = [];
-    const copies: FileWrite[] = [];
-    serve({ spaces: [space], entries: [file, directory, currentFile], onList: (_, parentId) => listed.push(parentId) });
-    // The copy finishes only when the test says so.
+    serve({ spaces: [space, ownSpace], entries, onList: (spaceID, parentID) => listed.push([spaceID, parentID]) });
+    const place = async (write: FileWrite) => {
+      writes.push(write);
+      await responsePending;
+      if (mode === "move")
+        entries.splice(
+          entries.findIndex((item) => item.id === write.fileId),
+          1,
+        );
+      const placed = entry(write.name, {
+        ...file,
+        id: mode === "copy" ? "copy:a" : file.id,
+        name: write.name,
+        spaceId: write.spaceId || space.id,
+        parentId: write.parentId || undefined,
+      });
+      entries.push(placed);
+      return placed;
+    };
+    if (mode === "copy") {
+      server.use(
+        http.post("/api/v1/files/{fileId}/copies", async ({ params, request, response }) => {
+          const placed = await place({ fileId: params.fileId, ...(await request.json()) });
+          return lostReply ? response.untyped(HttpResponse.error()) : response(201).json(placed);
+        }),
+      );
+    } else {
+      server.use(
+        http.patch("/api/v1/files/{fileId}", async ({ params, request, response }) =>
+          response(200).json(await place({ fileId: params.fileId, ...(await request.json()) })),
+        ),
+      );
+    }
+    const user = userEvent.setup();
+    const row = (name: RegExp) => screen.findByRole("row", { name });
+    const button = (name: string) => screen.getByRole("button", { name });
+    const openFolder = async () => {
+      await user.dblClick(await row(/B.*文件夹/));
+      await row(/B\.bin/);
+    };
+    async function start(inFolder: boolean) {
+      await user.click(await row(/A\.bin/));
+      await user.click(button(mode === "move" ? "剪切" : "复制"));
+      if (inFolder) await openFolder();
+      await user.click(button("粘贴"));
+      await waitFor(() => expect(writes).toHaveLength(1));
+    }
+    async function finish() {
+      await act(async () => release());
+      await waitFor(() => expect(screen.queryByText(/正在(复制|移动)/)).toBeNull());
+    }
+    renderFiles();
+    return { user, row, button, listed, writes, openFolder, start, finish, release };
+  }
+
+  it.each([false, true])(
+    "keeps a newer selection without rereading an unrelated folder (other space: %s)",
+    async (otherSpace) => {
+      const { user, row, listed, writes, openFolder, start, finish, release } = delayedPaste("copy");
+      try {
+        await start(false);
+        const target = otherSpace ? /Personal\.bin/ : /B\.bin/;
+        if (otherSpace) {
+          await user.click(
+            within(screen.getByRole("complementary", { name: "目录树" })).getByRole("button", { name: /个人空间/ }),
+          );
+        } else await openFolder();
+        await user.click(await row(target));
+        await finish();
+        const current = otherSpace ? [ownSpace.id, ""] : [space.id, directory.id];
+        expect(listed).toEqual([[space.id, ""], current]);
+        expect(await row(target)).toHaveAttribute("aria-selected", "true");
+        expect(screen.queryByRole("row", { name: /A - 副本\.bin/ })).toBeNull();
+        expect(writes).toEqual([{ fileId: file.id, spaceId: space.id, parentId: "", name: "A - 副本.bin" }]);
+      } finally {
+        release();
+      }
+    },
+  );
+
+  it("shows a confirmed copy while staying in its destination", async () => {
+    const { row, listed, writes, start, finish, release } = delayedPaste("copy");
+    try {
+      await start(false);
+      await finish();
+      await row(/A - 副本\.bin/);
+      expect(listed).toEqual([
+        [space.id, ""],
+        [space.id, ""],
+      ]);
+      expect(writes).toHaveLength(1);
+    } finally {
+      release();
+    }
+  });
+
+  it("refreshes a returned copy destination without clearing the new selection", async () => {
+    const { user, row, button, listed, writes, openFolder, start, finish, release } = delayedPaste("copy");
+    try {
+      await start(false);
+      await openFolder();
+      await user.click(button("向上一级"));
+      await user.click(await row(/Keep\.bin/));
+      await finish();
+      await row(/A - 副本\.bin/);
+      expect(await row(/Keep\.bin/)).toHaveAttribute("aria-selected", "true");
+      expect(listed).toEqual([
+        [space.id, ""],
+        [space.id, directory.id],
+        [space.id, ""],
+        [space.id, ""],
+      ]);
+      expect(writes).toHaveLength(1);
+    } finally {
+      release();
+    }
+  });
+
+  it.each(["copy", "move"] as const)(
+    "refreshes the visible parent or move source without clearing its selection (%s)",
+    async (mode) => {
+      const { user, row, button, listed, writes, start, finish, release } = delayedPaste(mode);
+      try {
+        await start(true);
+        await user.click(button("向上一级"));
+        await user.click(await row(/Keep\.bin/));
+        await finish();
+        await waitFor(() =>
+          expect(listed).toEqual([
+            [space.id, ""],
+            [space.id, directory.id],
+            [space.id, ""],
+            [space.id, ""],
+          ]),
+        );
+        expect(await row(/Keep\.bin/)).toHaveAttribute("aria-selected", "true");
+        if (mode === "move") {
+          await waitFor(() => expect(screen.queryByRole("row", { name: /A\.bin/ })).toBeNull());
+        }
+        expect(writes).toEqual([{ fileId: file.id, spaceId: space.id, parentId: directory.id, name: file.name }]);
+      } finally {
+        release();
+      }
+    },
+  );
+
+  it("leaves an uncertain copy in the original destination without rereading or automatically replaying it", async () => {
+    const { user, row, button, listed, writes, openFolder, start, finish, release } = delayedPaste("copy", true);
+    try {
+      await start(false);
+      await openFolder();
+      await user.click(await row(/B\.bin/));
+      await finish();
+      expect(screen.queryByRole("alert")).toBeNull();
+      expect(await row(/B\.bin/)).toHaveAttribute("aria-selected", "true");
+      expect(listed).toEqual([
+        [space.id, ""],
+        [space.id, directory.id],
+      ]);
+      await user.click(button("向上一级"));
+      await row(/A - 副本\.bin/);
+      expect(screen.getByRole("alert")).toHaveTextContent("网络连接中断");
+      expect(button("粘贴")).toBeDisabled();
+      expect(writes).toHaveLength(1);
+    } finally {
+      release();
+    }
+  });
+
+  function delayedDirectory(lostReply = false) {
+    const nested = entry("inside.txt", { id: "file:inside", spaceId: space.id, parentId: directory.id });
+    const entries = [file, directory, nested];
+    const listed: [string, string][] = [];
+    const writes: Array<{ spaceId: string; parentId?: string; name: string }> = [];
+    const newName = "新建的目录";
+    let release!: () => void;
+    const responsePending = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    serve({ spaces: [space], entries, onList: (spaceID, parentID) => listed.push([spaceID, parentID]) });
     server.use(
-      http.post("/api/v1/files/{fileId}/copies", async ({ params, request, response }) => {
-        copies.push({ fileId: params.fileId, ...(await request.json()) });
-        await copied;
-        return response(201).json({ ...file, id: "copy:a", name: "A - 副本.bin" });
+      http.post("/api/v1/spaces/{spaceId}/directories", async ({ params, request, response }) => {
+        const body = await request.json();
+        writes.push({ spaceId: params.spaceId, ...body });
+        await responsePending;
+        const created = folder(body.name, {
+          id: "folder:created",
+          spaceId: params.spaceId,
+          parentId: body.parentId || undefined,
+        });
+        entries.push(created);
+        if (body.parentId === directory.id) {
+          entries[1] = { ...directory, modifiedAt: "2026-11-13T00:00:00Z" };
+        }
+        return lostReply ? response.untyped(HttpResponse.error()) : response(201).json(created);
       }),
     );
     const user = userEvent.setup();
+    const button = (name: string) => screen.getByRole("button", { name });
+    const row = (name: RegExp) => screen.findByRole("row", { name });
+    const openFolder = async () => {
+      await user.dblClick(await row(/B.*文件夹/));
+      await row(/inside\.txt/);
+    };
+    async function start() {
+      await user.click(button("新建"));
+      await user.type(screen.getByRole("textbox", { name: "新文件夹名称" }), newName);
+      await user.click(button("创建"));
+      await waitFor(() => expect(writes).toHaveLength(1));
+    }
+    async function finish() {
+      await act(async () => release());
+      await waitFor(() => expect(screen.queryByText(/正在创建/)).toBeNull());
+    }
     renderFiles();
-    await user.click(await screen.findByRole("row", { name: /A.bin/ }));
-    await user.click(screen.getByRole("button", { name: "复制" }));
-    await user.click(screen.getByRole("button", { name: "粘贴" }));
-    await waitFor(() => expect(copies).toHaveLength(1));
-    await user.dblClick(screen.getByRole("row", { name: /B.*文件夹/ }));
-    await screen.findByRole("row", { name: /B.bin/ });
-    await act(async () => finishCopy());
-    await waitFor(() => expect(listed).toHaveLength(3));
-    expect(listed).toEqual(["", directory.id, directory.id]);
-    expect(await screen.findByRole("row", { name: /B.bin/ })).toBeTruthy();
-    expect(screen.queryByRole("row", { name: /A.bin/ })).toBeNull();
-    expect(copies).toEqual([{ fileId: "file:a", spaceId: space.id, parentId: "", name: "A - 副本.bin" }]);
+    return { user, button, row, openFolder, start, finish, release, listed, writes, newName };
+  }
+
+  it.each([false, true])(
+    "does not reread an unrelated folder after creating a directory (lost reply: %s)",
+    async (lostReply) => {
+      const { user, button, row, openFolder, start, finish, release, listed, writes, newName } =
+        delayedDirectory(lostReply);
+      try {
+        await row(/A\.bin/);
+        await start();
+        await openFolder();
+        await user.click(await row(/inside\.txt/));
+        await finish();
+        expect(listed).toEqual([
+          [space.id, ""],
+          [space.id, directory.id],
+        ]);
+        expect(await row(/inside\.txt/)).toHaveAttribute("aria-selected", "true");
+        expect(screen.queryByRole("row", { name: /新建的目录/ })).toBeNull();
+        expect(screen.queryByRole("textbox", { name: "新文件夹名称" })).toBeNull();
+        if (lostReply) {
+          expect(await screen.findByText(/新建的目录”的创建结果未确认.*网络连接中断/)).toBeInTheDocument();
+        }
+        await user.click(button("向上一级"));
+        await row(/新建的目录/);
+        expect(writes).toEqual([{ spaceId: space.id, parentId: "", name: newName }]);
+      } finally {
+        release();
+      }
+    },
+  );
+
+  it("refreshes the containing folder's row after a nested create without clearing the newer selection", async () => {
+    const { user, button, row, openFolder, start, finish, release, listed, writes, newName } = delayedDirectory();
+    const folderDate = async () => within(await row(/B.*文件夹/)).getAllByRole("cell")[1].textContent;
+    try {
+      const oldDate = await folderDate();
+      await openFolder();
+      await start();
+      await user.click(button("向上一级"));
+      await user.click(await row(/A\.bin/));
+      expect(await folderDate()).toBe(oldDate);
+      await finish();
+      await waitFor(async () => expect(await folderDate()).not.toBe(oldDate));
+      expect(await row(/A\.bin/)).toHaveAttribute("aria-selected", "true");
+      expect(screen.queryByRole("row", { name: /新建的目录/ })).toBeNull();
+      expect(listed).toEqual([
+        [space.id, ""],
+        [space.id, directory.id],
+        [space.id, ""],
+        [space.id, ""],
+      ]);
+      expect(writes).toEqual([{ spaceId: space.id, parentId: directory.id, name: newName }]);
+    } finally {
+      release();
+    }
+  });
+
+  it.each([false, true])("refreshes the create destination in place or after a return (return: %s)", async (back) => {
+    const { user, button, row, openFolder, start, finish, release, listed, writes, newName } = delayedDirectory();
+    try {
+      await row(/A\.bin/);
+      await start();
+      if (back) {
+        await openFolder();
+        await user.click(button("向上一级"));
+        await user.click(await row(/A\.bin/));
+      }
+      await finish();
+      await row(/新建的目录/);
+      expect(screen.queryByRole("textbox", { name: "新文件夹名称" })).toBeNull();
+      if (back) expect(await row(/A\.bin/)).toHaveAttribute("aria-selected", "true");
+      expect(listed).toEqual(
+        back
+          ? [
+              [space.id, ""],
+              [space.id, directory.id],
+              [space.id, ""],
+              [space.id, ""],
+            ]
+          : [
+              [space.id, ""],
+              [space.id, ""],
+            ],
+      );
+      expect(writes).toEqual([{ spaceId: space.id, parentId: "", name: newName }]);
+    } finally {
+      release();
+    }
   });
 
   it("acts on the selection with the keyboard once a row is pressed", async () => {

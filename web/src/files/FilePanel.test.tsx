@@ -837,7 +837,7 @@ describe("ADR 0008 viewing in the file manager", () => {
     const user = userEvent.setup();
     renderFiles();
     expect(await screen.findByText("photo.jpg")).toBeTruthy();
-    expect(screen.getByRole("status").textContent).toContain("只读查看他人个人空间");
+    expect(screen.getByText(/正在只读查看他人个人空间/).closest('[role="status"]')).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "新建" }).hasAttribute("disabled")).toBe(true);
     expect(screen.getByRole("button", { name: "删除" }).hasAttribute("disabled")).toBe(true);
     await user.click(screen.getByRole("button", { name: "结束查看" }));
