@@ -295,6 +295,11 @@ describe("snapshot management receipts", () => {
         if (params.spaceId === personal.id && writes) {
           reads++;
           if (reads === 1) return response(200).json({ items: [{ ...nightly, spaceId: shared.id }] });
+          if (reads === 2)
+            return new Response(JSON.stringify({ items: [{ ...nightly, id: undefined }] }), {
+              status: 200,
+              headers: { "content-type": "application/json" },
+            });
           return response(200).json({ items: writes === 1 ? [nightly, manual] : [manual] });
         }
       }),
@@ -308,6 +313,11 @@ describe("snapshot management receipts", () => {
     await user.click(screen.getByRole("button", { name: "核对快照列表" }));
     await waitFor(() => expect(screen.getByRole("button", { name: "核对快照列表" })).toBeEnabled());
     expect(reads).toBe(1);
+    expect(writes).toBe(1);
+    expect(screen.queryByText("当前列表已没有这份快照")).toBeNull();
+    await user.click(screen.getByRole("button", { name: "核对快照列表" }));
+    await waitFor(() => expect(screen.getByRole("button", { name: "核对快照列表" })).toBeEnabled());
+    expect(reads).toBe(2);
     expect(writes).toBe(1);
     expect(screen.queryByText("当前列表已没有这份快照")).toBeNull();
     await user.click(screen.getByRole("button", { name: "核对快照列表" }));

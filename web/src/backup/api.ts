@@ -1,6 +1,7 @@
 import { APIError, call, client } from "../api/client";
 import { errorText } from "../api/errorMessages";
 import type { Snapshot, SnapshotEntry, SnapshotSchedule, SnapshotScheduleSettings } from "../api.generated";
+import { validateSnapshot, validateSnapshotList } from "../backup.validators.generated";
 import { announceRestored, announceTrashed } from "../files/changes";
 import { compareEntries } from "../lib/fileNames";
 
@@ -36,8 +37,44 @@ export const listSnapshots = async (spaceId: string, signal?: AbortSignal) => {
   }
   return items;
 };
+export async function listSnapshotsForReceiptCheck(spaceId: string, signal: AbortSignal) {
+  const result = await call(
+    client.GET("/api/v1/spaces/{spaceId}/snapshots", { ...space(spaceId), signal }).then((result) => {
+      const { response, data } = result;
+      if (
+        response.ok &&
+        (response.status !== 200 ||
+          !validateSnapshotList(data) ||
+          !data ||
+          data.items.some((item) => item.spaceId !== spaceId || !item.id.trim()))
+      ) {
+        throw new APIError(response.status, "malformed_response");
+      }
+      return result;
+    }),
+  );
+  return result.items;
+}
 export const createSnapshot = (spaceId: string, name: string) =>
-  call(client.POST("/api/v1/spaces/{spaceId}/snapshots", { ...space(spaceId), body: { name } }));
+  call(
+    client.POST("/api/v1/spaces/{spaceId}/snapshots", { ...space(spaceId), body: { name } }).then((result) => {
+      const { response, data } = result;
+      // An OK HTTP response alone is not a receipt for the submitted snapshot.
+      if (
+        response.ok &&
+        (response.status !== 201 ||
+          !validateSnapshot(data) ||
+          !data ||
+          !data.id.trim() ||
+          data.spaceId !== spaceId ||
+          data.name !== name ||
+          data.origin !== "manual")
+      ) {
+        throw new APIError(response.status, "malformed_response");
+      }
+      return result;
+    }),
+  );
 export const deleteSnapshot = (snapshotId: string) =>
   call(
     client.DELETE("/api/v1/snapshots/{snapshotId}", snapshot(snapshotId)).then((result) => {
