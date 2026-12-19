@@ -207,6 +207,15 @@ describe("file manager", () => {
     expect(screen.queryByRole("textbox", { name: "新文件夹名称" })).toBeNull();
     expect(writes.directories).toHaveLength(0);
     expect(list.parentElement).toHaveFocus();
+    for (const name of ["创建", "取消"]) {
+      await user.click(screen.getByRole("button", { name: "新建" }));
+      const control = screen.getByRole("button", { name });
+      control.focus();
+      await user.keyboard("{Escape}");
+      expect(screen.queryByRole("textbox", { name: "新文件夹名称" })).toBeNull();
+      expect(writes.directories).toHaveLength(0);
+      expect(list.parentElement).toHaveFocus();
+    }
   });
 
   it.each([false, true])("restores list focus after folder creation when appropriate (%s)", async (outside) => {
