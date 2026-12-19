@@ -11,6 +11,7 @@ import {
   useState,
 } from "react";
 
+import { watchSession } from "../api/client";
 import { errorText } from "../api/errorMessages";
 import { formatBytes } from "../lib/bytes";
 import { spaceLabel } from "../lib/spaces";
@@ -22,13 +23,14 @@ import {
   clearRecent,
   createPlaylist,
   deletePlaylist,
-  type Favorite,
   getMusicStatus,
+  listFavorites,
+  listPlaylists,
+  listRecent,
   type MusicLibrary,
   type MusicSources,
   type MusicStatus,
   type Playlist,
-  type Play as PlayRecord,
   readMusicWindow,
   readTracks,
   recordPlay,
@@ -86,6 +88,40 @@ const statusPoll = 1500;
 // While a scan runs the library reloads at most this often.
 const reloadInterval = 5000;
 
+const emptyCollection: never[] = [];
+
+function useOptionalCollection<T>(
+  client: QueryClient,
+  userId: string,
+  scope: "favorites" | "recent" | "playlists",
+  read: (signal?: AbortSignal) => Promise<T[]>,
+) {
+  const key = useMemo(() => ["music", userId, scope], [scope, userId]);
+  const started = useRef(0);
+  const readVersion = useCallback(() => started.current, []);
+  const query = useQuery(
+    {
+      queryKey: key,
+      queryFn: ({ signal }) => {
+        started.current += 1;
+        return read(signal);
+      },
+      staleTime: Infinity,
+      refetchOnReconnect: false,
+    },
+    client,
+  );
+  const change = useCallback(
+    (update: T[] | ((previous: T[]) => T[])) => {
+      client.setQueryData<T[]>(key, (previous) =>
+        previous === undefined ? undefined : typeof update === "function" ? update(previous) : update,
+      );
+    },
+    [client, key],
+  );
+  return { ...query, items: query.data ?? emptyCollection, ready: query.data !== undefined, change, key, readVersion };
+}
+
 const topLevel = new Set<Place["kind"]>([
   "songs",
   "albums",
@@ -131,18 +167,17 @@ export function moveRows<T>(items: T[], positions: number[], target: number): T[
 export function MusicPanel({ userId, onOpenFiles }: Props) {
   const [library, setLibrary] = useState<MusicLibrary>();
   const [status, setStatus] = useState<MusicStatus>();
-  const [favorites, setFavorites] = useState<Favorite[]>([]);
-  const [recent, setRecent] = useState<PlayRecord[]>([]);
-  const [playlists, setPlaylists] = useState<Playlist[]>([]);
   const [sources, setSourcesState] = useState<MusicSources>();
   const [loadFailure, setLoadFailure] = useState("");
   const [loadAttempt, setLoadAttempt] = useState(0);
   const [scanStartFailed, setScanStartFailed] = useState(false);
   const catalogScope = useRef(0);
+  const recentScope = useRef(0);
   const [previousSourceVersion, setPreviousSourceVersion] = useState<number>();
   useLayoutEffect(
     () => () => {
       catalogScope.current += 1;
+      recentScope.current += 1;
     },
     [userId],
   );
@@ -196,12 +231,9 @@ export function MusicPanel({ userId, onOpenFiles }: Props) {
     const controller = new AbortController();
     const { signal } = controller;
     void readMusicWindow(signal).then(
-      ([tracks, favoriteItems, plays, lists, folders]) => {
+      ([tracks, folders]) => {
         if (signal.aborted) return;
         setLibrary(tracks);
-        setFavorites(favoriteItems);
-        setRecent(plays);
-        setPlaylists(lists);
         setSourcesState(folders);
         startScan(signal);
       },
@@ -217,6 +249,13 @@ export function MusicPanel({ userId, onOpenFiles }: Props) {
   const scanning = status?.scan.state === "scanning";
   const shown = useWindowShown(appRef);
   const [client] = useState(() => new QueryClient({ defaultOptions: { queries: { retry: false, gcTime: 0 } } }));
+  const favoriteRead = useOptionalCollection(client, userId, "favorites", listFavorites);
+  const recentRead = useOptionalCollection(client, userId, "recent", listRecent);
+  const playlistRead = useOptionalCollection(client, userId, "playlists", listPlaylists);
+  const { items: favorites, change: setFavorites, ready: favoritesReady } = favoriteRead;
+  const { items: recent, change: setRecent, ready: recentReady } = recentRead;
+  const { items: playlists, change: setPlaylists, ready: playlistsReady } = playlistRead;
+
   useEffect(() => {
     client.mount();
     return () => client.unmount();
@@ -284,17 +323,44 @@ export function MusicPanel({ userId, onOpenFiles }: Props) {
       : undefined;
   const retryCatalog = () => void catalog.refetch();
 
-  const onPlayed = useCallback((trackId: string) => {
-    setRecent((current) => [
-      {
-        trackId,
-        playedAt: new Date().toISOString(),
-        plays: (current.find((play) => play.trackId === trackId)?.plays ?? 0) + 1,
-      },
-      ...current.filter((play) => play.trackId !== trackId),
-    ]);
-    recordPlay(trackId).catch(() => undefined);
-  }, []);
+  const { key: recentKey, readVersion: recentReadVersion } = recentRead;
+  const clearingHistory = useRef<{ scope: number } | undefined>(undefined);
+  const onPlayed = useCallback(
+    (trackId: string) => {
+      const filter = { queryKey: recentKey, exact: true } as const;
+      const owner = client.getQueryCache().find(filter);
+      const overlapping = owner?.state.fetchStatus === "fetching";
+      const requestedAt = recentReadVersion();
+      const sessionCurrent = watchSession();
+      const scope = recentScope.current;
+      const ownsRead = () =>
+        sessionCurrent() &&
+        scope === recentScope.current &&
+        owner?.isActive() &&
+        client.getQueryCache().find(filter) === owner;
+      setRecent((current) => [
+        {
+          trackId,
+          playedAt: new Date().toISOString(),
+          plays: (current.find((play) => play.trackId === trackId)?.plays ?? 0) + 1,
+        },
+        ...current.filter((play) => play.trackId !== trackId),
+      ]);
+      void recordPlay(trackId)
+        .then(async (confirmed) => {
+          // An unconfirmed play or a read begun before its receipt needs
+          // reconciliation, never a repeated write.
+          if (!ownsRead()) return;
+          if (confirmed && !overlapping && recentReadVersion() === requestedAt) return;
+          await client.cancelQueries(filter);
+          if (ownsRead()) {
+            await client.refetchQueries({ ...filter, type: "active" }, { cancelRefetch: false });
+          }
+        })
+        .catch(() => undefined);
+    },
+    [client, recentKey, recentReadVersion, setRecent],
+  );
   const onError = useCallback(
     (track: Track) => {
       toast({
@@ -322,6 +388,7 @@ export function MusicPanel({ userId, onOpenFiles }: Props) {
   });
   const toggleFavorite = useCallback(
     (trackId: string) => {
+      if (!favoritesReady) return;
       const on = !favoritesRef.current.has(trackId);
       favoritesRef.current = new Set(favoritesRef.current);
       if (on) favoritesRef.current.add(trackId);
@@ -340,7 +407,7 @@ export function MusicPanel({ userId, onOpenFiles }: Props) {
         toast({ tone: "error", text: messageOf(caught) });
       });
     },
-    [toast],
+    [favoritesReady, setFavorites, toast],
   );
 
   const open = useCallback((next: Place) => {
@@ -353,12 +420,16 @@ export function MusicPanel({ userId, onOpenFiles }: Props) {
   }, []);
   const back = () => setHistory((current) => (current.length > 1 ? current.slice(0, -1) : current));
 
-  const replacePlaylist = (list: Playlist) =>
-    setPlaylists((current) => current.map((item) => (item.id === list.id ? list : item)));
+  const replacePlaylist = useCallback(
+    (list: Playlist) => setPlaylists((current) => current.map((item) => (item.id === list.id ? list : item))),
+    [setPlaylists],
+  );
   const createPlaylistFlow = useCallback(
     async (ids: string[] = []) => {
+      if (!playlistsReady) return;
+      const scope = catalogScope.current;
       const name = await prompt({ title: "新建歌单", label: "歌单名称", confirm: "创建", maxLength: 80 });
-      if (!name) return;
+      if (!name || scope !== catalogScope.current) return;
       try {
         const list = await createPlaylist(name, ids);
         setPlaylists((current) => [...current, list]);
@@ -371,11 +442,11 @@ export function MusicPanel({ userId, onOpenFiles }: Props) {
         toast({ tone: "error", text: messageOf(caught) });
       }
     },
-    [open, prompt, toast],
+    [open, playlistsReady, prompt, setPlaylists, toast],
   );
   const addToPlaylistFlow = useCallback(
     (playlistId: string | undefined, ids: string[]) => {
-      if (!ids.length) return;
+      if (!playlistsReady || !ids.length) return;
       if (!playlistId) {
         void createPlaylistFlow(ids);
         return;
@@ -388,7 +459,7 @@ export function MusicPanel({ userId, onOpenFiles }: Props) {
         (caught: unknown) => toast({ tone: "error", text: messageOf(caught) }),
       );
     },
-    [createPlaylistFlow, toast],
+    [createPlaylistFlow, playlistsReady, replacePlaylist, toast],
   );
   const changePlaylist = (list: Playlist, trackIds: string[]) => {
     replacePlaylist({ ...list, trackIds });
@@ -443,6 +514,19 @@ export function MusicPanel({ userId, onOpenFiles }: Props) {
   };
 
   const clearHistory = async () => {
+    if (!recentReady) return;
+    const scope = recentScope.current;
+    const catalog = catalogScope.current;
+    if (clearingHistory.current?.scope === scope) return;
+    const filter = { queryKey: recentKey, exact: true } as const;
+    const owner = client.getQueryCache().find(filter);
+    const sessionCurrent = watchSession();
+    const ownsRead = () =>
+      sessionCurrent() &&
+      recentScope.current === scope &&
+      owner?.isActive() &&
+      client.getQueryCache().find(filter) === owner;
+    if (!ownsRead()) return;
     const ok = await confirm({
       title: "清空播放记录",
       message: "最近播放的列表会被清空，不影响歌曲和收藏。",
@@ -450,10 +534,38 @@ export function MusicPanel({ userId, onOpenFiles }: Props) {
       danger: true,
     });
     if (!ok) return;
-    clearRecent().then(
-      () => setRecent([]),
-      (caught: unknown) => toast({ tone: "error", text: messageOf(caught) }),
-    );
+    if (catalog !== catalogScope.current) return;
+    if (!ownsRead() || clearingHistory.current?.scope === scope) return;
+    const clear = { scope };
+    clearingHistory.current = clear;
+    const refreshHistory = async (confirmed: boolean) => {
+      try {
+        if (!ownsRead()) return;
+        await client.cancelQueries(filter);
+        if (!ownsRead()) return;
+        await client.refetchQueries({ ...filter, type: "active" }, { cancelRefetch: false, throwOnError: true });
+      } catch {
+        if (ownsRead()) {
+          toast({
+            tone: "error",
+            text: confirmed ? "清空请求已完成，但未能读取最新播放记录。" : "清空结果未确认，也未能读取最新播放记录。",
+            action: { label: "重新读取", run: () => void refreshHistory(confirmed) },
+          });
+        }
+      }
+    };
+    try {
+      const confirmed = await clearRecent();
+      if (!ownsRead()) return;
+      if (!confirmed) toast({ tone: "error", text: "未收到清空确认，正在读取最新播放记录。" });
+      // DELETE and a play may commit in either order. Read the authoritative
+      // list; a later play receipt already reconciles reads that it overlaps.
+      await refreshHistory(confirmed);
+    } catch (caught) {
+      if (ownsRead()) toast({ tone: "error", text: messageOf(caught) });
+    } finally {
+      if (clearingHistory.current === clear) clearingHistory.current = undefined;
+    }
   };
 
   const saveSources = async (custom: boolean, items: Array<{ spaceId: string; folderId?: string }>) => {
@@ -503,6 +615,8 @@ export function MusicPanel({ userId, onOpenFiles }: Props) {
       index,
       player,
       favorites: favoriteSet,
+      favoritesReady,
+      playlistsReady,
       playlists,
       open,
       toggleFavorite,
@@ -512,7 +626,7 @@ export function MusicPanel({ userId, onOpenFiles }: Props) {
         setMenu({ x: point.clientX - (box?.left ?? 0), y: point.clientY - (box?.top ?? 0), target });
       },
     }),
-    [index, player, favoriteSet, playlists, open, toggleFavorite, addToPlaylistFlow],
+    [index, player, favoriteSet, favoritesReady, playlistsReady, playlists, open, toggleFavorite, addToPlaylistFlow],
   );
 
   const onKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
@@ -588,6 +702,22 @@ export function MusicPanel({ userId, onOpenFiles }: Props) {
           </button>
         )}
       </div>
+    );
+  } else if (place.kind === "recent" && !recentReady) {
+    content = (
+      <UnavailableCollection
+        label="最近播放"
+        failed={recentRead.isError && !recentRead.isFetching}
+        retry={() => void recentRead.refetch({ cancelRefetch: false })}
+      />
+    );
+  } else if (place.kind === "favorites" && !favoritesReady) {
+    content = (
+      <UnavailableCollection
+        label="收藏"
+        failed={favoriteRead.isError && !favoriteRead.isFetching}
+        retry={() => void favoriteRead.refetch({ cancelRefetch: false })}
+      />
     );
   } else if (!library.items.length && catalogRefresh && place.kind !== "playlist") {
     content = (
@@ -695,6 +825,15 @@ export function MusicPanel({ userId, onOpenFiles }: Props) {
           counts={counts}
           onPlace={open}
           onQuery={setQuery}
+          playlistUnavailable={
+            !playlistsReady && (
+              <UnavailableCollection
+                label="歌单"
+                failed={playlistRead.isError && !playlistRead.isFetching}
+                retry={() => void playlistRead.refetch({ cancelRefetch: false })}
+              />
+            )
+          }
           onCreatePlaylist={(ids) => void createPlaylistFlow(ids)}
           onRescan={rescan}
           onSources={() => setSourcesOpen(true)}
@@ -792,5 +931,18 @@ function TrackInfo({ track, sources, onClose }: { track: Track; sources?: MusicS
         </div>
       </div>
     </div>
+  );
+}
+
+function UnavailableCollection({ label, failed, retry }: { label: string; failed: boolean; retry: () => void }) {
+  return failed ? (
+    <div>
+      <p role="status">暂未读取到{label}</p>
+      <button type="button" onClick={retry}>
+        重试读取{label}
+      </button>
+    </div>
+  ) : (
+    <p role="status">正在读取{label}</p>
   );
 }
