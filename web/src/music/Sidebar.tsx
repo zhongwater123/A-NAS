@@ -13,10 +13,10 @@ import {
   Tags,
   X,
 } from "lucide-react";
-import { DragEvent, ReactNode, RefObject, useState } from "react";
+import { DragEvent, ReactNode, RefObject, useMemo, useState } from "react";
 
 import { errorCodeText } from "../api/errorMessages";
-import type { MusicStatus } from "./api";
+import type { MusicStatus, Track } from "./api";
 import { carriesTracks, Mosaic, type Place, readDrag, useMusic } from "./context";
 import styles from "./music.module.css";
 import { playlistCovers } from "./views";
@@ -147,9 +147,7 @@ export function Sidebar({
                 onDrop={(ids) => music.addToPlaylist(playlist.id, ids)}
                 onClick={() => onPlace({ kind: "playlist", id: playlist.id })}
               >
-                <span className={styles.muNavThumb}>
-                  <Mosaic coverIds={playlistCovers(playlist, music.index)} name={playlist.name} />
-                </span>
+                <PlaylistThumb trackIds={playlist.trackIds} tracks={music.index.byId} name={playlist.name} />
                 <span>{playlist.name}</span>
                 <small>{playlist.trackIds.length || ""}</small>
               </DropLink>
@@ -179,6 +177,25 @@ export function Sidebar({
         onSources={onSources}
       />
     </nav>
+  );
+}
+
+// The player can change without changing artwork. Only the edited playlist
+// or a new library index needs to look up its tracks again.
+function PlaylistThumb({
+  trackIds,
+  tracks,
+  name,
+}: {
+  trackIds: readonly string[];
+  tracks: ReadonlyMap<string, Track>;
+  name: string;
+}) {
+  const covers = useMemo(() => playlistCovers(trackIds, tracks), [trackIds, tracks]);
+  return (
+    <span className={styles.muNavThumb}>
+      <Mosaic coverIds={covers} name={name} />
+    </span>
   );
 }
 
