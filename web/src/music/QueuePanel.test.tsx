@@ -24,6 +24,7 @@ it("only repaints the old and new drop targets and preserves absolute queue posi
     queue: ["a", "a", "a", "missing", "a"],
     current: a,
     index: 1,
+    queueTraversal: 0,
     jump: vi.fn(),
     remove: vi.fn(),
     move: vi.fn(),
@@ -52,9 +53,10 @@ it("only repaints the old and new drop targets and preserves absolute queue posi
   expect(duplicate).toHaveClass(styles.dropBefore);
   expect(count.covers).toBeLessThanOrEqual(3);
   fireEvent.drop(duplicate, { dataTransfer: reorder });
-  expect(player.move).toHaveBeenLastCalledWith(2, 4);
+  expect(player.move).toHaveBeenLastCalledWith(2, 4, player.queue, 0);
+  fireEvent.dragStart(first, { dataTransfer: reorder });
   fireEvent.drop(getByRole("complementary"), { dataTransfer: reorder });
-  expect(player.move).toHaveBeenLastCalledWith(2, 5);
+  expect(player.move).toHaveBeenLastCalledWith(2, 5, player.queue, 0);
   fireEvent.click(within(duplicate).getByRole("button", { name: "播放 Alpha" }));
   expect(player.jump).toHaveBeenCalledWith(4);
   fireEvent.click(within(missing).getByRole("button", { name: "从队列移除 歌曲" }));

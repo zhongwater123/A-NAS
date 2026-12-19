@@ -18,6 +18,7 @@ interface QueueState {
   // Track IDs in playing order; a track may appear more than once.
   queue: string[];
   index: number;
+  queueTraversal?: number;
   // The order before shuffling, restored when shuffle is turned off.
   original?: string[];
   shuffle: boolean;
@@ -87,7 +88,8 @@ export interface Player {
   seek: (seconds: number) => void;
   jump: (index: number) => void;
   remove: (index: number) => void;
-  move: (from: number, to: number) => void;
+  move: (from: number, to: number, queue: string[], traversal: number) => void;
+  queueTraversal: number;
   clearUpcoming: () => void;
   setVolume: (volume: number) => void;
   toggleMute: () => void;
@@ -126,9 +128,17 @@ function load(key: string): Saved | undefined {
 // the music window, so playback continues while the window is minimized.
 export function usePlayer({ storageKey, tracks, ready, onPlayed, onError }: Options): Player {
   const saved = useMemo(() => load(storageKey), [storageKey]);
-  const [state, setState] = useState<QueueState>(() =>
-    saved ? { ...initialQueue, ...saved, queue: saved.queue, index: saved.index } : initialQueue,
+  const [state, setQueueState] = useState<QueueState>(() =>
+    saved ? { ...initialQueue, ...saved, queue: saved.queue, index: saved.index, queueTraversal: 0 } : initialQueue,
   );
+  const setState = useCallback((update: QueueState | ((value: QueueState) => QueueState)) => {
+    setQueueState((value) => {
+      const next = typeof update === "function" ? update(value) : update;
+      if (next === value) return value;
+      const traversal = (value.queueTraversal ?? 0) + Number(next.queue !== value.queue || next.index < value.index);
+      return { ...next, queueTraversal: traversal };
+    });
+  }, []);
   const [playing, setPlaying] = useState(false);
   const [loading, setLoading] = useState(false);
   const time = useMemo(() => new TimeStore(), []);
@@ -174,7 +184,7 @@ export function usePlayer({ storageKey, tracks, ready, onPlayed, onError }: Opti
         original: value.original?.filter((id) => tracks.has(id)),
       };
     });
-  }, [ready, tracks]);
+  }, [ready, setState, tracks]);
 
   const start = useCallback(() => {
     wantPlay.current = true;
@@ -263,7 +273,7 @@ export function usePlayer({ storageKey, tracks, ready, onPlayed, onError }: Opti
     try {
       window.localStorage.setItem(
         storageKey,
-        JSON.stringify({ ...stateRef.current, position: positionNow() || resumeAt.current }),
+        JSON.stringify({ ...stateRef.current, queueTraversal: undefined, position: positionNow() || resumeAt.current }),
       );
     } catch {
       /* storage is optional */
@@ -273,14 +283,17 @@ export function usePlayer({ storageKey, tracks, ready, onPlayed, onError }: Opti
     save();
   }, [state, save]);
 
-  const go = useCallback((index: number, play = true) => {
-    // Any choice of a song stands: the failed one is no longer waiting to be skipped.
-    window.clearTimeout(skip.current);
-    wantPlay.current = play;
-    resumeAt.current = 0;
-    setGeneration((value) => value + 1);
-    setState((value) => ({ ...value, index }));
-  }, []);
+  const go = useCallback(
+    (index: number, play = true) => {
+      // Any choice of a song stands: the failed one is no longer waiting to be skipped.
+      window.clearTimeout(skip.current);
+      wantPlay.current = play;
+      resumeAt.current = 0;
+      setGeneration((value) => value + 1);
+      setState((value) => ({ ...value, index }));
+    },
+    [setState],
+  );
 
   const next = useCallback(
     (automatic = false) => {
@@ -467,7 +480,7 @@ export function usePlayer({ storageKey, tracks, ready, onPlayed, onError }: Opti
       );
       go(stateRef.current.shuffle ? 0 : first);
     },
-    [go],
+    [go, setState],
   );
 
   const playShuffled = useCallback(
@@ -476,7 +489,7 @@ export function usePlayer({ storageKey, tracks, ready, onPlayed, onError }: Opti
       setState((value) => ({ ...value, shuffle: true, queue: shuffled(ids), original: ids, index: 0 }));
       go(0);
     },
-    [go],
+    [go, setState],
   );
 
   const insert = useCallback(
@@ -492,7 +505,7 @@ export function usePlayer({ storageKey, tracks, ready, onPlayed, onError }: Opti
       });
       if (wasEmpty) go(0);
     },
-    [go],
+    [go, setState],
   );
 
   const jump = useCallback((index: number) => go(index), [go]);
@@ -524,24 +537,31 @@ export function usePlayer({ storageKey, tracks, ready, onPlayed, onError }: Opti
       }
       setState({ ...value, queue, original, index: index < value.index ? value.index - 1 : value.index });
     },
-    [media, go],
+    [media, go, setState],
   );
 
   const move = useCallback(
-    (from: number, to: number) =>
+    (from: number, to: number, queueAtDrag: string[], traversal: number) =>
       setState((value) => {
-        if (from === to || from < 0 || from >= value.queue.length) return value;
+        if (value.queue !== queueAtDrag || (value.queueTraversal ?? 0) !== traversal) return value;
+        // A queued track can start playing while its upcoming row is being dragged.
+        if (
+          !Number.isSafeInteger(from) ||
+          !Number.isSafeInteger(to) ||
+          from <= value.index ||
+          from >= value.queue.length ||
+          to <= value.index
+        ) {
+          return value;
+        }
+        const target = Math.min(value.queue.length - 1, to > from ? to - 1 : to);
+        if (target === from) return value;
         const queue = [...value.queue];
         const [id] = queue.splice(from, 1);
-        const target = Math.max(0, Math.min(queue.length, to > from ? to - 1 : to));
         queue.splice(target, 0, id);
-        let index = value.index;
-        if (from === value.index) index = target;
-        else if (from < value.index && target >= value.index) index -= 1;
-        else if (from > value.index && target <= value.index) index += 1;
-        return { ...value, queue, index };
+        return { ...value, queue };
       }),
-    [],
+    [setState],
   );
 
   const clearUpcoming = useCallback(
@@ -562,7 +582,7 @@ export function usePlayer({ storageKey, tracks, ready, onPlayed, onError }: Opti
         }
         return { ...value, queue, original };
       }),
-    [],
+    [setState],
   );
 
   const toggleShuffle = useCallback(
@@ -589,7 +609,7 @@ export function usePlayer({ storageKey, tracks, ready, onPlayed, onError }: Opti
           index: Math.max(0, index),
         };
       }),
-    [],
+    [setState],
   );
 
   const cycleRepeat = useCallback(
@@ -598,12 +618,12 @@ export function usePlayer({ storageKey, tracks, ready, onPlayed, onError }: Opti
         ...value,
         repeat: value.repeat === "off" ? "all" : value.repeat === "all" ? "one" : "off",
       })),
-    [],
+    [setState],
   );
   const setVolume = useCallback(
     (volume: number) =>
       setState((value) => ({ ...value, volume: Math.min(1, Math.max(0, volume)), muted: volume <= 0 })),
-    [],
+    [setState],
   );
   const toggleMute = useCallback(
     () =>
@@ -612,7 +632,7 @@ export function usePlayer({ storageKey, tracks, ready, onPlayed, onError }: Opti
         muted: !value.muted,
         volume: value.muted && value.volume === 0 ? 0.5 : value.volume,
       })),
-    [],
+    [setState],
   );
 
   // Media keys, headset buttons and the system media panel.
@@ -669,6 +689,7 @@ export function usePlayer({ storageKey, tracks, ready, onPlayed, onError }: Opti
 
   return {
     queue: state.queue,
+    queueTraversal: state.queueTraversal ?? 0,
     index: state.index,
     current,
     playing,

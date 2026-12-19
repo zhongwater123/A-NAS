@@ -1,5 +1,5 @@
 import { GripVertical, ListMusic, X } from "lucide-react";
-import { DragEvent, memo, useCallback, useMemo, useState } from "react";
+import { DragEvent, memo, useCallback, useMemo, useRef, useState } from "react";
 
 import type { Track } from "./api";
 import { Cover, carriesTracks, Equalizer, readDrag, useMusic } from "./context";
@@ -15,6 +15,8 @@ const QueueRow = memo(function QueueRow({
   position,
   track,
   target,
+  onStart,
+  onEnd,
   onTarget,
   onDrop,
   jump,
@@ -23,6 +25,8 @@ const QueueRow = memo(function QueueRow({
   position: number;
   track?: Track;
   target: boolean;
+  onStart: (position: number) => void;
+  onEnd: () => void;
   onTarget: (position: number) => void;
   onDrop: (event: DragEvent, position: number) => void;
   jump: (position: number) => void;
@@ -33,9 +37,11 @@ const QueueRow = memo(function QueueRow({
       className={`${styles.muQueueItem}${target ? ` ${styles.dropBefore}` : ""}`}
       draggable
       onDragStart={(event) => {
+        onStart(position);
         event.dataTransfer.effectAllowed = "move";
         event.dataTransfer.setData(queueDrag, String(position));
       }}
+      onDragEnd={onEnd}
       onDragOver={(event) => {
         if (accepts(event)) {
           event.preventDefault();
@@ -82,7 +88,17 @@ export function QueuePanel({ onClose }: { onClose: () => void }) {
   const { player, index } = music;
   const [dropAt, setDropAt] = useState<number>();
   const [over, setOver] = useState(false);
-  const { queue, index: currentIndex, move, enqueue } = player;
+  const { queue, index: currentIndex, move, enqueue, queueTraversal } = player;
+  const drag = useRef<{ from: number; queue: string[]; traversal: number } | undefined>(undefined);
+  const onStart = useCallback(
+    (from: number) => {
+      drag.current = { from, queue, traversal: queueTraversal };
+    },
+    [queue, queueTraversal],
+  );
+  const onEnd = useCallback(() => {
+    drag.current = undefined;
+  }, []);
   const upcoming = useMemo(() => {
     const start = currentIndex + 1;
     return queue.slice(start).map((id, offset) => ({
@@ -100,13 +116,17 @@ export function QueuePanel({ onClose }: { onClose: () => void }) {
       setOver(false);
       const from = event.dataTransfer.getData(queueDrag);
       if (from !== "") {
-        if (at !== undefined) move(Number(from), at);
+        const source = drag.current;
+        onEnd();
+        if (at !== undefined && source && source.from === Number(from)) {
+          move(source.from, at, source.queue, source.traversal);
+        }
         return;
       }
       const payload = readDrag(event.dataTransfer);
       if (payload) enqueue(payload.ids);
     },
-    [move, enqueue],
+    [move, enqueue, onEnd],
   );
 
   return (
@@ -159,6 +179,8 @@ export function QueuePanel({ onClose }: { onClose: () => void }) {
             position={position}
             track={track}
             target={dropAt === position}
+            onStart={onStart}
+            onEnd={onEnd}
             onTarget={setDropAt}
             onDrop={onDrop}
             jump={player.jump}
