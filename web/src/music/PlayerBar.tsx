@@ -16,7 +16,7 @@ import {
   Volume2,
   VolumeX,
 } from "lucide-react";
-import { KeyboardEvent, PointerEvent, useRef, useState } from "react";
+import { KeyboardEvent, PointerEvent, useLayoutEffect, useRef, useState } from "react";
 
 import { Cover, useMusic } from "./context";
 import { artistKey, artistsOf, formatDuration } from "./library";
@@ -33,6 +33,8 @@ interface SliderProps {
   onChange: (value: number) => void;
   // Seeking applies on release, so dragging does not reload audio each step.
   commitOnRelease?: boolean;
+  // A release must not apply to a different item than the press did.
+  dragScope?: string;
   className?: string;
 }
 
@@ -46,10 +48,20 @@ export function Slider({
   format,
   onChange,
   commitOnRelease,
+  dragScope,
   className = "",
 }: SliderProps) {
   const track = useRef<HTMLDivElement>(null);
-  const [dragging, setDragging] = useState<number>();
+  const gesture = useRef<{ pointerId: number; scope?: string }>(undefined);
+  const [preview, setPreview] = useState<{ value: number; scope?: string }>();
+  const dragging = preview?.scope === dragScope ? preview?.value : undefined;
+  useLayoutEffect(() => {
+    const previous = gesture.current;
+    if (!previous || previous.scope === dragScope) return;
+    gesture.current = undefined;
+    const target = track.current;
+    if (target?.hasPointerCapture(previous.pointerId)) target.releasePointerCapture(previous.pointerId);
+  }, [dragScope]);
   const shown = dragging ?? value;
   const fraction = max > 0 ? Math.min(1, Math.max(0, shown / max)) : 0;
   const at = (event: PointerEvent) => {
@@ -57,25 +69,34 @@ export function Slider({
     return Math.min(1, Math.max(0, (event.clientX - box.left) / box.width)) * max;
   };
   const down = (event: PointerEvent<HTMLDivElement>) => {
-    if (max <= 0 || event.button !== 0) return;
+    if (max <= 0 || event.button !== 0 || gesture.current) return;
     event.currentTarget.setPointerCapture(event.pointerId);
+    gesture.current = { pointerId: event.pointerId, scope: dragScope };
     const next = at(event);
-    if (commitOnRelease) setDragging(next);
+    if (commitOnRelease) setPreview({ value: next, scope: dragScope });
     else onChange(next);
   };
+  const owns = (event: PointerEvent<HTMLDivElement>) =>
+    gesture.current?.pointerId === event.pointerId &&
+    gesture.current.scope === dragScope &&
+    event.currentTarget.hasPointerCapture(event.pointerId);
   const move = (event: PointerEvent<HTMLDivElement>) => {
-    if (!event.currentTarget.hasPointerCapture(event.pointerId)) return;
+    if (!owns(event)) return;
     const next = at(event);
-    if (commitOnRelease) setDragging(next);
+    if (commitOnRelease) setPreview({ value: next, scope: dragScope });
     else onChange(next);
+  };
+  const end = (event: PointerEvent<HTMLDivElement>) => {
+    if (gesture.current?.pointerId !== event.pointerId) return;
+    gesture.current = undefined;
+    const target = event.currentTarget;
+    if (target.hasPointerCapture(event.pointerId)) target.releasePointerCapture(event.pointerId);
+    setPreview(undefined);
   };
   const up = (event: PointerEvent<HTMLDivElement>) => {
-    if (!event.currentTarget.hasPointerCapture(event.pointerId)) return;
-    event.currentTarget.releasePointerCapture(event.pointerId);
-    if (commitOnRelease) {
-      onChange(at(event));
-      setDragging(undefined);
-    }
+    const commit = commitOnRelease && owns(event);
+    end(event);
+    if (commit) onChange(at(event));
   };
   const key = (event: KeyboardEvent) => {
     const delta = {
@@ -105,7 +126,10 @@ export function Slider({
       onPointerDown={down}
       onPointerMove={move}
       onPointerUp={up}
-      onPointerCancel={() => setDragging(undefined)}
+      onPointerCancel={end}
+      onLostPointerCapture={(event) => {
+        if (!event.currentTarget.hasPointerCapture(event.pointerId)) end(event);
+      }}
       onKeyDown={key}
     >
       <span className={styles.muSliderRail}>
@@ -133,6 +157,7 @@ function Progress() {
         buffered={time.buffered}
         step={5}
         commitOnRelease
+        dragScope={player.playbackSelection}
         format={(value) => formatDuration(value * 1000)}
         onChange={(value) => player.seek(value)}
       />
