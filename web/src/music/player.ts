@@ -70,6 +70,8 @@ export interface Player {
   queue: string[];
   index: number;
   current?: Track;
+  // Identifies a selected playback occurrence, not its position in the queue.
+  playbackSelection: string;
   playing: boolean;
   loading: boolean;
   shuffle: boolean;
@@ -239,8 +241,10 @@ export function usePlayer({ storageKey, tracks, ready, onPlayed, onError }: Opti
     (seconds: number) => {
       const target = Math.max(0, seconds);
       const id = loaded.current?.id;
+      // Before a source loads, there is nothing to seek. Preserve its saved position.
+      if (!id) return;
       const audio = media();
-      if (id && decoding()) {
+      if (decoding()) {
         const playing = !audio.paused;
         offset.current = target;
         audio.src = streamURL(id, target);
@@ -695,6 +699,7 @@ export function usePlayer({ storageKey, tracks, ready, onPlayed, onError }: Opti
     queue: state.queue,
     index: state.index,
     current,
+    playbackSelection: `${generation}:${currentId ?? ""}`,
     playing,
     loading,
     shuffle: state.shuffle,
