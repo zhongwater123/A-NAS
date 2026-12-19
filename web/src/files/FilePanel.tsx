@@ -256,10 +256,13 @@ export function FilePanel({
       window.removeEventListener("resize", close);
     };
   }, [contextMenu]);
-  // A dialog, the viewer or the menu takes the focus with it to the page when
+  const selectedSpace = spaces.find((space) => space.id === spaceID);
+  const viewing = selectedSpace?.viewing;
+  const creatingFolder = creatingDirectory && !viewing;
+  // A form, dialog, viewer or menu takes the focus with it to the page when
   // it goes; the list takes it back, so the keys go on working, as in the
   // trash. Focus that went somewhere else, such as another window, stays there.
-  const overlay = Boolean(contextMenu || pendingDelete || renaming || viewingID || versionsOf);
+  const overlay = Boolean(creatingFolder || contextMenu || pendingDelete || renaming || viewingID || versionsOf);
   useEffect(() => {
     // The list stays mounted under every dialog, so this is the one to focus.
     const list = listRef.current;
@@ -270,8 +273,6 @@ export function FilePanel({
     };
   }, [overlay]);
 
-  const selectedSpace = spaces.find((space) => space.id === spaceID);
-  const viewing = selectedSpace?.viewing;
   const showResources = selectedSpace?.kind === "private" && !viewing && trail.length === 0;
   const opens = touchScreen() ? "点按" : "双击";
   const browserItems = useMemo(
@@ -924,11 +925,18 @@ export function FilePanel({
           </div>
         )}
 
-        {creatingDirectory && !viewing && (
+        {creatingFolder && (
           <form
             className={styles.fileCreateForm}
             aria-label="新建文件夹"
             onSubmit={(event) => void makeDirectory(event)}
+            onKeyDown={(event) => {
+              if (event.key !== "Escape") return;
+              event.stopPropagation();
+              if (event.nativeEvent.isComposing) return;
+              event.preventDefault();
+              if (!activity) setCreatingDirectory(false);
+            }}
           >
             <FolderPlus />
             <input autoFocus name="name" aria-label="新文件夹名称" placeholder="输入文件夹名称" required />
