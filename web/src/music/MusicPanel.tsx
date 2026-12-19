@@ -11,6 +11,7 @@ import {
   useState,
 } from "react";
 
+import { watchSession } from "../api/client";
 import { errorText } from "../api/errorMessages";
 import { formatBytes } from "../lib/bytes";
 import { spaceLabel } from "../lib/spaces";
@@ -171,10 +172,12 @@ export function MusicPanel({ userId, onOpenFiles }: Props) {
   const [loadAttempt, setLoadAttempt] = useState(0);
   const [scanStartFailed, setScanStartFailed] = useState(false);
   const catalogScope = useRef(0);
+  const recentScope = useRef(0);
   const [previousSourceVersion, setPreviousSourceVersion] = useState<number>();
   useLayoutEffect(
     () => () => {
       catalogScope.current += 1;
+      recentScope.current += 1;
     },
     [userId],
   );
@@ -321,12 +324,20 @@ export function MusicPanel({ userId, onOpenFiles }: Props) {
   const retryCatalog = () => void catalog.refetch();
 
   const { key: recentKey, readVersion: recentReadVersion } = recentRead;
+  const clearingHistory = useRef<{ scope: number } | undefined>(undefined);
   const onPlayed = useCallback(
     (trackId: string) => {
       const filter = { queryKey: recentKey, exact: true } as const;
       const owner = client.getQueryCache().find(filter);
       const overlapping = owner?.state.fetchStatus === "fetching";
       const requestedAt = recentReadVersion();
+      const sessionCurrent = watchSession();
+      const scope = recentScope.current;
+      const ownsRead = () =>
+        sessionCurrent() &&
+        scope === recentScope.current &&
+        owner?.isActive() &&
+        client.getQueryCache().find(filter) === owner;
       setRecent((current) => [
         {
           trackId,
@@ -336,13 +347,13 @@ export function MusicPanel({ userId, onOpenFiles }: Props) {
         ...current.filter((play) => play.trackId !== trackId),
       ]);
       void recordPlay(trackId)
-        .then(async () => {
-          // A read begun before the play receipt may have captured older history.
-          // Retire only this member's still-owned read, then reconcile once.
-          if (!owner?.isActive() || client.getQueryCache().find(filter) !== owner) return;
-          if (!overlapping && recentReadVersion() === requestedAt) return;
+        .then(async (confirmed) => {
+          // An unconfirmed play or a read begun before its receipt needs
+          // reconciliation, never a repeated write.
+          if (!ownsRead()) return;
+          if (confirmed && !overlapping && recentReadVersion() === requestedAt) return;
           await client.cancelQueries(filter);
-          if (owner.isActive() && client.getQueryCache().find(filter) === owner) {
+          if (ownsRead()) {
             await client.refetchQueries({ ...filter, type: "active" }, { cancelRefetch: false });
           }
         })
@@ -504,7 +515,18 @@ export function MusicPanel({ userId, onOpenFiles }: Props) {
 
   const clearHistory = async () => {
     if (!recentReady) return;
-    const scope = catalogScope.current;
+    const scope = recentScope.current;
+    const catalog = catalogScope.current;
+    if (clearingHistory.current?.scope === scope) return;
+    const filter = { queryKey: recentKey, exact: true } as const;
+    const owner = client.getQueryCache().find(filter);
+    const sessionCurrent = watchSession();
+    const ownsRead = () =>
+      sessionCurrent() &&
+      recentScope.current === scope &&
+      owner?.isActive() &&
+      client.getQueryCache().find(filter) === owner;
+    if (!ownsRead()) return;
     const ok = await confirm({
       title: "清空播放记录",
       message: "最近播放的列表会被清空，不影响歌曲和收藏。",
@@ -512,11 +534,38 @@ export function MusicPanel({ userId, onOpenFiles }: Props) {
       danger: true,
     });
     if (!ok) return;
-    if (scope !== catalogScope.current) return;
-    clearRecent().then(
-      () => setRecent([]),
-      (caught: unknown) => toast({ tone: "error", text: messageOf(caught) }),
-    );
+    if (catalog !== catalogScope.current) return;
+    if (!ownsRead() || clearingHistory.current?.scope === scope) return;
+    const clear = { scope };
+    clearingHistory.current = clear;
+    const refreshHistory = async (confirmed: boolean) => {
+      try {
+        if (!ownsRead()) return;
+        await client.cancelQueries(filter);
+        if (!ownsRead()) return;
+        await client.refetchQueries({ ...filter, type: "active" }, { cancelRefetch: false, throwOnError: true });
+      } catch {
+        if (ownsRead()) {
+          toast({
+            tone: "error",
+            text: confirmed ? "清空请求已完成，但未能读取最新播放记录。" : "清空结果未确认，也未能读取最新播放记录。",
+            action: { label: "重新读取", run: () => void refreshHistory(confirmed) },
+          });
+        }
+      }
+    };
+    try {
+      const confirmed = await clearRecent();
+      if (!ownsRead()) return;
+      if (!confirmed) toast({ tone: "error", text: "未收到清空确认，正在读取最新播放记录。" });
+      // DELETE and a play may commit in either order. Read the authoritative
+      // list; a later play receipt already reconciles reads that it overlaps.
+      await refreshHistory(confirmed);
+    } catch (caught) {
+      if (ownsRead()) toast({ tone: "error", text: messageOf(caught) });
+    } finally {
+      if (clearingHistory.current === clear) clearingHistory.current = undefined;
+    }
   };
 
   const saveSources = async (custom: boolean, items: Array<{ spaceId: string; folderId?: string }>) => {

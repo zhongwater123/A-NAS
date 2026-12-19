@@ -44,8 +44,14 @@ export const setFavorite = (trackId: string, favorite: boolean) =>
 
 export const listRecent = async (signal?: AbortSignal) =>
   (await call(client.GET("/api/v1/music/recent", { signal }))).items;
-export const clearRecent = () => call(client.DELETE("/api/v1/music/recent"));
-export const recordPlay = (trackId: string) => call(client.POST("/api/v1/music/plays", { body: { trackId } }));
+// Other nominal success statuses do not confirm these no-content mutations.
+async function historyWrite(pending: Promise<{ data?: unknown; error?: unknown; response: Response }>) {
+  await call(pending);
+  return (await pending).response.status === 204;
+}
+
+export const clearRecent = () => historyWrite(client.DELETE("/api/v1/music/recent"));
+export const recordPlay = (trackId: string) => historyWrite(client.POST("/api/v1/music/plays", { body: { trackId } }));
 
 export const listPlaylists = async (signal?: AbortSignal) =>
   (await call(client.GET("/api/v1/music/playlists", { signal }))).items;
