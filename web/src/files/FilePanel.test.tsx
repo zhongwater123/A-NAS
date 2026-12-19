@@ -190,6 +190,94 @@ describe("file manager", () => {
     }
   });
 
+  it("cancels the inline folder form with Escape and returns focus to the file list", async () => {
+    serve({ spaces: [sharedSpace] });
+    const writes = fileWrites();
+    server.use(...writes.handlers);
+    renderFiles();
+    const user = userEvent.setup();
+    const list = await screen.findByRole("table", { name: "文件列表" });
+    await user.click(screen.getByRole("button", { name: "新建" }));
+    const input = screen.getByRole("textbox", { name: "新文件夹名称" });
+    expect(input).toHaveFocus();
+    await user.type(input, "旅行");
+    expect(fireEvent.keyDown(input, { key: "Escape", isComposing: true })).toBe(true);
+    expect(input).toHaveValue("旅行");
+    await user.keyboard("{Escape}");
+    expect(screen.queryByRole("textbox", { name: "新文件夹名称" })).toBeNull();
+    expect(writes.directories).toHaveLength(0);
+    expect(list.parentElement).toHaveFocus();
+    for (const name of ["创建", "取消"]) {
+      await user.click(screen.getByRole("button", { name: "新建" }));
+      const control = screen.getByRole("button", { name });
+      control.focus();
+      await user.keyboard("{Escape}");
+      expect(screen.queryByRole("textbox", { name: "新文件夹名称" })).toBeNull();
+      expect(writes.directories).toHaveLength(0);
+      expect(list.parentElement).toHaveFocus();
+    }
+  });
+
+  it.each([false, true])("restores list focus after folder creation when appropriate (%s)", async (outside) => {
+    serve({ spaces: [sharedSpace] });
+    let writes = 0;
+    let release = () => {};
+    const held = new Promise<void>((done) => {
+      release = done;
+    });
+    server.use(
+      http.post("/api/v1/spaces/{spaceId}/directories", async ({ request, response }) => {
+        const { name } = await request.json();
+        writes++;
+        await held;
+        return response(201).json(folder(name, { spaceId: sharedSpace.id }));
+      }),
+    );
+    renderFiles();
+    render(<button type="button">另一个窗口</button>);
+    const user = userEvent.setup();
+    const list = await screen.findByRole("table", { name: "文件列表" });
+    await user.click(screen.getByRole("button", { name: "新建" }));
+    const input = screen.getByRole("textbox", { name: "新文件夹名称" });
+    const other = screen.getByRole("button", { name: "另一个窗口" });
+    try {
+      await user.type(input, "旅行{Enter}");
+      await waitFor(() => expect(writes).toBe(1));
+      expect(fireEvent.keyDown(input, { key: "Escape" })).toBe(false);
+      expect(input).toBeInTheDocument();
+      expect(writes).toBe(1);
+      if (outside) await user.click(other);
+    } finally {
+      release();
+    }
+
+    await waitFor(() => expect(screen.queryByRole("textbox", { name: "新文件夹名称" })).toBeNull());
+    expect(outside ? other : list.parentElement).toHaveFocus();
+    expect(writes).toBe(1);
+  });
+
+  it("keeps the folder name and input focus when creation fails", async () => {
+    serve({ spaces: [sharedSpace] });
+    let writes = 0;
+    server.use(
+      http.post("/api/v1/spaces/{spaceId}/directories", ({ response }) => {
+        writes++;
+        return response.untyped(HttpResponse.json({ code: "request_failed" }, { status: 503 }));
+      }),
+    );
+    renderFiles();
+    const user = userEvent.setup();
+    await screen.findByRole("table", { name: "文件列表" });
+    await user.click(screen.getByRole("button", { name: "新建" }));
+    const input = screen.getByRole("textbox", { name: "新文件夹名称" });
+    await user.type(input, "旅行{Enter}");
+    await waitFor(() => expect(writes).toBe(1));
+    await waitFor(() => expect(screen.getByRole("button", { name: "创建" })).toBeEnabled());
+    expect(input).toHaveValue("旅行");
+    expect(input).toHaveFocus();
+    expect(writes).toBe(1);
+  });
+
   it("pins folders and preserves manual ordering across views and reopening without moving files", async () => {
     // The order is kept in this browser: no write is served, so one would
     // fail the test.
@@ -837,7 +925,7 @@ describe("ADR 0008 viewing in the file manager", () => {
     const user = userEvent.setup();
     renderFiles();
     expect(await screen.findByText("photo.jpg")).toBeTruthy();
-    expect(screen.getByRole("status").textContent).toContain("只读查看他人个人空间");
+    expect(screen.getByText(/正在只读查看他人个人空间/).closest('[role="status"]')).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "新建" }).hasAttribute("disabled")).toBe(true);
     expect(screen.getByRole("button", { name: "删除" }).hasAttribute("disabled")).toBe(true);
     await user.click(screen.getByRole("button", { name: "结束查看" }));
