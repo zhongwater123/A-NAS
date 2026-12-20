@@ -267,10 +267,10 @@ describe("生成设置", () => {
     }
   });
 
-  it("starts with landscape and lets the member choose portrait (M4-2)", async () => {
+  it("sets the aspect by the files until the member chooses one (M4-2)", async () => {
     await open();
     const aspect = screen.getByRole("region", { name: "比例" });
-    expect(within(aspect).getByText("手动选择")).toBeInTheDocument();
+    expect(within(aspect).getByText("已按素材自动选择")).toBeInTheDocument();
     // One each way: landscape.
     expect(await within(aspect).findByRole("radio", { name: "横屏 16:9" })).toHaveAttribute("aria-checked", "true");
     await userEvent.click(within(aspect).getByRole("radio", { name: "竖屏 9:16" }));

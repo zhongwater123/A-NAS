@@ -30,6 +30,7 @@ import type {
   VideoCutTimeline,
 } from "../../api.generated";
 import { draftCoverFile } from "../lib/cover";
+import { daysName } from "../lib/days";
 import { isUnsent } from "../lib/pages";
 
 // FakeError is an answer other than success: its status and error code,
@@ -557,7 +558,7 @@ export class VenusFake {
           project.files = read;
           project.fileCount = read.length;
           project.filesRead = read.length;
-          this.autoAspect(project);
+          this.followSelection(project);
           break;
         }
         case "uploading":
@@ -575,9 +576,8 @@ export class VenusFake {
     requestKey: string,
     files: VideoCutLocalFile[],
     importDraftId?: string,
-    folderName?: string,
   ): { project: VideoCutProject; created: boolean } {
-    const request = JSON.stringify([createRequest(files), importDraftId, folderName]);
+    const request = JSON.stringify([createRequest(files), importDraftId]);
     const made = this.taken(requestKey, request);
     if (made) return { project: made.project, created: false };
     if (importDraftId && this.importDrafts.get(importDraftId)?.projectId) throw new FakeError(409, "conflict");
@@ -586,7 +586,8 @@ export class VenusFake {
     const at = this.now();
     const project: VideoCutProject = {
       id: this.nextId("project"),
-      name: this.projectName(folderName),
+      // putFiles names it by its files' days.
+      name: "",
       sample: false,
       state: "importing",
       createdAt: at,
@@ -597,7 +598,7 @@ export class VenusFake {
       settings: {
         song: this.builtinSong(catalog.defaults.song),
         aspect: catalog.defaults.aspect,
-        aspectMode: "manual",
+        aspectMode: "auto",
         style: catalog.defaults.style,
         filmDuration: filmSeconds(),
       },
@@ -665,27 +666,30 @@ export class VenusFake {
     project.fileCount = next.length;
     project.filesRead = next.filter((file) => file.read).length;
     if (project.state === "importing" && isRead(next)) project.state = "pending";
-    if (project.state === "importing" || project.state === "pending") this.autoAspect(project);
+    if (project.state === "importing" || project.state === "pending") this.followSelection(project);
   }
 
-  private projectName(folder?: string) {
-    if (folder !== undefined && (!folder.trim() || [...folder].length > 255 || /[/\\\r\n\0]/.test(folder))) {
-      throw new FakeError(400, "validation_failed");
-    }
-    const names = [...this.stored.values()].filter((s) => !s.project.sample).map((s) => s.project.name);
-    const base = [...(folder?.trim() ?? "新的旅行")].slice(0, 60).join("").trimEnd();
-    if (folder && !names.includes(base)) return base;
-    let highest = folder ? 1n : 0n;
-    const fit = (size: number) => [...base].slice(0, Math.max(0, 60 - size)).join("");
-    for (const name of names) {
-      const match = /^(.+) ([0-9]+)$/.exec(name);
-      if (match && match[1] === fit(match[2].length + 1)) {
-        const number = BigInt(match[2]);
-        if (number > highest) highest = number;
-      }
-    }
-    const suffix = " " + String(highest + 1n);
-    return fit(suffix.length) + suffix;
+  // followSelection works out again what the selected files decide while
+  // importing or pending: the aspect, while automatic, and the name.
+  private followSelection(project: VideoCutProject) {
+    this.autoAspect(project);
+    this.rename(project);
+  }
+
+  // rename names the project by the days of its selected files read well,
+  // as the server does (domain.VenusName, UniqueVenusName): 11-02至11-07·2天
+  // counts the days with videos, 未知日期 without any, and a number follows
+  // a name another of the projects has.
+  private rename(project: VideoCutProject) {
+    const base = daysName(
+      project.files.filter((file) => file.selected && file.read && !file.readFailed).map((file) => file.takenAt),
+    );
+    const taken = new Set(
+      [...this.stored.values()].filter((s) => s.project.id !== project.id).map((s) => s.project.name),
+    );
+    let name = base;
+    for (let n = 2; taken.has(name); n++) name = `${base}（${n}）`;
+    project.name = name;
   }
 
   // autoAspect sets the aspect by the selected files while it is automatic:
@@ -735,7 +739,7 @@ export class VenusFake {
     stored.project.fileCount = files.length;
     stored.project.filesRead = files.filter((file) => file.read).length;
     if (stored.project.state === "importing" && isRead(files)) stored.project.state = "pending";
-    this.autoAspect(stored.project);
+    this.followSelection(stored.project);
     this.touch(stored);
     return stored.project;
   }
@@ -759,7 +763,7 @@ export class VenusFake {
     }
     if (next.filter((file) => file.starred).length > MAX_STARS) throw new FakeError(422, "too_many_stars");
     stored.project.files = next;
-    this.autoAspect(stored.project);
+    this.followSelection(stored.project);
     this.touch(stored);
     return stored.project;
   }
@@ -767,7 +771,6 @@ export class VenusFake {
   settings(
     id: string,
     change: {
-      name?: string;
       aspect?: string;
       aspectMode?: "auto" | "manual";
       style?: string;
@@ -777,17 +780,6 @@ export class VenusFake {
   ): VideoCutProject {
     const stored = this.writable(id);
     const project = stored.project;
-    if (change.name !== undefined) {
-      const name = change.name.trim();
-      if (Object.keys(change).length !== 1 || !name || [...change.name].length > 60 || /[\r\n\0]/.test(change.name)) {
-        throw new FakeError(400, "validation_failed");
-      }
-      if (project.name !== name) {
-        project.name = name;
-        this.touch(stored);
-      }
-      return project;
-    }
     this.inState(stored, "importing", "pending");
     // Every change is checked before any is made: a refused request changes nothing.
     if (change.aspect !== undefined && !catalog.aspects.some((a) => a.id === change.aspect)) {

@@ -80,7 +80,7 @@ describe("the fake's project covers", () => {
     duration: 8,
   });
 
-  it("takes the first ready import regardless of capture time and selection", () => {
+  it("sorts invalid and missing times last, breaks ties by list order and respects selection", () => {
     const fake = new VenusFake({ advanceOnRead: false });
     const { project } = fake.create("covers", [
       file("invalid.mov", "unknown"),
@@ -91,14 +91,16 @@ describe("the fake's project covers", () => {
     ]);
     for (const entry of project.files) entry.hasThumbnail = true;
     const cover = () => fake.list().items[0].coverFileId;
-    const [invalid, missing, later] = project.files;
+    const [invalid, missing, later, first, tied] = project.files;
+    expect(cover()).toBe(first.id);
+    fake.select(project.id, [{ fileId: first.id, selected: false }]);
+    expect(cover()).toBe(tied.id);
+    project.files[4].readFailed = true;
+    expect(cover()).toBe(later.id);
+    fake.select(project.id, [{ fileId: later.id, selected: false }]);
     expect(cover()).toBe(invalid.id);
     fake.select(project.id, [{ fileId: invalid.id, selected: false }]);
-    expect(cover()).toBe(invalid.id);
-    project.files[0].read = false;
     expect(cover()).toBe(missing.id);
-    project.files[1].readFailed = true;
-    expect(cover()).toBe(later.id);
   });
 
   it("keeps cut-page imports out of the draft files and uses the first shot even without a film", () => {

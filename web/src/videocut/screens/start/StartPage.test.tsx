@@ -287,7 +287,7 @@ describe("the start page", () => {
     expect(panel.queryByText("late.mov")).not.toBeInTheDocument();
   });
 
-  it("keeps the first imported thumbnail through a reload without sending any original video", async () => {
+  it("keeps the first selected thumbnail through a reload without sending any original video", async () => {
     const initial = render(<VideoCutPanel poll={30} />);
     await screen.findByText("把这趟旅行的视频拖到这里");
     drop([video("a.mov"), video("earlier.mov")]);
@@ -300,7 +300,7 @@ describe("the start page", () => {
     const [later, earlier] = fake.project(work.id).files;
     await waitFor(() => expect(fake.project(work.id).files[0].hasThumbnail).toBe(true));
     expect(earlier.hasThumbnail).toBe(true);
-    expect(work.coverFileId).toBe(later.id);
+    expect(work.coverFileId).toBe(earlier.id);
     expect(startUpload).not.toHaveBeenCalled();
 
     initial.unmount();
@@ -309,11 +309,11 @@ describe("the start page", () => {
     const card = await screen.findByRole("button", { name: work.name });
     const earlierThumbnail = `/files/${encodeURIComponent(earlier.id)}/thumbnail`;
     const laterThumbnail = `/files/${encodeURIComponent(later.id)}/thumbnail`;
-    expect(card.querySelector("img")?.getAttribute("src")).toContain(laterThumbnail);
+    expect(card.querySelector("img")?.getAttribute("src")).toContain(earlierThumbnail);
     await userEvent.click(card);
     const overview = await screen.findByRole("region", { name: "按天概览" });
     expect(overview.querySelector(`img[src$="${earlierThumbnail}"]`)).toBeInTheDocument();
-    await userEvent.click(within(overview).getByRole("checkbox", { name: "勾选 a.mov" }));
+    await userEvent.click(within(overview).getByRole("checkbox", { name: "勾选 earlier.mov" }));
     await waitFor(() => expect(fake.list().items[0].coverFileId).toBe(later.id));
     await userEvent.click(screen.getByRole("button", { name: "返回" }));
     await waitFor(() => {
@@ -322,7 +322,7 @@ describe("the start page", () => {
     });
   });
 
-  it("uses the first ready draft frame from this tab when the server skips thumbnails", async () => {
+  it("uses the selected draft frame from this tab when the server skips thumbnails", async () => {
     server.use(
       http.put("/api/v1/videocut/projects/{projectId}/files/{fileId}/thumbnail", ({ response }) =>
         response(413).json({ error: { code: "storage_full", message: "reserve" } }),
@@ -336,8 +336,8 @@ describe("the start page", () => {
       await screen.findByText("2段已就绪");
       await userEvent.click(screen.getByRole("button", { name: "下一步" }));
       await screen.findByRole("region", { name: "按天概览" });
-      const firstFrame = localImport.getSnapshot().entries.find((entry) => entry.file.name === "a.mov")?.frame;
-      expect(firstFrame).toBeDefined();
+      const earlierFrame = localImport.getSnapshot().entries.find((entry) => entry.file.name === "earlier.mov")?.frame;
+      expect(earlierFrame).toBeDefined();
       const [work] = fake.list().items;
       expect(work.coverFileId).toBeUndefined();
       expect(work.coverAssetId).toBeUndefined();
@@ -346,7 +346,7 @@ describe("the start page", () => {
       await waitFor(() => {
         const url = card.querySelector("img")?.getAttribute("src");
         expect(url).toMatch(/^blob:/);
-        expect(urls.mock.calls.some(([blob], i) => blob === firstFrame && urls.mock.results[i]?.value === url)).toBe(
+        expect(urls.mock.calls.some(([blob], i) => blob === earlierFrame && urls.mock.results[i]?.value === url)).toBe(
           true,
         );
       });
