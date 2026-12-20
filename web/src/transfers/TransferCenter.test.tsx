@@ -38,8 +38,9 @@ const tus = vi.hoisted(() => {
 });
 vi.mock("tus-js-client", () => ({ Upload: tus.FakeUpload }));
 
+import { deferred } from "../test/deferred";
 import { transfer, transfersHandlers } from "../test/handlers/transfers";
-import { server } from "../test/server";
+import { apiError, http, server } from "../test/server";
 import { fixToday, TODAY } from "../test/today";
 import type { Transfer } from "./api";
 import { transferStore, type UploadTarget } from "./store";
@@ -124,6 +125,88 @@ describe("传输中心", () => {
     } finally {
       unmount();
     }
+  });
+
+  it("does not show an empty list until the first NAS read succeeds", async () => {
+    const transfers = transfersHandlers();
+    const recovery = deferred();
+    let reads = 0;
+    server.use(
+      http.get("/api/v1/transfers", async ({ response }) => {
+        reads++;
+        if (reads === 1) return response(503).json(apiError("unavailable"));
+        await recovery.promise;
+        return response(200).json({ items: [] });
+      }),
+      ...transfers.handlers,
+    );
+    transferStore.attach("user:alice");
+    open();
+    const user = userEvent.setup();
+    try {
+      expect(await screen.findByText("无法读取 NAS 传输列表")).toBeVisible();
+      expect(screen.queryByText("没有进行中的任务")).not.toBeInTheDocument();
+      expect(screen.queryByText("没有正在进行的传输")).not.toBeInTheDocument();
+      expect(screen.queryByText("全部完成")).not.toBeInTheDocument();
+
+      await user.click(screen.getByRole("button", { name: "传输记录" }));
+      expect(screen.queryByText("还没有传输记录")).not.toBeInTheDocument();
+      const retry = screen.getByRole("button", { name: "重试读取" });
+      await user.dblClick(retry);
+      await waitFor(() => expect(reads).toBe(2));
+      expect(retry).toBeDisabled();
+      expect(screen.getByText("无法读取 NAS 传输列表")).toBeVisible();
+      expect(screen.queryByText("还没有传输记录")).not.toBeInTheDocument();
+
+      recovery.resolve();
+      expect(await screen.findByText("还没有传输记录")).toBeVisible();
+      expect(screen.queryByText("无法读取 NAS 传输列表")).not.toBeInTheDocument();
+      expect(screen.getByText("全部完成")).toBeVisible();
+      expect(transfers.sent).toEqual([]);
+      expect(tus.uploads).toEqual([]);
+    } finally {
+      recovery.resolve();
+    }
+  });
+
+  it("keeps NAS records and local tasks during a failed list refresh", async () => {
+    listed = [transfer({ name: "NAS 已完成.txt" })];
+    let unavailable = false;
+    const transfers = transfersHandlers(() => listed);
+    server.use(
+      http.get("/api/v1/transfers", ({ response }) =>
+        unavailable ? response(503).json(apiError("unavailable")) : response(200).json({ items: listed }),
+      ),
+      ...transfers.handlers,
+    );
+    transferStore.attach("user:alice");
+    transferStore.trackExternal(
+      { key: "local-list-refresh", app: "photos", name: "本机排队.txt", size: 42, label: "相册" },
+      { queued: true },
+    );
+    open();
+    const user = userEvent.setup();
+    await user.click(screen.getByRole("button", { name: /传输记录/ }));
+    expect(await screen.findByText("NAS 已完成.txt")).toBeVisible();
+    const lastList = transferStore.getSnapshot().server;
+
+    unavailable = true;
+    await act(() => transferStore.refresh());
+    expect(await screen.findByText("无法刷新 NAS 传输列表")).toBeVisible();
+    expect(screen.getByText("NAS 已完成.txt")).toBeVisible();
+    await user.click(screen.getByRole("button", { name: /正在传输/ }));
+    expect(screen.getByText("本机排队.txt")).toBeVisible();
+    await user.click(screen.getByRole("button", { name: "下载" }));
+    expect(screen.queryByText("没有进行中的下载")).not.toBeInTheDocument();
+    expect(screen.queryByText("没有正在进行的下载")).not.toBeInTheDocument();
+
+    unavailable = false;
+    await user.click(screen.getByRole("button", { name: "重试读取" }));
+    expect(await screen.findByText("没有正在进行的下载")).toBeVisible();
+    expect(screen.queryByText("无法刷新 NAS 传输列表")).not.toBeInTheDocument();
+    expect(transferStore.getSnapshot().server).toBe(lastList);
+    expect(transfers.sent).toEqual([]);
+    expect(tus.uploads).toEqual([]);
   });
 
   it("shows an upload batch with its progress and answers name conflicts from the card", async () => {

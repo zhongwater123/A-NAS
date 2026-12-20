@@ -53,6 +53,7 @@ vi.mock("../api/client", async (original) => ({
 }));
 
 import { APIError } from "../api/client";
+import { deferred } from "../test/deferred";
 import { transfer, transfersHandlers } from "../test/handlers/transfers";
 import { http, server } from "../test/server";
 import type { Transfer } from "./api";
@@ -124,6 +125,7 @@ describe("the upload queue", () => {
       .spyOn(transferAPI, "listTransfers")
       .mockResolvedValueOnce([current])
       .mockRejectedValueOnce(new Error("offline"))
+      .mockRejectedValueOnce(new Error("still offline"))
       .mockResolvedValue([]);
     focusManager.setFocused(false);
     const unwatch = store.watch();
@@ -132,18 +134,55 @@ describe("the upload queue", () => {
       expect(store.getSnapshot().server).toEqual([current]);
       await vi.advanceTimersByTimeAsync(1500);
       expect(list).toHaveBeenCalledTimes(2);
-      expect(store.getSnapshot().server).toEqual([current]);
+      const stale = store.getSnapshot();
+      expect(stale).toMatchObject({ server: [current], listError: true });
+      await vi.advanceTimersByTimeAsync(1500);
+      expect(list).toHaveBeenCalledTimes(3);
+      expect(store.getSnapshot()).toBe(stale);
       await vi.advanceTimersByTimeAsync(1500);
       expect(store.getSnapshot().server).toEqual([]);
+      expect(store.getSnapshot().listError).toBe(false);
       store.reset();
       await vi.advanceTimersByTimeAsync(30000);
-      expect(list).toHaveBeenCalledTimes(3);
+      expect(list).toHaveBeenCalledTimes(4);
     } finally {
       focusManager.setFocused(undefined);
       unwatch();
       list.mockRestore();
     }
   });
+
+  it("joins a running list read on retry and drops its failure on account switch", async () => {
+    await store.refresh();
+    const late = deferred<Transfer[]>();
+    const list = vi
+      .spyOn(transferAPI, "listTransfers")
+      .mockRejectedValueOnce(new Error("offline"))
+      .mockReturnValueOnce(late.promise)
+      .mockResolvedValue([]);
+    try {
+      await store.refresh();
+      expect(store.getSnapshot()).toMatchObject({ loaded: true, listError: true });
+      const pending = store.refresh();
+      const retry = store.retryList();
+      const signal = list.mock.calls[1][0];
+      expect(list).toHaveBeenCalledTimes(2);
+      expect(signal?.aborted).toBe(false);
+
+      store.attach("user:bob");
+      expect(signal?.aborted).toBe(true);
+      expect(store.getSnapshot()).toMatchObject({ loaded: false, listError: false, server: [] });
+      await store.retryList();
+      late.reject(new Error("old account's read failed"));
+      await Promise.all([pending, retry]);
+      expect(list).toHaveBeenCalledTimes(3);
+      expect(store.getSnapshot()).toMatchObject({ loaded: true, listError: false, server: [] });
+    } finally {
+      late.resolve([]);
+      list.mockRestore();
+    }
+  });
+
   it.each(["same", "different"])("ignores a delayed list after a newer poll for the %s account", async (account) => {
     await store.refresh();
     const old = transfer({ id: "old" });

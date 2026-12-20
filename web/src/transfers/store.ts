@@ -127,7 +127,9 @@ export interface TransferSnapshot {
   server: Transfer[];
   holds: Hold[];
   rates: TransferRates;
+  // loaded records an actual NAS response, not the observer's initial data.
   loaded: boolean;
+  listError: boolean;
 }
 
 const noRates: TransferRates = { upload: 0, download: 0, batches: {} };
@@ -302,6 +304,7 @@ export class TransferStore {
     holds: [],
     rates: noRates,
     loaded: false,
+    listError: false,
   };
   private listeners = new Set<() => void>();
   private uploadedListeners = new Set<(target: UploadTarget) => void>();
@@ -383,7 +386,16 @@ export class TransferStore {
     this.stopList();
     this.lastListDay = undefined;
     this.userID = undefined;
-    this.set({ uploads: [], batches: [], external: [], server: [], holds: [], rates: noRates, loaded: false });
+    this.set({
+      uploads: [],
+      batches: [],
+      external: [],
+      server: [],
+      holds: [],
+      rates: noRates,
+      loaded: false,
+      listError: false,
+    });
   }
 
   // watch polls quickly while someone looks at the transfers.
@@ -897,14 +909,20 @@ export class TransferStore {
     await this.list?.refetch();
   }
 
+  async retryList() {
+    // A manual read can share a poll already in flight. Keep refresh()
+    // separate: after a write it has to supersede the old read.
+    await this.list?.refetch({ cancelRefetch: false });
+  }
+
   // The observer belongs to a sign-in, not to the window. Destroying it
   // detaches the listener and aborts the read before another account starts.
   private followTransfers(userID: string) {
     this.list = new QueryObserver<TransferList>(new QueryClient(), {
       queryKey: ["transfers", userID],
       // Refetch after DELETE must supersede even the first GET. Without
-      // initial data Query would join that older request. Only the first
-      // settled read marks the store loaded.
+      // initial data Query would join that older request. Only a successful
+      // list response marks the store loaded.
       initialData: { server: [], cancellations: [] },
       queryFn: async ({ signal }) => {
         // A read already in flight when Cancel was clicked is not its answer.
@@ -924,18 +942,23 @@ export class TransferStore {
       refetchIntervalInBackground: true,
       refetchInterval: this.listInterval,
     });
-    this.list.subscribe(({ isFetching, isError, data }) => {
-      if (isFetching) return;
+    this.list.subscribe(({ isFetching, isFetched, isError, data }) => {
+      if (isFetching || !isFetched) return;
       if (isError || !data) {
-        if (!this.snapshot.loaded) this.set({ loaded: true });
+        if (!this.snapshot.listError) this.set({ listError: true });
         return;
       }
       const { server, cancellations } = data;
       this.countServer(server);
       // Query shares unchanged records. Regroup them at local midnight.
       const day = today();
-      if (server !== this.snapshot.server || day !== this.lastListDay || !this.snapshot.loaded)
-        this.set({ server, loaded: true });
+      if (
+        server !== this.snapshot.server ||
+        day !== this.lastListDay ||
+        !this.snapshot.loaded ||
+        this.snapshot.listError
+      )
+        this.set({ server, loaded: true, listError: false });
       this.lastListDay = day;
       this.measure();
       if (cancellations.length) {
