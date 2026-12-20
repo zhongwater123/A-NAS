@@ -4,6 +4,7 @@ import { KeyboardEvent, useEffect, useRef, useState } from "react";
 import type { FileEntry } from "../api.generated";
 import { formatBytes } from "../lib/bytes";
 import { isPDFPreviewable } from "../lib/fileTypes";
+import { composing } from "../lib/keys";
 import viewerStyles from "../ui/viewer.module.css";
 import { fileVisualURL } from "./preview";
 
@@ -27,6 +28,12 @@ export function FileViewer({
   vnasPrivate?: string;
 }) {
   const layer = useRef<HTMLDivElement>(null);
+  const zoomButton = useRef<HTMLButtonElement>(null);
+  const externalLink = useRef<HTMLAnchorElement>(null);
+  const closeButton = useRef<HTMLButtonElement>(null);
+  const pdfFrame = useRef<HTMLIFrameElement>(null);
+  const failedDownload = useRef<HTMLButtonElement>(null);
+  const nextButton = useRef<HTMLButtonElement>(null);
   const entry = entries[index];
   const pdf = isPDFPreviewable(entry.name);
   const [state, setState] = useState<"loading" | "ready" | "failed">("loading");
@@ -56,9 +63,25 @@ export function FileViewer({
 
   const step = (delta: number) => onIndex((index + delta + entries.length) % entries.length);
   const keyDown = (event: KeyboardEvent) => {
+    if (composing(event.nativeEvent)) return;
     if (event.key === "Escape") {
+      event.preventDefault();
       event.stopPropagation();
       onClose();
+      return;
+    }
+    // The layer covers its own window only. Keep Tab in the viewer without
+    // listening for keys or restricting focus in any other desktop window.
+    if (event.key === "Tab" && !event.altKey && !event.ctrlKey && !event.metaKey) {
+      const first = zoomButton.current ?? externalLink.current;
+      const last = nextButton.current ?? pdfFrame.current ?? failedDownload.current ?? closeButton.current;
+      const from = event.shiftKey ? first : last;
+      const to = event.shiftKey ? last : first;
+      if ((event.target === from || event.target === layer.current) && to) {
+        event.preventDefault();
+        to.focus({ preventScroll: true });
+      }
+      return;
     }
     if (pdf) return;
     if (many && event.key === "ArrowLeft") {
@@ -83,7 +106,6 @@ export function FileViewer({
       ref={layer}
       className={viewerStyles.fvLayer}
       role="dialog"
-      aria-modal="true"
       aria-label={`预览 ${entry.name}`}
       tabIndex={-1}
       onKeyDown={keyDown}
@@ -97,6 +119,7 @@ export function FileViewer({
         <div className={viewerStyles.fvActions}>
           {!pdf && state === "ready" && (
             <button
+              ref={zoomButton}
               type="button"
               className={viewerStyles.fvIcon}
               aria-label={zoomed ? "适合窗口" : "实际大小"}
@@ -107,6 +130,7 @@ export function FileViewer({
             </button>
           )}
           <a
+            ref={externalLink}
             className={viewerStyles.fvIcon}
             href={fileVisualURL(entry)}
             target="_blank"
@@ -121,6 +145,7 @@ export function FileViewer({
             下载
           </button>
           <button
+            ref={closeButton}
             type="button"
             className={viewerStyles.fvIcon}
             aria-label="关闭预览"
@@ -139,13 +164,24 @@ export function FileViewer({
         }}
       >
         {pdf ? (
-          <iframe key={entry.id} className={viewerStyles.fvPdf} src={fileVisualURL(entry)} title={entry.name} />
+          <iframe
+            ref={pdfFrame}
+            key={entry.id}
+            className={viewerStyles.fvPdf}
+            src={fileVisualURL(entry)}
+            title={entry.name}
+          />
         ) : state === "failed" ? (
           <div className={viewerStyles.fvFailed} role="alert">
             <ImageOff />
             <strong>无法预览这张图片</strong>
             <span>暂时无法生成或显示预览，下载后用其他应用打开。</span>
-            <button type="button" className={viewerStyles.fvDownload} onClick={() => onDownload(entry)}>
+            <button
+              ref={failedDownload}
+              type="button"
+              className={viewerStyles.fvDownload}
+              onClick={() => onDownload(entry)}
+            >
               <Download />
               下载
             </button>
@@ -189,6 +225,7 @@ export function FileViewer({
           </button>
           <button
             type="button"
+            ref={nextButton}
             className={`${viewerStyles.fvStep} ${viewerStyles.next}`}
             aria-label="下一个"
             title="下一个 (→)"
@@ -206,7 +243,7 @@ export function FileViewer({
           <span>
             {index + 1} / {entries.length}
           </span>
-          <button type="button" aria-label="下一个" onClick={() => step(1)}>
+          <button ref={nextButton} type="button" aria-label="下一个" onClick={() => step(1)}>
             <ChevronRight />
           </button>
         </nav>

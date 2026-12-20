@@ -1,6 +1,7 @@
 import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { HttpResponse } from "msw";
+import { useState } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { coarsePointer, installTouchInput } from "../lib/touch";
@@ -20,6 +21,7 @@ import {
 import { http, server } from "../test/server";
 import { transferStore } from "../transfers/store";
 import { FilePanel } from "./FilePanel";
+import { FileViewer } from "./FileViewer";
 import { fileOrderKey } from "./useFileOrder";
 
 // Uploads go through tus-js-client; tests answer its requests themselves.
@@ -511,6 +513,90 @@ describe("file manager", () => {
       "file:A.txt",
       "file:C.txt",
     ]);
+  });
+
+  it("cycles Tab within the image viewer and returns Escape focus to its opener", async () => {
+    const entries = [
+      entry("beach.jpg", { id: "file:beach", spaceId: ownSpace.id }),
+      entry("cat.png", { id: "file:cat", spaceId: ownSpace.id }),
+    ];
+    serve({ spaces: [ownSpace], entries });
+    const user = userEvent.setup();
+    renderFiles();
+    const row = await screen.findByRole("row", { name: /beach\.jpg/ });
+    await user.click(row);
+    const opener = document.activeElement;
+    expect(opener).not.toBe(document.body);
+    await user.dblClick(row);
+    const viewer = await screen.findByRole("dialog", { name: "预览 beach.jpg" });
+    const first = within(viewer).getByRole("link", { name: "在新标签页打开" });
+    const last = within(viewer).getByRole("button", { name: "下一个" });
+    expect(viewer).toHaveFocus();
+    await user.tab({ shift: true });
+    expect.soft(last).toHaveFocus();
+    await user.tab();
+    expect.soft(first).toHaveFocus();
+    first.focus();
+    await user.tab({ shift: true });
+    expect.soft(last).toHaveFocus();
+    await user.keyboard("{Escape}");
+    await waitFor(() => expect(viewer).not.toBeInTheDocument());
+    await waitFor(() => expect(opener).toHaveFocus());
+  });
+
+  it("handles Tab and Escape in the focused viewer even if another viewer opened later", async () => {
+    const entries = [entry("first.png", { id: "file:first" }), entry("second.png", { id: "file:second" })];
+    function Window({ index }: { index: number }) {
+      const [open, setOpen] = useState(false);
+      return (
+        <section>
+          <button type="button" onClick={() => setOpen(true)}>
+            打开 {entries[index].name}
+          </button>
+          {open && (
+            <FileViewer
+              entries={[entries[index]]}
+              index={0}
+              onIndex={() => {}}
+              onClose={() => setOpen(false)}
+              onDownload={() => {}}
+            />
+          )}
+        </section>
+      );
+    }
+    const user = userEvent.setup();
+    render(
+      <>
+        <Window index={0} />
+        <Window index={1} />
+      </>,
+    );
+    await user.click(screen.getByRole("button", { name: "打开 first.png" }));
+    await user.click(screen.getByRole("button", { name: "打开 second.png" }));
+    const first = screen.getByRole("dialog", { name: "预览 first.png" });
+    const second = screen.getByRole("dialog", { name: "预览 second.png" });
+    const closeFirst = within(first).getByRole("button", { name: "关闭预览" });
+    closeFirst.focus();
+    await user.tab();
+    expect(within(first).getByRole("link", { name: "在新标签页打开" })).toHaveFocus();
+    await user.tab({ shift: true });
+    expect(closeFirst).toHaveFocus();
+    await user.keyboard("{Escape}");
+    expect(first).not.toBeInTheDocument();
+    expect(second).toBeInTheDocument();
+    const otherWindow = screen.getByRole("button", { name: "打开 first.png" });
+    await waitFor(() => expect(otherWindow).toHaveFocus());
+    // Escape belongs to the other window's composing input, not either viewer.
+    const outsideEscape = new KeyboardEvent("keydown", {
+      bubbles: true,
+      cancelable: true,
+      isComposing: true,
+      key: "Escape",
+    });
+    expect(fireEvent(otherWindow, outsideEscape)).toBe(true);
+    expect(outsideEscape.defaultPrevented).toBe(false);
+    expect(second).toBeInTheDocument();
   });
 
   it("previews images and PDFs in place on double click and keeps download a separate action", async () => {
