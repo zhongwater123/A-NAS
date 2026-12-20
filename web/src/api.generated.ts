@@ -2876,7 +2876,7 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** One project: its state, progress, settings and list of files. Another member's project is not_found; so is an importing one the browser stopped reporting for (docs/specs/venus.md#网页报到) */
+        /** One project: its state, progress, settings and list of files. Another member's project is not_found; so is a timed-out import with no successfully read files (docs/specs/venus.md#网页报到) */
         get: operations["getVideoCutProject"];
         put?: never;
         post?: never;
@@ -3045,7 +3045,7 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** @description 报到 (docs/specs/venus.md#网页报到). Local reading reports every 30 seconds while this tab still has unread files. After two minutes without one an importing project is dropped, or a pending one loses just its unread files. During upload the desktop reports the active attempt every 15 seconds until the selected files are given to the project. A reload or tab close may send leaving for that attempt to immediately mark it upload_interrupted. An expired attempt is interrupted after 75 seconds without a report; a late or repeated leaving notice for an attempt that has ended changes nothing. A numbered heartbeat confirms admission and returns upload_inactive (409) when the attempt no longer holds the slot. A report with no query still supports older clients. */
+        /** @description 报到 (docs/specs/venus.md#网页报到). Local reading reports every 30 seconds while this tab still has unread files. After two minutes without a report the server removes unread entries. An initial import with no successfully read file is dropped. Otherwise the draft is kept as pending. During upload the desktop reports the active attempt every 15 seconds until the selected files are given to the project. A reload or tab close may send leaving for that attempt to immediately mark it upload_interrupted. An expired attempt is interrupted after 75 seconds without a report; a late or repeated leaving notice for an attempt that has ended changes nothing. A numbered heartbeat confirms admission and returns upload_inactive (409) when the attempt no longer holds the slot. A report with no query still supports older clients. */
         post: operations["reportVideoCutProject"];
         delete?: never;
         options?: never;

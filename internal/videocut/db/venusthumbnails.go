@@ -15,7 +15,7 @@ func (c *conn) HasVenusThumbnail(ctx context.Context, owner, projectID, fileID s
 		JOIN venus_projects p ON p.id = f.project_id
 		LEFT JOIN venus_file_thumbnails t ON t.project_id = f.project_id AND t.file_id = f.id
 		WHERE p.owner_user_id = ? AND p.id = ? AND f.id = ?
-		    AND f.read AND NOT f.read_failed AND NOT f.added_on_cut AND `+notLapsed,
+		    AND f.read AND NOT f.read_failed AND NOT f.added_on_cut AND `+notLapsedJoin,
 		owner, projectID, fileID, sqlitedb.FormatTime(cutoff)).Scan(&saved)
 	return saved, err
 }
@@ -27,7 +27,7 @@ func (c *conn) SaveVenusThumbnail(ctx context.Context, owner, projectID, fileID 
 		SELECT f.project_id, f.id, ? FROM venus_files f
 		JOIN venus_projects p ON p.id = f.project_id
 		WHERE p.owner_user_id = ? AND p.id = ? AND f.id = ?
-		    AND f.read AND NOT f.read_failed AND NOT f.added_on_cut AND `+notLapsed+`
+		    AND f.read AND NOT f.read_failed AND NOT f.added_on_cut AND `+notLapsedJoin+`
 		ON CONFLICT(project_id, file_id) DO UPDATE SET jpeg = venus_file_thumbnails.jpeg`,
 		jpeg, owner, projectID, fileID, sqlitedb.FormatTime(cutoff))
 	if err != nil {
@@ -44,7 +44,7 @@ func (c *conn) VenusThumbnail(ctx context.Context, owner, projectID, fileID stri
 	var jpeg []byte
 	err := queryRow(ctx, c.q, `SELECT t.jpeg FROM venus_file_thumbnails t
 		JOIN venus_projects p ON p.id = t.project_id
-		WHERE p.owner_user_id = ? AND p.id = ? AND t.file_id = ? AND `+notLapsed,
+		WHERE p.owner_user_id = ? AND p.id = ? AND t.file_id = ? AND `+notLapsedJoin,
 		owner, projectID, fileID, sqlitedb.FormatTime(cutoff)).Scan(&jpeg)
 	return jpeg, err
 }

@@ -342,12 +342,10 @@ func (s *Store) VenusProject(ctx context.Context, owner, id string) (domain.Venu
 	return project.answerWithUploadSlot(ctx, s.db)
 }
 
-// lapsed reports whether an importing project went VenusReportTimeout
-// without a 报到: it is dropped, so it is not found from then on, also
-// before the sweep comes for it, and nothing brings it back
-// (docs/specs/venus.md#网页报到; api/paths/videocut.yaml, GET).
-func (s *Store) lapsed(row db.VenusProjectRow) bool {
-	return row.State == string(domain.VenusImporting) && !row.Reported.After(s.reportCutoff())
+// A partially read import is already a recoverable draft. Match db.notLapsed
+// between the last report and the next sweep.
+func (p *venusProject) hasReadyImport() bool {
+	return slices.ContainsFunc(p.files, func(f db.VenusFileRow) bool { return f.Read && !f.ReadFailed })
 }
 
 // liveVenus is readVenus of a project not lapsed: a lapsed one is
@@ -357,7 +355,7 @@ func (s *Store) liveVenus(ctx context.Context, q venusQueryer, owner, id string)
 	if err != nil {
 		return nil, err
 	}
-	if s.lapsed(project.row) {
+	if project.state() == domain.VenusImporting && !project.row.Reported.After(s.reportCutoff()) && !project.hasReadyImport() {
 		return nil, domain.ErrNotFound
 	}
 	return project, nil
@@ -1056,8 +1054,8 @@ func (s *Store) DeleteVenusProject(ctx context.Context, owner, id string) error 
 }
 
 // SweepVenus does what two minutes without a 报到 means
-// (docs/specs/venus.md#网页报到): an importing project is dropped, a
-// pending one loses the files not read yet and keeps the rest, or is
+// (docs/specs/venus.md#网页报到): an importing project loses unread files,
+// as a pending one does, unless there is no ready file. The project is
 // dropped when none is left. It also releases expired Venus uploads,
 // puts the song before in place of any imported song found unusable after
 // generating that is still there (replaceUnusableSongs), moves the videos'
@@ -1121,10 +1119,11 @@ func (s *Store) sweepVenus(ctx context.Context, owner, id string, cutoff time.Ti
 			return nil
 		}
 		switch project.state() {
-		case domain.VenusImporting:
-			deleted = true
-			return tx.DeleteVenusProject(ctx, id)
-		case domain.VenusPending:
+		case domain.VenusImporting, domain.VenusPending:
+			if project.state() == domain.VenusImporting && !project.hasReadyImport() {
+				deleted = true
+				return tx.DeleteVenusProject(ctx, id)
+			}
 			if project.allRead() {
 				return nil
 			}

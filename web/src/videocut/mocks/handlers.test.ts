@@ -827,7 +827,7 @@ describe("VenusFake for the start and prepare pages", () => {
   });
 
   describe("报到", () => {
-    it("drops an importing project two minutes without one, counting POST .../files as one", () => {
+    it("keeps the ready files after two minutes without a report, counting POST .../files as one", () => {
       const fake = stepped();
       const { project } = fake.create("k", [file("a.mp4", false), file("b.mp4", false)]);
       fake.elapse(90);
@@ -838,6 +838,13 @@ describe("VenusFake for the start and prepare pages", () => {
       fake.elapse(119);
       expect(fake.project(project.id).state).toBe("importing");
       fake.elapse(1);
+      expect(fake.project(project.id)).toMatchObject({ state: "pending", files: [{ name: "a.mp4", read: true }] });
+    });
+
+    it("drops a timed-out import without a ready file", () => {
+      const fake = stepped();
+      const { project } = fake.create("k", [file("a.mp4", false), failed("b.mp4")]);
+      fake.elapse(120);
       expect(refused(() => fake.project(project.id))).toMatchObject({ status: 404 });
     });
 

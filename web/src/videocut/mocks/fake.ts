@@ -550,9 +550,14 @@ export class VenusFake {
       if (this.clock - stored.reportedAt < timeout) continue;
       switch (project.state) {
         case "importing":
-          this.stored.delete(id);
-          continue;
         case "pending": {
+          if (project.state === "importing") {
+            if (!project.files.some((file) => file.read && !file.readFailed)) {
+              this.stored.delete(id);
+              continue;
+            }
+            project.state = "pending";
+          }
           const read = project.files.filter((file) => file.read);
           if (read.length === project.files.length) continue;
           project.files = read;

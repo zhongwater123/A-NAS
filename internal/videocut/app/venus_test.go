@@ -289,10 +289,18 @@ func TestRequestsThatChangeAProjectCountAsAReport(t *testing.T) {
 		t.Fatal(err)
 	}
 	e.sweepAfter(app.VenusReportTimeout - time.Second)
-	e.project("user:alice", importing.ID)
-	e.sweepAfter(time.Second)
-	if _, err := e.store.VenusProject(t.Context(), "user:alice", importing.ID); !errors.Is(err, domain.ErrNotFound) {
-		t.Fatalf("importing two minutes without a report: %v", err)
+	before := e.project("user:alice", importing.ID)
+	e.clock.advance(time.Second)
+	if got := e.project("user:alice", importing.ID); len(got.Files) != 2 {
+		t.Fatalf("before the sweep: %+v", got)
+	}
+	list, err := e.store.VenusProjects(t.Context(), "user:alice")
+	if err != nil || len(list) != 2 || list[0].ID != importing.ID {
+		t.Fatalf("draft absent before sweep: %+v %v", list, err)
+	}
+	e.sweepAfter(0)
+	if got := e.project("user:alice", importing.ID); got.State != domain.VenusPending || len(got.Files) != 1 || got.Files[0].ID != before.Files[0].ID || !got.Updated.Equal(before.Updated) {
+		t.Fatalf("partial import lost after sweep: %+v", got)
 	}
 
 	// Pending with every file read needs none; generating is the first.
@@ -311,7 +319,7 @@ func TestRequestsThatChangeAProjectCountAsAReport(t *testing.T) {
 	}
 }
 
-// An importing project two minutes without a 报到 is dropped from then on,
+// Without a ready clip, an import is dropped after two minutes without a 报到,
 // also before the sweep comes for it: it is not listed or found, and a late
 // 报到 or file does not bring it back (#719 review).
 func TestALapsedImportingProjectIsGoneBeforeItIsSwept(t *testing.T) {
