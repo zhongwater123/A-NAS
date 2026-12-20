@@ -1,5 +1,6 @@
 import type { Project } from "../../api/client";
 import { useGenerate, useLocalFiles, useNoneHere } from "../../app/features";
+import { importingFiles } from "../../app/importBatch";
 import { usePreview } from "../../app/resources";
 import { waitsForUploadSlot } from "../../lib/pages";
 import { ActionButton } from "../../ui/ActionButton";
@@ -15,9 +16,7 @@ export function PreparePage({ work }: { work: Project }) {
   const song = usePreview("song");
   const { batches, entries } = useLocalFiles();
   const paused = Boolean(batches.get(work.id)?.paused);
-  const importing =
-    work.files.some((file) => !file.read) ||
-    entries.some((e) => e.projectId === work.id && (e.state === "waiting" || e.state === "reading"));
+  const importing = importingFiles(work, entries);
   const noneHere = useNoneHere(work);
   const allRead = work.state === "pending" && !importing;
   const chosen = work.files.filter((file) => file.read && !file.readFailed && file.selected).length;

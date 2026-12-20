@@ -174,6 +174,14 @@ describe("v1.12 start", () => {
       await click("体验示例");
       await screen.findByText("已选 9 / 9");
       await click("返回");
+      await button("山野旅行");
+      await click(/的更多操作/);
+      await userEvent.click(await screen.findByRole("menuitem", { name: "重命名" }));
+      const input = await screen.findByRole("textbox");
+      await userEvent.clear(input);
+      await userEvent.type(input, " 周末旅行 {Enter}");
+      await button("周末旅行");
+
       const region = await screen.findByRole("region", { name: "我的作品" });
       const card = await within(region).findByText("草稿");
       await userEvent.click(within(card.closest("article") as HTMLElement).getAllByRole("button")[0]);

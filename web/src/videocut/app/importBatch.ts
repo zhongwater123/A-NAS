@@ -33,6 +33,16 @@ export function inspectBatch(picked: PickedFile[], work?: Project, roots?: numbe
   return { files, rejected, folderName, over: files.length + (work?.fileCount ?? 0) > MAX_FILES };
 }
 
+// Reattaching a known file after a reload only rebuilds its poster. The NAS
+// already has its metadata, so it must not block an upload.
+export function importingFiles(work: Project, entries: readonly LocalEntry[]) {
+  if (work.files.some((f) => !f.read)) return true;
+  const failed = new Set(work.files.filter((f) => f.readFailed).map(projectFileKey));
+  return entries.some(
+    (e) => e.projectId === work.id && failed.has(e.key) && (e.state === "waiting" || e.state === "reading"),
+  );
+}
+
 export function batchProgress(work: Project, batch?: Batch, entries: readonly LocalEntry[] = []) {
   const retrying = new Set(
     entries

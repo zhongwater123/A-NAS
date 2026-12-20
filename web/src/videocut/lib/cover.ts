@@ -7,18 +7,7 @@ export const shotAt = (file: Project["files"][number]) => {
   return Number.isNaN(at) ? Number.POSITIVE_INFINITY : at;
 };
 
-// As in venusCoverFile: the earliest selected import, undated files last,
-// and list position breaks ties. An unread file can still be the first.
+// As in venusCoverFile, the first ready import supplies the cover.
 export function draftCoverFile(files: Project["files"]) {
-  let first: Project["files"][number] | undefined;
-  let earliest = Number.POSITIVE_INFINITY;
-  for (const file of files) {
-    if (!file.selected || file.readFailed) continue;
-    const taken = shotAt(file);
-    if (!first || taken < earliest) {
-      first = file;
-      earliest = taken;
-    }
-  }
-  return first;
+  return files.find((file) => file.read && !file.readFailed);
 }

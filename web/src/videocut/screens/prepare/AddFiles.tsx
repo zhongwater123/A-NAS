@@ -2,6 +2,7 @@ import { Plus } from "lucide-react";
 
 import type { Project } from "../../api/client";
 import { useImportIssues, useLocalFiles, useProjectFiles } from "../../app/features";
+import { importingFiles } from "../../app/importBatch";
 import { MAX_FILES } from "../../app/localImport";
 import { editable } from "../../lib/pages";
 import { messages } from "../../ui/messages";
@@ -19,11 +20,7 @@ export function AddFiles({ work }: { work: Project }) {
     <button
       type="button"
       className={styles.append}
-      disabled={
-        entries.some((e) => e.projectId === work.id && (e.state === "waiting" || e.state === "reading")) ||
-        work.state === "importing" ||
-        work.files.some((f) => !f.read)
-      }
+      disabled={importingFiles(work, entries)}
       onClick={full ? () => toast(messages.maximum) : undefined}
     >
       <Plus size={15} />

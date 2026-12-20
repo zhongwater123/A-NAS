@@ -577,11 +577,11 @@ describe("the prepare page's files", () => {
     const project = await prepare(["a.mov", "b.mov"]);
     await userEvent.click(start());
     await waitFor(() => expect(venusUpload.getSnapshot()[project.id]).toBeDefined());
-    expect(await screen.findByText("生成中")).toBeInTheDocument();
+    expect(await screen.findByText("AI 生成")).toBeInTheDocument();
     fake.interrupt(project.id);
     // It resumes by itself once it can: no page change, no banner.
     await act(() => new Promise((resolve) => setTimeout(resolve, 200)));
-    expect(screen.getByText("生成中")).toBeInTheDocument();
+    expect(screen.getByText("AI 生成")).toBeInTheDocument();
     expect(screen.queryByText(/上传中断|重新选择文件继续/)).toBeNull();
     expect(screen.queryByRole("region", { name: "按天概览" })).toBeNull();
     venusUpload.stop(project.id);
@@ -665,7 +665,7 @@ describe("the prepare page's files", () => {
     picked.files = [video("a.mov"), video("b.mov")];
     await userEvent.click(await screen.findByRole("button", { name: "选择文件" }));
     expect(await screen.findByText("作品的状态已经变化，页面已刷新")).toBeInTheDocument();
-    expect(await screen.findByText("生成中")).toBeInTheDocument();
+    expect(await screen.findByText("AI 生成")).toBeInTheDocument();
     expect(localImport.getSnapshot().entries.map((entry) => entry.file.name)).toContain("a.mov");
 
     await act(async () => {
