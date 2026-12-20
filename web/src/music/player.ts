@@ -413,26 +413,36 @@ export function usePlayer({ storageKey, tracks, ready, onPlayed, onError }: Opti
     [media, positionNow, save],
   );
 
-  const toggle = useCallback(() => {
-    if (!stateRef.current.queue.length) return;
+  const resume = useCallback(() => {
+    const { queue, index } = stateRef.current;
+    if (!queue.length) return;
     const audio = media();
-    if (audio.paused) {
-      if (!audio.getAttribute("src")) {
-        const id = loaded.current?.id;
-        if (id && decoding()) {
-          audio.src = streamURL(id, offset.current);
-          start();
-          return;
-        }
-        go(Math.max(0, stateRef.current.index));
+    if (!audio.paused) return;
+    if (!audio.getAttribute("src")) {
+      const id = loaded.current?.id;
+      if (id && decoding()) {
+        audio.src = streamURL(id, offset.current);
+        start();
         return;
       }
-      start();
-    } else {
-      wantPlay.current = false;
-      audio.pause();
+      go(Math.max(0, index));
+      return;
     }
+    start();
   }, [media, decoding, go, start]);
+
+  const pause = useCallback(() => {
+    const pending = wantPlay.current;
+    wantPlay.current = false;
+    window.clearTimeout(skip.current);
+    const audio = media();
+    if (pending || !audio.paused) audio.pause();
+  }, [media]);
+
+  const toggle = useCallback(() => {
+    if (media().paused) resume();
+    else pause();
+  }, [media, resume, pause]);
 
   // A decoded track paused for a while gives its worker process back.
   useEffect(() => {
@@ -620,8 +630,8 @@ export function usePlayer({ storageKey, tracks, ready, onPlayed, onError }: Opti
     const session = navigator.mediaSession;
     if (!session) return;
     const handlers: Array<[MediaSessionAction, MediaSessionActionHandler]> = [
-      ["play", () => toggle()],
-      ["pause", () => toggle()],
+      ["play", resume],
+      ["pause", pause],
       ["nexttrack", () => next()],
       ["previoustrack", () => previous()],
       [
@@ -647,7 +657,7 @@ export function usePlayer({ storageKey, tracks, ready, onPlayed, onError }: Opti
         }
       }
     };
-  }, [next, previous, seek, toggle]);
+  }, [next, previous, seek, resume, pause]);
   useEffect(() => {
     const session = navigator.mediaSession;
     if (!session || typeof MediaMetadata === "undefined") return;
