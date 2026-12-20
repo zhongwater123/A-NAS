@@ -201,6 +201,14 @@ describe("生成设置", () => {
     expect(within(style).getByRole("radio", { name: "人物优先" })).toHaveAttribute("aria-checked", "true");
   });
 
+  it("keeps the analyzed excerpt length for a previously imported song", async () => {
+    const { settings } = fake.project(workId);
+    settings.song = { source: "imported", id: "song:legacy", title: "旧歌", duration: 180, status: "ready" };
+    settings.filmDuration = 65;
+    await open();
+    expect(screen.getByText("约 1 分 5 秒")).toBeInTheDocument();
+  });
+
   it("shows the film's length while the catalog is not in (交叉评审)", async () => {
     server.use(
       http.get("/api/v1/videocut/catalog", () =>

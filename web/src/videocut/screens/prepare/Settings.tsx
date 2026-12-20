@@ -233,7 +233,10 @@ export function AspectPicker({ work }: { work: Project }) {
   const catalog = useCatalog().data;
   const settings = useSettings(work.id);
   const { aspect, song } = work.settings;
-  const length = song?.duration ?? catalog?.songs.find((item) => item.id === song?.id)?.duration;
+  const length =
+    song?.source === "imported"
+      ? work.settings.filmDuration
+      : (song?.duration ?? catalog?.songs.find((item) => item.id === song?.id)?.duration);
   return (
     <>
       <section className={styles.setting} aria-label={messages.aspect}>

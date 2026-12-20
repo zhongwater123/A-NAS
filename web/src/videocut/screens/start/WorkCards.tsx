@@ -96,6 +96,8 @@ export function WorkCards() {
   const [deleting, setDeleting] = useState<ProjectSummary>();
   const remove = useRemoveWork();
   const toast = useToast();
+  // Recompute relative dates even when a successful poll returned identical projects.
+  const now = new Date(works.dataUpdatedAt);
   const projects = works.data
     ?.filter((w) => !w.sample)
     .sort((a, b) => Date.parse(b.updatedAt) - Date.parse(a.updatedAt));
@@ -118,7 +120,7 @@ export function WorkCards() {
       ) : (
         <div className={styles.grid}>
           {projects?.map((work) => (
-            <Card key={work.id} work={work} onDelete={() => setDeleting(work)} />
+            <Card now={now} key={work.id} work={work} onDelete={() => setDeleting(work)} />
           ))}
         </div>
       )}
@@ -147,7 +149,7 @@ export function WorkCards() {
   );
 }
 
-function Card({ work, onDelete }: { work: ProjectSummary; onDelete: () => void }) {
+function Card({ work, now, onDelete }: { work: ProjectSummary; now: Date; onDelete: () => void }) {
   const nav = useNav();
   const root = useWindowRoot();
   const rename = useRename(work.id);
@@ -175,6 +177,17 @@ function Card({ work, onDelete }: { work: ProjectSummary; onDelete: () => void }
       setWarning(m.renameFailed);
     }
   }
+  const statusLine = (
+    <span className={styles.state} id={"state-" + work.id}>
+      <time title={new Date(work.updatedAt).toLocaleString()} dateTime={work.updatedAt}>
+        {editedAt(work.updatedAt, now)}
+      </time>
+      {" · "}
+      <span className={state === m.rendering ? styles.mint : state === m.renderFailed ? styles.red : undefined}>
+        {state}
+      </span>
+    </span>
+  );
   return (
     <article className={styles.card}>
       <button
@@ -186,6 +199,7 @@ function Card({ work, onDelete }: { work: ProjectSummary; onDelete: () => void }
       >
         <Cover work={work} />
         {!editing && <strong title={work.name}>{work.name}</strong>}
+        {!editing && statusLine}
       </button>
       {editing && (
         <div className={styles.editor}>
@@ -209,15 +223,7 @@ function Card({ work, onDelete }: { work: ProjectSummary; onDelete: () => void }
           {warning && <span role="alert">{warning}</span>}
         </div>
       )}
-      <div className={styles.state} id={"state-" + work.id}>
-        <time title={new Date(work.updatedAt).toLocaleString()} dateTime={work.updatedAt}>
-          {editedAt(work.updatedAt)}
-        </time>
-        {" · "}
-        <span className={state === m.rendering ? styles.mint : state === m.renderFailed ? styles.red : undefined}>
-          {state}
-        </span>
-      </div>
+      {editing && statusLine}
       <DropdownMenu.Root>
         <DropdownMenu.Trigger className={styles.more} aria-label={m.moreActions(work.name)}>
           <Ellipsis size={18} />
