@@ -9596,11 +9596,11 @@ export interface components {
             id: string;
             title: string;
             duration: number;
-            /** @description 情绪, as shown: the 音乐库 dialog groups the songs by it. */
+            /** @description 情绪, shown alongside the track length. */
             mood: string;
-            /** @description Seconds into the song its 15-second highlight starts at: 试听 plays from there, 整首 from the start. */
+            /** @description Preview start in seconds. 试听 plays up to 8 seconds from here. Songs of 8 seconds or less play from the beginning. */
             highlightStart: number;
-            /** @description Shown on the page without opening 音乐库: one fast, one middling and one slow. */
+            /** @description First in catalog order: one fast, one middling and one slow. */
             pinned: boolean;
         };
         VideoCutCatalogItem: {
@@ -9771,7 +9771,7 @@ export interface components {
             title: string;
             /** @description Seconds of the whole song. */
             duration?: number;
-            /** @description Seconds into the song its 15-second highlight starts at, once it is ready: 试听 plays from there, for an imported song by the same rule as the catalog's. */
+            /** @description Preview start in seconds once ready. 试听 plays up to 8 seconds from there or stops at the end. Songs of 8 seconds or less play from the beginning. */
             highlightStart?: number;
             /**
              * @description unusable: no beats in it, its analysis failed, or a song of the catalog the catalog installed no longer has. Before generating, the page says why and chooses the one before again, or the catalog's default for a song gone from it. An imported song found unusable after generating was asked for is not kept: the server puts the catalog's song chosen before the import in its place (replaced), and the project goes on in its state.
@@ -9797,7 +9797,7 @@ export interface components {
             style: string;
             /** @description The member's own words, put after the chosen preset's sentence whatever the style; with custom they are all the style says, and empty, it is as 智能推荐. */
             styleText?: string;
-            /** @description 长度 (M4-3), read only: the song's verse and chorus, once its analysis is done. */
+            /** @description 长度 (M4-3), read only: the full catalog recording or an analyzed excerpt for a legacy import. Completed films retain their saved duration. */
             filmDuration?: number;
         };
         VideoCutProjectFile: {
