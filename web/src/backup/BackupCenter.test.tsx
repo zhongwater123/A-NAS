@@ -1,4 +1,4 @@
-import { focusManager } from "@tanstack/react-query";
+import { focusManager, onlineManager } from "@tanstack/react-query";
 import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { HttpResponse } from "msw";
@@ -1149,6 +1149,7 @@ describe("BackupCenter", () => {
     const list = await screen.findByRole("region", { name: "最近删除或移走" });
     expect(within(list).getByText("2 个文件 · 3.0 MiB")).toBeTruthy();
     expect(within(list).getByText("个人空间 / 相片")).toBeTruthy();
+    await within(list).findByText("共享空间 / 家庭");
     // Newest losses first, whichever space they were in.
     expect(
       within(list)
@@ -1429,6 +1430,112 @@ describe("BackupCenter", () => {
     expect(screen.getByText(/只比对了较新的快照/)).toBeTruthy();
     expect(screen.queryByText("快照里的文件都还在")).toBeNull();
     expect(screen.queryByRole("button", { name: "重试比对" })).toBeNull();
+  });
+
+  it.each([true, false])(
+    "shows results progressively and retries just the failed space (online=%s)",
+    async (online) => {
+      const removed: RemovedEntry = {
+        path: "相片/照片.jpg",
+        name: "照片.jpg",
+        kind: "file",
+        sizeBytes: 4096,
+        fileCount: 1,
+        snapshotId: manual.id,
+        snapshotName: manual.name,
+        origin: "manual",
+        entryId: "entry:photo",
+        lastSeenAt: manual.createdAt,
+      };
+      let release!: () => void;
+      const delayed = new Promise<void>((resolve) => {
+        release = resolve;
+      });
+      const calls: string[] = [];
+      let sharedAttempts = 0;
+      serve();
+      server.use(
+        http.get("/api/v1/spaces/{spaceId}/removed-entries", async ({ params, response }) => {
+          calls.push(params.spaceId);
+          if (params.spaceId === personal.id) return response(200).json({ items: [removed], truncated: false });
+          if (sharedAttempts++ === 0) {
+            await delayed;
+            return response(423).json(apiError("volume_unavailable"));
+          }
+          return response(200).json({ items: [], truncated: false });
+        }),
+      );
+      const user = userEvent.setup();
+      const previousOnline = onlineManager.isOnline();
+      onlineManager.setOnline(online);
+      try {
+        render(<BackupCenter userId={owner} isAdmin />);
+        await user.click(await screen.findByRole("button", { name: "找回文件" }));
+        const list = await screen.findByRole("region", { name: "最近删除或移走" });
+        expect(within(list).getByText("照片.jpg")).toBeVisible();
+        expect(within(list).getByRole("status")).toHaveTextContent("正在比对");
+        release();
+        await user.click(await within(list).findByRole("button", { name: "重试比对" }));
+        await waitFor(() => expect(within(list).queryByRole("status")).toBeNull());
+        expect(within(list).getByText("照片.jpg")).toBeVisible();
+        expect(calls.filter((id) => id === personal.id)).toHaveLength(1);
+        expect(calls.filter((id) => id === shared.id)).toHaveLength(2);
+        await user.click(screen.getByRole("radio", { name: "共享空间" }));
+        expect(await screen.findByText("快照里的文件都还在")).toBeVisible();
+        expect(screen.queryByText("照片.jpg")).toBeNull();
+      } finally {
+        onlineManager.setOnline(previousOnline);
+        release();
+      }
+    },
+  );
+
+  it("aborts a pending comparison when the selected space changes", async () => {
+    const removed: RemovedEntry = {
+      path: "旧范围.txt",
+      name: "旧范围.txt",
+      kind: "file",
+      sizeBytes: 42,
+      fileCount: 1,
+      snapshotId: manual.id,
+      snapshotName: manual.name,
+      origin: "manual",
+      entryId: "entry:stale",
+      lastSeenAt: manual.createdAt,
+    };
+    let release!: () => void;
+    const delayed = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    let oldSignal: AbortSignal | undefined;
+    serve();
+    server.use(
+      http.get("/api/v1/spaces/{spaceId}/removed-entries", async ({ params, request, response }) => {
+        if (params.spaceId === personal.id) {
+          oldSignal = request.signal;
+          await delayed;
+          return response(200).json({ items: [removed], truncated: false });
+        }
+        return response(200).json({ items: [], truncated: false });
+      }),
+    );
+    const user = userEvent.setup();
+    render(<BackupCenter userId={owner} isAdmin />);
+    try {
+      await user.click(await screen.findByRole("button", { name: "找回文件" }));
+      await waitFor(() => expect(oldSignal).toBeDefined());
+      expect(oldSignal?.aborted).toBe(false);
+      await user.click(screen.getByRole("radio", { name: "共享空间" }));
+      await waitFor(() => expect(oldSignal?.aborted).toBe(true));
+      expect(await screen.findByText("快照里的文件都还在")).toBeVisible();
+      await act(async () => {
+        release();
+        await delayed;
+      });
+      expect(screen.queryByText("旧范围.txt")).toBeNull();
+    } finally {
+      release();
+    }
   });
 
   it("does not say all files are present when a space could not be compared", async () => {

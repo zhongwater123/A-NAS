@@ -29,22 +29,6 @@ interface Found<T> {
   item: T;
 }
 
-// gather asks every space in scope and keeps what the reachable ones return:
-// one space being unavailable should not hide the others' results.
-async function gather<T>(spaces: Space[], load: (space: Space) => Promise<{ items: T[]; truncated: boolean }>) {
-  const settled = await Promise.allSettled(spaces.map(async (space) => ({ space, ...(await load(space)) })));
-  const reached = settled.flatMap((result) => (result.status === "fulfilled" ? [result.value] : []));
-  const failed = settled.flatMap((result, index) =>
-    result.status === "rejected" ? [{ space: spaces[index], reason: result.reason }] : [],
-  );
-  if (!reached.length && failed.length) throw failed[0].reason;
-  return {
-    items: reached.flatMap(({ space, items }) => items.map((item): Found<T> => ({ space, item }))),
-    truncated: reached.some((result) => result.truncated),
-    unreachable: failed.map((failure) => failure.space),
-  };
-}
-
 function ReadNotice({
   children,
   label,
@@ -195,7 +179,7 @@ export function FindPage() {
             有了快照之后，就可以在这里找回过去的文件。
           </EmptyState>
         ) : (
-          <RemovedList key={scope} spaces={targets} />
+          <RemovedList spaces={targets} scope={scope} />
         )
       ) : result && result.query === query.trim() ? (
         <>
@@ -338,56 +322,63 @@ function MatchCard({ space, match, query }: { space: Space; match: SnapshotMatch
 
 // RemovedList shows what the snapshots hold that is no longer in the spaces,
 // most recently gone first: what people look for when they cannot recall a name.
-function RemovedList({ spaces }: { spaces: Space[] }) {
-  const { restore, restored, openTrash } = useBackup();
-  const [result, setResult] = useState<{ items: Found<RemovedEntry>[]; truncated: boolean; unreachable: Space[] }>();
-  const [error, setError] = useState("");
-  const [attempt, setAttempt] = useState(0);
+function RemovedList({ spaces, scope }: { spaces: Space[]; scope: string }) {
+  const { restore, restored, openTrash, userId, queryClient } = useBackup();
+  const reads = useQueries(
+    {
+      queries: spaces.map(({ id }) => ({
+        queryKey: ["backup-removed", userId, scope, restored, id],
+        queryFn: ({ signal }: { signal: AbortSignal }) => listRemovedEntries(id, signal),
+        // Local NAS reads may still work when the browser reports offline.
+        networkMode: "always",
+        retry: false,
+        gcTime: 0,
+        refetchOnWindowFocus: false,
+        refetchOnReconnect: false,
+      })),
+    },
+    queryClient,
+  );
+  const pending = reads.some((read) => read.isPending || read.isFetching);
+  const failed = reads.flatMap((read, index) =>
+    read.isError && !read.isFetching ? [{ read, space: spaces[index] }] : [],
+  );
   const retry = () => {
-    setResult(undefined);
-    setError("");
-    setAttempt((value) => value + 1);
+    for (const { read } of failed) void read.refetch({ cancelRefetch: false });
   };
-
-  // A restore brings items back into the space, so the list reloads.
-  const [listedBefore, setListedBefore] = useState({ spaces, restored });
-  if (listedBefore.spaces !== spaces || listedBefore.restored !== restored) {
-    setListedBefore({ spaces, restored });
-    setError("");
-  }
-  useEffect(() => {
-    const controller = new AbortController();
-    gather(spaces, (space) => listRemovedEntries(space.id, controller.signal))
-      .then((found) => {
-        if (controller.signal.aborted) return;
-        // Each space lists its newest losses first; together they keep that order.
-        found.items.sort((a, b) => b.item.lastSeenAt.localeCompare(a.item.lastSeenAt));
-        setResult(found);
-      })
-      .catch((caught) => {
-        if (!controller.signal.aborted) setError(messageOf(caught));
-      });
-    return () => controller.abort();
-  }, [spaces, restored, attempt]);
-
-  if (error)
-    return (
-      <ReadNotice failed label="重试比对" onRetry={retry}>
-        {error}
-      </ReadNotice>
-    );
-  if (!result)
-    return (
-      <div className={`${styles.bkLoading} ${styles.inline}`}>
-        <Spinner />
-        正在比对快照与现在的空间…
-      </div>
-    );
-  const incomplete = result.unreachable.length > 0 && (
+  const reached = reads.flatMap((read, index) =>
+    read.isSuccess && read.data ? [{ space: spaces[index], ...read.data }] : [],
+  );
+  const result = {
+    items: reached
+      .flatMap(({ space, items }) => items.map((item): Found<RemovedEntry> => ({ space, item })))
+      .sort((a, b) => b.item.lastSeenAt.localeCompare(a.item.lastSeenAt)),
+    truncated: reached.some((read) => read.truncated),
+  };
+  const incomplete = failed.length > 0 && (
     <ReadNotice label="重试比对" onRetry={retry}>
-      {result.unreachable.map(spaceLabel).join("、")}暂时无法比对，结果中不含它的项目。
+      {failed.map(({ space }) => spaceLabel(space)).join("、")}暂时无法比对，结果中不含它的项目。
     </ReadNotice>
   );
+  const progress = pending && (
+    <div className={`${styles.bkLoading} ${styles.inline}`} role="status">
+      <Spinner />
+      正在比对快照与现在的空间…
+    </div>
+  );
+  if (!reached.length && !pending && failed.length)
+    return (
+      <ReadNotice failed label="重试比对" onRetry={retry}>
+        {messageOf(failed[0].read.error)}
+      </ReadNotice>
+    );
+  if (!result.items.length && pending)
+    return (
+      <>
+        {incomplete}
+        {progress}
+      </>
+    );
   if (!result.items.length) {
     const title = result.truncated
       ? "已比对的快照中没有最近删除或移走的项目"
@@ -418,6 +409,7 @@ function RemovedList({ spaces }: { spaces: Space[] }) {
           {formatCount(result.items.length)} 项{result.truncated ? "，只显示最近的一部分" : ""}
         </span>
       </header>
+      {progress}
       {incomplete}
       <ul className={styles.bkRemovedList}>
         {result.items.map(({ space, item }) => {
