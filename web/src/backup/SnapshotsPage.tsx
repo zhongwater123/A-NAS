@@ -18,6 +18,7 @@ import { rowGestures } from "../ui/rowGestures";
 import { Dialog, EmptyState, EntryIcon, Notice, Spinner } from "../ui/workspace";
 import workspaceStyles from "../ui/workspace.module.css";
 import {
+  canRetryBackupRead,
   deleteSnapshot,
   keepSnapshot,
   listSnapshotEntries,
@@ -262,6 +263,8 @@ function SnapshotBrowser({ snapshot, manage, onBack }: { snapshot: Snapshot; man
   const [trail, setTrail] = useState<Crumb[]>([]);
   const [entries, setEntries] = useState<SnapshotEntry[]>();
   const [error, setError] = useState("");
+  const [retryRead, setRetryRead] = useState(false);
+  const [readAttempt, setReadAttempt] = useState(0);
   const [selected, setSelected] = useState<string>();
   const [confirming, setConfirming] = useState(false);
   const [busy, setBusy] = useState(false);
@@ -275,21 +278,23 @@ function SnapshotBrowser({ snapshot, manage, onBack }: { snapshot: Snapshot; man
     if (listedFor.snapshotId !== snapshot.id || listedFor.parentId !== parentId) setEntries(undefined);
     setListedFor({ snapshotId: snapshot.id, parentId, restored });
     setError("");
+    setRetryRead(false);
     setSelected(undefined);
   }
   useEffect(() => {
-    let live = true;
-    listSnapshotEntries(snapshot.id, parentId)
+    const controller = new AbortController();
+    const { signal } = controller;
+    listSnapshotEntries(snapshot.id, parentId, signal)
       .then((items) => {
-        if (live) setEntries(items);
+        if (!signal.aborted) setEntries(items);
       })
-      .catch((caught) => {
-        if (live) setError(messageOf(caught));
+      .catch((caught: unknown) => {
+        if (signal.aborted) return;
+        setError(messageOf(caught));
+        setRetryRead(canRetryBackupRead(caught));
       });
-    return () => {
-      live = false;
-    };
-  }, [snapshot.id, parentId, restored]);
+    return () => controller.abort();
+  }, [snapshot.id, parentId, restored, readAttempt]);
 
   const changed = entries?.filter((entry) => entry.change) ?? [];
   const removedCount = changed.filter((entry) => entry.change === "removed").length;
@@ -486,7 +491,23 @@ function SnapshotBrowser({ snapshot, manage, onBack }: { snapshot: Snapshot; man
           </span>
         </div>
         {error ? (
-          <Notice tone="danger">{error}</Notice>
+          <Notice tone="danger">
+            {error}
+            {retryRead && (
+              <button
+                type="button"
+                className={workspaceStyles.bkLink}
+                onClick={() => {
+                  setError("");
+                  setEntries(undefined);
+                  setRetryRead(false);
+                  setReadAttempt((attempt) => attempt + 1);
+                }}
+              >
+                重试
+              </button>
+            )}
+          </Notice>
         ) : !shown ? (
           <div className={`${styles.bkLoading} ${styles.inline}`}>
             <Spinner small />

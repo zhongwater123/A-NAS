@@ -74,6 +74,34 @@ function hearRestores() {
 }
 
 describe("VersionsDialog", () => {
+  it.each(["unavailable", "network", "forbidden", "missing"] as const)(
+    "offers a retry for temporary history failures only (%s)",
+    async (kind) => {
+      const reads: string[] = [];
+      server.use(
+        http.get("/api/v1/files/{fileId}/versions", ({ params, response }) => {
+          reads.push(params.fileId);
+          if (reads.length > 1) return response(200).json(versions(plan.id));
+          if (kind === "network") return response.untyped(Response.error());
+          if (kind === "forbidden") return response(403).json(apiError("forbidden"));
+          if (kind === "missing") return response(404).json(apiError("not_found"));
+          return response.untyped(Response.json(apiError("volume_unavailable"), { status: 503 }));
+        }),
+      );
+      const user = userEvent.setup();
+      render(<VersionsDialog file={plan} space={personal} folders={["文档"]} onClose={() => undefined} />);
+      const dialog = await screen.findByRole("dialog", { name: "历史版本" });
+      await within(dialog).findByRole("alert");
+      expect(reads).toEqual([plan.id]);
+      if (kind === "forbidden" || kind === "missing") {
+        expect(within(dialog).queryByRole("button", { name: "重试" })).toBeNull();
+        return;
+      }
+      await user.click(within(dialog).getByRole("button", { name: "重试" }));
+      expect(await within(dialog).findByRole("list", { name: "版本" })).toBeInTheDocument();
+      expect(reads).toEqual([plan.id, plan.id]);
+    },
+  );
   it.each(["renamed-folder", "edited-original", "replaced-original"] as const)(
     "reports the committed location and the live original after %s",
     async (change) => {

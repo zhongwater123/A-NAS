@@ -8,6 +8,7 @@ import { spaceLabel } from "../lib/spaces";
 import { Dialog, EmptyState, EntryIcon, Notice, Spinner } from "../ui/workspace";
 import workspaceStyles from "../ui/workspace.module.css";
 import {
+  canRetryBackupRead,
   listVersions,
   messageOf,
   restoreEntry,
@@ -41,6 +42,8 @@ export function VersionsDialog({
   const entry = current ?? file;
   const [match, setMatch] = useState<SnapshotMatch>();
   const [error, setError] = useState("");
+  const [retryRead, setRetryRead] = useState(false);
+  const [readAttempt, setReadAttempt] = useState(0);
   const [replacing, setReplacing] = useState<SnapshotVersion>();
   const [replaceError, setReplaceError] = useState("");
   const [copying, setCopying] = useState<RestoreRequest>();
@@ -48,18 +51,19 @@ export function VersionsDialog({
   const [notice, setNotice] = useState<{ tone: "success" | "danger"; text: string }>();
 
   useEffect(() => {
-    let live = true;
-    listVersions(file.id)
-      .then((found) => {
-        if (live) setMatch(found);
+    const controller = new AbortController();
+    const { signal } = controller;
+    listVersions(file.id, signal)
+      .then((items) => {
+        if (!signal.aborted) setMatch(items);
       })
-      .catch((caught) => {
-        if (live) setError(messageOf(caught));
+      .catch((caught: unknown) => {
+        if (signal.aborted) return;
+        setError(messageOf(caught));
+        setRetryRead(canRetryBackupRead(caught));
       });
-    return () => {
-      live = false;
-    };
-  }, [file.id]);
+    return () => controller.abort();
+  }, [file.id, readAttempt]);
 
   const currentFolders = match ? match.path.split("/").slice(0, -1) : folders;
   const location = [spaceLabel(space), ...currentFolders].join(" / ");
@@ -171,7 +175,22 @@ export function VersionsDialog({
             <Notice tone="danger">{notice.text}</Notice>
           ))}
         {error ? (
-          <Notice tone="danger">{error}</Notice>
+          <Notice tone="danger">
+            {error}
+            {retryRead && (
+              <button
+                type="button"
+                className={workspaceStyles.bkLink}
+                onClick={() => {
+                  setError("");
+                  setRetryRead(false);
+                  setReadAttempt((attempt) => attempt + 1);
+                }}
+              >
+                重试
+              </button>
+            )}
+          </Notice>
         ) : !match ? (
           <div className={`${styles.bkLoading} ${styles.inline}`}>
             <Spinner small />

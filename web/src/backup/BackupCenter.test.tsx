@@ -1017,6 +1017,59 @@ describe("BackupCenter", () => {
     );
   });
 
+  it.each(["success", "leave"] as const)(
+    "retries the same snapshot folder after a temporary read failure (%s)",
+    async (mode) => {
+      serve();
+      const reads: string[] = [];
+      let retrySignal: AbortSignal | undefined;
+      let release = () => {};
+      const hold = new Promise<void>((resolve) => {
+        release = resolve;
+      });
+      server.use(
+        http.get("/api/v1/snapshots/{snapshotId}/entries", async ({ params, query, request, response }) => {
+          const parentId = query.get("parentId") ?? "";
+          expect(params.snapshotId).toBe(nightly.id);
+          reads.push(parentId);
+          if (!parentId) return response(200).json({ items: [folder] });
+          if (reads.length === 2)
+            return response.untyped(Response.json(apiError("volume_unavailable"), { status: 503 }));
+          if (mode === "leave") {
+            retrySignal = request.signal;
+            await hold;
+          }
+          return response(200).json({ items: [plan] });
+        }),
+      );
+      const user = userEvent.setup();
+      render(<BackupCenter userId={owner} isAdmin />);
+      await user.click(
+        within(await screen.findByRole("navigation", { name: "备份中心导航" })).getByRole("button", { name: "快照" }),
+      );
+      const browser = await screen.findByRole("region", { name: `快照 ${nightly.name}` });
+      await user.click(await within(browser).findByRole("button", { name: folder.name }));
+      await within(browser).findByRole("alert");
+      expect(reads).toEqual(["", folder.id]);
+      try {
+        await user.click(within(browser).getByRole("button", { name: "重试" }));
+        if (mode === "leave") {
+          await waitFor(() => expect(retrySignal).toBeDefined());
+          const crumbs = within(browser).getByRole("navigation", { name: "快照中的位置" });
+          await user.click(within(crumbs).getAllByRole("button")[0]);
+          await waitFor(() => expect(retrySignal?.aborted).toBe(true));
+          expect(await within(browser).findByRole("button", { name: folder.name })).toBeInTheDocument();
+          expect(within(browser).queryByText(plan.name)).toBeNull();
+        } else {
+          expect(await within(browser).findByText(plan.name)).toBeInTheDocument();
+        }
+        expect(reads).toEqual(mode === "leave" ? ["", folder.id, folder.id, ""] : ["", folder.id, folder.id]);
+      } finally {
+        release();
+      }
+    },
+  );
+
   it("restores a folder with Enter without also opening its row", async () => {
     serve();
     const user = userEvent.setup();

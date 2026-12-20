@@ -39,10 +39,13 @@ export const keepSnapshot = (snapshotId: string) =>
   call(client.POST("/api/v1/snapshots/{snapshotId}/keep", snapshot(snapshotId)));
 // listSnapshotEntries lists a snapshot's folder in 文件管理's order, so the
 // same folder reads the same in a snapshot as it does now.
-export const listSnapshotEntries = async (snapshotId: string, parentId = "") =>
+export const listSnapshotEntries = async (snapshotId: string, parentId = "", signal?: AbortSignal) =>
   (
     await call(
-      client.GET("/api/v1/snapshots/{snapshotId}/entries", { params: { path: { snapshotId }, query: { parentId } } }),
+      client.GET("/api/v1/snapshots/{snapshotId}/entries", {
+        params: { path: { snapshotId }, query: { parentId } },
+        signal,
+      }),
     )
   ).items.sort(compareEntries);
 export const snapshotDownloadURL = (snapshotId: string, entryId: string) =>
@@ -78,8 +81,8 @@ export async function restoreSnapshot(snapshotId: string, parentId: string, name
 export const listRemovedEntries = (spaceId: string, signal?: AbortSignal) =>
   call(client.GET("/api/v1/spaces/{spaceId}/removed-entries", { ...space(spaceId), signal }));
 // listVersions reads the versions snapshots hold of a file in the space.
-export const listVersions = (fileId: string) =>
-  call(client.GET("/api/v1/files/{fileId}/versions", { params: { path: { fileId } } }));
+export const listVersions = (fileId: string, signal?: AbortSignal) =>
+  call(client.GET("/api/v1/files/{fileId}/versions", { params: { path: { fileId } }, signal }));
 export const getSchedule = (spaceId: string, signal?: AbortSignal) =>
   call(client.GET("/api/v1/spaces/{spaceId}/snapshot-schedule", { ...space(spaceId), signal }));
 export const saveSchedule = (spaceId: string, settings: ScheduleSettings) =>
@@ -98,3 +101,8 @@ export function messageOf(error: unknown): string {
 }
 
 export const isVolumeOffline = (error: unknown) => error instanceof APIError && error.code === "volume_unavailable";
+
+// Retry only temporary read failures, not a removed or inaccessible target.
+export const canRetryBackupRead = (error: unknown) =>
+  error instanceof APIError &&
+  (error.code === "network_error" || error.status === 408 || error.status === 429 || error.status >= 500);
