@@ -1,8 +1,12 @@
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
+import { type ReactNode, useReducer } from "react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 
 import { setSession } from "../api/client";
+import { AppWindow } from "../desktop/AppWindow";
+import { apps } from "../desktop/apps";
+import { closedWindow, windowReducer } from "../desktop/windows";
 import { SharesProvider } from "../shares/SharesProvider";
 import { deferred } from "../test/deferred";
 import { session } from "../test/fixtures";
@@ -21,7 +25,7 @@ afterEach(() => {
   setSession();
 });
 
-async function openFiles() {
+async function openFiles(wrap: (panel: ReactNode) => ReactNode = (panel) => panel) {
   const onList = vi.fn();
   const enqueue = vi.spyOn(transferStore, "enqueue").mockReturnValue("test-upload");
   server.use(
@@ -35,15 +39,17 @@ async function openFiles() {
   );
   const tree = (intent?: TransferLocation) => (
     <SharesProvider active={false} userId="user:owner" onOpen={noop}>
-      <FilePanel
-        userID="user:owner"
-        intent={intent}
-        onIntentHandled={noop}
-        onOpenTransfers={noop}
-        onOpenPhotos={noop}
-        onOpenMedia={noop}
-        onOpenMusic={noop}
-      />
+      {wrap(
+        <FilePanel
+          userID="user:owner"
+          intent={intent}
+          onIntentHandled={noop}
+          onOpenTransfers={noop}
+          onOpenPhotos={noop}
+          onOpenMedia={noop}
+          onOpenMusic={noop}
+        />,
+      )}
     </SharesProvider>
   );
   const view = render(tree());
@@ -300,6 +306,87 @@ it.each(["same", "changed"] as const)(
       });
   },
 );
+
+it("does not intercept a foreground sibling's Escape and retains its own review until explicit action", async () => {
+  const siblingEscape = vi.fn();
+  function DesktopProbe({ panel }: { panel: ReactNode }) {
+    const [windows, dispatch] = useReducer(windowReducer, [
+      { ...closedWindow("files", apps.files.bounds), open: true, z: 2 },
+      { ...closedWindow("trash", apps.trash.bounds), open: true, z: 1 },
+    ]);
+    const shown = windows.filter((window) => window.open && !window.minimized);
+    const front = shown.reduce<(typeof shown)[number] | undefined>(
+      (top, window) => (!top || window.z > top.z ? window : top),
+      undefined,
+    );
+    return (
+      <>
+        {windows.map((model) => {
+          const activation = { active: model.id === front?.id };
+          return (
+            <AppWindow key={model.id} model={model} dispatch={dispatch} {...activation}>
+              {model.id === "files" ? (
+                panel
+              ) : (
+                <button
+                  type="button"
+                  onKeyDown={(event) => {
+                    if (event.key === "Escape") siblingEscape(event.defaultPrevented);
+                  }}
+                >
+                  同层窗口操作
+                </button>
+              )}
+            </AppWindow>
+          );
+        })}
+        <button type="button" onClick={() => dispatch({ type: "open", id: "files" })}>
+          返回文件管理
+        </button>
+      </>
+    );
+  }
+
+  const { enqueue } = await openFiles((panel) => <DesktopProbe panel={panel} />);
+  const user = userEvent.setup();
+  const sibling = screen.getByRole("button", { name: "同层窗口操作" });
+  const restore = screen.getByRole("button", { name: "返回文件管理" });
+  dropEntries([partial()]);
+  expect(await review()).toHaveTextContent("本地目录/lost.txt");
+
+  await user.click(sibling);
+  expect(sibling).toHaveFocus();
+  await user.keyboard("{Escape}");
+  expect(siblingEscape).toHaveBeenCalledExactlyOnceWith(false);
+  expect(screen.queryByRole("alertdialog")).not.toBeInTheDocument();
+  expect(sibling).toHaveFocus();
+  expect(enqueue).not.toHaveBeenCalled();
+
+  await user.click(restore);
+  expect(await review()).toHaveTextContent("本地目录/lost.txt");
+  expect(enqueue).not.toHaveBeenCalled();
+  await user.click(screen.getByRole("button", { name: "最小化文件管理" }));
+  expect(screen.queryByRole("alertdialog", { hidden: true })).not.toBeInTheDocument();
+  await user.click(sibling);
+  await user.keyboard("{Escape}");
+  expect(siblingEscape.mock.calls).toEqual([[false], [false]]);
+
+  await user.click(restore);
+  expect(await review()).toHaveTextContent("上传目标：共享空间");
+  expect(enqueue).not.toHaveBeenCalled();
+  await user.click(confirm());
+  expect(enqueue).toHaveBeenCalledExactlyOnceWith(
+    [{ file: expect.objectContaining({ name: "ok.txt" }), directories: ["本地目录"] }],
+    { ...destination(), parentId: "" },
+  );
+
+  dropEntries([partial()]);
+  const cancel = within(await review()).getByRole("button", { name: "取消" });
+  await waitFor(() => expect(cancel).toHaveFocus());
+  await user.keyboard("{Escape}");
+  expect(screen.queryByRole("alertdialog")).not.toBeInTheDocument();
+  expect(enqueue).toHaveBeenCalledOnce();
+});
 
 it("keeps an unexpected native throw distinct from a known unreadable entry", async () => {
   const { enqueue } = await openFiles();

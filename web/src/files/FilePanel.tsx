@@ -14,6 +14,7 @@ import {
 import { APIError } from "../api/client";
 import type { FileEntry, Space } from "../api.generated";
 import { VersionsDialog } from "../backup/VersionsDialog";
+import { useWindowActive } from "../desktop/windowActivation";
 import { nameErrorText, nameProblem } from "../lib/fileNames";
 import { carriesFiles, type PickedFile } from "../lib/pickedFiles";
 import { spaceLabel as kindLabel } from "../lib/spaces";
@@ -307,6 +308,7 @@ export function FilePanel({
   const dropped = useFolderDrop(uploadTarget ? orderScope : undefined, uploadTarget, dropDestination, enqueueDrop, () =>
     setError(dropReadError),
   );
+  const windowActive = useWindowActive();
   const dropReview =
     dropped.drop?.kind === "review" &&
     !contextMenu &&
@@ -1030,7 +1032,9 @@ export function FilePanel({
         />
       )}
 
-      {dropReview && (
+      {/* Keep the attempt and its focus-return bookkeeping, but not a
+          background Radix layer that can intercept another window's Escape. */}
+      {windowActive && dropReview && (
         <FileDropReview
           scan={dropReview.scan}
           destination={dropReview.attempt.destination}
