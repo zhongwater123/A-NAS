@@ -9987,6 +9987,8 @@ export interface components {
             kind: "replace";
             slot: number;
             beat: string;
+            /** @description Optional explicit in-point in source seconds, applied atomically with the replacement. */
+            from?: number;
             /** @description A search result's hit frame, seconds into its video: the shot is taken around it (PRD 3.1). */
             at?: number;
         } | {
@@ -17569,7 +17571,10 @@ export interface operations {
     };
     getVideoCutFilm: {
         parameters: {
-            query?: never;
+            query?: {
+                /** @description Optional local download name without extension. Invalid names fall back to the project name. */
+                filename?: string;
+            };
             header?: {
                 Range?: string;
             };
@@ -17583,7 +17588,7 @@ export interface operations {
             /** @description The film */
             200: {
                 headers: {
-                    /** @description attachment, named by the project. */
+                    /** @description attachment, named by filename or the project. */
                     "Content-Disposition"?: string;
                     [name: string]: unknown;
                 };

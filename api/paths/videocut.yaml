@@ -780,11 +780,12 @@
     summary: "The exported film, to download, with Range support. Before the first export it is not_found; the sample's is there once installed"
     parameters:
       - { $ref: "../components/videocut.yaml#/parameters/VideoCutProjectID" }
+      - { name: filename, in: query, description: "Optional local download name without extension. Invalid names fall back to the project name.", schema: { type: string, maxLength: 128 } }
       - { name: Range, in: header, schema: { type: string } }
     responses:
       "200":
         description: The film
-        headers: { Content-Disposition: { description: "attachment, named by the project.", schema: { type: string } } }
+        headers: { Content-Disposition: { description: "attachment, named by filename or the project.", schema: { type: string } } }
         content: { video/mp4: { schema: { type: string, format: binary } } }
       "206": { description: Part of the film, content: { video/mp4: { schema: { type: string, format: binary } } } }
       "404": { $ref: "../components/common.yaml#/responses/ProductError" }

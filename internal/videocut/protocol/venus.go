@@ -4,6 +4,9 @@ import (
 	"mime"
 	"net/http"
 	"strconv"
+	"strings"
+	"unicode"
+	"unicode/utf8"
 
 	"github.com/zhongwater123/A-NAS/internal/accounts"
 	"github.com/zhongwater123/A-NAS/internal/httpjson"
@@ -222,6 +225,15 @@ func (h *handler) exportVenus(w http.ResponseWriter, r *http.Request, user accou
 	h.answerVenus(w, r, project, err)
 }
 
+// Only the response header changes. Never use a download name as a path.
+func filmDownloadName(requested, fallback string) string {
+	name := strings.TrimSpace(requested)
+	if name == "" || utf8.RuneCountInString(name) > 128 || !utf8.ValidString(name) || strings.ContainsAny(name, "/\\:*?\"<>|") || strings.IndexFunc(name, unicode.IsControl) >= 0 {
+		name = fallback
+	}
+	return name + ".mp4"
+}
+
 // venusFilm is the film the last export made, to download as 作品名.mp4
 // (#886, M9-1), with Range support; the sample's, the one installed (#852
 // G7), as 示例.mp4.
@@ -240,7 +252,7 @@ func (h *handler) venusFilm(w http.ResponseWriter, r *http.Request, user account
 	w.Header().Set("Content-Type", "video/mp4")
 	// The name may be Chinese: FormatMediaType gives it as filename* (RFC
 	// 2231), which browsers read.
-	w.Header().Set("Content-Disposition", mime.FormatMediaType("attachment", map[string]string{"filename": film.Name + ".mp4"}))
+	w.Header().Set("Content-Disposition", mime.FormatMediaType("attachment", map[string]string{"filename": filmDownloadName(r.URL.Query().Get("filename"), film.Name)}))
 	// Another export puts another film under the same address.
 	w.Header().Set("Cache-Control", "private, no-cache")
 	w.Header().Set("X-Content-Type-Options", "nosniff")

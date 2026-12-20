@@ -1258,8 +1258,8 @@ export class VenusFake {
         Object.assign(shot, {
           beat: edit.beat,
           assetId: picked?.assetId ?? edit.beat.split("/")[0],
-          from: picked?.from ?? 0,
-          to: picked?.to ?? SLOT_SECONDS,
+          from: edit.from ?? picked?.from ?? 0,
+          to: edit.from === undefined ? (picked?.to ?? SLOT_SECONDS) : edit.from + length,
           fitted: picked?.fitted ?? false,
           anchor: true,
         });
@@ -1324,19 +1324,22 @@ export class VenusFake {
       }
       case "move_shot": {
         // The dragged card's shot takes the slot it is let go on, the shots
-        // between moving up one; each keeps its content, the slot its times.
+        // between moving up one; each keeps its content and length.
         const from = at(edit.slot);
         const to = at(edit.to);
-        if (from.slot === to.slot || from.part !== to.part) throw new FakeError(400, "validation_failed");
+        if (from.slot === to.slot) throw new FakeError(400, "validation_failed");
         const lo = Math.min(from.slot, to.slot);
         const hi = Math.max(from.slot, to.slot);
         const range = shots.filter((s) => s.slot >= lo && s.slot <= hi);
         // The shots in their new order; each one's candidates and blacklist
         // go with it, as the server's do (#963 review).
-        const order = range.map(({ slot, beat, assetId, sourceDuration, from, to, speed, anchor, fitted }) => ({
-          slot,
-          content: { beat, assetId, sourceDuration, from, to, speed, anchor, fitted },
-        }));
+        const order = range.map(
+          ({ slot, beat, assetId, sourceDuration, from, to, speed, anchor, fitted, start, end }) => ({
+            slot,
+            length: end - start,
+            content: { beat, assetId, sourceDuration, from, to, speed, anchor, fitted },
+          }),
+        );
         const [moved] = order.splice(edit.slot - lo, 1);
         order.splice(edit.to - lo, 0, moved);
         const carry = <T>(kept: Map<number, T> | undefined): Map<number, T> | undefined => {
@@ -1349,7 +1352,11 @@ export class VenusFake {
           });
           return next;
         };
-        range.forEach((shot, k) => Object.assign(shot, fitInto(shot, order[k].content)));
+        let cursor = range[0].start;
+        range.forEach((shot, k) => {
+          Object.assign(shot, order[k].content, { start: cursor, end: cursor + order[k].length });
+          cursor = shot.end;
+        });
         changed = range.map((s) => s.slot);
         stored.replaced = carry(stored.replaced);
         stored.blacklist = carry(stored.blacklist);

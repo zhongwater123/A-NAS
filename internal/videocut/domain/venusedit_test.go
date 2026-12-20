@@ -404,6 +404,26 @@ func TestVenusChanged(t *testing.T) {
 
 // A shot dragged to another card of its part takes that slot, the shots
 // between moving up one, each with its candidates and blacklist (12-08).
+func TestVenusReplaceAtInPoint(t *testing.T) {
+	timeline := editTimeline([]int{2}, func(int) []VenusShot { return []VenusShot{cand("x#1", "vx")} })
+	from := 1.25
+	edit := VenusEdit{Kind: VenusReplace, Slot: 1, Beat: "x#1", From: &from}
+	edited := mustEdit(t, timeline, edit)
+	if got := edited.Timeline.Shots[0]; got.From != from || got.To != 3.25 || got.AssetID != "vx" || got.Speed != 1 {
+		t.Fatalf("replacement = %+v", got)
+	}
+	from = 10000
+	if _, err := timeline.Edit(edit, VenusSources{}); !errors.Is(err, ErrInvalid) {
+		t.Fatalf("out of bounds: %v", err)
+	}
+	from = 0
+	timeline.Candidates[0][0].SourceDuration = 0.25
+	short := mustEdit(t, timeline, edit).Timeline.Shots[0]
+	if short.Speed != 0.125 || short.From != 0 || short.To != 0.25 {
+		t.Fatalf("short: %+v", short)
+	}
+}
+
 func TestVenusMoveShot(t *testing.T) {
 	timeline := editTimeline([]int{4, 2}, func(slot int) []VenusShot {
 		return []VenusShot{cand(fmt.Sprintf("x%d#1", slot), fmt.Sprintf("vx%d", slot))}
@@ -427,18 +447,16 @@ func TestVenusMoveShot(t *testing.T) {
 	if back.Timeline.Shots[0].Beat != "c1#1" || back.Timeline.Shots[2].Beat != "c3#1" {
 		t.Fatalf("back = %+v", back.Timeline.Shots[:3])
 	}
-	for _, bad := range []VenusEdit{{Kind: VenusMoveShot, Slot: 1, To: 5}, {Kind: VenusMoveShot, Slot: 2, To: 2}, {Kind: VenusMoveShot, Slot: 1, To: 9}} {
+	for _, bad := range []VenusEdit{{Kind: VenusMoveShot, Slot: 2, To: 2}, {Kind: VenusMoveShot, Slot: 1, To: 9}} {
 		if _, err := timeline.Edit(bad, VenusSources{}); !errors.Is(err, ErrInvalid) {
 			t.Fatalf("%+v: %v", bad, err)
 		}
 	}
 }
 
-// A shot moved into a longer slot is cut again around its middle; where
-// that reaches into the piece of the same video another shot shows, it
-// takes the nearest free piece instead (#963 review).
+// An unequal-duration move keeps the original windows, including across parts.
 func TestVenusMoveShotKeepsClearOfTheSameVideo(t *testing.T) {
-	timeline := editTimeline([]int{3}, nil)
+	timeline := editTimeline([]int{1, 2}, nil)
 	spans := [][2]float64{{0, 1}, {1, 4}, {4, 5}}
 	windows := []struct {
 		asset    string
@@ -451,7 +469,7 @@ func TestVenusMoveShotKeepsClearOfTheSameVideo(t *testing.T) {
 	}
 	edited := mustEdit(t, timeline, VenusEdit{Kind: VenusMoveShot, Slot: 1, To: 2})
 	moved := edited.Timeline.Shots[1]
-	if moved.AssetID != "v" || moved.To-moved.From != 3 {
+	if moved.AssetID != "v" || moved.From != 2 || moved.To != 3 || moved.Start != 3 || moved.End != 4 || moved.Part != 2 || edited.Timeline.Shots[0].End != 3 {
 		t.Fatalf("moved = %+v", moved)
 	}
 	if moved.From < 4.5 && 3.5 < moved.To {

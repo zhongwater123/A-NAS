@@ -396,7 +396,7 @@ func (t *VenusTimeline) replace(edit VenusEdit, sources VenusSources) ([]int, er
 	switch {
 	case k >= 0 && edit.At == nil:
 		content = into(t.Shots[i], t.Candidates[i][k])
-		if overlapsFootage(content, t.Shots) {
+		if edit.From == nil && overlapsFootage(content, t.Shots) {
 			return nil, refuse(VenusBeatInFilm)
 		}
 	default:
@@ -414,6 +414,23 @@ func (t *VenusTimeline) replace(edit VenusEdit, sources VenusSources) ([]int, er
 			source.Center = min(max(*edit.At, 0), source.SourceDuration)
 		}
 		content = fromSource(t.Shots[i], source)
+	}
+	// An explicit in-point is part of the replacement. Validate the final
+	// window before touching the timeline or recording any undo history.
+	if edit.From != nil {
+		length := content.End - content.Start
+		from := *edit.From
+		if math.IsNaN(from) || from < 0 || from > max(0, content.SourceDuration-length)+0.001 {
+			return nil, fmt.Errorf("%w: replacement outside source", ErrInvalid)
+		}
+		content.From = min(from, max(0, content.SourceDuration-length))
+		content.To = min(content.SourceDuration, content.From+length)
+		content.Speed = min(1, content.SourceDuration/length)
+		for j, other := range t.Shots {
+			if i != j && overlapsFootage(content, []VenusShot{other}) {
+				return nil, refuse(VenusBeatInFilm)
+			}
+		}
 	}
 	t.put(i, content)
 	return []int{edit.Slot}, nil
@@ -554,10 +571,8 @@ func (t *VenusTimeline) reorder(edit VenusEdit) (VenusEdited, error) {
 	return answer, nil
 }
 
-// moveShot moves the shot of edit's slot to the slot To of the same part,
-// the shots between moving up one (镜头卡拖动换序, the user's ask of 12-08):
-// each takes the slot it lands in, cut to its length as a replace is, its
-// candidates and blacklist going with it.
+// moveShot keeps the source interval, speed and duration with each shot.
+// Music is not moved. Slot numbers and part labels remain positional.
 func (t *VenusTimeline) moveShot(edit VenusEdit) ([]int, error) {
 	from, err := t.slotIndex(edit.Slot)
 	if err != nil {
@@ -567,25 +582,29 @@ func (t *VenusTimeline) moveShot(edit VenusEdit) ([]int, error) {
 	if err != nil {
 		return nil, err
 	}
-	if from == to || t.Shots[from].Part != t.Shots[to].Part {
+	if from == to {
 		return nil, fmt.Errorf("%w: move shot %d to %d", ErrInvalid, edit.Slot, edit.To)
 	}
 	lo, hi := min(from, to), max(from, to)
 	var slots, changed []int
-	var occupied []VenusShot
-	for i, shot := range t.Shots {
-		if i < lo || i > hi {
-			occupied = append(occupied, shot)
-		} else {
-			slots, changed = append(slots, i), append(changed, i+1)
-		}
+	for i := lo; i <= hi; i++ {
+		slots, changed = append(slots, i), append(changed, i+1)
 	}
 	carried := t.carry(slots)
 	moved := carried[from-lo]
 	carried = slices.Insert(slices.Delete(carried, from-lo, from-lo+1), to-lo, moved)
-	// Cut again to a slot of another length, a shot keeps clear of the
-	// pieces the others show, as a reorder's do (#963 review).
-	t.pour(carried, slots, occupied)
+	start, end := t.Shots[lo].Start, t.Shots[hi].End
+	for k, c := range carried {
+		i := lo + k
+		shot := c.shot
+		shot.Slot, shot.Part = i+1, t.Shots[i].Part
+		shot.Start, shot.End = start, start+(shot.End-shot.Start)
+		if i == hi {
+			shot.End = end
+		}
+		t.Shots[i], t.Candidates[i], t.Blocked[i] = shot, c.candidates, c.blocked
+		start = shot.End
+	}
 	return changed, nil
 }
 
