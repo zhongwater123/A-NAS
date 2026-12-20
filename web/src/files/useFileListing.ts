@@ -24,19 +24,25 @@ export function useFileListing() {
   const [spaceError, setSpaceError] = useState("");
   const [discoveringSpaces, setDiscoveringSpaces] = useState(true);
   const spaceRequest = useRef<AbortController>(null);
+  const volumeRequest = useRef<AbortController>(null);
   const parentID = trail.at(-1)?.id ?? "";
 
   // A completed operation invalidates the open listing, even if its caller
   // retained reload before navigating elsewhere. The effect owns the request.
   const [revision, setRevision] = useState(0);
   const reload = useCallback(() => setRevision((value) => value + 1), []);
-  const refreshVolume = useCallback(
-    () =>
-      listVolumes()
-        .then((volumes) => setVolume(volumes.find((item) => item.id === "volume:data") ?? volumes[0]))
-        .catch(() => setVolume(undefined)),
-    [],
-  );
+  const refreshVolume = useCallback(() => {
+    volumeRequest.current?.abort();
+    const request = new AbortController();
+    volumeRequest.current = request;
+    return listVolumes(request.signal)
+      .then((volumes) => {
+        if (!request.signal.aborted) setVolume(volumes.find((item) => item.id === "volume:data") ?? volumes[0]);
+      })
+      .catch(() => {
+        if (!request.signal.aborted) setVolume(undefined);
+      });
+  }, []);
   const readSpaces = useCallback(() => {
     spaceRequest.current?.abort();
     const request = new AbortController();
@@ -61,7 +67,10 @@ export function useFileListing() {
   useEffect(() => {
     void readSpaces();
     void refreshVolume();
-    return () => spaceRequest.current?.abort();
+    return () => {
+      spaceRequest.current?.abort();
+      volumeRequest.current?.abort();
+    };
   }, [readSpaces, refreshVolume]);
   // Apply discovery to the latest location, including requests from other
   // windows that arrived while the space list was in flight.

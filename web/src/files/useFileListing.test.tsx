@@ -2,7 +2,7 @@ import { act, renderHook, waitFor } from "@testing-library/react";
 import { StrictMode } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-import type { FileEntry } from "../api.generated";
+import type { FileEntry, Volume } from "../api.generated";
 import * as settingsApi from "../settings/api";
 import * as api from "./api";
 import { announceRestored } from "./changes";
@@ -40,6 +40,45 @@ beforeEach(() => {
 afterEach(() => vi.restoreAllMocks());
 
 describe("file listing request lifetime", () => {
+  it.each(["success", "failure"])(
+    "lets only the latest capacity read update state after a late %s",
+    async (outcome) => {
+      let resolve!: (items: Volume[]) => void;
+      let reject!: (error: Error) => void;
+      const delayed = new Promise<Volume[]>((done, fail) => {
+        resolve = done;
+        reject = fail;
+      });
+      const volume: Volume = {
+        id: "volume:data",
+        diskIds: [],
+        layout: "single",
+        state: "available",
+        capacityBytes: 100,
+        availableBytes: 70,
+      };
+      const read = vi.mocked(settingsApi.listVolumes);
+      read
+        .mockReturnValueOnce(delayed)
+        .mockResolvedValueOnce([volume])
+        .mockRejectedValueOnce(new Error("current failure"));
+      const { result, unmount } = renderHook(() => useFileListing());
+      const initial = read.mock.calls[0][0];
+      await act(async () => result.current.refreshVolume());
+      expect(initial?.aborted).toBe(true);
+      await act(async () => {
+        if (outcome === "success") resolve([{ ...volume, availableBytes: 30 }]);
+        else reject(new Error("old failure"));
+      });
+      expect(result.current.volume).toEqual(volume);
+      await act(async () => result.current.refreshVolume());
+      expect(result.current.volume).toBeUndefined();
+      const latest = read.mock.calls[2][0];
+      unmount();
+      expect(latest?.aborted).toBe(true);
+    },
+  );
+
   it("drops the old trail before falling back to another space", async () => {
     const { result } = renderHook(() => useFileListing());
     await waitFor(() => expect(result.current.spaceID).toBe("space:a"));

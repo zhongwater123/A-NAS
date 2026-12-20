@@ -663,7 +663,8 @@ export function FilePanel({
       const visible = activeVisit.current;
       if (visible?.userID === userID) {
         refreshListingAfterWrite(visible.scope, mode === "move");
-        await refreshVolume();
+        // A capacity read is independent of the settled paste and directory recovery.
+        void refreshVolume();
       }
       setActivity("");
     }
