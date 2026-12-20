@@ -358,3 +358,64 @@ func TestVenusReorderIsUndoneInOneStep(t *testing.T) {
 		}
 	}
 }
+
+// The photo stand-in gives every asset the same five orthogonal windows.
+// Replacing the opening with an ending should promote the other ending.
+func TestVenusReplacementRecommendations(t *testing.T) {
+	e := newVenusJobEnv(t)
+	id, film := madeFilm(t, e, 0)
+	ctx := t.Context()
+	assets, err := e.store.VenusProjectAssets(ctx, alice, id)
+	if err != nil || len(assets) != 4 {
+		t.Fatalf("assets: %+v, %v", assets, err)
+	}
+	for i := range film.Shots {
+		film.Shots[i].AssetID = assets[3].AssetID
+	}
+	shot := &film.Shots[0]
+	shot.AssetID, shot.Beat = assets[0].AssetID, "opening"
+	shot.Start, shot.End, shot.From, shot.To, shot.Speed, shot.SourceDuration = 0, 2, 0, 2, 1, 10
+	film.Candidates[0] = []domain.VenusShot{
+		{Beat: "new", AssetID: assets[1].AssetID, SourceDuration: 10, From: 8, To: 10, Speed: 1},
+		{Beat: "similar", AssetID: assets[2].AssetID, SourceDuration: 10, From: 8, To: 10, Speed: 1},
+	}
+	encoded, err := json.Marshal(film)
+	if err != nil {
+		t.Fatal(err)
+	}
+	e.store.Exec(t, "UPDATE venus_timelines SET timeline_json = ? WHERE project_id = ?", string(encoded), id)
+	wantFirst := func(slot int, distinct bool, beat string) {
+		t.Helper()
+		got, err := e.store.VenusCandidates(ctx, alice, id, slot, distinct)
+		if err != nil || len(got.Items) != 2 || got.Items[0].Beat != beat {
+			t.Fatalf("first should be %s: %+v, %v", beat, got, err)
+		}
+	}
+	replace := domain.VenusEdit{Kind: domain.VenusReplace, Slot: 1, Beat: "new", From: new(8.0)}
+	if _, err := e.store.EditVenusTimeline(ctx, alice, id, 1, replace); err != nil {
+		t.Fatal(err)
+	}
+	wantFirst(1, true, "similar")
+	wantFirst(1, false, "opening")
+	if _, err := e.store.UndoVenusTimeline(ctx, alice, id, 2); err != nil {
+		t.Fatal(err)
+	}
+	wantFirst(1, true, "new")
+	if _, err := e.store.RedoVenusTimeline(ctx, alice, id, 3); err != nil {
+		t.Fatal(err)
+	}
+	wantFirst(1, true, "similar")
+	if _, err := e.store.EditVenusTimeline(ctx, alice, id, 4, domain.VenusEdit{Kind: domain.VenusSetInPoint, Slot: 1, From: new(0.0)}); err != nil {
+		t.Fatal(err)
+	}
+	wantFirst(1, true, "similar")
+	if _, err := e.store.EditVenusTimeline(ctx, alice, id, 5, domain.VenusEdit{Kind: domain.VenusMoveShot, Slot: 1, To: 2}); err != nil {
+		t.Fatal(err)
+	}
+	wantFirst(2, true, "similar")
+	e.lib.set(func() { e.lib.analysisFault = errors.New("library offline") })
+	if _, err := e.store.EditVenusTimeline(ctx, alice, id, 6, domain.VenusEdit{Kind: domain.VenusReplace, Slot: 2, Beat: "opening", From: new(0.0)}); err != nil {
+		t.Fatal(err)
+	}
+	wantFirst(2, true, "new")
+}

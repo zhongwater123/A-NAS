@@ -3,6 +3,7 @@ package domain
 import (
 	"errors"
 	"fmt"
+	"maps"
 	"math"
 	"slices"
 	"time"
@@ -124,6 +125,7 @@ func (timeline VenusTimeline) normalized() VenusTimeline {
 			blocked[i] = []string{}
 		}
 	}
+	timeline.Refinement = maps.Clone(timeline.Refinement)
 	timeline.Shots = slices.Clone(timeline.Shots)
 	timeline.Parts = slices.Clone(timeline.Parts)
 	timeline.Candidates, timeline.Blocked = cands, blocked
@@ -179,6 +181,15 @@ func (timeline VenusTimeline) candidates(slot int, distinctAssets bool) ([]Venus
 	}
 	list := t.offered(slot - 1)
 	if distinctAssets {
+		if order := t.Refinement[slot]; len(order) > 0 {
+			rank := func(beat string) int {
+				if i := slices.Index(order, beat); i >= 0 {
+					return i
+				}
+				return len(order)
+			}
+			slices.SortStableFunc(list, func(a, b VenusShot) int { return rank(a.Beat) - rank(b.Beat) })
+		}
 		seen := map[string]bool{t.Shots[slot-1].AssetID: true}
 		list = slices.DeleteFunc(list, func(c VenusShot) bool {
 			duplicate := seen[c.AssetID]
@@ -365,6 +376,11 @@ func (timeline VenusTimeline) Edit(edit VenusEdit, sources VenusSources) (VenusE
 	}
 	if err != nil {
 		return VenusEdited{}, err
+	}
+	if edit.Kind != VenusSetInPoint && edit.Kind != VenusMoveShot {
+		for _, slot := range answer.Changed {
+			delete(t.Refinement, slot)
+		}
 	}
 	t.Revision = timeline.Revision + 1
 	answer.Timeline = t
@@ -605,10 +621,16 @@ func (t *VenusTimeline) moveShot(edit VenusEdit) ([]int, error) {
 	carried := t.carry(slots)
 	moved := carried[from-lo]
 	carried = slices.Insert(slices.Delete(carried, from-lo, from-lo+1), to-lo, moved)
+	orders := maps.Clone(t.Refinement)
 	start, end := t.Shots[lo].Start, t.Shots[hi].End
 	for k, c := range carried {
 		i := lo + k
 		shot := c.shot
+		if order := orders[shot.Slot]; len(order) > 0 {
+			t.Refinement[i+1] = order
+		} else {
+			delete(t.Refinement, i+1)
+		}
 		shot.Slot, shot.Part = i+1, t.Shots[i].Part
 		shot.Start, shot.End = start, start+(shot.End-shot.Start)
 		if i == hi {

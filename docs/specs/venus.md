@@ -9,6 +9,8 @@ v2 的画面操作以 2026-12-18 生成页与成片页规格为准。替换镜�
 
 精修页请求推荐时在查询参数中传 `distinctAssets=true`。搜索时在助手请求体中传 `distinctAssets: true`、镜头序号 `slot` 和关键词 `text`，直接按关键词检索该作品授权的素材。两种结果均先排除当前素材，按素材去重后取前六条，搜索跳过与其他镜头重叠的时间窗并保留相关性顺序。未传该选项时沿用按片段推荐及对话助手的行为。
 
+换片应用时，以新画面与最多八个备选画面在实际时间窗内的平均向量计算余弦相似度。相似度四舍五入到百分位后相同时，优先原速，再优先尚未使用的素材。向量读取受作品授权和原分析版本约束，共用 500 毫秒预算。读取超时、授权不可用或缺少向量时仍可换片，未评分候选保留原相对顺序。时间线只保存推荐的片段顺序，调整入点不重算，调序时随镜头移动，撤销或重做时随版本恢复。
+
 关联见[关键词检索](../../internal/videocut/app/assistantsearch.go)、[检索测试](../../internal/videocut/app/assistantsearch_test.go)、[时间线](../../internal/videocut/domain/venusedit.go)、[测试](../../internal/videocut/domain/venusedit_test.go)与[下载](../../internal/videocut/protocol/venus.go)。
 
 ## 目标

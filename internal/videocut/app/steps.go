@@ -624,7 +624,7 @@ type videoHead struct {
 
 // sameWindows reports whether now holds the windows the video was analysed
 // with: of its content, done, by the same model and of the same dimensions.
-func (video analysedVideo) sameWindows(now photos.GrantAnalysis) bool {
+func (video videoHead) sameWindows(now photos.GrantAnalysis) bool {
 	return now.ObjectID == video.ObjectID && now.Windows == photos.AnalysisDone &&
 		now.Identity == video.Identity && now.Dimensions == video.Dimensions
 }

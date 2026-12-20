@@ -214,3 +214,22 @@ func TestLongSlotCandidatesUseFreeSpaceOutsideShortBeats(t *testing.T) {
 		}
 	}
 }
+
+func TestRefinementOrder(t *testing.T) {
+	film := domain.VenusTimeline{Shots: []domain.VenusShot{{AssetID: "used"}}}
+	list := []domain.VenusShot{
+		{Beat: "ref"}, {Beat: "slow", Speed: .5}, {Beat: "used", AssetID: "used", Speed: 1},
+		{Beat: "fresh", Speed: 1}, {Beat: "other", Speed: 1}, {Beat: "unknown"},
+	}
+	means := map[string][]float32{
+		"ref": {1, 0}, "slow": {1, 0}, "used": {1, 0}, "fresh": {1, .01}, "other": {0, 1},
+	}
+	got := film.RefinementOrder(list, means)
+	if !slices.Equal(got, []string{"fresh", "used", "slow", "other"}) {
+		t.Fatalf("order %v", got)
+	}
+	delete(means, "ref")
+	if len(film.RefinementOrder(list, means)) > 0 {
+		t.Fatal("ranking without a reference")
+	}
+}

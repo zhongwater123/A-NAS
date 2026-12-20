@@ -8,6 +8,7 @@ import (
 	"maps"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/zhongwater123/A-NAS/internal/photosapi"
 	"github.com/zhongwater123/A-NAS/internal/videocut/db"
@@ -70,10 +71,20 @@ func (s *Store) EditVenusTimeline(ctx context.Context, owner, id string, base in
 	if err != nil {
 		return domain.VenusTimelineAnswer{}, err
 	}
+	var order []string
+	if edit.Kind == domain.VenusReplace && edit.From != nil {
+		order = s.replacementOrder(ctx, owner, id, base, edit, sources)
+	}
 	return s.stepVenusTimeline(ctx, owner, id, base, func(row db.VenusTimelineRow, timeline domain.VenusTimeline) (db.VenusTimelineRow, domain.VenusTimelineAnswer, error) {
 		edited, err := timeline.Edit(edit, sources)
 		if err != nil {
 			return row, domain.VenusTimelineAnswer{}, err
+		}
+		if len(order) > 0 {
+			if edited.Timeline.Refinement == nil {
+				edited.Timeline.Refinement = map[int][]string{}
+			}
+			edited.Timeline.Refinement[edit.Slot] = order
 		}
 		encoded, err := json.Marshal(edited.Timeline)
 		if err != nil {
@@ -333,4 +344,46 @@ func (s *Store) venusGenerated(ctx context.Context, project *venusProject, id st
 		in.Videos[video.AssetID] = domain.VenusFillVideo{Duration: video.Duration, Width: video.Width, Height: video.Height, TakenAt: video.TakenAt}
 	}
 	return &venusRead{in: in, videos: analysis.Videos}, nil
+}
+
+// replacementOrder runs before the write transaction. Its result can only
+// be saved on the revision we read, as stepVenusTimeline checks again.
+// Missing vectors or an unavailable library must never reject a valid edit.
+func (s *Store) replacementOrder(ctx context.Context, owner, id string, base int, edit domain.VenusEdit, sources domain.VenusSources) []string {
+	if s.grants == nil {
+		return nil
+	}
+	ctx, cancel := context.WithTimeout(ctx, 500*time.Millisecond)
+	defer cancel()
+	kept, err := s.readVenusTimeline(ctx, s.db, owner, id, domain.VenusReady, domain.VenusExported)
+	if err != nil || kept.row.Revision != base || kept.project.row.GrantID == "" {
+		return nil
+	}
+	next, err := kept.timeline.Edit(edit, sources)
+	if err != nil {
+		return nil
+	}
+	shots := next.Timeline.RefinementShots(edit.Slot)
+	if len(shots) < 3 {
+		return nil
+	}
+	generated, err := s.venusGenerated(ctx, kept.project, id)
+	if err != nil || generated == nil {
+		return nil
+	}
+	byAsset := map[string][]domain.VenusBeat{}
+	for _, c := range shots {
+		byAsset[c.AssetID] = append(byAsset[c.AssetID], domain.VenusBeat{Beat: c.Beat, Video: c.AssetID, Start: c.From, End: c.To})
+	}
+	means := map[string][]float32{}
+	for _, video := range generated.videos {
+		beats := byAsset[video.AssetID]
+		if len(beats) == 0 {
+			continue
+		}
+		if err := s.venusVideoMeans(ctx, kept.project.row.GrantID, video, beats, means); err != nil {
+			return nil
+		}
+	}
+	return next.Timeline.RefinementOrder(shots, means)
 }
