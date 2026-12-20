@@ -1,23 +1,23 @@
 import type { Project } from "../../api/client";
-import { useGenerate, useNoneHere } from "../../app/features";
-import { useNav } from "../../app/nav";
+import { useGenerate, useLocalFiles, useNoneHere } from "../../app/features";
 import { usePreview } from "../../app/resources";
 import { waitsForUploadSlot } from "../../lib/pages";
 import { ActionButton } from "../../ui/ActionButton";
-import { ExitFullScreen } from "../../ui/ExitFullScreen";
 import { messages } from "../../ui/messages";
 import styles from "../layout.module.css";
 import { DayOverview } from "./DayOverview";
-import { ImportStatus } from "./ImportStatus";
+import { ImportBar } from "./ImportBar";
 import own from "./prepare.module.css";
 import { AspectPicker, MusicPicker, StylePicker } from "./Settings";
 
 export function PreparePage({ work }: { work: Project }) {
-  const nav = useNav();
   const generate = useGenerate(work.id);
   const song = usePreview("song");
-  const paused = false;
-  const importing = work.files.some((file) => !file.read);
+  const { batches, entries } = useLocalFiles();
+  const paused = Boolean(batches.get(work.id)?.paused);
+  const importing =
+    work.files.some((file) => !file.read) ||
+    entries.some((e) => e.projectId === work.id && (e.state === "waiting" || e.state === "reading"));
   const noneHere = useNoneHere(work);
   const allRead = work.state === "pending" && !importing;
   const chosen = work.files.filter((file) => file.read && !file.readFailed && file.selected).length;
@@ -26,23 +26,9 @@ export function PreparePage({ work }: { work: Project }) {
   const ready = allRead && chosen > 0 && !noneHere;
   const uploadBlocked = allRead && waitsForUploadSlot(work);
   return (
-    <div className={styles.page}>
-      <header className={styles.topBar}>
-        <button
-          type="button"
-          className={styles.back}
-          onClick={() => {
-            song.stop();
-            nav.toStart();
-          }}
-        >
-          {messages.back}
-        </button>
-        <h1>{work.name}</h1>
-        <ExitFullScreen />
-      </header>
+    <div className={styles.page} style={{ gridTemplateRows: "minmax(64px,auto) minmax(0,1fr)" }}>
+      <ImportBar work={work} />
       <div className={own.prepare}>
-        <ImportStatus work={work} />
         <div className={own.body} inert={generate.starting}>
           <div className={own.files}>
             <DayOverview work={work} paused={paused} />

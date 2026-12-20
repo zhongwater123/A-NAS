@@ -1,13 +1,13 @@
-/* Venus's look (PRD M10-3, from the prototype v3's :root): its brand orange,
+/* Venus's look (PRD M10-3, from the prototype v3's :root): its mint accent,
    the magenta of what cannot be undone, and a type scale of 11 to 16. The
    variables are set on the window's root (.root), so they stay in it. */
 .root {
-  --vn-brand: #f2862b;
+  --vn-brand: #61ffcb;
   --vn-danger: #e23d6e;
   /* Magenta as words: 4.5 to 1 on the dark fills (PRD 设计准则, --dgT). */
   --vn-danger-text: #ee5c86;
-  --vn-bg: #14161a;
-  --vn-surface: #1d2026;
+  --vn-bg: #0d0d0f;
+  --vn-surface: #18181b;
   --vn-raised: #262a31;
   --vn-line: rgba(255, 255, 255, 0.08);
   /* The prototype's line 2 (--line2): the 生成中 parts' outline. */

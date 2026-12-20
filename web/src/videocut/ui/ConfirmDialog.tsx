@@ -15,12 +15,14 @@ import { useWindowRoot } from "./windowRoot";
 
 export function ConfirmDialog({
   title,
+  cancel = messages.cancel,
   message,
   confirm,
   onConfirm,
   onCancel,
 }: {
   title: string;
+  cancel?: string;
   /** What is asked: a sentence, or a line each in an element of its own. */
   message: ReactNode;
   confirm: string;
@@ -59,7 +61,7 @@ export function ConfirmDialog({
             <div className={styles.confirmBody}>{message}</div>
           </AlertDialog.Description>
           <footer className={styles.confirmFoot}>
-            <AlertDialog.Cancel className={`${styles.action} ${styles.quiet}`}>{messages.cancel}</AlertDialog.Cancel>
+            <AlertDialog.Cancel className={`${styles.action} ${styles.quiet}`}>{cancel}</AlertDialog.Cancel>
             {/* Action would also close the dialog, which reports a cancel: it
                 confirms only, and the caller closes it as it does for onCancel. */}
             <AlertDialog.Action

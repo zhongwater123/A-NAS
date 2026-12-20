@@ -78,7 +78,7 @@ export interface Reader {
 }
 
 export interface ImportAPI {
-  create(files: LocalFile[], importDraftId?: string, requestKey?: string): Promise<Project>;
+  create(files: LocalFile[], importDraftId?: string, requestKey?: string, folderName?: string): Promise<Project>;
   add(projectId: string, files: LocalFile[]): Promise<Project>;
   thumbnail(projectId: string, fileId: string, jpeg: Blob, signal: AbortSignal): Promise<unknown>;
   remove(projectId: string, fileId: string): Promise<Project | undefined>;
@@ -107,7 +107,14 @@ interface Entry extends LocalEntry {
   retried: boolean;
 }
 
+export interface Batch {
+  keys: readonly string[];
+  since: number;
+  paused?: number;
+}
 interface Snapshot {
+  batches: ReadonlyMap<string, Batch>;
+
   entries: readonly LocalEntry[];
   // About how many minutes the files a project has still waiting here take
   // (M3-1): from how fast this tab read them so far, rounded up, at least
@@ -152,7 +159,8 @@ export function createLocalImport({
   let pendingCreate: { id: string; key: string; files: LocalFile[]; sentRead: Set<string> } | undefined;
   let panel: string | undefined;
   let panelVersion = 0;
-  let snapshot: Snapshot = { entries, panelVersion, creating: false, minutesLeft: {} };
+  const batches = new Map<string, Batch>();
+  let snapshot: Snapshot = { batches, entries, panelVersion, creating: false, minutesLeft: {} };
   // When this tab started reading each project's waiting files, how many
   // it had read then, and how many files it had: more (添加素材) start it again.
   const reading = new Map<string, { since: number; from: number; files: number; minutes?: number }>();
@@ -224,7 +232,14 @@ export function createLocalImport({
     return minutesLeft;
   };
   const changed = () => {
-    snapshot = { entries, panel, panelVersion, creating: creating.has(panelVersion), minutesLeft: estimate() };
+    snapshot = {
+      batches: new Map(batches),
+      entries,
+      panel,
+      panelVersion,
+      creating: creating.has(panelVersion),
+      minutesLeft: estimate(),
+    };
     for (const listener of listeners) listener();
     keepReporting();
   };
@@ -249,6 +264,8 @@ export function createLocalImport({
   // lost forgets a project that is gone: deleted in another tab, or dropped
   // by the server.
   const lost = (projectId: string) => {
+    for (const entry of entries) if (entry.projectId === projectId) parked.delete(entry.id);
+    batches.delete(projectId);
     telemetry?.discard(entries.filter((entry) => entry.projectId === projectId).map(({ id }) => id));
     entries = entries.filter((e) => e.projectId !== projectId);
     dropping = dropping.filter((d) => d.projectId !== projectId);
@@ -376,11 +393,20 @@ export function createLocalImport({
   // read reads an entry; known is what the server read of it already, as
   // for a file chosen again after a reload: only its frame is wanted.
   // It answers whether the file was read, once the server was told.
+  // A paused project never occupies a slot in the shared decoder pool.
+  // Park a completed decode before publishing it, and resume queued work later.
+  const paused = (id: number) => Boolean(batches.get(byId(id)?.projectId ?? "")?.paused);
+  const parked = new Map<number, Partial<Entry>>();
+  function publish(id: number, change: Partial<Entry>) {
+    if (!byId(id)) return;
+    if (paused(id)) parked.set(id, change);
+    else update(id, change);
+  }
   function read(id: number, known?: Metadata): Promise<boolean> {
     return run(
       async () => {
         const entry = byId(id);
-        if (!entry || entry.state !== "waiting") return;
+        if (!entry || entry.state !== "waiting" || paused(id)) return;
         update(id, { state: "reading" });
         if (known) {
           const frame = await reader.frame(entry.file).catch(unframed(entry.file));
@@ -393,13 +419,13 @@ export function createLocalImport({
         } catch (error) {
           // The page says only 读取失败: the console keeps why (#952).
           console.warn(`Venus could not read ${entry.file.name}`, error);
-          update(id, { state: "failed" });
+          publish(id, { state: "failed" });
           return;
         }
         // Without a frame the file still counts as read: its metadata is
         // what the server needs.
         const frame = await reader.frame(entry.file).catch(unframed(entry.file));
-        update(id, { state: "read", metadata, frame });
+        publish(id, { state: "read", metadata, frame });
       },
       () => {
         const entry = byId(id);
@@ -473,7 +499,7 @@ export function createLocalImport({
   }
 
   // makeProject makes the project of the start page's list (下一步).
-  async function makeProject(retryDraftConflict = true): Promise<Project> {
+  async function makeProject(folderName?: string, retryDraftConflict = true): Promise<Project> {
     const makingVersion = panelVersion;
     const draft = entries.filter((e) => !e.projectId);
     if (draft.length === 0) throw new Error("no files to make a project of");
@@ -489,7 +515,7 @@ export function createLocalImport({
       const attempt = pendingCreate;
       sentRead = attempt.sentRead;
       try {
-        project = await api.create(attempt.files, attempt.id, attempt.key);
+        project = await api.create(attempt.files, attempt.id, attempt.key, folderName);
         if (pendingCreate === attempt) pendingCreate = undefined;
       } catch (error) {
         const rejectedCurrent = pendingCreate === attempt;
@@ -513,12 +539,15 @@ export function createLocalImport({
           error.code === "conflict"
         ) {
           telemetry?.replaceDraft(attempt.id);
-          return makeProject(false);
+          return makeProject(folderName, false);
         }
         throw error;
       }
     } else {
-      project = await api.create(draft.map(local)).catch((error: unknown) => {
+      project = await (folderName
+        ? api.create(draft.map(local), undefined, undefined, folderName)
+        : api.create(draft.map(local))
+      ).catch((error: unknown) => {
         if (makingVersion !== panelVersion) throw new ListEmptied();
         throw error;
       });
@@ -546,6 +575,7 @@ export function createLocalImport({
       };
     });
     telemetry?.closeDraft(importDraftId);
+    batches.set(project.id, { keys: [...kept], since: Date.now() });
     panel = project.id;
     changed();
     const trimming = dropping.some((removal) => removal.projectId === project.id) ? drop(project.id) : undefined;
@@ -576,6 +606,31 @@ export function createLocalImport({
 
   return {
     getSnapshot: () => snapshot,
+    beginRetry(projectId: string, keys: string[]) {
+      batches.set(projectId, { keys, since: Date.now() });
+      changed();
+    },
+    pause(projectId: string, stop: boolean) {
+      const batch = batches.get(projectId);
+      if (!batch || Boolean(batch.paused) === stop) return;
+      const now = Date.now();
+      batches.set(projectId, {
+        ...batch,
+        paused: stop ? now : undefined,
+        since: batch.since + (batch.paused ? now - batch.paused : 0),
+      });
+      changed();
+      if (stop) return;
+      for (const entry of entries) {
+        if (entry.projectId !== projectId || !batch.keys.includes(entry.key)) continue;
+        const done = parked.get(entry.id);
+        if (done) {
+          parked.delete(entry.id);
+          update(entry.id, done);
+          void tell(entry.id);
+        } else if (entry.state === "waiting") void read(entry.id);
+      }
+    },
     subscribe(listener: () => void) {
       listeners.add(listener);
       return () => {
@@ -613,6 +668,8 @@ export function createLocalImport({
       const kept = before && { ...before };
       const { added, taken } = take(files, projectId, Math.max(0, MAX_FILES - used), true);
       if (taken.length === 0) return added;
+      batches.set(projectId, { keys: added.keys, since: Date.now() });
+      changed();
       sending.set(projectId, (sending.get(projectId) ?? 0) + taken.length);
       try {
         answered(
@@ -641,18 +698,18 @@ export function createLocalImport({
     },
 
     /** 下一步: the project of the start page's list, with what is read of it so far. */
-    create(): Promise<Project> {
+    create(folderName?: string): Promise<Project> {
       const version = panelVersion;
       const pending = creating.get(version);
       if (pending) return pending.project;
       const abandoned = [...creating.values()].filter((making) => !making.bound).map((making) => making.project);
-      const project = makeProject()
+      const project = makeProject(folderName)
         .catch(async (error: unknown) => {
           if (!isTooManyProjects(error) || abandoned.length === 0) throw error;
           // An older request may still occupy a quota slot until its project is deleted.
           await Promise.allSettled(abandoned);
           if (version !== panelVersion) throw new ListEmptied();
-          return makeProject();
+          return makeProject(folderName);
         })
         .finally(() => {
           creating.delete(version);
@@ -710,6 +767,8 @@ export function createLocalImport({
         return undefined;
       }
       const project = answered(removed);
+      const entry = find(key, projectId);
+      if (entry) parked.delete(entry.id);
       entries = entries.filter((e) => !(e.projectId === projectId && e.key === key));
       changed();
       return project;
@@ -818,6 +877,8 @@ export function createLocalImport({
     clear() {
       telemetry?.clear();
       pendingCreate = undefined;
+      batches.clear();
+      parked.clear();
       entries = [];
       dropping = [];
       resetPanel();

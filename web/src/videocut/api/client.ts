@@ -51,8 +51,12 @@ export async function listProjects(signal?: AbortSignal): Promise<ProjectSummary
 export const getProject = (projectId: string, signal?: AbortSignal) =>
   call(client.GET("/api/v1/videocut/projects/{projectId}", { ...project(projectId), signal }));
 
-export const createProject = (files: LocalFile[], importDraftId?: string, key = requestKey()) =>
-  call(client.POST("/api/v1/videocut/projects", { body: { requestKey: key, files, importDraftId } }));
+export const createProject = (files: LocalFile[], importDraftId?: string, key = requestKey(), folderName?: string) =>
+  call(
+    client.POST("/api/v1/videocut/projects", {
+      body: { requestKey: key, files, importDraftId, ...(folderName ? { folderName } : {}) },
+    }),
+  );
 
 export const addFiles = (projectId: string, files: LocalFile[]) =>
   call(client.POST("/api/v1/videocut/projects/{projectId}/files", { ...project(projectId), body: { files } }));

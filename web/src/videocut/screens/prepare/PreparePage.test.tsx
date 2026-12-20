@@ -182,9 +182,9 @@ describe("the prepare page's files", () => {
     expect(screen.getByRole("button", { name: "横屏 1" })).toBeInTheDocument();
     await userEvent.click(screen.getByRole("button", { name: "取消全选" }));
     await waitFor(() => expect(box("a.mov")).not.toBeChecked());
-    expect(screen.getByText(/导入1\/2/)).toBeInTheDocument();
+    expect(screen.getByText(/已就绪 1 \/ 2 段/)).toBeInTheDocument();
     for (const go of reading.waiting.splice(0)) go();
-    expect(await screen.findByText("导入完成·2段")).toBeInTheDocument();
+    expect(await screen.findByText("✓ 已导入 2 段")).toBeInTheDocument();
     await waitFor(() => expect(start()).toBeEnabled());
     expect(screen.getByText("已选 1 / 2")).toBeInTheDocument();
     expect(box("b.mov")).toBeChecked();
@@ -195,17 +195,14 @@ describe("the prepare page's files", () => {
     reading.broken.add("bad-1.mov");
     reading.broken.add("bad-2.mov");
     await prepare(["a.mov", "bad-1.mov", "bad-2.mov"]);
-    await screen.findByText("2段导入失败");
+    await screen.findByRole("button", { name: /2 个文件未导入/ });
     expect(screen.queryByRole("checkbox", { name: "勾选 bad-1.mov" })).toBeNull();
     // The others go on: 开始生成 is open without them.
     expect(start()).toBeEnabled();
     reading.broken.delete("bad-1.mov");
-    // 重试 on the line under the top bar reads every failed file again.
-    await userEvent.click(
-      within(screen.getByText("2段导入失败").parentElement as HTMLElement).getByRole("button", { name: "重试" }),
-    );
-    // One toast for the files read again in vain (PRD A.3, #952 P2-2).
-    expect(await screen.findByText("重试失败的1段")).toBeInTheDocument();
+    await userEvent.click(screen.getByRole("button", { name: /2 个文件未导入/ }));
+    await userEvent.click(await screen.findByRole("button", { name: "重新导入 2 个" }));
+    await screen.findByRole("button", { name: /1 个文件未导入/ });
     await waitFor(() => expect(box("bad-1.mov")).toBeChecked());
     expect(screen.queryByRole("checkbox", { name: "勾选 bad-2.mov" })).toBeNull();
     expect(screen.queryByText(/无法读取/)).toBeNull();
@@ -214,7 +211,8 @@ describe("the prepare page's files", () => {
   it("says to select one file when every selected one failed (勾选的段全部读取失败)", async () => {
     reading.broken.add("bad-1.mov");
     await prepare(["bad-1.mov"]);
-    await screen.findByText("1段导入失败");
+    await screen.findByText("全部导入失败");
+    await userEvent.click(screen.getByRole("button", { name: "返回准备页" }));
     expect(await screen.findByText("至少勾选1段")).toBeInTheDocument();
     expect(start()).toBeDisabled();
   });
@@ -382,54 +380,28 @@ describe("the prepare page's files", () => {
     expect(screen.getByText("已选 2 / 2")).toBeInTheDocument();
   });
 
-  // #952 P2-1: once read, the files 添加素材 took are said with their days.
-  it("says how many files 添加素材 added and to which days (PRD A.3)", async () => {
+  async function append() {
+    await userEvent.click(screen.getByRole("button", { name: "添加素材" }));
+    await userEvent.click(await screen.findByRole("button", { name: "选择视频" }));
+  }
+  it("counts only the appended batch, preserves selection and blocks concurrent adds", async () => {
     reading.held.add("c2.mov");
     await prepare(["a.mov"]);
+    await userEvent.click(box("a.mov"));
     picked.files = [video("b.mov"), video("c2.mov"), video("a.mov")];
-    await userEvent.click(screen.getByRole("button", { name: "+ 添加素材" }));
+    await append();
     await waitFor(() => expect(box("b.mov")).toBeChecked());
-    // Not said until every file it took is read.
-    expect(screen.queryByText(/已添加/)).toBeNull();
+    expect(screen.getByText(/已就绪 1 \/ 2 段/)).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "添加素材" })).toBeDisabled();
     for (const go of reading.waiting.splice(0)) go();
-    expect(await screen.findByText("已添加2段，归入 11-02、11-03")).toBeInTheDocument();
-  });
-
-  // #980 review: a file the server never hears read of, its 报到 failing,
-  // holds up no toast: this tab read it.
-  it("says the files 添加素材 added when the server could not be told one was read", async () => {
-    reading.held.add("b.mov");
-    await prepare(["a.mov"]);
-    picked.files = [video("b.mov")];
-    await userEvent.click(screen.getByRole("button", { name: "+ 添加素材" }));
-    await screen.findByRole("checkbox", { name: "勾选 b.mov" });
-    server.use(http.post("/api/v1/videocut/projects/{projectId}/files", () => HttpResponse.error()));
-    for (const go of reading.waiting.splice(0)) go();
-    expect(await screen.findByText("已添加1段，归入 11-02")).toBeInTheDocument();
-  });
-
-  // #952: 添加素材 again before the first files are read says both at once
-  // (decided with product).
-  it("says the files of two 添加素材 together when the second comes before the first are read", async () => {
-    reading.held.add("b.mov");
-    await prepare(["a.mov"]);
-    picked.files = [video("b.mov")];
-    await userEvent.click(screen.getByRole("button", { name: "+ 添加素材" }));
-    await screen.findByRole("checkbox", { name: "勾选 b.mov" });
-    picked.files = [video("c2.mov")];
-    await userEvent.click(screen.getByRole("button", { name: "+ 添加素材" }));
     await waitFor(() => expect(box("c2.mov")).toBeChecked());
-    expect(screen.queryByText(/已添加/)).toBeNull();
-    for (const go of reading.waiting.splice(0)) go();
-    expect(await screen.findByText("已添加2段，归入 11-02、11-03")).toBeInTheDocument();
-    expect(screen.queryByText(/已添加1段/)).toBeNull();
+    expect(box("a.mov")).not.toBeChecked();
   });
-
   it("marks files not found after a reload, and takes one out on 跳过", async () => {
     reading.held.add("new.mov");
     const project = await prepare(["a.mov"]);
     picked.files = [video("new.mov")];
-    await userEvent.click(screen.getByRole("button", { name: "+ 添加素材" }));
+    await append();
     await waitFor(() => expect(fake.project(project.id).fileCount).toBe(2));
     // The reload: this tab's files are gone; a.mov is chosen again.
     localImport.clear();
@@ -456,61 +428,44 @@ describe("the prepare page's files", () => {
     const names = Array.from({ length: 198 }, (_, i) => `${i}.mov`);
     await prepare(names);
     picked.files = [video("x.mov"), video("y.mov"), video("z.mov")];
-    await userEvent.click(screen.getByRole("button", { name: "+ 添加素材" }));
-    expect(await screen.findByText("一个作品最多200段，1段没有加入")).toBeInTheDocument();
+    await append();
+    expect(await screen.findByText(/还可以添加 2 段/)).toBeInTheDocument();
+    await userEvent.keyboard("{Escape}");
+    expect(screen.queryByRole("checkbox", { name: "勾选 x.mov" })).toBeNull();
+    picked.files = [video("x.mov"), video("y.mov")];
+    await append();
     await waitFor(() => expect(box("y.mov")).toBeChecked());
-    expect(screen.queryByRole("checkbox", { name: "勾选 z.mov" })).toBeNull();
+    await userEvent.click(await screen.findByRole("button", { name: "添加素材" }));
+    await screen.findByText("已达 200 段上限");
   });
-
-  it("offers no 重试 while a file is read again, and says nothing failed once it reads", async () => {
+  it("keeps failed details until ignored and removes only failed files", async () => {
     reading.broken.add("bad-1.mov");
-    await prepare(["a.mov", "bad-1.mov"]);
-    const line = (await screen.findByText("1段导入失败")).parentElement as HTMLElement;
-    reading.broken.delete("bad-1.mov");
-    reading.held.add("bad-1.mov");
-    const onFrame = screen.getByRole("button", { name: "重试" });
-    await userEvent.click(onFrame);
-    await waitFor(() => expect(screen.queryByRole("button", { name: "重试" })).toBeNull());
-    expect(within(line).queryByRole("button", { name: "重新选择文件" })).toBeNull();
-    for (const go of reading.waiting.splice(0)) go();
-    await waitFor(() => expect(box("bad-1.mov")).toBeChecked());
-    expect(screen.queryByText(/重试失败/)).toBeNull();
+    const project = await prepare(["a.mov", "bad-1.mov"]);
+    await userEvent.click(await screen.findByRole("button", { name: /1 个文件未导入/ }));
+    await userEvent.click(screen.getByRole("button", { name: "忽略" }));
+    await waitFor(() => expect(fake.project(project.id).fileCount).toBe(1));
   });
-
-  it("says how many failed files 跳过 left out (PRD A.3)", async () => {
-    reading.broken.add("bad-1.mov");
-    reading.broken.add("bad-2.mov");
-    const project = await prepare(["a.mov", "bad-1.mov", "bad-2.mov"]);
-    const line = (await screen.findByText("2段导入失败")).parentElement as HTMLElement;
-    await userEvent.click(within(line).getByRole("button", { name: "跳过失败的段" }));
-    expect(await screen.findByText("已跳过2段，不进入成片")).toBeInTheDocument();
-    expect(fake.project(project.id).fileCount).toBe(1);
-  });
-
-  // #952: skipping every file deletes the project (空作品), and the start
-  // page says nothing of skipping. The start page still lists the sample.
-  it("says nothing of 跳过 when it took the project's last file", async () => {
+  it("retries the whole failed batch in place", async () => {
     reading.broken.add("bad-1.mov");
     const project = await prepare(["bad-1.mov"]);
-    const line = (await screen.findByText("1段导入失败")).parentElement as HTMLElement;
-    await userEvent.click(within(line).getByRole("button", { name: "跳过失败的段" }));
-    const works = await screen.findByRole("region", { name: "作品" });
-    expect(within(works).getByRole("button", { name: "示例" })).toBeInTheDocument();
-    await waitFor(() => expect(within(works).queryByRole("button", { name: project.name })).toBeNull());
-    expect(screen.queryByText(/已跳过/)).toBeNull();
+    await screen.findByText("全部导入失败");
+    reading.broken.clear();
+    await userEvent.click(screen.getByRole("button", { name: "重新导入" }));
+    await waitFor(() => expect(box("bad-1.mov")).toBeChecked());
+    expect(fake.project(project.id).fileCount).toBe(1);
   });
-
   it("says why 跳过 left the failed files, once", async () => {
     reading.broken.add("bad-1.mov");
     reading.broken.add("bad-2.mov");
     const project = await prepare(["a.mov", "bad-1.mov", "bad-2.mov"]);
-    const line = (await screen.findByText("2段导入失败")).parentElement as HTMLElement;
+    await userEvent.click(await screen.findByRole("button", { name: /2 个文件未导入/ }));
+    const line = await screen.findByRole("dialog");
     server.use(
       http.delete("/api/v1/videocut/projects/{projectId}/files/{fileId}", ({ response }) =>
         response(409).json({ error: { code: "project_state", message: "x" } }),
       ),
     );
-    await userEvent.click(within(line).getByRole("button", { name: "跳过失败的段" }));
+    await userEvent.click(within(line).getByRole("button", { name: "忽略" }));
     expect(await screen.findByText("作品的状态已经变化，页面已刷新")).toBeInTheDocument();
     expect(screen.getAllByText("作品的状态已经变化，页面已刷新")).toHaveLength(1);
     expect(fake.project(project.id).fileCount).toBe(3);
@@ -588,12 +543,13 @@ describe("the prepare page's files", () => {
     reading.broken.add("bad-1.mov");
     reading.broken.add("bad-2.mov");
     await prepare(["a.mov", "bad-1.mov", "bad-2.mov"]);
-    await screen.findByText("2段导入失败");
+    await screen.findByRole("button", { name: /2 个文件未导入/ });
     localImport.clear();
     picked.files = [video("a.mov"), video("bad-1.mov")];
     await userEvent.click(await screen.findByRole("button", { name: "重新选择文件继续" }));
-    const line = (await screen.findByText("2段导入失败")).parentElement as HTMLElement;
-    await waitFor(() => expect(within(line).getByRole("button", { name: "重试" })).toBeInTheDocument());
+    await userEvent.click(await screen.findByRole("button", { name: /2 个文件未导入/ }));
+    const line = await screen.findByRole("dialog");
+    await waitFor(() => expect(within(line).getByRole("button", { name: /重新导入 1 个/ })).toBeInTheDocument());
     expect(within(line).getByRole("button", { name: "重新选择文件" })).toBeInTheDocument();
   });
 

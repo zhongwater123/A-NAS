@@ -201,7 +201,7 @@ function SongList({
                 if (!chosen) choose(item.id);
               }}
             >
-              <img alt="" src={`/venus/cover-${COVER_ORDER[i]}.webp`} />
+              <img alt="" src={`/assets/venus/cover-${COVER_ORDER[i]}.webp`} />
               <span>
                 {item.title}
                 <small>

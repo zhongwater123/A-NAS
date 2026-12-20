@@ -18,7 +18,6 @@ import {
   getSongStructure,
   getTimeline,
   importSong,
-  isPastImport,
   isUploadBusy,
   leaveConversation,
   listCandidates,
@@ -38,6 +37,7 @@ import { messages } from "../ui/messages";
 import { useToast } from "../ui/Toast";
 import { heldUpload, photoAlbum } from "./album";
 import { awaitingReply, type ChatEntry, noHistory, useCut, useCutStore, useLocked } from "./cutStore";
+import type { Rejection } from "./importBatch";
 import {
   type LocalImport,
   localImport,
@@ -53,7 +53,7 @@ import { useShown } from "./shown";
 import { exportedKey, workTold } from "./told";
 import { exportEnded, exportStarted, trackSearch, trackShot } from "./track";
 import { venusUpload } from "./venusUpload";
-import { keys, type SelectionChange, selected, selectionKey, useSetWork } from "./works";
+import { keys, limitText, type SelectionChange, selected, selectionKey, useSetWork } from "./works";
 
 // The desktop's Venus upload goes to the member's photo library (#780).
 venusUpload.setAlbum(photoAlbum);
@@ -399,61 +399,51 @@ export function useLocalAnswers(store: LocalImport = localImport) {
   useEffect(() => store.onProject(setWork), [store, setWork]);
 }
 
-/**
- * The files dropped on the start page (M2), read in the browser 4 at a time
- * (localImport.ts, 桌面级): files are the list's, add takes more (导入,
- * 继续选择) and says what it left, create is 下一步. Once the project is
- * made, the list's files are its own, and 继续选择 adds to it.
- */
-export function useLocalImport() {
-  const { creating, entries, panel, panelVersion } = useLocalFiles();
-  const toast = useToast();
-  const setWork = useSetWork();
+// Validation failures have no server file ID. Keep them with the work for
+// the lifetime of this window, including navigation back to the start page.
+export function useImportIssues(id: string) {
   const client = useQueryClient();
-  const afterSkip = useAfterSkip();
-  const listed = entries.filter((entry) => entry.projectId === panel);
-  // A picker, directory scan or 下一步 can finish after its list was closed.
-  const isCurrent = () => localImport.getSnapshot().panelVersion === panelVersion;
+  const queryKey = [...keys.work(id), "importIssues"];
+  const query = useQuery<Rejection[]>({
+    queryKey,
+    queryFn: () => [],
+    enabled: false,
+    gcTime: Infinity,
+    initialData: [],
+  });
   return {
-    entries: listed,
-    project: panel,
-    add: async (more: File[]) => {
-      if (!isCurrent()) return;
-      // 下一步 may have bound this list to a project during the scan.
-      const projectId = localImport.getSnapshot().panel;
-      // The project's count as last read: another tab may have added to it.
-      return localImport.addToPanel(
-        more,
-        projectId ? client.getQueryData<Project>(keys.work(projectId))?.fileCount : undefined,
-      );
-    },
-    create: () => localImport.create().then((work) => (setWork(work), work)),
-    creating,
-    isCurrent,
-    isActive: (workId: string) => isCurrent() && localImport.getSnapshot().panel === workId,
-    retry: (key: string) => localImport.retry(key, panel),
-    // ×: off the list before 下一步, out of the project's list after (by
-    // its fileId; without one there is nothing to take out yet). A refusal
-    // is said here, never thrown at the page: once the project is generated
-    // nothing comes off it, and it is read again so the panel lets it go.
-    // Skipping the last file deleted the project (useAfterSkip).
-    remove: async (key: string, fileId?: string) => {
-      if (!panel) return localImport.forget(key);
-      if (!fileId) return;
-      try {
-        afterSkip(panel, await localImport.skip(panel, fileId, key));
-      } catch (error) {
-        const pastImport = isPastImport(error);
-        if (isCurrent()) toast(pastImport ? messages.removeTooLate : messages.removeFailed);
-        if (!pastImport) return;
-        await client.invalidateQueries({ queryKey: keys.work(panel) });
-      }
-    },
+    issues: query.data,
+    add: (issues: Rejection[]) => client.setQueryData<Rejection[]>(queryKey, (old) => [...(old ?? []), ...issues]),
+    clear: () => client.setQueryData(queryKey, []),
   };
 }
 
-/** Generated, a project is no longer the start page's list: the panel is empty again. */
-export const leavePanel = (workId: string) => localImport.leavePanel(workId);
+export function useBeginWork() {
+  const nav = useNav();
+  const client = useQueryClient();
+  const { panelVersion } = useLocalFiles();
+  const setWork = useSetWork();
+  const toast = useToast();
+  return async (files: File[], folderName?: string, issues: Rejection[] = []) => {
+    const state = localImport.getSnapshot();
+    if (state.creating || state.panelVersion !== panelVersion) return;
+    if (state.panel) localImport.leavePanel(state.panel);
+    const added = await localImport.addToPanel(files);
+    if (!added.keys.length) return;
+    try {
+      const work = await localImport.create(folderName);
+      setWork(work);
+      if (localImport.getSnapshot().panel !== work.id) return;
+      localImport.leavePanel(work.id);
+      client.setQueryData([...keys.work(work.id), "importIssues"], issues);
+      void client.invalidateQueries({ queryKey: keys.works });
+      nav.openWork(work.id);
+    } catch (error) {
+      for (const key of added.keys) localImport.forget(key);
+      toast(limitText(error) ?? messages.createFailed);
+    }
+  };
+}
 
 /**
  * What 跳过 answered goes to the window's cache. Skipping the last file
@@ -702,7 +692,7 @@ export function useExport(workId: string) {
       const exportedAt = made.film?.exportedAt;
       const size = made.film?.size;
       if (exportedAt) workTold.remember([exportedKey(workId, exportedAt)]);
-      downloadTold(toast, workId, size);
+      downloadTold(toast, workId, size, store.get().downloadName);
       const mark = reused ? { reused } : {};
       exportStarted(workId, mark);
       exportEnded(workId, "export.done", { bytes: size, ...mark }, exportedAt);
