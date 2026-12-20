@@ -523,6 +523,64 @@ func TestBackToAnAutomaticAspectWithNoSidesIsLandscape(t *testing.T) {
 	}
 }
 
+func TestCancelVenusImportProtectsOtherWindowsAndRepeatedRequests(t *testing.T) {
+	e := newVenusEnv(t)
+	const owner = "user:alice"
+	p := e.create(owner, "cancel", localFile("a.mov", 0), localFile("b.mov", 0), failedFile("c.mov"))
+	ids := []string{p.Files[0].ID, p.Files[1].ID, p.Files[2].ID}
+	for _, invalid := range [][]string{nil, {""}, {ids[0], ids[0]}, make([]string, domain.MaxVenusFiles+1)} {
+		if _, _, err := e.store.CancelVenusImport(t.Context(), owner, p.ID, invalid); !errors.Is(err, domain.ErrInvalid) {
+			t.Fatalf("invalid request: %v", err)
+		}
+	}
+	// A second window finishes one of the requested files, adds a new
+	// unread file and changes the settings while the dialog is open.
+	latest := e.add(owner, p.ID, localFile("a.mov", 1), localFile("new.mov", 0))
+	portrait := domain.VenusPortrait
+	if _, err := e.store.SetVenusSettings(t.Context(), owner, p.ID, app.VenusSettingsChange{Aspect: &portrait}); err != nil {
+		t.Fatal(err)
+	}
+	cancel := func() domain.VenusProject {
+		t.Helper()
+		left, dropped, err := e.store.CancelVenusImport(t.Context(), owner, p.ID, ids)
+		if err != nil || dropped || left.Settings.Aspect != portrait || len(left.Files) != 2 ||
+			left.Files[0].ID != ids[0] || !left.Files[0].Read || left.Files[1].ID != latest.Files[3].ID {
+			t.Fatalf("cancellation: %v dropped %v %+v", err, dropped, left)
+		}
+		return left
+	}
+	left := cancel()
+	e.clock.advance(time.Second)
+	if again := cancel(); !again.Updated.Equal(left.Updated) {
+		t.Fatalf("repeated cancellation changed updatedAt: %v -> %v", left.Updated, again.Updated)
+	}
+	readded := e.add(owner, p.ID, localFile("b.mov", 0))
+	if again, _, err := e.store.CancelVenusImport(t.Context(), owner, p.ID, ids); err != nil ||
+		len(again.Files) != 3 || again.Files[2].ID != readded.Files[2].ID {
+		t.Fatalf("repeated cancellation affected a re-added file: %v %+v", err, again)
+	}
+}
+
+func TestCancelVenusImportRemovesOnlyAnEmptyProject(t *testing.T) {
+	e := newVenusEnv(t)
+	const owner = "user:alice"
+	files := make([]domain.VenusLocalFile, domain.MaxVenusFiles)
+	for i := range files {
+		files[i] = localFile(fmt.Sprintf("pending-%d.mov", i), 0)
+	}
+	p := e.create(owner, "cancel-full", files...)
+	ids := make([]string, len(p.Files))
+	for i, f := range p.Files {
+		ids[i] = f.ID
+	}
+	if _, dropped, err := e.store.CancelVenusImport(t.Context(), owner, p.ID, ids); err != nil || !dropped {
+		t.Fatalf("cancelling a full project: %v dropped %v", err, dropped)
+	}
+	if _, _, err := e.store.CancelVenusImport(t.Context(), owner, p.ID, ids); !errors.Is(err, domain.ErrNotFound) {
+		t.Fatalf("already deleted: %v", err)
+	}
+}
+
 func TestIgnoringReadFailuresFreesTheWholeListAndProtectsRetriedFiles(t *testing.T) {
 	e := newVenusEnv(t)
 	const owner = "user:alice"

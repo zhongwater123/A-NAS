@@ -724,6 +724,32 @@ func (p *venusProject) settle() {
 	}
 }
 
+// CancelVenusImport acts on the batch the member saw, not on the whole
+// project. Another window may have completed a read, added new files or
+// started generation before the member confirmed.
+func (s *Store) CancelVenusImport(ctx context.Context, owner, id string, fileIDs []string) (domain.VenusProject, bool, error) {
+	if len(fileIDs) == 0 || len(fileIDs) > domain.MaxVenusFiles {
+		return domain.VenusProject{}, false, domain.ErrInvalid
+	}
+	requested := make(map[string]bool, len(fileIDs))
+	for _, fileID := range fileIDs {
+		if fileID == "" || requested[fileID] {
+			return domain.VenusProject{}, false, domain.ErrInvalid
+		}
+		requested[fileID] = true
+	}
+	return s.trimVenusImport(ctx, owner, id, func(tx *db.Tx, project *venusProject) error {
+		before := len(project.files)
+		project.dropFiles(func(f db.VenusFileRow) bool {
+			return requested[f.ID] && (!f.Read || f.ReadFailed)
+		})
+		if len(project.files) == before {
+			return errVenusUnchanged
+		}
+		return dropIfEmpty(ctx, tx, project)
+	})
+}
+
 // RemoveVenusFile takes a file out of owner's project id (跳过). Ignoring
 // the last read failure frees its slot but keeps the draft for 添加素材.
 // Otherwise removing the last file follows the usual deletion rule.
@@ -739,10 +765,7 @@ func (s *Store) IgnoreVenusReadFailures(ctx context.Context, owner, id, fileID s
 }
 
 func (s *Store) removeVenusFiles(ctx context.Context, owner, id, fileID string, ignoreAllFailed bool) (domain.VenusProject, bool, error) {
-	answer, err := s.changeVenus(ctx, owner, id, false, func(tx *db.Tx, project *venusProject) error {
-		if err := project.in(domain.VenusImporting, domain.VenusPending); err != nil {
-			return err
-		}
+	return s.trimVenusImport(ctx, owner, id, func(tx *db.Tx, project *venusProject) error {
 		file, err := project.file(fileID)
 		if err != nil {
 			return err
@@ -756,6 +779,15 @@ func (s *Store) removeVenusFiles(ctx context.Context, owner, id, fileID string, 
 			return nil
 		}
 		return dropIfEmpty(ctx, tx, project)
+	})
+}
+
+func (s *Store) trimVenusImport(ctx context.Context, owner, id string, trim func(*db.Tx, *venusProject) error) (domain.VenusProject, bool, error) {
+	answer, err := s.changeVenus(ctx, owner, id, false, func(tx *db.Tx, project *venusProject) error {
+		if err := project.in(domain.VenusImporting, domain.VenusPending); err != nil {
+			return err
+		}
+		return trim(tx, project)
 	})
 	if errors.Is(err, errVenusDropped) {
 		// Deleted, as by DeleteVenusProject: its imported song goes unless

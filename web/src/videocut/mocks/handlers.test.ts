@@ -240,6 +240,21 @@ describe("VenusFake behind the stand-ins", () => {
     );
   });
 
+  it("cancels only the requested reads that did not finish in another window", async () => {
+    const { body } = await send("POST", "/projects", {
+      requestKey: "cancel",
+      files: [file("a.mp4", false), file("b.mp4", false)],
+    });
+    const path = `/projects/${body.id}`;
+    const fileIds = body.files.map((entry: { id: string }) => entry.id);
+    await send("POST", path + "/files", { files: [file("a.mp4"), file("c.mp4", false)] });
+    const left = await send("POST", path + "/cancel-import", { fileIds });
+    expect(left).toMatchObject({ status: 200, body: { files: [{ name: "a.mp4", read: true }, { name: "c.mp4" }] } });
+    expect(await send("POST", path + "/cancel-import", { fileIds })).toEqual(left);
+    await send("DELETE", path + "/files/" + fileIds[0]);
+    expect((await send("POST", path + "/cancel-import", { fileIds: [left.body.files[1].id] })).status).toBe(204);
+  });
+
   it("deletes a project when its last file is skipped", async () => {
     const { body } = await send("POST", "/projects", {
       requestKey: "k11",

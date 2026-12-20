@@ -180,6 +180,7 @@ paths:
   /api/v1/videocut/projects: { $ref: "paths/videocut.yaml#/~1api~1v1~1videocut~1projects" }
   /api/v1/videocut/projects/{projectId}: { $ref: "paths/videocut.yaml#/~1api~1v1~1videocut~1projects~1{projectId}" }
   /api/v1/videocut/projects/{projectId}/files: { $ref: "paths/videocut.yaml#/~1api~1v1~1videocut~1projects~1{projectId}~1files" }
+  /api/v1/videocut/projects/{projectId}/cancel-import: { $ref: "paths/videocut.yaml#/~1api~1v1~1videocut~1projects~1{projectId}~1cancel-import" }
   /api/v1/videocut/projects/{projectId}/files/{fileId}: { $ref: "paths/videocut.yaml#/~1api~1v1~1videocut~1projects~1{projectId}~1files~1{fileId}" }
   /api/v1/videocut/projects/{projectId}/files/{fileId}/thumbnail: { $ref: "paths/videocut.yaml#/~1api~1v1~1videocut~1projects~1{projectId}~1files~1{fileId}~1thumbnail" }
   /api/v1/videocut/projects/{projectId}/selection: { $ref: "paths/videocut.yaml#/~1api~1v1~1videocut~1projects~1{projectId}~1selection" }

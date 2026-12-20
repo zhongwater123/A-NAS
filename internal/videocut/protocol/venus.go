@@ -79,6 +79,21 @@ func (h *handler) addVenusFiles(w http.ResponseWriter, r *http.Request, user acc
 	h.answerVenus(w, r, project, err)
 }
 
+func (h *handler) cancelVenusImport(w http.ResponseWriter, r *http.Request, user accounts.User) {
+	var request struct {
+		FileIDs []string `json:"fileIds"`
+	}
+	if !httpjson.Read(w, r, maxVenusBytes, &request) {
+		return
+	}
+	project, dropped, err := h.store.CancelVenusImport(r.Context(), user.ID, r.PathValue("projectID"), request.FileIDs)
+	if err == nil && dropped {
+		w.WriteHeader(http.StatusNoContent)
+		return
+	}
+	h.answerVenus(w, r, project, err)
+}
+
 // removeVenusFile answers 204 only when 跳过 deleted the project.
 // Ignoring failed reads returns the remaining project, even when empty.
 func (h *handler) removeVenusFile(w http.ResponseWriter, r *http.Request, user accounts.User) {
