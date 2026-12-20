@@ -1,4 +1,4 @@
-import { QueryClient, useQueries } from "@tanstack/react-query";
+import { QueryClient, skipToken, useQueries, useQuery } from "@tanstack/react-query";
 import { CalendarClock, Camera, FileSearch, HardDriveUpload, LayoutDashboard, PanelLeft } from "lucide-react";
 import {
   createContext,
@@ -62,11 +62,16 @@ export function protectionReadState(data?: SpaceData): "reading" | "unconfirmed"
   return data?.snapshots && data.schedule ? "ready" : "reading";
 }
 
+type SnapshotDetail = Pick<SpaceData, "snapshots" | "error" | "offline"> & { round: number };
+
+const snapshotDetailKey = (userId: string, spaceId?: string) => ["backup", "snapshot-detail", userId, spaceId] as const;
+
 interface Backup {
   userId: string;
   isAdmin: boolean;
   spaces: Space[];
   data: Record<string, SpaceData>;
+  snapshotClient: QueryClient;
   spaceId: string;
   setSpaceId: (id: string) => void;
   // focus is a snapshot the snapshots page should open; it calls
@@ -94,6 +99,16 @@ export function useBackup(): Backup {
   const value = useContext(BackupContext);
   if (!value) throw new Error("useBackup outside the backup center");
   return value;
+}
+
+export function useBackupSnapshotDetail(spaceId?: string) {
+  const { data, snapshotClient, userId } = useBackup();
+  const { data: detail } = useQuery(
+    { queryKey: snapshotDetailKey(userId, spaceId), queryFn: skipToken },
+    snapshotClient,
+  );
+  const paired = spaceId ? data[spaceId] : undefined;
+  return detail ? { ...paired, ...detail } : paired;
 }
 
 export function SpaceReadRetry({ space }: { space: Space }) {
@@ -187,7 +202,13 @@ export function BackupCenter({
   const [drawer, setDrawer] = useState(false);
   const root = useRef<HTMLDivElement>(null);
   const shown = useWindowShown(root);
-  const [client] = useState(() => new QueryClient());
+  const [client] = useState(() => {
+    const cache = new QueryClient();
+    // A verified snapshot remains the detail truth when navigating away.
+    // The cache belongs to this window; retire the old account's keys below.
+    cache.setQueryDefaults(["backup", "snapshot-detail"], { gcTime: Infinity });
+    return cache;
+  });
   const restoreKey = useRef(0);
   const { toast, element: toasts } = useToasts();
   const narrow = width < narrowWidth;
@@ -219,35 +240,57 @@ export function BackupCenter({
     return () => controller.abort();
   }, [spaceAttempt]);
 
-  const loadSpace = useCallback(async (id: string, signal: AbortSignal, checkingReceipt = false) => {
-    const read = spaceReads.current.get(id) ?? { started: 0, applied: 0, saves: 0 };
-    spaceReads.current.set(id, read);
-    const attempt = ++read.started;
-    const before = read.saves;
-    const readSnapshots = checkingReceipt ? listSnapshotsForReceiptCheck : listSnapshots;
-    const [snapshots, schedule] = await Promise.allSettled([readSnapshots(id, signal), getSchedule(id, signal)]);
-    // Allow progress while newer reads wait, but never replace a newer
-    // applied result or update after the polling lifecycle ends.
-    if (signal.aborted || attempt < read.applied) return;
-    read.applied = attempt;
-    // A confirmed schedule save makes an earlier read's value or error
-    // stale for this space, but the separate snapshot list still applies.
-    const scheduleIsCurrent = read.saves === before;
-    setData((current) => ({
-      ...current,
-      [id]: {
-        ...current[id],
-        snapshots: snapshots.status === "fulfilled" ? snapshots.value : current[id]?.snapshots,
-        ...(scheduleIsCurrent && {
-          schedule: schedule.status === "fulfilled" ? schedule.value : current[id]?.schedule,
-          scheduleError: schedule.status === "rejected" ? messageOf(schedule.reason) : undefined,
-        }),
-        error: snapshots.status === "rejected" ? messageOf(snapshots.reason) : undefined,
-        offline: snapshots.status === "rejected" && isVolumeOffline(snapshots.reason),
-      },
-    }));
-    return snapshots.status === "fulfilled" ? snapshots.value : undefined;
-  }, []);
+  const loadSpace = useCallback(
+    async (id: string, signal: AbortSignal) => {
+      const read = spaceReads.current.get(id) ?? { started: 0, applied: 0, saves: 0 };
+      spaceReads.current.set(id, read);
+      const attempt = ++read.started;
+      const before = read.saves;
+      const signedIn = watchSession();
+      const [snapshots, schedule] = await Promise.allSettled([listSnapshots(id, signal), getSchedule(id, signal)]);
+      // Allow progress while newer reads wait, but never replace a newer
+      // applied result or update after the polling lifecycle ends.
+      const element = root.current;
+      if (
+        !element ||
+        signal.aborted ||
+        !signedIn() ||
+        element.closest("[data-window-id]")?.hasAttribute("hidden") ||
+        attempt < read.applied
+      )
+        return;
+      read.applied = attempt;
+      client.setQueryData<SnapshotDetail>(snapshotDetailKey(userId, id), (current) =>
+        current && current.round > attempt
+          ? current
+          : {
+              ...current,
+              ...(snapshots.status === "fulfilled" && { snapshots: snapshots.value }),
+              error: snapshots.status === "rejected" ? messageOf(snapshots.reason) : undefined,
+              offline: snapshots.status === "rejected" && isVolumeOffline(snapshots.reason),
+              round: attempt,
+            },
+      );
+      // A confirmed schedule save makes an earlier read's value or error
+      // stale for this space, but the separate snapshot list still applies.
+      const scheduleIsCurrent = read.saves === before;
+      setData((current) => ({
+        ...current,
+        [id]: {
+          ...current[id],
+          snapshots: snapshots.status === "fulfilled" ? snapshots.value : current[id]?.snapshots,
+          ...(scheduleIsCurrent && {
+            schedule: schedule.status === "fulfilled" ? schedule.value : current[id]?.schedule,
+            scheduleError: schedule.status === "rejected" ? messageOf(schedule.reason) : undefined,
+          }),
+          error: snapshots.status === "rejected" ? messageOf(snapshots.reason) : undefined,
+          offline: snapshots.status === "rejected" && isVolumeOffline(snapshots.reason),
+        },
+      }));
+      return snapshots.status === "fulfilled" ? snapshots.value : undefined;
+    },
+    [client, userId],
+  );
 
   const refresh = useCallback(
     async (id?: string) => {
@@ -262,9 +305,40 @@ export function BackupCenter({
   const readManagedSnapshot = useCallback(
     async (id: string) => {
       const signal = manual.current;
-      return signal ? loadSpace(id, signal, true) : undefined;
+      if (!signal || signal.aborted) return;
+      const signedIn = watchSession();
+      const read = spaceReads.current.get(id) ?? { started: 0, applied: 0, saves: 0 };
+      spaceReads.current.set(id, read);
+      const round = ++read.started;
+      const key = snapshotDetailKey(userId, id);
+      const owns = () => {
+        const element = root.current;
+        return (
+          !!element &&
+          !signal.aborted &&
+          signedIn() &&
+          !element.closest("[data-window-id]")?.hasAttribute("hidden") &&
+          (client.getQueryData<SnapshotDetail>(key)?.round ?? 0) <= round
+        );
+      };
+      try {
+        const snapshots = await listSnapshotsForReceiptCheck(id, signal);
+        if (!owns()) return;
+        // A receipt check proves only the snapshot detail, not the paired Overview.
+        client.setQueryData<SnapshotDetail>(key, { snapshots, error: undefined, offline: false, round });
+        return snapshots;
+      } catch (error) {
+        if (owns()) {
+          client.setQueryData<SnapshotDetail>(key, (current) => ({
+            ...current,
+            error: messageOf(error),
+            offline: isVolumeOffline(error),
+            round,
+          }));
+        }
+      }
     },
-    [loadSpace],
+    [client, userId],
   );
   const snapshotManagement = useSnapshotManagement(userId, readManagedSnapshot, toast);
 
@@ -275,7 +349,7 @@ export function BackupCenter({
 
   // A manual refresh may overlap polling and must not cancel a useful
   // earlier response. Both kinds of reads stop when the window is hidden.
-  useEffect(() => {
+  useLayoutEffect(() => {
     if (!shown) return;
     const controller = new AbortController();
     manual.current = controller.signal;
@@ -283,7 +357,11 @@ export function BackupCenter({
       manual.current = null;
       controller.abort();
     };
-  }, [shown]);
+  }, [shown, userId]);
+  useLayoutEffect(
+    () => () => client.removeQueries({ queryKey: ["backup", "snapshot-detail", userId] }),
+    [client, userId],
+  );
 
   useQueries(
     {
@@ -343,6 +421,7 @@ export function BackupCenter({
       isAdmin,
       spaces: spaces ?? [],
       data,
+      snapshotClient: client,
       spaceId,
       setSpaceId,
       focus,
@@ -363,6 +442,7 @@ export function BackupCenter({
       userId,
       isAdmin,
       spaces,
+      client,
       data,
       spaceId,
       focus,

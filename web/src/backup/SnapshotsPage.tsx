@@ -25,7 +25,7 @@ import {
   type SnapshotEntry,
   snapshotDownloadURL,
 } from "./api";
-import { useBackup } from "./BackupCenter";
+import { useBackup, useBackupSnapshotDetail } from "./BackupCenter";
 import styles from "./backup.module.css";
 import { formatClock, formatCount, formatDateTime, formatDay, restoredSnapshotName } from "./format";
 import { OriginBadge, SpaceSwitcher } from "./parts";
@@ -67,7 +67,6 @@ export const snapshotTitle = (snapshot: Pick<Snapshot, "name" | "origin">) =>
 export function SnapshotsPage() {
   const {
     spaces,
-    data,
     spaceId,
     setSpaceId,
     focus,
@@ -79,7 +78,7 @@ export function SnapshotsPage() {
     snapshotManagement,
   } = useBackup();
   const space = spaces.find((item) => item.id === spaceId) ?? spaces[0];
-  const spaceData = space ? data[space.id] : undefined;
+  const spaceData = useBackupSnapshotDetail(space?.id);
   const snapshots = spaceData?.snapshots;
   const [selectedId, setSelectedId] = useState<string>();
   const [showDetail, setShowDetail] = useState(false);

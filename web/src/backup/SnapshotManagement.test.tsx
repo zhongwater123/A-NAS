@@ -227,6 +227,93 @@ describe("snapshot management receipts", () => {
       within(await screen.findByRole("region", { name: "快照 " + manual.name })).getByRole("button", { name: "删除" }),
     ).toBeEnabled();
   });
+  it.each(["delete", "keep"])("checks a lost %s receipt without waiting for the schedule", async (action) => {
+    serve();
+    let writes = 0,
+      reads = 0,
+      applied = false;
+    const keptSnapshot: Snapshot = { ...nightly, origin: "manual" };
+    let scheduleReads = 0;
+    let releaseSchedule = () => {};
+    const held = new Promise<void>((resolve) => {
+      releaseSchedule = resolve;
+    });
+    server.use(
+      http.get("/api/v1/spaces/{spaceId}/snapshot-schedule", async ({ params, response }) => {
+        if (params.spaceId !== personal.id) return;
+        if (applied) {
+          scheduleReads++;
+          await held;
+        }
+        return response(200).json(schedule(personal));
+      }),
+      http.post("/api/v1/snapshots/{snapshotId}/keep", ({ params }) => {
+        expect(action).toBe("keep");
+        expect(params.snapshotId).toBe(nightly.id);
+        writes++;
+        applied = true;
+        return HttpResponse.error();
+      }),
+      http.delete("/api/v1/snapshots/{snapshotId}", ({ params, response }) => {
+        expect(action).toBe("delete");
+        expect(params.snapshotId).toBe(nightly.id);
+        writes++;
+        if (!applied) {
+          applied = true;
+          return HttpResponse.error();
+        }
+        return response(404).json(apiError("not_found", "snapshot no longer exists"));
+      }),
+      http.get("/api/v1/spaces/{spaceId}/snapshots", ({ params, response }) => {
+        if (params.spaceId === personal.id && applied) {
+          reads++;
+          return response(200).json({ items: action === "keep" ? [keptSnapshot, manual] : [manual] });
+        }
+      }),
+    );
+    const { user, browser } = await open();
+    if (action === "keep") {
+      await user.click(browser.getByRole("button", { name: "长期保留" }));
+    } else {
+      await user.click(browser.getByRole("button", { name: "删除" }));
+      const confirm = within(await screen.findByRole("dialog", { name: "删除这份快照？" }));
+      await user.click(confirm.getByRole("button", { name: "删除快照" }));
+    }
+    await waitFor(() => expect(writes).toBe(1));
+    expect(await screen.findByText(/无法确认.*操作结果/)).toBeVisible();
+    expect(screen.queryByRole("dialog", { name: "删除这份快照？" })).toBeNull();
+    expect(browser.getByRole("button", { name: action === "keep" ? "长期保留" : "删除" })).toBeDisabled();
+    expect(reads).toBe(0);
+    const nav = within(screen.getByRole("navigation", { name: "备份中心导航" }));
+    await user.click(nav.getByRole("button", { name: "概览" }));
+    await user.click(nav.getByRole("button", { name: "快照" }));
+    const reopened = within(await screen.findByRole("region", { name: "快照 " + nightly.name }));
+    expect(reopened.getByRole("button", { name: action === "keep" ? "长期保留" : "删除" })).toBeDisabled();
+    try {
+      await user.click(screen.getByRole("button", { name: "核对快照列表" }));
+
+      expect(
+        await screen.findByText(action === "keep" ? "当前快照已标为长期保留" : "当前列表已没有这份快照"),
+      ).toBeVisible();
+      expect(scheduleReads).toBe(0);
+    } finally {
+      releaseSchedule();
+    }
+    expect(reads).toBe(1);
+    expect(writes).toBe(1);
+    if (action === "keep") {
+      const kept = within(await screen.findByRole("region", { name: "快照 " + nightly.name }));
+      expect(kept.queryByRole("button", { name: "长期保留" })).toBeNull();
+    } else {
+      expect(screen.queryByRole("region", { name: "快照 " + nightly.name })).toBeNull();
+      expect(
+        within(await screen.findByRole("region", { name: "快照 " + manual.name })).getByRole("button", {
+          name: "删除",
+        }),
+      ).toBeEnabled();
+    }
+    expect(screen.queryByText(/已删除快照|已保留这份快照/)).toBeNull();
+  });
   it("keeps the confirmation usable after an explicit refusal", async () => {
     serve();
     let writes = 0;
