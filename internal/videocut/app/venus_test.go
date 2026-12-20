@@ -523,6 +523,62 @@ func TestBackToAnAutomaticAspectWithNoSidesIsLandscape(t *testing.T) {
 	}
 }
 
+func TestIgnoringReadFailuresFreesTheWholeListAndProtectsRetriedFiles(t *testing.T) {
+	e := newVenusEnv(t)
+	const owner = "user:alice"
+	failed := make([]domain.VenusLocalFile, domain.MaxVenusFiles)
+	for i := range failed {
+		failed[i] = failedFile(fmt.Sprintf("broken-%d.mov", i))
+	}
+	p := e.create(owner, "full", failed...)
+	first := p.Files[0].ID
+	if _, err := e.store.IgnoreVenusReadFailures(t.Context(), "user:bob", p.ID, first); !errors.Is(err, domain.ErrNotFound) {
+		t.Fatalf("another member: %v", err)
+	}
+	empty, err := e.store.IgnoreVenusReadFailures(t.Context(), owner, p.ID, first)
+	if err != nil || empty.State != domain.VenusPending || empty.Files == nil || len(empty.Files) != 0 || empty.FileCount != 0 {
+		t.Fatalf("ignoring a full list of failures: %v %+v", err, empty.VenusSummary)
+	}
+	again := e.add(owner, p.ID, failed[0], failed[1], localFile("waiting.mov", 0))
+	retried := e.add(owner, p.ID, localFile(failed[0].Name, 1))
+	if _, err := e.store.IgnoreVenusReadFailures(t.Context(), owner, p.ID, again.Files[0].ID); !errors.Is(err, domain.ErrProjectState) {
+		t.Fatalf("the named file recovered: %v", err)
+	}
+	kept, err := e.store.IgnoreVenusReadFailures(t.Context(), owner, p.ID, again.Files[1].ID)
+	if err != nil || len(kept.Files) != 2 || kept.Files[0].ID != retried.Files[0].ID ||
+		kept.Files[0].ReadFailed || kept.Files[1].ID != again.Files[2].ID || kept.Files[1].Read {
+		t.Fatalf("retaining only recovered and unread files: %v %+v", err, kept)
+	}
+}
+
+func TestIgnoringTheLastReadFailureKeepsAnEditableDraft(t *testing.T) {
+	e := newVenusEnv(t)
+	const owner = "user:alice"
+	project := e.create(owner, "failed", failedFile("bad.mov"))
+	portrait := domain.VenusPortrait
+	project, err := e.store.SetVenusSettings(t.Context(), owner, project.ID, app.VenusSettingsChange{Aspect: &portrait})
+	if err != nil {
+		t.Fatal(err)
+	}
+	left, dropped, err := e.store.RemoveVenusFile(t.Context(), owner, project.ID, project.Files[0].ID)
+	if err != nil || dropped || left.ID != project.ID || left.State != domain.VenusPending ||
+		left.Files == nil || len(left.Files) != 0 || left.FileCount != 0 || left.FilesRead != 0 {
+		t.Fatalf("ignoring last failure: %v dropped %v %+v", err, dropped, left)
+	}
+	e.sweepAfter(app.VenusReportTimeout)
+	empty, err := e.store.VenusProject(t.Context(), owner, project.ID)
+	if err != nil || empty.Files == nil || len(empty.Files) != 0 || empty.Settings.Aspect != portrait {
+		t.Fatalf("empty draft after sweep: %v %+v", err, empty)
+	}
+	added := e.add(owner, project.ID, localFile("good.mov", 2))
+	if added.FileCount != 1 || !added.Files[0].Selected || added.Settings.Aspect != portrait {
+		t.Fatalf("after adding a new video: %+v", added)
+	}
+	if _, dropped, err := e.store.RemoveVenusFile(t.Context(), owner, project.ID, added.Files[0].ID); err != nil || !dropped {
+		t.Fatalf("skipping last good file: %v dropped %v", err, dropped)
+	}
+}
+
 func TestSkippingTheLastFileDeletesTheProject(t *testing.T) {
 	e := newVenusEnv(t)
 	project := e.create("user:alice", "k", localFile("a.mov", 0), localFile("b.mov", 0))

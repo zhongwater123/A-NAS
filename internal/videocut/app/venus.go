@@ -724,18 +724,37 @@ func (p *venusProject) settle() {
 	}
 }
 
-// RemoveVenusFile takes a file out of owner's project id (跳过). Taking
-// out the last one deletes the project, and dropped says so: a project
-// without files is of no use (2026-12-02 user decision).
+// RemoveVenusFile takes a file out of owner's project id (跳过). Ignoring
+// the last read failure frees its slot but keeps the draft for 添加素材.
+// Otherwise removing the last file follows the usual deletion rule.
 func (s *Store) RemoveVenusFile(ctx context.Context, owner, id, fileID string) (domain.VenusProject, bool, error) {
+	return s.removeVenusFiles(ctx, owner, id, fileID, false)
+}
+
+// IgnoreVenusReadFailures removes the failed imports together. The file the
+// member saw must still be failed; a retry in another tab may have fixed it.
+func (s *Store) IgnoreVenusReadFailures(ctx context.Context, owner, id, fileID string) (domain.VenusProject, error) {
+	project, _, err := s.removeVenusFiles(ctx, owner, id, fileID, true)
+	return project, err
+}
+
+func (s *Store) removeVenusFiles(ctx context.Context, owner, id, fileID string, ignoreAllFailed bool) (domain.VenusProject, bool, error) {
 	answer, err := s.changeVenus(ctx, owner, id, false, func(tx *db.Tx, project *venusProject) error {
 		if err := project.in(domain.VenusImporting, domain.VenusPending); err != nil {
 			return err
 		}
-		if _, err := project.file(fileID); err != nil {
+		file, err := project.file(fileID)
+		if err != nil {
 			return err
 		}
-		project.dropFiles(func(file db.VenusFileRow) bool { return file.ID == fileID })
+		if ignoreAllFailed && !file.ReadFailed {
+			return domain.ErrProjectState
+		}
+		keepDraft := file.ReadFailed
+		project.dropFiles(func(f db.VenusFileRow) bool { return f.ID == fileID || (ignoreAllFailed && f.ReadFailed) })
+		if keepDraft {
+			return nil
+		}
 		return dropIfEmpty(ctx, tx, project)
 	})
 	if errors.Is(err, errVenusDropped) {

@@ -2917,7 +2917,7 @@ export interface paths {
         get?: never;
         put?: never;
         post?: never;
-        /** Take a file out of the list, while importing or pending (project_state, 409). Taking out the last one deletes the project (204) */
+        /** Take a file out of the list, while importing or pending (project_state, 409). Ignoring the last read failure keeps an empty pending project (200). Otherwise taking out the last file deletes the project (204) unless recovering a failed generation */
         delete: operations["deleteVideoCutProjectFile"];
         options?: never;
         head?: never;
@@ -16606,7 +16606,10 @@ export interface operations {
     };
     deleteVideoCutProjectFile: {
         parameters: {
-            query?: never;
+            query?: {
+                /** @description When true, remove all currently failed reads in one transaction. The named file must still have readFailed=true (otherwise project_state, 409). The project remains editable even if files is empty. */
+                ignoreAllFailed?: boolean;
+            };
             header: {
                 "X-CSRF-Token": components["parameters"]["CSRFToken"];
             };
@@ -16627,13 +16630,14 @@ export interface operations {
                     "application/json": components["schemas"]["VideoCutProject"];
                 };
             };
-            /** @description It was the last file; the project is deleted */
+            /** @description Removing the last file deleted the project */
             204: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content?: never;
             };
+            400: components["responses"]["ProductError"];
             403: components["responses"]["ProductError"];
             404: components["responses"]["ProductError"];
             409: components["responses"]["ProductError"];
