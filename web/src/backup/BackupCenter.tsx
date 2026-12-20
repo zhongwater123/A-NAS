@@ -259,6 +259,8 @@ export function BackupCenter({
               await loadSpace(id, signal);
               return null;
             },
+            // The browser may report offline while the NAS is reachable over LAN.
+            networkMode: "always" as const,
             // Refocus only catches up on a missed poll, not every tab switch.
             staleTime: refreshEvery,
             refetchInterval: refreshEvery,
