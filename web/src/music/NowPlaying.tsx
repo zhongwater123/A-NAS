@@ -90,14 +90,17 @@ export function NowPlaying({
 }: {
   userId: string;
   queryClient: QueryClient;
-  onClose: () => void;
+  onClose: (restoreFocus: boolean) => void;
 }) {
+  const stage = useRef<HTMLElement>(null);
   const music = useMusic();
   const track = music.player.current;
   const read = useLyrics(track, userId, queryClient);
   useEffect(() => {
     const escape = (event: KeyboardEvent) => {
-      if (event.key === "Escape") onClose();
+      if (event.key === "Escape" && !event.defaultPrevented) {
+        onClose(Boolean(stage.current?.contains(document.activeElement)));
+      }
     };
     window.addEventListener("keydown", escape);
     return () => window.removeEventListener("keydown", escape);
@@ -106,7 +109,7 @@ export function NowPlaying({
   if (!track) return null;
   const lyrics = read.lyrics?.lines.length ? read.lyrics : undefined;
   return (
-    <section className={styles.muStage} aria-label="正在播放">
+    <section ref={stage} className={styles.muStage} aria-label="正在播放">
       {track.coverId && (
         <span
           className={styles.muStageBackdrop}
@@ -114,7 +117,14 @@ export function NowPlaying({
           aria-hidden="true"
         />
       )}
-      <button type="button" className={styles.muStageClose} aria-label="收起正在播放" onClick={onClose}>
+      <button
+        type="button"
+        className={styles.muStageClose}
+        aria-label="收起正在播放"
+        onClick={() =>
+          onClose(document.activeElement === document.body || Boolean(stage.current?.contains(document.activeElement)))
+        }
+      >
         <ChevronDown />
       </button>
       <div className={styles.muStageBody}>
@@ -129,7 +139,7 @@ export function NowPlaying({
                   type="button"
                   onClick={() => {
                     music.open({ kind: "artist", key: artistKey(name) });
-                    onClose();
+                    onClose(false);
                   }}
                 >
                   {name}
@@ -142,7 +152,7 @@ export function NowPlaying({
               type="button"
               onClick={() => {
                 music.open({ kind: "album", id: track.albumId });
-                onClose();
+                onClose(false);
               }}
             >
               <Disc3 />

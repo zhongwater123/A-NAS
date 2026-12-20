@@ -530,6 +530,85 @@ describe("MusicPanel", () => {
     }
   });
 
+  async function openNowPlaying(openerName: string) {
+    server.use(
+      ...musicHandlers({ tracks: [track("file:focus", { title: "焦点测试歌曲", lyrics: true })] }),
+      http.get("/api/v1/music/tracks/{trackId}/lyrics", ({ response }) =>
+        response(200).json({ text: "[00:01.00]合成歌词" }),
+      ),
+    );
+    const user = userEvent.setup();
+    const { rerender } = render(<MusicPanel userId="user:u1" />);
+    await screen.findByText("焦点测试歌曲");
+    fireEvent.doubleClick(rowOf("焦点测试歌曲"));
+    const opener = screen.getByRole("button", { name: openerName });
+    opener.focus();
+    await user.keyboard("{Enter}");
+    const stage = await screen.findByRole("region", { name: "正在播放" });
+    const close = within(stage).getByRole("button", { name: "收起正在播放" });
+    return { user, opener, stage, close, rerender };
+  }
+
+  it.each([
+    { openerName: "打开正在播放", key: "{Escape}" },
+    { openerName: "歌词", key: "{Enter}" },
+  ])("restores focus to the exact $openerName opener on $key dismissal", async ({ openerName, key }) => {
+    const { user, opener, stage, close } = await openNowPlaying(openerName);
+    const focused = key === "{Escape}" ? await within(stage).findByRole("button", { name: "合成歌词" }) : close;
+    focused.focus();
+    expect(focused).toHaveFocus();
+    await user.keyboard(key);
+    expect(stage).not.toBeInTheDocument();
+    expect(opener).toHaveFocus();
+  });
+
+  it("leaves Now Playing open when an inner control consumes Escape", async () => {
+    const { user, opener, stage, close } = await openNowPlaying("歌词");
+    close.addEventListener("keydown", (event) => event.preventDefault(), { once: true });
+    close.focus();
+    await user.keyboard("{Escape}");
+    expect(stage).toBeInTheDocument();
+    expect(close).toHaveFocus();
+    expect(opener).not.toHaveFocus();
+  });
+
+  it("does not steal focus from the queue opener when leaving Now Playing", async () => {
+    const { user, opener, stage } = await openNowPlaying("打开正在播放");
+    const queue = screen.getByRole("button", { name: "播放队列" });
+    queue.focus();
+    await user.keyboard("{Enter}");
+    expect(stage).not.toBeInTheDocument();
+    expect(queue).toHaveFocus();
+    expect(opener).not.toHaveFocus();
+  });
+
+  it("retires the old stage across an account change and return", async () => {
+    const { opener, stage, close, rerender } = await openNowPlaying("歌词");
+    close.focus();
+    rerender(<MusicPanel userId="user:u2" />);
+    expect(stage).not.toBeInTheDocument();
+    expect(opener).not.toHaveFocus();
+    rerender(<MusicPanel userId="user:u1" />);
+    expect(screen.queryByRole("region", { name: "正在播放" })).not.toBeInTheDocument();
+  });
+
+  it("keeps the stage closed after the playing track disappears and a later track starts", async () => {
+    const { user, opener, stage } = await openNowPlaying("歌词");
+    const later = track("file:later", { title: "后来播放的歌曲" });
+    server.use(
+      http.post("/api/v1/music/library/scan", ({ response }) => response(202).json(musicStatus(1, { version: 2 }))),
+      http.get("/api/v1/music/tracks", ({ response }) => response(200).json({ version: 2, items: [later] })),
+    );
+    await user.click(screen.getByRole("button", { name: "重新扫描音乐库" }));
+    await screen.findByText(later.title);
+    expect(stage).not.toBeInTheDocument();
+    expect(opener).toBeDisabled();
+    fireEvent.doubleClick(rowOf(later.title));
+    expect(opener).toBeEnabled();
+    expect(screen.queryByRole("region", { name: "正在播放" })).not.toBeInTheDocument();
+    expect(opener).not.toHaveFocus();
+  });
+
   it("restarts a decoded track's stream from where the listener seeks", async () => {
     server.use(
       ...musicHandlers({

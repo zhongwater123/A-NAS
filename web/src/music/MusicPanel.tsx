@@ -151,6 +151,8 @@ export function MusicPanel({ userId, onOpenFiles }: Props) {
   const [query, setQuery] = useState("");
   const deferredQuery = useDeferredValue(query);
   const [overlay, setOverlay] = useState<"lyrics" | "queue">();
+  const [lyricsOpener, setLyricsOpener] = useState<HTMLButtonElement>();
+  const [previousOverlayUser, setPreviousOverlayUser] = useState(userId);
   const [menu, setMenu] = useState<MenuState>();
   const [info, setInfo] = useState<string>();
   const [sourcesOpen, setSourcesOpen] = useState(false);
@@ -314,6 +316,14 @@ export function MusicPanel({ userId, onOpenFiles }: Props) {
     onError,
   });
 
+  // A stage with no current song has ended. A later track or another
+  // account must open its own stage; a direct track-to-track advance stays open.
+  if (previousOverlayUser !== userId || (overlay === "lyrics" && !player.current)) {
+    setPreviousOverlayUser(userId);
+    setLyricsOpener(undefined);
+    if (overlay === "lyrics") setOverlay(undefined);
+  }
+
   const favoriteSet = useMemo(() => new Set(favorites.map((item) => item.trackId)), [favorites]);
   // Quick toggles see each other's changes before the next render.
   const favoritesRef = useRef(favoriteSet);
@@ -345,6 +355,7 @@ export function MusicPanel({ userId, onOpenFiles }: Props) {
 
   const open = useCallback((next: Place) => {
     setMenu(undefined);
+    setLyricsOpener(undefined);
     setOverlay((current) => (current === "lyrics" ? undefined : current));
     setHistory((current) => {
       if (placeKey(current[current.length - 1]) === placeKey(next)) return current;
@@ -713,9 +724,33 @@ export function MusicPanel({ userId, onOpenFiles }: Props) {
           {overlay === "queue" && <QueuePanel onClose={() => setOverlay(undefined)} />}
         </main>
         {overlay === "lyrics" && player.current && (
-          <NowPlaying key={userId} userId={userId} queryClient={client} onClose={() => setOverlay(undefined)} />
+          <NowPlaying
+            key={userId}
+            userId={userId}
+            queryClient={client}
+            onClose={(restoreFocus) => {
+              const opener = lyricsOpener;
+              setLyricsOpener(undefined);
+              if (
+                restoreFocus &&
+                opener?.isConnected &&
+                !opener.disabled &&
+                !opener.closest("[hidden], [inert]") &&
+                opener.checkVisibility?.({ visibilityProperty: true }) !== false
+              ) {
+                opener.focus({ preventScroll: true });
+              }
+              setOverlay(undefined);
+            }}
+          />
         )}
-        <PlayerBar view={overlay} onView={setOverlay} />
+        <PlayerBar
+          view={overlay}
+          onView={(next, opener) => {
+            setLyricsOpener(next === "lyrics" ? opener : undefined);
+            setOverlay(next);
+          }}
+        />
         {menu && (
           <TrackMenu
             menu={menu}
