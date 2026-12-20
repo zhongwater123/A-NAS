@@ -12,6 +12,7 @@ import {
   useState,
 } from "react";
 
+import { watchSession } from "../api/client";
 import type { FileEntry, Space } from "../api.generated";
 import { BackupCenterIcon } from "../desktop/AppIconArtwork";
 import { listSpaces } from "../files/api";
@@ -74,6 +75,7 @@ interface Backup {
   navigate: (page: Page, options?: { spaceId?: string; focus?: string }) => void;
   refresh: (spaceId?: string) => Promise<void>;
   setSchedule: (schedule: SnapshotSchedule) => void;
+  checkSchedule: (spaceId: string) => Promise<boolean>;
   canManage: (space: Space) => boolean;
   createSnapshot: (space: Space) => void;
   restore: (request: RestoreRequest) => void;
@@ -154,7 +156,9 @@ export function BackupCenter({
   const [spaceId, setSpaceId] = useState("");
   const [focus, setFocus] = useState<string>();
   const [data, setData] = useState<Record<string, SpaceData>>({});
-  const spaceReads = useRef(new Map<string, { started: number; applied: number; saves: number }>());
+  const spaceReads = useRef(
+    new Map<string, { started: number; applied: number; scheduleApplied: number; saves: number }>(),
+  );
   const manual = useRef<AbortSignal | null>(null);
   const [creating, setCreating] = useState<Space>();
   const [restores, setRestores] = useState<RestoreJob[]>([]);
@@ -196,7 +200,7 @@ export function BackupCenter({
   }, [spaceAttempt]);
 
   const loadSpace = useCallback(async (id: string, signal: AbortSignal) => {
-    const read = spaceReads.current.get(id) ?? { started: 0, applied: 0, saves: 0 };
+    const read = spaceReads.current.get(id) ?? { started: 0, applied: 0, scheduleApplied: 0, saves: 0 };
     spaceReads.current.set(id, read);
     const attempt = ++read.started;
     const before = read.saves;
@@ -207,7 +211,8 @@ export function BackupCenter({
     read.applied = attempt;
     // A confirmed schedule save makes an earlier read's value or error
     // stale for this space, but the separate snapshot list still applies.
-    const scheduleIsCurrent = read.saves === before;
+    const scheduleIsCurrent = read.saves === before && attempt >= read.scheduleApplied;
+    if (scheduleIsCurrent) read.scheduleApplied = attempt;
     setData((current) => ({
       ...current,
       [id]: {
@@ -291,6 +296,23 @@ export function BackupCenter({
       [schedule.spaceId]: { ...current[schedule.spaceId], schedule, scheduleError: undefined },
     }));
   }, []);
+  const checkSchedule = useCallback(async (id: string) => {
+    const signal = manual.current;
+    if (!signal) return false;
+    const read = spaceReads.current.get(id) ?? { started: 0, applied: 0, scheduleApplied: 0, saves: 0 };
+    spaceReads.current.set(id, read);
+    const attempt = ++read.started;
+    const saves = read.saves;
+    const sameSession = watchSession();
+    const schedule = await getSchedule(id, signal);
+    if (signal.aborted || !sameSession() || attempt < read.scheduleApplied || read.saves !== saves) return false;
+    read.scheduleApplied = attempt;
+    setData((current) => ({
+      ...current,
+      [id]: { ...current[id], schedule, scheduleError: undefined },
+    }));
+    return true;
+  }, []);
   const restore = useCallback((request: RestoreRequest) => {
     setRestores((current) => [...current, { key: ++restoreKey.current, request, background: false }]);
   }, []);
@@ -316,6 +338,7 @@ export function BackupCenter({
       navigate,
       refresh,
       setSchedule,
+      checkSchedule,
       canManage,
       createSnapshot: setCreating,
       restore,
@@ -335,6 +358,7 @@ export function BackupCenter({
       navigate,
       refresh,
       setSchedule,
+      checkSchedule,
       canManage,
       restore,
       toast,

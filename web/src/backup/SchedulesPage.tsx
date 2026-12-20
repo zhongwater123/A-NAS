@@ -1,6 +1,7 @@
 import { CalendarClock, CircleAlert, CircleCheck, Clock3, Info, SlidersHorizontal } from "lucide-react";
 import { Fragment, useRef, useState } from "react";
 
+import { watchSession } from "../api/client";
 import type { Space } from "../api.generated";
 import { spaceLabel } from "../lib/spaces";
 import { Notice, Spinner } from "../ui/workspace";
@@ -14,6 +15,7 @@ import {
   type ScheduleSettings,
   type SnapshotSchedule,
   saveSchedule,
+  scheduleSaveUnconfirmed,
 } from "./api";
 import { SpaceReadRetry, useBackup } from "./BackupCenter";
 import styles from "./backup.module.css";
@@ -193,12 +195,13 @@ const cleanEditor = (stored: ScheduleSettings, readOnly: boolean) => ({
 });
 
 function ScheduleCard({ space, schedule }: { space: Space; schedule: SnapshotSchedule }) {
-  const { setSchedule, toast, data } = useBackup();
+  const { setSchedule, checkSchedule, toast, data } = useBackup();
   const stored = settingsOf(schedule);
   const readOnly = !schedule.canManage;
   const [editor, setEditor] = useState(() => cleanEditor(stored, readOnly));
   const [saving, setSaving] = useState(false);
   const writing = useRef(false);
+  const [unconfirmed, setUnconfirmed] = useState(false);
   // custom shows the full editor; a schedule outside the plans starts there.
   const [custom, setCustom] = useState(() => !planOf(stored));
 
@@ -246,11 +249,14 @@ function ScheduleCard({ space, schedule }: { space: Space; schedule: SnapshotSch
   const minutes = fiveMinutes.includes(minute) ? fiveMinutes : [...fiveMinutes, minute].sort();
 
   const save = async (overwrite: boolean) => {
-    if (readOnly || !dirty || writing.current || overwrite !== conflict || (overwrite && !reviewing)) return;
+    if (readOnly || !dirty || unconfirmed || writing.current || overwrite !== conflict || (overwrite && !reviewing))
+      return;
     writing.current = true;
     setSaving(true);
+    const sameSession = watchSession();
     try {
       const next = await saveSchedule(space.id, saved(draft));
+      if (!sameSession()) return;
       setSchedule(next);
       setEditor(cleanEditor(settingsOf(next), !next.canManage));
       toast(
@@ -259,7 +265,24 @@ function ScheduleCard({ space, schedule }: { space: Space; schedule: SnapshotSch
           : `已关闭${spaceLabel(space)}的定时快照`,
       );
     } catch (caught) {
-      toast(messageOf(caught), "error");
+      if (!sameSession()) return;
+      if (scheduleSaveUnconfirmed(caught)) setUnconfirmed(true);
+      else toast(messageOf(caught), "error");
+    } finally {
+      writing.current = false;
+      setSaving(false);
+    }
+  };
+
+  const reread = async () => {
+    if (!unconfirmed || writing.current) return;
+    writing.current = true;
+    setSaving(true);
+    const sameSession = watchSession();
+    try {
+      if ((await checkSchedule(space.id)) && sameSession()) setUnconfirmed(false);
+    } catch (caught) {
+      if (sameSession()) toast(messageOf(caught), "error");
     } finally {
       writing.current = false;
       setSaving(false);
@@ -494,6 +517,14 @@ function ScheduleCard({ space, schedule }: { space: Space; schedule: SnapshotSch
       {readOnly && draft.enabled && (
         <p className={styles.bkReadonlyNote}>共享空间的定时快照由管理员设置，你可以浏览和恢复其中的文件。</p>
       )}
+      {unconfirmed && (
+        <Notice>
+          <span>无法确认保存结果，草稿仍在。先读取设备当前设置，再决定是否保存。</span>
+          <button type="button" disabled={saving} onClick={() => void reread()}>
+            读取设备设置
+          </button>
+        </Notice>
+      )}
       {conflict && (
         <Notice>
           <span>设备上的设置已更新，草稿仍在。请先核对差异，或放弃草稿。</span>
@@ -533,7 +564,7 @@ function ScheduleCard({ space, schedule }: { space: Space; schedule: SnapshotSch
             <button
               type="button"
               className={`${workspaceStyles.bkPrimary} ${styles.small} ${workspaceStyles.small}`}
-              disabled={saving}
+              disabled={saving || unconfirmed}
               onClick={() => void save(conflict)}
             >
               {saving ? (

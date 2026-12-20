@@ -4,7 +4,7 @@ import userEvent from "@testing-library/user-event";
 import { expect, it, vi } from "vitest";
 
 import { backupHandlers, schedule, scheduleSaves } from "../test/handlers/backup";
-import { filesHandlers, ownSpace } from "../test/handlers/files";
+import { filesHandlers, ownSpace, sharedSpace } from "../test/handlers/files";
 import { http, server } from "../test/server";
 import type { SnapshotSchedule } from "./api";
 import { BackupCenter } from "./BackupCenter";
@@ -15,16 +15,22 @@ const card = () => within(screen.getByRole("region", { name: "个人空间的定
 const button = (name: string) => card().getByRole("button", { name });
 const current = () => card().getByRole("table", { name: "定时快照设置对照" });
 
-async function setup() {
+async function setup(withShared = false) {
   const schedules = [schedule(ownSpace, { enabled: true })];
   const saves = scheduleSaves(schedules);
   const reads = { schedule: 0, snapshots: 0 };
+  const scheduleReadIds: string[] = [];
   let now = Date.parse(time);
   const clock = vi.spyOn(Date, "now").mockImplementation(() => now);
-  server.use(...filesHandlers({ spaces: [ownSpace] }), ...backupHandlers({ schedules }));
+  server.use(
+    ...filesHandlers({ spaces: withShared ? [ownSpace, sharedSpace] : [ownSpace] }),
+    ...backupHandlers({ schedules }),
+  );
   server.use(
     saves.handler,
-    http.get("/api/v1/spaces/{spaceId}/snapshot-schedule", ({ response }) => {
+    http.get("/api/v1/spaces/{spaceId}/snapshot-schedule", ({ params, response }) => {
+      scheduleReadIds.push(params.spaceId);
+      if (params.spaceId === sharedSpace.id) return response(200).json(schedule(sharedSpace));
       reads.schedule++;
       return response(200).json(schedules[0]);
     }),
@@ -67,7 +73,7 @@ async function setup() {
     clock.mockRestore();
   };
   const editHour = (value: string) => fireEvent.change(hour(), { target: { value } });
-  return { user, refresh, reads, writes: saves.sent, editHour, stop };
+  return { user, refresh, reads, scheduleReadIds, writes: saves.sent, editHour, stop };
 }
 
 it("keeps a draft and requires a read-only comparison before overwriting observed settings", async () => {
@@ -185,6 +191,78 @@ it("clears an already adopted draft and follows the next confirmed read", async 
     expect(card().queryByRole("button", { name: "核对设置" })).toBeNull();
     expect(card().queryByRole("button", { name: "保存" })).toBeNull();
     expect(writes).toHaveLength(0);
+  } finally {
+    stop();
+  }
+});
+
+it.each([
+  { label: "partial HTTP 200", status: 200, partial: true, wrongSpace: false },
+  { label: "wrong-space HTTP 200", status: 200, partial: false, wrongSpace: true },
+  { label: "complete HTTP 202", status: 202, partial: false, wrongSpace: false },
+  { label: "a service error HTTP 503", status: 503, partial: false, wrongSpace: false },
+  { label: "a request timeout HTTP 408", status: 408, partial: false, wrongSpace: false },
+  { label: "an access change HTTP 403", status: 403, partial: false, wrongSpace: false },
+])("keeps the schedule draft after $label and only rereads when asked", async ({ status, partial, wrongSpace }) => {
+  const { user, reads, scheduleReadIds, editHour, stop } = await setup(true);
+  const other = within(await screen.findByRole("region", { name: "共享空间的定时快照" }));
+  expect(other.getByRole("switch")).not.toBeChecked();
+  let writes = 0;
+  const readBefore = reads.schedule;
+  const seen = scheduleReadIds.length;
+  server.use(
+    http.put("/api/v1/spaces/{spaceId}/snapshot-schedule", ({ response }) => {
+      writes++;
+      if (status >= 400) return response.untyped(Response.json({ error: { code: "request_failed" } }, { status }));
+      return response.untyped(
+        Response.json(
+          partial
+            ? { spaceId: ownSpace.id, enabled: true }
+            : schedule(ownSpace, { enabled: true, time: "09:00", ...(wrongSpace && { spaceId: sharedSpace.id }) }),
+          { status },
+        ),
+      );
+    }),
+  );
+  try {
+    editHour("04");
+    await user.click(button("保存"));
+    expect(await card().findByText(/无法确认保存结果，草稿仍在/)).toBeVisible();
+    expect(hour()).toHaveValue("04");
+    expect(button("保存")).toBeDisabled();
+    expect(screen.queryByText(/个人空间将每天/)).not.toBeInTheDocument();
+    expect(reads.schedule).toBe(readBefore);
+    expect(scheduleReadIds.slice(seen)).toEqual([]);
+    expect(other.getByRole("switch")).not.toBeChecked();
+    expect(writes).toBe(1);
+    if (status === 403) {
+      const deniedReads: string[] = [];
+      server.use(
+        http.get("/api/v1/spaces/{spaceId}/snapshot-schedule", ({ params, response }) => {
+          if (deniedReads.length) return;
+          deniedReads.push(params.spaceId);
+          return response(403).json({ error: { code: "forbidden", message: "not allowed" } });
+        }),
+      );
+      await user.click(button("读取设备设置"));
+      await waitFor(() => {
+        expect(deniedReads).toEqual([ownSpace.id]);
+        expect(button("读取设备设置")).toBeEnabled();
+      });
+      expect(button("保存")).toBeDisabled();
+      expect(hour()).toHaveValue("04");
+      expect(writes).toBe(1);
+      expect(other.getByRole("switch")).not.toBeChecked();
+    }
+    await user.click(button("读取设备设置"));
+    await waitFor(() => expect(button("保存")).toBeEnabled());
+    expect(reads.schedule).toBe(readBefore + 1);
+    expect(scheduleReadIds.slice(seen)).toEqual([ownSpace.id]);
+    expect(other.getByRole("switch")).not.toBeChecked();
+    expect(hour()).toHaveValue("04");
+    editHour("05");
+    expect(hour()).toHaveValue("05");
+    expect(writes).toBe(1);
   } finally {
     stop();
   }

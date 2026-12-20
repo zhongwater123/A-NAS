@@ -124,6 +124,8 @@ ${keys.map(([key, name]) => `  ${JSON.stringify(key)}: ${name},`).join("\n")}
 // validate<schema>, beside the one above, which every page loads first
 // (web/.size-limit.js).
 const WINDOW_SCHEMAS = [
+  // Backup confirms a schedule write only against a complete response.
+  { schema: "SnapshotSchedule", file: "snapshot-schedule.validators.generated.ts", dates: true },
   // The storage wizard offers its next step by the plan a device answers with (web/src/settings/storagePlan.ts).
   { schema: "StoragePlan", file: "storage.validators.generated.ts" },
   // Photos verifies an undo against the returned asset (web/src/photos/undoReceipts.ts).

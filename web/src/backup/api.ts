@@ -1,8 +1,9 @@
-import { APIError, call, client } from "../api/client";
+import { APIError, call, client, failure, normalizeAPIError } from "../api/client";
 import { errorText } from "../api/errorMessages";
 import type { Snapshot, SnapshotEntry, SnapshotSchedule, SnapshotScheduleSettings } from "../api.generated";
 import { announceRestored, announceTrashed } from "../files/changes";
 import { compareEntries } from "../lib/fileNames";
+import { validateSnapshotSchedule } from "../snapshot-schedule.validators.generated";
 
 export type {
   RemovedEntry,
@@ -80,10 +81,29 @@ export const listRemovedEntries = (spaceId: string, signal?: AbortSignal) =>
 // listVersions reads the versions snapshots hold of a file in the space.
 export const listVersions = (fileId: string) =>
   call(client.GET("/api/v1/files/{fileId}/versions", { params: { path: { fileId } } }));
+async function scheduleReceipt(spaceId: string, pending: ReturnType<typeof getScheduleResponse>) {
+  const result = await pending;
+  if (!result.response.ok) throw failure(result.response.status, result.error);
+  if (result.response.status !== 200 || !validateSnapshotSchedule(result.data) || result.data?.spaceId !== spaceId) {
+    throw new APIError(result.response.status, "malformed_response");
+  }
+  return result.data;
+}
+const getScheduleResponse = (spaceId: string, signal?: AbortSignal) =>
+  client.GET("/api/v1/spaces/{spaceId}/snapshot-schedule", { ...space(spaceId), signal });
 export const getSchedule = (spaceId: string, signal?: AbortSignal) =>
-  call(client.GET("/api/v1/spaces/{spaceId}/snapshot-schedule", { ...space(spaceId), signal }));
+  scheduleReceipt(spaceId, getScheduleResponse(spaceId, signal));
 export const saveSchedule = (spaceId: string, settings: ScheduleSettings) =>
-  call(client.PUT("/api/v1/spaces/{spaceId}/snapshot-schedule", { ...space(spaceId), body: settings }));
+  scheduleReceipt(
+    spaceId,
+    client.PUT("/api/v1/spaces/{spaceId}/snapshot-schedule", { ...space(spaceId), body: settings }),
+  );
+export const scheduleSaveUnconfirmed = (error: unknown) => {
+  const { status } = normalizeAPIError(error);
+  // The update validates the request before writing (422). Its final read
+  // can answer 403 after the write if access was withdrawn.
+  return status !== 422;
+};
 export const searchSnapshots = (spaceId: string, query: string, signal?: AbortSignal) =>
   call(
     client.GET("/api/v1/spaces/{spaceId}/snapshot-search", {
