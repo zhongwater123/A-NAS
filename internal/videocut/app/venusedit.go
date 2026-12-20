@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"math"
 	"slices"
 	"strings"
 	"time"
@@ -32,6 +33,16 @@ func (s *Store) VenusCandidates(ctx context.Context, owner, id string, slot int,
 	kept, err := s.readVenusTimeline(ctx, s.db, owner, id, domain.VenusReady, domain.VenusExporting, domain.VenusExported)
 	if err != nil {
 		return domain.VenusCandidatesAnswer{}, err
+	}
+	if distinctAssets && slot > 0 && slot <= len(kept.timeline.Candidates) {
+		list := kept.timeline.Candidates[slot-1]
+		available, err := s.usableFootage(ctx, kept.project, list)
+		if err != nil {
+			return domain.VenusCandidatesAnswer{}, err
+		}
+		kept.timeline.Candidates[slot-1] = slices.DeleteFunc(list, func(c domain.VenusShot) bool {
+			return !sameSourceDuration(available[c.AssetID], c.SourceDuration)
+		})
 	}
 	return kept.timeline.CandidatesAnswer(slot, distinctAssets)
 }
@@ -72,8 +83,11 @@ func (s *Store) EditVenusTimeline(ctx context.Context, owner, id string, base in
 		return domain.VenusTimelineAnswer{}, err
 	}
 	var order []string
-	if edit.Kind == domain.VenusReplace && edit.From != nil {
-		order = s.replacementOrder(ctx, owner, id, base, edit, sources)
+	if edit.Kind == domain.VenusReplace || edit.Kind == domain.VenusSetInPoint {
+		order, err = s.checkRefinement(ctx, owner, id, base, edit, sources)
+		if err != nil {
+			return domain.VenusTimelineAnswer{}, err
+		}
 	}
 	return s.stepVenusTimeline(ctx, owner, id, base, func(row db.VenusTimelineRow, timeline domain.VenusTimeline) (db.VenusTimelineRow, domain.VenusTimelineAnswer, error) {
 		edited, err := timeline.Edit(edit, sources)
@@ -346,28 +360,89 @@ func (s *Store) venusGenerated(ctx context.Context, project *venusProject, id st
 	return &venusRead{in: in, videos: analysis.Videos}, nil
 }
 
-// replacementOrder runs before the write transaction. Its result can only
-// be saved on the revision we read, as stepVenusTimeline checks again.
-// Missing vectors or an unavailable library must never reject a valid edit.
-func (s *Store) replacementOrder(ctx context.Context, owner, id string, base int, edit domain.VenusEdit, sources domain.VenusSources) []string {
-	if s.grants == nil {
-		return nil
+// The timeline stores millisecond source windows, not browser estimates.
+func sameSourceDuration(current, recorded float64) bool {
+	return current > 0 && recorded > 0 && math.Abs(current-recorded) <= 0.001
+}
+
+// usableFootage checks only videos of this project against the live grant.
+// Membership and object identity must still match even for cached proxies.
+func (s *Store) usableFootage(ctx context.Context, project *venusProject, shots []domain.VenusShot) (map[string]float64, error) {
+	if len(shots) == 0 || project.row.GrantID == "" {
+		return nil, nil
 	}
-	ctx, cancel := context.WithTimeout(ctx, 500*time.Millisecond)
-	defer cancel()
+	if s.grants == nil {
+		return nil, domain.ErrPhotosUnavailable
+	}
+	wanted := map[string]bool{}
+	for _, shot := range shots {
+		wanted[shot.AssetID] = true
+	}
+	objects := map[string]string{}
+	for _, file := range project.files {
+		if file.AssetID != "" && wanted[file.AssetID] {
+			objects[file.AssetID] = file.ObjectID
+		}
+	}
+	assets, err := s.lookupAssets(ctx, project.row.GrantID, slices.Sorted(maps.Keys(objects)))
+	if err != nil {
+		if assetGone(err) || photosapi.GrantErrorCode(err) == photosapi.GrantNotFound {
+			return nil, nil
+		}
+		return nil, domain.GrantError(err)
+	}
+	available := map[string]float64{}
+	for _, a := range assets {
+		// Older projects predate recorded object IDs.
+		if object, ok := objects[a.AssetID]; ok && searchableAsset(a) && (object == "" || a.ObjectID == object) {
+			available[a.AssetID] = a.Duration
+		}
+	}
+	return available, nil
+}
+
+// checkRefinement resolves the exact shot that would be saved. Keep all
+// photo-service calls outside the write transaction. stepVenusTimeline
+// checks the same base revision again before committing.
+func (s *Store) checkRefinement(ctx context.Context, owner, id string, base int, edit domain.VenusEdit, sources domain.VenusSources) ([]string, error) {
+	if base < 1 {
+		return nil, domain.ErrInvalid
+	}
 	kept, err := s.readVenusTimeline(ctx, s.db, owner, id, domain.VenusReady, domain.VenusExported)
-	if err != nil || kept.row.Revision != base || kept.project.row.GrantID == "" {
-		return nil
+	if err != nil {
+		return nil, err
+	}
+	if kept.row.Revision != base {
+		return nil, domain.ErrTimelineConflict
 	}
 	next, err := kept.timeline.Edit(edit, sources)
 	if err != nil {
-		return nil
+		return nil, err
 	}
-	shots := next.Timeline.RefinementShots(edit.Slot)
+	var order []string
+	if edit.Kind == domain.VenusReplace && edit.From != nil && s.grants != nil {
+		order = s.replacementOrder(ctx, kept.project, next.Timeline, edit.Slot)
+	}
+	target := next.Timeline.Shots[edit.Slot-1]
+	available, err := s.usableFootage(ctx, kept.project, []domain.VenusShot{target})
+	if err != nil {
+		return nil, err
+	}
+	if !sameSourceDuration(available[target.AssetID], target.SourceDuration) {
+		return nil, &domain.VenusRefusal{Reason: domain.VenusAssetUnusable}
+	}
+	return order, nil
+}
+
+// Ranking is optional. A failed vector read cannot reject a valid edit.
+func (s *Store) replacementOrder(ctx context.Context, project *venusProject, timeline domain.VenusTimeline, slot int) []string {
+	ctx, cancel := context.WithTimeout(ctx, 500*time.Millisecond)
+	defer cancel()
+	shots := timeline.RefinementShots(slot)
 	if len(shots) < 3 {
 		return nil
 	}
-	generated, err := s.venusGenerated(ctx, kept.project, id)
+	generated, err := s.venusGenerated(ctx, project, project.row.ID)
 	if err != nil || generated == nil {
 		return nil
 	}
@@ -381,9 +456,9 @@ func (s *Store) replacementOrder(ctx context.Context, owner, id string, base int
 		if len(beats) == 0 {
 			continue
 		}
-		if err := s.venusVideoMeans(ctx, kept.project.row.GrantID, video, beats, means); err != nil {
+		if err := s.venusVideoMeans(ctx, project.row.GrantID, video, beats, means); err != nil {
 			return nil
 		}
 	}
-	return next.Timeline.RefinementOrder(shots, means)
+	return timeline.RefinementOrder(shots, means)
 }

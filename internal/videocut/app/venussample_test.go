@@ -81,6 +81,12 @@ func TestTheSampleReadsAsInstalled(t *testing.T) {
 	if _, err := store.ExportVenus(ctx, "user:alice", id, " "); !errors.Is(err, domain.ErrInvalid) {
 		t.Fatalf("export without a key: %v", err)
 	}
+	if _, err := store.ExportVenusAtRevision(ctx, alice, id, "sample", new(2)); !errors.Is(err, domain.ErrTimelineConflict) {
+		t.Fatalf("wrong sample revision: %v", err)
+	}
+	if _, err := store.ExportVenusAtRevision(ctx, alice, id, "sample", new(1)); err != nil {
+		t.Fatalf("sample revision: %v", err)
+	}
 	for _, key := range []string{"e1", "e1", "e2"} {
 		sample, err := store.ExportVenus(ctx, "user:alice", id, key)
 		if err != nil || sample.State != domain.VenusReady || sample.Film == nil || sample.Film.Size == nil || *sample.Film.Size == 0 {

@@ -54,6 +54,8 @@ const alice = "user:alice"
 func TestAVenusEditIsUndoneAndRedoneOnce(t *testing.T) {
 	e := newVenusJobEnv(t)
 	id, kept := madeFilm(t, e, 2)
+	// This fixture's synthetic candidate is now checked through the grant.
+	grantCandidate(t, e, id, kept.Candidates[0][1])
 	ctx := t.Context()
 	before, err := e.store.VenusCandidates(ctx, alice, id, 1, false)
 	if err != nil || len(before.Items) != 2 || before.Items[0].Beat != "x1/1" {
@@ -418,4 +420,66 @@ func TestVenusReplacementRecommendations(t *testing.T) {
 		t.Fatal(err)
 	}
 	wantFirst(2, true, "new")
+}
+
+func grantCandidate(t *testing.T, e *uploadEnv, id string, c domain.VenusShot) {
+	t.Helper()
+	e.lib.add(c.AssetID, alice, "object:"+c.AssetID, 1)
+	e.lib.set(func() {
+		v := e.lib.videos[c.AssetID]
+		v.seconds = c.SourceDuration
+		e.lib.videos[c.AssetID] = v
+	})
+	if _, err := e.addCut(id, "add-"+c.AssetID, c.AssetID); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestVenusRefusesExpiredFootage(t *testing.T) {
+	e := newVenusJobEnv(t)
+	ctx := t.Context()
+	id, film := madeFilm(t, e, 2)
+	for _, c := range film.Candidates[0] {
+		grantCandidate(t, e, id, c)
+	}
+	c := film.Candidates[0][0]
+	edit := domain.VenusEdit{Kind: domain.VenusReplace, Slot: 1, Beat: c.Beat, From: &c.From}
+	check := func(edit domain.VenusEdit) {
+		t.Helper()
+		_, err := e.store.EditVenusTimeline(ctx, alice, id, film.Revision, edit)
+		if !errors.Is(err, domain.ErrEditRefused) {
+			t.Fatalf("edit %+v: %v", edit, err)
+		}
+	}
+	e.lib.trash(c.AssetID)
+	check(edit)
+	edit.From = nil
+	check(edit)
+	list, err := e.store.VenusCandidates(ctx, alice, id, 1, true)
+	if err != nil || len(list.Items) != 1 || list.Items[0].Beat != film.Candidates[0][1].Beat {
+		t.Fatalf("after trash: %+v, %v", list, err)
+	}
+	e.lib.add(c.AssetID, alice, "replaced", 1)
+	e.lib.set(func() {
+		v := e.lib.videos[c.AssetID]
+		v.seconds = c.SourceDuration
+		e.lib.videos[c.AssetID] = v
+	})
+	check(edit)
+	e.lib.add(c.AssetID, alice, "object:"+c.AssetID, 1) // 10 s now, originally 20
+	check(edit)
+	e.lib.trash(film.Shots[0].AssetID)
+	check(domain.VenusEdit{Kind: domain.VenusSetInPoint, Slot: 1, From: new(0.0)})
+	edit.Beat = film.Candidates[0][1].Beat
+	e.lib.set(func() { e.lib.down = true })
+	if _, err := e.store.EditVenusTimeline(ctx, alice, id, film.Revision, edit); !errors.Is(err, domain.ErrPhotosUnavailable) {
+		t.Fatalf("unable to check grant: %v", err)
+	}
+	e.lib.set(func() { e.lib.down = false })
+	e.lib.forget(id)
+	check(edit)
+	kept, err := e.store.VenusTimeline(ctx, alice, id)
+	if err != nil || kept.Revision != film.Revision || kept.CanUndo || !reflect.DeepEqual(kept.Shots, film.Shots) {
+		t.Fatalf("failed edit changed film: %+v, %v", kept, err)
+	}
 }

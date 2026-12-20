@@ -450,6 +450,24 @@ func TestSearchVenusCandidates(t *testing.T) {
 		t.Fatalf("unexpected hit or record: %+v", reply)
 	}
 	edit := domain.VenusEdit{Kind: domain.VenusReplace, Slot: 2, Beat: first.Beat, At: first.At, From: &first.From}
+	// A stale hit can remain in the browser after the source duration changes.
+	e.lib.set(func() {
+		v := e.lib.videos[first.AssetID]
+		v.seconds = 3
+		e.lib.videos[first.AssetID] = v
+	})
+	if _, err := e.store.EditVenusTimeline(ctx, alice, e.project, timeline.Revision, edit); !errors.Is(err, domain.ErrEditRefused) {
+		t.Fatalf("expired hit accepted: %v", err)
+	}
+	refreshed, err := e.store.SearchVenusCandidates(ctx, alice, e.project, "鲸鱼", new(2))
+	if err != nil || refreshed.Kind != domain.AssistantNoneFound {
+		t.Fatalf("stale hit returned again: %+v, %v", refreshed, err)
+	}
+	e.lib.set(func() {
+		v := e.lib.videos[first.AssetID]
+		v.seconds = 10
+		e.lib.videos[first.AssetID] = v
+	})
 	edited, err := e.store.EditVenusTimeline(ctx, "user:alice", e.project, timeline.Revision, edit)
 	if err != nil || edited.Shots[1].AssetID != first.AssetID || edited.Shots[1].From != first.From {
 		t.Fatalf("replace: %+v, %v", edited, err)

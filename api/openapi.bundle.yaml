@@ -5753,7 +5753,7 @@ paths:
   /api/v1/videocut/projects/{projectId}/timeline/edits:
     post:
       operationId: editVideoCutTimeline
-      description: 'One edit, made on baseRevision, at once (docs/specs/venus.md#镜头操作). A timeline that moved on since, as when another tab changed it, answers timeline_conflict (409) and changes nothing: read it again. A project that is not ready or exported is project_state (409): exporting reads only. An edit the rules do not allow answers edit_refused (422) with the reason to show, such as no candidate left to delete with.'
+      description: 'One edit, made on baseRevision, at once (docs/specs/venus.md#镜头操作). A timeline that moved on since, as when another tab changed it, answers timeline_conflict (409) and changes nothing: read it again. A project that is not ready or exported is project_state (409): exporting reads only. An edit the rules do not allow answers edit_refused (422) with the reason to show. Replacement and in-point edits recheck the project''s grant and the source video''s identity and duration. If the footage has changed or become unavailable, the edit is refused and the stored revision remains unchanged.'
       parameters:
         - $ref: '#/components/parameters/VideoCutProjectID'
         - $ref: '#/components/parameters/CSRFToken'
@@ -5869,7 +5869,7 @@ paths:
         - $ref: '#/components/parameters/VideoCutSlot'
         - name: distinctAssets
           in: query
-          description: Exclude the current video and keep the first candidate per other video before taking six.
+          description: Recheck source availability, exclude the current video and keep the first candidate per other video before taking six.
           schema:
             type: boolean
             default: false
@@ -5883,6 +5883,8 @@ paths:
         '404':
           $ref: '#/components/responses/ProductError'
         '409':
+          $ref: '#/components/responses/ProductError'
+        '503':
           $ref: '#/components/responses/ProductError'
   /api/v1/videocut/assistant:
     get:
@@ -6058,7 +6060,7 @@ paths:
   /api/v1/videocut/projects/{projectId}/export:
     post:
       operationId: exportVideoCutFilm
-      description: '导出 (M9-1): render the timeline as it is at 1080p; the project is exporting and reads only until it is exported, or ready again with exportFailure. A film rendered takes the place of the last one. Only while ready or exported (project_state, 409); the same requestKey again returns the project (200). An exported project whose film is still kept, made the way films are rendered now, is not rendered again: exported means no edit since its film was made, so it answers the project as it is, still exported with the same film and updatedAt, and the page downloads getVideoCutFilm at once. The sample''s film is rendered in advance: its export renders nothing, queues nothing and never makes it exporting; it answers the sample as it is, and the page downloads getVideoCutFilm at once.'
+      description: '导出 (M9-1): render the timeline as it is at 1080p; the project is exporting and reads only until it is exported, or ready again with exportFailure. A film rendered takes the place of the last one. Only while ready or exported (project_state, 409). A new request with a stale baseRevision returns timeline_conflict (409) without queueing an export or reusing a film. Replaying an accepted requestKey still returns the current project (200), even after an edit. An exported project whose film is still kept, made the way films are rendered now, is not rendered again: exported means no edit since its film was made, so it answers the project as it is, still exported with the same film and updatedAt, and the page downloads getVideoCutFilm at once. The sample''s film is rendered in advance: its export renders nothing, queues nothing and never makes it exporting; it answers the sample as it is, and the page downloads getVideoCutFilm at once.'
       parameters:
         - $ref: '#/components/parameters/VideoCutProjectID'
         - $ref: '#/components/parameters/CSRFToken'
@@ -6074,6 +6076,10 @@ paths:
               properties:
                 requestKey:
                   $ref: '#/components/schemas/VideoCutRequestKey'
+                baseRevision:
+                  type: integer
+                  minimum: 1
+                  description: Timeline revision seen by the caller. Omit to export the latest revision.
       responses:
         '200':
           description: The project

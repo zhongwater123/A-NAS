@@ -216,13 +216,18 @@ func (h *handler) venusTimeline(w http.ResponseWriter, r *http.Request, user acc
 func (h *handler) exportVenus(w http.ResponseWriter, r *http.Request, user accounts.User) {
 	id := r.PathValue("projectID")
 	var request struct {
-		RequestKey string `json:"requestKey"`
+		BaseRevision *int   `json:"baseRevision,omitempty"`
+		RequestKey   string `json:"requestKey"`
 	}
 	if !httpjson.Read(w, r, maxVenusBytes, &request) {
 		return
 	}
-	project, err := h.store.ExportVenus(r.Context(), user.ID, id, request.RequestKey)
-	h.answerVenus(w, r, project, err)
+	project, err := h.store.ExportVenusAtRevision(r.Context(), user.ID, id, request.RequestKey, request.BaseRevision)
+	if err != nil {
+		h.failEdit(w, r, err)
+		return
+	}
+	httpjson.Write(w, http.StatusOK, project)
 }
 
 // Only the response header changes. Never use a download name as a path.
