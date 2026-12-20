@@ -536,6 +536,15 @@ export function createVenusUpload({
       const job = jobs.get(projectId);
       if (job) abandon(job, true);
     },
+    /** Leave the current upload to resume later, retaining the tus offset. */
+    leave(projectId: string) {
+      const job = jobs.get(projectId);
+      if (!job) return;
+      pause(job);
+      leaveAttempt(job);
+      abandon(job);
+      return job.leaving;
+    },
     /** Stops everything; for the tests. */
     clear() {
       for (const job of jobs.values()) finish(job);

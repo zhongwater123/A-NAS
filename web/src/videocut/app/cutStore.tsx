@@ -8,7 +8,7 @@ import { createContext, type ReactNode, useCallback, useContext, useState, useSy
 import { APIError } from "../../api/client";
 import { errorText } from "../../api/errorMessages";
 import { requestKey } from "../../api/requestKey";
-import type { AssistantReply } from "../api/client";
+import type { AssistantReply, Candidates } from "../api/client";
 import type { CutMode } from "../lib/pages";
 import { forMember } from "../lib/words";
 import { messages } from "../ui/messages";
@@ -33,7 +33,21 @@ export type ChatEntry =
 /** Whether the assistant's reply to the last sentence is still awaited. */
 export const awaitingReply = (state: CutState) => state.chat.at(-1)?.from === "member";
 
+export interface Trial {
+  slot: number;
+  candidate?: Candidates["items"][number];
+  assetId: string;
+  from: number;
+  duration: number;
+  sourceDuration: number;
+  autoplay: boolean;
+}
 export interface CutState {
+  trial?: Trial;
+  trialPosition?: number;
+  audioFailed?: boolean;
+  downloadName?: string;
+  retryAudio?: number;
   selectedSlot: number | null; // the shot track writes, through select; the inspector, the player and the assistant read
   inspectorTab: InspectorTab; // the tabs write it, and select; 分镜 shows only while a shot is selected
   activePart: number; // the parts' overview writes; the shot track reads
@@ -60,6 +74,7 @@ export interface CutState {
 // (changed elsewhere, read after the network came back) holds another's
 // step, which this opening must not undo.
 export interface History {
+  moved?: { from: number; to: number };
   undo: boolean;
   redo: boolean;
   revision?: number; // the timeline's revision when written

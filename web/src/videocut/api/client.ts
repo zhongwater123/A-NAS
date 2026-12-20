@@ -49,7 +49,12 @@ export async function listProjects(signal?: AbortSignal): Promise<ProjectSummary
 }
 
 export const getProject = (projectId: string, signal?: AbortSignal) =>
-  call(client.GET("/api/v1/videocut/projects/{projectId}", { ...project(projectId), signal }));
+  call(
+    client.GET("/api/v1/videocut/projects/{projectId}", {
+      ...project(projectId),
+      signal: signal && AbortSignal.any([signal, AbortSignal.timeout(15000)]),
+    }),
+  );
 
 export const createProject = (files: LocalFile[], importDraftId?: string, key = requestKey(), folderName?: string) =>
   call(
@@ -284,7 +289,8 @@ export const exportFilm = (projectId: string) =>
   );
 
 // filmURL is where the exported film downloads from.
-export const filmURL = (projectId: string) => `/api/v1/videocut/projects/${encodeURIComponent(projectId)}/film`;
+export const filmURL = (projectId: string, name?: string) =>
+  `/api/v1/videocut/projects/${encodeURIComponent(projectId)}/film${name ? `?filename=${encodeURIComponent(name)}` : ""}`;
 
 // frameURL is a frame of one of the project's videos, t milliseconds in.
 export const frameURL = (projectId: string, assetId: string, t = 0) =>

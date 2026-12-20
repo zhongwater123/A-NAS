@@ -7,7 +7,7 @@ import { venusUpload } from "../../app/venusUpload";
 import { catalog, VenusFake } from "../../mocks/fake";
 import { videocutHandlers } from "../../mocks/handlers";
 import { messages } from "../../ui/messages";
-import { VideoCutPanel } from "../../VideoCutPanel";
+import { VideoCutPanel } from "./LegacyPanel";
 
 // 生成中, 生成失败 and 生成设置 (M5) on the stand-ins, through the shell as a
 // member gets there: the start page's card opens the project. The fake does

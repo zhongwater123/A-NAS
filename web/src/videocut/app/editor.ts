@@ -68,12 +68,18 @@ export function useEditor(workId: string) {
       async () => {
         const timeline = await call(revision);
         client.setQueryData(keys.timeline(workId), timeline);
-        // The shot track turns to where the change is, and the preview plays
-        // from the first shot changed; the selection stays.
-        const first = timeline.changedSlots?.[0];
+        // A move follows the shot rather than the first affected slot.
+        // This opening remembers the pair for its single undo and redo.
+        const moved =
+          typeof op === "string"
+            ? store.get().history.moved
+            : op.kind === "move_shot"
+              ? { from: op.slot, to: op.to }
+              : undefined;
+        const first = moved ? (op === "undo" ? moved.from : moved.to) : timeline.changedSlots?.[0];
         const shot = timeline.shots.find((s) => s.slot === first);
         store.set({
-          history: { ...after, revision: timeline.revision },
+          history: { ...after, revision: timeline.revision, moved },
           ...(shot && { playhead: shot.start, activePart: shot.part }),
         });
         if (done) toast(done);
@@ -84,7 +90,7 @@ export function useEditor(workId: string) {
         const unfilled = timeline.unfilledSlots?.length ?? 0;
         if (swapped && unfilled > 0) toast(messages.unfilled(unfilled));
         if (swapped && timeline.droppedAnchors) toast(messages.anchorsLeftOut(timeline.droppedAnchors));
-        freshCandidates();
+        if (typeof op === "string" || op.kind !== "set_in_point") freshCandidates();
         trackShot(workId, op, timeline.changedSlots);
       },
       async (error) => {
@@ -112,6 +118,10 @@ export function useEditor(workId: string) {
 
   return {
     // at is a search result's hit frame (M8-2): the shot is taken around it.
+    applyCandidate: (slot: number, beat: string, from: number, at?: number) => {
+      const change = { kind: "replace" as const, slot, beat, from, at };
+      return edit(messages.done.replace(slot), change);
+    },
     replace: (slot: number, beat: string, at?: number) =>
       edit(
         messages.done.replace(slot),

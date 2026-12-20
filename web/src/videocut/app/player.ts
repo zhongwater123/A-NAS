@@ -42,9 +42,8 @@ import { perPage, releaseMedia } from "./resources";
 import { useInterval } from "./works";
 
 // SLOWEST is the slowest a browser plays a video: playbackRate below about
-// 1/16 throws NotSupportedError. A shot slowed more plays at 1/16 and then
-// holds its last frame to the end of its slot; the exported film is slowed
-// by FFmpeg and has no such limit.
+// 1/16 throws NotSupportedError. Below it, seek against the song clock
+// rather than playing at the nearest supported rate.
 export const SLOWEST = 1 / 16;
 
 // A picture this far from where the song says it should be is put back there.
@@ -90,7 +89,7 @@ export const rateOf = (shot: Shot) => Math.max(shot.speed, SLOWEST);
 
 /** Where in its video a shot is t seconds into the film, and whether its video has run out and holds. */
 export function sourceAt(shot: Shot, t: number): { at: number; held: boolean } {
-  const played = Math.max(0, t - shot.start) * rateOf(shot);
+  const played = Math.max(0, t - shot.start) * shot.speed;
   return played >= shot.to - shot.from ? { at: shot.to, held: true } : { at: shot.from + played, held: false };
 }
 
@@ -1031,7 +1030,7 @@ export class FilmPlayer {
   // place keeps the front picture where the song is: at the right frame
   // after a jump, within DRIFT of it while it plays, at the shot's rate,
   // playing while the song plays, and holding its last frame once a shot
-  // slowed past SLOWEST has run out of video.
+  // has reached its last frame.
   private place(picture: Picture, shot: Shot, t: number, jump: boolean) {
     const element = picture.element;
     const { at, held } = sourceAt(shot, t);
@@ -1053,6 +1052,13 @@ export class FilmPlayer {
       }
     }
     if (element.playbackRate !== rateOf(shot)) element.playbackRate = rateOf(shot);
+    // Below the media element's minimum rate, step through frames against
+    // the song clock. A clamped playbackRate would finish too early.
+    if (shot.speed < SLOWEST) {
+      halt(element);
+      if (!element.seeking && delta > SAME) element.currentTime = at;
+      return;
+    }
     const moving = playing && !this.buffering;
     if (moving && element.paused) begin(element);
     else if (!moving) halt(element);

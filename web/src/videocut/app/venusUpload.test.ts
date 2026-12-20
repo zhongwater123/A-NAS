@@ -117,6 +117,25 @@ function blockedResponse() {
 }
 
 describe("the desktop's Venus upload", () => {
+  it("leaves one transfer without deleting resumable data or giving a late result", async () => {
+    const { project, entries } = uploading(["a1.mov"]);
+    const calls = api();
+    const album = fakeAlbum();
+    album.held = true;
+    const upload = venus(entries, calls);
+    upload.setAlbum(album);
+    upload.start(project);
+    await vi.waitFor(() => expect(album.tries).toBe(1));
+    await upload.leave(project.id);
+    expect(calls.report).toHaveBeenCalledWith(project.id, project.uploadAttempt, true);
+    expect(album.detach).toHaveBeenCalledWith([entries[0].file], project.id);
+    expect(album.canceled).toEqual([]);
+    expect(upload.getSnapshot()[project.id]).toBeUndefined();
+    album.letGo();
+    await vi.waitFor(() => expect(album.uploaded).toHaveLength(1));
+    expect(calls.give).not.toHaveBeenCalled();
+  });
+
   it("reports confirmed bytes and waits to resume a stalled attempt until the count increases", async () => {
     const { project, entries } = uploading(["a1.mov"]);
     const firstAttempt = project.uploadAttempt ?? 0;

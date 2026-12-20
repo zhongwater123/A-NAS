@@ -21,7 +21,7 @@ import { exportedKey, workTold } from "./told";
 const making = new Set<Project["state"]>(["uploading", "queued", "generating"]);
 const { tell } = workTold;
 
-export function useWorkEvents(work: Project | undefined) {
+export function useWorkEvents(work: Project | undefined, downloadName?: string) {
   const toast = useToast();
   const before = useRef<Project | undefined>(undefined);
 
@@ -42,9 +42,9 @@ export function useWorkEvents(work: Project | undefined) {
     // 导出 answered with the film there is downloads it itself (useExport).
     const film = work.film;
     if (work.state === "exported" && film?.exportedAt && tell(exportedKey(work.id, film.exportedAt)) && last) {
-      downloadTold(toast, work.id, film.size);
+      downloadTold(toast, work.id, film.size, downloadName);
     }
-  }, [work, toast]);
+  }, [work, toast, downloadName]);
 }
 
 // useUploadStallBanner says why the project's upload does not move, while

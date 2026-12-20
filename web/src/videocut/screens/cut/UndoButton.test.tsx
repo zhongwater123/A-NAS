@@ -7,7 +7,7 @@ import { http, server } from "../../../test/server";
 import { VenusFake } from "../../mocks/fake";
 import { videocutHandlers } from "../../mocks/handlers";
 import { messages } from "../../ui/messages";
-import { VideoCutPanel } from "../../VideoCutPanel";
+import { VideoCutPanel } from "./LegacyPanel";
 
 // 撤销、重做与刷新 (M6-5) on the stand-ins: one step each way, the keys, and
 // 刷新 and a conflict leaving nothing to undo or redo.
