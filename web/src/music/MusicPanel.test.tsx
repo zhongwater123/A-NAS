@@ -204,6 +204,7 @@ describe("MusicPanel", () => {
     "skip",
     "settled-missing",
     "playing-omitted",
+    "resume-omitted",
     "settled-empty",
     "release-late",
   ] as const)("handles a saved queue while a scan temporarily omits a track (%s)", async (action) => {
@@ -232,7 +233,7 @@ describe("MusicPanel", () => {
     const key = "a-nas.music.user:u1.player";
     const saved = {
       queue: [a.id, b.id, a.id],
-      index: action === "skip" || action === "playing-omitted" ? 1 : 2,
+      index: action === "skip" || action === "playing-omitted" || action === "resume-omitted" ? 1 : 2,
       position: 63,
       shuffle: false,
       repeat: "off",
@@ -254,7 +255,7 @@ describe("MusicPanel", () => {
         const items =
           action === "settled-missing"
             ? [b]
-            : action === "playing-omitted"
+            : action === "playing-omitted" || action === "resume-omitted"
               ? [a]
               : action === "settled-empty"
                 ? []
@@ -292,7 +293,7 @@ describe("MusicPanel", () => {
       if (action === "replace") {
         fireEvent.doubleClick(rowOf(b.title));
         await waitFor(() => expect(played.at(-1)).toContain("/api/v1/music/tracks/file%3Aa2/stream"));
-      } else if (action === "skip" || action === "playing-omitted") {
+      } else if (action === "skip" || action === "playing-omitted" || action === "resume-omitted") {
         const playback = screen.getByRole("contentinfo", { name: "播放控制" });
         await waitFor(() => expect(within(playback).getByText(b.title)).toBeInTheDocument());
         fireEvent.click(within(playback).getByRole("button", { name: "播放" }));
@@ -314,6 +315,26 @@ describe("MusicPanel", () => {
       await waitFor(() => expect(screen.queryByText(b.title)).not.toBeInTheDocument());
       expect(JSON.parse(localStorage.getItem(key) ?? "null")).toMatchObject({ queue: [], index: -1, position: 0 });
       expect(played).toEqual([]);
+      return;
+    }
+    if (action === "resume-omitted") {
+      await waitFor(() => expect(rowOf(a.title)).toBeInTheDocument());
+      expect(played).toHaveLength(1);
+      const audio = src.mock.contexts.at(-1);
+      if (!(audio instanceof HTMLAudioElement)) throw new Error("The retained audio element was not loaded");
+      const paused = vi.spyOn(audio, "paused", "get").mockReturnValue(false);
+      fireEvent.play(audio);
+      fireEvent.click(within(playback).getByRole("button", { name: "暂停" }));
+      paused.mockReturnValue(true);
+      fireEvent.pause(audio);
+      const playButton = within(playback).getByRole("button", { name: "播放" });
+      expect(playButton).toBeEnabled();
+      expect(played).toHaveLength(1);
+      const sourceWrites = src.mock.calls.length;
+      fireEvent.click(playButton);
+      expect(played).toHaveLength(2);
+      expect(played.at(-1)).toContain("/api/v1/music/tracks/file%3Aa2/stream");
+      expect(src.mock.calls).toHaveLength(sourceWrites);
       return;
     }
     if (action === "playing-omitted") {
