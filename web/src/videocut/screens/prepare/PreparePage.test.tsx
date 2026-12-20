@@ -608,6 +608,55 @@ describe("the prepare page's files", () => {
     expect(within(line).getByRole("button", { name: "重新选择文件" })).toBeInTheDocument();
   });
 
+  it.each([false, true])(
+    "restores a failed original from the details picker after reload (add a namesake: %s)",
+    async (extra) => {
+      reading.broken.add("bad.mov");
+      const project = await prepare(["a.mov", "bad.mov"]);
+      await screen.findByRole("button", { name: /1 个文件未导入/ });
+      const original = fake.project(project.id).files.find((f) => f.name === "bad.mov")?.id;
+      localImport.clear();
+      reading.broken.clear();
+      picked.files = [video("a.mov")];
+      await userEvent.click(await screen.findByRole("button", { name: "重新选择文件继续" }));
+      await waitFor(() => expect(start()).toBeEnabled());
+      await userEvent.click(await screen.findByRole("button", { name: /1 个文件未导入/ }));
+      await userEvent.click(await screen.findByRole("button", { name: "重新选择文件" }));
+      picked.files = [video("bad.mov"), video("bad.mov")];
+      if (extra) picked.files.push(new File([new Uint8Array(10)], "bad.mov", { lastModified: modified + 1000 }));
+      await userEvent.click(await screen.findByRole("button", { name: "选择视频" }));
+      await waitFor(() =>
+        expect(fake.project(project.id).files.find((f) => f.id === original)).toMatchObject({
+          readFailed: false,
+          selected: true,
+        }),
+      );
+      await waitFor(() => expect(screen.queryByRole("button", { name: /个文件未导入/ })).toBeNull());
+      expect(fake.project(project.id).fileCount).toBe(extra ? 3 : 2);
+      expect(screen.getAllByRole("checkbox", { name: "勾选 bad.mov" })).toHaveLength(extra ? 2 : 1);
+    },
+  );
+  it("keeps reselecting available until every selected original is here, including hidden clips", async () => {
+    const project = openDraft(["a.mov", "v.mov", "sent.mov"]);
+    Object.assign(project.files[1], { width: 1080, height: 1920 });
+    Object.assign(project.files[2], { upload: "done", assetId: "asset:sent" });
+    await openWork(project);
+    picked.files = [video("a.mov")];
+    await userEvent.click(await screen.findByRole("button", { name: "重新选择文件继续" }));
+    await userEvent.click(screen.getByRole("button", { name: "横屏 2" }));
+    expect(start()).toBeDisabled();
+    expect(screen.getByText("还有 1 段已选素材需要重新选择")).toBeInTheDocument();
+    await userEvent.click(screen.getByRole("button", { name: "竖屏 1" }));
+    await userEvent.click(screen.getByRole("button", { name: "取消全选" }));
+    await waitFor(() => expect(start()).toBeEnabled());
+    expect(screen.queryByRole("button", { name: "重新选择文件继续" })).toBeNull();
+    await userEvent.click(screen.getByRole("button", { name: "全选" }));
+    await waitFor(() => expect(start()).toBeDisabled());
+    picked.files = [video("v.mov")];
+    await userEvent.click(await screen.findByRole("button", { name: "重新选择文件继续" }));
+    await waitFor(() => expect(start()).toBeEnabled());
+    expect(screen.getByText("已选 3 / 3")).toBeInTheDocument();
+  });
   it("keeps 开始生成 off while this tab has none of the files, until they are chosen again", async () => {
     await prepare(["a.mov"]);
     await waitFor(() => expect(start()).toBeEnabled());

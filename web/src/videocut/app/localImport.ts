@@ -12,6 +12,7 @@ import { APIError } from "../../api/client";
 import { requestKey } from "../../api/requestKey";
 import {
   addFiles,
+  cancelImport,
   createProject,
   deleteProject,
   isGone,
@@ -338,7 +339,7 @@ export function createLocalImport({
   async function tellNow(id: number) {
     const entry = byId(id);
     const projectId = entry?.projectId;
-    if (!entry || !projectId || entry.told || unread(entry) || holding.has(id)) return;
+    if (!entry || !projectId || entry.told || unread(entry) || holding.has(id) || paused(id)) return;
     let project: Project;
     try {
       project = answered(await api.add(projectId, [local(entry)]));
@@ -790,6 +791,46 @@ export function createLocalImport({
       return done;
     },
 
+    // The dialog pauses new reads. Settle already-sent reports before
+    // cancelling, so they cannot recreate files after a successful stop.
+    async cancelBatch(projectId: string, files: Project["files"]) {
+      const keys = new Set(files.map(projectFileKey));
+      const batch = entries.filter((entry) => entry.projectId === projectId && keys.has(entry.key));
+      await Promise.all(batch.map((entry) => telling.get(entry.id)));
+      const left = await cancelImport(
+        projectId,
+        files.map((file) => file.id),
+      );
+      if (!left) {
+        lost(projectId);
+        return;
+      }
+      // Invalidate even an in-flight local decode when another tab read
+      // the file successfully. A late failure must not overwrite its result.
+      const cancelled = new Set(batch.map((e) => e.id));
+      const kept = new Map(left.files.map((file) => [file.id, file]));
+      for (const id of cancelled) parked.delete(id);
+      telemetry?.discard([...cancelled]);
+      entries = entries.flatMap((entry): Entry[] => {
+        if (!cancelled.has(entry.id)) return [entry];
+        const file = entry.fileId && kept.get(entry.fileId);
+        if (!file || !file.read || file.readFailed) return [];
+        return [
+          {
+            ...entry,
+            id: ++ids,
+            state: "read",
+            metadata: serverMetadata(file),
+            told: true,
+            retried: false,
+            thumbnailSent: file.hasThumbnail,
+          },
+        ];
+      });
+      changed();
+      return answered(left);
+    },
+
     /**
      * Ignoring failures keeps an empty draft for replacement files.
      * Skipping the last non-failed file still deletes the project.
@@ -959,15 +1000,12 @@ export function missingFiles(project: Project, entries: readonly LocalEntry[]) {
   return project.files.filter((file) => !file.read && !here.has(projectFileKey(file)));
 }
 
-/**
- * Whether this tab has none of the files a project would upload (selected
- * and read, as venusUpload takes them), as after a reload: 开始生成 waits
- * for them to be chosen again (重新选择文件继续, 2026-12-02 用户决定).
- */
-export function noneHere(project: Project, entries: readonly LocalEntry[]) {
+/** A draft needs all selected originals back after reload, except those
+ * already uploaded. Count across all orientations, even in a filtered view. */
+export function missingSelectedCount(project: Project, entries: readonly LocalEntry[]) {
   const here = new Set(entries.filter((e) => e.projectId === project.id).map((e) => e.key));
-  const wanted = project.files.filter((file) => file.selected && !file.readFailed && !file.assetId);
-  return wanted.length > 0 && !wanted.some((file) => here.has(projectFileKey(file)));
+  return project.files.filter((file) => file.read && isUnsent(file) && !file.assetId && !here.has(projectFileKey(file)))
+    .length;
 }
 
 /** The file chosen in this tab for a project's file, if it was. */

@@ -3,7 +3,7 @@ import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import "../../../test/resizeObserver";
 
-import { http, server } from "../../../test/server";
+import { apiError, http, server } from "../../../test/server";
 import { frameURL } from "../../app/media";
 import { VenusFake } from "../../mocks/fake";
 import { videocutHandlers } from "../../mocks/handlers";
@@ -134,6 +134,52 @@ describe("editing one timeline", () => {
     await userEvent.click(button(t.back));
     expect(button(m.shot(2))).toHaveAttribute("aria-pressed", "true");
     expect(screen.getByRole("slider", { name: t.zoom })).toHaveValue("2");
+  });
+  it("retries a failed render with the latest name, once, in the initiating window", async () => {
+    const downloads: string[] = [];
+    vi.spyOn(HTMLAnchorElement.prototype, "click").mockImplementation(function (this: HTMLAnchorElement) {
+      downloads.push(this.href);
+    });
+    const work = await openFilm(50);
+    await userEvent.click(button(m.export));
+    fireEvent.load(document.querySelector("figure img") as HTMLImageElement);
+    fireEvent.change(screen.getByRole("textbox"), { target: { value: "第一次" } });
+    await userEvent.click(button(t.startExport));
+    await screen.findByText(t.exportWait);
+    fake.failExport(work.id, "render_failed");
+    await screen.findByText(/导出失败/);
+    expect(screen.getByRole("textbox")).toHaveValue("第一次");
+    fireEvent.change(screen.getByRole("textbox"), { target: { value: "第二次" } });
+    fake.options.advanceOnRead = true;
+    await userEvent.click(button(m.retry));
+    await screen.findByText(t.exportDone);
+    await waitFor(() => expect(downloads).toHaveLength(1));
+    expect(new URL(downloads[0]).searchParams.get("filename")).toBe("第二次");
+  });
+  it("does not download a render started by another window", async () => {
+    const download = vi.spyOn(HTMLAnchorElement.prototype, "click").mockImplementation(() => {});
+    const work = await openFilm(50);
+    fake.export(work.id, "another");
+    await screen.findByText(t.exportWait);
+    fake.options.advanceOnRead = true;
+    await waitFor(() => expect(screen.queryByText(t.exportWait)).toBeNull());
+    expect(download).not.toHaveBeenCalled();
+  });
+  it("requires the displayed revision and returns to editing on a conflicting export", async () => {
+    const work = await openFilm();
+    const seen: number[] = [];
+    server.use(
+      http.post("/api/v1/videocut/projects/{projectId}/export", async ({ request, response }) => {
+        const body = await request.json();
+        if ("baseRevision" in body) seen.push(Number(body.baseRevision));
+        return response(409).json(apiError("timeline_conflict"));
+      }),
+    );
+    await userEvent.click(button(m.export));
+    fireEvent.load(document.querySelector("figure img") as HTMLImageElement);
+    await userEvent.click(button(t.startExport));
+    await screen.findByRole("button", { name: m.export });
+    expect(seen).toEqual([fake.timeline(work.id).revision]);
   });
   it("excludes the applied asset, de-duplicates candidates and keeps a trial while searching", async () => {
     server.use(

@@ -195,9 +195,9 @@ function Cursor({ duration }: { duration: number }) {
   useLayoutEffect(() => {
     const cursor = ref.current;
     const box = cursor?.parentElement?.parentElement;
-    if (!playing || !cursor || !box) return;
+    if (!cursor || !box || !box.clientWidth) return;
     const x = cursor.offsetLeft - box.scrollLeft;
-    if (x < 0 || x > box.clientWidth - 2) box.scrollLeft = cursor.offsetLeft - box.clientWidth * 0.25;
+    if (x < 0 || x > box.clientWidth - 2) box.scrollLeft = cursor.offsetLeft - box.clientWidth * (playing ? 0.25 : 0.5);
   }, [at, playing]);
   return (
     <div className={s.cursor} ref={ref} style={{ left: `clamp(1px,${(at * 100) / duration}%,calc(100% - 1px))` }} />

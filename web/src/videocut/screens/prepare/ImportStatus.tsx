@@ -21,7 +21,7 @@ export function RecoverFiles({ work }: { work: Project }) {
   }>();
   const toast = useToast();
   const missing = files.missing;
-  const noneHere = files.noneHere;
+  const missingSelected = files.missingSelected;
   const editable = isEditable(work.state);
   // Interrupted: the selected files without a video yet, and those of them
   // this tab has. Originals uploaded before the interruption also count
@@ -104,9 +104,9 @@ export function RecoverFiles({ work }: { work: Project }) {
           </button>
         </p>
       )}
-      {editable && noneHere && missing.length === 0 && (
+      {editable && missingSelected > 0 && missing.length === 0 && (
         <p className={styles.statusLine}>
-          <span className={styles.muted}>{messages.notHere}</span>
+          <span className={styles.muted}>{sendable ? messages.partlyHere(missingSelected) : messages.notHere}</span>
           <button type="button" className={styles.link} onClick={rechoose}>
             {messages.chooseAgainToGo}
           </button>

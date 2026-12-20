@@ -4,8 +4,10 @@ import { refusal } from "../lib/localRead";
 import { type Batch, keyOf, type LocalEntry, MAX_FILES, projectFileKey } from "./localImport";
 
 export type Rejection = { name: string; reason: "format" | "empty" | "too_large" | "read" };
-export function inspectBatch(picked: PickedFile[], work?: Project, roots?: number) {
+export function inspectBatch(picked: PickedFile[], work?: Project, roots?: number, recoverable?: ReadonlySet<string>) {
   const known = new Set(work?.files.map(projectFileKey));
+  const missing = new Set(recoverable);
+  const restored: File[] = [];
   const files: File[] = [];
   const rejected: Rejection[] = [];
   const root = picked[0]?.directories[0];
@@ -25,12 +27,15 @@ export function inspectBatch(picked: PickedFile[], work?: Project, roots?: numbe
       continue;
     }
     const key = keyOf(file, file.lastModified);
-    if (!known.has(key)) {
+    // A failed original already has a slot. Reattach it once, without
+    // charging it against the remaining capacity for newly added files.
+    if (missing.delete(key)) restored.push(file);
+    else if (!known.has(key)) {
       files.push(file);
       known.add(key);
     }
   }
-  return { files, rejected, folderName, over: files.length + (work?.fileCount ?? 0) > MAX_FILES };
+  return { files, restored, rejected, folderName, over: files.length + (work?.fileCount ?? 0) > MAX_FILES };
 }
 
 // Reattaching a known file after a reload only rebuilds its poster. The NAS

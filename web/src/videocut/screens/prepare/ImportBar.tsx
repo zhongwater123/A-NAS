@@ -6,11 +6,10 @@ import type { Project } from "../../api/client";
 import { restoreExample } from "../../app/example";
 import { useImportIssues, useLocalFiles, useProjectFiles } from "../../app/features";
 import { batchProgress, type Rejection } from "../../app/importBatch";
-import { localImport, projectFileKey } from "../../app/localImport";
+import { keyOf, localImport, projectFileKey } from "../../app/localImport";
 import { useNav } from "../../app/nav";
 import { useOffline } from "../../app/network";
 import { usePreview } from "../../app/resources";
-import { useRemoveWork } from "../../app/works";
 import { ConfirmDialog } from "../../ui/ConfirmDialog";
 import { messages as m } from "../../ui/messages";
 import { useToast } from "../../ui/Toast";
@@ -29,7 +28,7 @@ export function ImportBar({ work }: { work: Project }) {
   const active = Boolean(batch && pending.length);
   const paused = Boolean(batch?.paused);
   const available = work.files.filter((f) => f.read && !f.readFailed).length;
-  const [ask, setAsk] = useState<{ leave: boolean; paused: boolean }>();
+  const [ask, setAsk] = useState<{ leave: boolean; paused: boolean; files: Project["files"] }>();
   const [details, show] = useState(false);
   const [stopped, setStopped] = useState<readonly string[]>();
   const [again, setAgain] = useState(false);
@@ -40,7 +39,6 @@ export function ImportBar({ work }: { work: Project }) {
   const toast = useToast();
   const song = usePreview("song");
   const root = useWindowRoot();
-  const remove = useRemoveWork();
   const failed = work.files.filter((f) => f.readFailed);
   const offline = useOffline(work.id);
   const reportPending = failed.some((f) => files.entryOf(f)?.state === "read");
@@ -70,31 +68,32 @@ export function ImportBar({ work }: { work: Project }) {
       return;
     }
     localImport.pause(work.id, true);
-    setAsk({ leave, paused });
+    const keys = new Set(batch?.keys);
+    setAsk({
+      leave,
+      paused,
+      files: work.files.filter((f) => keys.has(projectFileKey(f)) && (!f.read || f.readFailed)),
+    });
   }
   function cancel() {
     localImport.pause(work.id, Boolean(ask?.paused));
     setAsk(undefined);
   }
   async function stop() {
-    if (busy) return;
+    if (busy || !ask) return;
     setAction("remove");
     try {
-      if (!available && !ask?.leave) {
-        await remove.mutateAsync(work.id);
+      if (ask.leave && !available) {
         goBack();
         return;
       }
-      if (!available && ask?.leave) {
-        localImport.pause(work.id, false);
-        goBack();
+      const left = await files.cancelBatch(ask.files);
+      if (!left) {
+        song.stop();
         return;
-      }
-      for (const file of pending) {
-        if (!(await files.skip(file.id, projectFileKey(file)))) return;
       }
       setStopped(batch?.keys);
-      if (ask?.leave) goBack();
+      if (ask.leave) goBack();
     } catch {
       toast(m.removeFailed);
     } finally {
@@ -251,14 +250,22 @@ export function ImportBar({ work }: { work: Project }) {
               )}
               <Picker
                 work={work}
+                recoverable={new Set(failed.filter((f) => !files.entryOf(f)).map(projectFileKey))}
                 trigger={
                   <button type="button" disabled={busy || active}>
                     {m.chooseAgain}
                   </button>
                 }
-                onAdd={async (chosen, rejected) => {
-                  const result = await files.add(chosen);
-                  if (!result?.keys.length) return false;
+                onAdd={async (chosen, rejected, restored) => {
+                  const added = chosen.length ? await files.add(chosen) : undefined;
+                  if (chosen.length && !added?.keys.length) return false;
+                  if (restored.length) {
+                    localImport.beginRetry(work.id, [
+                      ...(added?.keys ?? []),
+                      ...restored.map((file) => keyOf(file, file.lastModified)),
+                    ]);
+                    files.rechoose(restored);
+                  }
                   issues.add(rejected);
                   show(false);
                   return true;

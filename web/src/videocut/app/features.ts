@@ -42,7 +42,7 @@ import {
   type LocalImport,
   localImport,
   missingFiles,
-  noneHere,
+  missingSelectedCount,
   ResumeSelectionChanged,
   useEntryOf,
 } from "./localImport";
@@ -469,15 +469,6 @@ function useAfterSkip() {
 }
 
 /**
- * Whether this tab has none of the files a project would upload (noneHere
- * in localImport.ts), for a page that needs only that: it is drawn again
- * when the answer changes, not as each file is read.
- */
-export function useNoneHere(work: Project, store: LocalImport = localImport) {
-  return useSyncExternalStore(store.subscribe, () => noneHere(work, store.getSnapshot().entries));
-}
-
-/**
  * A project's files as this tab has them (M3): each file's local entry
  * (its first frame, its reading), the files not found here after a reload,
  * and 添加素材, 重试, 跳过 and 重新选择文件.
@@ -488,13 +479,16 @@ export function useProjectFiles(work: Project) {
   const said = useSay();
   const entryOf = useEntryOf(entries, work.id);
   return {
-    // This tab has none of the files to upload, as after a reload: they are
-    // wanted again (重新选择文件继续).
-    noneHere: noneHere(work, entries),
+    missingSelected: missingSelectedCount(work, entries),
     minutesLeft: minutesLeft[work.id],
     entryOf,
     missing: missingFiles(work, entries),
     add: (files: File[]) => said(localImport.addToProject(work.id, files, work.fileCount)),
+    cancelBatch: async (files: Project["files"]) => {
+      const left = await localImport.cancelBatch(work.id, files);
+      afterSkip(work.id, left);
+      return left;
+    },
     // Whether it read; asked again while it reads, it answers the same.
     retry: (key: string) => localImport.retry(key, work.id),
     // Whether the file was taken out: "deleted" when it was the last and
@@ -685,50 +679,69 @@ export function useAssistant(workId: string) {
  * start answers whether the export started; a refusal is told here, never
  * thrown. It stays the same function while the page does.
  */
+type ExportRequest = { baseRevision: number; onQueued: () => void; onConflict: () => void };
 export function useExport(workId: string) {
   const locked = useLocked();
   const store = useCutStore();
   const toast = useToast();
   const setWork = useSetWork();
   const client = useQueryClient();
-  const start = useCallback(async () => {
-    // A film there already: downloaded, told, and started and done at once.
-    const download = (made: Project, reused: boolean) => {
-      const exportedAt = made.film?.exportedAt;
-      const size = made.film?.size;
-      if (exportedAt) workTold.remember([exportedKey(workId, exportedAt)]);
-      downloadTold(toast, workId, size, store.get().downloadName);
-      const mark = reused ? { reused } : {};
-      exportStarted(workId, mark);
-      exportEnded(workId, "export.done", { bytes: size, ...mark }, exportedAt);
-    };
-    if (store.get().sample) {
-      let sample: Project;
-      try {
-        sample = await exportFilm(workId);
-      } catch (error) {
-        toast(errorText(error, "videocut"));
-        return false;
+  const start = useCallback(
+    async (request?: ExportRequest) => {
+      // A film there already: downloaded, told, and started and done at once.
+      const download = (made: Project, reused: boolean) => {
+        const exportedAt = made.film?.exportedAt;
+        const size = made.film?.size;
+        if (exportedAt) workTold.remember([exportedKey(workId, exportedAt)]);
+        downloadTold(toast, workId, size, store.get().downloadName);
+        const mark = reused ? { reused } : {};
+        exportStarted(workId, mark);
+        exportEnded(workId, "export.done", { bytes: size, ...mark }, exportedAt);
+      };
+      if (store.get().sample) {
+        let sample: Project;
+        try {
+          sample = await exportFilm(workId);
+        } catch (error) {
+          toast(errorText(error, "videocut"));
+          return false;
+        }
+        download(sample, false);
+        return true;
       }
-      download(sample, false);
-      return true;
-    }
-    return locked(async () => {
-      const answer = await exportFilm(workId);
-      if (answer.state === "exported") {
-        download(answer, true);
-        setWork(answer);
-        return;
-      }
-      // Kept before anything reads the project again, which may already
-      // find the export done or failed (useTracking). Only an export that
-      // began: a key repeated after an edit is answered with the project as
-      // it is, which no export.done or export.fail would end (交叉评审 #1088).
-      if (answer.state === "exporting") exportStarted(workId);
-      setWork(answer);
-      await client.invalidateQueries({ queryKey: keys.works });
-    });
-  }, [locked, store, toast, setWork, client, workId]);
+      return locked(
+        async () => {
+          const answer = await exportFilm(workId, request?.baseRevision);
+          if (answer.state === "exported") {
+            download(answer, true);
+            setWork(answer);
+            return;
+          }
+          // Kept before anything reads the project again, which may already
+          // find the export done or failed (useTracking). Only an export that
+          // began: a key repeated after an edit is answered with the project as
+          // it is, which no export.done or export.fail would end (交叉评审 #1088).
+          if (answer.state === "exporting") {
+            request?.onQueued();
+            exportStarted(workId);
+          }
+          setWork(answer);
+          await client.invalidateQueries({ queryKey: keys.works });
+        },
+        async (error) => {
+          if (error instanceof APIError && error.code === "timeline_conflict") {
+            request?.onConflict();
+            store.set({ history: noHistory });
+            await Promise.all([
+              client.invalidateQueries({ queryKey: keys.timeline(workId) }),
+              client.resetQueries({ queryKey: keys.allCandidates(workId) }),
+            ]);
+          }
+        },
+      );
+    },
+    [locked, store, toast, setWork, client, workId],
+  );
   return { start };
 }
 

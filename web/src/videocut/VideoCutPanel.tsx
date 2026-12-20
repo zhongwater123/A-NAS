@@ -93,8 +93,8 @@ function LocalAnswers() {
 function WorkRoute({ workId, Film }: { workId: string; Film: typeof CutPage }) {
   const work = useWork(workId);
   const uploadingHere = useUploadingHere(workId);
-  const [downloadName, setDownloadName] = useState<string>();
-  useWorkEvents(work.data, downloadName);
+  // The refinement screen owns its download, scoped to the initiating window.
+  useWorkEvents(work.data, Film !== CutPage);
   useUploadStallBanner(workId);
   // A failed read that is not isGone keeps what was read before, or offers
   // to read again.
@@ -115,6 +115,6 @@ function WorkRoute({ workId, Film }: { workId: string; Film: typeof CutPage }) {
   return pageOf(work.data.state, uploadingHere) === "prepare" ? (
     <PreparePage work={work.data} />
   ) : (
-    <Film work={work.data} onName={setDownloadName} />
+    <Film work={work.data} />
   );
 }

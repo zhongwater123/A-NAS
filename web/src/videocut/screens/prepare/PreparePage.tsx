@@ -1,6 +1,7 @@
 import type { Project } from "../../api/client";
-import { useGenerate, useLocalFiles, useNoneHere } from "../../app/features";
+import { useGenerate, useLocalFiles } from "../../app/features";
 import { importingFiles } from "../../app/importBatch";
+import { missingSelectedCount } from "../../app/localImport";
 import { usePreview } from "../../app/resources";
 import { waitsForUploadSlot } from "../../lib/pages";
 import { ActionButton } from "../../ui/ActionButton";
@@ -17,12 +18,9 @@ export function PreparePage({ work }: { work: Project }) {
   const { batches, entries } = useLocalFiles();
   const paused = Boolean(batches.get(work.id)?.paused);
   const importing = importingFiles(work, entries);
-  const noneHere = useNoneHere(work);
   const allRead = work.state === "pending" && !importing;
   const chosen = work.files.filter((file) => file.read && !file.readFailed && file.selected).length;
-  // Without the files in this tab there is nothing to upload: the top bar
-  // asks for them again (2026-12-02 用户决定).
-  const ready = allRead && chosen > 0 && !noneHere;
+  const ready = allRead && chosen > 0 && !missingSelectedCount(work, entries);
   const uploadBlocked = allRead && waitsForUploadSlot(work);
   return (
     <div className={styles.page} style={{ gridTemplateRows: "minmax(64px,auto) minmax(0,1fr)" }}>

@@ -18,6 +18,7 @@ import { VenusFake } from "./mocks/fake";
 import { videocutHandlers } from "./mocks/handlers";
 import { BannerProvider } from "./ui/Banner";
 import { messages } from "./ui/messages";
+import { filmText as t } from "./ui/messages/refine";
 import { ToastProvider } from "./ui/Toast";
 import { VideoCutPanel } from "./VideoCutPanel";
 
@@ -121,17 +122,17 @@ describe("what the shell tells once", () => {
     return vi.spyOn(HTMLAnchorElement.prototype, "click").mockImplementation(() => undefined);
   }
 
-  it("downloads a film it saw exported, once, with a toast that offers the download again", async () => {
+  it("downloads a film it requested, once, with a toast that offers the download again", async () => {
     const downloads = countDownloads();
     const project = madeFilm("k3");
     localStorage.clear();
     render(<VideoCutPanel poll={30} />);
     await userEvent.click(await screen.findByRole("button", { name: project.name }));
     await screen.findByRole("region", { name: messages.player });
-    act(() => {
-      fake.options.advanceOnRead = false;
-      fake.export(project.id, "e");
-    });
+    fake.options.advanceOnRead = false;
+    await userEvent.click(screen.getByRole("button", { name: messages.export }));
+    fireEvent.load(document.querySelector("figure img") as HTMLImageElement);
+    await userEvent.click(screen.getByRole("button", { name: t.startExport }));
     expect(await screen.findByRole("progressbar", { name: messages.exportProgress })).toBeInTheDocument();
     // Half the shots, then the rest (exportProgress).
     act(() => {

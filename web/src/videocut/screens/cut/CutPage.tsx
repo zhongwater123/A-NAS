@@ -4,7 +4,6 @@ import { useLayoutEffect, useRef, useState } from "react";
 import type { Project, Timeline } from "../../api/client";
 import { CutProvider, createCutStore, useCut, useCutStore } from "../../app/cutStore";
 import { useEditor } from "../../app/editor";
-import { useExportFailure } from "../../app/events";
 import { useAssistantLeave, useKeepAssistantWarm, useTimeline } from "../../app/features";
 import { useNav } from "../../app/nav";
 import { shotAt, usePlayer, usePlayerView } from "../../app/player";
@@ -22,21 +21,20 @@ import { RenderFilm } from "./RenderFilm";
 import s from "./refine.module.css";
 import { Viewer } from "./Viewer";
 
-type Props = { work: Project; onName: (name: string) => void };
-export function CutPage({ work, onName }: Props) {
+type Props = { work: Project };
+export function CutPage({ work }: Props) {
   const [store] = useState(() => createCutStore({ mode: cutModeOf(work.state), sample: work.sample }));
   useLayoutEffect(() => store.set({ mode: cutModeOf(work.state) }), [store, work.state]);
   return (
     <CutProvider store={store}>
-      <Film work={work} onName={onName} />
+      <Film work={work} />
     </CutProvider>
   );
 }
-function Film({ work, onName }: Props) {
+function Film({ work }: Props) {
   const generating = isMaking(cutModeOf(work.state));
   const timeline = useTimeline(work.id, !generating);
   useTracking(work);
-  useExportFailure(work);
   useAssistantLeave(work.id);
   useKeepAssistantWarm(work.id, !generating);
   const [waiting, setWaiting] = useState(generating);
@@ -63,12 +61,12 @@ function Film({ work, onName }: Props) {
     <>
       {waiting && <Generation work={work} opening />}
       <div className={s.film} hidden={waiting}>
-        <Studio work={work} onName={onName} timeline={data} waiting={waiting} />
+        <Studio work={work} timeline={data} waiting={waiting} />
       </div>
     </>
   );
 }
-function Studio({ work, timeline, waiting, onName }: Props & { timeline: Timeline; waiting: boolean }) {
+function Studio({ work, timeline, waiting }: Props & { timeline: Timeline; waiting: boolean }) {
   const store = useCutStore();
   const toast = useToast();
   const nav = useNav();
@@ -98,6 +96,7 @@ function Studio({ work, timeline, waiting, onName }: Props & { timeline: Timelin
   const open = () => {
     player.pause();
     if (trial) {
+      store.set({ trial: { ...trial, autoplay: false }, trialPosition: trial.from });
       toast(t.unapplied);
       return;
     }
@@ -124,7 +123,7 @@ function Studio({ work, timeline, waiting, onName }: Props & { timeline: Timelin
         <Adjust key={current.slot} workId={work.id} shot={current} timeline={timeline} />
         <Composition workId={work.id} timeline={timeline} current={current} />
       </div>
-      {exporting && <RenderFilm work={work} timeline={timeline} onName={onName} close={() => setExportOpen(false)} />}
+      {exporting && <RenderFilm work={work} timeline={timeline} close={() => setExportOpen(false)} />}
     </ActionLock.Provider>
   );
 }

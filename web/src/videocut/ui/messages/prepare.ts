@@ -21,6 +21,7 @@ export const prepare = {
   chooseAgainToGo: "重新选择文件继续",
   notInWork: (n: number) => `${n}个文件不在这个作品里，没有加入`,
   notHere: "这个标签页没有这些文件，开始生成前要重新选择",
+  partlyHere: (n: number) => "还有 " + n + " 段已选素材需要重新选择",
   uploadStopped: "上传中断",
   // In the place of the import's progress, while the upload waits for files
   // this tab does not have (PRD A.2).

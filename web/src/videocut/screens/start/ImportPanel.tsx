@@ -28,11 +28,13 @@ export function Failures({ items }: { items: Rejection[] }) {
 export function Picker({
   work,
   trigger,
+  recoverable,
   onAdd,
 }: {
   work?: Project;
   trigger: ReactNode;
-  onAdd?: (files: File[], rejected: Rejection[]) => Promise<boolean>;
+  recoverable?: ReadonlySet<string>;
+  onAdd?: (files: File[], rejected: Rejection[], restored: File[]) => Promise<boolean>;
 }) {
   const root = useWindowRoot();
   const folder = useRef<HTMLInputElement>(null);
@@ -65,9 +67,9 @@ export function Picker({
     try {
       const picked = await items;
       if (scan !== version.current) return;
-      const { files, folderName, rejected, over } = inspectBatch(picked, work, roots);
+      const { files, restored, folderName, rejected, over } = inspectBatch(picked, work, roots, recoverable);
       if (over) return setError(m.tooMany(files.length, work?.fileCount ?? 0));
-      if (!files.length) {
+      if (!files.length && !restored.length) {
         if (rejected.length) setBad(rejected);
         else
           setError(
@@ -82,7 +84,7 @@ export function Picker({
       }
       setBusy(true);
       if (onAdd) {
-        if (!(await onAdd(files, rejected))) return setError(m.addFailed);
+        if (!(await onAdd(files, rejected, restored))) return setError(m.addFailed);
       } else await begin(files, folderName, rejected);
       setOpen(false);
     } catch {

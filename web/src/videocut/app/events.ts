@@ -21,7 +21,7 @@ import { exportedKey, workTold } from "./told";
 const making = new Set<Project["state"]>(["uploading", "queued", "generating"]);
 const { tell } = workTold;
 
-export function useWorkEvents(work: Project | undefined, downloadName?: string) {
+export function useWorkEvents(work: Project | undefined, legacyDownload = true) {
   const toast = useToast();
   const before = useRef<Project | undefined>(undefined);
 
@@ -41,10 +41,16 @@ export function useWorkEvents(work: Project | undefined, downloadName?: string) 
     // by itself; 下载 in the top bar has it (docs/specs/venus-cut.md#导出与反馈m9).
     // 导出 answered with the film there is downloads it itself (useExport).
     const film = work.film;
-    if (work.state === "exported" && film?.exportedAt && tell(exportedKey(work.id, film.exportedAt)) && last) {
-      downloadTold(toast, work.id, film.size, downloadName);
+    if (
+      legacyDownload &&
+      work.state === "exported" &&
+      film?.exportedAt &&
+      tell(exportedKey(work.id, film.exportedAt)) &&
+      last
+    ) {
+      downloadTold(toast, work.id, film.size);
     }
-  }, [work, toast, downloadName]);
+  }, [work, toast, legacyDownload]);
 }
 
 // useUploadStallBanner says why the project's upload does not move, while
@@ -75,8 +81,12 @@ export function useExportFailure(work: Project) {
   useEffect(() => {
     if (!failed || !tell(`exportFailed:${work.id}:${failed.at}`)) return;
     // 导出失败 · 原因, as PRD A.3 and the prototype write it.
-    const reason = `${messages.exportFailed} · ${messages.exportFailureReason[failed.reason]}`;
-    const text = failed.retries + 1 >= CONTACT_FROM ? `${reason} · ${messages.tooManyRetries}` : reason;
+    const text = exportFailureText(failed);
     toast(text, { label: messages.retry, run: () => void start() });
   }, [work.id, failed, toast, start]);
+}
+
+export function exportFailureText(failed: NonNullable<Project["exportFailure"]>) {
+  const reason = `${messages.exportFailed} · ${messages.exportFailureReason[failed.reason]}`;
+  return failed.retries + 1 >= CONTACT_FROM ? `${reason} · ${messages.tooManyRetries}` : reason;
 }

@@ -1,25 +1,17 @@
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 
 import type { Project, Timeline } from "../../api/client";
 import { useCut, useCutStore } from "../../app/cutStore";
+import { exportFailureText } from "../../app/events";
 import { useExport } from "../../app/features";
-import { frameURL } from "../../app/media";
+import { downloadTold, frameURL } from "../../app/media";
 import { clock } from "../../lib/time";
 import { messages as m } from "../../ui/messages";
 import { filmText as t } from "../../ui/messages/refine";
+import { useToast } from "../../ui/Toast";
 import s from "./refine.module.css";
 
-export function RenderFilm({
-  work,
-  timeline,
-  close,
-  onName,
-}: {
-  work: Project;
-  timeline: Timeline;
-  close: () => void;
-  onName: (name: string) => void;
-}) {
+export function RenderFilm({ work, timeline, close }: { work: Project; timeline: Timeline; close: () => void }) {
   const store = useCutStore();
   const audioFailed = useCut((s) => s.audioFailed);
   const [name, setName] = useState(work.name);
@@ -29,6 +21,16 @@ export function RenderFilm({
   const [busy, setBusy] = useState(false);
   const { start } = useExport(work.id);
   const first = timeline.shots[0];
+  const toast = useToast();
+  // Only the window whose request queued this render starts the download.
+  // A reused export is downloaded immediately by useExport instead.
+  const queued = useRef<string | undefined>(undefined);
+  useEffect(() => {
+    if (!queued.current || work.state === "exporting") return;
+    const name = queued.current;
+    queued.current = undefined;
+    if (work.state === "exported" && work.film?.exportedAt) downloadTold(toast, work.id, work.film.size, name);
+  }, [work, toast]);
   const done = started && work.state === "exported" && !busy;
   const rendering = work.state === "exporting" || busy;
   const file = name
@@ -39,9 +41,16 @@ export function RenderFilm({
     if (!file || audioFailed || rendering || store.get().busy) return;
     setBusy(true);
     store.set({ downloadName: file });
-    onName(file);
     try {
-      setStarted(await start());
+      setStarted(
+        await start({
+          baseRevision: timeline.revision,
+          onQueued: () => {
+            queued.current = file;
+          },
+          onConflict: close,
+        }),
+      );
     } finally {
       setBusy(false);
     }
@@ -97,6 +106,7 @@ export function RenderFilm({
         <p>
           {work.settings.aspect} · 1080p · {t.total} {clock(timeline.duration)} · {m.shotCount(timeline.shots.length)}
         </p>
+        {!rendering && !done && work.exportFailure && <p role="alert">{exportFailureText(work.exportFailure)}</p>}
         {audioFailed && !rendering && !done && <p role="alert">{t.audio}</p>}
         {!rendering && (
           <div className={s.actions}>
@@ -110,7 +120,7 @@ export function RenderFilm({
                 onClick={() => void submit()}
                 disabled={!file || audioFailed || cover !== "ready"}
               >
-                {t.startExport}
+                {work.exportFailure ? m.retry : t.startExport}
               </button>
             )}
           </div>

@@ -1,6 +1,6 @@
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { HttpResponse } from "msw";
+import { HttpResponse, http as transport } from "msw";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { http, server } from "../../../test/server";
@@ -50,6 +50,21 @@ let startUpload: ReturnType<typeof vi.spyOn>;
 beforeEach(() => {
   fake = new VenusFake({ advanceOnRead: false });
   server.use(...videocutHandlers(fake, http));
+  // The web branch also runs in isolation, before the cancel-import contract.
+  server.use(
+    transport.post("*/api/v1/videocut/projects/:id/cancel-import", async ({ params, request }) => {
+      const id = String(params.id);
+      const { fileIds } = (await request.json()) as { fileIds: string[] };
+      let project = fake.project(id);
+      for (const file of project.files) {
+        if (!fileIds.includes(file.id) || (file.read && !file.readFailed)) continue;
+        const left = fake.removeFile(id, file.id);
+        if (!left) return new HttpResponse(null, { status: 204 });
+        project = left;
+      }
+      return HttpResponse.json(project);
+    }),
+  );
   // A project generated in another tab is uploaded from this one when it
   // has the files: venusUpload's, tested there.
   startUpload = vi.spyOn(venusUpload, "start").mockImplementation(() => undefined);
@@ -145,6 +160,33 @@ describe("v1.12 start", () => {
       reading.waiting.shift()?.();
     });
     expect(localImport.getSnapshot().entries).toHaveLength(0);
+  });
+  it("cancelling from a stale tab keeps originals completed by another window", async () => {
+    reading.held.add("wait.mov");
+    render(<VideoCutPanel poll={60_000} />);
+    await click("导入视频");
+    drop([video("wait.mov")]);
+    await click("取消导入");
+    const project = fake.list().items[0];
+    const ready = {
+      name: "wait.mov",
+      size: 10,
+      modifiedAt: new Date(modified).toISOString(),
+      read: true,
+      duration: 8,
+      width: 1920,
+      height: 1080,
+    };
+    fake.addFiles(project.id, [ready]);
+    const remove = vi.spyOn(fake, "remove");
+    await userEvent.click(within(await screen.findByRole("alertdialog")).getByRole("button", { name: "取消导入" }));
+    await screen.findByText("已选 1 / 1");
+    expect(remove).not.toHaveBeenCalled();
+    await act(async () => {
+      reading.waiting.shift()?.();
+    });
+    expect(fake.project(project.id).files).toHaveLength(1);
+    expect(localImport.getSnapshot().entries[0].state).toBe("read");
   });
   it("validates names in place and cancels on Esc without opening a work", async () => {
     const { project } = fake.create("create-1", [
