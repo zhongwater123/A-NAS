@@ -53,7 +53,7 @@ const (
 	maxJPEGSide    = 1920
 	minJPEGSide    = 64
 	maxSegment     = 12 * FilmRate  // frames of output
-	maxFilm        = 150 * FilmRate // frames of output
+	maxFilm        = 480 * FilmRate // frames of output
 	maxSegmentSize = 48 << 20
 	maxFilmSize    = 512 << 20
 	// stillSlow is where slowing stops changing the picture: 12 seconds of
@@ -140,6 +140,7 @@ type SegmentRequest struct {
 	Cropped    bool    `json:"cropped,omitempty"`
 	FadeFrames int     `json:"fadeFrames,omitempty"`
 	Offset     int     `json:"offset"`
+	LongFilm   bool    `json:"longFilm,omitempty"`
 }
 
 // AssembleRequest makes the film: the segments' pictures copied as they are,
@@ -434,9 +435,15 @@ func (t Tools) segmentCommand(r SegmentRequest) (string, []string) {
 	if r.Start > 0 {
 		args = append(args, "-noaccurate_seek", "-ss", seconds(r.Start))
 	}
+	// Each segment starts with a fresh VBV buffer. Budget for up to 960
+	// half-second slots and 480 seconds of video under the 512 MiB file cap.
+	rate, buffer := "16M", "16M"
+	if r.LongFilm {
+		rate, buffer = "6M", "1M"
+	}
 	args = append(args, "-i", "fd:", "-map", "0:v:0", "-an", "-sn", "-dn",
 		"-vf", graph, "-frames:v", strconv.Itoa(r.Frames),
-		"-c:v", "libx264", "-preset", "veryfast", "-crf", "23", "-maxrate", "16M", "-bufsize", "16M", "-pix_fmt", "yuv420p",
+		"-c:v", "libx264", "-preset", "veryfast", "-crf", "23", "-maxrate", rate, "-bufsize", buffer, "-pix_fmt", "yuv420p",
 		"-r", strconv.Itoa(FilmRate), "-threads", editThreads,
 		// Without it the first segment, whose B-frames start before zero, is
 		// moved two frames later than the others.
