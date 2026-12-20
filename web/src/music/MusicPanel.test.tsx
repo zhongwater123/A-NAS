@@ -1,6 +1,6 @@
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { HttpResponse } from "msw";
+import { HttpResponse, http as rawHttp } from "msw";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { setSession } from "../api/client";
@@ -661,6 +661,193 @@ describe("MusicPanel", () => {
       expect(played).toEqual([]);
     });
 
+    it("does not replace a playlist from a stale list after an append commits without a response", async () => {
+      const original = [offline, a, b, offline, c];
+      const freshName = "夜跑（同步后）";
+      let committed = [...original];
+      const writes: string[][] = [];
+      const appends: string[] = [];
+      const held = deferred();
+      let checks = 0;
+      await openList(original);
+      server.use(
+        http.post("/api/v1/music/playlists/{playlistId}/tracks", async ({ params, request, response }) => {
+          const { trackIds } = await request.json();
+          appends.push(params.playlistId);
+          if (params.playlistId === other.id) return response(200).json({ ...other, trackIds: [c, ...trackIds] });
+          committed = [...committed, ...trackIds];
+          return HttpResponse.error();
+        }),
+        http.patch("/api/v1/music/playlists/{playlistId}", async ({ request, response }) => {
+          const { trackIds = [] } = await request.json();
+          writes.push(trackIds);
+          committed = trackIds;
+          return response(200).json({ ...list, name: freshName, trackIds });
+        }),
+        rawHttp.get(new URL("/api/v1/music/playlists", window.location.origin).href, async () => {
+          switch (++checks) {
+            case 1:
+              await held.promise;
+              return HttpResponse.json({ error: { code: "request_failed", message: "暂不可用" } }, { status: 503 });
+            case 2:
+              return HttpResponse.json({ items: [{ id: list.id }, other] });
+            case 3:
+              return HttpResponse.json({
+                items: [{ ...list, updatedAt: "2026-10-11T00:00:00Z", trackIds: original }, other],
+              });
+            case 4: {
+              const actual = { ...list, trackIds: committed };
+              return HttpResponse.json({ items: [actual, actual, other] });
+            }
+            default:
+              return HttpResponse.json({ items: [{ ...list, name: freshName, trackIds: committed }, other] });
+          }
+        }),
+      );
+      append(/夜跑/);
+      await screen.findByText("歌单修改未确认，请查看当前内容");
+      expect(committed).toEqual([...original, a]);
+      remove(rowOf("以父之名"));
+      expect(screen.getByText("请先查看歌单当前内容")).toBeTruthy();
+      const check = () => fireEvent.click(screen.getByRole("button", { name: "查看歌单状态" }));
+      try {
+        check();
+        await screen.findByText("正在读取歌单当前内容。");
+        check();
+        await waitFor(() => expect(checks).toBe(1));
+        append(/午后/);
+        await screen.findByText("已加入歌单“午后”");
+        expect(writes).toEqual([]);
+      } finally {
+        held.resolve();
+      }
+      await screen.findByText("暂未读取到有效的歌单内容，仍未解除编辑限制。");
+
+      check();
+      await waitFor(() => expect(checks).toBe(2));
+      await screen.findByText("暂未读取到有效的歌单内容，仍未解除编辑限制。");
+      check();
+      await screen.findByText("还未看到预期的歌单内容，暂不能继续编辑。");
+      expect(checks).toBe(3);
+      expect(within(screen.getByRole("grid")).getAllByText("晴天")).toHaveLength(1);
+      remove(rowOf("以父之名"));
+      expect(writes).toEqual([]);
+      check();
+      await waitFor(() => expect(checks).toBe(4));
+      await screen.findByText("还未看到预期的歌单内容，暂不能继续编辑。");
+      expect(within(screen.getByRole("grid")).getAllByText("晴天")).toHaveLength(1);
+
+      check();
+      await screen.findByText("已读取歌单当前内容，可以继续编辑");
+      expect(checks).toBe(5);
+      expect(appends).toEqual([list.id, other.id]);
+      expect(writes).toEqual([]);
+      expect(within(screen.getByRole("grid")).getAllByText("晴天")).toHaveLength(2);
+      expect(screen.getByText(/2 首暂不可用/)).toBeTruthy();
+      expect(screen.queryByRole("button", { name: "撤销" })).toBeNull();
+
+      fireEvent.click(screen.getByRole("button", { name: /午后/ }));
+      expect(rowOf("晴天")).toBeTruthy();
+      fireEvent.click(screen.getByRole("button", { name: /夜跑/ }));
+      remove(rowOf("以父之名"));
+      await screen.findByText(`已从“${freshName}”移除 1 首`);
+      expect(writes).toEqual([[offline, a, offline, c, a]]);
+      expect(committed).toEqual([offline, a, offline, c, a]);
+    });
+
+    it("allows a later edit after a definite missing-track refusal and keeps confirmed server-prefix changes", async () => {
+      let appends = 0;
+      const writes = recordEdits();
+      await openList();
+      server.use(
+        http.post("/api/v1/music/playlists/{playlistId}/tracks", ({ response }) => {
+          if (++appends === 1) {
+            return response(404).json({ error: { code: "not_found", message: "not found" } });
+          }
+          return response(200).json({ ...list, trackIds: [offline, a, b, c, a] });
+        }),
+      );
+      append(/夜跑/);
+      await screen.findByText("内容已不存在");
+      expect(screen.queryByRole("button", { name: "查看歌单状态" })).toBeNull();
+
+      append(/夜跑/);
+      await screen.findByText("已加入歌单“夜跑”");
+      expect(within(screen.getByRole("grid")).getAllByText("晴天")).toHaveLength(2);
+      expect(screen.getByText(/1 首暂不可用/)).toBeTruthy();
+      remove(rowOf("以父之名"));
+      await screen.findByText("已从“夜跑”移除 1 首");
+      expect(writes).toEqual([[offline, a, c, a]]);
+    });
+
+    it("checks the written name or order without requiring unrelated server fields to stay the same", async () => {
+      const tracksAfterRename = [offline, a, b, c, a];
+      const renamed = { ...list, name: "夜间慢跑", trackIds: tracksAfterRename };
+      const writes: Array<{ name?: string; trackIds?: string[] }> = [];
+      let checks = 0;
+      await openList();
+      server.use(
+        http.patch("/api/v1/music/playlists/{playlistId}", async ({ request, response }) => {
+          const change = await request.json();
+          writes.push(change);
+          if (change.name) return HttpResponse.error();
+          return response(200).json({ ...renamed, name: "夜跑歌单", trackIds: change.trackIds ?? [] });
+        }),
+        http.get("/api/v1/music/playlists", ({ response }) => {
+          checks++;
+          return response(200).json({ items: [renamed, other] });
+        }),
+      );
+      const user = userEvent.setup();
+      await user.click(screen.getByRole("button", { name: "重命名歌单" }));
+      const dialog = within(screen.getByRole("dialog", { name: "重命名歌单" }));
+      const name = dialog.getByRole("textbox", { name: "歌单名称" });
+      await user.clear(name);
+      await user.type(name, renamed.name);
+      await user.click(dialog.getByRole("button", { name: "保存" }));
+      await screen.findByText("歌单修改未确认，请查看当前内容");
+      expect(screen.getByRole("heading", { name: "夜跑" })).toBeTruthy();
+      await user.click(screen.getByRole("button", { name: "查看歌单状态" }));
+      await screen.findByRole("heading", { name: renamed.name });
+      expect(within(screen.getByRole("grid")).getAllByText("晴天")).toHaveLength(2);
+
+      remove(rowOf("以父之名"));
+      await screen.findByText("已从“夜跑歌单”移除 1 首");
+      expect(screen.getByRole("heading", { name: "夜跑歌单" })).toBeTruthy();
+      expect(writes).toEqual([{ name: renamed.name }, { trackIds: [offline, a, c, a] }]);
+      expect(checks).toBe(1);
+    });
+
+    it("reports current absence without retrying a deletion with an unexpected positive response", async () => {
+      let deletes = 0;
+      let checks = 0;
+      await openList();
+      server.use(
+        rawHttp.delete(new URL(`/api/v1/music/playlists/${list.id}`, window.location.origin).href, () => {
+          deletes++;
+          return HttpResponse.json(list, { status: 200 });
+        }),
+        http.get("/api/v1/music/playlists", ({ response }) =>
+          response(200).json({ items: ++checks === 1 ? [list, other] : [other] }),
+        ),
+      );
+      const user = userEvent.setup();
+      await user.click(screen.getByRole("button", { name: "删除歌单" }));
+      const dialog = within(screen.getByRole("dialog", { name: "删除歌单" }));
+      await user.click(dialog.getByRole("button", { name: "删除" }));
+      await screen.findByText("歌单修改未确认，请查看当前内容");
+      expect(screen.getByRole("button", { name: "删除歌单" })).toBeDisabled();
+      await user.click(screen.getByRole("button", { name: "查看歌单状态" }));
+      await screen.findByText("还未看到预期的歌单内容，暂不能继续编辑。");
+      expect(screen.getByRole("button", { name: /夜跑/ })).toBeTruthy();
+      await user.click(screen.getByRole("button", { name: "查看歌单状态" }));
+      await screen.findByText("当前列表已没有这个歌单");
+      expect(screen.queryByRole("button", { name: /夜跑/ })).toBeNull();
+      expect(screen.getByRole("button", { name: /午后/ })).toBeTruthy();
+      expect(screen.queryByText("已删除歌单“夜跑”")).toBeNull();
+      expect({ deletes, checks }).toEqual({ deletes: 1, checks: 2 });
+    });
+
     it("does not overwrite a later append with an old undo", async () => {
       const writes = recordEdits();
       server.use(
@@ -812,7 +999,8 @@ describe("MusicPanel", () => {
       await openList();
       remove(rowOf("以父之名"));
       fireEvent.click(await screen.findByRole("button", { name: "撤销" }));
-      expect(await screen.findByText(/网络连接中断/)).toBeTruthy();
+      expect(await screen.findByText("歌单修改未确认，请查看当前内容")).toBeTruthy();
+      expect(screen.getByRole("button", { name: "查看歌单状态" })).toBeTruthy();
       expect(screen.queryByText("以父之名")).toBeNull();
       expect(writes).toEqual([
         [a, c],

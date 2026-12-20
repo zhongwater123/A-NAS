@@ -11,6 +11,7 @@ import {
   useState,
 } from "react";
 
+import { APIError, watchSession } from "../api/client";
 import { errorText } from "../api/errorMessages";
 import { formatBytes } from "../lib/bytes";
 import { spaceLabel } from "../lib/spaces";
@@ -24,6 +25,7 @@ import {
   deletePlaylist,
   type Favorite,
   getMusicStatus,
+  listPlaylists,
   type MusicLibrary,
   type MusicSources,
   type MusicStatus,
@@ -67,6 +69,7 @@ import {
   GenresView,
   GenreView,
   LibraryEmpty,
+  type PlaylistCheck,
   PlaylistView,
   RecentView,
   SearchView,
@@ -125,20 +128,94 @@ export function moveRows<T>(items: T[], positions: number[], target: number): T[
   return [...kept.slice(0, at), ...positions.map((position) => items[position]), ...kept.slice(at)];
 }
 
-// The server reads the playlist in the same transaction as the replacement.
-// Matching counts alone cannot distinguish a stale order or duplicate slots.
-function confirmsTrackEdit(saved: Playlist, list: Playlist, trackIds: string[]) {
+type PlaylistMutation =
+  | { kind: "append" | "replace"; trackIds: string[] }
+  | { kind: "rename"; name: string }
+  | { kind: "delete" };
+
+interface PlaylistEdit {
+  kind: PlaylistMutation["kind"];
+  state: "pending" | "unknown" | "settled";
+  controller?: AbortController;
+  intended?: Playlist | null;
+  confirmed?: Playlist | null;
+}
+
+function sameOrder(a: string[], b: string[]) {
+  return a.length === b.length && a.every((id, index) => id === b[index]);
+}
+
+// Track IDs are ordered occurrences, not a set: both unavailable tracks
+// and repeated appearances matter when deciding whether a write took effect.
+function matchesPlaylist(actual: Playlist | null, intended: Playlist | null) {
+  if (!actual || !intended) return actual === intended;
   return (
-    saved?.id === list.id &&
-    saved.createdAt === list.createdAt &&
-    typeof saved.name === "string" &&
-    saved.name.trim() !== "" &&
-    typeof saved.updatedAt === "string" &&
-    Number.isFinite(Date.parse(saved.updatedAt)) &&
-    Array.isArray(saved.trackIds) &&
-    saved.trackIds.length === trackIds.length &&
-    trackIds.every((id, position) => saved.trackIds[position] === id)
+    actual.id === intended.id &&
+    actual.createdAt === intended.createdAt &&
+    actual.name === intended.name &&
+    sameOrder(actual.trackIds, intended.trackIds)
   );
+}
+
+function observesPlaylistChange(actual: Playlist | null, expected: Playlist | null, kind: PlaylistMutation["kind"]) {
+  if (kind === "delete") return actual === null;
+  if (
+    !actual ||
+    !expected ||
+    actual.id !== expected.id ||
+    actual.createdAt !== expected.createdAt ||
+    !actual.name.trim()
+  ) {
+    return false;
+  }
+  if (kind === "rename") return actual.name === expected.name;
+  return sameOrder(actual.trackIds, expected.trackIds);
+}
+
+function confirmsPlaylistWrite(
+  saved: Playlist | null,
+  list: Playlist,
+  expected: Playlist | null,
+  change: PlaylistMutation,
+) {
+  if (change.kind !== "append") return observesPlaylistChange(saved, expected, change.kind);
+  // The append receipt is transactional. It can include earlier server
+  // changes, but must show its new ordered suffix, not the old projection.
+  return (
+    saved !== null &&
+    saved.id === list.id &&
+    saved.createdAt === list.createdAt &&
+    saved.name.trim() !== "" &&
+    !sameOrder(saved.trackIds, list.trackIds) &&
+    sameOrder(saved.trackIds.slice(-change.trackIds.length), change.trackIds)
+  );
+}
+
+function projectPlaylist(list: Playlist, change: PlaylistMutation): Playlist | null {
+  switch (change.kind) {
+    case "append":
+      return { ...list, trackIds: [...list.trackIds, ...change.trackIds] };
+    case "replace":
+      return { ...list, trackIds: change.trackIds };
+    case "rename":
+      return { ...list, name: change.name };
+    case "delete":
+      return null;
+  }
+}
+
+async function writePlaylist(id: string, change: PlaylistMutation, signal: AbortSignal): Promise<Playlist | null> {
+  switch (change.kind) {
+    case "append":
+      return addToPlaylist(id, change.trackIds, signal);
+    case "replace":
+      return updatePlaylist(id, { trackIds: change.trackIds }, signal);
+    case "rename":
+      return updatePlaylist(id, { name: change.name }, signal);
+    case "delete":
+      await deletePlaylist(id, signal);
+      return null;
+  }
 }
 
 // MusicPanel is the music window: navigation on the left, the library in
@@ -369,42 +446,159 @@ export function MusicPanel({ userId, onOpenFiles }: Props) {
   }, []);
   const back = () => setHistory((current) => (current.length > 1 ? current.slice(0, -1) : current));
 
-  // A PATCH replaces all tracks. Keep writes to the same playlist from
-  // crossing, and expire its undo as soon as the next edit starts, even if
-  // the new receipt is lost. Other playlists are independent.
-  const playlistEdits = useRef(new Map<string, { pending: boolean }>());
-  useLayoutEffect(() => () => playlistEdits.current.clear(), [userId]);
-  const editPlaylist = useCallback(
-    async <T,>(
-      id: string,
-      request: () => Promise<T>,
-      commit: (saved: T, current: () => boolean) => void,
-      rollback?: () => void,
-    ) => {
-      if (playlistEdits.current.get(id)?.pending) {
-        toast({ tone: "error", text: "这个歌单正在保存，请稍后再试" });
+  // A whole-order PATCH must not cross an unresolved edit of this playlist.
+  // The tokens retain at most one intent and confirmation per edited ID in
+  // this window. A new edit expires its predecessor's undo immediately.
+  const [playlistSession] = useState(watchSession);
+  const playlistEdits = useRef(new Map<string, PlaylistEdit>());
+  const [playlistChecks, setPlaylistChecks] = useState<Partial<Record<string, PlaylistCheck>>>({});
+  useLayoutEffect(
+    () => () => {
+      for (const edit of playlistEdits.current.values()) edit.controller?.abort();
+      playlistEdits.current.clear();
+      void client.cancelQueries({ queryKey: ["music", "playlist-check", userId] });
+    },
+    [client, userId],
+  );
+  const markPlaylistCheck = useCallback((id: string, value?: PlaylistCheck) => {
+    setPlaylistChecks((current) => {
+      if (value) return { ...current, [id]: value };
+      const next = { ...current };
+      delete next[id];
+      return next;
+    });
+  }, []);
+  const replacePlaylist = useCallback((id: string, list: Playlist | null) => {
+    setPlaylists((current) =>
+      list ? current.map((item) => (item.id === id ? list : item)) : current.filter((item) => item.id !== id),
+    );
+  }, []);
+  const settlePlaylist = useCallback(
+    (id: string, edit: PlaylistEdit, list: Playlist | null) => {
+      edit.state = "settled";
+      edit.intended = undefined;
+      edit.confirmed = list;
+      replacePlaylist(id, list);
+      setMenu((menu) => (menu?.target.playlist?.id === id ? undefined : menu));
+      if (!list) {
+        setHistory((history) => {
+          const current = history.at(-1);
+          return current?.kind === "playlist" && current.id === id ? [{ kind: "songs" }] : history;
+        });
+      }
+    },
+    [replacePlaylist],
+  );
+  const checkPlaylist = async (id: string) => {
+    const edit = playlistEdits.current.get(id);
+    const key = ["music", "playlist-check", userId, id] as const;
+    if (
+      edit?.state !== "unknown" ||
+      edit.intended === undefined ||
+      !playlistSession() ||
+      client.isFetching({ queryKey: key, exact: true })
+    )
+      return;
+    const intended = edit.intended;
+    const current = () => edit.state === "unknown" && playlistEdits.current.get(id) === edit && playlistSession();
+    markPlaylistCheck(id, "checking");
+    try {
+      // The endpoint lists all playlists, but this GET owns only the target.
+      // Another playlist may have finished a newer edit while the GET was out.
+      const items = await client.fetchQuery({
+        queryKey: key,
+        queryFn: ({ signal }) => listPlaylists(signal),
+        retry: false,
+        networkMode: "always",
+        staleTime: 0,
+      });
+      if (!current()) return;
+      const matches = items.filter((item) => item.id === id);
+      const actual = matches[0] ?? null;
+      if (matches.length > 1 || !observesPlaylistChange(actual, intended, edit.kind)) {
+        markPlaylistCheck(id, "unconfirmed");
         return;
       }
-      const edit = { pending: true };
+      settlePlaylist(id, edit, actual);
+      markPlaylistCheck(id);
+      toast({
+        tone: "done",
+        text: actual ? "已读取歌单当前内容，可以继续编辑" : "当前列表已没有这个歌单",
+      });
+    } catch {
+      if (current()) markPlaylistCheck(id, "failed");
+    }
+  };
+  const editPlaylist = useCallback(
+    async (list: Playlist, change: PlaylistMutation, onSaved?: (saved: Playlist, current: () => boolean) => void) => {
+      if (!playlistSession()) return;
+      const { id } = list;
+      const last = playlistEdits.current.get(id);
+      if (last?.state === "pending" || last?.state === "unknown") {
+        toast({
+          tone: "error",
+          text: last.state === "pending" ? "这个歌单正在保存，请稍后再试" : "请先查看歌单当前内容",
+        });
+        return;
+      }
+      // The registry is updated before React paints the confirmed row. An
+      // already-rendered callback must not replace from the older snapshot.
+      if (
+        last?.confirmed !== undefined &&
+        (!matchesPlaylist(list, last.confirmed) || list.updatedAt !== last.confirmed?.updatedAt)
+      ) {
+        toast({ tone: "error", text: "歌单已更新，请重新选择后操作" });
+        return;
+      }
+      const expected = projectPlaylist(list, change);
+      if (expected && matchesPlaylist(list, expected)) return;
+      const controller = new AbortController();
+      const edit: PlaylistEdit = { kind: change.kind, state: "pending", intended: expected, controller };
       playlistEdits.current.set(id, edit);
-      const current = () => playlistEdits.current.get(id) === edit;
+      const current = () => playlistEdits.current.get(id) === edit && playlistSession();
+      const optimistic = change.kind === "replace";
+      if (optimistic) replacePlaylist(id, expected);
       try {
-        const saved = await request();
-        if (current()) commit(saved, current);
+        const saved = await writePlaylist(id, change, controller.signal);
+        if (!current()) return;
+        if (!confirmsPlaylistWrite(saved, list, expected, change)) throw new APIError(200, "malformed_response");
+        settlePlaylist(id, edit, saved);
+        if (saved) onSaved?.(saved, current);
+        else toast({ tone: "done", text: `已删除歌单“${list.name}”` });
       } catch (caught) {
         if (!current()) return;
-        rollback?.();
-        toast({ tone: "error", text: messageOf(caught) });
+        if (optimistic) replacePlaylist(id, list);
+        const rejected =
+          caught instanceof APIError &&
+          ((change.kind !== "delete" && caught.status === 422 && caught.code === "validation_failed") ||
+            (caught.status === 404 && caught.code === "not_found") ||
+            (caught.status === 403 && caught.code === "not_allowed_for_vnas"));
+        if (rejected) {
+          edit.state = "settled";
+          edit.intended = undefined;
+          edit.confirmed = list;
+          toast({ tone: "error", text: messageOf(caught) });
+        } else {
+          edit.state = "unknown";
+          markPlaylistCheck(id, "unknown");
+          toast({
+            tone: "error",
+            text: "歌单修改未确认，请查看当前内容",
+            action: {
+              label: "查看歌单",
+              run: () => {
+                if (current()) open({ kind: "playlist", id });
+              },
+            },
+          });
+        }
       } finally {
-        edit.pending = false;
-        // A menu opened during the write might address rows we just replaced.
+        edit.controller = undefined;
         if (current()) setMenu((open) => (open?.target.playlist?.id === id ? undefined : open));
       }
     },
-    [toast],
+    [markPlaylistCheck, open, playlistSession, replacePlaylist, settlePlaylist, toast],
   );
-  const replacePlaylist = (list: Playlist) =>
-    setPlaylists((current) => current.map((item) => (item.id === list.id ? list : item)));
   const createPlaylistFlow = useCallback(
     async (ids: string[] = []) => {
       const name = await prompt({ title: "新建歌单", label: "歌单名称", confirm: "创建", maxLength: 80 });
@@ -430,50 +624,33 @@ export function MusicPanel({ userId, onOpenFiles }: Props) {
         void createPlaylistFlow(ids);
         return;
       }
-      void editPlaylist(
-        playlistId,
-        () => addToPlaylist(playlistId, ids),
-        (list) => {
-          replacePlaylist(list);
-          toast({ tone: "done", text: `已加入歌单“${list.name}”${ids.length > 1 ? `（${ids.length} 首）` : ""}` });
-        },
-      );
+      const list = playlists.find((item) => item.id === playlistId);
+      if (!list) return;
+      void editPlaylist(list, { kind: "append", trackIds: ids }, (saved) => {
+        toast({ tone: "done", text: `已加入歌单“${saved.name}”${ids.length > 1 ? `（${ids.length} 首）` : ""}` });
+      });
     },
-    [createPlaylistFlow, editPlaylist, toast],
+    [createPlaylistFlow, editPlaylist, playlists, toast],
   );
   const changePlaylist = (
     list: Playlist,
     trackIds: string[],
     onSaved?: (saved: Playlist, current: () => boolean) => void,
   ) => {
-    void editPlaylist(
-      list.id,
-      () => {
-        replacePlaylist({ ...list, trackIds });
-        return updatePlaylist(list.id, { trackIds });
-      },
-      (saved, current) => {
-        if (!confirmsTrackEdit(saved, list, trackIds)) {
-          replacePlaylist(list);
-          toast({ tone: "error", text: "歌单修改未确认，请重新打开音乐窗口核对" });
-          return;
-        }
-        replacePlaylist(saved);
-        onSaved?.(saved, current);
-      },
-      () => replacePlaylist(list),
-    );
+    void editPlaylist(list, { kind: "replace", trackIds }, onSaved);
   };
   const renamePlaylist = async (list: Playlist) => {
-    const name = await prompt({
-      title: "重命名歌单",
-      label: "歌单名称",
-      value: list.name,
-      confirm: "保存",
-      maxLength: 80,
-    });
+    const name = (
+      await prompt({
+        title: "重命名歌单",
+        label: "歌单名称",
+        value: list.name,
+        confirm: "保存",
+        maxLength: 80,
+      })
+    )?.trim();
     if (!name || name === list.name) return;
-    await editPlaylist(list.id, () => updatePlaylist(list.id, { name }), replacePlaylist);
+    await editPlaylist(list, { kind: "rename", name });
   };
   const removePlaylist = async (list: Playlist) => {
     const ok = await confirm({
@@ -483,15 +660,7 @@ export function MusicPanel({ userId, onOpenFiles }: Props) {
       danger: true,
     });
     if (!ok) return;
-    await editPlaylist(
-      list.id,
-      () => deletePlaylist(list.id),
-      () => {
-        setPlaylists((current) => current.filter((item) => item.id !== list.id));
-        setHistory([{ kind: "songs" }]);
-        toast({ tone: "done", text: `已删除歌单“${list.name}”` });
-      },
-    );
+    await editPlaylist(list, { kind: "delete" });
   };
   const removeFromPlaylist = (playlistId: string, positions: number[]) => {
     const list = playlists.find((item) => item.id === playlistId);
@@ -726,6 +895,8 @@ export function MusicPanel({ userId, onOpenFiles }: Props) {
         content = (
           <PlaylistView
             playlist={list}
+            check={playlistChecks[place.id]}
+            onCheck={() => void checkPlaylist(place.id)}
             onRename={() => list && void renamePlaylist(list)}
             onDelete={() => list && void removePlaylist(list)}
             onReorder={(positions, to) => list && changePlaylist(list, moveRows(list.trackIds, positions, to))}

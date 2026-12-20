@@ -2405,6 +2405,17 @@
   width: 16px;
   height: 16px;
 }
+/* A checked playlist is still playable while edits wait for an authoritative read. */
+.mu-playlist-check {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 12px;
+  padding: 0 20px 12px;
+}
+.mu-playlist-check p {
+  margin: 0;
+}
 .mu-form-error {
   margin: 0;
   color: #c62f3e;

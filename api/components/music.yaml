@@ -88,6 +88,12 @@ schemas:
       trackId: { type: string }
       playedAt: { type: string, format: date-time }
       plays: { type: integer, minimum: 1 }
+  MusicPlaylists:
+    type: object
+    additionalProperties: false
+    required: [items]
+    properties:
+      items: { type: array, items: { $ref: "#/schemas/MusicPlaylist" } }
   MusicPlaylist:
     type: object
     additionalProperties: false

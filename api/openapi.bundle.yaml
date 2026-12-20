@@ -9556,15 +9556,7 @@ paths:
           content:
             application/json:
               schema:
-                type: object
-                additionalProperties: false
-                required:
-                  - items
-                properties:
-                  items:
-                    type: array
-                    items:
-                      $ref: '#/components/schemas/MusicPlaylist'
+                $ref: '#/components/schemas/MusicPlaylists'
     post:
       operationId: createMusicPlaylist
       parameters:
@@ -20801,6 +20793,16 @@ components:
           type: integer
           minimum: 0
           description: Current answers to photos shown again; rows with include repeats.
+    MusicPlaylists:
+      type: object
+      additionalProperties: false
+      required:
+        - items
+      properties:
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/MusicPlaylist'
     FeedbackSummary:
       type: object
       additionalProperties: false
