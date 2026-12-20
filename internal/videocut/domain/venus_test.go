@@ -2,42 +2,36 @@ package domain_test
 
 import (
 	"errors"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/zhongwater123/A-NAS/internal/videocut/domain"
 )
 
-func TestAVenusProjectIsNamedByTheDaysItsFilesWereShot(t *testing.T) {
+func TestVenusNameFromCurrentNames(t *testing.T) {
+	long := strings.Repeat("雪", 60)
 	for _, c := range []struct {
-		name    string
-		takenAt []string
-		want    string
+		folder string
+		taken  []string
+		want   string
 	}{
-		{"several days", []string{"2026-11-07T10:00:00+08:00", "2026-11-02T09:00:00+08:00", "2026-11-04T20:00:00+08:00"}, "11-02至11-07·3天"},
-		{"every day of a week", []string{"2026-11-02T09:00:00+08:00", "2026-11-03T09:00:00+08:00", "2026-11-04T09:00:00+08:00",
-			"2026-11-05T09:00:00+08:00", "2026-11-06T09:00:00+08:00", "2026-11-07T09:00:00+08:00"}, "11-02至11-07·6天"},
-		{"one day, twice", []string{"2026-11-02T09:00:00+08:00", "2026-11-02T18:00:00+08:00"}, "11-02·1天"},
-		{"across a year", []string{"2025-12-30T09:00:00+08:00", "2026-01-02T09:00:00+08:00"}, "2025-12-30至2026-01-02·2天"},
-		// 23:30 in Beijing is the 2nd there, though the 1st in UTC: the
-		// day is the one where it was shot.
-		{"in its own offset", []string{"2026-11-02T23:30:00+08:00", "2026-11-02T15:30:00Z"}, "11-02·1天"},
-		{"no day", nil, "未知日期"},
-		{"no day that reads", []string{"", "yesterday"}, "未知日期"},
+		{"", nil, "新的旅行 1"},
+		{"", []string{"新的旅行 1", "新的旅行 3", "新的旅行 7 精剪", "新的旅行 +8"}, "新的旅行 4"},
+		{"", []string{"新的旅行 099"}, "新的旅行 100"},
+		{"", []string{"新的旅行 18446744073709551615"}, "新的旅行 18446744073709551616"},
+		{"周末旅行", nil, "周末旅行"},
+		{"周末旅行", []string{"周末旅行", "周末旅行 3"}, "周末旅行 4"},
+		{long + "远", nil, long},
+		{long, []string{long, strings.Repeat("雪", 58) + " 2"}, strings.Repeat("雪", 58) + " 3"},
 	} {
-		if got := domain.VenusName(c.takenAt); got != c.want {
-			t.Errorf("%s: VenusName = %q, want %q", c.name, got, c.want)
+		taken := make(map[string]bool)
+		for _, name := range c.taken {
+			taken[name] = true
 		}
-	}
-}
-
-func TestASecondVenusProjectOfTheSameDaysTakesANumber(t *testing.T) {
-	taken := map[string]bool{"11-02·1天": true, "11-02·1天（2）": true}
-	if got := domain.UniqueVenusName("11-02·1天", func(name string) bool { return taken[name] }); got != "11-02·1天（3）" {
-		t.Fatalf("UniqueVenusName = %q", got)
-	}
-	if got := domain.UniqueVenusName("11-03·1天", func(name string) bool { return taken[name] }); got != "11-03·1天" {
-		t.Fatalf("UniqueVenusName = %q", got)
+		if got := domain.VenusName(c.folder, taken); got != c.want {
+			t.Errorf("name for %q with %v = %q, want %q", c.folder, c.taken, got, c.want)
+		}
 	}
 }
 

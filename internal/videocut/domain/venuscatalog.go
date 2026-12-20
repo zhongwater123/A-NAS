@@ -235,6 +235,13 @@ func (c *VenusSongs) Catalog() VenusCatalog {
 	for i, song := range c.songs {
 		songs[i] = song.VenusCatalogSong
 	}
+	// The first visible song must be the one new projects select, including
+	// installations that explicitly configured a different default.
+	if at := c.byID[c.initial]; at > 0 {
+		first := songs[at]
+		copy(songs[1:at+1], songs[:at])
+		songs[0] = first
+	}
 	return VenusCatalog{Songs: songs, Aspects: VenusAspects, Styles: VenusStyles,
 		Defaults: VenusCatalogDefaults{Song: c.initial, Aspect: VenusLandscape, Style: VenusStyleSmart}}
 }

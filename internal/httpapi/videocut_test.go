@@ -169,11 +169,17 @@ func TestVideoCutCenterKeepsToTheContract(t *testing.T) {
 			ID string `json:"id"`
 		} `json:"files"`
 	}
-	decode(t, owner.do(http.MethodPost, "/api/v1/videocut/projects", `{"requestKey":"k1","files":[`+file("a.mov", true)+`,`+file("b.mov", false)+`]}`, nil, http.StatusCreated).Body, &project)
-	if project.State != "importing" || project.Name != "11-02·1天" || len(project.Files) != 2 {
+	decode(t, owner.do(http.MethodPost, "/api/v1/videocut/projects", `{"requestKey":"k1","folderName":"周末","files":[`+file("a.mov", true)+`,`+file("b.mov", false)+`]}`, nil, http.StatusCreated).Body, &project)
+	if project.State != "importing" || project.Name != "周末" || len(project.Files) != 2 {
 		t.Fatalf("created %+v", project)
 	}
 	path := "/api/v1/videocut/projects/" + project.ID
+	decode(t, owner.do(http.MethodPatch, path+"/settings", `{"name":"  春游  "}`, nil, http.StatusOK).Body, &project)
+	if project.Name != "春游" {
+		t.Fatal(project.Name)
+	}
+	owner.do(http.MethodPatch, path+"/settings", `{"name":"春游","aspect":"9:16"}`, nil, http.StatusBadRequest)
+	bob.do(http.MethodPatch, path+"/settings", `{"name":"别人的项目"}`, nil, http.StatusNotFound)
 	// Local import stores a picture before any of the original videos arrive.
 	thumbnail := path + "/files/" + project.Files[0].ID + "/thumbnail"
 	jpegType := map[string]string{"Content-Type": "image/jpeg"}
@@ -217,8 +223,8 @@ func TestVideoCutCenterKeepsToTheContract(t *testing.T) {
 	owner.do(http.MethodGet, path+"/song/audio", "", map[string]string{
 		"If-None-Match": heard.Header().Get("ETag"), "If-Modified-Since": heard.Header().Get("Last-Modified"),
 	}, http.StatusOK)
-	owner.do(http.MethodPost, "/api/v1/videocut/projects", `{"requestKey":"k1","files":[`+file("a.mov", true)+`,`+file("b.mov", false)+`]}`, nil, http.StatusOK)
-	owner.do(http.MethodPost, "/api/v1/videocut/projects", `{"requestKey":"k1","files":[`+file("c.mov", true)+`]}`, nil, http.StatusConflict)
+	owner.do(http.MethodPost, "/api/v1/videocut/projects", `{"requestKey":"k1","folderName":"周末","files":[`+file("a.mov", true)+`,`+file("b.mov", false)+`]}`, nil, http.StatusOK)
+	owner.do(http.MethodPost, "/api/v1/videocut/projects", `{"requestKey":"k1","folderName":"周末","files":[`+file("c.mov", true)+`]}`, nil, http.StatusConflict)
 	owner.do(http.MethodPost, path+"/generate", `{"requestKey":"g1"}`, nil, http.StatusConflict)
 	owner.do(http.MethodPost, path+"/heartbeat", "", nil, http.StatusNoContent)
 	failed := `{"name":"b.mov","size":1000,"modifiedAt":"2026-11-20T08:00:00Z","read":true,"readFailed":true}`
@@ -514,7 +520,7 @@ func TestVideoCutCenterKeepsToTheContract(t *testing.T) {
 	}
 	film := owner.do(http.MethodGet, path+"/film", "", nil, http.StatusOK)
 	if film.Body.String() != "the film's bytes" || film.Header().Get("Content-Type") != "video/mp4" ||
-		film.Header().Get("Content-Disposition") != "attachment; filename*=utf-8''11-02%C2%B71%E5%A4%A9.mp4" {
+		film.Header().Get("Content-Disposition") != "attachment; filename*=utf-8''%E6%98%A5%E6%B8%B8.mp4" {
 		t.Fatalf("film %q %v", film.Body.String(), film.Header())
 	}
 	if part := owner.do(http.MethodGet, path+"/film", "", map[string]string{"Range": "bytes=4-7"}, http.StatusPartialContent); part.Body.String() != "film" {

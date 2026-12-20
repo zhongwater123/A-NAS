@@ -281,7 +281,7 @@ func venusSummary(row db.VenusProjectRow, counts db.VenusCounts, now time.Time) 
 	}
 	summary.CoverAssetID, summary.CoverAt = row.CoverAssetID, row.CoverAt
 	// Before the first timeline shot exists, use the draft thumbnail or the
-	// earliest selected file's uploaded asset at zero seconds.
+	// first ready import's uploaded asset at zero seconds.
 	if row.CoverAt == nil {
 		summary.CoverFileID = row.CoverFileID
 		if row.CoverAssetID != "" {
@@ -477,32 +477,19 @@ func (s *Store) changeVenusThen(ctx context.Context, owner, id string, reported 
 	return answer, err
 }
 
-// keepVenus keeps project, naming it again by its selected files' days,
-// and setting an automatic aspect by them, while it is importing or
-// pending: generating fixes both.
+// keepVenus preserves the assigned name. Legacy automatic aspect projects
+// still follow selection until the member chooses an aspect.
 func (s *Store) keepVenus(ctx context.Context, tx *db.Tx, project *venusProject) error {
 	if state := project.state(); state == domain.VenusImporting || state == domain.VenusPending {
-		var days []string
 		var sides [][2]int
 		for _, file := range project.files {
 			if !file.Selected || !file.Read || file.ReadFailed {
 				continue
 			}
-			if file.TakenAt != "" {
-				days = append(days, file.TakenAt)
-			}
 			if file.Width != nil && file.Height != nil {
 				sides = append(sides, [2]int{*file.Width, *file.Height})
 			}
 		}
-		// Only names that could be taken by this one are read: the base and
-		// the base numbered.
-		base := domain.VenusName(days)
-		taken, err := tx.VenusNames(ctx, project.row.Owner, project.row.ID, base, s.reportCutoff())
-		if err != nil {
-			return err
-		}
-		project.row.Name = domain.UniqueVenusName(base, func(name string) bool { return taken[name] })
 		// While automatic, the aspect follows the selection (M4-2); with no
 		// sides to go by it is landscape, not the aspect chosen before.
 		if project.settings.AspectMode == domain.VenusAspectAuto {
@@ -528,8 +515,11 @@ func (s *Store) keepVenus(ctx context.Context, tx *db.Tx, project *venusProject)
 
 // venusRequest is what a create asks for, by its files as the browser
 // tells them: the same key with other files is another request.
-func venusRequest(files []domain.VenusLocalFile) string {
+func venusRequest(files []domain.VenusLocalFile, folder string) string {
 	digest := sha256.New()
+	if folder != "" {
+		_, _ = fmt.Fprintf(digest, "folder %q\n", folder)
+	}
 	for _, file := range files {
 		_, _ = fmt.Fprintf(digest, "%q %d %d\n", file.Name, file.Size, file.ModifiedAt.UnixNano())
 	}
@@ -583,18 +573,21 @@ func checkVenusFiles(files []domain.VenusLocalFile) error {
 // answers the project it made, and created false. A member with
 // MaxVenusProjects already is ErrTooManyProjects.
 func (s *Store) CreateVenusProject(ctx context.Context, owner, requestKey string, files []domain.VenusLocalFile) (domain.VenusProject, bool, error) {
-	return s.CreateVenusProjectWithImport(ctx, owner, requestKey, "", files)
+	return s.CreateVenusProjectWithImport(ctx, owner, requestKey, "", "", files)
 }
 
 // CreateVenusProjectWithImport also associates browser events already kept for a draft.
-func (s *Store) CreateVenusProjectWithImport(ctx context.Context, owner, requestKey, importDraftID string, files []domain.VenusLocalFile) (domain.VenusProject, bool, error) {
+func (s *Store) CreateVenusProjectWithImport(ctx context.Context, owner, requestKey, importDraftID, folderName string, files []domain.VenusLocalFile) (domain.VenusProject, bool, error) {
 	if !printable(requestKey, MaxRequestKey) || importDraftID != "" && !venusImportDraftID.MatchString(importDraftID) {
 		return domain.VenusProject{}, false, domain.ErrInvalid
 	}
 	if err := checkVenusFiles(files); err != nil {
 		return domain.VenusProject{}, false, err
 	}
-	request := venusRequest(files)
+	if folderName != "" && (!validText(folderName, domain.MaxVenusFileName) || strings.ContainsAny(folderName, "/\\\r\n") || strings.TrimSpace(folderName) == "") {
+		return domain.VenusProject{}, false, domain.ErrInvalid
+	}
+	request := venusRequest(files, folderName)
 	if importDraftID != "" {
 		request += ":" + importDraftID
 	}
@@ -635,9 +628,13 @@ func (s *Store) CreateVenusProjectWithImport(ctx context.Context, owner, request
 		if count >= domain.MaxVenusProjects {
 			return domain.ErrTooManyProjects
 		}
+		names, err := tx.VenusNames(ctx, owner, s.reportCutoff())
+		if err != nil {
+			return err
+		}
 		now := s.now()
 		project := &venusProject{
-			row:      db.VenusProjectRow{ID: newID("project"), Owner: owner, State: string(domain.VenusImporting), Reported: now, Created: now, Updated: now},
+			row:      db.VenusProjectRow{ID: newID("project"), Owner: owner, Name: domain.VenusName(strings.TrimSpace(folderName), names), State: string(domain.VenusImporting), Reported: now, Created: now, Updated: now},
 			settings: s.newVenusSettings(),
 			files:    []db.VenusFileRow{},
 		}

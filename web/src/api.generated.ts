@@ -2976,8 +2976,8 @@ export interface paths {
         options?: never;
         head?: never;
         /**
-         * The aspect, the style, or one of the catalog's songs (M4), saved as they change. An id the catalog does not have is validation_failed (400)
-         * @description While importing or pending (project_state, 409 otherwise). Choosing an aspect makes aspectMode manual; aspectMode auto has the server set it by the selected files again, so an aspect with aspectMode auto is validation_failed (400). style is a preset of the catalog or custom; styleText follows any of them. Once generating was asked for the settings are its snapshot, and every change is project_state (409).
+         * The project name, aspect, style, or one of the catalog's songs (M4), saved as they change. An id the catalog does not have is validation_failed (400)
+         * @description Send name alone to rename in any state. The name is trimmed, nonblank and need not be unique. Other changes are only allowed while importing or pending (project_state, 409 otherwise). Choosing an aspect makes aspectMode manual; aspectMode auto has the server set it by the selected files again, so an aspect with aspectMode auto is validation_failed (400). style is a preset of the catalog or custom; styleText follows any of them. Once generating was asked for the settings are its snapshot, and changing them is project_state (409).
          */
         patch: operations["updateVideoCutSettings"];
         trace?: never;
@@ -9701,9 +9701,9 @@ export interface components {
             progress: components["schemas"]["VideoCutProgress"];
             failure?: components["schemas"]["VideoCutFailure"];
             film?: components["schemas"]["VideoCutFilm"];
-            /** @description Before a film is made, the earliest selected file when its first-frame JPEG was saved. */
+            /** @description Before a film is made, the first successfully read file in import order when its first-frame JPEG was saved. */
             coverFileId?: string;
-            /** @description The asset of the film's first shot or, before the film exists, the earliest selected file's uploaded asset. */
+            /** @description The asset of the film's first shot or, before the film exists, the first successfully read file's uploaded asset in import order. */
             coverAssetId?: string;
             /** @description Seconds into coverAssetId of the cover's frame: 0, its first frame, until the film is made; then the film's first frame, where its first shot plays from. */
             coverAt?: number;
@@ -9789,7 +9789,7 @@ export interface components {
             /** @description An aspect's id from the catalog. */
             aspect: string;
             /**
-             * @description auto: the server sets aspect by the selected files, landscape or portrait by which are more, landscape when as many. manual once the member chose an aspect: it is not changed for them again.
+             * @description New projects start at manual 16:9. For auto the server sets aspect by the selected files, landscape or portrait by which are more, landscape when as many. manual once the member chose an aspect: it is not changed for them again.
              * @enum {string}
              */
             aspectMode: "auto" | "manual";
@@ -9835,7 +9835,7 @@ export interface components {
         };
         VideoCutProject: {
             id: string;
-            /** @description From the selected files' days (11-02至11-07·6天), worked out again as they change and fixed once generating is asked for. */
+            /** @description Assigned from the folder name or 新的旅行 N on creation. Only a rename changes it. */
             name: string;
             sample: boolean;
             state: components["schemas"]["VideoCutProjectState"];
@@ -16488,6 +16488,8 @@ export interface operations {
             content: {
                 "application/json": {
                     requestKey: components["schemas"]["VideoCutRequestKey"];
+                    /** @description Only the top-level folder name when importing one folder alone. Otherwise omit it for 新的旅行 N. */
+                    folderName?: string;
                     /** @description Browser import events already submitted for this draft belong to the new project. */
                     importDraftId?: string;
                     /** @description 200 files at most in a project: more is too_many_files (422), not validation_failed, so the page can say why. */
@@ -16747,6 +16749,7 @@ export interface operations {
         requestBody: {
             content: {
                 "application/json": {
+                    name?: string;
                     aspect?: string;
                     /** @enum {string} */
                     aspectMode?: "auto" | "manual";

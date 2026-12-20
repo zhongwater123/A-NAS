@@ -2,9 +2,7 @@ package domain
 
 import (
 	"errors"
-	"fmt"
-	"slices"
-	"strconv"
+	"math/big"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -85,7 +83,7 @@ type VenusLocalFile struct {
 	Width      *int      `json:"width,omitempty"`
 	Height     *int      `json:"height,omitempty"`
 	// TakenAt keeps the offset it was told with: the file's day is the
-	// day where it was shot (VenusName).
+	// day where it was shot.
 	TakenAt string `json:"takenAt,omitempty"`
 }
 
@@ -326,48 +324,44 @@ type VenusProject struct {
 	Files          []VenusFile          `json:"files"`
 }
 
-// VenusName is a project's name by its files' days (docs/specs/venus-start-prepare.md,
-// 作品): 11-02至11-07·6天 from the first day to the last and how many days
-// there are, 11-02·1天 for one, with the year only where the days cross
-// one, and 未知日期 without any. Each time is read in its own offset: the
-// day is the one where it was shot, as the phone's album has it.
-func VenusName(takenAt []string) string {
-	var days []string
-	for _, at := range takenAt {
-		taken, err := time.Parse(time.RFC3339Nano, at)
-		if err != nil {
+// MaxVenusProjectName counts Unicode code points, as OpenAPI maxLength does.
+const MaxVenusProjectName = 60
+
+// VenusName allocates a name once, from the member's current names. A folder
+// keeps its unnumbered name if free. Only exact decimal suffixes count,
+// including numbers a member entered by hand that exceed a machine integer.
+func VenusName(folder string, taken map[string]bool) string {
+	base := "新的旅行"
+	var highest big.Int
+	one := big.NewInt(1)
+	if folder != "" {
+		runes := []rune(folder)
+		base = strings.TrimSpace(string(runes[:min(len(runes), MaxVenusProjectName)]))
+		if !taken[base] {
+			return base
+		}
+		highest.Set(one)
+	}
+	for name := range taken {
+		index := strings.LastIndexByte(name, ' ')
+		if index < 1 || index == len(name)-1 {
 			continue
 		}
-		days = append(days, taken.Format(time.DateOnly))
-	}
-	if len(days) == 0 {
-		return "未知日期"
-	}
-	slices.Sort(days)
-	days = slices.Compact(days)
-	first, last := days[0], days[len(days)-1]
-	short := func(day string) string {
-		if first[:4] != last[:4] {
-			return day
+		suffix := name[index+1:]
+		if strings.Trim(suffix, "0123456789") != "" || name[:index] != fitName(base, len(suffix)+1) {
+			continue
 		}
-		return day[5:]
+		var n big.Int
+		if _, ok := n.SetString(suffix, 10); ok && n.Cmp(&highest) > 0 {
+			highest.Set(&n)
+		}
 	}
-	count := strconv.Itoa(len(days)) + "天"
-	if first == last {
-		return short(first) + "·" + count
-	}
-	return short(first) + "至" + short(last) + "·" + count
+	suffix := " " + highest.Add(&highest, one).String()
+	return fitName(base, len(suffix)) + suffix
 }
 
-// UniqueVenusName is name, or name with the first free number after it
-// (11-02·1天（2）) when another project of the member has it.
-func UniqueVenusName(name string, taken func(string) bool) string {
-	if !taken(name) {
-		return name
-	}
-	for n := 2; ; n++ {
-		if numbered := fmt.Sprintf("%s（%d）", name, n); !taken(numbered) {
-			return numbered
-		}
-	}
+// fitName reserves room for the ASCII suffix even for a 60-character folder.
+func fitName(base string, space int) string {
+	runes := []rune(base)
+	return string(runes[:min(len(runes), max(0, MaxVenusProjectName-space))])
 }

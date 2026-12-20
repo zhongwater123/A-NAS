@@ -996,6 +996,8 @@ describe("VenusFake for the start and prepare pages", () => {
         file("b.mp4", true, 1080, 1920),
         file("c.mp4", true, 1920, 1080),
       ]);
+      expect(project.settings).toMatchObject({ aspect: "16:9", aspectMode: "manual" });
+      fake.settings(project.id, { aspectMode: "auto" });
       expect(project.settings).toMatchObject({ aspect: "9:16", aspectMode: "auto" });
       // As many each way: landscape.
       fake.select(project.id, [{ fileId: project.files[0].id, selected: false }]);
@@ -1014,7 +1016,7 @@ describe("VenusFake for the start and prepare pages", () => {
         status: 400,
         code: "validation_failed",
       });
-      expect(project.settings).toMatchObject({ aspect: "16:9", aspectMode: "auto" });
+      expect(project.settings).toMatchObject({ aspect: "16:9", aspectMode: "manual" });
     });
 
     it("takes the four presets and custom with its words, and no other style", () => {
@@ -1063,25 +1065,21 @@ describe("VenusFake for the start and prepare pages", () => {
     expect(order()).toEqual([making.id, other.id, SAMPLE_ID]);
   });
 
-  it("names a project by the days its selected files were shot, numbering a name taken", () => {
+  it("allocates a name once and permits duplicate manual names", () => {
     const fake = stepped();
-    const on = (name: string, takenAt: string) => ({ ...file(name), takenAt });
-    // Two days with videos, five apart: 2天, the days there are.
-    const days = [on("a.mp4", "2026-11-02T09:00:00+08:00"), on("b.mp4", "2026-11-07T23:30:00+08:00")];
-    const first = fake.create("k1", days).project;
-    expect(first.name).toBe("11-02至11-07·2天");
-    const second = fake.create("k2", days).project;
-    expect(second.name).toBe("11-02至11-07·2天（2）");
-    fake.select(second.id, [{ fileId: second.files[1].id, selected: false }]);
-    expect(second.name).toBe("11-02·1天");
-    fake.select(second.id, [{ fileId: second.files[0].id, selected: false }]);
-    expect(second.name).toBe("未知日期");
-    expect(fake.create("k4", [file("e.mp4")]).project.name).toBe("未知日期（2）");
-    const year = fake.create("k3", [
-      on("c.mp4", "2025-12-31T20:00:00+08:00"),
-      on("d.mp4", "2026-01-01T08:00:00+08:00"),
-    ]);
-    expect(year.project.name).toBe("2025-12-31至2026-01-01·2天");
+    const create = (id: string, folder?: string) => fake.create(id, [file("a.mp4")], undefined, folder).project;
+    const first = create("one");
+    expect(first.name).toBe("新的旅行 1");
+    fake.settings(first.id, { name: " 新的旅行 7 " });
+    fake.select(first.id, [{ fileId: first.files[0].id, selected: false }]);
+    expect(first.name).toBe("新的旅行 7");
+    expect(create("two").name).toBe("新的旅行 8");
+    expect(create("three", "周末").name).toBe("周末");
+    expect(create("four", "周末").name).toBe("周末 2");
+    fake.settings(first.id, { name: "周末" });
+    const at = first.updatedAt;
+    fake.settings(first.id, { name: " 周末 " });
+    expect(first.updatedAt).toBe(at);
   });
 
   it("lists the most recently changed first, the sample last, with the cover's frame", () => {

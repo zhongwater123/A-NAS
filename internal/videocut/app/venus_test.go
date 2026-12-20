@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -191,38 +192,98 @@ func TestGeneratingWantsAFileSelected(t *testing.T) {
 	}
 }
 
-func TestAVenusProjectIsNamedByItsSelectedFilesUntilItGenerates(t *testing.T) {
+func TestVenusProjectNameIsAssignedOnceAndRenamableWhileUploading(t *testing.T) {
 	e := newVenusEnv(t)
-	first := e.create("user:alice", "k1", localFile("a.mov", 2), localFile("b.mov", 7), localFile("c.mov", 0))
-	if first.Name != "11-02至11-07·2天" {
-		t.Fatalf("name = %q", first.Name)
+	ctx := t.Context()
+	const owner = "user:alice"
+	first := e.create(owner, "k1", localFile("a.mov", 2), localFile("b.mov", 7), localFile("c.mov", 0))
+	selected, err := e.store.SelectVenusFiles(ctx, owner, first.ID, []app.VenusSelection{choose(first.Files[1].ID, no(), nil)})
+	if err != nil || selected.Name != "新的旅行 1" {
+		t.Fatalf("selection: %v %q", err, selected.Name)
 	}
-	first, err := e.store.SelectVenusFiles(t.Context(), "user:alice", first.ID, []app.VenusSelection{choose(first.Files[1].ID, no(), nil)})
-	if err != nil || first.Name != "11-02·1天" {
-		t.Fatalf("after taking b out: %v %q", err, first.Name)
+	first = e.add(owner, first.ID, localFile("c.mov", 4))
+	if first.Name != selected.Name {
+		t.Fatal(first.Name)
 	}
-	// Another of the same day takes a number; another member's does not.
-	second := e.create("user:alice", "k2", localFile("d.mov", 2))
+	second := e.create(owner, "k2", localFile("d.mov", 2))
 	bobs := e.create("user:bob", "k2", localFile("d.mov", 2))
-	if second.Name != "11-02·1天（2）" || bobs.Name != "11-02·1天" {
+	if second.Name != "新的旅行 2" || bobs.Name != "新的旅行 1" {
 		t.Fatalf("names = %q, %q", second.Name, bobs.Name)
 	}
-	unknown := e.create("user:alice", "k3", localFile("e.mov", 0))
-	if unknown.Name != "未知日期" {
-		t.Fatalf("name without a day = %q", unknown.Name)
-	}
-	// Read, c's day counts while the project is pending; generating fixes
-	// the name, and the next project of those days takes a number.
-	first = e.add("user:alice", first.ID, localFile("c.mov", 4))
-	if first.Name != "11-02至11-04·2天" {
-		t.Fatalf("name with c = %q", first.Name)
-	}
-	if _, err := e.store.GenerateVenus(t.Context(), "user:alice", first.ID, "g"); err != nil {
+	current, err := e.store.GenerateVenus(ctx, owner, first.ID, "g")
+	if err != nil {
 		t.Fatal(err)
 	}
-	third := e.create("user:alice", "k4", localFile("f.mov", 2), localFile("g.mov", 4))
-	if third.Name != "11-02至11-04·2天（2）" || e.project("user:alice", first.ID).Name != "11-02至11-04·2天" {
-		t.Fatalf("names = %q, %q", third.Name, e.project("user:alice", first.ID).Name)
+	e.clock.advance(time.Second)
+	rename := func(name string) domain.VenusProject {
+		t.Helper()
+		work, err := e.store.SetVenusSettings(ctx, owner, first.ID, app.VenusSettingsChange{Name: &name})
+		if err != nil || work.State != current.State || work.UploadAttempt != current.UploadAttempt {
+			t.Fatalf("rename: %v %+v", err, work)
+		}
+		return work
+	}
+	if got := rename("  新的旅行 1   "); !got.Updated.Equal(current.Updated) {
+		t.Fatal("an unchanged name changed the edit time")
+	}
+	if got := rename(second.Name); got.Name != second.Name || !got.Updated.After(current.Updated) {
+		t.Fatalf("duplicate name or edit time: %+v", got)
+	}
+	rename("新的旅行 7")
+	if name := e.create(owner, "k3", localFile("f.mov", 2)).Name; name != "新的旅行 8" {
+		t.Fatal(name)
+	}
+	for _, name := range []string{"  ", strings.Repeat("雪", 61), "a\nb"} {
+		if _, err := e.store.SetVenusSettings(ctx, owner, first.ID, app.VenusSettingsChange{Name: &name}); !errors.Is(err, domain.ErrInvalid) {
+			t.Fatalf("%q: %v", name, err)
+		}
+	}
+}
+
+func TestVenusCanDeselectAllThenGenerateOne(t *testing.T) {
+	e := newVenusEnv(t)
+	ctx := t.Context()
+	const owner = "user:alice"
+	p := e.create(owner, "new", localFile("a.mov", 2))
+	selectFile := func(value bool) {
+		t.Helper()
+		changed, err := e.store.SelectVenusFiles(ctx, owner, p.ID, []app.VenusSelection{choose(p.Files[0].ID, &value, nil)})
+		if err != nil || changed.Files[0].Selected != value {
+			t.Fatalf("select %v: %v %+v", value, err, changed)
+		}
+	}
+	selectFile(false)
+	if _, err := e.store.GenerateVenus(ctx, owner, p.ID, "empty"); !errors.Is(err, domain.ErrNothingSelected) {
+		t.Fatal(err)
+	}
+	selectFile(true)
+	if _, err := e.store.GenerateVenus(ctx, owner, p.ID, "one"); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestVenusFolderIsPartOfTheCreateRequest(t *testing.T) {
+	e := newVenusEnv(t)
+	create := func(key, folder string) (domain.VenusProject, bool, error) {
+		return e.store.CreateVenusProjectWithImport(t.Context(), "user:alice", key, "", folder, []domain.VenusLocalFile{localFile("a.mov", 0)})
+	}
+	first, made, err := create("one", "周末")
+	if err != nil || !made || first.Name != "周末" {
+		t.Fatalf("%v %v %q", err, made, first.Name)
+	}
+	again, made, err := create("one", "周末")
+	if err != nil || made || again.ID != first.ID {
+		t.Fatalf("%v %v %q", err, made, again.ID)
+	}
+	if _, _, err := create("one", "其他"); !errors.Is(err, domain.ErrConflict) {
+		t.Fatal(err)
+	}
+	second, made, err := create("two", "周末")
+	if err != nil || !made || second.Name != "周末 2" {
+		t.Fatalf("%v %v %q", err, made, second.Name)
+	}
+	if _, _, err := create("three", "path/folder"); !errors.Is(err, domain.ErrInvalid) {
+		t.Fatal(err)
 	}
 }
 
@@ -491,10 +552,15 @@ func TestAnAutomaticAspectFollowsTheSelectionUntilGenerating(t *testing.T) {
 		return file
 	}
 	project := e.create("user:alice", "k", portrait("a.mov"), portrait("b.mov"), localFile("c.mov", 2))
-	if project.Settings.Aspect != domain.VenusPortrait || project.Settings.AspectMode != domain.VenusAspectAuto {
+	if project.Settings.Aspect != domain.VenusLandscape || project.Settings.AspectMode != "manual" {
+		t.Fatalf("default settings = %+v", project.Settings)
+	}
+	auto := domain.VenusAspectAuto
+	project, err := e.store.SetVenusSettings(t.Context(), "user:alice", project.ID, app.VenusSettingsChange{AspectMode: &auto})
+	if err != nil || project.Settings.Aspect != domain.VenusPortrait || project.Settings.AspectMode != domain.VenusAspectAuto {
 		t.Fatalf("settings = %+v", project.Settings)
 	}
-	project, err := e.store.SelectVenusFiles(t.Context(), "user:alice", project.ID, []app.VenusSelection{choose(project.Files[0].ID, no(), nil)})
+	project, err = e.store.SelectVenusFiles(t.Context(), "user:alice", project.ID, []app.VenusSelection{choose(project.Files[0].ID, no(), nil)})
 	if err != nil || project.Settings.Aspect != domain.VenusLandscape {
 		t.Fatalf("one each way: %v %+v", err, project.Settings)
 	}
