@@ -32,6 +32,7 @@ export interface Music {
   index: LibraryIndex;
   player: Player;
   favorites: ReadonlySet<string>;
+  favoriteLocked?: ReadonlySet<string>;
   playlists: Playlist[];
   open: (place: Place) => void;
   markFavorites: (trackIds: readonly string[], on: boolean) => void;

@@ -1,5 +1,6 @@
-import { call, client } from "../api/client";
+import { APIError, call, client } from "../api/client";
 import type { MusicSources, MusicStatus, MusicTrack } from "../api.generated";
+import { validateMusicFavorites } from "../music-favorites.validators.generated";
 
 export type {
   MusicFavorite as Favorite,
@@ -35,11 +36,29 @@ export const setSources = (custom: boolean, items: Array<{ spaceId: string; fold
 
 const listFavorites = async (signal?: AbortSignal) =>
   (await call(client.GET("/api/v1/music/favorites", { signal }))).items;
-export const setFavorite = (trackId: string, favorite: boolean) =>
+export const readFavoriteStatus = async (signal?: AbortSignal) =>
+  (
+    await call(
+      client.GET("/api/v1/music/favorites", { signal }).then((reply) => {
+        if (reply.response.ok && (reply.response.status !== 200 || !validateMusicFavorites(reply.data))) {
+          throw new APIError(reply.response.status, "malformed_response");
+        }
+        return reply;
+      }),
+    )
+  ).items;
+
+export const setFavorite = (trackId: string, favorite: boolean, signal?: AbortSignal) =>
   call(
-    favorite
-      ? client.PUT("/api/v1/music/favorites/{trackId}", track(trackId))
-      : client.DELETE("/api/v1/music/favorites/{trackId}", track(trackId)),
+    (favorite
+      ? client.PUT("/api/v1/music/favorites/{trackId}", { ...track(trackId), signal })
+      : client.DELETE("/api/v1/music/favorites/{trackId}", { ...track(trackId), signal })
+    ).then((reply) => {
+      if (reply.response.ok && reply.response.status !== 204) {
+        throw new APIError(reply.response.status, "malformed_response");
+      }
+      return reply;
+    }),
   );
 
 const listRecent = async (signal?: AbortSignal) => (await call(client.GET("/api/v1/music/recent", { signal }))).items;

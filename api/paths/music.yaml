@@ -81,7 +81,7 @@
   get:
     operationId: listMusicFavorites
     responses:
-      "200": { description: "Favorites, newest first", content: { application/json: { schema: { type: object, additionalProperties: false, required: [items], properties: { items: { type: array, items: { $ref: "../components/music.yaml#/schemas/MusicFavorite" } } } } } } }
+      "200": { description: "Favorites, newest first", content: { application/json: { schema: { $ref: "../components/music.yaml#/schemas/MusicFavorites" } } } }
 /api/v1/music/favorites/{trackId}:
   put:
     operationId: addMusicFavorite

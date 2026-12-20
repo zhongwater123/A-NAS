@@ -1,9 +1,10 @@
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { HttpResponse } from "msw";
+import { HttpResponse, http as rawHttp } from "msw";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-import { setSession } from "../api/client";
+import { setSession, setWriteGate } from "../api/client";
+import { deferred } from "../test/deferred";
 import { session } from "../test/fixtures";
 import { musicFavorites, musicHandlers, musicPlaylists, musicStatus } from "../test/handlers/music";
 import { sizedScrollers } from "../test/layout";
@@ -577,6 +578,68 @@ describe("MusicPanel", () => {
     expect(screen.queryByText("以父之名")).toBeNull();
   });
 
+  it("keeps the latest same-song favorite intent after the older write and after reload", async () => {
+    const [first, second] = library;
+    const user = userEvent.setup();
+    const saved = new Set<string>();
+    const writes: Array<[string, boolean]> = [];
+    const completed: Array<[string, boolean]> = [];
+    let release = () => {};
+    const held = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    server.use(...musicHandlers({ tracks: library }));
+    server.use(
+      http.get("/api/v1/music/favorites", ({ response }) =>
+        response(200).json({
+          items: [...saved].reverse().map((trackId) => ({ trackId, addedAt: "2026-12-20T00:00:00Z" })),
+        }),
+      ),
+      http.put("/api/v1/music/favorites/{trackId}", async ({ params, response }) => {
+        const { trackId } = params;
+        writes.push([trackId, true]);
+        if (trackId === first.id) await held;
+        saved.add(trackId);
+        completed.push([trackId, true]);
+        return response(204).empty();
+      }),
+      http.delete("/api/v1/music/favorites/{trackId}", ({ params, response }) => {
+        const { trackId } = params;
+        writes.push([trackId, false]);
+        saved.delete(trackId);
+        completed.push([trackId, false]);
+        return response(204).empty();
+      }),
+    );
+    const panel = render(<MusicPanel userId="user:u1" />);
+    const toggle = (title: string, name: string) => within(rowOf(title)).getByRole("button", { name });
+    try {
+      await screen.findByText(first.title);
+      await user.click(toggle(first.title, "收藏"));
+      await waitFor(() => expect(writes).toContainEqual([first.id, true]));
+      await user.click(toggle(first.title, "取消收藏"));
+      await user.click(toggle(second.title, "收藏"));
+      await waitFor(() => expect(completed).toContainEqual([second.id, true]));
+      expect(writes.filter(([id]) => id === first.id)).toEqual([[first.id, true]]);
+      expect(toggle(first.title, "收藏")).toBeTruthy();
+    } finally {
+      release();
+    }
+    await waitFor(() => expect(completed.filter(([id]) => id === first.id)).toHaveLength(2));
+    expect(toggle(first.title, "收藏")).toBeTruthy();
+    panel.unmount();
+
+    render(<MusicPanel userId="user:u1" />);
+    await screen.findByText(first.title);
+    expect.soft(completed.filter(([id]) => id === first.id)).toEqual([
+      [first.id, true],
+      [first.id, false],
+    ]);
+    expect.soft([...saved]).toEqual([second.id]);
+    expect.soft(within(rowOf(first.title)).queryByRole("button", { name: "收藏" })).toBeTruthy();
+    expect(within(rowOf(second.title)).getByRole("button", { name: "取消收藏" })).toBeTruthy();
+  });
+
   it.each([
     {
       before: ["file:a2", "file:offline"],
@@ -642,49 +705,208 @@ describe("MusicPanel", () => {
   });
 
   it.each([
-    { scenario: "keeps a newer favorite", readd: true },
-    { scenario: "returns to the initial state if the removal also failed", readd: false },
-  ])("$scenario when the earlier batch request fails late", async ({ readd }) => {
-    let release!: () => void;
-    const pending = new Promise<void>((resolve) => {
-      release = resolve;
-    });
-    const save = vi.spyOn(api, "setFavorite");
+    { scenario: "keeps the final favorite", refused: false, readd: true },
+    { scenario: "does not replay a refused favorite", refused: true, readd: true },
+    { scenario: "keeps the confirmed off state after refusal", refused: true, readd: false },
+  ])("$scenario when clicks change while the first favorite is pending", async ({ refused, readd }) => {
+    const held = deferred();
+    const started = deferred();
+    const sent: boolean[] = [];
+    server.use(...musicHandlers({ tracks: library }));
     server.use(
-      http.delete("/api/v1/music/favorites/{trackId}", ({ response }) =>
-        readd ? response(204).empty() : HttpResponse.error(),
-      ),
-      http.put(
-        "/api/v1/music/favorites/{trackId}",
-        async ({ response }) => {
-          await pending;
-          return response(404).json(apiError("not_found"));
-        },
-        { once: true },
-      ),
-      http.put("/api/v1/music/favorites/{trackId}", ({ response }) => response(204).empty()),
+      http.delete("/api/v1/music/favorites/{trackId}", ({ response }) => {
+        sent.push(false);
+        return response(204).empty();
+      }),
+      http.put("/api/v1/music/favorites/{trackId}", async ({ response }) => {
+        sent.push(true);
+        started.resolve();
+        await held.promise;
+        return refused ? response(404).json(apiError("not_found")) : response(204).empty();
+      }),
     );
-    const row = await selectPlaylist(["file:b1"]);
-    fireEvent.contextMenu(row);
-    fireEvent.click(screen.getByRole("menuitem", { name: "收藏这 3 首" }));
+    render(<MusicPanel userId="user:u1" />);
+    await screen.findByText("晴天");
+    const song = within(rowOf("晴天"));
+    fireEvent.click(song.getByRole("button", { name: "收藏" }));
     try {
-      fireEvent.click(within(row).getByRole("button", { name: "取消收藏" }));
-      if (readd) fireEvent.click(within(row).getByRole("button", { name: "收藏" }));
-      expect(save.mock.calls.map(([, on]) => on)).toEqual(readd ? [true, false, true] : [true, false]);
-      await act(async () => {
-        if (readd) await Promise.all(save.mock.results.slice(1).map(({ value }) => value));
-        else await expect(save.mock.results[1].value).rejects.toMatchObject({ code: "network_error" });
-      });
+      await started.promise;
+      fireEvent.click(song.getByRole("button", { name: "取消收藏" }));
+      if (readd) fireEvent.click(song.getByRole("button", { name: "收藏" }));
+      expect(sent).toEqual([true]);
+      expect(screen.getByText("正在保存 1 首歌曲的收藏修改。")).toBeTruthy();
     } finally {
-      await act(async () => {
-        release();
-        await expect(save.mock.results[0].value).rejects.toMatchObject({ status: 404 });
-      });
+      held.resolve();
     }
-    expect(within(row).getByRole("button", { name: readd ? "取消收藏" : "收藏" })).toBeTruthy();
-    expect(screen.queryByText("内容已不存在")).toBeNull();
-    expect(screen.queryAllByText("网络连接中断，请检查网络后重试")).toHaveLength(readd ? 0 : 1);
+    await waitFor(() => expect(screen.queryByText(/正在保存.*收藏修改/)).toBeNull());
+    expect(song.getByRole("button", { name: refused ? "收藏" : "取消收藏" })).toBeEnabled();
+    expect(screen.queryAllByText("内容已不存在")).toHaveLength(refused && readd ? 1 : 0);
+    expect(sent).toEqual([true]);
   });
+
+  it("orders favorite after a held unfavorite of the same track", async () => {
+    const [first] = library;
+    const held = deferred();
+    const started = deferred();
+    const sent: boolean[] = [];
+    let saved = true;
+    server.use(
+      ...musicHandlers({ tracks: library, favorites: [{ trackId: first.id, addedAt: "2026-12-20T00:00:00Z" }] }),
+    );
+    server.use(
+      http.delete("/api/v1/music/favorites/{trackId}", async ({ response }) => {
+        sent.push(false);
+        started.resolve();
+        await held.promise;
+        saved = false;
+        return response(204).empty();
+      }),
+      http.put("/api/v1/music/favorites/{trackId}", ({ response }) => {
+        sent.push(true);
+        saved = true;
+        return response(204).empty();
+      }),
+    );
+    render(<MusicPanel userId="user:u1" />);
+    const song = within(await waitFor(() => rowOf(first.title)));
+    fireEvent.click(song.getByRole("button", { name: "取消收藏" }));
+    try {
+      await started.promise;
+      fireEvent.click(song.getByRole("button", { name: "收藏" }));
+      expect(sent).toEqual([false]);
+    } finally {
+      held.resolve();
+    }
+    await waitFor(() => expect(sent).toEqual([false, true]));
+    expect(saved).toBe(true);
+    expect(song.getByRole("button", { name: "取消收藏" })).toBeTruthy();
+  });
+
+  it.each(["lost response", "unexpected success"] as const)(
+    "does not drain a queued favorite after %s, including after a valid status read",
+    async (kind) => {
+      const [first, second] = library;
+      const user = userEvent.setup();
+      const held = deferred();
+      const started = deferred();
+      const sent: Array<[string, boolean]> = [];
+      let reads = 0;
+      server.use(...musicHandlers({ tracks: library }));
+      server.use(
+        rawHttp.put(new URL("/api/v1/music/favorites/:trackId", window.location.origin).href, async ({ params }) => {
+          const id = String(params.trackId);
+          sent.push([id, true]);
+          if (id !== first.id) return new HttpResponse(null, { status: 204 });
+          started.resolve();
+          await held.promise;
+          return kind === "lost response" ? HttpResponse.error() : HttpResponse.json({}, { status: 200 });
+        }),
+        http.delete("/api/v1/music/favorites/{trackId}", ({ params, response }) => {
+          sent.push([params.trackId, false]);
+          return response(204).empty();
+        }),
+        rawHttp.get(new URL("/api/v1/music/favorites", window.location.origin).href, () => {
+          switch (++reads) {
+            case 1:
+              return HttpResponse.json({ items: [] });
+            case 2:
+              return HttpResponse.json({ items: [{ trackId: first.id }] });
+            default:
+              // Intentionally omit B: this read may publish only the locked A.
+              return HttpResponse.json({ items: [{ trackId: first.id, addedAt: "2026-12-20T00:00:00Z" }] });
+          }
+        }),
+      );
+      render(<MusicPanel userId="user:u1" />);
+      const song = within(await waitFor(() => rowOf(first.title)));
+      const other = within(rowOf(second.title));
+      await user.click(song.getByRole("button", { name: "收藏" }));
+      try {
+        await started.promise;
+        await user.click(song.getByRole("button", { name: "取消收藏" }));
+        await user.click(other.getByRole("button", { name: "收藏" }));
+        await waitFor(() =>
+          expect(sent).toEqual([
+            [first.id, true],
+            [second.id, true],
+          ]),
+        );
+      } finally {
+        held.resolve();
+      }
+      await screen.findByText("收藏修改未确认，未发送后续修改");
+      expect(song.getByRole("button", { name: "收藏" })).toBeDisabled();
+      expect(reads).toBe(1);
+
+      await user.click(screen.getByRole("button", { name: "查看收藏状态" }));
+      await screen.findByText("暂未读到收藏状态，未确认的歌曲在本窗口仍不能修改。");
+      expect(song.getByRole("button", { name: "收藏" })).toBeDisabled();
+      await user.click(screen.getByRole("button", { name: "查看收藏状态" }));
+      await screen.findByText("已读取当前收藏状态，未确认的歌曲在本窗口仍不能修改。");
+      expect(song.getByRole("button", { name: "取消收藏" })).toBeDisabled();
+      expect(other.getByRole("button", { name: "取消收藏" })).toBeEnabled();
+      fireEvent.contextMenu(rowOf(first.title));
+      fireEvent.click(screen.getByRole("menuitem", { name: "取消收藏" }));
+      expect(sent).toEqual([
+        [first.id, true],
+        [second.id, true],
+      ]);
+      expect(reads).toBe(3);
+    },
+  );
+
+  it.each(["transport", "write gate"] as const)(
+    "retires a queued favorite when the window closes during the %s",
+    async (kind) => {
+      const [first] = library;
+      const held = deferred();
+      const started = deferred();
+      const sent: boolean[] = [];
+      const write = vi.spyOn(api, "setFavorite");
+      const unbind =
+        kind === "write gate"
+          ? setWriteGate(async () => {
+              started.resolve();
+              await held.promise;
+              return true;
+            })
+          : () => {};
+      server.use(...musicHandlers({ tracks: library }));
+      server.use(
+        http.put("/api/v1/music/favorites/{trackId}", async ({ response }) => {
+          sent.push(true);
+          if (kind === "transport") {
+            started.resolve();
+            await held.promise;
+          }
+          return response(204).empty();
+        }),
+        http.delete("/api/v1/music/favorites/{trackId}", ({ response }) => {
+          sent.push(false);
+          return response(204).empty();
+        }),
+      );
+      const panel = render(<MusicPanel userId="user:u1" />);
+      try {
+        const song = within(await waitFor(() => rowOf(first.title)));
+        fireEvent.click(song.getByRole("button", { name: "收藏" }));
+        await started.promise;
+        fireEvent.click(song.getByRole("button", { name: "取消收藏" }));
+        panel.unmount();
+        expect(write.mock.calls[0][2]?.aborted).toBe(true);
+        await act(async () => {
+          held.resolve();
+          // JSDOM may normalize the transport rejection across realms.
+          await expect(write.mock.results[0].value).rejects.toBeDefined();
+        });
+        expect(write.mock.calls.map(([, on]) => on)).toEqual([true]);
+        expect(sent).toEqual(kind === "transport" ? [true] : []);
+      } finally {
+        held.resolve();
+        unbind();
+      }
+    },
+  );
 
   it("leaves Enter on a song's own button to that button, with songs selected", async () => {
     const user = userEvent.setup();
