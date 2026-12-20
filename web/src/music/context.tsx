@@ -7,9 +7,11 @@ import styles from "./music.module.css";
 import type { Player } from "./player";
 
 // Place is what the main area shows; detail places sit on a back stack.
+export type SourceRoot = { spaceId: string; folderId: string };
+
 export type Place =
   | { kind: "songs" }
-  | { kind: "folders"; key?: string }
+  | { kind: "folders"; key?: string; sourceRoot?: SourceRoot }
   | { kind: "albums" }
   | { kind: "album"; id: string }
   | { kind: "genres" }

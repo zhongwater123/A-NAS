@@ -20,7 +20,7 @@ import { MouseEvent, ReactNode, useMemo, useRef } from "react";
 
 import { spaceLabel } from "../lib/spaces";
 import { coverURL, type MusicSources, type Playlist, type Play as PlayRecord, type Track } from "./api";
-import { Cover, Mosaic, useMusic } from "./context";
+import { Cover, Mosaic, type SourceRoot, useMusic } from "./context";
 import {
   type Album,
   type Artist,
@@ -520,27 +520,53 @@ export function GenreView({ genre }: { genre?: Genre }) {
 
 // --- Folders ----------------------------------------------------------------
 
-export function FoldersView({ folderKey, sources }: { folderKey?: string; sources?: MusicSources }) {
+export function FoldersView({
+  folderKey,
+  sourceRoot,
+  sources,
+  sourceRefresh,
+}: {
+  folderKey?: string;
+  sourceRoot?: SourceRoot;
+  sources?: MusicSources;
+  sourceRefresh?: "reading" | "failed";
+}) {
   const music = useMusic();
   const { scrollRef } = useList();
-  const folder = folderKey ? music.index.folders.get(folderKey) : undefined;
+  const selected =
+    sourceRoot &&
+    sources?.items.find((source) => source.spaceId === sourceRoot.spaceId && source.folderId === sourceRoot.folderId);
+  const folder = sourceRoot
+    ? selected && sourceFolder(music.index, selected)
+    : folderKey
+      ? music.index.folders.get(folderKey)
+      : undefined;
   const roots = useMemo(
     () => (sources?.items ?? []).map((source) => ({ source, folder: sourceFolder(music.index, source) })),
     [sources, music.index],
   );
   const all = useMemo(() => (folder ? folderTracks(folder) : []), [folder]);
-  if (!folderKey) {
+  const sourceAvailability = sourceRefresh === "reading" ? "正在读取音乐来源" : "未能读取最新音乐来源";
+  if (!folderKey && !sourceRoot) {
     return (
       <div className={styles.muView}>
         <Heading title="文件夹" meta="按音乐所在的文件夹浏览" />
         <div className={styles.muFolders}>
           {roots.map(({ source, folder: root }) => (
             <button
-              key={`${source.spaceId}:${source.path}`}
+              key={JSON.stringify([source.spaceId, source.folderId ?? null, source.folderId ? null : source.path])}
               type="button"
               className={styles.muFolder}
               disabled={!root}
-              onClick={() => root && music.open({ kind: "folders", key: root.key })}
+              onClick={() => {
+                if (!root) return;
+                const { spaceId, folderId } = source;
+                music.open(
+                  folderId
+                    ? { kind: "folders", sourceRoot: { spaceId, folderId } }
+                    : { kind: "folders", key: root.key },
+                );
+              }}
             >
               <span className={styles.muFolderIcon}>
                 <FolderOpen />
@@ -549,7 +575,7 @@ export function FoldersView({ folderKey, sources }: { folderKey?: string; source
                 <strong>{source.path ? source.path.split("/").at(-1) : spaceLabel({ kind: source.spaceKind })}</strong>
                 <small>{source.path ? `${spaceLabel({ kind: source.spaceKind })} / ${source.path}` : "整个空间"}</small>
               </span>
-              <em>{root ? `${root.total} 首` : "没有音乐"}</em>
+              <em>{root ? `${root.total} 首` : sourceRefresh && source.folderId ? sourceAvailability : "没有音乐"}</em>
               <ChevronRight />
             </button>
           ))}
@@ -560,7 +586,7 @@ export function FoldersView({ folderKey, sources }: { folderKey?: string; source
   if (!folder)
     return (
       <div className={styles.muView}>
-        <Empty icon={<FolderIcon />} title="文件夹里没有音乐" />
+        <Empty icon={<FolderIcon />} title={sourceRoot && sourceRefresh ? sourceAvailability : "文件夹里没有音乐"} />
       </div>
     );
   const kind = sources?.items.find((source) => source.spaceId === folder.spaceId)?.spaceKind ?? "private";
@@ -581,7 +607,11 @@ export function FoldersView({ folderKey, sources }: { folderKey?: string; source
             <button
               type="button"
               onClick={() =>
-                music.open({ kind: "folders", key: `${folder.spaceId}\u0000${trail.slice(0, at + 1).join("/")}` })
+                music.open(
+                  sourceRoot && at === trail.length - 1
+                    ? { kind: "folders", sourceRoot }
+                    : { kind: "folders", key: `${folder.spaceId}\u0000${trail.slice(0, at + 1).join("/")}` },
+                )
               }
             >
               {name}

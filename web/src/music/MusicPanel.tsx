@@ -24,6 +24,7 @@ import {
   deletePlaylist,
   type Favorite,
   getMusicStatus,
+  listSources,
   type MusicLibrary,
   type MusicSources,
   type MusicStatus,
@@ -96,7 +97,8 @@ const topLevel = new Set<Place["kind"]>([
   "playlist",
   "search",
 ]);
-const isTopLevel = (place: Place) => topLevel.has(place.kind) || (place.kind === "folders" && !place.key);
+const isTopLevel = (place: Place) =>
+  topLevel.has(place.kind) || (place.kind === "folders" && !place.key && !place.sourceRoot);
 
 const placeKey = (place: Place) => {
   switch (place.kind) {
@@ -107,7 +109,9 @@ const placeKey = (place: Place) => {
     case "genre":
       return `${place.kind}:${place.key}`;
     case "folders":
-      return `folders:${place.key ?? ""}`;
+      return place.sourceRoot
+        ? `source:${JSON.stringify([place.sourceRoot.spaceId, place.sourceRoot.folderId])}`
+        : `folders:${place.key ?? ""}`;
     default:
       return place.kind;
   }
@@ -134,15 +138,37 @@ export function MusicPanel({ userId, onOpenFiles }: Props) {
   const [favorites, setFavorites] = useState<Favorite[]>([]);
   const [recent, setRecent] = useState<PlayRecord[]>([]);
   const [playlists, setPlaylists] = useState<Playlist[]>([]);
-  const [sources, setSourcesState] = useState<MusicSources>();
+  const [sourceSnapshot, setSourcesState] = useState<{ owner: string; data: MusicSources }>();
+  const sources = sourceSnapshot?.owner === userId ? sourceSnapshot.data : undefined;
   const [loadFailure, setLoadFailure] = useState("");
   const [loadAttempt, setLoadAttempt] = useState(0);
   const [scanStartFailed, setScanStartFailed] = useState(false);
   const catalogScope = useRef(0);
+  const sourceBaseline = useRef<number | undefined>(undefined);
+  const currentSourceTarget = useRef<number | undefined>(undefined);
+  const [sourceRevision, setSourceRevision] = useState(0);
+  const [sourceRead, setSourceRead] = useState<{ owner: string; version: number }>();
+  const onScanStatus = useCallback(
+    (next: MusicStatus) => {
+      setStatus(next);
+      if (
+        next.scan.state === "idle" &&
+        !next.scan.error &&
+        sourceBaseline.current !== undefined &&
+        next.version > Math.max(sourceBaseline.current, currentSourceTarget.current ?? 0)
+      ) {
+        currentSourceTarget.current = next.version;
+        setSourceRead({ owner: userId, version: next.version });
+      }
+    },
+    [userId],
+  );
   const [previousSourceVersion, setPreviousSourceVersion] = useState<number>();
   useLayoutEffect(
     () => () => {
       catalogScope.current += 1;
+      sourceBaseline.current = undefined;
+      currentSourceTarget.current = undefined;
     },
     [userId],
   );
@@ -153,7 +179,7 @@ export function MusicPanel({ userId, onOpenFiles }: Props) {
   const [overlay, setOverlay] = useState<"lyrics" | "queue">();
   const [menu, setMenu] = useState<MenuState>();
   const [info, setInfo] = useState<string>();
-  const [sourcesOpen, setSourcesOpen] = useState(false);
+  const [sourcesOpenFor, setSourcesOpenFor] = useState<string>();
   const [songSort, setSongSort] = useStoredState<{ by: SongSort; descending: boolean }>("a-nas.music.songSort", {
     by: "title",
     descending: false,
@@ -177,7 +203,7 @@ export function MusicPanel({ userId, onOpenFiles }: Props) {
         (started) => {
           if (signal?.aborted || scope !== catalogScope.current) return;
           setScanStartFailed(false);
-          setStatus(started);
+          onScanStatus(started);
         },
         (caught: unknown) => {
           if (signal?.aborted || scope !== catalogScope.current) return;
@@ -186,7 +212,7 @@ export function MusicPanel({ userId, onOpenFiles }: Props) {
         },
       );
     },
-    [toast],
+    [onScanStatus, toast],
   );
   const rescan = useCallback(() => startScan(), [startScan]);
 
@@ -198,11 +224,14 @@ export function MusicPanel({ userId, onOpenFiles }: Props) {
     void readMusicWindow(signal).then(
       ([tracks, favoriteItems, plays, lists, folders]) => {
         if (signal.aborted) return;
+        sourceBaseline.current = tracks.version;
+        currentSourceTarget.current = undefined;
+        setSourceRead(undefined);
         setLibrary(tracks);
         setFavorites(favoriteItems);
         setRecent(plays);
         setPlaylists(lists);
-        setSourcesState(folders);
+        setSourcesState({ owner: userId, data: folders });
         startScan(signal);
       },
       (caught: unknown) => {
@@ -212,7 +241,7 @@ export function MusicPanel({ userId, onOpenFiles }: Props) {
       },
     );
     return () => controller.abort();
-  }, [loadAttempt, startScan]);
+  }, [loadAttempt, startScan, userId]);
 
   const scanning = status?.scan.state === "scanning";
   const shown = useWindowShown(appRef);
@@ -222,10 +251,34 @@ export function MusicPanel({ userId, onOpenFiles }: Props) {
     return () => client.unmount();
   }, [client]);
 
+  const refreshSources = useQuery(
+    {
+      queryKey: ["music", "sources", userId, sourceRevision, sourceRead?.version],
+      enabled: (query) =>
+        shown &&
+        query.state.status !== "error" &&
+        sourceRead?.owner === userId &&
+        sources?.custom === true &&
+        sources.items.some((source) => !!source.folderId),
+      staleTime: Infinity,
+      networkMode: "always",
+      refetchOnWindowFocus: false,
+      refetchOnReconnect: false,
+      queryFn: async ({ signal }) => {
+        const scope = catalogScope.current;
+        const next = await listSources(signal);
+        if (!signal.aborted && scope === catalogScope.current && sourceRead?.version === currentSourceTarget.current) {
+          setSourcesState({ owner: userId, data: next });
+        }
+        return next;
+      },
+    },
+    client,
+  );
   const polling = shown && scanning;
   useQuery(
     {
-      queryKey: ["music", "status", userId, sources, polling],
+      queryKey: ["music", "status", userId, sourceRevision, polling],
       enabled: polling,
       initialData: null,
       staleTime: Infinity,
@@ -233,7 +286,7 @@ export function MusicPanel({ userId, onOpenFiles }: Props) {
       queryFn: async ({ signal }) => {
         const scope = catalogScope.current;
         const next = await getMusicStatus(signal);
-        if (!signal.aborted && scope === catalogScope.current) setStatus(next);
+        if (!signal.aborted && scope === catalogScope.current) onScanStatus(next);
         return null;
       },
     },
@@ -251,7 +304,7 @@ export function MusicPanel({ userId, onOpenFiles }: Props) {
         "music",
         "tracks",
         userId,
-        sources,
+        sourceRevision,
         previousSourceVersion,
         shown,
         scanning ? "partial" : status?.version,
@@ -464,10 +517,14 @@ export function MusicPanel({ userId, onOpenFiles }: Props) {
     );
     if (requestedIn !== catalogScope.current) return;
     catalogScope.current += 1;
+    sourceBaseline.current = library?.version;
+    currentSourceTarget.current = undefined;
+    setSourceRead(undefined);
+    setSourceRevision((value) => value + 1);
     setPreviousSourceVersion(library?.version);
     setStatus(undefined);
-    setSourcesState(saved);
-    setSourcesOpen(false);
+    setSourcesState({ owner: userId, data: saved });
+    setSourcesOpenFor(undefined);
     setHistory([{ kind: "songs" }]);
     rescan();
   };
@@ -608,7 +665,7 @@ export function MusicPanel({ userId, onOpenFiles }: Props) {
         progress={progress}
         volumeOffline={status?.scan.error === "volume_unavailable"}
         onOpenFiles={onOpenFiles}
-        onSources={() => setSourcesOpen(true)}
+        onSources={() => setSourcesOpenFor(userId)}
         onRescan={rescan}
       />
     );
@@ -636,7 +693,21 @@ export function MusicPanel({ userId, onOpenFiles }: Props) {
         content = <GenreView genre={index.genresByKey.get(place.key)} />;
         break;
       case "folders":
-        content = <FoldersView folderKey={place.key} sources={sources} />;
+        content = (
+          <>
+            {refreshSources.isError ? (
+              <button type="button" onClick={() => void refreshSources.refetch({ cancelRefetch: false })}>
+                重试读取音乐来源
+              </button>
+            ) : null}
+            <FoldersView
+              folderKey={place.key}
+              sourceRoot={place.sourceRoot}
+              sources={sources}
+              sourceRefresh={refreshSources.isFetching ? "reading" : refreshSources.isError ? "failed" : undefined}
+            />
+          </>
+        );
         break;
       case "recent":
         content = <RecentView recent={recent} onClear={() => void clearHistory()} />;
@@ -697,7 +768,7 @@ export function MusicPanel({ userId, onOpenFiles }: Props) {
           onQuery={setQuery}
           onCreatePlaylist={(ids) => void createPlaylistFlow(ids)}
           onRescan={rescan}
-          onSources={() => setSourcesOpen(true)}
+          onSources={() => setSourcesOpenFor(userId)}
         />
         <main className={`${styles.muMain}${history.length > 1 ? ` ${styles.hasBack}` : ""}`}>
           <div className={styles.muTopbar}>
@@ -723,8 +794,8 @@ export function MusicPanel({ userId, onOpenFiles }: Props) {
           />
         )}
         {infoTrack && <TrackInfo track={infoTrack} sources={sources} onClose={() => setInfo(undefined)} />}
-        {sourcesOpen && sources && (
-          <SourcesDialog sources={sources} onSave={saveSources} onClose={() => setSourcesOpen(false)} />
+        {sourcesOpenFor === userId && sources && (
+          <SourcesDialog sources={sources} onSave={saveSources} onClose={() => setSourcesOpenFor(undefined)} />
         )}
         {dialog}
         {toasts}

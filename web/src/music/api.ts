@@ -29,7 +29,7 @@ export const streamURL = (trackId: string, start = 0) =>
 export const coverURL = (coverId: string, size: "small" | "large" = "small") =>
   `/api/v1/music/covers/${id(coverId)}?size=${size}`;
 
-const listSources = (signal?: AbortSignal) => call(client.GET("/api/v1/music/sources", { signal }));
+export const listSources = (signal?: AbortSignal) => call(client.GET("/api/v1/music/sources", { signal }));
 export const setSources = (custom: boolean, items: Array<{ spaceId: string; folderId?: string }>) =>
   call(client.PUT("/api/v1/music/sources", { body: { custom, items } }));
 
