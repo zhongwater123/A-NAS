@@ -283,7 +283,7 @@ describe("progress", () => {
     expect(await screen.findByRole("button", { name: project.name })).toBeInTheDocument();
     expect(fake.project(project.id).state).toBe("generating");
   });
-  it("provides a retry only on a confirmed failure", async () => {
+  it("submits once when retry is double-clicked after a confirmed failure", async () => {
     const { project } = fake.create("job", [input]);
     fake.generate(project.id, "generate");
     fake.step(project.id);
@@ -293,7 +293,11 @@ describe("progress", () => {
     await userEvent.click(await screen.findByRole("button", { name: project.name }));
     expect(await screen.findByText(t.failed)).toBeInTheDocument();
     expect(button(t.prepare)).toBeEnabled();
-    await userEvent.click(button(t.again));
-    await waitFor(() => expect(retry).toHaveBeenCalledTimes(1));
+    const again = button(t.again);
+    // Both clicks can arrive before the pending state renders.
+    fireEvent.click(again);
+    fireEvent.click(again);
+    await screen.findByText(t.canLeave);
+    expect(retry).toHaveBeenCalledTimes(1);
   });
 });

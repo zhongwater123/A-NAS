@@ -2,7 +2,7 @@
 // signatures are the skeleton's (#695); what is marked for a feature is
 // filled in by that feature's issue without changing how pages call it.
 
-import { type QueryClient, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { type QueryClient, useIsMutating, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useCallback, useEffect, useSyncExternalStore } from "react";
 
 import { APIError } from "../../api/client";
@@ -234,26 +234,34 @@ export function useGenerate(workId: string) {
   // Once generating was asked for, the desktop's Venus upload takes the
   // selected files to the photo library (#780).
   const client = useQueryClient();
-  const start = useWorkMutation(
-    () =>
-      observeUploadSlot(
+  const mutationKey = ["videocut", "generation", workId];
+  type Action = "start" | "retry" | "prepare";
+  const mutation = useMutation({
+    mutationKey,
+    scope: settingsScope(workId),
+    onSuccess: useSetWork(),
+    mutationFn: (action: Action) => {
+      if (action === "prepare") return prepareFailed(workId);
+      if (action === "retry") return retry(workId).then(uploadAfter);
+      return observeUploadSlot(
         client,
         workId,
         preparationSettled(client, workId)
           .then(() => repeatUploadAdmission((key) => generate(workId, key)))
           .then(uploadAfter),
-      ),
-    settingsScope(workId),
-  );
-  // A failure in the upload step is retried by uploading again (失败 · 上传).
-  const again = useWorkMutation(() => retry(workId).then(uploadAfter));
-  const prepare = useWorkMutation(() => prepareFailed(workId));
-  // The page fires these and forgets them.
+      );
+    },
+  });
+  const run = async (action: Action) => {
+    // A second click can arrive before React disables the buttons.
+    if (client.isMutating({ mutationKey })) return;
+    await say(mutation.mutateAsync(action));
+  };
   return {
-    start: () => say(start.mutateAsync()).then(() => undefined),
-    retry: () => say(again.mutateAsync()).then(() => undefined),
-    prepare: () => say(prepare.mutateAsync()).then(() => undefined),
-    starting: start.isPending || again.isPending || prepare.isPending,
+    start: () => run("start"),
+    retry: () => run("retry"),
+    prepare: () => run("prepare"),
+    starting: useIsMutating({ mutationKey }) > 0,
   };
 }
 
