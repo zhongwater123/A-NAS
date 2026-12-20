@@ -66,6 +66,51 @@ async function openStage() {
 }
 
 describe("歌词读取", () => {
+  it("clears a pointer-follow exemption when focused lyrics are replaced in place", async () => {
+    const audio: HTMLMediaElement[] = [];
+    vi.mocked(HTMLMediaElement.prototype.play).mockImplementation(function (this: HTMLMediaElement) {
+      audio.push(this);
+      return Promise.resolve();
+    });
+    let reads = 0;
+    server.use(
+      ...musicHandlers({ tracks: [first] }),
+      http.get(lyricsPath, () => lines(++reads === 1 ? "原有歌词" : "更新后的歌词")),
+    );
+    renderWindow([first]);
+    await openStage();
+    const focused = await stage().findByRole("button", { name: "原有歌词" });
+    fireEvent.click(screen.getByRole("button", { name: "播放" }));
+    await waitFor(() => expect(audio.length).toBeGreaterThan(0));
+    const playing = audio.at(-1)!;
+    const container = focused.closest("p")!.parentElement!;
+    const scrollTo = vi.spyOn(container, "scrollTo").mockImplementation(() => undefined);
+    const tick = () => {
+      playing.currentTime = 9;
+      fireEvent.timeUpdate(playing);
+    };
+
+    focused.focus();
+    fireEvent.click(focused, { detail: 1 });
+    tick();
+    expect(stage().getByRole("button", { name: "原有歌词第 2 句" })).toHaveAttribute("aria-current", "true");
+    expect(scrollTo).toHaveBeenCalled();
+
+    fireEvent.click(focused, { detail: 1 });
+    scrollTo.mockClear();
+    // Dispatch the refresh without moving focus so the mounted-row seam is observable.
+    fireEvent.click(reload());
+    const revised = await stage().findByRole("button", { name: "更新后的歌词" });
+    expect(revised).toBe(focused);
+    expect(revised).toHaveFocus();
+    expect(scrollTo).not.toHaveBeenCalled();
+
+    tick();
+    expect(stage().getByRole("button", { name: "更新后的歌词第 2 句" })).toHaveAttribute("aria-current", "true");
+    expect(revised).toHaveFocus();
+    expect(scrollTo).not.toHaveBeenCalled();
+  });
+
   it("keeps the same highlighted text during an unrelated scan update, but reads a new lyric location", async () => {
     const nextCatalog = deferred();
     const revisedLyrics = deferred();

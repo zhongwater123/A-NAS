@@ -217,9 +217,16 @@ function LyricsView({ lyrics }: { lyrics: Lyrics }) {
   const container = useRef<HTMLDivElement>(null);
   // Reading back through the lyrics pauses following for a few seconds.
   const manual = useRef(0);
+  const pointerActivated = useRef<HTMLButtonElement>(null);
+  useEffect(() => {
+    // A replaced lyric can reuse the focused row, but not its previous activation.
+    pointerActivated.current = null;
+  }, [lyrics]);
   useEffect(() => {
     const element = container.current;
     if (!element || active < 0 || Date.now() - manual.current < 4000) return;
+    const focused = element.ownerDocument.activeElement;
+    if (focused?.matches("button") && element.contains(focused) && pointerActivated.current !== focused) return;
     const line = element.children[active] as HTMLElement | undefined;
     if (!line) return;
     element.scrollTo({ top: line.offsetTop - element.clientHeight / 2 + line.clientHeight / 2, behavior: "smooth" });
@@ -242,7 +249,12 @@ function LyricsView({ lyrics }: { lyrics: Lyrics }) {
             <button
               type="button"
               aria-current={at === active || undefined}
-              onClick={() => {
+              onFocus={() => {
+                pointerActivated.current = null;
+              }}
+              onClick={(event) => {
+                // Keyboard and assistive-technology activation seek without leaving reading mode.
+                pointerActivated.current = event.detail > 0 ? event.currentTarget : null;
                 manual.current = 0;
                 player.seek(line.time);
               }}

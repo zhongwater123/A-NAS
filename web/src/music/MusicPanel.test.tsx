@@ -379,6 +379,157 @@ describe("MusicPanel", () => {
     expect(second.closest("p")).not.toHaveClass(styles.active);
   });
 
+  it("holds focused lyrics through keyboard seeks and resumes after pointer activation or blur", async () => {
+    const audio: HTMLMediaElement[] = [];
+    vi.spyOn(HTMLMediaElement.prototype, "play").mockImplementation(function (this: HTMLMediaElement) {
+      audio.push(this);
+      return Promise.resolve();
+    });
+    server.use(
+      ...musicHandlers({ tracks: [track("file:l1", { title: "有歌词的歌", lyrics: true, durationMs: 200_000 })] }),
+      http.get("/api/v1/music/tracks/{trackId}/lyrics", ({ response }) =>
+        response(200).json({ text: "[00:01.00]第一句\n[00:05.00]第二句\n[00:10.00]第三句" }),
+      ),
+    );
+    const user = userEvent.setup();
+    render(<MusicPanel userId="user:u1" />);
+    await screen.findByText("有歌词的歌");
+    fireEvent.doubleClick(rowOf("有歌词的歌"));
+    fireEvent.click(await screen.findByRole("button", { name: "歌词" }));
+    const stage = await screen.findByRole("region", { name: "正在播放" });
+    const first = await within(stage).findByRole("button", { name: "第一句" });
+    const second = within(stage).getByRole("button", { name: "第二句" });
+    const third = within(stage).getByRole("button", { name: "第三句" });
+    const scrollTo = vi.fn();
+    const lyricsList = first.closest("p")!.parentElement!;
+    lyricsList.scrollTo = scrollTo;
+    await waitFor(() => expect(audio.length).toBeGreaterThan(0));
+    const playing = audio.at(-1)!;
+    const tick = (time: number) => {
+      playing.currentTime = time;
+      fireEvent.timeUpdate(playing);
+    };
+
+    first.focus();
+    tick(6);
+    expect(second.closest("p")).toHaveClass(styles.active);
+    expect(first).toHaveFocus();
+    expect(scrollTo).not.toHaveBeenCalled();
+
+    await user.keyboard("{Enter}");
+    expect(first.closest("p")).toHaveClass(styles.active);
+    expect(scrollTo).not.toHaveBeenCalled();
+
+    // The currently focused lyric is already active; re-seeking it must not
+    // resume automatic scrolling for a later, naturally advancing cue.
+    await user.keyboard("{Enter}");
+    expect(first).toHaveFocus();
+    expect(first).toHaveAttribute("aria-current", "true");
+    expect(scrollTo).not.toHaveBeenCalled();
+
+    tick(6);
+    expect(second.closest("p")).toHaveClass(styles.active);
+    expect(scrollTo).not.toHaveBeenCalled();
+
+    await user.click(first);
+    expect(first.closest("p")).toHaveClass(styles.active);
+    expect(scrollTo).toHaveBeenCalledTimes(1);
+    tick(6);
+    expect(second.closest("p")).toHaveClass(styles.active);
+    expect(scrollTo).toHaveBeenCalledTimes(2);
+
+    await user.keyboard("{Enter}");
+    expect(first.closest("p")).toHaveClass(styles.active);
+    tick(6);
+    expect(second.closest("p")).toHaveClass(styles.active);
+    expect(scrollTo).toHaveBeenCalledTimes(2);
+
+    first.blur();
+    tick(11);
+    expect(third.closest("p")).toHaveClass(styles.active);
+    expect(scrollTo).toHaveBeenCalledTimes(3);
+
+    const now = Date.now();
+    const clock = vi.spyOn(Date, "now").mockReturnValue(now);
+    fireEvent.wheel(lyricsList);
+    tick(1);
+    expect(first.closest("p")).toHaveClass(styles.active);
+    expect(scrollTo).toHaveBeenCalledTimes(3);
+
+    clock.mockReturnValue(now + 4000);
+    tick(6);
+    expect(scrollTo).toHaveBeenCalledTimes(4);
+    fireEvent.touchMove(lyricsList);
+    tick(11);
+    expect(third.closest("p")).toHaveClass(styles.active);
+    expect(scrollTo).toHaveBeenCalledTimes(4);
+
+    clock.mockReturnValue(now + 8000);
+    tick(1);
+    expect(scrollTo).toHaveBeenCalledTimes(5);
+    clock.mockRestore();
+  });
+
+  it("lets new lyrics follow playback after a focused lyric retires on track change", async () => {
+    const audio: HTMLMediaElement[] = [];
+    vi.spyOn(HTMLMediaElement.prototype, "play").mockImplementation(function (this: HTMLMediaElement) {
+      audio.push(this);
+      return Promise.resolve();
+    });
+    let release: () => void = () => undefined;
+    const held = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    server.use(
+      ...musicHandlers({
+        tracks: [
+          track("file:l1", { title: "A 歌曲", lyrics: true, durationMs: 200_000 }),
+          track("file:l2", { title: "B 歌曲", lyrics: true, durationMs: 200_000 }),
+        ],
+      }),
+      http.post("/api/v1/music/plays", ({ response }) => response(204).empty()),
+      http.get("/api/v1/music/tracks/{trackId}/lyrics", async ({ request, response }) => {
+        const second = decodeURIComponent(new URL(request.url).pathname).includes("/file:l2/");
+        if (second) await held;
+        return response(200).json({
+          text: second ? "[00:01.00]乙首行\n[00:05.00]乙次行" : "[00:01.00]甲首行\n[00:05.00]甲次行",
+        });
+      }),
+    );
+    try {
+      render(<MusicPanel userId="user:u1" />);
+      await screen.findByText("A 歌曲");
+      fireEvent.doubleClick(rowOf("A 歌曲"));
+      fireEvent.click(await screen.findByRole("button", { name: "歌词" }));
+      const stage = await screen.findByRole("region", { name: "正在播放" });
+      const old = await within(stage).findByRole("button", { name: "甲首行" });
+      await waitFor(() => expect(audio.length).toBeGreaterThan(0));
+      old.focus();
+      expect(old).toHaveFocus();
+
+      expect(audio.at(-1)).toHaveAttribute("src", "/api/v1/music/tracks/file%3Al1/stream");
+      const playCount = audio.length;
+      fireEvent.ended(audio.at(-1)!);
+      expect(await within(stage).findByText("正在载入歌词…")).toBeInTheDocument();
+      expect(old).not.toBeInTheDocument();
+      expect(old).not.toHaveFocus();
+
+      release();
+      const next = await within(stage).findByRole("button", { name: "乙次行" });
+      const scrollTo = vi.fn();
+      next.closest("p")!.parentElement!.scrollTo = scrollTo;
+      await waitFor(() => expect(audio.length).toBeGreaterThan(playCount));
+      const playing = audio.at(-1)!;
+      expect(playing).toHaveAttribute("src", "/api/v1/music/tracks/file%3Al2/stream");
+      playing.currentTime = 6;
+      fireEvent.timeUpdate(playing);
+      expect(next.closest("p")).toHaveClass(styles.active);
+      expect(scrollTo).toHaveBeenCalledTimes(1);
+    } finally {
+      release();
+    }
+  });
+
   it("restarts a decoded track's stream from where the listener seeks", async () => {
     server.use(
       ...musicHandlers({
