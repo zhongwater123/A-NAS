@@ -310,6 +310,15 @@ export function MusicPanel({ userId, onOpenFiles }: Props) {
     storageKey: `a-nas.music.${userId}.player`,
     tracks: index.byId,
     ready: Boolean(library),
+    restoreReady: Boolean(
+      library &&
+        status?.scan.state === "idle" &&
+        status.scan.finishedAt &&
+        !status.scan.error &&
+        !scanStartFailed &&
+        !sourcePending &&
+        library.version === status.version,
+    ),
     onPlayed,
     onError,
   });

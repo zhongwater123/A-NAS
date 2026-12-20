@@ -1,7 +1,7 @@
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { HttpResponse } from "msw";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 
 import { setSession } from "../api/client";
 import { session } from "../test/fixtures";
@@ -196,6 +196,183 @@ describe("MusicPanel", () => {
     expect(await screen.findByText("音乐库已是最新")).toBeTruthy();
     expect(scans).toBe(2);
     expect(rowOf("晴天")).toBeTruthy();
+  });
+
+  it.each([
+    "restore",
+    "replace",
+    "skip",
+    "settled-missing",
+    "playing-omitted",
+    "settled-empty",
+    "release-late",
+  ] as const)("handles a saved queue while a scan temporarily omits a track (%s)", async (action) => {
+    const a = action === "release-late" ? { ...library[0], transcode: true } : library[0];
+    const b = action === "playing-omitted" ? { ...library[1], transcode: true } : library[1];
+    const mediaHandlers = new Map<MediaSessionAction, MediaSessionActionHandler>();
+    const timers = action === "release-late" ? vi.spyOn(window, "setTimeout") : undefined;
+    const latestRelease = () => timers?.mock.calls.findLast(([, delay]) => delay === 30_000)?.[0];
+    let earlyRelease: (() => void) | undefined;
+    if (action === "playing-omitted") {
+      const previous = Object.getOwnPropertyDescriptor(navigator, "mediaSession");
+      Object.defineProperty(navigator, "mediaSession", {
+        configurable: true,
+        value: {
+          setActionHandler: (action: MediaSessionAction, handler: MediaSessionActionHandler | null) => {
+            if (handler) mediaHandlers.set(action, handler);
+            else mediaHandlers.delete(action);
+          },
+        },
+      });
+      onTestFinished(() => {
+        if (previous) Object.defineProperty(navigator, "mediaSession", previous);
+        else Reflect.deleteProperty(navigator, "mediaSession");
+      });
+    }
+    const key = "a-nas.music.user:u1.player";
+    const saved = {
+      queue: [a.id, b.id, a.id],
+      index: action === "skip" || action === "playing-omitted" ? 1 : 2,
+      position: 63,
+      shuffle: false,
+      repeat: "off",
+      volume: 0.8,
+      muted: false,
+    };
+    localStorage.setItem(key, JSON.stringify(saved));
+    const src = vi.spyOn(HTMLMediaElement.prototype, "src", "set");
+    let tracksReads = 0;
+    let release = () => {};
+    const finalCatalog = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    server.use(...musicHandlers({ tracks: [b] }));
+    server.use(
+      http.get("/api/v1/music/tracks", async ({ response }) => {
+        if (++tracksReads === 1) return response(200).json({ version: 2, items: [b] });
+        await finalCatalog;
+        const items =
+          action === "settled-missing"
+            ? [b]
+            : action === "playing-omitted"
+              ? [a]
+              : action === "settled-empty"
+                ? []
+                : [a, b];
+        return response(200).json({ version: 3, items });
+      }),
+      http.post("/api/v1/music/library/scan", ({ response }) =>
+        response(202).json(
+          musicStatus(1, {
+            version: 2,
+            scan: { state: "scanning", done: 0, total: 1, startedAt: "2026-12-20T00:00:00Z" },
+          }),
+        ),
+      ),
+      http.get("/api/v1/music/library", ({ response }) =>
+        response(200).json(
+          musicStatus(2, {
+            version: 3,
+            scan: { state: "idle", done: 1, total: 1, finishedAt: "2026-12-20T00:00:01Z" },
+          }),
+        ),
+      ),
+    );
+    render(<MusicPanel userId="user:u1" />);
+    try {
+      await waitFor(() => expect(tracksReads).toBe(2));
+      expect(rowOf(b.title)).toBeInTheDocument();
+      expect.soft(JSON.parse(localStorage.getItem(key) ?? "null")).toMatchObject(saved);
+      expect.soft(src.mock.calls.flat()).not.toContain("/api/v1/music/tracks/file%3Aa1/stream");
+      expect.soft(played).toEqual([]);
+      if (action === "release-late") {
+        earlyRelease = latestRelease();
+        act(() => earlyRelease?.());
+      }
+      if (action === "replace") {
+        fireEvent.doubleClick(rowOf(b.title));
+        await waitFor(() => expect(played.at(-1)).toContain("/api/v1/music/tracks/file%3Aa2/stream"));
+      } else if (action === "skip" || action === "playing-omitted") {
+        const playback = screen.getByRole("contentinfo", { name: "播放控制" });
+        await waitFor(() => expect(within(playback).getByText(b.title)).toBeInTheDocument());
+        fireEvent.click(within(playback).getByRole("button", { name: "播放" }));
+        await waitFor(() => expect(played.at(-1)).toContain("/api/v1/music/tracks/file%3Aa2/stream"));
+        if (action === "skip") {
+          const audio = src.mock.contexts.at(-1);
+          expect(audio).toBeInstanceOf(HTMLAudioElement);
+          fireEvent.click(within(playback).getByRole("button", { name: "下一首" }));
+          await waitFor(() => expect(audio).not.toHaveAttribute("src"));
+          expect(within(playback).getByRole("button", { name: "播放" })).toBeDisabled();
+          expect(src.mock.calls.flat()).not.toContain("/api/v1/music/tracks/file%3Aa1/stream");
+        }
+      }
+    } finally {
+      release();
+    }
+    const playback = screen.getByRole("contentinfo", { name: "播放控制" });
+    if (action === "settled-empty") {
+      await waitFor(() => expect(screen.queryByText(b.title)).not.toBeInTheDocument());
+      expect(JSON.parse(localStorage.getItem(key) ?? "null")).toMatchObject({ queue: [], index: -1, position: 0 });
+      expect(played).toEqual([]);
+      return;
+    }
+    if (action === "playing-omitted") {
+      await waitFor(() => expect(rowOf(a.title)).toBeInTheDocument());
+      expect(played).toHaveLength(1);
+      expect(src.mock.calls.flat()).not.toContain("/api/v1/music/tracks/file%3Aa1/stream");
+      expect(JSON.parse(localStorage.getItem(key) ?? "null")).toMatchObject({ queue: saved.queue, index: 1 });
+      const seek = mediaHandlers.get("seekto");
+      expect(seek).toBeDefined();
+      act(() => seek?.({ action: "seekto", seekTime: 70 }));
+      expect(src.mock.calls.at(-1)?.[0]).toContain("/api/v1/music/tracks/file%3Aa2/stream?start=70");
+      return;
+    }
+    if (action === "release-late") {
+      await waitFor(() => expect(within(playback).getByText(a.title)).toBeInTheDocument());
+      const audio = src.mock.contexts.at(-1);
+      expect(audio).toHaveAttribute("src", "/api/v1/music/tracks/file%3Aa1/stream?start=63.000");
+      const afterLoad = latestRelease();
+      expect(afterLoad).toBeDefined();
+      expect(afterLoad).not.toBe(earlyRelease);
+      act(() => afterLoad?.());
+      expect(audio).not.toHaveAttribute("src");
+      expect(played).toEqual([]);
+      fireEvent.click(within(playback).getByRole("button", { name: "播放" }));
+      expect(played.at(-1)).toContain("/api/v1/music/tracks/file%3Aa1/stream?start=63");
+      return;
+    }
+    if (action === "settled-missing") {
+      await waitFor(() => expect(within(playback).getByText(b.title)).toBeInTheDocument());
+      expect(within(playback).getByRole("slider", { name: "播放进度" })).toHaveAttribute("aria-valuenow", "0");
+      expect(JSON.parse(localStorage.getItem(key) ?? "null")).toMatchObject({
+        queue: [b.id],
+        index: 0,
+        position: 0,
+      });
+      expect(played).toEqual([]);
+      return;
+    }
+    await waitFor(() => expect(rowOf(a.title)).toBeInTheDocument());
+    if (action === "replace") {
+      expect(within(playback).getByText(b.title)).toBeInTheDocument();
+      expect(JSON.parse(localStorage.getItem(key) ?? "null")).toMatchObject({
+        queue: [b.id],
+        index: 0,
+        position: 0,
+      });
+      expect(played).toHaveLength(1);
+      expect(src.mock.calls.flat()).not.toContain("/api/v1/music/tracks/file%3Aa1/stream");
+    } else if (action === "skip") {
+      expect(within(playback).getByText(a.title)).toBeInTheDocument();
+      expect(within(playback).getByRole("slider", { name: "播放进度" })).toHaveAttribute("aria-valuenow", "0");
+      expect(played).toHaveLength(1);
+      expect(JSON.parse(localStorage.getItem(key) ?? "null")).toMatchObject({ queue: saved.queue, index: 2 });
+    } else {
+      expect.soft(within(playback).queryByText(a.title)).toBeInTheDocument();
+      expect.soft(within(playback).getByRole("slider", { name: "播放进度" })).toHaveAttribute("aria-valuenow", "63");
+      expect.soft(JSON.parse(localStorage.getItem(key) ?? "null")).toMatchObject(saved);
+      expect(played).toEqual([]);
+    }
   });
 
   it.each(["playable", "empty"] as const)(

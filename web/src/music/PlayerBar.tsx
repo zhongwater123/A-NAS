@@ -232,7 +232,7 @@ export function PlayerBar({ view, onView }: Props) {
             type="button"
             className={styles.muPlay}
             aria-label={player.playing ? "暂停" : "播放"}
-            disabled={empty}
+            disabled={empty || (!track && !player.playing)}
             onClick={player.toggle}
           >
             {player.loading && player.playing ? (
