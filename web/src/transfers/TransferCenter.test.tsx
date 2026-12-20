@@ -161,6 +161,66 @@ describe("传输中心", () => {
     },
   );
 
+  it("clears a completed upload enriched during confirmation without consuming a reactivated upload", async () => {
+    let releaseReceipt!: () => void;
+    let releaseClear!: () => void;
+    const receipt = new Promise<void>((resolve) => {
+      releaseReceipt = resolve;
+    });
+    const clearReply = new Promise<void>((resolve) => {
+      releaseClear = resolve;
+    });
+    let receiptReads = 0;
+    let deletes = 0;
+    server.use(
+      http.get("/api/v1/transfers/{transferId}", async ({ response }) => {
+        receiptReads++;
+        await receipt;
+        return response(200).json(
+          transfer({ id: "finished-old", direction: "upload", name: "已完成.txt", savedName: "改名后.txt" }),
+        );
+      }),
+      http.delete("/api/v1/transfers", async ({ response }) => {
+        deletes++;
+        await clearReply;
+        return response(204).empty();
+      }),
+    );
+    transferStore.attach("user:alice");
+    transferStore.enqueue([{ file: new File(["x"], "已完成.txt") }], target);
+    transferStore.enqueue([{ file: new File(["y"], "重新上传.txt") }], target);
+    const retry = transferStore.getSnapshot().uploads.find((upload) => upload.name === "重新上传.txt")!;
+    transferStore.cancel(retry.key);
+    tus.uploads[0].created("finished-old");
+    tus.uploads[0].options.onSuccess();
+    open();
+    const user = userEvent.setup();
+    try {
+      await user.click(await screen.findByRole("button", { name: /传输记录/ }));
+      const clear = screen.getByRole("button", { name: "清除记录" });
+      expect(screen.getByText("已完成.txt")).toBeVisible();
+      await user.click(clear);
+      await waitFor(() => expect(deletes).toBe(1));
+      expect(clear).toBeDisabled();
+      act(() => transferStore.retry(retry.key));
+      expect(transferStore.getSnapshot().uploads.find((upload) => upload.key === retry.key)?.phase).toBe("queued");
+      releaseReceipt();
+      await screen.findByText("已保存为“改名后.txt”");
+      releaseClear();
+      await waitFor(() => expect(transferStore.getSnapshot().historyClear).toBeUndefined());
+      expect(screen.queryByText("已完成.txt")).not.toBeInTheDocument();
+      expect(screen.queryByText("已保存为“改名后.txt”")).not.toBeInTheDocument();
+      expect(receiptReads).toBe(1);
+      expect(deletes).toBe(1);
+      await user.click(screen.getByRole("button", { name: /正在传输/ }));
+      expect(screen.getByText("重新上传.txt")).toBeVisible();
+      expect(transferStore.getSnapshot().uploads.find((upload) => upload.key === retry.key)?.phase).toBe("running");
+    } finally {
+      releaseReceipt();
+      releaseClear();
+    }
+  });
+
   it("retains the last NAS list after a confirmed clear until a fresh read succeeds", async () => {
     listed = [transfer({ name: "旧记录.txt" })];
     let unavailable = false;

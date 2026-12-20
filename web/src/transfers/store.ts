@@ -183,6 +183,21 @@ export function historyClearBlock(snapshot: TransferSnapshot) {
   if (active) return "文件上传尚未结束。可单条移除记录，上传结束后再清除全部。";
 }
 
+// A completed file upload may get its saved name after its local completion.
+// This is the same clearable completion, not a retry or another destination.
+function sameCompletedUpload(captured: LocalUpload, current: LocalUpload) {
+  return (
+    captured.phase === "completed" &&
+    current.phase === "completed" &&
+    !captured.target.destination &&
+    !current.target.destination &&
+    captured.transferId !== undefined &&
+    captured.transferId === current.transferId &&
+    captured.finishedAt !== undefined &&
+    captured.finishedAt === current.finishedAt
+  );
+}
+
 export type FailureKind =
   | "network"
   | "file"
@@ -748,7 +763,9 @@ export class TransferStore {
     this.clearing = true;
     const session = this.following.signal;
     const finished = (phase: UploadPhase) => !unfinishedPhases.includes(phase) && phase !== "failed";
-    const uploads = new Set(this.snapshot.uploads.filter((upload) => finished(upload.phase)));
+    const uploads = new Map(
+      this.snapshot.uploads.filter((upload) => finished(upload.phase)).map((upload) => [upload.key, upload]),
+    );
     const external = new Set(
       this.snapshot.external.filter(
         (upload) => upload.phase === "completed" || upload.phase === "failed" || upload.phase === "canceled",
@@ -766,7 +783,10 @@ export class TransferStore {
       if (session.aborted) return;
       if (confirmed) {
         this.set({
-          uploads: this.snapshot.uploads.filter((upload) => !uploads.has(upload)),
+          uploads: this.snapshot.uploads.filter((upload) => {
+            const captured = uploads.get(upload.key);
+            return !captured || (captured !== upload && !sameCompletedUpload(captured, upload));
+          }),
           external: this.snapshot.external.filter((upload) => !external.has(upload)),
         });
         this.pruneBatches();
