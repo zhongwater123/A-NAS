@@ -26,9 +26,11 @@ interface Props {
   query: string;
   searchRef: RefObject<HTMLInputElement | null>;
   status?: MusicStatus;
-  scanStartFailed: boolean;
+  scanReady: boolean;
+  scanRequest?: "starting" | "unknown" | "checking" | "check-failed" | "observed" | "rejected";
   catalogRefresh?: "reading" | "failed";
   onRetryCatalog: () => void;
+  onReadScanStatus: () => void;
   counts: { tracks: number; albums: number; artists: number; genres: number; favorites: number };
   onPlace: (place: Place) => void;
   onQuery: (query: string) => void;
@@ -44,9 +46,11 @@ export function Sidebar({
   query,
   searchRef,
   status,
-  scanStartFailed,
+  scanReady,
+  scanRequest,
   catalogRefresh,
   onRetryCatalog,
+  onReadScanStatus,
   counts,
   onPlace,
   onQuery,
@@ -171,9 +175,11 @@ export function Sidebar({
 
       <LibraryCard
         status={status}
-        scanStartFailed={scanStartFailed}
+        scanReady={scanReady}
+        scanRequest={scanRequest}
         catalogRefresh={catalogRefresh}
         onRetryCatalog={onRetryCatalog}
+        onReadScanStatus={onReadScanStatus}
         loadedTrackCount={counts.tracks}
         onRescan={onRescan}
         onSources={onSources}
@@ -228,47 +234,60 @@ const phaseLabels = { listing: "正在查找音乐文件", reading: "正在读�
 
 function LibraryCard({
   status,
-  scanStartFailed,
+  scanReady,
+  scanRequest,
   catalogRefresh,
   onRetryCatalog,
+  onReadScanStatus,
   loadedTrackCount,
   onRescan,
   onSources,
 }: {
   status?: MusicStatus;
-  scanStartFailed: boolean;
+  scanReady: boolean;
+  scanRequest?: Props["scanRequest"];
   catalogRefresh?: Props["catalogRefresh"];
   onRetryCatalog: () => void;
+  onReadScanStatus: () => void;
   loadedTrackCount: number;
   onRescan: () => void;
   onSources: () => void;
 }) {
-  const scanning = status?.scan.state === "scanning";
+  const unknown = scanRequest === "unknown" || scanRequest === "checking" || scanRequest === "check-failed";
+  const starting = scanRequest === "starting";
+  const scanning = !unknown && !starting && status?.scan.state === "scanning";
   const scan = status?.scan;
   const share = scan && scan.total ? scan.done / scan.total : 0;
-  let title = status
-    ? `${loadedTrackCount.toLocaleString("zh-CN")} 首歌曲`
-    : scanStartFailed
-      ? "音乐库"
-      : "正在打开音乐库";
+  let title = status ? `${loadedTrackCount.toLocaleString("zh-CN")} 首歌曲` : scanReady ? "音乐库" : "正在打开音乐库";
   let detail = status ? "音乐库已是最新" : "等待扫描";
-  if (scanning) {
+  if (starting) detail = "正在请求扫描";
+  else if (scanRequest === "checking") detail = "正在读取扫描状态";
+  else if (scanRequest === "check-failed") detail = "暂未读到扫描状态";
+  else if (unknown) detail = "未收到扫描确认";
+  else if (scanning) {
     title = phaseLabels[scan!.phase ?? "listing"];
     detail = scan!.total
       ? `${scan!.done.toLocaleString("zh-CN")} / ${scan!.total.toLocaleString("zh-CN")}`
       : `已有 ${status!.tracks.toLocaleString("zh-CN")} 首`;
-  } else if (scanStartFailed) detail = "未能开始扫描";
+  } else if (scanRequest === "rejected") detail = "扫描请求未发送";
   else if (scan?.error === "volume_unavailable") detail = errorCodeText("volume_unavailable")!;
   else if (scan?.error) detail = "上次整理没有完成";
   else if (catalogRefresh) {
     title = `已载入 ${loadedTrackCount.toLocaleString("zh-CN")} 首歌曲`;
-    detail = catalogRefresh === "failed" ? "扫描已完成，暂未读取到最新歌曲" : "扫描已完成，正在读取歌曲";
-  }
-  const readInProgress = catalogRefresh === "reading";
-  const action = catalogRefresh ? "重试读取歌曲" : "重新扫描音乐库";
+    detail =
+      scanRequest === "observed"
+        ? catalogRefresh === "failed"
+          ? "暂未读取到更新后的歌曲"
+          : "正在读取更新后的歌曲"
+        : catalogRefresh === "failed"
+          ? "扫描已完成，暂未读取到最新歌曲"
+          : "扫描已完成，正在读取歌曲";
+  } else if (scanRequest === "observed") detail = "当前未在扫描";
+  const busy = starting || scanning || scanRequest === "checking" || (!unknown && catalogRefresh === "reading");
+  const action = unknown ? "查看扫描状态" : catalogRefresh ? "重试读取歌曲" : "重新扫描音乐库";
   return (
     <div
-      className={`${styles.muLibraryCard}${scanning ? ` ${styles.scanning}` : ""}${scan?.error || scanStartFailed || catalogRefresh === "failed" ? ` ${styles.problem}` : ""}`}
+      className={`${styles.muLibraryCard}${scanning ? ` ${styles.scanning}` : ""}${scan?.error || unknown || scanRequest === "rejected" || catalogRefresh === "failed" ? ` ${styles.problem}` : ""}`}
       role="status"
       aria-label="音乐库状态"
     >
@@ -289,10 +308,10 @@ function LibraryCard({
         className={`${styles.muIconButton} ${styles.small}`}
         aria-label={action}
         title={action}
-        disabled={scanning || readInProgress}
-        onClick={catalogRefresh ? onRetryCatalog : onRescan}
+        disabled={!scanReady || busy}
+        onClick={unknown ? onReadScanStatus : catalogRefresh ? onRetryCatalog : onRescan}
       >
-        {scanning || readInProgress ? <Loader2 className={styles.spin} /> : <RefreshCw />}
+        {busy ? <Loader2 className={styles.spin} /> : <RefreshCw />}
       </button>
       <button
         type="button"

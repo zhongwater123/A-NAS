@@ -1,5 +1,6 @@
-import { call, client } from "../api/client";
+import { APIError, call, client } from "../api/client";
 import type { MusicSources, MusicStatus, MusicTrack } from "../api.generated";
+import { validateMusicStatus } from "../music.validators.generated";
 
 export type {
   MusicFavorite as Favorite,
@@ -18,8 +19,24 @@ const id = encodeURIComponent;
 const track = (trackId: string) => ({ params: { path: { trackId } } });
 const playlist = (playlistId: string) => ({ params: { path: { playlistId } } });
 
-export const getMusicStatus = (signal: AbortSignal) => call(client.GET("/api/v1/music/library", { signal }));
-export const scanMusic = () => call(client.POST("/api/v1/music/library/scan"));
+function statusReceipt(
+  pending: Promise<{ data?: MusicStatus; error?: unknown; response: Response }>,
+  expected: 200 | 202,
+) {
+  return call(
+    pending.then((reply) => {
+      if (reply.response.ok && (reply.response.status !== expected || !validateMusicStatus(reply.data))) {
+        throw new APIError(reply.response.status, "malformed_response");
+      }
+      return reply;
+    }),
+  );
+}
+
+export const getMusicStatus = (signal: AbortSignal) =>
+  statusReceipt(client.GET("/api/v1/music/library", { signal }), 200);
+export const scanMusic = (signal?: AbortSignal) =>
+  statusReceipt(client.POST("/api/v1/music/library/scan", { signal }), 202);
 export const readTracks = (signal?: AbortSignal) => call(client.GET("/api/v1/music/tracks", { signal }));
 export const listTracks = () => readTracks();
 export const getLyrics = async (trackId: string) =>

@@ -1,6 +1,6 @@
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { HttpResponse } from "msw";
+import { HttpResponse, http as rawHttp } from "msw";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { setSession } from "../api/client";
@@ -177,25 +177,173 @@ describe("MusicPanel", () => {
     expect(reads).toBe(2);
   });
 
-  it("keeps indexed songs playable when starting the background scan fails", async () => {
+  it("keeps indexed songs playable and admits only one scan while its response is held", async () => {
     const user = userEvent.setup();
-    let scans = 0;
+    let scanPosts = 0;
+    let release = () => {};
+    const held = new Promise<void>((resolve) => {
+      release = resolve;
+    });
     server.use(...musicHandlers({ tracks: library }));
     server.use(
-      http.post("/api/v1/music/library/scan", ({ response }) => {
-        scans++;
-        return scans === 1 ? HttpResponse.error() : response(202).json(musicStatus(library.length));
+      http.post("/api/v1/music/library/scan", async ({ response }) => {
+        if (++scanPosts === 1) await held;
+        return response(202).json(musicStatus(library.length));
       }),
     );
     render(<MusicPanel userId="user:u1" />);
-    expect(await screen.findByText("未能开始扫描")).toBeTruthy();
-    expect(screen.queryByRole("heading", { name: "音乐库暂时打不开" })).toBeNull();
-    fireEvent.doubleClick(rowOf("晴天"));
-    await waitFor(() => expect(played.at(-1)).toContain("/api/v1/music/tracks/file%3Aa1/stream"));
-    await user.click(screen.getByRole("button", { name: "重新扫描音乐库" }));
-    expect(await screen.findByText("音乐库已是最新")).toBeTruthy();
-    expect(scans).toBe(2);
-    expect(rowOf("晴天")).toBeTruthy();
+    const card = within(screen.getByRole("status", { name: "音乐库状态" }));
+    const scanButton = () => card.getByRole("button", { name: "重新扫描音乐库" });
+    try {
+      await screen.findByText("晴天");
+      await waitFor(() => expect(scanPosts).toBe(1));
+      // Click before letting the first receipt through. The old window sent
+      // both clicks as extra POSTs even though the songs were already usable.
+      await user.click(scanButton());
+      await user.click(scanButton());
+      expect(scanPosts).toBe(1);
+      expect(scanButton()).toBeDisabled();
+      expect(card.getByText("正在请求扫描")).toBeTruthy();
+      fireEvent.doubleClick(rowOf("晴天"));
+      await waitFor(() => expect(played.at(-1)).toContain("/api/v1/music/tracks/file%3Aa1/stream"));
+      release();
+      await card.findByText("音乐库已是最新");
+      await user.click(scanButton());
+      await waitFor(() => expect(scanPosts).toBe(2));
+      await card.findByText("音乐库已是最新");
+    } finally {
+      release();
+    }
+  });
+
+  it.each(["network", "unavailable", "incomplete body", "unexpected status"] as const)(
+    "checks an unconfirmed %s scan receipt by GET before allowing an explicit new scan",
+    async (kind) => {
+      const user = userEvent.setup();
+      const calls = { scan: 0, status: 0 };
+      let release = () => {};
+      const held = new Promise<void>((resolve) => {
+        release = resolve;
+      });
+      server.use(...musicHandlers({ tracks: library }));
+      // These fixtures intentionally violate the contract, which the typed
+      // handlers used for ordinary responses would reject at compile time.
+      server.use(
+        rawHttp.post(new URL("/api/v1/music/library/scan", window.location.origin).href, () => {
+          if (++calls.scan > 1) return HttpResponse.json(musicStatus(library.length), { status: 202 });
+          switch (kind) {
+            case "network":
+              return HttpResponse.error();
+            case "unavailable":
+              return HttpResponse.json({ error: { code: "request_failed", message: "暂不可用" } }, { status: 503 });
+            case "incomplete body":
+              return HttpResponse.json({ version: 1, tracks: library.length }, { status: 202 });
+            case "unexpected status":
+              return HttpResponse.json(musicStatus(library.length), { status: 200 });
+          }
+        }),
+        rawHttp.get(new URL("/api/v1/music/library", window.location.origin).href, async () => {
+          // A malformed GET leaves the original outcome unknown, too.
+          if (++calls.status === 1) return HttpResponse.json({ version: 1 }, { status: 200 });
+          await held;
+          return HttpResponse.json(musicStatus(library.length));
+        }),
+      );
+      render(<MusicPanel userId="user:u1" />);
+      const card = within(screen.getByRole("status", { name: "音乐库状态" }));
+      const checkButton = () => card.getByRole("button", { name: "查看扫描状态" });
+      try {
+        await card.findByText("未收到扫描确认");
+        expect(calls).toEqual({ scan: 1, status: 0 });
+        expect(rowOf("晴天")).toBeTruthy();
+        expect(card.queryByRole("button", { name: "重新扫描音乐库" })).toBeNull();
+        await user.click(checkButton());
+        await card.findByText("暂未读到扫描状态");
+        await user.click(checkButton());
+        await card.findByText("正在读取扫描状态");
+        await waitFor(() => expect(calls).toEqual({ scan: 1, status: 2 }));
+        await user.click(checkButton());
+        expect(checkButton()).toBeDisabled();
+        expect(calls).toEqual({ scan: 1, status: 2 });
+
+        release();
+        await card.findByText("当前未在扫描");
+        expect(card.queryByText("音乐库已是最新")).toBeNull();
+        expect(calls).toEqual({ scan: 1, status: 2 });
+        await user.click(card.getByRole("button", { name: "重新扫描音乐库" }));
+        await card.findByText("音乐库已是最新");
+        expect(calls).toEqual({ scan: 2, status: 2 });
+      } finally {
+        release();
+      }
+    },
+  );
+
+  it("admits the saved sources' scan while the old receipt is held and ignores the older reply", async () => {
+    const user = userEvent.setup();
+    let scans = 0;
+    let saves = 0;
+    let reads = 0;
+    let releaseFirst = () => {};
+    let releaseSecond = () => {};
+    let firstReplied = () => {};
+    const first = new Promise<void>((resolve) => {
+      releaseFirst = resolve;
+    });
+    const second = new Promise<void>((resolve) => {
+      releaseSecond = resolve;
+    });
+    const firstReply = new Promise<void>((resolve) => {
+      firstReplied = resolve;
+    });
+    const newTrack = track("file:new-source", { title: "新来源的歌曲" });
+    server.use(...musicHandlers({ tracks: library }));
+    server.use(
+      http.post("/api/v1/music/library/scan", async ({ response }) => {
+        if (++scans === 1) {
+          await first;
+          firstReplied();
+          return response(202).json(musicStatus(99, { scan: { state: "scanning", done: 42, total: 99 } }));
+        }
+        await second;
+        return response(202).json(musicStatus(1, { version: 2 }));
+      }),
+      http.put("/api/v1/music/sources", ({ response }) => {
+        saves++;
+        return response(200).json({ custom: false, items: [] });
+      }),
+      http.get("/api/v1/music/tracks", ({ response }) => {
+        const initial = ++reads === 1;
+        return response(200).json({ version: initial ? 1 : 2, items: initial ? library : [newTrack] });
+      }),
+    );
+    render(<MusicPanel userId="user:u1" />);
+    const card = within(screen.getByRole("status", { name: "音乐库状态" }));
+    try {
+      await screen.findByText("晴天");
+      await waitFor(() => expect(scans).toBe(1));
+      await user.click(card.getByRole("button", { name: "音乐文件夹" }));
+      const dialog = within(screen.getByRole("dialog", { name: "音乐文件夹" }));
+      await user.click(dialog.getByRole("button", { name: "保存并重新整理" }));
+      await waitFor(() => expect(scans).toBe(2));
+      expect(saves).toBe(1);
+
+      await act(async () => {
+        releaseFirst();
+        await firstReply;
+      });
+      expect(card.getByText("正在请求扫描")).toBeTruthy();
+      expect(card.queryByText("42 / 99")).toBeNull();
+      expect(card.getByRole("button", { name: "重新扫描音乐库" })).toBeDisabled();
+      releaseSecond();
+      await card.findByText("音乐库已是最新");
+      expect(await screen.findByText(newTrack.title)).toBeTruthy();
+      expect(screen.queryByText("晴天")).toBeNull();
+      expect(scans).toBe(2);
+    } finally {
+      releaseFirst();
+      releaseSecond();
+    }
   });
 
   it.each(["playable", "empty"] as const)(
@@ -340,13 +488,17 @@ describe("MusicPanel", () => {
     }
   });
 
-  it("does not show endless scanning when the library is empty and the scan never started", async () => {
+  it("does not show endless scanning or offer a second POST when the empty library's receipt is unknown", async () => {
     server.use(...musicHandlers({ tracks: [] }));
     server.use(http.post("/api/v1/music/library/scan", () => HttpResponse.error()));
+    const user = userEvent.setup();
     render(<MusicPanel userId="user:u1" />);
-    expect(await screen.findByRole("button", { name: "重新扫描" })).toBeTruthy();
+    expect(await screen.findByRole("heading", { name: "尚未确认扫描请求" })).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "重新扫描" })).toBeNull();
     expect(screen.queryByRole("heading", { name: "正在整理你的音乐" })).toBeNull();
     expect(screen.queryByRole("heading", { name: "音乐库暂时打不开" })).toBeNull();
+    await user.click(screen.getByRole("button", { name: "查看扫描状态" }));
+    expect(await screen.findByRole("button", { name: "重新扫描" })).toBeTruthy();
   });
 
   it("says the lyrics are loading until they arrive", async () => {
