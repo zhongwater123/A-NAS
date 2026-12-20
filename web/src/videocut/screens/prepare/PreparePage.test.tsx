@@ -112,9 +112,8 @@ async function openWork(project: Project, poll = 30) {
 }
 
 const frames = () => [...screen.getByRole("region", { name: "按天概览" }).querySelectorAll("img")];
-const start = () => screen.getByRole("button", { name: "开始生成" });
+const start = () => screen.getByRole("button", { name: /^(开始 AI 剪辑|素材导入中…|等待继续导入)$/ });
 const box = (name: string) => screen.getByRole("checkbox", { name: `勾选 ${name}` });
-const star = (name: string) => screen.getByRole("button", { name: `星标 ${name}` });
 
 function occupyUploadSlot() {
   const { project } = fake.create("create:other", [
@@ -176,10 +175,20 @@ describe("the prepare page's files", () => {
     reading.held.add("b.mov");
     await prepare(["a.mov", "b.mov"]);
     expect(start()).toBeDisabled();
+    expect(start()).toHaveTextContent("素材导入中…");
+    expect(box("b.mov")).toBeDisabled();
+    expect(box("b.mov")).not.toBeChecked();
+    expect(screen.getByText("已选 1 / 1")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "横屏 1" })).toBeInTheDocument();
+    await userEvent.click(screen.getByRole("button", { name: "取消全选" }));
+    await waitFor(() => expect(box("a.mov")).not.toBeChecked());
     expect(screen.getByText(/导入1\/2/)).toBeInTheDocument();
     for (const go of reading.waiting.splice(0)) go();
     expect(await screen.findByText("导入完成·2段")).toBeInTheDocument();
     await waitFor(() => expect(start()).toBeEnabled());
+    expect(screen.getByText("已选 1 / 2")).toBeInTheDocument();
+    expect(box("b.mov")).toBeChecked();
+    expect(box("a.mov")).not.toBeChecked();
   });
 
   it("deselects files it could not read, and selects one again once a retry reads it (读取失败后重试)", async () => {
@@ -187,9 +196,7 @@ describe("the prepare page's files", () => {
     reading.broken.add("bad-2.mov");
     await prepare(["a.mov", "bad-1.mov", "bad-2.mov"]);
     await screen.findByText("2段导入失败");
-    expect(box("bad-1.mov")).not.toBeChecked();
-    expect(box("bad-1.mov")).toBeDisabled();
-    expect(star("bad-1.mov")).toBeDisabled();
+    expect(screen.queryByRole("checkbox", { name: "勾选 bad-1.mov" })).toBeNull();
     // The others go on: 开始生成 is open without them.
     expect(start()).toBeEnabled();
     reading.broken.delete("bad-1.mov");
@@ -200,7 +207,7 @@ describe("the prepare page's files", () => {
     // One toast for the files read again in vain (PRD A.3, #952 P2-2).
     expect(await screen.findByText("重试失败的1段")).toBeInTheDocument();
     await waitFor(() => expect(box("bad-1.mov")).toBeChecked());
-    expect(box("bad-2.mov")).not.toBeChecked();
+    expect(screen.queryByRole("checkbox", { name: "勾选 bad-2.mov" })).toBeNull();
     expect(screen.queryByText(/无法读取/)).toBeNull();
   });
 
@@ -212,92 +219,44 @@ describe("the prepare page's files", () => {
     expect(start()).toBeDisabled();
   });
 
-  // #952 P2-3: the last file selected cannot be left out, alone or with its day.
-  it("keeps the last file selected, and says 至少保留1段 (PRD A.3)", async () => {
-    const project = await prepare(["a.mov", "b.mov"]);
-    await waitFor(() => expect(box("b.mov")).toBeChecked());
+  it("allows clearing the last clip and blocks generation until one is selected", async () => {
+    const project = await prepare(["a.mov"]);
     await userEvent.click(box("a.mov"));
     await waitFor(() => expect(fake.project(project.id).files[0].selected).toBe(false));
-    await userEvent.click(box("b.mov"));
-    expect(await screen.findByText("至少保留1段")).toBeInTheDocument();
-    expect(box("b.mov")).toBeChecked();
-    expect(fake.project(project.id).files[1].selected).toBe(true);
-    expect(start()).toBeEnabled();
+    expect(screen.getByText("已选 0 / 1")).toBeInTheDocument();
+    expect(start()).toBeDisabled();
+    await userEvent.click(screen.getByRole("button", { name: "全选" }));
+    await waitFor(() => expect(start()).toBeEnabled());
   });
 
-  it("keeps the last day selected, and says 至少保留1段 (PRD A.3)", async () => {
-    const project = await prepare(["a.mov", "b.mov"]);
-    await waitFor(() => expect(box("b.mov")).toBeChecked());
-    // Both are of 11-02: the whole day is every file selected.
-    await userEvent.click(screen.getByRole("checkbox", { name: /^勾选 11-02/ }));
-    expect(await screen.findByText("至少保留1段")).toBeInTheDocument();
-    expect(box("a.mov")).toBeChecked();
-    expect(box("b.mov")).toBeChecked();
+  it("previews only the brushed clips, rolls back on Escape and saves one change on release", async () => {
+    const project = await prepare(["a.mov", "b.mov", "c.mov", "d.mov"]);
+    await waitFor(() => expect(box("d.mov")).toBeChecked());
+    const checkboxes = ["a.mov", "b.mov", "c.mov", "d.mov"].map(box);
+    const area = checkboxes[0].closest("section")?.lastElementChild as HTMLElement;
+    vi.spyOn(area, "getBoundingClientRect").mockReturnValue(new DOMRect(0, 0, 500, 400));
+    for (const [i, input] of checkboxes.entries())
+      vi.spyOn(input, "getBoundingClientRect").mockReturnValue(new DOMRect(i * 100, i === 1 ? 200 : 100, 90, 60));
+    const pointer = { pointerId: 1, pointerType: "mouse", isPrimary: true, button: 0, buttons: 1, clientY: 130 };
+    const drag = () => {
+      fireEvent.pointerDown(checkboxes[0], { ...pointer, clientX: 20 });
+      fireEvent.pointerMove(window, { ...pointer, clientX: 330 });
+      fireEvent.pointerMove(window, { ...pointer, clientX: 30 });
+    };
+    drag();
+    expect(screen.getByText("已选 1 / 4")).toBeInTheDocument();
+    expect(checkboxes[1]).toBeChecked();
+    fireEvent.keyDown(window, { key: "Escape" });
+    expect(screen.getByText("已选 4 / 4")).toBeInTheDocument();
     expect(fake.project(project.id).files.every((file) => file.selected)).toBe(true);
-    expect(start()).toBeEnabled();
-  });
-
-  it("selects a file it stars, and refuses a sixth star (星标自动勾选与上限)", async () => {
-    const names = ["a.mov", "b.mov", "c.mov", "d.mov", "e.mov", "f.mov", "g.mov"];
-    await prepare(names);
-    await waitFor(() => expect(box("g.mov")).toBeChecked());
-    await userEvent.click(box("e.mov"));
-    await waitFor(() => expect(box("e.mov")).not.toBeChecked());
-    for (const name of ["a.mov", "b.mov", "c.mov", "d.mov"]) {
-      await userEvent.click(star(name));
-      await waitFor(() => expect(star(name)).toHaveAttribute("aria-pressed", "true"));
-    }
-    await userEvent.click(star("e.mov"));
-    await waitFor(() => expect(star("e.mov")).toHaveAttribute("aria-pressed", "true"));
-    expect(box("e.mov")).toBeChecked();
-    await userEvent.click(star("f.mov"));
-    expect(await screen.findByText("最多星标5段")).toBeInTheDocument();
-    expect(star("f.mov")).toHaveAttribute("aria-pressed", "false");
-  });
-
-  // #952 P2-1.
-  it("says what a star does, and when it goes (PRD A.3)", async () => {
-    await prepare(["a.mov", "b.mov"]);
-    await waitFor(() => expect(box("a.mov")).toBeChecked());
-    await userEvent.click(star("a.mov"));
-    expect(await screen.findByText("已星标，生成时一定保留（1/5）")).toBeInTheDocument();
-    await userEvent.click(star("b.mov"));
-    expect(await screen.findByText("已星标，生成时一定保留（2/5）")).toBeInTheDocument();
-    await userEvent.click(star("a.mov"));
-    expect(await screen.findByText("已取消星标")).toBeInTheDocument();
-    expect(star("a.mov")).toHaveAttribute("aria-pressed", "false");
-  });
-
-  // #980 review: N is the stars as saved, for two clicked before the first
-  // is answered too.
-  it("counts the stars as saved when two are clicked before the first is answered", async () => {
-    await prepare(["a.mov", "b.mov"]);
-    await waitFor(() => expect(box("a.mov")).toBeChecked());
-    const held: (() => void)[] = [];
-    server.use(
-      http.patch("/api/v1/videocut/projects/{projectId}/selection", async () => {
-        await new Promise<void>((go) => held.push(go));
-        return undefined;
-      }),
+    const save = vi.spyOn(fake, "select");
+    drag();
+    fireEvent.pointerUp(window, { ...pointer, clientX: 30, buttons: 0 });
+    fireEvent.click(checkboxes[0], { detail: 1 });
+    await waitFor(() =>
+      expect(fake.project(project.id).files.map((file) => file.selected)).toEqual([false, true, false, false]),
     );
-    await userEvent.click(star("a.mov"));
-    await userEvent.click(star("b.mov"));
-    await waitFor(() => expect(held).toHaveLength(1));
-    held.shift()?.();
-    expect(await screen.findByText("已星标，生成时一定保留（1/5）")).toBeInTheDocument();
-    await waitFor(() => expect(held).toHaveLength(1));
-    held.shift()?.();
-    expect(await screen.findByText("已星标，生成时一定保留（2/5）")).toBeInTheDocument();
-  });
-
-  it("unstars a starred file left out", async () => {
-    await prepare(["a.mov", "b.mov"]);
-    await waitFor(() => expect(box("a.mov")).toBeChecked());
-    await userEvent.click(star("a.mov"));
-    await waitFor(() => expect(star("a.mov")).toHaveAttribute("aria-pressed", "true"));
-    await userEvent.click(box("a.mov"));
-    await waitFor(() => expect(box("a.mov")).not.toBeChecked());
-    expect(star("a.mov")).toHaveAttribute("aria-pressed", "false");
+    expect(save).toHaveBeenCalledOnce();
   });
 
   it("moves the preview's line only while there is a picture (Chrome 解不出 HEVC 时进度线不走)", async () => {
@@ -309,7 +268,7 @@ describe("the prepare page's files", () => {
       expect(img).not.toBeNull();
       return img as HTMLImageElement;
     });
-    fireEvent.mouseEnter(frame.parentElement as HTMLElement);
+    fireEvent.pointerEnter(box("a.mov"), { pointerType: "mouse" });
     const player = await waitFor(
       () => {
         const found = frame.parentElement?.querySelector("video");
@@ -331,6 +290,10 @@ describe("the prepare page's files", () => {
     expect(line.style.width).toBe("0%");
     play(1920);
     await waitFor(() => expect(line.style.width).toBe("50%"));
+    expect(screen.getByText("预览中")).toBeInTheDocument();
+    fireEvent.pointerLeave(box("a.mov"), { pointerType: "mouse" });
+    expect(screen.queryByText("预览中")).toBeNull();
+    expect(player).not.toBeInTheDocument();
   });
 
   it("shows every file's saved small image when a pending work is opened in a tab without its files", async () => {
@@ -388,25 +351,35 @@ describe("the prepare page's files", () => {
     await waitFor(() => expect(fake.project(draft.id).files.map((file) => file.hasThumbnail)).toEqual([true, true]));
   });
 
-  it("selects a whole day, and puts portrait files first on 竖拍", async () => {
-    await prepare(["a.mov", "v-a.mov", "b2.mov"]);
-    await waitFor(() => expect(box("b2.mov")).toBeChecked());
-    const dayBox = screen.getByRole("checkbox", { name: /^勾选 11-02/ });
-    await userEvent.click(dayBox);
-    await waitFor(() => expect(box("a.mov")).not.toBeChecked());
+  it("filters ready files by orientation and selects within that filter only", async () => {
+    const project = await prepare(["a.mov", "v-a.mov", "b2.mov"]);
+    expect(await screen.findByText("已选 3 / 3")).toBeInTheDocument();
+    expect(screen.getByText("11月2日 周一")).toBeInTheDocument();
+    await userEvent.click(screen.getByRole("button", { name: "竖屏 1" }));
+    expect(screen.queryByRole("checkbox", { name: "勾选 a.mov" })).toBeNull();
+    expect(screen.queryByText("11月3日 周二")).toBeNull();
+    await userEvent.click(screen.getByRole("button", { name: "取消全选" }));
+    await waitFor(() =>
+      expect(fake.project(project.id).files.map((file) => file.selected)).toEqual([true, false, true]),
+    );
+    expect(screen.getByText("已选 2 / 3")).toBeInTheDocument();
+    await userEvent.click(screen.getByRole("button", { name: "全部 3" }));
+    expect(box("a.mov")).toBeChecked();
     expect(box("v-a.mov")).not.toBeChecked();
     expect(box("b2.mov")).toBeChecked();
-    expect(screen.getByText("已排除·2段")).toBeInTheDocument();
-    await userEvent.click(screen.getByRole("button", { name: "竖拍1" }));
-    // #952 P2-1.
-    expect(await screen.findByText("竖拍已排到每天前面，另一类压暗")).toBeInTheDocument();
-    const day = dayBox.closest("div")?.parentElement as HTMLElement;
-    const order = within(day)
-      .getAllByRole("checkbox", { name: /^勾选 .*\.mov$/ })
-      .map((input) => input.getAttribute("aria-label"));
-    expect(order).toEqual(["勾选 v-a.mov", "勾选 a.mov"]);
-    await userEvent.click(screen.getByRole("button", { name: "横拍2" }));
-    expect(await screen.findByText("横拍已排到每天前面，另一类压暗")).toBeInTheDocument();
+  });
+
+  it("keeps square and unknown clips in 全部 only", async () => {
+    const project = openDraft(["square.mov", "unknown.mov"]);
+    project.files[0].width = project.files[0].height;
+    delete project.files[1].width;
+    delete project.files[1].takenAt;
+    await openWork(project);
+    expect(screen.getByText("拍摄时间未知")).toBeInTheDocument();
+    await userEvent.click(screen.getByRole("button", { name: "横屏 0" }));
+    expect(screen.getByText("没有符合条件的素材，试试「全部」")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "全选" })).toBeDisabled();
+    expect(screen.getByText("已选 2 / 2")).toBeInTheDocument();
   });
 
   // #952 P2-1: once read, the files 添加素材 took are said with their days.
@@ -495,7 +468,7 @@ describe("the prepare page's files", () => {
     const line = (await screen.findByText("1段导入失败")).parentElement as HTMLElement;
     reading.broken.delete("bad-1.mov");
     reading.held.add("bad-1.mov");
-    const [, onFrame] = screen.getAllByRole("button", { name: "重试" });
+    const onFrame = screen.getByRole("button", { name: "重试" });
     await userEvent.click(onFrame);
     await waitFor(() => expect(screen.queryByRole("button", { name: "重试" })).toBeNull());
     expect(within(line).queryByRole("button", { name: "重新选择文件" })).toBeNull();
@@ -677,10 +650,11 @@ describe("the prepare page's files", () => {
 
   it("continues with uploaded, reselected and new files, marking only the missing original", async () => {
     const project = await prepare(["a.mov", "b.mov", "c.mov", "unselected.mov"]);
-    await userEvent.click(star("b.mov"));
-    await waitFor(() => expect(star("b.mov")).toHaveAttribute("aria-pressed", "true"));
-    await userEvent.click(star("c.mov"));
-    await waitFor(() => expect(star("c.mov")).toHaveAttribute("aria-pressed", "true"));
+    // Legacy projects can still contain stars from the previous editor.
+    fake.select(
+      project.id,
+      project.files.slice(1, 3).map((file) => ({ fileId: file.id, starred: true })),
+    );
     await userEvent.click(box("unselected.mov"));
     await waitFor(() => expect(box("unselected.mov")).not.toBeChecked());
     fake.generate(project.id, "g");

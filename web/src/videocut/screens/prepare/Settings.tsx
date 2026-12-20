@@ -1,143 +1,87 @@
-// 生成设置 (M4-1 to M4-4): the song, the aspect, the film's length and the
-// style, each saved as it changes (useSettings). Once generating was asked
-// for they are the snapshot and read only.
-import { Dialog } from "radix-ui";
-import { type ReactNode, useEffect, useEffectEvent, useRef, useState } from "react";
+import { type KeyboardEvent, useEffect, useRef, useState } from "react";
 
-import { chooseFiles } from "../../../lib/pickedFiles";
 import type { Catalog, Project } from "../../api/client";
 import { useCatalog, useSettings } from "../../app/features";
 import { lastSongOf, rememberSong } from "../../app/lastSong";
 import { projectSongURL, songAudioURL } from "../../app/media";
-import { usePreview } from "../../app/resources";
+import { releaseMedia, usePreview } from "../../app/resources";
 import { editable } from "../../lib/pages";
 import { clock } from "../../lib/time";
 import { messages } from "../../ui/messages";
 import { useToast } from "../../ui/Toast";
-import venus from "../../ui/venus.module.css";
-import { useWindowRoot } from "../../ui/windowRoot";
 import styles from "./prepare.module.css";
 
-type Song = Catalog["songs"][number];
-
-const SONG_FORMATS = /\.(mp3|m4a|wav)$/i;
-const HIGHLIGHT_SECONDS = 15;
-
-// How a row is being listened to (M4-1, A.1): 试听 plays the 15-second
-// highlight and offers 听整首; once it is over only 听整首 stays; 听整首
-// plays the whole song, 播放中, with 停止. Another row puts this one back.
-// Before analysis, 试听 plays from the start until stopped or ended (用户 12-11).
-type Listening = { id: string; mode: "highlight" | "heard" | "whole" | "fromStart" };
-
-// Listenable is a row's song to listen to: a song of the catalog, or the
-// project's imported one, whose highlight follows the same rule (M4-1).
-type Listenable = { id: string; url: string; highlightStart?: number };
-
-const ofCatalog = (song: Song): Listenable => ({
-  id: song.id,
-  url: songAudioURL(song.id),
-  highlightStart: song.highlightStart,
-});
-
-// IMPORTED_ROW starts the imported song's row id, as a builtin's never does.
-const IMPORTED_ROW = "imported:";
-
-// RETRY_AFTER is how long the page waits to choose a song again for an
-// unusable one, when choosing failed.
+type Song = Pick<Catalog["songs"][number], "id" | "mood" | "duration" | "title"> & {
+  highlightStart?: number;
+  url: string;
+};
+type Mode = "highlight" | "whole";
+const SAMPLE_SECONDS = 8;
 const RETRY_AFTER = 10_000;
+const COVER_ORDER = [1, 4, 8, 2, 5, 7, 6, 9, 3];
 
-// useListen plays one song at a time on the page's song preview. It shows
-// no progress, only the row's words. imported is the imported song's row,
-// while there is one.
-function useListen(imported?: string) {
-  const player = usePreview("song");
-  const audio = useRef<HTMLAudioElement>(null);
-  const timer = useRef<ReturnType<typeof setTimeout>>(undefined);
-  // The highlight waiting to start: its 15 seconds count from when it
-  // plays, not from the click, so a slow load does not cut it short.
-  const waiting = useRef<string>(undefined);
-  // Each start's turn: a song that cannot be played, as when its file is
-  // gone, puts its row back, unless it was stopped or another start came since.
-  const turn = useRef(0);
-  const [listening, setListening] = useState<Listening>();
-  useEffect(() => () => clearTimeout(timer.current), []);
-  const stop = () => {
-    turn.current += 1;
-    clearTimeout(timer.current);
-    waiting.current = undefined;
-    player.stop();
-    setListening(undefined);
-  };
-  // An imported song's row that goes while it plays, as when the song is
-  // found unusable or another is imported, stops the sound: no row is left
-  // to stop it (交叉评审 #1076).
-  const rowGone = useEffectEvent(() => {
-    if (!listening?.id.startsWith(IMPORTED_ROW) || listening.id === imported) return;
-    stop();
-  });
-  // Deferred: stop sets state, which an effect may not do as it runs
-  // (react-hooks set-state-in-effect, 交叉评审 #1076).
-  useEffect(() => {
-    let active = true;
-    queueMicrotask(() => {
-      if (active) rowGone();
-    });
-    return () => {
-      active = false;
-    };
-  }, [imported]);
-  const start = (song: Listenable, mode: "highlight" | "whole" | "fromStart") => {
-    const element = audio.current;
-    if (!element) return;
-    clearTimeout(timer.current);
-    waiting.current = mode === "highlight" ? song.id : undefined;
-    element.src = song.url;
-    element.currentTime = mode === "highlight" ? (song.highlightStart ?? 0) : 0;
-    const mine = ++turn.current;
-    void player.play(element).then((played) => {
-      if (!played && turn.current === mine) stop();
-    });
-    setListening({ id: song.id, mode });
-  };
-  const playing = () => {
-    const id = waiting.current;
-    if (id === undefined) return;
-    waiting.current = undefined;
-    timer.current = setTimeout(() => {
-      player.stop();
-      setListening({ id, mode: "heard" });
-    }, HIGHLIGHT_SECONDS * 1000);
-  };
-  // 试听 again while it plays stops it.
-  const preview = (song: Listenable) => {
-    if (listening?.id === song.id && (listening.mode === "highlight" || listening.mode === "fromStart")) {
-      stop();
-      return;
-    }
-    start(song, song.highlightStart === undefined ? "fromStart" : "highlight");
-  };
-  const whole = (song: Listenable) => start(song, "whole");
-  const of = (song: Listenable) => (listening?.id === song.id ? listening.mode : undefined);
-  // An error, while loading or later, puts the row back too.
-  const element = <audio ref={audio} onPlaying={playing} onEnded={stop} onError={stop} hidden />;
-  return { preview, whole, stop, of, element };
+export function sampleStart(song: Pick<Song, "duration" | "highlightStart">) {
+  return song.duration <= SAMPLE_SECONDS ? 0 : (song.highlightStart ?? (song.duration - SAMPLE_SECONDS) / 2);
 }
 
-/**
- * 配乐 (M4-1): three fixed songs, 音乐库 for the rest by mood, and 导入音乐.
- * 成片长度 (M4-3), read only, rides on its label row: the prototype has no
- * group for it.
- */
-export function MusicPicker({ work }: { work: Project }) {
+// Each click owns its media element. A late rejection or ended event from
+// the previous play can never clear the new row or show a spurious toast.
+function useListen() {
+  const player = usePreview("song");
+  const toast = useToast();
+  const active = useRef<HTMLAudioElement | null>(null);
+  const [listening, setListening] = useState<{ id: string; mode: Mode }>();
+  useEffect(
+    () => () => {
+      const previous = active.current;
+      active.current = null;
+      if (previous) releaseMedia(previous);
+    },
+    [],
+  );
+  const stop = () => {
+    const previous = active.current;
+    active.current = null;
+    player.stop();
+    if (previous) releaseMedia(previous);
+    setListening(undefined);
+  };
+  const toggle = (song: Song, mode: Mode) => {
+    stop();
+    if (listening?.id === song.id && listening.mode === mode) return;
+    const audio = new Audio(song.url);
+    active.current = audio;
+    const start = mode === "highlight" ? sampleStart(song) : 0;
+    audio.currentTime = start;
+    const fail = () => {
+      if (active.current !== audio) return;
+      stop();
+      toast(messages.previewSongFailed);
+    };
+    audio.onerror = fail;
+    audio.onended = () => {
+      if (active.current === audio) stop();
+    };
+    // Media time excludes loading and rebuffering.
+    if (mode === "highlight")
+      audio.ontimeupdate = () => {
+        if (active.current === audio && audio.currentTime >= start + SAMPLE_SECONDS) stop();
+      };
+    setListening({ id: song.id, mode });
+    void player.play(audio).then((ok) => {
+      if (!ok) fail();
+    });
+  };
+  return { listening, toggle, stop };
+}
+
+// Existing projects may still have imported songs. Keep their selected
+// song available until another one is chosen, with no new upload entry.
+export function MusicPicker({ work, locked }: { work: Project; locked: boolean }) {
   const catalog = useCatalog().data;
   const settings = useSettings(work.id);
   const toast = useToast();
   const song = work.settings.song;
-  const importedRow = song?.source === "imported" ? `${IMPORTED_ROW}${song.id}` : undefined;
-  const listen = useListen(importedRow);
-  const [library, setLibrary] = useState(false);
-  // Before generating every setting changes; after, none does: an imported
-  // song found unusable then is replaced by the server (song.replaced).
   const before = editable(work.state);
   // The last catalog song the project had ready, kept on this device
   // (app/lastSong.ts), so a reload or a window opened again keeps it: an
@@ -174,239 +118,148 @@ export function MusicPicker({ work }: { work: Project }) {
     });
   }, [work.id, song?.id, song?.source, song?.status, before, catalog, toast, set, retry]);
 
-  // 配乐 and the film's length, shown before the catalog is in too: the
-  // length is the work's own (交叉评审).
-  const head = (
-    <div className={styles.groupHead}>
-      <h3>{messages.music}</h3>
-      <small>
-        {work.settings.filmDuration
-          ? messages.filmLength(clock(work.settings.filmDuration))
-          : messages.filmLengthPending}
-      </small>
-    </div>
-  );
-  if (!catalog)
-    return (
-      <section className={styles.setting} aria-label={messages.music}>
-        {head}
-      </section>
-    );
-  const pinned = catalog.songs.filter((s) => s.pinned);
-  const chosenBuiltin = song?.source === "builtin" ? catalog.songs.find((s) => s.id === song.id) : undefined;
-  const extra = chosenBuiltin && !chosenBuiltin.pinned ? chosenBuiltin : undefined;
-  const choose = (chosen: Song) => {
-    setLibrary(false);
-    void settings.set({ builtinSong: chosen.id }).then((ok) => {
-      if (ok) toast(messages.chosenSong(chosen.title));
-    });
-  };
-  const importMusic = () =>
-    chooseFiles({ accept: "audio/mpeg,audio/mp4,audio/wav,.mp3,.m4a,.wav", multiple: false }, ([file]) => {
-      if (!file) return;
-      if (!SONG_FORMATS.test(file.name)) return toast(messages.songFormat);
-      // The song playing goes with the row it had.
-      listen.stop();
-      // The same file again is the same song: found unusable, it is said again.
-      told.current = undefined;
-      tried.current = undefined;
-      void settings.importSong(file);
-    });
-  const row = (item: Song) => (
-    <SongRow
-      key={item.id}
-      song={ofCatalog(item)}
-      title={item.title}
-      tag={item.mood}
-      length={clock(item.duration)}
-      chosen={song?.source === "builtin" && song.id === item.id}
-      disabled={!before}
-      listen={listen}
-      onChoose={() => choose(item)}
-    />
-  );
+  const songs: Song[] = (catalog?.songs.slice(0, 9) ?? []).map((item) => ({ ...item, url: songAudioURL(item.id) }));
+  if (song && !songs.some((item) => item.id === song.id)) {
+    const legacy = catalog?.songs.find((item) => item.id === song.id);
+    if (legacy) songs.splice(8, 1, { ...legacy, url: songAudioURL(legacy.id) });
+    else if (song.source === "imported")
+      songs.splice(8, 1, {
+        ...song,
+        duration: song.duration ?? 0,
+        mood: messages.importedSong,
+        url: projectSongURL(work.id),
+      });
+  }
   return (
-    <section className={styles.setting} aria-label={messages.music}>
-      {head}
-      {listen.element}
-      <div role="radiogroup" aria-label={messages.music} className={styles.songs}>
-        {pinned.map((item) => row(item))}
-        {extra && row(extra)}
-        {song?.source === "imported" && (
-          <SongRow
-            // Heard as soon as it is imported (用户 12-11): from its start
-            // while it is analysed, from its highlight once allin1 finds it.
-            song={{ id: importedRow ?? "", url: projectSongURL(work.id), highlightStart: song.highlightStart }}
-            title={song.title}
-            tag={messages.importedSong}
-            note={
-              song.status === "analysing"
-                ? messages.analysingBeats
-                : song.status === "unusable"
-                  ? messages.unusableSong
-                  : undefined
-            }
-            length={clock(song.duration ?? 0)}
-            chosen
-            disabled={!before}
-            listen={listen}
-          />
-        )}
-      </div>
-      {before && (
-        <div className={styles.settingActions}>
-          <button type="button" className={styles.ghost} onClick={() => setLibrary(true)}>
-            {messages.library}
-          </button>
-          <button type="button" className={styles.ghost} onClick={importMusic}>
-            {messages.importMusic}
-          </button>
-        </div>
-      )}
-      {library && (
-        <Library songs={catalog.songs} onClose={() => setLibrary(false)}>
-          {(item) => row(item)}
-        </Library>
+    <section className={styles.music} aria-label={messages.music}>
+      <h2 className={styles.settingsHead}>{messages.music}</h2>
+      {catalog && (
+        <SongList
+          key={locked ? "locked" : song?.source}
+          songs={songs}
+          selected={song?.id}
+          disabled={!before || locked}
+          choose={(id) => void set({ builtinSong: id })}
+        />
       )}
     </section>
   );
 }
 
-// SongRow is a song's row: 试听, the title to choose it by, its category,
-// what it is doing and its length. note says what an imported song is
-// waiting for.
-function SongRow({
-  song,
-  title,
-  tag,
-  note,
-  length,
-  chosen,
+function SongList({
+  songs,
+  selected,
   disabled,
-  listen,
-  onChoose,
+  choose,
 }: {
-  song: Listenable;
-  title: string;
-  tag: string;
-  note?: string;
-  length: string;
-  chosen: boolean;
+  songs: Song[];
+  selected?: string;
   disabled: boolean;
-  listen: ReturnType<typeof useListen>;
-  onChoose?: () => void;
+  choose: (id: string) => void;
 }) {
-  const mode = listen.of(song);
-  const previewing = mode === "highlight" || mode === "fromStart";
+  const listen = useListen();
+  const list = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    const box = list.current;
+    const row = box?.querySelector<HTMLElement>("[data-chosen]");
+    if (!box || !row) return;
+    const bottom = row.offsetTop + row.offsetHeight;
+    if (row.offsetTop < box.scrollTop) box.scrollTop = row.offsetTop;
+    else if (bottom > box.scrollTop + box.clientHeight) box.scrollTop = bottom - box.clientHeight;
+  }, [selected]);
+  const browse = (e: KeyboardEvent<HTMLDivElement>) => {
+    if (e.key !== "ArrowUp" && e.key !== "ArrowDown") return;
+    e.preventDefault();
+    const box = e.currentTarget;
+    const row = box.firstElementChild as HTMLElement | null;
+    if (!row) return;
+    const next = row.nextElementSibling as HTMLElement | null;
+    if (next) box.scrollTop += (e.key === "ArrowDown" ? 1 : -1) * (next.offsetTop - row.offsetTop);
+  };
   return (
-    <div className={styles.song} data-chosen={chosen || undefined}>
-      <button
-        type="button"
-        className={styles.listen}
-        aria-label={previewing ? messages.stopListening(title) : messages.listen(title)}
-        // On hover: what a click does (the prototype's title; PRD 图标按钮都有tooltip).
-        // A song not analysed yet has no highlight and plays from its start.
-        title={
-          previewing ? messages.stop : song.highlightStart === undefined ? messages.listenFromStart : messages.listenTip
-        }
-        onClick={() => listen.preview(song)}
-      >
-        {previewing ? "■" : "▶"}
-      </button>
-      <button
-        type="button"
-        role="radio"
-        aria-checked={chosen}
-        className={styles.songTitle}
-        disabled={disabled}
-        onClick={onChoose}
-      >
-        {title}
-      </button>
-      <span className={styles.tag}>{tag}</span>
-      <span className={styles.listening}>
-        {note && <span className={styles.muted}>{note}</span>}
-        {previewing && <span className={styles.muted}>{messages.listening}</span>}
-        {mode === "whole" && <span className={styles.muted}>{messages.playing}</span>}
-        {(mode === "highlight" || mode === "heard") && (
-          <button type="button" className={styles.link} title={messages.wholeTip} onClick={() => listen.whole(song)}>
-            {messages.whole}
-          </button>
-        )}
-        {mode === "whole" && (
-          <button type="button" className={styles.link} onClick={listen.stop}>
-            {messages.stop}
-          </button>
-        )}
-      </span>
-      <span className={styles.muted}>{length}</span>
+    <div
+      className={styles.songs}
+      ref={list}
+      role="radiogroup"
+      aria-label={messages.music}
+      tabIndex={0}
+      onKeyDown={browse}
+    >
+      {songs.map((item, i) => {
+        const chosen = item.id === selected;
+        return (
+          <div className={styles.song} key={item.id} data-chosen={chosen || undefined}>
+            <button
+              type="button"
+              aria-label={item.title}
+              role="radio"
+              aria-checked={chosen}
+              className={styles.songTitle}
+              disabled={disabled}
+              onClick={() => {
+                if (listen.listening?.id !== item.id) listen.stop();
+                if (!chosen) choose(item.id);
+              }}
+            >
+              <img alt="" src={`/venus/cover-${COVER_ORDER[i]}.webp`} />
+              <span>
+                {item.title}
+                <small>
+                  {item.mood} · {clock(Math.round(item.duration)).padStart(5, "0")}
+                </small>
+              </span>
+            </button>
+            {(["highlight", "whole"] as const).map((mode) => (
+              <button
+                key={mode}
+                type="button"
+                className={styles.listen}
+                aria-pressed={listen.listening?.id === item.id && listen.listening.mode === mode}
+                title={mode === "highlight" ? messages.listenTip : messages.wholeTip}
+                aria-label={mode === "highlight" ? messages.listen(item.title) : messages.listenWhole(item.title)}
+                onClick={() => listen.toggle(item, mode)}
+              >
+                {mode === "highlight" ? messages.highlightLabel : messages.whole}
+              </button>
+            ))}
+          </div>
+        );
+      })}
     </div>
   );
 }
 
-// Library is 音乐库: every song of the catalog, grouped by mood.
-function Library({
-  songs,
-  onClose,
-  children,
-}: {
-  songs: Song[];
-  onClose: () => void;
-  children: (song: Song) => ReactNode;
-}) {
-  const container = useWindowRoot();
-  // The five categories in their order; one without songs is left out.
-  const moods = messages.moods.filter((mood) => songs.some((song) => song.mood === mood));
-  return (
-    <Dialog.Root
-      open
-      onOpenChange={(open) => {
-        if (!open) onClose();
-      }}
-    >
-      <Dialog.Portal container={container?.current}>
-        <Dialog.Overlay className={venus.dialogBackdrop} />
-        <Dialog.Content className={`${venus.dialog} ${styles.library}`} aria-describedby={undefined}>
-          <Dialog.Title>{messages.library}</Dialog.Title>
-          {moods.map((mood) => (
-            <section key={mood} aria-label={mood}>
-              <h4>{mood}</h4>
-              {songs.filter((song) => song.mood === mood).map(children)}
-            </section>
-          ))}
-        </Dialog.Content>
-      </Dialog.Portal>
-    </Dialog.Root>
-  );
-}
-
-/** 比例 (M4-2): by the selected files until the member chooses one. */
 export function AspectPicker({ work }: { work: Project }) {
   const catalog = useCatalog().data;
   const settings = useSettings(work.id);
-  const { aspect, aspectMode } = work.settings;
+  const { aspect, song } = work.settings;
+  const length = song?.duration ?? catalog?.songs.find((item) => item.id === song?.id)?.duration;
   return (
-    <section className={styles.setting} aria-label={messages.aspect}>
-      <div className={styles.groupHead}>
+    <>
+      <section className={styles.setting} aria-label={messages.aspect}>
         <h3>{messages.aspect}</h3>
-        <small>{aspectMode === "auto" ? messages.autoAspect : messages.manualAspect}</small>
-      </div>
-      <div role="radiogroup" aria-label={messages.aspect} className={styles.segmented}>
-        {catalog?.aspects.map((item) => (
-          <button
-            key={item.id}
-            type="button"
-            role="radio"
-            aria-checked={aspect === item.id}
-            disabled={!editable(work.state)}
-            onClick={() => void settings.set({ aspect: item.id })}
-          >
-            <span className={styles.shape} data-portrait={item.id === "9:16" || undefined} />
-            {item.label}
-          </button>
-        ))}
-      </div>
-    </section>
+        <div role="radiogroup" aria-label={messages.aspect} className={styles.segmented}>
+          {catalog?.aspects.map((item) => (
+            <button
+              key={item.id}
+              type="button"
+              role="radio"
+              aria-checked={aspect === item.id}
+              aria-label={item.label}
+              disabled={!editable(work.state)}
+              onClick={() => void settings.set({ aspect: item.id })}
+            >
+              <span className={styles.shape} data-portrait={item.id === "9:16" || undefined} />
+              {item.id}
+            </button>
+          ))}
+        </div>
+      </section>
+      <section className={styles.setting} aria-label={messages.durationLabel}>
+        <h3>{messages.durationLabel}</h3>
+        <span>{length ? messages.estimatedLength(Math.round(length)) : "—"}</span>
+      </section>
+    </>
   );
 }
 
@@ -423,9 +276,7 @@ export function StylePicker({ work }: { work: Project }) {
   const selectedStyle = catalog?.styles.some((item) => item.id === style) ? style : catalog?.defaults.style;
   return (
     <section className={styles.setting} aria-label={messages.style}>
-      <div className={styles.groupHead}>
-        <h3>{messages.style}</h3>
-      </div>
+      <h3>{messages.style}</h3>
       <div role="radiogroup" aria-label={messages.style} className={styles.chips}>
         {catalog?.styles.map((item) => (
           <button
