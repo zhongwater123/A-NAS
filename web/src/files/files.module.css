@@ -1024,12 +1024,11 @@
   position: fixed;
   inset: 0;
   z-index: 1;
+  padding: 0;
+  border: 0;
+  background: transparent;
 }
 .file-upload-menu {
-  position: absolute;
-  z-index: 2;
-  right: 0;
-  bottom: 52px;
   width: 196px;
   display: grid;
   gap: 2px;
@@ -1040,10 +1039,8 @@
   background: rgba(255, 255, 255, 0.98);
   box-shadow: 0 16px 42px rgba(24, 39, 57, 0.22);
   backdrop-filter: blur(16px);
-  transform-origin: 100% 100%;
-  animation: file-menu-in 0.2s cubic-bezier(0.22, 1, 0.36, 1);
 }
-.file-upload-menu button {
+.file-upload-menu [role="menuitem"] {
   min-height: 40px;
   display: grid;
   grid-template-columns: 30px minmax(0, 1fr);
@@ -1056,11 +1053,11 @@
   background: transparent;
   text-align: left;
 }
-.file-upload-menu button:hover {
+.file-upload-menu [role="menuitem"][data-highlighted] {
   color: #225f9c;
   background: #edf5fd;
 }
-.file-upload-menu button > svg {
+.file-upload-menu [role="menuitem"] > svg {
   width: 30px;
   height: 30px;
   padding: 7px;
@@ -1068,24 +1065,24 @@
   color: #fff;
   background: linear-gradient(160deg, #5cc8f5, #1a8fd0);
 }
-.file-upload-menu button:nth-of-type(2) > svg {
+.file-upload-menu [role="menuitem"]:nth-of-type(2) > svg {
   background: linear-gradient(160deg, #8a96ff, #4f52dd);
 }
 .file-upload-menu strong {
   display: block;
-  font-size: var(--file-font-body);
+  font-size: var(--file-font-body, 11px);
   font-weight: 650;
 }
 .file-upload-menu small {
   color: #7d8996;
-  font-size: var(--file-font-caption);
+  font-size: var(--file-font-caption, 9px);
 }
 .file-upload-menu p {
   margin: 4px 8px 2px;
   padding-top: 6px;
   border-top: 1px solid #e7ecf1;
   color: #8a96a3;
-  font-size: var(--file-font-caption);
+  font-size: var(--file-font-caption, 9px);
 }
 @keyframes file-menu-in {
   from {

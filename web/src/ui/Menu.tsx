@@ -1,5 +1,5 @@
 import { DropdownMenu } from "radix-ui";
-import { type ReactNode, useRef } from "react";
+import { type ComponentProps, type ReactNode, useRef } from "react";
 import { createPortal } from "react-dom";
 
 import styles from "./floating.module.css";
@@ -13,26 +13,38 @@ export function Menu({
   label,
   trigger,
   triggerClassName,
+  title,
   className = "",
   align = "start",
+  side = "bottom",
+  open,
+  onOpenChange,
+  onPointerDownOutside,
   children,
 }: {
   label: string;
   trigger: ReactNode;
   triggerClassName?: string;
+  title?: string;
   className?: string;
   align?: "start" | "center" | "end";
+  side?: "top" | "bottom";
+  open?: boolean;
+  onOpenChange?: (open: boolean) => void;
+  onPointerDownOutside?: ComponentProps<typeof DropdownMenu.Content>["onPointerDownOutside"];
   children: ReactNode;
 }) {
   return (
-    <DropdownMenu.Root modal={false}>
-      <DropdownMenu.Trigger className={triggerClassName} aria-label={label}>
+    <DropdownMenu.Root modal={false} open={open} onOpenChange={onOpenChange}>
+      <DropdownMenu.Trigger className={triggerClassName} aria-label={label} title={title}>
         {trigger}
       </DropdownMenu.Trigger>
       <DropdownMenu.Portal>
         <DropdownMenu.Content
           className={`${styles.floating} ${className}`}
           align={align}
+          side={side}
+          onPointerDownOutside={onPointerDownOutside}
           sideOffset={8}
           collisionPadding={12}
         >

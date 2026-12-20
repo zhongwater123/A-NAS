@@ -167,7 +167,6 @@ export function FilePanel({
   // The file the viewer shows; images and PDFs open there instead of downloading.
   const [viewingID, setViewingID] = useState("");
   const [contextMenu, setContextMenu] = useState<FileContextMenuState>();
-  const [uploadMenuOpen, setUploadMenuOpen] = useState(false);
   const [dragging, setDragging] = useState(false);
   const [stoppedRemoval, setStoppedRemoval] = useState<StoppedRemoval>();
   const removalHere =
@@ -219,18 +218,17 @@ export function FilePanel({
     if (intent) intentHandled(intent);
   }, [intent]);
   useEffect(() => {
-    if (!pendingDelete && !renaming && !viewMenuOpen && !contextMenu && !uploadMenuOpen) return;
+    if (!pendingDelete && !renaming && !viewMenuOpen && !contextMenu) return;
     const closeOnEscape = (event: KeyboardEvent) => {
-      if (event.key !== "Escape" || activity) return;
+      if (event.key !== "Escape" || event.defaultPrevented || activity) return;
       setPendingDelete(undefined);
       setRenaming(undefined);
       setViewMenuOpen(false);
       setContextMenu(undefined);
-      setUploadMenuOpen(false);
     };
     window.addEventListener("keydown", closeOnEscape);
     return () => window.removeEventListener("keydown", closeOnEscape);
-  }, [pendingDelete, renaming, viewMenuOpen, contextMenu, uploadMenuOpen, activity]);
+  }, [pendingDelete, renaming, viewMenuOpen, contextMenu, activity]);
   useEffect(() => {
     if (!contextMenu) return;
     const close = () => setContextMenu(undefined);
@@ -924,9 +922,7 @@ export function FilePanel({
           onKeyDown={keyDown}
           shellRef={listRef}
         />
-        {!viewing && spaceID && (
-          <FileUploadControl menuOpen={uploadMenuOpen} onMenuOpen={setUploadMenuOpen} onUpload={upload} />
-        )}
+        {!viewing && spaceID && <FileUploadControl onUpload={upload} />}
         {dragging && (
           <div className={`${styles.fileDropOverlay} ${viewing ? styles.refused : ""}`} aria-hidden="true">
             <div>
