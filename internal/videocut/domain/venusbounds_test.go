@@ -168,9 +168,13 @@ func TestTheStructuralCheckRefusesAFilmExportCannotRender(t *testing.T) {
 	structure, _ := bars(120, "intro", 2, "verse", 40, "chorus", 40, "outro", 4)
 	in.Music, _ = domain.VenusMusicOf(structure)
 	last := &in.Music.Parts[len(in.Music.Parts)-1]
-	end := last.Slots[len(last.Slots)-1].End
-	last.Slots = append(last.Slots, domain.VenusMusicSlot{Start: end, End: end + 4, Bars: 2})
-	last.End, in.Music.Span.End = end+4, in.Music.Span.End+4
+	// The legacy excerpt still stops before 150 seconds. Grow the film by
+	// valid two-bar slots until it crosses the Worker's whole-film limit.
+	for in.Music.Span.Seconds() <= float64(domain.MaxVenusFilmFrames)/domain.FilmRate {
+		end := last.Slots[len(last.Slots)-1].End
+		last.Slots = append(last.Slots, domain.VenusMusicSlot{Start: end, End: end + 4, Bars: 2})
+		last.End, in.Music.Span.End = end+4, in.Music.Span.End+4
+	}
 	filled, err := domain.VenusFill(in)
 	if err != nil {
 		t.Fatal(err)
