@@ -265,6 +265,42 @@ describe("snapshot management receipts", () => {
     expect(screen.queryByRole("button", { name: "核对快照列表" })).toBeNull();
     expect(browser.getByRole("button", { name: "删除" })).toBeEnabled();
   });
+  it.each([
+    { label: "incomplete HTTP 200", status: 200, partial: true },
+    { label: "full HTTP 202", status: 202, partial: false },
+  ])("does not confirm keep with $label and only checks the list", async ({ status, partial }) => {
+    serve();
+    const keptSnapshot: Snapshot = { ...nightly, origin: "manual" };
+    let writes = 0;
+    let checks = 0;
+    server.use(
+      http.post("/api/v1/snapshots/{snapshotId}/keep", ({ response }) => {
+        writes++;
+        const { id, spaceId, origin } = keptSnapshot;
+        return response.untyped(HttpResponse.json(partial ? { id, spaceId, origin } : keptSnapshot, { status }));
+      }),
+      http.get("/api/v1/spaces/{spaceId}/snapshots", ({ params, response }) => {
+        if (writes && params.spaceId === personal.id) {
+          checks++;
+          return response(200).json({ items: [keptSnapshot, manual] });
+        }
+      }),
+    );
+    const { user, browser } = await open();
+    await user.click(browser.getByRole("button", { name: "长期保留" }));
+    expect(await screen.findByText(/无法确认.*操作结果/)).toBeVisible();
+    expect(screen.queryByText(/已保留这份快照/)).toBeNull();
+    expect(writes).toBe(1);
+    expect(checks).toBe(0);
+
+    await user.click(screen.getByRole("button", { name: "核对快照列表" }));
+    expect(await screen.findByText("当前快照已标为长期保留")).toBeVisible();
+    expect(screen.queryByText(/已保留这份快照/)).toBeNull();
+    expect(writes).toBe(1);
+    expect(checks).toBe(1);
+    expect(browser.queryByRole("button", { name: "长期保留" })).toBeNull();
+  });
+
   it("does not treat an undocumented nominal success as a deletion receipt", async () => {
     serve();
     let writes = 0;

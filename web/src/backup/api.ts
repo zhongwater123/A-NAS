@@ -85,7 +85,15 @@ export const deleteSnapshot = (snapshotId: string) =>
     }),
   );
 export const keepSnapshot = (snapshotId: string) =>
-  call(client.POST("/api/v1/snapshots/{snapshotId}/keep", snapshot(snapshotId)));
+  call(
+    client.POST("/api/v1/snapshots/{snapshotId}/keep", snapshot(snapshotId)).then((result) => {
+      const { response, data } = result;
+      if (response.ok && (response.status !== 200 || !validateSnapshot(data))) {
+        throw new APIError(response.status, "malformed_response");
+      }
+      return result;
+    }),
+  );
 // listSnapshotEntries lists a snapshot's folder in 文件管理's order, so the
 // same folder reads the same in a snapshot as it does now.
 export const listSnapshotEntries = async (snapshotId: string, parentId = "") =>
