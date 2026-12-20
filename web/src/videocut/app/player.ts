@@ -278,7 +278,14 @@ export class FilmPlayer {
     this.lookAgain();
   }
 
-  /** 重试 on a shot that failed: its picture alone is loaded again, from a new address. */
+  // load() resets media time. Restore both the playhead and the excerpt offset.
+  readonly retryAudio = () => {
+    if (!this.audio || !this.film) return;
+    const at = this.store.get().playhead;
+    this.audio.load();
+    this.seek(at);
+  };
+
   readonly retryPicture = () => {
     const film = this.film;
     const shot = film ? film.shots[shotIndexAt(film.shots, this.written)] : undefined;
@@ -1171,6 +1178,7 @@ export function usePlayer(workId: string) {
     pause: player.pause,
     toggle: player.toggle,
     retryPicture: player.retryPicture,
+    retryAudio: player.retryAudio,
   };
 }
 
@@ -1203,8 +1211,9 @@ export function usePlayerMedia(workId: string) {
   // in doubt (one read failed at the network): knowing it is down is slower
   // than the shot's wait.
   const { doubtful } = useNetwork(workId);
-  // A song structure that cannot be read leaves the film at the song's start.
-  const songFrom = song.isPending ? undefined : (song.data?.from ?? 0);
+  // The first picture does not depend on the waveform. setFilm re-seeks
+  // at the current playhead if an older excerpt's offset arrives later.
+  const songFrom = song.data?.from ?? 0;
   useEffect(() => player.setWait(wait), [player, wait]);
   useEffect(() => player.setOffline(doubtful), [player, doubtful]);
   useEffect(() => {
@@ -1220,7 +1229,7 @@ export function usePlayerMedia(workId: string) {
     [player, toast],
   );
   useEffect(() => {
-    if (!timeline || songFrom === undefined) return;
+    if (!timeline) return;
     player.setFilm({ workId, shots: timeline.shots, duration: timeline.duration, songFrom });
   }, [player, workId, timeline, songFrom]);
   useEffect(() => {

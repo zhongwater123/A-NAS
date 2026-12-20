@@ -108,7 +108,11 @@ function openDraft(names: string[]): Project {
 async function openWork(project: Project, poll = 30) {
   render(<VideoCutPanel poll={poll} />);
   await userEvent.click(await screen.findByRole("button", { name: project.name }));
-  await screen.findByRole("region", { name: "按天概览" });
+  await waitFor(() =>
+    expect(
+      screen.queryByRole("region", { name: "按天概览" }) ?? screen.queryByRole("dialog", { name: "全部导入失败" }),
+    ).toBeInTheDocument(),
+  );
 }
 
 const frames = () => [...screen.getByRole("region", { name: "按天概览" }).querySelectorAll("img")];
@@ -438,12 +442,51 @@ describe("the prepare page's files", () => {
     await userEvent.click(await screen.findByRole("button", { name: "添加素材" }));
     await screen.findByText("已达 200 段上限");
   });
+  it("can replace a full failed batch without losing the draft or its settings", async () => {
+    const { project } = fake.create(
+      "full-failure",
+      Array.from({ length: 200 }, (_, i) => ({
+        name: "bad-" + i + ".mov",
+        size: 10,
+        modifiedAt: new Date(modified).toISOString(),
+        read: true,
+        readFailed: true,
+      })),
+    );
+    fake.settings(project.id, { aspect: "9:16", builtinSong: "builtin:road", style: "people" });
+    await openWork(project, 60_000);
+    const failed = await screen.findByRole("dialog", { name: "全部导入失败" });
+    const back = within(failed).getByRole("button", { name: "返回准备页" });
+    await waitFor(() => expect(back).toHaveFocus());
+    await userEvent.keyboard("{Tab}{Escape}");
+    expect(back).toHaveFocus();
+    expect(screen.queryByRole("button", { name: "添加素材" })).toBeNull();
+    const remove = vi.spyOn(fake, "removeFile");
+    await userEvent.click(back);
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    expect(remove).toHaveBeenCalledTimes(1);
+    expect(remove).toHaveBeenCalledWith(project.id, expect.any(String), true);
+    expect(screen.getByText("暂无可用素材，请添加视频后继续")).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: /个文件未导入/ })).toBeNull();
+    expect(start()).toBeDisabled();
+    picked.files = [video("bad-1.mov")];
+    await append();
+    await waitFor(() => expect(start()).toBeEnabled());
+    expect(fake.project(project.id).fileCount).toBe(1);
+    expect(fake.project(project.id).settings).toMatchObject({
+      aspect: "9:16",
+      song: { id: "builtin:road" },
+      style: "people",
+    });
+  });
   it("keeps failed details until ignored and removes only failed files", async () => {
     reading.broken.add("bad-1.mov");
-    const project = await prepare(["a.mov", "bad-1.mov"]);
-    await userEvent.click(await screen.findByRole("button", { name: /1 个文件未导入/ }));
+    reading.broken.add("bad-2.mov");
+    const project = await prepare(["a.mov", "bad-1.mov", "bad-2.mov"]);
+    await userEvent.click(await screen.findByRole("button", { name: /2 个文件未导入/ }));
     await userEvent.click(screen.getByRole("button", { name: "忽略" }));
     await waitFor(() => expect(fake.project(project.id).fileCount).toBe(1));
+    await waitFor(() => expect(localImport.getSnapshot().entries.map((e) => e.file.name)).toEqual(["a.mov"]));
   });
   it("retries the whole failed batch in place", async () => {
     reading.broken.add("bad-1.mov");
@@ -451,6 +494,18 @@ describe("the prepare page's files", () => {
     await screen.findByText("全部导入失败");
     reading.broken.clear();
     await userEvent.click(screen.getByRole("button", { name: "重新导入" }));
+    await waitFor(() => expect(box("bad-1.mov")).toBeChecked());
+    expect(fake.project(project.id).fileCount).toBe(1);
+  });
+  it("can report a locally recovered file again after a lost connection", async () => {
+    reading.broken.add("bad-1.mov");
+    const project = await prepare(["bad-1.mov"], 60_000);
+    reading.broken.clear();
+    server.use(http.post("/api/v1/videocut/projects/{projectId}/files", () => HttpResponse.error(), { once: true }));
+    await userEvent.click(await screen.findByRole("button", { name: "重新导入" }));
+    await screen.findByText("连接中断，请检查设备和网络后重新导入");
+    expect(fake.project(project.id).files[0].readFailed).toBe(true);
+    await userEvent.click(await screen.findByRole("button", { name: "重新导入" }));
     await waitFor(() => expect(box("bad-1.mov")).toBeChecked());
     expect(fake.project(project.id).fileCount).toBe(1);
   });

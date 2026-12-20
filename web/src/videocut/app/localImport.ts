@@ -81,7 +81,7 @@ export interface ImportAPI {
   create(files: LocalFile[], importDraftId?: string, requestKey?: string, folderName?: string): Promise<Project>;
   add(projectId: string, files: LocalFile[]): Promise<Project>;
   thumbnail(projectId: string, fileId: string, jpeg: Blob, signal: AbortSignal): Promise<unknown>;
-  remove(projectId: string, fileId: string): Promise<Project | undefined>;
+  remove(projectId: string, fileId: string, ignoreAllFailed?: boolean): Promise<Project | undefined>;
   report(projectId: string): Promise<unknown>;
   delete(projectId: string): Promise<unknown>;
   select(projectId: string, files: { fileId: string; selected: boolean }[]): Promise<Project>;
@@ -156,7 +156,9 @@ export function createLocalImport({
   run?: <T>(task: () => Promise<T>, foreground?: () => boolean) => Promise<T>;
 } = {}) {
   let entries: Entry[] = [];
-  let pendingCreate: { id: string; key: string; files: LocalFile[]; sentRead: Set<string> } | undefined;
+  let pendingCreate:
+    | { id: string; key: string; files: LocalFile[]; sentRead: Set<string>; folderName?: string }
+    | undefined;
   let panel: string | undefined;
   let panelVersion = 0;
   const batches = new Map<string, Batch>();
@@ -510,12 +512,12 @@ export function createLocalImport({
     let project: Project;
     if (importDraftId) {
       if (pendingCreate?.id !== importDraftId) {
-        pendingCreate = { id: importDraftId, key: requestKey(), files: draft.map(local), sentRead };
+        pendingCreate = { id: importDraftId, key: requestKey(), files: draft.map(local), sentRead, folderName };
       }
       const attempt = pendingCreate;
       sentRead = attempt.sentRead;
       try {
-        project = await api.create(attempt.files, attempt.id, attempt.key, folderName);
+        project = await api.create(attempt.files, attempt.id, attempt.key, attempt.folderName);
         if (pendingCreate === attempt) pendingCreate = undefined;
       } catch (error) {
         const rejectedCurrent = pendingCreate === attempt;
@@ -697,6 +699,29 @@ export function createLocalImport({
       return added;
     },
 
+    // A lost POST response may already have created this work. Replay only
+    // the exact same import. Never mix its files into a later selection.
+    beginWork(files: File[], folderName?: string) {
+      const draft = entries.filter((entry) => !entry.projectId);
+      const replay =
+        pendingCreate &&
+        pendingCreate.id === telemetry?.draftId &&
+        pendingCreate.folderName === folderName &&
+        draft.length === files.length &&
+        draft.every((entry, i) => entry.key === fileKey(files[i]));
+      if (!replay) {
+        for (const entry of draft) this.forget(entry.key);
+        if (!take(files, undefined, MAX_FILES).taken.length) return;
+      }
+      const version = panelVersion;
+      return this.create(folderName).catch((error: unknown) => {
+        if (version === panelVersion && !pendingCreate) {
+          for (const entry of entries) if (!entry.projectId) this.forget(entry.key);
+        }
+        throw error;
+      });
+    },
+
     /** 下一步: the project of the start page's list, with what is read of it so far. */
     create(folderName?: string): Promise<Project> {
       const version = panelVersion;
@@ -748,6 +773,15 @@ export function createLocalImport({
       if (!entry) return false;
       const going = retrying.get(entry.id);
       if (going) return going;
+      if (entry.state === "read" && entry.retried && !entry.told) {
+        // The browser decoded the file but the last retry never reached
+        // the NAS. Resend the result without decoding the same file again.
+        const done = tell(entry.id)
+          .then(() => Boolean(byId(entry.id)?.told))
+          .finally(() => retrying.delete(entry.id));
+        retrying.set(entry.id, done);
+        return done;
+      }
       if (entry.state !== "failed") return entry.state === "read";
       telemetry?.begin([entry.id], projectId);
       update(entry.id, { state: "waiting", retried: true, told: false });
@@ -757,19 +791,24 @@ export function createLocalImport({
     },
 
     /**
-     * 跳过: takes a file out of the project's list. Taking out the last one
-     * deletes the project: it answers undefined, and its files here go too.
+     * Ignoring failures keeps an empty draft for replacement files.
+     * Skipping the last non-failed file still deletes the project.
      */
-    async skip(projectId: string, fileId: string, key: string): Promise<Project | undefined> {
-      const removed = await api.remove(projectId, fileId);
+    async skip(projectId: string, fileId: string, key: string, ignoreAllFailed = false): Promise<Project | undefined> {
+      const removed = ignoreAllFailed ? await api.remove(projectId, fileId, true) : await api.remove(projectId, fileId);
       if (!removed) {
         lost(projectId);
         return undefined;
       }
       const project = answered(removed);
-      const entry = find(key, projectId);
-      if (entry) parked.delete(entry.id);
-      entries = entries.filter((e) => !(e.projectId === projectId && e.key === key));
+      const retained = ignoreAllFailed ? new Set(project.files.map(projectFileKey)) : undefined;
+      entries = entries.filter((e) => {
+        if (e.projectId !== projectId) return true;
+        const discarded = retained && (e.state === "failed" || e.retried) && !retained.has(e.key);
+        if (e.key !== key && !discarded) return true;
+        parked.delete(e.id);
+        return false;
+      });
       changed();
       return project;
     },

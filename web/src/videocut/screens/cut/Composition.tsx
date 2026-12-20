@@ -33,13 +33,29 @@ export function Composition({ workId, timeline, current }: { workId: string; tim
   useLayoutEffect(() => {
     const box = scroll.current;
     if (!box) return;
+    // The browser may clamp scrollLeft before ResizeObserver fires.
+    // Remember the visible time range independent of the old pixel width.
+    let measured = 0;
+    let offset = 0;
+    const remember = () => {
+      if (measured && box.clientWidth === measured) offset = box.scrollLeft / measured;
+    };
     const measure = () => {
-      if (box.clientWidth > 0) setWidth(box.clientWidth);
+      const width = box.clientWidth;
+      if (width <= 0) return;
+      if (measured && measured !== width) box.scrollLeft = offset * width;
+      measured = width;
+      remember();
+      setWidth(width);
     };
     measure();
+    box.addEventListener("scroll", remember);
     const observer = new ResizeObserver(measure);
     observer.observe(box);
-    return () => observer.disconnect();
+    return () => {
+      box.removeEventListener("scroll", remember);
+      observer.disconnect();
+    };
   }, []);
   useLayoutEffect(() => {
     const box = scroll.current;
@@ -191,12 +207,12 @@ function Cursor({ duration }: { duration: number }) {
 function Wave({ workId, duration, pixels }: { workId: string; duration: number; pixels: number }) {
   const song = useSongStructure(workId);
   const failed = useCut((state) => state.audioFailed);
-  const store = useCutStore();
+  const player = usePlayer(workId);
   const energy = song.data?.energy;
   const step = song.data?.energyStep ?? duration / (energy?.length || 1);
   const bars = Math.max(1, Math.floor(pixels / 4));
   const retry = () => {
-    if (failed) store.set({ retryAudio: (store.get().retryAudio ?? 0) + 1 });
+    if (failed) player.retryAudio();
     else void song.refetch();
   };
   return (

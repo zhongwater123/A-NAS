@@ -4,10 +4,11 @@ import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import type { Candidates, Shot, Timeline } from "../../api/client";
 import { type Trial, useCut, useCutStore } from "../../app/cutStore";
 import { useEditor } from "../../app/editor";
-import { useCandidates, useImported } from "../../app/features";
+import { ASSISTANT_TIMEOUT, useCandidates, useImported } from "../../app/features";
 import { frameURL } from "../../app/media";
 import { usePlayer } from "../../app/player";
 import { useSearch } from "../../app/refinement";
+import { useWork } from "../../app/works";
 import { timecode } from "../../lib/time";
 import { ActionButton } from "../../ui/ActionButton";
 import { messages as m } from "../../ui/messages";
@@ -20,6 +21,9 @@ export function Adjust({ workId, shot, timeline }: { workId: string; shot: Shot;
   const player = usePlayer(workId);
   const editor = useEditor(workId);
   const trial = useCut((state) => (state.trial?.slot === shot.slot ? state.trial : undefined));
+  const loaded = useCut((state) => state.loadedTrial);
+  const canApply = trial && (!trial.candidate || loaded === trial);
+  const files = useWork(workId, false).data?.files;
   const [open, setOpen] = useState(false);
   const [typed, setTyped] = useState("");
   const [query, setQuery] = useState("");
@@ -28,7 +32,7 @@ export function Adjust({ workId, shot, timeline }: { workId: string; shot: Shot;
   const trigger = useRef<HTMLButtonElement>(null);
   const field = useRef<HTMLInputElement>(null);
   const memory = useRef(new Map<string, number>());
-  const recommendation = useCandidates(workId, typed.trim() ? null : shot.slot);
+  const recommendation = useCandidates(workId, typed.trim() ? null : shot.slot, true);
   const search = useSearch(workId, shot.slot, query, shot.assetId);
   const assets = useImported(workId);
   const result = query ? search : recommendation;
@@ -86,20 +90,25 @@ export function Adjust({ workId, shot, timeline }: { workId: string; shot: Shot;
     memory.current.set(clip.assetId, clip.from);
     store.set({ trial: clip, trialPosition: clip.from });
   };
+  // A candidate describes a beat, not the whole source. A late assets
+  // response must not permanently shorten the available in-point range.
+  const lengthOf = (assetId: string) =>
+    assets.data?.find((asset) => asset.assetId === assetId)?.duration ||
+    files?.find((file) => file.assetId === assetId)?.duration ||
+    timeline.shots.find((other) => other.assetId === assetId)?.sourceDuration;
   const choose = (candidate: Candidate) => {
     const { assetId } = candidate;
     if (trial?.candidate?.assetId === assetId) {
       reset();
       return;
     }
-    const sourceDuration =
-      assets.data?.find((a) => a.assetId === assetId)?.duration || Math.max(candidate.duration, candidate.to);
-    if (!(sourceDuration > 0)) return;
+    const sourceDuration = lengthOf(assetId);
+    if (!sourceDuration || sourceDuration <= 0) return;
     const from = Math.max(0, Math.min(sourceDuration - duration, memory.current.get(assetId) ?? candidate.from));
     preview({ candidate, from, slot: shot.slot, assetId, duration, sourceDuration, autoplay: true });
   };
   const apply = async () => {
-    if (!trial) return;
+    if (!canApply) return;
     keep.current = true;
     const candidate = trial.candidate;
     const done = await (candidate
@@ -123,7 +132,7 @@ export function Adjust({ workId, shot, timeline }: { workId: string; shot: Shot;
         <ActionButton disabled={!trial} onClick={reset}>
           {t.reset}
         </ActionButton>
-        <ActionButton className={s.primary} disabled={!trial} onClick={() => void apply()}>
+        <ActionButton className={s.primary} disabled={!canApply} onClick={() => void apply()}>
           {t.apply}
         </ActionButton>
       </div>
@@ -177,10 +186,13 @@ export function Adjust({ workId, shot, timeline }: { workId: string; shot: Shot;
           </span>
         ) : choices?.length ? (
           <Choices
-            key={JSON.stringify([query, shot.assetId])}
+            key={JSON.stringify([query, shot.assetId, choices.map((c) => [c.assetId, c.from])])}
             workId={workId}
             choices={choices}
             selected={trial?.candidate?.assetId}
+            available={(item) => (lengthOf(item.assetId) ?? 0) > 0}
+            fetching={assets.isFetching}
+            retryAssets={() => void assets.refetch()}
             choose={choose}
           />
         ) : query ? (
@@ -246,17 +258,39 @@ function Choices({
   workId,
   choices,
   selected,
+  available,
+  fetching,
+  retryAssets,
   choose,
 }: {
   workId: string;
   choices: Candidate[];
   selected?: string;
+  fetching: boolean;
+  retryAssets: () => void;
+  available: (c: Candidate) => boolean;
   choose: (c: Candidate) => void;
 }) {
   const [status, setStatus] = useState<Record<string, "ok" | "failed">>({});
   const [attempt, setAttempt] = useState<Record<string, number>>({});
+  const missing = choices.some((c) => !available(c));
+  // The parent keys this batch by query and ordered source frames.
+  const [assetIds] = useState(() => choices.map((c) => c.assetId));
+  useEffect(() => {
+    const timer = setTimeout(
+      () =>
+        setStatus((prev) => {
+          const next = { ...prev };
+          for (const id of assetIds) next[id] ??= "failed";
+          return next;
+        }),
+      ASSISTANT_TIMEOUT,
+    );
+    return () => clearTimeout(timer);
+  }, [attempt, assetIds]);
   const failed = choices.filter((item) => status[item.assetId] === "failed");
   const retry = () => {
+    if (missing) retryAssets();
     const next = { ...attempt };
     const rest = { ...status };
     for (const { assetId } of failed) {
@@ -266,15 +300,16 @@ function Choices({
     setAttempt(next);
     setStatus(rest);
   };
-  const pending = choices.some((c) => !status[c.assetId]);
-  const count = choices.length - failed.length;
+  const pending = choices.some((c) => !status[c.assetId]) || (missing && fetching);
+  const count = choices.filter((c) => status[c.assetId] === "ok" && available(c)).length;
   return (
     <>
       <div className={s.choices} data-count={count}>
         {choices.map((c, i) => (
           <ActionButton
             key={c.assetId}
-            hidden={status[c.assetId] === "failed"}
+            hidden={status[c.assetId] !== "ok" || !available(c)}
+            disabled={!available(c)}
             aria-label={t.option(i + 1)}
             aria-pressed={c.assetId === selected}
             onClick={() => choose(c)}
@@ -290,16 +325,25 @@ function Choices({
           </ActionButton>
         ))}
       </div>
-      {failed.length ? (
+      {pending ? (
+        <span>
+          {count ? (
+            t.waiting
+          ) : (
+            <>
+              <LoaderCircle className={s.spin} />
+              {t.loading}
+            </>
+          )}
+        </span>
+      ) : failed.length || missing ? (
         <span>
           {count ? t.partial : t.failedChoices}
           <button type="button" onClick={retry}>
             {m.retry}
           </button>
         </span>
-      ) : (
-        pending && <span>{t.waiting}</span>
-      )}
+      ) : null}
     </>
   );
 }

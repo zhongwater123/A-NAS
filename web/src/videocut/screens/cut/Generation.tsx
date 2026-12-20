@@ -50,7 +50,7 @@ export function Generation({ work, opening = false }: { work: Project; opening?:
           Venus
         </button>
         <h1>{t.making}</h1>
-        {!stay && !failed && (
+        {!uploading && !failed && (
           <button type="button" onClick={nav.toStart}>
             {t.works}
           </button>
@@ -169,7 +169,7 @@ function Progress({
   return (
     <>
       <div className={s.progressInfo}>
-        <strong data-ok={!stay}>{stay ? t.stay : uploading ? m.makingBars.upload : t.canLeave}</strong>
+        <strong data-ok={!stay}>{stay ? t.stay : uploading ? t.confirming : t.canLeave}</strong>
         <span>{estimate}</span>
       </div>
       <div

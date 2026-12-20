@@ -24,9 +24,9 @@ beforeEach(() => {
 afterEach(() => vi.restoreAllMocks());
 
 const button = (name: string) => screen.getByRole("button", { name });
-async function openFilm() {
+async function openFilm(poll = 60_000) {
   const project = fake.made("film", [input]);
-  render(<VideoCutPanel poll={60_000} />);
+  render(<VideoCutPanel poll={poll} />);
   await userEvent.click(await screen.findByRole("button", { name: project.name }));
   await screen.findByRole("button", { name: m.shot(1) });
   return project;
@@ -58,6 +58,11 @@ describe("editing one timeline", () => {
     await userEvent.click(button(m.retry));
     fireEvent.load(document.querySelector("figure img") as HTMLImageElement);
     expect(button(t.startExport)).toBeEnabled();
+    const audio = document.querySelector("audio") as HTMLAudioElement;
+    fireEvent.error(audio);
+    expect(button(t.startExport)).toBeDisabled();
+    fireEvent.canPlay(audio);
+    expect(button(t.startExport)).toBeEnabled();
     await userEvent.click(button(t.back));
     expect(screen.getByRole("slider", { name: t.zoom })).toHaveValue("3");
     expect(button(m.shot(2))).toHaveAttribute("aria-pressed", "true");
@@ -80,20 +85,105 @@ describe("editing one timeline", () => {
     await userEvent.click(button(m.undo));
     await waitFor(() => expect(fake.timeline(work.id).shots[0].from).toBe(0));
   });
-  it("excludes the applied asset, de-duplicates candidates and keeps a trial while searching", async () => {
-    const source = { beat: "a/0", from: 0, to: 3, duration: 3, fitted: false, assetId: "new" };
+  it("keeps playback at the chosen shot when reloading audio while the waveform is pending", async () => {
+    let release = () => {};
+    const pending = new Promise<void>((done) => {
+      release = done;
+    });
     server.use(
-      http.get("/api/v1/videocut/projects/{projectId}/slots/{slot}/candidates", ({ params, response }) =>
+      http.get("/api/v1/videocut/projects/{projectId}/song", async ({ params, response }) => {
+        await pending;
+        return response(200).json({ ...fake.songStructure(params.projectId), from: 4 });
+      }),
+    );
+    try {
+      await openFilm();
+      await userEvent.click(button(t.next));
+      const audio = document.querySelector("audio") as HTMLAudioElement;
+      expect(audio.currentTime).toBe(2);
+      release();
+      await waitFor(() => expect(audio.currentTime).toBe(6));
+      vi.spyOn(audio, "load").mockImplementation(() => {
+        audio.currentTime = 0;
+      });
+      fireEvent.error(audio);
+      await userEvent.click(button(m.retry));
+      expect(audio.currentTime).toBe(6);
+      expect(button(m.shot(2))).toHaveAttribute("aria-pressed", "true");
+    } finally {
+      release();
+    }
+  });
+  it("downloads the named export once and returns to the selected shot and zoom", async () => {
+    localStorage.clear();
+    const downloads: string[] = [];
+    vi.spyOn(HTMLAnchorElement.prototype, "click").mockImplementation(function (this: HTMLAnchorElement) {
+      downloads.push(this.href);
+    });
+    await openFilm(50);
+    await userEvent.click(button(t.next));
+    await userEvent.click(button(t.zoomIn));
+    await userEvent.click(button(m.export));
+    fireEvent.load(document.querySelector("figure img") as HTMLImageElement);
+    fireEvent.change(screen.getByRole("textbox"), { target: { value: "我的电影.mp4" } });
+    fake.options.advanceOnRead = true;
+    await userEvent.click(button(t.startExport));
+    await screen.findByText(t.exportDone);
+    await waitFor(() => expect(downloads).toHaveLength(1));
+    expect(new URL(downloads[0]).searchParams.get("filename")).toBe("我的电影");
+    await userEvent.click(button(t.back));
+    expect(button(m.shot(2))).toHaveAttribute("aria-pressed", "true");
+    expect(screen.getByRole("slider", { name: t.zoom })).toHaveValue("2");
+  });
+  it("excludes the applied asset, de-duplicates candidates and keeps a trial while searching", async () => {
+    server.use(
+      http.get("/api/v1/videocut/projects/{projectId}/assets", ({ response }) =>
         response(200).json({
-          slot: Number(params.slot),
-          items: [source, { ...source, beat: "a/1" }, { ...source, beat: "b/1", assetId: "other" }],
+          items: ["new", "other"].map((assetId) => ({
+            assetId,
+            duration: 17,
+            width: 800,
+            height: 600,
+            analysis: "done" as const,
+            proxy: "ready" as const,
+            addedAt: new Date().toISOString(),
+          })),
         }),
       ),
     );
+    const source = { beat: "a/0", from: 0, to: 3, duration: 3, fitted: false, assetId: "new" };
+    server.use(
+      http.get("/api/v1/videocut/projects/{projectId}/slots/{slot}/candidates", ({ params, response, request }) => {
+        expect(new URL(request.url).searchParams.get("distinctAssets")).toBe("true");
+        return response(200).json({
+          slot: Number(params.slot),
+          items: [source, { ...source, beat: "a/1" }, { ...source, beat: "b/1", assetId: "other" }],
+        });
+      }),
+    );
     await openFilm();
+    const candidateImage = (index: number) =>
+      within(screen.getByLabelText(t.option(index))).getByRole("presentation", { hidden: true });
+    await screen.findByLabelText(t.option(1));
+    expect(screen.queryByRole("button", { name: t.option(1) })).toBeNull();
+    fireEvent.load(candidateImage(1));
+    expect(screen.getByText(t.waiting)).toBeInTheDocument();
+    fireEvent.load(candidateImage(2));
     await userEvent.click(await screen.findByRole("button", { name: t.option(1) }));
     expect(screen.queryByRole("button", { name: t.option(3) })).toBeNull();
+    expect(button(t.apply)).toBeDisabled();
+    const preview = () => Array.from(document.querySelectorAll("video")).at(-1) as HTMLVideoElement;
+    fireEvent.loadedData(preview());
     expect(button(t.apply)).toBeEnabled();
+    expect(screen.getByRole("slider", { name: t.start })).toHaveAttribute("max", "15");
+    const firstPreview = preview();
+    await userEvent.click(button(t.option(2)));
+    expect(firstPreview).toBeInTheDocument();
+    expect(button(t.apply)).toBeDisabled();
+    fireEvent.error(preview());
+    expect(preview()).toBe(firstPreview);
+    expect(button(t.option(1))).toHaveAttribute("aria-pressed", "true");
+    fireEvent.loadedData(preview());
     const image = within(button(t.option(2))).getByRole("presentation");
     fireEvent.error(image);
     expect(screen.getByText(t.partial)).toBeInTheDocument();
@@ -105,8 +195,13 @@ describe("editing one timeline", () => {
     fireEvent.compositionStart(field);
     fireEvent.change(field, { target: { value: "日落" } });
     fireEvent.compositionEnd(field);
+    fireEvent.keyDown(field, { key: "Enter" });
+    await screen.findByText(t.noHits);
     fireEvent.keyDown(field, { key: "Escape" });
     expect(button(t.search)).toHaveFocus();
+    await screen.findByLabelText(t.option(1));
+    fireEvent.load(candidateImage(1));
+    expect(button(t.option(1))).toHaveAttribute("aria-pressed", "true");
     expect(button(t.apply)).toBeEnabled();
     await userEvent.click(button(t.option(1)));
     expect(button(t.apply)).toBeDisabled();

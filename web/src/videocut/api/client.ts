@@ -67,12 +67,15 @@ export const addFiles = (projectId: string, files: LocalFile[]) =>
   call(client.POST("/api/v1/videocut/projects/{projectId}/files", { ...project(projectId), body: { files } }));
 
 /** 跳过; undefined when it was the last file and the project is deleted. */
-export const removeFile = async (projectId: string, fileId: string): Promise<Project | undefined> =>
-  call(
-    client.DELETE("/api/v1/videocut/projects/{projectId}/files/{fileId}", {
-      params: { path: { projectId, fileId } },
-    }),
-  );
+export const removeFile = async (
+  projectId: string,
+  fileId: string,
+  ignoreAllFailed = false,
+): Promise<Project | undefined> => {
+  const params = { path: { projectId, fileId } };
+  if (ignoreAllFailed) Object.assign(params, { query: { ignoreAllFailed } });
+  return call(client.DELETE("/api/v1/videocut/projects/{projectId}/files/{fileId}", { params }));
+};
 
 export const putFileThumbnail = (projectId: string, fileId: string, jpeg: Blob, signal: AbortSignal) =>
   call(
@@ -208,13 +211,12 @@ export const redoTimeline = (projectId: string, baseRevision: number) =>
     }),
   );
 
-export const listCandidates = (projectId: string, slot: number, signal?: AbortSignal) =>
-  call(
-    client.GET("/api/v1/videocut/projects/{projectId}/slots/{slot}/candidates", {
-      params: { path: { projectId, slot } },
-      signal,
-    }),
-  );
+export const listCandidates = (projectId: string, slot: number, signal?: AbortSignal, distinctAssets = false) => {
+  const params = { path: { projectId, slot } };
+  // The v2 timeline API adds this opt-in query. Older callers request beats.
+  if (distinctAssets) Object.assign(params, { query: { distinctAssets } });
+  return call(client.GET("/api/v1/videocut/projects/{projectId}/slots/{slot}/candidates", { params, signal }));
+};
 
 export async function listImported(projectId: string, signal?: AbortSignal): Promise<ProjectAsset[]> {
   return (await call(client.GET("/api/v1/videocut/projects/{projectId}/assets", { ...project(projectId), signal })))
@@ -230,11 +232,15 @@ export const ask = (
   slot: number | undefined,
   conversationId: string,
   signal?: AbortSignal,
+  distinctAssets = false,
 ) =>
   call(
     client.POST("/api/v1/videocut/projects/{projectId}/assistant", {
       ...project(projectId),
-      body: slot === undefined ? { text, conversationId } : { text, slot, conversationId },
+      body:
+        slot === undefined
+          ? { text, conversationId }
+          : { text, slot, conversationId, ...(distinctAssets && { distinctAssets }) },
       signal,
     }),
   );

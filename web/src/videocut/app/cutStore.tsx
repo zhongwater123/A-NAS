@@ -47,7 +47,7 @@ export interface CutState {
   trialPosition?: number;
   audioFailed?: boolean;
   downloadName?: string;
-  retryAudio?: number;
+  loadedTrial?: Trial;
   selectedSlot: number | null; // the shot track writes, through select; the inspector, the player and the assistant read
   inspectorTab: InspectorTab; // the tabs write it, and select; 分镜 shows only while a shot is selected
   activePart: number; // the parts' overview writes; the shot track reads
@@ -113,6 +113,7 @@ export function createCutStore(initial: Partial<CutState> = {}): CutStore {
       const keys = Object.keys(change) as (keyof CutState)[];
       if (keys.every((key) => Object.is(state[key], change[key]))) return;
       state = { ...state, ...change };
+      if (!state.trial) state.loadedTrial = undefined;
       for (const listener of listeners) listener();
     },
     subscribe: (listener) => {

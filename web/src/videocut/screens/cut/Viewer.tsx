@@ -29,7 +29,10 @@ export function Viewer({
   const view = usePlayerView();
   const [muted, setMuted] = useState(false);
   const trial = useCut((state) => state.trial);
-  const retry = useCut((state) => state.retryAudio);
+  // Keep the decoded video mounted while a different source is loading.
+  // Restoring the previous choice must work even when the network is down.
+  const decoded = useCut((state) => state.loadedTrial);
+  const previews = trial ? (decoded && decoded.assetId !== trial.assetId ? [decoded, trial] : [trial]) : [];
   const [trialPlaying, setTrialPlaying] = useState(false);
   const preview = useRef<() => void>(() => {});
   const screen = useRef<HTMLDivElement>(null);
@@ -42,9 +45,6 @@ export function Viewer({
   useLayoutEffect(() => {
     toggleRef.current = trial ? () => preview.current() : player.toggle;
   }, [toggleRef, trial, player.toggle]);
-  useEffect(() => {
-    if (retry) audio.current?.load();
-  }, [audio, retry]);
   const label = playing ? m.pause : m.play;
   return (
     <section className={s.viewer} aria-label={m.player}>
@@ -74,15 +74,16 @@ export function Viewer({
             ) : (
               <div className={p.loading}>{m.pictureLoading}</div>
             ))}
-          {trial && (
+          {previews.map((clip) => (
             <Preview
-              key={trial.assetId}
-              trial={trial}
+              key={clip.assetId}
+              selected={clip === trial}
+              trial={clip}
               workId={work.id}
               toggleRef={preview}
               setPlaying={setTrialPlaying}
             />
-          )}
+          ))}
           {(view.picture || trial) && (
             <button type="button" className={s.surface} aria-label={m.player} onClick={() => toggleRef.current()} />
           )}
@@ -139,11 +140,13 @@ function Position() {
 
 // The candidate uses its own silent media element. The film player stays paused at the same song time.
 function Preview({
+  selected,
   trial,
   workId,
   toggleRef,
   setPlaying,
 }: {
+  selected: boolean;
   trial: Trial;
   workId: string;
   toggleRef: RefObject<() => void>;
@@ -155,13 +158,15 @@ function Preview({
   const [shown, setShown] = useState(false);
   useEffect(() => {
     const element = video.current;
-    if (!element) return;
+    if (!element || !selected) return;
     let frame = 0,
       active = true,
       running = false;
     const fail = () => {
       if (active && store.get().trial === trial) {
-        store.set({ trial: undefined });
+        const previous = store.get().loadedTrial;
+        const restore = previous && previous.assetId !== trial.assetId ? { ...previous, autoplay: false } : undefined;
+        store.set({ trial: restore, trialPosition: restore?.from });
         toast(t.badTrial);
       }
     };
@@ -204,6 +209,8 @@ function Preview({
     };
     toggleRef.current = play;
     const begin = () => {
+      if (!active || store.get().trial !== trial) return;
+      store.set({ loadedTrial: trial });
       setShown(true);
       stop();
       if (trial.autoplay) play();
@@ -219,7 +226,7 @@ function Preview({
       element.pause();
       setPlaying(false);
     };
-  }, [trial, toggleRef, toast, store, setPlaying]);
+  }, [trial, selected, toggleRef, toast, store, setPlaying]);
   return (
     <video
       className={p.picture}

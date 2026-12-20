@@ -1,5 +1,6 @@
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
+import { HttpResponse } from "msw";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { http, server } from "../../../test/server";
@@ -164,6 +165,25 @@ describe("v1.12 start", () => {
     expect(stateLine({ ...project, state: "generating" })).toBe("正在生成");
     expect(stateLine({ ...project, state: "failed" })).toBe("生成失败");
     expect(stateLine({ ...project, state: "exported" })).toBe("已生成");
+  });
+  it("replays a lost creation response without duplicating a work or mixing later selections", async () => {
+    const requests: unknown[] = [];
+    server.use(
+      http.post("/api/v1/videocut/projects", async ({ request, response }) => {
+        const body = await request.json();
+        requests.push(body);
+        const { project, created } = fake.create(body.requestKey, body.files, body.importDraftId);
+        return created ? HttpResponse.error() : response(200).json(project);
+      }),
+    );
+    await open();
+    drop([video("one.mp4")]);
+    await screen.findByText("没能建好作品，请重试");
+    if (!screen.queryByRole("dialog")) await click("导入视频");
+    drop([video("one.mp4")]);
+    await screen.findByText("已选 1 / 1");
+    expect(requests).toHaveLength(2);
+    expect(requests[1]).toEqual(requests[0]);
   });
   it("creates one editable nine-clip example and reopens the same draft", async () => {
     const videos = vi

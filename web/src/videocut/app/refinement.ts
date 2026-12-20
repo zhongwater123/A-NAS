@@ -22,8 +22,9 @@ export function useSearch(workId: string, slot: number, text: string, assetId: s
         slot,
         opening,
         AbortSignal.any([signal, AbortSignal.timeout(ASSISTANT_TIMEOUT)]),
+        true,
       );
-      if (reply.kind === "search_unavailable") throw new Error(reply.kind);
+      if (reply.kind !== "results" && reply.kind !== "none_found") throw new Error(reply.kind);
       return reply.group?.items ?? [];
     },
   });

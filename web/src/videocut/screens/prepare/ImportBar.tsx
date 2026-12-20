@@ -8,6 +8,7 @@ import { useImportIssues, useLocalFiles, useProjectFiles } from "../../app/featu
 import { batchProgress, type Rejection } from "../../app/importBatch";
 import { localImport, projectFileKey } from "../../app/localImport";
 import { useNav } from "../../app/nav";
+import { useOffline } from "../../app/network";
 import { usePreview } from "../../app/resources";
 import { useRemoveWork } from "../../app/works";
 import { ConfirmDialog } from "../../ui/ConfirmDialog";
@@ -31,9 +32,9 @@ export function ImportBar({ work }: { work: Project }) {
   const [ask, setAsk] = useState<{ leave: boolean; paused: boolean }>();
   const [details, show] = useState(false);
   const [stopped, setStopped] = useState<readonly string[]>();
-  const [dismissed, dismiss] = useState(false);
   const [again, setAgain] = useState(false);
-  const [busy, setBusy] = useState(false);
+  const [action, setAction] = useState<"retry" | "remove">();
+  const busy = action !== undefined;
   const [done, finish] = useState<typeof batch>();
   const nav = useNav();
   const toast = useToast();
@@ -41,12 +42,14 @@ export function ImportBar({ work }: { work: Project }) {
   const root = useWindowRoot();
   const remove = useRemoveWork();
   const failed = work.files.filter((f) => f.readFailed);
+  const offline = useOffline(work.id);
+  const reportPending = failed.some((f) => files.entryOf(f)?.state === "read");
   const retryable = failed.flatMap((f) => {
     const e = files.entryOf(f);
-    return e?.state === "failed" ? [e.key] : [];
+    return e?.state === "failed" || e?.state === "read" ? [e.key] : [];
   });
   const problems: Rejection[] = [...issues.issues, ...failed.map((f) => ({ name: f.name, reason: "read" as const }))];
-  const allFailed = (!active || busy) && !available && failed.length > 0 && !dismissed;
+  const allFailed = (!active || action === "retry") && !available && failed.length > 0;
   useEffect(() => {
     const controller = new AbortController();
     void restoreExample(work, controller.signal).catch(() => {});
@@ -75,7 +78,7 @@ export function ImportBar({ work }: { work: Project }) {
   }
   async function stop() {
     if (busy) return;
-    setBusy(true);
+    setAction("remove");
     try {
       if (!available && !ask?.leave) {
         await remove.mutateAsync(work.id);
@@ -95,14 +98,14 @@ export function ImportBar({ work }: { work: Project }) {
     } catch {
       toast(m.removeFailed);
     } finally {
-      setBusy(false);
+      setAction(undefined);
       setAsk(undefined);
       localImport.pause(work.id, false);
     }
   }
   async function retry() {
     if (busy || active) return;
-    setBusy(true);
+    setAction("retry");
     show(false);
     setAgain(false);
     localImport.beginRetry(work.id, retryable);
@@ -110,22 +113,26 @@ export function ImportBar({ work }: { work: Project }) {
       const results = await Promise.all(retryable.map((key) => files.retry(key)));
       setAgain(results.every((ok) => !ok));
     } finally {
-      setBusy(false);
+      setAction(undefined);
     }
   }
   async function ignore() {
     if (busy) return;
-    setBusy(true);
+    setAction("remove");
     try {
-      if (available) for (const f of failed) if (!(await files.skip(f.id, projectFileKey(f)))) return;
+      // During import only dismiss failures already shown to the user.
+      // Once settled, clear even a full batch with one project update.
+      for (const f of active ? failed : failed.slice(0, 1)) {
+        if ((await files.skip(f.id, projectFileKey(f), !active)) !== "skipped") return;
+      }
       issues.clear();
       show(false);
     } finally {
-      setBusy(false);
+      setAction(undefined);
     }
   }
   const pauseText = paused ? m.resumeReading : m.pauseReading;
-  const completed = batch && done !== batch && !active;
+  const completed = batch && total > 0 && done !== batch && !active;
   return (
     <>
       <header className={styles.bar}>
@@ -198,22 +205,32 @@ export function ImportBar({ work }: { work: Project }) {
           }}
         />
       )}
-      {allFailed && (
-        <section className={styles.failed}>
-          <h2>{m.allFailed}</h2>
-          <p>{m.batchReady(0, failed.length)}</p>
-          <Failures items={problems} />
-          {(again || !retryable.length) && <p>{m.stillFailed(failed.length)}</p>}
-          <div className={shared.actions}>
-            <button type="button" disabled={busy || !retryable.length} onClick={() => void retry()}>
-              {busy ? m.retryingImport : m.retryImport}
-            </button>
-            <button type="button" onClick={() => dismiss(true)}>
-              {m.backPrepare}
-            </button>
-          </div>
-        </section>
-      )}
+      <Dialog.Root open={allFailed}>
+        <Dialog.Portal container={root?.current}>
+          <Dialog.Content
+            className={styles.failed}
+            onEscapeKeyDown={(e) => e.preventDefault()}
+            onInteractOutside={(e) => e.preventDefault()}
+          >
+            <Dialog.Title>{m.allFailed}</Dialog.Title>
+            <Dialog.Description>{m.batchReady(0, failed.length)}</Dialog.Description>
+            <Failures items={problems} />
+            {offline || (reportPending && !busy) ? (
+              <p>{m.importConnection}</p>
+            ) : (
+              (again || !retryable.length) && <p>{m.stillFailed(failed.length)}</p>
+            )}
+            <div className={shared.actions}>
+              <button type="button" disabled={busy || !retryable.length} onClick={() => void retry()}>
+                {action === "retry" ? m.retryingImport : m.retryImport}
+              </button>
+              <button type="button" disabled={busy} onClick={() => void ignore()}>
+                {m.backPrepare}
+              </button>
+            </div>
+          </Dialog.Content>
+        </Dialog.Portal>
+      </Dialog.Root>
       <Dialog.Root open={details && !allFailed} onOpenChange={show}>
         <Dialog.Portal container={root?.current}>
           <Dialog.Overlay className={shared.shade} />
@@ -225,6 +242,7 @@ export function ImportBar({ work }: { work: Project }) {
             <Dialog.Description>{m.batchDone(available)}</Dialog.Description>
             <Failures items={problems} />
             {active && <p>{m.afterImport}</p>}
+            {!active && (offline || reportPending) && <p>{m.importConnection}</p>}
             <div className={shared.actions}>
               {retryable.length > 0 && (
                 <button type="button" disabled={busy || active} onClick={() => void retry()}>

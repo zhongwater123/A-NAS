@@ -78,6 +78,7 @@ export const start = {
   retryFiles: (n: number) => "重新导入 " + n + " 个",
   retryImport: "重新导入",
   retryingImport: "正在重新导入…",
+  importConnection: "连接中断，请检查设备和网络后重新导入",
   afterImport: "导入结束后可以重新导入或重新选择文件",
   allFailed: "全部导入失败",
   backPrepare: "返回准备页",

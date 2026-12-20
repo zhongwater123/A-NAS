@@ -2,6 +2,7 @@ export const filmText = {
   making: "AI 生成",
   upload: "素材上传中",
   generating: "正在生成成片",
+  confirming: "正在确认上传进度…",
   stay: "上传中，请留在此页",
   canLeave: "✓ 上传已完成，可以离开此页",
   works: "返回我的作品",

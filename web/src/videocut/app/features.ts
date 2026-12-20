@@ -70,16 +70,23 @@ export const useTimeline = (workId: string, enabled = true) =>
 export const useSongStructure = (workId: string, enabled = true) =>
   useQuery({
     queryKey: keys.song(workId),
-    queryFn: ({ signal }) => getSongStructure(workId, signal),
+    queryFn: ({ signal }) =>
+      getSongStructure(workId, AbortSignal.any([signal, AbortSignal.timeout(ASSISTANT_TIMEOUT)])),
     retry: false,
     enabled,
   });
 
 /** A slot's candidates, at most six (M7-1). */
-export const useCandidates = (workId: string, slot: number | null) =>
+export const useCandidates = (workId: string, slot: number | null, distinctAssets = false) =>
   useQuery({
-    queryKey: keys.candidates(workId, slot ?? 0),
-    queryFn: ({ signal }) => listCandidates(workId, slot ?? 0, signal),
+    queryKey: [...keys.candidates(workId, slot ?? 0), distinctAssets],
+    queryFn: ({ signal }) =>
+      listCandidates(
+        workId,
+        slot ?? 0,
+        AbortSignal.any([signal, AbortSignal.timeout(ASSISTANT_TIMEOUT)]),
+        distinctAssets,
+      ),
     enabled: slot !== null,
   });
 
@@ -93,7 +100,7 @@ export const useCandidates = (workId: string, slot: number | null) =>
 export const useImported = (workId: string, poll: number | false = false) =>
   useQuery({
     queryKey: keys.imported(workId),
-    queryFn: ({ signal }) => listImported(workId, signal),
+    queryFn: ({ signal }) => listImported(workId, AbortSignal.any([signal, AbortSignal.timeout(ASSISTANT_TIMEOUT)])),
     refetchInterval: poll,
   });
 
@@ -428,10 +435,9 @@ export function useBeginWork() {
     const state = localImport.getSnapshot();
     if (state.creating || state.panelVersion !== panelVersion) return;
     if (state.panel) localImport.leavePanel(state.panel);
-    const added = await localImport.addToPanel(files);
-    if (!added.keys.length) return;
     try {
-      const work = await localImport.create(folderName);
+      const work = await localImport.beginWork(files, folderName);
+      if (!work) return;
       setWork(work);
       if (localImport.getSnapshot().panel !== work.id) return;
       localImport.leavePanel(work.id);
@@ -439,7 +445,6 @@ export function useBeginWork() {
       void client.invalidateQueries({ queryKey: keys.works });
       nav.openWork(work.id);
     } catch (error) {
-      for (const key of added.keys) localImport.forget(key);
       toast(limitText(error) ?? messages.createFailed);
     }
   };
@@ -495,9 +500,9 @@ export function useProjectFiles(work: Project) {
     // Whether the file was taken out: "deleted" when it was the last and
     // the project went with it (useAfterSkip), so that the page says
     // nothing of skipping (#952); false when refused.
-    skip: (fileId: string, key = "") =>
+    skip: (fileId: string, key = "", ignoreAllFailed = false) =>
       said(
-        localImport.skip(work.id, fileId, key).then((left) => {
+        localImport.skip(work.id, fileId, key, ignoreAllFailed).then((left) => {
           afterSkip(work.id, left);
           return left ? ("skipped" as const) : ("deleted" as const);
         }),

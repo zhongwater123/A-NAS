@@ -719,18 +719,21 @@ export class VenusFake {
     return jpeg;
   }
 
-  // removeFile is 跳过; taking out the last file deletes the project, and
-  // it answers undefined then.
-  removeFile(id: string, fileId: string): VideoCutProject | undefined {
+  // A failed import may return to preparation with no usable files.
+  // Skipping the last non-failed file still deletes the project.
+  removeFile(id: string, fileId: string, ignoreAllFailed = false): VideoCutProject | undefined {
     const stored = this.writable(id);
     this.inState(stored, "importing", "pending");
-    const files = stored.project.files.filter((file) => file.id !== fileId);
-    if (files.length === stored.project.files.length) throw new FakeError(404, "not_found");
-    if (files.length === 0) {
+    const target = stored.project.files.find((file) => file.id === fileId);
+    if (!target) throw new FakeError(404, "not_found");
+    if (ignoreAllFailed && !target.readFailed) throw new FakeError(409, "project_state");
+    const files = stored.project.files.filter((file) => (ignoreAllFailed ? !file.readFailed : file.id !== fileId));
+    if (files.length === 0 && !target.readFailed) {
       this.stored.delete(id);
       return undefined;
     }
-    stored.thumbnails?.delete(fileId);
+    for (const file of stored.project.files)
+      if (ignoreAllFailed ? file.readFailed : file.id === fileId) stored.thumbnails?.delete(file.id);
     stored.project.files = files;
     stored.project.fileCount = files.length;
     stored.project.filesRead = files.filter((file) => file.read).length;
@@ -1207,12 +1210,25 @@ export class VenusFake {
     return stored.timeline;
   }
 
-  candidates(id: string, slot: number): VideoCutCandidates {
+  candidates(id: string, slot: number, distinctAssets = false): VideoCutCandidates {
     const timeline = this.timeline(id);
     const shot = timeline.shots.find((s) => s.slot === slot);
     if (!shot) throw new FakeError(404, "not_found");
     // In the film, or deleted from this slot: not offered.
     const used = new Set([...timeline.shots.map((s) => s.beat), ...(this.find(id).blacklist?.get(slot) ?? [])]);
+    if (distinctAssets) {
+      const ids = new Set(timeline.shots.map((s) => s.assetId));
+      ids.delete(shot.assetId);
+      const items = [...ids].slice(0, CANDIDATES).map((assetId, i) => ({
+        assetId,
+        beat: assetId + "/alternate-" + slot,
+        from: i,
+        to: i + SLOT_SECONDS,
+        duration: SLOT_SECONDS,
+        fitted: false,
+      }));
+      return { slot, items };
+    }
     // The beats taken out, latest first, then new ones: six at most, as the contract says.
     const items: VideoCutCandidate[] = (this.find(id).replaced?.get(slot) ?? [])
       .filter((c) => !used.has(c.beat))
@@ -1254,7 +1270,7 @@ export class VenusFake {
             : Math.min(Math.max(0, edit.at - length / 2), Math.max(0, SOURCE_SECONDS - length));
         const picked =
           around === undefined
-            ? this.candidates(id, edit.slot).items.find((c) => c.beat === edit.beat)
+            ? this.candidates(id, edit.slot, edit.beat.includes("/alternate-")).items.find((c) => c.beat === edit.beat)
             : { assetId: edit.beat.split("/")[0], from: around, to: around + length, fitted: false };
         const { beat, assetId, from, to, fitted } = shot;
         const out = { beat, assetId, from, to, fitted, duration: to - from };
@@ -1493,13 +1509,20 @@ export class VenusFake {
   // ask sorts a sentence by the words the fake looks for (UNSUPPORTED,
   // GUIDES): 找 searches, 哪天 and 什么 ask about the shot, anything else is
   // not understood. 找 with 没有 in it finds nothing.
-  ask(id: string, text: string, slot?: number): VideoCutAssistantReply {
+  ask(id: string, text: string, slot?: number, distinctAssets = false): VideoCutAssistantReply {
     const stored = this.find(id);
     const timeline = this.timeline(id);
     stored.replies ??= new Map();
     const reply = { id: `reply:${id}:${stored.replies.size + 1}` };
     stored.replies.set(reply.id, undefined);
     const target = slot ?? timeline.shots[0]?.slot ?? 1;
+    if (distinctAssets) {
+      if (!this.search) return { ...reply, kind: "search_unavailable" };
+      const items = this.candidates(id, target, true).items.map((c) => ({ ...c, at: c.from + c.duration / 2 }));
+      return !items.length || /没有/.test(text)
+        ? { ...reply, kind: "none_found" }
+        : { ...reply, kind: "results", group: { title: text, slot: target, items } };
+    }
     for (const [words, category, effect] of UNSUPPORTED) {
       if (words.test(text)) return { ...reply, kind: "unsupported", category, ...(effect && { effect }) };
     }

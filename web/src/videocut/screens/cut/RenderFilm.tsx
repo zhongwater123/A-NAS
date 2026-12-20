@@ -1,7 +1,7 @@
 import { useState } from "react";
 
 import type { Project, Timeline } from "../../api/client";
-import { useCutStore } from "../../app/cutStore";
+import { useCut, useCutStore } from "../../app/cutStore";
 import { useExport } from "../../app/features";
 import { frameURL } from "../../app/media";
 import { clock } from "../../lib/time";
@@ -21,6 +21,7 @@ export function RenderFilm({
   onName: (name: string) => void;
 }) {
   const store = useCutStore();
+  const audioFailed = useCut((s) => s.audioFailed);
   const [name, setName] = useState(work.name);
   const [attempt, setAttempt] = useState(0);
   const [cover, setCover] = useState<"pending" | "failed" | "ready">("pending");
@@ -35,7 +36,7 @@ export function RenderFilm({
     .replace(/\.mp4$/i, "")
     .replace(/[\\/:*?"<>|]/g, "_");
   const submit = async () => {
-    if (!file || rendering || store.get().busy) return;
+    if (!file || audioFailed || rendering || store.get().busy) return;
     setBusy(true);
     store.set({ downloadName: file });
     onName(file);
@@ -96,6 +97,7 @@ export function RenderFilm({
         <p>
           {work.settings.aspect} · 1080p · {t.total} {clock(timeline.duration)} · {m.shotCount(timeline.shots.length)}
         </p>
+        {audioFailed && !rendering && !done && <p role="alert">{t.audio}</p>}
         {!rendering && (
           <div className={s.actions}>
             <button type="button" onClick={close}>
@@ -106,7 +108,7 @@ export function RenderFilm({
                 className={s.primary}
                 type="button"
                 onClick={() => void submit()}
-                disabled={!file || cover !== "ready"}
+                disabled={!file || audioFailed || cover !== "ready"}
               >
                 {t.startExport}
               </button>
