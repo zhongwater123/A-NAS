@@ -18,7 +18,7 @@ import (
 
 // venusMusicVersion is the version of how venus-song cuts the parts and
 // slots; a new one redoes the step and the planning after it.
-const venusMusicVersion = "venus-music/v2"
+const venusMusicVersion = "venus-music/v3-full-catalog"
 
 // venusSongResult is what the venus-song step keeps: the song it read and
 // the film's music.
@@ -36,6 +36,10 @@ func (s *Store) venusSong(ctx context.Context, owner, id string) (domain.VenusSo
 	if err != nil {
 		return domain.VenusSong{}, videocutcompute.Structure{}, err
 	}
+	return s.venusProjectSong(ctx, project)
+}
+
+func (s *Store) venusProjectSong(ctx context.Context, project *venusProject) (domain.VenusSong, videocutcompute.Structure, error) {
 	song := project.settings.Song
 	switch {
 	case song == nil:
@@ -92,7 +96,7 @@ func (s *Store) venusSongKey(ctx context.Context, run *jobRun) (string, error) {
 		return "", venusSongStepError(err)
 	}
 	run.venusStructure = &structure
-	return digest(song.Source, song.ID, digestJSON(structure), venusMusicVersion), nil
+	return digest(song.Source, song.ID, digestJSON(song.Duration), digestJSON(structure), venusMusicVersion), nil
 }
 
 // venusSongStep cuts the film's parts and slots from the song its key read.
@@ -104,7 +108,7 @@ func (s *Store) venusSongStep(ctx context.Context, run *jobRun) (any, error) {
 	if run.venusStructure == nil || digestJSON(structure) != digestJSON(*run.venusStructure) {
 		return nil, errors.New("the song changed while its parts were being cut")
 	}
-	music, ok := domain.VenusMusicOf(structure)
+	music, ok := domain.VenusProjectMusic(song, structure)
 	if !ok {
 		return nil, failVenusAs(VenusStepGenerate, VenusServiceDown, "成片的歌找不到可剪的段落")
 	}
@@ -145,14 +149,31 @@ func (s *Store) VenusSongStructure(ctx context.Context, owner, id string) (domai
 	if id == VenusSampleID {
 		return domain.VenusSongStructure{}, domain.ErrNoSong
 	}
-	song, structure, err := s.venusSong(ctx, owner, id)
+	// Once the timeline exists, use the exact span and slots its job kept.
+	// Recomputing them on an upgrade would move an older film's soundtrack.
+	p, err := s.liveVenus(ctx, s.db, owner, id)
+	if err != nil {
+		return domain.VenusSongStructure{}, err
+	}
+	if p.in(domain.VenusReady, domain.VenusExporting, domain.VenusExported) == nil {
+		jobID, _, err := s.db.LatestVenusJob(ctx, id)
+		if err != nil {
+			return domain.VenusSongStructure{}, err
+		}
+		kept, err := venusSongDone(ctx, s.db, jobID)
+		if err != nil {
+			return domain.VenusSongStructure{}, err
+		}
+		return domain.VenusStructureOf(kept.Song, kept.Music), nil
+	}
+	song, structure, err := s.venusProjectSong(ctx, p)
 	switch {
 	case errors.Is(err, domain.ErrSongAnalyzing), errors.Is(err, domain.ErrVenusSongUnusable):
 		return domain.VenusSongStructure{}, fmt.Errorf("%w: %w", domain.ErrSongNotReady, err)
 	case err != nil:
 		return domain.VenusSongStructure{}, err
 	}
-	music, ok := domain.VenusMusicOf(structure)
+	music, ok := domain.VenusProjectMusic(song, structure)
 	if !ok {
 		return domain.VenusSongStructure{}, domain.ErrSongNotReady
 	}

@@ -248,7 +248,13 @@ func TestVenusEditsAndTheProjectState(t *testing.T) {
 // hit taken around the frame, the video from its middle (M7-4, M8-2).
 func TestVenusReplaceAndPlaceFindTheProjectsVideos(t *testing.T) {
 	e := newVenusJobEnv(t)
-	id, kept := madeFilm(t, e, 0)
+	// Provide spare clips for the full-song timeline, including the intro.
+	project := e.generating("k1", "a.mov", "b.mov", "c.mov", "d.mov", "e.mov", "f.mov")
+	e.sweepAfter(time.Second)
+	if made := e.runVenus(project.ID); made.State != domain.VenusReady {
+		t.Fatalf("made: %s %+v", made.State, made.Failure)
+	}
+	id, kept := project.ID, e.timelineOf(project.ID)
 	ctx := t.Context()
 	var catalog struct {
 		Cards   map[string]videocutcompute.CatalogCard `json:"cards"`
@@ -312,7 +318,7 @@ func TestVenusReplaceAndPlaceFindTheProjectsVideos(t *testing.T) {
 		t.Fatal("a video not the project's was put in")
 	}
 	assets, err := e.store.VenusProjectAssets(ctx, alice, id)
-	if err != nil || len(assets) != 4 {
+	if err != nil || len(assets) != 6 {
 		t.Fatalf("assets %+v %v", assets, err)
 	}
 }

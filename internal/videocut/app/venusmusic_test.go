@@ -38,6 +38,9 @@ func TestTheSongStepAndGetSongCutTheSameParts(t *testing.T) {
 	if kept.Song.ID != project.Settings.Song.ID || structure.Song.ID != kept.Song.ID {
 		t.Fatalf("songs %s and %s, the project's %s", kept.Song.ID, structure.Song.ID, project.Settings.Song.ID)
 	}
+	if structure.From != 0 || structure.To != *project.Settings.Song.Duration || kept.Music.Span.End != structure.To {
+		t.Fatalf("music %+v did not cover the full recording %v", kept.Music.Span, *project.Settings.Song.Duration)
+	}
 	if got, want := structure.To-structure.From, *project.Settings.FilmDuration; got != want {
 		t.Fatalf("the parts last %g, the film %g", got, want)
 	}
@@ -48,6 +51,28 @@ func TestTheSongStepAndGetSongCutTheSameParts(t *testing.T) {
 	// The sample and a project without a song have none.
 	if _, err := e.store.VenusSongStructure(t.Context(), "user:alice", app.VenusSampleID); !errors.Is(err, domain.ErrNoSong) {
 		t.Fatalf("the sample: %v", err)
+	}
+}
+
+// A saved timeline can predate the whole-song rule. Its job is the
+// authoritative source for playback, just as for export.
+func TestCompletedVenusSongRetainsItsSavedSpan(t *testing.T) {
+	e := newVenusJobEnv(t)
+	project := e.generating("k", "a.mov", "b.mov")
+	e.sweepAfter(time.Second)
+	if made := e.runVenus(project.ID); made.State != domain.VenusReady {
+		t.Fatalf("project state %s", made.State)
+	}
+	job, _ := e.venusJob(project.ID)
+	e.store.Exec(t, "UPDATE steps SET result_json=json_set(result_json,'$.music.span.start',2,'$.music.span.end',20) WHERE job_id=? AND name=?", job, app.StepVenusSong)
+	e.store.Exec(t, "UPDATE venus_projects SET settings_json=json_set(settings_json,'$.filmDuration',18) WHERE id=?", project.ID)
+	saved, err := e.store.VenusProject(t.Context(), "user:alice", project.ID)
+	if err != nil || saved.Settings.FilmDuration == nil || *saved.Settings.FilmDuration != 18 {
+		t.Fatalf("saved duration = %v: %v", saved.Settings.FilmDuration, err)
+	}
+	got, err := e.store.VenusSongStructure(t.Context(), "user:alice", project.ID)
+	if err != nil || got.From != 2 || got.To != 20 {
+		t.Fatalf("saved span = %g..%g: %v", got.From, got.To, err)
 	}
 }
 

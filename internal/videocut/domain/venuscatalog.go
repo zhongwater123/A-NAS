@@ -205,25 +205,25 @@ func builtinSong(entry VenusCatalogEntry) (VenusBuiltinSong, error) {
 	case entry.File != filepath.Base(entry.File) || strings.HasPrefix(entry.File, ".") ||
 		!slices.Contains(venusSongFormats, strings.ToLower(filepath.Ext(entry.File))):
 		return invalid("needs an MP3, M4A, WAV or FLAC file beside catalog.json")
-	case !(entry.Duration >= VenusMinSongSeconds && entry.Duration <= VenusMaxSongSeconds):
-		return invalid("needs to last 30 seconds to 8 minutes")
+	case !(entry.Duration >= venusMinPart && entry.Duration <= VenusMaxSongSeconds):
+		return invalid("needs to last 1 second to 8 minutes")
 	case !slices.Contains(VenusMoods, strings.TrimSpace(entry.Mood)):
 		return invalid("needs a mood of 动感, 欢快, 轻松, 静谧 or 自然")
 	case entry.Tempo != "" && !slices.Contains(venusTempos, entry.Tempo):
 		return invalid("has a tempo other than fast, medium or slow")
 	}
-	span, ok := VenusFilmSpan(entry.Structure)
-	if !ok || span.End > entry.Duration {
-		return invalid("has no verse and chorus within it to cut a film to")
+	downbeats := sortedPositive(entry.Structure.Downbeats)
+	if len(downbeats) < 2 || downbeats[1] > entry.Duration {
+		return invalid("needs at least two downbeats within the recording")
 	}
 	highlight := VenusHighlight(entry.Structure, entry.Duration)
 	if entry.HighlightStart != nil {
 		highlight = *entry.HighlightStart
-		if !OnBeat(entry.Structure.Beats, highlight) || highlight+VenusHighlightSeconds > entry.Duration {
-			return invalid("has a highlight that is not on a beat 15 seconds before its end")
+		if !OnBeat(entry.Structure.Beats, highlight) || highlight < 0 || highlight >= entry.Duration {
+			return invalid("has a highlight that is not on a beat within the song")
 		}
 	}
-	song := VenusBuiltinSong{File: entry.File, Span: span, Structure: entry.Structure}
+	song := VenusBuiltinSong{File: entry.File, Span: VenusSpan{End: entry.Duration}, Structure: entry.Structure}
 	song.ID, song.Title, song.Duration = entry.ID, strings.TrimSpace(entry.Title), entry.Duration
 	song.Mood, song.HighlightStart, song.Pinned = strings.TrimSpace(entry.Mood), highlight, entry.Pinned
 	return song, nil

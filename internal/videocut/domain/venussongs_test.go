@@ -65,10 +65,23 @@ func TestTheHighlightStartsOnTheBeatNearestTheFirstChorus(t *testing.T) {
 	if at := domain.VenusHighlight(structure, duration); at != 24 {
 		t.Fatalf("highlight = %v, want the beat at 24", at)
 	}
-	// A chorus that leaves less than 15 seconds: the last beat that does.
-	structure, duration = bars(120, "verse", 8, "chorus", 4)
-	if at := domain.VenusHighlight(structure, duration); at != duration-15 || !domain.OnBeat(structure.Beats, at) {
+	// Keep the chorus even when playback ends before eight seconds.
+	structure, duration = bars(120, "verse", 8, "chorus", 2)
+	if at := domain.VenusHighlight(structure, duration); at != duration-4 || !domain.OnBeat(structure.Beats, at) {
 		t.Fatalf("highlight = %v of %v", at, duration)
+	}
+}
+
+func TestCatalogMusicIncludesFirstAndLastFrames(t *testing.T) {
+	structure, duration := bars(120, "intro", 2, "verse", 112, "outro", 6)
+	if at := domain.VenusHighlight(structure, duration); at != 116 {
+		t.Fatalf("middle preview %v", at)
+	}
+	structure.Downbeats = structure.Downbeats[1:]
+	duration += 0.45
+	music, ok := domain.VenusProjectMusic(domain.VenusSong{Source: domain.VenusSongBuiltin, Duration: &duration}, structure)
+	if !ok || music.Span.Start != 0 || music.Span.End != duration || music.Parts[0].Start != 0 || music.Parts[len(music.Parts)-1].End != duration {
+		t.Fatalf("whole music span %+v", music.Span)
 	}
 }
 
@@ -104,7 +117,7 @@ func TestTheCatalogShowsOneFastMediumAndSlowSongFirst(t *testing.T) {
 	if catalog.Defaults.Song != "fast" || catalog.Defaults.Aspect != "16:9" || catalog.Defaults.Style != "smart" {
 		t.Fatalf("defaults = %+v", catalog.Defaults)
 	}
-	if song, ok := songs.Song("medium"); !ok || song.Span != (domain.VenusSpan{Start: 4, End: 36}) {
+	if song, ok := songs.Song("medium"); !ok || song.Span != (domain.VenusSpan{End: 40}) {
 		t.Fatalf("medium = %+v %v", song, ok)
 	}
 }
@@ -130,7 +143,7 @@ func TestACatalogVideoCutCannotServeIsRefused(t *testing.T) {
 			s[0].Structure.Downbeats = nil
 			return s
 		},
-		"too short":       func(s []domain.VenusCatalogEntry) []domain.VenusCatalogEntry { s[0].Duration = 20; return s },
+		"too short":       func(s []domain.VenusCatalogEntry) []domain.VenusCatalogEntry { s[0].Duration = 0.75; return s },
 		"an id with caps": func(s []domain.VenusCatalogEntry) []domain.VenusCatalogEntry { s[0].ID = "Fast"; return s },
 	} {
 		if _, err := domain.NewVenusSongs(domain.VenusCatalogFile{Songs: change(pinned())}); !errors.Is(err, domain.ErrVenusCatalog) {
