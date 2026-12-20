@@ -199,7 +199,7 @@ export function TransferCenter({
               <button
                 type="button"
                 className={`${styles.tcButton} ${notices.tcButton}`}
-                disabled={Boolean(clearBlocked)}
+                disabled={Boolean(clearBlocked) || snapshot.historyClear === "pending"}
                 aria-describedby={clearBlocked ? historyHintID : undefined}
                 onClick={() => void transferStore.clearFinished()}
               >
@@ -211,6 +211,12 @@ export function TransferCenter({
         </header>
 
         <div className={styles.tcScroll}>
+          {view === "history" && snapshot.historyClear === "unknown" && (
+            <p role="status">无法确认清除记录的结果。已尝试刷新记录，没有重发清除请求。</p>
+          )}
+          {view === "history" && snapshot.historyClear === "confirmed_stale" && (
+            <p role="status">清除已确认，暂时无法刷新传输记录。</p>
+          )}
           {view !== "history" && snapshot.holds.map((hold) => <HoldBanner key={hold} hold={hold} />)}
           {view !== "history" && view !== "downloads" && leftBehind.length > 0 && (
             <LeftBehind offers={leftBehind} onResult={setNotice} />

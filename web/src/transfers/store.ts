@@ -128,6 +128,7 @@ export interface TransferSnapshot {
   holds: Hold[];
   rates: TransferRates;
   loaded: boolean;
+  historyClear?: "pending" | "unknown" | "confirmed_stale";
 }
 
 const noRates: TransferRates = { upload: 0, download: 0, batches: {} };
@@ -383,7 +384,17 @@ export class TransferStore {
     this.stopList();
     this.lastListDay = undefined;
     this.userID = undefined;
-    this.set({ uploads: [], batches: [], external: [], server: [], holds: [], rates: noRates, loaded: false });
+    this.clearing = false;
+    this.set({
+      historyClear: undefined,
+      uploads: [],
+      batches: [],
+      external: [],
+      server: [],
+      holds: [],
+      rates: noRates,
+      loaded: false,
+    });
   }
 
   // watch polls quickly while someone looks at the transfers.
@@ -733,22 +744,47 @@ export class TransferStore {
 
   async clearFinished() {
     // A finished NAS row may be the only receipt for an unconfirmed cancel.
-    if (this.clearing || historyClearBlock(this.snapshot)) return;
+    if (this.snapshot.historyClear === "pending" || historyClearBlock(this.snapshot)) return;
     this.clearing = true;
+    const session = this.following.signal;
     const finished = (phase: UploadPhase) => !unfinishedPhases.includes(phase) && phase !== "failed";
-    this.set({
-      uploads: this.snapshot.uploads.filter((upload) => !finished(upload.phase)),
-      external: this.snapshot.external.filter((upload) => upload.phase === "running"),
-      server: this.snapshot.server.filter((transfer) => !transfer.finishedAt),
-    });
-    this.pruneBatches();
+    const uploads = new Set(this.snapshot.uploads.filter((upload) => finished(upload.phase)));
+    const external = new Set(
+      this.snapshot.external.filter(
+        (upload) => upload.phase === "completed" || upload.phase === "failed" || upload.phase === "canceled",
+      ),
+    );
+    this.set({ historyClear: "pending" });
+    let confirmed = false;
     try {
-      await clearFinishedTransfers();
-    } finally {
+      try {
+        await clearFinishedTransfers(session);
+        confirmed = true;
+      } catch {
+        // A lost or malformed reply is not proof that the clear did not run.
+      }
+      if (session.aborted) return;
+      if (confirmed) {
+        this.set({
+          uploads: this.snapshot.uploads.filter((upload) => !uploads.has(upload)),
+          external: this.snapshot.external.filter((upload) => !external.has(upload)),
+        });
+        this.pruneBatches();
+      }
       this.clearing = false;
       this.schedule();
+      // The server decides which transfers were finished when DELETE ran.
+      // A fresh GET replaces even a list request started before the clear.
+      const read = await this.list?.refetch();
+      if (!session.aborted) {
+        this.set({ historyClear: confirmed ? (read?.isSuccess ? undefined : "confirmed_stale") : "unknown" });
+      }
+    } finally {
+      if (!session.aborted && this.clearing) {
+        this.clearing = false;
+        this.schedule();
+      }
     }
-    await this.refresh();
   }
 
   // reattach resumes uploads a closed or reloaded page left on the NAS: the
@@ -934,8 +970,9 @@ export class TransferStore {
       this.countServer(server);
       // Query shares unchanged records. Regroup them at local midnight.
       const day = today();
-      if (server !== this.snapshot.server || day !== this.lastListDay || !this.snapshot.loaded)
-        this.set({ server, loaded: true });
+      const reconciled = this.snapshot.historyClear === "confirmed_stale";
+      if (server !== this.snapshot.server || day !== this.lastListDay || !this.snapshot.loaded || reconciled)
+        this.set({ server, loaded: true, ...(reconciled && { historyClear: undefined }) });
       this.lastListDay = day;
       this.measure();
       if (cancellations.length) {
