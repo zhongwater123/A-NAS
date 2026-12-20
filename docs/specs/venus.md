@@ -7,7 +7,9 @@
 
 v2 的画面操作以 2026-12-18 生成页与成片页规格为准。替换镜头可在同一条 `replace` 中带 `from`（原素材秒数），只生成一次修订与撤销记录。短素材从零开始，按可用时长与镜头时长之比慢放。调序可跨段落，镜头保留各自的时长、入点、倍率和候选，受影响的切点随之重算，配乐、段落标记和成片总时长不动。原来要求调序后按目标槽长重新取段的条款只适用于旧版。下载可指定本次文件名，不修改作品名或导出缓存。
 
-关联见[时间线](../../internal/videocut/domain/venusedit.go)、[测试](../../internal/videocut/domain/venusedit_test.go)与[下载](../../internal/videocut/protocol/venus.go)。
+精修页请求推荐时在查询参数中传 `distinctAssets=true`。搜索时在助手请求体中传 `distinctAssets: true`、镜头序号 `slot` 和关键词 `text`，直接按关键词检索该作品授权的素材。两种结果均先排除当前素材，按素材去重后取前六条，搜索跳过与其他镜头重叠的时间窗并保留相关性顺序。未传该选项时沿用按片段推荐及对话助手的行为。
+
+关联见[关键词检索](../../internal/videocut/app/assistantsearch.go)、[检索测试](../../internal/videocut/app/assistantsearch_test.go)、[时间线](../../internal/videocut/domain/venusedit.go)、[测试](../../internal/videocut/domain/venusedit_test.go)与[下载](../../internal/videocut/protocol/venus.go)。
 
 ## 目标
 

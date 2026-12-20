@@ -605,7 +605,13 @@
   get:
     operationId: listVideoCutCandidates
     summary: "The slot's candidates, at most six (M7-1): another orientation comes last; the same part of a video already in the film and the slot's blacklist are left out"
-    parameters: [{ $ref: "../components/videocut.yaml#/parameters/VideoCutProjectID" }, { $ref: "../components/videocut.yaml#/parameters/VideoCutSlot" }]
+    parameters:
+      - { $ref: "../components/videocut.yaml#/parameters/VideoCutProjectID" }
+      - { $ref: "../components/videocut.yaml#/parameters/VideoCutSlot" }
+      - name: distinctAssets
+        in: query
+        description: "Exclude the current video and keep the first candidate per other video before taking six."
+        schema: { type: boolean, default: false }
     responses:
       "200": { description: The candidates, content: { application/json: { schema: { $ref: "../components/videocut.yaml#/schemas/VideoCutCandidates" } } } }
       "404": { $ref: "../components/common.yaml#/responses/ProductError" }
@@ -648,6 +654,12 @@
               text: { type: string, minLength: 1, maxLength: 500 }
               slot: { type: integer, minimum: 1 }
               conversationId: { $ref: "../components/videocut.yaml#/schemas/VideoCutAssistantConversationId" }
+              distinctAssets:
+                type: boolean
+                default: false
+                description: >-
+                  Search the selected slot's project directly by keyword, without asking a conversation model.
+                  Requires slot. Excludes that slot's video and returns the best hit per other video, at most six.
     responses:
       "200": { description: The reply, content: { application/json: { schema: { $ref: "../components/videocut.yaml#/schemas/VideoCutAssistantReply" } } } }
       "400": { $ref: "../components/common.yaml#/responses/ProductError" }

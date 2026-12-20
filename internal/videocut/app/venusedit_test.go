@@ -55,7 +55,7 @@ func TestAVenusEditIsUndoneAndRedoneOnce(t *testing.T) {
 	e := newVenusJobEnv(t)
 	id, kept := madeFilm(t, e, 2)
 	ctx := t.Context()
-	before, err := e.store.VenusCandidates(ctx, alice, id, 1)
+	before, err := e.store.VenusCandidates(ctx, alice, id, 1, false)
 	if err != nil || len(before.Items) != 2 || before.Items[0].Beat != "x1/1" {
 		t.Fatalf("candidates %+v %v", before, err)
 	}
@@ -67,7 +67,7 @@ func TestAVenusEditIsUndoneAndRedoneOnce(t *testing.T) {
 		replaced.Shots[0].Beat != "x1/2" || !replaced.Shots[0].Anchor {
 		t.Fatalf("replaced %+v", replaced)
 	}
-	after, _ := e.store.VenusCandidates(ctx, alice, id, 1)
+	after, _ := e.store.VenusCandidates(ctx, alice, id, 1, false)
 	if after.Items[0].Beat != kept.Shots[0].Beat {
 		t.Fatalf("the beat taken out does not lead: %+v", after.Items)
 	}
@@ -78,7 +78,7 @@ func TestAVenusEditIsUndoneAndRedoneOnce(t *testing.T) {
 	if undone.Revision != 3 || undone.CanUndo || !undone.CanRedo || !reflect.DeepEqual(undone.Shots[0], kept.Shots[0]) || !slices.Equal(undone.ChangedSlots, []int{1}) {
 		t.Fatalf("undone %+v", undone)
 	}
-	if again, _ := e.store.VenusCandidates(ctx, alice, id, 1); !slices.Equal(again.Items, before.Items) {
+	if again, _ := e.store.VenusCandidates(ctx, alice, id, 1, false); !slices.Equal(again.Items, before.Items) {
 		t.Fatalf("candidates after undo %+v", again.Items)
 	}
 	if _, err := e.store.UndoVenusTimeline(ctx, alice, id, 3); !errors.Is(err, domain.ErrNothingToUndo) {
@@ -137,7 +137,7 @@ func TestVenusRemoveUntilNoCandidateIsLeft(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if list, _ := e.store.VenusCandidates(ctx, alice, id, 1); len(list.Items) != 1 || list.Items[0].Beat != "x1/2" || undone.Shots[0].Beat != "x1/1" {
+	if list, _ := e.store.VenusCandidates(ctx, alice, id, 1, false); len(list.Items) != 1 || list.Items[0].Beat != "x1/2" || undone.Shots[0].Beat != "x1/1" {
 		t.Fatalf("after undo: shot %s, candidates %+v", undone.Shots[0].Beat, list.Items)
 	}
 }
@@ -214,7 +214,7 @@ func TestVenusEditsAndTheProjectState(t *testing.T) {
 	if _, err := e.store.UndoVenusTimeline(ctx, alice, id, 1); !errors.Is(err, domain.ErrProjectState) {
 		t.Fatalf("undo while exporting: %v", err)
 	}
-	if _, err := e.store.VenusCandidates(ctx, alice, id, 1); err != nil {
+	if _, err := e.store.VenusCandidates(ctx, alice, id, 1, false); err != nil {
 		t.Fatalf("candidates while exporting: %v", err)
 	}
 	e.store.Exec(t, "UPDATE venus_projects SET state = 'exported', exported_at = '2026-12-05T02:00:00Z', film_size = 9, film_duration = 4 WHERE id = ?", id)
@@ -353,7 +353,7 @@ func TestVenusReorderIsUndoneInOneStep(t *testing.T) {
 		t.Fatal("undo did not put the parts back")
 	}
 	for slot := 1; slot <= len(kept.Shots); slot++ {
-		if list, _ := e.store.VenusCandidates(ctx, alice, id, slot); len(list.Items) != 1 || list.Items[0].Beat != fmt.Sprintf("x%d/1", slot) {
+		if list, _ := e.store.VenusCandidates(ctx, alice, id, slot, false); len(list.Items) != 1 || list.Items[0].Beat != fmt.Sprintf("x%d/1", slot) {
 			t.Fatalf("slot %d's candidates %+v", slot, list.Items)
 		}
 	}

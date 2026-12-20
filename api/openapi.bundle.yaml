@@ -5867,6 +5867,12 @@ paths:
       parameters:
         - $ref: '#/components/parameters/VideoCutProjectID'
         - $ref: '#/components/parameters/VideoCutSlot'
+        - name: distinctAssets
+          in: query
+          description: Exclude the current video and keep the first candidate per other video before taking six.
+          schema:
+            type: boolean
+            default: false
       responses:
         '200':
           description: The candidates
@@ -5917,6 +5923,10 @@ paths:
                   minimum: 1
                 conversationId:
                   $ref: '#/components/schemas/VideoCutAssistantConversationId'
+                distinctAssets:
+                  type: boolean
+                  default: false
+                  description: Search the selected slot's project directly by keyword, without asking a conversation model. Requires slot. Excludes that slot's video and returns the best hit per other video, at most six.
       responses:
         '200':
           description: The reply

@@ -494,3 +494,21 @@ func TestVenusSummarize(t *testing.T) {
 		t.Fatalf("part 3 = %q", timeline.Parts[2].Summary)
 	}
 }
+
+func TestDistinctAssetsBeforeCandidateLimit(t *testing.T) {
+	timeline := editTimeline([]int{1}, func(_ int) []VenusShot {
+		return []VenusShot{
+			cand("a/1", "v1"), cand("b/1", "v3"), cand("b/2", "v3"), cand("b/3", "v3"),
+			cand("b/4", "v3"), cand("b/5", "v3"), cand("z/1", "v4"),
+		}
+	})
+	got, err := timeline.CandidatesAnswer(1, true)
+	if err != nil || len(got.Items) != 2 || got.Items[0].Beat != "b/1" || got.Items[1].Beat != "z/1" {
+		t.Fatalf("distinct: %+v, %v", got, err)
+	}
+	ordinary, err := timeline.CandidatesAnswer(1, false)
+	if err != nil || len(ordinary.Items) != 6 || ordinary.Items[0].Beat != "a/1" {
+		t.Fatalf("by beat: %+v, %v", ordinary, err)
+	}
+	mustEdit(t, timeline, VenusEdit{Kind: VenusReplace, Slot: 1, Beat: "z/1", From: new(1.0)})
+}

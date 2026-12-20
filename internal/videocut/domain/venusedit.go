@@ -169,11 +169,23 @@ func (t *VenusTimeline) offered(i int) []VenusShot {
 // VenusCandidates are slot's candidates as the page shows them, at most six
 // (listVideoCutCandidates); ErrNotFound for a slot the film does not have.
 func (timeline VenusTimeline) VenusCandidates(slot int) ([]VenusShot, error) {
+	return timeline.candidates(slot, false)
+}
+
+func (timeline VenusTimeline) candidates(slot int, distinctAssets bool) ([]VenusShot, error) {
 	t := timeline.normalized()
 	if slot < 1 || slot > len(t.Shots) {
 		return nil, ErrNotFound
 	}
 	list := t.offered(slot - 1)
+	if distinctAssets {
+		seen := map[string]bool{t.Shots[slot-1].AssetID: true}
+		list = slices.DeleteFunc(list, func(c VenusShot) bool {
+			duplicate := seen[c.AssetID]
+			seen[c.AssetID] = true
+			return duplicate
+		})
+	}
 	list = list[:min(len(list), VenusMaxCandidates)]
 	return list, nil
 }
@@ -199,8 +211,8 @@ type VenusCandidatesAnswer struct {
 }
 
 // CandidatesAnswer is slot's candidates as listVideoCutCandidates answers.
-func (timeline VenusTimeline) CandidatesAnswer(slot int) (VenusCandidatesAnswer, error) {
-	list, err := timeline.VenusCandidates(slot)
+func (timeline VenusTimeline) CandidatesAnswer(slot int, distinctAssets bool) (VenusCandidatesAnswer, error) {
+	list, err := timeline.candidates(slot, distinctAssets)
 	if err != nil {
 		return VenusCandidatesAnswer{}, err
 	}

@@ -24,15 +24,15 @@ import (
 
 // VenusCandidates are slot's candidates in owner's project id, at most six
 // (M7-1). The sample's are kept with its timeline as installed (#852 G7).
-func (s *Store) VenusCandidates(ctx context.Context, owner, id string, slot int) (domain.VenusCandidatesAnswer, error) {
+func (s *Store) VenusCandidates(ctx context.Context, owner, id string, slot int, distinctAssets bool) (domain.VenusCandidatesAnswer, error) {
 	if id == VenusSampleID {
-		return s.sampleCandidates(slot)
+		return s.sampleCandidates(slot, distinctAssets)
 	}
 	kept, err := s.readVenusTimeline(ctx, s.db, owner, id, domain.VenusReady, domain.VenusExporting, domain.VenusExported)
 	if err != nil {
 		return domain.VenusCandidatesAnswer{}, err
 	}
-	return kept.timeline.CandidatesAnswer(slot)
+	return kept.timeline.CandidatesAnswer(slot, distinctAssets)
 }
 
 // VenusProjectAssets are the videos given to owner's project id, in the

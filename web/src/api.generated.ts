@@ -17333,7 +17333,10 @@ export interface operations {
     };
     listVideoCutCandidates: {
         parameters: {
-            query?: never;
+            query?: {
+                /** @description Exclude the current video and keep the first candidate per other video before taking six. */
+                distinctAssets?: boolean;
+            };
             header?: never;
             path: {
                 projectId: components["parameters"]["VideoCutProjectID"];
@@ -17395,6 +17398,11 @@ export interface operations {
                     text: string;
                     slot?: number;
                     conversationId?: components["schemas"]["VideoCutAssistantConversationId"];
+                    /**
+                     * @description Search the selected slot's project directly by keyword, without asking a conversation model. Requires slot. Excludes that slot's video and returns the best hit per other video, at most six.
+                     * @default false
+                     */
+                    distinctAssets?: boolean;
                 };
             };
         };

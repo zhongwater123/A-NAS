@@ -294,3 +294,17 @@ func TestIrrelevantBeatsDoNotCrowdOutARelevantOne(t *testing.T) {
 		t.Fatalf("portrait whale: %+v", got)
 	}
 }
+
+func TestDistinctAssetsBeforeSearchLimit(t *testing.T) {
+	input := domain.VenusSearchInput{In: searchFootage(8, 2), DistinctFrom: "v1", Blocked: []string{"c3/1"}, Film: []domain.VenusShot{{AssetID: "v4", From: 1, To: 2}}}
+	beats := domain.SearchFootage(input, nil)
+	for i := range beats {
+		beats[i].Dense = .95
+	}
+	// Keep the first relevant result even when its orientation differs.
+	got := domain.VenusSearchHits(input, beats)
+	want := []string{"c2/1", "c3/2", "c4/2", "c5/1", "c6/1", "c7/1"}
+	if !slices.Equal(offeredBeats(got.Items), want) {
+		t.Fatalf("offered %+v, want %v", got, want)
+	}
+}

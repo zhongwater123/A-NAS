@@ -160,7 +160,7 @@ func TestCandidatesFromUnusedFootageOfSelectedBeats(t *testing.T) {
 		}
 	}
 	timeline := domain.VenusTimelineWith(in.Music, filled.Shots, lists)
-	answer, err := timeline.CandidatesAnswer(1)
+	answer, err := timeline.CandidatesAnswer(1, false)
 	if err != nil || len(answer.Items) != 6 {
 		t.Fatalf("offered %+v, err %v", answer, err)
 	}

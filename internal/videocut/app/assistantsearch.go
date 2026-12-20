@@ -26,11 +26,43 @@ func findShots(ctx context.Context, s *Store, round db.AssistantRoundRow, argume
 	if !searchable(query) {
 		return assistantOutcome{status: domain.ToolStatusRejected, reasons: []string{"query 是空的或太长：取出画面内容，短一点"}}
 	}
+	return matchShots(ctx, s, round, query, false)
+}
+
+// SearchVenusCandidates takes the refinement panel's keyword literally.
+// Keep the normal ownership and slot checks and record the result, but do
+// not ask the conversation model to decide whether a keyword is a question.
+func (s *Store) SearchVenusCandidates(ctx context.Context, owner, id, text string, slot *int) (domain.AssistantReply, error) {
+	query := strings.TrimSpace(text)
+	if slot == nil || !searchable(query) {
+		return domain.AssistantReply{}, domain.ErrInvalid
+	}
+	registered, err := s.RegisterRound(ctx, owner, id, text, slot, map[string]string{"search": "distinct-v1"})
+	if err != nil {
+		return domain.AssistantReply{}, err
+	}
+	round, err := s.db.AssistantMessage(ctx, registered.MessageID)
+	if err != nil {
+		return domain.AssistantReply{}, err
+	}
+	result := matchShots(ctx, s, round, query, true)
+	result.reply.ID = round.ID
+	ended, err := s.endRound(context.WithoutCancel(ctx), round, result)
+	if err != nil {
+		return domain.AssistantReply{}, err
+	}
+	if !ended {
+		return domain.AssistantReply{}, domain.ErrAssistantUnavailable
+	}
+	return result.reply, nil
+}
+
+func matchShots(ctx context.Context, s *Store, round db.AssistantRoundRow, query string, distinctAssets bool) assistantOutcome {
 	// A search the library is slow to answer is not waited for (#887 12e,
 	// C1 measured): the model's call holds the planning instance's VideoCut
 	// tools, and anas-api gives up on the round at 20 s.
 	searching, cancel := context.WithTimeout(ctx, assistantSearchTimeout)
-	found, problem, err := s.searchVenus(searching, round, query)
+	found, problem, err := s.searchVenus(searching, round, query, distinctAssets)
 	cancel()
 	if err != nil && ctx.Err() == nil && errors.Is(err, context.DeadlineExceeded) {
 		err = fmt.Errorf("%w: no answer in %s", domain.ErrSearchUnavailable, assistantSearchTimeout)
@@ -61,7 +93,7 @@ func findShots(ctx context.Context, s *Store, round db.AssistantRoundRow, argume
 // or the photo library's: the library not answering or its windows of
 // another model (domain.ErrSearchUnavailable, domain.ErrSearchModel), which
 // is also kept for AssistantStatus.
-func (s *Store) searchVenus(ctx context.Context, round db.AssistantRoundRow, query string) (domain.VenusSearch, string, error) {
+func (s *Store) searchVenus(ctx context.Context, round db.AssistantRoundRow, query string, distinctAssets bool) (domain.VenusSearch, string, error) {
 	switch {
 	case round.ProjectID == VenusSampleID:
 		// Its videos are made with it, not in the photo library, and have no
@@ -94,6 +126,10 @@ func (s *Store) searchVenus(ctx context.Context, round db.AssistantRoundRow, que
 	if slot := round.Slot; slot != nil && *slot >= 1 && *slot <= len(timeline.Shots) {
 		shot := timeline.Shots[*slot-1]
 		input.Length = shot.End - shot.Start
+		if distinctAssets {
+			input.DistinctFrom = shot.AssetID
+			input.Film = timeline.Shots
+		}
 		if *slot <= len(timeline.Blocked) {
 			input.Blocked = timeline.Blocked[*slot-1]
 		}

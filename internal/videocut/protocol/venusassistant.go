@@ -119,9 +119,10 @@ func (h *handler) assistantStatus(w http.ResponseWriter, r *http.Request, _ acco
 // film page it was said in, which anas-api keeps a conversation for
 // (AskAssistant), VideoCut none.
 type askRequest struct {
-	Text         string `json:"text"`
-	Slot         *int   `json:"slot,omitempty"`
-	Conversation string `json:"conversationId,omitempty"`
+	Text           string `json:"text"`
+	Slot           *int   `json:"slot,omitempty"`
+	Conversation   string `json:"conversationId,omitempty"`
+	DistinctAssets bool   `json:"distinctAssets,omitempty"`
 }
 
 func (h *handler) askAssistant(w http.ResponseWriter, r *http.Request, user accounts.User) {
@@ -129,7 +130,11 @@ func (h *handler) askAssistant(w http.ResponseWriter, r *http.Request, user acco
 	if !httpjson.Read(w, r, maxAssistantRequest, &request) {
 		return
 	}
-	reply, err := h.store.AskAssistant(r.Context(), user.ID, r.PathValue("projectID"), request.Text, request.Slot)
+	answer := h.store.AskAssistant
+	if request.DistinctAssets {
+		answer = h.store.SearchVenusCandidates
+	}
+	reply, err := answer(r.Context(), user.ID, r.PathValue("projectID"), request.Text, request.Slot)
 	if err != nil {
 		h.fail(w, r, err)
 		return

@@ -401,6 +401,9 @@ func TestVideoCutCenterKeepsToTheContract(t *testing.T) {
 	if len(candidates.Items) != 1 || candidates.Items[0].Beat != "card:asset:c/1" {
 		t.Fatalf("candidates = %+v", candidates)
 	}
+	owner.do(http.MethodGet, path+"/slots/2/candidates?distinctAssets=true", "", nil, http.StatusOK)
+	owner.do(http.MethodPost, path+"/assistant", `{"text":"湖景","slot":2,"distinctAssets":true}`, nil, http.StatusOK)
+	bob.do(http.MethodPost, path+"/assistant", `{"text":"湖景","slot":2,"distinctAssets":true}`, nil, http.StatusNotFound)
 	owner.do(http.MethodGet, path+"/slots/9/candidates", "", nil, http.StatusNotFound)
 	bob.do(http.MethodGet, path+"/slots/2/candidates", "", nil, http.StatusNotFound)
 	var stepped struct {
