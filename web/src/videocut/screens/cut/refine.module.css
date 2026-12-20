@@ -350,6 +350,14 @@
 .adjust h3 button {
   margin-left: auto;
 }
+.slowReason {
+  padding: 6px 10px;
+  background: #343438;
+  border-radius: 8px;
+  font-size: 12px;
+  font-weight: 500;
+  z-index: 1;
+}
 .axis {
   display: flex;
   height: 56px;

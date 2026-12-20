@@ -68,6 +68,21 @@ describe("editing one timeline", () => {
     expect(button(m.shot(2))).toHaveAttribute("aria-pressed", "true");
     expect(button(t.mute)).toHaveAttribute("aria-pressed", "true");
   });
+  it("explains a locked short clip on keyboard focus and tap", async () => {
+    const project = fake.made("short", [input]);
+    Object.assign(fake.timeline(project.id).shots[0], { sourceDuration: 1, from: 0, to: 1, speed: 0.5, fitted: true });
+    render(<VideoCutPanel poll={60_000} />);
+    const user = userEvent.setup();
+    await user.click(await screen.findByRole("button", { name: project.name }));
+    const rate = await screen.findByRole("button", { name: "0.5×" });
+    expect(screen.getByRole("slider", { name: t.start })).toBeDisabled();
+    fireEvent.focus(rate);
+    expect(await screen.findByRole("tooltip")).toHaveTextContent(t.slowReason);
+    await user.keyboard("{Escape}");
+    expect(screen.queryByRole("tooltip")).toBeNull();
+    await user.pointer({ keys: "[TouchA]", target: rate });
+    expect(await screen.findByRole("tooltip")).toHaveTextContent(t.slowReason);
+  });
   it("waits for apply, discards preview on reset and records one in-point edit", async () => {
     const work = await openFilm();
     const edit = vi.spyOn(fake, "edit");

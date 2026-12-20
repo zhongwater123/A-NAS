@@ -1,6 +1,7 @@
 import { Check, LoaderCircle, Search, X } from "lucide-react";
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 
+import { HintButton } from "../../../ui/HintButton";
 import type { Candidates, Shot, Timeline } from "../../api/client";
 import { type Trial, useCut, useCutStore } from "../../app/cutStore";
 import { useEditor } from "../../app/editor";
@@ -222,9 +223,9 @@ function Axis({ workId, clip, onMove }: { workId: string; clip: Trial; onMove: (
       <h3>
         {t.start}
         {rate < 1 && (
-          <button type="button" title={t.slowReason}>
+          <HintButton hint={t.slowReason} contentClassName={s.slowReason}>
             {Number(rate.toPrecision(3))}×
-          </button>
+          </HintButton>
         )}
       </h3>
       <div className={s.axis}>
