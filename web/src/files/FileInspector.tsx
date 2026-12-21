@@ -1,5 +1,5 @@
 import { Copy, FileText, FolderOpen, History } from "lucide-react";
-import { ReactNode, useRef, useState } from "react";
+import { ReactNode, useLayoutEffect, useRef, useState } from "react";
 
 import type { FileEntry } from "../api.generated";
 import { formatBytes } from "../lib/bytes";
@@ -148,25 +148,7 @@ function InspectorPreview({
   if (entry && isPDFPreviewable(item.name))
     return <iframe src={filePreviewURL(entry.id)} title={`${item.name} 的预览`} />;
   if (entry && isTextPreviewable(item.name))
-    return textPreview?.content !== undefined ? (
-      <pre>{textPreview.content}</pre>
-    ) : textPreview?.error ? (
-      <div className={styles.filePreviewMessage}>
-        <span role="status">{textPreview.error}</span>
-        {(textPreview.retry || textPreview.retrying) && (
-          <button
-            type="button"
-            className={styles.fileInspectorAction}
-            aria-disabled={textPreview.retrying}
-            onClick={textPreview.retry}
-          >
-            重试文本预览
-          </button>
-        )}
-      </div>
-    ) : (
-      <span className="loader" />
-    );
+    return <InspectorTextPreview key={JSON.stringify([entry.spaceId, entry.id])} preview={textPreview} />;
   if (entry && isOfficeDocument(item.name))
     return (
       <div className={styles.filePreviewUnavailable}>
@@ -202,5 +184,55 @@ function InspectorImage({ src, item, onOpen }: { src: string; item: FileBrowserI
         }}
       />
     </button>
+  );
+}
+
+function InspectorTextPreview({ preview }: { preview?: TextPreview }) {
+  const content = useRef<HTMLPreElement>(null);
+  const status = useRef<HTMLSpanElement>(null);
+  const retry = useRef<HTMLButtonElement>(null);
+  const canRetry = preview?.content === undefined && Boolean(preview?.retry || preview?.retrying);
+  const [retryFocused, setRetryFocused] = useState(false);
+  const keepRetry = retryFocused && (preview?.content !== undefined || Boolean(preview?.error));
+
+  useLayoutEffect(() => {
+    // Keep the retiring button in the DOM until we can check its actual focus.
+    if (!canRetry && retry.current && retry.current.ownerDocument.activeElement === retry.current) {
+      (content.current ?? status.current)?.focus({ preventScroll: true });
+    }
+  }, [canRetry, keepRetry]);
+
+  return (
+    <>
+      {preview?.content !== undefined && (
+        <pre ref={content} tabIndex={-1}>
+          {preview.content}
+        </pre>
+      )}
+      {preview?.error || canRetry || keepRetry ? (
+        <div className={styles.filePreviewMessage}>
+          {preview?.error && (
+            <span ref={status} role="status" tabIndex={-1}>
+              {preview.error}
+            </span>
+          )}
+          {(canRetry || keepRetry) && (
+            <button
+              ref={retry}
+              onFocus={() => setRetryFocused(true)}
+              onBlur={() => setRetryFocused(false)}
+              type="button"
+              className={styles.fileInspectorAction}
+              aria-disabled={!canRetry || preview?.retrying}
+              onClick={canRetry ? preview?.retry : undefined}
+            >
+              重试文本预览
+            </button>
+          )}
+        </div>
+      ) : preview?.content === undefined ? (
+        <span className="loader" />
+      ) : null}
+    </>
   );
 }

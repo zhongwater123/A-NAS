@@ -529,6 +529,9 @@ describe("file manager", () => {
     await user.keyboard("{Enter}");
     expect(a).toHaveAttribute("aria-selected", "true");
     expect(await inspector.findByText("恢复后的文本")).toBeVisible();
+    expect(inspector.getByText("恢复后的文本").closest("aside")).toContainElement(
+      document.activeElement as HTMLElement,
+    );
     expect(reads).toBe(3);
   });
 
