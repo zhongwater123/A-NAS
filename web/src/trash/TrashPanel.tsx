@@ -7,6 +7,7 @@ import {
   type MouseEvent,
   useCallback,
   useEffect,
+  useEffectEvent,
   useLayoutEffect,
   useMemo,
   useRef,
@@ -176,17 +177,16 @@ function AccountTrashPanel({
     () => (fileRows || pageRows ? [...(fileRows ?? []), ...(pageRows ?? [])] : undefined),
     [fileRows, pageRows],
   );
-  const spaces = spacesRead.isSuccess ? spacesRead.data : undefined;
+  const spaces = refusedList(spacesRead.error) ? undefined : spacesRead.data;
   // Where a finished restore went can still be opened after a transient
   // failure; a refused refresh no longer authorizes it.
-  const denied = refusedList(files.error) || refusedList(spacesRead.error);
-  const knownSpaces = spacesRead.data;
+  const denied = refusedList(files.error);
   const navigableSpaces = useMemo(
-    () => (denied ? [] : (knownSpaces ?? []).filter((space) => !space.viewing)),
-    [denied, knownSpaces],
+    () => (denied ? [] : (spaces ?? []).filter((space) => !space.viewing)),
+    [denied, spaces],
   );
   const spaceScope = JSON.stringify(navigableSpaces.map(({ id, kind }) => [id, kind]).sort());
-  const locationReads = useLocationReads(root, shown, spaceScope);
+  const locationReads = useLocationReads(root, shown, spaceScope, sameSession);
   const currentSpaces = useRef(navigableSpaces);
   useLayoutEffect(() => {
     currentSpaces.current = navigableSpaces;
@@ -237,20 +237,25 @@ function AccountTrashPanel({
   // An authorization refusal or a new deletion retires the old target; a
   // transient failure retains the draft without making it actionable.
   const sourceOf = (item: BinItem) => client.getQueryState<BinItem[]>(item.kind === "page" ? pagesKey : filesKey);
-  const sourceReady = (state: ReturnType<typeof sourceOf>): state is NonNullable<ReturnType<typeof sourceOf>> =>
-    state?.status === "success" && state.fetchStatus === "idle" && !state.isInvalidated;
+  // rereading accepts a list that is being read again but is not known to
+  // have changed: the window was shown again, or a receipt was lost.
+  const sourceReady = (
+    state: ReturnType<typeof sourceOf>,
+    rereading = false,
+  ): state is NonNullable<ReturnType<typeof sourceOf>> =>
+    state?.status === "success" && (rereading || state.fetchStatus === "idle") && !state.isInvalidated;
   const present = (item: BinItem) => {
     const state = sourceOf(item);
     if ((item.kind === "page" && !workspace) || refusedList(state?.error)) return false;
     return !sourceReady(state) || state.data?.some((listedItem) => sameVersion(item, listedItem));
   };
-  const targetsVerified = (targets: BinItem[]) => {
+  const targetsVerified = (targets: BinItem[], rereading = false) => {
     const file = targets.find((item) => item.kind !== "page");
     const page = targets.find((item) => item.kind === "page");
     const verified = (target: BinItem | undefined, fromPage: boolean) => {
       if (!target) return true;
       const state = sourceOf(target);
-      if (!sourceReady(state) || !state.data) return false;
+      if (!sourceReady(state, rereading) || !state.data) return false;
       if (targets.length === 1) return state.data.some((entry) => sameVersion(target, entry));
       const entries = new Map(state.data.map((entry) => [entry.id, entry]));
       return targets.every((entry) => {
@@ -265,14 +270,16 @@ function AccountTrashPanel({
     sameSession() && !progress && !targets.some((item) => restoring.has(item.id)) && targetsVerified(targets);
   // An explicit gesture admits the whole batch at once. If a source changes
   // during later awaits, stop before a new write unless remaining targets can
-  // still be verified, and report which writes did not run.
+  // still be verified, and report which writes did not run. Once the window
+  // closes there are no lists left to compare: the confirmed batch goes on.
   const watchBatchSources = (targets: BinItem[]) => {
     const snapshot = () => [client.getQueryState(filesKey), client.getQueryState(pagesKey)];
     let previous = snapshot();
     return (index: number) => {
+      if (!root.current) return true;
       const current = snapshot();
       if (previous.every((state, at) => state === current[at])) return true;
-      if (!targetsVerified(targets.slice(index))) return false;
+      if (!targetsVerified(targets.slice(index), true)) return false;
       previous = current;
       return true;
     };
@@ -293,7 +300,6 @@ function AccountTrashPanel({
   if (!workspace && spaceFilter === workspaceBin) setSpaceFilter("");
   if (menu && !menu.items.every(present)) setMenu(undefined);
   if (taken && !present(taken)) setTaken(undefined);
-  if (conflicts && !conflicts.items.every(present)) setConflicts(undefined);
   const spaceOf = useCallback((item: BinItem) => spaces?.find((space) => space.id === item.spaceId), [spaces]);
   const schedule = useMemo(() => purgeSchedule(all), [all]);
   // A day whose items are all gone no longer filters.
@@ -340,10 +346,14 @@ function AccountTrashPanel({
         state.data?.some((item) => removed.has(item.id) && removed.get(item.id) !== item.deletedAt);
       await client.cancelQueries(filter);
       if (!isCurrent()) return;
-      client.setQueryData<BinItem[]>(queryKey, (current) =>
-        current?.filter((item) => removed.get(item.id) !== item.deletedAt),
-      );
-      if (again || unsettled) await client.invalidateQueries(filter);
+      // Writing the data clears the error, which would show refused rows again.
+      if (!refusedList(state?.error))
+        client.setQueryData<BinItem[]>(queryKey, (current) =>
+          current?.filter((item) => removed.get(item.id) !== item.deletedAt),
+        );
+      // Not invalidated: nothing says that the other items changed, so a batch
+      // under way goes on.
+      if (again || unsettled) await client.refetchQueries(filter);
     };
     const [goneFiles, gonePages] = split(gone);
     const [againFiles, againPages] = split(reread);
@@ -442,7 +452,7 @@ function AccountTrashPanel({
     asked: string,
     choice: RestoreConflict,
   ) => {
-    if (!sameAccount() || !locationReads.sameSession()) return;
+    if (!sameAccount() || !sameSession()) return;
     const confirmed =
       status === 200 &&
       restored &&
@@ -468,11 +478,8 @@ function AccountTrashPanel({
     }
     void forget([item], confirmed.replaced ? [item] : []);
     const space = restoreSpace(confirmed.spaceId);
-    if (!space) {
-      toast(restoredText(confirmed, asked, "", choice) + "，无法确认恢复位置", "success");
-      return;
-    }
-    const location = spaceLabel(space) + (confirmed.parentId ? "" : "根目录");
+    // The spaces may still be on their way; the button looks this one up then.
+    const location = space ? spaceLabel(space) + (confirmed.parentId ? "" : "根目录") : "";
     toast(restoredText(confirmed, asked, location, choice), "success", {
       label: "打开恢复目录",
       run: () => void showRestored(confirmed, item.originalPath),
@@ -511,7 +518,7 @@ function AccountTrashPanel({
     const conflicting: TrashItem[] = [];
     const stillVerified = watchBatchSources(batch);
     for (const [index, item] of batch.entries()) {
-      if (!isCurrent()) return [];
+      if (!sameSession()) break;
       if (!stillVerified(index)) {
         outcome.failed.push(...batch.slice(index).map((pending) => `未恢复“${pending.name}”：无法核对项目`));
         break;
@@ -528,7 +535,6 @@ function AccountTrashPanel({
           item.name,
           choice === "replace" && item.kind === "directory" ? "rename" : choice,
         );
-        if (!isCurrent()) return [];
         outcome.done.push(item);
         if (restored.replaced) outcome.replaced += 1;
         else if (restored.name !== item.name) outcome.renamed += 1;
@@ -538,8 +544,8 @@ function AccountTrashPanel({
         else outcome.failed.push(messageOf(caught, item));
       }
     }
-    if (!isCurrent()) return [];
     setProgress(undefined);
+    if (!isCurrent()) return [];
     refocus();
     // A replaced file went to the bin; only files are ever replaced.
     void forget([...outcome.done, ...outcome.gone], outcome.replaced ? split(outcome.done)[0] : []);
@@ -551,6 +557,26 @@ function AccountTrashPanel({
     const summary = restoreSummary(outcome);
     toast(summary.text, summary.tone);
   };
+
+  // A refresh that no longer lists a waiting item closes the question. What
+  // the batch already did is still said, and the rest stays picked. One
+  // refresh is several cache events, and only the first of them counts.
+  const retired = useRef<BatchOutcome>(undefined);
+  const retireConflicts = useEffectEvent(() => {
+    if (!conflicts || retired.current === conflicts.outcome || conflicts.items.every(present)) return;
+    const { items: waiting, outcome } = conflicts;
+    retired.current = outcome;
+    refocusAfterConflicts.current = true;
+    setConflicts(undefined);
+    if (!isCurrent()) return;
+    const refusal = client.getQueryState(filesKey)?.error;
+    for (const item of waiting) {
+      if (refusedList(refusal)) outcome.failed.push(messageOf(refusal, item));
+      else (present(item) ? outcome.skipped : outcome.gone).push(item);
+    }
+    finishBatch(outcome);
+  });
+  useEffect(() => client.getQueryCache().subscribe(() => retireConflicts()), [client]);
 
   const restoreItems = async (batch: BinItem[]) => {
     if (!isCurrent() || !canWrite(batch)) return;
@@ -579,7 +605,7 @@ function AccountTrashPanel({
     let stopped: { text: string; unconfirmed: BinItem[]; remaining: number } | undefined;
     const stillVerified = watchBatchSources(batch);
     for (const [index, item] of batch.entries()) {
-      if (!isCurrent()) break;
+      if (!sameSession()) break;
       if (!stillVerified(index)) {
         stopped = { text: "无法核对剩余项目", unconfirmed: [], remaining: batch.length - index };
         break;
@@ -1022,6 +1048,9 @@ function AccountTrashPanel({
             canRestore={() => isCurrent() && canWrite([taken])}
             location={locationOf(taken, spaceOf(taken)).text}
             onClose={() => setTaken(undefined)}
+            onFailed={(message) => {
+              if (isCurrent()) toast(message, "error");
+            }}
             onGone={(message) => {
               if (!isCurrent()) return;
               setTaken(undefined);

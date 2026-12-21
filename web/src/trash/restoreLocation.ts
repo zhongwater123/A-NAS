@@ -1,6 +1,5 @@
 import { type RefObject, useLayoutEffect, useRef } from "react";
 
-import { watchSession } from "../api/client";
 import type { RestoredEntry } from "../api.generated";
 import { listVersions } from "../backup/api";
 import { listEntries } from "../files/api";
@@ -14,13 +13,16 @@ interface LocationRead {
 
 // Each Show click owns its reads. A later location action or window/account
 // close/hide retires them; the session check also covers a change before unmount.
-export function useLocationReads(root: RefObject<HTMLElement | null>, shown: boolean, spaceScope: string) {
+export function useLocationReads(
+  root: RefObject<HTMLElement | null>,
+  shown: boolean,
+  spaceScope: string,
+  sameSession: () => boolean,
+) {
   const pending = useRef<AbortController>(undefined);
   useLayoutEffect(() => () => pending.current?.abort(), [shown, spaceScope]);
-  const sameSession = watchSession();
   const visible = () => Boolean(root.current?.isConnected && appWindowShown(root.current)) && sameSession();
   return {
-    sameSession,
     begin(): LocationRead | undefined {
       if (!visible()) return;
       pending.current?.abort();

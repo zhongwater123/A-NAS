@@ -72,6 +72,7 @@ export function TakenDialog({
   location,
   onClose,
   onRestored,
+  onFailed,
   onGone,
 }: {
   item: TrashItem;
@@ -80,6 +81,8 @@ export function TakenDialog({
   location: string;
   onClose: () => void;
   onRestored: (receipt: RestoreReceipt, asked: string, choice: RestoreConflict) => void;
+  // onFailed says what went wrong once a refresh has closed the dialog.
+  onFailed: (message: string) => void;
   onGone: (message: string) => void;
 }) {
   // taken is the name found taken; without one the user is typing another.
@@ -107,7 +110,8 @@ export function TakenDialog({
         onGone(messageOf(caught));
         return;
       }
-      if (caught instanceof APIError && caught.code === "name_conflict") setTaken(asked);
+      if (!choices.current && !field.current) onFailed(messageOf(caught));
+      else if (caught instanceof APIError && caught.code === "name_conflict") setTaken(asked);
       else setError(messageOf(caught));
     } finally {
       setBusy(undefined);
