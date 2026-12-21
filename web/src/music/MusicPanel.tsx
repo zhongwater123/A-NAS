@@ -1477,6 +1477,7 @@ function MemberMusicPanel({ userId, onOpenFiles }: Props) {
             sources={sources}
             onSave={saveSources}
             onObserve={observeSources}
+            sessionActive={sessionActive}
             onClose={() => setSourcesOpen(false)}
           />
         )}
