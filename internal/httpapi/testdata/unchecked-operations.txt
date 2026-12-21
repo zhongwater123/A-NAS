@@ -107,8 +107,3 @@ POST /api/v1/volumes/{volumeId}/conversion
 GET /api/v1/web-search/license
 GET /api/v1/web-search/license/text
 GET /api/v1/web-search/source
-# Venus's operations on videocut-center (#689): most answer 501 until VideoCut
-# serves them, and none has a test with a checked success yet. Each comes off
-# with the test its feature brings.
-POST /api/v1/videocut/projects/{projectId}/retry
-GET /api/v1/videocut/projects/{projectId}/song
