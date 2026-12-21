@@ -325,11 +325,11 @@ func TestConfigTakesFakeStorageOnlyInFakeMode(t *testing.T) {
 }
 
 func TestTrialPlanningConfig(t *testing.T) {
-	env := map[string]string{"ANAS_HOSTSTATE_MODE": "fake", "ANAS_STATE_DIR": "/tmp/user", "ANAS_TRIAL_PLAN_DIR": "/plan", "ANAS_TRIAL_MCP_DIR": "/mcp", "ANAS_VIDEOCUT_ENABLED": "1"}
+	env := map[string]string{"ANAS_HOSTSTATE_MODE": "fake", "ANAS_STATE_DIR": "/tmp/user", "ANAS_TRIAL_PLAN_DIR": "/plan", "ANAS_TRIAL_KEY_SOCKET": "/settings/key.sock", "ANAS_TRIAL_MCP_DIR": "/mcp", "ANAS_VIDEOCUT_ENABLED": "1"}
 	if _, err := loadConfig(env); err != nil {
 		t.Fatal(err)
 	}
-	for name, value := range map[string]string{"ANAS_HOSTSTATE_MODE": "agent", "ANAS_TRIAL_PLAN_DIR": "/mcp", "ANAS_TRIAL_MCP_DIR": "", "ANAS_VIDEOCUT_PLAN_ANSWERS": "/fixed", "ANAS_VIDEOCUT_ENABLED": "0"} {
+	for name, value := range map[string]string{"ANAS_HOSTSTATE_MODE": "agent", "ANAS_TRIAL_KEY_SOCKET": "", "ANAS_TRIAL_PLAN_DIR": "/mcp", "ANAS_TRIAL_MCP_DIR": "", "ANAS_VIDEOCUT_PLAN_ANSWERS": "/fixed", "ANAS_VIDEOCUT_ENABLED": "0"} {
 		bad := maps.Clone(env)
 		bad[name] = value
 		if _, err := loadConfig(bad); err == nil || !strings.Contains(err.Error(), "ANAS_TRIAL") {

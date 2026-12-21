@@ -154,7 +154,7 @@ func (p *TrialPlanning) SetAssistantKey(ctx context.Context, key string) (assist
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	s, err := p.Keeper.SetAssistantKey(ctx, key)
-	if err == nil && keyReady(s) {
+	if err == nil && s.Configured && s.Check != assistantkey.Refused {
 		p.revokeLocked()
 	}
 	return s, err

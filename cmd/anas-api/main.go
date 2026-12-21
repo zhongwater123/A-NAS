@@ -520,6 +520,9 @@ func listen(config Config, handler http.Handler, logger *slog.Logger) ([]listeni
 		address string
 		handler http.Handler
 	}
+	if config.TrialPlanDir != "" {
+		handler = singleMemberTrial(handler)
+	}
 	entries := []entry{{config.HTTPAddr, handler}}
 	if config.InternetHTTPAddr != "" {
 		entries = append(entries, entry{config.InternetHTTPAddr, webentry.InternetHandler(config.InternetHost, handler)})
@@ -744,9 +747,12 @@ func configuredWebSearch(config Config, store *websearch.Store, operations produ
 }
 
 // configuredAssistantKey reaches the AI assistant's model key in the Host Agent on a NAS
-// (ADR 0024); development remembers a key in memory.
+// (ADR 0024). Only an explicitly configured development trial has a gateway.
 func configuredAssistantKey(config Config, operations productOperations) (assistantkey.Keeper, error) {
 	if !config.Live() {
+		if config.TrialKeySocket != "" {
+			return newTrialKey(config.TrialKeySocket), nil
+		}
 		return &assistantkey.Memory{}, nil
 	}
 	keeper, ok := operations.(assistantkey.Keeper)
