@@ -61,6 +61,12 @@ import { Checkbox, TrashRow } from "./TrashRow";
 import styles from "./trash.module.css";
 
 const isCode = (caught: unknown, code: string) => caught instanceof APIError && caught.code === code;
+const refusedList = (error: unknown) => error instanceof APIError && [401, 403, 404].includes(error.status);
+const sameVersion = (a: BinItem, b: BinItem) => a.id === b.id && a.kind === b.kind && a.deletedAt === b.deletedAt;
+const split = (items: BinItem[]) => [
+  items.filter((item) => item.kind !== "page"),
+  items.filter((item) => item.kind === "page"),
+];
 const typing = (target: EventTarget) => target instanceof HTMLInputElement || target instanceof HTMLTextAreaElement;
 
 const purgeRefusals: Readonly<Record<string, number>> = {
@@ -73,32 +79,12 @@ const purgeRefusals: Readonly<Record<string, number>> = {
   volume_unavailable: 423,
 };
 
-// readPages reads the trashed shared workspace pages the account uploaded or
-// deleted. The files are listed without them when the workspace cannot be
-// read.
-async function readPages(workspace: boolean, userId: string, signal: AbortSignal) {
-  if (!workspace) return { items: [], error: "" };
-  try {
-    return { items: binPages(await listPageTrash(signal), userId), error: "" };
-  } catch (caught) {
-    return { items: [], error: errorText(caught, "workspace") };
-  }
-}
-
-interface Bin {
-  items: BinItem[];
-  spaces: Space[];
-  pageError: string;
-}
-
-async function readBin(workspace: boolean, userId: string, signal: AbortSignal): Promise<Bin> {
-  const [files, spaces, pages] = await Promise.all([
-    listTrash(signal),
-    listSpaces(signal),
-    readPages(workspace, userId, signal),
-  ]);
-  return { items: [...files, ...pages.items], spaces, pageError: pages.error };
-}
+const listKeys = (userId: string) => ({
+  root: ["trash", userId] as const,
+  files: ["trash", userId, "files"] as const,
+  pages: ["trash", userId, "pages"] as const,
+  spaces: ["trash", userId, "spaces"] as const,
+});
 
 // TrashPanel lists what the signed-in account deleted, and the shared
 // workspace pages it uploaded or deleted: how much the recycle bin holds and
@@ -140,55 +126,81 @@ function AccountTrashPanel({
       }),
   );
   const root = useRef<HTMLDivElement>(null);
+  const [sameSession] = useState(() => watchSession());
+  const isCurrent = useCallback(() => root.current !== null && sameSession(), [sameSession]);
   const shown = useWindowShown(root);
-  const bin = useQuery(
+  const { files: filesKey, pages: pagesKey, spaces: spacesKey, root: accountKey } = listKeys(userId);
+  const files = useQuery({ queryKey: filesKey, enabled: shown, queryFn: ({ signal }) => listTrash(signal) }, client);
+  const pages = useQuery(
     {
-      // A minimized window reads nothing. Shown again, it reads once, which
-      // also finds what was deleted over SMB meanwhile.
-      enabled: shown,
-      queryKey: ["trash", userId, workspace],
-      queryFn: ({ signal }) => readBin(workspace, userId, signal),
-      // Once the desktop knows that the account uses 共享工作区, the pages are
-      // read too. That read starts from the files listed so far, so they stay
-      // when it fails; placeholderData would drop them.
-      initialData: () => {
-        const previous = client.getQueryData<Bin>(["trash", userId, !workspace]);
-        if (!previous || workspace) return previous;
-        return { ...previous, items: previous.items.filter((item) => item.kind !== "page"), pageError: "" };
-      },
+      queryKey: pagesKey,
+      enabled: workspace && shown,
+      queryFn: async ({ signal }) => binPages(await listPageTrash(signal), userId),
     },
     client,
   );
-  // What 文件管理 and 备份中心 put in the bin appears while this window is
-  // open. A batch reports every item, and each read goes through all the
-  // deleted files, so one read follows the last of them.
+  const spacesRead = useQuery(
+    { queryKey: spacesKey, enabled: shown, queryFn: ({ signal }) => listSpaces(signal) },
+    client,
+  );
+  // Workspace access can be withdrawn while the file bin remains open.
+  useEffect(() => {
+    if (workspace) return;
+    const queryKey = listKeys(userId).pages;
+    void client.cancelQueries({ queryKey });
+    void client.resetQueries({ queryKey });
+  }, [client, userId, workspace]);
+  const [purging, setPurging] = useState<{ items: BinItem[]; everything: boolean }>();
+  // Coalesce a batch of file trash events without reloading unrelated sources.
   useEffect(() => {
     let timer: ReturnType<typeof setTimeout> | undefined;
     const stop = onTrashed(() => {
+      if (!isCurrent()) return;
+      const queryKey = listKeys(userId).files;
+      setPurging((current) => (current?.everything ? undefined : current));
+      void client.invalidateQueries({ queryKey, refetchType: "none" });
       clearTimeout(timer);
-      timer = setTimeout(() => void client.invalidateQueries(), 400);
+      timer = setTimeout(() => {
+        if (isCurrent()) void client.invalidateQueries({ queryKey });
+      }, 400);
     });
     return () => {
       stop();
       clearTimeout(timer);
     };
-  }, [client]);
-  const items = bin.data?.items;
-  const spaces = useMemo(() => bin.data?.spaces ?? [], [bin.data]);
-  // A denied refresh can leave the list on screen, but it is no longer
-  // enough to authorize a new Show in Files. A transient error doesn't say that.
-  const denied = bin.error instanceof APIError && (bin.error.status === 401 || bin.error.status === 403);
-  const navigableSpaces = useMemo(() => (denied ? [] : spaces.filter((space) => !space.viewing)), [denied, spaces]);
+  }, [client, isCurrent, userId]);
+  const pageAccessLost = refusedList(pages.error);
+  const fileRows = refusedList(files.error) ? undefined : files.data;
+  const pageRows = workspace && !pageAccessLost ? pages.data : undefined;
+  const items = useMemo(
+    () => (fileRows || pageRows ? [...(fileRows ?? []), ...(pageRows ?? [])] : undefined),
+    [fileRows, pageRows],
+  );
+  const spaces = spacesRead.isSuccess ? spacesRead.data : undefined;
+  // Where a finished restore went can still be opened after a transient
+  // failure; a refused refresh no longer authorizes it.
+  const denied = refusedList(files.error) || refusedList(spacesRead.error);
+  const knownSpaces = spacesRead.data;
+  const navigableSpaces = useMemo(
+    () => (denied ? [] : (knownSpaces ?? []).filter((space) => !space.viewing)),
+    [denied, knownSpaces],
+  );
   const spaceScope = JSON.stringify(navigableSpaces.map(({ id, kind }) => [id, kind]).sort());
   const locationReads = useLocationReads(root, shown, spaceScope);
   const currentSpaces = useRef(navigableSpaces);
   useLayoutEffect(() => {
     currentSpaces.current = navigableSpaces;
   }, [navigableSpaces]);
-  const error = bin.error ? messageOf(bin.error) : "";
-  const pageError = bin.data?.pageError ?? "";
-  const loading = bin.isFetching;
-  const refresh = () => void bin.refetch();
+  const error = files.error ? messageOf(files.error) : "";
+  const pageError = workspace && pages.error ? errorText(pages.error, "workspace") : "";
+  const spaceError = spacesRead.error ? messageOf(spacesRead.error) : "";
+  const listsLoading = files.isFetching || (workspace && pages.isFetching);
+  const loading = listsLoading || spacesRead.isFetching;
+  const listsComplete = files.isSuccess && (!workspace || pages.isSuccess);
+  const complete = listsComplete && spacesRead.isSuccess;
+  const refresh = () => {
+    if (isCurrent()) void client.invalidateQueries({ queryKey: accountKey });
+  };
   const [sort, setSort] = useState<TrashSort>("deleted");
   const [query, setQuery] = useState("");
   const [spaceFilter, setSpaceFilter] = useState("");
@@ -198,13 +210,12 @@ function AccountTrashPanel({
   const [restoring, setRestoring] = useState<ReadonlySet<string>>(new Set());
   // taken is the item whose name was found taken where it goes back.
   const [taken, setTaken] = useState<TrashItem>();
-  const [purging, setPurging] = useState<{ items: BinItem[]; everything: boolean }>();
   // conflicts are the items of a selection whose name was taken where they
   // go back, waiting for the user to say what to do with them.
   const [conflicts, setConflicts] = useState<{ items: TrashItem[]; outcome: BatchOutcome }>();
   const [progress, setProgress] = useState<{ label: string; done: number; total: number }>();
   // menuItem is the item the right-click menu was opened on.
-  const [menuItem, setMenuItem] = useState<BinItem>();
+  const [menu, setMenu] = useState<{ row: BinItem; items: BinItem[] }>();
   const { toast, element: toasts } = useToasts(styles.trToasts);
   // anchor is the item last picked, where a Shift-click's range starts.
   const anchor = useRef("");
@@ -223,20 +234,67 @@ function AccountTrashPanel({
   }, [conflicts]);
 
   const all = useMemo(() => items ?? [], [items]);
-  // What left the list is no longer picked, should it come back.
+  // An authorization refusal or a new deletion retires the old target; a
+  // transient failure retains the draft without making it actionable.
+  const sourceOf = (item: BinItem) => client.getQueryState<BinItem[]>(item.kind === "page" ? pagesKey : filesKey);
+  const sourceReady = (state: ReturnType<typeof sourceOf>): state is NonNullable<ReturnType<typeof sourceOf>> =>
+    state?.status === "success" && state.fetchStatus === "idle" && !state.isInvalidated;
+  const present = (item: BinItem) => {
+    const state = sourceOf(item);
+    if ((item.kind === "page" && !workspace) || refusedList(state?.error)) return false;
+    return !sourceReady(state) || state.data?.some((listedItem) => sameVersion(item, listedItem));
+  };
+  const targetsVerified = (targets: BinItem[]) => {
+    const file = targets.find((item) => item.kind !== "page");
+    const page = targets.find((item) => item.kind === "page");
+    const verified = (target: BinItem | undefined, fromPage: boolean) => {
+      if (!target) return true;
+      const state = sourceOf(target);
+      if (!sourceReady(state) || !state.data) return false;
+      if (targets.length === 1) return state.data.some((entry) => sameVersion(target, entry));
+      const entries = new Map(state.data.map((entry) => [entry.id, entry]));
+      return targets.every((entry) => {
+        if ((entry.kind === "page") !== fromPage) return true;
+        const current = entries.get(entry.id);
+        return current && sameVersion(entry, current);
+      });
+    };
+    return targets.length > 0 && (!page || workspace) && verified(file, false) && verified(page, true);
+  };
+  const canWrite = (targets: BinItem[]) =>
+    sameSession() && !progress && !targets.some((item) => restoring.has(item.id)) && targetsVerified(targets);
+  // An explicit gesture admits the whole batch at once. If a source changes
+  // during later awaits, stop before a new write unless remaining targets can
+  // still be verified, and report which writes did not run.
+  const watchBatchSources = (targets: BinItem[]) => {
+    const snapshot = () => [client.getQueryState(filesKey), client.getQueryState(pagesKey)];
+    let previous = snapshot();
+    return (index: number) => {
+      const current = snapshot();
+      if (previous.every((state, at) => state === current[at])) return true;
+      if (!targetsVerified(targets.slice(index))) return false;
+      previous = current;
+      return true;
+    };
+  };
+  const openPurge = (targets: BinItem[], everything = false) => {
+    if (isCurrent() && canWrite(targets)) setPurging({ items: targets, everything });
+  };
   const [listed, setListed] = useState(all);
   if (listed !== all) {
     setListed(all);
-    const ids = new Set(all.map((item) => item.id));
-    const kept = [...selected].filter((id) => ids.has(id));
-    if (kept.length < selected.size) setSelected(new Set(kept));
+    const prior = new Map(listed.map((item) => [item.id, item]));
+    const kept = all.filter((item) => {
+      const previous = prior.get(item.id);
+      return previous && selected.has(item.id) && sameVersion(previous, item);
+    });
+    if (kept.length < selected.size) setSelected(new Set(kept.map((item) => item.id)));
   }
-  if (!workspace) {
-    if (spaceFilter === workspaceBin) setSpaceFilter("");
-    if (menuItem?.kind === "page") setMenuItem(undefined);
-    if (purging?.items.some((item) => item.kind === "page")) setPurging(undefined);
-  }
-  const spaceOf = useCallback((item: BinItem) => spaces.find((space) => space.id === item.spaceId), [spaces]);
+  if (!workspace && spaceFilter === workspaceBin) setSpaceFilter("");
+  if (menu && !menu.items.every(present)) setMenu(undefined);
+  if (taken && !present(taken)) setTaken(undefined);
+  if (conflicts && !conflicts.items.every(present)) setConflicts(undefined);
+  const spaceOf = useCallback((item: BinItem) => spaces?.find((space) => space.id === item.spaceId), [spaces]);
   const schedule = useMemo(() => purgeSchedule(all), [all]);
   // A day whose items are all gone no longer filters.
   const day = purgeDay !== undefined && schedule[purgeDay]?.count ? purgeDay : undefined;
@@ -253,7 +311,7 @@ function AccountTrashPanel({
   const soon = all.filter((item) => expiryOf(item).tone !== "calm").length;
   // bins are the spaces, and 共享工作区, that the items came from.
   const bins = [
-    ...spaces
+    ...(spaces ?? [])
       .filter((space) => all.some((item) => item.spaceId === space.id))
       .map((space) => ({ id: space.id, label: spaceLabel(space) })),
     ...(all.some((item) => item.kind === "page") ? [{ id: workspaceBin, label: workspaceName }] : []),
@@ -263,29 +321,36 @@ function AccountTrashPanel({
   const busy = Boolean(progress);
   const filtered = Boolean(query.trim() || spaceFilter || day !== undefined);
 
-  // Forget known departures. Re-read only when that does not settle the
-  // list: a restore replaced a file, a purge receipt was lost, a read is
-  // pending or failed, or the same item was moved to the bin again.
-  const forget = async (gone: BinItem[], reread = false) => {
+  // forget takes what was restored or deleted for good off the list, and reads
+  // the list again only when that does not settle it, since the NAS goes
+  // through the deleted files on every read: when the source of an item in
+  // reread may have changed otherwise (a restore replaced a file, a receipt was
+  // lost), a read is under way that may list the items still, the last read
+  // failed, or an item is listed for another deletion than the one undone.
+  const forget = async (gone: BinItem[], reread: BinItem[] = []) => {
+    if (!isCurrent()) return;
     const removed = new Map(gone.map((item) => [item.id, item.deletedAt]));
-    const unsettled = client
-      .getQueryCache()
-      .findAll()
-      .some(
-        ({ state }) =>
-          state.fetchStatus !== "idle" ||
-          state.status === "error" ||
-          (state.data as Bin | undefined)?.items.some(
-            (item) => removed.has(item.id) && removed.get(item.id) !== item.deletedAt,
-          ),
+    const settle = async (queryKey: typeof filesKey | typeof pagesKey, affected: boolean, again: boolean) => {
+      if (!affected && !again) return;
+      const filter = { queryKey };
+      const state = client.getQueryState<BinItem[]>(queryKey);
+      const unsettled =
+        state?.fetchStatus !== "idle" ||
+        state.status === "error" ||
+        state.data?.some((item) => removed.has(item.id) && removed.get(item.id) !== item.deletedAt);
+      await client.cancelQueries(filter);
+      if (!isCurrent()) return;
+      client.setQueryData<BinItem[]>(queryKey, (current) =>
+        current?.filter((item) => removed.get(item.id) !== item.deletedAt),
       );
-    await client.cancelQueries();
-    client.setQueriesData<Bin>(
-      {},
-      (current) =>
-        current && { ...current, items: current.items.filter((item) => removed.get(item.id) !== item.deletedAt) },
-    );
-    if (reread || unsettled) await client.invalidateQueries();
+      if (again || unsettled) await client.invalidateQueries(filter);
+    };
+    const [goneFiles, gonePages] = split(gone);
+    const [againFiles, againPages] = split(reread);
+    await Promise.all([
+      settle(filesKey, goneFiles.length > 0, againFiles.length > 0),
+      settle(pagesKey, gonePages.length > 0, againPages.length > 0),
+    ]);
   };
   // toggle picks or drops an item; with Shift, it picks every item from the
   // one picked last to this one.
@@ -329,8 +394,11 @@ function AccountTrashPanel({
     }
     if (read.current()) onShowInFiles({ spaceId: space.id, spaceKind: space.kind, folders: trail });
   };
+  const openWorkspace = () => {
+    if (isCurrent()) onOpenWorkspace();
+  };
   const openOrigin = (item: BinItem) =>
-    item.kind === "page" ? onOpenWorkspace() : void showOrigin(spaceOf(item), locationOf(item, spaceOf(item)).folders);
+    item.kind === "page" ? openWorkspace() : void showOrigin(spaceOf(item), locationOf(item, spaceOf(item)).folders);
 
   const restoreSpace = (spaceId: string) => currentSpaces.current.find((space) => space.id === spaceId);
   const showRestored = async (restored: RestoredEntry, originalPath: string, tryAgain = true) => {
@@ -390,15 +458,15 @@ function AccountTrashPanel({
     // The matching Files window must refresh even if Trash closed while
     // the restore was in progress, but only in the same account/session.
     if (confirmed) announceRestored(confirmed.spaceId);
-    if (!locationReads.current()) return;
+    if (!isCurrent()) return;
     if (!confirmed) {
       // A damaged or unrelated receipt doesn't establish the destination.
       // Re-read the bin without repeating the write.
-      void forget([item], true);
+      void forget([item], [item]);
       toast("恢复结果未确认，请核对回收站", "error");
       return;
     }
-    void forget([item], confirmed.replaced);
+    void forget([item], confirmed.replaced ? [item] : []);
     const space = restoreSpace(confirmed.spaceId);
     if (!space) {
       toast(restoredText(confirmed, asked, "", choice) + "，无法确认恢复位置", "success");
@@ -415,21 +483,24 @@ function AccountTrashPanel({
   // taken there asks what to do. A page goes back to 共享工作区, where no
   // name is taken.
   const restoreOne = async (item: BinItem) => {
+    if (!isCurrent() || !canWrite([item])) return;
     setRestoring((current) => new Set(current).add(item.id));
     try {
       if (item.kind === "page") {
         await restorePage(item.page.id);
+        if (!isCurrent()) return;
         void forget([item]);
-        toast(`已恢复“${item.name}”到 ${workspaceName}`, "success", { label: "打开共享工作区", run: onOpenWorkspace });
+        toast(`已恢复“${item.name}”到 ${workspaceName}`, "success", { label: "打开共享工作区", run: openWorkspace });
       } else restoredOne(item, await restoreTrashReceipt(item.id, item.name, "ask"), item.name, "ask");
     } catch (caught) {
+      if (!isCurrent()) return;
       if (item.kind !== "page" && isCode(caught, "name_conflict")) setTaken(item);
       else {
         if (isCode(caught, "not_found")) void forget([item]);
         toast(messageOf(caught, item), "error");
       }
     } finally {
-      setRestoring((current) => new Set([...current].filter((id) => id !== item.id)));
+      if (isCurrent()) setRestoring((current) => new Set([...current].filter((id) => id !== item.id)));
     }
   };
 
@@ -438,7 +509,13 @@ function AccountTrashPanel({
   // user to decide; a folder is never replaced and keeps both instead.
   const restoreBatch = async (batch: BinItem[], choice: RestoreConflict, outcome: BatchOutcome) => {
     const conflicting: TrashItem[] = [];
+    const stillVerified = watchBatchSources(batch);
     for (const [index, item] of batch.entries()) {
+      if (!isCurrent()) return [];
+      if (!stillVerified(index)) {
+        outcome.failed.push(...batch.slice(index).map((pending) => `未恢复“${pending.name}”：无法核对项目`));
+        break;
+      }
       setProgress({ label: "正在恢复", done: index, total: batch.length });
       try {
         if (item.kind === "page") {
@@ -451,6 +528,7 @@ function AccountTrashPanel({
           item.name,
           choice === "replace" && item.kind === "directory" ? "rename" : choice,
         );
+        if (!isCurrent()) return [];
         outcome.done.push(item);
         if (restored.replaced) outcome.replaced += 1;
         else if (restored.name !== item.name) outcome.renamed += 1;
@@ -460,9 +538,11 @@ function AccountTrashPanel({
         else outcome.failed.push(messageOf(caught, item));
       }
     }
+    if (!isCurrent()) return [];
     setProgress(undefined);
     refocus();
-    void forget([...outcome.done, ...outcome.gone], outcome.replaced > 0);
+    // A replaced file went to the bin; only files are ever replaced.
+    void forget([...outcome.done, ...outcome.gone], outcome.replaced ? split(outcome.done)[0] : []);
     return conflicting;
   };
 
@@ -473,30 +553,38 @@ function AccountTrashPanel({
   };
 
   const restoreItems = async (batch: BinItem[]) => {
+    if (!isCurrent() || !canWrite(batch)) return;
     const outcome = emptyOutcome();
     const conflicting = await restoreBatch(batch, "ask", outcome);
+    if (!isCurrent()) return;
     if (conflicting.length) setConflicts({ items: conflicting, outcome });
     else finishBatch(outcome);
   };
 
   const resolveConflicts = async (choice: RestoreConflict | "skip") => {
-    if (!conflicts) return;
+    if (!isCurrent() || !conflicts) return;
     const { items: conflicting, outcome } = conflicts;
+    if (choice !== "skip" && !canWrite(conflicting)) return;
     refocusAfterConflicts.current = true;
     setConflicts(undefined);
     if (choice === "skip") outcome.skipped.push(...conflicting);
     else await restoreBatch(conflicting, choice, outcome);
-    finishBatch(outcome);
+    if (isCurrent()) finishBatch(outcome);
   };
 
   const purgeItems = async (batch: BinItem[]) => {
-    const stillSignedIn = watchSession();
+    if (!isCurrent() || !canWrite(batch)) return;
     const confirmed: BinItem[] = [];
     const gone: BinItem[] = [];
-    let stopped: { text: string; unconfirmed: boolean; remaining: number } | undefined;
+    let stopped: { text: string; unconfirmed: BinItem[]; remaining: number } | undefined;
+    const stillVerified = watchBatchSources(batch);
     for (const [index, item] of batch.entries()) {
-      if (!stillSignedIn()) break;
-      if (root.current) setProgress({ label: "正在永久删除", done: index, total: batch.length });
+      if (!isCurrent()) break;
+      if (!stillVerified(index)) {
+        stopped = { text: "无法核对剩余项目", unconfirmed: [], remaining: batch.length - index };
+        break;
+      }
+      setProgress({ label: "正在永久删除", done: index, total: batch.length });
       try {
         await (item.kind === "page" ? purgePage(item.page.id) : purgeTrash(item.id));
         confirmed.push(item);
@@ -510,16 +598,15 @@ function AccountTrashPanel({
           text: refused
             ? `无法永久删除“${item.name}”：${messageOf(caught, item)}`
             : `“${item.name}”的永久删除结果未确认，请核对回收站`,
-          unconfirmed: !refused,
+          unconfirmed: refused ? [] : [item],
           remaining: batch.length - index - 1,
         };
         break;
       }
     }
-    if (!root.current) return;
     setProgress(undefined);
     setPurging(undefined);
-    if (!stillSignedIn()) return;
+    if (!isCurrent()) return;
     refocus();
     // The fresh list can show where things stand, but cannot prove which
     // request made an item leave. Never repeat the unconfirmed DELETE.
@@ -541,16 +628,42 @@ function AccountTrashPanel({
     else if (event.key === "a" && (event.ctrlKey || event.metaKey) && visible.length) {
       event.preventDefault();
       chooseAll();
-    } else if (event.key === "Delete" && chosen.length) setPurging({ items: chosen, everything: false });
+    } else if (event.key === "Delete" && chosen.length) openPurge(chosen);
   };
 
   // The menu acts on the whole selection when it opens on one of its items.
   const openMenu = (event: MouseEvent) => {
     const id = (event.target as HTMLElement).closest<HTMLElement>("[data-item]")?.dataset.item;
-    setMenuItem(visible.find((item) => item.id === id));
+    const row = visible.find((item) => item.id === id);
+    setMenu(row ? { row, items: selected.has(row.id) && chosen.length > 1 ? chosen : [row] } : undefined);
   };
-  const menuItems = menuItem && selected.has(menuItem.id) && chosen.length > 1 ? chosen : menuItem ? [menuItem] : [];
-  const menuOrigin = menuItem && (menuItem.kind === "page" || !menuItem.originalGone) ? menuItem : undefined;
+  const menuItem = menu?.row;
+  const menuItems = menu?.items ?? [];
+  const menuOrigin =
+    menuItem && (menuItem.kind === "page" || (!menuItem.originalGone && spaceOf(menuItem))) ? menuItem : undefined;
+  const canClear = () =>
+    sameSession() &&
+    complete &&
+    !loading &&
+    !busy &&
+    restoring.size === 0 &&
+    all.length > 0 &&
+    !client.getQueryState(filesKey)?.isInvalidated;
+  const clearReady = canClear();
+  const sameClearTargets = (targets: BinItem[]) => {
+    if (targets.length !== all.length) return false;
+    const current = new Map(all.map((item) => [item.id, item]));
+    return targets.every((old) => {
+      const item = current.get(old.id);
+      return item?.deletedAt === old.deletedAt && item.sizeBytes === old.sizeBytes;
+    });
+  };
+  if (
+    purging &&
+    !busy &&
+    (purging.everything ? !clearReady || !sameClearTargets(purging.items) : !purging.items.every(present))
+  )
+    setPurging(undefined);
 
   const selecting = chosen.length > 0 || busy;
   return (
@@ -571,7 +684,10 @@ function AccountTrashPanel({
                   {unit && <small> {unit}</small>}
                 </strong>
                 <p>
-                  <span>{all.length} 项</span>
+                  <span>
+                    {listsComplete ? "" : "已读取 "}
+                    {all.length} 项
+                  </span>
                   {soon > 0 && (
                     <button type="button" onClick={() => setSort("expiry")}>
                       {soon} 项将在 7 天内清理
@@ -584,23 +700,8 @@ function AccountTrashPanel({
           )}
 
           <section className={styles.trSheet} aria-label={items ? "回收站项目" : undefined}>
-            {items === undefined ? (
-              error ? (
-                <div className={styles.trEmpty} role="alert">
-                  <strong>无法读取回收站</strong>
-                  <p>{error}</p>
-                  <button
-                    type="button"
-                    className={`${styles.trBtn} ${styles.outline}`}
-                    disabled={loading}
-                    onClick={refresh}
-                  >
-                    重试
-                  </button>
-                </div>
-              ) : (
-                <Skeleton />
-              )
+            {items === undefined && !error && !pageError && !spaceError ? (
+              <Skeleton />
             ) : (
               <>
                 <div className={styles.trBar}>
@@ -700,29 +801,45 @@ function AccountTrashPanel({
                   <button
                     type="button"
                     className={`${styles.trBtn} ${styles.quiet} ${styles.risky}`}
-                    disabled={!all.length || busy}
-                    onClick={() => setPurging({ items: all, everything: true })}
+                    disabled={!clearReady}
+                    onClick={() => {
+                      if (canClear()) openPurge(all, true);
+                    }}
                   >
                     清空回收站
                   </button>
                 </div>
 
                 {error && (
-                  <p className={styles.trError} role="alert">
-                    {error}
-                  </p>
+                  <ReadFailure
+                    label="文件"
+                    text={`无法读取回收站文件：${error}`}
+                    disabled={files.isFetching || busy}
+                    retry={() => isCurrent() && files.refetch()}
+                  />
                 )}
                 {pageError && (
-                  <p className={styles.trError} role="alert">
-                    无法读取共享工作区的页面：{pageError}
-                  </p>
+                  <ReadFailure
+                    label="共享工作区"
+                    text={`无法读取共享工作区的页面：${pageError}`}
+                    disabled={pages.isFetching || busy}
+                    retry={() => isCurrent() && pages.refetch()}
+                  />
                 )}
+                {spaceError && (
+                  <ReadFailure
+                    label="空间标签"
+                    text={`无法读取空间标签：${spaceError}`}
+                    disabled={spacesRead.isFetching || busy}
+                    retry={() => isCurrent() && spacesRead.refetch()}
+                  />
+                )}
+                {!listsComplete && !error && !pageError && items !== undefined && <p role="status">正在读取其余项目</p>}
 
                 {all.length === 0 ? (
                   // A pending or failed read is not an empty bin, including the page portion.
-                  !loading &&
-                  !error &&
-                  !pageError && (
+                  listsComplete &&
+                  !listsLoading && (
                     <div className={styles.trEmpty}>
                       <EmptyBin />
                       <strong>回收站是空的</strong>
@@ -763,9 +880,10 @@ function AccountTrashPanel({
                                     selected={selected.has(item.id)}
                                     restoring={restoring.has(item.id)}
                                     disabled={busy}
+                                    writeDisabled={!sourceReady(sourceOf(item))}
                                     onToggle={(range) => toggle(item, range)}
                                     onRestore={() => void restoreOne(item)}
-                                    onPurge={() => setPurging({ items: [item], everything: false })}
+                                    onPurge={() => openPurge([item])}
                                     onOpenOrigin={() => openOrigin(item)}
                                   />
                                 ))}
@@ -775,7 +893,8 @@ function AccountTrashPanel({
                         ))}
                         {filtered && (
                           <p className={styles.trListEnd}>
-                            显示 {visible.length} / {all.length} 项
+                            显示 {visible.length} / {listsComplete ? "" : "已读取 "}
+                            {all.length} 项
                             <button type="button" onClick={clearFilters}>
                               清除筛选
                             </button>
@@ -789,6 +908,7 @@ function AccountTrashPanel({
                           <>
                             <ContextMenu.Item
                               className={styles.trMenuItem}
+                              disabled={!canWrite(menuItems)}
                               onSelect={() =>
                                 menuItems.length > 1 ? void restoreItems(menuItems) : void restoreOne(menuItem)
                               }
@@ -812,7 +932,8 @@ function AccountTrashPanel({
                             <ContextMenu.Separator className={styles.trMenuLine} />
                             <ContextMenu.Item
                               className={`${styles.trMenuItem} ${styles.risky}`}
-                              onSelect={() => setPurging({ items: menuItems, everything: false })}
+                              disabled={!canWrite(menuItems)}
+                              onSelect={() => openPurge(menuItems)}
                             >
                               {menuItems.length > 1 ? `永久删除 ${menuItems.length} 项` : "永久删除"}
                             </ContextMenu.Item>
@@ -870,14 +991,20 @@ function AccountTrashPanel({
                   <strong>已选 {chosen.length} 项</strong>
                   <span>{formatBytes(chosen.reduce((sum, item) => sum + item.sizeBytes, 0))}</span>
                   <hr />
-                  <button type="button" className={styles.solid} onClick={() => void restoreItems(chosen)}>
+                  <button
+                    type="button"
+                    className={styles.solid}
+                    disabled={!canWrite(chosen)}
+                    onClick={() => void restoreItems(chosen)}
+                  >
                     <RotateCcw />
                     恢复
                   </button>
                   <button
                     type="button"
                     className={styles.risky}
-                    onClick={() => setPurging({ items: chosen, everything: false })}
+                    disabled={!canWrite(chosen)}
+                    onClick={() => openPurge(chosen)}
                   >
                     <Trash2 />
                     永久删除
@@ -888,12 +1015,15 @@ function AccountTrashPanel({
           )}
         </AnimatePresence>
 
-        {taken && (
+        {sameSession() && taken && (
           <TakenDialog
             item={taken}
+            blocked={!canWrite([taken])}
+            canRestore={() => isCurrent() && canWrite([taken])}
             location={locationOf(taken, spaceOf(taken)).text}
             onClose={() => setTaken(undefined)}
             onGone={(message) => {
+              if (!isCurrent()) return;
               setTaken(undefined);
               void forget([taken]);
               toast(message, "error");
@@ -904,25 +1034,58 @@ function AccountTrashPanel({
             }}
           />
         )}
-        {conflicts && (
+        {sameSession() && conflicts && (
           <ConflictDialog
             items={conflicts.items}
+            blocked={!canWrite(conflicts.items)}
             locate={(item) => locationOf(item, spaceOf(item)).text}
             onChoose={(choice) => void resolveConflicts(choice)}
           />
         )}
-        {purging && (
+        {sameSession() && purging && (
           <PurgeDialog
             items={purging.items}
             everything={purging.everything}
             busy={busy}
+            blocked={!canWrite(purging.items)}
             onClose={() => setPurging(undefined)}
-            onConfirm={() => void purgeItems(purging.items)}
+            onConfirm={() => {
+              if (!purging.everything || (canClear() && sameClearTargets(purging.items)))
+                void purgeItems(purging.items);
+            }}
           />
         )}
         {toasts}
       </div>
     </Tooltip.Provider>
+  );
+}
+
+function ReadFailure({
+  label,
+  text,
+  disabled,
+  retry,
+}: {
+  label: string;
+  text: string;
+  disabled: boolean;
+  retry: () => unknown;
+}) {
+  return (
+    <div>
+      <p className={styles.trError} role="alert">
+        {text}
+      </p>
+      <button
+        type="button"
+        className={`${styles.trBtn} ${styles.outline}`}
+        disabled={disabled}
+        onClick={() => void retry()}
+      >
+        重试{label}
+      </button>
+    </div>
   );
 }
 

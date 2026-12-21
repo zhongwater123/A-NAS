@@ -18,10 +18,8 @@ export function useLocationReads(root: RefObject<HTMLElement | null>, shown: boo
   const pending = useRef<AbortController>(undefined);
   useLayoutEffect(() => () => pending.current?.abort(), [shown, spaceScope]);
   const sameSession = watchSession();
-  const current = () => Boolean(root.current?.isConnected) && sameSession();
-  const visible = () => current() && root.current !== null && appWindowShown(root.current);
+  const visible = () => Boolean(root.current?.isConnected && appWindowShown(root.current)) && sameSession();
   return {
-    current,
     sameSession,
     begin(): LocationRead | undefined {
       if (!visible()) return;

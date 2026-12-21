@@ -1,4 +1,4 @@
-import { call, client, requireNoContent } from "../api/client";
+import { call, client, requireNoContent, watchSession } from "../api/client";
 import type { TrashRestore } from "../api.generated";
 import { announceRestored } from "../files/changes";
 
@@ -14,8 +14,11 @@ const requestRestore = (trashId: string, name: string, conflict: RestoreConflict
   });
 
 export async function restoreTrash(trashId: string, name: string, conflict: RestoreConflict = "ask") {
+  const sameSession = watchSession();
   const restored = await call(requestRestore(trashId, name, conflict));
-  announceRestored(restored.spaceId);
+  // A completed restore still affects other Files windows in this login,
+  // even if Trash closed after admission. Never notify a different login.
+  if (sameSession()) announceRestored(restored.spaceId);
   return restored;
 }
 
