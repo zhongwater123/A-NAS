@@ -124,6 +124,13 @@ ${keys.map(([key, name]) => `  ${JSON.stringify(key)}: ${name},`).join("\n")}
 // validate<schema>, beside the one above, which every page loads first
 // (web/.size-limit.js).
 const WINDOW_SCHEMAS = [
+  // Editing after a conflict needs the complete server view, not only a row.
+  {
+    schema: "ListTodos",
+    file: "todos.validators.generated.ts",
+    response: ["paths", "/api/v1/todos", "get", "responses", "200", "content", "application/json", "schema"],
+    dates: true,
+  },
   // The storage wizard offers its next step by the plan a device answers with (web/src/settings/storagePlan.ts).
   { schema: "StoragePlan", file: "storage.validators.generated.ts" },
   // Photos verifies an undo against the returned asset (web/src/photos/undoReceipts.ts).
@@ -138,20 +145,29 @@ const WINDOW_SCHEMAS = [
   // Settings uses a complete volume listing before offering storage actions.
   { schema: "VolumeList", file: "volume.validators.generated.ts" },
 ];
-for (const { schema, file, dates } of WINDOW_SCHEMAS) {
+for (const { schema, file, dates, response } of WINDOW_SCHEMAS) {
   const compiler = dates ? new Ajv2020({ ...options, validateFormats: true }) : ajv;
   if (dates) {
+    compiler.addFormat("date", regexes.date);
     compiler.addFormat("date-time", regexes.datetime({ offset: true }));
+    if (response) {
+      // Like the shell responses, leave text length to the application.
+      compiler.removeKeyword("minLength");
+      compiler.removeKeyword("maxLength");
+    }
     compiler.addSchema(bundle, "openapi.json");
   }
+  if (response && Array.isArray(schema)) throw new Error(`${file}: a response pointer names one schema`);
   const windowExports = {};
   for (const item of [schema].flat()) {
     const name = `validate${item}`;
-    compiler.addSchema({ $ref: `openapi.json${pointer("components", "schemas", item)}` }, name);
+    // A response without a named schema is checked where the path declares it.
+    const ref = response ?? ["components", "schemas", item];
+    compiler.addSchema({ $ref: `openapi.json${pointer(...ref)}` }, name);
     windowExports[name] = name;
   }
   const windowCode = standaloneCode(compiler, windowExports);
-  if (/\brequire\(/.test(windowCode)) throw new Error(`${name} needs Ajv at run time`);
+  if (/\brequire\(/.test(windowCode)) throw new Error(`${file} needs Ajv at run time`);
   writeFileSync(
     join(dirname(outPath), file),
     `// @ts-nocheck
