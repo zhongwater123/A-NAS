@@ -49,7 +49,7 @@ import {
 import { transfersHandlers } from "../test/handlers/transfers";
 import { scrolls, sizedScrollers } from "../test/layout";
 import { apiError, formOf, http, pathOf, server } from "../test/server";
-import { announcedElsewhere } from "../transfers/announcedElsewhere";
+import { claimOf } from "../transfers/announcedElsewhere";
 import { transferStore } from "../transfers/store";
 import { phoneLayoutQuery } from "../ui/usePhoneLayout";
 import * as photosAPI from "./api";
@@ -438,11 +438,31 @@ describe("PhotosPanel timeline", () => {
     await userEvent.setup().click(screen.getByRole("button", { name: "展开上传队列" }));
     expect(screen.getByText("支持 JPEG、PNG、HEIC 照片与 MP4、MOV 等常见视频")).toBeTruthy();
     // The window said where the photo went, so the desktop's transfer toast
-    // leaves the batch out while the window is open, and not after.
+    // leaves the batch out, also after the window closes.
     const [batch] = transferStore.getSnapshot().batches;
-    expect(announcedElsewhere(batch.id)).toBe(true);
+    expect(claimOf(batch.id)).toBe("told");
     panel.unmount();
-    expect(announcedElsewhere(batch.id)).toBe(false);
+    expect(claimOf(batch.id)).toBe("told");
+  });
+
+  it("hands a batch back to the desktop's toast when the window closes before the library answers", async () => {
+    vi.stubGlobal(
+      "URL",
+      Object.assign(URL, { createObjectURL: () => "blob:preview", revokeObjectURL: () => undefined }),
+    );
+    serve({ timelines: mine(() => []) });
+    queueUploads((file) => asset("photo:new", { name: file.name }));
+    // The library has the bytes but has not said yet what they became.
+    server.use(http.get("/api/v1/photos/uploads/{uploadId}", () => new Promise<never>(() => undefined)));
+    const panel = render(<PhotosPanel userId="user:alice" userName="alice" isAdmin={false} />);
+    expect(await screen.findByText("把照片拖到这里")).toBeTruthy();
+    const files = [new File(["jpeg"], "cat.jpg", { type: "image/jpeg" })];
+    fireEvent.drop(dropArea(), { dataTransfer: { types: ["Files"], files } });
+    await waitFor(() => expect(transferStore.getSnapshot().uploads[0]?.phase).toBe("completed"));
+    const [batch] = transferStore.getSnapshot().batches;
+    expect(claimOf(batch.id)).toBe("waiting");
+    panel.unmount();
+    expect(claimOf(batch.id)).toBeUndefined();
   });
 });
 

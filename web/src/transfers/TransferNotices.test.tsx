@@ -80,7 +80,7 @@ describe("transfer notices on the desktop", () => {
     expect(onOpen).toHaveBeenCalled();
   });
 
-  it("leaves out a batch the window that sent it tells of, unless a file failed or that window closed", async () => {
+  it("leaves out a batch the window that sent it tells of, unless a file failed or that window closed first", async () => {
     render(<TransferToasts hidden={false} onOpen={() => undefined} />);
     const send = (name: string) => {
       let batch = "";
@@ -90,11 +90,19 @@ describe("transfer notices on the desktop", () => {
       return { batch, upload: tus.uploads.at(-1)! };
     };
 
-    // 相册 is open and says where the photo went itself.
+    const settle = () => act(() => new Promise((resolve) => setTimeout(resolve, 20)));
+
+    // 相册 is open: the bytes are in, and it says where the photo went once
+    // the library took it.
     const told = send("a.jpg");
-    const release = claimBatch(told.batch);
+    const first = claimBatch(told.batch);
     act(() => told.upload.options.onSuccess());
-    await act(() => new Promise((resolve) => setTimeout(resolve, 20)));
+    await settle();
+    expect(screen.queryByText(/已上传/)).toBeNull();
+    act(() => first.told());
+    // Closing 相册 afterwards hands back nothing.
+    act(() => first.release());
+    await settle();
     expect(screen.queryByText(/已上传/)).toBeNull();
 
     // A failure is told here all the same.
@@ -104,10 +112,13 @@ describe("transfer notices on the desktop", () => {
     expect(await screen.findByText("1 个文件未能上传")).toBeTruthy();
     await userEvent.click(screen.getByRole("button", { name: "关闭提示" }));
 
-    // Once 相册 closes, the desktop tells of what finishes after.
-    release();
-    const later = send("c.jpg");
-    act(() => later.upload.options.onSuccess());
+    // 相册 closed before it could tell of a batch: the desktop does.
+    const left = send("c.jpg");
+    const second = claimBatch(left.batch);
+    act(() => left.upload.options.onSuccess());
+    await settle();
+    expect(screen.queryByText(/已上传/)).toBeNull();
+    act(() => second.release());
     expect(await screen.findByText("已上传 1 个文件")).toBeTruthy();
   });
 

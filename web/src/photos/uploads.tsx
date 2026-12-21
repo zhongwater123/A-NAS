@@ -157,12 +157,13 @@ export function useUploads(onSettled: (summary: UploadSummary) => void) {
   // as one batch, not only the two being sent.
   const tracked = useRef(new Map<string, ReturnType<typeof transferStore.trackExternal>>());
   // This window says where the photos went once they are in (onSettled), so
-  // the desktop's transfer toast leaves its batches out while it is open.
-  const claims = useRef<Array<() => void>>([]);
+  // the desktop's transfer toast leaves its batches out; one this window
+  // closes before telling of goes back to the toast.
+  const claims = useRef(new Map<string, { keys: string[] } & ReturnType<typeof claimBatch>>());
   useEffect(
     () => () => {
-      for (const release of claims.current) release();
-      claims.current = [];
+      for (const claim of claims.current.values()) claim.release();
+      claims.current.clear();
     },
     [],
   );
@@ -297,7 +298,7 @@ export function useUploads(onSettled: (summary: UploadSummary) => void) {
           destination: photoDestination(target.libraryId),
         },
       );
-      claims.current.push(claimBatch(batch));
+      claims.current.set(batch, { keys: queued.map((item) => item.key), ...claimBatch(batch) });
       // The queue keeps the batch in the order it was given.
       const keys = transferStore
         .getSnapshot()
@@ -481,6 +482,11 @@ export function useUploads(onSettled: (summary: UploadSummary) => void) {
         liveStills: kept.filter((item) => item.liveStill).length,
         locationsRemoved: kept.filter((item) => item.locationRemoved).length,
       });
+      for (const [batch, claim] of claims.current)
+        if (claim.keys.every((key) => settled.current.has(key))) {
+          claim.told();
+          claims.current.delete(batch);
+        }
     }
   }, [items, update, onSettled, finish]);
 
