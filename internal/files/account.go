@@ -13,9 +13,9 @@ var ErrSnapshotInProgress = errors.New("a snapshot of the space is being taken")
 // records of the account (docs/specs/account-enable-and-delete.md). The
 // space's snapshots are deleted from the data volume first, while the Host
 // Agent still knows the space; then its schedule, files and trash records go,
-// and the account's trash records in other spaces, whose files the Host Agent
-// deletes with the account's trash folders. Activity records stay. It runs
-// again after a failure.
+// and the account's trash records in other spaces with the records of the
+// files in them, which the Host Agent deletes with the account's trash
+// folders. Activity records stay. It runs again after a failure.
 func (s *Service) RemoveAccount(ctx context.Context, userID, spaceID string) error {
 	if userID == "" || spaceID == "" || spaceID == "space:shared" {
 		return errors.New("invalid account removal")
@@ -65,6 +65,9 @@ func (s *Service) RemoveAccount(ctx context.Context, userID, spaceID string) err
 		query string
 		args  []any
 	}{
+		// Files the account moved to the trash of the Shared space: without
+		// their trash record nothing lists, restores or empties them.
+		{"DELETE FROM entries WHERE trash_id IN (SELECT id FROM trash WHERE deleted_by = ?)", []any{userID}},
 		{"DELETE FROM trash WHERE space_id = ? OR deleted_by = ?", []any{spaceID, userID}},
 		{"DELETE FROM entries WHERE space_id = ?", []any{spaceID}},
 	} {
