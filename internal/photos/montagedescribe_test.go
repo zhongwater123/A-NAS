@@ -681,6 +681,17 @@ func TestCardsCutAgainAreDescribedAgain(t *testing.T) {
 			t.Fatalf("a description of the cards cut again = %+v", d)
 		}
 	}
+	// The call made on the old cards stays: it was made, and an analysis
+	// window around the cut counts it. The new cards' identity carries their
+	// cut, so their first calls are no retries, and the measurement of the
+	// current descriptions leaves the old call out.
+	if calls, retries := f.count(t, "SELECT COUNT(*) FROM video_card_description_calls"), f.count(t, "SELECT COUNT(*) FROM video_card_description_calls WHERE retry"); calls != 3 || retries != 0 {
+		t.Fatalf("measured calls after the cards were cut again = %d, %d retries; want the old one kept and no retry", calls, retries)
+	}
+	found, err := f.service.LookupMeasuredGrant(t.Context(), granting(namedAlice), f.grant.ID, f.video.ID, time.Time{})
+	if err != nil || len(found) != 1 || found[0].AnalysisMetrics == nil || found[0].AnalysisMetrics.DescriptionCalls != 2 || found[0].AnalysisMetrics.DescriptionRetries != 0 {
+		t.Fatalf("measured calls of the current descriptions = %+v, %v", found, err)
+	}
 	analysis, err := f.analysis(t)
 	if err != nil || analysis.Described != photos.AnalysisDone || len(analysis.Descriptions) != 2 ||
 		!strings.HasSuffix(analysis.DescriptionsIdentity, "|quality="+analysis.QualityIdentity) ||

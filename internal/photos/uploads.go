@@ -263,6 +263,8 @@ func (s *Service) UploadStatus(ctx context.Context, p Principal, id string) (Upl
 // WriteUpload appends a part that starts at offset and returns how many of
 // its bytes were written.
 func (s *Service) WriteUpload(ctx context.Context, p Principal, id string, offset int64, part io.Reader) (int64, error) {
+	s.markWriting(id, 1)
+	defer s.markWriting(id, -1)
 	row, err := s.uploadOf(ctx, p, id)
 	if err != nil {
 		return 0, err
@@ -298,6 +300,24 @@ func (s *Service) WriteUpload(ctx context.Context, p Principal, id string, offse
 		}
 	}
 	return written, err
+}
+
+// markWriting counts a part of upload id starting (1) or ending (-1).
+func (s *Service) markWriting(id string, delta int) {
+	s.writingMu.Lock()
+	defer s.writingMu.Unlock()
+	if s.writing == nil {
+		s.writing = map[string]int{}
+	}
+	if s.writing[id] += delta; s.writing[id] <= 0 {
+		delete(s.writing, id)
+	}
+}
+
+func (s *Service) isWriting(id string) bool {
+	s.writingMu.Lock()
+	defer s.writingMu.Unlock()
+	return s.writing[id] > 0
 }
 
 // receive writes a part, keeping to the capacity reserve as it goes.
@@ -373,6 +393,10 @@ AND size_bytes = ? AND modified_ms = ? AND state = 'receiving' AND id <> ? AND u
 		return
 	}
 	for _, id := range ids {
+		// A part still arriving keeps its upload, however slow the link.
+		if s.isWriting(id) {
+			continue
+		}
 		if received, err := s.received(id); err == nil && received == row.size {
 			continue
 		}
