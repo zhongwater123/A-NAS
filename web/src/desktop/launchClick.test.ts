@@ -60,10 +60,18 @@ describe("ignoreRestOfClicks", () => {
       // Nor is a press farther away, such as on the new window's title.
       pointer("pointerdown", { clientX: 500, clientY: 100 });
       expect(slider).toHaveBeenCalledTimes(2);
-      // Past a double click's time a press reaches the control again.
-      vi.advanceTimersByTime(500);
-      pointer("pointerdown");
+      // A drag that started there keeps its release, even one ending near the icon.
+      pointer("pointerup");
       expect(slider).toHaveBeenCalledTimes(3);
+      // A second press held past a double click's time still loses its release.
+      pointer("pointerdown");
+      vi.advanceTimersByTime(800);
+      pointer("pointerup", { clientX: 260, clientY: 140 });
+      expect(slider).toHaveBeenCalledTimes(3);
+      // Past a double click's time a press reaches the control again.
+      pointer("pointerdown");
+      pointer("pointerup");
+      expect(slider).toHaveBeenCalledTimes(5);
     } finally {
       vi.useRealTimers();
     }

@@ -13,10 +13,10 @@ const multiClickEvents = ["mousedown", "mouseup", "click", "dblclick"] as const;
 // Pointer events come before the mouse events and carry no number, and some
 // controls act on them alone, such as 音乐's sliders. A mouse's press within
 // a double click's time and distance of the one that opened the app, by
-// Windows' defaults 500 ms and 4 px, is taken as its second press, and its
-// pointerdown and pointerup go too. A press elsewhere, such as dragging the
-// new window by its title, is left alone.
-const pointerEvents = ["pointerdown", "pointerup"] as const;
+// Windows' defaults 500 ms and 4 px, is taken as its second press: its
+// pointerdown goes, and the pointerup of that same press, wherever and
+// whenever it comes. A press elsewhere, such as dragging the new window by
+// its title, is left alone to its release, even one that ends near the icon.
 const doubleClickMs = 500;
 const doubleClickPx = 4;
 
@@ -29,11 +29,11 @@ export function ignoreRestOfClicks(event: { detail: number; clientX: number; cli
   const guard = new AbortController();
   current = guard;
   const { signal } = guard;
-  const pointers = new AbortController();
-  const timer = window.setTimeout(() => pointers.abort(), doubleClickMs);
+  const presses = new AbortController();
+  const timer = window.setTimeout(() => presses.abort(), doubleClickMs);
   const end = () => {
     window.clearTimeout(timer);
-    pointers.abort();
+    presses.abort();
     guard.abort();
     if (current === guard) current = undefined;
   };
@@ -45,14 +45,25 @@ export function ignoreRestOfClicks(event: { detail: number; clientX: number; cli
     next.preventDefault();
     next.stopPropagation();
   };
-  const ignorePointer = (next: PointerEvent) => {
+  // held is the pointer whose press was dropped, until its release.
+  let held: number | undefined;
+  const ignorePress = (next: PointerEvent) => {
     const near =
       Math.abs(next.clientX - event.clientX) <= doubleClickPx &&
       Math.abs(next.clientY - event.clientY) <= doubleClickPx;
-    if (next.pointerType === "mouse" && near) next.stopPropagation();
+    held = next.pointerType === "mouse" && near ? next.pointerId : undefined;
+    if (held !== undefined) next.stopPropagation();
+  };
+  const ignoreRelease = (next: PointerEvent) => {
+    if (next.pointerId !== held) return;
+    held = undefined;
+    next.stopPropagation();
   };
   for (const type of multiClickEvents) window.addEventListener(type, ignore, { capture: true, signal });
-  for (const type of pointerEvents)
-    window.addEventListener(type, ignorePointer, { capture: true, signal: AbortSignal.any([signal, pointers.signal]) });
+  window.addEventListener("pointerdown", ignorePress, {
+    capture: true,
+    signal: AbortSignal.any([signal, presses.signal]),
+  });
+  window.addEventListener("pointerup", ignoreRelease, { capture: true, signal });
   window.addEventListener("keydown", end, { capture: true, signal });
 }
