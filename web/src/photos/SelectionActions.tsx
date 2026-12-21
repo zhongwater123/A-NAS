@@ -59,11 +59,11 @@ export function SelectionActions({
     </span>
   ) : place.kind === "trash" ? (
     <>
-      <button type="button" onClick={() => void restore(chosen, true)}>
+      <button type="button" title="恢复" onClick={() => void restore(chosen, true)}>
         <RotateCcw />
         <span>恢复</span>
       </button>
-      <button type="button" className={styles.danger} onClick={() => void purge(chosen)}>
+      <button type="button" title="永久删除" className={styles.danger} onClick={() => void purge(chosen)}>
         <Trash2 />
         <span>永久删除</span>
       </button>
@@ -71,29 +71,33 @@ export function SelectionActions({
   ) : (
     <>
       {allWritable && (
-        <button type="button" onClick={() => setPicker(chosen)}>
+        <button type="button" title="加入相册" onClick={() => setPicker(chosen)}>
           <FolderPlus />
           <span>加入相册</span>
         </button>
       )}
       {toChannel && (
-        <button type="button" onClick={() => setChannelPicker(chosen)}>
+        <button type="button" title="加入宝宝频道" onClick={() => setChannelPicker(chosen)}>
           <Baby />
           <span>加入宝宝频道</span>
         </button>
       )}
       {copyTarget && (
-        <button type="button" onClick={() => void copyTo(copyTarget, chosen)}>
+        <button
+          type="button"
+          title={`复制到${copyTarget.kind === "shared" ? "共享图库" : "我的图库"}`}
+          onClick={() => void copyTo(copyTarget, chosen)}
+        >
           <Copy />
           <span>复制到{copyTarget.kind === "shared" ? "共享" : "我的图库"}</span>
         </button>
       )}
-      <button type="button" onClick={() => void download(chosen)}>
+      <button type="button" title="下载原件" onClick={() => void download(chosen)}>
         <Download />
         <span>下载</span>
       </button>
       {place.kind === "album" && canEditAlbum(caller, place.album) && (
-        <button type="button" onClick={() => void removeFromCurrentAlbum(chosen)}>
+        <button type="button" title="移出相册" onClick={() => void removeFromCurrentAlbum(chosen)}>
           <FolderMinus />
           <span>移出相册</span>
         </button>
@@ -105,7 +109,7 @@ export function SelectionActions({
         </button>
       )}
       {place.kind === "tag" && allChangeable && (
-        <button type="button" onClick={() => void untag(chosen)}>
+        <button type="button" title="去掉标签" onClick={() => void untag(chosen)}>
           <CircleMinus />
           <span>去掉标签</span>
         </button>
@@ -121,7 +125,7 @@ export function SelectionActions({
         </button>
       )}
       {allChangeable && (
-        <button type="button" className={styles.danger} onClick={() => void trash(chosen)}>
+        <button type="button" title="移到回收站" className={styles.danger} onClick={() => void trash(chosen)}>
           <Trash2 />
           <span>删除</span>
         </button>

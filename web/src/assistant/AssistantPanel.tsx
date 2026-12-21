@@ -276,11 +276,14 @@ export function AssistantPanel({
     [],
   );
 
+  // Hermes names a new conversation in the background after its first turn.
+  const naming = useRef(0);
+  useEffect(() => () => window.clearTimeout(naming.current), []);
   const changed = useCallback(() => {
     void refreshSessions();
     refreshBusy();
-    // Hermes names a new conversation in the background after its first turn.
-    window.setTimeout(() => void refreshSessions(), 4000);
+    window.clearTimeout(naming.current);
+    naming.current = window.setTimeout(() => void refreshSessions(), 4000);
   }, [refreshSessions, refreshBusy]);
   // VNAS operates the WebOS page it is on for its live conversation: the
   // commands of A-NAS's `desktop` MCP server come here through the product

@@ -269,6 +269,19 @@ func (s *Store) AgentWorking(caller Caller, pageID string, version int, action A
 // Presence returns, by page, who has each page open and whose agents are at
 // work on it. Pages nobody has open are left out.
 func (s *Store) Presence() map[string]Presence {
+	return s.presence("")
+}
+
+// PresenceForPage reports only the viewers and agents the tab can show.
+// The same sweep still expires stale records, including for other pages.
+func (s *Store) PresenceForPage(pageID string) Presence {
+	if presence, ok := s.presence(pageID)[pageID]; ok {
+		return presence
+	}
+	return Presence{Viewers: []Viewer{}, Agents: []AgentWork{}}
+}
+
+func (s *Store) presence(onlyPage string) map[string]Presence {
 	s.live.mu.Lock()
 	defer s.live.mu.Unlock()
 	now := s.now()
@@ -293,6 +306,9 @@ func (s *Store) Presence() map[string]Presence {
 				continue
 			}
 			viewing := state.Viewing
+			if onlyPage != "" && viewing.PageID != onlyPage {
+				continue
+			}
 			if last, ok := used[viewing.PageID]; !ok || lastUse(viewing).After(lastUse(last)) {
 				used[viewing.PageID] = viewing
 			}
@@ -312,6 +328,9 @@ func (s *Store) Presence() map[string]Presence {
 	for token, work := range s.live.agents {
 		if now.Sub(work.At) >= AgentLife {
 			delete(s.live.agents, token)
+			continue
+		}
+		if onlyPage != "" && work.pageID != onlyPage {
 			continue
 		}
 		presence := at(work.pageID)

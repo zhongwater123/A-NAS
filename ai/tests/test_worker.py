@@ -1,6 +1,7 @@
 """Protocol tests of the AI Worker with the fake provider (standard library only)."""
 
 import base64
+import contextlib
 import gc
 import hashlib
 import importlib.util
@@ -45,6 +46,10 @@ def call(path, request, image=None, images=None, *, timeout=5):
             if not part:
                 raise EOFError("Worker closed inside the response body")
             body += part
+        # One request per connection. Wait for the Worker to close its end
+        # before a recovery test counts the process's open descriptors.
+        if conn.recv(1):
+            raise ValueError("Worker sent data after the response")
         return json.loads(body)
 
 
@@ -458,6 +463,19 @@ class WorkerTest(unittest.TestCase):
 
     def test_leaves_cores_for_the_user(self):
         self.assertEqual(providers.inference_threads(), max(1, len(os.sched_getaffinity(0)) - providers.RESERVED_CORES))
+
+    def test_leaves_without_its_model_although_it_is_asked(self):
+        # The photo service asks every minute: without this the Worker is
+        # never idle and never reads its model again.
+        path, thread = self.start(None, reason="model file: Input/output error", idle_seconds=1)
+        asked, deadline = 0, time.monotonic() + 10
+        while thread.is_alive() and time.monotonic() < deadline:
+            with contextlib.suppress(OSError, EOFError):
+                self.assertEqual(call(path, {"op": "info"}, timeout=1)["error"]["code"], protocol.CODE_UNAVAILABLE)
+                asked += 1
+            time.sleep(0.05)
+        self.assertFalse(thread.is_alive())
+        self.assertGreater(asked, 1)
 
     def test_exits_when_idle_and_survives_bad_frames(self):
         path, thread = self.start(providers.FakeProvider(), idle_seconds=1)

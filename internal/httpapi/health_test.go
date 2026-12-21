@@ -85,7 +85,7 @@ func TestHostStateAssessesTheSystemHealth(t *testing.T) {
 
 	// A created data volume that no disk carries is offline.
 	offline := newStateHandler(fake.NewHealthy(), DataSourceSimulated, "test-version", logger)
-	offline.dataVolumeExpected = func() bool { return true }
+	offline.dataVolumeFilesystemUUID = func() string { return "registered-volume" }
 	health, findings = readSystemHealth(t, offline)
 	if health != "critical" || len(findings) != 1 || findings[0].Code != "volume_offline" || findings[0].DiskID != "" {
 		t.Fatalf("health = %q, findings = %+v; want critical, volume_offline", health, findings)

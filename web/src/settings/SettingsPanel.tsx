@@ -52,14 +52,13 @@ import { SystemUpdateSection } from "./SystemUpdateSection";
 import { type SearchEntry, searchEntries, searchSettings } from "./search";
 // After the sections' stylesheets, which these rules follow.
 import styles from "./settings.module.css";
-import type { StoragePlanFlow } from "./storagePlan";
+import { useStoragePlan } from "./storagePlan";
+import type { StoragePlanSlot } from "./storagePlanSlot";
 import { TerminalSection } from "./TerminalSection";
 import { TaskManagerSection } from "./taskmanager/TaskManagerSection";
 import type { SessionStatus } from "./terminal";
 import { UsersSection } from "./UsersSection";
 import { WebSearchSection } from "./WebSearchSection";
-
-export { type StoragePlanFlow, useStoragePlan } from "./storagePlan";
 
 export type SettingsSection =
   | "account"
@@ -138,7 +137,7 @@ export function SettingsPanel({
   // A row the desktop asks to bring into view, in the section it set (apps.tsx WindowIntentPayloads).
   intent?: { anchor: string };
   onIntentHandled?: (handled: { anchor: string }) => void;
-  storagePlan: StoragePlanFlow;
+  storagePlan: StoragePlanSlot;
   // onUserChange receives the account after its owner changed the nickname or avatar.
   onUserChange: (user: User) => void;
   onLogout: () => void;
@@ -162,7 +161,8 @@ export function SettingsPanel({
   const [passwordRequested, setPasswordRequested] = useState(false);
   // "登录记录" in My account opens the logs on sign-ins.
   const [logsPreset, setLogsPreset] = useState<LogsPreset>();
-  const volumes = useVolumes(storagePlan.plan?.state);
+  const planFlow = useStoragePlan(storagePlan);
+  const volumes = useVolumes(planFlow.plan?.state);
   // A new version is marked in the sidebar and listed in the overview.
   const { status, error: updateReadError } = useSystemUpdate(isAdmin);
   const update = updateReadError !== undefined && hasNewVersion(status) ? undefined : status;
@@ -305,7 +305,7 @@ export function SettingsPanel({
                 />
               )}
               {current === "storage" && (
-                <StorageSection host={host} volumes={volumes} isAdmin={isAdmin} flow={storagePlan} />
+                <StorageSection host={host} volumes={volumes} isAdmin={isAdmin} flow={planFlow} />
               )}
               {current === "system-update" && <SystemUpdateSection onOpenLogs={() => openLogs("system")} />}
               {current === "personalization" && <PersonalizationSection />}

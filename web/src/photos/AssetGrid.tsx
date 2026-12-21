@@ -3,6 +3,7 @@ import { ReactNode, useCallback, useEffect, useEffectEvent, useMemo, useRef, use
 
 import { type ErrorDomain, errorText } from "../api/errorMessages";
 import type { PhotoAsset, PhotoPage } from "./api";
+import { EmptyPlace, Loading } from "./Collections";
 import { type GridProps, gridInset, usePendingThumbnails, useTileRenderer } from "./grid";
 import { type Entry, flatEntries, type Split } from "./layout";
 import { PhotoScroller, useContentWidth } from "./PhotoScroller";
@@ -146,17 +147,8 @@ export function AssetGrid(props: Props) {
       handle={props.scroller}
     >
       {assets === undefined
-        ? (props.loading ?? (
-            <div className={styles.phLoading} style={{ paddingTop: props.topInset }}>
-              <span className={styles.phSpinner} />
-            </div>
-          ))
-        : !shown?.length && (
-            // A taller toolbar, such as one with a search box under it, moves the empty state down with it.
-            <div className={styles.phEmptyPlace} style={{ top: Math.max(0, props.topInset - 72) }}>
-              {props.empty}
-            </div>
-          )}
+        ? (props.loading ?? <Loading topInset={props.topInset} />)
+        : !shown?.length && <EmptyPlace topInset={props.topInset}>{props.empty}</EmptyPlace>}
     </PhotoScroller>
   );
 }

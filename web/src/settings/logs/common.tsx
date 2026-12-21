@@ -94,8 +94,6 @@ export function Select<T extends string>({
   );
 }
 
-export const exportLimit = 5000;
-
 // downloadText hands the viewer a file without a server round trip.
 export function downloadText(filename: string, text: string, type: string) {
   const url = URL.createObjectURL(new Blob([text], { type }));

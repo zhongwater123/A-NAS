@@ -4,40 +4,42 @@
 
 ## 索引
 
-- [恢复没有成员的家庭](family-recovery.md)（家长恢复码与旧家庭备份恢复）
+- [恢复没有成员的家庭](family-recovery.md)（draft；家长恢复码与旧家庭备份恢复）
 - [配置实验 NAS 的 SSH 开发账号](bootstrap-experimental-nas-ssh.md)（verified）
-- [为开发者开、撤实验 NAS 的 SSH 账号](manage-developer-ssh-accounts.md)（draft；实验 NAS 上的账号见[当前状态](../status/CURRENT.md)）
-- [部署 M1 API 到实验 NAS](deploy-m1-api-to-experimental-nas.md)（historical；已被系统服务部署取代）
+- [为开发者开、撤实验 NAS 的 SSH 账号](manage-developer-ssh-accounts.md)（draft）
+- [部署 M1 API 到实验 NAS](deploy-m1-api-to-experimental-nas.md)（historical）
 - [验证 Debian Linux Adapter](verify-linux-host-state-adapter.md)（verified）
 - [部署 Web 桌面预览到实验 NAS](deploy-web-preview-to-experimental-nas.md)（superseded；仅 SSH 隧道仍适用）
-- [运行实验 NAS 本地控制台](operate-local-kiosk.md)（display/pointer verified；confinement/VT pending）
-- [安装伙伴动画](install-companion-animations.md)（draft；2026-11-10 在实验 NAS 装上池 `36492963e4112f55`）
+- [运行实验 NAS 本地控制台](operate-local-kiosk.md)（partial）
+- [安装伙伴动画](install-companion-animations.md)（draft）
 - [配置并验收 v1.0.1 实验数据卷](provision-v1.0.1-experimental-storage.md)（active；部署与回滚的主手册）
-- [部署 A-NAS 软件包](deploy-a-nas-packages.md)（draft；签名软件源、apt 升级与回滚，系统测试已验证）
-- [管理发布签名密钥](manage-release-key.md)（draft；存档密钥的生成、两台开发机的子密钥、换机、增加与吊销，一次性密钥已验证）
-- [构建与安装设备镜像](build-device-image.md)（draft；整盘镜像与更新文件、写到新设备的系统盘、手动更新与回滚，虚拟机测试）
+- [部署 A-NAS 软件包](deploy-a-nas-packages.md)（partial；签名软件源、apt 升级与回滚）
+- [管理发布签名密钥](manage-release-key.md)（draft；存档密钥的生成、两台开发机的子密钥、换机、增加与吊销）
+- [构建与安装设备镜像](build-device-image.md)（draft；整盘镜像与更新文件、写到新设备的系统盘、手动更新与回滚）
 - [安装 Docker 与容器代理](install-container-agent.md)（verified）
-- [启用相册服务](enable-photo-service.md)（服务边界 verified；用户功能验收待完成）
-- [启用相册本地 AI](enable-photo-ai.md)（verified；2026-10-10 部署 `6833c7637f73`）
-- [启用相册物体检测](enable-photo-objects.md)（verified；2026-10-13 部署 `bb1ec71bff65`）
-- [启用向量索引](enable-vector-index.md)（draft；实验 NAS 已执行第 1–4 步与第 6 步，第 5 步的读路径核对待部署后执行）
+- [启用相册服务](enable-photo-service.md)（partial）
+- [启用相册本地 AI](enable-photo-ai.md)（verified）
+- [启用相册物体检测](enable-photo-objects.md)（verified）
+- [启用向量索引](enable-vector-index.md)（draft）
 - [启用局域网 Web 访问](enable-lan-web-access.md)（verified）
 - [准备实验 NAS 的热点网卡](prepare-experimental-nas-hotspot-radio.md)（draft）
-- [启用互联网访问](enable-internet-access.md)（draft；边缘服务器已准备，NAS 一侧与开放待执行）
-- [开启管理员终端](enable-admin-terminal.md)（draft；系统测试已验证，实验 NAS 待执行）
-- [启用网页搜索](enable-web-search.md)（draft；实验 NAS 已执行第 1–3 步，空闲外发待查明）
+- [启用互联网访问](enable-internet-access.md)（draft）
+- [开启管理员终端](enable-admin-terminal.md)（draft）
+- [启用网页搜索](enable-web-search.md)（draft）
 - [验收相册 M1](accept-photo-library-m1.md)（draft；切片 7 实机闸门）
-- [启用 AI 助手（VNAS）](enable-ai-assistant.md)（draft；管理员填写 DeepSeek 密钥，接管实验 NAS 上的试用；系统测试已验证，实验 NAS 待执行）
-- [把硬盘加入数据卷](add-a-disk-to-the-data-volume.md)（draft；实验 NAS 待执行）
-- [镜像缺盘与更换硬盘](replace-a-mirror-disk.md)（draft；实验 NAS 待执行）
+- [启用 AI 助手（VNAS）](enable-ai-assistant.md)（partial；管理员填写 DeepSeek 密钥，接管实验 NAS 上的试用）
+- [把硬盘加入数据卷](add-a-disk-to-the-data-volume.md)（draft）
+- [镜像缺盘与更换硬盘](replace-a-mirror-disk.md)（draft）
 - [在实验 NAS 上验收已部署的功能](accept-features-on-experimental-nas.md)（draft；按模块分节，验收完成的节随即删去）
-- [安装与移除照片打分](install-and-remove-photo-scoring.md)（draft；系统测试已验证，实验 NAS 待执行）
-- [从每天的备份恢复共享工作区](restore-workspace-database.md)（draft；实验 NAS 待执行）
-- [启用配乐分析](enable-montage-music.md)（draft；allin1 版权待议期间只手动装在实验 NAS 上，待执行）
-- [在实验 NAS 上演示剪辑中心](demo-montage-center.md)（draft；只在实验 NAS 上用 drop-in 打开，待执行）
+- [安装与移除照片打分](install-and-remove-photo-scoring.md)（partial）
+- [从每天的备份恢复共享工作区](restore-workspace-database.md)（draft）
+- [启用配乐分析](enable-montage-music.md)（partial；allin1 版权待议期间只手动装在实验 NAS 上）
+- [在实验 NAS 上演示剪辑中心](demo-montage-center.md)（verified；只在实验 NAS 上用 drop-in 打开）
 - [构建 RK3588 候选内核](build-rk3588-kernel.md)（draft；专用构建文件、内核能力与可逆板端探针）
 - [准备与验收 RK3588 ARM64 候选包](prepare-rk3588-candidate.md)（draft；构建步骤只适用于 #563 的提交，`main` 的 arm64 构建见 #712；板端预检与安装）
-- [适配 RK3588 五寸触控屏](adapt-rk3588-five-inch-display.md)（draft；Mali 权限与单屏显示已实测，触控与输入待验收）
+- [适配 RK3588 五寸触控屏](adapt-rk3588-five-inch-display.md)（draft；Mali 权限、单屏显示、触控与输入）
+
+状态词取自各篇标题下的状态行，`make docs-check` 核对两处一致：`draft` 还没有在目标设备上执行过，或只执行了其中几步；`partial` 主要步骤已执行，还有一部分没有验证；`verified` 已在目标设备上执行并验证；`active` 正在使用的主手册；`superseded` 与 `historical` 只供追溯。在哪天、哪台设备上执行过哪几步，只写在各篇的状态行。
 
 ## 使用方式
 
