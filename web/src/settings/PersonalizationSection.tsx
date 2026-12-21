@@ -1,9 +1,9 @@
 import { Clapperboard, ImagePlus, Monitor, Moon, RotateCcw } from "lucide-react";
 import { useEffect, useState } from "react";
 
-import type { LocalDisplay, Wallpaper, WallpaperStyle } from "../api.generated";
+import type { LocalDisplay, WallpaperStyle } from "../api.generated";
 import { readLocalDisplay, resetWallpaper, updateLocalDisplay, updateWallpaperStyle } from "../desktop/api";
-import { publishWallpaper, useWallpaper, wallpaperPicture } from "../desktop/wallpaper";
+import { useWallpaper, type WallpaperWrite, wallpaperPicture } from "../desktop/wallpaper";
 import { localConsoleScreenSaverIdleMs } from "../lib/localConsole";
 import { DesktopPreview } from "./DesktopPreview";
 import { Banner, Group, messageOf, PageHeader, Segmented } from "./parts";
@@ -58,27 +58,21 @@ export function PersonalizationSection() {
 }
 
 function WallpaperGroup({ onError }: { onError: (message: string) => void }) {
-  const wallpaper = useWallpaper();
-  const [busy, setBusy] = useState(false);
+  const { wallpaper, busy, save, refreshOnOpen } = useWallpaper();
+  useEffect(refreshOnOpen, [refreshOnOpen]);
   const [choosing, setChoosing] = useState(false);
   const [confirmingReset, setConfirmingReset] = useState(false);
-  // A change shows at once; a failed one puts the previous wallpaper back.
-  const run = async (action: () => Promise<Wallpaper>, previous?: Wallpaper) => {
-    setBusy(true);
+  const run = async (action: WallpaperWrite, style?: WallpaperStyle) => {
     onError("");
     try {
-      publishWallpaper(await action());
+      await save(action, style);
     } catch (caught) {
-      if (previous) publishWallpaper(previous);
       onError(messageOf(caught));
-    } finally {
-      setBusy(false);
     }
   };
   const chooseStyle = (style: WallpaperStyle) => {
-    if (!wallpaper || style === wallpaper.style) return;
-    publishWallpaper({ ...wallpaper, style });
-    void run(() => updateWallpaperStyle(style), wallpaper);
+    if (!wallpaper || style === wallpaper.style || busy) return;
+    void run((signal) => updateWallpaperStyle(style, signal), style);
   };
   const custom = wallpaper?.image;
   const style = wallpaper?.style ?? "fill";
@@ -151,14 +145,7 @@ function WallpaperGroup({ onError }: { onError: (message: string) => void }) {
         </div>
       </Group>
       {choosing && (
-        <WallpaperDialog
-          style={style}
-          onClose={() => setChoosing(false)}
-          onSaved={(next) => {
-            publishWallpaper(next);
-            setChoosing(false);
-          }}
-        />
+        <WallpaperDialog style={style} onClose={() => setChoosing(false)} onSaved={() => setChoosing(false)} />
       )}
     </>
   );

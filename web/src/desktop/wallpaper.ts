@@ -1,5 +1,17 @@
-import { type CSSProperties, useEffect, useSyncExternalStore } from "react";
+import { QueryClient, useMutation, useQuery } from "@tanstack/react-query";
+import {
+  type CSSProperties,
+  createContext,
+  use,
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  useSyncExternalStore,
+} from "react";
 
+import { watchSession } from "../api/client";
 import type { Wallpaper, WallpaperStyle } from "../api.generated";
 import defaultWallpaperURL from "../assets/a-nas-wallpaper.webp";
 import { readWallpaper, wallpaperImageURL } from "./api";
@@ -14,49 +26,164 @@ export const wallpaperRefreshMs = 60_000;
 export const wallpaperBackdrop = "#031127";
 const defaultWallpaperSize = { width: 1448, height: 1086 };
 
-let current: Wallpaper | undefined;
-const listeners = new Set<() => void>();
+export type WallpaperWrite = (signal: AbortSignal, assertCurrent: () => void) => Promise<Wallpaper>;
+type WallpaperView = { wallpaper: Wallpaper | undefined; busy: boolean };
+type WallpaperOwner = WallpaperView & {
+  save: (action: WallpaperWrite, optimisticStyle?: WallpaperStyle) => Promise<boolean>;
+  refreshOnOpen: () => void;
+};
+const fallbackWallpaper: Wallpaper = { style: "fill" };
+const keyFor = (epoch: number) => ["desktop", "wallpaper", epoch] as const;
 
-export function publishWallpaper(next: Wallpaper) {
-  current = next;
-  listeners.forEach((listener) => listener());
+function subscribeVisibility(notify: () => void) {
+  document.addEventListener("visibilitychange", notify);
+  return () => document.removeEventListener("visibilitychange", notify);
+}
+const pageVisible = () => !document.hidden;
+
+export const WallpaperContext = createContext<WallpaperOwner | undefined>(undefined);
+
+export function useWallpaper() {
+  const owner = use(WallpaperContext);
+  if (!owner) throw new Error("Wallpaper requires a desktop owner");
+  return owner;
 }
 
-function subscribe(listener: () => void) {
-  listeners.add(listener);
-  return () => {
-    listeners.delete(listener);
-  };
-}
+// The query client belongs to one signed-in desktop, shared by the drawing
+// and the settings preview. Changing the session discards the entire cache.
+export function useWallpaperOwner(userId: string, sessionToken: string): WallpaperOwner {
+  const [client] = useState(() => new QueryClient());
+  const [scope, setScope] = useState({ userId, sessionToken, epoch: 0 });
+  if (scope.userId !== userId || scope.sessionToken !== sessionToken) {
+    setScope({ userId, sessionToken, epoch: scope.epoch + 1 });
+  }
+  const wallpaperKey = useMemo(() => keyFor(scope.epoch), [scope.epoch]);
+  const visible = useSyncExternalStore(subscribeVisibility, pageVisible);
+  const active = useRef<{ scope: typeof scope; signedIn: () => boolean }>(undefined);
+  const writing = useRef<{ scope: typeof scope; controller: AbortController }>(undefined);
+  const refreshAfterSave = useRef(false);
+  const owns = useCallback(() => active.current?.scope === scope && active.current.signedIn(), [scope]);
 
-// useWallpaper is undefined until the first read, so a chosen wallpaper does
-// not flash the default one first; a failed read shows the default.
-export function useWallpaper(): Wallpaper | undefined {
-  const wallpaper = useSyncExternalStore(subscribe, () => current);
   useEffect(() => {
-    let active = true;
-    const load = () => {
-      void readWallpaper()
-        .then((next) => {
-          if (active) publishWallpaper(next);
-        })
-        .catch(() => {
-          if (active && !current) publishWallpaper({ style: "fill" });
-        });
-    };
-    load();
-    const timer = window.setInterval(load, wallpaperRefreshMs);
-    const visible = () => {
-      if (!document.hidden) load();
-    };
-    document.addEventListener("visibilitychange", visible);
+    active.current = { scope, signedIn: watchSession() };
     return () => {
-      active = false;
-      window.clearInterval(timer);
-      document.removeEventListener("visibilitychange", visible);
+      active.current = undefined;
+      refreshAfterSave.current = false;
+      writing.current?.controller.abort();
+      writing.current = undefined;
+      void client.cancelQueries({ queryKey: wallpaperKey, exact: true });
     };
-  }, []);
-  return wallpaper;
+  }, [client, scope, wallpaperKey]);
+  useEffect(() => {
+    client.mount();
+    return () => client.unmount();
+  }, [client]);
+
+  const query = useQuery(
+    {
+      queryKey: wallpaperKey,
+      queryFn: async ({ signal }) => {
+        if (!owns() || document.hidden || writing.current?.scope === scope) {
+          throw new DOMException("Wallpaper read inactive", "AbortError");
+        }
+        const result = await readWallpaper(signal);
+        signal.throwIfAborted();
+        if (!owns() || document.hidden) throw new DOMException("Wallpaper read inactive", "AbortError");
+        if (!result) throw new Error("Wallpaper unavailable");
+        return result;
+      },
+      enabled: visible,
+      refetchInterval: () => (writing.current ? false : wallpaperRefreshMs),
+      refetchOnWindowFocus: false,
+      refetchOnReconnect: false,
+      retry: false,
+      gcTime: 0,
+    },
+    client,
+  );
+
+  useEffect(() => {
+    if (!visible) void client.cancelQueries({ queryKey: wallpaperKey, exact: true });
+  }, [client, visible, wallpaperKey]);
+
+  const refetch = query.refetch;
+  const refreshOnOpen = useCallback(() => {
+    if (!owns() || document.hidden) return;
+    if (writing.current?.scope === scope) refreshAfterSave.current = true;
+    else void refetch({ cancelRefetch: false });
+  }, [scope, owns, refetch]);
+
+  const mutation = useMutation(
+    {
+      retry: false,
+      mutationFn: ({
+        action,
+        controller,
+        epoch,
+      }: {
+        action: WallpaperWrite;
+        controller: AbortController;
+        optimisticStyle?: WallpaperStyle;
+        epoch: number;
+      }) => {
+        const assertCurrent = () => {
+          controller.signal.throwIfAborted();
+          if (epoch !== scope.epoch || !owns()) throw new DOMException("Wallpaper session changed", "AbortError");
+        };
+        assertCurrent();
+        return action(controller.signal, assertCurrent);
+      },
+    },
+    client,
+  );
+  useEffect(() => {
+    const onVisibility = () => {
+      if (!document.hidden) refreshOnOpen();
+    };
+    document.addEventListener("visibilitychange", onVisibility);
+    return () => document.removeEventListener("visibilitychange", onVisibility);
+  }, [refreshOnOpen]);
+  const mutate = mutation.mutateAsync;
+  const save = useCallback<WallpaperOwner["save"]>(
+    async (action, optimisticStyle) => {
+      if (!owns() || writing.current) return false;
+      const controller = new AbortController();
+      const attempt = { scope, controller };
+      writing.current = attempt;
+      try {
+        await client.cancelQueries({ queryKey: wallpaperKey, exact: true });
+        if (!owns()) return false;
+        const confirmed = await mutate({ action, controller, optimisticStyle, epoch: scope.epoch });
+        if (!owns()) return false;
+        client.setQueryData(wallpaperKey, confirmed);
+        return true;
+      } catch (caught) {
+        if (!owns()) return false;
+        throw caught;
+      } finally {
+        if (writing.current === attempt) {
+          writing.current = undefined;
+          if (refreshAfterSave.current) {
+            refreshAfterSave.current = false;
+            refreshOnOpen();
+          }
+        }
+      }
+    },
+    [client, mutate, owns, refreshOnOpen, scope, wallpaperKey],
+  );
+  const wallpaper = query.data ?? (query.isError ? fallbackWallpaper : undefined);
+  const busy = mutation.isPending && mutation.variables?.epoch === scope.epoch;
+  const style = busy ? mutation.variables?.optimisticStyle : undefined;
+  return useMemo(
+    () => ({
+      wallpaper: wallpaper && style ? { ...wallpaper, style } : wallpaper,
+      busy,
+      save,
+      refreshOnOpen,
+    }),
+    [wallpaper, style, busy, save, refreshOnOpen],
+  );
 }
 
 // WallpaperPicture is a picture as the desktop draws it, at its own size.
