@@ -73,9 +73,21 @@ export const byAlbumOrder = (left: Track, right: Track) =>
   compareText(left.name, right.name);
 
 export function buildIndex(tracks: Track[]): LibraryIndex {
-  const byId = new Map(tracks.map((track) => [track.id, track]));
+  // Bound temporary keys for catalogs with mostly unique credits.
+  const keyLimit = 4096;
+  const keys = new Map<string, string>();
+  const normalizedKey = (name: string) => {
+    let key = keys.get(name);
+    if (key === undefined) {
+      key = artistKey(name);
+      if (keys.size < keyLimit) keys.set(name, key);
+    }
+    return key;
+  };
+  const byId = new Map<string, Track>();
   const albumTracks = new Map<string, Track[]>();
   for (const track of tracks) {
+    byId.set(track.id, track);
     const list = albumTracks.get(track.albumId);
     if (list) list.push(track);
     else albumTracks.set(track.albumId, [track]);
@@ -109,7 +121,7 @@ export function buildIndex(tracks: Track[]): LibraryIndex {
   const artistsByKey = new Map<string, Artist>();
   for (const track of tracks) {
     for (const name of artistsOf(track)) {
-      const key = artistKey(name);
+      const key = normalizedKey(name);
       let artist = artistsByKey.get(key);
       if (!artist) {
         artist = { key, name, tracks: [], albums: [] };
@@ -123,7 +135,7 @@ export function buildIndex(tracks: Track[]): LibraryIndex {
     if (album.id === "album:unknown") continue;
     const credited = new Set<string>();
     for (const track of album.tracks) {
-      for (const name of artistsOf(track)) credited.add(artistKey(name));
+      for (const name of artistsOf(track)) credited.add(normalizedKey(name));
     }
     for (const key of credited) artistsByKey.get(key)!.albums.push(album);
   }
@@ -141,7 +153,7 @@ export function buildIndex(tracks: Track[]): LibraryIndex {
   const genresByKey = new Map<string, Genre>();
   for (const track of tracks) {
     for (const name of track.genres ?? []) {
-      const key = artistKey(name);
+      const key = normalizedKey(name);
       let genre = genresByKey.get(key);
       if (!genre) {
         genre = { key, name, tracks: [], coverIds: [] };
