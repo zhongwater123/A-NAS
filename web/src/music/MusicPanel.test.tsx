@@ -424,16 +424,30 @@ describe("MusicPanel", () => {
     const drag = new Map<string, string>();
     const dataTransfer = {
       effectAllowed: "",
+      get types() {
+        return [...drag.keys()];
+      },
       getData: (type: string) => drag.get(type) ?? "",
       setData: (type: string, value: string) => drag.set(type, value),
     };
     await user.click(within(player).getByRole("button", { name: /^播放$/ }));
     fireEvent.dragStart(upcoming, { dataTransfer });
     expect(drag.size).toBe(1);
+    const target = within(panel)
+      .getByRole("button", { name: `播放 ${d.title}` })
+      .closest("[draggable]")!;
+    fireEvent.dragOver(target, { dataTransfer });
+    expect(target).toHaveClass(styles.dropBefore);
 
     const audio = vi.mocked(HTMLMediaElement.prototype.play).mock.contexts.at(-1) as HTMLMediaElement;
     fireEvent.ended(audio);
     expect(await within(player).findByText(b.title)).toBeTruthy();
+    const nextTarget = within(panel)
+      .getByRole("button", { name: `播放 ${d.title}` })
+      .closest("[draggable]")!;
+    expect(nextTarget).not.toHaveClass(styles.dropBefore);
+    fireEvent.dragOver(nextTarget, { dataTransfer });
+    expect(nextTarget).not.toHaveClass(styles.dropBefore);
     fireEvent.drop(panel, { dataTransfer });
     expect(within(panel).getAllByRole("button", { name: `播放 ${c.title}` })[0]).toBeTruthy();
     expect(JSON.parse(localStorage.getItem(key)!)).toMatchObject({ queue, index: 1 });

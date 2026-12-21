@@ -8,8 +8,8 @@ import styles from "./music.module.css";
 
 const queueDrag = "application/x-anas-music-queue";
 
-const accepts = (event: DragEvent) =>
-  carriesTracks(event.dataTransfer) || Array.from(event.dataTransfer.types).includes(queueDrag);
+type QueueDragSource = { from: number; queue: string[]; traversal: number };
+type QueueHover = "append" | { source: QueueDragSource; at: number | "tail" };
 
 const QueueRow = memo(function QueueRow({
   position,
@@ -17,7 +17,6 @@ const QueueRow = memo(function QueueRow({
   target,
   onStart,
   onEnd,
-  onTarget,
   onDrop,
   jump,
   remove,
@@ -27,7 +26,6 @@ const QueueRow = memo(function QueueRow({
   target: boolean;
   onStart: (position: number) => void;
   onEnd: () => void;
-  onTarget: (position: number) => void;
   onDrop: (event: DragEvent, position: number) => void;
   jump: (position: number) => void;
   remove: (position: number) => void;
@@ -36,19 +34,13 @@ const QueueRow = memo(function QueueRow({
     <div
       className={`${styles.muQueueItem}${target ? ` ${styles.dropBefore}` : ""}`}
       draggable
+      data-queue-position={position}
       onDragStart={(event) => {
         onStart(position);
         event.dataTransfer.effectAllowed = "move";
         event.dataTransfer.setData(queueDrag, String(position));
       }}
       onDragEnd={onEnd}
-      onDragOver={(event) => {
-        if (accepts(event)) {
-          event.preventDefault();
-          event.stopPropagation();
-          onTarget(position);
-        }
-      }}
       onDrop={(event) => {
         event.stopPropagation();
         onDrop(event, position);
@@ -86,10 +78,40 @@ const QueueRow = memo(function QueueRow({
 export function QueuePanel({ onClose }: { onClose: () => void }) {
   const music = useMusic();
   const { player, index } = music;
-  const [dropAt, setDropAt] = useState<number>();
-  const [over, setOver] = useState(false);
+  const [hover, setHover] = useState<QueueHover>();
   const { queue, index: currentIndex, move, enqueue, queueTraversal } = player;
-  const drag = useRef<{ from: number; queue: string[]; traversal: number } | undefined>(undefined);
+  const drag = useRef<QueueDragSource>(undefined);
+  const liveSource = useCallback(
+    (source: QueueDragSource | undefined) =>
+      source?.queue === queue && source.traversal === queueTraversal && source.from > currentIndex,
+    [queue, queueTraversal, currentIndex],
+  );
+  const target = hover === "append" ? hover : hover && liveSource(hover.source) ? hover.at : undefined;
+  const onTarget = useCallback(
+    (event: DragEvent) => {
+      const internal = Array.from(event.dataTransfer.types).includes(queueDrag);
+      if (!internal && !carriesTracks(event.dataTransfer)) return;
+      const row = event.target instanceof Element ? event.target.closest("[data-queue-position]") : null;
+      const position =
+        row instanceof HTMLElement && event.currentTarget.contains(row) ? Number(row.dataset.queuePosition) : NaN;
+      const isUpcoming = Number.isInteger(position) && position > currentIndex && position < queue.length;
+      if (isUpcoming) event.stopPropagation();
+      if (!internal) {
+        event.preventDefault();
+        setHover("append");
+        return;
+      }
+      const source = drag.current;
+      if (!source || !liveSource(source)) {
+        setHover(undefined);
+        return;
+      }
+      event.preventDefault();
+      const at = isUpcoming ? position : "tail";
+      setHover((old) => (old !== "append" && old?.source === source && old.at === at ? old : { source, at }));
+    },
+    [liveSource, currentIndex, queue.length],
+  );
   const onStart = useCallback(
     (from: number) => {
       drag.current = { from, queue, traversal: queueTraversal };
@@ -98,6 +120,7 @@ export function QueuePanel({ onClose }: { onClose: () => void }) {
   );
   const onEnd = useCallback(() => {
     drag.current = undefined;
+    setHover(undefined);
   }, []);
   const upcoming = useMemo(() => {
     const start = currentIndex + 1;
@@ -112,12 +135,10 @@ export function QueuePanel({ onClose }: { onClose: () => void }) {
   const onDrop = useCallback(
     (event: DragEvent, at?: number) => {
       event.preventDefault();
-      setDropAt(undefined);
-      setOver(false);
       const from = event.dataTransfer.getData(queueDrag);
+      const source = drag.current;
+      onEnd();
       if (from !== "") {
-        const source = drag.current;
-        onEnd();
         if (at !== undefined && source && source.from === Number(from)) {
           move(source.from, at, source.queue, source.traversal);
         }
@@ -131,16 +152,12 @@ export function QueuePanel({ onClose }: { onClose: () => void }) {
 
   return (
     <aside
-      className={`${styles.muQueue}${over ? ` ${styles.drop}` : ""}`}
+      className={`${styles.muQueue}${target === "tail" || target === "append" ? ` ${styles.drop}` : ""}`}
       aria-label="播放队列"
-      onDragOver={(event) => {
-        if (accepts(event)) {
-          event.preventDefault();
-          setOver(true);
-        }
-      }}
+      onDragOver={onTarget}
       onDragLeave={(event) => {
-        if (!event.currentTarget.contains(event.relatedTarget as Node)) setOver(false);
+        const related = event.relatedTarget;
+        if (!(related instanceof Node) || !event.currentTarget.contains(related)) setHover(undefined);
       }}
       onDrop={(event) => onDrop(event, upcoming.length ? player.queue.length : undefined)}
     >
@@ -178,10 +195,9 @@ export function QueuePanel({ onClose }: { onClose: () => void }) {
             key={`${id}:${position}`}
             position={position}
             track={track}
-            target={dropAt === position}
+            target={target === position}
             onStart={onStart}
             onEnd={onEnd}
-            onTarget={setDropAt}
             onDrop={onDrop}
             jump={player.jump}
             remove={player.remove}
