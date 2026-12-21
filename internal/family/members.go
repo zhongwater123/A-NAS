@@ -155,7 +155,7 @@ func (s *Store) loadMembership(ctx context.Context, q queryer) (membership, erro
 	if err != nil {
 		return membership{}, err
 	}
-	accounts, err := s.accounts(ctx)
+	accounts, err := s.accountsFor(ctx, q)
 	if err != nil {
 		return membership{}, err
 	}
@@ -267,7 +267,7 @@ func (s *Store) Overview(ctx context.Context, actor Actor) (Overview, error) {
 }
 
 func (s *Store) joinRequests(ctx context.Context, q queryer) ([]JoinRequest, error) {
-	accounts, err := s.accounts(ctx)
+	accounts, err := s.accountsFor(ctx, q)
 	if err != nil {
 		return nil, err
 	}
@@ -358,19 +358,17 @@ func (s *Store) CancelJoin(ctx context.Context, actor Actor) error {
 
 // Approve admits the exact request a guardian reviewed.
 func (s *Store) Approve(ctx context.Context, actor Actor, accountID, revision string) (Member, error) {
-	// Asked before the transaction: it is a call to the accounts service, and
-	// family.db's one connection would wait on it.
-	accounts, err := s.accounts(ctx)
-	if err != nil {
-		return Member{}, err
-	}
 	var member Member
-	err = s.inTx(ctx, func(tx *sql.Tx) error {
+	err := s.inTx(ctx, func(tx *sql.Tx) error {
 		if _, _, err := s.requireGuardian(ctx, tx, actor); err != nil {
 			return err
 		}
+		accounts, err := s.accountsFor(ctx, tx)
+		if err != nil {
+			return err
+		}
 		var request JoinRequest
-		err := tx.QueryRowContext(ctx, "SELECT username, role, revision FROM join_requests WHERE account_id = ?", accountID).
+		err = tx.QueryRowContext(ctx, "SELECT username, role, revision FROM join_requests WHERE account_id = ?", accountID).
 			Scan(&request.Username, &request.Role, &request.Revision)
 		if errors.Is(err, sql.ErrNoRows) {
 			return ErrNotFound
