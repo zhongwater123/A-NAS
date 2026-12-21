@@ -237,13 +237,15 @@ describe("explicit file locations", () => {
           [space.id, ""],
         ]);
       } else {
-        await user.click(screen.getByRole("row", { name: /target\.pdf/ }));
+        const targetRow = screen.getByRole("row", { name: /target\.pdf/ });
+        await user.click(targetRow);
         await user.keyboard("{Enter}");
         const viewer = await screen.findByRole("dialog", { name: "预览 target.pdf" });
         expect(viewer).toHaveFocus();
         await user.keyboard("{Escape}");
         expect(screen.queryByRole("dialog", { name: /^预览/ })).toBeNull();
-        expect(screen.getByRole("table", { name: "文件列表" }).parentElement).toHaveFocus();
+        // Within this folder the row that opened the viewer is still a valid focus target.
+        expect(targetRow).toHaveFocus();
         expect(handled.mock.calls).toEqual([[target]]);
         expect(reads).toEqual([
           [space.id, ""],
@@ -911,6 +913,40 @@ describe("file operations across navigation", () => {
     expect(copies).toEqual([{ fileId: "file:a", spaceId: space.id, parentId: "", name: "A - 副本.bin" }]);
   });
 
+  it.each(["none", "single", "multiple"] as const)(
+    "opens the focused row on Enter without changing selection (%s)",
+    async (state) => {
+      const alpha = entry("Alpha.jpg", { id: "file:alpha", spaceId: space.id });
+      const beta = entry("Beta.jpg", { id: "file:beta", spaceId: space.id });
+      const gamma = entry("Gamma.jpg", { id: "file:gamma", spaceId: space.id });
+      serve({ spaces: [space], entries: [alpha, beta, gamma] });
+      const user = userEvent.setup();
+      renderFiles();
+      const a = await screen.findByRole("row", { name: /Alpha\.jpg/ });
+      const b = screen.getByRole("row", { name: /Beta\.jpg/ });
+      const c = screen.getByRole("row", { name: /Gamma\.jpg/ });
+      if (state !== "none") await user.click(a);
+      if (state === "multiple") {
+        await user.keyboard("{Control>}");
+        await user.click(c);
+        await user.keyboard("{/Control}");
+      }
+      a.focus();
+      await user.keyboard("{ArrowDown}");
+      expect(b).toHaveFocus();
+      await user.keyboard("{Enter}");
+      expect(await screen.findByRole("dialog", { name: "预览 Beta.jpg" })).toHaveFocus();
+      expect(a).toHaveAttribute("aria-selected", String(state !== "none"));
+      expect(b).toHaveAttribute("aria-selected", "false");
+      expect(c).toHaveAttribute("aria-selected", String(state === "multiple"));
+      await user.keyboard("{Escape}");
+      expect(b).toHaveFocus();
+      expect(a).toHaveAttribute("aria-selected", String(state !== "none"));
+      expect(b).toHaveAttribute("aria-selected", "false");
+      expect(c).toHaveAttribute("aria-selected", String(state === "multiple"));
+    },
+  );
+
   it("acts on the selection with the keyboard once a row is pressed", async () => {
     const other = entry("C.bin", { id: "file:c", spaceId: space.id, sizeBytes: 1, modifiedAt: "2026-10-26T00:00:00Z" });
     const writes = fileWrites([file, other, directory]);
@@ -918,9 +954,10 @@ describe("file operations across navigation", () => {
     server.use(...writes.handlers);
     const user = userEvent.setup();
     renderFiles();
-    await user.click(await screen.findByRole("row", { name: /A.bin/ }));
+    const pressed = await screen.findByRole("row", { name: /A.bin/ });
+    await user.click(pressed);
     const list = screen.getByRole("table", { name: "文件列表" }).parentElement!;
-    expect(document.activeElement).toBe(list);
+    expect(pressed).toHaveFocus();
 
     // F2 renames, as the toolbar's 重命名 does; the closing dialog gives the list the keys back.
     await user.keyboard("{F2}");

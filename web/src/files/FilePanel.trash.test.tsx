@@ -159,7 +159,12 @@ describe("moving a batch to the recycle bin", () => {
     expect(button("复制")).toBeEnabled();
     fireEvent.contextMenu(await row(c), { clientX: 120, clientY: 160 });
     const menu = screen.getByRole("menu", { name: "文件操作" });
-    expect(within(menu).getByRole("menuitem", { name: "移到回收站" })).toBeDisabled();
+    const staleDelete = within(menu).getByRole("menuitem", { name: "移到回收站" });
+    expect(staleDelete).toHaveAttribute("aria-disabled", "true");
+    expect(staleDelete).toHaveAttribute("tabindex", "-1");
+    await user.click(staleDelete);
+    expect(deleteDialog()).toBeNull();
+    expect(sent).toEqual([a.id, b.id]);
     await user.keyboard("{Escape}");
     await user.click(button("下载"));
     await within(browser()).findByText(/同名项目/);

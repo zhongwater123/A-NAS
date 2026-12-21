@@ -1,4 +1,4 @@
-import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { act, createEvent, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { HttpResponse } from "msw";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -68,7 +68,7 @@ function serve(options: FilesOptions) {
 
 // renderFiles renders the file manager as the desktop does, inside the share
 // provider; the windows it opens are callbacks the test sees.
-function renderFiles(userID = "user:owner") {
+function renderFiles(userID = "user:owner", inWindow = false) {
   const props = {
     userID,
     onIntentHandled: vi.fn(),
@@ -77,12 +77,12 @@ function renderFiles(userID = "user:owner") {
     onOpenMedia: vi.fn(),
     onOpenMusic: vi.fn(),
   };
-  const view = render(
+  const panel = (
     <SharesProvider userId={props.userID} active={false} onOpen={() => undefined}>
       <FilePanel {...props} />
-    </SharesProvider>,
+    </SharesProvider>
   );
-  return { ...props, ...view };
+  return { ...props, ...render(inWindow ? <div data-window-id="files-test">{panel}</div> : panel) };
 }
 
 // The file manager's body, which holds its panes and places its menus.
@@ -371,8 +371,8 @@ describe("file manager", () => {
     manager().getBoundingClientRect = () => rect(50, 70, 900, 620);
     fireEvent.contextMenu(row, { clientX: 120, clientY: 160 });
     const menu = await screen.findByRole("menu", { name: "文件操作" });
-    expect(menu.getAttribute("style")).toContain("left: 70px");
-    expect(menu.getAttribute("style")).toContain("top: 90px");
+    const anchor = document.body.querySelector<HTMLElement>('span[aria-hidden="true"][data-state="open"]');
+    expect(anchor).toHaveStyle({ position: "fixed", left: "120px", top: "160px" });
     expect(within(menu).getByRole("menuitem", { name: "下载" })).toBeTruthy();
     expect(within(menu).getByRole("menuitem", { name: /重命名/ })).toBeTruthy();
     expect(within(menu).getByRole("menuitem", { name: /移到回收站/ })).toBeTruthy();
@@ -963,5 +963,201 @@ describe("searching the current folder", () => {
     const another = renderFiles("user:other");
     await waitFor(() => expect(fileIDs(another.container)).toEqual(["child", "root-a", "root-z"]));
     expect(localStorage.getItem(fileOrderKey("user:other", sharedSpace.id, ""))).toBeNull();
+  });
+});
+
+describe("file context menu keyboard", () => {
+  it.each(["list", "grid"] as const)(
+    "opens from the actual keyboard-focused %s item and returns there",
+    async (mode) => {
+      const first = entry("Alpha.png", { spaceId: sharedSpace.id });
+      const second = entry("Beta.png", { spaceId: sharedSpace.id });
+      serve({ spaces: [sharedSpace], entries: [first, second] });
+      const user = userEvent.setup();
+      renderFiles();
+      await screen.findByRole("row", { name: /Alpha\.png/ });
+      if (mode === "grid") {
+        await user.click(screen.getByRole("button", { name: "查看" }));
+        await user.click(screen.getByRole("button", { name: "图标视图" }));
+      }
+      const role = mode === "grid" ? "option" : "row";
+      const a = screen.getByRole(role, { name: /Alpha\.png/ });
+      const b = screen.getByRole(role, { name: /Beta\.png/ });
+      await user.click(a);
+      if (mode === "list") {
+        expect(a).toHaveAttribute("tabindex", "0");
+        expect(b).toHaveAttribute("tabindex", "-1");
+        const headers = screen.getAllByRole("columnheader");
+        const buttons = headers.flatMap((header) => within(header).queryAllByRole("button"));
+        buttons.at(-1)?.focus();
+        await user.tab();
+        expect(a).toHaveFocus();
+        await user.keyboard("{ArrowDown}");
+        expect(b).toHaveAttribute("tabindex", "0");
+        expect(a).toHaveAttribute("tabindex", "-1");
+      } else {
+        expect(a).toHaveFocus();
+        await user.tab();
+      }
+      expect(b).toHaveFocus();
+      await user.keyboard(mode === "grid" ? "{ContextMenu}" : "{Shift>}{F10}{/Shift}");
+      const menu = await screen.findByRole("menu", { name: "文件操作" });
+      expect(b).toHaveAttribute("aria-selected", "true");
+      expect(a).toHaveAttribute("aria-selected", "false");
+      expect(within(menu).getByRole("menuitem", { name: "预览" })).toHaveFocus();
+      await user.keyboard("{ArrowDown}");
+      expect(within(menu).getByRole("menuitem", { name: "下载" })).toHaveFocus();
+      await user.keyboard("{Escape}");
+      await waitFor(() => expect(screen.queryByRole("menu", { name: "文件操作" })).not.toBeInTheDocument());
+      expect(b).toHaveFocus();
+    },
+  );
+
+  it("keeps keyboard multi-selection and lets mouse targets and the blank menu retain their meaning", async () => {
+    const first = entry("Alpha.txt", { spaceId: sharedSpace.id });
+    const second = entry("Beta.txt", { spaceId: sharedSpace.id });
+    const third = entry("Delta.txt", { spaceId: sharedSpace.id });
+    const writes = fileWrites();
+    serve({ spaces: [sharedSpace], entries: [first, second, third] });
+    server.use(...writes.handlers);
+    const user = userEvent.setup();
+    renderFiles();
+    const a = await screen.findByRole("row", { name: /Alpha\.txt/ });
+    const b = screen.getByRole("row", { name: /Beta\.txt/ });
+    const d = screen.getByRole("row", { name: /Delta\.txt/ });
+    await user.click(a);
+    await user.keyboard("{Control>}");
+    await user.click(b);
+    await user.keyboard("{/Control}{Shift>}{F10}{/Shift}");
+    const menu = await screen.findByRole("menu", { name: "文件操作" });
+    expect(within(menu).getByRole("menuitem", { name: /打包下载 2 项/ })).toBeInTheDocument();
+    expect(a).toHaveAttribute("aria-selected", "true");
+    expect(b).toHaveAttribute("aria-selected", "true");
+    const copy = within(menu).getByRole("menuitem", { name: /^复制/ });
+    for (let cursor = 0; cursor < 8 && document.activeElement !== copy; cursor++) {
+      await user.keyboard("{ArrowDown}");
+    }
+    expect(copy).toHaveFocus();
+    await user.keyboard("{Enter}");
+    await waitFor(() => expect(screen.queryByRole("menu", { name: "文件操作" })).not.toBeInTheDocument());
+    expect(b).toHaveFocus();
+    expect(a).toHaveAttribute("aria-selected", "true");
+    expect(b).toHaveAttribute("aria-selected", "true");
+
+    fireEvent.contextMenu(d);
+    expect(await screen.findByRole("menu", { name: "文件操作" })).toBeInTheDocument();
+    expect(a).toHaveAttribute("aria-selected", "false");
+    expect(b).toHaveAttribute("aria-selected", "false");
+    expect(d).toHaveAttribute("aria-selected", "true");
+    await user.keyboard("{Escape}");
+
+    const list = screen.getByRole("table", { name: "文件列表" });
+    fireEvent.contextMenu(list);
+    const blank = await screen.findByRole("menu", { name: "文件操作" });
+    expect(within(blank).getByRole("menuitem", { name: /^粘贴/ })).not.toHaveAttribute("aria-disabled", "true");
+    expect(within(blank).queryByRole("menuitem", { name: /^复制/ })).not.toBeInTheDocument();
+    expect(d).toHaveAttribute("aria-selected", "true");
+    const outside = screen.getByRole("button", { name: "查看" });
+    await user.click(outside);
+    await waitFor(() => expect(screen.queryByRole("menu", { name: "文件操作" })).not.toBeInTheDocument());
+    expect(outside).toHaveFocus();
+    expect(writes.trashed).toEqual([]);
+    expect(writes.moves).toEqual([]);
+  });
+
+  it("opens history only for the focused file, without requesting a write", async () => {
+    const first = entry("Alpha.txt", { spaceId: sharedSpace.id });
+    const second = entry("Beta.txt", { spaceId: sharedSpace.id });
+    const writes = fileWrites();
+    const histories: string[] = [];
+    serve({ spaces: [sharedSpace], entries: [first, second] });
+    server.use(
+      ...writes.handlers,
+      http.get("/api/v1/files/{fileId}/versions", ({ params, response }) => {
+        histories.push(params.fileId);
+        return response(200).json({ path: second.name, name: second.name, kind: "file", inSpace: true, versions: [] });
+      }),
+    );
+    const user = userEvent.setup();
+    renderFiles();
+    await user.click(await screen.findByRole("row", { name: /Alpha\.txt/ }));
+    await user.keyboard("{ArrowDown}{Shift>}{F10}{/Shift}");
+    const menu = await screen.findByRole("menu", { name: "文件操作" });
+    await user.keyboard("{End}{ArrowUp}");
+    expect(within(menu).getByRole("menuitem", { name: "历史版本" })).toHaveFocus();
+    await user.keyboard("{Enter}");
+    expect(await screen.findByRole("dialog", { name: "历史版本" })).toBeInTheDocument();
+    expect(histories).toEqual([second.id]);
+    expect(writes.trashed).toEqual([]);
+    expect(writes.moves).toEqual([]);
+  });
+
+  it("keeps the portal private and disables mutations in an administrative viewing fixture", async () => {
+    serve({
+      spaces: [
+        space("viewed", {
+          kind: "private",
+          ownerUserId: "user:fixture",
+          viewing: { grantId: "mock-view", expiresAt: "2099-01-01T00:00:00Z" },
+        }),
+      ],
+      entries: [entry("Synthetic.png", { spaceId: "viewed" })],
+    });
+    const user = userEvent.setup();
+    renderFiles();
+    const row = await screen.findByRole("row", { name: /Synthetic\.png/ });
+    await user.click(row);
+    await user.keyboard("{Shift>}{F10}{/Shift}");
+    const menu = await screen.findByRole("menu", { name: "文件操作" });
+    expect(menu).toHaveAttribute("data-vnas-private");
+    expect(within(menu).getByRole("menuitem", { name: /^复制/ })).toHaveAttribute("aria-disabled", "true");
+    expect(within(menu).getByRole("menuitem", { name: "移到回收站" })).toHaveAttribute("aria-disabled", "true");
+    expect(within(menu).getByRole("menuitem", { name: "预览" })).toHaveFocus();
+    await user.keyboard("{Escape}");
+    expect(row).toHaveFocus();
+  });
+
+  it("clears the portaled menu when its own window is minimized, without borrowing focus", async () => {
+    serve({ spaces: [sharedSpace], entries: [entry("Alpha.txt", { spaceId: sharedSpace.id })] });
+    const user = userEvent.setup();
+    renderFiles("user:owner", true);
+    const row = await screen.findByRole("row", { name: /Alpha\.txt/ });
+    await user.click(row);
+    await user.keyboard("{Shift>}{F10}{/Shift}");
+    await screen.findByRole("menu", { name: "文件操作" });
+    const frame = row.closest<HTMLElement>("[data-window-id]")!;
+    await act(async () => {
+      frame.hidden = true;
+    });
+    await waitFor(() => expect(screen.queryByRole("menu", { name: "文件操作" })).not.toBeInTheDocument());
+    expect(row).not.toHaveFocus();
+    await act(async () => {
+      frame.hidden = false;
+    });
+    expect(screen.queryByRole("menu", { name: "文件操作" })).not.toBeInTheDocument();
+  });
+
+  it.each([false, true])("closes on Tab without canceling native traversal (Shift=%s)", async (shiftKey) => {
+    const writes = fileWrites();
+    serve({ spaces: [sharedSpace], entries: [entry("Alpha.txt", { spaceId: sharedSpace.id })] });
+    server.use(...writes.handlers);
+    const user = userEvent.setup();
+    renderFiles();
+    const row = await screen.findByRole("row", { name: /Alpha\.txt/ });
+    await user.click(row);
+    await user.keyboard("{Shift>}{F10}{/Shift}");
+    const menu = await screen.findByRole("menu", { name: "文件操作" });
+    const focused = within(menu).getByRole("menuitem", { name: "下载" });
+    expect(focused).toHaveFocus();
+    // Fire one cancelable key event without simulating the browser's native
+    // focus order. The menu must return to its opener and leave Tab uncanceled.
+    const tab = createEvent.keyDown(focused, { key: "Tab", shiftKey, bubbles: true, cancelable: true });
+    fireEvent(focused, tab);
+    expect(tab.defaultPrevented).toBe(false);
+    expect(row).toHaveFocus();
+    await waitFor(() => expect(screen.queryByRole("menu", { name: "文件操作" })).not.toBeInTheDocument());
+    expect(row).toHaveAttribute("aria-selected", "true");
+    expect(writes.trashed).toEqual([]);
+    expect(writes.moves).toEqual([]);
   });
 });

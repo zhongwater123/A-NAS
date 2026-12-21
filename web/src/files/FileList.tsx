@@ -89,13 +89,18 @@ export function FileList({
   const showBox = useRef<ShowBox | null>(null);
   const stopBox = useRef<(() => void) | null>(null);
   useLayoutEffect(() => () => stopBox.current?.(), [view, query, loading]);
+  const [focusedRow, setFocusedRow] = useState("");
+  const tabRow = items.some((item) => item.id === focusedRow) ? focusedRow : items[0]?.id;
   const { sortBy, direction } = order;
   const dateForRow = createFileDateFormatter();
   const beginBoxSelection = (event: ReactPointerEvent<HTMLDivElement>) => {
     if (stopBox.current) return;
     const target = event.target as HTMLElement;
     const onControl = target.closest("button, a, input, select");
-    if (!onControl) shellRef.current?.focus({ preventScroll: true });
+    if (!onControl) {
+      const item = target.closest<HTMLElement>("[data-file-item]");
+      (item ?? shellRef.current)?.focus({ preventScroll: true });
+    }
     // A finger on empty space scrolls the list; a selection box is for a mouse.
     if (event.button !== 0 || event.pointerType === "touch" || onControl || target.closest("[data-file-item]")) return;
     const shell = shellRef.current;
@@ -232,6 +237,8 @@ export function FileList({
                 className={`${styles.fileListRow} ${selectedIDs.has(item.id) ? styles.selected : ""}`}
                 role="row"
                 key={item.id}
+                tabIndex={tabRow === item.id ? 0 : -1}
+                onFocus={() => setFocusedRow(item.id)}
                 aria-selected={selectedIDs.has(item.id)}
                 {...itemProps(item)}
               >
