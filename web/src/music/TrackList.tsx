@@ -89,6 +89,17 @@ export function TrackList({
       owner.current = undefined;
     };
   }, [scope]);
+  // A keyboard removal may empty the playlist only after the menu has given
+  // the grid its focus back: playlist writes land through the query cache,
+  // which renders after the menu closes. The playlist region then keeps it.
+  const removalFallback = useRef<HTMLElement>(undefined);
+  useLayoutEffect(() => {
+    const grid = listRef.current;
+    return () => {
+      const view = removalFallback.current;
+      if (view?.isConnected && grid?.contains(grid.ownerDocument.activeElement)) view.focus({ preventScroll: true });
+    };
+  }, []);
   const [selectedFor, setSelectedFor] = useState(scope);
   if (selectedFor !== scope) {
     setSelectedFor(scope);
@@ -136,6 +147,7 @@ export function TrackList({
   };
 
   const openMenu = (event: Parameters<typeof music.showMenu>[0], position: number) => {
+    removalFallback.current = undefined;
     setActive(position);
     if (!selected.has(position)) {
       setSelected(new Set([position]));
@@ -272,6 +284,7 @@ export function TrackList({
               isCurrent: () => grid.isConnected && owner.current === scope,
               allowFocusAfterPlaylistRemoval: () => {
                 removalFocus = grid.ownerDocument.activeElement;
+                removalFallback.current = playlistView ?? undefined;
               },
               restoreFocus: () => {
                 if (grid.isConnected && owner.current === scope) grid.focus({ preventScroll: true });
