@@ -185,3 +185,72 @@ it.each(["store reset", "session changed"] as const)("does not hand off an old r
   expect(handoff).not.toHaveBeenCalled();
   expect(transferStore.getSnapshot().server).toEqual([]);
 });
+
+it("keeps the uncertain download notice when another download succeeds later", async () => {
+  const album = folder("相册", { id: "file:album", spaceId: ownSpace.id });
+  const notes = entry("笔记.txt", { id: "file:notes", spaceId: ownSpace.id });
+  const requests: string[][] = [];
+  let release = () => {};
+  const held = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  server.use(
+    ...filesHandlers({ spaces: [ownSpace], entries: [album, notes] }),
+    http.get("/api/v1/shares/unread", ({ response }) => response(200).json({ received: 0, sent: 0 })),
+    http.get("/api/v1/shares/notifications", ({ response }) => response(200).json({ items: [] })),
+    http.get("/api/v1/transfers", ({ response }) => response(200).json({ items: [] })),
+    http.post("/api/v1/transfers/downloads", async ({ request, response }) => {
+      const { entryIds } = await request.json();
+      requests.push(entryIds);
+      if (entryIds[0] === notes.id) {
+        await held;
+        return response(201).json(download(notes.name));
+      }
+      return response.untyped(HttpResponse.json(apiError("unavailable"), { status: 503 }));
+    }),
+  );
+  const { handoff, user } = renderFiles();
+  try {
+    await user.click(await screen.findByRole("row", { name: /笔记.txt/ }));
+    await user.click(screen.getByRole("button", { name: "下载" }));
+    await waitFor(() => expect(requests).toEqual([[notes.id]]));
+    await user.click(screen.getByRole("row", { name: /相册.*文件夹/ }));
+    await user.click(screen.getByRole("button", { name: "打包下载" }));
+    expect(await screen.findByText(unknownReceipt)).toBeVisible();
+  } finally {
+    release();
+  }
+  await waitFor(() => expect(handoff).toHaveBeenCalledOnce());
+  await waitFor(() => expect(screen.queryByText(/正在准备 .* 项下载/)).toBeNull());
+  expect(requests).toEqual([[notes.id], [album.id]]);
+  expect(screen.getByText(unknownReceipt)).toBeVisible();
+});
+
+it("keeps earlier uncertainty after an explicit successful retry of the same selection", async () => {
+  const album = folder("相册", { id: "file:album", spaceId: ownSpace.id });
+  const requests: string[][] = [];
+  server.use(
+    ...filesHandlers({ spaces: [ownSpace], entries: [album] }),
+    http.get("/api/v1/shares/unread", ({ response }) => response(200).json({ received: 0, sent: 0 })),
+    http.get("/api/v1/shares/notifications", ({ response }) => response(200).json({ items: [] })),
+    http.get("/api/v1/transfers", ({ response }) => response(200).json({ items: [] })),
+    http.post("/api/v1/transfers/downloads", async ({ request, response }) => {
+      const { entryIds } = await request.json();
+      requests.push(entryIds);
+      if (requests.length === 1) {
+        return response.untyped(HttpResponse.json(apiError("unavailable"), { status: 503 }));
+      }
+      return response(201).json(download("相册.zip"));
+    }),
+  );
+  const { handoff, user } = renderFiles();
+  await user.click(await screen.findByRole("row", { name: /相册.*文件夹/ }));
+  await user.click(screen.getByRole("button", { name: "打包下载" }));
+  expect(await screen.findByText(unknownReceipt)).toBeVisible();
+  expect(requests).toEqual([[album.id]]);
+  await waitFor(() => expect(screen.queryByText(/正在准备 .* 项下载/)).toBeNull());
+  await user.click(screen.getByRole("button", { name: "打包下载" }));
+  await waitFor(() => expect(handoff).toHaveBeenCalledOnce());
+  expect(requests).toEqual([[album.id], [album.id]]);
+  expect(screen.getByText(unknownReceipt)).toBeVisible();
+});
