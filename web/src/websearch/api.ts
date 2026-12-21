@@ -7,7 +7,6 @@ import type {
   WebSearchStatus,
   WebSearchUpdate,
 } from "../api.generated";
-import { validateWebSearchUpdate } from "../websearch.validators.generated";
 
 export type {
   WebSearchAnswer,
@@ -26,10 +25,6 @@ export const readWebSearch = (): Promise<WebSearchStatus> => call(client.GET("/a
 export const updateWebSearch = (settings: WebSearchSettings): Promise<WebSearchStatus> =>
   call(client.PUT("/api/v1/web-search", { body: settings }));
 
-// The client middleware checks JSON responses, not stream frames: each frame
-// is checked against the contract before it is published.
-const isUpdate = (value: unknown): value is WebSearchUpdate => validateWebSearchUpdate(value);
-
 // searchWeb runs one search, handing onUpdate each part as the tab's engines
 // answer (one JSON object a line); it ends with the last, which has no engine
 // pending. The search text goes in the body, so no access log records it.
@@ -38,12 +33,23 @@ export async function searchWeb(
   signal: AbortSignal,
   onUpdate: (update: WebSearchUpdate) => void,
 ): Promise<void> {
+  // The client middleware checks JSON responses, not stream frames: each frame
+  // is checked against the contract before it is published. The validator is
+  // loaded with the first search, not with the desktop (web/.size-limit.js),
+  // and downloads while the request is on its way.
+  const validator = import("../websearch.validators.generated");
+  validator.catch(() => undefined);
   const { data, error, response } = await client
     .POST("/api/v1/web-search/query", { body: query, signal, parseAs: "stream" })
     .catch((caught: unknown) => {
       throw normalizeAPIError(caught);
     });
   if (!response.ok || !data) throw failure(response.status, error);
+  const { validateWebSearchUpdate } = await validator.catch((caught: unknown) => {
+    void data.cancel().catch(() => undefined);
+    throw normalizeAPIError(caught);
+  });
+  const isUpdate = (value: unknown): value is WebSearchUpdate => validateWebSearchUpdate(value);
   const reader = data.getReader();
   const decoder = new TextDecoder();
   let text = "";
