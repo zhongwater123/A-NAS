@@ -10,6 +10,7 @@ import {
   artistKey,
   artistLine,
   artistsOf,
+  canSeekLyric,
   formatDuration,
   type Lyrics,
   parseLyrics,
@@ -223,7 +224,8 @@ export function NowPlaying({
 function LyricsView({ lyrics }: { lyrics: Lyrics }) {
   const { player } = useMusic();
   // Playback time changes several times per line. Only a new line changes the lyrics view.
-  const active = usePlaybackTime(player, (time) => activeLine(lyrics, time.position));
+  const active = usePlaybackTime(player, (time) => activeLine(lyrics, time.position, time.duration));
+  const duration = usePlaybackTime(player, (time) => (lyrics.offsetApplied ? time.duration : 0));
   const container = useRef<HTMLDivElement>(null);
   // Reading back through the lyrics pauses following for a few seconds.
   const manual = useRef(0);
@@ -255,7 +257,7 @@ function LyricsView({ lyrics }: { lyrics: Lyrics }) {
     >
       {lyrics.lines.map((line, at) => (
         <p key={at} className={at === active ? styles.active : at < active ? styles.past : ""}>
-          {lyrics.synced ? (
+          {lyrics.synced && canSeekLyric(lyrics, line, duration) ? (
             <button
               type="button"
               aria-current={at === active || undefined}
@@ -263,6 +265,7 @@ function LyricsView({ lyrics }: { lyrics: Lyrics }) {
                 pointerActivated.current = null;
               }}
               onClick={(event) => {
+                if (!canSeekLyric(lyrics, line, player.time.get().duration)) return;
                 // Keyboard and assistive-technology activation seek without leaving reading mode.
                 pointerActivated.current = event.detail > 0 ? event.currentTarget : null;
                 manual.current = 0;

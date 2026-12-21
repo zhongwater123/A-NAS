@@ -1,7 +1,7 @@
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { HttpResponse } from "msw";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 
 import { setSession } from "../api/client";
 import { session } from "../test/fixtures";
@@ -379,7 +379,7 @@ describe("MusicPanel", () => {
     expect(second.closest("p")).not.toHaveClass(styles.active);
   });
 
-  it("holds focused lyrics through keyboard seeks and resumes after pointer activation or blur", async () => {
+  it.each([0, 500])("holds focused lyrics through keyboard seeks with offset %i", async (offset) => {
     const audio: HTMLMediaElement[] = [];
     vi.spyOn(HTMLMediaElement.prototype, "play").mockImplementation(function (this: HTMLMediaElement) {
       audio.push(this);
@@ -388,7 +388,7 @@ describe("MusicPanel", () => {
     server.use(
       ...musicHandlers({ tracks: [track("file:l1", { title: "有歌词的歌", lyrics: true, durationMs: 200_000 })] }),
       http.get("/api/v1/music/tracks/{trackId}/lyrics", ({ response }) =>
-        response(200).json({ text: "[00:01.00]第一句\n[00:05.00]第二句\n[00:10.00]第三句" }),
+        response(200).json({ text: `[offset:${offset}]\n[00:01.00]第一句\n[00:05.00]第二句\n[00:10.00]第三句` }),
       ),
     );
     const user = userEvent.setup();
@@ -406,7 +406,7 @@ describe("MusicPanel", () => {
     await waitFor(() => expect(audio.length).toBeGreaterThan(0));
     const playing = audio.at(-1)!;
     const tick = (time: number) => {
-      playing.currentTime = time;
+      playing.currentTime = time + offset / 1000;
       fireEvent.timeUpdate(playing);
     };
 
@@ -417,6 +417,7 @@ describe("MusicPanel", () => {
     expect(scrollTo).not.toHaveBeenCalled();
 
     await user.keyboard("{Enter}");
+    expect(playing.currentTime).toBeCloseTo(1 + offset / 1000);
     expect(first.closest("p")).toHaveClass(styles.active);
     expect(scrollTo).not.toHaveBeenCalled();
 
@@ -607,6 +608,75 @@ describe("MusicPanel", () => {
     expect(opener).toBeEnabled();
     expect(screen.queryByRole("region", { name: "正在播放" })).not.toBeInTheDocument();
     expect(opener).not.toHaveFocus();
+  });
+
+  it.each([
+    ["+2400", "7.400"],
+    ["-2400", "2.600"],
+    ["-8000", null],
+    ["+195000", "inert"],
+    ["+210000", "inert"],
+    ["+2400bad", "5.000"],
+    ["0", "5.000"],
+    ["bad", "5.000"],
+    ["", "5.000"],
+  ])("seeks to the LRC offset-adjusted timestamp (%s)", async (offset, start) => {
+    const previousScrollTo = Object.getOwnPropertyDescriptor(HTMLElement.prototype, "scrollTo");
+    Object.defineProperty(HTMLElement.prototype, "scrollTo", { value: vi.fn(), configurable: true, writable: true });
+    onTestFinished(() => {
+      if (previousScrollTo) Object.defineProperty(HTMLElement.prototype, "scrollTo", previousScrollTo);
+      else Reflect.deleteProperty(HTMLElement.prototype, "scrollTo");
+    });
+    server.use(
+      ...musicHandlers({
+        tracks: [track("file:lrc", { title: "有偏移歌词", lyrics: true, transcode: true, durationMs: 200_000 })],
+      }),
+      http.get("/api/v1/music/tracks/{trackId}/lyrics", ({ response }) =>
+        response(200).json({ text: `${offset ? `[offset:${offset}]\n` : ""}[00:05.00]第一句\n[00:12.00]第二句` }),
+      ),
+    );
+    vi.spyOn(HTMLMediaElement.prototype, "paused", "get").mockReturnValue(false);
+    render(<MusicPanel userId="user:u1" />);
+    await screen.findByText("有偏移歌词");
+    fireEvent.doubleClick(rowOf("有偏移歌词"));
+    await waitFor(() => expect(played.at(-1)).toMatch(/file%3Alrc\/stream$/));
+    fireEvent.click(await screen.findByRole("button", { name: "歌词" }));
+    if (start === "inert") {
+      const line = await screen.findByText("第一句");
+      expect(line.closest("p")).not.toHaveClass(styles.active);
+      expect(screen.queryByRole("button", { name: "第一句" })).toBeNull();
+      const count = played.length;
+      fireEvent.click(line);
+      expect(played).toHaveLength(count);
+      return;
+    }
+    const first = await screen.findByRole("button", { name: "第一句" });
+    first.closest("p")!.parentElement!.scrollTo = vi.fn();
+    fireEvent.click(first);
+    expect(new URL(played.at(-1)!, "http://localhost").searchParams.get("start")).toBe(start);
+  });
+
+  it("waits for direct audio duration before shifted lyric seeking", async () => {
+    server.use(
+      ...musicHandlers({ tracks: [track("file:length", { title: "未知时长", lyrics: true, durationMs: 0 })] }),
+      http.get("/api/v1/music/tracks/{trackId}/lyrics", ({ response }) =>
+        response(200).json({ text: "[offset:+2400]\n[00:05.00]第一句" }),
+      ),
+    );
+    render(<MusicPanel userId="user:u1" />);
+    await screen.findByText("未知时长");
+    fireEvent.doubleClick(rowOf("未知时长"));
+    fireEvent.click(await screen.findByRole("button", { name: "歌词" }));
+    await screen.findByText("第一句");
+    expect(screen.queryByRole("button", { name: "第一句" })).toBeNull();
+    const audio = vi.mocked(HTMLMediaElement.prototype.play).mock.contexts.at(-1) as HTMLMediaElement;
+    expect(audio).toBeDefined();
+    vi.spyOn(audio, "duration", "get").mockReturnValue(200);
+    fireEvent(audio, new Event("durationchange"));
+    const line = await screen.findByRole("button", { name: "第一句" });
+    line.closest("p")!.parentElement!.scrollTo = vi.fn();
+    fireEvent.click(line);
+    expect(audio.currentTime).toBeCloseTo(7.4);
   });
 
   it("restarts a decoded track's stream from where the listener seeks", async () => {
