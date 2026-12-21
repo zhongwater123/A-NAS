@@ -599,24 +599,83 @@ export function MusicPanel({ userId, onOpenFiles }: Props) {
     },
     [markPlaylistCheck, open, playlistSession, replacePlaylist, settlePlaylist, toast],
   );
+  const createIntent = useRef<{ phase: "creating" | "unknown" | "reading"; controller: AbortController } | undefined>(
+    undefined,
+  );
+  const [createRecovery, setCreateRecovery] = useState<"unknown" | "reading">();
+  useLayoutEffect(
+    () => () => {
+      createIntent.current?.controller.abort();
+      createIntent.current = undefined;
+    },
+    [userId],
+  );
   const createPlaylistFlow = useCallback(
     async (ids: string[] = []) => {
-      const name = await prompt({ title: "新建歌单", label: "歌单名称", confirm: "创建", maxLength: 80 });
-      if (!name) return;
+      if (!library || createIntent.current || !playlistSession()) return;
+      const intent = { phase: "creating" as const, controller: new AbortController() };
+      createIntent.current = intent;
+      const current = () => createIntent.current === intent && playlistSession();
       try {
-        const list = await createPlaylist(name, ids);
-        setPlaylists((current) => [...current, list]);
+        const name = await prompt({ title: "新建歌单", label: "歌单名称", confirm: "创建", maxLength: 80 });
+        if (!name || !current()) return;
+        const list = await createPlaylist(name, ids, intent.controller.signal);
+        if (!current()) return;
+        if (
+          list.name !== name.replace(/^\p{White_Space}+|\p{White_Space}+$/gu, "") ||
+          !sameOrder(list.trackIds, ids) ||
+          playlists.some((item) => item.id === list.id) ||
+          playlistEdits.current.has(list.id)
+        ) {
+          throw new APIError(201, "malformed_response");
+        }
+        setPlaylists((old) =>
+          old.some((item) => item.id === list.id) || playlistEdits.current.has(list.id) ? old : [...old, list],
+        );
         toast({
           tone: "done",
           text: ids.length ? `已创建“${list.name}”，加入了 ${ids.length} 首` : `已创建歌单“${list.name}”`,
           action: { label: "查看", run: () => open({ kind: "playlist", id: list.id }) },
         });
       } catch (caught) {
-        toast({ tone: "error", text: messageOf(caught) });
+        if (!current()) return;
+        if (caught instanceof APIError && caught.status === 422 && caught.code === "validation_failed") {
+          toast({ tone: "error", text: messageOf(caught) });
+          return;
+        }
+        createIntent.current = { ...intent, phase: "unknown" };
+        setCreateRecovery("unknown");
+        toast({ tone: "error", text: "歌单创建结果未确认，请先核对歌单。" });
+      } finally {
+        if (createIntent.current === intent) createIntent.current = undefined;
       }
     },
-    [open, prompt, toast],
+    [library, open, playlistSession, playlists, prompt, toast],
   );
+  const checkCreatedPlaylist = async () => {
+    const intent = createIntent.current;
+    if (intent?.phase !== "unknown" || !playlistSession()) return;
+    intent.phase = "reading";
+    setCreateRecovery("reading");
+    const current = () => createIntent.current === intent && playlistSession();
+    try {
+      const items = await listPlaylists(intent.controller.signal);
+      if (!current()) return;
+      if (new Set(items.map((item) => item.id)).size !== items.length) throw new APIError(200, "malformed_response");
+      setPlaylists((old) => {
+        const known = new Set(old.map((item) => item.id));
+        return [...old, ...items.filter((item) => !known.has(item.id) && !playlistEdits.current.has(item.id))];
+      });
+      createIntent.current = undefined;
+      setCreateRecovery(undefined);
+      toast({ tone: "done", text: "已核对当前歌单，无法确认上次创建结果。" });
+    } catch {
+      if (!current()) return;
+      intent.phase = "unknown";
+      setCreateRecovery("unknown");
+      toast({ tone: "error", text: "未能读取歌单，请重试核对。" });
+    }
+  };
   const addToPlaylistFlow = useCallback(
     (playlistId: string | undefined, ids: string[]) => {
       if (!ids.length) return;
@@ -944,6 +1003,9 @@ export function MusicPanel({ userId, onOpenFiles }: Props) {
           onPlace={open}
           onQuery={setQuery}
           onCreatePlaylist={(ids) => void createPlaylistFlow(ids)}
+          createRecovery={createRecovery}
+          canCreatePlaylist={Boolean(library) && !createRecovery}
+          onCheckCreate={() => void checkCreatedPlaylist()}
           onRescan={rescan}
           onSources={() => setSourcesOpen(true)}
         />

@@ -3,7 +3,7 @@ import userEvent from "@testing-library/user-event";
 import { HttpResponse, http as rawHttp } from "msw";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-import { setSession } from "../api/client";
+import { call, client, setSession } from "../api/client";
 import { deferred } from "../test/deferred";
 import { session } from "../test/fixtures";
 import { musicFavorites, musicHandlers, musicPlaylists, musicStatus } from "../test/handlers/music";
@@ -1017,4 +1017,204 @@ describe("MusicPanel", () => {
     fireEvent.click(screen.getByRole("button", { name: "打开文件管理" }));
     expect(openFiles).toHaveBeenCalled();
   });
+});
+it.each([false, true])("recovers an uncertain playlist through GET alone (malformed reply: %s)", async (malformed) => {
+  const user = userEvent.setup();
+  const stamp = "2026-10-10T00:00:00Z";
+  const records: { id: string; name: string; trackIds: string[]; createdAt: string; updatedAt: string }[] = [];
+  let gets = 0;
+  let posts = 0;
+  server.use(...musicHandlers({ tracks: library }));
+  server.use(
+    rawHttp.get("*/api/v1/music/playlists", () => {
+      gets++;
+      if (gets === 2) {
+        if (malformed) return HttpResponse.json({ items: [records[0], records[0]] });
+        return HttpResponse.json({ error: { code: "service_unavailable" } }, { status: 503 });
+      }
+      return HttpResponse.json({ items: records });
+    }),
+    rawHttp.post("*/api/v1/music/playlists", async ({ request }) => {
+      const { name, trackIds } = (await request.json()) as { name: string; trackIds: string[] };
+      posts++;
+      const created = {
+        id: `playlist:${posts}`,
+        name: name.replace(/^\u0085|\u0085$/g, ""),
+        trackIds,
+        createdAt: stamp,
+        updatedAt: stamp,
+      };
+      records.push(created);
+      if (posts === 1 && malformed) return HttpResponse.json(created, { status: 202 });
+      if (posts === 1)
+        return HttpResponse.json(
+          { error: { code: "service_unavailable", message: "Synthetic receipt missing" } },
+          { status: 503 },
+        );
+      return HttpResponse.json(created, { status: 201 });
+    }),
+  );
+  render(<MusicPanel userId="user:u1" />);
+  await screen.findByText("Lantern Light");
+  const create = async () => {
+    fireEvent.contextMenu(rowOf("Lantern Light"));
+    await user.click(screen.getByRole("menuitem", { name: "添加到歌单" }));
+    await user.click(screen.getByRole("menuitem", { name: "新建歌单…" }));
+    fireEvent.change(screen.getByRole("textbox", { name: "歌单名称" }), { target: { value: "\u0085夜跑\u0085" } });
+    await user.click(screen.getByRole("button", { name: "创建" }));
+  };
+  const getObserved = () => call(client.GET("/api/v1/music/playlists"));
+  await create();
+  await waitFor(() => expect(posts).toBe(1));
+  await screen.findByRole("button", { name: "关闭提示" });
+  expect(gets).toBe(1);
+  expect(screen.queryByRole("button", { name: /夜跑/ })).not.toBeInTheDocument();
+  const check = screen.getByRole("button", { name: "核对歌单" });
+  await user.click(check);
+  await waitFor(() => expect(check).toBeEnabled());
+  expect(gets).toBe(2);
+  expect(posts).toBe(1);
+  await user.click(check);
+  await screen.findByRole("button", { name: /夜跑/ });
+  expect(gets).toBe(3);
+  expect(posts).toBe(1);
+  await create();
+  await waitFor(() => expect(screen.getAllByRole("button", { name: /夜跑/ })).toHaveLength(2));
+  expect(gets).toBe(3);
+  expect(posts).toBe(2);
+  const after = (await getObserved()).items;
+  expect(after.map(({ id }) => id)).toEqual(["playlist:1", "playlist:2"]);
+  expect(after.map(({ name, trackIds }) => [name, trackIds])).toEqual([
+    ["夜跑", ["file:b1"]],
+    ["夜跑", ["file:b1"]],
+  ]);
+});
+
+it("aborts a pending creation check when its music window closes", async () => {
+  const user = userEvent.setup();
+  const read = deferred<void>();
+  let signal: AbortSignal | undefined;
+  let reads = 0;
+  let posts = 0;
+  server.use(...musicHandlers({ tracks: library }));
+  server.use(
+    rawHttp.get("*/api/v1/music/playlists", async ({ request }) => {
+      if (++reads > 1) {
+        signal = request.signal;
+        await read.promise;
+      }
+      return HttpResponse.json({ items: [] });
+    }),
+    rawHttp.post("*/api/v1/music/playlists", () => {
+      posts++;
+      return HttpResponse.error();
+    }),
+  );
+  const music = render(<MusicPanel userId="user:u1" />);
+  await screen.findByText("Lantern Light");
+  await user.click(screen.getByRole("button", { name: "新建歌单" }));
+  await user.type(screen.getByRole("textbox", { name: "歌单名称" }), "旅行");
+  await user.click(screen.getByRole("button", { name: "创建" }));
+  await user.click(await screen.findByRole("button", { name: "核对歌单" }));
+  try {
+    await waitFor(() => expect(signal).toBeDefined());
+    music.unmount();
+    expect(signal?.aborted).toBe(true);
+    expect(posts).toBe(1);
+  } finally {
+    read.resolve();
+  }
+});
+
+it("does not admit playlist creation before the initial playlist read settles", async () => {
+  const user = userEvent.setup();
+  const read = deferred<void>();
+  let started = false;
+  let posts = 0;
+  server.use(...musicHandlers({ tracks: library }));
+  server.use(
+    rawHttp.get("*/api/v1/music/playlists", async () => {
+      started = true;
+      await read.promise;
+      return HttpResponse.json({ items: [] });
+    }),
+    rawHttp.post("*/api/v1/music/playlists", () => {
+      posts++;
+      return HttpResponse.json(
+        {
+          id: "playlist:ready",
+          name: "打开后",
+          trackIds: [],
+          createdAt: "2026-10-10T00:00:00Z",
+          updatedAt: "2026-10-10T00:00:00Z",
+        },
+        { status: 201 },
+      );
+    }),
+  );
+  render(<MusicPanel userId="user:u1" />);
+  try {
+    await waitFor(() => expect(started).toBe(true));
+    const create = screen.getByRole("button", { name: "新建歌单" });
+    expect(create).toBeDisabled();
+    await user.click(create);
+    expect(screen.queryByRole("dialog", { name: "新建歌单" })).toBeNull();
+    expect(posts).toBe(0);
+    read.resolve();
+    await waitFor(() => expect(create).toBeEnabled());
+    await user.click(create);
+    await user.type(screen.getByRole("textbox", { name: "歌单名称" }), "打开后");
+    await user.click(screen.getByRole("button", { name: "创建" }));
+    await screen.findByRole("button", { name: "打开后" });
+    expect(posts).toBe(1);
+  } finally {
+    read.resolve();
+  }
+});
+
+it("does not overwrite a known playlist renamed while recovering a create receipt", async () => {
+  const user = userEvent.setup();
+  const stamp = "2026-10-10T00:00:00Z";
+  const before = { id: "playlist:known", name: "旧名字", trackIds: [], createdAt: stamp, updatedAt: stamp };
+  const created = { ...before, id: "playlist:unseen", name: "刚创建的歌单" };
+  const read = deferred<void>();
+  let reads = 0;
+  let posts = 0;
+  server.use(...musicHandlers({ tracks: library }));
+  server.use(
+    rawHttp.get("*/api/v1/music/playlists", async () => {
+      if (++reads === 1) return HttpResponse.json({ items: [before] });
+      await read.promise;
+      return HttpResponse.json({ items: [before, created] });
+    }),
+    rawHttp.post("*/api/v1/music/playlists", () => {
+      posts++;
+      return HttpResponse.error();
+    }),
+    rawHttp.patch("*/api/v1/music/playlists/:playlistId", () => HttpResponse.json({ ...before, name: "最新名字" })),
+  );
+  render(<MusicPanel userId="user:u1" />);
+  try {
+    await screen.findByRole("button", { name: "旧名字" });
+    await user.click(screen.getByTitle("新建歌单"));
+    await user.type(screen.getByRole("textbox", { name: "歌单名称" }), created.name);
+    await user.click(screen.getByRole("button", { name: "创建" }));
+    await user.click(await screen.findByRole("button", { name: "核对歌单" }));
+    await waitFor(() => expect(reads).toBe(2));
+    await user.click(screen.getByRole("button", { name: "旧名字" }));
+    await user.click(screen.getByRole("button", { name: "重命名歌单" }));
+    const dialog = within(screen.getByRole("dialog", { name: "重命名歌单" }));
+    await user.clear(dialog.getByRole("textbox", { name: "歌单名称" }));
+    await user.type(dialog.getByRole("textbox", { name: "歌单名称" }), "最新名字");
+    await user.click(dialog.getByRole("button", { name: "保存" }));
+    await screen.findByRole("button", { name: "最新名字" });
+    read.resolve();
+    await screen.findByRole("button", { name: created.name });
+    expect(screen.getByRole("button", { name: "最新名字" })).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "旧名字" })).toBeNull();
+    expect(posts).toBe(1);
+    expect(reads).toBe(2);
+  } finally {
+    read.resolve();
+  }
 });

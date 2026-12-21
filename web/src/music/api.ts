@@ -49,7 +49,7 @@ export const recordPlay = (trackId: string) => call(client.POST("/api/v1/music/p
 
 function playlistReply<Data>(
   pending: Promise<{ data?: Data; error?: unknown; response: Response }>,
-  status: 200 | 204,
+  status: 200 | 201 | 204,
   validate?: (data: unknown) => boolean,
 ) {
   return call(
@@ -65,8 +65,8 @@ function playlistReply<Data>(
 const playlistRow = (data: unknown) => validateMusicPlaylists({ items: [data] });
 const listPlaylists = async (signal?: AbortSignal) =>
   (await playlistReply(client.GET("/api/v1/music/playlists", { signal }), 200, validateMusicPlaylists)).items;
-export const createPlaylist = (name: string, trackIds: string[] = []) =>
-  call(client.POST("/api/v1/music/playlists", { body: { name, trackIds } }));
+export const createPlaylist = (name: string, trackIds: string[] = [], signal?: AbortSignal) =>
+  playlistReply(client.POST("/api/v1/music/playlists", { body: { name, trackIds }, signal }), 201, playlistRow);
 export const updatePlaylist = (listId: string, change: { name?: string; trackIds?: string[] }, signal?: AbortSignal) =>
   playlistReply(
     client.PATCH("/api/v1/music/playlists/{playlistId}", { ...playlist(listId), body: change, signal }),
