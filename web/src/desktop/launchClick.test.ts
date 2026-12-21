@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, type Mock, vi } from "vitest";
 
 import { recordPointer } from "../lib/touch";
 import { ignoreRestOfClicks } from "./launchClick";
@@ -13,10 +13,10 @@ const doubleClickRest = (target: Element) =>
   ["mousedown", "mouseup", "click", "dblclick"].map((type) => press(target, type, 2));
 
 let control: HTMLButtonElement;
-let pressed: ReturnType<typeof vi.fn>;
+let pressed: Mock<(event: Event) => void>;
 beforeEach(() => {
   control = document.createElement("button");
-  pressed = vi.fn();
+  pressed = vi.fn<(event: Event) => void>();
   for (const type of ["mousedown", "mouseup", "click", "dblclick"]) control.addEventListener(type, pressed);
   document.body.append(control);
 });
