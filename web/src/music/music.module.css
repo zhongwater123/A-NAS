@@ -2311,7 +2311,8 @@
 
 /* Dialogs */
 .mu-sources {
-  width: min(480px, 100%);
+  display: grid;
+  gap: 14px;
 }
 .mu-source-modes {
   display: grid;

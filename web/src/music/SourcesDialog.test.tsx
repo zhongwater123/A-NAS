@@ -1,14 +1,15 @@
 import { fireEvent, render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { useState } from "react";
-import { expect, it, vi } from "vitest";
+import { expect, it, onTestFinished, vi } from "vitest";
 
 import { filesHandlers, folder, ownSpace } from "../test/handlers/files";
 import { server } from "../test/server";
 import { SourcesDialog } from "./SourcesDialog";
 
 // #1243 and #1280: the window's session check and the read of the current settings.
-const windowProps = { sessionActive: () => true, onObserve: async () => undefined };
+// Without a window the shared dialog opens on the page.
+const windowProps = { sessionActive: () => true, onObserve: async () => undefined, container: { current: null } };
 
 it("goes back from the folder picker on Escape without discarding the source draft", async () => {
   const selected = folder("专辑 A", { spaceId: ownSpace.id });
@@ -36,28 +37,32 @@ it("goes back from the folder picker on Escape without discarding the source dra
   expect(close).toHaveBeenCalledTimes(1);
 });
 
-it("does not consume Escape from another window or while the input method is composing", () => {
+it("stays open on Escape from another window or while the input method is composing", () => {
   const close = vi.fn();
+  const music = document.createElement("section");
+  document.body.append(music);
+  onTestFinished(() => music.remove());
   render(
     <>
       <input aria-label="其他窗口" />
-      <SourcesDialog {...windowProps} sources={{ custom: true, items: [] }} onSave={async () => {}} onClose={close} />
+      <SourcesDialog
+        {...windowProps}
+        container={{ current: music }}
+        sources={{ custom: true, items: [] }}
+        onSave={async () => {}}
+        onClose={close}
+      />
     </>,
   );
   const other = screen.getByRole("textbox", { name: "其他窗口" });
   const add = screen.getByRole("button", { name: "添加文件夹" });
-  const outside = new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true });
-  const composing = new KeyboardEvent("keydown", {
-    key: "Escape",
-    bubbles: true,
-    cancelable: true,
-    isComposing: true,
-  });
+  expect(music).toContainElement(add);
   other.focus();
-  expect(fireEvent(other, outside)).toBe(true);
+  fireEvent.keyDown(other, { key: "Escape" });
   add.focus();
-  expect(fireEvent(add, composing)).toBe(true);
+  fireEvent.keyDown(add, { key: "Escape", isComposing: true });
   expect(close).not.toHaveBeenCalled();
+  expect(screen.getByRole("dialog", { name: "音乐文件夹" })).toBeInTheDocument();
 });
 
 it("returns keyboard focus to the connected opener on close", async () => {

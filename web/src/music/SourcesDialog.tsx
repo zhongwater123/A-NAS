@@ -1,15 +1,15 @@
 import { QueryClient, useQuery } from "@tanstack/react-query";
 import { ArrowLeft, Check, ChevronRight, Folder, FolderPlus, HardDrive, Loader2, Users, X } from "lucide-react";
-import { type RefObject, useEffect, useLayoutEffect, useRef, useState } from "react";
+import { type RefObject, useLayoutEffect, useRef, useState } from "react";
 
 import { APIError } from "../api/client";
 import { errorText } from "../api/errorMessages";
 import type { FileEntry, Space } from "../api.generated";
 import { listSpaces } from "../files/api";
 import { foldersOnly, usePickerEntries } from "../files/usePickerEntries";
-import { composing } from "../lib/keys";
 import { spaceLabel } from "../lib/spaces";
 import feedbackStyles from "../ui/feedback.module.css";
+import { Modal } from "../ui/modal";
 import type { MusicSources } from "./api";
 import styles from "./music.module.css";
 
@@ -26,6 +26,8 @@ interface Props {
   onObserve: () => Promise<MusicSources | undefined>;
   // The music window's session check: false once a sign-out was observed.
   sessionActive: () => boolean;
+  // container is the music window, where the dialog opens.
+  container: RefObject<HTMLElement | null>;
   onClose: () => void;
 }
 
@@ -47,7 +49,7 @@ export function sameMusicSources(
   );
 }
 
-export function SourcesDialog({ sources, onSave, onObserve, sessionActive, onClose }: Props) {
+export function SourcesDialog({ sources, onSave, onObserve, sessionActive, container, onClose }: Props) {
   const [custom, setCustom] = useState(sources.custom);
   const [chosen, setChosen] = useState<Chosen[]>(sources.custom ? sources.items : []);
   const [picking, setPicking] = useState(false);
@@ -59,11 +61,14 @@ export function SourcesDialog({ sources, onSave, onObserve, sessionActive, onClo
   const back = useRef<HTMLButtonElement>(null);
   const wasPicking = useRef(false);
 
+  // The shared dialog has no trigger to return to: give the focus back to
+  // whatever opened it, unless the member has moved on since.
   useLayoutEffect(() => {
     const opener = document.activeElement;
-    const layer = editor.current;
-    layer?.focus({ preventScroll: true });
+    const content = editor;
     return () => {
+      // The portal mounts the dialog after this effect; it is still there now.
+      const layer = content.current?.closest("[role=dialog]");
       const focused = document.activeElement;
       if (
         opener instanceof HTMLElement &&
@@ -75,26 +80,12 @@ export function SourcesDialog({ sources, onSave, onObserve, sessionActive, onClo
   }, []);
   useLayoutEffect(() => {
     const focused = document.activeElement;
-    if (focused === document.body || editor.current?.contains(focused)) {
+    if (focused === document.body || editor.current?.closest("[role=dialog]")?.contains(focused)) {
       if (picking) back.current?.focus({ preventScroll: true });
       else if (wasPicking.current) add.current?.focus({ preventScroll: true });
     }
     wasPicking.current = picking;
   }, [picking]);
-  useEffect(() => {
-    const layer = editor.current;
-    // Listen on this editor only; another desktop window owns its own keys.
-    const escape = (event: KeyboardEvent) => {
-      if (event.key !== "Escape" || composing(event)) return;
-      event.preventDefault();
-      event.stopPropagation();
-      if (saving) return;
-      if (picking) setPicking(false);
-      else onClose();
-    };
-    layer?.addEventListener("keydown", escape);
-    return () => layer?.removeEventListener("keydown", escape);
-  }, [onClose, picking, saving]);
   const save = async () => {
     if (!sessionActive()) return;
     setSaving(true);
@@ -133,33 +124,20 @@ export function SourcesDialog({ sources, onSave, onObserve, sessionActive, onClo
   };
   if (!sessionActive()) return null;
   return (
-    <div
-      className={feedbackStyles.phDialogBackdrop}
-      onPointerDown={(event) => {
-        if (event.target === event.currentTarget && !saving) onClose();
+    <Modal
+      title="音乐文件夹"
+      container={container}
+      busy={saving}
+      onClose={onClose}
+      onEscape={(event) => {
+        // Escape in the folder picker goes back to the editor first.
+        if (!picking) return;
+        event.preventDefault();
+        setPicking(false);
       }}
     >
-      <div
-        ref={editor}
-        className={`${feedbackStyles.phDialog} ${styles.muSources}`}
-        role="dialog"
-        aria-modal="true"
-        aria-label="音乐文件夹"
-        tabIndex={-1}
-      >
-        <header>
-          <h3>音乐文件夹</h3>
-          <small>音乐库只整理这些位置里的音乐。文件留在原处，不会被复制或移动。</small>
-          <button
-            type="button"
-            className={feedbackStyles.phDialogClose}
-            aria-label="关闭"
-            disabled={saving}
-            onClick={onClose}
-          >
-            <X />
-          </button>
-        </header>
+      <div ref={editor} className={styles.muSources}>
+        <p className={feedbackStyles.phDialogMessage}>音乐库只整理这些位置里的音乐。文件留在原处，不会被复制或移动。</p>
         {picking ? (
           <FolderPicker
             sessionActive={sessionActive}
@@ -267,7 +245,7 @@ export function SourcesDialog({ sources, onSave, onObserve, sessionActive, onClo
           </>
         )}
       </div>
-    </div>
+    </Modal>
   );
 }
 
