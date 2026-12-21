@@ -6,9 +6,9 @@ import { X } from "lucide-react";
 import { Dialog } from "radix-ui";
 import { type ReactNode, type RefObject, useRef, useState } from "react";
 
-import { composing } from "../lib/keys";
 import { lastPointerWasTouch } from "../lib/touch";
 import styles from "./modal.module.css";
+import { escapeBelongsElsewhere } from "./windowAlert";
 
 // ModalClose is the dialog's own 取消: it closes it as the × does, so it
 // asks about unsaved content too.
@@ -84,11 +84,7 @@ export function Modal({
             (start ?? content.current)?.focus();
           }}
           onEscapeKeyDown={(event) => {
-            // Radix hears Escape anywhere on the page. One that drops pinyin
-            // candidates, or is meant for a dialog opened over this one or
-            // in another window, does not close this one.
-            const pressedIn = event.target instanceof Element ? event.target.closest("[role$=dialog]") : null;
-            if (composing(event) || (pressedIn && !pressedIn.contains(content.current))) event.preventDefault();
+            if (escapeBelongsElsewhere(event, content.current)) event.preventDefault();
           }}
         >
           <header className={styles.fcModalHead}>

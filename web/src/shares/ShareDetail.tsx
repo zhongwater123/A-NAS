@@ -13,16 +13,14 @@ import {
   Undo2,
   X,
 } from "lucide-react";
-import { Dialog } from "radix-ui";
 import { type ReactNode, useEffect, useEffectEvent, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 
 import { formatBytes } from "../lib/bytes";
 import { compareNames } from "../lib/fileNames";
-import { composing } from "../lib/keys";
 import { usePeople } from "../people/people";
 import type { TransferLocation } from "../transfers/api";
-import { useReturnFocus } from "../ui/useReturnFocus";
+import { WindowAlert, WindowAlertClose, WindowAlertDescription, WindowAlertTitle } from "../ui/windowAlert";
 import { getShare, type Job, listJobs, revokeShare, type Share, type ShareEntry, viewShare } from "./api";
 import { Avatar, nameOf, names } from "./avatars";
 import { Conversation, type Thread, useThread } from "./Conversation";
@@ -559,9 +557,7 @@ export function ShareDetail({
   );
 }
 
-// RevokeDialog asks before a share is taken back. It stays in the window like
-// the window's other dialogs. It starts on 取消, so Enter does not take the
-// share back, and Escape closes it until the request is on its way.
+// RevokeDialog asks before a share is taken back, starting on 取消.
 function RevokeDialog({
   recipients,
   pending,
@@ -574,55 +570,36 @@ function RevokeDialog({
   onClose: () => void;
 }) {
   const keep = useRef<HTMLButtonElement>(null);
-  const returnFocus = useReturnFocus();
   return (
-    <Dialog.Root
-      open
-      modal={false}
-      onOpenChange={(open) => {
-        if (!open && !pending) onClose();
-      }}
-    >
-      <div className={`${palette.shPalette} ${styles.shLayer}`}>
-        <Dialog.Content
-          className={`${styles.shDialog} ${styles.shConfirm}`}
-          role="alertdialog"
-          onInteractOutside={(event) => event.preventDefault()}
-          onOpenAutoFocus={(event) => {
-            event.preventDefault();
-            keep.current?.focus();
-          }}
-          onCloseAutoFocus={returnFocus}
-          onEscapeKeyDown={(event) => {
-            // Radix hears Escape anywhere on the page; one that drops pinyin
-            // candidates or belongs to another dialog leaves this one open.
-            const pressedIn = event.target instanceof Element ? event.target.closest("[role$=dialog]") : null;
-            if (composing(event) || (pressedIn && !pressedIn.contains(keep.current))) event.preventDefault();
-          }}
-        >
-          <span className={styles.shConfirmMark}>
-            <Undo2 />
-          </span>
-          <Dialog.Title asChild>
-            <h2>撤回这次分享？</h2>
-          </Dialog.Title>
-          <Dialog.Description>
-            {/* A Latin name keeps a space before the Chinese words, as in mom 将不能. */}
-            {recipients}
-            {/[A-Za-z0-9]$/.test(recipients) ? " " : ""}
-            将不能继续预览、保存或回复，正在进行的保存会停止。已经保存的文件无法收回。
-          </Dialog.Description>
-          <footer className={styles.shDialogFoot}>
-            <Dialog.Close ref={keep} className={styles.shBtn} disabled={pending}>
-              取消
-            </Dialog.Close>
-            <button className={`${styles.shBtn} ${styles.danger}`} disabled={pending} onClick={onRevoke}>
-              {pending ? "正在撤回…" : "确认撤回"}
-            </button>
-          </footer>
-        </Dialog.Content>
-      </div>
-    </Dialog.Root>
+    <div className={`${palette.shPalette} ${styles.shLayer}`}>
+      <WindowAlert
+        className={`${styles.shDialog} ${styles.shConfirm}`}
+        busy={pending}
+        initialFocus={keep}
+        onClose={onClose}
+      >
+        <span className={styles.shConfirmMark}>
+          <Undo2 />
+        </span>
+        <WindowAlertTitle asChild>
+          <h2>撤回这次分享？</h2>
+        </WindowAlertTitle>
+        <WindowAlertDescription>
+          {/* A Latin name keeps a space before the Chinese words, as in mom 将不能. */}
+          {recipients}
+          {/[A-Za-z0-9]$/.test(recipients) ? " " : ""}
+          将不能继续预览、保存或回复，正在进行的保存会停止。已经保存的文件无法收回。
+        </WindowAlertDescription>
+        <footer className={styles.shDialogFoot}>
+          <WindowAlertClose ref={keep} className={styles.shBtn} disabled={pending}>
+            取消
+          </WindowAlertClose>
+          <button className={`${styles.shBtn} ${styles.danger}`} disabled={pending} onClick={onRevoke}>
+            {pending ? "正在撤回…" : "确认撤回"}
+          </button>
+        </footer>
+      </WindowAlert>
+    </div>
   );
 }
 
