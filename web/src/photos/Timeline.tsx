@@ -2,6 +2,7 @@ import { CircleAlert, RotateCcw } from "lucide-react";
 import { ReactNode, useCallback, useEffect, useEffectEvent, useLayoutEffect, useMemo, useRef, useState } from "react";
 
 import { APIError, watchSession } from "../api/client";
+import { errorCodeText } from "../api/errorMessages";
 import { listTimelineMonths, type PhotoAsset, type PhotoMonth } from "./api";
 import { Empty, EmptyPlace, Loading } from "./Collections";
 import { DayHeader, type GridProps, gridInset, scrubberInset, useTileRenderer, useVideoThumbnails } from "./grid";
@@ -55,6 +56,8 @@ interface Visit {
 }
 
 class RestartMonth extends Error {}
+
+const photoListText = (code: "forbidden" | "invalid_cursor") => errorCodeText(code, "photoList") ?? "";
 
 function unavailable(error: unknown): error is APIError {
   return error instanceof APIError && (error.status === 401 || error.status === 403 || error.status === 404);
@@ -135,7 +138,7 @@ function TimelineLibrary(props: Props) {
       setLoaded(new Map());
       setFailedIndex({
         cycle: visit.cycle,
-        message: error.status === 403 ? "没有权限查看这个图库。" : messageOf(error),
+        message: error.status === 403 ? photoListText("forbidden") : messageOf(error),
         retry: error.status !== 401,
       });
       onUnavailable?.();
@@ -264,7 +267,7 @@ function TimelineLibrary(props: Props) {
           }
           return retained ?? value;
         });
-        onError(error instanceof RestartMonth ? "分页状态已失效，请重新载入照片。" : messageOf(error));
+        onError(error instanceof RestartMonth ? photoListText("invalid_cursor") : messageOf(error));
         for (const month of inView.current) ensure(month);
       }
     })();
