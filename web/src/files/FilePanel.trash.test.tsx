@@ -48,9 +48,9 @@ function setup(failure: "rejected" | "lost" | "first" | "none", failRefresh = fa
         saved.push(id);
         return response.untyped(HttpResponse.error());
       }
-      entries.splice(index, 1);
+      const [removed] = entries.splice(index, 1);
       saved.push(id);
-      return response(200).json(trashItem(id, { entryId: id }));
+      return response(200).json(trashItem(removed.name, { entryId: id, spaceId: removed.spaceId, kind: removed.kind }));
     }),
   );
   const noop = () => undefined;

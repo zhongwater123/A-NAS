@@ -130,6 +130,9 @@ const WINDOW_SCHEMAS = [
   { schema: "RestoredEntry", file: "trash-restore.validators.generated.ts", dates: true },
   // Photos verifies an undo against the returned asset (web/src/photos/undoReceipts.ts).
   { schema: "PhotoAsset", file: "photos.validators.generated.ts" },
+  // File management only advances writes from a full, matching receipt.
+  { schema: "FileEntry", file: "file-entry.validators.generated.ts", dates: true },
+  { schema: "TrashItem", file: "trash-item.validators.generated.ts", dates: true },
   // The App Center orders jobs by their server timestamps. Validate dates
   // here without shipping Zod or tightening unrelated shell responses.
   { schema: "AppJob", file: "appcenter.validators.generated.ts", dates: true },

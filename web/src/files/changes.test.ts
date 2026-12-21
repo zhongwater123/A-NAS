@@ -22,32 +22,34 @@ afterEach(() => {
 
 describe("what other windows hear about files", () => {
   it("hears a file that went to the recycle bin, once it did", async () => {
+    const source = entry("a.txt", { id: "file:a" });
     server.use(
       http.delete("/api/v1/files/{fileId}", ({ response }) => response(403).json(apiError("forbidden")), {
         once: true,
       }),
-      ...fileWrites().handlers,
+      ...fileWrites([source]).handlers,
     );
-    await expect(deleteFile("file:a")).rejects.toMatchObject({ status: 403 });
+    await expect(deleteFile(source, "")).rejects.toMatchObject({ status: 403 });
     expect(trashed).not.toHaveBeenCalled();
-    await deleteFile("file:a");
+    await deleteFile(source, "");
     expect(trashed).toHaveBeenCalledTimes(1);
     expect(restored).not.toHaveBeenCalled();
   });
 
   it("hears a move into another space, whose original goes to the recycle bin, and no other move", async () => {
+    const source = entry("a.txt", { id: "file:a", spaceId: ownSpace.id });
     server.use(
       http.patch("/api/v1/files/{fileId}", async ({ params, request, response }) => {
-        const { name, spaceId } = await request.json();
+        const { name, spaceId = source.spaceId, parentId } = await request.json();
         // The server gives what arrives in another space a new ID.
         const id = spaceId === sharedSpace.id ? "file:copy" : params.fileId;
-        return response(200).json(entry(name, { id, spaceId }));
+        return response(200).json(entry(name, { id, spaceId, parentId }));
       }),
     );
-    await moveFile("file:a", "", "b.txt");
-    await moveFile("file:a", "folder:x", "a.txt", ownSpace.id);
+    await moveFile(source, "", "b.txt");
+    await moveFile(source, "folder:x", "a.txt", ownSpace.id);
     expect(trashed).not.toHaveBeenCalled();
-    await moveFile("file:a", "", "a.txt", sharedSpace.id);
+    await moveFile(source, "", "a.txt", sharedSpace.id);
     expect(trashed).toHaveBeenCalledTimes(1);
   });
 
