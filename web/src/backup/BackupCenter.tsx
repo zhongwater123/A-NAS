@@ -438,7 +438,9 @@ export function BackupCenter({
     if (!shown) return;
     return () => {
       const queryKey = ["backup", userId];
-      void client.cancelQueries({ queryKey });
+      // The open snapshot folder reads once and stays mounted, so nothing would
+      // start its read again.
+      void client.cancelQueries({ queryKey, predicate: ({ queryKey: key }) => key[3] !== "snapshot-folder" });
       // Reopen with a fresh pair even if the earlier cached result is recent.
       void client.invalidateQueries({
         queryKey,

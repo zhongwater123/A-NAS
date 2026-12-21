@@ -1375,6 +1375,38 @@ describe("BackupCenter", () => {
     }
   });
 
+  it("shows a snapshot folder whose read was under way when the window was minimized", async () => {
+    let release = () => {};
+    const pending = new Promise<void>((resolve) => (release = resolve));
+    const asked = vi.fn();
+    serve();
+    server.use(
+      http.get("/api/v1/snapshots/{snapshotId}/entries", async ({ params }) => {
+        if (params.snapshotId !== nightly.id) return;
+        asked();
+        await pending;
+      }),
+    );
+    const user = userEvent.setup();
+    const { container } = render(
+      <div data-window-id="backup">
+        <BackupCenter userId={owner} isAdmin />
+      </div>,
+    );
+    const frame = container.firstElementChild!;
+    const nav = within(await screen.findByRole("navigation", { name: "备份中心导航" }));
+    try {
+      await user.click(nav.getByRole("button", { name: "快照" }));
+      await waitFor(() => expect(asked).toHaveBeenCalledOnce());
+      await act(async () => frame.setAttribute("hidden", ""));
+      await act(async () => frame.removeAttribute("hidden"));
+    } finally {
+      release();
+    }
+    expect(await screen.findByText("文档")).toBeInTheDocument();
+    expect(asked).toHaveBeenCalledOnce();
+  });
+
   it.each(["success", "leave", "keyboard"] as const)(
     "retries the same snapshot folder after a temporary read failure (%s)",
     async (mode) => {
