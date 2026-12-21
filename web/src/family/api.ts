@@ -92,10 +92,11 @@ export const removeBabyAvatar = (babyId: string) =>
 export const babyAvatarURL = (who: Pick<FamilyBaby, "id" | "avatarVersion">) =>
   `/api/v1/family/babies/${id(who.id)}/avatar?v=${who.avatarVersion}`;
 
-export const listRecords = (babyId: string, cursor = "", kind?: FamilyKind) =>
+export const listRecords = (babyId: string, cursor = "", kind?: FamilyKind, signal?: AbortSignal) =>
   call(
     client.GET("/api/v1/family/babies/{babyId}/records", {
       params: { path: { babyId }, query: { ...(cursor ? { cursor } : {}), ...(kind ? { kind } : {}) } },
+      signal,
     }),
   );
 export const addRecord = (babyId: string, input: FamilyRecordInput) =>

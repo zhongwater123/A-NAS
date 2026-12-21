@@ -691,6 +691,16 @@
 .fc-timeline-end .fc-link {
   margin-left: auto;
 }
+.fc-timeline-read {
+  display: flex;
+  align-items: baseline;
+  flex-wrap: wrap;
+  gap: 8px 12px;
+  padding: 12px 0;
+}
+.fc-timeline-read p {
+  margin: 0;
+}
 
 /* A record's photos as one picture. */
 .fc-mosaic {
