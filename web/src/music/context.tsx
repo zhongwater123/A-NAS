@@ -32,8 +32,10 @@ export interface Music {
   index: LibraryIndex;
   player: Player;
   favorites: ReadonlySet<string>;
+  favoriteLocked?: ReadonlySet<string>;
   playlists: Playlist[];
   open: (place: Place) => void;
+  markFavorites: (trackIds: readonly string[], on: boolean) => void;
   toggleFavorite: (trackId: string) => void;
   showMenu: (point: { clientX: number; clientY: number }, target: MenuTarget) => void;
   // A missing playlist ID asks for a new playlist's name first.

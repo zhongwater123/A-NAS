@@ -480,6 +480,20 @@
 .mu-main.has-back {
   --mu-pad-top: 58px;
 }
+.mu-favorite-status {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 12px;
+  padding: 8px 18px;
+  color: var(--mu-muted);
+}
+.mu-favorite-status p {
+  margin: 0;
+}
+.mu-main.has-back .mu-favorite-status {
+  padding-inline-start: 58px;
+}
 .mu-content {
   min-height: 0;
   flex: 1;

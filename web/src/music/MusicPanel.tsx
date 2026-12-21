@@ -22,7 +22,6 @@ import {
   clearRecent,
   createPlaylist,
   deletePlaylist,
-  type Favorite,
   getMusicStatus,
   type MusicLibrary,
   type MusicSources,
@@ -33,7 +32,6 @@ import {
   readTracks,
   recordPlay,
   scanMusic,
-  setFavorite,
   setSources,
   type Track,
   updatePlaylist,
@@ -57,6 +55,7 @@ import { usePlayer } from "./player";
 import { QueuePanel } from "./QueuePanel";
 import { Sidebar } from "./Sidebar";
 import { SourcesDialog } from "./SourcesDialog";
+import { useFavoriteIntents } from "./useFavoriteIntents";
 import {
   AlbumsView,
   AlbumView,
@@ -131,7 +130,6 @@ export function moveRows<T>(items: T[], positions: number[], target: number): T[
 export function MusicPanel({ userId, onOpenFiles }: Props) {
   const [library, setLibrary] = useState<MusicLibrary>();
   const [status, setStatus] = useState<MusicStatus>();
-  const [favorites, setFavorites] = useState<Favorite[]>([]);
   const [recent, setRecent] = useState<PlayRecord[]>([]);
   const [playlists, setPlaylists] = useState<Playlist[]>([]);
   const [sources, setSourcesState] = useState<MusicSources>();
@@ -166,6 +164,21 @@ export function MusicPanel({ userId, onOpenFiles }: Props) {
   const [pinyin, setPinyin] = useState<PinyinMatch>();
   const { prompt, confirm, dialog } = useDialogs();
   const { toast, element: toasts } = useToasts();
+  const [client] = useState(() => new QueryClient({ defaultOptions: { queries: { retry: false, gcTime: 0 } } }));
+  useEffect(() => {
+    client.mount();
+    return () => client.unmount();
+  }, [client]);
+  const {
+    favorites,
+    loadFavorites,
+    markFavorites,
+    toggleFavorite,
+    pending: favoritePending,
+    locked: favoriteLocked,
+    check: favoriteCheck,
+    checkFavorites,
+  } = useFavoriteIntents(userId, client, toast);
   const appRef = useRef<HTMLDivElement>(null);
   const searchRef = useRef<HTMLInputElement>(null);
   const index = useMemo(() => buildIndex(library?.items ?? []), [library]);
@@ -199,7 +212,7 @@ export function MusicPanel({ userId, onOpenFiles }: Props) {
       ([tracks, favoriteItems, plays, lists, folders]) => {
         if (signal.aborted) return;
         setLibrary(tracks);
-        setFavorites(favoriteItems);
+        loadFavorites(favoriteItems);
         setRecent(plays);
         setPlaylists(lists);
         setSourcesState(folders);
@@ -212,15 +225,10 @@ export function MusicPanel({ userId, onOpenFiles }: Props) {
       },
     );
     return () => controller.abort();
-  }, [loadAttempt, startScan]);
+  }, [loadAttempt, loadFavorites, startScan]);
 
   const scanning = status?.scan.state === "scanning";
   const shown = useWindowShown(appRef);
-  const [client] = useState(() => new QueryClient({ defaultOptions: { queries: { retry: false, gcTime: 0 } } }));
-  useEffect(() => {
-    client.mount();
-    return () => client.unmount();
-  }, [client]);
 
   const polling = shown && scanning;
   useQuery(
@@ -313,35 +321,6 @@ export function MusicPanel({ userId, onOpenFiles }: Props) {
     onPlayed,
     onError,
   });
-
-  const favoriteSet = useMemo(() => new Set(favorites.map((item) => item.trackId)), [favorites]);
-  // Quick toggles see each other's changes before the next render.
-  const favoritesRef = useRef(favoriteSet);
-  useLayoutEffect(() => {
-    favoritesRef.current = favoriteSet;
-  });
-  const toggleFavorite = useCallback(
-    (trackId: string) => {
-      const on = !favoritesRef.current.has(trackId);
-      favoritesRef.current = new Set(favoritesRef.current);
-      if (on) favoritesRef.current.add(trackId);
-      else favoritesRef.current.delete(trackId);
-      setFavorites((current) =>
-        on
-          ? [{ trackId, addedAt: new Date().toISOString() }, ...current]
-          : current.filter((item) => item.trackId !== trackId),
-      );
-      setFavorite(trackId, on).catch((caught: unknown) => {
-        setFavorites((current) =>
-          on
-            ? current.filter((item) => item.trackId !== trackId)
-            : [{ trackId, addedAt: new Date().toISOString() }, ...current],
-        );
-        toast({ tone: "error", text: messageOf(caught) });
-      });
-    },
-    [toast],
-  );
 
   const open = useCallback((next: Place) => {
     setMenu(undefined);
@@ -502,9 +481,11 @@ export function MusicPanel({ userId, onOpenFiles }: Props) {
     () => ({
       index,
       player,
-      favorites: favoriteSet,
+      favorites,
+      favoriteLocked,
       playlists,
       open,
+      markFavorites,
       toggleFavorite,
       addToPlaylist: addToPlaylistFlow,
       showMenu: (point, target) => {
@@ -512,7 +493,7 @@ export function MusicPanel({ userId, onOpenFiles }: Props) {
         setMenu({ x: point.clientX - (box?.left ?? 0), y: point.clientY - (box?.top ?? 0), target });
       },
     }),
-    [index, player, favoriteSet, playlists, open, toggleFavorite, addToPlaylistFlow],
+    [index, player, favorites, favoriteLocked, playlists, open, markFavorites, toggleFavorite, addToPlaylistFlow],
   );
 
   const onKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
@@ -537,12 +518,16 @@ export function MusicPanel({ userId, onOpenFiles }: Props) {
   };
 
   const plays = useMemo(() => new Map(recent.map((play) => [play.trackId, play.plays])), [recent]);
+  const favoriteIds = useMemo(
+    () => [...favorites].filter((id) => index.byId.has(id)).reverse(),
+    [favorites, index.byId],
+  );
   const counts = {
     tracks: index.tracks.length,
     albums: index.albums.filter((album) => album.id !== "album:unknown").length,
     artists: index.artists.length,
     genres: index.genres.length,
-    favorites: favorites.filter((item) => index.byId.has(item.trackId)).length,
+    favorites: favoriteIds.length,
   };
 
   let content;
@@ -642,7 +627,7 @@ export function MusicPanel({ userId, onOpenFiles }: Props) {
         content = <RecentView recent={recent} onClear={() => void clearHistory()} />;
         break;
       case "favorites":
-        content = <FavoritesView order={favorites.map((item) => item.trackId)} />;
+        content = <FavoritesView order={favoriteIds} />;
         break;
       case "playlist": {
         const list = playlists.find((item) => item.id === place.id);
@@ -707,6 +692,30 @@ export function MusicPanel({ userId, onOpenFiles }: Props) {
               </button>
             )}
           </div>
+          {(favoritePending > 0 || favoriteLocked.size > 0) && (
+            <div className={styles.muFavoriteStatus}>
+              {favoritePending > 0 && <p role="status">正在保存 {favoritePending} 首歌曲的收藏修改。</p>}
+              {favoriteLocked.size > 0 && (
+                <>
+                  <p role="status">
+                    {favoriteCheck === "observed"
+                      ? "已读取当前收藏状态，未确认的歌曲在本窗口仍不能修改。"
+                      : favoriteCheck === "failed"
+                        ? "暂未读到收藏状态，未确认的歌曲在本窗口仍不能修改。"
+                        : `${favoriteLocked.size} 首歌曲的收藏修改未确认，在本窗口不能再修改这些歌曲的收藏。`}
+                  </p>
+                  <button
+                    type="button"
+                    className={styles.muSecondary}
+                    disabled={favoriteCheck === "reading"}
+                    onClick={() => void checkFavorites()}
+                  >
+                    {favoriteCheck === "reading" ? "正在读取收藏状态…" : "查看收藏状态"}
+                  </button>
+                </>
+              )}
+            </div>
+          )}
           <div className={styles.muContent} key={placeKey(place)}>
             {content}
           </div>

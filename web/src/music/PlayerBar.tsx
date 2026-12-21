@@ -197,6 +197,7 @@ export function PlayerBar({ view, onView }: Props) {
               className={`${styles.muIconButton} ${styles.like}${favorite ? ` ${styles.on}` : ""}`}
               aria-label={favorite ? "取消收藏" : "收藏"}
               aria-pressed={favorite}
+              disabled={music.favoriteLocked?.has(track.id)}
               onClick={() => music.toggleFavorite(track.id)}
             >
               <Heart />

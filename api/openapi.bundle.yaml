@@ -9471,15 +9471,7 @@ paths:
           content:
             application/json:
               schema:
-                type: object
-                additionalProperties: false
-                required:
-                  - items
-                properties:
-                  items:
-                    type: array
-                    items:
-                      $ref: '#/components/schemas/MusicFavorite'
+                $ref: '#/components/schemas/MusicFavorites'
   /api/v1/music/favorites/{trackId}:
     put:
       operationId: addMusicFavorite
@@ -20801,6 +20793,16 @@ components:
           type: integer
           minimum: 0
           description: Current answers to photos shown again; rows with include repeats.
+    MusicFavorites:
+      type: object
+      additionalProperties: false
+      required:
+        - items
+      properties:
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/MusicFavorite'
     FeedbackSummary:
       type: object
       additionalProperties: false

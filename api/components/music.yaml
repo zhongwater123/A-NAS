@@ -73,6 +73,12 @@ schemas:
             spaceKind: { type: string, enum: [private, shared] }
             folderId: { type: string }
             path: { type: string }
+  MusicFavorites:
+    type: object
+    additionalProperties: false
+    required: [items]
+    properties:
+      items: { type: array, items: { $ref: "#/schemas/MusicFavorite" } }
   MusicFavorite:
     type: object
     additionalProperties: false
