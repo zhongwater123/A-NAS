@@ -66,8 +66,9 @@ $(OPENAPI_DEPS_STAMP): tools/openapi/package.json tools/openapi/package-lock.jso
 # to) into api/openapi.bundle.yaml, which the Go contract tests load, and
 # generates from the bundle the Web client's types (web/src/api.generated.ts)
 # and the validators of the responses its desktop shell depends on
-# (web/src/api.validators.generated.ts). Run it after changing the contract
-# and commit what it writes.
+# (web/src/api.validators.generated.ts) and of the schemas that only one window
+# checks (WINDOW_SCHEMAS in tools/openapi/validators.mjs). Run it after
+# changing the contract and commit what it writes.
 api: api-install
 	@mkdir -p $(API_OUT)/api $(API_OUT)/web/src
 	@bundle=$(API_OUT)/api/openapi.bundle.yaml; \
@@ -81,9 +82,10 @@ api: api-install
 # file differs from what `make api` writes.
 api-check: api-install
 	@$(REDOCLY) lint --config api/redocly.yaml api/openapi.yaml
-	@out="$$(mktemp -d)"; trap 'rm -rf "$$out"' EXIT; \
+	@out="$$(mktemp -d)" || exit 1; trap 'rm -rf "$$out"' EXIT; \
 	$(MAKE) --no-print-directory api API_OUT="$$out" || exit 1; \
-	for file in api/openapi.bundle.yaml web/src/api.generated.ts web/src/api.validators.generated.ts; do \
+	for generated in "$$out"/api/* "$$out"/web/src/*; do \
+		file=$${generated#"$$out"/}; \
 		if ! cmp -s "$$file" "$$out/$$file"; then \
 			diff -u "$$file" "$$out/$$file" | head -n 40; \
 			echo "$$file is out of date: run make api and commit the result" >&2; exit 1; \
@@ -329,7 +331,7 @@ ops-check:
 	grep -Fqx 'ExecStart=/usr/lib/a-nas/assistant/runtime/venv/bin/python -I /usr/lib/a-nas/assistant/montage-planner.py' deploy/systemd/system/anas-montage-planner.service
 	grep -Fqx 'ConditionPathExists=/etc/credstore.encrypted/a-nas-assistant-deepseek' deploy/systemd/system/anas-montage-planner.service
 	test "$$(grep -c '^      systemctl stop anas-montage-assistant.socket || true$$' deploy/debian/a-nas/DEBIAN/prerm)" = 2
-	grep -Fqx '  systemctl stop anas-montage-assistant.socket 2>/dev/null || true' deploy/debian/a-nas/DEBIAN/preinst
+	grep -Fqx '  stop_writers anas-montage-assistant.socket' deploy/debian/a-nas/DEBIAN/preinst
 	@# Planning grants are in the Host Agent's own state, never under a service's directory.
 	grep -Fq '"/var/lib/a-nas-host/assistant/plans"' ai/assistant/montage-planner.py
 	! grep -rq 'a-nas/assistant-plans' ai/assistant cmd internal deploy scripts
@@ -414,11 +416,11 @@ go-lint:
 
 # Fails on known vulnerabilities in what ships: Go code the product can reach
 # (govulncheck, pinned by the tool directive in go.mod, with the database from
-# vuln.go.dev), the packages of the AI and web search runtimes (pip-audit,
-# pinned by ai/requirements-dev.txt, with PyPI's advisories; web search follows
-# SearXNG's pins, so an advisory there moves its commit) and the Web UI's
-# runtime packages (npm audit, with the registry's advisories). A new advisory
-# fails it without a change; fix that first (AGENTS.md).
+# vuln.go.dev), the packages of the AI, music analysis and web search runtimes
+# (pip-audit, pinned by ai/requirements-dev.txt, with PyPI's advisories; web
+# search follows SearXNG's pins, so an advisory there moves its commit) and the
+# Web UI's runtime packages (npm audit, with the registry's advisories). A new
+# advisory fails it without a change; fix that first (AGENTS.md).
 # It also checks the Go tools the checks run, each from its own module under
 # tools/: Dependabot updates only the tool itself there, so an advisory in the
 # rest of the module would otherwise show only as a Dependabot alert. As for
@@ -429,6 +431,8 @@ vuln-check:
 	@mkdir -p $(BUILD_DIR)
 	python3 scripts/audit-wheel-lock.py ai/requirements.txt > $(BUILD_DIR)/ai-audit-requirements.txt
 	$(PIP_AUDIT) --strict --disable-pip --require-hashes --progress-spinner off -r $(BUILD_DIR)/ai-audit-requirements.txt
+	python3 scripts/audit-wheel-lock.py deploy/montage-music/requirements.txt > $(BUILD_DIR)/montage-music-audit-requirements.txt
+	$(PIP_AUDIT) --strict --disable-pip --require-hashes --progress-spinner off -r $(BUILD_DIR)/montage-music-audit-requirements.txt
 	$(PIP_AUDIT) --disable-pip --require-hashes --progress-spinner off -r deploy/search/requirements.txt
 	cd web && $(NPM) audit --omit=dev
 
@@ -605,7 +609,7 @@ scoring-module:
 # The product's Debian packages at the product version (ADR 0034), in
 # build/packages; needs dpkg-deb and jq.
 packages: build-binaries
-	scripts/build-packages.sh $(BUILD_DIR)/packages $(VERSION) $(BUILD_DIR)
+	scripts/build-packages.sh $(BUILD_DIR)/packages $(or $(strip $(VERSION)),$(error cannot package without a product version)) $(BUILD_DIR)
 	scripts/check-no-songs.sh $(BUILD_DIR)/packages
 
 # check runs every step, past a failing one (CHECK_FLAGS=-k), so that one run
@@ -615,13 +619,38 @@ packages: build-binaries
 CHECK_FLAGS ?= -k
 
 check:
-	@rm -f $(VALIDATION_MANIFEST)
-	@$(MAKE) $(CHECK_FLAGS) --no-print-directory check-steps VERSION="$(VERSION)"
-	@commit="$$(git rev-parse --short=12 HEAD)"; \
-	api_sha="$$(sha256sum $(BUILD_DIR)/anas-api | cut -d ' ' -f 1)"; \
-	agent_sha="$$(sha256sum $(BUILD_DIR)/anas-host-agent | cut -d ' ' -f 1)"; \
+	@rm -f -- "$(VALIDATION_MANIFEST)"
+	@set -eu; \
+	start_commit="$$(git rev-parse --verify HEAD)"; \
+	start_dirty="$$(git status --porcelain --untracked-files=normal)"; \
+	start_clean=0; if [ -z "$$start_dirty" ]; then start_clean=1; fi; \
+	ANAS_CHECK_START_COMMIT="$$start_commit" ANAS_CHECK_START_CLEAN="$$start_clean" \
+		$(MAKE) $(CHECK_FLAGS) --no-print-directory check-release-validation VERSION="$(VERSION)"
+
+# Keep the receipt in a nonrecursive recipe: make -n executes recursive recipes.
+.PHONY: check-release-validation
+check-release-validation: check-steps
+	@set -eu; \
+	if [ "$(origin CHECK_STEPS)" != file ] || [ -n "$(findstring i,$(filter-out -%,$(firstword $(MAKEFLAGS))))" ]; then \
+		echo "No full check: no release validation manifest for custom steps or ignored errors." >&2; \
+		exit 0; \
+	fi; \
+	start_commit="$${ANAS_CHECK_START_COMMIT:?run make check to record release validation}"; \
+	end_commit="$$(git rev-parse --verify HEAD)"; \
+	end_dirty="$$(git status --porcelain --untracked-files=normal)"; \
+	if [ "$$start_commit" != "$$end_commit" ] || [ "$$ANAS_CHECK_START_CLEAN" != 1 ] || [ -n "$$end_dirty" ]; then \
+		echo "Checks passed, but no release validation manifest: rerun make check on a clean, unchanged commit." >&2; \
+		exit 0; \
+	fi; \
+	if ! git_version="$$(scripts/release-version.sh)" || [ -z "$(VERSION)" ] || [ "$(VERSION)" != "$$git_version" ]; then \
+		echo "Checks passed, but no release validation manifest: the build version does not match the Git version." >&2; \
+		exit 0; \
+	fi; \
+	commit="$$(git rev-parse --short=12 "$$start_commit")"; \
+	api_sha="$$(sha256sum -- "$(BUILD_DIR)/anas-api")"; \
+	agent_sha="$$(sha256sum -- "$(BUILD_DIR)/anas-host-agent")"; \
 	printf 'commit=%s\nproduct_version=%s\napi_sha256=%s\nhost_agent_sha256=%s\n' \
-		"$$commit" "$(VERSION)" "$$api_sha" "$$agent_sha" > $(VALIDATION_MANIFEST)
+		"$$commit" "$(VERSION)" "$${api_sha%% *}" "$${agent_sha%% *}" > "$(VALIDATION_MANIFEST)"
 
 # check-steps runs CHECK_JOBS steps at a time (make -j) and prints each one's
 # output in one piece when it ends. The slow steps come first, so that each

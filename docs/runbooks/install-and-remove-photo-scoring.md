@@ -1,6 +1,6 @@
 # 安装与移除照片打分
 
-状态：draft
+状态：partial（安装与更新：2026-11-13、2026-12-09 在实验 NAS 上执行；移除只在系统测试中验证）
 更新时间：2026-11-13
 
 ## 目的
@@ -31,7 +31,7 @@
      - 装程序、单元与清单；
      - 等 Host Agent 建好 `module-scoring`；
      - 启用并启动套接字与服务。
-   - 完成标准：脚本退出码为 0。重复运行即更新：换程序并重启服务，数据不动。
+   - 完成标准：脚本退出码为 0（通过模块的 Unix 套接字无凭据读取 `GET /api/v1/modules/scoring/me`，在 30 秒内收到 `401 authentication_required`，并确认服务仍为 active）。systemd 先于应用创建套接字，仅有套接字无法证明模块已能应答。探测超时或服务未运行时，脚本返回 4，不报安装成功。重复运行即更新：换程序并重启服务，数据不动。
 
 ### 导出（打分期间定期做，移除前必须做）
 
@@ -56,7 +56,7 @@
 ## 验证
 
 - 安装后：
-  - `systemctl is-active anas-module-scoring.service anas-module-scoring.socket` 都是 `active`；
+  - 分别运行 `systemctl is-active anas-module-scoring.service` 和 `systemctl is-active anas-module-scoring.socket`，两条命令都应输出 `active`。
   - `stat -c '%a %U %G' /run/a-nas-modules/scoring.sock` 是 `660 a-nas-scoring a-nas-modules`；
   - 管理员登录桌面后能打开“照片打分”。
 - 移除后：
@@ -78,4 +78,4 @@
 - ADR：[0037](../adr/0037-plug-removable-modules-in-as-separate-services.md)
 - 架构：[照片打分技术设计](../architecture/photo-scoring.md)
 - 脚本：[`install.sh`](../../scripts/modules/scoring/install.sh)、[`remove.sh`](../../scripts/modules/scoring/remove.sh)
-- 调查：不涉及
+- [安装就绪测试](../../scripts/test_scoring_install_readiness.py)

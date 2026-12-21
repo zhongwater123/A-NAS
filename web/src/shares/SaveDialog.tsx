@@ -1,9 +1,11 @@
 import { ChevronRight, Folder, FolderPlus, HardDrive, LoaderCircle, Users, X } from "lucide-react";
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 
 import type { FileEntry, Space } from "../api.generated";
-import { createDirectory, listEntries, listSpaces } from "../files/api";
+import { createDirectory, listSpaces } from "../files/api";
+import { foldersOnly, usePickerEntries } from "../files/usePickerEntries";
 import { formatBytes } from "../lib/bytes";
+import type { TransferLocation } from "../transfers/api";
 import { type Job, requestKey, type Share, saveShare } from "./api";
 import { errorText, leaf } from "./format";
 import palette from "./palette.module.css";
@@ -13,6 +15,42 @@ import styles from "./shares.module.css";
 // The spaces as the file manager names them: the shared space's stored name
 // is "Shared", which the desktop shows as 共享空间 everywhere else.
 const spaceName = (space: Space) => (space.kind === "shared" ? "共享空间" : "个人空间");
+
+function summarizeSelection(entries: Share["entries"], entryIds: string[]) {
+  const selected = new Set(entryIds);
+  const chosen = entries.filter((entry) => selected.has(entry.id));
+  if (!chosen.length) return { chosen, bytes: 0 };
+
+  const paths = new Set(chosen.map((entry) => entry.path));
+  const lengths = new Set<number>();
+  let shortest = Infinity;
+  let longest = 0;
+  for (const path of paths) {
+    lengths.add(path.length);
+    shortest = Math.min(shortest, path.length);
+    longest = Math.max(longest, path.length);
+  }
+
+  function hasSelectedAncestor(path: string) {
+    // Cutting a deep path at every separator is slow: look up only the prefixes
+    // as long as a selected path.
+    for (
+      let slash = path.indexOf("/", shortest);
+      slash !== -1 && slash <= longest;
+      slash = path.indexOf("/", slash + 1)
+    ) {
+      if (lengths.has(slash) && paths.has(path.slice(0, slash))) return true;
+    }
+    return false;
+  }
+
+  let bytes = 0;
+  for (const entry of entries) {
+    // Count each file once, even when both it and one or more of its ancestors are selected.
+    if (!entry.isDir && (selected.has(entry.id) || hasSelectedAncestor(entry.path))) bytes += entry.size;
+  }
+  return { chosen, bytes };
+}
 
 // SaveDialog picks a folder the reader may write to and starts a save job on
 // the NAS; it does not wait for the copy.
@@ -25,29 +63,28 @@ export function SaveDialog({
   share: Share;
   entryIds: string[];
   onClose: () => void;
-  onSaved: (job: Job, place: string) => void;
+  onSaved: (job: Job, place: TransferLocation) => void;
 }) {
   const [spaces, setSpaces] = useState<Space[]>([]);
   const [spaceId, setSpaceId] = useState("");
   const [trail, setTrail] = useState<FileEntry[]>([]);
-  const [error, setError] = useState("");
+  const [operationError, setError] = useState("");
   const [working, setWorking] = useState<"" | "save" | "create">("");
   const busy = working !== "";
-  const [folders, setFolders] = useState<FileEntry[]>([]);
-  const [loading, setLoading] = useState(true);
+  const [loadingSpaces, setLoadingSpaces] = useState(true);
   const [naming, setNaming] = useState<string>();
   const attempt = useRef<{ signature: string; key: string } | undefined>(undefined);
   const layer = useRef<HTMLDivElement>(null);
   const parentId = trail.at(-1)?.id ?? "";
-  // Each folder opened shows no folders, and saving waits, until its own are listed.
-  const [listedFor, setListedFor] = useState({ spaceId, parentId });
-  if (listedFor.spaceId !== spaceId || listedFor.parentId !== parentId) {
-    setListedFor({ spaceId, parentId });
-    if (spaceId) {
-      setLoading(true);
-      setFolders([]);
-    }
+  const listing = usePickerEntries(spaceId, parentId, foldersOnly);
+  const folders = listing.data ?? [];
+  const loading = loadingSpaces || listing.isLoading;
+  function navigate(next: FileEntry[]) {
+    setError("");
+    setNaming(undefined);
+    setTrail(next);
   }
+  const error = operationError || (listing.error ? errorText(listing.error) : "");
   useEffect(() => {
     let stopped = false;
     void listSpaces()
@@ -56,12 +93,12 @@ export function SaveDialog({
         const allowed = items.filter((space) => !space.viewing && space.writable !== false);
         setSpaces(allowed);
         setSpaceId(allowed[0]?.id ?? "");
-        if (!allowed.length) setLoading(false);
+        setLoadingSpaces(false);
       })
       .catch((error) => {
         if (!stopped) {
           setError(errorText(error));
-          setLoading(false);
+          setLoadingSpaces(false);
         }
       });
     return () => {
@@ -69,46 +106,25 @@ export function SaveDialog({
     };
   }, []);
   useEffect(() => {
-    if (!spaceId) return;
-    let stopped = false;
-    void listEntries(spaceId, parentId)
-      .then((items) => {
-        if (stopped) return;
-        setFolders(items.filter((entry) => entry.kind === "directory"));
-        setError("");
-      })
-      .catch((error) => {
-        if (!stopped) setError(errorText(error));
-      })
-      .finally(() => {
-        if (!stopped) setLoading(false);
-      });
-    return () => {
-      stopped = true;
-    };
-  }, [spaceId, parentId]);
-  useEffect(() => {
     layer.current?.querySelector<HTMLElement>(`.${styles.shSaveSpaces} button`)?.focus();
   }, [spaces.length]);
 
-  const chosen = share.entries.filter((entry) => entryIds.includes(entry.id));
-  const bytes = share.entries
-    .filter(
-      (entry) => !entry.isDir && chosen.some((item) => item.id === entry.id || entry.path.startsWith(`${item.path}/`)),
-    )
-    .reduce((sum, entry) => sum + entry.size, 0);
+  const { chosen, bytes } = useMemo(() => summarizeSelection(share.entries, entryIds), [share.entries, entryIds]);
   const summary = chosen.length === 1 ? leaf(chosen[0].path) : `${leaf(chosen[0]?.path ?? "")} 等 ${chosen.length} 项`;
   const space = spaces.find((item) => item.id === spaceId);
-  const place = [space ? spaceName(space) : "", ...trail.map((entry) => entry.name)].filter(Boolean).join(" / ");
   const save = async () => {
-    if (busy || loading || !spaceId) return;
+    if (busy || loading || !space) return;
     const target = { rootId: spaceId, parentId };
     const signature = JSON.stringify({ entryIds, target });
     setWorking("save");
     setError("");
     try {
       if (attempt.current?.signature !== signature) attempt.current = { signature, key: requestKey() };
-      onSaved(await saveShare(share.id, { requestId: attempt.current.key, entryIds, target }), place);
+      onSaved(await saveShare(share.id, { requestId: attempt.current.key, entryIds, target }), {
+        spaceId,
+        spaceKind: space.kind,
+        folders: trail.map(({ id, name }) => ({ id, name })),
+      });
     } catch (error) {
       setError(errorText(error));
     } finally {
@@ -164,8 +180,7 @@ export function SaveDialog({
                 disabled={busy}
                 onClick={() => {
                   setSpaceId(item.id);
-                  setTrail([]);
-                  setNaming(undefined);
+                  navigate([]);
                 }}
               >
                 {item.kind === "private" ? <HardDrive /> : <Users />}
@@ -175,7 +190,7 @@ export function SaveDialog({
           </nav>
           <div className={styles.shSaveBrowser}>
             <nav className={styles.shCrumbs} aria-label="保存位置">
-              <button disabled={!trail.length || busy} onClick={() => setTrail([])}>
+              <button disabled={!trail.length || busy} onClick={() => navigate([])}>
                 {space ? spaceName(space) : "—"}
               </button>
               {trail.map((entry, index) => (
@@ -183,7 +198,7 @@ export function SaveDialog({
                   <ChevronRight />
                   <button
                     disabled={index === trail.length - 1 || busy}
-                    onClick={() => setTrail((previous) => previous.slice(0, index + 1))}
+                    onClick={() => navigate(trail.slice(0, index + 1))}
                   >
                     {entry.name}
                   </button>
@@ -241,21 +256,14 @@ export function SaveDialog({
                 <p className={styles.shFoldersNote}>没有可以写入的个人空间或共享文件夹</p>
               ) : (
                 folders.map((entry) => (
-                  <button
-                    key={entry.id}
-                    disabled={busy}
-                    onClick={() => {
-                      setNaming(undefined);
-                      setTrail((previous) => [...previous, entry]);
-                    }}
-                  >
+                  <button key={entry.id} disabled={busy} onClick={() => navigate([...trail, entry])}>
                     <Folder />
                     {entry.name}
                     <ChevronRight />
                   </button>
                 ))
               )}
-              {!loading && spaces.length > 0 && !folders.length && naming === undefined && (
+              {!loading && !listing.isError && spaces.length > 0 && !folders.length && naming === undefined && (
                 <p className={styles.shFoldersNote}>这里没有子文件夹</p>
               )}
             </div>

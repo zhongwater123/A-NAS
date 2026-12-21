@@ -1,7 +1,8 @@
-import { RotateCcw } from "lucide-react";
+import { CircleAlert, RotateCcw } from "lucide-react";
 import { ReactNode, useCallback, useEffect, useEffectEvent, useLayoutEffect, useMemo, useRef, useState } from "react";
 
 import { listTimelineMonth, listTimelineMonths, type PhotoAsset, type PhotoMonth } from "./api";
+import { Empty, EmptyPlace, Loading } from "./Collections";
 import { DayHeader, type GridProps, gridInset, scrubberInset, usePendingThumbnails, useTileRenderer } from "./grid";
 import { type Entry, type MonthState, type PendingPhoto, timelineEntries } from "./layout";
 import { countLabel, messageOf } from "./model";
@@ -22,11 +23,12 @@ interface Props extends GridProps {
   badge?: (asset: PhotoAsset) => ReactNode;
 }
 
-async function loadMonth(libraryId: string, month: string) {
+async function loadMonth(libraryId: string, month: string, signal: AbortSignal) {
   const assets: PhotoAsset[] = [];
   let cursor = "";
   do {
-    const page = await listTimelineMonth(libraryId, month, cursor);
+    const page = await listTimelineMonth(libraryId, month, cursor, signal);
+    signal.throwIfAborted();
     assets.push(...page.items);
     cursor = page.next ?? "";
   } while (cursor);
@@ -41,9 +43,11 @@ export function Timeline(props: Props) {
   const scrollRef = useRef<HTMLDivElement>(null);
   const width = useContentWidth(scrollRef, gridInset, scrubberInset);
   const [months, setMonths] = useState<PhotoMonth[]>();
+  const [initialError, setInitialError] = useState<string>();
+  const [attempt, setAttempt] = useState(0);
   const [loaded, setLoaded] = useState<Map<string, MonthState>>(new Map());
   const loading = useRef(new Set<string>());
-  const generation = useRef(0);
+  const activeRead = useRef<AbortSignal | undefined>(undefined);
   const loadedRef = useRef(loaded);
   useLayoutEffect(() => {
     loadedRef.current = loaded;
@@ -53,19 +57,21 @@ export function Timeline(props: Props) {
 
   const ensure = useCallback(
     (month: string) => {
-      if (loading.current.has(month) || loadedRef.current.get(month)?.assets) return;
+      const signal = activeRead.current;
+      if (!signal || signal.aborted || loading.current.has(month) || loadedRef.current.get(month)?.assets) return;
       loading.current.add(month);
-      const current = generation.current;
-      loadMonth(libraryId, month)
+      loadMonth(libraryId, month, signal)
         .then(
           (assets) => {
-            if (current === generation.current) setLoaded((value) => new Map(value).set(month, { assets }));
+            if (!signal.aborted) setLoaded((value) => new Map(value).set(month, { assets }));
           },
           () => {
-            if (current === generation.current) setLoaded((value) => new Map(value).set(month, { failed: true }));
+            if (!signal.aborted) setLoaded((value) => new Map(value).set(month, { failed: true }));
           },
         )
-        .finally(() => loading.current.delete(month));
+        .finally(() => {
+          if (!signal.aborted) loading.current.delete(month);
+        });
     },
     [libraryId],
   );
@@ -75,9 +81,13 @@ export function Timeline(props: Props) {
   const libraryRef = useRef(libraryId);
   const reload = useEffectEvent(() => {
     const fresh = libraryRef.current !== libraryId;
+    const first = fresh || months === undefined;
     libraryRef.current = libraryId;
-    const current = ++generation.current;
+    const controller = new AbortController();
+    const { signal } = controller;
+    activeRead.current = signal;
     loading.current.clear();
+    if (first) setInitialError(undefined);
     if (fresh) {
       setMonths(undefined);
       setLoaded(new Map());
@@ -85,15 +95,17 @@ export function Timeline(props: Props) {
     void (async () => {
       try {
         const nextMonths = await listTimelineMonths(libraryId);
+        if (signal.aborted) return;
         const keep = fresh
           ? []
           : [...loadedRef.current.entries()]
               .filter(([month, state]) => state.assets && nextMonths.some((item) => item.month === month))
               .map(([month]) => month);
         const reloaded = await Promise.all(
-          keep.map(async (month) => [month, { assets: await loadMonth(libraryId, month) }] as const),
+          keep.map(async (month) => [month, { assets: await loadMonth(libraryId, month, signal) }] as const),
         );
-        if (current !== generation.current) return;
+        if (signal.aborted) return;
+        setInitialError(undefined);
         setMonths(nextMonths);
         setLoaded(new Map(reloaded));
         onReloaded();
@@ -101,13 +113,15 @@ export function Timeline(props: Props) {
         for (const month of inView.current)
           if (!keep.includes(month) && nextMonths.some((item) => item.month === month)) ensure(month);
       } catch (caught) {
-        if (current !== generation.current) return;
-        setMonths((value) => value ?? []);
-        onError(messageOf(caught));
+        if (signal.aborted) return;
+        const message = messageOf(caught);
+        if (first) setInitialError(message);
+        else onError(message);
       }
     })();
+    return () => controller.abort();
   });
-  useEffect(() => reload(), [libraryId, refreshKey]);
+  useEffect(() => reload(), [libraryId, refreshKey, attempt]);
 
   const visible = useMemo(() => {
     if (!hidden.size) return loaded;
@@ -218,7 +232,31 @@ export function Timeline(props: Props) {
       scrubber
       handle={props.scroller}
     >
-      {months && !entries.length && props.empty}
+      {initialError ? (
+        // Photos being uploaded show even when the library's own did not load.
+        <EmptyPlace topInset={props.topInset} below={entries.length > 0}>
+          <Empty
+            icon={<CircleAlert />}
+            title="没能载入照片"
+            text={initialError}
+            action={
+              <button
+                type="button"
+                className={styles.phButton}
+                onClick={() => {
+                  setInitialError(undefined);
+                  setAttempt((value) => value + 1);
+                }}
+              >
+                <RotateCcw />
+                重试
+              </button>
+            }
+          />
+        </EmptyPlace>
+      ) : (
+        !entries.length && (months ? props.empty : <Loading topInset={props.topInset} />)
+      )}
     </PhotoScroller>
   );
 }

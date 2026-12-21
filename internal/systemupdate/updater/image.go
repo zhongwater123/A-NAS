@@ -3,6 +3,7 @@ package updater
 import (
 	"bufio"
 	"bytes"
+	"cmp"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -43,6 +44,11 @@ const (
 // bootWait is how long a run after a restart waits for systemd to reach
 // boot-complete.target, which the boot health check holds back.
 const bootWait = 15 * time.Minute
+
+// downloadStall is how long a download may bring no byte before the run gives
+// up. The next run continues from what is on disk; waiting would hold the
+// updates until systemd ends this one after two hours.
+const downloadStall = 2 * time.Minute
 
 // ImageService carries out requests on a device that runs the A-NAS image
 // (ADR 0034 decision 2, docs/specs/system-update.md). A release there is a
@@ -103,6 +109,8 @@ type ImageService struct {
 	// BootWait is how long a run after a restart waits for the boot to
 	// complete; 0 is bootWait.
 	BootWait time.Duration
+	// Stall is how long a download may bring no byte; 0 is downloadStall.
+	Stall time.Duration
 }
 
 // NewImageService is the service with the device's paths and the address in
@@ -259,7 +267,7 @@ func (s *ImageService) Run(ctx context.Context, request Request) error {
 	case RequestTick:
 		err = s.tick(ctx, &state)
 	case RequestCheck:
-		err = s.check(ctx, &state, true)
+		s.check(ctx, &state, request)
 	case RequestDownload:
 		err = s.download(ctx, &state)
 	case RequestInstall:
@@ -285,14 +293,12 @@ func (s *ImageService) tick(ctx context.Context, state *State) error {
 	if state.Phase.Busy() || state.Phase == PhaseRestartPending {
 		return nil
 	}
-	pushed, err := s.syncPush(state)
+	pushed, err := s.syncPush(state, ByAutomatic)
 	if err != nil {
 		return nil // recorded in the state; the next tick tries again
 	}
 	if pushed || s.now().Sub(state.CheckedAt) >= checkInterval || state.Phase == PhaseCheckFailed {
-		if err := s.check(ctx, state, false); err != nil {
-			return err
-		}
+		s.check(ctx, state, Request{Kind: RequestTick, By: ByAutomatic})
 	}
 	if state.Phase == PhaseAvailable && state.Settings.AutoDownload {
 		return s.download(ctx, state)
@@ -302,7 +308,7 @@ func (s *ImageService) tick(ctx context.Context, state *State) error {
 
 // syncPush takes a push into Updates, as Service.syncStaging does into the
 // local apt source. A device that downloads from Source takes no push.
-func (s *ImageService) syncPush(state *State) (bool, error) {
+func (s *ImageService) syncPush(state *State, by string) (bool, error) {
 	if s.Staging == "" || s.downloads() {
 		return false, nil
 	}
@@ -325,9 +331,9 @@ func (s *ImageService) syncPush(state *State) (bool, error) {
 			problem = &Problem{Code: ProblemDiskSpace, Detail: strconv.FormatInt(space.missing, 10)}
 		}
 		if result.Files == 0 && result.Removed == 0 && (state.Phase == PhaseAvailable || state.Phase == PhaseReady) {
-			s.recordCheckFailed(state, problem)
+			s.recordCheckFailed(state, by, problem)
 		} else {
-			s.checkFailed(state, problem)
+			s.checkFailed(state, by, problem)
 		}
 		return false, err
 	}
@@ -368,21 +374,21 @@ func (s *ImageService) running() (running, *Problem) {
 // check reads the signed list of releases and finds the candidate: the
 // newest release, when it is newer than the product that runs and was not
 // rejected.
-func (s *ImageService) check(ctx context.Context, state *State, takePush bool) error {
+func (s *ImageService) check(ctx context.Context, state *State, request Request) {
 	if state.Phase.Busy() || state.Phase == PhaseRestartPending {
-		return nil
+		return
 	}
-	if takePush {
-		if _, err := s.syncPush(state); err != nil {
+	if request.Kind == RequestCheck {
+		if _, err := s.syncPush(state, request.By); err != nil {
 			state.CheckedAt = s.now()
-			return nil
+			return
 		}
 	}
 	state.CheckedAt = s.now()
 	now, problem := s.running()
 	if problem != nil {
-		s.checkFailed(state, problem)
-		return nil
+		s.checkFailed(state, request.By, problem)
+		return
 	}
 	img := state.Image
 	state.Current, img.Base, img.Product = now.version, now.base, now.product
@@ -394,8 +400,8 @@ func (s *ImageService) check(ctx context.Context, state *State, takePush bool) e
 	}
 	sums, problem := s.index(ctx)
 	if problem != nil {
-		s.checkFailed(state, problem)
-		return nil
+		s.checkFailed(state, request.By, problem)
+		return
 	}
 	newest := ""
 	for name := range sums {
@@ -409,8 +415,8 @@ func (s *ImageService) check(ctx context.Context, state *State, takePush bool) e
 	if newest != "" && sequenceLess(img.Product, newest) {
 		candidate, problem = s.release(ctx, sums, newest)
 		if problem != nil {
-			s.checkFailed(state, problem)
-			return nil
+			s.checkFailed(state, request.By, problem)
+			return
 		}
 	}
 	newer := candidate.Version != "" && !slices.Contains(state.Rejected, candidate.Version)
@@ -421,12 +427,12 @@ func (s *ImageService) check(ctx context.Context, state *State, takePush bool) e
 		if !keepWarning {
 			state.Phase, state.Problem = PhaseUpToDate, nil
 		}
-		return nil
+		return
 	}
 	missing, problem := s.missing(candidate, img)
 	if problem != nil {
-		s.checkFailed(state, problem)
-		return nil
+		s.checkFailed(state, request.By, problem)
+		return
 	}
 	state.Candidate, state.Problem, state.LastCheckProblem = candidate.Version, nil, nil
 	img.Candidate, img.Restart = candidate.Sequence, candidate.Base != img.Base
@@ -439,7 +445,6 @@ func (s *ImageService) check(ctx context.Context, state *State, takePush bool) e
 	} else {
 		state.Phase = PhaseAvailable
 	}
-	return nil
 }
 
 // mergedContent lists the content extensions in Extensions.
@@ -787,6 +792,11 @@ func (s *ImageService) get(ctx context.Context, name, target string, size int64,
 	if err != nil {
 		return err
 	}
+	stall := cmp.Or(s.Stall, downloadStall)
+	ctx, cancel := context.WithCancelCause(ctx)
+	defer cancel(nil)
+	stalled := time.AfterFunc(stall, func() { cancel(fmt.Errorf("no data for %s", stall)) })
+	defer stalled.Stop()
 	request, err := http.NewRequestWithContext(ctx, http.MethodGet, strings.TrimSuffix(address, "/")+"/"+name, nil)
 	if err != nil {
 		return err
@@ -796,7 +806,7 @@ func (s *ImageService) get(ctx context.Context, name, target string, size int64,
 	}
 	response, err := s.HTTP.Do(request)
 	if err != nil {
-		return fmt.Errorf("download %s: %w", name, err)
+		return fmt.Errorf("download %s: %w", name, cmp.Or(context.Cause(ctx), err))
 	}
 	defer func() { _ = response.Body.Close() }()
 	flags := os.O_CREATE | os.O_WRONLY | os.O_TRUNC
@@ -820,12 +830,16 @@ func (s *ImageService) get(ctx context.Context, name, target string, size int64,
 	reader := io.LimitReader(response.Body, limit)
 	written := offset
 	_, err = io.Copy(out, &progressReader{reader: reader, add: func(n int) {
+		stalled.Reset(stall)
 		written += int64(n)
 		if progress != nil {
 			progress(written)
 		}
 	}})
-	if err == nil {
+	stalled.Stop()
+	if err != nil {
+		err = cmp.Or(context.Cause(ctx), err)
+	} else {
 		err = out.Sync()
 	}
 	if closeErr := out.Close(); err == nil {
@@ -1364,6 +1378,7 @@ func (s *ImageService) revert(ctx context.Context, state *State, by string) erro
 		return nil
 	}
 	if !s.previousThere(img) {
+		s.revertRefused(state, by, "cannot start the revert: "+state.Previous+" is no longer on this device")
 		state.Previous, img.PreviousProduct, img.PreviousBase, img.PreviousContent = "", "", "", nil
 		return nil
 	}

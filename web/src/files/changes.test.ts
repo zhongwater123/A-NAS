@@ -1,0 +1,72 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+
+import { restoreEntry, restoreSnapshot } from "../backup/api";
+import { restores } from "../test/handlers/backup";
+import { entry, fileWrites, folder, ownSpace, sharedSpace } from "../test/handlers/files";
+import { trashHandlers, trashItem } from "../test/handlers/trash";
+import { apiError, http, server } from "../test/server";
+import { restoreTrash } from "../trash/api";
+import { deleteFile, moveFile } from "./api";
+import { onRestored, onTrashed } from "./changes";
+
+const trashed = vi.fn();
+const restored = vi.fn();
+let stops: Array<() => void> = [];
+beforeEach(() => {
+  stops = [onTrashed(trashed), onRestored(restored)];
+});
+afterEach(() => {
+  stops.forEach((stop) => stop());
+  vi.clearAllMocks();
+});
+
+describe("what other windows hear about files", () => {
+  it("hears a file that went to the recycle bin, once it did", async () => {
+    server.use(
+      http.delete("/api/v1/files/{fileId}", ({ response }) => response(403).json(apiError("forbidden")), {
+        once: true,
+      }),
+      ...fileWrites().handlers,
+    );
+    await expect(deleteFile("file:a")).rejects.toMatchObject({ status: 403 });
+    expect(trashed).not.toHaveBeenCalled();
+    await deleteFile("file:a");
+    expect(trashed).toHaveBeenCalledTimes(1);
+    expect(restored).not.toHaveBeenCalled();
+  });
+
+  it("hears a move into another space, whose original goes to the recycle bin, and no other move", async () => {
+    server.use(
+      http.patch("/api/v1/files/{fileId}", async ({ params, request, response }) => {
+        const { name, spaceId } = await request.json();
+        // The server gives what arrives in another space a new ID.
+        const id = spaceId === sharedSpace.id ? "file:copy" : params.fileId;
+        return response(200).json(entry(name, { id, spaceId }));
+      }),
+    );
+    await moveFile("file:a", "", "b.txt");
+    await moveFile("file:a", "folder:x", "a.txt", ownSpace.id);
+    expect(trashed).not.toHaveBeenCalled();
+    await moveFile("file:a", "", "a.txt", sharedSpace.id);
+    expect(trashed).toHaveBeenCalledTimes(1);
+  });
+
+  it("hears which space got files back from the recycle bin and from snapshots", async () => {
+    const item = trashItem("a.txt", { spaceId: ownSpace.id });
+    server.use(
+      ...trashHandlers(() => [item]).handlers,
+      ...restores(({ entryId, body }) => (entryId ? entry : folder)(body.name)).handlers,
+    );
+    await restoreTrash(item.id, item.name);
+    expect(restored).toHaveBeenLastCalledWith(ownSpace.id);
+    await restoreEntry("snapshot:1", "entry:a", "", "a (恢复).txt");
+    expect(restored).toHaveBeenLastCalledWith(sharedSpace.id);
+    await restoreSnapshot("snapshot:1", "", "快照");
+    expect(restored).toHaveBeenCalledTimes(3);
+    expect(trashed).not.toHaveBeenCalled();
+    // The file a version takes the place of goes to the recycle bin.
+    await restoreEntry("snapshot:1", "entry:a", "", "a.txt", true);
+    expect(restored).toHaveBeenCalledTimes(4);
+    expect(trashed).toHaveBeenCalledTimes(1);
+  });
+});
