@@ -179,6 +179,28 @@ function SkipIcon({ forward }: { forward?: boolean }) {
   );
 }
 
+type SubtitleTrack = VideoDetail["subtitles"][number];
+// SubtitleChoice is the subtitle someone picked, kept by what it is rather
+// than its ID, which differs between episodes: off, or a track's language,
+// name and whether it is a separate file.
+export type SubtitleChoice = "off" | Pick<SubtitleTrack, "language" | "label" | "external">;
+
+// subtitleFor picks the subtitle a video starts with: the one most like the
+// choice made on an earlier episode, else the video's default track or a
+// Chinese subtitle file beside it.
+export function subtitleFor(tracks: SubtitleTrack[], choice?: SubtitleChoice): string {
+  if (choice === "off") return "off";
+  if (choice) {
+    const same = (track: SubtitleTrack) =>
+      choice.language ? track.language === choice.language : track.label === choice.label;
+    const like = tracks.find((track) => same(track) && track.external === choice.external) ?? tracks.find(same);
+    if (like) return like.id;
+  }
+  const preferred =
+    tracks.find((track) => track.default) ?? tracks.find((track) => track.external && track.language?.startsWith("zh"));
+  return preferred?.id ?? "off";
+}
+
 // Player plays one video over the media center. A converted stream cannot
 // seek, so the player restarts it at the new position and adds that offset
 // to the stream's own clock; positions it has already received play from
@@ -218,6 +240,8 @@ export function Player({
   const [muted, setMuted] = useState(false);
   const [rate, setRate] = useState(1);
   const [subtitle, setSubtitle] = useState("off");
+  // The subtitle picked in this player, which the next episode keeps.
+  const subtitleChoice = useRef<SubtitleChoice>(undefined);
   const [cues, setCues] = useState<Cue[]>([]);
   const [menu, setMenu] = useState<MenuName>();
   const [panel, setPanel] = useState<PanelTab>();
@@ -361,10 +385,7 @@ export function Player({
     const start = !request.restart && saved && !saved.watched && saved.position > resumeFloor ? saved.position : 0;
     setDetail(value);
     setResumed(start > 0 ? start : undefined);
-    const preferred =
-      value.subtitles.find((track) => track.default) ??
-      value.subtitles.find((track) => track.external && track.language?.startsWith("zh"));
-    setSubtitle(preferred?.id ?? "off");
+    setSubtitle(subtitleFor(value.subtitles, subtitleChoice.current));
     begin(decision, start, true);
   });
   useEffect(() => {
@@ -1201,6 +1222,10 @@ export function Player({
                   aria-checked={track.id === subtitle}
                   onClick={() => {
                     setSubtitle(track.id);
+                    const picked = detail.subtitles.find((item) => item.id === track.id);
+                    subtitleChoice.current = picked
+                      ? { language: picked.language, label: picked.label, external: picked.external }
+                      : "off";
                     setMenu(undefined);
                   }}
                 >
