@@ -183,6 +183,41 @@ it("retries a failed page without dropping history or skipping messages", async 
   expect(result.current.messages).toHaveLength(102);
 });
 
+it("resumes after the pages a transient failure kept, also after the window was minimized", async () => {
+  vi.useFakeTimers();
+  const cursors: number[] = [];
+  let fail = true;
+  server.use(
+    http.get("/api/v1/shares/{shareId}/messages", ({ query, response }) => {
+      const after = Number(query.get("after"));
+      cursors.push(after);
+      if (after === 100 && fail) return response("default").json(apiError("unavailable"), { status: 503 });
+      return response(200).json({ items: pageAfter(after, 102) });
+    }),
+  );
+  const client = sharesQueryClient();
+  const { result, rerender } = renderHook(({ visible }) => useThread("s1", "bob", visible), {
+    initialProps: { visible: true },
+    wrapper: queries(client),
+  });
+  await tick();
+  expect(cursors).toEqual([0, 100]);
+  // The kept page belongs to the thread's query, but is neither shown nor read.
+  expect(client.getQueryData<{ pending?: unknown[] }>(threadKey("s1", "bob"))?.pending).toHaveLength(100);
+  expect(result.current.messages).toEqual([]);
+  expect(result.current.loaded).toBe(false);
+  expect(result.current.error).toBeTruthy();
+  rerender({ visible: false });
+  fail = false;
+  await tick(9000);
+  expect(cursors).toEqual([0, 100]);
+  rerender({ visible: true });
+  await tick();
+  expect(cursors).toEqual([0, 100, 100]);
+  expect(result.current.messages.map((item) => item.id)).toEqual(Array.from({ length: 102 }, (_, index) => index + 1));
+  expect(result.current.error).toBe("");
+});
+
 it("cancels and forgets an unfinished visit when the window is minimized", async () => {
   vi.useFakeTimers();
   const cursors: number[] = [];

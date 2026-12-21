@@ -37,12 +37,18 @@ interface ReplyDraft {
 }
 const emptyDraft: ReplyDraft = { text: "", error: "", uncertain: new Map() };
 
-type History = { kind: "messages"; messages: Message[] } | { kind: "denied"; error: APIError };
-interface Checkpoint {
-  base: History | undefined;
-  received: Message[];
-  sameSession: () => boolean;
+// The thread query's data. messages is the history as last read to its end,
+// absent until a read completes and after a denial. A catch-up that a transient
+// failure broke off keeps its whole pages in pending, beside the history they
+// continue, so the next poll resumes after them; they are neither shown nor
+// read until their batch reaches its last page.
+interface History {
+  messages?: Message[];
+  pending?: Message[];
+  error?: APIError;
 }
+
+const transient = (error: APIError) => error.status >= 500 || (error.status === 0 && error.code === "network_error");
 
 // useThread keeps one private conversation of a share current. It runs while
 // the conversation is collapsed too, so the header can show the newest line.
@@ -50,16 +56,12 @@ interface Checkpoint {
 // never shows, or marks read, the previous one for a render.
 export function useThread(shareId: string, recipientId: string, visible = true) {
   const queries = useQueryClient();
-  const visit = useMemo(() => {
-    const staged: { checkpoint?: Checkpoint } = {};
-    return { key: threadKey(shareId, recipientId), visible, queries, staged };
-  }, [shareId, recipientId, visible, queries]);
-  const { key, staged } = visit;
+  const key = useMemo(() => threadKey(shareId, recipientId), [shareId, recipientId]);
   // Disabling a Query stops the timer but does not cancel an already started
   // fetch. Minimize/visibility loss ends this visit's uncommitted catch-up.
   useLayoutEffect(() => {
-    if (!visit.visible) void visit.queries.cancelQueries({ queryKey: visit.key, exact: true });
-  }, [visit]);
+    if (!visible) void queries.cancelQueries({ queryKey: key, exact: true });
+  }, [queries, key, visible]);
   const thread = useQuery({
     queryKey: key,
     // Messages are append-only. Keep the cached list on an idle poll and
@@ -67,10 +69,9 @@ export function useThread(shareId: string, recipientId: string, visible = true) 
     structuralSharing: false,
     queryFn: async ({ signal }): Promise<History> => {
       const base = queries.getQueryData<History>(key);
-      const previous = base?.kind === "messages" ? base.messages : noMessages;
-      const checkpoint = staged.checkpoint;
-      staged.checkpoint = undefined;
-      const collected = checkpoint && checkpoint.base === base && checkpoint.sameSession() ? checkpoint.received : [];
+      const committed = base?.messages;
+      const previous = committed ?? noMessages;
+      const collected = base?.pending ? [...base.pending] : [];
       const sameSession = watchSession();
       let after = collected.at(-1)?.id ?? previous.at(-1)?.id ?? 0;
       try {
@@ -90,35 +91,35 @@ export function useThread(shareId: string, recipientId: string, visible = true) 
           collected.push(...page);
           if (page.length < messagePageSize) break;
         }
-        if (!collected.length && base?.kind === "messages") return base;
-        return { kind: "messages", messages: collected.length ? previous.concat(collected) : previous };
+        if (!collected.length && committed && !base?.error) return base;
+        return { messages: collected.length ? previous.concat(collected) : previous };
       } catch (error) {
+        // Only this visit's own answer decides the next state; a cancelled or
+        // superseded read leaves the data to Query.
         if (
-          !signal.aborted &&
-          sameSession() &&
-          queries.getQueryData<History>(key) === base &&
-          error instanceof APIError
-        ) {
-          if (error.status === 401 || error.status === 403 || error.status === 404) return { kind: "denied", error };
-          // Only valid whole pages from the same visible visit survive a
-          // transient failure. This memory is not the rendered/read cursor.
-          if (collected.length && (error.status >= 500 || (error.status === 0 && error.code === "network_error"))) {
-            staged.checkpoint = { base, received: collected, sameSession };
-          }
-        }
-        throw error;
+          signal.aborted ||
+          !sameSession() ||
+          queries.getQueryData<History>(key) !== base ||
+          !(error instanceof APIError)
+        )
+          throw error;
+        // A denial ends the history, and with it every cursor.
+        if (error.status === 401 || error.status === 403 || error.status === 404) return { error };
+        // Only valid whole pages survive a transient failure; other failures
+        // start the next catch-up again after the history as last read.
+        const pending = transient(error) && collected.length ? collected : undefined;
+        return { messages: committed, pending, error };
       }
     },
     enabled: Boolean(recipientId) && visible,
     refetchInterval: pollInterval,
   });
   const history = thread.data;
-  const denied = history?.kind === "denied" ? history.error : undefined;
-  const error = thread.error ?? denied;
+  const error = thread.error ?? history?.error;
   return {
-    messages: history?.kind === "messages" ? history.messages : noMessages,
+    messages: history?.messages ?? noMessages,
     error: error ? errorText(error) : "",
-    loaded: history?.kind === "messages",
+    loaded: history?.messages !== undefined,
   };
 }
 export type Thread = ReturnType<typeof useThread>;
