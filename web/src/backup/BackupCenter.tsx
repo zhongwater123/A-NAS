@@ -257,7 +257,9 @@ export function BackupCenter({
   const [drawer, setDrawer] = useState(false);
   const root = useRef<HTMLDivElement>(null);
   const shown = useWindowShown(root);
-  const [client] = useState(() => new QueryClient());
+  // Every read here goes to the NAS, which can answer over the LAN while the
+  // browser reports offline; nested fetchQuery reads need this as much as the poll.
+  const [client] = useState(() => new QueryClient({ defaultOptions: { queries: { networkMode: "always" } } }));
   const readRound = useRef(0);
   const restoreKey = useRef(0);
   const { toast, element: toasts } = useToasts();

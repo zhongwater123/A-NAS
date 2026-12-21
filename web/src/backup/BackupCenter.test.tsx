@@ -170,6 +170,24 @@ describe("BackupCenter", () => {
     }
   });
 
+  it("loads backup status from a reachable LAN while the browser reports offline", async () => {
+    serve();
+    const listed = vi.spyOn(backupAPI, "listSnapshots");
+    const schedules = vi.spyOn(backupAPI, "getSchedule");
+    const online = onlineManager.isOnline();
+    onlineManager.setOnline(false);
+    const view = render(<BackupCenter userId={owner} isAdmin />);
+    try {
+      expect(await screen.findByRole("heading", { name: "共享空间还没有开启定时快照" })).toBeInTheDocument();
+      const spaces = [personal.id, shared.id].sort();
+      expect(listed.mock.calls.map(([id]) => id).sort()).toEqual(spaces);
+      expect(schedules.mock.calls.map(([id]) => id).sort()).toEqual(spaces);
+    } finally {
+      view.unmount();
+      onlineManager.setOnline(online);
+    }
+  });
+
   it("does not reread fresh snapshots when returning to the browser tab", async () => {
     serve();
     const reads = vi.spyOn(backupAPI, "listSnapshots");
