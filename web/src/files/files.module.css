@@ -1450,16 +1450,12 @@
 .file-context-menu [role="menuitem"] {
   min-width: 0;
   min-height: 32px;
-  border: 0;
   border-radius: 7px;
   display: grid;
   grid-template-columns: 18px minmax(0, 1fr) auto;
   align-items: center;
   gap: 8px;
   padding: 0 8px;
-  color: inherit;
-  background: transparent;
-  text-align: left;
   font-size: 10px;
 }
 .file-context-menu [role="menuitem"][data-highlighted]:not([data-disabled]) {

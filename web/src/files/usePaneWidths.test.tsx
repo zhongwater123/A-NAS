@@ -11,7 +11,7 @@ import { usePaneWidths } from "./usePaneWidths";
 
 function Panes() {
   const manager = useRef<HTMLDivElement>(null);
-  const panes = usePaneWidths(manager);
+  const panes = usePaneWidths(manager, true);
   return (
     <div ref={manager} style={panes.style} data-testid="manager">
       <div role="separator" aria-label="left" tabIndex={0} {...panes.resizer("left")} />

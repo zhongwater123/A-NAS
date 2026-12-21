@@ -9,20 +9,14 @@ import {
   useState,
 } from "react";
 
-import { useWindowShown } from "../ui/useWindowShown";
-
 type Side = "left" | "right";
 // usePaneWidths sizes the folder tree and the details pane beside the file
 // list, by dragging their separators or with the arrow keys; the list keeps
-// room for itself.
-export function usePaneWidths(managerRef: RefObject<HTMLDivElement | null>) {
+// room for itself. A drag ends when the window is hidden.
+export function usePaneWidths(managerRef: RefObject<HTMLDivElement | null>, windowShown: boolean) {
   const [paneWidths, setPaneWidths] = useState({ left: 205, right: 238 });
   const endDrag = useRef<(() => void) | null>(null);
-  useEffect(() => () => endDrag.current?.(), []);
-  const windowShown = useWindowShown(managerRef);
-  useEffect(() => {
-    if (!windowShown) endDrag.current?.();
-  }, [windowShown]);
+  useEffect(() => () => endDrag.current?.(), [windowShown]);
 
   const setPaneWidth = useCallback(
     (side: Side, value: number) => {

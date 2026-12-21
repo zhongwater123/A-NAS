@@ -96,13 +96,10 @@ const fileWriteRefused = (caught: unknown) =>
     (caught.status === 507 && caught.code === "insufficient_storage"));
 const receiptUnconfirmedText = "NAS 返回的内容不足以确认这次操作";
 
-type StoppedRename = {
-  spaceID: string;
-  parentID: string;
-  before: string;
-  after: string;
-  listingWasReady: boolean;
-};
+// Where a write stopped with its result unknown, and whether the listing
+// there was up to date at the last render.
+type Stopped = { spaceID: string; parentID: string; listingWasReady: boolean };
+type StoppedRename = Stopped & { before: string; after: string };
 
 // Check the entire original selection, not the visible rows that survived a
 // refresh. A stable ID can now have another name or parent. Only an accepted
@@ -127,15 +124,12 @@ function changedTargets(entries: FileEntry[], targets: FileEntry[]) {
   return new Set(targets.map((entry) => entry.id));
 }
 
-type StoppedRemoval = {
-  spaceID: string;
-  parentID: string;
+type StoppedRemoval = Stopped & {
   confirmed: number;
   unsent: number;
   name: string;
   reason: string;
   refused: boolean;
-  listingWasReady: boolean;
 };
 
 // A paste looks for a free name starting from what the list shows as taken.
@@ -220,15 +214,11 @@ export function FilePanel({
       : 0;
   const [activity, setActivity] = useState("");
   const { prepare, preparing } = useDownloadPreparation(userID);
-  const scope = JSON.stringify([userID, spaceID, parentID]);
-  const [downloadFeedback, setDownloadFeedback] = useState({
-    owner: { scope },
-    unconfirmed: false,
-    failure: undefined as { key: string; message: string } | undefined,
-  });
-  if (downloadFeedback.owner.scope !== scope) {
-    setDownloadFeedback({ owner: { scope }, unconfirmed: false, failure: undefined });
-  }
+  // What the downloads asked for during this visit to the folder came to.
+  const [downloadFeedback, setDownloadFeedback] = useState<{
+    unconfirmed?: boolean;
+    failure?: { key: string; message: string };
+  }>({});
   const [creatingDirectory, setCreatingDirectory] = useState(false);
   const { toast, element: creationToasts } = useToasts();
   const [renaming, setRenaming] = useState<FileEntry>();
@@ -246,31 +236,25 @@ export function FilePanel({
   const [uploadMenuOpen, setUploadMenuOpen] = useState(false);
   const [dragging, setDragging] = useState(false);
   const [stoppedRemoval, setStoppedRemoval] = useState<StoppedRemoval>();
-  const removalHere =
-    stoppedRemoval?.spaceID === spaceID && stoppedRemoval.parentID === parentID ? stoppedRemoval : undefined;
+  const stoppedAt = <Stop extends Stopped>(stop: Stop | undefined) =>
+    stop?.spaceID === spaceID && stop.parentID === parentID ? stop : undefined;
+  const removalHere = stoppedAt(stoppedRemoval);
+  const renameHere = stoppedAt(stoppedRename);
+  const removalChanged = removalHere && removalHere.listingWasReady !== listingFresh;
+  const renameChanged = renameHere && renameHere.listingWasReady !== listingFresh;
+  if (removalChanged) setStoppedRemoval({ ...removalHere, listingWasReady: listingFresh });
+  if (renameChanged) setStoppedRename({ ...renameHere, listingWasReady: listingFresh });
   // Selections made while the affected listing was stale are not a fresh
   // choice, even if an item still appears after the read.
-  if (removalHere && removalHere.listingWasReady !== listingFresh) {
-    setStoppedRemoval({ ...removalHere, listingWasReady: listingFresh });
-    if (listingFresh) {
-      setSelectedItemID("");
-      setSelectedItemIDs([]);
-    }
-  }
-  const renameHere =
-    stoppedRename?.spaceID === spaceID && stoppedRename.parentID === parentID ? stoppedRename : undefined;
-  if (renameHere && renameHere.listingWasReady !== listingFresh) {
-    setStoppedRename({ ...renameHere, listingWasReady: listingFresh });
-    if (listingFresh) {
-      setSelectedItemID("");
-      setSelectedItemIDs([]);
-    }
+  if (listingFresh && (removalChanged || renameChanged)) {
+    setSelectedItemID("");
+    setSelectedItemIDs([]);
   }
   const managerRef = useRef<HTMLDivElement>(null);
   const listRef = useRef<HTMLDivElement>(null);
   const windowShown = useWindowShown(managerRef);
   const dragDepth = useRef(0);
-  const panes = usePaneWidths(managerRef);
+  const panes = usePaneWidths(managerRef, windowShown);
   const { order, save: saveOrder, storageError, scope: orderScope } = useFileOrder(userID, spaceID, parentID);
   // Returning to the same folder is a new visit, even though its listing
   // must still reflect completed writes in that folder.
@@ -293,6 +277,7 @@ export function FilePanel({
     setViewingID("");
     setRenaming(undefined);
     setCreatingDirectory(false);
+    setDownloadFeedback({});
   }
   if (intentBefore !== intent) setIntentBefore(intent);
   if (requested) {
@@ -543,11 +528,11 @@ export function FilePanel({
   const download = (targets: FileEntry[]) => {
     const entryIDs = targets.map((entry) => entry.id);
     const key = JSON.stringify(entryIDs);
-    const owner = downloadFeedback.owner;
+    const visit = activeVisit.current;
     // A later response cannot resolve an earlier unconfirmed request.
     const updateFeedback = (unconfirmed: boolean, message?: string) =>
+      activeVisit.current === visit &&
       setDownloadFeedback((current) => {
-        if (current.owner !== owner) return current;
         if (unconfirmed) return current.unconfirmed ? current : { ...current, unconfirmed: true };
         if (message) return { ...current, failure: { key, message } };
         return current.failure?.key === key ? { ...current, failure: undefined } : current;
@@ -860,7 +845,7 @@ export function FilePanel({
   };
   const renameEntry = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
-    if (!renaming || activity || viewing || renameNeedsRead || retired || confirmationUnavailable) return;
+    if (!renaming || activity || viewing || retired) return;
     const visit = activeVisit.current;
     const name = String(new FormData(event.currentTarget).get("name"));
     const problem = name === renaming.name ? undefined : nameProblem(name);
@@ -908,7 +893,7 @@ export function FilePanel({
     }
   };
   const removeEntry = async () => {
-    if (!pendingDelete?.length || !canRemove || retired || confirmationUnavailable) return;
+    if (!pendingDelete?.length || !canRemove || retired) return;
     const location = { spaceID: pendingDelete[0].spaceId, parentID: pendingDelete[0].parentId ?? "" };
     const originalPath = trail.map((folder) => folder.name).join("/");
     let confirmed = 0;
@@ -1020,7 +1005,7 @@ export function FilePanel({
     event.preventDefault();
   };
 
-  const handleCreateFolderEscape = (event: ReactKeyboardEvent<HTMLInputElement | HTMLButtonElement>) => {
+  const handleCreateFolderEscape = (event: ReactKeyboardEvent<HTMLFormElement>) => {
     if (event.key !== "Escape") return;
     event.stopPropagation();
     if (event.nativeEvent.isComposing) return;
@@ -1263,20 +1248,12 @@ export function FilePanel({
             className={styles.fileCreateForm}
             aria-label="新建文件夹"
             onSubmit={(event) => void makeDirectory(event)}
+            onKeyDown={handleCreateFolderEscape}
           >
             <FolderPlus />
-            <input
-              autoFocus
-              name="name"
-              aria-label="新文件夹名称"
-              placeholder="输入文件夹名称"
-              required
-              onKeyDown={handleCreateFolderEscape}
-            />
-            <button disabled={Boolean(activity)} onKeyDown={handleCreateFolderEscape}>
-              创建
-            </button>
-            <button type="button" onClick={() => setCreatingDirectory(false)} onKeyDown={handleCreateFolderEscape}>
+            <input autoFocus name="name" aria-label="新文件夹名称" placeholder="输入文件夹名称" required />
+            <button disabled={Boolean(activity)}>创建</button>
+            <button type="button" onClick={() => setCreatingDirectory(false)}>
               取消
             </button>
           </form>
