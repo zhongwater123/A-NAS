@@ -608,6 +608,15 @@ function MemberMusicPanel({ userId, onOpenFiles }: Props) {
     tracks: index.byId,
     ready: Boolean(library),
     admissionBlocked: sourcePending,
+    restoreReady: Boolean(
+      library &&
+        status?.scan.state === "idle" &&
+        status.scan.finishedAt &&
+        !status.scan.error &&
+        !scanStartFailed &&
+        !sourcePending &&
+        library.version === status.version,
+    ),
     onPlayed,
     onError,
     onStartBlocked: () => toast({ tone: "error", text: "浏览器阻止了播放，请再次点按播放" }),
