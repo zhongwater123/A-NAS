@@ -398,10 +398,40 @@ func TestVideoCutCenterKeepsToTheContract(t *testing.T) {
 	// sample's is the one installed (#852 G7): none yet.
 	owner.do(http.MethodGet, path+"/timeline", "", nil, http.StatusConflict)
 	bob.do(http.MethodGet, path+"/timeline", "", nil, http.StatusNotFound)
-	finishVenus(t, filepath.Join(dir, "videocut"), project.ID, domain.VenusReady)
+	// Editing rechecks the timeline's footage against the library. Give
+	// the synthetic film two actual granted assets before editing it.
+	ownerID, err := users.UserIDForUsername(t.Context(), "owner")
+	if err != nil {
+		t.Fatal(err)
+	}
+	principal := photos.Principal{UserID: ownerID, Username: "owner", Admin: true}
+	libraries, err := photoService.Libraries(t.Context(), principal)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var private string
+	for _, library := range libraries {
+		if library.Kind == photos.LibraryKindPrivate {
+			private = library.ID
+		}
+	}
+	importVideo := func(name string) string {
+		t.Helper()
+		data := "\x00\x00\x00\x18ftypisom" + strings.Repeat("\x00", 980) + name
+		asset, err := photoService.Import(t.Context(), principal, photos.ImportRequest{LibraryID: private, Name: name, Content: strings.NewReader(data)})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return asset.ID
+	}
+	first, replacement := importVideo("a.mp4"), importVideo("c.mp4")
+	finishVenus(t, filepath.Join(dir, "videocut"), project.ID, domain.VenusReady, first, replacement)
+	for _, asset := range []string{first, replacement} {
+		owner.do(http.MethodPost, path+"/assets", `{"requestKey":"add-`+asset+`","assetId":"`+asset+`"}`, nil, http.StatusOK)
+	}
 	var covered domain.VenusProject
 	decode(t, owner.do(http.MethodGet, path, "", nil, http.StatusOK).Body, &covered)
-	if covered.CoverFileID != "" || covered.CoverAssetID != "asset:a" || covered.CoverAt == nil || *covered.CoverAt != 1 {
+	if covered.CoverFileID != "" || covered.CoverAssetID != first || covered.CoverAt == nil || *covered.CoverAt != 1 {
 		t.Fatalf("made cover source: file %q, asset %q, time %v", covered.CoverFileID, covered.CoverAssetID, covered.CoverAt)
 	}
 	var timeline struct {
@@ -434,6 +464,9 @@ func TestVideoCutCenterKeepsToTheContract(t *testing.T) {
 	if len(candidates.Items) != 1 || candidates.Items[0].Beat != "card:asset:c/1" {
 		t.Fatalf("candidates = %+v", candidates)
 	}
+	owner.do(http.MethodGet, path+"/slots/2/candidates?distinctAssets=true", "", nil, http.StatusOK)
+	owner.do(http.MethodPost, path+"/assistant", `{"text":"湖景","slot":2,"distinctAssets":true}`, nil, http.StatusOK)
+	bob.do(http.MethodPost, path+"/assistant", `{"text":"湖景","slot":2,"distinctAssets":true}`, nil, http.StatusNotFound)
 	owner.do(http.MethodGet, path+"/slots/9/candidates", "", nil, http.StatusNotFound)
 	bob.do(http.MethodGet, path+"/slots/2/candidates", "", nil, http.StatusNotFound)
 	var stepped struct {
@@ -453,6 +486,24 @@ func TestVideoCutCenterKeepsToTheContract(t *testing.T) {
 			t.Fatalf("%s %s = %+v", route, body, stepped)
 		}
 	}
+	// The user may trash the source after previewing its cached frames.
+	// Reject the edit, refresh the candidate pool, then retry on the same
+	// revision after the source is restored.
+	if _, err := photoService.Trash(t.Context(), principal, replacement); err != nil {
+		t.Fatal(err)
+	}
+	refused := owner.do(http.MethodPost, path+"/timeline/edits", `{"baseRevision":1,"edit":{"kind":"replace","slot":2,"beat":"card:asset:c/1","from":4}}`, nil, http.StatusUnprocessableEntity)
+	decode(t, refused.Body, &conflict)
+	if conflict.Error.Code != "edit_refused" {
+		t.Fatalf("unavailable replacement: %q", conflict.Error.Code)
+	}
+	decode(t, owner.do(http.MethodGet, path+"/slots/2/candidates?distinctAssets=true", "", nil, http.StatusOK).Body, &candidates)
+	if len(candidates.Items) != 0 {
+		t.Fatalf("trashed replacement still offered: %+v", candidates)
+	}
+	if _, err := photoService.Restore(t.Context(), principal, replacement); err != nil {
+		t.Fatal(err)
+	}
 	step("/timeline/edits", `{"baseRevision":1,"edit":{"kind":"replace","slot":2,"beat":"card:asset:c/1"}}`, http.StatusOK, 2, true, false)
 	step("/timeline/edits", `{"baseRevision":1,"edit":{"kind":"set_in_point","slot":1,"from":2}}`, http.StatusConflict, 0, false, false)
 	step("/timeline/edits", `{"baseRevision":2,"edit":{"kind":"remove","slot":1}}`, http.StatusUnprocessableEntity, 0, false, false)
@@ -462,7 +513,7 @@ func TestVideoCutCenterKeepsToTheContract(t *testing.T) {
 	step("/timeline/redo", `{"baseRevision":4}`, http.StatusConflict, 0, false, false)
 	step("/timeline/edits", `{"baseRevision":4,"edit":{"kind":"set_in_point","slot":1,"from":2}}`, http.StatusOK, 5, true, false)
 	decode(t, owner.do(http.MethodGet, path+"/timeline", "", nil, http.StatusOK).Body, &timeline)
-	if timeline.Revision != 5 || !timeline.CanUndo || timeline.Shots[1].AssetID != "asset:c" {
+	if timeline.Revision != 5 || !timeline.CanUndo || timeline.Shots[1].AssetID != replacement {
 		t.Fatalf("timeline after editing = %+v", timeline)
 	}
 	owner.do(http.MethodPost, "/api/v1/videocut/projects/sample/timeline/undo", `{"baseRevision":1}`, nil, http.StatusForbidden)
@@ -496,7 +547,11 @@ func TestVideoCutCenterKeepsToTheContract(t *testing.T) {
 			Queued  bool `json:"queued"`
 		} `json:"exportProgress"`
 	}
-	decode(t, owner.do(http.MethodPost, path+"/export", `{"requestKey":"e1"}`, nil, http.StatusOK).Body, &exporting)
+	decode(t, owner.do(http.MethodPost, path+"/export", `{"requestKey":"e1","baseRevision":4}`, nil, http.StatusConflict).Body, &conflict)
+	if conflict.Error.Code != "timeline_conflict" {
+		t.Fatalf("export with a stale timeline: %q", conflict.Error.Code)
+	}
+	decode(t, owner.do(http.MethodPost, path+"/export", `{"requestKey":"e1","baseRevision":5}`, nil, http.StatusOK).Body, &exporting)
 	if exporting.State != "exporting" || exporting.ExportProgress == nil || exporting.ExportProgress.Percent != 0 || exporting.ExportProgress.Queued {
 		t.Fatalf("exporting %+v", exporting)
 	}
@@ -594,7 +649,7 @@ func TestVideoCutCenterKeepsToTheContract(t *testing.T) {
 	decode(t, owner.do(http.MethodPost, "/api/v1/videocut/projects", `{"requestKey":"failed-cover","files":[`+file("cover.mov", true)+`]}`, nil, http.StatusCreated).Body, &failedCoverProject)
 	failedCoverThumbnail := "/api/v1/videocut/projects/" + failedCoverProject.ID + "/files/" + failedCoverProject.Files[0].ID + "/thumbnail"
 	owner.do(http.MethodPut, failedCoverThumbnail, imageBody.String(), jpegType, http.StatusNoContent)
-	finishVenus(t, filepath.Join(dir, "videocut"), failedCoverProject.ID, domain.VenusFailed)
+	finishVenus(t, filepath.Join(dir, "videocut"), failedCoverProject.ID, domain.VenusFailed, "asset:a", "asset:c")
 	var covers struct{ Items []domain.VenusSummary }
 	decode(t, owner.do(http.MethodGet, "/api/v1/videocut/projects", "", nil, http.StatusOK).Body, &covers)
 	if len(covers.Items) == 0 {
@@ -657,7 +712,7 @@ func TestVideoCutCenterKeepsToTheContract(t *testing.T) {
 }
 
 // finishVenus leaves a timeline of two shots with the given project state.
-func finishVenus(t *testing.T, root, id string, state domain.VenusState) {
+func finishVenus(t *testing.T, root, id string, state domain.VenusState, first, replacement string) {
 	t.Helper()
 	shot := func(slot int, asset string) domain.VenusShot {
 		start := float64(slot-1) * 2
@@ -667,8 +722,8 @@ func finishVenus(t *testing.T, root, id string, state domain.VenusState) {
 	timeline, err := json.Marshal(domain.VenusTimeline{Revision: 1, Duration: 4,
 		Parts: []domain.VenusPart{{Index: 1, Label: "段落 1", Section: "verse", Start: 0, End: 4,
 			Slots: []domain.VenusSlotSpan{{Slot: 1, Start: 0, End: 2}, {Slot: 2, Start: 2, End: 4}}}},
-		Shots:      []domain.VenusShot{shot(1, "asset:a"), shot(2, "asset:b")},
-		Candidates: [][]domain.VenusShot{{}, {{Beat: "card:asset:c/1", AssetID: "asset:c", SourceDuration: 8, From: 4, To: 6, Speed: 1}}},
+		Shots:      []domain.VenusShot{shot(1, first), shot(2, "asset:b")},
+		Candidates: [][]domain.VenusShot{{}, {{Beat: "card:asset:c/1", AssetID: replacement, SourceDuration: 8, From: 4, To: 6, Speed: 1}}},
 	})
 	if err != nil {
 		t.Fatal(err)

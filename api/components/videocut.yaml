@@ -437,6 +437,7 @@ schemas:
           kind: { const: replace }
           slot: { type: integer, minimum: 1 }
           beat: { type: string, minLength: 1 }
+          from: { type: number, minimum: 0, description: "Optional explicit in-point in source seconds, applied atomically with the replacement." }
           at: { type: number, minimum: 0, description: "A search result's hit frame, seconds into its video: the shot is taken around it (PRD 3.1)." }
       - type: object
         additionalProperties: false
@@ -467,9 +468,8 @@ schemas:
         additionalProperties: false
         required: [kind, slot, to]
         description: >-
-          Move the slot's shot to the slot to of the same part (the shot cards dragged): the shots between move up one;
-          each takes the slot it lands in, cut to its length as a replace is, its candidates and blacklist going with it.
-          Slots of two parts are refused (400).
+          Move a shot to another position, including across parts. Source windows, speeds and durations
+          travel with their shots. Intermediate cut points change but the music and total length do not.
         properties: { kind: { const: move_shot }, slot: { type: integer, minimum: 1 }, to: { type: integer, minimum: 1 } }
   VideoCutProjectAsset:
     type: object

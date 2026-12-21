@@ -104,10 +104,25 @@ func exportReason(err error) string {
 // film at once (the user's decision of 12-11). Without its film, or with
 // one an older renderer made, it renders again.
 func (s *Store) ExportVenus(ctx context.Context, owner, id, requestKey string) (domain.VenusProject, error) {
-	if !printable(requestKey, MaxRequestKey) {
+	return s.ExportVenusAtRevision(ctx, owner, id, requestKey, nil)
+}
+
+// ExportVenusAtRevision checks the displayed revision on a new request,
+// before either returning a cached film or reserving the export queue.
+func (s *Store) ExportVenusAtRevision(ctx context.Context, owner, id, requestKey string, baseRevision *int) (domain.VenusProject, error) {
+	if !printable(requestKey, MaxRequestKey) || (baseRevision != nil && *baseRevision < 1) {
 		return domain.VenusProject{}, domain.ErrInvalid
 	}
 	if id == VenusSampleID {
+		if baseRevision != nil {
+			timeline, err := s.sampleTimeline()
+			if err != nil {
+				return domain.VenusProject{}, err
+			}
+			if timeline.Revision != *baseRevision {
+				return domain.VenusProject{}, domain.ErrTimelineConflict
+			}
+		}
 		return s.exportSample()
 	}
 	request := "export:" + id
@@ -121,6 +136,15 @@ func (s *Store) ExportVenus(ctx context.Context, owner, id, requestKey string) (
 		}
 		if err := project.in(domain.VenusReady, domain.VenusExported); err != nil {
 			return err
+		}
+		if baseRevision != nil {
+			revision, err := tx.VenusTimelineRevision(ctx, id)
+			if err != nil {
+				return err
+			}
+			if revision != *baseRevision {
+				return domain.ErrTimelineConflict
+			}
 		}
 		if project.state() == domain.VenusExported && s.venusFilmCurrent(project) {
 			// Kept, so the same key made again after an edit answers this and

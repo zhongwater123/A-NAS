@@ -54,8 +54,10 @@ const alice = "user:alice"
 func TestAVenusEditIsUndoneAndRedoneOnce(t *testing.T) {
 	e := newVenusJobEnv(t)
 	id, kept := madeFilm(t, e, 2)
+	// This fixture's synthetic candidate is now checked through the grant.
+	grantCandidate(t, e, id, kept.Candidates[0][1])
 	ctx := t.Context()
-	before, err := e.store.VenusCandidates(ctx, alice, id, 1)
+	before, err := e.store.VenusCandidates(ctx, alice, id, 1, false)
 	if err != nil || len(before.Items) != 2 || before.Items[0].Beat != "x1/1" {
 		t.Fatalf("candidates %+v %v", before, err)
 	}
@@ -67,7 +69,7 @@ func TestAVenusEditIsUndoneAndRedoneOnce(t *testing.T) {
 		replaced.Shots[0].Beat != "x1/2" || !replaced.Shots[0].Anchor {
 		t.Fatalf("replaced %+v", replaced)
 	}
-	after, _ := e.store.VenusCandidates(ctx, alice, id, 1)
+	after, _ := e.store.VenusCandidates(ctx, alice, id, 1, false)
 	if after.Items[0].Beat != kept.Shots[0].Beat {
 		t.Fatalf("the beat taken out does not lead: %+v", after.Items)
 	}
@@ -78,7 +80,7 @@ func TestAVenusEditIsUndoneAndRedoneOnce(t *testing.T) {
 	if undone.Revision != 3 || undone.CanUndo || !undone.CanRedo || !reflect.DeepEqual(undone.Shots[0], kept.Shots[0]) || !slices.Equal(undone.ChangedSlots, []int{1}) {
 		t.Fatalf("undone %+v", undone)
 	}
-	if again, _ := e.store.VenusCandidates(ctx, alice, id, 1); !slices.Equal(again.Items, before.Items) {
+	if again, _ := e.store.VenusCandidates(ctx, alice, id, 1, false); !slices.Equal(again.Items, before.Items) {
 		t.Fatalf("candidates after undo %+v", again.Items)
 	}
 	if _, err := e.store.UndoVenusTimeline(ctx, alice, id, 3); !errors.Is(err, domain.ErrNothingToUndo) {
@@ -137,7 +139,7 @@ func TestVenusRemoveUntilNoCandidateIsLeft(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if list, _ := e.store.VenusCandidates(ctx, alice, id, 1); len(list.Items) != 1 || list.Items[0].Beat != "x1/2" || undone.Shots[0].Beat != "x1/1" {
+	if list, _ := e.store.VenusCandidates(ctx, alice, id, 1, false); len(list.Items) != 1 || list.Items[0].Beat != "x1/2" || undone.Shots[0].Beat != "x1/1" {
 		t.Fatalf("after undo: shot %s, candidates %+v", undone.Shots[0].Beat, list.Items)
 	}
 }
@@ -214,7 +216,7 @@ func TestVenusEditsAndTheProjectState(t *testing.T) {
 	if _, err := e.store.UndoVenusTimeline(ctx, alice, id, 1); !errors.Is(err, domain.ErrProjectState) {
 		t.Fatalf("undo while exporting: %v", err)
 	}
-	if _, err := e.store.VenusCandidates(ctx, alice, id, 1); err != nil {
+	if _, err := e.store.VenusCandidates(ctx, alice, id, 1, false); err != nil {
 		t.Fatalf("candidates while exporting: %v", err)
 	}
 	e.store.Exec(t, "UPDATE venus_projects SET state = 'exported', exported_at = '2026-12-05T02:00:00Z', film_size = 9, film_duration = 4 WHERE id = ?", id)
@@ -353,8 +355,131 @@ func TestVenusReorderIsUndoneInOneStep(t *testing.T) {
 		t.Fatal("undo did not put the parts back")
 	}
 	for slot := 1; slot <= len(kept.Shots); slot++ {
-		if list, _ := e.store.VenusCandidates(ctx, alice, id, slot); len(list.Items) != 1 || list.Items[0].Beat != fmt.Sprintf("x%d/1", slot) {
+		if list, _ := e.store.VenusCandidates(ctx, alice, id, slot, false); len(list.Items) != 1 || list.Items[0].Beat != fmt.Sprintf("x%d/1", slot) {
 			t.Fatalf("slot %d's candidates %+v", slot, list.Items)
 		}
+	}
+}
+
+// The photo stand-in gives every asset the same five orthogonal windows.
+// Replacing the opening with an ending should promote the other ending.
+func TestVenusReplacementRecommendations(t *testing.T) {
+	e := newVenusJobEnv(t)
+	id, film := madeFilm(t, e, 0)
+	ctx := t.Context()
+	assets, err := e.store.VenusProjectAssets(ctx, alice, id)
+	if err != nil || len(assets) != 4 {
+		t.Fatalf("assets: %+v, %v", assets, err)
+	}
+	for i := range film.Shots {
+		film.Shots[i].AssetID = assets[3].AssetID
+	}
+	shot := &film.Shots[0]
+	shot.AssetID, shot.Beat = assets[0].AssetID, "opening"
+	shot.Start, shot.End, shot.From, shot.To, shot.Speed, shot.SourceDuration = 0, 2, 0, 2, 1, 10
+	film.Candidates[0] = []domain.VenusShot{
+		{Beat: "new", AssetID: assets[1].AssetID, SourceDuration: 10, From: 8, To: 10, Speed: 1},
+		{Beat: "similar", AssetID: assets[2].AssetID, SourceDuration: 10, From: 8, To: 10, Speed: 1},
+	}
+	encoded, err := json.Marshal(film)
+	if err != nil {
+		t.Fatal(err)
+	}
+	e.store.Exec(t, "UPDATE venus_timelines SET timeline_json = ? WHERE project_id = ?", string(encoded), id)
+	wantFirst := func(slot int, distinct bool, beat string) {
+		t.Helper()
+		got, err := e.store.VenusCandidates(ctx, alice, id, slot, distinct)
+		if err != nil || len(got.Items) != 2 || got.Items[0].Beat != beat {
+			t.Fatalf("first should be %s: %+v, %v", beat, got, err)
+		}
+	}
+	replace := domain.VenusEdit{Kind: domain.VenusReplace, Slot: 1, Beat: "new", From: new(8.0)}
+	if _, err := e.store.EditVenusTimeline(ctx, alice, id, 1, replace); err != nil {
+		t.Fatal(err)
+	}
+	wantFirst(1, true, "similar")
+	wantFirst(1, false, "opening")
+	if _, err := e.store.UndoVenusTimeline(ctx, alice, id, 2); err != nil {
+		t.Fatal(err)
+	}
+	wantFirst(1, true, "new")
+	if _, err := e.store.RedoVenusTimeline(ctx, alice, id, 3); err != nil {
+		t.Fatal(err)
+	}
+	wantFirst(1, true, "similar")
+	if _, err := e.store.EditVenusTimeline(ctx, alice, id, 4, domain.VenusEdit{Kind: domain.VenusSetInPoint, Slot: 1, From: new(0.0)}); err != nil {
+		t.Fatal(err)
+	}
+	wantFirst(1, true, "similar")
+	if _, err := e.store.EditVenusTimeline(ctx, alice, id, 5, domain.VenusEdit{Kind: domain.VenusMoveShot, Slot: 1, To: 2}); err != nil {
+		t.Fatal(err)
+	}
+	wantFirst(2, true, "similar")
+	e.lib.set(func() { e.lib.analysisFault = errors.New("library offline") })
+	if _, err := e.store.EditVenusTimeline(ctx, alice, id, 6, domain.VenusEdit{Kind: domain.VenusReplace, Slot: 2, Beat: "opening", From: new(0.0)}); err != nil {
+		t.Fatal(err)
+	}
+	wantFirst(2, true, "new")
+}
+
+func grantCandidate(t *testing.T, e *uploadEnv, id string, c domain.VenusShot) {
+	t.Helper()
+	e.lib.add(c.AssetID, alice, "object:"+c.AssetID, 1)
+	e.lib.set(func() {
+		v := e.lib.videos[c.AssetID]
+		v.seconds = c.SourceDuration
+		e.lib.videos[c.AssetID] = v
+	})
+	if _, err := e.addCut(id, "add-"+c.AssetID, c.AssetID); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestVenusRefusesExpiredFootage(t *testing.T) {
+	e := newVenusJobEnv(t)
+	ctx := t.Context()
+	id, film := madeFilm(t, e, 2)
+	for _, c := range film.Candidates[0] {
+		grantCandidate(t, e, id, c)
+	}
+	c := film.Candidates[0][0]
+	edit := domain.VenusEdit{Kind: domain.VenusReplace, Slot: 1, Beat: c.Beat, From: &c.From}
+	check := func(edit domain.VenusEdit) {
+		t.Helper()
+		_, err := e.store.EditVenusTimeline(ctx, alice, id, film.Revision, edit)
+		if !errors.Is(err, domain.ErrEditRefused) {
+			t.Fatalf("edit %+v: %v", edit, err)
+		}
+	}
+	e.lib.trash(c.AssetID)
+	check(edit)
+	edit.From = nil
+	check(edit)
+	list, err := e.store.VenusCandidates(ctx, alice, id, 1, true)
+	if err != nil || len(list.Items) != 1 || list.Items[0].Beat != film.Candidates[0][1].Beat {
+		t.Fatalf("after trash: %+v, %v", list, err)
+	}
+	e.lib.add(c.AssetID, alice, "replaced", 1)
+	e.lib.set(func() {
+		v := e.lib.videos[c.AssetID]
+		v.seconds = c.SourceDuration
+		e.lib.videos[c.AssetID] = v
+	})
+	check(edit)
+	e.lib.add(c.AssetID, alice, "object:"+c.AssetID, 1) // 10 s now, originally 20
+	check(edit)
+	e.lib.trash(film.Shots[0].AssetID)
+	check(domain.VenusEdit{Kind: domain.VenusSetInPoint, Slot: 1, From: new(0.0)})
+	edit.Beat = film.Candidates[0][1].Beat
+	e.lib.set(func() { e.lib.down = true })
+	if _, err := e.store.EditVenusTimeline(ctx, alice, id, film.Revision, edit); !errors.Is(err, domain.ErrPhotosUnavailable) {
+		t.Fatalf("unable to check grant: %v", err)
+	}
+	e.lib.set(func() { e.lib.down = false })
+	e.lib.forget(id)
+	check(edit)
+	kept, err := e.store.VenusTimeline(ctx, alice, id)
+	if err != nil || kept.Revision != film.Revision || kept.CanUndo || !reflect.DeepEqual(kept.Shots, film.Shots) {
+		t.Fatalf("failed edit changed film: %+v, %v", kept, err)
 	}
 }

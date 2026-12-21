@@ -3231,7 +3231,7 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** @description One edit, made on baseRevision, at once (docs/specs/venus.md#镜头操作). A timeline that moved on since, as when another tab changed it, answers timeline_conflict (409) and changes nothing: read it again. A project that is not ready or exported is project_state (409): exporting reads only. An edit the rules do not allow answers edit_refused (422) with the reason to show, such as no candidate left to delete with. */
+        /** @description One edit, made on baseRevision, at once (docs/specs/venus.md#镜头操作). A timeline that moved on since, as when another tab changed it, answers timeline_conflict (409) and changes nothing: read it again. A project that is not ready or exported is project_state (409): exporting reads only. An edit the rules do not allow answers edit_refused (422) with the reason to show. Replacement and in-point edits recheck the project's grant and the source video's identity and duration. If the footage has changed or become unavailable, the edit is refused and the stored revision remains unchanged. */
         post: operations["editVideoCutTimeline"];
         delete?: never;
         options?: never;
@@ -3391,7 +3391,7 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** @description 导出 (M9-1): render the timeline as it is at 1080p; the project is exporting and reads only until it is exported, or ready again with exportFailure. A film rendered takes the place of the last one. Only while ready or exported (project_state, 409); the same requestKey again returns the project (200). An exported project whose film is still kept, made the way films are rendered now, is not rendered again: exported means no edit since its film was made, so it answers the project as it is, still exported with the same film and updatedAt, and the page downloads getVideoCutFilm at once. The sample's film is rendered in advance: its export renders nothing, queues nothing and never makes it exporting; it answers the sample as it is, and the page downloads getVideoCutFilm at once. */
+        /** @description 导出 (M9-1): render the timeline as it is at 1080p; the project is exporting and reads only until it is exported, or ready again with exportFailure. A film rendered takes the place of the last one. Only while ready or exported (project_state, 409). A new request with a stale baseRevision returns timeline_conflict (409) without queueing an export or reusing a film. Replaying an accepted requestKey still returns the current project (200), even after an edit. An exported project whose film is still kept, made the way films are rendered now, is not rendered again: exported means no edit since its film was made, so it answers the project as it is, still exported with the same film and updatedAt, and the page downloads getVideoCutFilm at once. The sample's film is rendered in advance: its export renders nothing, queues nothing and never makes it exporting; it answers the sample as it is, and the page downloads getVideoCutFilm at once. */
         post: operations["exportVideoCutFilm"];
         delete?: never;
         options?: never;
@@ -10007,6 +10007,8 @@ export interface components {
             kind: "replace";
             slot: number;
             beat: string;
+            /** @description Optional explicit in-point in source seconds, applied atomically with the replacement. */
+            from?: number;
             /** @description A search result's hit frame, seconds into its video: the shot is taken around it (PRD 3.1). */
             at?: number;
         } | {
@@ -17399,7 +17401,10 @@ export interface operations {
     };
     listVideoCutCandidates: {
         parameters: {
-            query?: never;
+            query?: {
+                /** @description Recheck source availability, exclude the current video and keep the first candidate per other video before taking six. */
+                distinctAssets?: boolean;
+            };
             header?: never;
             path: {
                 projectId: components["parameters"]["VideoCutProjectID"];
@@ -17421,6 +17426,7 @@ export interface operations {
             };
             404: components["responses"]["ProductError"];
             409: components["responses"]["ProductError"];
+            503: components["responses"]["ProductError"];
         };
     };
     getVideoCutAssistant: {
@@ -17461,6 +17467,11 @@ export interface operations {
                     text: string;
                     slot?: number;
                     conversationId?: components["schemas"]["VideoCutAssistantConversationId"];
+                    /**
+                     * @description Search the selected slot's project directly by keyword, without asking a conversation model. Requires slot. Excludes that slot's video and returns the best hit per other video, at most six.
+                     * @default false
+                     */
+                    distinctAssets?: boolean;
                 };
             };
         };
@@ -17615,6 +17626,8 @@ export interface operations {
             content: {
                 "application/json": {
                     requestKey: components["schemas"]["VideoCutRequestKey"];
+                    /** @description Timeline revision seen by the caller. Omit to export the latest revision. */
+                    baseRevision?: number;
                 };
             };
         };
@@ -17637,7 +17650,10 @@ export interface operations {
     };
     getVideoCutFilm: {
         parameters: {
-            query?: never;
+            query?: {
+                /** @description Optional local download name without extension. Invalid names fall back to the project name. */
+                filename?: string;
+            };
             header?: {
                 Range?: string;
             };
@@ -17651,7 +17667,7 @@ export interface operations {
             /** @description The film */
             200: {
                 headers: {
-                    /** @description attachment, named by the project. */
+                    /** @description attachment, named by filename or the project. */
                     "Content-Disposition"?: string;
                     [name: string]: unknown;
                 };

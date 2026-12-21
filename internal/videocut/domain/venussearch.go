@@ -37,6 +37,10 @@ type VenusSearchInput struct {
 	InFilm  map[string]bool
 	Blocked []string
 	Length  float64
+	// DistinctFrom is the selected asset in the refinement panel. It wants
+	// one result per other video. The assistant still offers individual beats.
+	DistinctFrom string
+	Film         []VenusShot // Source windows excluded when selecting distinct videos.
 	// Windows are all of each video's windows, start and end in seconds,
 	// answered or not: what a beat too short for any is told by.
 	Windows map[string][][2]float64
@@ -173,26 +177,39 @@ func (b SearchBeat) SegmentProbability() float64 {
 // KeepSegment only decides inclusion. Never use this score for ordering.
 func (b SearchBeat) KeepSegment() bool { return b.SegmentProbability() >= 0.3 }
 
-// VenusSearchHits skips in-film and blocked beats, videos of unknown duration
-// and beats that fail KeepSegment. It then puts orientation mismatches last
-// and takes the first VenusSearchMax, so an irrelevant beat never takes the
-// place of a relevant one of the other orientation.
+// VenusSearchHits filters the ranked beats before taking VenusSearchMax.
+// The assistant promotes orientation matches. The refinement panel instead
+// keeps the highest-ranked usable window from each other video.
 func VenusSearchHits(input VenusSearchInput, beats []SearchBeat) VenusSearch {
 	in := input.In
 	var offered []SearchBeat
+	distinct := input.DistinctFrom != ""
+	seen := map[string]bool{input.DistinctFrom: true}
 	// Only relevant beats explain why nothing was offered (决策 3 第 6 条).
 	used, short := false, false
 	for _, b := range beats {
 		if !b.KeepSegment() {
 			continue
 		}
-		switch {
-		case input.InFilm[b.Beat] || slices.Contains(input.Blocked, b.Beat):
+		if input.InFilm[b.Beat] || slices.Contains(input.Blocked, b.Beat) || (distinct && seen[b.Video]) {
 			used = true
-		case venusRound3(in.Videos[b.Video].Duration) <= 0:
+			continue
+		}
+		if venusRound3(in.Videos[b.Video].Duration) <= 0 {
 			short = true
-		default:
-			offered = append(offered, b)
+			continue
+		}
+		if distinct {
+			c := input.searchCandidate(b)
+			if overlapsFootage(VenusShot{AssetID: c.AssetID, From: c.From, To: c.To}, input.Film) {
+				used = true
+				continue
+			}
+			seen[b.Video] = true
+		}
+		offered = append(offered, b)
+		if distinct && len(offered) == VenusSearchMax {
+			break
 		}
 	}
 	if len(offered) == 0 {
@@ -204,28 +221,34 @@ func VenusSearchHits(input VenusSearchInput, beats []SearchBeat) VenusSearch {
 		}
 		return VenusSearch{None: VenusFoundNothing}
 	}
-	slices.SortStableFunc(offered, func(a, b SearchBeat) int {
-		fa, fb := in.fitted(a.Video), in.fitted(b.Video)
-		switch {
-		case fa != fb && fb:
-			return -1
-		case fa != fb:
-			return 1
-		}
-		return 0
-	})
+	if !distinct {
+		slices.SortStableFunc(offered, func(a, b SearchBeat) int {
+			fa, fb := in.fitted(a.Video), in.fitted(b.Video)
+			switch {
+			case fa != fb && fb:
+				return -1
+			case fa != fb:
+				return 1
+			}
+			return 0
+		})
+	}
 	offered = offered[:min(len(offered), VenusSearchMax)]
 	items := make([]VenusCandidate, len(offered))
 	for i, b := range offered {
-		video := in.Videos[b.Video]
-		at := venusRound3(min(max(b.At, 0), video.Duration))
-		length := input.Length
-		if length <= 0 {
-			length = b.End - b.Start
-		}
-		from, to, _ := venusTake(video.Duration, at, length)
-		items[i] = VenusCandidate{Beat: b.Beat, AssetID: b.Video, From: from, To: to, Duration: venusRound3(to - from),
-			Fitted: in.fitted(b.Video), TakenAt: video.TakenAt, At: &at}
+		items[i] = input.searchCandidate(b)
 	}
 	return VenusSearch{Items: items}
+}
+
+func (input VenusSearchInput) searchCandidate(b SearchBeat) VenusCandidate {
+	video := input.In.Videos[b.Video]
+	at := venusRound3(min(max(b.At, 0), video.Duration))
+	length := input.Length
+	if length <= 0 {
+		length = b.End - b.Start
+	}
+	from, to, _ := venusTake(video.Duration, at, length)
+	return VenusCandidate{Beat: b.Beat, AssetID: b.Video, From: from, To: to, Duration: venusRound3(to - from),
+		Fitted: input.In.fitted(b.Video), TakenAt: video.TakenAt, At: &at}
 }

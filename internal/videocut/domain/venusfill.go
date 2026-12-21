@@ -750,6 +750,9 @@ type VenusTimeline struct {
 	// Blocked, one list a slot, are the beats deleted from it, never offered
 	// to it again (PRD 3.1; editing, #884). Absent until a slot has one.
 	Blocked [][]string `json:"blocked,omitempty"`
+	// Refinement is the optional order of replacement suggestions by slot.
+	// Only beat IDs are persisted, never the source vectors.
+	Refinement map[int][]string `json:"refinement,omitempty"`
 }
 
 // VenusTimelineOf is the first revision of a film's timeline, with no

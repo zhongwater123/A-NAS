@@ -3,6 +3,7 @@ package app_test
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"math"
 	"sync"
@@ -404,5 +405,74 @@ func TestTheSampleCannotBeSearchedYet(t *testing.T) {
 	// Searching still works for the member's own projects.
 	if !e.store.AssistantStatus(t.Context()).Search {
 		t.Fatal("the sample turned searching off")
+	}
+}
+
+func TestSearchVenusCandidates(t *testing.T) {
+	e := newSearchEnv(t)
+	ctx := t.Context()
+	timeline, err := e.store.VenusTimeline(ctx, "user:alice", e.project)
+	if err != nil {
+		t.Fatal(err)
+	}
+	e.search.set(hot(e.assets, 4), nil)
+	if _, err := e.store.SearchVenusCandidates(ctx, "user:bob", e.project, "鲸鱼", new(2)); !errors.Is(err, domain.ErrNotFound) {
+		t.Fatalf("not the owner: %v", err)
+	}
+	if _, err := e.store.SearchVenusCandidates(ctx, "user:alice", e.project, "鲸鱼", nil); !errors.Is(err, domain.ErrInvalid) {
+		t.Fatalf("no slot: %v", err)
+	}
+	// Occupy the other video's matching window under another beat ID.
+	e.film(func(film *domain.VenusTimeline) {
+		for _, asset := range e.assets {
+			if asset != film.Shots[1].AssetID {
+				film.Shots[0].AssetID = asset
+				film.Shots[0].From, film.Shots[0].To = 8, 10
+			}
+		}
+	})
+	unusable, err := e.store.SearchVenusCandidates(ctx, "user:alice", e.project, "鲸鱼", new(2))
+	if err != nil || unusable.Kind != domain.AssistantNoneFound {
+		t.Fatalf("overlap: %+v, %v", unusable, err)
+	}
+	// Free the other asset's windows for replacement.
+	e.film(func(film *domain.VenusTimeline) {
+		for i := range film.Shots {
+			film.Shots[i].AssetID = timeline.Shots[1].AssetID
+		}
+	})
+	reply, err := e.store.SearchVenusCandidates(ctx, "user:alice", e.project, "鲸鱼", new(2))
+	if err != nil || reply.Kind != domain.AssistantResults || reply.Group == nil || len(reply.Group.Items) != 1 {
+		t.Fatalf("search: %+v, %v", reply, err)
+	}
+	first := reply.Group.Items[0]
+	if first.AssetID == timeline.Shots[1].AssetID || e.store.Count(t, "SELECT result_count FROM assistant_messages WHERE id = ?", reply.ID) != 1 {
+		t.Fatalf("unexpected hit or record: %+v", reply)
+	}
+	edit := domain.VenusEdit{Kind: domain.VenusReplace, Slot: 2, Beat: first.Beat, At: first.At, From: &first.From}
+	// A stale hit can remain in the browser after the source duration changes.
+	e.lib.set(func() {
+		v := e.lib.videos[first.AssetID]
+		v.seconds = 3
+		e.lib.videos[first.AssetID] = v
+	})
+	if _, err := e.store.EditVenusTimeline(ctx, alice, e.project, timeline.Revision, edit); !errors.Is(err, domain.ErrEditRefused) {
+		t.Fatalf("expired hit accepted: %v", err)
+	}
+	refreshed, err := e.store.SearchVenusCandidates(ctx, alice, e.project, "鲸鱼", new(2))
+	if err != nil || refreshed.Kind != domain.AssistantNoneFound {
+		t.Fatalf("stale hit returned again: %+v, %v", refreshed, err)
+	}
+	e.lib.set(func() {
+		v := e.lib.videos[first.AssetID]
+		v.seconds = 10
+		e.lib.videos[first.AssetID] = v
+	})
+	edited, err := e.store.EditVenusTimeline(ctx, "user:alice", e.project, timeline.Revision, edit)
+	if err != nil || edited.Shots[1].AssetID != first.AssetID || edited.Shots[1].From != first.From {
+		t.Fatalf("replace: %+v, %v", edited, err)
+	}
+	if _, err := e.store.EditVenusTimeline(ctx, "user:alice", e.project, timeline.Revision, edit); !errors.Is(err, domain.ErrTimelineConflict) {
+		t.Fatalf("stale replacement: %v", err)
 	}
 }

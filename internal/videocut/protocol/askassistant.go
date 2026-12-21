@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
 	"log/slog"
 	"maps"
 	"net/http"
@@ -114,6 +115,20 @@ func AskAssistant(asker AssistantAsker, next http.Handler, logger *slog.Logger) 
 		}
 		if request.Conversation != "" && !conversationPattern.MatchString(request.Conversation) {
 			httpjson.WriteError(w, http.StatusBadRequest, "validation_failed", "the request is not valid")
+			return
+		}
+		// A keyword search belongs to VideoCut. Pass on only the validated
+		// body and the signed-in user, as when no model is attached.
+		if request.DistinctAssets {
+			body, err := json.Marshal(request)
+			if err != nil {
+				httpjson.WriteError(w, http.StatusInternalServerError, "internal", "cannot encode search")
+				return
+			}
+			forward := r.WithContext(ctx)
+			forward.Body = io.NopCloser(bytes.NewReader(body))
+			forward.ContentLength = int64(len(body))
+			next.ServeHTTP(w, forward)
 			return
 		}
 		status, body := internalCall(ctx, next, "/assistant/rounds",

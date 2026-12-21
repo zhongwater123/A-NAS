@@ -507,3 +507,38 @@ func TestWhatCannotBeExported(t *testing.T) {
 		t.Fatalf("without the Worker: %v", err)
 	}
 }
+
+func TestExportVenusAtRevision(t *testing.T) {
+	e := newExportEnv(t)
+	ctx := t.Context()
+	id := e.ready("pinned").ID
+	ask := func(key string, revision int) (domain.VenusProject, error) {
+		return e.store.ExportVenusAtRevision(ctx, alice, id, key, &revision)
+	}
+	if _, err := ask("invalid", 0); !errors.Is(err, domain.ErrInvalid) {
+		t.Fatalf("invalid base: %v", err)
+	}
+	e.change(id)
+	if _, err := ask("render", 1); !errors.Is(err, domain.ErrTimelineConflict) || e.store.ExportOnce(ctx) {
+		t.Fatalf("stale request queued: %v", err)
+	}
+	// A refusal does not consume the request key.
+	if got, err := ask("render", 2); err != nil || got.State != domain.VenusExporting || !e.store.ExportOnce(ctx) {
+		t.Fatalf("current request: %s, %v", got.State, err)
+	}
+	if _, err := ask("reuse", 1); !errors.Is(err, domain.ErrTimelineConflict) {
+		t.Fatalf("stale request reused the new film: %v", err)
+	}
+	if got, err := ask("reuse", 2); err != nil || got.State != domain.VenusExported || e.store.ExportOnce(ctx) {
+		t.Fatalf("cache: %s, %v", got.State, err)
+	}
+	e.change(id)
+	for _, key := range []string{"render", "reuse"} {
+		if got, err := ask(key, 2); err != nil || got.State != domain.VenusReady || e.store.ExportOnce(ctx) {
+			t.Fatalf("replay %s: %s, %v", key, got.State, err)
+		}
+	}
+	if got := e.export(id, "legacy"); got.State != domain.VenusExporting {
+		t.Fatalf("legacy export: %s", got.State)
+	}
+}

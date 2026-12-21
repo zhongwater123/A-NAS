@@ -119,12 +119,12 @@ func (s *Store) sampleTimelineAnswer() (domain.VenusTimelineAnswer, error) {
 
 // sampleCandidates are the sample's slot's candidates, kept with its
 // timeline: shown greyed, as none can be put in (12-02 决定第 2 条).
-func (s *Store) sampleCandidates(slot int) (domain.VenusCandidatesAnswer, error) {
+func (s *Store) sampleCandidates(slot int, distinctAssets bool) (domain.VenusCandidatesAnswer, error) {
 	timeline, err := s.sampleTimeline()
 	if err != nil {
 		return domain.VenusCandidatesAnswer{}, err
 	}
-	return timeline.CandidatesAnswer(slot)
+	return timeline.CandidatesAnswer(slot, distinctAssets)
 }
 
 // sampleVideos are the sample's videos: ErrNotFound when it is not

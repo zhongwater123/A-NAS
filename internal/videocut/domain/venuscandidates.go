@@ -291,11 +291,7 @@ func (c *VenusCandidates) alike(beat string) []string {
 		if !ok || clip.beat == beat || len(u) != len(of) {
 			continue
 		}
-		dot := 0.0
-		for i := range u {
-			dot += u[i] * of[i]
-		}
-		all = append(all, scored{clip.beat, dot, clip.order})
+		all = append(all, scored{clip.beat, dot(of, u), clip.order})
 	}
 	slices.SortFunc(all, func(a, b scored) int { return cmp.Or(cmp.Compare(b.score, a.score), cmp.Compare(a.order, b.order)) })
 	out := make([]string, len(all))
@@ -341,4 +337,67 @@ func VenusMean(vectors []float32, dimensions int) []float32 {
 		mean[d] = float32(sum[d] / float64(n))
 	}
 	return mean
+}
+
+// dot is the cosine similarity of two unit vectors of the same dimension.
+func dot(a, b []float64) float64 {
+	score := 0.0
+	for i := range a {
+		score += a[i] * b[i]
+	}
+	return score
+}
+
+// RefinementShots is the applied shot followed by a bounded pool of
+// eligible alternatives. A succession of search replacements may have
+// returned more former shots than the generation pool originally held.
+func (t *VenusTimeline) RefinementShots(slot int) []VenusShot {
+	current := t.Shots[slot-1]
+	list := []VenusShot{current}
+	for _, c := range t.offered(slot - 1) {
+		if c.AssetID != current.AssetID {
+			list = append(list, c)
+		}
+		if len(list) == VenusCandidatesKept+1 {
+			break
+		}
+	}
+	return list
+}
+
+// RefinementOrder ranks the replacement pool by visual similarity to the
+// applied footage. Within one hundredth prefer natural speed, then footage
+// not used in this revision. Keep the original order for remaining ties.
+func (t *VenusTimeline) RefinementOrder(shots []VenusShot, means map[string][]float32) []string {
+	base := unitOf(means[shots[0].Beat])
+	if base == nil {
+		return nil
+	}
+	used := map[string]bool{}
+	for _, s := range t.Shots {
+		used[s.AssetID] = true
+	}
+	type rank struct{ similarity, normal, fresh int }
+	scores := map[string]rank{}
+	var order []string
+	for _, c := range shots[1:] {
+		u := unitOf(means[c.Beat])
+		if len(u) != len(base) {
+			continue
+		}
+		r := rank{similarity: int(math.Round(dot(base, u) * 100))}
+		if c.Speed == 1 {
+			r.normal = 1
+		}
+		if !used[c.AssetID] {
+			r.fresh = 1
+		}
+		scores[c.Beat] = r
+		order = append(order, c.Beat)
+	}
+	slices.SortStableFunc(order, func(a, b string) int {
+		x, y := scores[a], scores[b]
+		return cmp.Or(y.similarity-x.similarity, y.normal-x.normal, y.fresh-x.fresh)
+	})
+	return order
 }

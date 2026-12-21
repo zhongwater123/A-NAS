@@ -23,7 +23,7 @@ func (h *handler) venusCandidates(w http.ResponseWriter, r *http.Request, user a
 		httpjson.WriteError(w, http.StatusNotFound, "not_found", "resource not found")
 		return
 	}
-	candidates, err := h.store.VenusCandidates(r.Context(), user.ID, id, slot)
+	candidates, err := h.store.VenusCandidates(r.Context(), user.ID, id, slot, r.URL.Query().Get("distinctAssets") == "true")
 	if err != nil {
 		h.failEdit(w, r, err)
 		return

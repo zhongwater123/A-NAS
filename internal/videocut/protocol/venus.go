@@ -4,6 +4,9 @@ import (
 	"mime"
 	"net/http"
 	"strconv"
+	"strings"
+	"unicode"
+	"unicode/utf8"
 
 	"github.com/zhongwater123/A-NAS/internal/accounts"
 	"github.com/zhongwater123/A-NAS/internal/httpjson"
@@ -241,13 +244,27 @@ func (h *handler) venusTimeline(w http.ResponseWriter, r *http.Request, user acc
 func (h *handler) exportVenus(w http.ResponseWriter, r *http.Request, user accounts.User) {
 	id := r.PathValue("projectID")
 	var request struct {
-		RequestKey string `json:"requestKey"`
+		BaseRevision *int   `json:"baseRevision,omitempty"`
+		RequestKey   string `json:"requestKey"`
 	}
 	if !httpjson.Read(w, r, maxVenusBytes, &request) {
 		return
 	}
-	project, err := h.store.ExportVenus(r.Context(), user.ID, id, request.RequestKey)
-	h.answerVenus(w, r, project, err)
+	project, err := h.store.ExportVenusAtRevision(r.Context(), user.ID, id, request.RequestKey, request.BaseRevision)
+	if err != nil {
+		h.failEdit(w, r, err)
+		return
+	}
+	httpjson.Write(w, http.StatusOK, project)
+}
+
+// Only the response header changes. Never use a download name as a path.
+func filmDownloadName(requested, fallback string) string {
+	name := strings.TrimSpace(requested)
+	if name == "" || utf8.RuneCountInString(name) > 128 || !utf8.ValidString(name) || strings.ContainsAny(name, "/\\:*?\"<>|") || strings.IndexFunc(name, unicode.IsControl) >= 0 {
+		name = fallback
+	}
+	return name + ".mp4"
 }
 
 // venusFilm is the film the last export made, to download as 作品名.mp4
@@ -268,7 +285,7 @@ func (h *handler) venusFilm(w http.ResponseWriter, r *http.Request, user account
 	w.Header().Set("Content-Type", "video/mp4")
 	// The name may be Chinese: FormatMediaType gives it as filename* (RFC
 	// 2231), which browsers read.
-	w.Header().Set("Content-Disposition", mime.FormatMediaType("attachment", map[string]string{"filename": film.Name + ".mp4"}))
+	w.Header().Set("Content-Disposition", mime.FormatMediaType("attachment", map[string]string{"filename": filmDownloadName(r.URL.Query().Get("filename"), film.Name)}))
 	// Another export puts another film under the same address.
 	w.Header().Set("Cache-Control", "private, no-cache")
 	w.Header().Set("X-Content-Type-Options", "nosniff")

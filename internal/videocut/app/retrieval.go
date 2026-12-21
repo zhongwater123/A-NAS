@@ -77,6 +77,9 @@ func (s *Store) retrieve(ctx context.Context, grant, query string, input domain.
 		if !ok || (v.ObjectID != "" && assets[i].ObjectID != v.ObjectID) {
 			continue
 		}
+		if input.DistinctFrom != "" && !sameSourceDuration(assets[i].Duration, v.Duration) {
+			continue
+		}
 		shown[v.AssetID] = true
 		// Windows still being made, or failed, give no visual score.
 		if !allDone(assets[i].Windows) {
