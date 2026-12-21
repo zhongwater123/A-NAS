@@ -41,7 +41,7 @@ Web 文件菜单 / 分享桌面应用
 
 ## 持久状态与并发
 
-每个分享以一个 JSON 文档写入 SQLite `share_documents`。参与者、固定条目、各私聊、请求幂等键、通知事件和保存任务在同一条记录中原子提交，消息不会独立于通知落库。文件内容按服务生成的分享/条目 ID 放在 `content/`；API 不暴露宿主机路径。
+每个分享以一个 JSON 文档写入 SQLite `share_documents`。参与者、固定条目、各私聊、请求幂等键、通知事件和保存任务在同一条记录中原子提交，消息不会独立于通知落库。例外是保存任务逐项发布的进度：每发布一项只在 `share_save_progress` 追加一行，下次写这份文档时并入并在同一事务中删掉，启动时按发布顺序回放；否则保存 n 个文件要把整份文档写 n 次，写盘量随 n² 增长。文件内容按服务生成的分享/条目 ID 放在 `content/`；API 不暴露宿主机路径。
 
 一个分享的接收者共用不可修改的内容副本，但只能读取自己的讨论与状态。管理员不获得旁路。原始会话只随正在执行的请求和任务保留在内存中，不持久化；退出或禁用后新的读取、消息与保存提交会拒绝。
 
@@ -96,5 +96,5 @@ Web 文件菜单 / 分享桌面应用
 ## 关联
 
 - [产品规格](../specs/member-sharing.md)、[ADR 0023](../adr/0023-isolate-member-share-copies-in-a-dedicated-service.md)、[当前状态](../status/CURRENT.md)
-- [领域与测试](../../internal/shares/shares_test.go)、[文件桥集成测试](../../internal/sharefiles/integration_linux_test.go)、[产品完整流程](../../cmd/anas-api/shares_test.go)
+- [领域与测试](../../internal/shares/shares_test.go)、[保存进度](../../internal/shares/save_progress_test.go)、[文件桥集成测试](../../internal/sharefiles/integration_linux_test.go)、[产品完整流程](../../cmd/anas-api/shares_test.go)
 - [服务入口](../../cmd/anas-api/shares.go)、[分享 API](../../internal/sharesapi/handler.go)、[接口契约](../../api/openapi.yaml)、[服务单元](../../deploy/systemd/system/anas-shares.service)
