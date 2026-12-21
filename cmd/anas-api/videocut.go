@@ -15,6 +15,7 @@ import (
 	"github.com/zhongwater123/A-NAS/internal/photosapi"
 	"github.com/zhongwater123/A-NAS/internal/sessionlookup"
 	"github.com/zhongwater123/A-NAS/internal/videocut"
+	"github.com/zhongwater123/A-NAS/internal/videocut/protocol"
 )
 
 const videoCutServiceCommand = "videocut-service"
@@ -54,7 +55,7 @@ func runVideoCutService(logger *slog.Logger) error {
 // of the photo library in this process (videocut.Local). Deleted accounts
 // leave the VideoCut store whatever the switch: the service runs either
 // way, and rows from a time it was on must not stay.
-func configuredVideoCut(ctx context.Context, config Config, grants videocut.Grants, media videocut.Media, logger *slog.Logger) (http.Handler, func(context.Context, string) error, func(), error) {
+func configuredVideoCut(ctx context.Context, config Config, grants videocut.Grants, media videocut.Media, trial *protocol.TrialPlanning, logger *slog.Logger) (http.Handler, func(context.Context, string) error, func(), error) {
 	if config.Live() {
 		remove := func(ctx context.Context, userID string) error {
 			_, err := accountremoval.Request(ctx, config.VideoCutSocket, userID)
@@ -71,6 +72,6 @@ func configuredVideoCut(ctx context.Context, config Config, grants videocut.Gran
 	}
 	// Development has no music analysis or compute Worker of its own unless
 	// their sockets are given; songs wait for them.
-	return videocut.Local(ctx, root, videocut.LocalConfig{Grants: grants, Media: media, MusicSocket: config.VideoCutMusicSocket,
+	return videocut.Local(ctx, root, videocut.LocalConfig{Trial: trial, Grants: grants, Media: media, MusicSocket: config.VideoCutMusicSocket,
 		ComputeSocket: config.VideoCutComputeSocket, PlanAnswers: config.VideoCutPlanAnswers, Release: version, Serve: config.VideoCutEnabled, Logger: logger})
 }

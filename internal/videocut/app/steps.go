@@ -985,11 +985,16 @@ func (s *Store) accepted(ctx context.Context, jobID string, plan int, step, cata
 	return json.RawMessage(answer), err == nil, err
 }
 
-func (s *Store) plan(ctx context.Context, run *jobRun, step string, ask func(context.Context, domain.PlanInput) (json.RawMessage, error)) (any, error) {
+func (s *Store) plan(ctx context.Context, run *jobRun, step string, ask func(Planner, context.Context, domain.PlanInput) (json.RawMessage, error)) (any, error) {
 	if answer, ok, err := s.accepted(ctx, run.id, run.plan, step, run.keys["catalog"]); err != nil || ok {
 		return answer, err
 	}
-	answer, err := ask(ctx, s.planInput(run, step))
+	// Development can finish analysis without a VNAS instance. Previously
+	// accepted answers remain usable while the planner is unavailable.
+	if s.planner == nil {
+		return nil, &stepWait{reason: WaitVNAS, delay: waitPoll, detail: DetailVNASOff}
+	}
+	answer, err := ask(s.planner, ctx, s.planInput(run, step))
 	switch {
 	case errors.Is(err, domain.ErrPlanPending):
 		return nil, &stepWait{reason: WaitVNAS, delay: waitPoll, detail: planDetail(err)}
@@ -1011,11 +1016,11 @@ func (s *Store) plan(ctx context.Context, run *jobRun, step string, ask func(con
 }
 
 func (s *Store) pick(ctx context.Context, run *jobRun) (any, error) {
-	return s.plan(ctx, run, StepOutline, s.planner.Pick)
+	return s.plan(ctx, run, StepOutline, Planner.Pick)
 }
 
 func (s *Store) shots(ctx context.Context, run *jobRun) (any, error) {
-	return s.plan(ctx, run, StepShots, s.planner.Shots)
+	return s.plan(ctx, run, StepShots, Planner.Shots)
 }
 
 // pins are an edit's slots with their beats (#596), nil for a job that

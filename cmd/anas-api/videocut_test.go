@@ -37,7 +37,7 @@ func TestDeletedAccountsLeaveTheVideoCutStoreWhateverTheSwitch(t *testing.T) {
 	t.Cleanup(func() { _ = server.Close() })
 
 	for _, enabled := range []bool{false, true} {
-		api, remove, closeVideoCut, err := configuredVideoCut(t.Context(), Config{Mode: ModeAgent, VideoCutEnabled: enabled, VideoCutSocket: socket}, nil, nil, nil)
+		api, remove, closeVideoCut, err := configuredVideoCut(t.Context(), Config{Mode: ModeAgent, VideoCutEnabled: enabled, VideoCutSocket: socket}, nil, nil, nil, nil)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -55,7 +55,7 @@ func TestDeletedAccountsLeaveTheVideoCutStoreWhateverTheSwitch(t *testing.T) {
 
 	// Development keeps the store in this process, switched off or on.
 	for _, enabled := range []bool{false, true} {
-		api, remove, closeVideoCut, err := configuredVideoCut(t.Context(), Config{VideoCutEnabled: enabled, DataMount: dir}, idleGrants{}, nil, nil)
+		api, remove, closeVideoCut, err := configuredVideoCut(t.Context(), Config{VideoCutEnabled: enabled, DataMount: dir}, idleGrants{}, nil, nil, nil)
 		if err != nil {
 			t.Fatal(err)
 		}

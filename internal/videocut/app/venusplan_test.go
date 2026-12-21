@@ -344,3 +344,14 @@ func TestAStarredVideosCardsStayInTheCatalog(t *testing.T) {
 		t.Fatalf("the catalog's videos: %s", got)
 	}
 }
+
+func TestVenusWaitsWithoutAPlanner(t *testing.T) {
+	e := newVenusJobEnvWith(t, nil, &compute{})
+	project := e.generating("k", "a.mov", "b.mov")
+	e.sweepAfter(time.Second)
+	e.store.RunOnce(t.Context())
+	job, state := e.venusJob(project.ID)
+	if state != app.JobWaiting || e.store.Text(t, "SELECT wait_reason FROM jobs WHERE id = ?", job) != app.WaitVNAS {
+		t.Fatalf("job %s: expected to wait for VNAS, got %s", job, state)
+	}
+}
