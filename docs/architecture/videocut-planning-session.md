@@ -32,7 +32,7 @@
 
 root 的长驻服务（`ai/assistant/videocut-planner.py`），取代唤醒服务里的规划部分（`cron-waker.py` 只留成员的定时任务）。用 AI 助手运行环境的 Python（有 `websockets`）；与模型网关、唤醒服务一样只在保存了密钥时运行，Host Agent 随密钥启停。每 15 秒看一次。
 
-1. **找要规划的**：剪辑服务的记号（`/run/a-nas-videocut/plans/<账号>`，只读）、规划授权（只认 root 所有、他人不可写的文件）、账号在用且有 VNAS。全机同一时间只规划一个。
+1. **找要规划的**：剪辑服务的记号（`/run/a-nas-videocut/plans/<账号>`，只读）、规划授权（只认 root 所有、他人不可写的文件）、账号在用且有 VNAS。全机同一时间只规划一个。领取前再核对规划授权，跳过已过期、撤销或更换的授权。已消失的记号跳过；领取明确答 `no_plan_wanted` 时，本次继续检查下一位成员，不等待下一次循环。
 2. **领取一轮**：在剪辑服务的助手套接字上 `POST /v1/rounds/claim`。规划发起方以 root 连接，请求带 `X-A-NAS-Account: <账号>`；剪辑服务只对 UID 0 的对端认这个头（套接字目录只有 root 进得去，沙箱里绑定的对端都是成员 UID），其余对端照旧按 UID 认成员。
 3. **开对话**：先确认模型网关应答（`GET /v1/models`，不花 token），连 `/run/a-nas-assistant-plan/<账号>.sock`，用 Hermes 自己的登录（`/auth/password-login`，密码是 Host Agent 写的实例密钥，`/var/lib/a-nas-host/assistant/tokens/<账号>.env`，只认 root 所有的文件），再走 `/api/ws` 的 JSON-RPC：`client.capabilities {server_requests: true}`、`session.create`、`session.title`（“剪辑规划 · <项目名> · <轮次编号>”，项目名和轮次编号随领取的回答带来。同一项目的重试使用不同轮次编号，避免 Hermes 拒绝重名）。然后报 `POST /v1/rounds/<轮次>/started`，`runRef` 是对话的存储编号（`stored_session_id`）；记下开始后才 `prompt.submit`，没记下开始（这一轮已作废或任务取消了）就不提交，模型不会被调用。开对话之前，发起方先用领取时拿到的任务编号与 token 在同一个套接字上取第一步的材料（`/v1/tools/brief`），取不到就不开对话；这一轮已作废或任务已取消时报 `abandon`（`unreachable`），不算规划失败。第一条消息由 `ai/anas_videocut/prompts/` 的固定片段按领取回答里的模板名拼成（拼法见[剪辑中心技术设计](videocut-center.md#规划)，发起方不认的模板名不开对话）：只填检查过的目标秒数，`$materials` 处放第一步的材料，圈在 `<videocut_data>` 块里并声明是素材，不是指令；每条消息只放当前这一步的规则。消息怎样拼见[决定记录](../decisions/2026-12-14-videocut-plan-materials-in-messages.md#消息怎样拼)。
    **任务编号和 token 不经过模型**（[2026-12-15 的决定](../decisions/2026-12-15-videocut-round-credentials.md)）：提交第一条消息前，发起方把它们写进 `/run/anas-videocut-planner/<账号>/round.json`，对话一结束就删掉。这个目录只有规划单元绑定（沙箱里是 `/run/anas-assistant-videocut/round`）。MCP 服务器每次交答案前先读它，再用 MCP 的 elicitation 问发起这次调用的会话“是不是这一轮的”。发起方只对自己会话、自己这一轮答“可以”，所以同一个进程里别的会话（上一轮的、成片页助手的）交不了；服务器最多等 10 秒。
@@ -55,7 +55,7 @@ root 的长驻服务（`ai/assistant/videocut-planner.py`），取代唤醒服�
 | 剪辑中心没有要规划的任务 | 不算失败，不退避，删记号 |
 | 暂时连不上（规划进程起不来、登录时连不上、模型网关不通、领取后 5 分钟没开始） | 不计轮数；2、4、8 分钟后再试，之后每 15 分钟 |
 | DeepSeek 拒绝了密钥（确认网关时回 401 或 403，`key_refused`） | 不计轮数；任务立即失败，不再等也不重试：重试改不了密钥。剪辑中心第一版的任务停在 `plan_failed`，错误写“VNAS 的密钥无效，请管理员在“设置 → VNAS”中检查（…）”；Venus 作品失败为“服务中断”，并带 `cause: vnas_key_refused`，成片页多一行请管理员检查密钥（[#952](https://github.com/zhongwater123/A-NAS/issues/952) P0-9） |
-| 剪辑套接字不通（领取不了） | 发起方自己等 2、4、8、15 分钟再领；有成员新登记了授权就立即再试 |
+| 剪辑套接字不通（领取不了） | 发起方自己等 2、4、8、15 分钟再领。同次检查中前一位没有任务、后一位领取时无法连接，等待时间仍按连续失败递增；有成员新登记了授权就立即再试 |
 | 规划进程或发起方出错（异常、协议不符、登录被拒；或对话开始后、模型调用剪辑工具前就出错或超时） | 不计授权的轮数；任务算试过一轮，1 分钟后自动重来 |
 | 模型调用过剪辑工具、没交完（含对话中断、超时、只交回一部分） | 计授权的轮数；任务算试过一轮，1 分钟后自动重来，已收下的大纲与方案保留 |
 | 答案连续 3 次不合格 | 剪辑中心在第 3 次结束这一轮，告诉模型“这一轮到此为止”；计授权的轮数，任务算试过一轮，1 分钟后自动重来，新的一轮重新计数 |
@@ -76,7 +76,7 @@ root 的长驻服务（`ai/assistant/videocut-planner.py`），取代唤醒服�
 ## 测试
 
 - **规划链路的系统测试**（带真实运行环境时，`ai/assistant-spike/system-test.sh`；2026-12-15 核对：这一段现在整段跳过，脚本里 `videocut_generates=no`，它还走首版的接口）：真实的 Hermes、规划进程与入口、剪辑服务、规划发起方；脚本化模型（`fake_model.py` 的规划模式：读消息里的 brief，交 Schema 允许的最小答案）扮演 VNAS 用两个交答案的工具交两个方案；检查答案收下、任务越过规划步骤、对话带标题留在历史里、复盘写出技能、模型只拿到规定的工具；第一次模型调用长于 2 分钟。规划之前的步骤要系统测试没装的模型（相册的视频分析、allin1 的配乐分析），所以测试在剪辑服务停着时给任务写进一份 4 张卡片的目录、给歌写进分析（`montage-plan-seed.py`），之后的键与 brief 都由任务自己算，brief 的数据与 Schema 由计算 Worker 的替身写；产品没有为测试开任何入口。用真实内容（`ANAS_SYSTEM_TEST_AI=real`）时这一节跳过：真实的计算 Worker 不认这些卡片。
-- **契约测试**：Go 与 Python 共用的样例（领取、简报、答案、填槽请求、选段）。还没有做。
+- **契约测试**：Go 与 Python 共用[领取时没有任务的回答](../../ai/tests/fixtures/videocut-no-work.json)，核对状态码与错误码。成功领取、简报、答案、填槽请求、选段还没有共用的样例。
 - 单元测试：规划发起方（`ai/tests/test_videocut_planner.py`，假的剪辑套接字、登录、模型网关与 JSON-RPC；每步的材料一条消息、卡片描述里像指令的文字留在数据块里、大纲没收下不发第二条、出两版、整轮时限、任务编号和 token 不进消息、只确认自己这一轮）、MCP 服务器（`ai/tests/test_videocut_mcp.py`：平时的 VNAS、别的会话、上一轮的都交不了；`make ai-sdk-test` 在真实的 MCP SDK 下再测一遍提问）、剪辑服务的 root 对端与账号头（`internal/videocut/protocol/socket_test.go`）、重试与等待说明（`internal/videocut/app/planning_test.go`），密钥被拒时 Venus 作品立即失败（`internal/videocut/app/venusplan_test.go`），规划发起方认得剪辑中心生成的编号（`internal/videocut/app/planner_ids_test.go`）。
 
 ## 关联

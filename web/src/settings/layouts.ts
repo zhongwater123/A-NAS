@@ -92,11 +92,3 @@ export function remainingSeconds(first: ProgressSample, now: number, conversion:
   if (conversion.state !== "running" || elapsed < 15 || moved <= 0) return undefined;
   return (conversion.totalBytes - conversion.convertedBytes) / (moved / elapsed);
 }
-
-export function formatRemaining(seconds: number): string {
-  const minutes = Math.max(1, Math.ceil(seconds / 60));
-  if (minutes < 60) return `约 ${minutes} 分钟`;
-  const hours = Math.floor(minutes / 60);
-  const rest = minutes % 60;
-  return rest ? `约 ${hours} 小时 ${rest} 分钟` : `约 ${hours} 小时`;
-}

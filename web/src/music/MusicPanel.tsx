@@ -1,3 +1,4 @@
+import { QueryClient, useQuery } from "@tanstack/react-query";
 import { ArrowLeft, CircleAlert } from "lucide-react";
 import {
   KeyboardEvent,
@@ -15,6 +16,7 @@ import { formatBytes } from "../lib/bytes";
 import { spaceLabel } from "../lib/spaces";
 import { useDialogs, useToasts } from "../ui/feedback";
 import { useStoredState } from "../ui/useStoredState";
+import { useWindowShown } from "../ui/useWindowShown";
 import {
   addToPlaylist,
   clearRecent,
@@ -22,16 +24,13 @@ import {
   deletePlaylist,
   type Favorite,
   getMusicStatus,
-  listFavorites,
-  listPlaylists,
-  listRecent,
-  listSources,
-  listTracks,
   type MusicLibrary,
   type MusicSources,
   type MusicStatus,
   type Playlist,
   type Play as PlayRecord,
+  readMusicWindow,
+  readTracks,
   recordPlay,
   scanMusic,
   setFavorite,
@@ -136,7 +135,17 @@ export function MusicPanel({ userId, onOpenFiles }: Props) {
   const [recent, setRecent] = useState<PlayRecord[]>([]);
   const [playlists, setPlaylists] = useState<Playlist[]>([]);
   const [sources, setSourcesState] = useState<MusicSources>();
-  const [failure, setFailure] = useState("");
+  const [loadFailure, setLoadFailure] = useState("");
+  const [loadAttempt, setLoadAttempt] = useState(0);
+  const [scanStartFailed, setScanStartFailed] = useState(false);
+  const catalogScope = useRef(0);
+  const [previousSourceVersion, setPreviousSourceVersion] = useState<number>();
+  useLayoutEffect(
+    () => () => {
+      catalogScope.current += 1;
+    },
+    [userId],
+  );
   const [history, setHistory] = useState<Place[]>([{ kind: "songs" }]);
   const place = history[history.length - 1];
   const [query, setQuery] = useState("");
@@ -161,66 +170,119 @@ export function MusicPanel({ userId, onOpenFiles }: Props) {
   const searchRef = useRef<HTMLInputElement>(null);
   const index = useMemo(() => buildIndex(library?.items ?? []), [library]);
 
-  // Load everything once, then bring the library up to date in the background.
+  const startScan = useCallback(
+    (signal?: AbortSignal) => {
+      const scope = catalogScope.current;
+      void scanMusic().then(
+        (started) => {
+          if (signal?.aborted || scope !== catalogScope.current) return;
+          setScanStartFailed(false);
+          setStatus(started);
+        },
+        (caught: unknown) => {
+          if (signal?.aborted || scope !== catalogScope.current) return;
+          setScanStartFailed(true);
+          toast({ tone: "error", text: messageOf(caught) });
+        },
+      );
+    },
+    [toast],
+  );
+  const rescan = useCallback(() => startScan(), [startScan]);
+
+  // Reading the indexed library and starting a background scan are separate:
+  // a scan that did not start must not hide songs we can already play.
   useEffect(() => {
-    let live = true;
-    (async () => {
-      try {
-        const [tracks, favoriteItems, plays, lists, folders] = await Promise.all([
-          listTracks(),
-          listFavorites(),
-          listRecent(),
-          listPlaylists(),
-          listSources(),
-        ]);
-        if (!live) return;
+    const controller = new AbortController();
+    const { signal } = controller;
+    void readMusicWindow(signal).then(
+      ([tracks, favoriteItems, plays, lists, folders]) => {
+        if (signal.aborted) return;
         setLibrary(tracks);
         setFavorites(favoriteItems);
         setRecent(plays);
         setPlaylists(lists);
         setSourcesState(folders);
-        const started = await scanMusic();
-        if (live) setStatus(started);
-      } catch (caught) {
-        if (live) setFailure(messageOf(caught));
-      }
-    })();
-    return () => {
-      live = false;
-    };
-  }, []);
+        startScan(signal);
+      },
+      (caught: unknown) => {
+        if (signal.aborted) return;
+        controller.abort();
+        setLoadFailure(messageOf(caught));
+      },
+    );
+    return () => controller.abort();
+  }, [loadAttempt, startScan]);
 
   const scanning = status?.scan.state === "scanning";
+  const shown = useWindowShown(appRef);
+  const [client] = useState(() => new QueryClient({ defaultOptions: { queries: { retry: false, gcTime: 0 } } }));
   useEffect(() => {
-    if (!scanning) return;
-    let live = true;
-    const timer = window.setInterval(() => {
-      getMusicStatus().then(
-        (next) => {
-          if (live) setStatus(next);
-        },
-        () => undefined,
-      );
-    }, statusPoll);
-    return () => {
-      live = false;
-      window.clearInterval(timer);
-    };
-  }, [scanning]);
-  const lastReload = useRef(0);
-  useEffect(() => {
-    if (!status || !library || status.version === library.version) return;
-    const wait = scanning ? Math.max(0, reloadInterval - (Date.now() - lastReload.current)) : 0;
-    const timer = window.setTimeout(() => {
-      lastReload.current = Date.now();
-      listTracks().then(setLibrary, () => undefined);
-    }, wait);
-    return () => window.clearTimeout(timer);
-  }, [status, library, scanning]);
+    client.mount();
+    return () => client.unmount();
+  }, [client]);
 
-  const rescan = useCallback(() => {
-    scanMusic().then(setStatus, (caught: unknown) => toast({ tone: "error", text: messageOf(caught) }));
-  }, [toast]);
+  const polling = shown && scanning;
+  useQuery(
+    {
+      queryKey: ["music", "status", userId, sources, polling],
+      enabled: polling,
+      initialData: null,
+      staleTime: Infinity,
+      refetchInterval: statusPoll,
+      queryFn: async ({ signal }) => {
+        const scope = catalogScope.current;
+        const next = await getMusicStatus(signal);
+        if (!signal.aborted && scope === catalogScope.current) setStatus(next);
+        return null;
+      },
+    },
+    client,
+  );
+
+  // A slow partial read can finish across several status polls. Switch
+  // to a separate, manually retryable read for the final version.
+  // SetSources advances the library version even when the scan fails.
+  const sourcePending = previousSourceVersion !== undefined && !!library && library.version <= previousSourceVersion;
+  const outdated = sourcePending || (!!status && !!library && status.version > library.version);
+  const catalog = useQuery(
+    {
+      queryKey: [
+        "music",
+        "tracks",
+        userId,
+        sources,
+        previousSourceVersion,
+        shown,
+        scanning ? "partial" : status?.version,
+      ],
+      enabled: shown && outdated,
+      staleTime: scanning ? reloadInterval : Infinity,
+      refetchInterval: scanning ? reloadInterval : false,
+      refetchOnWindowFocus: scanning,
+      refetchOnReconnect: scanning,
+      queryFn: async ({ signal }) => {
+        const scope = catalogScope.current;
+        const next = await readTracks(signal);
+        if (
+          !signal.aborted &&
+          scope === catalogScope.current &&
+          (!status || scanning || next.version >= status.version)
+        ) {
+          setLibrary((current) => (current && current.version >= next.version ? current : next));
+        }
+        return next.version;
+      },
+    },
+    client,
+  );
+  const catalogRefresh =
+    !sourcePending && !scanStartFailed && !scanning && status && !status.scan.error && outdated
+      ? !catalog.isFetching && (catalog.isError || (catalog.data !== undefined && catalog.data < status.version))
+        ? "failed"
+        : "reading"
+      : undefined;
+  const retryCatalog = () => void catalog.refetch();
 
   const onPlayed = useCallback((trackId: string) => {
     setRecent((current) => [
@@ -395,15 +457,19 @@ export function MusicPanel({ userId, onOpenFiles }: Props) {
   };
 
   const saveSources = async (custom: boolean, items: Array<{ spaceId: string; folderId?: string }>) => {
+    const requestedIn = catalogScope.current;
     const saved = await setSources(
       custom,
       items.map(({ spaceId, folderId }) => ({ spaceId, folderId })),
     );
+    if (requestedIn !== catalogScope.current) return;
+    catalogScope.current += 1;
+    setPreviousSourceVersion(library?.version);
+    setStatus(undefined);
     setSourcesState(saved);
     setSourcesOpen(false);
     setHistory([{ kind: "songs" }]);
     rescan();
-    listTracks().then(setLibrary, () => undefined);
   };
 
   // Search loads pinyin matching the first time it is used.
@@ -480,16 +546,23 @@ export function MusicPanel({ userId, onOpenFiles }: Props) {
   };
 
   let content;
-  if (failure) {
+  if (loadFailure) {
     content = (
       <div className={`${styles.muView} ${styles.muWelcome}`}>
         <span className={`${styles.muWelcomeArt} ${styles.offline}`}>
           <CircleAlert />
         </span>
         <h1>音乐库暂时打不开</h1>
-        <p>{failure}</p>
+        <p role="alert">{loadFailure}</p>
         <div className={styles.muHeroActions}>
-          <button type="button" className={styles.muPrimary} onClick={() => window.location.reload()}>
+          <button
+            type="button"
+            className={styles.muPrimary}
+            onClick={() => {
+              setLoadFailure("");
+              setLoadAttempt((attempt) => attempt + 1);
+            }}
+          >
             重新载入
           </button>
         </div>
@@ -504,11 +577,34 @@ export function MusicPanel({ userId, onOpenFiles }: Props) {
         ))}
       </div>
     );
+  } else if (sourcePending) {
+    const failed = !catalog.isFetching && (catalog.isError || catalog.data !== undefined);
+    content = (
+      <div className={`${styles.muView} ${styles.muWelcome}`}>
+        <h1>{failed ? "已保存音乐文件夹，暂未读取到新列表" : "正在读取新文件夹的歌曲"}</h1>
+        {failed && (
+          <button type="button" className={styles.muPrimary} onClick={retryCatalog}>
+            重试读取歌曲
+          </button>
+        )}
+      </div>
+    );
+  } else if (!library.items.length && catalogRefresh && place.kind !== "playlist") {
+    content = (
+      <div className={`${styles.muView} ${styles.muWelcome}`}>
+        <h1>歌曲列表尚未更新</h1>
+        <p>
+          {catalogRefresh === "failed"
+            ? "扫描已完成。可以在音乐库状态中重试读取，不用重新扫描。"
+            : "扫描已完成，正在读取更新后的歌曲。"}
+        </p>
+      </div>
+    );
   } else if (!library.items.length && place.kind !== "playlist" && place.kind !== "search") {
     const progress = status?.scan.total ? `（${status.scan.done} / ${status.scan.total}）` : "";
     content = (
       <LibraryEmpty
-        scanning={scanning || !status}
+        scanning={scanning || (!status && !scanStartFailed)}
         progress={progress}
         volumeOffline={status?.scan.error === "volume_unavailable"}
         onOpenFiles={onOpenFiles}
@@ -593,6 +689,9 @@ export function MusicPanel({ userId, onOpenFiles }: Props) {
           query={query}
           searchRef={searchRef}
           status={status}
+          scanStartFailed={scanStartFailed}
+          catalogRefresh={catalogRefresh}
+          onRetryCatalog={retryCatalog}
           counts={counts}
           onPlace={open}
           onQuery={setQuery}

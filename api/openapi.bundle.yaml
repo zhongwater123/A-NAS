@@ -935,6 +935,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/StoragePlan'
+        '404':
+          $ref: '#/components/responses/ProductError'
         '409':
           $ref: '#/components/responses/ProductError'
         '422':
@@ -967,13 +969,15 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/StoragePlan'
+        '404':
+          $ref: '#/components/responses/ProductError'
         '410':
           $ref: '#/components/responses/ProductError'
   /api/v1/storage/plans/{planId}/execute:
     post:
       operationId: executeStoragePlan
       x-anas-posture: admin
-      description: 'Starts a confirmed plan on the Host Agent, which runs it apart from this request: closing the page or restarting the product service does not stop it. 202 with the plan running, whose step tells how far it came; GET /api/v1/operations/{planId} follows it. 200 when it already ended. A plan in needs_attention is retried: the Host Agent checks the disks again and continues after the steps that are done, and takes over a data volume the plan made before it stopped. Executing a running or succeeded plan returns it unchanged.'
+      description: 'Starts a confirmed plan on the Host Agent, which runs it apart from this request: closing the page or restarting the product service does not stop it. 202 with the plan running, whose step tells how far it came; GET /api/v1/operations/{planId} follows it. 200 when it already ended. A plan in needs_attention is retried: the Host Agent checks the disks again and continues after the steps that are done, and takes over a data volume the plan made before it stopped. Executing a running or succeeded plan returns it unchanged. 422 layout_too_small when fresh usage shows the files no longer fit an unstarted add-disk plan; the plan stays confirmed until its original expiry.'
       parameters:
         - $ref: '#/components/parameters/PlanID'
         - $ref: '#/components/parameters/CSRFToken'
@@ -990,7 +994,11 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/StoragePlan'
+        '404':
+          $ref: '#/components/responses/ProductError'
         '409':
+          $ref: '#/components/responses/ProductError'
+        '422':
           $ref: '#/components/responses/ProductError'
         '503':
           $ref: '#/components/responses/ProductError'
@@ -1030,6 +1038,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/StoragePlan'
+        '404':
+          $ref: '#/components/responses/ProductError'
   /api/v1/spaces:
     get:
       operationId: listSpaces
@@ -1434,6 +1444,8 @@ paths:
                     type: array
                     items:
                       $ref: '#/components/schemas/Snapshot'
+        '403':
+          $ref: '#/components/responses/ProductError'
     post:
       operationId: createSnapshot
       parameters:
@@ -1459,6 +1471,8 @@ paths:
               schema:
                 $ref: '#/components/schemas/Snapshot'
         '403':
+          $ref: '#/components/responses/ProductError'
+        '422':
           $ref: '#/components/responses/ProductError'
   /api/v1/spaces/{spaceId}/snapshot-schedule:
     get:
@@ -1532,6 +1546,8 @@ paths:
                   truncated:
                     type: boolean
                     description: More paths matched than were returned.
+        '403':
+          $ref: '#/components/responses/ProductError'
         '422':
           $ref: '#/components/responses/ProductError'
   /api/v1/spaces/{spaceId}/removed-entries:
@@ -1584,6 +1600,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/FileEntry'
+        '404':
+          $ref: '#/components/responses/ProductError'
         '409':
           $ref: '#/components/responses/ProductError'
   /api/v1/snapshots/{snapshotId}/entries:
@@ -1611,6 +1629,8 @@ paths:
                     type: array
                     items:
                       $ref: '#/components/schemas/SnapshotEntry'
+        '404':
+          $ref: '#/components/responses/ProductError'
   /api/v1/snapshots/{snapshotId}/entries/{entryId}/restore:
     post:
       operationId: restoreSnapshotEntry
@@ -1635,6 +1655,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/FileEntry'
+        '404':
+          $ref: '#/components/responses/ProductError'
         '409':
           $ref: '#/components/responses/ProductError'
   /api/v1/snapshots/{snapshotId}/entries/{entryId}/content:
@@ -1677,6 +1699,8 @@ paths:
                 $ref: '#/components/schemas/Snapshot'
         '403':
           $ref: '#/components/responses/ProductError'
+        '404':
+          $ref: '#/components/responses/ProductError'
   /api/v1/snapshots/{snapshotId}:
     delete:
       operationId: deleteSnapshot
@@ -1686,6 +1710,8 @@ paths:
       responses:
         '204':
           description: Snapshot deleted
+        '404':
+          $ref: '#/components/responses/ProductError'
   /api/v1/activity:
     get:
       operationId: listActivity
@@ -1745,7 +1771,7 @@ paths:
       operationId: listSystemLogs
       x-anas-posture: admin
       summary: Read A-NAS service logs from the systemd journal through the Host Agent, newest first
-      description: Administrators only. The Host Agent reads only the allowlisted A-NAS services (ADR 0020); levels, messages and fields of JSON log lines come from the line itself. A page stops after 20,000 scanned lines; next then continues from the last line scanned.
+      description: Administrators only. The Host Agent reads only the allowlisted A-NAS services (ADR 0020); levels, messages and fields of JSON log lines come from the line itself. A page stops after 20,000 scanned lines; next, or latest when following, then continues from the last line scanned.
       parameters:
         - name: service
           in: query
@@ -1784,7 +1810,7 @@ paths:
             type: string
         - name: after
           in: query
-          description: Only lines newer than this cursor, for following the log.
+          description: Only lines newer than this cursor, for following the log (the latest value of the previous page).
           schema:
             type: string
         - name: limit
@@ -2197,6 +2223,7 @@ paths:
     get:
       operationId: getTransfer
       summary: One of the account's transfers
+      description: While an upload's terminal receipt is not durable, retry this read later.
       responses:
         '200':
           description: The transfer
@@ -2205,6 +2232,10 @@ paths:
               schema:
                 $ref: '#/components/schemas/Transfer'
         '404':
+          $ref: '#/components/responses/ProductError'
+        '423':
+          $ref: '#/components/responses/ProductError'
+        '500':
           $ref: '#/components/responses/ProductError'
     delete:
       operationId: removeTransfer
@@ -2280,24 +2311,27 @@ paths:
   /api/v1/transfers/{transferId}/cancel:
     post:
       operationId: cancelTransfer
-      summary: 'Stop a transfer from any browser: an upload''s bytes are discarded, a download''s connection is cut'
+      summary: Request cancellation of a transfer from any browser
+      description: Cancellation discards an upload only if it won before the file started saving; otherwise this returns the upload's durable outcome, or upload_receipt_pending if it is not yet available. A download's connection is cut.
       parameters:
         - $ref: '#/components/parameters/TransferID'
         - $ref: '#/components/parameters/CSRFToken'
       responses:
         '200':
-          description: The canceled transfer; a finished one is returned unchanged
+          description: The durable outcome; a finished transfer is returned unchanged
           content:
             application/json:
               schema:
                 $ref: '#/components/schemas/Transfer'
         '404':
           $ref: '#/components/responses/ProductError'
+        '423':
+          $ref: '#/components/responses/ProductError'
   /api/v1/uploads:
     post:
       operationId: createUpload
       summary: 'tus 1.0 creation (ADR 0019): open an upload of one file whose parts follow by PATCH'
-      description: 'Upload-Metadata carries base64 values: filename, spaceId, parentId (empty for the space root), relativePath (folders to create below it, separated by /), conflict (ask, rename or replace; default ask), lastModified (milliseconds) and batch. With conflict=ask a taken name answers name_conflict before any byte is sent; a name taken while the bytes arrive keeps both. replace sends the existing file to the trash. The whole file must fit in the volume reserve. An empty file is saved at once.'
+      description: 'Upload-Metadata carries base64 values: filename, spaceId, parentId (empty for the space root), relativePath (folders to create below it, separated by /), conflict (ask, rename or replace; default ask), lastModified (milliseconds) and batch. With conflict=ask a taken name answers name_conflict before any byte is sent; a name taken while the bytes arrive keeps both. replace sends the existing file to the trash. The whole file must fit in the volume reserve. An empty file is saved at once. If its creation answers 423 upload_receipt_pending, the file may have been saved; do not retry creation automatically.'
       parameters:
         - $ref: '#/components/parameters/CSRFToken'
         - $ref: '#/components/parameters/TusResumable'
@@ -2341,7 +2375,7 @@ paths:
       - $ref: '#/components/parameters/TransferID'
     head:
       operationId: getUploadOffset
-      summary: 'tus offset: where to resume an upload. A completed upload reports its full length, so a browser that missed the final response does not send it again; a lost one answers 404 and starts over.'
+      summary: 'tus offset: where to resume an upload. A completed upload reports its full length, so a browser that missed the final response does not send it again; unknown uploads and progress lost to restart or expiry answer 404.'
       parameters:
         - $ref: '#/components/parameters/TusResumable'
       responses:
@@ -2359,7 +2393,25 @@ paths:
                 type: integer
                 minimum: 0
         '404':
-          description: The upload is unknown, canceled, failed or lost in a restart
+          description: Only an explicit lost state confirms that the upload can start again. An unknown ID may have lost its receipt.
+          headers:
+            Upload-Receipt-State:
+              required: false
+              schema:
+                type: string
+                enum:
+                  - lost
+        '423':
+          description: The offset or durable receipt is temporarily unavailable, or the known upload ended without a completed receipt. An Upload-Receipt-State header identifies a known terminal state that cannot resume.
+          headers:
+            Upload-Receipt-State:
+              required: false
+              schema:
+                type: string
+                enum:
+                  - failed
+                  - canceled
+                  - unknown
     patch:
       operationId: appendUpload
       summary: 'tus append: write a part at Upload-Offset. The last part saves the file in its folder.'
@@ -2393,7 +2445,18 @@ paths:
         '403':
           $ref: '#/components/responses/ProductError'
         '404':
-          $ref: '#/components/responses/ProductError'
+          description: Only a lost state confirms that the upload can start again.
+          headers:
+            Upload-Receipt-State:
+              required: false
+              schema:
+                type: string
+                enum:
+                  - lost
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
         '409':
           $ref: '#/components/responses/ProductError'
         '410':
@@ -2404,7 +2467,7 @@ paths:
           $ref: '#/components/responses/ProductError'
     delete:
       operationId: terminateUpload
-      summary: 'tus termination: cancel an upload and discard its bytes'
+      summary: 'tus termination: discard an open upload. An already committed upload cannot be canceled and returns 423.'
       parameters:
         - $ref: '#/components/parameters/CSRFToken'
         - $ref: '#/components/parameters/TusResumable'
@@ -2413,6 +2476,8 @@ paths:
           description: Canceled
         '404':
           description: The upload is unknown
+        '423':
+          $ref: '#/components/responses/ProductError'
   /api/v1/shares:
     get:
       operationId: listMemberShares
@@ -4504,7 +4569,14 @@ paths:
       - $ref: '#/components/parameters/WorkspacePageID'
     get:
       operationId: getWorkspacePage
-      summary: A page with all its versions, newest first, and who has it open. The page's tab reads it every 3 seconds while it can be seen, to follow new versions and who is there
+      summary: A page, its version history, and who has it open. The page's tab reads it every 3 seconds while it can be seen
+      parameters:
+        - name: historyKey
+          in: query
+          required: false
+          schema:
+            type: string
+          description: Opt in to history reuse. Send an empty value the first time, and then the key returned with a full version list. An unchanged key returns an empty versions list but fresh summary and presence. Without this parameter the response always has all versions and no key.
       responses:
         '200':
           description: The page
@@ -4540,9 +4612,13 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/WorkspacePageSummary'
+        '400':
+          $ref: '#/components/responses/ProductError'
         '403':
           $ref: '#/components/responses/ProductError'
         '404':
+          $ref: '#/components/responses/ProductError'
+        '413':
           $ref: '#/components/responses/ProductError'
         '422':
           $ref: '#/components/responses/ProductError'
@@ -4726,6 +4802,8 @@ paths:
           $ref: '#/components/responses/ProductError'
         '404':
           $ref: '#/components/responses/ProductError'
+        '413':
+          $ref: '#/components/responses/ProductError'
   /api/v1/workspace/viewing/{tab}:
     parameters:
       - name: tab
@@ -4769,9 +4847,13 @@ paths:
       responses:
         '204':
           description: Recorded
+        '400':
+          $ref: '#/components/responses/ProductError'
         '403':
           $ref: '#/components/responses/ProductError'
         '404':
+          $ref: '#/components/responses/ProductError'
+        '413':
           $ref: '#/components/responses/ProductError'
         '422':
           $ref: '#/components/responses/ProductError'
@@ -5038,7 +5120,7 @@ paths:
           $ref: '#/components/responses/ProductError'
     post:
       operationId: createVideoCutProject
-      description: 'Make a project of the files the browser has (M2-2): their list only, no video (docs/specs/venus.md#本机文件). It is importing while a file of the list is not read yet, and pending once all are, with the catalog''s defaults as its settings. A file whose reading failed (readFailed) counts as read and is not selected. The same requestKey again returns the same project (200); the key of another request is a conflict. The same file twice in the list counts once. More than 200 files is too_many_files (422), a file over 4 GB file_too_large (422). A member keeps 999 projects at most, the sample aside: one more is too_many_projects (422), and the page asks them to delete some first. Making it counts as the project''s first 报到.'
+      description: 'Make a project of the files the browser has (M2-2): their list only, no video (docs/specs/venus.md#本机文件). It is importing while a file of the list is not read yet, and pending once all are, with the catalog''s defaults as its settings. A file whose reading failed (readFailed) counts as read and is not selected. The same requestKey again returns the same project (200); the key of another request is a conflict. The same file twice in the list counts once. More than 200 files is too_many_files (422), a file over 4 GB file_too_large (422). A member keeps 999 projects at most, the sample aside: one more is too_many_projects (422), and the page asks them to delete some first. Making it counts as the project''s first 报到. Answers 404 while the VideoCut center is switched off.'
       parameters:
         - $ref: '#/components/parameters/CSRFToken'
       requestBody:
@@ -6119,6 +6201,7 @@ paths:
     get:
       operationId: listVideoCutNotices
       summary: 'The desktop''s notices of the caller''s jobs: waiting for VNAS to plan them (with why, when there is a reason), being planned by a round of VNAS, needing the member, and films saved or jobs failed in the last day'
+      description: Answers 404 while the VideoCut center is switched off.
       responses:
         '200':
           description: The notices, newest first
@@ -6492,6 +6575,7 @@ paths:
     post:
       operationId: createScoringBatch
       summary: Start importing a folder as a new batch
+      description: The JSON request body is limited to 64 KiB.
       x-anas-posture: admin
       parameters:
         - $ref: '#/components/parameters/CSRFToken'
@@ -6511,6 +6595,8 @@ paths:
         '400':
           $ref: '#/components/responses/ProductError'
         '403':
+          $ref: '#/components/responses/ProductError'
+        '413':
           $ref: '#/components/responses/ProductError'
         '422':
           $ref: '#/components/responses/ProductError'
@@ -7647,6 +7733,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/PhotoAsset'
+        '400':
+          $ref: '#/components/responses/ProductError'
         '404':
           $ref: '#/components/responses/ProductError'
         '413':
@@ -7858,6 +7946,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/PhotoDirectory'
+        '404':
+          $ref: '#/components/responses/ProductError'
         '409':
           $ref: '#/components/responses/ProductError'
         '422':
@@ -7933,7 +8023,11 @@ paths:
                 $ref: '#/components/schemas/PhotoDirectory'
         '403':
           $ref: '#/components/responses/ProductError'
+        '404':
+          $ref: '#/components/responses/ProductError'
         '409':
+          $ref: '#/components/responses/ProductError'
+        '422':
           $ref: '#/components/responses/ProductError'
     delete:
       operationId: deletePhotoDirectory
@@ -7943,6 +8037,8 @@ paths:
       responses:
         '204':
           description: Empty virtual directory removed
+        '404':
+          $ref: '#/components/responses/ProductError'
         '409':
           $ref: '#/components/responses/ProductError'
   /api/v1/photos/assets/{assetId}:
@@ -7989,7 +8085,11 @@ paths:
                 $ref: '#/components/schemas/PhotoAsset'
         '403':
           $ref: '#/components/responses/ProductError'
+        '404':
+          $ref: '#/components/responses/ProductError'
         '409':
+          $ref: '#/components/responses/ProductError'
+        '422':
           $ref: '#/components/responses/ProductError'
     delete:
       operationId: trashPhotoAsset
@@ -8004,6 +8104,8 @@ paths:
               schema:
                 $ref: '#/components/schemas/PhotoAsset'
         '403':
+          $ref: '#/components/responses/ProductError'
+        '404':
           $ref: '#/components/responses/ProductError'
   /api/v1/photos/libraries/{libraryId}/live-photos:
     post:
@@ -8051,6 +8153,8 @@ paths:
         '422':
           $ref: '#/components/responses/ProductError'
         '503':
+          $ref: '#/components/responses/ProductError'
+        '507':
           $ref: '#/components/responses/ProductError'
   /api/v1/photos/libraries/{libraryId}/live-videos:
     post:
@@ -8625,6 +8729,8 @@ paths:
                 $ref: '#/components/schemas/PhotoAsset'
         '403':
           $ref: '#/components/responses/ProductError'
+        '404':
+          $ref: '#/components/responses/ProductError'
         '409':
           $ref: '#/components/responses/ProductError'
   /api/v1/photos/assets/{assetId}/restore:
@@ -8640,6 +8746,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/PhotoAsset'
+        '404':
+          $ref: '#/components/responses/ProductError'
         '409':
           $ref: '#/components/responses/ProductError'
   /api/v1/photos/trash/{assetId}:
@@ -8651,6 +8759,8 @@ paths:
       responses:
         '204':
           description: Photo asset permanently deleted
+        '404':
+          $ref: '#/components/responses/ProductError'
         '409':
           $ref: '#/components/responses/ProductError'
   /api/v1/media/libraries:
@@ -9886,6 +9996,8 @@ paths:
                 $ref: '#/components/schemas/MusicPlaylist'
         '404':
           $ref: '#/components/responses/ProductError'
+        '422':
+          $ref: '#/components/responses/ProductError'
   /api/v1/apps:
     get:
       operationId: listApps
@@ -10289,6 +10401,27 @@ paths:
           $ref: '#/components/responses/ProductError'
         '415':
           $ref: '#/components/responses/ProductError'
+  /api/v1/feedback/summary:
+    get:
+      operationId: getFeedbackSummary
+      summary: Unresolved feedback count for the desktop's closed feedback panel
+      responses:
+        '200':
+          description: Unresolved feedback count
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/FeedbackSummary'
+        '401':
+          $ref: '#/components/responses/ProductError'
+        '500':
+          $ref: '#/components/responses/ProductError'
+        '503':
+          description: 'feedback_unavailable: the feedback list is not running'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
   /api/v1/feedback/{feedbackId}:
     parameters:
       - $ref: '#/components/parameters/FeedbackID'
@@ -13625,6 +13758,9 @@ components:
         overflow:
           type: boolean
           description: An after query found more new lines than one page holds.
+        latest:
+          type: string
+          description: 'Pass as after to follow the log: the newest line a read without before saw, or the last line an after read reached, whether it matched or not. Absent on before reads and when the read saw no line.'
         dataSource:
           $ref: '#/components/schemas/DataSource'
     WebSearchCategory:
@@ -14255,12 +14391,15 @@ components:
           format: date-time
         target:
           type: string
-          description: The version an operation in progress installs, or that waits for a restart.
+          description: The target of the requested operation or the version awaiting restart. During automatic rollback this identifies the failed version, not the version being restored.
         startedAt:
           type: string
           format: date-time
         problem:
           $ref: '#/components/schemas/SystemUpdateProblem'
+        spaceEstimateIncomplete:
+          type: boolean
+          description: At least one package in the apt candidate's plan does not report its installed size. This notice does not by itself prevent download or installation.
         records:
           type: array
           description: The last ten outcomes, newest first.
@@ -16780,7 +16919,7 @@ components:
           type: string
         semantic:
           type: boolean
-          description: False when local AI could not encode the query and only names and user tags were matched.
+          description: False when local AI could not encode the query. Names, user tags and text read from photos can still match.
         closest:
           type: integer
           minimum: 0
@@ -19740,7 +19879,10 @@ components:
           type: array
           items:
             $ref: '#/components/schemas/WorkspaceVersion'
-          description: Newest first
+          description: Newest first. Empty only when the client sent the current history key.
+        historyKey:
+          type: string
+          description: An opaque key for the complete version list. Supplied only when requested.
         presence:
           $ref: '#/components/schemas/WorkspacePresence'
     WorkspacePageChanged:
@@ -21368,3 +21510,13 @@ components:
           type: integer
           minimum: 0
           description: Current answers to photos shown again; rows with include repeats.
+    FeedbackSummary:
+      type: object
+      additionalProperties: false
+      required:
+        - pending
+      properties:
+        pending:
+          type: integer
+          minimum: 0
+          description: The number of unresolved feedback items.

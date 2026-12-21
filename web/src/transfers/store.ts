@@ -1,7 +1,9 @@
+import { QueryClient, QueryObserver } from "@tanstack/react-query";
 import { useSyncExternalStore } from "react";
 import { type DetailedError, Upload } from "tus-js-client";
 
 import { APIError, csrfHeader, passWriteGate, sessionEnded } from "../api/client";
+import { today } from "../lib/time";
 import {
   cancelTransfer,
   clearFinishedTransfers,
@@ -26,6 +28,7 @@ export type UploadPhase =
   | "paused"
   | "waiting"
   | "conflict"
+  | "canceling"
   | "completed"
   | "failed"
   | "canceled"
@@ -70,6 +73,7 @@ export interface LocalUpload {
   target: UploadTarget;
   conflict: ConflictPolicy;
   phase: UploadPhase;
+  cancelUnconfirmed?: "unknown" | "active";
   transferred: number;
   /** Cumulative bytes acknowledged by the tus server for this task. */
   confirmed?: number;
@@ -142,8 +146,52 @@ const noRates: TransferRates = { upload: 0, download: 0, batches: {} };
 export const parallelUploads = 3;
 const chunkSize = 8 * 1024 * 1024;
 const retryDelays = [0, 1000, 3000, 6000, 10000];
-const unfinishedPhases: UploadPhase[] = ["queued", "running", "paused", "waiting", "conflict"];
+export const unfinishedPhases: readonly UploadPhase[] = [
+  "queued",
+  "running",
+  "paused",
+  "waiting",
+  "conflict",
+  "canceling",
+];
 const settledPhases: UploadPhase[] = ["completed", "failed", "canceled", "skipped"];
+
+// Creation is the final write for an empty file; there is no chunk to pause.
+export function sendingEmptyFile(upload: LocalUpload) {
+  return upload.phase === "running" && !upload.target.destination && upload.size === 0 && !upload.transferId;
+}
+
+export function unknownOutcome(upload: LocalUpload) {
+  return (
+    upload.error?.code === "upload_creation_unconfirmed" ||
+    upload.error?.code === "upload_cancellation_unknown" ||
+    upload.error?.code === "upload_result_unknown" ||
+    upload.error?.code === "upload_history_missing"
+  );
+}
+
+export function hasFailedReceipt(upload: LocalUpload): boolean {
+  return (
+    upload.phase === "failed" &&
+    Boolean(upload.transferId) &&
+    !upload.target.destination &&
+    (upload.finishedAt !== undefined || upload.error?.code === "upload_receipt_failed")
+  );
+}
+
+// A bulk delete is evaluated at the NAS when it arrives. It could erase a
+// receipt even if the browser only asks to cancel *after* starting the delete.
+export function historyClearBlock(snapshot: TransferSnapshot) {
+  if (snapshot.uploads.some((item) => item.phase === "canceling"))
+    return "还有上传的取消结果未确认。确认后可以清除记录。";
+  const active = snapshot.uploads.some((upload) => {
+    if (upload.target.destination) return false;
+    if (upload.phase === "running") return true;
+    if (!upload.transferId) return false;
+    return unfinishedPhases.includes(upload.phase) || (upload.phase === "failed" && !hasFailedReceipt(upload));
+  });
+  if (active) return "文件上传尚未结束。可单条移除记录，上传结束后再清除全部。";
+}
 
 export type FailureKind =
   | "network"
@@ -166,7 +214,7 @@ export interface ClassifiedFailure extends APIError {
 
 // classifyUploadError says what an upload failure means for the queue. The
 // product API answers JSON errors; tusd's own protocol errors are text.
-export function classifyUploadError(error: Error): ClassifiedFailure {
+export function classifyUploadError(error: Error, upload?: LocalUpload): ClassifiedFailure {
   const detailed = error as Partial<DetailedError>;
   const classified = (kind: FailureKind, status: number, code: string, message: string): ClassifiedFailure =>
     Object.assign(new APIError(status, code, message), { kind });
@@ -178,6 +226,15 @@ export function classifyUploadError(error: Error): ClassifiedFailure {
   if (!detailed.originalRequest) return classified("file", 0, "file_unreadable", error.message);
   const response = detailed.originalResponse;
   const status = response?.getStatus() ?? 0;
+  // Empty files can commit on POST before we learn their upload URL.
+  const ordinary = upload && !upload.target.destination;
+  if (
+    ordinary &&
+    upload.size === 0 &&
+    detailed.originalRequest.getMethod() === "POST" &&
+    (!status || status >= 500 || (status >= 200 && status < 300))
+  )
+    return classified("invalid", status, "upload_creation_unconfirmed", error.message);
   if (!response || status === 0) return classified("network", 0, "network_error", error.message);
   let code = "";
   let message = "";
@@ -195,10 +252,13 @@ export function classifyUploadError(error: Error): ClassifiedFailure {
       return failure("session", "authentication_required");
     case 403:
       return code === "csrf_failed" ? failure("session", code) : failure("denied", "forbidden");
-    // The product API's not_found is the target folder; tusd's own 404 is
-    // an upload the NAS no longer knows.
     case 404:
-      return code === "not_found" ? failure("missing", code) : failure("lost", "upload_lost");
+      if (code === "not_found") return failure("missing", code);
+      // Another browser can clear history after a successful final PATCH.
+      // A missing receipt alone does not prove the bytes were lost.
+      if (ordinary && response.getHeader?.("Upload-Receipt-State") !== "lost")
+        return classified("invalid", status, "upload_history_missing", message);
+      return failure("lost", "upload_lost");
     case 409:
       return code === "name_conflict"
         ? failure("conflict", code)
@@ -207,8 +267,19 @@ export function classifyUploadError(error: Error): ClassifiedFailure {
           : failure("server", "upload_offset");
     case 410:
       return failure("canceled", "canceled");
-    case 423:
+    case 423: {
+      // tusd finalizes a zero-byte upload on POST. A pending response
+      // may already have saved it, but tus-js-client has no upload URL on
+      // a non-2xx creation response. Retrying here would create it again.
+      if (detailed.originalRequest.getMethod() === "POST" && code === "upload_receipt_pending") {
+        return classified("invalid", status, "upload_creation_unconfirmed", message);
+      }
+      const terminal = response.getHeader?.("Upload-Receipt-State");
+      if (terminal === "unknown") return classified("invalid", status, "upload_result_unknown", message);
+      if (terminal === "failed") return classified("invalid", status, "upload_receipt_failed", message);
+      if (terminal === "canceled") return classified("canceled", status, "canceled", message);
       return code === "volume_unavailable" ? failure("volume", code) : failure("busy", "upload_locked");
+    }
     case 429:
       return failure("busy", "too_many_uploads");
     // Refused before any byte: this file alone does not fit.
@@ -223,6 +294,11 @@ export function classifyUploadError(error: Error): ClassifiedFailure {
 
 const retryable = (failure: ClassifiedFailure) =>
   failure.kind === "server" || failure.kind === "busy" || (failure.kind === "network" && navigator.onLine !== false);
+
+type TransferList = {
+  server: Transfer[];
+  cancellations: { key: string; id: string }[];
+};
 
 // TransferStore runs this browser's uploads and follows every transfer of the
 // signed-in account. It lives outside React, so uploads survive closing the
@@ -264,7 +340,8 @@ export class TransferStore {
   // redos hold what a retry does instead of sending again, for a file its
   // destination took whose follow-up failed (refuse).
   private redos = new Map<string, () => void>();
-  private pollTimer?: ReturnType<typeof setTimeout>;
+  private list?: QueryObserver<TransferList>;
+  private lastListDay?: string;
   private emitTimer?: ReturnType<typeof setTimeout>;
   private holdTimers = new Map<Hold, ReturnType<typeof setInterval>>();
   private listening = false;
@@ -294,7 +371,8 @@ export class TransferStore {
     this.listen();
     this.meters.upload.add(Date.now(), this.moved.upload);
     this.release("session");
-    void this.refresh();
+    if (this.list) void this.refresh();
+    else this.followTransfers(userID);
   }
 
   // reset stops everything, as when signing out.
@@ -313,8 +391,8 @@ export class TransferStore {
     this.rateTimer = undefined;
     for (const timer of this.holdTimers.values()) clearInterval(timer);
     this.holdTimers.clear();
-    clearTimeout(this.pollTimer);
-    this.pollTimer = undefined;
+    this.stopList();
+    this.lastListDay = undefined;
     this.userID = undefined;
     this.set({ uploads: [], batches: [], external: [], server: [], holds: [], rates: noRates, loaded: false });
   }
@@ -322,9 +400,11 @@ export class TransferStore {
   // watch polls quickly while someone looks at the transfers.
   watch() {
     this.watchers += 1;
-    void this.refresh();
+    void this.list?.refetch({ cancelRefetch: false });
     return () => {
       this.watchers = Math.max(0, this.watchers - 1);
+      if (this.list && !this.watchers)
+        this.list.setOptions({ ...this.list.options, refetchInterval: this.listInterval });
     };
   }
 
@@ -386,7 +466,7 @@ export class TransferStore {
 
   pause(key: string) {
     const upload = this.find(key);
-    if (!upload || !["queued", "running", "waiting"].includes(upload.phase)) return;
+    if (!upload || sendingEmptyFile(upload) || !["queued", "running", "waiting"].includes(upload.phase)) return;
     this.stop(key);
     this.update(key, { phase: "paused", speed: 0, hold: undefined });
     const listed = listedId(upload);
@@ -397,7 +477,7 @@ export class TransferStore {
   resume(key: string) {
     const upload = this.find(key);
     if (!upload || !["paused", "failed", "waiting"].includes(upload.phase)) return;
-    if (upload.refused?.lasting) return;
+    if (upload.refused?.lasting || unknownOutcome(upload) || hasFailedReceipt(upload)) return;
     const redo = upload.phase === "failed" ? this.redos.get(key) : undefined;
     if (redo) {
       this.redos.delete(key);
@@ -430,11 +510,12 @@ export class TransferStore {
     });
   }
 
-  // retry sends a failed or canceled upload again; a canceled one starts
-  // over, since the NAS discarded what it had.
+  // A known terminal upload cannot resume. Starting it over requires an
+  // explicit retry; the receipt alone does not say the destination is empty.
   retry(key: string) {
     const upload = this.find(key);
-    if (upload?.phase === "canceled") {
+    if (!upload || unknownOutcome(upload)) return;
+    if (upload.phase === "canceled" || hasFailedReceipt(upload)) {
       this.update(key, {
         phase: "queued",
         transferId: undefined,
@@ -449,16 +530,30 @@ export class TransferStore {
   cancel(key: string) {
     const upload = this.find(key);
     if (!upload || !unfinishedPhases.concat("failed").includes(upload.phase)) return;
+    if (upload.phase === "canceling" || hasFailedReceipt(upload) || unknownOutcome(upload)) return;
     this.redos.delete(key);
     this.stop(key);
-    this.update(key, { phase: "canceled", speed: 0, hold: undefined, finishedAt: Date.now() });
+    if (sendingEmptyFile(upload)) {
+      this.update(key, {
+        phase: "failed",
+        speed: 0,
+        error: { code: "upload_creation_unconfirmed", message: "creation interrupted" },
+      });
+      this.schedule();
+      return;
+    }
+    const waitForNAS = Boolean(upload.transferId && !upload.target.destination);
+    this.update(key, {
+      phase: waitForNAS ? "canceling" : "canceled",
+      cancelUnconfirmed: undefined,
+      speed: 0,
+      hold: undefined,
+      finishedAt: waitForNAS ? undefined : Date.now(),
+    });
     const destination = upload.target.destination;
     const listed = listedId(upload);
     if (upload.transferId && destination) void terminate(uploadAddress(destination, upload.transferId));
-    else if (listed)
-      void cancelTransfer(listed)
-        .then((transfer) => this.merge(transfer))
-        .catch(() => undefined);
+    else if (listed) void this.settleCancellation(upload, listed, "cancel");
     this.schedule();
   }
 
@@ -473,6 +568,82 @@ export class TransferStore {
     this.set({ uploads: this.snapshot.uploads.filter((item) => item.key !== key) });
     this.pruneBatches();
     this.schedule();
+  }
+
+  // A manual check reads the receipt without sending another cancellation.
+  async checkCancellation(key: string, action: "check" | "cancel" = "check") {
+    const upload = this.find(key);
+    if (upload?.phase !== "canceling" || !upload.cancelUnconfirmed || !upload.transferId) return;
+    if (action === "cancel" && upload.cancelUnconfirmed !== "active") return;
+    this.update(key, { cancelUnconfirmed: undefined });
+    await this.settleCancellation(upload, upload.transferId, action);
+  }
+
+  private async settleCancellation(upload: LocalUpload, id: string, action: "check" | "cancel") {
+    let active = false;
+    try {
+      const transfer = await (action === "check" ? getTransfer(id) : cancelTransfer(id));
+      active =
+        transfer.id === id &&
+        transfer.direction === "upload" &&
+        ["paused", "running", "interrupted"].includes(transfer.state);
+      if (this.confirmCancellation(upload.key, transfer)) {
+        this.merge(transfer);
+        return;
+      }
+    } catch (error) {
+      // Only a deliberate lookup can establish that the NAS has no receipt.
+      // A missing row proves neither cancellation nor success.
+      if (action === "check" && error instanceof APIError && error.status === 404) {
+        const current = this.find(upload.key);
+        if (current?.phase === "canceling" && current.transferId === upload.transferId)
+          this.update(upload.key, {
+            phase: "failed",
+            // Keep the ID so a stale list cannot surface a second, resumable row.
+            cancelUnconfirmed: undefined,
+            finishedAt: Date.now(),
+            error: { code: "upload_cancellation_unknown", message: error.message },
+          });
+        return;
+      }
+    }
+    const current = this.find(upload.key);
+    if (current?.phase !== "canceling" || current.transferId !== id) return;
+    this.update(upload.key, { cancelUnconfirmed: active ? "active" : "unknown" });
+    this.poll(500);
+  }
+
+  private confirmCancellation(key: string, transfer: Transfer) {
+    const upload = this.find(key);
+    if (!upload || upload.target.destination || transfer.direction !== "upload" || upload.transferId !== transfer.id)
+      return false;
+    const phase = transfer.state;
+    // Older servers can report cancellation while the final save is already
+    // under way. A later completed receipt with a saved entry supersedes it.
+    if (upload.phase !== "canceling" && !(upload.phase === "canceled" && phase === "completed")) return false;
+    if (phase !== "completed" && phase !== "canceled" && phase !== "failed") return false;
+    if (phase === "completed" && !transfer.entryId) return false;
+
+    // A completed upload may have lost its last tus response before Cancel.
+    // Publish the real destination once, not a second attempt to send the file.
+    const completed = phase === "completed";
+    const target = completed
+      ? { ...upload.target, ...transfer.location, parentId: transfer.location.folders.at(-1)?.id ?? "" }
+      : upload.target;
+    if (completed) this.count(key, upload.batch, upload.size);
+    this.meters.items.delete(key);
+    this.update(key, {
+      phase,
+      target,
+      transferred: completed ? upload.size : upload.transferred,
+      savedName: transfer.savedName,
+      replaced: transfer.replaced,
+      error: transfer.error,
+      cancelUnconfirmed: undefined,
+      finishedAt: Date.parse(transfer.finishedAt ?? transfer.updatedAt) || Date.now(),
+    });
+    if (completed) for (const listener of this.uploadedListeners) listener(target);
+    return true;
   }
 
   // settled resolves once an upload has completed, failed, been canceled or
@@ -509,17 +680,32 @@ export class TransferStore {
     });
   }
 
+  // together changes several uploads and only then lets queued files start.
+  // Stopping them one by one would start the next queued file each time and
+  // stop it in the same tick, which tus-js-client does not notice: it clears
+  // the abort just before it sends, so the whole file would still go up.
+  private changing = false;
+  private together(uploads: LocalUpload[], change: (key: string) => void) {
+    this.changing = true;
+    try {
+      for (const upload of uploads) change(upload.key);
+    } finally {
+      this.changing = false;
+    }
+    this.schedule();
+  }
+
   pauseBatch(batch: string) {
-    for (const upload of this.batchUploads(batch)) this.pause(upload.key);
+    this.together(this.batchUploads(batch), (key) => this.pause(key));
   }
   resumeBatch(batch: string) {
     for (const upload of this.batchUploads(batch)) this.resume(upload.key);
   }
   cancelBatch(batch: string) {
-    for (const upload of this.batchUploads(batch)) this.cancel(upload.key);
+    this.together(this.batchUploads(batch), (key) => this.cancel(key));
   }
   pauseAll() {
-    for (const upload of this.snapshot.uploads) this.pause(upload.key);
+    this.together(this.snapshot.uploads, (key) => this.pause(key));
   }
   resumeAll() {
     for (const upload of this.snapshot.uploads) if (upload.phase === "paused") this.resume(upload.key);
@@ -557,6 +743,7 @@ export class TransferStore {
   // dismiss removes a finished transfer from the lists.
   dismiss(id: string) {
     const local = this.snapshot.uploads.find((upload) => upload.key === id || upload.transferId === id);
+    if (local?.phase === "canceling") return;
     const transferId = local
       ? listedId(local)
       : this.snapshot.server.some((transfer) => transfer.id === id)
@@ -568,10 +755,15 @@ export class TransferStore {
       server: this.snapshot.server.filter((transfer) => transfer.id !== transferId),
     });
     this.pruneBatches();
-    if (transferId) void removeTransfer(transferId).catch(() => undefined);
+    if (transferId && !(local && unknownOutcome(local))) void removeTransfer(transferId).catch(() => undefined);
   }
 
+  private clearing = false;
+
   async clearFinished() {
+    // A finished NAS row may be the only receipt for an unconfirmed cancel.
+    if (this.clearing || historyClearBlock(this.snapshot)) return;
+    this.clearing = true;
     const finished = (phase: UploadPhase) => !unfinishedPhases.includes(phase) && phase !== "failed";
     this.set({
       uploads: this.snapshot.uploads.filter((upload) => !finished(upload.phase)),
@@ -579,36 +771,62 @@ export class TransferStore {
       server: this.snapshot.server.filter((transfer) => !transfer.finishedAt),
     });
     this.pruneBatches();
-    await clearFinishedTransfers();
+    try {
+      await clearFinishedTransfers();
+    } finally {
+      this.clearing = false;
+      this.schedule();
+    }
     await this.refresh();
   }
 
   // reattach resumes uploads a closed or reloaded page left on the NAS: the
   // browser may only read files the user picks again, so the picked files are
   // matched by name, size and modification time.
-  reattach(files: File[]) {
-    const owned = new Set(this.snapshot.uploads.map((upload) => upload.transferId));
-    const candidates = this.snapshot.server.filter(
-      (transfer) =>
-        transfer.direction === "upload" &&
-        (transfer.state === "paused" || transfer.state === "interrupted") &&
-        !owned.has(transfer.id),
-    );
+  reattach(files: File[], offered?: Transfer[]) {
+    const current = resumableUploads(this.snapshot);
+    // A poll can replace a task or remove one side of an ambiguity while
+    // the system file picker is open. Match against both sets, but only
+    // resume IDs that are still available and were originally offered.
+    const initial = new Map((offered ?? current).map((item) => [item.id, item]));
+    const available = new Set<string>();
+    for (const item of current) {
+      if (initial.has(item.id)) available.add(item.id);
+      initial.set(item.id, item);
+    }
+    // Count both sides before resuming anything. Legacy records without a
+    // modification time still compete with any file of the same name and size.
+    const key = (name: string, size: number, modified?: number) => JSON.stringify([name, size, modified || null]);
+    const groups = new Map<string, { transfer: Transfer; count: number; picked: number }>();
+    for (const transfer of initial.values()) {
+      const signature = key(transfer.name, transfer.totalBytes, transfer.lastModified);
+      const group = groups.get(signature);
+      if (group) group.count++;
+      else groups.set(signature, { transfer, count: 1, picked: 0 });
+    }
+    const picked = files.map((file) => {
+      const legacy = groups.get(key(file.name, file.size));
+      const exact = file.lastModified ? groups.get(key(file.name, file.size, file.lastModified)) : undefined;
+      if (legacy) legacy.picked++;
+      if (exact) exact.picked++;
+      return { file, group: exact ?? legacy, matches: (exact?.count ?? 0) + (legacy?.count ?? 0) };
+    });
+
     const now = Date.now();
     const uploads: LocalUpload[] = [];
+    const existingBatches = new Set(this.snapshot.batches.map((batch) => batch.id));
     const batches = new Map<string, UploadBatch>();
-    for (const file of files) {
-      const index = candidates.findIndex(
-        (transfer) =>
-          transfer.name === file.name &&
-          transfer.totalBytes === file.size &&
-          (!transfer.lastModified || transfer.lastModified === file.lastModified),
-      );
-      if (index < 0) continue;
-      const [transfer] = candidates.splice(index, 1);
+    let ambiguous = 0;
+    for (const { file, group, matches } of picked) {
+      if (!group) continue;
+      if (matches !== 1 || group.picked !== 1 || !available.has(group.transfer.id)) {
+        ambiguous++;
+        continue;
+      }
+      const { transfer } = group;
       const target: UploadTarget = { ...transfer.location, parentId: transfer.location.folders.at(-1)?.id ?? "" };
       const batch = transfer.batch || `r-${transfer.id}`;
-      if (!this.snapshot.batches.some((item) => item.id === batch))
+      if (!existingBatches.has(batch))
         batches.set(batch, { id: batch, target, createdAt: Date.parse(transfer.createdAt) || now });
       uploads.push({
         key: `u${(this.counter += 1)}`,
@@ -633,7 +851,7 @@ export class TransferStore {
       });
       this.schedule();
     }
-    return { matched: uploads.length, unmatched: files.length - uploads.length };
+    return { matched: uploads.length, ambiguous, unmatched: files.length - uploads.length - ambiguous };
   }
 
   // abandon cancels uploads a closed page left behind.
@@ -705,36 +923,98 @@ export class TransferStore {
   }
 
   async refresh() {
-    if (!this.userID || this.snapshot.holds.includes("session")) return;
-    try {
-      const server = await listTransfers();
-      this.countServer(server);
-      this.set({ server, loaded: true });
-      this.measure();
-    } catch {
-      // A failed poll keeps what is shown; the next one tries again.
-      if (!this.snapshot.loaded) this.set({ loaded: true });
-    } finally {
-      this.poll();
-    }
+    await this.list?.refetch();
   }
 
-  private poll(delay?: number) {
-    clearTimeout(this.pollTimer);
-    if (!this.userID) return;
+  // The observer belongs to a sign-in, not to the window. Destroying it
+  // detaches the listener and aborts the read before another account starts.
+  private followTransfers(userID: string) {
+    this.list = new QueryObserver<TransferList>(new QueryClient(), {
+      queryKey: ["transfers", userID],
+      // Refetch after DELETE must supersede even the first GET. Without
+      // initial data Query would join that older request. Only the first
+      // settled read marks the store loaded.
+      initialData: { server: [], cancellations: [] },
+      queryFn: async ({ signal }) => {
+        // A read already in flight when Cancel was clicked is not its answer.
+        const cancellations = this.snapshot.uploads.flatMap((upload) =>
+          upload.transferId &&
+          !upload.target.destination &&
+          (upload.phase === "canceling" || upload.phase === "canceled")
+            ? [{ key: upload.key, id: upload.transferId }]
+            : [],
+        );
+        return { server: await listTransfers(signal), cancellations };
+      },
+      retry: false,
+      gcTime: 0,
+      networkMode: "always",
+      // The desktop still needs upload receipts when the tab is hidden.
+      refetchIntervalInBackground: true,
+      refetchInterval: this.listInterval,
+    });
+    this.list.subscribe(({ isFetching, isError, data }) => {
+      if (isFetching) return;
+      if (isError || !data) {
+        if (!this.snapshot.loaded) this.set({ loaded: true });
+        return;
+      }
+      const { server, cancellations } = data;
+      this.countServer(server);
+      // Query shares unchanged records. Regroup them at local midnight.
+      const day = today();
+      if (server !== this.snapshot.server || day !== this.lastListDay || !this.snapshot.loaded)
+        this.set({ server, loaded: true });
+      this.lastListDay = day;
+      this.measure();
+      if (cancellations.length) {
+        const byId = new Map(server.map((transfer) => [transfer.id, transfer]));
+        for (const { key, id } of cancellations) {
+          const transfer = byId.get(id);
+          if (transfer) this.confirmCancellation(key, transfer);
+        }
+      }
+    });
+  }
+
+  private stopList() {
+    this.list?.destroy();
+    this.list = undefined;
+  }
+
+  private listInterval = () => {
     const serverActive = this.snapshot.server.some(
       (transfer) => transfer.state === "pending" || transfer.state === "running",
     );
     const localActive = this.snapshot.uploads.some((upload) => upload.phase === "running");
-    const next = delay ?? (this.watchers > 0 || serverActive ? 1500 : localActive ? 4000 : 30000);
-    this.pollTimer = setTimeout(() => void this.refresh(), next);
+    return this.watchers > 0 || serverActive ? 1500 : localActive ? 4000 : 30000;
+  };
+
+  // Shorten only the next interval after a local change. The observer
+  // resumes its usual cadence as soon as the query advances.
+  private poll(delay: number) {
+    const list = this.list;
+    if (!list) return;
+    const { dataUpdateCount, errorUpdateCount } = list.getCurrentQuery().state;
+    list.setOptions({
+      ...list.options,
+      refetchInterval: ({ state }) =>
+        state.dataUpdateCount === dataUpdateCount && state.errorUpdateCount === errorUpdateCount
+          ? delay
+          : this.listInterval(),
+    });
   }
 
   private schedule() {
-    if (this.snapshot.holds.length || !this.userID) return;
+    if (this.changing || this.snapshot.holds.length || !this.userID) return;
     const active = this.snapshot.uploads.filter((upload) => upload.phase === "running").length;
     const ready = this.snapshot.uploads
-      .filter((upload) => upload.phase === "queued" && upload.target.destination?.mayStart?.() !== false)
+      .filter(
+        (upload) =>
+          upload.phase === "queued" &&
+          upload.target.destination?.mayStart?.() !== false &&
+          (!this.clearing || upload.target.destination),
+      )
       .slice(0, Math.max(0, parallelUploads - active));
     for (const upload of ready) this.start(upload);
   }
@@ -809,6 +1089,12 @@ export class TransferStore {
       onUploadUrlAvailable: () => {
         if (!live()) return;
         const id = upload.url ? decodeURIComponent(upload.url.slice(upload.url.lastIndexOf("/") + 1)) : "";
+        // tus-js-client falls back to POST inside its HEAD handler when
+        // endpoint is set. Once created, only this URL may be retried.
+        if (upload.url && !destination) {
+          upload.options.uploadUrl = upload.url;
+          upload.options.endpoint = null;
+        }
         if (id && id !== this.find(task.key)?.transferId) this.update(task.key, { transferId: id });
       },
       onProgress: (sent) => {
@@ -832,7 +1118,7 @@ export class TransferStore {
           });
         }
       },
-      onShouldRetry: (error) => retryable(classifyUploadError(error)),
+      onShouldRetry: (error) => retryable(classifyUploadError(error, task)),
       onError: (error) => {
         if (live()) this.failed(task.key, error);
       },
@@ -1004,6 +1290,7 @@ export class TransferStore {
     this.running.delete(key);
     const upload = this.find(key);
     if (!upload) return;
+    if (!upload.target.destination && upload.transferId && upload.phase !== "running") return;
     // The last part may finish without a progress report.
     this.count(key, upload.batch, upload.size);
     this.meters.items.delete(key);
@@ -1024,7 +1311,7 @@ export class TransferStore {
     const upload = this.find(key);
     // A paused or canceled upload stopped on purpose.
     if (!upload || upload.phase !== "running") return;
-    const failure = classifyUploadError(error);
+    const failure = classifyUploadError(error, upload);
     const reason: TransferFailure = { code: failure.code, message: failure.message };
     switch (failure.kind) {
       case "network":
@@ -1073,7 +1360,12 @@ export class TransferStore {
         setTimeout(() => this.schedule(), 5000);
         return;
       default:
-        this.update(key, { phase: "failed", error: reason, speed: 0 });
+        this.update(key, {
+          phase: "failed",
+          error: reason,
+          speed: 0,
+          finishedAt: reason.code === "upload_history_missing" ? Date.now() : undefined,
+        });
     }
     this.schedule();
   }
@@ -1081,19 +1373,19 @@ export class TransferStore {
   // hold pauses the queue for a cause every upload shares and retries when
   // it may have cleared; only a new sign-in clears an expired session.
   private hold(hold: Hold, key: string) {
-    for (const [other, upload] of this.running) {
-      if (other === key) continue;
-      this.running.delete(other);
-      void upload.abort(false);
-    }
     const holds = this.snapshot.holds.includes(hold) ? this.snapshot.holds : [...this.snapshot.holds, hold];
     this.set({
       holds,
-      uploads: this.snapshot.uploads.map((upload) =>
-        upload.key === key || upload.phase === "running" ? { ...upload, phase: "waiting", hold, speed: 0 } : upload,
-      ),
+      uploads: this.snapshot.uploads.map((upload) => {
+        if (upload.key !== key) {
+          if (upload.phase !== "running" || sendingEmptyFile(upload)) return upload;
+          this.stop(upload.key);
+        }
+        return { ...upload, phase: "waiting", hold, speed: 0 };
+      }),
     });
-    if (hold === "session" || this.holdTimers.has(hold)) return;
+    if (hold === "session") return this.stopList();
+    if (this.holdTimers.has(hold)) return;
     const every = { offline: 5000, volume: 30000, space: 60000 }[hold];
     this.holdTimers.set(
       hold,
@@ -1254,6 +1546,16 @@ function fetchDownload(transfer: Transfer) {
   document.body.appendChild(link);
   link.click();
   link.remove();
+}
+
+export function resumableUploads(snapshot: TransferSnapshot) {
+  const owned = new Set(snapshot.uploads.map((upload) => upload.transferId));
+  return snapshot.server.filter(
+    (transfer) =>
+      transfer.direction === "upload" &&
+      (transfer.state === "paused" || transfer.state === "interrupted") &&
+      !owned.has(transfer.id),
+  );
 }
 
 export const transferStore = new TransferStore();

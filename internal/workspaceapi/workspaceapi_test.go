@@ -49,7 +49,7 @@ func (d directory) AgentTokenByID(_ context.Context, id, _ string) (accountid.Ag
 	return token, nil
 }
 
-func newFixture(t *testing.T) fixture {
+func newFixture(t testing.TB) fixture {
 	t.Helper()
 	store, err := workspace.Open(t.TempDir(), workspace.Options{Admits: func(string, int64) (bool, error) { return true, nil }})
 	if err != nil {

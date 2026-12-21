@@ -9,7 +9,8 @@ export interface Family {
   userId: string;
   overview: FamilyOverview;
   catalog: FamilyCatalog;
-  reload: () => Promise<FamilyOverview | undefined>;
+  /** Reads the family again after a change; the window keeps what it shows when that fails. */
+  reload: () => Promise<void>;
   toast: (toast: Toast) => void;
   prompt: (options: {
     title: string;

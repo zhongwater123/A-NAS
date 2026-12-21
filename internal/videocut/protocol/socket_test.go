@@ -4,6 +4,7 @@ package protocol
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"io"
 	"log/slog"
@@ -17,6 +18,7 @@ import (
 
 	"github.com/zhongwater123/A-NAS/internal/accountid"
 	"github.com/zhongwater123/A-NAS/internal/accounts"
+	"github.com/zhongwater123/A-NAS/internal/httpjson"
 	"github.com/zhongwater123/A-NAS/internal/videocut/app"
 )
 
@@ -29,6 +31,26 @@ func (a uidAccounts) ResolveAccountUID(_ context.Context, uid int) (accountid.Se
 		return user, nil
 	}
 	return accountid.SessionUser{}, accountid.ErrUserNotFound
+}
+
+// The Python selection test feeds this same reply to the real planner.
+func checkNoWork(t *testing.T, status int, body string) {
+	t.Helper()
+	data, err := os.ReadFile("../../../ai/tests/fixtures/videocut-no-work.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var want struct {
+		Status int
+		Body   httpjson.Error
+	}
+	if err := json.Unmarshal(data, &want); err != nil {
+		t.Fatal(err)
+	}
+	var got httpjson.Error
+	if err := json.Unmarshal([]byte(body), &got); err != nil || got.Error.Code == "" || status != want.Status || got.Error.Code != want.Body.Error.Code {
+		t.Fatalf("claim with nothing to plan = %d %s, want %s", status, body, data)
+	}
 }
 
 // The assistant socket knows the member by the peer's UID alone, and its
@@ -82,9 +104,8 @@ func TestTheAssistantSocketKnowsTheMemberByUID(t *testing.T) {
 		body, _ := io.ReadAll(response.Body)
 		return response.StatusCode, strings.TrimSpace(string(body))
 	}
-	if status, body := post("/v1/rounds/claim"); status != http.StatusConflict || !strings.Contains(body, "no_plan_wanted") {
-		t.Fatalf("claim with nothing to plan = %d %s", status, body)
-	}
+	status, body := post("/v1/rounds/claim")
+	checkNoWork(t, status, body)
 	if status, _ := post("/v1/files"); status != http.StatusNotFound {
 		t.Fatalf("an unknown route = %d", status)
 	}

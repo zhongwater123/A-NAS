@@ -14,6 +14,8 @@ scripts/fetch-models.sh /mnt/d/A-NAS-models     # Windows 在 WSL 中运行；ma
 
 脚本需要 jq 和已登录 GitHub 的 gh，账号要能读这个仓库（请仓库所有者加为协作者）。文件放进脚本里 `layout` 给出的目录（下面的模型测试与评估命令用的就是这些目录），逐个核对清单中的大小与 SHA-256；已就位且校验通过的文件跳过。只拉部分模型时，在目录后列出它们的清单。2 GiB 以上的文件超过 GitHub 单个附件的上限，按 1 GiB 分段存放，下载后拼回；中断后重跑，已下完的分段不再下载，拼接时磁盘写满也一样，腾出空间后重跑。2026-11-04 共 8 个文件，约 4.4 GB。发布与真实模型的系统测试用的内容库按哈希存放模型（`models/<SHA-256>/<文件名>`，见 [`scripts/build-content-packages.sh`](../../scripts/build-content-packages.sh)），与这里的目录不同。
 
+未分段的模型只有在新文件的大小和 SHA-256 都核对通过后才替换同名旧文件；找不到新文件或核对失败时，旧文件保留。分段下载仍会在拼接前移走未通过当前清单核对的同名文件，避免分段、拼接结果和旧文件同时占用空间。若已通过核对的暂存成品因最终放置失败而留下，重跑可重新核对并直接放置，不需要重新下载分段。
+
 新增或更换模型时，按清单在本机放好文件，再上传：
 
 ```bash
@@ -60,6 +62,10 @@ docker run --rm --cpuset-cpus=0-3 -v "$PWD:/src:ro" -w /src/ai \
 ```
 
 发行用的 Worker 运行环境（[ADR 0016](../adr/0016-ship-photo-ai-as-a-built-in-offline-capability.md)）也在开发机上构建：`scripts/build-ai-runtime.sh` 在同一开发镜像中用 uv 按 [`ai/requirements.txt`](../../ai/requirements.txt) 的哈希安装 wheel，再运行 `pip check`，打包为 `build/ai-runtime/<ID>.tar.gz`，并写出 `build/ai-runtime.json`。发布前把压缩包放进内容库的 `ai-runtimes/`，`make release` 把它打成内容包。缺少压缩包时，见[恢复内容库中的运行环境](../runbooks/deploy-a-nas-packages.md#恢复内容库中的运行环境)。同一 ID 的包已存在时直接复用，因此 NAS 上看到的哈希不变。锁文件由 `ai/requirements.in` 生成：改了它之后，或要升级某个包时，运行 `scripts/build-ai-runtime.sh --lock [--upgrade-package 包名]`，它用 `uv pip compile` 重新解析运行环境与开发工具的两个锁文件。两者都需要 `ai/requirements-dev.txt` 固定版本的 uv 与 jq，都从 PyPI 下载，NAS 不需要。2026-10-10 的包 `ccd886271b067afa` 压缩后 163 MB，解开约 460 MB；2026-10-13 加入 ONNX Runtime 后为 `3eca142df9a765c2`，压缩后 189 MB，解开约 542 MB。
+
+AI Worker、Web 搜索和剪辑配乐的运行环境构建命令只在当前运行完整采集校验信息后替换对应的 JSON 清单。若命令失败，原清单可能仍是上一次成功的记录，不能凭文件存在判断本次构建成功。
+
+[Web 搜索](../runbooks/enable-web-search.md)和[剪辑配乐](../runbooks/enable-videocut-music.md)的源码缓存只有在各次下载独立通过大小和 SHA-256 校验后才会更新。Web 搜索普通构建与 `--lock` 仍共用已校验的缓存；这不改变运行环境压缩包或 wheel 的构建与发布过程。
 
 ## 数据集与评估
 

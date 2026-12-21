@@ -20,10 +20,10 @@ import {
   Video,
   X,
 } from "lucide-react";
-import { FormEvent, ReactNode, useEffect, useState } from "react";
+import { FormEvent, ReactNode, useState } from "react";
 
 import type { FileEntry, Space } from "../api.generated";
-import { listEntries } from "../files/api";
+import { usePickerEntries, visibleFolders } from "../files/usePickerEntries";
 import { formatBytes } from "../lib/bytes";
 import { artworkURL, createLibrary, type LibraryKind, type MediaLibrary, updateLibrary } from "./api";
 import { Empty, messageOf, PageHeader } from "./Browse";
@@ -31,10 +31,11 @@ import { Menu } from "./Cards";
 import { ago } from "./format";
 import styles from "./media.module.css";
 
+// The order the library dialog offers them in.
 export const kindInfo: Record<LibraryKind, { label: string; icon: ReactNode; text: string }> = {
+  mixed: { label: "混合", icon: <Layers />, text: "自动区分电影、剧集与其他视频" },
   movies: { label: "电影", icon: <Film />, text: "每个视频都是一部电影，按片名与年份识别" },
   shows: { label: "电视剧", icon: <Tv />, text: "按剧集文件夹、季与集号整理成剧" },
-  mixed: { label: "混合", icon: <Layers />, text: "自动区分电影、剧集与其他视频" },
   other: { label: "其他", icon: <Video />, text: "家庭录像、短片等，按文件名展示" },
 };
 
@@ -303,7 +304,9 @@ export function LibraryDialog({
   const usable = spaces.filter((space) => !space.viewing && (space.kind === "private" || isAdmin));
   const [step, setStep] = useState<1 | 2>(1);
   const [name, setName] = useState(library?.name ?? "");
-  const [kind, setKind] = useState<LibraryKind>(library?.kind ?? "movies");
+  // Mixed suits whatever the folders hold; any other type files every video
+  // as that one, so a show in a movie library becomes a film per episode.
+  const [kind, setKind] = useState<LibraryKind>(library?.kind ?? "mixed");
   const [spaceId, setSpaceId] = useState(
     library?.spaceId ?? usable.find((space) => space.kind === "shared")?.id ?? usable[0]?.id ?? "",
   );
@@ -311,35 +314,12 @@ export function LibraryDialog({
     library?.folders.map((folder) => ({ id: folder.entryId, name: folder.name, path: folder.path })) ?? [],
   );
   const [trail, setTrail] = useState<{ id: string; name: string }[]>([]);
-  const [entries, setEntries] = useState<FileEntry[]>();
   const [saving, setSaving] = useState(false);
-  const [error, setError] = useState("");
+  const [operationError, setError] = useState("");
   const parent = trail.at(-1)?.id ?? "";
-  // Each folder browsed shows nothing until its own folders arrive.
-  const browsed = step === 2 && spaceId ? JSON.stringify([spaceId, parent]) : "";
-  const [browsedBefore, setBrowsedBefore] = useState(browsed);
-  if (browsedBefore !== browsed) {
-    setBrowsedBefore(browsed);
-    if (browsed) setEntries(undefined);
-  }
-  useEffect(() => {
-    if (step !== 2 || !spaceId) return;
-    let live = true;
-    listEntries(spaceId, parent).then(
-      (items) => {
-        if (live) setEntries(items.filter((item) => item.kind === "directory" && !item.name.startsWith(".")));
-      },
-      (caught) => {
-        if (live) {
-          setEntries([]);
-          setError(messageOf(caught));
-        }
-      },
-    );
-    return () => {
-      live = false;
-    };
-  }, [step, spaceId, parent]);
+  const listing = usePickerEntries(step === 2 ? spaceId : "", parent, visibleFolders);
+  const entries = listing.data;
+  const error = operationError || (listing.error ? messageOf(listing.error) : "");
   const space = usable.find((candidate) => candidate.id === spaceId);
   const pathOf = (entry: FileEntry) => [...trail.map((crumb) => crumb.name), entry.name].join("/");
   const isPicked = (id: string) => picked.some((folder) => folder.id === id);
@@ -507,7 +487,7 @@ export function LibraryDialog({
                     }
                   />
                 )}
-                {!entries ? (
+                {listing.isError ? null : !entries ? (
                   <span className={`${styles.mcSpinner} ${styles.small}`} />
                 ) : !entries.length ? (
                   <p className={styles.mcPickerEmpty}>{here ? "里面没有子文件夹" : "这里没有文件夹"}</p>

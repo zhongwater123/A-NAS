@@ -53,15 +53,19 @@ func TestTheSystemUpdateIsARequestFileAndAUnitStart(t *testing.T) {
 		t.Fatalf("a request while the service runs = %v, want ErrBusy", err)
 	}
 
-	// A run that stopped in the middle of an install is finished by
-	// starting the service again.
-	runner.activeState, runner.commands = "inactive", nil
-	if err := store.Save(systemupdate.State{Phase: systemupdate.PhaseInstalling, Target: "2", From: "1"}); err != nil {
-		t.Fatal(err)
-	}
-	status, err = executor.SystemUpdate(ctx)
-	if err != nil || !status.Running || !slices.Contains(runner.commands, "systemctl start --no-block anas-update.service") {
-		t.Fatalf("a stopped install = %+v, %v; commands %v", status, err, runner.commands)
+	// A first read resumes both an install and the planning step after a revert.
+	for _, pending := range []systemupdate.State{
+		{Phase: systemupdate.PhaseInstalling, Target: "2", From: "1"},
+		{Phase: systemupdate.PhaseUpToDate, Current: "1", RevertReplan: "3"},
+	} {
+		runner.activeState, runner.commands = "inactive", nil
+		if err := store.Save(pending); err != nil {
+			t.Fatal(err)
+		}
+		status, err = executor.SystemUpdate(ctx)
+		if err != nil || !status.Running || !slices.Contains(runner.commands, "systemctl start --no-block anas-update.service") {
+			t.Fatalf("stopped update = %+v, %v; commands %v", status, err, runner.commands)
+		}
 	}
 
 	settings := systemupdate.Settings{AutoInstall: true, WindowStart: "02:00", WindowEnd: "04:30"}

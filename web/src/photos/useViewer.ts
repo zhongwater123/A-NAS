@@ -9,6 +9,7 @@ import {
   useState,
 } from "react";
 
+import { extensionOf, isPreviewableImage, isVideoFile } from "../lib/fileTypes";
 import type { useDialogs, useToasts } from "../ui/feedback";
 import {
   attachLiveVideo,
@@ -23,7 +24,33 @@ import { type Caller, messageOf, type Place, placeViewing } from "./model";
 import type { PhotoActions } from "./usePhotoActions";
 import type { ViewerActions } from "./Viewer";
 
+// The photo of the view that is open, and where in the window its tile was.
+export interface OpenPhoto {
+  id: string;
+  origin?: DOMRect;
+}
+
+// baseLength is how long a name is without its extension. What follows the dot
+// in “丽江 10.1” is part of a date, not an extension.
+function baseLength(name: string) {
+  const extension = extensionOf(name);
+  return name.length - (/^\.\d*[a-z][a-z\d]*$/.test(extension) ? extension.length : 0);
+}
+
+// keepExtension gives a new name the old one's extension when it was typed
+// without, so the photo still opens on a computer it is downloaded to. The
+// extension of another kind of photo or video stays as it was typed.
+function keepExtension(typed: string, old: string) {
+  const extension = old.slice(baseLength(old));
+  if (typed.toLowerCase().endsWith(extension.toLowerCase()) || isPreviewableImage(typed) || isVideoFile(typed))
+    return typed;
+  return typed.replace(/\.$/, "") + extension;
+}
+
 interface Options {
+  viewer?: OpenPhoto;
+  setViewer: (photo?: OpenPhoto) => void;
+  setFocused: (asset?: PhotoAsset) => void;
   /** A photo to show on its own, asked for by another window; onIntentHandled hands it back once shown. */
   intent?: { assetId: string };
   onIntentHandled?(handled: { assetId: string }): void;
@@ -43,6 +70,9 @@ interface Options {
 // one another window asked to show, or a slideshow. viewerActions is what the
 // viewer does with them, mostly the window's own actions.
 export function useViewer({
+  viewer,
+  setViewer,
+  setFocused,
   intent,
   onIntentHandled,
   viewAssets,
@@ -57,9 +87,6 @@ export function useViewer({
   root,
 }: Options) {
   const { trash, download, copyTo, setPicker, babies, setChannelPicker } = actions;
-  const [viewer, setViewer] = useState<{ id: string; origin?: DOMRect }>();
-  // One photo another window asked to show, viewed on its own over the current place.
-  const [focused, setFocused] = useState<PhotoAsset>();
   // The photo a full-screen slideshow started from.
   const [slideshow, setSlideshow] = useState<string>();
   const renamed = useRef(false);
@@ -72,14 +99,17 @@ export function useViewer({
     if (person) setPlace({ kind: "person", viewing, person });
   };
   const renameOne = async (asset: PhotoAsset) => {
-    const name = await dialogs.prompt({
-      title: "重命名照片",
+    const typed = await dialogs.prompt({
+      title: asset.video ? "重命名视频" : "重命名照片",
       label: "名称",
       value: asset.name,
       confirm: "重命名",
       maxLength: 255,
+      selection: [0, baseLength(asset.name)],
     });
-    if (!name || name === asset.name) return undefined;
+    if (!typed) return undefined;
+    const name = keepExtension(typed, asset.name);
+    if (name === asset.name) return undefined;
     try {
       const value = await renamePhoto(asset.id, name);
       renamed.current = true;
@@ -102,7 +132,7 @@ export function useViewer({
   const openViewer = useCallback(
     (asset: PhotoAsset, image: HTMLImageElement | null) =>
       setViewer({ id: asset.id, origin: image?.getBoundingClientRect() }),
-    [],
+    [setViewer],
   );
 
   const viewerIndex = viewer ? viewAssets.findIndex((asset) => asset.id === viewer.id) : -1;
@@ -166,7 +196,7 @@ export function useViewer({
     return () => {
       current = false;
     };
-  }, [intent]);
+  }, [intent, setViewer, setFocused]);
   const focusedActions: ViewerActions = {
     ...viewerActions,
     trash: (asset) => {
@@ -189,13 +219,9 @@ export function useViewer({
       setRefreshKey((value) => value + 1);
     }
     root.current?.focus();
-  }, [root, setRefreshKey]);
+  }, [root, setViewer, setRefreshKey]);
 
   return {
-    viewer,
-    setViewer,
-    focused,
-    setFocused,
     slideshow,
     setSlideshow,
     openViewer,

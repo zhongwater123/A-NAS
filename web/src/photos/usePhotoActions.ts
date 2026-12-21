@@ -1,11 +1,11 @@
-import { type Dispatch, type SetStateAction, useMemo, useState } from "react";
+import { type Dispatch, type SetStateAction, useLayoutEffect, useMemo, useRef, useState } from "react";
 
+import { APIError } from "../api/client";
 import type { FamilyBaby } from "../family/api";
 import { endViewing } from "../settings/api";
 import type { useDialogs, useToasts } from "../ui/feedback";
 import type { AISwitch } from "./AISettings";
 import {
-  addPhotoTag,
   addToAlbum,
   copyPhoto,
   createAlbum,
@@ -32,8 +32,11 @@ import {
 import { assetsLabel, type Caller, libraryName, libraryOf, messageOf, type Place, runEach } from "./model";
 import { personName } from "./People";
 import type { useSelection } from "./selection";
+import { undoRemoveFromAlbum, undoRemovePhotoTag } from "./undoReceipts";
 
 const sleep = (ms: number) => new Promise((resolve) => window.setTimeout(resolve, ms));
+
+type UndoPlace = Extract<Place, { kind: "album" | "tag" }>;
 
 interface Options {
   place?: Place;
@@ -47,6 +50,7 @@ interface Options {
   viewAssets: PhotoAsset[];
   setHidden: Dispatch<SetStateAction<ReadonlySet<string>>>;
   setAlbumsKey: Dispatch<SetStateAction<number>>;
+  refreshKey: number;
   setRefreshKey: Dispatch<SetStateAction<number>>;
   setLibraries: Dispatch<SetStateAction<PhotoLibrary[] | undefined>>;
   loadLibraries: () => Promise<void>;
@@ -75,6 +79,7 @@ export function usePhotoActions({
   viewAssets,
   setHidden,
   setAlbumsKey,
+  refreshKey,
   setRefreshKey,
   setLibraries,
   loadLibraries,
@@ -88,6 +93,23 @@ export function usePhotoActions({
   const [channelPicker, setChannelPicker] = useState<PhotoAsset[]>();
   const [photoPicker, setPhotoPicker] = useState<PhotoAlbum>();
   const [busy, setBusy] = useState<{ label: string; done: number; total: number }>();
+  // Hide markers belong to one visit. Leaving and reopening even the same
+  // group reads again and can hide photos in a newer operation.
+  const groupKey =
+    place?.kind === "album"
+      ? `album:${place.album.id}`
+      : place?.kind === "tag"
+        ? JSON.stringify([place.viewing, place.tag.name])
+        : place
+          ? ""
+          : undefined;
+  const currentVisit = useRef<symbol | undefined>(undefined);
+  useLayoutEffect(() => {
+    currentVisit.current = groupKey === undefined ? undefined : Symbol(groupKey);
+    return () => {
+      currentVisit.current = undefined;
+    };
+  }, [groupKey]);
   const byId = useMemo(() => new Map(viewAssets.map((asset) => [asset.id, asset])), [viewAssets]);
   const chosen = useMemo(
     () => [...selection.selected].map((id) => byId.get(id)).filter((asset): asset is PhotoAsset => Boolean(asset)),
@@ -105,6 +127,48 @@ export function usePhotoActions({
   const report = (text: string, failed: string[], extra?: { action?: { label: string; run: () => void } }) => {
     if (failed.length) toast({ text: `${text}；${failed.length} 张未成功`, tone: "error", details: failed, ...extra });
     else toast({ text, ...extra });
+  };
+
+  const undoRemoval = async (
+    origin: UndoPlace,
+    visit: symbol | undefined,
+    assets: PhotoAsset[],
+    putBack: (asset: PhotoAsset) => Promise<PhotoAsset>,
+  ) => {
+    const { succeeded, failed } = await runEach(assets, putBack);
+    const current = currentVisit.current;
+    // The window is closed, and its toasts with it: nothing is left to tell.
+    if (!current) return;
+    const sameVisit = current === visit;
+    if (sameVisit && succeeded.length) {
+      unhide(succeeded.map(({ item }) => item.id));
+      // A refresh since the removal may have replaced the grid without
+      // these photos, or still be on its way. Only then read it again.
+      setRefreshKey((current) => (current === refreshKey ? current : current + 1));
+    }
+    if (origin.kind === "album") setAlbumsKey((value) => value + 1);
+
+    const group = origin.kind === "album" ? "相册" : "标签";
+    const name = origin.kind === "album" ? origin.album.name : origin.tag.name;
+    const confirmed = `已撤销 ${succeeded.length} 张`;
+    const verify = `请重新打开${group}核对。`;
+    if (!failed.length) {
+      toast({ text: `${group}“${name}”：${confirmed}${sameVisit ? "" : `。${verify}`}` });
+      return;
+    }
+    // A write can have happened even if its response is an error or lost.
+    const unconfirmed = `${failed.length} 张未确认撤销。${verify}`;
+    toast({
+      text: `${group}“${name}”：${succeeded.length ? `${confirmed}，` : ""}${unconfirmed}`,
+      tone: "error",
+      details: failed.map(({ item, error }) => {
+        const reason =
+          error instanceof APIError && error.code === "malformed_response"
+            ? "未收到与这张照片匹配的完整回执"
+            : messageOf(error);
+        return `${item.name}：${reason}`;
+      }),
+    });
   };
 
   const restore = async (assets: PhotoAsset[], fromTrash = false) => {
@@ -174,21 +238,29 @@ export function usePhotoActions({
   const removeFromCurrentAlbum = async (assets: PhotoAsset[]) => {
     if (place?.kind !== "album") return;
     const album = place.album;
+    const visit = currentVisit.current;
+    const selectedAtStart = selection.selected;
     const result = await batch("正在移出相册", assets, (asset) => removeFromAlbum(album.id, asset.id));
     const removed = result.succeeded.map((entry) => entry.item);
-    hide(removed.map((asset) => asset.id));
-    selection.clear();
+    if (visit && currentVisit.current === visit) {
+      const ids = removed.map((asset) => asset.id);
+      hide(ids);
+      selection.finishRemoval(selectedAtStart, ids);
+    }
+    // The album list counts photos wherever the member went meanwhile.
     setAlbumsKey((value) => value + 1);
-    report(`已从“${album.name}”移出 ${removed.length} 张，照片仍在图库中`, result.details, {
-      action: {
-        label: "撤销",
-        run: () =>
-          void runEach(removed, (asset) => addToAlbum(album.id, asset.id)).then(() => {
-            unhide(removed.map((asset) => asset.id));
-            setAlbumsKey((value) => value + 1);
-          }),
-      },
-    });
+    report(
+      `已从“${album.name}”移出 ${removed.length} 张，照片仍在图库中`,
+      result.details,
+      removed.length
+        ? {
+            action: {
+              label: "撤销",
+              run: () => void undoRemoval(place, visit, removed, (asset) => undoRemoveFromAlbum(album.id, asset)),
+            },
+          }
+        : undefined,
+    );
   };
   // A wrong photo leaves the AI cluster for good; it stays in the library.
   const takeOutOfCluster = async (assets: PhotoAsset[]) => {
@@ -297,19 +369,27 @@ export function usePhotoActions({
   const untag = async (assets: PhotoAsset[]) => {
     if (place?.kind !== "tag") return;
     const name = place.tag.name;
+    const visit = currentVisit.current;
+    const selectedAtStart = selection.selected;
     const result = await batch("正在去掉标签", assets, (asset) => removePhotoTag(asset.id, name));
     const untagged = result.succeeded.map((entry) => entry.item);
-    hide(untagged.map((asset) => asset.id));
-    selection.clear();
-    report(`已从 ${untagged.length} 张照片上去掉“${name}”`, result.details, {
-      action: {
-        label: "撤销",
-        run: () =>
-          void runEach(untagged, (asset) => addPhotoTag(asset.id, name)).then(() =>
-            unhide(untagged.map((asset) => asset.id)),
-          ),
-      },
-    });
+    if (visit && currentVisit.current === visit) {
+      const ids = untagged.map((asset) => asset.id);
+      hide(ids);
+      selection.finishRemoval(selectedAtStart, ids);
+    }
+    report(
+      `已从 ${untagged.length} 张照片上去掉“${name}”`,
+      result.details,
+      untagged.length
+        ? {
+            action: {
+              label: "撤销",
+              run: () => void undoRemoval(place, visit, untagged, (asset) => undoRemovePhotoTag(name, asset)),
+            },
+          }
+        : undefined,
+    );
   };
   const purge = async (assets: PhotoAsset[]) => {
     if (

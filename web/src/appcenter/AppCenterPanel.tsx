@@ -1,9 +1,10 @@
+import { QueryClient, useQuery } from "@tanstack/react-query";
 import { CircleAlert, Compass, PackageCheck, RotateCw, Search, ShieldCheck, ShoppingBag, X } from "lucide-react";
 import { KeyboardEvent, ReactNode, useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 
 import { APIError } from "../api/client";
 import { AppDetail } from "./AppDetail";
-import { AppList, CatalogApp, readApps } from "./api";
+import { CatalogApp, readApps } from "./api";
 import styles from "./appcenter.module.css";
 import { CategoryPage, CategoryTile, Discover, Installed, listedAsInstalled, SearchResults } from "./Browse";
 import { InstallSheet, UninstallDialog } from "./InstallSheet";
@@ -12,6 +13,11 @@ import { preloadMarkdown } from "./parts";
 
 const busyPollInterval = 1_500;
 const idlePollInterval = 10_000;
+// The Product Service gives the container agent 20 s for the list
+// (requestTimeout in internal/appstore/agent/agent.go) and then answers 503, so
+// a read still open 10 s later lost its connection. The browser itself may
+// keep such a read open for minutes.
+const readLimit = 30_000;
 
 type View = { kind: "discover" } | { kind: "installed" } | { kind: "category"; id: string };
 type Modal = { kind: "install" | "uninstall"; appId: string };
@@ -24,6 +30,17 @@ export function AppCenterPanel({ onOpenDocker }: { onOpenDocker?: (appID: string
   const [selected, setSelected] = useState<string>();
   const [modal, setModal] = useState<Modal>();
   const main = useRef<HTMLElement>(null);
+  // A write can finish after the whole window has closed.
+  const afterChange = async () => {
+    if (main.current) await refresh();
+  };
+  const offline =
+    error && list ? (
+      <div className={`${styles.acBannerNote} ${styles.error} ${styles.acOffline}`} role="status">
+        <CircleAlert />
+        连接中断，正在显示上次读取的应用状态
+      </div>
+    ) : null;
   // The list's scroll position, restored when the owner comes back from an app.
   const listScroll = useRef(0);
   // The control that opened a sheet; making the page inert takes its focus, so it is restored by hand.
@@ -220,19 +237,21 @@ export function AppCenterPanel({ onOpenDocker }: { onOpenDocker?: (appID: string
         </footer>
       </nav>
       <main className={styles.acMain} ref={main} inert={Boolean(modal)}>
-        {error && list && (
-          <div className={`${styles.acBannerNote} ${styles.error} ${styles.acOffline}`}>
-            <CircleAlert />
-            连接中断，正在显示上次读取的应用状态
-          </div>
-        )}
+        {modal?.kind !== "install" && offline}
         {page}
       </main>
       {modal?.kind === "install" && modalApp && (
-        <InstallSheet key={modalApp.id} app={modalApp} busyApp={busyApp} onChanged={refresh} onClose={closeModal} />
+        <InstallSheet
+          key={modalApp.id}
+          app={modalApp}
+          busyApp={busyApp}
+          offline={offline}
+          onChanged={afterChange}
+          onClose={closeModal}
+        />
       )}
       {modal?.kind === "uninstall" && modalApp && (
-        <UninstallDialog app={modalApp} onChanged={refresh} onClose={closeModal} />
+        <UninstallDialog app={modalApp} onChanged={afterChange} onClose={closeModal} />
       )}
     </div>
   );
@@ -286,46 +305,46 @@ function FullState({
   );
 }
 
+// readAppsInTime fails a read that readLimit did not bring an answer to.
+// AbortSignal.any would join the two signals, but Safari has it only since 17.4.
+function readAppsInTime(cancelled: AbortSignal) {
+  const read = new AbortController();
+  cancelled.addEventListener("abort", () => read.abort(cancelled.reason), { once: true });
+  const limit = setTimeout(() => read.abort(new DOMException("no answer in time", "TimeoutError")), readLimit);
+  return readApps(read.signal).finally(() => clearTimeout(limit));
+}
+
 function useAppList() {
-  const [list, setList] = useState<AppList>();
-  const [error, setError] = useState<string>();
-  const active = useRef<AbortController | undefined>(undefined);
-
-  const refresh = useCallback(() => {
-    active.current?.abort();
-    const controller = new AbortController();
-    active.current = controller;
-    return readApps(controller.signal)
-      .then((read) => {
-        setList(read);
-        setError(undefined);
-      })
-      .catch((failure: unknown) => {
-        if (failure instanceof DOMException && failure.name === "AbortError") return;
-        setError(failure instanceof APIError ? failure.code : "request_failed");
-      });
-  }, []);
-
-  // Poll quickly while an install or uninstall runs so progress stays live.
-  const busy = list?.apps.some(isBusy) ?? false;
+  // The catalog can include generated logins. Keep it inside this window,
+  // with no shared cache for another opening or another account.
+  const [client] = useState(
+    () => new QueryClient({ defaultOptions: { queries: { gcTime: 0, retry: false, refetchOnReconnect: false } } }),
+  );
   useEffect(() => {
-    void refresh();
-    const interval = window.setInterval(
-      () => {
-        if (!document.hidden) void refresh();
-      },
-      busy ? busyPollInterval : idlePollInterval,
-    );
-    const resume = () => {
-      if (!document.hidden) void refresh();
-    };
-    document.addEventListener("visibilitychange", resume);
-    return () => {
-      window.clearInterval(interval);
-      document.removeEventListener("visibilitychange", resume);
-    };
-  }, [refresh, busy]);
-  useEffect(() => () => active.current?.abort(), []);
+    client.mount();
+    return () => client.unmount();
+  }, [client]);
 
-  return { list, error, refresh };
+  // refetch, unlike polling and a return to the page, replaces the read in
+  // flight: the sheets call it after a write, which that read may predate.
+  const {
+    data: list,
+    error,
+    refetch: refresh,
+  } = useQuery(
+    {
+      queryKey: ["app-center"],
+      // The browser may report offline even while the local NAS is reachable.
+      networkMode: "always",
+      queryFn: ({ signal }) => readAppsInTime(signal),
+      // TanStack waits on an in-flight read instead of aborting it at the
+      // next interval or when the page becomes visible again, so only
+      // readLimit ends a read that never answers.
+      refetchInterval: ({ state }) => (state.data?.apps.some(isBusy) ? busyPollInterval : idlePollInterval),
+      refetchIntervalInBackground: false,
+    },
+    client,
+  );
+
+  return { list, error: error instanceof APIError ? error.code : error ? "request_failed" : undefined, refresh };
 }

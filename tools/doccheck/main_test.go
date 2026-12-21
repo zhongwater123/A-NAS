@@ -61,13 +61,13 @@ func TestValidateDocumentationKeepsMergeAndDeployStatusInCurrent(t *testing.T) {
 	writeRequiredDocuments(t, root)
 	writeDocuments(t, root, map[string]string{
 		currentDocument:                 "# 当前状态\n\n更新时间：2026-10-23\n\n- 已部署：`80b602275b86`\n\n## 已合并尚未部署\n\n运行 scripts/undeployed.sh。\n" + waitingSection,
-		acceptanceRunbook:               "# 验收\n\n待合并的修复部署后再验收：[快照](../investigations/2026-10-21-snapshots.md)。\n",
+		acceptanceRunbook:               "# 验收\n\n状态：draft\n\n待合并的修复部署后再验收：[快照](../investigations/2026-10-21-snapshots.md)。\n",
 		investigationIndex:              "- [2026-10-21：快照](2026-10-21-snapshots.md)\n",
 		"docs/specs/music.md":           "# 音乐\n\n状态：implemented（尚未合并）\n",
 		"docs/adr/0023-share-copies.md": "# 0023\n\n状态：proposed（待合并评审，尚未部署）\n",
 		"docs/adr/README.md":            "- [0023：分享](0023-share-copies.md)（proposed）\n",
 		"docs/research/upstream.md":     "上游 PR 在 2026-10-16 查看时仍开着。\n",
-		"docs/specs/photo-people.md": "# 人物\n\n" +
+		"docs/specs/photo-people.md": "# 人物\n\n状态：draft\n\n" +
 			"相册列出待合并的人物建议。<!-- doccheck: not a status -->\n" +
 			"部署进度见[当前状态](../status/CURRENT.md#已合并尚未部署)。\n",
 		"docs/investigations/2026-10-21-snapshots.md": "# 快照\n\n状态：fixed（修复未部署）\n\n## 时间线\n\n" +
@@ -303,7 +303,7 @@ func TestValidateDocumentationKeepsInvestigationStatusInOnePlace(t *testing.T) {
 			"- [2026-10-08：无状态](2026-10-08-no-status.md)\n" +
 			"- [2026-10-10：索引带状态](2026-10-10-index-status.md)（resolved）\n" +
 			"\n从 [`_TEMPLATE.md`](_TEMPLATE.md) 创建。\n",
-		acceptanceRunbook: "# 验收\n\n- 核对（[调查](../investigations/2026-10-02-checked.md)）。\n" +
+		acceptanceRunbook: "# 验收\n\n状态：draft\n\n- 核对（[调查](../investigations/2026-10-02-checked.md)）。\n" +
 			"- 核对（[调查](../investigations/2026-10-06-pending.md#后续工作)）。\n",
 	})
 
@@ -313,6 +313,34 @@ func TestValidateDocumentationKeepsInvestigationStatusInOnePlace(t *testing.T) {
 		"docs/investigations/2026-10-08-no-status.md: start the 状态 line",
 		"docs/investigations/2026-10-09-unlisted.md is not listed in " + investigationIndex,
 		investigationIndex + " gives 2026-10-10-index-status.md a status",
+	})
+}
+
+func TestValidateDocumentationMatchesSpecAndRunbookStatusWithIndex(t *testing.T) {
+	root := t.TempDir()
+	writeRequiredDocuments(t, root)
+	writeDocuments(t, root, map[string]string{
+		"docs/specs/music.md":     "# 音乐\n\n状态：implemented\n",
+		"docs/specs/disks.md":     "# 硬盘\n\n状态：partial（M1 implemented；M2 draft）\n",
+		"docs/specs/scoring.md":   "# 打分\n\n状态：implemented（2026-11-13 起装在实验 NAS 上）\n",
+		"docs/specs/photos.md":    "# 相册\n\n状态：M1 implemented；M2 draft\n",
+		"docs/specs/unlisted.md":  "# 漏列\n\n状态：draft\n",
+		"docs/specs/_TEMPLATE.md": "# <功能名称>\n\n状态：draft\n",
+		specIndex: "# 功能规格\n\n- [音乐](music.md)（implemented；在 `main` 上）\n- [硬盘](disks.md)（M1 implemented）\n" +
+			"- [打分](scoring.md)（draft；实验 NAS 待安装）\n- [相册](photos.md)（partial）\n\n从 [`_TEMPLATE.md`](_TEMPLATE.md) 创建。\n",
+		"docs/runbooks/install.md": "# 安装\n\n公开记录已遮去实例标识。\n\n状态：verified（2026-10-08）\n",
+		"docs/runbooks/family.md":  "# 恢复\n\n状态：verified（2026-10-09 在实验 NAS 上执行）\n",
+		runbookIndex:               "# 运行手册\n\n- [安装](install.md)（verified）\n- [恢复](family.md)（verified；2026-10-09 执行）\n",
+	})
+
+	assertProblems(t, validateDocumentationProblems(root), []string{
+		"docs/specs/disks.md is partial, but " + specIndex + " does not mark it （partial）",
+		"docs/specs/scoring.md is implemented, but " + specIndex,
+		specIndex + " says 待安装 of docs/specs/scoring.md",
+		"docs/specs/photos.md: start the 状态 line under the title with draft, partial, implemented, superseded",
+		"docs/specs/unlisted.md is not listed in " + specIndex,
+		"docs/runbooks/install.md: start the 状态 line under the title with draft, partial, verified",
+		runbookIndex + " says 2026-10-09 of docs/runbooks/family.md",
 	})
 }
 
@@ -482,6 +510,9 @@ func writeRequiredDocuments(t *testing.T, root string) {
 	for _, name := range requiredDocuments {
 		documents[name] = "# Test\n"
 	}
+	// The specs and the runbook that these tests write are listed.
+	documents[specIndex] = "# Test\n\n- [音乐](music.md)（implemented）\n- [人物](photo-people.md)（draft）\n"
+	documents[runbookIndex] = "# Test\n\n- [验收](accept-features-on-experimental-nas.md)（draft）\n"
 	documents[currentDocument] = "# Test\n\n更新时间：2026-10-06\n\n- 已部署：`80b602275b86`\n" + waitingSection
 	writeDocuments(t, root, documents)
 }

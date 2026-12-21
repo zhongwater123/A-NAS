@@ -17,6 +17,7 @@ import { ErrorBoundary } from "react-error-boundary";
 import type { Session, User } from "../api.generated";
 import { assistantStatus } from "../assistant/api";
 import { TaskToasts } from "../assistant/TaskToasts";
+import { resetTaskNotices } from "../assistant/taskNotices";
 import { whenText } from "../assistant/taskTime";
 import { Companion } from "../companion/Companion";
 import { useDeviceTrouble } from "../companion/health";
@@ -26,7 +27,7 @@ import { isLocalConsole, onLocalConsoleDismissed } from "../lib/localConsole";
 import { forgetPeople, loadPeople, rememberPerson } from "../people/people";
 import { noScoring, type ScoringAccess, scoringAccess } from "../scoring/status";
 import type { SettingsSection } from "../settings/SettingsPanel";
-import { useStoragePlan } from "../settings/storagePlan";
+import { useStoragePlanSlot } from "../settings/storagePlanSlot";
 import { SharesProvider, useShares } from "../shares/SharesProvider";
 import { transferStore } from "../transfers/store";
 import { TransferIndicator, TransferToasts } from "../transfers/TransferNotices";
@@ -153,6 +154,7 @@ export function Desktop({
     return () => {
       document.removeEventListener("visibilitychange", refresh);
       forgetPeople();
+      resetTaskNotices();
     };
   }, [session.user.id]);
   const changeUser = useCallback(
@@ -180,6 +182,8 @@ export function Desktop({
     window.addEventListener("resize", fit);
     return () => window.removeEventListener("resize", fit);
   }, [windowLayer]);
+  // 分享's toasts come from its provider, around the desktop, into the stack of notices.
+  const [shareNotices, setShareNotices] = useState<HTMLElement | null>(null);
   // Where other windows asked an app to go. Each request is a new object, so
   // asking for the same place twice shows it twice.
   const [intents, setIntents] = useState<WindowIntents>({});
@@ -190,6 +194,9 @@ export function Desktop({
     },
     [windowLayer],
   );
+  // The share context holds this: a new function on each render would render the
+  // share and file windows again while any window is dragged.
+  const openShares = useCallback(() => open("shares"), [open]);
   const intentHandled = useCallback(
     <ID extends keyof WindowIntentPayloads>(id: ID, handled: WindowIntentPayloads[ID]) =>
       setIntents((current) => (current[id] === handled ? { ...current, [id]: undefined } : current)),
@@ -250,7 +257,7 @@ export function Desktop({
     if (vnasMaximized !== before.maximized) dispatch({ type: "maximize", id: "assistant" });
   }, [vnasOpen, vnasMaximized]);
   const [settingsSection, setSettingsSection] = useState<SettingsSection>("overview");
-  const storagePlan = useStoragePlan();
+  const storagePlan = useStoragePlanSlot();
   // anchor brings a row of the section into view, as the search does: one there already shows again.
   const openSettings = useCallback(
     (section?: SettingsSection, anchor?: string) => {
@@ -393,7 +400,8 @@ export function Desktop({
       userId={session.user.id}
       active={focusedID === "shares"}
       windowVisible={windows.some((window) => window.id === "shares" && window.open && !window.minimized)}
-      onOpen={() => open("shares")}
+      onOpen={openShares}
+      notices={shareNotices}
     >
       {/* A click on the wallpaper is a pointer shortcut for 显示桌面, which the
           system rail offers to the keyboard. */}
@@ -421,7 +429,7 @@ export function Desktop({
             desktopView={desktopView}
             settingsFocused={focusedID === "settings"}
             sharesFocused={focusedID === "shares"}
-            onOpenShares={() => open("shares")}
+            onOpenShares={openShares}
             onToggleDesktop={toggleDesktop}
             onOpenSettings={openSettings}
             onLogout={onLogout}
@@ -429,7 +437,7 @@ export function Desktop({
         </ShellPart>
 
         <ShellPart name="desktop icons">
-          <DesktopGrid apps={launcherApps} phone={phone} />
+          <DesktopGrid apps={launcherApps.filter((app) => !app.searchOnly)} phone={phone} />
         </ShellPart>
 
         <ShellPart name="status bar">
@@ -468,6 +476,7 @@ export function Desktop({
                 id: window.id,
                 title: apps[window.id].title,
                 minimized: window.minimized,
+                opened: window.opened,
                 icon: apps[window.id].icon,
                 tone: apps[window.id].tone,
               }))}
@@ -510,6 +519,8 @@ export function Desktop({
               />
             </Suspense>
           </ShellPart>
+          {/* At the bottom: 分享's toasts hide sooner than the rest, which then stay where they are. */}
+          <div className={styles.shareNotices} ref={setShareNotices} />
         </div>
         <ShellPart name="companion">
           <Companion
@@ -523,7 +534,7 @@ export function Desktop({
           />
         </ShellPart>
         <ShellPart name="feedback">
-          <FeedbackChannel />
+          <FeedbackChannel key={session.user.id} />
         </ShellPart>
       </main>
     </SharesProvider>

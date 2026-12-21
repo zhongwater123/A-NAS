@@ -77,7 +77,7 @@ func openDiskCache(directory string) (*diskCache, error) {
 		if err != nil {
 			continue
 		}
-		if !info.Mode().IsRegular() || info.Size() <= 0 || info.Size() > 12<<20 {
+		if !info.Mode().IsRegular() || info.Size() <= 0 || info.Size() > maxPreviewBytes {
 			_ = os.Remove(filepath.Join(directory, entry.Name()))
 			continue
 		}
@@ -111,8 +111,8 @@ func (c *diskCache) get(key string) []byte {
 	if err != nil || !info.Mode().IsRegular() || info.Size() != size {
 		return nil
 	}
-	data, err := io.ReadAll(io.LimitReader(f, (12<<20)+1))
-	if err != nil || int64(len(data)) != size {
+	data := readCachedPreview(f, size)
+	if data == nil {
 		return nil
 	}
 	now := time.Now()
@@ -122,12 +122,29 @@ func (c *diskCache) get(key string) []byte {
 	return data
 }
 
+// The cache index and stat agree on size. The open file may still shrink or
+// grow before the read finishes; require exactly that many bytes and EOF.
+func readCachedPreview(r io.Reader, size int64) []byte {
+	if size <= 0 || size > maxPreviewBytes {
+		return nil
+	}
+	data := make([]byte, size)
+	if _, err := io.ReadFull(r, data); err != nil {
+		return nil
+	}
+	var extra [1]byte
+	if _, err := io.ReadFull(r, extra[:]); err != io.EOF {
+		return nil
+	}
+	return data
+}
+
 // put writes the file before taking mu: its sync can take tens of
 // milliseconds on a busy disk, and reads of other previews would wait for it.
 // Until it is counted, the cache can exceed its bounds by the previews being
 // written, one at a time behind the Service's gate.
 func (c *diskCache) put(key string, data []byte) {
-	if len(data) == 0 || len(data) > 12<<20 {
+	if len(data) == 0 || len(data) > maxPreviewBytes {
 		return
 	}
 	// A preview on disk is served as it is, so a power cut must leave the
