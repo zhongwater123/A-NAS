@@ -116,9 +116,14 @@ func (s *Service) MarkNoticesSeen(account string, keys []string) error {
 		}
 		told[key] = true
 	}
+	s.noticesMu.Lock()
+	defer s.noticesMu.Unlock()
 	items, err := s.Todo(account)
 	if err != nil {
 		return err
+	}
+	if s.afterNoticeSnapshot != nil {
+		s.afterNoticeSnapshot()
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -133,6 +138,26 @@ func (s *Service) MarkNoticesSeen(account string, keys []string) error {
 			keep = append(keep, key)
 		}
 	}
+	return s.writeSeen(account, keep)
+}
+
+// forgetNotice drops key from what account was told; the caller holds
+// noticesMu and mu.
+func (s *Service) forgetNotice(account, key string) error {
+	told, err := s.seen(account)
+	if err != nil || !told[key] {
+		return err
+	}
+	delete(told, key)
+	keep := make([]string, 0, len(told))
+	for k := range told {
+		keep = append(keep, k)
+	}
+	return s.writeSeen(account, keep)
+}
+
+// writeSeen stores the keys account was told; the caller holds mu.
+func (s *Service) writeSeen(account string, keep []string) error {
 	slices.Sort(keep)
 	keep = slices.Compact(keep)
 	if len(keep) == 0 {

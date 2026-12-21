@@ -9,6 +9,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -192,5 +193,75 @@ func TestBrokerTasksAreNotices(t *testing.T) {
 		if n.Key == tasks[0].Key {
 			t.Fatalf("told again: %+v", n)
 		}
+	}
+}
+
+// A mailbox told missing, set, and removed again is told again, even with
+// no mark in between to drop the old key.
+func TestMailboxNoticeReturnsAfterTheMailboxGoesAgain(t *testing.T) {
+	fake := newFakeMail(t)
+	s, _ := newTestService(t, fake.transport())
+	s.brokers = slices.DeleteFunc(s.brokers, func(b Broker) bool { return b.Channel != ChannelEmail })
+	saveSelf(t, s, "ben", "Ben Sample", "TX")
+	got := noticesOf(t, s, "ben")
+	if kindsOf(got) != "mailbox" {
+		t.Fatalf("before a mailbox: %+v", got)
+	}
+	markSeen(t, s, "ben", got...)
+	if _, err := s.SetMailbox("ben", fake.mailbox("ben@mail.test", "")); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.DeleteMailbox("ben"); err != nil {
+		t.Fatal(err)
+	}
+	if kindsOf(noticesOf(t, s, "ben")) != "mailbox" {
+		t.Fatalf("after the mailbox went again: %+v", noticesOf(t, s, "ben"))
+	}
+}
+
+// A mark that read what waits before a step was added cannot drop a newer
+// mark of that step.
+func TestAnOlderMarkKeepsANewerOne(t *testing.T) {
+	fake := newFakeMail(t)
+	s, _ := newTestService(t, fake.transport())
+	s.brokers = slices.DeleteFunc(s.brokers, func(b Broker) bool { return b.Channel != ChannelEmail })
+	saveSelf(t, s, "ava", "Ava Sample", "CA")
+	if _, err := s.SetMailbox("ava", fake.mailbox("ava@mail.test", "")); err != nil {
+		t.Fatal(err)
+	}
+	first := noticesOf(t, s, "ava")
+	if kindsOf(first) != "drop_start" {
+		t.Fatalf("before: %+v", first)
+	}
+	mailboxKey := noticeKey(TodoItem{Kind: TodoMailbox})
+	newer := make(chan struct{})
+	// Only the first mark waits here; the newer one goes straight on.
+	var started atomic.Bool
+	s.afterNoticeSnapshot = func() {
+		if started.Swap(true) {
+			return
+		}
+		func() {
+			// The mailbox goes while this mark holds what it read; another
+			// device tells the member about it.
+			if err := s.DeleteMailbox("ava"); err != nil {
+				t.Error(err)
+			}
+			go func() {
+				defer close(newer)
+				if err := s.MarkNoticesSeen("ava", []string{mailboxKey}); err != nil {
+					t.Error(err)
+				}
+			}()
+			select {
+			case <-newer:
+			case <-time.After(200 * time.Millisecond):
+			}
+		}()
+	}
+	markSeen(t, s, "ava", first...)
+	<-newer
+	if left := noticesOf(t, s, "ava"); len(left) != 0 {
+		t.Fatalf("after both marks: %+v", left)
 	}
 }

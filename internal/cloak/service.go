@@ -158,6 +158,11 @@ type Service struct {
 	sent   map[string][]time.Time
 	// pollMu serializes reading inboxes with removing an account.
 	pollMu sync.Mutex
+	// noticesMu makes reading what waits and writing what the desktop was
+	// told one step, so an older mark cannot drop a newer one. Taken before mu.
+	noticesMu sync.Mutex
+	// afterNoticeSnapshot, set only by tests, runs between the two.
+	afterNoticeSnapshot func()
 	// checks runs one mailbox check per account at a time.
 	checks singleflight.Group
 }
