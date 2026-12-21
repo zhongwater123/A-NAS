@@ -645,13 +645,9 @@ func TestCardsCutAgainAreDescribedAgain(t *testing.T) {
 			t.Fatalf("round %d before the cards were cut again = %v, %v", round, worked, err)
 		}
 	}
-	// The failed job, the old cards' descriptions and their measured calls
-	// went with the old cards.
+	// The failed job and the old cards' descriptions went with the old cards.
 	if _, left := f.job(t, describeJob); left || len(f.descriptions(t)) != 0 {
 		t.Fatalf("with the cards cut again: a description job left: %v, descriptions %+v", left, f.descriptions(t))
-	}
-	if calls := f.count(t, "SELECT COUNT(*) FROM video_card_description_calls"); calls != 0 {
-		t.Fatalf("measured calls of the old cards = %d", calls)
 	}
 	processAI(t, f.service, f.embedder, f.gate)
 	if state := f.lookup(t).Descriptions; state != photos.AnalysisDone || f.montageJobs(t) != 0 {
@@ -668,8 +664,21 @@ func TestCardsCutAgainAreDescribedAgain(t *testing.T) {
 			t.Fatalf("a description of the cards cut again = %+v", d)
 		}
 	}
-	if calls, retries := f.count(t, "SELECT COUNT(*) FROM video_card_description_calls"), f.count(t, "SELECT COUNT(*) FROM video_card_description_calls WHERE retry"); calls != 2 || retries != 0 {
-		t.Fatalf("measured calls of the cards cut again = %d, %d retries", calls, retries)
+	// The call made on the old cards stays: it was made, and an analysis
+	// window around the cut counts it. The new cards' identity carries their
+	// cut, so their first calls are no retries, and the measurement of the
+	// current descriptions leaves the old call out.
+	calls := f.count(t, "SELECT COUNT(*) FROM video_card_description_calls")
+	retries := f.count(t, "SELECT COUNT(*) FROM video_card_description_calls WHERE retry")
+	if calls != 3 || retries != 0 {
+		t.Fatalf("measured calls after the cards were cut again = %d, %d retries; want the old one kept and no retry", calls, retries)
+	}
+	found, err := f.service.LookupMeasuredGrant(t.Context(), granting(namedAlice), f.grant.ID, f.video.ID, time.Time{})
+	if err != nil || len(found) != 1 {
+		t.Fatalf("measured lookup = %+v, %v", found, err)
+	}
+	if m := found[0].AnalysisMetrics; m == nil || m.DescriptionCalls != 2 || m.DescriptionRetries != 0 {
+		t.Fatalf("measured calls of the current descriptions = %+v", m)
 	}
 	analysis, err := f.analysis(t)
 	if err != nil || analysis.Described != photos.AnalysisDone || len(analysis.Descriptions) != 2 ||
