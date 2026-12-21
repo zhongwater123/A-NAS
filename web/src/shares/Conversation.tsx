@@ -1,10 +1,18 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { ArrowDown, LockKeyhole, Send, X } from "lucide-react";
-import { Fragment, useEffect, useRef, useState } from "react";
+import { Fragment, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 
-import { APIError } from "../api/client";
+import { APIError, watchSession } from "../api/client";
 import { usePeople } from "../people/people";
-import { listMessages, type Message, markRead, requestKey, type Share, sendMessage } from "./api";
+import {
+  type Message,
+  markRead,
+  messagePageSize,
+  readConversationPage,
+  requestKey,
+  type Share,
+  sendMessage,
+} from "./api";
 import { Avatar, nameOf } from "./avatars";
 import { EmojiInput } from "./EmojiInput";
 import { clock, dayLabel, errorText, isActive, receipt } from "./format";
@@ -29,38 +37,88 @@ interface ReplyDraft {
 }
 const emptyDraft: ReplyDraft = { text: "", error: "", uncertain: new Map() };
 
+type History = { kind: "messages"; messages: Message[] } | { kind: "denied"; error: APIError };
+interface Checkpoint {
+  base: History | undefined;
+  received: Message[];
+  sameSession: () => boolean;
+}
+
 // useThread keeps one private conversation of a share current. It runs while
 // the conversation is collapsed too, so the header can show the newest line.
 // Each conversation is a query of its own, so a switch to another recipient
 // never shows, or marks read, the previous one for a render.
 export function useThread(shareId: string, recipientId: string, visible = true) {
   const queries = useQueryClient();
-  const key = threadKey(shareId, recipientId);
+  const visit = useMemo(() => {
+    const staged: { checkpoint?: Checkpoint } = {};
+    return { key: threadKey(shareId, recipientId), visible, queries, staged };
+  }, [shareId, recipientId, visible, queries]);
+  const { key, staged } = visit;
+  // Disabling a Query stops the timer but does not cancel an already started
+  // fetch. Minimize/visibility loss ends this visit's uncommitted catch-up.
+  useLayoutEffect(() => {
+    if (!visit.visible) void visit.queries.cancelQueries({ queryKey: visit.key, exact: true });
+  }, [visit]);
   const thread = useQuery({
     queryKey: key,
     // Messages are append-only. Keep the cached list on an idle poll and
     // reuse its message objects on append, without a full history comparison.
     structuralSharing: false,
-    queryFn: async ({ signal }) => {
-      const previous = queries.getQueryData<Message[]>(key) ?? noMessages;
-      const collected: Message[] = [];
-      let after = previous.at(-1)?.id ?? 0;
-      for (;;) {
-        const page = (await listMessages(shareId, recipientId, after, signal)).items ?? [];
-        const fresh = page.filter((message) => message.id > after);
-        collected.push(...fresh);
-        if (page.length < 100 || !fresh.length) break;
-        after = fresh[fresh.length - 1].id;
+    queryFn: async ({ signal }): Promise<History> => {
+      const base = queries.getQueryData<History>(key);
+      const previous = base?.kind === "messages" ? base.messages : noMessages;
+      const checkpoint = staged.checkpoint;
+      staged.checkpoint = undefined;
+      const collected = checkpoint && checkpoint.base === base && checkpoint.sameSession() ? checkpoint.received : [];
+      const sameSession = watchSession();
+      let after = collected.at(-1)?.id ?? previous.at(-1)?.id ?? 0;
+      try {
+        for (;;) {
+          signal.throwIfAborted();
+          if (!sameSession()) throw new DOMException("Session changed", "AbortError");
+          const page = await readConversationPage(shareId, recipientId, after, signal);
+          signal.throwIfAborted();
+          if (!sameSession()) throw new DOMException("Session changed", "AbortError");
+          // The store appends per-thread LastMessage+1 and returns ID>after
+          // in order. Repeats, gaps and out-of-order rows cannot establish a
+          // safe continuation point or certify that this batch is complete.
+          for (const message of page) {
+            if (message.id !== after + 1) throw new APIError(200, "malformed_response");
+            after = message.id;
+          }
+          collected.push(...page);
+          if (page.length < messagePageSize) break;
+        }
+        if (!collected.length && base?.kind === "messages") return base;
+        return { kind: "messages", messages: collected.length ? previous.concat(collected) : previous };
+      } catch (error) {
+        if (
+          !signal.aborted &&
+          sameSession() &&
+          queries.getQueryData<History>(key) === base &&
+          error instanceof APIError
+        ) {
+          if (error.status === 401 || error.status === 403 || error.status === 404) return { kind: "denied", error };
+          // Only valid whole pages from the same visible visit survive a
+          // transient failure. This memory is not the rendered/read cursor.
+          if (collected.length && (error.status >= 500 || (error.status === 0 && error.code === "network_error"))) {
+            staged.checkpoint = { base, received: collected, sameSession };
+          }
+        }
+        throw error;
       }
-      return collected.length ? previous.concat(collected) : previous;
     },
     enabled: Boolean(recipientId) && visible,
     refetchInterval: pollInterval,
   });
+  const history = thread.data;
+  const denied = history?.kind === "denied" ? history.error : undefined;
+  const error = thread.error ?? denied;
   return {
-    messages: thread.data ?? noMessages,
-    error: thread.error ? errorText(thread.error) : "",
-    loaded: thread.data !== undefined,
+    messages: history?.kind === "messages" ? history.messages : noMessages,
+    error: error ? errorText(error) : "",
+    loaded: history?.kind === "messages",
   };
 }
 export type Thread = ReturnType<typeof useThread>;
