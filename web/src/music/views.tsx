@@ -872,6 +872,7 @@ export function SearchField({
 export function SearchView({
   query,
   input,
+  inputRef,
   onInput,
   results,
   history,
@@ -881,6 +882,7 @@ export function SearchView({
 }: {
   query: string;
   input: string;
+  inputRef?: ComponentProps<"input">["ref"];
   onInput: (value: string) => void;
   results: SearchResults;
   history: string[];
@@ -893,7 +895,7 @@ export function SearchView({
   if (!trimmed) {
     return (
       <div className={styles.muView}>
-        <SearchField value={input} onChange={onInput} />
+        <SearchField ref={inputRef} value={input} onChange={onInput} />
         <Heading title="搜索" meta="歌名、歌手和专辑都能搜，也支持拼音和首字母" />
         <div className={styles.muSearchTips}>
           <p>
@@ -919,7 +921,7 @@ export function SearchView({
   const total = results.tracks.length + results.albums.length + results.artists.length;
   return (
     <div className={styles.muView} ref={scrollRef}>
-      <SearchField value={input} onChange={onInput} />
+      <SearchField ref={inputRef} value={input} onChange={onInput} />
       <Heading
         title={`“${trimmed}”`}
         meta={

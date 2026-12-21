@@ -169,6 +169,8 @@ export function MusicPanel({ userId, onOpenFiles }: Props) {
   const { toast, element: toasts } = useToasts();
   const appRef = useRef<HTMLDivElement>(null);
   const searchRef = useRef<HTMLInputElement>(null);
+  const inlineSearchRef = useRef<HTMLInputElement>(null);
+  const inlineSearchOrigin = useRef<Element | null>(null);
   const index = useMemo(() => buildIndex(library?.items ?? []), [library]);
 
   const startScan = useCallback(
@@ -524,12 +526,53 @@ export function MusicPanel({ userId, onOpenFiles }: Props) {
     [index, player, favoriteSet, playlists, open, toggleFavorite, addToPlaylistFlow],
   );
 
+  const focusSearch = () => {
+    const tryFocus = (input: HTMLInputElement | null) => {
+      if (!input) return false;
+      if (input.ownerDocument.activeElement !== input) input.focus();
+      return input.ownerDocument.activeElement === input;
+    };
+    return tryFocus(searchRef.current) || tryFocus(inlineSearchRef.current);
+  };
+  useLayoutEffect(() => {
+    const origin = inlineSearchOrigin.current;
+    inlineSearchOrigin.current = null;
+    const input = inlineSearchRef.current;
+    if (!origin || !input) return;
+    const { activeElement, body } = input.ownerDocument;
+    if (activeElement === origin || (activeElement === body && !origin.isConnected)) {
+      input.focus({ preventScroll: true });
+    }
+  }, [place.kind]);
+
   const onKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
     const target = event.target as HTMLElement;
     const typing = Boolean(target.closest("input, textarea, select, [contenteditable=true]"));
     if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "f") {
-      event.preventDefault();
-      searchRef.current?.focus();
+      if (
+        event.nativeEvent.isComposing ||
+        event.defaultPrevented ||
+        event.altKey ||
+        event.shiftKey ||
+        !event.currentTarget.contains(target)
+      )
+        return;
+      if (focusSearch()) {
+        event.preventDefault();
+      } else if (
+        place.kind !== "search" &&
+        overlay !== "lyrics" &&
+        !loadFailure &&
+        library &&
+        !sourcePending &&
+        (library.items.length > 0 || !catalogRefresh)
+      ) {
+        const origin = event.currentTarget.ownerDocument.activeElement;
+        if (!origin || !event.currentTarget.contains(origin)) return;
+        event.preventDefault();
+        inlineSearchOrigin.current = origin;
+        open({ kind: "search" });
+      }
       return;
     }
     if (typing) return;
@@ -670,6 +713,7 @@ export function MusicPanel({ userId, onOpenFiles }: Props) {
           <SearchView
             query={deferredQuery}
             input={query}
+            inputRef={inlineSearchRef}
             onInput={setQuery}
             results={results}
             history={searches}
@@ -677,7 +721,7 @@ export function MusicPanel({ userId, onOpenFiles }: Props) {
             onRetryPinyin={() => setPinyin(undefined)}
             onPick={(term) => {
               setQuery(term);
-              searchRef.current?.focus();
+              focusSearch();
             }}
           />
         );
