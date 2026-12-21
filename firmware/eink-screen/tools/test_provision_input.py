@@ -117,6 +117,24 @@ class JudgeTest(unittest.TestCase):
         self.assertIn('HTTPS 证书', judge('E (8000) esp-tls-mbedtls: Failed to verify peer certificate!')[1])
         self.assertIn('时间用完', judge('E (27001) device: 醒着超过 27 秒（卡在 next），强制收尾')[1])
 
+    def test_403_and_404_get_different_advice(self):
+        # 403 is the device API refusing the internet entry; 404 is an address with a path, or not A-NAS at all.
+        forbidden = provision.judge('W (9000) device: 问服务端失败：403（-1 连不上或超时；401 令牌不对；403 路径不对）')
+        self.assertEqual(forbidden[0], False)
+        self.assertIn('互联网入口', forbidden[1])
+        self.assertNotIn('不要带路径', forbidden[1])
+        self.assertIn('不要带路径', provision.judge('W (9000) device: 问服务端失败：404（…）')[1])
+
+    def test_answers_that_used_to_wait_out_the_minute(self):
+        judge = provision.judge
+        self.assertIn('15 分钟', judge('W (9000) device: 问服务端失败：429（…）')[1])
+        self.assertIn('过几分钟', judge('W (9000) device: 问服务端失败：503（…）')[1])
+        self.assertIn('不是 A-NAS 墨水屏的格式', judge('W (9000) device: 服务端的回答看不懂（12 字节）')[1])
+        self.assertIn('错误 500', judge('W (9000) device: 问服务端失败：500（…）')[1])
+        for line in ('W (9000) device: 问服务端失败：429（…）', 'W (9000) device: 服务端的回答看不懂（12 字节）'):
+            with self.subTest(line=line):
+                self.assertIs(judge(line)[0], False)
+
     def test_lines_that_are_not_verdicts(self):
         for line in ('E (27001) device: 醒着超过 27 秒（卡在 draw），强制收尾',
                      'I (5000) device: Wi-Fi 连上了：900 ms，信号 -40 dBm（快连）', 'I (100) device: [3 ms] next'):
