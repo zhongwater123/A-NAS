@@ -1000,19 +1000,30 @@
   -webkit-mask-image: none;
   mask-image: none;
 }
-.ph-skeleton.failed button {
-  display: inline-flex;
-  align-items: center;
-  gap: 5px;
-  border: 0;
-  border-radius: var(--radius-sm);
-  padding: 6px 10px;
-  background: var(--ph-surface);
-  font-weight: 600;
+
+.ph-timeline-frame {
+  position: relative;
+  display: flex;
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
 }
-.ph-skeleton.failed svg {
-  width: 14px;
-  height: 14px;
+.ph-month-notice {
+  position: absolute;
+  z-index: 5;
+  left: 50%;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: max-content;
+  max-width: calc(100% - 24px);
+  padding: 6px 10px;
+  border: 1px solid var(--ph-line);
+  border-radius: var(--radius-sm);
+  color: var(--ph-ink-2);
+  background: var(--ph-surface);
+  box-shadow: 0 2px 10px rgba(16, 24, 40, 0.12);
+  transform: translateX(-50%);
 }
 
 /* Month scrubber */

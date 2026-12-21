@@ -191,6 +191,7 @@ export function PlaceView({
           onRetryUpload={uploads.retry}
           onReloaded={uploads.prune}
           onError={reportError}
+          onUnavailable={retireGrid}
           onCount={(total, videos) => {
             setCount(total);
             setVideoCount(videos ?? 0);
