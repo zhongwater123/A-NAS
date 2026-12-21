@@ -13,13 +13,16 @@ import {
   Undo2,
   X,
 } from "lucide-react";
+import { Dialog } from "radix-ui";
 import { type ReactNode, useEffect, useEffectEvent, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 
 import { formatBytes } from "../lib/bytes";
 import { compareNames } from "../lib/fileNames";
+import { composing } from "../lib/keys";
 import { usePeople } from "../people/people";
 import type { TransferLocation } from "../transfers/api";
+import { useReturnFocus } from "../ui/useReturnFocus";
 import { getShare, type Job, listJobs, revokeShare, type Share, type ShareEntry, viewShare } from "./api";
 import { Avatar, nameOf, names } from "./avatars";
 import { Conversation, type Thread, useThread } from "./Conversation";
@@ -537,51 +540,86 @@ export function ShareDetail({
         )}
       {confirmRevoke &&
         layer(
-          <div className={`${palette.shPalette} ${styles.shLayer}`}>
-            <section
-              className={`${styles.shDialog} ${styles.shConfirm}`}
-              role="alertdialog"
-              aria-modal="true"
-              aria-labelledby="sh-revoke-title"
-              aria-describedby="sh-revoke-text"
-            >
-              <span className={styles.shConfirmMark}>
-                <Undo2 />
-              </span>
-              <h2 id="sh-revoke-title">撤回这次分享？</h2>
-              <p id="sh-revoke-text">
-                {names(
-                  people,
-                  share.recipients.map((item) => item.userId),
-                  3,
-                )}
-                将不能继续预览、保存或回复，正在进行的保存会停止。已经保存的文件无法收回。
-              </p>
-              <footer className={styles.shDialogFoot}>
-                <button
-                  className={styles.shBtn}
-                  disabled={revoke.isPending}
-                  onClick={() => {
-                    // A failed attempt's error leaves with the dialog.
-                    revoke.reset();
-                    setConfirmRevoke(false);
-                  }}
-                >
-                  取消
-                </button>
-                <button
-                  className={`${styles.shBtn} ${styles.danger}`}
-                  autoFocus
-                  disabled={revoke.isPending}
-                  onClick={() => revoke.mutate()}
-                >
-                  {revoke.isPending ? "正在撤回…" : "确认撤回"}
-                </button>
-              </footer>
-            </section>
-          </div>,
+          <RevokeDialog
+            recipients={names(
+              people,
+              share.recipients.map((item) => item.userId),
+              3,
+            )}
+            pending={revoke.isPending}
+            onRevoke={() => revoke.mutate()}
+            onClose={() => {
+              // A failed attempt's error leaves with the dialog.
+              revoke.reset();
+              setConfirmRevoke(false);
+            }}
+          />,
         )}
     </section>
+  );
+}
+
+// RevokeDialog asks before a share is taken back. It stays in the window like
+// the window's other dialogs. It starts on 取消, so Enter does not take the
+// share back, and Escape closes it until the request is on its way.
+function RevokeDialog({
+  recipients,
+  pending,
+  onRevoke,
+  onClose,
+}: {
+  recipients: string;
+  pending: boolean;
+  onRevoke: () => void;
+  onClose: () => void;
+}) {
+  const keep = useRef<HTMLButtonElement>(null);
+  const returnFocus = useReturnFocus();
+  return (
+    <Dialog.Root
+      open
+      modal={false}
+      onOpenChange={(open) => {
+        if (!open && !pending) onClose();
+      }}
+    >
+      <div className={`${palette.shPalette} ${styles.shLayer}`}>
+        <Dialog.Content
+          className={`${styles.shDialog} ${styles.shConfirm}`}
+          role="alertdialog"
+          onInteractOutside={(event) => event.preventDefault()}
+          onOpenAutoFocus={(event) => {
+            event.preventDefault();
+            keep.current?.focus();
+          }}
+          onCloseAutoFocus={returnFocus}
+          onEscapeKeyDown={(event) => {
+            // Radix hears Escape anywhere on the page; one that drops pinyin
+            // candidates or belongs to another dialog leaves this one open.
+            const pressedIn = event.target instanceof Element ? event.target.closest("[role$=dialog]") : null;
+            if (composing(event) || (pressedIn && !pressedIn.contains(keep.current))) event.preventDefault();
+          }}
+        >
+          <span className={styles.shConfirmMark}>
+            <Undo2 />
+          </span>
+          <Dialog.Title asChild>
+            <h2>撤回这次分享？</h2>
+          </Dialog.Title>
+          <Dialog.Description>
+            {recipients}将不能继续预览、保存或回复，正在进行的保存会停止。已经保存的文件无法收回。
+          </Dialog.Description>
+          <footer className={styles.shDialogFoot}>
+            <Dialog.Close ref={keep} className={styles.shBtn} disabled={pending}>
+              取消
+            </Dialog.Close>
+            <button className={`${styles.shBtn} ${styles.danger}`} disabled={pending} onClick={onRevoke}>
+              {pending ? "正在撤回…" : "确认撤回"}
+            </button>
+          </footer>
+        </Dialog.Content>
+      </div>
+    </Dialog.Root>
   );
 }
 
