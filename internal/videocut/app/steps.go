@@ -33,7 +33,7 @@ import (
 const (
 	catalogVersion = "catalog/v1"
 	promptVersion  = "plan/v8"
-	fillVersion    = "fill/v10"
+	fillVersion    = "fill/v11"
 	renderVersion  = "render/v1"
 )
 
