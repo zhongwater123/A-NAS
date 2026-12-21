@@ -652,3 +652,80 @@ describe("MusicPanel", () => {
     expect(openFiles).toHaveBeenCalled();
   });
 });
+
+it.each([
+  [24, 4],
+  [2_000, 200],
+])("keeps genre artwork stable under player controls (%s tracks / %s genres)", async (count, genres) => {
+  const tracks = Array.from({ length: count }, (_, i) =>
+    track(`genre-perf:${i}`, {
+      title: `Genre probe track ${i}`,
+      genres: [`Genre Group ${i % genres}`],
+      coverId: `genre-cover:${i % genres}`,
+    }),
+  );
+  server.use(...musicHandlers({ tracks }));
+  const art = vi.spyOn(api, "coverURL");
+  try {
+    render(<MusicPanel userId="user:u1" />);
+    await screen.findByText("音乐库已是最新");
+    art.mockClear();
+    const openGenres = screen.getByRole("button", { name: /^类型/ });
+    fireEvent.click(openGenres);
+    const last = screen.getByRole("button", { name: new RegExp(`^Genre Group ${genres - 1} `) });
+    const img = last.querySelector("img");
+    expect(img?.getAttribute("src")).toContain(`genre-cover%3A${genres - 1}`);
+    const coldCalls = art.mock.calls.length;
+    const mute = screen.getByRole("button", { name: "静音" });
+    mute.focus();
+    art.mockClear();
+    for (let i = 0; i < 8; i++) {
+      fireEvent.click(mute);
+    }
+    const hotCalls = art.mock.calls.length;
+    expect(mute).toHaveFocus();
+    expect(last.querySelector("img")).toBe(img);
+    expect(coldCalls).toBe(genres);
+    expect(hotCalls).toBe(0);
+    fireEvent.contextMenu(last);
+    expect(screen.getByRole("menuitem", { name: "下一首播放" })).toBeInTheDocument();
+    fireEvent.keyDown(window, { key: "Escape" });
+    fireEvent.click(last);
+    expect(screen.getByRole("heading", { name: `Genre Group ${genres - 1}` })).toBeInTheDocument();
+  } finally {
+    art.mockRestore();
+  }
+});
+
+it("keeps genre actions current when a scan replaces its cover and tracks", async () => {
+  const initial = track("file:genre-old", { title: "旧类型曲目", genres: ["融合"], coverId: "old-art" });
+  const replacement = track("file:genre-new", { title: "新类型曲目", genres: ["融合"], coverId: "new-art" });
+  let lists = 0;
+  let scans = 0;
+  server.use(...musicHandlers({ tracks: [initial] }));
+  server.use(
+    http.post("/api/v1/music/library/scan", ({ response }) => response(202).json(musicStatus(1, { version: ++scans }))),
+    http.get("/api/v1/music/tracks", ({ response }) =>
+      response(200).json(++lists === 1 ? { version: 1, items: [initial] } : { version: 2, items: [replacement] }),
+    ),
+  );
+  render(<MusicPanel userId="user:u1" />);
+  await screen.findByText("音乐库已是最新");
+  fireEvent.click(screen.getByRole("button", { name: /^类型/ }));
+  const before = screen.getByRole("button", { name: /^融合/ });
+  expect(before.querySelector("img")?.getAttribute("src")).toContain("old-art");
+  fireEvent.click(screen.getByRole("button", { name: "静音" }));
+  expect(lists).toBe(1);
+  expect(scans).toBe(1);
+  fireEvent.click(screen.getByRole("button", { name: "重新扫描音乐库" }));
+  await waitFor(() => expect(before.querySelector("img")?.getAttribute("src")).toContain("new-art"));
+  expect(screen.getByRole("button", { name: /^融合/ })).toBe(before);
+  expect(lists).toBe(2);
+  expect(scans).toBe(2);
+  fireEvent.contextMenu(before);
+  fireEvent.click(screen.getByRole("menuitem", { name: "播放" }));
+  expect(played.at(-1)).toContain("file%3Agenre-new/stream");
+  fireEvent.click(before);
+  expect(screen.getByRole("heading", { name: "融合" })).toBeInTheDocument();
+  expect(rowOf(replacement.title)).toBeInTheDocument();
+});

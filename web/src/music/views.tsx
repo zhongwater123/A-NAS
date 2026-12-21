@@ -487,17 +487,20 @@ export function ArtistView({ artist, plays }: { artist?: Artist; plays: Map<stri
 // --- Genres ----------------------------------------------------------------
 
 export function GenresView() {
-  const music = useMusic();
-  const genres = music.index.genres;
+  const {
+    index: { genres },
+    open,
+    showMenu,
+  } = useMusic();
+  const cards = useMemo(
+    () => genres.map((genre) => <GenreCard key={genre.key} genre={genre} open={open} showMenu={showMenu} />),
+    [genres, open, showMenu],
+  );
   return (
     <div className={styles.muView}>
       <Heading title="类型" meta={`${genres.length} 种类型`} />
       {genres.length ? (
-        <div className={styles.muGenres}>
-          {genres.map((genre) => (
-            <GenreCard key={genre.key} genre={genre} />
-          ))}
-        </div>
+        <div className={styles.muGenres}>{cards}</div>
       ) : (
         <Empty icon={<Tags />} title="还没有类型">
           歌曲的“流派”标签会出现在这里。
@@ -507,16 +510,19 @@ export function GenresView() {
   );
 }
 
-function GenreCard({ genre }: { genre: Genre }) {
-  const music = useMusic();
+const GenreCard = memo(function GenreCard({
+  genre,
+  open,
+  showMenu,
+}: { genre: Genre } & Pick<Music, "open" | "showMenu">) {
   const tone = hue(genre.name);
   return (
     <button
       type="button"
       className={styles.muGenre}
       style={{ ["--mu-tone" as string]: tone }}
-      onClick={() => music.open({ kind: "genre", key: genre.key })}
-      onContextMenu={(event) => albumMenu(music, event, genre.tracks)}
+      onClick={() => open({ kind: "genre", key: genre.key })}
+      onContextMenu={(event) => albumMenu({ showMenu }, event, genre.tracks)}
     >
       <strong>{genre.name}</strong>
       <small>{genre.tracks.length} 首</small>
@@ -527,7 +533,7 @@ function GenreCard({ genre }: { genre: Genre }) {
       )}
     </button>
   );
-}
+});
 
 export function GenreView({ genre }: { genre?: Genre }) {
   const { scrollRef } = useList();
