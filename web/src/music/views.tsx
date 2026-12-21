@@ -665,7 +665,17 @@ export function FoldersView({ folderKey, sources }: { folderKey?: string; source
 
 // --- Recent, favorites and playlists ------------------------------------------
 
-export function RecentView({ recent, onClear }: { recent: PlayRecord[]; onClear: () => void }) {
+export function RecentView({
+  recent,
+  onClear,
+  clearBusy,
+  onClearRetry,
+}: {
+  recent: PlayRecord[];
+  onClear: () => void;
+  clearBusy?: boolean;
+  onClearRetry?: () => void;
+}) {
   const { index } = useMusic();
   const { scrollRef } = useList();
   const rows = useMemo(
@@ -689,11 +699,17 @@ export function RecentView({ recent, onClear }: { recent: PlayRecord[]; onClear:
         title="最近播放"
         tracks={tracks}
         actions={
-          rows.length > 0 && (
-            <button type="button" className={styles.muGhost} onClick={onClear}>
-              <Trash2 />
-              <span>清空记录</span>
+          onClearRetry ? (
+            <button type="button" className={styles.muGhost} onClick={onClearRetry}>
+              重新读取
             </button>
+          ) : (
+            rows.length > 0 && (
+              <button type="button" className={styles.muGhost} onClick={onClear} disabled={clearBusy}>
+                <Trash2 />
+                <span>清空记录</span>
+              </button>
+            )
           )
         }
       />

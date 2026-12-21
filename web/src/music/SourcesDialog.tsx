@@ -1,6 +1,7 @@
 import { ArrowLeft, Check, ChevronRight, Folder, FolderPlus, HardDrive, Loader2, Users, X } from "lucide-react";
 import { useEffect, useState } from "react";
 
+import { APIError } from "../api/client";
 import { errorText } from "../api/errorMessages";
 import type { FileEntry, Space } from "../api.generated";
 import { listSpaces } from "../files/api";
@@ -20,17 +21,35 @@ interface Chosen {
 interface Props {
   sources: MusicSources;
   onSave: (custom: boolean, items: Chosen[]) => Promise<void>;
+  onObserve: () => Promise<MusicSources | undefined>;
   onClose: () => void;
 }
 
 // SourcesDialog chooses the music folders: by default the whole personal
 // space and the shared space, or only the folders the member picks.
-export function SourcesDialog({ sources, onSave, onClose }: Props) {
+export function sameMusicSources(
+  previous: { custom: boolean; items: Chosen[] },
+  next: { custom: boolean; items: Chosen[] },
+) {
+  return (
+    previous.custom === next.custom &&
+    (!next.custom ||
+      (previous.items.length === next.items.length &&
+        previous.items.every(
+          (item, index) =>
+            item.spaceId === next.items[index]?.spaceId &&
+            (item.folderId ?? "") === (next.items[index]?.folderId ?? ""),
+        )))
+  );
+}
+
+export function SourcesDialog({ sources, onSave, onObserve, onClose }: Props) {
   const [custom, setCustom] = useState(sources.custom);
   const [chosen, setChosen] = useState<Chosen[]>(sources.custom ? sources.items : []);
   const [picking, setPicking] = useState(false);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState("");
+  const [unknown, setUnknown] = useState(false);
   useEffect(() => {
     const escape = (event: KeyboardEvent) => {
       if (event.key === "Escape" && !saving) onClose();
@@ -44,7 +63,32 @@ export function SourcesDialog({ sources, onSave, onClose }: Props) {
     try {
       await onSave(custom, custom ? chosen : []);
     } catch (caught) {
-      setError(errorText(caught, "music"));
+      if (
+        caught instanceof APIError &&
+        (caught.status === 0 || caught.status === 408 || caught.status >= 500 || caught.code === "malformed_response")
+      ) {
+        setUnknown(true);
+        setError("无法确认保存结果。可以读取当前设置。");
+      } else {
+        setError(errorText(caught, "music"));
+      }
+      setSaving(false);
+    }
+  };
+  const observe = async () => {
+    setSaving(true);
+    try {
+      const current = await onObserve();
+      if (current) {
+        setError(
+          sameMusicSources({ custom, items: chosen }, current)
+            ? "当前设置与草稿一致。无法确认上一次保存结果。"
+            : "当前设置与草稿不同。无法确认上一次保存结果。",
+        );
+      }
+    } catch {
+      setError("暂未读取到当前设置，可以再读取一次。");
+    } finally {
       setSaving(false);
     }
   };
@@ -148,6 +192,11 @@ export function SourcesDialog({ sources, onSave, onClose }: Props) {
                 </button>
               </div>
             )}
+            {unknown && (
+              <button type="button" disabled={saving} onClick={() => void observe()}>
+                读取当前设置
+              </button>
+            )}
             {error && <p className={styles.muFormError}>{error}</p>}
             <div className={`${styles.phDialogActions} ${feedbackStyles.phDialogActions}`}>
               <button type="button" disabled={saving} onClick={onClose}>
@@ -156,7 +205,7 @@ export function SourcesDialog({ sources, onSave, onClose }: Props) {
               <button
                 type="button"
                 className="primary"
-                disabled={saving || (custom && !chosen.length)}
+                disabled={saving || unknown || (custom && !chosen.length)}
                 onClick={() => void save()}
               >
                 {saving ? "正在保存…" : "保存并重新整理"}

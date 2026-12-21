@@ -1,7 +1,7 @@
 import type { QueryClient } from "@tanstack/react-query";
 import { useCallback, useLayoutEffect, useRef, useState } from "react";
 
-import { APIError, watchSession } from "../api/client";
+import { APIError } from "../api/client";
 import { errorText } from "../api/errorMessages";
 import type { Toast } from "../ui/feedback";
 import { type Favorite, readFavoriteStatus, setFavorite } from "./api";
@@ -13,8 +13,9 @@ interface FavoriteIntent {
 }
 
 interface FavoriteOwner {
-  controller: AbortController;
-  signedIn: () => boolean;
+  // The music window's write signal. It ends when the window closes or the
+  // window observes that the session ended.
+  signal?: AbortSignal;
   ready: boolean;
   intents: Map<string, FavoriteIntent>;
 }
@@ -32,7 +33,12 @@ function refusedBeforeWrite(error: unknown, on: boolean) {
 
 // A member's window owns these intents. There is at most one request per
 // track, but requests for different tracks do not have to wait for each other.
-export function useFavoriteIntents(userId: string, client: QueryClient, toast: (value: Toast) => void) {
+export function useFavoriteIntents(
+  userId: string,
+  client: QueryClient,
+  toast: (value: Toast) => void,
+  writeSignal: () => AbortSignal | undefined,
+) {
   // Oldest first: new favorites stay in the order of the member's gestures.
   const [favorites, setFavorites] = useState<ReadonlySet<string>>(() => new Set());
   const displayed = useRef(favorites);
@@ -42,24 +48,19 @@ export function useFavoriteIntents(userId: string, client: QueryClient, toast: (
   const [check, setCheck] = useState<FavoriteCheck>();
 
   useLayoutEffect(() => {
-    const owner: FavoriteOwner = {
-      controller: new AbortController(),
-      signedIn: watchSession(),
-      ready: false,
-      intents: new Map(),
-    };
+    const owner: FavoriteOwner = { signal: writeSignal(), ready: false, intents: new Map() };
     activeOwner.current = owner;
     return () => {
       activeOwner.current = undefined;
       owner.intents.clear();
-      owner.controller.abort();
       void client.cancelQueries({ queryKey: ["music", "favorite-check", userId] });
     };
-  }, [client, userId]);
+  }, [client, userId, writeSignal]);
 
   const owns = useCallback(
-    (owner: FavoriteOwner) => activeOwner.current === owner && !owner.controller.signal.aborted && owner.signedIn(),
-    [],
+    (owner: FavoriteOwner) =>
+      activeOwner.current === owner && owner.signal !== undefined && writeSignal() === owner.signal,
+    [writeSignal],
   );
   const loadFavorites = useCallback(
     (items: Favorite[]) => {
@@ -87,11 +88,12 @@ export function useFavoriteIntents(userId: string, client: QueryClient, toast: (
 
   const write = useCallback(
     async (owner: FavoriteOwner, id: string, intent: FavoriteIntent) => {
+      const { signal } = owner;
       const current = () => owns(owner) && owner.intents.get(id) === intent;
-      while (current()) {
+      while (signal && current()) {
         const target = intent.latest;
         try {
-          await setFavorite(id, target, owner.controller.signal);
+          await setFavorite(id, target, signal);
         } catch (caught) {
           if (!current()) return;
           show([[id, intent.lastConfirmed]]);

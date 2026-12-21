@@ -137,6 +137,7 @@ const WINDOW_SCHEMAS = [
   { schema: "MusicPlaylists", file: "music-playlists.validators.generated.ts", dates: true },
   // A reply draft is cleared only after a complete message receipt.
   { schema: "MemberShareMessage", file: "shares.validators.generated.ts", dates: true },
+  { schema: "MusicSources", file: "music-sources.validators.generated.ts" },
 ];
 for (const { schema, file, dates } of WINDOW_SCHEMAS) {
   const compiler = dates ? new Ajv2020({ ...options, validateFormats: true }) : ajv;

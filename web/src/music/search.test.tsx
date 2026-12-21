@@ -170,7 +170,13 @@ it.each(["clear", "leave", "switch"])("ignores a late matcher after %s", async (
     fireEvent.click(screen.getByRole("button", { name: /^音乐库/ }));
     fireEvent.focus(input);
   } else {
+    // Another member gets a new window: the old query does not carry over.
     rerender(<MusicPanel userId="user:u2" />);
+    await screen.findByText("晴天");
+    const fresh = within(screen.getByRole("navigation", { name: "音乐导航" })).getByRole("searchbox");
+    expect(fresh).toHaveValue("");
+    fireEvent.focus(fresh);
+    fireEvent.change(fresh, { target: { value: "zjl" } });
   }
   expect(await screen.findByText("晴天")).toBeVisible();
   expect(load).toHaveBeenCalledTimes(2);

@@ -239,7 +239,7 @@ export function TrackList({
               selected={selected.has(item.index)}
               current={track.id === currentId}
               paused={!music.player.playing}
-              favorite={music.favorites.has(track.id)}
+              favorite={music.favoritesReady ? music.favorites.has(track.id) : undefined}
               dropBefore={dropAt === item.index}
               dropAfter={dropAt === tracks.length && item.index === tracks.length - 1}
               onSelect={select}
@@ -265,7 +265,7 @@ interface RowProps {
   selected: boolean;
   current: boolean;
   paused: boolean;
-  favorite: boolean;
+  favorite?: boolean;
   dropBefore: boolean;
   dropAfter: boolean;
   onSelect: (position: number, event: MouseEvent) => void;
@@ -369,19 +369,21 @@ function TrackRow({
       {extra !== undefined && <span className={styles.muColExtra}>{extra}</span>}
       <span className={styles.muColTime}>{formatDuration(track.durationMs)}</span>
       <span className={styles.muTrackLike}>
-        <button
-          type="button"
-          className={favorite ? styles.on : ""}
-          aria-label={favorite ? "取消收藏" : "收藏"}
-          aria-pressed={favorite}
-          disabled={music.favoriteLocked?.has(track.id)}
-          onClick={(event) => {
-            event.stopPropagation();
-            music.toggleFavorite(track.id);
-          }}
-        >
-          <Heart />
-        </button>
+        {favorite !== undefined && (
+          <button
+            type="button"
+            className={favorite ? styles.on : ""}
+            aria-label={favorite ? "取消收藏" : "收藏"}
+            aria-pressed={favorite}
+            disabled={music.favoriteLocked?.has(track.id)}
+            onClick={(event) => {
+              event.stopPropagation();
+              music.toggleFavorite(track.id);
+            }}
+          >
+            <Heart />
+          </button>
+        )}
       </span>
     </div>
   );

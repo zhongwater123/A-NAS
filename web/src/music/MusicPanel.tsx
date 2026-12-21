@@ -24,13 +24,15 @@ import {
   createPlaylist,
   deletePlaylist,
   getMusicStatus,
+  listFavorites,
   listPlaylists,
+  listRecent,
+  listSources,
   type MusicLibrary,
   type MusicSources,
   type MusicStatus,
   type Playlist,
   type Play as PlayRecord,
-  readMusicWindow,
   readTracks,
   recordPlay,
   scanMusic,
@@ -38,7 +40,7 @@ import {
   type Track,
   updatePlaylist,
 } from "./api";
-import { type Music, MusicContext, type Place } from "./context";
+import { type Music, MusicContext, MusicReadNotice, type Place } from "./context";
 import {
   buildIndex,
   canMatchPinyin,
@@ -52,6 +54,7 @@ import {
 } from "./library";
 import { type MenuState, TrackMenu } from "./Menu";
 import { NowPlaying } from "./NowPlaying";
+import { openingKeys, useOpeningResource } from "./opening";
 import { PlayerBar } from "./PlayerBar";
 import { loadPinyin } from "./pinyin";
 import { usePlayer } from "./player";
@@ -85,6 +88,8 @@ interface Props {
   onOpenFiles?: () => void;
 }
 
+const emptyRecent: PlayRecord[] = [];
+const emptyPlaylists: Playlist[] = [];
 const statusPoll = 1500;
 // While a scan runs the library reloads at most this often.
 const reloadInterval = 5000;
@@ -116,6 +121,14 @@ const placeKey = (place: Place) => {
   }
 };
 
+// Settings identity describes the draft; catalog reads use space and path.
+function sameCatalogScopes(previous: MusicSources, next: MusicSources): boolean {
+  const key = ({ spaceId, path }: MusicSources["items"][number]) => JSON.stringify([spaceId, path]);
+  const before = new Set(previous.items.map(key));
+  const after = new Set(next.items.map(key));
+  return before.size === after.size && [...before].every((scope) => after.has(scope));
+}
+
 function messageOf(error: unknown): string {
   return errorText(error, "music");
 }
@@ -136,7 +149,6 @@ type PlaylistMutation =
 interface PlaylistEdit {
   kind: PlaylistMutation["kind"];
   state: "pending" | "unknown" | "settled";
-  controller?: AbortController;
   intended?: Playlist | null;
   confirmed?: Playlist | null;
 }
@@ -221,23 +233,55 @@ async function writePlaylist(id: string, change: PlaylistMutation, signal: Abort
 // MusicPanel is the music window: navigation on the left, the library in
 // the middle and the player console along the bottom. The library is
 // indexed on the NAS; this window loads it once and derives every view.
-export function MusicPanel({ userId, onOpenFiles }: Props) {
-  const [library, setLibrary] = useState<MusicLibrary>();
+export function MusicPanel(props: Props) {
+  return <MemberMusicPanel key={props.userId} {...props} />;
+}
+
+type RecentRecovery = {
+  phase: "deleting" | "ready" | "reading" | "failed";
+  generation: number;
+  clearResult?: boolean;
+  playNeedsRead: boolean;
+  ownsRead: () => boolean;
+  ownsQuery: () => boolean;
+  retryRead: () => void;
+  cancelRead: () => void;
+  flush: () => Promise<void>;
+};
+
+function MemberMusicPanel({ userId, onOpenFiles }: Props) {
+  const [stillSignedIn] = useState(watchSession);
+  const [{ library, observedSourceVersion }, setCatalogueView] = useState<{
+    library?: MusicLibrary;
+    observedSourceVersion?: number;
+  }>({});
   const [status, setStatus] = useState<MusicStatus>();
-  const [recent, setRecent] = useState<PlayRecord[]>([]);
-  const [playlists, setPlaylists] = useState<Playlist[]>([]);
-  const [sources, setSourcesState] = useState<MusicSources>();
   const [loadFailure, setLoadFailure] = useState("");
   const [loadAttempt, setLoadAttempt] = useState(0);
   const [scanStartFailed, setScanStartFailed] = useState(false);
   const catalogScope = useRef(0);
+  const [sourceRevision, setSourceRevision] = useState(0);
   const [previousSourceVersion, setPreviousSourceVersion] = useState<number>();
-  useLayoutEffect(
-    () => () => {
+  const windowLifetime = useRef<AbortController>(null);
+  useLayoutEffect(() => {
+    const lifetime = new AbortController();
+    windowLifetime.current = lifetime;
+    return () => {
+      lifetime.abort();
       catalogScope.current += 1;
-    },
-    [userId],
-  );
+    };
+  }, []);
+  const sessionActive = useCallback(() => {
+    // The desktop reports a 401 before React has necessarily unmounted
+    // this window. Retire requests still waiting at the write gate.
+    if (stillSignedIn()) return true;
+    windowLifetime.current?.abort();
+    return false;
+  }, [stillSignedIn]);
+  const writeSignal = useCallback(() => {
+    const signal = windowLifetime.current?.signal;
+    return sessionActive() && !signal?.aborted ? signal : undefined;
+  }, [sessionActive]);
   const [history, setHistory] = useState<Place[]>([{ kind: "songs" }]);
   const place = history[history.length - 1];
   const [query, setQuery] = useState("");
@@ -272,56 +316,83 @@ export function MusicPanel({ userId, onOpenFiles }: Props) {
     locked: favoriteLocked,
     check: favoriteCheck,
     checkFavorites,
-  } = useFavoriteIntents(userId, client, toast);
+  } = useFavoriteIntents(userId, client, toast, writeSignal);
   const appRef = useRef<HTMLDivElement>(null);
   const searchRef = useRef<HTMLInputElement>(null);
   const inlineSearchRef = useRef<HTMLInputElement>(null);
   const inlineSearchOrigin = useRef<Element | null>(null);
   const index = useMemo(() => buildIndex(library?.items ?? []), [library]);
 
-  const startScan = useCallback(
-    (signal?: AbortSignal) => {
-      const scope = catalogScope.current;
-      void scanMusic().then(
-        (started) => {
-          if (signal?.aborted || scope !== catalogScope.current) return;
-          setScanStartFailed(false);
-          setStatus(started);
-        },
-        (caught: unknown) => {
-          if (signal?.aborted || scope !== catalogScope.current) return;
-          setScanStartFailed(true);
-          toast({ tone: "error", text: messageOf(caught) });
-        },
-      );
-    },
-    [toast],
-  );
-  const rescan = useCallback(() => startScan(), [startScan]);
+  const startScan = useCallback(() => {
+    const scope = catalogScope.current;
+    const signal = writeSignal();
+    if (!signal) return;
+    void scanMusic(signal).then(
+      (started) => {
+        if (signal.aborted || !sessionActive() || scope !== catalogScope.current) return;
+        setScanStartFailed(false);
+        setStatus(started);
+      },
+      (caught: unknown) => {
+        if (signal.aborted || !sessionActive() || scope !== catalogScope.current) return;
+        setScanStartFailed(true);
+        toast({ tone: "error", text: messageOf(caught) });
+      },
+    );
+  }, [sessionActive, toast, writeSignal]);
+  const rescan = () => {
+    if (library) startScan();
+  };
 
-  // Reading the indexed library and starting a background scan are separate:
-  // a scan that did not start must not hide songs we can already play.
+  // Only the indexed tracks gate playback and the automatic scan. The
+  // other opening reads run in parallel and recover independently.
   useEffect(() => {
     const controller = new AbortController();
     const { signal } = controller;
-    void readMusicWindow(signal).then(
-      ([tracks, favoriteItems, plays, lists, folders]) => {
-        if (signal.aborted) return;
-        setLibrary(tracks);
-        loadFavorites(favoriteItems);
-        setRecent(plays);
-        setPlaylists(lists);
-        setSourcesState(folders);
-        startScan(signal);
+    void readTracks(signal).then(
+      (tracks) => {
+        if (signal.aborted || !sessionActive()) return;
+        setCatalogueView({ library: tracks });
+        startScan();
       },
       (caught: unknown) => {
-        if (signal.aborted) return;
+        if (signal.aborted || !sessionActive()) return;
         controller.abort();
+        void client.cancelQueries({ queryKey: openingKeys(loadAttempt) });
         setLoadFailure(messageOf(caught));
       },
     );
     return () => controller.abort();
-  }, [loadAttempt, loadFavorites, startScan]);
+  }, [client, loadAttempt, sessionActive, startScan]);
+
+  const opening = !loadFailure;
+  const [earlyPlays, setEarlyPlays] = useState(0);
+  const [recentRevision, setRecentRevision] = useState(0);
+  const favoritesRead = useOpeningResource(client, loadAttempt, "favorites", listFavorites, opening, sessionActive);
+  const playlistsRead = useOpeningResource(client, loadAttempt, "playlists", listPlaylists, opening, sessionActive);
+  const sourcesRead = useOpeningResource(client, loadAttempt, "sources", listSources, opening, sessionActive);
+  const recentRead = useOpeningResource(
+    client,
+    loadAttempt,
+    `recent:${recentRevision}`,
+    listRecent,
+    opening && !earlyPlays,
+    sessionActive,
+  );
+  const { data: favoriteItems } = favoritesRead;
+  const { data: playlistItems, update: setPlaylists } = playlistsRead;
+  const { data: sources, update: setSourcesState } = sourcesRead;
+  const { data: recentItems, update: setRecent, cancel: cancelRecentRead } = recentRead;
+  // The opening read seeds the favorite intents; from then on they own the
+  // displayed set, so the read is never written back.
+  useLayoutEffect(() => {
+    if (favoriteItems) loadFavorites(favoriteItems);
+  }, [favoriteItems, loadFavorites]);
+  const favoritesReady = Boolean(library && favoriteItems);
+  const playlistsReady = Boolean(library && playlistItems);
+  const playlistsPending = playlistsReady ? undefined : playlistsRead.pending;
+  const playlists = playlistItems ?? emptyPlaylists;
+  const recent = recentItems ?? emptyRecent;
 
   const scanning = status?.scan.state === "scanning";
   const shown = useWindowShown(appRef);
@@ -329,7 +400,7 @@ export function MusicPanel({ userId, onOpenFiles }: Props) {
   const polling = shown && scanning;
   useQuery(
     {
-      queryKey: ["music", "status", userId, sources, polling],
+      queryKey: ["music", "status", userId, sourceRevision, polling],
       enabled: polling,
       initialData: null,
       staleTime: Infinity,
@@ -337,7 +408,7 @@ export function MusicPanel({ userId, onOpenFiles }: Props) {
       queryFn: async ({ signal }) => {
         const scope = catalogScope.current;
         const next = await getMusicStatus(signal);
-        if (!signal.aborted && scope === catalogScope.current) setStatus(next);
+        if (!signal.aborted && sessionActive() && scope === catalogScope.current) setStatus(next);
         return null;
       },
     },
@@ -347,7 +418,9 @@ export function MusicPanel({ userId, onOpenFiles }: Props) {
   // A slow partial read can finish across several status polls. Switch
   // to a separate, manually retryable read for the final version.
   // SetSources advances the library version even when the scan fails.
-  const sourcePending = previousSourceVersion !== undefined && !!library && library.version <= previousSourceVersion;
+  const sourcePending =
+    observedSourceVersion !== undefined ||
+    (previousSourceVersion !== undefined && !!library && library.version <= previousSourceVersion);
   const outdated = sourcePending || (!!status && !!library && status.version > library.version);
   const catalog = useQuery(
     {
@@ -355,8 +428,9 @@ export function MusicPanel({ userId, onOpenFiles }: Props) {
         "music",
         "tracks",
         userId,
-        sources,
+        sourceRevision,
         previousSourceVersion,
+        observedSourceVersion,
         shown,
         scanning ? "partial" : status?.version,
       ],
@@ -370,10 +444,22 @@ export function MusicPanel({ userId, onOpenFiles }: Props) {
         const next = await readTracks(signal);
         if (
           !signal.aborted &&
+          sessionActive() &&
           scope === catalogScope.current &&
           (!status || scanning || next.version >= status.version)
         ) {
-          setLibrary((current) => (current && current.version >= next.version ? current : next));
+          setCatalogueView((current) => {
+            const floor = current.observedSourceVersion;
+            if (floor !== observedSourceVersion) return current;
+            if (floor !== undefined && next.version < floor) return current;
+            if (
+              current.library &&
+              (current.library.version > next.version ||
+                (current.library.version === next.version && floor === undefined))
+            )
+              return current;
+            return { library: next };
+          });
         }
         return next.version;
       },
@@ -388,17 +474,118 @@ export function MusicPanel({ userId, onOpenFiles }: Props) {
       : undefined;
   const retryCatalog = () => void catalog.refetch();
 
-  const onPlayed = useCallback((trackId: string) => {
-    setRecent((current) => [
-      {
-        trackId,
-        playedAt: new Date().toISOString(),
-        plays: (current.find((play) => play.trackId === trackId)?.plays ?? 0) + 1,
-      },
-      ...current.filter((play) => play.trackId !== trackId),
-    ]);
-    recordPlay(trackId).catch(() => undefined);
-  }, []);
+  const pendingHistoryPlays = useRef(0);
+  const recentRecovery = useRef<RecentRecovery | undefined>(undefined);
+  const [recentProgress, setRecentProgress] = useState<{ intent: RecentRecovery; failed: boolean }>();
+  const prepareRecentRecovery = useCallback(
+    (signal: AbortSignal, phase: "deleting" | "ready") => {
+      const filter = { queryKey: [...openingKeys(loadAttempt), `recent:${recentRevision}`], exact: true } as const;
+      const owner = client.getQueryCache().find(filter);
+      const ownsQuery = () => owner !== undefined && owner === client.getQueryCache().find(filter);
+      const ownsRead = () => writeSignal() === signal && ownsQuery() && owner?.isActive() === true;
+      const recovery: RecentRecovery = {
+        phase,
+        playNeedsRead: phase === "ready",
+        generation: 0,
+        ownsRead,
+        ownsQuery,
+        retryRead: () => {
+          if (!ownsRead() || recentRecovery.current !== recovery || recovery.phase !== "failed") return;
+          recovery.phase = "ready";
+          setRecentProgress({ intent: recovery, failed: false });
+          void recovery.flush();
+        },
+        cancelRead: () => void client.cancelQueries(filter),
+        flush: async () => {
+          if (
+            !ownsRead() ||
+            recentRecovery.current !== recovery ||
+            recovery.phase !== "ready" ||
+            pendingHistoryPlays.current
+          )
+            return;
+          const generation = recovery.generation;
+          recovery.phase = "reading";
+          const stillCurrent = () =>
+            ownsRead() && recentRecovery.current === recovery && recovery.generation === generation;
+          try {
+            await client.cancelQueries(filter);
+            if (!stillCurrent() || !owner) return;
+            await owner.fetch(undefined, { cancelRefetch: false });
+            if (stillCurrent()) {
+              recentRecovery.current = undefined;
+              setRecentProgress(undefined);
+            }
+          } catch {
+            if (!stillCurrent()) return;
+            recovery.phase = "failed";
+            setRecentProgress({ intent: recovery, failed: true });
+            toast({
+              tone: "error",
+              text:
+                recovery.clearResult === undefined
+                  ? "未能核对最新播放记录。"
+                  : recovery.clearResult
+                    ? "清空请求已完成，但未能读取最新播放记录。"
+                    : "清空结果未确认，也未能读取最新播放记录。",
+            });
+          }
+        },
+      };
+      return recovery;
+    },
+    [client, loadAttempt, recentRevision, toast, writeSignal],
+  );
+  const onPlayed = useCallback(
+    (trackId: string) => {
+      const signal = writeSignal();
+      if (!signal) return;
+      pendingHistoryPlays.current += 1;
+      const clear = recentRecovery.current;
+      if (clear?.phase === "reading" && clear.ownsRead()) {
+        clear.generation += 1;
+        clear.phase = "ready";
+        clear.cancelRead(); // synchronous Query cancel/revert before optimistic change
+      }
+      const updated = setRecent((current) => [
+        {
+          trackId,
+          playedAt: new Date().toISOString(),
+          plays: (current.find((play) => play.trackId === trackId)?.plays ?? 0) + 1,
+        },
+        ...current.filter((play) => play.trackId !== trackId),
+      ]);
+      if (!updated) {
+        // Discard an initial read that might not include this play. Once
+        // early writes settle, Recent reads the server, never replays a POST.
+        cancelRecentRead();
+        setEarlyPlays((pending) => pending + 1);
+      }
+      const recovery = updated ? prepareRecentRecovery(signal, "ready") : undefined;
+      void recordPlay(trackId, signal)
+        .then((confirmed) => {
+          if (confirmed || !recovery?.ownsRead()) return;
+          const current = recentRecovery.current;
+          if (current?.ownsRead()) {
+            // Keep the play's obligation if a concurrent clear later fails.
+            current.playNeedsRead = true;
+            return;
+          }
+          recentRecovery.current = recovery;
+          setRecentProgress({ intent: recovery, failed: false });
+        })
+        .catch(() => undefined)
+        .finally(() => {
+          if (!updated) {
+            setEarlyPlays((pending) => pending - 1);
+            setRecentRevision((current) => current + 1);
+          }
+          pendingHistoryPlays.current -= 1;
+          void recentRecovery.current?.flush();
+        });
+    },
+    [cancelRecentRead, prepareRecentRecovery, setRecent, writeSignal],
+  );
   const onError = useCallback(
     (track: Track) => {
       toast({
@@ -412,6 +599,7 @@ export function MusicPanel({ userId, onOpenFiles }: Props) {
     storageKey: `a-nas.music.${userId}.player`,
     tracks: index.byId,
     ready: Boolean(library),
+    admissionBlocked: sourcePending,
     onPlayed,
     onError,
     onStartBlocked: () => toast({ tone: "error", text: "浏览器阻止了播放，请再次点按播放" }),
@@ -426,16 +614,21 @@ export function MusicPanel({ userId, onOpenFiles }: Props) {
     });
   }, []);
   const back = () => setHistory((current) => (current.length > 1 ? current.slice(0, -1) : current));
+  const openSources = () => {
+    if (!library) return;
+    if (sources) setSourcesOpen(true);
+    else open({ kind: "folders" });
+  };
 
   // A whole-order PATCH must not cross an unresolved edit of this playlist.
   // The tokens retain at most one intent and confirmation per edited ID in
   // this window. A new edit expires its predecessor's undo immediately.
-  const [playlistSession] = useState(watchSession);
+  // Every write carries the window's write signal, so closing the window or
+  // an observed sign-out retires it.
   const playlistEdits = useRef(new Map<string, PlaylistEdit>());
   const [playlistChecks, setPlaylistChecks] = useState<Partial<Record<string, PlaylistCheck>>>({});
   useLayoutEffect(
     () => () => {
-      for (const edit of playlistEdits.current.values()) edit.controller?.abort();
       playlistEdits.current.clear();
       void client.cancelQueries({ queryKey: ["music", "playlist-check", userId] });
     },
@@ -449,11 +642,14 @@ export function MusicPanel({ userId, onOpenFiles }: Props) {
       return next;
     });
   }, []);
-  const replacePlaylist = useCallback((id: string, list: Playlist | null) => {
-    setPlaylists((current) =>
-      list ? current.map((item) => (item.id === id ? list : item)) : current.filter((item) => item.id !== id),
-    );
-  }, []);
+  const replacePlaylist = useCallback(
+    (id: string, list: Playlist | null) => {
+      setPlaylists((current) =>
+        list ? current.map((item) => (item.id === id ? list : item)) : current.filter((item) => item.id !== id),
+      );
+    },
+    [setPlaylists],
+  );
   const settlePlaylist = useCallback(
     (id: string, edit: PlaylistEdit, list: Playlist | null) => {
       edit.state = "settled";
@@ -476,12 +672,12 @@ export function MusicPanel({ userId, onOpenFiles }: Props) {
     if (
       edit?.state !== "unknown" ||
       edit.intended === undefined ||
-      !playlistSession() ||
+      !sessionActive() ||
       client.isFetching({ queryKey: key, exact: true })
     )
       return;
     const intended = edit.intended;
-    const current = () => edit.state === "unknown" && playlistEdits.current.get(id) === edit && playlistSession();
+    const current = () => edit.state === "unknown" && playlistEdits.current.get(id) === edit && sessionActive();
     markPlaylistCheck(id, "checking");
     try {
       // The endpoint lists all playlists, but this GET owns only the target.
@@ -512,7 +708,8 @@ export function MusicPanel({ userId, onOpenFiles }: Props) {
   };
   const editPlaylist = useCallback(
     async (list: Playlist, change: PlaylistMutation, onSaved?: (saved: Playlist, current: () => boolean) => void) => {
-      if (!playlistSession()) return;
+      const signal = writeSignal();
+      if (!playlistsReady || !signal) return;
       const { id } = list;
       const last = playlistEdits.current.get(id);
       if (last?.state === "pending" || last?.state === "unknown") {
@@ -533,14 +730,13 @@ export function MusicPanel({ userId, onOpenFiles }: Props) {
       }
       const expected = projectPlaylist(list, change);
       if (expected && matchesPlaylist(list, expected)) return;
-      const controller = new AbortController();
-      const edit: PlaylistEdit = { kind: change.kind, state: "pending", intended: expected, controller };
+      const edit: PlaylistEdit = { kind: change.kind, state: "pending", intended: expected };
       playlistEdits.current.set(id, edit);
-      const current = () => playlistEdits.current.get(id) === edit && playlistSession();
+      const current = () => playlistEdits.current.get(id) === edit && writeSignal() === signal;
       const optimistic = change.kind === "replace";
       if (optimistic) replacePlaylist(id, expected);
       try {
-        const saved = await writePlaylist(id, change, controller.signal);
+        const saved = await writePlaylist(id, change, signal);
         if (!current()) return;
         if (!confirmsPlaylistWrite(saved, list, expected, change)) throw new APIError(200, "malformed_response");
         settlePlaylist(id, edit, saved);
@@ -574,33 +770,26 @@ export function MusicPanel({ userId, onOpenFiles }: Props) {
           });
         }
       } finally {
-        edit.controller = undefined;
         if (current()) setMenu((open) => (open?.target.playlist?.id === id ? undefined : open));
       }
     },
-    [markPlaylistCheck, open, playlistSession, replacePlaylist, settlePlaylist, toast],
+    [markPlaylistCheck, open, playlistsReady, replacePlaylist, settlePlaylist, toast, writeSignal],
   );
-  const createIntent = useRef<{ phase: "creating" | "unknown" | "reading"; controller: AbortController } | undefined>(
+  const createIntent = useRef<{ phase: "creating" | "unknown" | "reading"; signal: AbortSignal } | undefined>(
     undefined,
   );
   const [createRecovery, setCreateRecovery] = useState<"unknown" | "reading">();
-  useLayoutEffect(
-    () => () => {
-      createIntent.current?.controller.abort();
-      createIntent.current = undefined;
-    },
-    [userId],
-  );
   const createPlaylistFlow = useCallback(
     async (ids: string[] = []) => {
-      if (!library || createIntent.current || !playlistSession()) return;
-      const intent = { phase: "creating" as const, controller: new AbortController() };
+      const signal = writeSignal();
+      if (!playlistsReady || createIntent.current || !signal) return;
+      const intent = { phase: "creating" as const, signal };
       createIntent.current = intent;
-      const current = () => createIntent.current === intent && playlistSession();
+      const current = () => createIntent.current === intent && writeSignal() === signal;
       try {
         const name = await prompt({ title: "新建歌单", label: "歌单名称", confirm: "创建", maxLength: 80 });
         if (!name || !current()) return;
-        const list = await createPlaylist(name, ids, intent.controller.signal);
+        const list = await createPlaylist(name, ids, signal);
         if (!current()) return;
         if (
           list.name !== name.replace(/^\p{White_Space}+|\p{White_Space}+$/gu, "") ||
@@ -631,16 +820,16 @@ export function MusicPanel({ userId, onOpenFiles }: Props) {
         if (createIntent.current === intent) createIntent.current = undefined;
       }
     },
-    [library, open, playlistSession, playlists, prompt, toast],
+    [open, playlists, playlistsReady, prompt, setPlaylists, toast, writeSignal],
   );
   const checkCreatedPlaylist = async () => {
     const intent = createIntent.current;
-    if (intent?.phase !== "unknown" || !playlistSession()) return;
+    if (intent?.phase !== "unknown" || writeSignal() !== intent.signal) return;
     intent.phase = "reading";
     setCreateRecovery("reading");
-    const current = () => createIntent.current === intent && playlistSession();
+    const current = () => createIntent.current === intent && writeSignal() === intent.signal;
     try {
-      const items = await listPlaylists(intent.controller.signal);
+      const items = await listPlaylists(intent.signal);
       if (!current()) return;
       if (new Set(items.map((item) => item.id)).size !== items.length) throw new APIError(200, "malformed_response");
       setPlaylists((old) => {
@@ -659,7 +848,7 @@ export function MusicPanel({ userId, onOpenFiles }: Props) {
   };
   const addToPlaylistFlow = useCallback(
     (playlistId: string | undefined, ids: string[]) => {
-      if (!ids.length) return;
+      if (!ids.length || !playlistsReady || !writeSignal()) return;
       if (!playlistId) {
         void createPlaylistFlow(ids);
         return;
@@ -670,7 +859,7 @@ export function MusicPanel({ userId, onOpenFiles }: Props) {
         toast({ tone: "done", text: `已加入歌单“${saved.name}”${ids.length > 1 ? `（${ids.length} 首）` : ""}` });
       });
     },
-    [createPlaylistFlow, editPlaylist, playlists, toast],
+    [createPlaylistFlow, editPlaylist, playlists, playlistsReady, toast, writeSignal],
   );
   const changePlaylist = (
     list: Playlist,
@@ -680,6 +869,7 @@ export function MusicPanel({ userId, onOpenFiles }: Props) {
     void editPlaylist(list, { kind: "replace", trackIds }, onSaved);
   };
   const renamePlaylist = async (list: Playlist) => {
+    if (!playlistsReady || !writeSignal()) return;
     const name = (
       await prompt({
         title: "重命名歌单",
@@ -693,6 +883,7 @@ export function MusicPanel({ userId, onOpenFiles }: Props) {
     await editPlaylist(list, { kind: "rename", name });
   };
   const removePlaylist = async (list: Playlist) => {
+    if (!playlistsReady || !writeSignal()) return;
     const ok = await confirm({
       title: "删除歌单",
       message: <>删除“{list.name}”后无法恢复。歌单里的歌曲文件不会被删除。</>,
@@ -729,33 +920,94 @@ export function MusicPanel({ userId, onOpenFiles }: Props) {
   };
 
   const clearHistory = async () => {
+    if (!recentItems || !writeSignal()) return;
+    const catalogAtOpen = catalogScope.current;
+    const signalAtOpen = writeSignal();
+    if (!signalAtOpen) return;
+    const clear = prepareRecentRecovery(signalAtOpen, "deleting");
+    const { ownsRead } = clear;
+    const busy = () => recentRecovery.current?.ownsRead();
+    if (!ownsRead() || busy()) return;
     const ok = await confirm({
       title: "清空播放记录",
       message: "最近播放的列表会被清空，不影响歌曲和收藏。",
       confirm: "清空",
       danger: true,
     });
-    if (!ok) return;
-    clearRecent().then(
-      () => setRecent([]),
-      (caught: unknown) => toast({ tone: "error", text: messageOf(caught) }),
-    );
+    if (!ok || !signalAtOpen || !ownsRead() || catalogAtOpen !== catalogScope.current) return;
+    if (busy()) return;
+
+    recentRecovery.current = clear;
+    setRecentProgress({ intent: clear, failed: false });
+    let confirmed: boolean;
+    try {
+      confirmed = await clearRecent(signalAtOpen);
+    } catch (caught) {
+      if (ownsRead() && recentRecovery.current === clear) toast({ tone: "error", text: messageOf(caught) });
+      if (recentRecovery.current === clear) {
+        if (ownsRead() && clear.playNeedsRead) {
+          clear.phase = "ready";
+          await clear.flush();
+          return;
+        }
+        recentRecovery.current = undefined;
+        if (ownsRead()) setRecentProgress(undefined);
+      }
+      return;
+    }
+    if (!ownsRead() || recentRecovery.current !== clear) {
+      if (recentRecovery.current === clear) recentRecovery.current = undefined;
+      return;
+    }
+    if (!confirmed) toast({ tone: "error", text: "未收到清空确认，正在读取最新播放记录。" });
+    clear.clearResult = confirmed;
+    clear.phase = "ready";
+    await clear.flush();
   };
 
   const saveSources = async (custom: boolean, items: Array<{ spaceId: string; folderId?: string }>) => {
+    const signal = writeSignal();
+    if (!sources || !signal) return;
     const requestedIn = catalogScope.current;
     const saved = await setSources(
       custom,
       items.map(({ spaceId, folderId }) => ({ spaceId, folderId })),
+      signal,
     );
-    if (requestedIn !== catalogScope.current) return;
+    if (!sessionActive() || requestedIn !== catalogScope.current) return;
     catalogScope.current += 1;
+    setSourceRevision((current) => current + 1);
+    setCatalogueView((current) => ({ library: current.library }));
     setPreviousSourceVersion(library?.version);
     setStatus(undefined);
-    setSourcesState(saved);
+    setSourcesState(() => saved);
     setSourcesOpen(false);
     setHistory([{ kind: "songs" }]);
     rescan();
+  };
+
+  const observeSources = async () => {
+    const signal = writeSignal();
+    const scope = catalogScope.current;
+    const filter = { queryKey: sourcesRead.queryKey, exact: true } as const;
+    const owner = client.getQueryCache().find<MusicSources>(filter);
+    if (!owner || !signal || !sources || !library) return;
+    const result = await owner.fetch(undefined, { cancelRefetch: false });
+    if (writeSignal() !== signal || scope !== catalogScope.current || owner !== client.getQueryCache().find(filter)) {
+      return;
+    }
+    if (!sameCatalogScopes(sources, result)) {
+      catalogScope.current += 1;
+      setSourceRevision((current) => current + 1);
+      setPreviousSourceVersion(undefined);
+      setCatalogueView((current) => ({
+        library: current.library,
+        observedSourceVersion: current.library?.version ?? library.version,
+      }));
+      setStatus(undefined);
+      setHistory([{ kind: "songs" }]);
+    }
+    return result;
   };
 
   // Typing another eligible word reuses the same in-flight load. A failure
@@ -801,15 +1053,30 @@ export function MusicPanel({ userId, onOpenFiles }: Props) {
       index,
       player,
       favorites,
+      favoritesReady,
       favoriteLocked,
       playlists,
+      playlistsPending,
       open,
       markFavorites,
       toggleFavorite,
       addToPlaylist: addToPlaylistFlow,
       showMenu,
     }),
-    [index, player, favorites, favoriteLocked, playlists, open, markFavorites, toggleFavorite, addToPlaylistFlow, showMenu],
+    [
+      index,
+      player,
+      favorites,
+      favoritesReady,
+      favoriteLocked,
+      playlists,
+      playlistsPending,
+      open,
+      markFavorites,
+      toggleFavorite,
+      addToPlaylistFlow,
+      showMenu,
+    ],
   );
 
   const focusSearch = () => {
@@ -921,14 +1188,34 @@ export function MusicPanel({ userId, onOpenFiles }: Props) {
     );
   } else if (sourcePending) {
     const failed = !catalog.isFetching && (catalog.isError || catalog.data !== undefined);
+    const failedTitle =
+      observedSourceVersion !== undefined ? "暂未读取到当前设置的歌曲" : "已保存音乐文件夹，暂未读取到新列表";
     content = (
       <div className={`${styles.muView} ${styles.muWelcome}`}>
-        <h1>{failed ? "已保存音乐文件夹，暂未读取到新列表" : "正在读取新文件夹的歌曲"}</h1>
+        <h1>{failed ? failedTitle : "正在读取新文件夹的歌曲"}</h1>
         {failed && (
           <button type="button" className={styles.muPrimary} onClick={retryCatalog}>
             重试读取歌曲
           </button>
         )}
+      </div>
+    );
+  } else if (place.kind === "favorites" && !favoritesReady) {
+    content = (
+      <div className={styles.muView}>
+        <MusicReadNotice name="收藏" read={favoritesRead.pending} />
+      </div>
+    );
+  } else if (place.kind === "recent" && !recentItems) {
+    content = (
+      <div className={styles.muView}>
+        <MusicReadNotice name="播放记录" read={recentRead.pending} />
+      </div>
+    );
+  } else if (place.kind === "folders" && !sources) {
+    content = (
+      <div className={styles.muView}>
+        <MusicReadNotice name="音乐文件夹" read={sourcesRead.pending} />
       </div>
     );
   } else if (!library.items.length && catalogRefresh && place.kind !== "playlist") {
@@ -950,7 +1237,7 @@ export function MusicPanel({ userId, onOpenFiles }: Props) {
         progress={progress}
         volumeOffline={status?.scan.error === "volume_unavailable"}
         onOpenFiles={onOpenFiles}
-        onSources={() => setSourcesOpen(true)}
+        onSources={openSources}
         onRescan={rescan}
       />
     );
@@ -980,9 +1267,18 @@ export function MusicPanel({ userId, onOpenFiles }: Props) {
       case "folders":
         content = <FoldersView folderKey={place.key} sources={sources} />;
         break;
-      case "recent":
-        content = <RecentView recent={recent} onClear={() => void clearHistory()} />;
+      case "recent": {
+        const progress = recentProgress?.intent.ownsQuery() ? recentProgress : undefined;
+        content = (
+          <RecentView
+            recent={recent}
+            onClear={() => void clearHistory()}
+            clearBusy={Boolean(progress)}
+            onClearRetry={progress?.failed ? progress.intent.retryRead : undefined}
+          />
+        );
         break;
+      }
       case "favorites":
         content = <FavoritesView order={favoriteIds} />;
         break;
@@ -1035,6 +1331,7 @@ export function MusicPanel({ userId, onOpenFiles }: Props) {
           query={query}
           searchRef={searchRef}
           status={status}
+          libraryReady={Boolean(library)}
           scanStartFailed={scanStartFailed}
           catalogRefresh={catalogRefresh}
           onRetryCatalog={retryCatalog}
@@ -1043,10 +1340,10 @@ export function MusicPanel({ userId, onOpenFiles }: Props) {
           onQuery={setQuery}
           onCreatePlaylist={(ids) => void createPlaylistFlow(ids)}
           createRecovery={createRecovery}
-          canCreatePlaylist={Boolean(library) && !createRecovery}
+          canCreatePlaylist={playlistsReady && !createRecovery}
           onCheckCreate={() => void checkCreatedPlaylist()}
           onRescan={rescan}
-          onSources={() => setSourcesOpen(true)}
+          onSources={openSources}
         />
         <main className={`${styles.muMain}${history.length > 1 ? ` ${styles.hasBack}` : ""}`}>
           <div className={styles.muTopbar}>
@@ -1097,7 +1394,12 @@ export function MusicPanel({ userId, onOpenFiles }: Props) {
         )}
         {infoTrack && <TrackInfo track={infoTrack} sources={sources} onClose={() => setInfo(undefined)} />}
         {sourcesOpen && sources && (
-          <SourcesDialog sources={sources} onSave={saveSources} onClose={() => setSourcesOpen(false)} />
+          <SourcesDialog
+            sources={sources}
+            onSave={saveSources}
+            onObserve={observeSources}
+            onClose={() => setSourcesOpen(false)}
+          />
         )}
         {dialog}
         {toasts}

@@ -3,7 +3,7 @@ import userEvent from "@testing-library/user-event";
 import { HttpResponse, http as rawHttp } from "msw";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-import { call, client, setSession, setWriteGate } from "../api/client";
+import { call, client, onSessionEnded, setSession, setWriteGate } from "../api/client";
 import { deferred } from "../test/deferred";
 import { session } from "../test/fixtures";
 import { musicFavorites, musicHandlers, musicPlaylists, musicStatus } from "../test/handlers/music";
@@ -150,6 +150,286 @@ describe("MusicPanel", () => {
     expect(within(screen.getByRole("main")).queryByRole("searchbox", { hidden: true })).toBeNull();
   });
 
+  it.each([1, 2])(
+    "checks source settings after an unknown save without replaying or scanning (catalog version %i)",
+    async (nextVersion) => {
+      const previous = {
+        custom: true,
+        items: [{ spaceId: "space:shared", spaceKind: "shared" as const, folderId: "dir:old", path: "旧目录" }],
+      };
+      const current = { custom: false, items: [{ spaceId: "space:shared", spaceKind: "shared" as const, path: "" }] };
+      let observed: typeof previous | typeof current = previous;
+      let sourceReads = 0;
+      let currentCatalogReads = 0;
+      let scans = 0;
+      const writes: unknown[] = [];
+      server.use(...musicHandlers({ tracks: library, sources: previous }));
+      server.use(
+        http.get("/api/v1/music/sources", ({ response }) => {
+          sourceReads++;
+          if (sourceReads === 2) {
+            return response.untyped(
+              HttpResponse.json(
+                { error: { code: "volume_unavailable", message: "volume is unavailable" } },
+                { status: 503 },
+              ),
+            );
+          }
+          if (sourceReads === 3) {
+            return response.untyped(HttpResponse.json({ custom: "invalid", items: [] }));
+          }
+          return response(200).json(observed);
+        }),
+        http.get("/api/v1/music/tracks", ({ response }) => {
+          if (observed.custom) return response(200).json({ version: 1, items: library });
+          if (++currentCatalogReads === 1) return response(200).json({ version: 0, items: library });
+          return response(200).json({
+            version: nextVersion,
+            items: [track("file:new", { title: "当前目录的歌曲" })],
+          });
+        }),
+        http.post("/api/v1/music/library/scan", ({ response }) => {
+          scans++;
+          return response(202).json(musicStatus(library.length));
+        }),
+        http.put("/api/v1/music/sources", async ({ request, response }) => {
+          writes.push(await request.json());
+          observed = current;
+          // Common server error after the modeled commit, not a declared successful receipt.
+          return response.untyped(
+            HttpResponse.json(
+              { error: { code: "internal_error", message: "request could not be completed" } },
+              { status: 500 },
+            ),
+          );
+        }),
+      );
+      const user = userEvent.setup();
+      render(<MusicPanel userId="user:u1" />);
+      await screen.findByText("晴天");
+      await waitFor(() => expect(scans).toBe(1));
+      await user.click(screen.getByRole("button", { name: "音乐文件夹" }));
+      const dialog = within(screen.getByRole("dialog", { name: "音乐文件夹" }));
+      const save = dialog.getByRole("button", { name: "保存并重新整理" });
+      await user.click(dialog.getByRole("radio", { name: /个人空间和共享空间/ }));
+      await user.click(save);
+      await waitFor(() => expect(writes).toEqual([{ custom: false, items: [] }]));
+      const check = await dialog.findByRole("button", { name: "读取当前设置" });
+      expect(save).toBeDisabled();
+      expect(sourceReads).toBe(1);
+
+      await user.click(check);
+      expect(await dialog.findByText("暂未读取到当前设置，可以再读取一次。")).toBeTruthy();
+      expect(save).toBeDisabled();
+      await user.click(check);
+      await waitFor(() => expect(sourceReads).toBe(3));
+      expect(await dialog.findByText("暂未读取到当前设置，可以再读取一次。")).toBeTruthy();
+      expect(save).toBeDisabled();
+      await user.click(check);
+      expect(await dialog.findByText("当前设置与草稿一致。无法确认上一次保存结果。")).toBeTruthy();
+      expect(save).toBeDisabled();
+      expect(dialog.getByRole("radio", { name: /个人空间和共享空间/ })).toBeChecked();
+      await user.click(dialog.getByRole("button", { name: "关闭" }));
+      expect(await screen.findByText("暂未读取到当前设置的歌曲")).toBeTruthy();
+      expect(screen.queryByText("晴天")).toBeNull();
+      await user.click(screen.getByRole("button", { name: "重试读取歌曲" }));
+      expect(await screen.findByText("当前目录的歌曲")).toBeTruthy();
+      expect(screen.queryByText("晴天")).toBeNull();
+      expect(sourceReads).toBe(4);
+      expect(currentCatalogReads).toBe(2);
+      expect(writes).toHaveLength(1);
+      expect(scans).toBe(1);
+    },
+  );
+
+  it.each(["old read completes last", "old read advances while checking", "same folder ID changes path"] as const)(
+    "guards the catalog when %s",
+    async (race) => {
+      const advances = race === "old read advances while checking";
+      const renames = race === "same folder ID changes path";
+      const oldSources = {
+        custom: true,
+        items: [{ spaceId: "space:shared", spaceKind: "shared" as const, folderId: "dir:old", path: "旧目录" }],
+      };
+      const newSources = renames
+        ? { ...oldSources, items: [{ ...oldSources.items[0], path: "改名目录" }] }
+        : {
+            custom: false,
+            items: [{ spaceId: "space:shared", spaceKind: "shared" as const, path: "" }],
+          };
+      const stale = track("file:stale", { title: "延迟的旧目录" });
+      const fresh = track("file:fresh", { title: "核对后的新目录" });
+      const rejected = track("file:rejected", { title: "低版本列表" });
+      const oldRead = deferred();
+      const oldReturned = deferred();
+      const settings = deferred();
+      let oldSignal: AbortSignal | undefined;
+      const calls = { tracks: 0, sources: 0, writes: 0, scans: 0 };
+      server.use(...musicHandlers({ tracks: library, sources: oldSources }));
+      server.use(
+        http.get("/api/v1/music/tracks", async ({ request, response }) => {
+          switch (++calls.tracks) {
+            case 1:
+              return response(200).json({ version: 1, items: library });
+            case 2:
+              oldSignal = request.signal;
+              await oldRead.promise;
+              oldReturned.resolve();
+              return response(200).json({ version: advances ? 2 : 1, items: [stale] });
+            case 3:
+              return response(200).json({ version: 1, items: [advances ? rejected : fresh] });
+            default:
+              return response(200).json({ version: 2, items: [fresh] });
+          }
+        }),
+        http.post("/api/v1/music/library/scan", ({ response }) => {
+          calls.scans++;
+          return response(202).json(
+            musicStatus(library.length, {
+              version: 2,
+              scan: { state: "scanning", phase: "reading", done: 1, total: 2 },
+            }),
+          );
+        }),
+        http.get("/api/v1/music/sources", async ({ response }) => {
+          if (++calls.sources === 1) return response(200).json(oldSources);
+          await settings.promise;
+          return response(200).json(newSources);
+        }),
+        http.put("/api/v1/music/sources", ({ response }) => {
+          calls.writes++;
+          return response.untyped(
+            HttpResponse.json({ error: { code: "internal_error", message: "receipt failed" } }, { status: 500 }),
+          );
+        }),
+      );
+      const user = userEvent.setup();
+      render(<MusicPanel userId="user:u1" />);
+      try {
+        await screen.findByText("晴天");
+        await waitFor(() => expect(calls.tracks).toBe(2));
+        await user.click(screen.getByRole("button", { name: "音乐文件夹" }));
+        const dialog = within(screen.getByRole("dialog", { name: "音乐文件夹" }));
+        if (!renames) await user.click(dialog.getByRole("radio", { name: /个人空间和共享空间/ }));
+        await user.click(dialog.getByRole("button", { name: "保存并重新整理" }));
+        expect(calls.writes).toBe(1);
+        await user.click(await dialog.findByRole("button", { name: "读取当前设置" }));
+        await waitFor(() => expect(calls.sources).toBe(2));
+        expect(oldSignal?.aborted).toBe(false);
+        if (advances) {
+          oldRead.resolve();
+          expect(await screen.findByText(stale.title)).toBeTruthy();
+        }
+        settings.resolve();
+        await dialog.findByText(/当前设置与草稿一致/);
+        await user.click(dialog.getByRole("button", { name: "关闭" }));
+        if (advances) {
+          expect(await screen.findByText("暂未读取到当前设置的歌曲")).toBeTruthy();
+          expect(screen.queryByText(rejected.title)).toBeNull();
+          expect(screen.queryByText(stale.title)).toBeNull();
+          expect(calls.tracks).toBe(3);
+          await user.click(screen.getByRole("button", { name: "重试读取歌曲" }));
+        }
+        expect(await screen.findByText(fresh.title)).toBeTruthy();
+        if (!advances) {
+          expect(oldSignal?.aborted).toBe(true);
+          await act(async () => {
+            oldRead.resolve();
+            await oldReturned.promise;
+          });
+        }
+        expect(screen.queryByText(stale.title)).toBeNull();
+        expect(screen.getByText(fresh.title)).toBeTruthy();
+        expect(calls).toEqual({ tracks: advances ? 4 : 3, sources: 2, writes: 1, scans: 1 });
+      } finally {
+        oldRead.resolve();
+        settings.resolve();
+      }
+    },
+  );
+
+  it.each([false, true])("preserves source ownership after an uncertain save (remount %s)", async (remount) => {
+    const previous = {
+      custom: true,
+      items: [{ spaceId: "space:shared", spaceKind: "shared" as const, folderId: "dir:old", path: "只读旧目录" }],
+    };
+    const readStarted = deferred<AbortSignal>();
+    const releaseRead = deferred<void>();
+    const readSettled = deferred<void>();
+    let sourceReads = 0;
+    let scans = 0;
+    const writes: unknown[] = [];
+    server.use(...musicHandlers({ tracks: library, sources: previous }));
+    server.use(
+      http.get("/api/v1/music/sources", async ({ request, response }) => {
+        const read = ++sourceReads;
+        if (read === 2 && remount) {
+          readStarted.resolve(request.signal);
+          await releaseRead.promise;
+          readSettled.resolve();
+          return response(200).json({ custom: false, items: [] });
+        }
+        return response(200).json(previous);
+      }),
+      http.post("/api/v1/music/library/scan", ({ response }) => {
+        scans++;
+        return response(202).json(musicStatus(library.length));
+      }),
+      http.put("/api/v1/music/sources", async ({ request, response }) => {
+        writes.push(await request.json());
+        return response.untyped(
+          HttpResponse.json(
+            { error: { code: "internal_error", message: "request could not be completed" } },
+            { status: 500 },
+          ),
+        );
+      }),
+    );
+    const user = userEvent.setup();
+    const first = render(<MusicPanel userId="user:u1" />);
+    await screen.findByText("晴天");
+    await waitFor(() => expect(scans).toBe(1));
+    const open = async () => {
+      await user.click(screen.getByRole("button", { name: "音乐文件夹" }));
+      return within(screen.getByRole("dialog", { name: "音乐文件夹" }));
+    };
+    const dialog = await open();
+    const draft = dialog.getByRole("radio", { name: /个人空间和共享空间/ });
+    const save = dialog.getByRole("button", { name: "保存并重新整理" });
+    await user.click(draft);
+    await user.click(save);
+    await user.click(await dialog.findByRole("button", { name: "读取当前设置" }));
+    if (remount) {
+      try {
+        const signal = await readStarted.promise;
+        first.unmount();
+        render(<MusicPanel userId="user:u1" />);
+        await screen.findByText("晴天");
+        await waitFor(() => expect(scans).toBe(2));
+        expect(signal.aborted).toBe(true);
+        await act(async () => {
+          releaseRead.resolve();
+          await readSettled.promise;
+        });
+        const newDialog = await open();
+        expect(newDialog.getByRole("radio", { name: /只整理指定的文件夹/ })).toBeChecked();
+        expect(newDialog.getByText("只读旧目录", { selector: "strong" })).toBeTruthy();
+        expect(newDialog.queryByRole("button", { name: "读取当前设置" })).toBeNull();
+      } finally {
+        releaseRead.resolve();
+      }
+    } else {
+      expect(await dialog.findByText("当前设置与草稿不同。无法确认上一次保存结果。")).toBeTruthy();
+      expect(draft).toBeChecked();
+      expect(save).toBeDisabled();
+      await user.click(dialog.getByRole("button", { name: "关闭" }));
+      expect(screen.getByText("晴天")).toBeTruthy();
+    }
+    expect(writes).toEqual([{ custom: false, items: [] }]);
+    expect(scans).toBe(remount ? 2 : 1);
+    expect(sourceReads).toBe(remount ? 3 : 2);
+  });
+
   it("loads the library, starts a scan and plays a song on double click", async () => {
     let scans = 0;
     server.use(...musicHandlers({ tracks: library }));
@@ -171,6 +451,298 @@ describe("MusicPanel", () => {
     expect(within(console).getByText("晴天")).toBeTruthy();
     expect(within(console).getByRole("button", { name: "播放队列" }).textContent).toBe("3");
   });
+
+  it("opens and plays tracks before playlists settle and retries only the failed collection", async () => {
+    const held = deferred();
+    const favorites = musicFavorites();
+    const writes = musicPlaylists();
+    const counts = { tracks: 0, playlists: 0, favorites: 0, scans: 0 };
+    server.use(...musicHandlers({ tracks: library }), ...favorites.handlers, writes.handler);
+    server.use(
+      http.get("/api/v1/music/tracks", ({ response }) => {
+        counts.tracks++;
+        return response(200).json({ version: 1, items: library });
+      }),
+      http.post("/api/v1/music/library/scan", ({ response }) => {
+        counts.scans++;
+        return response(202).json(musicStatus(3));
+      }),
+      http.get("/api/v1/music/favorites", ({ response }) =>
+        ++counts.favorites === 1
+          ? HttpResponse.error()
+          : response(200).json({ items: [{ trackId: "file:a1", addedAt: "2026-10-01T00:00:00Z" }] }),
+      ),
+      http.get("/api/v1/music/playlists", async ({ response }) => {
+        if (++counts.playlists === 1) {
+          await held.promise;
+          return HttpResponse.error();
+        }
+        return response(200).json({
+          items: [
+            {
+              id: "playlist:fixture",
+              name: "示例歌单",
+              trackIds: ["file:a1"],
+              createdAt: "2026-10-01T00:00:00Z",
+              updatedAt: "2026-10-01T00:00:00Z",
+            },
+          ],
+        });
+      }),
+    );
+    render(<MusicPanel userId="user:u1" />);
+    try {
+      const song = await waitFor(() => rowOf("晴天"));
+      expect(screen.getByText("正在读取歌单…")).toBeTruthy();
+      expect(screen.queryByRole("button", { name: /^新建/ })).toBeNull();
+      expect(within(song).queryByRole("button", { name: "收藏" })).toBeNull();
+      fireEvent.doubleClick(song);
+      expect(played.at(-1)).toContain("file%3Aa1/stream");
+      const bar = within(screen.getByRole("contentinfo", { name: "播放控制" }));
+      expect(bar.queryByRole("button", { name: "收藏" })).toBeNull();
+      fireEvent.contextMenu(song);
+      expect(screen.queryByRole("menuitem", { name: "收藏" })).toBeNull();
+      fireEvent.click(screen.getByRole("menuitem", { name: "添加到歌单" }));
+      expect(screen.queryByRole("menuitem", { name: "新建歌单…" })).toBeNull();
+
+      fireEvent.click(screen.getByRole("button", { name: "我的收藏" }));
+      expect(await screen.findByText("暂时无法读取收藏")).toBeTruthy();
+      expect(screen.queryByText("还没有收藏")).toBeNull();
+      fireEvent.click(screen.getByRole("button", { name: "重试读取收藏" }));
+      expect(await within(await waitFor(() => rowOf("晴天"))).findByRole("button", { name: "取消收藏" })).toBeTruthy();
+      expect(counts).toEqual({ tracks: 1, playlists: 1, favorites: 2, scans: 1 });
+      expect(favorites.sent).toEqual([]);
+
+      held.resolve();
+      expect(await screen.findByText("暂时无法读取歌单")).toBeTruthy();
+      expect(screen.queryByRole("heading", { name: "音乐库暂时打不开" })).toBeNull();
+      fireEvent.click(screen.getByRole("button", { name: "重试读取歌单" }));
+      expect(await screen.findByRole("button", { name: /示例歌单/ })).toBeTruthy();
+      expect(counts).toEqual({ tracks: 1, playlists: 2, favorites: 2, scans: 1 });
+      expect(writes.created).toEqual([]);
+      expect(bar.getByText("晴天")).toBeTruthy();
+    } finally {
+      held.resolve();
+    }
+  });
+
+  it("keeps the catalog read alive while music folders are read and never edits unknown folders", async () => {
+    const held = deferred();
+    const catalog = deferred();
+    const calls = { sources: 0, tracks: 0, scans: 0 };
+    let catalogSignal: AbortSignal | undefined;
+    server.use(...musicHandlers({ tracks: library }));
+    server.use(
+      http.get("/api/v1/music/sources", async ({ response }) => {
+        if (++calls.sources === 1) {
+          await held.promise;
+          return HttpResponse.error();
+        }
+        return response(200).json({
+          custom: true,
+          items: [{ spaceId: "space:shared", spaceKind: "shared", path: "专用音乐", folderId: "file:music" }],
+        });
+      }),
+      http.get("/api/v1/music/tracks", async ({ request, response }) => {
+        if (++calls.tracks === 1) return response(200).json({ version: 1, items: library });
+        catalogSignal = request.signal;
+        await catalog.promise;
+        return response(200).json({ version: 2, items: library });
+      }),
+      http.post("/api/v1/music/library/scan", ({ response }) => {
+        calls.scans++;
+        return response(202).json(musicStatus(3, { version: 2 }));
+      }),
+    );
+    render(<MusicPanel userId="user:u1" />);
+    try {
+      await screen.findByText("晴天");
+      await waitFor(() => expect(catalogSignal).toBeDefined());
+      fireEvent.click(screen.getByRole("button", { name: "音乐文件夹" }));
+      expect(screen.getByText("正在读取音乐文件夹…")).toBeTruthy();
+      expect(screen.queryByRole("dialog", { name: "音乐文件夹" })).toBeNull();
+      held.resolve();
+      fireEvent.click(await screen.findByRole("button", { name: "重试读取音乐文件夹" }));
+      await screen.findByRole("button", { name: /专用音乐/ });
+      fireEvent.click(screen.getByRole("button", { name: "音乐文件夹" }));
+      const chooser = within(screen.getByRole("dialog", { name: "音乐文件夹" }));
+      expect(chooser.getByRole("radio", { name: /只整理指定的文件夹/ })).toBeChecked();
+      expect(chooser.getByText("专用音乐")).toBeTruthy();
+      expect(catalogSignal?.aborted).toBe(false);
+      expect(calls).toEqual({ sources: 2, tracks: 2, scans: 1 });
+      catalog.resolve();
+      await screen.findByText("音乐库已是最新");
+    } finally {
+      held.resolve();
+      catalog.resolve();
+    }
+  });
+
+  it.each(["success", "lost response"])("reads fresh history after one early play with %s", async (receipt) => {
+    const oldRead = deferred();
+    const playReceipt = deferred();
+    const posts: string[] = [];
+    let reads = 0;
+    let committed = false;
+    let oldSignal: AbortSignal | undefined;
+    const play = vi.spyOn(HTMLMediaElement.prototype, "play").mockResolvedValue();
+    server.use(...musicHandlers({ tracks: library }));
+    server.use(
+      http.get("/api/v1/music/recent", async ({ request, response }) => {
+        if (++reads === 1) {
+          oldSignal = request.signal;
+          await oldRead.promise;
+          return response(200).json({ items: [{ trackId: "file:b1", plays: 2, playedAt: "2026-10-01T00:00:00Z" }] });
+        }
+        expect(committed).toBe(true);
+        return response(200).json({ items: [{ trackId: "file:a1", plays: 1, playedAt: "2026-10-02T00:00:00Z" }] });
+      }),
+      http.post("/api/v1/music/plays", async ({ request, response }) => {
+        posts.push((await request.json()).trackId);
+        await playReceipt.promise;
+        committed = true;
+        return receipt === "lost response" ? HttpResponse.error() : response(204).empty();
+      }),
+    );
+    render(<MusicPanel userId="user:u1" />);
+    try {
+      fireEvent.doubleClick(await waitFor(() => rowOf("晴天")));
+      const audio = play.mock.contexts.at(-1) as HTMLMediaElement;
+      expect(audio).toBeDefined();
+      fireEvent.click(screen.getByRole("button", { name: "最近播放" }));
+      expect(screen.getByText("正在读取播放记录…")).toBeTruthy();
+      expect(screen.queryByText("还没有播放记录")).toBeNull();
+      expect(screen.queryByRole("button", { name: "清空记录" })).toBeNull();
+
+      act(() => {
+        for (let second = 1; second <= 10; second++) {
+          audio.currentTime = second;
+          fireEvent.timeUpdate(audio);
+        }
+      });
+      await waitFor(() => expect(posts).toEqual(["file:a1"]));
+      expect(oldSignal?.aborted).toBe(true);
+      oldRead.resolve();
+      expect(reads).toBe(1);
+      playReceipt.resolve();
+      await waitFor(() => expect(rowOf("晴天")).toBeTruthy());
+      expect(screen.queryByText("Lantern Light")).toBeNull();
+      expect(reads).toBe(2);
+      expect(posts).toEqual(["file:a1"]);
+    } finally {
+      oldRead.resolve();
+      playReceipt.resolve();
+    }
+  });
+
+  it("does not open the catalog or start its scan after an ancillary read ends the session", async () => {
+    const allowed = deferred();
+    const trackRead = vi.spyOn(api, "readTracks");
+    const ended = vi.fn(() => setSession());
+    const unsubscribe = onSessionEnded(ended);
+    let scans = 0;
+    server.use(...musicHandlers({ tracks: library }));
+    server.use(
+      http.get("/api/v1/music/tracks", async ({ response }) => {
+        await allowed.promise;
+        return response(200).json({ version: 1, items: library });
+      }),
+      http.get("/api/v1/music/playlists", () => new HttpResponse(null, { status: 401 })),
+      http.post("/api/v1/music/library/scan", ({ response }) => {
+        scans++;
+        return response(202).json(musicStatus(3));
+      }),
+    );
+    render(<MusicPanel userId="user:u1" />);
+    try {
+      await waitFor(() => expect(ended).toHaveBeenCalledOnce());
+      await act(async () => {
+        allowed.resolve();
+        await trackRead.mock.results[0].value;
+      });
+      expect(screen.queryByText("晴天")).toBeNull();
+      expect(scans).toBe(0);
+    } finally {
+      allowed.resolve();
+      unsubscribe();
+    }
+  });
+
+  it.each(["history", "favorite"] as const)(
+    "retires a %s write still waiting for the gate when a collection reports 401",
+    async (which) => {
+      const expired = deferred();
+      const gateDecision = deferred<boolean>();
+      const ended = vi.fn(() => setSession());
+      const unsubscribe = onSessionEnded(ended);
+      const write =
+        which === "history"
+          ? (["POST", "/api/v1/music/plays"] as const)
+          : (["PUT", "/api/v1/music/favorites/file%3Aa1"] as const);
+      const gated = vi.fn((method: string, path: string) =>
+        method === write[0] && path === write[1] ? gateDecision.promise : Promise.resolve(true),
+      );
+      const releaseGate = setWriteGate(gated);
+      const play = vi.spyOn(HTMLMediaElement.prototype, "play").mockResolvedValue();
+      const record = vi.spyOn(api, "recordPlay");
+      const favorite = vi.spyOn(api, "setFavorite");
+      const favorites = musicFavorites();
+      const recent = deferred();
+      const posts: string[] = [];
+      server.use(...musicHandlers({ tracks: library }), ...favorites.handlers);
+      server.use(
+        http.get("/api/v1/music/playlists", async () => {
+          await expired.promise;
+          return new HttpResponse(null, { status: 401 });
+        }),
+        http.get("/api/v1/music/recent", async ({ response }) => {
+          await recent.promise;
+          return response(200).json({ items: [] });
+        }),
+        http.post("/api/v1/music/plays", async ({ request, response }) => {
+          posts.push((await request.json()).trackId);
+          return response(204).empty();
+        }),
+      );
+      render(<MusicPanel userId="user:u1" />);
+      try {
+        const row = await waitFor(() => rowOf("晴天"));
+        if (which === "history") {
+          fireEvent.doubleClick(row);
+          const audio = play.mock.contexts.at(-1) as HTMLMediaElement;
+          expect(audio).toBeDefined();
+          act(() => {
+            for (let second = 1; second <= 10; second++) {
+              audio.currentTime = second;
+              fireEvent.timeUpdate(audio);
+            }
+          });
+        } else {
+          fireEvent.click(await within(row).findByRole("button", { name: "收藏" }));
+        }
+        await waitFor(() => expect(gated).toHaveBeenCalledWith(...write));
+        const apiCall = which === "history" ? record : favorite;
+        expect(apiCall).toHaveBeenCalledOnce();
+        const signal = which === "history" ? record.mock.calls[0][1] : favorite.mock.calls[0][2];
+        expired.resolve();
+        await waitFor(() => expect(ended).toHaveBeenCalledOnce());
+        await waitFor(() => expect(signal?.aborted).toBe(true));
+        await act(async () => {
+          gateDecision.resolve(true);
+          // The abort error is normalized by the API client in some runtimes.
+          await expect(apiCall.mock.results[0].value).rejects.toBeDefined();
+        });
+        expect(posts).toEqual([]);
+        expect(favorites.sent).toEqual([]);
+      } finally {
+        expired.resolve();
+        gateDecision.resolve(false);
+        recent.resolve();
+        releaseGate();
+        unsubscribe();
+      }
+    },
+  );
 
   it("keeps the song picked after one failed to play", async () => {
     server.use(...musicHandlers({ tracks: library }));
@@ -626,6 +1198,8 @@ describe("MusicPanel", () => {
     const user = userEvent.setup();
     render(<MusicPanel userId="user:u1" />);
     await screen.findByText("晴天");
+    await user.click(screen.getByRole("button", { name: "文件夹" }));
+    await screen.findByRole("button", { name: /^共享空间/ });
     await user.click(screen.getByRole("button", { name: "音乐文件夹" }));
     const dialog = within(screen.getByRole("dialog", { name: "音乐文件夹" }));
     try {
@@ -680,7 +1254,7 @@ describe("MusicPanel", () => {
     const favorites = musicFavorites();
     server.use(...musicHandlers({ tracks: library }), ...favorites.handlers);
     render(<MusicPanel userId="user:u1" />);
-    fireEvent.click(within(await waitFor(() => rowOf("晴天"))).getByRole("button", { name: "收藏" }));
+    fireEvent.click(await within(await waitFor(() => rowOf("晴天"))).findByRole("button", { name: "收藏" }));
     await waitFor(() => expect(favorites.sent).toEqual([{ trackId: "file:a1", favorite: true }]));
     fireEvent.click(screen.getByRole("button", { name: /我的收藏/ }));
     expect(await screen.findByRole("heading", { name: "我的收藏" })).toBeTruthy();
@@ -1025,7 +1599,7 @@ describe("MusicPanel", () => {
     render(<MusicPanel userId="user:u1" />);
     const row = await waitFor(() => rowOf("晴天"));
     fireEvent.click(row);
-    within(row).getByRole("button", { name: "收藏" }).focus();
+    (await within(row).findByRole("button", { name: "收藏" })).focus();
     await user.keyboard("{Enter}");
     await waitFor(() => expect(favorites.sent).toEqual([{ trackId: "file:a1", favorite: true }]));
     expect(played).toEqual([]);
@@ -1040,7 +1614,7 @@ describe("MusicPanel", () => {
     fireEvent.contextMenu(rowOf("Lantern Light"));
     await user.click(screen.getByRole("menuitem", { name: "添加到歌单" }));
     // Moving from the menu to its submenu must not close the submenu.
-    await user.click(screen.getByRole("menuitem", { name: "新建歌单…" }));
+    await user.click(await screen.findByRole("menuitem", { name: "新建歌单…" }));
     await user.type(screen.getByRole("textbox", { name: "歌单名称" }), "夜跑");
     await user.click(screen.getByRole("button", { name: "创建" }));
     await waitFor(() => expect(playlists.created).toEqual([{ name: "夜跑", trackIds: ["file:b1"] }]));
@@ -1677,13 +2251,15 @@ it("does not admit playlist creation before the initial playlist read settles", 
   render(<MusicPanel userId="user:u1" />);
   try {
     await waitFor(() => expect(started).toBe(true));
-    const create = screen.getByRole("button", { name: "新建歌单" });
-    expect(create).toBeDisabled();
-    await user.click(create);
-    expect(screen.queryByRole("dialog", { name: "新建歌单" })).toBeNull();
+    // The catalog opens first; creation waits for the playlist read itself.
+    await screen.findByText("Lantern Light");
+    expect(screen.getByText("正在读取歌单…")).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "新建歌单" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "新建第一个歌单" })).toBeNull();
     expect(posts).toBe(0);
     read.resolve();
-    await waitFor(() => expect(create).toBeEnabled());
+    const create = await screen.findByRole("button", { name: "新建歌单" });
+    expect(create).toBeEnabled();
     await user.click(create);
     await user.type(screen.getByRole("textbox", { name: "歌单名称" }), "打开后");
     await user.click(screen.getByRole("button", { name: "创建" }));
