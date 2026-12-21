@@ -77,6 +77,7 @@ it("stops reading a log that grew after listing without showing a partial previe
 
   await select("activity.log");
   await screen.findByText(tooLarge);
+  expect(screen.queryByRole("button", { name: "重试文本预览" })).toBeNull();
   expect(pre()).toBeNull();
   expect(requests).toHaveLength(1);
   expect(requests[0]?.headers.has("Range")).toBe(false);
@@ -105,6 +106,7 @@ it("skips directory and already too-large metadata, but accepts an empty file", 
   await select("folder.txt");
   await select("large.txt");
   await screen.findByText(tooLarge);
+  expect(screen.queryByRole("button", { name: "重试文本预览" })).toBeNull();
   expect(pre()).toBeNull();
   expect(requests).toEqual([]);
 
@@ -174,6 +176,7 @@ it("reports a known oversized response without waiting for its body", async () =
   );
   await select("grown.txt");
   await screen.findByText(tooLarge);
+  expect(screen.queryByRole("button", { name: "重试文本预览" })).toBeNull();
   expect(pre()).toBeNull();
   await waitFor(() => expect(canceled).toHaveBeenCalledTimes(1));
 });
