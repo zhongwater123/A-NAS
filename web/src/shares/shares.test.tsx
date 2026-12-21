@@ -782,7 +782,7 @@ it("asks before a share is withdrawn, starting on 取消, and closes with Escape
   const withdraw = await screen.findByRole("button", { name: "撤回" });
   await user.click(withdraw);
   const dialog = screen.getByRole("alertdialog", { name: "撤回这次分享？" });
-  expect(dialog).toHaveAccessibleDescription(/将不能继续预览、保存或回复/);
+  expect(dialog).toHaveAccessibleDescription(/^bob 将不能继续预览、保存或回复/);
   // Enter on the first button keeps the share.
   expect(document.activeElement).toBe(within(dialog).getByRole("button", { name: "取消" }));
   await user.keyboard("{Enter}");

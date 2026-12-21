@@ -607,7 +607,10 @@ function RevokeDialog({
             <h2>撤回这次分享？</h2>
           </Dialog.Title>
           <Dialog.Description>
-            {recipients}将不能继续预览、保存或回复，正在进行的保存会停止。已经保存的文件无法收回。
+            {/* A Latin name keeps a space before the Chinese words, as in mom 将不能. */}
+            {recipients}
+            {/[A-Za-z0-9]$/.test(recipients) ? " " : ""}
+            将不能继续预览、保存或回复，正在进行的保存会停止。已经保存的文件无法收回。
           </Dialog.Description>
           <footer className={styles.shDialogFoot}>
             <Dialog.Close ref={keep} className={styles.shBtn} disabled={pending}>
