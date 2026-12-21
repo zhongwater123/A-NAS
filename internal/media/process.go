@@ -50,6 +50,11 @@ type pendingVideo struct {
 	probe, frame string
 	duration     float64
 	hasPoster    bool
+	// The revision of the file this work describes. A scan that finds the
+	// file changed resets the states to pending; the processor's result
+	// for the old revision must not overwrite that.
+	size     int64
+	modified string
 }
 
 // processPending probes durations and codecs and takes a frame of every
@@ -97,7 +102,8 @@ func (s *Service) processPending(ctx context.Context) {
 
 func (s *Service) pendingVideos(ctx context.Context, libraryID string) ([]pendingVideo, error) {
 	rows, err := s.store.db.QueryContext(ctx, `
-SELECT id, entry_id, probe_state, frame_state, duration, poster_entry <> '' OR backdrop_entry <> '' OR thumb_entry <> ''
+SELECT id, entry_id, probe_state, frame_state, duration, poster_entry <> '' OR backdrop_entry <> '' OR thumb_entry <> '',
+size_bytes, modified_at
 FROM videos WHERE library_id = ? AND (probe_state = 'pending' OR frame_state = 'pending') ORDER BY added_at DESC LIMIT ?`, libraryID, processBatch)
 	if err != nil {
 		return nil, err
@@ -106,7 +112,8 @@ FROM videos WHERE library_id = ? AND (probe_state = 'pending' OR frame_state = '
 	var pending []pendingVideo
 	for rows.Next() {
 		var video pendingVideo
-		if err := rows.Scan(&video.id, &video.entryID, &video.probe, &video.frame, &video.duration, &video.hasPoster); err != nil {
+		if err := rows.Scan(&video.id, &video.entryID, &video.probe, &video.frame, &video.duration, &video.hasPoster,
+			&video.size, &video.modified); err != nil {
 			return nil, err
 		}
 		pending = append(pending, video)
@@ -120,7 +127,7 @@ func (s *Service) processVideo(ctx context.Context, actor accounts.User, video p
 	content, err := s.files.OpenContent(ctx, actor, video.entryID)
 	if err != nil {
 		if errors.Is(err, files.ErrNotFound) {
-			_, _ = s.store.db.ExecContext(ctx, "UPDATE videos SET probe_state = 'failed', probe_error = 'missing', frame_state = 'failed' WHERE id = ?", video.id)
+			_, _ = s.settle(ctx, video, "probe_state = 'failed', probe_error = 'missing', frame_state = 'failed'")
 			return nil
 		}
 		return err
@@ -133,7 +140,7 @@ func (s *Service) processVideo(ctx context.Context, actor accounts.User, video p
 		case errors.Is(err, ErrUnavailable) || ctx.Err() != nil:
 			return ErrUnavailable
 		case err != nil:
-			_, err = s.store.db.ExecContext(ctx, "UPDATE videos SET probe_state = 'failed', probe_error = ?, frame_state = 'failed' WHERE id = ?", truncate(err.Error(), 300), video.id)
+			_, err = s.settle(ctx, video, "probe_state = 'failed', probe_error = ?, frame_state = 'failed'", truncate(err.Error(), 300))
 			return err
 		}
 		encoded, _ := json.Marshal(info)
@@ -146,9 +153,9 @@ func (s *Service) processVideo(ctx context.Context, actor accounts.User, video p
 		if info.Video == nil {
 			frame = "none"
 		}
-		if _, err := s.store.db.ExecContext(ctx, `
-UPDATE videos SET probe_state = 'ready', probe_error = '', probe = ?, duration = ?, width = ?, height = ?, hdr = ?, frame_state = ? WHERE id = ?`,
-			string(encoded), info.Duration, width, height, hdr, frame, video.id); err != nil {
+		current, err := s.settle(ctx, video, "probe_state = 'ready', probe_error = '', probe = ?, duration = ?, width = ?, height = ?, hdr = ?, frame_state = ?",
+			string(encoded), info.Duration, width, height, hdr, frame)
+		if err != nil || !current {
 			return err
 		}
 		video.frame = frame
@@ -157,7 +164,7 @@ UPDATE videos SET probe_state = 'ready', probe_error = '', probe = ?, duration =
 		return nil
 	}
 	if s.cacheDir == "" {
-		_, err := s.store.db.ExecContext(ctx, "UPDATE videos SET frame_state = 'none' WHERE id = ?", video.id)
+		_, err := s.settle(ctx, video, "frame_state = 'none'")
 		return err
 	}
 	image, err := s.processor.Frame(ctx, content.Reader, frameTime(duration), frameWidth)
@@ -165,7 +172,7 @@ UPDATE videos SET probe_state = 'ready', probe_error = '', probe = ?, duration =
 	case errors.Is(err, ErrUnavailable) || ctx.Err() != nil:
 		return ErrUnavailable
 	case err != nil:
-		_, err = s.store.db.ExecContext(ctx, "UPDATE videos SET frame_state = 'failed' WHERE id = ?", video.id)
+		_, err = s.settle(ctx, video, "frame_state = 'failed'")
 		return err
 	}
 	// Once frame_state is 'ready' nothing renders the frame again, so its
@@ -173,8 +180,22 @@ UPDATE videos SET probe_state = 'ready', probe_error = '', probe = ?, duration =
 	if err := atomicfile.Write(s.framePath(video.id), image, 0o600); err != nil {
 		return err
 	}
-	_, err = s.store.db.ExecContext(ctx, "UPDATE videos SET frame_state = 'ready' WHERE id = ?", video.id)
+	_, err = s.settle(ctx, video, "frame_state = 'ready'")
 	return err
+}
+
+// settle records what the processor found about the revision of a video
+// it read. It reports false, and changes nothing, when the row no longer
+// describes that revision: a scan saw the file change meanwhile and made
+// the video pending again, so the next pass reads the new file.
+func (s *Service) settle(ctx context.Context, video pendingVideo, set string, args ...any) (bool, error) {
+	result, err := s.store.db.ExecContext(ctx, "UPDATE videos SET "+set+" WHERE id = ? AND size_bytes = ? AND modified_at = ?",
+		append(args, video.id, video.size, video.modified)...)
+	if err != nil {
+		return false, err
+	}
+	changed, err := result.RowsAffected()
+	return changed == 1, err
 }
 
 // frameTime skips opening titles: a tenth into the video, at most ten
