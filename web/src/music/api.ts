@@ -47,7 +47,11 @@ export const setFavorite = (trackId: string, favorite: boolean, signal?: AbortSi
 
 export const listRecent = async (signal?: AbortSignal) =>
   (await call(client.GET("/api/v1/music/recent", { signal }))).items;
-export const clearRecent = (signal?: AbortSignal) => call(client.DELETE("/api/v1/music/recent", { signal }));
+export const clearRecent = async (signal?: AbortSignal) => {
+  const pending = client.DELETE("/api/v1/music/recent", { signal });
+  await call(pending);
+  return (await pending).response.status === 204;
+};
 export const recordPlay = (trackId: string, signal?: AbortSignal) =>
   call(client.POST("/api/v1/music/plays", { body: { trackId }, signal }));
 

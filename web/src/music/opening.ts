@@ -56,5 +56,5 @@ export function useOpeningResource<T>(
       if (enabled && sessionActive()) void query.refetch();
     },
   };
-  return { data: query.data, pending, update, cancel };
+  return { data: query.data, pending, update, cancel, queryKey };
 }

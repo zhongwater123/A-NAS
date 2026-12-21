@@ -138,6 +138,16 @@ export function MusicPanel(props: Props) {
   return <MemberMusicPanel key={props.userId} {...props} />;
 }
 
+type RecentClear = {
+  phase: "deleting" | "ready" | "reading" | "failed";
+  generation: number;
+  ownsRead: () => boolean;
+  ownsQuery: () => boolean;
+  retryRead: () => void;
+  cancelRead: () => void;
+  flush: () => Promise<void>;
+};
+
 function MemberMusicPanel({ userId, onOpenFiles }: Props) {
   const [stillSignedIn] = useState(watchSession);
   const [library, setLibrary] = useState<MusicLibrary>();
@@ -329,10 +339,20 @@ function MemberMusicPanel({ userId, onOpenFiles }: Props) {
       : undefined;
   const retryCatalog = () => void catalog.refetch();
 
+  const pendingHistoryPlays = useRef(0);
+  const clearingHistory = useRef<RecentClear | undefined>(undefined);
+  const [clearProgress, setClearProgress] = useState<{ intent: RecentClear; failed: boolean }>();
   const onPlayed = useCallback(
     (trackId: string) => {
       const signal = writeSignal();
       if (!signal) return;
+      pendingHistoryPlays.current += 1;
+      const clear = clearingHistory.current;
+      if (clear?.phase === "reading" && clear.ownsRead()) {
+        clear.generation += 1;
+        clear.phase = "ready";
+        clear.cancelRead(); // synchronous Query cancel/revert before optimistic change
+      }
       const updated = setRecent((current) => [
         {
           trackId,
@@ -354,6 +374,8 @@ function MemberMusicPanel({ userId, onOpenFiles }: Props) {
             setEarlyPlays((pending) => pending - 1);
             setRecentRevision((current) => current + 1);
           }
+          pendingHistoryPlays.current -= 1;
+          void clearingHistory.current?.flush();
         });
     },
     [cancelRecentRead, setRecent, writeSignal],
@@ -526,18 +548,81 @@ function MemberMusicPanel({ userId, onOpenFiles }: Props) {
 
   const clearHistory = async () => {
     if (!recentItems || !writeSignal()) return;
+    const catalogAtOpen = catalogScope.current;
+    const filter = { queryKey: recentRead.queryKey, exact: true } as const;
+    const owner = client.getQueryCache().find(filter);
+    const signalAtOpen = writeSignal();
+    const ownsQuery = () => owner !== undefined && owner === client.getQueryCache().find(filter);
+    const ownsRead = () =>
+      signalAtOpen !== undefined && writeSignal() === signalAtOpen && ownsQuery() && owner?.isActive() === true;
+    const busy = () => clearingHistory.current?.ownsRead();
+    if (!ownsRead() || busy()) return;
     const ok = await confirm({
       title: "清空播放记录",
       message: "最近播放的列表会被清空，不影响歌曲和收藏。",
       confirm: "清空",
       danger: true,
     });
-    const signal = writeSignal();
-    if (!ok || !signal) return;
-    clearRecent(signal).then(
-      () => setRecent(() => []),
-      (caught: unknown) => toast({ tone: "error", text: messageOf(caught) }),
-    );
+    if (!ok || !signalAtOpen || !ownsRead() || catalogAtOpen !== catalogScope.current) return;
+    if (busy()) return;
+
+    let confirmed = false;
+    const clear: RecentClear = {
+      phase: "deleting",
+      generation: 0,
+      ownsRead,
+      ownsQuery,
+      retryRead: () => {
+        if (!ownsRead() || clearingHistory.current !== clear || clear.phase !== "failed") return;
+        clear.phase = "ready";
+        setClearProgress({ intent: clear, failed: false });
+        void clear.flush();
+      },
+      cancelRead: () => void client.cancelQueries(filter),
+      flush: async () => {
+        if (!ownsRead() || clearingHistory.current !== clear || clear.phase !== "ready" || pendingHistoryPlays.current)
+          return;
+        const generation = clear.generation;
+        clear.phase = "reading";
+        const stillCurrent = () => ownsRead() && clearingHistory.current === clear && clear.generation === generation;
+        try {
+          await client.cancelQueries(filter);
+          if (!stillCurrent() || !owner) return;
+          await owner.fetch(undefined, { cancelRefetch: false });
+          if (stillCurrent()) {
+            clearingHistory.current = undefined;
+            setClearProgress(undefined);
+          }
+        } catch {
+          if (!stillCurrent()) return;
+          clear.phase = "failed";
+          setClearProgress({ intent: clear, failed: true });
+          toast({
+            tone: "error",
+            text: confirmed ? "清空请求已完成，但未能读取最新播放记录。" : "清空结果未确认，也未能读取最新播放记录。",
+          });
+        }
+      },
+    };
+    clearingHistory.current = clear;
+    setClearProgress({ intent: clear, failed: false });
+    try {
+      confirmed = await clearRecent(signalAtOpen);
+    } catch (caught) {
+      if (ownsRead() && clearingHistory.current === clear) toast({ tone: "error", text: messageOf(caught) });
+      if (clearingHistory.current === clear) {
+        clearingHistory.current = undefined;
+        if (ownsRead()) setClearProgress(undefined);
+      }
+      return;
+    }
+    if (!ownsRead() || clearingHistory.current !== clear) {
+      if (clearingHistory.current === clear) clearingHistory.current = undefined;
+      return;
+    }
+    if (!confirmed) toast({ tone: "error", text: "未收到清空确认，正在读取最新播放记录。" });
+    clear.phase = "ready";
+    await clear.flush();
   };
 
   const saveSources = async (custom: boolean, items: Array<{ spaceId: string; folderId?: string }>) => {
@@ -746,9 +831,18 @@ function MemberMusicPanel({ userId, onOpenFiles }: Props) {
       case "folders":
         content = <FoldersView folderKey={place.key} sources={sources} />;
         break;
-      case "recent":
-        content = <RecentView recent={recent} onClear={() => void clearHistory()} />;
+      case "recent": {
+        const progress = clearProgress?.intent.ownsQuery() ? clearProgress : undefined;
+        content = (
+          <RecentView
+            recent={recent}
+            onClear={() => void clearHistory()}
+            clearBusy={Boolean(progress)}
+            onClearRetry={progress?.failed ? progress.intent.retryRead : undefined}
+          />
+        );
         break;
+      }
       case "favorites":
         content = <FavoritesView order={favorites?.map((item) => item.trackId) ?? []} />;
         break;
