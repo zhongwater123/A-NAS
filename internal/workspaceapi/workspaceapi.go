@@ -628,7 +628,13 @@ func (h *handler) takeTransfer(w http.ResponseWriter, r *http.Request, direction
 		return workspace.Transfer{}, false
 	}
 	transfer.Actor.Admin = token.Role == accountid.RoleAdmin
-	if ok, err := h.store.CanUse(r.Context(), transfer.Actor); err != nil || !ok {
+	ok, err := h.store.CanUse(r.Context(), transfer.Actor)
+	if err != nil {
+		h.options.Logger.WarnContext(r.Context(), "workspace access lookup failed", "error", err)
+		httpjson.WriteError(w, http.StatusServiceUnavailable, Unavailable, "workspace access cannot be checked")
+		return workspace.Transfer{}, false
+	}
+	if !ok {
 		httpjson.WriteError(w, http.StatusForbidden, "workspace_forbidden", "an administrator has not let this account use the shared workspace")
 		return workspace.Transfer{}, false
 	}

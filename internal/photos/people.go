@@ -601,8 +601,14 @@ GROUP BY pe.id`, scope...)
 	}
 	changeable := make(map[string]bool)
 	for i := range people {
-		if covers[i] != "" && s.coverStillTheirs(ctx, people[i].ID, covers[i]) {
-			people[i].CoverID = covers[i]
+		if covers[i] != "" {
+			theirs, err := s.coverStillTheirs(ctx, people[i].ID, covers[i])
+			if err != nil {
+				return nil, err
+			}
+			if theirs {
+				people[i].CoverID = covers[i]
+			}
 		}
 		can, known := changeable[people[i].LibraryID]
 		if !known {
@@ -630,12 +636,15 @@ GROUP BY pe.id`, scope...)
 	return people, nil
 }
 
-func (s *Service) coverStillTheirs(ctx context.Context, personID, occurrenceID string) bool {
+// coverStillTheirs reports whether the face a member chose as a person's
+// cover still belongs to that person. A failed read is an error, not "no":
+// the member's choice would silently give way to the automatic cover.
+func (s *Service) coverStillTheirs(ctx context.Context, personID, occurrenceID string) (bool, error) {
 	var ok bool
 	err := s.db.QueryRowContext(ctx,
 		"SELECT EXISTS (SELECT 1 FROM person_occurrences WHERE person_id = ? AND occurrence_id = ?)",
 		personID, occurrenceID).Scan(&ok)
-	return err == nil && ok
+	return ok, err
 }
 
 // visiblePerson returns a person p may see, with its library.
