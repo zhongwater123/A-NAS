@@ -371,10 +371,10 @@ const abandonedAfter = 2 * time.Minute
 // browser cannot find them again, and each would keep its part, up to the
 // video limit, and one of its member's maxReceivingUploads for a day (#719
 // review). It takes only the same member's uploads of the same file (library,
-// name, size and modification time) that are still receiving parts, no part
-// reached for abandonedAfter and none is being written (reclaimUpload); one
-// with all its bytes waits to import and stays. A failure is logged: the
-// upload sent whole is fine either way.
+// name, size and modification time) that are still receiving parts and no
+// part reached for abandonedAfter (reclaimUpload decides again); one with all
+// its bytes waits to import and stays. A failure is logged: the upload sent
+// whole is fine either way.
 func (s *Service) reclaimAbandoned(ctx context.Context, p Principal, row uploadRow) {
 	if row.modifiedMS <= 0 {
 		return
@@ -395,31 +395,19 @@ AND size_bytes = ? AND modified_ms = ? AND state = 'receiving' AND id <> ? AND u
 		if received, err := s.received(id); err == nil && received == row.size {
 			continue
 		}
-		if err := s.reclaimUpload(ctx, p.UserID, id, cutoff); err != nil {
+		if err := s.reclaimUpload(ctx, id, cutoff); err != nil {
 			s.logUploadError(id, err)
 		}
 	}
 }
 
-// reclaimUpload discards upload id only if it is still left behind when it
-// goes: no part being written, and none arrived since cutoff. The query
-// above may be old by then, as a member can resume the upload meanwhile. A
-// part that ended since touched updated_at, so the delete leaves it; one
-// being written is in writing; and holding writingMu keeps a part from
-// starting until the row is gone, when its request finds no upload and the
-// browser sends the file again. A member's own CancelUpload is not this.
-func (s *Service) reclaimUpload(ctx context.Context, userID, id, cutoff string) error {
-	s.writingMu.Lock()
-	defer s.writingMu.Unlock()
-	if s.writing[id] > 0 {
-		return nil
-	}
-	deleted, err := s.db.ExecContext(ctx, "DELETE FROM uploads WHERE id = ? AND user_id = ? AND state = 'receiving' AND updated_at < ?",
-		id, userID, cutoff)
-	if err != nil {
-		return err
-	}
-	if count, err := deleted.RowsAffected(); err != nil || count == 0 {
+// reclaimUpload discards upload id unless a part is being written or one
+// arrived since cutoff (it touched updated_at), as the member may have
+// resumed it since the query. writingMu keeps a part from starting until the
+// row is gone; one that starts after finds no upload, so the part file is
+// no one's by then.
+func (s *Service) reclaimUpload(ctx context.Context, id, cutoff string) error {
+	if gone, err := s.deleteIfLeft(ctx, id, cutoff); err != nil || !gone {
 		return err
 	}
 	if err := s.root.Remove(uploadPath(id)); err != nil && !errors.Is(err, fs.ErrNotExist) {
@@ -428,8 +416,22 @@ func (s *Service) reclaimUpload(ctx context.Context, userID, id, cutoff string) 
 	return nil
 }
 
-// afterReclaimQuery, when set, runs for each upload reclaimAbandoned found
-// left behind, before it decides: a part can arrive there. Tests set it.
+func (s *Service) deleteIfLeft(ctx context.Context, id, cutoff string) (bool, error) {
+	s.writingMu.Lock()
+	defer s.writingMu.Unlock()
+	if s.writing[id] > 0 {
+		return false, nil
+	}
+	deleted, err := s.db.ExecContext(ctx, "DELETE FROM uploads WHERE id = ? AND state = 'receiving' AND updated_at < ?", id, cutoff)
+	if err != nil {
+		return false, err
+	}
+	count, err := deleted.RowsAffected()
+	return count == 1, err
+}
+
+// afterReclaimQuery, when set, runs before reclaimAbandoned decides on each
+// upload it found. Tests set it.
 var afterReclaimQuery func(uploadID string)
 
 // importQueue lines up received uploads for importSlots, since each import
