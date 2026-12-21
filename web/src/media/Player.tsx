@@ -185,16 +185,42 @@ type SubtitleTrack = VideoDetail["subtitles"][number];
 // name and whether it is a separate file.
 export type SubtitleChoice = "off" | Pick<SubtitleTrack, "language" | "label" | "external">;
 
+// languageOf reads a subtitle's language however it is written: a subtitle
+// file's zh-Hans or en, as the library names them, or the video's own chi or
+// eng, as FFmpeg reports them. Intl writes both the same way (zh, en); und,
+// an undetermined language, is none.
+function languageOf(tag?: string): { tag: string; language: string } | undefined {
+  if (!tag) return undefined;
+  let canonical = tag.toLowerCase();
+  try {
+    canonical = Intl.getCanonicalLocales(tag)[0];
+  } catch {
+    // Not a language tag; it can still match itself.
+  }
+  const language = canonical.split("-")[0];
+  return language === "und" ? undefined : { tag: canonical, language };
+}
+
 // subtitleFor picks the subtitle a video starts with: the one most like the
 // choice made on an earlier episode, else the video's default track or a
 // Chinese subtitle file beside it.
 export function subtitleFor(tracks: SubtitleTrack[], choice?: SubtitleChoice): string {
   if (choice === "off") return "off";
   if (choice) {
-    const same = (track: SubtitleTrack) =>
-      choice.language ? track.language === choice.language : track.label === choice.label;
-    const like = tracks.find((track) => same(track) && track.external === choice.external) ?? tracks.find(same);
-    if (like) return like.id;
+    const wanted = languageOf(choice.language);
+    // The same tag (简体中文 for 简体中文) before the same language (any
+    // 中文), each from the same kind of source first; a track without a
+    // language is known by its name.
+    const passes: ((track: SubtitleTrack) => boolean)[] = wanted
+      ? [
+          (track) => languageOf(track.language)?.tag === wanted.tag,
+          (track) => languageOf(track.language)?.language === wanted.language,
+        ]
+      : [(track) => track.label === choice.label];
+    for (const same of passes) {
+      const like = tracks.find((track) => same(track) && track.external === choice.external) ?? tracks.find(same);
+      if (like) return like.id;
+    }
   }
   const preferred =
     tracks.find((track) => track.default) ?? tracks.find((track) => track.external && track.language?.startsWith("zh"));

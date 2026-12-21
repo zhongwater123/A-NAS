@@ -1568,6 +1568,17 @@ describe("MediaCenter", () => {
     expect(subtitleFor(tracks, { label: "导演评论", external: false })).toBe("d");
     // A language this video lacks falls back to its default.
     expect(subtitleFor(tracks, { language: "ja", label: "日本語", external: true })).toBe("c");
+    // A subtitle file's en is the video's own eng, and its zh-Hans is chi
+    // when no track says which script.
+    const embedded = [
+      { id: "j", label: "日本語", language: "jpn", external: false, default: true },
+      { id: "e", label: "English", language: "eng", external: false },
+      { id: "z", label: "中文", language: "chi", external: false },
+    ];
+    expect(subtitleFor(embedded, { language: "en", label: "English", external: true })).toBe("e");
+    expect(subtitleFor(embedded, { language: "zh-Hans", label: "简体中文", external: true })).toBe("z");
+    // An undetermined language is no language: the name decides.
+    expect(subtitleFor(embedded, { language: "und", label: "English", external: false })).toBe("e");
     expect(subtitleFor(tracks, "off")).toBe("off");
   });
 
