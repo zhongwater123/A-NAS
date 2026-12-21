@@ -1,13 +1,14 @@
-import { APIError, call, client } from "../api/client";
+import { client } from "../api/client";
 import type { FileEntry } from "../api.generated";
 import { validateFileEntry } from "../file-entry.validators.generated";
 import { announceRestored } from "../files/changes";
+import { receipt, reported } from "./api";
 
 export class RestoreUnconfirmed extends Error {}
 
 // Precisely the errors the file service reports. Generic status codes (for
 // example from a proxy) do not tell whether the restore reached that service.
-const reportedErrors: Record<number, readonly string[]> = {
+const reportedErrors = {
   403: ["forbidden", "not_allowed_for_vnas"],
   404: ["not_found"],
   409: ["name_conflict", "source_changed"],
@@ -35,23 +36,22 @@ export async function restoreCopy(
         });
   let restored: FileEntry;
   try {
-    restored = await call(pending);
+    restored = await receipt(
+      pending,
+      201,
+      (data) =>
+        validateFileEntry(data) &&
+        !!data?.id.trim() &&
+        data.id !== entryId &&
+        data.spaceId === target.spaceId &&
+        (data.parentId ?? "") === parentId &&
+        data.name === name &&
+        data.kind === target.kind,
+    );
   } catch (caught) {
-    if (caught instanceof APIError && reportedErrors[caught.status]?.includes(caught.code)) throw caught;
+    if (reported(caught, reportedErrors)) throw caught;
     throw new RestoreUnconfirmed();
   }
-  const { status } = (await pending).response;
-  if (
-    status !== 201 ||
-    !validateFileEntry(restored) ||
-    !restored.id.trim() ||
-    restored.id === entryId ||
-    restored.spaceId !== target.spaceId ||
-    (restored.parentId ?? "") !== parentId ||
-    restored.name !== name ||
-    restored.kind !== target.kind
-  )
-    throw new RestoreUnconfirmed();
   announceRestored(restored.spaceId);
   return restored;
 }

@@ -1,4 +1,4 @@
-import { useCallback, useLayoutEffect, useRef, useState } from "react";
+import { useCallback, useLayoutEffect, useMemo, useRef, useState } from "react";
 
 import { APIError } from "../api/client";
 import type { Toast } from "../ui/workspace";
@@ -11,6 +11,8 @@ type Pending = Target & {
   status: "writing" | "confirmed" | "unknown";
   checking?: boolean;
 };
+
+const none: Pending[] = [];
 
 const keyOf = ({ spaceId, id }: Target) => JSON.stringify([spaceId, id]);
 
@@ -51,8 +53,8 @@ export function useSnapshotManagement(
       try {
         const snapshots = await read(target.spaceId);
         if (owner.current !== session) return;
-        // Do not interpret wrong-scope rows as proof of absence.
-        if (!snapshots || snapshots.some((item) => item.spaceId !== target.spaceId)) return;
+        // The strict list read rejects wrong-scope rows; no list is no proof of absence.
+        if (!snapshots) return;
         const snapshot = snapshots.find((item) => item.id === target.id);
         const reflected = operation.action === "delete" ? !snapshot : !snapshot || snapshot.origin === "manual";
         // A list can show current state, but never substitute for the original receipt.
@@ -88,13 +90,7 @@ export function useSnapshotManagement(
       operations.current.set(key, operation);
       publish();
       try {
-        if (action === "keep") {
-          const receipt = await keepSnapshot(target.id);
-          if (receipt?.id !== target.id || receipt.spaceId !== target.spaceId || receipt.origin !== "manual")
-            throw new Error("snapshot keep receipt does not match");
-        } else {
-          await deleteSnapshot(target.id);
-        }
+        await (action === "keep" ? keepSnapshot(target) : deleteSnapshot(target.id));
       } catch (error) {
         if (owner.current !== session) return false;
         if (error instanceof APIError && (error.status === 401 || error.status === 403)) {
@@ -117,9 +113,6 @@ export function useSnapshotManagement(
     [publish, toast, verify],
   );
 
-  return {
-    pending: visible?.userId === userId ? visible.pending : [],
-    run,
-    verify,
-  };
+  const pending = visible?.userId === userId ? visible.pending : none;
+  return useMemo(() => ({ pending, run, verify }), [pending, run, verify]);
 }

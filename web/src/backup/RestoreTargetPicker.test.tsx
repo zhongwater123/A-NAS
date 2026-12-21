@@ -4,6 +4,7 @@ import { HttpResponse } from "msw";
 import { expect, it, vi } from "vitest";
 
 import type { SnapshotRestore } from "../api.generated";
+import { deferred } from "../test/deferred";
 import { entry, folder, sharedSpace } from "../test/handlers/files";
 import { apiError, http, server } from "../test/server";
 import { RestoreDialog } from "./RestoreDialog";
@@ -41,14 +42,6 @@ function setup(childRead: (id: string) => Promise<Response>) {
     />,
   );
   return { dialog: within(screen.getByRole("dialog", { name: "恢复文件" })), reads, sent, closed, restored };
-}
-
-function deferred() {
-  let release!: () => void;
-  const promise = new Promise<void>((resolve) => {
-    release = resolve;
-  });
-  return { promise, release };
 }
 
 it("does not submit the earlier location while choosing a folder; folding the picker keeps the prior choice", async () => {
@@ -93,7 +86,7 @@ it("only confirms the exact child after retrying its failed read in place", asyn
     await waitFor(() => expect(childReads).toBe(1));
     const select = picker.getByRole("button", { name: "恢复到这里" });
     expect(select).toBeDisabled();
-    await act(() => first.release());
+    await act(() => first.resolve());
     await picker.findByRole("alert");
     expect(select).toBeDisabled();
     expect(picker.getByRole("navigation", { name: "当前位置" })).toHaveTextContent(child.name);
@@ -110,7 +103,7 @@ it("only confirms the exact child after retrying its failed read in place", asyn
     await waitFor(() => expect(restored).toHaveBeenCalledOnce());
     expect(sent).toEqual([{ parentId: child.id, name: file.name + ".新" }]);
   } finally {
-    first.release();
+    first.resolve();
   }
 });
 
@@ -134,7 +127,7 @@ it("ignores an older folder read after navigation and does not grant a denied fo
     await user.click(picker.getByRole("button", { name: "上一级" }));
     await user.click(await picker.findByRole("button", { name: other.name }));
     await picker.findByRole("alert");
-    await act(() => held.release());
+    await act(() => held.resolve());
     expect(picker.getByRole("navigation", { name: "当前位置" })).toHaveTextContent(other.name);
     expect(picker.getByRole("button", { name: "恢复到这里" })).toBeDisabled();
     expect(picker.queryByRole("button", { name: "重试读取此文件夹" })).not.toBeInTheDocument();
@@ -142,6 +135,6 @@ it("ignores an older folder read after navigation and does not grant a denied fo
     expect(submit).toBeDisabled();
     expect(sent).toHaveLength(0);
   } finally {
-    held.release();
+    held.resolve();
   }
 });

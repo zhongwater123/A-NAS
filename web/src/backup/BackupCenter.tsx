@@ -13,13 +13,13 @@ import {
   useState,
 } from "react";
 
-import { APIError, watchSession } from "../api/client";
+import { watchSession } from "../api/client";
 import type { FileEntry, Space } from "../api.generated";
 import { BackupCenterIcon } from "../desktop/AppIconArtwork";
 import { listSpaces } from "../files/api";
 import type { FileLocationIntent } from "../files/model";
 import { spaceLabel } from "../lib/spaces";
-import { useWindowShown } from "../ui/useWindowShown";
+import { appWindowShown, useWindowShown } from "../ui/useWindowShown";
 import { Dialog, Notice, Spinner, type Toast, useToasts } from "../ui/workspace";
 import workspaceStyles from "../ui/workspace.module.css";
 import {
@@ -27,8 +27,8 @@ import {
   getSchedule,
   isVolumeOffline,
   listSnapshots,
-  listSnapshotsForReceiptCheck,
   messageOf,
+  reported,
   type Snapshot,
   type SnapshotSchedule,
 } from "./api";
@@ -79,17 +79,17 @@ const pollKey = (user: string, space: string) => [...spaceKey(user, space), "pol
 type DetailState = SpaceData & { round: number };
 type PairState = DetailState & { settled: boolean; scheduleSavedAt?: number };
 
-function snapshotRead(snapshots?: Snapshot[], error?: unknown): SpaceData {
-  return {
-    snapshots,
-    error: error == null ? undefined : spaceReadError(error),
-    offline: error != null && isVolumeOffline(error),
-    snapshotsTimedOut: readTimedOut(error),
-  };
+function snapshotRead(snapshots: Snapshot[]): SpaceData {
+  return { snapshots, error: undefined, offline: false, snapshotsTimedOut: false };
 }
 
-function scheduleRead(schedule?: SnapshotSchedule, error?: unknown): SpaceData {
-  return { schedule, scheduleError: error == null ? undefined : spaceReadError(error) };
+// A failed snapshot read keeps the rows already shown.
+function snapshotFailure(error: unknown): SpaceData {
+  return { error: spaceReadError(error), offline: isVolumeOffline(error), snapshotsTimedOut: readTimedOut(error) };
+}
+
+function scheduleRead(schedule: SnapshotSchedule): SpaceData {
+  return { schedule, scheduleError: undefined };
 }
 
 interface Backup {
@@ -297,9 +297,7 @@ export function BackupCenter({
       const signedIn = watchSession();
       const owns = () => {
         const element = root.current;
-        return (
-          !!element && !signal.aborted && signedIn() && !element.closest("[data-window-id]")?.hasAttribute("hidden")
-        );
+        return !!element && !signal.aborted && signedIn() && appWindowShown(element);
       };
       if (!owns()) return {};
       const snapshotReadKey = snapshotsKey(userId, id);
@@ -333,12 +331,7 @@ export function BackupCenter({
             })
             .then(
               (items) => publish(snapshotReadKey, snapshotRead(items)),
-              (error: unknown) =>
-                publish(snapshotReadKey, {
-                  error: spaceReadError(error),
-                  offline: isVolumeOffline(error),
-                  snapshotsTimedOut: readTimedOut(error),
-                }),
+              (error: unknown) => publish(snapshotReadKey, snapshotFailure(error)),
             ),
           client
             .fetchQuery({
@@ -372,7 +365,7 @@ export function BackupCenter({
   const readManagedSnapshot = useCallback(
     async (id: string) => {
       const element = root.current;
-      const hidden = () => !!element?.closest("[data-window-id]")?.hasAttribute("hidden");
+      const hidden = () => !element || !appWindowShown(element);
       if (!shown || !element || hidden()) return;
       const signedIn = watchSession();
       const round = ++readRound.current;
@@ -381,7 +374,7 @@ export function BackupCenter({
       try {
         const snapshots = await client.fetchQuery({
           queryKey: [...key, round],
-          queryFn: ({ signal }) => readSpaceInTime(signal, (child) => listSnapshotsForReceiptCheck(id, child)),
+          queryFn: ({ signal }) => readSpaceInTime(signal, (child) => listSnapshots(id, child, true)),
           retry: false,
           gcTime: 0,
         });
@@ -390,13 +383,7 @@ export function BackupCenter({
         return snapshots;
       } catch (error) {
         if (owns()) {
-          client.setQueryData<DetailState>(key, (known) => ({
-            ...known,
-            error: spaceReadError(error),
-            offline: isVolumeOffline(error),
-            snapshotsTimedOut: readTimedOut(error),
-            round,
-          }));
+          client.setQueryData<DetailState>(key, (known) => ({ ...known, ...snapshotFailure(error), round }));
         }
       }
     },
@@ -474,7 +461,7 @@ export function BackupCenter({
   const refresh = useCallback(
     async (id?: string) => {
       const element = root.current;
-      if (!shown || !element || element.closest("[data-window-id]")?.hasAttribute("hidden")) return;
+      if (!shown || !element || !appWindowShown(element)) return;
       const targets = id ? [id] : (spaces ?? []).map((space) => space.id);
       await Promise.allSettled(
         targets.map((target) => {
@@ -530,7 +517,7 @@ export function BackupCenter({
   const checkSchedule = useCallback(
     async (id: string) => {
       const element = root.current;
-      const hidden = () => !!element?.closest("[data-window-id]")?.hasAttribute("hidden");
+      const hidden = () => !element || !appWindowShown(element);
       if (!shown || !element || hidden()) return false;
       const signedIn = watchSession();
       const round = ++readRound.current;
@@ -841,25 +828,16 @@ function SidebarStatus({ spaces, data }: { spaces: Space[]; data: Record<string,
 
 // Only the existing create endpoint's explicit refusals are safe to correct
 // directly; an unrecognizable error is not proof the snapshot was not taken.
-function snapshotCreateRefused(error: unknown): boolean {
-  if (!(error instanceof APIError)) return false;
-  switch (`${error.status}:${error.code}`) {
-    case "400:invalid_request":
-    case "401:authentication_required":
-    case "403:csrf_failed":
-    case "403:forbidden":
-    case "403:not_allowed_for_vnas":
-    case "403:password_change_required":
-    case "404:not_found":
-    case "409:name_conflict":
-    case "413:request_too_large":
-    case "422:validation_failed":
-    case "423:volume_unavailable":
-      return true;
-    default:
-      return false;
-  }
-}
+const snapshotCreateRefusals = {
+  400: ["invalid_request"],
+  401: ["authentication_required"],
+  403: ["csrf_failed", "forbidden", "not_allowed_for_vnas", "password_change_required"],
+  404: ["not_found"],
+  409: ["name_conflict"],
+  413: ["request_too_large"],
+  422: ["validation_failed"],
+  423: ["volume_unavailable"],
+};
 
 function CreateSnapshotDialog({
   space,
@@ -949,7 +927,7 @@ function CreateSnapshotDialog({
       }
     } catch (caught) {
       if (!operation.isCurrent()) return;
-      if (snapshotCreateRefused(caught)) {
+      if (reported(caught, snapshotCreateRefusals)) {
         setError(messageOf(caught).replace("目标位置已有同名项目", "这个空间已有同名快照"));
       } else {
         setCreatingAnother(false);
@@ -966,7 +944,7 @@ function CreateSnapshotDialog({
     if (!operation) return;
     setListed(undefined);
     try {
-      const items = await listSnapshotsForReceiptCheck(space.id, operation.signal);
+      const items = await listSnapshots(space.id, operation.signal, true);
       if (!operation.isCurrent()) return;
       setListed(items.some((item) => item.name === checkingName));
     } catch {

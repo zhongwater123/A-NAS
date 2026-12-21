@@ -57,8 +57,6 @@ export function useFindReads<T extends { path: string }>(
             staleTime: Infinity,
             gcTime: 0,
             retry: false,
-            // A NAS on the LAN can answer when the browser reports offline.
-            networkMode: "always" as const,
             refetchOnWindowFocus: false,
             refetchOnReconnect: false,
             queryFn: async ({ signal }: { signal: AbortSignal }): Promise<Receipt<T>> => {

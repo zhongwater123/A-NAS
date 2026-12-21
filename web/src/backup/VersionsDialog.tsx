@@ -12,25 +12,23 @@ import {
   canRetryBackupRead,
   listVersions,
   messageOf,
+  reported,
   restoreEntry,
   type SnapshotMatch,
   type SnapshotVersion,
   snapshotDownloadURL,
 } from "./api";
 import styles from "./backup.module.css";
-import { formatDateTime, formatDay, restoredName } from "./format";
+import { formatDateTime, formatDay, restoredName, snapshotTitle } from "./format";
 import { RestoreDialog, type RestoreRequest } from "./RestoreDialog";
-import { snapshotTitle } from "./SnapshotsPage";
 
 const versionTime = (version: SnapshotVersion) => formatDateTime(version.modifiedAt ?? version.createdAt);
 
-const refusedBeforeRestore: Readonly<Record<string, number>> = {
-  invalid_request: 400,
-  authentication_required: 401,
-  csrf_failed: 403,
-  password_change_required: 403,
-  not_allowed_for_vnas: 403,
-  request_too_large: 413,
+const refusedBeforeRestore = {
+  400: ["invalid_request"],
+  401: ["authentication_required"],
+  403: ["csrf_failed", "password_change_required", "not_allowed_for_vnas"],
+  413: ["request_too_large"],
 };
 
 const movedFile = "原位置已没有原来的文件，或它的位置已变化。请关闭后从文件管理重新打开历史版本。";
@@ -126,20 +124,30 @@ function FileVersions({ file, space, folders, onClose }: VersionsDialogProps) {
     setMatch(undefined);
     setError("");
   };
+  // A check the person starts ends with the dialog.
+  const lifetime = useRef<AbortController>(undefined);
+  useEffect(() => {
+    const controller = new AbortController();
+    lifetime.current = controller;
+    return () => controller.abort();
+  }, []);
   const refreshOriginal = async () => {
     if (action.current || !unconfirmed || replacing || busy || checking) return;
+    const signal = lifetime.current?.signal;
     action.current = "check";
     setChecking(true);
     clearHistory();
     const target = unconfirmed.entry;
     const parent = target.parentId ?? "";
     try {
-      const original = (await listEntries(target.spaceId, parent)).find((item) => sameFileLocation(item, target));
+      const original = (await listEntries(target.spaceId, parent, signal)).find((item) =>
+        sameFileLocation(item, target),
+      );
       if (!original) {
         setError(movedFile);
         return;
       }
-      const found = await listVersions(original.id);
+      const found = await listVersions(original.id, signal);
       // History is keyed by the file's current path, not the snapshot path.
       // Do not silently transfer an open confirmation to a different file.
       if (!found.inSpace || found.kind !== "file" || found.name !== original.name || found.path !== unconfirmed.path) {
@@ -235,7 +243,7 @@ function FileVersions({ file, space, folders, onClose }: VersionsDialogProps) {
         setError(`无法刷新原文件的历史版本：${messageOf(caught)}`);
       }
     } catch (caught) {
-      if (caught instanceof APIError && refusedBeforeRestore[caught.code] === caught.status) {
+      if (reported(caught, refusedBeforeRestore)) {
         keepConfirmation = true;
         setReplaceError(messageOf(caught));
       } else {

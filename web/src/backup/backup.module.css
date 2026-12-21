@@ -1596,7 +1596,6 @@
 .bk-schedule-review {
   width: 100%;
   border-collapse: collapse;
-  text-align: left;
   color: var(--bk-ink-2);
 }
 .bk-schedule-review :is(th, td) {

@@ -2,6 +2,7 @@ import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { expect, it, vi } from "vitest";
 
+import { deferred } from "../test/deferred";
 import { backupHandlers, schedule, scheduleSaves } from "../test/handlers/backup";
 import { filesHandlers, ownSpace } from "../test/handlers/files";
 import { apiError, http, server } from "../test/server";
@@ -19,14 +20,6 @@ const shot: api.Snapshot = {
   sizeBytes: 1024,
 };
 
-function held() {
-  let release = () => {};
-  const result = new Promise<void>((resolve) => {
-    release = resolve;
-  });
-  return { result, release };
-}
-
 function renderBackup(schedules = [schedule(ownSpace, { enabled: true })]) {
   server.use(...filesHandlers({ spaces: [ownSpace] }), ...backupHandlers({ schedules, snapshots: [shot] }));
   const user = userEvent.setup();
@@ -41,7 +34,7 @@ const timeline = () => screen.getByRole("listbox", { name: "快照列表" });
 const scheduleCard = () => screen.findByRole("region", { name: "个人空间的定时快照" });
 
 it("opens the snapshot timeline before the plan loads without assuming management permission or coverage", async () => {
-  const slow = held();
+  const slow = deferred();
   const { go } = renderBackup();
   const reads = { snapshots: 0, schedule: 0, entries: 0 };
   server.use(
@@ -51,7 +44,7 @@ it("opens the snapshot timeline before the plan loads without assuming managemen
     }),
     http.get("/api/v1/spaces/{spaceId}/snapshot-schedule", async ({ response }) => {
       reads.schedule++;
-      await slow.result;
+      await slow.promise;
       return response(200).json(schedule(ownSpace, { enabled: true, canManage: false }));
     }),
     http.get("/api/v1/snapshots/{snapshotId}/entries", ({ response }) => {
@@ -73,17 +66,17 @@ it("opens the snapshot timeline before the plan loads without assuming managemen
     expect(within(overviewCard()).getByText("正在读取…")).toBeVisible();
     expect(screen.getByText("正在检查保护状态…")).toBeVisible();
 
-    await act(async () => slow.release());
+    await act(async () => slow.resolve());
     expect(await within(hero()).findByText("防误删已开启")).toBeVisible();
     expect(within(overviewCard()).getByText("定时 · 每天 03:00")).toBeVisible();
     expect(reads).toEqual({ snapshots: 1, schedule: 1, entries: 1 });
   } finally {
-    slow.release();
+    slow.resolve();
   }
 });
 
 it("keeps a confirmed schedule save when the first snapshot read is still settling", async () => {
-  const slow = held();
+  const slow = deferred();
   const schedules = [schedule(ownSpace)];
   const save = scheduleSaves(schedules);
   const reads = { snapshots: 0, schedule: 0 };
@@ -92,7 +85,7 @@ it("keeps a confirmed schedule save when the first snapshot read is still settli
     save.handler,
     http.get("/api/v1/spaces/{spaceId}/snapshots", async ({ response }) => {
       reads.snapshots++;
-      await slow.result;
+      await slow.promise;
       return response(200).json({ items: [shot] });
     }),
     http.get("/api/v1/spaces/{spaceId}/snapshot-schedule", ({ response }) => {
@@ -111,21 +104,21 @@ it("keeps a confirmed schedule save when the first snapshot read is still settli
     expect(hero()).toHaveAttribute("aria-busy", "true");
     expect(within(overviewCard()).getByText("正在读取…")).toBeVisible();
     expect(within(hero()).queryByText("防误删已开启")).toBeNull();
-    await act(async () => slow.release());
+    await act(async () => slow.resolve());
 
     expect(await within(hero()).findByText("防误删已开启")).toBeVisible();
     expect(within(overviewCard()).getByText("定时 · 每天 03:00")).toBeVisible();
     expect(reads).toEqual({ snapshots: 1, schedule: 1 });
     expect(save.sent).toHaveLength(1);
   } finally {
-    slow.release();
+    slow.resolve();
   }
 });
 
 it("never replaces a newer timeline with an older read or a fully settled summary with a half-read refresh", async () => {
-  const oldSnapshot = held();
-  const oldPlan = held();
-  const newPlan = held();
+  const oldSnapshot = deferred();
+  const oldPlan = deferred();
+  const newPlan = deferred();
   const snapshotCalls = vi.spyOn(api, "listSnapshots");
   const scheduleCalls = vi.spyOn(api, "getSchedule");
   const reads = { snapshots: 0, schedule: 0 };
@@ -135,16 +128,16 @@ it("never replaces a newer timeline with an older read or a fully settled summar
   server.use(
     http.get("/api/v1/spaces/{spaceId}/snapshots", async ({ response }) => {
       const attempt = ++reads.snapshots;
-      if (attempt === 2) await oldSnapshot.result;
+      if (attempt === 2) await oldSnapshot.promise;
       return response(200).json({ items: [attempt === 1 ? shot : attempt === 2 ? old : latest] });
     }),
     http.get("/api/v1/spaces/{spaceId}/snapshot-schedule", async ({ response }) => {
       const attempt = ++reads.schedule;
       if (attempt === 2) {
-        await oldPlan.result;
+        await oldPlan.promise;
         return response.untyped(Response.json(apiError("request_failed"), { status: 503 }));
       }
-      if (attempt === 3) await newPlan.result;
+      if (attempt === 3) await newPlan.promise;
       return response(200).json(schedule(ownSpace, { enabled: true, time: attempt === 1 ? "03:00" : "06:00" }));
     }),
   );
@@ -163,7 +156,7 @@ it("never replaces a newer timeline with an older read or a fully settled summar
     ).toBeVisible();
 
     await act(async () => {
-      oldSnapshot.release();
+      oldSnapshot.resolve();
       await snapshotCalls.mock.results[1]?.value;
     });
     expect(within(timeline()).getByText(latest.name)).toBeVisible();
@@ -173,26 +166,26 @@ it("never replaces a newer timeline with an older read or a fully settled summar
     expect(hero()).toHaveAttribute("aria-busy", "false");
     expect(within(overviewCard()).getByText("定时 · 每天 03:00")).toBeVisible();
     expect(within(overviewCard()).queryByText("定时 · 每天 06:00")).toBeNull();
-    await act(async () => newPlan.release());
+    await act(async () => newPlan.resolve());
     expect(await within(overviewCard()).findByText("定时 · 每天 06:00")).toBeVisible();
     await act(async () => {
-      oldPlan.release();
+      oldPlan.resolve();
       await Promise.allSettled([scheduleCalls.mock.results[1]?.value]);
     });
     expect(within(overviewCard()).getByText("定时 · 每天 06:00")).toBeVisible();
     expect(within(overviewCard()).queryByText(/无法读取定时快照设置/)).toBeNull();
     expect(reads).toEqual({ snapshots: 3, schedule: 3 });
   } finally {
-    oldSnapshot.release();
-    oldPlan.release();
-    newPlan.release();
+    oldSnapshot.resolve();
+    oldPlan.resolve();
+    newPlan.resolve();
     snapshotCalls.mockRestore();
     scheduleCalls.mockRestore();
   }
 });
 
 it("shows a schedule read failure beside its cached settings before a slow snapshot refresh finishes", async () => {
-  const slow = held();
+  const slow = deferred();
   const { go, user } = renderBackup();
 
   try {
@@ -202,7 +195,7 @@ it("shows a schedule read failure beside its cached settings before a slow snaps
     await go("快照");
     server.use(
       http.get("/api/v1/spaces/{spaceId}/snapshots", async ({ response }) => {
-        await slow.result;
+        await slow.promise;
         return response(200).json({ items: [shot] });
       }),
       http.get("/api/v1/spaces/{spaceId}/snapshot-schedule", ({ response }) =>
@@ -217,9 +210,9 @@ it("shows a schedule read failure beside its cached settings before a slow snaps
     await go("概览");
     expect(within(overviewCard()).getByText("定时 · 每天 03:00")).toBeVisible();
     expect(within(overviewCard()).queryByText(/无法读取定时快照设置/)).toBeNull();
-    await act(async () => slow.release());
+    await act(async () => slow.resolve());
     expect(await within(overviewCard()).findByText(/无法读取定时快照设置/)).toBeVisible();
   } finally {
-    slow.release();
+    slow.resolve();
   }
 });

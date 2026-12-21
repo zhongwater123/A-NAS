@@ -130,7 +130,7 @@ const WINDOW_SCHEMAS = [
   { schema: "StoragePlan", file: "storage.validators.generated.ts" },
   // Photos verifies an undo against the returned asset (web/src/photos/undoReceipts.ts).
   { schema: "PhotoAsset", file: "photos.validators.generated.ts" },
-  // File management only advances writes from a full, matching receipt.
+  // Backup confirms a restore only against a full, matching file receipt.
   { schema: "FileEntry", file: "file-entry.validators.generated.ts", dates: true },
   // The App Center orders jobs by their server timestamps. Validate dates
   // here without shipping Zod or tightening unrelated shell responses.
@@ -138,16 +138,9 @@ const WINDOW_SCHEMAS = [
   // A reply draft is cleared only after a complete message receipt.
   { schema: "MemberShareMessage", file: "shares.validators.generated.ts", dates: true },
   // Only the manual snapshot recovery flow needs these strict receipts.
-  {
-    schema: "Snapshot",
-    file: "backup.validators.generated.ts",
-    dates: true,
-    related: {
-      SnapshotList: ["paths", "/api/v1/spaces/{spaceId}/snapshots", "get", "responses", "200", "content", "application/json", "schema"],
-    },
-  },
+  { schema: "Snapshot", file: "backup.validators.generated.ts", dates: true },
 ];
-for (const { schema, file, dates, related = {} } of WINDOW_SCHEMAS) {
+for (const { schema, file, dates } of WINDOW_SCHEMAS) {
   const compiler = dates ? new Ajv2020({ ...options, validateFormats: true }) : ajv;
   if (dates) {
     compiler.addFormat("date-time", regexes.datetime({ offset: true }));
@@ -155,13 +148,7 @@ for (const { schema, file, dates, related = {} } of WINDOW_SCHEMAS) {
   }
   const name = `validate${schema}`;
   compiler.addSchema({ $ref: `openapi.json${pointer("components", "schemas", schema)}` }, name);
-  const windowExports = { [name]: name };
-  for (const [relatedName, path] of Object.entries(related)) {
-    const exportName = `validate${relatedName}`;
-    compiler.addSchema({ $ref: `openapi.json${pointer(...path)}` }, exportName);
-    windowExports[exportName] = exportName;
-  }
-  const windowCode = standaloneCode(compiler, windowExports);
+  const windowCode = standaloneCode(compiler, { [name]: name });
   if (/\brequire\(/.test(windowCode)) throw new Error(`${name} needs Ajv at run time`);
   writeFileSync(
     join(dirname(outPath), file),

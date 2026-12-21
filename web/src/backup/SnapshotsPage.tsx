@@ -13,7 +13,6 @@ import {
 } from "lucide-react";
 import { useEffect, useId, useMemo, useRef, useState } from "react";
 
-import { APIError } from "../api/client";
 import { formatBytes } from "../lib/bytes";
 import { spaceLabel } from "../lib/spaces";
 import { rowGestures } from "../ui/rowGestures";
@@ -31,7 +30,7 @@ import {
 } from "./api";
 import { useBackup } from "./BackupCenter";
 import styles from "./backup.module.css";
-import { formatClock, formatCount, formatDateTime, formatDay, restoredSnapshotName } from "./format";
+import { formatClock, formatCount, formatDateTime, formatDay, restoredSnapshotName, snapshotTitle } from "./format";
 import { OriginBadge, SpaceSwitcher } from "./parts";
 
 interface Crumb {
@@ -63,10 +62,6 @@ function changeSince(snapshot: Snapshot, before?: Snapshot): { text: string; ton
     return { text: `${bytes > 0 ? "+" : "−"}${formatBytes(Math.abs(bytes))}`, tone: bytes > 0 ? "more" : "less" };
   return undefined;
 }
-
-// snapshotTitle drops the timestamp a scheduled snapshot's name repeats.
-export const snapshotTitle = (snapshot: Pick<Snapshot, "name" | "origin">) =>
-  snapshot.origin === "scheduled" && snapshot.name.startsWith("定时快照 ") ? "定时快照" : snapshot.name;
 
 export function SnapshotsPage() {
   const {
@@ -319,8 +314,6 @@ function SnapshotBrowser({ snapshot, manage, onBack }: { snapshot: Snapshot; man
     {
       queryKey: folder,
       queryFn: async ({ signal }) => ({ entries: await listSnapshotEntries(snapshotId, parentId, signal), restored }),
-      // The NAS on the LAN can still be reachable when the browser reports offline.
-      networkMode: "always",
       gcTime: 0,
       staleTime: Infinity,
       retry: false,
@@ -345,9 +338,9 @@ function SnapshotBrowser({ snapshot, manage, onBack }: { snapshot: Snapshot; man
     void refetch();
   }, [folder, restored, queryClient, refetch]);
 
-  const temporary =
-    readError instanceof APIError &&
-    (readError.code === "network_error" || (readError.status >= 500 && !isVolumeOffline(readError)));
+  // A temporary failure keeps the rows already read; one that will not pass
+  // by retrying, or an offline volume, does not.
+  const temporary = canRetryBackupRead(readError) && !isVolumeOffline(readError);
   const entries = !readError || temporary ? data?.entries : undefined;
   const compared = !readError && !isFetching && data?.restored === restored;
   const error = !isFetching && readError ? messageOf(readError) : "";

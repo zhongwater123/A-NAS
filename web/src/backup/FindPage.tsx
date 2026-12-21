@@ -18,8 +18,7 @@ import {
 import { useBackup } from "./BackupCenter";
 import styles from "./backup.module.css";
 import { type FindProgress, type FindScope, useFindReads } from "./findReads";
-import { formatCount, formatDateTime, formatDay } from "./format";
-import { snapshotTitle } from "./SnapshotsPage";
+import { formatCount, formatDateTime, formatDay, snapshotTitle } from "./format";
 
 const collapsedVersions = 3;
 const allSpaces = "all";
@@ -183,7 +182,8 @@ export function FindPage({ shown }: { shown: boolean }) {
 function SearchResults({ scope, text, suggestAll }: { scope: FindScope; text: string; suggestAll: boolean }) {
   const result = useFindReads(scope, (spaceId, signal) => searchSnapshots(spaceId, text, signal), 280);
   const { progress } = result;
-  const exact = (match: SnapshotMatch) => Number(match.name.toLowerCase() !== text.toLowerCase());
+  const wanted = text.toLowerCase();
+  const exact = (match: SnapshotMatch) => Number(match.name.toLowerCase() !== wanted);
   // Order depends on the spaces and matches, not the order responses arrived.
   const items = result.items.sort((a, b) => exact(a.item) - exact(b.item));
   const partial = progress.pending.length > 0 || progress.failed.length > 0 || progress.unavailable.length > 0;
@@ -198,7 +198,7 @@ function SearchResults({ scope, text, suggestAll }: { scope: FindScope; text: st
           </p>
           <ul className={styles.bkMatches} data-vnas-private="快照里找到的文件">
             {items.map(({ space, item }) => (
-              <MatchCard key={JSON.stringify([space.id, item.path])} space={space} match={item} query={text} />
+              <MatchCard key={`${space.id}:${item.path}`} space={space} match={item} query={text} />
             ))}
           </ul>
         </>
@@ -371,7 +371,7 @@ function RemovedList({ scope }: { scope: FindScope }) {
             ? `${formatDateTime(item.lastSeenAt)} 的快照里还有，${formatDateTime(item.goneBy)} 的快照里已没有：在这之间被删除、移走或改了名`
             : `最近一份快照（${formatDateTime(item.lastSeenAt)}）之后被删除、移走或改了名`;
           return (
-            <li key={JSON.stringify([space.id, item.path])}>
+            <li key={`${space.id}:${item.path}`}>
               <EntryIcon kind={item.kind} />
               <div className={styles.bkRemovedCopy}>
                 <strong title={item.name}>
