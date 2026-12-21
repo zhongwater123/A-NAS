@@ -1,4 +1,4 @@
-import { CircleAlert, CopyPlus, FolderPlus, FolderUp, ShieldCheck, SkipForward } from "lucide-react";
+import { CircleAlert, CopyPlus, FolderUp, ShieldCheck, SkipForward } from "lucide-react";
 import {
   FormEvent,
   DragEvent as ReactDragEvent,
@@ -53,6 +53,7 @@ import {
   spaceLabel,
   withPins,
 } from "./model";
+import { NewFolderForm } from "./NewFolderForm";
 import { useDragReorder } from "./useDragReorder";
 import { useFileListing } from "./useFileListing";
 import { FileSort, isPinned, reorderFiles, sortFiles, useFileOrder } from "./useFileOrder";
@@ -481,23 +482,12 @@ export function FilePanel({
       setActivity("");
     }
   };
-  const makeDirectory = async (event: FormEvent<HTMLFormElement>) => {
-    event.preventDefault();
-    const form = event.currentTarget;
-    const name = String(new FormData(form).get("name"));
-    const problem = nameProblem(name);
-    if (problem) {
-      setError(problem);
-      return;
-    }
+  const makeDirectory = async (name: string) => {
     setActivity(`正在创建“${name}”…`);
     try {
       await createDirectory(spaceID, parentID, name);
-      form.reset();
       setCreatingDirectory(false);
       reload();
-    } catch (caught) {
-      setError(messageOf(caught));
     } finally {
       setActivity("");
     }
@@ -889,18 +879,11 @@ export function FilePanel({
         )}
 
         {creatingDirectory && !viewing && (
-          <form
-            className={styles.fileCreateForm}
-            aria-label="新建文件夹"
-            onSubmit={(event) => void makeDirectory(event)}
-          >
-            <FolderPlus />
-            <input autoFocus name="name" aria-label="新文件夹名称" placeholder="输入文件夹名称" required />
-            <button disabled={Boolean(activity)}>创建</button>
-            <button type="button" onClick={() => setCreatingDirectory(false)}>
-              取消
-            </button>
-          </form>
+          <NewFolderForm
+            busy={Boolean(activity)}
+            onCreate={makeDirectory}
+            onCancel={() => setCreatingDirectory(false)}
+          />
         )}
 
         <FileList
