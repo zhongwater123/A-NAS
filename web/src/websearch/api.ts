@@ -7,6 +7,7 @@ import type {
   WebSearchStatus,
   WebSearchUpdate,
 } from "../api.generated";
+import { validateWebSearchUpdate } from "../websearch.validators.generated";
 
 export type {
   WebSearchAnswer,
@@ -25,40 +26,9 @@ export const readWebSearch = (): Promise<WebSearchStatus> => call(client.GET("/a
 export const updateWebSearch = (settings: WebSearchSettings): Promise<WebSearchStatus> =>
   call(client.PUT("/api/v1/web-search", { body: settings }));
 
-// Unlike a JSON response, each stream frame must be checked before being
-// published. Check the fields the page uses to recognize results and progress.
-type Row = Record<string, unknown>;
-const object = (value: unknown): value is Row => typeof value === "object" && value !== null && !Array.isArray(value);
-const strings = (value: unknown): boolean => Array.isArray(value) && value.every((item) => typeof item === "string");
-const rows = (value: unknown, check: (row: Row) => boolean): boolean =>
-  Array.isArray(value) && value.every((row) => object(row) && check(row));
-
-function isUpdate(value: unknown): value is WebSearchUpdate {
-  return (
-    object(value) &&
-    typeof value.pending === "number" &&
-    Number.isInteger(value.pending) &&
-    value.pending >= 0 &&
-    rows(
-      value.results,
-      (row) =>
-        typeof row.url === "string" &&
-        typeof row.title === "string" &&
-        typeof row.domain === "string" &&
-        strings(row.engines),
-    ) &&
-    rows(value.found, (row) => typeof row.url === "string" && strings(row.engines)) &&
-    rows(value.answers, (row) => typeof row.text === "string") &&
-    (value.infobox === undefined || (object(value.infobox) && typeof value.infobox.title === "string")) &&
-    strings(value.suggestions) &&
-    strings(value.unresponsive) &&
-    rows(
-      value.paused,
-      (row) => typeof row.engine === "string" && typeof row.reason === "string" && typeof row.until === "string",
-    ) &&
-    strings(value.busy)
-  );
-}
+// The client middleware checks JSON responses, not stream frames: each frame
+// is checked against the contract before it is published.
+const isUpdate = (value: unknown): value is WebSearchUpdate => validateWebSearchUpdate(value);
 
 // searchWeb runs one search, handing onUpdate each part as the tab's engines
 // answer (one JSON object a line); it ends with the last, which has no engine
@@ -82,6 +52,7 @@ export async function searchWeb(
     if (!line.trim()) return;
     signal.throwIfAborted();
     const update: unknown = JSON.parse(line);
+    // No frame may follow the last one.
     if (last?.pending === 0 || !isUpdate(update)) throw new APIError(0, "malformed_response");
     last = update;
     onUpdate(update);

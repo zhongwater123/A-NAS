@@ -474,6 +474,31 @@ describe("网页搜索", () => {
     expect(reads).toBe(5);
   });
 
+  it("rejects a frame that breaks the contract and keeps the page it would have replaced", async () => {
+    serve();
+    let reads = 0;
+    server.use(
+      http.post("/api/v1/web-search/query", async ({ request, response }) => {
+        const query = await request.json();
+        if (++reads === 1) return response.untyped(ndjson(frame(exampleUpdate(query, "已收到", 2))));
+        // A box whose text is an object would throw when rendered.
+        const box = { title: "示例", content: { text: "不是文字" } };
+        return response.untyped(
+          ndjson(`${JSON.stringify({ ...emptyUpdate, infobox: box })}
+`),
+        );
+      }),
+    );
+    render(<WebSearchPanel />);
+    await search("示例资料");
+    await screen.findByRole("alert");
+    fireEvent.click(screen.getByRole("button", { name: "重试" }));
+    expect(await screen.findByRole("alert")).toHaveTextContent("服务返回的内容不完整");
+    expect(screen.getByRole("link", { name: "已收到 1" })).toBeVisible();
+    expect(screen.queryByText("不是文字")).toBeNull();
+    expect(reads).toBe(2);
+  });
+
   it.each([
     [401, "authentication_required"],
     [403, "web_search_disabled"],

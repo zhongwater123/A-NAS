@@ -147,6 +147,8 @@ const WINDOW_SCHEMAS = [
   { schema: "MemberShareMessage", file: "shares.validators.generated.ts", dates: true },
   // Settings uses a complete volume listing before offering storage actions.
   { schema: "VolumeList", file: "volume.validators.generated.ts" },
+  // Web search publishes each stream frame only once it is whole (web/src/websearch/api.ts).
+  { schema: "WebSearchUpdate", file: "websearch.validators.generated.ts" },
 ];
 for (const { schema, file, dates, response } of WINDOW_SCHEMAS) {
   const compiler = dates ? new Ajv2020({ ...options, validateFormats: true }) : ajv;
