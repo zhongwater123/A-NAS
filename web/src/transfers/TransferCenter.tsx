@@ -218,15 +218,20 @@ export function TransferCenter({
           {view !== "history" && view !== "downloads" && leftBehind.length > 0 && (
             <LeftBehind offers={leftBehind} onResult={setNotice} />
           )}
-          {notice && (
+          {(notice || snapshot.serverCancelUnavailable) && (
             <div className={`${styles.tcBanner} ${styles.info}`} role="status">
               <span className={styles.tcBannerIcon}>
                 <Info />
               </span>
               <div>
-                <span>{notice}</span>
+                <span>{notice || "当前查不到这条记录，无法确认是否取消"}</span>
               </div>
-              <button type="button" className={styles.tcIconButton} aria-label="关闭提示" onClick={() => setNotice("")}>
+              <button
+                type="button"
+                className={styles.tcIconButton}
+                aria-label="关闭提示"
+                onClick={() => (notice ? setNotice("") : transferStore.dismissServerCancelUnavailable())}
+              >
                 <X />
               </button>
             </div>

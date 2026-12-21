@@ -744,3 +744,132 @@ it("keeps a terminal transfer observed while an older cancellation reply is pend
     held.open();
   }
 });
+
+it("releases only the unavailable server-cancel record after exact detail not_found", async () => {
+  const original = transfer({
+    id: "download-removed-elsewhere",
+    name: "目标.zip",
+    state: "running",
+    finishedAt: undefined,
+  });
+  const other = transfer({ id: "download-existing-history", name: "另一条.zip" });
+  let items = [original, other];
+  let posts = 0;
+  let detailReads = 0;
+  let clearWrites = 0;
+  const stale = gate();
+  let holdList = false;
+  let heldLists = 0;
+  let listAborted = false;
+  server.use(...transfersHandlers(() => items).handlers);
+  server.use(
+    http.get("/api/v1/transfers", async ({ request, response }) => {
+      if (!holdList) return response(200).json({ items });
+      heldLists++;
+      request.signal.addEventListener("abort", () => (listAborted = true), { once: true });
+      await stale.wait;
+      return response(200).json({ items: [original, other] });
+    }),
+    http.post("/api/v1/transfers/{transferId}/cancel", () => {
+      posts++;
+      return HttpResponse.json({ error: { code: "temporary", message: "响应不可用" } }, { status: 503 });
+    }),
+    http.get("/api/v1/transfers/{transferId}", ({ params, response }) => {
+      expect(params.transferId).toBe(original.id);
+      detailReads++;
+      if (detailReads === 2)
+        return HttpResponse.json({ error: { code: "forbidden", message: "不可读" } }, { status: 403 });
+      if (detailReads === 3)
+        return HttpResponse.json({ error: { code: "unavailable", message: "不可读" } }, { status: 503 });
+      if (detailReads === 4) return response(200).json(original);
+      return response(404).json({
+        error: {
+          code: detailReads === 1 ? "not_the_transfer_contract" : "not_found",
+          message: "the file or folder was not found",
+        },
+      });
+    }),
+    http.delete("/api/v1/transfers", ({ response }) => {
+      clearWrites++;
+      return response(204).empty();
+    }),
+  );
+  transferStore.attach("user:alice");
+  render(<TransferCenter onOpenFiles={() => undefined} onOpenLocation={() => undefined} />);
+  const user = userEvent.setup();
+  const row = await screen.findByRole("article", { name: "下载 目标.zip" });
+  await user.click(within(row).getByRole("button", { name: "取消" }));
+  const check = () => within(row).findByRole("button", { name: "查询取消结果" });
+  expect(await check()).toBeInTheDocument();
+  items = [other];
+  await act(async () => transferStore.refresh());
+  expect(await check()).toBeInTheDocument(); // LIST omission alone proves nothing.
+  await user.click(await check());
+  expect(await check()).toBeInTheDocument(); // Generic 404 does not release.
+  for (const count of [2, 3, 4]) {
+    await user.click(await check());
+    expect(await check()).toBeInTheDocument();
+    expect(detailReads).toBe(count);
+  }
+  holdList = true;
+  let staleList!: ReturnType<typeof transferStore.refresh>;
+  act(() => {
+    staleList = transferStore.refresh();
+  });
+  try {
+    await waitFor(() => expect(heldLists).toBe(1));
+    await user.click(await check());
+    await waitFor(() => expect(detailReads).toBe(5));
+    expect(await screen.findByText("当前查不到这条记录，无法确认是否取消")).toBeInTheDocument();
+    expect(listAborted).toBe(true);
+    holdList = false;
+    await act(async () => {
+      stale.open();
+      await staleList;
+    });
+    expect(screen.queryByRole("article", { name: "下载 目标.zip" })).not.toBeInTheDocument();
+  } finally {
+    stale.open();
+  }
+  await user.click(screen.getByRole("button", { name: /传输记录/ }));
+  await waitFor(() => expect(screen.getByRole("button", { name: "清除记录" })).toBeEnabled(), { timeout: 1000 });
+  expect(transferStore.getSnapshot().server.map((item) => item.id)).toEqual([other.id]);
+  expect([posts, clearWrites]).toEqual([1, 0]);
+});
+
+it("does not retire another account's row when an older detail check returns not_found", async () => {
+  const old = transfer({ id: "shared-fixture-id", name: "旧会话.zip", state: "running", finishedAt: undefined });
+  const next = transfer({ ...old, name: "新会话.zip" });
+  let listed = old;
+  let checks = 0;
+  const held = gate();
+  server.use(...transfersHandlers(() => [listed]).handlers);
+  server.use(
+    http.post("/api/v1/transfers/{transferId}/cancel", () =>
+      HttpResponse.json({ error: { code: "unavailable", message: "响应不可用" } }, { status: 503 }),
+    ),
+    http.get("/api/v1/transfers/{transferId}", async ({ response }) => {
+      checks++;
+      await held.wait;
+      return response(404).json({ error: { code: "not_found", message: "the file or folder was not found" } });
+    }),
+  );
+  transferStore.attach("user:alice");
+  render(<TransferCenter onOpenFiles={() => undefined} onOpenLocation={() => undefined} />);
+  const user = userEvent.setup();
+  try {
+    const row = await screen.findByRole("article", { name: "下载 旧会话.zip" });
+    await user.click(within(row).getByRole("button", { name: "取消" }));
+    await user.click(await within(row).findByRole("button", { name: "查询取消结果" }));
+    await waitFor(() => expect(checks).toBe(1));
+    listed = next;
+    act(() => transferStore.attach("user:bob"));
+    const newRow = await screen.findByRole("article", { name: "下载 新会话.zip" });
+    await act(async () => held.open());
+    expect(within(newRow).getByRole("button", { name: "取消" })).toBeEnabled();
+    expect(screen.queryByText("当前查不到这条记录，无法确认是否取消")).not.toBeInTheDocument();
+    expect(transferStore.getSnapshot().server).toEqual([next]);
+  } finally {
+    held.open();
+  }
+});

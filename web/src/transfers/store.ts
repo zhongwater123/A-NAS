@@ -135,6 +135,7 @@ export interface TransferSnapshot {
   loaded: boolean;
   listError: boolean;
   serverCancels?: ReadonlyMap<string, ServerCancelState>;
+  serverCancelUnavailable?: boolean;
 }
 
 const noRates: TransferRates = { upload: 0, download: 0, batches: {} };
@@ -340,6 +341,7 @@ export class TransferStore {
   // destination took whose follow-up failed (refuse).
   private redos = new Map<string, () => void>();
   private list?: QueryObserver<TransferList>;
+  private listClient?: QueryClient;
   private lastListDay?: string;
   private emitTimer?: ReturnType<typeof setTimeout>;
   private holdTimers = new Map<Hold, ReturnType<typeof setInterval>>();
@@ -369,7 +371,8 @@ export class TransferStore {
     this.userID = userID;
     if (!this.serverCancelSession()) {
       this.serverCancelSession = watchSession();
-      if (this.snapshot.serverCancels?.size) this.set({ serverCancels: undefined });
+      if (this.snapshot.serverCancels?.size || this.snapshot.serverCancelUnavailable)
+        this.set({ serverCancels: undefined, serverCancelUnavailable: undefined });
     }
     this.listen();
     this.meters.upload.add(Date.now(), this.moved.upload);
@@ -408,6 +411,7 @@ export class TransferStore {
       loaded: false,
       listError: false,
       serverCancels: undefined,
+      serverCancelUnavailable: undefined,
     });
   }
 
@@ -889,11 +893,15 @@ export class TransferStore {
     if (entry) await this.settleServerCancel(entry, true);
   }
 
-  private setServerCancel(id: string, state?: ServerCancelState) {
+  dismissServerCancelUnavailable() {
+    this.set({ serverCancelUnavailable: undefined });
+  }
+
+  private setServerCancel(id: string, state?: ServerCancelState, change?: Partial<TransferSnapshot>) {
     const next = new Map(this.snapshot.serverCancels);
     if (state) next.set(id, state);
     else next.delete(id);
-    this.set({ serverCancels: next });
+    this.set({ ...change, serverCancels: next });
   }
 
   private async settleServerCancel(entry: Transfer, check: boolean) {
@@ -903,6 +911,7 @@ export class TransferStore {
     this.setServerCancel(id, check ? "checking" : "pending");
     const sameTransfer = (item: Transfer) =>
       item.id === id && item.direction === entry.direction && item.createdAt === entry.createdAt;
+    let unavailable = false;
     const terminal = (item?: Transfer): item is Transfer =>
       Boolean(
         item &&
@@ -914,10 +923,21 @@ export class TransferStore {
     let result: Transfer | undefined;
     try {
       result = await (check ? checkServerTransfer(id, signal) : cancelServerTransfer(id, signal));
-    } catch {
-      // The server may have stopped a transfer before its reply was lost.
+    } catch (error) {
+      // No matching visible record is not evidence that Cancel happened.
+      unavailable = check && error instanceof APIError && error.status === 404 && error.code === "not_found";
     }
     if (signal.aborted || !ownsSession()) return;
+    if (unavailable) {
+      // Retire an older list snapshot, without starting another read or write.
+      await this.listClient?.cancelQueries({ queryKey: ["transfers", this.userID], exact: true });
+      if (signal.aborted || !ownsSession() || this.snapshot.serverCancels?.get(id) !== "checking") return;
+      this.setServerCancel(id, undefined, {
+        server: this.snapshot.server.filter((item) => !sameTransfer(item)),
+        serverCancelUnavailable: true,
+      });
+      return;
+    }
     const current = this.snapshot.server.find((item) => item.id === id);
     if (current && !sameTransfer(current)) {
       this.setServerCancel(id);
@@ -983,7 +1003,8 @@ export class TransferStore {
   // The observer belongs to a sign-in, not to the window. Destroying it
   // detaches the listener and aborts the read before another account starts.
   private followTransfers(userID: string) {
-    this.list = new QueryObserver<TransferList>(new QueryClient(), {
+    this.listClient = new QueryClient();
+    this.list = new QueryObserver<TransferList>(this.listClient, {
       queryKey: ["transfers", userID],
       // Refetch after DELETE must supersede even the first GET. Without
       // initial data Query would join that older request. Only a successful
@@ -1049,6 +1070,7 @@ export class TransferStore {
   private stopList() {
     this.list?.destroy();
     this.list = undefined;
+    this.listClient = undefined;
   }
 
   private listInterval = () => {
