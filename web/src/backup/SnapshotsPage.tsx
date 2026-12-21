@@ -20,9 +20,7 @@ import { rowGestures } from "../ui/rowGestures";
 import { Dialog, EmptyState, EntryIcon, Notice, Spinner } from "../ui/workspace";
 import workspaceStyles from "../ui/workspace.module.css";
 import {
-  deleteSnapshot,
   isVolumeOffline,
-  keepSnapshot,
   listSnapshotEntries,
   messageOf,
   type Snapshot,
@@ -82,6 +80,7 @@ export function SnapshotsPage() {
     createSnapshot,
     navigate,
     refresh,
+    snapshotManagement,
   } = useBackup();
   const space = spaces.find((item) => item.id === spaceId) ?? spaces[0];
   const spaceData = space ? detailData[space.id] : undefined;
@@ -180,6 +179,18 @@ export function SnapshotsPage() {
         </div>
       </header>
 
+      {snapshotManagement.pending
+        .filter((item) => item.spaceId === space.id && item.status !== "writing")
+        .map((item) => (
+          <Notice tone="warning" key={item.id}>
+            {item.status === "unknown"
+              ? `无法确认“${item.name}”的操作结果。`
+              : `“${item.name}”的操作已确认，快照列表尚未确认更新。`}{" "}
+            <button type="button" disabled={item.checking} onClick={() => void snapshotManagement.verify(item)}>
+              核对快照列表
+            </button>
+          </Notice>
+        ))}
       {spaceData?.error && (
         <Notice tone={spaceData.offline ? "warning" : "danger"}>
           {spaceData.offline ? "数据卷当前不可用，恢复后才能浏览快照。" : spaceData.error}
@@ -280,13 +291,16 @@ export function SnapshotsPage() {
 }
 
 function SnapshotBrowser({ snapshot, manage, onBack }: { snapshot: Snapshot; manage: boolean; onBack?: () => void }) {
-  const { userId, queryClient, spaces, refresh, restore, toast, restoredBySpace } = useBackup();
+  const { userId, queryClient, spaces, restore, restoredBySpace, snapshotManagement } = useBackup();
   const space = spaces.find((item) => item.id === snapshot.spaceId)!;
   const restored = restoredBySpace.get(snapshot.spaceId) ?? 0;
   const [trail, setTrail] = useState<Crumb[]>([]);
   const [selected, setSelected] = useState<string>();
   const [confirming, setConfirming] = useState(false);
-  const [busy, setBusy] = useState(false);
+  const operation = snapshotManagement.pending.find(
+    (item) => item.spaceId === snapshot.spaceId && item.id === snapshot.id,
+  );
+  const busy = operation?.status === "writing";
   const [onlyChanged, setOnlyChanged] = useState(false);
   const parentId = trail.at(-1)?.id ?? "";
   const snapshotId = snapshot.id;
@@ -377,29 +391,9 @@ function SnapshotBrowser({ snapshot, manage, onBack }: { snapshot: Snapshot; man
           },
     );
   };
-  const keep = async () => {
-    setBusy(true);
-    try {
-      await keepSnapshot(snapshot.id);
-      await refresh(snapshot.spaceId);
-      toast("已保留这份快照，它不会再被定时清理");
-    } catch (caught) {
-      toast(messageOf(caught), "error");
-    } finally {
-      setBusy(false);
-    }
-  };
+  const keep = () => snapshotManagement.run(snapshot, "keep");
   const remove = async () => {
-    setBusy(true);
-    try {
-      await deleteSnapshot(snapshot.id);
-      setConfirming(false);
-      await refresh(snapshot.spaceId);
-      toast(`已删除快照“${snapshotTitle(snapshot)}”`);
-    } catch (caught) {
-      toast(messageOf(caught), "error");
-      setBusy(false);
-    }
+    if (await snapshotManagement.run(snapshot, "delete")) setConfirming(false);
   };
 
   return (
@@ -431,7 +425,7 @@ function SnapshotBrowser({ snapshot, manage, onBack }: { snapshot: Snapshot; man
             <button
               type="button"
               className={`${workspaceStyles.bkSecondary} ${styles.small} ${workspaceStyles.small}`}
-              disabled={busy}
+              disabled={Boolean(operation)}
               title="转为手动快照，不会再被定时清理"
               onClick={() => void keep()}
             >
@@ -443,7 +437,7 @@ function SnapshotBrowser({ snapshot, manage, onBack }: { snapshot: Snapshot; man
             <button
               type="button"
               className={`${workspaceStyles.bkSecondary} ${styles.small} ${workspaceStyles.small} ${styles.danger} ${workspaceStyles.danger}`}
-              disabled={busy}
+              disabled={Boolean(operation)}
               onClick={() => setConfirming(true)}
             >
               <Trash2 />

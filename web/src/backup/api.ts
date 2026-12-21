@@ -1,6 +1,7 @@
 import { APIError, call, client, failure, normalizeAPIError } from "../api/client";
 import { errorText } from "../api/errorMessages";
 import type { Snapshot, SnapshotEntry, SnapshotSchedule, SnapshotScheduleSettings } from "../api.generated";
+import { validateSnapshot, validateSnapshotList } from "../backup.validators.generated";
 import { validateFileEntry } from "../file-entry.validators.generated";
 import { announceRestored, announceTrashed } from "../files/changes";
 import { compareEntries } from "../lib/fileNames";
@@ -31,14 +32,70 @@ export const maxKeep = 100;
 const space = (spaceId: string) => ({ params: { path: { spaceId } } });
 const snapshot = (snapshotId: string) => ({ params: { path: { snapshotId } } });
 
-export const listSnapshots = async (spaceId: string, signal?: AbortSignal) =>
-  (await call(client.GET("/api/v1/spaces/{spaceId}/snapshots", { ...space(spaceId), signal }))).items;
+export const listSnapshots = async (spaceId: string, signal?: AbortSignal) => {
+  const { items } = await call(client.GET("/api/v1/spaces/{spaceId}/snapshots", { ...space(spaceId), signal }));
+  if (!Array.isArray(items) || items.some((item) => item?.spaceId !== spaceId)) {
+    throw new APIError(200, "malformed_response");
+  }
+  return items;
+};
+export async function listSnapshotsForReceiptCheck(spaceId: string, signal: AbortSignal) {
+  const result = await call(
+    client.GET("/api/v1/spaces/{spaceId}/snapshots", { ...space(spaceId), signal }).then((result) => {
+      const { response, data } = result;
+      if (
+        response.ok &&
+        (response.status !== 200 ||
+          !validateSnapshotList(data) ||
+          !data ||
+          data.items.some((item) => item.spaceId !== spaceId || !item.id.trim()))
+      ) {
+        throw new APIError(response.status, "malformed_response");
+      }
+      return result;
+    }),
+  );
+  return result.items;
+}
 export const createSnapshot = (spaceId: string, name: string) =>
-  call(client.POST("/api/v1/spaces/{spaceId}/snapshots", { ...space(spaceId), body: { name } }));
+  call(
+    client.POST("/api/v1/spaces/{spaceId}/snapshots", { ...space(spaceId), body: { name } }).then((result) => {
+      const { response, data } = result;
+      // An OK HTTP response alone is not a receipt for the submitted snapshot.
+      if (
+        response.ok &&
+        (response.status !== 201 ||
+          !validateSnapshot(data) ||
+          !data ||
+          !data.id.trim() ||
+          data.spaceId !== spaceId ||
+          data.name !== name ||
+          data.origin !== "manual")
+      ) {
+        throw new APIError(response.status, "malformed_response");
+      }
+      return result;
+    }),
+  );
 export const deleteSnapshot = (snapshotId: string) =>
-  call(client.DELETE("/api/v1/snapshots/{snapshotId}", snapshot(snapshotId)));
+  call(
+    client.DELETE("/api/v1/snapshots/{snapshotId}", snapshot(snapshotId)).then((result) => {
+      if (result.response.ok && result.response.status !== 204) {
+        throw new APIError(result.response.status, "malformed_response");
+      }
+      return result;
+    }),
+  );
 export const keepSnapshot = (snapshotId: string) =>
-  call(client.POST("/api/v1/snapshots/{snapshotId}/keep", snapshot(snapshotId)));
+  call(
+    client.POST("/api/v1/snapshots/{snapshotId}/keep", snapshot(snapshotId)).then((result) => {
+      const { response, data } = result;
+      if (response.ok && (response.status !== 200 || !validateSnapshot(data))) {
+        throw new APIError(response.status, "malformed_response");
+      }
+      return result;
+    }),
+  );
 // listSnapshotEntries lists a snapshot's folder in 文件管理's order, so the
 // same folder reads the same in a snapshot as it does now.
 export const listSnapshotEntries = async (snapshotId: string, parentId = "", signal?: AbortSignal) =>

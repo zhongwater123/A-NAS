@@ -1,5 +1,5 @@
 import { focusManager, onlineManager } from "@tanstack/react-query";
-import { act, render, screen, waitFor, within } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { HttpResponse } from "msw";
 import { describe, expect, it, vi } from "vitest";
@@ -590,6 +590,276 @@ describe("BackupCenter", () => {
     await user.type(field, "整理照片前");
     await user.click(screen.getByRole("button", { name: "创建快照" }));
     await waitFor(() => expect(sent).toEqual(["手动快照 2026-10-12 12:01", "整理照片前"]));
+  });
+
+  it("does not resend an uncertain manual snapshot when its offered name would change", async () => {
+    const snapshots: Snapshot[] = [];
+    const writes: { spaceId: string; name: string }[] = [];
+    const reads: string[] = [];
+    serve({ snapshots });
+    server.use(
+      http.post("/api/v1/spaces/{spaceId}/snapshots", async ({ params, request, response }) => {
+        const { name } = await request.json();
+        writes.push({ name, spaceId: params.spaceId });
+        const saved = { ...manual, id: `snapshot:created-${writes.length}`, name, spaceId: params.spaceId };
+        snapshots.push(saved);
+        return writes.length === 1 ? HttpResponse.error() : response(201).json(saved);
+      }),
+      http.get("/api/v1/spaces/{spaceId}/snapshots", ({ params, response }) => {
+        reads.push(params.spaceId);
+        return response(200).json({ items: snapshots.filter((item) => item.spaceId === params.spaceId) });
+      }),
+    );
+    const user = userEvent.setup();
+    render(<BackupCenter userId={owner} isAdmin />);
+    const card = await screen.findByRole("region", { name: "个人空间" });
+    const open = () => user.click(within(card).getByRole("button", { name: "立即创建快照" }));
+    await open();
+    let dialog = screen.getByRole("dialog", { name: "创建快照" });
+    await user.click(within(dialog).getByRole("button", { name: "创建快照" }));
+    const original = "手动快照 2026-10-12 12:00";
+    expect(await within(dialog).findByRole("alert")).toHaveTextContent(original);
+    expect(within(dialog).getByRole("button", { name: "核对快照" })).toHaveFocus();
+    expect(writes).toEqual([{ name: original, spaceId: personal.id }]);
+    vi.setSystemTime(new Date(2026, 9, 12, 12, 2));
+
+    await user.click(within(dialog).getByRole("button", { name: "稍后核对" }));
+    await user.click(
+      within(screen.getByRole("region", { name: "共享空间" })).getByRole("button", { name: "立即创建快照" }),
+    );
+    const other = screen.getByRole("dialog", { name: "创建快照" });
+    expect(within(other).getByRole("button", { name: "创建快照" })).toBeEnabled();
+    await user.click(within(other).getByRole("button", { name: "取消" }));
+    await open();
+    dialog = screen.getByRole("dialog", { name: "创建快照" });
+    const name = within(dialog).getByRole("textbox", { name: "快照名称" });
+    expect(name).toHaveValue(original);
+    expect(name).toHaveAttribute("readonly");
+    // Enter or a submit event still cannot replay a write in the recovery state.
+    fireEvent.submit(name.closest("form")!);
+    const readsBefore = reads.length;
+    await user.click(within(dialog).getByRole("button", { name: "核对快照" }));
+    expect(await within(dialog).findByText(/列表中已有同名快照/)).toBeVisible();
+    expect(reads.slice(readsBefore)).toEqual([personal.id]);
+    expect(writes).toHaveLength(1);
+    expect(screen.queryByText(/已创建快照/)).toBeNull();
+
+    within(dialog).getByRole("button", { name: "另建一份快照" }).focus();
+    await user.keyboard("{Enter}");
+    expect(name).toHaveFocus();
+    expect(writes).toHaveLength(1);
+    expect(name).toHaveValue("手动快照 2026-10-12 12:02");
+    await user.click(within(dialog).getByRole("button", { name: "创建快照" }));
+    expect(await screen.findByText("已创建快照“手动快照 2026-10-12 12:02”")).toBeVisible();
+    expect(writes).toEqual([
+      { name: original, spaceId: personal.id },
+      { name: "手动快照 2026-10-12 12:02", spaceId: personal.id },
+    ]);
+  });
+
+  it("keeps a manual snapshot outcome uncertain when a read fails or the observed name is absent", async () => {
+    const writes: string[] = [];
+    let read = 0;
+    serve();
+    server.use(
+      http.post("/api/v1/spaces/{spaceId}/snapshots", async ({ request }) => {
+        writes.push((await request.json()).name);
+        return HttpResponse.error();
+      }),
+      http.get("/api/v1/spaces/{spaceId}/snapshots", ({ params, response }) => {
+        if (params.spaceId === personal.id) {
+          read++;
+          if (read === 2) return HttpResponse.error();
+          if (read === 3) return response(200).json({ items: [familyShot] });
+          if (read === 4)
+            return new Response(JSON.stringify({ items: [{ ...manual, sizeBytes: "broken" }] }), {
+              status: 200,
+              headers: { "content-type": "application/json" },
+            });
+        }
+        return response(200).json({ items: params.spaceId === personal.id ? [manual] : [familyShot] });
+      }),
+    );
+    const user = userEvent.setup();
+    render(<BackupCenter userId={owner} isAdmin />);
+    const card = await screen.findByRole("region", { name: "个人空间" });
+    await within(card).findByText("定时 · 每天 03:00");
+    await user.click(within(card).getByRole("button", { name: "立即创建快照" }));
+    const dialog = screen.getByRole("dialog", { name: "创建快照" });
+    await user.click(within(dialog).getByRole("button", { name: "创建快照" }));
+    const check = await within(dialog).findByRole("button", { name: "核对快照" });
+    await user.click(check);
+    expect(await within(dialog).findByText(/未能读取快照列表/)).toBeVisible();
+    expect(within(dialog).queryByRole("button", { name: "另建一份快照" })).toBeNull();
+    await user.click(check);
+    expect(await within(dialog).findByText(/未能读取快照列表/)).toBeVisible();
+    expect(within(dialog).queryByRole("button", { name: "另建一份快照" })).toBeNull();
+    await user.click(check);
+    expect(await within(dialog).findByText(/未能读取快照列表/)).toBeVisible();
+    expect(within(dialog).queryByRole("button", { name: "另建一份快照" })).toBeNull();
+    await user.click(check);
+    expect(await within(dialog).findByText(/列表中未列出同名快照/)).toBeVisible();
+    expect(within(dialog).getByText(/仍无法确认/)).toBeVisible();
+    await user.click(within(dialog).getByRole("button", { name: "另建一份快照" }));
+    const name = within(dialog).getByRole("textbox", { name: "快照名称" });
+    expect(name).toHaveValue("");
+    await user.type(name, writes[0]);
+    await user.click(within(dialog).getByRole("button", { name: "创建快照" }));
+    expect(await within(dialog).findByText("请为新的快照使用不同的名称。")).toBeVisible();
+    expect(writes).toHaveLength(1);
+    expect(read).toBe(5);
+    expect(screen.queryByText(/已创建快照/)).toBeNull();
+    await user.click(within(dialog).getByRole("button", { name: "取消" }));
+    await user.click(within(card).getByRole("button", { name: "立即创建快照" }));
+    const reopened = screen.getByRole("dialog", { name: "创建快照" });
+    expect(within(reopened).getByRole("alert")).toHaveTextContent(writes[0]);
+    expect(within(reopened).getByRole("button", { name: "核对快照" })).toBeEnabled();
+  });
+
+  it.each(["wrong-space", "wrong-name", "empty-id", "malformed-date", "malformed-size", "unexpected-status"] as const)(
+    "does not claim snapshot creation success for a %s response",
+    async (kind) => {
+      serve();
+      server.use(
+        http.post("/api/v1/spaces/{spaceId}/snapshots", async ({ request, response }) => {
+          const { name } = await request.json();
+          const payload = {
+            ...manual,
+            spaceId: kind === "wrong-space" ? shared.id : personal.id,
+            name: kind === "wrong-name" ? "另一份" : name,
+            id: kind === "empty-id" ? "" : "snapshot:new",
+            createdAt: kind === "malformed-date" ? "not-a-date" : manual.createdAt,
+          };
+          if (kind === "malformed-size")
+            return new Response(JSON.stringify({ ...payload, sizeBytes: "broken" }), {
+              status: 201,
+              headers: { "content-type": "application/json" },
+            });
+          return kind === "unexpected-status"
+            ? HttpResponse.json(payload, { status: 200 })
+            : response(201).json(payload);
+        }),
+      );
+      const user = userEvent.setup();
+      render(<BackupCenter userId={owner} isAdmin />);
+      const card = await screen.findByRole("region", { name: "个人空间" });
+      await user.click(within(card).getByRole("button", { name: "立即创建快照" }));
+      const dialog = screen.getByRole("dialog", { name: "创建快照" });
+      await user.click(within(dialog).getByRole("button", { name: "创建快照" }));
+      expect(await within(dialog).findByRole("button", { name: "核对快照" })).toBeEnabled();
+      expect(screen.queryByText(/已创建快照/)).toBeNull();
+    },
+  );
+
+  it("does not replace a pending snapshot dialog when a background create button is activated", async () => {
+    let release!: () => void;
+    const pending = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const writes: string[] = [];
+    serve();
+    server.use(
+      http.post("/api/v1/spaces/{spaceId}/snapshots", async ({ params }) => {
+        writes.push(params.spaceId);
+        await pending;
+        return HttpResponse.error();
+      }),
+    );
+    const user = userEvent.setup();
+    try {
+      render(<BackupCenter userId={owner} isAdmin />);
+      const card = await screen.findByRole("region", { name: "个人空间" });
+      await user.click(within(card).getByRole("button", { name: "立即创建快照" }));
+      const dialog = screen.getByRole("dialog", { name: "创建快照" });
+      await user.click(within(dialog).getByRole("button", { name: "创建快照" }));
+      await waitFor(() => expect(writes).toEqual([personal.id]));
+      // The modal should own dispatch even if a background button is activated by keyboard.
+      fireEvent.click(
+        within(screen.getByRole("region", { name: "共享空间" })).getByRole("button", { name: "立即创建快照" }),
+      );
+      expect(screen.getByRole("dialog", { name: "创建快照" })).toBe(dialog);
+      expect(within(dialog).getByText("个人空间")).toBeVisible();
+      release();
+      expect(await within(dialog).findByRole("alert")).toHaveTextContent("手动快照 2026-10-12 12:00");
+      expect(writes).toEqual([personal.id]);
+    } finally {
+      release();
+    }
+  });
+
+  it("does not let a retired snapshot dialog close or refresh the next user's dialog", async () => {
+    let release!: () => void;
+    const pending = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    serve();
+    server.use(
+      http.post("/api/v1/spaces/{spaceId}/snapshots", async ({ request, response }) => {
+        const { name } = await request.json();
+        await pending;
+        return response(201).json({ ...manual, id: "snapshot:late", name });
+      }),
+    );
+    const create = vi.spyOn(backupAPI, "createSnapshot");
+    const reads = vi.spyOn(backupAPI, "listSnapshots");
+    try {
+      const user = userEvent.setup();
+      const view = render(<BackupCenter userId={owner} isAdmin />);
+      const personalCard = await screen.findByRole("region", { name: "个人空间" });
+      await user.click(within(personalCard).getByRole("button", { name: "立即创建快照" }));
+      await user.click(
+        within(screen.getByRole("dialog", { name: "创建快照" })).getByRole("button", { name: "创建快照" }),
+      );
+      expect(create).toHaveBeenCalledOnce();
+
+      view.rerender(<BackupCenter userId="user:next" isAdmin />);
+      const sharedCard = await screen.findByRole("region", { name: "共享空间" });
+      await user.click(within(sharedCard).getByRole("button", { name: "立即创建快照" }));
+      const dialog = screen.getByRole("dialog", { name: "创建快照" });
+      expect(within(dialog).getByText("共享空间")).toBeVisible();
+      await waitFor(() => expect(reads.mock.calls.length).toBeGreaterThanOrEqual(4));
+      const readsBefore = reads.mock.calls.length;
+      await act(async () => {
+        release();
+        await create.mock.results[0].value;
+      });
+      expect(dialog).toBeInTheDocument();
+      expect(screen.queryByText(/已创建快照/)).toBeNull();
+      expect(reads.mock.calls.length).toBe(readsBefore);
+    } finally {
+      release();
+      create.mockRestore();
+      reads.mockRestore();
+    }
+  });
+
+  it("allows correcting a snapshot name after a definite name conflict", async () => {
+    const names: string[] = [];
+    serve();
+    server.use(
+      http.post("/api/v1/spaces/{spaceId}/snapshots", async ({ request, response }) => {
+        const { name } = await request.json();
+        names.push(name);
+        return names.length === 1
+          ? HttpResponse.json(apiError("name_conflict"), { status: 409 })
+          : response(201).json({ ...manual, id: "snapshot:corrected", name });
+      }),
+    );
+    const user = userEvent.setup();
+    render(<BackupCenter userId={owner} isAdmin />);
+    const card = await screen.findByRole("region", { name: "个人空间" });
+    await user.click(within(card).getByRole("button", { name: "立即创建快照" }));
+    const dialog = screen.getByRole("dialog", { name: "创建快照" });
+    const create = within(dialog).getByRole("button", { name: "创建快照" });
+    await user.click(create);
+    expect(await within(dialog).findByText("这个空间已有同名快照")).toBeVisible();
+    expect(within(dialog).queryByRole("button", { name: "核对快照" })).toBeNull();
+    const field = within(dialog).getByRole("textbox", { name: "快照名称" });
+    await user.clear(field);
+    await user.type(field, "另一个有效名称");
+    await user.click(create);
+    expect(await screen.findByText("已创建快照“另一个有效名称”")).toBeVisible();
+    expect(names).toEqual(["手动快照 2026-10-12 12:00", "另一个有效名称"]);
   });
 
   it("says nothing about protection until every space has answered", async () => {

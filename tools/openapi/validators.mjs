@@ -137,8 +137,17 @@ const WINDOW_SCHEMAS = [
   { schema: "AppJob", file: "appcenter.validators.generated.ts", dates: true },
   // A reply draft is cleared only after a complete message receipt.
   { schema: "MemberShareMessage", file: "shares.validators.generated.ts", dates: true },
+  // Only the manual snapshot recovery flow needs these strict receipts.
+  {
+    schema: "Snapshot",
+    file: "backup.validators.generated.ts",
+    dates: true,
+    related: {
+      SnapshotList: ["paths", "/api/v1/spaces/{spaceId}/snapshots", "get", "responses", "200", "content", "application/json", "schema"],
+    },
+  },
 ];
-for (const { schema, file, dates } of WINDOW_SCHEMAS) {
+for (const { schema, file, dates, related = {} } of WINDOW_SCHEMAS) {
   const compiler = dates ? new Ajv2020({ ...options, validateFormats: true }) : ajv;
   if (dates) {
     compiler.addFormat("date-time", regexes.datetime({ offset: true }));
@@ -146,7 +155,13 @@ for (const { schema, file, dates } of WINDOW_SCHEMAS) {
   }
   const name = `validate${schema}`;
   compiler.addSchema({ $ref: `openapi.json${pointer("components", "schemas", schema)}` }, name);
-  const windowCode = standaloneCode(compiler, { [name]: name });
+  const windowExports = { [name]: name };
+  for (const [relatedName, path] of Object.entries(related)) {
+    const exportName = `validate${relatedName}`;
+    compiler.addSchema({ $ref: `openapi.json${pointer(...path)}` }, exportName);
+    windowExports[exportName] = exportName;
+  }
+  const windowCode = standaloneCode(compiler, windowExports);
   if (/\brequire\(/.test(windowCode)) throw new Error(`${name} needs Ajv at run time`);
   writeFileSync(
     join(dirname(outPath), file),

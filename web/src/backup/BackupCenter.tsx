@@ -7,12 +7,13 @@ import {
   useCallback,
   useContext,
   useEffect,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
 } from "react";
 
-import { watchSession } from "../api/client";
+import { APIError, watchSession } from "../api/client";
 import type { FileEntry, Space } from "../api.generated";
 import { BackupCenterIcon } from "../desktop/AppIconArtwork";
 import { listSpaces } from "../files/api";
@@ -26,6 +27,7 @@ import {
   getSchedule,
   isVolumeOffline,
   listSnapshots,
+  listSnapshotsForReceiptCheck,
   messageOf,
   type Snapshot,
   type SnapshotSchedule,
@@ -45,6 +47,7 @@ import {
 } from "./RestoreDialog";
 import { SchedulesPage } from "./SchedulesPage";
 import { SnapshotsPage } from "./SnapshotsPage";
+import { useSnapshotManagement } from "./useSnapshotManagement";
 
 export type Page = "overview" | "snapshots" | "find" | "schedules" | "external";
 
@@ -108,6 +111,7 @@ interface Backup {
   restoredBySpace: ReadonlyMap<string, number>;
   navigate: (page: Page, options?: { spaceId?: string; focus?: string }) => void;
   refresh: (spaceId?: string) => Promise<void>;
+  snapshotManagement: ReturnType<typeof useSnapshotManagement>;
   setSchedule: (schedule: SnapshotSchedule) => void;
   checkSchedule: (spaceId: string) => Promise<boolean>;
   canManage: (space: Space) => boolean;
@@ -191,6 +195,12 @@ function spaceReadError(error: unknown) {
   return readTimedOut(error) ? "读取超时。" : messageOf(error);
 }
 
+interface SnapshotCreateVisit {
+  key: number;
+  userId: string;
+  space: Space;
+}
+
 interface RestoreJob {
   key: number;
   request: RestoreRequest;
@@ -227,7 +237,20 @@ export function BackupCenter({
   const [failure, setFailure] = useState("");
   const [spaceId, setSpaceId] = useState("");
   const [focus, setFocus] = useState<string>();
-  const [creating, setCreating] = useState<Space>();
+  const [createVisit, setCreateVisit] = useState<SnapshotCreateVisit>();
+  const [unconfirmedCreates, setUnconfirmedCreates] = useState<Record<string, string | undefined>>({});
+  const createKey = useRef(0);
+  const creating = createVisit?.userId === userId ? createVisit : undefined;
+  const createScope = creating ? JSON.stringify([userId, creating.space.id]) : "";
+  const openCreate = useCallback(
+    (space: Space) => {
+      const next = { key: ++createKey.current, userId, space };
+      // Tab can reach the underlying page. Never retire a same-user dialog
+      // (or its unresolved submission) just by activating another opener.
+      setCreateVisit((current) => (current?.userId === userId ? current : next));
+    },
+    [userId],
+  );
   const [restores, setRestores] = useState<RestoreJob[]>([]);
   const [restoredBySpace, setRestoredBySpace] = useState<ReadonlyMap<string, number>>(() => new Map());
   const [width, setWidth] = useState(1000);
@@ -340,6 +363,44 @@ export function BackupCenter({
     },
     [client, userId],
   );
+
+  // A receipt check reads only the strict snapshot list of one space. It
+  // proves the snapshot detail, not the paired Overview, and does not wait
+  // for the schedule.
+  const readManagedSnapshot = useCallback(
+    async (id: string) => {
+      const element = root.current;
+      const hidden = () => !!element?.closest("[data-window-id]")?.hasAttribute("hidden");
+      if (!shown || !element || hidden()) return;
+      const signedIn = watchSession();
+      const round = ++readRound.current;
+      const key = snapshotsKey(userId, id);
+      const owns = () => signedIn() && !hidden() && (client.getQueryData<DetailState>(key)?.round ?? 0) <= round;
+      try {
+        const snapshots = await client.fetchQuery({
+          queryKey: [...key, round],
+          queryFn: ({ signal }) => readSpaceInTime(signal, (child) => listSnapshotsForReceiptCheck(id, child)),
+          retry: false,
+          gcTime: 0,
+        });
+        if (!owns()) return;
+        client.setQueryData<DetailState>(key, (known) => ({ ...known, ...snapshotRead(snapshots), round }));
+        return snapshots;
+      } catch (error) {
+        if (owns()) {
+          client.setQueryData<DetailState>(key, (known) => ({
+            ...known,
+            error: spaceReadError(error),
+            offline: isVolumeOffline(error),
+            snapshotsTimedOut: readTimedOut(error),
+            round,
+          }));
+        }
+      }
+    },
+    [client, shown, userId],
+  );
+  const snapshotManagement = useSnapshotManagement(userId, readManagedSnapshot, toast);
 
   useEffect(() => {
     client.mount();
@@ -517,10 +578,11 @@ export function BackupCenter({
       restoredBySpace,
       navigate,
       refresh,
+      snapshotManagement,
       setSchedule,
       checkSchedule,
       canManage,
-      createSnapshot: setCreating,
+      createSnapshot: openCreate,
       restore,
       toast,
       showInFiles,
@@ -539,9 +601,11 @@ export function BackupCenter({
       restoredBySpace,
       navigate,
       refresh,
+      snapshotManagement,
       setSchedule,
       checkSchedule,
       canManage,
+      openCreate,
       restore,
       toast,
       showInFiles,
@@ -682,10 +746,13 @@ export function BackupCenter({
         </main>
         {creating && (
           <CreateSnapshotDialog
-            space={creating}
-            onClose={() => setCreating(undefined)}
+            key={creating.key}
+            space={creating.space}
+            unconfirmed={unconfirmedCreates[createScope]}
+            onUnconfirmed={(name) => setUnconfirmedCreates((current) => ({ ...current, [createScope]: name }))}
+            onClose={() => setCreateVisit((current) => (current === creating ? undefined : current))}
             onCreated={(snapshot) => {
-              setCreating(undefined);
+              setCreateVisit((current) => (current === creating ? undefined : current));
               void refresh(snapshot.spaceId);
               toast(`已创建快照“${snapshot.name}”`, "success", {
                 label: "查看",
@@ -770,63 +837,199 @@ function SidebarStatus({ spaces, data }: { spaces: Space[]; data: Record<string,
   );
 }
 
+// Only the existing create endpoint's explicit refusals are safe to correct
+// directly; an unrecognizable error is not proof the snapshot was not taken.
+function snapshotCreateRefused(error: unknown): boolean {
+  if (!(error instanceof APIError)) return false;
+  switch (`${error.status}:${error.code}`) {
+    case "400:invalid_request":
+    case "401:authentication_required":
+    case "403:csrf_failed":
+    case "403:forbidden":
+    case "403:not_allowed_for_vnas":
+    case "403:password_change_required":
+    case "404:not_found":
+    case "409:name_conflict":
+    case "413:request_too_large":
+    case "422:validation_failed":
+    case "423:volume_unavailable":
+      return true;
+    default:
+      return false;
+  }
+}
+
 function CreateSnapshotDialog({
   space,
+  unconfirmed,
+  onUnconfirmed,
   onClose,
   onCreated,
 }: {
   space: Space;
+  unconfirmed?: string;
+  onUnconfirmed: (name: string | undefined) => void;
   onClose: () => void;
   onCreated: (snapshot: Snapshot) => void;
 }) {
   const [offered, setOffered] = useState(defaultSnapshotName);
-  const [name, setName] = useState(offered);
-  const [busy, setBusy] = useState(false);
+  const [name, setName] = useState(unconfirmed ?? offered);
+  const [creatingAnother, setCreatingAnother] = useState(false);
+  const nameInput = useRef<HTMLInputElement>(null);
+  useLayoutEffect(() => {
+    // The recovery button is removed when the new draft is shown.
+    if (creatingAnother) nameInput.current?.focus();
+  }, [creatingAnother]);
+  const checkingName = creatingAnother ? undefined : unconfirmed;
+  const [busy, setBusy] = useState<"creating" | "checking">();
+  const checkButton = useRef<HTMLButtonElement>(null);
+  const previousCheckingName = useRef(checkingName);
+  useLayoutEffect(() => {
+    if (busy) return;
+    const previous = previousCheckingName.current;
+    previousCheckingName.current = checkingName;
+    const button = checkButton.current;
+    if (!checkingName || previous === checkingName || !button) return;
+    const doc = button.ownerDocument;
+    // The submit button disappeared. Keep keyboard access if focus was on
+    // that button or the now read-only name, without overriding new focus.
+    if (doc.activeElement === doc.body || doc.activeElement === nameInput.current) button.focus();
+  }, [busy, checkingName]);
   const [error, setError] = useState("");
+  const [listed, setListed] = useState<boolean>();
+  const active = useRef<AbortController | null>(null);
+  const inFlight = useRef(false);
+  useLayoutEffect(() => {
+    const control = new AbortController();
+    active.current = control;
+    return () => control.abort();
+  }, []);
+
+  const begin = (operation: NonNullable<typeof busy>) => {
+    const signal = active.current?.signal;
+    if (!signal || signal.aborted || inFlight.current) return;
+    inFlight.current = true;
+    setBusy(operation);
+    setError("");
+    const sessionCurrent = watchSession();
+    return {
+      signal,
+      isCurrent: () => !signal.aborted && sessionCurrent(),
+      finish: () => {
+        inFlight.current = false;
+        if (!signal.aborted) setBusy(undefined);
+      },
+    };
+  };
+
   const submit = async (event: FormEvent) => {
     event.preventDefault();
-    if (!name.trim()) return;
+    if (checkingName || !name.trim()) return;
     // A name left as offered names the snapshot after the minute it is taken,
     // not the minute the dialog opened.
     const asOffered = name === offered;
     const chosen = asOffered ? defaultSnapshotName() : name.trim();
+    if (chosen === unconfirmed) {
+      setError("请为新的快照使用不同的名称。");
+      return;
+    }
+    const operation = begin("creating");
+    if (!operation) return;
     if (asOffered) setOffered(chosen);
     setName(chosen);
-    setBusy(true);
-    setError("");
     try {
-      onCreated(await createSnapshot(space.id, chosen));
+      // The POST may already have made a snapshot when the dialog closes.
+      // We only retire its reply; changing dialogs cannot cancel that write.
+      const snapshot = await createSnapshot(space.id, chosen);
+      if (operation.isCurrent()) {
+        if (unconfirmed) onUnconfirmed(undefined);
+        onCreated(snapshot);
+      }
     } catch (caught) {
-      setError(messageOf(caught).replace("目标位置已有同名项目", "这个空间已有同名快照"));
-      setBusy(false);
+      if (!operation.isCurrent()) return;
+      if (snapshotCreateRefused(caught)) {
+        setError(messageOf(caught).replace("目标位置已有同名项目", "这个空间已有同名快照"));
+      } else {
+        setCreatingAnother(false);
+        onUnconfirmed(chosen);
+      }
+    } finally {
+      operation.finish();
     }
   };
+
+  const check = async () => {
+    if (!checkingName) return;
+    const operation = begin("checking");
+    if (!operation) return;
+    setListed(undefined);
+    try {
+      const items = await listSnapshotsForReceiptCheck(space.id, operation.signal);
+      if (!operation.isCurrent()) return;
+      setListed(items.some((item) => item.name === checkingName));
+    } catch {
+      if (operation.isCurrent()) setError("未能读取快照列表，请稍后再核对。");
+    } finally {
+      operation.finish();
+    }
+  };
+
+  const startAnother = () => {
+    if (!checkingName || listed === undefined || inFlight.current) return;
+    const draft = defaultSnapshotName();
+    setCreatingAnother(true);
+    setOffered(draft);
+    setName(draft === checkingName ? "" : draft);
+    setListed(undefined);
+    setError("");
+  };
+
   return (
     <Dialog
       title="创建快照"
       icon={<Camera />}
-      busy={busy}
+      busy={Boolean(busy)}
       onClose={onClose}
       footer={
         <>
-          <button type="button" className={workspaceStyles.bkSecondary} disabled={busy} onClick={onClose}>
-            取消
+          <button type="button" className={workspaceStyles.bkSecondary} disabled={Boolean(busy)} onClick={onClose}>
+            {checkingName ? "稍后核对" : "取消"}
           </button>
-          <button
-            type="submit"
-            form="bk-create-form"
-            className={workspaceStyles.bkPrimary}
-            disabled={busy || !name.trim()}
-          >
-            {busy ? (
-              <>
-                <Spinner small />
-                正在创建…
-              </>
-            ) : (
-              "创建快照"
-            )}
-          </button>
+          {checkingName ? (
+            <>
+              <button
+                ref={checkButton}
+                type="button"
+                data-autofocus
+                className={listed === undefined ? workspaceStyles.bkPrimary : workspaceStyles.bkSecondary}
+                disabled={Boolean(busy)}
+                onClick={() => void check()}
+              >
+                {busy === "checking" ? "正在核对…" : "核对快照"}
+              </button>
+              {listed !== undefined && (
+                <button type="button" className={workspaceStyles.bkPrimary} onClick={startAnother}>
+                  另建一份快照
+                </button>
+              )}
+            </>
+          ) : (
+            <button
+              type="submit"
+              form="bk-create-form"
+              className={workspaceStyles.bkPrimary}
+              disabled={Boolean(busy) || !name.trim()}
+            >
+              {busy ? (
+                <>
+                  <Spinner small />
+                  正在创建…
+                </>
+              ) : (
+                "创建快照"
+              )}
+            </button>
+          )}
         </>
       }
     >
@@ -841,16 +1044,26 @@ function CreateSnapshotDialog({
         <label className={workspaceStyles.bkField}>
           <span className={workspaceStyles.bkFieldLabel}>快照名称</span>
           <input
+            ref={nameInput}
             data-autofocus
             value={name}
-            disabled={busy}
+            readOnly={Boolean(checkingName)}
+            disabled={Boolean(busy)}
             maxLength={80}
             onChange={(event) => setName(event.target.value)}
             aria-label="快照名称"
           />
         </label>
-        {error && (
+        {checkingName && (
           <div className={workspaceStyles.bkInlineError} role="alert">
+            <span>“{checkingName}”的创建结果未确认。这一步不会重发。</span>
+          </div>
+        )}
+        {listed !== undefined && (
+          <p role="status">{listed ? "列表中已有同名快照" : "列表中未列出同名快照"}，仍无法确认上次创建的结果。</p>
+        )}
+        {error && (
+          <div className={workspaceStyles.bkInlineError} role={checkingName ? "status" : "alert"}>
             <span>{error}</span>
           </div>
         )}
