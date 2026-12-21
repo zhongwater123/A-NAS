@@ -2,22 +2,39 @@ import { QueryClient, useQuery } from "@tanstack/react-query";
 import { ArrowDownWideNarrow, Check, ChevronDown, RefreshCw, RotateCcw, Search, Trash2, X } from "lucide-react";
 import { AnimatePresence, motion } from "motion/react";
 import { ContextMenu, DropdownMenu, Tooltip } from "radix-ui";
-import { type KeyboardEvent, type MouseEvent, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import {
+  type KeyboardEvent,
+  type MouseEvent,
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
 
 import { APIError, watchSession } from "../api/client";
 import { errorText } from "../api/errorMessages";
 import type { RestoredEntry, Space, TrashItem } from "../api.generated";
 import { formatShortDay } from "../backup/format";
 import { listEntries, listSpaces } from "../files/api";
-import { onTrashed } from "../files/changes";
+import { announceRestored, onTrashed } from "../files/changes";
 import { formatBytes } from "../lib/bytes";
 import { spaceLabel } from "../lib/spaces";
 import type { TransferLocation } from "../transfers/api";
+import { validateRestoredEntry } from "../trash-restore.validators.generated";
 import { useWindowShown } from "../ui/useWindowShown";
 import { useToasts } from "../ui/workspace";
 import workspaceStyles from "../ui/workspace.module.css";
 import { listTrash as listPageTrash, purgePage, restorePage } from "../workspace/api";
-import { listTrash, purgeTrash, type RestoreConflict, restoreTrash } from "./api";
+import {
+  listTrash,
+  purgeTrash,
+  type RestoreConflict,
+  type RestoreReceipt,
+  restoreTrash,
+  restoreTrashReceipt,
+} from "./api";
 import { ConflictDialog, PurgeDialog, TakenDialog } from "./dialogs";
 import {
   type BatchOutcome,
@@ -39,6 +56,7 @@ import {
   workspaceName,
 } from "./model";
 import { PurgeStrip } from "./PurgeStrip";
+import { restoredFolders, useLocationReads } from "./restoreLocation";
 import { Checkbox, TrashRow } from "./TrashRow";
 import styles from "./trash.module.css";
 
@@ -89,18 +107,30 @@ async function readBin(workspace: boolean, userId: string, signal: AbortSignal):
 // (docs/specs/basic-storage-and-sharing.md). One click restores an item to
 // where it came from; a selection is restored or deleted from the bar that
 // rises at the bottom.
-export function TrashPanel({
-  workspace,
-  userId,
-  onShowInFiles,
-  onOpenWorkspace,
-}: {
+interface TrashPanelProps {
   // workspace is whether the account uses 共享工作区.
   workspace: boolean;
   userId: string;
   onShowInFiles: (location: TransferLocation) => void;
   onOpenWorkspace: () => void;
-}) {
+}
+
+export function TrashPanel(props: TrashPanelProps) {
+  const visit = useMemo(() => ({ userId: props.userId }), [props.userId]);
+  const latest = useRef(visit);
+  useLayoutEffect(() => {
+    latest.current = visit;
+  }, [visit]);
+  return <AccountTrashPanel key={visit.userId} {...props} sameAccount={() => latest.current === visit} />;
+}
+
+function AccountTrashPanel({
+  workspace,
+  userId,
+  onShowInFiles,
+  onOpenWorkspace,
+  sameAccount,
+}: TrashPanelProps & { sameAccount: () => boolean }) {
   // The list is a query (TanStack Query, #271) that lasts as long as this
   // window. The NAS's own screen reads it with the network cable out too.
   const [client] = useState(
@@ -145,6 +175,16 @@ export function TrashPanel({
   }, [client]);
   const items = bin.data?.items;
   const spaces = useMemo(() => bin.data?.spaces ?? [], [bin.data]);
+  // A denied refresh can leave the list on screen, but it is no longer
+  // enough to authorize a new Show in Files. A transient error doesn't say that.
+  const denied = bin.error instanceof APIError && (bin.error.status === 401 || bin.error.status === 403);
+  const navigableSpaces = useMemo(() => (denied ? [] : spaces.filter((space) => !space.viewing)), [denied, spaces]);
+  const spaceScope = JSON.stringify(navigableSpaces.map(({ id, kind }) => [id, kind]).sort());
+  const locationReads = useLocationReads(root, shown, spaceScope);
+  const currentSpaces = useRef(navigableSpaces);
+  useLayoutEffect(() => {
+    currentSpaces.current = navigableSpaces;
+  }, [navigableSpaces]);
   const error = bin.error ? messageOf(bin.error) : "";
   const pageError = bin.data?.pageError ?? "";
   const loading = bin.isFetching;
@@ -268,33 +308,106 @@ export function TrashPanel({
     setPurgeDay(undefined);
   };
 
-  // The restored item's folder is found by name, as the file manager knows
-  // folders by ID.
-  const showInFiles = async (space: Space | undefined, folders: string[]) => {
+  // Before restoring, the original path is only a name trail. Preserve the
+  // original-location link's usual nearest-existing-folder behavior.
+  const showOrigin = async (space: Space | undefined, folders: string[]) => {
     if (!space) return;
+    const read = locationReads.begin();
+    if (!read) return;
     const trail: TransferLocation["folders"] = [];
     try {
       for (const name of folders) {
-        const match = (await listEntries(space.id, trail.at(-1)?.id ?? "")).find(
+        const match = (await listEntries(space.id, trail.at(-1)?.id ?? "", read.signal)).find(
           (entry) => entry.kind === "directory" && entry.name === name,
         );
+        if (!read.current()) return;
         if (!match) break;
         trail.push({ id: match.id, name: match.name });
       }
     } catch {
       // Open what was found; the file manager reports what it cannot list.
     }
-    onShowInFiles({ spaceId: space.id, spaceKind: space.kind, folders: trail });
+    if (read.current()) onShowInFiles({ spaceId: space.id, spaceKind: space.kind, folders: trail });
   };
   const openOrigin = (item: BinItem) =>
-    item.kind === "page" ? onOpenWorkspace() : void showInFiles(spaceOf(item), locationOf(item, spaceOf(item)).folders);
+    item.kind === "page" ? onOpenWorkspace() : void showOrigin(spaceOf(item), locationOf(item, spaceOf(item)).folders);
 
-  const restoredOne = (item: TrashItem, restored: RestoredEntry, asked: string, choice: RestoreConflict) => {
-    const location = locationOf(item, spaceOf(item));
-    void forget([item], restored.replaced);
-    toast(restoredText(restored, asked, location.text, choice), "success", {
-      label: "在文件管理中显示",
-      run: () => void showInFiles(spaceOf(item), location.folders),
+  const restoreSpace = (spaceId: string) => currentSpaces.current.find((space) => space.id === spaceId);
+  const showRestored = async (restored: RestoredEntry, originalPath: string, tryAgain = true) => {
+    const read = locationReads.begin();
+    if (!read) return;
+    const space = restoreSpace(restored.spaceId);
+    const unavailable = (retry = false) =>
+      toast(
+        "无法确认恢复位置，未打开文件管理",
+        "error",
+        retry && tryAgain
+          ? { label: "重新查找位置", run: () => void showRestored(restored, originalPath, false) }
+          : undefined,
+      );
+    if (!space) {
+      unavailable();
+      return;
+    }
+    // The service omits parentId for the root. It has no breadcrumb to look up.
+    const parentId = restored.parentId ?? "";
+    const scoped = { ...read, current: () => read.current() && restoreSpace(space.id)?.kind === space.kind };
+    let folders: TransferLocation["folders"] | undefined;
+    let interrupted = false;
+    try {
+      folders = parentId ? await restoredFolders(restored, parentId, originalPath, scoped) : [];
+    } catch (caught) {
+      // An interrupted read can be retried, but does not show where to open.
+      interrupted = caught instanceof APIError && (caught.code === "network_error" || caught.status >= 500);
+    }
+    if (!read.current()) return;
+    if (!folders || !scoped.current()) {
+      unavailable(interrupted && scoped.current());
+      return;
+    }
+    onShowInFiles({ spaceId: space.id, spaceKind: space.kind, folders });
+  };
+
+  const restoredOne = (
+    item: TrashItem,
+    { entry: restored, status }: RestoreReceipt,
+    asked: string,
+    choice: RestoreConflict,
+  ) => {
+    if (!sameAccount() || !locationReads.sameSession()) return;
+    const confirmed =
+      status === 200 &&
+      restored &&
+      validateRestoredEntry(restored) &&
+      restored.name &&
+      restored.id &&
+      restored.id === item.entryId &&
+      restored.spaceId === item.spaceId &&
+      restored.kind === item.kind
+        ? restored
+        : undefined;
+
+    // The matching Files window must refresh even if Trash closed while
+    // the restore was in progress, but only in the same account/session.
+    if (confirmed) announceRestored(confirmed.spaceId);
+    if (!locationReads.current()) return;
+    if (!confirmed) {
+      // A damaged or unrelated receipt doesn't establish the destination.
+      // Re-read the bin without repeating the write.
+      void forget([item], true);
+      toast("恢复结果未确认，请核对回收站", "error");
+      return;
+    }
+    void forget([item], confirmed.replaced);
+    const space = restoreSpace(confirmed.spaceId);
+    if (!space) {
+      toast(restoredText(confirmed, asked, "", choice) + "，无法确认恢复位置", "success");
+      return;
+    }
+    const location = spaceLabel(space) + (confirmed.parentId ? "" : "根目录");
+    toast(restoredText(confirmed, asked, location, choice), "success", {
+      label: "打开恢复目录",
+      run: () => void showRestored(confirmed, item.originalPath),
     });
   };
 
@@ -308,7 +421,7 @@ export function TrashPanel({
         await restorePage(item.page.id);
         void forget([item]);
         toast(`已恢复“${item.name}”到 ${workspaceName}`, "success", { label: "打开共享工作区", run: onOpenWorkspace });
-      } else restoredOne(item, await restoreTrash(item.id, item.name, "ask"), item.name, "ask");
+      } else restoredOne(item, await restoreTrashReceipt(item.id, item.name, "ask"), item.name, "ask");
     } catch (caught) {
       if (item.kind !== "page" && isCode(caught, "name_conflict")) setTaken(item);
       else {
@@ -785,9 +898,9 @@ export function TrashPanel({
               void forget([taken]);
               toast(message, "error");
             }}
-            onRestored={(restored, asked, choice) => {
+            onRestored={(receipt, asked, choice) => {
               setTaken(undefined);
-              restoredOne(taken, restored, asked, choice);
+              restoredOne(taken, receipt, asked, choice);
             }}
           />
         )}

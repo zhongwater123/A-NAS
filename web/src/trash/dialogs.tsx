@@ -2,10 +2,10 @@ import { ChevronRight, CopyPlus, PencilLine, Replace } from "lucide-react";
 import { type FormEvent, type ReactNode, useEffect, useRef, useState } from "react";
 
 import { APIError } from "../api/client";
-import type { RestoredEntry, TrashItem } from "../api.generated";
+import type { TrashItem } from "../api.generated";
 import { formatBytes } from "../lib/bytes";
 import { Dialog } from "../ui/workspace";
-import { type RestoreConflict, restoreTrash } from "./api";
+import { type RestoreConflict, type RestoreReceipt, restoreTrashReceipt } from "./api";
 import { FileGlyph } from "./FileGlyph";
 import { type BinItem, messageOf, restoredName } from "./model";
 import { Name } from "./TrashRow";
@@ -75,7 +75,7 @@ export function TakenDialog({
   item: TrashItem;
   location: string;
   onClose: () => void;
-  onRestored: (restored: RestoredEntry, asked: string, choice: RestoreConflict) => void;
+  onRestored: (receipt: RestoreReceipt, asked: string, choice: RestoreConflict) => void;
   onGone: (message: string) => void;
 }) {
   // taken is the name found taken; without one the user is typing another.
@@ -97,7 +97,7 @@ export function TakenDialog({
     setBusy(choice);
     setError("");
     try {
-      onRestored(await restoreTrash(item.id, asked, choice), asked, choice);
+      onRestored(await restoreTrashReceipt(item.id, asked, choice), asked, choice);
     } catch (caught) {
       if (caught instanceof APIError && caught.code === "not_found") {
         onGone(messageOf(caught));
