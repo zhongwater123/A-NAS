@@ -38,7 +38,6 @@ import {
   folderTracks,
   type Genre,
   hue,
-  type LibraryIndex,
   relativeTime,
   type SearchResults,
   type SongSort,
@@ -765,10 +764,10 @@ export function FavoritesView({ order }: { order: string[] }) {
   );
 }
 
-export function playlistCovers(playlist: Playlist, index: LibraryIndex): string[] {
+export function playlistCovers(trackIds: readonly string[], tracks: ReadonlyMap<string, Track>): string[] {
   const covers: string[] = [];
-  for (const id of playlist.trackIds) {
-    const cover = index.byId.get(id)?.coverId;
+  for (const id of trackIds) {
+    const cover = tracks.get(id)?.coverId;
     if (cover && !covers.includes(cover)) covers.push(cover);
     if (covers.length === 4) break;
   }
@@ -831,7 +830,7 @@ export function PlaylistView({
       tabIndex={-1}
     >
       <Hero
-        art={<Mosaic coverIds={playlistCovers(playlist, music.index)} name={playlist.name} />}
+        art={<Mosaic coverIds={playlistCovers(playlist.trackIds, music.index.byId)} name={playlist.name} />}
         label="歌单"
         title={playlist.name}
         tracks={tracks}
