@@ -52,6 +52,8 @@ interface Props {
   floatingLabel?: boolean;
   scrubber?: boolean;
   handle?: Ref<ScrollerHandle>;
+  // A notice belongs to this frame but stays above its scrolling content.
+  notice?: ReactNode;
   children?: ReactNode;
 }
 
@@ -112,6 +114,7 @@ export function PhotoScroller({
   floatingLabel,
   scrubber,
   handle,
+  notice,
   children,
 }: Props) {
   const scrollId = useId();
@@ -488,6 +491,7 @@ export function PhotoScroller({
           {labelEntry.label}
         </div>
       )}
+      {notice}
       {scrubber && (
         <Scrubber
           controls={scrollId}

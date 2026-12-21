@@ -60,9 +60,10 @@ const library = (libraryId: string) => ({ params: { path: { libraryId } } });
 const person = (personId: string) => ({ params: { path: { personId } } });
 
 export const listPhotoLibraries = async () => (await call(client.GET("/api/v1/photos/libraries"))).items;
-export const listTimeline = (libraryId: string, cursor = "", limit = 120) =>
+export const listTimeline = (libraryId: string, cursor = "", limit = 120, signal?: AbortSignal) =>
   call(
     client.GET("/api/v1/photos/libraries/{libraryId}/timeline", {
+      signal,
       params: { path: { libraryId }, query: page(cursor, limit) },
     }),
   );
@@ -80,17 +81,26 @@ export const listTimelineMonth = (libraryId: string, month: string, cursor: stri
 // local AI could not encode the query. Names, tags and photo text can still
 // match. closest counts the results, over all pages, in the closest group.
 // people are the person names in the query; the results keep to their photos.
-export const searchPhotos = (query: string, viewing = "", cursor = "", library = "", limit = 120) =>
+export const searchPhotos = (
+  query: string,
+  viewing = "",
+  cursor = "",
+  library = "",
+  limit = 120,
+  signal?: AbortSignal,
+) =>
   call(
     client.GET("/api/v1/photos/search", {
+      signal,
       params: { query: { q: query, ...page(cursor, limit), viewing: scope(viewing), library: library || undefined } },
     }),
   );
 // Photos that look like this one, in the same scope as a search; ready is
 // false while local AI has not organised the photo, and there are no results then.
-export const listSimilarPhotos = (assetId: string, viewing = "", cursor = "", limit = 120) =>
+export const listSimilarPhotos = (assetId: string, viewing = "", cursor = "", limit = 120, signal?: AbortSignal) =>
   call(
     client.GET("/api/v1/photos/assets/{assetId}/similar", {
+      signal,
       params: { path: { assetId }, query: { ...page(cursor, limit), viewing: scope(viewing) } },
     }),
   );
@@ -103,25 +113,34 @@ export function createImageSearch(image: Blob) {
   body.set("file", image, "image.jpg");
   return call(client.POST("/api/v1/photos/image-searches", rawBody(body)));
 }
-export const listImageSearchResults = (searchId: string, viewing = "", cursor = "", limit = 120) =>
+export const listImageSearchResults = (
+  searchId: string,
+  viewing = "",
+  cursor = "",
+  limit = 120,
+  signal?: AbortSignal,
+) =>
   call(
     client.GET("/api/v1/photos/image-searches/{searchId}/assets", {
+      signal,
       params: { path: { searchId }, query: { ...page(cursor, limit), viewing: scope(viewing) } },
     }),
   );
 export const listPhotoLabels = (viewing = "") =>
   call(client.GET("/api/v1/photos/labels", { params: { query: { viewing: scope(viewing) } } }));
-export const listLabelPhotos = (labelId: string, viewing = "", cursor = "", limit = 120) =>
+export const listLabelPhotos = (labelId: string, viewing = "", cursor = "", limit = 120, signal?: AbortSignal) =>
   call(
     client.GET("/api/v1/photos/labels/{labelId}/assets", {
+      signal,
       params: { path: { labelId }, query: { ...page(cursor, limit), viewing: scope(viewing) } },
     }),
   );
 export const listTagGroups = async (viewing = "") =>
   (await call(client.GET("/api/v1/photos/tags", { params: { query: { viewing: scope(viewing) } } }))).items;
-export const listTagPhotos = (name: string, viewing = "", cursor = "", limit = 120) =>
+export const listTagPhotos = (name: string, viewing = "", cursor = "", limit = 120, signal?: AbortSignal) =>
   call(
     client.GET("/api/v1/photos/tags/{name}/assets", {
+      signal,
       params: { path: { name }, query: { ...page(cursor, limit), viewing: scope(viewing) } },
     }),
   );
@@ -139,9 +158,10 @@ export const listPeople = async (viewing = "", hidden = false) =>
       }),
     )
   ).items;
-export const listPersonPhotos = (personId: string, cursor = "", limit = 120) =>
+export const listPersonPhotos = (personId: string, cursor = "", limit = 120, signal?: AbortSignal) =>
   call(
     client.GET("/api/v1/photos/people/{personId}/assets", {
+      signal,
       params: { path: { personId }, query: page(cursor, limit) },
     }),
   );
@@ -285,8 +305,8 @@ export const trashPhoto = (assetId: string) => call(client.DELETE("/api/v1/photo
 export const restorePhoto = (assetId: string) =>
   call(client.POST("/api/v1/photos/assets/{assetId}/restore", asset(assetId)));
 export const purgePhoto = (assetId: string) => call(client.DELETE("/api/v1/photos/trash/{assetId}", asset(assetId)));
-export const listPhotoTrash = async (libraryId: string) =>
-  (await call(client.GET("/api/v1/photos/libraries/{libraryId}/trash", library(libraryId)))).items;
+export const listPhotoTrash = async (libraryId: string, signal?: AbortSignal) =>
+  (await call(client.GET("/api/v1/photos/libraries/{libraryId}/trash", { ...library(libraryId), signal }))).items;
 export const emptyPhotoTrash = async (libraryId: string) =>
   (await call(client.DELETE("/api/v1/photos/libraries/{libraryId}/trash", library(libraryId)))).purged;
 
@@ -297,9 +317,12 @@ export const createAlbum = (libraryId: string, name: string) =>
 export const renameAlbum = (albumId: string, name: string) =>
   call(client.PATCH("/api/v1/photos/albums/{albumId}", { ...album(albumId), body: { name } }));
 export const deleteAlbum = (albumId: string) => call(client.DELETE("/api/v1/photos/albums/{albumId}", album(albumId)));
-export const listAlbumPhotos = (albumId: string, cursor = "", limit = 200) =>
+export const listAlbumPhotos = (albumId: string, cursor = "", limit = 200, signal?: AbortSignal) =>
   call(
-    client.GET("/api/v1/photos/albums/{albumId}/assets", { params: { path: { albumId }, query: page(cursor, limit) } }),
+    client.GET("/api/v1/photos/albums/{albumId}/assets", {
+      signal,
+      params: { path: { albumId }, query: page(cursor, limit) },
+    }),
   );
 export const postAlbumAsset = (albumId: string, assetId: string) =>
   client.POST("/api/v1/photos/albums/{albumId}/assets", { ...album(albumId), body: { assetId } });

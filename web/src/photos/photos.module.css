@@ -668,6 +668,23 @@
   color: var(--ph-muted);
   font-size: 12px;
 }
+.ph-read-notice {
+  position: absolute;
+  z-index: 5;
+  left: 50%;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: max-content;
+  max-width: calc(100% - 24px);
+  padding: 6px 10px;
+  border: 1px solid var(--ph-line);
+  border-radius: var(--radius-sm);
+  color: var(--ph-ink-2);
+  background: var(--ph-surface);
+  box-shadow: 0 2px 10px rgba(16, 24, 40, 0.12);
+  transform: translateX(-50%);
+}
 /* Search results: the less related photos follow a divider. */
 .ph-divider {
   height: 100%;
