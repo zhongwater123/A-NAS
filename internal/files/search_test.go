@@ -3,12 +3,14 @@ package files_test
 import (
 	"context"
 	"errors"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
 
+	"github.com/zhongwater123/A-NAS/internal/accountid"
 	"github.com/zhongwater123/A-NAS/internal/accounts"
 	"github.com/zhongwater123/A-NAS/internal/files"
 )
@@ -24,6 +26,14 @@ type searchFixture struct {
 }
 
 func newSearchFixture(t *testing.T) *searchFixture {
+	t.Helper()
+	return newSearchFixtureOn(t, nil)
+}
+
+// newSearchFixtureOn serves the files through the file system fileSystem
+// makes of the volume's, as production serves them through the File Broker;
+// without it, through the volume's.
+func newSearchFixtureOn(t *testing.T, fileSystem func(volume files.FileSystem, volumeRoot string) files.FileSystem) *searchFixture {
 	t.Helper()
 	ctx := context.Background()
 	accountStore, err := accounts.OpenSQLite(filepath.Join(t.TempDir(), "accounts.db"))
@@ -58,7 +68,11 @@ func newSearchFixture(t *testing.T) *searchFixture {
 	}
 	t.Cleanup(func() { _ = catalog.Close() })
 	volumeRoot := filepath.Join(t.TempDir(), "volume")
-	service := files.NewLocalService(catalog, volumeRoot, accountService, files.Options{DisableCapacityReserve: true, AllowUnverifiedVolume: true})
+	options := files.Options{DisableCapacityReserve: true, AllowUnverifiedVolume: true}
+	service := files.NewLocalService(catalog, volumeRoot, accountService, options)
+	if fileSystem != nil {
+		service = files.NewService(catalog, volumeRoot, accountService, fileSystem(files.NewRootFileSystem(volumeRoot, true), volumeRoot), options)
+	}
 	return &searchFixture{
 		ctx: ctx, service: service, accounts: accountService, admin: admin, alice: alice, bob: bob,
 		aliceSpace: findPrivateSpace(t, aliceSpaces), bobSpace: findPrivateSpace(t, bobSpaces), shared: findSharedSpace(t, aliceSpaces),
@@ -140,6 +154,56 @@ func TestFileSearchFindsNamesInTheSpacesAMemberSees(t *testing.T) {
 	}
 	if got := f.names(t, f.alice, "医疗"); !slices.Equal(got, []string{"医疗"}) {
 		t.Fatalf("folders are found too: got %q", got)
+	}
+}
+
+// keptOutOf is the file system as the File Broker gives it to a session
+// whose account the permissions of folder keep out: what lies below the
+// folder cannot be looked up, as the kernel refuses search permission.
+type keptOutOf struct {
+	files.FileSystem
+	folder, session string
+}
+
+func (k keptOutOf) Lstat(ctx context.Context, path string) (files.FileInfo, error) {
+	if accountid.SessionToken(ctx) == k.session && strings.HasPrefix(path, k.folder+string(filepath.Separator)) {
+		return files.FileInfo{}, &fs.PathError{Op: "lstat", Path: path, Err: fs.ErrPermission}
+	}
+	return k.FileSystem.Lstat(ctx, path)
+}
+
+// TestFileSearchLeavesOutWhatTheMemberCannotReach: the catalog is shared by
+// every member, but a folder in the Shared space whose permissions keep Bob
+// out keeps its files out of his results, as listing it would; the folder
+// itself shows, as it does in the Shared space's listing.
+func TestFileSearchLeavesOutWhatTheMemberCannotReach(t *testing.T) {
+	f := newSearchFixtureOn(t, func(volume files.FileSystem, volumeRoot string) files.FileSystem {
+		return keptOutOf{FileSystem: volume, folder: filepath.Join(volumeRoot, "spaces", "shared", "财务"), session: "bob-session"}
+	})
+	finance := f.mkdir(t, f.admin, f.shared.ID, "", "财务")
+	f.upload(t, f.admin, f.shared.ID, finance.ID, "年度预算.xlsx")
+	f.upload(t, f.admin, f.shared.ID, "", "年度预算草稿.xlsx")
+	search := func(actor accounts.User, session, query string) []string {
+		t.Helper()
+		result, err := f.service.SearchNames(accountid.WithSessionToken(f.ctx, session), actor, query)
+		if err != nil {
+			t.Fatalf("SearchNames(%q): %v", query, err)
+		}
+		names := make([]string, len(result.Items))
+		for i, item := range result.Items {
+			names[i] = item.Name
+		}
+		return names
+	}
+
+	if got, want := search(f.alice, "alice-session", "年度预算"), []string{"年度预算.xlsx", "年度预算草稿.xlsx"}; !sameNames(got, want) {
+		t.Fatalf("Alice finds %q, want %q", got, want)
+	}
+	if got, want := search(f.bob, "bob-session", "年度预算"), []string{"年度预算草稿.xlsx"}; !sameNames(got, want) {
+		t.Fatalf("Bob finds %q, want %q: the folder he cannot enter hides its files", got, want)
+	}
+	if got, want := search(f.bob, "bob-session", "财务"), []string{"财务"}; !sameNames(got, want) {
+		t.Fatalf("Bob finds %q, want %q", got, want)
 	}
 }
 

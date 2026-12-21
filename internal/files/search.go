@@ -8,12 +8,17 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"io/fs"
 	"log/slog"
 	"maps"
+	"path/filepath"
 	"slices"
 	"strings"
+	"syscall"
 	"time"
 	"unicode/utf8"
+
+	"golang.org/x/sync/errgroup"
 
 	"github.com/zhongwater123/A-NAS/internal/accounts"
 	"github.com/zhongwater123/A-NAS/internal/files/nameindex"
@@ -89,6 +94,18 @@ const (
 	// searchCandidates is how many documents a search reads from the index.
 	// Past it the search reports itself truncated: the member types more.
 	searchCandidates = 2000
+	// searchScanWindow is how many of the names indexed last a query
+	// without an index term is looked for in, whatever spaces they are in,
+	// so that such a query costs as much at any catalog size.
+	searchScanWindow = 20000
+	// searchChecks is how many ranked matches a search checks as the member
+	// through the file system before it stops and reports itself truncated;
+	// searchCheckers of them at once.
+	searchChecks   = 200
+	searchCheckers = 8
+	// searchesPerMember is how many searches of one member may run or wait
+	// at once; one runs at a time. More are refused with ErrSearchBusy.
+	searchesPerMember = 4
 	// searchCatchUp is how many pending names a search indexes before it
 	// reads, so that what a member just uploaded or renamed is found.
 	searchCatchUp = 2000
@@ -117,7 +134,8 @@ type SearchMatch struct {
 // SearchResult is what one search returns.
 type SearchResult struct {
 	Items []SearchMatch `json:"items"`
-	// Truncated says that more names matched than were read or returned.
+	// Truncated says that more names matched than were read, checked or
+	// returned.
 	Truncated bool `json:"truncated"`
 	// Indexing says that names wait to be indexed, as after an upgrade or a
 	// large copy, so that some may be missing.
@@ -251,12 +269,60 @@ func indexName(ctx context.Context, tx *sql.Tx, p pendingName) error {
 	return err
 }
 
+// ErrSearchBusy refuses a search while searchesPerMember of the same
+// member's run or wait.
+var ErrSearchBusy = errors.New("too many searches at once; retry when the earlier ones finish")
+
+// memberSearches counts the searches of one member that run or wait; slot
+// holds the one that runs.
+type memberSearches struct {
+	count int
+	slot  chan struct{}
+}
+
+// startSearch waits for the member's turn to search and returns what ends
+// it. The catalog has one connection, so a member's searches take turns
+// rather than queue every other request behind them.
+func (s *Service) startSearch(ctx context.Context, memberID string) (func(), error) {
+	s.searchesMu.Lock()
+	if s.searches == nil {
+		s.searches = map[string]*memberSearches{}
+	}
+	member := s.searches[memberID]
+	if member == nil {
+		member = &memberSearches{slot: make(chan struct{}, 1)}
+		s.searches[memberID] = member
+	}
+	if member.count >= searchesPerMember {
+		s.searchesMu.Unlock()
+		return nil, ErrSearchBusy
+	}
+	member.count++
+	s.searchesMu.Unlock()
+	leave := func() {
+		s.searchesMu.Lock()
+		member.count--
+		if member.count == 0 {
+			delete(s.searches, memberID)
+		}
+		s.searchesMu.Unlock()
+	}
+	select {
+	case member.slot <- struct{}{}:
+		return func() { <-member.slot; leave() }, nil
+	case <-ctx.Done():
+		leave()
+		return nil, ctx.Err()
+	}
+}
+
 // SearchNames finds the files and folders whose names hold every word of
 // query in the spaces actor sees: the Shared space and the actor's own.
 // Spaces an administrator reads through Administrative Viewing Mode are left
-// out; the recycle bin and entries no pass has placed are too. Exact names
-// come first, then names that start with the query, then the rest, each
-// newest first.
+// out; the recycle bin and entries no pass has placed are too, and so is
+// what the actor cannot reach through the file system, such as the files in
+// a folder their permissions do not let them into. Exact names come first,
+// then names that start with the query, then the rest, each newest first.
 func (s *Service) SearchNames(ctx context.Context, actor accounts.User, query string) (SearchResult, error) {
 	query = strings.Join(strings.Fields(query), " ")
 	if query == "" || utf8.RuneCountInString(query) > 100 {
@@ -269,16 +335,27 @@ func (s *Service) SearchNames(ctx context.Context, actor accounts.User, query st
 	if err != nil {
 		return SearchResult{}, err
 	}
+	roots := map[string]string{}
 	var visible []string
 	for _, space := range spaces {
 		if space.Viewing == nil {
 			visible = append(visible, space.ID)
+			roots[space.ID] = s.spaceRoot(space)
 		}
 	}
 	result := SearchResult{Items: []SearchMatch{}}
 	if len(visible) == 0 {
 		return result, nil
 	}
+	// Matches are checked on the data volume, as listing a folder is.
+	if !s.allowUnverifiedVolume && (s.volumeGuard == nil || s.volumeGuard.Check(ctx, s.volumeRoot, false) != nil) {
+		return SearchResult{}, ErrVolumeUnavailable
+	}
+	finish, err := s.startSearch(ctx, actor.ID)
+	if err != nil {
+		return SearchResult{}, err
+	}
+	defer finish()
 	// Catching up is a favour to names written a moment ago: when it fails,
 	// the search still answers from the index, which says it is behind, and
 	// RunNameIndex reports the failure.
@@ -294,11 +371,15 @@ func (s *Service) SearchNames(ctx context.Context, actor accounts.User, query st
 	if err != nil {
 		return SearchResult{}, err
 	}
-	matches, err := s.searchMatches(ctx, folded, docids, visible)
+	ranked, err := s.searchMatches(ctx, folded, docids, visible)
 	if err != nil {
 		return SearchResult{}, err
 	}
-	result.Truncated = capped || len(matches) > searchResults
+	matches, stopped, err := s.reachableMatches(ctx, roots, ranked)
+	if err != nil {
+		return SearchResult{}, err
+	}
+	result.Truncated = capped || stopped || len(matches) > searchResults
 	if len(matches) > searchResults {
 		matches = matches[:searchResults]
 	}
@@ -313,10 +394,11 @@ func (s *Service) SearchNames(ctx context.Context, actor accounts.User, query st
 // FTS expression finds in the visible spaces, up to searchCandidates of
 // them, and up to as many exact names, which the limit must not push out.
 // Both take the names indexed last when there are more. A query without
-// letters, digits or ideographs is looked for in every folded name, and so
+// letters, digits or ideographs is looked for in the folded names, and so
 // is one the FTS expression cannot parse: Go's letters follow a newer
 // Unicode than the unicode61 tokenizer, so a few letters are separators to
-// the index and leave an empty term.
+// the index and leave an empty term. That scan reads only the
+// searchScanWindow names indexed last, and is capped when there are more.
 func (s *Service) searchCandidates(ctx context.Context, folded string, visible []string) ([]int64, bool, error) {
 	spaces := make([]any, len(visible))
 	for i, id := range visible {
@@ -338,15 +420,24 @@ func (s *Service) searchCandidates(ctx context.Context, folded string, visible [
 	} else {
 		err = errNoMatchExpression
 	}
+	windowFull := false
 	if errors.Is(err, errNoMatchExpression) {
-		docids, err = s.docids(ctx, "SELECT docid FROM entry_names WHERE "+inVisible+" AND instr(folded, ?) > 0 ORDER BY docid DESC LIMIT ?",
-			append(slices.Clone(spaces), folded, searchCandidates+1)...)
+		// The inner query reads the window by docid whatever the spaces,
+		// so an absent name costs searchScanWindow rows, not the catalog.
+		docids, err = s.docids(ctx, "SELECT docid FROM (SELECT docid, space_id, folded FROM entry_names ORDER BY docid DESC LIMIT ?) WHERE "+
+			inVisible+" AND instr(folded, ?) > 0 ORDER BY docid DESC LIMIT ?",
+			append(append([]any{searchScanWindow}, spaces...), folded, searchCandidates+1)...)
+		if err == nil {
+			var older []int64
+			older, err = s.docids(ctx, "SELECT docid FROM entry_names ORDER BY docid DESC LIMIT 1 OFFSET ?", searchScanWindow)
+			windowFull = len(older) > 0
+		}
 	}
 	if err != nil {
 		return nil, false, err
 	}
-	capped := len(docids) > searchCandidates
-	if capped {
+	capped := windowFull || len(docids) > searchCandidates
+	if len(docids) > searchCandidates {
 		docids = docids[:searchCandidates]
 	}
 	// An exact name is a folded name or a stem equal to the query; looking
@@ -393,12 +484,14 @@ func (s *Service) docids(ctx context.Context, statement string, args ...any) ([]
 
 type rankedMatch struct {
 	SearchMatch
-	tier int
+	tier         int
+	relativePath string
 }
 
 // searchMatches keeps the candidates whose folded names hold every word of
-// the query and whose entries are visible, listed and placed, ranked.
-func (s *Service) searchMatches(ctx context.Context, folded string, docids []int64, visible []string) ([]SearchMatch, error) {
+// the query and whose entries are in visible spaces, listed and placed,
+// ranked.
+func (s *Service) searchMatches(ctx context.Context, folded string, docids []int64, visible []string) ([]rankedMatch, error) {
 	if len(docids) == 0 {
 		return nil, nil
 	}
@@ -413,7 +506,7 @@ func (s *Service) searchMatches(ctx context.Context, folded string, docids []int
 	// CROSS JOIN keeps the candidate list as the outer loop: the planner
 	// would otherwise walk an index of entries.
 	rows, err := s.store.db.QueryContext(ctx, `
-SELECT e.id, e.space_id, e.parent_id, e.name, e.kind, e.size_bytes, e.modified_at
+SELECT e.id, e.space_id, e.parent_id, e.name, e.kind, e.size_bytes, e.modified_at, e.relative_path
 FROM json_each(?) j CROSS JOIN entry_names n ON n.docid = j.value CROSS JOIN entries e ON e.id = n.entry_id
 WHERE e.space_id IN (`+sqlitedb.Placeholders(len(visible))+`) AND e.trashed = 0 AND `+placed, args...)
 	if err != nil {
@@ -426,7 +519,7 @@ WHERE e.space_id IN (`+sqlitedb.Placeholders(len(visible))+`) AND e.trashed = 0 
 		var match rankedMatch
 		var modified string
 		if err := rows.Scan(&match.ID, &match.SpaceID, &match.ParentID, &match.Name, &match.Kind,
-			&match.SizeBytes, &modified); err != nil {
+			&match.SizeBytes, &modified, &match.relativePath); err != nil {
 			return nil, err
 		}
 		// The entry's name as it is now: the index may still hold the one
@@ -453,11 +546,62 @@ WHERE e.space_id IN (`+sqlitedb.Placeholders(len(visible))+`) AND e.trashed = 0 
 	slices.SortFunc(ranked, func(a, b rankedMatch) int {
 		return cmp.Or(cmp.Compare(a.tier, b.tier), b.ModifiedAt.Compare(a.ModifiedAt), cmp.Compare(a.Name, b.Name), cmp.Compare(a.ID, b.ID))
 	})
-	out := make([]SearchMatch, len(ranked))
-	for i, match := range ranked {
-		out[i] = match.SearchMatch
+	return ranked, nil
+}
+
+// reachableMatches keeps, in rank order, the matches the member reaches
+// through the file system, which production makes the File Broker acting as
+// them: the catalog is shared by every member, but a folder's permissions
+// may keep one out of it, and listing the folder would show them nothing
+// (ADR 0008). It checks until searchResults+1 are kept or searchChecks are
+// checked; stopped says that it ran out of checks with matches left.
+func (s *Service) reachableMatches(ctx context.Context, roots map[string]string, ranked []rankedMatch) ([]SearchMatch, bool, error) {
+	out := make([]SearchMatch, 0, min(len(ranked), searchResults+1))
+	checked := 0
+	for checked < len(ranked) && len(out) <= searchResults {
+		if checked >= searchChecks {
+			return out, true, nil
+		}
+		batch := ranked[checked:min(len(ranked), checked+searchResults+1-len(out), searchChecks)]
+		reached := make([]bool, len(batch))
+		group, groupCtx := errgroup.WithContext(ctx)
+		group.SetLimit(searchCheckers)
+		for i, match := range batch {
+			group.Go(func() (err error) {
+				reached[i], err = s.reaches(groupCtx, roots[match.SpaceID], match.relativePath)
+				return err
+			})
+		}
+		if err := group.Wait(); err != nil {
+			return nil, false, err
+		}
+		for i, match := range batch {
+			if reached[i] {
+				out = append(out, match.SearchMatch)
+			}
+		}
+		checked += len(batch)
 	}
-	return out, nil
+	return out, false, nil
+}
+
+// reaches says whether the member reaches the entry at relativePath below
+// root: that every folder above it lets them through. An entry that is no
+// longer there is left out too, until a pass finds where it went.
+func (s *Service) reaches(ctx context.Context, root, relativePath string) (bool, error) {
+	path := filepath.Join(root, filepath.FromSlash(relativePath))
+	if root == "" || !withinRoot(root, path) {
+		return false, nil
+	}
+	_, err := s.fs.Lstat(ctx, path)
+	switch {
+	case err == nil:
+		return true, nil
+	case errors.Is(err, fs.ErrPermission), errors.Is(err, ErrForbidden), errors.Is(err, fs.ErrNotExist),
+		errors.Is(err, ErrNotFound), errors.Is(err, syscall.ENOTDIR):
+		return false, nil
+	}
+	return false, err
 }
 
 func holdsAll(name string, words []string) bool {

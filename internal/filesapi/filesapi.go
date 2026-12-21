@@ -479,6 +479,8 @@ func WriteError(w http.ResponseWriter, r *http.Request, logger *slog.Logger, err
 	case errors.Is(err, files.ErrInvalidName), errors.Is(err, files.ErrUnsupportedType),
 		errors.Is(err, files.ErrInvalidQuery), errors.Is(err, files.ErrInvalidSchedule):
 		httpjson.WriteError(w, http.StatusUnprocessableEntity, "validation_failed", err.Error())
+	case errors.Is(err, files.ErrSearchBusy):
+		httpjson.WriteError(w, http.StatusTooManyRequests, "search_busy", err.Error())
 	case errors.Is(err, files.ErrVolumeUnavailable):
 		httpjson.WriteError(w, http.StatusLocked, "volume_unavailable", err.Error())
 	case errors.Is(err, files.ErrInsufficientSpace):

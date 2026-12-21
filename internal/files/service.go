@@ -114,6 +114,9 @@ type Service struct {
 	reportedUnfound    int
 	ordersMu           sync.Mutex
 	orders             map[string]*spaceOrder
+	// searches holds each member's File Searches that run or wait.
+	searchesMu sync.Mutex
+	searches   map[string]*memberSearches
 }
 
 // queryer is the catalog or a transaction on it.

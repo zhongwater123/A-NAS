@@ -705,7 +705,7 @@ export interface paths {
         };
         /**
          * Find files and folders by name in every space the caller sees
-         * @description File Search looks in the Shared space and the caller's own private space; spaces an administrator reads through Administrative Viewing Mode, the recycle bin and entries the catalog has not placed are left out. Every word of q must appear in the name, case and width folded. Exact names come first, then names that start with q, then the rest, each newest first.
+         * @description File Search looks in the Shared space and the caller's own private space; spaces an administrator reads through Administrative Viewing Mode, the recycle bin and entries the catalog has not placed are left out, and so is what the caller's own account cannot reach on the data volume, such as the files in a folder whose permissions keep them out. Every word of q must appear in the name, case and width folded. Exact names come first, then names that start with q, then the rest, each newest first. A q without letters, digits or ideographs is looked for in the 20,000 names indexed last. One member's searches run one at a time; while four run or wait, another is refused with 429 search_busy.
          */
         get: operations["searchFiles"];
         put?: never;
@@ -11933,7 +11933,7 @@ export interface operations {
                 content: {
                     "application/json": {
                         items: components["schemas"]["FileSearchMatch"][];
-                        /** @description More names matched than were read or returned; a longer query narrows them. */
+                        /** @description More names matched than were read, checked or returned; a longer query narrows them. */
                         truncated: boolean;
                         /** @description Names still wait to be indexed, as after an upgrade or a large copy, so some may be missing. */
                         indexing: boolean;
@@ -11942,6 +11942,8 @@ export interface operations {
             };
             403: components["responses"]["ProductError"];
             422: components["responses"]["ProductError"];
+            423: components["responses"]["ProductError"];
+            429: components["responses"]["ProductError"];
         };
     };
     downloadFile: {

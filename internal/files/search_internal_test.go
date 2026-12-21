@@ -6,11 +6,14 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"log/slog"
 	"path"
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 	"unicode"
@@ -34,6 +37,31 @@ func (v visibleSpaces) CanAccessSpace(_ context.Context, _ accounts.User, spaceI
 		}
 	}
 	return false, nil
+}
+
+// catalogFiles is the file system of a catalog the tests fill through SQL:
+// every entry is there, except what keptOut says the session cannot reach.
+// It counts the entries searches look up.
+type catalogFiles struct {
+	FileSystem
+	keptOut func(ctx context.Context, path string) bool
+	lstats  atomic.Int64
+}
+
+func (c *catalogFiles) Lstat(ctx context.Context, path string) (FileInfo, error) {
+	c.lstats.Add(1)
+	if c.keptOut != nil && c.keptOut(ctx, path) {
+		return FileInfo{}, &fs.PathError{Op: "lstat", Path: path, Err: fs.ErrPermission}
+	}
+	return FileInfo{Name: filepath.Base(path), Kind: KindFile}, nil
+}
+
+// catalogService serves a catalog filled through SQL.
+func catalogService(t *testing.T, store *Store, policy Policy) (*Service, *catalogFiles) {
+	t.Helper()
+	root := t.TempDir()
+	files := &catalogFiles{FileSystem: NewRootFileSystem(root, true)}
+	return NewService(store, root, policy, files, Options{DisableCapacityReserve: true, AllowUnverifiedVolume: true}), files
 }
 
 // TestNameIndexCoversEntriesFromBeforeTheStep opens a catalog that a build
@@ -71,8 +99,7 @@ VALUES (?, 'space:shared', '', ?, 'file', ?, ?, 1, '2026-12-01T00:00:00.00000000
 	if err := store.db.QueryRow("SELECT COUNT(*) FROM entry_names_pending").Scan(&pending); err != nil || pending != 1200 {
 		t.Fatalf("pending = %d, %v; want every entry", pending, err)
 	}
-	service := NewLocalService(store, t.TempDir(), visibleSpaces{{ID: "space:shared", Kind: accounts.SpaceKindShared}},
-		Options{DisableCapacityReserve: true, AllowUnverifiedVolume: true})
+	service, _ := catalogService(t, store, visibleSpaces{{ID: "space:shared", Kind: accounts.SpaceKindShared}})
 	result, err := service.SearchNames(ctx, accounts.User{ID: "u"}, "旧照片0007")
 	if err != nil {
 		t.Fatal(err)
@@ -240,7 +267,8 @@ func searchCatalog(t *testing.T, spaces visibleSpaces) (*Store, *Service) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = store.Close() })
-	return store, NewLocalService(store, t.TempDir(), spaces, Options{DisableCapacityReserve: true, AllowUnverifiedVolume: true})
+	service, _ := catalogService(t, store, spaces)
+	return store, service
 }
 
 // addEntries writes files straight into the catalog, as a reconcile pass
@@ -544,4 +572,152 @@ func TestNameIndexGivesARenamedNameANewDocument(t *testing.T) {
 	if err := store.db.QueryRow("SELECT MAX(docid) FROM entry_names").Scan(&newest); err != nil || after != newest || after == before {
 		t.Fatalf("renamed docid %d (was %d, newest %d), %v", after, before, newest, err)
 	}
+}
+
+// TestFileSearchChecksSoManyMatchesAsTheMember: matches the member cannot
+// reach are left out without taking result slots, and a search stops after
+// searchChecks lookups, saying it was cut, however many such matches rank
+// first.
+func TestFileSearchChecksSoManyMatchesAsTheMember(t *testing.T) {
+	store, service := searchCatalog(t, visibleSpaces{{ID: "space:shared", Kind: accounts.SpaceKindShared}})
+	files := service.fs.(*catalogFiles)
+	files.keptOut = func(_ context.Context, path string) bool { return strings.Contains(path, "私密") }
+	hidden := make([]string, searchChecks+50)
+	for i := range hidden {
+		hidden[i] = fmt.Sprintf("私密/报告%03d.txt", i)
+	}
+	// Names sort after the hidden ones within their tier.
+	addEntries(t, store, "space:shared", "公开/报告甲.txt", "公开/报告乙.txt")
+	addEntries(t, store, "space:shared", hidden[:10]...)
+	result := searchNames(t, service, "报告")
+	if got := names(result); !sameStrings(got, []string{"报告甲.txt", "报告乙.txt"}) || result.Truncated {
+		t.Fatalf("found %q, truncated %v; want the two reachable names", got, result.Truncated)
+	}
+
+	addEntries(t, store, "space:shared", hidden[10:]...)
+	for searchNames(t, service, "x").Indexing {
+	}
+	files.lstats.Store(0)
+	result = searchNames(t, service, "报告")
+	if len(result.Items) != 0 || !result.Truncated {
+		t.Fatalf("found %q, truncated %v; want none and the search cut", names(result), result.Truncated)
+	}
+	if n := files.lstats.Load(); n != searchChecks {
+		t.Fatalf("%d lookups; want %d", n, searchChecks)
+	}
+}
+
+// TestFileSearchFailsWhenTheFileSystemCannotAnswer: a lookup that fails for
+// another reason than a refusal or a missing file fails the search rather
+// than hiding every match.
+func TestFileSearchFailsWhenTheFileSystemCannotAnswer(t *testing.T) {
+	store, service := searchCatalog(t, visibleSpaces{{ID: "space:shared", Kind: accounts.SpaceKindShared}})
+	addEntries(t, store, "space:shared", "报告.txt")
+	service.fs = brokenLstat{service.fs}
+	if _, err := service.SearchNames(context.Background(), accounts.User{ID: "u"}, "报告"); !errors.Is(err, errBrokerDown) {
+		t.Fatalf("err = %v; want the file system's", err)
+	}
+}
+
+var errBrokerDown = errors.New("file broker unavailable")
+
+type brokenLstat struct{ FileSystem }
+
+func (brokenLstat) Lstat(context.Context, string) (FileInfo, error) { return FileInfo{}, errBrokerDown }
+
+// TestFileSearchScansOnlyTheNamesIndexedLast: a query without an index
+// term reads the searchScanWindow names indexed last, whatever space they
+// are in, so its cost does not grow with the catalog, and says when older
+// names were left unread.
+func TestFileSearchScansOnlyTheNamesIndexedLast(t *testing.T) {
+	store, service := searchCatalog(t, visibleSpaces{{ID: "space:shared", Kind: accounts.SpaceKindShared}})
+	filler := make([]string, searchScanWindow)
+	for i := range filler {
+		filler[i] = fmt.Sprintf("f%05d.txt", i)
+	}
+	// Indexed in this order, as the names are written.
+	for _, batch := range []struct {
+		space string
+		paths []string
+	}{{"space:shared", []string{"#旧.txt"}}, {"space:bob", filler}, {"space:shared", []string{"#新.txt"}}} {
+		addEntries(t, store, batch.space, batch.paths...)
+		if _, err := service.indexNames(context.Background(), 2*searchScanWindow); err != nil {
+			t.Fatal(err)
+		}
+	}
+	result := searchNames(t, service, "#")
+	if got := names(result); !slices.Equal(got, []string{"#新.txt"}) || !result.Truncated {
+		t.Fatalf("found %q, truncated %v; want the newest name and the search cut", got, result.Truncated)
+	}
+	// Within the window nothing is cut.
+	if _, err := store.db.Exec("DELETE FROM entries WHERE space_id = 'space:bob'"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := service.indexNames(context.Background(), 2*searchScanWindow); err != nil {
+		t.Fatal(err)
+	}
+	result = searchNames(t, service, "#")
+	if got := names(result); !sameStrings(got, []string{"#旧.txt", "#新.txt"}) || result.Truncated {
+		t.Fatalf("found %q, truncated %v; want both names", got, result.Truncated)
+	}
+}
+
+// TestFileSearchLetsAMemberRunOneAtATime: a member's searches take turns,
+// a few wait, and the next is refused, while another member's runs at once.
+func TestFileSearchLetsAMemberRunOneAtATime(t *testing.T) {
+	_, service := searchCatalog(t, nil)
+	ctx := context.Background()
+	finish, err := service.startSearch(ctx, "u")
+	if err != nil {
+		t.Fatal(err)
+	}
+	waiting, stopWaiting := context.WithCancel(ctx)
+	var wg sync.WaitGroup
+	refused := make(chan error, searchesPerMember)
+	for range searchesPerMember - 1 {
+		wg.Go(func() {
+			_, err := service.startSearch(waiting, "u")
+			refused <- err
+		})
+	}
+	for deadline := time.Now().Add(5 * time.Second); ; time.Sleep(time.Millisecond) {
+		service.searchesMu.Lock()
+		count := service.searches["u"].count
+		service.searchesMu.Unlock()
+		if count == searchesPerMember {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("%d searches run or wait", count)
+		}
+	}
+	if _, err := service.startSearch(ctx, "u"); !errors.Is(err, ErrSearchBusy) {
+		t.Fatalf("err = %v; want ErrSearchBusy", err)
+	}
+	other, err := service.startSearch(ctx, "v")
+	if err != nil {
+		t.Fatal(err)
+	}
+	other()
+	stopWaiting()
+	wg.Wait()
+	close(refused)
+	for err := range refused {
+		if !errors.Is(err, context.Canceled) {
+			t.Fatalf("a waiting search ended with %v", err)
+		}
+	}
+	finish()
+	service.searchesMu.Lock()
+	defer service.searchesMu.Unlock()
+	if len(service.searches) != 0 {
+		t.Fatalf("searches left: %v", service.searches)
+	}
+}
+
+func sameStrings(a, b []string) bool {
+	a, b = slices.Clone(a), slices.Clone(b)
+	slices.Sort(a)
+	slices.Sort(b)
+	return slices.Equal(a, b)
 }
