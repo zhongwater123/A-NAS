@@ -505,7 +505,8 @@ describe("file confirmations across a directory refresh", () => {
   const refresh = () => fireEvent.click(screen.getByRole("button", { name: "刷新文件列表" }));
 
   async function open(action: "rename" | "trash") {
-    const writes = fileWrites();
+    // Receipts must match their sources since #1261.
+    const writes = fileWrites([file, peer, extra]);
     const reads = vi.fn();
     const entries = [file, peer];
     serve({ spaces: [space], entries, onList: reads });
@@ -778,7 +779,7 @@ describe("file confirmations across a directory refresh", () => {
       const explanation = await screen.findByText(/“A\.bin”的重命名未确认/);
       expect(explanation).toHaveTextContent(/同名|已存在/);
       expect(draft).not.toBeInTheDocument();
-      expect(rename).toHaveBeenCalledExactlyOnceWith(file.id, "", "draft.bin");
+      expect(rename).toHaveBeenCalledExactlyOnceWith(file, "", "draft.bin");
     } finally {
       rename.mockRestore();
     }
