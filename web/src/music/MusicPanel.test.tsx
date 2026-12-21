@@ -539,7 +539,12 @@ describe("MusicPanel", () => {
       ),
     );
     const user = userEvent.setup();
-    const { rerender } = render(<MusicPanel userId="user:u1" />);
+    const { rerender } = render(
+      <>
+        <MusicPanel userId="user:u1" />
+        <button type="button">另一个应用</button>
+      </>,
+    );
     await screen.findByText("焦点测试歌曲");
     fireEvent.doubleClick(rowOf("焦点测试歌曲"));
     const opener = screen.getByRole("button", { name: openerName });
@@ -549,6 +554,30 @@ describe("MusicPanel", () => {
     const close = within(stage).getByRole("button", { name: "收起正在播放" });
     return { user, opener, stage, close, rerender };
   }
+
+  it("leaves lyrics open on an unconsumed Escape in a sibling application", async () => {
+    const { user, stage } = await openNowPlaying("歌词");
+    const lyric = await within(stage).findByRole("button", { name: "合成歌词" });
+    lyric.focus();
+    expect(lyric).toHaveFocus();
+    const sibling = screen.getByRole("button", { name: "另一个应用" });
+    const seen = vi.fn();
+    sibling.addEventListener("keydown", seen);
+    sibling.focus();
+    expect(sibling).toHaveFocus();
+    await user.keyboard("{Escape}");
+    expect(seen).toHaveBeenCalledOnce();
+    expect(sibling).toHaveFocus();
+    expect(stage).toBeInTheDocument();
+  });
+
+  it.each(["打开正在播放", "歌词"])("accepts immediate Escape from the still-focused %s opener", async (name) => {
+    const { user, stage, opener } = await openNowPlaying(name);
+    expect(opener).toHaveFocus();
+    await user.keyboard("{Escape}");
+    expect(stage).not.toBeInTheDocument();
+    expect(opener).toHaveFocus();
+  });
 
   it.each([
     { openerName: "打开正在播放", key: "{Escape}" },

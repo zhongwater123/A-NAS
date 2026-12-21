@@ -1,6 +1,6 @@
 import { type QueryClient, useQuery } from "@tanstack/react-query";
 import { ChevronDown, Disc3, Mic2 } from "lucide-react";
-import { useEffect, useId, useRef, useState } from "react";
+import { type RefObject, useEffect, useId, useRef, useState } from "react";
 
 import { APIError, watchSession } from "../api/client";
 import { coverURL, getLyrics, type Track } from "./api";
@@ -87,25 +87,17 @@ function useLyrics(track: Track | undefined, userId: string, client: QueryClient
 export function NowPlaying({
   userId,
   queryClient,
+  stage,
   onClose,
 }: {
   userId: string;
   queryClient: QueryClient;
+  stage: RefObject<HTMLElement | null>;
   onClose: (restoreFocus: boolean) => void;
 }) {
-  const stage = useRef<HTMLElement>(null);
   const music = useMusic();
   const track = music.player.current;
   const read = useLyrics(track, userId, queryClient);
-  useEffect(() => {
-    const escape = (event: KeyboardEvent) => {
-      if (event.key === "Escape" && !event.defaultPrevented) {
-        onClose(Boolean(stage.current?.contains(document.activeElement)));
-      }
-    };
-    window.addEventListener("keydown", escape);
-    return () => window.removeEventListener("keydown", escape);
-  }, [onClose]);
 
   if (!track) return null;
   const lyrics = read.lyrics?.lines.length ? read.lyrics : undefined;

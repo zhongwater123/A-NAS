@@ -169,6 +169,7 @@ export function MusicPanel({ userId, onOpenFiles }: Props) {
   const { prompt, confirm, dialog } = useDialogs();
   const { toast, element: toasts } = useToasts();
   const appRef = useRef<HTMLDivElement>(null);
+  const lyricsStage = useRef<HTMLElement>(null);
   const searchRef = useRef<HTMLInputElement>(null);
   const index = useMemo(() => buildIndex(library?.items ?? []), [library]);
 
@@ -526,8 +527,35 @@ export function MusicPanel({ userId, onOpenFiles }: Props) {
     [index, player, favoriteSet, playlists, open, toggleFavorite, addToPlaylistFlow],
   );
 
+  const closeLyrics = (restoreFocus: boolean) => {
+    const opener = lyricsOpener;
+    setLyricsOpener(undefined);
+    if (
+      restoreFocus &&
+      opener?.isConnected &&
+      !opener.disabled &&
+      !opener.closest("[hidden], [inert]") &&
+      opener.checkVisibility?.({ visibilityProperty: true }) !== false
+    ) {
+      opener.focus({ preventScroll: true });
+    }
+    setOverlay(undefined);
+  };
+
   const onKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
     const target = event.target as HTMLElement;
+    if (shown && overlay === "lyrics" && event.key === "Escape" && !event.defaultPrevented) {
+      const focused = event.currentTarget.ownerDocument.activeElement;
+      const stage = lyricsStage.current;
+      const fromStage = Boolean(stage?.contains(target) && stage.contains(focused));
+      const fromOpener = lyricsOpener === target && !lyricsOpener.disabled && focused === target;
+      if (event.currentTarget.contains(target) && (fromStage || fromOpener)) {
+        event.preventDefault();
+        event.stopPropagation();
+        closeLyrics(fromStage);
+        return;
+      }
+    }
     const typing = Boolean(target.closest("input, textarea, select, [contenteditable=true]"));
     if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "f") {
       event.preventDefault();
@@ -724,25 +752,7 @@ export function MusicPanel({ userId, onOpenFiles }: Props) {
           {overlay === "queue" && <QueuePanel onClose={() => setOverlay(undefined)} />}
         </main>
         {overlay === "lyrics" && player.current && (
-          <NowPlaying
-            key={userId}
-            userId={userId}
-            queryClient={client}
-            onClose={(restoreFocus) => {
-              const opener = lyricsOpener;
-              setLyricsOpener(undefined);
-              if (
-                restoreFocus &&
-                opener?.isConnected &&
-                !opener.disabled &&
-                !opener.closest("[hidden], [inert]") &&
-                opener.checkVisibility?.({ visibilityProperty: true }) !== false
-              ) {
-                opener.focus({ preventScroll: true });
-              }
-              setOverlay(undefined);
-            }}
-          />
+          <NowPlaying key={userId} userId={userId} queryClient={client} stage={lyricsStage} onClose={closeLyrics} />
         )}
         <PlayerBar
           view={overlay}
