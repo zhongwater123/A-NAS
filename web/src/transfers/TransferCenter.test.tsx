@@ -209,6 +209,62 @@ describe("传输中心", () => {
     expect(tus.uploads).toEqual([]);
   });
 
+  it("keeps bulk history clear locked until a failed list refresh has recovered", async () => {
+    const old = transfer({ name: "已知记录.txt" });
+    const newer = transfer({ id: "download-new", name: "新记录.txt" });
+    const recovery = deferred();
+    let unavailable = false;
+    let recovered = false;
+    let reads = 0;
+    const transfers = transfersHandlers();
+    server.use(
+      http.get("/api/v1/transfers", async ({ response }) => {
+        reads++;
+        if (unavailable) return response(503).json(apiError("unavailable"));
+        if (recovered) await recovery.promise;
+        return response(200).json({ items: recovered ? [newer, old] : [old] });
+      }),
+      ...transfers.handlers,
+    );
+    transferStore.attach("user:alice");
+    open();
+    const user = userEvent.setup();
+    try {
+      await user.click(screen.getByRole("button", { name: /传输记录/ }));
+      await screen.findByText("已知记录.txt");
+      const clear = screen.getByRole("button", { name: "清除记录" });
+      expect(clear).toBeEnabled();
+
+      unavailable = true;
+      await act(() => transferStore.refresh());
+      expect(await screen.findByText("无法刷新 NAS 传输列表")).toBeVisible();
+      expect(screen.getByText("已知记录.txt")).toBeVisible();
+      await user.click(clear);
+      expect(transfers.sent).toEqual([]);
+      expect(clear).toBeDisabled();
+      expect(clear).toHaveAccessibleDescription("传输列表未更新。读取成功后可以清除记录。");
+      await act(() => transferStore.clearFinished());
+      expect(transfers.sent).toEqual([]);
+
+      unavailable = false;
+      recovered = true;
+      const beforeRetry = reads;
+      await user.click(screen.getByRole("button", { name: "重试读取" }));
+      await waitFor(() => expect(reads).toBe(beforeRetry + 1));
+      expect(clear).toBeDisabled();
+      expect(transfers.sent).toEqual([]);
+
+      recovery.resolve();
+      expect(await screen.findByText("新记录.txt")).toBeVisible();
+      expect(clear).toBeEnabled();
+      expect(transfers.sent).toEqual([]);
+      await user.click(clear);
+      await waitFor(() => expect(transfers.sent).toEqual([{ method: "DELETE", path: "/api/v1/transfers" }]));
+    } finally {
+      recovery.resolve();
+    }
+  });
+
   it("shows an upload batch with its progress and answers name conflicts from the card", async () => {
     transferStore.attach("user:alice");
     transferStore.enqueue([{ file: new File(["12345678"], "a.jpg") }, { file: new File(["1234"], "b.jpg") }], target);

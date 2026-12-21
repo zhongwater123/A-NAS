@@ -189,6 +189,8 @@ export function historyClearBlock(snapshot: TransferSnapshot) {
     return unfinishedPhases.includes(upload.phase) || (upload.phase === "failed" && !hasFailedReceipt(upload));
   });
   if (active) return "文件上传尚未结束。可单条移除记录，上传结束后再清除全部。";
+  // Keep failed-read records for reference, but do not use them to admit a bulk write.
+  if (snapshot.listError) return "传输列表未更新。读取成功后可以清除记录。";
 }
 
 export type FailureKind =
