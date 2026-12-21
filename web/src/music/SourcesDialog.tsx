@@ -1,12 +1,13 @@
 import { QueryClient, useQuery } from "@tanstack/react-query";
 import { ArrowLeft, Check, ChevronRight, Folder, FolderPlus, HardDrive, Loader2, Users, X } from "lucide-react";
-import { useEffect, useState } from "react";
+import { type RefObject, useEffect, useLayoutEffect, useRef, useState } from "react";
 
 import { APIError } from "../api/client";
 import { errorText } from "../api/errorMessages";
 import type { FileEntry, Space } from "../api.generated";
 import { listSpaces } from "../files/api";
 import { foldersOnly, usePickerEntries } from "../files/usePickerEntries";
+import { composing } from "../lib/keys";
 import { spaceLabel } from "../lib/spaces";
 import feedbackStyles from "../ui/feedback.module.css";
 import type { MusicSources } from "./api";
@@ -53,13 +54,47 @@ export function SourcesDialog({ sources, onSave, onObserve, sessionActive, onClo
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState("");
   const [unknown, setUnknown] = useState(false);
-  useEffect(() => {
-    const escape = (event: KeyboardEvent) => {
-      if (event.key === "Escape" && !saving) onClose();
+  const editor = useRef<HTMLDivElement>(null);
+  const add = useRef<HTMLButtonElement>(null);
+  const back = useRef<HTMLButtonElement>(null);
+  const wasPicking = useRef(false);
+
+  useLayoutEffect(() => {
+    const opener = document.activeElement;
+    const layer = editor.current;
+    layer?.focus({ preventScroll: true });
+    return () => {
+      const focused = document.activeElement;
+      if (
+        opener instanceof HTMLElement &&
+        opener.isConnected &&
+        (focused === document.body || layer?.contains(focused))
+      )
+        opener.focus({ preventScroll: true });
     };
-    window.addEventListener("keydown", escape);
-    return () => window.removeEventListener("keydown", escape);
-  }, [onClose, saving]);
+  }, []);
+  useLayoutEffect(() => {
+    const focused = document.activeElement;
+    if (focused === document.body || editor.current?.contains(focused)) {
+      if (picking) back.current?.focus({ preventScroll: true });
+      else if (wasPicking.current) add.current?.focus({ preventScroll: true });
+    }
+    wasPicking.current = picking;
+  }, [picking]);
+  useEffect(() => {
+    const layer = editor.current;
+    // Listen on this editor only; another desktop window owns its own keys.
+    const escape = (event: KeyboardEvent) => {
+      if (event.key !== "Escape" || composing(event)) return;
+      event.preventDefault();
+      event.stopPropagation();
+      if (saving) return;
+      if (picking) setPicking(false);
+      else onClose();
+    };
+    layer?.addEventListener("keydown", escape);
+    return () => layer?.removeEventListener("keydown", escape);
+  }, [onClose, picking, saving]);
   const save = async () => {
     if (!sessionActive()) return;
     setSaving(true);
@@ -105,10 +140,12 @@ export function SourcesDialog({ sources, onSave, onObserve, sessionActive, onClo
       }}
     >
       <div
+        ref={editor}
         className={`${feedbackStyles.phDialog} ${styles.muSources}`}
         role="dialog"
         aria-modal="true"
         aria-label="音乐文件夹"
+        tabIndex={-1}
       >
         <header>
           <h3>音乐文件夹</h3>
@@ -126,6 +163,7 @@ export function SourcesDialog({ sources, onSave, onObserve, sessionActive, onClo
         {picking ? (
           <FolderPicker
             sessionActive={sessionActive}
+            back={back}
             onCancel={() => setPicking(false)}
             onPick={(item) => {
               setChosen((current) => {
@@ -195,7 +233,13 @@ export function SourcesDialog({ sources, onSave, onObserve, sessionActive, onClo
                   </div>
                 ))}
                 {!chosen.length && <p className={styles.muSourceEmpty}>还没有选择文件夹</p>}
-                <button type="button" className={styles.muSourceAdd} disabled={saving} onClick={() => setPicking(true)}>
+                <button
+                  ref={add}
+                  type="button"
+                  className={styles.muSourceAdd}
+                  disabled={saving}
+                  onClick={() => setPicking(true)}
+                >
                   <FolderPlus />
                   添加文件夹
                 </button>
@@ -232,10 +276,12 @@ function FolderPicker({
   onPick,
   onCancel,
   sessionActive,
+  back,
 }: {
   onPick: (item: Chosen) => void;
   onCancel: () => void;
   sessionActive: () => boolean;
+  back: RefObject<HTMLButtonElement | null>;
 }) {
   const [client] = useState(() => new QueryClient());
   const [space, setSpace] = useState<Space>();
@@ -272,6 +318,7 @@ function FolderPicker({
           type="button"
           className={`${styles.muIconButton} ${styles.small}`}
           aria-label="返回"
+          ref={back}
           onClick={() => {
             if (trail.length) setTrail(trail.slice(0, -1));
             else if (space) setSpace(undefined);
