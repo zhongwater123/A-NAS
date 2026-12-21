@@ -59,6 +59,7 @@ import { http, server } from "../test/server";
 import type { Transfer } from "./api";
 import * as transferAPI from "./api";
 import { transferItems } from "./model";
+import { clearFinished, dismiss } from "./records";
 import { classifyUploadError, TransferStore, type UploadTarget } from "./store";
 
 const target: UploadTarget = {
@@ -103,7 +104,7 @@ describe("the upload queue", () => {
     const list = vi.spyOn(transferAPI, "listTransfers").mockReturnValueOnce(first).mockResolvedValue([]);
     try {
       store.attach("user:alice");
-      const clearing = store.clearFinished();
+      const clearing = clearFinished(store);
       await vi.waitFor(() => expect(list).toHaveBeenCalledTimes(2), { timeout: 600 });
       expect(list.mock.calls[0][0]?.aborted).toBe(true);
       answer([transfer({ id: "removed" })]);
@@ -367,10 +368,10 @@ describe("the upload queue", () => {
     const gone = store.reopened(first.key);
     const reopened = store.reopened(second.key);
     const settled = store.settled(third.key);
-    store.dismiss(first.key);
+    dismiss(store, first.key);
     expect(await gone).toBe(false);
     store.cancel(third.key);
-    store.dismiss(second.key);
+    dismiss(store, second.key);
     expect(await reopened).toBe(false);
     expect(await settled).toMatchObject({ key: third.key, phase: "canceled" });
   });
@@ -881,7 +882,7 @@ describe("the upload queue", () => {
     await vi.advanceTimersByTimeAsync(15_000);
     expect(tus.uploads).toHaveLength(1);
     expect(store.getSnapshot().uploads[0].error?.code).toBe("upload_creation_unconfirmed");
-    store.dismiss(key);
+    dismiss(store, key);
     expect(store.getSnapshot().uploads).toEqual([]);
     expect(calls).toEqual([]);
   });

@@ -44,6 +44,7 @@ import { transfer, transfersHandlers } from "../test/handlers/transfers";
 import { apiError, http, server } from "../test/server";
 import { fixToday, TODAY } from "../test/today";
 import type { Transfer } from "./api";
+import { clearFinished } from "./records";
 import { transferStore, type UploadTarget } from "./store";
 import { TransferCenter } from "./TransferCenter";
 import styles from "./transfers.module.css";
@@ -593,7 +594,7 @@ describe("传输中心", () => {
       expect(transfers.sent).toEqual([]);
       expect(clear).toBeDisabled();
       expect(clear).toHaveAccessibleDescription("传输列表未更新。读取成功后可以清除记录。");
-      await act(() => transferStore.clearFinished());
+      await act(() => clearFinished(transferStore));
       expect(transfers.sent).toEqual([]);
 
       unavailable = false;

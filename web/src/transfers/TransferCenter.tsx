@@ -61,11 +61,19 @@ import {
 } from "./model";
 import notices from "./notices.module.css";
 import {
+  cancelServer,
+  checkDismissal,
+  checkServerCancel,
+  clearFinished,
+  dismiss,
+  dismissServerCancelUnavailable,
+  historyClearBlock,
+  historyClearHeld,
+} from "./records";
+import {
   type ConflictChoice,
   type Hold,
   hasFailedReceipt,
-  historyClearBlock,
-  historyClearHeld,
   resumableUploads,
   sendingEmptyFile,
   transferStore,
@@ -213,7 +221,7 @@ export function TransferCenter({
                 className={`${styles.tcButton} ${notices.tcButton}`}
                 disabled={historyClearHeld(snapshot)}
                 aria-describedby={clearBlocked ? historyHintID : undefined}
-                onClick={() => void transferStore.clearFinished()}
+                onClick={() => void clearFinished(transferStore)}
               >
                 <Trash2 />
                 清除记录
@@ -241,7 +249,7 @@ export function TransferCenter({
                   <button
                     type="button"
                     aria-label={`核对单条清除结果：${attempt.name}`}
-                    onClick={() => void transferStore.checkDismissal(attempt.id)}
+                    onClick={() => void checkDismissal(transferStore, attempt.id)}
                   >
                     核对单条清除结果
                   </button>
@@ -270,7 +278,7 @@ export function TransferCenter({
                 type="button"
                 className={styles.tcIconButton}
                 aria-label="关闭提示"
-                onClick={() => (notice ? setNotice("") : transferStore.dismissServerCancelUnavailable())}
+                onClick={() => (notice ? setNotice("") : dismissServerCancelUnavailable(transferStore))}
               >
                 <X />
               </button>
@@ -806,14 +814,14 @@ function RowActions({ item }: { item: TransferItem }) {
   const local = item.local;
   if (item.external)
     return item.status !== "running" ? (
-      <IconButton label="从列表移除" onClick={() => transferStore.dismiss(item.id)}>
+      <IconButton label="从列表移除" onClick={() => dismiss(transferStore, item.id)}>
         <X />
       </IconButton>
     ) : null;
   if (local) {
     if (unknownOutcome(local)) {
       return (
-        <IconButton label="从列表移除" onClick={() => transferStore.dismiss(local.key)}>
+        <IconButton label="从列表移除" onClick={() => dismiss(transferStore, local.key)}>
           <X />
         </IconButton>
       );
@@ -857,7 +865,7 @@ function RowActions({ item }: { item: TransferItem }) {
           </IconButton>
         )}
         {(hasFailedReceipt(local) || ["completed", "canceled", "skipped"].includes(item.status)) && (
-          <IconButton label="从列表移除" onClick={() => transferStore.dismiss(item.id)}>
+          <IconButton label="从列表移除" onClick={() => dismiss(transferStore, item.id)}>
             <X />
           </IconButton>
         )}
@@ -867,7 +875,7 @@ function RowActions({ item }: { item: TransferItem }) {
   const server = item.server!;
   if (item.serverCancel)
     return item.serverCancel === "unknown" ? (
-      <IconButton label="查询取消结果" onClick={() => void transferStore.checkServerCancel(server.id)}>
+      <IconButton label="查询取消结果" onClick={() => void checkServerCancel(transferStore, server.id)}>
         <RotateCcw />
       </IconButton>
     ) : null;
@@ -879,12 +887,12 @@ function RowActions({ item }: { item: TransferItem }) {
         </IconButton>
       )}
       {!server.finishedAt && (
-        <IconButton label="取消" danger onClick={() => void transferStore.cancelServer(server.id)}>
+        <IconButton label="取消" danger onClick={() => void cancelServer(transferStore, server.id)}>
           <X />
         </IconButton>
       )}
       {server.finishedAt && (
-        <IconButton label="从列表移除" onClick={() => transferStore.dismiss(server.id)}>
+        <IconButton label="从列表移除" onClick={() => dismiss(transferStore, server.id)}>
           <X />
         </IconButton>
       )}

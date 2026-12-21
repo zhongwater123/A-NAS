@@ -5,7 +5,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { SharesProvider } from "../shares/SharesProvider";
 import { filesHandlers, ownSpace } from "../test/handlers/files";
 import { sharesHandlers } from "../test/handlers/shares";
-import { http, server } from "../test/server";
+import { server } from "../test/server";
 import { FilePanel } from "./FilePanel";
 import { usePaneWidths } from "./usePaneWidths";
 

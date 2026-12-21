@@ -42,6 +42,7 @@ import { http, server } from "../test/server";
 import { fixToday } from "../test/today";
 import type { Transfer, TransferLocation } from "./api";
 import { transferItems } from "./model";
+import { clearFinished, dismiss } from "./records";
 import { transferStore } from "./store";
 import { TransferCenter } from "./TransferCenter";
 import { TransferToasts } from "./TransferNotices";
@@ -238,7 +239,7 @@ describe("canceling a file manager upload", () => {
     );
     try {
       await openAndUpload();
-      await act(() => transferStore.clearFinished());
+      await act(() => clearFinished(transferStore));
       expect(clear).not.toHaveBeenCalled();
     } finally {
       fixture.unsubscribe();
@@ -480,15 +481,15 @@ describe("canceling a file manager upload", () => {
       expect(await screen.findByText("取消结果未确认")).toBeInTheDocument();
       const key = transferStore.getSnapshot().uploads[0].key;
       await act(async () => {
-        await transferStore.clearFinished();
-        transferStore.dismiss(key);
-        transferStore.dismiss(uploadID);
+        await clearFinished(transferStore);
+        dismiss(transferStore, key);
+        dismiss(transferStore, uploadID);
       });
       expect(transferStore.getSnapshot().uploads[0]).toMatchObject({ key, transferId: uploadID, phase: "canceling" });
       expect(history.sent).toEqual([]);
 
       await act(async () => {
-        await transferStore.dismiss(older.id);
+        await dismiss(transferStore, older.id);
       });
       await waitFor(() => expect(history.sent).toEqual([{ method: "DELETE", path: `/api/v1/transfers/${older.id}` }]));
     } finally {

@@ -1,4 +1,4 @@
-import { APIError, call, client, requireNoContent } from "../api/client";
+import { APIError, call, client } from "../api/client";
 import type { Transfer, TransferLocation } from "../api.generated";
 
 export type { Transfer, TransferFailure, TransferLocation } from "../api.generated";
@@ -29,30 +29,5 @@ export const pauseTransfer = (transferId: string) =>
   call(client.POST("/api/v1/transfers/{transferId}/pause", transfer(transferId)));
 export const cancelTransfer = (transferId: string) =>
   call(client.POST("/api/v1/transfers/{transferId}/cancel", transfer(transferId)));
-export const cancelServerTransfer = async (transferId: string, signal: AbortSignal) => {
-  const pending = client.POST("/api/v1/transfers/{transferId}/cancel", { ...transfer(transferId), signal });
-  const result = await call(pending);
-  return (await pending).response.status === 200 ? result : undefined;
-};
-export const checkServerTransfer = async (transferId: string, signal: AbortSignal) => {
-  const pending = client.GET("/api/v1/transfers/{transferId}", { ...transfer(transferId), signal });
-  const result = await call(pending);
-  return (await pending).response.status === 200 ? result : undefined;
-};
 export const removeTransfer = (transferId: string) =>
   call(client.DELETE("/api/v1/transfers/{transferId}", transfer(transferId)));
-export const clearFinishedTransfers = (signal?: AbortSignal) =>
-  call(requireNoContent(client.DELETE("/api/v1/transfers", { signal })));
-
-export const dismissTransfer = (transferId: string, signal: AbortSignal) =>
-  call(requireNoContent(client.DELETE("/api/v1/transfers/{transferId}", { ...transfer(transferId), signal })));
-
-export const readDismissedTransfer = (transferId: string, signal: AbortSignal) =>
-  call(
-    client.GET("/api/v1/transfers/{transferId}", { ...transfer(transferId), signal }).then((result) => {
-      if (result.response.ok && (result.response.status !== 200 || result.data?.id !== transferId)) {
-        throw new APIError(result.response.status, "malformed_response");
-      }
-      return result;
-    }),
-  );

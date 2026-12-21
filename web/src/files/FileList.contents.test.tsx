@@ -6,7 +6,7 @@ import { afterEach, expect, it, vi } from "vitest";
 import { SharesProvider } from "../shares/SharesProvider";
 import { entry, filesHandlers, folder, sharedSpace } from "../test/handlers/files";
 import { sharesHandlers } from "../test/handlers/shares";
-import { http, server } from "../test/server";
+import { server } from "../test/server";
 import { FileList } from "./FileList";
 import { FilePanel } from "./FilePanel";
 import { browserItem, type FileBrowserItem, type FileView } from "./model";

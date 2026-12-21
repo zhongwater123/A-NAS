@@ -12,7 +12,7 @@ import { deferred } from "../test/deferred";
 import { session } from "../test/fixtures";
 import { entry, filesHandlers, ownSpace, sharedSpace } from "../test/handlers/files";
 import { sharesHandlers } from "../test/handlers/shares";
-import { http, server } from "../test/server";
+import { server } from "../test/server";
 import type { TransferLocation } from "../transfers/api";
 import { transferStore } from "../transfers/store";
 import { FilePanel } from "./FilePanel";

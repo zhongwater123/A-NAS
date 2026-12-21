@@ -1005,7 +1005,7 @@ export function FilePanel({
     event.preventDefault();
   };
 
-  const handleCreateFolderEscape = (event: ReactKeyboardEvent<HTMLFormElement>) => {
+  const handleCreateFolderEscape = (event: ReactKeyboardEvent<HTMLInputElement | HTMLButtonElement>) => {
     if (event.key !== "Escape") return;
     event.stopPropagation();
     if (event.nativeEvent.isComposing) return;
@@ -1248,12 +1248,20 @@ export function FilePanel({
             className={styles.fileCreateForm}
             aria-label="新建文件夹"
             onSubmit={(event) => void makeDirectory(event)}
-            onKeyDown={handleCreateFolderEscape}
           >
             <FolderPlus />
-            <input autoFocus name="name" aria-label="新文件夹名称" placeholder="输入文件夹名称" required />
-            <button disabled={Boolean(activity)}>创建</button>
-            <button type="button" onClick={() => setCreatingDirectory(false)}>
+            <input
+              autoFocus
+              name="name"
+              aria-label="新文件夹名称"
+              placeholder="输入文件夹名称"
+              required
+              onKeyDown={handleCreateFolderEscape}
+            />
+            <button disabled={Boolean(activity)} onKeyDown={handleCreateFolderEscape}>
+              创建
+            </button>
+            <button type="button" onClick={() => setCreatingDirectory(false)} onKeyDown={handleCreateFolderEscape}>
               取消
             </button>
           </form>

@@ -5,7 +5,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { SharesProvider } from "../shares/SharesProvider";
 import { downloads, entry, filesHandlers, sharedSpace } from "../test/handlers/files";
 import { sharesHandlers } from "../test/handlers/shares";
-import { http, server } from "../test/server";
+import { server } from "../test/server";
 import { transferStore } from "../transfers/store";
 import { FilePanel } from "./FilePanel";
 import { fileVisualURL } from "./preview";
