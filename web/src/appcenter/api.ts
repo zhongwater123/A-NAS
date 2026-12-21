@@ -12,7 +12,15 @@ export type InstallState = CatalogApp["state"];
 // the image's own user, which may be root, and only reaches its app's data.
 export type ServiceRuntime = NonNullable<InstallPlan["services"]>[number];
 
-export const readApps = (signal?: AbortSignal) => call(client.GET("/api/v1/apps", { signal }));
+export const readApps = (signal?: AbortSignal) =>
+  call(
+    client.GET("/api/v1/apps", { signal }).then((result) => {
+      if (result.response.ok && result.response.status !== 200) {
+        throw new APIError(result.response.status, "malformed_response");
+      }
+      return result;
+    }),
+  );
 
 export const readPlan = (appId: string, signal?: AbortSignal) =>
   call(client.GET("/api/v1/apps/{appId}/plan", { params: { path: { appId } }, signal }));
