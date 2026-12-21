@@ -23,9 +23,6 @@ import (
 // beats, process, scene and camera of every card whose picture passed the
 // quality check, from its key frames. A card a round, in the reading phase:
 // the reader shares llama-server and its memory with the text in photos.
-// For the internal test the Worker may send the cards to an endpoint off the
-// device instead (#648), which loads no model here: those rounds weigh only
-// the Worker's own memory and leave its models as they are (#952 P0-8).
 
 const (
 	describeDerivation = "montage-describe/v1"
@@ -40,8 +37,7 @@ const (
 )
 
 // AnalysisUnavailable says the analysis waits for a local model the AI
-// Worker does not have: the descriptions, without a text reader or another
-// describer.
+// Worker does not have: the descriptions, without a text reader.
 const AnalysisUnavailable AnalysisState = "unavailable"
 
 // describeIdentity is the identity of descriptions written by reader of
@@ -79,12 +75,10 @@ const eligibleQuality = "json_type(q.result, '$.reasons') = 'array' AND json_arr
 // mode) no failure is tried again.
 const staleFailure = "(d.result IS NULL AND ? <> '' AND d.written_release IS NOT ?)"
 
-// descriptionReader is the Worker's card describer (EmbedderInfo.Describer),
-// and whether it has none.
 func (r *aiRunner) descriptionReader() (reader string, unavailable bool) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	return r.describer, r.model != "" && r.describer == ""
+	return r.reader, r.model != "" && r.reader == ""
 }
 
 // fillDescriptionProgress checks all available videos in a lookup in one
@@ -293,7 +287,7 @@ func (r *aiRunner) montageDescribe(ctx context.Context, embedder Embedder, gate 
 	lib := r.lib
 	describer, ok := embedder.(CardDescriber)
 	taker, taking := lib.media.(FrameTaker)
-	if !ok || !taking || info.Describer == "" {
+	if !ok || !taking || info.OCR == "" {
 		return false, false, nil
 	}
 	if due, err := lib.describeDue(ctx); err != nil || !due {
@@ -309,7 +303,7 @@ func (r *aiRunner) montageDescribe(ctx context.Context, embedder Embedder, gate 
 	if !job.video || job.duration <= 0 {
 		return true, true, lib.failJob(ctx, job, jobErrorUndecodable)
 	}
-	card, more, err := lib.nextDescription(ctx, job.objectID, info.Describer)
+	card, more, err := lib.nextDescription(ctx, job.objectID, info.OCR)
 	if err != nil {
 		return true, false, errors.Join(err, lib.returnJob(context.WithoutCancel(ctx), job))
 	}
@@ -318,18 +312,12 @@ func (r *aiRunner) montageDescribe(ctx context.Context, embedder Embedder, gate 
 		return true, true, err
 	}
 	detector, _ := embedder.(Detector)
-	// The text reader describes in the reading phase. A describer off the
-	// device loads nothing in the Worker: it is weighed by the Worker's own
-	// memory, and the detection models may stay (#952 P0-8).
-	reading, need := info.Describer == info.OCR, info.DescriberMemoryBytes
-	if open, reason := gate.Open(ctx, need); !open {
+	if open, reason := gate.Open(ctx, info.OCRMemoryBytes); !open {
 		r.progress.set(AIPaused, reason, "")
 		r.releaseModels(ctx, detector, reason)
 		return reason != "memory_for_models", false, lib.returnJob(ctx, job)
 	}
-	if reading {
-		r.switchPhase(ctx, detector, true)
-	}
+	r.switchPhase(ctx, detector, true)
 	r.progress.set(AIWorking, "", info.Model)
 	original, err := lib.openObject(job.objectID)
 	if errors.Is(err, fs.ErrNotExist) {
@@ -348,7 +336,7 @@ func (r *aiRunner) montageDescribe(ctx context.Context, embedder Embedder, gate 
 	// up, as for the windows; other pressure lets the card's frames finish.
 	working, cancel := context.WithCancel(ctx)
 	defer cancel()
-	stopFrames := watchGate(working, continuing(gate), need, cancel)
+	stopFrames := watchGate(working, continuing(gate), info.OCRMemoryBytes, cancel)
 	instants := card.keyframes
 	times := make([]float64, len(instants))
 	for i, at := range instants {
@@ -384,31 +372,29 @@ func (r *aiRunner) montageDescribe(ctx context.Context, embedder Embedder, gate 
 		if class != jobErrorUndecodable && job.attempts < jobMaxAttempts {
 			return true, true, lib.failJob(ctx, job, class)
 		}
-		return true, true, lib.finishDescription(ctx, job, *card, info.Describer, nil, class, 0, !more)
+		return true, true, lib.finishDescription(ctx, job, *card, info.OCR, nil, class, 0, !more)
 	}
 
 	// The description is hung up for the same reasons, within the watch's
 	// interval: it takes minutes on the NAS.
 	describing, stop := context.WithCancel(ctx)
 	defer stop()
-	stopWatching := watchGate(describing, continuing(gate), need, stop)
-	if reading {
-		r.markReaderLoaded()
-	}
+	stopWatching := watchGate(describing, continuing(gate), info.OCRMemoryBytes, stop)
+	r.markReaderLoaded()
 	started := lib.now()
 	model, template, description, err := describer.DescribeFrames(describing, frames, cardLayout(*card, instants))
 	paused := stopWatching()
 	stop()
 	finished := lib.now()
 	took := finished.Sub(started)
-	if err := lib.noteDescriptionCall(context.WithoutCancel(ctx), job, *card, info.Describer, started, finished); err != nil {
+	if err := lib.noteDescriptionCall(context.WithoutCancel(ctx), job, *card, info.OCR, started, finished); err != nil {
 		slog.WarnContext(ctx, "recording a card description measurement failed", "error", err)
 	}
 	var failure string
 	switch {
 	case ctx.Err() != nil, paused != "":
 		return true, false, r.pauseDescribe(ctx, job, detector, paused)
-	case errors.Is(err, ErrAIUnavailable) || (err == nil && model != info.Describer):
+	case errors.Is(err, ErrAIUnavailable) || (err == nil && model != info.OCR):
 		r.forgetModels()
 		return true, false, lib.releaseJob(ctx, job)
 	case errors.Is(err, ErrAIRejected) || errors.Is(err, ErrAIInvalidResult):
@@ -428,7 +414,7 @@ func (r *aiRunner) montageDescribe(ctx context.Context, embedder Embedder, gate 
 	if failure != "" {
 		description = nil
 	}
-	return true, true, lib.finishDescription(ctx, job, *card, info.Describer, description, failure, took, !more)
+	return true, true, lib.finishDescription(ctx, job, *card, info.OCR, description, failure, took, !more)
 }
 
 func (s *Service) noteDescriptionCall(ctx context.Context, job claimedJob, card describeCard, reader string, started, ended time.Time) error {
