@@ -765,3 +765,44 @@ describe("file operations across navigation", () => {
     await waitFor(() => expect(screen.queryByRole("option", { name: /A.bin/ })).toBeNull());
   });
 });
+
+it("wraps image preview Tab locally and leaves an explicitly focused sibling alone", async () => {
+  const image = entry("before.jpg", { id: "file:image", spaceId: space.id });
+  serve({ spaces: [space], entries: [image] });
+  const user = userEvent.setup();
+  render(
+    <>
+      {fileWindow(undefined, vi.fn())}
+      <button type="button">另一个应用</button>
+    </>,
+  );
+  const row = await screen.findByRole("row", { name: /before\.jpg/ });
+  await user.click(row);
+  await user.keyboard("{Enter}");
+  const dialog = await screen.findByRole("dialog", { name: "预览 before.jpg" });
+  expect(dialog).toHaveFocus();
+  const first = within(dialog).getByRole("link", { name: "在新标签页打开" });
+  const download = within(dialog).getByRole("button", { name: "下载" });
+  const close = within(dialog).getByRole("button", { name: "关闭预览" });
+  await user.tab();
+  expect(first).toHaveFocus();
+  await user.tab();
+  expect(download).toHaveFocus();
+  await user.tab();
+  expect(close).toHaveFocus();
+  await user.tab();
+  expect(first).toHaveFocus();
+  await user.tab({ shift: true });
+  expect(close).toHaveFocus();
+
+  const sibling = screen.getByRole("button", { name: "另一个应用" });
+  sibling.focus();
+  await user.keyboard("{Escape}");
+  expect(sibling).toHaveFocus();
+  expect(dialog).toBeInTheDocument();
+
+  close.focus();
+  await user.keyboard("{Escape}");
+  expect(dialog).not.toBeInTheDocument();
+  expect(screen.getByRole("table", { name: "文件列表" }).parentElement).toHaveFocus();
+});

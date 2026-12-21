@@ -71,6 +71,27 @@ export function FileViewer({
       onClose();
     }
     if (pdf) return;
+    if (event.key === "Tab" && !event.defaultPrevented) {
+      const viewer = event.currentTarget;
+      const focused = viewer.ownerDocument.activeElement;
+      if (viewer.contains(focused)) {
+        // The image overlay contains only native links and buttons. Collect the
+        // current controls because zoom, failure downloads and paging can change.
+        const controls = viewer.querySelectorAll<HTMLElement>("a[href], button:enabled");
+        const first = controls[0];
+        const last = controls[controls.length - 1];
+        const next =
+          event.shiftKey && (focused === first || focused === viewer)
+            ? last
+            : !event.shiftKey && focused === last
+              ? first
+              : undefined;
+        if (next) {
+          event.preventDefault();
+          next.focus();
+        }
+      }
+    }
     if (many && event.key === "ArrowLeft") {
       event.preventDefault();
       step(-1);
