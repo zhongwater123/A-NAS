@@ -2876,7 +2876,7 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** One project: its state, progress, settings and list of files. Another member's project is not_found; so is an importing one the browser stopped reporting for (docs/specs/venus.md#网页报到) */
+        /** One project: its state, progress, settings and list of files. Another member's project is not_found; so is a timed-out import with no successfully read files (docs/specs/venus.md#网页报到) */
         get: operations["getVideoCutProject"];
         put?: never;
         post?: never;
@@ -2907,6 +2907,26 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/videocut/projects/{projectId}/cancel-import": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Cancel unfinished reads from a specified batch while the project is importing or pending
+         * @description In one transaction, remove only named files that are still unread or failed. Already removed IDs, completed reads and other files are left alone. A repeated request leaves the project unchanged. Deleting the final file also deletes the project unless recovering a failed generation. After generation starts the request is refused (project_state, 409).
+         */
+        post: operations["cancelVideoCutImport"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/videocut/projects/{projectId}/files/{fileId}": {
         parameters: {
             query?: never;
@@ -2917,7 +2937,7 @@ export interface paths {
         get?: never;
         put?: never;
         post?: never;
-        /** Take a file out of the list, while importing or pending (project_state, 409). Taking out the last one deletes the project (204) */
+        /** Take a file out of the list, while importing or pending (project_state, 409). Ignoring the last read failure keeps an empty pending project (200). Otherwise taking out the last file deletes the project (204) unless recovering a failed generation */
         delete: operations["deleteVideoCutProjectFile"];
         options?: never;
         head?: never;
@@ -3045,7 +3065,7 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** @description 报到 (docs/specs/venus.md#网页报到). Local reading reports every 30 seconds while this tab still has unread files. After two minutes without one an importing project is dropped, or a pending one loses just its unread files. During upload the desktop reports the active attempt every 15 seconds until the selected files are given to the project. A reload or tab close may send leaving for that attempt to immediately mark it upload_interrupted. An expired attempt is interrupted after 75 seconds without a report; a late or repeated leaving notice for an attempt that has ended changes nothing. A numbered heartbeat confirms admission and returns upload_inactive (409) when the attempt no longer holds the slot. A report with no query still supports older clients. */
+        /** @description 报到 (docs/specs/venus.md#网页报到). Local reading reports every 30 seconds while this tab still has unread files. After two minutes without a report the server removes unread entries. An initial import with no successfully read file is dropped. Otherwise the draft is kept as pending. During upload the desktop reports the active attempt every 15 seconds until the selected files are given to the project. A reload or tab close may send leaving for that attempt to immediately mark it upload_interrupted. An expired attempt is interrupted after 75 seconds without a report; a late or repeated leaving notice for an attempt that has ended changes nothing. A numbered heartbeat confirms admission and returns upload_inactive (409) when the attempt no longer holds the slot. A report with no query still supports older clients. */
         post: operations["reportVideoCutProject"];
         delete?: never;
         options?: never;
@@ -16606,9 +16626,53 @@ export interface operations {
             422: components["responses"]["ProductError"];
         };
     };
-    deleteVideoCutProjectFile: {
+    cancelVideoCutImport: {
         parameters: {
             query?: never;
+            header: {
+                "X-CSRF-Token": components["parameters"]["CSRFToken"];
+            };
+            path: {
+                projectId: components["parameters"]["VideoCutProjectID"];
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": {
+                    fileIds: string[];
+                };
+            };
+        };
+        responses: {
+            /** @description The remaining project */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["VideoCutProject"];
+                };
+            };
+            /** @description Removing the last file deleted the project */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            400: components["responses"]["ProductError"];
+            403: components["responses"]["ProductError"];
+            404: components["responses"]["ProductError"];
+            409: components["responses"]["ProductError"];
+        };
+    };
+    deleteVideoCutProjectFile: {
+        parameters: {
+            query?: {
+                /** @description When true, remove all currently failed reads in one transaction. The named file must still have readFailed=true (otherwise project_state, 409). The project remains editable even if files is empty. */
+                ignoreAllFailed?: boolean;
+            };
             header: {
                 "X-CSRF-Token": components["parameters"]["CSRFToken"];
             };
@@ -16629,13 +16693,14 @@ export interface operations {
                     "application/json": components["schemas"]["VideoCutProject"];
                 };
             };
-            /** @description It was the last file; the project is deleted */
+            /** @description Removing the last file deleted the project */
             204: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content?: never;
             };
+            400: components["responses"]["ProductError"];
             403: components["responses"]["ProductError"];
             404: components["responses"]["ProductError"];
             409: components["responses"]["ProductError"];

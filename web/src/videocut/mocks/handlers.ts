@@ -61,6 +61,7 @@ export const served = new Set([
   "GET /api/v1/videocut/projects/{projectId}",
   "DELETE /api/v1/videocut/projects/{projectId}",
   "POST /api/v1/videocut/projects/{projectId}/files",
+  "POST /api/v1/videocut/projects/{projectId}/cancel-import",
   // With fileId (#780), and without: the film page's 本机文件 (M7-4, #880).
   "POST /api/v1/videocut/projects/{projectId}/assets",
   "DELETE /api/v1/videocut/projects/{projectId}/files/{fileId}",
@@ -138,6 +139,12 @@ export function videocutHandlers(fake: VenusFake, http: OpenApiHttpHandlers<path
       answer(() => {
         fake.remove(params.projectId);
         return response(204).empty();
+      }),
+    ),
+    http.post("/api/v1/videocut/projects/{projectId}/cancel-import", ({ params, request, response }) =>
+      answer(async () => {
+        const project = fake.cancelImport(params.projectId, (await request.json()).fileIds);
+        return project ? response(200).json(project) : response(204).empty();
       }),
     ),
     http.post("/api/v1/videocut/projects/{projectId}/files", ({ params, request, response }) =>

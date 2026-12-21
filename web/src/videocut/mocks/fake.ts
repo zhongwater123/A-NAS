@@ -550,9 +550,14 @@ export class VenusFake {
       if (this.clock - stored.reportedAt < timeout) continue;
       switch (project.state) {
         case "importing":
-          this.stored.delete(id);
-          continue;
         case "pending": {
+          if (project.state === "importing") {
+            if (!project.files.some((file) => file.read && !file.readFailed)) {
+              this.stored.delete(id);
+              continue;
+            }
+            project.state = "pending";
+          }
           const read = project.files.filter((file) => file.read);
           if (read.length === project.files.length) continue;
           project.files = read;
@@ -705,6 +710,23 @@ export class VenusFake {
     }
     if (landscape + portrait === 0) return;
     project.settings.aspect = portrait > landscape ? "9:16" : "16:9";
+  }
+
+  cancelImport(id: string, fileIds: string[]): VideoCutProject | undefined {
+    const requested = new Set(fileIds);
+    if (!requested.size || requested.size > MAX_FILES || requested.size !== fileIds.length || requested.has(""))
+      throw new FakeError(400, "validation_failed");
+    const stored = this.writable(id);
+    this.inState(stored, "importing", "pending");
+    const { project } = stored;
+    const cancelled = project.files.filter((file) => requested.has(file.id) && (!file.read || file.readFailed));
+    if (!cancelled.length) return project;
+    if (cancelled.length === project.files.length) {
+      this.stored.delete(id);
+      return undefined;
+    }
+    for (const file of cancelled) this.removeFile(id, file.id);
+    return project;
   }
 
   putThumbnail(id: string, fileId: string, jpeg: ArrayBuffer) {

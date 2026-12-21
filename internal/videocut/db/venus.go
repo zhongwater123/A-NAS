@@ -277,7 +277,7 @@ func (c *conn) VenusProjects(ctx context.Context, owner string, limit int, lapse
 			FROM venus_files WHERE NOT added_on_cut AND project_id IN (SELECT id FROM venus_projects WHERE owner_user_id = ?)
 			GROUP BY project_id
 		) c ON c.project_id = p.id
-		WHERE p.owner_user_id = ? AND `+notLapsed+` ORDER BY p.updated_at DESC, p.id LIMIT ?`,
+		WHERE p.owner_user_id = ? AND `+notLapsedJoin+` ORDER BY p.updated_at DESC, p.id LIMIT ?`,
 		owner, owner, sqlitedb.FormatTime(lapsed), limit)
 	if err != nil {
 		return nil, err
@@ -297,9 +297,15 @@ func (c *conn) VenusProjects(ctx context.Context, owner string, limit int, lapse
 	return out, rows.Err()
 }
 
-// notLapsed leaves out an importing project whose last 报到 was at the
-// time given or before: it is dropped, though the sweep has not come yet.
-const notLapsed = "NOT (state = 'importing' AND reported_at <= ?)"
+// Before the sweep, an expired import is already gone unless a file is
+// ready. Keep the same predicate for queries that alias venus_projects p.
+const (
+	liveImport = `(state <> 'importing' OR reported_at > ? OR EXISTS (
+        SELECT 1 FROM venus_files ready WHERE ready.read AND NOT ready.read_failed
+            AND ready.project_id = `
+	notLapsed     = liveImport + "venus_projects.id))"
+	notLapsedJoin = liveImport + "p.id))"
+)
 
 // VenusNames is bounded by MaxVenusProjects. Match numbered suffixes in
 // the domain so truncation and counting use the same character units.
@@ -372,7 +378,7 @@ func (tx *Tx) PutVenusProject(ctx context.Context, row VenusProjectRow, kept, fi
 }
 
 // ReportVenus keeps at as owner's project id's last 报到; ErrNotFound
-// when owner has no such project, or it is importing and its last 报到 was
+// when owner has no such project, or an import with no ready files last reported
 // at lapsed or before: such a one is dropped, and a late 报到 does not
 // bring it back.
 func (c *conn) ReportVenus(ctx context.Context, owner, id string, at, lapsed, uploadCutoff time.Time) error {

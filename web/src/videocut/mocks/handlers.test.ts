@@ -240,6 +240,21 @@ describe("VenusFake behind the stand-ins", () => {
     );
   });
 
+  it("cancels only the requested reads that did not finish in another window", async () => {
+    const { body } = await send("POST", "/projects", {
+      requestKey: "cancel",
+      files: [file("a.mp4", false), file("b.mp4", false)],
+    });
+    const path = `/projects/${body.id}`;
+    const fileIds = body.files.map((entry: { id: string }) => entry.id);
+    await send("POST", path + "/files", { files: [file("a.mp4"), file("c.mp4", false)] });
+    const left = await send("POST", path + "/cancel-import", { fileIds });
+    expect(left).toMatchObject({ status: 200, body: { files: [{ name: "a.mp4", read: true }, { name: "c.mp4" }] } });
+    expect(await send("POST", path + "/cancel-import", { fileIds })).toEqual(left);
+    await send("DELETE", path + "/files/" + fileIds[0]);
+    expect((await send("POST", path + "/cancel-import", { fileIds: [left.body.files[1].id] })).status).toBe(204);
+  });
+
   it("deletes a project when its last file is skipped", async () => {
     const { body } = await send("POST", "/projects", {
       requestKey: "k11",
@@ -827,7 +842,7 @@ describe("VenusFake for the start and prepare pages", () => {
   });
 
   describe("报到", () => {
-    it("drops an importing project two minutes without one, counting POST .../files as one", () => {
+    it("keeps the ready files after two minutes without a report, counting POST .../files as one", () => {
       const fake = stepped();
       const { project } = fake.create("k", [file("a.mp4", false), file("b.mp4", false)]);
       fake.elapse(90);
@@ -838,6 +853,13 @@ describe("VenusFake for the start and prepare pages", () => {
       fake.elapse(119);
       expect(fake.project(project.id).state).toBe("importing");
       fake.elapse(1);
+      expect(fake.project(project.id)).toMatchObject({ state: "pending", files: [{ name: "a.mp4", read: true }] });
+    });
+
+    it("drops a timed-out import without a ready file", () => {
+      const fake = stepped();
+      const { project } = fake.create("k", [file("a.mp4", false), failed("b.mp4")]);
+      fake.elapse(120);
       expect(refused(() => fake.project(project.id))).toMatchObject({ status: 404 });
     });
 

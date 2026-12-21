@@ -236,12 +236,39 @@ func TestVideoCutCenterKeepsToTheContract(t *testing.T) {
 	owner.do(http.MethodPatch, path+"/selection", `{"files":[{"fileId":"`+project.Files[0].ID+`","starred":true}]}`, nil, http.StatusOK)
 	owner.do(http.MethodPost, path+"/files", `{"files":[{"name":"huge.mov","size":4294967297,"modifiedAt":"2026-11-20T08:00:00Z","read":false}]}`, nil, http.StatusUnprocessableEntity)
 	owner.do(http.MethodDelete, path+"/files/"+project.Files[1].ID, "", nil, http.StatusOK)
+
+	// Ignoring every read failure returns an empty, editable project.
+	// Skipping the last usable video still deletes it.
+	var draft domain.VenusProject
+	decode(t, owner.do(http.MethodPost, "/api/v1/videocut/projects", `{"requestKey":"empty-draft","files":[`+failed+`,`+strings.Replace(failed, "b.mov", "c.mov", 1)+`]}`, nil, http.StatusCreated).Body, &draft)
+	draftPath := "/api/v1/videocut/projects/" + draft.ID
+	removePath := draftPath + "/files/" + draft.Files[0].ID
+	decode(t, owner.do(http.MethodDelete, removePath+"?ignoreAllFailed=true", "", nil, http.StatusOK).Body, &draft)
+	if draft.State != domain.VenusPending || draft.Files == nil || len(draft.Files) != 0 || draft.FileCount != 0 {
+		t.Fatalf("after ignoring the last failure: %+v", draft)
+	}
+	decode(t, owner.do(http.MethodPost, draftPath+"/files", `{"files":[`+file("again.mov", true)+`]}`, nil, http.StatusOK).Body, &draft)
+	owner.do(http.MethodDelete, draftPath+"/files/"+draft.Files[0].ID+"?ignoreAllFailed=true", "", nil, http.StatusConflict)
+	owner.do(http.MethodDelete, draftPath+"/files/"+draft.Files[0].ID, "", nil, http.StatusNoContent)
+
+	decode(t, owner.do(http.MethodPost, "/api/v1/videocut/projects", `{"requestKey":"cancel-draft","files":[`+file("a.mov", false)+`,`+file("b.mov", false)+`]}`, nil, http.StatusCreated).Body, &draft)
+	cancelPath := "/api/v1/videocut/projects/" + draft.ID + "/cancel-import"
+	cancel := `{"fileIds":["` + draft.Files[0].ID + `"]}`
+	bob.do(http.MethodPost, cancelPath, cancel, nil, http.StatusNotFound)
+	decode(t, owner.do(http.MethodPost, cancelPath, cancel, nil, http.StatusOK).Body, &draft)
+	if len(draft.Files) != 1 || draft.Files[0].Name != "b.mov" {
+		t.Fatalf("after cancelling one read: %+v", draft)
+	}
+	owner.do(http.MethodPost, cancelPath, cancel, nil, http.StatusOK)
+	owner.do(http.MethodPost, cancelPath, `{"fileIds":["`+draft.Files[0].ID+`"]}`, nil, http.StatusNoContent)
+
 	bob.do(http.MethodGet, path, "", nil, http.StatusNotFound)
 	decode(t, owner.do(http.MethodPost, path+"/generate", `{"requestKey":"g1"}`, nil, http.StatusOK).Body, &project)
 	if project.State != "uploading" || grants.registered == 0 {
 		t.Fatalf("generated %+v, grants %d", project, grants.registered)
 	}
 	firstAttempt := project.UploadAttempt
+	owner.do(http.MethodPost, path+"/cancel-import", `{"fileIds":["`+project.Files[0].ID+`"]}`, nil, http.StatusConflict)
 	generateRegistrations := grants.attempted
 	grants.err = errors.New("the File Broker restarted after generation was admitted")
 	decode(t, owner.do(http.MethodPost, path+"/generate", `{"requestKey":"g1"}`, nil, http.StatusOK).Body, &project)

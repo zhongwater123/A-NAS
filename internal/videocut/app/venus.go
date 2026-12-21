@@ -342,12 +342,10 @@ func (s *Store) VenusProject(ctx context.Context, owner, id string) (domain.Venu
 	return project.answerWithUploadSlot(ctx, s.db)
 }
 
-// lapsed reports whether an importing project went VenusReportTimeout
-// without a 报到: it is dropped, so it is not found from then on, also
-// before the sweep comes for it, and nothing brings it back
-// (docs/specs/venus.md#网页报到; api/paths/videocut.yaml, GET).
-func (s *Store) lapsed(row db.VenusProjectRow) bool {
-	return row.State == string(domain.VenusImporting) && !row.Reported.After(s.reportCutoff())
+// A partially read import is already a recoverable draft. Match db.notLapsed
+// between the last report and the next sweep.
+func (p *venusProject) hasReadyImport() bool {
+	return slices.ContainsFunc(p.files, func(f db.VenusFileRow) bool { return f.Read && !f.ReadFailed })
 }
 
 // liveVenus is readVenus of a project not lapsed: a lapsed one is
@@ -357,7 +355,7 @@ func (s *Store) liveVenus(ctx context.Context, q venusQueryer, owner, id string)
 	if err != nil {
 		return nil, err
 	}
-	if s.lapsed(project.row) {
+	if project.state() == domain.VenusImporting && !project.row.Reported.After(s.reportCutoff()) && !project.hasReadyImport() {
 		return nil, domain.ErrNotFound
 	}
 	return project, nil
@@ -723,19 +721,70 @@ func (p *venusProject) settle() {
 	}
 }
 
-// RemoveVenusFile takes a file out of owner's project id (跳过). Taking
-// out the last one deletes the project, and dropped says so: a project
-// without files is of no use (2026-12-02 user decision).
+// CancelVenusImport acts on the batch the member saw, not on the whole
+// project. Another window may have completed a read, added new files or
+// started generation before the member confirmed.
+func (s *Store) CancelVenusImport(ctx context.Context, owner, id string, fileIDs []string) (domain.VenusProject, bool, error) {
+	if len(fileIDs) == 0 || len(fileIDs) > domain.MaxVenusFiles {
+		return domain.VenusProject{}, false, domain.ErrInvalid
+	}
+	requested := make(map[string]bool, len(fileIDs))
+	for _, fileID := range fileIDs {
+		if fileID == "" || requested[fileID] {
+			return domain.VenusProject{}, false, domain.ErrInvalid
+		}
+		requested[fileID] = true
+	}
+	return s.trimVenusImport(ctx, owner, id, func(tx *db.Tx, project *venusProject) error {
+		before := len(project.files)
+		project.dropFiles(func(f db.VenusFileRow) bool {
+			return requested[f.ID] && (!f.Read || f.ReadFailed)
+		})
+		if len(project.files) == before {
+			return errVenusUnchanged
+		}
+		return dropIfEmpty(ctx, tx, project)
+	})
+}
+
+// RemoveVenusFile takes a file out of owner's project id (跳过). Ignoring
+// the last read failure frees its slot but keeps the draft for 添加素材.
+// Otherwise removing the last file follows the usual deletion rule.
 func (s *Store) RemoveVenusFile(ctx context.Context, owner, id, fileID string) (domain.VenusProject, bool, error) {
+	return s.removeVenusFiles(ctx, owner, id, fileID, false)
+}
+
+// IgnoreVenusReadFailures removes the failed imports together. The file the
+// member saw must still be failed; a retry in another tab may have fixed it.
+func (s *Store) IgnoreVenusReadFailures(ctx context.Context, owner, id, fileID string) (domain.VenusProject, error) {
+	project, _, err := s.removeVenusFiles(ctx, owner, id, fileID, true)
+	return project, err
+}
+
+func (s *Store) removeVenusFiles(ctx context.Context, owner, id, fileID string, ignoreAllFailed bool) (domain.VenusProject, bool, error) {
+	return s.trimVenusImport(ctx, owner, id, func(tx *db.Tx, project *venusProject) error {
+		file, err := project.file(fileID)
+		if err != nil {
+			return err
+		}
+		if ignoreAllFailed && !file.ReadFailed {
+			return domain.ErrProjectState
+		}
+		keepDraft := file.ReadFailed
+		project.dropFiles(func(f db.VenusFileRow) bool { return f.ID == fileID || (ignoreAllFailed && f.ReadFailed) })
+		if keepDraft {
+			return nil
+		}
+		return dropIfEmpty(ctx, tx, project)
+	})
+}
+
+func (s *Store) trimVenusImport(ctx context.Context, owner, id string, trim func(*db.Tx, *venusProject) error) (domain.VenusProject, bool, error) {
 	answer, err := s.changeVenus(ctx, owner, id, false, func(tx *db.Tx, project *venusProject) error {
 		if err := project.in(domain.VenusImporting, domain.VenusPending); err != nil {
 			return err
 		}
-		if _, err := project.file(fileID); err != nil {
-			return err
-		}
-		project.dropFiles(func(file db.VenusFileRow) bool { return file.ID == fileID })
-		return dropIfEmpty(ctx, tx, project)
+		return trim(tx, project)
 	})
 	if errors.Is(err, errVenusDropped) {
 		// Deleted, as by DeleteVenusProject: its imported song goes unless
@@ -1053,8 +1102,8 @@ func (s *Store) DeleteVenusProject(ctx context.Context, owner, id string) error 
 }
 
 // SweepVenus does what two minutes without a 报到 means
-// (docs/specs/venus.md#网页报到): an importing project is dropped, a
-// pending one loses the files not read yet and keeps the rest, or is
+// (docs/specs/venus.md#网页报到): an importing project loses unread files,
+// as a pending one does, unless there is no ready file. The project is
 // dropped when none is left. It also releases expired Venus uploads,
 // puts the song before in place of any imported song found unusable after
 // generating that is still there (replaceUnusableSongs), moves the videos'
@@ -1118,10 +1167,11 @@ func (s *Store) sweepVenus(ctx context.Context, owner, id string, cutoff time.Ti
 			return nil
 		}
 		switch project.state() {
-		case domain.VenusImporting:
-			deleted = true
-			return tx.DeleteVenusProject(ctx, id)
-		case domain.VenusPending:
+		case domain.VenusImporting, domain.VenusPending:
+			if project.state() == domain.VenusImporting && !project.hasReadyImport() {
+				deleted = true
+				return tx.DeleteVenusProject(ctx, id)
+			}
 			if project.allRead() {
 				return nil
 			}

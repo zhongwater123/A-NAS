@@ -51,6 +51,7 @@ func New(store *app.Store, logger *slog.Logger) http.Handler {
 		"GET /projects/{projectID}":                                             h.venusProject,
 		"DELETE /projects/{projectID}":                                          h.deleteVenusProject,
 		"POST /projects/{projectID}/files":                                      h.addVenusFiles,
+		"POST /projects/{projectID}/cancel-import":                              h.cancelVenusImport,
 		"DELETE /projects/{projectID}/files/{fileID}":                           h.removeVenusFile,
 		"GET /projects/{projectID}/files/{fileID}/thumbnail":                    h.venusThumbnail,
 		"PUT /projects/{projectID}/files/{fileID}/thumbnail":                    h.putVenusThumbnail,
