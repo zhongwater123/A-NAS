@@ -252,7 +252,8 @@ describe("file manager", () => {
     }
 
     await waitFor(() => expect(screen.queryByRole("textbox", { name: "新文件夹名称" })).toBeNull());
-    expect(outside ? other : list.parentElement).toHaveFocus();
+    // The list takes the focus back in an effect after the form has gone.
+    await waitFor(() => expect(outside ? other : list.parentElement).toHaveFocus());
     expect(writes).toBe(1);
   });
 
