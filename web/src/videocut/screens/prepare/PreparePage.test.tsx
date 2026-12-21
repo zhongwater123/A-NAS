@@ -57,6 +57,17 @@ vi.mock("../../model/album", () => ({
 
 const modified = Date.parse("2026-11-20T08:00:00Z");
 const video = (name: string) => new File([new Uint8Array(10)], name, { lastModified: modified });
+// listed is a file the server already has read, as VenusFake.create takes it.
+const listed = (name: string, takenAt = "2026-11-02T20:00:00+08:00") => ({
+  name,
+  size: 10,
+  modifiedAt: new Date(modified).toISOString(),
+  read: true,
+  duration: 8,
+  width: 1920,
+  height: 1080,
+  takenAt,
+});
 
 let fake: VenusFake;
 beforeEach(() => {
@@ -92,16 +103,7 @@ async function prepare(names: string[], poll = 30): Promise<Project> {
 function openDraft(names: string[]): Project {
   return fake.create(
     `create:${names.join()}`,
-    names.map((name) => ({
-      name,
-      size: 10,
-      modifiedAt: new Date(modified).toISOString(),
-      read: true,
-      duration: 8,
-      width: 1920,
-      height: 1080,
-      takenAt: "2026-11-02T20:00:00+08:00",
-    })),
+    names.map((name) => listed(name)),
   ).project;
 }
 
@@ -117,18 +119,7 @@ const box = (name: string) => screen.getByRole("checkbox", { name: `勾选 ${nam
 const star = (name: string) => screen.getByRole("button", { name: `星标 ${name}` });
 
 function occupyUploadSlot() {
-  const { project } = fake.create("create:other", [
-    {
-      name: "other.mov",
-      size: 10,
-      modifiedAt: new Date(modified).toISOString(),
-      read: true,
-      duration: 8,
-      width: 1920,
-      height: 1080,
-      takenAt: "2026-11-04T20:00:00+08:00",
-    },
-  ]);
+  const { project } = fake.create("create:other", [listed("other.mov", "2026-11-04T20:00:00+08:00")]);
   fake.generate(project.id, "generate:other");
   return project.id;
 }
@@ -480,11 +471,18 @@ describe("the prepare page's files", () => {
   });
 
   it("adds files up to 200 (添加素材)", async () => {
-    const names = Array.from({ length: 198 }, (_, i) => `${i}.mov`);
-    await prepare(names);
+    // The existing files are already imported, as when reopening a work.
+    const files = Array.from({ length: 198 }, (_, i) => listed(`${i}.mov`));
+    const { project } = fake.create("create:near-limit", files);
+    // Polls as slowly as the page does by default (VideoCutPanel): the
+    // tests' 30 ms keeps 198 files busy on CI.
+    await openWork(project, 5_000);
     picked.files = [video("x.mov"), video("y.mov"), video("z.mov")];
     await userEvent.click(screen.getByRole("button", { name: "+ 添加素材" }));
     expect(await screen.findByText("一个作品最多200段，1段没有加入")).toBeInTheDocument();
+    const saved = fake.project(project.id);
+    expect(saved.fileCount).toBe(200);
+    expect(saved.files.slice(198).map(({ name }) => name)).toEqual(["x.mov", "y.mov"]);
     await waitFor(() => expect(box("y.mov")).toBeChecked());
     expect(screen.queryByRole("checkbox", { name: "勾选 z.mov" })).toBeNull();
   });
