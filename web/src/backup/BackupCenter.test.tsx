@@ -340,7 +340,7 @@ describe("BackupCenter", () => {
     volumes[0] = { ...data, state: "degraded", missingDisks: [{ id: "disk:b" }] };
     render(<BackupCenter userId={owner} isAdmin onOpenStorage={openStorage} />);
     const degraded = await screen.findByRole("note", { name: "快照不是备份" });
-    await waitFor(() => expect(degraded.textContent).toContain("缺一块硬盘"));
+    await waitFor(() => expect(degraded.textContent).toContain("缺少一块硬盘"));
     await user.click(within(degraded).getByRole("button", { name: "更换硬盘" }));
     expect(openStorage).toHaveBeenCalledOnce();
   });
@@ -1510,8 +1510,13 @@ describe("diskCoverage", () => {
     expect(diskCoverage(volume({ state: "degraded" }))).toMatchObject({ safe: false, replace: true });
     expect(diskCoverage(volume({ state: "unavailable", missingDisks: [{ id: "disk:b" }] }))).toMatchObject({
       safe: false,
+      badge: "缺少一块硬盘",
       replace: true,
     });
+    // Without either disk no file has a copy left to count on.
+    const both = diskCoverage(volume({ state: "unavailable", missingDisks: [{ id: "disk:a" }, { id: "disk:b" }] }));
+    expect(both).toMatchObject({ safe: false, badge: "缺少 2 块硬盘", replace: true });
+    expect(both.text).not.toContain("只有一份");
     expect(diskCoverage(volume({ restoring: true }))).toMatchObject({ safe: false, badge: "正在恢复冗余" });
     expect(diskCoverage(volume({ conversion: { state: "running", convertedBytes: 1, totalBytes: 2 } }))).toMatchObject({
       safe: false,

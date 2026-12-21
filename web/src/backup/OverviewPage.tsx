@@ -350,13 +350,23 @@ export function diskCoverage(volume?: Volume | null): DiskCoverage {
     const { loss } = layouts[volume.layout] ?? layouts.single;
     return { safe: false, badge: "尚未防护", text: `数据卷为${label}，${loss}，快照也一起丢失。` };
   }
-  if (volume.state === "degraded" || volume.missingDisks?.length) {
-    return {
-      safe: false,
-      badge: "缺一块硬盘",
-      text: "镜像缺一块硬盘，现在每个文件只有一份，剩下的硬盘再坏就会丢失。",
-      replace: true,
-    };
+  const missing = volume.missingDisks?.length ?? 0;
+  if (volume.state === "degraded" || missing) {
+    // A mirror without either disk keeps no copy at all; the storage
+    // settings count the missing disks the same way.
+    return missing > 1
+      ? {
+          safe: false,
+          badge: `缺少 ${missing} 块硬盘`,
+          text: `镜像缺少 ${missing} 块硬盘，接回或更换之前文件没有第二份。`,
+          replace: true,
+        }
+      : {
+          safe: false,
+          badge: "缺少一块硬盘",
+          text: "镜像缺少一块硬盘，现在每个文件只有一份，剩下的硬盘再坏就会丢失。",
+          replace: true,
+        };
   }
   if (volume.restoring) {
     return { safe: false, badge: "正在恢复冗余", text: "缺盘期间写入的文件正在复制到另一块硬盘，完成前它们只有一份。" };
