@@ -7,11 +7,11 @@ import { listEntries, listSpaces } from "./api";
 import { onRestored } from "./changes";
 import { FileFolder, messageOf } from "./model";
 
-type ListingRevision = { spaceID: string; parentID: string; revision: number };
+type ListingRevision = { spaceID: string; parentID: string; revision: number; canRead: boolean };
 
 // useFileListing follows the open space and folder: the spaces there are,
 // the folder's entries and the data volume, each read again as it changes.
-export function useFileListing() {
+export function useFileListing(keepReceiptTarget = false) {
   const [spaces, setSpaces] = useState<Space[]>([]);
   const [spaceID, setSpaceID] = useState("");
   const [entries, setFolderEntries] = useState<FileEntry[]>([]);
@@ -68,22 +68,31 @@ export function useFileListing() {
   const [previousSpaces, setPreviousSpaces] = useState(spaces);
   if (previousSpaces !== spaces) {
     setPreviousSpaces(spaces);
-    if (!spaces.some((space) => space.id === spaceID)) {
+    if (!keepReceiptTarget && !spaces.some((space) => space.id === spaceID)) {
       setSpaceID(spaces[0]?.id ?? "");
       setTrail([]);
     }
   }
+  const receiptSpaceMissing =
+    keepReceiptTarget && !discoveringSpaces && !spaceError && !spaces.some((space) => space.id === spaceID);
+  const canRead =
+    Boolean(spaceID) && (!keepReceiptTarget || (!discoveringSpaces && !spaceError && !receiptSpaceMissing));
   // Never show the previous folder's entries under the new breadcrumb.
   const [listedFor, setListedFor] = useState<ListingRevision>();
-  if (listedFor?.spaceID !== spaceID || listedFor.parentID !== parentID || listedFor.revision !== revision) {
-    if (listedFor?.spaceID !== spaceID || listedFor.parentID !== parentID) setFolderEntries([]);
-    setListedFor({ spaceID, parentID, revision });
-    setLoading(Boolean(spaceID));
+  if (
+    listedFor?.spaceID !== spaceID ||
+    listedFor.parentID !== parentID ||
+    listedFor.revision !== revision ||
+    listedFor.canRead !== canRead
+  ) {
+    if (listedFor?.spaceID !== spaceID || listedFor.parentID !== parentID || !canRead) setFolderEntries([]);
+    setListedFor({ spaceID, parentID, revision, canRead });
+    setLoading(canRead);
     setListingError("");
     setError("");
   }
   useEffect(() => {
-    if (!spaceID) return;
+    if (!canRead) return;
     const request = new AbortController();
     void listEntries(spaceID, parentID, request.signal)
       .then((items) => {
@@ -99,7 +108,7 @@ export function useFileListing() {
         if (!request.signal.aborted) setLoading(false);
       });
     return () => request.abort();
-  }, [spaceID, parentID, revision]);
+  }, [spaceID, parentID, revision, canRead]);
   // Files uploaded into this space, and those 回收站 or 备份中心 puts back,
   // show up without a manual refresh; one read follows a run of them.
   const arrivedHere = useEffectEvent((spaceId: string) => spaceId === spaceID);
@@ -132,7 +141,8 @@ export function useFileListing() {
     trail,
     setTrail,
     parentID,
-    loading,
+    loading: loading || (keepReceiptTarget && discoveringSpaces),
+    receiptSpaceMissing,
     listingError,
     spaceError,
     discoveringSpaces,
@@ -142,6 +152,6 @@ export function useFileListing() {
     reload,
     refreshVolume,
     // Existing rows can survive a failed reload. They are not a fresh listing.
-    listingFresh: Boolean(spaceID) && !loading && !listingError,
+    listingFresh: canRead && !loading && !listingError,
   };
 }

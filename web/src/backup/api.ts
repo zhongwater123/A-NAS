@@ -51,48 +51,37 @@ export const listSnapshotEntries = async (snapshotId: string, parentId = "", sig
   ).items.sort(compareEntries);
 export const snapshotDownloadURL = (snapshotId: string, entryId: string) =>
   `/api/v1/snapshots/${encodeURIComponent(snapshotId)}/entries/${encodeURIComponent(entryId)}/content`;
-// restoreEntry copies a file or a whole folder into parentId of the
-// snapshot's space. With a replacement, a file of that name goes to the recycle bin
-// and the restored file takes its place.
+// Only history replacement may put the current file of this name in the
+// recycle bin. Ordinary copies use restoreCopy for their own receipts.
 export async function restoreEntry(
   snapshotId: string,
   entryId: string,
   parentId: string,
   name: string,
-  replacement?: { previousFileId: string; spaceId: string },
+  replacement: { previousFileId: string; spaceId: string },
 ) {
   const pending = client.POST("/api/v1/snapshots/{snapshotId}/entries/{entryId}/restore", {
     params: { path: { snapshotId, entryId } },
-    body: replacement ? { parentId, name, replace: true } : { parentId, name },
+    body: { parentId, name, replace: true },
   });
   const restored = await call(pending);
-  if (replacement) {
-    const { status } = (await pending).response;
-    // Both replacement and numbered fallback create a fresh file in the requested folder.
-    if (
-      status !== 201 ||
-      !validateFileEntry(restored) ||
-      restored?.kind !== "file" ||
-      !restored.id ||
-      restored.spaceId !== replacement.spaceId ||
-      (restored.parentId ?? "") !== parentId ||
-      !restored.name ||
-      restored.id === replacement.previousFileId
-    ) {
-      throw new APIError(status, "malformed_response");
-    }
+  const { status } = (await pending).response;
+  // Both replacement and numbered fallback create a fresh file in the requested folder.
+  if (
+    status !== 201 ||
+    !validateFileEntry(restored) ||
+    restored?.kind !== "file" ||
+    !restored.id ||
+    restored.spaceId !== replacement.spaceId ||
+    (restored.parentId ?? "") !== parentId ||
+    !restored.name ||
+    restored.id === replacement.previousFileId
+  ) {
+    throw new APIError(status, "malformed_response");
   }
   announceRestored(restored.spaceId);
-  if (replacement) announceTrashed();
+  announceTrashed();
   return restored;
-}
-// restoreSnapshot copies everything a snapshot holds into a new folder.
-export async function restoreSnapshot(snapshotId: string, parentId: string, name: string) {
-  const folder = await call(
-    client.POST("/api/v1/snapshots/{snapshotId}/restore", { ...snapshot(snapshotId), body: { parentId, name } }),
-  );
-  announceRestored(folder.spaceId);
-  return folder;
 }
 export const listRemovedEntries = (spaceId: string, signal?: AbortSignal) =>
   call(client.GET("/api/v1/spaces/{spaceId}/removed-entries", { ...space(spaceId), signal }));
