@@ -26,6 +26,7 @@ import {
 
 import { APIError } from "../api/client";
 import { readApps } from "../appcenter/api";
+import { useLocalQueryClient } from "../ui/useLocalQueryClient";
 import { applyContainerAction, ContainerAction, ContainerSummary, readContainers } from "./api";
 import { ContainerDetail, DetailTab } from "./ContainerDetail";
 import { ContainerPage } from "./ContainerList";
@@ -45,7 +46,7 @@ import {
   standaloneTitle,
 } from "./model";
 import { ContainerGlyph, Empty, Layer } from "./parts";
-import { type DockerReadWindow, readWhileShown, useDockerQueryClient, useDockerReadWindow } from "./readWindow";
+import { type DockerReadWindow, readWhileShown, useDockerReadWindow } from "./readWindow";
 
 export const containerPollInterval = 5_000;
 
@@ -541,7 +542,7 @@ function actionFailure(error: unknown, action: ContainerAction): string {
 const inventoryKey = ["docker", "inventory"] as const;
 
 function useContainerSnapshot({ shown, canRead }: DockerReadWindow) {
-  const client = useDockerQueryClient();
+  const client = useLocalQueryClient();
   const query = useQuery(
     {
       queryKey: inventoryKey,

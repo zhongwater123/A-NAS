@@ -1,4 +1,4 @@
-import { QueryClient, useQuery } from "@tanstack/react-query";
+import { useQuery } from "@tanstack/react-query";
 import { ChevronRight, Folder, FolderPlus, HardDrive, LoaderCircle, Users, X } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
 
@@ -12,6 +12,7 @@ import { type Job, type Share, saveShare } from "./api";
 import { errorText, leaf } from "./format";
 import palette from "./palette.module.css";
 import { EntryTile } from "./parts";
+import { sharesQueryClient } from "./queries";
 import styles from "./shares.module.css";
 import { useDialogAttempts } from "./useDialogAttempts";
 
@@ -69,15 +70,13 @@ export function SaveDialog({
   onClose: () => void;
   onSaved: (job: Job, place: TransferLocation) => void;
 }) {
-  const [discoveryClient] = useState(() => new QueryClient());
+  const [discoveryClient] = useState(sharesQueryClient);
   const discovery = useQuery(
     {
       queryKey: ["shares", "save-spaces"],
       queryFn: ({ signal }) => listSpaces(signal),
       gcTime: 0,
       networkMode: "always",
-      retry: false,
-      refetchOnWindowFocus: false,
     },
     discoveryClient,
   );
@@ -128,8 +127,6 @@ export function SaveDialog({
       select: foldersOnly,
       gcTime: 0,
       networkMode: "always",
-      retry: false,
-      refetchOnWindowFocus: false,
     },
     discoveryClient,
   );

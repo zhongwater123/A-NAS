@@ -2,11 +2,12 @@ import { isCancelledError, skipToken, useQuery } from "@tanstack/react-query";
 import { CircleAlert, Download, RefreshCw, Search, X } from "lucide-react";
 import { ReactNode, useLayoutEffect, useMemo, useRef, useState } from "react";
 
+import { useLocalQueryClient } from "../ui/useLocalQueryClient";
 import { ContainerLogLine, ContainerSummary, readContainerLogs } from "./api";
 import styles from "./docker.module.css";
 import { formatClock } from "./model";
 import { IconAction } from "./parts";
-import { type DockerReadWindow, readWhileShown, useDockerQueryClient } from "./readWindow";
+import { type DockerReadWindow, readWhileShown } from "./readWindow";
 
 export const logFollowInterval = 3_000;
 const tailOptions = [200, 500];
@@ -25,7 +26,7 @@ export function ContainerLogs({
   const body = useRef<HTMLDivElement>(null);
   // Whether the view sticks to the newest line; scrolling up to read releases it.
   const pinned = useRef(true);
-  const client = useDockerQueryClient();
+  const client = useLocalQueryClient();
   const key = useMemo(() => ["docker", "logs", item.id, tail] as const, [item.id, tail]);
   const confirmedKey = ["docker", "last-logs", item.id] as const;
   const confirmed = useQuery<{ lines: ContainerLogLine[]; at: number }>(

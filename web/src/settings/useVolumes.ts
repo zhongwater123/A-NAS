@@ -1,9 +1,10 @@
 import { QueryCache, QueryClient, useQuery } from "@tanstack/react-query";
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 
 import { APIError, watchSession } from "../api/client";
 import { errorText } from "../api/errorMessages";
 import type { Session, StoragePlan, Volume } from "../api.generated";
+import { usePageVisible } from "../ui/usePageVisible";
 import { readSettingsVolumes } from "./volumeApi";
 
 export interface VolumesView {
@@ -49,18 +50,11 @@ function pollEvery(items?: Volume[]) {
   return conversion === "running" ? 5000 : restoring ? 15_000 : conversion ? 30_000 : false;
 }
 
-function subscribeToVisibility(change: () => void) {
-  document.addEventListener("visibilitychange", change);
-  return () => document.removeEventListener("visibilitychange", change);
-}
-
-const visible = () => !document.hidden;
-
 // Settings shares one volume reading between its overview and storage pages.
 // Polls join a slow read. Manual refresh and a new plan state must take a new
 // reading, even while the first one is pending with no data in the cache.
 export function useVolumes(plan?: Pick<StoragePlan, "id" | "state">, session?: Session, shown = true): VolumesView {
-  const pageVisible = useSyncExternalStore(subscribeToVisibility, visible);
+  const pageVisible = usePageVisible();
   const enabled = shown && pageVisible;
   const [cache] = useState(
     () =>

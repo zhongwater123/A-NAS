@@ -1,7 +1,8 @@
-import { CancelledError, QueryClient } from "@tanstack/react-query";
-import { type RefObject, useCallback, useEffect, useState } from "react";
+import { CancelledError } from "@tanstack/react-query";
+import { type RefObject, useCallback } from "react";
 
 import { watchSession } from "../api/client";
+import { usePageVisible } from "../ui/usePageVisible";
 import { useWindowShown } from "../ui/useWindowShown";
 
 export interface DockerReadWindow {
@@ -11,13 +12,7 @@ export interface DockerReadWindow {
 
 export function useDockerReadWindow(root: RefObject<HTMLDivElement | null>): DockerReadWindow {
   const windowShown = useWindowShown(root);
-  const [pageShown, setPageShown] = useState(() => !document.hidden);
-  useEffect(() => {
-    const read = () => setPageShown(!document.hidden);
-    document.addEventListener("visibilitychange", read);
-    read();
-    return () => document.removeEventListener("visibilitychange", read);
-  }, []);
+  const pageShown = usePageVisible();
 
   // The hook drives lifecycle changes; callbacks can also run before its
   // observer updates React (including on the first mount in a hidden frame).
@@ -26,16 +21,6 @@ export function useDockerReadWindow(root: RefObject<HTMLDivElement | null>): Doc
     return !!element && !document.hidden && !element.closest("[data-window-id]")?.hasAttribute("hidden");
   }, [root]);
   return { shown: windowShown && pageShown, canRead };
-}
-
-// Local to a mounted reader: closing it discards this view's query cache.
-export function useDockerQueryClient() {
-  const [client] = useState(() => new QueryClient({ defaultOptions: { queries: { retry: false, gcTime: 0 } } }));
-  useEffect(() => {
-    client.mount();
-    return () => client.unmount();
-  }, [client]);
-  return client;
 }
 
 export async function readWhileShown<T>(
