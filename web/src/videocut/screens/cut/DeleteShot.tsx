@@ -4,15 +4,14 @@
 // candidate says there is none left to fill with, and from then on 删除 is
 // greyed (PRD A.3, A.5; the user's decision of 12-04).
 
-import { useEditor } from "../../app/editor";
-import { useCandidates } from "../../app/features";
+import { useCandidates, useCutScreen } from "../../app/cut";
 import { ActionButton } from "../../ui/ActionButton";
 import { messages } from "../../ui/messages";
 import { useToast } from "../../ui/Toast";
 import styles from "./cut.module.css";
 
 export function DeleteShot({ workId, slot }: { workId: string; slot: number }) {
-  const editor = useEditor(workId);
+  const { editor } = useCutScreen();
   const candidates = useCandidates(workId, slot);
   const toast = useToast();
   const used = candidates.data?.items.length === 0;

@@ -11,7 +11,7 @@
 
 - **网页**：骨架已有（[#695](https://github.com/zhongwater123/A-NAS/issues/695)）。
   - `screens/start/StartPage.tsx` 与 `screens/prepare/PreparePage.tsx` 只有布局和 `<Slot id="M…">` 占位。
-  - `app/features.ts` 里的 `useLocalImport` 只记文件列表、建项目，不读文件。`read` 固定为 `false`。
+  - `app/features.ts` 里的 `useLocalImport` 只记文件列表、建项目，不读文件（[MVVM 第 6 步](../specs/videocut-web-layers.md)拆掉了 `features.ts`，`useLocalImport` 现在在 `app/start/localImport.ts`）。`read` 固定为 `false`。
   - `useSelection`、`useSettings`、`useGenerate` 已接契约。
   - `useUpload` 只有“上传中断后继续”。
 - **契约**：Venus 的接口都在 `api/paths/videocut.yaml`。下面这些已能覆盖开始页与准备页的大部分：
@@ -51,7 +51,7 @@
   - 浏览器一时读不了文件（`NotReadableError` 一类，如文件正被移动、被别的程序占用、在网盘或网络盘上）时，隔 0.5 秒、2 秒各重读一次，仍不行才算读取失败，原因记到控制台（[#952](https://github.com/zhongwater123/A-NAS/issues/952) P2-13）。mediainfo.js 的分析一次只跑一个（`queued`）：0.3.9 的 `analyzeData` 在已有分析进行中被拒时也会清掉 `isAnalyzing`，并发调用会让两次分析共用解析器、结果残缺，升级或改调用方式时要保留串行。
 - **读首帧**：`<video preload="metadata" muted>` 跳到第 0.1 秒，画到 canvas，存成 JPEG 的 `Blob`。实测 106 段 4K HEVC 约 3 秒读完（[研究](../research/venus-local-import.md)）。
 - **并行与存放**：
-  - 同时读 4 段，读取队列放在 `app/resources.ts` 旁边（`app/localImport.ts`）；
+  - 同时读 4 段，读取队列用 `model/pool.ts` 的并发池（`model/localImport.ts`）；
   - 本机文件、读出的元数据和首帧 `Blob` 是桌面级资源，关剪辑窗口不丢；
   - 每个页面显示时，再由 `Blob` 生成自己的 objectURL。
 - **报给服务端**：每读完一段（或读取失败），用 `POST /projects/{id}/files` 报上这段的元数据。服务端据此算“导入中 → 待生成”，网页不自己判状态。
@@ -118,7 +118,7 @@
   - 相册的 `assets` 表现在只有文件名，原文件的修改时间要新加一列（迁移带 `Down`）；tus 上传时由网页随元数据带上。
   - 按这三项认文件是在省流量和误判之间取舍：两个不同文件三项都相同的概率很低，撞上时成片会用错画面（[规格](../specs/venus-start-prepare.md#边界与失败)）。
 - **Venus 的上传**：
-  - 整条上传由桌面级的“Venus 上传资源”负责（[`app/venusUpload.ts`](../../web/src/videocut/app/venusUpload.ts)，与 `app/localImport.ts` 并列），关剪辑窗口不停：`POST /generate` 成功后，它先去重，再按拍摄时间把勾选且没在相册里的段交给上传队列；每段传完，按上传 id 向相册查到资产 id，再调 `POST /projects/{id}/assets` 交给项目，服务端从这时开始分析这一段。
+  - 整条上传由桌面级的“Venus 上传资源”负责（[`model/venusUpload.ts`](../../web/src/videocut/model/venusUpload.ts)，与 `model/localImport.ts` 并列），关剪辑窗口不停：`POST /generate` 成功后，它先去重，再按拍摄时间把勾选且没在相册里的段交给上传队列；每段传完，按上传 id 向相册查到资产 id，再调 `POST /projects/{id}/assets` 交给项目，服务端从这时开始分析这一段。
   - 相册那一侧（按文件特征查已有资产、上传并拿到资产 id）是资源里的一个接口 `Album`，由 #779 的相册接口实现；那边进 `videocut-center` 之前没有实现，开始生成后上传原地等待，测试用替身。
   - 剪辑窗口里的 `useUpload` 读取上传资源的进度和失败，也发起成员主动选择素材的续传。只把上传队列放到桌面级不够：查资产 id 和交给项目若留在窗口里，关窗后段照常传进相册，却没人交给作品。
   - 当前标签页收到自己发起的开始生成或续传结果后，才接手这次上传。首次发送 tus 请求、断网恢复或返回浏览器缓存页前，先用带轮次号的报到确认名额。第一次续传必须仍对应客户端指定的旧轮次。响应丢失时，用同一 `requestKey` 和相同输入查回该请求的结果。已提交的续传重放也不重新登记规划授权。浏览器缓存的相册上传地址先用 HEAD 查询偏移，地址确认失效后才新建上传。字节传完后也保留该地址，直到相册返回这次上传的处理结果。
@@ -136,7 +136,7 @@
   - 本标签页还有这个作品的上传任务、而且没有因需要成员处理的失败而停下时，上传中断不切页、不出横幅，由上传资源在网络恢复后调 `POST /resume` 接着传（`pageOf` 的 `uploadingHere`，[`lib/pages.ts`](../../web/src/videocut/lib/pages.ts)）；只有拿不到文件或任务已停下时才进准备页（2026-12-04 用户决定：代码按[规格](../specs/venus.md#作品状态机)改）。上传中断不弹横幅：准备页在导入进度行的位置显示“文件在本机，重新选择文件继续”和“选择文件”，本标签页还有部分文件时另有“继续上传”（[`ImportStatus.tsx`](../../web/src/videocut/screens/prepare/ImportStatus.tsx)）；成片页的“上传中断·重新选择文件继续”文案已备好，等生成中态（M5-1）放进去（2026-12-04 PRD v0.5 附录 A.2）。
   - 服务端在上传中断时仍收晚到的带 `fileId` 的 `POST /assets`，记下中断前已传完的段，项目状态等 `POST /resume` 再改。续传重新登记规划授权，有待传文件时再检查上传名额。登记失败或名额还被占用时，原标签页的上传资源稍后重试。
   - Venus 上传资源在网络恢复、看到项目是上传中断时，仍调 `POST /resume`，用于恢复后一时没有段传完的情况。这时不切页，也不出“重新选择文件”的提示。标签页关掉以后才需要重新选择文件。
-- **上传卡住**：上传队列挂起（卷满、卷不可用、断网、会话过期）、成员在传输中心暂停，或相册与作品的请求一直出错重试时，网页继续尝试报到。即使报到成功，连续 5 分钟没有进展也会释放上传名额。作品窗口顶部的横幅说明原因（`useUploadStall`，[`app/features.ts`](../../web/src/videocut/app/features.ts)），恢复后横幅消失（2026-12-04 用户决定）。
+- **上传卡住**：上传队列挂起（卷满、卷不可用、断网、会话过期）、成员在传输中心暂停，或相册与作品的请求一直出错重试时，网页继续尝试报到。即使报到成功，连续 5 分钟没有进展也会释放上传名额。作品窗口顶部的横幅说明原因（`useUploadStall`，[`app/shell/uploads.ts`](../../web/src/videocut/app/shell/uploads.ts)），恢复后横幅消失（2026-12-04 用户决定）。
 
 ## 接口变更
 
@@ -261,5 +261,5 @@
 - 研究：[本机导入要多久](../research/venus-local-import.md)
 - 技术设计：[剪辑中心](videocut-center.md#venus-改版的网页结构)、[配乐](videocut-music.md)
 - ADR：[0019](../adr/0019-resume-uploads-over-tus-with-broker-held-files.md)、[0038](../adr/0038-keep-montage-media-in-the-photo-library.md)、[0041](../adr/0041-edit-venus-films-on-one-timeline-per-project.md)
-- 代码：[`web/src/videocut/app/features.ts`](../../web/src/videocut/app/features.ts)、[`web/src/videocut/app/localImport.ts`](../../web/src/videocut/app/localImport.ts)、[`web/src/videocut/lib/localRead.ts`](../../web/src/videocut/lib/localRead.ts)、[`internal/videocut/app/venus.go`](../../internal/videocut/app/venus.go)、[`web/src/photos/api.ts`](../../web/src/photos/api.ts)、[`web/src/transfers/store.ts`](../../web/src/transfers/store.ts)、[`internal/transfersapi/uploads.go`](../../internal/transfersapi/uploads.go)、[`internal/videocut/protocol/handler.go`](../../internal/videocut/protocol/handler.go)
+- 代码：[`web/src/videocut/app/start/`](../../web/src/videocut/app/start/)、[`web/src/videocut/app/prepare/`](../../web/src/videocut/app/prepare/)、[`web/src/videocut/model/localImport.ts`](../../web/src/videocut/model/localImport.ts)、[`web/src/videocut/lib/localRead.ts`](../../web/src/videocut/lib/localRead.ts)、[`internal/videocut/app/venus.go`](../../internal/videocut/app/venus.go)、[`web/src/photos/api.ts`](../../web/src/photos/api.ts)、[`web/src/transfers/store.ts`](../../web/src/transfers/store.ts)、[`internal/transfersapi/uploads.go`](../../internal/transfersapi/uploads.go)、[`internal/videocut/protocol/handler.go`](../../internal/videocut/protocol/handler.go)
 - Issue：[#709](https://github.com/zhongwater123/A-NAS/issues/709)、[#952](https://github.com/zhongwater123/A-NAS/issues/952)

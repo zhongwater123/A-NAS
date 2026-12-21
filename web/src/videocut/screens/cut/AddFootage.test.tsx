@@ -5,7 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import "../../../test/resizeObserver";
 import { http, server } from "../../../test/server";
-import { footageTiming, localFootageServed } from "../../app/localFootage";
+import { footageTiming, localFootageServed } from "../../app/cut";
 import { VenusFake } from "../../mocks/fake";
 import { videocutHandlers } from "../../mocks/handlers";
 import { messages } from "../../ui/messages";
@@ -18,7 +18,7 @@ const album = vi.hoisted(() => ({
   uploads: [] as { file: File; resolve: (assetId: string) => void; reject: (error: Error) => void }[],
   canceled: [] as File[],
 }));
-vi.mock("../../app/album", () => ({
+vi.mock("../../model/album", () => ({
   photoAlbum: {
     known: async (files: File[]) => files.map(() => undefined),
     upload: (files: File[]) =>

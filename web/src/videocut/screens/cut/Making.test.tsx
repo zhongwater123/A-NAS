@@ -3,9 +3,9 @@ import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { http, server } from "../../../test/server";
-import { venusUpload } from "../../app/venusUpload";
 import { catalog, VenusFake } from "../../mocks/fake";
 import { videocutHandlers } from "../../mocks/handlers";
+import { venusUpload } from "../../model/venusUpload";
 import { messages } from "../../ui/messages";
 import { VideoCutPanel } from "../../VideoCutPanel";
 
@@ -178,7 +178,7 @@ describe("生成中 (M5-1)", () => {
 
   it("says nothing of an upload this tab stopped: the prepare page does, once the server interrupts it", async () => {
     const id = generating("e");
-    const stopped = { [id]: { files: 1, given: 0, missing: 0, failure: "refused", stopped: true } };
+    const stopped = { [id]: { files: 1, given: 0, missing: 0, failure: { message: "refused" }, stopped: true } };
     vi.spyOn(venusUpload, "getSnapshot").mockReturnValue(stopped);
     await open(id);
     await screen.findByRole("progressbar", { name: messages.makingBars.upload });

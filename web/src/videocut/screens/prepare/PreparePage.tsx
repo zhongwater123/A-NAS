@@ -1,6 +1,6 @@
 import type { Project } from "../../api/client";
-import { useGenerate, useNoneHere } from "../../app/features";
-import { useNav } from "../../app/nav";
+import { PrepareScreen, usePrepareScreen } from "../../app/prepare";
+import { useNav } from "../../app/shell";
 import { waitsForUploadSlot } from "../../lib/pages";
 import { ActionButton } from "../../ui/ActionButton";
 import { ExitFullScreen } from "../../ui/ExitFullScreen";
@@ -18,9 +18,16 @@ import { AspectPicker, MusicPicker, StylePicker } from "./Settings";
 // (M3-3) with 添加素材 floating over them (M3-4); 设置 on the right, 360
 // wide, with 开始生成 at its foot (M4).
 export function PreparePage({ work }: { work: Project }) {
+  return (
+    <PrepareScreen work={work}>
+      <Prepare work={work} />
+    </PrepareScreen>
+  );
+}
+
+function Prepare({ work }: { work: Project }) {
   const nav = useNav();
-  const generate = useGenerate(work.id);
-  const noneHere = useNoneHere(work);
+  const { generate, noneHere } = usePrepareScreen();
   const allRead = work.state === "pending" && work.files.every((file) => file.read);
   const chosen = work.files.filter((file) => file.selected).length;
   // Without the files in this tab there is nothing to upload: the top bar

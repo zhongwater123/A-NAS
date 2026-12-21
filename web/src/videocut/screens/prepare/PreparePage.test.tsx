@@ -5,11 +5,11 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { http, server } from "../../../test/server";
 import type { Project } from "../../api/client";
-import { photoAlbum } from "../../app/album";
-import { localImport } from "../../app/localImport";
-import { venusUpload } from "../../app/venusUpload";
 import { VenusFake } from "../../mocks/fake";
 import { videocutHandlers } from "../../mocks/handlers";
+import { photoAlbum } from "../../model/album";
+import { localImport } from "../../model/localImport";
+import { venusUpload } from "../../model/venusUpload";
 import { VideoCutPanel } from "../../VideoCutPanel";
 
 // The browser's reading stands in here: jsdom decodes no video. A file
@@ -45,7 +45,7 @@ vi.mock("../../../lib/pickedFiles", async (actual) => ({
 
 // The photo library stands in for the upload that resume starts: it has
 // none of the files and holds every upload.
-vi.mock("../../app/album", () => ({
+vi.mock("../../model/album", () => ({
   photoAlbum: {
     known: async (files: File[]) => files.map(() => undefined),
     upload: (files: File[]) => files.map(() => new Promise<string>(() => undefined)),

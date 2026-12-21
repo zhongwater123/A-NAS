@@ -3,15 +3,18 @@ import { Tabs } from "radix-ui";
 import { type ReactNode, useEffect, useLayoutEffect, useRef, useState } from "react";
 
 import type { Project } from "../../api/client";
-import { CutProvider, createCutStore, type InspectorTab, select, useCut, useCutStore } from "../../app/cutStore";
-import { useEditor } from "../../app/editor";
-import { useExportFailure } from "../../app/events";
-import { useAssistantLeave, useKeepAssistantWarm, useRefresh, useTimeline } from "../../app/features";
-import { useNav } from "../../app/nav";
-import { useOffline } from "../../app/network";
-import { useFollowSelection, usePlayer } from "../../app/player";
-import { useShortcuts } from "../../app/shortcuts";
-import { useTracking } from "../../app/track";
+import {
+  CutScreen,
+  createCutStore,
+  type InspectorTab,
+  select,
+  useCut,
+  useCutPage,
+  useCutScreen,
+  useShortcuts,
+  useTimeline,
+} from "../../app/cut";
+import { useNav } from "../../app/shell";
 import { type CutMode, cutModeOf, isMaking, statusOf } from "../../lib/pages";
 import { clock, knownLength } from "../../lib/time";
 import { ExitFullScreen } from "../../ui/ExitFullScreen";
@@ -39,29 +42,22 @@ export function CutPage({ work }: { work: Project }) {
   // The page's mode is the project's state, and only the shell writes it.
   useEffect(() => store.set({ mode: cutModeOf(work.state) }), [store, work.state]);
   return (
-    <CutProvider store={store}>
+    <CutScreen workId={work.id} store={store}>
       <Film work={work} />
-    </CutProvider>
+    </CutScreen>
   );
 }
 
 function Film({ work }: { work: Project }) {
   const nav = useNav();
-  const store = useCutStore();
+  const { store, editor, player, offline, refresh } = useCutScreen();
   const mode = useCut((state) => state.mode);
-  const editor = useEditor(work.id);
   const length = useTimeline(work.id, !isMaking(mode)).data?.duration;
-  useFollowSelection(work.id);
-  const player = usePlayer(work.id);
-  useExportFailure(work);
-  // The page's events (PRD 3.6): entering, leaving, the time it shows, exports.
-  useTracking(work);
-  // The assistant's conversation of this opening goes with the page (决策 9).
-  useAssistantLeave(work.id);
-  // The assistant's model kept running while the made film is shown.
-  useKeepAssistantWarm(work.id, !isMaking(mode));
-  const offline = useOffline(work.id);
-  const { refresh } = useRefresh(work.id);
+  // What the page does once while it shows: the playhead follows the
+  // selection, a failed export is told, the page's events (PRD 3.6) are
+  // kept, the assistant's conversation goes with the page (决策 9) and its
+  // model is kept running while the made film is shown.
+  useCutPage(work);
   const [inspectorOpen, setInspectorOpen] = useState(false);
   const status = statusOf(mode);
   const label = status && messages.status[status];
@@ -73,7 +69,7 @@ function Film({ work }: { work: Project }) {
 
   // Ctrl+Z (⌘Z) undoes, Ctrl+Shift+Z and Ctrl+Y redo, saying so when there
   // is nothing to (M6-5); the space bar plays and pauses, and Esc takes the
-  // selection away, as a press on the shot track's blank does (app/shortcuts.ts).
+  // selection away, as a press on the shot track's blank does (app/cut/shortcuts.ts).
   // While the film is being made, or failed, there is no player and no
   // shot track, and nothing to undo: the keys are left to the page.
   const page = useRef<HTMLDivElement>(null);
@@ -118,7 +114,7 @@ function Film({ work }: { work: Project }) {
           {made && length !== undefined && (
             <span className={`${styles.filmLength} ${styles.wideOnly}`}>{messages.topBarLength(clock(length))}</span>
           )}
-          <UndoButton workId={work.id} />
+          <UndoButton />
           {label && <span className={styles.status}>{label}</span>}
           <span className={styles.spacer} />
           <ExitFullScreen />
@@ -164,7 +160,7 @@ function ExportLine({ percent }: { percent: number }) {
 
 // OfflineLine says the network is down, under the top bar, once for the
 // page (PRD A.2 网络中断, made film): the preview does not say each shot
-// failed meanwhile (app/player.ts). Its 重试 is the top bar's 刷新 (useRefresh).
+// failed meanwhile (app/cut/player.ts). Its 重试 is the top bar's 刷新 (useRefresh).
 function OfflineLine({ refresh }: { refresh: () => void }) {
   return (
     <div className={styles.offline} role="status">
@@ -199,7 +195,7 @@ const shownTab = (tab: InspectorTab, selected: number | null): InspectorTab =>
 // and its tabs cannot be clicked (M9-2): what it shows stays, read only.
 function Inspector({ mode, work, close }: { mode: CutMode; work: Project; close: () => void }) {
   const { id: workId, tag } = work;
-  const store = useCutStore();
+  const { store } = useCutScreen();
   const selected = useCut((state) => state.selectedSlot);
   const shown = useCut((state) => shownTab(state.inspectorTab, state.selectedSlot));
   // When the selection goes (a ×, Esc, an export) and takes the focused
@@ -327,7 +323,7 @@ function Processing() {
 // and more the open state shows nothing. While the film exports both icons
 // are greyed and cannot be clicked (M9-2).
 function Rail({ mode, open, setOpen }: { mode: CutMode; open: boolean; setOpen: (open: boolean) => void }) {
-  const store = useCutStore();
+  const { store } = useCutScreen();
   const toast = useToast();
   const selected = useCut((state) => state.selectedSlot);
   const shown = useCut((state) => shownTab(state.inspectorTab, state.selectedSlot));

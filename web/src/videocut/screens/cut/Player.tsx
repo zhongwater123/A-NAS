@@ -1,27 +1,26 @@
 // 播放器 (M6-1): the picture as large as the room left allows, the shot
 // playing under it, and the transport row. Playing the film is the page's
-// player's (app/player.ts); this renders the song and the pictures it
+// player's (app/cut/player.ts); this renders the song and the pictures it
 // plays, and the buttons. The picture's frame is 16:9 whatever the work's
 // aspect (the user's decision of 12-03, as the prototype draws it); a 9:16
 // film shows inside it.
 import { Maximize, Pause, Play } from "lucide-react";
 import { type ReactNode, type RefObject, useRef, useSyncExternalStore } from "react";
 
-import { useCut } from "../../app/cutStore";
-import { useTimeline } from "../../app/features";
-import { partName } from "../../app/parts";
-import { shotAt, usePlayer, usePlayerMedia, usePlayerView } from "../../app/player";
+import { useCut, useCutScreen, usePlayerMedia, usePlayerView, useTimeline } from "../../app/cut";
+import { shotAt } from "../../lib/shots";
 import { clock, timecode } from "../../lib/time";
 import { messages } from "../../ui/messages";
 import venus from "../../ui/venus.module.css";
 import layout from "../layout.module.css";
+import { partName } from "./partName";
 import styles from "./player.module.css";
 
 export function Player({ workId, aspect }: { workId: string; aspect: string }) {
   const screen = useRef<HTMLDivElement>(null);
   const { audio, pictures, still } = usePlayerMedia(workId);
   const view = usePlayerView();
-  const { toggle, retryPicture } = usePlayer(workId);
+  const { toggle, retryPicture } = useCutScreen().player;
   const length = useTimeline(workId, false).data?.duration ?? 0;
   return (
     <section className={styles.player} aria-label={messages.player}>
