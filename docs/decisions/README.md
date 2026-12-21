@@ -95,6 +95,7 @@
 
 - [2026-11-27：墨水屏第一批怎么接入 A-NAS](2026-11-27-eink-screens-first-batch.md)（pending）
 - [2026-11-30：墨水屏第二批的默认值](2026-11-30-eink-screens-second-batch.md)（pending）
+- [2026-12-11：墨水屏访客模式怎么打开、印哪个 Wi-Fi](2026-12-11-eink-visitor-mode.md)
 
 ### 网页搜索
 
