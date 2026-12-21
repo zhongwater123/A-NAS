@@ -99,10 +99,21 @@ func (s *Service) StartViewing(ctx context.Context, actor User, ownerUserID, pas
 		GrantedAt: now, ExpiresAt: now.Add(ViewingDuration),
 	}
 	ctx = started(ctx)
-	if _, err := s.store.db.ExecContext(ctx, `INSERT INTO viewing_grants
-(id, admin_user_id, space_id, owner_user_id, reason, granted_at, expires_at, scope) VALUES(?,?,?,?,?,?,?,?)`,
-		grant.ID, actor.ID, spaceID, ownerID, reason, formatTime(now), formatTime(grant.ExpiresAt), ViewingScopeSpace); err != nil {
+	// The check above answers early; this one decides. Two submissions at
+	// once both pass the first, and only one grant may be made.
+	inserted, err := s.store.db.ExecContext(ctx, `INSERT INTO viewing_grants
+(id, admin_user_id, space_id, owner_user_id, reason, granted_at, expires_at, scope) SELECT ?,?,?,?,?,?,?,?
+WHERE NOT EXISTS (SELECT 1 FROM viewing_grants
+WHERE admin_user_id = ? AND space_id = ? AND scope = ? AND ended_at IS NULL AND expires_at > ?)`,
+		grant.ID, actor.ID, spaceID, ownerID, reason, formatTime(now), formatTime(grant.ExpiresAt), ViewingScopeSpace,
+		actor.ID, spaceID, ViewingScopeSpace, formatTime(now))
+	if err != nil {
 		return ViewingGrant{}, err
+	}
+	if n, err := inserted.RowsAffected(); err != nil {
+		return ViewingGrant{}, err
+	} else if n == 0 {
+		return ViewingGrant{}, ErrViewingActive
 	}
 	if err := provisioner.GrantViewing(ctx, ViewingRequest{
 		ID: grant.ID, SpaceID: spaceID, AdminUsername: actor.Username, AdminUID: uid, ExpiresAt: grant.ExpiresAt,
@@ -137,15 +148,6 @@ func (s *Service) StartLibraryViewing(ctx context.Context, actor User, ownerUser
 		return ViewingGrant{}, err
 	}
 	now := s.now().UTC()
-	var active int
-	if err := s.store.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM viewing_grants
-WHERE admin_user_id = ? AND owner_user_id = ? AND scope = ? AND ended_at IS NULL AND expires_at > ?`,
-		actor.ID, ownerUserID, ViewingScopeLibrary, formatTime(now)).Scan(&active); err != nil {
-		return ViewingGrant{}, err
-	}
-	if active > 0 {
-		return ViewingGrant{}, ErrViewingActive
-	}
 	grant := ViewingGrant{
 		ID: s.randomID("viewing"), Scope: ViewingScopeLibrary, SpaceID: spaceID, OwnerUserID: ownerUserID, Reason: reason,
 		GrantedAt: now, ExpiresAt: now.Add(ViewingDuration),
@@ -157,10 +159,21 @@ WHERE admin_user_id = ? AND owner_user_id = ? AND scope = ? AND ended_at IS NULL
 		return ViewingGrant{}, err
 	}
 	defer func() { _ = tx.Rollback() }()
-	if _, err := tx.ExecContext(ctx, `INSERT INTO viewing_grants
-(id, admin_user_id, space_id, owner_user_id, reason, granted_at, expires_at, scope) VALUES(?,?,?,?,?,?,?,?)`,
-		grant.ID, actor.ID, spaceID, ownerUserID, reason, formatTime(now), formatTime(grant.ExpiresAt), ViewingScopeLibrary); err != nil {
+	// One statement checks for an active grant and makes this one, so that
+	// two submissions at once make only one.
+	inserted, err := tx.ExecContext(ctx, `INSERT INTO viewing_grants
+(id, admin_user_id, space_id, owner_user_id, reason, granted_at, expires_at, scope) SELECT ?,?,?,?,?,?,?,?
+WHERE NOT EXISTS (SELECT 1 FROM viewing_grants
+WHERE admin_user_id = ? AND owner_user_id = ? AND scope = ? AND ended_at IS NULL AND expires_at > ?)`,
+		grant.ID, actor.ID, spaceID, ownerUserID, reason, formatTime(now), formatTime(grant.ExpiresAt), ViewingScopeLibrary,
+		actor.ID, ownerUserID, ViewingScopeLibrary, formatTime(now))
+	if err != nil {
 		return ViewingGrant{}, err
+	}
+	if n, err := inserted.RowsAffected(); err != nil {
+		return ViewingGrant{}, err
+	} else if n == 0 {
+		return ViewingGrant{}, ErrViewingActive
 	}
 	detail := encodeDetail(reason, &grant.ExpiresAt)
 	if err := s.recordViewingStarted(ctx, tx, actor, ownerUserID, NotificationAdminLibraryViewing, "photos.viewing_started", "user", ownerUserID, detail); err != nil {
