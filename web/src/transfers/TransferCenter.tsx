@@ -27,7 +27,7 @@ import {
   WifiOff,
   X,
 } from "lucide-react";
-import { type ReactNode, useEffect, useId, useMemo, useRef, useState } from "react";
+import { type ReactNode, useEffect, useId, useMemo, useRef, useState, useSyncExternalStore } from "react";
 
 import { formatBytes, formatRate } from "../lib/bytes";
 import { isAudioFile, isPreviewableImage, isVideoFile } from "../lib/fileTypes";
@@ -199,7 +199,9 @@ export function TransferCenter({
               <button
                 type="button"
                 className={`${styles.tcButton} ${notices.tcButton}`}
-                disabled={Boolean(clearBlocked)}
+                disabled={
+                  Boolean(clearBlocked) || Boolean(snapshot.dismissals?.size) || snapshot.historyClear === "pending"
+                }
                 aria-describedby={clearBlocked ? historyHintID : undefined}
                 onClick={() => void transferStore.clearFinished()}
               >
@@ -211,6 +213,36 @@ export function TransferCenter({
         </header>
 
         <div className={styles.tcScroll}>
+          {view === "history" &&
+            [...(snapshot.dismissals?.values() ?? [])].map((attempt) => (
+              <div key={attempt.id} role="status">
+                <span>
+                  {attempt.name}：
+                  {attempt.state === "pending"
+                    ? "正在清除…"
+                    : attempt.state === "checking"
+                      ? "正在核对…"
+                      : attempt.state === "observed"
+                        ? "记录仍在，清除结果未确认。"
+                        : "清除结果未确认。"}
+                </span>
+                {(attempt.state === "unknown" || attempt.state === "observed") && (
+                  <button
+                    type="button"
+                    aria-label={`核对单条清除结果：${attempt.name}`}
+                    onClick={() => void transferStore.checkDismissal(attempt.id)}
+                  >
+                    核对单条清除结果
+                  </button>
+                )}
+              </div>
+            ))}
+          {view === "history" && snapshot.historyClear === "unknown" && (
+            <p role="status">无法确认清除记录的结果。已尝试刷新记录，没有重发清除请求。</p>
+          )}
+          {view === "history" && snapshot.historyClear === "confirmed_stale" && (
+            <p role="status">清除已确认，暂时无法刷新传输记录。</p>
+          )}
           {view !== "history" && snapshot.holds.map((hold) => <HoldBanner key={hold} hold={hold} />)}
           {view !== "history" && view !== "downloads" && leftBehind.length > 0 && (
             <LeftBehind offers={leftBehind} onResult={setNotice} />
@@ -703,6 +735,11 @@ function RowDetail({ item }: { item: TransferItem }) {
 }
 
 function RowActions({ item }: { item: TransferItem }) {
+  const dismissal = useSyncExternalStore(transferStore.subscribe, () => {
+    const id = item.local?.transferId ?? item.server?.id;
+    return id ? transferStore.getSnapshot().dismissals?.get(id)?.state : undefined;
+  });
+  if (dismissal && !isCurrent(item)) return null;
   const local = item.local;
   if (item.external)
     return item.status !== "running" ? (
