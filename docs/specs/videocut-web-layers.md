@@ -218,7 +218,7 @@ app/
 - **重画**：对象一变，取它的组件就重画。今天的 `CutPage` 已经订阅 `useEditor`、`usePlayer`、`useOffline`、`useRefresh`，它一重画整页都重画，所以成片页多出来的只有助手发送中这一处；准备页多了勾选与设置保存中的重画。成员看到的不变。
 - **`cutStore`、`network`、`track` 放 `cut/`**：简报把它们列进外壳，但只有成片页用：页面状态只在成片页建，网络中断只有成片页说，埋点只记成片页。放进外壳等于让另两屏也能取，屏幕的边界就虚了。几屏都用的 `useGenerate`（准备页开始生成、成片页生成失败时重试）、`useCatalog`、`useFeedback`、`useUploadingHere` 在外壳。
 
-**边界**：`screens/<页>/**`（测试也算）只从 `app/<页>` 与 `app/shell` 取 `app/` 的东西，两者都只经 `index.ts`：不引用别的屏幕的 ViewModel，也不引用屏幕文件夹里的部件文件。根上的 View 文件（`VideoCutPanel.tsx` 等）只从 `app/shell` 取。`app/` 内部：`shell/` 不引用任何屏幕，屏幕之间不互相引用。检查见“依赖规则”。
+**边界**：`screens/<页>/**`（测试也算）只从 `app/<页>` 与 `app/shell` 取 `app/` 的东西，两者都只经 `index.ts`：不引用别的屏幕的 ViewModel，也不引用屏幕文件夹里的部件文件。根上的 View 文件（`VideoCutPanel.tsx` 等）只从 `app/shell` 取。这条对桌面上的 `VideoCutNotices` 也不破例，代价是打包：它经 `app/shell/index.ts` 牵进上传、相册与本机导入的模块，打包按引用关系分块，这些模块和窗口共用一块，桌面一加载提示就随之下载。2026-12-21 构建 `3f6e5d491` 实测，提示依赖的共用块从约 20 KB 变成约 58 KB（未压缩），只去掉 `model/` 里加载时运行的代码不能减小它，绕过 `index.ts` 直接引用 `app/shell/notices` 能（#1273 评审）。用户定：守住只经 `index.ts` 的规则，接受这几十 KB（局域网访问，文件名带内容指纹、可长期缓存）；桌面提示变多或这一块明显变大时，给桌面开一个 `app/desk` 入口，不给单个文件开例外。`app/` 内部：`shell/` 不引用任何屏幕，屏幕之间不互相引用。检查见“依赖规则”。
 
 ### 依赖规则（Oxlint）
 
