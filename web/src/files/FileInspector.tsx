@@ -15,6 +15,7 @@ import { FileIcon } from "./FileIcon";
 import styles from "./files.module.css";
 import { FileBrowserItem, formatFileDate, othersSpace } from "./model";
 import { fileVisualURL } from "./preview";
+import type { TextPreview } from "./useTextPreview";
 
 // FileInspector is the details pane: a preview of the selected item and
 // what it is, or how many items are selected.
@@ -34,7 +35,7 @@ export function FileInspector({
   // The folder the item is in.
   location: string;
   viewing: boolean;
-  textPreview?: { content?: string; error?: string };
+  textPreview?: TextPreview;
   // The item's picture could not be loaded; it shows its icon instead.
   previewFailed: boolean;
   onPreviewFailed: () => void;
@@ -132,7 +133,7 @@ function InspectorPreview({
   onView,
 }: {
   item: FileBrowserItem;
-  textPreview?: { content?: string; error?: string };
+  textPreview?: TextPreview;
   failed: boolean;
   onFailed: () => void;
   onView: (entry: FileEntry) => void;
@@ -158,7 +159,19 @@ function InspectorPreview({
     return textPreview?.content !== undefined ? (
       <pre>{textPreview.content}</pre>
     ) : textPreview?.error ? (
-      <span className={styles.filePreviewMessage}>{textPreview.error}</span>
+      <div className={styles.filePreviewMessage}>
+        <span role="status">{textPreview.error}</span>
+        {(textPreview.retry || textPreview.retrying) && (
+          <button
+            type="button"
+            className={styles.fileInspectorAction}
+            aria-disabled={textPreview.retrying}
+            onClick={textPreview.retry}
+          >
+            重试文本预览
+          </button>
+        )}
+      </div>
     ) : (
       <span className="loader" />
     );

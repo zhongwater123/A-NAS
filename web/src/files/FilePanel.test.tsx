@@ -407,6 +407,45 @@ describe("file manager", () => {
     expect(screen.getByRole("heading", { name: "笔记.txt" })).toBeTruthy();
   });
 
+  it("retries only the selected text preview on explicit request", async () => {
+    const file = entry("A.txt", { spaceId: ownSpace.id });
+    let reads = 0;
+    let finishRetry!: () => void;
+    const heldRetry = new Promise<void>((resolve) => {
+      finishRetry = resolve;
+    });
+    serve({ spaces: [ownSpace], entries: [file] });
+    server.use(
+      http.get("/api/v1/files/{fileId}/content", async ({ response }) => {
+        reads++;
+        if (reads === 1) return response.untyped(new HttpResponse(null, { status: 503 }));
+        if (reads === 2) {
+          await heldRetry;
+          return response.untyped(new HttpResponse(null, { status: 503 }));
+        }
+        return response.untyped(HttpResponse.text("恢复后的文本"));
+      }),
+    );
+    const user = userEvent.setup();
+    renderFiles();
+    const a = await screen.findByRole("row", { name: /A\.txt/ });
+    await user.click(a);
+    const inspector = within(screen.getByRole("complementary", { name: "详细信息" }));
+    const retry = await inspector.findByRole("button", { name: "重试文本预览" });
+    expect(reads).toBe(1);
+    retry.focus();
+    await user.keyboard("{Enter}");
+    await waitFor(() => expect(retry).toHaveAttribute("aria-disabled", "true"));
+    expect(document.activeElement).toBe(retry);
+    finishRetry();
+    await waitFor(() => expect(retry).not.toHaveAttribute("aria-disabled", "true"));
+    expect(document.activeElement).toBe(retry);
+    await user.keyboard("{Enter}");
+    expect(a).toHaveAttribute("aria-selected", "true");
+    expect(await inspector.findByText("恢复后的文本")).toBeVisible();
+    expect(reads).toBe(3);
+  });
+
   it("uses the remaining selected file for preview, history and the rename dialog", async () => {
     const first = entry("A.txt", { spaceId: ownSpace.id });
     const anchor = entry("B.txt", { spaceId: ownSpace.id });
