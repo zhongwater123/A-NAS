@@ -2,6 +2,7 @@ package httpapi
 
 import (
 	"crypto/subtle"
+	"errors"
 	"fmt"
 	"net/http"
 	"slices"
@@ -260,9 +261,16 @@ func (h *productHandler) guard(route apiroute.Route) http.HandlerFunc {
 			httpjson.WriteError(w, http.StatusServiceUnavailable, "accounts_unavailable", "account service is unavailable")
 			return
 		}
-		session, token, ok := h.clientSession(r)
-		if !ok {
+		session, token, err := h.clientSession(r)
+		if errors.Is(err, accounts.ErrSessionNotFound) {
 			httpjson.WriteError(w, http.StatusUnauthorized, "authentication_required", "authentication is required")
+			return
+		}
+		if err != nil {
+			// The web client signs out on any 401; a session it cannot read
+			// now may still be valid.
+			h.Logger.ErrorContext(r.Context(), "session lookup failed", "error", err)
+			httpjson.WriteError(w, http.StatusServiceUnavailable, "accounts_unavailable", "account service is unavailable")
 			return
 		}
 		if session.User.MustChangePassword && !allowedDuringPasswordChange(r) {

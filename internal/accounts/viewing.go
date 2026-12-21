@@ -395,6 +395,9 @@ func (s *Service) ChangePassword(ctx context.Context, actor User, currentPasswor
 	var mustChange bool
 	err := s.store.db.QueryRowContext(ctx, `SELECT u.password_hash, u.must_change_password, s.id FROM users u
 JOIN spaces s ON s.owner_user_id = u.id AND s.kind = 'private' WHERE u.id = ?`, actor.ID).Scan(&encodedHash, &mustChange, &privateSpaceID)
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return fmt.Errorf("read the password: %w", err)
+	}
 	if err != nil || encodedHash == "" {
 		return ErrInvalidCredentials
 	}

@@ -54,9 +54,10 @@ func checkedProduct(t *testing.T, dependencies httpapi.ProductDependencies) http
 // unless the answer says there is no such operation (404 not_found or 405
 // method_not_allowed); responses always, with any status the operation does not declare failing,
 // and requests when the server accepted them. The guard's answers for a
-// missing session, CSRF token, new password or administrator are the same
-// for every operation and documented by its security and the CSRFToken
-// parameter, so they are not looked up per operation. WebSocket upgrades
+// missing session, CSRF token, new password or administrator, and for a
+// session the account service cannot read, are the same for every operation
+// and documented by its security and the CSRFToken parameter, so they are
+// not looked up per operation. WebSocket upgrades
 // pass through unchecked. The answer is judged by openapitest.Response, as in
 // openapitest.Check, which records it for TestMain.
 func contractChecked(t *testing.T, next http.Handler) http.Handler {
@@ -150,6 +151,9 @@ func guardAnswer(recorder *httptest.ResponseRecorder) bool {
 	case status == http.StatusForbidden && code == "forbidden" && (body.Error.Message == httpapi.AgentBrowserRefused || body.Error.Message == httpapi.AgentHostRefused):
 		return true
 	case status == http.StatusTooManyRequests && code == "too_many_attempts":
+		return true
+	// A session the account service cannot read now: not a sign-out.
+	case status == http.StatusServiceUnavailable && code == "accounts_unavailable":
 		return true
 	}
 	return false

@@ -2,6 +2,7 @@ package accounts
 
 import (
 	"context"
+	"errors"
 	"sync"
 	"time"
 )
@@ -63,8 +64,12 @@ func (s *Service) RememberedSessions(ctx context.Context) []Session {
 	var sessions []Session
 	for _, token := range s.sessions.tokens() {
 		session, err := s.ResolveSession(ctx, token)
-		if err != nil {
+		if errors.Is(err, ErrSessionNotFound) {
 			s.sessions.forgetToken(token)
+			continue
+		}
+		if err != nil {
+			// The session may well be valid: try it again next time.
 			continue
 		}
 		if session.User.MustChangePassword {
