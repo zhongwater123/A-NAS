@@ -1,4 +1,4 @@
-import { call, client } from "../api/client";
+import { APIError, call, client } from "../api/client";
 import type { MusicSources, MusicStatus, MusicTrack } from "../api.generated";
 
 export type {
@@ -29,12 +29,23 @@ export const streamURL = (trackId: string, start = 0) =>
 export const coverURL = (coverId: string, size: "small" | "large" = "small") =>
   `/api/v1/music/covers/${id(coverId)}?size=${size}`;
 
-export const listSources = (signal?: AbortSignal) => call(client.GET("/api/v1/music/sources", { signal }));
+async function checkedSources(result: { data?: MusicSources; error?: unknown; response: Response }) {
+  if (result.response.ok) {
+    const { validateMusicSources } = await import("../music-sources.validators.generated");
+    if (result.response.status !== 200 || !validateMusicSources(result.data)) {
+      throw new APIError(result.response.status, "malformed_response");
+    }
+  }
+  return result;
+}
+
+export const listSources = (signal?: AbortSignal) =>
+  call(client.GET("/api/v1/music/sources", { signal }).then(checkedSources));
 export const setSources = (
   custom: boolean,
   items: Array<{ spaceId: string; folderId?: string }>,
   signal?: AbortSignal,
-) => call(client.PUT("/api/v1/music/sources", { body: { custom, items }, signal }));
+) => call(client.PUT("/api/v1/music/sources", { body: { custom, items }, signal }).then(checkedSources));
 
 export const listFavorites = async (signal?: AbortSignal) =>
   (await call(client.GET("/api/v1/music/favorites", { signal }))).items;

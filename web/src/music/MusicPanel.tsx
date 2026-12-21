@@ -119,6 +119,14 @@ const placeKey = (place: Place) => {
   }
 };
 
+// Settings identity describes the draft; catalog reads use space and path.
+function sameCatalogScopes(previous: MusicSources, next: MusicSources): boolean {
+  const key = ({ spaceId, path }: MusicSources["items"][number]) => JSON.stringify([spaceId, path]);
+  const before = new Set(previous.items.map(key));
+  const after = new Set(next.items.map(key));
+  return before.size === after.size && [...before].every((scope) => after.has(scope));
+}
+
 function messageOf(error: unknown): string {
   return errorText(error, "music");
 }
@@ -152,7 +160,10 @@ type RecentRecovery = {
 
 function MemberMusicPanel({ userId, onOpenFiles }: Props) {
   const [stillSignedIn] = useState(watchSession);
-  const [library, setLibrary] = useState<MusicLibrary>();
+  const [{ library, observedSourceVersion }, setCatalogueView] = useState<{
+    library?: MusicLibrary;
+    observedSourceVersion?: number;
+  }>({});
   const [status, setStatus] = useState<MusicStatus>();
   const [loadFailure, setLoadFailure] = useState("");
   const [loadAttempt, setLoadAttempt] = useState(0);
@@ -238,7 +249,7 @@ function MemberMusicPanel({ userId, onOpenFiles }: Props) {
     void readTracks(signal).then(
       (tracks) => {
         if (signal.aborted || !sessionActive()) return;
-        setLibrary(tracks);
+        setCatalogueView({ library: tracks });
         startScan();
       },
       (caught: unknown) => {
@@ -299,7 +310,9 @@ function MemberMusicPanel({ userId, onOpenFiles }: Props) {
   // A slow partial read can finish across several status polls. Switch
   // to a separate, manually retryable read for the final version.
   // SetSources advances the library version even when the scan fails.
-  const sourcePending = previousSourceVersion !== undefined && !!library && library.version <= previousSourceVersion;
+  const sourcePending =
+    observedSourceVersion !== undefined ||
+    (previousSourceVersion !== undefined && !!library && library.version <= previousSourceVersion);
   const outdated = sourcePending || (!!status && !!library && status.version > library.version);
   const catalog = useQuery(
     {
@@ -309,6 +322,7 @@ function MemberMusicPanel({ userId, onOpenFiles }: Props) {
         userId,
         sourceRevision,
         previousSourceVersion,
+        observedSourceVersion,
         shown,
         scanning ? "partial" : status?.version,
       ],
@@ -326,7 +340,18 @@ function MemberMusicPanel({ userId, onOpenFiles }: Props) {
           scope === catalogScope.current &&
           (!status || scanning || next.version >= status.version)
         ) {
-          setLibrary((current) => (current && current.version >= next.version ? current : next));
+          setCatalogueView((current) => {
+            const floor = current.observedSourceVersion;
+            if (floor !== observedSourceVersion) return current;
+            if (floor !== undefined && next.version < floor) return current;
+            if (
+              current.library &&
+              (current.library.version > next.version ||
+                (current.library.version === next.version && floor === undefined))
+            )
+              return current;
+            return { library: next };
+          });
         }
         return next.version;
       },
@@ -677,12 +702,37 @@ function MemberMusicPanel({ userId, onOpenFiles }: Props) {
     if (!sessionActive() || requestedIn !== catalogScope.current) return;
     catalogScope.current += 1;
     setSourceRevision((current) => current + 1);
+    setCatalogueView((current) => ({ library: current.library }));
     setPreviousSourceVersion(library?.version);
     setStatus(undefined);
     setSourcesState(() => saved);
     setSourcesOpen(false);
     setHistory([{ kind: "songs" }]);
     rescan();
+  };
+
+  const observeSources = async () => {
+    const signal = writeSignal();
+    const scope = catalogScope.current;
+    const filter = { queryKey: sourcesRead.queryKey, exact: true } as const;
+    const owner = client.getQueryCache().find<MusicSources>(filter);
+    if (!owner || !signal || !sources || !library) return;
+    const result = await owner.fetch(undefined, { cancelRefetch: false });
+    if (writeSignal() !== signal || scope !== catalogScope.current || owner !== client.getQueryCache().find(filter)) {
+      return;
+    }
+    if (!sameCatalogScopes(sources, result)) {
+      catalogScope.current += 1;
+      setSourceRevision((current) => current + 1);
+      setPreviousSourceVersion(undefined);
+      setCatalogueView((current) => ({
+        library: current.library,
+        observedSourceVersion: current.library?.version ?? library.version,
+      }));
+      setStatus(undefined);
+      setHistory([{ kind: "songs" }]);
+    }
+    return result;
   };
 
   // Search loads pinyin matching the first time it is used.
@@ -794,9 +844,11 @@ function MemberMusicPanel({ userId, onOpenFiles }: Props) {
     );
   } else if (sourcePending) {
     const failed = !catalog.isFetching && (catalog.isError || catalog.data !== undefined);
+    const failedTitle =
+      observedSourceVersion !== undefined ? "暂未读取到当前设置的歌曲" : "已保存音乐文件夹，暂未读取到新列表";
     content = (
       <div className={`${styles.muView} ${styles.muWelcome}`}>
-        <h1>{failed ? "已保存音乐文件夹，暂未读取到新列表" : "正在读取新文件夹的歌曲"}</h1>
+        <h1>{failed ? failedTitle : "正在读取新文件夹的歌曲"}</h1>
         {failed && (
           <button type="button" className={styles.muPrimary} onClick={retryCatalog}>
             重试读取歌曲
@@ -967,7 +1019,12 @@ function MemberMusicPanel({ userId, onOpenFiles }: Props) {
         )}
         {infoTrack && <TrackInfo track={infoTrack} sources={sources} onClose={() => setInfo(undefined)} />}
         {sourcesOpen && sources && (
-          <SourcesDialog sources={sources} onSave={saveSources} onClose={() => setSourcesOpen(false)} />
+          <SourcesDialog
+            sources={sources}
+            onSave={saveSources}
+            onObserve={observeSources}
+            onClose={() => setSourcesOpen(false)}
+          />
         )}
         {dialog}
         {toasts}

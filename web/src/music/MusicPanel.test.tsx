@@ -77,6 +77,286 @@ function rowOf(title: string): HTMLElement {
 }
 
 describe("MusicPanel", () => {
+  it.each([1, 2])(
+    "checks source settings after an unknown save without replaying or scanning (catalog version %i)",
+    async (nextVersion) => {
+      const previous = {
+        custom: true,
+        items: [{ spaceId: "space:shared", spaceKind: "shared" as const, folderId: "dir:old", path: "旧目录" }],
+      };
+      const current = { custom: false, items: [{ spaceId: "space:shared", spaceKind: "shared" as const, path: "" }] };
+      let observed: typeof previous | typeof current = previous;
+      let sourceReads = 0;
+      let currentCatalogReads = 0;
+      let scans = 0;
+      const writes: unknown[] = [];
+      server.use(...musicHandlers({ tracks: library, sources: previous }));
+      server.use(
+        http.get("/api/v1/music/sources", ({ response }) => {
+          sourceReads++;
+          if (sourceReads === 2) {
+            return response.untyped(
+              HttpResponse.json(
+                { error: { code: "volume_unavailable", message: "volume is unavailable" } },
+                { status: 503 },
+              ),
+            );
+          }
+          if (sourceReads === 3) {
+            return response.untyped(HttpResponse.json({ custom: "invalid", items: [] }));
+          }
+          return response(200).json(observed);
+        }),
+        http.get("/api/v1/music/tracks", ({ response }) => {
+          if (observed.custom) return response(200).json({ version: 1, items: library });
+          if (++currentCatalogReads === 1) return response(200).json({ version: 0, items: library });
+          return response(200).json({
+            version: nextVersion,
+            items: [track("file:new", { title: "当前目录的歌曲" })],
+          });
+        }),
+        http.post("/api/v1/music/library/scan", ({ response }) => {
+          scans++;
+          return response(202).json(musicStatus(library.length));
+        }),
+        http.put("/api/v1/music/sources", async ({ request, response }) => {
+          writes.push(await request.json());
+          observed = current;
+          // Common server error after the modeled commit, not a declared successful receipt.
+          return response.untyped(
+            HttpResponse.json(
+              { error: { code: "internal_error", message: "request could not be completed" } },
+              { status: 500 },
+            ),
+          );
+        }),
+      );
+      const user = userEvent.setup();
+      render(<MusicPanel userId="user:u1" />);
+      await screen.findByText("晴天");
+      await waitFor(() => expect(scans).toBe(1));
+      await user.click(screen.getByRole("button", { name: "音乐文件夹" }));
+      const dialog = within(screen.getByRole("dialog", { name: "音乐文件夹" }));
+      const save = dialog.getByRole("button", { name: "保存并重新整理" });
+      await user.click(dialog.getByRole("radio", { name: /个人空间和共享空间/ }));
+      await user.click(save);
+      await waitFor(() => expect(writes).toEqual([{ custom: false, items: [] }]));
+      const check = await dialog.findByRole("button", { name: "读取当前设置" });
+      expect(save).toBeDisabled();
+      expect(sourceReads).toBe(1);
+
+      await user.click(check);
+      expect(await dialog.findByText("暂未读取到当前设置，可以再读取一次。")).toBeTruthy();
+      expect(save).toBeDisabled();
+      await user.click(check);
+      await waitFor(() => expect(sourceReads).toBe(3));
+      expect(await dialog.findByText("暂未读取到当前设置，可以再读取一次。")).toBeTruthy();
+      expect(save).toBeDisabled();
+      await user.click(check);
+      expect(await dialog.findByText("当前设置与草稿一致。无法确认上一次保存结果。")).toBeTruthy();
+      expect(save).toBeDisabled();
+      expect(dialog.getByRole("radio", { name: /个人空间和共享空间/ })).toBeChecked();
+      await user.click(dialog.getByRole("button", { name: "关闭" }));
+      expect(await screen.findByText("暂未读取到当前设置的歌曲")).toBeTruthy();
+      expect(screen.queryByText("晴天")).toBeNull();
+      await user.click(screen.getByRole("button", { name: "重试读取歌曲" }));
+      expect(await screen.findByText("当前目录的歌曲")).toBeTruthy();
+      expect(screen.queryByText("晴天")).toBeNull();
+      expect(sourceReads).toBe(4);
+      expect(currentCatalogReads).toBe(2);
+      expect(writes).toHaveLength(1);
+      expect(scans).toBe(1);
+    },
+  );
+
+  it.each(["old read completes last", "old read advances while checking", "same folder ID changes path"] as const)(
+    "guards the catalog when %s",
+    async (race) => {
+      const advances = race === "old read advances while checking";
+      const renames = race === "same folder ID changes path";
+      const oldSources = {
+        custom: true,
+        items: [{ spaceId: "space:shared", spaceKind: "shared" as const, folderId: "dir:old", path: "旧目录" }],
+      };
+      const newSources = renames
+        ? { ...oldSources, items: [{ ...oldSources.items[0], path: "改名目录" }] }
+        : {
+            custom: false,
+            items: [{ spaceId: "space:shared", spaceKind: "shared" as const, path: "" }],
+          };
+      const stale = track("file:stale", { title: "延迟的旧目录" });
+      const fresh = track("file:fresh", { title: "核对后的新目录" });
+      const rejected = track("file:rejected", { title: "低版本列表" });
+      const oldRead = deferred();
+      const oldReturned = deferred();
+      const settings = deferred();
+      let oldSignal: AbortSignal | undefined;
+      const calls = { tracks: 0, sources: 0, writes: 0, scans: 0 };
+      server.use(...musicHandlers({ tracks: library, sources: oldSources }));
+      server.use(
+        http.get("/api/v1/music/tracks", async ({ request, response }) => {
+          switch (++calls.tracks) {
+            case 1:
+              return response(200).json({ version: 1, items: library });
+            case 2:
+              oldSignal = request.signal;
+              await oldRead.promise;
+              oldReturned.resolve();
+              return response(200).json({ version: advances ? 2 : 1, items: [stale] });
+            case 3:
+              return response(200).json({ version: 1, items: [advances ? rejected : fresh] });
+            default:
+              return response(200).json({ version: 2, items: [fresh] });
+          }
+        }),
+        http.post("/api/v1/music/library/scan", ({ response }) => {
+          calls.scans++;
+          return response(202).json(
+            musicStatus(library.length, {
+              version: 2,
+              scan: { state: "scanning", phase: "reading", done: 1, total: 2 },
+            }),
+          );
+        }),
+        http.get("/api/v1/music/sources", async ({ response }) => {
+          if (++calls.sources === 1) return response(200).json(oldSources);
+          await settings.promise;
+          return response(200).json(newSources);
+        }),
+        http.put("/api/v1/music/sources", ({ response }) => {
+          calls.writes++;
+          return response.untyped(
+            HttpResponse.json({ error: { code: "internal_error", message: "receipt failed" } }, { status: 500 }),
+          );
+        }),
+      );
+      const user = userEvent.setup();
+      render(<MusicPanel userId="user:u1" />);
+      try {
+        await screen.findByText("晴天");
+        await waitFor(() => expect(calls.tracks).toBe(2));
+        await user.click(screen.getByRole("button", { name: "音乐文件夹" }));
+        const dialog = within(screen.getByRole("dialog", { name: "音乐文件夹" }));
+        if (!renames) await user.click(dialog.getByRole("radio", { name: /个人空间和共享空间/ }));
+        await user.click(dialog.getByRole("button", { name: "保存并重新整理" }));
+        expect(calls.writes).toBe(1);
+        await user.click(await dialog.findByRole("button", { name: "读取当前设置" }));
+        await waitFor(() => expect(calls.sources).toBe(2));
+        expect(oldSignal?.aborted).toBe(false);
+        if (advances) {
+          oldRead.resolve();
+          expect(await screen.findByText(stale.title)).toBeTruthy();
+        }
+        settings.resolve();
+        await dialog.findByText(/当前设置与草稿一致/);
+        await user.click(dialog.getByRole("button", { name: "关闭" }));
+        if (advances) {
+          expect(await screen.findByText("暂未读取到当前设置的歌曲")).toBeTruthy();
+          expect(screen.queryByText(rejected.title)).toBeNull();
+          expect(screen.queryByText(stale.title)).toBeNull();
+          expect(calls.tracks).toBe(3);
+          await user.click(screen.getByRole("button", { name: "重试读取歌曲" }));
+        }
+        expect(await screen.findByText(fresh.title)).toBeTruthy();
+        if (!advances) {
+          expect(oldSignal?.aborted).toBe(true);
+          await act(async () => {
+            oldRead.resolve();
+            await oldReturned.promise;
+          });
+        }
+        expect(screen.queryByText(stale.title)).toBeNull();
+        expect(screen.getByText(fresh.title)).toBeTruthy();
+        expect(calls).toEqual({ tracks: advances ? 4 : 3, sources: 2, writes: 1, scans: 1 });
+      } finally {
+        oldRead.resolve();
+        settings.resolve();
+      }
+    },
+  );
+
+  it.each([false, true])("preserves source ownership after an uncertain save (remount %s)", async (remount) => {
+    const previous = {
+      custom: true,
+      items: [{ spaceId: "space:shared", spaceKind: "shared" as const, folderId: "dir:old", path: "只读旧目录" }],
+    };
+    const readStarted = deferred<AbortSignal>();
+    const releaseRead = deferred<void>();
+    const readSettled = deferred<void>();
+    let sourceReads = 0;
+    let scans = 0;
+    const writes: unknown[] = [];
+    server.use(...musicHandlers({ tracks: library, sources: previous }));
+    server.use(
+      http.get("/api/v1/music/sources", async ({ request, response }) => {
+        const read = ++sourceReads;
+        if (read === 2 && remount) {
+          readStarted.resolve(request.signal);
+          await releaseRead.promise;
+          readSettled.resolve();
+          return response(200).json({ custom: false, items: [] });
+        }
+        return response(200).json(previous);
+      }),
+      http.post("/api/v1/music/library/scan", ({ response }) => {
+        scans++;
+        return response(202).json(musicStatus(library.length));
+      }),
+      http.put("/api/v1/music/sources", async ({ request, response }) => {
+        writes.push(await request.json());
+        return response.untyped(
+          HttpResponse.json(
+            { error: { code: "internal_error", message: "request could not be completed" } },
+            { status: 500 },
+          ),
+        );
+      }),
+    );
+    const user = userEvent.setup();
+    const first = render(<MusicPanel userId="user:u1" />);
+    await screen.findByText("晴天");
+    await waitFor(() => expect(scans).toBe(1));
+    const open = async () => {
+      await user.click(screen.getByRole("button", { name: "音乐文件夹" }));
+      return within(screen.getByRole("dialog", { name: "音乐文件夹" }));
+    };
+    const dialog = await open();
+    const draft = dialog.getByRole("radio", { name: /个人空间和共享空间/ });
+    const save = dialog.getByRole("button", { name: "保存并重新整理" });
+    await user.click(draft);
+    await user.click(save);
+    await user.click(await dialog.findByRole("button", { name: "读取当前设置" }));
+    if (remount) {
+      try {
+        const signal = await readStarted.promise;
+        first.unmount();
+        render(<MusicPanel userId="user:u1" />);
+        await screen.findByText("晴天");
+        await waitFor(() => expect(scans).toBe(2));
+        expect(signal.aborted).toBe(true);
+        await act(async () => {
+          releaseRead.resolve();
+          await readSettled.promise;
+        });
+        const newDialog = await open();
+        expect(newDialog.getByRole("radio", { name: /只整理指定的文件夹/ })).toBeChecked();
+        expect(newDialog.getByText("只读旧目录", { selector: "strong" })).toBeTruthy();
+        expect(newDialog.queryByRole("button", { name: "读取当前设置" })).toBeNull();
+      } finally {
+        releaseRead.resolve();
+      }
+    } else {
+      expect(await dialog.findByText("当前设置与草稿不同。无法确认上一次保存结果。")).toBeTruthy();
+      expect(draft).toBeChecked();
+      expect(save).toBeDisabled();
+      await user.click(dialog.getByRole("button", { name: "关闭" }));
+      expect(screen.getByText("晴天")).toBeTruthy();
+    }
+    expect(writes).toEqual([{ custom: false, items: [] }]);
+    expect(scans).toBe(remount ? 2 : 1);
+    expect(sourceReads).toBe(remount ? 3 : 2);
+  });
+
   it("loads the library, starts a scan and plays a song on double click", async () => {
     let scans = 0;
     server.use(...musicHandlers({ tracks: library }));
