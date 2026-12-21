@@ -441,6 +441,7 @@ export interface LyricLine {
 }
 export interface Lyrics {
   synced: boolean;
+  offsetApplied?: boolean;
   lines: LyricLine[];
 }
 
@@ -448,10 +449,14 @@ export interface Lyrics {
 // as plain lyrics. Times are in seconds.
 export function parseLyrics(text: string): Lyrics {
   const parsed = Lrc.parse(text);
+  const rawOffset = parsed.info.offset;
+  const milliseconds = rawOffset && /^[+-]?\d+$/.test(rawOffset) ? Number(rawOffset) : 0;
+  const offsetApplied = Number.isSafeInteger(milliseconds) && milliseconds !== 0;
+  if (offsetApplied) parsed.offset(milliseconds / 1000);
   const lines = parsed.lyrics
     .map((lyric) => ({ time: lyric.timestamp, text: lyric.content.trim() }))
     .sort((left, right) => left.time - right.time);
-  if (lines.length) return { synced: true, lines };
+  if (lines.length) return { synced: true, ...(offsetApplied && { offsetApplied }), lines };
   const plain = text
     .split(/\r?\n/)
     .map((line) => line.trim())
@@ -459,12 +464,16 @@ export function parseLyrics(text: string): Lyrics {
   return { synced: false, lines: plain.map((line) => ({ time: -1, text: line })) };
 }
 
+export function canSeekLyric(lyrics: Lyrics, line: LyricLine, duration: number): boolean {
+  return !lyrics.offsetApplied || (Number.isFinite(duration) && duration > 0 && line.time < duration);
+}
+
 // activeLine is the index of the synced line playing at time, or -1.
-export function activeLine(lyrics: Lyrics, time: number): number {
+export function activeLine(lyrics: Lyrics, time: number, duration = 0): number {
   if (!lyrics.synced) return -1;
   let found = -1;
   for (let index = 0; index < lyrics.lines.length; index++) {
-    if (lyrics.lines[index].time <= time + 0.15) found = index;
+    if (canSeekLyric(lyrics, lyrics.lines[index], duration) && lyrics.lines[index].time <= time + 0.15) found = index;
     else break;
   }
   return found;

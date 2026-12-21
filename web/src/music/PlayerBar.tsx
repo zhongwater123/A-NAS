@@ -145,7 +145,7 @@ const repeatLabels = { off: "列表播放完停止", all: "列表循环", one: "
 
 interface Props {
   view: "lyrics" | "queue" | undefined;
-  onView: (view: "lyrics" | "queue" | undefined) => void;
+  onView: (view: "lyrics" | "queue" | undefined, opener?: HTMLButtonElement) => void;
 }
 
 // PlayerBar is the console along the bottom of the window.
@@ -172,7 +172,7 @@ export function PlayerBar({ view, onView }: Props) {
               type="button"
               className={styles.muNowArt}
               aria-label="打开正在播放"
-              onClick={() => onView(view === "lyrics" ? undefined : "lyrics")}
+              onClick={(event) => onView(view === "lyrics" ? undefined : "lyrics", event.currentTarget)}
             >
               <Cover id={track.coverId} name={track.album || track.title} />
               <span className={styles.muNowExpand}>
@@ -276,7 +276,7 @@ export function PlayerBar({ view, onView }: Props) {
           aria-pressed={view === "lyrics"}
           title="歌词"
           disabled={!track}
-          onClick={() => onView(view === "lyrics" ? undefined : "lyrics")}
+          onClick={(event) => onView(view === "lyrics" ? undefined : "lyrics", event.currentTarget)}
         >
           <MicVocal />
         </button>

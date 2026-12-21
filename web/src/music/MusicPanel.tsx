@@ -287,6 +287,8 @@ function MemberMusicPanel({ userId, onOpenFiles }: Props) {
   const [query, setQuery] = useState("");
   const deferredQuery = useDeferredValue(query);
   const [overlay, setOverlay] = useState<"lyrics" | "queue">();
+  const [lyricsOpener, setLyricsOpener] = useState<HTMLButtonElement>();
+  const [previousOverlayUser, setPreviousOverlayUser] = useState(userId);
   const [menu, setMenu] = useState<MenuState>();
   const [info, setInfo] = useState<string>();
   const [sourcesOpen, setSourcesOpen] = useState(false);
@@ -318,6 +320,7 @@ function MemberMusicPanel({ userId, onOpenFiles }: Props) {
     checkFavorites,
   } = useFavoriteIntents(userId, client, toast, writeSignal);
   const appRef = useRef<HTMLDivElement>(null);
+  const lyricsStage = useRef<HTMLElement>(null);
   const searchRef = useRef<HTMLInputElement>(null);
   const inlineSearchRef = useRef<HTMLInputElement>(null);
   const inlineSearchOrigin = useRef<Element | null>(null);
@@ -605,8 +608,17 @@ function MemberMusicPanel({ userId, onOpenFiles }: Props) {
     onStartBlocked: () => toast({ tone: "error", text: "浏览器阻止了播放，请再次点按播放" }),
   });
 
+  // A stage with no current song has ended. A later track or another
+  // account must open its own stage; a direct track-to-track advance stays open.
+  if (previousOverlayUser !== userId || (overlay === "lyrics" && !player.current)) {
+    setPreviousOverlayUser(userId);
+    setLyricsOpener(undefined);
+    if (overlay === "lyrics") setOverlay(undefined);
+  }
+
   const open = useCallback((next: Place) => {
     setMenu(undefined);
+    setLyricsOpener(undefined);
     setOverlay((current) => (current === "lyrics" ? undefined : current));
     setHistory((current) => {
       if (placeKey(current[current.length - 1]) === placeKey(next)) return current;
@@ -1098,8 +1110,35 @@ function MemberMusicPanel({ userId, onOpenFiles }: Props) {
     }
   }, [place.kind]);
 
+  const closeLyrics = (restoreFocus: boolean) => {
+    const opener = lyricsOpener;
+    setLyricsOpener(undefined);
+    if (
+      restoreFocus &&
+      opener?.isConnected &&
+      !opener.disabled &&
+      !opener.closest("[hidden], [inert]") &&
+      opener.checkVisibility?.({ visibilityProperty: true }) !== false
+    ) {
+      opener.focus({ preventScroll: true });
+    }
+    setOverlay(undefined);
+  };
+
   const onKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
     const target = event.target as HTMLElement;
+    if (shown && overlay === "lyrics" && event.key === "Escape" && !event.defaultPrevented) {
+      const focused = event.currentTarget.ownerDocument.activeElement;
+      const stage = lyricsStage.current;
+      const fromStage = Boolean(stage?.contains(target) && stage.contains(focused));
+      const fromOpener = lyricsOpener === target && !lyricsOpener.disabled && focused === target;
+      if (event.currentTarget.contains(target) && (fromStage || fromOpener)) {
+        event.preventDefault();
+        event.stopPropagation();
+        closeLyrics(fromStage);
+        return;
+      }
+    }
     const typing = Boolean(target.closest("input, textarea, select, [contenteditable=true]"));
     if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "f") {
       if (
@@ -1382,8 +1421,16 @@ function MemberMusicPanel({ userId, onOpenFiles }: Props) {
           </div>
           {overlay === "queue" && <QueuePanel onClose={() => setOverlay(undefined)} />}
         </main>
-        {overlay === "lyrics" && player.current && <NowPlaying onClose={() => setOverlay(undefined)} />}
-        <PlayerBar view={overlay} onView={setOverlay} />
+        {overlay === "lyrics" && player.current && (
+          <NowPlaying key={userId} userId={userId} queryClient={client} stage={lyricsStage} onClose={closeLyrics} />
+        )}
+        <PlayerBar
+          view={overlay}
+          onView={(next, opener) => {
+            setLyricsOpener(next === "lyrics" ? opener : undefined);
+            setOverlay(next);
+          }}
+        />
         {menu && (
           <TrackMenu
             menu={menu}

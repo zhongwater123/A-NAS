@@ -300,3 +300,15 @@ describe("moveRows", () => {
     expect(moveRows(["a", "b", "c"], [0], 3)).toEqual(["b", "c", "a"]);
   });
 });
+
+it("preserves clamped zero lyric order and excludes the end from active-line tolerance", () => {
+  const lyrics = parseLyrics("[offset:-8000]\n[00:05.00]先\n[00:07.00]后\n[00:18.00]曲尾");
+  expect(lyrics.lines.map((line) => [line.time, line.text])).toEqual([
+    [0, "先"],
+    [0, "后"],
+    [10, "曲尾"],
+  ]);
+  expect(activeLine(lyrics, 0, 10)).toBe(1);
+  expect(activeLine(lyrics, 9.99, 10)).toBe(1);
+  expect(activeLine(lyrics, 10, 0)).toBe(-1);
+});
