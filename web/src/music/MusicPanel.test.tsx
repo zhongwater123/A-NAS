@@ -2965,3 +2965,70 @@ it("keeps genre actions current when a scan replaces its cover and tracks", asyn
   expect(screen.getByRole("heading", { name: "融合" })).toBeInTheDocument();
   expect(rowOf(replacement.title)).toBeInTheDocument();
 });
+
+it("keeps the chosen duplicate occurrence when shuffle is switched on and back off", async () => {
+  const [a, b, c] = library;
+  const queue = [a.id, b.id, a.id, c.id];
+  const key = "a-nas.music.user:u1.player";
+  localStorage.setItem(
+    key,
+    JSON.stringify({
+      queue,
+      index: 2,
+      shuffle: false,
+      repeat: "off",
+      position: 63,
+    }),
+  );
+  server.use(...musicHandlers({ tracks: library }));
+  const user = userEvent.setup();
+  render(<MusicPanel userId="user:u1" />);
+  const panel = within(screen.getByRole("contentinfo", { name: "播放控制" }));
+  const shuffle = panel.getByRole("button", { name: "随机播放" });
+  await panel.findByText(a.title);
+  await user.click(shuffle);
+  await user.click(shuffle);
+  const saved = JSON.parse(localStorage.getItem(key)!);
+  expect(saved).toMatchObject({ queue, index: 2, shuffle: false });
+  expect(played).toEqual([]);
+  await user.click(panel.getByRole("button", { name: "下一首" }));
+  expect(await panel.findByText(c.title)).toBeInTheDocument();
+});
+
+it("keeps the later occurrence after removing the other copy and reopening music", async () => {
+  const [a, b, c] = library;
+  const key = "a-nas.music.user:u1.player";
+  localStorage.setItem(
+    key,
+    JSON.stringify({
+      original: [a.id, b.id, a.id, c.id],
+      queue: [a.id, c.id, a.id, b.id],
+      originalPositions: [2, 3, 0, 1],
+      index: 0,
+      shuffle: true,
+      repeat: "off",
+      position: 63,
+    }),
+  );
+  server.use(...musicHandlers({ tracks: library }));
+  const user = userEvent.setup();
+  const mounted = render(<MusicPanel userId="user:u1" />);
+  const controls = () => within(screen.getByRole("contentinfo", { name: "播放控制" }));
+  await controls().findByText(a.title);
+  await user.click(controls().getByRole("button", { name: "播放队列" }));
+  const queue = within(await screen.findByRole("complementary", { name: "播放队列" }));
+  await user.click(queue.getByRole("button", { name: `从队列移除 ${a.title}` }));
+  await waitFor(() =>
+    expect(JSON.parse(localStorage.getItem(key)!)).toMatchObject({
+      original: [b.id, a.id, c.id],
+      originalPositions: [1, 2, 0],
+      index: 0,
+    }),
+  );
+  mounted.unmount();
+  render(<MusicPanel userId="user:u1" />);
+  await controls().findByText(a.title);
+  await user.click(controls().getByRole("button", { name: "随机播放" }));
+  expect(JSON.parse(localStorage.getItem(key)!)).toMatchObject({ queue: [b.id, a.id, c.id], index: 1, shuffle: false });
+  expect(played).toEqual([]);
+});

@@ -21,6 +21,8 @@ interface QueueState {
   queueTraversal?: number;
   // The order before shuffling, restored when shuffle is turned off.
   original?: string[];
+  // Map each shuffled occurrence to its position in original, including repeats.
+  originalPositions?: number[];
   shuffle: boolean;
   repeat: Repeat;
   volume: number;
@@ -120,10 +122,55 @@ interface Options {
   onStartBlocked?: () => void;
 }
 
+function shuffleOrder(ids: string[], first?: number) {
+  const rest = shuffled(ids.map((_, index) => index).filter((index) => index !== first));
+  const originalPositions = first === undefined ? rest : [first, ...rest];
+  return { queue: originalPositions.map((index) => ids[index]), original: ids, originalPositions };
+}
+
+function alignedPositions(value: QueueState): number[] | undefined {
+  const { original, originalPositions: positions, queue } = value;
+  if (
+    !Array.isArray(original) ||
+    !Array.isArray(positions) ||
+    positions.length !== queue.length ||
+    original.length !== queue.length ||
+    new Set(positions).size !== queue.length ||
+    !positions.every(
+      (position, index) =>
+        Number.isInteger(position) &&
+        position >= 0 &&
+        position < original.length &&
+        original[position] === queue[index],
+    )
+  )
+    return undefined;
+  return positions;
+}
+
+// Filter the original by occurrence, then compact its indices while keeping
+// the selected shuffled order. Old saves keep their existing ID-based fallback.
+function retainOccurrences(value: QueueState, kept: number[]) {
+  const { original, originalPositions: positions } = value;
+  if (!original || !positions) return undefined;
+  const retained = kept.map((index) => positions[index]);
+  const included = new Set(retained);
+  const rank: number[] = [];
+  const nextOriginal: string[] = [];
+  original.forEach((id, index) => {
+    if (!included.has(index)) return;
+    rank[index] = nextOriginal.length;
+    nextOriginal.push(id);
+  });
+  return { original: nextOriginal, originalPositions: retained.map((index) => rank[index]) };
+}
+
 function load(key: string): Saved | undefined {
   try {
     const value = JSON.parse(window.localStorage.getItem(key) ?? "null") as Saved | null;
-    return value && Array.isArray(value.queue) ? value : undefined;
+    return value && Array.isArray(value.queue)
+      ? { ...value, originalPositions: value.shuffle ? alignedPositions(value) : undefined }
+      : undefined;
   } catch {
     return undefined;
   }
@@ -211,6 +258,10 @@ export function usePlayer({
         queue: keep.map((item) => item.id),
         index: keep.length ? Math.max(0, index) : -1,
         original: value.original?.filter((id) => tracks.has(id)),
+        ...retainOccurrences(
+          value,
+          keep.map((item) => item.position),
+        ),
       };
     });
   }, [ready, setState, tracks]);
@@ -580,11 +631,10 @@ export function usePlayer({
         value.shuffle
           ? {
               ...value,
-              queue: [ids[first], ...shuffled(ids.filter((_, position) => position !== first))],
-              original: ids,
+              ...shuffleOrder(ids, first),
               index: 0,
             }
-          : { ...value, queue: ids, original: undefined, index: first },
+          : { ...value, queue: ids, original: undefined, originalPositions: undefined, index: first },
       );
       go(stateRef.current.shuffle ? 0 : first);
     },
@@ -594,7 +644,7 @@ export function usePlayer({
   const playShuffled = useCallback(
     (ids: string[]) => {
       if (admissionRef.current || !ids.length) return;
-      setState((value) => ({ ...value, shuffle: true, queue: shuffled(ids), original: ids, index: 0 }));
+      setState((value) => ({ ...value, shuffle: true, ...shuffleOrder(ids), index: 0 }));
       go(0);
     },
     [go, setState],
@@ -605,11 +655,24 @@ export function usePlayer({
       if (admissionRef.current || !ids.length) return;
       const wasEmpty = !stateRef.current.queue.length;
       setState((value) => {
-        if (!value.queue.length) return { ...value, queue: ids, index: 0, original: value.shuffle ? ids : undefined };
+        if (!value.queue.length)
+          return {
+            ...value,
+            queue: ids,
+            index: 0,
+            original: value.shuffle ? ids : undefined,
+            originalPositions: value.shuffle ? ids.map((_, index) => index) : undefined,
+          };
         const at = after ? value.index + 1 : value.queue.length;
         const queue = [...value.queue.slice(0, at), ...ids, ...value.queue.slice(at)];
         const original = value.original && [...value.original, ...ids];
-        return { ...value, queue, original };
+        const positions = value.originalPositions;
+        const originalSize = value.original?.length;
+        const originalPositions =
+          positions && originalSize !== undefined
+            ? [...positions.slice(0, at), ...ids.map((_, index) => originalSize + index), ...positions.slice(at)]
+            : undefined;
+        return { ...value, queue, original, originalPositions };
       });
       if (wasEmpty) go(0);
     },
@@ -624,6 +687,10 @@ export function usePlayer({
       const value = stateRef.current;
       if (index < 0 || index >= value.queue.length) return;
       const queue = value.queue.filter((_, position) => position !== index);
+      const retained = retainOccurrences(
+        value,
+        value.queue.map((_, position) => position).filter((position) => position !== index),
+      );
       const removedId = value.queue[index];
       const originalIndex = value.original?.indexOf(removedId) ?? -1;
       const original =
@@ -636,14 +703,14 @@ export function usePlayer({
           pause();
           audio.removeAttribute("src");
           loaded.current = undefined;
-          setState({ ...value, queue, original, index: -1 });
+          setState({ ...value, queue, original, ...retained, index: -1 });
           return;
         }
-        setState({ ...value, queue, original, index: Math.min(index, queue.length - 1) });
+        setState({ ...value, queue, original, ...retained, index: Math.min(index, queue.length - 1) });
         go(Math.min(index, queue.length - 1), !audio.paused);
         return;
       }
-      setState({ ...value, queue, original, index: index < value.index ? value.index - 1 : value.index });
+      setState({ ...value, queue, original, ...retained, index: index < value.index ? value.index - 1 : value.index });
     },
     [media, go, pause, setState],
   );
@@ -667,7 +734,13 @@ export function usePlayer({
         const queue = [...value.queue];
         const [id] = queue.splice(from, 1);
         queue.splice(target, 0, id);
-        return { ...value, queue };
+        // Only upcoming rows move, so the current index stays.
+        const originalPositions = value.originalPositions?.slice();
+        if (originalPositions) {
+          const [position] = originalPositions.splice(from, 1);
+          originalPositions.splice(target, 0, position);
+        }
+        return { ...value, queue, originalPositions };
       }),
     [setState],
   );
@@ -676,6 +749,11 @@ export function usePlayer({
     if (skip.current !== undefined) pause();
     setState((value) => {
       const queue = value.queue.slice(0, value.index + 1);
+      const retained = retainOccurrences(
+        value,
+        queue.map((_, position) => position),
+      );
+      if (retained) return { ...value, queue, ...retained };
       let original: string[] | undefined;
       if (value.original) {
         // Retain occurrences, not every copy of a song that survived once.
@@ -698,8 +776,12 @@ export function usePlayer({
         const currentTrack = value.queue[value.index];
         if (!value.shuffle) {
           if (!value.queue.length) return { ...value, shuffle: true };
-          const rest = value.queue.filter((_, position) => position !== value.index);
-          return { ...value, shuffle: true, original: value.queue, queue: [currentTrack, ...shuffled(rest)], index: 0 };
+          return {
+            ...value,
+            shuffle: true,
+            ...shuffleOrder(value.queue, currentTrack ? value.index : undefined),
+            index: currentTrack ? 0 : value.index,
+          };
         }
         const queue = value.original ?? value.queue;
         // Restore the current occurrence when the queue contains repeats.
@@ -712,8 +794,9 @@ export function usePlayer({
           ...value,
           shuffle: false,
           original: undefined,
+          originalPositions: undefined,
           queue,
-          index: Math.max(0, index),
+          index: value.index < 0 ? -1 : (value.originalPositions?.[value.index] ?? Math.max(0, index)),
         };
       }),
     [setState],
