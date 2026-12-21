@@ -1513,6 +1513,175 @@ describe("MusicPanel", () => {
     expect(progress.getAttribute("aria-valuenow")).toBe("20");
   });
 
+  it("ignores a queue drop when the dragged song started playing meanwhile", async () => {
+    const [a, b, c] = library;
+    const key = "a-nas.music.user:u1.player";
+    const d = track("file:drag-tail", { title: "另一首待播歌曲" });
+    const queue = [a.id, b.id, c.id, c.id, d.id];
+    localStorage.setItem(key, JSON.stringify({ queue, index: 0, shuffle: false, repeat: "off", position: 0 }));
+    server.use(
+      ...musicHandlers({ tracks: [...library, d] }),
+      http.post("/api/v1/music/plays", () => new HttpResponse(null, { status: 204 })),
+    );
+    const user = userEvent.setup();
+    render(<MusicPanel userId="user:u1" />);
+    const player = screen.getByRole("contentinfo", { name: "播放控制" });
+    expect(await within(player).findByText(a.title)).toBeTruthy();
+    await user.click(within(player).getByRole("button", { name: "播放队列" }));
+    const panel = await screen.findByRole("complementary", { name: "播放队列" });
+    const upcoming = within(panel)
+      .getByRole("button", { name: `播放 ${b.title}` })
+      .closest("[draggable]")!;
+    const drag = new Map<string, string>();
+    const dataTransfer = {
+      effectAllowed: "",
+      get types() {
+        return [...drag.keys()];
+      },
+      getData: (type: string) => drag.get(type) ?? "",
+      setData: (type: string, value: string) => drag.set(type, value),
+    };
+    await user.click(within(player).getByRole("button", { name: /^播放$/ }));
+    fireEvent.dragStart(upcoming, { dataTransfer });
+    expect(drag.size).toBe(1);
+    const target = within(panel)
+      .getByRole("button", { name: `播放 ${d.title}` })
+      .closest("[draggable]")!;
+    fireEvent.dragOver(target, { dataTransfer });
+    expect(target).toHaveClass(styles.dropBefore);
+
+    const audio = vi.mocked(HTMLMediaElement.prototype.play).mock.contexts.at(-1) as HTMLMediaElement;
+    fireEvent.ended(audio);
+    expect(await within(player).findByText(b.title)).toBeTruthy();
+    const nextTarget = within(panel)
+      .getByRole("button", { name: `播放 ${d.title}` })
+      .closest("[draggable]")!;
+    expect(nextTarget).not.toHaveClass(styles.dropBefore);
+    fireEvent.dragOver(nextTarget, { dataTransfer });
+    expect(nextTarget).not.toHaveClass(styles.dropBefore);
+    fireEvent.drop(panel, { dataTransfer });
+    expect(within(panel).getAllByRole("button", { name: `播放 ${c.title}` })[0]).toBeTruthy();
+    expect(JSON.parse(localStorage.getItem(key)!)).toMatchObject({ queue, index: 1 });
+
+    const stillUpcoming = within(panel)
+      .getAllByRole("button", { name: `播放 ${c.title}` })[0]
+      .closest("[draggable]")!;
+    fireEvent.dragStart(stillUpcoming, { dataTransfer });
+    await user.click(within(stillUpcoming as HTMLElement).getByRole("button", { name: `从队列移除 ${c.title}` }));
+    fireEvent.drop(panel, { dataTransfer });
+    expect(JSON.parse(localStorage.getItem(key)!)).toMatchObject({ queue: [a.id, b.id, c.id, d.id], index: 1 });
+
+    const remaining = within(panel)
+      .getByRole("button", { name: `播放 ${c.title}` })
+      .closest("[draggable]")!;
+    fireEvent.dragStart(remaining, { dataTransfer });
+    fireEvent.drop(panel, { dataTransfer });
+    expect(JSON.parse(localStorage.getItem(key)!)).toMatchObject({ queue: [a.id, b.id, d.id, c.id], index: 1 });
+  });
+
+  it("keeps a pending drag valid when playback advances but its occurrence stays upcoming", async () => {
+    const [a, b, c] = library;
+    const d = track("file:advance-tail", { title: "新歌" });
+    const key = "a-nas.music.user:u1.player";
+    const queue = [a.id, b.id, c.id, d.id];
+    localStorage.setItem(key, JSON.stringify({ queue, index: 0, shuffle: false, repeat: "off", position: 0 }));
+    server.use(
+      ...musicHandlers({ tracks: [...library, d] }),
+      http.post("/api/v1/music/plays", () => new HttpResponse(null, { status: 204 })),
+    );
+    const user = userEvent.setup();
+    render(<MusicPanel userId="user:u1" />);
+    const player = screen.getByRole("contentinfo", { name: "播放控制" });
+    expect(await within(player).findByText(a.title)).toBeTruthy();
+    await user.click(within(player).getByRole("button", { name: "播放队列" }));
+    const panel = await screen.findByRole("complementary", { name: "播放队列" });
+    await user.click(within(player).getByRole("button", { name: /^播放$/ }));
+    const row = within(panel)
+      .getByRole("button", { name: `播放 ${c.title}` })
+      .closest("[draggable]")!;
+    const drag = new Map<string, string>();
+    const dataTransfer = {
+      getData: (type: string) => drag.get(type) ?? "",
+      setData: (type: string, value: string) => drag.set(type, value),
+    };
+    fireEvent.dragStart(row, { dataTransfer });
+    const audio = vi.mocked(HTMLMediaElement.prototype.play).mock.contexts.at(-1) as HTMLMediaElement;
+    fireEvent.ended(audio);
+    expect(await within(player).findByText(b.title)).toBeTruthy();
+    fireEvent.drop(panel, { dataTransfer });
+    expect(JSON.parse(localStorage.getItem(key)!)).toMatchObject({ queue: [a.id, b.id, d.id, c.id], index: 1 });
+  });
+
+  it("rejects a queue drag retired by shuffle and unshuffle", async () => {
+    const [a, b, c] = library;
+    const d = track("file:advance-tail", { title: "新歌" });
+    const key = "a-nas.music.user:u1.player";
+    const queue = [a.id, b.id, c.id, d.id];
+    localStorage.setItem(key, JSON.stringify({ queue, index: 0, shuffle: false, repeat: "off", position: 0 }));
+    server.use(
+      ...musicHandlers({ tracks: [...library, d] }),
+      http.post("/api/v1/music/plays", () => new HttpResponse(null, { status: 204 })),
+    );
+    const user = userEvent.setup();
+    render(<MusicPanel userId="user:u1" />);
+    const player = screen.getByRole("contentinfo", { name: "播放控制" });
+    expect(await within(player).findByText(a.title)).toBeTruthy();
+    await user.click(within(player).getByRole("button", { name: "播放队列" }));
+    const panel = await screen.findByRole("complementary", { name: "播放队列" });
+    await user.click(within(player).getByRole("button", { name: /^播放$/ }));
+    const row = within(panel)
+      .getByRole("button", { name: `播放 ${c.title}` })
+      .closest("[draggable]")!;
+    const drag = new Map<string, string>();
+    const dataTransfer = {
+      getData: (type: string) => drag.get(type) ?? "",
+      setData: (type: string, value: string) => drag.set(type, value),
+    };
+    fireEvent.dragStart(row, { dataTransfer });
+    const shuffle = within(player).getByRole("button", { name: "随机播放" });
+    await user.click(shuffle);
+    expect(JSON.parse(localStorage.getItem(key)!)).toMatchObject({ shuffle: true });
+    await user.click(shuffle);
+    expect(JSON.parse(localStorage.getItem(key)!)).toMatchObject({ queue, index: 0, shuffle: false });
+    fireEvent.drop(panel, { dataTransfer });
+    expect(JSON.parse(localStorage.getItem(key)!)).toMatchObject({ queue, index: 0 });
+  });
+
+  it("rejects a queue drag retired by repeat-all wrap", async () => {
+    const [a, b, c] = library;
+    const d = track("file:advance-tail", { title: "新歌" });
+    const key = "a-nas.music.user:u1.player";
+    const queue = [a.id, b.id, c.id, d.id];
+    localStorage.setItem(key, JSON.stringify({ queue, index: 1, shuffle: false, repeat: "all", position: 0 }));
+    server.use(
+      ...musicHandlers({ tracks: [...library, d] }),
+      http.post("/api/v1/music/plays", () => new HttpResponse(null, { status: 204 })),
+    );
+    const user = userEvent.setup();
+    render(<MusicPanel userId="user:u1" />);
+    const player = screen.getByRole("contentinfo", { name: "播放控制" });
+    expect(await within(player).findByText(b.title)).toBeTruthy();
+    await user.click(within(player).getByRole("button", { name: "播放队列" }));
+    const panel = await screen.findByRole("complementary", { name: "播放队列" });
+    await user.click(within(player).getByRole("button", { name: /^播放$/ }));
+    const row = within(panel)
+      .getByRole("button", { name: `播放 ${c.title}` })
+      .closest("[draggable]")!;
+    const drag = new Map<string, string>();
+    const dataTransfer = {
+      getData: (type: string) => drag.get(type) ?? "",
+      setData: (type: string, value: string) => drag.set(type, value),
+    };
+    fireEvent.dragStart(row, { dataTransfer });
+    const audio = vi.mocked(HTMLMediaElement.prototype.play).mock.contexts.at(-1) as HTMLMediaElement;
+    for (const next of [c, d, a]) {
+      fireEvent.ended(audio);
+      expect(await within(player).findByText(next.title)).toBeTruthy();
+    }
+    fireEvent.drop(panel, { dataTransfer });
+    expect(JSON.parse(localStorage.getItem(key)!)).toMatchObject({ queue, index: 0 });
+  });
+
   it("clears only upcoming entries from a shuffled queue and preserves the current song and original order", async () => {
     const [a, b, c] = library;
     const d = track("file:queue-extra", { title: "待播的合成歌曲" });
