@@ -1,6 +1,6 @@
 import { APIError, call, client } from "../api/client";
 import type { FileEntry } from "../api.generated";
-import { validateFileEntry } from "../backup.validators.generated";
+import { validateFileEntry } from "../file-entry.validators.generated";
 import { announceRestored } from "../files/changes";
 
 export class RestoreUnconfirmed extends Error {}
