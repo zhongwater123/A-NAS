@@ -67,7 +67,7 @@
 ```bash
 mkdir eink-fw-0.2.16 && cd eink-fw-0.2.16
 gh release download eink-fw-0.2.16 --repo zhongwater123/A-NAS
-sha256sum -c <<'EOF'
+sha256sum -c - <<'EOF'
 0def83cbc44d1125c5214f78644fc7bb0791c6ae777b580cf9c3e829a624e60c  bootloader.bin
 b7af52e8767ce0aefe647772cb470d291b52c47a738653d40654ce126465444b  partition-table.bin
 7d2c7ac4888bfd75cd5f56e8d61f69595121183afc81556c876732fd3782c62f  ota_data_initial.bin

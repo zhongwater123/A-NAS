@@ -53,7 +53,7 @@
 
 固件一侧能做的都已做，只能绕开、不能根治：
 
-- 0.2.10：连上先 ping，时通时断就等通了再问（`firmware/eink-screen/device/main/link_wait.c`），隔 1 分钟时失败从 44% 降到约 19%。
+- 0.2.10：连上先 ping，时通时断就等通了再问（`firmware/eink-screen/device/main/link_wait.c`）。加了等待以后，隔 1 分钟醒来时失败约两成（上表 72 次里 14 次）；加等待之前没有留下同口径的记录，不作比较。
 - 0.2.11：看门狗放宽到 30 秒，慢的 HTTPS 请求不再被重启。
 - 0.2.12：连不上或超时就换个新连接再问一次（`main.c` 的 `get_twice`，判断在 `wake_logic.c`，单元测试在 `tests/native/wake_test.c`）。只能救回零星的单次失败，救不了连着坏一段时间的情况。
 
