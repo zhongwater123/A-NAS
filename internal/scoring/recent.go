@@ -30,8 +30,8 @@ type RecentScore struct {
 // listed like any score: the photo it repeats is at least repeatGap scores
 // back, never among these, so the ruler does not give a repeat away.
 func (s *Store) RecentScores(ctx context.Context, batchID, rater string) ([]RecentScore, error) {
-	if ok, err := raterIn(ctx, s.db, rater); err != nil || !ok {
-		return nil, errors.Join(err, ErrNotRater)
+	if err := raterOnly(raterIn(ctx, s.db, rater)); err != nil {
+		return nil, err
 	}
 	if _, err := s.Batch(ctx, batchID); err != nil {
 		return nil, err
