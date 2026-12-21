@@ -27,7 +27,7 @@ import {
   WifiOff,
   X,
 } from "lucide-react";
-import { type ReactNode, useEffect, useId, useMemo, useRef, useState, useSyncExternalStore } from "react";
+import { type ReactNode, useEffect, useId, useMemo, useRef, useState, useSyncExternalStore, useTransition } from "react";
 
 import { formatBytes, formatRate } from "../lib/bytes";
 import { isAudioFile, isPreviewableImage, isVideoFile } from "../lib/fileTypes";
@@ -88,6 +88,7 @@ export function TransferCenter({
   const totals = useMemo(() => transferTotals(items, snapshot.rates), [items, snapshot.rates]);
   const current = items.filter(isCurrent);
   const history = items.filter((item) => !isCurrent(item));
+  const listReady = snapshot.loaded && !snapshot.listError;
   const clearBlocked = historyClearBlock(snapshot);
   const historyHintID = useId();
   // A batch stays in progress, finished files included, until its last file
@@ -121,11 +122,12 @@ export function TransferCenter({
       history.length ? `最近 ${history.length} 条，保留 30 天` : "完成、失败和取消的传输会记录在这里",
     ],
   };
+  const subtitle = view === "history" && clearBlocked ? clearBlocked : listReady ? titles[view][1] : undefined;
 
   return (
     <div ref={root} className={`${styles.tcShell} ${notices.tcShell}`}>
       <aside className={styles.tcSide} aria-label="传输分类">
-        <Overview totals={totals} active={current.length} />
+        <Overview totals={totals} active={current.length} listReady={listReady} />
         <nav className={styles.tcNav}>
           <NavItem
             icon={<ArrowDownUp />}
@@ -172,7 +174,7 @@ export function TransferCenter({
         <header className={styles.tcHead}>
           <div>
             <h2>{titles[view][0]}</h2>
-            <p id={historyHintID}>{view === "history" && clearBlocked ? clearBlocked : titles[view][1]}</p>
+            {subtitle && <p id={historyHintID}>{subtitle}</p>}
           </div>
           <div className={styles.tcHeadActions}>
             {view !== "history" && paused && (
@@ -213,6 +215,7 @@ export function TransferCenter({
         </header>
 
         <div className={styles.tcScroll}>
+          {snapshot.listError && <ListReadFailure stale={snapshot.loaded} />}
           {view === "history" &&
             [...(snapshot.dismissals?.values() ?? [])].map((attempt) => (
               <div key={attempt.id} role="status">
@@ -247,15 +250,20 @@ export function TransferCenter({
           {view !== "history" && view !== "downloads" && leftBehind.length > 0 && (
             <LeftBehind offers={leftBehind} onResult={setNotice} />
           )}
-          {notice && (
+          {(notice || snapshot.serverCancelUnavailable) && (
             <div className={`${styles.tcBanner} ${styles.info}`} role="status">
               <span className={styles.tcBannerIcon}>
                 <Info />
               </span>
               <div>
-                <span>{notice}</span>
+                <span>{notice || "当前查不到这条记录，无法确认是否取消"}</span>
               </div>
-              <button type="button" className={styles.tcIconButton} aria-label="关闭提示" onClick={() => setNotice("")}>
+              <button
+                type="button"
+                className={styles.tcIconButton}
+                aria-label="关闭提示"
+                onClick={() => (notice ? setNotice("") : transferStore.dismissServerCancelUnavailable())}
+              >
                 <X />
               </button>
             </div>
@@ -283,13 +291,17 @@ export function TransferCenter({
               ))}
             </div>
           )}
-          {!snapshot.loaded && !items.length ? (
-            <div className={styles.tcEmpty}>
-              <span className="loader" />
-              <strong>正在读取传输…</strong>
-            </div>
-          ) : !groups.length ? (
-            <Empty view={view} onOpenFiles={onOpenFiles} />
+          {!groups.length ? (
+            listReady ? (
+              <Empty view={view} onOpenFiles={onOpenFiles} />
+            ) : (
+              !snapshot.listError && (
+                <div className={styles.tcEmpty}>
+                  <span className="loader" />
+                  <strong>正在读取传输…</strong>
+                </div>
+              )
+            )
           ) : view === "history" ? (
             <HistoryList groups={groups} onOpenLocation={onOpenLocation} />
           ) : (
@@ -309,15 +321,24 @@ export function TransferCenter({
   );
 }
 
-function Overview({ totals, active }: { totals: ReturnType<typeof transferTotals>; active: number }) {
+function Overview({
+  totals,
+  active,
+  listReady,
+}: {
+  totals: ReturnType<typeof transferTotals>;
+  active: number;
+  listReady: boolean;
+}) {
   const percent = Math.round(totals.progress * 100);
   const speed = totals.uploadSpeed + totals.downloadSpeed;
+  const complete = !active && listReady;
   return (
-    <section className={`${styles.tcOverview} ${active ? styles.busy : ""}`} aria-label="传输概况">
+    <section className={`${styles.tcOverview} ${complete ? styles.complete : ""}`} aria-label="传输概况">
       <div
         className={styles.tcRing}
         role="progressbar"
-        aria-label="总体进度"
+        aria-label={listReady ? "总体进度" : "已知任务进度"}
         aria-valuemin={0}
         aria-valuemax={100}
         aria-valuenow={active ? percent : undefined}
@@ -333,10 +354,10 @@ function Overview({ totals, active }: { totals: ReturnType<typeof transferTotals
             strokeDasharray={`${active ? percent : 0} 100`}
           />
         </svg>
-        <span>{active ? `${percent}%` : <CircleCheck />}</span>
+        <span>{active ? `${percent}%` : complete ? <CircleCheck /> : null}</span>
       </div>
       <div className={styles.tcOverviewCopy}>
-        <strong>{active ? `${active} 个任务` : "全部完成"}</strong>
+        <strong>{active ? `${active} 个任务` : complete ? "全部完成" : "状态待确认"}</strong>
         <span className={styles.up}>
           <ArrowUp />
           {formatRate(totals.uploadSpeed)}
@@ -355,6 +376,30 @@ function Overview({ totals, active }: { totals: ReturnType<typeof transferTotals
         )}
       </div>
     </section>
+  );
+}
+
+function ListReadFailure({ stale }: { stale: boolean }) {
+  const [retrying, startRetry] = useTransition();
+  return (
+    <div className={`${styles.tcBanner} ${styles.warning} ${notices.warning}`}>
+      <span className={styles.tcBannerIcon}>
+        <CircleAlert />
+      </span>
+      <div role="status">
+        <strong>{stale ? "无法刷新 NAS 传输列表" : "无法读取 NAS 传输列表"}</strong>
+        <span>{stale ? "现有记录可能不是最新状态。" : "仍可查看本机已知的任务。"}</span>
+      </div>
+      <button
+        type="button"
+        className={`${styles.tcButton} ${notices.tcButton}`}
+        disabled={retrying}
+        onClick={() => startRetry(() => transferStore.retryList())}
+      >
+        <RotateCcw />
+        {retrying ? "正在重试…" : "重试读取"}
+      </button>
+    </div>
   );
 }
 
@@ -702,6 +747,16 @@ function ConflictBar({
 }
 
 function RowDetail({ item }: { item: TransferItem }) {
+  if (item.serverCancel)
+    return (
+      <span className={`${styles.warning} ${notices.warning}`}>
+        {item.serverCancel === "unknown"
+          ? "取消结果未确认"
+          : item.serverCancel === "checking"
+            ? "正在查询状态…"
+            : "正在取消…"}
+      </span>
+    );
   if (item.status === "running") {
     return (
       <>
@@ -802,6 +857,12 @@ function RowActions({ item }: { item: TransferItem }) {
     );
   }
   const server = item.server!;
+  if (item.serverCancel)
+    return item.serverCancel === "unknown" ? (
+      <IconButton label="查询取消结果" onClick={() => void transferStore.checkServerCancel(server.id)}>
+        <RotateCcw />
+      </IconButton>
+    ) : null;
   return (
     <>
       {server.direction === "download" && ["interrupted", "failed", "canceled", "completed"].includes(server.state) && (
