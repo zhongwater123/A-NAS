@@ -487,7 +487,9 @@ describe("canceling a file manager upload", () => {
       expect(transferStore.getSnapshot().uploads[0]).toMatchObject({ key, transferId: uploadID, phase: "canceling" });
       expect(history.sent).toEqual([]);
 
-      act(() => transferStore.dismiss(older.id));
+      await act(async () => {
+        await transferStore.dismiss(older.id);
+      });
       await waitFor(() => expect(history.sent).toEqual([{ method: "DELETE", path: `/api/v1/transfers/${older.id}` }]));
     } finally {
       fixture.unsubscribe();

@@ -31,3 +31,23 @@ export const clearFinishedTransfers = (signal?: AbortSignal) =>
       return result;
     }),
   );
+
+export const dismissTransfer = (transferId: string, signal: AbortSignal) =>
+  call(
+    client.DELETE("/api/v1/transfers/{transferId}", { ...transfer(transferId), signal }).then((result) => {
+      if (result.response.ok && result.response.status !== 204) {
+        throw new APIError(result.response.status, "malformed_response");
+      }
+      return result;
+    }),
+  );
+
+export const readDismissedTransfer = (transferId: string, signal: AbortSignal) =>
+  call(
+    client.GET("/api/v1/transfers/{transferId}", { ...transfer(transferId), signal }).then((result) => {
+      if (result.response.ok && (result.response.status !== 200 || result.data?.id !== transferId)) {
+        throw new APIError(result.response.status, "malformed_response");
+      }
+      return result;
+    }),
+  );

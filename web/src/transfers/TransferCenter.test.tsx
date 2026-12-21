@@ -45,6 +45,7 @@ import { fixToday, TODAY } from "../test/today";
 import type { Transfer } from "./api";
 import { transferStore, type UploadTarget } from "./store";
 import { TransferCenter } from "./TransferCenter";
+import styles from "./transfers.module.css";
 
 fixToday();
 
@@ -75,6 +76,154 @@ const open = () => {
 };
 
 describe("传输中心", () => {
+  it("can check an omitted row without accepting an older LIST reply or sending another LIST", async () => {
+    const row = transfer({ id: "dismissed-download", name: "待核对.txt" });
+    listed = [row];
+    let holdList = false;
+    let listReads = 0;
+    let release!: () => void;
+    const stale = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    let reads = 0;
+    let deletes = 0;
+    server.use(
+      http.get("/api/v1/transfers", async ({ response }) => {
+        listReads++;
+        if (holdList) {
+          await stale;
+          return response(200).json({ items: [row] });
+        }
+        return response(200).json({ items: listed });
+      }),
+      http.delete("/api/v1/transfers/{transferId}", ({ response }) => {
+        deletes++;
+        return response.untyped(HttpResponse.json(apiError("unavailable"), { status: 503 }));
+      }),
+      http.get("/api/v1/transfers/{transferId}", ({ response }) => {
+        reads++;
+        return response.untyped(HttpResponse.json(apiError("not_found"), { status: 404 }));
+      }),
+    );
+    transferStore.attach("user:alice");
+    open();
+    const user = userEvent.setup();
+    try {
+      await user.click(await screen.findByRole("button", { name: /传输记录/ }));
+      const title = await screen.findByText(row.name);
+      const original = title.closest<HTMLElement>(`.${styles.tcHistoryRow}`)!;
+      await user.click(within(original).getByRole("button", { name: "从列表移除" }));
+      const check = await screen.findByRole("button", { name: /核对单条清除结果/ });
+      listed = [];
+      await act(() => transferStore.refresh());
+      expect(screen.queryByText(row.name)).not.toBeInTheDocument();
+      expect(check).toBeVisible();
+      holdList = true;
+      const before = listReads;
+      let refreshing!: Promise<void>;
+      act(() => {
+        refreshing = transferStore.refresh();
+      });
+      await waitFor(() => expect(listReads).toBe(before + 1));
+      await user.click(check);
+      await waitFor(() => expect(check).not.toBeInTheDocument());
+      await act(async () => {
+        release();
+        await refreshing;
+      });
+      expect(screen.queryByText(row.name)).not.toBeInTheDocument();
+      expect(reads).toBe(1);
+      expect(deletes).toBe(1);
+      expect(listReads).toBe(before + 1);
+    } finally {
+      release();
+    }
+  });
+
+  it("allows a second completed row to be cleared while the first reply is pending", async () => {
+    const first = transfer({ id: "download-first", name: "第一条.txt" });
+    const second = transfer({ id: "download-second", name: "第二条.txt" });
+    listed = [first, second];
+    let release!: () => void;
+    const pending = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const deletes: string[] = [];
+    server.use(
+      http.delete("/api/v1/transfers/{transferId}", async ({ params, response }) => {
+        const id = String(params.transferId);
+        deletes.push(id);
+        if (id === first.id) {
+          await pending;
+          return response.untyped(HttpResponse.json(apiError("unavailable"), { status: 503 }));
+        }
+        listed = [first];
+        return response.untyped(new HttpResponse(null, { status: 204 }));
+      }),
+    );
+    transferStore.attach("user:alice");
+    open();
+    const user = userEvent.setup();
+    try {
+      await user.click(await screen.findByRole("button", { name: /传输记录/ }));
+      const remove = async (name: string) => {
+        const title = await screen.findByText(name);
+        const row = title.closest<HTMLElement>(`.${styles.tcHistoryRow}`)!;
+        await user.click(within(row).getByRole("button", { name: "从列表移除" }));
+      };
+      await remove(first.name);
+      await waitFor(() => expect(deletes).toEqual([first.id]));
+      expect(screen.getByText(first.name)).toBeVisible();
+      await remove(second.name);
+      await waitFor(() => expect(deletes).toEqual([first.id, second.id]));
+      await waitFor(() => expect(screen.queryByText(second.name)).not.toBeInTheDocument());
+      expect(screen.getByText(first.name)).toBeVisible();
+    } finally {
+      release();
+    }
+  });
+
+  it("keeps one dismissed row until the DELETE reply and checks ambiguity without replay", async () => {
+    const row = transfer({ name: "待核对的传输.txt" });
+    listed = [row];
+    let release!: () => void;
+    const reply = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    let deletes = 0;
+    let checks = 0;
+    server.use(
+      http.delete("/api/v1/transfers/{transferId}", async ({ response }) => {
+        deletes += 1;
+        await reply;
+        return response.untyped(HttpResponse.json(apiError("unavailable"), { status: 503 }));
+      }),
+      http.get("/api/v1/transfers/{transferId}", ({ response }) => {
+        checks += 1;
+        return response.untyped(HttpResponse.json(apiError("not_found"), { status: 404 }));
+      }),
+    );
+    transferStore.attach("user:alice");
+    open();
+    const user = userEvent.setup();
+    try {
+      await user.click(await screen.findByRole("button", { name: /传输记录/ }));
+      await screen.findByText(row.name);
+      await user.click(screen.getByRole("button", { name: "从列表移除" }));
+      await waitFor(() => expect(deletes).toBe(1));
+      expect(screen.getByText(row.name, { exact: true })).toBeVisible();
+      expect(checks).toBe(0);
+      listed = [];
+      release();
+      await user.click(await screen.findByRole("button", { name: /核对单条清除结果/ }));
+      await waitFor(() => expect(screen.queryByText(row.name)).not.toBeInTheDocument());
+      expect(checks).toBe(1);
+      expect(deletes).toBe(1);
+    } finally {
+      release();
+    }
+  });
+
   it.each([
     { status: 204, committed: true },
     { status: 503, committed: true },
