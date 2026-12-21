@@ -30,6 +30,15 @@ SECTIONS = (("intro", 2), ("verse", 6), ("chorus", 4), ("outro", 2))
 SCALE = (0, 2, 4, 5, 7, 9, 11)
 
 
+def waveform(pcm):
+    """Normalized stereo RMS, in equal windows of approximately 50 ms."""
+    count = max(1, round(len(pcm) * 20 / RATE))
+    edges = np.linspace(0, len(pcm), count + 1, dtype=int)
+    power = np.square(pcm, dtype=np.float64).mean(axis=1)
+    rms = np.sqrt(np.add.reduceat(power, edges[:-1]) / np.diff(edges))
+    return (rms / (rms.max() or 1)).round(4).tolist()
+
+
 def render(folder, score):
     slug, title, mood, tempo, bpm, tonic, roots, motif = score
     beat = 60 / bpm
@@ -110,8 +119,9 @@ def render(folder, score):
     structure = {"model": "venus-score-v1", "bpm": bpm, "beats": times[:-1],
                  "downbeats": times[:-1:4], "segments": segments}
     (folder / "structure-score.json").write_text(json.dumps(structure), encoding="utf-8")
-    return {"id": slug, "dir": slug, "title": title, "mood": mood, "tempo": tempo,
-            "pinned": bool(tempo), "highlightStart": times[32]}
+    entry = {"id": slug, "dir": slug, "title": title, "mood": mood, "tempo": tempo,
+             "pinned": bool(tempo), "highlightStart": times[32]}
+    return entry, waveform(pcm)
 
 
 def main(out):
@@ -122,13 +132,20 @@ def main(out):
     with tempfile.TemporaryDirectory(dir=out.parent) as tmp:
         root = Path(tmp)
         songs = []
+        curves = {}
         for score in SCORES:
             folder = root / score[0]
             folder.mkdir()
-            songs.append(render(folder, score))
+            entry, curves[score[0]] = render(folder, score)
+            songs.append(entry)
         listed = root / "list.json"
         listed.write_text(json.dumps({"default": "ridge", "songs": songs}), encoding="utf-8")
         subprocess.run([sys.executable, builder, root, listed, root / "catalog"], check=True)
+        manifest = root / "catalog" / "catalog.json"
+        catalog = json.loads(manifest.read_text(encoding="utf-8"))
+        for song in catalog["songs"]:
+            song["energy"] = curves[song["id"]]
+        manifest.write_text(json.dumps(catalog, ensure_ascii=False, indent=1) + "\n", encoding="utf-8")
         (root / "catalog").rename(out)
 
 
