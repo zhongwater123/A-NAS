@@ -263,6 +263,8 @@ func (s *Service) UploadStatus(ctx context.Context, p Principal, id string) (Upl
 // WriteUpload appends a part that starts at offset and returns how many of
 // its bytes were written.
 func (s *Service) WriteUpload(ctx context.Context, p Principal, id string, offset int64, part io.Reader) (int64, error) {
+	s.markWriting(id, 1)
+	defer s.markWriting(id, -1)
 	row, err := s.uploadOf(ctx, p, id)
 	if err != nil {
 		return 0, err
@@ -288,38 +290,40 @@ func (s *Service) WriteUpload(ctx context.Context, p Principal, id string, offse
 	if _, err := file.Seek(offset, io.SeekStart); err != nil {
 		return 0, err
 	}
+	written, err := s.receive(file, io.LimitReader(part, row.size-offset))
 	// Bytes that arrived keep the upload alive even when the request was cut
 	// off and its context ended with it.
-	touch := func() error {
-		_, err := s.db.ExecContext(context.WithoutCancel(ctx), "UPDATE uploads SET updated_at = ? WHERE id = ?", formatTime(s.now()), id)
-		return err
-	}
-	// A missed mark midway only risks the reclaim; the bytes stay.
-	alive := func() {
-		if err := touch(); err != nil {
-			s.logUploadError(id, err)
-		}
-	}
-	written, err := s.receive(file, io.LimitReader(part, row.size-offset), alive)
 	if written > 0 {
-		if touchErr := touch(); err == nil {
+		if _, touchErr := s.db.ExecContext(context.WithoutCancel(ctx), "UPDATE uploads SET updated_at = ? WHERE id = ?",
+			formatTime(s.now()), id); err == nil {
 			err = touchErr
 		}
 	}
 	return written, err
 }
 
-// receiveTouchEvery is how often a part still arriving marks its upload
-// alive: over a slow link one part can take longer than abandonedAfter, and
-// reclaimAbandoned must not take that upload as left behind.
-const receiveTouchEvery = abandonedAfter / 4
+// markWriting counts a part of upload id starting (1) or ending (-1).
+func (s *Service) markWriting(id string, delta int) {
+	s.writingMu.Lock()
+	defer s.writingMu.Unlock()
+	if s.writing == nil {
+		s.writing = map[string]int{}
+	}
+	if s.writing[id] += delta; s.writing[id] <= 0 {
+		delete(s.writing, id)
+	}
+}
 
-// receive writes a part, keeping to the capacity reserve as it goes, and
-// touches its upload every receiveTouchEvery while bytes keep coming.
-func (s *Service) receive(file io.Writer, part io.Reader, alive func()) (int64, error) {
+func (s *Service) isWriting(id string) bool {
+	s.writingMu.Lock()
+	defer s.writingMu.Unlock()
+	return s.writing[id] > 0
+}
+
+// receive writes a part, keeping to the capacity reserve as it goes.
+func (s *Service) receive(file io.Writer, part io.Reader) (int64, error) {
 	buffer := make([]byte, 1<<20)
 	var written int64
-	touched := s.now()
 	for {
 		n, readErr := part.Read(buffer)
 		if n > 0 {
@@ -330,10 +334,6 @@ func (s *Service) receive(file io.Writer, part io.Reader, alive func()) (int64, 
 			written += int64(wrote)
 			if err != nil {
 				return written, err
-			}
-			if now := s.now(); now.Sub(touched) >= receiveTouchEvery {
-				alive()
-				touched = now
 			}
 		}
 		if errors.Is(readErr, io.EOF) {
@@ -393,6 +393,10 @@ AND size_bytes = ? AND modified_ms = ? AND state = 'receiving' AND id <> ? AND u
 		return
 	}
 	for _, id := range ids {
+		// A part still arriving keeps its upload, however slow the link.
+		if s.isWriting(id) {
+			continue
+		}
 		if received, err := s.received(id); err == nil && received == row.size {
 			continue
 		}

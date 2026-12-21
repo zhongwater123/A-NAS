@@ -171,17 +171,23 @@ func (s *Service) GrantOf(ctx context.Context, grantID string) (Grant, error) {
 
 // usableGrant checks that owner holds grantID, not revoked.
 func (s *Service) usableGrant(ctx context.Context, owner Principal, grantID string) error {
+	_, err := s.ownedGrant(ctx, owner, grantID)
+	return err
+}
+
+// ownedGrant is usableGrant, with the grant it checked.
+func (s *Service) ownedGrant(ctx context.Context, owner Principal, grantID string) (Grant, error) {
 	if !owner.valid() || !owner.Grant {
-		return ErrForbidden
+		return Grant{}, ErrForbidden
 	}
 	grant, err := s.GrantOf(ctx, grantID)
 	if err != nil {
-		return err
+		return Grant{}, err
 	}
 	if grant.OwnerUserID != owner.UserID {
-		return ErrGrantNotFound
+		return Grant{}, ErrGrantNotFound
 	}
-	return nil
+	return grant, nil
 }
 
 // grantedAssets reads, in one query, those of ids that are in the grant.
@@ -318,10 +324,7 @@ type GrantedTransfer struct {
 }
 
 func (s *Service) LookupGrantedTransfer(ctx context.Context, owner Principal, grantID, assetID string, file FileKey) (*GrantedTransfer, error) {
-	if err := s.usableGrant(ctx, owner, grantID); err != nil {
-		return nil, err
-	}
-	grant, err := s.GrantOf(ctx, grantID)
+	grant, err := s.ownedGrant(ctx, owner, grantID)
 	if err != nil {
 		return nil, err
 	}
@@ -331,7 +334,7 @@ func (s *Service) LookupGrantedTransfer(ctx context.Context, owner Principal, gr
 	}
 	asset, ok := assets[assetID]
 	now := s.now()
-	if !ok || asset.Video == nil || asset.Trash != nil || !canView(owner, asset.library, now) || !seesAsset(owner, asset) {
+	if !ok || !grantable(owner, asset, now) {
 		return nil, nil
 	}
 	transfer := &GrantedTransfer{ImportedAt: asset.ImportedAt}
