@@ -876,3 +876,36 @@ func TestAPartStillArrivingIsNotReclaimed(t *testing.T) {
 		t.Fatalf("the slow upload = %+v, %v; want it whole", status, err)
 	}
 }
+
+// A member who resumes an upload just after another upload of the same file
+// found it left behind keeps it, and the part just sent (Codex's review):
+// the reclaim decides again when it discards, not from its earlier query.
+func TestAPartThatArrivesAfterTheReclaimLookedKeepsItsUpload(t *testing.T) {
+	ctx := context.Background()
+	service, clock, _ := newService(t)
+	private, _ := libraries(t, service, alice)
+	content := bytes.Repeat([]byte{0x46}, 3<<20)
+	request := photos.UploadRequest{LibraryID: private.ID, Name: "resumed.png", ModifiedMS: modified, Size: int64(len(content))}
+	resumed, err := service.BeginUpload(ctx, alice, request)
+	if err != nil {
+		t.Fatal(err)
+	}
+	clock.Advance(3 * time.Minute)
+	arrived := false
+	defer photos.SetAfterReclaimQuery(func(id string) {
+		if id != resumed || arrived {
+			return
+		}
+		arrived = true
+		if written, err := service.WriteUpload(ctx, alice, resumed, 0, bytes.NewReader(content[:1<<20])); err != nil || written != 1<<20 {
+			t.Fatalf("the resumed part = %d, %v", written, err)
+		}
+	})()
+	sendUpload(t, service, alice, request, content, 1<<20)
+	if !arrived {
+		t.Fatal("the reclaim never found the idle upload")
+	}
+	if status, err := service.UploadStatus(ctx, alice, resumed); err != nil || status.Offset != 1<<20 {
+		t.Fatalf("the resumed upload = %+v, %v; want its part kept", status, err)
+	}
+}
