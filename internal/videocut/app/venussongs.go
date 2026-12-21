@@ -119,6 +119,7 @@ func audioType(name string) string {
 // its first song with the film's length when there is a catalog.
 func (s *Store) newVenusSettings() domain.VenusSettings {
 	settings := domain.DefaultVenusSettings()
+	settings.AspectMode = venusAspectManual
 	if s.catalog != nil {
 		builtin(&settings, s.catalog.Initial())
 	}
@@ -134,6 +135,7 @@ func builtin(settings *domain.VenusSettings, song domain.VenusBuiltinSong) {
 
 // VenusSettingsChange is what PATCH .../settings changes; nil leaves it.
 type VenusSettingsChange struct {
+	Name        *string `json:"name,omitempty"`
 	Aspect      *string `json:"aspect,omitempty"`
 	AspectMode  *string `json:"aspectMode,omitempty"`
 	Style       *string `json:"style,omitempty"`
@@ -148,6 +150,13 @@ const MaxVenusStyleText = 100
 
 // check reports whether the change is one the contract allows.
 func (c VenusSettingsChange) check(catalog *domain.VenusSongs) error {
+	if c.Name != nil {
+		if c != (VenusSettingsChange{Name: c.Name}) || !validText(*c.Name, domain.MaxVenusProjectName) ||
+			strings.TrimSpace(*c.Name) == "" || strings.ContainsAny(*c.Name, "\r\n") {
+			return domain.ErrInvalid
+		}
+		return nil
+	}
 	if c.Aspect == nil && c.AspectMode == nil && c.Style == nil && c.StyleText == nil && c.BuiltinSong == nil {
 		return domain.ErrInvalid
 	}
@@ -189,6 +198,15 @@ func (s *Store) SetVenusSettings(ctx context.Context, owner, id string, change V
 	}
 	released := false
 	project, err := s.changeVenus(ctx, owner, id, false, func(_ *db.Tx, project *venusProject) error {
+		// A rename changes only the project label, never the task snapshot.
+		if change.Name != nil {
+			name := strings.TrimSpace(*change.Name)
+			if project.row.Name == name {
+				return errVenusUnchanged
+			}
+			project.row.Name = name
+			return nil
+		}
 		if err := project.in(domain.VenusImporting, domain.VenusPending); err != nil {
 			return err
 		}

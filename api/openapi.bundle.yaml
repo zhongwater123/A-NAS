@@ -5054,6 +5054,11 @@ paths:
               properties:
                 requestKey:
                   $ref: '#/components/schemas/VideoCutRequestKey'
+                folderName:
+                  type: string
+                  minLength: 1
+                  maxLength: 255
+                  description: Only the top-level folder name when importing one folder alone. Otherwise omit it for 新的旅行 N.
                 importDraftId:
                   type: string
                   pattern: ^import:[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$
@@ -5277,8 +5282,8 @@ paths:
   /api/v1/videocut/projects/{projectId}/settings:
     patch:
       operationId: updateVideoCutSettings
-      summary: The aspect, the style, or one of the catalog's songs (M4), saved as they change. An id the catalog does not have is validation_failed (400)
-      description: While importing or pending (project_state, 409 otherwise). Choosing an aspect makes aspectMode manual; aspectMode auto has the server set it by the selected files again, so an aspect with aspectMode auto is validation_failed (400). style is a preset of the catalog or custom; styleText follows any of them. Once generating was asked for the settings are its snapshot, and every change is project_state (409).
+      summary: The project name, aspect, style, or one of the catalog's songs (M4), saved as they change. An id the catalog does not have is validation_failed (400)
+      description: Send name alone to rename in any state. The name is trimmed, nonblank and need not be unique. Other changes are only allowed while importing or pending (project_state, 409 otherwise). Choosing an aspect makes aspectMode manual; aspectMode auto has the server set it by the selected files again, so an aspect with aspectMode auto is validation_failed (400). style is a preset of the catalog or custom; styleText follows any of them. Once generating was asked for the settings are its snapshot, and changing them is project_state (409).
       parameters:
         - $ref: '#/components/parameters/VideoCutProjectID'
         - $ref: '#/components/parameters/CSRFToken'
@@ -5291,6 +5296,10 @@ paths:
               additionalProperties: false
               minProperties: 1
               properties:
+                name:
+                  type: string
+                  minLength: 1
+                  maxLength: 60
                 aspect:
                   type: string
                   minLength: 1
@@ -20206,10 +20215,10 @@ components:
           $ref: '#/components/schemas/VideoCutFilm'
         coverFileId:
           type: string
-          description: Before a film is made, the earliest selected file when its first-frame JPEG was saved.
+          description: Before a film is made, the first successfully read file in import order when its first-frame JPEG was saved.
         coverAssetId:
           type: string
-          description: The asset of the film's first shot or, before the film exists, the earliest selected file's uploaded asset.
+          description: The asset of the film's first shot or, before the film exists, the first successfully read file's uploaded asset in import order.
         coverAt:
           type: number
           minimum: 0
@@ -20383,7 +20392,7 @@ components:
           enum:
             - auto
             - manual
-          description: 'auto: the server sets aspect by the selected files, landscape or portrait by which are more, landscape when as many. manual once the member chose an aspect: it is not changed for them again.'
+          description: 'New projects start at manual 16:9. For auto the server sets aspect by the selected files, landscape or portrait by which are more, landscape when as many. manual once the member chose an aspect: it is not changed for them again.'
         style:
           type: string
           description: 'A style''s id from the catalog, or custom: styleText then says what the member wants.'
@@ -20488,7 +20497,7 @@ components:
           minLength: 1
         name:
           type: string
-          description: From the selected files' days (11-02至11-07·6天), worked out again as they change and fixed once generating is asked for.
+          description: Assigned from the folder name or 新的旅行 N on creation. Only a rename changes it.
         sample:
           type: boolean
         state:

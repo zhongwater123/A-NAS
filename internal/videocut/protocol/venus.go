@@ -38,12 +38,13 @@ func (h *handler) createVenusProject(w http.ResponseWriter, r *http.Request, use
 	var request struct {
 		RequestKey    string                  `json:"requestKey"`
 		ImportDraftID string                  `json:"importDraftId,omitempty"`
+		FolderName    string                  `json:"folderName,omitempty"`
 		Files         []domain.VenusLocalFile `json:"files"`
 	}
 	if !httpjson.Read(w, r, maxVenusListBytes, &request) {
 		return
 	}
-	project, created, err := h.store.CreateVenusProjectWithImport(r.Context(), user.ID, request.RequestKey, request.ImportDraftID, request.Files)
+	project, created, err := h.store.CreateVenusProjectWithImport(r.Context(), user.ID, request.RequestKey, request.ImportDraftID, request.FolderName, request.Files)
 	if err != nil {
 		h.fail(w, r, err)
 		return

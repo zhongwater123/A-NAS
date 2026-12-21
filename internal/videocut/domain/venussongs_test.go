@@ -144,7 +144,7 @@ func TestACatalogVideoCutCannotServeIsRefused(t *testing.T) {
 	songs := pinned()
 	songs[0].HighlightStart = &checked
 	catalog, err := domain.NewVenusSongs(domain.VenusCatalogFile{Default: "slow", Songs: songs})
-	if err != nil || catalog.Catalog().Songs[0].HighlightStart != 22 || catalog.Initial().ID != "slow" {
+	if err != nil || catalog.Catalog().Songs[0].ID != "slow" || catalog.Catalog().Songs[1].HighlightStart != 22 || catalog.Initial().ID != "slow" {
 		t.Fatalf("a checked highlight and a default: %v", err)
 	}
 }

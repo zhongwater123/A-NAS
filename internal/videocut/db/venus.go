@@ -75,7 +75,7 @@ type VenusProjectRow struct {
 	// TimelineDuration is how long its timeline plays; nil before generating
 	// wrote one.
 	TimelineDuration *float64
-	// CoverAssetID names the first shot's asset or the earliest selected file's asset.
+	// CoverAssetID names the first shot's asset or the first ready import's asset.
 	CoverAssetID string
 	// CoverAt is the first shot's in point, nil before there is a shot.
 	CoverAt *float64
@@ -134,12 +134,10 @@ type VenusSummaryRow struct {
 	VenusCounts
 }
 
-// The earliest selected file, with undated files last and list order
-// breaking ties. julianday compares timestamps across time-zone offsets.
-// Each use selects a column of that file f.
+// The first ready file in import order, independent of selection and capture time.
 const venusCoverFile = ` FROM venus_files f
-	WHERE f.project_id = p.id AND f.selected AND NOT f.read_failed AND NOT f.added_on_cut
-	ORDER BY julianday(f.taken_at) IS NULL, julianday(f.taken_at), f.position LIMIT 1`
+	WHERE f.project_id = p.id AND f.read AND NOT f.read_failed AND NOT f.added_on_cut
+	ORDER BY f.position LIMIT 1`
 
 const venusProjectColumns = "id, owner_user_id, name, state, settings_json, reported_at, created_at, updated_at, grant_id, queued_at, " +
 	"failure_step, failure_reason, failure_retries, backfill_failing_since, filled_slots, total_slots, few_assets, starred_left_out, " +
@@ -303,12 +301,11 @@ func (c *conn) VenusProjects(ctx context.Context, owner string, limit int, lapse
 // time given or before: it is dropped, though the sweep has not come yet.
 const notLapsed = "NOT (state = 'importing' AND reported_at <= ?)"
 
-// VenusNames are the names of owner's projects but except that are base
-// or base with a number after it (UniqueVenusName), but those lapsed.
-func (c *conn) VenusNames(ctx context.Context, owner, except, base string, lapsed time.Time) (map[string]bool, error) {
-	return set(column[string](ctx, c.q, `SELECT name FROM venus_projects WHERE owner_user_id = ? AND id <> ?
-		AND (name = ? OR substr(name, 1, length(?) + 1) = ? || '（') AND `+notLapsed,
-		owner, except, base, base, base, sqlitedb.FormatTime(lapsed)))
+// VenusNames is bounded by MaxVenusProjects. Match numbered suffixes in
+// the domain so truncation and counting use the same character units.
+func (c *conn) VenusNames(ctx context.Context, owner string, lapsed time.Time) (map[string]bool, error) {
+	return set(column[string](ctx, c.q, "SELECT name FROM venus_projects WHERE owner_user_id = ? AND "+notLapsed,
+		owner, sqlitedb.FormatTime(lapsed)))
 }
 
 // PutVenusProject keeps row and its files, in their order, in place of

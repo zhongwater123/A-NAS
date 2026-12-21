@@ -117,7 +117,7 @@ func TestVenusFailedProjectWithTimelineUsesFirstShotForCover(t *testing.T) {
 	}
 }
 
-func TestVenusDraftCoverUsesEarliestSelectedFile(t *testing.T) {
+func TestVenusDraftCoverUsesFirstReadyImport(t *testing.T) {
 	e := newUploadEnv(t)
 	e.store.SetRoom(true)
 	ctx := t.Context()
@@ -154,14 +154,14 @@ func TestVenusDraftCoverUsesEarliestSelectedFile(t *testing.T) {
 		t.Fatalf("retry of an existing thumbnail with no spare space: %v", err)
 	}
 	e.store.SetRoom(true)
-	// A thumbnail for a later file is not used in place of the first.
-	assertCover("")
+	// Import order wins even though the second video was shot earlier.
+	assertCover(lateID)
 	if err := e.store.SaveVenusThumbnail(ctx, owner, project.ID, earlyID, venusThumbnailJPEG(t, 20)); err != nil {
 		t.Fatal(err)
 	}
-	assertCover(earlyID)
+	assertCover(lateID)
 	selected := false
-	if _, err := e.store.SelectVenusFiles(ctx, owner, project.ID, []app.VenusSelection{{FileID: earlyID, Selected: &selected}}); err != nil {
+	if _, err := e.store.SelectVenusFiles(ctx, owner, project.ID, []app.VenusSelection{{FileID: lateID, Selected: &selected}}); err != nil {
 		t.Fatal(err)
 	}
 	assertCover(lateID)
@@ -178,7 +178,7 @@ func TestVenusDraftCoverUsesEarliestSelectedFile(t *testing.T) {
 	if _, err := e.store.VenusThumbnail(ctx, owner, project.ID, lateID); !errors.Is(err, domain.ErrNotFound) {
 		t.Fatalf("removed file's thumbnail: %v", err)
 	}
-	assertCover("")
+	assertCover(earlyID)
 	selected = true
 	if _, err := e.store.SelectVenusFiles(ctx, owner, project.ID, []app.VenusSelection{{FileID: earlyID, Selected: &selected}}); err != nil {
 		t.Fatal(err)

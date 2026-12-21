@@ -191,7 +191,7 @@ schemas:
         type: string
         enum: [auto, manual]
         description: >-
-          auto: the server sets aspect by the selected files, landscape or portrait by which are more, landscape when
+          New projects start at manual 16:9. For auto the server sets aspect by the selected files, landscape or portrait by which are more, landscape when
           as many. manual once the member chose an aspect: it is not changed for them again.
       style: { type: string, description: "A style's id from the catalog, or custom: styleText then says what the member wants." }
       styleText: { type: string, maxLength: 100, description: "The member's own words, put after the chosen preset's sentence whatever the style; with custom they are all the style says, and empty, it is as 智能推荐." }
@@ -226,8 +226,8 @@ schemas:
       progress: { $ref: "#/schemas/VideoCutProgress" }
       failure: { $ref: "#/schemas/VideoCutFailure" }
       film: { $ref: "#/schemas/VideoCutFilm" }
-      coverFileId: { type: string, description: "Before a film is made, the earliest selected file when its first-frame JPEG was saved." }
-      coverAssetId: { type: string, description: "The asset of the film's first shot or, before the film exists, the earliest selected file's uploaded asset." }
+      coverFileId: { type: string, description: "Before a film is made, the first successfully read file in import order when its first-frame JPEG was saved." }
+      coverAssetId: { type: string, description: "The asset of the film's first shot or, before the film exists, the first successfully read file's uploaded asset in import order." }
       coverAt: { type: number, minimum: 0, description: "Seconds into coverAssetId of the cover's frame: 0, its first frame, until the film is made; then the film's first frame, where its first shot plays from." }
   VideoCutProjectList:
     type: object
@@ -241,7 +241,7 @@ schemas:
     required: [id, name, sample, state, createdAt, updatedAt, fileCount, filesRead, progress, settings, files]
     properties:
       id: { type: string, minLength: 1 }
-      name: { type: string, description: "From the selected files' days (11-02至11-07·6天), worked out again as they change and fixed once generating is asked for." }
+      name: { type: string, description: "Assigned from the folder name or 新的旅行 N on creation. Only a rename changes it." }
       sample: { type: boolean }
       state: { $ref: "#/schemas/VideoCutProjectState" }
       createdAt: { type: string, format: date-time }
