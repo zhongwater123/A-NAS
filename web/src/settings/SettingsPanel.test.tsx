@@ -522,6 +522,14 @@ describe("Settings", () => {
       expect(credit?.textContent).toContain(part);
   });
 
+  it("credits GeoNames for the memories' place names to members on 概览", async () => {
+    serve();
+    renderSettings(member);
+    expect(await screen.findByText("anas-fake")).toBeTruthy();
+    const credit = screen.getByText("地名").closest("p");
+    for (const part of ["GeoNames", "geonames.org", "CC BY 4.0"]) expect(credit?.textContent).toContain(part);
+  });
+
   it("lets a member set how the companion is on this device", async () => {
     serve();
     const user = userEvent.setup();

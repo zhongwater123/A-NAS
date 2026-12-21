@@ -1,0 +1,10 @@
+{
+  "name": "geonames-places-zh",
+  "kind": "place-table",
+  "source": "https://download.geonames.org/export/dump/ (cities1000.zip, alternateNamesV2.zip, admin1CodesASCII.txt, admin2Codes.txt, downloaded 2026-11-12)",
+  "file": "places-zh.tsv.gz",
+  "sizeBytes": 3533804,
+  "sha256": "612453df0e2ed6dea9ebcbbabc348b4640bf36900afffb923afcf4b93d3c3d69",
+  "export": "Written by ai/eval/memories_places_export.py with OpenCC installed: 171,838 places of cities1000, each with the city a trip counts it under and its Chinese names (docs/architecture/photo-memories.md#地点). The gzip header holds no time or name, so the same table written again is the same bytes.",
+  "license": "CC BY 4.0 (GeoNames); the product credits GeoNames on its about page."
+}

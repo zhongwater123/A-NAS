@@ -1,7 +1,7 @@
 # 部署 A-NAS 软件包
 
 状态：draft（2026-11-11 在系统测试的 Debian 13 容器中验证了安装、升级、回滚与再升级，2026-11-12 起包括从软件源装上 Docker 与 Caddy；Experimental NAS 自 2026-11-17 起按本手册升级，最近一次见[当前状态](../status/CURRENT.md)）
-更新时间：2026-11-25
+更新时间：2026-12-21
 
 ## 目的
 
@@ -40,7 +40,7 @@ A-NAS 以签名软件源中的 Debian 软件包发布（[ADR 0034](../adr/0034-r
    make system-test
    make release REPO=/mnt/d/A-NAS-releases/apt CONTENT=/mnt/d/A-NAS-releases/content
    ```
-   - `CONTENT` 是内容库：模型、两个 Python 运行环境、Qdrant、llama.cpp 与 AI 助手的 Hermes 运行环境，目录结构见 [`scripts/build-content-packages.sh`](../../scripts/build-content-packages.sh)。软件源里已有的内容包不再构建。`make release` 还把 [`packages.json`](../../deploy/upstream/packages.json) 固定的 Docker 与 Caddy 软件包取到 `CONTENT/upstream`，按 SHA-256 核对；已有的不再下载。
+   - `CONTENT` 是内容库：模型、两个 Python 运行环境、Qdrant、llama.cpp、AI 助手的 Hermes 运行环境与相册回忆的地名表，目录结构见 [`scripts/build-content-packages.sh`](../../scripts/build-content-packages.sh)。软件源里已有的内容包不再构建。`make release` 还把 [`packages.json`](../../deploy/upstream/packages.json) 固定的 Docker 与 Caddy 软件包取到 `CONTENT/upstream`，按 SHA-256 核对；已有的不再下载。
    - 软件源缺少内容包且本地也缺少对应的运行环境时，按[恢复内容库中的运行环境](#恢复内容库中的运行环境)准备文件，再运行 `make release`。
    - `make release` 要存档密钥的口令（[管理发布签名密钥](manage-release-key.md)第 6 步）。
    - 预期：最后三行是 `A-NAS <版本> (<提交>) is in …`、签名密钥的指纹（主密钥与本机的子密钥）与 `a-nas-archive-keyring` 的 SHA-256。

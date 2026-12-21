@@ -1,6 +1,6 @@
 # 相册回忆实施方案
 
-状态：draft（范围与五项决定 2026-12-11 由用户定下，见“已定的决定”；离线实验已过隐私闸门和“推得对”闸门，实验 NAS 实测待做；第 1–10 步已在相册服务里实现，第 11 步的主人评审等合入后在实验 NAS 上做）
+状态：draft（范围与五项决定 2026-12-11 由用户定下，见“已定的决定”；离线实验已过隐私闸门和“推得对”闸门，实验 NAS 实测待做；第 1–10 步已在相册服务里实现，第 11 步的主人评审等合入后在实验 NAS 上做，第 12 步的打包与系统测试已做、闸门 ③ 等合入后在实验 NAS 上量）
 更新时间：2026-12-21
 
 本文把[回忆规格](../specs/photo-memories.md)落到现有的相册服务、AI Worker 和 Web 相册上：存什么、谁来算、什么时候算、接口和界面长什么样、分几步做。产品行为以规格为准，规则的来历与数字见[离线实验报告](../research/photo-memories-offline-experiment.md)。方案尽量复用已有的东西：持久任务表与[三类工作的门控](photo-ai.md#门控与三类工作)、Worker 的单连接协议、剪辑中心的关键帧描述（[任务与调度](photo-ai.md#任务与调度)）、人物库的开关与清除（[人物与宠物](photo-people.md#关闭与清除)）、AI 聚合页与幻灯片。
@@ -46,7 +46,7 @@
 
 - Catalog 第 26 步给 `objects` 加 `latitude`、`longitude`（EXIF 原值）和 `location_read`。导入时顺手写入；之前导入的照片由每小时的维护补读 EXIF 头，每次 2,000 张，不需要 Worker（[`location.go`](../../internal/photos/location.go)）。没定位的相机写的 0/0、越界和 NaN 都不算坐标；手机抹掉位置的照片（`location_removed`）自然也没有坐标。
 - 城市不存进 Catalog，用的时候查：[`internal/photos/places`](../../internal/photos/places/places.go) 在 50 km 内找最近的 GeoNames 地点，城区的片区归到所属城市，给出出游按哪个城市计数和中文名。规则和离线实验一模一样，因为表就是用离线实验的代码生成的：[`memories_places_export.py`](../../ai/eval/memories_places_export.py) 把 cities1000 的 17 万个地点逐个算好（压缩后约 3.5 MB），Go 只查表。两边的测试读同一份虚构地点的样例。
-- 地名表随 release 交付、设备不联网，走 [ADR 0016](../adr/0016-ship-photo-ai-as-a-built-in-offline-capability.md) 的内容包（第 12 步）；没有地名表时出游照常识别，标题和卡片里不写城市。
+- 地名表随 release 交付、设备不联网，走 [ADR 0016](../adr/0016-ship-photo-ai-as-a-built-in-offline-capability.md) 的内容包（[第 12 步](#第-12-步打包与实测)）。常住城市也靠它定，所以没有地名表时没有出游，其他四类照常。
 - 规格“不由 AI 推断精确位置”（[相册规格](../specs/photo-library.md)）不受影响：坐标只来自 EXIF，城市是查表。GeoNames 是 CC BY 4.0，在关于页署名。
 
 ### 回忆信号（`memories-signals/v1`）
@@ -70,7 +70,7 @@ photo_signals(object_id, derivation, model, values, created_at)
   - 构图哈希：64 位 pHash，算法同 imagehash；
   - 敏感画面的两个分类器分数（S7 的第二、三路）：Marqo 384 px 与 Falconsai 224 px 导出成 ONNX，预处理同离线实验，导出脚本 [`memories_nsfw_export.py`](../../ai/eval/memories_nsfw_export.py) 逐张核对 ONNX 与 PyTorch 的输出；
   - 每张人脸的眨眼系数（S4）：MediaPipe 人脸关键点模型在人脸框外扩 25% 的裁图上给出 eyeBlinkLeft、eyeBlinkRight，取较小的那个。离线实验只定了口径，这里是第一次实现，阈值 0.5 还没在家庭照片上核对。
-  - 模型清单：[`nsfw-marqo-384`](../../deploy/models/nsfw-marqo-384.json)、[`nsfw-falconsai-224`](../../deploy/models/nsfw-falconsai-224.json)、[`mediapipe-face-landmarker`](../../deploy/models/mediapipe-face-landmarker.json)。导出后 ONNX 与 PyTorch 的 P(nsfw) 最大相差 4×10⁻⁷。在 Worker 的运行环境里实测，每张照片的内存峰值增量：Marqo 约 84 MB，Falconsai 约 536 MB，关键点模型约 84 MB；清单各加约 5% 后取整到 16 MiB。关键点模型是在没有人脸的图上测的，真实人脸上的眨眼系数还没核对。三个文件还没传到模型仓库，随第 12 步的 release 发布；在那之前 `fetch-models.sh` 默认不取它们，Worker 单元也不加载。
+  - 模型清单：[`nsfw-marqo-384`](../../deploy/models/nsfw-marqo-384.json)、[`nsfw-falconsai-224`](../../deploy/models/nsfw-falconsai-224.json)、[`mediapipe-face-landmarker`](../../deploy/models/mediapipe-face-landmarker.json)。导出后 ONNX 与 PyTorch 的 P(nsfw) 最大相差 4×10⁻⁷。在 Worker 的运行环境里实测，每张照片的内存峰值增量：Marqo 约 84 MB，Falconsai 约 536 MB，关键点模型约 84 MB；清单各加约 5% 后取整到 16 MiB。关键点模型是在没有人脸的图上测的，真实人脸上的眨眼系数还没核对。三个模型随 release 交付，Worker 单元加载它们（[第 12 步](#第-12-步打包与实测)）；文件还没传到模型仓库。
   - 清晰度和曝光只用 NumPy 和 Pillow，Worker 单元以 `--signals` 打开；两个分类器和关键点模型各自可缺，缺的项是 null。测试核对 Worker 的清晰度、曝光与离线实验逐项相等。
   - 信号模型换了（随 release），所有照片按新模型重算，旧行留到新行写入。人物库没开的图库没有人脸框，也就没有眨眼系数。
 - 连拍堆（S2）不是单张照片的属性，在每天那一遍里按时间和向量现算（见下节）。
@@ -89,7 +89,7 @@ photo_signals(object_id, derivation, model, values, created_at)
   - 向量不常驻内存（[ADR 0028](../adr/0028-index-vectors-in-a-rebuildable-qdrant-instance-per-owner.md)）：连拍堆只读 30 秒内有邻居的那几串，选片一次只读一个故事的照片，用完就丢；主题标签走 AI 聚合同一条阈值查询。
 - **先排除**：回收站、视频；S3（截图文件名、PNG、没有拍摄时间的竖长图，文档分 ≥ 0.72）；S7（向量查询 ≥ 0.6723，或任一分类器 ≥ 0.5）；含被隐藏人物的照片整张不进。人物库关着的图库不读人脸，也就没有人物故事和眨眼。
 - **算什么**：照离线实验的 `memories_pipeline.run_user`（一天），规则以规格为准：
-  - 召回：那年今日按 1.5 小时切段取最好的一段，事件按 6 小时切段，出游按常住城市（地名表由 `Options.Places` 提供，第 12 步随 release 交付；没有地名表时没有出游）；人物读人物库（只取具名、未隐藏、至少 20 张的），主题读 AI 聚合里已校准的 10 个标签；
+  - 召回：那年今日按 1.5 小时切段取最好的一段，事件按 6 小时切段，出游按常住城市（地名表由 `Options.Places` 提供，随 release 交付；没有地名表时没有出游）；人物读人物库（只取具名、未隐藏、至少 20 张的），主题读 AI 聚合里已校准的 10 个标签；
   - 人物与主题离线实验只写了召回，这里第一次接进每天的流程：时机固定 0.5；人物故事的封面要有主角的脸；“逐年”不单独按年配额，靠 V1 的时间分桶在各年之间铺开；
   - 过滤：连拍归堆，只留分最高的一张；
   - 排序：K1 到 K4，封面 K5（不闭眼、长宽比 1:2 到 2:1、清晰度不低于图库中位数）；
@@ -108,7 +108,7 @@ photo_signals(object_id, derivation, model, values, created_at)
 - **对照**：[`memories_daily_export.py`](../../ai/eval/memories_daily_export.py) 用合成图库（虚构的家和地点）跑离线流水线，写出共同样例；Go 测试逐项核对连拍堆、出游、常驻故事，以及一年里每天展示的故事（五类都有），按需读向量时结果也一样。
 - **开销**：
   - 开发机上限制成 8 个逻辑核，合成图库 10 万张每天 39 秒 CPU、峰值 634 MiB；公开数据 4.7 万张约 4 秒。门槛是 5 分钟（[离线实验报告](../research/photo-memories-offline-experiment.md)）。
-  - Go 实现预计不会更慢。实验 NAS 上的实测是第 12 步的验收条件。
+  - Go 实现预计不会更慢。实验 NAS 上的实测是第 12 步的验收条件：每次跑完，相册服务的日志 `photo memories chosen` 记下跑了几个图库、用了多少秒和多少 CPU 秒（[第 12 步](#第-12-步打包与实测)）。
 
 ### 标题（`memories-title/v1`）
 
@@ -291,7 +291,7 @@ story_preferences(id, account_id, library_id, scope ∈ {story, kind, person, th
 - **许可**：进产品前，按[模型许可规则](../decisions/2026-10-10-model-license-rule.md)逐项确认（用户 2026-11-12 定：实验阶段只记录、不作淘汰理由）：
   - 重要性小头：权重用 CUFED 镜像训练，标注是 CC BY-NC 2.0（记录在案，当前阶段不影响选择）；
   - 敏感画面的两个分类器、MediaPipe 人脸关键点模型：许可只记录过，待核对；
-  - GeoNames：CC BY 4.0，要在关于页署名。
+  - GeoNames：CC BY 4.0，在“设置 → 概览”最后的署名行署名（[`PlaceCredit`](../../web/src/settings/PlaceCredit.tsx)）。
 - **未成年人**：涉及未成年人的敏感数据一律不用，测试样例也不用（公共约定）。
 
 ## 步骤
@@ -311,7 +311,7 @@ story_preferences(id, account_id, library_id, scope ∈ {story, kind, person, th
 | 9 | 出口：统一出口函数；推送（相册自己的“回忆提醒”）、公共屏开关、年度回顾（第一批）；墨水屏“回忆”岗位、桌宠（第二批）；“做成短片”等剪辑中心收照片 | 隐私闸门的 Go 测试覆盖六个出口和屏真正拿到的回忆，零违反；推送的时段与配额有测试；公共屏的规则逐条变异都被测试抓到 |
 | 10 | 宝宝月龄：家庭中心算日子、选一次存下，相册服务的选片接口；宝宝频道和 AI 聚合页展示 | 宝宝频道里出现月龄回忆，AI 聚合页当天只给家人；选片接口只用调用方看得到的共享图库照片，有泄漏测试 |
 | 11 | 人物与宠物、主题的主人评审：合入后在实验 NAS 上，评审的图库先打开“试用未评审的回忆”，按真实日子攒故事；宝宝月龄先不评（见下文） | 人物与宠物、主题各自过闸门 ②（严格口径下限 ≥ 0.80）后默认打开；宝宝月龄继续关着 |
-| 12 | 打包与实测：模型、小头和地名数据随 release 交付；系统测试用 Fake；实验 NAS 上量闸门 ③ | 载入模型后余 1 GiB；每天不含模型 ≤ 5 分钟 |
+| 12 | 打包与实测：模型、小头和地名数据随 release 交付；系统测试用 Fake；合入后在实验 NAS 上量闸门 ③（见下文） | 载入模型后余 1 GiB；每天不含模型 ≤ 5 分钟 |
 
 第 1、2 步互不依赖，可以并行；第 3 步要它们两个。第 6、9、10 步都只依赖第 3、4 步，可以并行。
 
@@ -328,6 +328,30 @@ story_preferences(id, account_id, library_id, scope ∈ {story, kind, person, th
 - **要多少**：每类至少 11 个全对，或 20 个里最多错 1 个（单侧 95% Wilson 下限 ≥ 0.80）。
 - **要等多久**：产品每天只算当天，故事按真实日子攒。人物故事每 21 天最多一个，主题每 30 天最多一个，同一主题同一年的故事一年只出一次，而且都排在那年今日、出游、事件之后。主题只用往年的照片，团队图库的照片多是 2025–2026 年拍的，2027 年起 2026 年的才算往年，主题可能很久凑不够 11 个。建议攒满一个月后看数，再定要不要加图库。
 - **宝宝月龄**：选的都是孩子的照片，不收集，也不评。继续关着，家庭自己给共享图库打开试用开关才看得到；有家长愿意在自家产品里看一轮、只交回对错不交照片时再评，过了闸门 ② 才默认打开。
+
+### 第 12 步：打包与实测
+
+用户 2026-12-21 定：本地能做的都做，闸门 ③ 等合入、装到实验 NAS 后再量。
+
+- **随 release 交付的**：
+  - 重要性小头：权重和短语编进相册服务（[`signals.v1.json`](../../internal/photos/memories/signals.v1.json)），不另交付。
+  - 三个信号模型：Worker 的模型角色 `nsfw-marqo`、`nsfw-falconsai` 和 `face-landmarker`（[`content.sh`](../../scripts/lib/content.sh)），每个是一个内容包，`a-nas` 包链接到 `/usr/lib/a-nas/ai/<角色>.<扩展名>`，Worker 单元带上对应的参数。
+  - 地名表：清单 [`geonames-places-zh.json`](../../deploy/places/geonames-places-zh.json) 固定大小和 SHA-256。内容包 `a-nas-places-<哈希前 12 位>` 装到 `/opt/a-nas/places/<哈希>/`，`a-nas` 包链接成 `/usr/lib/a-nas/photos/places.tsv.gz`，相册服务启动时读，`ANAS_PHOTOS_PLACES` 可以改路径。缺了或读不出来时，相册照常运行，日志记一条警告，没有出游。开发机上读真表约占 41.5 MiB 内存，用 0.65 秒（2026-12-21）。导出脚本写的 gzip 头里没有时间和文件名，同一张表重新生成，字节不变；2026-12-21 用当前脚本重新生成，内容与 12-11 的一样。
+  - 署名：“设置 → 概览”最后的署名行加上 GeoNames。
+  - 更新服务清理旧内容包时也认 `a-nas-places-*`。
+- **合入前要做的**：三个模型和地名表还没传到模型仓库，`make release` 要它们，`fetch-models.sh` 默认也取它们。合入前要用 `scripts/fetch-models.sh --publish` 发布这四个文件，并放进发布用的内容库：模型放在 `models/<SHA-256>/`，地名表放在 `places/<SHA-256>/`。发布要用户同意。
+- **系统测试**：替身内容里，地名表是测试用的虚构地点，Worker 用 `--fake-signals` 运行。系统测试核对：
+  - 三个模型和地名表的链接指向各自的内容包；
+  - Worker 算出了照片的信号（Catalog 里有 `memories-pixels/v1` 的行）；
+  - 相册服务读到了地名表；
+  - 重启后，每天那一遍跑了成员的图库，日志记下了耗时；
+  - 成员读得到当天的回忆。
+
+  每天那一遍 04:00 以后才跑，容器用的是 UTC，所以 UTC 04:00 以前测试临时给相册服务设成东八区。替身数据凑不出故事，故事的内容由 Go 测试核对。
+- **闸门 ③ 在实验 NAS 上怎么量**（合入、装到实验 NAS、团队图库打开回忆以后）：
+  - 每天不含模型 ≤ 5 分钟：`journalctl -u anas-photos.service --since today -o cat | grep 'photo memories chosen'`，看 `seconds` 和 `cpu_seconds`。`cpu_seconds` 是整个相册服务进程的，同时在做的别的事也算进去，只会偏大。连看一周取最大值，同时记照片总数和图库数。
+  - 载入模型后余 1 GiB：门控在加载模型前按清单的 `memoryBytes` 核对，不够就不加载（[资源策略](photo-objects.md#资源策略)）。实测看信号任务跑着时 Worker 的内存峰值（`systemctl show -p MemoryPeak anas-ai.service`）和设备可用内存的最低值，再核对清单里开发机上测的三个模型的内存在 NAS 上还对不对。
+  - 结果写进[验收手册](../runbooks/accept-features-on-experimental-nas.md#相册)。
 
 ## 已定的决定
 
@@ -362,6 +386,7 @@ story_preferences(id, account_id, library_id, scope ∈ {story, kind, person, th
 | --- | --- |
 | 人物与主题在哪评 | 等合入后在实验 NAS 的产品里评：图库主人打开试用开关，按真实日子攒故事；不离线补算人脸和主题标签来模拟一年 |
 | 宝宝月龄先不评 | 孩子的照片不收集，宝宝月龄继续关着；有家长愿意在自家产品里评、只交回对错时再评 |
+| 第 12 步做到哪 | 打包、署名、系统测试和量法都做；闸门 ③ 等合入、装到实验 NAS 后再量 |
 
 ## 风险
 
@@ -378,5 +403,6 @@ story_preferences(id, account_id, library_id, scope ∈ {story, kind, person, th
 - 研究：[离线实验报告](../research/photo-memories-offline-experiment.md)、[团队图库主人评审分析](../research/photo-memories-owner-review-2026-12.md)、[重要性小头](../research/photo-importance-head.md)
 - ADR：[0043 墨水屏向相册取公共屏的回忆](../adr/0043-let-the-eink-screens-read-public-memories-through-the-family-service.md)、[0011 相册服务身份](../adr/0011-run-the-photo-library-as-a-dedicated-service-identity.md)、[0016 AI 随系统内置安装](../adr/0016-ship-photo-ai-as-a-built-in-offline-capability.md)、[0028 可重建的向量索引](../adr/0028-index-vectors-in-a-rebuildable-qdrant-instance-per-owner.md)、[0034 发布与回滚（迁移带 Down，决定 1）](../adr/0034-release-as-signed-debian-packages-and-update-devices-with-sysupdate.md)
 - 决定：[AI 用空闲算力](../decisions/2026-10-13-ai-uses-idle-capacity.md)、[AI 内存余量](../decisions/2026-10-28-ai-memory-headroom.md)、[模型许可规则](../decisions/2026-10-10-model-license-rule.md)
+- 打包：[`content.sh`](../../scripts/lib/content.sh)、[`build-content-packages.sh`](../../scripts/build-content-packages.sh)、[地名表清单](../../deploy/places/geonames-places-zh.json)、[系统测试](../../scripts/system-test.sh)
 - 主人评审的导出：[`memoryreview.go`](../../internal/photos/memoryreview.go)、[`tools/memoryreview`](../../tools/memoryreview/main.go)
 - 离线实验代码：[`memories_pipeline.py`](../../ai/eval/memories_pipeline.py)、[`memories_controls.py`](../../ai/eval/memories_controls.py)、[`memories_titles.py`](../../ai/eval/memories_titles.py)、[`memories_synth.py`](../../ai/eval/memories_synth.py)

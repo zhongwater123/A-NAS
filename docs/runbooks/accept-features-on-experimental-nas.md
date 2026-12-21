@@ -1,7 +1,7 @@
 # 在实验 NAS 上验收已部署的功能
 
 状态：draft
-更新时间：2026-12-07
+更新时间：2026-12-21
 
 ## 目的
 
@@ -75,6 +75,7 @@
 - 视频（#146）：用 iPhone（HEVC、竖拍、实况 MOV）、安卓与摄像机的真实文件验收导入、封面、播放与转码负载。视频从 Catalog 第 13 次迁移起才有，回滚到更早的 release 前须先彻底删除视频资产。
 - 向量索引（#411）：按[启用向量索引第 5 步](enable-vector-index.md#步骤)核对相册排序从索引读的结果与精确扫描一致（[读路径](../architecture/vector-index.md#读路径)）。
 - 向量索引的就绪判断：部署后运行一周，`journalctl -u 'anas-vectors@*'` 中每条 `Qdrant exited before it accepted connections` 之前都有同一次启动的 `Main process exited`，正常运行的 Qdrant 不再被判启动失败（[调查](../investigations/2026-12-06-vector-readiness-takes-a-starting-qdrant-for-exited.md)）。
+- 回忆的闸门 ③（[实施方案第 12 步](../architecture/photo-memories.md#第-12-步打包与实测)）：团队图库打开回忆后连看一周。每天 `journalctl -u anas-photos.service --since today -o cat | grep 'photo memories chosen'` 的 `cpu_seconds` 不超过 300，记下最大值、照片总数和图库数；信号任务跑着时记 Worker 的 `MemoryPeak` 和设备可用内存的最低值，可用内存不低于 1 GiB。相册服务启动时日志有 `photo place table loaded`，没有 `photo place table missing` 或 `unreadable`。
 - 照片中的文字（[OCR 步骤 6](../architecture/photo-ocr.md)）：
   - 进度与资源：把仓库里的 [report-photo-text.py](../../scripts/report-photo-text.py) 放在相册服务账号可读的目录，从该目录执行 `sudo -u a-nas-photos python3 -I ./report-photo-text.py`。脚本只读 Catalog，把汇总写到标准输出。记录设备版本、统计时间、照片总数、分流与失败数、按文件名识别的截图中送读的比例，以及 AI 切片的 `memory.events`。相邻结果写入间隔只统计小于 15 分钟的间隔，包含排队和空闲时间。
   - 读取质量：准备 20–30 张可丢弃的代表性证件、票据、回单和截图，使用测试号码。逐张对照原图，记录自动通过的字段总数、其中有误的字段数及两者之比；分母为零时记为无可评样本。另记待核对原因和漏分流的截图、幻灯片数量。公开样本的结果与真实样本评估分别记录（[模型与核对指标](../architecture/photo-ocr.md)、[真实样本任务 #128](https://github.com/zhongwater123/A-NAS/issues/128)）。

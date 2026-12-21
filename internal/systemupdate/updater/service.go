@@ -33,7 +33,7 @@ const hotspotRadio = "a-nas-hotspot-radio"
 // contentPatterns are the content packages a release depends on
 // (scripts/lib/content.sh): installed at version 1, named by their content.
 var contentPatterns = []string{"a-nas-model-*", "a-nas-ai-runtime-*", "a-nas-search-runtime-*", "a-nas-qdrant-*",
-	"a-nas-llama-*", "a-nas-assistant-runtime-*"}
+	"a-nas-llama-*", "a-nas-assistant-runtime-*", "a-nas-places-*"}
 
 // checkInterval is how often the timer checks without a push.
 const checkInterval = 24 * time.Hour

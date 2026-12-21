@@ -410,7 +410,11 @@ type photoServiceConfig struct {
 	// index stays open, for the system test; products keep the default.
 	VectorIdleTimeout string        `env:"ANAS_PHOTOS_VECTOR_IDLE_TIMEOUT"`
 	VectorIdle        time.Duration `env:"-"`
-	Media             MediaConfig
+	// Places is the place table the memories' trips find cities with
+	// (docs/architecture/photo-memories.md#地点), which the a-nas package
+	// links from its content package. Without it there are no trips.
+	Places string `env:"ANAS_PHOTOS_PLACES" envDefault:"/usr/lib/a-nas/photos/places.tsv.gz"`
+	Media  MediaConfig
 }
 
 // loadPhotoServiceConfig resolves and validates the photo service's
@@ -423,8 +427,8 @@ func loadPhotoServiceConfig(environment map[string]string) (photoServiceConfig, 
 	problems := absolutePaths(map[string]*string{
 		"ANAS_PHOTOS_ROOT": &c.Root, "ANAS_PHOTOS_SOCKET": &c.Socket, "ANAS_PHOTO_SESSION_SOCKET": &c.SessionSocket,
 		"ANAS_PHOTOS_ASSISTANT_SOCKET": &c.AssistantSocket, "ANAS_AI_SOCKET": &c.AISocket, "ANAS_PHOTOS_VECTOR_SOCKET": &c.VectorSocket,
-		"ANAS_MONTAGE_COMPUTE_SOCKET": &c.ComputeSocket,
-		"ANAS_FFMPEG_SOCKET":          &c.Media.Socket, "ANAS_FFMPEG_SLOTS": &c.Media.Slots,
+		"ANAS_MONTAGE_COMPUTE_SOCKET": &c.ComputeSocket, "ANAS_PHOTOS_PLACES": &c.Places,
+		"ANAS_FFMPEG_SOCKET": &c.Media.Socket, "ANAS_FFMPEG_SLOTS": &c.Media.Slots,
 	})
 	if c.Quiet, err = envconfig.PositiveDuration("ANAS_PHOTOS_AI_QUIET_PERIOD", c.QuietPeriod); err != nil {
 		problems = append(problems, err)

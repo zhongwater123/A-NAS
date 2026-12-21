@@ -56,6 +56,7 @@ import (
 	"github.com/zhongwater123/A-NAS/internal/personalization"
 	"github.com/zhongwater123/A-NAS/internal/phonehotspot"
 	"github.com/zhongwater123/A-NAS/internal/photos"
+	"github.com/zhongwater123/A-NAS/internal/photos/places"
 	"github.com/zhongwater123/A-NAS/internal/photoservice"
 	"github.com/zhongwater123/A-NAS/internal/sessionlookup"
 	"github.com/zhongwater123/A-NAS/internal/storage"
@@ -144,6 +145,23 @@ func runFFmpegWorker() error {
 	return ffmpegworker.ServeStandardInput(ctx, ffmpegworker.Tools{FFmpeg: "/usr/bin/ffmpeg", FFprobe: "/usr/bin/ffprobe", HEIFThumbnailer: "/usr/bin/heif-thumbnailer"})
 }
 
+// openPlaces reads the place table the memories' trips find cities with. A
+// table that is missing or unreadable leaves trips off, logged; the rest of
+// the photo service runs as before.
+func openPlaces(path string, logger *slog.Logger) *places.Index {
+	index, err := places.Open(path)
+	switch {
+	case errors.Is(err, fs.ErrNotExist):
+		logger.Warn("photo place table missing, so memories find no trips", "path", path)
+		return nil
+	case err != nil:
+		logger.Warn("photo place table unreadable, so memories find no trips", "path", path, "error", err)
+		return nil
+	}
+	logger.Info("photo place table loaded", "path", path, "places", index.Len())
+	return index
+}
+
 func runPhotoService(logger *slog.Logger) error {
 	if os.Geteuid() == 0 {
 		return errors.New("the photo service must run as its own identity, never root")
@@ -171,7 +189,8 @@ func runPhotoService(logger *slog.Logger) error {
 		AI:                  aiworker.Client{SocketPath: config.AISocket},
 		AIQuietPeriod:       config.Quiet,
 		Photos: photos.Options{Media: config.Media.client(), Release: version,
-			Compute: photoservice.MontageCompute(montagecompute.Client{SocketPath: config.ComputeSocket})},
+			Compute: photoservice.MontageCompute(montagecompute.Client{SocketPath: config.ComputeSocket}),
+			Places:  openPlaces(config.Places, logger)},
 		Vectors: vectors,
 	})
 }

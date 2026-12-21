@@ -11,6 +11,7 @@ import { CompanionCredit } from "./CompanionCredit";
 import { DeviceTemperatures, diskTemperature } from "./DeviceTemperatures";
 import { describeFinding } from "./health";
 import { HostStateBanner, HostStatePending } from "./hostState";
+import { PlaceCredit } from "./PlaceCredit";
 import { Group, PageHeader, Pill, RefreshButton, Row, type Tone, useSettingsKit } from "./parts";
 import { type VolumesView, volumeState, volumeUsage } from "./StorageSection";
 import styles from "./settings.module.css";
@@ -52,6 +53,7 @@ export function OverviewSection({
         {header}
         <HostStatePending host={host} />
         <CompanionCredit />
+        <PlaceCredit />
       </>
     );
   const { system } = snapshot;
@@ -118,6 +120,7 @@ export function OverviewSection({
         <Row label="状态更新于" value={formatTime(snapshot.observedAt)} />
       </Group>
       <CompanionCredit />
+      <PlaceCredit />
     </>
   );
 }

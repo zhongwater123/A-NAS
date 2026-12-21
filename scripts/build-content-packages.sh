@@ -12,10 +12,12 @@
 #   llama/<sha256>/<file>         scripts/fetch-llama.sh's tarball
 #   assistant-runtimes/<sha256>/runtime.tar.gz
 #                                 the AI assistant's Hermes runtime
+#   places/<sha256>/<file>        the photo service's place table, which
+#                                 scripts/fetch-models.sh fetches
 #   upstream/<sha256>/<file>      Docker and Caddy, which scripts/release.sh
 #                                 fetches there (not content packages)
-# Models, Qdrant, llama.cpp and the Hermes runtime are checked against their
-# pins.
+# Models, Qdrant, llama.cpp, the Hermes runtime and the place table are
+# checked against their pins.
 #
 # With --montage-music it also builds the content of the montage center's
 # music analysis (docs/architecture/montage-music.md): allin1's and Demucs'
@@ -30,7 +32,8 @@
 # With --stand-in, the models and the three runtimes are stand-ins under the
 # same names, for the system test: small random files, and virtual
 # environments around Debian's Python, where web search's holds the system
-# test's stand-in for SearXNG. Qdrant and llama.cpp are the real ones from
+# test's stand-in for SearXNG. The place table's stand-in is the made-up
+# places of its tests (internal/photos/places/testdata). Qdrant and llama.cpp are the real ones from
 # CONTENT. Stand-ins go to a
 # directory of their own, never to a repository.
 #
@@ -262,4 +265,26 @@ Replaces: a-nas-assistant-runtime" "the Hermes runtime of the A-NAS assistant (V
  /opt/a-nas/assistant-runtimes/spike (docs/adr/0024).$("$stand_in" && printf '\n .\n A stand-in around Debian'"'"'s Python for the system test.')" \
     "Hermes Agent (MIT) with the packages its build installs, each under its own license." \
     "$repo/deploy/debian/a-nas-assistant-runtime/DEBIAN"
+fi
+
+# The photo service's place table (docs/architecture/photo-memories.md#地点).
+pin=$repo/deploy/places/geonames-places-zh.json
+name=$(places_package "$repo")
+if ! have "$name" all; then
+  sha=$(pin_field "$pin" sha256) file=$(pin_field "$pin" file)
+  target=$work/$name/opt/a-nas/places/$sha
+  install -d "$target"
+  if "$stand_in"; then
+    gzip -9n <"$repo/internal/photos/places/testdata/places.tsv" >"$target/$file"
+  else
+    source=$content/places/$sha/$file
+    file_matches_pin "$source" "$pin" || { echo "missing or not as pinned: $source: run scripts/fetch-models.sh" >&2; exit 2; }
+    cp -- "$source" "$target/$file"
+  fi
+  chmod 0644 "$target/$file"
+  package "$name" all '' "GeoNames' places named in Chinese for A-NAS's photo memories
+ The place table deploy/places/geonames-places-zh.json pins by SHA-256
+ $sha, in /opt/a-nas/places/$sha.$("$stand_in" && printf '\n .\n A stand-in with made-up places for the system test.')" \
+    "Source: $(pin_field "$pin" source)
+License: $(pin_field "$pin" license)"
 fi

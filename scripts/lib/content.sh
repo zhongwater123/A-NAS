@@ -1,7 +1,8 @@
 # shellcheck shell=bash
 # The content a release pins: the AI Worker's models and Python runtime
 # (ADR 0016), web search's runtime (ADR 0030), Qdrant (ADR 0028) and the text
-# reader's llama.cpp and the AI assistant's Hermes runtime (ADR 0024). Each is a Debian package of its own whose name carries
+# reader's llama.cpp, the AI assistant's Hermes runtime (ADR 0024) and the
+# photo service's place table. Each is a Debian package of its own whose name carries
 # the content's identity, at version 1 (ADR 0034): a release depends on the
 # names it pins, so apt downloads only content that changed, and the content
 # of an older release stays installed beside a newer one until apt autoremove.
@@ -25,6 +26,9 @@ ai_roles=(
   animal-embedder:onnx:dinov2-small
   ocr-model:gguf:qwen3.5-4b-q4_k_m
   ocr-mmproj:gguf:qwen3.5-4b-mmproj-f16
+  nsfw-marqo:onnx:nsfw-marqo-384
+  nsfw-falconsai:onnx:nsfw-falconsai-224
+  face-landmarker:task:mediapipe-face-landmarker
 )
 
 # Linked by the Worker for internal evaluation; excluded from release dependencies and images.
@@ -124,6 +128,11 @@ pinned_package() { echo "a-nas-$2-$(pin_field "$1/$3" sha256 | cut -c1-12)"; }
 qdrant_package() { pinned_package "$1" qdrant deploy/qdrant/qdrant.json; }
 llama_package() { pinned_package "$1" llama deploy/llama/llama.json; }
 
+# places_package REPO: the photo service's place table, GeoNames' places
+# named in Chinese (docs/architecture/photo-memories.md#地点), which the a-nas
+# package links as /usr/lib/a-nas/photos/places.tsv.gz.
+places_package() { pinned_package "$1" places deploy/places/geonames-places-zh.json; }
+
 # assistant_runtime_package REPO: the Hermes runtime of the AI assistant
 # (ai/assistant/runtime.json).
 assistant_runtime_package() { pinned_package "$1" assistant-runtime ai/assistant/runtime.json; }
@@ -139,6 +148,7 @@ content_packages() {
   qdrant_package "$1"
   llama_package "$1"
   assistant_runtime_package "$1"
+  places_package "$1"
 }
 
 # content_roles REPO: one line per kind of content a release pins: the role,
@@ -154,4 +164,5 @@ content_roles() {
   echo "qdrant $(qdrant_package "$1")"
   echo "llama $(llama_package "$1")"
   echo "assistant-runtime $(assistant_runtime_package "$1")"
+  echo "places $(places_package "$1")"
 }

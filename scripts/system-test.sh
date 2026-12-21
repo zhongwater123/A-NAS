@@ -233,7 +233,7 @@ else
   animal_model=fake-animals
   ocr_model=fake-reader
   install -d /etc/systemd/system/anas-ai.service.d
-  printf '[Service]\nExecStart=\nExecStart=/usr/lib/a-nas/ai/runtime/bin/python -m anas_ai.worker --fake --fake-detector --fake-faces --fake-animals --fake-reader\n' \
+  printf '[Service]\nExecStart=\nExecStart=/usr/lib/a-nas/ai/runtime/bin/python -m anas_ai.worker --fake --fake-detector --fake-faces --fake-animals --fake-reader --fake-signals\n' \
     > /etc/systemd/system/anas-ai.service.d/system-test.conf
 fi
 # AI starts once the photo library has gone unused for this long, so that the
@@ -1786,6 +1786,9 @@ check "the package links the models and runtime of its content packages" \
   -a "$(readlink /usr/lib/a-nas/ai/animal-embedder.onnx)" = "/opt/a-nas/models/$(jq -r .sha256 "$ai/animal-embedder.json")/$(jq -r .file "$ai/animal-embedder.json")" \
   -a "$(readlink /usr/lib/a-nas/ai/ocr-model.gguf)" = "/opt/a-nas/models/$(jq -r .sha256 "$ai/ocr-model.json")/$(model_link_file "$ai/ocr-model.json")" \
   -a "$(readlink /usr/lib/a-nas/ai/ocr-mmproj.gguf)" = "/opt/a-nas/models/$(jq -r .sha256 "$ai/ocr-mmproj.json")/$(jq -r .file "$ai/ocr-mmproj.json")" \
+  -a "$(readlink /usr/lib/a-nas/ai/nsfw-marqo.onnx)" = "/opt/a-nas/models/$(jq -r .sha256 "$ai/nsfw-marqo.json")/$(jq -r .file "$ai/nsfw-marqo.json")" \
+  -a "$(readlink /usr/lib/a-nas/ai/nsfw-falconsai.onnx)" = "/opt/a-nas/models/$(jq -r .sha256 "$ai/nsfw-falconsai.json")/$(jq -r .file "$ai/nsfw-falconsai.json")" \
+  -a "$(readlink /usr/lib/a-nas/ai/face-landmarker.task)" = "/opt/a-nas/models/$(jq -r .sha256 "$ai/face-landmarker.json")/$(jq -r .file "$ai/face-landmarker.json")" \
   -a "$(readlink /usr/lib/a-nas/ai/aesthetic-scorer.bundle)" = "/opt/a-nas/models/$(jq -r .sha256 "$ai/aesthetic-scorer.json")" \
   -a ! -e /usr/lib/a-nas/ai/aesthetic-scorer.bundle \
   -a "$(readlink /usr/lib/a-nas/ai/runtime)" = "/opt/a-nas/ai-runtimes/$(ai_runtime_id /src)"
@@ -1849,6 +1852,28 @@ organised() { # the member's photo has its vector, its detection and its face sc
   return 1
 }
 check "the Worker organises the photo with its vector, detector, face and animal models in its sandbox" organised
+# The memories (docs/architecture/photo-memories.md#第-12-步打包与实测): the
+# Worker computes the photo's signals, with its fake provider unless the
+# models are real, and the photo service finds cities with the place table of
+# its content package, the made-up places of its tests in the stand-in.
+# shellcheck disable=SC2317,SC2329 # invoked through check (SC2317 in older shellcheck)
+signalled() { # the member's photo has the Worker's signals in the Catalog
+  local count
+  for _ in $(seq 1 180); do
+    count=$(python3 -c 'import sqlite3
+db = sqlite3.connect("file:/srv/a-nas/data/photos/catalog.db?mode=ro", uri=True)
+print(db.execute("SELECT count(*) FROM photo_signals WHERE derivation = ?", ("memories-pixels/v1",)).fetchone()[0])' \
+      2>/dev/null || echo 0)
+    ((count >= 1)) && return
+    sleep 1
+  done
+  return 1
+}
+check "the Worker computes the memories' signals of the photo in its sandbox" signalled
+places_pin=/src/deploy/places/geonames-places-zh.json
+check "the package links the place table of its content package" \
+  test "$(readlink /usr/lib/a-nas/photos/places.tsv.gz)" = "/opt/a-nas/places/$(jq -r .sha256 "$places_pin")/$(jq -r .file "$places_pin")"
+check "the photo service loads the place table" journal_has anas-photos.service "$installed_at" "photo place table loaded"
 echo "INFO the Worker's memory peak: $(systemctl show -p MemoryPeak --value anas-ai.service) bytes"
 # read-text.py SOCKET IMAGE MODEL [WORD]: the Worker names its text reader,
 # releases its other background models and reads IMAGE with the model named
@@ -1980,8 +2005,24 @@ journalctl -u anas-photos.service --after-cursor "$installed_at" -o cat --no-pag
 # check, which spaces checks ten minutes apart, and which reasons to read the
 # Catalog it has already logged.
 searched_at=$(journal_mark)
+# The memories' daily pass starts at 04:00 local time, and runs at the start
+# too: a container on UTC before then gives the photo service a zone where the
+# day has begun, so that the restart runs the member's library.
+if ((10#$(date -u +%H) < 4)); then
+  install -d /run/systemd/system/anas-photos.service.d
+  printf '[Service]\nEnvironment=TZ=Etc/GMT-8\n' >/run/systemd/system/anas-photos.service.d/system-test-day.conf
+  systemctl daemon-reload
+fi
 systemctl restart anas-photos
 check "the photo service starts again" journal_shows anas-photos.service "$searched_at" "photo service ready"
+check "the memories' daily pass runs the member's library and logs its time" \
+  journal_shows anas-photos.service "$installed_at" '"msg":"photo memories chosen","libraries":'
+journalctl -u anas-photos.service --after-cursor "$installed_at" -o cat --no-pager | grep -F 'photo memories chosen' | tail -n 1 || true
+check "a member reads the day's memories" test "$(status_of -b /tmp/alice.jar "$api/api/v1/photos/memories")" = 200
+if [[ -e /run/systemd/system/anas-photos.service.d/system-test-day.conf ]]; then
+  rm /run/systemd/system/anas-photos.service.d/system-test-day.conf
+  systemctl daemon-reload
+fi
 check "a search reads the vector index" semantic_search 猫
 check "and is checked against the Catalog in the background" \
   journal_shows anas-photos.service "$searched_at" "photo vector index check"

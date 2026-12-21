@@ -23,11 +23,15 @@ One line per place, tab-separated, after a header line:
   administrative suffix where GeoNames has one;
 - display_name: what an event card calls the place itself (Destinations.display).
 
-GeoNames is CC BY 4.0: the product credits it where it shows place names.
+The file is the same bytes whenever the same table is written (no time or
+name in its gzip header), so the pin in deploy/places holds when it is made
+again. GeoNames is CC BY 4.0: the product credits it where it shows place
+names.
 """
 
 import argparse
 import gzip
+import io
 import os
 
 from eval import memories_signals as signals, memories_trips as trips
@@ -52,7 +56,8 @@ def rows(places, destinations, index):
 
 
 def write(path, table):
-    with gzip.open(path, "wt", encoding="utf-8", newline="\n") as file:
+    with (open(path, "wb") as raw, gzip.GzipFile(filename="", mode="wb", fileobj=raw, mtime=0) as packed,
+          io.TextIOWrapper(packed, encoding="utf-8", newline="\n") as file):
         file.write("\t".join(HEADER) + "\n")
         for row in table:
             file.write("\t".join(clean(value) for value in row) + "\n")

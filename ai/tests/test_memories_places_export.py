@@ -42,6 +42,17 @@ class ExportTest(unittest.TestCase):
         self.assertEqual(lines[0].split("\t"), list(export.HEADER))
         self.assertEqual(lines[1].split("\t")[-1], "湖 景")
 
+    def test_the_same_table_is_the_same_bytes(self):
+        with tempfile.TemporaryDirectory() as folder:
+            files = []
+            for name in ("a.tsv.gz", "b.tsv.gz"):
+                path = os.path.join(folder, name)
+                export.write(path, [self.table[1]])
+                with open(path, "rb") as file:
+                    files.append(file.read())
+        self.assertEqual(files[0], files[1])
+        self.assertEqual(files[0][4:8], bytes(4))  # no time in the header
+
 
 if __name__ == "__main__":
     unittest.main()

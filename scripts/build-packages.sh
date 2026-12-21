@@ -154,6 +154,12 @@ ln -s "/opt/a-nas/ai-runtimes/$(ai_runtime_id "$repo")" "$lib/ai/runtime"
 install -m 0644 "$repo/deploy/llama/llama.json" "$lib/ai/"
 ln -s "/opt/a-nas/llama/$(pin_field "$repo/deploy/llama/llama.json" sha256)" "$lib/ai/llama"
 
+# The photo service's place table, in its content package
+# (docs/architecture/photo-memories.md#地点).
+install -d "$lib/photos"
+places=$repo/deploy/places/geonames-places-zh.json
+ln -s "/opt/a-nas/places/$(pin_field "$places" sha256)/$(pin_field "$places" file)" "$lib/photos/places.tsv.gz"
+
 # The AI assistant (ADR 0024): the scripts its units run, the MCP servers and
 # the gateway, Hermes's managed policy and the system skills, the files its
 # sandbox binds over Hermes's home, and a link to the Hermes runtime. The Host

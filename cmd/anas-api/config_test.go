@@ -321,3 +321,14 @@ func TestConfigTakesFakeStorageOnlyInFakeMode(t *testing.T) {
 		}
 	}
 }
+
+// The place table is where the a-nas package links it unless the unit says
+// otherwise, and like every path it must be absolute.
+func TestPhotoServiceConfigPlaces(t *testing.T) {
+	if config, err := loadPhotoServiceConfig(map[string]string{}); err != nil || config.Places != "/usr/lib/a-nas/photos/places.tsv.gz" {
+		t.Fatalf("without the variable: %+v, %v", config, err)
+	}
+	if _, err := loadPhotoServiceConfig(map[string]string{"ANAS_PHOTOS_PLACES": "places.tsv.gz"}); err == nil {
+		t.Error("a relative place table was accepted")
+	}
+}

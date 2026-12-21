@@ -481,10 +481,17 @@ func runMemories(ctx context.Context, service *photos.Service, gate *Gate, logge
 		return open
 	}
 	for {
+		started, cpu := time.Now(), processCPU()
 		if ran, err := service.RunMemories(ctx, admit); err != nil && ctx.Err() == nil {
 			logger.ErrorContext(ctx, "photo memories failed", "error", err)
 		} else if ran > 0 {
-			logger.InfoContext(ctx, "photo memories chosen", "libraries", ran)
+			// What the pass took, against its budget of five minutes a day
+			// (docs/architecture/photo-memories.md#第-12-步打包与实测). The CPU
+			// time is the whole process's, so other work at the same time
+			// counts too.
+			logger.InfoContext(ctx, "photo memories chosen", "libraries", ran,
+				"seconds", time.Since(started).Round(time.Millisecond).Seconds(),
+				"cpu_seconds", (processCPU() - cpu).Round(time.Millisecond).Seconds())
 		}
 		select {
 		case <-ctx.Done():
@@ -492,6 +499,15 @@ func runMemories(ctx context.Context, service *photos.Service, gate *Gate, logge
 		case <-ticker.C:
 		}
 	}
+}
+
+// processCPU is the CPU time the process has used so far, user and system.
+func processCPU() time.Duration {
+	var usage unix.Rusage
+	if unix.Getrusage(unix.RUSAGE_SELF, &usage) != nil {
+		return 0
+	}
+	return time.Duration(usage.Utime.Nano() + usage.Stime.Nano())
 }
 
 // runVectorIndex starts keeping the vector index in line with the Catalog,

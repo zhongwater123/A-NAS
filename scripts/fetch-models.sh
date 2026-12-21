@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# Fetches the model files that deploy/models/*.json pin from the private
+# Fetches the model files that deploy/models/*.json pin, and the photo
+# service's place table that deploy/places/*.json pins, from the private
 # repository zhongwater123/A-NAS-assets, so a development machine needs
 # neither Hugging Face nor the conversions that made some of them (D-FINE's
 # ONNX export, the text reader's GGUF files). Each file is the release
@@ -22,8 +23,7 @@
 # ~/A-NAS-models on macOS. Without MANIFEST, fetch all except the internal evaluation scorer,
 # which takes its manifest given explicitly, and the montage center's music models (allin1,
 # htdemucs), which are not in the repository while their licence is pending: they come from
-# Hugging Face (docs/runbooks/enable-montage-music.md), and the memories' signal models, not
-# published yet. Both forms need jq and gh signed in to an account that can read
+# Hugging Face (docs/runbooks/enable-montage-music.md). Both forms need jq and gh signed in to an account that can read
 # (for --publish, write) the repository; ANAS_ASSETS_REPO names another one.
 set -euo pipefail
 
@@ -45,12 +45,9 @@ mkdir -p -- "$1"
 root=$(cd -- "$1" && pwd)
 shift
 if [[ $# -eq 0 ]]; then
-  for manifest in "$repo"/deploy/models/*.json; do
+  for manifest in "$repo"/deploy/models/*.json "$repo"/deploy/places/*.json; do
     case ${manifest##*/} in
       qwen35-4b-aesthetic-scorer.json | allin1-harmonix-all.json | htdemucs.json) ;;
-      # The memories' signal models: not in the repository until they are
-      # published with the release that ships them (docs/architecture/photo-memories.md).
-      nsfw-marqo-384.json | nsfw-falconsai-224.json | mediapipe-face-landmarker.json) ;;
       *) set -- "$@" "$manifest" ;;
     esac
   done
@@ -71,6 +68,7 @@ layout() {
     htdemucs) echo montage-music/htdemucs ;;
     nsfw-marqo-384 | nsfw-falconsai-224) echo memories/nsfw ;;
     mediapipe-face-landmarker) echo memories/face-landmarker ;;
+    geonames-places-zh) echo memories/places ;;
     *) return 1 ;;
   esac
 }
