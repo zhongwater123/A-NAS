@@ -1,6 +1,7 @@
 import { APIError, call, client } from "../api/client";
 import { errorText } from "../api/errorMessages";
 import type { Snapshot, SnapshotEntry, SnapshotSchedule, SnapshotScheduleSettings } from "../api.generated";
+import { validateFileEntry } from "../file-entry.validators.generated";
 import { announceRestored, announceTrashed } from "../files/changes";
 import { compareEntries } from "../lib/fileNames";
 
@@ -51,23 +52,38 @@ export const listSnapshotEntries = async (snapshotId: string, parentId = "", sig
 export const snapshotDownloadURL = (snapshotId: string, entryId: string) =>
   `/api/v1/snapshots/${encodeURIComponent(snapshotId)}/entries/${encodeURIComponent(entryId)}/content`;
 // restoreEntry copies a file or a whole folder into parentId of the
-// snapshot's space. With replace, a file of that name goes to the recycle bin
+// snapshot's space. With a replacement, a file of that name goes to the recycle bin
 // and the restored file takes its place.
 export async function restoreEntry(
   snapshotId: string,
   entryId: string,
   parentId: string,
   name: string,
-  replace = false,
+  replacement?: { previousFileId: string; spaceId: string },
 ) {
-  const restored = await call(
-    client.POST("/api/v1/snapshots/{snapshotId}/entries/{entryId}/restore", {
-      params: { path: { snapshotId, entryId } },
-      body: replace ? { parentId, name, replace } : { parentId, name },
-    }),
-  );
+  const pending = client.POST("/api/v1/snapshots/{snapshotId}/entries/{entryId}/restore", {
+    params: { path: { snapshotId, entryId } },
+    body: replacement ? { parentId, name, replace: true } : { parentId, name },
+  });
+  const restored = await call(pending);
+  if (replacement) {
+    const { status } = (await pending).response;
+    // Both replacement and numbered fallback create a fresh file in the requested folder.
+    if (
+      status !== 201 ||
+      !validateFileEntry(restored) ||
+      restored?.kind !== "file" ||
+      !restored.id ||
+      restored.spaceId !== replacement.spaceId ||
+      (restored.parentId ?? "") !== parentId ||
+      !restored.name ||
+      restored.id === replacement.previousFileId
+    ) {
+      throw new APIError(status, "malformed_response");
+    }
+  }
   announceRestored(restored.spaceId);
-  if (replace) announceTrashed();
+  if (replacement) announceTrashed();
   return restored;
 }
 // restoreSnapshot copies everything a snapshot holds into a new folder.
