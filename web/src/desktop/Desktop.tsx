@@ -494,7 +494,7 @@ export function Desktop({
               <FamilyNotices
                 account={session.user.id}
                 onWake={isLocalConsole() ? onLocalConsoleDismissed : undefined}
-                onOpen={() => open("family")}
+                onOpen={(target) => open("family", target)}
               />
             </Suspense>
           </ShellPart>
