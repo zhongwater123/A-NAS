@@ -1,5 +1,5 @@
 import { Copy, FileText, FolderOpen, History } from "lucide-react";
-import { ReactNode } from "react";
+import { ReactNode, useRef, useState } from "react";
 
 import type { FileEntry } from "../api.generated";
 import { formatBytes } from "../lib/bytes";
@@ -139,18 +139,10 @@ function InspectorPreview({
   onView: (entry: FileEntry) => void;
 }): ReactNode {
   const entry = item.entry?.kind === "file" ? item.entry : undefined;
-  if (entry && isPreviewableImage(item.name) && !failed)
-    return (
-      <button
-        type="button"
-        className={styles.fileInspectorZoom}
-        title="点击预览"
-        aria-label={`预览 ${item.name}`}
-        onClick={() => onView(entry)}
-      >
-        <img src={fileVisualURL(entry)} alt={`${item.name} 的预览`} onError={onFailed} />
-      </button>
-    );
+  if (entry && isPreviewableImage(item.name)) {
+    const src = fileVisualURL(entry);
+    return <InspectorImage src={src} item={item} onOpen={() => onView(entry)} />;
+  }
   if (entry && isVideoFile(item.name) && !failed)
     return <img src={fileVisualURL(entry)} alt={`${item.name} 的预览`} onError={onFailed} />;
   if (entry && isPDFPreviewable(item.name))
@@ -184,4 +176,31 @@ function InspectorPreview({
       </div>
     );
   return <FileIcon item={item} />;
+}
+
+function InspectorImage({ src, item, onOpen }: { src: string; item: FileBrowserItem; onOpen: () => void }) {
+  // Failures belong to this rendered URL, not to the editable file ID.
+  const [attempt, setAttempt] = useState({ src, failed: false });
+  const image = useRef<HTMLImageElement>(null);
+  if (attempt.src !== src) setAttempt({ src, failed: false });
+  if (attempt.src === src && attempt.failed) return <FileIcon item={item} />;
+  return (
+    <button
+      type="button"
+      className={styles.fileInspectorZoom}
+      title="点击预览"
+      aria-label={`预览 ${item.name}`}
+      onClick={onOpen}
+    >
+      <img
+        key={src}
+        ref={image}
+        src={src}
+        alt={`${item.name} 的预览`}
+        onError={(event) => {
+          if (image.current === event.currentTarget) setAttempt({ src, failed: true });
+        }}
+      />
+    </button>
+  );
 }
