@@ -3,6 +3,7 @@ import { HttpResponse, http } from "msw";
 import { expect, it, vi } from "vitest";
 
 import { setSession } from "../api/client";
+import { deferred } from "../test/deferred";
 import { session } from "../test/fixtures";
 import { musicHandlers, musicStatus } from "../test/handlers/music";
 import { sizedScrollers } from "../test/layout";
@@ -31,10 +32,7 @@ it.each([
     let deletes = 0;
     let posts = 0;
     let items = [{ trackId: old.id, playedAt: "2026-12-18T05:00:00Z", plays: 1 }];
-    let release!: () => void;
-    const held = new Promise<void>((resolve) => {
-      release = resolve;
-    });
+    const { promise: held, resolve: release } = deferred();
     let sourcesSaved = false;
     server.use(...musicHandlers({ tracks: [song, old] }));
     if (sourceChange) {
@@ -276,10 +274,7 @@ it.each([
     const posts: unknown[] = [];
     let recentReads = 0;
     let deletes = 0;
-    let release!: () => void;
-    const held = new Promise<void>((resolve) => {
-      release = resolve;
-    });
+    const { promise: held, resolve: release } = deferred();
     server.use(...musicHandlers({ tracks: [song, old] }));
     server.use(
       http.get("*/api/v1/music/recent", () => {

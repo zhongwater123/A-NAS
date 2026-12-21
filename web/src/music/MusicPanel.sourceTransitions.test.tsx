@@ -3,6 +3,7 @@ import { HttpResponse, http } from "msw";
 import { expect, it, vi } from "vitest";
 
 import { setSession } from "../api/client";
+import { deferred } from "../test/deferred";
 import { session } from "../test/fixtures";
 import { musicHandlers } from "../test/handlers/music";
 import { sizedScrollers } from "../test/layout";
@@ -51,10 +52,7 @@ it("reconciles one confirmed play after barring a manual retry while its POST is
   const play = vi.spyOn(HTMLMediaElement.prototype, "play").mockResolvedValue(undefined);
   let reads = 0;
   let plays = 0;
-  let release!: () => void;
-  const receipt = new Promise<void>((resolve) => {
-    release = resolve;
-  });
+  const { promise: receipt, resolve: release } = deferred();
   server.use(...musicHandlers({ tracks: [song] }));
   server.use(
     http.get("*/api/v1/music/recent", () => {
@@ -114,10 +112,7 @@ it("blocks media-session admissions through a rejected catalog and explicit retr
   });
   let scans = 0;
   let reads = 0;
-  let release!: () => void;
-  const held = new Promise<void>((done) => {
-    release = done;
-  });
+  const { promise: held, resolve: release } = deferred();
   server.use(...musicHandlers({ tracks }));
   server.use(
     http.get("*/api/v1/music/tracks", async () => {
@@ -194,10 +189,7 @@ it("coalesces two early recording receipts into one fresh read", async () => {
   let reads = 0;
   const receipts: Array<() => void> = [];
   const posted: string[] = [];
-  let release!: () => void;
-  const initial = new Promise<void>((done) => {
-    release = done;
-  });
+  const { promise: initial, resolve: release } = deferred();
   server.use(...musicHandlers({ tracks }));
   server.use(
     http.get("*/api/v1/music/recent", async () => {

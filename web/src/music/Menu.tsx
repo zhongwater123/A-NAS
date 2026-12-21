@@ -14,7 +14,8 @@ import {
 } from "lucide-react";
 import { type ReactNode, useRef } from "react";
 
-import { MenuAt, MenuItem, MenuSub } from "../ui/Menu";
+import { MenuAt, MenuItem } from "../ui/Menu";
+import { MenuSub } from "../ui/MenuSub";
 import { type MenuTarget, MusicReadNotice, type TrackMenuOrigin, useMusic } from "./context";
 import { artistKey, artistsOf } from "./library";
 import styles from "./music.module.css";

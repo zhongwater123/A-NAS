@@ -31,24 +31,21 @@ interface Props {
   onClose: () => void;
 }
 
-// SourcesDialog chooses the music folders: by default the whole personal
-// space and the shared space, or only the folders the member picks.
-export function sameMusicSources(
-  previous: { custom: boolean; items: Chosen[] },
-  next: { custom: boolean; items: Chosen[] },
-) {
+// The path is a display label; renaming a folder does not change its source identity.
+const sameSource = (one: Chosen, other?: Chosen) =>
+  one.spaceId === other?.spaceId && (one.folderId ?? "") === (other.folderId ?? "");
+
+function sameMusicSources(previous: { custom: boolean; items: Chosen[] }, next: { custom: boolean; items: Chosen[] }) {
   return (
     previous.custom === next.custom &&
     (!next.custom ||
       (previous.items.length === next.items.length &&
-        previous.items.every(
-          (item, index) =>
-            item.spaceId === next.items[index]?.spaceId &&
-            (item.folderId ?? "") === (next.items[index]?.folderId ?? ""),
-        )))
+        previous.items.every((item, index) => sameSource(item, next.items[index]))))
   );
 }
 
+// SourcesDialog chooses the music folders: by default the whole personal
+// space and the shared space, or only the folders the member picks.
 export function SourcesDialog({ sources, onSave, onObserve, sessionActive, container, onClose }: Props) {
   const [custom, setCustom] = useState(sources.custom);
   const [chosen, setChosen] = useState<Chosen[]>(sources.custom ? sources.items : []);
@@ -145,9 +142,7 @@ export function SourcesDialog({ sources, onSave, onObserve, sessionActive, conta
             onCancel={() => setPicking(false)}
             onPick={(item) => {
               setChosen((current) => {
-                // The path is a display label; renaming a folder does not change its source identity.
-                const matches = (other: Chosen) =>
-                  other.spaceId === item.spaceId && (other.folderId ?? "") === (item.folderId ?? "");
+                const matches = (other: Chosen) => sameSource(other, item);
                 const first = current.findIndex(matches);
                 if (first === -1) return [...current, item];
                 return current.flatMap((other, index) => (index === first ? [item] : matches(other) ? [] : [other]));

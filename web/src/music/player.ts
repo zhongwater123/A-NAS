@@ -21,7 +21,7 @@ interface QueueState {
   // Track IDs in playing order; a track may appear more than once.
   queue: string[];
   index: number;
-  queueTraversal?: number;
+  queueTraversal: number;
   // The order before shuffling, restored when shuffle is turned off.
   original?: string[];
   // Map each shuffled occurrence to its position in original, including repeats.
@@ -36,7 +36,15 @@ interface Saved extends QueueState {
   position: number;
 }
 
-const initialQueue: QueueState = { queue: [], index: -1, shuffle: false, repeat: "off", volume: 0.8, muted: false };
+const initialQueue: QueueState = {
+  queue: [],
+  index: -1,
+  queueTraversal: 0,
+  shuffle: false,
+  repeat: "off",
+  volume: 0.8,
+  muted: false,
+};
 
 // A play counts toward the play history after this many seconds of listening.
 const countAfterSeconds = 10;
@@ -231,7 +239,7 @@ export function usePlayer({
     setQueueState((value) => {
       const next = typeof update === "function" ? update(value) : update;
       if (next === value) return value;
-      const traversal = (value.queueTraversal ?? 0) + Number(next.queue !== value.queue || next.index < value.index);
+      const traversal = value.queueTraversal + Number(next.queue !== value.queue || next.index < value.index);
       return { ...next, queueTraversal: traversal };
     });
   }, []);
@@ -786,7 +794,7 @@ export function usePlayer({
   const move = useCallback(
     (from: number, to: number, queueAtDrag: string[], traversal: number) =>
       setState((value) => {
-        if (value.queue !== queueAtDrag || (value.queueTraversal ?? 0) !== traversal) return value;
+        if (value.queue !== queueAtDrag || value.queueTraversal !== traversal) return value;
         // A queued track can start playing while its upcoming row is being dragged.
         if (
           !Number.isSafeInteger(from) ||
@@ -959,7 +967,7 @@ export function usePlayer({
 
   return {
     queue: state.queue,
-    queueTraversal: state.queueTraversal ?? 0,
+    queueTraversal: state.queueTraversal,
     index: state.index,
     current,
     canPlayCurrent:

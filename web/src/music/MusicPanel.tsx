@@ -1,4 +1,4 @@
-import { QueryClient, useMutation, useQuery } from "@tanstack/react-query";
+import { QueryClient, replaceEqualDeep, useMutation, useQuery } from "@tanstack/react-query";
 import { ArrowLeft, CircleAlert } from "lucide-react";
 import {
   KeyboardEvent,
@@ -276,7 +276,8 @@ function MemberMusicPanel({ userId, onOpenFiles }: Props) {
   const currentSourceTarget = useRef<number | undefined>(undefined);
   const [sourceRead, setSourceRead] = useState<number>();
   const onScanStatus = useCallback((next: MusicStatus) => {
-    setStatus(next);
+    // A poll that found nothing new renders nothing.
+    setStatus((current) => replaceEqualDeep(current, next));
     if (
       next.scan.state === "idle" &&
       !next.scan.error &&
@@ -315,7 +316,6 @@ function MemberMusicPanel({ userId, onOpenFiles }: Props) {
   const deferredQuery = useDeferredValue(query);
   const [overlay, setOverlay] = useState<"lyrics" | "queue">();
   const [lyricsOpener, setLyricsOpener] = useState<HTMLButtonElement>();
-  const [previousOverlayUser, setPreviousOverlayUser] = useState(userId);
   const [menu, setMenu] = useState<MenuState>();
   const [info, setInfo] = useState<{
     id: string;
@@ -332,7 +332,7 @@ function MemberMusicPanel({ userId, onOpenFiles }: Props) {
     "title",
   );
   const [searches, setSearches] = useStoredState<string[]>(`a-nas.music.${userId}.searches`, []);
-  const [pinyinState, setPinyin] = useState<{ userId: string; value: PinyinMatch | "failed" }>();
+  const [pinyin, setPinyin] = useState<{ match: PinyinMatch } | "failed">();
   const { prompt, confirm, dialog } = useDialogs();
   const { toast, element: toasts } = useToasts();
   const [client] = useState(() => new QueryClient({ defaultOptions: { queries: { retry: false, gcTime: 0 } } }));
@@ -743,12 +743,11 @@ function MemberMusicPanel({ userId, onOpenFiles }: Props) {
     onStartBlocked: () => toast({ tone: "error", text: "浏览器阻止了播放，请再次点按播放" }),
   });
 
-  // A stage with no current song has ended. A later track or another
-  // account must open its own stage; a direct track-to-track advance stays open.
-  if (previousOverlayUser !== userId || (overlay === "lyrics" && !player.current)) {
-    setPreviousOverlayUser(userId);
+  // A stage with no current song has ended. A later track must open its own
+  // stage; a direct track-to-track advance stays open.
+  if (overlay === "lyrics" && !player.current) {
     setLyricsOpener(undefined);
-    if (overlay === "lyrics") setOverlay(undefined);
+    setOverlay(undefined);
   }
 
   const open = useCallback((next: Place) => {
@@ -1067,9 +1066,8 @@ function MemberMusicPanel({ userId, onOpenFiles }: Props) {
   };
 
   const clearHistory = async () => {
-    if (!recentItems || !writeSignal()) return;
     const catalogAtOpen = catalogScope.current;
-    const signalAtOpen = writeSignal();
+    const signalAtOpen = recentItems && writeSignal();
     if (!signalAtOpen) return;
     const clear = prepareRecentRecovery(signalAtOpen, "deleting");
     const { ownsRead } = clear;
@@ -1081,7 +1079,7 @@ function MemberMusicPanel({ userId, onOpenFiles }: Props) {
       confirm: "清空",
       danger: true,
     });
-    if (!ok || !signalAtOpen || !ownsRead() || catalogAtOpen !== catalogScope.current) return;
+    if (!ok || !ownsRead() || catalogAtOpen !== catalogScope.current) return;
     if (busy()) return;
 
     recentRecovery.current = clear;
@@ -1165,26 +1163,27 @@ function MemberMusicPanel({ userId, onOpenFiles }: Props) {
   // leaves text search available; only the retry button starts another load.
   const searching = place.kind === "search";
   const needsPinyin = searching && canMatchPinyin(query);
-  const pinyin = pinyinState?.userId === userId ? pinyinState.value : undefined;
   useEffect(() => {
     if (!needsPinyin || pinyin) return;
     let live = true;
     loadPinyin().then(
       (match) => {
-        if (live) setPinyin({ userId, value: match });
+        if (live) setPinyin({ match });
       },
       () => {
-        if (live) setPinyin({ userId, value: "failed" });
+        if (live) setPinyin("failed");
       },
     );
     return () => {
       live = false;
     };
-  }, [needsPinyin, pinyin, userId]);
-  const matcher = pinyin === "failed" ? undefined : pinyin;
-  const results = useMemo(() => search(index, deferredQuery, matcher), [index, deferredQuery, matcher]);
+  }, [needsPinyin, pinyin]);
+  const matcher = pinyin === "failed" ? undefined : pinyin?.match;
+  // Only the search view shows results; elsewhere a kept query costs nothing.
+  const searched = searching ? deferredQuery : "";
+  const results = useMemo(() => search(index, searched, matcher), [index, searched, matcher]);
   const pinyinStatus =
-    needsPinyin && query === deferredQuery && typeof pinyin !== "function" ? (pinyin ?? "loading") : undefined;
+    needsPinyin && query === deferredQuery && !matcher ? (pinyin === "failed" ? "failed" : "loading") : undefined;
   useEffect(() => {
     const term = query.trim();
     if (!term || !searching) return;
@@ -1266,7 +1265,7 @@ function MemberMusicPanel({ userId, onOpenFiles }: Props) {
   const onKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
     const target = event.target as HTMLElement;
     if (event.defaultPrevented || target.closest("[role=menu]")) return;
-    if (shown && overlay === "lyrics" && event.key === "Escape" && !event.defaultPrevented) {
+    if (shown && overlay === "lyrics" && event.key === "Escape") {
       const focused = event.currentTarget.ownerDocument.activeElement;
       const stage = lyricsStage.current;
       const fromStage = Boolean(stage?.contains(target) && stage.contains(focused));
@@ -1280,13 +1279,7 @@ function MemberMusicPanel({ userId, onOpenFiles }: Props) {
     }
     const typing = Boolean(target.closest("input, textarea, select, [contenteditable=true]"));
     if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "f") {
-      if (
-        event.nativeEvent.isComposing ||
-        event.defaultPrevented ||
-        event.altKey ||
-        event.shiftKey ||
-        !event.currentTarget.contains(target)
-      )
+      if (event.nativeEvent.isComposing || event.altKey || event.shiftKey || !event.currentTarget.contains(target))
         return;
       if (focusSearch()) {
         event.preventDefault();
@@ -1581,7 +1574,7 @@ function MemberMusicPanel({ userId, onOpenFiles }: Props) {
           {overlay === "queue" && <QueuePanel onClose={() => setOverlay(undefined)} />}
         </main>
         {overlay === "lyrics" && player.current && (
-          <NowPlaying key={userId} userId={userId} queryClient={client} stage={lyricsStage} onClose={closeLyrics} />
+          <NowPlaying userId={userId} queryClient={client} stage={lyricsStage} onClose={closeLyrics} />
         )}
         <PlayerBar
           view={overlay}
@@ -1591,7 +1584,7 @@ function MemberMusicPanel({ userId, onOpenFiles }: Props) {
           }}
         />
         <TrackMenu
-          menu={shown ? menu : undefined}
+          menu={menu}
           onClose={() => setMenu(undefined)}
           onRemoveFromPlaylist={removeFromPlaylist}
           onInfo={(id, action) => {

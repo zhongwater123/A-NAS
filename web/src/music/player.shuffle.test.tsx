@@ -2,52 +2,11 @@ import { act, renderHook } from "@testing-library/react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 
 import { usePlayer } from "./player";
+import { AudioFixture, audios, playerKey, playerOptions } from "./testAudio";
 import { track } from "./testTracks";
 
-let instances: AudioFixture[];
-class AudioFixture extends EventTarget {
-  paused = true;
-  duration = 200;
-  private url = "";
-  currentTime = 0;
-  buffered = { length: 0 };
-  play = vi.fn(async () => {
-    this.paused = false;
-    this.dispatchEvent(new Event("play"));
-  });
-  pause = () => {
-    if (!this.paused) {
-      this.paused = true;
-      this.dispatchEvent(new Event("pause"));
-    }
-  };
-  load = () => undefined;
-  get src() {
-    return this.url;
-  }
-  set src(value: string) {
-    this.url = value;
-    this.currentTime = 0;
-  }
-  getAttribute = (key: string) => (key === "src" ? this.url || null : null);
-  removeAttribute = (key: string) => {
-    if (key === "src") this.src = "";
-  };
-  constructor() {
-    super();
-    instances.push(this);
-  }
-}
-const key = "fixture.player.refresh";
-const options = (transcode = false) => ({
-  storageKey: key,
-  tracks: new Map([["song", track("song", { durationMs: 200_000, transcode })]]),
-  ready: true,
-  onPlayed: vi.fn(),
-  onError: vi.fn(),
-});
 beforeEach(() => {
-  instances = [];
+  audios.length = 0;
   vi.stubGlobal("Audio", AudioFixture);
   localStorage.clear();
 });
@@ -57,12 +16,12 @@ afterEach(() => {
 });
 const repeated = ["song", "x", "song", "y"];
 const repeatedOptions = () => ({
-  ...options(),
+  ...playerOptions(),
   tracks: new Map(["song", "x", "y", "z"].map((id) => [id, track(id, { durationMs: 200_000 })])),
 });
 const checkpointQueue = () => {
   window.dispatchEvent(new Event("pagehide"));
-  return localStorage.getItem(key)!;
+  return localStorage.getItem(playerKey)!;
 };
 
 it("round trips a paused second occurrence through shuffle, window close, and unshuffle", () => {
@@ -70,8 +29,8 @@ it("round trips a paused second occurrence through shuffle, window close, and un
   const live = renderHook(() => usePlayer(settings));
   act(() => live.result.current.play(repeated, 2));
   act(() => {
-    instances[0].currentTime = 63;
-    instances[0].dispatchEvent(new Event("timeupdate"));
+    audios[0].currentTime = 63;
+    audios[0].dispatchEvent(new Event("timeupdate"));
     live.result.current.toggle();
   });
   act(() => live.result.current.toggleShuffle());
@@ -83,9 +42,9 @@ it("round trips a paused second occurrence through shuffle, window close, and un
   });
   expect(JSON.parse(checkpoint).originalPositions[0]).toBe(2);
   live.unmount();
-  localStorage.setItem(key, checkpoint);
+  localStorage.setItem(playerKey, checkpoint);
   const cold = renderHook(() => usePlayer(settings));
-  const fresh = instances[1];
+  const fresh = audios[1];
   act(() => fresh.dispatchEvent(new Event("loadedmetadata")));
   act(() => cold.result.current.toggleShuffle());
   expect(cold.result.current.queue).toEqual(repeated);
@@ -99,7 +58,7 @@ it("round trips a paused second occurrence through shuffle, window close, and un
 
 it.each([false, true])("maintains exact positions after insert and move, then optional clear: %s", (clear) => {
   localStorage.setItem(
-    key,
+    playerKey,
     JSON.stringify({
       original: repeated,
       queue: ["song", "y", "song", "x"],
@@ -129,14 +88,14 @@ it.each([false, true])("maintains exact positions after insert and move, then op
   act(() => result.current.toggleShuffle());
   expect(result.current.queue).toEqual(clear ? ["song"] : [...repeated, "z", "y"]);
   expect(result.current.index).toBe(clear ? 0 : 2);
-  expect(instances[0].play).not.toHaveBeenCalled();
+  expect(audios[0].play).not.toHaveBeenCalled();
 });
 
 it.each([undefined, [2, 2, 0, 1]])(
   "falls back without dropping queue or position for a missing or invalid map: %j",
   (map) => {
     localStorage.setItem(
-      key,
+      playerKey,
       JSON.stringify({
         original: repeated,
         queue: ["song", "y", "song", "x"],
@@ -147,11 +106,11 @@ it.each([undefined, [2, 2, 0, 1]])(
       }),
     );
     const { result } = renderHook(() => usePlayer(repeatedOptions()));
-    act(() => instances[0].dispatchEvent(new Event("loadedmetadata")));
+    act(() => audios[0].dispatchEvent(new Event("loadedmetadata")));
     act(() => result.current.toggleShuffle());
     expect(result.current.queue).toEqual(repeated);
     expect(result.current.index).toBe(0);
     expect(result.current.time.get().position).toBe(63);
-    expect(instances[0].play).not.toHaveBeenCalled();
+    expect(audios[0].play).not.toHaveBeenCalled();
   },
 );

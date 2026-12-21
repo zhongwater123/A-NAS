@@ -104,6 +104,14 @@ function Hero({ art, label, title, meta, missing = 0, tracks, actions, backdrop,
   );
 }
 
+function Unavailable({ icon, title }: { icon: ReactNode; title: string }) {
+  return (
+    <Empty icon={icon} title={title}>
+      这些歌曲目前不在已读取的音乐库中。
+    </Empty>
+  );
+}
+
 function Heading({ title, meta, children }: { title: string; meta?: ReactNode; children?: ReactNode }) {
   return (
     <header className={styles.muHeading}>
@@ -761,9 +769,7 @@ export function RecentView({
           extra={{ label: "播放时间", render: (_, position) => relativeTime(rows[position].play.playedAt) }}
         />
       ) : recent.length ? (
-        <Empty icon={<Clock3 />} title="最近播放的歌曲暂不可用">
-          这些歌曲目前不在已读取的音乐库中。
-        </Empty>
+        <Unavailable icon={<Clock3 />} title="最近播放的歌曲暂不可用" />
       ) : (
         <Empty icon={<Clock3 />} title="还没有播放记录">
           听过的歌曲会按时间出现在这里。
@@ -793,9 +799,7 @@ export function FavoritesView({ order }: { order: string[] }) {
       {tracks.length ? (
         <List tracks={tracks} scrollRef={scrollRef} />
       ) : order.length ? (
-        <Empty icon={<Heart />} title="收藏的歌曲暂不可用">
-          这些歌曲目前不在已读取的音乐库中。
-        </Empty>
+        <Unavailable icon={<Heart />} title="收藏的歌曲暂不可用" />
       ) : (
         <Empty icon={<Heart />} title="还没有收藏">
           点歌曲右侧的 ♡，喜欢的歌就会收进这里。
@@ -925,9 +929,7 @@ export function PlaylistView({
           }}
         />
       ) : missing ? (
-        <Empty icon={<ListMusic />} title="歌单中的歌曲暂不可用">
-          这些歌曲目前不在已读取的音乐库中。
-        </Empty>
+        <Unavailable icon={<ListMusic />} title="歌单中的歌曲暂不可用" />
       ) : (
         <Empty icon={<ListMusic />} title="歌单还是空的">
           在歌曲上点右键选择“添加到歌单”，或把歌曲拖到左侧的歌单。

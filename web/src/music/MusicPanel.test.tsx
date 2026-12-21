@@ -513,10 +513,7 @@ describe("MusicPanel", () => {
     let tracks = 0;
     let writes = 0;
     let statusReads = 0;
-    let release = () => {};
-    const ready = new Promise<void>((resolve) => {
-      release = resolve;
-    });
+    const { promise: ready, resolve: release } = deferred();
     server.use(...musicHandlers({ tracks: [song] }));
     server.use(
       http.get("/api/v1/music/sources", ({ response }) => {
@@ -594,10 +591,7 @@ describe("MusicPanel", () => {
     let writes = 0;
     const nextPath = kind === "account" ? "New Account" : kind === "save" ? "Saved Settings" : "Most Recent";
     let oldSignal: AbortSignal | undefined;
-    let release = () => {};
-    const ready = new Promise<void>((resolve) => {
-      release = resolve;
-    });
+    const { promise: ready, resolve: release } = deferred();
     server.use(...musicHandlers({ tracks: [song] }));
     server.use(
       http.put("/api/v1/music/sources", ({ response }) => {
@@ -1008,10 +1002,7 @@ describe("MusicPanel", () => {
     let scans = 0;
     let sourceReads = 0;
     let sourceSignal: AbortSignal | undefined;
-    let reportSourceRead!: () => void;
-    const sourceRead = new Promise<void>((resolve) => {
-      reportSourceRead = resolve;
-    });
+    const { promise: sourceRead, resolve: reportSourceRead } = deferred();
     server.use(...musicHandlers({ tracks: library }));
     server.use(
       http.get("/api/v1/music/tracks", async ({ response }) => {
@@ -1125,10 +1116,7 @@ describe("MusicPanel", () => {
   it("keeps indexed songs playable and admits only one scan while its response is held", async () => {
     const user = userEvent.setup();
     let scanPosts = 0;
-    let release = () => {};
-    const held = new Promise<void>((resolve) => {
-      release = resolve;
-    });
+    const { promise: held, resolve: release } = deferred();
     server.use(...musicHandlers({ tracks: library }));
     server.use(
       http.post("/api/v1/music/library/scan", async ({ response }) => {
@@ -1166,10 +1154,7 @@ describe("MusicPanel", () => {
     async (kind) => {
       const user = userEvent.setup();
       const calls = { scan: 0, status: 0 };
-      let release = () => {};
-      const held = new Promise<void>((resolve) => {
-        release = resolve;
-      });
+      const { promise: held, resolve: release } = deferred();
       server.use(...musicHandlers({ tracks: library }));
       // These fixtures intentionally violate the contract, which the typed
       // handlers used for ordinary responses would reject at compile time.
@@ -1336,10 +1321,7 @@ describe("MusicPanel", () => {
     localStorage.setItem(key, JSON.stringify(saved));
     const src = vi.spyOn(HTMLMediaElement.prototype, "src", "set");
     let tracksReads = 0;
-    let release = () => {};
-    const finalCatalog = new Promise<void>((resolve) => {
-      release = resolve;
-    });
+    const { promise: finalCatalog, resolve: release } = deferred();
     server.use(...musicHandlers({ tracks: [b] }));
     server.use(
       http.get("/api/v1/music/tracks", async ({ response }) => {
@@ -1502,10 +1484,7 @@ describe("MusicPanel", () => {
       });
       const next = [...initial, newest];
       const calls = { tracks: 0, scan: 0, status: 0 };
-      let release = () => {};
-      const held = new Promise<void>((resolve) => {
-        release = resolve;
-      });
+      const { promise: held, resolve: release } = deferred();
       server.use(...musicHandlers({ tracks: initial }));
       server.use(
         http.get("/api/v1/music/tracks", async ({ response }) => {
@@ -1577,10 +1556,7 @@ describe("MusicPanel", () => {
     const finalTrack = track("file:finished-scan", { title: "扫描完成后的歌曲" });
     const counts = { reads: 0, scans: 0, status: 0 };
     let finishScan = false;
-    let release = () => {};
-    const read = new Promise<void>((resolve) => {
-      release = resolve;
-    });
+    const { promise: read, resolve: release } = deferred();
     server.use(...musicHandlers({ tracks: library }));
     server.use(
       http.get("/api/v1/music/tracks", async ({ response }) => {
@@ -2321,10 +2297,7 @@ describe("MusicPanel", () => {
   });
 
   it("keeps the source dialog open until its pending save settles", async () => {
-    let release = () => {};
-    const saving = new Promise<void>((resolve) => {
-      release = resolve;
-    });
+    const { promise: saving, resolve: release } = deferred();
     let scans = 0;
     let reads = 0;
     server.use(...musicHandlers({ tracks: library }));
@@ -2415,10 +2388,7 @@ describe("MusicPanel", () => {
     const saved = new Set<string>();
     const writes: Array<[string, boolean]> = [];
     const completed: Array<[string, boolean]> = [];
-    let release = () => {};
-    const held = new Promise<void>((resolve) => {
-      release = resolve;
-    });
+    const { promise: held, resolve: release } = deferred();
     server.use(...musicHandlers({ tracks: library }));
     server.use(
       http.get("/api/v1/music/favorites", ({ response }) =>

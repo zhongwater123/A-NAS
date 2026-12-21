@@ -3,6 +3,7 @@ import type { MusicSources, MusicStatus, MusicTrack } from "../api.generated";
 import { validateMusicStatus } from "../music.validators.generated";
 import { validateMusicFavorites } from "../music-favorites.validators.generated";
 import { validateMusicPlaylists } from "../music-playlists.validators.generated";
+import { validateMusicSources } from "../music-sources.validators.generated";
 
 export type {
   MusicFavorite as Favorite,
@@ -21,24 +22,28 @@ const id = encodeURIComponent;
 const track = (trackId: string) => ({ params: { path: { trackId } } });
 const playlist = (playlistId: string) => ({ params: { path: { playlistId } } });
 
-function statusReceipt(
-  pending: Promise<{ data?: MusicStatus; error?: unknown; response: Response }>,
-  expected: 200 | 202,
+// reply takes only the documented status and a body that fits the contract as
+// an answer; any other success is no answer.
+function reply<Data>(
+  pending: Promise<{ data?: Data; error?: unknown; response: Response }>,
+  status: 200 | 201 | 202 | 204,
+  validate?: (data: unknown) => boolean,
 ) {
   return call(
-    pending.then((reply) => {
-      if (reply.response.ok && (reply.response.status !== expected || !validateMusicStatus(reply.data))) {
-        throw new APIError(reply.response.status, "malformed_response");
+    pending.then((result) => {
+      const { response, data } = result;
+      if (response.ok && (response.status !== status || (validate && !validate(data)))) {
+        throw new APIError(response.status, "malformed_response");
       }
-      return reply;
+      return result;
     }),
   );
 }
 
 export const getMusicStatus = (signal: AbortSignal) =>
-  statusReceipt(client.GET("/api/v1/music/library", { signal }), 200);
+  reply(client.GET("/api/v1/music/library", { signal }), 200, validateMusicStatus);
 export const scanMusic = (signal?: AbortSignal) =>
-  statusReceipt(client.POST("/api/v1/music/library/scan", { signal }), 202);
+  reply(client.POST("/api/v1/music/library/scan", { signal }), 202, validateMusicStatus);
 export const readTracks = (signal?: AbortSignal) => call(client.GET("/api/v1/music/tracks", { signal }));
 export const listTracks = () => readTracks();
 export const getLyrics = async (trackId: string, signal?: AbortSignal) =>
@@ -48,49 +53,25 @@ export const streamURL = (trackId: string, start = 0) =>
 export const coverURL = (coverId: string, size: "small" | "large" = "small") =>
   `/api/v1/music/covers/${id(coverId)}?size=${size}`;
 
-async function checkedSources(result: { data?: MusicSources; error?: unknown; response: Response }) {
-  if (result.response.ok) {
-    const { validateMusicSources } = await import("../music-sources.validators.generated");
-    if (result.response.status !== 200 || !validateMusicSources(result.data)) {
-      throw new APIError(result.response.status, "malformed_response");
-    }
-  }
-  return result;
-}
-
 export const listSources = (signal?: AbortSignal) =>
-  call(client.GET("/api/v1/music/sources", { signal }).then(checkedSources));
+  reply(client.GET("/api/v1/music/sources", { signal }), 200, validateMusicSources);
 export const setSources = (
   custom: boolean,
   items: Array<{ spaceId: string; folderId?: string }>,
   signal?: AbortSignal,
-) => call(client.PUT("/api/v1/music/sources", { body: { custom, items }, signal }).then(checkedSources));
+) => reply(client.PUT("/api/v1/music/sources", { body: { custom, items }, signal }), 200, validateMusicSources);
 
 export const listFavorites = async (signal?: AbortSignal) =>
   (await call(client.GET("/api/v1/music/favorites", { signal }))).items;
 export const readFavoriteStatus = async (signal?: AbortSignal) =>
-  (
-    await call(
-      client.GET("/api/v1/music/favorites", { signal }).then((reply) => {
-        if (reply.response.ok && (reply.response.status !== 200 || !validateMusicFavorites(reply.data))) {
-          throw new APIError(reply.response.status, "malformed_response");
-        }
-        return reply;
-      }),
-    )
-  ).items;
+  (await reply(client.GET("/api/v1/music/favorites", { signal }), 200, validateMusicFavorites)).items;
 
 export const setFavorite = (trackId: string, favorite: boolean, signal?: AbortSignal) =>
-  call(
-    (favorite
+  reply(
+    favorite
       ? client.PUT("/api/v1/music/favorites/{trackId}", { ...track(trackId), signal })
-      : client.DELETE("/api/v1/music/favorites/{trackId}", { ...track(trackId), signal })
-    ).then((reply) => {
-      if (reply.response.ok && reply.response.status !== 204) {
-        throw new APIError(reply.response.status, "malformed_response");
-      }
-      return reply;
-    }),
+      : client.DELETE("/api/v1/music/favorites/{trackId}", { ...track(trackId), signal }),
+    204,
   );
 
 export const listRecent = async (signal?: AbortSignal) =>
@@ -106,37 +87,22 @@ export const recordPlay = async (trackId: string, signal?: AbortSignal) => {
   return (await pending).response.status === 204;
 };
 
-function playlistReply<Data>(
-  pending: Promise<{ data?: Data; error?: unknown; response: Response }>,
-  status: 200 | 201 | 204,
-  validate?: (data: unknown) => boolean,
-) {
-  return call(
-    pending.then((reply) => {
-      if (reply.response.ok && (reply.response.status !== status || (validate && !validate(reply.data)))) {
-        throw new APIError(reply.response.status, "malformed_response");
-      }
-      return reply;
-    }),
-  );
-}
-
 const playlistRow = (data: unknown) => validateMusicPlaylists({ items: [data] });
 export const listPlaylists = async (signal?: AbortSignal) =>
-  (await playlistReply(client.GET("/api/v1/music/playlists", { signal }), 200, validateMusicPlaylists)).items;
+  (await reply(client.GET("/api/v1/music/playlists", { signal }), 200, validateMusicPlaylists)).items;
 export const createPlaylist = (name: string, trackIds: string[] = [], signal?: AbortSignal) =>
-  playlistReply(client.POST("/api/v1/music/playlists", { body: { name, trackIds }, signal }), 201, playlistRow);
+  reply(client.POST("/api/v1/music/playlists", { body: { name, trackIds }, signal }), 201, playlistRow);
 export const updatePlaylist = (listId: string, change: { name?: string; trackIds?: string[] }, signal?: AbortSignal) =>
-  playlistReply(
+  reply(
     client.PATCH("/api/v1/music/playlists/{playlistId}", { ...playlist(listId), body: change, signal }),
     200,
     playlistRow,
   );
 export const addToPlaylist = (listId: string, trackIds: string[], signal?: AbortSignal) =>
-  playlistReply(
+  reply(
     client.POST("/api/v1/music/playlists/{playlistId}/tracks", { ...playlist(listId), body: { trackIds }, signal }),
     200,
     playlistRow,
   );
 export const deletePlaylist = (listId: string, signal?: AbortSignal) =>
-  playlistReply(client.DELETE("/api/v1/music/playlists/{playlistId}", { ...playlist(listId), signal }), 204);
+  reply(client.DELETE("/api/v1/music/playlists/{playlistId}", { ...playlist(listId), signal }), 204);

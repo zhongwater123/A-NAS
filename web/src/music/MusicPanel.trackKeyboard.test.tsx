@@ -3,6 +3,7 @@ import userEvent from "@testing-library/user-event";
 import { afterEach, expect, it, vi } from "vitest";
 
 import { setSession } from "../api/client";
+import { deferred } from "../test/deferred";
 import { session } from "../test/fixtures";
 import { musicHandlers } from "../test/handlers/music";
 import { sizedScrollers } from "../test/layout";
@@ -106,10 +107,7 @@ it.each([true, false])("limits the final playlist fallback to a keyboard origin 
   setSession(session({ id: "user:u1" }, { csrfToken: "synthetic" }));
   const date = "2026-10-10T00:00:00Z";
   const list = { id: "playlist:fixture", name: "夜跑", trackIds: ["file:a"], createdAt: date, updatedAt: date };
-  let release!: () => void;
-  const ready = new Promise<void>((resolve) => {
-    release = resolve;
-  });
+  const { promise: ready, resolve: release } = deferred();
   const writes: string[][] = [];
   server.use(
     ...musicHandlers({ tracks: [track("file:a", { title: "Fixture 1" })], playlists: [list] }),
