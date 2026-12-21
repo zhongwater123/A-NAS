@@ -104,7 +104,8 @@ const topLevel = new Set<Place["kind"]>([
   "playlist",
   "search",
 ]);
-const isTopLevel = (place: Place) => topLevel.has(place.kind) || (place.kind === "folders" && !place.key);
+const isTopLevel = (place: Place) =>
+  topLevel.has(place.kind) || (place.kind === "folders" && !place.key && !place.sourceRoot);
 
 const placeKey = (place: Place) => {
   switch (place.kind) {
@@ -115,7 +116,9 @@ const placeKey = (place: Place) => {
     case "genre":
       return `${place.kind}:${place.key}`;
     case "folders":
-      return `folders:${place.key ?? ""}`;
+      return place.sourceRoot
+        ? `source:${JSON.stringify([place.sourceRoot.spaceId, place.sourceRoot.folderId])}`
+        : `folders:${place.key ?? ""}`;
     default:
       return place.kind;
   }
@@ -261,6 +264,23 @@ function MemberMusicPanel({ userId, onOpenFiles }: Props) {
   const [scanStartFailed, setScanStartFailed] = useState(false);
   const catalogScope = useRef(0);
   const [sourceRevision, setSourceRevision] = useState(0);
+  // A finished scan that advanced the library may have followed a renamed
+  // source folder. Read the sources once for that library version.
+  const sourceBaseline = useRef<number | undefined>(undefined);
+  const currentSourceTarget = useRef<number | undefined>(undefined);
+  const [sourceRead, setSourceRead] = useState<number>();
+  const onScanStatus = useCallback((next: MusicStatus) => {
+    setStatus(next);
+    if (
+      next.scan.state === "idle" &&
+      !next.scan.error &&
+      sourceBaseline.current !== undefined &&
+      next.version > Math.max(sourceBaseline.current, currentSourceTarget.current ?? 0)
+    ) {
+      currentSourceTarget.current = next.version;
+      setSourceRead(next.version);
+    }
+  }, []);
   const [previousSourceVersion, setPreviousSourceVersion] = useState<number>();
   const windowLifetime = useRef<AbortController>(null);
   useLayoutEffect(() => {
@@ -338,7 +358,7 @@ function MemberMusicPanel({ userId, onOpenFiles }: Props) {
       (started) => {
         if (signal.aborted || !sessionActive() || scope !== catalogScope.current) return;
         setScanStartFailed(false);
-        setStatus(started);
+        onScanStatus(started);
       },
       (caught: unknown) => {
         if (signal.aborted || !sessionActive() || scope !== catalogScope.current) return;
@@ -346,7 +366,7 @@ function MemberMusicPanel({ userId, onOpenFiles }: Props) {
         toast({ tone: "error", text: messageOf(caught) });
       },
     );
-  }, [sessionActive, toast, writeSignal]);
+  }, [onScanStatus, sessionActive, toast, writeSignal]);
   const rescan = () => {
     if (library) startScan();
   };
@@ -359,6 +379,9 @@ function MemberMusicPanel({ userId, onOpenFiles }: Props) {
     void readTracks(signal).then(
       (tracks) => {
         if (signal.aborted || !sessionActive()) return;
+        sourceBaseline.current = tracks.version;
+        currentSourceTarget.current = undefined;
+        setSourceRead(undefined);
         setCatalogueView({ library: tracks });
         startScan();
       },
@@ -377,7 +400,16 @@ function MemberMusicPanel({ userId, onOpenFiles }: Props) {
   const [recentRevision, setRecentRevision] = useState(0);
   const favoritesRead = useOpeningResource(client, loadAttempt, "favorites", listFavorites, opening, sessionActive);
   const playlistsRead = useOpeningResource(client, loadAttempt, "playlists", listPlaylists, opening, sessionActive);
-  const sourcesRead = useOpeningResource(client, loadAttempt, "sources", listSources, opening, sessionActive);
+  // The newest scan result a sources read is known to reflect: a read that
+  // starts after a finished scan was seen needs no refresh for that scan.
+  const sourcesFreshFor = useRef(0);
+  const readSources = useCallback(async (signal: AbortSignal) => {
+    const covers = currentSourceTarget.current ?? 0;
+    const result = await listSources(signal);
+    sourcesFreshFor.current = Math.max(sourcesFreshFor.current, covers);
+    return result;
+  }, []);
+  const sourcesRead = useOpeningResource(client, loadAttempt, "sources", readSources, opening, sessionActive);
   const recentRead = useOpeningResource(
     client,
     loadAttempt,
@@ -405,6 +437,37 @@ function MemberMusicPanel({ userId, onOpenFiles }: Props) {
   const shown = useWindowShown(appRef);
   if (!shown && menu) setMenu(undefined);
 
+  const refreshSources = useQuery(
+    {
+      queryKey: ["music", "sources", userId, sourceRevision, sourceRead],
+      enabled: (query) =>
+        shown &&
+        query.state.status !== "error" &&
+        sourceRead !== undefined &&
+        sourceRead > sourcesFreshFor.current &&
+        sources?.custom === true &&
+        sources.items.some((source) => !!source.folderId),
+      staleTime: Infinity,
+      networkMode: "always",
+      refetchOnWindowFocus: false,
+      refetchOnReconnect: false,
+      queryFn: async ({ signal }) => {
+        const scope = catalogScope.current;
+        const next = await listSources(signal);
+        if (
+          !signal.aborted &&
+          sessionActive() &&
+          scope === catalogScope.current &&
+          sourceRead === currentSourceTarget.current
+        ) {
+          sourcesFreshFor.current = Math.max(sourcesFreshFor.current, sourceRead ?? 0);
+          setSourcesState(() => next);
+        }
+        return next;
+      },
+    },
+    client,
+  );
   const polling = shown && scanning;
   useQuery(
     {
@@ -416,7 +479,7 @@ function MemberMusicPanel({ userId, onOpenFiles }: Props) {
       queryFn: async ({ signal }) => {
         const scope = catalogScope.current;
         const next = await getMusicStatus(signal);
-        if (!signal.aborted && sessionActive() && scope === catalogScope.current) setStatus(next);
+        if (!signal.aborted && sessionActive() && scope === catalogScope.current) onScanStatus(next);
         return null;
       },
     },
@@ -1002,6 +1065,9 @@ function MemberMusicPanel({ userId, onOpenFiles }: Props) {
     );
     if (!sessionActive() || requestedIn !== catalogScope.current) return;
     catalogScope.current += 1;
+    sourceBaseline.current = library?.version;
+    currentSourceTarget.current = undefined;
+    setSourceRead(undefined);
     setSourceRevision((current) => current + 1);
     setCatalogueView((current) => ({ library: current.library }));
     setPreviousSourceVersion(library?.version);
@@ -1318,7 +1384,21 @@ function MemberMusicPanel({ userId, onOpenFiles }: Props) {
         content = <GenreView genre={index.genresByKey.get(place.key)} />;
         break;
       case "folders":
-        content = <FoldersView folderKey={place.key} sources={sources} />;
+        content = (
+          <>
+            {refreshSources.isError ? (
+              <button type="button" onClick={() => void refreshSources.refetch({ cancelRefetch: false })}>
+                重试读取音乐来源
+              </button>
+            ) : null}
+            <FoldersView
+              folderKey={place.key}
+              sourceRoot={place.sourceRoot}
+              sources={sources}
+              sourceRefresh={refreshSources.isFetching ? "reading" : refreshSources.isError ? "failed" : undefined}
+            />
+          </>
+        );
         break;
       case "recent": {
         const progress = recentProgress?.intent.ownsQuery() ? recentProgress : undefined;
