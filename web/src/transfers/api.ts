@@ -15,7 +15,16 @@ export const listTransfers = async (signal?: AbortSignal) =>
 export const getTransfer = (transferId: string) =>
   call(client.GET("/api/v1/transfers/{transferId}", transfer(transferId)));
 export const createDownload = (entryIds: string[]) =>
-  call(client.POST("/api/v1/transfers/downloads", { body: { entryIds } }));
+  call(
+    client.POST("/api/v1/transfers/downloads", { body: { entryIds } }).then((result) => {
+      const { data, response } = result;
+      // Only the checked 201 ticket confirms a prepared browser download.
+      if (response.ok && (response.status !== 201 || !data?.contentUrl)) {
+        throw new APIError(response.status, "malformed_response");
+      }
+      return result;
+    }),
+  );
 export const pauseTransfer = (transferId: string) =>
   call(client.POST("/api/v1/transfers/{transferId}/pause", transfer(transferId)));
 export const cancelTransfer = (transferId: string) =>

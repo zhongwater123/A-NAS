@@ -58,6 +58,7 @@ import {
   spaceLabel,
   withPins,
 } from "./model";
+import { useDownloadPreparation } from "./useDownloadPreparation";
 import { useDragReorder } from "./useDragReorder";
 import { useFileListing } from "./useFileListing";
 import { FileSort, fileOrderKey, isPinned, reorderFiles, sortFiles, useFileOrder } from "./useFileOrder";
@@ -218,6 +219,7 @@ export function FilePanel({
           .filter((entry) => !quarantined.has(entry.id)).length
       : 0;
   const [activity, setActivity] = useState("");
+  const { prepare, preparing } = useDownloadPreparation(userID);
   const [creatingDirectory, setCreatingDirectory] = useState(false);
   const { toast, element: creationToasts } = useToasts();
   const [renaming, setRenaming] = useState<FileEntry>();
@@ -530,11 +532,19 @@ export function FilePanel({
   // Downloads go through the transfer center, which follows their progress;
   // a folder or several items arrive as one ZIP archive.
   const download = (targets: FileEntry[]) => {
-    if (!targets.length) return;
-    void transferStore
-      .download(targets.map((entry) => entry.id))
-      .then(() => setError(""))
-      .catch((caught) => setError(messageOf(caught)));
+    void prepare(targets.map((entry) => entry.id))
+      ?.then((transfer) => {
+        if (transfer) setError("");
+      })
+      .catch((caught) => {
+        const unknown =
+          caught instanceof APIError &&
+          (caught.status === 0 ||
+            caught.status === 408 ||
+            caught.status >= 500 ||
+            caught.code === "malformed_response");
+        setError(unknown ? "无法确认下载是否已准备好。请先在传输中心查看，再决定是否重试。" : messageOf(caught));
+      });
   };
   const openVersions = (file?: FileEntry) => {
     if (file && selectedSpace) setVersionsOf({ file, space: selectedSpace, folders: trail.map((item) => item.name) });
@@ -1291,6 +1301,7 @@ export function FilePanel({
           filtered={Boolean(query)}
           spaceID={spaceID}
           view={view}
+          preparingDownloads={preparing}
           onOpenTransfers={onOpenTransfers}
         />
       </section>

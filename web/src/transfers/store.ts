@@ -1064,11 +1064,19 @@ export class TransferStore {
   // download asks the NAS to prepare a download and lets the browser fetch
   // it; the NAS counts what it sends, so progress shows here.
   async download(entryIds: string[]) {
-    const transfer = await createDownload(entryIds);
-    this.merge(transfer);
-    fetchDownload(transfer);
-    this.poll(500);
-    return transfer;
+    const following = this.following.signal;
+    const stillSignedIn = watchSession();
+    const active = () => !following.aborted && stillSignedIn();
+    try {
+      const transfer = await createDownload(entryIds);
+      if (!active()) return;
+      this.merge(transfer);
+      fetchDownload(transfer);
+      this.poll(500);
+      return transfer;
+    } catch (error) {
+      if (active()) throw error;
+    }
   }
 
   // retryDownload fetches an interrupted or failed download again; a single
