@@ -1,6 +1,7 @@
 import { Disc3, ListMusic, Mic2, Music2 } from "lucide-react";
-import { createContext, useContext, useState } from "react";
+import { createContext, useContext, useLayoutEffect, useRef, useState } from "react";
 
+import { MenuItem } from "../ui/Menu";
 import { coverURL, type Playlist } from "./api";
 import { hue, type LibraryIndex } from "./library";
 import styles from "./music.module.css";
@@ -23,6 +24,12 @@ export type Place =
 
 // MenuTarget is what a context menu acts on. Positions name the rows of a
 // playlist, where one track can appear twice.
+export interface TrackMenuOrigin {
+  isCurrent: () => boolean;
+  restoreFocus: () => void;
+  allowFocusAfterPlaylistRemoval?: () => void;
+}
+
 export interface MenuTarget {
   ids: string[];
   playlist?: { id: string; positions: number[] };
@@ -33,19 +40,58 @@ export interface PendingMusicRead {
   retry: () => void;
 }
 
-// An unknown collection is not an empty one.
-export function MusicReadNotice({ name, read }: { name: string; read: PendingMusicRead }) {
+// An unknown collection is not an empty one. In a menu the retry is a menu
+// item, so the arrow keys reach it, and retrying leaves the menu open.
+export function MusicReadNotice({
+  name,
+  read,
+  inMenu = false,
+}: {
+  name: string;
+  read: PendingMusicRead;
+  inMenu?: boolean;
+}) {
+  const label = `重试读取${name}`;
   return (
     <div>
       <p className={styles.muMenuTitle} role="status">
         {read.failed ? `暂时无法读取${name}` : `正在读取${name}…`}
       </p>
-      {read.failed && (
-        <button type="button" className={styles.muSecondary} onClick={read.retry}>
-          重试读取{name}
-        </button>
-      )}
+      {read.failed &&
+        (inMenu ? (
+          <MenuRetry label={label} retry={read.retry} />
+        ) : (
+          <button type="button" className={styles.muSecondary} onClick={read.retry}>
+            {label}
+          </button>
+        ))}
     </div>
+  );
+}
+
+// The read that lands replaces this item. If the item still has the focus
+// then, its menu takes it, so the keyboard stays in the menu.
+function MenuRetry({ label, retry }: { label: string; retry: () => void }) {
+  const own = useRef<HTMLSpanElement>(null);
+  useLayoutEffect(() => {
+    const wrapper = own.current;
+    return () => {
+      const menu = wrapper?.closest<HTMLElement>("[role=menu]");
+      if (wrapper && menu && wrapper.contains(wrapper.ownerDocument.activeElement)) menu.focus({ preventScroll: true });
+    };
+  }, []);
+  return (
+    <span ref={own}>
+      <MenuItem
+        asButton
+        onSelect={(event) => {
+          event.preventDefault();
+          retry();
+        }}
+      >
+        {label}
+      </MenuItem>
+    </span>
   );
 }
 
@@ -60,7 +106,7 @@ export interface Music {
   open: (place: Place) => void;
   markFavorites: (trackIds: readonly string[], on: boolean) => void;
   toggleFavorite: (trackId: string) => void;
-  showMenu: (point: { clientX: number; clientY: number }, target: MenuTarget) => void;
+  showMenu: (point: { clientX: number; clientY: number; keyboardOrigin?: TrackMenuOrigin }, target: MenuTarget) => void;
   // A missing playlist ID asks for a new playlist's name first.
   addToPlaylist: (playlistId: string | undefined, ids: string[]) => void;
 }

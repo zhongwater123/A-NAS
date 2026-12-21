@@ -430,6 +430,80 @@ describe("MusicPanel", () => {
     expect(sourceReads).toBe(remount ? 3 : 2);
   });
 
+  it("keeps a song-info dialog open when Escape belongs to another app", async () => {
+    server.use(...musicHandlers({ tracks: library }));
+    render(
+      <>
+        <MusicPanel userId="user:u1" />
+        <button type="button">另一个应用</button>
+      </>,
+    );
+    await screen.findByText("晴天");
+    fireEvent.contextMenu(rowOf("晴天"));
+    await userEvent.click(await screen.findByText("歌曲信息"));
+    expect(screen.getByRole("dialog", { name: "歌曲信息" })).toBeVisible();
+
+    const sibling = screen.getByRole("button", { name: "另一个应用" });
+    sibling.focus();
+    expect(sibling).toHaveFocus();
+    await userEvent.keyboard("{Escape}");
+    const info = screen.getByRole("dialog", { name: "歌曲信息" });
+    expect(info).toBeVisible();
+    expect(sibling).toHaveFocus();
+
+    within(info).getByRole("button", { name: "完成" }).focus();
+    await userEvent.keyboard("{Escape}");
+    expect(screen.queryByRole("dialog", { name: "歌曲信息" })).not.toBeInTheDocument();
+  });
+
+  it("hands keyboard menu focus to song info and returns it to the invoking grid", async () => {
+    server.use(...musicHandlers({ tracks: library }));
+    render(
+      <>
+        <MusicPanel userId="user:u1" />
+        <button type="button">另一个应用</button>
+      </>,
+    );
+    await screen.findByText("晴天");
+    const grid = screen.getByRole("grid", { name: "歌曲" });
+    grid.focus();
+    await userEvent.keyboard("{Shift>}{F10}{/Shift}");
+    const item = await screen.findByRole("menuitem", { name: "歌曲信息" });
+    item.focus();
+    await userEvent.keyboard("{Enter}");
+    const info = screen.getByRole("dialog", { name: "歌曲信息" });
+    expect(info).toHaveFocus();
+
+    await userEvent.keyboard("{Escape}");
+    expect(info).not.toBeInTheDocument();
+    expect(grid).toHaveFocus();
+
+    await userEvent.keyboard("{Shift>}{F10}{/Shift}");
+    const reopened = await screen.findByRole("menuitem", { name: "歌曲信息" });
+    reopened.focus();
+    const sibling = screen.getByRole("button", { name: "另一个应用" });
+    document.addEventListener("menu.itemSelect", () => sibling.focus(), { once: true });
+    await userEvent.keyboard("{Enter}");
+    expect(screen.getByRole("dialog", { name: "歌曲信息" })).toBeVisible();
+    expect(sibling).toHaveFocus();
+  });
+
+  it("hands focus to song info again after another selection while it is open", async () => {
+    server.use(...musicHandlers({ tracks: library }));
+    render(<MusicPanel userId="user:u1" />);
+    await screen.findByText("晴天");
+    const openInfo = async (title: string) => {
+      fireEvent.contextMenu(rowOf(title));
+      await userEvent.click(await screen.findByRole("menuitem", { name: "歌曲信息" }));
+      const info = screen.getByRole("dialog", { name: "歌曲信息" });
+      expect(within(info).getByText(title)).toBeVisible();
+      expect(info).toHaveFocus();
+    };
+    await openInfo("晴天");
+    await openInfo("以父之名");
+    await openInfo("以父之名");
+  });
+
   it("loads the library, starts a scan and plays a song on double click", async () => {
     let scans = 0;
     server.use(...musicHandlers({ tracks: library }));
