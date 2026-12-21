@@ -627,9 +627,11 @@ export function usePlayer({
   const pause = useCallback(() => {
     // An error can leave the element paused but still waiting to skip.
     cancelPending();
+    // A requested play may not have left the paused state yet; pause it too.
+    const pending = wantPlay.current;
     wantPlay.current = false;
     const audio = media();
-    if (!audio.paused) audio.pause();
+    if (pending || !audio.paused) audio.pause();
     setPlaying(false);
     setLoading(false);
   }, [cancelPending, media]);
