@@ -9,9 +9,10 @@ import {
   ShieldAlert,
 } from "lucide-react";
 
-import type { Space } from "../api.generated";
+import type { Space, Volume } from "../api.generated";
 import { BackupCenterIcon } from "../desktop/AppIconArtwork";
 import { spaceLabel } from "../lib/spaces";
+import { layoutLabel, layouts } from "../settings/layouts";
 import { Notice } from "../ui/workspace";
 import workspaceStyles from "../ui/workspace.module.css";
 import type { Snapshot } from "./api";
@@ -280,7 +281,9 @@ export function OverviewPage() {
 // next to the status rather than at the bottom of the page, so "protected"
 // is never read as "backed up".
 function Coverage({ protectedNow, partly }: { protectedNow: boolean; partly: boolean }) {
-  const { navigate } = useBackup();
+  const { navigate, volume, openStorage } = useBackup();
+  const disk = diskCoverage(volume);
+  const tone = disk.safe ? styles.ok : disk.badge ? styles.risk : styles.off;
   return (
     <section className={styles.bkCoverage} aria-label="能防范什么">
       <div className={`${styles.bkCoverageItem} ${protectedNow ? styles.ok : styles.off}`}>
@@ -296,28 +299,76 @@ function Coverage({ protectedNow, partly }: { protectedNow: boolean; partly: boo
           </p>
         </div>
       </div>
-      <div className={`${styles.bkCoverageItem} ${styles.risk}`} role="note" aria-label="快照不是备份">
+      <div className={`${styles.bkCoverageItem} ${tone}`} role="note" aria-label="快照不是备份">
         <span className={styles.bkCoverageIcon}>
           <HardDrive />
-          <ShieldAlert />
+          {!disk.safe && disk.badge && <ShieldAlert />}
         </span>
         <div>
           <strong>
-            硬盘损坏<em>尚未防护</em>
+            {disk.safe ? "一块硬盘损坏" : "硬盘损坏"}
+            {disk.badge && <em className={disk.safe ? styles.ok : undefined}>{disk.badge}</em>}
           </strong>
-          <p>快照和文件在同一块硬盘上，硬盘坏了会一起丢失。备份到另一块硬盘还在规划中。</p>
+          <p>{disk.text}</p>
         </div>
-        <button
-          type="button"
-          className={`${styles.bkLink} ${workspaceStyles.bkLink}`}
-          onClick={() => navigate("external")}
-        >
-          了解
-          <ArrowRight />
-        </button>
+        {disk.replace && openStorage ? (
+          <button type="button" className={`${styles.bkLink} ${workspaceStyles.bkLink}`} onClick={openStorage}>
+            更换硬盘
+            <ArrowRight />
+          </button>
+        ) : (
+          <button
+            type="button"
+            className={`${styles.bkLink} ${workspaceStyles.bkLink}`}
+            onClick={() => navigate("external")}
+          >
+            了解
+            <ArrowRight />
+          </button>
+        )}
       </div>
     </section>
   );
+}
+
+interface DiskCoverage {
+  safe: boolean;
+  badge?: string;
+  text: string;
+  // replace: putting in a disk restores the protection.
+  replace?: boolean;
+}
+
+// diskCoverage says what a failed disk takes, from the data volume's layout
+// and health (ADR 0025). Only a mirror with both its disks and every file
+// copied to both keeps the files when one disk fails; snapshots sit on the
+// same volume and share its fate either way.
+export function diskCoverage(volume?: Volume | null): DiskCoverage {
+  if (!volume) return { safe: false, text: "快照和文件保存在同一个数据卷上，数据卷损坏时会一起丢失。" };
+  const label = layoutLabel(volume.layout);
+  if (volume.layout !== "mirror") {
+    const { loss } = layouts[volume.layout] ?? layouts.single;
+    return { safe: false, badge: "尚未防护", text: `数据卷为${label}，${loss}，快照也一起丢失。` };
+  }
+  if (volume.state === "degraded" || volume.missingDisks?.length) {
+    return {
+      safe: false,
+      badge: "缺一块硬盘",
+      text: "镜像缺一块硬盘，现在每个文件只有一份，剩下的硬盘再坏就会丢失。",
+      replace: true,
+    };
+  }
+  if (volume.restoring) {
+    return { safe: false, badge: "正在恢复冗余", text: "缺盘期间写入的文件正在复制到另一块硬盘，完成前它们只有一份。" };
+  }
+  if (volume.conversion) {
+    return { safe: false, badge: "正在转为镜像", text: "转换完成前，部分文件只有一份。" };
+  }
+  return {
+    safe: true,
+    badge: "已防护",
+    text: `数据卷为${label}，${layouts.mirror.loss}。两块硬盘都坏时，快照会和文件一起丢失。`,
+  };
 }
 
 // ProtectionRing draws one arc per space around the backup center's mark,
