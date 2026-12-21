@@ -14,12 +14,15 @@ type VolumeReads = {
   retired: boolean;
   latest: number;
   dirty: boolean;
+  automaticDue: boolean;
+  automaticActive?: number;
   deferred?: ReturnType<typeof setTimeout>;
 };
 
 const refreshDelay = 400;
 const refreshLimit = 2000;
 const noEntries: FileEntry[] = [];
+const automaticVolumeKey = ["files", "automatic-volume"] as const;
 
 // useFileListing follows the open space and folder: the spaces there are,
 // the folder's entries and the data volume, each read again as it changes.
@@ -34,17 +37,34 @@ export function useFileListing() {
   const [discoveringSpaces, setDiscoveringSpaces] = useState(true);
   const spaceRequest = useRef<AbortController>(null);
   const parentID = trail.at(-1)?.id ?? "";
+  const [client] = useState(
+    () =>
+      new QueryClient({
+        defaultOptions: {
+          queries: {
+            retry: false,
+            gcTime: 0,
+            staleTime: Infinity,
+            refetchOnWindowFocus: false,
+            refetchOnReconnect: false,
+            networkMode: "always",
+          },
+        },
+      }),
+  );
 
   // An operation may retain reload across navigation, or ask for a new
   // location during render. This only marks a revision; Query reads after commit.
   const [revision, setRevision] = useState(0);
   const reload = useCallback(() => setRevision((value) => value + 1), []);
   const volumeReads = useRef<VolumeReads>(null);
+  const capacityScope = useRef({ spaceID });
   const refreshVolume = useCallback(async () => {
     const reads = volumeReads.current;
     if (!reads || reads.retired) return;
     const id = ++reads.latest;
     reads.dirty = false;
+    reads.automaticDue = false;
     clearTimeout(reads.deferred);
     reads.deferred = undefined;
     let next: Volume | undefined;
@@ -56,6 +76,70 @@ export function useFileListing() {
     }
     if (!reads.retired && id === reads.latest) setVolume(next);
   }, []);
+  const refreshAutomaticVolume = useCallback(
+    function run(reads: VolumeReads) {
+      if (
+        reads.retired ||
+        volumeReads.current !== reads ||
+        !reads.automaticDue ||
+        client.getQueryState(automaticVolumeKey)?.fetchStatus === "fetching"
+      )
+        return;
+
+      const scope = capacityScope.current;
+      const id = ++reads.latest;
+      reads.automaticActive = id;
+      reads.dirty = false;
+      reads.automaticDue = false;
+      clearTimeout(reads.deferred);
+      reads.deferred = undefined;
+      const apply = (next: Volume | undefined) => {
+        if (reads.automaticActive === id) reads.automaticActive = undefined;
+        if (!reads.retired && id === reads.latest && scope === capacityScope.current) setVolume(next);
+      };
+      void client
+        .fetchQuery({
+          queryKey: automaticVolumeKey,
+          staleTime: 0,
+          queryFn: async () => {
+            const volumes = await listVolumes();
+            return volumes.find((item) => item.id === "volume:data") ?? volumes[0] ?? null;
+          },
+        })
+        .then(
+          (next) => apply(next ?? undefined),
+          () => apply(undefined),
+        )
+        .finally(() => {
+          // Only a notification whose timer has elapsed can owe a follow-up.
+          run(reads);
+        });
+    },
+    [client],
+  );
+  useLayoutEffect(() => {
+    if (capacityScope.current.spaceID === spaceID) return;
+    const scope = { spaceID };
+    capacityScope.current = scope;
+    const reads = volumeReads.current;
+    if (!reads || reads.retired) return;
+    // Keep capacity work already owed: the data volume is shared. The old
+    // reply and timers cannot publish in the new space's visit.
+    // The prior visit may have issued its sole GET already. Re-own that
+    // obligation unless a later explicit read has already superseded it.
+    reads.dirty ||= reads.automaticDue || reads.automaticActive === reads.latest;
+    reads.automaticDue = false;
+    clearTimeout(reads.deferred);
+    reads.deferred = reads.dirty
+      ? setTimeout(() => {
+          if (reads.retired || volumeReads.current !== reads || capacityScope.current !== scope) return;
+          reads.deferred = undefined;
+          if (!reads.dirty) return;
+          reads.automaticDue = true;
+          refreshAutomaticVolume(reads);
+        }, refreshDelay)
+      : undefined;
+  }, [refreshAutomaticVolume, spaceID]);
   const readSpaces = useCallback(() => {
     spaceRequest.current?.abort();
     const request = new AbortController();
@@ -78,7 +162,7 @@ export function useFileListing() {
     return readSpaces();
   }, [readSpaces]);
   useEffect(() => {
-    const reads: VolumeReads = { retired: false, latest: 0, dirty: false };
+    const reads: VolumeReads = { retired: false, latest: 0, dirty: false, automaticDue: false };
     volumeReads.current = reads;
     void readSpaces();
     void refreshVolume();
@@ -107,21 +191,6 @@ export function useFileListing() {
   const queryKey = useMemo<ListingKey>(
     () => ["files", "directory", spaceID, parentID, visitNumber, revision],
     [spaceID, parentID, visitNumber, revision],
-  );
-  const [client] = useState(
-    () =>
-      new QueryClient({
-        defaultOptions: {
-          queries: {
-            retry: false,
-            gcTime: 0,
-            staleTime: Infinity,
-            refetchOnWindowFocus: false,
-            refetchOnReconnect: false,
-            networkMode: "always",
-          },
-        },
-      }),
   );
   const listing = useQuery(
     {
@@ -164,6 +233,7 @@ export function useFileListing() {
     const watched = client.getQueryCache().find({ queryKey, exact: true });
     if (!watched) return;
     let retired = false;
+    const scope = capacityScope.current;
     let due = false;
     let quiet: ReturnType<typeof setTimeout> | undefined;
     let deadline: ReturnType<typeof setTimeout> | undefined;
@@ -174,7 +244,9 @@ export function useFileListing() {
       deadline = undefined;
     }
     function refreshDirtyVolume(reads = volumeReads.current) {
-      if (reads?.dirty && !reads.retired && volumeReads.current === reads) void refreshVolume();
+      if (!reads?.dirty || reads.retired || volumeReads.current !== reads || capacityScope.current !== scope) return;
+      reads.automaticDue = true;
+      refreshAutomaticVolume(reads);
     }
     function flush() {
       if (retired || !due || client.getQueryState(queryKey)?.fetchStatus !== "idle") return;
@@ -227,7 +299,7 @@ export function useFileListing() {
       if (reads?.dirty && !reads.retired && reads.deferred === undefined)
         reads.deferred = setTimeout(() => refreshDirtyVolume(reads), refreshDelay);
     };
-  }, [client, queryKey, refreshVolume, spaceID]);
+  }, [client, queryKey, refreshAutomaticVolume, spaceID]);
   return {
     spaces,
     spaceID,
