@@ -821,7 +821,7 @@ describe("BackupCenter", () => {
         http.put("/api/v1/spaces/{spaceId}/snapshot-schedule", async ({ params, request, response }) => {
           const settings = await request.json();
           writes.push([params.spaceId, settings.enabled]);
-          if (saveFailed) return response.untyped(Response.json(apiError("request_failed"), { status: 503 }));
+          if (saveFailed) return response.untyped(Response.json(apiError("invalid_schedule"), { status: 422 }));
           return response(200).json({ ...initial, ...settings, tiers: settings.tiers ?? initial.tiers });
         }),
       );

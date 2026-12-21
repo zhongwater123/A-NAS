@@ -109,6 +109,7 @@ interface Backup {
   navigate: (page: Page, options?: { spaceId?: string; focus?: string }) => void;
   refresh: (spaceId?: string) => Promise<void>;
   setSchedule: (schedule: SnapshotSchedule) => void;
+  checkSchedule: (spaceId: string) => Promise<boolean>;
   canManage: (space: Space) => boolean;
   createSnapshot: (space: Space) => void;
   restore: (request: RestoreRequest) => void;
@@ -440,9 +441,10 @@ export function BackupCenter({
       data[space.id]?.schedule?.canManage ?? (space.kind === "shared" ? isAdmin : space.ownerUserId === userId),
     [data, isAdmin, userId],
   );
-  const setSchedule = useCallback(
-    (schedule: SnapshotSchedule) => {
-      const round = ++readRound.current;
+  // A confirmed save or an explicit check carries a schedule newer than any
+  // pair read that started before it; such reads keep it (loadPair).
+  const publishSchedule = useCallback(
+    (schedule: SnapshotSchedule, round: number) => {
       const patch = scheduleRead(schedule);
       client.setQueryData<DetailState>(scheduleKey(userId, schedule.spaceId), { ...patch, round });
       client.setQueryData<PairState>(pairKey(userId, schedule.spaceId), (known) => ({
@@ -454,6 +456,34 @@ export function BackupCenter({
       }));
     },
     [client, userId],
+  );
+  const setSchedule = useCallback(
+    (schedule: SnapshotSchedule) => publishSchedule(schedule, ++readRound.current),
+    [publishSchedule],
+  );
+  // checkSchedule reads one space's schedule after a save whose result is
+  // unknown. It answers true only when this read is the newest the editor
+  // has: a later read or a confirmed save makes it stale.
+  const checkSchedule = useCallback(
+    async (id: string) => {
+      const element = root.current;
+      const hidden = () => !!element?.closest("[data-window-id]")?.hasAttribute("hidden");
+      if (!shown || !element || hidden()) return false;
+      const signedIn = watchSession();
+      const round = ++readRound.current;
+      const schedule = await client.fetchQuery({
+        queryKey: [...scheduleKey(userId, id), round],
+        queryFn: ({ signal }) => readSpaceInTime(signal, (child) => getSchedule(id, child)),
+        retry: false,
+        gcTime: 0,
+      });
+      if (!signedIn() || hidden()) return false;
+      const known = client.getQueryData<DetailState>(scheduleKey(userId, id));
+      if (known && known.round > round) return false;
+      publishSchedule(schedule, round);
+      return true;
+    },
+    [client, publishSchedule, shown, userId],
   );
   const restore = useCallback((request: RestoreRequest) => {
     setRestores((current) => [...current, { key: ++restoreKey.current, request, background: false }]);
@@ -488,6 +518,7 @@ export function BackupCenter({
       navigate,
       refresh,
       setSchedule,
+      checkSchedule,
       canManage,
       createSnapshot: setCreating,
       restore,
@@ -509,6 +540,7 @@ export function BackupCenter({
       navigate,
       refresh,
       setSchedule,
+      checkSchedule,
       canManage,
       restore,
       toast,
