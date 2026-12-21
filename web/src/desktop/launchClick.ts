@@ -10,17 +10,30 @@ import { lastPointerWasTouch } from "../lib/touch";
 // system's own double-click time and distance, so the next press numbered 1
 // starts something new and ends the guard.
 const multiClickEvents = ["mousedown", "mouseup", "click", "dblclick"] as const;
+// Pointer events come before the mouse events and carry no number, and some
+// controls act on them alone, such as 音乐's sliders. A mouse's press within
+// a double click's time and distance of the one that opened the app, by
+// Windows' defaults 500 ms and 4 px, is taken as its second press, and its
+// pointerdown and pointerup go too. A press elsewhere, such as dragging the
+// new window by its title, is left alone.
+const pointerEvents = ["pointerdown", "pointerup"] as const;
+const doubleClickMs = 500;
+const doubleClickPx = 4;
 
 let current: AbortController | undefined;
 
-export function ignoreRestOfClicks(event: { detail: number }) {
+export function ignoreRestOfClicks(event: { detail: number; clientX: number; clientY: number }) {
   // A key press clicks with detail 0, and a tap never opens anything twice.
   if (event.detail !== 1 || lastPointerWasTouch()) return;
   current?.abort();
   const guard = new AbortController();
   current = guard;
   const { signal } = guard;
+  const pointers = new AbortController();
+  const timer = window.setTimeout(() => pointers.abort(), doubleClickMs);
   const end = () => {
+    window.clearTimeout(timer);
+    pointers.abort();
     guard.abort();
     if (current === guard) current = undefined;
   };
@@ -32,6 +45,14 @@ export function ignoreRestOfClicks(event: { detail: number }) {
     next.preventDefault();
     next.stopPropagation();
   };
+  const ignorePointer = (next: PointerEvent) => {
+    const near =
+      Math.abs(next.clientX - event.clientX) <= doubleClickPx &&
+      Math.abs(next.clientY - event.clientY) <= doubleClickPx;
+    if (next.pointerType === "mouse" && near) next.stopPropagation();
+  };
   for (const type of multiClickEvents) window.addEventListener(type, ignore, { capture: true, signal });
+  for (const type of pointerEvents)
+    window.addEventListener(type, ignorePointer, { capture: true, signal: AbortSignal.any([signal, pointers.signal]) });
   window.addEventListener("keydown", end, { capture: true, signal });
 }

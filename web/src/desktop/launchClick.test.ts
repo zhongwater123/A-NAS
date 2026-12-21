@@ -12,6 +12,9 @@ const press = (target: Element, type: string, detail: number) => {
 const doubleClickRest = (target: Element) =>
   ["mousedown", "mouseup", "click", "dblclick"].map((type) => press(target, type, 2));
 
+// The click that opened an app, where the pointer was.
+const opened = { detail: 1, clientX: 200, clientY: 100 };
+
 let control: HTMLButtonElement;
 let pressed: Mock<(event: Event) => void>;
 beforeEach(() => {
@@ -29,7 +32,7 @@ afterEach(() => {
 
 describe("ignoreRestOfClicks", () => {
   it("keeps the second press of a double click that opened an app from the window it opened", () => {
-    ignoreRestOfClicks({ detail: 1 });
+    ignoreRestOfClicks(opened);
     const events = doubleClickRest(control);
     expect(pressed).not.toHaveBeenCalled();
     // Without its default, the second press selects no text and moves no focus.
@@ -39,8 +42,35 @@ describe("ignoreRestOfClicks", () => {
     expect(pressed).not.toHaveBeenCalled();
   });
 
+  it("keeps the second press from a control that acts on pointer events, for a double click's time", () => {
+    vi.useFakeTimers();
+    try {
+      const slider = vi.fn<(event: Event) => void>();
+      for (const type of ["pointerdown", "pointerup"]) control.addEventListener(type, slider);
+      const pointer = (type: string, at = { clientX: 202, clientY: 99 }, pointerType = "mouse") =>
+        control.dispatchEvent(new PointerEvent(type, { bubbles: true, pointerType, ...at }));
+      ignoreRestOfClicks(opened);
+      pointer("pointerdown");
+      press(control, "mousedown", 2);
+      pointer("pointerup");
+      expect(slider).not.toHaveBeenCalled();
+      // A pen or a finger is never the second press of a mouse's double click.
+      pointer("pointerdown", undefined, "pen");
+      expect(slider).toHaveBeenCalledOnce();
+      // Nor is a press farther away, such as on the new window's title.
+      pointer("pointerdown", { clientX: 500, clientY: 100 });
+      expect(slider).toHaveBeenCalledTimes(2);
+      // Past a double click's time a press reaches the control again.
+      vi.advanceTimersByTime(500);
+      pointer("pointerdown");
+      expect(slider).toHaveBeenCalledTimes(3);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("lets the next separate click through", () => {
-    ignoreRestOfClicks({ detail: 1 });
+    ignoreRestOfClicks(opened);
     expect(press(control, "mousedown", 1).defaultPrevented).toBe(false);
     press(control, "click", 1);
     expect(pressed).toHaveBeenCalledTimes(2);
@@ -50,18 +80,18 @@ describe("ignoreRestOfClicks", () => {
   });
 
   it("ends when a key is pressed", () => {
-    ignoreRestOfClicks({ detail: 1 });
+    ignoreRestOfClicks(opened);
     document.body.dispatchEvent(new KeyboardEvent("keydown", { bubbles: true, key: "Tab" }));
     doubleClickRest(control);
     expect(pressed).toHaveBeenCalledTimes(4);
   });
 
   it("ignores nothing after an app opened from the keyboard or with a tap", () => {
-    ignoreRestOfClicks({ detail: 0 });
+    ignoreRestOfClicks({ ...opened, detail: 0 });
     doubleClickRest(control);
     expect(pressed).toHaveBeenCalledTimes(4);
     recordPointer("touch");
-    ignoreRestOfClicks({ detail: 1 });
+    ignoreRestOfClicks(opened);
     doubleClickRest(control);
     expect(pressed).toHaveBeenCalledTimes(8);
   });
