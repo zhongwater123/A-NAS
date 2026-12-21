@@ -284,6 +284,8 @@ function SnapshotBrowser({ snapshot, manage, onBack }: { snapshot: Snapshot; man
     {
       queryKey: folder,
       queryFn: async ({ signal }) => ({ entries: await listSnapshotEntries(snapshotId, parentId, signal), restored }),
+      // The NAS on the LAN can still be reachable when the browser reports offline.
+      networkMode: "always",
       gcTime: 0,
       staleTime: Infinity,
       retry: false,

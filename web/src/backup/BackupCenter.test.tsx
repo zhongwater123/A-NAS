@@ -1,4 +1,4 @@
-import { focusManager } from "@tanstack/react-query";
+import { focusManager, onlineManager } from "@tanstack/react-query";
 import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { HttpResponse } from "msw";
@@ -127,6 +127,49 @@ function serveSchedules(schedules: SnapshotSchedule[]) {
 }
 
 describe("BackupCenter", () => {
+  it.each([true, false])("reads snapshot directories on a reachable NAS (browser online: %s)", async (online) => {
+    const browsed: string[] = [];
+    const posted: string[] = [];
+    serve();
+    server.use(
+      http.get("/api/v1/snapshots/{snapshotId}/entries", ({ params, query, response }) => {
+        expect(params.snapshotId).toBe(nightly.id);
+        const parent = query.get("parentId") ?? "";
+        browsed.push(parent);
+        if (parent === folder.id && browsed.filter((id) => id === folder.id).length === 1) {
+          return response.untyped(Response.json(apiError("volume_unavailable"), { status: 503 }));
+        }
+        return response(200).json({ items: parent === folder.id ? [plan] : [folder] });
+      }),
+      http.post("/api/v1/snapshots/{snapshotId}/entries/{entryId}/restore", ({ request, response }) => {
+        posted.push(request.url);
+        return response.untyped(Response.json(apiError("request_failed"), { status: 409 }));
+      }),
+    );
+    const user = userEvent.setup();
+    const wasOnline = onlineManager.isOnline();
+    const view = render(<BackupCenter userId={owner} isAdmin />);
+    try {
+      await screen.findByRole("heading", { name: "共享空间还没有开启定时快照" });
+      const nav = within(screen.getByRole("navigation", { name: "备份中心导航" }));
+      await act(async () => onlineManager.setOnline(online));
+      await user.click(nav.getByRole("button", { name: "快照" }));
+      await waitFor(() => expect(browsed).toEqual([""]));
+      const browser = within(await screen.findByRole("region", { name: `快照 ${nightly.name}` }));
+      await user.click(await browser.findByRole("button", { name: folder.name }));
+      await waitFor(() => expect(browsed).toEqual(["", folder.id]));
+      expect(await browser.findByRole("alert")).toBeVisible();
+      expect(browser.queryByRole("button", { name: `恢复 ${plan.name}` })).toBeNull();
+      await user.click(browser.getByRole("button", { name: "重试读取" }));
+      expect(await browser.findByRole("button", { name: `恢复 ${plan.name}` })).toBeEnabled();
+      expect(browsed).toEqual(["", folder.id, folder.id]);
+      expect(posted).toEqual([]);
+    } finally {
+      view.unmount();
+      onlineManager.setOnline(wasOnline);
+    }
+  });
+
   it("does not reread fresh snapshots when returning to the browser tab", async () => {
     serve();
     const reads = vi.spyOn(backupAPI, "listSnapshots");
