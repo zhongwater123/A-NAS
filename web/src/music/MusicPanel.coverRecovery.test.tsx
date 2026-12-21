@@ -1,13 +1,16 @@
 import { onlineManager } from "@tanstack/react-query";
-import { act, fireEvent, render, screen, within } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 
 import { setSession } from "../api/client";
 import { session } from "../test/fixtures";
 import { musicHandlers } from "../test/handlers/music";
+import { sizedScrollers } from "../test/layout";
 import { server } from "../test/server";
 import { MusicPanel } from "./MusicPanel";
 import { track } from "./testTracks";
+
+sizedScrollers();
 
 let observers: CoverObserver[] = [];
 class CoverObserver {
@@ -85,6 +88,7 @@ beforeEach(() => {
 afterEach(() => {
   onlineManager.setOnline(true);
   vi.unstubAllGlobals();
+  vi.restoreAllMocks();
 });
 
 it.each(["专辑", "歌手"])("retries at most twelve visible actual %s failures once per recovery", async (page) => {
@@ -221,4 +225,35 @@ it("recovers only failed visible cells in a four-cover sidebar playlist", async 
   act(() => tracker.publish(true));
   act(() => onlineManager.setOnline(true));
   expect(images()).toEqual(after);
+});
+
+it("tries the original player cover afresh when returning to a track after reconnect", async () => {
+  vi.spyOn(HTMLMediaElement.prototype, "play").mockResolvedValue(undefined);
+  vi.spyOn(HTMLMediaElement.prototype, "pause").mockImplementation(() => undefined);
+  vi.spyOn(HTMLMediaElement.prototype, "load").mockImplementation(() => undefined);
+  const a = track("file:a", { title: "晴天", coverId: "cover:a" });
+  const b = track("file:b", { title: "雨天", coverId: "cover:b" });
+  server.use(...musicHandlers({ tracks: [a, b] }));
+  render(<MusicPanel userId="user:u1" />);
+  const rowA = await screen.findByRole("row", { name: /晴天/ });
+  const rowB = await screen.findByRole("row", { name: /雨天/ });
+  const player = within(screen.getByRole("contentinfo", { name: "播放控制" }));
+  const art = () => player.getByRole("button", { name: "打开正在播放" }).querySelector("img");
+  fireEvent.doubleClick(rowA);
+  await waitFor(() => expect(art()?.getAttribute("src")).toContain("cover%3Aa"));
+  act(() => onlineManager.setOnline(false));
+  fireEvent.error(art()!);
+  expect(art()).toBeNull();
+
+  fireEvent.doubleClick(rowB);
+  await waitFor(() => expect(art()?.getAttribute("src")).toContain("cover%3Ab"));
+  const healthy = art();
+  act(() => observers[0].publish(true));
+  act(() => onlineManager.setOnline(true));
+  expect(art()).toBe(healthy);
+
+  fireEvent.doubleClick(rowA);
+  expect(player.getByTitle("晴天")).toBeVisible();
+  expect(art()).not.toBeNull();
+  expect(art()?.getAttribute("src")).toContain("cover%3Aa");
 });

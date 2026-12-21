@@ -95,18 +95,21 @@ export function Cover({
   size?: "small" | "large";
   className?: string;
 }) {
-  const [failed, setFailed] = useState<string>();
-  if (id && failed !== id) {
-    return (
-      <span className={`${styles.muCover} ${styles[kind] ?? ""} ${className}`}>
-        <img src={coverURL(id, size)} alt="" loading="lazy" draggable={false} onError={() => setFailed(id)} />
-      </span>
-    );
+  if (!id) return <CoverFallback name={name} kind={kind} className={className} />;
+  const src = coverURL(id, size);
+  // A different artwork URL starts a fresh attempt without retaining an old placeholder.
+  return <CoverImage key={src} src={src} name={name} kind={kind} className={className} />;
+}
+
+function CoverImage({ src, name, kind, className }: FallbackProps & { src: string }) {
+  const [failed, setFailed] = useState(false);
+  if (failed) {
+    return <RecoveringCoverFallback name={name} kind={kind} className={className} retry={() => setFailed(false)} />;
   }
-  return id ? (
-    <RecoveringCoverFallback name={name} kind={kind} className={className} retry={() => setFailed(undefined)} />
-  ) : (
-    <CoverFallback name={name} kind={kind} className={className} />
+  return (
+    <span className={`${styles.muCover} ${styles[kind] ?? ""} ${className}`}>
+      <img src={src} alt="" loading="lazy" draggable={false} onError={() => setFailed(true)} />
+    </span>
   );
 }
 
