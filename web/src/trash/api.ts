@@ -1,4 +1,4 @@
-import { call, client } from "../api/client";
+import { call, client, requireNoContent } from "../api/client";
 import type { TrashRestore } from "../api.generated";
 import { announceRestored } from "../files/changes";
 
@@ -18,4 +18,4 @@ export async function restoreTrash(trashId: string, name: string, conflict: Rest
   return restored;
 }
 export const purgeTrash = (trashId: string) =>
-  call(client.DELETE("/api/v1/trash/{trashId}", { params: { path: { trashId } } }));
+  call(requireNoContent(client.DELETE("/api/v1/trash/{trashId}", { params: { path: { trashId } } })));

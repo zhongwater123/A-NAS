@@ -4,6 +4,7 @@ import { HttpResponse } from "msw";
 import type { ComponentProps } from "react";
 import { describe, expect, it, vi } from "vitest";
 
+import * as productClient from "../api/client";
 import type { Space, TrashItem } from "../api.generated";
 import { deleteFile } from "../files/api";
 import { deferred } from "../test/deferred";
@@ -810,6 +811,221 @@ describe("TrashPanel", () => {
     await user.click(within(dialog).getByRole("button", { name: "清空回收站" }));
     expect(await screen.findByText("回收站是空的")).toBeTruthy();
     expect(purged).toEqual([plan, photos, orphan].map((entry) => entry.id));
+  });
+
+  it.each([
+    ["a lost response leaves the item in the bin", () => HttpResponse.error(), true],
+    [
+      "a server error can leave the item absent",
+      () => HttpResponse.json(apiError("internal_error"), { status: 500 }),
+      false,
+    ],
+    ["another 2xx does not confirm deletion", () => HttpResponse.json({}, { status: 202 }), true],
+  ] as const)("reports each part of a stopped purge: %s", async (_case, failure, remains) => {
+    const final = item({ id: "trash:keep", entryId: "file:keep", name: "留存.txt", deletedAt: at(-29.8 * day) });
+    let listed = [plan, photos, orphan, final];
+    const deletes: string[] = [];
+    serve(() => listed);
+    const reads = serveReads(() => listed);
+    server.use(
+      http.delete("/api/v1/trash/{trashId}", ({ params, response }) => {
+        deletes.push(params.trashId);
+        if (params.trashId === plan.id || params.trashId === photos.id || (params.trashId === orphan.id && !remains)) {
+          listed = listed.filter((entry) => entry.id !== params.trashId);
+        }
+        if (params.trashId === plan.id) return response(204).empty();
+        if (params.trashId === photos.id) return response(404).json(apiError("not_found"));
+        return response.untyped(failure());
+      }),
+    );
+    const user = userEvent.setup();
+    render(<Bin />);
+    await user.click(await screen.findByRole("button", { name: "清空回收站" }));
+    const dialog = await screen.findByRole("dialog", { name: "清空回收站？" });
+    await user.click(within(dialog).getByRole("button", { name: "清空回收站" }));
+    const summary = "已永久删除 1 项；1 项已不在回收站；“笔记.txt”的永久删除结果未确认，请核对回收站；另有 1 项未尝试";
+    try {
+      expect(await screen.findByText(summary)).toBeTruthy();
+      await reads.second;
+      await waitFor(() => expect(names()).toEqual(["笔记.txt", "留存.txt"]));
+    } finally {
+      reads.release();
+    }
+    await waitFor(() => expect(screen.getByRole("button", { name: "刷新" })).toBeEnabled());
+    expect(names()).toEqual(remains ? ["笔记.txt", "留存.txt"] : ["留存.txt"]);
+    expect(screen.getByText(summary)).toBeTruthy();
+    expect(deletes).toEqual([plan.id, photos.id, orphan.id]);
+    expect(reads.count).toBe(2);
+  });
+
+  it.each([
+    [404, "“旧方案”已不在回收站", 1],
+    [202, "“旧方案”的永久删除结果未确认，请核对回收站", 2],
+  ] as const)("does not claim a shared page was purged on %s", async (status, summary, count) => {
+    serve([]);
+    const page = {
+      id: "page_3",
+      title: "旧方案",
+      createdBy: reader,
+      deletedBy: reader,
+      deletedAt: at(-day),
+      purgeAt: at(29 * day),
+      versions: 1,
+      sizeBytes: 100,
+    };
+    let listed = [page];
+    const deletes: string[] = [];
+    let reads = 0;
+    server.use(
+      http.get("/api/v1/workspace/trash", ({ response }) => {
+        reads++;
+        return response(200).json({ items: listed });
+      }),
+      http.delete("/api/v1/workspace/trash/{pageId}", ({ params, response }) => {
+        deletes.push(params.pageId);
+        listed = [];
+        return status === 404
+          ? response(404).json(apiError("not_found"))
+          : response.untyped(HttpResponse.json({}, { status }));
+      }),
+    );
+    const user = userEvent.setup();
+    render(<Bin workspace />);
+    await user.click(await screen.findByRole("button", { name: "永久删除 旧方案" }));
+    const dialog = await screen.findByRole("dialog", { name: "永久删除？" });
+    await user.click(within(dialog).getByRole("button", { name: "永久删除" }));
+    expect(await screen.findByText(summary)).toBeTruthy();
+    expect(await screen.findByText("回收站是空的")).toBeTruthy();
+    expect(screen.queryByText("已永久删除“旧方案”")).toBeNull();
+    expect(deletes).toEqual([page.id]);
+    expect(reads).toBe(count);
+  });
+
+  it.each([
+    [403, "forbidden", "只有删除它的人可以恢复或永久删除"],
+    [423, "volume_unavailable", "数据卷当前不可用，请检查存储状态后重试"],
+  ] as const)("reports a received %s as a refusal and leaves later items alone", async (status, code, reason) => {
+    serve([plan, photos]);
+    const reads = serveReads(() => [plan, photos]);
+    reads.release();
+    const deletes: string[] = [];
+    server.use(
+      http.delete("/api/v1/trash/{trashId}", ({ params, response }) => {
+        deletes.push(params.trashId);
+        return response(status).json(apiError(code));
+      }),
+    );
+    const user = userEvent.setup();
+    render(<Bin />);
+    await user.click(await screen.findByRole("button", { name: "清空回收站" }));
+    const dialog = await screen.findByRole("dialog", { name: "清空回收站？" });
+    await user.click(within(dialog).getByRole("button", { name: "清空回收站" }));
+    expect(await screen.findByText(`无法永久删除“计划.docx”：${reason}；另有 1 项未尝试`)).toBeTruthy();
+    expect(names()).toEqual(["计划.docx", "旅行照片"]);
+    expect(deletes).toEqual([plan.id]);
+    expect(reads.count).toBe(1);
+  });
+
+  it("keeps an unconfirmed purge unconfirmed after the list fails and later reads empty", async () => {
+    serve([plan]);
+    const deletes: string[] = [];
+    let reads = 0;
+    server.use(
+      http.get("/api/v1/trash", ({ response }) => {
+        reads++;
+        if (reads === 2) return response.untyped(HttpResponse.error());
+        return response(200).json({ items: reads === 1 ? [plan] : [] });
+      }),
+      http.delete("/api/v1/trash/{trashId}", ({ params, response }) => {
+        deletes.push(params.trashId);
+        return response.untyped(HttpResponse.error());
+      }),
+    );
+    const user = userEvent.setup();
+    render(<Bin />);
+    await user.click(await screen.findByRole("button", { name: "永久删除 计划.docx" }));
+    const dialog = await screen.findByRole("dialog", { name: "永久删除？" });
+    await user.click(within(dialog).getByRole("button", { name: "永久删除" }));
+    const summary = "“计划.docx”的永久删除结果未确认，请核对回收站";
+    expect(await screen.findByText(summary)).toBeTruthy();
+    expect(await screen.findByText("网络连接中断，请检查网络后重试")).toBeTruthy();
+    expect(names()).toEqual(["计划.docx"]);
+    expect(screen.queryByText("回收站是空的")).toBeNull();
+    await user.click(screen.getByRole("button", { name: "刷新" }));
+    expect(await screen.findByText("回收站是空的")).toBeTruthy();
+    expect(screen.getByText(summary)).toBeTruthy();
+    expect(screen.queryByText("已永久删除“计划.docx”")).toBeNull();
+    expect(reads).toBe(3);
+    expect(deletes).toEqual([plan.id]);
+  });
+
+  it("does not call the cached list empty when a read fails after removing its last confirmed item", async () => {
+    serve([plan]);
+    const deletes: string[] = [];
+    let reads = 0;
+    server.use(
+      http.get("/api/v1/trash", ({ response }) => {
+        if (++reads > 1) return response.untyped(HttpResponse.error());
+        return response(200).json({ items: [plan] });
+      }),
+      http.delete("/api/v1/trash/{trashId}", ({ params, response }) => {
+        deletes.push(params.trashId);
+        return response(204).empty();
+      }),
+    );
+    const user = userEvent.setup();
+    render(<Bin />);
+    await screen.findByRole("button", { name: "永久删除 计划.docx" });
+    await user.click(screen.getByRole("button", { name: "刷新" }));
+    expect(await screen.findByText("网络连接中断，请检查网络后重试")).toBeTruthy();
+    await user.click(screen.getByRole("button", { name: "永久删除 计划.docx" }));
+    const dialog = await screen.findByRole("dialog", { name: "永久删除？" });
+    await user.click(within(dialog).getByRole("button", { name: "永久删除" }));
+    expect(await screen.findByText("已永久删除“计划.docx”")).toBeTruthy();
+    await waitFor(() => expect(reads).toBe(3));
+    await waitFor(() => expect(screen.getByRole("button", { name: "刷新" })).toBeEnabled());
+    expect(screen.getByText("网络连接中断，请检查网络后重试")).toBeTruthy();
+    expect(screen.queryByText("回收站是空的")).toBeNull();
+    expect(deletes).toEqual([plan.id]);
+  });
+
+  it("stops the remaining purge when its session guard is retired", async () => {
+    let active = true;
+    const watch = vi.spyOn(productClient, "watchSession").mockReturnValue(() => active);
+    const sent = deferred();
+    const receipt = deferred();
+    const deletes: string[] = [];
+    serve([plan, photos]);
+    const reads = serveReads(() => [plan, photos]);
+    reads.release();
+    server.use(
+      http.delete("/api/v1/trash/{trashId}", async ({ params, response }) => {
+        deletes.push(params.trashId);
+        sent.resolve();
+        await receipt.promise;
+        return response(204).empty();
+      }),
+    );
+    try {
+      const user = userEvent.setup();
+      render(<Bin />);
+      await user.click(await screen.findByRole("button", { name: "清空回收站" }));
+      const dialog = await screen.findByRole("dialog", { name: "清空回收站？" });
+      await user.click(within(dialog).getByRole("button", { name: "清空回收站" }));
+      await sent.promise;
+      expect(deletes).toEqual([plan.id]);
+
+      active = false;
+      receipt.resolve();
+      await waitFor(() => expect(dialog).not.toBeInTheDocument());
+      expect(screen.getByRole("button", { name: "清空回收站" })).toBeEnabled();
+      expect(deletes).toEqual([plan.id]);
+      expect(reads.count).toBe(1);
+      expect(screen.queryByText(/已永久删除/)).toBeNull();
+    } finally {
+      receipt.resolve();
+      watch.mockRestore();
+    }
   });
 
   it("is empty with a word on how long items stay", async () => {

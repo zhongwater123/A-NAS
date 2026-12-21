@@ -4,7 +4,7 @@ import { AnimatePresence, motion } from "motion/react";
 import { ContextMenu, DropdownMenu, Tooltip } from "radix-ui";
 import { type KeyboardEvent, type MouseEvent, useCallback, useEffect, useMemo, useRef, useState } from "react";
 
-import { APIError } from "../api/client";
+import { APIError, watchSession } from "../api/client";
 import { errorText } from "../api/errorMessages";
 import type { RestoredEntry, Space, TrashItem } from "../api.generated";
 import { formatShortDay } from "../backup/format";
@@ -44,6 +44,16 @@ import styles from "./trash.module.css";
 
 const isCode = (caught: unknown, code: string) => caught instanceof APIError && caught.code === code;
 const typing = (target: EventTarget) => target instanceof HTMLInputElement || target instanceof HTMLTextAreaElement;
+
+const purgeRefusals: Readonly<Record<string, number>> = {
+  authentication_required: 401,
+  csrf_failed: 403,
+  forbidden: 403,
+  not_allowed_for_vnas: 403,
+  workspace_forbidden: 403,
+  name_conflict: 409,
+  volume_unavailable: 423,
+};
 
 // readPages reads the trashed shared workspace pages the account uploaded or
 // deleted. The files are listed without them when the workspace cannot be
@@ -213,12 +223,10 @@ export function TrashPanel({
   const busy = Boolean(progress);
   const filtered = Boolean(query.trim() || spaceFilter || day !== undefined);
 
-  // forget takes what was restored or deleted for good off the list, and reads
-  // the list again only when that does not settle it, since the NAS goes
-  // through the deleted files on every read: when the bin took in a replaced
-  // file (added), a read is under way that may list the items still, the last
-  // read failed, or a page is listed for another deletion than the one undone.
-  const forget = async (gone: BinItem[], added = false) => {
+  // Forget known departures. Re-read only when that does not settle the
+  // list: a restore replaced a file, a purge receipt was lost, a read is
+  // pending or failed, or the same item was moved to the bin again.
+  const forget = async (gone: BinItem[], reread = false) => {
     const removed = new Map(gone.map((item) => [item.id, item.deletedAt]));
     const unsettled = client
       .getQueryCache()
@@ -237,7 +245,7 @@ export function TrashPanel({
       (current) =>
         current && { ...current, items: current.items.filter((item) => removed.get(item.id) !== item.deletedAt) },
     );
-    if (added || unsettled) await client.invalidateQueries();
+    if (reread || unsettled) await client.invalidateQueries();
   };
   // toggle picks or drops an item; with Shift, it picks every item from the
   // one picked last to this one.
@@ -369,27 +377,49 @@ export function TrashPanel({
   };
 
   const purgeItems = async (batch: BinItem[]) => {
-    const removed: BinItem[] = [];
-    let failure = "";
+    const stillSignedIn = watchSession();
+    const confirmed: BinItem[] = [];
+    const gone: BinItem[] = [];
+    let stopped: { text: string; unconfirmed: boolean; remaining: number } | undefined;
     for (const [index, item] of batch.entries()) {
-      setProgress({ label: "正在永久删除", done: index, total: batch.length });
+      if (!stillSignedIn()) break;
+      if (root.current) setProgress({ label: "正在永久删除", done: index, total: batch.length });
       try {
         await (item.kind === "page" ? purgePage(item.page.id) : purgeTrash(item.id));
-        removed.push(item);
+        confirmed.push(item);
       } catch (caught) {
-        if (isCode(caught, "not_found")) removed.push(item);
-        else {
-          failure = messageOf(caught, item);
-          break;
+        if (caught instanceof APIError && caught.status === 404 && caught.code === "not_found") {
+          gone.push(item);
+          continue;
         }
+        const refused = caught instanceof APIError && purgeRefusals[caught.code] === caught.status;
+        stopped = {
+          text: refused
+            ? `无法永久删除“${item.name}”：${messageOf(caught, item)}`
+            : `“${item.name}”的永久删除结果未确认，请核对回收站`,
+          unconfirmed: !refused,
+          remaining: batch.length - index - 1,
+        };
+        break;
       }
     }
+    if (!root.current) return;
     setProgress(undefined);
     setPurging(undefined);
+    if (!stillSignedIn()) return;
     refocus();
-    void forget(removed);
-    if (failure) toast(`已永久删除 ${removed.length} 项，其余未删除：${failure}`, "error");
-    else toast(batch.length === 1 ? `已永久删除“${batch[0].name}”` : `已永久删除 ${removed.length} 项`);
+    // The fresh list can show where things stand, but cannot prove which
+    // request made an item leave. Never repeat the unconfirmed DELETE.
+    void forget([...confirmed, ...gone], stopped?.unconfirmed);
+    const parts: string[] = [];
+    if (confirmed.length)
+      parts.push(batch.length === 1 ? `已永久删除“${confirmed[0].name}”` : `已永久删除 ${confirmed.length} 项`);
+    if (gone.length) parts.push(batch.length === 1 ? `“${gone[0].name}”已不在回收站` : `${gone.length} 项已不在回收站`);
+    if (stopped) {
+      parts.push(stopped.text);
+      if (stopped.remaining) parts.push(`另有 ${stopped.remaining} 项未尝试`);
+    }
+    toast(parts.join("；"), stopped || gone.length ? "error" : "success");
   };
 
   const keyDown = (event: KeyboardEvent) => {
@@ -576,7 +606,9 @@ export function TrashPanel({
                 )}
 
                 {all.length === 0 ? (
-                  // Pages that could not be read may be there: the bin is not called empty.
+                  // A pending or failed read is not an empty bin, including the page portion.
+                  !loading &&
+                  !error &&
                   !pageError && (
                     <div className={styles.trEmpty}>
                       <EmptyBin />
