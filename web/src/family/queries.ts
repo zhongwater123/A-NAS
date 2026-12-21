@@ -22,6 +22,8 @@ export const familyQueryClient = () =>
     },
   });
 
+const waitingPollMs = 10_000;
+
 interface FamilyWindow {
   overview: FamilyOverview;
   catalog: FamilyCatalog;
@@ -38,6 +40,8 @@ export function useFamilyWindow(userId: string) {
   return useQuery(
     {
       queryKey,
+      // Someone waiting to join sees a guardian's answer without reopening the window.
+      refetchInterval: (query) => (query.state.data?.overview.me.status === "pending" ? waitingPollMs : false),
       queryFn: async ({ signal }): Promise<FamilyWindow> => {
         const [overview, catalog] = await Promise.all([
           getFamily(signal),

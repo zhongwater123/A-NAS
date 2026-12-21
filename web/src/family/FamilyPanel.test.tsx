@@ -448,6 +448,29 @@ describe("FamilyPanel", () => {
     expect(await screen.findByText("等待家长批准")).toBeTruthy();
   });
 
+  it("shows the family once a guardian approves, while the window stays open", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    try {
+      const waiting = familyOverview({
+        me: { status: "pending", role: "妈妈", guardian: false },
+        members: [],
+        babies: [],
+      });
+      server.use(...familyHandlers({ overview: waiting }));
+      render(<FamilyPanel userId="user:mom" onShowPhoto={vi.fn()} />);
+      expect(await screen.findByText("等待家长批准")).toBeTruthy();
+
+      server.use(http.get("/api/v1/family", ({ response }) => response(200).json(familyOverview())));
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(10_000);
+      });
+      expect(await screen.findByRole("tab", { name: "时间线" })).toBeTruthy();
+      expect(screen.queryByText("等待家长批准")).toBeNull();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("shows the baby, what is due and the channel's records", async () => {
     server.use(
       ...familyHandlers({
