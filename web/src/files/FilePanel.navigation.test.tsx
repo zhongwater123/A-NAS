@@ -668,8 +668,9 @@ describe("file confirmations across a directory refresh", () => {
       absent();
       fireEvent.contextMenu(row());
       const menu = within(screen.getByRole("menu", { name: "文件操作" }));
-      expect(menu.getByRole("menuitem", { name: "重命名" })).toBeDisabled();
-      expect(menu.getByRole("menuitem", { name: "移到回收站" })).toBeDisabled();
+      // #1284's Radix menu marks unavailable items with aria-disabled.
+      expect(menu.getByRole("menuitem", { name: "重命名" })).toHaveAttribute("aria-disabled", "true");
+      expect(menu.getByRole("menuitem", { name: "移到回收站" })).toHaveAttribute("aria-disabled", "true");
       await user.keyboard("{Escape}");
 
       next = "retry";
@@ -1192,5 +1193,6 @@ it("wraps image preview Tab locally and leaves an explicitly focused sibling alo
   close.focus();
   await user.keyboard("{Escape}");
   expect(dialog).not.toBeInTheDocument();
-  expect(screen.getByRole("table", { name: "文件列表" }).parentElement).toHaveFocus();
+  // #1284: the row that opened the preview takes the focus back.
+  expect(row).toHaveFocus();
 });
