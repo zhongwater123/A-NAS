@@ -241,7 +241,7 @@ export function Player({
   const [rate, setRate] = useState(1);
   const [subtitle, setSubtitle] = useState("off");
   // The subtitle picked in this player, which the next episode keeps.
-  const subtitleChoice = useRef<SubtitleChoice>(undefined);
+  const [subtitleChoice, setSubtitleChoice] = useState<SubtitleChoice>();
   const [cues, setCues] = useState<Cue[]>([]);
   const [menu, setMenu] = useState<MenuName>();
   const [panel, setPanel] = useState<PanelTab>();
@@ -385,7 +385,7 @@ export function Player({
     const start = !request.restart && saved && !saved.watched && saved.position > resumeFloor ? saved.position : 0;
     setDetail(value);
     setResumed(start > 0 ? start : undefined);
-    setSubtitle(subtitleFor(value.subtitles, subtitleChoice.current));
+    setSubtitle(subtitleFor(value.subtitles, subtitleChoice));
     begin(decision, start, true);
   });
   useEffect(() => {
@@ -1223,9 +1223,9 @@ export function Player({
                   onClick={() => {
                     setSubtitle(track.id);
                     const picked = detail.subtitles.find((item) => item.id === track.id);
-                    subtitleChoice.current = picked
-                      ? { language: picked.language, label: picked.label, external: picked.external }
-                      : "off";
+                    setSubtitleChoice(
+                      picked ? { language: picked.language, label: picked.label, external: picked.external } : "off",
+                    );
                     setMenu(undefined);
                   }}
                 >
