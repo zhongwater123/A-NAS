@@ -16,7 +16,17 @@ import {
   Tags,
   Trash2,
 } from "lucide-react";
-import { type ComponentProps, MouseEvent, memo, ReactNode, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import {
+  type ComponentProps,
+  MouseEvent,
+  memo,
+  ReactNode,
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
 
 import { spaceLabel } from "../lib/spaces";
 import { coverURL, type MusicSources, type Playlist, type Play as PlayRecord, type Track } from "./api";
