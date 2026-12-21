@@ -705,13 +705,26 @@ export function playlistCovers(playlist: Playlist, index: LibraryIndex): string[
   return covers;
 }
 
+export type PlaylistCheck = "unknown" | "checking" | "unconfirmed" | "failed";
+
+const playlistCheckText: Record<PlaylistCheck, string> = {
+  unknown: "歌单修改结果未确认，核对前不能继续编辑。",
+  checking: "正在读取歌单当前内容。",
+  unconfirmed: "还未看到预期的歌单内容，暂不能继续编辑。",
+  failed: "暂未读取到有效的歌单内容，仍未解除编辑限制。",
+};
+
 export function PlaylistView({
   playlist,
+  check,
+  onCheck,
   onRename,
   onDelete,
   onReorder,
 }: {
   playlist?: Playlist;
+  check?: PlaylistCheck;
+  onCheck: () => void;
   onRename: () => void;
   onDelete: () => void;
   onReorder: (positions: number[], to: number) => void;
@@ -720,22 +733,24 @@ export function PlaylistView({
   const { scrollRef } = useList();
   // Rows keep their playlist positions so edits address the right entry
   // even when tracks missing from the library are hidden.
-  const rows = useMemo(
-    () =>
-      (playlist?.trackIds ?? []).flatMap((id, position) => {
-        const track = music.index.byId.get(id);
-        return track ? [{ track, position }] : [];
-      }),
-    [playlist, music.index.byId],
-  );
+  const { tracks, slots } = useMemo(() => {
+    const tracks: Track[] = [];
+    const slots: number[] = [];
+    for (const [position, id] of (playlist?.trackIds ?? []).entries()) {
+      const track = music.index.byId.get(id);
+      if (!track) continue;
+      tracks.push(track);
+      slots.push(position);
+    }
+    return { tracks, slots };
+  }, [playlist, music.index.byId]);
   if (!playlist)
     return (
       <div className={styles.muView}>
         <Empty icon={<ListMusic />} title="歌单不存在" />
       </div>
     );
-  const tracks = rows.map((row) => row.track);
-  const missing = playlist.trackIds.length - rows.length;
+  const missing = playlist.trackIds.length - slots.length;
   return (
     <div className={styles.muView} ref={scrollRef}>
       <Hero
@@ -760,6 +775,7 @@ export function PlaylistView({
               className={`${styles.muGhost} ${styles.icon} ${styles.danger}`}
               aria-label="删除歌单"
               title="删除歌单"
+              disabled={check !== undefined}
               onClick={onDelete}
             >
               <Trash2 />
@@ -767,7 +783,15 @@ export function PlaylistView({
           </>
         }
       />
-      {rows.length ? (
+      {check && (
+        <div className={styles.muPlaylistCheck}>
+          <p role="status">{playlistCheckText[check]}</p>
+          <button type="button" className={styles.muSecondary} onClick={onCheck} disabled={check === "checking"}>
+            查看歌单状态
+          </button>
+        </div>
+      )}
+      {tracks.length ? (
         <TrackList
           tracks={tracks}
           scrollRef={scrollRef}
@@ -779,11 +803,8 @@ export function PlaylistView({
           }
           playlist={{
             id: playlist.id,
-            reorder: (from, to) =>
-              onReorder(
-                from.map((row) => rows[row].position),
-                to < rows.length ? rows[to].position : playlist.trackIds.length,
-              ),
+            slots,
+            reorder: (from, to) => onReorder(from, slots[to] ?? playlist.trackIds.length),
           }}
         />
       ) : (

@@ -33,6 +33,9 @@ interface Props {
   onPlace: (place: Place) => void;
   onQuery: (query: string) => void;
   onCreatePlaylist: (ids?: string[]) => void;
+  canCreatePlaylist: boolean;
+  createRecovery?: "unknown" | "reading";
+  onCheckCreate: () => void;
   onRescan: () => void;
   onSources: () => void;
 }
@@ -51,6 +54,9 @@ export function Sidebar({
   onPlace,
   onQuery,
   onCreatePlaylist,
+  canCreatePlaylist,
+  createRecovery,
+  onCheckCreate,
   onRescan,
   onSources,
 }: Props) {
@@ -131,10 +137,21 @@ export function Sidebar({
 
         <div className={`${styles.muNavLabel} ${styles.withAction}`}>
           <span>歌单</span>
-          <button type="button" aria-label="新建歌单" title="新建歌单" onClick={() => onCreatePlaylist()}>
+          <button
+            type="button"
+            aria-label="新建歌单"
+            title="新建歌单"
+            disabled={!canCreatePlaylist}
+            onClick={() => onCreatePlaylist()}
+          >
             <Plus />
           </button>
         </div>
+        {createRecovery && (
+          <button type="button" disabled={createRecovery === "reading"} onClick={onCheckCreate}>
+            核对歌单
+          </button>
+        )}
         <div className={`${styles.muNav} ${styles.muPlaylists}`}>
           {music.playlists.map((playlist) => {
             const active = place.kind === "playlist" && place.id === playlist.id;
@@ -153,17 +170,19 @@ export function Sidebar({
               </DropLink>
             );
           })}
-          <DropLink
-            active={false}
-            className={styles.muNewPlaylist}
-            onDrop={(ids) => onCreatePlaylist(ids)}
-            onClick={() => onCreatePlaylist()}
-          >
-            <span className={`${styles.muNavThumb} ${styles.add}`}>
-              <Plus />
-            </span>
-            <span>{music.playlists.length ? "新建歌单" : "新建第一个歌单"}</span>
-          </DropLink>
+          {canCreatePlaylist && (
+            <DropLink
+              active={false}
+              className={styles.muNewPlaylist}
+              onDrop={(ids) => onCreatePlaylist(ids)}
+              onClick={() => onCreatePlaylist()}
+            >
+              <span className={`${styles.muNavThumb} ${styles.add}`}>
+                <Plus />
+              </span>
+              <span>{music.playlists.length ? "新建歌单" : "新建第一个歌单"}</span>
+            </DropLink>
+          )}
         </div>
       </div>
 

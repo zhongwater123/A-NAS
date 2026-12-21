@@ -116,7 +116,7 @@
   get:
     operationId: listMusicPlaylists
     responses:
-      "200": { description: The caller's playlists, content: { application/json: { schema: { type: object, additionalProperties: false, required: [items], properties: { items: { type: array, items: { $ref: "../components/music.yaml#/schemas/MusicPlaylist" } } } } } } }
+      "200": { description: The caller's playlists, content: { application/json: { schema: { $ref: "../components/music.yaml#/schemas/MusicPlaylists" } } } }
   post:
     operationId: createMusicPlaylist
     parameters: [{ $ref: "../components/common.yaml#/parameters/CSRFToken" }]

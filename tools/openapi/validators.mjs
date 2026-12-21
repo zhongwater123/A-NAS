@@ -133,6 +133,8 @@ const WINDOW_SCHEMAS = [
   { schema: "AppJob", file: "appcenter.validators.generated.ts", dates: true },
   // The Music window checks uncertain favorite writes against a complete read.
   { schema: "MusicFavorites", file: "music-favorites.validators.generated.ts", dates: true },
+  // Playlist writes and the read that checks them must return complete rows.
+  { schema: "MusicPlaylists", file: "music-playlists.validators.generated.ts", dates: true },
   // A reply draft is cleared only after a complete message receipt.
   { schema: "MemberShareMessage", file: "shares.validators.generated.ts", dates: true },
 ];

@@ -1,6 +1,7 @@
 import { APIError, call, client } from "../api/client";
 import type { MusicSources, MusicStatus, MusicTrack } from "../api.generated";
 import { validateMusicFavorites } from "../music-favorites.validators.generated";
+import { validateMusicPlaylists } from "../music-playlists.validators.generated";
 
 export type {
   MusicFavorite as Favorite,
@@ -65,16 +66,41 @@ const listRecent = async (signal?: AbortSignal) => (await call(client.GET("/api/
 export const clearRecent = () => call(client.DELETE("/api/v1/music/recent"));
 export const recordPlay = (trackId: string) => call(client.POST("/api/v1/music/plays", { body: { trackId } }));
 
+function playlistReply<Data>(
+  pending: Promise<{ data?: Data; error?: unknown; response: Response }>,
+  status: 200 | 201 | 204,
+  validate?: (data: unknown) => boolean,
+) {
+  return call(
+    pending.then((reply) => {
+      if (reply.response.ok && (reply.response.status !== status || (validate && !validate(reply.data)))) {
+        throw new APIError(reply.response.status, "malformed_response");
+      }
+      return reply;
+    }),
+  );
+}
+
+const playlistRow = (data: unknown) => validateMusicPlaylists({ items: [data] });
 const listPlaylists = async (signal?: AbortSignal) =>
-  (await call(client.GET("/api/v1/music/playlists", { signal }))).items;
-export const createPlaylist = (name: string, trackIds: string[] = []) =>
-  call(client.POST("/api/v1/music/playlists", { body: { name, trackIds } }));
-export const updatePlaylist = (playlistId: string, change: { name?: string; trackIds?: string[] }) =>
-  call(client.PATCH("/api/v1/music/playlists/{playlistId}", { ...playlist(playlistId), body: change }));
-export const addToPlaylist = (playlistId: string, trackIds: string[]) =>
-  call(client.POST("/api/v1/music/playlists/{playlistId}/tracks", { ...playlist(playlistId), body: { trackIds } }));
-export const deletePlaylist = (playlistId: string) =>
-  call(client.DELETE("/api/v1/music/playlists/{playlistId}", playlist(playlistId)));
+  (await playlistReply(client.GET("/api/v1/music/playlists", { signal }), 200, validateMusicPlaylists)).items;
+export const createPlaylist = (name: string, trackIds: string[] = [], signal?: AbortSignal) =>
+  playlistReply(client.POST("/api/v1/music/playlists", { body: { name, trackIds }, signal }), 201, playlistRow);
+export const updatePlaylist = (listId: string, change: { name?: string; trackIds?: string[] }, signal?: AbortSignal) =>
+  playlistReply(
+    client.PATCH("/api/v1/music/playlists/{playlistId}", { ...playlist(listId), body: change, signal }),
+    200,
+    playlistRow,
+  );
+export const addToPlaylist = (listId: string, trackIds: string[], signal?: AbortSignal) =>
+  playlistReply(
+    client.POST("/api/v1/music/playlists/{playlistId}/tracks", { ...playlist(listId), body: { trackIds }, signal }),
+    200,
+    playlistRow,
+  );
+export const deletePlaylist = (listId: string, signal?: AbortSignal) =>
+  playlistReply(client.DELETE("/api/v1/music/playlists/{playlistId}", { ...playlist(listId), signal }), 204);
+export { listPlaylists };
 
 // The music window opens on one set of reads. Closing it or retrying that
 // set does not need the obsolete requests to finish.
