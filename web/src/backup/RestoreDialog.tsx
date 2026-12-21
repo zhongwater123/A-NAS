@@ -4,6 +4,7 @@ import { FormEvent, useEffect, useEffectEvent, useRef, useState } from "react";
 import { APIError } from "../api/client";
 import type { FileEntry, Space } from "../api.generated";
 import { listEntries } from "../files/api";
+import { foldersOnly, usePickerEntries } from "../files/usePickerEntries";
 import { spaceLabel } from "../lib/spaces";
 import { Dialog, EntryIcon, Spinner } from "../ui/workspace";
 import workspaceStyles from "../ui/workspace.module.css";
@@ -178,7 +179,7 @@ export function RestoreDialog({
 
   const submit = async (event?: FormEvent) => {
     event?.preventDefault();
-    if (!target || !taken || phase.current !== "ready" || clash) return;
+    if (picking || !target || !taken || phase.current !== "ready" || clash) return;
     const finalName = name.trim();
     if (!finalName) return;
     phase.current = "sending";
@@ -285,7 +286,7 @@ export function RestoreDialog({
             type="submit"
             form="bk-restore-form"
             className={workspaceStyles.bkPrimary}
-            disabled={!target || !taken || busy || !name.trim() || clash}
+            disabled={picking || !target || !taken || busy || !name.trim() || clash}
           >
             {busy ? (
               <>
@@ -460,31 +461,11 @@ export function RestoreDialog({
 // FolderPicker browses the folders of the live space to choose a target.
 function FolderPicker({ space, start, onPick }: { space: Space; start: Crumb[]; onPick: (trail: Crumb[]) => void }) {
   const [trail, setTrail] = useState<Crumb[]>(start);
-  const [folders, setFolders] = useState<FileEntry[]>();
-  const [error, setError] = useState("");
   const parentId = trail.at(-1)?.id ?? "";
-
-  // Each folder shows nothing until its own folders arrive.
-  const browsed = JSON.stringify([space.id, parentId]);
-  const [browsedBefore, setBrowsedBefore] = useState(browsed);
-  if (browsedBefore !== browsed) {
-    setBrowsedBefore(browsed);
-    setFolders(undefined);
-    setError("");
-  }
-  useEffect(() => {
-    const controller = new AbortController();
-    listEntries(space.id, parentId, controller.signal)
-      .then((items) => {
-        if (!controller.signal.aborted) setFolders(items.filter((item) => item.kind === "directory"));
-      })
-      .catch((caught) => {
-        if (!controller.signal.aborted) setError(messageOf(caught));
-      });
-    return () => {
-      controller.abort();
-    };
-  }, [space.id, parentId]);
+  const listing = usePickerEntries(space.id, parentId, foldersOnly);
+  const ready = listing.isSuccess && !listing.isFetching;
+  const folders = ready ? listing.data : undefined;
+  const unusable = listing.error instanceof APIError && [401, 403, 404].includes(listing.error.status);
 
   return (
     <div className={styles.bkPicker} role="group" aria-label="选择恢复位置">
@@ -512,8 +493,19 @@ function FolderPicker({ space, start, onPick }: { space: Space; start: Crumb[]; 
             上一级
           </button>
         )}
-        {error ? (
-          <p className={styles.bkPickerNote}>{error}</p>
+        {listing.isError && !listing.isFetching ? (
+          <div className={workspaceStyles.bkInlineError} role="alert">
+            <span>无法读取文件夹。{messageOf(listing.error)}</span>
+            {!unusable && (
+              <button
+                type="button"
+                className={styles.bkLink}
+                onClick={() => void listing.refetch({ cancelRefetch: false })}
+              >
+                重试读取此文件夹
+              </button>
+            )}
+          </div>
         ) : !folders ? (
           <p className={styles.bkPickerNote}>
             <Spinner small />
@@ -544,7 +536,10 @@ function FolderPicker({ space, start, onPick }: { space: Space; start: Crumb[]; 
         <button
           type="button"
           className={`${workspaceStyles.bkPrimary} ${styles.small} ${workspaceStyles.small}`}
-          onClick={() => onPick(trail)}
+          disabled={!ready}
+          onClick={() => {
+            if (ready) onPick(trail);
+          }}
         >
           恢复到这里
         </button>
