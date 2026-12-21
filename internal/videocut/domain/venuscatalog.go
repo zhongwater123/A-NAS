@@ -65,6 +65,9 @@ type VenusCatalogEntry struct {
 	// (高潮起点人工核对); it must be on a beat. Without it VenusHighlight.
 	HighlightStart *float64                  `json:"highlightStart,omitempty"`
 	Structure      videocutcompute.Structure `json:"structure"`
+	// Energy samples the whole recording at equal intervals. Keep the
+	// display curve out of Structure, which is part of the generation key.
+	Energy []float64 `json:"energy,omitempty"`
 }
 
 // VenusCatalogSong is a song as the catalog shows it (VideoCutCatalogSong).
@@ -110,6 +113,7 @@ type VenusBuiltinSong struct {
 	File      string
 	Span      VenusSpan
 	Structure videocutcompute.Structure
+	energy    []float64
 }
 
 // ProjectSong is the song as a project's settings name it.
@@ -223,7 +227,15 @@ func builtinSong(entry VenusCatalogEntry) (VenusBuiltinSong, error) {
 			return invalid("has a highlight that is not on a beat within the song")
 		}
 	}
-	song := VenusBuiltinSong{File: entry.File, Span: VenusSpan{End: entry.Duration}, Structure: entry.Structure}
+	if len(entry.Energy) > 10000 {
+		return invalid("has more than 10000 energy samples")
+	}
+	for _, sample := range entry.Energy {
+		if !(sample >= 0 && sample <= 1) {
+			return invalid("has energy outside 0 to 1")
+		}
+	}
+	song := VenusBuiltinSong{File: entry.File, Span: VenusSpan{End: entry.Duration}, Structure: entry.Structure, energy: entry.Energy}
 	song.ID, song.Title, song.Duration = entry.ID, strings.TrimSpace(entry.Title), entry.Duration
 	song.Mood, song.HighlightStart, song.Pinned = strings.TrimSpace(entry.Mood), highlight, entry.Pinned
 	return song, nil
