@@ -172,3 +172,31 @@ it.each(["back", "close", "account"] as const)("aborts a failed folder's retried
     held.resolve();
   }
 });
+
+it("refreshes an already selected source by stable folder ID after renaming", async () => {
+  server.use(...musicHandlers({ tracks: [song] }), ...filesHandlers());
+  server.use(
+    http.get("/api/v1/music/sources", ({ response }) =>
+      response(200).json({
+        custom: true,
+        items: [{ spaceId: space.id, spaceKind: "private", folderId: root.id, path: "改名前" }],
+      }),
+    ),
+    http.get("/api/v1/spaces", ({ response }) => response(200).json({ items: [space] })),
+    http.get("/api/v1/spaces/{spaceId}/entries", ({ query, response }) =>
+      response(200).json({ items: query.get("parentId") === root.id ? [] : [root] }),
+    ),
+  );
+  render(<MusicPanel userId="user:u1" />);
+  const dialog = await openSources();
+  expect(dialog.getByText("改名前")).toBeVisible();
+  fireEvent.click(dialog.getByRole("button", { name: "添加文件夹" }));
+  fireEvent.click(await dialog.findByRole("button", { name: "个人空间" }));
+  fireEvent.click(await dialog.findByRole("button", { name: "唱片" }));
+  const choose = dialog.getByRole("button", { name: "选择“唱片”" });
+  await waitFor(() => expect(choose).toBeEnabled());
+  fireEvent.click(choose);
+  expect(dialog.getByText("唱片")).toBeVisible();
+  expect(dialog.queryByText("改名前")).not.toBeInTheDocument();
+  expect(dialog.getAllByRole("button", { name: "移除文件夹" })).toHaveLength(1);
+});

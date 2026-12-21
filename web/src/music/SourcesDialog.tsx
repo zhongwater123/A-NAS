@@ -84,11 +84,14 @@ export function SourcesDialog({ sources, onSave, onClose }: Props) {
             sessionActive={sessionActive}
             onCancel={() => setPicking(false)}
             onPick={(item) => {
-              setChosen((current) =>
-                current.some((other) => other.spaceId === item.spaceId && other.path === item.path)
-                  ? current
-                  : [...current, item],
-              );
+              setChosen((current) => {
+                // The path is a display label; renaming a folder does not change its source identity.
+                const matches = (other: Chosen) =>
+                  other.spaceId === item.spaceId && (other.folderId ?? "") === (item.folderId ?? "");
+                const first = current.findIndex(matches);
+                if (first === -1) return [...current, item];
+                return current.flatMap((other, index) => (index === first ? [item] : matches(other) ? [] : [other]));
+              });
               setPicking(false);
             }}
           />
@@ -126,8 +129,8 @@ export function SourcesDialog({ sources, onSave, onClose }: Props) {
             </div>
             {custom && (
               <div className={styles.muSourceList}>
-                {chosen.map((item) => (
-                  <div key={`${item.spaceId}:${item.path}`} className={styles.muSource}>
+                {chosen.map((item, index) => (
+                  <div key={JSON.stringify([item.spaceId, item.folderId ?? "", index])} className={styles.muSource}>
                     {item.spaceKind === "shared" ? <Users /> : <HardDrive />}
                     <span>
                       <strong>{item.path ? item.path.split("/").at(-1) : spaceLabel({ kind: item.spaceKind })}</strong>
