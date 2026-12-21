@@ -45,8 +45,8 @@ function Window({ index, playlists }: { index: LibraryIndex; playlists: Playlist
         query=""
         searchRef={searchRef}
         libraryReady
-        scanStartFailed={false}
         onRetryCatalog={noop}
+        onReadScanStatus={noop}
         counts={{ tracks: index.tracks.length, albums: 0, artists: 0, genres: 0, favorites: 0 }}
         onPlace={noop}
         onQuery={noop}

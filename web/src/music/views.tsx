@@ -1104,28 +1104,38 @@ export function SearchView({
 // --- Library states ----------------------------------------------------------
 
 export function LibraryEmpty({
-  scanning,
+  scanState,
   progress,
   volumeOffline,
   onOpenFiles,
   onSources,
   onRescan,
 }: {
-  scanning: boolean;
+  scanState?: "starting" | "scanning" | "unknown";
   progress?: string;
   volumeOffline: boolean;
   onOpenFiles?: () => void;
   onSources: () => void;
   onRescan: () => void;
 }) {
-  if (scanning) {
+  if (scanState) {
     return (
       <div className={`${styles.muView} ${styles.muWelcome}`}>
-        <span className={`${styles.muWelcomeArt} ${styles.scanning}`}>
+        <span className={`${styles.muWelcomeArt} ${scanState === "unknown" ? styles.offline : styles.scanning}`}>
           <Music2 />
         </span>
-        <h1>正在整理你的音乐</h1>
-        <p>A-NAS 正在读取个人空间和共享空间里的音乐文件，整理成专辑、歌手和类型。{progress}</p>
+        <h1>
+          {scanState === "starting"
+            ? "正在请求扫描音乐库"
+            : scanState === "unknown"
+              ? "尚未确认扫描请求"
+              : "正在整理你的音乐"}
+        </h1>
+        {scanState === "unknown" ? (
+          <p>可以在音乐库状态中查看当前是否在扫描。</p>
+        ) : scanState === "scanning" ? (
+          <p>A-NAS 正在读取个人空间和共享空间里的音乐文件，整理成专辑、歌手和类型。{progress}</p>
+        ) : null}
       </div>
     );
   }

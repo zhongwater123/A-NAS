@@ -1,4 +1,4 @@
-import { QueryClient, useQuery } from "@tanstack/react-query";
+import { QueryClient, useMutation, useQuery } from "@tanstack/react-query";
 import { ArrowLeft, CircleAlert } from "lucide-react";
 import {
   KeyboardEvent,
@@ -93,6 +93,12 @@ const emptyPlaylists: Playlist[] = [];
 const statusPoll = 1500;
 // While a scan runs the library reloads at most this often.
 const reloadInterval = 5000;
+const scanKey = ["music", "scan"] as const;
+
+interface ScanIntent {
+  scope: number;
+  controller: AbortController;
+}
 
 const topLevel = new Set<Place["kind"]>([
   "songs",
@@ -261,7 +267,7 @@ function MemberMusicPanel({ userId, onOpenFiles }: Props) {
   const [status, setStatus] = useState<MusicStatus>();
   const [loadFailure, setLoadFailure] = useState("");
   const [loadAttempt, setLoadAttempt] = useState(0);
-  const [scanStartFailed, setScanStartFailed] = useState(false);
+  const [scanReceipt, setScanReceipt] = useState<"rejected" | "unknown" | "observed">();
   const catalogScope = useRef(0);
   const [sourceRevision, setSourceRevision] = useState(0);
   // A finished scan that advanced the library may have followed a renamed
@@ -281,6 +287,7 @@ function MemberMusicPanel({ userId, onOpenFiles }: Props) {
       setSourceRead(next.version);
     }
   }, []);
+  const scanIntent = useRef<ScanIntent>(undefined);
   const [previousSourceVersion, setPreviousSourceVersion] = useState<number>();
   const windowLifetime = useRef<AbortController>(null);
   useLayoutEffect(() => {
@@ -350,26 +357,57 @@ function MemberMusicPanel({ userId, onOpenFiles }: Props) {
   const inlineSearchOrigin = useRef<Element | null>(null);
   const index = useMemo(() => buildIndex(library?.items ?? []), [library]);
 
+  const ownsScan = (intent: ScanIntent) =>
+    intent.scope === catalogScope.current && !intent.controller.signal.aborted && sessionActive();
+  const { mutate: requestScan, isPending: scanStarting } = useMutation(
+    {
+      mutationKey: scanKey,
+      gcTime: 0,
+      retry: false,
+      networkMode: "always",
+      mutationFn: (intent: ScanIntent) => {
+        if (!ownsScan(intent)) throw new DOMException("Scan no longer belongs to this window", "AbortError");
+        return scanMusic(intent.controller.signal);
+      },
+      onSuccess: (started, intent) => {
+        if (ownsScan(intent)) onScanStatus(started);
+      },
+      onError: (caught, intent) => {
+        if (!ownsScan(intent)) return;
+        // StartScan can start or queue the scan before returning its status.
+        // An error after sending the request is not proof that it did nothing.
+        const rejected = caught instanceof APIError && caught.status === 403 && caught.code === "not_allowed_for_vnas";
+        setScanReceipt(rejected ? "rejected" : "unknown");
+        toast({ tone: "error", text: rejected ? messageOf(caught) : "未收到扫描确认，可以查看当前扫描状态。" });
+      },
+    },
+    client,
+  );
+
   const startScan = useCallback(() => {
     const scope = catalogScope.current;
-    const signal = writeSignal();
-    if (!signal) return;
-    void scanMusic(signal).then(
-      (started) => {
-        if (signal.aborted || !sessionActive() || scope !== catalogScope.current) return;
-        setScanStartFailed(false);
-        onScanStatus(started);
-      },
-      (caught: unknown) => {
-        if (signal.aborted || !sessionActive() || scope !== catalogScope.current) return;
-        setScanStartFailed(true);
-        toast({ tone: "error", text: messageOf(caught) });
-      },
-    );
-  }, [onScanStatus, sessionActive, toast, writeSignal]);
-  const rescan = () => {
-    if (library) startScan();
-  };
+    const previous = scanIntent.current;
+    const lifetime = writeSignal();
+    // Check the mutation synchronously: the disabled buttons render later.
+    // Saving sources advances the scope, so its own scan is never suppressed.
+    if (
+      !lifetime ||
+      (previous?.scope === scope &&
+        client.isMutating({
+          mutationKey: scanKey,
+          exact: true,
+          predicate: (write) => write.state.variables === previous,
+        }))
+    )
+      return;
+    const controller = new AbortController();
+    // Closing the window or an observed sign-out retires the request too.
+    lifetime.addEventListener("abort", () => controller.abort(), { once: true });
+    const intent = { scope, controller };
+    scanIntent.current = intent;
+    setScanReceipt(undefined);
+    requestScan(intent);
+  }, [client, requestScan, writeSignal]);
 
   // Only the indexed tracks gate playback and the automatic scan. The
   // other opening reads run in parallel and recover independently.
@@ -468,23 +506,37 @@ function MemberMusicPanel({ userId, onOpenFiles }: Props) {
     },
     client,
   );
-  const polling = shown && scanning;
-  useQuery(
+  const scanUnknown = scanReceipt === "unknown";
+  const checkingScan = shown && scanUnknown;
+  const polling = shown && scanning && !scanUnknown;
+  const scanStatus = useQuery(
     {
-      queryKey: ["music", "status", userId, sourceRevision, polling],
+      queryKey: ["music", "status", userId, sourceRevision, polling, checkingScan],
       enabled: polling,
       initialData: null,
       staleTime: Infinity,
-      refetchInterval: statusPoll,
+      networkMode: checkingScan ? "always" : "online",
+      refetchInterval: polling ? statusPoll : false,
       queryFn: async ({ signal }) => {
         const scope = catalogScope.current;
+        if (!sessionActive()) throw new DOMException("Scan status no longer belongs to this window", "AbortError");
         const next = await getMusicStatus(signal);
-        if (!signal.aborted && sessionActive() && scope === catalogScope.current) onScanStatus(next);
+        if (!signal.aborted && scope === catalogScope.current && sessionActive()) {
+          onScanStatus(next);
+          // The GET describes the current scanner, not the lost POST receipt.
+          if (checkingScan) setScanReceipt("observed");
+        }
         return null;
       },
     },
     client,
   );
+  const readScanStatus = () => {
+    if (checkingScan && sessionActive()) void scanStatus.refetch({ cancelRefetch: false });
+  };
+  const rescan = () => {
+    if (library && !scanUnknown && !scanning) startScan();
+  };
 
   // A slow partial read can finish across several status polls. Switch
   // to a separate, manually retryable read for the final version.
@@ -538,7 +590,12 @@ function MemberMusicPanel({ userId, onOpenFiles }: Props) {
     client,
   );
   const catalogRefresh =
-    !sourcePending && !scanStartFailed && !scanning && status && !status.scan.error && outdated
+    !sourcePending &&
+    (!scanReceipt || scanReceipt === "observed") &&
+    !scanning &&
+    status &&
+    !status.scan.error &&
+    outdated
       ? !catalog.isFetching && (catalog.isError || (catalog.data !== undefined && catalog.data < status.version))
         ? "failed"
         : "reading"
@@ -676,7 +733,8 @@ function MemberMusicPanel({ userId, onOpenFiles }: Props) {
         status?.scan.state === "idle" &&
         status.scan.finishedAt &&
         !status.scan.error &&
-        !scanStartFailed &&
+        !scanReceipt &&
+        !scanStarting &&
         !sourcePending &&
         library.version === status.version,
     ),
@@ -1070,12 +1128,13 @@ function MemberMusicPanel({ userId, onOpenFiles }: Props) {
     setSourceRead(undefined);
     setSourceRevision((current) => current + 1);
     setCatalogueView((current) => ({ library: current.library }));
+    scanIntent.current?.controller.abort();
     setPreviousSourceVersion(library?.version);
     setStatus(undefined);
     setSourcesState(() => saved);
     setSourcesOpen(false);
     setHistory([{ kind: "songs" }]);
-    rescan();
+    startScan();
   };
 
   const observeSources = async () => {
@@ -1341,18 +1400,14 @@ function MemberMusicPanel({ userId, onOpenFiles }: Props) {
     content = (
       <div className={`${styles.muView} ${styles.muWelcome}`}>
         <h1>歌曲列表尚未更新</h1>
-        <p>
-          {catalogRefresh === "failed"
-            ? "扫描已完成。可以在音乐库状态中重试读取，不用重新扫描。"
-            : "扫描已完成，正在读取更新后的歌曲。"}
-        </p>
+        <p>{catalogRefresh === "failed" ? "可以在音乐库状态中重试读取，不用重新扫描。" : "正在读取更新后的歌曲。"}</p>
       </div>
     );
   } else if (!library.items.length && place.kind !== "playlist" && place.kind !== "search") {
     const progress = status?.scan.total ? `（${status.scan.done} / ${status.scan.total}）` : "";
     content = (
       <LibraryEmpty
-        scanning={scanning || (!status && !scanStartFailed)}
+        scanState={scanStarting ? "starting" : scanUnknown ? "unknown" : scanning ? "scanning" : undefined}
         progress={progress}
         volumeOffline={status?.scan.error === "volume_unavailable"}
         onOpenFiles={onOpenFiles}
@@ -1465,9 +1520,20 @@ function MemberMusicPanel({ userId, onOpenFiles }: Props) {
           searchRef={searchRef}
           status={status}
           libraryReady={Boolean(library)}
-          scanStartFailed={scanStartFailed}
+          scanRequest={
+            scanStarting
+              ? "starting"
+              : scanUnknown
+                ? scanStatus.isFetching
+                  ? "checking"
+                  : scanStatus.isError
+                    ? "check-failed"
+                    : "unknown"
+                : scanReceipt
+          }
           catalogRefresh={catalogRefresh}
           onRetryCatalog={retryCatalog}
+          onReadScanStatus={readScanStatus}
           counts={counts}
           onPlace={open}
           onQuery={setQuery}
