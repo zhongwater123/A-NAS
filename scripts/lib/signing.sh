@@ -97,3 +97,22 @@ public_key() {
   fi
   [[ -s "$2" ]] || { echo "no public key in $1" >&2; return 2; }
 }
+
+# Check the complete inventory before importing or flattening it. A Packages
+# copy cut between stanzas still parses. This checks consistency with aptly's
+# metadata, not its signature (signed-by). Bare indexes have no such metadata.
+check_packages_index() {
+  local directory=$1 relative=main/binary-$2/Packages release expected actual=
+  for release in "$directory"/{InRelease,Release}; do
+    [[ -e "$release" || -L "$release" ]] || continue
+    expected=$(LC_ALL=C awk -v file="$relative" '
+      /^[^[:space:]]/ { sha = ($1 == "SHA256:") }
+      sha && $3 == file { print $1 }
+    ' "$release") || return 2
+    if [[ -z "$actual" ]]; then actual=$(sha256sum <"$directory/$relative") || return 2; fi
+    if [[ "$expected" != "${actual%% *}" ]]; then
+      echo "missing or mismatched SHA-256 for $relative in $release" >&2
+      return 2
+    fi
+  done
+}

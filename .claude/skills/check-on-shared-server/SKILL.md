@@ -51,7 +51,7 @@ until ssh -o ServerAliveInterval=30 "$host" \
 
 不要用 `pgrep -f` 判断任务是否还在：远端的 `bash -c` 自己的命令行里就带着那个名字，循环永远不会结束。
 
-要中途停掉，杀整个进程组：`ssh "$host" "kill -- -\$(cat ~/$dir/pid)"`。`setsid` 让这个进程号同时是进程组号；只杀 `bash run.sh` 一个进程，make 与测试进程会成为孤儿留下来（2026-11-26 试过）。
+要中途停掉，杀整个会话：`ssh "$host" "pkill -s \$(cat ~/$dir/pid)"`。`setsid` 让这个进程号同时是会话号。不要用 `kill -- -<进程号>` 杀进程组：脚本里的 `timeout` 自成一个进程组，门禁会留下来继续占着槽位（2026-12-16 实测）；只杀 `bash run.sh` 一个进程，make 与测试进程也会成为孤儿（2026-11-26 试过）。
 
 **3. 取结果并清理：**
 
@@ -70,7 +70,7 @@ ssh "$host" "rm -rf ~/$dir; ps -u \"\$USER\" -o pid,ppid,etime,args | grep -v -e
 - **只跑其中几项**：把 `check-steps` 换成对应目标，例如 `anas-gate -k docs-check ops-check vet test`。纯文档变更只要 `docs-check`。
 - **race 测试**：`anas-gate race-test`，和门禁一样占一个槽位。
 - **系统测试**：`anas-gate system-test` 独占全部槽位，排队期间别人的门禁也排在它后面。先看 `cat /opt/anas/lock/anas-gate.holder` 有没有长时间的占用，再用 `anas-images` 看共享镜像 `anas-systemd:trixie` 是否跟得上当前检出（[system-test](../system-test/SKILL.md) 的前提）。共享镜像不要改、不要删。
-- **长时间的评估、覆盖率或变异测试**：同样脱离会话运行，命令前加 `anas-batch`，并限制并行数。临时虚拟环境要自己装 NumPy 与 Pillow，见[共享开发服务器 · Python 环境](../../../docs/development/environments/shared-dev-server.md#python-环境)。
+- **长时间的评估、覆盖率或变异测试**：同样脱离会话运行，命令前加 `nice -n 15`（经 SSH 时 `anas-batch` 没有权限），并限制并行数。临时虚拟环境要自己装 NumPy 与 Pillow，见[共享开发服务器 · Python 环境](../../../docs/development/environments/shared-dev-server.md#python-环境)。
 
 ## 结果
 

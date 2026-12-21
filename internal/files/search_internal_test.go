@@ -47,7 +47,7 @@ func TestNameIndexCoversEntriesFromBeforeTheStep(t *testing.T) {
 		t.Fatal(err)
 	}
 	older := databaseSchema
-	older.Steps = nil
+	older.Steps = older.Steps[:len(older.Steps)-1]
 	if err := sqlitedb.Migrate(ctx, db, older); err != nil {
 		t.Fatal(err)
 	}

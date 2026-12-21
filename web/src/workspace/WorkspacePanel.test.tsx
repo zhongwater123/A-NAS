@@ -1,4 +1,4 @@
-import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { HttpResponse } from "msw";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -369,6 +369,20 @@ describe("共享工作区", () => {
     await waitFor(() => expect(within(dialog).queryByText("旧草稿")).toBeNull());
   });
 
+  it("retries a failed workspace trash read without closing the dialog", async () => {
+    const user = userEvent.setup();
+    server.use(http.get("/api/v1/workspace/trash", () => HttpResponse.error()));
+    render(<WorkspacePanel userId={reader.id} admin />);
+    await user.click(screen.getByRole("button", { name: "回收站" }));
+    const dialog = await screen.findByRole("dialog", { name: "回收站" });
+    const retry = await within(dialog).findByRole("button", { name: "重试" }, { timeout: 3_000 });
+    expect(within(dialog).queryByText("回收站是空的")).toBeNull();
+    server.use(...workspaceHandlers(store));
+    await user.click(retry);
+    expect(await within(dialog).findByText("回收站是空的")).toBeTruthy();
+    expect(within(dialog).queryByRole("button", { name: "重试" })).toBeNull();
+  });
+
   it("lets an administrator bring back a page someone else uploaded", async () => {
     const user = userEvent.setup();
     store.admin = true;
@@ -454,6 +468,93 @@ describe("共享工作区", () => {
     ).toBeTruthy();
     expect(within(dialog).getByText("在页面里点“选取”选中元素，再说“把这个改小”")).toBeTruthy();
     expect(within(dialog).getByRole("button", { name: "生成提示词" })).toBeTruthy();
+  });
+
+  it.each(["/api/v1/workspace/admin/members", "/api/v1/users"] as const)(
+    "retries a failed required members-dialog read: %s",
+    async (path) => {
+      const user = userEvent.setup();
+      store.members = [
+        { id: "user:other-admin", username: "other-admin", member: false },
+        { id: "user:bob", username: "bob", member: true },
+      ];
+      let memberReads = 0;
+      let userReads = 0;
+      const users = () =>
+        http.get("/api/v1/users", ({ response }) => {
+          userReads += 1;
+          return response(200).json({
+            items: [
+              account({ id: "user:other-admin", username: "other-admin", role: "admin" }),
+              account({ id: "user:bob", username: "bob", role: "member" }),
+            ],
+          });
+        });
+      const members = () =>
+        http.get("/api/v1/workspace/admin/members", ({ response }) => {
+          memberReads += 1;
+          return response(200).json({ items: store.members });
+        });
+      server.use(
+        http.get(path, () => HttpResponse.error()),
+        users(),
+        members(),
+      );
+      render(<WorkspacePanel userId="user:owner" admin />);
+      await user.click(screen.getByRole("button", { name: "成员" }));
+      const dialog = await screen.findByRole("dialog", { name: "成员" });
+      const retry = await within(dialog).findByRole("button", { name: "重试" }, { timeout: 3_000 });
+      expect(within(dialog).queryByRole("checkbox")).toBeNull();
+      const healthyReads = path === "/api/v1/users" ? () => memberReads : () => userReads;
+      expect(healthyReads()).toBe(1);
+      server.use(users(), members());
+      await user.click(retry);
+      expect(await within(dialog).findByRole("checkbox", { name: /other-admin/ })).toBeDisabled();
+      expect(within(dialog).getByRole("checkbox", { name: /other-admin/ })).toBeChecked();
+      expect(within(dialog).getByRole("checkbox", { name: "bob" })).toBeEnabled();
+      expect(healthyReads()).toBe(1);
+    },
+  );
+
+  it("keeps the members shown when reading the accounts' roles again fails", async () => {
+    const user = userEvent.setup();
+    store.members = [
+      { id: "user:other-admin", username: "other-admin", member: false },
+      { id: "user:bob", username: "bob", member: true },
+    ];
+    let failedReads = 0;
+    server.use(
+      http.get("/api/v1/users", ({ response }) =>
+        response(200).json({ items: [account({ id: "user:other-admin", username: "other-admin", role: "admin" })] }),
+      ),
+    );
+    // The roles are read again when the dialog opens after the time they
+    // count as fresh.
+    vi.useFakeTimers({ toFake: ["Date"] });
+    try {
+      render(<WorkspacePanel userId="user:owner" admin />);
+      await user.click(screen.getByRole("button", { name: "成员" }));
+      const dialog = await screen.findByRole("dialog", { name: "成员" });
+      await within(dialog).findByRole("checkbox", { name: "bob" });
+      await user.click(within(dialog).getByRole("button", { name: "关闭" }));
+      server.use(
+        http.get("/api/v1/users", () => {
+          failedReads += 1;
+          return HttpResponse.error();
+        }),
+      );
+      vi.setSystemTime(Date.now() + 60_000);
+      await user.click(screen.getByRole("button", { name: "成员" }));
+      await waitFor(() => expect(failedReads).toBe(1));
+      // Nothing on screen says that the failure has reached the dialog.
+      await act(() => new Promise((resolve) => setTimeout(resolve, 100)));
+      const again = await screen.findByRole("dialog", { name: "成员" });
+      expect(await within(again).findByRole("checkbox", { name: /other-admin/ })).toBeDisabled();
+      expect(within(again).getByRole("checkbox", { name: "bob" })).toBeEnabled();
+      expect(within(again).queryByRole("button", { name: "重试" })).toBeNull();
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("lets administrators choose who may use it", async () => {

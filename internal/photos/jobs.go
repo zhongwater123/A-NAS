@@ -136,19 +136,47 @@ func (s *Service) wakeMedia() {
 // and needs no user session; an empty queue is rechecked every idle interval
 // or as soon as an import adds work.
 func (s *Service) RunMedia(ctx context.Context, idle time.Duration, logError func(error)) {
-	for {
-		processed, err := s.ProcessMediaJob(ctx)
-		if err != nil && ctx.Err() == nil && logError != nil {
-			logError(err)
+	next := func(localOnly bool) mediaJobResult {
+		result, err := s.processMediaJob(ctx, localOnly)
+		if err != nil {
+			if ctx.Err() == nil && logError != nil {
+				logError(err)
+			}
+			return mediaIdle
 		}
-		if processed && err == nil {
+		return result
+	}
+	// spendOnLocal gives a wait for the Worker to the jobs that do without
+	// it, and reports whether the wait ended before they ran out.
+	spendOnLocal := func(recheck <-chan time.Time) bool {
+		for {
+			select {
+			case <-ctx.Done():
+				return true
+			case <-s.mediaWake:
+				return true
+			case <-recheck:
+				return true
+			default:
+			}
+			if next(true) != mediaProcessed {
+				return false
+			}
+		}
+	}
+	for ctx.Err() == nil {
+		result := next(false)
+		if result == mediaProcessed {
+			continue
+		}
+		recheck := time.After(idle)
+		if result == mediaWaitingForWorker && spendOnLocal(recheck) {
 			continue
 		}
 		select {
 		case <-ctx.Done():
-			return
 		case <-s.mediaWake:
-		case <-time.After(idle):
+		case <-recheck:
 		}
 	}
 }
@@ -166,28 +194,48 @@ type claimedJob struct {
 // ProcessMediaJob runs one ready media job and reports whether it finished
 // one. A job whose original cannot be processed is retried with a delay and
 // then marked failed; one that waits for the FFmpeg Worker goes back without
-// spending its attempt and reports false, so the loop pauses rather than
-// try every job against a worker that is not there. The error returned is
-// only for Catalog or storage faults.
+// spending its attempt and reports false. The background loop can use that
+// wait for local work rather than trying every job against an absent worker.
+// An error is returned only for Catalog or storage faults.
 func (s *Service) ProcessMediaJob(ctx context.Context) (bool, error) {
-	job, err := s.claimJob(ctx, thumbnailDerivation)
+	result, err := s.processMediaJob(ctx, false)
+	return result == mediaProcessed, err
+}
+
+type mediaJobResult uint8
+
+const (
+	mediaIdle mediaJobResult = iota
+	mediaProcessed
+	mediaWaitingForWorker
+)
+
+func (s *Service) processMediaJob(ctx context.Context, localOnly bool) (mediaJobResult, error) {
+	ready := "TRUE"
+	if localOnly {
+		// These still-image types are recorded from the immutable original's
+		// bytes at import and use only the built-in JPEG and PNG decoders. A
+		// type renderPhoto learns to decode without the Worker belongs here.
+		ready = "o.media_type IN ('image/jpeg', 'image/png') AND v.object_id IS NULL"
+	}
+	job, err := s.claimJobWhere(ctx, thumbnailDerivation, "", jobReadyOrder, ready)
 	if errors.Is(err, sql.ErrNoRows) {
-		return false, nil
+		return mediaIdle, nil
 	}
 	if err != nil {
-		return false, err
+		return mediaIdle, err
 	}
 	thumbnail, width, height, class := s.renderJob(ctx, job)
 	switch {
 	case ctx.Err() != nil:
 		// Stopping: the job keeps its place and its attempt.
-		return false, s.returnJob(context.WithoutCancel(ctx), job)
+		return mediaIdle, s.returnJob(context.WithoutCancel(ctx), job)
 	case class == jobWaiting:
-		return false, s.releaseJob(ctx, job)
+		return mediaWaitingForWorker, s.releaseJob(ctx, job)
 	case class != "":
-		return true, s.failJob(ctx, job, class)
+		return mediaProcessed, s.failJob(ctx, job, class)
 	}
-	return true, s.completeJob(ctx, job, thumbnail, width, height)
+	return mediaProcessed, s.completeJob(ctx, job, thumbnail, width, height)
 }
 
 // claimJob leases the next ready job of one derivation; thumbnails and AI
@@ -196,10 +244,12 @@ func (s *Service) claimJob(ctx context.Context, derivation string) (claimedJob, 
 	return s.claimObjectJob(ctx, derivation, "")
 }
 
+const jobReadyOrder = "j.not_before, j.object_id"
+
 // claimObjectJob leases the ready job of one derivation for objectID, or the
 // next one of any object when objectID is empty.
 func (s *Service) claimObjectJob(ctx context.Context, derivation, objectID string) (claimedJob, error) {
-	return s.claimJobIn(ctx, derivation, objectID, "j.not_before, j.object_id")
+	return s.claimJobIn(ctx, derivation, objectID, jobReadyOrder)
 }
 
 // claimJobIn leases a ready job as claimObjectJob does, the first in order,
@@ -219,21 +269,11 @@ WHERE derivation = ? AND state = 'running' AND lease_until <= ? AND attempts >= 
 	}
 	var job claimedJob
 	err := s.withTx(ctx, func(tx *sql.Tx) error {
-		now := formatTime(s.now())
-		args := []any{derivation, now, now}
-		var objectFilter string
+		args := []any{derivation, formatTime(s.now())}
 		if objectID != "" {
-			// A companion scan for this original can use the jobs primary key.
-			objectFilter = " AND j.object_id = ?"
 			args = append(args, objectID)
 		}
-		if err := tx.QueryRowContext(ctx, `
-SELECT j.object_id, j.derivation, j.attempts, o.orientation, v.object_id IS NOT NULL, IFNULL(v.duration, 0)
-FROM jobs j JOIN objects o ON o.id = j.object_id LEFT JOIN videos v ON v.object_id = j.object_id
-WHERE j.derivation = ? AND ((j.state = 'pending' AND j.not_before <= ?) OR (j.state = 'running' AND j.lease_until <= ?))`+objectFilter+`
-  AND (`+ready+`)
-ORDER BY `+order+`
-LIMIT 1`, args...).Scan(&job.objectID, &job.derivation, &job.attempts, &job.orientation, &job.video, &job.duration); err != nil {
+		if err := tx.QueryRowContext(ctx, claimQuery(objectID != "", order, ready), args...).Scan(&job.objectID, &job.derivation, &job.attempts, &job.orientation, &job.video, &job.duration); err != nil {
 			return err
 		}
 		job.attempts++
@@ -243,6 +283,31 @@ LIMIT 1`, args...).Scan(&job.objectID, &job.derivation, &job.attempts, &job.orie
 		return err
 	})
 	return job, err
+}
+
+// claimQuery selects the first job of derivation ?1 that is due at ?2, of the
+// original ?3 when ofObject.
+func claimQuery(ofObject bool, order, ready string) string {
+	first := func(due string) string {
+		if ofObject {
+			// A companion scan for this original can use the jobs primary key.
+			due += " AND j.object_id = ?3"
+		}
+		return `
+SELECT j.object_id, j.derivation, j.attempts, o.orientation, v.object_id IS NOT NULL AS video, IFNULL(v.duration, 0) AS duration, j.not_before
+FROM jobs j JOIN objects o ON o.id = j.object_id LEFT JOIN videos v ON v.object_id = j.object_id
+WHERE j.derivation = ?1 AND ` + due + ` AND (` + ready + `)
+ORDER BY ` + order + ` LIMIT 1`
+	}
+	const pending, expired = "j.state = 'pending' AND j.not_before <= ?2", "j.state = 'running' AND j.lease_until <= ?2"
+	jobs := first("((" + pending + ") OR (" + expired + "))")
+	if order == jobReadyOrder {
+		// Each state alone walks jobs_ready from the job due first and stops at
+		// the first one it may take. With both in one OR, SQLite reads and sorts
+		// the whole queue to return one row, for every photo of an import.
+		jobs = "SELECT * FROM (" + first(pending) + ") UNION ALL SELECT * FROM (" + first(expired) + ") ORDER BY not_before, object_id LIMIT 1"
+	}
+	return "SELECT object_id, derivation, attempts, orientation, video, duration FROM (" + jobs + ")"
 }
 
 // JobRecovery counts the jobs RecoverJobs put back in the queue.

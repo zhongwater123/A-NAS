@@ -1,4 +1,4 @@
-/* The banners over the file list: a failed action and administrative viewing. */
+/* The banners over the file list: failed reads/actions and administrative viewing. */
 .status-banner {
   display: flex;
   align-items: center;
@@ -20,6 +20,7 @@
   background: #fff6e5;
   color: #6b4a00;
 }
+.read-error button,
 .viewing-banner button {
   margin-left: auto;
 }
@@ -696,6 +697,38 @@
 .file-browser > .status-banner span {
   min-width: 0;
   flex: 1;
+}
+.file-browser > .paste-conflict {
+  flex-wrap: wrap;
+  color: var(--color-text);
+  background: var(--color-warning-soft);
+}
+.file-browser > .paste-conflict > svg {
+  color: var(--color-warning);
+}
+.file-browser > .paste-conflict > span {
+  flex-basis: 240px;
+}
+.paste-conflict > div {
+  display: flex;
+  gap: 6px;
+  margin-left: auto;
+}
+.paste-conflict button {
+  min-height: 28px;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 0 9px;
+  border: 1px solid var(--color-line-strong);
+  border-radius: var(--radius-xs);
+  color: var(--color-text);
+  background: var(--color-surface);
+  font-size: 11px;
+}
+.paste-conflict button svg {
+  width: 13px;
+  height: 13px;
 }
 .file-clipboard-state {
   min-height: 25px;
@@ -1732,9 +1765,6 @@
     min-width: 26px;
     padding-inline: 4px;
   }
-  .file-command-optional {
-    display: none;
-  }
 }
 @container filewindow (max-width: 760px) {
   .file-manager {
@@ -1755,5 +1785,22 @@
   }
   .file-space-select {
     display: block;
+  }
+  /* The space picker joins the path in the first row, so the search box takes
+     the next one. */
+  .file-navigation-bar {
+    grid-template-columns: auto minmax(0, 1fr) minmax(0, 1fr);
+  }
+  .file-search {
+    grid-column: 1 / -1;
+  }
+}
+/* A phone has no room for both: the path gets a row, not the buttons' column. */
+@container filewindow (max-width: 440px) {
+  .file-navigation-bar {
+    grid-template-columns: auto minmax(0, 1fr);
+  }
+  .file-breadcrumb {
+    grid-column: 1 / -1;
   }
 }

@@ -56,7 +56,7 @@ export const deleteLibrary = (libraryId: string) =>
 export const scanLibrary = (libraryId: string) =>
   call(client.POST("/api/v1/media/libraries/{libraryId}/scan", library(libraryId)));
 
-export const getHome = () => call(client.GET("/api/v1/media/home"));
+export const getHome = (signal?: AbortSignal) => call(client.GET("/api/v1/media/home", { signal }));
 // listTitles leaves out the empty parts of the query.
 export function listTitles(query: TitleQuery) {
   const given = Object.fromEntries(Object.entries(query).filter(([, value]) => value !== "")) as TitleQuery;
@@ -73,9 +73,13 @@ export const renameVideoFile = (videoId: string, fileName: string) =>
 export const renameShow = (showId: string, name: string) =>
   call(client.PATCH("/api/v1/media/shows/{showId}", { params: { path: { showId } }, body: { name } }));
 // A playback's mime names a converted stream's codecs, so the player can buffer it itself.
-export const getPlayback = (videoId: string, options: { caps: string; audio?: number; quality?: Quality }) =>
+export const getPlayback = (
+  videoId: string,
+  options: { caps: string; audio?: number; quality?: Quality; signal?: AbortSignal },
+) =>
   call(
     client.GET("/api/v1/media/videos/{videoId}/playback", {
+      signal: options.signal,
       params: {
         path: { videoId },
         query: { caps: options.caps, audio: options.audio ?? -1, quality: options.quality ?? "original" },

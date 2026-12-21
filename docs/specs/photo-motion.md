@@ -1,6 +1,6 @@
 # 动态照片
 
-状态：实现 iPhone Live Photo 与安卓 Motion Photo 的导入、预览、播放及完整原件下载；实际设备导出的格式矩阵仍需持续补样。
+状态：implemented；支持 iPhone Live Photo 与安卓 Motion Photo 的导入、预览、播放及完整原件下载；实际设备导出的格式矩阵仍需持续补样。
 
 ## 导入和资产
 
