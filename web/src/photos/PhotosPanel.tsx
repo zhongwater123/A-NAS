@@ -486,6 +486,7 @@ export function PhotosPanel({ userId, userName, isAdmin, intent, onIntentHandled
           onChanged={() => undefined}
           actions={viewerActions}
           notices={notices}
+          albumsKey={albumsKey}
         />
       )}
       {focused && focusedOpen && (
@@ -504,6 +505,7 @@ export function PhotosPanel({ userId, userName, isAdmin, intent, onIntentHandled
           onChanged={() => undefined}
           actions={focusedActions}
           notices={notices}
+          albumsKey={albumsKey}
         />
       )}
       {slideshow && (

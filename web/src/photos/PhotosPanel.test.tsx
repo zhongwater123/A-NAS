@@ -1272,6 +1272,38 @@ describe("PhotosPanel 加入宝宝频道", () => {
   });
 });
 
+describe("PhotosPanel viewer albums", () => {
+  it("lists the album a photo was just added to in the viewer's details", async () => {
+    let added = false;
+    serve(
+      { timelines: mine(() => [asset("photo:a")]) },
+      photoDetails(() => [asset("photo:a", added ? { albums: [{ id: trip.id, name: trip.name }] } : {})]),
+      http.get("/api/v1/photos/libraries/{libraryId}/albums", ({ params, response }) =>
+        response(200).json({ items: params.libraryId === privateLibrary.id ? [trip] : [] }),
+      ),
+      http.post("/api/v1/photos/albums/{albumId}/assets", ({ response }) => {
+        added = true;
+        return response(200).json(asset("photo:a"));
+      }),
+    );
+    const user = userEvent.setup();
+    render(<PhotosPanel userId="user:alice" userName="alice" isAdmin={false} />);
+    await user.click(await screen.findByRole("button", { name: "查看 photo:a.jpg" }));
+    const viewer = await screen.findByRole("dialog", { name: "查看 photo:a.jpg" });
+    if (!within(viewer).queryByRole("region", { name: "相册" }))
+      await user.click(within(viewer).getByRole("button", { name: "显示信息" }));
+    const albums = await within(viewer).findByRole("region", { name: "相册" });
+    expect(within(albums).queryByRole("button", { name: "旅行" })).toBeNull();
+
+    await user.click(within(albums).getByRole("button", { name: "加入相册" }));
+    await user.click(
+      within(await screen.findByRole("dialog", { name: "加入相册" })).getByRole("button", { name: /旅行/ }),
+    );
+    expect(await screen.findByText("已加入相册“旅行”")).toBeTruthy();
+    expect(await within(albums).findByRole("button", { name: "旅行" })).toBeTruthy();
+  });
+});
+
 describe("PhotosPanel sidebar albums", () => {
   it("keeps the sidebar's albums on screen while it lists them again", async () => {
     let albums = [trip];
