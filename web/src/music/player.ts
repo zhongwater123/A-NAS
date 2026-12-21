@@ -71,6 +71,8 @@ export interface Player {
   queue: string[];
   index: number;
   current?: Track;
+  // Identifies a selected playback occurrence, not its position in the queue.
+  playbackSelection: string;
   playing: boolean;
   loading: boolean;
   shuffle: boolean;
@@ -142,6 +144,7 @@ export function usePlayer({
   const [state, setQueueState] = useState<QueueState>(() =>
     saved ? { ...initialQueue, ...saved, queue: saved.queue, index: saved.index, queueTraversal: 0 } : initialQueue,
   );
+  const [generation, setGeneration] = useState(0);
   const setState = useCallback((update: QueueState | ((value: QueueState) => QueueState)) => {
     setQueueState((value) => {
       const next = typeof update === "function" ? update(value) : update;
@@ -158,18 +161,21 @@ export function usePlayer({
   const media = useCallback(() => (audioRef.current ??= new Audio()), []);
   // The controls below read the latest queue and library without changing identity.
   const stateRef = useRef(state);
+  const generationRef = useRef(generation);
   const tracksRef = useRef(tracks);
   const startBlocked = useRef(onStartBlocked);
   const admissionRef = useRef(admissionBlocked);
   useLayoutEffect(() => {
     stateRef.current = state;
+    generationRef.current = generation;
     tracksRef.current = tracks;
     startBlocked.current = onStartBlocked;
     admissionRef.current = admissionBlocked;
   });
   const loaded = useRef<{ generation: number; id: string; failed?: boolean; releasedOnPause?: boolean }>(undefined);
   const wantPlay = useRef(false);
-  const resumeAt = useRef(saved?.position ?? 0);
+  const savedPosition = saved?.position ?? 0;
+  const resumeAt = useRef(Number.isFinite(savedPosition) ? Math.max(0, savedPosition) : 0);
   // Where the current source starts in the track. A decoded track cannot
   // seek, so seeking loads its stream again from a new start.
   const offset = useRef(0);
@@ -194,6 +200,8 @@ export function usePlayer({
   useEffect(() => {
     if (!ready || pruned.current) return;
     pruned.current = true;
+    const selected = stateRef.current.queue[stateRef.current.index];
+    if (selected && !tracks.has(selected)) resumeAt.current = 0;
     setState((value) => {
       const keep = value.queue.map((id, position) => ({ id, position })).filter((item) => tracks.has(item.id));
       if (keep.length === value.queue.length) return value;
@@ -227,7 +235,6 @@ export function usePlayer({
 
   // Load the current track whenever it changes, or when go() chose it again
   // (a new generation), so choosing the playing track restarts it.
-  const [generation, setGeneration] = useState(0);
   useEffect(() => {
     if (!currentId || !ready || admissionBlocked) return;
     if (loaded.current?.generation === generation && loaded.current.id === currentId) return;
@@ -245,6 +252,7 @@ export function usePlayer({
       audio.src = streamURL(currentId, resume);
     } else {
       offset.current = 0;
+      resumeAt.current = resume;
       audio.src = streamURL(currentId);
     }
     listened.current = { seconds: 0, last: resume, counted: false };
@@ -275,8 +283,10 @@ export function usePlayer({
       if (admissionRef.current) return;
       const target = Math.max(0, seconds);
       const source = loaded.current;
+      // Before a source loads, there is nothing to seek. Preserve its saved position.
+      if (!source) return;
       const audio = media();
-      if (source && decoding()) {
+      if (decoding()) {
         const playing = !audio.paused && wantPlay.current;
         cancelPending();
         offset.current = target;
@@ -286,7 +296,10 @@ export function usePlayer({
           if (playing) start();
         }
         time.set({ buffered: target });
-      } else audio.currentTime = target;
+      } else {
+        resumeAt.current = 0;
+        audio.currentTime = target;
+      }
       listened.current.last = target;
       time.set({ position: target });
     },
@@ -311,10 +324,16 @@ export function usePlayer({
 
   const save = useCallback(() => {
     try {
-      window.localStorage.setItem(
-        storageKey,
-        JSON.stringify({ ...stateRef.current, queueTraversal: undefined, position: positionNow() || resumeAt.current }),
-      );
+      const value = stateRef.current;
+      const selected = value.queue[value.index];
+      const source = loaded.current;
+      // A new occurrence can commit before its audio is loaded, even with the same track ID.
+      const matches = source?.id === selected && source?.generation === generationRef.current;
+      let position = 0;
+      if (selected && (!source || matches)) {
+        position = resumeAt.current || (source ? positionNow() : 0);
+      }
+      window.localStorage.setItem(storageKey, JSON.stringify({ ...value, queueTraversal: undefined, position }));
     } catch {
       /* storage is optional */
     }
@@ -322,6 +341,14 @@ export function usePlayer({
   useEffect(() => {
     save();
   }, [state, save]);
+
+  // A page reload can discard React without running its effect cleanup.
+  // Do not touch the audio: a page returning from the back/forward cache
+  // still owns the same player and must not start a second stream.
+  useEffect(() => {
+    window.addEventListener("pagehide", save);
+    return () => window.removeEventListener("pagehide", save);
+  }, [save]);
 
   const go = useCallback(
     (index: number, play = true) => {
@@ -772,6 +799,7 @@ export function usePlayer({
     queueTraversal: state.queueTraversal ?? 0,
     index: state.index,
     current,
+    playbackSelection: `${generation}:${currentId ?? ""}`,
     playing,
     loading,
     shuffle: state.shuffle,
