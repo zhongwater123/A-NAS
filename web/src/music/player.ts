@@ -111,6 +111,7 @@ interface Options {
   ready: boolean;
   onPlayed: (trackId: string) => void;
   onError: (track: Track) => void;
+  onStartBlocked?: () => void;
 }
 
 function load(key: string): Saved | undefined {
@@ -124,7 +125,7 @@ function load(key: string): Saved | undefined {
 
 // usePlayer plays the queue through one audio element that lives as long as
 // the music window, so playback continues while the window is minimized.
-export function usePlayer({ storageKey, tracks, ready, onPlayed, onError }: Options): Player {
+export function usePlayer({ storageKey, tracks, ready, onPlayed, onError, onStartBlocked }: Options): Player {
   const saved = useMemo(() => load(storageKey), [storageKey]);
   const [state, setState] = useState<QueueState>(() =>
     saved ? { ...initialQueue, ...saved, queue: saved.queue, index: saved.index } : initialQueue,
@@ -138,11 +139,13 @@ export function usePlayer({ storageKey, tracks, ready, onPlayed, onError }: Opti
   // The controls below read the latest queue and library without changing identity.
   const stateRef = useRef(state);
   const tracksRef = useRef(tracks);
+  const startBlocked = useRef(onStartBlocked);
   useLayoutEffect(() => {
     stateRef.current = state;
     tracksRef.current = tracks;
+    startBlocked.current = onStartBlocked;
   });
-  const loaded = useRef<{ generation: number; id: string }>(undefined);
+  const loaded = useRef<{ generation: number; id: string; failed?: boolean; releasedOnPause?: boolean }>(undefined);
   const wantPlay = useRef(false);
   const resumeAt = useRef(saved?.position ?? 0);
   // Where the current source starts in the track. A decoded track cannot
@@ -152,6 +155,12 @@ export function usePlayer({ storageKey, tracks, ready, onPlayed, onError }: Opti
   const errors = useRef(0);
   // The wait before an unplayable song is skipped.
   const skip = useRef<number>(undefined);
+  const pendingPlay = useRef<Promise<void>>(undefined);
+  const cancelPending = useCallback(() => {
+    pendingPlay.current = undefined;
+    window.clearTimeout(skip.current);
+    skip.current = undefined;
+  }, []);
   const reportPlayed = useEffectEvent(onPlayed);
   const reportError = useEffectEvent(onError);
 
@@ -179,12 +188,17 @@ export function usePlayer({ storageKey, tracks, ready, onPlayed, onError }: Opti
   const start = useCallback(() => {
     wantPlay.current = true;
     const result = media().play();
+    pendingPlay.current = result;
     if (result)
       result.catch((error: unknown) => {
-        // A newer load interrupts an earlier play; that is not a failure.
+        // A pause, another play or a media error may have taken over. For an
+        // unsupported source the media error event owns the skip decision.
+        if (pendingPlay.current !== result) return;
         if (error instanceof DOMException && error.name === "AbortError") return;
-        wantPlay.current = false;
+        if (!(error instanceof DOMException && error.name === "NotSupportedError")) wantPlay.current = false;
+        setLoading(false);
         setPlaying(false);
+        if (error instanceof DOMException && error.name === "NotAllowedError") startBlocked.current?.();
       });
   }, [media]);
 
@@ -220,36 +234,47 @@ export function usePlayer({ storageKey, tracks, ready, onPlayed, onError }: Opti
     audio.muted = state.muted;
   }, [media, state.volume, state.muted]);
 
-  const positionNow = useCallback(() => offset.current + (media().currentTime || 0), [media]);
+  const positionNow = useCallback(() => {
+    const audio = media();
+    const released = loaded.current?.releasedOnPause && !audio.getAttribute("src");
+    return offset.current + (released ? 0 : audio.currentTime || 0);
+  }, [media]);
   const decoding = useCallback(
     () => Boolean(loaded.current && tracksRef.current.get(loaded.current.id)?.transcode),
     [],
   );
 
-  // moveTo jumps within the current track: a decoded track reloads its
-  // stream from there and keeps playing if it was.
+  // A loaded decoder seeks by replacing its current source. Once a timed
+  // pause has released it, changing the position must not reopen that stream.
   const moveTo = useCallback(
     (seconds: number) => {
       const target = Math.max(0, seconds);
-      const id = loaded.current?.id;
+      const source = loaded.current;
       const audio = media();
-      if (id && decoding()) {
-        const playing = !audio.paused;
+      if (source && decoding()) {
+        const playing = !audio.paused && wantPlay.current;
+        cancelPending();
         offset.current = target;
-        audio.src = streamURL(id, target);
-        if (playing) start();
+        if (!source.releasedOnPause || audio.getAttribute("src")) {
+          loaded.current = { generation: source.generation, id: source.id };
+          audio.src = streamURL(source.id, target);
+          if (playing) start();
+        }
         time.set({ buffered: target });
       } else audio.currentTime = target;
       listened.current.last = target;
       time.set({ position: target });
     },
-    [media, decoding, start, time],
+    [media, cancelPending, decoding, start, time],
   );
 
   // release lets go of a decoded stream, which holds a media worker process
   // while it is open; playing loads it again from the same place.
   const release = useCallback(
-    (at: number) => {
+    (at: number, timedPause = false) => {
+      const source = loaded.current;
+      // An ended or failed stream still follows its normal seek/recovery path.
+      if (source) source.releasedOnPause = timedPause && !source.failed && !wantPlay.current;
       offset.current = at;
       const audio = media();
       audio.removeAttribute("src");
@@ -273,14 +298,18 @@ export function usePlayer({ storageKey, tracks, ready, onPlayed, onError }: Opti
     save();
   }, [state, save]);
 
-  const go = useCallback((index: number, play = true) => {
-    // Any choice of a song stands: the failed one is no longer waiting to be skipped.
-    window.clearTimeout(skip.current);
-    wantPlay.current = play;
-    resumeAt.current = 0;
-    setGeneration((value) => value + 1);
-    setState((value) => ({ ...value, index }));
-  }, []);
+  const go = useCallback(
+    (index: number, play = true) => {
+      // Any choice of a song stands: the failed one is no longer waiting to be skipped.
+      cancelPending();
+      loaded.current = undefined;
+      wantPlay.current = play;
+      resumeAt.current = 0;
+      setGeneration((value) => value + 1);
+      setState((value) => ({ ...value, index }));
+    },
+    [cancelPending],
+  );
 
   const next = useCallback(
     (automatic = false) => {
@@ -334,20 +363,31 @@ export function usePlayer({ storageKey, tracks, ready, onPlayed, onError }: Opti
     const onProgress = () => {
       if (audio.buffered.length) time.set({ buffered: offset.current + audio.buffered.end(audio.buffered.length - 1) });
     };
+    const currentSource = () => {
+      const source = loaded.current;
+      if (!source || source.failed || !audio.getAttribute("src")) return;
+      const selected = audio.currentSrc;
+      if (selected && selected !== audio.src) return;
+      return source;
+    };
     const onPlay = () => {
-      setPlaying(true);
-      errors.current = 0;
+      if (wantPlay.current && !audio.paused && !audio.error && currentSource()) setPlaying(true);
     };
     const onPause = () => {
+      if (!audio.paused) return;
       setPlaying(false);
       save();
     };
     const onWaiting = () => setLoading(true);
     const onPlaying = () => {
+      // The play event can precede a decode failure, even on every track.
+      if (!wantPlay.current || audio.paused || audio.error || !currentSource()) return;
+      errors.current = 0;
       setLoading(false);
       setPlaying(true);
     };
     const onEnded = () => {
+      if (!wantPlay.current || !currentSource()) return;
       const heard = listened.current;
       if (!heard.counted && loaded.current) {
         heard.counted = true;
@@ -361,17 +401,23 @@ export function usePlayer({ storageKey, tracks, ready, onPlayed, onError }: Opti
       next(true);
     };
     const onError = () => {
+      const source = currentSource();
+      if (!source) return;
+      const track = tracksRef.current.get(source.id);
+      if (!track) return;
+      source.failed = true;
+      cancelPending();
       setLoading(false);
-      const id = loaded.current?.id;
-      const track = id ? tracksRef.current.get(id) : undefined;
-      if (!track || !audio.getAttribute("src")) return;
       reportError(track);
+      if (!wantPlay.current) return;
       errors.current += 1;
       // Skip an unplayable file, but stop rather than spin through a queue
       // that cannot play at all.
-      if (wantPlay.current && errors.current < 3 && stateRef.current.queue.length > 1) {
-        window.clearTimeout(skip.current);
-        skip.current = window.setTimeout(() => next(true), 1200);
+      if (errors.current < 3 && stateRef.current.queue.length > 1) {
+        skip.current = window.setTimeout(() => {
+          skip.current = undefined;
+          if (wantPlay.current && loaded.current === source) next(true);
+        }, 1200);
       } else {
         wantPlay.current = false;
         setPlaying(false);
@@ -394,12 +440,14 @@ export function usePlayer({ storageKey, tracks, ready, onPlayed, onError }: Opti
     return () => {
       for (const [name, handler] of events) audio.removeEventListener(name, handler);
     };
-  }, [media, decoding, moveTo, next, positionNow, save, start, time]);
+  }, [media, cancelPending, decoding, moveTo, next, positionNow, save, start, time]);
 
   // Closing the window stops the music.
   useEffect(
     () => () => {
-      window.clearTimeout(skip.current);
+      cancelPending();
+      wantPlay.current = false;
+      errors.current = 0;
       save();
       // A remount, as StrictMode does in development, loads the track again
       // where it was.
@@ -410,36 +458,47 @@ export function usePlayer({ storageKey, tracks, ready, onPlayed, onError }: Opti
       audio.removeAttribute("src");
       audio.load();
     },
-    [media, positionNow, save],
+    [media, cancelPending, positionNow, save],
   );
 
-  const toggle = useCallback(() => {
+  const pause = useCallback(() => {
+    // An error can leave the element paused but still waiting to skip.
+    cancelPending();
+    wantPlay.current = false;
+    const audio = media();
+    if (!audio.paused) audio.pause();
+    setPlaying(false);
+    setLoading(false);
+  }, [cancelPending, media]);
+
+  const resume = useCallback(() => {
     if (!stateRef.current.queue.length) return;
     const audio = media();
-    if (audio.paused) {
-      if (!audio.getAttribute("src")) {
-        const id = loaded.current?.id;
-        if (id && decoding()) {
-          audio.src = streamURL(id, offset.current);
-          start();
-          return;
-        }
-        go(Math.max(0, stateRef.current.index));
-        return;
-      }
-      start();
-    } else {
-      wantPlay.current = false;
-      audio.pause();
+    const source = loaded.current;
+    const missing = !audio.getAttribute("src");
+    if (!source || source.failed || (missing && !decoding())) {
+      go(Math.max(0, stateRef.current.index));
+      return;
     }
+    if (wantPlay.current && !audio.paused) return;
+    if (missing) {
+      source.releasedOnPause = false;
+      audio.src = streamURL(source.id, offset.current);
+    }
+    start();
   }, [media, decoding, go, start]);
+
+  const toggle = useCallback(() => {
+    if (loaded.current?.failed ? playing : !media().paused) pause();
+    else resume();
+  }, [media, pause, playing, resume]);
 
   // A decoded track paused for a while gives its worker process back.
   useEffect(() => {
     if (playing || !current?.transcode) return;
     const timer = window.setTimeout(() => {
       const audio = media();
-      if (audio.paused && audio.getAttribute("src") && decoding()) release(positionNow());
+      if (audio.paused && audio.getAttribute("src") && decoding()) release(positionNow(), true);
     }, 30_000);
     return () => window.clearTimeout(timer);
   }, [media, current, decoding, playing, positionNow, release]);
@@ -511,8 +570,7 @@ export function usePlayer({ storageKey, tracks, ready, onPlayed, onError }: Opti
       if (index === value.index) {
         const audio = media();
         if (!queue.length) {
-          wantPlay.current = false;
-          audio.pause();
+          pause();
           audio.removeAttribute("src");
           loaded.current = undefined;
           setState({ ...value, queue, original, index: -1 });
@@ -524,7 +582,7 @@ export function usePlayer({ storageKey, tracks, ready, onPlayed, onError }: Opti
       }
       setState({ ...value, queue, original, index: index < value.index ? value.index - 1 : value.index });
     },
-    [media, go],
+    [media, go, pause],
   );
 
   const move = useCallback(
@@ -544,26 +602,25 @@ export function usePlayer({ storageKey, tracks, ready, onPlayed, onError }: Opti
     [],
   );
 
-  const clearUpcoming = useCallback(
-    () =>
-      setState((value) => {
-        const queue = value.queue.slice(0, value.index + 1);
-        let original: string[] | undefined;
-        if (value.original) {
-          // Retain occurrences, not every copy of a song that survived once.
-          const kept = new Map<string, number>();
-          for (const id of queue) kept.set(id, (kept.get(id) ?? 0) + 1);
-          original = value.original.filter((id) => {
-            const remaining = kept.get(id) ?? 0;
-            if (remaining === 0) return false;
-            kept.set(id, remaining - 1);
-            return true;
-          });
-        }
-        return { ...value, queue, original };
-      }),
-    [],
-  );
+  const clearUpcoming = useCallback(() => {
+    if (skip.current !== undefined) pause();
+    setState((value) => {
+      const queue = value.queue.slice(0, value.index + 1);
+      let original: string[] | undefined;
+      if (value.original) {
+        // Retain occurrences, not every copy of a song that survived once.
+        const kept = new Map<string, number>();
+        for (const id of queue) kept.set(id, (kept.get(id) ?? 0) + 1);
+        original = value.original.filter((id) => {
+          const remaining = kept.get(id) ?? 0;
+          if (remaining === 0) return false;
+          kept.set(id, remaining - 1);
+          return true;
+        });
+      }
+      return { ...value, queue, original };
+    });
+  }, [pause]);
 
   const toggleShuffle = useCallback(
     () =>
@@ -620,8 +677,8 @@ export function usePlayer({ storageKey, tracks, ready, onPlayed, onError }: Opti
     const session = navigator.mediaSession;
     if (!session) return;
     const handlers: Array<[MediaSessionAction, MediaSessionActionHandler]> = [
-      ["play", () => toggle()],
-      ["pause", () => toggle()],
+      ["play", resume],
+      ["pause", pause],
       ["nexttrack", () => next()],
       ["previoustrack", () => previous()],
       [
@@ -647,7 +704,7 @@ export function usePlayer({ storageKey, tracks, ready, onPlayed, onError }: Opti
         }
       }
     };
-  }, [next, previous, seek, toggle]);
+  }, [next, pause, previous, resume, seek]);
   useEffect(() => {
     const session = navigator.mediaSession;
     if (!session || typeof MediaMetadata === "undefined") return;
