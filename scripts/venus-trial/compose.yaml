@@ -1,0 +1,107 @@
+name: dev-gy-venus-stack
+
+x-base: &base
+  image: ${TRIAL_IMAGE:?}
+  user: "${TRIAL_UID:?}:${TRIAL_GID:?}"
+  init: true
+  network_mode: none
+  read_only: true
+  cap_drop: [ALL]
+  security_opt: ["no-new-privileges:true"]
+  pids_limit: 256
+  tmpfs: ["/tmp:rw,nosuid,nodev,size=512m"]
+  mem_limit: 2g
+  cpus: 2
+  stop_grace_period: 25s
+
+services:
+  gateway:
+    <<: *base
+    network_mode: bridge
+    cpus: 0.5
+    mem_limit: 256m
+    entrypoint: [/bin/trial-gateway]
+    volumes:
+      - ${TRIAL_ROOT}/bin/gateway:/bin/trial-gateway:ro
+      - ${TRIAL_ROOT}/wrap/key:/run/wrapping:ro
+      - ${TRIAL_ROOT}/vault:/vault
+      - ${TRIAL_ROOT}/model:/model
+      - ${TRIAL_ROOT}/settings:/settings
+
+  vision:
+    <<: *base
+    network_mode: bridge
+    mem_limit: 3g
+    tmpfs: ["/tmp:rw,nosuid,nodev,size=768m"]
+    entrypoint: [/bin/bash, /vision.sh]
+    environment:
+      HOME: /tmp
+      PYTHONPATH: /deps:/ai
+      ANAS_AI_DESCRIBE_URL: ${TRIAL_DESCRIBE_URL:?}
+      ANAS_AI_DESCRIBE_MODEL: ${TRIAL_DESCRIBE_MODEL:?}
+      PYTHONDONTWRITEBYTECODE: "1"
+      OPENBLAS_NUM_THREADS: "1"
+      OMP_NUM_THREADS: "2"
+    volumes:
+      - ${TRIAL_SOURCE}/scripts/venus-trial/vision.sh:/vision.sh:ro
+      - ${TRIAL_SOURCE}/ai:/ai:ro
+      - ${TRIAL_SOURCE}/deploy/models/embeddinggemma-2-740m.json:/manifest:ro
+      - ${TRIAL_DEPS}:/deps:ro
+      - ${TRIAL_MODEL}:/model:ro
+      - ${TRIAL_DESCRIBE_FILE}:/run/vision-key:ro
+      - ${TRIAL_ROOT}/vision:/vision
+
+  compute:
+    <<: *base
+    entrypoint: [python3, -B, -m, anas_videocut.worker, --socket, /compute/compute.sock]
+    environment:
+      PYTHONPATH: /deps:/ai:/jd:/jd-deps
+      HOME: /tmp
+      OPENBLAS_NUM_THREADS: "1"
+      OMP_NUM_THREADS: "1"
+      ANAS_JD_MODEL: /jd
+    volumes:
+      - ${TRIAL_SOURCE}/ai:/ai:ro
+      - ${TRIAL_DEPS}:/deps:ro
+      - ${TRIAL_CONTENT}/jd:/jd:ro
+      - ${TRIAL_CONTENT}/jd-deps:/jd-deps:ro
+      - ${TRIAL_ROOT}/compute:/compute
+
+  api:
+    <<: *base
+    mem_limit: 4g
+    cpus: 3
+    pids_limit: 512
+    depends_on: [gateway, vision, compute]
+    entrypoint: [/bin/bash, /start-api.sh]
+    environment:
+      HOME: /tmp
+      GOMAXPROCS: "3"
+      ANAS_STATE_DIR: /state
+      ANAS_HTTP_ADDR: 127.0.0.1:8080
+      ANAS_HOSTSTATE_MODE: fake
+      ANAS_CONTAINERS_MODE: disabled
+      ANAS_TERMINAL: disabled
+      ANAS_FFMPEG_WORKER: local
+      ANAS_VIDEOCUT_ENABLED: "1"
+      ANAS_AI_SOCKET: /vision/ai.sock
+      ANAS_VIDEOCUT_COMPUTE_SOCKET: /compute/compute.sock
+      ANAS_TRIAL_KEY_SOCKET: /settings/key.sock
+      ANAS_TRIAL_PLAN_DIR: /plan
+      ANAS_TRIAL_MCP_DIR: /mcp
+    volumes:
+      - ${TRIAL_ROOT}/bin/api:/bin/trial-api:ro
+      - ${TRIAL_SOURCE}/scripts/venus-trial/start-api.sh:/start-api.sh:ro
+      - ${TRIAL_ROOT}/data:/state
+      - ${TRIAL_CATALOG}:/state/development-volume/videocut/catalog:ro
+      - ${TRIAL_ROOT}/plan:/plan
+      - ${TRIAL_ROOT}/mcp:/mcp
+      - ${TRIAL_ROOT}/settings:/settings:ro
+      - ${TRIAL_ROOT}/compute:/compute:ro
+      - ${TRIAL_ROOT}/vision:/vision:ro
+      - ${TRIAL_ROOT}/access:/access
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "--max-time", "4", "http://127.0.0.1:8080/healthz"]
+      interval: 20s
+      timeout: 6s
+      retries: 3
