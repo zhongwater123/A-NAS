@@ -24,6 +24,27 @@ import (
 	"golang.org/x/sys/unix"
 )
 
+func TestLongFilmBudget(t *testing.T) {
+	data, err := os.ReadFile("testdata/long-segment.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var r SegmentRequest
+	if err := json.Unmarshal(data, &r); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.validate(); err != nil {
+		t.Fatal(err)
+	}
+	_, args := (Tools{}).segmentCommand(r)
+	if !strings.Contains(strings.Join(args, " "), "-maxrate 6M -bufsize 1M") {
+		t.Fatalf("long film segment: %v", args)
+	}
+	if _, err := (AssembleRequest{Frames: r.Offset + r.Frames, Created: "2026-08-04T18:30:00Z"}).validate(); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func TestEditingRequestsAreBoundedBeforeFFmpegRuns(t *testing.T) {
 	jpeg := func(r FramesRequest) FramesRequest { r.Format, r.Quality = FormatJPEG, 3; return r }
 	gray := func(r FramesRequest) FramesRequest { r.Format = FormatGray; return r }
@@ -104,7 +125,7 @@ func TestEditingRequestsAreBoundedBeforeFFmpegRuns(t *testing.T) {
 	for _, request := range []SegmentRequest{
 		{Frames: 0}, {Frames: 361}, {Start: -1, Frames: 30}, {Frames: 30, Slow: 0.5}, {Frames: 30, Slow: math.Inf(1)}, {Frames: 30, Slow: math.NaN()},
 		{Frames: 30, Blurred: true, Cropped: true},
-		{Frames: 30, FadeFrames: 31}, {Frames: 30, Offset: -1}, {Frames: 30, Offset: 4471}, {Frames: 30, Offset: math.MaxInt},
+		{Frames: 30, FadeFrames: 31}, {Frames: 30, Offset: -1}, {Frames: 30, Offset: maxFilm - 29}, {Frames: 30, Offset: math.MaxInt},
 	} {
 		if err := request.validate(); err == nil {
 			t.Errorf("validate(%+v) accepted the request", request)
@@ -114,7 +135,7 @@ func TestEditingRequestsAreBoundedBeforeFFmpegRuns(t *testing.T) {
 		t.Errorf("valid assemble request: %v", err)
 	}
 	for _, request := range []AssembleRequest{
-		{Frames: 2700}, {Frames: 2700, Created: "yesterday"}, {Frames: 4501, Created: "2026-08-04T18:30:00Z"},
+		{Frames: 2700}, {Frames: 2700, Created: "yesterday"}, {Frames: maxFilm + 1, Created: "2026-08-04T18:30:00Z"},
 		{SongStart: -1, Frames: 30, Created: "2026-08-04T18:30:00Z"},
 	} {
 		if _, err := request.validate(); err == nil {

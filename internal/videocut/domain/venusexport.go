@@ -12,10 +12,10 @@ import (
 // tested apart from the FFmpeg Worker.
 
 // The FFmpeg Worker's limits (internal/ffmpegworker/edit.go, maxSegment and
-// maxFilm): a segment of at most 12 seconds, a film of at most 150.
+// maxFilm): a segment of at most 12 seconds, a film of at most 480.
 const (
 	MaxVenusSegmentFrames = 12 * FilmRate
-	MaxVenusFilmFrames    = 150 * FilmRate
+	MaxVenusFilmFrames    = 480 * FilmRate
 )
 
 // venusFilmTolerance is how far, in seconds, the shots may end from the
@@ -39,7 +39,7 @@ type VenusSegment struct {
 // the film's first frame, and the film's frames. A shot takes the frames
 // from its start's to its end's, each rounded to the nearest frame, so that
 // the shots meet without a gap. A timeline the FFmpeg Worker cannot render
-// (shots that do not meet, a shot over 12 seconds, a film over 150, a shot
+// (shots that do not meet, a shot over 12 seconds, a film over 480, a shot
 // sped up) is an error: nothing is rendered of it.
 func VenusSegments(timeline VenusTimeline) ([]VenusSegment, int, error) {
 	if len(timeline.Shots) == 0 {

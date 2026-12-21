@@ -19,12 +19,12 @@ const VenusHighlightSeconds = 15.0
 // chorus a film takes (docs/specs/venus.md, 生成).
 const venusNoSectionsSeconds = 60.0
 
-// venusMaxFilmSeconds and venusMaxSlotSeconds keep a film one the FFmpeg
-// Worker renders (MaxVenusFilmFrames, MaxVenusSegmentFrames): a frame short
+// venusMaxFilmSeconds retains the historical excerpt cap. The FFmpeg
+// Worker also bounds each individual slot. Keep one frame short
 // of each, so that rounding a slot's edges to frames stays within (#899
 // review: a film the Worker refuses could not be exported, ever).
 const (
-	venusMaxFilmSeconds = float64(MaxVenusFilmFrames-1) / FilmRate
+	venusMaxFilmSeconds = float64(150*FilmRate-1) / FilmRate
 	venusMaxSlotSeconds = float64(MaxVenusSegmentFrames-1) / FilmRate
 )
 
@@ -42,7 +42,7 @@ func (s VenusSpan) Seconds() float64 { return s.End - s.Start }
 // one, to the end of the choruses that follow one another from there, each
 // end on its nearest downbeat so that every cut falls on a bar line. A song
 // with downbeats but no chorus takes its first 60 seconds, to the nearest
-// downbeat. A span longer than the FFmpeg Worker renders (150 seconds) ends
+// downbeat. A span longer than the legacy excerpt limit (150 seconds) ends
 // on the last downbeat within it. Without downbeats there is no span: the
 // song cannot be used.
 func VenusFilmSpan(structure videocutcompute.Structure) (VenusSpan, bool) {

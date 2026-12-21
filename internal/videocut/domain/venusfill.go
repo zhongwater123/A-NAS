@@ -691,7 +691,7 @@ func (in VenusFillInput) shotWhen(s VenusShot) time.Time {
 // window inside its whole video and as long as the slot at its speed; a beat
 // from the catalog, and no beat twice unless there were fewer beats than
 // slots; and nothing export cannot render, a shot over 12 seconds or a film
-// over 150 (#899 review).
+// over 480 (#899 review).
 func VenusCheck(music VenusMusic, shots []VenusShot, catalog map[string]videocutcompute.CatalogCard, beats int) error {
 	if len(shots) != music.Slots() {
 		return fmt.Errorf("%d shots for %d slots", len(shots), music.Slots())
