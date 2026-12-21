@@ -16,7 +16,7 @@ import {
   Tags,
   Trash2,
 } from "lucide-react";
-import { MouseEvent, ReactNode, useMemo, useRef } from "react";
+import { type ComponentProps, MouseEvent, ReactNode, useCallback, useEffect, useMemo, useRef, useState } from "react";
 
 import { spaceLabel } from "../lib/spaces";
 import { coverURL, type MusicSources, type Playlist, type Play as PlayRecord, type Track } from "./api";
@@ -818,18 +818,74 @@ export function PlaylistView({
 
 // --- Search ------------------------------------------------------------------
 
-// SearchField is the search page's own field, shown when a narrow window
-// folds the sidebar and its search box away.
-function SearchField({ value, onChange }: { value: string; onChange: (value: string) => void }) {
+// Keep uncommitted IME text in the input: phonetic keystrokes are neither
+// a pinyin search nor a term to save in the member's search history.
+export function SearchField({
+  value,
+  onChange,
+  className,
+  children,
+  ...props
+}: Pick<ComponentProps<"input">, "ref" | "onFocus" | "onKeyDown" | "className" | "children"> & {
+  value: string;
+  onChange: (value: string) => void;
+}) {
+  const [draft, setDraft] = useState<string>();
+  // IME events can share a render. Decide which input to publish from the
+  // live composition, not from the draft React last rendered.
+  const phase = useRef<"idle" | "composing" | "ended">("idle");
+  const settlement = useRef<number | undefined>(undefined);
+  const cancelSettlement = useCallback(() => {
+    window.clearTimeout(settlement.current);
+    settlement.current = undefined;
+  }, []);
+  useEffect(() => cancelSettlement, [cancelSettlement]);
+  const commit = (input: HTMLInputElement) => {
+    phase.current = "idle";
+    cancelSettlement();
+    setDraft(undefined);
+    onChange(input.value);
+  };
+
   return (
-    <label className={`${styles.muSearch} ${styles.muSearchInline}`}>
+    <label className={className ?? `${styles.muSearch} ${styles.muSearchInline}`}>
       <Search />
       <input
+        {...props}
         type="search"
+        aria-label="搜索歌曲、歌手、专辑"
         placeholder="搜索歌曲、歌手、专辑"
-        value={value}
-        onChange={(event) => onChange(event.target.value)}
+        value={draft ?? value}
+        onCompositionStart={(event) => {
+          cancelSettlement();
+          phase.current = "composing";
+          setDraft(event.currentTarget.value);
+        }}
+        onChange={(event) => {
+          if (
+            phase.current === "composing" ||
+            (phase.current === "idle" && event.nativeEvent instanceof InputEvent && event.nativeEvent.isComposing)
+          ) {
+            phase.current = "composing";
+            setDraft(event.currentTarget.value);
+          } else commit(event.currentTarget);
+        }}
+        onCompositionEnd={(event) => {
+          if (phase.current !== "composing") return;
+          phase.current = "ended";
+          // The final input may follow compositionend. Let it commit the whole
+          // field; otherwise read the settled value, not just the inserted part.
+          const input = event.currentTarget;
+          setDraft(input.value);
+          settlement.current = window.setTimeout(() => commit(input), 0);
+        }}
+        onBlur={(event) => {
+          phase.current = "idle";
+          if (settlement.current !== undefined) commit(event.currentTarget);
+          else setDraft(undefined);
+        }}
       />
+      {children}
     </label>
   );
 }
@@ -837,26 +893,30 @@ function SearchField({ value, onChange }: { value: string; onChange: (value: str
 export function SearchView({
   query,
   input,
+  inputRef,
   onInput,
   results,
   history,
   onPick,
-  pinyinReady,
+  pinyinStatus,
+  onRetryPinyin,
 }: {
   query: string;
   input: string;
+  inputRef?: ComponentProps<"input">["ref"];
   onInput: (value: string) => void;
   results: SearchResults;
   history: string[];
   onPick: (query: string) => void;
-  pinyinReady: boolean;
+  pinyinStatus?: "loading" | "failed";
+  onRetryPinyin: () => void;
 }) {
   const { scrollRef } = useList();
   const trimmed = query.trim();
   if (!trimmed) {
     return (
       <div className={styles.muView}>
-        <SearchField value={input} onChange={onInput} />
+        <SearchField ref={inputRef} value={input} onChange={onInput} />
         <Heading title="搜索" meta="歌名、歌手和专辑都能搜，也支持拼音和首字母" />
         <div className={styles.muSearchTips}>
           <p>
@@ -882,7 +942,7 @@ export function SearchView({
   const total = results.tracks.length + results.albums.length + results.artists.length;
   return (
     <div className={styles.muView} ref={scrollRef}>
-      <SearchField value={input} onChange={onInput} />
+      <SearchField ref={inputRef} value={input} onChange={onInput} />
       <Heading
         title={`“${trimmed}”`}
         meta={
@@ -890,10 +950,21 @@ export function SearchView({
             ? `${results.tracks.length} 首歌曲 · ${results.albums.length} 张专辑 · ${results.artists.length} 位歌手`
             : undefined
         }
-      />
-      {!total && (
-        <Empty icon={<Search />} title="没有找到">
-          {pinyinReady ? "换个关键词，或检查是否拼写正确。" : "正在加载拼音搜索…"}
+      >
+        {pinyinStatus === "loading" ? (
+          <span role="status">正在加载拼音搜索…</span>
+        ) : pinyinStatus === "failed" ? (
+          <>
+            <span role="status">拼音搜索暂不可用，仅匹配文字。</span>
+            <button type="button" className={styles.muSecondary} onClick={onRetryPinyin}>
+              重试拼音搜索
+            </button>
+          </>
+        ) : null}
+      </Heading>
+      {!total && pinyinStatus !== "loading" && (
+        <Empty icon={<Search />} title={pinyinStatus === "failed" ? "没有找到匹配的文字" : "没有找到"}>
+          换个关键词，或检查是否拼写正确。
         </Empty>
       )}
       {results.artists.length > 0 && (

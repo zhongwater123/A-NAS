@@ -102,6 +102,54 @@ async function selectPlaylist(favoriteIds: string[] = []) {
 }
 
 describe("MusicPanel", () => {
+  it.each([
+    { hidden: false, modifiers: { ctrlKey: true } },
+    { hidden: true, modifiers: { ctrlKey: true } },
+    { hidden: true, modifiers: { metaKey: true } },
+  ])("opens search from the music shortcut ($hidden, $modifiers)", async ({ hidden, modifiers }) => {
+    server.use(...musicHandlers({ tracks: library }));
+    const { container } = render(<MusicPanel userId="user:u1" />);
+    await screen.findByText("以父之名");
+    const nav = screen.getByRole("navigation", { name: "音乐导航" });
+    const sidebarSearch = within(nav).getByRole("searchbox");
+    if (hidden) {
+      sidebarSearch.closest("label")!.style.display = "none";
+      const narrow = document.createElement("style");
+      narrow.textContent = `.${styles.muSearchInline} { display: flex; }`;
+      container.append(narrow);
+      // JSDOM has no CSS container sizing. Model the real inability to focus
+      // the hidden sidebar input without requiring a browser or width fixture.
+      vi.spyOn(sidebarSearch, "focus").mockImplementation(() => undefined);
+    }
+    const start = screen.getByRole("grid", { name: "歌曲" });
+    start.focus();
+    expect(document.activeElement).toBe(start);
+    expect(fireEvent.keyDown(start, { key: "f", ...modifiers, shiftKey: true })).toBe(true);
+    expect(fireEvent.keyDown(start, { key: "f", ...modifiers })).toBe(false);
+    const entry = hidden ? await within(screen.getByRole("main")).findByRole("searchbox") : sidebarSearch;
+    await waitFor(() => expect(document.activeElement).toBe(entry));
+    fireEvent.change(entry, { target: { value: "晴天" } });
+    await screen.findByRole("heading", { name: "“晴天”" });
+    expect(fireEvent.keyDown(entry, { key: "f", ...modifiers })).toBe(false);
+    expect(document.activeElement).toBe(entry);
+    expect(entry).toHaveValue("晴天");
+  });
+
+  it("leaves browser Find available if the narrow catalog is still loading", () => {
+    server.use(...musicHandlers({ tracks: library }));
+    render(<MusicPanel userId="user:u1" />);
+    const nav = within(screen.getByRole("navigation", { name: "音乐导航" }));
+    const openSongs = nav.getByRole("button", { name: "音乐库" });
+    const sidebarSearch = nav.getByRole("searchbox");
+    sidebarSearch.closest("label")!.style.display = "none";
+    vi.spyOn(sidebarSearch, "focus").mockImplementation(() => undefined);
+    openSongs.focus();
+    expect(document.activeElement).toBe(openSongs);
+    expect(fireEvent.keyDown(openSongs, { key: "f", ctrlKey: true })).toBe(true);
+    expect(document.activeElement).toBe(openSongs);
+    expect(within(screen.getByRole("main")).queryByRole("searchbox", { hidden: true })).toBeNull();
+  });
+
   it("loads the library, starts a scan and plays a song on double click", async () => {
     let scans = 0;
     server.use(...musicHandlers({ tracks: library }));

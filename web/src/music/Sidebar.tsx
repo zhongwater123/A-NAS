@@ -19,7 +19,7 @@ import { errorCodeText } from "../api/errorMessages";
 import type { MusicStatus } from "./api";
 import { carriesTracks, Mosaic, type Place, readDrag, useMusic } from "./context";
 import styles from "./music.module.css";
-import { playlistCovers } from "./views";
+import { playlistCovers, SearchField } from "./views";
 
 interface Props {
   place: Place;
@@ -84,33 +84,30 @@ export function Sidebar({
       >
         <Search />
       </button>
-      <label className={`${styles.muSearch}${place.kind === "search" ? ` ${styles.active}` : ""}`}>
-        <Search />
-        <input
-          ref={searchRef}
-          type="search"
-          placeholder="搜索歌曲、歌手、专辑"
-          value={query}
-          onChange={(event) => {
-            onQuery(event.target.value);
-            if (place.kind !== "search") onPlace({ kind: "search" });
-          }}
-          onFocus={() => {
-            if (place.kind !== "search") onPlace({ kind: "search" });
-          }}
-          onKeyDown={(event) => {
-            if (event.key === "Escape") {
-              onQuery("");
-              event.currentTarget.blur();
-            }
-          }}
-        />
+      <SearchField
+        className={`${styles.muSearch}${place.kind === "search" ? ` ${styles.active}` : ""}`}
+        ref={searchRef}
+        value={query}
+        onChange={(value) => {
+          onQuery(value);
+          if (place.kind !== "search") onPlace({ kind: "search" });
+        }}
+        onFocus={() => {
+          if (place.kind !== "search") onPlace({ kind: "search" });
+        }}
+        onKeyDown={(event) => {
+          if (event.key === "Escape" && !event.nativeEvent.isComposing) {
+            onQuery("");
+            event.currentTarget.blur();
+          }
+        }}
+      >
         {query && (
           <button type="button" aria-label="清除搜索" onClick={() => onQuery("")}>
             <X />
           </button>
         )}
-      </label>
+      </SearchField>
 
       <div className={styles.muNavScroll}>
         <div className={styles.muNav}>
