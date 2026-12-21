@@ -878,8 +878,8 @@ func TestAPartStillArrivingIsNotReclaimed(t *testing.T) {
 }
 
 // A member who resumes an upload just after another upload of the same file
-// found it left behind keeps it, and the part just sent (Codex's review):
-// the reclaim decides again when it discards, not from its earlier query.
+// found it left behind keeps it, and the part just sent: the reclaim decides
+// again when it discards, not from its earlier query.
 func TestAPartThatArrivesAfterTheReclaimLookedKeepsItsUpload(t *testing.T) {
 	ctx := context.Background()
 	service, clock, _ := newService(t)
@@ -892,8 +892,8 @@ func TestAPartThatArrivesAfterTheReclaimLookedKeepsItsUpload(t *testing.T) {
 	}
 	clock.Advance(3 * time.Minute)
 	arrived := false
-	defer photos.SetAfterReclaimQuery(func(id string) {
-		if id != resumed || arrived {
+	defer photos.SetAfterReclaimQuery(func(string) {
+		if arrived {
 			return
 		}
 		arrived = true
