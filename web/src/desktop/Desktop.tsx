@@ -455,7 +455,7 @@ export function Desktop({
               // Minimized windows stay mounted so a running terminal session in Settings survives.
               if (!window.open) return null;
               return (
-                <AppWindow key={window.id} model={window} dispatch={dispatch}>
+                <AppWindow key={window.id} model={window} dispatch={dispatch} active={focusedID === window.id}>
                   <WindowContent id={window.id} context={context} />
                 </AppWindow>
               );
