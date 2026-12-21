@@ -44,7 +44,7 @@ WRITERS = {
 }
 # preinst stops this before the backup, for a release before #669; it writes
 # none of the databases.
-LEGACY_PLANNER = "anas-videocut-planner.service"
+LEGACY_PLANNER = "anas-montage-planner.service"
 STAND_INS = {
     "getent": "exit 2",
     "systemctl": """
