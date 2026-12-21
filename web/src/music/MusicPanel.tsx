@@ -38,7 +38,7 @@ import {
   type Track,
   updatePlaylist,
 } from "./api";
-import { type Music, MusicContext, type Place } from "./context";
+import { type Music, MusicContext, type Place, type TrackMenuOrigin } from "./context";
 import {
   buildIndex,
   formatDuration,
@@ -152,7 +152,11 @@ export function MusicPanel({ userId, onOpenFiles }: Props) {
   const deferredQuery = useDeferredValue(query);
   const [overlay, setOverlay] = useState<"lyrics" | "queue">();
   const [menu, setMenu] = useState<MenuState>();
-  const [info, setInfo] = useState<string>();
+  const [info, setInfo] = useState<{
+    id: string;
+    origin?: TrackMenuOrigin;
+    focus: (dialog: HTMLDivElement) => void;
+  }>();
   const [sourcesOpen, setSourcesOpen] = useState(false);
   const [songSort, setSongSort] = useStoredState<{ by: SongSort; descending: boolean }>("a-nas.music.songSort", {
     by: "title",
@@ -681,7 +685,7 @@ export function MusicPanel({ userId, onOpenFiles }: Props) {
     }
   }
 
-  const infoTrack = info ? index.byId.get(info) : undefined;
+  const infoTrack = info ? index.byId.get(info.id) : undefined;
   return (
     <MusicContext.Provider value={music}>
       <div
@@ -724,9 +728,38 @@ export function MusicPanel({ userId, onOpenFiles }: Props) {
           menu={shown ? menu : undefined}
           onClose={() => setMenu(undefined)}
           onRemoveFromPlaylist={removeFromPlaylist}
-          onInfo={setInfo}
+          onInfo={(id, action) => {
+            const app = appRef.current;
+            if (!app) return;
+            const doc = app.ownerDocument;
+            const outgoing = doc.activeElement;
+            const owned =
+              outgoing && (app.contains(outgoing) || (action instanceof Element && action.contains(outgoing)));
+            setInfo({
+              id,
+              origin: menu?.keyboardOrigin,
+              focus: (dialog) => {
+                const active = doc.activeElement;
+                // The menu is portaled; its selected item may disappear before
+                // the dialog commits. Outside focus is not part of the handoff.
+                if (
+                  owned &&
+                  (active === outgoing || app.contains(active) || (active === doc.body && !outgoing.isConnected))
+                )
+                  dialog.focus({ preventScroll: true });
+              },
+            });
+          }}
         />
-        {infoTrack && <TrackInfo track={infoTrack} sources={sources} onClose={() => setInfo(undefined)} />}
+        {info && infoTrack && (
+          <TrackInfo
+            track={infoTrack}
+            sources={sources}
+            origin={info.origin}
+            focus={info.focus}
+            onClose={() => setInfo(undefined)}
+          />
+        )}
         {sourcesOpen && sources && (
           <SourcesDialog sources={sources} onSave={saveSources} onClose={() => setSourcesOpen(false)} />
         )}
@@ -737,14 +770,29 @@ export function MusicPanel({ userId, onOpenFiles }: Props) {
   );
 }
 
-function TrackInfo({ track, sources, onClose }: { track: Track; sources?: MusicSources; onClose: () => void }) {
-  useEffect(() => {
-    const escape = (event: globalThis.KeyboardEvent) => {
-      if (event.key === "Escape") onClose();
-    };
-    window.addEventListener("keydown", escape);
-    return () => window.removeEventListener("keydown", escape);
-  }, [onClose]);
+function TrackInfo({
+  track,
+  sources,
+  origin,
+  focus,
+  onClose,
+}: {
+  track: Track;
+  sources?: MusicSources;
+  origin?: TrackMenuOrigin;
+  focus: (dialog: HTMLDivElement) => void;
+  onClose: () => void;
+}) {
+  const panel = useRef<HTMLDivElement>(null);
+  useLayoutEffect(() => {
+    // The invoking menu hands focus to this dialog for each selection.
+    if (panel.current) focus(panel.current);
+  }, [focus]);
+  const close = () => {
+    const dialog = panel.current;
+    if (dialog?.contains(dialog.ownerDocument.activeElement) && origin?.isCurrent()) origin.restoreFocus();
+    onClose();
+  };
   const kind = sources?.items.find((source) => source.spaceId === track.spaceId)?.spaceKind;
   const location = [spaceLabel(kind && { kind }), track.folder, track.name].filter(Boolean).join(" / ");
   const rows: Array<[string, string]> = [
@@ -771,14 +819,27 @@ function TrackInfo({ track, sources, onClose }: { track: Track; sources?: MusicS
     <div
       className={feedbackStyles.phDialogBackdrop}
       onPointerDown={(event) => {
-        if (event.target === event.currentTarget) onClose();
+        if (event.target === event.currentTarget) close();
       }}
     >
       <div
         className={`${feedbackStyles.phDialog} ${styles.muInfo}`}
         role="dialog"
-        aria-modal="true"
         aria-label="歌曲信息"
+        ref={panel}
+        tabIndex={-1}
+        onKeyDown={(event) => {
+          if (
+            event.key !== "Escape" ||
+            event.defaultPrevented ||
+            !event.currentTarget.contains(event.target as Node) ||
+            !event.currentTarget.contains(event.currentTarget.ownerDocument.activeElement)
+          )
+            return;
+          event.preventDefault();
+          event.stopPropagation();
+          close();
+        }}
       >
         <h3>歌曲信息</h3>
         <dl>
@@ -790,7 +851,7 @@ function TrackInfo({ track, sources, onClose }: { track: Track; sources?: MusicS
           ))}
         </dl>
         <div className={`${styles.phDialogActions} ${feedbackStyles.phDialogActions}`}>
-          <button type="button" className="primary" onClick={onClose}>
+          <button type="button" className="primary" onClick={close}>
             完成
           </button>
         </div>

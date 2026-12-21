@@ -12,7 +12,7 @@ import {
   Plus,
   Trash2,
 } from "lucide-react";
-import type { ReactNode } from "react";
+import { type ReactNode, useRef } from "react";
 
 import { MenuAt, MenuItem, MenuSub } from "../ui/Menu";
 import { type MenuTarget, type TrackMenuOrigin, useMusic } from "./context";
@@ -30,13 +30,14 @@ interface Props {
   menu: MenuState | undefined;
   onClose: () => void;
   onRemoveFromPlaylist: (playlistId: string, positions: number[]) => void;
-  onInfo: (trackId: string) => void;
+  onInfo: (trackId: string, action: EventTarget | null) => void;
 }
 
 // TrackMenu is the context menu of songs: play, queue, playlists, favorites
 // and where a song lives.
 export function TrackMenu({ menu, onClose, onRemoveFromPlaylist, onInfo }: Props) {
   const music = useMusic();
+  const infoMenu = useRef<MenuState>(undefined);
   const { ids = [], playlist } = menu?.target ?? {};
   const single = ids.length === 1 ? music.index.byId.get(ids[0]) : undefined;
   const allFavorite = ids.every((id) => music.favorites.has(id));
@@ -58,7 +59,9 @@ export function TrackMenu({ menu, onClose, onRemoveFromPlaylist, onInfo }: Props
       label="歌曲菜单"
       className={styles.muMenu}
       onClose={onClose}
-      returnFocus={() => menu?.keyboardOrigin?.restoreFocus()}
+      returnFocus={() => {
+        if (infoMenu.current !== menu) menu?.keyboardOrigin?.restoreFocus();
+      }}
       leaveOnTab={Boolean(menu?.keyboardOrigin)}
     >
       {ids.length > 1 && <p className={styles.muMenuTitle}>已选 {ids.length} 首歌曲</p>}
@@ -97,7 +100,20 @@ export function TrackMenu({ menu, onClose, onRemoveFromPlaylist, onInfo }: Props
       {single && <hr />}
       {single && item(<Disc3 />, "查看专辑", () => music.open({ kind: "album", id: single.albumId }))}
       {single && item(<Mic2 />, "查看歌手", () => music.open({ kind: "artist", key: artistKey(artistsOf(single)[0]) }))}
-      {single && item(<Info />, "歌曲信息", () => onInfo(single.id))}
+      {single && (
+        <MenuItem
+          asButton
+          onSelect={(event) => {
+            if (!menu || (menu.keyboardOrigin && !menu.keyboardOrigin.isCurrent())) return;
+            // This action hands focus to a second surface instead of the list.
+            infoMenu.current = menu;
+            onInfo(single.id, event.target);
+          }}
+        >
+          <Info />
+          <span>歌曲信息</span>
+        </MenuItem>
+      )}
       {playlist && <hr />}
       {playlist &&
         item(
