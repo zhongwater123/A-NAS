@@ -158,8 +158,8 @@
     padding: 22px 26px;
     overflow: auto;
     border-radius: var(--radius-md);
-    color: #1b222c;
-    background: #fff;
+    color: var(--color-text);
+    background: var(--color-surface);
     font:
       13px / 1.65 ui-monospace,
       "SF Mono",
