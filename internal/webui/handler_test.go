@@ -71,13 +71,22 @@ func TestFramesOnlyLoadTheDesktopsOwnPages(t *testing.T) {
 // where it has none.
 func frameSource(policy string) string {
 	for _, want := range []string{"frame-src", "child-src"} {
-		for directive := range strings.SplitSeq(policy, ";") {
-			if name, value, _ := strings.Cut(strings.TrimSpace(directive), " "); name == want {
-				return value
-			}
+		if value, ok := directive(policy, want); ok {
+			return value
 		}
 	}
 	return ""
+}
+
+// directive is the sources policy gives the directive name, and whether it
+// has that directive.
+func directive(policy, name string) (string, bool) {
+	for part := range strings.SplitSeq(policy, ";") {
+		if got, value, _ := strings.Cut(strings.TrimSpace(part), " "); got == name {
+			return value, true
+		}
+	}
+	return "", false
 }
 
 // A shared page opens in a browser tab of its own: /workspace/{page} is the
@@ -112,24 +121,16 @@ func TestHandlerKeepsOtherOriginsFromFramingTheDesktop(t *testing.T) {
 			t.Errorf("%s X-Frame-Options = %q, want DENY", path, got)
 		}
 		policy := recorder.Header().Get("Content-Security-Policy")
-		for _, directive := range []string{"frame-ancestors 'none'", "default-src 'self'", "script-src 'self'", "img-src 'self' data: blob:", "connect-src 'self' data: blob:", "frame-src 'self'", "object-src 'none'"} {
-			if !strings.Contains(policy, directive) {
-				t.Errorf("%s Content-Security-Policy = %q, want %q", path, policy, directive)
+		for _, want := range []string{"frame-ancestors 'none'", "default-src 'self'", "img-src 'self' data: blob:", "connect-src 'self' data: blob:", "frame-src 'self'", "object-src 'none'"} {
+			if !strings.Contains(policy, want) {
+				t.Errorf("%s Content-Security-Policy = %q, want %q", path, policy, want)
 			}
 		}
-	}
-	// The desktop's scripts are its own files; WebAssembly may be compiled
-	// (剪辑中心's mediainfo.js), strings may never be run as scripts.
-	recorder := httptest.NewRecorder()
-	handler.ServeHTTP(recorder, httptest.NewRequest(http.MethodGet, "/", nil))
-	var scripts string
-	for _, directive := range strings.Split(recorder.Header().Get("Content-Security-Policy"), ";") {
-		if name, sources, _ := strings.Cut(strings.TrimSpace(directive), " "); name == "script-src" {
-			scripts = sources
+		// The desktop's scripts are its own files; WebAssembly may be compiled
+		// (剪辑中心's mediainfo.js), strings may never be run as scripts.
+		if scripts, _ := directive(policy, "script-src"); scripts != "'self' 'wasm-unsafe-eval'" {
+			t.Errorf("%s script-src = %q, want 'self' 'wasm-unsafe-eval' and nothing more", path, scripts)
 		}
-	}
-	if scripts != "'self' 'wasm-unsafe-eval'" {
-		t.Errorf("script-src = %q, want 'self' 'wasm-unsafe-eval' and nothing more", scripts)
 	}
 	// File previews, such as PDFs, are framed by the desktop itself.
 	for _, path := range []string{"/api/v1/missing", "/healthz"} {
