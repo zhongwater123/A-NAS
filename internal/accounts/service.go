@@ -714,6 +714,12 @@ func (s *Service) authenticate(ctx context.Context, username, password string, l
 	if localConsole {
 		expiresAt = localConsoleExpiry
 	}
+	// lookupSession deletes an expired session it is shown, but a browser
+	// drops an expired cookie instead of sending it, so most expired
+	// sessions are never shown again. Signing in forgets the account's.
+	if _, err := s.store.db.ExecContext(ctx, "DELETE FROM sessions WHERE user_id = ? AND expires_at <= ?", user.ID, formatTime(now)); err != nil {
+		return Session{}, err
+	}
 	if _, err := s.store.db.ExecContext(ctx,
 		"INSERT INTO sessions(token_hash, csrf_token, user_id, expires_at, created_at, client) VALUES(?,?,?,?,?,?)",
 		tokenHash(token), csrf, user.ID, formatTime(expiresAt), formatTime(now), originFrom(ctx).client()); err != nil {
