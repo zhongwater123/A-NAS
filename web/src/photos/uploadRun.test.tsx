@@ -41,6 +41,7 @@ import { APIError, setSession } from "../api/client";
 import { session } from "../test/fixtures";
 import { transfersHandlers } from "../test/handlers/transfers";
 import { server } from "../test/server";
+import { claimOf } from "../transfers/announcedElsewhere";
 import { transferStore } from "../transfers/store";
 import { previewOf } from "./previews";
 import { useUploads } from "./uploads";
@@ -127,6 +128,36 @@ describe("the upload queue's count", () => {
 
     act(() => result.current.add(photos("e.jpg"), target));
     expect(result.current.run).toEqual({ total: 1, done: 0, video: false });
+  });
+
+  it("tells of a batch with the run's end though a view dropped its first files", async () => {
+    const settled = vi.fn();
+    const { result, unmount } = renderHook(() => useUploads(settled));
+    act(() => result.current.add(photos("a.jpg", "b.jpg"), target));
+    const [batch] = transferStore.getSnapshot().batches;
+    await finish("a.jpg");
+    act(() => result.current.prune());
+    expect(claimOf(batch.id)).toBe("waiting");
+    await finish("b.jpg");
+    expect(settled).toHaveBeenCalledOnce();
+    expect(claimOf(batch.id)).toBe("told");
+    // Closing the window afterwards hands nothing back to the desktop.
+    unmount();
+    expect(claimOf(batch.id)).toBe("told");
+  });
+
+  it("hands a batch back to the desktop when the run ends saying nothing of it", async () => {
+    const settled = vi.fn();
+    const { result } = renderHook(() => useUploads(settled));
+    act(() => result.current.add(photos("a.jpg"), target));
+    act(() => result.current.add(photos("b.jpg"), target));
+    const [first] = transferStore.getSnapshot().batches;
+    await finish("a.jpg");
+    act(() => result.current.prune());
+    // The run's last file fails: the window tells of nothing.
+    await fail("b.jpg");
+    expect(settled).not.toHaveBeenCalled();
+    expect(claimOf(first.id)).toBeUndefined();
   });
 
   it("leaves refused files out and counts a retried one once", async () => {
