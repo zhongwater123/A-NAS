@@ -345,6 +345,26 @@ describe("BackupCenter", () => {
     expect(openStorage).toHaveBeenCalledOnce();
   });
 
+  it("stops calling a mirror protected once the volume can no longer be read", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    try {
+      serve({ volumes: [{ id: "volume:data", diskIds: ["disk:a", "disk:b"], layout: "mirror", state: "available" }] });
+      render(<BackupCenter userId={owner} isAdmin />);
+      const disk = await screen.findByRole("note", { name: "快照不是备份" });
+      await waitFor(() => expect(disk.textContent).toContain("一块硬盘损坏已防护"));
+      server.use(
+        http.get("/api/v1/volumes", ({ response }) =>
+          response.untyped(Response.json(apiError("request_failed"), { status: 503 })),
+        ),
+      );
+      await act(() => vi.advanceTimersByTimeAsync(60_000));
+      await waitFor(() => expect(disk.textContent).not.toContain("已防护"));
+      expect(disk.textContent).toContain("快照和文件保存在同一个数据卷上");
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   const tomorrow = new Date(2026, 9, 13, 3).toISOString();
   it("does not call files recoverable before the first snapshot, and offers to take it", async () => {
     const snapshots: Snapshot[] = [];

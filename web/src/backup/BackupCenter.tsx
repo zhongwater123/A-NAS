@@ -278,7 +278,9 @@ export function BackupCenter({
     client,
   );
 
-  const volume = useQuery(
+  // A volume that could not be read again is not known to be whole any
+  // more: the last answer is not shown as the current one.
+  const volumeQuery = useQuery(
     {
       queryKey: ["backup", "volume"],
       queryFn: async () => {
@@ -291,7 +293,8 @@ export function BackupCenter({
       retry: false,
     },
     client,
-  ).data;
+  );
+  const volume = volumeQuery.isError ? undefined : volumeQuery.data;
 
   const navigate = useCallback((next: Page, options?: { spaceId?: string; focus?: string }) => {
     if (options?.spaceId) setSpaceId(options.spaceId);
