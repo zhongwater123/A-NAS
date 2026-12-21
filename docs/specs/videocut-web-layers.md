@@ -35,7 +35,7 @@
 - **View 越过 ViewModel**：`ui/VideoCutNotices.tsx` 引用 `app/notices`（`ui/` 依赖了 `app/`）；`screens/cut/InPoint.tsx` 直接用 `useQueryClient` 与 `keys` 读查询缓存；页面直接引用桌面级单例模块 `localImport`、`venusUpload` 的类型与辅助函数，`screens/start/ImportPanel.tsx` 用 `works.ts` 的 `limitText` 取错误文案。`app/features.ts` 还直接订阅传输中心的 `transferStore`（`useUploadingHere`、`useUploadStall`）。
 - **提示调用**：`app/` 的产品文件里有 32 处 `toast(`、`banner.show`/`hide` 与 `host.toast` 调用，另有 2 处调用 `downloadTold`（它里面的那一处 `toast(` 已算在 32 处里），逐处见“事件”一节的对照表。
 - **已有的检查**：`web/.oxlintrc.json` 已经限制 `src/videocut/lib/**` 与 `src/videocut/screens/**`、`src/videocut/ui/**` 只能从 `api/` 文件夹取类型（`no-restricted-imports`，#639、#690）。`app/` 与 `ui/` 之间、View 与 `app/` 的哪部分之间没有规则。
-- **开着的 PR 改同一批文件**：[#1271](https://github.com/zhongwater123/A-NAS/pull/1271) 改 `app/player.ts`，[#1102](https://github.com/zhongwater123/A-NAS/pull/1102) 改 `app/localImport.ts`。
+- **开着的 PR 改同一批文件**：[#1271](https://github.com/zhongwater123/A-NAS/pull/1271) 改 `app/player.ts`（2026-12-18 已合入 `videocut-center`，本 PR 已合并它，见“风险”一节），[#1102](https://github.com/zhongwater123/A-NAS/pull/1102) 改 `app/localImport.ts`。
 - **公共代码**（按[剪辑中心分支与公共代码](../development/videocut-center-branch.md)分类）：开发会改到 `web/src/videocut/` 以外的两个文件，其余都在剪辑中心代码里。
   - `web/.oxlintrc.json`：改 `src/videocut/...` 的两条 override、新增几条。分类表的检查命令会列为“改了已有行”。改的这几行本身是剪辑中心挂上去的登记（#639、#690 加的），`main` 上没有 `videocut` 的任何规则，也就没法单独提主干 PR；按“登记”留在 `videocut-center`，请审核人确认。
   - `web/src/desktop/Desktop.tsx`：懒加载 `VideoCutNotices` 的一行改路径（见 D2）。同上，这一行只在 `videocut-center` 上有，`main` 的 `Desktop.tsx` 没有剪辑中心；按“登记”处理，请审核人确认。
@@ -354,7 +354,7 @@ app/
 
 - **提示的时机与顺序变了**：今天 toast 在命令里同步弹出，改成事件后经通道转一手。通道同步转发、没订阅者时排队，同一命令里先后发的几个事件保持先后。哪条测试按 toast 出现的先后断言，就是这条风险的检查。
 - **单例比页面活得久**：桌面级的 `venusUpload`、`localImport` 在窗口关掉后还在跑，它们今天就不提示，搬家不改这一点。页面级的 `footage` 今天靠成片页挂载时 `bind` 宿主、离开时解绑，宿主不在就不提示、不放入；拆开后 `app/localFootage.ts` 跟着成片页挂载与卸载，离开后不再调 `placeUploaded`、不再发事件，和今天一样。
-- **和开着的 PR 冲突**：#1271、#1102 改 `app/player.ts`、`app/localImport.ts`。开工前先看它们是否已合入；没合的，迁移这两个文件的提交放在第 3 步的最后，等它们合入后再变基。第 5 步把 `FilmPlayer` 搬出 `app/player.ts`：#1271 改的正是它（约 880 行增删），后合入的一方要把改动移到 `model/player.ts` 与 `model/player.test.ts`。2026-12-18 用 `git merge-tree` 试合 #1271（`e67e5aae3`）与第 6 步：`git` 认出了 `app/player.ts` → `model/player.ts` 的搬家，它对引擎的改动落进 `model/player.ts`，在那里与 `Player.test.tsx` 各有内容冲突，`Player.tsx` 自动合上；它新加的 23 个测试都渲染组件，留在 `Player.test.tsx`。第 6 步又改了 `screens/cut/` 的引用和 `app/` 的全部路径，冲突同样由后合入的一方手工解决。
+- **和开着的 PR 冲突**：#1271、#1102 改 `app/player.ts`、`app/localImport.ts`。开工前先看它们是否已合入；没合的，迁移这两个文件的提交放在第 3 步的最后，等它们合入后再变基。第 5 步把 `FilmPlayer` 搬出 `app/player.ts`：#1271 改的正是它（约 880 行增删），后合入的一方要把改动移到 `model/player.ts` 与 `model/player.test.ts`。2026-12-18 用 `git merge-tree` 试合 #1271（`e67e5aae3`）与第 6 步：`git` 认出了 `app/player.ts` → `model/player.ts` 的搬家，它对引擎的改动落进 `model/player.ts`，在那里与 `Player.test.tsx` 各有内容冲突，`Player.tsx` 自动合上；第 6 步又改了 `screens/cut/` 的引用和 `app/` 的全部路径，冲突同样由后合入的一方手工解决。2026-12-21 本 PR 合并 `videocut-center`（含 #1271）时实际这样解决：引擎改动留在 `model/player.ts`；`usePlayerMedia` 新加的静帧 canvas（`still`、`attachStill`）移到 `app/cut/player.ts`；#1271 新加的 23 个测试其实不渲染组件，用的是 `previewPool`，随第 5 步的同类测试搬进 `model/player.test.ts`，只有改动已有页面测试的一处留在 `Player.test.tsx`。
 - **转出让分层流于形式**：`app/` 转出纯函数是为了让 View 不引用 `model/`。只许转出纯函数与类型，评审时核对没有转出单例、请求函数或查询键。
 - **改动面大**：`app/` 的 23 个产品文件都要改或搬家，`screens/` 与外壳里引用 `app/` 的 33 个文件（含测试）中，用到搬走部分的要改引用路径。靠分步提交与每个提交都过三项检查控制。
 - **规则写不准**：Oxlint 的规则只认写出来的路径，`../../api` 是剪辑的还是站点的分不出，所以对两个都只放行类型（与现有规则一致）。第 4 步用故意写错的引用逐条试。

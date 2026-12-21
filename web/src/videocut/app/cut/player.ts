@@ -75,6 +75,7 @@ export function usePlayerView(): PlayerView {
 export function usePlayerMedia(workId: string) {
   const player = players(useCutStore());
   const audio = useRef<HTMLAudioElement>(null);
+  const still = useRef<HTMLCanvasElement>(null);
   const [pictures] = useState(() => Array.from({ length: PICTURE_COUNT }, () => createRef<HTMLVideoElement>()));
   const timeline = useTimeline(workId, false).data;
   const song = useSongStructure(workId);
@@ -97,6 +98,7 @@ export function usePlayerMedia(workId: string) {
     if (!audio.current || videos.length !== pictures.length) return;
     return player.attach(audio.current, ...videos);
   }, [player, pictures]);
+  useEffect(() => (still.current ? player.attachStill(still.current) : undefined), [player]);
   // A song that fails to play pauses, and says so (the user's default of
   // 12-04); a shot's picture failing a third time or more says to contact us (M6-1).
   useEffect(() => player.onTrouble((trouble) => announce({ kind: "playTrouble", trouble })), [player, announce]);
@@ -107,7 +109,7 @@ export function usePlayerMedia(workId: string) {
   useEffect(() => {
     if (assets) player.setProxies(assets);
   }, [player, assets]);
-  return { audio, pictures };
+  return { audio, pictures, still };
 }
 
 /** Mounted once by the film page: the playhead goes to a shot when it is selected. */

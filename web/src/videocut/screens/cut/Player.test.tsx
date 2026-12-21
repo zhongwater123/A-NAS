@@ -530,6 +530,14 @@ describe("the player (M6-1)", () => {
     load(back());
 
     await showPart("主歌");
+    // On screen until the shot jumped to has its frame (#952).
+    expect(front()).toBe(original);
+    load(
+      found(
+        pictures().find((video) => video.getAttribute("src")?.includes("/assets/c/")),
+        "shot 3's picture",
+      ),
+    );
     expect(front()).not.toBe(original);
     expect(original).toHaveAttribute("src");
 
