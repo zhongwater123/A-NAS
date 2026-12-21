@@ -291,6 +291,7 @@ function SnapshotBrowser({ snapshot, manage, onBack }: { snapshot: Snapshot; man
   const space = spaces.find((item) => item.id === snapshot.spaceId)!;
   const restored = restoredBySpace.get(snapshot.spaceId) ?? 0;
   const [trail, setTrail] = useState<Crumb[]>([]);
+  const entriesRef = useRef<HTMLDivElement>(null);
   const [selected, setSelected] = useState<string>();
   const [confirming, setConfirming] = useState(false);
   const operation = snapshotManagement.pending.find(
@@ -515,7 +516,7 @@ function SnapshotBrowser({ snapshot, manage, onBack }: { snapshot: Snapshot; man
           </button>
         </p>
       )}
-      <div className={styles.bkEntries} role="grid" aria-label="快照中的文件">
+      <div ref={entriesRef} className={styles.bkEntries} role="grid" aria-label="快照中的文件" tabIndex={-1}>
         <div className={styles.bkEntriesHead} role="row">
           <span role="columnheader">名称</span>
           <span role="columnheader">修改时间</span>
@@ -532,7 +533,13 @@ function SnapshotBrowser({ snapshot, manage, onBack }: { snapshot: Snapshot; man
               <button
                 type="button"
                 className={workspaceStyles.bkLink}
-                onClick={() => void refetch({ cancelRefetch: false })}
+                onClick={(event) => {
+                  // Preserve focus only when this retry replaces the focused button.
+                  if (event.currentTarget === event.currentTarget.ownerDocument.activeElement) {
+                    entriesRef.current?.focus({ preventScroll: true });
+                  }
+                  void refetch({ cancelRefetch: false });
+                }}
               >
                 重试读取
               </button>
