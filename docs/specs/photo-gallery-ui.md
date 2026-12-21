@@ -255,6 +255,7 @@
 
 ## 实现说明
 
+- 网格只检查屏幕内和附近待生成的照片缩略图，限制同时请求数；离开该范围或隐藏时取消检查。缩略图尚未生成或生成失败时仍显示原有预览。
 - 等高行布局使用 [justified-layout](https://github.com/flickr/justified-layout)，虚拟滚动使用 [@tanstack/react-virtual](https://tanstack.com/virtual)，查看器缩放使用 [react-zoom-pan-pinch](https://github.com/BetterTyped/react-zoom-pan-pinch)。
 - 时间线只渲染视口附近的行；月份载入或网格缩放改变上方高度时，以视口顶部（缩放时为指针下）的照片为锚点保持位置。
 - 选择、框选和拖动勾选都按布局计算命中，不依赖已渲染的 DOM，因此能选中滚出视口的照片。

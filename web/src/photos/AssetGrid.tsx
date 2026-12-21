@@ -4,8 +4,9 @@ import { ReactNode, useCallback, useEffect, useEffectEvent, useMemo, useRef, use
 import { type ErrorDomain, errorText } from "../api/errorMessages";
 import type { PhotoAsset, PhotoPage } from "./api";
 import { EmptyPlace, Loading } from "./Collections";
-import { type GridProps, gridInset, usePendingThumbnails, useTileRenderer } from "./grid";
+import { type GridProps, gridInset, useTileRenderer, useVideoThumbnails } from "./grid";
 import { type Entry, flatEntries, type Split } from "./layout";
+import { applyThumbnailStates } from "./nearbyThumbnails";
 import { PhotoScroller, useContentWidth } from "./PhotoScroller";
 import styles from "./photos.module.css";
 
@@ -45,6 +46,7 @@ export function AssetGrid(props: Props) {
   const width = useContentWidth(scrollRef, gridInset);
   const [assets, setAssets] = useState<PhotoAsset[]>();
   const [next, setNext] = useState<string>();
+  const [thumbnailRevision, setThumbnailRevision] = useState(0);
   const generation = useRef(0);
   const busy = useRef(false);
 
@@ -57,6 +59,7 @@ export function AssetGrid(props: Props) {
           if (current !== generation.current) return;
           setAssets((value) => (cursor && value ? [...value, ...page.items] : page.items));
           setNext(page.next);
+          if (!cursor) setThumbnailRevision((version) => version + 1);
           onPage?.(page, !cursor);
         })
         .catch((caught: unknown) => {
@@ -86,7 +89,7 @@ export function AssetGrid(props: Props) {
   useEffect(() => startOver(), [listKey, refreshKey]);
 
   const shown = useMemo(() => assets?.filter((asset) => !hidden.has(asset.id)), [assets, hidden]);
-  usePendingThumbnails(shown, (ready) => setAssets((value) => value?.map((asset) => ready.get(asset.id) ?? asset)));
+  useVideoThumbnails(shown, (ready) => setAssets((value) => value?.map((asset) => ready.get(asset.id) ?? asset)));
   const { splits } = props;
   // Hidden photos leave the groups before them smaller.
   const shownSplits = useMemo(
@@ -135,6 +138,10 @@ export function AssetGrid(props: Props) {
       inset={gridInset}
       renderTile={renderTile}
       renderEntry={renderEntry}
+      thumbnailRead={{
+        scope: JSON.stringify([listKey, refreshKey, thumbnailRevision]),
+        onSettled: (states) => setAssets((value) => value && applyThumbnailStates(value, states)),
+      }}
       onRange={(inView) => {
         if (next && !busy.current && inView.some((entry) => entry.kind === "more"))
           void fetchPage(next, generation.current);

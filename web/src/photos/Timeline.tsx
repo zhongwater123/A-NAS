@@ -3,9 +3,10 @@ import { ReactNode, useCallback, useEffect, useEffectEvent, useLayoutEffect, use
 
 import { listTimelineMonth, listTimelineMonths, type PhotoAsset, type PhotoMonth } from "./api";
 import { Empty, EmptyPlace, Loading } from "./Collections";
-import { DayHeader, type GridProps, gridInset, scrubberInset, usePendingThumbnails, useTileRenderer } from "./grid";
+import { DayHeader, type GridProps, gridInset, scrubberInset, useTileRenderer, useVideoThumbnails } from "./grid";
 import { type Entry, type MonthState, type PendingPhoto, timelineEntries } from "./layout";
 import { countLabel, messageOf } from "./model";
+import { applyThumbnailStates, type ThumbnailStates } from "./nearbyThumbnails";
 import { PhotoScroller, useContentWidth } from "./PhotoScroller";
 import styles from "./photos.module.css";
 import { PendingTile } from "./Tile";
@@ -45,6 +46,7 @@ export function Timeline(props: Props) {
   const [months, setMonths] = useState<PhotoMonth[]>();
   const [initialError, setInitialError] = useState<string>();
   const [attempt, setAttempt] = useState(0);
+  const [thumbnailRevision, setThumbnailRevision] = useState(0);
   const [loaded, setLoaded] = useState<Map<string, MonthState>>(new Map());
   const loading = useRef(new Set<string>());
   const activeRead = useRef<AbortSignal | undefined>(undefined);
@@ -108,6 +110,7 @@ export function Timeline(props: Props) {
         setInitialError(undefined);
         setMonths(nextMonths);
         setLoaded(new Map(reloaded));
+        setThumbnailRevision((version) => version + 1);
         onReloaded();
         // Months in view that were loading when the refresh began load again.
         for (const month of inView.current)
@@ -138,7 +141,7 @@ export function Timeline(props: Props) {
     () => (months ?? []).flatMap((month) => visible.get(month.month)?.assets ?? []),
     [months, visible],
   );
-  usePendingThumbnails(ordered, (ready) =>
+  useVideoThumbnails(ordered, (ready) =>
     setLoaded(
       (value) =>
         new Map(
@@ -149,6 +152,16 @@ export function Timeline(props: Props) {
         ),
     ),
   );
+  const updateThumbnails = (states: ThumbnailStates) =>
+    setLoaded((value) => {
+      let next: Map<string, MonthState> | undefined;
+      for (const [month, state] of value) {
+        if (!state.assets) continue;
+        const assets = applyThumbnailStates(state.assets, states);
+        if (assets !== state.assets) (next ??= new Map(value)).set(month, { ...state, assets });
+      }
+      return next ?? value;
+    });
   const reportAssets = useEffectEvent(onAssets);
   useEffect(() => reportAssets(ordered), [ordered]);
   const total = months?.reduce((sum, month) => sum + (visible.get(month.month)?.assets?.length ?? month.photos), 0);
@@ -220,6 +233,10 @@ export function Timeline(props: Props) {
       renderTile={renderTile}
       renderPending={(box) => <PendingTile key={box.item.key} box={box} onRetry={props.onRetryUpload} />}
       renderEntry={renderEntry}
+      thumbnailRead={{
+        scope: JSON.stringify([libraryId, refreshKey, attempt, thumbnailRevision]),
+        onSettled: updateThumbnails,
+      }}
       onRange={(range) => {
         inView.current = range.flatMap((entry) => (entry.kind === "placeholder" ? [entry.month] : []));
         for (const entry of range) if (entry.kind === "placeholder" && !entry.failed) ensure(entry.month);
