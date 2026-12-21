@@ -65,6 +65,7 @@ import {
   type Hold,
   hasFailedReceipt,
   historyClearBlock,
+  historyClearHeld,
   resumableUploads,
   sendingEmptyFile,
   transferStore,
@@ -210,9 +211,7 @@ export function TransferCenter({
               <button
                 type="button"
                 className={`${styles.tcButton} ${notices.tcButton}`}
-                disabled={
-                  Boolean(clearBlocked) || Boolean(snapshot.dismissals?.size) || snapshot.historyClear === "pending"
-                }
+                disabled={historyClearHeld(snapshot)}
                 aria-describedby={clearBlocked ? historyHintID : undefined}
                 onClick={() => void transferStore.clearFinished()}
               >

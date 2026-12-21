@@ -214,6 +214,9 @@ export function historyClearBlock(snapshot: TransferSnapshot) {
   // Keep failed-read records for reference, but do not use them to admit a bulk write.
   if (snapshot.listError) return "传输列表未更新。读取成功后可以清除记录。";
 }
+// A clear or a removal under way also holds the button, without a hint.
+export const historyClearHeld = (snapshot: TransferSnapshot) =>
+  snapshot.historyClear === "pending" || Boolean(snapshot.dismissals?.size || historyClearBlock(snapshot));
 
 // A completed file upload may get its saved name after its local completion.
 // This is the same clearable completion, not a retry or another destination.
@@ -382,6 +385,7 @@ export class TransferStore {
   // destination took whose follow-up failed (refuse).
   private redos = new Map<string, () => void>();
   private list?: QueryObserver<TransferList>;
+  // listClient holds the list query and nothing else.
   private listClient?: QueryClient;
   private lastListDay?: string;
   private emitTimer?: ReturnType<typeof setTimeout>;
@@ -817,7 +821,7 @@ export class TransferStore {
     this.schedule();
   }
 
-  private setDismissal(attempt: Dismissal, state: Dismissal["state"]) {
+  private setDismissal(attempt: Omit<Dismissal, "state">, state: Dismissal["state"]) {
     const current = { ...attempt, state };
     const next = new Map(this.snapshot.dismissals);
     next.set(current.id, current);
@@ -835,7 +839,7 @@ export class TransferStore {
     if (signal.aborted || !sameSession() || this.snapshot.dismissals?.get(attempt.id) !== attempt) return;
     // Cancel and revert the older LIST, then apply the row receipt. Do not
     // start a LIST to resolve a row-only check or reset its unrelated error.
-    await this.listClient?.cancelQueries({ queryKey: ["transfers", this.userID], exact: true });
+    await this.listClient?.cancelQueries();
     if (signal.aborted || this.snapshot.dismissals?.get(attempt.id) !== attempt) return;
     if (!sameSession()) {
       this.setDismissal(attempt, "unknown");
@@ -885,10 +889,7 @@ export class TransferStore {
       return;
     const signal = this.following.signal;
     const sameSession = watchSession();
-    const attempt = this.setDismissal(
-      { local, server, id, name: local?.name ?? server?.name ?? "", state: "pending" },
-      "pending",
-    );
+    const attempt = this.setDismissal({ local, server, id, name: local?.name ?? server?.name ?? "" }, "pending");
     try {
       await dismissTransfer(id, signal);
       if (!signal.aborted && this.snapshot.dismissals?.get(id) === attempt) {
@@ -932,8 +933,7 @@ export class TransferStore {
 
   async clearFinished() {
     // A finished NAS row may be the only receipt for an unconfirmed cancel.
-    if (this.snapshot.historyClear === "pending" || this.snapshot.dismissals?.size || historyClearBlock(this.snapshot))
-      return;
+    if (historyClearHeld(this.snapshot)) return;
     this.clearing = true;
     const session = this.following.signal;
     const finished = (phase: UploadPhase) => !unfinishedPhases.includes(phase) && phase !== "failed";
@@ -946,39 +946,29 @@ export class TransferStore {
       ),
     );
     this.set({ historyClear: "pending" });
-    let confirmed = false;
-    try {
-      try {
-        await clearFinishedTransfers(session);
-        confirmed = true;
-      } catch {
-        // A lost or malformed reply is not proof that the clear did not run.
-      }
-      if (session.aborted) return;
-      if (confirmed) {
-        this.set({
-          uploads: this.snapshot.uploads.filter((upload) => {
-            const captured = uploads.get(upload.key);
-            return !captured || (captured !== upload && !sameCompletedUpload(captured, upload));
-          }),
-          external: this.snapshot.external.filter((upload) => !external.has(upload)),
-        });
-        this.pruneBatches();
-      }
-      this.clearing = false;
-      this.schedule();
-      // The server decides which transfers were finished when DELETE ran.
-      // A fresh GET replaces even a list request started before the clear.
-      const read = await this.list?.refetch();
-      if (!session.aborted) {
-        this.set({ historyClear: confirmed ? (read?.isSuccess ? undefined : "confirmed_stale") : "unknown" });
-      }
-    } finally {
-      if (!session.aborted && this.clearing) {
-        this.clearing = false;
-        this.schedule();
-      }
+    // A lost or malformed reply is not proof that the clear did not run.
+    const confirmed = await clearFinishedTransfers(session).then(
+      () => true,
+      () => false,
+    );
+    if (session.aborted) return;
+    if (confirmed) {
+      this.set({
+        uploads: this.snapshot.uploads.filter((upload) => {
+          const captured = uploads.get(upload.key);
+          return !captured || (captured !== upload && !sameCompletedUpload(captured, upload));
+        }),
+        external: this.snapshot.external.filter((upload) => !external.has(upload)),
+      });
+      this.pruneBatches();
     }
+    this.clearing = false;
+    this.schedule();
+    // The server decides which transfers were finished when DELETE ran.
+    // A fresh GET replaces even a list request started before the clear.
+    const read = await this.list?.refetch();
+    if (!session.aborted)
+      this.set({ historyClear: confirmed ? (read?.isSuccess ? undefined : "confirmed_stale") : "unknown" });
   }
 
   // reattach resumes uploads a closed or reloaded page left on the NAS: the
@@ -1138,7 +1128,7 @@ export class TransferStore {
     if (signal.aborted || !ownsSession()) return;
     if (unavailable) {
       // Retire an older list snapshot, without starting another read or write.
-      await this.listClient?.cancelQueries({ queryKey: ["transfers", this.userID], exact: true });
+      await this.listClient?.cancelQueries();
       if (signal.aborted || !ownsSession() || this.snapshot.serverCancels?.get(id) !== "checking") return;
       this.setServerCancel(id, undefined, {
         server: this.snapshot.server.filter((item) => !sameTransfer(item)),
