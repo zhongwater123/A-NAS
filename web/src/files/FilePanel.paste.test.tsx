@@ -5,7 +5,9 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest";
 
 import type { FileEntry, FileTransfer, Volume } from "../api.generated";
 import { SharesProvider } from "../shares/SharesProvider";
+import { deferred } from "../test/deferred";
 import { entry, filesHandlers, folder, ownSpace, sharedSpace } from "../test/handlers/files";
+import { sharesHandlers } from "../test/handlers/shares";
 import { apiError, http, server } from "../test/server";
 import { transferStore } from "../transfers/store";
 import { FilePanel } from "./FilePanel";
@@ -67,8 +69,7 @@ function setup(
   }
   server.use(
     ...filesHandlers({ spaces: [ownSpace, sharedSpace], entries }),
-    http.get("/api/v1/shares/unread", ({ response }) => response(200).json({ received: 0, sent: 0 })),
-    http.get("/api/v1/shares/notifications", ({ response }) => response(200).json({ items: [] })),
+    ...sharesHandlers(),
     http.post("/api/v1/files/{fileId}/copies", async ({ params, request, response }) => {
       const result = write(params.fileId, await request.json(), false);
       if (result === "conflict") return response(409).json(apiError("name_conflict"));
@@ -121,10 +122,7 @@ describe("batch paste", () => {
   it.each(["none", "unread"] as const)(
     "settles a batch while its ancillary capacity read is still pending (%s)",
     async (failure) => {
-      let release!: (volumes: Volume[]) => void;
-      const delayed = new Promise<Volume[]>((resolve) => {
-        release = resolve;
-      });
+      const { promise: delayed, resolve: release } = deferred<Volume[]>();
       let reads = 0;
       const initial: Volume = {
         id: "volume:data",

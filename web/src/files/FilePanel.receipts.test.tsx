@@ -5,7 +5,9 @@ import { expect, it, vi } from "vitest";
 
 import type { FileEntry, FileTransfer } from "../api.generated";
 import { SharesProvider } from "../shares/SharesProvider";
+import { deferred } from "../test/deferred";
 import { entry, filesHandlers, folder, ownSpace, sharedSpace } from "../test/handlers/files";
+import { sharesHandlers } from "../test/handlers/shares";
 import { trashItem } from "../test/handlers/trash";
 import { apiError, http, server } from "../test/server";
 import * as fileAPI from "./api";
@@ -21,11 +23,7 @@ const row = (name: string) => screen.findByRole("row", { name: (label) => label.
 function setup(entries: FileEntry[], onList?: (spaceId: string, parentId: string) => void) {
   localStorage.clear();
   const user = userEvent.setup();
-  server.use(
-    ...filesHandlers({ spaces: [ownSpace, sharedSpace], entries, onList }),
-    http.get("/api/v1/shares/unread", ({ response }) => response(200).json({ received: 0, sent: 0 })),
-    http.get("/api/v1/shares/notifications", ({ response }) => response(200).json({ items: [] })),
-  );
+  server.use(...filesHandlers({ spaces: [ownSpace, sharedSpace], entries, onList }), ...sharesHandlers());
   const noop = () => undefined;
   render(
     <SharesProvider userId="user:owner" active={false} onOpen={noop}>
@@ -226,10 +224,7 @@ it("reports a definite copy refusal separately from an unreadable successful rec
 });
 
 it("does not revive an old rename or receipt notice after leaving and reopening its folder", async () => {
-  let release = () => {};
-  const held = new Promise<void>((resolve) => {
-    release = resolve;
-  });
+  const { promise: held, resolve: release } = deferred();
   const writes = vi.spyOn(fileAPI, "moveFile");
   const listed = vi.fn();
   const { user } = setup([a, alternate], listed);
@@ -270,10 +265,7 @@ it("does not revive an old rename or receipt notice after leaving and reopening 
 it.each(["reopened", "other parent", "other space"] as const)(
   "refreshes only the affected listing after a valid delayed rename receipt (%s)",
   async (destination) => {
-    let release = () => {};
-    const held = new Promise<void>((resolve) => {
-      release = resolve;
-    });
+    const { promise: held, resolve: release } = deferred();
     const writes = vi.spyOn(fileAPI, "moveFile");
     const localFolder = { ...alternate, id: "folder:local", name: "个人子目录", spaceId: ownSpace.id };
     const marker = entry("在子目录.bin", { spaceId: ownSpace.id, parentId: localFolder.id });

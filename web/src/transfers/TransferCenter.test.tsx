@@ -82,10 +82,7 @@ describe("传输中心", () => {
     listed = [row];
     let holdList = false;
     let listReads = 0;
-    let release!: () => void;
-    const stale = new Promise<void>((resolve) => {
-      release = resolve;
-    });
+    const { promise: stale, resolve: release } = deferred();
     let reads = 0;
     let deletes = 0;
     server.use(
@@ -145,10 +142,7 @@ describe("传输中心", () => {
     const first = transfer({ id: "download-first", name: "第一条.txt" });
     const second = transfer({ id: "download-second", name: "第二条.txt" });
     listed = [first, second];
-    let release!: () => void;
-    const pending = new Promise<void>((resolve) => {
-      release = resolve;
-    });
+    const { promise: pending, resolve: release } = deferred();
     const deletes: string[] = [];
     server.use(
       http.delete("/api/v1/transfers/{transferId}", async ({ params, response }) => {
@@ -187,10 +181,7 @@ describe("传输中心", () => {
   it("keeps one dismissed row until the DELETE reply and checks ambiguity without replay", async () => {
     const row = transfer({ name: "待核对的传输.txt" });
     listed = [row];
-    let release!: () => void;
-    const reply = new Promise<void>((resolve) => {
-      release = resolve;
-    });
+    const { promise: reply, resolve: release } = deferred();
     let deletes = 0;
     let checks = 0;
     server.use(
@@ -234,10 +225,7 @@ describe("传输中心", () => {
     "keeps transfer records until the clear response is known ($status, committed=$committed)",
     async ({ status, committed }) => {
       listed = [transfer({ name: "NAS 已完成.txt" })];
-      let release!: () => void;
-      const delayed = new Promise<void>((resolve) => {
-        release = resolve;
-      });
+      const { promise: delayed, resolve: release } = deferred();
       let deletes = 0;
       let reads = 0;
       server.use(
@@ -405,10 +393,7 @@ describe("传输中心", () => {
 
   it("does not apply a pending clear to the next signed-in account", async () => {
     listed = [transfer({ name: "旧账号记录.txt" })];
-    let release!: () => void;
-    const delayed = new Promise<void>((resolve) => {
-      release = resolve;
-    });
+    const { promise: delayed, resolve: release } = deferred();
     let oldSignal: AbortSignal | undefined;
     server.use(
       http.delete("/api/v1/transfers", async ({ request, response }) => {

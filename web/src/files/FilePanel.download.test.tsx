@@ -6,8 +6,10 @@ import { afterEach, expect, it, vi } from "vitest";
 
 import { setSession } from "../api/client";
 import { SharesProvider } from "../shares/SharesProvider";
+import { deferred } from "../test/deferred";
 import { session } from "../test/fixtures";
 import { download, entry, filesHandlers, folder, ownSpace } from "../test/handlers/files";
+import { sharesHandlers } from "../test/handlers/shares";
 import { apiError, http, server } from "../test/server";
 import { transferStore } from "../transfers/store";
 import { FilePanel } from "./FilePanel";
@@ -41,14 +43,10 @@ it("does not prepare the same download twice while waiting, without blocking oth
   const album = folder("相册", { id: "file:album", spaceId: ownSpace.id });
   const notes = entry("笔记.txt", { id: "file:notes", spaceId: ownSpace.id });
   const requests: string[][] = [];
-  let release = () => {};
-  const first = new Promise<void>((resolve) => {
-    release = resolve;
-  });
+  const { promise: first, resolve: release } = deferred();
   server.use(
     ...filesHandlers({ spaces: [ownSpace], entries: [album, notes] }),
-    http.get("/api/v1/shares/unread", ({ response }) => response(200).json({ received: 0, sent: 0 })),
-    http.get("/api/v1/shares/notifications", ({ response }) => response(200).json({ items: [] })),
+    ...sharesHandlers(),
     http.get("/api/v1/transfers", ({ response }) => response(200).json({ items: [] })),
     http.post("/api/v1/transfers/downloads", async ({ request, response }) => {
       const { entryIds } = await request.json();
@@ -116,8 +114,7 @@ it.each([
   let requests = 0;
   server.use(
     ...filesHandlers({ spaces: [ownSpace], entries: [album] }),
-    http.get("/api/v1/shares/unread", ({ response }) => response(200).json({ received: 0, sent: 0 })),
-    http.get("/api/v1/shares/notifications", ({ response }) => response(200).json({ items: [] })),
+    ...sharesHandlers(),
     http.get("/api/v1/transfers", ({ response }) => response(200).json({ items: [] })),
     http.post("/api/v1/transfers/downloads", ({ response }) => {
       if (++requests === 1) {
@@ -158,8 +155,7 @@ it.each(["store reset", "session changed"] as const)("does not hand off an old r
   });
   server.use(
     ...filesHandlers({ spaces: [ownSpace], entries: [album] }),
-    http.get("/api/v1/shares/unread", ({ response }) => response(200).json({ received: 0, sent: 0 })),
-    http.get("/api/v1/shares/notifications", ({ response }) => response(200).json({ items: [] })),
+    ...sharesHandlers(),
     http.get("/api/v1/transfers", ({ response }) => response(200).json({ items: [] })),
     http.post("/api/v1/transfers/downloads", async ({ response }) => {
       requested++;
@@ -190,14 +186,10 @@ it("keeps the uncertain download notice when another download succeeds later", a
   const album = folder("相册", { id: "file:album", spaceId: ownSpace.id });
   const notes = entry("笔记.txt", { id: "file:notes", spaceId: ownSpace.id });
   const requests: string[][] = [];
-  let release = () => {};
-  const held = new Promise<void>((resolve) => {
-    release = resolve;
-  });
+  const { promise: held, resolve: release } = deferred();
   server.use(
     ...filesHandlers({ spaces: [ownSpace], entries: [album, notes] }),
-    http.get("/api/v1/shares/unread", ({ response }) => response(200).json({ received: 0, sent: 0 })),
-    http.get("/api/v1/shares/notifications", ({ response }) => response(200).json({ items: [] })),
+    ...sharesHandlers(),
     http.get("/api/v1/transfers", ({ response }) => response(200).json({ items: [] })),
     http.post("/api/v1/transfers/downloads", async ({ request, response }) => {
       const { entryIds } = await request.json();
@@ -231,8 +223,7 @@ it("keeps earlier uncertainty after an explicit successful retry of the same sel
   const requests: string[][] = [];
   server.use(
     ...filesHandlers({ spaces: [ownSpace], entries: [album] }),
-    http.get("/api/v1/shares/unread", ({ response }) => response(200).json({ received: 0, sent: 0 })),
-    http.get("/api/v1/shares/notifications", ({ response }) => response(200).json({ items: [] })),
+    ...sharesHandlers(),
     http.get("/api/v1/transfers", ({ response }) => response(200).json({ items: [] })),
     http.post("/api/v1/transfers/downloads", async ({ request, response }) => {
       const { entryIds } = await request.json();

@@ -99,10 +99,7 @@ const phases = () => store.getSnapshot().uploads.map((upload) => upload.phase);
 describe("the upload queue", () => {
   it("refreshes after clearing history even if the first list is still pending", async () => {
     store.reset();
-    let answer!: (items: Transfer[]) => void;
-    const first = new Promise<Transfer[]>((resolve) => {
-      answer = resolve;
-    });
+    const { promise: first, resolve: answer } = deferred<Transfer[]>();
     const list = vi.spyOn(transferAPI, "listTransfers").mockReturnValueOnce(first).mockResolvedValue([]);
     try {
       store.attach("user:alice");
@@ -187,10 +184,7 @@ describe("the upload queue", () => {
     await store.refresh();
     const old = transfer({ id: "old" });
     const recent = transfer({ id: "recent" });
-    let answer!: (items: Transfer[]) => void;
-    const first = new Promise<Transfer[]>((resolve) => {
-      answer = resolve;
-    });
+    const { promise: first, resolve: answer } = deferred<Transfer[]>();
     const list = vi.spyOn(transferAPI, "listTransfers").mockReturnValueOnce(first).mockResolvedValue([recent]);
     try {
       const pending = store.refresh();

@@ -4,6 +4,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { SharesProvider } from "../shares/SharesProvider";
 import { downloads, entry, filesHandlers, sharedSpace } from "../test/handlers/files";
+import { sharesHandlers } from "../test/handlers/shares";
 import { http, server } from "../test/server";
 import { transferStore } from "../transfers/store";
 import { FilePanel } from "./FilePanel";
@@ -25,12 +26,7 @@ const row = (label: RegExp) => screen.findByRole("row", { name: label });
 function fixture() {
   const entries = [v1, other, pdf];
   const asked = downloads(entries);
-  server.use(
-    ...filesHandlers({ spaces: [sharedSpace], entries }),
-    asked.handler,
-    http.get("/api/v1/shares/unread", ({ response }) => response(200).json({ received: 0, sent: 0 })),
-    http.get("/api/v1/shares/notifications", ({ response }) => response(200).json({ items: [] })),
-  );
+  server.use(...filesHandlers({ spaces: [sharedSpace], entries }), asked.handler, ...sharesHandlers());
   const uid = "user:owner";
   render(
     <SharesProvider userId={uid} active={false} onOpen={() => undefined}>

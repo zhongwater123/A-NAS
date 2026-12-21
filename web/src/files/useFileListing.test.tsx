@@ -6,6 +6,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { APIError } from "../api/client";
 import type { FileEntry, Volume } from "../api.generated";
 import * as settingsApi from "../settings/api";
+import { deferred } from "../test/deferred";
 import { transferStore } from "../transfers/store";
 import * as api from "./api";
 import { announceRestored } from "./changes";
@@ -27,10 +28,7 @@ function pendingList() {
     resolve = done;
     reject = fail;
   });
-  let start!: () => void;
-  const started = new Promise<void>((ready) => {
-    start = ready;
-  });
+  const { promise: started, resolve: start } = deferred();
   vi.mocked(api.listEntries).mockImplementationOnce(() => {
     start();
     return promise;

@@ -4,6 +4,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { SharesProvider } from "../shares/SharesProvider";
 import { filesHandlers, ownSpace } from "../test/handlers/files";
+import { sharesHandlers } from "../test/handlers/shares";
 import { http, server } from "../test/server";
 import { FilePanel } from "./FilePanel";
 import { usePaneWidths } from "./usePaneWidths";
@@ -83,11 +84,7 @@ describe("file pane drag", () => {
 });
 
 it("keeps the actual file panel separators focusable and preserves their keyboard resize direction", async () => {
-  server.use(
-    ...filesHandlers({ spaces: [ownSpace], entries: [] }),
-    http.get("/api/v1/shares/unread", ({ response }) => response(200).json({ received: 0, sent: 0 })),
-    http.get("/api/v1/shares/notifications", ({ response }) => response(200).json({ items: [] })),
-  );
+  server.use(...filesHandlers({ spaces: [ownSpace], entries: [] }), ...sharesHandlers());
   const noop = () => {};
   render(
     <SharesProvider userId="user:owner" active={false} onOpen={noop}>

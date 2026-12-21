@@ -35,6 +35,7 @@ vi.mock("tus-js-client", () => ({ Upload: tus.FakeUpload }));
 import type { FileEntry } from "../api.generated";
 import { FilePanel } from "../files/FilePanel";
 import { SharesProvider } from "../shares/SharesProvider";
+import { deferred } from "../test/deferred";
 import { entry, filesHandlers, folder, sharedSpace } from "../test/handlers/files";
 import { transfer, transfersHandlers } from "../test/handlers/transfers";
 import { http, server } from "../test/server";
@@ -80,8 +81,7 @@ const completed = () =>
   });
 
 function gate() {
-  let open!: () => void;
-  const wait = new Promise<void>((resolve) => (open = resolve));
+  const { promise: wait, resolve: open } = deferred();
   return { wait, open };
 }
 

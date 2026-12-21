@@ -6,6 +6,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { APIError } from "../api/client";
 import { SharesProvider } from "../shares/SharesProvider";
+import { deferred } from "../test/deferred";
 import {
   entry,
   type FilesOptions,
@@ -15,6 +16,7 @@ import {
   folder,
   ownSpace,
 } from "../test/handlers/files";
+import { sharesHandlers } from "../test/handlers/shares";
 import { restoredAs, trashHandlers, trashItem } from "../test/handlers/trash";
 import { apiError, http, server } from "../test/server";
 import type { TransferLocation } from "../transfers/api";
@@ -31,11 +33,7 @@ const directory = folder("B", { id: "folder:b", spaceId: space.id, modifiedAt: "
 // serve answers the file manager's reads, and the share provider's, which
 // polls around every window: nothing is shared here.
 function serve(options: FilesOptions) {
-  server.use(
-    ...filesHandlers(options),
-    http.get("/api/v1/shares/unread", ({ response }) => response(200).json({ received: 0, sent: 0 })),
-    http.get("/api/v1/shares/notifications", ({ response }) => response(200).json({ items: [] })),
-  );
+  server.use(...filesHandlers(options), ...sharesHandlers());
 }
 
 // fileWindow renders the file manager as the desktop does, inside the share provider.
@@ -86,10 +84,7 @@ describe("file listing recovery", () => {
   });
 
   it("shows empty spaces only after the space read succeeds", async () => {
-    let finish!: () => void;
-    const pending = new Promise<void>((resolve) => {
-      finish = resolve;
-    });
+    const { promise: pending, resolve: finish } = deferred();
     serve({ spaces: [] });
     server.use(
       http.get("/api/v1/spaces", async ({ response }) => {
@@ -304,8 +299,7 @@ describe("explicit file locations", () => {
     const handled = vi.fn();
     const reads: string[] = [];
     let fail = false;
-    let release = () => {};
-    const blocked = new Promise<void>((resolve) => (release = resolve));
+    const { promise: blocked, resolve: release } = deferred();
     serve({ spaces: [space] });
     server.use(
       http.get("/api/v1/spaces/{spaceId}/entries", async ({ query, response }) => {
@@ -460,8 +454,7 @@ describe("explicit file locations", () => {
     let responseName = "原目录.bin";
     let pauseOldRead = false;
     let oldSignal: AbortSignal | undefined;
-    let releaseOld!: () => void;
-    const blocked = new Promise<void>((resolve) => (releaseOld = resolve));
+    const { promise: blocked, resolve: releaseOld } = deferred();
     serve({ spaces: [space, archive] });
     server.use(
       http.get("/api/v1/spaces/{spaceId}/entries", async ({ params, query, request, response }) => {
@@ -572,8 +565,7 @@ describe("file confirmations across a directory refresh", () => {
     async (action) => {
       const { user, entries, writes, reads } = await open(action);
       const pending = action === "rename" ? screen.getByLabelText("新名称") : screen.getByRole("alertdialog");
-      let release!: () => void;
-      const held = new Promise<void>((resolve) => (release = resolve));
+      const { promise: held, resolve: release } = deferred();
       const called = vi.fn();
       server.use(
         http.get("/api/v1/spaces/{spaceId}/entries", async ({ response }) => {
@@ -620,8 +612,7 @@ describe("file confirmations across a directory refresh", () => {
   ] as const)("disarms an open %s on a directory %s until a successful read", async (action, status, code) => {
     const reads = vi.fn();
     let next: "ok" | "denied" | "temporary" | "retry" = "ok";
-    let release = () => {};
-    const held = new Promise<void>((resolve) => (release = resolve));
+    const { promise: held, resolve: release } = deferred();
     serve({ spaces: [space] });
     server.use(
       http.get("/api/v1/spaces/{spaceId}/entries", async ({ response }) => {
@@ -710,8 +701,7 @@ describe("file confirmations across a directory refresh", () => {
     const reads: string[] = [];
     let childReads = 0;
     let original: AbortSignal | undefined;
-    let release = () => {};
-    const held = new Promise<void>((resolve) => (release = resolve));
+    const { promise: held, resolve: release } = deferred();
     serve({ spaces: [space] });
     server.use(
       http.get("/api/v1/spaces/{spaceId}/entries", async ({ query, response, request }) => {
@@ -858,8 +848,7 @@ describe("file confirmations across a directory refresh", () => {
 
 describe("file operations across navigation", () => {
   it("cancels folder reads when leaving a folder or closing the window", async () => {
-    let release = () => {};
-    const pending = new Promise<void>((resolve) => (release = resolve));
+    const { promise: pending, resolve: release } = deferred();
     const reads: AbortSignal[] = [];
     serve({ spaces: [space] });
     server.use(
@@ -896,10 +885,7 @@ describe("file operations across navigation", () => {
     const entries = [file, directory, keep, nested, personal];
     const listed: [string, string][] = [];
     const writes: FileWrite[] = [];
-    let release!: () => void;
-    const responsePending = new Promise<void>((resolve) => {
-      release = resolve;
-    });
+    const { promise: responsePending, resolve: release } = deferred();
     serve({ spaces: [space, ownSpace], entries, onList: (spaceID, parentID) => listed.push([spaceID, parentID]) });
     const place = async (write: FileWrite) => {
       writes.push(write);
@@ -1075,10 +1061,7 @@ describe("file operations across navigation", () => {
     const listed: [string, string][] = [];
     const writes: Array<{ spaceId: string; parentId?: string; name: string }> = [];
     const newName = "新建的目录";
-    let release!: () => void;
-    const responsePending = new Promise<void>((resolve) => {
-      release = resolve;
-    });
+    const { promise: responsePending, resolve: release } = deferred();
     serve({ spaces: [space], entries, onList: (spaceID, parentID) => listed.push([spaceID, parentID]) });
     server.use(
       http.post("/api/v1/spaces/{spaceId}/directories", async ({ params, request, response }) => {

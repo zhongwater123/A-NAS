@@ -11,6 +11,7 @@ import { SharesProvider } from "../shares/SharesProvider";
 import { deferred } from "../test/deferred";
 import { session } from "../test/fixtures";
 import { entry, filesHandlers, ownSpace, sharedSpace } from "../test/handlers/files";
+import { sharesHandlers } from "../test/handlers/shares";
 import { http, server } from "../test/server";
 import type { TransferLocation } from "../transfers/api";
 import { transferStore } from "../transfers/store";
@@ -34,8 +35,7 @@ async function openFiles(wrap: (panel: ReactNode) => ReactNode = (panel) => pane
       entries: [entry("ready.txt", { spaceId: sharedSpace.id })],
       onList,
     }),
-    http.get("/api/v1/shares/unread", ({ response }) => response(200).json({ received: 0, sent: 0 })),
-    http.get("/api/v1/shares/notifications", ({ response }) => response(200).json({ items: [] })),
+    ...sharesHandlers(),
   );
   const tree = (intent?: TransferLocation) => (
     <SharesProvider active={false} userId="user:owner" onOpen={noop}>

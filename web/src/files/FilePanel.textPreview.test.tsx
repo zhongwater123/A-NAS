@@ -5,6 +5,7 @@ import { afterEach, expect, it, vi } from "vitest";
 
 import { SharesProvider } from "../shares/SharesProvider";
 import { downloads, entry, filesHandlers, folder, sharedSpace } from "../test/handlers/files";
+import { sharesHandlers } from "../test/handlers/shares";
 import { apiError, http, server } from "../test/server";
 import { transferStore } from "../transfers/store";
 import { FilePanel } from "./FilePanel";
@@ -20,11 +21,7 @@ afterEach(() => {
 
 function renderFiles(entries: ReturnType<typeof entry>[]) {
   localStorage.clear();
-  server.use(
-    ...filesHandlers({ spaces: [sharedSpace], entries }),
-    http.get("/api/v1/shares/unread", ({ response }) => response(200).json({ received: 0, sent: 0 })),
-    http.get("/api/v1/shares/notifications", ({ response }) => response(200).json({ items: [] })),
-  );
+  server.use(...filesHandlers({ spaces: [sharedSpace], entries }), ...sharesHandlers());
   const user = userEvent.setup();
   const view = render(
     <SharesProvider userId="user:owner" active={false} onOpen={() => undefined}>

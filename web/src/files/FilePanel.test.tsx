@@ -5,6 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { coarsePointer, installTouchInput } from "../lib/touch";
 import { SharesProvider } from "../shares/SharesProvider";
+import { deferred } from "../test/deferred";
 import {
   downloads,
   entry,
@@ -17,6 +18,7 @@ import {
   space,
   volume,
 } from "../test/handlers/files";
+import { sharesHandlers } from "../test/handlers/shares";
 import { http, server } from "../test/server";
 import { transferStore } from "../transfers/store";
 import { FilePanel } from "./FilePanel";
@@ -59,11 +61,7 @@ vi.mock("../lib/fileNames", async (importOriginal) => {
 // polls for notices and counts unread shares around every window: nothing is
 // shared here.
 function serve(options: FilesOptions) {
-  server.use(
-    ...filesHandlers(options),
-    http.get("/api/v1/shares/unread", ({ response }) => response(200).json({ received: 0, sent: 0 })),
-    http.get("/api/v1/shares/notifications", ({ response }) => response(200).json({ items: [] })),
-  );
+  server.use(...filesHandlers(options), ...sharesHandlers());
 }
 
 // renderFiles renders the file manager as the desktop does, inside the share
@@ -221,10 +219,7 @@ describe("file manager", () => {
   it.each([false, true])("restores list focus after folder creation when appropriate (%s)", async (outside) => {
     serve({ spaces: [sharedSpace] });
     let writes = 0;
-    let release = () => {};
-    const held = new Promise<void>((done) => {
-      release = done;
-    });
+    const { promise: held, resolve: release } = deferred();
     server.use(
       http.post("/api/v1/spaces/{spaceId}/directories", async ({ request, response }) => {
         const { name } = await request.json();
@@ -497,10 +492,7 @@ describe("file manager", () => {
   it("retries only the selected text preview on explicit request", async () => {
     const file = entry("A.txt", { spaceId: ownSpace.id });
     let reads = 0;
-    let finishRetry!: () => void;
-    const heldRetry = new Promise<void>((resolve) => {
-      finishRetry = resolve;
-    });
+    const { promise: heldRetry, resolve: finishRetry } = deferred();
     serve({ spaces: [ownSpace], entries: [file] });
     server.use(
       http.get("/api/v1/files/{fileId}/content", async ({ response }) => {

@@ -5,7 +5,9 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { APIError } from "../api/client";
 import { SharesProvider } from "../shares/SharesProvider";
+import { deferred } from "../test/deferred";
 import { download, entry, filesHandlers, folder, sharedSpace } from "../test/handlers/files";
+import { sharesHandlers } from "../test/handlers/shares";
 import { trashItem } from "../test/handlers/trash";
 import { apiError, http, server } from "../test/server";
 import { transferStore } from "../transfers/store";
@@ -25,11 +27,7 @@ function setup(failure: "rejected" | "lost" | "first" | "none", failRefresh = fa
   const saved: string[] = [];
   let reads = 0;
   let failed = false;
-  server.use(
-    ...filesHandlers({ spaces: [sharedSpace], entries }),
-    http.get("/api/v1/shares/unread", ({ response }) => response(200).json({ received: 0, sent: 0 })),
-    http.get("/api/v1/shares/notifications", ({ response }) => response(200).json({ items: [] })),
-  );
+  server.use(...filesHandlers({ spaces: [sharedSpace], entries }), ...sharesHandlers());
   server.use(
     http.get("/api/v1/spaces/{spaceId}/entries", ({ params, response }) => {
       if (params.spaceId !== sharedSpace.id) return;
@@ -207,10 +205,8 @@ describe("moving a batch to the recycle bin", () => {
     expect(reads()).toBe(2);
     expect(sent).toEqual([a.id, b.id]);
 
-    let releaseChild!: () => void;
-    const childPending = new Promise<void>((resolve) => (releaseChild = resolve));
-    let finishedChild!: () => void;
-    const childAnswered = new Promise<void>((resolve) => (finishedChild = resolve));
+    const { promise: childPending, resolve: releaseChild } = deferred();
+    const { promise: childAnswered, resolve: finishedChild } = deferred();
     const childReads = vi.fn();
     const rootReads = vi.fn();
     server.use(
