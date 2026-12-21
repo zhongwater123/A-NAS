@@ -200,6 +200,7 @@ func Run(ctx context.Context, config Config) error {
 // grants in the Product Service's process, the Workers, and Serve, which
 // mounts the API.
 type LocalConfig struct {
+	Trial  *protocol.TrialPlanning
 	Grants Grants
 	Workers
 	Serve  bool
@@ -212,7 +213,7 @@ type LocalConfig struct {
 // also starts the jobs and the song analysis (app.Store.StartWorkers); a
 // removal of deleted accounts, which runs either way; and a function that
 // stops the store. The API's requests carry the headers the service's
-// socket would. Development leaves no planning markers.
+// socket would. Only the explicitly isolated trial has a planning service.
 func Local(ctx context.Context, root string, config LocalConfig) (http.Handler, func(context.Context, string) error, func(), error) {
 	// Development has no licensed songs unless they are installed: the demo
 	// catalog stands in for them (docs/runbooks/install-videocut-catalog.md).
@@ -224,7 +225,11 @@ func Local(ctx context.Context, root string, config LocalConfig) (http.Handler, 
 	if err := app.WriteDemoSample(filepath.Join(root, app.SampleDir)); err != nil {
 		return nil, nil, nil, err
 	}
-	store, err := app.Open(ctx, root, config.options(config.Grants, nil, config.Logger))
+	var markers app.Markers
+	if config.Trial != nil {
+		markers = external.PlanMarkers{Dir: config.Trial.Markers()}
+	}
+	store, err := app.Open(ctx, root, config.options(config.Grants, markers, config.Logger))
 	if err != nil {
 		return nil, nil, nil, err
 	}
@@ -239,6 +244,18 @@ func Local(ctx context.Context, root string, config LocalConfig) (http.Handler, 
 	if err := store.StartWorkers(ctx); err != nil {
 		closeStore()
 		return nil, nil, nil, err
+	}
+	if config.Trial != nil {
+		stop, err := config.Trial.Listen(ctx, protocol.Assistant(store, config.Logger), config.Logger)
+		if err != nil {
+			closeStore()
+			return nil, nil, nil, err
+		}
+		closeLocal := closeStore
+		closeStore = func() {
+			stop()
+			closeLocal()
+		}
 	}
 	return serviceproxy.Local(protocol.New(store, config.Logger)), store.RemoveAccount, closeStore, nil
 }

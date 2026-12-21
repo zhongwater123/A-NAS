@@ -283,7 +283,11 @@ func run(logger *slog.Logger) error {
 		if config.DevelopmentAISocket != "" {
 			photoAI = aiworker.Client{SocketPath: config.DevelopmentAISocket}
 		}
-		photoService, err = photos.Open(filepath.Join(volumeRoot, "photos"), photos.Options{AI: photoAI, Media: mediaWorker})
+		photoOptions := photos.Options{AI: photoAI, Media: mediaWorker}
+		if config.VideoCutEnabled && config.VideoCutComputeSocket != "" {
+			photoOptions.Compute = photoservice.MontageCompute(videocutcompute.Client{SocketPath: config.VideoCutComputeSocket})
+		}
+		photoService, err = photos.Open(filepath.Join(volumeRoot, "photos"), photoOptions)
 		if err != nil {
 			return err
 		}
@@ -376,11 +380,24 @@ func run(logger *slog.Logger) error {
 		return err
 	}
 	defer closeFamily()
+	assistantKey, err := configuredAssistantKey(config, operations)
+	if err != nil {
+		return err
+	}
+	registrar := planGrants(broker)
+	var trial *protocol.TrialPlanning
+	if config.TrialPlanDir != "" {
+		trial, err = protocol.NewTrialPlanning(config.TrialPlanDir, config.TrialMCPDir, accountService, assistantKey)
+		if err != nil {
+			return err
+		}
+		assistantKey, registrar = trial, trial
+	}
 	var videoCutMedia videocut.Media
 	if mediaWorker != nil {
 		videoCutMedia = mediaWorker
 	}
-	videoCutAPI, removeVideoCut, closeVideoCut, err := configuredVideoCut(background, config, videoCutGrants, videoCutMedia, logger)
+	videoCutAPI, removeVideoCut, closeVideoCut, err := configuredVideoCut(background, config, videoCutGrants, videoCutMedia, trial, logger)
 	if err != nil {
 		return err
 	}
@@ -399,10 +416,6 @@ func run(logger *slog.Logger) error {
 		return err
 	}
 	defer closeModules()
-	assistantKey, err := configuredAssistantKey(config, operations)
-	if err != nil {
-		return err
-	}
 	assistant := assistantAPI(background, config.Assistant, logger, broker, accountService, uids, assistantKey)
 	hotspot, _ := operations.(phonehotspot.Switch)
 	if config.Mode == ModeFake {
@@ -422,7 +435,7 @@ func run(logger *slog.Logger) error {
 		Family:       familyAPI,
 		VideoCut:     videoCutAPI,
 		Workspace:    workspaceAPI,
-		PlanGrants:   planGrants(broker),
+		PlanGrants:   registrar,
 		Modules:      moduleRegistry,
 		Media:        mediaapi.New(mediaService, logger),
 		Music:        musicService,

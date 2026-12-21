@@ -99,6 +99,10 @@ type Config struct {
 	VideoCutPlanAnswers   string `env:"ANAS_VIDEOCUT_PLAN_ANSWERS"`
 	VideoCutMusicSocket   string `env:"ANAS_VIDEOCUT_MUSIC_SOCKET"`
 	VideoCutComputeSocket string `env:"ANAS_VIDEOCUT_COMPUTE_SOCKET"`
+	// The two isolated mounts are opt-in and only exist in the development
+	// trial. The planner and the planning sandbox must not share a mount.
+	TrialPlanDir string `env:"ANAS_TRIAL_PLAN_DIR"`
+	TrialMCPDir  string `env:"ANAS_TRIAL_MCP_DIR"`
 	// ModuleSocketDir holds the API sockets of installed removable modules
 	// (ADR 0037).
 	ModuleSocketDir string `env:"ANAS_MODULE_SOCKET_DIR" envDefault:"/run/a-nas-modules"`
@@ -336,6 +340,14 @@ func loadConfig(environment map[string]string) (Config, error) {
 		c.CompanionDirectory = "/var/lib/a-nas/companion/current"
 	}
 
+	if c.TrialPlanDir != "" || c.TrialMCPDir != "" {
+		path("ANAS_TRIAL_PLAN_DIR", &c.TrialPlanDir)
+		path("ANAS_TRIAL_MCP_DIR", &c.TrialMCPDir)
+		if live || !c.VideoCutEnabled || c.VideoCutPlanAnswers != "" || c.TrialPlanDir == "" ||
+			c.TrialMCPDir == "" || c.TrialMCPDir == c.TrialPlanDir {
+			problem(errors.New("ANAS_TRIAL_PLAN_DIR and ANAS_TRIAL_MCP_DIR require separate mounts, development VideoCut and no fixed answers"))
+		}
+	}
 	if c.HostAgentChangesSocket != "" {
 		problem(errors.New("ANAS_ASSISTANT_CHANGES_SOCKET is the Host Agent's; the Product Service's stand-in for development is ANAS_ASSISTANT_SPIKE_BROKER_SOCKET"))
 	}
