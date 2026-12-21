@@ -93,6 +93,8 @@ elif tool == "dpkg-deb":
             put(units / "sockets.target.wants" / name)
         put(out / "usr/lib/a-nas/phone-hotspot")
         put(units / "anas-photos.service")
+        # The VideoCut branch also unbinds the planning round there (system-test.sh).
+        put(units / "anas-assistant-plan@.service")
     elif "--build" in args:
         put(Path(args[-1]))
     else:
