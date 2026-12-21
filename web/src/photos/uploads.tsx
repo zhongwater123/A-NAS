@@ -15,6 +15,7 @@ import { APIError } from "../api/client";
 import { errorCodeText } from "../api/errorMessages";
 import type { PhotoUploadStatus } from "../api.generated";
 import { isIOS, touchScreen } from "../lib/touch";
+import { claimBatch } from "../transfers/announcedElsewhere";
 import { failureText } from "../transfers/model";
 import { type LocalUpload, transferStore, useTransfers } from "../transfers/store";
 import { addToAlbum, photoDestination, uploadPhoto, waitForPhotoUpload } from "./api";
@@ -155,6 +156,16 @@ export function useUploads(onSettled: (summary: UploadSummary) => void) {
   // The transfer center lists every Live Photo pair as soon as it is added,
   // as one batch, not only the two being sent.
   const tracked = useRef(new Map<string, ReturnType<typeof transferStore.trackExternal>>());
+  // This window says where the photos went once they are in (onSettled), so
+  // the desktop's transfer toast leaves its batches out while it is open.
+  const claims = useRef<Array<() => void>>([]);
+  useEffect(
+    () => () => {
+      for (const release of claims.current) release();
+      claims.current = [];
+    },
+    [],
+  );
   const update = useCallback(
     (key: string, change: Partial<UploadItem>) =>
       setItems((current) => current.map((item) => (item.key === key ? { ...item, ...change } : item))),
@@ -286,6 +297,7 @@ export function useUploads(onSettled: (summary: UploadSummary) => void) {
           destination: photoDestination(target.libraryId),
         },
       );
+      claims.current.push(claimBatch(batch));
       // The queue keeps the batch in the order it was given.
       const keys = transferStore
         .getSnapshot()

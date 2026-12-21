@@ -16,6 +16,7 @@ import {
 import { useEffect, useMemo, useState } from "react";
 
 import { formatRate } from "../lib/bytes";
+import { announcedElsewhere } from "./announcedElsewhere";
 import {
   holdText,
   type ItemStatus,
@@ -161,6 +162,8 @@ export function TransferToasts({ hidden, onOpen }: { hidden: boolean; onOpen: ()
       const done = uploads.filter((upload) => upload.phase === "completed").length;
       const unknown = uploads.filter(unknownOutcome).length;
       const failed = uploads.filter((upload) => upload.phase === "failed").length - unknown;
+      // The window that sent them already said they were saved; a failure is still told here.
+      if (!failed && !unknown && announcedElsewhere(batch.id)) continue;
       if (done + failed + unknown)
         fresh.push({
           batch: batch.id,

@@ -49,6 +49,7 @@ import {
 import { transfersHandlers } from "../test/handlers/transfers";
 import { scrolls, sizedScrollers } from "../test/layout";
 import { apiError, formOf, http, pathOf, server } from "../test/server";
+import { announcedElsewhere } from "../transfers/announcedElsewhere";
 import { transferStore } from "../transfers/store";
 import { phoneLayoutQuery } from "../ui/usePhoneLayout";
 import * as photosAPI from "./api";
@@ -404,7 +405,7 @@ describe("PhotosPanel timeline", () => {
       uploaded = true;
       return asset("photo:new", { name: file.name });
     });
-    render(<PhotosPanel userId="user:alice" userName="alice" isAdmin={false} />);
+    const panel = render(<PhotosPanel userId="user:alice" userName="alice" isAdmin={false} />);
     expect(await screen.findByText("把照片拖到这里")).toBeTruthy();
 
     const files = [
@@ -436,6 +437,12 @@ describe("PhotosPanel timeline", () => {
     expect(screen.queryByText("支持 JPEG、PNG、HEIC 照片与 MP4、MOV 等常见视频")).toBeNull();
     await userEvent.setup().click(screen.getByRole("button", { name: "展开上传队列" }));
     expect(screen.getByText("支持 JPEG、PNG、HEIC 照片与 MP4、MOV 等常见视频")).toBeTruthy();
+    // The window said where the photo went, so the desktop's transfer toast
+    // leaves the batch out while the window is open, and not after.
+    const [batch] = transferStore.getSnapshot().batches;
+    expect(announcedElsewhere(batch.id)).toBe(true);
+    panel.unmount();
+    expect(announcedElsewhere(batch.id)).toBe(false);
   });
 });
 
