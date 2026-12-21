@@ -1320,10 +1320,9 @@ function MemberMusicPanel({ userId, onOpenFiles }: Props) {
   };
 
   const plays = useMemo(() => new Map(recent.map((play) => [play.trackId, play.plays])), [recent]);
-  const favoriteIds = useMemo(
-    () => [...favorites].filter((id) => index.byId.has(id)).reverse(),
-    [favorites, index.byId],
-  );
+  // The view keeps favorites the catalog does not list (#1319); the count does not.
+  const favoriteOrder = useMemo(() => [...favorites].reverse(), [favorites]);
+  const favoriteIds = useMemo(() => favoriteOrder.filter((id) => index.byId.has(id)), [favoriteOrder, index.byId]);
   const counts = {
     tracks: index.tracks.length,
     albums: index.albums.filter((album) => album.id !== "album:unknown").length,
@@ -1468,7 +1467,7 @@ function MemberMusicPanel({ userId, onOpenFiles }: Props) {
         break;
       }
       case "favorites":
-        content = <FavoritesView order={favoriteIds} />;
+        content = <FavoritesView order={favoriteOrder} />;
         break;
       case "playlist": {
         const list = playlists.find((item) => item.id === place.id);

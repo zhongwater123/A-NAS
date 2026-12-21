@@ -1049,6 +1049,79 @@ describe("MusicPanel", () => {
     expect(reads).toBe(2);
   });
 
+  it("shows saved songs again after an explicit catalog scan without rewriting the collections", async () => {
+    const returned = library[1];
+    const initial = library.filter((song) => song.id !== returned.id);
+    const stamp = "2026-10-10T00:00:00Z";
+    let scans = 0;
+    let trackReads = 0;
+    const musicWrites: string[] = [];
+    const record = ({ request }: { request: Request }) => {
+      const path = new URL(request.url).pathname;
+      if (path.startsWith("/api/v1/music/") && request.method !== "GET") {
+        musicWrites.push(`${request.method} ${path}`);
+      }
+    };
+    server.use(
+      ...musicHandlers({
+        tracks: initial,
+        favorites: [
+          { trackId: initial[0].id, addedAt: stamp },
+          { trackId: returned.id, addedAt: stamp },
+        ],
+        recent: [
+          { trackId: initial[0].id, playedAt: stamp, plays: 1 },
+          { trackId: returned.id, playedAt: stamp, plays: 1 },
+        ],
+        playlists: [
+          {
+            id: "playlist:checked",
+            name: "验收歌单",
+            trackIds: [returned.id],
+            createdAt: stamp,
+            updatedAt: stamp,
+          },
+        ],
+      }),
+    );
+    server.use(
+      http.post("/api/v1/music/library/scan", ({ response }) =>
+        response(202).json(++scans === 1 ? musicStatus(initial.length) : musicStatus(library.length, { version: 2 })),
+      ),
+      http.get("/api/v1/music/tracks", ({ response }) => {
+        trackReads++;
+        return response(200).json(scans < 2 ? { version: 1, items: initial } : { version: 2, items: library });
+      }),
+    );
+    server.events.on("request:start", record);
+    try {
+      const user = userEvent.setup();
+      render(<MusicPanel userId="user:u1" />);
+      await user.click(await screen.findByRole("button", { name: /^验收歌单/ }));
+      expect(await screen.findByText("歌单中的歌曲暂不可用")).toBeTruthy();
+      for (const name of ["我的收藏", "最近播放"]) {
+        await user.click(screen.getByRole("button", { name: new RegExp(`^${name}`) }));
+        expect(await screen.findByText(/1 首暂不可用/)).toBeTruthy();
+        expect(rowOf(initial[0].title)).toBeTruthy();
+        expect(screen.getByRole("button", { name: "播放全部" })).toBeEnabled();
+      }
+      await user.click(screen.getByRole("button", { name: "重新扫描音乐库" }));
+      await waitFor(() => expect(rowOf(returned.title)).toBeTruthy());
+      expect(screen.queryByText(/首暂不可用/)).toBeNull();
+      await user.click(screen.getByRole("button", { name: /^我的收藏/ }));
+      await waitFor(() => expect(rowOf(returned.title)).toBeTruthy());
+      expect(screen.queryByText(/首暂不可用/)).toBeNull();
+      await user.click(screen.getByRole("button", { name: /^验收歌单/ }));
+      await waitFor(() => expect(rowOf(returned.title)).toBeTruthy());
+      expect(screen.queryByText("歌单中的歌曲暂不可用")).toBeNull();
+      expect(trackReads).toBe(2);
+      expect(musicWrites).toEqual(["POST /api/v1/music/library/scan", "POST /api/v1/music/library/scan"]);
+      expect(played).toEqual([]);
+    } finally {
+      server.events.removeListener("request:start", record);
+    }
+  });
+
   it("keeps indexed songs playable and admits only one scan while its response is held", async () => {
     const user = userEvent.setup();
     let scanPosts = 0;
@@ -3533,4 +3606,41 @@ it("keeps the later occurrence after removing the other copy and reopening music
   await user.click(controls().getByRole("button", { name: "随机播放" }));
   expect(JSON.parse(localStorage.getItem(key)!)).toMatchObject({ queue: [b.id, a.id, c.id], index: 1, shuffle: false });
   expect(played).toEqual([]);
+});
+
+it.each([
+  ["我的收藏", "收藏的歌曲暂不可用", "还没有收藏", true],
+  ["最近播放", "最近播放的歌曲暂不可用", "还没有播放记录", true],
+  ["验收歌单", "歌单中的歌曲暂不可用", "歌单还是空的", true],
+  ["我的收藏", "收藏的歌曲暂不可用", "还没有收藏", false],
+  ["最近播放", "最近播放的歌曲暂不可用", "还没有播放记录", false],
+  ["验收歌单", "歌单中的歌曲暂不可用", "歌单还是空的", false],
+])("distinguishes empty collections in %s (%s / %s; saved: %s)", async (nav, unavailable, empty, saved) => {
+  const missing = "file:outside-catalog";
+  const stamp = "2026-10-10T00:00:00Z";
+  server.use(
+    ...musicHandlers({
+      tracks: library,
+      favorites: saved ? [{ trackId: missing, addedAt: stamp }] : [],
+      recent: saved ? [{ trackId: missing, playedAt: stamp, plays: 1 }] : [],
+      playlists: [
+        {
+          id: "playlist:checked",
+          name: "验收歌单",
+          trackIds: saved ? [missing] : [],
+          createdAt: stamp,
+          updatedAt: stamp,
+        },
+      ],
+    }),
+  );
+  const user = userEvent.setup();
+  render(<MusicPanel userId="user:u1" />);
+  await screen.findByText(library[0].title);
+  await user.click(screen.getByRole("button", { name: new RegExp(`^${nav}`) }));
+  expect(await screen.findByText(saved ? unavailable : empty)).toBeTruthy();
+  expect(screen.queryByText(saved ? empty : unavailable)).toBeNull();
+  expect(screen.getByRole("button", { name: "播放全部" })).toBeDisabled();
+  if (nav === "最近播放") expect(screen.queryByRole("button", { name: "清空记录" })).toBeNull();
+  expect(screen.queryByText(missing)).toBeNull();
 });

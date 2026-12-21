@@ -76,6 +76,7 @@ interface HeroProps {
   label: string;
   title: ReactNode;
   meta?: ReactNode;
+  missing?: number;
   tracks: Track[];
   actions?: ReactNode;
   backdrop?: string;
@@ -83,7 +84,7 @@ interface HeroProps {
 }
 
 // Hero heads a collection: its art, name, what it holds and how to play it.
-function Hero({ art, label, title, meta, tracks, actions, backdrop, tone }: HeroProps) {
+function Hero({ art, label, title, meta, missing = 0, tracks, actions, backdrop, tone }: HeroProps) {
   return (
     <header
       className={`${styles.muHero}${backdrop || tone !== undefined ? ` ${styles.tinted}` : ""}`}
@@ -96,7 +97,7 @@ function Hero({ art, label, title, meta, tracks, actions, backdrop, tone }: Hero
       <div className={styles.muHeroText}>
         <small>{label}</small>
         <h1>{title}</h1>
-        <p>{meta ?? summary(tracks)}</p>
+        <p>{meta ?? `${summary(tracks)}${missing ? ` · ${missing} 首暂不可用` : ""}`}</p>
         <Actions tracks={tracks}>{actions}</Actions>
       </div>
     </header>
@@ -737,6 +738,7 @@ export function RecentView({
         label="我的"
         title="最近播放"
         tracks={tracks}
+        missing={recent.length - tracks.length}
         actions={
           onClearRetry ? (
             <button type="button" className={styles.muGhost} onClick={onClearRetry}>
@@ -758,6 +760,10 @@ export function RecentView({
           scrollRef={scrollRef}
           extra={{ label: "播放时间", render: (_, position) => relativeTime(rows[position].play.playedAt) }}
         />
+      ) : recent.length ? (
+        <Empty icon={<Clock3 />} title="最近播放的歌曲暂不可用">
+          这些歌曲目前不在已读取的音乐库中。
+        </Empty>
       ) : (
         <Empty icon={<Clock3 />} title="还没有播放记录">
           听过的歌曲会按时间出现在这里。
@@ -782,9 +788,14 @@ export function FavoritesView({ order }: { order: string[] }) {
         label="我的"
         title="我的收藏"
         tracks={tracks}
+        missing={order.length - tracks.length}
       />
       {tracks.length ? (
         <List tracks={tracks} scrollRef={scrollRef} />
+      ) : order.length ? (
+        <Empty icon={<Heart />} title="收藏的歌曲暂不可用">
+          这些歌曲目前不在已读取的音乐库中。
+        </Empty>
       ) : (
         <Empty icon={<Heart />} title="还没有收藏">
           点歌曲右侧的 ♡，喜欢的歌就会收进这里。
@@ -913,6 +924,10 @@ export function PlaylistView({
             reorder: (from, to) => onReorder(from, slots[to] ?? playlist.trackIds.length),
           }}
         />
+      ) : missing ? (
+        <Empty icon={<ListMusic />} title="歌单中的歌曲暂不可用">
+          这些歌曲目前不在已读取的音乐库中。
+        </Empty>
       ) : (
         <Empty icon={<ListMusic />} title="歌单还是空的">
           在歌曲上点右键选择“添加到歌单”，或把歌曲拖到左侧的歌单。
