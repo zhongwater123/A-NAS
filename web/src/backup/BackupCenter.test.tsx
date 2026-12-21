@@ -1017,7 +1017,7 @@ describe("BackupCenter", () => {
     );
   });
 
-  it.each(["success", "leave"] as const)(
+  it.each(["success", "leave", "keyboard"] as const)(
     "retries the same snapshot folder after a temporary read failure (%s)",
     async (mode) => {
       serve();
@@ -1035,7 +1035,7 @@ describe("BackupCenter", () => {
           if (!parentId) return response(200).json({ items: [folder] });
           if (reads.length === 2)
             return response.untyped(Response.json(apiError("volume_unavailable"), { status: 503 }));
-          if (mode === "leave") {
+          if (mode !== "success") {
             retrySignal = request.signal;
             await hold;
           }
@@ -1052,7 +1052,19 @@ describe("BackupCenter", () => {
       await within(browser).findByRole("alert");
       expect(reads).toEqual(["", folder.id]);
       try {
-        await user.click(within(browser).getByRole("button", { name: "重试" }));
+        const retry = within(browser).getByRole("button", { name: "重试" });
+        if (mode === "keyboard") {
+          retry.focus();
+          expect(retry).toHaveFocus();
+          await user.keyboard("{Enter}");
+          await waitFor(() => expect(retrySignal).toBeDefined());
+          expect(reads).toEqual(["", folder.id, folder.id]);
+          expect(within(browser).getByRole("grid", { name: "快照中的文件" })).toHaveFocus();
+          within(browser).getByRole("radio", { name: "全部" }).focus();
+          release();
+        } else {
+          await user.click(retry);
+        }
         if (mode === "leave") {
           await waitFor(() => expect(retrySignal).toBeDefined());
           const crumbs = within(browser).getByRole("navigation", { name: "快照中的位置" });
@@ -1062,6 +1074,7 @@ describe("BackupCenter", () => {
           expect(within(browser).queryByText(plan.name)).toBeNull();
         } else {
           expect(await within(browser).findByText(plan.name)).toBeInTheDocument();
+          if (mode === "keyboard") expect(within(browser).getByRole("radio", { name: "全部" })).toHaveFocus();
         }
         expect(reads).toEqual(mode === "leave" ? ["", folder.id, folder.id, ""] : ["", folder.id, folder.id]);
       } finally {

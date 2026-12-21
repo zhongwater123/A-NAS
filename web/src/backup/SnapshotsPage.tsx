@@ -263,6 +263,7 @@ function SnapshotBrowser({ snapshot, manage, onBack }: { snapshot: Snapshot; man
   const [trail, setTrail] = useState<Crumb[]>([]);
   const [entries, setEntries] = useState<SnapshotEntry[]>();
   const [error, setError] = useState("");
+  const entriesRef = useRef<HTMLDivElement>(null);
   const [retryRead, setRetryRead] = useState(false);
   const [readAttempt, setReadAttempt] = useState(0);
   const [selected, setSelected] = useState<string>();
@@ -481,7 +482,7 @@ function SnapshotBrowser({ snapshot, manage, onBack }: { snapshot: Snapshot; man
           </button>
         </p>
       )}
-      <div className={styles.bkEntries} role="grid" aria-label="快照中的文件">
+      <div ref={entriesRef} className={styles.bkEntries} role="grid" aria-label="快照中的文件" tabIndex={-1}>
         <div className={styles.bkEntriesHead} role="row">
           <span role="columnheader">名称</span>
           <span role="columnheader">修改时间</span>
@@ -497,7 +498,11 @@ function SnapshotBrowser({ snapshot, manage, onBack }: { snapshot: Snapshot; man
               <button
                 type="button"
                 className={workspaceStyles.bkLink}
-                onClick={() => {
+                onClick={(event) => {
+                  // Preserve focus only when this retry replaces the focused button.
+                  if (event.currentTarget === event.currentTarget.ownerDocument.activeElement) {
+                    entriesRef.current?.focus({ preventScroll: true });
+                  }
                   setError("");
                   setEntries(undefined);
                   setRetryRead(false);
