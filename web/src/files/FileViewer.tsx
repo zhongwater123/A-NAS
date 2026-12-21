@@ -1,15 +1,27 @@
-import { ChevronLeft, ChevronRight, Download, ExternalLink, ImageOff, X, ZoomIn, ZoomOut } from "lucide-react";
+import {
+  ChevronLeft,
+  ChevronRight,
+  Download,
+  ExternalLink,
+  FileText,
+  ImageOff,
+  X,
+  ZoomIn,
+  ZoomOut,
+} from "lucide-react";
 import { KeyboardEvent, useEffect, useRef, useState } from "react";
 
 import type { FileEntry } from "../api.generated";
 import { formatBytes } from "../lib/bytes";
-import { isPDFPreviewable } from "../lib/fileTypes";
+import { isPDFPreviewable, isTextPreviewable } from "../lib/fileTypes";
 import viewerStyles from "../ui/viewer.module.css";
 import { fileVisualURL } from "./preview";
+import { useFileText } from "./useTextPreview";
 
-// FileViewer shows the images and PDFs of the open folder over the file
-// manager, one at a time, straight from the file endpoint; nothing is saved
-// until the user asks for a download (docs/specs/basic-storage-and-sharing.md).
+// FileViewer shows the images, PDFs and text files of the open folder over
+// the file manager, one at a time, straight from the file endpoint; nothing
+// is saved until the user asks for a download
+// (docs/specs/basic-storage-and-sharing.md).
 export function FileViewer({
   entries,
   index,
@@ -29,6 +41,8 @@ export function FileViewer({
   const layer = useRef<HTMLDivElement>(null);
   const entry = entries[index];
   const pdf = isPDFPreviewable(entry.name);
+  const text = !pdf && isTextPreviewable(entry.name);
+  const content = useFileText(text ? entry : undefined);
   const [state, setState] = useState<"loading" | "ready" | "failed">("loading");
   const [size, setSize] = useState<{ width: number; height: number }>();
   const [zoomed, setZoomed] = useState(false);
@@ -95,7 +109,7 @@ export function FileViewer({
           <small>{details}</small>
         </div>
         <div className={viewerStyles.fvActions}>
-          {!pdf && state === "ready" && (
+          {!pdf && !text && state === "ready" && (
             <button
               type="button"
               className={viewerStyles.fvIcon}
@@ -106,16 +120,19 @@ export function FileViewer({
               {zoomed ? <ZoomOut /> : <ZoomIn />}
             </button>
           )}
-          <a
-            className={viewerStyles.fvIcon}
-            href={fileVisualURL(entry)}
-            target="_blank"
-            rel="noopener noreferrer"
-            aria-label="在新标签页打开"
-            title="在新标签页打开"
-          >
-            <ExternalLink />
-          </a>
+          {/* The server sends a text file only as a download (internal/filesapi), so a new tab would not show it. */}
+          {!text && (
+            <a
+              className={viewerStyles.fvIcon}
+              href={fileVisualURL(entry)}
+              target="_blank"
+              rel="noopener noreferrer"
+              aria-label="在新标签页打开"
+              title="在新标签页打开"
+            >
+              <ExternalLink />
+            </a>
+          )}
           <button type="button" className={viewerStyles.fvDownload} onClick={() => onDownload(entry)}>
             <Download />
             下载
@@ -140,6 +157,34 @@ export function FileViewer({
       >
         {pdf ? (
           <iframe key={entry.id} className={viewerStyles.fvPdf} src={fileVisualURL(entry)} title={entry.name} />
+        ) : text ? (
+          content?.content !== undefined ? (
+            // A region the keyboard can focus, so a long text scrolls with it too.
+            <pre
+              key={entry.id}
+              className={viewerStyles.fvText}
+              role="region"
+              tabIndex={0}
+              aria-label={`${entry.name} 的内容`}
+            >
+              {content.content}
+            </pre>
+          ) : content?.error ? (
+            <div className={viewerStyles.fvFailed} role="alert">
+              <FileText />
+              <strong>无法预览这个文件</strong>
+              <span>{content.error}</span>
+              <button type="button" className={viewerStyles.fvDownload} onClick={() => onDownload(entry)}>
+                <Download />
+                下载
+              </button>
+            </div>
+          ) : (
+            <div className={viewerStyles.fvLoading} role="status">
+              <span className={viewerStyles.fvSpinner} />
+              正在载入 · {formatBytes(entry.sizeBytes)}
+            </div>
+          )
         ) : state === "failed" ? (
           <div className={viewerStyles.fvFailed} role="alert">
             <ImageOff />

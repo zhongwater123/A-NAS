@@ -350,7 +350,7 @@ describe("file manager", () => {
     await waitFor(() => expect(screen.queryByText(/已剪切/)).toBeNull());
   });
 
-  it("downloads files through the transfer center only on double click and exposes the file edit context menu", async () => {
+  it("reads a text file on double click, downloads it through the transfer center and exposes the file edit context menu", async () => {
     const notes = entry("notes.txt", { id: "file:note", spaceId: ownSpace.id });
     const asked = downloads([notes]);
     serve({ spaces: [ownSpace], entries: [notes], text: "hello" });
@@ -359,12 +359,21 @@ describe("file manager", () => {
     const user = userEvent.setup();
     renderFiles();
     const row = await screen.findByRole("row", { name: /notes\.txt/ });
+    expect(row.textContent).toContain("双击预览");
 
     await user.click(row);
     expect(click).not.toHaveBeenCalled();
     expect(await screen.findByText("hello")).toBeTruthy();
     await user.dblClick(row);
+    const viewer = await screen.findByRole("dialog", { name: "预览 notes.txt" });
+    expect((await within(viewer).findByRole("region", { name: "notes.txt 的内容" })).textContent).toBe("hello");
+    // The server sends text only as a download, so no new tab is offered.
+    expect(within(viewer).queryByRole("link", { name: "在新标签页打开" })).toBeNull();
+    expect(click).not.toHaveBeenCalled();
+    await user.click(within(viewer).getByRole("button", { name: "下载" }));
     await waitFor(() => expect(click).toHaveBeenCalledTimes(1));
+    await user.keyboard("{Escape}");
+    expect(screen.queryByRole("dialog", { name: /^预览/ })).toBeNull();
     expect(asked.sent).toEqual([["file:note"]]);
     expect(click.mock.contexts[0]).toHaveProperty(
       "href",
@@ -378,6 +387,18 @@ describe("file manager", () => {
     expect(within(menu).getByRole("menuitem", { name: "下载" })).toBeTruthy();
     expect(within(menu).getByRole("menuitem", { name: /重命名/ })).toBeTruthy();
     expect(within(menu).getByRole("menuitem", { name: /移到回收站/ })).toBeTruthy();
+  });
+
+  it("says why a text file too large to read in place is not shown, and offers the download", async () => {
+    const log = entry("server.log", { id: "file:log", spaceId: ownSpace.id, sizeBytes: 3 * 1024 ** 2 });
+    serve({ spaces: [ownSpace], entries: [log], text: "never read" });
+    const user = userEvent.setup();
+    renderFiles();
+    await user.dblClick(await screen.findByRole("row", { name: /server\.log/ }));
+    const viewer = await screen.findByRole("dialog", { name: "预览 server.log" });
+    expect(within(viewer).getByRole("alert").textContent).toContain("文本超过 1 MiB，请下载后查看完整内容。");
+    expect(within(viewer).getAllByRole("button", { name: "下载" })).toHaveLength(2);
+    expect(within(viewer).queryByText("never read")).toBeNull();
   });
 
   it("acts only on the selected items the search leaves in the list", async () => {

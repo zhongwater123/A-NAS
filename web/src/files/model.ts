@@ -1,6 +1,6 @@
 import { errorText } from "../api/errorMessages";
 import type { FileEntry, Space, Volume } from "../api.generated";
-import { fileTypeLabel, isPDFPreviewable, isPreviewableImage } from "../lib/fileTypes";
+import { fileTypeLabel, isPDFPreviewable, isPreviewableImage, isTextPreviewable } from "../lib/fileTypes";
 import { spaceLabel as kindLabel } from "../lib/spaces";
 import { createDateFormatter } from "../lib/time";
 import { FileOrder, FileSort, isPinned } from "./useFileOrder";
@@ -208,7 +208,7 @@ export function formatFileDate(value: string): string {
 
 // isViewable says whether the file manager's viewer can show a file.
 export function isViewable(name: string): boolean {
-  return isPreviewableImage(name) || isPDFPreviewable(name);
+  return isPreviewableImage(name) || isPDFPreviewable(name) || isTextPreviewable(name);
 }
 
 export function fileSortLabel(sort: FileSort): string {
