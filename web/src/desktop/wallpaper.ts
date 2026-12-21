@@ -1,19 +1,10 @@
-import { QueryClient, useMutation, useQuery } from "@tanstack/react-query";
-import {
-  type CSSProperties,
-  createContext,
-  use,
-  useCallback,
-  useEffect,
-  useMemo,
-  useRef,
-  useState,
-  useSyncExternalStore,
-} from "react";
+import { QueryClient, useQuery } from "@tanstack/react-query";
+import { type CSSProperties, createContext, use, useCallback, useEffect, useMemo, useRef, useState } from "react";
 
 import { watchSession } from "../api/client";
 import type { Wallpaper, WallpaperStyle } from "../api.generated";
 import defaultWallpaperURL from "../assets/a-nas-wallpaper.webp";
+import { usePageVisible } from "../ui/usePageVisible";
 import { readWallpaper, wallpaperImageURL } from "./api";
 
 // Every desktop draws the wallpaper an administrator chose in 设置 → 个性化.
@@ -35,12 +26,6 @@ type WallpaperOwner = WallpaperView & {
 const fallbackWallpaper: Wallpaper = { style: "fill" };
 const keyFor = (epoch: number) => ["desktop", "wallpaper", epoch] as const;
 
-function subscribeVisibility(notify: () => void) {
-  document.addEventListener("visibilitychange", notify);
-  return () => document.removeEventListener("visibilitychange", notify);
-}
-const pageVisible = () => !document.hidden;
-
 export const WallpaperContext = createContext<WallpaperOwner | undefined>(undefined);
 
 export function useWallpaper() {
@@ -58,7 +43,7 @@ export function useWallpaperOwner(userId: string, sessionToken: string): Wallpap
     setScope({ userId, sessionToken, epoch: scope.epoch + 1 });
   }
   const wallpaperKey = useMemo(() => keyFor(scope.epoch), [scope.epoch]);
-  const visible = useSyncExternalStore(subscribeVisibility, pageVisible);
+  const visible = usePageVisible();
   const active = useRef<{ scope: typeof scope; signedIn: () => boolean }>(undefined);
   const writing = useRef<{ scope: typeof scope; controller: AbortController }>(undefined);
   const refreshAfterSave = useRef(false);
@@ -89,7 +74,6 @@ export function useWallpaperOwner(userId: string, sessionToken: string): Wallpap
         const result = await readWallpaper(signal);
         signal.throwIfAborted();
         if (!owns() || document.hidden) throw new DOMException("Wallpaper read inactive", "AbortError");
-        if (!result) throw new Error("Wallpaper unavailable");
         return result;
       },
       enabled: visible,
@@ -113,29 +97,10 @@ export function useWallpaperOwner(userId: string, sessionToken: string): Wallpap
     else void refetch({ cancelRefetch: false });
   }, [scope, owns, refetch]);
 
-  const mutation = useMutation(
-    {
-      retry: false,
-      mutationFn: ({
-        action,
-        controller,
-        epoch,
-      }: {
-        action: WallpaperWrite;
-        controller: AbortController;
-        optimisticStyle?: WallpaperStyle;
-        epoch: number;
-      }) => {
-        const assertCurrent = () => {
-          controller.signal.throwIfAborted();
-          if (epoch !== scope.epoch || !owns()) throw new DOMException("Wallpaper session changed", "AbortError");
-        };
-        assertCurrent();
-        return action(controller.signal, assertCurrent);
-      },
-    },
-    client,
-  );
+  // A write in flight, for the busy state and the style it shows meanwhile.
+  // Plain state, not useMutation: the desktop's first load carries this file
+  // (web/.size-limit.js), and only Settings ever writes.
+  const [inFlight, setInFlight] = useState<{ epoch: number; optimisticStyle?: WallpaperStyle }>();
   useEffect(() => {
     const onVisibility = () => {
       if (!document.hidden) refreshOnOpen();
@@ -143,7 +108,6 @@ export function useWallpaperOwner(userId: string, sessionToken: string): Wallpap
     document.addEventListener("visibilitychange", onVisibility);
     return () => document.removeEventListener("visibilitychange", onVisibility);
   }, [refreshOnOpen]);
-  const mutate = mutation.mutateAsync;
   const save = useCallback<WallpaperOwner["save"]>(
     async (action, optimisticStyle) => {
       if (!owns() || writing.current) return false;
@@ -153,7 +117,14 @@ export function useWallpaperOwner(userId: string, sessionToken: string): Wallpap
       try {
         await client.cancelQueries({ queryKey: wallpaperKey, exact: true });
         if (!owns()) return false;
-        const confirmed = await mutate({ action, controller, optimisticStyle, epoch: scope.epoch });
+        const epoch = scope.epoch;
+        const assertCurrent = () => {
+          controller.signal.throwIfAborted();
+          if (epoch !== scope.epoch || !owns()) throw new DOMException("Wallpaper session changed", "AbortError");
+        };
+        assertCurrent();
+        setInFlight({ epoch, optimisticStyle });
+        const confirmed = await action(controller.signal, assertCurrent);
         if (!owns()) return false;
         client.setQueryData(wallpaperKey, confirmed);
         return true;
@@ -162,6 +133,7 @@ export function useWallpaperOwner(userId: string, sessionToken: string): Wallpap
         throw caught;
       } finally {
         if (writing.current === attempt) {
+          setInFlight(undefined);
           writing.current = undefined;
           if (refreshAfterSave.current) {
             refreshAfterSave.current = false;
@@ -170,11 +142,11 @@ export function useWallpaperOwner(userId: string, sessionToken: string): Wallpap
         }
       }
     },
-    [client, mutate, owns, refreshOnOpen, scope, wallpaperKey],
+    [client, owns, refreshOnOpen, scope, wallpaperKey],
   );
   const wallpaper = query.data ?? (query.isError ? fallbackWallpaper : undefined);
-  const busy = mutation.isPending && mutation.variables?.epoch === scope.epoch;
-  const style = busy ? mutation.variables?.optimisticStyle : undefined;
+  const busy = inFlight?.epoch === scope.epoch;
+  const style = busy ? inFlight.optimisticStyle : undefined;
   return useMemo(
     () => ({
       wallpaper: wallpaper && style ? { ...wallpaper, style } : wallpaper,
