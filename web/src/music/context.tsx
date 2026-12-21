@@ -137,7 +137,7 @@ export function Mosaic({ coverIds, name }: { coverIds: string[]; name: string })
   return (
     <span className={`${styles.muCover} ${styles.muMosaic}`}>
       {coverIds.slice(0, 4).map((id) => (
-        <img key={id} src={coverURL(id)} alt="" loading="lazy" draggable={false} />
+        <Cover key={id} id={id} name={name} kind="playlist" />
       ))}
     </span>
   );

@@ -29,14 +29,14 @@ class CoverObserver {
   takeRecords() {
     return [];
   }
-  publish(visible: boolean) {
+  publish(visible: boolean, count = 20) {
     this.callback(
       [...this.observed].map(
         (target, i) =>
           ({
             target,
-            isIntersecting: visible && i < 20,
-            intersectionRatio: visible && i < 20 ? 1 : 0,
+            isIntersecting: visible && i < count,
+            intersectionRatio: visible && i < count ? 1 : 0,
           }) as IntersectionObserverEntry,
       ),
     );
@@ -165,4 +165,60 @@ it.each(["session", "minimize"])("rechecks %s after recovery was enqueued but be
     await act(async () => mounted.container.querySelector("[data-window-id]")?.removeAttribute("hidden"));
     expect(card?.querySelector("img")).toBeNull();
   }
+});
+
+it("recovers only failed visible cells in a four-cover sidebar playlist", async () => {
+  const tracks = Array.from({ length: 4 }, (_, i) => track("file:" + i, { title: "歌曲" + i, coverId: "cover:" + i }));
+  server.use(
+    ...musicHandlers({
+      tracks,
+      playlists: [
+        {
+          id: "playlist:four",
+          name: "四格封面",
+          trackIds: tracks.map(({ id }) => id),
+          createdAt: "2026-12-20T00:00:00Z",
+          updatedAt: "2026-12-20T00:00:00Z",
+        },
+      ],
+    }),
+  );
+  render(
+    <div data-window-id="fixture-music">
+      <MusicPanel userId="user:u1" />
+    </div>,
+  );
+  const navigation = screen.getByRole("navigation", { name: "音乐导航" });
+  const playlist = await within(navigation).findByRole("button", { name: /^四格封面/ });
+  const images = () => [...playlist.querySelectorAll("img")];
+  const before = images();
+  expect(before).toHaveLength(4);
+  const originalSources = before.map((image) => image.getAttribute("src"));
+  expect(new Set(originalSources).size).toBe(4);
+  act(() => playlist.focus());
+
+  act(() => onlineManager.setOnline(false));
+  for (const image of before.slice(0, 3)) fireEvent.error(image);
+  expect.soft(images()).toEqual([before[3]]);
+  const tracker = observers[0];
+  expect.soft(tracker.observed.size).toBe(3);
+  act(() => tracker.publish(true, 2));
+  act(() => onlineManager.setOnline(true));
+
+  const after = images();
+  expect(after.map((image) => image.getAttribute("src"))).toEqual([
+    originalSources[0],
+    originalSources[1],
+    originalSources[3],
+  ]);
+  expect(after[0]).not.toBe(before[0]);
+  expect(after[1]).not.toBe(before[1]);
+  expect(after[2]).toBe(before[3]);
+  expect(within(navigation).getByRole("button", { name: /^四格封面/ })).toBe(playlist);
+  expect(playlist).toHaveFocus();
+  expect(after.every((image) => image.alt === "")).toBe(true);
+
+  act(() => tracker.publish(true));
+  act(() => onlineManager.setOnline(true));
+  expect(images()).toEqual(after);
 });
