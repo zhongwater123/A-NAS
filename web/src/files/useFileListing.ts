@@ -37,6 +37,7 @@ export function useFileListing() {
   const [spaceError, setSpaceError] = useState("");
   const [discoveringSpaces, setDiscoveringSpaces] = useState(true);
   const spaceRequest = useRef<AbortController>(null);
+  const volumeRequest = useRef<AbortController>(null);
   const parentID = trail.at(-1)?.id ?? "";
   const [client] = useState(
     () =>
@@ -68,9 +69,13 @@ export function useFileListing() {
     reads.automaticDue = false;
     clearTimeout(reads.deferred);
     reads.deferred = undefined;
+    // A newer explicit read supersedes this one: cancel its request too.
+    volumeRequest.current?.abort();
+    const request = new AbortController();
+    volumeRequest.current = request;
     let next: Volume | undefined;
     try {
-      const volumes = await listVolumes();
+      const volumes = await listVolumes(request.signal);
       next = volumes.find((item) => item.id === "volume:data") ?? volumes[0];
     } catch {
       // Capacity is unavailable. Do not block file operations on this read.
@@ -171,6 +176,7 @@ export function useFileListing() {
       reads.retired = true;
       clearTimeout(reads.deferred);
       spaceRequest.current?.abort();
+      volumeRequest.current?.abort();
     };
   }, [readSpaces, refreshVolume]);
   // Apply discovery to the latest location, including requests from other
