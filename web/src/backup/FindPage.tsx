@@ -1,3 +1,4 @@
+import { useQuery } from "@tanstack/react-query";
 import { ArchiveRestore, ChevronRight, Download, FileSearch, History, Layers, Search, X } from "lucide-react";
 import { ReactNode, useEffect, useMemo, useState } from "react";
 
@@ -9,7 +10,6 @@ import workspaceStyles from "../ui/workspace.module.css";
 import {
   listRemovedEntries,
   messageOf,
-  type RemovedEntry,
   type SnapshotMatch,
   type SnapshotVersion,
   searchSnapshots,
@@ -66,7 +66,7 @@ function ReadNotice({
 }
 
 export function FindPage() {
-  const { spaces, data, restored } = useBackup();
+  const { spaces, data, restoredBySpace } = useBackup();
   // People rarely remember which space a lost file lived in, so finding
   // starts across all of them.
   const [scope, setScope] = useState(allSpaces);
@@ -85,6 +85,7 @@ export function FindPage() {
     () => (scope === allSpaces ? spaces : spaces.filter((space) => space.id === scope)),
     [scope, spaces],
   );
+  const restored = targets.reduce((count, { id }) => count + (restoredBySpace.get(id) ?? 0), 0);
   const noSnapshots = targets.every(({ id }) => !data[id]?.error && data[id]?.snapshots?.length === 0);
   const where = targets.length === 1 ? spaceLabel(targets[0]) : "所有空间";
 
@@ -198,7 +199,7 @@ export function FindPage() {
             有了快照之后，就可以在这里找回过去的文件。
           </EmptyState>
         ) : (
-          <RemovedList key={scope} spaces={targets} />
+          <RemovedList key={scope} spaces={targets} restored={restored} />
         )
       ) : result && result.query === query.trim() ? (
         <>
@@ -340,38 +341,29 @@ function MatchCard({ space, match, query }: { space: Space; match: SnapshotMatch
 
 // RemovedList shows what the snapshots hold that is no longer in the spaces,
 // most recently gone first: what people look for when they cannot recall a name.
-function RemovedList({ spaces }: { spaces: Space[] }) {
-  const { restore, restored, openTrash } = useBackup();
-  const [result, setResult] = useState<{ items: Found<RemovedEntry>[]; truncated: boolean; unreachable: Space[] }>();
-  const [error, setError] = useState("");
-  const [attempt, setAttempt] = useState(0);
-  const retry = () => {
-    setResult(undefined);
-    setError("");
-    setAttempt((value) => value + 1);
-  };
-
-  // A restore brings items back into the space, so the list reloads.
-  const [listedBefore, setListedBefore] = useState({ spaces, restored });
-  if (listedBefore.spaces !== spaces || listedBefore.restored !== restored) {
-    setListedBefore({ spaces, restored });
-    setError("");
-  }
-  useEffect(() => {
-    const controller = new AbortController();
-    gather(spaces, (space) => listRemovedEntries(space.id, controller.signal))
-      .then((found) => {
-        if (controller.signal.aborted) return;
+function RemovedList({ spaces, restored }: { spaces: Space[]; restored: number }) {
+  const { userId, queryClient, restore, openTrash } = useBackup();
+  const read = useQuery(
+    {
+      queryKey: ["backup", userId, "removed-comparison", spaces.map((space) => space.id), restored],
+      queryFn: async ({ signal }) => {
+        const found = await gather(spaces, (space) => listRemovedEntries(space.id, signal));
+        signal.throwIfAborted();
         // Each space lists its newest losses first; together they keep that order.
-        found.items.sort((a, b) => b.item.lastSeenAt.localeCompare(a.item.lastSeenAt));
-        setResult(found);
-      })
-      .catch((caught) => {
-        if (!controller.signal.aborted) setError(messageOf(caught));
-      });
-    return () => controller.abort();
-  }, [spaces, restored, attempt]);
-
+        return { ...found, items: found.items.toSorted((a, b) => b.item.lastSeenAt.localeCompare(a.item.lastSeenAt)) };
+      },
+      gcTime: 0,
+      staleTime: Infinity,
+      retry: false,
+      refetchOnWindowFocus: false,
+      refetchOnReconnect: false,
+    },
+    queryClient,
+  );
+  const retry = () => void read.refetch({ cancelRefetch: false });
+  // Only a comparison started after the restore can say what is still missing.
+  const result = read.isFetching || read.error ? undefined : read.data;
+  const error = !read.isFetching && read.error ? messageOf(read.error) : "";
   if (error)
     return (
       <ReadNotice failed label="重试比对" onRetry={retry}>
