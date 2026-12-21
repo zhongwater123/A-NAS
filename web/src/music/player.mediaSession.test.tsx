@@ -55,8 +55,7 @@ const send = (action: "play" | "pause") => {
   expect(handler).toBeDefined();
   act(() => handler?.({ action }));
 };
-function mounted(transcode: boolean, queue = ["song"]) {
-  const storageKey = "fixture.player.media-session";
+function mounted(transcode: boolean, queue = ["song"], storageKey = "fixture.player.media-session") {
   localStorage.setItem(storageKey, JSON.stringify({ queue, index: 0, position: 63 }));
   const options = {
     storageKey,
@@ -142,4 +141,48 @@ it("cancels the error skip when system Pause is pressed", () => {
   } finally {
     vi.useRealTimers();
   }
+});
+
+it("clears the system track and playback state when the player closes", () => {
+  vi.stubGlobal(
+    "MediaMetadata",
+    class {
+      constructor(readonly fields: MediaMetadataInit) {}
+    },
+  );
+  const { unmount } = mounted(false);
+  expect(navigator.mediaSession.metadata).not.toBeNull();
+  expect(navigator.mediaSession.playbackState).toBe("paused");
+  unmount();
+  expect(handlers.size).toBe(0);
+  expect(audioInstances[0].src).toBe("");
+  expect(navigator.mediaSession).toMatchObject({ metadata: null, playbackState: "none" });
+});
+
+it("does not let a retired player mutate or clear the newer media session", () => {
+  vi.stubGlobal(
+    "MediaMetadata",
+    class {
+      constructor(readonly fields: MediaMetadataInit) {}
+    },
+  );
+  const older = mounted(false);
+  const olderPlay = handlers.get("play");
+  const newer = mounted(false, ["replacement"], "fixture.player.replacement");
+  const metadata = navigator.mediaSession.metadata;
+  const newerPlay = handlers.get("play");
+  expect(newerPlay).not.toBe(olderPlay);
+  act(() => olderPlay?.({ action: "play" }));
+  expect(audioInstances[0].play).not.toHaveBeenCalled();
+  act(() => older.result.current.toggle());
+  expect(navigator.mediaSession.playbackState).toBe("paused");
+  older.unmount();
+  expect(navigator.mediaSession.metadata).toBe(metadata);
+  expect(navigator.mediaSession.playbackState).toBe("paused");
+  expect(handlers.get("play")).toBe(newerPlay);
+  send("play");
+  expect(audioInstances[1].play).toHaveBeenCalledOnce();
+  newer.unmount();
+  expect(handlers.size).toBe(0);
+  expect(navigator.mediaSession).toMatchObject({ metadata: null, playbackState: "none" });
 });
