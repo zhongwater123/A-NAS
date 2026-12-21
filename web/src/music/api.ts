@@ -52,8 +52,11 @@ export const clearRecent = async (signal?: AbortSignal) => {
   await call(pending);
   return (await pending).response.status === 204;
 };
-export const recordPlay = (trackId: string, signal?: AbortSignal) =>
-  call(client.POST("/api/v1/music/plays", { body: { trackId }, signal }));
+export const recordPlay = async (trackId: string, signal?: AbortSignal) => {
+  const pending = client.POST("/api/v1/music/plays", { body: { trackId }, signal });
+  await call(pending);
+  return (await pending).response.status === 204;
+};
 
 export const listPlaylists = async (signal?: AbortSignal) =>
   (await call(client.GET("/api/v1/music/playlists", { signal }))).items;

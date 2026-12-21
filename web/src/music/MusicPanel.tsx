@@ -138,9 +138,11 @@ export function MusicPanel(props: Props) {
   return <MemberMusicPanel key={props.userId} {...props} />;
 }
 
-type RecentClear = {
+type RecentRecovery = {
   phase: "deleting" | "ready" | "reading" | "failed";
   generation: number;
+  clearResult?: boolean;
+  playNeedsRead: boolean;
   ownsRead: () => boolean;
   ownsQuery: () => boolean;
   retryRead: () => void;
@@ -340,14 +342,73 @@ function MemberMusicPanel({ userId, onOpenFiles }: Props) {
   const retryCatalog = () => void catalog.refetch();
 
   const pendingHistoryPlays = useRef(0);
-  const clearingHistory = useRef<RecentClear | undefined>(undefined);
-  const [clearProgress, setClearProgress] = useState<{ intent: RecentClear; failed: boolean }>();
+  const recentRecovery = useRef<RecentRecovery | undefined>(undefined);
+  const [recentProgress, setRecentProgress] = useState<{ intent: RecentRecovery; failed: boolean }>();
+  const prepareRecentRecovery = useCallback(
+    (signal: AbortSignal, phase: "deleting" | "ready") => {
+      const filter = { queryKey: [...openingKeys(loadAttempt), `recent:${recentRevision}`], exact: true } as const;
+      const owner = client.getQueryCache().find(filter);
+      const ownsQuery = () => owner !== undefined && owner === client.getQueryCache().find(filter);
+      const ownsRead = () => writeSignal() === signal && ownsQuery() && owner?.isActive() === true;
+      const recovery: RecentRecovery = {
+        phase,
+        playNeedsRead: phase === "ready",
+        generation: 0,
+        ownsRead,
+        ownsQuery,
+        retryRead: () => {
+          if (!ownsRead() || recentRecovery.current !== recovery || recovery.phase !== "failed") return;
+          recovery.phase = "ready";
+          setRecentProgress({ intent: recovery, failed: false });
+          void recovery.flush();
+        },
+        cancelRead: () => void client.cancelQueries(filter),
+        flush: async () => {
+          if (
+            !ownsRead() ||
+            recentRecovery.current !== recovery ||
+            recovery.phase !== "ready" ||
+            pendingHistoryPlays.current
+          )
+            return;
+          const generation = recovery.generation;
+          recovery.phase = "reading";
+          const stillCurrent = () =>
+            ownsRead() && recentRecovery.current === recovery && recovery.generation === generation;
+          try {
+            await client.cancelQueries(filter);
+            if (!stillCurrent() || !owner) return;
+            await owner.fetch(undefined, { cancelRefetch: false });
+            if (stillCurrent()) {
+              recentRecovery.current = undefined;
+              setRecentProgress(undefined);
+            }
+          } catch {
+            if (!stillCurrent()) return;
+            recovery.phase = "failed";
+            setRecentProgress({ intent: recovery, failed: true });
+            toast({
+              tone: "error",
+              text:
+                recovery.clearResult === undefined
+                  ? "未能核对最新播放记录。"
+                  : recovery.clearResult
+                    ? "清空请求已完成，但未能读取最新播放记录。"
+                    : "清空结果未确认，也未能读取最新播放记录。",
+            });
+          }
+        },
+      };
+      return recovery;
+    },
+    [client, loadAttempt, recentRevision, toast, writeSignal],
+  );
   const onPlayed = useCallback(
     (trackId: string) => {
       const signal = writeSignal();
       if (!signal) return;
       pendingHistoryPlays.current += 1;
-      const clear = clearingHistory.current;
+      const clear = recentRecovery.current;
       if (clear?.phase === "reading" && clear.ownsRead()) {
         clear.generation += 1;
         clear.phase = "ready";
@@ -367,7 +428,19 @@ function MemberMusicPanel({ userId, onOpenFiles }: Props) {
         cancelRecentRead();
         setEarlyPlays((pending) => pending + 1);
       }
+      const recovery = updated ? prepareRecentRecovery(signal, "ready") : undefined;
       void recordPlay(trackId, signal)
+        .then((confirmed) => {
+          if (confirmed || !recovery?.ownsRead()) return;
+          const current = recentRecovery.current;
+          if (current?.ownsRead()) {
+            // Keep the play's obligation if a concurrent clear later fails.
+            current.playNeedsRead = true;
+            return;
+          }
+          recentRecovery.current = recovery;
+          setRecentProgress({ intent: recovery, failed: false });
+        })
         .catch(() => undefined)
         .finally(() => {
           if (!updated) {
@@ -375,10 +448,10 @@ function MemberMusicPanel({ userId, onOpenFiles }: Props) {
             setRecentRevision((current) => current + 1);
           }
           pendingHistoryPlays.current -= 1;
-          void clearingHistory.current?.flush();
+          void recentRecovery.current?.flush();
         });
     },
-    [cancelRecentRead, setRecent, writeSignal],
+    [cancelRecentRead, prepareRecentRecovery, setRecent, writeSignal],
   );
   const onError = useCallback(
     (track: Track) => {
@@ -549,13 +622,11 @@ function MemberMusicPanel({ userId, onOpenFiles }: Props) {
   const clearHistory = async () => {
     if (!recentItems || !writeSignal()) return;
     const catalogAtOpen = catalogScope.current;
-    const filter = { queryKey: recentRead.queryKey, exact: true } as const;
-    const owner = client.getQueryCache().find(filter);
     const signalAtOpen = writeSignal();
-    const ownsQuery = () => owner !== undefined && owner === client.getQueryCache().find(filter);
-    const ownsRead = () =>
-      signalAtOpen !== undefined && writeSignal() === signalAtOpen && ownsQuery() && owner?.isActive() === true;
-    const busy = () => clearingHistory.current?.ownsRead();
+    if (!signalAtOpen) return;
+    const clear = prepareRecentRecovery(signalAtOpen, "deleting");
+    const { ownsRead } = clear;
+    const busy = () => recentRecovery.current?.ownsRead();
     if (!ownsRead() || busy()) return;
     const ok = await confirm({
       title: "清空播放记录",
@@ -566,61 +637,30 @@ function MemberMusicPanel({ userId, onOpenFiles }: Props) {
     if (!ok || !signalAtOpen || !ownsRead() || catalogAtOpen !== catalogScope.current) return;
     if (busy()) return;
 
-    let confirmed = false;
-    const clear: RecentClear = {
-      phase: "deleting",
-      generation: 0,
-      ownsRead,
-      ownsQuery,
-      retryRead: () => {
-        if (!ownsRead() || clearingHistory.current !== clear || clear.phase !== "failed") return;
-        clear.phase = "ready";
-        setClearProgress({ intent: clear, failed: false });
-        void clear.flush();
-      },
-      cancelRead: () => void client.cancelQueries(filter),
-      flush: async () => {
-        if (!ownsRead() || clearingHistory.current !== clear || clear.phase !== "ready" || pendingHistoryPlays.current)
-          return;
-        const generation = clear.generation;
-        clear.phase = "reading";
-        const stillCurrent = () => ownsRead() && clearingHistory.current === clear && clear.generation === generation;
-        try {
-          await client.cancelQueries(filter);
-          if (!stillCurrent() || !owner) return;
-          await owner.fetch(undefined, { cancelRefetch: false });
-          if (stillCurrent()) {
-            clearingHistory.current = undefined;
-            setClearProgress(undefined);
-          }
-        } catch {
-          if (!stillCurrent()) return;
-          clear.phase = "failed";
-          setClearProgress({ intent: clear, failed: true });
-          toast({
-            tone: "error",
-            text: confirmed ? "清空请求已完成，但未能读取最新播放记录。" : "清空结果未确认，也未能读取最新播放记录。",
-          });
-        }
-      },
-    };
-    clearingHistory.current = clear;
-    setClearProgress({ intent: clear, failed: false });
+    recentRecovery.current = clear;
+    setRecentProgress({ intent: clear, failed: false });
+    let confirmed: boolean;
     try {
       confirmed = await clearRecent(signalAtOpen);
     } catch (caught) {
-      if (ownsRead() && clearingHistory.current === clear) toast({ tone: "error", text: messageOf(caught) });
-      if (clearingHistory.current === clear) {
-        clearingHistory.current = undefined;
-        if (ownsRead()) setClearProgress(undefined);
+      if (ownsRead() && recentRecovery.current === clear) toast({ tone: "error", text: messageOf(caught) });
+      if (recentRecovery.current === clear) {
+        if (ownsRead() && clear.playNeedsRead) {
+          clear.phase = "ready";
+          await clear.flush();
+          return;
+        }
+        recentRecovery.current = undefined;
+        if (ownsRead()) setRecentProgress(undefined);
       }
       return;
     }
-    if (!ownsRead() || clearingHistory.current !== clear) {
-      if (clearingHistory.current === clear) clearingHistory.current = undefined;
+    if (!ownsRead() || recentRecovery.current !== clear) {
+      if (recentRecovery.current === clear) recentRecovery.current = undefined;
       return;
     }
     if (!confirmed) toast({ tone: "error", text: "未收到清空确认，正在读取最新播放记录。" });
+    clear.clearResult = confirmed;
     clear.phase = "ready";
     await clear.flush();
   };
@@ -832,7 +872,7 @@ function MemberMusicPanel({ userId, onOpenFiles }: Props) {
         content = <FoldersView folderKey={place.key} sources={sources} />;
         break;
       case "recent": {
-        const progress = clearProgress?.intent.ownsQuery() ? clearProgress : undefined;
+        const progress = recentProgress?.intent.ownsQuery() ? recentProgress : undefined;
         content = (
           <RecentView
             recent={recent}

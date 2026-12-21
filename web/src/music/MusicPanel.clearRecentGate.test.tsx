@@ -255,3 +255,188 @@ it("does not begin a Recent read-back after its music window unmounts", async ()
     release();
   }
 });
+
+it.each([
+  { status: 202, applied: false, readFails: false, clear: "none" },
+  { status: 202, applied: true, readFails: false, clear: "none" },
+  { status: 204, applied: true, readFails: false, clear: "none" },
+  { status: 202, applied: false, readFails: true, clear: "none" },
+  { status: 202, applied: false, readFails: false, clear: "before" },
+  { status: 202, applied: false, readFails: false, clear: "after" },
+])(
+  "reconciles warm ordinary play $status (applied: $applied, failed read: $readFails, clear: $clear)",
+  async ({ status, applied, readFails, clear }) => {
+    localStorage.clear();
+    const id = "user:warmRecentPost";
+    setSession(session({ id, username: "race", role: "member" }, { csrfToken: "fixture" }));
+    const song = track("new-play", { title: "New play", durationMs: 200_000 });
+    const old = track("confirmed-play", { title: "Previously confirmed play" });
+    const authoritative = [{ trackId: old.id, playedAt: "2026-12-18T05:00:00Z", plays: 1 }];
+    const play = vi.spyOn(HTMLMediaElement.prototype, "play").mockResolvedValue(undefined);
+    const posts: unknown[] = [];
+    let recentReads = 0;
+    let deletes = 0;
+    let release!: () => void;
+    const held = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    server.use(...musicHandlers({ tracks: [song, old] }));
+    server.use(
+      http.get("*/api/v1/music/recent", () => {
+        recentReads++;
+        if (readFails && recentReads === 2) return HttpResponse.json({ message: "read failed" }, { status: 503 });
+        return HttpResponse.json({ items: authoritative });
+      }),
+      http.post("*/api/v1/music/plays", async ({ request }) => {
+        posts.push(await request.json());
+        if (applied) authoritative.unshift({ trackId: song.id, playedAt: "2026-12-18T05:01:00Z", plays: 7 });
+        if (clear === "before") await held;
+        return new HttpResponse(null, { status });
+      }),
+      http.delete("*/api/v1/music/recent", async () => {
+        deletes++;
+        if (clear === "after") await held;
+        return HttpResponse.json({ message: "fixture clear refused" }, { status: 503 });
+      }),
+    );
+    try {
+      render(<MusicPanel userId={id} />);
+      fireEvent.doubleClick(await screen.findByText(song.title));
+      await waitFor(() => expect(play).toHaveBeenCalledOnce());
+      const audio = play.mock.contexts[0] as HTMLMediaElement;
+      fireEvent.click(screen.getByRole("button", { name: "最近播放" }));
+      expect(await screen.findByRole("row", { name: /Previously confirmed play/ })).toBeInTheDocument();
+      expect(recentReads).toBe(1);
+      if (clear === "after") {
+        fireEvent.click(screen.getByRole("button", { name: "清空记录" }));
+        fireEvent.click(await screen.findByRole("button", { name: "清空" }));
+        await waitFor(() => expect(deletes).toBe(1));
+      }
+      act(() => {
+        for (let seconds = 1; seconds <= 10; seconds++) {
+          audio.currentTime = seconds;
+          fireEvent.timeUpdate(audio);
+        }
+      });
+      await waitFor(() => expect(posts).toEqual([{ trackId: song.id }]));
+      if (clear === "before") {
+        fireEvent.click(screen.getByRole("button", { name: "清空记录" }));
+        fireEvent.click(await screen.findByRole("button", { name: "清空" }));
+        await waitFor(() => expect(deletes).toBe(1));
+        await waitFor(() => expect(screen.getByRole("button", { name: "清空记录" })).toBeEnabled());
+      }
+      if (clear !== "none") {
+        expect(recentReads).toBe(1);
+        release();
+      }
+      if (status === 204) {
+        expect(await screen.findByRole("row", { name: /New play/ })).toBeInTheDocument();
+        expect(recentReads).toBe(1);
+      } else {
+        await waitFor(() => expect(recentReads).toBe(2));
+        if (readFails) {
+          const retry = await screen.findByRole("button", { name: "重新读取" });
+          expect(screen.getByRole("row", { name: /New play/ })).toBeInTheDocument();
+          for (const close of screen.queryAllByRole("button", { name: "关闭提示" })) fireEvent.click(close);
+          fireEvent.click(retry);
+          await waitFor(() => expect(recentReads).toBe(3));
+        }
+        if (applied) {
+          await waitFor(() => expect(screen.getByRole("row", { name: /New play/ })).toBeInTheDocument());
+        } else {
+          await waitFor(() => expect(screen.queryByRole("row", { name: /New play/ })).not.toBeInTheDocument());
+        }
+      }
+      expect(screen.getByRole("row", { name: /Previously confirmed play/ })).toBeInTheDocument();
+      const expectedReads = status === 204 ? 1 : readFails ? 3 : 2;
+      expect(recentReads).toBe(expectedReads);
+      const { listRecent } = await import("./api");
+      expect(await listRecent()).toEqual(authoritative);
+      expect(recentReads).toBe(expectedReads + 1);
+      expect(posts).toHaveLength(1);
+      expect(deletes).toBe(clear === "none" ? 0 : 1);
+    } finally {
+      release();
+      play.mockRestore();
+    }
+  },
+);
+
+it("does not let a delayed warm playback read replace a newer admitted play", async () => {
+  localStorage.clear();
+  const id = "user:ordinaryLateRead";
+  setSession(session({ id, username: "race", role: "member" }, { csrfToken: "fixture" }));
+  const first = track("first-202", { title: "First uncertain song", durationMs: 200_000 });
+  const later = track("later-204", { title: "Later confirmed song", durationMs: 200_000 });
+  const old = track("existing", { title: "Existing song" });
+  const play = vi.spyOn(HTMLMediaElement.prototype, "play").mockResolvedValue(undefined);
+  let reads = 0;
+  const posts: string[] = [];
+  let items = [{ trackId: old.id, playedAt: "2026-12-18T05:00:00Z", plays: 1 }];
+  let oldSignal: AbortSignal | undefined;
+  let releaseRead!: () => void;
+  let releaseWrite!: () => void;
+  const heldRead = new Promise<void>((resolve) => {
+    releaseRead = resolve;
+  });
+  const heldWrite = new Promise<void>((resolve) => {
+    releaseWrite = resolve;
+  });
+  server.use(...musicHandlers({ tracks: [first, later, old] }));
+  server.use(
+    http.get("*/api/v1/music/recent", async ({ request }) => {
+      reads++;
+      if (reads === 2) {
+        oldSignal = request.signal;
+        const snapshot = items;
+        await heldRead;
+        return HttpResponse.json({ items: snapshot });
+      }
+      return HttpResponse.json({ items });
+    }),
+    http.post("*/api/v1/music/plays", async ({ request }) => {
+      const { trackId } = (await request.json()) as { trackId: string };
+      posts.push(trackId);
+      if (trackId === first.id) return new HttpResponse(null, { status: 202 });
+      await heldWrite;
+      items = [{ trackId, playedAt: "2026-12-18T05:01:00Z", plays: 1 }, ...items];
+      return new HttpResponse(null, { status: 204 });
+    }),
+  );
+  const advance = (audio: HTMLMediaElement) => {
+    act(() => {
+      for (let seconds = 1; seconds <= 10; seconds++) {
+        audio.currentTime = seconds;
+        fireEvent.timeUpdate(audio);
+      }
+    });
+  };
+  try {
+    render(<MusicPanel userId={id} />);
+    fireEvent.doubleClick(await screen.findByText(first.title));
+    await waitFor(() => expect(play).toHaveBeenCalledOnce());
+    fireEvent.click(screen.getByRole("button", { name: "最近播放" }));
+    expect(await screen.findByRole("row", { name: /Existing song/ })).toBeInTheDocument();
+    advance(play.mock.contexts[0] as HTMLMediaElement);
+    await waitFor(() => expect(oldSignal).toBeDefined());
+    fireEvent.click(screen.getByRole("button", { name: /^音乐库/ }));
+    fireEvent.doubleClick(await screen.findByText(later.title));
+    await waitFor(() => expect(play).toHaveBeenCalledTimes(2));
+    fireEvent.click(screen.getByRole("button", { name: "最近播放" }));
+    advance(play.mock.contexts[1] as HTMLMediaElement);
+    await waitFor(() => expect(posts).toEqual([first.id, later.id]));
+    expect(oldSignal?.aborted).toBe(true);
+    releaseRead();
+    expect(reads).toBe(2);
+    expect(screen.getByRole("row", { name: /Later confirmed song/ })).toBeInTheDocument();
+    releaseWrite();
+    await waitFor(() => expect(reads).toBe(3));
+    await waitFor(() => expect(screen.queryByRole("row", { name: /First uncertain song/ })).toBeNull());
+    expect(screen.getByRole("row", { name: /Later confirmed song/ })).toBeInTheDocument();
+    expect(posts).toEqual([first.id, later.id]);
+  } finally {
+    releaseRead();
+    releaseWrite();
+    play.mockRestore();
+  }
+});
