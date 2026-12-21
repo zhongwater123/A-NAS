@@ -26,6 +26,8 @@ const noticesClient = new QueryClient({ defaultOptions: { queries: { retry: fals
 noticesClient.mount();
 const POLL_MS = 60_000;
 const SHOWN = 3;
+// The most keys the device takes in one mark (MaxNoticeKeys in internal/cloak).
+const SEEN_BATCH = 200;
 const none: CloakNotice[] = [];
 
 const off = (error: unknown) => error instanceof APIError && error.code === "cloak_unavailable";
@@ -76,7 +78,9 @@ export function CloakNotices({
     noticesClient.setQueryData(key, (current?: CloakNotice[]) =>
       current?.filter((notice) => !keys.includes(notice.key)),
     );
-    if (keys.length) void markNoticesSeen(keys).catch(() => undefined);
+    for (let start = 0; start < keys.length; start += SEEN_BATCH) {
+      void markNoticesSeen(keys.slice(start, start + SEEN_BATCH)).catch(() => undefined);
+    }
   };
 
   if (!showing.length) return null;

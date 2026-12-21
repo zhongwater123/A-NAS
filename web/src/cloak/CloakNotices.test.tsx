@@ -81,6 +81,25 @@ describe("CloakNotices", () => {
     expect(screen.queryByText(/Spokeo/)).toBeNull();
   });
 
+  it("tells the device about many notices 200 at a time, as many as it takes", async () => {
+    const many: CloakNotice[] = Array.from({ length: 450 }, (_, i) => ({ ...review, key: `review-${i}` }));
+    const seen: string[][] = [];
+    server.use(
+      http.get("/api/v1/cloak/notices", ({ response }) => response(200).json({ items: many })),
+      http.post("/api/v1/cloak/notices/seen", async ({ request, response }) => {
+        const keys = (await request.json()).keys;
+        if (keys.length > 200) return response(400).json(apiError("invalid", "at most 200 keys"));
+        seen.push(keys);
+        return response(204).empty();
+      }),
+    );
+    const user = userEvent.setup();
+    render(<CloakNotices account="user:ava-many" shared={false} onOpen={vi.fn()} />);
+    await user.click(await screen.findByRole("button", { name: "关闭" }));
+    await vi.waitFor(() => expect(seen.flat().sort()).toEqual(many.map((notice) => notice.key).sort()));
+    expect(seen.map((keys) => keys.length).sort((a, b) => a - b)).toEqual([50, 200, 200]);
+  });
+
   it("opens the settings from 去看看 and tells the device", async () => {
     const seen: string[][] = [];
     server.use(
