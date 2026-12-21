@@ -244,6 +244,14 @@ func (s *Service) StoryTitle(ctx context.Context, library, key string) (title, s
 	return title, source, why, err
 }
 
+// PutStoryTitle stores local AI's title of a story PutStory stored, naming
+// no one.
+func (s *Service) PutStoryTitle(ctx context.Context, library, key, title string) error {
+	_, err := s.db.ExecContext(ctx, `INSERT INTO story_titles(library_id, story_key, facts, title, source, identity, created_at)
+VALUES(?, ?, '', ?, 'model', 'test', ?)`, library, key, title, formatTime(s.now()))
+	return err
+}
+
 // ForgetStoryTitles deletes every stored title, so that the reader titles
 // today's stories again.
 func (s *Service) ForgetStoryTitles(ctx context.Context) error {

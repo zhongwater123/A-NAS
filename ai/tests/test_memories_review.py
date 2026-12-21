@@ -255,5 +255,68 @@ class ContentVersionTest(unittest.TestCase):
         self.assertEqual((report["rated"], report["stale"], report["passes"]), (20, 0, True))
 
 
+class NasExportTest(unittest.TestCase):
+    """A tools/memoryreview export becomes an owner page whose answers bind to what the app showed (made up)."""
+
+    def setUp(self):
+        self.dir = tempfile.mkdtemp()
+        photos = os.path.join(self.dir, "photos")
+        os.makedirs(photos)
+        for n in range(4):
+            out = io.BytesIO()
+            review.Image.new("RGB", (8, 8), (40 * n, 120, 150)).save(out, "JPEG")
+            with open(os.path.join(photos, f"{n:064x}.jpg"), "wb") as file:
+                file.write(out.getvalue())
+
+        def photo(n):
+            return {"id": f"a{n}", "object": f"{n:064x}", "mediaType": "image/jpeg", "file": f"photos/{n:064x}.jpg"}
+
+        self.export = {"since": "2027-01-01", "libraries": [{"id": "lib1", "kind": "private", "reviewer": "u1",
+                                                             "memories": 2}],
+                       "memories": [
+                           {"libraryId": "lib1", "key": "theme:sea:2026", "kind": "theme", "day": "2027-01-05",
+                            "title": "海边的一天", "why": "你拍过不少这类照片", "titleSource": "model", "coverId": "a1",
+                            "photos": [photo(0), photo(1), photo(2)]},
+                           {"libraryId": "lib1", "key": "person_recent:p1:2027-Q1", "kind": "person",
+                            "day": "2027-01-09", "title": "家人最近", "why": "家人最近的照片", "titleSource": "template",
+                            "coverId": "a3", "photos": [photo(3), photo(0)]}]}
+
+    def titles(self, written):
+        path = os.path.join(self.dir, "titles.json")
+        with open(path, "w", encoding="utf-8") as file:
+            json.dump(written, file, ensure_ascii=False)
+        return review.titles_by_story(path)
+
+    def test_the_page_shows_the_apps_words_and_photos(self):
+        stories, written = review.from_export(self.export)
+        titles = self.titles(written)
+        theme, person = stories
+        self.assertEqual(theme["cover"], f"nas:lib1/{1:064x}.jpg")
+        self.assertEqual(person["picks"], [f"nas:lib1/{3:064x}.jpg", f"nas:lib1/{0:064x}.jpg"])
+        self.assertEqual(review.shown_title(theme, titles), ("海边的一天", "你拍过不少这类照片", [], "model"))
+        self.assertEqual(review.shown_title(person, titles), ("家人最近", "家人最近的照片", [], "template"))
+        text = review.build_page(stories, titles, form="owner", nas=os.path.join(self.dir, "photos"))
+        for words in ("海边的一天", "家人最近的照片", "人物与宠物", review.NAS_DAYS):
+            self.assertIn(words, text)
+        self.assertNotIn(review.SIMULATED_DAYS, text)
+        versions = review.shown_versions(stories, titles)
+        for version in versions.values():
+            self.assertIn(f'data-version="{version}"', text)
+        answers = [{"form": "owner", "library": "lib1", "reviewer": "u1", "round": "",
+                    "ratings": {sid: {"ok": True, "like": 4, "version": v} for sid, v in versions.items()}}]
+        report = review.score_owner(stories, answers, versions=versions)
+        self.assertEqual((report["rated"], report["stale"]), (2, 0))
+
+    def test_a_nas_photo_needs_the_exports_photos(self):
+        stories, written = review.from_export(self.export)
+        with self.assertRaises(ValueError):
+            review.build_page(stories[:1], self.titles(written), form="owner")
+
+    def test_people_and_themes_have_a_fallback_title(self):
+        stories, _ = review.from_export(self.export)
+        self.assertEqual(review.fallback_title(stories[0]), ("主题", "3 张"))
+        self.assertEqual(review.fallback_title(stories[1]), ("人物与宠物", "2 张"))
+
+
 if __name__ == "__main__":
     unittest.main()

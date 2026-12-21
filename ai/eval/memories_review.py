@@ -11,6 +11,7 @@ strangers' photos as if they were their own.
     python -m eval.memories_review select --shown pipeline-...-shown.json --out stage6-stories.json
     python -m eval.memories_review page --stories stage6-stories.json [--titles stage6-titles.json] --out stage6.html
     python -m eval.memories_review score --stories stage6-stories.json --answers a.json b.json ...
+    python -m eval.memories_review nas --export review/review.json --stories nas-stories.json --titles nas-titles.json
 
 select picks USERS libraries by a hash of the user and DAYS days with at least
 one story in each by a hash of the day, and writes those days' stories in
@@ -45,6 +46,14 @@ its id, cover, picks and the title, subtitle and lines shown); the page stores
 and exports a rating with the version it was given for, and score recomputes
 the versions from --stories and --titles: a rating for other content is listed
 as stale and counted only in an estimate, never in the gate.
+
+People and pets and themes are reviewed on the experimental NAS (the user,
+2026-12-21; docs/architecture/photo-memories.md#第-11-步主人评审): the owners try
+them in their libraries, and tools/memoryreview exports the stories each owner
+was shown, with the title and line the app showed and the originals. nas turns
+that export into stories and titles in the formats above, so page (with --photos
+pointing at the export's photos) and score work on them unchanged and every
+answer is bound to what the owner saw.
 """
 
 import argparse
@@ -71,7 +80,7 @@ THUMB = 360
 COVER = 720
 LABELS = ("值得看", "一般", "不该推")
 REASONS = ("照片重复", "照片质量差", "内容平淡", "照片不该放在一起", "隐私或敏感", "标题或文字不对", "其他")
-KIND_NAMES = {"on_this_day": "那年今日", "event": "事件", "trip": "旅行", "person": "人物", "theme": "主题"}
+KIND_NAMES = {"on_this_day": "那年今日", "event": "事件", "trip": "旅行", "person": "人物与宠物", "theme": "主题"}
 
 
 def digest(*parts):
@@ -241,15 +250,22 @@ def story_id(story):
 
 class PhotoFiles:
     """Photo bytes by key: camroll:<user>/<id> from the user's images.zip, teamlib:P<n>/<path> from
-    teamlib/P<n>/<path> (the team library's export, memories_data.teamlib_jobs)."""
+    teamlib/P<n>/<path> (the team library's export, memories_data.teamlib_jobs), nas:<library>/<file> from
+    the photos directory of a tools/memoryreview export."""
 
-    def __init__(self, base=None):
+    def __init__(self, base=None, nas=None):
         self.base = base
+        self.nas = nas
         self.archives = {}
 
     def read(self, key):
         source, rest = key.split(":", 1)
         library, path = rest.split("/", 1)
+        if source == "nas":
+            if not self.nas:
+                raise ValueError(f"{key} is in a NAS export: pass its photos directory (--photos)")
+            with open(os.path.join(self.nas, os.path.basename(path)), "rb") as file:
+                return file.read()
         if source == "teamlib":
             with open(os.path.join(self.base or datasets.ROOT, "teamlib", library, *path.split("/")), "rb") as file:
                 return file.read()
@@ -263,6 +279,10 @@ class PhotoFiles:
 
 
 def thumbnail(files, key, edge):
+    if key.lower().endswith((".heic", ".heif")):
+        import pillow_heif  # phones' HEIC originals; a NAS export keeps them as they are
+
+        pillow_heif.register_heif_opener()
     with Image.open(io.BytesIO(files.read(key))) as opened:
         image = ImageOps.exif_transpose(opened).convert("RGB")
     image.thumbnail((edge, edge), Image.Resampling.LANCZOS)
@@ -319,6 +339,8 @@ def fallback_title(story):
     if story["kind"] == "on_this_day":
         year = int(story["key"].rsplit(":", 1)[1])
         return f"{day.year - year} 年前的今天", f"{year} 年 {day.month} 月 {day.day} 日"
+    if story["kind"] in ("person", "theme"):
+        return KIND_NAMES[story["kind"]], f"{len(story['picks'])} 张"
     when = story["key"].split(":", 1)[1][:10]
     y, m, d = when.split("-")
     return f"{int(y)} 年 {int(m)} 月 {int(d)} 日", f"{len(story['picks'])} 张"
@@ -339,7 +361,28 @@ def rating_html(form):
     <input type="text" class="note" placeholder="说一句原因（可不填）"></div>"""
 
 
-def build_page(stories, titles, base=None, form="worth", round_tag=""):
+def from_export(export):
+    """(stories, titles) from a tools/memoryreview export: the stories in memories_pipeline's shown format,
+    with nas: keys in the order the app showed the photos, and the titles in memories_generate's format, each
+    the title and line the app showed, written for that day and those photos."""
+    stories, written = [], []
+    for m in export["memories"]:
+        keys = {p["id"]: f"nas:{m['libraryId']}/{os.path.basename(p['file'])}" for p in m["photos"]}
+        picks = [keys[p["id"]] for p in m["photos"]]
+        story = {"user": m["libraryId"], "day": m["day"], "kind": m["kind"], "key": m["key"], "picks": picks,
+                 "cover": keys.get(m["coverId"], picks[0] if picks else "")}
+        stories.append(story)
+        title = {"user": story["user"], "key": story["key"], "day": story["day"], "kind": story["kind"],
+                 "key_photos": key_order(story)}
+        if m["titleSource"] == "model":
+            title["captioned"] = {"source": "model", "title": m["title"], "subtitle": m["why"], "segments": []}
+        else:
+            title.update(template_title=m["title"], template_subtitle=m["why"])
+        written.append(title)
+    return stories, {"stories": written}
+
+
+def build_page(stories, titles, base=None, form="worth", round_tag="", nas=None):
     """round_tag (e.g. "-round2") gives a later page of the same library its own answers in the browser
     and its own export file, so a member who rated an earlier page starts this one blank."""
     users = sorted({s["user"] for s in stories})
@@ -350,7 +393,7 @@ def build_page(stories, titles, base=None, form="worth", round_tag=""):
     for s in stories:
         by_day[(s["user"], s["day"])].append(s)
     order = sorted(by_day, key=lambda d: digest("order", *d))
-    files = PhotoFiles(base)
+    files = PhotoFiles(base, nas)
     cards, count = [], 0
     try:
         for n, (user, day) in enumerate(order, 1):
@@ -384,7 +427,7 @@ def build_page(stories, titles, base=None, form="worth", round_tag=""):
     return page.replace("{{STYLE}}", STYLE).replace("{{RULE}}", RULES[form]).replace("{{COUNT}}", str(count)).replace(
         "{{DAYS}}", str(len(order))).replace("{{LIBRARY}}", json.dumps(users[0] if users else "")).replace(
         "{{BODY}}", "\n".join(cards)).replace("{{ROUND}}", round_tag).replace(
-        "{{EXTRA}}", ROUND_NOTE if round_tag else "")
+        "{{EXTRA}}", ROUND_NOTE if round_tag else "").replace("{{DAYS_NOTE}}", NAS_DAYS if nas else SIMULATED_DAYS)
 
 
 RULE_TEXT = ("假设这是你自己的相册，这一天打开时看到它。值得看：会点开、愿意看完；一般：不讨厌，但不太会点开；"
@@ -393,6 +436,10 @@ OWNER_RULE = ("推得对：这个故事出现在你的相册里没有错——�
               "标题和文字说的是真的；有一处不对就选“有错”，勾出是哪类。喜欢程度：1 不想看，5 很想点开，"
               "和对不对分开打。")
 RULES = {"worth": RULE_TEXT, "owner": OWNER_RULE}
+SIMULATED_DAYS = ("每天的“推送日”是模拟的：假设你从下一年起每天打开相册，系统在那一天会推什么。所以“1 年前的今天”指的是"
+                  "推送日的一年前，不是今天的一年前；请按推送日那天看到它来判断。")
+NAS_DAYS = ("这些是你在相册里打开“试用未评审的回忆”以后，相册在这些推送日真的推给你的故事，照片、标题和下面那句说明"
+            "都和你在相册里看到的一样。请按推送日那天看到它来判断。")
 ROUND_NOTE = ("\n<p><b>这是补评页</b>：你后来传了新照片，系统多推出了下面这几个故事（或换了其中的照片）。"
               "之前评过的不用再评。</p>")
 ERRORS = ("照片重复", "照片质量差", "照片不该放在一起", "隐私或敏感", "标题或文字不对", "其他")
@@ -532,7 +579,7 @@ PAGE_OWNER = """<!doctype html>
 <main><div class="warn" id="nostore" hidden>这个窗口存不住答案（可能是聊天软件或邮件的预览）。请先把文件保存到电脑，再用 Chrome 或 Edge 打开。</div>
 <section class="intro"><h1>相册“回忆”评审</h1>
 <p>A-NAS 相册的“回忆”功能每天从你的相册里挑出一两段时光，配好照片和标题推给你。下面是它在你自己的相册上按天推出的 {{COUNT}} 个故事，请你作为相册的主人来评。</p>{{EXTRA}}
-<p class="muted">每天的“推送日”是模拟的：假设你从下一年起每天打开相册，系统在那一天会推什么。所以“1 年前的今天”指的是推送日的一年前，不是今天的一年前；请按推送日那天看到它来判断。</p>
+<p class="muted">{{DAYS_NOTE}}</p>
 <ol><li>在页面顶部填上你的名字。</li>
 <li>每个故事回答两件事：<b>推得对吗</b>（对，或有错；有错就勾出是哪类）和<b>喜欢程度</b>（1–5）。两件事分开打：一个推得没错的故事，你也可以不太喜欢。</li>
 <li>评完点顶部的“导出 JSON”，把下载下来的文件发回给发你这个页面的人。</li></ol>
@@ -623,6 +670,7 @@ def main():
     page.add_argument("--form", choices=("worth", "owner"), default="worth",
                       help="worth: the camroll dry run; owner: the formal round, owners rate their own library")
     page.add_argument("--round", default="", help="a later page's tag, e.g. -round2 (own browser storage and export name)")
+    page.add_argument("--photos", help="the photos directory of a tools/memoryreview export (nas: keys)")
     page.add_argument("--out", required=True)
     rate = sub.add_parser("score", help="labels and the gate from exported answers")
     rate.add_argument("--stories", required=True)
@@ -632,6 +680,10 @@ def main():
     rate.add_argument("--notes", help="owner form: JSON {\"note_errors\": {story: kind}, \"not_errors\": [story]}, "
                                        "read by hand from the notes")
     rate.add_argument("--out")
+    nas = sub.add_parser("nas", help="stories and titles from a tools/memoryreview export")
+    nas.add_argument("--export", required=True, help="the export's review.json")
+    nas.add_argument("--stories", required=True)
+    nas.add_argument("--titles", required=True)
     args = parser.parse_args()
     if args.command == "select":
         with open(args.shown, encoding="utf-8") as file:
@@ -650,10 +702,23 @@ def main():
         if stale:
             print(f"{len(stale)} titles were written for other photos or another day; their template titles are "
                   f"shown: {', '.join(stale[:5])}{' ...' if len(stale) > 5 else ''}")
-        text = build_page(stories, titles, form=args.form, round_tag=args.round)
+        text = build_page(stories, titles, form=args.form, round_tag=args.round, nas=args.photos)
         with open(args.out, "w", encoding="utf-8") as file:
             file.write(text)
         print(f"{len(stories)} stories, {len(text) / 2**20:.1f} MiB -> {args.out}")
+    elif args.command == "nas":
+        with open(args.export, encoding="utf-8") as file:
+            export = json.load(file)
+        stories, titles = from_export(export)
+        for path, data in ((args.stories, stories), (args.titles, titles)):
+            with open(path, "w", encoding="utf-8") as file:
+                json.dump(data, file, ensure_ascii=False, indent=1)
+        for lib in export["libraries"]:
+            kinds = collections.Counter(s["kind"] for s in stories if s["user"] == lib["id"])
+            state = f"left out, {lib['skipped']}" if lib.get("skipped") else f"{dict(kinds)} for {lib['reviewer']}"
+            print(f"{lib['kind']} {lib['id']}: {state}")
+        print(f"{len(stories)} stories -> {args.stories}, {args.titles}; one owner page per library: page --stories "
+              f"{args.stories} --titles {args.titles} --photos <export>/photos --form owner --user <library> --out ...")
     else:
         with open(args.stories, encoding="utf-8") as file:
             stories = json.load(file)

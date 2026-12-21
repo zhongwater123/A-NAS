@@ -319,9 +319,12 @@ story_preferences(id, account_id, library_id, scope ∈ {story, kind, person, th
 
 用户 2026-12-21 定：人物与宠物、主题等本分支合入、装到实验 NAS 以后在产品里评，不离线补算人脸和主题标签来模拟一年；宝宝月龄先不评。
 
-- **前提**：本分支合入上游并装到实验 NAS。导出故事要读 NAS 上的图库，需要开发账号（已在 PR #1089 里申请）。
+- **前提**：本分支合入上游并装到实验 NAS。导出要由有 root 权限的人在 NAS 上运行：管理员查看模式按设计读不到成员的回忆，开发者账号也读不到成员数据（[开发者账号](../decisions/2026-11-23-developer-ssh-accounts.md)）。
 - **谁评**：每个图库的主人评自己图库推出的故事。私有图库的试用开关只有主人能开，所以参加的人自己在本地 AI 设置里打开；人物故事只算起了名字、至少 20 张照片的人和宠物，参加的人要先在人物页给常拍的人起名字。参加名单到时再定。
-- **怎么收答案**：导出这些图库实际展示过的人物与宠物、主题故事（日期、照片、封面、标题），用离线评审页 [`memories_review.py`](../../ai/eval/memories_review.py) 出页。答案跟着实际展示的照片和标题记，照片或标题变了要重评（PR #983 的评审意见）；严格口径和前三类相同。导出脚本还没写。
+- **怎么收答案**：
+  1. 用和 NAS 上已装版本相同的提交构建 [`tools/memoryreview`](../../tools/memoryreview/main.go)，在 NAS 上以 root 运行 `memoryreview -root /srv/a-nas/data/photos -since <开始评审那天> -out <新目录>`；共享图库也要评时，加 `-shared-reviewer <评它的管理员的用户 ID>`。它把相册的数据库只读地拷一份到临时目录再读，用完删掉，不改图库；按每个图库主人在应用里看到的样子（[`ReviewMemories`](../../internal/photos/memoryreview.go)）导出试用图库的人物与宠物、主题故事：日期、照片原图、封面、标题和下面那句说明。输出目录只有 root 能读，里面是参加者的原图。
+  2. 在开发机上用离线评审页 [`memories_review.py`](../../ai/eval/memories_review.py) 的 `nas` 把导出转成故事和标题，再每个图库出一页（`page --photos <导出目录>/photos --form owner --user <图库>`），每个主人只拿到自己那页；交回的答案用 `score` 计分。
+  3. 答案跟着页面上的照片和标题记，照片或标题变了要重评（PR #983 的评审意见）；严格口径和前三类相同。
 - **要多少**：每类至少 11 个全对，或 20 个里最多错 1 个（单侧 95% Wilson 下限 ≥ 0.80）。
 - **要等多久**：产品每天只算当天，故事按真实日子攒。人物故事每 21 天最多一个，主题每 30 天最多一个，同一主题同一年的故事一年只出一次，而且都排在那年今日、出游、事件之后。主题只用往年的照片，团队图库的照片多是 2025–2026 年拍的，2027 年起 2026 年的才算往年，主题可能很久凑不够 11 个。建议攒满一个月后看数，再定要不要加图库。
 - **宝宝月龄**：选的都是孩子的照片，不收集，也不评。继续关着，家庭自己给共享图库打开试用开关才看得到；有家长愿意在自家产品里看一轮、只交回对错不交照片时再评，过了闸门 ② 才默认打开。
@@ -375,4 +378,5 @@ story_preferences(id, account_id, library_id, scope ∈ {story, kind, person, th
 - 研究：[离线实验报告](../research/photo-memories-offline-experiment.md)、[团队图库主人评审分析](../research/photo-memories-owner-review-2026-12.md)、[重要性小头](../research/photo-importance-head.md)
 - ADR：[0043 墨水屏向相册取公共屏的回忆](../adr/0043-let-the-eink-screens-read-public-memories-through-the-family-service.md)、[0011 相册服务身份](../adr/0011-run-the-photo-library-as-a-dedicated-service-identity.md)、[0016 AI 随系统内置安装](../adr/0016-ship-photo-ai-as-a-built-in-offline-capability.md)、[0028 可重建的向量索引](../adr/0028-index-vectors-in-a-rebuildable-qdrant-instance-per-owner.md)、[0034 发布与回滚（迁移带 Down，决定 1）](../adr/0034-release-as-signed-debian-packages-and-update-devices-with-sysupdate.md)
 - 决定：[AI 用空闲算力](../decisions/2026-10-13-ai-uses-idle-capacity.md)、[AI 内存余量](../decisions/2026-10-28-ai-memory-headroom.md)、[模型许可规则](../decisions/2026-10-10-model-license-rule.md)
+- 主人评审的导出：[`memoryreview.go`](../../internal/photos/memoryreview.go)、[`tools/memoryreview`](../../tools/memoryreview/main.go)
 - 离线实验代码：[`memories_pipeline.py`](../../ai/eval/memories_pipeline.py)、[`memories_controls.py`](../../ai/eval/memories_controls.py)、[`memories_titles.py`](../../ai/eval/memories_titles.py)、[`memories_synth.py`](../../ai/eval/memories_synth.py)
