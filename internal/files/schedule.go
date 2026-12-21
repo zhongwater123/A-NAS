@@ -254,7 +254,10 @@ func (s *Service) visibleSpace(ctx context.Context, actor accounts.User, spaceID
 		return accounts.Space{}, ErrForbidden
 	}
 	allowed, err := s.policy.CanAccessSpace(ctx, actor, spaceID, false)
-	if err != nil || !allowed {
+	if err != nil {
+		return accounts.Space{}, err
+	}
+	if !allowed {
 		return accounts.Space{}, ErrForbidden
 	}
 	spaces, err := s.policy.ListSpaces(ctx, actor)
