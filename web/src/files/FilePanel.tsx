@@ -158,6 +158,15 @@ export function FilePanel({
       : 0;
   const [activity, setActivity] = useState("");
   const { prepare, preparing } = useDownloadPreparation(userID);
+  const scope = JSON.stringify([userID, spaceID, parentID]);
+  const [downloadFeedback, setDownloadFeedback] = useState({
+    owner: { scope },
+    unconfirmed: false,
+    failure: undefined as { key: string; message: string } | undefined,
+  });
+  if (downloadFeedback.owner.scope !== scope) {
+    setDownloadFeedback({ owner: { scope }, unconfirmed: false, failure: undefined });
+  }
   const [creatingDirectory, setCreatingDirectory] = useState(false);
   const [renaming, setRenaming] = useState<FileEntry>();
   // Why the last save in the rename dialog failed.
@@ -393,9 +402,20 @@ export function FilePanel({
   // Downloads go through the transfer center, which follows their progress;
   // a folder or several items arrive as one ZIP archive.
   const download = (targets: FileEntry[]) => {
-    void prepare(targets.map((entry) => entry.id))
+    const entryIDs = targets.map((entry) => entry.id);
+    const key = JSON.stringify(entryIDs);
+    const owner = downloadFeedback.owner;
+    // A later response cannot resolve an earlier unconfirmed request.
+    const updateFeedback = (unconfirmed: boolean, message?: string) =>
+      setDownloadFeedback((current) => {
+        if (current.owner !== owner) return current;
+        if (unconfirmed) return current.unconfirmed ? current : { ...current, unconfirmed: true };
+        if (message) return { ...current, failure: { key, message } };
+        return current.failure?.key === key ? { ...current, failure: undefined } : current;
+      });
+    void prepare(entryIDs)
       ?.then((transfer) => {
-        if (transfer) setError("");
+        if (transfer) updateFeedback(false);
       })
       .catch((caught) => {
         const unknown =
@@ -404,7 +424,7 @@ export function FilePanel({
             caught.status === 408 ||
             caught.status >= 500 ||
             caught.code === "malformed_response");
-        setError(unknown ? "无法确认下载是否已准备好。请先在传输中心查看，再决定是否重试。" : messageOf(caught));
+        updateFeedback(unknown, unknown ? undefined : messageOf(caught));
       });
   };
   const openVersions = (file?: FileEntry) => {
@@ -812,6 +832,18 @@ export function FilePanel({
           <div className={`${styles.statusBanner} ${styles.error}`}>
             <CircleAlert />
             {error}
+          </div>
+        )}
+        {downloadFeedback.unconfirmed && (
+          <div className={`${styles.statusBanner} ${styles.error}`} role="alert">
+            <CircleAlert />
+            无法确认下载是否已准备好。请先在传输中心查看，再决定是否重试。
+          </div>
+        )}
+        {downloadFeedback.failure && (
+          <div className={`${styles.statusBanner} ${styles.error}`} role="alert">
+            <CircleAlert />
+            {downloadFeedback.failure.message}
           </div>
         )}
         {readError && (
