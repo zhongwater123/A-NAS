@@ -76,8 +76,11 @@ func NewWithOptions(api http.Handler, options Options) (http.Handler, error) {
 // stay on the device: Markdown from the assistant must not make the browser
 // fetch an outside address (ADR 0024). Frames load only the desktop's own
 // pages: a shared page in 共享工作区 cannot navigate its sandboxed frame
-// outside (ADR 0040).
-const desktopPolicy = "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; " +
+// outside (ADR 0040). Scripts are the desktop's own; 'wasm-unsafe-eval'
+// lets them compile WebAssembly, which 剪辑中心 reads videos' metadata with
+// in the browser (mediainfo.js, #772), and
+// lets no script evaluate strings: eval and new Function stay blocked.
+const desktopPolicy = "default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self' 'unsafe-inline'; " +
 	"img-src 'self' data: blob:; media-src 'self' blob:; connect-src 'self' data: blob:; " +
 	"frame-src 'self'; object-src 'none'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'"
 

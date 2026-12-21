@@ -118,6 +118,19 @@ func TestHandlerKeepsOtherOriginsFromFramingTheDesktop(t *testing.T) {
 			}
 		}
 	}
+	// The desktop's scripts are its own files; WebAssembly may be compiled
+	// (剪辑中心's mediainfo.js), strings may never be run as scripts.
+	recorder := httptest.NewRecorder()
+	handler.ServeHTTP(recorder, httptest.NewRequest(http.MethodGet, "/", nil))
+	var scripts string
+	for _, directive := range strings.Split(recorder.Header().Get("Content-Security-Policy"), ";") {
+		if name, sources, _ := strings.Cut(strings.TrimSpace(directive), " "); name == "script-src" {
+			scripts = sources
+		}
+	}
+	if scripts != "'self' 'wasm-unsafe-eval'" {
+		t.Errorf("script-src = %q, want 'self' 'wasm-unsafe-eval' and nothing more", scripts)
+	}
 	// File previews, such as PDFs, are framed by the desktop itself.
 	for _, path := range []string{"/api/v1/missing", "/healthz"} {
 		recorder := httptest.NewRecorder()
