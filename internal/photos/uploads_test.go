@@ -13,6 +13,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/zhongwater123/A-NAS/internal/clocktest"
 	"github.com/zhongwater123/A-NAS/internal/photos"
 )
 
@@ -203,6 +204,79 @@ func TestResumableUploadReusesTheSameBytesOnlyWhenAsked(t *testing.T) {
 	other := sendUpload(t, service, alice, photos.UploadRequest{LibraryID: shared.ID, Name: "again.png", Reuse: true}, content, 1<<20)
 	if other.Reused || other.AssetID == existing.ID {
 		t.Fatalf("another library reused %+v", other)
+	}
+}
+
+// A photo the library had before modification times were kept is found by
+// its file once a reusing upload of the same file met it, so the next
+// project does not send it again (#719 review); only under its own name.
+func TestAReusedUploadLeavesItsFileKeyOnTheAsset(t *testing.T) {
+	service, _, _ := newService(t)
+	ctx := t.Context()
+	private, _ := libraries(t, service, alice)
+	content := pngBytes(t, 0x43)
+	existing := importPhoto(t, service, alice, private.ID, "", "same.png", content)
+	key := photos.FileKey{Name: "same.png", Size: int64(len(content)), ModifiedMS: modified}
+	if matches, err := service.MatchAssets(ctx, alice, private.ID, []photos.FileKey{key}); err != nil || matches[0] != "" {
+		t.Fatalf("before = %q, %v", matches, err)
+	}
+	renamed := sendUpload(t, service, alice, photos.UploadRequest{LibraryID: private.ID, Name: "other.png", ModifiedMS: modified + 1, Reuse: true}, content, 1<<20)
+	if !renamed.Reused || renamed.AssetID != existing.ID {
+		t.Fatalf("reuse under another name = %+v", renamed)
+	}
+	other := photos.FileKey{Name: "other.png", Size: key.Size, ModifiedMS: modified + 1}
+	if matches, err := service.MatchAssets(ctx, alice, private.ID, []photos.FileKey{other}); err != nil || matches[0] != "" {
+		t.Fatalf("another name matched = %q, %v", matches, err)
+	}
+	reused := sendUpload(t, service, alice, photos.UploadRequest{LibraryID: private.ID, Name: "same.png", ModifiedMS: modified, Reuse: true}, content, 1<<20)
+	if !reused.Reused || reused.AssetID != existing.ID {
+		t.Fatalf("reuse = %+v", reused)
+	}
+	if matches, err := service.MatchAssets(ctx, alice, private.ID, []photos.FileKey{key}); err != nil || matches[0] != existing.ID {
+		t.Fatalf("after = %q, %v, want %s", matches, err, existing.ID)
+	}
+}
+
+// A file sent whole again reclaims what an earlier upload of it left
+// behind, as a page reloaded midway leaves it; an upload still moving, and
+// one of another file, stay (#719 review).
+func TestAFileSentWholeReclaimsItsAbandonedUploads(t *testing.T) {
+	ctx := context.Background()
+	service, clock, root := newService(t)
+	private, _ := libraries(t, service, alice)
+	content := pngBytes(t, 0x44)
+	request := photos.UploadRequest{LibraryID: private.ID, Name: "again.png", ModifiedMS: modified, Size: int64(len(content))}
+	begin := func(r photos.UploadRequest) string {
+		t.Helper()
+		id, err := service.BeginUpload(ctx, alice, r)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := service.WriteUpload(ctx, alice, id, 0, bytes.NewReader(content[:10])); err != nil {
+			t.Fatal(err)
+		}
+		return id
+	}
+	left := begin(request)
+	other := request
+	other.Name = "other.png"
+	another := begin(other)
+	clock.Advance(3 * time.Minute)
+	// A part arrived for it just now: someone is still sending it.
+	moving := begin(request)
+	if status := sendUpload(t, service, alice, request, content, 1<<20); status.State != photos.UploadDone {
+		t.Fatalf("sent whole = %+v", status)
+	}
+	if _, err := service.UploadStatus(ctx, alice, left); !errors.Is(err, photos.ErrNotFound) {
+		t.Fatalf("the upload left behind = %v, want not found", err)
+	}
+	if _, err := os.Stat(filepath.Join(root, "uploads", left+".part")); !os.IsNotExist(err) {
+		t.Fatalf("its part = %v, want removed", err)
+	}
+	for _, id := range []string{another, moving} {
+		if status, err := service.UploadStatus(ctx, alice, id); err != nil || status.State != photos.UploadReceiving {
+			t.Fatalf("upload %s = %+v, %v; want still receiving", id, status, err)
+		}
 	}
 }
 
@@ -714,5 +788,154 @@ func TestALivePhotoMOVUploadIsRecordedWithItsPairing(t *testing.T) {
 	page, err := service.Timeline(ctx, alice, private.ID, "", 100)
 	if err != nil || len(page.Assets) != 1 || page.Assets[0].ID != still.ID {
 		t.Fatalf("timeline = %+v, %v", page, err)
+	}
+}
+
+func TestAVenusUploadReceiptSurvivesBeforeTheWorkAttachesIt(t *testing.T) {
+	defer photos.SetMaxUploadResults(1)()
+	ctx := t.Context()
+	service, decoder, root := videoService(t, motionProbe())
+	private, _ := libraries(t, service, alice)
+	original := movieBytes()
+	const project = "project:resume"
+	originalFile := photos.FileKey{Name: "trip.mov", Size: int64(len(original)), ModifiedMS: 1200}
+	upload := sendUpload(t, service, alice, photos.UploadRequest{
+		LibraryID: private.ID, Name: originalFile.Name, ModifiedMS: originalFile.ModifiedMS, VenusProjectID: project, Reuse: true,
+	}, original, 1<<20)
+	if upload.State != photos.UploadDone || upload.AssetID == "" {
+		t.Fatalf("uploaded: %+v", upload)
+	}
+	sendUpload(t, service, alice, photos.UploadRequest{LibraryID: private.ID, Name: "later.mov"}, original, 1<<20)
+	if _, err := service.UploadStatus(ctx, alice, upload.ID); !errors.Is(err, photos.ErrNotFound) {
+		t.Fatalf("ordinary upload status was not pruned: %v", err)
+	}
+
+	if err := service.Close(); err != nil {
+		t.Fatal(err)
+	}
+	service, err := photos.Open(root, photos.Options{Media: decoder, DisableCapacityReserve: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if err := service.Close(); err != nil {
+			t.Error(err)
+		}
+	})
+	owner := granting(alice)
+	for _, scope := range []string{project, "project:other"} {
+		grant, err := service.RegisterGrant(ctx, owner, scope, []string{upload.AssetID})
+		if err != nil {
+			t.Fatal(err)
+		}
+		receipt, err := service.LookupGrantedTransfer(ctx, owner, grant.ID, upload.AssetID, originalFile)
+		if err != nil || receipt == nil || (receipt.Bytes != nil) != (scope == project) {
+			t.Fatalf("receipt for %s after restart: %+v %v", scope, receipt, err)
+		}
+		if receipt.Bytes != nil && *receipt.Bytes != int64(len(original)) {
+			t.Fatalf("received %d bytes, want %d", *receipt.Bytes, len(original))
+		}
+	}
+}
+
+func TestAVenusReceiptStopsCountingAtItsRetentionCutoffBeforeCleanup(t *testing.T) {
+	ctx := t.Context()
+	start := time.Now().UTC().Truncate(time.Second).Add(24 * time.Hour)
+	clock := clocktest.New(start)
+	root := filepath.Join(t.TempDir(), "photos")
+	service, err := photos.Open(root, photos.Options{Media: &videoDecoder{probe: motionProbe()}, DisableCapacityReserve: true, Now: clock.Now})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = service.Close() })
+	private, _ := libraries(t, service, alice)
+	original := movieBytes()
+	const project = "project:retention"
+	file := photos.FileKey{Name: "late.mov", Size: int64(len(original)), ModifiedMS: modified}
+	upload := sendUpload(t, service, alice, photos.UploadRequest{
+		LibraryID: private.ID, Name: file.Name, ModifiedMS: file.ModifiedMS, VenusProjectID: project,
+	}, original, 1<<20)
+	owner := granting(alice)
+	grant, err := service.RegisterGrant(ctx, owner, project, []string{upload.AssetID})
+	if err != nil {
+		t.Fatal(err)
+	}
+	const retention = 30 * 24 * time.Hour
+	clock.Advance(retention)
+	atCutoff, err := service.LookupGrantedTransfer(ctx, owner, grant.ID, upload.AssetID, file)
+	if err != nil || atCutoff == nil || atCutoff.Bytes == nil || atCutoff.ReceiptID != upload.ID {
+		t.Fatalf("receipt on the inclusive cutoff: %+v, %v", atCutoff, err)
+	}
+	clock.Advance(time.Nanosecond)
+	expired, err := service.LookupGrantedTransfer(ctx, owner, grant.ID, upload.AssetID, file)
+	if err != nil || expired == nil || expired.Bytes != nil || expired.ReceiptID != "" ||
+		expired.CoverageFrom == nil || !expired.CoverageFrom.Equal(start.Add(time.Nanosecond)) {
+		t.Fatalf("expired receipt before cleanup: %+v, %v", expired, err)
+	}
+	var stillStored int
+	if err := catalog(t, root).QueryRow("SELECT COUNT(*) FROM venus_upload_receipts WHERE id = ?", upload.ID).Scan(&stillStored); err != nil || stillStored != 1 {
+		t.Fatalf("physical receipt without cleanup: %d, %v", stillStored, err)
+	}
+}
+
+// A work's receipts go with its revoked grant and with its member; a work
+// already revoked records none, and a scope that is no work records none.
+func TestVenusUploadReceiptsFollowTheirGrantAndMember(t *testing.T) {
+	ctx := t.Context()
+	service, _, root := videoService(t, motionProbe())
+	private, _ := libraries(t, service, alice)
+	db := catalog(t, root)
+	receipts := func() int {
+		t.Helper()
+		var n int
+		if err := db.QueryRow("SELECT COUNT(*) FROM venus_upload_receipts").Scan(&n); err != nil {
+			t.Fatal(err)
+		}
+		return n
+	}
+	upload := func(name, project string) photos.UploadStatus {
+		t.Helper()
+		status := sendUpload(t, service, alice, photos.UploadRequest{LibraryID: private.ID, Name: name, ModifiedMS: modified, VenusProjectID: project}, movieBytes(), 1<<20)
+		if status.State != photos.UploadDone {
+			t.Fatalf("upload %s = %+v", name, status)
+		}
+		return status
+	}
+
+	upload("plain.mov", "")
+	upload("other.mov", "album:1")
+	upload("long.mov", "project:"+string(bytes.Repeat([]byte("x"), 128)))
+	if n := receipts(); n != 0 {
+		t.Fatalf("receipts without a work = %d", n)
+	}
+
+	revoked := upload("revoked.mov", "project:revoked")
+	if n := receipts(); n != 1 {
+		t.Fatalf("receipts of a work = %d", n)
+	}
+	grant, err := service.RegisterGrant(ctx, granting(alice), "project:revoked", []string{revoked.AssetID})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := service.RevokeGrant(ctx, grant.ID); err != nil {
+		t.Fatal(err)
+	}
+	if n := receipts(); n != 0 {
+		t.Fatalf("receipts after the work's grant was revoked = %d", n)
+	}
+	upload("again.mov", "project:revoked")
+	if n := receipts(); n != 0 {
+		t.Fatalf("a revoked work recorded a receipt: %d", n)
+	}
+
+	upload("mine.mov", "project:member")
+	if n := receipts(); n != 1 {
+		t.Fatalf("receipts before the member left = %d", n)
+	}
+	if _, err := service.RemoveAccount(ctx, photos.AccountRemoval{UserID: alice.UserID}); err != nil {
+		t.Fatal(err)
+	}
+	if n := receipts(); n != 0 {
+		t.Fatalf("receipts after the member left = %d", n)
 	}
 }
