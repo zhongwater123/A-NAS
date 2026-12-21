@@ -119,10 +119,48 @@ describe("searching all spaces", () => {
     await user.type(screen.getByLabelText("搜索所有空间"), "了");
     expect(await screen.findByText("搜索词需要 1 到 100 个字")).toBeTruthy();
 
+    server.use(
+      http.get("/api/v1/files/search", ({ response }) =>
+        response(429).json(apiError("search_busy", "too many searches at once")),
+      ),
+    );
+    await user.type(screen.getByLabelText("搜索所有空间"), "吗");
+    expect(await screen.findByText("同时进行的搜索太多，请稍后再试")).toBeTruthy();
+
     // Turning the scope off goes back to filtering the open folder.
     await user.click(screen.getByRole("button", { name: "所有空间" }));
     expect(screen.queryByRole("list", { name: "搜索结果" })).toBeNull();
     expect(screen.getByLabelText("搜索当前目录")).toBeTruthy();
+  });
+
+  it("asks again when the member refreshes the results", async () => {
+    // The search runs before the report arrives, as after an upload, a
+    // change over SMB or the index catching up.
+    let arrived = false;
+    const searched: string[] = [];
+    serve({
+      spaces: [ownSpace, sharedSpace],
+      entries: [notes],
+      found: (q) => {
+        searched.push(q);
+        return arrived ? [{ ...report, folders: [] }] : [];
+      },
+    });
+    const user = userEvent.setup();
+    renderFiles();
+    await screen.findByRole("row", { name: /笔记\.txt/ });
+    await user.click(screen.getByRole("button", { name: "所有空间" }));
+    await user.type(screen.getByLabelText("搜索所有空间"), "体检");
+    // The search for the whole query has been answered, not a keystroke's.
+    await waitFor(() => {
+      expect(searched.at(-1)).toBe("体检");
+      expect(screen.getByText("没有找到“体检”").closest("[aria-busy]")?.getAttribute("aria-busy")).toBe("false");
+    });
+
+    arrived = true;
+    await user.click(screen.getByRole("button", { name: "刷新文件列表" }));
+    const results = await screen.findByRole("list", { name: "搜索结果" });
+    expect(within(results).getByRole("button", { name: /2024体检报告\.pdf/ })).toBeTruthy();
   });
 
   it("folds width, says what it left out and opens a folder that matched", async () => {

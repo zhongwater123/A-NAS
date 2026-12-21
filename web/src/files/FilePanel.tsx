@@ -150,6 +150,8 @@ export function FilePanel({
   const revealing = useRef<{ id: string }>(undefined);
   // arrivingID is the File Search match to select when its folder opens.
   const [arrivingID, setArrivingID] = useState("");
+  // Refresh asks File Search again while its results stand in for the folder.
+  const [searchRevision, setSearchRevision] = useState(0);
   const [view, setView] = useState<FileView>("list");
   const [viewMenuOpen, setViewMenuOpen] = useState(false);
   // Shift keeps the last-clicked anchor even if a modifier click deselected it.
@@ -444,6 +446,7 @@ export function FilePanel({
     return space ? spaceLabel(space, ownerName(space)) : "空间";
   };
   const refreshAll = () => {
+    if (searchingAll) setSearchRevision((value) => value + 1);
     if (!spaceID) void loadSpaces();
     else reload();
     void refreshVolume();
@@ -967,7 +970,13 @@ export function FilePanel({
         )}
 
         {searchingAll ? (
-          <FileSearchResults userID={userID} query={query} spaceName={spaceName} onOpen={openMatch} />
+          <FileSearchResults
+            userID={userID}
+            query={query}
+            revision={searchRevision}
+            spaceName={spaceName}
+            onOpen={openMatch}
+          />
         ) : (
           <FileList
             view={view}

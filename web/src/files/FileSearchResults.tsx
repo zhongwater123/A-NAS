@@ -32,11 +32,15 @@ const typingPause = 250;
 export function FileSearchResults({
   userID,
   query,
+  revision,
   spaceName,
   onOpen,
 }: {
   userID: string;
   query: string;
+  // revision goes up when the member refreshes: the search is asked again,
+  // and the results shown stay until the new ones arrive.
+  revision: number;
   // spaceName names a space as the file manager does.
   spaceName: (spaceID: string) => string;
   onOpen: (match: FileSearchMatch) => void;
@@ -44,7 +48,7 @@ export function FileSearchResults({
   const settled = useDebounced(query.trim(), typingPause);
   const search = useQuery(
     {
-      queryKey: ["file-search", userID, settled],
+      queryKey: ["file-search", userID, settled, revision],
       queryFn: ({ signal }) => searchFiles(settled, signal),
       enabled: settled !== "",
       placeholderData: keepPreviousData,
@@ -100,12 +104,13 @@ export function FileSearchResults({
   );
 }
 
-// failure says why a search failed; the server refuses only a query that is
-// empty or longer than 100 characters.
+// failure says why a search failed; the server refuses a query that is
+// empty or longer than 100 characters, and a member's searches past the few
+// it runs or keeps waiting at once.
 function failure(error: unknown): string {
-  return error instanceof APIError && error.code === "validation_failed"
-    ? "搜索词需要 1 到 100 个字"
-    : messageOf(error);
+  if (error instanceof APIError && error.code === "validation_failed") return "搜索词需要 1 到 100 个字";
+  if (error instanceof APIError && error.code === "search_busy") return "同时进行的搜索太多，请稍后再试";
+  return messageOf(error);
 }
 
 // place is where a match is: its space, then the folders down to it.
