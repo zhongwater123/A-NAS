@@ -12,6 +12,9 @@ import {
 import { coverURL, streamURL, type Track } from "./api";
 import { artistLine, shuffled, unknownAlbum } from "./library";
 
+// The browser exposes one MediaSession for all mounted players.
+let mediaSessionOwner: object | undefined;
+
 export type Repeat = "off" | "all" | "one";
 
 interface QueueState {
@@ -626,55 +629,67 @@ export function usePlayer({ storageKey, tracks, ready, onPlayed, onError }: Opti
   );
 
   // Media keys, headset buttons and the system media panel.
+  const mediaOwner = useRef<object>(null);
+  const onMediaAction = useEffectEvent((action: MediaSessionAction, details: MediaSessionActionDetails) => {
+    if (action === "play") resume();
+    if (action === "pause") pause();
+    if (action === "nexttrack") next();
+    if (action === "previoustrack") previous();
+    if (action === "seekto" && details.seekTime !== undefined) seek(details.seekTime);
+  });
   useEffect(() => {
     const session = navigator.mediaSession;
     if (!session) return;
-    const handlers: Array<[MediaSessionAction, MediaSessionActionHandler]> = [
-      ["play", resume],
-      ["pause", pause],
-      ["nexttrack", () => next()],
-      ["previoustrack", () => previous()],
-      [
-        "seekto",
-        (details) => {
-          if (details.seekTime !== undefined) seek(details.seekTime);
-        },
-      ],
-    ];
-    for (const [action, handler] of handlers) {
+    const owner = {};
+    mediaSessionOwner = owner;
+    mediaOwner.current = owner;
+    const actions = ["play", "pause", "nexttrack", "previoustrack", "seekto"] as const;
+    for (const action of actions) {
       try {
-        session.setActionHandler(action, handler);
+        session.setActionHandler(action, (details) => {
+          if (mediaSessionOwner === owner) onMediaAction(action, details);
+        });
       } catch {
         /* unsupported action */
       }
     }
     return () => {
-      for (const [action] of handlers) {
+      if (mediaSessionOwner !== owner) return;
+      mediaSessionOwner = undefined;
+      for (const action of actions) {
         try {
           session.setActionHandler(action, null);
         } catch {
           /* unsupported action */
         }
       }
+      clearMediaTrack(session);
     };
-  }, [next, previous, seek, resume, pause]);
+  }, []);
   useEffect(() => {
     const session = navigator.mediaSession;
-    if (!session || typeof MediaMetadata === "undefined") return;
-    session.metadata = current
-      ? new MediaMetadata({
-          title: current.title,
-          artist: artistLine(current),
-          album: current.album || unknownAlbum,
-          artwork: current.coverId
-            ? [{ src: coverURL(current.coverId, "large"), sizes: "720x720", type: "image/jpeg" }]
-            : [],
-        })
-      : null;
+    if (!session || !mediaOwner.current || mediaSessionOwner !== mediaOwner.current) return;
+    try {
+      session.metadata =
+        current && typeof MediaMetadata !== "undefined"
+          ? new MediaMetadata({
+              title: current.title,
+              artist: artistLine(current),
+              album: current.album || unknownAlbum,
+              artwork: current.coverId
+                ? [{ src: coverURL(current.coverId, "large"), sizes: "720x720", type: "image/jpeg" }]
+                : [],
+            })
+          : null;
+    } catch {
+      /* optional browser integration */
+    }
   }, [current]);
   useEffect(() => {
-    if (navigator.mediaSession)
-      navigator.mediaSession.playbackState = playing ? "playing" : current ? "paused" : "none";
+    const session = navigator.mediaSession;
+    if (session && mediaOwner.current && mediaSessionOwner === mediaOwner.current) {
+      setMediaPlaybackState(session, playing ? "playing" : current ? "paused" : "none");
+    }
   }, [playing, current]);
 
   return {
@@ -705,4 +720,21 @@ export function usePlayer({ storageKey, tracks, ready, onPlayed, onError }: Opti
     toggleShuffle,
     cycleRepeat,
   };
+}
+
+function setMediaPlaybackState(session: MediaSession, state: MediaSessionPlaybackState) {
+  try {
+    session.playbackState = state;
+  } catch {
+    /* optional browser integration */
+  }
+}
+
+function clearMediaTrack(session: MediaSession) {
+  try {
+    session.metadata = null;
+  } catch {
+    /* optional browser integration */
+  }
+  setMediaPlaybackState(session, "none");
 }
