@@ -44,9 +44,8 @@ export function uploadFailureText(failure: UploadFailed): string {
       return messages.noLibrary;
     case "canceled":
       return messages.uploadCanceled;
-    case "failed":
-      return failure.message || messages.uploadFailed;
     default:
-      return failure.message;
+      // An Error with no message (#1273 review) says what failed in general.
+      return failure.message || messages.uploadFailed;
   }
 }

@@ -310,6 +310,10 @@
                 "message": "videocut/app/ does not use videocut/ui/ or videocut/screens/: send an announcement (app/shell/announce.ts)."
               },
               {
+                "regex": "^\\.\\./\\.\\./[A-Z][^/]*$",
+                "message": "videocut/app/ does not use the window's own components at the root of videocut/: they are the View's."
+              },
+              {
                 "regex": "^(\\.\\.?/)+(videocut/)?api(/.*)?$",
                 "allowTypeImports": true,
                 "message": "videocut/app/ takes only types from an api/ folder: requests are videocut/model/'s."
@@ -414,6 +418,10 @@
               {
                 "regex": "^\\.\\./(ui|app|screens)(/|$)",
                 "message": "videocut/model/ answers and updates data, and does not reach videocut/app/, ui/ or screens/."
+              },
+              {
+                "regex": "^\\.\\./[A-Z][^/]*$",
+                "message": "videocut/model/ does not reach the window's own components at the root of videocut/: they are the View's."
               }
             ]
           }
@@ -436,6 +444,10 @@
               {
                 "regex": "^(\\.\\./)+(app|model)(/|$)",
                 "message": "videocut/ui/ is used by the View and does not use videocut/app/ or videocut/model/."
+              },
+              {
+                "regex": "^(\\.\\./)+[A-Z][^/]*$",
+                "message": "videocut/ui/ is used by the View and does not use the window's own components at the root of videocut/."
               }
             ]
           }
@@ -459,6 +471,10 @@
               {
                 "regex": "^\\.\\./(app|model)(/|$)",
                 "message": "videocut/ui/ is used by the View and does not use videocut/app/ or videocut/model/."
+              },
+              {
+                "regex": "^(\\.\\./)+[A-Z][^/]*$",
+                "message": "videocut/ui/ is used by the View and does not use the window's own components at the root of videocut/."
               }
             ]
           }
@@ -556,6 +572,10 @@
               {
                 "regex": "^\\.\\./\\.\\./(ui|screens)(/|$)",
                 "message": "videocut/app/ does not use videocut/ui/ or videocut/screens/, in its tests either."
+              },
+              {
+                "regex": "^\\.\\./\\.\\./[A-Z][^/]*$",
+                "message": "videocut/app/ does not use the window's own components at the root of videocut/, in its tests either."
               }
             ]
           }

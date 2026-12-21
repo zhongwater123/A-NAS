@@ -21,9 +21,15 @@ import {
   updateSelection,
   updateSettings,
 } from "../api/client";
+import { photoAlbum } from "./album";
 import { localImport } from "./localImport";
 import { venusUpload } from "./venusUpload";
 import { keys, putWork, type SelectionChange, selected, selectionKey } from "./works";
+
+// The desktop's Venus upload goes to the member's photo library (#780). Set
+// here, where the upload is started (uploadAfter, resumeWithFiles), so that
+// whatever starts it has it, whatever else is imported (#1273 review).
+venusUpload.setAlbum(photoAlbum);
 
 /** The songs, aspects and styles a film can take (M4). */
 export const catalogQuery = () =>

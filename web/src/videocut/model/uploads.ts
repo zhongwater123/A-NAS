@@ -3,11 +3,8 @@
 // through (src/transfers/store.ts). app/ subscribes with
 // useSyncExternalStore; nothing here is React.
 import { transferStore } from "../../transfers/store";
-import { heldUpload, photoAlbum, type UploadHold } from "./album";
+import { heldUpload, type UploadHold } from "./album";
 import { type UploadFailure, venusUpload } from "./venusUpload";
-
-// The desktop's Venus upload goes to the member's photo library (#780).
-venusUpload.setAlbum(photoAlbum);
 
 /** Both stores an upload's progress and stall are read from. */
 export function subscribeUploads(listener: () => void) {

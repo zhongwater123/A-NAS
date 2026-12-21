@@ -238,6 +238,8 @@ app/
 
 `ui/messages/` 比 `ui/` 深一层，所以 `ui/**` 的 `app/`、`model/` 写成 `^(\.\./)+(app|model)(/|$)`：站点没有 `src/app/`、`src/model/`，不会误拦。
 
+根上的 View（`Announcer`、`VenusProviders`、`UploadStallBanner`、`VideoCutNotices`、`VideoCutPanel`）也不许下面三层引用（#1273 评审）：按深度，`app/**` 与它的测试禁 `^\.\./\.\./[A-Z][^/]*$`，`model/**` 禁 `^\.\./[A-Z][^/]*$`，`ui/**` 与 `ui/errors.ts` 禁 `^(\.\./)+[A-Z][^/]*$`。根上的组件都以大写字母开头，这几层往上一级或两级没有别的大写文件可引用，所以按首字母认；`ui/messages/` 若要用 `ui/` 的组件会被误拦，文案文件不用组件，暂不分开写。
+
 测试文件照旧在这些范围里，各去掉测试必需的那几条，写成排在后面的 override：
 
 - `screens/**/*.test.tsx`：多放行 `model/`（`vi.mock` 替身、读查询键）与 `@tanstack/react-query`（组件测试自己建 `QueryClient`、包 `QueryClientProvider`；起草时漏了这一条），接口文件夹仍只取类型，#690 的规则不放宽。

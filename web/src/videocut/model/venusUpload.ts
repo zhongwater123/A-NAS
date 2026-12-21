@@ -27,10 +27,11 @@ const TRY_AGAIN = 5_000;
 // The transfer center's name for Venus's uploads (#780), in the View's
 // words: the window sets it as it mounts (app/'s useUploadLabel), before any
 // upload, which only a window starts (docs/specs/videocut-web-layers.md, D1).
-let label = "";
+// Unset, a batch is named by where it goes, as any (#1273 review).
+let label: string | undefined;
 /** Names Venus's batches in the transfer center from now on. */
 export function setUploadLabel(text: string) {
-  label = text;
+  label = text || undefined;
 }
 /** The name Venus's batches take in the transfer center. */
 export const uploadLabel = () => label;
