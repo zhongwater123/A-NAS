@@ -543,3 +543,204 @@ describe("canceling a file manager upload", () => {
     }
   });
 });
+it("issues one cancellation while a server-only download receipt is pending", async () => {
+  const active = transfer({ id: "download-server-only", name: "资料.zip", state: "running", finishedAt: undefined });
+  let listed = active;
+  const canceled = transfer({ ...active, state: "canceled", finishedAt: new Date().toISOString() });
+  const held = gate();
+  let requests = 0;
+  server.use(...transfersHandlers(() => [listed]).handlers);
+  server.use(
+    http.post("/api/v1/transfers/{transferId}/cancel", async ({ params, response }) => {
+      expect(params.transferId).toBe(active.id);
+      requests++;
+      await held.wait;
+      listed = canceled;
+      return response(200).json(canceled);
+    }),
+  );
+  transferStore.attach("user:alice");
+  render(<TransferCenter onOpenFiles={() => undefined} onOpenLocation={() => undefined} />);
+  const user = userEvent.setup();
+  const row = await screen.findByRole("article", { name: "下载 资料.zip" });
+  const button = within(row).getByRole("button", { name: "取消" });
+  try {
+    await user.click(button);
+    await waitFor(() => expect(requests).toBe(1));
+    await user.click(button);
+    held.open();
+    await waitFor(() => expect(screen.queryByRole("article", { name: "下载 资料.zip" })).not.toBeInTheDocument());
+    expect(requests).toBe(1);
+  } finally {
+    held.open();
+  }
+});
+
+it.each([true, false])("keeps an ambiguous download cancellation read-only (applied: %s)", async (applied) => {
+  const active = transfer({ id: "download-unconfirmed", name: "备份.zip", state: "running", finishedAt: undefined });
+  const canceled = transfer({ ...active, state: "canceled", finishedAt: new Date().toISOString() });
+  let posts = 0;
+  let detailReads = 0;
+  let listed = active;
+  server.use(...transfersHandlers(() => [listed]).handlers);
+  server.use(
+    http.post("/api/v1/transfers/{transferId}/cancel", () => {
+      posts++;
+      return HttpResponse.json({ error: { code: "unknown", message: "无法确认" } }, { status: 503 });
+    }),
+    http.get("/api/v1/transfers/{transferId}", ({ params, response }) => {
+      expect(params.transferId).toBe(active.id);
+      detailReads++;
+      if (detailReads === 1)
+        return HttpResponse.json({ error: { code: "unknown", message: "查询失败" } }, { status: 503 });
+      if (applied) listed = canceled;
+      return response(200).json(listed);
+    }),
+  );
+  transferStore.attach("user:alice");
+  render(<TransferCenter onOpenFiles={() => undefined} onOpenLocation={() => undefined} />);
+  const user = userEvent.setup();
+  const row = await screen.findByRole("article", { name: "下载 备份.zip" });
+  await user.click(within(row).getByRole("button", { name: "取消" }));
+  const check = () => within(row).findByRole("button", { name: "查询取消结果" });
+  expect(await check()).toBeInTheDocument();
+  expect(within(row).queryByRole("button", { name: "取消" })).toBeNull();
+  expect(detailReads).toBe(0);
+  await user.click(await check());
+  expect(await check()).toBeInTheDocument();
+  await user.click(await check());
+  await waitFor(() => expect(detailReads).toBe(2));
+  if (applied) {
+    await waitFor(() => expect(screen.queryByRole("article", { name: "下载 备份.zip" })).not.toBeInTheDocument());
+  } else {
+    expect(await check()).toBeInTheDocument();
+  }
+  expect(posts).toBe(1);
+});
+
+it.each([false, true])(
+  "uses actual completed receipt only for its original account (switch: %s)",
+  async (switchAccount) => {
+    const first = transfer({ id: "download-completed", name: "文档.zip", state: "running", finishedAt: undefined });
+    const later = transfer({ ...first, name: "另一个文档.zip", state: "running", finishedAt: undefined });
+    const completed = transfer({ ...first, state: "completed", finishedAt: new Date().toISOString() });
+    let listed = first;
+    let posts = 0;
+    const held = gate();
+    server.use(...transfersHandlers(() => [listed]).handlers);
+    server.use(
+      http.post("/api/v1/transfers/{transferId}/cancel", async ({ response }) => {
+        posts++;
+        await held.wait;
+        if (!switchAccount) listed = completed;
+        return response(200).json(completed);
+      }),
+    );
+    transferStore.attach("user:alice");
+    render(<TransferCenter onOpenFiles={() => undefined} onOpenLocation={() => undefined} />);
+    const user = userEvent.setup();
+    const row = await screen.findByRole("article", { name: "下载 文档.zip" });
+    try {
+      await user.click(within(row).getByRole("button", { name: "取消" }));
+      await waitFor(() => expect(posts).toBe(1));
+      if (switchAccount) {
+        listed = later;
+        act(() => transferStore.attach("user:bob"));
+        expect(await screen.findByRole("article", { name: "下载 另一个文档.zip" })).toBeInTheDocument();
+        await act(async () => held.open());
+        expect(transferStore.getSnapshot().server).toEqual([later]);
+      } else {
+        await act(async () => held.open());
+        await waitFor(() => expect(transferStore.getSnapshot().server).toEqual([completed]));
+      }
+      expect(posts).toBe(1);
+    } finally {
+      held.open();
+    }
+  },
+);
+
+it.each([false, true])(
+  "rejects malformed or mismatched cancellation receipts (wrong ID first: %s)",
+  async (wrongIdFirst) => {
+    const active = transfer({ id: "download-exact", name: "档案.zip", state: "running", finishedAt: undefined });
+    const canceled = transfer({ ...active, state: "canceled", finishedAt: new Date().toISOString() });
+    const wrongId = { ...canceled, id: "download-other" };
+    const malformed = { ...canceled, finishedAt: true, location: undefined };
+    let listed = active;
+    let posts = 0;
+    let reads = 0;
+    const warning = vi.spyOn(console, "warn").mockImplementation(() => undefined);
+    server.use(...transfersHandlers(() => [listed]).handlers);
+    server.use(
+      http.post("/api/v1/transfers/{transferId}/cancel", () => {
+        posts++;
+        return HttpResponse.json((wrongIdFirst ? wrongId : malformed) as unknown as Transfer);
+      }),
+      http.get("/api/v1/transfers/{transferId}", () => {
+        reads++;
+        if (reads === 1) return HttpResponse.json((wrongIdFirst ? malformed : wrongId) as unknown as Transfer);
+        if (reads === 2) return HttpResponse.json({ ...canceled, finishedAt: "not-a-date" });
+        listed = canceled;
+        return HttpResponse.json(canceled);
+      }),
+    );
+    try {
+      transferStore.attach("user:alice");
+      render(<TransferCenter onOpenFiles={() => undefined} onOpenLocation={() => undefined} />);
+      const user = userEvent.setup();
+      const row = await screen.findByRole("article", { name: "下载 档案.zip" });
+      await user.click(within(row).getByRole("button", { name: "取消" }));
+      const check = () => within(row).findByRole("button", { name: "查询取消结果" });
+      await user.click(await check());
+      expect(await check()).toBeInTheDocument();
+      expect(transferStore.getSnapshot().server).toEqual([active]);
+      expect(warning).toHaveBeenCalledWith(
+        expect.stringContaining("the response breaks the contract"),
+        expect.anything(),
+      );
+      await user.click(await check());
+      expect(await check()).toBeInTheDocument();
+      expect(transferStore.getSnapshot().server).toEqual([active]);
+      await user.click(await check());
+      await waitFor(() => expect(transferStore.getSnapshot().server).toEqual([canceled]));
+      expect([posts, reads]).toEqual([1, 3]);
+    } finally {
+      warning.mockRestore();
+    }
+  },
+);
+
+it("keeps a terminal transfer observed while an older cancellation reply is pending", async () => {
+  const active = transfer({ id: "download-stale", name: "记录.zip", state: "running", finishedAt: undefined });
+  const observed = transfer({ ...active, state: "completed", finishedAt: new Date().toISOString() });
+  const older = transfer({ ...active, state: "canceled", finishedAt: new Date().toISOString() });
+  const held = gate();
+  let listed = active;
+  let posts = 0;
+  server.use(...transfersHandlers(() => [listed]).handlers);
+  server.use(
+    http.post("/api/v1/transfers/{transferId}/cancel", async ({ response }) => {
+      posts++;
+      await held.wait;
+      return response(200).json(older);
+    }),
+  );
+  transferStore.attach("user:alice");
+  render(<TransferCenter onOpenFiles={() => undefined} onOpenLocation={() => undefined} />);
+  const user = userEvent.setup();
+  const row = await screen.findByRole("article", { name: "下载 记录.zip" });
+  try {
+    await user.click(within(row).getByRole("button", { name: "取消" }));
+    await waitFor(() => expect(posts).toBe(1));
+    listed = observed;
+    await act(async () => transferStore.refresh());
+    expect(transferStore.getSnapshot().server).toEqual([observed]);
+    await act(async () => held.open());
+    await waitFor(() => expect(transferStore.getSnapshot().serverCancels?.size).toBe(0));
+    expect(transferStore.getSnapshot().server).toEqual([observed]);
+    expect(posts).toBe(1);
+  } finally {
+    held.open();
+  }
+});

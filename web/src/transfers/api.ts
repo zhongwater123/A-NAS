@@ -20,6 +20,16 @@ export const pauseTransfer = (transferId: string) =>
   call(client.POST("/api/v1/transfers/{transferId}/pause", transfer(transferId)));
 export const cancelTransfer = (transferId: string) =>
   call(client.POST("/api/v1/transfers/{transferId}/cancel", transfer(transferId)));
+export const cancelServerTransfer = async (transferId: string, signal: AbortSignal) => {
+  const pending = client.POST("/api/v1/transfers/{transferId}/cancel", { ...transfer(transferId), signal });
+  const result = await call(pending);
+  return (await pending).response.status === 200 ? result : undefined;
+};
+export const checkServerTransfer = async (transferId: string, signal: AbortSignal) => {
+  const pending = client.GET("/api/v1/transfers/{transferId}", { ...transfer(transferId), signal });
+  const result = await call(pending);
+  return (await pending).response.status === 200 ? result : undefined;
+};
 export const removeTransfer = (transferId: string) =>
   call(client.DELETE("/api/v1/transfers/{transferId}", transfer(transferId)));
 export const clearFinishedTransfers = () => call(client.DELETE("/api/v1/transfers"));

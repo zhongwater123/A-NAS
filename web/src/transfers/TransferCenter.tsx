@@ -710,6 +710,16 @@ function ConflictBar({
 }
 
 function RowDetail({ item }: { item: TransferItem }) {
+  if (item.serverCancel)
+    return (
+      <span className={`${styles.warning} ${notices.warning}`}>
+        {item.serverCancel === "unknown"
+          ? "取消结果未确认"
+          : item.serverCancel === "checking"
+            ? "正在查询状态…"
+            : "正在取消…"}
+      </span>
+    );
   if (item.status === "running") {
     return (
       <>
@@ -805,6 +815,12 @@ function RowActions({ item }: { item: TransferItem }) {
     );
   }
   const server = item.server!;
+  if (item.serverCancel)
+    return item.serverCancel === "unknown" ? (
+      <IconButton label="查询取消结果" onClick={() => void transferStore.checkServerCancel(server.id)}>
+        <RotateCcw />
+      </IconButton>
+    ) : null;
   return (
     <>
       {server.direction === "download" && ["interrupted", "failed", "canceled", "completed"].includes(server.state) && (

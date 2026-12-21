@@ -2,10 +2,12 @@ import { QueryClient, QueryObserver } from "@tanstack/react-query";
 import { useSyncExternalStore } from "react";
 import { type DetailedError, Upload } from "tus-js-client";
 
-import { APIError, csrfHeader, passWriteGate, sessionEnded } from "../api/client";
+import { APIError, csrfHeader, passWriteGate, sessionEnded, watchSession } from "../api/client";
 import { today } from "../lib/time";
 import {
+  cancelServerTransfer,
   cancelTransfer,
+  checkServerTransfer,
   clearFinishedTransfers,
   createDownload,
   getTransfer,
@@ -120,6 +122,8 @@ export interface TransferRates {
   batches: Record<string, number>;
 }
 
+export type ServerCancelState = "pending" | "unknown" | "checking";
+
 export interface TransferSnapshot {
   uploads: LocalUpload[];
   batches: UploadBatch[];
@@ -130,6 +134,7 @@ export interface TransferSnapshot {
   // loaded records an actual NAS response, not the observer's initial data.
   loaded: boolean;
   listError: boolean;
+  serverCancels?: ReadonlyMap<string, ServerCancelState>;
 }
 
 const noRates: TransferRates = { upload: 0, download: 0, batches: {} };
@@ -173,6 +178,7 @@ export function hasFailedReceipt(upload: LocalUpload): boolean {
 // A bulk delete is evaluated at the NAS when it arrives. It could erase a
 // receipt even if the browser only asks to cancel *after* starting the delete.
 export function historyClearBlock(snapshot: TransferSnapshot) {
+  if (snapshot.serverCancels?.size) return "还有传输的取消结果未确认。确认后可以清除记录。";
   if (snapshot.uploads.some((item) => item.phase === "canceling"))
     return "还有上传的取消结果未确认。确认后可以清除记录。";
   const active = snapshot.uploads.some((upload) => {
@@ -329,6 +335,7 @@ export class TransferStore {
   private followUps = 0;
   // following aborts the follow-ups of the member who signs out (reset).
   private following = new AbortController();
+  private serverCancelSession = watchSession();
   // redos hold what a retry does instead of sending again, for a file its
   // destination took whose follow-up failed (refuse).
   private redos = new Map<string, () => void>();
@@ -360,6 +367,10 @@ export class TransferStore {
   attach(userID: string) {
     if (this.userID && this.userID !== userID) this.reset();
     this.userID = userID;
+    if (!this.serverCancelSession()) {
+      this.serverCancelSession = watchSession();
+      if (this.snapshot.serverCancels?.size) this.set({ serverCancels: undefined });
+    }
     this.listen();
     this.meters.upload.add(Date.now(), this.moved.upload);
     this.release("session");
@@ -372,6 +383,7 @@ export class TransferStore {
     for (const upload of this.running.values()) void upload.abort(false);
     this.following.abort();
     this.following = new AbortController();
+    this.serverCancelSession = watchSession();
     this.followUps = 0;
     this.redos.clear();
     this.running.clear();
@@ -395,6 +407,7 @@ export class TransferStore {
       rates: noRates,
       loaded: false,
       listError: false,
+      serverCancels: undefined,
     });
   }
 
@@ -728,6 +741,7 @@ export class TransferStore {
 
   // dismiss removes a finished transfer from the lists.
   dismiss(id: string) {
+    if (this.snapshot.serverCancels?.has(id)) return;
     const local = this.snapshot.uploads.find((upload) => upload.key === id || upload.transferId === id);
     if (local?.phase === "canceling") return;
     const transferId =
@@ -864,7 +878,58 @@ export class TransferStore {
   }
 
   async cancelServer(id: string) {
-    this.merge(await cancelTransfer(id));
+    if (this.clearing || this.snapshot.serverCancels?.has(id)) return;
+    const entry = this.snapshot.server.find((item) => item.id === id && !item.finishedAt);
+    if (entry) await this.settleServerCancel(entry, false);
+  }
+
+  async checkServerCancel(id: string) {
+    if (this.snapshot.serverCancels?.get(id) !== "unknown") return;
+    const entry = this.snapshot.server.find((item) => item.id === id);
+    if (entry) await this.settleServerCancel(entry, true);
+  }
+
+  private setServerCancel(id: string, state?: ServerCancelState) {
+    const next = new Map(this.snapshot.serverCancels);
+    if (state) next.set(id, state);
+    else next.delete(id);
+    this.set({ serverCancels: next });
+  }
+
+  private async settleServerCancel(entry: Transfer, check: boolean) {
+    const { id } = entry;
+    const { signal } = this.following;
+    const ownsSession = watchSession();
+    this.setServerCancel(id, check ? "checking" : "pending");
+    const sameTransfer = (item: Transfer) =>
+      item.id === id && item.direction === entry.direction && item.createdAt === entry.createdAt;
+    const terminal = (item?: Transfer): item is Transfer =>
+      Boolean(
+        item &&
+          sameTransfer(item) &&
+          item.finishedAt &&
+          Number.isFinite(Date.parse(item.finishedAt)) &&
+          ["canceled", "completed", "failed"].includes(item.state),
+      );
+    let result: Transfer | undefined;
+    try {
+      result = await (check ? checkServerTransfer(id, signal) : cancelServerTransfer(id, signal));
+    } catch {
+      // The server may have stopped a transfer before its reply was lost.
+    }
+    if (signal.aborted || !ownsSession()) return;
+    const current = this.snapshot.server.find((item) => item.id === id);
+    if (current && !sameTransfer(current)) {
+      this.setServerCancel(id);
+    } else if (terminal(result)) {
+      // Supersede a list request begun before the receipt, and never replace a
+      // terminal record we have already observed with a conflicting reply.
+      void this.refresh();
+      if (!terminal(current)) this.merge(result);
+      this.setServerCancel(id);
+    } else {
+      this.setServerCancel(id, "unknown");
+    }
   }
 
   // trackExternal shows another app's upload here and returns how to report it.
@@ -948,7 +1013,17 @@ export class TransferStore {
         if (!this.snapshot.listError) this.set({ listError: true });
         return;
       }
-      const { server, cancellations } = data;
+      let { server } = data;
+      const { cancellations } = data;
+      if (this.snapshot.serverCancels?.size) {
+        const observed = new Map(server.map((item) => [item.id, item]));
+        for (const item of this.snapshot.server) {
+          if (!this.snapshot.serverCancels.has(item.id)) continue;
+          const next = observed.get(item.id);
+          if (!next || (item.finishedAt && !next.finishedAt)) observed.set(item.id, item);
+        }
+        server = [...observed.values()];
+      }
       this.countServer(server);
       // Query shares unchanged records. Regroup them at local midnight.
       const day = today();
