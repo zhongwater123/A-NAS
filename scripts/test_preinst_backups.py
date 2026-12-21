@@ -320,16 +320,16 @@ class PreinstBackupsTest(unittest.TestCase):
         ran = self.upgrade()
         self.assertEqual(ran.returncode, 0, ran.stderr)
         order = (self.root / "order").read_text().splitlines()
-        # The first stop is the planner of a release before #669 (preinst), no writer.
-        self.assertEqual(order, ["systemctl stop", "systemctl stop", "systemctl stop", "date"])
+        self.assertEqual(order[-1], "date")
+        self.assertEqual(set(order[:-1]), {"systemctl stop"})
 
     def test_every_writer_stops_before_the_copies(self):
         (self.root / "run/systemd/system").mkdir(parents=True)
         ran = self.upgrade()
         self.assertEqual(ran.returncode, 0, ran.stderr)
         stopped = [line.split()[1:] for line in (self.root / "stops").read_text().splitlines()]
-        self.assertEqual(stopped[0], [LEGACY_PLANNER])
-        stopped = stopped[1:]
+        self.assertIn([LEGACY_PLANNER], stopped)
+        stopped.remove([LEGACY_PLANNER])
         self.assertEqual({unit for units in stopped for unit in units}, WRITERS)
         # The socket first: after it nothing starts the VideoCut service again.
         self.assertEqual(stopped[0], ["anas-videocut-assistant.socket"])

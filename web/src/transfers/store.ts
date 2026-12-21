@@ -542,7 +542,8 @@ export class TransferStore {
       this.schedule();
       return;
     }
-    const waitForNAS = Boolean(upload.transferId && !upload.target.destination);
+    const listed = listedId(upload);
+    const waitForNAS = Boolean(listed);
     this.update(key, {
       phase: waitForNAS ? "canceling" : "canceled",
       cancelUnconfirmed: undefined,
@@ -551,7 +552,6 @@ export class TransferStore {
       finishedAt: waitForNAS ? undefined : Date.now(),
     });
     const destination = upload.target.destination;
-    const listed = listedId(upload);
     if (upload.transferId && destination) void terminate(uploadAddress(destination, upload.transferId));
     else if (listed) void this.settleCancellation(upload, listed, "cancel");
     this.schedule();
@@ -744,11 +744,7 @@ export class TransferStore {
   dismiss(id: string) {
     const local = this.snapshot.uploads.find((upload) => upload.key === id || upload.transferId === id);
     if (local?.phase === "canceling") return;
-    const transferId = local
-      ? listedId(local)
-      : this.snapshot.server.some((transfer) => transfer.id === id)
-        ? id
-        : undefined;
+    const transferId = local ? listedId(local) : this.snapshot.server.find((transfer) => transfer.id === id)?.id;
     this.set({
       uploads: this.snapshot.uploads.filter((upload) => upload !== local),
       external: this.snapshot.external.filter((upload) => upload.key !== id),
@@ -1009,12 +1005,11 @@ export class TransferStore {
     if (this.changing || this.snapshot.holds.length || !this.userID) return;
     const active = this.snapshot.uploads.filter((upload) => upload.phase === "running").length;
     const ready = this.snapshot.uploads
-      .filter(
-        (upload) =>
-          upload.phase === "queued" &&
-          upload.target.destination?.mayStart?.() !== false &&
-          (!this.clearing || upload.target.destination),
-      )
+      .filter((upload) => {
+        const destination = upload.target.destination;
+        // A history clear holds back NAS uploads; a destination may hold back its own.
+        return upload.phase === "queued" && (!this.clearing || destination) && destination?.mayStart?.() !== false;
+      })
       .slice(0, Math.max(0, parallelUploads - active));
     for (const upload of ready) this.start(upload);
   }
