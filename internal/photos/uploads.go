@@ -288,22 +288,38 @@ func (s *Service) WriteUpload(ctx context.Context, p Principal, id string, offse
 	if _, err := file.Seek(offset, io.SeekStart); err != nil {
 		return 0, err
 	}
-	written, err := s.receive(file, io.LimitReader(part, row.size-offset))
 	// Bytes that arrived keep the upload alive even when the request was cut
 	// off and its context ended with it.
+	touch := func() error {
+		_, err := s.db.ExecContext(context.WithoutCancel(ctx), "UPDATE uploads SET updated_at = ? WHERE id = ?", formatTime(s.now()), id)
+		return err
+	}
+	// A missed mark midway only risks the reclaim; the bytes stay.
+	alive := func() {
+		if err := touch(); err != nil {
+			s.logUploadError(id, err)
+		}
+	}
+	written, err := s.receive(file, io.LimitReader(part, row.size-offset), alive)
 	if written > 0 {
-		if _, touchErr := s.db.ExecContext(context.WithoutCancel(ctx), "UPDATE uploads SET updated_at = ? WHERE id = ?",
-			formatTime(s.now()), id); err == nil {
+		if touchErr := touch(); err == nil {
 			err = touchErr
 		}
 	}
 	return written, err
 }
 
-// receive writes a part, keeping to the capacity reserve as it goes.
-func (s *Service) receive(file io.Writer, part io.Reader) (int64, error) {
+// receiveTouchEvery is how often a part still arriving marks its upload
+// alive: over a slow link one part can take longer than abandonedAfter, and
+// reclaimAbandoned must not take that upload as left behind.
+const receiveTouchEvery = abandonedAfter / 4
+
+// receive writes a part, keeping to the capacity reserve as it goes, and
+// touches its upload every receiveTouchEvery while bytes keep coming.
+func (s *Service) receive(file io.Writer, part io.Reader, alive func()) (int64, error) {
 	buffer := make([]byte, 1<<20)
 	var written int64
+	touched := s.now()
 	for {
 		n, readErr := part.Read(buffer)
 		if n > 0 {
@@ -314,6 +330,10 @@ func (s *Service) receive(file io.Writer, part io.Reader) (int64, error) {
 			written += int64(wrote)
 			if err != nil {
 				return written, err
+			}
+			if now := s.now(); now.Sub(touched) >= receiveTouchEvery {
+				alive()
+				touched = now
 			}
 		}
 		if errors.Is(readErr, io.EOF) {

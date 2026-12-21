@@ -939,3 +939,52 @@ func TestVenusUploadReceiptsFollowTheirGrantAndMember(t *testing.T) {
 		t.Fatalf("receipts after the member left = %d", n)
 	}
 }
+
+// pacedPart is a part that arrives over a slow link: before each read after
+// the first, arriving runs, as the clock and other requests move meanwhile.
+type pacedPart struct {
+	content  []byte
+	reads    int
+	arriving func(read int)
+}
+
+func (p *pacedPart) Read(buffer []byte) (int, error) {
+	if len(p.content) == 0 {
+		return 0, io.EOF
+	}
+	p.reads++
+	if p.reads > 1 {
+		p.arriving(p.reads)
+	}
+	n := copy(buffer[:min(len(buffer), 1<<20)], p.content)
+	p.content = p.content[n:]
+	return n, nil
+}
+
+// One part that takes minutes over a slow link keeps its upload alive: the
+// same file sent whole meanwhile does not take it as left behind.
+func TestAPartStillArrivingIsNotReclaimed(t *testing.T) {
+	ctx := context.Background()
+	service, clock, _ := newService(t)
+	private, _ := libraries(t, service, alice)
+	content := bytes.Repeat([]byte{0x45}, 3<<20)
+	request := photos.UploadRequest{LibraryID: private.ID, Name: "slow.png", ModifiedMS: modified, Size: int64(len(content))}
+	slow, err := service.BeginUpload(ctx, alice, request)
+	if err != nil {
+		t.Fatal(err)
+	}
+	part := &pacedPart{content: content, arriving: func(read int) {
+		clock.Advance(90 * time.Second)
+		if read == 3 {
+			// Three minutes into the part, the same file arrives whole.
+			sendUpload(t, service, alice, request, content, 1<<20)
+		}
+	}}
+	if written, err := service.WriteUpload(ctx, alice, slow, 0, part); err != nil || written != int64(len(content)) {
+		t.Fatalf("WriteUpload() = %d, %v", written, err)
+	}
+	// All its bytes are there; asking about it starts its import.
+	if status, err := service.UploadStatus(ctx, alice, slow); err != nil || status.Offset != int64(len(content)) {
+		t.Fatalf("the slow upload = %+v, %v; want it whole", status, err)
+	}
+}

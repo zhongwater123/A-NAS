@@ -254,6 +254,11 @@ func (s *Service) cutCards(ctx context.Context) (bool, error) {
 		if _, err := tx.ExecContext(ctx, "DELETE FROM video_card_descriptions WHERE object_id = ?", job.objectID); err != nil {
 			return err
 		}
+		// Their measured calls too: a new card numbered as an old one is
+		// described for the first time, not again.
+		if _, err := tx.ExecContext(ctx, "DELETE FROM video_card_description_calls WHERE object_id = ?", job.objectID); err != nil {
+			return err
+		}
 		for n, card := range cards {
 			times, _ := json.Marshal(card.Times)
 			if _, err := tx.ExecContext(ctx, "INSERT INTO video_cards(object_id, card, start_ms, end_ms, keyframes, identity) VALUES(?, ?, ?, ?, ?, ?)",
