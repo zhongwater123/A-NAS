@@ -11,8 +11,9 @@
 
 - 构建使用 x86_64 Linux，Windows 开发机使用 WSL。构建与暂存需要所需内容库的读取权限与发布授权，安装需要目标设备的 root 会话和普通测试成员账号。[部署 A-NAS 软件包](deploy-a-nas-packages.md)
 - 按 SSH 手册核对实验 NAS 主机与指纹，选空闲时间窗，记录现有产品版本、剪辑开关、曲库和示例。保留旧签名源、旧版本的内容和原有数据。安装会重启产品服务，也可能升级 Docker、Caddy。先确认回滚路径。[实验 NAS 的 SSH](bootstrap-experimental-nas-ssh.md)
-- 准备同一次拍摄、有不同场景的短视频，合计原片时长应明显长于成片，另备一首获准内测、已有拍点和段落分析的歌曲。使用中台前征得测试者对发送视频关键帧的同意。VNAS 规划会把作品的文字描述发给 DeepSeek，也要事先征得同意。
-- 软件包或内容不符、数据卷没有独立挂载或变为只读、体检有 `FAIL`、本轮所需的中台或 VNAS 探测失败时，停在对应步骤。实验 NAS 的产品包来自 `main`，整合构建必须包含该机器当前提交，否则会回退照片库和家庭库中目标分支缺少的迁移。只从已合并本轮变更的 `videocut-center` 出整合构建，单分支预览包可能采用不同的 `videocut.db` 迁移编号。曾装过单分支预览包的环境先恢复装预览包前的数据库副本，或用新测试卷做本轮验收。
+- 准备同一次拍摄、有不同场景的短视频，合计原片时长应明显长于成片，另备一首获准内测、已有拍点和段落分析的歌曲。VNAS 规划会把作品的文字描述发给 DeepSeek，也要事先征得同意。
+- 卡片描述交给外部接口的内测（#648）已经回退，卡片描述只在本机写。设备上还留着当时的配置时，以 root 删掉 `/etc/systemd/system/anas-ai.service.d/describe-remote.conf` 和 `/etc/a-nas/describe-remote.env`，执行 `systemctl daemon-reload` 与 `systemctl stop anas-ai.service`，再确认 `systemctl show anas-ai.service -p PrivateNetwork` 是 `PrivateNetwork=yes`，否则 AI Worker 仍能联网（ADR 0016）。
+- 软件包或内容不符、数据卷没有独立挂载或变为只读、体检有 `FAIL`、本轮所需的 VNAS 探测失败时，停在对应步骤。实验 NAS 的产品包来自 `main`，整合构建必须包含该机器当前提交，否则会回退照片库和家庭库中目标分支缺少的迁移。只从已合并本轮变更的 `videocut-center` 出整合构建，单分支预览包可能采用不同的 `videocut.db` 迁移编号。曾装过单分支预览包的环境先恢复装预览包前的数据库副本，或用新测试卷做本轮验收。
 
 ## 固定目标并核对内容
 
@@ -244,23 +245,19 @@
 
 3. 单独安装实际的内测曲库和示例作品。打开开始页确认示例卡可打开，打开准备页确认能选歌并试听。预处理曲库用于这次最小样本；如果验收也要导入一首新曲，安装对应版本的配乐分析包、核对 `anas-videocut-music.socket`，导入一首曲库里没有的测试曲并等分析完成。[内置曲库](install-videocut-catalog.md)、[配乐分析](enable-videocut-music.md)、[示例作品](install-videocut-sample.md)
 
-4. 要走内测中台时，从两处目标设备分别运行中台手册第 1 步的示例图探测，达到它的完成标准后再配置。后续用实拍素材核对 AI Worker 日志确实选用了中台，并记录描述耗时。[中台配置、探测与回滚](enable-remote-card-descriptions.md)
-
-   用独立命令执行探测并检查它的退出状态，只有成功才进入配置。交互脚本等待确认时，切到英文输入法、单独输入该条提示要求的值并回车，等下一条提示出现后再输入。整段粘贴不适合交互确认步骤。
-
-5. 管理员在「设置 → VNAS」确认设备的 DeepSeek 密钥状态为 `accepted`，再用测试成员的 VNAS 完成一次普通对话。安装后以 root 运行 `a-nas-check` 检查依赖，并确认规划服务在运行。密钥缺失时体检会说明规划服务为何未启动。
+4. 管理员在「设置 → VNAS」确认设备的 DeepSeek 密钥状态为 `accepted`，再用测试成员的 VNAS 完成一次普通对话。安装后以 root 运行 `a-nas-check` 检查依赖，并确认规划服务在运行。密钥缺失时体检会说明规划服务为何未启动。
 
    ```bash
    a-nas-check
    systemctl is-active anas-videocut-planner.service
    ```
 
-6. 如需部署有授权的主页背景，先备份原有文件，再以 `a-nas-videocut` 为用户与组把 `hero.mp4` 和 `hero.jpg`（0640）安装到 `/srv/a-nas/data/videocut/hero/`（0750）。两份文件对设备上的所有登录成员可见。[背景片](../architecture/videocut-center.md#网页)
+5. 如需部署有授权的主页背景，先备份原有文件，再以 `a-nas-videocut` 为用户与组把 `hero.mp4` 和 `hero.jpg`（0640）安装到 `/srv/a-nas/data/videocut/hero/`（0750）。两份文件对设备上的所有登录成员可见。[背景片](../architecture/videocut-center.md#网页)
 
 ### 从改名前的 Montage 升级
 
 - 安装前记录 `montage-demo.conf` 的**剪辑开关**及来源并备份该配置。升级时记下包生成的数据库备份目录，系统盘为 `/var/backups/a-nas`，数据卷为 `/srv/a-nas/data/.a-nas-backups`。保留数据卷上的 `montage/` 和 `a-nas-montage` 账号供回滚。#669 之后新账号是 `a-nas-videocut`，新版从 `videocut/` 初始化，旧项目记录留在原目录，已经存入相册的成片仍可访问。
-- 安装后按上面第 2 步把旧开关换成 `ANAS_VIDEOCUT_ENABLED`。已有授权的背景片仍在 `montage/hero/` 时，可以用原文件作为第 6 步的安装来源。需要配乐分析时核对新包和运行环境，见[旧版配乐分析包的迁移](enable-videocut-music.md)。
+- 安装后按上面第 2 步把旧开关换成 `ANAS_VIDEOCUT_ENABLED`。已有授权的背景片仍在 `montage/hero/` 时，可以用原文件作为第 5 步的安装来源。需要配乐分析时核对新包和运行环境，见[旧版配乐分析包的迁移](enable-videocut-music.md)。
 - 新版启动后先看剪辑服务的授权对账日志。对账会撤销没有新项目持有的旧相册授权。确认 `revoking a photo grant no project holds` 的记录与旧项目相符，且没有持续的 `revoking a photo grant failed; trying again later`。没有旧授权的机器可能没有撤销日志。若当时相册尚未就绪，等待维护循环重试，确认原有相册成片仍能播放，再建验收作品。
 
 ## 验证
@@ -278,7 +275,7 @@
      -of json "$downloaded_mp4"
    ```
 
-如需定位失败，按本轮开始时间筛选日志。中台卡片描述、成员 VNAS 规划、代理片或导出分别按相应服务排查：
+如需定位失败，按本轮开始时间筛选日志。卡片描述、成员 VNAS 规划、代理片或导出分别按相应服务排查：
 
 ```bash
 journalctl --since "$started_at" -u anas-videocut.service -u anas-photos.service \
@@ -291,7 +288,7 @@ journalctl --since "$started_at" -u anas-videocut.service -u anas-photos.service
 ## 回滚或恢复
 
 - 停止本轮新任务。移除仅本次新增的 `videocut-demo.conf` 或恢复原开关，执行 `systemctl daemon-reload` 和 `systemctl restart anas-api.service`。保留升级前备份的 `montage-demo.conf` 供下方旧版本回滚。作品与成片的数据目录仍是 `/srv/a-nas/data/videocut/`。
-- 按各手册撤掉本次临时中台配置、恢复原配乐分析及曲库和示例作品。测试负责人按授权联系中台方处理内测请求记录。若装了背景片，恢复原备份或移走仅本次新增的两份文件，再进主页确认。[中台回滚](enable-remote-card-descriptions.md#回滚或恢复)、[曲库回滚](install-videocut-catalog.md#回滚或恢复)、[配乐分析回滚](enable-videocut-music.md#回滚或恢复)、[示例作品回滚](install-videocut-sample.md#回滚或恢复)
+- 按各手册恢复原配乐分析及曲库和示例作品。若装了背景片，恢复原备份或移走仅本次新增的两份文件，再进主页确认。[曲库回滚](install-videocut-catalog.md#回滚或恢复)、[配乐分析回滚](enable-videocut-music.md#回滚或恢复)、[示例作品回滚](install-videocut-sample.md#回滚或恢复)
 - 回退软件包前，确认签名源还能提供旧版本和依赖。若本次另装了同版配乐分析包，先卸掉该包或将匹配旧版本的配乐包纳入同一次降级计划。按通用手册降级产品相关包。只有自动反向迁移失败或体检提示数据库打不开时，才按手册恢复升级前副本。先确认恢复会丢失的变更，再操作。回到改名前的版本时，在旧包就绪后恢复备份的 `montage-demo.conf`，执行 `systemctl daemon-reload` 和 `systemctl restart anas-api.service`。成员重新登录后复查旧入口，以及旧包版本、数据卷、`a-nas-check` 和原有桌面功能，记录演练结果。[装包回滚](deploy-a-nas-packages.md#回滚或恢复)
 - 降回实验 NAS 原来的 `main` 构建时，用升级前记录核对照片库、家庭库和样本数据。降级会按目标版本撤销新增迁移。装过单分支预览包的测试卷，按上面的前提先恢复对应版本的 `videocut.db` 副本再启动；可丢弃的测试则新建卷。恢复前先确认要保留的验收记录与素材。
 - 本机容器验收结束后执行 `docker stop "$name"`，再退出保持 WSL 的终端。下次启动前先恢复卷挂载，保留测试卷和记录供复核。

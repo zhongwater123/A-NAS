@@ -22,17 +22,14 @@ import math
 import multiprocessing
 import os
 import pathlib
-import re
 import shutil
 import socket
-import ssl
 import struct
 import subprocess
 import sys
 import tempfile
 import threading
 import time
-import urllib.parse
 
 from anas_ai import describe as montage_card
 
@@ -865,72 +862,6 @@ def looping(text, repeats=8, longest=300, shortest=LOOP_CHARACTERS, blank=LOOP_B
     return False
 
 
-def describe_card(complete, local, frames, offsets, groups, duration, run):
-    """Describes a montage card from its key frames (anas_ai.describe), with the prototype's settings.
-
-    complete(body, run) asks the model with llama-server's request body and
-    returns as LlamaReader._complete; local says the model is llama-server's
-    own, with its context of OCR_CONTEXT tokens.
-
-    The answer is asked for with the schema as the server's grammar and
-    checked again here; one that does not fit, or repeats itself, is asked
-    again with a stronger repeat penalty, three times in all, and then
-    raises InvalidResult.
-
-    The answer may take MAX_TOKENS, which the context must still hold
-    after the prompt. A card whose key frames leave less, such as 12 or
-    more of a video filmed upright, is described from as many of them as
-    fit, spread evenly (montage_card.fitting), and each beat's "frames"
-    still count among all of the card's. A card that fits is asked about
-    exactly as the prototype asks. Should the estimate be too low, the
-    server refuses the prompt or the context cuts the answer short
-    (InvalidInput): the card goes undescribed until the next release,
-    which tries the cards that failed once more.
-    """
-    if any(not data for data in frames):
-        raise InvalidInput("empty image")
-    count, each = len(frames), describe_frame_tokens(frames)
-    most, estimate = count, "no"
-    if each is not None:
-        room = OCR_CONTEXT - montage_card.MAX_TOKENS - DESCRIBE_PROMPT_TOKENS
-        most = max(montage_card.FEWEST_FRAMES, room // each)
-    kept, offsets, groups = montage_card.fitting(offsets, groups, most)
-    if each is not None:
-        estimate = DESCRIBE_PROMPT_TOKENS + each * len(kept)
-    frames = [frames[index] for index in kept]
-    content, answer_schema, spans = montage_card.request(offsets, groups, duration)
-    parts = [{"type": "text", "text": value} if kind == "text" else
-             {"type": "image_url", "image_url": {"url": "data:image/jpeg;base64," + base64.b64encode(frames[value]).decode()}}
-             for kind, value in content]
-    errors = []
-    for penalty in montage_card.REPEAT_PENALTIES:
-        body = {
-            "messages": [{"role": "system", "content": montage_card.SYSTEM_PROMPT}, {"role": "user", "content": parts}],
-            "temperature": montage_card.TEMPERATURE, "repeat_penalty": penalty, "max_tokens": montage_card.MAX_TOKENS,
-            "response_format": {"type": "json_schema", "json_schema": {"name": "answer", "schema": answer_schema}},
-            "cache_prompt": True, "stream": True, "stream_options": {"include_usage": True},
-            "chat_template_kwargs": {"enable_thinking": False},
-        }
-        text, _, finish, prompt_tokens = complete(body, run)
-        if not errors:
-            # Evidence for the estimate, which the NAS has yet to confirm.
-            log.info("card description from %d of %d key frames: %s prompt tokens estimated, %d counted",
-                     len(kept), count, estimate, prompt_tokens)
-        # Frame dimensions determine the image token count. When the
-        # context cut this answer short, retrying the same frames cannot
-        # make room for the requested answer budget.
-        # (Not for a remote describer, whose context is not llama-server's.)
-        if local and finish == "length" and prompt_tokens + montage_card.MAX_TOKENS > OCR_CONTEXT:
-            raise InvalidInput(f"{prompt_tokens} prompt tokens leave insufficient room for the card description")
-        try:
-            if finish != "stop":
-                raise montage_card.InvalidAnswer(f"the answer ended with {finish}")
-            return montage_card.numbered(montage_card.parse(text, answer_schema, spans), kept)
-        except montage_card.InvalidAnswer as error:
-            errors.append(f"repeat_penalty={penalty}: {error}")
-    raise InvalidResult("; ".join(errors))
-
-
 class UnixHTTPConnection(http.client.HTTPConnection):
     """HTTP to llama-server over its UNIX socket, the only kind the Worker's unit allows."""
 
@@ -1045,8 +976,64 @@ class LlamaReader:
         return {"text": text, "logprobs": tokens, "finish": finish}
 
     def describe(self, frames, offsets, groups, duration, run):
-        """Describes a montage card from its key frames through llama-server (describe_card)."""
-        return describe_card(self._complete, True, frames, offsets, groups, duration, run)
+        """Describes a montage card from its key frames (anas_ai.describe), with the prototype's settings.
+
+        The answer is asked for with the schema as llama-server's grammar and
+        checked again here; one that does not fit, or repeats itself, is asked
+        again with a stronger repeat penalty, three times in all, and then
+        raises InvalidResult.
+
+        The answer may take MAX_TOKENS, which the context must still hold
+        after the prompt. A card whose key frames leave less, such as 12 or
+        more of a video filmed upright, is described from as many of them as
+        fit, spread evenly (montage_card.fitting), and each beat's "frames"
+        still count among all of the card's. A card that fits is asked about
+        exactly as the prototype asks. Should the estimate be too low, the
+        server refuses the prompt or the context cuts the answer short
+        (InvalidInput): the card goes undescribed until the next release,
+        which tries the cards that failed once more.
+        """
+        if any(not data for data in frames):
+            raise InvalidInput("empty image")
+        count, each = len(frames), describe_frame_tokens(frames)
+        most, estimate = count, "no"
+        if each is not None:
+            room = OCR_CONTEXT - montage_card.MAX_TOKENS - DESCRIBE_PROMPT_TOKENS
+            most = max(montage_card.FEWEST_FRAMES, room // each)
+        kept, offsets, groups = montage_card.fitting(offsets, groups, most)
+        if each is not None:
+            estimate = DESCRIBE_PROMPT_TOKENS + each * len(kept)
+        frames = [frames[index] for index in kept]
+        content, answer_schema, spans = montage_card.request(offsets, groups, duration)
+        parts = [{"type": "text", "text": value} if kind == "text" else
+                 {"type": "image_url", "image_url": {"url": "data:image/jpeg;base64," + base64.b64encode(frames[value]).decode()}}
+                 for kind, value in content]
+        errors = []
+        for penalty in montage_card.REPEAT_PENALTIES:
+            body = {
+                "messages": [{"role": "system", "content": montage_card.SYSTEM_PROMPT}, {"role": "user", "content": parts}],
+                "temperature": montage_card.TEMPERATURE, "repeat_penalty": penalty, "max_tokens": montage_card.MAX_TOKENS,
+                "response_format": {"type": "json_schema", "json_schema": {"name": "answer", "schema": answer_schema}},
+                "cache_prompt": True, "stream": True, "stream_options": {"include_usage": True},
+                "chat_template_kwargs": {"enable_thinking": False},
+            }
+            text, _, finish, prompt_tokens = self._complete(body, run)
+            if not errors:
+                # Evidence for the estimate, which the NAS has yet to confirm.
+                log.info("card description from %d of %d key frames: %s prompt tokens estimated, %d counted",
+                         len(kept), count, estimate, prompt_tokens)
+            # Frame dimensions determine the image token count. When the
+            # context cut this answer short, retrying the same frames cannot
+            # make room for the requested answer budget.
+            if finish == "length" and prompt_tokens + montage_card.MAX_TOKENS > OCR_CONTEXT:
+                raise InvalidInput(f"{prompt_tokens} prompt tokens leave insufficient room for the card description")
+            try:
+                if finish != "stop":
+                    raise montage_card.InvalidAnswer(f"the answer ended with {finish}")
+                return montage_card.numbered(montage_card.parse(text, answer_schema, spans), kept)
+            except montage_card.InvalidAnswer as error:
+                errors.append(f"repeat_penalty={penalty}: {error}")
+        raise InvalidResult("; ".join(errors))
 
     def _complete(self, body, run):
         """Streams the text, [token, log probability] pairs, finish reason and reported prompt token count.
@@ -1232,214 +1219,6 @@ class LlamaReader:
                 return file.read().decode(errors="replace")
         except OSError:
             return ""
-
-
-# How long a busy card describer (429, 5xx) is waited for before it is asked
-# again: a shared endpoint that refuses a request cools down for about 5 s.
-DESCRIBE_BUSY_WAITS = (5, 10, 20, 40)
-# How long looking the card describer up, connecting to it and, for https,
-# the handshake may take in all, over all of its addresses.
-DESCRIBE_CONNECT_SECONDS = 15
-# A 400 that says this card's request is too long for the model: the one
-# answer that is the card's own, which asking again cannot change.
-TOO_LONG = re.compile(r"context length|context window|maximum context|too long", re.IGNORECASE)
-# The only hosts a card describer may be reached at over plain http.
-LOOPBACK_HOSTS = ("127.0.0.1", "::1", "localhost")
-
-
-class _Busy(Exception):
-    """The card describer is busy: ask again later."""
-
-
-class RemoteDescriber:
-    """Describes montage cards through an OpenAI-compatible endpoint, for the internal test only (#648).
-
-    Describing a card on the experimental NAS takes over a minute. This
-    sends the key frames off the device, and needs the Worker's network,
-    against ADR 0016: the commit that adds it is reverted before
-    videocut-center goes into main. The Worker uses it only when its unit
-    sets ANAS_AI_DESCRIBE_URL (docs/runbooks/enable-remote-card-descriptions.md).
-
-    It stands in for the text reader's describe() (describe_card) and needs
-    none of the reader's files: the Worker describes with it whether or not
-    it has a text reader, which still reads the text in photos. It loads
-    nothing here, so its memory is 0, and the photo library weighs only the
-    Worker's own before a description (#952 P0-8).
-
-    The request is llama-server's, but for the endpoint's model name, vLLM's
-    name for the repeat penalty and no prompt cache. The descriptions count
-    as the endpoint's model's, at its host: model names them.
-    """
-
-    memory = 0
-
-    def __init__(self, url, model, key="", busy_waits=DESCRIBE_BUSY_WAITS, timeout=OCR_SILENCE_SECONDS):
-        try:
-            parts = urllib.parse.urlsplit(url)
-            port = parts.port
-        except ValueError as error:
-            raise Unavailable(f"the remote card describer's URL: {error}") from error
-        if parts.scheme not in ("http", "https") or not parts.hostname or not model:
-            raise Unavailable("a remote card describer needs an https URL and a model name")
-        # The key frames and the key go over the network: in the clear only
-        # to this machine, as the tests' stand-in does.
-        if parts.scheme != "https" and parts.hostname not in LOOPBACK_HOSTS:
-            raise Unavailable(f"the remote card describer at {parts.hostname} needs https")
-        self.host = parts.hostname
-        self._connection = http.client.HTTPSConnection if parts.scheme == "https" else http.client.HTTPConnection
-        self._port = port
-        self._path = urllib.parse.urlunsplit(("", "", parts.path or "/", parts.query, ""))
-        self._model, self._key = model, key
-        self._busy_waits, self._timeout = tuple(busy_waits), timeout
-        self.model = f"remote:{model}@{self.host}"
-
-    def run_options(self):
-        return ReadingRun()
-
-    def describe(self, frames, offsets, groups, duration, run):
-        """Describes a montage card from its key frames at the endpoint (describe_card)."""
-        return describe_card(lambda body, run: self.complete(self.request(body), run), False,
-                             frames, offsets, groups, duration, run)
-
-    def release(self):
-        """Nothing to release: the model is not here."""
-
-    def request(self, body):
-        """llama-server's request body as the endpoint takes it."""
-        sent = dict(body, model=self._model)
-        sent.pop("cache_prompt", None)
-        if "repeat_penalty" in sent:
-            sent["repetition_penalty"] = sent.pop("repeat_penalty")
-        return sent
-
-    def complete(self, body, run):
-        """As LlamaReader._complete: the text, no log probabilities, the finish reason and the prompt tokens.
-
-        A busy endpoint (429, 5xx) is asked again after each of busy_waits.
-        Anything else it answers but 200 is the endpoint's, not the card's:
-        a key or a URL it does not take, a redirect, a request it cannot
-        serve as configured. That, one still busy, or an endpoint it cannot
-        reach is Unavailable: the photo library waits and asks again,
-        without counting it against the card. Only a 400 that says the
-        request is too long (TOO_LONG) is InvalidInput, as from llama-server.
-        """
-        for wait in self._busy_waits:
-            try:
-                return self._post(body, run)
-            except _Busy as busy:
-                log.warning("%s; asking again in %g s", busy, wait)
-            deadline = time.monotonic() + wait
-            while time.monotonic() < deadline:
-                if run.terminate:
-                    raise Cancelled()
-                time.sleep(min(0.2, wait))
-        try:
-            return self._post(body, run)
-        except _Busy as busy:
-            raise Unavailable(str(busy)) from busy
-
-    def _open(self, run):
-        """The socket to the endpoint, connected and, for https, encrypted, within DESCRIBE_CONNECT_SECONDS in all.
-
-        The name is looked up on a thread of its own, so that a stop is
-        noticed at once while the resolver waits; connecting and the
-        handshake share what is left of the time over all of the addresses,
-        and a stop is noticed between them.
-        """
-        deadline = time.monotonic() + DESCRIBE_CONNECT_SECONDS
-        https = self._connection is http.client.HTTPSConnection
-        port = self._port or (443 if https else 80)
-        found = {}
-
-        def look_up():
-            try:
-                found["addresses"] = socket.getaddrinfo(self.host, port, type=socket.SOCK_STREAM)
-            except OSError as error:
-                found["error"] = error
-
-        thread = threading.Thread(target=look_up, name="describer-lookup", daemon=True)
-        thread.start()
-        while thread.is_alive():
-            if run.terminate:
-                raise Cancelled()
-            if time.monotonic() >= deadline:
-                raise Unavailable(f"the card describer at {self.host}: no address within {DESCRIBE_CONNECT_SECONDS} s")
-            thread.join(0.2)
-        if "error" in found:
-            raise Unavailable(f"the card describer at {self.host}: {found['error']}")
-        failure = f"the card describer at {self.host}: not reached within {DESCRIBE_CONNECT_SECONDS} s"
-        for family, kind, proto, _, address in found["addresses"]:
-            left = deadline - time.monotonic()
-            if run.terminate:
-                raise Cancelled()
-            if left <= 0:
-                break
-            sock = socket.socket(family, kind, proto)
-            try:
-                sock.settimeout(left)
-                sock.connect(address)
-                if https:
-                    sock.settimeout(max(deadline - time.monotonic(), 0.1))
-                    sock = ssl.create_default_context().wrap_socket(sock, server_hostname=self.host)
-                return sock
-            except OSError as error:
-                sock.close()
-                failure = f"the card describer at {self.host}: {error}"
-        raise Unavailable(failure)
-
-    def _post(self, body, run):
-        headers = {"Content-Type": "application/json"}
-        if self._key:
-            headers["Authorization"] = "Bearer " + self._key
-        connection = self._connection(self.host, self._port, timeout=self._timeout)
-        text, finish, prompt_tokens, failed = [], None, 0, None
-        try:
-            connection.sock = self._open(run)
-            # The answer may take as long as llama-server's.
-            connection.sock.settimeout(self._timeout)
-            run.attach(connection.sock)
-            connection.request("POST", self._path, json.dumps(body), headers)
-            response = connection.getresponse()
-            if response.status != 200:
-                answer = f"the card describer answered {response.status}: {response.read(500).decode(errors='replace')}"
-                if response.status == 429 or response.status >= 500:
-                    raise _Busy(answer)
-                if response.status == 400 and TOO_LONG.search(answer):
-                    raise InvalidInput(answer)
-                raise Unavailable(answer)
-            for line in response:
-                if not line.startswith(b"data: ") or line.strip() == b"data: [DONE]":
-                    continue
-                try:
-                    event = json.loads(line[6:])
-                except ValueError:
-                    failed = f"the card describer sent {line[:200]!r}"
-                    break
-                if event.get("usage"):
-                    prompt_tokens = event["usage"].get("prompt_tokens", 0)
-                if "error" in event:
-                    failed = f"the card describer failed mid-answer: {json.dumps(event['error'], ensure_ascii=False)[:500]}"
-                    break
-                for choice in event.get("choices") or []:
-                    piece = (choice.get("delta") or {}).get("content")
-                    if piece:
-                        text.append(piece)
-                    finish = choice.get("finish_reason") or finish
-                if len(text) >= 400 and len(text) % 50 == 0 and looping("".join(text)):
-                    finish = "repetition"
-                    break
-        except (OSError, http.client.HTTPException) as error:
-            if not run.terminate:
-                raise Unavailable(f"the card describer at {self.host}: {error}") from error
-        finally:
-            connection.close()
-        if run.terminate:
-            raise Cancelled()
-        if failed is None and finish is None:
-            failed = "the card describer ended the answer without saying why"
-        if failed is not None:
-            raise Failed(failed)
-        return "".join(text), [], finish, prompt_tokens
 
 
 def fake_fields(schema, digest):
