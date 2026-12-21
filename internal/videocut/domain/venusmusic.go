@@ -108,6 +108,25 @@ func VenusMusicOf(structure videocutcompute.Structure) (VenusMusic, bool) {
 	if !ok {
 		return VenusMusic{}, false
 	}
+	return venusMusicForSpan(structure, span)
+}
+
+// VenusProjectMusic covers the full catalog recording, even if the first
+// downbeat comes after silence or the last bar ends before the recording.
+// Only legacy imported songs keep their original excerpt rule.
+func VenusProjectMusic(song VenusSong, structure videocutcompute.Structure) (VenusMusic, bool) {
+	if song.Source != VenusSongBuiltin {
+		return VenusMusicOf(structure)
+	}
+	downbeats := sortedPositive(structure.Downbeats)
+	if song.Duration == nil || !(*song.Duration >= venusMinPart && *song.Duration <= VenusMaxSongSeconds) ||
+		len(downbeats) < 2 || downbeats[1] > *song.Duration {
+		return VenusMusic{}, false
+	}
+	return venusMusicForSpan(structure, VenusSpan{End: *song.Duration})
+}
+
+func venusMusicForSpan(structure videocutcompute.Structure, span VenusSpan) (VenusMusic, bool) {
 	downbeats := sortedPositive(structure.Downbeats)
 	beats := sortedPositive(structure.Beats)
 	music := VenusMusic{Span: span, Tempo: structure.BPM, Bar: medianStep(downbeats), Beats: []float64{}}

@@ -10,7 +10,7 @@
 成功后：
 
 - `GET /api/v1/videocut/catalog` 回答 200，列出曲库里的歌：固定显示快、中、慢各一首，排在最前；
-- 准备页“配乐”显示这三首，“音乐库”按情绪分组列出全部；试听从 15 秒高潮起点播。
+- 准备页“选择音乐”列出曲库前 9 首，包含这三首。试听最多 8 秒。
 
 ## 前提与风险
 
@@ -43,7 +43,7 @@
 
    - 只有原曲的歌（如 V0 曲库）：平铺放进一个目录，重复的只留一份，按第 2 步分析。
    - 歌单是一个 JSON 文件，逐首写文件夹名、`id`（小写字母、数字和连字符）、标题、分类（`mood`，五类之一）、是否固定显示，固定显示的三首各写一个速度 `fast`、`medium`、`slow`，`default` 写新作品的默认歌。格式见 [`videocut-catalog.py`](../../scripts/videocut-catalog.py) 开头的说明；现在用的歌单见下方“当前歌单”。
-   - 完成标准：歌单里有 1 到 20 首，固定显示的正好三首：欢快的快、轻松的中、静谧的慢。
+   - 完成标准：歌单里有 3 到 20 首，固定显示的正好三首：欢快的快、轻松的中、静谧的慢。
 2. **分析只有原曲的歌**（都有 `structure-*.json` 时跳过）。用剪辑服务分析导入歌的同一个 Worker（[配乐分析设计](../architecture/videocut-music.md)），在 x86_64 的 Linux 上做：
    1. 构建配乐分析的运行环境：`scripts/build-videocut-music-runtime.sh <镜像>`，得到 `build/videocut-music-runtime/<id>.tar.gz`（[启用配乐分析](enable-videocut-music.md)第 1 步）。镜像要是带 `python3-venv` 的 Debian 13；共享开发服务器上没有默认的 `anas-ai-dev:trixie` 时，在 `anas-systemd:trixie` 上装 `python3-venv` 即可。编 NATTEN 内存大，共享开发服务器上用 `anas-heavy` 跑。
    2. 按 [`allin1-harmonix-all.json`](../../deploy/models/allin1-harmonix-all.json) 与 [`htdemucs.json`](../../deploy/models/htdemucs.json) 的仓库和版本，从 Hugging Face 下载 8 份 allin1 权重（共约 11 MB）与 htdemucs（约 84 MB），分别放进 `<权重>/allin1/`、`<权重>/demucs/`，逐个核对 SHA-256。
@@ -99,9 +99,9 @@
 
 ## 验证
 
-- 浏览器打开准备页，“配乐”显示三首固定歌；点“音乐库”按情绪分组；点试听，有副歌的歌从副歌附近开始播。
-- 没有副歌的歌（V0 曲库的欢快、轻松、自然三组和 Iceberg、Mirror，见“当前歌单”）按[剪辑的规则](../../internal/videocut/domain/venussongs.go)取开头 60 秒剪片，试听从开头附近播：这是预期，不是装错。
-- 每首歌的 15 秒高潮起点要人工听一遍（高潮起点人工核对）。不对的，在歌单里给这首写 `"highlightStart": <秒>`，取 `structure-*.json` 里 `beats` 的某个值，重新执行第 3 步和安装。
+- 浏览器打开准备页，选择音乐列表可滚动，展示曲库前 9 首，曲目不足时按实际数量展示。点试听，有副歌的歌从副歌附近开始播。开发演示曲库使用 9 首 14 小节的节拍音，不包含授权曲库的录音。
+- 新建项目选用曲库音乐时，准备页估算、音乐槽和导出都用完整曲长。无副歌标注时试听中间 8 秒，临近结尾的副歌只播到曲终。部署前先确认 FFmpeg Worker 支持最长 480 秒的整曲导出。
+- 每首歌的 8 秒高潮起点要人工听一遍（高潮起点人工核对）。不对的，在歌单里给这首写 `"highlightStart": <秒>`，取 `structure-*.json` 里 `beats` 的某个值，重新执行第 3 步和安装。
 
 ## 回滚或恢复
 
@@ -146,6 +146,6 @@
 - 规格：[Venus 开始页与准备页](../specs/venus-start-prepare.md#生成设置)
 - 技术设计：[设置与曲库](../architecture/venus-start-prepare.md#3-设置与曲库)
 - 决定：[换曲库时，已开始生成的作品怎么办](../decisions/2026-12-11-venus-catalog-replacement.md)
-- 代码：[`venuscatalog.go`](../../internal/videocut/domain/venuscatalog.go)（清单校验）、[`venussongs.go`](../../internal/videocut/domain/venussongs.go)（主歌加副歌区间与高潮起点）、[`app/venussongs.go`](../../internal/videocut/app/venussongs.go)（读取与改设置）、[`videocut-catalog.py`](../../scripts/videocut-catalog.py)（生成曲库目录）、[`videocut_music_structures.py`](../../ai/eval/videocut_music_structures.py)（分析只有原曲的歌）
+- 代码：[`venuscatalog.go`](../../internal/videocut/domain/venuscatalog.go)（清单校验）、[`venussongs.go`](../../internal/videocut/domain/venussongs.go)（旧导入歌曲区间与高潮起点）、[`app/venussongs.go`](../../internal/videocut/app/venussongs.go)（读取与改设置）、[`videocut-catalog.py`](../../scripts/videocut-catalog.py)（生成曲库目录）、[`videocut_music_structures.py`](../../ai/eval/videocut_music_structures.py)（分析只有原曲的歌）
 - 手册：[启用配乐分析](enable-videocut-music.md)（运行环境与权重）、[部署并验收 Venus 剪辑中心](demo-videocut-center.md)（演示机）
 - Issue：[#776](https://github.com/zhongwater123/A-NAS/issues/776)

@@ -7,13 +7,9 @@ import (
 	"github.com/zhongwater123/A-NAS/internal/videocutcompute"
 )
 
-// Venus's songs (docs/specs/venus-start-prepare.md, 配乐 and 成片长度): a
-// film is cut to its song's verse and chorus, and 试听 plays the song's
-// 15-second highlight. Both come from allin1's structure, the same way for
-// a song of the catalog and one the member imported.
-
-// VenusHighlightSeconds is how long 试听 plays.
-const VenusHighlightSeconds = 15.0
+// Catalog tracks are used in full. Legacy imports keep the original
+// verse-and-chorus excerpt rule. Both offer eight-second previews.
+const VenusHighlightSeconds = 8.0
 
 // venusNoSectionsSeconds is how much of a song with beats but no verse and
 // chorus a film takes (docs/specs/venus.md, 生成).
@@ -90,32 +86,23 @@ func venusCapped(downbeats []float64, start, end float64) float64 {
 	return capped
 }
 
-// VenusHighlight is where 试听 starts: the beat nearest the first chorus,
-// or the film's start without one, moved back to the last beat that leaves
-// 15 seconds before the song ends. A song without beats starts at 0.
+// A detected chorus marks the preview. Play to the end even if fewer
+// than eight seconds remain. Without a chorus, use the middle eight.
 func VenusHighlight(structure videocutcompute.Structure, duration float64) float64 {
-	beats := sortedPositive(structure.Beats)
-	if len(beats) == 0 {
+	if duration <= VenusHighlightSeconds {
 		return 0
 	}
-	at := beats[0]
-	if i := slices.IndexFunc(structure.Segments, func(s videocutcompute.Section) bool { return s.Label == "chorus" }); i >= 0 {
-		at = Nearest(beats, structure.Segments[i].Start)
-	} else if span, ok := VenusFilmSpan(structure); ok {
-		at = Nearest(beats, span.Start)
-	}
-	return VenusHighlightAt(beats, at, duration)
-}
-
-// VenusHighlightAt is at, or the last beat before it that leaves 15 seconds
-// before the song ends; the first beat when none does.
-func VenusHighlightAt(beats []float64, at, duration float64) float64 {
-	for _, beat := range slices.Backward(beats) {
-		if beat <= at && beat+VenusHighlightSeconds <= duration {
-			return beat
+	beats := sortedPositive(structure.Beats)
+	if len(beats) > 0 {
+		for _, part := range structure.Segments {
+			if part.Label == "chorus" {
+				if at := Nearest(beats, part.Start); at < duration {
+					return at
+				}
+			}
 		}
 	}
-	return beats[0]
+	return (duration - VenusHighlightSeconds) / 2
 }
 
 // OnBeat reports whether at is one of beats, to the hundredth of a second

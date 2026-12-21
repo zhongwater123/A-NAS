@@ -75,7 +75,8 @@ func (e *uploadEnv) timelineOf(projectID string) domain.VenusTimeline {
 // the film, each the slot's shot from another clip (决策 5).
 func TestTheTimelineKeepsEachSlotsCandidates(t *testing.T) {
 	e := newVenusJobEnv(t)
-	project := e.generating("k", "a.mov", "b.mov", "c.mov")
+	// A full song uses the intro as well. Leave room for alternate shots.
+	project := e.generating("k", "a.mov", "b.mov", "c.mov", "d.mov", "e.mov")
 	e.sweepAfter(time.Second)
 	if made := e.runVenus(project.ID); made.State != domain.VenusReady {
 		t.Fatalf("made: %s %+v", made.State, made.Failure)
@@ -102,8 +103,8 @@ func TestTheTimelineKeepsEachSlotsCandidates(t *testing.T) {
 			}
 		}
 	}
-	if some == 0 && len(inFilm) < 12 {
-		t.Fatalf("no candidates though %d of 12 beats are in the film", len(inFilm))
+	if some == 0 {
+		t.Fatalf("no candidates though %d of 20 beats are in the film", len(inFilm))
 	}
 	// Each part named by a noun of its shots' descriptions (海, 船, 人 or
 	// 手), {标签} the one most often, the first among those as often (G6).

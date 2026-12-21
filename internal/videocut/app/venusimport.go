@@ -192,6 +192,11 @@ func (s *Store) catalogSong(project *venusProject) {
 		song.Status, song.HighlightStart, project.settings.FilmDuration = domain.VenusSongUnusable, nil, nil
 		return
 	}
+	// A completed timeline keeps the duration of its original music span.
+	// Upgrading to full catalog tracks must not stretch an existing film.
+	if project.in(domain.VenusReady, domain.VenusExporting, domain.VenusExported) == nil {
+		return
+	}
 	// The same id may name another file, as when the licensed song takes
 	// the test song's place: its span, and the film's length, go with it.
 	replaced := song.Replaced
