@@ -130,34 +130,41 @@ describe("the upload queue's count", () => {
     expect(result.current.run).toEqual({ total: 1, done: 0, video: false });
   });
 
-  it("tells of a batch with the run's end though a view dropped its first files", async () => {
+  it("tells of files a view dropped with the run's end, where they went included", async () => {
     const settled = vi.fn();
     const { result, unmount } = renderHook(() => useUploads(settled));
-    act(() => result.current.add(photos("a.jpg", "b.jpg"), target));
-    const [batch] = transferStore.getSnapshot().batches;
+    const home = { libraryId: "library:mine", albumId: "album:home", label: "相册“家”" };
+    // a goes to one album; b, chosen in another, is still on its way when a is in.
+    act(() => result.current.add(photos("a.jpg"), target));
+    act(() => result.current.add(photos("b.jpg"), home));
+    const [first, second] = transferStore.getSnapshot().batches;
     await finish("a.jpg");
+    // The album view drops a's preview.
     act(() => result.current.prune());
-    expect(claimOf(batch.id)).toBe("waiting");
+    expect(claimOf(first.id)).toBe("waiting");
     await finish("b.jpg");
     expect(settled).toHaveBeenCalledOnce();
-    expect(claimOf(batch.id)).toBe("told");
+    expect(settled.mock.calls[0][0]).toMatchObject({ targets: [target, home], photos: 2 });
+    expect([claimOf(first.id), claimOf(second.id)]).toEqual(["told", "told"]);
     // Closing the window afterwards hands nothing back to the desktop.
     unmount();
-    expect(claimOf(batch.id)).toBe("told");
+    expect(claimOf(first.id)).toBe("told");
   });
 
-  it("hands a batch back to the desktop when the run ends saying nothing of it", async () => {
+  it("tells of a dropped file though the run's last file failed", async () => {
     const settled = vi.fn();
     const { result } = renderHook(() => useUploads(settled));
     act(() => result.current.add(photos("a.jpg"), target));
     act(() => result.current.add(photos("b.jpg"), target));
-    const [first] = transferStore.getSnapshot().batches;
+    const [first, second] = transferStore.getSnapshot().batches;
     await finish("a.jpg");
     act(() => result.current.prune());
-    // The run's last file fails: the window tells of nothing.
     await fail("b.jpg");
-    expect(settled).not.toHaveBeenCalled();
-    expect(claimOf(first.id)).toBeUndefined();
+    expect(settled).toHaveBeenCalledOnce();
+    expect(settled.mock.calls[0][0]).toMatchObject({ targets: [target], photos: 1 });
+    expect(claimOf(first.id)).toBe("told");
+    // A failure is the desktop's to tell.
+    expect(claimOf(second.id)).toBe("waiting");
   });
 
   it("leaves refused files out and counts a retried one once", async () => {

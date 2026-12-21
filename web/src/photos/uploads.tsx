@@ -158,11 +158,12 @@ export function useUploads(onSettled: (summary: UploadSummary) => void) {
   const tracked = useRef(new Map<string, ReturnType<typeof transferStore.trackExternal>>());
   // This window says where the photos went once they are in (onSettled), so
   // the desktop's transfer toast leaves its batches out; one this window
-  // closes before telling of goes back to the toast. dropped holds files
-  // that were in before a view dropped their previews (prune), which the
-  // run's end tells of with the rest.
+  // closes before telling of goes back to the toast.
   const claims = useRef(new Map<string, { keys: string[] } & ReturnType<typeof claimBatch>>());
-  const dropped = useRef(new Set<string>());
+  // dropped holds files that were in before a view dropped their previews
+  // (prune), as album views do while the rest upload: the run's end tells
+  // of them with the rest, where they went included.
+  const dropped = useRef(new Map<string, UploadItem>());
   useEffect(
     () => () => {
       for (const claim of claims.current.values()) claim.release();
@@ -469,10 +470,13 @@ export function useUploads(onSettled: (summary: UploadSummary) => void) {
       })();
     }
     const busy = items.some((item) => item.state === "waiting" || item.state === "uploading");
-    const finished = items.filter((item) => item.state === "done" && !settled.current.has(item.key));
-    const told = !busy && finished.length > 0;
-    if (told) {
+    const finished = [
+      ...dropped.current.values(),
+      ...items.filter((item) => item.state === "done" && !settled.current.has(item.key)),
+    ];
+    if (!busy && finished.length) {
       for (const item of finished) settled.current.add(item.key);
+      dropped.current.clear();
       const kept = finished.filter((item) => item.completed === undefined);
       const targets = new Map(
         kept.map((item) => [`${item.target.libraryId}/${item.target.albumId ?? ""}`, item.target]),
@@ -486,17 +490,13 @@ export function useUploads(onSettled: (summary: UploadSummary) => void) {
         liveStills: kept.filter((item) => item.liveStill).length,
         locationsRemoved: kept.filter((item) => item.locationRemoved).length,
       });
+      // A batch whose files are all in has been told of.
+      for (const [batch, claim] of claims.current)
+        if (claim.keys.every((key) => settled.current.has(key))) {
+          claim.told();
+          claims.current.delete(batch);
+        }
     }
-    // Once the run is over, a batch whose files are all in was told of with
-    // it. One the run's end said nothing of, as when the last file of the
-    // run failed, goes back to the desktop's toast.
-    if (!busy)
-      for (const [batch, claim] of claims.current) {
-        if (!claim.keys.every((key) => settled.current.has(key) || dropped.current.has(key))) continue;
-        if (told) claim.told();
-        else claim.release();
-        claims.current.delete(batch);
-      }
   }, [items, update, onSettled, finish]);
 
   const remove = useCallback(
@@ -504,7 +504,7 @@ export function useUploads(onSettled: (summary: UploadSummary) => void) {
       setItems((current) => {
         for (const item of current) {
           if (keep(item)) continue;
-          if (item.state === "done") dropped.current.add(item.key);
+          if (item.state === "done" && !settled.current.has(item.key)) dropped.current.set(item.key, item);
           live.current.delete(item.key);
           videos.current.delete(item.key);
           if (item.url) URL.revokeObjectURL(item.url);
