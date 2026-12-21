@@ -8,6 +8,7 @@ import { PersonAvatar } from "../people/PersonAvatar";
 import { displayName } from "../people/people";
 import type { DesktopApp } from "./DesktopGrid";
 import styles from "./desktop.module.css";
+import { ignoreRestOfClicks } from "./launchClick";
 import { searchApps } from "./launcherSearch";
 import { useDesktopOrder } from "./useDesktopOrder";
 
@@ -349,7 +350,10 @@ function Launcher({ apps, onLaunch }: { apps: DesktopApp[]; onLaunch: (app: Desk
                   key={app.id}
                   className={`${styles.launcherTile} ${app.active ? styles.running : ""} ${app.unavailable ? styles.unavailable : ""} ${searching && index === 0 ? styles.suggested : ""}`}
                   aria-label={app.ariaLabel}
-                  onClick={() => onLaunch(app)}
+                  onClick={(event) => {
+                    ignoreRestOfClicks(event);
+                    onLaunch(app);
+                  }}
                 >
                   <span className={`${styles.launcherIcon} ${styles[`icon-${app.tone}`] ?? ""}`} aria-hidden="true">
                     {app.icon}

@@ -1169,6 +1169,22 @@ describe("A-NAS v1.0.1 desktop", () => {
     expect(screen.getByRole("dialog", { name: "设置" })).toBeTruthy();
   });
 
+  it("opens an app once on a double click and keeps the second press out of its window", async () => {
+    serveDesktop();
+    serveWindows();
+    const user = userEvent.setup();
+    render(<App />);
+    const desktop = await screen.findByRole("region", { name: "桌面应用" });
+    await user.dblClick(within(desktop).getByRole("button", { name: "打开设置" }));
+    const settings = screen.getByRole("dialog", { name: "设置" });
+    // The second press lands where the icon was, now inside the window.
+    const minimize = within(settings).getByRole("button", { name: "最小化设置" });
+    fireEvent.click(minimize, { detail: 2 });
+    expect(screen.getByRole("dialog", { name: "设置" })).toBeTruthy();
+    await user.click(minimize);
+    expect(screen.getByRole("button", { name: "恢复设置" })).toBeTruthy();
+  });
+
   it("opens the app a search names before the ones it only describes", async () => {
     serveDesktop({ webSearch: webSearchStatus() });
     serveWindows();
