@@ -144,8 +144,8 @@ export async function restoreEntry(
 export const listRemovedEntries = (spaceId: string, signal?: AbortSignal) =>
   call(client.GET("/api/v1/spaces/{spaceId}/removed-entries", { ...space(spaceId), signal }));
 // listVersions reads the versions snapshots hold of a file in the space.
-export const listVersions = (fileId: string) =>
-  call(client.GET("/api/v1/files/{fileId}/versions", { params: { path: { fileId } } }));
+export const listVersions = (fileId: string, signal?: AbortSignal) =>
+  call(client.GET("/api/v1/files/{fileId}/versions", { params: { path: { fileId } }, signal }));
 async function scheduleReceipt(spaceId: string, pending: ReturnType<typeof getScheduleResponse>) {
   const result = await pending;
   if (!result.response.ok) throw failure(result.response.status, result.error);
@@ -183,3 +183,8 @@ export function messageOf(error: unknown): string {
 }
 
 export const isVolumeOffline = (error: unknown) => error instanceof APIError && error.code === "volume_unavailable";
+
+// Retry only temporary read failures, not a removed or inaccessible target.
+export const canRetryBackupRead = (error: unknown) =>
+  error instanceof APIError &&
+  (error.code === "network_error" || error.status === 408 || error.status === 429 || error.status >= 500);

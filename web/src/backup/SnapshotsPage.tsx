@@ -20,6 +20,7 @@ import { rowGestures } from "../ui/rowGestures";
 import { Dialog, EmptyState, EntryIcon, Notice, Spinner } from "../ui/workspace";
 import workspaceStyles from "../ui/workspace.module.css";
 import {
+  canRetryBackupRead,
   isVolumeOffline,
   listSnapshotEntries,
   messageOf,
@@ -533,13 +534,16 @@ function SnapshotBrowser({ snapshot, manage, onBack }: { snapshot: Snapshot; man
         {error && (
           <Notice tone="danger">
             <span>{entries ? `未能比对快照与现在的空间。${error}` : error}</span>
-            <button
-              type="button"
-              className={workspaceStyles.bkLink}
-              onClick={() => void refetch({ cancelRefetch: false })}
-            >
-              重试读取
-            </button>
+            {/* A removed or inaccessible folder does not come back by reading it again. */}
+            {canRetryBackupRead(readError) && (
+              <button
+                type="button"
+                className={workspaceStyles.bkLink}
+                onClick={() => void refetch({ cancelRefetch: false })}
+              >
+                重试读取
+              </button>
+            )}
           </Notice>
         )}
         {!shown ? (
