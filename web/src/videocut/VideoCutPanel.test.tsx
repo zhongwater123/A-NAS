@@ -18,6 +18,7 @@ import { VenusFake } from "./mocks/fake";
 import { videocutHandlers } from "./mocks/handlers";
 import { BannerProvider } from "./ui/Banner";
 import { messages } from "./ui/messages";
+import { filmText as t } from "./ui/messages/refine";
 import { ToastProvider } from "./ui/Toast";
 import { VideoCutPanel } from "./VideoCutPanel";
 
@@ -81,34 +82,35 @@ describe("Venus's shell", () => {
     await userEvent.click(await screen.findByRole("button", { name: project.name }));
 
     // Pending: the prepare page.
-    expect(await screen.findByRole("region", { name: "按天概览" })).toBeInTheDocument();
-    await userEvent.click(screen.getByRole("button", { name: "开始生成" }));
-
-    // Being made: the film page's 生成中, the parts drawn from the song and no shots yet.
-    expect(await screen.findByText("生成中")).toBeInTheDocument();
-    expect(screen.getByRole("progressbar", { name: messages.makingBars.upload })).toBeInTheDocument();
-    expect(screen.getByText("生成完成后出现")).toBeInTheDocument();
-    expect(
-      await within(screen.getByRole("region", { name: "段落" })).findByRole("button", { name: /^副歌/ }),
-    ).toBeDisabled();
-
-    // Made: the player, the assistant and the shots; the label goes.
-    expect(await screen.findByRole("button", { name: "镜头 1" }, { timeout: 5_000 })).toBeInTheDocument();
-    expect(screen.queryByText("生成中")).toBeNull();
+    await userEvent.click(await screen.findByRole("button", { name: messages.startGenerating }));
+    expect(await screen.findByText("AI 生成")).toBeInTheDocument();
+    expect(screen.getAllByRole("progressbar")).toHaveLength(1);
+    expect(screen.queryByRole("region", { name: messages.shotTrack })).toBeNull();
+    const first = await waitFor(
+      () => {
+        const frame = document.querySelector<HTMLVideoElement>('video[data-front="true"][src]');
+        if (!frame) throw new Error("no first frame");
+        return frame;
+      },
+      { timeout: 5000 },
+    );
+    Object.defineProperty(first, "readyState", { value: 4 });
+    fireEvent.loadedData(first);
+    expect(await screen.findByRole("button", { name: "镜头 1" })).toHaveAttribute("aria-pressed", "true");
+    expect(screen.queryByText("AI 生成")).toBeNull();
     expect(screen.getByRole("region", { name: messages.player })).toBeInTheDocument();
-    expect(screen.getByRole("region", { name: messages.assistant })).toBeInTheDocument();
-    expect(await screen.findByText("生成完成")).toBeInTheDocument();
+    expect(screen.getByRole("complementary", { name: "画面选择与调整" })).toBeInTheDocument();
   });
 
   it("turns the inspector to the shot clicked, and moves the playhead to it", async () => {
+    const work = madeFilm("made");
     render(<VideoCutPanel poll={30} />);
-    await userEvent.click(await screen.findByRole("button", { name: "示例" }));
-    // The shot track shows one part at a time: slot 3 is the first of 主歌.
-    await userEvent.click(await screen.findByRole("button", { name: "主歌" }));
+    await userEvent.click(await screen.findByRole("button", { name: work.name }));
     await userEvent.click(await screen.findByRole("button", { name: "镜头 3" }));
     expect(screen.getByRole("button", { name: "镜头 3" })).toHaveAttribute("aria-pressed", "true");
-    expect(within(screen.getByRole("region", { name: "分镜" })).getByText("镜头 3")).toBeInTheDocument();
-    expect(screen.queryByRole("region", { name: messages.assistant })).toBeNull();
+    expect(
+      within(screen.getByRole("complementary", { name: "画面选择与调整" })).getByText("镜头 03"),
+    ).toBeInTheDocument();
     // Slot 3 starts 4 seconds in: two 2-second slots of 前奏 before it.
     expect(screen.getByRole("status", { name: "播放头" })).toHaveTextContent(/^0:04\.0$/);
   });
@@ -120,17 +122,17 @@ describe("what the shell tells once", () => {
     return vi.spyOn(HTMLAnchorElement.prototype, "click").mockImplementation(() => undefined);
   }
 
-  it("downloads a film it saw exported, once, with a toast that offers the download again", async () => {
+  it("downloads a film it requested, once, with a toast that offers the download again", async () => {
     const downloads = countDownloads();
     const project = madeFilm("k3");
     localStorage.clear();
     render(<VideoCutPanel poll={30} />);
     await userEvent.click(await screen.findByRole("button", { name: project.name }));
     await screen.findByRole("region", { name: messages.player });
-    act(() => {
-      fake.options.advanceOnRead = false;
-      fake.export(project.id, "e");
-    });
+    fake.options.advanceOnRead = false;
+    await userEvent.click(screen.getByRole("button", { name: messages.export }));
+    fireEvent.load(document.querySelector("figure img") as HTMLImageElement);
+    await userEvent.click(screen.getByRole("button", { name: t.startExport }));
     expect(await screen.findByRole("progressbar", { name: messages.exportProgress })).toBeInTheDocument();
     // Half the shots, then the rest (exportProgress).
     act(() => {
@@ -199,6 +201,8 @@ describe("what the shell tells once", () => {
     await userEvent.click(await screen.findByRole("button", { name: project.name }));
     await screen.findByRole("region", { name: messages.player });
     await userEvent.click(await screen.findByRole("button", { name: messages.export }));
+    fireEvent.load(document.querySelector("figure img") as HTMLImageElement);
+    await userEvent.click(screen.getByRole("button", { name: "开始导出" }));
     expect(await screen.findByText(messages.exported("48 MB"))).toBeInTheDocument();
     expect(downloads).toHaveBeenCalledTimes(1);
     expect(screen.queryByRole("progressbar", { name: messages.exportProgress })).toBeNull();
@@ -227,6 +231,8 @@ describe("what the shell tells once", () => {
     fake.step(project.id);
     const exportedAt = fake.step(project.id).film?.exportedAt;
     await userEvent.click(screen.getByRole("button", { name: messages.export }));
+    fireEvent.load(document.querySelector("figure img") as HTMLImageElement);
+    await userEvent.click(screen.getByRole("button", { name: "开始导出" }));
     expect(await screen.findByText(messages.exported("48 MB"))).toBeInTheDocument();
     await new Promise((resolve) => setTimeout(resolve, 200));
     expect(downloads).toHaveBeenCalledTimes(1);
@@ -307,7 +313,7 @@ describe("starting a film", () => {
     );
     render(<VideoCutPanel poll={30} />);
     await userEvent.click(await screen.findByRole("button", { name: project.name }));
-    await userEvent.click(await screen.findByRole("button", { name: "开始生成" }));
+    await userEvent.click(await screen.findByRole("button", { name: messages.startGenerating }));
     expect(await screen.findByText("剪辑中心暂不可用，请稍后重试")).toBeInTheDocument();
   });
 });

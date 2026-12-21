@@ -9,7 +9,7 @@ import { inLocalOffset } from "./time";
 
 // The formats Venus takes (docs/specs/venus-start-prepare.md, 素材): the
 // photo library takes more, but the browser cannot draw their frames.
-const EXTENSIONS = ["mp4", "mov", "m4v"];
+const EXTENSIONS = ["mp4", "mov"];
 const FORMATS = new RegExp(`\\.(${EXTENSIONS.join("|")})$`, "i");
 export const MAX_FILE_BYTES = 4 * 1024 ** 3;
 

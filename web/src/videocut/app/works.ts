@@ -6,7 +6,15 @@ import { createContext, useCallback, useContext } from "react";
 
 import { APIError } from "../../api/client";
 import { errorCodeText } from "../../api/errorMessages";
-import { deleteProject, getProject, isGone, listProjects, type Project, type SelectionChange } from "../api/client";
+import {
+  deleteProject,
+  getProject,
+  isGone,
+  listProjects,
+  type Project,
+  type SelectionChange,
+  updateSettings,
+} from "../api/client";
 import { localImport } from "./localImport";
 import { useShown } from "./shown";
 import { venusUpload } from "./venusUpload";
@@ -98,6 +106,21 @@ export function useWork(workId: string, enabled = true) {
   });
 }
 
+export function useRename(id: string) {
+  const client = useQueryClient();
+  const set = useSetWork();
+  return useMutation({
+    mutationFn: (name: string) => {
+      const change = { name, aspect: undefined };
+      return updateSettings(id, change);
+    },
+    onSuccess: (project) => {
+      set(project);
+      return client.invalidateQueries({ queryKey: keys.works });
+    },
+  });
+}
+
 /** Deleting a project (M1-2); the list reads again after. */
 export function useRemoveWork() {
   const client = useQueryClient();
@@ -108,6 +131,7 @@ export function useRemoveWork() {
       // uploads of its videos still on their way: its work stops.
       localImport.dropProject(workId);
       venusUpload.stop(workId);
+      client.removeQueries({ queryKey: keys.work(workId) });
       return client.invalidateQueries({ queryKey: keys.works });
     },
   });

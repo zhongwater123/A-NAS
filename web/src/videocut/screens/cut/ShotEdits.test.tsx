@@ -4,12 +4,13 @@ import { http as anyRequest } from "msw";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 import "../../../test/resizeObserver";
+
 import { http, server } from "../../../test/server";
 import { VenusFake } from "../../mocks/fake";
 import { videocutHandlers } from "../../mocks/handlers";
 import { messages } from "../../ui/messages";
-import { VideoCutPanel } from "../../VideoCutPanel";
 import { KEY_SETTLE } from "./InPoint";
+import { VideoCutPanel } from "./LegacyPanel";
 
 // 调整入点 (M7-2) and 删除镜头 (M7-3) in 分镜, on the stand-ins.
 let fake: VenusFake;

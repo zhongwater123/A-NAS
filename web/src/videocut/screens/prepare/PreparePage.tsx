@@ -1,51 +1,38 @@
 import type { Project } from "../../api/client";
-import { useGenerate, useNoneHere } from "../../app/features";
-import { useNav } from "../../app/nav";
+import { useGenerate, useLocalFiles } from "../../app/features";
+import { importingFiles } from "../../app/importBatch";
+import { missingSelectedCount } from "../../app/localImport";
+import { usePreview } from "../../app/resources";
 import { waitsForUploadSlot } from "../../lib/pages";
 import { ActionButton } from "../../ui/ActionButton";
-import { ExitFullScreen } from "../../ui/ExitFullScreen";
 import { messages } from "../../ui/messages";
 import styles from "../layout.module.css";
-import { AddFiles } from "./AddFiles";
 import { DayOverview } from "./DayOverview";
-import { ImportStatus } from "./ImportStatus";
+import { ImportBar } from "./ImportBar";
 import own from "./prepare.module.css";
 import { AspectPicker, MusicPicker, StylePicker } from "./Settings";
 
-// The prepare page (M3, M4), laid out as the HTML prototype's
-// (prototype-desktop-v3.html, 用户 12-11): the import's progress and
-// failures under the top bar (M3-1, M3-2); the files by day on the left
-// (M3-3) with 添加素材 floating over them (M3-4); 设置 on the right, 360
-// wide, with 开始生成 at its foot (M4).
 export function PreparePage({ work }: { work: Project }) {
-  const nav = useNav();
   const generate = useGenerate(work.id);
-  const noneHere = useNoneHere(work);
-  const allRead = work.state === "pending" && work.files.every((file) => file.read);
-  const chosen = work.files.filter((file) => file.selected).length;
-  // Without the files in this tab there is nothing to upload: the top bar
-  // asks for them again (2026-12-02 用户决定).
-  const ready = allRead && chosen > 0 && !noneHere;
+  const song = usePreview("song");
+  const { batches, entries } = useLocalFiles();
+  const paused = Boolean(batches.get(work.id)?.paused);
+  const importing = importingFiles(work, entries);
+  const allRead = work.state === "pending" && !importing;
+  const chosen = work.files.filter((file) => file.read && !file.readFailed && file.selected).length;
+  const ready = allRead && chosen > 0 && !missingSelectedCount(work, entries);
   const uploadBlocked = allRead && waitsForUploadSlot(work);
   return (
-    <div className={styles.page}>
-      <header className={styles.topBar}>
-        <button type="button" className={styles.back} onClick={nav.toStart}>
-          {messages.back}
-        </button>
-        <h1>{work.name}</h1>
-        <ExitFullScreen />
-      </header>
+    <div className={styles.page} style={{ gridTemplateRows: "minmax(64px,auto) minmax(0,1fr)" }}>
+      <ImportBar work={work} />
       <div className={own.prepare}>
-        <ImportStatus work={work} />
-        <div className={own.body}>
+        <div className={own.body} inert={generate.starting}>
           <div className={own.files}>
-            <DayOverview work={work} />
+            <DayOverview work={work} paused={paused} />
           </div>
-          <AddFiles work={work} />
           <aside className={own.settings} aria-label={messages.settingsTitle}>
+            <MusicPicker work={work} locked={generate.starting} />
             <h2 className={own.settingsHead}>{messages.settingsTitle}</h2>
-            <MusicPicker work={work} />
             <AspectPicker work={work} />
             <StylePicker work={work} />
             <div className={own.generate}>
@@ -54,10 +41,13 @@ export function PreparePage({ work }: { work: Project }) {
               {uploadBlocked && <p className={own.hint}>{messages.uploadBusy}</p>}
               <ActionButton
                 className={own.primary}
-                onClick={() => void generate.start()}
+                onClick={() => {
+                  song.stop();
+                  void generate.start();
+                }}
                 disabled={generate.starting || !ready || uploadBlocked}
               >
-                {messages.startGenerating}
+                {importing ? (paused ? messages.waitForResume : messages.waitForImport) : messages.startGenerating}
               </ActionButton>
             </div>
           </aside>

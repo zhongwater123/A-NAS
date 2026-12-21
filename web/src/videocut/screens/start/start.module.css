@@ -1,339 +1,433 @@
-/* The start page (PRD M1-1, M2-1): centred, at most 960 wide. */
-.panel,
-.works {
-  width: 100%;
-  max-width: 960px;
-  justify-self: center;
+.page {
+  height: 100%;
+  overflow: auto;
+  background: #0c0d0f;
+  color: #f7f8fa;
 }
-
-.panel {
-  display: grid;
-  align-content: start;
-}
-
-/* The two lines over the panel, in the middle (PRD M1 “方案A居中导入”, 36
-   字号; the prototype's .s-hero): the second 12 under the first, the panel
-   40 under both. */
-.headline {
-  margin: 0;
-  font-size: 36px;
-  font-weight: 400;
-  line-height: 1.25;
-  letter-spacing: -0.01em;
-  text-align: center;
-}
-
-.headline em {
-  color: var(--vn-brand);
-  font-style: normal;
-}
-
-.subhead,
-.muted {
-  margin: 0;
-  color: var(--vn-muted);
-}
-
-.subhead {
-  margin-top: var(--space-3);
-  font-size: var(--vn-text-14);
-  text-align: center;
-}
-
-/* The empty panel (PRD M2-1, the prototype's .s-import .empty): 240 high,
-   what to do, what it takes and the buttons in its middle; a click anywhere
-   on it opens the picker. */
-.dropZone {
+.top {
+  height: 54px;
+  padding: 0 5%;
   display: flex;
-  flex-direction: column;
+  align-items: center;
+  font-size: 18px;
+  font-weight: 750;
+  letter-spacing: -0.04em;
+}
+.hero {
+  position: relative;
+  isolation: isolate;
+  display: grid;
+  place-items: center;
+  height: clamp(315px, 50cqh, 420px);
+  overflow: hidden;
+  text-align: center;
+}
+.intro h1 {
+  font:
+    italic 900 clamp(74px, 8.7cqw, 106px) / 1 Arial,
+    sans-serif;
+  letter-spacing: -0.075em;
+  margin: 0;
+  padding-right: 0.13em;
+}
+.intro p {
+  font-size: clamp(13px, 1.4cqw, 17px);
+  margin: 14px 0 28px;
+  color: #cccdd3;
+}
+.strip {
+  position: absolute;
+  left: -8%;
+  display: grid;
+  grid-template-columns: repeat(2, 1fr);
+  gap: 10px;
+  width: 39%;
+  transform: perspective(790px) rotateY(29deg) rotateZ(-16deg);
+  z-index: -1;
+  mask-image: linear-gradient(90deg, black 45%, transparent);
+}
+.strip:nth-child(2) {
+  left: auto;
+  right: -8%;
+  transform: perspective(790px) rotateY(-29deg) rotateZ(16deg);
+  mask-image: linear-gradient(-90deg, black 45%, transparent);
+}
+.strip img {
+  width: 100%;
+  aspect-ratio: 1.3;
+  object-fit: cover;
+  border-radius: 14px;
+}
+.strip img:nth-child(even) {
+  transform: translateY(18%);
+}
+.strip:nth-child(2) img:nth-child(even) {
+  transform: translateY(-18%);
+}
+.cta,
+.append,
+.actions button,
+.empty button,
+.more,
+.x,
+.works button {
+  cursor: pointer;
+  border: none;
+  background: none;
+  color: inherit;
+  display: inline-flex;
   align-items: center;
   justify-content: center;
-  height: 240px;
-  border: 1px dashed var(--vn-line);
-  border-radius: var(--radius-sm);
-  background: var(--vn-surface);
-  color: var(--vn-text);
-  cursor: pointer;
-}
-
-.over .dropZone,
-.over .list {
-  border-color: var(--vn-brand);
-}
-
-.dropZone strong {
-  font-size: var(--vn-text-16);
-  font-weight: 400;
-}
-
-.dropZone small {
-  margin-top: 6px;
-  color: var(--vn-muted);
-  font-size: var(--vn-text-11);
-}
-
-/* 选择视频, 18 under the words (the prototype's 36 high button). */
-.dropZone .primary {
-  height: 36px;
-  margin-top: 18px;
-  padding: 0 18px;
-  font-size: var(--vn-text-14);
-}
-
-/* 选择文件夹: small underlined words close under 选择视频 (用户 12-16), 24
-   high to be clicked. */
-.folder {
-  height: 24px;
-  margin-top: 4px;
-  padding: 0 var(--space-2);
-  border: 0;
-  background: none;
-  color: var(--vn-text);
+  gap: 9px;
   font: inherit;
-  font-size: var(--vn-text-12);
-  text-decoration: underline;
-  text-underline-offset: 3px;
-  cursor: pointer;
 }
-
-.folder:hover {
-  color: var(--vn-brand);
+.cta,
+.actions button:first-child {
+  background: #61ffcb;
+  color: #091711;
+  font-weight: 650;
 }
-
-.primary {
-  padding: 6px var(--space-3);
-  border: 0;
-  border-radius: var(--radius-sm);
-  background: var(--vn-brand);
-  color: #fff;
-  font: inherit;
-  cursor: pointer;
+.cta {
+  min-width: 180px;
+  height: 52px;
+  border-radius: 40px;
+  font-size: 18px;
 }
-
-.primary:disabled {
-  opacity: 0.4;
-  cursor: default;
+.cta:hover,
+.actions button:hover {
+  filter: brightness(1.1);
+  transform: translateY(-1px);
 }
-
-.list {
-  position: relative;
-  display: grid;
-  border: 1px solid var(--vn-line);
-  border-radius: var(--radius-sm);
-  background: var(--vn-surface);
-  overflow: hidden;
+.works {
+  max-width: 1520px;
+  padding: 12px 5% 32px;
+  margin: auto;
 }
-
-/* The 2px line along the top: how many are read. */
-.total {
-  position: absolute;
-  top: 0;
-  left: 0;
-  height: 2px;
-  background: var(--vn-brand);
-}
-
-.listHead,
-.listFoot {
-  display: flex;
-  gap: var(--space-2);
-  align-items: center;
-  padding: var(--space-2) var(--space-3);
-}
-
-.listFoot {
-  justify-content: space-between;
-  border-top: 1px solid var(--vn-line);
-}
-
-.spacer {
-  flex: 1;
-}
-
-.projectName {
-  max-width: 200px;
-  font-weight: 500;
-}
-
-.link,
-.close {
-  padding: 0;
-  border: 0;
-  background: none;
-  color: var(--vn-brand);
-  font: inherit;
-  cursor: pointer;
-}
-
-.close {
-  color: var(--vn-text);
-  white-space: nowrap;
-}
-
-.close:hover {
-  text-decoration: underline;
-}
-
-.files {
-  max-height: 324px;
-  margin: 0;
-  padding: 0;
-  overflow: auto;
-  list-style: none;
-}
-
-.file {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr) 48px 160px 112px 24px;
-  gap: var(--space-2);
-  align-items: center;
-  padding: 4px var(--space-3);
-}
-
-.projectName,
-.name {
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.bar,
-.cardBar {
-  display: block;
-  height: 2px;
-  background: var(--vn-line);
-}
-
-.bar span,
-.cardBar span {
-  display: block;
-  height: 100%;
-  background: var(--vn-brand);
-}
-
-.file[data-state="failed"] .bar span {
-  background: var(--vn-danger);
-}
-
-.failed,
-.danger {
-  color: var(--vn-danger);
-}
-
-.remove {
-  border: 0;
-  background: none;
-  color: var(--vn-muted);
-  font: inherit;
-  cursor: pointer;
-}
-
 .works h2 {
-  margin: 0 0 var(--space-2);
-  font-size: var(--vn-text-14);
+  margin: 0 0 20px;
+  font-size: 22px;
 }
-
-/* Four cards a row; two below 900 (PRD M1-1). */
+.works small {
+  font-size: 16px;
+  font-weight: 400;
+  color: #999ca7;
+}
 .grid {
   display: grid;
   grid-template-columns: repeat(4, minmax(0, 1fr));
-  gap: var(--space-3);
+  gap: 18px;
 }
-
-@container venus (max-width: 897px) {
-  .grid {
-    grid-template-columns: repeat(2, minmax(0, 1fr));
-  }
-
-  .headline {
-    font-size: 26px;
-  }
-}
-
 .card {
   position: relative;
+  min-width: 0;
+  overflow: hidden;
+  border-radius: 12px;
+  background: #191b20;
 }
-
-.open {
-  display: grid;
-  gap: 4px;
+.works .open {
+  display: block;
   width: 100%;
-  padding: 0;
-  border: 0;
-  background: none;
-  color: inherit;
-  font: inherit;
   text-align: left;
-  cursor: pointer;
+  padding: 0;
 }
-
+.card:hover,
+.card:focus-within {
+  outline: 2px solid var(--vn-brand);
+}
 .cover {
   display: block;
   width: 100%;
   aspect-ratio: 16 / 9;
-  border-radius: var(--radius-sm);
-  background: var(--vn-raised);
   object-fit: cover;
+  background: linear-gradient(140deg, #27282c, #121215);
 }
-
-.cardName {
-  font-weight: 600;
+.open strong,
+.editor {
+  display: block;
+  height: 36px;
+  padding: 12px 42px 0 16px;
+  font-size: 16px;
+  line-height: 24px;
+  font-weight: 550;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
 }
-
-.cardState {
-  display: flex;
-  gap: var(--space-2);
-  align-items: center;
-  color: var(--vn-muted);
-  font-size: var(--vn-text-12);
+.editor {
+  position: relative;
+  overflow: visible;
 }
-
-.cardBar {
-  width: 48px;
-}
-
-/* 反馈 and 删除 on hover, at the cover's top right. */
-.cardActions {
-  position: absolute;
-  top: var(--space-1);
-  right: var(--space-1);
-  display: flex;
-  gap: var(--space-1);
-  opacity: 0;
-}
-
-.card:hover .cardActions,
-.card:focus-within .cardActions {
-  opacity: 1;
-}
-
-.cardActions button {
-  padding: 2px var(--space-2);
-  border: 0;
-  border-radius: var(--radius-sm);
-  background: rgba(0, 0, 0, 0.6);
-  color: var(--vn-text);
+.editor input {
+  width: 100%;
+  background: #131416;
+  color: white;
+  border: 1px solid var(--vn-brand);
   font: inherit;
-  font-size: var(--vn-text-12);
+  border-radius: 5px;
+}
+.editor span {
+  position: absolute;
+  bottom: 100%;
+  left: 12px;
+  padding: 4px 8px;
+  background: #18181b;
+  color: #ffa3a3;
+  font-size: 13px;
+}
+.state {
+  display: block;
+  padding: 4px 16px 14px;
+  color: #aaaeba;
+  font-size: 13px;
+}
+.mint {
+  color: var(--vn-brand);
+}
+.red {
+  color: #ff9898;
+}
+.works .more {
+  position: absolute;
+  bottom: 30px;
+  right: 6px;
+  height: 34px;
+  width: 34px;
+  border-radius: 10px;
+}
+.menu {
+  padding: 5px;
+  min-width: 112px;
+  z-index: 15;
+  background: #27272a;
+  border: 1px solid var(--vn-line-2);
+  border-radius: 12px;
+  box-shadow: 0 8px 28px #0007;
+}
+.menu [role="menuitem"] {
   cursor: pointer;
+  outline: none;
+  border-radius: 7px;
+  padding: 9px 14px;
 }
-
-.cardActions .danger {
-  color: var(--vn-danger);
+.menu [data-highlighted],
+.works .more:hover {
+  background: #ffffff14;
 }
-
-.dropTarget {
-  display: grid;
-  margin-top: 40px;
+.empty {
+  border-top: 1px solid #ffffff1a;
+  padding: 38px 12px;
+  display: flex;
+  align-items: center;
+  gap: 25px;
 }
-
-/* 删除作品's lines under what it asks (M1-2, the prototype's .lab and .sec):
-   what goes in grey, 正在处理的任务会停止。 smaller. */
-.deleteNote,
-.deleteBusy {
-  color: var(--vn-muted);
+.empty img {
+  width: 82px;
+  aspect-ratio: 1.4;
+  object-fit: cover;
+  border: 3px solid #19191b;
+  border-radius: 9px;
+  transform: rotate(-9deg);
 }
-
-.deleteBusy {
-  font-size: var(--vn-text-11);
+.empty img + img {
+  margin-left: -54px;
+  transform: rotate(4deg);
+}
+.empty img:last-child {
+  transform: rotate(13deg);
+}
+.empty h3 {
+  font-size: 20px;
+  margin: 0;
+}
+.empty p {
+  font-size: 14px;
+  color: #a4a9b3;
+  margin: 5px 0 0;
+}
+.empty button,
+.append,
+.actions button {
+  background: #232326;
+  border: 1px solid #414144;
+  border-radius: 30px;
+  font-size: 14px;
+  white-space: nowrap;
+  padding: 0 18px;
+  height: 40px;
+}
+.empty button {
+  margin-left: auto;
+}
+.empty button:hover,
+.append:hover {
+  color: var(--vn-brand);
+  border-color: currentColor;
+}
+.append {
+  height: 32px;
+  gap: 4px;
+  padding: 0 12px;
+  font-size: 13px;
+}
+.append:disabled,
+.actions button:disabled,
+.cta:disabled {
+  opacity: 0.45;
+  cursor: default;
+}
+.shade {
+  position: absolute;
+  inset: 0;
+  z-index: 10;
+  background: #0009;
+  backdrop-filter: blur(7px);
+}
+.modal {
+  position: absolute;
+  z-index: 11;
+  left: 50%;
+  top: 50%;
+  transform: translate(-50%, -50%);
+  background: linear-gradient(#232325, #18181a);
+  padding: 28px;
+  width: min(92%, 560px);
+  max-height: 95%;
+  overflow: auto;
+  border: 1px solid var(--vn-line-2);
+  border-radius: 28px;
+  box-shadow: 0 20px 80px #0008;
+  color: white;
+}
+.modal h2 {
+  font-size: 22px;
+  margin: 0 0 22px;
+}
+.modal p {
+  font-size: 13px;
+  text-align: center;
+  color: #b9b9c0;
+  margin: 16px 0 0;
+}
+.modal [role="alert"] {
+  color: #ffc27b;
+}
+.x {
+  position: absolute;
+  top: 24px;
+  right: 24px;
+  border-radius: 50%;
+  background: #ffffff0f;
+  padding: 6px;
+}
+.drop {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex-direction: column;
+  background: #ffffff04;
+  border: 1.5px dashed #626267;
+  border-radius: 18px;
+  min-height: 270px;
+  padding: 20px 6px;
+  text-align: center;
+}
+.drop > svg {
+  color: var(--vn-brand);
+}
+.drop[data-over="false"] > svg {
+  padding: 10px;
+  background: #61ffcb1c;
+  border-radius: 50%;
+}
+.drop[data-over="true"] {
+  border-color: var(--vn-brand);
+}
+.drop strong {
+  font-size: 19px;
+  margin: 15px 0 6px;
+}
+.drop span {
+  font-size: 14px;
+  color: #aaaab0;
+}
+.actions {
+  display: flex;
+  gap: 12px;
+  justify-content: center;
+  margin-top: 24px;
+}
+.actions button {
+  height: 46px;
+  border-radius: 13px;
+  font-size: 15px;
+}
+.errors {
+  list-style: none;
+  padding: 0;
+  max-height: 40cqh;
+  overflow: auto;
+}
+.errors li {
+  display: flex;
+  justify-content: space-between;
+  gap: 14px;
+  padding: 10px 0;
+  border-bottom: 1px solid var(--vn-line);
+}
+.errors span:first-child {
+  overflow-wrap: anywhere;
+}
+.errors span:last-child {
+  color: #ffc27b;
+  flex: none;
+}
+@container venus (max-width: 760px) {
+  .grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 12px;
+  }
+  .hero {
+    height: 330px;
+  }
+  .intro h1 {
+    font-size: clamp(52px, 13.7cqw, 72px);
+  }
+  .intro p {
+    max-width: 38cqw;
+    margin: 10px auto 21px;
+    line-height: 1.55;
+    text-wrap: balance;
+  }
+  .strip {
+    width: 46%;
+    left: -14%;
+  }
+  .strip:nth-child(2) {
+    right: -14%;
+  }
+  .empty {
+    flex-direction: column;
+    text-align: center;
+    gap: 18px;
+  }
+  .empty button {
+    margin: 0;
+  }
+  .actions button {
+    padding: 0 10px;
+    font-size: 13px;
+    gap: 5px;
+  }
+  .modal {
+    padding: 22px 14px;
+  }
+  .state {
+    font-size: 12px;
+    padding-left: 10px;
+  }
+  .open strong,
+  .editor {
+    padding-left: 10px;
+    font-size: 14px;
+  }
 }

@@ -128,7 +128,12 @@ export function videocutHandlers(fake: VenusFake, http: OpenApiHttpHandlers<path
     http.post("/api/v1/videocut/projects", ({ request, response }) =>
       answer(async () => {
         const body = await request.json();
-        const { project, created } = fake.create(body.requestKey, body.files, body.importDraftId);
+        const { project, created } = fake.create(
+          body.requestKey,
+          body.files,
+          body.importDraftId,
+          "folderName" in body && typeof body.folderName === "string" ? body.folderName : undefined,
+        );
         return created ? response(201).json(project) : response(200).json(project);
       }),
     ),
@@ -150,9 +155,10 @@ export function videocutHandlers(fake: VenusFake, http: OpenApiHttpHandlers<path
     http.post("/api/v1/videocut/projects/{projectId}/files", ({ params, request, response }) =>
       answer(async () => response(200).json(fake.addFiles(params.projectId, (await request.json()).files))),
     ),
-    http.delete("/api/v1/videocut/projects/{projectId}/files/{fileId}", ({ params, response }) =>
+    http.delete("/api/v1/videocut/projects/{projectId}/files/{fileId}", ({ params, request, response }) =>
       answer(() => {
-        const project = fake.removeFile(params.projectId, params.fileId);
+        const ignoreAllFailed = new URL(request.url).searchParams.get("ignoreAllFailed") === "true";
+        const project = fake.removeFile(params.projectId, params.fileId, ignoreAllFailed);
         return project ? response(200).json(project) : response(204).empty();
       }),
     ),
@@ -266,14 +272,24 @@ export function videocutHandlers(fake: VenusFake, http: OpenApiHttpHandlers<path
     http.post("/api/v1/videocut/projects/{projectId}/timeline/redo", ({ params, request, response }) =>
       answer(async () => response(200).json(fake.redo(params.projectId, (await request.json()).baseRevision))),
     ),
-    http.get("/api/v1/videocut/projects/{projectId}/slots/{slot}/candidates", ({ params, response }) =>
-      answer(() => response(200).json(fake.candidates(params.projectId, Number(params.slot)))),
+    http.get("/api/v1/videocut/projects/{projectId}/slots/{slot}/candidates", ({ params, request, response }) =>
+      answer(() =>
+        response(200).json(
+          fake.candidates(
+            params.projectId,
+            Number(params.slot),
+            new URL(request.url).searchParams.get("distinctAssets") === "true",
+          ),
+        ),
+      ),
     ),
     http.get("/api/v1/videocut/assistant", ({ response }) => response(200).json({ search: fake.search })),
     http.post("/api/v1/videocut/projects/{projectId}/assistant", ({ params, request, response }) =>
       answer(async () => {
         const body = await request.json();
-        return response(200).json(fake.ask(params.projectId, body.text, body.slot));
+        return response(200).json(
+          fake.ask(params.projectId, body.text, body.slot, "distinctAssets" in body && body.distinctAssets === true),
+        );
       }),
     ),
     http.delete(

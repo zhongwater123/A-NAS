@@ -5,6 +5,7 @@ import { HttpResponse } from "msw";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import "../../../test/resizeObserver";
+
 import { http, server } from "../../../test/server";
 import type { Timeline } from "../../api/client";
 import { CutProvider, createCutStore, select } from "../../app/cutStore";
@@ -14,8 +15,8 @@ import { VenusFake } from "../../mocks/fake";
 import { videocutHandlers } from "../../mocks/handlers";
 import { messages } from "../../ui/messages";
 import { ToastProvider } from "../../ui/Toast";
-import { VideoCutPanel } from "../../VideoCutPanel";
 import layout from "../layout.module.css";
+import { VideoCutPanel } from "./LegacyPanel";
 import { ShotTrack } from "./ShotTrack";
 import tracks from "./tracks.module.css";
 
@@ -1425,7 +1426,7 @@ describe("the player (M6-1)", () => {
     }
   });
 
-  it("plays a shot slowed past 1/16 at 1/16, then holds its last frame to the end of its slot", async () => {
+  it("steps a shot slower than 1/16 by song time without exhausting it early", async () => {
     const timeline = fake.timeline(workId);
     // Slot 2 (2–4 s) takes 0.06 s of its video: 1/33 speed, slower than a browser plays.
     const slowed: Timeline = {
@@ -1439,12 +1440,10 @@ describe("the player (M6-1)", () => {
     await userEvent.click(screen.getByRole("button", { name: messages.play }));
     songAt(2.5);
     expect(front().playbackRate).toBe(SLOWEST);
-    // It plays on from its in point, where it waited: 0.03 s behind the song is within the drift allowed.
-    expect(front().currentTime).toBe(1);
-    expect(playing.has(front())).toBe(true);
-    // 0.06 s of video at 1/16 lasts 0.96 s: from 2.96 s on it holds.
+    expect(front().currentTime).toBeCloseTo(1.015);
+    expect(playing.has(front())).toBe(false);
     songAt(3.2);
-    expect(front().currentTime).toBe(1.06);
+    expect(front().currentTime).toBeCloseTo(1.036);
     expect(playing.has(front())).toBe(false);
     expect(playing.has(song())).toBe(true);
     // The next shot plays at its own speed.

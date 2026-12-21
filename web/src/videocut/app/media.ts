@@ -12,10 +12,10 @@ export { fileThumbnailURL, filmURL, projectSongURL, proxyURL, songAudioURL };
 // the server (作品名.mp4). A browser may block it without saying so, and the
 // page cannot know, so whatever starts it offers it again
 // (docs/specs/venus-cut.md#导出与反馈m9).
-export function downloadFilm(workId: string) {
+export function downloadFilm(workId: string, name?: string) {
   const link = document.createElement("a");
-  link.href = filmURL(workId);
-  link.download = "";
+  link.href = filmURL(workId, name);
+  link.download = name ? `${name}.mp4` : "";
   link.click();
 }
 
@@ -23,11 +23,16 @@ export function downloadFilm(workId: string) {
 // with the toast's 点此下载 to start it again. The contract lets a film come
 // without its size: then none is said, not 0 MB. The size is in MB as the
 // PRD writes it (lib/size.ts), not the desktop's MiB.
-export function downloadTold(toast: ReturnType<typeof useToast>, workId: string, size: number | undefined) {
-  downloadFilm(workId);
+export function downloadTold(
+  toast: ReturnType<typeof useToast>,
+  workId: string,
+  size: number | undefined,
+  name?: string,
+) {
+  downloadFilm(workId, name);
   toast(messages.exported(size === undefined ? undefined : megabytes(size)), {
     label: messages.downloadHere,
-    run: () => downloadFilm(workId),
+    run: () => downloadFilm(workId, name),
   });
 }
 
