@@ -229,6 +229,7 @@ var schema = sqlitedb.Schema{
 		{Up: schemaV1}, {Up: schemaV2}, {Up: schemaV3}, {Up: schemaV4},
 		{Up: schemaV5, Down: schemaV5Down},
 		{Up: schemaV6, Down: schemaV6Down},
+		{Up: schemaV7, Down: schemaV7Down},
 	},
 	WithoutDown: 4,
 }
@@ -454,6 +455,22 @@ WHERE name IN ('主体', '光影', '叙事性');
 // version 5 accepts as well; it changes nothing.
 const schemaV6Down = `
 UPDATE custom_dimensions SET name = name WHERE 0;
+`
+
+// schemaV7 indexes the foreign keys a deleted batch follows. Deleting a
+// batch deletes its photos, and each photo's claims are found by item_id,
+// which only a partial index of the open claims led; the previews no batch
+// uses any more are then deleted, and each is checked against items by
+// sha256. Both read whole tables once per photo: a batch of 2400 photos
+// among 24 000 took 33 s to delete, holding the database.
+const schemaV7 = `
+CREATE INDEX claims_item ON claims(item_id);
+CREATE INDEX items_content ON items(sha256);
+`
+
+const schemaV7Down = `
+DROP INDEX claims_item;
+DROP INDEX items_content;
 `
 
 // migrate brings the database to the schema's version, copying it first when
