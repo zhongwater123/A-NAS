@@ -249,6 +249,67 @@ describe("备份中心按空间读取", () => {
     }
   });
 
+  it("retries only a locked space's comparison while the browser reports offline", async () => {
+    serve();
+    const privateItem = removed(snapshots[0], "个人旧记录", "2026-12-09T00:00:00Z");
+    const sharedItem = removed(snapshots[1], "共享旧记录", "2026-12-10T00:00:00Z");
+    const calls: string[] = [];
+    let sharedLocked = true;
+    server.use(
+      http.get(removedPath, ({ params }) => {
+        calls.push(params.spaceId);
+        if (params.spaceId === personal.id) return list([privateItem]);
+        if (sharedLocked) return Response.json(apiError("volume_unavailable"), { status: 423 });
+        return list([sharedItem]);
+      }),
+    );
+
+    const wasOnline = onlineManager.isOnline();
+    act(() => onlineManager.setOnline(false));
+    try {
+      await enter();
+      const stable = await screen.findByTitle(privateItem.path);
+      await screen.findByText(/共享空间暂时无法比对/);
+      expect(calls.toSorted()).toEqual([personal.id, shared.id].toSorted());
+      sharedLocked = false;
+      fireEvent.click(screen.getByRole("button", { name: "重试比对" }));
+      expect(await screen.findByTitle(sharedItem.path)).toBeInTheDocument();
+      expect(screen.getByTitle(privateItem.path)).toBe(stable);
+      expect(screen.queryByText(/共享空间暂时无法比对/)).not.toBeInTheDocument();
+      expect(calls.filter((id) => id === personal.id)).toHaveLength(1);
+      expect(calls.filter((id) => id === shared.id)).toHaveLength(2);
+    } finally {
+      onlineManager.setOnline(wasOnline);
+    }
+  });
+
+  it("cancels the old space's pending comparison when the range changes", async () => {
+    serve();
+    const stale = removed(snapshots[0], "旧范围记录", "2026-12-09T00:00:00Z");
+    const reply = deferred<Response>();
+    let personalSignal: AbortSignal | undefined;
+    server.use(
+      http.get(removedPath, ({ params, request }) => {
+        if (params.spaceId !== personal.id) return list([]);
+        personalSignal = request.signal;
+        return reply.promise;
+      }),
+    );
+
+    await enter();
+    try {
+      await waitFor(() => expect(personalSignal).toBeDefined());
+      expect(personalSignal?.aborted).toBe(false);
+      fireEvent.click(screen.getByRole("radio", { name: "共享空间" }));
+      await waitFor(() => expect(personalSignal?.aborted).toBe(true));
+      expect(await screen.findByText("快照里的文件都还在")).toBeInTheDocument();
+      await act(async () => reply.resolve(list([stale])));
+      expect(screen.queryByTitle(stale.path)).not.toBeInTheDocument();
+    } finally {
+      reply.resolve(list([]));
+    }
+  });
+
   it("reads a reachable NAS even when the browser reports offline, without reconnect refetch", async () => {
     serve();
     const own = match(snapshots[0], "局域网合同");
