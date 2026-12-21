@@ -22,6 +22,7 @@
 
 - 由 `scripts/lib/assistant-units.sh` 从 `anas-assistant@.service` 生成，与定时任务、整理单元同法：同样的挂载（同它们一样不绑定伙伴的套接字，没有窗口）、同一个 Hermes 主目录（记忆、技能、对话记录共用）、同一个私有网络与模型桥（`JoinsNamespaceOf=anas-assistant-net@%i.service`），端口换成 9120（`ANAS_ASSISTANT_CHANNEL=plan`，`assistant-start.sh`）。生成时核对每处替换都生效，模板变了在打包时失败。
 - **工具在进程级固定**：`HERMES_TUI_TOOLSETS=videocut,memory,skills`。`hermes serve` 不能按单次对话收窄工具，工具组整个进程一致，所以只能用一个单独的进程。实测模型只拿到 `memory`、`skill_manage`、`skill_view`、`skills_list` 与剪辑交答案的 2 个工具（[#1177](https://github.com/zhongwater123/A-NAS/issues/1177) 起取材料的 2 个不再给模型）。
+- **简报不能太长**：Hermes 把超过 50,000 个字符的 MCP 工具结果存成文件，只给模型看开头 1,500 个字符（固定版本的 `tools/budget_config.py`、`tools/tool_result_storage.py`），规划进程没有读文件的工具；模型的上下文按 128,000 token 配置（`managed-config.yaml`）。目录更长时，计算 Worker 交得出简报，规划仍做不成。
 - **自己的托管策略**：`managed-plan/` = 普通托管策略加上剪辑的 MCP 服务器（`videocut-mcp.yaml`），把 `skills.creation_nudge_interval` 设为 1，每次规划结束都复盘。Host Agent 按它写 `members/<账号>/config-plan.yaml`，单元绑定成 Hermes 的 `config.yaml`。原来的 `managed-cron/` 与 `config-cron.yaml` 只为规划而有，一并去掉，定时任务单元回到普通策略。
 - **只有它绑定剪辑套接字**（`/run/a-nas-videocut-assistant/assistant.sock` → 沙箱内 `/run/anas-assistant-videocut/videocut.sock`）；成员平时的 VNAS、定时任务与整理单元都不绑定。
 - **自己的入口**：`anas-assistant-planapi@.socket`（`/run/a-nas-assistant-plan/<账号>.sock`，root 0600）与 `anas-assistant-planapi@.service`（`systemd-socket-proxyd --exit-idle-time=45s 127.0.0.1:9120`），由 `anas-assistant-api@` 的两个单元生成。连接来了才起进程，没有连接 45 秒后退出（`StopWhenUnneeded=yes`）。Host Agent 与 `anas-assistant-api@.socket` 一样为每个有 VNAS 的成员启用这个套接字；账号停用时连同 `anas-assistant-plan@` 一起屏蔽，删掉密钥时停下。
