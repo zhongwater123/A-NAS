@@ -1,4 +1,4 @@
-import { call, client } from "../api/client";
+import { APIError, call, client } from "../api/client";
 import type { AppListResponse, AppPlan, AppStatus } from "../api.generated";
 
 export type { AppCredential, AppJob, AppShortcut } from "../api.generated";
@@ -17,8 +17,24 @@ export const readApps = (signal?: AbortSignal) => call(client.GET("/api/v1/apps"
 export const readPlan = (appId: string, signal?: AbortSignal) =>
   call(client.GET("/api/v1/apps/{appId}/plan", { params: { path: { appId } }, signal }));
 
-export const installApp = (appId: string, digest: string) =>
-  call(client.POST("/api/v1/apps/{appId}/install", { params: { path: { appId } }, body: { digest } }));
+export const installApp = (appId: string, digest: string, signal: AbortSignal) =>
+  call(
+    client.POST("/api/v1/apps/{appId}/install", {
+      params: { path: { appId } },
+      body: { digest },
+      signal,
+      middleware: [
+        {
+          onResponse({ response }) {
+            // Check before parsing: an unexpected 2xx need not have usable JSON.
+            if (response.ok && response.status !== 202) {
+              throw new APIError(response.status, "malformed_response");
+            }
+          },
+        },
+      ],
+    }),
+  );
 
 export const uninstallApp = (appId: string) =>
   call(client.POST("/api/v1/apps/{appId}/uninstall", { params: { path: { appId } }, body: {} }));

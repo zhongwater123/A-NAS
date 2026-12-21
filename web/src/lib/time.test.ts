@@ -1,10 +1,12 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 
 import {
+  aboutDuration,
   calendarDate,
   calendarDays,
   calendarLabel,
   calendarMoment,
+  createDateFormatter,
   dateOnly,
   dayLabel,
   daysUntil,
@@ -51,8 +53,43 @@ describe("date-only values", () => {
   });
 });
 
+it("says about how long is left in whole minutes", () => {
+  expect(aboutDuration(5)).toBe("约 1 分钟");
+  expect(aboutDuration(600)).toBe("约 10 分钟");
+  expect(aboutDuration(3590)).toBe("约 1 小时");
+  expect(aboutDuration(5400)).toBe("约 1 小时 30 分钟");
+  expect(aboutDuration(7190)).toBe("约 2 小时");
+});
+
 describe("shared local time formatting", () => {
   const now = new Date(2026, 0, 1, 0, 5);
+  it("lazily reuses layouts within a scope without carrying them into the next scope", () => {
+    const value = new Date("2026-12-10T18:22:00Z");
+    const options = { timeZone: "UTC", hour: "2-digit", minute: "2-digit" } as const;
+    const original = Intl.DateTimeFormat;
+    const construct = vi.spyOn(Intl, "DateTimeFormat").mockImplementation(function (locale, formatOptions) {
+      return new original(locale, formatOptions);
+    });
+    try {
+      const first = createDateFormatter();
+      const second = createDateFormatter();
+      expect(first(new Date(NaN), options)).toBe("—");
+      expect(construct).not.toHaveBeenCalled();
+
+      expect(first(value, options)).toBe("18:22");
+      expect(first(value, { ...options })).toBe("18:22");
+      expect(construct).toHaveBeenCalledTimes(1);
+      expect(second(value, options)).toBe("18:22");
+      expect(construct).toHaveBeenCalledTimes(2);
+
+      expect(formatDate(value, options)).toBe("18:22");
+      expect(formatDate(value.toISOString(), options)).toBe("18:22");
+      expect(construct).toHaveBeenCalledTimes(3);
+    } finally {
+      construct.mockRestore();
+    }
+  });
+
   it("uses elapsed time for past/future events and handles boundaries", () => {
     expect(relativeTime(now.getTime() - 59_999, now)).toBe("刚刚");
     expect(relativeTime(now.getTime() - 60_000, now)).toBe("1 分钟前");

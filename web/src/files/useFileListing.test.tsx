@@ -5,6 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { FileEntry } from "../api.generated";
 import * as settingsApi from "../settings/api";
 import * as api from "./api";
+import { announceRestored } from "./changes";
 import { useFileListing } from "./useFileListing";
 
 const entry = (id: string): FileEntry => ({
@@ -39,6 +40,19 @@ beforeEach(() => {
 afterEach(() => vi.restoreAllMocks());
 
 describe("file listing request lifetime", () => {
+  it("drops the old trail before falling back to another space", async () => {
+    const { result } = renderHook(() => useFileListing());
+    await waitFor(() => expect(result.current.spaceID).toBe("space:a"));
+    act(() => result.current.setTrail([{ id: "only-in-a", name: "A" }]));
+    vi.mocked(api.listSpaces).mockResolvedValue([result.current.spaces[1]]);
+    vi.mocked(api.listEntries).mockClear();
+    await act(async () => {
+      await result.current.loadSpaces();
+    });
+    expect(result.current.trail).toEqual([]);
+    expect(vi.mocked(api.listEntries).mock.calls.map(([space, parent]) => [space, parent])).toEqual([["space:b", ""]]);
+  });
+
   it.each(["folder", "space"])("ignores a late success after changing %s", async (destination) => {
     const old = pendingList();
     const current = pendingList();
@@ -52,7 +66,7 @@ describe("file listing request lifetime", () => {
     await act(async () => old.resolve([entry("obsolete")]));
     expect(result.current.entries.map((item) => item.id)).toEqual(["current"]);
     expect(result.current.loading).toBe(false);
-    expect(result.current.error).toBe("");
+    expect(result.current.listingError).toBe("");
   });
 
   it.each(["success", "failure"])("keeps the current request loading when an old %s arrives", async (outcome) => {
@@ -66,10 +80,10 @@ describe("file listing request lifetime", () => {
       else old.reject(new Error("obsolete failure"));
     });
     expect(result.current.entries).toEqual([]);
-    expect(result.current.error).toBe("");
+    expect(result.current.listingError).toBe("");
     expect(result.current.loading).toBe(true);
     await act(async () => current.reject(new Error("current failure")));
-    expect(result.current.error).toBe("请求失败，请稍后重试");
+    expect(result.current.listingError).toBe("请求失败，请稍后重试");
     expect(result.current.loading).toBe(false);
   });
 
@@ -99,7 +113,7 @@ describe("file listing request lifetime", () => {
     await act(async () => b.reject(new Error("old-b")));
     await act(async () => firstA.resolve([entry("old-a")]));
     expect(result.current.entries.map((item) => item.id)).toEqual(["new-a"]);
-    expect(result.current.error).toBe("");
+    expect(result.current.listingError).toBe("");
   });
 
   it("refreshes the open folder even through a callback retained by an earlier operation", async () => {
@@ -112,10 +126,31 @@ describe("file listing request lifetime", () => {
       void afterOperation();
     });
     await waitFor(() => expect(api.listEntries).toHaveBeenCalledTimes(3));
-    expect(api.listEntries).toHaveBeenLastCalledWith("space:a", "folder:b");
+    expect(api.listEntries).toHaveBeenLastCalledWith("space:a", "folder:b", expect.any(AbortSignal));
   });
 
-  it("keeps the newest refresh of the same folder", async () => {
+  it("reads the open folder once after files are put back into its space", async () => {
+    const { result } = renderHook(() => useFileListing());
+    await waitFor(() => expect(result.current.listingFresh).toBe(true));
+    vi.mocked(api.listEntries).mockResolvedValue([entry("restored")]);
+    vi.useFakeTimers();
+    try {
+      act(() => announceRestored("space:b"));
+      await act(() => vi.advanceTimersByTimeAsync(1000));
+      expect(api.listEntries).toHaveBeenCalledTimes(1);
+      act(() => {
+        announceRestored("space:a");
+        announceRestored("space:a");
+      });
+      await act(() => vi.advanceTimersByTimeAsync(1000));
+      expect(api.listEntries).toHaveBeenCalledTimes(2);
+      expect(result.current.entries.map((item) => item.id)).toEqual(["restored"]);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("cancels the old refresh and keeps the newest result for the same folder", async () => {
     const old = pendingList();
     const current = pendingList();
     const { result } = renderHook(() => useFileListing(), { wrapper: StrictMode });
@@ -123,6 +158,10 @@ describe("file listing request lifetime", () => {
     act(() => {
       void result.current.reload();
     });
+    const first = vi.mocked(api.listEntries).mock.calls[0][2];
+    const latest = vi.mocked(api.listEntries).mock.calls[1][2];
+    expect(first?.aborted).toBe(true);
+    expect(latest?.aborted).toBe(false);
     await act(async () => current.resolve([entry("refreshed")]));
     await act(async () => old.resolve([entry("obsolete")]));
     expect(result.current.entries.map((item) => item.id)).toEqual(["refreshed"]);

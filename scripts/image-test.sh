@@ -35,7 +35,7 @@
 # Needs Docker, /dev/kvm and Go. Test keys only.
 set -euo pipefail
 
-repo_root=$(cd "$(dirname "$0")/.." && pwd)
+repo_root=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
 T=${IMAGE_TEST_DIR:-$repo_root/build/image-test}
 case "$T" in /?*) ;; *) echo "IMAGE_TEST_DIR must be an absolute path" >&2; exit 2 ;; esac
 mkdir -p "$T"
@@ -53,7 +53,6 @@ small=$repo_root/build/image-test-local
 . "$repo_root/scripts/image-builder.sh"
 export IMAGE=${IMAGE:-anas-systemd:trixie}
 export WORK=$T/build.img
-if (($# == 0)); then set -- build vm; fi
 
 step_build() {
   shopt -s nullglob
@@ -149,11 +148,22 @@ step_clean() {
   docker rmi "$image_builder" >/dev/null 2>&1 || true
 }
 
-for step; do
-  case "$step" in
-    build) image_builder_start "$WORK" && step_build ;;
-    vm) step_vm ;;
-    clean) step_clean ;;
-    *) echo "image-test.sh: unknown step $step" >&2; exit 2 ;;
-  esac
-done
+run_steps() { # run_steps [STEP...]
+  local step
+  (($# > 0)) || set -- build vm
+  for step; do
+    case "$step" in
+      build)
+        image_builder_start "$WORK" || exit $?
+        step_build
+        ;;
+      vm) step_vm ;;
+      clean) step_clean ;;
+      *) echo "image-test.sh: unknown step $step" >&2; exit 2 ;;
+    esac
+  done
+}
+
+# Sourced by scripts/test_image_builder_work.py, this file only defines its steps.
+[[ "${BASH_SOURCE[0]}" == "$0" ]] || return 0
+run_steps "$@"

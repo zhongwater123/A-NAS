@@ -96,6 +96,7 @@ const (
 
 // Photos reads the Shared folder the module unit binds in read-only.
 type Photos interface {
+	Lstat(ctx context.Context, path string) (filesystem.FileInfo, error)
 	Scan(ctx context.Context, path string, skip filesystem.ScanSkip) ([]filesystem.ScanEntry, error)
 	Open(ctx context.Context, path string) (*os.File, error)
 }

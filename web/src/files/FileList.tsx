@@ -11,7 +11,7 @@ import { formatBytes } from "../lib/bytes";
 import { rowGestures } from "../ui/rowGestures";
 import { FileArtwork } from "./FileIcon";
 import styles from "./files.module.css";
-import { FileBrowserItem, FileView, formatFileDate } from "./model";
+import { createFileDateFormatter, FileBrowserItem, FileView } from "./model";
 import { DragProps } from "./useDragReorder";
 import { FileOrder, FileSort, isPinned } from "./useFileOrder";
 
@@ -38,6 +38,8 @@ export function FileList({
   order,
   loading,
   hasSpace,
+  discoveringSpaces,
+  readFailed,
   query,
   viewing,
   dragProps,
@@ -56,6 +58,8 @@ export function FileList({
   order: FileOrder;
   loading: boolean;
   hasSpace: boolean;
+  discoveringSpaces: boolean;
+  readFailed: boolean;
   query: string;
   viewing: boolean;
   dragProps: (item: FileBrowserItem) => DragProps;
@@ -72,6 +76,7 @@ export function FileList({
 }) {
   const [selectionRect, setSelectionRect] = useState<SelectionRect>();
   const { sortBy, direction } = order;
+  const dateForRow = createFileDateFormatter();
   const beginBoxSelection = (event: ReactPointerEvent<HTMLDivElement>) => {
     const target = event.target as HTMLElement;
     const onControl = target.closest("button, a, input, select");
@@ -189,7 +194,7 @@ export function FileList({
                   {item.modifiedAt ? (
                     <>
                       <Clock3 />
-                      {formatFileDate(item.modifiedAt)}
+                      {dateForRow(item.modifiedAt)}
                     </>
                   ) : (
                     "—"
@@ -236,13 +241,18 @@ export function FileList({
         </div>
       )}
       {selectionRect && <div className={styles.fileSelectionBox} aria-hidden="true" style={selectionRect} />}
-      {loading ? (
+      {discoveringSpaces ? (
+        <div className={styles.fileEmptyState} role="status">
+          <span className="loader" />
+          <strong>正在读取空间…</strong>
+        </div>
+      ) : loading ? (
         <div className={styles.fileEmptyState} role="status">
           <span className="loader" />
           <strong>正在读取文件…</strong>
           <span>正在加载这个目录的内容</span>
         </div>
-      ) : !hasSpace ? (
+      ) : readFailed ? null : !hasSpace ? (
         <div className={styles.fileEmptyState}>
           <FolderClosed />
           <strong>还没有可用空间</strong>

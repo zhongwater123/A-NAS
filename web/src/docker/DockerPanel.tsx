@@ -554,7 +554,9 @@ function useContainerSnapshot() {
         setError(failure instanceof APIError ? failure.code : "request_failed");
       })
       .finally(() => {
-        if (active.current === controller) setRefreshing(false);
+        if (active.current !== controller) return;
+        active.current = undefined;
+        setRefreshing(false);
       });
   }, []);
   const refresh = useCallback(() => {
@@ -565,7 +567,8 @@ function useContainerSnapshot() {
   useEffect(() => {
     void read();
     const interval = window.setInterval(() => {
-      if (!document.hidden) void refresh();
+      // A read slower than the interval is left to finish.
+      if (!document.hidden && !active.current) void refresh();
     }, containerPollInterval);
     const resume = () => {
       if (!document.hidden) void refresh();

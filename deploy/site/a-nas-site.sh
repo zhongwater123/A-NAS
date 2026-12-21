@@ -15,8 +15,13 @@ if [[ $EUID -ne 0 ]]; then
   echo "run as root" >&2
   exit 1
 fi
+# Reload runs a-nas-generator. Don't restart services on the old drop-ins
+# or use a healthy old instance as evidence that the new settings applied.
+if ! systemctl daemon-reload; then
+  echo "could not reload systemd configuration; no services were restarted" >&2
+  exit 1
+fi
 status=0
-systemctl daemon-reload
 systemctl restart anas-site.service || status=1
 # smbd waits for its interface again only when it starts; a running smbd keeps
 # its listeners, and the Host Agent restarts it when Samba's configuration

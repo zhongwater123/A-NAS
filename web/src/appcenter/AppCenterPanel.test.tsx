@@ -1,14 +1,18 @@
+import { onlineManager } from "@tanstack/react-query";
 import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
+import { HttpResponse } from "msw";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { setSession } from "../api/client";
 import type { AppJob } from "../api.generated";
+import { deferred } from "../test/deferred";
 import { session } from "../test/fixtures";
 import { app, appsHandlers, job, memosPlan } from "../test/handlers/apps";
 import { apiError, http, pathOf, server } from "../test/server";
 import { AppCenterPanel } from "./AppCenterPanel";
 import type { CatalogApp, InstallPlan } from "./api";
+import * as appAPI from "./api";
 
 // Navidrome as the current container agent plans it: the app identity reads
 // Music through a-nas-users; a second service keeps its image's user.
@@ -65,7 +69,7 @@ function catalog(memos: Partial<CatalogApp> = {}): CatalogApp[] {
 // The panel polls; a visibility change asks it to read the list right away.
 async function refresh() {
   await act(async () => {
-    document.dispatchEvent(new Event("visibilitychange"));
+    document.dispatchEvent(new Event("visibilitychange", { bubbles: true }));
   });
 }
 
@@ -80,6 +84,214 @@ afterEach(() => {
 });
 
 describe("AppCenterPanel", () => {
+  it("tries the NAS and retries a failed read even when the browser reports offline", async () => {
+    const user = userEvent.setup();
+    const wasOnline = onlineManager.isOnline();
+    const onlineHint = vi.spyOn(window.navigator, "onLine", "get").mockReturnValue(false);
+    onlineManager.setOnline(false);
+    let reads = 0;
+    server.use(
+      http.get("/api/v1/apps", ({ response }) => {
+        if (++reads === 1) return response(503).json(apiError("apps_unavailable"));
+        return response(200).json({ dataSource: "simulated", apps: catalog() });
+      }),
+    );
+    try {
+      render(<AppCenterPanel />);
+      const retry = await screen.findByRole("button", { name: "重新连接" });
+      expect(reads).toBe(1);
+
+      await user.click(retry);
+      expect(await screen.findByRole("button", { name: "Memos，可安装" })).toBeTruthy();
+      expect(reads).toBe(2);
+      expect(onlineManager.isOnline()).toBe(false);
+    } finally {
+      onlineHint.mockRestore();
+      onlineManager.setOnline(wasOnline);
+    }
+  });
+
+  it("lets a slow install status read finish across multiple poll intervals", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    let release = () => {};
+    const slow = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const reads: AbortSignal[] = [];
+    server.use(
+      http.get("/api/v1/apps", async ({ request, response }) => {
+        reads.push(request.signal);
+        if (reads.length === 1)
+          return response(200).json({
+            dataSource: "simulated",
+            apps: [app("memos", { state: "installing", job: job() })],
+          });
+        await slow;
+        return response(200).json({
+          dataSource: "simulated",
+          apps: [app("memos", { state: "installed", total: 1, running: 1 })],
+        });
+      }),
+    );
+    const { unmount } = render(<AppCenterPanel />);
+    try {
+      await screen.findByLabelText("有任务进行中");
+      await act(async () => vi.advanceTimersByTimeAsync(1_500));
+      await waitFor(() => expect(reads.length).toBeGreaterThanOrEqual(2));
+      // A real container agent can need longer than the busy cadence.
+      await act(async () => vi.advanceTimersByTimeAsync(4_500));
+      await refresh();
+      expect(reads).toHaveLength(2);
+      expect(reads[1].aborted).toBe(false);
+      release();
+      expect(await screen.findByRole("button", { name: "Memos，已安装" })).toBeTruthy();
+      expect(screen.queryByLabelText("有任务进行中")).toBeNull();
+    } finally {
+      release();
+      unmount();
+      vi.useRealTimers();
+    }
+  });
+
+  it("gives up a status read that never answers, says so, and reads again", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    const never = new Promise<void>(() => {});
+    const reads: AbortSignal[] = [];
+    server.use(
+      http.get("/api/v1/apps", async ({ request, response }) => {
+        reads.push(request.signal);
+        if (reads.length === 2) await never;
+        return response(200).json({
+          dataSource: "simulated",
+          apps: [
+            reads.length === 1
+              ? app("memos", { state: "installing", job: job() })
+              : app("memos", { state: "installed", total: 1, running: 1 }),
+          ],
+        });
+      }),
+    );
+    const interrupted = "连接中断，正在显示上次读取的应用状态";
+    const { unmount } = render(<AppCenterPanel />);
+    try {
+      await screen.findByLabelText("有任务进行中");
+      await act(async () => vi.advanceTimersByTimeAsync(1_500));
+      await waitFor(() => expect(reads).toHaveLength(2));
+      // The container agent may take 20 s: no poll and no return to the page ends the read before that.
+      await act(async () => vi.advanceTimersByTimeAsync(25_000));
+      await refresh();
+      expect(reads).toHaveLength(2);
+      expect(reads[1].aborted).toBe(false);
+      expect(screen.queryByText(interrupted)).toBeNull();
+
+      await act(async () => vi.advanceTimersByTimeAsync(5_000));
+      expect(reads[1].aborted).toBe(true);
+      expect(await screen.findByText(interrupted)).toBeTruthy();
+      expect(screen.getByLabelText("有任务进行中")).toBeTruthy();
+      await act(async () => vi.advanceTimersByTimeAsync(1_500));
+      expect(await screen.findByRole("button", { name: "Memos，已安装" })).toBeTruthy();
+      expect(screen.queryByText(interrupted)).toBeNull();
+    } finally {
+      unmount();
+      vi.useRealTimers();
+    }
+  });
+
+  it("pauses hidden polling, recovers on return, and stops reads when closed", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    let visible = true;
+    const visibility = vi
+      .spyOn(document, "visibilityState", "get")
+      .mockImplementation(() => (visible ? "visible" : "hidden"));
+    const hidden = Object.getOwnPropertyDescriptor(document, "hidden")!;
+    Object.defineProperty(document, "hidden", { configurable: true, get: () => !visible });
+    let release = () => {};
+    const slow = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const reads: AbortSignal[] = [];
+    server.use(
+      http.get("/api/v1/apps", async ({ request, response }) => {
+        reads.push(request.signal);
+        if (reads.length === 2) return response(503).json(apiError("apps_unavailable"));
+        if (reads.length === 4) await slow;
+        return response(200).json({ dataSource: "simulated", apps: catalog() });
+      }),
+    );
+    const { unmount } = render(<AppCenterPanel />);
+    try {
+      await screen.findByRole("button", { name: "Memos，可安装" });
+      visible = false;
+      await refresh();
+      await act(async () => vi.advanceTimersByTimeAsync(25_000));
+      expect(reads).toHaveLength(1);
+      visible = true;
+      await refresh();
+      expect(await screen.findByText("连接中断，正在显示上次读取的应用状态")).toBeTruthy();
+      expect(screen.getByRole("button", { name: "Memos，可安装" })).toBeTruthy();
+      await act(async () => vi.advanceTimersByTimeAsync(10_000));
+      await waitFor(() => expect(screen.queryByText("连接中断，正在显示上次读取的应用状态")).toBeNull());
+      expect(reads).toHaveLength(3);
+      await act(async () => vi.advanceTimersByTimeAsync(10_000));
+      await waitFor(() => expect(reads).toHaveLength(4));
+      unmount();
+      expect(reads[3].aborted).toBe(true);
+      await act(async () => vi.advanceTimersByTimeAsync(30_000));
+      expect(reads).toHaveLength(4);
+    } finally {
+      release();
+      unmount();
+      visibility.mockRestore();
+      Object.defineProperty(document, "hidden", hidden);
+      vi.useRealTimers();
+    }
+  });
+
+  it("replaces a pre-install read after the server accepts the install", async () => {
+    let memos = app("memos");
+    const started = job();
+    const posts = serve(
+      () => [memos],
+      () => {
+        memos = { ...memos, state: "installing", job: started };
+        return started;
+      },
+    );
+    let release = () => {};
+    const slow = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    let reads = 0;
+    let oldSignal: AbortSignal | undefined;
+    server.use(
+      http.get("/api/v1/apps", async ({ request, response }) => {
+        const current = memos;
+        if (++reads === 2) {
+          oldSignal = request.signal;
+          await slow;
+        }
+        return response(200).json({ dataSource: "simulated", apps: [current] });
+      }),
+    );
+    const user = userEvent.setup();
+    render(<AppCenterPanel />);
+    try {
+      await user.click(await screen.findByRole("button", { name: "安装 Memos" }));
+      const confirm = await screen.findByRole("button", { name: "确认安装" });
+      await refresh();
+      await waitFor(() => expect(oldSignal).toBeDefined());
+      expect(oldSignal?.aborted).toBe(false);
+      await user.click(confirm);
+      const progress = await screen.findByRole("dialog", { name: "安装进度" });
+      expect(await within(progress).findByText(/Memos/)).toBeTruthy();
+      await waitFor(() => expect(oldSignal?.aborted).toBe(true));
+      expect(posts).toEqual(["/api/v1/apps/memos/install"]);
+      expect(screen.getByLabelText("有任务进行中")).toBeTruthy();
+    } finally {
+      release();
+    }
+  });
+
   it("browses A-NAS categories and ranks search matches by where they match", async () => {
     serve(() => [
       app("memos", { tagline: "轻量笔记", description: "也能同步到手机" }),
@@ -255,7 +467,7 @@ describe("AppCenterPanel", () => {
 
     const progress = await screen.findByRole("dialog", { name: "安装进度" });
     expect(within(progress).getByText("正在安装 Memos")).toBeTruthy();
-    expect(within(progress).getAllByText("Pulling images").length).toBeGreaterThan(0);
+    expect((await within(progress).findAllByText("Pulling images")).length).toBeGreaterThan(0);
 
     memos = {
       ...memos,
@@ -276,6 +488,403 @@ describe("AppCenterPanel", () => {
     );
     expect(screen.queryByRole("dialog", { name: "安装完成" })).toBeNull();
     expect(screen.getByText(/已安装 · 1\/1 个容器运行中/)).toBeTruthy();
+  });
+
+  it.each([
+    ["installing", "running", "安装进度", "正在安装 Memos"],
+    ["installed", "succeeded", "安装完成", "Memos 已安装"],
+    ["available", "failed", "安装失败", "fixture image pull failed"],
+  ] as const)("uses visible install status after a lost receipt (%s)", async (state, jobState, label, detail) => {
+    const previous = job({ state: "failed", startedAt: "2026-10-12T08:00:00Z", error: "older failure" });
+    const observed = job({
+      state: jobState,
+      startedAt: "2026-10-12T09:00:00Z",
+      error: jobState === "failed" ? detail : undefined,
+    });
+    const posts = vi.fn();
+    const reads = vi.fn();
+    let memos = app("memos", { job: previous });
+    server.use(
+      ...appsHandlers(() => {
+        reads(memos.state);
+        return [memos];
+      }),
+      http.post("/api/v1/apps/{appId}/install", async ({ request }) => {
+        posts(pathOf(request), await request.json());
+        memos = {
+          ...memos,
+          state,
+          job: observed,
+          running: Number(state === "installed"),
+          total: Number(state === "installed"),
+        };
+        return HttpResponse.error();
+      }),
+    );
+    const user = userEvent.setup();
+    render(<AppCenterPanel />);
+    await user.click(await screen.findByRole("button", { name: "安装 Memos" }));
+    const review = await screen.findByRole("dialog", { name: "安装计划" });
+    await within(review).findByText("app-memos");
+    await user.click(within(review).getByRole("button", { name: "确认安装" }));
+    await waitFor(() => expect(screen.queryByRole("button", { name: "正在提交…" })).toBeNull());
+
+    // An ordinary list read definitely sees the accepted job, even if POST supplied no response.
+    await refresh();
+    await waitFor(() => expect(reads).toHaveBeenLastCalledWith(state));
+    const sheet = await screen.findByRole("dialog", { name: label });
+    expect(within(sheet).getAllByText(detail)[0]).toBeVisible();
+    expect(within(sheet).queryByText("older failure")).toBeNull();
+    expect(within(sheet).getByText("未收到安装回执，以下是应用的当前状态。")).toBeVisible();
+    expect(within(sheet).queryByRole("button", { name: "确认安装" })).toBeNull();
+    expect(posts).toHaveBeenCalledExactlyOnceWith("/api/v1/apps/memos/install", { digest: memosPlan.digest });
+  });
+
+  it.each([
+    "truncated",
+    "empty",
+    "wrong action",
+    "wrong app",
+    "invalid start",
+    "invalid calendar date",
+    "non-server start",
+    "unexpected 200",
+    "truncated 200",
+    "unexpected 204",
+  ] as const)("checks install status on an unusable positive receipt (%s)", async (kind) => {
+    const previous = job({ state: "failed", startedAt: "2026-10-12T08:00:00Z", error: "older failure" });
+    const observed = job({ state: "succeeded", startedAt: "2026-10-12T09:00:00Z" });
+    let memos = app("memos", { job: previous });
+    const posts = vi.fn();
+    const reads = vi.fn();
+    server.use(
+      ...appsHandlers(() => {
+        reads(memos.state);
+        return [memos];
+      }),
+      http.post("/api/v1/apps/{appId}/install", async ({ request, response }) => {
+        posts(pathOf(request), await request.json());
+        if (kind === "truncated") {
+          return response.untyped(
+            new HttpResponse('{"appId":', { status: 202, headers: { "Content-Type": "application/json" } }),
+          );
+        }
+        if (kind === "empty") return response.untyped(new HttpResponse(null, { status: 202 }));
+        if (kind === "unexpected 200") return response.untyped(HttpResponse.json(observed, { status: 200 }));
+        if (kind === "truncated 200") {
+          return response.untyped(
+            new HttpResponse('{"appId":', { status: 200, headers: { "Content-Type": "application/json" } }),
+          );
+        }
+        if (kind === "unexpected 204") return response.untyped(new HttpResponse(null, { status: 204 }));
+        const unusable = {
+          "wrong action": { ...observed, action: "uninstall" },
+          "wrong app": { ...observed, appId: "navidrome" },
+          "invalid calendar date": { ...observed, startedAt: "2026-02-30T09:00:00Z" },
+          "invalid start": { ...observed, startedAt: "invalid" },
+          "non-server start": { ...observed, startedAt: "1" },
+        }[kind];
+        return response.untyped(HttpResponse.json(unusable, { status: 202 }));
+      }),
+    );
+    const user = userEvent.setup();
+    render(<AppCenterPanel />);
+    await user.click(await screen.findByRole("button", { name: "安装 Memos" }));
+    const review = await screen.findByRole("dialog", { name: "安装计划" });
+    await within(review).findByText("app-memos");
+    const beforeInstall = reads.mock.calls.length;
+    await user.click(within(review).getByRole("button", { name: "确认安装" }));
+
+    const unknown = await screen.findByRole("dialog", { name: "安装状态未确认" });
+    expect(within(unknown).queryByRole("button", { name: "确认安装" })).toBeNull();
+    expect(within(unknown).queryByText("older failure")).toBeNull();
+    await waitFor(() => expect(reads.mock.calls.length).toBeGreaterThan(beforeInstall));
+    expect(reads).toHaveBeenLastCalledWith("available");
+    expect(screen.getByRole("dialog", { name: "安装状态未确认" })).toBe(unknown);
+    memos = { ...memos, state: "installed", job: observed, running: 1, total: 1 };
+    await user.click(within(unknown).getByRole("button", { name: "刷新安装状态" }));
+    const done = await screen.findByRole("dialog", { name: "安装完成" });
+    expect(within(done).getByText("未收到安装回执，以下是应用的当前状态。")).toBeVisible();
+    expect(reads).toHaveBeenLastCalledWith("installed");
+    expect(posts).toHaveBeenCalledExactlyOnceWith("/api/v1/apps/memos/install", { digest: memosPlan.digest });
+  });
+
+  it("accepts a validated 202 job with a server timestamp using nanoseconds and an offset", async () => {
+    const posts = serve(
+      () => catalog(),
+      () =>
+        job({
+          state: "running",
+          startedAt: "2026-10-12T17:00:00.123456789+08:00",
+        }),
+    );
+    const user = userEvent.setup();
+    render(<AppCenterPanel />);
+    await user.click(await screen.findByRole("button", { name: "安装 Memos" }));
+    const plan = await screen.findByRole("dialog", { name: "安装计划" });
+    await within(plan).findByText("app-memos");
+    await user.click(within(plan).getByRole("button", { name: "确认安装" }));
+    const progress = await screen.findByRole("dialog", { name: "安装进度" });
+    expect(within(progress).queryByRole("note")).toBeNull();
+    expect(screen.queryByRole("dialog", { name: "安装状态未确认" })).toBeNull();
+    expect(posts).toEqual(["/api/v1/apps/memos/install"]);
+  });
+
+  it("keeps a lost install receipt unconfirmed through unsupported observations and follows normal polling", async () => {
+    const previous = job({ state: "failed", startedAt: "2026-10-12T09:00:00Z" });
+    const newer = job({ state: "succeeded", startedAt: "2026-10-12T10:00:00Z" });
+    let memos = app("memos", { job: previous });
+    let navidrome = app("navidrome");
+    let offline = false;
+    const posts = vi.fn();
+    server.use(
+      http.get("/api/v1/apps", ({ response }) =>
+        offline
+          ? response(503).json(apiError("apps_unavailable"))
+          : response(200).json({ dataSource: "simulated", apps: [memos, navidrome] }),
+      ),
+      http.post("/api/v1/apps/{appId}/install", () => {
+        posts();
+        offline = true;
+        return HttpResponse.error();
+      }),
+      ...appsHandlers(() => [memos, navidrome]),
+    );
+    vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
+    const { unmount } = render(<AppCenterPanel />);
+    const user = userEvent.setup();
+    try {
+      await user.click(await screen.findByRole("button", { name: "安装 Memos" }));
+      const review = screen.getByRole("dialog", { name: "安装计划" });
+      await within(review).findByText("app-memos");
+      await user.click(within(review).getByRole("button", { name: "确认安装" }));
+      const unknown = await screen.findByRole("dialog", { name: "安装状态未确认" });
+      expect(await within(unknown).findByText("连接中断，正在显示上次读取的应用状态")).toBeVisible();
+      expect(within(unknown).getByRole("alert")).toHaveTextContent("未收到安装回执");
+      expect(within(unknown).getByRole("button", { name: "关闭" })).toBeEnabled();
+
+      offline = false;
+      navidrome = { ...navidrome, state: "installed", job: { ...newer, appId: "navidrome" } };
+      const withoutEvidence: Array<[string, Partial<CatalogApp>]> = [
+        ["unchanged job", { job: previous }],
+        ["earlier job returned late", { job: { ...previous, startedAt: "2026-10-12T08:00:00Z" } }],
+        ["same-second state change", { state: "installed", job: { ...previous, state: "succeeded" } }],
+        [
+          "same second with fraction and offset",
+          {
+            state: "installed",
+            job: { ...previous, state: "succeeded", startedAt: "2026-10-12T17:00:00.123456789+08:00" },
+          },
+        ],
+        ["another app's job", { state: "installed", job: { ...newer, appId: navidrome.id } }],
+        ["another operation", { job: { ...newer, action: "uninstall", state: "failed" } }],
+        ["no job", { state: "installed" }],
+        ["inconsistent states", { job: newer }],
+      ];
+      for (const [title, snapshot] of withoutEvidence) {
+        memos = app("memos", { ...snapshot, tagline: title, description: "synthetic description" });
+        await user.click(within(unknown).getByRole("button", { name: "刷新安装状态" }));
+        // Wait for this exact list snapshot to paint behind the sheet.
+        expect(await screen.findByText(title)).toBeVisible();
+        expect(screen.getByRole("dialog", { name: "安装状态未确认" })).toBe(unknown);
+        expect(within(unknown).queryByRole("button", { name: "确认安装" })).toBeNull();
+      }
+
+      memos = { ...memos, state: "installing", job: { ...newer, state: "running", output: ["fixture pull"] } };
+      await act(async () => vi.advanceTimersByTimeAsync(10_000));
+      const progress = await screen.findByRole("dialog", { name: "安装进度" });
+      expect(within(progress).getByText("正在安装 Memos")).toBeVisible();
+
+      memos = { ...memos, state: "installed", job: newer, running: 1, total: 1 };
+      await act(async () => vi.advanceTimersByTimeAsync(1_500));
+      expect(await screen.findByRole("dialog", { name: "安装完成" })).toBeVisible();
+      expect(posts).toHaveBeenCalledOnce();
+    } finally {
+      unmount();
+      vi.useRealTimers();
+    }
+  });
+
+  it("does not mix a lost install receipt with another app opened during a pending refresh", async () => {
+    let release = () => {};
+    const held = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    let posted = false;
+    const readAfterPost = vi.fn();
+    const posts = vi.fn();
+    server.use(
+      http.get("/api/v1/apps", async ({ response }) => {
+        if (!posted) return response(200).json({ dataSource: "simulated", apps: catalog() });
+        readAfterPost();
+        await held;
+        const apps = [
+          app("memos", { state: "installed", job: job({ state: "succeeded" }) }),
+          app("navidrome", { tagline: "verified late list response", description: "synthetic description" }),
+        ];
+        return response(200).json({ dataSource: "simulated", apps });
+      }),
+      http.get("/api/v1/apps/{appId}/plan", ({ params, response }) =>
+        response(200).json(params.appId === "navidrome" ? navidromePlan : memosPlan),
+      ),
+      http.post("/api/v1/apps/{appId}/install", ({ params }) => {
+        posts(params.appId);
+        posted = true;
+        return HttpResponse.error();
+      }),
+    );
+    const user = userEvent.setup();
+    render(<AppCenterPanel />);
+    try {
+      await user.click(await screen.findByRole("button", { name: "安装 Memos" }));
+      const memosReview = screen.getByRole("dialog", { name: "安装计划" });
+      await within(memosReview).findByText("app-memos");
+      await user.click(within(memosReview).getByRole("button", { name: "确认安装" }));
+      const unknown = await screen.findByRole("dialog", { name: "安装状态未确认" });
+      await waitFor(() => expect(readAfterPost).toHaveBeenCalled());
+      await user.click(within(unknown).getByRole("button", { name: "关闭" }));
+
+      const nav = screen.getByRole("navigation", { name: "应用中心导航" });
+      await user.click(within(nav).getByRole("button", { name: "发现" }));
+      await user.click(screen.getByRole("button", { name: "安装 Navidrome" }));
+      const otherReview = screen.getByRole("dialog", { name: "安装计划" });
+      await within(otherReview).findByText("app-navidrome");
+      release();
+      expect(await screen.findByText("verified late list response")).toBeVisible();
+      expect(within(otherReview).getByRole("heading", { name: "安装 Navidrome" })).toBeVisible();
+      expect(within(otherReview).getByRole("button", { name: "确认安装" })).toBeEnabled();
+      expect(posts).toHaveBeenCalledExactlyOnceWith("memos");
+    } finally {
+      release();
+    }
+  });
+
+  it.each(["lost", "accepted"])(
+    "does not refresh a closed App Center after a late %s install receipt",
+    async (receipt) => {
+      let release = () => {};
+      const held = new Promise<void>((resolve) => {
+        release = resolve;
+      });
+      const reads = vi.fn();
+      const reached = vi.fn();
+      const install = vi.spyOn(appAPI, "installApp");
+      server.use(
+        ...appsHandlers(() => {
+          reads();
+          return catalog();
+        }),
+        http.post("/api/v1/apps/{appId}/install", async () => {
+          reached();
+          await held;
+          return receipt === "lost" ? HttpResponse.error() : HttpResponse.json(job(), { status: 202 });
+        }),
+      );
+      const user = userEvent.setup();
+      const { unmount } = render(<AppCenterPanel />);
+      try {
+        await user.click(await screen.findByRole("button", { name: "安装 Memos" }));
+        const review = screen.getByRole("dialog", { name: "安装计划" });
+        await within(review).findByText("app-memos");
+        await user.click(within(review).getByRole("button", { name: "确认安装" }));
+        await waitFor(() => expect(reached).toHaveBeenCalledOnce());
+        unmount();
+        await act(async () => {
+          release();
+          if (receipt === "accepted") await install.mock.results[0]?.value;
+          else await expect(install.mock.results[0]?.value).rejects.toMatchObject({ code: "network_error", status: 0 });
+        });
+        expect(reads).toHaveBeenCalledOnce();
+      } finally {
+        release();
+        unmount();
+      }
+    },
+  );
+
+  it("asks for a new plan after a definite rejection", async () => {
+    const nextPlan = { ...memosPlan, digest: "e".repeat(64) };
+    const planReads = vi.fn();
+    const posts = vi.fn();
+    let currentPlan = memosPlan;
+    server.use(
+      http.get("/api/v1/apps/{appId}/plan", ({ response }) => {
+        planReads(currentPlan.digest);
+        return response(200).json(currentPlan);
+      }),
+      http.post("/api/v1/apps/{appId}/install", ({ response }) => {
+        posts();
+        currentPlan = nextPlan;
+        return response(409).json(apiError("plan_changed"));
+      }),
+      ...appsHandlers(() => catalog()),
+    );
+    const user = userEvent.setup();
+    render(<AppCenterPanel />);
+    await user.click(await screen.findByRole("button", { name: "安装 Memos" }));
+    const review = screen.getByRole("dialog", { name: "安装计划" });
+    await within(review).findByText("app-memos");
+    await user.click(within(review).getByRole("button", { name: "确认安装" }));
+    expect(await within(review).findByRole("alert")).toHaveTextContent("应用清单已变化，请重新确认安装计划");
+    expect(await within(review).findByText("计划摘要 eeeeeeeeeeee")).toBeVisible();
+    expect(planReads.mock.calls).toEqual([[memosPlan.digest], [nextPlan.digest]]);
+    expect(within(review).getByRole("button", { name: "确认安装" })).toBeEnabled();
+    expect(posts).toHaveBeenCalledOnce();
+  });
+
+  it.each([502, 503] as const)("checks what the agent started after a %s reply", async (status) => {
+    const posts = vi.fn();
+    let memos = app("memos");
+    server.use(
+      http.post("/api/v1/apps/{appId}/install", ({ response }) => {
+        posts();
+        memos = app("memos", { state: "installing", job: job() });
+        return response(status).json(apiError(status === 503 ? "apps_unavailable" : "app_engine_error"));
+      }),
+      ...appsHandlers(() => [memos]),
+    );
+    const user = userEvent.setup();
+    render(<AppCenterPanel />);
+    await user.click(await screen.findByRole("button", { name: "安装 Memos" }));
+    const review = screen.getByRole("dialog", { name: "安装计划" });
+    await within(review).findByText("app-memos");
+    await user.click(within(review).getByRole("button", { name: "确认安装" }));
+    const progress = await screen.findByRole("dialog", { name: "安装进度" });
+    expect(within(progress).getByRole("note")).toHaveTextContent("未收到安装回执");
+    expect(within(progress).queryByRole("button", { name: "确认安装" })).toBeNull();
+    expect(posts).toHaveBeenCalledOnce();
+  });
+
+  it("lets the owner check status after the install POST stalls", async () => {
+    const posts = vi.fn();
+    const held = deferred();
+    server.use(
+      ...appsHandlers(() => catalog()),
+      http.post("/api/v1/apps/{appId}/install", async ({ response }) => {
+        posts();
+        await held.promise;
+        return response(202).json(job());
+      }),
+    );
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    const user = userEvent.setup({ advanceTimers: vi.advanceTimersByTime });
+    const { unmount } = render(<AppCenterPanel />);
+    try {
+      await user.click(await screen.findByRole("button", { name: "安装 Memos" }));
+      const review = screen.getByRole("dialog", { name: "安装计划" });
+      await within(review).findByText("app-memos");
+      await user.click(within(review).getByRole("button", { name: "确认安装" }));
+      await waitFor(() => expect(posts).toHaveBeenCalledOnce());
+      await act(async () => vi.advanceTimersByTimeAsync(120_000));
+      const unknown = await screen.findByRole("dialog", { name: "安装状态未确认" });
+      expect(within(unknown).getByRole("button", { name: "关闭" })).toBeEnabled();
+      await user.click(within(unknown).getByRole("button", { name: "刷新安装状态" }));
+      expect(posts).toHaveBeenCalledOnce();
+    } finally {
+      unmount();
+      held.resolve();
+      vi.useRealTimers();
+    }
   });
 
   // Moved from the desktop's tests, where the App Center opened from its icon.
@@ -356,6 +965,38 @@ describe("AppCenterPanel", () => {
     expect(await screen.findByRole("dialog", { name: "安装计划" })).toBeTruthy();
   });
 
+  it("does not refetch after a late uninstall receipt reaches a closed window", async () => {
+    const held = deferred();
+    const reads = vi.fn();
+    const uninstall = vi.spyOn(appAPI, "uninstallApp");
+    server.use(
+      ...appsHandlers(() => {
+        reads();
+        return [app("memos", { state: "failed", job: job({ action: "uninstall", state: "failed" }) })];
+      }),
+      http.post("/api/v1/apps/{appId}/uninstall", async ({ response }) => {
+        await held.promise;
+        return response(202).json(job({ action: "uninstall" }));
+      }),
+    );
+    const user = userEvent.setup();
+    const { unmount } = render(<AppCenterPanel />);
+    try {
+      await user.click(await screen.findByRole("button", { name: "Memos，卸载未完成" }));
+      await user.click(screen.getByRole("button", { name: "重试卸载" }));
+      await user.click(screen.getByRole("button", { name: "确认卸载" }));
+      expect(uninstall).toHaveBeenCalledOnce();
+      unmount();
+      await act(async () => {
+        held.resolve();
+        await uninstall.mock.results[0]?.value;
+      });
+      expect(reads).toHaveBeenCalledOnce();
+    } finally {
+      held.resolve();
+    }
+  });
+
   it("retries an incomplete uninstall after its containers have gone", async () => {
     let memos = app("memos", {
       state: "failed",
@@ -416,7 +1057,12 @@ describe("AppCenterPanel", () => {
   });
 
   it("does not show an earlier failure as the result of a new install", async () => {
-    const earlier = job({ state: "failed", error: "pull access denied", startedAt: "2026-10-12T08:00:00Z" });
+    const earlier = job({
+      state: "failed",
+      output: ["obsolete output"],
+      error: "pull access denied",
+      startedAt: "2026-10-12T08:00:00Z",
+    });
     const retried = job({ startedAt: "2026-10-12T09:00:00Z" });
     let memos = app("memos", { job: earlier });
     serve(
@@ -431,7 +1077,8 @@ describe("AppCenterPanel", () => {
     await within(plan).findByText("app-memos");
     await user.click(within(plan).getByRole("button", { name: "确认安装" }));
     // The list still reports the earlier failed job until the agent's next answer.
-    expect(await screen.findByRole("dialog", { name: "安装进度" })).toBeTruthy();
+    const progress = await screen.findByRole("dialog", { name: "安装进度" });
+    expect(within(progress).queryAllByText("obsolete output")).toHaveLength(0);
 
     memos = { ...memos, job: { ...retried, state: "failed", error: "port is already allocated" } };
     await refresh();

@@ -183,7 +183,9 @@ export function Timeline({
 
   if (failure) return <p className={styles.fcFailure}>{failure}</p>;
   if (!records) return <span className="loader" aria-label="正在读取时间线" />;
-  const quick = <QuickJournal baby={baby} onAdded={onAdded} onMore={(text) => onEdit({ kind: "journal", text })} />;
+  const quick = (
+    <QuickJournal baby={baby} onAdded={onAdded} onMore={(text, saved) => onEdit({ kind: "journal", text, saved })} />
+  );
   if (records.length === 0)
     return (
       <div className={styles.fcTimelineBody}>
@@ -306,9 +308,11 @@ function Entry({
       <div className={styles.fcBy}>
         <MemberFace accountId={record.authorId} username={record.authorName} className={styles.fcFaceTiny} />
         <b>{author.role || author.name}</b>
-        <span>{verb}</span>
-        <span className={styles.fcDot}>·</span>
-        <span>{shortDate(record.occurredOn)}</span>
+        <span className={styles.fcByWhat}>
+          <span>{verb}</span>
+          <span className={styles.fcDot}>·</span>
+          <span>{shortDate(record.occurredOn)}</span>
+        </span>
         <span className={styles.fcByActions}>
           <ReactionPicker onReact={(name) => void reactTo(name)} />
           <button type="button" className={styles.fcByAction} onClick={() => setTalking(true)}>

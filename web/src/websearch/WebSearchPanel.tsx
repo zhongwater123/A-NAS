@@ -323,6 +323,14 @@ function Results({
   const results = pages.flatMap((page) => page.results);
   const first = pages[0];
   const last = pages.at(-1);
+  const infobox = tiled.has(category) ? undefined : pages.find((page) => page.infobox)?.infobox;
+  // Each page can contribute an answer, including a page cut short.
+  const answers = new Map<string, WebSearchAnswer>();
+  for (const page of pages) {
+    for (const answer of page.answers) if (!answers.has(answer.text)) answers.set(answer.text, answer);
+  }
+  const suggestions = first?.suggestions ?? [];
+  const hasContent = results.length > 0 || answers.size > 0 || infobox !== undefined;
   const unresponsive = last?.unresponsive ?? [];
   const paused = last?.paused ?? [];
   const busy = last?.busy ?? [];
@@ -332,9 +340,9 @@ function Results({
   const allSilent = last !== undefined && last.results.length === 0 && engines.length > 0 && silent >= engines.length;
   const engineStatus = <EngineStatus unresponsive={unresponsive} paused={paused} busy={busy} />;
 
-  if (error && pages.length === 0) return <Failure error={error} onRetry={onRetry} />;
+  if (error && !hasContent) return <Failure error={error} onRetry={onRetry} />;
   // The first results take a moment: shapes stand where they will come.
-  if (loading === 1 || (results.length === 0 && pending > 0)) {
+  if (loading === 1 || (!hasContent && pending > 0)) {
     return (
       <div className={tiled.has(category) ? styles.wsPage : `${styles.wsPage} ${styles.wsColumns}`}>
         <StatusLine count={0} pending={pending} searching>
@@ -344,7 +352,7 @@ function Results({
       </div>
     );
   }
-  if (first && results.length === 0) {
+  if (first && !hasContent) {
     return allSilent ? (
       <Failure
         message={left > 0 ? "搜索引擎暂时不可用，请稍后再试" : "搜索引擎都没有响应，请稍后再试"}
@@ -367,9 +375,6 @@ function Results({
       </div>
     );
   }
-  const infobox = first?.infobox;
-  const answers = first?.answers ?? [];
-  const suggestions = first?.suggestions ?? [];
   return (
     <div
       className={
@@ -379,15 +384,15 @@ function Results({
       <StatusLine count={results.length} pending={loading === undefined ? pending : 0} searching={pending > 0}>
         {engineStatus}
       </StatusLine>
-      {infobox && !tiled.has(category) && (
+      {infobox && (
         <div className={styles.wsAside}>
           <Infobox infobox={infobox} />
         </div>
       )}
       <div className={styles.wsMain}>
-        {answers.length > 0 && (
+        {answers.size > 0 && (
           <div className={styles.wsAnswers}>
-            {answers.map((answer) => (
+            {Array.from(answers.values(), (answer) => (
               <p key={answer.text}>
                 {answer.url ? <ExternalLink href={answer.url}>{answer.text}</ExternalLink> : answer.text}
               </p>
@@ -411,6 +416,15 @@ function Results({
           </p>
         )}
         {error && pages.length > 0 && <Failure error={error} onRetry={onRetry} inline />}
+        {/* An answer or infobox alone, with engines that could still find links. */}
+        {results.length === 0 && silent > 0 && loading === undefined && pending === 0 && !error && (
+          <div className={styles.wsEmptyActions}>
+            <button type="button" className={styles.wsRetry} onClick={onRetry}>
+              <RotateCw />
+              重试
+            </button>
+          </div>
+        )}
         {loading === undefined &&
           pending === 0 &&
           !error &&
@@ -457,7 +471,10 @@ function StatusLine({
     <div className={styles.wsStatus}>
       <span className={styles.wsCount}>
         {searching && <LoaderCircle aria-hidden />}
-        {[count > 0 ? `${count} 条结果` : "正在搜索", pending > 0 ? `还有 ${pending} 个引擎在搜索` : ""]
+        {[
+          count > 0 ? `${count} 条结果` : searching ? "正在搜索" : "",
+          pending > 0 ? `还有 ${pending} 个引擎在搜索` : "",
+        ]
           .filter(Boolean)
           .join(" · ")}
       </span>
