@@ -135,6 +135,8 @@ const WINDOW_SCHEMAS = [
   { schema: ["WorkspacePage", "WorkspacePageList"], file: "workspace.validators.generated.ts" },
   // A reply draft is cleared only after a complete message receipt.
   { schema: "MemberShareMessage", file: "shares.validators.generated.ts", dates: true },
+  // Settings uses a complete volume listing before offering storage actions.
+  { schema: "VolumeList", file: "volume.validators.generated.ts" },
 ];
 for (const { schema, file, dates } of WINDOW_SCHEMAS) {
   const compiler = dates ? new Ajv2020({ ...options, validateFormats: true }) : ajv;
