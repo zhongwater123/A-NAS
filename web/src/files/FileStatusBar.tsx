@@ -39,7 +39,7 @@ export function FileStatusBar({
     : 0;
   const uploadAttention = uploadsHere.some((upload) => upload.phase === "conflict" || upload.phase === "waiting");
   const counts = [
-    resourceCount && `${resourceCount} 个应用资源`,
+    resourceCount && `${resourceCount} 个快捷方式`,
     directoryCount && `${directoryCount} 个文件夹`,
     fileCount && `${fileCount} 个文件`,
   ].filter(Boolean);

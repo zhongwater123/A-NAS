@@ -70,9 +70,7 @@ export function FileInspector({
               {/* The type is the line under the name; a row says only what that line does not. */}
               {item.kind === "resource" && (
                 <>
-                  <dt>资源类型</dt>
-                  <dd>应用资源</dd>
-                  <dt>内容</dt>
+                  <dt>打开方式</dt>
                   <dd>{item.detail}</dd>
                 </>
               )}
@@ -98,9 +96,7 @@ export function FileInspector({
               </button>
             )}
             {item.resource === "photos" && (
-              <p className={styles.fileInspectorHint}>
-                这是相册中个人图库的图库投影。打开后交由相册处理，不暴露受管存储路径。
-              </p>
+              <p className={styles.fileInspectorHint}>个人图库的照片由相册保存和整理，不作为文件显示在这里。</p>
             )}
             {item.resource === "movies" && (
               <p className={styles.fileInspectorHint}>
@@ -110,7 +106,6 @@ export function FileInspector({
             {item.resource === "music" && (
               <p className={styles.fileInspectorHint}>音乐会自动整理个人空间和共享空间里的音乐文件，文件留在原处。</p>
             )}
-            {item.planned && <p className={styles.fileInspectorHint}>该资源入口已预留，功能尚未开发。</p>}
           </div>
         </>
       ) : (

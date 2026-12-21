@@ -750,7 +750,7 @@ describe("file manager", () => {
   it("counts what the folder shows and details only what the type line leaves out", async () => {
     serve({ spaces: [ownSpace], entries: [] });
     const { unmount } = renderFiles();
-    expect(await screen.findByText("3 个应用资源")).toBeTruthy();
+    expect(await screen.findByText("3 个快捷方式")).toBeTruthy();
     unmount();
 
     serve({
@@ -759,7 +759,7 @@ describe("file manager", () => {
     });
     const user = userEvent.setup();
     renderFiles();
-    expect(await screen.findByText("3 个应用资源，1 个文件夹，1 个文件")).toBeTruthy();
+    expect(await screen.findByText("3 个快捷方式，1 个文件夹，1 个文件")).toBeTruthy();
     const details = () => within(screen.getByRole("complementary", { name: "详细信息" }));
     const terms = () =>
       details()
@@ -775,7 +775,8 @@ describe("file manager", () => {
     expect(details().getByText("2.0 KiB")).toBeTruthy();
 
     await user.click(screen.getByRole("row", { name: /图库/ }));
-    expect(terms()).toEqual(["资源类型", "内容", "所在位置"]);
+    expect(terms()).toEqual(["打开方式", "所在位置"]);
+    expect(details().getByText("在相册中打开")).toBeTruthy();
   });
 
   it("previews an image file in the details pane", async () => {
