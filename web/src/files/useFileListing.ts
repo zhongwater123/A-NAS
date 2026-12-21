@@ -1,6 +1,7 @@
 import { QueryClient, useQuery } from "@tanstack/react-query";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 
+import { APIError } from "../api/client";
 import type { FileEntry, Space, Volume } from "../api.generated";
 import { listVolumes } from "../settings/api";
 import { transferStore } from "../transfers/store";
@@ -226,6 +227,22 @@ export function useFileListing() {
   else if (lastFailure && (lastFailure.key !== queryKey || listing.isSuccess)) setLastFailure(undefined);
   const failed = listing.error ?? (listing.isFetching && lastFailure?.key === queryKey ? lastFailure.error : undefined);
   const listingError = failed ? messageOf(failed) : "";
+  // An explicit refusal lasts for this directory visit; a retry or another
+  // transient failure is not evidence the cached rows are actionable again.
+  // Only a successful read in the same visit lifts it. Each refusal advances
+  // the epoch so a confirmation opened before it stays retired.
+  const [denial, setDenial] = useState<{ visit: number; epoch: number; error?: Error }>({
+    visit: visitNumber,
+    epoch: 0,
+  });
+  const refused =
+    listing.error instanceof APIError && (listing.error.status === 403 || listing.error.status === 404)
+      ? listing.error
+      : undefined;
+  if (refused && denial.error !== refused) setDenial({ visit: visitNumber, epoch: denial.epoch + 1, error: refused });
+  else if (denial.error && (denial.visit !== visitNumber || listing.isSuccess))
+    setDenial({ visit: visitNumber, epoch: denial.epoch });
+  const listingUnavailable = Boolean(refused ?? (denial.error && denial.visit === visitNumber && !listing.isSuccess));
 
   const [pendingNotice, setPendingNotice] = useState<ListingKey>();
   useLayoutEffect(() => {
@@ -311,6 +328,8 @@ export function useFileListing() {
     parentID,
     loading: Boolean(spaceID) && !listing.isFetched,
     listingError,
+    listingUnavailable,
+    listingDenialEpoch: denial.epoch,
     spaceError,
     discoveringSpaces,
     error,
