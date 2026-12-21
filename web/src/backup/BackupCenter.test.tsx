@@ -1518,6 +1518,11 @@ describe("diskCoverage", () => {
     expect(both).toMatchObject({ safe: false, badge: "缺少 2 块硬盘", replace: true });
     expect(both.text).not.toContain("只有一份");
     expect(diskCoverage(volume({ restoring: true }))).toMatchObject({ safe: false, badge: "正在恢复冗余" });
+    // Offline with both disks seen, it has not shown that the copies are whole.
+    expect(diskCoverage(volume({ state: "unavailable" }))).toMatchObject({ safe: false, badge: "无法确认" });
+    expect(diskCoverage(volume({ state: "read_only" })).text).toBe(
+      "数据卷变为只读，恢复正常后才能确认每个文件是否有两份。",
+    );
     expect(diskCoverage(volume({ conversion: { state: "running", convertedBytes: 1, totalBytes: 2 } }))).toMatchObject({
       safe: false,
       badge: "正在转为镜像",

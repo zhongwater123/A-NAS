@@ -374,6 +374,16 @@ export function diskCoverage(volume?: Volume | null): DiskCoverage {
   if (volume.conversion) {
     return { safe: false, badge: "正在转为镜像", text: "转换完成前，部分文件只有一份。" };
   }
+  // A mirror not in use, such as one a shutdown took offline during a
+  // conversion, has not shown that every file has its second copy.
+  if (volume.state !== "available") {
+    const states: Partial<Record<Volume["state"], string>> = {
+      creating: "正在创建",
+      read_only: "变为只读",
+    };
+    const now = states[volume.state] ?? "不可用";
+    return { safe: false, badge: "无法确认", text: `数据卷${now}，恢复正常后才能确认每个文件是否有两份。` };
+  }
   return {
     safe: true,
     badge: "已防护",
