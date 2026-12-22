@@ -29,14 +29,7 @@ import { useWindowShown } from "../ui/useWindowShown";
 import { useToasts } from "../ui/workspace";
 import workspaceStyles from "../ui/workspace.module.css";
 import { listTrash as listPageTrash, purgePage, restorePage } from "../workspace/api";
-import {
-  listTrash,
-  purgeTrash,
-  type RestoreConflict,
-  type RestoreReceipt,
-  restoreTrash,
-  restoreTrashReceipt,
-} from "./api";
+import { listTrash, purgeTrash, type RestoreConflict, type RestoreReceipt, restoreTrashReceipt } from "./api";
 import { ConflictDialog, PurgeDialog, TakenDialog } from "./dialogs";
 import {
   type BatchOutcome,
@@ -79,6 +72,28 @@ const purgeRefusals: Readonly<Record<string, number>> = {
   name_conflict: 409,
   volume_unavailable: 423,
 };
+
+// Only errors before restore admission establish that the write did not run.
+const restoreAdmissionRefusals: Readonly<Record<string, number>> = {
+  invalid_request: 400,
+  authentication_required: 401,
+  csrf_failed: 403,
+  password_change_required: 403,
+  not_allowed_for_vnas: 403,
+};
+
+function confirmedRestore(item: TrashItem, { entry: restored, status }: RestoreReceipt) {
+  return status === 200 &&
+    restored &&
+    validateRestoredEntry(restored) &&
+    restored.name &&
+    restored.id &&
+    restored.id === item.entryId &&
+    restored.spaceId === item.spaceId &&
+    restored.kind === item.kind
+    ? restored
+    : undefined;
+}
 
 const listKeys = (userId: string) => ({
   root: ["trash", userId] as const,
@@ -448,24 +463,9 @@ function AccountTrashPanel({
     onShowInFiles({ spaceId: space.id, spaceKind: space.kind, folders });
   };
 
-  const restoredOne = (
-    item: TrashItem,
-    { entry: restored, status }: RestoreReceipt,
-    asked: string,
-    choice: RestoreConflict,
-  ) => {
+  const restoredOne = (item: TrashItem, receipt: RestoreReceipt, asked: string, choice: RestoreConflict) => {
     if (!sameAccount() || !sameSession()) return;
-    const confirmed =
-      status === 200 &&
-      restored &&
-      validateRestoredEntry(restored) &&
-      restored.name &&
-      restored.id &&
-      restored.id === item.entryId &&
-      restored.spaceId === item.spaceId &&
-      restored.kind === item.kind
-        ? restored
-        : undefined;
+    const confirmed = confirmedRestore(item, receipt);
 
     // The matching Files window must refresh even if Trash closed while
     // the restore was in progress, but only in the same account/session.
@@ -519,8 +519,15 @@ function AccountTrashPanel({
   const restoreBatch = async (batch: BinItem[], choice: RestoreConflict, outcome: BatchOutcome) => {
     const conflicting: TrashItem[] = [];
     const stillVerified = watchBatchSources(batch);
+    const stopUnconfirmed = (item: TrashItem, index: number) => {
+      outcome.unconfirmed = item;
+      outcome.unattempted.push(...batch.slice(index + 1));
+      // Earlier name conflicts were not resolved. They remain available for a
+      // new explicit decision, not another automatic phase of this batch.
+      outcome.unresolved.push(...conflicting.splice(0));
+    };
     for (const [index, item] of batch.entries()) {
-      if (!sameSession()) break;
+      if (!sameAccount() || !sameSession()) break;
       if (!stillVerified(index)) {
         outcome.failed.push(...batch.slice(index).map((pending) => `未恢复“${pending.name}”：无法核对项目`));
         break;
@@ -532,30 +539,61 @@ function AccountTrashPanel({
           outcome.done.push(item);
           continue;
         }
-        const restored = await restoreTrash(
+        const receipt = await restoreTrashReceipt(
           item.id,
           item.name,
           choice === "replace" && item.kind === "directory" ? "rename" : choice,
         );
+        if (!sameAccount() || !sameSession()) break;
+        const restored = confirmedRestore(item, receipt);
+        if (!restored) {
+          stopUnconfirmed(item, index);
+          break;
+        }
+        announceRestored(restored.spaceId);
         outcome.done.push(item);
         if (restored.replaced) outcome.replaced += 1;
         else if (restored.name !== item.name) outcome.renamed += 1;
       } catch (caught) {
-        if (item.kind !== "page" && choice === "ask" && isCode(caught, "name_conflict")) conflicting.push(item);
-        else if (isCode(caught, "not_found")) outcome.gone.push(item);
-        else outcome.failed.push(messageOf(caught, item));
+        if (!sameAccount() || !sameSession()) break;
+        if (item.kind === "page") {
+          if (isCode(caught, "not_found")) outcome.gone.push(item);
+          else outcome.failed.push(messageOf(caught, item));
+        } else if (
+          choice === "ask" &&
+          caught instanceof APIError &&
+          caught.status === 409 &&
+          caught.code === "name_conflict"
+        ) {
+          conflicting.push(item);
+        } else if (caught instanceof APIError && restoreAdmissionRefusals[caught.code] === caught.status) {
+          outcome.failed.push(messageOf(caught, item));
+        } else {
+          // A restore may have replaced a file or committed before its final
+          // entry read failed. A generic error isn't evidence that nothing moved.
+          stopUnconfirmed(item, index);
+          break;
+        }
       }
     }
     setProgress(undefined);
     if (!isCurrent()) return [];
     refocus();
-    // A replaced file went to the bin; only files are ever replaced.
-    void forget([...outcome.done, ...outcome.gone], outcome.replaced ? split(outcome.done)[0] : []);
+    // A replaced file went to the bin; on an unconfirmed receipt, re-read
+    // the bin without assuming success or repeating the write.
+    void forget(
+      [...outcome.done, ...outcome.gone],
+      [...(outcome.replaced ? split(outcome.done)[0] : []), ...(outcome.unconfirmed ? [outcome.unconfirmed] : [])],
+    );
     return conflicting;
   };
 
   const finishBatch = (outcome: BatchOutcome) => {
-    setSelected(new Set(outcome.skipped.map((item) => item.id)));
+    const pending = [...outcome.unattempted, ...outcome.unresolved].filter((item) => {
+      const state = sourceOf(item);
+      return !accessLost(state?.error) && state?.data?.some((listed) => sameVersion(item, listed));
+    });
+    setSelected(new Set([...outcome.skipped, ...pending].map((item) => item.id)));
     const summary = restoreSummary(outcome);
     toast(summary.text, summary.tone);
   };

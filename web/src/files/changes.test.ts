@@ -4,9 +4,7 @@ import { restoreEntry } from "../backup/api";
 import { restoreCopy } from "../backup/restoreCopy";
 import { restores } from "../test/handlers/backup";
 import { entry, fileWrites, folder, ownSpace, sharedSpace } from "../test/handlers/files";
-import { trashHandlers, trashItem } from "../test/handlers/trash";
 import { apiError, http, server } from "../test/server";
-import { restoreTrash } from "../trash/api";
 import { onRestored, onTrashed } from "./changes";
 import { deleteFile, moveFile } from "./mutationReceipts";
 
@@ -54,16 +52,13 @@ describe("what other windows hear about files", () => {
     expect(trashed).toHaveBeenCalledTimes(1);
   });
 
-  it("hears which space got files back from the recycle bin and from snapshots", async () => {
-    const item = trashItem("a.txt", { spaceId: ownSpace.id });
+  it("hears which space got files back from snapshots", async () => {
+    const item = entry("a.txt", { spaceId: ownSpace.id });
     server.use(
-      ...trashHandlers(() => [item]).handlers,
       ...restores(({ entryId, body }) =>
         entryId ? entry(body.name, body.replace ? { id: "file:restored-version" } : {}) : folder(body.name),
       ).handlers,
     );
-    await restoreTrash(item.id, item.name);
-    expect(restored).toHaveBeenLastCalledWith(ownSpace.id);
     await restoreCopy(
       { snapshotId: "snapshot:1", entryId: "entry:a" },
       { spaceId: sharedSpace.id, parentId: "", name: "a (恢复).txt", kind: "file" },
@@ -73,11 +68,11 @@ describe("what other windows hear about files", () => {
       { snapshotId: "snapshot:1" },
       { spaceId: sharedSpace.id, parentId: "", name: "快照", kind: "directory" },
     );
-    expect(restored).toHaveBeenCalledTimes(3);
+    expect(restored).toHaveBeenCalledTimes(2);
     expect(trashed).not.toHaveBeenCalled();
     // The file a version takes the place of goes to the recycle bin.
-    await restoreEntry("snapshot:1", "entry:a", "", "a.txt", { previousFileId: item.entryId, spaceId: sharedSpace.id });
-    expect(restored).toHaveBeenCalledTimes(4);
+    await restoreEntry("snapshot:1", "entry:a", "", "a.txt", { previousFileId: item.id, spaceId: sharedSpace.id });
+    expect(restored).toHaveBeenCalledTimes(3);
     expect(trashed).toHaveBeenCalledTimes(1);
   });
 });
