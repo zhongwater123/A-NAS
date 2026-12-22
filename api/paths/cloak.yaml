@@ -63,6 +63,10 @@
     responses:
       "204": { description: Recorded }
       "400": { $ref: "../components/common.yaml#/responses/ProductError" }
+      "413": { $ref: "../components/common.yaml#/responses/ProductError" }
+      "422": { $ref: "../components/common.yaml#/responses/ProductError" }
+      "500": { $ref: "../components/common.yaml#/responses/ProductError" }
+      "503": { $ref: "../components/common.yaml#/responses/ProductError" }
 /api/v1/cloak/profile:
   put:
     operationId: putCloakProfile

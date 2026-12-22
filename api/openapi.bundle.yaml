@@ -1971,6 +1971,14 @@ paths:
           description: Recorded
         '400':
           $ref: '#/components/responses/ProductError'
+        '413':
+          $ref: '#/components/responses/ProductError'
+        '422':
+          $ref: '#/components/responses/ProductError'
+        '500':
+          $ref: '#/components/responses/ProductError'
+        '503':
+          $ref: '#/components/responses/ProductError'
   /api/v1/cloak/profile:
     put:
       operationId: putCloakProfile

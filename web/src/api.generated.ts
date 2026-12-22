@@ -13230,6 +13230,10 @@ export interface operations {
                 content?: never;
             };
             400: components["responses"]["ProductError"];
+            413: components["responses"]["ProductError"];
+            422: components["responses"]["ProductError"];
+            500: components["responses"]["ProductError"];
+            503: components["responses"]["ProductError"];
         };
     };
     putCloakProfile: {
