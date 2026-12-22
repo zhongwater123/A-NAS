@@ -22,8 +22,9 @@
 - **概况**：总体进度环、当前上行与下行速度、剩余大小与预计时间。速度是最近 3 秒内实际移动的全部字节，不按单个文件计算，所以一批每个只需零点几秒的小文件也显示整体速度；上行包括本页的上传、相册与影视中心的上传以及其他浏览器正在进行的上传，下行按 NAS 每次报告的已发送字节计算；停止传输后 3 秒内回到 0。批次卡片的速度同样按整批计算。文件仍在传输时，每秒补记一次进度，所以一个分片发出后等 NAS 确认的停顿计为较慢的速度，下一个分片到达时不会显示为突增。
 - **分类**：正在传输（上传和下载）、上传、下载、传输记录。数量随任务变化。
 - **正在传输**：一次操作选择或拖入的一批文件合成一张批次卡片，显示整批进度、已完成与失败数量、速度与剩余时间，可整批暂停、继续、取消或展开到每个文件；单个文件或下载显示为一行。正在进行、等待、暂停、同名冲突与失败的任务都在这里，直到完成、取消或被移除；一批中最后一个文件结束后，整批移到传输记录。
-- **传输记录**：按完成日期（今天、昨天、日期）分组，可按全部、上传、下载、失败与取消筛选；保留 30 天，每名账号最多 500 条，可单条移除或清除全部。
+- **传输记录**：按完成日期（今天、昨天、日期）分组，可按全部、上传、下载、失败与取消筛选；保留 30 天，每名账号最多 500 条，可单条移除或清除全部。单条移除的结果未确认时可以核对：记录已不在就从列表去掉，仍在则可以再次移除。
 - 每个任务都显示所在位置（“到 共享空间 › 照片”“下载自 个人空间 › 文档”），点击位置在文件管理中打开该文件夹。
+- NAS 列表读取失败时，窗口保留本机任务和上次已知的记录并提示重试读取，不把缺失的结果当作空列表。重试只读取列表，不重发传输操作。读取失败后暂停清除全部记录；下一次读取成功才可手动清除。
 
 传输进行或需要处理时，桌面右上角状态栏出现传输指示：进度环、正在传输的文件名，以及剩余任务数与总体进度（如“还剩 30 个 · 7%”）；有任务需要处理时变为琥珀色并显示“N 个需处理”。悬停或键盘聚焦时，指示下方列出前 6 个任务的名称、状态与进度和总速度，更多任务显示为“还有 N 个”；点击打开传输中心。点击状态栏的上下行网速区域同样打开传输中心。传输中心不在最前面时，桌面右下角弹出提示：同名文件需要选择、上传队列因同一原因暂停、以及一批上传完成或部分失败（6 秒后自动收起）。
 
@@ -103,6 +104,7 @@
 
 - When：双击文件、右键“下载”，或对文件夹、多个选中项目选择“打包下载”。
 - Then：单个文件按原样下载；文件夹或多个项目打包为一个 ZIP（文件夹名.zip，或“第一项 等 N 项.zip”），文件按原样存储不压缩。传输中心显示 NAS 已发送的大小、速度和完成状态。打包时无法打开或在写入成员头前无法读取文件信息的文件被跳过，并在压缩包内的“未能读取的文件.txt”中列出，记录写明本次打包跳过的数量，重新下载后以新的结果为准。写入 ZIP 成员时检测到源文件发生变化，NAS 中断本次打包，传输记录说明文件发生变化；持续写入中的日志、录像等文件可能反复触发中断，请等待写入结束后重新下载，或去掉这些文件再打包。
+- 文件窗口在等待 NAS 准备下载时显示待确认数量；同一窗口、同一账号、同一有序选择的重复操作不会再次准备。不同选择仍可下载；准备结束后可以手动再次发起，不自动重发；如果无法确认，请先查传输中心。旧会话的迟到回执不交给浏览器。
 - 连接断开的下载记为“连接中断”并进入传输记录；单个文件可由浏览器续传，或在传输记录中“重新下载”，两者都会让这条记录重新开始并显示进度。单文件下载只在开始发送时核验打开的文件，无法识别发送途中的所有原地改写。按修改时间续传以打开的文件为准，发现索引和文件的修改时间在同一秒内不同也从头下载。压缩包只能重新下载。取消下载会断开连接，浏览器把下载标为失败。浏览器在 15 分钟内没有开始的下载（例如被拦截）记为“浏览器没有开始下载”。
 
 ### 从任何浏览器管理
@@ -145,6 +147,6 @@
 - 规格：[基础存储与共享](basic-storage-and-sharing.md)、[相册与本地智能检索](photo-library.md)、[桌面状态栏](host-metrics-status-bar.md)
 - 架构：[存储与文件架构](../architecture/storage-and-files.md#上传与下载)
 - ADR：[0019：上传经 tus 分片到达，写入文件代理以用户身份创建的临时文件](../adr/0019-resume-uploads-over-tus-with-broker-held-files.md)、[0008：统一身份与文件 ACL](../adr/0008-use-unified-linux-identities-and-filesystem-acls.md)
-- 代码：[上传会话](../../internal/files/upload.go)、[下载清单](../../internal/files/download.go)、[传输服务](../../internal/transfers/transfers.go)、[tus 数据存储](../../internal/transfersapi/uploads.go)、[传输 API](../../internal/transfersapi/handler.go)、[接口契约](../../api/openapi.yaml)、[传输队列](../../web/src/transfers/store.ts)、[传输中心窗口](../../web/src/transfers/TransferCenter.tsx)、[桌面提示](../../web/src/transfers/TransferNotices.tsx)
+- 代码：[上传会话](../../internal/files/upload.go)、[下载清单](../../internal/files/download.go)、[传输服务](../../internal/transfers/transfers.go)、[tus 数据存储](../../internal/transfersapi/uploads.go)、[传输 API](../../internal/transfersapi/handler.go)、[接口契约](../../api/openapi.yaml)、[传输队列](../../web/src/transfers/store.ts)、[记录的移除、清除与取消](../../web/src/transfers/records.ts)、[传输中心窗口](../../web/src/transfers/TransferCenter.tsx)、[桌面提示](../../web/src/transfers/TransferNotices.tsx)
 - 续传与下载测试：[选择文件时的任务变化](../../web/src/transfers/TransferCenter.reattach.test.tsx)、[单文件续传](../../internal/transfers/download_if_range_test.go)、[打包一致性](../../internal/transfers/download_archive_consistency_test.go)、[重新打包](../../internal/transfers/download_archive_retry_test.go)。
 - 回执与轮询测试：[终态持久化](../../internal/transfers/upload_terminal_test.go)、[读取失败](../../internal/transfers/upload_receipt_http_test.go)、[列表查询](../../internal/transfers/store_list_test.go)、[取消与清除历史](../../web/src/transfers/TransferCenter.cancel.test.tsx)、[浏览器客户端重试](../../web/src/transfers/replay.test.ts)。其余测试见“验收证据”。

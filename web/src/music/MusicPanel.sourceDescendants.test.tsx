@@ -113,14 +113,13 @@ it.each([
     ...musicHandlers({ tracks: [song, other, privateSong], sources: { custom: true, items: [source, decoy, whole] } }),
   );
   server.use(
-    http.get("/api/v1/music/tracks", async () => {
+    http.get("/api/v1/music/tracks", async ({ response }) => {
       if (++reads === 1) return HttpResponse.json({ version: 1, items: [song, other, privateSong] });
       if (reads === 2) {
         await catalog;
         if (failed)
-          return HttpResponse.json(
-            { error: { code: "internal_error", message: "catalog unavailable" } },
-            { status: 503 },
+          return response.untyped(
+            HttpResponse.json({ error: { code: "internal_error", message: "catalog unavailable" } }, { status: 503 }),
           );
       }
       return HttpResponse.json({ version: 2, items: next });
