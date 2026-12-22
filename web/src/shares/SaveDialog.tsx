@@ -180,7 +180,13 @@ export function SaveDialog({
         folders: trail.map(({ id, name }) => ({ id, name })),
       });
     } catch (error) {
-      if (request.current()) setError(errorText(error));
+      if (request.current()) {
+        setError(
+          error instanceof APIError && error.code === "malformed_response"
+            ? "保存结果待确认，请先核对已有保存任务，或在原目标重试。"
+            : errorText(error),
+        );
+      }
     } finally {
       if (request.finish()) setWorking("");
     }
@@ -195,6 +201,7 @@ export function SaveDialog({
       if (
         !folder?.id ||
         folder.kind !== "directory" ||
+        folder.name !== name ||
         folder.spaceId !== spaceId ||
         (folder.parentId ?? "") !== parentId
       ) {

@@ -5,7 +5,7 @@ import { HttpResponse } from "msw";
 import { expect, it, vi } from "vitest";
 
 import { filesHandlers, fileWrites, folder, ownSpace, sharedSpace } from "../test/handlers/files";
-import { memberShare, shareSaves } from "../test/handlers/shares";
+import { memberShare, saveJob, shareSaves } from "../test/handlers/shares";
 import { apiError, http, server } from "../test/server";
 import { SaveDialog } from "./SaveDialog";
 
@@ -264,3 +264,118 @@ it("retires cached child proof on terminal discovery denial until rediscovery an
     observer.restore();
   }
 });
+
+it.each([true, false])(
+  "requires the created directory name to match the submitted name (match: %s)",
+  async (matches) => {
+    const name = "归档甲";
+    const draft = ` ${name} `;
+    const sibling = folder("归档乙", { spaceId: ownSpace.id });
+    const created = folder(name, { spaceId: ownSpace.id });
+    const receipt = matches ? created : sibling;
+    const child = deferred();
+    const reads: string[] = [];
+    const creates: string[] = [];
+    const saves = shareSaves([]);
+    server.use(...filesHandlers({ spaces: [ownSpace] }), saves.handler);
+    server.use(
+      http.get("/api/v1/spaces/{spaceId}/entries", async ({ query, response }) => {
+        const parentId = query.get("parentId") ?? "";
+        reads.push(parentId);
+        if (!parentId) return response(200).json({ items: [sibling] });
+        if (parentId === created.id) await child.promise;
+        return response(200).json({ items: [] });
+      }),
+      http.post("/api/v1/spaces/{spaceId}/directories", async ({ request, response }) => {
+        const body = await request.json();
+        creates.push(body.name);
+        return response(201).json(receipt);
+      }),
+    );
+    const dialog = open();
+    const user = userEvent.setup();
+    const save = dialog.getByRole("button", { name: "保存到此文件夹" });
+    const location = dialog.getByRole("navigation", { name: "保存位置" });
+    try {
+      await dialog.findByRole("button", { name: sibling.name });
+      await user.click(dialog.getByRole("button", { name: "新建文件夹" }));
+      await user.type(dialog.getByRole("textbox", { name: "新文件夹名称" }), draft);
+      await user.click(dialog.getByRole("button", { name: "创建" }));
+      await waitFor(() => expect(creates).toEqual([name]));
+      if (matches) {
+        await waitFor(() => expect(reads).toEqual(["", created.id]));
+        expect(location).toHaveTextContent(created.name);
+        expect(save).toBeDisabled();
+        expect(saves.sent).toHaveLength(0);
+        await act(() => child.release());
+        await waitFor(() => expect(save).toBeEnabled());
+        await user.click(save);
+        await waitFor(() => expect(saves.sent).toHaveLength(1));
+        expect(saves.sent[0].target).toEqual({ rootId: ownSpace.id, parentId: created.id });
+      } else {
+        await waitFor(() => expect(Boolean(dialog.queryByRole("alert")) || reads.includes(sibling.id)).toBe(true));
+        expect(reads).toEqual([""]);
+        await dialog.findByRole("alert");
+        expect(location).not.toHaveTextContent(sibling.name);
+        expect(location).not.toHaveTextContent(created.name);
+        expect(dialog.getByRole("textbox", { name: "新文件夹名称" })).toHaveValue(draft);
+        expect(save).toBeDisabled();
+        expect(reads).toEqual([""]);
+        expect(saves.sent).toHaveLength(0);
+      }
+      expect(creates).toEqual([name]);
+    } finally {
+      child.release();
+    }
+  },
+);
+
+it.each(["unexpected status", "wrong share", "empty job identity"] as const)(
+  "does not announce or close for an unconfirmed save receipt: %s",
+  async (fault) => {
+    const sent: unknown[] = [];
+    const onSaved = vi.fn();
+    const job = saveJob({ shareId: share.id });
+    server.use(...filesHandlers({ spaces: [ownSpace] }));
+    server.use(
+      http.get("/api/v1/spaces/{spaceId}/entries", ({ query, response }) =>
+        response(200).json({ items: query.get("parentId") ? [] : [target] }),
+      ),
+      http.post("/api/v1/shares/{shareId}/save", async ({ request, response }) => {
+        sent.push(await request.json());
+        if (sent.length > 1) return response(202).json(job);
+        if (fault === "unexpected status") return response.untyped(HttpResponse.json(job, { status: 200 }));
+        return response(202).json({
+          ...job,
+          ...(fault === "wrong share" ? { shareId: "other-share" } : { id: "" }),
+        });
+      }),
+    );
+    render(<SaveDialog share={share} entryIds={[share.entries[0].id]} onClose={vi.fn()} onSaved={onSaved} />);
+    const dialog = within(screen.getByRole("dialog", { name: "保存到我的空间" }));
+    const user = userEvent.setup();
+    await user.click(await dialog.findByRole("button", { name: target.name }));
+    const save = dialog.getByRole("button", { name: "保存到此文件夹" });
+    await waitFor(() => expect(save).toBeEnabled());
+    await user.click(save);
+    await waitFor(() => expect(Boolean(dialog.queryByRole("alert")) || onSaved.mock.calls.length > 0).toBe(true));
+    expect(onSaved).not.toHaveBeenCalled();
+    expect(sent).toHaveLength(1);
+    expect(dialog.getByRole("alert")).toHaveTextContent("保存结果待确认");
+    expect(dialog.getByRole("navigation", { name: "保存位置" })).toHaveTextContent(target.name);
+    await waitFor(() => expect(save).toBeEnabled());
+    await user.click(save);
+    await waitFor(() => expect(onSaved).toHaveBeenCalledTimes(1));
+    expect(sent).toEqual([sent[0], sent[0]]);
+    expect(sent[0]).toMatchObject({
+      requestId: expect.any(String),
+      entryIds: [share.entries[0].id],
+      target: { rootId: ownSpace.id, parentId: target.id },
+    });
+    expect(onSaved).toHaveBeenCalledWith(job, {
+      spaceId: ownSpace.id,
+      spaceKind: ownSpace.kind,
+      folders: [{ id: target.id, name: target.name }],
+    });
+  },
+);

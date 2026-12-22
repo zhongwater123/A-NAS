@@ -1,4 +1,5 @@
 import { APIError, apiFetch, call, client, failure } from "../api/client";
+import { expectedStatus } from "../api/expectedStatus";
 import type { CreateMemberShare, MemberShareEntry, operations, SaveMemberShare } from "../api.generated";
 import { validateMemberShareMessage } from "../shares.validators.generated";
 
@@ -74,7 +75,22 @@ export const sendMessage = (shareId: string, body: Reply, userId: string) =>
 export const markRead = (shareId: string, recipientId: string, through: number) =>
   call(client.POST("/api/v1/shares/{shareId}/read", { ...share(shareId), body: { recipientId, through } }));
 export const saveShare = (shareId: string, body: SaveMemberShare) =>
-  call(client.POST("/api/v1/shares/{shareId}/save", { ...share(shareId), body }));
+  call(
+    client
+      .POST("/api/v1/shares/{shareId}/save", {
+        ...share(shareId),
+        body,
+        middleware: [expectedStatus(202)],
+      })
+      .then((result) => {
+        const { data, response } = result;
+        // Only a job receipt for this share can settle the submitted save attempt.
+        if (response.ok && (typeof data?.id !== "string" || !data.id.trim() || data.shareId !== shareId)) {
+          throw new APIError(response.status, "malformed_response");
+        }
+        return result;
+      }),
+  );
 export const listJobs = async (shareId: string, signal?: AbortSignal) =>
   (await call(client.GET("/api/v1/shares/{shareId}/jobs", { ...share(shareId), signal }))).items;
 export const listShareNotifications = async (after: number, signal?: AbortSignal) =>
