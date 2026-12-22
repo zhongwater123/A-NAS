@@ -18,7 +18,12 @@ report gives, out of fold:
 
 - the mean per-album Spearman correlation with the ratings;
 - NDCG of the photos a story would show (pick_count of the album, best first)
-  against the ratings, beside random picks (20 draws per album);
+  against the ratings, beside random picks (20 draws per album). The gain is the
+  importance percentile the head is trained on (0-1). CUFED's raw ratings run
+  from -2 to 2, and a negative gain can push NDCG below 0; the same numbers with
+  the raw rating as gain are still reported as *_raw, because the album-memories
+  experiment's tables use them. How far random picks score depends mostly on
+  the gain, so only numbers with the same gain compare;
 - a bootstrap interval over albums for head minus random.
 
     python -m eval.importance_head --vectors <cache directory> [--report <json>] [--export <npz>] [--scores <csv>]
@@ -161,28 +166,32 @@ def pick_count(candidates):
     return max(MIN_PICKS, min(MAX_PICKS, round(2 * math.sqrt(candidates))))
 
 
-def ndcg(picked, importance):
-    """NDCG of picked indexes, shown in that order, with gain = importance."""
-    ideal = sorted(importance, reverse=True)[:len(picked)]
+def ndcg(picked, gains):
+    """NDCG of picked indexes, shown in that order; gains holds each photo's gain."""
+    ideal = sorted(gains, reverse=True)[:len(picked)]
 
     def dcg(values):
         return sum(v / math.log2(rank + 2) for rank, v in enumerate(values))
 
     best = dcg(ideal)
-    return dcg([importance[i] for i in picked]) / best if best > 0 else 0.0
+    return dcg([gains[i] for i in picked]) / best if best > 0 else 0.0
 
 
 def evaluate(rows, predictions, seed=0):
-    """Per album: Spearman, the head's NDCG and random picks' mean NDCG."""
+    """Per album: Spearman, and the NDCG of the head and of random picks (their mean) with
+    the percentile as gain, then with the raw rating (*_raw) for the same picks."""
     rng = np.random.default_rng(seed)
     out = []
     for album, keys, _x, y, importance in rows:
         scores = [predictions[key] for key in keys]
         count = min(pick_count(len(keys)), len(keys))
         head = sorted(range(len(keys)), key=lambda i, scores=scores: -scores[i])[:count]
-        drawn = [ndcg(rng.permutation(len(keys))[:count].tolist(), importance) for _ in range(RANDOM_DRAWS)]
-        out.append({"album": album, "photos": len(keys), "spearman": spearman(scores, y),
-                    "ndcg": ndcg(head, importance), "random": float(np.mean(drawn))})
+        drawn = [rng.permutation(len(keys))[:count].tolist() for _ in range(RANDOM_DRAWS)]
+        row = {"album": album, "photos": len(keys), "spearman": spearman(scores, y)}
+        for suffix, gains in (("", y.tolist()), ("_raw", importance)):
+            row["ndcg" + suffix] = ndcg(head, gains)
+            row["random" + suffix] = float(np.mean([ndcg(picks, gains) for picks in drawn]))
+        out.append(row)
     return out
 
 
@@ -195,14 +204,16 @@ def bootstrap(differences, seed=0):
 
 
 def summary(albums, chosen):
-    difference = [a["ndcg"] - a["random"] for a in albums]
-    low, high = bootstrap(difference)
-    return {"albums": len(albums), "photos": sum(a["photos"] for a in albums), "alpha_per_fold": chosen,
-            "spearman": round(float(np.mean([a["spearman"] for a in albums])), 4),
-            "ndcg_head": round(float(np.mean([a["ndcg"] for a in albums])), 4),
-            "ndcg_random": round(float(np.mean([a["random"] for a in albums])), 4),
-            "ndcg_head_minus_random": round(float(np.mean(difference)), 4),
-            "interval_95": [round(low, 4), round(high, 4)]}
+    out = {"albums": len(albums), "photos": sum(a["photos"] for a in albums), "alpha_per_fold": chosen,
+           "spearman": round(float(np.mean([a["spearman"] for a in albums])), 4)}
+    for suffix in ("", "_raw"):
+        difference = [a["ndcg" + suffix] - a["random" + suffix] for a in albums]
+        low, high = bootstrap(difference)
+        out |= {"ndcg_head" + suffix: round(float(np.mean([a["ndcg" + suffix] for a in albums])), 4),
+                "ndcg_random" + suffix: round(float(np.mean([a["random" + suffix] for a in albums])), 4),
+                "ndcg_head_minus_random" + suffix: round(float(np.mean(difference)), 4),
+                "interval_95" + suffix: [round(low, 4), round(high, 4)]}
+    return out
 
 
 def export(rows, path):

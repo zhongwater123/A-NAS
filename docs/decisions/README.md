@@ -51,6 +51,7 @@
 - [2026-12-11：回忆推送与公共出口的默认值](2026-12-11-photo-memories-push-defaults.md)（pending）
 - [2026-12-11：出游识别换不换新版](2026-12-11-photo-memories-trips-v3.md)（pending）
 - [2026-12-11：回忆用到的模型与权重能否进产品](2026-12-11-photo-memories-model-licenses.md)（pending）
+- [2026-12-22：评测用的团队图库放在哪、谁能看、什么时候删](2026-12-22-team-photo-library-data-handling.md)（pending）
 
 ### AI 助手
 

@@ -34,9 +34,7 @@ import math
 import os
 import subprocess
 
-import numpy as np
-
-from eval import datasets, memories_data, memories_signals
+from eval import datasets, importance_head, memories_data, memories_signals
 from eval.memories_types import wilson_lower
 
 MIN_LOWER = 0.8
@@ -108,31 +106,15 @@ def calibrate(scores, labels, direction="high", min_lower=MIN_LOWER, min_flagged
             "unscored": sum(1 for key in labels if scores.get(key) is None)}
 
 
-def ranks(values):
-    """Ranks from 1, ties sharing their average rank."""
-    order = np.argsort(values, kind="stable")
-    sorted_values = np.asarray(values, dtype=np.float64)[order]
-    result = np.empty(len(values), dtype=np.float64)
-    i = 0
-    while i < len(values):
-        j = i
-        while j + 1 < len(values) and sorted_values[j + 1] == sorted_values[i]:
-            j += 1
-        result[order[i:j + 1]] = (i + j) / 2 + 1
-        i = j + 1
-    return result
-
-
 def spearman(x, y):
     """Spearman's rho with an approximate two-sided 95% interval (Fisher's z,
-    standard error 1.03 / sqrt(n - 3), Fieller et al. 1957)."""
+    standard error 1.03 / sqrt(n - 3), Fieller et al. 1957). rho is importance_head's,
+    the one NumPy version in eval, checked against SciPy in test_memories_types; the
+    interval is ours because spearmanr gives none."""
     n = len(x)
-    if n < 4:
+    if n < 4 or len(set(x)) < 2 or len(set(y)) < 2:  # a constant side has no order: rho is undefined, not ~1
         return {"n": n, "rho": None, "low": None, "high": None}
-    rx, ry = ranks(x), ranks(y)
-    if not rx.std() or not ry.std():  # a constant side has no order: rho is undefined, not ~1
-        return {"n": n, "rho": None, "low": None, "high": None}
-    rho = float(np.corrcoef(rx, ry)[0, 1])
+    rho = importance_head.spearman(x, y)
     clipped = max(-0.999999, min(0.999999, rho))
     z, se = math.atanh(clipped), 1.03 / math.sqrt(n - 3)
     return {"n": n, "rho": rho, "low": math.tanh(z - 1.959964 * se), "high": math.tanh(z + 1.959964 * se)}

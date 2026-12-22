@@ -133,7 +133,7 @@ def name_time(name):
 def fill(vectors, rows_by_person, root, dropped=frozenset()):
     """{key: (taken_at, time source, lat, lon, place source)} for every still; a source is
     "file" for what the export read, a rule name for a fill, "" for still unknown."""
-    from eval import memories_trips
+    from eval import memories_signals
 
     out = {}
     for person, rows in sorted(rows_by_person.items()):
@@ -143,8 +143,8 @@ def fill(vectors, rows_by_person, root, dropped=frozenset()):
             if key in dropped or key not in vectors:
                 continue
             located = (float(row["lat"]), float(row["lon"])) if row["lat"] and row["lon"] else None
-            items.append({"key": key, "row": row, "t": memories_trips.teamlib_capture_time(row),
-                          "ts": "file" if memories_trips.teamlib_capture_time(row) else "",
+            taken_at = memories_signals.teamlib_capture_time(row)
+            items.append({"key": key, "row": row, "t": taken_at, "ts": "file" if taken_at else "",
                           "l": located, "ls": "file" if located else ""})
         dated = [x for x in items if x["t"]]
         by_number = {int(m.group(1)): x["t"] for x in dated if (m := _IPHONE.match(x["row"]["original_name"]))}
@@ -155,7 +155,7 @@ def fill(vectors, rows_by_person, root, dropped=frozenset()):
                 continue
             path = os.path.join(root, person, *x["row"]["relpath"].split("/"))
             if (when := gps_time(path)) is not None:
-                # The GPS clock is UTC; the photo's offset, else the library's most common one.
+                # The GPS clock is UTC and this photo has no offset of its own: the library's most common one.
                 offset = offsets.setdefault(person, _common_offset(rows))
                 x["t"], x["ts"] = (when + offset).replace(tzinfo=None), "gps_date"
             elif (when := name_time(x["row"]["original_name"])) is not None:

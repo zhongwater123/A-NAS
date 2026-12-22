@@ -73,9 +73,6 @@ class AgreementTest(unittest.TestCase):
         self.assertAlmostEqual(result["rho"], 1.0)
         self.assertLessEqual(result["low"], result["rho"])
 
-    def test_ranks_average_ties(self):
-        self.assertEqual(cal.ranks([10, 20, 20, 30]).tolist(), [1.0, 2.5, 2.5, 4.0])
-
     def test_pair_agreement_skips_missing_and_ties(self):
         scores = {"a": 0.9, "b": 0.1, "c": 0.5, "d": 0.5}
         # prefer names the first (a) or second (b) photo of the pair.

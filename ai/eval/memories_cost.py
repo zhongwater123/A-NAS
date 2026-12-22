@@ -1,6 +1,6 @@
 """Stage 7 stand-in: CPU time and peak memory of one daily memories run, models left out (development only).
 
-E2 gate 3 (选型卡 · B) is measured on the lab NAS: the CPU time and peak
+E2 gate 3 is measured on the lab NAS: the CPU time and peak
 memory of one daily pass without the models (initial bound: 5 minutes), and
 1 GiB still free once the model is loaded. Until the NAS is free this runs the
 same daily pass on the development machine, in the evaluation container

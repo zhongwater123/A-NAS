@@ -5,6 +5,7 @@ import json
 import os
 import tempfile
 import unittest
+from unittest import mock
 
 try:
     import numpy  # noqa: F401
@@ -233,6 +234,14 @@ class ContentVersionTest(unittest.TestCase):
         version = review.shown_versions(self.after[:1], self.titles(self.before))[review.story_id(self.after[0])]
         self.assertIn(f'data-version="{version}"', text)
         self.assertIn("r.version === card.dataset.version", text)
+
+    def test_a_title_that_looks_like_a_placeholder_is_shown_as_it_is(self):
+        blank = [{**self.after[0], "picks": [], "cover": self.after[0]["cover"]}]
+        with mock.patch.object(review, "shown_title", return_value=("{{ROUND}}与{{EXTRA}}", "", [], "model")), \
+                mock.patch.object(review, "thumbnail", return_value=""):
+            text = review.build_page(blank, {}, base=self.dir, form="owner", round_tag="-round2")
+        self.assertIn("<h3>{{ROUND}}与{{EXTRA}}</h3>", text)
+        self.assertEqual(text.count("{{"), 2)
 
     def test_answers_for_the_photos_shown_before_do_not_pass_the_new_version(self):
         old_titles = self.titles(self.before)

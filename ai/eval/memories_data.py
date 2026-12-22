@@ -288,7 +288,7 @@ def cufed_jobs(base=None):
 
 def photobench_jobs(base=None):
     """(key, path) of PhotoBench's extracted photos: key photobench:<album>/<file name>,
-    as metadata.json and memories_trips.photobench_photos name them."""
+    as metadata.json and memories_signals.photobench_photos name them."""
     top = os.path.join(base or datasets.ROOT, "photobench", "raw")
     jobs = []
     for album in sorted(os.listdir(top)) if os.path.isdir(top) else []:
