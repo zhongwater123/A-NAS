@@ -9872,6 +9872,12 @@ export interface components {
             /** @description Current answers to photos shown again; rows with include repeats. */
             repeats: number;
         };
+        MusicFavorites: {
+            items: components["schemas"]["MusicFavorite"][];
+        };
+        MusicPlaylists: {
+            items: components["schemas"]["MusicPlaylist"][];
+        };
         FeedbackSummary: {
             /** @description The number of unresolved feedback items. */
             pending: number;
@@ -10391,6 +10397,8 @@ export type ScoringDimensionChoice = components['schemas']['ScoringDimensionChoi
 export type ScoringDimensionStats = components['schemas']['ScoringDimensionStats'];
 export type ScoringExportField = components['schemas']['ScoringExportField'];
 export type ScoringExportSummary = components['schemas']['ScoringExportSummary'];
+export type MusicFavorites = components['schemas']['MusicFavorites'];
+export type MusicPlaylists = components['schemas']['MusicPlaylists'];
 export type FeedbackSummary = components['schemas']['FeedbackSummary'];
 export type ResponseProductError = components['responses']['ProductError'];
 export type ResponseMethodNotAllowed = components['responses']['MethodNotAllowed'];
@@ -21023,9 +21031,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": {
-                        items: components["schemas"]["MusicFavorite"][];
-                    };
+                    "application/json": components["schemas"]["MusicFavorites"];
                 };
             };
         };
@@ -21161,9 +21167,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": {
-                        items: components["schemas"]["MusicPlaylist"][];
-                    };
+                    "application/json": components["schemas"]["MusicPlaylists"];
                 };
             };
         };
