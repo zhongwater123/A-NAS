@@ -17,7 +17,6 @@ export type FileBrowserItem = {
   sizeBytes: number;
   entry?: FileEntry;
   resource?: FileResource;
-  planned?: boolean;
 };
 export type FileClipboard = { entries: FileEntry[]; mode: "copy" | "move" };
 export type FileFolder = { id: string; name: string };
@@ -26,13 +25,17 @@ export type FileFolder = { id: string; name: string };
 // space open under a viewing grant is beyond what the assistant may read.
 export const othersSpace = "他人的个人空间（只读查看）";
 
+// The personal space's shortcuts to the apps that keep their own files: the
+// photo library (the 图库投影 of CONTEXT.md), 音乐 and 影视中心. The window
+// calls them 快捷方式, the word a family member knows for an icon that opens
+// something else.
 export const personalFileResources: FileBrowserItem[] = [
   {
     id: "resource:photos",
     name: "图库",
     kind: "resource",
-    type: "图库投影",
-    detail: "个人图库",
+    type: "快捷方式",
+    detail: "在相册中打开",
     modifiedAt: "",
     sizeBytes: 0,
     resource: "photos",
@@ -41,7 +44,7 @@ export const personalFileResources: FileBrowserItem[] = [
     id: "resource:music",
     name: "音乐",
     kind: "resource",
-    type: "功能入口",
+    type: "快捷方式",
     detail: "在音乐中打开",
     modifiedAt: "",
     sizeBytes: 0,
@@ -51,8 +54,8 @@ export const personalFileResources: FileBrowserItem[] = [
     id: "resource:movies",
     name: "影视",
     kind: "resource",
-    type: "功能入口",
-    detail: "影视中心",
+    type: "快捷方式",
+    detail: "在影视中心打开",
     modifiedAt: "",
     sizeBytes: 0,
     resource: "movies",
