@@ -232,6 +232,38 @@ describe("家庭日志时间线读取", () => {
     expect(posts).toEqual([]);
   });
 
+  it("reads the failed page again when a month is chosen, and forgets the month if that fails too", async () => {
+    let failures = 2;
+    const { reads } = mountTimeline((cursor, reply) => (cursor === "entry-30" && failures-- > 0 ? fail() : reply));
+    await userEvent.click(await screen.findByRole("button", { name: moreName }));
+    const retryName = "重新读取更早的记录";
+    await screen.findByRole("button", { name: retryName });
+
+    fireEvent.keyDown(screen.getByRole("slider", { name: "按月龄跳转" }), { key: "ArrowDown" });
+    await waitFor(() => expect(reads).toEqual(["HEAD", "entry-30", "entry-30"]));
+    await waitFor(() => expect(screen.getByRole("button", { name: retryName })).toBeEnabled());
+
+    // Every record is of a newer month: a jump still waiting would read on.
+    await userEvent.click(screen.getByRole("button", { name: retryName }));
+    expect(await screen.findByText(title(60), textEntry)).toBeInTheDocument();
+    await waitFor(() => expect(screen.getByRole("button", { name: moreName })).toBeEnabled());
+    expect(reads).toEqual(["HEAD", "entry-30", "entry-30", "entry-30"]);
+  });
+
+  it("goes on to the chosen month once the failed page is read", async () => {
+    let failed = false;
+    const { reads } = mountTimeline((cursor, reply) => {
+      if (cursor !== "entry-30" || failed) return reply;
+      failed = true;
+      return fail();
+    });
+    await userEvent.click(await screen.findByRole("button", { name: moreName }));
+    await screen.findByRole("button", { name: "重新读取更早的记录" });
+    fireEvent.keyDown(screen.getByRole("slider", { name: "按月龄跳转" }), { key: "ArrowDown" });
+    expect(await screen.findByText(title(62), textEntry)).toBeInTheDocument();
+    expect(reads).toEqual(["HEAD", "entry-30", "entry-30", "entry-60"]);
+  });
+
   it.each([403, 404])(
     "retires history and its open text editor when a continuation denies access (%s)",
     async (status) => {

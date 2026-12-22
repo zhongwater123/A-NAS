@@ -149,20 +149,25 @@ export function Timeline({
       scrollWithin(target, smooth);
     } else if (read.hasOlder || read.stale) {
       wanted.current = { month, smooth };
-      read.more();
+      // After a failure more reads nothing: choosing a month asks again.
+      if (read.error) read.retry();
+      else read.more();
     } else if (sections.length > 0) {
       scrollWithin(sections[sections.length - 1], smooth);
     }
   };
   const resume = useEffectEvent(() => {
     const jumpTo = wanted.current;
-    if (!jumpTo || read.blocked) return;
+    if (!jumpTo) return;
+    // A failed read ends the jump; a later retry must not move the view.
+    if (read.error && !read.busy) wanted.current = undefined;
+    if (read.blocked) return;
     wanted.current = undefined;
     jump(jumpTo.month, jumpTo.smooth);
   });
   useEffect(() => {
     resume();
-  }, [months, read.blocked]);
+  }, [months, read.blocked, read.busy]);
 
   if (!records) {
     if (!read.error) return <span className="loader" aria-label="正在读取时间线" />;
