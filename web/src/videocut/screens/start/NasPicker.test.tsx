@@ -3,15 +3,15 @@ import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { HttpResponse } from "msw";
 import { expect, it, vi } from "vitest";
 
-import type { PickedFile } from "../../../lib/pickedFiles";
 import { entry, filesHandlers, folder, ownSpace, sharedSpace, space } from "../../../test/handlers/files";
-import { http, server } from "../../../test/server";
+import { apiError, http, server } from "../../../test/server";
 import { projectFileKey } from "../../app/localImport";
+import type { NasVideo } from "../../app/nas";
 import { VenusFake } from "../../mocks/fake";
 import { NasPicker } from "./NasPicker";
 
 function open(extra: Partial<React.ComponentProps<typeof NasPicker>> = {}) {
-  const onPick = vi.fn<(files: PickedFile[]) => void>();
+  const onPick = vi.fn<(videos: NasVideo[]) => Promise<void>>().mockResolvedValue(undefined);
   const onBack = vi.fn();
   const view = render(
     <QueryClientProvider client={new QueryClient()}>
@@ -25,16 +25,23 @@ async function click(name: string) {
   fireEvent.click(await screen.findByRole("button", { name }));
 }
 
-it("browses member folders, skips viewed spaces and reads only selected videos in order", async () => {
+const video = (assetId: string) => ({ assetId, duration: 8, width: 1920, height: 1080 });
+
+it("registers only the selected videos in order without fetching any original", async () => {
   const day = folder("一日游");
   const first = entry("a.mp4", { parentId: day.id });
   const second = entry("b.MOV", { spaceId: ownSpace.id });
-  const seen: string[] = [];
+  const seen: unknown[] = [];
+  const downloads = vi.fn();
   server.use(
-    http.get("/api/v1/files/{fileId}/content", ({ params, request, response }) => {
-      seen.push(params.fileId);
-      expect(request.headers.get("If-Unmodified-Since")).toBe(new Date(first.modifiedAt).toUTCString());
-      return response.untyped(HttpResponse.text("123456789012"));
+    http.post("/api/v1/photos/nas-videos", async ({ request, response }) => {
+      const body = await request.json();
+      seen.push(body);
+      return response(200).json(video("ref:" + body.entryId));
+    }),
+    http.get("/api/v1/files/{fileId}/content", () => {
+      downloads();
+      return HttpResponse.error();
     }),
     ...filesHandlers({
       spaces: [
@@ -65,14 +72,17 @@ it("browses member folders, skips viewed spaces and reads only selected videos i
   expect(seen).toEqual([]);
   await click("导入所选视频");
   await waitFor(() => expect(onPick).toHaveBeenCalledTimes(1));
-  expect(seen).toEqual([first.id, second.id]);
-  expect(onPick.mock.calls[0][0].map(({ file }) => [file.name, file.type, file.lastModified])).toEqual([
-    [first.name, "video/mp4", Date.parse(first.modifiedAt)],
-    [second.name, "video/quicktime", Date.parse(second.modifiedAt)],
+  expect(seen).toEqual(
+    [first, second].map((f) => ({ entryId: f.id, name: f.name, size: f.sizeBytes, modifiedAt: f.modifiedAt })),
+  );
+  expect(downloads).not.toHaveBeenCalled();
+  expect(onPick.mock.calls[0][0].map(({ file }) => [file.name, file.nasAssetId, file.read])).toEqual([
+    [first.name, "ref:" + first.id, true],
+    [second.name, "ref:" + second.id, true],
   ]);
 });
 
-it("avoids redownloading an attached video and leaves missing originals selectable", async () => {
+it("disables an attached video and leaves missing originals selectable", async () => {
   const entries = [entry("local.mp4"), entry("missing.mov")];
   const { project } = new VenusFake().create(
     "nas",
@@ -86,19 +96,60 @@ it("avoids redownloading an attached video and leaves missing originals selectab
   expect(screen.getByRole("button", { name: entries[1].name })).toBeEnabled();
 });
 
-it("does not pass a truncated or partial selection and allows a retry", async () => {
+it("never commits a partial batch when a source disappears and allows retry", async () => {
   const entries = [entry("a.mp4"), entry("b.mp4")];
-  server.use(...filesHandlers({ spaces: [sharedSpace], entries, text: "123" }));
+  let missing = true;
+  server.use(
+    http.post("/api/v1/photos/nas-videos", async ({ request, response }) => {
+      const body = await request.json();
+      if (missing && body.entryId === entries[1].id) return HttpResponse.error();
+      return response(200).json(video("ref:" + body.entryId));
+    }),
+    ...filesHandlers({ spaces: [sharedSpace], entries }),
+  );
   const { onPick } = open();
   await click("共享空间");
   await click("a.mp4");
   await click("b.mp4");
   await click("导入所选视频");
-  expect(await screen.findByRole("alert")).toHaveTextContent("a.mp4");
+  expect(await screen.findByRole("alert")).toHaveTextContent("b.mp4");
   expect(onPick).not.toHaveBeenCalled();
-  server.use(...filesHandlers({ spaces: [sharedSpace], entries, text: "123456789012" }));
+  missing = false;
   await click("重试读取");
   await waitFor(() => expect(onPick).toHaveBeenCalledTimes(1));
+  expect(onPick.mock.calls[0][0]).toHaveLength(2);
+});
+
+it("does not fall back to file content when the server has no direct reference route", async () => {
+  const downloads = vi.fn();
+  server.use(
+    http.post("/api/v1/photos/nas-videos", ({ response }) => response.untyped(new HttpResponse(null, { status: 404 }))),
+    http.get("/api/v1/files/{fileId}/content", () => {
+      downloads();
+      return HttpResponse.error();
+    }),
+    ...filesHandlers({ spaces: [sharedSpace], entries: [entry("old.mp4")] }),
+  );
+  const { onPick } = open();
+  await click("共享空间");
+  await click("old.mp4");
+  await click("导入所选视频");
+  expect(await screen.findByRole("alert")).toHaveTextContent("old.mp4");
+  expect(downloads).not.toHaveBeenCalled();
+  expect(onPick).not.toHaveBeenCalled();
+});
+
+it("reports a missing or revoked NAS original without disclosing the reason", async () => {
+  server.use(
+    http.post("/api/v1/photos/nas-videos", ({ response }) => response(404).json(apiError("not_found"))),
+    ...filesHandlers({ spaces: [sharedSpace], entries: [entry("removed.mov")] }),
+  );
+  const { onPick } = open();
+  await click("共享空间");
+  await click("removed.mov");
+  await click("导入所选视频");
+  expect(await screen.findByRole("alert")).toHaveTextContent("原片已移动、已删除或当前无法访问");
+  expect(onPick).not.toHaveBeenCalled();
 });
 
 it("uses only available storage, paginates and lets the member return to local import", async () => {
@@ -124,10 +175,10 @@ it("shows a usable empty state if the trial has no NAS space", async () => {
 it.each(["cancel", "close"])("aborts an in-flight read on %s", async (action) => {
   let signal: AbortSignal | undefined;
   server.use(
-    http.get("/api/v1/files/{fileId}/content", async ({ request, response }) => {
+    http.post("/api/v1/photos/nas-videos", async ({ request, response }) => {
       signal = request.signal;
       await new Promise<void>((resolve) => request.signal.addEventListener("abort", () => resolve(), { once: true }));
-      return response.untyped(HttpResponse.text("123456789012"));
+      return response(200).json(video("ref"));
     }),
     ...filesHandlers({ spaces: [sharedSpace], entries: [entry("sea.mp4")] }),
   );

@@ -1,14 +1,18 @@
-import { useQuery } from "@tanstack/react-query";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useRef, useState } from "react";
 
-import { currentSessionEpoch } from "../../api/client";
+import { APIError, currentSessionEpoch } from "../../api/client";
 import { errorText } from "../../api/errorMessages";
+import { requestKey } from "../../api/requestKey";
 import type { FileEntry } from "../../api.generated";
 import { listEntries, listSpaces } from "../../files/api";
-import type { PickedFile } from "../../lib/pickedFiles";
 import { spaceLabel } from "../../lib/spaces";
-import { readNasVideo } from "../api/nas";
+import { addFiles, createProject, type Project, putFileThumbnail } from "../api/client";
+import { referenceNasVideo } from "../api/nas";
 import { refusal } from "../lib/localRead";
+import { useNav } from "./nav";
+import { pool } from "./resources";
+import { keys, useSetWork } from "./works";
 
 type Folder = { name: string; spaceId: string; id: string };
 
@@ -42,7 +46,9 @@ export function useNasListing(folder?: Folder) {
 
 type Progress = { index: number; name: string; percent: number };
 
-export function useNasRead(onPick: (items: PickedFile[]) => void) {
+export type NasVideo = Awaited<ReturnType<typeof referenceNasVideo>>;
+
+export function useNasRead(onPick: (items: NasVideo[]) => Promise<void>) {
   const current = useRef<AbortController | null>(null);
   const [progress, setProgress] = useState<Progress>();
   const [error, setError] = useState<{ name: string; message: string }>();
@@ -55,9 +61,7 @@ export function useNasRead(onPick: (items: PickedFile[]) => void) {
     current.current = controller;
     const { signal } = controller;
     const session = currentSessionEpoch();
-    const picked: PickedFile[] = [];
-    const total = entries.reduce((sum, entry) => sum + entry.sizeBytes, 0);
-    let complete = 0;
+    const picked: NasVideo[] = [];
     let name = "";
     setError(undefined);
     try {
@@ -65,22 +69,16 @@ export function useNasRead(onPick: (items: PickedFile[]) => void) {
       // if the member closes the picker or one file is no longer accessible.
       for (const entry of entries) {
         name = entry.name;
-        const index = picked.length + 1;
-        let previous = -1;
-        const report = (bytes: number) => {
-          const percent = Math.floor(((complete + bytes) / total) * 100);
-          if (signal.aborted || percent === previous) return;
-          previous = percent;
-          setProgress({ index, name: entry.name, percent });
-        };
-        report(0);
-        const file = await readNasVideo(entry, signal, report);
+        setProgress({ name, index: picked.length + 1, percent: Math.floor((picked.length * 100) / entries.length) });
+        const video = await referenceNasVideo(entry, signal);
         if (signal.aborted || currentSessionEpoch() !== session) return;
-        complete += file.size;
-        picked.push({ file, directories: [] });
+        picked.push(video);
       }
+      name = "";
+      setProgress({ name, index: picked.length, percent: 100 });
+      await onPick(picked);
     } catch (err) {
-      if (!signal.aborted) setError({ name, message: errorText(err) });
+      if (!signal.aborted) setError({ name, message: errorText(err, name ? "nasVideo" : "videocut") });
       return;
     } finally {
       if (current.current === controller) {
@@ -88,7 +86,6 @@ export function useNasRead(onPick: (items: PickedFile[]) => void) {
         if (!signal.aborted) setProgress(undefined);
       }
     }
-    onPick(picked);
   }
   return {
     progress,
@@ -100,5 +97,66 @@ export function useNasRead(onPick: (items: PickedFile[]) => void) {
       current.current = null;
       setProgress(undefined);
     },
+  };
+}
+
+// Only small preview JPEGs go back to the draft. A failed thumbnail must
+// not discard a valid reference, or cause the project to be created twice.
+const savePreview = pool(4);
+async function savePreviews(work: Project, videos: NasVideo[], session: number) {
+  const previews = new Map(videos.map(({ file, thumbnail }) => [file.nasAssetId, thumbnail]));
+  await Promise.allSettled(
+    work.files.map(async (file) => {
+      if (file.hasThumbnail || !file.nasAssetId) return;
+      const thumbnail = previews.get(file.nasAssetId);
+      if (!thumbnail) return;
+      await savePreview(async () => {
+        if (session !== currentSessionEpoch()) return;
+        const bytes = Uint8Array.from(atob(thumbnail), (char) => char.charCodeAt(0));
+        await putFileThumbnail(
+          work.id,
+          file.id,
+          new Blob([bytes], { type: "image/jpeg" }),
+          AbortSignal.timeout(30_000),
+        );
+      });
+    }),
+  );
+}
+
+// NAS sources have already been probed. They never enter localImport's
+// browser file pool, so a reopened NAS draft needs no file selection.
+export function useNasImport(work?: Project) {
+  const client = useQueryClient();
+  const setWork = useSetWork();
+  const nav = useNav();
+  const pending = useRef<{ selection: string; key: string } | null>(null);
+  return async (videos: NasVideo[]) => {
+    const session = currentSessionEpoch();
+    const files = videos.map((v) => v.file);
+    const selection = JSON.stringify([session, files]);
+    if (pending.current?.selection !== selection) pending.current = { selection, key: requestKey() };
+    const saved = work ? await addFiles(work.id, files) : await createProject(files, undefined, pending.current.key);
+    if (session !== currentSessionEpoch()) return;
+    const linked = new Map(saved.files.map((file) => [file.nasAssetId, file]));
+    if (
+      !files.every((file) => {
+        const source = linked.get(file.nasAssetId);
+        return (
+          source?.name === file.name &&
+          source.size === file.size &&
+          Date.parse(source.modifiedAt) === Date.parse(file.modifiedAt)
+        );
+      })
+    )
+      throw new APIError(409, "source_changed");
+    pending.current = null;
+    setWork(saved);
+    if (!work) nav.openWork(saved.id);
+    void client.invalidateQueries({ queryKey: keys.works });
+    void savePreviews(saved, videos, session).then(() => {
+      if (session !== currentSessionEpoch()) return;
+      void client.invalidateQueries({ queryKey: keys.work(saved.id), exact: true });
+    });
   };
 }

@@ -650,7 +650,9 @@ export class VenusFake {
         // Told again before it is read, as 继续选择 may: what was read stays.
         if (known.read && !read) continue;
         if (known.missingOnResume && read) Object.assign(known, { missingOnResume: undefined, selected: !readFailed });
+        if (local.nasAssetId && known.readFailed) known.selected = true;
         Object.assign(known, local, { read, readFailed });
+        if (local.nasAssetId) Object.assign(known, { assetId: local.nasAssetId, upload: "done" });
         if (readFailed) Object.assign(known, { selected: false, starred: false });
         continue;
       }
@@ -662,7 +664,8 @@ export class VenusFake {
         id: this.nextId("file"),
         selected: !readFailed,
         starred: false,
-        upload: "none",
+        upload: local.nasAssetId ? "done" : "none",
+        ...(local.nasAssetId ? { assetId: local.nasAssetId } : {}),
         analysis: "none",
       });
     }

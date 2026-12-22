@@ -255,6 +255,7 @@ export function ImportBar({ work }: { work: Project }) {
               )}
               <Picker
                 work={work}
+                onNasAdded={() => show(false)}
                 recoverable={new Set(failed.filter((f) => !files.entryOf(f)).map(projectFileKey))}
                 trigger={
                   <button type="button" disabled={busy || active}>

@@ -1,39 +1,28 @@
-import { APIError, client, failure } from "../../api/client";
+import { APIError, call, client } from "../../api/client";
 import type { FileEntry } from "../../api.generated";
+import type { LocalFile } from "./client";
 
-// Request the exact file the member selected, using the same download route
-// and permissions as the file manager. The NAS serves Last-Modified at second
-// precision. A replacement or a truncated download must not enter the draft.
-export async function readNasVideo(entry: FileEntry, signal: AbortSignal, onBytes: (bytes: number) => void) {
-  const modified = new Date(entry.modifiedAt);
-  const { response, error } = await client.GET("/api/v1/files/{fileId}/content", {
-    params: { path: { fileId: entry.id } },
-    headers: { "If-Unmodified-Since": modified.toUTCString() },
-    parseAs: "stream",
-    cache: "no-store",
-    signal,
-  });
-  if (response.status === 412) throw new APIError(412, "source_changed");
-  if (!response.ok) throw failure(response.status, error);
-  if (!response.body) throw new APIError(409, "source_changed");
-
-  // Let the browser back the blob, rather than collecting chunks in JS.
-  let received = 0;
-  const stream = response.body.pipeThrough(
-    new TransformStream<Uint8Array, Uint8Array>({
-      transform(chunk, controller) {
-        received += chunk.byteLength;
-        if (received > entry.sizeBytes) throw new APIError(409, "source_changed");
-        onBytes(received);
-        controller.enqueue(chunk);
-      },
+// Register a reference, never fetch the original. A mixed-version server
+// without this operation must fail here, before a local draft is created.
+export async function referenceNasVideo(entry: FileEntry, signal: AbortSignal) {
+  const { name, sizeBytes: size, modifiedAt } = entry;
+  const video = await call(
+    client.POST("/api/v1/photos/nas-videos", {
+      body: { entryId: entry.id, name, size, modifiedAt },
+      signal,
     }),
-    { signal },
   );
-  const body = await new Response(stream).blob();
-  if (body.size !== entry.sizeBytes) throw new APIError(409, "source_changed");
-  return new File([body], entry.name, {
-    type: /\.mov$/i.test(entry.name) ? "video/quicktime" : "video/mp4",
-    lastModified: modified.getTime(),
-  });
+  if (!video?.assetId || !(video.duration > 0) || !(video.width > 0) || !(video.height > 0))
+    throw new APIError(200, "malformed_response");
+  const file = {
+    nasAssetId: video.assetId,
+    name,
+    size,
+    modifiedAt,
+    read: true,
+    duration: video.duration,
+    width: video.width,
+    height: video.height,
+  } satisfies LocalFile;
+  return { file, thumbnail: video.thumbnail };
 }

@@ -117,6 +117,22 @@ function blockedResponse() {
 }
 
 describe("the desktop's Venus upload", () => {
+  it("excludes referenced NAS originals from matching, uploads and missing-file counts in mixed works", async () => {
+    const { project } = fake.create("mixed", [{ ...listed("nas1.mov"), nasAssetId: "ref:1" }, listed("local2.mov")]);
+    fake.generate(project.id, "g");
+    const album = fakeAlbum();
+    const known = vi.spyOn(album, "known");
+    const file = video("local2.mov");
+    const local: LocalEntry = { key: keyOf(file, modified), file, state: "read", projectId: project.id };
+    const upload = venus([local]);
+    upload.setAlbum(album);
+    upload.start(fake.project(project.id));
+    expect(upload.getSnapshot()[project.id]).toMatchObject({ files: 1, missing: 0 });
+    await vi.waitFor(() => expect(allGiven(fake, project.id)).toBe(true));
+    expect(known).toHaveBeenCalledWith([file]);
+    expect(album.uploaded).toEqual(["local2.mov"]);
+  });
+
   it("leaves one transfer without deleting resumable data or giving a late result", async () => {
     const { project, entries } = uploading(["a1.mov"]);
     const calls = api();

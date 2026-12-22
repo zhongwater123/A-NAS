@@ -3,10 +3,9 @@ import { useState } from "react";
 
 import type { FileEntry } from "../../../api.generated";
 import { formatBytes } from "../../../lib/bytes";
-import type { PickedFile } from "../../../lib/pickedFiles";
 import type { Project } from "../../api/client";
 import { keyOf, MAX_FILES, projectFileKey } from "../../app/localImport";
-import { useNasListing, useNasRead } from "../../app/nas";
+import { type NasVideo, useNasListing, useNasRead } from "../../app/nas";
 import { nasText as m } from "../../ui/messages/nas";
 import styles from "./nas.module.css";
 
@@ -22,7 +21,7 @@ export function NasPicker({
   recoverable,
 }: {
   onBack: () => void;
-  onPick: (items: PickedFile[]) => void;
+  onPick: (items: NasVideo[]) => Promise<void>;
   work?: Project;
   recoverable?: ReadonlySet<string>;
 }) {
@@ -66,13 +65,13 @@ export function NasPicker({
     const { index, percent, name } = reading.progress;
     return (
       <section className={styles.reader} aria-label={m.title}>
-        <div role="status">{m.progress(index, selected.length)}</div>
+        <div role="status">{name ? m.progress(index, selected.length) : m.saving}</div>
         <span className={styles.name} title={name}>
           {name}
         </span>
         <progress aria-label={m.progress(index, selected.length)} max={100} value={percent} />
         <span>{percent}%</span>
-        <button type="button" className={styles.action} onClick={reading.cancel}>
+        <button type="button" className={styles.action} disabled={!name} onClick={reading.cancel}>
           {m.stop}
         </button>
       </section>

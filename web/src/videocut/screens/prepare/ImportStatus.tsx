@@ -4,7 +4,7 @@ import { chooseFiles } from "../../../lib/pickedFiles";
 import type { Project } from "../../api/client";
 import { useProjectFiles, useUpload } from "../../app/features";
 import { ACCEPT } from "../../lib/localRead";
-import { editable as isEditable, waitsForUploadSlot } from "../../lib/pages";
+import { editable as isEditable, isUnsent, waitsForUploadSlot } from "../../lib/pages";
 import { ConfirmDialog } from "../../ui/ConfirmDialog";
 import { messages } from "../../ui/messages";
 import { useToast } from "../../ui/Toast";
@@ -28,7 +28,7 @@ export function RecoverFiles({ work }: { work: Project }) {
   // when continuing, even if this tab can no longer find their files.
   const interrupted = work.state === "upload_interrupted";
   const selected = work.files.filter((file) => file.selected && !file.readFailed);
-  const unsent = selected.filter((file) => file.upload !== "done");
+  const unsent = selected.filter(isUnsent);
   const sendable = unsent.filter((file) => {
     const entry = files.entryOf(file);
     return entry && entry.state !== "failed";

@@ -7,6 +7,7 @@ import { isIOS } from "../../../lib/touch";
 import type { Project } from "../../api/client";
 import { useBeginWork, useLocalFiles } from "../../app/features";
 import { inspectBatch, type Rejection } from "../../app/importBatch";
+import { useNasImport } from "../../app/nas";
 import { ACCEPT } from "../../lib/localRead";
 import { messages as m } from "../../ui/messages";
 import { nasText } from "../../ui/messages/nas";
@@ -32,7 +33,9 @@ export function Picker({
   trigger,
   recoverable,
   onAdd,
+  onNasAdded,
 }: {
+  onNasAdded?: () => void;
   work?: Project;
   trigger: ReactNode;
   recoverable?: ReadonlySet<string>;
@@ -49,6 +52,7 @@ export function Picker({
   const [bad, setBad] = useState<Rejection[]>([]);
   const { creating } = useLocalFiles();
   const begin = useBeginWork();
+  const importNas = useNasImport(work);
   const folders = "webkitdirectory" in HTMLInputElement.prototype && !isIOS() && !/Android/.test(navigator.userAgent);
   const change = (next: boolean) => {
     if (busy || creating) return;
@@ -133,16 +137,23 @@ export function Picker({
           <Dialog.Title>{bad.length ? m.noVideos : work ? m.appendVideo : m.importVideo}</Dialog.Title>
           {nas ? (
             <>
-              <Dialog.Close className={styles.x} aria-label={m.close}>
+              <Dialog.Close className={styles.x} aria-label={m.close} disabled={busy}>
                 <X size={20} />
               </Dialog.Close>
               <NasPicker
                 work={work}
                 recoverable={recoverable}
                 onBack={() => setNas(false)}
-                onPick={(items) => {
-                  setNas(false);
-                  void take(items);
+                onPick={async (items) => {
+                  setBusy(true);
+                  try {
+                    await importNas(items);
+                    setOpen(false);
+                    setNas(false);
+                    onNasAdded?.();
+                  } finally {
+                    setBusy(false);
+                  }
                 }}
               />
             </>

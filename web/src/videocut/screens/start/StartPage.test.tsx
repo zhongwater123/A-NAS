@@ -88,11 +88,31 @@ async function open() {
   await click("导入视频");
 }
 describe("v1.12 start", () => {
-  it("creates and extends a draft from NAS without uploading or accepting a parallel local drop", async () => {
-    const first = entry("山谷.mp4"),
+  it("creates and extends a NAS-only draft and generates it after reopening with no local files", async () => {
+    const first = entry("山谷.mp4", { sizeBytes: 4 * 1024 ** 3 }),
       second = entry("山顶.mp4");
+    const downloads = vi.fn();
+    const created = vi.spyOn(fake, "create");
+    const appended = vi.spyOn(fake, "addFiles");
+    const generated = vi.spyOn(fake, "generate");
+    const references: unknown[] = [];
     server.use(
-      http.get("/api/v1/files/{fileId}/content", ({ response }) => response.untyped(HttpResponse.text("123456789012"))),
+      http.post("/api/v1/photos/nas-videos", async ({ request, response }) => {
+        const body = await request.json();
+        references.push(body);
+        const { entryId } = body;
+        return response(200).json({
+          assetId: "ref:" + entryId,
+          duration: 9,
+          width: 1920,
+          height: 1080,
+          thumbnail: btoa("jpeg"),
+        });
+      }),
+      http.get("/api/v1/files/{fileId}/content", () => {
+        downloads();
+        return HttpResponse.error();
+      }),
       ...filesHandlers({ spaces: [sharedSpace], entries: [first, second] }),
     );
     await open();
@@ -107,8 +127,84 @@ describe("v1.12 start", () => {
     expect(await button(first.name)).toBeDisabled();
     await click(second.name);
     await click("导入所选视频");
-    await waitFor(() => expect(localImport.getSnapshot().entries).toHaveLength(2));
+    await screen.findByText("已选 2 / 2");
+    const { id, name } = fake.list().items[0];
+    await waitFor(() => expect(fake.project(id).files.map((f) => f.hasThumbnail)).toEqual([true, true]));
+    expect(fake.project(id).files.map((f) => f.nasAssetId)).toEqual(["ref:" + first.id, "ref:" + second.id]);
+    expect(localImport.getSnapshot().entries).toHaveLength(0);
+    await click("返回");
+    await click(name);
+    expect(await button("开始 AI 剪辑")).toBeEnabled();
+    await click("开始 AI 剪辑");
+    await waitFor(() => expect(fake.project(id).state).toBe("generating"));
+    const identity = [first, second].map(({ id: entryId, name, sizeBytes: size, modifiedAt }) => ({
+      entryId,
+      name,
+      size,
+      modifiedAt,
+    }));
+    expect(references).toEqual(identity);
+    const files = identity.map(({ entryId, ...file }) => ({
+      ...file,
+      read: true,
+      nasAssetId: "ref:" + entryId,
+      duration: 9,
+      width: 1920,
+      height: 1080,
+    }));
+    expect(created.mock.calls[0][1]).toEqual([files[0]]);
+    expect(appended.mock.calls[0]).toEqual([id, [files[1]]]);
+    expect(generated).toHaveBeenCalledWith(id, expect.any(String));
+    expect(downloads).not.toHaveBeenCalled();
     expect(startUpload).not.toHaveBeenCalled();
+  });
+  it("retries a lost NAS creation response without duplicating the work", async () => {
+    const requests: unknown[] = [];
+    server.use(
+      http.post("/api/v1/photos/nas-videos", ({ response }) =>
+        response(200).json({ assetId: "ref:1", duration: 5, width: 1280, height: 720 }),
+      ),
+      http.post("/api/v1/videocut/projects", async ({ request, response }) => {
+        const body = await request.json();
+        requests.push(body);
+        const { project, created } = fake.create(body.requestKey, body.files, body.importDraftId);
+        return created ? HttpResponse.error() : response(200).json(project);
+      }),
+      ...filesHandlers({ spaces: [sharedSpace], entries: [entry("trip.mp4")] }),
+    );
+    await open();
+    await click("NAS 存储");
+    await click("共享空间");
+    await click("trip.mp4");
+    await click("导入所选视频");
+    await screen.findByText(/未能保存素材引用/);
+    await click("重试读取");
+    await screen.findByText("已选 1 / 1");
+    expect(requests).toHaveLength(2);
+    expect(requests[1]).toEqual(requests[0]);
+    expect(fake.list().items.filter((work) => !work.sample)).toHaveLength(1);
+  });
+
+  it("only requests a local file in a mixed draft after a reload", async () => {
+    const { project } = fake.create("mixed", [
+      { name: "local.mov", modifiedAt: new Date(modified).toISOString(), size: 10, read: true, duration: 8 },
+      {
+        name: "cloud.mov",
+        modifiedAt: new Date(modified).toISOString(),
+        size: 10,
+        read: true,
+        duration: 8,
+        nasAssetId: "ref:cloud",
+      },
+    ]);
+    render(<VideoCutPanel poll={40} />);
+    await click(project.name);
+    expect(await button("开始 AI 剪辑")).toBeDisabled();
+    act(() => {
+      localImport.rechoose(project, [video("local.mov"), video("cloud.mov")]);
+    });
+    await waitFor(() => expect(screen.getByRole("button", { name: "开始 AI 剪辑" })).toBeEnabled());
+    expect(localImport.getSnapshot().entries.map((e) => e.file.name)).toEqual(["local.mov"]);
   });
   it("isolates a directory walk from closing or reopening the dialog", async () => {
     await open();

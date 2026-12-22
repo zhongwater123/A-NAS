@@ -52,7 +52,8 @@ export const editable = (state: VideoCutProjectState) => state === "importing" |
 
 // isUnsent is whether a file's video is still to upload: selected, read and
 // not given yet, as the server's arrived (venusassets.go) counts it.
-export const isUnsent = (file: VideoCutProjectFile) => file.selected && !file.readFailed && file.upload !== "done";
+export const isUnsent = (file: VideoCutProjectFile) =>
+  file.selected && !file.readFailed && !file.nasAssetId && file.upload !== "done";
 
 // waitsForUploadSlot is whether a project cannot upload now: another work
 // holds the NAS's one upload slot and it still has files to send (#952 P1-1).

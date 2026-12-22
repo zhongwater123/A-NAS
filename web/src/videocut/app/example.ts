@@ -11,6 +11,7 @@ const clips = Array.from({ length: 9 }, (_, i) => ({
 
 // Keep sample labels stable when a filter or selection changes the grid order.
 export function exampleNumber(file: Project["files"][number]): number | undefined {
+  if (file.nasAssetId) return undefined;
   const index = clips.findIndex((clip) => file.name === clip.name && Date.parse(file.modifiedAt) === clip.lastModified);
   return index < 0 ? undefined : index + 1;
 }
@@ -35,7 +36,11 @@ export async function restoreExample(project: Project, signal: AbortSignal) {
   const missing = clips.filter((c) =>
     project.files.some(
       (f) =>
-        !f.assetId && !known.has(projectFileKey(f)) && f.name === c.name && Date.parse(f.modifiedAt) === c.lastModified,
+        !f.nasAssetId &&
+        !f.assetId &&
+        !known.has(projectFileKey(f)) &&
+        f.name === c.name &&
+        Date.parse(f.modifiedAt) === c.lastModified,
     ),
   );
   if (!missing.length) return;
