@@ -23,7 +23,7 @@ const StepArrange = "arrange"
 
 // venusFillVersion is the version of how arrange fills the slots; a new one
 // arranges again.
-const venusFillVersion = "venus-fill/v7"
+const venusFillVersion = "venus-fill/v8"
 
 // venusArranged is what the arrange step keeps.
 type venusArranged struct {
@@ -118,6 +118,9 @@ func (s *Store) arrange(ctx context.Context, run *jobRun) (any, error) {
 		return nil, err
 	}
 	filled, err := domain.VenusFill(in)
+	if errors.Is(err, domain.ErrVenusStarUnavailable) {
+		return nil, failVenusAs(VenusStepAnalysis, VenusCorruptFile, "星标素材不可用，请补回素材或取消星标")
+	}
 	if errors.Is(err, domain.ErrVenusTooFew) {
 		return nil, failVenusAs(VenusStepGenerate, VenusTooFewAssets, "%v", err)
 	}
@@ -126,7 +129,7 @@ func (s *Store) arrange(ctx context.Context, run *jobRun) (any, error) {
 	}
 	// The clips filling had, counted as it counted them (zero-length beats
 	// are none).
-	if err := domain.VenusCheck(in.Music, filled.Shots, in.Cards, filled.Clips); err != nil {
+	if err := domain.VenusCheck(in.Music, filled.Shots, in.Cards, filled.Clips, in.Starred...); err != nil {
 		s.logger.ErrorContext(ctx, "a Venus film's timeline failed its structural check", "job", run.id, "project", run.venusProjectID, "error", err)
 		return nil, failVenusAs(VenusStepGenerate, VenusBusy, "结构自检不通过：%v", err)
 	}
@@ -162,6 +165,14 @@ func (s *Store) arrange(ctx context.Context, run *jobRun) (any, error) {
 	labels, tag := s.venusNames(ctx, run, in, filled.Shots)
 	film := domain.VenusTimelineWith(in.Music, filled.Shots, kept, labels...)
 	film.Summarize(in.Summaries)
+	if len(found.Means) > 0 {
+		film.Refinement = map[int][]string{}
+		for _, shot := range film.Shots {
+			if order := film.RefinementOrder(film.RefinementShots(shot.Slot), found.Means); len(order) > 0 {
+				film.Refinement[shot.Slot] = order
+			}
+		}
+	}
 	timeline, err := json.Marshal(film)
 	if err != nil {
 		return nil, err

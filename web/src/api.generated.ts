@@ -2899,7 +2899,7 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** @description Add files to the list, or what the browser has read of files already in it, told by name, size and modification time: 继续选择 on the start page, 添加素材 on the prepare page, and each file as it is read or fails to be. An importing project is pending once every file is read; a pending one stays pending, though generating waits for the new files (files_unread). A file told with readFailed loses its 勾选 and 星标; told again without it, it is read and stays unselected until the page selects it. Only while importing or pending (project_state, 409); past 200 files is too_many_files (422). A NAS reference binds directly to the grant and selects a recovered failed file. It counts as a 报到. */
+        /** @description Add files to the list, or what the browser has read of files already in it, told by name, size and modification time: 继续选择 on the start page, 添加素材 on the prepare page, and each file as it is read or fails to be. An importing project is pending once every file is read; a pending one stays pending, though generating waits for the new files (files_unread). A file told with readFailed loses its selection but keeps its star; told again without it, it is read and stays unselected until the page selects it. Only while importing or pending (project_state, 409); past 200 files is too_many_files (422). A NAS reference binds directly to the grant and selects a recovered failed file. It counts as a 报到. */
         post: operations["addVideoCutProjectFiles"];
         delete?: never;
         options?: never;
@@ -2918,7 +2918,7 @@ export interface paths {
         put?: never;
         /**
          * Cancel unfinished reads from a specified batch while the project is importing or pending
-         * @description In one transaction, remove only named files that are still unread or failed. Already removed IDs, completed reads and other files are left alone. A repeated request leaves the project unchanged. Deleting the final file also deletes the project unless recovering a failed generation. After generation starts the request is refused (project_state, 409).
+         * @description In one transaction, remove only unstarred named files that are still unread or failed. Already removed IDs, completed reads and other files are left alone. A repeated request leaves the project unchanged. Deleting the final file also deletes the project unless recovering a failed generation. After generation starts the request is refused (project_state, 409).
          */
         post: operations["cancelVideoCutImport"];
         delete?: never;
@@ -2978,7 +2978,7 @@ export interface paths {
         delete?: never;
         options?: never;
         head?: never;
-        /** 勾选 and 星标 (M3-3), saved as they change, while importing or pending (project_state, 409). A starred file is always selected: starring selects it, taking the star off leaves it selected, and leaving it out unstars it; asking for both a star and leaving it out is validation_failed (400). A sixth star is too_many_stars (422); selecting or starring a file whose reading failed is validation_failed (400). Either changes nothing */
+        /** 勾选 and 星标 (M3-3), saved as they change, while importing or pending (project_state, 409). Selection and stars are independent. A direct deselection sends both as false. Bulk actions change only selection. A sixth star is too_many_stars (422); selecting or starring a file whose reading failed is validation_failed (400). Either changes nothing */
         patch: operations["updateVideoCutSelection"];
         trace?: never;
     };
@@ -3065,7 +3065,7 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** @description 报到 (docs/specs/venus.md#网页报到). Local reading reports every 30 seconds while this tab still has unread files. After two minutes without a report the server removes unread entries. An initial import with no successfully read file is dropped. Otherwise the draft is kept as pending. During upload the desktop reports the active attempt every 15 seconds until the selected files are given to the project. A reload or tab close may send leaving for that attempt to immediately mark it upload_interrupted. An expired attempt is interrupted after 75 seconds without a report; a late or repeated leaving notice for an attempt that has ended changes nothing. A numbered heartbeat confirms admission and returns upload_inactive (409) when the attempt no longer holds the slot. A report with no query still supports older clients. */
+        /** @description 报到 (docs/specs/venus.md#网页报到). Local reading reports every 30 seconds while this tab still has unread files. After two minutes without a report the server removes unstarred unread entries. Starred unread files become read failures. An initial import without any successful reads or stars is dropped. Otherwise the draft is kept as pending. During upload the desktop reports the active attempt every 15 seconds until the selected files are given to the project. A reload or tab close may send leaving for that attempt to immediately mark it upload_interrupted. An expired attempt is interrupted after 75 seconds without a report; a late or repeated leaving notice for an attempt that has ended changes nothing. A numbered heartbeat confirms admission and returns upload_inactive (409) when the attempt no longer holds the slot. A report with no query still supports older clients. */
         post: operations["reportVideoCutProject"];
         delete?: never;
         options?: never;
@@ -3082,7 +3082,7 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** @description 开始生成 (M4-5): take a snapshot of the settings and start uploading the selected files. If every selected video already arrived, as after a failed project returned to preparation, it goes straight on to queued or generating. Otherwise require the NAS's upload slot (upload_busy, 409). Only while pending (project_state, 409), with every file of the list read (files_unread, 409), a file selected (nothing_selected, 422) and a song that is not unusable (song_unusable, 422); a song still being analysed does not wait. An imported song found unusable after is replaced by the server with the catalog's song chosen before it (song.replaced), and the project goes on. The same requestKey again returns the project while its upload attempt is still current (200), without a new planning grant. An old key never adopts a later attempt. */
+        /** @description 开始生成 (M4-5): take a snapshot of the settings and start uploading the selected files. Every starred file must be selected and readable (validation_failed, 400). A successful generation or retry includes each of them, splitting shots within the same song span if needed. If every selected video already arrived, as after a failed project returned to preparation, it goes straight on to queued or generating. Otherwise require the NAS's upload slot (upload_busy, 409). Only while pending (project_state, 409), with every file of the list read (files_unread, 409), a file selected (nothing_selected, 422) and a song that is not unusable (song_unusable, 422); a song still being analysed does not wait. An imported song found unusable after is replaced by the server with the catalog's song chosen before it (song.replaced), and the project goes on. The same requestKey again returns the project while its upload attempt is still current (200), without a new planning grant. An old key never adopts a later attempt. */
         post: operations["generateVideoCutFilm"];
         delete?: never;
         options?: never;
@@ -3101,7 +3101,7 @@ export interface paths {
         put?: never;
         /**
          * Go on uploading an upload_interrupted project; it is uploading again. Other states are project_state (409)
-         * @description Called once the files are chosen again after a reload, and by the tab that still has them once the network is back. Only this takes the project back to uploading: files given to it while interrupted were kept, and if every selected file has been, it goes straight on to queued or generating. Otherwise require the NAS's upload slot (upload_busy, 409). Generating follows once the files have arrived, so like 开始生成 it registers a planning grant first: the one 开始生成 registered may be older than the seven days a grant plans for by then. A grant that cannot be registered is assistant_unavailable (503), and the project stays as it was. A replay of an already admitted request can be recovered without a new grant. If the request includes a file selection, it is applied atomically with resume. It must account for every still outstanding selected file, and at least one selected original must be available locally or already uploaded (nothing_selected, 422). Without a body the previous selection is kept.
+         * @description A missing starred file cannot be skipped (validation_failed, 400). Restore it or return to preparation to unstar it. Called once the files are chosen again after a reload, and by the tab that still has them once the network is back. Only this takes the project back to uploading: files given to it while interrupted were kept, and if every selected file has been, it goes straight on to queued or generating. Otherwise require the NAS's upload slot (upload_busy, 409). Generating follows once the files have arrived, so like 开始生成 it registers a planning grant first: the one 开始生成 registered may be older than the seven days a grant plans for by then. A grant that cannot be registered is assistant_unavailable (503), and the project stays as it was. A replay of an already admitted request can be recovered without a new grant. If the request includes a file selection, it is applied atomically with resume. It must account for every still outstanding selected file, and at least one selected original must be available locally or already uploaded (nothing_selected, 422). Without a body the previous selection is kept.
          */
         post: operations["resumeVideoCutUpload"];
         delete?: never;
@@ -3140,7 +3140,7 @@ export interface paths {
         get?: never;
         put?: never;
         /**
-         * Return a failed project to editable preparation, keeping its received files and analysis
+         * Return a failed or upload_interrupted project to editable preparation, keeping its received files and analysis
          * @description Repeating this request while the failed project is already back in preparation returns it as it is. After the member changes files or settings, the next generate request uses the updated inputs.
          */
         post: operations["prepareFailedVideoCutProject"];
@@ -3212,7 +3212,7 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** The film as it is: its parts, one shot a slot, its revision and whether one step can be undone. A project whose film is not made yet is project_state (409) */
+        /** The film as it is: its parts, one shot a slot, its revision and whether undo or redo is available. A project whose film is not made yet is project_state (409) */
         get: operations["getVideoCutTimeline"];
         put?: never;
         post?: never;
@@ -3250,7 +3250,7 @@ export interface paths {
         put?: never;
         /**
          * Undo the last edit (M6-5), made on baseRevision. Nothing to undo is nothing_to_undo (409); conflicts and states as for an edit
-         * @description One step back: the timeline and everything the edit changed is as it was before it, so an undo is not an edit the other way. Of each kind: replace and place put the shot back with its anchor as it was, and the beat they took out leaves the head of the slot's candidates, which are in their order before; remove puts the shot back, takes the removed beat off the slot's blacklist and gives back the candidate that filled it, with the anchor as it was; set_in_point puts from and to back, with the anchor as it was; reorder_parts puts both parts' shots, names, candidates, blacklists and anchors back, with the shots a part had to drop. The edit undone can then be redone (timeline/redo); a new edit drops it.
+         * @description Undo up to 32 steps, including moves across parts. Each step restores the timeline and everything the edit changed, so an undo is not an edit the other way. Of each kind: replace and place put the shot back with its anchor as it was, and the beat they took out leaves the head of the slot's candidates, which are in their order before; remove puts the shot back, takes the removed beat off the slot's blacklist and gives back the candidate that filled it, with the anchor as it was; set_in_point puts from and to back, with the anchor as it was; reorder_parts puts both parts' shots, names, candidates, blacklists and anchors back, with the shots a part had to drop. The edit undone can then be redone (timeline/redo); a new edit drops it.
          */
         post: operations["undoVideoCutTimeline"];
         delete?: never;
@@ -3270,7 +3270,7 @@ export interface paths {
         put?: never;
         /**
          * Redo the edit the last undo took back (M6-5), made on baseRevision. Nothing to redo is nothing_to_redo (409); conflicts and states as for an edit
-         * @description One step forward again: the timeline and everything the edit changed is as it was right after the edit, which can then be undone again. Only the step the last undo took back: an edit since drops it.
+         * @description One step forward again: the timeline and everything the edit changed is as it was right after the edit, which can then be undone again. Repeat until canRedo is false. A new edit clears the redo history.
          */
         post: operations["redoVideoCutTimeline"];
         delete?: never;
@@ -9688,7 +9688,7 @@ export interface components {
             stage?: "waiting_vnas" | "planning" | "arranging";
             /** @description Once the film is made: its clips were fewer than half its slots, so some videos show more than once (素材较少，成片可能重复, PRD 3.1). Absent before. */
             fewAssets?: boolean;
-            /** @description Once the film is made: the starred files it could not use, analysis failed, gone or unreadable (N段星标素材无法使用, PRD M3-3). Absent before, and when none. */
+            /** @description Legacy films only. New generations cannot finish with a missing star. */
             starredLeftOut?: number;
         };
         /**
@@ -9861,7 +9861,7 @@ export interface components {
             takenAt?: string;
             /** @description 勾选: chosen to be uploaded and made a film of. New files are, unless reading them failed. */
             selected: boolean;
-            /** @description 星标: the film puts it in. Five at most, and always selected. */
+            /** @description 星标: required in the generated film. At most five per project. Independent of selection in preparation. */
             starred: boolean;
             /** @description A saved first-frame JPEG is available at this file's thumbnail endpoint. */
             hasThumbnail?: boolean;
@@ -10014,9 +10014,9 @@ export interface components {
             parts: components["schemas"]["VideoCutPart"][];
             /** @description One a slot, in order. */
             shots: components["schemas"]["VideoCutShot"][];
-            /** @description Whether the server has a step to undo. Only an upper bound: whether this opening of the page may undo is the page's own, which a refresh, a conflict or another project clears (M6-5), since the server cannot tell one opening, or tab, from another. */
+            /** @description An earlier revision is available. The server keeps up to 32 edits across refreshes. */
             canUndo: boolean;
-            /** @description Whether the server has the step the last undo took back, to redo. An upper bound, as canUndo. */
+            /** @description An undone edit can be restored. A new edit clears the redo history. */
             canRedo: boolean;
             /** @description The slots the last edit, undo or redo changed: the preview plays again from the first. */
             changedSlots?: number[];
@@ -10031,7 +10031,7 @@ export interface components {
             kind: "replace";
             slot: number;
             beat: string;
-            /** @description Optional explicit in-point in source seconds, applied atomically with the replacement. */
+            /** @description Optional explicit in-point in source seconds, applied atomically with the replacement. Clamped to the last usable start of the target shot, or zero for a short source. */
             from?: number;
             /** @description A search result's hit frame, seconds into its video: the shot is taken around it (PRD 3.1). */
             at?: number;
@@ -16697,7 +16697,7 @@ export interface operations {
     deleteVideoCutProjectFile: {
         parameters: {
             query?: {
-                /** @description When true, remove all currently failed reads in one transaction. The named file must still have readFailed=true (otherwise project_state, 409). The project remains editable even if files is empty. */
+                /** @description When true, remove all currently failed unstarred reads in one transaction. The named file must still have readFailed=true (otherwise project_state, 409). The project remains editable even if files is empty. */
                 ignoreAllFailed?: boolean;
             };
             header: {

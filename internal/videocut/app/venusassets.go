@@ -527,8 +527,11 @@ func (p *venusProject) applyResumeFiles(selection domain.VenusResumeFiles) error
 		case !reported:
 			return domain.ErrProjectState
 		case skip:
+			if file.Starred {
+				return domain.ErrInvalid
+			}
 			file.MissingOnResume = true
-			file.Selected, file.Starred = false, false
+			file.Selected = false
 		default:
 			kept++
 		}

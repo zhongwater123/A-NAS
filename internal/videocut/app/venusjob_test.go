@@ -728,3 +728,44 @@ func TestAVideoTrashedWhileTheFilmIsPlannedIsNotInTheFilm(t *testing.T) {
 		t.Fatalf("analyses %v", got)
 	}
 }
+
+func TestUnavailableStarStopsGenerationUntilReanalysis(t *testing.T) {
+	e := newVenusJobEnv(t)
+	const owner = "user:alice"
+	for _, name := range []string{"a.mov", "b.mov"} {
+		e.lib.add("asset:k:"+name, owner, "object:"+name, 2)
+	}
+	p := e.create(owner, "k", localFile("a.mov", 2), localFile("b.mov", 2))
+	_, err := e.store.SelectVenusFiles(t.Context(), owner, p.ID, []app.VenusSelection{choose(p.Files[0].ID, nil, yes())})
+	if err != nil {
+		t.Fatal(err)
+	}
+	p, err = e.store.GenerateVenus(t.Context(), owner, p.ID, "generate:k")
+	if err != nil {
+		t.Fatal(err)
+	}
+	e.keys[p.ID] = "k"
+	fail := func() {
+		e.lib.set(func() {
+			e.lib.states["asset:k:a.mov"] = photos.AnalysisFailed
+			e.lib.states["asset:k:b.mov"] = photos.AnalysisDone
+		})
+	}
+	fail()
+	for i := range 2 {
+		if _, err := e.give(p, i); err != nil {
+			t.Fatal(err)
+		}
+	}
+	e.sweepAfter(time.Second)
+	fail()
+	e.sweepAfter(time.Second)
+	failed := e.runVenus(p.ID)
+	if failed.Failure == nil || failed.Failure.Step != "analysis" || failed.Failure.Reason != "corrupt_file" || !failed.Files[0].Starred {
+		t.Fatalf("lost star: %+v", failed)
+	}
+	retried, err := e.store.RetryVenus(t.Context(), owner, p.ID)
+	if err != nil || !retried.Files[0].Starred || analyses(retried)[0] != "running" {
+		t.Fatalf("retry: %v %+v", err, retried)
+	}
+}

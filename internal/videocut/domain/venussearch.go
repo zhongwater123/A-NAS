@@ -40,7 +40,9 @@ type VenusSearchInput struct {
 	// DistinctFrom is the selected asset in the refinement panel. It wants
 	// one result per other video. The assistant still offers individual beats.
 	DistinctFrom string
-	Film         []VenusShot // Source windows excluded when selecting distinct videos.
+	Film         []VenusShot
+	Slot         int
+	Refinement   []string
 	// Windows are all of each video's windows, start and end in seconds,
 	// answered or not: what a beat too short for any is told by.
 	Windows map[string][][2]float64
@@ -191,7 +193,7 @@ func VenusSearchHits(input VenusSearchInput, beats []SearchBeat) VenusSearch {
 		if !b.KeepSegment() {
 			continue
 		}
-		if input.InFilm[b.Beat] || slices.Contains(input.Blocked, b.Beat) || (distinct && seen[b.Video]) {
+		if (!distinct && input.InFilm[b.Beat]) || slices.Contains(input.Blocked, b.Beat) || (distinct && seen[b.Video]) {
 			used = true
 			continue
 		}
@@ -200,17 +202,36 @@ func VenusSearchHits(input VenusSearchInput, beats []SearchBeat) VenusSearch {
 			continue
 		}
 		if distinct {
-			c := input.searchCandidate(b)
-			if overlapsFootage(VenusShot{AssetID: c.AssetID, From: c.From, To: c.To}, input.Film) {
-				used = true
-				continue
-			}
 			seen[b.Video] = true
 		}
 		offered = append(offered, b)
-		if distinct && len(offered) == VenusSearchMax {
-			break
+	}
+	if distinct && input.Slot > 0 {
+		// Every item already cleared the relevance threshold. Promote the
+		// storyboard's matches, then other matches that avoid repeating
+		// adjacent footage. Retrieval order breaks ties within each group.
+		film := VenusTimeline{Shots: input.Film}
+		usedAssets := map[string]bool{}
+		for _, shot := range input.Film {
+			usedAssets[shot.AssetID] = true
 		}
+		rank := func(b SearchBeat) int {
+			if i := slices.Index(input.Refinement, b.Beat); i >= 0 {
+				return i
+			}
+			r := len(input.Refinement)
+			if film.adjacent(input.Slot, b.Video) {
+				r += 4
+			}
+			if in.Videos[b.Video].Duration < input.Length {
+				r += 2
+			}
+			if usedAssets[b.Video] {
+				r++
+			}
+			return r
+		}
+		slices.SortStableFunc(offered, func(a, b SearchBeat) int { return rank(a) - rank(b) })
 	}
 	if len(offered) == 0 {
 		switch {

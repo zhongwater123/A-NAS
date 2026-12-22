@@ -135,7 +135,7 @@ func (s *Store) venusJobFor(ctx context.Context, tx *db.Tx, projectID string) er
 	settings.ProjectName = row.Name
 	venus := &domain.VenusJobSettings{Aspect: kept.Aspect, FilmDuration: kept.FilmDuration}
 	for _, file := range files {
-		if file.Starred && !slices.Contains(venus.Starred, file.AssetID) {
+		if file.Starred {
 			venus.Starred = append(venus.Starred, file.AssetID)
 		}
 	}
@@ -387,6 +387,9 @@ func (s *Store) RetryVenus(ctx context.Context, owner, id string) (domain.VenusP
 	if err := project.in(domain.VenusFailed); err != nil {
 		return domain.VenusProject{}, err
 	}
+	if project.missingStar() {
+		return domain.VenusProject{}, domain.ErrInvalid
+	}
 	restarted := s.now()
 	reanalysing, err := s.requestVenusReanalysis(ctx, project)
 	if err != nil {
@@ -395,6 +398,9 @@ func (s *Store) RetryVenus(ctx context.Context, owner, id string) (domain.VenusP
 	answer, err := s.changeVenusThen(ctx, owner, id, true, func(tx *db.Tx, project *venusProject) error {
 		if err := project.in(domain.VenusFailed); err != nil {
 			return err
+		}
+		if project.missingStar() {
+			return domain.ErrInvalid
 		}
 		project.markReanalysing(reanalysing, restarted)
 		busy, err := tx.VenusGenerating(ctx, id)
@@ -462,11 +468,15 @@ func (p *venusProject) markReanalysing(ids []string, restarted time.Time) {
 	}
 }
 
-// PrepareVenus takes a failed project back to editable preparation. The
+// PrepareVenus reopens a failed or interrupted project without removing files. The
 // failed job stays available for the same inputs until another start.
 func (s *Store) PrepareVenus(ctx context.Context, owner, id string) (domain.VenusProject, error) {
 	return s.changeVenus(ctx, owner, id, true, func(_ *db.Tx, project *venusProject) error {
-		if project.state() == domain.VenusPending && project.recovery != "" {
+		if project.state() == domain.VenusUploadInterrupted {
+			project.row.State = string(domain.VenusPending)
+			return nil
+		}
+		if project.state() == domain.VenusPending && (project.recovery != "" || project.row.UploadAttempt > 0) {
 			return errVenusUnchanged
 		}
 		if err := project.in(domain.VenusFailed); err != nil {

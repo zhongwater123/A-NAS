@@ -233,3 +233,13 @@ func TestRefinementOrder(t *testing.T) {
 		t.Fatal("ranking without a reference")
 	}
 }
+
+func TestRefinementFavorsBridgeAndDownranksNeighbour(t *testing.T) {
+	film := domain.VenusTimeline{Shots: []domain.VenusShot{{Beat: "left", AssetID: "a"}, {Beat: "ref", Slot: 2}, {Beat: "right", AssetID: "b"}}}
+	order := film.RefinementOrder([]domain.VenusShot{film.Shots[1], {Beat: "repeat", AssetID: "b"}, {Beat: "near", AssetID: "c"}, {Beat: "bridge", AssetID: "d"}}, map[string][]float32{
+		"ref": {1, 0}, "left": {0, 1}, "right": {0, 1}, "repeat": {1, 1}, "bridge": {1, 1}, "near": {1, 0},
+	})
+	if !slices.Equal(order, []string{"bridge", "repeat", "near"}) {
+		t.Fatalf("context order %v", order)
+	}
+}

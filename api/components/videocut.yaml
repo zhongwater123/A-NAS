@@ -75,7 +75,7 @@ schemas:
       slow: { type: boolean, description: "Past the estimate by half: 比预计慢，仍在处理." }
       stage: { type: string, enum: [waiting_vnas, planning, arranging], description: "Current generation stage when known. Absent during upload, analysis, and after generation." }
       fewAssets: { type: boolean, description: "Once the film is made: its clips were fewer than half its slots, so some videos show more than once (素材较少，成片可能重复, PRD 3.1). Absent before." }
-      starredLeftOut: { type: integer, minimum: 0, maximum: 5, description: "Once the film is made: the starred files it could not use, analysis failed, gone or unreadable (N段星标素材无法使用, PRD M3-3). Absent before, and when none." }
+      starredLeftOut: { type: integer, minimum: 0, maximum: 5, description: "Legacy films only. New generations cannot finish with a missing star." }
   VideoCutLocalFile:
     type: object
     additionalProperties: false
@@ -135,7 +135,7 @@ schemas:
       height: { type: integer, minimum: 1 }
       takenAt: { type: string, format: date-time }
       selected: { type: boolean, description: "勾选: chosen to be uploaded and made a film of. New files are, unless reading them failed." }
-      starred: { type: boolean, description: "星标: the film puts it in. Five at most, and always selected." }
+      starred: { type: boolean, description: "星标: required in the generated film. At most five per project. Independent of selection in preparation." }
       hasThumbnail: { type: boolean, description: "A saved first-frame JPEG is available at this file's thumbnail endpoint." }
       upload: { type: string, enum: [none, done], description: "done once its video is in the photo library and the project has it." }
       assetId: { type: string, description: "The photo library's video, once uploaded." }
@@ -391,13 +391,8 @@ schemas:
       duration: { type: number, minimum: 0 }
       parts: { type: array, minItems: 1, items: { $ref: "#/schemas/VideoCutPart" } }
       shots: { type: array, minItems: 1, description: "One a slot, in order.", items: { $ref: "#/schemas/VideoCutShot" } }
-      canUndo:
-        type: boolean
-        description: >-
-          Whether the server has a step to undo. Only an upper bound: whether this opening of the page may undo is the
-          page's own, which a refresh, a conflict or another project clears (M6-5), since the server cannot tell one
-          opening, or tab, from another.
-      canRedo: { type: boolean, description: "Whether the server has the step the last undo took back, to redo. An upper bound, as canUndo." }
+      canUndo: { type: boolean, description: "An earlier revision is available. The server keeps up to 32 edits across refreshes." }
+      canRedo: { type: boolean, description: "An undone edit can be restored. A new edit clears the redo history." }
       changedSlots: { type: array, description: "The slots the last edit, undo or redo changed: the preview plays again from the first.", items: { type: integer, minimum: 1 } }
       unfilledSlots: { type: array, description: "After reorder_parts, the slots filled from another part of a video already in them, for want of a candidate: the page says so.", items: { type: integer, minimum: 1 } }
       droppedAnchors: { type: integer, minimum: 1, description: "After reorder_parts, the number of edited shots that could not fit in the destination part. Absent when all fit." }
@@ -439,7 +434,7 @@ schemas:
           kind: { const: replace }
           slot: { type: integer, minimum: 1 }
           beat: { type: string, minLength: 1 }
-          from: { type: number, minimum: 0, description: "Optional explicit in-point in source seconds, applied atomically with the replacement." }
+          from: { type: number, minimum: 0, description: "Optional explicit in-point in source seconds, applied atomically with the replacement. Clamped to the last usable start of the target shot, or zero for a short source." }
           at: { type: number, minimum: 0, description: "A search result's hit frame, seconds into its video: the shot is taken around it (PRD 3.1)." }
       - type: object
         additionalProperties: false

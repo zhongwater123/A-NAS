@@ -381,6 +381,7 @@ func TestVenusReplacementRecommendations(t *testing.T) {
 		film.Shots[i].AssetID = assets[3].AssetID
 	}
 	shot := &film.Shots[0]
+	film.Refinement = nil // The synthetic film no longer uses the generated beats.
 	shot.AssetID, shot.Beat = assets[0].AssetID, "opening"
 	shot.Start, shot.End, shot.From, shot.To, shot.Speed, shot.SourceDuration = 0, 2, 0, 2, 1, 10
 	film.Candidates[0] = []domain.VenusShot{
@@ -395,7 +396,11 @@ func TestVenusReplacementRecommendations(t *testing.T) {
 	wantFirst := func(slot int, distinct bool, beat string) {
 		t.Helper()
 		got, err := e.store.VenusCandidates(ctx, alice, id, slot, distinct)
-		if err != nil || len(got.Items) != 2 || got.Items[0].Beat != beat {
+		wantCount := 2
+		if distinct {
+			wantCount = 3
+		} // The neighbour is also a valid last resort.
+		if err != nil || len(got.Items) != wantCount || got.Items[0].Beat != beat {
 			t.Fatalf("first should be %s: %+v, %v", beat, got, err)
 		}
 	}
@@ -462,7 +467,10 @@ func TestVenusRefusesExpiredFootage(t *testing.T) {
 	edit.From = nil
 	check(edit)
 	list, err := e.store.VenusCandidates(ctx, alice, id, 1, true)
-	if err != nil || len(list.Items) != 1 || list.Items[0].Beat != film.Candidates[0][1].Beat {
+	if err != nil || !slices.ContainsFunc(list.Items, func(item domain.VenusCandidate) bool { return item.Beat == film.Candidates[0][1].Beat }) ||
+		slices.ContainsFunc(list.Items, func(item domain.VenusCandidate) bool {
+			return item.AssetID == c.AssetID || item.AssetID == film.Shots[0].AssetID
+		}) {
 		t.Fatalf("after trash: %+v, %v", list, err)
 	}
 	e.lib.add(c.AssetID, alice, "replaced", 1)

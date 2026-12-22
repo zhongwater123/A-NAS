@@ -348,30 +348,74 @@ func dot(a, b []float64) float64 {
 	return score
 }
 
+// RefinementPool supplements the planner's shortlist with one representative
+// of each other video in the timeline. Used windows are valid explicit
+// choices when a small project has no unseen footage left. The application
+// verifies the entire pool with a single grant lookup before showing it.
+func (t *VenusTimeline) RefinementPool(slot int) []VenusShot {
+	i := slot - 1
+	if i < 0 || i >= len(t.Shots) {
+		return nil
+	}
+	seen := map[string]bool{t.Shots[i].AssetID: true}
+	var blocked []string
+	if i < len(t.Blocked) {
+		blocked = t.Blocked[i]
+	}
+	var pool []VenusShot
+	add := func(c VenusShot) {
+		if seen[c.AssetID] || c.SourceDuration <= 0 || slices.Contains(blocked, c.Beat) {
+			return
+		}
+		seen[c.AssetID] = true
+		pool = append(pool, into(t.Shots[i], c))
+	}
+	if i < len(t.Candidates) {
+		for _, c := range t.Candidates[i] {
+			add(c)
+		}
+	}
+	for _, candidates := range t.Candidates {
+		for _, c := range candidates {
+			add(c)
+		}
+	}
+	for _, c := range t.Shots {
+		add(c)
+	}
+	return pool
+}
+
+func (t *VenusTimeline) adjacent(slot int, asset string) bool {
+	i := slot - 1
+	return i > 0 && i < len(t.Shots) && t.Shots[i-1].AssetID == asset ||
+		i >= 0 && i+1 < len(t.Shots) && t.Shots[i+1].AssetID == asset
+}
+
 // RefinementShots is the applied shot followed by a bounded pool of
 // eligible alternatives. A succession of search replacements may have
 // returned more former shots than the generation pool originally held.
 func (t *VenusTimeline) RefinementShots(slot int) []VenusShot {
-	current := t.Shots[slot-1]
-	list := []VenusShot{current}
-	for _, c := range t.offered(slot - 1) {
-		if c.AssetID != current.AssetID {
-			list = append(list, c)
-		}
-		if len(list) == VenusCandidatesKept+1 {
-			break
-		}
-	}
-	return list
+	pool := t.RefinementPool(slot)
+	return append([]VenusShot{t.Shots[slot-1]}, pool[:min(len(pool), VenusCandidatesKept)]...)
 }
 
-// RefinementOrder ranks the replacement pool by visual similarity to the
-// applied footage. Within one hundredth prefer natural speed, then footage
-// not used in this revision. Keep the original order for remaining ties.
+// RefinementOrder combines the planned/applied picture and its neighbours.
+// Similarity to both sides favours a bridge over matching one side alone.
+// Preserve planning order when context and playback features tie.
 func (t *VenusTimeline) RefinementOrder(shots []VenusShot, means map[string][]float32) []string {
 	base := unitOf(means[shots[0].Beat])
 	if base == nil {
 		return nil
+	}
+	var neighbours [][]float64
+	slot := shots[0].Slot
+	for _, i := range []int{slot - 2, slot} {
+		if slot > 0 && i >= 0 && i < len(t.Shots) {
+			if u := unitOf(means[t.Shots[i].Beat]); len(u) == len(base) {
+				neighbours = append(neighbours, u)
+			}
+		}
 	}
 	used := map[string]bool{}
 	for _, s := range t.Shots {
@@ -385,7 +429,15 @@ func (t *VenusTimeline) RefinementOrder(shots []VenusShot, means map[string][]fl
 		if len(u) != len(base) {
 			continue
 		}
-		r := rank{similarity: int(math.Round(dot(base, u) * 100))}
+		score := 2 * dot(base, u)
+		for _, neighbour := range neighbours {
+			score += dot(neighbour, u)
+		}
+		score /= float64(2 + len(neighbours))
+		if t.adjacent(slot, c.AssetID) {
+			score -= 0.15
+		}
+		r := rank{similarity: int(math.Round(score * 100))}
 		if c.Speed == 1 {
 			r.normal = 1
 		}
