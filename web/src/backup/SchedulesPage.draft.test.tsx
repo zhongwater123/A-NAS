@@ -292,3 +292,206 @@ it.each([
     stop();
   }
 });
+
+it("keyboard replacement and stepping save exactly the requested fixed retention only on explicit Save", async () => {
+  const { user, writes, stop } = await setup();
+  try {
+    await user.click(card().getByRole("radio", { name: /自定义/ }));
+    const value = card().getByRole("spinbutton", { name: "保留份数" });
+    expect(value).toHaveValue(14);
+    await user.clear(value);
+    await user.type(value, "7");
+    expect(value).toHaveValue(7);
+    expect(writes).toHaveLength(0);
+    const add = button("保留份数加一");
+    add.focus();
+    await user.keyboard("{Enter}");
+    expect(value).toHaveValue(8);
+    const subtract = button("保留份数减一");
+    subtract.focus();
+    await user.keyboard(" ");
+    expect(value).toHaveValue(7);
+    expect(writes).toHaveLength(0);
+    await user.click(button("保存"));
+    await waitFor(() => expect(writes).toHaveLength(1));
+    expect(writes[0]).toEqual({
+      enabled: true,
+      frequency: "daily",
+      time: "03:00",
+      weekday: 0,
+      keep: 7,
+      retention: "count",
+      tiers: { hourly: 0, daily: 0, weekly: 0, monthly: 0 },
+    });
+    expect(await screen.findByText("个人空间将每天 03:00拍摄快照")).toBeVisible();
+  } finally {
+    stop();
+  }
+});
+
+it("all-zero tier draft stays unsent; restoring one valid tier permits only explicit Save", async () => {
+  const { user, writes, stop } = await setup();
+  try {
+    await user.click(card().getByRole("radio", { name: /自定义/ }));
+    await user.click(card().getByRole("radio", { name: "智能保留" }));
+    const group = within(card().getByRole("group", { name: "智能保留" }));
+    for (const value of group.getAllByRole("spinbutton")) {
+      fireEvent.change(value, { target: { value: "0" } });
+      expect(value).toHaveValue(0);
+    }
+    expect(card().getByText("没有保留任何定时快照")).toBeVisible();
+    expect(button("保存")).toBeDisabled();
+    await user.click(button("保存"));
+    expect(writes).toHaveLength(0);
+    await user.click(card().getByRole("switch"));
+    expect(button("保存")).toBeDisabled();
+    expect(writes).toHaveLength(0);
+    await user.click(card().getByRole("switch"));
+    const recovered = within(card().getByRole("group", { name: "智能保留" }));
+    await user.click(recovered.getByRole("button", { name: "保留最近几天加一" }));
+    expect(recovered.getByRole("spinbutton", { name: "保留最近几天" })).toHaveValue(1);
+    expect(button("保存")).toBeEnabled();
+    expect(writes).toHaveLength(0);
+    await user.click(button("保存"));
+    await waitFor(() => expect(writes).toHaveLength(1));
+    expect(writes[0]).toEqual({
+      enabled: true,
+      frequency: "daily",
+      time: "03:00",
+      weekday: 0,
+      keep: 14,
+      retention: "tiered",
+      tiers: { hourly: 0, daily: 1, weekly: 0, monthly: 0 },
+    });
+    expect(await screen.findByText("个人空间将每天 03:00拍摄快照")).toBeVisible();
+  } finally {
+    stop();
+  }
+});
+
+it("blank numerical input remains invalid after blur until repaired, without writing", async () => {
+  const { user, writes, editHour, stop } = await setup();
+  try {
+    await user.click(card().getByRole("radio", { name: /自定义/ }));
+    editHour("04");
+    const field = card().getByRole("spinbutton", { name: "保留份数" });
+    await user.clear(field);
+    expect(field).toHaveValue(null);
+    await user.tab();
+    expect(field).toHaveValue(null);
+    expect(field).toHaveAttribute("aria-invalid", "true");
+    expect(button("保存")).toBeDisabled();
+    expect(writes).toHaveLength(0);
+    await user.type(field, "7");
+    expect(field).toHaveValue(7);
+    expect(field).not.toHaveAttribute("aria-invalid", "true");
+    expect(button("保存")).toBeEnabled();
+    expect(writes).toHaveLength(0);
+  } finally {
+    stop();
+  }
+});
+
+it("invalid tier draft cannot overwrite concurrently changed settings after comparison", async () => {
+  const { user, writes, refresh, stop } = await setup();
+  try {
+    await user.click(card().getByRole("radio", { name: /自定义/ }));
+    await user.click(card().getByRole("radio", { name: "智能保留" }));
+    const group = within(card().getByRole("group", { name: "智能保留" }));
+    for (const field of group.getAllByRole("spinbutton")) fireEvent.change(field, { target: { value: "0" } });
+    await refresh({ time: "04:00" });
+    await user.click(button("核对设置"));
+    expect(button("用草稿覆盖设置")).toBeDisabled();
+    expect(writes).toHaveLength(0);
+    await user.click(group.getByRole("button", { name: "保留最近几天加一" }));
+    expect(card().queryByRole("button", { name: "用草稿覆盖设置" })).toBeNull();
+    await user.click(button("核对设置"));
+    expect(button("用草稿覆盖设置")).toBeEnabled();
+    expect(writes).toHaveLength(0);
+    await user.click(button("用草稿覆盖设置"));
+    await waitFor(() => expect(writes).toHaveLength(1));
+    expect(writes[0]).toMatchObject({
+      time: "03:00",
+      retention: "tiered",
+      tiers: { hourly: 0, daily: 1, weekly: 0, monthly: 0 },
+    });
+  } finally {
+    stop();
+  }
+});
+
+it("out-of-range raw input is not silently clamped; clear via explicit step or reset", async () => {
+  const { user, writes, stop } = await setup();
+  try {
+    await user.click(card().getByRole("radio", { name: /自定义/ }));
+    const field = card().getByRole("spinbutton", { name: "保留份数" });
+    fireEvent.change(field, { target: { value: "101" } });
+    expect(field).toHaveValue(101);
+    await user.tab();
+    expect(field).toHaveValue(101);
+    expect(field).toHaveAttribute("aria-invalid", "true");
+    expect(button("保存")).toBeDisabled();
+    await user.click(button("保留份数加一"));
+    expect(field).toHaveValue(15);
+    expect(button("保存")).toBeEnabled();
+    await user.clear(field);
+    expect(button("保存")).toBeDisabled();
+    await user.click(button("还原"));
+    expect(card().queryByRole("spinbutton", { name: "保留份数" })).toBeNull();
+    expect(card().queryByRole("button", { name: "保存" })).toBeNull();
+    await user.click(card().getByRole("radio", { name: /自定义/ }));
+    expect(card().getByRole("spinbutton", { name: "保留份数" })).toHaveValue(14);
+    expect(writes).toHaveLength(0);
+  } finally {
+    stop();
+  }
+});
+
+it("keeps raw input during same-mode and polling visits but clears it on a deliberate plan change", async () => {
+  const { user, writes, refresh, stop } = await setup();
+  try {
+    await user.click(card().getByRole("radio", { name: /自定义/ }));
+    const count = () => card().getByRole("spinbutton", { name: "保留份数" });
+    await user.clear(count());
+    await refresh({ nextRunAt: "2026-12-18T03:00:00Z" });
+    expect(count()).toHaveValue(null);
+    await user.click(card().getByRole("radio", { name: "每天" }));
+    await user.click(card().getByRole("radio", { name: "固定份数" }));
+    expect(count()).toHaveValue(null);
+    expect(button("保存")).toBeDisabled();
+
+    await user.click(card().getByRole("radio", { name: "每周" }));
+    expect(count()).toHaveValue(8);
+    expect(count()).not.toHaveAttribute("aria-invalid");
+    expect(button("保存")).toBeEnabled();
+    await user.clear(count());
+    await user.click(card().getByRole("radio", { name: /标准/ }));
+    expect(card().queryByRole("spinbutton", { name: "保留份数" })).toBeNull();
+    expect(card().queryByRole("button", { name: "保存" })).toBeNull();
+    expect(writes).toHaveLength(0);
+  } finally {
+    stop();
+  }
+});
+
+it("requires a renewed comparison after repairing an invalid number even to its previous draft value", async () => {
+  const { user, writes, refresh, editHour, stop } = await setup();
+  try {
+    await user.click(card().getByRole("radio", { name: /自定义/ }));
+    editHour("04");
+    const field = card().getByRole("spinbutton", { name: "保留份数" });
+    await user.clear(field);
+    await refresh({ keep: 30 });
+    expect(field).toHaveValue(null);
+    await user.click(button("核对设置"));
+    expect(button("用草稿覆盖设置")).toBeDisabled();
+    await user.type(field, "14");
+    expect(field).toHaveValue(14);
+    expect(card().queryByRole("button", { name: "用草稿覆盖设置" })).toBeNull();
+    await user.click(button("核对设置"));
+    expect(button("用草稿覆盖设置")).toBeEnabled();
+    expect(writes).toHaveLength(0);
+  } finally {
+    stop();
+  }
+});

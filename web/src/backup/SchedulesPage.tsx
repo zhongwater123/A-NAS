@@ -82,6 +82,9 @@ const sameSettings = (left: ScheduleSettings, right: ScheduleSettings) => {
   );
 };
 
+type NumberField = "keep" | Tier;
+type NumberEdits = Partial<Record<NumberField, string>>;
+
 type Plan = Pick<ScheduleSettings, "frequency" | "retention" | "keep" | "tiers">;
 
 // Plans name the common choices by what they let people do, so nobody has to
@@ -200,6 +203,10 @@ function ScheduleCard({ space, schedule }: { space: Space; schedule: SnapshotSch
   const stored = settingsOf(schedule);
   const readOnly = !schedule.canManage;
   const [editor, setEditor] = useState(() => cleanEditor(stored, readOnly));
+  // Keep incomplete number input visible without replacing the valid numeric
+  // draft. A whole-settings PUT must never silently send that old number.
+  const [numberEdits, setNumberEdits] = useState<NumberEdits>({});
+  const invalidNumbers = Object.keys(numberEdits).length > 0;
   const [saving, setSaving] = useState(false);
   const writing = useRef(false);
   // Why the service said the save failed, or empty when it gave no reason.
@@ -210,7 +217,7 @@ function ScheduleCard({ space, schedule }: { space: Space; schedule: SnapshotSch
   if (!sameSettings(editor.reported, stored) || editor.readOnly !== readOnly) {
     // A new report follows the clean editor, but not unsaved changes. Clear
     // any review before rendering a new pair, even if an older value returns.
-    const wasClean = sameSettings(editor.draft, editor.reported);
+    const wasClean = !invalidNumbers && sameSettings(editor.draft, editor.reported);
     const converged = sameSettings(editor.draft, stored);
     setEditor({
       reported: stored,
@@ -221,7 +228,8 @@ function ScheduleCard({ space, schedule }: { space: Space; schedule: SnapshotSch
     });
   }
   const draft = readOnly ? stored : editor.draft;
-  const dirty = !sameSettings(draft, stored);
+  const dirty = (!readOnly && invalidNumbers) || !sameSettings(draft, stored);
+  const invalidRetention = draft.retention === "tiered" && tierTotal(draft.tiers) < 1;
   const conflict = dirty && !sameSettings(editor.basis, stored);
   const reviewing = conflict && editor.reviewed;
   const chosen = custom ? undefined : planOf(draft);
@@ -236,7 +244,23 @@ function ScheduleCard({ space, schedule }: { space: Space; schedule: SnapshotSch
         reviewed: current.reviewed && sameSettings(draft, current.draft),
       };
     });
-  const update = (change: Partial<ScheduleSettings>) =>
+  const editNumber = (field: NumberField, text: string | undefined) => {
+    setNumberEdits((current) => {
+      if (current[field] === text) return current;
+      const next = { ...current };
+      if (text === undefined) delete next[field];
+      else next[field] = text;
+      return next;
+    });
+    if (numberEdits[field] !== text)
+      setEditor((current) => (current.reviewed ? { ...current, reviewed: false } : current));
+  };
+  const update = (change: Partial<ScheduleSettings>) => {
+    if (
+      (change.frequency !== undefined && change.frequency !== draft.frequency) ||
+      (change.retention !== undefined && change.retention !== draft.retention)
+    )
+      setNumberEdits({});
     editDraft((current) => {
       const next = { ...current, ...change };
       // A new frequency brings its usual retention unless the person chose one.
@@ -246,12 +270,13 @@ function ScheduleCard({ space, schedule }: { space: Space; schedule: SnapshotSch
       }
       return next;
     });
+  };
   const busy = readOnly || saving;
   const [hour, minute] = draft.time.split(":");
   const minutes = fiveMinutes.includes(minute) ? fiveMinutes : [...fiveMinutes, minute].sort();
 
   const save = async () => {
-    if (writing.current) return;
+    if (writing.current || invalidNumbers || invalidRetention) return;
     writing.current = true;
     setSaving(true);
     const sameSession = watchSession();
@@ -260,6 +285,7 @@ function ScheduleCard({ space, schedule }: { space: Space; schedule: SnapshotSch
       if (!sameSession()) return;
       setSchedule(next);
       setEditor(cleanEditor(settingsOf(next), !next.canManage));
+      setNumberEdits({});
       toast(
         next.enabled
           ? `${spaceLabel(space)}将${describeSchedule(next)}拍摄快照`
@@ -329,6 +355,7 @@ function ScheduleCard({ space, schedule }: { space: Space; schedule: SnapshotSch
                 disabled={busy}
                 onClick={() => {
                   setCustom(false);
+                  setNumberEdits({});
                   editDraft((current) => ({ ...current, ...item.plan }));
                 }}
               >
@@ -487,6 +514,8 @@ function ScheduleCard({ space, schedule }: { space: Space; schedule: SnapshotSch
                         label="保留份数"
                         disabled={busy}
                         onChange={(keep) => update({ keep })}
+                        invalidText={numberEdits.keep}
+                        onInvalidText={(text) => editNumber("keep", text)}
                       />
                       <span>份定时快照</span>
                     </div>
@@ -496,6 +525,8 @@ function ScheduleCard({ space, schedule }: { space: Space; schedule: SnapshotSch
                       tiers={draft.tiers}
                       disabled={busy}
                       onChange={(tiers) => update({ tiers })}
+                      numberEdits={numberEdits}
+                      onInvalidText={editNumber}
                     />
                   )}
                 </>
@@ -528,6 +559,12 @@ function ScheduleCard({ space, schedule }: { space: Space; schedule: SnapshotSch
           </button>
         </Notice>
       )}
+      {!readOnly && (invalidNumbers || invalidRetention) && (
+        <Notice tone="warning">
+          {invalidNumbers ? "请输入范围内的整数，修正后才能保存。" : "智能保留至少要保留一份定时快照。"}
+          {!draft.enabled && "请重新开启定时快照以修改保留设置，或还原草稿后关闭。"}
+        </Notice>
+      )}
       {conflict && (
         <Notice>
           <span>设备上的设置已更新，草稿仍在。请先核对差异，或放弃草稿。</span>
@@ -547,6 +584,7 @@ function ScheduleCard({ space, schedule }: { space: Space; schedule: SnapshotSch
             disabled={saving}
             onClick={() => {
               setEditor(cleanEditor(stored, readOnly));
+              setNumberEdits({});
               setCustom(!planOf(stored));
             }}
           >
@@ -567,7 +605,7 @@ function ScheduleCard({ space, schedule }: { space: Space; schedule: SnapshotSch
             <button
               type="button"
               className={`${workspaceStyles.bkPrimary} ${styles.small} ${workspaceStyles.small}`}
-              disabled={saving || unconfirmed !== undefined}
+              disabled={saving || unconfirmed !== undefined || invalidNumbers || invalidRetention}
               onClick={() => void save()}
             >
               {saving ? (
@@ -673,11 +711,15 @@ function TierEditor({
   tiers,
   disabled,
   onChange,
+  numberEdits,
+  onInvalidText,
 }: {
   frequency: Frequency;
   tiers: RetentionTiers;
   disabled: boolean;
   onChange: (tiers: RetentionTiers) => void;
+  numberEdits: NumberEdits;
+  onInvalidText: (field: Tier, text: string | undefined) => void;
 }) {
   const total = tierTotal(tiers);
   return (
@@ -692,6 +734,8 @@ function TierEditor({
             disabled={disabled}
             label={`保留最近几${tierLabel[tier].span}`}
             onChange={(value) => onChange({ ...tiers, [tier]: value })}
+            invalidText={numberEdits[tier]}
+            onInvalidText={(text) => onInvalidText(tier, text)}
           />
           <span className={styles.bkTierSpan}>
             {tiers[tier] ? `最近 ${tiers[tier]} ${tierLabel[tier].span}` : "不保留"}
