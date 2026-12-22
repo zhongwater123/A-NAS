@@ -25,12 +25,12 @@ func TestNASSelectionAndDescriptorBridge(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer users.Close()
+	defer func() { _ = users.Close() }()
 	store, err := files.OpenSQLite(filepath.Join(root, "files.db"))
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer store.Close()
+	defer func() { _ = store.Close() }()
 	members := accounts.NewService(users, &developmentOperations{volume: root}, accounts.Options{})
 	const password = "local test password"
 	owner, err := members.SetupAdministrator(ctx, "owner", password)
@@ -98,7 +98,7 @@ func TestNASSelectionAndDescriptorBridge(t *testing.T) {
 			}
 			w.WriteHeader(http.StatusOK)
 		}))
-		req := httptest.NewRequestWithContext(ctx, "POST", photosapi.PathPrefix+"/nas-videos", bytes.NewReader(data))
+		req := httptest.NewRequestWithContext(ctx, http.MethodPost, photosapi.PathPrefix+"/nas-videos", bytes.NewReader(data))
 		req.Header.Set("Content-Type", "application/json")
 		w := httptest.NewRecorder()
 		handler.ServeHTTP(w, req)

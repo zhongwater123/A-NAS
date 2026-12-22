@@ -27,7 +27,7 @@ func TestNASVideoRequiresSelectionAndUnchangedFile(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer file.Close()
+	defer func() { _ = file.Close() }()
 	if _, err := file.Write([]byte("write")); err == nil {
 		t.Fatal("source is writable")
 	}

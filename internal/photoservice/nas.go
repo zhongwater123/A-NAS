@@ -110,7 +110,7 @@ func serveNASFile(ctx context.Context, conn *net.UnixConn, open NASOpener) {
 	}
 	file, err := open(ctx, source)
 	if file != nil {
-		defer file.Close()
+		defer func(f *os.File) { _ = f.Close() }(file)
 	}
 	if err != nil {
 		file = nil
