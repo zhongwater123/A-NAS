@@ -103,6 +103,15 @@ const phaseStatus: Record<UploadPhase, ItemStatus> = {
   skipped: "skipped",
 };
 
+// isSaving says that every byte was sent and the NAS is storing the file. It
+// may do so for a while after it ended the request, and the queue asks again.
+export const isSaving = (item: Pick<TransferItem, "direction" | "status" | "total" | "transferred" | "external">) =>
+  item.direction === "upload" &&
+  !item.external &&
+  item.status === "running" &&
+  item.total > 0 &&
+  item.transferred >= item.total;
+
 export function transferItems(snapshot: TransferSnapshot): TransferItem[] {
   const server = new Map(snapshot.server.map((transfer) => [transfer.id, transfer]));
   const owned = new Set<string>();
@@ -122,7 +131,10 @@ export function transferItems(snapshot: TransferSnapshot): TransferItem[] {
       total: upload.size,
       transferred: upload.transferred,
       speed: upload.speed,
-      status: phaseStatus[upload.phase],
+      status:
+        upload.phase === "queued" && upload.size > 0 && upload.transferred >= upload.size
+          ? "running"
+          : phaseStatus[upload.phase],
       failure: upload.refused?.text ?? (upload.error ? failureText(upload.error.code) : undefined),
       hold: upload.hold,
       savedName: upload.savedName ?? remote?.savedName,

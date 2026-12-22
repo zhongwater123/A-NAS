@@ -56,6 +56,11 @@
 - When：电脑与 NAS 之间的连接断开。
 - Then：每个分片先自动重试（0、1、3、6、10 秒后），仍失败时整个上传队列暂停为“与 NAS 的连接中断”，任务显示“等待恢复”；浏览器报告联网或每 5 秒探测到 NAS 可达后，所有任务从 NAS 已收到的位置继续，已上传的部分不重传。
 
+### 全部内容到达后保存文件
+
+- Given：NAS 已收到一个文件的全部内容，正在写入硬盘并放进目标文件夹；大文件在机械硬盘上可能需要一分钟以上。
+- When：浏览器断开、页面关闭，或保存超过 30 秒。
+- Then：保存由 NAS 自己完成，与发起它的请求无关；任务显示“正在保存…”，浏览器每隔几秒再问结果，其他浏览器看到的也是进行中。数据卷离线、空间不足、文件代理没有回答或会话过期时，已收到的内容保留在 NAS 上，NAS 每 30 秒再保存一次（要有这名用户的有效会话），期间仍可取消；一天后仍未保存才放弃，并说明原因。没有权限、目标文件夹已不存在、写入硬盘失败等重试也不会成功的原因直接记为失败。空文件不保留：浏览器在保存前不知道它的任务编号，会重复创建。
 
 ### 暂停与继续
 
@@ -150,5 +155,5 @@
 - ADR：[0019：上传经 tus 分片到达，写入文件代理以用户身份创建的临时文件](../adr/0019-resume-uploads-over-tus-with-broker-held-files.md)、[0008：统一身份与文件 ACL](../adr/0008-use-unified-linux-identities-and-filesystem-acls.md)
 - 代码：[上传会话](../../internal/files/upload.go)、[下载清单](../../internal/files/download.go)、[传输服务](../../internal/transfers/transfers.go)、[tus 数据存储](../../internal/transfersapi/uploads.go)、[传输 API](../../internal/transfersapi/handler.go)、[接口契约](../../api/openapi.yaml)、[传输队列](../../web/src/transfers/store.ts)、[记录的移除、清除与取消](../../web/src/transfers/records.ts)、[传输中心窗口](../../web/src/transfers/TransferCenter.tsx)、[桌面提示](../../web/src/transfers/TransferNotices.tsx)
 - 续传与下载测试：[选择文件时的任务变化](../../web/src/transfers/TransferCenter.reattach.test.tsx)、[单文件续传](../../internal/transfers/download_if_range_test.go)、[打包一致性](../../internal/transfers/download_archive_consistency_test.go)、[重新打包](../../internal/transfers/download_archive_retry_test.go)。
-- 保存测试：[修改时间](../../internal/transfers/upload_save_test.go)、[同步与改名](../../internal/files/upload_durability_test.go)。
+- 保存与接管测试：[后台保存、保留与重试](../../internal/transfers/upload_save_test.go)、[同步与改名](../../internal/files/upload_durability_test.go)。
 - 回执与轮询测试：[终态持久化](../../internal/transfers/upload_terminal_test.go)、[读取失败](../../internal/transfers/upload_receipt_http_test.go)、[列表查询](../../internal/transfers/store_list_test.go)、[取消与清除历史](../../web/src/transfers/TransferCenter.cancel.test.tsx)、[浏览器客户端重试](../../web/src/transfers/replay.test.ts)。其余测试见“验收证据”。

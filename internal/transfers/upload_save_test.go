@@ -1,14 +1,333 @@
 package transfers
 
 import (
+	"context"
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/zhongwater123/A-NAS/internal/accounts"
 	"github.com/zhongwater123/A-NAS/internal/files"
+	"github.com/zhongwater123/A-NAS/internal/tusupload"
 )
+
+// savingFiles answers the renames that give uploads their names; rename is
+// asked first and may rename itself.
+type savingFiles struct {
+	files.FileSystem
+	rename func(ctx context.Context, from, to string, rename func() error) error
+}
+
+func (s *savingFiles) Rename(ctx context.Context, from, to string) error {
+	rename := func() error { return s.FileSystem.Rename(ctx, from, to) }
+	if s.rename == nil || !strings.Contains(from, ".a-nas-upload-") {
+		return rename()
+	}
+	return s.rename(ctx, from, to, rename)
+}
+
+func newSavingFixture(t *testing.T) (*fixture, *savingFiles) {
+	t.Helper()
+	fsys := &savingFiles{}
+	f := newFixtureWithFileSystem(t, func(volume string) files.FileSystem {
+		fsys.FileSystem = files.NewRootFileSystem(volume, true)
+		return fsys
+	})
+	return f, fsys
+}
+
+// receive sends an upload in full, without saving it.
+func (f *fixture) receive(t *testing.T, name, content string) Transfer {
+	t.Helper()
+	item := f.beginUpload(t, f.alice, name, int64(len(content)))
+	if _, err := f.service.WriteUpload(f.ctx, f.alice, item.ID, 0, strings.NewReader(content)); err != nil {
+		t.Fatal(err)
+	}
+	return item
+}
+
+// signIn gives the service a session to act as alice with.
+func (f *fixture) signIn() {
+	f.service.sessions = func(context.Context) []accounts.Session {
+		return []accounts.Session{{User: f.alice, Token: "alice"}}
+	}
+}
+
+func (f *fixture) wantFinished(t *testing.T, id string) Transfer {
+	t.Helper()
+	f.service.saves.Wait()
+	got := f.state(t, f.alice, id)
+	if !got.State.finished() {
+		t.Fatalf("transfer after its save = %#v", got)
+	}
+	return got
+}
+
+func (f *fixture) wantContent(t *testing.T, name, want string) {
+	t.Helper()
+	if body, err := os.ReadFile(filepath.Join(f.root, name)); err != nil || string(body) != want {
+		t.Fatalf("%s = %q, %v; want %q", name, body, err, want)
+	}
+}
+
+func (f *fixture) wantNoTemporaries(t *testing.T) {
+	t.Helper()
+	if left, err := filepath.Glob(filepath.Join(f.root, ".a-nas-upload-*")); err != nil || len(left) != 0 {
+		t.Fatalf("temporaries = %v, %v", left, err)
+	}
+}
+
+// The browser leaves, or the save outlasts what a request may wait, while
+// the last step of a large file is under way: the file is saved all the same.
+func TestASaveOutlivesTheRequestThatStartedIt(t *testing.T) {
+	if saveAnswerWithin >= tusupload.NetworkTimeout {
+		t.Errorf("a request waits %s for a save, but tusd ends it after %s", saveAnswerWithin, tusupload.NetworkTimeout)
+	}
+	for _, end := range []struct {
+		name string
+		wait time.Duration
+		left bool
+	}{{"the browser left", time.Minute, true}, {"the save is slow", time.Millisecond, false}} {
+		t.Run(end.name, func(t *testing.T) {
+			f, fsys := newSavingFixture(t)
+			f.service.saveAnswerWithin = end.wait
+			saving, release := make(chan struct{}), make(chan struct{})
+			fsys.rename = func(ctx context.Context, _, _ string, rename func() error) error {
+				close(saving)
+				<-release
+				// The File Broker client gives up once its context ended.
+				if err := ctx.Err(); err != nil {
+					return err
+				}
+				return rename()
+			}
+			item := f.receive(t, "movie.mkv", "every byte")
+			ctx, leave := context.WithCancel(f.ctx)
+			defer leave()
+			answered := make(chan error, 1)
+			go func() {
+				_, err := f.service.FinishUpload(ctx, f.alice, item.ID)
+				answered <- err
+			}()
+			<-saving
+			if end.left {
+				leave()
+			}
+			if err := <-answered; !errors.Is(err, ErrUploadReceiptPending) {
+				t.Fatalf("FinishUpload() during the save = %v, want ErrUploadReceiptPending", err)
+			}
+			if _, err := f.service.UploadStatus(f.ctx, f.alice, item.ID); !errors.Is(err, ErrUploadReceiptPending) {
+				t.Fatalf("UploadStatus() during the save = %v, want ErrUploadReceiptPending", err)
+			}
+			f.advance(10 * time.Minute)
+			if got := f.state(t, f.alice, item.ID); got.State != StateRunning {
+				t.Fatalf("other browsers see the upload as %s while it is saved", got.State)
+			}
+			close(release)
+			if got := f.wantFinished(t, item.ID); got.State != StateCompleted || got.EntryID == "" {
+				t.Fatalf("transfer = %#v", got)
+			}
+			f.wantContent(t, "movie.mkv", "every byte")
+			// The browser comes back and asks again.
+			if got, err := f.service.UploadStatus(f.ctx, f.alice, item.ID); err != nil || got.State != StateCompleted {
+				t.Fatalf("UploadStatus() after the save = %#v, %v", got, err)
+			}
+		})
+	}
+}
+
+// A save that fails for a reason that passes keeps the bytes, and the service
+// saves the file by itself once it can.
+func TestAFailedSaveKeepsTheBytesAndIsRetried(t *testing.T) {
+	broker := errors.New("the file broker went away")
+	for _, failure := range []struct {
+		err, answer error
+	}{
+		{files.ErrVolumeUnavailable, files.ErrVolumeUnavailable},
+		{files.ErrInsufficientSpace, files.ErrInsufficientSpace},
+		{broker, ErrUploadReceiptPending},
+	} {
+		t.Run(failure.err.Error(), func(t *testing.T) {
+			f, fsys := newSavingFixture(t)
+			fsys.rename = func(context.Context, string, string, func() error) error { return failure.err }
+			item := f.receive(t, "movie.mkv", "every byte")
+			if _, err := f.service.FinishUpload(f.ctx, f.alice, item.ID); !errors.Is(err, failure.answer) {
+				t.Fatalf("FinishUpload() = %v, want %v", err, failure.answer)
+			}
+			// Reporting its length would tell the browser that it is saved.
+			if got, err := f.service.UploadStatus(f.ctx, f.alice, item.ID); !errors.Is(err, ErrUploadReceiptPending) {
+				t.Fatalf("UploadStatus() = %#v, %v; want ErrUploadReceiptPending", got, err)
+			}
+			fsys.rename = nil
+			f.signIn()
+			f.service.saveReceived(f.ctx)
+			f.service.saves.Wait()
+			if got := f.state(t, f.alice, item.ID); got.State != StateRunning {
+				t.Fatalf("saved again at once: %#v", got)
+			}
+			f.advance(saveRetryAfter)
+			f.service.saveReceived(f.ctx)
+			if got := f.wantFinished(t, item.ID); got.State != StateCompleted || got.EntryID == "" {
+				t.Fatalf("transfer = %#v", got)
+			}
+			f.wantContent(t, "movie.mkv", "every byte")
+			f.wantNoTemporaries(t)
+			if len(f.changed) != 1 {
+				t.Fatalf("the space changed %d times, want once", len(f.changed))
+			}
+		})
+	}
+}
+
+// A File Broker that went away may have renamed the file before its answer
+// was lost: the file is neither saved twice nor emptied as a leftover.
+func TestARenameWhoseAnswerWasLostIsFoundAgain(t *testing.T) {
+	for _, next := range []string{"saved again", "canceled"} {
+		t.Run(next, func(t *testing.T) {
+			f, fsys := newSavingFixture(t)
+			fsys.rename = func(_ context.Context, _, _ string, rename func() error) error {
+				if err := rename(); err != nil {
+					return err
+				}
+				return errors.New("the file broker went away")
+			}
+			item := f.receive(t, "movie.mkv", "every byte")
+			if _, err := f.service.FinishUpload(f.ctx, f.alice, item.ID); !errors.Is(err, ErrUploadReceiptPending) {
+				t.Fatalf("FinishUpload() = %v, want ErrUploadReceiptPending", err)
+			}
+			// The folder is listed meanwhile, which catalogs the file.
+			entries, err := f.files.List(f.ctx, f.alice, f.shared.ID, "")
+			if err != nil || len(entries) != 1 {
+				t.Fatalf("List() = %v, %v", entries, err)
+			}
+			if next == "canceled" {
+				if _, err := f.service.Cancel(f.ctx, f.alice, item.ID); err != nil {
+					t.Fatal(err)
+				}
+				f.wantContent(t, "movie.mkv", "every byte")
+				return
+			}
+			f.signIn()
+			f.advance(saveRetryAfter)
+			f.service.saveReceived(f.ctx)
+			if got := f.wantFinished(t, item.ID); got.State != StateCompleted || got.EntryID != entries[0].ID || got.SavedName != "" {
+				t.Fatalf("transfer = %#v, want the listed %s completed", got, entries[0].ID)
+			}
+			f.wantContent(t, "movie.mkv", "every byte")
+			if entries, err := f.files.List(f.ctx, f.alice, f.shared.ID, ""); err != nil || len(entries) != 1 {
+				t.Fatalf("List() after the save = %v, %v", entries, err)
+			}
+		})
+	}
+}
+
+// An original that a replacing upload moved to the recycle bin still counts
+// as replaced when the rename after it only succeeds later.
+func TestARetriedReplacementRemembersTheOriginal(t *testing.T) {
+	f, fsys := newSavingFixture(t)
+	if _, err := f.files.Upload(f.ctx, f.alice, f.shared.ID, "", "report.docx", strings.NewReader("original")); err != nil {
+		t.Fatal(err)
+	}
+	fsys.rename = func(context.Context, string, string, func() error) error { return files.ErrVolumeUnavailable }
+	item, err := f.service.BeginUpload(f.ctx, f.alice, UploadRequest{
+		SpaceID: f.shared.ID, Name: "report.docx", Size: 3, Conflict: files.ConflictReplace,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.service.WriteUpload(f.ctx, f.alice, item.ID, 0, strings.NewReader("new")); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.service.FinishUpload(f.ctx, f.alice, item.ID); !errors.Is(err, files.ErrVolumeUnavailable) {
+		t.Fatalf("FinishUpload() = %v", err)
+	}
+	fsys.rename = nil
+	f.signIn()
+	f.advance(saveRetryAfter)
+	f.service.saveReceived(f.ctx)
+	if got := f.wantFinished(t, item.ID); got.State != StateCompleted || !got.Replaced || got.SavedName != "" {
+		t.Fatalf("transfer = %#v, want completed and replaced", got)
+	}
+	f.wantContent(t, "report.docx", "new")
+}
+
+// A reason that stays discards the bytes at once, and so does an empty file,
+// whose upload the browser cannot ask for: it would send another beside it.
+func TestASaveThatCannotSucceedFails(t *testing.T) {
+	for _, test := range []struct {
+		name, content, code string
+		err                 error
+	}{
+		{"no permission", "bytes", "forbidden", files.ErrForbidden},
+		{"empty file", "", "volume_unavailable", files.ErrVolumeUnavailable},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			f, fsys := newSavingFixture(t)
+			fsys.rename = func(context.Context, string, string, func() error) error { return test.err }
+			item := f.receive(t, "movie.mkv", test.content)
+			if _, err := f.service.FinishUpload(f.ctx, f.alice, item.ID); !errors.Is(err, test.err) {
+				t.Fatalf("FinishUpload() = %v, want %v", err, test.err)
+			}
+			if got := f.wantFinished(t, item.ID); got.State != StateFailed || got.Error == nil || got.Error.Code != test.code {
+				t.Fatalf("transfer = %#v, want failed with %s", got, test.code)
+			}
+			if entries, err := f.files.List(f.ctx, f.alice, f.shared.ID, ""); err != nil || len(entries) != 0 {
+				t.Fatalf("List() = %v, %v; want nothing saved", entries, err)
+			}
+		})
+	}
+}
+
+// A received upload that waits to be saved can still be canceled, and gives
+// up after a day with what kept it from being saved.
+func TestAReceivedUploadCanBeCanceledAndExpires(t *testing.T) {
+	f, fsys := newSavingFixture(t)
+	fsys.rename = func(context.Context, string, string, func() error) error { return files.ErrVolumeUnavailable }
+	unwanted, expired := f.receive(t, "unwanted.mkv", "bytes"), f.receive(t, "expired.mkv", "bytes")
+	for _, item := range []Transfer{unwanted, expired} {
+		if _, err := f.service.FinishUpload(f.ctx, f.alice, item.ID); !errors.Is(err, files.ErrVolumeUnavailable) {
+			t.Fatalf("FinishUpload() = %v", err)
+		}
+	}
+	if got, err := f.service.Cancel(f.ctx, f.alice, unwanted.ID); err != nil || got.State != StateCanceled {
+		t.Fatalf("Cancel() = %#v, %v", got, err)
+	}
+	f.advance(abandonedAfter + time.Minute)
+	f.service.endAbandoned(f.ctx)
+	f.service.flushUploadReceipts(f.ctx, uploadReceiptTimeout)
+	if got := f.wantFinished(t, expired.ID); got.State != StateFailed || got.Error == nil || got.Error.Code != "volume_unavailable" {
+		t.Fatalf("expired upload = %#v", got)
+	}
+	f.wantNoTemporaries(t)
+}
+
+// Closing waits for a save under way, so its receipt is not left unknown.
+func TestCloseWaitsForASaveUnderWay(t *testing.T) {
+	f, fsys := newSavingFixture(t)
+	saving := make(chan struct{})
+	fsys.rename = func(_ context.Context, _, _ string, rename func() error) error {
+		close(saving)
+		time.Sleep(50 * time.Millisecond)
+		return rename()
+	}
+	item := f.receive(t, "movie.mkv", "every byte")
+	ctx, leave := context.WithCancel(f.ctx)
+	leave()
+	if _, err := f.service.FinishUpload(ctx, f.alice, item.ID); !errors.Is(err, ErrUploadReceiptPending) {
+		t.Fatalf("FinishUpload() = %v", err)
+	}
+	<-saving
+	if err := f.service.Close(); err != nil {
+		t.Fatal(err)
+	}
+	f.open(t)
+	if got := f.state(t, f.alice, item.ID); got.State != StateCompleted {
+		t.Fatalf("after a restart = %#v", got)
+	}
+}
 
 func TestAnUploadKeepsItsModificationTime(t *testing.T) {
 	f := newFixture(t)
@@ -19,8 +338,7 @@ func TestAnUploadKeepsItsModificationTime(t *testing.T) {
 		want         time.Time
 	}{{"dated.jpg", taken.UnixMilli(), taken}, {"unknown.jpg", 0, time.Time{}}, {"absurd.jpg", 1 << 62, time.Time{}}} {
 		item, err := f.service.BeginUpload(f.ctx, f.alice, UploadRequest{
-			UploadRequest: files.UploadRequest{SpaceID: f.shared.ID, Name: test.name, Size: 1, Conflict: files.ConflictAsk},
-			LastModified:  test.milliseconds,
+			SpaceID: f.shared.ID, Name: test.name, Size: 1, Conflict: files.ConflictAsk, LastModified: test.milliseconds,
 		})
 		if err != nil {
 			t.Fatal(err)

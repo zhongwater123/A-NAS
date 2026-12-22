@@ -51,6 +51,7 @@ import {
   holdText,
   type ItemStatus,
   isCurrent,
+  isSaving,
   locationParts,
   speedText,
   statusText,
@@ -777,7 +778,11 @@ function RowDetail({ item }: { item: TransferItem }) {
     return (
       <>
         <span className={styles.tcSpeed}>
-          {item.speed > 0 ? speedText(item.speed, item.total - item.transferred) : "正在连接…"}
+          {isSaving(item)
+            ? "正在保存…"
+            : item.speed > 0
+              ? speedText(item.speed, item.total - item.transferred)
+              : "正在连接…"}
         </span>
         {item.restarted && (
           <span className={`${styles.warning} ${notices.warning}`}>NAS 丢失了进度，已从头重新上传</span>

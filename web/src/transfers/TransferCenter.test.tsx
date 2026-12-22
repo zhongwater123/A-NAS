@@ -193,6 +193,37 @@ describe("传输中心", () => {
     expect(check).not.toBeInTheDocument();
   });
 
+  it("says that the NAS is saving a file it has in full", async () => {
+    listed = [
+      transfer({
+        id: "elsewhere",
+        name: "别处.mov",
+        direction: "upload",
+        state: "running",
+        transferredBytes: 9,
+        totalBytes: 9,
+      }),
+    ];
+    transferStore.attach("user:alice");
+    transferStore.enqueue([{ file: new File(["xx"], "这里.mov") }], target);
+    open();
+    const row = (name: string) => screen.getByText(name).closest("article")!;
+    await screen.findByText("别处.mov");
+    expect(row("别处.mov")).toHaveTextContent("正在保存…");
+    expect(row("这里.mov")).toHaveTextContent("正在连接…");
+    act(() => {
+      tus.uploads[0].created("here");
+      tus.uploads[0].options.onProgress(2);
+    });
+    await waitFor(() => expect(row("这里.mov")).toHaveTextContent("正在保存…"));
+    // The NAS ended the request before the file was saved: the row stays as
+    // it is while the queue asks again.
+    act(() => void tus.uploads[0].fail("PATCH", 423, "upload_receipt_pending"));
+    expect(transferStore.getSnapshot().uploads[0].phase).toBe("queued");
+    expect(row("这里.mov")).toHaveTextContent("正在保存…");
+    expect(row("这里.mov")).not.toHaveTextContent("等待中");
+  });
+
   it("takes a record the NAS no longer has as removed", async () => {
     const row = transfer({ id: "gone", name: "已不在.txt" });
     listed = [row];

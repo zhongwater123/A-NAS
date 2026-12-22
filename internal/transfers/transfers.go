@@ -173,6 +173,11 @@ type Service struct {
 	mu            sync.Mutex
 	live          map[string]*liveTransfer
 	receiptCursor string
+	// closed stops new saves; saves counts the ones under way.
+	closed bool
+	saves  sync.WaitGroup
+	// saveAnswerWithin is shorter in tests.
+	saveAnswerWithin time.Duration
 }
 
 // liveTransfer is a transfer this process is moving bytes for. Service.mu
@@ -192,6 +197,11 @@ type liveTransfer struct {
 	// The upload's first terminal claim wins; see upload_terminal.go.
 	uploadEnding uploadEnding
 	uploadResult *uploadReceipt
+	// saving is the attempt to save the upload under way; triedAt and
+	// saveError are when the last one ended and why it failed.
+	saving    *uploadSave
+	triedAt   time.Time
+	saveError error
 	// cancel stops the request streaming a download.
 	cancel context.CancelFunc
 }
@@ -208,6 +218,7 @@ func Open(path string, fileService *files.Service, spaces Spaces, options Option
 	service := &Service{
 		store: db, files: fileService, spaces: spaces, sessions: options.Sessions, changed: options.FilesChanged,
 		now: options.Now, logger: options.Logger, live: make(map[string]*liveTransfer),
+		saveAnswerWithin: saveAnswerWithin,
 	}
 	if service.now == nil {
 		service.now = time.Now
@@ -230,23 +241,28 @@ func Open(path string, fileService *files.Service, spaces Spaces, options Option
 	return service, nil
 }
 
-// Close stops every transfer still moving bytes and closes the database.
-// Upload temporaries stay; reconciliation removes them once nothing holds
-// them.
+// Close stops every transfer still moving bytes, gives uploads being saved
+// a moment to finish and closes the database. Upload temporaries stay;
+// reconciliation removes them once nothing holds them.
 func (s *Service) Close() error {
 	s.mu.Lock()
-	for id, live := range s.live {
+	s.closed = true
+	for _, live := range s.live {
 		if live.cancel != nil {
 			live.cancel()
 		}
-		delete(s.live, id)
 	}
+	s.mu.Unlock()
+	s.finishSaves()
+	s.mu.Lock()
+	clear(s.live)
 	s.mu.Unlock()
 	return s.store.close()
 }
 
-// Run saves progress, ends abandoned uploads and unstarted downloads, and
-// prunes history until ctx ends.
+// Run saves progress and received uploads that wait to be saved, ends
+// abandoned uploads and unstarted downloads, and prunes history until ctx
+// ends.
 func (s *Service) Run(ctx context.Context) {
 	ticker := time.NewTicker(flushEvery)
 	defer ticker.Stop()
@@ -260,6 +276,7 @@ func (s *Service) Run(ctx context.Context) {
 		case <-ticker.C:
 		}
 		s.flush(ctx)
+		s.saveReceived(ctx)
 		s.endAbandoned(ctx)
 		now := s.now()
 		if err := s.store.failStaleDownloads(ctx, now.Add(-unstartedAfter), now.Add(-partialAfter), now); err != nil {
@@ -547,13 +564,14 @@ func (s *Service) saveLive(ctx context.Context, live *liveTransfer, change func(
 	return t, true, nil
 }
 
-// endAbandoned ends uploads nothing was written to for abandonedAfter.
+// endAbandoned ends uploads nothing was written to for abandonedAfter,
+// among them received ones that could not be saved in that time.
 func (s *Service) endAbandoned(ctx context.Context) {
 	s.mu.Lock()
 	cutoff := s.now().Add(-abandonedAfter)
 	var abandoned []*liveTransfer
 	for _, live := range s.live {
-		if live.upload != nil && live.uploadEnding == uploadNotEnding && live.active == 0 && live.lastActivity.Before(cutoff) {
+		if live.upload != nil && live.uploadEnding == uploadNotEnding && live.saving == nil && live.active == 0 && live.lastActivity.Before(cutoff) {
 			abandoned = append(abandoned, live)
 		}
 	}
@@ -571,17 +589,15 @@ func (s *Service) endAbandoned(ctx context.Context) {
 		}
 		live.uploadEnding = uploadExpiring
 		live.canceled = true
+		failure := volumeFailure(live.saveError)
 		s.mu.Unlock()
-		userCtx := ctx
-		for _, session := range s.sessions(ctx) {
-			if session.User.ID == live.owner.ID {
-				userCtx = accounts.WithSessionToken(ctx, session.Token)
-				break
-			}
+		if failure == nil {
+			failure = &Failure{Code: "expired", Message: "the upload received nothing for a day"}
 		}
+		userCtx, _ := asOwner(ctx, s.sessions(ctx), live.owner.ID)
 		s.abort(userCtx, live)
 		s.mu.Lock()
-		s.captureUploadReceipt(live, live.snapshot(s.now()), StateFailed, &Failure{Code: "expired", Message: "the upload received nothing for a day"})
+		s.captureUploadReceipt(live, live.snapshot(s.now()), StateFailed, failure)
 		s.mu.Unlock()
 		live.op.Unlock()
 	}
@@ -632,7 +648,9 @@ func (s *Service) newID(direction Direction) string { return string(direction) +
 func (l *liveTransfer) snapshot(now time.Time) Transfer {
 	t := l.transfer
 	t.BytesPerSecond = l.meter.rate(now)
-	if t.Direction == Upload && t.State == StateRunning && l.active == 0 && now.Sub(l.lastActivity) > interruptedAfter {
+	// A received upload waits for the service, not for its browser.
+	waits := l.uploadEnding == uploadNotEnding && !l.received()
+	if t.Direction == Upload && t.State == StateRunning && waits && l.active == 0 && now.Sub(l.lastActivity) > interruptedAfter {
 		t.State = StateInterrupted
 		t.BytesPerSecond = 0
 	}
