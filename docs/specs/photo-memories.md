@@ -143,7 +143,7 @@
 
 - 什么按什么存（D2）：照片信号以原图的内容对象为键，放一张通用的信号表，副本和重复照片共用一份；故事和入选照片按图库存，共享图库的故事全家同一份；展示和行为按成员存，用故事键引用故事，故事重算后记录不丢。
 - 地点（S5）：导入照片时顺带存 EXIF 里的拍摄坐标，原值不换算；城市用随系统交付的 GeoNames 地名表离线查，只到城市一级，不联网。
-- 在哪里算（D3）：故事的计算全在相册服务（Go）里，AI Worker 只算需要模型的信号和照片描述，因为 Worker 不知道照片属于谁。每个图库每天最多算一遍，只在有新照片或日期翻篇时算；计算受现有的[空闲门控](../decisions/2026-10-13-ai-uses-idle-capacity.md)，没算成的日子沿用上一批故事。
+- 在哪里算（D3）：故事的计算全在相册服务（Go）里，AI Worker 只算需要模型的信号和照片描述，因为 Worker 不知道照片属于谁。每个图库每天凌晨 4 点后算一遍，有新照片不重算（故事按拍摄日期锚定）；这一遍不用模型，开始前问一次门控（压力和内存），不等[空闲](../decisions/2026-10-13-ai-uses-idle-capacity.md)，只有标题等空闲；中午前没算成就沿用上一批故事。存储和计算位置见 [ADR 0044](../adr/0044-store-memories-per-library-and-member-and-choose-them-in-the-photo-service.md)。
 - 怎么读向量：每张照片只算一次的分数（重要性、文档分、敏感分、连拍堆）在信号任务里算好存下；每天这一遍全库只读分数、时间和人物，向量只读当天候选故事里的几百张。向量不在内存里常驻，和 [ADR 0028](../adr/0028-index-vectors-in-a-rebuildable-qdrant-instance-per-owner.md) 一致。
 - 谁能看到（D4）：
   - 可见范围跟图库走。
@@ -252,7 +252,7 @@
 ## 关联
 
 - 架构：[回忆实施方案](../architecture/photo-memories.md)、[相册本地 AI](../architecture/photo-ai.md)、[人物与宠物](../architecture/photo-people.md)、[文字识别](../architecture/photo-ocr.md)、[物体检测](../architecture/photo-objects.md)
-- ADR：[ADR 0028](../adr/0028-index-vectors-in-a-rebuildable-qdrant-instance-per-owner.md)、[ADR 0029](../adr/0029-keep-the-baby-as-a-profile-and-channel-photos-in-the-shared-library.md)
+- ADR：[ADR 0044](../adr/0044-store-memories-per-library-and-member-and-choose-them-in-the-photo-service.md)、[ADR 0028](../adr/0028-index-vectors-in-a-rebuildable-qdrant-instance-per-owner.md)、[ADR 0029](../adr/0029-keep-the-baby-as-a-profile-and-channel-photos-in-the-shared-library.md)
 - 决定：[回忆离线实验中定下的产品决定](../decisions/2026-11-12-photo-memories-offline-decisions.md)、[人物与宠物里程碑的范围](../decisions/2026-10-15-photo-people-scope.md)（回忆当时延后）、[模型许可规则](../decisions/2026-10-10-model-license-rule.md)、[AI 聚合的精度要求](../decisions/2026-10-12-ai-group-precision.md)、[AI 内存余量](../decisions/2026-10-28-ai-memory-headroom.md)、[AI 用空闲算力](../decisions/2026-10-13-ai-uses-idle-capacity.md)
 - 规格：[相册与本地智能检索](photo-library.md)、[Web 相册界面](photo-gallery-ui.md)、[家庭中心：宝宝频道](family-center.md)、[AI 助手](ai-assistant.md)、[虚拟伙伴](virtual-companion.md)、[墨水屏](eink-screens.md)、[剪辑中心](montage-center.md)
 - 研究：[离线实验报告](../research/photo-memories-offline-experiment.md)、[开源借鉴调研](../research/photo-memories-prior-art.md)、[精读与新玩法](../research/photo-memories-feature-review.md)、[团队图库主人评审分析](../research/photo-memories-owner-review-2026-12.md)、[重要性小头](../research/photo-importance-head.md)、[Qdrant 检索特性试验](../research/qdrant-retrieval-features.md)

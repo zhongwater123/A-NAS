@@ -49,6 +49,7 @@ ADR 记录难以逆转、未来读者无法仅凭代码理解且存在真实权�
 - [0040：共享工作区以独立服务运行，页面在无来源的沙箱里展示，成员的 agent 凭 Agent令牌经 MCP 修改](0040-let-members-agents-edit-shared-pages-through-agent-tokens.md)（proposed；新增第五种路由姿态 agent）
 - [0042：墨水屏凭家庭服务签发的设备令牌，经产品服务的 device 姿态只读自己的画面](0042-let-eink-screens-read-their-picture-with-device-tokens-the-family-service-keeps.md)（proposed；新增第六种路由姿态 device）
 - [0043：墨水屏的“回忆”由家庭服务凭进程身份向相册取，相册把公共屏当作一种调用者授权](0043-let-the-eink-screens-read-public-memories-through-the-family-service.md)（proposed）
+- [0044：回忆的信号按内容对象存，故事按图库存，展示和行为按成员存，都由相册服务选](0044-store-memories-per-library-and-member-and-choose-them-in-the-photo-service.md)（proposed）
 
 ## 格式
 

@@ -78,7 +78,7 @@ photo_signals(object_id, derivation, model, values, created_at)
 
 ### 每天一遍（`memories/v1`）
 
-- **在哪算**：全在相册服务（Go）里算（D3）。Worker 不知道照片属于谁，也不该知道。规则在 [`internal/photos/memories`](../../internal/photos/memories)（纯函数，不读库），读库和存结果在 [`memorystories.go`](../../internal/photos/memorystories.go)。
+- **在哪算**：全在相册服务（Go）里算（D3，[ADR 0044](../adr/0044-store-memories-per-library-and-member-and-choose-them-in-the-photo-service.md)）。Worker 不知道照片属于谁，也不该知道。规则在 [`internal/photos/memories`](../../internal/photos/memories)（纯函数，不读库），读库和存结果在 [`memorystories.go`](../../internal/photos/memorystories.go)。
 - **怎么排**：相册服务每 10 分钟看一次，图库所在时区（NAS 的时区）凌晨 4 点到中午之间，给今天还没算过的图库各算一遍；算完记进 `memory_runs`，当天不再算。
   - 持久任务表按内容对象建（外键指向 `objects`），图库级的每天一遍不放进去，改用 `memory_runs` 记“哪天算过”。
   - 不用模型，开销小，所以不等空闲：每个图库开始前问一次门控（压力和内存，同成员在等的工作），不让就等下一次。这样有人整晚用 NAS 的日子也有新回忆。只有标题等空闲（见“标题”）。
@@ -376,7 +376,7 @@ story_preferences(id, account_id, library_id, scope ∈ {story, kind, person, th
 - 规格：[相册回忆](../specs/photo-memories.md)、[相册](../specs/photo-library.md)、[相册界面](../specs/photo-gallery-ui.md)、[墨水屏第二批](../specs/eink-screens-second-batch.md#回忆)
 - 实施方案：[相册本地 AI](photo-ai.md)、[人物与宠物](photo-people.md)、[物体检测](photo-objects.md)、[文字识别](photo-ocr.md)
 - 研究：[离线实验报告](../research/photo-memories-offline-experiment.md)、[团队图库主人评审分析](../research/photo-memories-owner-review-2026-12.md)、[重要性小头](../research/photo-importance-head.md)
-- ADR：[0043 墨水屏向相册取公共屏的回忆](../adr/0043-let-the-eink-screens-read-public-memories-through-the-family-service.md)、[0011 相册服务身份](../adr/0011-run-the-photo-library-as-a-dedicated-service-identity.md)、[0016 AI 随系统内置安装](../adr/0016-ship-photo-ai-as-a-built-in-offline-capability.md)、[0028 可重建的向量索引](../adr/0028-index-vectors-in-a-rebuildable-qdrant-instance-per-owner.md)、[0034 发布与回滚（迁移带 Down，决定 1）](../adr/0034-release-as-signed-debian-packages-and-update-devices-with-sysupdate.md)
+- ADR：[0044 回忆按什么存、在哪里选](../adr/0044-store-memories-per-library-and-member-and-choose-them-in-the-photo-service.md)、[0043 墨水屏向相册取公共屏的回忆](../adr/0043-let-the-eink-screens-read-public-memories-through-the-family-service.md)、[0011 相册服务身份](../adr/0011-run-the-photo-library-as-a-dedicated-service-identity.md)、[0016 AI 随系统内置安装](../adr/0016-ship-photo-ai-as-a-built-in-offline-capability.md)、[0028 可重建的向量索引](../adr/0028-index-vectors-in-a-rebuildable-qdrant-instance-per-owner.md)、[0034 发布与回滚（迁移带 Down，决定 1）](../adr/0034-release-as-signed-debian-packages-and-update-devices-with-sysupdate.md)
 - 决定：[接进相册服务时定下的决定](../decisions/2026-12-11-photo-memories-implementation-decisions.md)、[宝宝月龄回忆](../decisions/2026-12-11-photo-memories-baby-months.md)、[推送与公共出口的默认值](../decisions/2026-12-11-photo-memories-push-defaults.md)、[模型与权重的许可](../decisions/2026-12-11-photo-memories-model-licenses.md)、[AI 用空闲算力](../decisions/2026-10-13-ai-uses-idle-capacity.md)、[AI 内存余量](../decisions/2026-10-28-ai-memory-headroom.md)、[模型许可规则](../decisions/2026-10-10-model-license-rule.md)
 - 打包：[`content.sh`](../../scripts/lib/content.sh)、[`build-content-packages.sh`](../../scripts/build-content-packages.sh)、[地名表清单](../../deploy/places/geonames-places-zh.json)、[系统测试](../../scripts/system-test.sh)
 - 主人评审的导出：[`memoryreview.go`](../../internal/photos/memoryreview.go)、[`tools/memoryreview`](../../tools/memoryreview/main.go)
