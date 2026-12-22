@@ -1,6 +1,7 @@
 import { CopyPlus, Download, History, RotateCcw } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 
+import { APIError } from "../api/client";
 import type { FileEntry, Space } from "../api.generated";
 import { listEntries } from "../files/api";
 import { formatBytes } from "../lib/bytes";
@@ -76,17 +77,19 @@ function FileVersions({ file, space, folders, onClose }: VersionsDialogProps) {
   useEffect(() => {
     const controller = new AbortController();
     const { signal } = controller;
-    listVersions(file.id, signal)
+    listVersions({ id: file.id, name: file.name, kind: file.kind }, signal)
       .then((items) => {
         if (!signal.aborted) setMatch(items);
       })
       .catch((caught: unknown) => {
         if (signal.aborted) return;
         setError(messageOf(caught));
-        setRetryRead(canRetryBackupRead(caught));
+        setRetryRead(
+          canRetryBackupRead(caught) || (caught instanceof APIError && caught.code === "malformed_response"),
+        );
       });
     return () => controller.abort();
-  }, [file.id, readAttempt]);
+  }, [file.id, file.name, file.kind, readAttempt]);
 
   const currentFolders = match ? match.path.split("/").slice(0, -1) : folders;
   const location = [spaceLabel(space), ...currentFolders].join(" / ");
@@ -131,7 +134,7 @@ function FileVersions({ file, space, folders, onClose }: VersionsDialogProps) {
         setError(movedFile);
         return;
       }
-      const found = await listVersions(original.id, signal);
+      const found = await listVersions(original, signal);
       // History is keyed by the file's current path, not the snapshot path.
       // Do not silently transfer an open confirmation to a different file.
       if (!found.inSpace || found.kind !== "file" || found.name !== original.name || found.path !== unconfirmed.path) {
@@ -189,7 +192,7 @@ function FileVersions({ file, space, folders, onClose }: VersionsDialogProps) {
             : `未在原位置还原，已另存为“${path}”。`,
         });
       report(restored.name);
-      const savedHistory = await listVersions(restored.id).catch(() => undefined);
+      const savedHistory = await listVersions(restored).catch(() => undefined);
       if (savedHistory && restored.spaceId === space.id) {
         report([spaceLabel(space), ...savedHistory.path.split("/")].join(" / "));
       }
@@ -201,7 +204,7 @@ function FileVersions({ file, space, folders, onClose }: VersionsDialogProps) {
               (item) => item.kind === "file" && item.name === target.name,
             );
         if (original) {
-          const found = inPlace ? savedHistory : await listVersions(original.id);
+          const found = inPlace ? savedHistory : await listVersions(original);
           if (found) {
             setCurrent(original);
             setMatch(found);

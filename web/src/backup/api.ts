@@ -1,7 +1,7 @@
 import { APIError, call, client, normalizeAPIError } from "../api/client";
 import { errorCodeText, errorText } from "../api/errorMessages";
 import { receipt } from "../api/receipt";
-import type { Snapshot, SnapshotEntry, SnapshotSchedule, SnapshotScheduleSettings } from "../api.generated";
+import type { FileEntry, Snapshot, SnapshotEntry, SnapshotSchedule, SnapshotScheduleSettings } from "../api.generated";
 import { validateSnapshot } from "../backup.validators.generated";
 import { validateFileEntry } from "../file-entry.validators.generated";
 import { announceRestored, announceTrashed } from "../files/changes";
@@ -130,8 +130,21 @@ export async function restoreEntry(
 export const listRemovedEntries = (spaceId: string, signal?: AbortSignal) =>
   call(client.GET("/api/v1/spaces/{spaceId}/removed-entries", { ...space(spaceId), signal }));
 // listVersions reads the versions snapshots hold of a file in the space.
-export const listVersions = (fileId: string, signal?: AbortSignal) =>
-  call(client.GET("/api/v1/files/{fileId}/versions", { params: { path: { fileId } }, signal }));
+export const listVersions = (file: Pick<FileEntry, "id" | "name" | "kind">, signal?: AbortSignal) =>
+  receipt(
+    client.GET("/api/v1/files/{fileId}/versions", { params: { path: { fileId: file.id } }, signal }),
+    200,
+    // History contains the live name and path, but no current file ID.
+    // A parent folder may have been renamed, so only check the basename.
+    (data) =>
+      !!data &&
+      data.inSpace === true &&
+      data.kind === file.kind &&
+      data.name === file.name &&
+      typeof data.path === "string" &&
+      data.path.split("/").at(-1) === file.name &&
+      Array.isArray(data.versions),
+  );
 const scheduleReceipt = (spaceId: string, pending: ReturnType<typeof getScheduleResponse>) =>
   receipt(pending, 200, (data) => validateSnapshotSchedule(data) && data?.spaceId === spaceId);
 const getScheduleResponse = (spaceId: string, signal?: AbortSignal) =>

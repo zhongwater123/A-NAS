@@ -76,6 +76,74 @@ function hearRestores() {
 }
 
 describe("VersionsDialog", () => {
+  it("post-write history does not relabel a committed restore using unrelated history", async () => {
+    const saved = { ...plan, id: "file:restored", sizeBytes: 1024 };
+    const restore = restores(() => saved);
+    const gets: string[] = [];
+    server.use(
+      ...restore.handlers,
+      http.get("/api/v1/files/{fileId}/versions", ({ params, response }) => {
+        gets.push(params.fileId);
+        if (params.fileId === plan.id) return response(200).json(versions(plan.id));
+        return response(200).json({ ...versions(saved.id), path: "文档/其他.docx", name: "其他.docx" });
+      }),
+    );
+    const user = userEvent.setup();
+    render(<VersionsDialog file={plan} space={personal} folders={["文档"]} onClose={() => undefined} />);
+    const dialog = await screen.findByRole("dialog", { name: "历史版本" });
+    await user.click(await within(dialog).findByRole("button", { name: /^还原到/ }));
+    const confirm = await screen.findByRole("dialog", { name: "还原到这个版本？" });
+    await user.click(within(confirm).getByRole("button", { name: "还原" }));
+    await waitFor(() => expect(gets).toEqual([plan.id, saved.id]));
+    await within(dialog).findByText("暂时无法读取已还原文件的位置和历史版本。");
+    expect(within(dialog).getByRole("status")).toHaveTextContent("计划.docx");
+    expect(within(dialog).getByRole("status")).not.toHaveTextContent("其他.docx");
+    expect(within(dialog).queryByRole("list", { name: "版本" })).toBeNull();
+    expect(within(dialog).queryByRole("link", { name: /下载/ })).toBeNull();
+    expect(within(dialog).queryByRole("button", { name: /还原到|另存一份/ })).toBeNull();
+    expect(restore.sent).toHaveLength(1);
+  });
+
+  it.each(["partial", "wrong name", "wrong kind", "outside space"] as const)(
+    "requires a complete history receipt for the opened file (%s)",
+    async (kind) => {
+      const reads: string[] = [];
+      const sent = vi.fn();
+      server.use(
+        http.get("/api/v1/files/{fileId}/versions", ({ params, response }) => {
+          reads.push(params.fileId);
+          const match = versions(plan.id);
+          if (reads.length > 1) return response(200).json({ ...match, path: `归档/${plan.name}` });
+          if (kind === "partial") return response.untyped(Response.json(match, { status: 206 }));
+          return response(200).json({
+            ...match,
+            ...(kind === "wrong name" ? { name: "其他.docx", path: "文档/其他.docx" } : {}),
+            ...(kind === "wrong kind" ? { kind: "directory" as const } : {}),
+            ...(kind === "outside space" ? { inSpace: false } : {}),
+          });
+        }),
+        http.post("/api/v1/snapshots/{snapshotId}/entries/{entryId}/restore", ({ response }) => {
+          sent();
+          return response.untyped(HttpResponse.error());
+        }),
+      );
+      const user = userEvent.setup();
+      render(<VersionsDialog file={plan} space={personal} folders={["文档"]} onClose={() => undefined} />);
+      const dialog = await screen.findByRole("dialog", { name: "历史版本" });
+      await within(dialog).findByRole("alert");
+      expect(within(dialog).queryByRole("list", { name: "版本" })).toBeNull();
+      expect(within(dialog).queryByRole("link", { name: /下载/ })).toBeNull();
+      expect(within(dialog).queryByRole("button", { name: /还原到|另存一份/ })).toBeNull();
+      expect(reads).toEqual([plan.id]);
+      expect(sent).not.toHaveBeenCalled();
+      await user.click(within(dialog).getByRole("button", { name: "重试" }));
+      expect(await within(dialog).findByRole("list", { name: "版本" })).toBeVisible();
+      expect(within(dialog).getByText(/个人空间 \/ 归档/)).toBeVisible();
+      expect(reads).toEqual([plan.id, plan.id]);
+      expect(sent).not.toHaveBeenCalled();
+    },
+  );
+
   it.each(["unavailable", "network", "forbidden", "missing"] as const)(
     "offers a retry for temporary history failures only (%s)",
     async (kind) => {
