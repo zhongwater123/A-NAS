@@ -330,6 +330,9 @@ func (tx *Tx) PutVenusProject(ctx context.Context, row VenusProjectRow, kept, fi
 	if err != nil {
 		return err
 	}
+	if err := tx.addOwnProject(ctx, row.ID, row.Owner); err != nil {
+		return err
+	}
 	type was struct {
 		at   int
 		file VenusFileRow

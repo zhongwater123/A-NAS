@@ -256,9 +256,10 @@
 
 ### 从改名前的 Montage 升级
 
-- 安装前记录 `montage-demo.conf` 的**剪辑开关**及来源并备份该配置。升级时记下包生成的数据库备份目录，系统盘为 `/var/backups/a-nas`，数据卷为 `/srv/a-nas/data/.a-nas-backups`。保留数据卷上的 `montage/` 和 `a-nas-montage` 账号供回滚。#669 之后新账号是 `a-nas-videocut`，新版从 `videocut/` 初始化，旧项目记录留在原目录，已经存入相册的成片仍可访问。
+- 安装前记录 `montage-demo.conf` 的**剪辑开关**及来源并备份该配置。升级时记下包生成的数据库备份目录，系统盘为 `/var/backups/a-nas`，数据卷为 `/srv/a-nas/data/.a-nas-backups`。两处各只保留最近两份，再装两次就会淘汰升级前那份，所以升级完成后立即把数据卷上本次的备份目录（含相册库 `photos/catalog.db`）另存到不会轮换的位置，保留到确定不再回滚。保留数据卷上的 `montage/` 和 `a-nas-montage` 账号供回滚。#669 之后新账号是 `a-nas-videocut`，新版从 `videocut/` 初始化，旧项目记录留在原目录，已经存入相册的成片仍可访问。
 - 安装后按上面第 2 步把旧开关换成 `ANAS_VIDEOCUT_ENABLED`。已有授权的背景片仍在 `montage/hero/` 时，可以用原文件作为第 5 步的安装来源。需要配乐分析时核对新包和运行环境，见[旧版配乐分析包的迁移](enable-videocut-music.md)。
-- 新版启动后先看剪辑服务的授权对账日志。对账会撤销没有新项目持有的旧相册授权。确认 `revoking a photo grant no project holds` 的记录与旧项目相符，且没有持续的 `revoking a photo grant failed; trying again later`。没有旧授权的机器可能没有撤销日志。若当时相册尚未就绪，等待维护循环重试，确认原有相册成片仍能播放，再建验收作品。
+- 新版启动后先看剪辑服务的授权对账日志。对账只撤销剪辑中心自己建过、已不在的项目留下的授权（`videocut.db` 的 `own_projects`）；改名前 Montage 项目的相册授权不归剪辑中心管，一律保留，回到旧版本时旧项目照常打开自己的视频。旧授权在第一次对账时记为 `keeping a photo grant VideoCut did not make`，不应有针对它们的 `revoking a photo grant no project holds`，也不应有持续的 `revoking a photo grant failed; trying again later`。没有旧授权的机器可能两种日志都没有。若当时相册尚未就绪，等待维护循环重试，确认原有相册成片仍能播放，再建验收作品。
+- 加入 `own_projects` 之前的剪辑中心版本会在启动时撤销这些旧授权，不论剪辑开关是否打开。已经装过那种版本的机器，旧授权已撤销，相册不允许重新登记，退回旧版本后旧项目回 `409 grant_revoked`。没有自动恢复：只能用升级前另存的相册库恢复，恢复会丢掉之后相册的全部改动，先确认再做。
 
 ## 验证
 
@@ -290,6 +291,7 @@ journalctl --since "$started_at" -u anas-videocut.service -u anas-photos.service
 - 停止本轮新任务。移除仅本次新增的 `videocut-demo.conf` 或恢复原开关，执行 `systemctl daemon-reload` 和 `systemctl restart anas-api.service`。保留升级前备份的 `montage-demo.conf` 供下方旧版本回滚。作品与成片的数据目录仍是 `/srv/a-nas/data/videocut/`。
 - 按各手册恢复原配乐分析及曲库和示例作品。若装了背景片，恢复原备份或移走仅本次新增的两份文件，再进主页确认。[曲库回滚](install-videocut-catalog.md#回滚或恢复)、[配乐分析回滚](enable-videocut-music.md#回滚或恢复)、[示例作品回滚](install-videocut-sample.md#回滚或恢复)
 - 回退软件包前，确认签名源还能提供旧版本和依赖。若本次另装了同版配乐分析包，先卸掉该包或将匹配旧版本的配乐包纳入同一次降级计划。按通用手册降级产品相关包。只有自动反向迁移失败或体检提示数据库打不开时，才按手册恢复升级前副本。先确认恢复会丢失的变更，再操作。回到改名前的版本时，在旧包就绪后恢复备份的 `montage-demo.conf`，执行 `systemctl daemon-reload` 和 `systemctl restart anas-api.service`。成员重新登录后复查旧入口，以及旧包版本、数据卷、`a-nas-check` 和原有桌面功能，记录演练结果。[装包回滚](deploy-a-nas-packages.md#回滚或恢复)
+- 退回后旧项目的授权仍在（见上方“从改名前的 Montage 升级”），旧项目能正常打开自己的视频。反过来，改名前 Montage 的对账会撤销它不认识的授权：退回后剪辑中心作品的相册授权被撤销，而相册不允许为同一个作品重新登记已撤销的授权。以后再升级到剪辑中心，这些作品无法恢复，只能新建作品重新导入视频；要保留它们，只能恢复升级前另存的相册库，那会丢掉之后相册的全部改动。有重要草稿的设备不要退回改名前的版本。
 - 降回实验 NAS 原来的 `main` 构建时，用升级前记录核对照片库、家庭库和样本数据。降级会按目标版本撤销新增迁移。装过单分支预览包的测试卷，按上面的前提先恢复对应版本的 `videocut.db` 副本再启动；可丢弃的测试则新建卷。恢复前先确认要保留的验收记录与素材。
 - 本机容器验收结束后执行 `docker stop "$name"`，再退出保持 WSL 的终端。下次启动前先恢复卷挂载，保留测试卷和记录供复核。
 
