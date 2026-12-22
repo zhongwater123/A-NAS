@@ -77,9 +77,10 @@ func NewWithOptions(api http.Handler, options Options) (http.Handler, error) {
 // fetch an outside address (ADR 0024). Frames load only the desktop's own
 // pages: a shared page in 共享工作区 cannot navigate its sandboxed frame
 // outside (ADR 0040). Scripts are the desktop's own; 'wasm-unsafe-eval'
-// lets them compile WebAssembly, which 剪辑中心 reads videos' metadata with
-// in the browser (mediainfo.js, #772), and
-// lets no script evaluate strings: eval and new Function stay blocked.
+// lets them compile WebAssembly, and lets no script evaluate strings: eval
+// and new Function stay blocked. It is for 剪辑中心's import from the member's
+// computer, which reads videos' metadata in the browser (mediainfo.js, #772);
+// no page uses it until that comes over from videocut-center.
 const desktopPolicy = "default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self' 'unsafe-inline'; " +
 	"img-src 'self' data: blob:; media-src 'self' blob:; connect-src 'self' data: blob:; " +
 	"frame-src 'self'; object-src 'none'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'"

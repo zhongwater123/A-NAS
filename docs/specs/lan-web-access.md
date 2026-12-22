@@ -1,7 +1,7 @@
 # 局域网 Web 访问
 
 状态：implemented（Caddy 随 `a-nas-host` 安装，入口默认开放）
-更新时间：2026-12-21
+更新时间：2026-12-22
 
 ## 目标
 
@@ -68,7 +68,7 @@
 - 同时进行的密码计算最多 2 个（默认参数下每个 64 MiB），包括首次生成诱饵哈希、登录校验与设置密码，其余排队。账号不存在、已禁用或不可用时也校验一次诱饵哈希，响应时间不因账号是否存在而不同。
 - 会话绑定登录时的客户端：经 Caddy 登录的只接受同一 `X-Forwarded-For` 地址（IPv6 为同一 /64，链路本地地址须完全相同），直接回环登录的（本机屏幕、SSH 隧道）只接受没有转发头的回环连接；其他来源带着它请求返回 `401`，并在产品服务日志中记一条警告。这一规则生效前签发的局域网会话一律失效，本机会话视为直接回环签发。
 - 同一请求带有多个 `anas_session` Cookie 时，产品服务依次尝试前 4 个，取第一个属于本客户端的。
-- 桌面页面与静态资源返回 `X-Frame-Options: DENY` 与 CSP：`default-src 'self'`、`script-src 'self' 'wasm-unsafe-eval'`（只允许编译 WebAssembly，剪辑中心在浏览器里用 mediainfo.js 读视频元数据；`eval` 等把字符串当脚本执行的做法仍然禁止，2026-12-01 用户决定，[#772](https://github.com/zhongwater123/A-NAS/issues/772)）、`style-src 'self' 'unsafe-inline'`、`img-src 'self' data: blob:`、`media-src 'self' blob:`、`connect-src 'self' data: blob:`、`frame-src 'self'`、`object-src 'none'`、`base-uri 'none'`、`form-action 'self'`、`frame-ancestors 'none'`。`/api/` 与 `/healthz` 返回 `X-Frame-Options: SAMEORIGIN`，桌面仍可嵌入自己的 PDF 预览。
+- 桌面页面与静态资源返回 `X-Frame-Options: DENY` 与 CSP：`default-src 'self'`、`script-src 'self' 'wasm-unsafe-eval'`（只允许编译 WebAssembly，`eval` 等把字符串当脚本执行的做法仍然禁止；供剪辑中心在浏览器里用 mediainfo.js 读视频元数据，该功能还在 `videocut-center`，合回前没有页面用到；2026-12-01 用户决定，[#772](https://github.com/zhongwater123/A-NAS/issues/772)）、`style-src 'self' 'unsafe-inline'`、`img-src 'self' data: blob:`、`media-src 'self' blob:`、`connect-src 'self' data: blob:`、`frame-src 'self'`、`object-src 'none'`、`base-uri 'none'`、`form-action 'self'`、`frame-ancestors 'none'`。`/api/` 与 `/healthz` 返回 `X-Frame-Options: SAMEORIGIN`，桌面仍可嵌入自己的 PDF 预览。
 - 应用页面仍能覆盖或挤掉桌面的会话 Cookie，让用户回到登录页，但不能取得会话（[ADR 0012](../adr/0012-serve-the-web-desktop-on-the-lan-over-http-through-caddy.md) 后果）。
 - 应用中心的安装策略拒绝 1024 以下的端口并保留 8080，应用不会占用入口端口（[ADR 0010](../adr/0010-vendor-a-reviewed-app-catalog-with-an-install-policy.md)）。
 - `anas-site.service` 在写入前用 `caddy validate` 校验配置，校验失败时报告失败且不改动现有配置。只把首行为 `# Managed by A-NAS.` 的配置视为已托管。首次接管管理员配置前把 `/etc/caddy/Caddyfile` 保存为 `/etc/caddy/Caddyfile.before-a-nas`，已有普通备份文件保持不变。备份路径是目录或符号链接、备份失败、生成或替换失败时，保留原配置，报告失败且不重载 Caddy。

@@ -126,10 +126,16 @@ func TestHandlerKeepsOtherOriginsFromFramingTheDesktop(t *testing.T) {
 				t.Errorf("%s Content-Security-Policy = %q, want %q", path, policy, want)
 			}
 		}
-		// The desktop's scripts are its own files; WebAssembly may be compiled
-		// (剪辑中心's mediainfo.js), strings may never be run as scripts.
+		// Scripts are the desktop's own files; they may compile WebAssembly, never
+		// run strings.
 		if scripts, _ := directive(policy, "script-src"); scripts != "'self' 'wasm-unsafe-eval'" {
 			t.Errorf("%s script-src = %q, want 'self' 'wasm-unsafe-eval' and nothing more", path, scripts)
+		}
+		// These take precedence over script-src for what they name.
+		for _, name := range []string{"script-src-elem", "script-src-attr", "worker-src", "child-src"} {
+			if sources, ok := directive(policy, name); ok {
+				t.Errorf("%s %s = %q, want none: script-src decides", path, name, sources)
+			}
 		}
 	}
 	// File previews, such as PDFs, are framed by the desktop itself.
