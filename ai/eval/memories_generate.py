@@ -260,8 +260,9 @@ class Captions:
                 self.cache = json.load(file)
 
     def get(self, key):
-        # A failure (the model unreachable for a while) is not kept: the next run asks again.
-        if (self.cache.get(key) or {}).get("caption") is None:
+        # A failure is not kept, whether the model could not be reached or gave back nothing:
+        # the next run asks again.
+        if not (self.cache.get(key) or {}).get("caption"):
             started = time.monotonic()
             try:
                 text = self.client.caption(thumbnail(key))
@@ -418,10 +419,10 @@ def finished(ids, rows):
     """The rows of an interrupted run worth keeping: in this sample with the same
     inputs (ids: {(user, key): input_id}; a row whose story now has other photos, or
     is asked for other versions, is written again), and not a fall-back because the
-    server could not be reached (stage 5 v3: three timeouts) or a key photo got no
-    description: both are asked again."""
+    server could not be reached (stage 5 v3: three timeouts), a key photo got no
+    description, or one's check against the text (--look) got no answer: all are asked again."""
     def retry(row):
-        return any(written.get("caption_failed") or (written.get("source") == "template" and all(
+        return any(written.get("caption_failed") or written.get("look_failed") or (written.get("source") == "template" and all(
             p.startswith("模型不可用") for attempt in written.get("rejected", []) for p in attempt))
             for written in (row.get(v) for v in VARIANTS) if written)
     return [r for r in rows if r.get("input_id") is not None and ids.get((r["user"], r["key"])) == r["input_id"]
