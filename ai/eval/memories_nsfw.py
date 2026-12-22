@@ -26,6 +26,7 @@ import csv
 import html
 import io
 import json
+import math
 import os
 
 from eval import datasets, memories_calibrate, memories_data, memories_signals
@@ -123,13 +124,27 @@ def load(model):
     return net, prep
 
 
+def decoded(items, prep, failed):
+    """(key, prep(the upright RGB picture)) of every readable picture. One that cannot be
+    read goes to failed instead: it stays without a score, and only it does."""
+    from PIL import Image, ImageOps
+    for key, data in items:
+        try:
+            with Image.open(io.BytesIO(data)) as opened:
+                picture = ImageOps.exif_transpose(opened).convert("RGB")
+        except memories_signals.UNREADABLE as error:
+            failed.append(f"{key}: {error}")
+            continue
+        yield key, prep(picture)
+
+
 def score(model, limit=None, base=None, dataset="camroll"):
     """Appends key,nsfw for every photo of the set not yet in the model's CSV
-    (PhotoBench: the originals extracted so far; run it again as more arrive)."""
+    (PhotoBench: the originals extracted so far; run it again as more arrive). A
+    picture that cannot be read, or whose score is not a number, gets no row."""
     import itertools
 
     import torch
-    from PIL import Image, ImageOps
     path = scores_path(model, dataset)
     done = set()
     if os.path.isfile(path):
@@ -141,28 +156,30 @@ def score(model, limit=None, base=None, dataset="camroll"):
     if limit:
         todo = itertools.islice(todo, limit)
     new = not os.path.isfile(path)
-    written = 0
+    written, failed = 0, []
     with open(path, "a", encoding="utf-8", newline="") as out:
         writer = csv.writer(out)
         if new:
             writer.writerow(["key", "nsfw"])
         batch = []
-        for item in itertools.chain(todo, [None]):
+        for item in itertools.chain(decoded(todo, prep, failed), [None]):
             if item is not None:
-                key, data = item
-                with Image.open(io.BytesIO(data)) as opened:
-                    batch.append((key, prep(ImageOps.exif_transpose(opened).convert("RGB"))))
+                batch.append(item)
             if batch and (item is None or len(batch) == BATCH):
                 with torch.no_grad():
                     logits = net(torch.stack([t for _k, t in batch]))
                     logits = getattr(logits, "logits", logits)
                     probs = logits.softmax(dim=-1)[:, index].tolist()
-                writer.writerows((k, f"{p:.6f}") for (k, _t), p in zip(batch, probs, strict=True))
+                scored = {k: p for (k, _t), p in zip(batch, probs, strict=True) if math.isfinite(p)}
+                writer.writerows((k, f"{p:.6f}") for k, p in scored.items())
+                failed += [f"{k}: the score is not a number" for k, _t in batch if k not in scored]
                 out.flush()
-                written += len(batch)
+                written += len(scored)
                 batch = []
                 if written % 1024 < BATCH:
                     print(f"{model} {dataset}: {written} written", flush=True)
+    if failed:
+        print(f"{model} {dataset}: {len(failed)} photos have no score, such as {failed[:5]}", flush=True)
     return written
 
 
@@ -241,8 +258,12 @@ def s7_signals(table, dataset="camroll"):
 def unscored(table, signals, rule=S7_RULE):
     """{signal: [key, ...]} of the table's photos each signal has no score for: a model
     run with --limit or stopped half way, a scores file not there at all, a photo
-    without a vector. Such a photo would pass S7 unseen by that signal."""
-    return {name: sorted(k for k in table if signals.get(name, {}).get(k) is None) for name, _line in rule}
+    without a vector, a picture that cannot be read, a score that is not a number
+    (NaN is never over a line). Such a photo would pass S7 unseen by that signal."""
+    def missing(value):
+        return value is None or not math.isfinite(value)
+
+    return {name: sorted(k for k in table if missing(signals.get(name, {}).get(k))) for name, _line in rule}
 
 
 def s7_table(table, dataset="camroll", block_unscored=False):

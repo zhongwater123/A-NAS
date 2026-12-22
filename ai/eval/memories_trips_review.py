@@ -17,7 +17,7 @@ where the person lives (overnight or a day trip), and if so, are the photos
 the right ones. camroll is public Flickr data; no private photo is shown.
 The answer key (which rule, which library) goes to a separate file.
 
-Each trip has a stable id (a hash of its library, kind and span), and the page,
+Each trip has a stable id (a hash of its library, kind, span and photos), and the page,
 its browser storage, its export and the key carry the sample's id (a hash of
 the trips it shows, in order). A page regenerated with another sample therefore
 starts blank, and --score refuses answers exported from another sample.
@@ -66,8 +66,10 @@ def ranked(items, salt):
 
 
 def trip_id(library, record):
-    """The same trip gets the same id in every sample: T01 is only its place on one page."""
-    text = f"{library}|{record.get('kind', 'trip')}|{record['start'].isoformat()}|{record['end'].isoformat()}"
+    """The same trip gets the same id in every sample: T01 is only its place on one page. The photos are
+    part of it: a trip of the same span with other photos is another question, and old answers do not fit it."""
+    text = "|".join((library, record.get("kind", "trip"), record["start"].isoformat(), record["end"].isoformat(),
+                     *sorted(record["photos"])))
     return "t" + hashlib.sha256(text.encode()).hexdigest()[:12]
 
 
