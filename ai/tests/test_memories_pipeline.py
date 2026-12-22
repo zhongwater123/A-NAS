@@ -88,6 +88,25 @@ class RunTest(unittest.TestCase):
         self.assertFalse([e for e in log if e["kind"] == "event"])
         self.assertEqual([e["kind"] for e in log if e["day"] == "2025-06-01"], ["on_this_day"])
 
+    def test_a_trip_in_its_cooldown_does_not_push_out_an_event(self):
+        rng = np.random.default_rng(4)
+        photos = []
+        for start, count, sharp in ((datetime(2023, 1, 10, 10), 8, 5), (datetime(2023, 1, 30, 10), 11, 0)):
+            for i in range(count):
+                v = rng.normal(size=8)
+                photos.append(Photo(f"u/{start:%m%d}-{i}", "u", start + timedelta(minutes=10 * i),
+                                    vector=v / np.linalg.norm(v), signals={"sharpness_tiles": float(sharp + i)}))
+        # The first trip is the sharper one, so it is shown first. The second starts after the event's
+        # first three photos, so the event is a story of its own.
+        trips = [{"key": f"trip:{members[0].taken_at:%Y-%m-%d}", "start": members[0].taken_at,
+                  "end": members[-1].taken_at, "photos": [p.key for p in members]}
+                 for members in (photos[:8], photos[11:])]
+        _summary, log = pipeline.run_user(photos, {"sharpness": 1.0}, [], date(2025, 1, 1), 28, trips=trips)
+        kinds = [(entry["kind"], entry["day"]) for entry in log if entry["kind"] != "on_this_day"]
+        # One trip, then no other for 60 days; the event it overlaps does not wait with it.
+        self.assertEqual([kind for kind, _day in kinds], ["trip", "event"])
+        self.assertLessEqual(kinds[1][1], "2025-01-08")
+
     def test_an_event_inside_a_trip_is_not_a_story_of_its_own(self):
         photos = library()
         june = [p.key for p in photos if "20240601" in p.key]

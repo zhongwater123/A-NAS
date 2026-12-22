@@ -6,6 +6,7 @@ import os
 import tempfile
 import unittest
 from datetime import date, datetime
+from unittest import mock
 
 try:
     import numpy  # noqa: F401
@@ -237,6 +238,25 @@ class ValidateTest(unittest.TestCase):
         prompt = titles.rewrite_prompt("卡片", plan, titles.doubtful(checks))
         self.assertIn("“机场”（p2）：不对", prompt)
         self.assertIn("“机场”（标题或副标题）：不对", prompt)
+
+    def test_a_photo_whose_check_got_no_answer_is_named(self):
+        photos = [KeyPhoto(f"p{i}", f"k{i}", datetime(2024, 5, 1, 10 + i), None, caption="湖边放风筝") for i in range(1, 6)]
+        refs = [photo.ref for photo in photos]
+        plan = json.dumps({"mainline": "一件事", "theme": "湖边放风筝", "title": "湖边放风筝", "subtitle": "风筝飞起来的下午",
+                           "segments": [{"photos": refs, "line": "", "weight": 5}]}, ensure_ascii=False)
+        story = facts(cities=[("白鹭", 9)], located=9)
+
+        def look(photo, _prompt, _schema):
+            if photo.ref == "p2":
+                raise TimeoutError("timed out")
+            return {"p3": "", "p4": "[]"}.get(photo.ref, '{"checks": []}')
+
+        with mock.patch.object(titles, "validate", return_value=[]):
+            written = titles.write_story(story, photos, lambda _prompt, _schema: plan, look=look)
+            whole = titles.write_story(story, photos, lambda _prompt, _schema: plan, look=lambda *_args: '{"checks": []}')
+        self.assertEqual((written["source"], written["look_failed"], sorted(written["checked"])),
+                         ("model", ["p2", "p3", "p4"], ["p1", "p5"]))
+        self.assertNotIn("look_failed", whole)  # nothing to check is an answer
 
     def test_a_title_claim_stands_when_any_photo_sees_it(self):
         checks = {"p1": [{"words": "火锅", "verdict": "看得到", "in": ["title"]}],

@@ -493,7 +493,7 @@ def main():
     parser.add_argument("--trips")
     parser.add_argument("--head")
     parser.add_argument("--blocked")
-    # The product's rules, as memories_pipeline takes them (the run that passed E2 uses all of them).
+    # The product's rules, as memories_pipeline takes them (the E2 version uses all of them).
     parser.add_argument("--s3", type=float, nargs="?", const=pipeline.S3_DOC_LINE, default=None, metavar="DOC_LINE")
     parser.add_argument("--max-cos", type=float, nargs="?", const=pipeline.MAX_COS, default=None)
     parser.add_argument("--phash", metavar="FILE")

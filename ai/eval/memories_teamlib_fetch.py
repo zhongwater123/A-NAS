@@ -111,17 +111,25 @@ class Client:
         self.user = session["user"]
         return self.user
 
-    def save(self, path, dest):
-        """Streams one download to dest (via a temporary name); returns (sha256, size, content type)."""
+    def save(self, path, dest, listed=None):
+        """Streams one download to dest (via a temporary name); returns (sha256, size, content type).
+        A download cut short (reading in chunks raises nothing), or not of the size the NAS listed,
+        is removed and raises ConnectionError. A Live Photo's ZIP is larger than the listed still."""
         digest, size = hashlib.sha256(), 0
         os.makedirs(os.path.dirname(dest), exist_ok=True)
         part = dest + ".part"
         with self.request("GET", path) as response, open(part, "wb") as file:
             kind = response.headers.get("Content-Type", "").split(";")[0].strip()
+            expected = {int(response.headers["Content-Length"])} if response.headers["Content-Length"] else set()
+            if listed is not None and kind != "application/zip":
+                expected.add(int(listed))
             while chunk := response.read(CHUNK):
                 digest.update(chunk)
                 size += len(chunk)
                 file.write(chunk)
+        if expected - {size}:
+            os.remove(part)
+            raise ConnectionError(f"{path}: {size} bytes arrived, {sorted(expected)} expected; run it again")
         os.replace(part, dest)
         return digest.hexdigest(), size, kind
 
@@ -395,7 +403,7 @@ def fetch(client, user_id, person_dir, scope, log=print):
         dest = local_path(person_dir, relpath)
         url = (f"/api/v1/photos/assets/{item['id']}/download" if scope == "library"
                else f"/api/v1/files/{item['id']}/content")
-        sha, size, kind = client.save(url, dest)
+        sha, size, kind = client.save(url, dest, item["sizeBytes"])
         now = datetime.datetime.now(datetime.UTC).isoformat(timespec="seconds")
         nas = nas_exif(None)
         if scope == "library" and not item.get("video"):
