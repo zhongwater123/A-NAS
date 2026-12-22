@@ -87,6 +87,31 @@ describe("ignoreRestOfClicks", () => {
     expect(pressed).toHaveBeenCalledTimes(6);
   });
 
+  it("works in a browser without AbortSignal.any, as Safari before 17.4", () => {
+    const any = Object.getOwnPropertyDescriptor(AbortSignal, "any")!;
+    Object.defineProperty(AbortSignal, "any", { ...any, value: undefined });
+    try {
+      ignoreRestOfClicks(opened);
+      doubleClickRest(control);
+      expect(pressed).not.toHaveBeenCalled();
+    } finally {
+      Object.defineProperty(AbortSignal, "any", any);
+    }
+  });
+
+  it("lets presses near an icon through once another icon's click took its place", () => {
+    const slider = vi.fn<(event: Event) => void>();
+    control.addEventListener("pointerdown", slider);
+    ignoreRestOfClicks(opened);
+    ignoreRestOfClicks({ detail: 1, clientX: 600, clientY: 400 });
+    const pointer = (at: { clientX: number; clientY: number }) =>
+      control.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true, pointerType: "mouse", ...at }));
+    pointer({ clientX: 200, clientY: 100 });
+    expect(slider).toHaveBeenCalledOnce();
+    pointer({ clientX: 600, clientY: 400 });
+    expect(slider).toHaveBeenCalledOnce();
+  });
+
   it("ends when a key is pressed", () => {
     ignoreRestOfClicks(opened);
     document.body.dispatchEvent(new KeyboardEvent("keydown", { bubbles: true, key: "Tab" }));

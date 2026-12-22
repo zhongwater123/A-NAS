@@ -31,9 +31,12 @@ export function ignoreRestOfClicks(event: { detail: number; clientX: number; cli
   const { signal } = guard;
   const presses = new AbortController();
   const timer = window.setTimeout(() => presses.abort(), doubleClickMs);
-  const end = () => {
+  // AbortSignal.any would join the two signals, but Safari has it only since 17.4.
+  signal.addEventListener("abort", () => {
     window.clearTimeout(timer);
     presses.abort();
+  });
+  const end = () => {
     guard.abort();
     if (current === guard) current = undefined;
   };
@@ -60,10 +63,7 @@ export function ignoreRestOfClicks(event: { detail: number; clientX: number; cli
     next.stopPropagation();
   };
   for (const type of multiClickEvents) window.addEventListener(type, ignore, { capture: true, signal });
-  window.addEventListener("pointerdown", ignorePress, {
-    capture: true,
-    signal: AbortSignal.any([signal, presses.signal]),
-  });
+  window.addEventListener("pointerdown", ignorePress, { capture: true, signal: presses.signal });
   window.addEventListener("pointerup", ignoreRelease, { capture: true, signal });
   window.addEventListener("keydown", end, { capture: true, signal });
 }
