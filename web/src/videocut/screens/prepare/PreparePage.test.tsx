@@ -248,6 +248,21 @@ describe("the prepare page's files", () => {
     expect(box("a.mov")).not.toBeChecked();
   });
 
+  it("keeps an unreadable star until the user explicitly removes it", async () => {
+    const work = openDraft(["keep.mov", "bad.mov"]);
+    const file = work.files[1];
+    fake.select(work.id, [{ fileId: file.id, starred: true }]);
+    fake.addFiles(work.id, [
+      { name: file.name, modifiedAt: file.modifiedAt, size: file.size, readFailed: true, read: true },
+    ]);
+    await openWork(work);
+    await userEvent.click(await screen.findByRole("button", { name: /1 个文件未导入/ }));
+    expect(screen.getByRole("button", { name: "忽略" })).toBeDisabled();
+    await userEvent.click(screen.getByRole("button", { name: "取消星标「bad.mov」" }));
+    await waitFor(() => expect(screen.getByRole("button", { name: "忽略" })).toBeEnabled());
+    expect(fake.project(work.id).files[1].starred).toBe(false);
+  });
+
   it("deselects files it could not read, and selects one again once a retry reads it (读取失败后重试)", async () => {
     reading.broken.add("bad-1.mov");
     reading.broken.add("bad-2.mov");

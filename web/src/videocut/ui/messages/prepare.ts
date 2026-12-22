@@ -47,6 +47,7 @@ export const prepare = {
   starsMessage: (count: number) => `有 ${count} 段星标素材尚未勾选，勾选后将一起用于生成成片。`,
   includeStars: "勾选并继续",
   adjustStars: "返回调整",
+  unstarMissing: (name: string) => `取消星标「${name}」`,
   missingStarOriginal: "请先补回星标原片，或取消该素材的星标",
   reselectClip: "重新选择",
   pickMatchingClip: (name: string) => `请选择原文件「${name}」`,

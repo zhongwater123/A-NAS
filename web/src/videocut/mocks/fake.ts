@@ -654,7 +654,7 @@ export class VenusFake {
         if (local.nasAssetId && known.readFailed) known.selected = true;
         Object.assign(known, local, { read, readFailed });
         if (local.nasAssetId) Object.assign(known, { assetId: local.nasAssetId, upload: "done" });
-        if (readFailed) Object.assign(known, { selected: false, starred: false });
+        if (readFailed) known.selected = false;
         continue;
       }
       if (next.length >= MAX_FILES) throw new FakeError(422, "too_many_files");

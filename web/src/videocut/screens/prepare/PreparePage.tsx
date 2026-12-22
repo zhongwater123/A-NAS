@@ -72,7 +72,8 @@ export function PreparePage({ work }: { work: Project }) {
                 className={own.primary}
                 onClick={() => {
                   song.stop();
-                  if (omitted.length) setAskStars(true);
+                  if (omitted.some((f) => f.readFailed || f.missingOnResume)) toast(messages.missingStarOriginal);
+                  else if (omitted.length) setAskStars(true);
                   else void generate.start();
                 }}
                 disabled={generate.starting || selection.saving || !ready || uploadBlocked}
