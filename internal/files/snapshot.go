@@ -9,13 +9,13 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
-	"sort"
 	"strconv"
 	"strings"
 	"time"
 	"unicode/utf8"
 
 	"github.com/zhongwater123/A-NAS/internal/accounts"
+	"github.com/zhongwater123/A-NAS/internal/sqlitedb"
 )
 
 // SnapshotOrigin tells manual snapshots, which only people delete, from
@@ -117,7 +117,7 @@ func (s *Service) CreateSnapshot(ctx context.Context, actor accounts.User, space
 	if !canManageSnapshots(actor, space) {
 		return Snapshot{}, ErrForbidden
 	}
-	return s.createSnapshot(ctx, spaceID, actor.ID, name, SnapshotOriginManual)
+	return s.createSnapshot(ctx, spaceID, actor.ID, name, nil)
 }
 
 // canManageSnapshots lets the owner of a personal space, and administrators
@@ -130,7 +130,8 @@ func canManageSnapshots(actor accounts.User, space accounts.Space) bool {
 	return space.OwnerUserID == actor.ID
 }
 
-func (s *Service) createSnapshot(ctx context.Context, spaceID, actorID, name string, origin SnapshotOrigin) (Snapshot, error) {
+// A non-nil admission keeps the cadence and whether its pending note was written.
+func (s *Service) createSnapshot(ctx context.Context, spaceID, actorID, name string, admission *scheduledSnapshotAdmission) (Snapshot, error) {
 	if !validName(name) {
 		return Snapshot{}, ErrInvalidName
 	}
@@ -141,7 +142,7 @@ func (s *Service) createSnapshot(ctx context.Context, spaceID, actorID, name str
 	if exists != 0 {
 		return Snapshot{}, ErrConflict
 	}
-	snapshot := Snapshot{ID: s.randomID("snapshot"), SpaceID: spaceID, Name: name, Origin: origin, CreatedBy: actorID, CreatedAt: s.now().UTC()}
+	snapshot := Snapshot{ID: s.randomID("snapshot"), SpaceID: spaceID, Name: name, Origin: SnapshotOriginManual, CreatedBy: actorID, CreatedAt: s.now().UTC()}
 	// Until the catalog records it, the snapshot is this call's to remove:
 	// sweeps leave it alone, and any failure, a closed tab or a stopping
 	// service included, deletes it again. The catalog notes it as pending
@@ -150,16 +151,16 @@ func (s *Service) createSnapshot(ctx context.Context, spaceID, actorID, name str
 	// knows to delete. Sweeps delete no other snapshot (#269).
 	s.holdSnapshot(snapshot.ID, true)
 	note, args := "INSERT INTO pending_snapshots(id, space_id, created_at) VALUES(?,?,?)", []any{snapshot.ID, spaceID, formatTime(snapshot.CreatedAt)}
-	if origin == SnapshotOriginScheduled {
-		// A scheduled snapshot is noted only while its schedule is there and
-		// on, in the one statement. The schedules were read before the
-		// snapshots of the spaces ahead of this one were taken; a schedule
-		// switched off since is not run, and one deleted with its account
-		// (RemoveAccount) either finds this note, held, and comes back for
-		// the snapshot, or left no schedule for this statement to find.
+	if admission != nil {
+		snapshot.Origin = SnapshotOriginScheduled
+		// The scheduled list was read before taking earlier snapshots. Admit
+		// only its still-enabled cadence, in the same statement as the pending
+		// note. Retention settings do not change the cadence. A changed cadence
+		// is evaluated on the next usual pass. When an account is removed, it
+		// either finds this held note or leaves no schedule to admit.
 		note = `INSERT INTO pending_snapshots(id, space_id, created_at)
-SELECT ?,?,? WHERE EXISTS (SELECT 1 FROM snapshot_schedules WHERE space_id = ? AND enabled = 1)`
-		args = append(args, spaceID)
+SELECT ?,?,? WHERE EXISTS (SELECT 1 FROM snapshot_schedules WHERE ` + currentSnapshotCadence + `)`
+		args = append(args, spaceID, admission.schedule.cadenceRevision)
 	}
 	result, err := s.store.db.ExecContext(ctx, note, args...)
 	var noted int64
@@ -167,11 +168,14 @@ SELECT ?,?,? WHERE EXISTS (SELECT 1 FROM snapshot_schedules WHERE space_id = ? A
 		noted, err = result.RowsAffected()
 	}
 	if err == nil && noted == 0 {
-		err = errScheduleGone
+		err = errScheduleStale
 	}
 	if err != nil {
 		s.holdSnapshot(snapshot.ID, false)
 		return Snapshot{}, err
+	}
+	if admission != nil {
+		admission.admitted = true
 	}
 	committed := false
 	defer func() {
@@ -516,12 +520,14 @@ func (s *Service) SearchSnapshots(ctx context.Context, actor accounts.User, spac
 	if query == "" || utf8.RuneCountInString(query) > 100 {
 		return nil, false, ErrInvalidQuery
 	}
+	// Rank exact names before applying the history and path limits, so
+	// a full filename is not displaced by earlier partial matches.
 	rows, err := s.store.db.QueryContext(ctx, `
 SELECT e.id, e.name, e.kind, e.size_bytes, e.modified_at, e.backend_key, s.id, s.name, s.origin, s.created_at
 FROM snapshot_entries e JOIN snapshots s ON s.id = e.snapshot_id
 WHERE s.space_id = ? AND e.name LIKE ? ESCAPE '\'
-ORDER BY e.backend_key, s.created_at DESC
-LIMIT ?`, spaceID, "%"+likeEscaper.Replace(query)+"%", snapshotSearchRows+1)
+ORDER BY (e.name = ? COLLATE NOCASE) DESC, e.backend_key, s.created_at DESC
+LIMIT ?`, spaceID, "%"+likeEscaper.Replace(query)+"%", query, snapshotSearchRows+1)
 	if err != nil {
 		return nil, false, err
 	}
@@ -542,7 +548,9 @@ LIMIT ?`, spaceID, "%"+likeEscaper.Replace(query)+"%", snapshotSearchRows+1)
 		if !ok {
 			if len(matches) == snapshotSearchPaths {
 				truncated = true
-				continue
+				// The query groups rows by path, so every version of
+				// the retained paths has already been read.
+				break
 			}
 			position = len(matches)
 			byPath[row.path] = position
@@ -550,37 +558,50 @@ LIMIT ?`, spaceID, "%"+likeEscaper.Replace(query)+"%", snapshotSearchRows+1)
 		}
 		versions.add(&matches[position], row)
 	}
-	if err := rows.Err(); err != nil {
+	if err := errors.Join(rows.Err(), rows.Close()); err != nil {
 		return nil, false, err
 	}
-	_ = rows.Close()
-	for index := range matches {
-		match := &matches[index]
+	if err := s.markLiveSnapshotMatches(ctx, spaceID, matches, byPath); err != nil {
+		return nil, false, err
+	}
+	return matches, truncated, nil
+}
+
+// markLiveSnapshotMatches reads only the bounded set of paths actually
+// returned, using the catalog's (space_id, relative_path) index.
+func (s *Service) markLiveSnapshotMatches(ctx context.Context, spaceID string, matches []SnapshotMatch, byPath map[string]int) error {
+	if len(matches) == 0 {
+		return nil
+	}
+	args := make([]any, 1, len(matches)+1)
+	args[0] = spaceID
+	for _, match := range matches {
+		args = append(args, match.Path)
+	}
+	rows, err := s.store.db.QueryContext(ctx, `
+SELECT relative_path, kind, size_bytes, modified_at
+FROM entries WHERE space_id = ? AND trashed = 0 AND relative_path IN (`+sqlitedb.Placeholders(len(matches))+`)`, args...)
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var path, liveModified string
 		var liveKind EntryKind
 		var liveSize int64
-		var liveModified string
-		err := s.store.db.QueryRowContext(ctx,
-			"SELECT kind, size_bytes, modified_at FROM entries WHERE space_id = ? AND relative_path = ? AND trashed = 0", spaceID, match.Path,
-		).Scan(&liveKind, &liveSize, &liveModified)
-		if errors.Is(err, sql.ErrNoRows) {
-			continue
+		if err := rows.Scan(&path, &liveKind, &liveSize, &liveModified); err != nil {
+			return err
 		}
-		if err != nil {
-			return nil, false, err
-		}
+		match := &matches[byPath[path]]
 		match.InSpace = true
-		for version := range match.Versions {
-			current := &match.Versions[version]
-			current.Current = match.Kind == EntryKindFile && liveKind == EntryKindFile && current.SizeBytes == liveSize &&
-				formatOptionalTime(current.ModifiedAt) == liveModified
+		if match.Kind == EntryKindFile && liveKind == EntryKindFile {
+			for i := range match.Versions {
+				version := &match.Versions[i]
+				version.Current = version.SizeBytes == liveSize && formatOptionalTime(version.ModifiedAt) == liveModified
+			}
 		}
 	}
-	// Exact names first; otherwise the order of their paths.
-	folded := strings.ToLower(query)
-	sort.SliceStable(matches, func(left, right int) bool {
-		return strings.ToLower(matches[left].Name) == folded && strings.ToLower(matches[right].Name) != folded
-	})
-	return matches, truncated, nil
+	return rows.Err()
 }
 
 func (s *Service) DeleteSnapshot(ctx context.Context, actor accounts.User, snapshotID string) error {

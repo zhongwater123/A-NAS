@@ -27,6 +27,7 @@ import type { useSelection } from "./selection";
 import type { PlaceTitle } from "./title";
 import type { UploadTarget } from "./uploads";
 import type { PhotoActions } from "./usePhotoActions";
+import { useRowFit } from "./useRowFit";
 
 // SearchBox is what a search box needs: the words typed into it, and an image
 // chosen with its button, dropped onto it or pasted into it.
@@ -97,6 +98,7 @@ export function Toolbar({
 }: Props) {
   const { namePerson, setMerging, changePerson, renameCurrentAlbum, deleteCurrentAlbum, emptyTrash, stopViewing } =
     actions;
+  const row = useRowFit();
   const photoGrid =
     place.kind === "timeline" ||
     place.kind === "album" ||
@@ -111,7 +113,12 @@ export function Toolbar({
   // rows take turns in one place, so the first button stays the same element
   // and keeps the focus when the selection is cleared with it.
   const selectionBar = selection.selected.size > 0 && (
-    <div className={`${styles.phToolbarRow} ${styles.phSelectionRow}`} role="toolbar" aria-label="所选照片的操作">
+    <div
+      ref={row}
+      className={`${styles.phToolbarRow} ${styles.phSelectionRow}`}
+      role="toolbar"
+      aria-label="所选照片的操作"
+    >
       <button
         type="button"
         className={styles.phIconButton}
@@ -130,7 +137,7 @@ export function Toolbar({
   return (
     <header ref={toolbar} className={`${styles.phToolbar}${selection.selected.size ? ` ${styles.selecting}` : ""}`}>
       {selectionBar || (
-        <div className={styles.phToolbarRow}>
+        <div ref={row} className={styles.phToolbarRow}>
           {onToggleSidebar && (
             <button
               type="button"
@@ -161,8 +168,8 @@ export function Toolbar({
             />
           )}
           <div className={styles.phTitle}>
-            <h2>{title.text}</h2>
-            {title.detail && <small>{title.detail}</small>}
+            <h2 title={title.text}>{title.text}</h2>
+            {title.detail && <small title={title.detail}>{title.detail}</small>}
           </div>
           {place.kind === "person" && (
             <div className={`${styles.phTitleActions} ${styles.phPersonActions}`}>
@@ -287,6 +294,7 @@ export function Toolbar({
               type="button"
               className={styles.phButton}
               aria-label="添加照片"
+              title="添加照片"
               onClick={() => setPhotoPicker(place.album)}
             >
               <FolderPlus />

@@ -457,6 +457,13 @@ func NewService(store *Store, credentials CredentialProvisioner, options Options
 		deletionDelay: delay, deletionWake: make(chan struct{}, 1)}
 }
 
+// started is the context of an account change from its first write on. Such
+// a change reaches both the control plane and the Host Agent, and the page
+// that asked for it may go away in between: ended there, it would leave the
+// two apart, and the steps that put a failure right would fail with it. The
+// Host Agent's client bounds its own requests.
+func started(ctx context.Context) context.Context { return context.WithoutCancel(ctx) }
+
 func (s *Service) SetupAdministrator(ctx context.Context, username, password string) (User, error) {
 	var count int
 	if err := s.store.db.QueryRowContext(ctx, "SELECT COUNT(*) FROM users").Scan(&count); err != nil {
@@ -491,6 +498,7 @@ FROM users u JOIN spaces s ON s.owner_user_id = u.id AND s.kind = 'private'`).Sc
 	if err != nil {
 		return User{}, err
 	}
+	ctx = started(ctx)
 	if err := s.credentials.SetCredential(ctx, CredentialRequest{
 		UserID: user.ID, PrivateSpaceID: privateSpaceID, Username: user.Username, Password: password, Role: user.Role,
 		UID: uid, Enabled: true,
@@ -538,6 +546,7 @@ func (s *Service) createUser(ctx context.Context, username, password string, rol
 	now := s.now().UTC()
 	user := User{ID: s.randomID("user"), Username: username, Role: role, Status: UserStatusPending, CreatedAt: now}
 	privateSpaceID := s.randomID("space")
+	ctx = started(ctx)
 	tx, err := s.store.db.BeginTx(ctx, nil)
 	if err != nil {
 		return User{}, err
@@ -962,6 +971,7 @@ func (s *Service) DisableUser(ctx context.Context, actor User, userID string) er
 	// that this is the last word the host hears (identityMu).
 	s.identityMu.Lock()
 	defer s.identityMu.Unlock()
+	ctx = started(ctx)
 	if status == UserStatusDisabled {
 		// Disabling again only retries host access and assistant shutdown.
 		return s.disableHostCredential(ctx, username)
@@ -1040,6 +1050,7 @@ WHERE u.id = ?`, userID).Scan(&user.ID, &user.Username, &user.Role, &user.Status
 	if err != nil {
 		return err
 	}
+	ctx = started(ctx)
 	// Resetting a password never re-enables a disabled account. A member whose
 	// password an administrator chose keeps SMB disabled until choosing a new
 	// one, so the administrator never knows a usable SMB password.

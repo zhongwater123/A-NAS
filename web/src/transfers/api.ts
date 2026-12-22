@@ -10,7 +10,8 @@ const transfer = (transferId: string) => ({ params: { path: { transferId } } });
 
 export const uploadEndpoint = "/api/v1/uploads";
 export const uploadURL = (transferId: string) => `${uploadEndpoint}/${encodeURIComponent(transferId)}`;
-export const listTransfers = async () => (await call(client.GET("/api/v1/transfers"))).items;
+export const listTransfers = async (signal?: AbortSignal) =>
+  (await call(client.GET("/api/v1/transfers", { signal }))).items;
 export const getTransfer = (transferId: string) =>
   call(client.GET("/api/v1/transfers/{transferId}", transfer(transferId)));
 export const createDownload = (entryIds: string[]) =>

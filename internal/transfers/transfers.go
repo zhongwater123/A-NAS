@@ -38,6 +38,8 @@ var (
 	ErrCanceled       = errors.New("transfer was canceled")
 	// ErrInterrupted reports a part whose connection dropped; what arrived is kept.
 	ErrInterrupted = errors.New("the connection dropped during the transfer")
+	// ErrUploadReceiptPending reports an upload whose terminal receipt is not yet durable.
+	ErrUploadReceiptPending = errors.New("the upload receipt is not yet available")
 )
 
 type Direction string
@@ -167,8 +169,9 @@ type Service struct {
 	now      func() time.Time
 	logger   *slog.Logger
 
-	mu   sync.Mutex
-	live map[string]*liveTransfer
+	mu            sync.Mutex
+	live          map[string]*liveTransfer
+	receiptCursor string
 }
 
 // liveTransfer is a transfer this process is moving bytes for. Service.mu
@@ -185,6 +188,9 @@ type liveTransfer struct {
 	lastActivity time.Time
 	dirty        bool
 	canceled     bool
+	// The upload's first terminal claim wins; see upload_terminal.go.
+	uploadEnding uploadEnding
+	uploadResult *uploadReceipt
 	// cancel stops the request streaming a download.
 	cancel context.CancelFunc
 }
@@ -248,6 +254,7 @@ func (s *Service) Run(ctx context.Context) {
 		select {
 		case <-ctx.Done():
 			s.flush(context.WithoutCancel(ctx))
+			s.flushUploadReceipts(context.WithoutCancel(ctx), shutdownReceiptTimeout)
 			return
 		case <-ticker.C:
 		}
@@ -263,6 +270,7 @@ func (s *Service) Run(ctx context.Context) {
 				s.logger.ErrorContext(ctx, "prune transfers", "error", err)
 			}
 		}
+		s.flushUploadReceipts(ctx, uploadReceiptTimeout)
 	}
 }
 
@@ -292,6 +300,10 @@ func (s *Service) List(ctx context.Context, owner accounts.User) ([]Transfer, er
 func (s *Service) Get(ctx context.Context, owner accounts.User, id string) (Transfer, error) {
 	s.mu.Lock()
 	if live, ok := s.live[id]; ok && live.owner.ID == owner.ID {
+		if live.uploadEnding != uploadNotEnding {
+			s.mu.Unlock()
+			return Transfer{}, ErrUploadReceiptPending
+		}
 		t := live.snapshot(s.now())
 		s.mu.Unlock()
 		t.decorate()
@@ -348,6 +360,9 @@ func (s *Service) Cancel(ctx context.Context, owner accounts.User, id string) (T
 	s.mu.Lock()
 	live, ok := s.live[id]
 	if ok && live.owner.ID == owner.ID {
+		if live.transfer.Direction == Upload {
+			return s.cancelUploadLocked(ctx, live)
+		}
 		live.canceled = true
 		delete(s.live, id)
 		if live.cancel != nil {
@@ -358,11 +373,6 @@ func (s *Service) Cancel(ctx context.Context, owner accounts.User, id string) (T
 		t = s.finish(t, StateCanceled, nil)
 		if err := s.store.save(ctx, owner.ID, t); err != nil {
 			return Transfer{}, err
-		}
-		// A write in progress discards the upload when it returns.
-		if live.op.TryLock() {
-			s.abort(ctx, live)
-			live.op.Unlock()
 		}
 		t.decorate()
 		return t, nil
@@ -490,7 +500,7 @@ func (s *Service) flush(ctx context.Context) {
 	s.mu.Lock()
 	var dirty []*liveTransfer
 	for _, live := range s.live {
-		if live.dirty {
+		if live.dirty && live.uploadEnding == uploadNotEnding {
 			dirty = append(dirty, live)
 		}
 	}
@@ -518,7 +528,7 @@ func (s *Service) saveLive(ctx context.Context, live *liveTransfer, change func(
 	}
 	defer func() { _ = conn.Close() }()
 	s.mu.Lock()
-	if s.live[live.transfer.ID] != live || !change() {
+	if s.live[live.transfer.ID] != live || live.uploadEnding != uploadNotEnding || !change() {
 		s.mu.Unlock()
 		return Transfer{}, false, nil
 	}
@@ -542,7 +552,7 @@ func (s *Service) endAbandoned(ctx context.Context) {
 	cutoff := s.now().Add(-abandonedAfter)
 	var abandoned []*liveTransfer
 	for _, live := range s.live {
-		if live.upload != nil && live.active == 0 && live.lastActivity.Before(cutoff) {
+		if live.upload != nil && live.uploadEnding == uploadNotEnding && live.active == 0 && live.lastActivity.Before(cutoff) {
 			abandoned = append(abandoned, live)
 		}
 	}
@@ -552,6 +562,13 @@ func (s *Service) endAbandoned(ctx context.Context) {
 			continue
 		}
 		s.mu.Lock()
+		if s.live[live.transfer.ID] != live || live.upload == nil || live.uploadEnding != uploadNotEnding ||
+			live.active != 0 || !live.lastActivity.Before(cutoff) {
+			s.mu.Unlock()
+			s.unlockUpload(ctx, live)
+			continue
+		}
+		live.uploadEnding = uploadExpiring
 		live.canceled = true
 		s.mu.Unlock()
 		userCtx := ctx
@@ -562,8 +579,10 @@ func (s *Service) endAbandoned(ctx context.Context) {
 			}
 		}
 		s.abort(userCtx, live)
+		s.mu.Lock()
+		s.captureUploadReceipt(live, live.snapshot(s.now()), StateFailed, &Failure{Code: "expired", Message: "the upload received nothing for a day"})
+		s.mu.Unlock()
 		live.op.Unlock()
-		s.settle(ctx, live, StateFailed, &Failure{Code: "expired", Message: "the upload received nothing for a day"})
 	}
 }
 
@@ -658,6 +677,8 @@ var failures = []struct {
 	{"too_many_uploads", "too many unfinished uploads", []error{ErrTooManyUploads}},
 	{"transfer_state", "the transfer state does not allow this", []error{ErrState, files.ErrUploadOffset, files.ErrUploadIncomplete}},
 	{"canceled", "the transfer was canceled", []error{ErrCanceled}},
+	{"upload_receipt_pending", "the upload receipt is not yet available", []error{ErrUploadReceiptPending}},
+	{"archive_changed", errArchiveChanged.Error(), []error{errArchiveChanged}},
 	{"interrupted", "the connection dropped during the transfer", []error{ErrInterrupted}},
 }
 

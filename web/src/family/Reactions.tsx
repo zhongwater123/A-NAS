@@ -31,17 +31,17 @@ function toggled(reactions: FamilyReaction[], name: FamilyReactionName, me: stri
 
 // useReact toggles the reader's reaction on a record at once and settles on
 // what the server answers; a failure puts the record back.
-export function useReact(record: FamilyRecord, onChanged: (record: FamilyRecord) => void) {
+export function useReact(record: FamilyRecord, onChanged: (reactions: FamilyReaction[], settled: boolean) => void) {
   const family = useFamily();
   return async (name: FamilyReactionName) => {
     const mine = record.reactions.some(
       (reaction) => reaction.name === name && reaction.accountIds.includes(family.userId),
     );
-    onChanged({ ...record, reactions: toggled(record.reactions, name, family.userId, !mine) });
+    onChanged(toggled(record.reactions, name, family.userId, !mine), false);
     try {
-      onChanged({ ...record, reactions: await react(record.id, name, !mine) });
+      onChanged(await react(record.id, name, !mine), true);
     } catch (caught) {
-      onChanged(record);
+      onChanged(record.reactions, true);
       family.toast({ text: familyError(caught), tone: "error" });
     }
   };

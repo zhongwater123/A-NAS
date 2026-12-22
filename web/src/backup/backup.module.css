@@ -376,23 +376,6 @@
   background: var(--bk-card);
   box-shadow: var(--bk-shadow);
 }
-.bk-card-head {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  padding: 16px 18px 8px;
-}
-.bk-card-head h4 {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  font-size: 14px;
-}
-.bk-card-head h4 svg {
-  width: 16px;
-  height: 16px;
-  color: var(--bk-muted);
-}
 .bk-muted-line {
   color: var(--bk-muted);
   font-size: 12px;

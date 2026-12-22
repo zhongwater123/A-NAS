@@ -7,7 +7,8 @@
 #
 # Usage (as root): a-nas-check [--failed FILE]
 #   --failed FILE   also writes the name of each check that failed to FILE,
-#                   one per line: the image's boot health check compares them
+#                   one per line. If the list cannot be written, exit 3.
+#                   The image's boot health check compares these names
 #                   with those that failed before an update
 #                   (/usr/lib/a-nas-image/health in deploy/image).
 set -uo pipefail
@@ -84,8 +85,10 @@ image_versions() {
     fail base "a-nas ${product:-of unknown version} needs another A-NAS image than $base: update the base, or go back to the product before (docs/runbooks/build-device-image.md)"
   fi
 }
+image_install=0
 # shellcheck disable=SC1091 # mkosi quotes the values; read the file as systemd does
 if [[ "$(. /usr/lib/os-release 2>/dev/null && echo "${IMAGE_ID:-}")" == a-nas ]]; then
+  image_install=1
   image_versions
 else
   package_versions
@@ -110,15 +113,30 @@ done
 
 # A unit of the same name in /etc, as an installation before the packages
 # wrote them, overrides the package's.
-leftovers=
-while read -r unit; do
-  [[ -e "/etc/systemd/system/${unit##*/}" ]] && leftovers+="${unit##*/} "
-done < <(dpkg-query --listfiles a-nas 2>/dev/null | grep -E '^/usr/lib/systemd/system/[^/]+\.(service|socket|slice|path)$')
-if [[ -z "$leftovers" ]]; then
-  pass "no unit in /etc/systemd/system overrides the package's"
-else
-  fail unit-overrides "these units in /etc/systemd/system override the package's: $leftovers"
-fi
+package_unit_overrides() {
+  local files unit leftovers='' listed=0
+  if ! files=$(dpkg-query --listfiles a-nas 2>/dev/null) && ((!image_install)); then
+    fail unit-overrides "cannot read the a-nas package's unit list (dpkg-query --listfiles a-nas)"
+    return
+  fi
+  while IFS= read -r unit; do
+    [[ "$unit" =~ ^/usr/lib/systemd/system/[^/]+\.(service|socket|slice|path|timer)$ ]] || continue
+    listed=1
+    [[ -e "/etc/systemd/system/${unit##*/}" ]] && leftovers+="${unit##*/} "
+  done <<<"$files"
+  if [[ -n "$leftovers" ]]; then
+    fail unit-overrides "these units in /etc/systemd/system override the package's: $leftovers"
+  elif ((image_install)); then
+    # Keep detecting overrides of known units, but dpkg does not enumerate
+    # the current system extension on an image.
+    echo "INFO image unit overrides: the merged product's unit list is not checked here"
+  elif ((!listed)); then
+    fail unit-overrides "the installed a-nas package's file list contains no systemd units"
+  else
+    pass "no unit in /etc/systemd/system overrides the package's"
+  fi
+}
+package_unit_overrides
 
 if grep -Eq '^ANAS_SMB_INTERFACE=[A-Za-z0-9_.:-]+$' /etc/a-nas/site.conf 2>/dev/null; then
   pass "site.conf names the SMB interface"
@@ -131,11 +149,11 @@ else
   fail anas-site "anas-site.service failed; see journalctl -u anas-site"
 fi
 
-for unit in anas-host-agent.service anas-api.service anas-photos.service anas-shares.service anas-family.service anas-montage.service \
-  anas-workspace.service anas-ai.socket anas-ffmpeg.socket anas-photos-grants.socket anas-montage-compute.socket anas-montage-assistant.socket \
-  anas-vectors-proxy@a-nas-photos.socket smbd.service; do
-  # A unit that is starting or restarting, as smbd does when the Host Agent
-  # writes Samba's configuration, gets time to finish.
+# unit_active UNIT reports whether it runs. A unit that is starting or
+# restarting, as smbd does when the Host Agent writes Samba's configuration,
+# gets time to finish.
+unit_active() {
+  local unit=$1
   for _ in $(seq 1 30); do
     case "$(systemctl is-active "$unit")" in activating | reloading | deactivating) sleep 1 ;; *) break ;; esac
   done
@@ -144,6 +162,11 @@ for unit in anas-host-agent.service anas-api.service anas-photos.service anas-sh
   else
     fail "unit:$unit" "$unit is $(systemctl is-active "$unit"); see journalctl -u $unit"
   fi
+}
+for unit in anas-host-agent.service anas-api.service anas-photos.service anas-shares.service anas-family.service anas-montage.service \
+  anas-workspace.service anas-ai.socket anas-ffmpeg.socket anas-photos-grants.socket anas-montage-compute.socket anas-montage-assistant.socket \
+  anas-vectors-proxy@a-nas-photos.socket smbd.service; do
+  unit_active "$unit"
 done
 # Stopped is a valid state for web search: the administrator turns it off.
 echo "INFO web search: $(systemctl is-active anas-search.service)"
@@ -159,15 +182,13 @@ if [[ -e /etc/a-nas/internet.env ]]; then
 else
   echo "INFO internet entry: off"
 fi
-# VNAS runs while the administrator's model key is saved, and with it the montage center's
-# planner, which hands the planning to members' planning instances.
+# VNAS runs while the administrator's model key is saved: the gateway to the model, the waker
+# of scheduled tasks, and the montage center's planner, which hands the planning to members'
+# planning instances. postinst lets a failure to start them pass, so only this tells.
 if [[ -e /etc/credstore.encrypted/a-nas-assistant-deepseek ]]; then
-  if systemctl is-active --quiet anas-montage-planner.service; then
-    pass "anas-montage-planner.service is active"
-  else
-    fail unit:anas-montage-planner.service \
-      "anas-montage-planner.service is $(systemctl is-active anas-montage-planner.service); see journalctl -u anas-montage-planner"
-  fi
+  for unit in anas-assistant-gateway.service anas-assistant-cron-waker.service anas-montage-planner.service; do
+    unit_active "$unit"
+  done
 else
   echo "INFO VNAS and the montage center's planner: off without the model key"
 fi
@@ -175,7 +196,24 @@ fi
 # A store on the data volume that its service opened before opens again. A
 # service whose database does not open, as when a rollback finds no reverse
 # step for a newer release's change, waits with its unit active; the last of
-# its "ready" and "unavailable" lines since it started tells.
+# its "ready" and "unavailable" lines from the current invocation tells.
+# store_state UNIT NAME: that line, or nothing while UNIT is not running or
+# has not written one since it started.
+store_state() {
+  local unit=$1 name=$2 invocation state current
+  invocation=$(systemctl show -p InvocationID --value "$unit.service" 2>/dev/null) || return
+  [[ "$invocation" =~ ^[0-9a-f]{32}$ && "$invocation" != 00000000000000000000000000000000 ]] || return
+  # Time-based matches can include a previous run, even if the service
+  # restarted in the same second. Use only this run's own service logs.
+  state=$(journalctl -o cat --no-pager "_SYSTEMD_UNIT=$unit.service" "_SYSTEMD_INVOCATION_ID=$invocation" 2>/dev/null |
+    grep -Eo "$name (service ready|store unavailable|store lost)" | tail -n 1) || return
+  # Reject a stopped service or a restart that happened while reading. One
+  # call reads both properties, so that no restart falls between them.
+  current=$(systemctl show -p InvocationID -p ActiveState "$unit.service" 2>/dev/null) || return
+  grep -Fqx "InvocationID=$invocation" <<<"$current" || return
+  grep -Eqx 'ActiveState=(active|reloading|refreshing)' <<<"$current" || return
+  echo "$state"
+}
 if mountpoint -q /srv/a-nas/data; then
   for store in 'anas-photos photos/catalog.db photo' 'anas-shares shares/catalog.db member-share' \
     'anas-family family/family.db family' 'anas-montage montage/montage.db montage' \
@@ -185,11 +223,8 @@ if mountpoint -q /srv/a-nas/data; then
       echo "INFO $unit: no $database yet"
       continue
     fi
-    since=$(systemctl show -p ActiveEnterTimestamp --value "$unit.service")
-    state=
     for _ in $(seq 1 30); do
-      state=$(journalctl -u "$unit.service" --since "${since:-today}" -o cat --no-pager 2>/dev/null |
-        grep -Eo "$name (service ready|store unavailable|store lost)" | tail -n 1)
+      state=$(store_state "$unit" "$name")
       [[ "$state" == "$name service ready" ]] && break
       sleep 1
     done
@@ -223,6 +258,7 @@ else
 fi
 
 if python3 -I - <<'PY'; then
+import http.client
 import json
 import time
 import urllib.request
@@ -230,9 +266,14 @@ import urllib.request
 for _ in range(30):
     try:
         with urllib.request.urlopen("http://127.0.0.1:8080/healthz", timeout=3) as response:
-            if response.status == 200 and json.load(response).get("status") == "ok":
-                raise SystemExit(0)
-    except (OSError, ValueError):
+            if response.status == 200:
+                health = json.load(response)
+                if isinstance(health, dict) and health.get("status") == "ok":
+                    raise SystemExit(0)
+    except (OSError, ValueError, http.client.HTTPException):
+        # A response cut short in its status line, headers or body (even a
+        # body that is complete JSON) is not one the service finished. Retry
+        # within the same budget.
         pass
     time.sleep(1)
 raise SystemExit(1)
@@ -243,7 +284,12 @@ else
 fi
 
 if [[ -n "$failed_file" ]]; then
-  if ((${#failed[@]} > 0)); then printf '%s\n' "${failed[@]}"; fi >"$failed_file"
+  {
+    if ((${#failed[@]} > 0)); then printf '%s\n' "${failed[@]}"; fi
+  } >"$failed_file" || {
+    echo "a-nas-check: could not write the failed-check list" >&2
+    exit 3
+  }
 fi
 if ((${#failed[@]} > 0)); then
   echo "a-nas-check: ${#failed[@]} checks failed"

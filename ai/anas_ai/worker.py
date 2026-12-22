@@ -15,15 +15,17 @@ after IDLE_SECONDS without one, or when told to release everything, releasing
 the models' memory; systemd starts it again on the next connection.
 
 The image vector model is needed for search, so without it the Worker answers
-"unavailable" to everything. The object detector, the face models, the animal
-model, the text reader and the aesthetic scorer only serve background work:
-without one, only its operation is unavailable. The text reader runs
-llama-server as a child, which release and the Worker's exit stop.
+"unavailable" to everything, and exits after IDLE_SECONDS although it is asked,
+for the next start to read the model again. The object detector, the face
+models, the animal model, the text reader and the aesthetic scorer only serve
+background work: without one, only its operation is unavailable. The text
+reader runs llama-server as a child, which release and the Worker's exit stop.
 """
 
 import argparse
 import base64
 import contextlib
+import errno
 import logging
 import os
 import resource
@@ -32,6 +34,7 @@ import signal
 import socket
 import sys
 import threading
+import time
 
 from anas_ai import describe, protocol, providers
 
@@ -91,6 +94,10 @@ def serve(listener, provider, unavailable_reason=None, idle_seconds=IDLE_SECONDS
           animals=None, started=0, reader=None, scorer=None):
     """Answers connections until none arrives for idle_seconds or one asks it to release everything.
 
+    Without its image model it stays idle_seconds in all: the photo service
+    asks every minute while it has work, which would keep it from ever being
+    idle, and only a new start reads a model file that failed to read once.
+
     started is what the Worker held before serving, which info adds to its models' memory.
     """
     detector = detector or Detector(reason="no object detector")
@@ -98,18 +105,22 @@ def serve(listener, provider, unavailable_reason=None, idle_seconds=IDLE_SECONDS
     animals = animals or Detector(reason="no animal model")
     reader = reader or Detector(reason="no text reader")
     scorer = scorer or Detector(reason="no aesthetic scorer")
-    listener.settimeout(idle_seconds)
+    leave_at = None if unavailable_reason is None else time.monotonic() + idle_seconds
     while True:
+        remaining = idle_seconds if leave_at is None else leave_at - time.monotonic()
+        if remaining <= 0:
+            break
+        listener.settimeout(remaining)
         try:
             conn, _ = listener.accept()
         except TimeoutError:
-            log.info("idle for %d s; exiting", idle_seconds)
-            return
+            break
         with conn:
             conn.settimeout(None)
             if handle(conn, provider, unavailable_reason, detector, faces, animals, started, reader, scorer):
                 log.info("released everything; exiting")
                 return
+    log.info("%s for %d s; exiting", "idle" if leave_at is None else "unavailable", idle_seconds)
 
 
 def handle(conn, provider, unavailable_reason, detector, faces=None, animals=None, started=0, reader=None,
@@ -229,6 +240,8 @@ def respond(request, fds, provider, unavailable_reason, detector, conn=None, fac
             frames = [read_limited(fd, MAX_KEYFRAME_BYTES) for fd in fds]
         except providers.InvalidInput as error:
             return protocol.failure(protocol.CODE_INVALID_INPUT, str(error))
+        except OSError as error:
+            return image_read_failure(error)
         found = watched(Describing(reader.provider, offsets, groups, duration), frames, conn, "description")
         if found is not None and found["ok"]:
             found["template"] = describe.TEMPLATE
@@ -340,7 +353,16 @@ def detected(detector, fd, conn, key):
         data = read_limited(fd, MAX_IMAGE_BYTES)
     except providers.InvalidInput as error:
         return protocol.failure(protocol.CODE_INVALID_INPUT, str(error))
+    except OSError as error:
+        return image_read_failure(error)
     return watched(detector, data, conn, key)
+
+
+def image_read_failure(error):
+    """Answers for one input that could not be read; the log tells a failing disk from a full table or memory."""
+    name = type(error).__name__
+    log.warning("could not read an input image descriptor: %s (%s)", name, errno.errorcode.get(error.errno, error.errno))
+    return protocol.failure(protocol.CODE_INTERNAL, name)
 
 
 def watched(detector, data, conn, key):
@@ -350,7 +372,17 @@ def watched(detector, data, conn, key):
     when the photo service hangs up because the user became active, the work
     is told to stop and the Worker is free at once.
     """
-    run = detector.run_options()
+    # A request can already be cancelled by the time it reaches the provider.
+    if conn is not None and hung_up(conn):
+        log.info("detection cancelled")
+        return None
+    try:
+        run = detector.run_options()
+    except (ImportError, OSError) as error:
+        # ONNX Runtime's package metadata can be present even when its
+        # native library cannot load. This happens before the worker thread.
+        log.error("cannot start %s: %s", detector.model, error)
+        return protocol.failure(protocol.CODE_UNAVAILABLE, f"cannot start {detector.model}: {type(error).__name__}")
     outcome = {}
 
     def work():

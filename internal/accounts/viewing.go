@@ -98,6 +98,7 @@ func (s *Service) StartViewing(ctx context.Context, actor User, ownerUserID, pas
 		ID: s.randomID("viewing"), Scope: ViewingScopeSpace, SpaceID: spaceID, OwnerUserID: ownerID, Reason: reason,
 		GrantedAt: now, ExpiresAt: now.Add(ViewingDuration),
 	}
+	ctx = started(ctx)
 	if _, err := s.store.db.ExecContext(ctx, `INSERT INTO viewing_grants
 (id, admin_user_id, space_id, owner_user_id, reason, granted_at, expires_at, scope) VALUES(?,?,?,?,?,?,?,?)`,
 		grant.ID, actor.ID, spaceID, ownerID, reason, formatTime(now), formatTime(grant.ExpiresAt), ViewingScopeSpace); err != nil {
@@ -109,7 +110,7 @@ func (s *Service) StartViewing(ctx context.Context, actor User, ownerUserID, pas
 		_, _ = s.store.db.ExecContext(ctx, "UPDATE viewing_grants SET ended_at = ? WHERE id = ?", formatTime(now), grant.ID)
 		// The Host Agent may have applied the grant after this request gave
 		// up waiting; nothing would revoke it before it expires.
-		_ = provisioner.RevokeViewing(context.WithoutCancel(ctx), grant.ID)
+		_ = provisioner.RevokeViewing(ctx, grant.ID)
 		if errors.Is(err, ErrVolumeUnavailable) {
 			return ViewingGrant{}, err
 		}
@@ -120,7 +121,7 @@ func (s *Service) StartViewing(ctx context.Context, actor User, ownerUserID, pas
 	detail := encodeDetail(reason, &grant.ExpiresAt)
 	if err := s.recordViewingStarted(ctx, nil, actor, ownerID, NotificationAdminViewing, "space.viewing_started", "space", spaceID, detail); err != nil {
 		_, _ = s.store.db.ExecContext(ctx, "UPDATE viewing_grants SET ended_at = ? WHERE id = ?", formatTime(now), grant.ID)
-		_ = provisioner.RevokeViewing(context.WithoutCancel(ctx), grant.ID)
+		_ = provisioner.RevokeViewing(ctx, grant.ID)
 		return ViewingGrant{}, err
 	}
 	return grant, nil
@@ -261,6 +262,7 @@ WHERE id = ? AND admin_user_id = ? AND ended_at IS NULL`, grantID, actor.ID).Sca
 	if !ok {
 		return fmt.Errorf("%w: viewing is unavailable", ErrCredentialProvision)
 	}
+	ctx = started(ctx)
 	if err := provisioner.RevokeViewing(ctx, grantID); err != nil {
 		return fmt.Errorf("%w: %v", ErrCredentialProvision, err)
 	}
@@ -424,6 +426,7 @@ JOIN spaces s ON s.owner_user_id = u.id AND s.kind = 'private' WHERE u.id = ?`, 
 	// (identityMu): it would switch off the SMB credential set here.
 	s.identityMu.Lock()
 	defer s.identityMu.Unlock()
+	ctx = started(ctx)
 	if err := s.credentials.SetCredential(ctx, request); err != nil {
 		return fmt.Errorf("%w: %v", ErrCredentialProvision, err)
 	}
@@ -431,7 +434,7 @@ JOIN spaces s ON s.owner_user_id = u.id AND s.kind = 'private' WHERE u.id = ?`, 
 		// The Web keeps the current password, so SMB goes back to it, disabled
 		// again while an administrator's reset still awaits a change.
 		request.Password, request.Enabled = currentPassword, !mustChange
-		if restoreErr := s.credentials.SetCredential(context.WithoutCancel(ctx), request); restoreErr != nil {
+		if restoreErr := s.credentials.SetCredential(ctx, request); restoreErr != nil {
 			return errors.Join(err, fmt.Errorf("restore SMB credential: %w", restoreErr))
 		}
 		return err

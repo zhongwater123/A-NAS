@@ -15,9 +15,11 @@ import {
   useState,
 } from "react";
 
+import { useWindowShown } from "../ui/useWindowShown";
 import type { PhotoAsset } from "./api";
 import type { Box, Entry, PendingPhoto } from "./layout";
 import { fullMonthLabel } from "./model";
+import { type ThumbnailStates, useNearbyThumbnails } from "./nearbyThumbnails";
 import styles from "./photos.module.css";
 
 export interface ScrollerHandle {
@@ -42,6 +44,7 @@ interface Props {
   renderEntry: (entry: Entry) => ReactNode;
   // onRange gets the entries in and near view, to load what they need.
   onRange?: (entries: Entry[]) => void;
+  thumbnailRead?: { scope: string; onSettled: (states: ThumbnailStates) => void };
   onZoom?: (factor: number) => void;
   onMarquee?: (ids: string[], additive: boolean) => void;
   onMarqueeEnd?: () => void;
@@ -49,6 +52,8 @@ interface Props {
   floatingLabel?: boolean;
   scrubber?: boolean;
   handle?: Ref<ScrollerHandle>;
+  // A notice belongs to this frame but stays above its scrolling content.
+  notice?: ReactNode;
   children?: ReactNode;
 }
 
@@ -86,6 +91,14 @@ const starts = (entries: Entry[], from: number) => {
   return result;
 };
 
+// An unloaded placeholder represents a portion of a month, not a row
+// whose exact pixel offset remains meaningful after the photos arrive.
+const endOfMonth = (entries: Entry[], offsets: number[], heading: number) => {
+  for (let index = heading + 1; index < entries.length; index++)
+    if (entries[index].kind === "month") return offsets[index];
+  return (offsets.at(-1) ?? 0) + (entries.at(-1)?.size ?? 0);
+};
+
 const assetsOf = (entry: Entry) => (entry.kind === "row" ? entry.boxes.map((box) => box.item.id) : []);
 
 // PhotoScroller renders only the entries near the view. When entries change
@@ -101,6 +114,7 @@ export function PhotoScroller({
   renderPending,
   renderEntry,
   onRange,
+  thumbnailRead,
   onZoom,
   onMarquee,
   onMarqueeEnd,
@@ -108,6 +122,7 @@ export function PhotoScroller({
   floatingLabel,
   scrubber,
   handle,
+  notice,
   children,
 }: Props) {
   const scrollId = useId();
@@ -140,6 +155,7 @@ export function PhotoScroller({
     previous.current = entries;
     const element = scrollRef.current;
     let anchor = pendingAnchor.current;
+    let monthOffset: number | undefined;
     pendingAnchor.current = undefined;
     if (element && before && !anchor && element.scrollTop > 0) {
       // The first entry showing below the toolbar, and a few before it in
@@ -148,7 +164,28 @@ export function PhotoScroller({
       const old = starts(before, topInset);
       let first = before.findIndex((entry, position) => old[position] + entry.size > top);
       if (first < 0) first = before.length - 1;
-      for (let position = first; position >= Math.max(0, first - 6) && !anchor; position--) {
+      const atTop = before[first];
+      const sameSlot = atTop?.kind === "placeholder" ? index.byKey.get(atTop.key) : undefined;
+      if (atTop?.kind === "placeholder" && (sameSlot === undefined || entries[sameSlot].size !== atTop.size)) {
+        let heading = first - 1;
+        while (heading >= 0 && before[heading].kind !== "month") heading--;
+        const target = heading >= 0 ? index.byKey.get(before[heading].key) : undefined;
+        if (target !== undefined) {
+          const previousStart = old[heading];
+          const nextStart = index.starts[target];
+          const previousSize = endOfMonth(before, old, heading) - previousStart;
+          const nextSize = endOfMonth(entries, index.starts, target) - nextStart;
+          // The old approximate rank is all we know. Keep the viewport inside
+          // the same month when its reserved tail is replaced by real rows.
+          const fraction = Math.max(0, Math.min(1, (top - previousStart) / previousSize));
+          monthOffset = nextStart + Math.min(nextSize - 1, Math.round(nextSize * fraction)) - topInset;
+        }
+      }
+      for (
+        let position = first;
+        position >= Math.max(0, first - 6) && !anchor && monthOffset === undefined;
+        position--
+      ) {
         const entry = before[position];
         const asset = assetsOf(entry)[0];
         if ((asset && index.byAsset.has(asset)) || index.byKey.has(entry.key)) {
@@ -157,7 +194,12 @@ export function PhotoScroller({
       }
     }
     virtualizer.measure();
-    if (!element || !anchor) return;
+    if (!element) return;
+    if (monthOffset !== undefined) {
+      element.scrollTop = Math.max(0, monthOffset);
+      return;
+    }
+    if (!anchor) return;
     const target =
       anchor.asset !== undefined && index.byAsset.has(anchor.asset)
         ? index.byAsset.get(anchor.asset)
@@ -171,6 +213,22 @@ export function PhotoScroller({
   useLayoutEffect(() => keepPlace(entries), [entries]);
 
   const items = virtualizer.getVirtualItems();
+  // Know which pending photos have a mounted tile, not just which month or
+  // page was fetched. This doesn't depend on the month/page range key:
+  // resize or refresh can change photos without changing that key.
+  const shown = useWindowShown(scrollRef);
+  const offset = virtualizer.scrollOffset ?? 0;
+  const viewport = virtualizer.scrollRect?.height ?? 0;
+  const interest =
+    thumbnailRead && shown
+      ? items.flatMap((item) => {
+          const entry = entries[item.index];
+          if (entry?.kind !== "row") return [];
+          const foreground = item.end > offset + topInset && item.start < offset + viewport;
+          return entry.boxes.map(({ item: asset }) => ({ asset, foreground }));
+        })
+      : [];
+  useNearbyThumbnails(thumbnailRead?.scope, interest, thumbnailRead?.onSettled);
   // The range changes when other entries come into view, or when entries
   // that need loading do, as when a refresh brings new months.
   const inView = items.map((item) => entries[item.index]).filter(Boolean);
@@ -403,8 +461,6 @@ export function PhotoScroller({
     [scrollRef, contentPoint, assetAt, index, virtualizer, entries, topInset],
   );
 
-  const offset = virtualizer.scrollOffset ?? 0;
-  const viewport = virtualizer.scrollRect?.height ?? 0;
   // The floating date names the day at the top of the view, unless a day's
   // own header is there or about to arrive.
   const topEntry = floatingLabel && offset > 8 ? entryAt(offset + topInset + 1) : -1;
@@ -470,6 +526,7 @@ export function PhotoScroller({
           {labelEntry.label}
         </div>
       )}
+      {notice}
       {scrubber && (
         <Scrubber
           controls={scrollId}

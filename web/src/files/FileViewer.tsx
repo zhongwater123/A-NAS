@@ -36,8 +36,13 @@ export function FileViewer({
 
   useEffect(() => {
     const returnTo = document.activeElement instanceof HTMLElement ? document.activeElement : undefined;
-    layer.current?.focus({ preventScroll: true });
-    return () => returnTo?.focus({ preventScroll: true });
+    const viewer = layer.current;
+    viewer?.focus({ preventScroll: true });
+    return () => {
+      // A different window may already have focus when it asks to open a folder.
+      const focused = document.activeElement;
+      if (focused === document.body || viewer?.contains(focused)) returnTo?.focus({ preventScroll: true });
+    };
   }, []);
   // Another file starts afresh.
   const shown = JSON.stringify([entry.id, pdf]);
