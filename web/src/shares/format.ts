@@ -7,13 +7,12 @@ import type { Job, Recipient, Share, ShareEntry } from "./api";
 // Paths inside a share are relative to the share, "资料/计划.txt".
 export const leaf = (path: string) => path.split("/").at(-1) ?? path;
 export const parentPath = (path: string) => path.split("/").slice(0, -1).join("/");
-export const topLevel = (share: Share) => share.entries.filter((entry) => !parentPath(entry.path));
+export const topLevel = (share: Share) => share.entries.filter((entry) => entry.path.lastIndexOf("/") <= 0);
 export const fileBytes = (entries: ShareEntry[]) =>
   entries.filter((entry) => !entry.isDir).reduce((sum, entry) => sum + entry.size, 0);
 
 // shareTitle names a share by its first top-level item and how many there are.
-export function shareTitle(share: Share): string {
-  const top = topLevel(share);
+export function shareTitle(share: Share, top = topLevel(share)): string {
   if (!top.length) return share.status === "preparing" ? "正在准备文件…" : "没有发出的分享";
   return top.length > 1 ? `${leaf(top[0].path)} 等 ${top.length} 项` : leaf(top[0].path);
 }

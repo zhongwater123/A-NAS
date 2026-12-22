@@ -265,7 +265,7 @@ function ShareRow({
         </span>
         <span className={styles.shRowTitle}>
           {top[0] && <EntryTile name={top[0].path} isDir={top[0].isDir} size="sm" />}
-          <span>{shareTitle(share)}</span>
+          <span>{shareTitle(share, top)}</span>
         </span>
         <span className={`${styles.shRowStatus}${status.tone ? ` ${styles[status.tone]}` : ""}`}>{status.text}</span>
       </span>
