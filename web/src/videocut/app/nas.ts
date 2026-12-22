@@ -29,9 +29,12 @@ async function listing(folder?: Folder) {
         name: spaceLabel(space),
       }));
   }
-  return (await listEntries(folder.spaceId, folder.id)).filter(
-    (entry) => entry.kind === "directory" || !refusal({ name: entry.name, size: entry.sizeBytes }),
-  );
+  return (await listEntries(folder.spaceId, folder.id)).filter((entry) => {
+    if (entry.kind === "directory") return true;
+    // The photo service rejects dot-prefixed names. AppleDouble sidecars
+    // such as ._clip.MOV also carry the original's video extension.
+    return !entry.name.startsWith(".") && !refusal({ name: entry.name, size: entry.sizeBytes });
+  });
 }
 
 export function useNasListing(folder?: Folder) {

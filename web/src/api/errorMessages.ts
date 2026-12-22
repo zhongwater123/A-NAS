@@ -115,6 +115,7 @@ const domains = {
   },
   music: { not_found: "内容已不存在" },
   nasVideo: {
+    validation_failed: "文件名不符合要求，请重新选择视频原片",
     not_found: "原片已移动、已删除或当前无法访问，请重新选择",
     forbidden: "当前账号没有读取原片的权限",
     source_changed: "原片已更改，请重新选择",
