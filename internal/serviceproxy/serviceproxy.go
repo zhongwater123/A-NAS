@@ -106,7 +106,7 @@ func (b *endedBody) Read(p []byte) (int, error) {
 		return 0, io.EOF
 	}
 	n, err := b.ReadCloser.Read(p)
-	b.ended = err == io.EOF //nolint:errorlint // A Reader ends with io.EOF itself.
+	b.ended = err == io.EOF
 	return n, err
 }
 
