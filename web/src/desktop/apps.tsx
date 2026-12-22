@@ -5,13 +5,13 @@ import type { Session, User } from "../api.generated";
 import { AssistantGlyph } from "../assistant/AssistantGlyph";
 import { DockerGlyph } from "../docker/DockerGlyph";
 import { appProject } from "../docker/model";
+import type { FileLocationIntent } from "../files/model";
 import { type AppGlyph, MediaCenterGlyph } from "../media/MediaCenterGlyph";
 import { displayName } from "../people/people";
 import { PhotosGlyph } from "../photos/PhotosGlyph";
 import type { ScoringAccess } from "../scoring/status";
 import type { SettingsSection } from "../settings/SettingsPanel";
 import type { StoragePlanSlot } from "../settings/storagePlanSlot";
-import type { TransferLocation } from "../transfers/api";
 import { lazyCode } from "../ui/lazyCode";
 import type { WorkspaceAccess } from "../workspace/status";
 import {
@@ -52,7 +52,7 @@ const WorkspacePanel = lazyCode(() => import("../workspace/WorkspacePanel").then
 // What another window can ask an app to show when it opens it.
 export interface WindowIntentPayloads {
   // A folder the transfer center, the trash, the backup center or 分享 asks the file manager to show.
-  files: TransferLocation;
+  files: FileLocationIntent;
   // A photo another window names, such as one the assistant found.
   photos: { assetId: string };
   // A baby's channel that photos from 相册 joined.

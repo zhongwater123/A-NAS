@@ -7,6 +7,7 @@ import { entry, type FilesOptions, filesHandlers, folder, ownSpace, sharedSpace 
 import { apiError, http, server } from "../test/server";
 import { transferStore } from "../transfers/store";
 import { FilePanel } from "./FilePanel";
+import type { FileLocationIntent } from "./model";
 
 const family = folder("家庭", { id: "folder:family", spaceId: sharedSpace.id });
 const medical = folder("医疗", {
@@ -31,11 +32,12 @@ function serve(options: FilesOptions) {
   );
 }
 
-function renderFiles() {
+function renderFiles(intent?: FileLocationIntent) {
   render(
     <SharesProvider userId="user:owner" active={false} onOpen={() => undefined}>
       <FilePanel
         userID="user:owner"
+        intent={intent}
         onIntentHandled={vi.fn()}
         onOpenTransfers={vi.fn()}
         onOpenPhotos={vi.fn()}
@@ -100,6 +102,27 @@ describe("searching all spaces", () => {
     const row = await screen.findByRole("row", { name: /2024体检报告\.pdf/ });
     expect(row.getAttribute("aria-selected")).toBe("true");
     expect((screen.getByLabelText("搜索所有空间") as HTMLInputElement).value).toBe("");
+  });
+
+  it("opens a match from a receipt target as an ordinary folder", async () => {
+    serve({
+      spaces: [ownSpace, sharedSpace],
+      entries: [notes, family, medical, report],
+      found: () => [{ ...report, folders: [{ id: medical.id, name: medical.name }] }],
+    });
+    const user = userEvent.setup();
+    renderFiles({ spaceId: ownSpace.id, spaceKind: "private", folders: [], receiptTarget: true });
+    await screen.findByRole("row", { name: /笔记\.txt/ });
+    await user.click(screen.getByRole("button", { name: "所有空间" }));
+    await user.type(screen.getByLabelText("搜索所有空间"), "体检");
+    const match = await screen.findByRole("button", { name: /2024体检报告\.pdf/ });
+    server.use(
+      http.get("/api/v1/spaces/{spaceId}/entries", ({ response }) =>
+        response.untyped(Response.json(apiError("request_failed"), { status: 503 })),
+      ),
+    );
+    await user.click(match);
+    expect(await screen.findByRole("alert")).not.toHaveTextContent("核对目标");
   });
 
   it("says when nothing matched and when the search failed", async () => {
