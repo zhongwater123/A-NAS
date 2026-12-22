@@ -145,6 +145,7 @@ func (f *fixture) open(t *testing.T) {
 		t.Fatalf("Open() error = %v", err)
 	}
 	t.Cleanup(func() { _ = service.Close() })
+	service.stalledAfter = 20 * time.Millisecond
 	f.service = service
 }
 

@@ -134,7 +134,7 @@
 - 上传先写入目标文件夹中的隐藏临时文件，全部收到并同步到磁盘后才以真实名称出现，所以列表、SMB 和其他应用永远看不到写了一半的文件。改名后再同步一次才报告完成，所以报告完成的文件断电后仍在（[调查](../investigations/2026-12-23-finished-upload-lost-on-power-cut.md)）；这次同步失败时提示核对目标文件夹。上传期间文件夹被移动时上传跟着移动；文件夹被删除时上传失败，并说明目标文件夹已不存在，同一位置排队的文件一并失败。
 - 一名账号同时最多保持 64 个未完成的上传；更多时新上传等待片刻再试。60 秒没有收到数据的连接被 NAS 关闭，30 秒没有数据的上传在其他浏览器中显示为“已中断”。
 - 取消上传立即释放已占用的空间并删除临时文件；会话已失效而无法删除时，临时文件留给目录整理删除。
-- 下载的进度按 NAS 发送的字节计算，略早于浏览器写完文件。同一个下载同时只能有一个连接；单个文件的续传请求被视为同一个下载。
+- 下载的进度按 NAS 发送的字节计算，略早于浏览器写完文件。同一个下载同时只有一个连接；单个文件的续传请求被视为同一个下载。电脑换网络或休眠后，旧连接要一分钟才超时，所以从已发送位置或更早处开始的新请求会接替 3 秒没有发出数据的旧连接，最多等 9 秒；旧连接仍在发送，或新请求要的是更后面的部分（多线程下载工具）时仍被拒绝。
 - 传输记录与进度保存在产品服务状态目录的 `transfers.db`（系统盘），不保存文件内容；完成的记录保留 30 天，每名账号最多 500 条。
 
 ## 后续
@@ -155,5 +155,5 @@
 - ADR：[0019：上传经 tus 分片到达，写入文件代理以用户身份创建的临时文件](../adr/0019-resume-uploads-over-tus-with-broker-held-files.md)、[0008：统一身份与文件 ACL](../adr/0008-use-unified-linux-identities-and-filesystem-acls.md)
 - 代码：[上传会话](../../internal/files/upload.go)、[下载清单](../../internal/files/download.go)、[传输服务](../../internal/transfers/transfers.go)、[tus 数据存储](../../internal/transfersapi/uploads.go)、[传输 API](../../internal/transfersapi/handler.go)、[接口契约](../../api/openapi.yaml)、[传输队列](../../web/src/transfers/store.ts)、[记录的移除、清除与取消](../../web/src/transfers/records.ts)、[传输中心窗口](../../web/src/transfers/TransferCenter.tsx)、[桌面提示](../../web/src/transfers/TransferNotices.tsx)
 - 续传与下载测试：[选择文件时的任务变化](../../web/src/transfers/TransferCenter.reattach.test.tsx)、[单文件续传](../../internal/transfers/download_if_range_test.go)、[打包一致性](../../internal/transfers/download_archive_consistency_test.go)、[重新打包](../../internal/transfers/download_archive_retry_test.go)。
-- 保存与接管测试：[后台保存、保留与重试](../../internal/transfers/upload_save_test.go)、[同步与改名](../../internal/files/upload_durability_test.go)。
+- 保存与接管测试：[后台保存、保留与重试](../../internal/transfers/upload_save_test.go)、[同步与改名](../../internal/files/upload_durability_test.go)、[接替停住的下载连接](../../internal/transfers/download_takeover_test.go)。
 - 回执与轮询测试：[终态持久化](../../internal/transfers/upload_terminal_test.go)、[读取失败](../../internal/transfers/upload_receipt_http_test.go)、[列表查询](../../internal/transfers/store_list_test.go)、[取消与清除历史](../../web/src/transfers/TransferCenter.cancel.test.tsx)、[浏览器客户端重试](../../web/src/transfers/replay.test.ts)。其余测试见“验收证据”。

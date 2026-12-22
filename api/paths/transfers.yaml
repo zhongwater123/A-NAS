@@ -49,7 +49,7 @@
   get:
     operationId: getDownloadContent
     summary: "A download's content, sent as an attachment and followed as it is sent"
-    description: "A single file honours Range and If-Range, so a browser resumes it after a dropped connection; an archive is streamed and starts over. Once the response began, a failure or a cancellation cuts the connection, so the browser never keeps a truncated file as complete. A second request while one is being sent answers transfer_state."
+    description: "A single file honours Range and If-Range, so a browser resumes it after a dropped connection; an archive is streamed and starts over. Once the response began, a failure or a cancellation cuts the connection, so the browser never keeps a truncated file as complete. A request that starts at or before the point reached takes over from a connection that has stalled; any other request while one is being sent answers transfer_state."
     parameters: [{ $ref: "../components/transfers.yaml#/parameters/TransferID" }, { name: Range, in: header, required: false, schema: { type: string } }]
     responses:
       "200": { description: The whole file or the ZIP archive, content: { application/octet-stream: { schema: { type: string, format: binary } }, application/zip: { schema: { type: string, format: binary } } } }

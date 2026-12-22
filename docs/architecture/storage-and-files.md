@@ -117,7 +117,7 @@ Windows SMB ── SMB3 ── 个人子卷 / Shared 子卷
 
 - 创建上传时以用户身份检查写权限、建好文件夹上传的子文件夹、检查整个文件的保留空间并创建临时文件；产品服务持有其描述符（`files.PendingUpload`）直到完成或放弃，分片直接写描述符，不再经过文件代理（[ADR 0019](../adr/0019-resume-uploads-over-tus-with-broker-held-files.md)）。
 - 完成时同步到磁盘，按同名策略以 `RENAME_NOREPLACE` 重命名，再同步一次（[调查](../investigations/2026-12-23-finished-upload-lost-on-power-cut.md)）；`replace` 先把原文件移到上传者的回收站。这一步在 `transfers.Service` 的后台执行，请求结束不会中断它；可以过去的失败保留描述符，由每 5 秒的维护循环以所有者的会话重试。目录对账跳过 `.a-nas-upload-*`，并以当前用户身份删除内存中无人持有、10 分钟未修改的临时文件。
-- 下载先经 `POST /api/v1/transfers/downloads` 校验条目并建立记录，浏览器再以普通下载获取 `/api/v1/transfers/{id}/content`。单个文件经 `http.ServeContent` 支持 Range；文件夹与多选以 `archive/zip` 存储方式流式打包，打包前以用户身份重新列出内容，打不开的文件与列不出的文件夹在压缩包内列出。进度按发送的字节计数；取消或打包中途失败时中断连接，浏览器不会把截断的文件当作完成。
+- 下载先经 `POST /api/v1/transfers/downloads` 校验条目并建立记录，浏览器再以普通下载获取 `/api/v1/transfers/{id}/content`。单个文件经 `http.ServeContent` 支持 Range；文件夹与多选以 `archive/zip` 存储方式流式打包，打包前以用户身份重新列出内容，打不开的文件与列不出的文件夹在压缩包内列出。一个下载只有一个连接，续传请求接替停住的旧连接。进度按发送的字节计数；取消或打包中途失败时中断连接，浏览器不会把截断的文件当作完成。
 - 进行中的传输只在产品服务进程内；状态变化与每 5 秒的进度写入 `transfers.db`。重启时未完成的上传记为 `service_restarted`；连接断开或重启时正在发送的下载记为失败（`interrupted`），浏览器续传或重新下载同一地址时这条记录重新开始。
 
 ## 管理员查看模式

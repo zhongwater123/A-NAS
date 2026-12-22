@@ -176,8 +176,8 @@ type Service struct {
 	// closed stops new saves; saves counts the ones under way.
 	closed bool
 	saves  sync.WaitGroup
-	// saveAnswerWithin is shorter in tests.
-	saveAnswerWithin time.Duration
+	// saveAnswerWithin and stalledAfter are shorter in tests.
+	saveAnswerWithin, stalledAfter time.Duration
 }
 
 // liveTransfer is a transfer this process is moving bytes for. Service.mu
@@ -202,8 +202,13 @@ type liveTransfer struct {
 	saving    *uploadSave
 	triedAt   time.Time
 	saveError error
-	// cancel stops the request streaming a download.
-	cancel context.CancelFunc
+	// cancel cuts the request streaming a download, and done is closed once
+	// that request has recorded how it ended. moved says that it has sent
+	// something, and superseded that another request for the same download
+	// takes its place.
+	cancel            context.CancelFunc
+	done              chan struct{}
+	moved, superseded bool
 }
 
 // Open opens transfers.db and settles transfers a restart interrupted.
@@ -218,7 +223,7 @@ func Open(path string, fileService *files.Service, spaces Spaces, options Option
 	service := &Service{
 		store: db, files: fileService, spaces: spaces, sessions: options.Sessions, changed: options.FilesChanged,
 		now: options.Now, logger: options.Logger, live: make(map[string]*liveTransfer),
-		saveAnswerWithin: saveAnswerWithin,
+		saveAnswerWithin: saveAnswerWithin, stalledAfter: stalledAfter,
 	}
 	if service.now == nil {
 		service.now = time.Now
@@ -440,20 +445,6 @@ func (s *Service) track(owner accounts.User, t Transfer, upload *files.PendingUp
 	return live
 }
 
-// trackIdle follows a download unless another request already sends it; one
-// download goes over one connection at a time.
-func (s *Service) trackIdle(owner accounts.User, t Transfer, cancel context.CancelFunc) (*liveTransfer, bool) {
-	live := &liveTransfer{owner: owner, transfer: t, lastActivity: s.now(), cancel: cancel}
-	live.meter.reset(s.now(), t.TransferredBytes)
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if _, busy := s.live[t.ID]; busy {
-		return nil, false
-	}
-	s.live[t.ID] = live
-	return live, true
-}
-
 // progress records bytes moved by a live transfer.
 func (s *Service) progress(live *liveTransfer, transferred int64) {
 	s.mu.Lock()
@@ -461,6 +452,7 @@ func (s *Service) progress(live *liveTransfer, transferred int64) {
 	now := s.now()
 	live.transfer.TransferredBytes = transferred
 	live.lastActivity = now
+	live.moved = true
 	live.dirty = true
 	live.meter.observe(now, transferred)
 }

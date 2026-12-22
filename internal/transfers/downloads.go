@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"mime"
 	"net/http"
 	"os"
@@ -24,6 +25,13 @@ const maxDownloadEntries = 1000
 // skippedListName lists, inside an archive, the files and folders that could
 // not be read.
 const skippedListName = "未能读取的文件.txt"
+
+// stalledAfter is how long the connection of a download must have moved
+// nothing before a request that resumes the download takes its place;
+// that request waits for it three times as long. The connection of a
+// computer that left the network looks open until a write to it times
+// out, a minute later.
+const stalledAfter = 3 * time.Second
 
 // errPartial marks a range that was sent whole but stops before the end of
 // the file, so the download is not complete yet.
@@ -70,24 +78,17 @@ func (s *Service) ServeDownload(w http.ResponseWriter, r *http.Request, owner ac
 	if r.Method != http.MethodGet {
 		return false, ErrInvalid
 	}
-	t, err := s.store.get(r.Context(), owner.ID, id)
-	if err != nil || t.Direction != Download {
-		return false, ErrNotFound
-	}
-	if t.State == StateCanceled {
-		return false, ErrState
-	}
 	ctx, cancel := context.WithCancel(r.Context())
 	defer cancel()
-	// A failed or finished download starts again when its browser resumes
-	// it or fetches it anew.
-	t.State, t.Error, t.FinishedAt = StateRunning, nil, nil
-	// A retry creates a new archive; only this attempt may report skipped files.
-	t.Skipped = 0
-	live, ok := s.trackIdle(owner, t, cancel)
-	if !ok {
-		return false, ErrState
+	live, t, err := s.trackDownload(ctx, owner, id, rangeStart(r), func() {
+		cancel()
+		// A write to a connection that takes nothing more ends now.
+		_ = http.NewResponseController(w).SetWriteDeadline(time.Now())
+	})
+	if err != nil {
+		return false, err
 	}
+	defer close(live.done)
 	s.begin(live)
 	writer := &countingWriter{ResponseWriter: w, report: func(bytes int64) { s.progress(live, bytes) }}
 	var failure error
@@ -101,6 +102,9 @@ func (s *Service) ServeDownload(w http.ResponseWriter, r *http.Request, owner ac
 	case canceled:
 		// Cancel already saved the transfer.
 		return writer.started, ErrCanceled
+	case s.yield(live):
+		// The request that took over says how the download ends.
+		return writer.started, ErrInterrupted
 	case failure == nil:
 		s.mu.Lock()
 		live.transfer.TransferredBytes = live.transfer.TotalBytes
@@ -120,6 +124,88 @@ func (s *Service) ServeDownload(w http.ResponseWriter, r *http.Request, owner ac
 		s.settle(ctx, live, StateFailed, FailureOf(failure))
 		return writer.started, failure
 	}
+}
+
+// trackDownload follows a download over this request; one download goes over
+// one connection at a time. A request that starts at or before the position
+// the present connection has reached resumes the download or fetches it
+// again, so it takes the place of that connection once it has stalled. A
+// download manager asks for a later part besides the one it is receiving,
+// and is refused.
+func (s *Service) trackDownload(ctx context.Context, owner accounts.User, id string, start int64, cut func()) (*liveTransfer, Transfer, error) {
+	deadline := time.NewTimer(3 * s.stalledAfter)
+	defer deadline.Stop()
+	for {
+		// Read again after waiting: the download may have been canceled.
+		t, err := s.store.get(ctx, owner.ID, id)
+		if err != nil {
+			return nil, Transfer{}, err
+		}
+		if t.Direction != Download {
+			return nil, Transfer{}, ErrNotFound
+		}
+		if t.State == StateCanceled {
+			return nil, Transfer{}, ErrState
+		}
+		// A failed or finished download starts again when its browser resumes
+		// it or fetches it anew.
+		t.State, t.Error, t.FinishedAt = StateRunning, nil, nil
+		// A retry creates a new archive; only this attempt may report skipped files.
+		t.Skipped = 0
+		s.mu.Lock()
+		present, busy := s.live[id]
+		if !busy {
+			live := &liveTransfer{owner: owner, transfer: t, lastActivity: s.now(), cancel: cut, done: make(chan struct{})}
+			live.meter.reset(s.now(), t.TransferredBytes)
+			s.live[id] = live
+			s.mu.Unlock()
+			return live, t, nil
+		}
+		if start > present.transfer.TransferredBytes {
+			s.mu.Unlock()
+			return nil, Transfer{}, ErrState
+		}
+		// One that has sent nothing yet still finds out what to send.
+		if present.moved && s.now().Sub(present.lastActivity) >= s.stalledAfter {
+			present.superseded = true
+			present.cancel()
+		}
+		s.mu.Unlock()
+		select {
+		case <-present.done:
+		case <-time.After(s.stalledAfter / 10):
+		case <-deadline.C:
+			return nil, Transfer{}, ErrState
+		case <-ctx.Done():
+			return nil, Transfer{}, ErrInterrupted
+		}
+	}
+}
+
+// yield stops following a download that another request takes over.
+func (s *Service) yield(live *liveTransfer) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if live.superseded {
+		delete(s.live, live.transfer.ID)
+	}
+	return live.superseded
+}
+
+// rangeStart is where the content a request asks for starts. A range that
+// http.ServeContent does not serve as one part from a given byte counts as
+// beyond any position.
+func rangeStart(r *http.Request) int64 {
+	header := r.Header.Get("Range")
+	if header == "" {
+		return 0
+	}
+	first, _, found := strings.Cut(strings.TrimPrefix(header, "bytes="), "-")
+	start, err := strconv.ParseInt(strings.TrimSpace(first), 10, 64)
+	if err != nil || !found || strings.Contains(header, ",") {
+		return math.MaxInt64
+	}
+	return start
 }
 
 func (s *Service) serveFile(ctx context.Context, w *countingWriter, r *http.Request, owner accounts.User, live *liveTransfer, t Transfer) error {
