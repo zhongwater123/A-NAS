@@ -155,10 +155,11 @@ function TimelineLibrary(props: Props) {
       const read = previous?.state === "retry" ? previous : newMonthRead();
       read.state = "loading";
       visit.reads.set(month, read);
-      if (retry)
+      // A month that failed before a refresh starts over without a retry.
+      if (retry || !previous)
         setLoaded((value) => {
           const state = value.get(month);
-          return state?.progress
+          return state?.progress && state.progress.state !== "loading"
             ? new Map(value).set(month, { ...state, progress: { ...state.progress, state: "loading" } })
             : value;
         });
@@ -222,6 +223,10 @@ function TimelineLibrary(props: Props) {
         const keep = [...loadedRef.current.entries()]
           .filter(([month, state]) => !state.progress && state.assets && available.has(month))
           .map(([month]) => month);
+        // Months not loaded yet need not wait for the loaded ones.
+        visit.complete = new Set(keep);
+        visit.available = available;
+        for (const month of inView.current) ensure(month);
         const reloaded = await Promise.all(
           keep.map(async (month) => {
             try {
@@ -234,11 +239,22 @@ function TimelineLibrary(props: Props) {
           }),
         );
         if (!currentVisit(visit)) return;
-        visit.available = available;
-        visit.complete = new Set(keep);
+        const complete = new Set(visit.complete);
+        const reads = new Map([...visit.reads].map(([month, read]) => [month, { ...read }]));
         setFailedIndex(undefined);
         setMonths(nextMonths);
-        setLoaded(new Map(reloaded));
+        setLoaded((value) => {
+          // Keep what this visit read meanwhile, not an earlier visit's prefix.
+          const next = new Map<string, MonthState>();
+          for (const [month, state] of value) {
+            const read = reads.get(month);
+            if (complete.has(month) || read?.published) next.set(month, state);
+            else if (read && read.state !== "loading" && state.progress)
+              next.set(month, { progress: { state: read.state, message: state.progress.message } });
+          }
+          for (const [month, state] of reloaded) next.set(month, state);
+          return next;
+        });
         setThumbnailRevision((version) => version + 1);
         onReloaded();
         for (const month of inView.current) ensure(month);
@@ -254,15 +270,18 @@ function TimelineLibrary(props: Props) {
         }
         // A failed refresh can't resume a cold chain that it already aborted.
         // Keep confirmed older rows, but ask explicitly before starting it over.
+        // Months this visit is reading itself go on.
+        const reading = new Set(visit.reads.keys());
         visit.available = new Set(months.map((item) => item.month));
         for (const [month, state] of loadedRef.current) {
+          if (reading.has(month)) continue;
           if (state.progress) visit.reads.set(month, newMonthRead("restart"));
           else if (state.assets) visit.complete.add(month);
         }
         setLoaded((value) => {
           let retained: Map<string, MonthState> | undefined;
           for (const [month, state] of value) {
-            if (state.progress)
+            if (state.progress && !reading.has(month))
               (retained ??= new Map(value)).set(month, { ...state, progress: { ...state.progress, state: "restart" } });
           }
           return retained ?? value;

@@ -411,3 +411,94 @@ it("does not report a malformed first timeline page as a genuine empty month", a
   expect(await screen.findByRole("button", { name: name(0) })).toBeInTheDocument();
   expect(reads).toBe(2);
 });
+
+it.each([false, true])(
+  "loads a month scrolled to during a refresh before the loaded ones are read again (refresh fails %s)",
+  async (fails) => {
+    const held = deferred();
+    // Months between the first and the last keep the last out of reach at the top.
+    const between = Array.from({ length: 24 }, (_, n) => `${2024 - Math.floor(n / 12)}-${12 - (n % 12)}`).map((label) =>
+      label.replace(/-(\d)$/, "-0$1"),
+    );
+    const last = "2022-07";
+    const inLast = asset("photo:last", { takenAt: new Date(2022, 6, 19, 12).toISOString() });
+    const requests: string[] = [];
+    const readsOf = (wanted: string) => requests.filter((requested) => requested === wanted).length;
+    serve(
+      () => [month, ...between, last].map((item) => ({ month: item, photos: 300, videos: 0 })),
+      async (query) => {
+        const requested = query.get("month") ?? "";
+        requests.push(requested);
+        if (requested === last) return HttpResponse.json({ items: [inLast] });
+        if (requested !== month) return HttpResponse.json({ items: [] });
+        if (readsOf(month) === 1) return HttpResponse.json({ items: pages.slice(0, 300) });
+        await held.promise;
+        return fails
+          ? HttpResponse.json(apiError("photos_unavailable"), { status: 503 })
+          : HttpResponse.json({ items: pages.slice(1, 300) });
+      },
+    );
+    const props = options();
+    const shown = () => vi.mocked(props.onAssets).mock.lastCall?.[0].map((item) => item.id) ?? [];
+    const view = render(<Timeline {...props} />);
+    try {
+      expect(await screen.findByRole("button", { name: name(0) })).toBeInTheDocument();
+      view.rerender(<Timeline {...props} refreshKey={1} />);
+      await waitFor(() => expect(readsOf(month)).toBe(2));
+      expect(readsOf(last)).toBe(0);
+
+      const scroller = view.container.querySelector<HTMLElement>("." + styles.phScroll)!;
+      scroller.scrollTop = 1_000_000;
+      fireEvent.scroll(scroller);
+      await waitFor(() => expect(shown()).toContain(inLast.id));
+      expect(shown()).toContain(photo(0).id);
+      expect(props.onReloaded).toHaveBeenCalledTimes(1);
+
+      held.resolve();
+      if (fails) await waitFor(() => expect(props.onError).toHaveBeenCalledOnce());
+      else await waitFor(() => expect(shown()).not.toContain(photo(0).id));
+      expect(props.onReloaded).toHaveBeenCalledTimes(fails ? 1 : 2);
+      expect(shown()).toEqual(expect.arrayContaining([photo(1).id, inLast.id]));
+      expect(readsOf(last)).toBe(1);
+    } finally {
+      held.resolve();
+    }
+  },
+);
+
+it("starts a month that had failed over as soon as a refresh begins", async () => {
+  const held = deferred();
+  const march = "2025-03";
+  let mayReads = 0;
+  let marchReads = 0;
+  const inMarch = asset("photo:march", { takenAt: new Date(year, 2, 9, 12).toISOString() });
+  serve(
+    () => [
+      { month, photos: 1, videos: 0 },
+      { month: march, photos: 1, videos: 0 },
+    ],
+    async (query) => {
+      if (query.get("month") === march)
+        return ++marchReads === 1
+          ? HttpResponse.json(apiError("photos_unavailable"), { status: 503 })
+          : HttpResponse.json({ items: [inMarch] });
+      if (++mayReads > 1) await held.promise;
+      return HttpResponse.json({ items: [photo(0)] });
+    },
+  );
+  const props = options();
+  const view = render(<Timeline {...props} />);
+  try {
+    expect(await screen.findByRole("alert")).toHaveTextContent("照片没能载入");
+    view.rerender(<Timeline {...props} refreshKey={1} />);
+    expect(await screen.findByRole("button", { name: "查看 " + inMarch.name })).toBeInTheDocument();
+    expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+    expect(props.onReloaded).toHaveBeenCalledTimes(1);
+    held.resolve();
+    await waitFor(() => expect(props.onReloaded).toHaveBeenCalledTimes(2));
+    expect(screen.getByRole("button", { name: "查看 " + inMarch.name })).toBeInTheDocument();
+    expect(marchReads).toBe(2);
+  } finally {
+    held.resolve();
+  }
+});
