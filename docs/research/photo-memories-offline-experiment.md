@@ -12,7 +12,7 @@
 - 把“今天”拨到一年里的每一天跑全流程，才发现同一批照片一年内会被推两次（约 35% 的那年今日）。加了跨天去重后为 0。
 - 标题要先描述照片再写，关系词和时段词只能来自照片描述。新抽 90 个故事 87 个属实，单侧 95% 下限 0.919。
 - 团队图库的主人评审，按严格口径（点了“对”却指出了具体问题的也算错）第一轮是 78/106，下限 0.660，没过 0.80。按错误类型改了几轮，截至 2026-12-09：两个图库的主人复看了，48/50 对；其余 5 个图库沿用旧答案推算，32/35；合计 80/85 只是估算，正式验收还没做。分子分母、答案来源和下限算法以[主人评审明细](photo-memories-owner-review-2026-12.md#修正后的估算)为准。
-- 每天不含模型的一遍，开发机上 4.7 万张约 4 秒、173 MiB。实验 NAS 上的实测（载入模型后剩多少内存）还没做，测量方法要另定（见“阶段 7”）。
+- 每天不含模型的一遍，开发机上 4.7 万张约 4 秒、173 MiB。合成图库 10 万张每天 39 秒、634 MiB。实验 NAS 上还没实测，量法用合成图库，不拷任何评测数据（见“阶段 7”）。
 - 卡点在标题：剩下的错多出在看图模型认错东西，规则核对发现不了。下一步改成先定一条主线，再写一句标题。
 
 ## 方法：怎么选型
@@ -105,7 +105,7 @@
 | 4 整条流程 | 加了跨天去重和出游后，一年里不再重复推送 | 那年今日重复 35% → 0；每人每年中位 69 个故事 | 完成 |
 | 5 生成 | 先描述照片再写；关系词、时段词只能来自照片描述 | 87/90 属实（下限 0.919） | 完成；团队图库上继续改 |
 | 6 人工评价 | 团队图库主人评审已做一轮并按错误类型改了几轮 | 第一轮 78/106；12-09 主人复看 48/50、推算 32/35（[明细](photo-memories-owner-review-2026-12.md#修正后的估算)） | 收尾中，正式验收未做 |
-| 7 开销 | 开发机上远低于门槛；实验 NAS 上没测，测量方法要另定 | 4.7 万张单线程 3.9 秒、173 MiB；模型部分每天约 4 分钟 | 真机未测 |
+| 7 开销 | 开发机上远低于门槛；实验 NAS 上用合成图库量，还没跑 | 4.7 万张单线程 3.9 秒、173 MiB；模型部分每天约 4 分钟 | 真机未测 |
 
 ### 阶段 3：选片（CUFED 镜像）
 
@@ -201,7 +201,17 @@ Qwen3.5-4B 美学打分器是同事训练的发行包 `qwen35-4b-aesthetic-score
 - 每天只读存好的分数和当天几百张候选的向量，和“每天让向量库对全库重算”结果一样，快几十倍。
 - 模型部分（开发机插电、6 线程）：单张照片描述中位 13.7 秒，写一个故事中位 33.9 秒；一个故事约 1.3 分钟，每天最多 3 个约 4 分钟。模型服务的匿名内存约 2.94 GB，和文字识别在实验 NAS 上测的 3.5 GiB 同量级。
 - 开发机是笔记本处理器，这些数只看量级。
-- 实验 NAS 上的实测还没做，现在也没有可直接执行的做法。原来准备的测量包要把评测照片和向量缓存拷到 NAS，违反 [`ai/AGENTS.md`](../../ai/AGENTS.md)“数据集与缓存只在开发机，不进仓库、NAS 或发行包”，已连同打包和测量脚本一起删掉，不要再用。新做法要满足这条规则，例如在 NAS 上只用随机生成的向量和拍摄时间跑同一遍；每秒记录可用内存的方式可以参考文字识别的 [`ocr_nas_bench.sh`](../../ai/eval/ocr_nas_bench.sh)。做法定下来之前，闸门 ③ 只有开发机代测。
+- 原来准备的测量包要把评测照片和向量缓存拷到 NAS，违反 [`ai/AGENTS.md`](../../ai/AGENTS.md)“数据集与缓存只在开发机，不进仓库、NAS 或发行包”，已连同打包和测量脚本一起删掉，不要再用。
+- 现在的量法用合成图库：[`memories_synth.py`](../../ai/eval/memories_synth.py) 按随机种子生成手机图库的形状（按场次拍摄、连拍、出游、人脸、768 维向量），不含任何真实照片、向量或地点；`memories_cost --synthetic N... --adopted` 用 E2 那一版规则量每天这一遍。在实验 NAS 上用 [`memories_nas_cost.sh`](../../ai/eval/memories_nas_cost.sh)：只拷代码，用发行版自带的 Python，跑在单独的 user scope 里，每秒记一次可用内存，低于 700 MiB 就停（做法照文字识别的 [`ocr_nas_bench.sh`](../../ai/eval/ocr_nas_bench.sh)）。
+- 开发机上的合成图库（2026-12-11，容器限制在 8 个逻辑核，和实验 NAS 的 i3-12100 一样）：
+
+| 合成图库 | 每天 CPU 时间 | 峰值内存 |
+| --- | --- | --- |
+| 1 万张 | 2.4 秒 | 100 MiB |
+| 3 万张 | 8.6 秒 | 218 MiB |
+| 10 万张 | 39 秒 | 634 MiB |
+
+实验 NAS 上还没跑：要先有 NAS 的开发账号。“载入模型后还剩 1 GiB 内存”那一半也要在 NAS 上量。
 
 ## 三道端到端闸门
 
@@ -209,7 +219,7 @@ Qwen3.5-4B 美学打分器是同事训练的发行包 `qwen35-4b-aesthetic-score
 | --- | --- | --- | --- |
 | ① 隐私 | 团队图库上把“今天”拨到一年里的每一天跑全流程，自动检查隐藏人物、回收站、证件票据、截图、敏感画面、跨图库，以及标题里的隐藏人名 | 零违反，有一例就不过 | 2026-12-11 通过：团队图库 10 个图库各模拟一年，用 E2 那一版的全部规则，经过六个展示面（App、推送、墨水屏、桌宠、短片、年度回顾），违反 0。隐藏人物、回收站、移出回忆、抽屉、隐藏故事、不看某类按固定散列点注入；另有一道不经过闸门的核对：不跨图库、不出 S3 截图文档和 S7 拦下的照片。没测到的：团队图库没有导出人物命名，标题里的隐藏人名和真实的隐藏人物标记要等能导出人物数据再测（[`memories_controls.py`](../../ai/eval/memories_controls.py)） |
 | ② 推得对 | 只让图库主人评自己的故事；“对 / 有错”（有错要勾原因）和喜欢程度 1–5 分开问；点了“对”却指出具体问题的算错 | 单侧 95% Wilson 下限 ≥ 0.80，只算主人对实际展示版本的答案；喜欢程度只报告 | 第一轮 78/106，下限 0.660，没过；之后的数大多是推算，正式验收还没做（截至 2026-12-09 见“结论”，明细见[主人评审](photo-memories-owner-review-2026-12.md#修正后的估算)） |
-| ③ NAS 开销 | 实验 NAS 上量每天一遍的耗时和内存，载入模型后的剩余内存 | 载入模型后余 1 GiB；不含模型 ≤ 5 分钟 | 开发机代测远低于门槛；真机没量，测量方法待定（见“阶段 7”） |
+| ③ NAS 开销 | 实验 NAS 上量每天一遍的耗时和内存，载入模型后的剩余内存 | 载入模型后余 1 GiB；不含模型 ≤ 5 分钟 | 开发机代测远低于门槛（合成图库 10 万张每天 39 秒、634 MiB）；真机没量，量法见“阶段 7” |
 
 ## 团队图库评审
 
@@ -240,7 +250,7 @@ Qwen3.5-4B 美学打分器是同事训练的发行包 `qwen35-4b-aesthetic-score
 
 1. 标题改成“先定主线，再写一句话”（进行中）：先从照片描述里归纳一条主线，再围绕它写标题，少写店名、地标这类模型拿不准的细节。验收看属实个数和退回模板的个数。
 2. 照片或标题和主人答过的版本不同的故事请主人复看，再出最终数，主人答案和推算分开列（步骤见[主人评审明细](photo-memories-owner-review-2026-12.md#修正后的估算)）。
-3. 定一个不把评测数据和缓存拷到 NAS 的测量方法（见“阶段 7”），在实验 NAS 上实测每天的耗时和载入模型后的剩余内存，完成闸门 ③。
+3. 有了实验 NAS 的开发账号后，用 `memories_nas_cost.sh` 在 NAS 上量每天的耗时，再量载入模型后的剩余内存，完成闸门 ③（见“阶段 7”）。
 4. 之后：那年今日支持多个年份，并加每周、每月、每季度的回顾，补上一年里中位数 309 天的空白；用不标版本的对比评审决定出游识别换不换新版；确认推送的默认设置（时段、每周几条、公共屏不出人脸）。
 
 ## 限制
@@ -272,5 +282,5 @@ Qwen3.5-4B 美学打分器是同事训练的发行包 `qwen35-4b-aesthetic-score
   - 选片与美学：[`memories_cufed.py`](../../ai/eval/memories_cufed.py)、[`memories_aesthetic.py`](../../ai/eval/memories_aesthetic.py)、[`memories_iqa.py`](../../ai/eval/memories_iqa.py)、[`importance_head.py`](../../ai/eval/importance_head.py)
   - 切分：[`memories_boundaries.py`](../../ai/eval/memories_boundaries.py)
   - 生成与评审：[`memories_titles.py`](../../ai/eval/memories_titles.py)、[`memories_generate.py`](../../ai/eval/memories_generate.py)、[`memories_judge.py`](../../ai/eval/memories_judge.py)、[`memories_review.py`](../../ai/eval/memories_review.py)
-  - 开销：[`memories_cost.py`](../../ai/eval/memories_cost.py)、[`memories_vector_paths.py`](../../ai/eval/memories_vector_paths.py)（实验 NAS 上的测量包和脚本已删掉，原因和后续做法见“阶段 7”）
+  - 开销：[`memories_cost.py`](../../ai/eval/memories_cost.py)、[`memories_vector_paths.py`](../../ai/eval/memories_vector_paths.py)、[`memories_synth.py`](../../ai/eval/memories_synth.py)（合成图库）、[`memories_nas_cost.sh`](../../ai/eval/memories_nas_cost.sh)（实验 NAS 上的量法，见“阶段 7”）
 - 测试：[`ai/tests/test_memories_pipeline.py`](../../ai/tests/test_memories_pipeline.py)、[`test_memories_select.py`](../../ai/tests/test_memories_select.py)、[`test_memories_signals.py`](../../ai/tests/test_memories_signals.py)、[`test_memories_trips.py`](../../ai/tests/test_memories_trips.py)、[`test_memories_titles.py`](../../ai/tests/test_memories_titles.py)、[`test_memories_review.py`](../../ai/tests/test_memories_review.py)、[`test_memories_controls.py`](../../ai/tests/test_memories_controls.py)
