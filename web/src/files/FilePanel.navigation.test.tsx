@@ -22,9 +22,9 @@ import { apiError, http, server } from "../test/server";
 import type { TransferLocation } from "../transfers/api";
 import { transferStore } from "../transfers/store";
 import { TrashPanel } from "../trash/TrashPanel";
-import * as fileAPI from "./api";
 import { announceRestored } from "./changes";
 import { FilePanel } from "./FilePanel";
+import * as fileAPI from "./mutationReceipts";
 
 const space = { id: "space:shared", kind: "shared" as const, name: "Shared", createdAt: "2026-10-26T00:00:00Z" };
 const file = entry("A.bin", { id: "file:a", spaceId: space.id, sizeBytes: 1, modifiedAt: "2026-10-26T00:00:00Z" });
@@ -1627,4 +1627,56 @@ it("returns to an existing space when the person leaves a receipt target whose s
   expect(await screen.findByRole("row", { name: /A.bin/ })).toBeVisible();
   expect(reads).toEqual([space.id]);
   expect(screen.queryByRole("alert")).toBeNull();
+});
+
+describe("the focus of the list", () => {
+  it("stays in the list when a reload or an opened folder removes the focused row", async () => {
+    serve({ spaces: [space], entries: [directory, { ...file, parentId: directory.id }] });
+    const user = userEvent.setup();
+    renderFiles();
+    const row = await screen.findByRole("row", { name: /^B/ });
+    const list = row.parentElement!.parentElement!;
+    await user.click(row);
+    expect(row).toHaveFocus();
+    fireEvent.click(screen.getByRole("button", { name: "刷新文件列表" }));
+    await waitFor(() => expect(row).not.toBeInTheDocument());
+    expect(list).toHaveFocus();
+    await user.dblClick(await screen.findByRole("row", { name: /^B/ }));
+    const inside = await screen.findByRole("row", { name: /A\.bin/ });
+    expect(list).toHaveFocus();
+    await user.keyboard("{Control>}a{/Control}");
+    expect(inside).toHaveAttribute("aria-selected", "true");
+  });
+
+  it("returns to the list when the window closes the menu by itself", async () => {
+    serve({ spaces: [space], entries: [file] });
+    renderFiles();
+    const row = await screen.findByRole("row", { name: /A\.bin/ });
+    fireEvent.contextMenu(row);
+    (await screen.findByRole("menu")).focus();
+    fireEvent(window, new Event("resize"));
+    await waitFor(() => expect(screen.queryByRole("menu")).toBeNull());
+    await waitFor(() => expect(row.parentElement!.parentElement!).toHaveFocus());
+  });
+});
+
+it("says a refused folder was not created after leaving its place", async () => {
+  serve({ spaces: [space], entries: [directory] });
+  const { promise: held, resolve: answer } = deferred();
+  server.use(
+    http.post("/api/v1/spaces/{spaceId}/directories", async ({ response }) => {
+      await held;
+      return response(409).json(apiError("name_conflict"));
+    }),
+  );
+  const user = userEvent.setup();
+  renderFiles();
+  await screen.findByRole("row", { name: /^B/ });
+  await user.click(screen.getByRole("button", { name: /^新建$/ }));
+  await user.type(screen.getByRole("textbox", { name: "新文件夹名称" }), "归档{Enter}");
+  await user.dblClick(screen.getByRole("row", { name: /^B/ }));
+  await waitFor(() => expect(screen.queryByRole("row", { name: /^B/ })).toBeNull());
+  answer();
+  expect(await screen.findByText(/归档”未创建：/)).toBeVisible();
+  expect(screen.queryByText(/创建结果未确认/)).toBeNull();
 });

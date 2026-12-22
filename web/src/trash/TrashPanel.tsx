@@ -14,6 +14,7 @@ import {
   useState,
 } from "react";
 
+import { accessLost, forgetWhen } from "../api/access";
 import { APIError, watchSession } from "../api/client";
 import { errorText } from "../api/errorMessages";
 import type { RestoredEntry, Space, TrashItem } from "../api.generated";
@@ -62,7 +63,6 @@ import { Checkbox, TrashRow } from "./TrashRow";
 import styles from "./trash.module.css";
 
 const isCode = (caught: unknown, code: string) => caught instanceof APIError && caught.code === code;
-const refusedList = (error: unknown) => error instanceof APIError && [401, 403, 404].includes(error.status);
 const sameVersion = (a: BinItem, b: BinItem) => a.id === b.id && a.kind === b.kind && a.deletedAt === b.deletedAt;
 const split = (items: BinItem[]) => [
   items.filter((item) => item.kind !== "page"),
@@ -123,6 +123,8 @@ function AccountTrashPanel({
   const [client] = useState(
     () =>
       new QueryClient({
+        // Refused rows must not come back with a later failure of another kind.
+        queryCache: forgetWhen(accessLost),
         defaultOptions: { queries: { retry: false, gcTime: 0, refetchOnWindowFocus: false, networkMode: "always" } },
       }),
   );
@@ -170,17 +172,17 @@ function AccountTrashPanel({
       clearTimeout(timer);
     };
   }, [client, isCurrent, userId]);
-  const pageAccessLost = refusedList(pages.error);
-  const fileRows = refusedList(files.error) ? undefined : files.data;
+  const pageAccessLost = accessLost(pages.error);
+  const fileRows = accessLost(files.error) ? undefined : files.data;
   const pageRows = workspace && !pageAccessLost ? pages.data : undefined;
   const items = useMemo(
     () => (fileRows || pageRows ? [...(fileRows ?? []), ...(pageRows ?? [])] : undefined),
     [fileRows, pageRows],
   );
-  const spaces = refusedList(spacesRead.error) ? undefined : spacesRead.data;
+  const spaces = accessLost(spacesRead.error) ? undefined : spacesRead.data;
   // Where a finished restore went can still be opened after a transient
   // failure; a refused refresh no longer authorizes it.
-  const denied = refusedList(files.error);
+  const denied = accessLost(files.error);
   const navigableSpaces = useMemo(
     () => (denied ? [] : (spaces ?? []).filter((space) => !space.viewing)),
     [denied, spaces],
@@ -246,7 +248,7 @@ function AccountTrashPanel({
     state?.status === "success" && (rereading || state.fetchStatus === "idle") && !state.isInvalidated;
   const present = (item: BinItem) => {
     const state = sourceOf(item);
-    if ((item.kind === "page" && !workspace) || refusedList(state?.error)) return false;
+    if ((item.kind === "page" && !workspace) || accessLost(state?.error)) return false;
     return !sourceReady(state) || state.data?.some((listedItem) => sameVersion(item, listedItem));
   };
   const targetsVerified = (targets: BinItem[], rereading = false) => {
@@ -347,7 +349,7 @@ function AccountTrashPanel({
       await client.cancelQueries(filter);
       if (!isCurrent()) return;
       // Writing the data clears the error, which would show refused rows again.
-      if (!refusedList(state?.error))
+      if (!accessLost(state?.error))
         client.setQueryData<BinItem[]>(queryKey, (current) =>
           current?.filter((item) => removed.get(item.id) !== item.deletedAt),
         );
@@ -571,7 +573,7 @@ function AccountTrashPanel({
     if (!isCurrent()) return;
     const refusal = client.getQueryState(filesKey)?.error;
     for (const item of waiting) {
-      if (refusedList(refusal)) outcome.failed.push(messageOf(refusal, item));
+      if (accessLost(refusal)) outcome.failed.push(messageOf(refusal, item));
       else (present(item) ? outcome.skipped : outcome.gone).push(item);
     }
     finishBatch(outcome);

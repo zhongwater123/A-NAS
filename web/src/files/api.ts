@@ -1,5 +1,4 @@
 import { APIError, call, client } from "../api/client";
-import type { FileEntry } from "../api.generated";
 import { compareEntries } from "../lib/fileNames";
 
 export const listSpaces = async (signal?: AbortSignal) => (await call(client.GET("/api/v1/spaces", { signal }))).items;
@@ -15,14 +14,6 @@ export const createDirectory = (spaceId: string, parentId: string, name: string)
   call(
     client.POST("/api/v1/spaces/{spaceId}/directories", { params: { path: { spaceId } }, body: { parentId, name } }),
   );
-// Keep write validation out of the chunks that only browse folders.
-export const moveFile = async (source: FileEntry, parentId: string, name: string, spaceId?: string) =>
-  (await import("./mutationReceipts")).moveFile(source, parentId, name, spaceId);
-export const copyFile = async (source: FileEntry, parentId: string, name: string, spaceId?: string) =>
-  (await import("./mutationReceipts")).copyFile(source, parentId, name, spaceId);
-export const deleteFile = async (source: FileEntry, originalPath: string) =>
-  (await import("./mutationReceipts")).deleteFile(source, originalPath);
-
 export const unconfirmedFileReceipt = (caught: unknown) =>
   caught instanceof APIError &&
   caught.status >= 200 &&

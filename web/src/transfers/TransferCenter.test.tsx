@@ -139,6 +139,53 @@ describe("传输中心", () => {
     }
   });
 
+  it("offers a record again when the check finds it still there", async () => {
+    const row = transfer({ id: "kept", name: "仍在.txt" });
+    listed = [row];
+    let deletes = 0;
+    server.use(
+      http.delete("/api/v1/transfers/{transferId}", ({ response }) => {
+        if (++deletes === 1) return response.untyped(HttpResponse.json(apiError("unavailable"), { status: 503 }));
+        listed = [];
+        return response(204).empty();
+      }),
+      http.get("/api/v1/transfers/{transferId}", ({ response }) => response(200).json(row)),
+    );
+    transferStore.attach("user:alice");
+    open();
+    const user = userEvent.setup();
+    await user.click(await screen.findByRole("button", { name: /传输记录/ }));
+    await screen.findByText(row.name);
+    await user.click(screen.getByRole("button", { name: "从列表移除" }));
+    expect(screen.getByRole("button", { name: "清除记录" })).toBeDisabled();
+    await user.click(await screen.findByRole("button", { name: /核对单条清除结果/ }));
+    expect(await screen.findByText("“仍在.txt”的记录仍在，可以再次移除。")).toBeVisible();
+    expect(screen.getByRole("button", { name: "清除记录" })).toBeEnabled();
+    expect(deletes).toBe(1);
+    await user.click(screen.getByRole("button", { name: "从列表移除" }));
+    await waitFor(() => expect(screen.queryByText(row.name, { exact: true })).not.toBeInTheDocument());
+    expect(deletes).toBe(2);
+  });
+
+  it("takes a record the NAS no longer has as removed", async () => {
+    const row = transfer({ id: "gone", name: "已不在.txt" });
+    listed = [row];
+    server.use(
+      http.delete("/api/v1/transfers/{transferId}", ({ response }) => {
+        listed = [];
+        return response.untyped(HttpResponse.json(apiError("not_found"), { status: 404 }));
+      }),
+    );
+    transferStore.attach("user:alice");
+    open();
+    const user = userEvent.setup();
+    await user.click(await screen.findByRole("button", { name: /传输记录/ }));
+    await screen.findByText(row.name);
+    await user.click(screen.getByRole("button", { name: "从列表移除" }));
+    await waitFor(() => expect(screen.queryByText(row.name)).not.toBeInTheDocument());
+    expect(screen.queryByRole("button", { name: /核对单条清除结果/ })).toBeNull();
+  });
+
   it("allows a second completed row to be cleared while the first reply is pending", async () => {
     const first = transfer({ id: "download-first", name: "第一条.txt" });
     const second = transfer({ id: "download-second", name: "第二条.txt" });
@@ -280,6 +327,8 @@ describe("传输中心", () => {
           if (committed) expect(screen.queryByText("NAS 已完成.txt")).not.toBeInTheDocument();
           else expect(screen.getByText("NAS 已完成.txt")).toBeVisible();
           expect(screen.getByText("本地已完成.txt")).toBeVisible();
+          await user.click(screen.getByRole("button", { name: "关闭提示" }));
+          expect(screen.queryByText(/无法确认清除记录的结果/)).toBeNull();
         }
         expect(deletes).toBe(1);
         await user.click(screen.getByRole("button", { name: /正在传输/ }));

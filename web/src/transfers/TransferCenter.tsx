@@ -61,20 +61,23 @@ import {
 } from "./model";
 import notices from "./notices.module.css";
 import {
+  abandon,
   cancelServer,
   checkDismissal,
   checkServerCancel,
   clearFinished,
   dismiss,
+  dismissHistoryClear,
   dismissServerCancelUnavailable,
   historyClearBlock,
   historyClearHeld,
+  reattach,
+  resumableUploads,
 } from "./records";
 import {
   type ConflictChoice,
   type Hold,
   hasFailedReceipt,
-  resumableUploads,
   sendingEmptyFile,
   transferStore,
   unknownOutcome,
@@ -241,15 +244,16 @@ export function TransferCenter({
                     ? "正在清除…"
                     : attempt.state === "checking"
                       ? "正在核对…"
-                      : attempt.state === "observed"
-                        ? "记录仍在，清除结果未确认。"
-                        : "清除结果未确认。"}
+                      : "清除结果未确认。"}
                 </span>
-                {(attempt.state === "unknown" || attempt.state === "observed") && (
+                {attempt.state === "unknown" && (
                   <button
                     type="button"
                     aria-label={`核对单条清除结果：${attempt.name}`}
-                    onClick={() => void checkDismissal(transferStore, attempt.id)}
+                    onClick={async () => {
+                      if (await checkDismissal(transferStore, attempt.id))
+                        setNotice(`“${attempt.name}”的记录仍在，可以再次移除。`);
+                    }}
                   >
                     核对单条清除结果
                   </button>
@@ -257,7 +261,10 @@ export function TransferCenter({
               </div>
             ))}
           {view === "history" && snapshot.historyClear === "unknown" && (
-            <p role="status">无法确认清除记录的结果。已尝试刷新记录，没有重发清除请求。</p>
+            <Notice
+              text="无法确认清除记录的结果。已尝试刷新记录，没有重发清除请求。"
+              onClose={() => dismissHistoryClear(transferStore)}
+            />
           )}
           {view === "history" && snapshot.historyClear === "confirmed_stale" && (
             <p role="status">清除已确认，暂时无法刷新传输记录。</p>
@@ -267,22 +274,10 @@ export function TransferCenter({
             <LeftBehind offers={leftBehind} onResult={setNotice} />
           )}
           {(notice || snapshot.serverCancelUnavailable) && (
-            <div className={`${styles.tcBanner} ${styles.info}`} role="status">
-              <span className={styles.tcBannerIcon}>
-                <Info />
-              </span>
-              <div>
-                <span>{notice || "当前查不到这条记录，无法确认是否取消"}</span>
-              </div>
-              <button
-                type="button"
-                className={styles.tcIconButton}
-                aria-label="关闭提示"
-                onClick={() => (notice ? setNotice("") : dismissServerCancelUnavailable(transferStore))}
-              >
-                <X />
-              </button>
-            </div>
+            <Notice
+              text={notice || "当前查不到这条记录，无法确认是否取消"}
+              onClose={() => (notice ? setNotice("") : dismissServerCancelUnavailable(transferStore))}
+            />
           )}
           {view === "history" && history.length > 0 && (
             <div className={styles.tcFilters} role="radiogroup" aria-label="筛选传输记录">
@@ -502,7 +497,12 @@ function LeftBehind({ offers, onResult }: { offers: Transfer[]; onResult: (messa
       <button
         type="button"
         className={`${styles.tcButton} ${notices.tcButton}`}
-        onClick={() => transferStore.abandon(offers.map((item) => item.id))}
+        onClick={() =>
+          abandon(
+            transferStore,
+            offers.map((item) => item.id),
+          )
+        }
       >
         全部放弃
       </button>
@@ -518,7 +518,7 @@ function LeftBehind({ offers, onResult }: { offers: Transfer[]; onResult: (messa
           const files = Array.from(event.target.files ?? []);
           event.target.value = "";
           if (!files.length) return;
-          const { matched, ambiguous, unmatched } = transferStore.reattach(files, opened.current);
+          const { matched, ambiguous, unmatched } = reattach(transferStore, files, opened.current);
           const notes: string[] = [];
           if (matched) notes.push(`已继续 ${matched} 个上传。`);
           if (ambiguous) notes.push(`${ambiguous} 个文件无法与中断的上传一一对应，未继续，已有进度仍保留。`);
@@ -803,6 +803,22 @@ function RowDetail({ item }: { item: TransferItem }) {
   if (item.restarted && item.status !== "completed")
     return <span className={`${styles.warning} ${notices.warning}`}>NAS 丢失了进度，已从头开始</span>;
   return null;
+}
+
+function Notice({ text, onClose }: { text: string; onClose: () => void }) {
+  return (
+    <div className={`${styles.tcBanner} ${styles.info}`} role="status">
+      <span className={styles.tcBannerIcon}>
+        <Info />
+      </span>
+      <div>
+        <span>{text}</span>
+      </div>
+      <button type="button" className={styles.tcIconButton} aria-label="关闭提示" onClick={onClose}>
+        <X />
+      </button>
+    </div>
+  );
 }
 
 function RowActions({ item }: { item: TransferItem }) {

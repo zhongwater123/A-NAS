@@ -1,4 +1,4 @@
-import { call, client, rawBody, requireNoContent } from "../api/client";
+import { call, client, rawBody } from "../api/client";
 import { expectedStatus } from "../api/expectedStatus";
 import { requestKey } from "../api/requestKey";
 import type { components } from "../api.generated";
@@ -75,7 +75,7 @@ export async function listTrash(signal?: AbortSignal): Promise<WorkspaceTrashedP
 export const restorePage = (pageId: string) =>
   call(client.POST("/api/v1/workspace/trash/{pageId}/restore", page(pageId)));
 export const purgePage = (pageId: string) =>
-  call(requireNoContent(client.DELETE("/api/v1/workspace/trash/{pageId}", page(pageId))));
+  call(client.DELETE("/api/v1/workspace/trash/{pageId}", { ...page(pageId), middleware: [expectedStatus(204)] }));
 
 const versionPath = (pageId: string, version: number) =>
   `/api/v1/workspace/pages/${encodeURIComponent(pageId)}/versions/${version}`;

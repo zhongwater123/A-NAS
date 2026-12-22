@@ -6,8 +6,8 @@ import { describe, expect, it, vi } from "vitest";
 
 import * as productClient from "../api/client";
 import type { Space, TrashItem } from "../api.generated";
-import { deleteFile } from "../files/api";
 import { announceTrashed, onRestored } from "../files/changes";
+import { deleteFile } from "../files/mutationReceipts";
 import { deferred } from "../test/deferred";
 import { entry, filesHandlers, folder } from "../test/handlers/files";
 import { type Restore, restoredAs, trashHandlers, trashItem } from "../test/handlers/trash";
@@ -31,10 +31,7 @@ vi.stubGlobal(
 
 function trashInFiles(result: TrashItem) {
   server.use(http.delete("/api/v1/files/{fileId}", ({ response }) => response(200).json(result), { once: true }));
-  return deleteFile(
-    entry(result.name, { id: result.entryId, spaceId: result.spaceId, kind: result.kind }),
-    result.originalPath,
-  );
+  return deleteFile(entry(result.name, { id: result.entryId, spaceId: result.spaceId, kind: result.kind }));
 }
 
 const personal: Space = {
@@ -1777,6 +1774,28 @@ describe("recycle bin results while other reads run", () => {
     } finally {
       held.resolve();
     }
+  });
+
+  it("keeps refused rows hidden when a later read fails for another reason", async () => {
+    serve(all);
+    let status = 200;
+    server.use(
+      http.get("/api/v1/trash", ({ response }) =>
+        status === 200
+          ? response(200).json({ items: all })
+          : response.untyped(HttpResponse.json(apiError(status === 403 ? "forbidden" : "unavailable"), { status })),
+      ),
+    );
+    render(<Bin />);
+    await screen.findByText("旅行照片");
+    status = 403;
+    announceTrashed();
+    await waitFor(() => expect(screen.queryByText("旅行照片")).not.toBeInTheDocument());
+    const refused = screen.getByRole("alert").textContent;
+    status = 503;
+    announceTrashed();
+    await waitFor(() => expect(screen.getByRole("alert").textContent).not.toBe(refused));
+    expect(screen.queryByText("旅行照片")).not.toBeInTheDocument();
   });
 
   it("offers the restored location before the spaces have been read", async () => {

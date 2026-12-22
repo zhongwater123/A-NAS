@@ -7,8 +7,8 @@ import { entry, fileWrites, folder, ownSpace, sharedSpace } from "../test/handle
 import { trashHandlers, trashItem } from "../test/handlers/trash";
 import { apiError, http, server } from "../test/server";
 import { restoreTrash } from "../trash/api";
-import { deleteFile, moveFile } from "./api";
 import { onRestored, onTrashed } from "./changes";
+import { deleteFile, moveFile } from "./mutationReceipts";
 
 const trashed = vi.fn();
 const restored = vi.fn();
@@ -30,9 +30,9 @@ describe("what other windows hear about files", () => {
       }),
       ...fileWrites([source]).handlers,
     );
-    await expect(deleteFile(source, "")).rejects.toMatchObject({ status: 403 });
+    await expect(deleteFile(source)).rejects.toMatchObject({ status: 403 });
     expect(trashed).not.toHaveBeenCalled();
-    await deleteFile(source, "");
+    await deleteFile(source);
     expect(trashed).toHaveBeenCalledTimes(1);
     expect(restored).not.toHaveBeenCalled();
   });

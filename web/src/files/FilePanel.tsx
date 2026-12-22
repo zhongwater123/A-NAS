@@ -26,7 +26,7 @@ import { useShares } from "../shares/SharesProvider";
 import { transferStore, type UploadTarget } from "../transfers/store";
 import { useToasts } from "../ui/feedback";
 import { useWindowShown } from "../ui/useWindowShown";
-import { copyFile, createDirectory, deleteFile, moveFile, unconfirmedFileReceipt } from "./api";
+import { createDirectory, unconfirmedFileReceipt } from "./api";
 import { FileContextMenu, FileContextMenuState } from "./FileContextMenu";
 import { DeleteDialog, RenameDialog, type RenameError } from "./FileDialogs";
 import { FileDropReview } from "./FileDropReview";
@@ -58,6 +58,7 @@ import {
   spaceLabel,
   withPins,
 } from "./model";
+import { copyFile, deleteFile, moveFile } from "./mutationReceipts";
 import { useDownloadPreparation } from "./useDownloadPreparation";
 import { useDragReorder } from "./useDragReorder";
 import { useFileListing } from "./useFileListing";
@@ -689,7 +690,10 @@ export function FilePanel({
       const visible = activeVisit.current;
       if (visible === visit && form.isConnected) setError(messageOf(caught));
       else if (visible?.userID === visit.userID)
-        toast({ tone: "error", text: `“${locationName} / ${name}”的创建结果未确认：${messageOf(caught)}` });
+        toast({
+          tone: "error",
+          text: `“${locationName} / ${name}”${fileWriteRefused(caught) ? "未创建" : "的创建结果未确认"}：${messageOf(caught)}`,
+        });
     } finally {
       setActivity("");
     }
@@ -912,12 +916,11 @@ export function FilePanel({
   const removeEntry = async () => {
     if (!pendingDelete?.length || !canRemove || retired) return;
     const location = { spaceID: pendingDelete[0].spaceId, parentID: pendingDelete[0].parentId ?? "" };
-    const originalPath = trail.map((folder) => folder.name).join("/");
     let confirmed = 0;
     setActivity(`正在移动 ${pendingDelete.length} 个项目…`);
     try {
       for (const entry of pendingDelete) {
-        await deleteFile(entry, originalPath);
+        await deleteFile(entry);
         confirmed++;
       }
       setStoppedRemoval((current) =>

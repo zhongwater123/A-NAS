@@ -155,7 +155,7 @@ export interface Dismissal {
   name: string;
   local?: LocalUpload;
   server?: Transfer;
-  state: "pending" | "unknown" | "checking" | "observed";
+  state: "pending" | "unknown" | "checking";
 }
 
 const noRates: TransferRates = { upload: 0, download: 0, batches: {} };
@@ -338,7 +338,7 @@ export class TransferStore {
   private seen?: Map<string, number>;
   private rateTimer?: ReturnType<typeof setInterval>;
   private userID?: string;
-  private counter = 0;
+  counter = 0;
   private watchers = 0;
   private followUps = 0;
   // records.ts holds a clear until the NAS answers: nothing new starts then.
@@ -797,88 +797,6 @@ export class TransferStore {
       ),
     });
     this.schedule();
-  }
-
-  // reattach resumes uploads a closed or reloaded page left on the NAS: the
-  // browser may only read files the user picks again, so the picked files are
-  // matched by name, size and modification time.
-  reattach(files: File[], offered?: Transfer[]) {
-    const current = resumableUploads(this.snapshot);
-    // A poll can replace a task or remove one side of an ambiguity while
-    // the system file picker is open. Match against both sets, but only
-    // resume IDs that are still available and were originally offered.
-    const initial = new Map((offered ?? current).map((item) => [item.id, item]));
-    const available = new Set<string>();
-    for (const item of current) {
-      if (initial.has(item.id)) available.add(item.id);
-      initial.set(item.id, item);
-    }
-    // Count both sides before resuming anything. Legacy records without a
-    // modification time still compete with any file of the same name and size.
-    const key = (name: string, size: number, modified?: number) => JSON.stringify([name, size, modified || null]);
-    const groups = new Map<string, { transfer: Transfer; count: number; picked: number }>();
-    for (const transfer of initial.values()) {
-      const signature = key(transfer.name, transfer.totalBytes, transfer.lastModified);
-      const group = groups.get(signature);
-      if (group) group.count++;
-      else groups.set(signature, { transfer, count: 1, picked: 0 });
-    }
-    const picked = files.map((file) => {
-      const legacy = groups.get(key(file.name, file.size));
-      const exact = file.lastModified ? groups.get(key(file.name, file.size, file.lastModified)) : undefined;
-      if (legacy) legacy.picked++;
-      if (exact) exact.picked++;
-      return { file, group: exact ?? legacy, matches: (exact?.count ?? 0) + (legacy?.count ?? 0) };
-    });
-
-    const now = Date.now();
-    const uploads: LocalUpload[] = [];
-    const existingBatches = new Set(this.snapshot.batches.map((batch) => batch.id));
-    const batches = new Map<string, UploadBatch>();
-    let ambiguous = 0;
-    for (const { file, group, matches } of picked) {
-      if (!group) continue;
-      if (matches !== 1 || group.picked !== 1 || !available.has(group.transfer.id)) {
-        ambiguous++;
-        continue;
-      }
-      const { transfer } = group;
-      const target: UploadTarget = { ...transfer.location, parentId: transfer.location.folders.at(-1)?.id ?? "" };
-      const batch = transfer.batch || `r-${transfer.id}`;
-      if (!existingBatches.has(batch))
-        batches.set(batch, { id: batch, target, createdAt: Date.parse(transfer.createdAt) || now });
-      uploads.push({
-        key: `u${(this.counter += 1)}`,
-        batch,
-        file,
-        name: transfer.name,
-        directories: [],
-        size: file.size,
-        target,
-        conflict: "ask",
-        phase: "queued",
-        transferred: transfer.transferredBytes,
-        speed: 0,
-        transferId: transfer.id,
-        createdAt: Date.parse(transfer.createdAt) || now,
-      });
-    }
-    if (uploads.length) {
-      this.set({
-        uploads: [...this.snapshot.uploads, ...uploads],
-        batches: [...this.snapshot.batches, ...batches.values()],
-      });
-      this.schedule();
-    }
-    return { matched: uploads.length, ambiguous, unmatched: files.length - uploads.length - ambiguous };
-  }
-
-  // abandon cancels uploads a closed page left behind.
-  abandon(transferIds: string[]) {
-    for (const id of transferIds)
-      void cancelTransfer(id)
-        .then((transfer) => this.merge(transfer))
-        .catch(() => undefined);
   }
 
   // download asks the NAS to prepare a download and lets the browser fetch
@@ -1600,16 +1518,6 @@ function fetchDownload(transfer: Transfer) {
   document.body.appendChild(link);
   link.click();
   link.remove();
-}
-
-export function resumableUploads(snapshot: TransferSnapshot) {
-  const owned = new Set(snapshot.uploads.map((upload) => upload.transferId));
-  return snapshot.server.filter(
-    (transfer) =>
-      transfer.direction === "upload" &&
-      (transfer.state === "paused" || transfer.state === "interrupted") &&
-      !owned.has(transfer.id),
-  );
 }
 
 export const transferStore = new TransferStore();

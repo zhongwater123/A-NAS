@@ -84,7 +84,7 @@ import { server } from "../test/server";
 import type { Transfer } from "./api";
 import * as transferAPI from "./api";
 import { transferItems } from "./model";
-import { clearFinished, dismiss } from "./records";
+import { clearFinished, dismiss, reattach } from "./records";
 import { classifyUploadError, hasFailedReceipt, TransferStore, type UploadTarget } from "./store";
 
 const target: UploadTarget = {
@@ -904,6 +904,18 @@ describe("the upload queue", () => {
     expect(calls).toContainEqual({ path: "/api/v1/transfers/upload-a/cancel", method: "POST" });
   });
 
+  it("removes an upload that just completed although the last list still shows it running", async () => {
+    listed = [transfer({ id: "upload-a", direction: "upload", state: "running", finishedAt: undefined })];
+    store.enqueue([{ file: file("a.jpg") }], target);
+    tus.uploads[0].created("upload-a");
+    await store.refresh();
+    tus.uploads[0].options.onSuccess();
+    listed = [];
+    await dismiss(store, store.getSnapshot().uploads[0].key);
+    expect(calls).toContainEqual({ path: "/api/v1/transfers/upload-a", method: "DELETE" });
+    expect(store.getSnapshot().uploads).toEqual([]);
+  });
+
   it("matches files picked again to uploads a closed page left behind", async () => {
     const left = (id: string, name: string, size: number, lastModified: number): Transfer => ({
       id,
@@ -922,7 +934,7 @@ describe("the upload queue", () => {
     });
     listed = [left("upload-x", "x.mov", 10, 1), left("upload-y", "y.mov", 10, 2)];
     await store.refresh();
-    const result = store.reattach([file("x.mov", 10, 1), file("y.mov", 10, 99), file("z.mov", 10, 1)]);
+    const result = reattach(store, [file("x.mov", 10, 1), file("y.mov", 10, 99), file("z.mov", 10, 1)]);
     expect(result).toEqual({ matched: 1, ambiguous: 0, unmatched: 2 });
     expect(tus.uploads[0].options).toMatchObject({ uploadUrl: "/api/v1/uploads/upload-x", endpoint: null });
     expect(store.getSnapshot().uploads[0]).toMatchObject({ transferred: 4, target: { parentId: "file:photos" } });

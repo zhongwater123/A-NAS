@@ -1,5 +1,6 @@
-import { APIError, call, client, requireNoContent, watchSession } from "../api/client";
-import type { Transfer } from "./api";
+import { APIError, client, watchSession } from "../api/client";
+import { receipt } from "../api/receipt";
+import { cancelTransfer, type Transfer } from "./api";
 import {
   type Dismissal,
   hasFailedReceipt,
@@ -8,7 +9,9 @@ import {
   settledPhases,
   type TransferSnapshot,
   type TransferStore,
+  type UploadBatch,
   type UploadPhase,
+  type UploadTarget,
   unfinishedPhases,
   unknownOutcome,
 } from "./store";
@@ -20,31 +23,20 @@ import {
 
 const transfer = (transferId: string) => ({ params: { path: { transferId } } });
 
-const cancelServerTransfer = async (transferId: string, signal: AbortSignal) => {
-  const pending = client.POST("/api/v1/transfers/{transferId}/cancel", { ...transfer(transferId), signal });
-  const result = await call(pending);
-  return (await pending).response.status === 200 ? result : undefined;
-};
-const checkServerTransfer = async (transferId: string, signal: AbortSignal) => {
-  const pending = client.GET("/api/v1/transfers/{transferId}", { ...transfer(transferId), signal });
-  const result = await call(pending);
-  return (await pending).response.status === 200 ? result : undefined;
-};
-const clearFinishedTransfers = (signal?: AbortSignal) =>
-  call(requireNoContent(client.DELETE("/api/v1/transfers", { signal })));
-
+const cancelServerTransfer = (transferId: string, signal: AbortSignal) =>
+  receipt(client.POST("/api/v1/transfers/{transferId}/cancel", { ...transfer(transferId), signal }), 200);
+const checkServerTransfer = (transferId: string, signal: AbortSignal) =>
+  receipt(client.GET("/api/v1/transfers/{transferId}", { ...transfer(transferId), signal }), 200);
+const clearFinishedTransfers = (signal?: AbortSignal) => receipt(client.DELETE("/api/v1/transfers", { signal }), 204);
 const dismissTransfer = (transferId: string, signal: AbortSignal) =>
-  call(requireNoContent(client.DELETE("/api/v1/transfers/{transferId}", { ...transfer(transferId), signal })));
-
+  receipt(client.DELETE("/api/v1/transfers/{transferId}", { ...transfer(transferId), signal }), 204);
 const readDismissedTransfer = (transferId: string, signal: AbortSignal) =>
-  call(
-    client.GET("/api/v1/transfers/{transferId}", { ...transfer(transferId), signal }).then((result) => {
-      if (result.response.ok && (result.response.status !== 200 || result.data?.id !== transferId)) {
-        throw new APIError(result.response.status, "malformed_response");
-      }
-      return result;
-    }),
+  receipt(
+    client.GET("/api/v1/transfers/{transferId}", { ...transfer(transferId), signal }),
+    200,
+    (data) => data?.id === transferId,
   );
+const gone = (error: unknown) => error instanceof APIError && error.status === 404 && error.code === "not_found";
 
 function sameDismissedServer(captured: Transfer | undefined, current: Transfer) {
   return captured
@@ -139,7 +131,8 @@ export async function dismiss(store: TransferStore, key: string) {
   if (local?.phase === "canceling") return;
   const external = store.getSnapshot().external.find((item) => item.key === key);
   const id = local?.transferId ?? key;
-  const server = store.getSnapshot().server.find((item) => item.id === id);
+  // A list read before the upload ended is not the record being removed.
+  const server = store.getSnapshot().server.find((item) => item.id === id && item.finishedAt);
   if (external || (local && (!local.transferId || local.target.destination || unknownOutcome(local)))) {
     store.set({
       uploads: store.getSnapshot().uploads.filter((item) => item !== local),
@@ -150,7 +143,6 @@ export async function dismiss(store: TransferStore, key: string) {
   }
   if (
     (!local && !server) ||
-    (server && !server.finishedAt) ||
     (local && !settledPhases.includes(local.phase)) ||
     store.getSnapshot().dismissals?.has(id) ||
     store.getSnapshot().historyClear === "pending"
@@ -165,32 +157,35 @@ export async function dismiss(store: TransferStore, key: string) {
       if (sameSession()) await settleDismissal(store, attempt, signal, sameSession, undefined, true);
       else setDismissal(store, attempt, "unknown");
     }
-  } catch {
-    if (!signal.aborted && store.getSnapshot().dismissals?.get(id) === attempt) setDismissal(store, attempt, "unknown");
+  } catch (error) {
+    if (signal.aborted || store.getSnapshot().dismissals?.get(id) !== attempt) return;
+    // Already removed, as from another browser: what was asked for.
+    if (gone(error) && sameSession()) await settleDismissal(store, attempt, signal, sameSession, undefined, true);
+    else setDismissal(store, attempt, "unknown");
   }
 }
 
+// checkDismissal reads whether a removal took effect. A record still there gets
+// its row back, to be removed again by the person: it returns true then.
 export async function checkDismissal(store: TransferStore, id: string) {
   const prior = store.getSnapshot().dismissals?.get(id);
-  if (!prior || (prior.state !== "unknown" && prior.state !== "observed")) return;
+  if (prior?.state !== "unknown") return;
   const signal = store.following.signal;
   const sameSession = watchSession();
   const attempt = setDismissal(store, prior, "checking");
   try {
     const current = await readDismissedTransfer(id, signal);
     if (!signal.aborted && sameSession() && store.getSnapshot().dismissals?.get(id) === attempt) {
-      if (sameDismissedServer(attempt.server, current)) setDismissal(store, attempt, "observed");
-      else await settleDismissal(store, attempt, signal, sameSession, current);
+      if (sameDismissedServer(attempt.server, current)) {
+        const next = new Map(store.getSnapshot().dismissals);
+        next.delete(id);
+        store.set({ dismissals: next.size ? next : undefined });
+        return true;
+      }
+      await settleDismissal(store, attempt, signal, sameSession, current);
     }
   } catch (error) {
-    if (
-      !signal.aborted &&
-      sameSession() &&
-      store.getSnapshot().dismissals?.get(id) === attempt &&
-      error instanceof APIError &&
-      error.status === 404 &&
-      error.code === "not_found"
-    ) {
+    if (!signal.aborted && sameSession() && store.getSnapshot().dismissals?.get(id) === attempt && gone(error)) {
       await settleDismissal(store, attempt, signal, sameSession);
     }
   } finally {
@@ -255,6 +250,10 @@ export async function checkServerCancel(store: TransferStore, id: string) {
   if (entry) await settleServerCancel(store, entry, true);
 }
 
+export function dismissHistoryClear(store: TransferStore) {
+  store.set({ historyClear: undefined });
+}
+
 export function dismissServerCancelUnavailable(store: TransferStore) {
   store.set({ serverCancelUnavailable: undefined });
 }
@@ -292,7 +291,7 @@ async function settleServerCancel(store: TransferStore, entry: Transfer, check: 
     result = await (check ? checkServerTransfer(id, signal) : cancelServerTransfer(id, signal));
   } catch (error) {
     // No matching visible record is not evidence that Cancel happened.
-    unavailable = check && error instanceof APIError && error.status === 404 && error.code === "not_found";
+    unavailable = check && gone(error);
   }
   if (signal.aborted || !ownsSession()) return;
   if (unavailable) {
@@ -317,4 +316,96 @@ async function settleServerCancel(store: TransferStore, entry: Transfer, check: 
   } else {
     setServerCancel(store, id, "unknown");
   }
+}
+
+export function resumableUploads(snapshot: TransferSnapshot) {
+  const owned = new Set(snapshot.uploads.map((upload) => upload.transferId));
+  return snapshot.server.filter(
+    (transfer) =>
+      transfer.direction === "upload" &&
+      (transfer.state === "paused" || transfer.state === "interrupted") &&
+      !owned.has(transfer.id),
+  );
+}
+
+// reattach resumes uploads a closed or reloaded page left on the NAS: the
+// browser may only read files the user picks again, so the picked files are
+// matched by name, size and modification time.
+export function reattach(store: TransferStore, files: File[], offered?: Transfer[]) {
+  const current = resumableUploads(store.getSnapshot());
+  // A poll can replace a task or remove one side of an ambiguity while
+  // the system file picker is open. Match against both sets, but only
+  // resume IDs that are still available and were originally offered.
+  const initial = new Map((offered ?? current).map((item) => [item.id, item]));
+  const available = new Set<string>();
+  for (const item of current) {
+    if (initial.has(item.id)) available.add(item.id);
+    initial.set(item.id, item);
+  }
+  // Count both sides before resuming anything. Legacy records without a
+  // modification time still compete with any file of the same name and size.
+  const key = (name: string, size: number, modified?: number) => JSON.stringify([name, size, modified || null]);
+  const groups = new Map<string, { transfer: Transfer; count: number; picked: number }>();
+  for (const transfer of initial.values()) {
+    const signature = key(transfer.name, transfer.totalBytes, transfer.lastModified);
+    const group = groups.get(signature);
+    if (group) group.count++;
+    else groups.set(signature, { transfer, count: 1, picked: 0 });
+  }
+  const picked = files.map((file) => {
+    const legacy = groups.get(key(file.name, file.size));
+    const exact = file.lastModified ? groups.get(key(file.name, file.size, file.lastModified)) : undefined;
+    if (legacy) legacy.picked++;
+    if (exact) exact.picked++;
+    return { file, group: exact ?? legacy, matches: (exact?.count ?? 0) + (legacy?.count ?? 0) };
+  });
+
+  const now = Date.now();
+  const uploads: LocalUpload[] = [];
+  const existingBatches = new Set(store.getSnapshot().batches.map((batch) => batch.id));
+  const batches = new Map<string, UploadBatch>();
+  let ambiguous = 0;
+  for (const { file, group, matches } of picked) {
+    if (!group) continue;
+    if (matches !== 1 || group.picked !== 1 || !available.has(group.transfer.id)) {
+      ambiguous++;
+      continue;
+    }
+    const { transfer } = group;
+    const target: UploadTarget = { ...transfer.location, parentId: transfer.location.folders.at(-1)?.id ?? "" };
+    const batch = transfer.batch || `r-${transfer.id}`;
+    if (!existingBatches.has(batch))
+      batches.set(batch, { id: batch, target, createdAt: Date.parse(transfer.createdAt) || now });
+    uploads.push({
+      key: `u${(store.counter += 1)}`,
+      batch,
+      file,
+      name: transfer.name,
+      directories: [],
+      size: file.size,
+      target,
+      conflict: "ask",
+      phase: "queued",
+      transferred: transfer.transferredBytes,
+      speed: 0,
+      transferId: transfer.id,
+      createdAt: Date.parse(transfer.createdAt) || now,
+    });
+  }
+  if (uploads.length) {
+    store.set({
+      uploads: [...store.getSnapshot().uploads, ...uploads],
+      batches: [...store.getSnapshot().batches, ...batches.values()],
+    });
+    store.schedule();
+  }
+  return { matched: uploads.length, ambiguous, unmatched: files.length - uploads.length - ambiguous };
+}
+
+// abandon cancels uploads a closed page left behind.
+export function abandon(store: TransferStore, transferIds: string[]) {
+  for (const id of transferIds)
+    void cancelTransfer(id)
+      .then((transfer) => store.merge(transfer))
+      .catch(() => undefined);
 }

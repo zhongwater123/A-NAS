@@ -177,17 +177,6 @@ export async function call<Data>(pending: Promise<{ data?: Data; error?: unknown
   return data as Data;
 }
 
-// Accept only 204 as a success receipt; let call report the server's errors
-// unchanged. The original request and its endpoint-specific type are kept.
-export function requireNoContent<Result extends { response: Response }>(pending: Promise<Result>) {
-  return pending.then((result) => {
-    if (result.response.ok && result.response.status !== 204) {
-      throw new APIError(result.response.status, "malformed_response");
-    }
-    return result;
-  });
-}
-
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null;
 }

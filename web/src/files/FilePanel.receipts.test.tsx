@@ -10,9 +10,9 @@ import { entry, filesHandlers, folder, ownSpace, sharedSpace } from "../test/han
 import { sharesHandlers } from "../test/handlers/shares";
 import { trashItem } from "../test/handlers/trash";
 import { apiError, http, server } from "../test/server";
-import * as fileAPI from "./api";
 import { onTrashed } from "./changes";
 import { FilePanel } from "./FilePanel";
+import * as fileAPI from "./mutationReceipts";
 
 const sources = ["A.bin", "B.bin", "C.bin"].map((name) => entry(name, { spaceId: ownSpace.id }));
 const [a, b, c] = sources;

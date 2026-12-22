@@ -4,7 +4,8 @@ import { describe, expect, it, vi } from "vitest";
 import { entry, filesHandlers, folder, ownSpace, sharedSpace } from "../test/handlers/files";
 import { trashItem } from "../test/handlers/trash";
 import { http, server } from "../test/server";
-import { copyFile, deleteFile, listEntries, moveFile, unconfirmedFileReceipt } from "./api";
+import { listEntries, unconfirmedFileReceipt } from "./api";
+import { copyFile, deleteFile, moveFile } from "./mutationReceipts";
 
 describe("folder listings", () => {
   it("come with folders first, in the file manager's name order", async () => {
@@ -48,15 +49,16 @@ describe("file write receipts", () => {
     await expect(moveFile(source, "", placed.name)).rejects.toSatisfy(unconfirmedFileReceipt);
   });
 
-  it("requires the trash entry and location tied to the original selection", async () => {
+  it("requires the trash entry of the selected file, under its current name and folder", async () => {
     const item = trashItem(source.name, { entryId: source.id, spaceId: source.spaceId, originalPath: "文档" });
     let after = item;
     server.use(http.delete("/api/v1/files/{fileId}", ({ response }) => response(200).json(after)));
-    await expect(deleteFile(source, "文档")).resolves.toEqual(item);
+    await expect(deleteFile(source)).resolves.toEqual(item);
     after = { ...item, entryId: "file:other" };
-    await expect(deleteFile(source, "文档")).rejects.toSatisfy(unconfirmedFileReceipt);
-    after = { ...item, originalPath: "另一处" };
-    await expect(deleteFile(source, "文档")).rejects.toSatisfy(unconfirmedFileReceipt);
+    await expect(deleteFile(source)).rejects.toSatisfy(unconfirmedFileReceipt);
+    // Another member renamed the file or its folder after the listing.
+    after = { ...item, name: "改过名.bin", originalPath: "另一处" };
+    await expect(deleteFile(source)).resolves.toEqual(after);
   });
 
   it.each([new TypeError("response stream closed"), new DOMException("response stream aborted", "AbortError")])(

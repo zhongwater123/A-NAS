@@ -4,6 +4,9 @@ import { validateFileEntry } from "../file-entry.validators.generated";
 import { validateTrashItem } from "../trash-item.validators.generated";
 import { announceTrashed } from "./changes";
 
+// The writes of 文件管理, apart from ./api so that what only browses folders
+// does not load their validators.
+
 // A nominally successful response is not proof that this write finished.
 // Keep its HTTP status while reading the body: a broken body after success
 // headers is not the same as a connection lost before any response.
@@ -77,7 +80,9 @@ export function copyFile(source: FileEntry, parentId: string, name: string, spac
   );
 }
 
-export async function deleteFile(source: FileEntry, originalPath: string) {
+// The receipt names the item by its ID. Its name and folder are the NAS's
+// current ones: another member may have renamed them since the listing.
+export async function deleteFile(source: FileEntry) {
   const item = await receipt(
     client.DELETE("/api/v1/files/{fileId}", {
       params: { path: { fileId: source.id } },
@@ -92,8 +97,6 @@ export async function deleteFile(source: FileEntry, originalPath: string) {
         trashed.entryId === source.id &&
         trashed.spaceId === source.spaceId &&
         trashed.kind === source.kind &&
-        trashed.name === source.name &&
-        trashed.originalPath === originalPath &&
         trashed.deletedBy.trim() !== ""
       );
     },

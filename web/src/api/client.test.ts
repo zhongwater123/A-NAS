@@ -5,7 +5,8 @@ import type { Session } from "../api.generated";
 import { readApps } from "../appcenter/api";
 import { readHostState } from "../desktop/api";
 import { readContainers } from "../docker/api";
-import { deleteFile, listSpaces } from "../files/api";
+import { listSpaces } from "../files/api";
+import { deleteFile } from "../files/mutationReceipts";
 import { entry } from "../test/handlers/files";
 import { apiError, http, pathOf, server } from "../test/server";
 import {
@@ -138,7 +139,7 @@ describe("client", () => {
       }),
     );
     await listSpaces();
-    await deleteFile(entry("a.txt", { id: "file:1", spaceId: "space:1" }), "");
+    await deleteFile(entry("a.txt", { id: "file:1", spaceId: "space:1" }));
     expect(sent).toEqual([
       { method: "GET", path: "/api/v1/spaces", csrf: null },
       { method: "DELETE", path: "/api/v1/files/file%3A1", csrf: "csrf-test" },
@@ -192,7 +193,7 @@ describe("the write gate", () => {
       await expect(listSpaces()).resolves.toEqual([]);
       // A call without a method is a GET.
       await expect(apiFetch("/api/v1/spaces")).resolves.toMatchObject({ status: 200 });
-      await expect(deleteFile(entry("a.txt", { id: "file:1", spaceId: "space:1" }), "")).rejects.toMatchObject({
+      await expect(deleteFile(entry("a.txt", { id: "file:1", spaceId: "space:1" }))).rejects.toMatchObject({
         status: 403,
         code: "not_allowed_for_vnas",
         message: "没有允许 VNAS 这一步，什么都没有改",

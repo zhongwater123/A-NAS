@@ -4,6 +4,7 @@ import {
   MouseEvent as ReactMouseEvent,
   PointerEvent as ReactPointerEvent,
   RefObject,
+  useCallback,
   useImperativeHandle,
   useLayoutEffect,
   useRef,
@@ -91,6 +92,14 @@ export function FileList({
   useLayoutEffect(() => () => stopBox.current?.(), [view, query, loading]);
   const [focusedRow, setFocusedRow] = useState("");
   const tabRow = items.some((item) => item.id === focusedRow) ? focusedRow : items[0]?.id;
+  // A refresh or another folder removes the row in focus. The list takes the
+  // focus then, so that the keys go on working.
+  const passFocusOn = useCallback(
+    (row: HTMLElement | null) => () => {
+      if (row?.contains(document.activeElement)) shellRef.current?.focus({ preventScroll: true });
+    },
+    [shellRef],
+  );
   const { sortBy, direction } = order;
   const dateForRow = createFileDateFormatter();
   const beginBoxSelection = (event: ReactPointerEvent<HTMLDivElement>) => {
@@ -185,6 +194,7 @@ export function FileList({
   const itemProps = (item: FileBrowserItem) => {
     const drag = dragProps(item);
     return {
+      ref: passFocusOn,
       "data-file-item": item.id,
       ...drag,
       ...rowGestures({

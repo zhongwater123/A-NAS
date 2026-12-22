@@ -102,6 +102,8 @@ export function MenuAt({
   children: ReactNode;
 }) {
   const elsewhere = useRef(false);
+  // left: the person closed the menu, rather than its owner.
+  const left = useRef(false);
   // Radix places the menu against its trigger: an empty one at the point, on
   // the page itself, so no transformed parent moves it.
   const anchor = createPortal(
@@ -116,6 +118,7 @@ export function MenuAt({
       modal={false}
       onOpenChange={(open) => {
         if (open) return;
+        left.current = true;
         const back = !elsewhere.current;
         elsewhere.current = false;
         onClose();
@@ -142,8 +145,13 @@ export function MenuAt({
           onInteractOutside={(event) => {
             if (!event.defaultPrevented) elsewhere.current = true;
           }}
-          // returnFocus has placed the focus already; not on the empty trigger.
-          onCloseAutoFocus={(event) => event.preventDefault()}
+          // Never on the empty trigger. Leaving the menu has placed the focus;
+          // a menu its owner took away returns the focus it still held.
+          onCloseAutoFocus={(event) => {
+            event.preventDefault();
+            if (!left.current && document.activeElement === document.body) returnFocus();
+            left.current = false;
+          }}
           onKeyDownCapture={
             leaveOnTab
               ? (event) => {
@@ -153,6 +161,7 @@ export function MenuAt({
                   event.stopPropagation();
                   returnFocus();
                   elsewhere.current = false;
+                  left.current = true;
                   onClose();
                 }
               : undefined

@@ -1,4 +1,5 @@
-import { call, client, requireNoContent, watchSession } from "../api/client";
+import { call, client, watchSession } from "../api/client";
+import { receipt } from "../api/receipt";
 import type { TrashRestore } from "../api.generated";
 import { announceRestored } from "../files/changes";
 
@@ -33,4 +34,4 @@ export const restoreTrashReceipt = (trashId: string, name: string, conflict: Res
   );
 export type RestoreReceipt = Awaited<ReturnType<typeof restoreTrashReceipt>>;
 export const purgeTrash = (trashId: string) =>
-  call(requireNoContent(client.DELETE("/api/v1/trash/{trashId}", { params: { path: { trashId } } })));
+  receipt(client.DELETE("/api/v1/trash/{trashId}", { params: { path: { trashId } } }), 204);
