@@ -272,6 +272,18 @@ class TeamlibFetchTest(unittest.TestCase):
         os.remove(os.path.join(self.out, "P1", "旅行", "IMG_1.JPG"))
         self.run_fetch()
         self.assertEqual(self.nas.downloads, [*first, "a3"])
+        # A file cut short on disk is fetched again too, a Live Photo when either part is.
+        for name, asset in (("IMG_1.JPG", "a1"), ("IMG_9.MOV", "a4")):
+            path = os.path.join(self.out, "P1", name)
+            with open(path, "rb") as file:
+                data = file.read()
+            with open(path, "wb") as file:
+                file.write(data[: len(data) // 2])
+            self.run_fetch()
+            self.assertEqual(self.nas.downloads[-1], asset)
+            with open(path, "rb") as file:
+                self.assertEqual(file.read(), data)
+        self.assertEqual(len(self.nas.downloads), len(first) + 3)
         self.assertEqual(len(tf.read_manifest(os.path.join(self.out, "P1", "manifest.csv"))), 5)
 
     def test_a_rerun_fetches_a_live_photo_whose_mov_was_paired_after_the_first_copy(self):

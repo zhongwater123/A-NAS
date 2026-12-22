@@ -20,6 +20,8 @@ import argparse
 import html
 import json
 import os
+import pathlib
+import urllib.parse
 from datetime import timedelta
 
 from eval import datasets, memories_recall
@@ -116,6 +118,16 @@ paint();
 </script></body></html>"""
 
 
+def photo_url(out, root, user, file_name):
+    """The address of a camroll photo in a page written to the folder out."""
+    path = os.path.join(root, CAMROLL, user, "images", file_name)
+    try:
+        relative = os.path.relpath(path, out)
+    except ValueError:  # Windows: out is on another drive
+        return pathlib.Path(path).absolute().as_uri()
+    return urllib.parse.quote(relative.replace(os.sep, "/"))
+
+
 def r1_page(root, user, out):
     stream = read_stream(root, user)
     times = [t for _, t in stream]
@@ -132,7 +144,7 @@ def r1_page(root, user, out):
         if i in asked_set:
             cls = "gap locked" if i in locked else "gap"
             parts.append(f'<div class="{cls}" data-i="{i}">间隔<br>{gap_text(times[i] - times[i - 1])}</div>')
-        src = f"../../{CAMROLL}/{user}/images/{html.escape(file_name)}"
+        src = photo_url(out, root, user, file_name)
         parts.append(f'<img loading="lazy" src="{src}" title="{taken:%H:%M}">')
     parts.append("</div>")
     page = PAGE.format(user=html.escape(user), count=len(stream), asked=len(asked) - len(locked), locked=len(locked),

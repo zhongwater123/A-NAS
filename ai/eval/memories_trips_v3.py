@@ -240,7 +240,8 @@ def state(photo, homes, group_of):
         return "home"
     if nearest < OUTING_MIN_KM:
         return "home"
-    same_city = group_of is not None and any(group_of(here) == group_of(h.centre) for h in live)
+    city = group_of(here) if group_of is not None else None  # None: no city known, so not the home's
+    same_city = city is not None and any(city == group_of(h.centre) for h in live)
     if nearest < AWAY_MIN_KM:
         return "home" if same_city else "outing"
     return "home" if same_city else "away"
@@ -340,10 +341,13 @@ def library_trips(photos, index, names=None, group=None, homes=None):
     every_home = given + detected
 
     def group_of(point):
+        """The city of a point; None where there is none, or only its province or state is named:
+        that is too large to call one city (as in v1.trip_places)."""
         place, _ = index.nearest(point[0], point[1])
         if place is None:
             return None
-        return group(place) if group else place.id
+        key = group(place) if group else place.id
+        return None if v1.level(key) == "admin1" else key
 
     home_countries = set()
     for h in every_home:
@@ -390,15 +394,22 @@ def _settled(run):
 
 
 def _located_runs(timed, located):
+    """Runs of photos from one with a location to the last with one; those without inside a run stay."""
     out, run = [], []
+
+    def close():
+        while run and run[-1].key not in located:
+            run.pop()
+        if run:
+            out.append(list(run))
+        run.clear()
+
     for photo in timed:
         if run and (photo.taken_at.date() - run[-1].taken_at.date()).days > MAX_PHOTO_GAP_DAYS:
-            out.append(run)
-            run = []
+            close()
         if photo.key in located or run:
             run.append(photo)
-    if run:
-        out.append(run)
+    close()
     return out
 
 

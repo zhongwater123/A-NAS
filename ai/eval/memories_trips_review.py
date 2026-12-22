@@ -1,6 +1,6 @@
 """A blind review page of camroll trips: the first R5 against R5 v3 (development only).
 
-R5 v3 (memories_trips_v3) finds 136 trips in camroll where the first R5
+R5 v3 (memories_trips_v3) finds 138 trips in camroll where the first R5
 found 49; 93% of the old trip days are in new trips. Whether the new ones are
 real trips, and whether the old ones v3 dropped should have stayed, only a
 person can say. The page shows, in an order fixed by a hash, a sample of:
@@ -274,7 +274,7 @@ def main():
             library_name = files.get(photo.key)
             if not library_name:
                 return ""
-            src = f"../../{memories_label.CAMROLL}/{library_name[0]}/images/{html.escape(library_name[1])}"
+            src = memories_label.photo_url(args.out, datasets.ROOT, *library_name)
             return f'<img loading="lazy" src="{src}" title="{photo.taken_at:%Y-%m-%d %H:%M}">'
 
         before = timeline[max(0, first - CONTEXT): first]

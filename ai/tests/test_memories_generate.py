@@ -276,6 +276,23 @@ class GenerateTest(unittest.TestCase):
         first = "captioned" if sheet_row["A"] == "湖边散步（）" else "structured"
         self.assertEqual(key_row, {"story": sheet_row["story"], "order": f"{first}-first"})
 
+    def test_a_pair_sheet_scores_for_the_version_with_captions(self):
+        directory = tempfile.mkdtemp()
+        rows = [{"user": "u", "key": f"k{i}", "captioned": {"title": f"描述{i}", "subtitle": ""},
+                 "structured": {"title": f"结构{i}", "subtitle": ""}} for i in range(20)]
+        sheet = os.path.join(directory, "pairs.csv")
+        gen.pair_sheet(rows, sheet, "captioned", "structured")
+        with open(sheet, encoding="utf-8", newline="") as file:
+            sides = {row["story"]: "A" if row["A"].startswith("描述") else "B" for row in csv.DictReader(file)}
+        self.assertEqual(set(sides.values()), {"A", "B"})
+        judged = os.path.join(directory, "judged.csv")
+        for wins, choose in ((20, lambda side: side), (0, lambda side: "B" if side == "A" else "A")):
+            with open(judged, "w", encoding="utf-8", newline="") as file:
+                file.write("story,prefer\n" + "".join(f"{story},{choose(side)}\n" for story, side in sides.items()))
+            score = gen.memories_titles.blind_score(sheet, judged)
+            self.assertEqual((score["version"], score["against"], score["wins"], score["judged"]),
+                             ("captioned", "structured", wins, 20))
+
 
 
 class SheetsTest(unittest.TestCase):
