@@ -446,6 +446,9 @@ type ProfileStatus struct {
 	// Tasks are the brokers that take no email, for the person to visit.
 	Tasks    []BrokerTask `json:"tasks,omitempty"`
 	DropNote string       `json:"drop_note,omitempty"`
+	// LedgerNote says when lines of the ledger did not read and were set
+	// aside: nothing is dropped without the member being told.
+	LedgerNote string `json:"ledger_note,omitempty"`
 }
 
 // Status is what a member sees of the cloak: their own profile and those of
@@ -541,6 +544,13 @@ func (s *Service) profileStatus(account string, p *Profile, now time.Time) (Prof
 	sort.Strings(labels)
 	for _, label := range labels {
 		ps.Counts = append(ps.Counts, fmt.Sprintf("%s %d 家", label, counts[label]))
+	}
+	s.mu.Lock()
+	damaged := s.ledger(p.ID).Damaged()
+	s.mu.Unlock()
+	if damaged > 0 {
+		ps.LedgerNote = fmt.Sprintf("账本里有 %d 行读不出来（可能是磁盘满了时只写了一半），已经原样另存，其余记录照常；"+
+			"那几行记的事没有算进这里的状态。", damaged)
 	}
 	switch {
 	case strings.EqualFold(p.State, "CA") && p.Minor:

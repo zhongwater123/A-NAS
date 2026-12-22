@@ -55,6 +55,7 @@ const ben: CloakStatus = {
         },
       ],
       unsentBrokers: 5,
+      ledgerNote: "账本里有 1 行读不出来（可能是磁盘满了时只写了一半），已经原样另存，其余记录照常；那几行记的事没有算进这里的状态。",
       tasks: [
         {
           broker: "epsilon",
@@ -193,6 +194,7 @@ describe("Settings → 隐形斗篷", () => {
     expect(within(group).getByText("没回（2027-01-28 到期）")).toBeInTheDocument();
     expect(within(group).getByText("已删（经纪商回报）")).toBeInTheDocument();
     expect(within(group).getByText("还有 5 家没寄信")).toBeInTheDocument();
+    expect(within(group).getByText("账本有几行读不出来")).toBeInTheDocument();
     // A broker that takes no email is a link to its own page, in the ledger and in what waits.
     expect(within(group).getByText("不收邮件，要你去它的网页表单提交")).toBeInTheDocument();
     expect(within(group).getByRole("link", { name: "去这家点一下" })).toHaveAttribute(

@@ -1,11 +1,15 @@
 package cloak
 
 import (
+	"bytes"
 	"errors"
 	"os"
 	"reflect"
+	"strings"
+	"syscall"
 	"testing"
 	"time"
+	"unicode/utf8"
 )
 
 func TestTransitions(t *testing.T) {
@@ -88,5 +92,103 @@ func TestLedgerAppendAndRebuild(t *testing.T) {
 	}
 	if again, _ := l.cases(); again.Seq != 5 || again.Cases["truthfinder"] == nil {
 		t.Fatalf("stale snapshot was trusted: %+v", again)
+	}
+}
+
+// One bad line costs only itself: a damaged line in the middle and a line
+// torn by a failed write are set aside as they were, the rest reads, the
+// member is told, and the ledger goes on.
+func TestADamagedLineCostsOnlyItself(t *testing.T) {
+	s, _ := newTestService(t, Transport{})
+	ben := saveSelf(t, s, "ben", "Ben Sample", "TX")
+	letter := &Letter{Broker: "truthfinder", From: "ben@mail.test", Pack: "us-tx", MessageID: "abc.cloak@mail.test"}
+	if _, _, err := s.record(ben.ID, Event{Kind: EventLetterSent, By: "ben", Broker: "truthfinder", To: StateSubmitted, Letter: letter}); err != nil {
+		t.Fatal(err)
+	}
+	l := s.ledger(ben.ID)
+	data, err := os.ReadFile(l.events())
+	if err != nil {
+		t.Fatal(err)
+	}
+	lines := bytes.SplitAfter(bytes.TrimSuffix(data, []byte("\n")), []byte("\n"))
+	if len(lines) != 3 {
+		t.Fatalf("%d lines", len(lines))
+	}
+	damaged := append(append(append([]byte{}, lines[0]...), "{\"seq\": 2, oops\n"...), lines[1]...)
+	damaged = append(append(damaged, lines[2]...), "\n{\"seq\":4,\"at\":\"2026-12-"...)
+	if err := os.WriteFile(l.events(), damaged, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	_ = os.Remove(l.snapshot())
+
+	status, err := s.Status("ben", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if note := status.Profiles[0].LedgerNote; !strings.Contains(note, "2 行读不出来") {
+		t.Fatalf("the member is not told: %q", note)
+	}
+	if c := caseOf(t, s, ben.ID, "truthfinder"); c.State != StateSubmitted || c.MessageID != letter.MessageID {
+		t.Fatalf("case = %+v", c)
+	}
+	if _, err := s.Todo("ben"); err != nil {
+		t.Fatal(err)
+	}
+	set, err := os.ReadFile(l.damagedFile())
+	if err != nil || !strings.Contains(string(set), "oops") || !strings.Contains(string(set), "写了一半") || !strings.Contains(string(set), "2026-12-") {
+		t.Fatalf("set aside: %s, %v", set, err)
+	}
+	if e, _, err := s.record(ben.ID, Event{Kind: EventReply, By: "inbox", Broker: "truthfinder", Reply: &Reply{ID: "r-1", NeedsReview: true}}); err != nil || e.Seq != 4 {
+		t.Fatalf("the next event: %+v, %v", e, err)
+	}
+	events, err := s.Events("ben", ben.ID)
+	if err != nil || len(events) != 4 || l.Damaged() != 2 {
+		t.Fatalf("events = %d, %v; damaged %d", len(events), err, l.Damaged())
+	}
+}
+
+// A write that fails halfway, as on a full disk, leaves no half line for the
+// next event to run into.
+func TestAFailedWriteLeavesNoHalfLine(t *testing.T) {
+	l := ledgerFiles{dir: t.TempDir()}
+	if _, _, err := l.append(Event{Kind: EventConsent, By: "ben"}); err != nil {
+		t.Fatal(err)
+	}
+	before, _ := os.ReadFile(l.events())
+	write := writeEvent
+	writeEvent = func(f *os.File, line []byte) (int, error) {
+		n, _ := f.Write(line[:len(line)/2])
+		return n, syscall.ENOSPC
+	}
+	_, _, err := l.append(Event{Kind: EventConsent, By: "ben", Note: strings.Repeat("x", 200)})
+	writeEvent = write
+	if !errors.Is(err, syscall.ENOSPC) {
+		t.Fatalf("append = %v", err)
+	}
+	if after, _ := os.ReadFile(l.events()); !bytes.Equal(after, before) {
+		t.Fatalf("a half line was left: %q", after)
+	}
+	if _, _, err := l.append(Event{Kind: EventConsent, By: "ben"}); err != nil {
+		t.Fatal(err)
+	}
+	if events, err := l.read(); err != nil || len(events) != 2 || l.Damaged() != 0 {
+		t.Fatalf("events = %+v, %v, damaged %d", events, err, l.Damaged())
+	}
+}
+
+// A sender's subject of any length is kept short enough for the ledger.
+func TestALongSubjectIsClipped(t *testing.T) {
+	f := newInboxFixture(t)
+	letter := caseOf(t, f.s, f.ben.ID, "whitepages").MessageID
+	f.mail("ben", "whitepages", "Re: "+strings.Repeat("privacy request ", 4000), "Your personal information has been deleted.", f.clock.Now(),
+		header("In-Reply-To", "<"+letter+">"))
+	f.poll()
+	events, err := f.s.Events("ben", f.ben.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	last := events[len(events)-1]
+	if last.Reply == nil || utf8.RuneCountInString(last.Reply.Subject) > maxHeaderText+1 || !strings.HasPrefix(last.Reply.Subject, "Re: privacy request") {
+		t.Fatalf("reply = %+v", last.Reply)
 	}
 }

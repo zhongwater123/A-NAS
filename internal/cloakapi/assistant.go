@@ -26,6 +26,8 @@ type assistantProfile struct {
 	Counts   []string           `json:"counts,omitempty"`
 	Unsent   []string           `json:"unsent_brokers,omitempty"`
 	Tasks    []cloak.BrokerTask `json:"tasks,omitempty"`
+	// LedgerNote says lines of the ledger were set aside, never what they held.
+	LedgerNote string `json:"ledger_note,omitempty"`
 }
 
 func viewForAssistant(status cloak.Status) assistantStatus {
@@ -33,7 +35,7 @@ func viewForAssistant(status cloak.Status) assistantStatus {
 	for _, p := range status.Profiles {
 		out.Profiles = append(out.Profiles, assistantProfile{ID: p.ID, Name: p.Name, State: p.State, Minor: p.Minor, Mine: p.Mine,
 			Active: p.Active, Channel: p.Channel, Drop: p.Drop, DropNote: p.DropNote, Cases: p.Cases, Counts: p.Counts, Unsent: p.Unsent,
-			Tasks: p.Tasks})
+			Tasks: p.Tasks, LedgerNote: p.LedgerNote})
 	}
 	return out
 }

@@ -94,6 +94,7 @@ schemas:
       channel: { $ref: "#/schemas/CloakChannel" }
       drop: { $ref: "#/schemas/CloakCase" }
       dropNote: { type: string }
+      ledgerNote: { type: string, description: "Lines of the person's ledger that did not read and were set aside, as a note; absent when none." }
       cases: { type: array, items: { $ref: "#/schemas/CloakCase" } }
       unsentBrokers: { type: integer, minimum: 0, description: "Brokers on the list that take email and no letter went to yet." }
       tasks: { type: array, items: { $ref: "#/schemas/CloakBrokerTask" } }

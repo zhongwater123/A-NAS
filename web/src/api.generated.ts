@@ -7129,6 +7129,8 @@ export interface components {
             channel: components["schemas"]["CloakChannel"];
             drop?: components["schemas"]["CloakCase"];
             dropNote?: string;
+            /** @description Lines of the person's ledger that did not read and were set aside, as a note; absent when none. */
+            ledgerNote?: string;
             cases: components["schemas"]["CloakCase"][];
             /** @description Brokers on the list that take email and no letter went to yet. */
             unsentBrokers: number;

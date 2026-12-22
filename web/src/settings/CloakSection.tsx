@@ -267,6 +267,7 @@ function ProfileGroup({ profile, onEdit }: { profile: CloakProfile; onEdit: () =
         />
       )}
       {profile.dropNote && <Row label={profile.dropNote} />}
+      {profile.ledgerNote && <Row label="账本有几行读不出来" detail={profile.ledgerNote} />}
       {profile.cases.map((item) => (
         <Row
           key={item.broker}

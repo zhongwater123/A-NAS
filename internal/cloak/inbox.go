@@ -13,6 +13,7 @@ import (
 	"slices"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/zhongwater123/A-NAS/internal/atomicfile"
 )
@@ -37,6 +38,17 @@ var privacyWords = regexp.MustCompile(`(?i)privacy (request|rights|inquiry)|pers
 // from a broker the member is a customer of does not.
 func looksLikeAnAnswer(p parsedReply, kind string) bool {
 	return kind != ReplyUnknown && privacyWords.MatchString(p.subject+"\n"+authored(p.text))
+}
+
+// maxHeaderText bounds a header kept in the ledger: a sender's subject of
+// any length must not make a line the ledger cannot read.
+const maxHeaderText = 300
+
+func clip(s string) string {
+	if utf8.RuneCountInString(s) <= maxHeaderText {
+		return s
+	}
+	return string([]rune(s)[:maxHeaderText]) + "…"
 }
 
 // skew is how far a message's Date may be before the letter it answers,
@@ -229,7 +241,7 @@ func (s *Service) takeReply(m *Mailbox, f fetched, sent, closed map[string]bool,
 	if err == nil && slices.ContainsFunc(events, func(e Event) bool { return e.Evidence != nil && e.Evidence.SHA256 == evidence.SHA256 }) {
 		return nil
 	}
-	reply := &Reply{ID: "r-" + evidence.SHA256[:10], MessageID: p.messageID, From: p.from, Subject: p.subject, Kind: kind,
+	reply := &Reply{ID: "r-" + evidence.SHA256[:10], MessageID: clip(p.messageID), From: clip(p.from), Subject: clip(p.subject), Kind: kind,
 		Verified: verified, Why: why, Snippet: snippet(p.text)}
 	if date, err := p.header.Date(); err == nil {
 		reply.Date = date.UTC().Format(time.RFC3339)
@@ -314,7 +326,7 @@ func (s *Service) recordUnkept(lc *letterCase, p parsedReply, why string) error 
 	if err == nil && slices.ContainsFunc(events, func(e Event) bool { return e.Reply != nil && e.Reply.ID == id }) {
 		return nil
 	}
-	reply := &Reply{ID: id, MessageID: p.messageID, From: p.from, Subject: p.subject, Kind: ReplyUnknown, Why: why,
+	reply := &Reply{ID: id, MessageID: clip(p.messageID), From: clip(p.from), Subject: clip(p.subject), Kind: ReplyUnknown, Why: why,
 		Snippet: snippet(p.text), NeedsReview: true}
 	if date, err := p.header.Date(); err == nil {
 		reply.Date = date.UTC().Format(time.RFC3339)
