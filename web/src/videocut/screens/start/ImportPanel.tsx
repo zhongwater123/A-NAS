@@ -1,4 +1,4 @@
-import { Clapperboard, Folder, Plus, Upload, X } from "lucide-react";
+import { Clapperboard, Folder, HardDrive, Plus, Upload, X } from "lucide-react";
 import { Dialog } from "radix-ui";
 import { type ReactNode, useEffect, useRef, useState } from "react";
 
@@ -9,7 +9,9 @@ import { useBeginWork, useLocalFiles } from "../../app/features";
 import { inspectBatch, type Rejection } from "../../app/importBatch";
 import { ACCEPT } from "../../lib/localRead";
 import { messages as m } from "../../ui/messages";
+import { nasText } from "../../ui/messages/nas";
 import { useWindowRoot } from "../../ui/windowRoot";
+import { NasPicker } from "./NasPicker";
 import styles from "./start.module.css";
 
 export function Failures({ items }: { items: Rejection[] }) {
@@ -39,6 +41,7 @@ export function Picker({
   const root = useWindowRoot();
   const folder = useRef<HTMLInputElement>(null);
   const version = useRef(0);
+  const [nas, setNas] = useState(false);
   const [open, setOpen] = useState(false);
   const [busy, setBusy] = useState(false);
   const [over, setOver] = useState(false);
@@ -50,6 +53,7 @@ export function Picker({
   const change = (next: boolean) => {
     if (busy || creating) return;
     version.current++;
+    setNas(false);
     setError("");
     setBad([]);
     setOver(false);
@@ -110,7 +114,7 @@ export function Picker({
           onDragOver={(e) => {
             if (carriesFiles(e.dataTransfer)) {
               e.preventDefault();
-              if (!busy && !bad.length) setOver(true);
+              if (!nas && !busy && !bad.length) setOver(true);
             }
           }}
           onDragLeave={(e) => {
@@ -119,7 +123,7 @@ export function Picker({
           onDrop={(e) => {
             e.preventDefault();
             setOver(false);
-            if (!busy && !bad.length && carriesFiles(e.dataTransfer))
+            if (!nas && !busy && !bad.length && carriesFiles(e.dataTransfer))
               void take(
                 pickedFromDrop(e.dataTransfer),
                 Array.from(e.dataTransfer.items ?? []).filter((i) => i.kind === "file").length || undefined,
@@ -127,7 +131,22 @@ export function Picker({
           }}
         >
           <Dialog.Title>{bad.length ? m.noVideos : work ? m.appendVideo : m.importVideo}</Dialog.Title>
-          {bad.length ? (
+          {nas ? (
+            <>
+              <Dialog.Close className={styles.x} aria-label={m.close}>
+                <X size={20} />
+              </Dialog.Close>
+              <NasPicker
+                work={work}
+                recoverable={recoverable}
+                onBack={() => setNas(false)}
+                onPick={(items) => {
+                  setNas(false);
+                  void take(items);
+                }}
+              />
+            </>
+          ) : bad.length ? (
             <>
               <Failures items={bad} />
               <div className={styles.actions}>
@@ -158,6 +177,18 @@ export function Picker({
                         {m.chooseFolder}
                       </button>
                     )}
+                    <button
+                      type="button"
+                      disabled={busy}
+                      onClick={() => {
+                        version.current++;
+                        setError("");
+                        setNas(true);
+                      }}
+                    >
+                      <HardDrive size={17} />
+                      {nasText.title}
+                    </button>
                   </div>
                 )}
               </div>

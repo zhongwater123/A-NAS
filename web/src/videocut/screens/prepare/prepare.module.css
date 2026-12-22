@@ -471,6 +471,8 @@
   margin-top: 18px;
 }
 .setting h3 {
+  white-space: nowrap;
+  letter-spacing: normal;
   margin: 0;
   font: inherit;
   color: #cbcbcf;

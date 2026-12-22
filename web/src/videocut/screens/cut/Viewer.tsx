@@ -1,11 +1,11 @@
-import { Maximize, Pause, Play, SkipBack, SkipForward, Volume2, VolumeX } from "lucide-react";
+import { ChevronLeft, ChevronRight, Maximize, Pause, Play, Volume2, VolumeX } from "lucide-react";
 import { type RefObject, useEffect, useLayoutEffect, useRef, useState } from "react";
 
 import type { Project, Shot, Timeline } from "../../api/client";
 import { type Trial, useCut, useCutStore } from "../../app/cutStore";
 import { proxyURL } from "../../app/media";
 import { SLOWEST, usePlayer, usePlayerMedia, usePlayerView } from "../../app/player";
-import { clock, timecode } from "../../lib/time";
+import { filmClock, filmPosition } from "../../lib/time";
 import { messages as m } from "../../ui/messages";
 import { filmText as t } from "../../ui/messages/refine";
 import { useToast } from "../../ui/Toast";
@@ -48,7 +48,7 @@ export function Viewer({
   const label = playing ? m.pause : m.play;
   return (
     <section className={s.viewer} aria-label={m.player}>
-      <div className={p.stage}>
+      <div className={`${p.stage} ${s.stage}`}>
         <div ref={screen} className={p.screen} data-vertical={work.settings.aspect === "9:16"}>
           {pictures.map((ref, index) => (
             <video
@@ -98,11 +98,11 @@ export function Viewer({
       />
       <div role="group" aria-label={m.transport} className={s.controls}>
         <div>
-          <Position /> / {clock(timeline.duration)}
+          <Position /> / {filmClock(timeline.duration)}
         </div>
         <div>
           <button type="button" aria-label={t.prev} disabled={index === 0} onClick={() => jump(index - 1)}>
-            <SkipBack />
+            <ChevronLeft />
           </button>
           <button type="button" title={label} aria-label={label} onClick={() => toggleRef.current()}>
             {playing ? <Pause /> : <Play />}
@@ -113,7 +113,7 @@ export function Viewer({
             disabled={index === timeline.shots.length - 1}
             onClick={() => jump(index + 1)}
           >
-            <SkipForward />
+            <ChevronRight />
           </button>
         </div>
         <div>
@@ -134,7 +134,7 @@ export function Viewer({
   );
 }
 function Position() {
-  const value = useCut((state) => timecode(state.playhead));
+  const value = useCut((state) => filmPosition(state.playhead));
   return <output aria-label={m.playhead}>{value}</output>;
 }
 

@@ -1,4 +1,4 @@
-import { Film, Minus, Music2, Plus, Redo2, Undo2 } from "lucide-react";
+import { Clapperboard, Minus, Music2, Plus, Redo2, Undo2 } from "lucide-react";
 import { type PointerEvent, useLayoutEffect, useRef, useState } from "react";
 
 import type { Shot, Timeline } from "../../api/client";
@@ -7,7 +7,7 @@ import { useEditor } from "../../app/editor";
 import { useSongStructure } from "../../app/features";
 import { frameURL } from "../../app/media";
 import { usePlayer, usePlayerView } from "../../app/player";
-import { clock } from "../../lib/time";
+import { filmClock } from "../../lib/time";
 import { ActionButton } from "../../ui/ActionButton";
 import { messages as m } from "../../ui/messages";
 import { numberOfShot as num, filmText as t } from "../../ui/messages/refine";
@@ -111,7 +111,7 @@ export function Composition({ workId, timeline, current }: { workId: string; tim
       </div>
       <div className={s.rows}>
         <div className={s.icons}>
-          <Film />
+          <Clapperboard />
           <Music2 />
         </div>
         <div className={s.scroll} ref={scroll}>
@@ -126,12 +126,16 @@ export function Composition({ workId, timeline, current }: { workId: string; tim
             onPointerCancel={release}
             onLostPointerCapture={release}
           >
-            <div className={s.ruler}>
-              {Array.from({ length: Math.ceil(duration / interval) }, (_, i) => i * interval).map((at) => (
+            <div className={s.ruler} style={{ backgroundSize: `${(100 * interval) / (10 * duration)}% 5px` }}>
+              {Array.from(
+                { length: Math.max(1, Math.ceil((duration - (72 * duration) / (width * zoom)) / interval)) },
+                (_, i) => i * interval,
+              ).map((at) => (
                 <span key={at} style={{ left: `${(100 * at) / duration}%` }}>
-                  {clock(at)}
+                  {filmClock(at)}
                 </span>
               ))}
+              <span>{filmClock(duration)}</span>
             </div>
             <div className={s.shots}>
               {shots.map((shot) => (

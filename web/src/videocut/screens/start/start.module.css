@@ -486,6 +486,9 @@
   gap: 7px;
   font-weight: 600;
 }
+.drop .actions button {
+  padding-inline: 15px;
+}
 .actions button:not(:first-child) {
   background: #2c2c2f;
   border-color: #4b4b50;

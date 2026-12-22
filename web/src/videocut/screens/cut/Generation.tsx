@@ -1,4 +1,4 @@
-import { ChevronLeft, Sparkles } from "lucide-react";
+import { CircleAlert, Clapperboard, Music2, RotateCcw, ShieldCheck, SlidersHorizontal, Sparkles } from "lucide-react";
 import { useEffect, useState } from "react";
 
 import type { Project } from "../../api/client";
@@ -12,8 +12,10 @@ import { failureReason } from "../../lib/words";
 import { ConfirmDialog } from "../../ui/ConfirmDialog";
 import { messages as m } from "../../ui/messages";
 import { filmText as t } from "../../ui/messages/refine";
+import { VenusStar } from "../../ui/VenusMark";
 import s from "./refine.module.css";
 import { SongReplaced } from "./SongReplaced";
+import { StudioHeader } from "./StudioHeader";
 
 const photos = [4, 1, 2, 3, 7];
 export function Generation({ work, opening = false }: { work: Project; opening?: boolean }) {
@@ -42,31 +44,110 @@ export function Generation({ work, opening = false }: { work: Project; opening?:
     return () => window.removeEventListener("beforeunload", warn);
   }, [stay]);
   const back = () => (stay ? setLeaving(true) : nav.toStart());
+  const { song, aspect, filmDuration } = work.settings;
+  if (failed)
+    return (
+      <section className={`${s.scene} ${s.generation}`}>
+        <StudioHeader back={back}>{t.failedStage}</StudioHeader>
+        <div className={s.failure}>
+          <div className={s.stack} aria-hidden="true">
+            {[1, 3, 2].map((id) => (
+              <img key={id} src={`/assets/venus/cover-${id}.webp`} alt="" />
+            ))}
+            <span>
+              <Sparkles />
+              <b>!</b>
+            </span>
+          </div>
+          <div>
+            <div className={s.warning}>
+              <CircleAlert size={16} />
+              {t.issue}
+            </div>
+            <h2 role="status">{t.failed}</h2>
+            {work.failure && (
+              <p>
+                {failureReason(work.failure)} {work.failure.cause && m.failureCause[work.failure.cause]}
+              </p>
+            )}
+            <dl>
+              <div>
+                <dt>
+                  <Clapperboard size={16} />
+                  {t.footage}
+                </dt>
+                <dd>{t.videos(work.files.filter((file) => file.selected).length)}</dd>
+              </div>
+              {song && (
+                <div>
+                  <dt>
+                    <Music2 size={16} />
+                    {t.track}
+                  </dt>
+                  <dd>{song.title}</dd>
+                </div>
+              )}
+              <div>
+                <dt>
+                  <SlidersHorizontal size={16} />
+                  {t.config}
+                </dt>
+                <dd>
+                  {filmDuration ? t.approx(filmDuration) : null}
+                  {aspect}
+                </dd>
+              </div>
+            </dl>
+            <small>
+              <ShieldCheck size={16} />
+              {t.saved}
+            </small>
+            <div className={s.actions}>
+              <button
+                type="button"
+                className={s.primary}
+                disabled={generate.starting}
+                onClick={() => void generate.retry()}
+              >
+                <RotateCcw size={15} />
+                {t.again}
+              </button>
+              <button type="button" disabled={generate.starting} onClick={() => void generate.prepare()}>
+                {t.prepare}
+              </button>
+            </div>
+          </div>
+        </div>
+      </section>
+    );
   return (
     <section className={s.generation}>
-      <header className={s.header}>
-        <button type="button" aria-label={m.back} onClick={back}>
-          <ChevronLeft />
-          Venus
-        </button>
-        <h1>{t.making}</h1>
-        {!uploading && !failed && (
+      <StudioHeader stage={2} back={back}>
+        {disconnected && (
+          <button
+            type="button"
+            disabled={query.isFetching}
+            onClick={() => void query.refetch({ cancelRefetch: false }).then(({ isError }) => setTried(isError))}
+          >
+            {t.reconnect}
+          </button>
+        )}
+        {!uploading && (
           <button type="button" onClick={nav.toStart}>
             {t.works}
           </button>
         )}
-      </header>
-      <div className={s.center}>
-        <div className={s.fan}>
-          {photos.map((id) => (
-            <img key={id} src={`/assets/venus/cover-${id}.webp`} alt="" />
-          ))}
-        </div>
-        <h2 role="status">
-          {!failed && !disconnected && <Sparkles aria-hidden="true" />}
-          {failed
-            ? t.failed
-            : disconnected
+      </StudioHeader>
+      <div className={s.canvas}>
+        <div className={s.center}>
+          <div className={s.fan}>
+            {photos.map((id) => (
+              <img key={id} src={`/assets/venus/cover-${id}.webp`} alt="" />
+            ))}
+          </div>
+          <h2 role="status">
+            {!disconnected && <VenusStar />}
+            {disconnected
               ? tried
                 ? t.retry
                 : offline
@@ -75,49 +156,17 @@ export function Generation({ work, opening = false }: { work: Project; opening?:
               : uploading
                 ? t.upload
                 : t.generating}
-        </h2>
-        {failed ? (
-          <>
-            {work.failure && (
-              <p>
-                {failureReason(work.failure)} {work.failure.cause && m.failureCause[work.failure.cause]}
-              </p>
-            )}
-            <div className={s.actions}>
-              <button type="button" disabled={generate.starting} onClick={() => void generate.prepare()}>
-                {t.prepare}
-              </button>
-              <button
-                type="button"
-                className={s.primary}
-                disabled={generate.starting}
-                onClick={() => void generate.retry()}
-              >
-                {t.again}
-              </button>
-            </div>
-          </>
-        ) : (
-          <>
-            <Progress
-              key={uploading ? "upload" : "generate"}
-              work={work}
-              uploading={uploading}
-              stay={stay}
-              halted={disconnected || opening}
-            />
-            {disconnected && (
-              <button
-                type="button"
-                disabled={query.isFetching}
-                onClick={() => void query.refetch({ cancelRefetch: false }).then(({ isError }) => setTried(isError))}
-              >
-                {t.reconnect}
-              </button>
-            )}
-            <SongReplaced work={work} />
-          </>
-        )}
+          </h2>
+          <Progress
+            key={uploading ? "upload" : "generate"}
+            work={work}
+            uploading={uploading}
+            stay={stay}
+            halted={disconnected || opening}
+            disconnected={disconnected}
+          />
+          <SongReplaced work={work} />
+        </div>
       </div>
       {leaving && stay && (
         <ConfirmDialog
@@ -141,11 +190,13 @@ function Progress({
   uploading,
   stay,
   halted,
+  disconnected,
 }: {
   work: Project;
   uploading: boolean;
   stay: boolean;
   halted: boolean;
+  disconnected: boolean;
 }) {
   const upload = useUploadEstimate(work);
   const stall = useUploadStall(work.id);
@@ -169,7 +220,9 @@ function Progress({
   return (
     <>
       <div className={s.progressInfo}>
-        <strong data-ok={!stay}>{stay ? t.stay : uploading ? t.confirming : t.canLeave}</strong>
+        <strong data-ok={!stay}>
+          {stay ? t.stay : uploading ? t.confirming : disconnected ? t.later : t.canLeave}
+        </strong>
         <span>{estimate}</span>
       </div>
       <div
@@ -178,7 +231,11 @@ function Progress({
         aria-label={uploading ? t.upload : t.generating}
         aria-valuenow={percent}
       >
-        <span data-moving={percent === undefined && !halted} style={{ width: `${percent ?? 32}%` }} />
+        <span
+          data-halted={disconnected}
+          data-moving={percent === undefined && !halted}
+          style={{ width: `${percent ?? (halted ? 0 : 32)}%` }}
+        />
       </div>
     </>
   );

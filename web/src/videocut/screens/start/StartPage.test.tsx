@@ -3,6 +3,7 @@ import userEvent from "@testing-library/user-event";
 import { HttpResponse, http as transport } from "msw";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
+import { entry, filesHandlers, sharedSpace } from "../../../test/handlers/files";
 import { http, server } from "../../../test/server";
 import { inspectBatch } from "../../app/importBatch";
 import { localImport } from "../../app/localImport";
@@ -87,6 +88,28 @@ async function open() {
   await click("导入视频");
 }
 describe("v1.12 start", () => {
+  it("creates and extends a draft from NAS without uploading or accepting a parallel local drop", async () => {
+    const first = entry("山谷.mp4"),
+      second = entry("山顶.mp4");
+    server.use(
+      http.get("/api/v1/files/{fileId}/content", ({ response }) => response.untyped(HttpResponse.text("123456789012"))),
+      ...filesHandlers({ spaces: [sharedSpace], entries: [first, second] }),
+    );
+    await open();
+    await click("NAS 存储");
+    drop([video("dropped.mp4")]);
+    await click("共享空间");
+    await click(first.name);
+    await click("导入所选视频");
+    await click("添加素材");
+    await click("NAS 存储");
+    await click("共享空间");
+    expect(await button(first.name)).toBeDisabled();
+    await click(second.name);
+    await click("导入所选视频");
+    await waitFor(() => expect(localImport.getSnapshot().entries).toHaveLength(2));
+    expect(startUpload).not.toHaveBeenCalled();
+  });
   it("isolates a directory walk from closing or reopening the dialog", async () => {
     await open();
     const finish = dropSlowFolder("one.mp4");

@@ -1,4 +1,4 @@
-import { ChevronLeft } from "lucide-react";
+import { Upload } from "lucide-react";
 import { useLayoutEffect, useRef, useState } from "react";
 
 import type { Project, Timeline } from "../../api/client";
@@ -19,6 +19,7 @@ import { Composition } from "./Composition";
 import { Generation } from "./Generation";
 import { RenderFilm } from "./RenderFilm";
 import s from "./refine.module.css";
+import { StudioHeader } from "./StudioHeader";
 import { Viewer } from "./Viewer";
 
 type Props = { work: Project };
@@ -109,16 +110,12 @@ function Studio({ work, timeline, waiting }: Props & { timeline: Timeline; waiti
   return (
     <ActionLock.Provider value={editor.locked}>
       <div ref={page} className={s.studio} hidden={exporting}>
-        <header className={s.header}>
-          <button type="button" aria-label={m.back} onClick={nav.toStart}>
-            <ChevronLeft />
-            Venus
-          </button>
-          <h1>{t.title}</h1>
+        <StudioHeader stage={3} back={nav.toStart}>
           <button type="button" className={s.primary} disabled={editor.busy} onClick={open}>
+            <Upload size={16} />
             {m.export}
           </button>
-        </header>
+        </StudioHeader>
         <Viewer work={work} timeline={timeline} current={current} toggleRef={toggle} />
         <Adjust key={current.slot} workId={work.id} shot={current} timeline={timeline} />
         <Composition workId={work.id} timeline={timeline} current={current} />

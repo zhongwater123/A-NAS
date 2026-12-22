@@ -1,3 +1,4 @@
+import { CircleCheck, Clapperboard, Download } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 
 import type { Project, Timeline } from "../../api/client";
@@ -5,11 +6,12 @@ import { useCut, useCutStore } from "../../app/cutStore";
 import { exportFailureText } from "../../app/events";
 import { useExport } from "../../app/features";
 import { downloadTold, frameURL } from "../../app/media";
-import { clock } from "../../lib/time";
+import { filmClock } from "../../lib/time";
 import { messages as m } from "../../ui/messages";
 import { filmText as t } from "../../ui/messages/refine";
 import { useToast } from "../../ui/Toast";
 import s from "./refine.module.css";
+import { StudioHeader } from "./StudioHeader";
 
 export function RenderFilm({ work, timeline, close }: { work: Project; timeline: Timeline; close: () => void }) {
   const store = useCutStore();
@@ -56,75 +58,95 @@ export function RenderFilm({ work, timeline, close }: { work: Project; timeline:
     }
   };
   return (
-    <section className={s.export}>
-      <div>
-        <strong>Venus</strong>
-        <figure>
-          <img
-            key={attempt}
-            data-portrait={work.settings.aspect === "9:16"}
-            src={frameURL(work.id, first.assetId, first.from)}
-            alt=""
-            style={{
-              aspectRatio: work.settings.aspect.replace(":", "/"),
-              visibility: cover === "ready" ? "visible" : "hidden",
-            }}
-            onLoad={() => setCover("ready")}
-            onError={() => setCover("failed")}
-          />
-          <figcaption>{work.name}</figcaption>
-        </figure>
-        {cover === "failed" && (
-          <p>
-            {t.coverFailed}{" "}
-            <button
-              type="button"
-              onClick={() => {
-                setCover("pending");
-                setAttempt(attempt + 1);
+    <section className={s.scene}>
+      <StudioHeader name={work.name} back={close} disabled={rendering}>
+        {t.exportSettings}
+      </StudioHeader>
+      <div className={s.export}>
+        <div>
+          <figure>
+            <img
+              key={attempt}
+              data-portrait={work.settings.aspect === "9:16"}
+              src={frameURL(work.id, first.assetId, first.from)}
+              alt=""
+              style={{
+                aspectRatio: work.settings.aspect.replace(":", "/"),
+                visibility: cover === "ready" ? "visible" : "hidden",
               }}
-            >
-              {m.retry}
-            </button>
-          </p>
-        )}
-      </div>
-      <div>
-        <h1 role="status">{done ? t.exportDone : rendering ? t.exportWait : t.exportSettings}</h1>
-        {rendering && <progress aria-label={m.exportProgress} max={100} value={work.exportProgress?.percent} />}
-        {done || rendering ? (
-          <p>{file}.mp4</p>
-        ) : (
-          <label>
-            {t.name}
-            <input value={name} maxLength={100} onChange={(e) => setName(e.target.value)} />
-          </label>
-        )}
-        <p>
-          {t.location} · {t.local}
-        </p>
-        <p>
-          {work.settings.aspect} · 1080p · {t.total} {clock(timeline.duration)} · {m.shotCount(timeline.shots.length)}
-        </p>
-        {!rendering && !done && work.exportFailure && <p role="alert">{exportFailureText(work.exportFailure)}</p>}
-        {audioFailed && !rendering && !done && <p role="alert">{t.audio}</p>}
-        {!rendering && (
-          <div className={s.actions}>
-            <button type="button" onClick={close}>
-              {t.back}
-            </button>
-            {!done && (
+              onLoad={() => setCover("ready")}
+              onError={() => setCover("failed")}
+            />
+            <figcaption>
+              <span>{work.name}</span>
+              <span>
+                {filmClock(timeline.duration)}　·　{work.settings.aspect}
+              </span>
+            </figcaption>
+          </figure>
+          {cover === "failed" && (
+            <p>
+              {t.coverFailed}{" "}
               <button
-                className={s.primary}
                 type="button"
-                onClick={() => void submit()}
-                disabled={!file || audioFailed || cover !== "ready"}
+                onClick={() => {
+                  setCover("pending");
+                  setAttempt(attempt + 1);
+                }}
               >
-                {work.exportFailure ? m.retry : t.startExport}
+                {m.retry}
               </button>
-            )}
-          </div>
-        )}
+            </p>
+          )}
+        </div>
+        <div>
+          {!rendering && !done && cover === "ready" && (
+            <div className={s.ready}>
+              <Clapperboard size={16} />
+              {t.exportReady}
+            </div>
+          )}
+          {done && <CircleCheck className={s.ready} />}
+          <h1 role="status">{done ? t.exportDone : rendering ? t.exportWait : t.exportSettings}</h1>
+          {rendering && <progress aria-label={m.exportProgress} max={100} value={work.exportProgress?.percent} />}
+          {done || rendering ? (
+            <p>{file}.mp4</p>
+          ) : (
+            <label>
+              {t.name}
+              <input value={name} maxLength={100} onChange={(e) => setName(e.target.value)} />
+            </label>
+          )}
+          {done && (
+            <p>
+              {t.total} {filmClock(timeline.duration)} · {m.shotCount(timeline.shots.length)}
+            </p>
+          )}
+          <p className={s.location}>
+            {t.location}
+            <span>{t.local}</span>
+          </p>
+          {!rendering && !done && work.exportFailure && <p role="alert">{exportFailureText(work.exportFailure)}</p>}
+          {audioFailed && !rendering && !done && <p role="alert">{t.audio}</p>}
+          {!rendering && (
+            <div className={s.actions}>
+              {!done && (
+                <button
+                  className={s.primary}
+                  type="button"
+                  onClick={() => void submit()}
+                  disabled={!file || audioFailed || cover !== "ready"}
+                >
+                  <Download size={16} />
+                  {work.exportFailure ? m.retry : t.startExport}
+                </button>
+              )}
+              <button type="button" onClick={close}>
+                {t.back}
+              </button>
+            </div>
+          )}
+        </div>
       </div>
     </section>
   );

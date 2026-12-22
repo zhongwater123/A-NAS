@@ -1,4 +1,4 @@
-import { Check, LoaderCircle, Search, X } from "lucide-react";
+import { Check, LoaderCircle, MoveHorizontal, Search, SlidersHorizontal, X } from "lucide-react";
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 
 import { HintButton } from "../../../ui/HintButton";
@@ -10,7 +10,7 @@ import { frameURL } from "../../app/media";
 import { usePlayer } from "../../app/player";
 import { useSearch } from "../../app/refinement";
 import { useWork } from "../../app/works";
-import { timecode } from "../../lib/time";
+import { filmPosition } from "../../lib/time";
 import { ActionButton } from "../../ui/ActionButton";
 import { messages as m } from "../../ui/messages";
 import { numberOfShot as num, filmText as t } from "../../ui/messages/refine";
@@ -123,20 +123,23 @@ export function Adjust({ workId, shot, timeline }: { workId: string; shot: Shot;
   return (
     <aside className={s.adjust} aria-label={t.adjust}>
       <h2>
+        <SlidersHorizontal size={16} />
         {t.adjust}
         <span>
           {m.shots} {num(shot.slot)}
         </span>
       </h2>
-      <Axis workId={workId} clip={current} onMove={(from) => preview({ ...current, from, autoplay: false })} />
-      <div className={s.actions}>
-        <ActionButton disabled={!trial} onClick={reset}>
-          {t.reset}
-        </ActionButton>
-        <ActionButton className={s.primary} disabled={!canApply} onClick={() => void apply()}>
-          {t.apply}
-        </ActionButton>
-      </div>
+      <Axis workId={workId} clip={current} onMove={(from) => preview({ ...current, from, autoplay: false })}>
+        {trial && (
+          <span className={s.trimActions}>
+            {trial.sourceDuration >= trial.duration && <small>{filmPosition(trial.from)}</small>}
+            <ActionButton onClick={reset}>{t.reset}</ActionButton>
+            <ActionButton className={s.primary} disabled={!canApply} onClick={() => void apply()}>
+              {t.apply}
+            </ActionButton>
+          </span>
+        )}
+      </Axis>
       <h3>
         {t.choices}
         {open && (
@@ -211,7 +214,17 @@ export function Adjust({ workId, shot, timeline }: { workId: string; shot: Shot;
   );
 }
 
-function Axis({ workId, clip, onMove }: { workId: string; clip: Trial; onMove: (from: number) => void }) {
+function Axis({
+  workId,
+  clip,
+  onMove,
+  children,
+}: {
+  children: React.ReactNode;
+  workId: string;
+  clip: Trial;
+  onMove: (from: number) => void;
+}) {
   const { assetId, from, duration, sourceDuration } = clip;
   const position = useCut((state) => (state.trial ? state.trialPosition : undefined));
   if (!sourceDuration) return <h3>{t.start}</h3>;
@@ -219,7 +232,7 @@ function Axis({ workId, clip, onMove }: { workId: string; clip: Trial; onMove: (
   const max = Math.max(0, sourceDuration - duration);
   const rate = sourceDuration / duration;
   return (
-    <div>
+    <div className={s.trim}>
       <h3>
         {t.start}
         {rate < 1 && (
@@ -227,12 +240,15 @@ function Axis({ workId, clip, onMove }: { workId: string; clip: Trial; onMove: (
             {Number(rate.toPrecision(3))}×
           </HintButton>
         )}
+        {children}
       </h3>
       <div className={s.axis}>
         {Array.from({ length: 6 }, (_, i) => (sourceDuration * i) / 6).map((at) => (
           <img key={at} alt="" src={frameURL(workId, assetId, at)} />
         ))}
-        <div className={s.range} style={{ width: `${width * 100}%`, left: `${(from / sourceDuration) * 100}%` }} />
+        <div className={s.range} style={{ width: `${width * 100}%`, left: `${(from / sourceDuration) * 100}%` }}>
+          {max > 0 && <MoveHorizontal size={16} />}
+        </div>
         {position !== undefined && <i style={{ left: `${(position / sourceDuration) * 100}%` }} />}
         <input
           type="range"
@@ -247,9 +263,9 @@ function Axis({ workId, clip, onMove }: { workId: string; clip: Trial; onMove: (
         />
       </div>
       <div className={s.times}>
-        <span>{timecode(0)}</span>
-        <span>{timecode(from)}</span>
-        <span>{timecode(sourceDuration)}</span>
+        {[0, 1, 2, 3, 4].map((index) => (
+          <span key={index}>{Number(((sourceDuration * index) / 4).toFixed(2))}s</span>
+        ))}
       </div>
     </div>
   );

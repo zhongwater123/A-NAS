@@ -44,7 +44,7 @@ describe("editing one timeline", () => {
     const first = fake.timeline(work.id).shots[0];
     await userEvent.click(button(t.next));
     expect(button(m.shot(2))).toHaveAttribute("aria-pressed", "true");
-    expect(screen.getByRole("status", { name: m.playhead })).toHaveTextContent("0:02.0");
+    expect(screen.getByRole("status", { name: m.playhead })).toHaveTextContent("00:02.00");
     await userEvent.click(button(t.zoomIn));
     await userEvent.click(button(t.zoomIn));
     await userEvent.click(button(t.mute));
@@ -144,6 +144,7 @@ describe("editing one timeline", () => {
     fake.options.advanceOnRead = true;
     await userEvent.click(button(t.startExport));
     await screen.findByText(t.exportDone);
+    expect(screen.getByText(/总时长 00:30/)).toBeInTheDocument();
     await waitFor(() => expect(downloads).toHaveLength(1));
     expect(new URL(downloads[0]).searchParams.get("filename")).toBe("我的电影");
     await userEvent.click(button(t.back));
@@ -168,6 +169,7 @@ describe("editing one timeline", () => {
     fake.options.advanceOnRead = true;
     await userEvent.click(button(m.retry));
     await screen.findByText(t.exportDone);
+    expect(screen.getByText(/总时长 00:30/)).toBeInTheDocument();
     await waitFor(() => expect(downloads).toHaveLength(1));
     expect(new URL(downloads[0]).searchParams.get("filename")).toBe("第二次");
   });
@@ -265,7 +267,7 @@ describe("editing one timeline", () => {
     expect(button(t.option(1))).toHaveAttribute("aria-pressed", "true");
     expect(button(t.apply)).toBeEnabled();
     await userEvent.click(button(t.option(1)));
-    expect(button(t.apply)).toBeDisabled();
+    expect(screen.queryByRole("button", { name: t.apply })).toBeNull();
   });
 });
 
@@ -277,6 +279,7 @@ describe("progress", () => {
     render(<VideoCutPanel poll={60_000} />);
     await userEvent.click(await screen.findByRole("button", { name: project.name }));
     expect(await screen.findByText(t.canLeave)).toBeInTheDocument();
+    expect(screen.getByText(t.making)).toHaveAttribute("aria-current", "step");
     expect(screen.getAllByRole("progressbar")).toHaveLength(1);
     expect(screen.queryByRole("region", { name: m.shotTrack })).toBeNull();
     await userEvent.click(button(t.works));
