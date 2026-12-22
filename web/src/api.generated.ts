@@ -1157,6 +1157,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/cloak/profiles/{profileID}/done": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Records what the caller did themselves about one broker of a profile they may act for: clicked its confirmation link, filed its form, sent the papers it asked for, or decided not to (with a note). Moves the case on; 422 says why it does not apply */
+        post: operations["markCloakTaskDone"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/web-search": {
         parameters: {
             query?: never;
@@ -7094,8 +7111,11 @@ export interface components {
             brokerName: string;
             /** @description Where the case stands, in the member's words. */
             label: string;
-            /** @enum {string} */
-            outcome?: "deleted" | "no_data" | "verify_link" | "needs_info" | "rejected" | "bounced" | "received";
+            /**
+             * @description The last four are what the member said they did (CloakDone).
+             * @enum {string}
+             */
+            outcome?: "deleted" | "no_data" | "verify_link" | "needs_info" | "rejected" | "bounced" | "received" | "link_clicked" | "form_submitted" | "info_sent" | "not_doing";
             /** Format: date-time */
             sentAt?: string;
             /**
@@ -9564,6 +9584,13 @@ export interface components {
             /** Format: int64 */
             capacityBytes?: number;
         };
+        CloakDone: {
+            broker: string;
+            /** @enum {string} */
+            what: "clicked_link" | "submitted_form" | "sent_info" | "not_doing";
+            /** @description Required for not_doing: why, in the member's words. */
+            note?: string;
+        };
         PhoneHotspotSettings: {
             /** @description Empty selects the device's default hotspot name */
             ssid: string;
@@ -10649,6 +10676,7 @@ export type AgentTokenList = components['schemas']['AgentTokenList'];
 export type AgentTokenRequest = components['schemas']['AgentTokenRequest'];
 export type AgentTokenCreated = components['schemas']['AgentTokenCreated'];
 export type MissingDisk = components['schemas']['MissingDisk'];
+export type CloakDone = components['schemas']['CloakDone'];
 export type PhoneHotspotSettings = components['schemas']['PhoneHotspotSettings'];
 export type PhoneHotspotSettingsChange = components['schemas']['PhoneHotspotSettingsChange'];
 export type SystemUpdateImage = components['schemas']['SystemUpdateImage'];
@@ -13093,6 +13121,40 @@ export interface operations {
                 };
             };
             404: components["responses"]["ProductError"];
+            500: components["responses"]["ProductError"];
+            503: components["responses"]["ProductError"];
+        };
+    };
+    markCloakTaskDone: {
+        parameters: {
+            query?: never;
+            header: {
+                "X-CSRF-Token": components["parameters"]["CSRFToken"];
+            };
+            path: {
+                profileID: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["CloakDone"];
+            };
+        };
+        responses: {
+            /** @description The case as it is now */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CloakCase"];
+                };
+            };
+            400: components["responses"]["ProductError"];
+            404: components["responses"]["ProductError"];
+            413: components["responses"]["ProductError"];
+            422: components["responses"]["ProductError"];
             500: components["responses"]["ProductError"];
             503: components["responses"]["ProductError"];
         };

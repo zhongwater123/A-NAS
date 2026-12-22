@@ -370,6 +370,11 @@ var outcomeLabels = map[string]string{
 	"rejected":    "拒绝",
 	"bounced":     "地址不通",
 	"received":    "对方已收到，等处理",
+	// What the member said they did (done.go).
+	"link_clicked":   "你点过确认链接，等处理",
+	"form_submitted": "你在它的网页提交过，等回信",
+	"info_sent":      "你补过材料，等回信",
+	"not_doing":      "你决定不办",
 }
 
 var dropLabels = map[string]string{
@@ -628,10 +633,11 @@ func (s *Service) Todo(account string) ([]TodoItem, error) {
 			case key == dropCase:
 				continue
 			case c.Outcome == "verify_link":
-				say(v.BrokerName+" 要你点邮件里的确认链接：在你自己的邮箱里打开它的回信点链接，然后告诉我。",
-					v.BrokerName+" 要你点邮件里的确认链接：在你自己的邮箱里打开它的回信点链接，再告诉 VNAS 点过了。")
+				say(v.BrokerName+" 要你点邮件里的确认链接：请用户在自己的邮箱里打开它的回信点链接，再到设置 → 隐形斗篷点“我办完了”。",
+					v.BrokerName+" 要你点邮件里的确认链接：在你自己的邮箱里打开它的回信点链接，再在这一行点“我办完了”。")
 			case c.Outcome == "needs_info":
-				say(v.BrokerName + " 要补材料：看它的回信，决定要不要补。")
+				say(v.BrokerName+" 要补材料：请用户看它的回信，补了或决定不补，都到设置 → 隐形斗篷点“我办完了”记一笔。",
+					v.BrokerName+" 要补材料：看它的回信，补了或决定不补，都在这一行点“我办完了”记一笔。")
 			case c.Outcome == "rejected" && c.Appealed:
 				say(v.BrokerName + " 连上诉也拒绝了：多数州法要它告诉你怎样向州检察长投诉，看它的回信。")
 			case c.Outcome == "rejected" && s.appealable(c):
@@ -661,8 +667,9 @@ func (s *Service) Todo(account string) ([]TodoItem, error) {
 		}
 		for _, task := range s.brokerTasks(p, cases) {
 			items = append(items, TodoItem{Profile: p.ID, Name: p.Name, Broker: task.Broker, URL: task.URL,
-				What:   task.BrokerName + " 不收邮件，删除请求要本人去它的" + task.words() + " 提交；斗篷不替人填表。" + task.Note,
-				Member: "去 " + task.BrokerName + " 的" + channelWords[task.Channel] + "提交删除请求（它不收邮件）。" + task.Note})
+				What: task.BrokerName + " 不收邮件，删除请求要本人去它的" + task.words() + " 提交；斗篷不替人填表。" + task.Note +
+					"提交了，请用户到设置 → 隐形斗篷点“我办完了”。",
+				Member: "去 " + task.BrokerName + " 的" + channelWords[task.Channel] + "提交删除请求（它不收邮件），提交了点“我办完了”。" + task.Note})
 		}
 	}
 	return items, nil
@@ -690,7 +697,7 @@ func (s *Service) brokerTasks(p *Profile, cases map[string]*Case) []BrokerTask {
 	}
 	var tasks []BrokerTask
 	for _, b := range s.brokers {
-		if c := cases[b.ID]; b.Channel != ChannelEmail && (c == nil || c.State == StateNew) {
+		if c := cases[b.ID]; b.Channel != ChannelEmail && (c == nil || c.State == StateNew && c.Outcome != "not_doing") {
 			tasks = append(tasks, BrokerTask{Broker: b.ID, BrokerName: b.Name, Channel: b.Channel, URL: b.RequestURL, Note: b.Note, State: StateHumanTask})
 		}
 	}

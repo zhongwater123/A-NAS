@@ -343,6 +343,8 @@ class CloakToolTests(unittest.TestCase):
         self.assertIn("设置 → 隐形斗篷", anas.CLOAK_NOTE)
         self.assertIn("云端", anas.CLOAK_NOTE)
         self.assertNotIn("只存在", anas.CLOAK_NOTE)
+        # What the member did themselves is theirs to record there too.
+        self.assertIn("我办完了", anas.CLOAK_NOTE)
 
     def test_a_drop_screenshot_is_read_from_the_nas_only(self):
         picture = Path(self.nas.name) / "drop.png"

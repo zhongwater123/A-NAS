@@ -4,6 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { setSession } from "../api/client";
 import type {
+  CloakCase,
   CloakMailbox,
   CloakMailboxFields,
   CloakProfileEdit,
@@ -53,9 +54,19 @@ const ben: CloakStatus = {
           reviews: 0,
           updated: "2026-12-20T17:00:00Z",
         },
+        {
+          broker: "zoominfo",
+          brokerName: "ZoomInfo",
+          label: "等你点确认链接",
+          outcome: "verify_link",
+          overdue: false,
+          reviews: 0,
+          updated: "2026-12-21T17:00:00Z",
+        },
       ],
       unsentBrokers: 5,
-      ledgerNote: "账本里有 1 行读不出来（可能是磁盘满了时只写了一半），已经原样另存，其余记录照常；那几行记的事没有算进这里的状态。",
+      ledgerNote:
+        "账本里有 1 行读不出来（可能是磁盘满了时只写了一半），已经原样另存，其余记录照常；那几行记的事没有算进这里的状态。",
       tasks: [
         {
           broker: "epsilon",
@@ -104,11 +115,22 @@ const benProfile: CloakProfileEdit = {
 // serve answers the cloak as the Product Service would and records what the page sent.
 function serve(status: CloakStatus | null, initial: CloakMailbox | null) {
   let mailbox = initial;
-  const sent: { saved: CloakMailboxFields[]; checks: number; deleted: number; profiles: CloakProfileFields[] } = {
+  const sent: {
+    saved: CloakMailboxFields[];
+    checks: number;
+    deleted: number;
+    profiles: CloakProfileFields[];
+    done: Record<string, string>[];
+  } = {
     saved: [],
     checks: 0,
     deleted: 0,
     profiles: [],
+    done: [],
+  };
+  const doneCases: Record<string, Pick<CloakCase, "label" | "outcome">> = {
+    not_doing: { label: "你决定不办", outcome: "not_doing" },
+    clicked_link: { label: "你点过确认链接，等处理", outcome: "link_clicked" },
   };
   const wording = (fields: CloakProfileFields) =>
     `我（ben）同意 A-NAS 用 ${fields.name} 的档案（${fields.state}）寄删除信。`;
@@ -123,6 +145,18 @@ function serve(status: CloakStatus | null, initial: CloakMailbox | null) {
       return response(200).json({ ...benProfile, name: body.name, state: body.state });
     }),
     http.get("/api/v1/cloak/profiles/{profileID}", ({ response }) => response(200).json(benProfile)),
+    http.post("/api/v1/cloak/profiles/{profileID}/done", async ({ params, request, response }) => {
+      const body = await request.json();
+      sent.done.push({ profile: params.profileID, ...body });
+      return response(200).json({
+        broker: body.broker,
+        brokerName: body.broker,
+        ...doneCases[body.what],
+        overdue: false,
+        reviews: 0,
+        updated: "2026-12-22T09:00:00Z",
+      });
+    }),
     http.get("/api/v1/cloak/status", ({ response }) =>
       status ? response(200).json(status) : response(503).json(apiError("cloak_unavailable")),
     ),
@@ -380,6 +414,37 @@ describe("Settings → 隐形斗篷", () => {
 
     expect(await screen.findByText("未填写")).toBeInTheDocument();
     expect(sent.deleted).toBe(1);
+  });
+
+  it("records what the member did themselves, with a reason when they will not", async () => {
+    const sent = serve(ben, kept);
+    const user = userEvent.setup();
+    render(<CloakSection />);
+
+    const group = await screen.findByRole("region", { name: "Ben Sample（Texas）" });
+    // The link only Ben can click, and the form only he can fill in; nothing for the others.
+    const [link, form] = within(group).getAllByRole("button", { name: "我办完了" });
+    expect(within(group).getAllByRole("button", { name: "我办完了" })).toHaveLength(2);
+    await user.click(form);
+    let dialog = await screen.findByRole("dialog", { name: "Epsilon Data Management, LLC：我办完了" });
+    expect(within(dialog).getByRole("radio", { name: "在它的网页提交了" })).toBeChecked();
+    await user.click(within(dialog).getByRole("radio", { name: "不打算办了" }));
+    const note = within(dialog).getByLabelText("为什么不办");
+    expect(note).toBeRequired();
+    await user.click(within(dialog).getByRole("button", { name: "记下来" }));
+    expect(sent.done).toHaveLength(0);
+    await user.type(note, "  已经在别处删过  ");
+    await user.click(within(dialog).getByRole("button", { name: "记下来" }));
+    await screen.findByText("Epsilon Data Management, LLC：你决定不办。已记进账本");
+    expect(sent.done).toEqual([{ profile: "p-ben", broker: "epsilon", what: "not_doing", note: "已经在别处删过" }]);
+
+    await user.click(link);
+    dialog = await screen.findByRole("dialog", { name: "ZoomInfo：我办完了" });
+    expect(within(dialog).getByRole("radio", { name: "点过确认链接" })).toBeChecked();
+    expect(within(dialog).getByLabelText("说明（可不填）")).not.toBeRequired();
+    await user.click(within(dialog).getByRole("button", { name: "记下来" }));
+    await screen.findByText("ZoomInfo：你点过确认链接，等处理。已记进账本");
+    expect(sent.done[1]).toEqual({ profile: "p-ben", broker: "zoominfo", what: "clicked_link", note: "" });
   });
 
   it("keeps a profile filled in here, with the consent the member read and ticked", async () => {

@@ -9,6 +9,7 @@ import type {
   CloakAddress,
   CloakBrokerTask,
   CloakCase,
+  CloakDone,
   CloakMailbox,
   CloakMailboxCheck,
   CloakMailboxFields,
@@ -34,6 +35,7 @@ export type {
   CloakTodo,
 };
 export type SMTPSecurity = CloakSmtpSecurity;
+export type CloakDoneWhat = CloakDone["what"];
 
 // readCloakStatus is null while the device has the cloak off (ANAS_CLOAK_ENABLED), which
 // answers cloak_unavailable.
@@ -68,6 +70,12 @@ export const profileConsent = async (fields: CloakProfileFields) =>
   (await call(client.POST("/api/v1/cloak/profile/consent", { body: fields }))).text;
 // saveProfile keeps a profile with the consent the member read and ticked.
 export const saveProfile = (fields: CloakProfileFields) => call(client.PUT("/api/v1/cloak/profile", { body: fields }));
+// markDone records what the member did themselves about a broker of a profile: clicked its
+// link, filed its form, sent its papers, or decided not to.
+export const markDone = (profile: string, done: CloakDone) =>
+  call(
+    client.POST("/api/v1/cloak/profiles/{profileID}/done", { params: { path: { profileID: profile } }, body: done }),
+  );
 
 // A provider's servers, filled in when the member picks it. Outlook and Hotmail take only
 // OAuth for SMTP and IMAP now, which the cloak does not do.

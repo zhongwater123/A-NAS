@@ -2011,6 +2011,42 @@ paths:
           $ref: '#/components/responses/ProductError'
         '503':
           $ref: '#/components/responses/ProductError'
+  /api/v1/cloak/profiles/{profileID}/done:
+    post:
+      operationId: markCloakTaskDone
+      summary: 'Records what the caller did themselves about one broker of a profile they may act for: clicked its confirmation link, filed its form, sent the papers it asked for, or decided not to (with a note). Moves the case on; 422 says why it does not apply'
+      parameters:
+        - $ref: '#/components/parameters/CSRFToken'
+        - name: profileID
+          in: path
+          required: true
+          schema:
+            type: string
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CloakDone'
+      responses:
+        '200':
+          description: The case as it is now
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CloakCase'
+        '400':
+          $ref: '#/components/responses/ProductError'
+        '404':
+          $ref: '#/components/responses/ProductError'
+        '413':
+          $ref: '#/components/responses/ProductError'
+        '422':
+          $ref: '#/components/responses/ProductError'
+        '500':
+          $ref: '#/components/responses/ProductError'
+        '503':
+          $ref: '#/components/responses/ProductError'
   /api/v1/web-search:
     get:
       operationId: getWebSearch
@@ -13785,6 +13821,11 @@ components:
             - rejected
             - bounced
             - received
+            - link_clicked
+            - form_submitted
+            - info_sent
+            - not_doing
+          description: The last four are what the member said they did (CloakDone).
         sentAt:
           type: string
           format: date-time
@@ -19926,6 +19967,26 @@ components:
           type: integer
           format: int64
           minimum: 0
+    CloakDone:
+      type: object
+      additionalProperties: false
+      required:
+        - broker
+        - what
+      properties:
+        broker:
+          type: string
+        what:
+          type: string
+          enum:
+            - clicked_link
+            - submitted_form
+            - sent_info
+            - not_doing
+        note:
+          type: string
+          maxLength: 500
+          description: 'Required for not_doing: why, in the member''s words.'
     PhoneHotspotSettings:
       type: object
       required:

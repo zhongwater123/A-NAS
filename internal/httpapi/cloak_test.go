@@ -119,6 +119,16 @@ func TestCloakMailboxIsTheMembersOwn(t *testing.T) {
 	if strings.Contains(status, "555") || strings.Contains(status, "Austin") {
 		t.Fatalf("the status page carries the profile's details: %s", status)
 	}
+	// The member says they filed Epsilon's form: it leaves what waits.
+	done := strings.Replace(cloakapi.DonePath, "{profileID}", edit.ID, 1)
+	client.do(http.MethodPost, done, `{"broker":"epsilon","what":"not_doing"}`, nil, http.StatusUnprocessableEntity)
+	client.do(http.MethodPost, strings.Replace(cloakapi.DonePath, "{profileID}", "p-00000000", 1), `{"broker":"epsilon","what":"submitted_form"}`, nil, http.StatusNotFound)
+	if got := client.do(http.MethodPost, done, `{"broker":"epsilon","what":"submitted_form"}`, nil, http.StatusOK).Body.String(); !strings.Contains(got, `"outcome":"form_submitted"`) {
+		t.Fatalf("marked done = %s", got)
+	}
+	if status := client.do(http.MethodGet, cloakapi.StatusPath, "", nil, http.StatusOK).Body.String(); strings.Count(status, `"url":"https://legal.epsilon.com/dsr/"`) != 0 {
+		t.Fatalf("a filed form still waits: %s", status)
+	}
 
 	client.do(http.MethodPut, cloakapi.MailboxPath, strings.Replace(fields, `"owner@mail.test","displayName"`, `"not an address","displayName"`, 1), nil, http.StatusUnprocessableEntity)
 	client.do(http.MethodDelete, cloakapi.MailboxPath, "", nil, http.StatusNoContent)

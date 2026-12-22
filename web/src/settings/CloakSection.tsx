@@ -21,6 +21,7 @@ import {
 } from "../cloak/api";
 import { calendarDate } from "../lib/time";
 import { PasswordInput } from "./AccountSection";
+import { DoneDialog, type DoneTarget, doneChoices } from "./CloakDoneDialog";
 import { ProfileDialog, type ProfileTarget } from "./CloakProfileDialog";
 import { Banner, Field, Group, IconTile, Modal, PageHeader, Pill, Row, Segmented, type Tone } from "./parts";
 import styles from "./settings.module.css";
@@ -38,6 +39,7 @@ export function CloakSection() {
   const [notice, setNotice] = useState("");
   const [dialog, setDialog] = useState<"mailbox" | "delete" | null>(null);
   const [profileTarget, setProfileTarget] = useState<ProfileTarget>();
+  const [doneTarget, setDoneTarget] = useState<DoneTarget>();
   const [check, setCheck] = useState<CloakMailboxCheck>();
   const [checking, setChecking] = useState(false);
 
@@ -156,6 +158,7 @@ export function CloakSection() {
           key={profile.id}
           profile={profile}
           onEdit={() => setProfileTarget({ id: profile.id, minor: profile.minor })}
+          onDone={setDoneTarget}
         />
       ))}
       {status && (
@@ -206,6 +209,17 @@ export function CloakSection() {
           }}
         />
       )}
+      {doneTarget && (
+        <DoneDialog
+          target={doneTarget}
+          onClose={() => setDoneTarget(undefined)}
+          onDone={(label) => {
+            setDoneTarget(undefined);
+            setNotice(`${doneTarget.brokerName}：${label}。已记进账本`);
+            refresh();
+          }}
+        />
+      )}
       {dialog === "delete" && (
         <DeleteDialog
           onClose={() => setDialog(null)}
@@ -239,7 +253,25 @@ function caseTone(item: CloakCase): Tone {
   return "neutral";
 }
 
-function ProfileGroup({ profile, onEdit }: { profile: CloakProfile; onEdit: () => void }) {
+function ProfileGroup({
+  profile,
+  onEdit,
+  onDone,
+}: {
+  profile: CloakProfile;
+  onEdit: () => void;
+  onDone: (target: DoneTarget) => void;
+}) {
+  const done = (broker: string, brokerName: string, choices: DoneTarget["choices"]) =>
+    choices.length > 0 && (
+      <button
+        type="button"
+        className={styles.setBtn}
+        onClick={() => onDone({ profile: profile.id, broker, brokerName, choices })}
+      >
+        {choices[0] === "not_doing" ? "不再办了" : "我办完了"}
+      </button>
+    );
   const { channel } = profile;
   const title = `${profile.name}（${profile.stateName || profile.state}）`;
   return (
@@ -275,11 +307,13 @@ function ProfileGroup({ profile, onEdit }: { profile: CloakProfile; onEdit: () =
           detail={item.sentAt ? `${day(item.sentAt)} 寄出` : undefined}
         >
           <Pill tone={caseTone(item)}>{item.label}</Pill>
+          {done(item.broker, item.brokerName || item.broker, doneChoices(item.outcome))}
         </Row>
       ))}
       {profile.tasks.map((task) => (
         <Row key={task.broker} label={task.brokerName} detail={`不收邮件，要你去它的${taskWords[task.channel]}提交`}>
           {task.url ? <BrokerLink url={task.url} /> : <Pill outline>去这家点一下</Pill>}
+          {done(task.broker, task.brokerName, ["submitted_form", "not_doing"])}
         </Row>
       ))}
       {profile.active && profile.unsentBrokers > 0 && !channel.dropFirst && (

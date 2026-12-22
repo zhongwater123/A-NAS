@@ -60,6 +60,20 @@
       "422": { $ref: "../components/common.yaml#/responses/ProductError" }
       "500": { $ref: "../components/common.yaml#/responses/ProductError" }
       "503": { $ref: "../components/common.yaml#/responses/ProductError" }
+/api/v1/cloak/profiles/{profileID}/done:
+  post:
+    operationId: markCloakTaskDone
+    summary: "Records what the caller did themselves about one broker of a profile they may act for: clicked its confirmation link, filed its form, sent the papers it asked for, or decided not to (with a note). Moves the case on; 422 says why it does not apply"
+    parameters: [{ $ref: "../components/common.yaml#/parameters/CSRFToken" }, { name: profileID, in: path, required: true, schema: { type: string } }]
+    requestBody: { required: true, content: { application/json: { schema: { $ref: "../components/cloak.yaml#/schemas/CloakDone" } } } }
+    responses:
+      "200": { description: The case as it is now, content: { application/json: { schema: { $ref: "../components/cloak.yaml#/schemas/CloakCase" } } } }
+      "400": { $ref: "../components/common.yaml#/responses/ProductError" }
+      "404": { $ref: "../components/common.yaml#/responses/ProductError" }
+      "413": { $ref: "../components/common.yaml#/responses/ProductError" }
+      "422": { $ref: "../components/common.yaml#/responses/ProductError" }
+      "500": { $ref: "../components/common.yaml#/responses/ProductError" }
+      "503": { $ref: "../components/common.yaml#/responses/ProductError" }
 /api/v1/cloak/profile/consent:
   post:
     operationId: getCloakProfileConsent

@@ -60,6 +60,7 @@ func (a *API) Routes() []apiroute.Route {
 		{Method: http.MethodPut, Pattern: ProfilePath, Posture: apiroute.Mutation, Handler: a.ready(a.saveProfile)},
 		{Method: http.MethodPost, Pattern: ProfileConsentPath, Posture: apiroute.Mutation, Handler: a.ready(a.profileConsent)},
 		{Method: http.MethodGet, Pattern: ProfileItemPath, Posture: apiroute.Session, Handler: a.ready(a.profile)},
+		{Method: http.MethodPost, Pattern: DonePath, Posture: apiroute.Mutation, Handler: a.ready(a.markDone)},
 	}
 }
 

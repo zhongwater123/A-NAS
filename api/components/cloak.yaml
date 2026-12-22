@@ -71,7 +71,7 @@ schemas:
       broker: { type: string }
       brokerName: { type: string }
       label: { type: string, description: "Where the case stands, in the member's words." }
-      outcome: { type: string, enum: [deleted, no_data, verify_link, needs_info, rejected, bounced, received] }
+      outcome: { type: string, enum: [deleted, no_data, verify_link, needs_info, rejected, bounced, received, link_clicked, form_submitted, info_sent, not_doing], description: "The last four are what the member said they did (CloakDone)." }
       sentAt: { type: string, format: date-time }
       due: { type: string, format: date-time, description: "When the broker's answer is due by the channel's clock." }
       nextCheck: { type: string, format: date-time, description: "DROP: when to look at the brokers' statuses again." }
@@ -173,6 +173,14 @@ schemas:
       phones: { type: array, items: { type: string } }
       emails: { type: array, items: { type: string } }
       consent: { type: string, description: "The consent last given for it." }
+  CloakDone:
+    type: object
+    additionalProperties: false
+    required: [broker, what]
+    properties:
+      broker: { type: string }
+      what: { type: string, enum: [clicked_link, submitted_form, sent_info, not_doing] }
+      note: { type: string, maxLength: 500, description: "Required for not_doing: why, in the member's words." }
   CloakProfileConsent:
     type: object
     additionalProperties: false

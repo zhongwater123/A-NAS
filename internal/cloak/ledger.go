@@ -112,6 +112,9 @@ type Event struct {
 	Due      time.Time `json:"due,omitzero"`
 	// Undoes is the sending a letter_refused takes back.
 	Undoes int `json:"undoes,omitempty"`
+	// Mailbox is the member's mailbox when they filed a broker's form
+	// (member_done): its answers are read there, as a letter's are.
+	Mailbox string `json:"mailbox,omitempty"`
 }
 
 // Evidence is a file kept with the ledger: a letter or a reply as sent or
@@ -187,6 +190,13 @@ func (c *Case) apply(e Event) {
 		}
 	case EventDrop:
 		c.DropStage = e.Note
+	case EventDone:
+		// A form the member filed is the request: its answers are read from
+		// then on in their mailbox, under a key of the form's own, as no
+		// message of ours can be cited.
+		if e.To == StateSubmitted && e.Mailbox != "" {
+			c.SentAt, c.MessageID, c.From = e.At, fmt.Sprintf("form-%d.cloak.invalid", e.Seq), e.Mailbox
+		}
 	}
 }
 

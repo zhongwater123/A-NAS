@@ -86,6 +86,7 @@ paths:
   /api/v1/cloak/profile: { $ref: "paths/cloak.yaml#/~1api~1v1~1cloak~1profile" }
   /api/v1/cloak/profile/consent: { $ref: "paths/cloak.yaml#/~1api~1v1~1cloak~1profile~1consent" }
   /api/v1/cloak/profiles/{profileID}: { $ref: "paths/cloak.yaml#/~1api~1v1~1cloak~1profiles~1{profileID}" }
+  /api/v1/cloak/profiles/{profileID}/done: { $ref: "paths/cloak.yaml#/~1api~1v1~1cloak~1profiles~1{profileID}~1done" }
   /api/v1/web-search: { $ref: "paths/web-search.yaml#/~1api~1v1~1web-search" }
   /api/v1/network/phone-hotspot: { $ref: "paths/phone-hotspot.yaml#/~1api~1v1~1network~1phone-hotspot" }
   /api/v1/network/phone-hotspot/settings: { $ref: "paths/phone-hotspot.yaml#/~1api~1v1~1network~1phone-hotspot~1settings" }
