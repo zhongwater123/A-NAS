@@ -145,6 +145,13 @@ func (s *Service) SetMailbox(account string, m Mailbox) (MailboxView, error) {
 	if err := atomicfile.Write(s.mailboxPath(account), data, 0o600); err != nil {
 		return MailboxView{}, err
 	}
+	// A new password or server may well read again: the next read says.
+	if state := s.readState(account); state.Failures > 0 {
+		state.Failures, state.FailedSince, state.Problem = 0, time.Time{}, ""
+		if data, err := json.Marshal(state); err == nil {
+			_ = atomicfile.Write(s.inboxStatePath(account), data, 0o600)
+		}
+	}
 	return m.view(), nil
 }
 
@@ -529,6 +536,23 @@ type fetched struct {
 type inboxState struct {
 	UIDValidity uint32 `json:"uid_validity"`
 	LastUID     uint32 `json:"last_uid"`
+	// Failures counts the reads in a row that could not log in or read the
+	// inbox, since FailedSince; Problem says why in the member's words.
+	Failures    int       `json:"failures,omitempty"`
+	FailedSince time.Time `json:"failed_since,omitzero"`
+	Problem     string    `json:"problem,omitempty"`
+}
+
+// readFailures is how many failed reads in a row, ten minutes apart, tell
+// the member: one may be the network, two are the mailbox.
+const readFailures = 2
+
+func (s *Service) readState(account string) inboxState {
+	var state inboxState
+	if data, err := os.ReadFile(s.inboxStatePath(account)); err == nil {
+		_ = json.Unmarshal(data, &state)
+	}
+	return state
 }
 
 func (s *Service) inboxStatePath(account string) string {

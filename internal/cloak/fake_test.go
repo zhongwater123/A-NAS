@@ -76,6 +76,7 @@ type fakeMail struct {
 	mem          *imapmemserver.Server
 
 	mu        sync.Mutex
+	isDown    bool
 	passwords map[string]string
 	users     map[string]*imapmemserver.User
 	sent      []sentMail
@@ -104,6 +105,11 @@ func newFakeMail(t *testing.T) *fakeMail {
 
 	imapServer := imapserver.New(&imapserver.Options{
 		NewSession: func(*imapserver.Conn) (imapserver.Session, *imapserver.GreetingData, error) {
+			f.mu.Lock()
+			defer f.mu.Unlock()
+			if f.isDown {
+				return nil, nil, errors.New("down for maintenance")
+			}
 			return f.mem.NewSession(), nil, nil
 		},
 		Caps:      imap.CapSet{imap.CapIMAP4rev1: {}, imap.CapIMAP4rev2: {}},
@@ -146,6 +152,13 @@ func (f *fakeMail) mailbox(address, displayName string) Mailbox {
 	return Mailbox{Address: address, DisplayName: displayName, Username: address, Password: password,
 		SMTPHost: "127.0.0.1", SMTPPort: f.smtpTLS, SMTPSecurity: SecurityTLS,
 		IMAPHost: "127.0.0.1", IMAPPort: f.imapPort, TrustedAuthServID: "mx.mail.test"}
+}
+
+// down has the IMAP server turn every connection away, or stop doing so.
+func (f *fakeMail) down(is bool) {
+	f.mu.Lock()
+	f.isDown = is
+	f.mu.Unlock()
 }
 
 // deliver puts a message in a member's inbox as their provider received it.

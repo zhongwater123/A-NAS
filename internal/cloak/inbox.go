@@ -130,10 +130,9 @@ func (s *Service) PollAccount(ctx context.Context, account string) error {
 		sent[id] = true
 	}
 	statePath := s.inboxStatePath(account)
-	var state inboxState
-	if data, err := os.ReadFile(statePath); err == nil {
-		_ = json.Unmarshal(data, &state)
-	}
+	s.mu.Lock()
+	state := s.readState(account)
+	s.mu.Unlock()
 	fromBroker := func(domain string) []letterCase {
 		var match []letterCase
 		for _, lc := range out {
@@ -172,6 +171,18 @@ func (s *Service) PollAccount(ctx context.Context, account string) error {
 		return true
 	}
 	next, err := s.transport.Read(ctx, m, state, since.AddDate(0, 0, -1), s.replyLimit, wanted, visit)
+	switch {
+	case err == nil:
+		next.Failures, next.FailedSince, next.Problem = 0, time.Time{}, ""
+	case ctx.Err() == nil:
+		// The mailbox could not be read: the member is told once it is not
+		// a passing failure, so that replies are not missed unnoticed.
+		next.Failures++
+		if next.FailedSince.IsZero() {
+			next.FailedSince = s.now().UTC()
+		}
+		next.Problem = clip(checkResult(err, m.IMAPHost, m.IMAPPort).Problem)
+	}
 	if data, marshalErr := json.Marshal(next); marshalErr == nil {
 		s.mu.Lock()
 		if mkErr := os.MkdirAll(filepath.Dir(statePath), 0o700); mkErr == nil {
