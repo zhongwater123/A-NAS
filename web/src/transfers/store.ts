@@ -1468,10 +1468,10 @@ export class TransferStore {
     });
   }
 
-  // pruneBatches drops what the queue kept for uploads that left it.
   private pruneBatches() {
     const used = new Set(this.snapshot.uploads.map((upload) => upload.batch));
     this.set({ batches: this.snapshot.batches.filter((batch) => used.has(batch.id)) });
+    // What the queue kept for uploads that left it goes with their batches.
     const keys = new Set(this.snapshot.uploads.map((upload) => upload.key));
     for (const tasks of [this.addresses, this.restored])
       for (const key of tasks.keys()) if (!keys.has(key)) tasks.delete(key);
