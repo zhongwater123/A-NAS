@@ -42,11 +42,32 @@ class SpotcheckTest(unittest.TestCase):
             return {}
 
         with tempfile.TemporaryDirectory() as out, mock.patch.object(spot.memories_pairs, "thumbnails", thumbnails):
-            spot.write_page(rows, out)
+            spot.write_page(rows, out, blocked=set())
         sensitive = {key for key, _score in spot.tail_of(rows, "nudity", spot.TAIL)}
         self.assertTrue(shown)
         self.assertFalse(sensitive & set(shown))
         self.assertEqual(spot.PAGE_SIGNALS, ("blur", "exposure", "document"))
+
+    def test_the_page_shows_no_photo_on_s7s_list(self):
+        # A dark photo far down the vector's nudity tail that Marqo flags: drawn by the
+        # exposure tail before, and shown without the child screen.
+        rows = table(400)
+        for row in rows.values():
+            row["nudity"] = 0.0
+        dark = "camroll:u/399"  # the highest clipped_high: the top of the exposure tail
+        shown = []
+
+        def thumbnails(_base, keys, edge):
+            shown.extend(keys)
+            return {}
+
+        with tempfile.TemporaryDirectory() as out, mock.patch.object(spot.memories_pairs, "thumbnails", thumbnails):
+            spot.write_page(rows, out, blocked=set())
+            self.assertIn(dark, shown)
+            shown.clear()
+            spot.write_page(rows, out, blocked={dark})
+        self.assertTrue(shown)
+        self.assertNotIn(dark, shown)
 
     def test_score_counts_bands_and_sets_a_line(self):
         judged = []

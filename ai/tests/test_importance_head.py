@@ -39,6 +39,15 @@ class ImportanceHeadTest(unittest.TestCase):
         self.assertAlmostEqual(head.spearman([1, 2, 3], [0, 0, 1]), 0.866, places=3)
         self.assertEqual(head.spearman([1, 2, 3], [5, 5, 5]), 0.0)  # constant ratings carry no order
 
+    def test_spearman_of_two_photos(self):
+        from eval import importance_head as head
+
+        # album_rows keeps albums with two embedded photos; their order still counts.
+        self.assertAlmostEqual(head.spearman([1, 2], [1, 2]), 1.0)
+        self.assertAlmostEqual(head.spearman([1, 2], [2, 1]), -1.0)
+        self.assertEqual(head.spearman([1, 2], [3, 3]), 0.0)
+        self.assertEqual(head.spearman([7], [7]), 0.0)
+
     def test_recovers_a_planted_signal_out_of_fold(self):
         from eval import importance_head as head
 
@@ -57,23 +66,57 @@ class ImportanceHeadTest(unittest.TestCase):
 
         rows = synthetic()
         seen = []
-        original = head.fit
+        original = head.gram
 
-        def spy(train, alpha):
+        def spy(train):
             seen.append({r[0] for r in train})
-            return original(train, alpha)
+            return original(train)
 
-        head.fit = spy
+        head.gram = spy
         try:
             head.out_of_fold(rows)
         finally:
-            head.fit = original
-        # Each fold fits once per strength to choose it, then once to predict; the
-        # predicting fit never holds that fold's albums.
-        finals = seen[len(head.ALPHAS)::len(head.ALPHAS) + 1]
-        self.assertEqual(len(finals), head.FOLDS)
-        for fold, train in enumerate(finals):
-            self.assertFalse({r[0] for r in rows if head.fold_of(r[0]) == fold} & train)
+            head.gram = original
+        # Each fold builds the Gram matrix once to choose the strength, then once to
+        # predict; neither holds that fold's albums.
+        self.assertEqual(len(seen), 2 * head.FOLDS)
+        for fold in range(head.FOLDS):
+            scored = {r[0] for r in rows if head.fold_of(r[0]) == fold}
+            self.assertFalse(scored & seen[2 * fold])
+            self.assertFalse(scored & seen[2 * fold + 1])
+
+    def test_choose_alpha_shares_one_gram_and_picks_as_fit_would(self):
+        from eval import importance_head as head
+
+        rows = synthetic(seed=3)
+        calls = []
+        original = head.gram
+
+        def spy(train):
+            calls.append({r[0] for r in train})
+            return original(train)
+
+        head.gram = spy
+        try:
+            alpha = head.choose_alpha(rows)
+        finally:
+            head.gram = original
+        held = {r[0] for r in rows if head.fold_of(r[0] + "#inner") == 0}
+        self.assertEqual(len(calls), 1)
+        self.assertTrue(calls[0] and not calls[0] & held)  # the held fifth never enters the matrix
+        train = [r for r in rows if r[0] not in held]
+
+        def by_fit(a):
+            w, b = head.fit(train, a)
+            return np.mean([head.spearman(r[2] @ w + b, r[3]) for r in rows if r[0] in held])
+
+        self.assertEqual(alpha, max(head.ALPHAS, key=by_fit))
+        stats = original(train)
+        for a in head.ALPHAS:
+            w, b = head.solve(stats, a)
+            w0, b0 = head.fit(train, a)
+            self.assertTrue(np.array_equal(w, w0))
+            self.assertEqual(b, b0)
 
     def test_shuffled_ratings_give_no_signal(self):
         from eval import importance_head as head

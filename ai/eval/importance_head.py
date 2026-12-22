@@ -100,29 +100,42 @@ def album_rows(albums, vectors):
     return rows
 
 
-def fit(rows, alpha):
-    """Ridge weights and intercept on the stacked rows."""
+def gram(rows):
+    """What every ridge strength shares on the stacked rows: centred X^T X and X^T y, and the means."""
     x = np.vstack([r[2] for r in rows])
     y = np.concatenate([r[3] for r in rows])
     mean_x, mean_y = x.mean(axis=0), y.mean()
     xc = x - mean_x
-    w = np.linalg.solve(xc.T @ xc + alpha * np.eye(x.shape[1]), xc.T @ (y - mean_y))
+    return xc.T @ xc, xc.T @ (y - mean_y), mean_x, mean_y
+
+
+def solve(stats, alpha):
+    """Ridge weights and intercept from gram's result at one strength."""
+    xtx, xty, mean_x, mean_y = stats
+    w = np.linalg.solve(xtx + alpha * np.eye(len(xtx)), xty)
     return w, float(mean_y - mean_x @ w)
 
 
+def fit(rows, alpha):
+    """Ridge weights and intercept on the stacked rows."""
+    return solve(gram(rows), alpha)
+
+
 def spearman(a, b):
-    """Rank correlation with tied values sharing their mean rank; 0 when either side is constant."""
+    """Rank correlation with tied values sharing their mean rank; 0 when either side is
+    constant (one value, or all tied). Two distinct values give +1 or -1."""
     ra, rb = np.asarray(percentiles(list(a))), np.asarray(percentiles(list(b)))
-    return float(np.corrcoef(ra, rb)[0, 1]) if len(a) > 2 and ra.std() and rb.std() else 0.0
+    return float(np.corrcoef(ra, rb)[0, 1]) if ra.std() and rb.std() else 0.0
 
 
 def choose_alpha(rows):
     """The strength with the best mean per-album Spearman on a held-out fifth of rows."""
     held = [r for r in rows if fold_of(r[0] + "#inner") == 0]
     train = [r for r in rows if fold_of(r[0] + "#inner") != 0]
+    stats = gram(train)  # once per call: only these rows, never the held fifth
 
     def score(alpha):
-        w, b = fit(train, alpha)
+        w, b = solve(stats, alpha)
         return np.mean([spearman(r[2] @ w + b, r[3]) for r in held])
 
     return max(ALPHAS, key=score)

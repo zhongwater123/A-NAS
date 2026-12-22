@@ -33,6 +33,7 @@ import difflib
 import hashlib
 import json
 import math
+import os
 import re
 import urllib.request
 from datetime import date, datetime, timedelta
@@ -498,7 +499,9 @@ TITLE_DATE = re.compile(r"[\d一二三四五六七八九十]+\s*月|\d+\s*[日�
 TITLE_MONTH = re.compile(r"(?<![\d一二三四五六七八九十])([\d一二三四五六七八九十]{1,3})\s*月"
                          r"(\s*(?:[\d一二三四五六七八九十廿]{1,3}\s*[日号]|[\d一二三四五六七八九十廿]{1,3}(?=的|[\s，,、：:·]|$)"
                          r"|初[一二三四五六七八九十]{1,2}))?")
-TITLE_DAY = re.compile(r"(?<![\d月])\d{1,2}\s*[日号]")
+# A day count in figures is not a date either: the style puts a space between figures and
+# Chinese, so the model may well write "西雅图 6 日游" for "西雅图六日游".
+TITLE_DAY = re.compile(r"(?<![\d月])\d{1,2}\s*[日号](?![行游]|之旅)")
 
 
 def title_date_problems(field, text, start, end):
@@ -1719,6 +1722,8 @@ def words(plan):
             return value
         end = max(i for i in range(len(value) + 1) if width(value[:i]) <= limit)
         at = max(value.rfind(mark, 0, end + 1) for mark in BREAKS)
+        if at <= 0:  # no comma to cut at: left whole for G4 to send back, not cut mid-word
+            return value
         return value[:at] if width(value[:at]) >= limit / 2 else value
     subtitle = cut(fixed.get("subtitle"), SUBTITLE_MAX)
     if subtitle != fixed.get("subtitle"):
@@ -1985,27 +1990,54 @@ def theme_fields(theme, mainline=None):
 
 
 # --- blind review (stage 5 hands it to stage 6) ------------------------------
+BLIND_HEADER = ("story", "A", "B")
+
+
+def key_path(sheet):
+    """Where a blind sheet's order is kept: beside it, never in it (judges read the sheet)."""
+    return os.path.splitext(sheet)[0] + "-key.csv"
+
+
+def write_blind(rows, out):
+    """rows: (story, A, B, order). The sheet for the judges holds story, A and B only;
+    the order (which version is A) goes to key_path(out), for scoring."""
+    with open(out, "w", encoding="utf-8", newline="") as sheet, \
+            open(key_path(out), "w", encoding="utf-8", newline="") as key:
+        judges, scorer = csv.writer(sheet), csv.writer(key)
+        judges.writerow(BLIND_HEADER)
+        scorer.writerow(["story", "order"])
+        for story, a, b, order in rows:
+            judges.writerow([story, a, b])
+            scorer.writerow([story, order])
+
+
 def blind_sheet(results, out):
     """A CSV where each story's model and template titles are A and B in an order
-    fixed by a hash of the key, so judges cannot tell which is which; the key to
-    the order is in the sheet's hidden column."""
-    with open(out, "w", encoding="utf-8", newline="") as file:
-        writer = csv.writer(file)
-        writer.writerow(["story", "A", "B", "order"])
-        for story in sorted(results, key=lambda s: s["key"]):
-            if story.get("source") != "model":
-                continue
-            model = f"{story['title']}（{story['subtitle']}）"
-            template = f"{story['template_title']}（{story['template_subtitle']}）"
-            model_first = variant(story["key"], 2) == 0
-            writer.writerow([story["key"], model if model_first else template, template if model_first else model,
-                             "model-first" if model_first else "template-first"])
+    fixed by a hash of the key, so judges cannot tell which is which; the order is
+    written to a separate file (key_path) that the judges are not given."""
+    rows = []
+    for story in sorted(results, key=lambda s: s["key"]):
+        if story.get("source") != "model":
+            continue
+        model = f"{story['title']}（{story['subtitle']}）"
+        template = f"{story['template_title']}（{story['template_subtitle']}）"
+        model_first = variant(story["key"], 2) == 0
+        rows.append((story["key"], model if model_first else template, template if model_first else model,
+                     "model-first" if model_first else "template-first"))
+    write_blind(rows, out)
+
+
+def blind_order(sheet):
+    """{story: order} from the sheet's key file; a sheet written before the order was
+    moved out still carries it in its own "order" column."""
+    path = key_path(sheet)
+    with open(path if os.path.exists(path) else sheet, encoding="utf-8", newline="") as file:
+        return {row["story"]: row["order"] for row in csv.DictReader(file)}
 
 
 def blind_score(sheet, judged):
     """The model's win rate over judged stories (prefer: A, B or 同样), ties left out, with its Wilson lower bound."""
-    with open(sheet, encoding="utf-8", newline="") as file:
-        order = {row["story"]: row["order"] for row in csv.DictReader(file)}
+    order = blind_order(sheet)
     wins = total = ties = 0
     with open(judged, encoding="utf-8", newline="") as file:
         for row in csv.DictReader(file):

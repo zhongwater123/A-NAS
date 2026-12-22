@@ -281,7 +281,7 @@ def appearances(day_surfaces, controls, by_key, today):
     return bad
 
 
-def audit(day_surfaces, by_key, library, never):
+def left_out_check(day_surfaces, by_key, library, never):
     """Checks that do not go through Controls, so a gate bug cannot hide them: every
     pick is a photo of this library, and none is one the filters leave out for good
     (`never`: {key: reason}, S3's screenshots and documents and S7's blocked photos)."""
@@ -327,7 +327,7 @@ def simulate(photos, weights, stacks, trips, start, days=365, controls=None, rul
         for surface, stories in day.items():
             counts[surface] += len(stories)
         bad += appearances(day, controls, by_key, today)
-        bad += audit(day, by_key, library, never)
+        bad += left_out_check(day, by_key, library, never)
 
     # Controls already in force on the first day leave the pool, so V1 picks from what remains, as the
     # product reruns it; those set later are caught at the exit.
@@ -338,11 +338,61 @@ def simulate(photos, weights, stacks, trips, start, days=365, controls=None, rul
     recap = [s for s in (gate(dict(e, cover=e["picks"][0]), end, "recap", controls, by_key)[0] for e in shown_log) if s]
     counts["recap"] = len(recap)
     bad += appearances({"recap": recap}, controls, by_key, end)
-    bad += audit({"recap": recap}, by_key, library, never)
+    bad += left_out_check({"recap": recap}, by_key, library, never)
     return {"surfaces": dict(counts), "violations": {f"{s}/{w}": n for (s, w), n in bad.items()},
             "gate_reasons": dict(reasons), "withdrawn_at_year_end": len(withdrawn(shown_log, controls, end, by_key)),
             "hidden_after_seen": len(hidden_after_seen), "app_stories": summary["shown_by_kind"],
             "days_with_story": summary["days_with_story"]}
+
+
+def audit(libraries, weights, stacks, trips, blocked=frozenset(), head=None, rules=None, s3=None, hashes=None):
+    """The controls audit of every library ({user: photos}) over the year after its last
+    capture time (memories_pipeline.simulation_start). A library with no capture time
+    has no year to simulate: it is listed under "no_dates" and the others still run.
+    `rules` are the product's rules as memories_pipeline.run_user takes them, `s3` the
+    document line (None: no S3), `hashes` {key: pHash} for V1's composition check."""
+    rules = rules or {}
+    hashes = hashes or {}
+    report = {"rules": dict(rules, s3=s3, blocked=len(blocked)), "users": {}}
+    for user, photos in sorted(libraries.items()):
+        for p in photos:
+            p.phash = hashes.get(p.key, getattr(p, "phash", None))
+        if head is not None:
+            pipeline.add_importance(photos, head)
+        never = {p.key: "S7 blocked" for p in photos if p.key in blocked}
+        photos = pipeline.drop_blocked(photos, blocked)
+        if s3 is not None:
+            kept, _reasons = pipeline.drop_s3(photos, s3)
+            kept_keys = {p.key for p in kept}
+            never.update({p.key: "S3 " + pipeline.s3_reason(p, s3) for p in photos if p.key not in kept_keys})
+            photos = kept
+        start = pipeline.simulation_start(photos)
+        if start is None:
+            report.setdefault("no_dates", []).append(user)
+            continue
+        baseline, _ = pipeline.run_user(photos, weights, stacks.get(user, []), start, 365,
+                                        trips=trips.get(user, []), **rules)  # the filters alone, no member controls
+        controls = inject(photos, start)
+        controls.blocked = frozenset(blocked)
+        result = simulate(photos, weights, stacks.get(user, []), trips.get(user, []), start, controls=controls,
+                          rules=rules, never=never)
+        result["app_stories_s7_only"] = sum(baseline["shown_by_kind"].values())
+        result["left_out_for_good"] = dict(Counter(never.values()))
+        report["users"][user] = result
+    users = report["users"].values()
+    report["overall"] = {
+        "libraries": len(report["users"]),
+        "violations": sum(sum(u["violations"].values()) for u in users),
+        "violations_by_kind": dict(sum((Counter(u["violations"]) for u in users), Counter())),
+        "surfaces": dict(sum((Counter(u["surfaces"]) for u in users), Counter())),
+        "app_stories_with_controls": sum(u["surfaces"].get("app", 0) for u in users),
+        "app_stories_s7_only": sum(u["app_stories_s7_only"] for u in users),
+        "gate_reasons": dict(sum((Counter(u["gate_reasons"]) for u in users), Counter())),
+        "left_out_for_good": dict(sum((Counter(u["left_out_for_good"]) for u in users), Counter())),
+        "withdrawn_at_year_end": sum(u["withdrawn_at_year_end"] for u in users),
+        "hidden_after_seen": sum(u["hidden_after_seen"] for u in users),
+    }
+    return report
 
 
 def main():
@@ -388,50 +438,13 @@ def main():
              "phash_bits": layout.PHASH_BITS if args.phash else None,
              "burst": (select.BURST_SECONDS, select.BURST_COS) if args.burst else None}
     head = importance_head.load_head(args.head) if args.head else None
-    weights = dict(select.WEIGHTS)
-    report = {"rules": dict(rules, s3=args.s3, blocked=len(blocked)), "users": {}}
-    for user, photos in sorted(pipeline.load_photos(table, vectors).items()):
-        for p in photos:
-            p.phash = hashes.get(p.key)
-        if head is not None:
-            pipeline.add_importance(photos, head)
-        never = {p.key: "S7 blocked" for p in photos if p.key in blocked}
-        photos = pipeline.drop_blocked(photos, blocked)
-        if args.s3 is not None:
-            kept, _reasons = pipeline.drop_s3(photos, args.s3)
-            kept_keys = {p.key for p in kept}
-            never.update({p.key: "S3 " + pipeline.s3_reason(p, args.s3) for p in photos if p.key not in kept_keys})
-            photos = kept
-        start = pipeline.simulation_start(photos)
-        if start is None:
-            report.setdefault("no_dates", []).append(user)
-            continue
-        baseline, _ = pipeline.run_user(photos, weights, stacks.get(user, []), start, 365,
-                                        trips=trips.get(user, []), **rules)  # the filters alone, no member controls
-        controls = inject(photos, start)
-        controls.blocked = frozenset(blocked)
-        result = simulate(photos, weights, stacks.get(user, []), trips.get(user, []), start, controls=controls,
-                          rules=rules, never=never)
-        result["app_stories_s7_only"] = sum(baseline["shown_by_kind"].values())
-        result["left_out_for_good"] = dict(Counter(never.values()))
-        report["users"][user] = result
-    users = report["users"].values()
-    report["overall"] = {
-        "libraries": len(report["users"]),
-        "violations": sum(sum(u["violations"].values()) for u in users),
-        "violations_by_kind": dict(sum((Counter(u["violations"]) for u in users), Counter())),
-        "surfaces": dict(sum((Counter(u["surfaces"]) for u in users), Counter())),
-        "app_stories_with_controls": sum(u["surfaces"].get("app", 0) for u in users),
-        "app_stories_s7_only": sum(u["app_stories_s7_only"] for u in users),
-        "gate_reasons": dict(sum((Counter(u["gate_reasons"]) for u in users), Counter())),
-        "left_out_for_good": dict(sum((Counter(u["left_out_for_good"]) for u in users), Counter())),
-        "withdrawn_at_year_end": sum(u["withdrawn_at_year_end"] for u in users),
-        "hidden_after_seen": sum(u["hidden_after_seen"] for u in users),
-    }
+    report = audit(pipeline.load_photos(table, vectors), dict(select.WEIGHTS), stacks, trips, blocked, head,
+                   rules=rules, s3=args.s3, hashes=hashes)
     os.makedirs(os.path.dirname(os.path.abspath(args.out)), exist_ok=True)
     with open(args.out, "w", encoding="utf-8") as file:
         json.dump(report, file, ensure_ascii=False, indent=1, default=str)
     print(json.dumps(report["overall"], ensure_ascii=False, indent=1))
+
 
 if __name__ == "__main__":
     main()

@@ -118,6 +118,43 @@ class RunTest(unittest.TestCase):
         self.assertEqual(pipeline.anniversary(date(2024, 2, 29), 2025), date(2025, 2, 28))
 
 
+class CoverTest(unittest.TestCase):
+    """K5: the cover's sharpness is at least the library median (the case in review: 1, 3, 4)."""
+
+    @staticmethod
+    def photos():
+        rng = np.random.default_rng(5)
+        out = []
+        for i, (sharp, aesthetic) in enumerate(((1.0, 0.9), (3.0, 0.5), (4.0, 0.1))):
+            v = rng.normal(size=8)
+            out.append(Photo(f"camroll:u/{i}", "u", datetime(2023, 3, 3, 10, i), vector=v / np.linalg.norm(v),
+                             signals={"sharpness_tiles": sharp, "aesthetic": aesthetic}))
+        return out
+
+    def test_the_best_scoring_blurred_pick_is_not_the_cover(self):
+        photos = self.photos()
+        self.assertEqual(pipeline.sharpness_median(photos), 3.0)
+        scores = [0.9, 0.5, 0.1]
+        story = pipeline.build_story("event", "event:1", [0, 1, 2], photos, scores, date(2023, 3, 3),
+                                     median_sharpness=pipeline.sharpness_median(photos))
+        self.assertEqual(story["cover"], "camroll:u/1")
+        # Without a line the best pick is the cover, as before.
+        self.assertEqual(pipeline.build_story("event", "event:1", [0, 1, 2], photos, scores, date(2023, 3, 3))["cover"],
+                         "camroll:u/0")
+
+    def test_on_this_day_and_standing_stories_use_the_library_median(self):
+        _summary, log = pipeline.run_user(self.photos(), {"aesthetic": 1.0}, [], date(2024, 3, 3), 1)
+        self.assertEqual([(e["kind"], e["cover"]) for e in log], [("on_this_day", "camroll:u/1")])
+        photos = self.photos()
+        trip = {"key": "trip:1", "start": "2023-03-03T10:00:00", "end": "2023-03-03T10:02:00",
+                "photos": [p.key for p in photos]}
+        (entry,) = pipeline.standing_entries(photos, {"aesthetic": 1.0}, [], [trip], date(2024, 1, 1))
+        self.assertEqual(entry["cover"], "camroll:u/1")
+
+    def test_no_sharpness_means_no_line(self):
+        self.assertIsNone(pipeline.sharpness_median([Photo("k", "u", None, signals={"sharpness_tiles": None})]))
+
+
 if __name__ == "__main__":
     unittest.main()
 

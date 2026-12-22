@@ -1,5 +1,9 @@
 """Stage 6's review: which days are picked, how a story's label is decided, and the gate."""
 
+import io
+import json
+import os
+import tempfile
 import unittest
 
 try:
@@ -167,6 +171,88 @@ class OwnerTest(unittest.TestCase):
         stories = [{"user": u, "day": "2015-01-01", "key": "k", "kind": "event", "picks": [], "cover": ""} for u in "ab"]
         with self.assertRaises(ValueError):
             review.build_page(stories, {}, form="owner")
+
+
+
+def story(n, picks):
+    return {"user": "P1", "day": f"2015-01-{n:02d}", "kind": "event", "key": f"event:2014-03-{n:02d}T10:00",
+            "picks": picks, "cover": picks[0]}
+
+
+def generated(stories, title):
+    """memories_generate's output for these stories, every one with a model title."""
+    return {"stories": [{"user": s["user"], "key": s["key"], "day": s["day"], "kind": s["kind"],
+                         "key_photos": review.key_order(s), "template_title": "t", "template_subtitle": "",
+                         "captioned": {"source": "model", "title": title, "subtitle": "副", "segments": []}}
+                        for s in stories]}
+
+
+class ContentVersionTest(unittest.TestCase):
+    """Titles and answers are bound to the photos and words the owner actually saw (made-up stories)."""
+
+    def setUp(self):
+        self.before = [story(n, [f"teamlib:P1/{n}a.jpg", f"teamlib:P1/{n}b.jpg", f"teamlib:P1/{n}c.jpg"])
+                       for n in range(1, 21)]
+        # the same library, day and story key, every photo swapped
+        self.after = [story(n, [f"teamlib:P1/{n}x.jpg", f"teamlib:P1/{n}y.jpg", f"teamlib:P1/{n}z.jpg"])
+                      for n in range(1, 21)]
+        self.dir = tempfile.mkdtemp()
+
+    def titles(self, stories, title="旧标题"):
+        path = os.path.join(self.dir, "titles.json")
+        with open(path, "w", encoding="utf-8") as file:
+            json.dump(generated(stories, title), file, ensure_ascii=False)
+        return review.titles_by_story(path)
+
+    def answers(self, stories, titles):
+        versions = review.shown_versions(stories, titles)
+        return [{"form": "owner", "library": "P1", "reviewer": "x", "round": "",
+                 "ratings": {sid: {"ok": True, "like": 5, "version": v} for sid, v in versions.items()}}]
+
+    def test_a_title_written_for_other_photos_or_another_day_falls_back_to_the_template(self):
+        old = self.titles(self.before)
+        self.assertEqual(review.shown_title(self.before[0], old)[0], "旧标题")
+        self.assertEqual(review.shown_title(self.after[0], old)[3], "stale")
+        self.assertEqual(review.shown_title(self.after[0], old)[:2], review.fallback_title(self.after[0]))
+        moved = {**self.before[0], "day": "2015-02-01"}
+        self.assertEqual(review.shown_title(moved, old)[3], "stale")
+        self.assertEqual(review.shown_title(self.after[0], {})[3], "template")
+
+    def test_the_page_shows_the_fallback_and_marks_each_story_with_its_version(self):
+        folder = os.path.join(self.dir, "teamlib", "P1")
+        os.makedirs(folder)
+        for s in self.after[:1]:
+            for key in s["picks"]:
+                out = io.BytesIO()
+                review.Image.new("RGB", (8, 8), (90, 120, 150)).save(out, "JPEG")
+                with open(os.path.join(folder, key.split("/", 1)[1]), "wb") as file:
+                    file.write(out.getvalue())
+        text = review.build_page(self.after[:1], self.titles(self.before), base=self.dir, form="owner")
+        self.assertNotIn("旧标题", text)
+        self.assertIn(review.fallback_title(self.after[0])[0], text)
+        version = review.shown_versions(self.after[:1], self.titles(self.before))[review.story_id(self.after[0])]
+        self.assertIn(f'data-version="{version}"', text)
+        self.assertIn("r.version === card.dataset.version", text)
+
+    def test_answers_for_the_photos_shown_before_do_not_pass_the_new_version(self):
+        old_titles = self.titles(self.before)
+        stale = self.answers(self.before, old_titles)  # 20 good ratings of what the owner saw last round
+        versions = review.shown_versions(self.after, self.titles(self.after, "新标题"))
+        report = review.score_owner(self.after, stale, versions=versions)
+        self.assertEqual((report["rated"], report["stale"], report["complete"], report["passes"]), (0, 20, False, False))
+        self.assertEqual((report["estimate"]["rated"], report["estimate"]["right"]), (20, 20))  # listed as an estimate
+        # the same photos with a new title are another version too
+        report = review.score_owner(self.before, stale, versions=review.shown_versions(self.before, self.titles(
+            self.before, "新标题")))
+        self.assertEqual((report["rated"], report["passes"]), (0, False))
+        # an export from before versions existed is stale as well
+        unversioned = [{**stale[0], "ratings": {sid: {"ok": True, "like": 5} for sid in stale[0]["ratings"]}}]
+        self.assertEqual(review.score_owner(self.before, unversioned, versions=review.shown_versions(
+            self.before, old_titles))["rated"], 0)
+        # ratings of what is shown now count
+        fresh = self.answers(self.after, self.titles(self.after, "新标题"))
+        report = review.score_owner(self.after, fresh, versions=versions)
+        self.assertEqual((report["rated"], report["stale"], report["passes"]), (20, 0, True))
 
 
 if __name__ == "__main__":

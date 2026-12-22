@@ -221,6 +221,9 @@ def root_page(pages, table=TABLE):
         _rowid, offset = varint(data, offset)
         values = record(read_payload(pages, data, offset, payload, payload))
         if values[0] == "table" and values[1] == table:
+            # A damaged record can decode rootpage as text, a blob or a float.
+            if type(values[3]) is not int or values[3] < 1:
+                raise ValueError(f"root page of {table} is not a page number: {values[3]!r}")
             return values[3]
     raise ValueError(f"no table {table}")
 

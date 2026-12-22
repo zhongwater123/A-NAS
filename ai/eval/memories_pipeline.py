@@ -134,9 +134,19 @@ def timing(kind, anchor, today, floor=None, window=None):
     return 0.5
 
 
-def build_story(kind, key, members, photos, scores, anchor, max_cos=None, phash_bits=None, burst=None):
+def sharpness_median(photos):
+    """K5's sharpness line: the median sharpness_tiles over the library's photos that
+    have one; None (no line) when none has."""
+    values = [v for v in (p.signals.get("sharpness_tiles") for p in photos)
+              if isinstance(v, (int, float)) and math.isfinite(v)]
+    return float(np.median(values)) if values else None
+
+
+def build_story(kind, key, members, photos, scores, anchor, max_cos=None, phash_bits=None, burst=None,
+                median_sharpness=None):
     """A story dict from member indexes (already filtered and stacked), or None when
-    the near-copy line (`max_cos`) leaves fewer than MIN_SHOWN_PICKS picks."""
+    the near-copy line (`max_cos`) leaves fewer than MIN_SHOWN_PICKS picks. The cover
+    is K5's: `median_sharpness` is the library's (sharpness_median), worked out once."""
     members = sorted(members, key=lambda i: (photos[i].taken_at, photos[i].key))
     sub = [photos[i] for i in members]
     sub_scores = [scores[i] for i in members]
@@ -145,7 +155,7 @@ def build_story(kind, key, members, photos, scores, anchor, max_cos=None, phash_
         return None
     picks = [members[i] for i in picks_local]
     content = float(np.mean([scores[i] for i in picks]))
-    cover = members[select.cover(sub, sub_scores, picks_local)]
+    cover = members[select.cover(sub, sub_scores, picks_local, median_sharpness=median_sharpness)]
     return {"kind": kind, "key": key, "anchor": anchor, "candidates": len(members),
             "picks": [photos[i].key for i in picks],
             "pick_index": picks, "cover": photos[cover].key, "content": content}
@@ -253,7 +263,8 @@ def drop_s3(photos, doc_line=S3_DOC_LINE):
     return kept, reasons
 
 
-def library_stories(photos, scores, keep, trips=(), max_cos=None, phash_bits=None, burst=None):
+def library_stories(photos, scores, keep, trips=(), max_cos=None, phash_bits=None, burst=None,
+                    median_sharpness=None):
     """Every candidate story of one library that does not depend on today: R1
     events and R5 trips (memories_trips output for this library). R6 rule 5: an
     event wholly inside a trip's start and end is not a story of its own."""
@@ -268,14 +279,15 @@ def library_stories(photos, scores, keep, trips=(), max_cos=None, phash_bits=Non
         members = [by_key[k] for k in trip["photos"] if k in kept_keys and photos[by_key[k]].taken_at]
         if members:
             stories.append(build_story("trip", trip["key"], members, photos, scores, recall.story_day(start),
-                                       max_cos, phash_bits, burst))
+                                       max_cos, phash_bits, burst, median_sharpness))
     for event in recall.events(kept):
         if len(event) < MIN_EVENT_PHOTOS:
             continue
         if any(start <= event[0].taken_at and event[-1].taken_at <= end for start, end in spans):
             continue
         stories.append(build_story("event", recall.event_key(event), [by_key[p.key] for p in event], photos, scores,
-                                   recall.story_day(event[0].taken_at), max_cos, phash_bits, burst))
+                                   recall.story_day(event[0].taken_at), max_cos, phash_bits, burst,
+                                   median_sharpness))
     return [story for story in stories if story is not None]
 
 
@@ -294,13 +306,14 @@ def add_rarity(photos):
             p.signals["rarity"] = value
 
 
-def prepare(photos, weights, stacks, trips=(), max_cos=None, phash_bits=None, burst=None):
-    """(K1 scores, indexes kept after S2, every standing story) of one library."""
+def prepare(photos, weights, stacks, trips=(), max_cos=None, phash_bits=None, burst=None, median_sharpness=None):
+    """(K1 scores, indexes kept after S2, every standing story) of one library;
+    `median_sharpness` is K5's line (sharpness_median of the library)."""
     if weights.get("rarity"):
         add_rarity(photos)
     scores = select.photo_scores(photos, weights)
     keep = keep_best_of_stacks(photos, scores, stacks)
-    return scores, keep, library_stories(photos, scores, keep, trips, max_cos, phash_bits, burst)
+    return scores, keep, library_stories(photos, scores, keep, trips, max_cos, phash_bits, burst, median_sharpness)
 
 
 def anniversary(anchor, year):
@@ -316,7 +329,8 @@ def standing_entries(photos, weights, stacks, trips, start, kinds=("trip",), max
     shown one; "day" is its anniversary in start's year, the day the run would
     first show it. No daily limit, cooldown or quality line applies, so a test of
     the titles sees every trip (below_quality says which ones the line would drop)."""
-    _scores, _keep, standing = prepare(photos, weights, stacks, trips, max_cos, phash_bits, burst)
+    _scores, _keep, standing = prepare(photos, weights, stacks, trips, max_cos, phash_bits, burst,
+                                       sharpness_median(photos))
     return [{"day": anniversary(story["anchor"], start.year).isoformat(), "kind": story["kind"], "key": story["key"],
              "score": None, "content": round(story["content"], 4), "below_quality": story["content"] < QUALITY_LINE,
              "candidates": story["candidates"], "picks": story["picks"], "cover": story["cover"]}
@@ -341,9 +355,14 @@ def run_user(photos, weights, stacks, start, days, floor=None, window=None, cros
     V1's composition check to the near-copy line (photos need their pHash), `burst`
     (seconds, cosine) its burst check (select.near_copies). With `shared_days`, a
     story that shares a picked photo with one shown that day or in the days before
-    it (fewer than `shared_days` days ago) is not shown that day."""
-    scores, keep, standing = prepare(photos, weights, stacks, trips, max_cos, phash_bits, burst)
+    it (fewer than `shared_days` days ago) is not shown that day.
+    K5's sharpness line is the library's median, worked out once for every story."""
+    median = sharpness_median(photos)
+    scores, keep, standing = prepare(photos, weights, stacks, trips, max_cos, phash_bits, burst, median)
     kept = [photos[i] for i in keep]
+    # R2's candidates by (month, day), built once: each day reads its own instead of
+    # filtering and sorting the library again.
+    by_day = recall.on_this_day_index(kept)
     by_key = {p.key: i for i, p in enumerate(photos)}
     cut = ContentCut(change_scale(photos), *scene_content) if scene_content is not None else None
     last_kind, last_story, shown_days, log, recent = {}, {}, 0, [], []
@@ -351,7 +370,7 @@ def run_user(photos, weights, stacks, start, days, floor=None, window=None, cros
     for offset in range(days):
         today = start + timedelta(days=offset)
         candidates = []
-        for year, members in recall.on_this_day(kept, today).items():
+        for year, members in recall.on_this_day(kept, today, by_day).items():
             if len(members) >= MIN_ON_THIS_DAY:
                 indexes = [by_key[p.key] for p in members]
                 if scene_gap is not None or cut is not None:
@@ -359,7 +378,7 @@ def run_user(photos, weights, stacks, start, days, floor=None, window=None, cros
                     if len(indexes) < MIN_ON_THIS_DAY:
                         continue
                 story = build_story("on_this_day", recall.on_this_day_key(today, year), indexes, photos, scores,
-                                    today, max_cos, phash_bits, burst)
+                                    today, max_cos, phash_bits, burst, median)
                 if story is not None:
                     candidates.append(story)
         # Events and trips wait a year.

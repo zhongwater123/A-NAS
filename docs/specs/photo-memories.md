@@ -1,8 +1,8 @@
 # 相册回忆
 
 状态：draft
-更新时间：2026-12-09
-关联：[离线实验报告](../research/photo-memories-offline-experiment.md)、[开源借鉴调研](../research/photo-memories-prior-art.md)、[精读与新玩法](../research/photo-memories-feature-review.md)、[团队图库主人评审分析](../research/photo-memories-owner-review-2026-12.md)、[进度看板](../research/photo-memories-board.html)
+更新时间：2026-12-22
+关联：[离线实验报告](../research/photo-memories-offline-experiment.md)、[开源借鉴调研](../research/photo-memories-prior-art.md)、[精读与新玩法](../research/photo-memories-feature-review.md)、[团队图库主人评审分析](../research/photo-memories-owner-review-2026-12.md)、[决定记录](../decisions/2026-11-12-photo-memories-offline-decisions.md)
 
 本规格是方案草稿：规则都来自 40 个点的选型和开发机上的离线实验，相册服务里还没有任何实现。每条规则的候选、证据和数字在[离线实验报告](../research/photo-memories-offline-experiment.md)里，本页只写做什么、为什么。文中 D1、R2、S3、K1 这类编号是那 40 个点的编号，对照表在离线实验报告里。
 
@@ -22,9 +22,9 @@
 | 入选照片 | 一个故事最终放进去的照片，按拍摄时间排；一般 6–20 张，候选少时更少，不足 3 张的故事不展示 |
 | 封面 | 入选照片里在列表上显示的那一张 |
 | 展示 | 某个故事在某一天出现在某位成员面前的一次；按成员存 |
-| 故事键 | 只用重算后不变的参数拼成的标识，例如“那年今日 + 年 + 月日”“旅行 + 出发日”；展示和行为靠它接回重算后的故事 |
+| 故事键 | 只用重算后不变的参数拼成的标识，例如“那年今日 + 年 + 月日”“出游 + 出发日”；展示和行为靠它接回重算后的故事 |
 
-这些术语还没有进入 [`CONTEXT.md`](../../CONTEXT.md)，规格定稿时一并加入。
+回忆、故事、展示、故事键和出游也写在 [`CONTEXT.md`](../../CONTEXT.md) 里；说这个功能时不叫“精选”，说出游时不叫“旅行”“行程”。
 
 ## 非目标
 
@@ -39,7 +39,7 @@
 - 上报任何行为或指标。所有统计只在设备上、按成员算。
 - 后台生成时调用云端模型。
 - 地图。地点只到城市一级，只用于判断出游和写标题。
-- 为回忆加新的大模型。只多一个约 7.5 KB 的线性小头权重（[重要性小头](../research/photo-importance-head.md)），其余复用已有的图像向量和文字识别用的本机模型。
+- 为回忆加新的大模型。照片描述和标题复用文字识别用的本机模型，照片特征复用已有的图像向量。要新增的模型有四个：约 7.5 KB 的线性小头权重（[重要性小头](../research/photo-importance-head.md)）；敏感画面（S7）的 Marqo、Falconsai 两个分类器；闭眼（S4）的 MediaPipe 人脸关键点模型（现有的人脸检测只给 5 个关键点）。后三个都不在 `deploy/models/` 里；四个的许可都还没确认，见“待定”。
 
 ## 五类故事
 
@@ -139,6 +139,7 @@
 ## 存储、运行与权限
 
 - 什么按什么存（D2）：照片信号以原图的内容对象为键，放一张通用的信号表，副本和重复照片共用一份；故事和入选照片按图库存，共享图库的故事全家同一份；展示和行为按成员存，用故事键引用故事，故事重算后记录不丢。
+- 地点（S5）：导入照片时顺带存 EXIF 里的拍摄坐标，原值不换算；城市用随系统交付的 GeoNames 地名表离线查，只到城市一级，不联网。
 - 在哪里算（D3）：故事的计算全在相册服务（Go）里，AI Worker 只算需要模型的信号和照片描述，因为 Worker 不知道照片属于谁。每个图库每天最多算一遍，只在有新照片或日期翻篇时算；计算受现有的[空闲门控](../decisions/2026-10-13-ai-uses-idle-capacity.md)，没算成的日子沿用上一批故事。
 - 怎么读向量：每张照片只算一次的分数（重要性、文档分、敏感分、连拍堆）在信号任务里算好存下；每天这一遍全库只读分数、时间和人物，向量只读当天候选故事里的几百张。向量不在内存里常驻，和 [ADR 0028](../adr/0028-index-vectors-in-a-rebuildable-qdrant-instance-per-owner.md) 一致。
 - 谁能看到（D4）：
@@ -156,30 +157,12 @@
 - 时间：每天一遍不含模型的部分，初值 5 分钟以内。开发机上 4.7 万张约 4 秒、173 MiB。
 - 模型速度：本机 Qwen3.5-4B 在实验 NAS 上读一张照片中位约 105 秒，所以只描述关键照片，不描述全库。
 - 隐私：画面不出设备；后台生成不把人名、地名发给云端。
+- 未成年人：涉及未成年人的敏感数据一律不用；孩子的裸露等敏感照片一律不进入回忆，也不拿来抽查，不因效果放宽。
 - 许可：进入产品的模型代码与权重都要允许商用（[模型许可规则](../decisions/2026-10-10-model-license-rule.md)）。实验阶段许可只作记录，进产品前逐项确认，见“待定”。
 
 ## 已定的产品决定
 
-日期后的“用户”指项目负责人当面确认。
-
-| 决定 | 内容 | 为什么 | 编号与日期 |
-| --- | --- | --- | --- |
-| 推荐单位 | 故事和展示分开存，候选不落盘；保存故事就是把入选照片存成普通相册 | 同一个故事会隔年再推、被不同家人各自看到，只有一张表时冷却和反馈无处挂；故事永远可以重算，不新增要备份的用户数据 | D1，2026-11-12 |
-| 共享图库 | 故事全家同一份，每人不同的只有展示和行为 | 故事是照片的内容，和人物库一样按图库；喜不喜欢是各人的 | D2，2026-11-12 |
-| 权限 | 不跨图库；返回前再过滤；含隐藏人物的照片整张不进；管理员查看模式不展示；行为只有本人可见 | 不越权，也不提醒不该提醒的 | D4，2026-11-12 |
-| 收藏 | 加“收藏”，每人各收各的 | 没有显式正反馈，反馈闭环无从学起 | L1，2026-11-12 |
-| 地点入库 | 导入时顺带存 EXIF 坐标，原值不换算；GeoNames 离线查城市，只到城市一级 | 导入时 EXIF 已经解析过一遍，几乎不花代价；不画地图，几百米的坐标偏移不影响归到哪个城市；地名数据随系统交付，不联网 | S5，2026-11-12 |
-| 标题用哪个模型 | 后台默认本机模型；云端只在成员当面点“重写”时用 | 后台生成时没人在场，不该把人名和地名发出去 | G3，2026-11-12 |
-| 入口 | AI 聚合首页最上面一行 | 放在时间线顶部会占掉每次打开相册的第一屏 | I1，2026-11-12 |
-| 美学分 | 不用美学分，改用重要性小头 | 挑回忆照片要的是“在这次事里重不重要”，不是“好不好看”；12 个美学和画质模型都没有在小头之上再涨分 | S6、K1，2026-11-16 |
-| 敏感画面 | 三路信号任一命中就不进回忆，只是不推，不删 | 回忆是主动推送的；在公开数据上约拦 2.42% 的照片 | S7，2026-11-18 |
-| 未成年人 | 涉及未成年人的敏感数据一律不用；孩子的裸露等敏感照片一律不进入、也不拿来抽查 | 硬约束，不因效果放宽 | 公共约定，2026-11-12 |
-| 跨天去重 | 和过去 365 天展示过的故事内容重复就不再推 | 否则同一批照片一年内会以不同类型推两次 | R6，2026-11-13 |
-| 只给日期地点的标题 | 不进产品 | 两轮试验属实率都远低于门槛 | G3，2026-11-20 |
-| 常驻地 | 不请成员填；认不出时用 NAS 的位置 | 每台 NAS 本来就有位置，比让每个成员填一遍省事 | R5，2026-12-03 |
-| 评审口径 | 点了“对”却指出了具体问题（截图、重复、写错字）的，算错 | 用户能忍，不代表产品该这样推 | E2，2026-12-07 |
-| 那年今日只留一段 | 按 1.5 小时间隔切段（起初 3 小时，2026-12-09 改），只留最好的一段；不足 3 张不推、不从别的段凑 | 宁缺毋滥：凑出来的故事正是评审里最多的错 | R2，2026-12-07 |
-| 同一周不推共用照片的故事 | 和当天或前 6 天展示过的故事共用任何一张照片就先不推 | 共用一张照片，主人就会看成同一段回忆推了两次 | R6，2026-12-09 |
+用户在离线实验里定下的 18 项产品决定，日期、选项和理由都写在[决定记录](../decisions/2026-11-12-photo-memories-offline-decisions.md)里，本页各节只写由此得到的行为。其余选型点的结论和证据见[离线实验报告的“40 个点”](../research/photo-memories-offline-experiment.md#40-个点)。
 
 ## 场景
 
@@ -239,7 +222,7 @@
 离线阶段（开发机和实验 NAS，进度见[离线实验报告](../research/photo-memories-offline-experiment.md)）：
 
 - 闸门 ①：把“今天”拨到一年里的每一天跑全流程，自动检查每个故事：含隐藏人物、回收站、证件票据、截图、敏感画面、跨图库的照片，以及标题里的隐藏人名，零违反。
-- 闸门 ②：只让图库主人评自己图库推出的故事，“推得对”的比例按上面的严格口径算，单侧 95% Wilson 下限 ≥ 0.80；喜欢程度 1–5 分只报告。
+- 闸门 ②：只让图库主人评自己图库推出的故事，“推得对”的比例按严格口径算（点了“对”、却指出了具体问题的也算错），单侧 95% Wilson 下限 ≥ 0.80；喜欢程度 1–5 分只报告。
 - 闸门 ③：实验 NAS 上载入模型后仍余 1 GiB；每天一遍不含模型的部分在 5 分钟以内。
 - 模型写的标题要在盲评里不输模板才启用。
 
@@ -249,18 +232,23 @@
 
 ## 待定
 
-- 宝宝月龄（R7）：宝宝的照片和出生日由家庭中心管（[ADR 0029](../adr/0029-keep-the-baby-as-a-profile-and-channel-photos-in-the-shared-library.md)），相册服务不知道哪些照片属于哪个宝宝。建议放在家庭中心里算、在宝宝频道展示，选片交给相册服务新增的选片接口；还没定。
-- 推送默认值：推送时段、每周几条、墨水屏和[大肥鱼](virtual-companion.md)这类公共出口不出人脸等，实验代码里有提案，待确认。
+等用户定的事，问题和选项都写在决定记录里：
+
+- [宝宝月龄回忆做不做、在哪里算](../decisions/2026-12-11-photo-memories-baby-months.md)（R7）。
+- [推送与公共出口的默认值](../decisions/2026-12-11-photo-memories-push-defaults.md)：推送时段、每周几条，墨水屏和[大肥鱼](virtual-companion.md)这类公共出口放哪些故事、出不出人脸。
+- [出游识别换不换新版](../decisions/2026-12-11-photo-memories-trips-v3.md)：等不标版本的对比评审。
+- [模型与权重能否进产品](../decisions/2026-12-11-photo-memories-model-licenses.md)：重要性小头的权重由 CC BY-NC 2.0 的数据训练，另三个模型的许可也只记录过。
+
+还没解决的技术问题：
+
 - 空白天：一年模拟里一个用户中位数有 309 天没有任何故事。打算让那年今日支持多个年份，并加每周、每月、每季度的回顾。
-- 出游识别换不换新版：等不标版本的对比评审。
-- 模型与权重的许可：重要性小头的权重由 CUFED 镜像训练，其标注是 CC BY-NC 2.0；MediaPipe 人脸关键点模型、两个敏感画面分类器的许可也只记录过。进入产品前都要按[模型许可规则](../decisions/2026-10-10-model-license-rule.md)确认，或换用允许商用的数据重训。
 - 闭眼阈值：初值 0.5，还没有在真实家庭照片上核对。
 
 ## 关联
 
 - 架构：[相册本地 AI](../architecture/photo-ai.md)、[人物与宠物](../architecture/photo-people.md)、[文字识别](../architecture/photo-ocr.md)、[物体检测](../architecture/photo-objects.md)
 - ADR：[ADR 0028](../adr/0028-index-vectors-in-a-rebuildable-qdrant-instance-per-owner.md)、[ADR 0029](../adr/0029-keep-the-baby-as-a-profile-and-channel-photos-in-the-shared-library.md)
-- 决定：[人物与宠物里程碑的范围](../decisions/2026-10-15-photo-people-scope.md)（回忆当时延后）、[模型许可规则](../decisions/2026-10-10-model-license-rule.md)、[AI 聚合的精度要求](../decisions/2026-10-12-ai-group-precision.md)、[AI 内存余量](../decisions/2026-10-28-ai-memory-headroom.md)、[AI 用空闲算力](../decisions/2026-10-13-ai-uses-idle-capacity.md)
+- 决定：[回忆离线实验中定下的产品决定](../decisions/2026-11-12-photo-memories-offline-decisions.md)、[人物与宠物里程碑的范围](../decisions/2026-10-15-photo-people-scope.md)（回忆当时延后）、[模型许可规则](../decisions/2026-10-10-model-license-rule.md)、[AI 聚合的精度要求](../decisions/2026-10-12-ai-group-precision.md)、[AI 内存余量](../decisions/2026-10-28-ai-memory-headroom.md)、[AI 用空闲算力](../decisions/2026-10-13-ai-uses-idle-capacity.md)
 - 规格：[相册与本地智能检索](photo-library.md)、[Web 相册界面](photo-gallery-ui.md)、[家庭中心：宝宝频道](family-center.md)、[AI 助手](ai-assistant.md)、[虚拟伙伴](virtual-companion.md)、[墨水屏](eink-screens.md)、[剪辑中心](montage-center.md)
 - 研究：[离线实验报告](../research/photo-memories-offline-experiment.md)、[开源借鉴调研](../research/photo-memories-prior-art.md)、[精读与新玩法](../research/photo-memories-feature-review.md)、[团队图库主人评审分析](../research/photo-memories-owner-review-2026-12.md)、[重要性小头](../research/photo-importance-head.md)、[Qdrant 检索特性试验](../research/qdrant-retrieval-features.md)
 - 代码（离线实验）：[`ai/eval/memories_pipeline.py`](../../ai/eval/memories_pipeline.py)（逐日全流程）、[`ai/eval/memories_recall.py`](../../ai/eval/memories_recall.py)、[`ai/eval/memories_select.py`](../../ai/eval/memories_select.py)、[`ai/eval/memories_signals.py`](../../ai/eval/memories_signals.py)、[`ai/eval/memories_trips.py`](../../ai/eval/memories_trips.py)、[`ai/eval/memories_titles.py`](../../ai/eval/memories_titles.py)、[`ai/eval/memories_controls.py`](../../ai/eval/memories_controls.py)、[`ai/eval/importance_head.py`](../../ai/eval/importance_head.py)
