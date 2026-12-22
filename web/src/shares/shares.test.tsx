@@ -762,6 +762,41 @@ it("keeps a failed revoke's error while its dialog stays open", async () => {
   expect(screen.queryByText("分享服务暂不可用，请稍后重试")).toBeNull();
 });
 
+it("asks before a share is withdrawn, starting on 取消, and closes with Escape", async () => {
+  let revoked = 0;
+  server.use(...sharesHandlers({ sent: [share] }));
+  server.use(
+    http.post("/api/v1/shares/{shareId}/revoke", ({ response }) => {
+      revoked += 1;
+      return response("default").json(apiError("shares_unavailable"), { status: 503 });
+    }),
+  );
+  render(
+    <SharesProvider userId="alice" active onOpen={() => undefined}>
+      <SharesPanel />
+    </SharesProvider>,
+  );
+  const user = userEvent.setup();
+  await user.click(screen.getByRole("button", { name: "我发出的分享" }));
+  await user.click(await screen.findByRole("button", { name: /计划.txt/ }));
+  const withdraw = await screen.findByRole("button", { name: "撤回" });
+  await user.click(withdraw);
+  const dialog = screen.getByRole("alertdialog", { name: "撤回这次分享？" });
+  expect(dialog).toHaveAccessibleDescription(/^bob 将不能继续预览、保存或回复/);
+  // Enter on the first button keeps the share.
+  expect(document.activeElement).toBe(within(dialog).getByRole("button", { name: "取消" }));
+  await user.keyboard("{Enter}");
+  expect(screen.queryByRole("alertdialog")).toBeNull();
+  expect(revoked).toBe(0);
+  expect(document.activeElement).toBe(withdraw);
+
+  await user.click(withdraw);
+  await user.keyboard("{Escape}");
+  expect(screen.queryByRole("alertdialog")).toBeNull();
+  expect(revoked).toBe(0);
+  expect(document.activeElement).toBe(withdraw);
+});
+
 it("finishes previewing an empty text file instead of showing a permanent loading state", async () => {
   server.use(
     ...sharesHandlers({ received: [share] }),
