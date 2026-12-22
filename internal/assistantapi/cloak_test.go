@@ -6,16 +6,20 @@ import (
 	"io"
 	"log/slog"
 	"net/http"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
 )
 
-// fakeCloak stands in for internal/cloakapi: one tool waits for a card.
+// fakeCloak stands in for internal/cloakapi: one tool waits for a card. Its
+// tool runs as soon as the card is approved, unless lost says the call
+// never reached it.
 type fakeCloak struct {
 	mu     sync.Mutex
 	calls  []string
 	status string
+	lost   bool
 }
 
 func (c *fakeCloak) note(call string) {
@@ -39,8 +43,11 @@ func (c *fakeCloak) Decide(_ context.Context, _, id string, decision Decision) (
 	c.note(string(decision) + " " + id)
 	status := map[Decision]string{Approve: "approved", Reject: "rejected", Expire: "expired"}[decision]
 	c.mu.Lock()
+	defer c.mu.Unlock()
+	if decision == Expire && c.status == "approved" && !c.lost {
+		return Change{}, ErrChangeDecided
+	}
 	c.status = status
-	c.mu.Unlock()
 	return c.card(status), nil
 }
 
@@ -94,11 +101,35 @@ func TestCloakToolBecomesACloakCard(t *testing.T) {
 	if applied.Kind != kindCloak || !strings.Contains(string(applied.Cloak), `"status":"applied"`) {
 		t.Fatalf("applied card = %+v", applied)
 	}
-	if calls := cloak.recorded(); len(calls) != 3 || calls[1] != "approve c10a4001" || calls[2] != "get c10a4001" {
+	// The end of the turn asks for the grant to be voided; the cloak says it
+	// was used.
+	calls = slices.DeleteFunc(cloak.recorded(), func(call string) bool { return call == "expire c10a4001" })
+	if len(calls) != 3 || calls[1] != "approve c10a4001" || calls[2] != "get c10a4001" {
 		t.Fatalf("cloak calls = %v", calls)
 	}
 	if h.serve.firstAnswer() != "once" {
 		t.Fatalf("Hermes heard %v", h.serve.answers)
+	}
+}
+
+// A confirmed card whose tool never ran gives up its grant with the turn: a
+// later turn calling the same tool needs a card again.
+func TestTheTurnEndingVoidsAnUnusedGrant(t *testing.T) {
+	cloak := &fakeCloak{lost: true}
+	h := newHarness(t, func(options *Options) { options.Cloak = cloak })
+	w := h.open()
+	w.call("session.create", `{"cols":80}`)
+	w.send("prompt.submit", `{"session_id":"`+fakeRuntime+`","text":"letters-lost"}`)
+	w.waitFor(cardIs(cardAwaiting))
+	if response := h.post("/approvals/req-5/confirm"); response.StatusCode != http.StatusOK {
+		t.Fatalf("confirm = %d", response.StatusCode)
+	}
+	voided := cardOf(w.waitFor(cardIs(cardExpired)))
+	if !strings.Contains(string(voided.Cloak), `"status":"expired"`) {
+		t.Fatalf("voided card = %+v", voided)
+	}
+	if calls := cloak.recorded(); !slices.Contains(calls, "approve c10a4001") || calls[len(calls)-1] != "expire c10a4001" {
+		t.Fatalf("cloak calls = %v", calls)
 	}
 }
 

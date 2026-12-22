@@ -296,7 +296,7 @@ func (h *Handler) observe(m *member, u *upstream, ev event) {
 		ToolName       string `json:"tool_name"`
 	}
 	_ = json.Unmarshal(ev.Payload, &payload)
-	var ended []*card
+	var ended, confirmed []*card
 	var completed *card
 	var release *companionCommand
 	m.mu.Lock()
@@ -355,6 +355,11 @@ func (h *Handler) observe(m *member, u *upstream, ev event) {
 			}
 			s.turn, s.submit, s.stopping, s.ended = false, nil, false, time.Now()
 			ended = m.endCards(func(c *card) bool { return c.SessionID == ev.SessionID }, status)
+			for _, c := range m.cards {
+				if c.Kind == kindCloak && c.SessionID == ev.SessionID && (c.Status == cardApproved || c.Status == "deciding") {
+					confirmed = append(confirmed, c)
+				}
+			}
 			release = m.companionTurnEnded(ev.SessionID, s, stopped)
 		}
 	case "request.cancel":
@@ -369,6 +374,9 @@ func (h *Handler) observe(m *member, u *upstream, ev event) {
 	m.mu.Unlock()
 	for _, c := range ended {
 		h.expire(m, u, c)
+	}
+	for _, c := range confirmed {
+		h.void(m, u, c)
 	}
 	if completed != nil {
 		go h.refresh(m, u, completed)
@@ -722,6 +730,31 @@ func (h *Handler) expire(m *member, u *upstream, c *card) {
 		} else if !errors.Is(err, ErrChangeDecided) {
 			h.logger.Warn("assistant change could not be expired", "account", m.account, "error", err)
 		}
+		h.broadcast(m, c)
+	}()
+}
+
+// void ends, once the turn is over, the grant of a confirmed cloak card that
+// its tool never used, as when the call failed before it reached the cloak:
+// a later turn must ask again. The cloak leaves a grant already used alone
+// and says it was decided.
+func (h *Handler) void(m *member, u *upstream, c *card) {
+	go func() {
+		ctx, cancel := context.WithTimeout(accounts.WithSessionToken(context.Background(), u.session), requestTimeout)
+		defer cancel()
+		change, err := h.store(c.Kind).Decide(ctx, m.account, c.changeID, Expire)
+		if err != nil {
+			if !errors.Is(err, ErrChangeDecided) {
+				h.logger.Warn("assistant grant could not be voided", "account", m.account, "error", err)
+			}
+			return
+		}
+		m.mu.Lock()
+		c.setRaw(change)
+		if c.Status == cardApproved || c.Status == "deciding" {
+			c.Status, c.decided = cardExpired, time.Now()
+		}
+		m.mu.Unlock()
 		h.broadcast(m, c)
 	}()
 }

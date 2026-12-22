@@ -150,7 +150,7 @@ VNAS 窗口（成员的浏览器）              设置 → 隐形斗篷（成�
 
 ## 要确认的动作
 
-沙箱里的 `anas` MCP 服务器是 `trust: untrusted`，没有 `readOnlyHint` 的工具每次调用前 Hermes 都要审批。产品服务把审批配成确认卡片（`kind: cloak`），与“提交更改”同一套：卡片由工具开始时的参数生成；本人在自己的会话里点确认，产品服务记一次性授权（账号、工具、参数摘要，24 小时）；工具随后到 `/cloak/apply`，只执行授权过、参数相同、没用过的那一次。拒绝、超时、停止这一轮都等于没做。
+沙箱里的 `anas` MCP 服务器是 `trust: untrusted`，没有 `readOnlyHint` 的工具每次调用前 Hermes 都要审批。产品服务把审批配成确认卡片（`kind: cloak`），与“提交更改”同一套：卡片由工具开始时的参数生成；本人在自己的会话里点确认，产品服务记一次性授权（账号、工具、参数摘要）；工具随后到 `/cloak/apply`，只执行授权过、参数相同、没用过的那一次。拒绝、超时、停止这一轮都等于没做。卡片等本人确认最多 24 小时（和审批本身的超时一样）；确认之后的授权只留 10 分钟，这一轮结束时没用上的也作废（比如工具的调用没到斗篷就失败了），之后的哪一轮再调同一个工具、同样的参数，都要重新出卡片。执行前按现在的状态把卡片重新做一遍：现在不允许了（已经寄过、同意撤回了、回信已经判过），或者要做的和卡片上的不一样了（档案改了名字、换了邮箱），都不执行，卡片记为失败。
 
 - 卡片在 VNAS 窗口里是 `CloakCard`（`web/src/assistant/AssistantPanel.tsx`）：标题、每一项（每封信一项）的全文、说明（这次告诉经纪商哪几样资料、发件人显示名），确认后显示结果。
 - 卡片参数取自 Hermes 的 `tool.start` 事件。参照的 Hermes 版本里这个事件带的是完整参数、不去敏（`tui_gateway/tool_progress.py`）；以后 Hermes 若开始去敏，摘要对不上，工具会答“没有执行”，不会多做。
@@ -181,7 +181,7 @@ VNAS 窗口（成员的浏览器）              设置 → 隐形斗篷（成�
 ## 测试与演示
 
 - 测试只用合成身份和进程内的假 SMTP、IMAP 服务器（go-smtp 的服务端、go-imap 的 `imapmemserver`），不连任何真实经纪商或查人网站。
-- 各层的测试：`internal/cloak`（通道、账本、回信判定、发信收信、确认授权、演示）、`internal/cloakapi`（给 VNAS 的答复不带档案细节）、`internal/assistantapi/cloak_test.go`（审批变成 `kind: cloak` 的卡片；没开斗篷时拒绝）、`internal/httpapi/cloak_test.go`（邮箱、检查、档案、账本接口与契约；同意原文对不上不保存；账本不带档案细节）、`ai/tests/test_anas_mcp.py`（工具原样转交参数、截图只读 `/nas/`、没有建档案的工具）、`web/src/assistant/cards.test.tsx`（卡片）、`web/src/settings/CloakSection.test.tsx`（设置页）。
+- 各层的测试：`internal/cloak`（通道、账本、回信判定、发信收信、确认授权、演示）、`internal/cloakapi`（给 VNAS 的答复不带档案细节）、`internal/assistantapi/cloak_test.go`（审批变成 `kind: cloak` 的卡片；这一轮结束时作废没用上的授权；没开斗篷时拒绝）、`internal/httpapi/cloak_test.go`（邮箱、检查、档案、账本接口与契约；同意原文对不上不保存；账本不带档案细节）、`ai/tests/test_anas_mcp.py`（工具原样转交参数、截图只读 `/nas/`、没有建档案的工具）、`web/src/assistant/cards.test.tsx`（卡片）、`web/src/settings/CloakSection.test.tsx`（设置页）。
 - `internal/cloak/appeal_test.go`：上诉措辞（德州、带延期的科罗拉多、监护人、没有上诉的州），以及拒绝 → 上诉 → 再被拒绝的整条路。`mail_test.go` 的检查邮箱：能登录、密码不对、端口不通、证书不可信，检查时一封信都不寄。
 - `go test ./internal/cloak -run TestFamilyDemo -v`：一家三口，加州的 Ava 走 DROP（开始、提交、截图、到期提醒）；德州的 Ben 按德州法发信；纽约的 Cleo（16 岁，Ava 代管）按通用请求从 Ava 的邮箱发信。假经纪商回信（真回信、伪造的回信、退信、要补材料），账本逐步打印。
 

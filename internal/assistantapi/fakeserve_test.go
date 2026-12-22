@@ -394,6 +394,13 @@ func (f *fakeServe) turn(conn *websocket.Conn, said string) {
 		choice := <-f.answered
 		f.event(conn, "tool.complete", fakeRuntime, `{"tool_id":"t5","name":"mcp__anas__cloak_send_letters","result_text":"`+choice+`"}`)
 		f.event(conn, "message.complete", fakeRuntime, `{"text":"done","status":"complete"}`)
+	case "letters-lost":
+		// The member confirms, and the turn ends without the tool's call
+		// reaching the cloak, as when the member stopped it.
+		f.event(conn, "tool.start", fakeRuntime, `{"tool_id":"t6","name":"mcp__anas__cloak_send_letters","args":{"profile":"self","brokers":["acxiom"]}}`)
+		f.request(conn, "srq-00000000000d", "approval", `{"session_id":"`+fakeRuntime+`","request_id":"req-5","pattern_key":"mcp_elicitation","choices":["once","session","always","deny"]}`)
+		<-f.answered
+		f.event(conn, "message.complete", fakeRuntime, `{"text":"stopped","status":"interrupted"}`)
 	case "review":
 		f.event(conn, "message.complete", fakeRuntime, `{"text":"done","status":"complete"}`)
 		f.request(conn, "srq-ba9876543210", "approval", `{"session_id":"`+fakeRuntime+`","request_id":"req-2","pattern_key":"mcp_elicitation"}`)

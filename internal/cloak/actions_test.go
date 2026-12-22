@@ -327,7 +327,8 @@ func TestCardSendsFromTheMailboxItShowed(t *testing.T) {
 			t.Fatal(err)
 		}
 		result := s.Apply(ctx, "ben", ToolSendLetters, raw, nil)
-		if card, _ = s.CardOf("ben", card.ID); card.Status != CardFailed || !strings.Contains(result, "改过了") {
+		// A new address changes the card itself; a new name only the sender.
+		if card, _ = s.CardOf("ben", card.ID); card.Status != CardFailed || !strings.Contains(result, "改过了") && !strings.Contains(result, "情况变了") {
 			t.Fatalf("sent from %s <%s>: card %s: %s", changed.DisplayName, changed.Address, card.Status, result)
 		}
 		if _, err := s.SetMailbox("ben", m); err != nil {
@@ -380,5 +381,84 @@ func TestWithdrawnConsentStopsTheRestOfABatch(t *testing.T) {
 	result := <-done
 	if n := fake.sentCount(); n != 1 || strings.Count(result, "同意已经撤回") != 2 {
 		t.Fatalf("%d letters went out: %s", n, result)
+	}
+}
+
+// approve makes a card for a call and confirms it, without running it.
+func approve(t *testing.T, s *Service, account, tool string, args any) (Card, []byte) {
+	t.Helper()
+	raw := mustJSON(t, args)
+	card, err := s.Prepare(context.Background(), account, tool, raw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.Decide(account, card.ID, Approve); err != nil {
+		t.Fatal(err)
+	}
+	return card, raw
+}
+
+// A confirmed card waits minutes for its tool, not the day a card waits for
+// the person: a grant left over must not let a later call act without one.
+func TestAnApprovedCardWaitsMinutes(t *testing.T) {
+	fake := newFakeMail(t)
+	s, clock := newTestService(t, fake.transport())
+	saveSelf(t, s, "ben", "Ben Sample", "TX")
+	if _, err := s.SetMailbox("ben", fake.mailbox("ben@mail.test", "")); err != nil {
+		t.Fatal(err)
+	}
+	ctx := context.Background()
+	card, raw := approve(t, s, "ben", ToolSendLetters, map[string]any{"profile": "self", "brokers": []string{"truthfinder"}})
+	clock.Advance(approvedLife + time.Second)
+	if result := s.Apply(ctx, "ben", ToolSendLetters, raw, nil); !strings.Contains(result, "过期") || len(fake.sentTo("privacy@truthfinder.com")) != 0 {
+		t.Fatalf("a stale grant ran: %s", result)
+	}
+	if card, _ = s.CardOf("ben", card.ID); card.Status != CardExpired {
+		t.Fatalf("card = %+v", card)
+	}
+	approve(t, s, "ben", ToolSendLetters, map[string]any{"profile": "self", "brokers": []string{"truthfinder"}})
+	clock.Advance(approvedLife - time.Second)
+	if result := s.Apply(ctx, "ben", ToolSendLetters, raw, nil); !strings.Contains(result, "已发出 1 封") {
+		t.Fatalf("a fresh grant did not run: %s", result)
+	}
+}
+
+// What runs is what the card showed: a letter whose text has changed since
+// it was confirmed is not sent.
+func TestTheCardIsCheckedAgainBeforeItRuns(t *testing.T) {
+	fake := newFakeMail(t)
+	s, _ := newTestService(t, fake.transport())
+	ben := saveSelf(t, s, "ben", "Ben Sample", "TX")
+	if _, err := s.SetMailbox("ben", fake.mailbox("ben@mail.test", "")); err != nil {
+		t.Fatal(err)
+	}
+	card, raw := approve(t, s, "ben", ToolSendLetters, map[string]any{"profile": "self", "brokers": []string{"truthfinder"}})
+	fill(t, s, "ben", map[string]any{"profile": ben.ID, "who": "self", "name": "Benjamin Sample", "state": "TX"}, nil)
+	result := s.Apply(context.Background(), "ben", ToolSendLetters, raw, nil)
+	if !strings.Contains(result, "没有执行") || !strings.Contains(result, "情况变了") || len(fake.sentTo("privacy@truthfinder.com")) != 0 {
+		t.Fatalf("a changed letter went: %s", result)
+	}
+	if card, _ = s.CardOf("ben", card.ID); card.Status != CardFailed {
+		t.Fatalf("card = %+v", card)
+	}
+	if cases, err := s.cases(ben.ID); err != nil || cases["truthfinder"] != nil {
+		t.Fatalf("a case was opened: %v", err)
+	}
+}
+
+func TestSameCard(t *testing.T) {
+	card := Card{ID: "c1", Status: CardApproved, Title: "撤回同意：Ben Sample", Items: []CardItem{{"撤回后", "不再发信"}}, Notes: []string{"下次提醒：2026-12-23"}}
+	same := Card{Title: card.Title, Items: []CardItem{{"撤回后", "不再发信"}}, Notes: []string{"下次提醒：2026-12-24"}}
+	if !sameCard(card, same) {
+		t.Error("the same title and items differ")
+	}
+	for _, other := range []Card{
+		{Title: "撤回同意：Benjamin Sample", Items: card.Items},
+		{Title: card.Title, Items: []CardItem{{"撤回后", "不再发信了"}}},
+		{Title: card.Title},
+	} {
+		if sameCard(card, other) {
+			t.Errorf("%+v passed for %+v", other, card)
+		}
 	}
 }

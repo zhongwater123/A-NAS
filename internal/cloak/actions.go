@@ -31,9 +31,15 @@ const (
 // Tools lists the tools that need a card.
 var Tools = []string{ToolSendLetters, ToolRecordDrop, ToolReviewReply, ToolWithdrawConsent, ToolSendAppeal}
 
-// grantLife bounds how long a confirmed card waits for its tool, the same
-// as the approval's own timeout.
+// grantLife bounds how long a card waits for the person, the same as the
+// approval's own timeout.
 const grantLife = 24 * time.Hour
+
+// approvedLife bounds how long a confirmed card waits for its tool. Hermes
+// calls the tool as soon as the approval comes back, and the product service
+// voids the grant when the turn ends; a grant left over must not let a
+// later turn act without a card.
+const approvedLife = 10 * time.Minute
 
 // keepDecided is how long a decided card stays readable.
 const keepDecided = 48 * time.Hour
@@ -202,7 +208,7 @@ func (s *Service) prune() {
 		if a.card.Status == CardAwaiting && now.Sub(a.created) > grantLife {
 			a.card.Status, a.decided = CardExpired, now
 		}
-		if a.card.Status == CardApproved && !a.used && now.Sub(a.decided) > grantLife {
+		if a.card.Status == CardApproved && !a.used && now.Sub(a.decided) > approvedLife {
 			a.card.Status = CardExpired
 		}
 		if !a.decided.IsZero() && now.Sub(a.decided) > keepDecided {
@@ -297,6 +303,21 @@ func (s *Service) Apply(ctx context.Context, account, tool string, args, attachm
 		}
 		return "没有执行：本人没有在确认卡片上同意这一次操作，或者同意已经用过、过期了。"
 	}
+	// The card is made again from the state as it is now: what happens must
+	// still be what the person saw, and a call the state no longer allows,
+	// such as a letter another card sent meanwhile, is refused. The card's
+	// own run then carries out what was shown, with its own checks of the
+	// mailbox and the consent.
+	fresh, err := s.prepare(account, tool, args)
+	if err == nil && !sameCard(fresh.card, granted.card) {
+		err = invalid("确认之后情况变了，现在要做的和卡片上的不一样：请重新确认")
+	}
+	if err != nil {
+		s.actionsMu.Lock()
+		granted.card.Status, granted.card.Result = CardFailed, reason(err)
+		s.actionsMu.Unlock()
+		return "没有执行：" + reason(err)
+	}
 	result, err := granted.run(ctx, attachment)
 	s.actionsMu.Lock()
 	defer s.actionsMu.Unlock()
@@ -306,6 +327,11 @@ func (s *Service) Apply(ctx context.Context, account, tool string, args, attachm
 	}
 	granted.card.Status, granted.card.Result = CardApplied, result
 	return result
+}
+
+// sameCard says whether two cards show the same thing to be done.
+func sameCard(a, b Card) bool {
+	return a.Title == b.Title && slices.Equal(a.Items, b.Items)
 }
 
 func reason(err error) string {
