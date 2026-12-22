@@ -1418,7 +1418,7 @@ export interface paths {
         put?: never;
         /**
          * tus 1.0 creation (ADR 0019): open an upload of one file whose parts follow by PATCH
-         * @description Upload-Metadata carries base64 values: filename, spaceId, parentId (empty for the space root), relativePath (folders to create below it, separated by /), conflict (ask, rename or replace; default ask), lastModified (milliseconds) and batch. With conflict=ask a taken name answers name_conflict before any byte is sent; a name taken while the bytes arrive keeps both. replace sends the existing file to the trash. The whole file must fit in the volume reserve. An empty file is saved at once. If its creation answers 423 upload_receipt_pending, the file may have been saved; do not retry creation automatically.
+         * @description Upload-Metadata carries base64 values: filename, spaceId, parentId (empty for the space root), relativePath (folders to create below it, separated by /), conflict (ask, rename or replace; default ask), lastModified (milliseconds) and batch. With conflict=ask a taken name answers name_conflict before any byte is sent; a name taken while the bytes arrive keeps both. replace sends the existing file to the trash. The whole file must fit in the volume reserve. An empty file is saved at once. If its initial creation answers 422 upload_receipt_pending, the file may have been saved; do not retry creation automatically.
          */
         post: operations["createUpload"];
         delete?: never;
@@ -9909,6 +9909,12 @@ export interface components {
             /** @description Current answers to photos shown again; rows with include repeats. */
             repeats: number;
         };
+        MusicFavorites: {
+            items: components["schemas"]["MusicFavorite"][];
+        };
+        MusicPlaylists: {
+            items: components["schemas"]["MusicPlaylist"][];
+        };
         FeedbackSummary: {
             /** @description The number of unresolved feedback items. */
             pending: number;
@@ -10429,6 +10435,8 @@ export type ScoringDimensionChoice = components['schemas']['ScoringDimensionChoi
 export type ScoringDimensionStats = components['schemas']['ScoringDimensionStats'];
 export type ScoringExportField = components['schemas']['ScoringExportField'];
 export type ScoringExportSummary = components['schemas']['ScoringExportSummary'];
+export type MusicFavorites = components['schemas']['MusicFavorites'];
+export type MusicPlaylists = components['schemas']['MusicPlaylists'];
 export type FeedbackSummary = components['schemas']['FeedbackSummary'];
 export type ResponseProductError = components['responses']['ProductError'];
 export type ResponseMethodNotAllowed = components['responses']['MethodNotAllowed'];
@@ -21093,9 +21101,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": {
-                        items: components["schemas"]["MusicFavorite"][];
-                    };
+                    "application/json": components["schemas"]["MusicFavorites"];
                 };
             };
         };
@@ -21231,9 +21237,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": {
-                        items: components["schemas"]["MusicPlaylist"][];
-                    };
+                    "application/json": components["schemas"]["MusicPlaylists"];
                 };
             };
         };

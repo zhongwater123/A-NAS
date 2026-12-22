@@ -85,23 +85,30 @@ export type FileWrite = { fileId: string } & FileTransfer;
 // fileWrites accepts the file manager's writes and records them: copies,
 // moves and renames (both a PATCH), new folders and files sent to the
 // recycle bin. Each answers the entry as the server would leave it.
-export function fileWrites() {
+export function fileWrites(sources: FileEntry[] = []) {
+  const original = (id: string) => sources.find((source) => source.id === id);
   const copies: FileWrite[] = [];
   const moves: FileWrite[] = [];
   const directories: Array<{ spaceId: string; parentId?: string; name: string }> = [];
   const trashed: string[] = [];
-  const placed = (id: string, { spaceId = sharedSpace.id, parentId, name }: FileTransfer) =>
-    entry(name, { id, spaceId, parentId: parentId || undefined });
+  const placed = (sourceID: string, id: string, { spaceId, parentId, name }: FileTransfer) =>
+    entry(name, {
+      id,
+      spaceId: spaceId ?? original(sourceID)?.spaceId ?? sharedSpace.id,
+      parentId: parentId || undefined,
+      kind: original(sourceID)?.kind ?? "file",
+    });
   const handlers = [
     http.post("/api/v1/files/{fileId}/copies", async ({ params, request, response }) => {
       const body = await request.json();
       copies.push({ fileId: params.fileId, ...body });
-      return response(201).json(placed(`${params.fileId}:copy`, body));
+      return response(201).json(placed(params.fileId, `${params.fileId}:copy`, body));
     }),
     http.patch("/api/v1/files/{fileId}", async ({ params, request, response }) => {
       const body = await request.json();
       moves.push({ fileId: params.fileId, ...body });
-      return response(200).json(placed(params.fileId, body));
+      const crossSpace = body.spaceId && body.spaceId !== (original(params.fileId)?.spaceId ?? sharedSpace.id);
+      return response(200).json(placed(params.fileId, crossSpace ? `${params.fileId}:moved` : params.fileId, body));
     }),
     http.post("/api/v1/spaces/{spaceId}/directories", async ({ params, request, response }) => {
       const body = await request.json();
@@ -110,7 +117,15 @@ export function fileWrites() {
     }),
     http.delete("/api/v1/files/{fileId}", ({ params, response }) => {
       trashed.push(params.fileId);
-      return response(200).json(trashItem(params.fileId, { id: `trash:${params.fileId}`, entryId: params.fileId }));
+      const source = original(params.fileId);
+      return response(200).json(
+        trashItem(source?.name ?? params.fileId, {
+          id: `trash:${params.fileId}`,
+          entryId: params.fileId,
+          spaceId: source?.spaceId ?? sharedSpace.id,
+          kind: source?.kind ?? "file",
+        }),
+      );
     }),
   ];
   return { copies, moves, directories, trashed, handlers };
