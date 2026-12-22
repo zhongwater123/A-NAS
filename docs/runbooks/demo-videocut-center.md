@@ -291,6 +291,7 @@ journalctl --since "$started_at" -u anas-videocut.service -u anas-photos.service
 - 停止本轮新任务。移除仅本次新增的 `videocut-demo.conf` 或恢复原开关，执行 `systemctl daemon-reload` 和 `systemctl restart anas-api.service`。保留升级前备份的 `montage-demo.conf` 供下方旧版本回滚。作品与成片的数据目录仍是 `/srv/a-nas/data/videocut/`。
 - 按各手册恢复原配乐分析及曲库和示例作品。若装了背景片，恢复原备份或移走仅本次新增的两份文件，再进主页确认。[曲库回滚](install-videocut-catalog.md#回滚或恢复)、[配乐分析回滚](enable-videocut-music.md#回滚或恢复)、[示例作品回滚](install-videocut-sample.md#回滚或恢复)
 - 回退软件包前，确认签名源还能提供旧版本和依赖。若本次另装了同版配乐分析包，先卸掉该包或将匹配旧版本的配乐包纳入同一次降级计划。按通用手册降级产品相关包。只有自动反向迁移失败或体检提示数据库打不开时，才按手册恢复升级前副本。先确认恢复会丢失的变更，再操作。回到改名前的版本时，在旧包就绪后恢复备份的 `montage-demo.conf`，执行 `systemctl daemon-reload` 和 `systemctl restart anas-api.service`。成员重新登录后复查旧入口，以及旧包版本、数据卷、`a-nas-check` 和原有桌面功能，记录演练结果。[装包回滚](deploy-a-nas-packages.md#回滚或恢复)
+- 退回改名前的版本时，正在换下的剪辑中心版本的 prerm 在旧包删除其单元之前，先停下根的规划器（`anas-videocut-planner.service`）、规划用的套接字和剪辑服务。退回后确认 `pgrep -f '[v]ideocut-planner\.py'` 与 `pgrep -u a-nas-videocut` 都没有输出（方括号让命令不匹配运行它的 shell 自己）。从没有这项修复的剪辑中心版本退回时，规划器会以 root 一直运行到重启：趁它还在，执行 `systemctl stop anas-videocut-planner.service`，或者重启。
 - 退回后旧项目的授权仍在（见上方“从改名前的 Montage 升级”），旧项目能正常打开自己的视频。反过来，改名前 Montage 的对账会撤销它不认识的授权：退回后剪辑中心作品的相册授权被撤销，而相册不允许为同一个作品重新登记已撤销的授权。以后再升级到剪辑中心，这些作品无法恢复，只能新建作品重新导入视频；要保留它们，只能恢复升级前另存的相册库，那会丢掉之后相册的全部改动。有重要草稿的设备不要退回改名前的版本。
 - 降回实验 NAS 原来的 `main` 构建时，用升级前记录核对照片库、家庭库和样本数据。降级会按目标版本撤销新增迁移。装过单分支预览包的测试卷，按上面的前提先恢复对应版本的 `videocut.db` 副本再启动；可丢弃的测试则新建卷。恢复前先确认要保留的验收记录与素材。
 - 本机容器验收结束后执行 `docker stop "$name"`，再退出保持 WSL 的终端。下次启动前先恢复卷挂载，保留测试卷和记录供复核。

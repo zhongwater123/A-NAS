@@ -326,6 +326,8 @@ ops-check:
 	grep -Fqx 'ExecStart=/usr/lib/a-nas/assistant/runtime/venv/bin/python -I /usr/lib/a-nas/assistant/videocut-planner.py' deploy/systemd/system/anas-videocut-planner.service
 	grep -Fqx 'ConditionPathExists=/etc/credstore.encrypted/a-nas-assistant-deepseek' deploy/systemd/system/anas-videocut-planner.service
 	test "$$(grep -c '^      systemctl stop anas-videocut-assistant.socket || true$$' deploy/debian/a-nas/DEBIAN/prerm)" = 2
+	@# Root's planner stops on an upgrade too: a release going back has no unit for it.
+	grep -Fqx '      systemctl stop anas-videocut-planner.service || true' deploy/debian/a-nas/DEBIAN/prerm
 	grep -Fqx '  stop_writers anas-videocut-assistant.socket' deploy/debian/a-nas/DEBIAN/preinst
 	@# Planning grants are in the Host Agent's own state, never under a service's directory.
 	grep -Fq '"/var/lib/a-nas-host/assistant/plans"' ai/assistant/videocut-planner.py

@@ -63,6 +63,17 @@ class ProductRemovalTest(unittest.TestCase):
         self.assertLess(first, patterns.index("anas-host-agent.service"))
         self.assertLess(patterns.index("anas-api.service"), patterns.index("anas-assistant*"))
 
+    def test_an_upgrade_stops_every_videocut_unit_before_a_release_going_back_loses_it(self):
+        # A release before VideoCut has none of its units: what runs on an
+        # upgrade that goes back would run on, root's planner as root, until
+        # the next boot. What starts the VideoCut service stops before it.
+        patterns = stopped("upgrade")
+        units = sorted(unit.name for unit in UNITS.iterdir() if unit.name.startswith("anas-videocut"))
+        self.assertTrue(units)
+        self.assertEqual([unit for unit in units if not any(fnmatchcase(unit, p) for p in patterns)], [])
+        self.assertLess(patterns.index("anas-videocut-planner.service"), patterns.index("anas-videocut-assistant.socket"))
+        self.assertLess(patterns.index("anas-videocut-assistant.socket"), patterns.index("anas-videocut.service"))
+
     def test_an_upgrade_leaves_the_assistant_to_the_next_release(self):
         self.assertFalse([name for name in stopped("upgrade") if name.startswith(("anas-assistant", "anas-update"))])
 
