@@ -65,7 +65,9 @@ type sentMail struct {
 // fakeMail is a mail provider on 127.0.0.1 with a self-signed certificate.
 type fakeMail struct {
 	// refuse are recipients the server answers 550.
-	refuse       map[string]bool
+	refuse map[string]bool
+	// taken runs when the server has a message, before it answers 250.
+	taken        func()
 	client       *tls.Config
 	server       *tls.Config
 	smtpTLS      int
@@ -268,7 +270,11 @@ func (s *smtpSession) Data(r io.Reader) error {
 	}
 	s.f.mu.Lock()
 	s.f.sent = append(s.f.sent, sentMail{User: s.user, From: s.from, To: s.to, Data: data})
+	taken := s.f.taken
 	s.f.mu.Unlock()
+	if taken != nil {
+		taken()
+	}
 	return nil
 }
 

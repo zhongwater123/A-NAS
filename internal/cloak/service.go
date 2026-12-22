@@ -399,6 +399,8 @@ func (s *Service) view(c *Case, now time.Time) CaseView {
 		v.Label = "上诉也被拒绝"
 	case c.Outcome != "" && outcomeLabels[c.Outcome] != "":
 		v.Label = outcomeLabels[c.Outcome]
+	case c.Unconfirmed:
+		v.Label = "可能已寄出：邮件服务器也许收下了，没来得及记进账本；不会再寄，去你邮箱的“已发送”里看一眼"
 	case c.State == StateSubmitted && c.Appealed:
 		v.Label = "已上诉，等回信"
 	case c.State == StateSubmitted:
@@ -629,6 +631,9 @@ func (s *Service) Todo(account string) ([]TodoItem, error) {
 				say(v.BrokerName + " 拒绝了：看它给的理由。这封信是自愿请求或所在州没有法定上诉，不能按州法上诉。")
 			case c.Outcome == "bounced":
 				say(v.BrokerName + " 的地址退信了：要另找它收隐私请求的地址。")
+			case c.Unconfirmed && c.Outcome == "":
+				say("给 "+v.BrokerName+" 的信可能已寄出：邮件服务器也许收下了，没来得及记进账本，不会再寄。请用户去自己邮箱的“已发送”里看一眼。",
+					"给 "+v.BrokerName+" 的信可能已寄出：邮件服务器也许收下了，没来得及记进账本，不会再寄。去你邮箱的“已发送”里看一眼。")
 			case v.Overdue:
 				say(v.BrokerName + " 过了答复期限还没有可信的回信。")
 			}

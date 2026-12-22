@@ -439,7 +439,7 @@ func (s *Service) sendLetters(ctx context.Context, a *action, p *Profile, letter
 	}
 	s.sendMu.Lock()
 	defer s.sendMu.Unlock()
-	var done, failed []string
+	var done, maybe, failed []string
 	for i, letter := range letters {
 		if err := s.throttle(ctx, a.account); err != nil {
 			failed = append(failed, letter.BrokerName+"（"+reason(err)+"）")
@@ -461,24 +461,45 @@ func (s *Service) sendLetters(ctx context.Context, a *action, p *Profile, letter
 			failed = append(failed, letter.BrokerName+"（已经发过）")
 			continue
 		}
-		if err := s.deliver(ctx, a, p, m, letter, ResponseDue); err != nil {
-			var sendErr sendError
-			if !errors.As(err, &sendErr) {
-				return "", err
-			}
-			failed = append(failed, letter.BrokerName+"（"+sendErr.err.Error()+"）")
-			if errors.Is(sendErr.err, ErrMailAuth) {
-				break
-			}
+		err = s.deliver(ctx, a, p, m, letter, ResponseDue)
+		var sendErr sendError
+		var unrecorded unrecordedError
+		switch {
+		case err == nil:
+			done = append(done, letter.BrokerName)
 			continue
+		case errors.As(err, &sendErr):
+			failed = append(failed, letter.BrokerName+"（"+sendErr.err.Error()+"）")
+			if !errors.Is(sendErr.err, ErrMailAuth) {
+				continue
+			}
+		default:
+			// The ledger cannot be written: the rest of the batch would
+			// fail the same way, so it waits.
+			s.logger.Error("cloak letter not recorded", "profile", p.ID, "broker", letter.Broker, "error", err)
+			rest := letters[i:]
+			if errors.As(err, &unrecorded) {
+				maybe, rest = append(maybe, letter.BrokerName), letters[i+1:]
+			}
+			for _, r := range rest {
+				failed = append(failed, r.BrokerName+"（账本写不进去，没有寄）")
+			}
 		}
-		done = append(done, letter.BrokerName)
+		break
 	}
-	result := fmt.Sprintf("已发出 %d 封：%s。", len(done), strings.Join(done, "、"))
+	var result string
+	if len(done) > 0 {
+		result = fmt.Sprintf("已发出 %d 封：%s。", len(done), strings.Join(done, "、"))
+	}
+	if len(maybe) > 0 {
+		result += fmt.Sprintf(" 可能已发出 %d 封：%s（邮件服务器收下了，但没能记进账本；账本里记作“可能已寄出”，不会再寄）。",
+			len(maybe), strings.Join(maybe, "、"))
+	}
 	if len(failed) > 0 {
 		result += fmt.Sprintf(" 没发出 %d 封：%s。", len(failed), strings.Join(failed, "；"))
 	}
-	if len(done) == 0 {
+	result = strings.TrimSpace(result)
+	if len(done) == 0 && len(maybe) == 0 {
 		return "", errors.New(result)
 	}
 	return result + " 回信会自动收进账本。", nil
@@ -493,15 +514,26 @@ func sameSender(m *Mailbox, address, displayName string) error {
 	return nil
 }
 
-// sendError is a letter the mail server did not take: nothing was recorded.
+// sendError is a letter the mail server did not take: it did not go out,
+// and the ledger takes its sending back.
 type sendError struct{ err error }
 
 func (e sendError) Error() string { return e.err.Error() }
 func (e sendError) Unwrap() error { return e.err }
 
-// deliver sends one letter from m and records it in p's ledger with the due
-// date due gives; a sendError means the server refused it and nothing was
-// recorded. The caller holds sendMu and has throttled.
+// unrecordedError is a letter the mail server took whose acceptance could
+// not be recorded: the ledger keeps it as sending, which reads "可能已寄出".
+type unrecordedError struct{ err error }
+
+func (e unrecordedError) Error() string { return e.err.Error() }
+func (e unrecordedError) Unwrap() error { return e.err }
+
+// deliver sends one letter from m with the due date due gives. It records
+// the letter, its Message-ID and the message as evidence before the mail
+// server sees it, so a letter that went out is never unrecorded, not even
+// when anas-api stops in the middle; then it records the server's answer.
+// Any other error means nothing was sent. The caller holds sendMu and has
+// throttled.
 func (s *Service) deliver(ctx context.Context, a *action, p *Profile, m *Mailbox, letter Letter, due func(*Pack, time.Time) time.Time) error {
 	now := s.now().UTC()
 	letter.MessageID = newMessageID(letter.From)
@@ -509,17 +541,27 @@ func (s *Service) deliver(ctx context.Context, a *action, p *Profile, m *Mailbox
 	if err != nil {
 		return err
 	}
-	if err := s.transport.Send(ctx, m, letter.To, letter.CC, message); err != nil {
-		return sendError{err}
-	}
-	s.sent[a.account] = append(s.sent[a.account], now)
 	evidence, err := s.keepEvidence(p.ID, message, "eml", "letter")
 	if err != nil {
 		return err
 	}
-	_, _, err = s.record(p.ID, Event{Kind: EventLetterSent, By: a.account, Card: a.card.ID, Broker: letter.Broker, To: StateSubmitted,
-		Letter: &letter, Evidence: evidence, Due: due(s.packs.Pack(letter.Pack), now), At: now})
-	return err
+	sending, _, err := s.record(p.ID, Event{Kind: EventLetterSending, By: a.account, Card: a.card.ID, Broker: letter.Broker,
+		To: StateSubmitted, Letter: &letter, Evidence: evidence, Due: due(s.packs.Pack(letter.Pack), now), At: now})
+	if err != nil {
+		return err
+	}
+	if err := s.transport.Send(ctx, m, letter.To, letter.CC, message); err != nil {
+		if _, _, recordErr := s.record(p.ID, Event{Kind: EventLetterRefused, By: a.account, Card: a.card.ID, Broker: letter.Broker,
+			Undoes: sending.Seq, Note: err.Error()}); recordErr != nil {
+			s.logger.Error("cloak letter refusal not recorded", "profile", p.ID, "broker", letter.Broker, "error", recordErr)
+		}
+		return sendError{err}
+	}
+	s.sent[a.account] = append(s.sent[a.account], now)
+	if _, _, err := s.record(p.ID, Event{Kind: EventLetterAccepted, By: a.account, Card: a.card.ID, Broker: letter.Broker}); err != nil {
+		return unrecordedError{err}
+	}
+	return nil
 }
 
 func (s *Service) prepareSendAppeal(a *action, raw []byte) error {
@@ -615,6 +657,9 @@ func (s *Service) sendAppeal(ctx context.Context, a *action, p *Profile, letter 
 		return "", invalid("%s 的同意已经撤回", p.Name)
 	}
 	if err := s.deliver(ctx, a, p, m, letter, AppealDue); err != nil {
+		if errors.As(err, new(unrecordedError)) {
+			return fmt.Sprintf("给 %s 的上诉信可能已寄出：邮件服务器收下了，但没能记进账本；账本里记作“可能已寄出”，不会再寄。", letter.BrokerName), nil
+		}
 		return "", err
 	}
 	return fmt.Sprintf("已给 %s 寄出上诉信，回信会自动收进账本。", letter.BrokerName), nil

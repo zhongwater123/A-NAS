@@ -80,9 +80,15 @@ const (
 	EventConsent          = "consent"
 	EventConsentWithdrawn = "consent_withdrawn"
 	EventLetterSent       = "letter_sent"
-	EventReply            = "reply"
-	EventReview           = "review"
-	EventDrop             = "drop"
+	// A letter is recorded as sending before it goes to the mail server, and
+	// then as accepted, or as refused, which undoes it. A letter left sending
+	// may have gone out (docs/architecture/cloak.md#发信与收信).
+	EventLetterSending  = "letter_sending"
+	EventLetterAccepted = "letter_accepted"
+	EventLetterRefused  = "letter_refused"
+	EventReply          = "reply"
+	EventReview         = "review"
+	EventDrop           = "drop"
 )
 
 // Event is one line of a person's ledger. It is never changed once written.
@@ -102,6 +108,8 @@ type Event struct {
 	Letter   *Letter   `json:"letter,omitempty"`
 	Reply    *Reply    `json:"reply,omitempty"`
 	Due      time.Time `json:"due,omitzero"`
+	// Undoes is the sending a letter_refused takes back.
+	Undoes int `json:"undoes,omitempty"`
 }
 
 // Evidence is a file kept with the ledger: a letter or a reply as sent or
@@ -130,7 +138,10 @@ type Case struct {
 	DropStage string `json:"drop_stage,omitempty"`
 	// Appealed is set once an appeal of the broker's refusal was sent.
 	Appealed bool `json:"appealed,omitempty"`
-	Events   int  `json:"events"`
+	// Unconfirmed is a letter recorded as sending whose acceptance by the
+	// mail server was never recorded: it may have gone out.
+	Unconfirmed bool `json:"unconfirmed,omitempty"`
+	Events      int  `json:"events"`
 }
 
 type snapshot struct {
@@ -151,13 +162,16 @@ func (c *Case) apply(e Event) {
 		c.Due = e.Due
 	}
 	switch e.Kind {
-	case EventLetterSent:
+	case EventLetterSent, EventLetterSending:
 		// A letter opens a new round: the request, or the appeal of its refusal.
 		c.SentAt, c.MessageID, c.From, c.Pack = e.At, e.Letter.MessageID, e.Letter.From, e.Letter.Pack
 		c.Outcome, c.Review = "", nil
+		c.Unconfirmed = e.Kind == EventLetterSending
 		if e.Letter.Kind == LetterAppeal {
 			c.Appealed = true
 		}
+	case EventLetterAccepted:
+		c.Unconfirmed = false
 	case EventReply:
 		if e.Reply != nil && e.Reply.NeedsReview {
 			c.Review = append(c.Review, e.Reply.ID)
@@ -228,9 +242,17 @@ func (l ledgerFiles) cases() (snapshot, error) {
 
 func fold(events []Event) snapshot {
 	snap := snapshot{Cases: map[string]*Case{}}
+	// A letter the mail server refused never went out: its round is folded
+	// as if it had not been opened.
+	undone := map[int]bool{}
+	for _, e := range events {
+		if e.Kind == EventLetterRefused {
+			undone[e.Undoes] = true
+		}
+	}
 	for _, e := range events {
 		snap.Seq = e.Seq
-		if e.Broker == "" {
+		if e.Broker == "" || undone[e.Seq] || e.Kind == EventLetterRefused {
 			continue
 		}
 		c := snap.Cases[e.Broker]
@@ -264,6 +286,9 @@ func (l ledgerFiles) append(e Event) (Event, *Case, error) {
 	if err != nil {
 		return Event{}, nil, err
 	}
+	if e.Kind == EventLetterRefused {
+		return l.appendRefused(e, snap)
+	}
 	var c *Case
 	if e.Broker != "" {
 		c = snap.Cases[e.Broker]
@@ -278,25 +303,7 @@ func (l ledgerFiles) append(e Event) (Event, *Case, error) {
 		}
 	}
 	e.Seq = snap.Seq + 1
-	line, err := json.Marshal(e)
-	if err != nil {
-		return Event{}, nil, err
-	}
-	if err := os.MkdirAll(l.dir, 0o700); err != nil {
-		return Event{}, nil, err
-	}
-	f, err := os.OpenFile(l.events(), os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o600)
-	if err != nil {
-		return Event{}, nil, err
-	}
-	_, err = f.Write(append(line, '\n'))
-	if err == nil {
-		err = f.Sync()
-	}
-	if closeErr := f.Close(); err == nil {
-		err = closeErr
-	}
-	if err != nil {
+	if err := l.writeLine(e); err != nil {
 		return Event{}, nil, err
 	}
 	snap.Seq = e.Seq
@@ -305,4 +312,42 @@ func (l ledgerFiles) append(e Event) (Event, *Case, error) {
 		snap.Cases[e.Broker] = c
 	}
 	return e, c, l.writeSnapshot(snap)
+}
+
+// appendRefused writes a letter_refused and folds the cases again without
+// the sending it undoes.
+func (l ledgerFiles) appendRefused(e Event, snap snapshot) (Event, *Case, error) {
+	e.Seq = snap.Seq + 1
+	if err := l.writeLine(e); err != nil {
+		return Event{}, nil, err
+	}
+	events, err := l.read()
+	if err != nil {
+		return Event{}, nil, err
+	}
+	snap = fold(events)
+	return e, snap.Cases[e.Broker], l.writeSnapshot(snap)
+}
+
+// writeLine appends e to the events, synced.
+func (l ledgerFiles) writeLine(e Event) error {
+	line, err := json.Marshal(e)
+	if err != nil {
+		return err
+	}
+	if err := os.MkdirAll(l.dir, 0o700); err != nil {
+		return err
+	}
+	f, err := os.OpenFile(l.events(), os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o600)
+	if err != nil {
+		return err
+	}
+	_, err = f.Write(append(line, '\n'))
+	if err == nil {
+		err = f.Sync()
+	}
+	if closeErr := f.Close(); err == nil {
+		err = closeErr
+	}
+	return err
 }
