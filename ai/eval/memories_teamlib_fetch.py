@@ -26,7 +26,14 @@ one is asked for at the prompt, never taken from the command line or stored.
 A rerun keeps what is already saved with the size the NAS reports and, for a
 Live Photo, both its still and its MOV (a MOV paired later is fetched), so an
 interrupted copy resumes. The username behind each P<n> is kept only in
-teamlib/people.json, never in the manifest, code or reports.
+teamlib/people.json, never in the manifest, code or reports. The manifest is still
+personal data: relpath and original_name keep the folder and file names the member
+gave, and GPS has six decimals. Where the copy lives, who sees it and when it is
+deleted is in docs/decisions/2026-12-22-team-photo-library-data-handling.md.
+
+The product serves its LAN over HTTP (ADR 0012), so the administrator's password
+crosses the network in the clear: run this on the NAS's own trusted network only,
+and use https:// where the NAS has it.
 """
 
 import argparse
@@ -66,7 +73,11 @@ class NasError(RuntimeError):
 
 
 class Client:
-    """A signed-in session against the product API: a cookie plus the CSRF token."""
+    """A signed-in session against the product API: a cookie plus the CSRF token.
+
+    Written by hand because the repository generates Go and TypeScript clients from
+    api/openapi.yaml and no Python one, and this one-off tool reads eleven routes.
+    A test checks every route it calls against that contract."""
 
     def __init__(self, base, timeout=120):
         self.base = base.rstrip("/")
@@ -304,6 +315,20 @@ def nas_exif(metadata):
             "camera": model if make and model.startswith(make) else f"{make} {model}".strip()}
 
 
+def local_path(person_dir, relpath):
+    """Where a file the NAS lists is saved. The names come from the NAS, so one that would
+    leave person_dir (.., an absolute path, a drive) or that Windows reads as a path (a
+    backslash) is refused with a ValueError."""
+    parts = relpath.split("/")
+    if any(part in ("", ".", "..") or "\\" in part or "\0" in part or os.path.splitdrive(part)[0] for part in parts):
+        raise ValueError(f"unsafe name from the NAS: {relpath!r}")
+    root = os.path.abspath(person_dir)
+    path = os.path.abspath(os.path.join(root, *parts))
+    if os.path.commonpath([root, path]) != root:
+        raise ValueError(f"unsafe name from the NAS: {relpath!r}")
+    return path
+
+
 def unique(relpath, taken):
     if relpath not in taken:
         return relpath
@@ -358,11 +383,16 @@ def fetch(client, user_id, person_dir, scope, log=print):
                 live_parts(item) == {r["kind"] for r in old if r["kind"] in ("live_photo", "live_video")}:
             kept += 1
             continue
+        try:
+            local_path(person_dir, relpath)
+        except ValueError as error:
+            log(f"  skipped, {error}")
+            continue
         for r in old:
             rows.remove(r)
             taken.discard(r["relpath"])
         relpath = unique(relpath, taken)
-        dest = os.path.join(person_dir, *relpath.split("/"))
+        dest = local_path(person_dir, relpath)
         url = (f"/api/v1/photos/assets/{item['id']}/download" if scope == "library"
                else f"/api/v1/files/{item['id']}/content")
         sha, size, kind = client.save(url, dest)
@@ -386,7 +416,11 @@ def fetch(client, user_id, person_dir, scope, log=print):
                 for member in archive.infolist():
                     inner = unique(os.path.dirname(relpath) + "/" + os.path.basename(member.filename)
                                    if os.path.dirname(relpath) else os.path.basename(member.filename), taken)
-                    inner_dest = os.path.join(person_dir, *inner.split("/"))
+                    try:
+                        inner_dest = local_path(person_dir, inner)
+                    except ValueError as error:
+                        log(f"  skipped, {error}")
+                        continue
                     data = archive.read(member)
                     with open(inner_dest, "wb") as file:
                         file.write(data)
