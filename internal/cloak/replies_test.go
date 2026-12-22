@@ -48,8 +48,8 @@ func TestVerifyReply(t *testing.T) {
 			header("Authentication-Results", "mx.mail.test; dmarc=pass header.from=beenverified.com")), "mx.mail.test", false, ReasonDMARCFail},
 		{"someone else's server", with(header("Authentication-Results", "evil.example; dmarc=pass header.from=beenverified.com")), "mx.mail.test", false, ReasonNotProvider},
 		// Without a trusted name the top header may be the sender's own.
-		{"a pass when none is trusted", with(header("Authentication-Results", "mx.other.test; dmarc=pass header.from=beenverified.com")), "", false, ReasonUntrustedPass},
-		{"aligned dkim when none is trusted", with(header("Authentication-Results", "mx.other.test; dkim=pass header.d=beenverified.com")), "", false, ReasonUntrustedPass},
+		{"a pass when none is trusted", with(header("Authentication-Results", "mx.other.test; dmarc=pass header.from=beenverified.com")), "", false, ReasonUnbelievedResult},
+		{"aligned dkim when none is trusted", with(header("Authentication-Results", "mx.other.test; dkim=pass header.d=beenverified.com")), "", false, ReasonUnbelievedResult},
 		{"a pass in our thread when none is trusted", with(header("Authentication-Results", "mx.other.test; dmarc=pass header.from=beenverified.com"),
 			header("In-Reply-To", "<"+ourLetter+">")), "", true, ""},
 		{"answers our letter", with(header("In-Reply-To", "<"+ourLetter+">")), "mx.mail.test", true, ""},

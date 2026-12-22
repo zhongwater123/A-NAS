@@ -56,7 +56,7 @@ func TestAReplyThatWaitsSaysWhyInFixedWords(t *testing.T) {
 }
 
 func TestEveryReasonHasWords(t *testing.T) {
-	for _, code := range []string{ReasonNoAuth, ReasonNotProvider, ReasonUntrustedPass, ReasonDMARCFail, ReasonCopyUnclear, ReasonUnknownKind,
+	for _, code := range []string{ReasonNoAuth, ReasonNotProvider, ReasonUnbelievedResult, ReasonDMARCFail, ReasonCopyUnclear, ReasonUnknownKind,
 		ReasonAmbiguous, ReasonState, ReasonUnkept} {
 		if reasonWords[code] == "" {
 			t.Errorf("%s has no words", code)

@@ -259,27 +259,27 @@ func verify(p parsedReply, sent map[string]bool, trusted string) (bool, string, 
 // Why a reply waits for the person, in words of A-NAS's own, the same for
 // every message: what reaches the assistant's model.
 const (
-	ReasonNoAuth        = "no_auth"
-	ReasonNotProvider   = "not_provider"
-	ReasonUntrustedPass = "untrusted_pass"
-	ReasonDMARCFail     = "dmarc_fail"
-	ReasonCopyUnclear   = "copy_unclear"
-	ReasonUnknownKind   = "unknown_kind"
-	ReasonAmbiguous     = "ambiguous"
-	ReasonState         = "state"
-	ReasonUnkept        = "unkept"
+	ReasonNoAuth           = "no_auth"
+	ReasonNotProvider      = "not_provider"
+	ReasonUnbelievedResult = "unbelieved_result"
+	ReasonDMARCFail        = "dmarc_fail"
+	ReasonCopyUnclear      = "copy_unclear"
+	ReasonUnknownKind      = "unknown_kind"
+	ReasonAmbiguous        = "ambiguous"
+	ReasonState            = "state"
+	ReasonUnkept           = "unkept"
 )
 
 var reasonWords = map[string]string{
-	ReasonNoAuth:        "收件服务器没有给出能确认发件人的验证结果",
-	ReasonNotProvider:   "最上面那条发件验证不是本人的邮箱服务商写的",
-	ReasonUntrustedPass: "发件验证写着通过，但邮箱设置里没填信任的验证服务器，分不出真假",
-	ReasonDMARCFail:     "本人的邮箱服务商判定发件人验证没有通过，可能是冒充的",
-	ReasonCopyUnclear:   "这是一封退信，分不出退回的是收件地址还是抄送地址",
-	ReasonUnknownKind:   "看不出是哪一种回复",
-	ReasonAmbiguous:     "同一家有几封信在途，分不出它回的是哪一封",
-	ReasonState:         "照它说的记，和账本里这家现在的状态接不上",
-	ReasonUnkept:        "回信太大或存的邮件已满，只记了信头，原信在本人的邮箱里",
+	ReasonNoAuth:           "收件服务器没有给出能确认发件人的验证结果",
+	ReasonNotProvider:      "最上面那条发件验证不是本人的邮箱服务商写的",
+	ReasonUnbelievedResult: "发件验证写着通过，但邮箱设置里没填信任的验证服务器，分不出真假",
+	ReasonDMARCFail:        "本人的邮箱服务商判定发件人验证没有通过，可能是冒充的",
+	ReasonCopyUnclear:      "这是一封退信，分不出退回的是收件地址还是抄送地址",
+	ReasonUnknownKind:      "看不出是哪一种回复",
+	ReasonAmbiguous:        "同一家有几封信在途，分不出它回的是哪一封",
+	ReasonState:            "照它说的记，和账本里这家现在的状态接不上",
+	ReasonUnkept:           "回信太大或存的邮件已满，只记了信头，原信在本人的邮箱里",
 }
 
 // ReasonWords says why a reply waits, for the assistant: fixed sentences,
@@ -333,7 +333,7 @@ func serverVerdict(p parsedReply, trusted string) (int, string, string) {
 			switch r.Value {
 			case authres.ResultPass:
 				if trusted == "" {
-					return authNone, untrustedPass(id), ReasonUntrustedPass
+					return authNone, untrustedPass(id), ReasonUnbelievedResult
 				}
 				return authPass, "DMARC 通过（" + id + "）", ""
 			case authres.ResultFail:
@@ -342,7 +342,7 @@ func serverVerdict(p parsedReply, trusted string) (int, string, string) {
 		case *authres.DKIMResult:
 			if r.Value == authres.ResultPass && aligned(r.Domain, p.fromDomain) {
 				if trusted == "" {
-					return authNone, untrustedPass(id), ReasonUntrustedPass
+					return authNone, untrustedPass(id), ReasonUnbelievedResult
 				}
 				return authPass, "DKIM 通过且签名域 " + r.Domain + " 与发件域对齐（" + id + "）", ""
 			}
