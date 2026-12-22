@@ -7,7 +7,9 @@ S1 sharpness and exposure, S6 aesthetic and K3 rarity (CUFED carries no people
 library, so K2 is left out), V1 picks them, and the picks, ranked by score, are
 compared with the importance ratings:
 
-- NDCG@picks and the share of picks among the album's most important photos;
+- NDCG@picks, with the raw importance rating (-2 to 2) as gain, and the share of
+  picks among the album's most important photos. importance_head reports the same
+  head with a non-negative gain too; only numbers with the same gain compare;
 - against random picks (mean of 20 draws) and evenly spaced picks;
 - weights chosen by grid search with 5-fold cross-validation over albums (an
   album's fold comes from a hash of its name), so the reported score is always
@@ -39,7 +41,7 @@ photos without a value in it are left out (and albums left with fewer than two),
 and the report gives how many matched of how many. A column matching no photo
 stops the run.
 
-Signals are computed once and kept in runs/memories/cufed-signals.json, with
+Signals are computed once and kept in $ANAS_DATASETS/runs/memories/cufed-signals.json, with
 the inputs they came from (S1's version, the vector model, the queries); a
 photo is computed again when the cache lacks what this run can compute for it,
 e.g. its vector signals after the vectors were made.
@@ -64,7 +66,7 @@ CUFED = "cufed-albumbench"
 EDGE = 512  # CUFED's images are Flickr copies of about 500 px, like camroll's
 GRID = (0.0, 0.1, 0.2, 0.3)
 LAMBDAS = (1.0, 0.85, 0.7, 0.5)
-RUNS = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "runs", "memories")
+RUNS = os.path.join(datasets.ROOT, "runs", "memories")
 TERMS = ("sharpness", "exposure", "aesthetic", "rarity")
 
 

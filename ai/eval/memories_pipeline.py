@@ -21,8 +21,8 @@ is checked.
 
 The defaults are the decided cards. --weights stage3 uses the K1 weights
 stage 3 chose on CUFED. --window and cross-day R6 are the two rule changes
-stage 4 tried; the user adopted cross-day R6 on 2026-11-13, so it is on by
-default and --no-cross-day gives the earlier rule. Results go to runs/memories/.
+stage 4 tried; cross-day R6 was adopted (2026-11-13, docs/decisions/2026-11-12-photo-memories-offline-decisions.md), so it is on by
+default and --no-cross-day gives the earlier rule. Results go to $ANAS_DATASETS/runs/memories/.
 
 --set names the vector set (photobench for PhotoBench's albums; its runs are
 prefixed photobench-). --standing skips the days and writes every trip story with
@@ -41,6 +41,7 @@ from datetime import date, datetime, timedelta
 import numpy as np
 
 from eval import (
+    datasets,
     importance_head,
     memories_data,
     memories_layout as layout,
@@ -58,7 +59,7 @@ TIMING_SIGMA = 7.0
 TIMING_FLOOR = 0.3
 MIN_EVENT_PHOTOS = 6
 MIN_ON_THIS_DAY = 3
-# Owner review, round 1 (2026-12-07, B's analysis; the user handed the fixes to A).
+# Fixes from the team library's owner review (docs/research/photo-memories-owner-review-2026-12.md).
 # None keeps a rule off, so earlier runs reproduce; the team-library runs pass them.
 MAX_COS = 0.95  # V1 hard line: no two picks closer than this (near copies were marked 照片重复)
 # R2: a gap this long splits a day into scenes (照片不该放在一起). 3 h until 2026-12-09;
@@ -80,7 +81,9 @@ MIN_SHOWN_PICKS = 3  # under the hard line a story with fewer picks is not shown
 # SHARED_DAYS days (that day included) waits. An owner marked an event and the same
 # day's on this day, sharing one photo, as the same memory twice (2026-12-09).
 SHARED_DAYS = 7
-RUNS = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "runs", "memories")
+# With the datasets, not in the checkout: -shown.json names the picked photos, and a team-library
+# key holds the folder names of a colleague's phone.
+RUNS = os.path.join(datasets.ROOT, "runs", "memories")
 
 
 def load_photos(table, vectors):
@@ -448,7 +451,7 @@ def shares_photo(picks, shown, today, days):
 
 
 def read_blocked(path):
-    """S7's blocked photo keys (memories_nsfw block -> s7-blocked.csv, the user 2026-11-18)."""
+    """S7's blocked photo keys (memories_nsfw block -> s7-blocked.csv)."""
     with open(path, encoding="utf-8", newline="") as file:
         return {row["key"] for row in csv.DictReader(file)}
 

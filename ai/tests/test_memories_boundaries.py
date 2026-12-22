@@ -44,7 +44,7 @@ class BoundaryTest(unittest.TestCase):
         self.assertEqual(b.scores(rows, b.fixed(1))["precision"], 0.5)
         params = b.calibrate(rows)
         self.assertEqual(b.scores(rows, b.visual(**params))["f1"], 1.0)
-        self.assertEqual(b.auc(rows, 2), 1.0)
+        self.assertEqual(b.column_auc(rows, 2), 1.0)
 
 
 if __name__ == "__main__":

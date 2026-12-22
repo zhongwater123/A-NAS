@@ -4,11 +4,19 @@ camroll-yfcc20's JPEGs and metadata.csv carry no location, but YFCC100M's
 metadata does. It sits in the public AWS bucket multimedia-commons as one
 SQLite file, tools/etc/yfcc100m_dataset.sql (65,644,027,904 bytes), whose
 table yfcc100m_dataset has photoid as its INTEGER PRIMARY KEY (the rowid).
-The user agreed (2026-11-12) to read only what the camroll photos need: HTTP
+Only what the camroll photos need is read: HTTP
 range requests walk the table's B-tree from its root to the leaf that holds a
 photo's row, and read overflow pages only as far as the location columns.
 Pages are cached by number, so the upper levels are read once; a byte budget
-and a cap on parallel connections keep the run within what was agreed.
+and a cap on parallel connections bound the run.
+
+The reader is written out here instead of using SQLite itself (root AGENTS.md asks for
+the reason): opening a remote file with the library needs a custom VFS, which Python's
+sqlite3 does not offer; apsw does, but it would be a new binary dependency for a one-off
+extraction, and memories_yfcc_scan reads leaf pages out of byte ranges that are not a
+database SQLite would open. It reads two page types of one known file, and
+tests/test_memories_yfcc.py fuzzes it: flipped bytes and cut files either read or raise
+the parser's own errors, within the byte budget.
 
 The SQLite file format (https://www.sqlite.org/fileformat2.html): page 1
 starts with a 100-byte header (page size at offset 16, reserved bytes per page
