@@ -56,6 +56,7 @@ export function Slider({
   const track = useRef<HTMLDivElement>(null);
   const gesture = useRef<{ pointerId: number; scope?: string }>(undefined);
   const [preview, setPreview] = useState<{ value: number; scope?: string }>();
+  if (preview && preview.scope !== dragScope) setPreview(undefined);
   const dragging = preview?.scope === dragScope ? preview?.value : undefined;
   useLayoutEffect(() => {
     const previous = gesture.current;
@@ -147,7 +148,7 @@ export function Slider({
   );
 }
 
-function Progress() {
+function Progress({ shown }: { shown: boolean }) {
   const { player } = useMusic();
   const time = usePlaybackTime(player);
   const duration = time.duration || (player.current?.durationMs ?? 0) / 1000;
@@ -161,7 +162,7 @@ function Progress() {
         buffered={time.buffered}
         step={5}
         commitOnRelease
-        dragScope={player.playbackSelection}
+        dragScope={shown ? player.playbackSelection : undefined}
         format={(value) => formatDuration(value * 1000)}
         onChange={(value) => player.seek(value)}
       />
@@ -295,7 +296,7 @@ export function PlayerBar({ view, onView, shown = true }: Props) {
             {player.repeat === "one" ? <Repeat1 /> : <Repeat />}
           </button>
         </div>
-        <Progress />
+        <Progress shown={shown} />
       </div>
 
       <div className={styles.muExtras}>
