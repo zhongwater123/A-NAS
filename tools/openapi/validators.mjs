@@ -124,6 +124,8 @@ ${keys.map(([key, name]) => `  ${JSON.stringify(key)}: ${name},`).join("\n")}
 // validate<schema>, beside the one above, which every page loads first
 // (web/.size-limit.js).
 const WINDOW_SCHEMAS = [
+  // Backup confirms a schedule write only against a complete response.
+  { schema: "SnapshotSchedule", file: "snapshot-schedule.validators.generated.ts", dates: true },
   // Editing after a conflict needs the complete server view, not only a row.
   {
     schema: "ListTodos",
@@ -135,6 +137,8 @@ const WINDOW_SCHEMAS = [
   { schema: "StoragePlan", file: "storage.validators.generated.ts" },
   // Photos verifies an undo against the returned asset (web/src/photos/undoReceipts.ts).
   { schema: "PhotoAsset", file: "photos.validators.generated.ts" },
+  // Backup confirms a restore only against a full, matching file receipt.
+  { schema: "FileEntry", file: "file-entry.validators.generated.ts", dates: true },
   // The timeline groups photographs by their browser-local dates. A shape
   // or timestamp failure ends this page before any of its photos are shown.
   { schema: "PhotoTimeline", file: "photo-timeline.validators.generated.ts", dates: true },
@@ -145,6 +149,8 @@ const WINDOW_SCHEMAS = [
   { schema: ["WorkspacePage", "WorkspacePageList"], file: "workspace.validators.generated.ts" },
   // A reply draft is cleared only after a complete message receipt.
   { schema: "MemberShareMessage", file: "shares.validators.generated.ts", dates: true },
+  // Only the manual snapshot recovery flow needs these strict receipts.
+  { schema: "Snapshot", file: "backup.validators.generated.ts", dates: true },
   // Settings uses a complete volume listing before offering storage actions.
   { schema: "VolumeList", file: "volume.validators.generated.ts" },
   // Web search publishes each stream frame only once it is whole (web/src/websearch/api.ts).
