@@ -148,16 +148,16 @@ def fill(vectors, rows_by_person, root, dropped=frozenset()):
                           "l": located, "ls": "file" if located else ""})
         dated = [x for x in items if x["t"]]
         by_number = {int(m.group(1)): x["t"] for x in dated if (m := _IPHONE.match(x["row"]["original_name"]))}
+        common = _common_offset(rows)
         dated_matrix = np.stack([vectors[x["key"]] for x in dated]) if dated else None
-        offsets = {}
         for x in items:
             if x["t"]:
                 continue
             path = os.path.join(root, person, *x["row"]["relpath"].split("/"))
             if (when := gps_time(path)) is not None:
-                # The GPS clock is UTC and this photo has no offset of its own: the library's most common one.
-                offset = offsets.setdefault(person, _common_offset(rows))
-                x["t"], x["ts"] = (when + offset).replace(tzinfo=None), "gps_date"
+                # The GPS clock is UTC: this photo's own offset, or the library's most common one.
+                offset = _offset(x["row"])
+                x["t"], x["ts"] = (when + (common if offset is None else offset)).replace(tzinfo=None), "gps_date"
             elif (when := name_time(x["row"]["original_name"])) is not None:
                 x["t"], x["ts"] = when, "file_name"
             elif dated_matrix is not None and (cos := dated_matrix @ vectors[x["key"]]).max() >= NEAR_COPY:
@@ -186,16 +186,18 @@ def fill(vectors, rows_by_person, root, dropped=frozenset()):
     return out
 
 
+def _offset(row):
+    """The EXIF offset a photo records, as a timedelta; None when it records none."""
+    match = re.fullmatch(r"([+-])(\d\d):(\d\d)", row.get("offset") or "")
+    if not match:
+        return None
+    return (1 if match.group(1) == "+" else -1) * timedelta(hours=int(match.group(2)), minutes=int(match.group(3)))
+
+
 def _common_offset(rows):
     """The library's most common EXIF offset as a timedelta (UTC+8 if none is recorded)."""
-    counts = {}
-    for row in rows:
-        match = re.fullmatch(r"([+-])(\d\d):(\d\d)", row.get("offset") or "")
-        if match:
-            counts[match.group(0)] = counts.get(match.group(0), 0) + 1
-    text = max(counts, key=counts.get) if counts else "+08:00"
-    sign = 1 if text[0] == "+" else -1
-    return sign * timedelta(hours=int(text[1:3]), minutes=int(text[4:6]))
+    counts = Counter(offset for row in rows if (offset := _offset(row)) is not None)
+    return counts.most_common(1)[0][0] if counts else timedelta(hours=8)
 
 
 def read_filled(path=FILLED):

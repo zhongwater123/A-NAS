@@ -1,7 +1,12 @@
 """Stage 7's stand-in measurement: the libraries it builds, and rarity left out at weight 0."""
 
+import argparse
+import contextlib
+import io
+import json
 import unittest
 from datetime import date, datetime
+from unittest import mock
 
 try:
     import numpy as np
@@ -47,7 +52,22 @@ class LibrariesTest(unittest.TestCase):
 
 
 class MeasureTest(unittest.TestCase):
-    def test_one_library_reports_the_daily_pass_and_rarity(self):
+    def test_rarity_is_timed_only_after_the_daily_passes_peak_was_read(self):
+        order = []
+        photos = library()
+        rows = [("u", photos, [], []), ("v", photos, [], [])]
+        with mock.patch.object(cost, "peak_mib", side_effect=lambda: order.append("peak") or 1.0), \
+                mock.patch.object(cost.select, "rarity", side_effect=lambda _vectors: order.append("rarity")), \
+                mock.patch.object(cost, "libraries", return_value=rows), \
+                mock.patch.object(cost.signals, "read_table"), mock.patch.object(cost.memories_data, "cached_vectors"), \
+                mock.patch.object(cost.pipeline, "load_photos"), mock.patch.object(cost.pipeline, "read_stacks"), \
+                mock.patch.object(cost.importance_head, "load_head", return_value=(np.ones(8) / 8, 0.0)), \
+                contextlib.redirect_stdout(io.StringIO()) as out:
+            cost.child(argparse.Namespace(child="user", signals="", stacks="", model_dir="", head="", trips=None))
+        self.assertEqual(order, ["peak", "peak", "peak", "rarity", "rarity"])
+        self.assertTrue(all("rarity_cpu_s" in row for row in json.loads(out.getvalue())["libraries"]))
+
+    def test_one_library_reports_the_daily_pass(self):
         photos = library()
         head = (np.ones(8) / 8, 0.0)
         row = cost.measure("u", photos, [], [], head, {"sharpness": 0.5, "importance": 0.5})
@@ -55,7 +75,6 @@ class MeasureTest(unittest.TestCase):
         self.assertEqual(row["today"], "2025-01-01")
         self.assertEqual(row["stories_considered"]["events"], 2)
         self.assertGreaterEqual(row["daily_cpu_s"], 0)
-        self.assertIn("rarity_cpu_s", row)
         self.assertEqual(row["rarity_matrix_mib"], 0)
 
 

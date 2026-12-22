@@ -279,7 +279,13 @@ def http_range(url=URL, retries=4, timeout=60):
         for attempt in range(retries):
             try:
                 with urllib.request.urlopen(request, timeout=timeout) as response:  # noqa: S310  the public bucket
-                    return response.read()
+                    # A server that ignores Range answers 200 with the whole 65 GB file.
+                    if response.status != 206:
+                        raise ValueError(f"asked for bytes {offset}+{length}, got HTTP {response.status}, not a part")
+                    data = response.read(length + 1)
+                if len(data) != length:
+                    raise ConnectionError(f"asked for {length} bytes at {offset}, got {len(data)}")
+                return data
             except (urllib.error.URLError, TimeoutError, ConnectionError):
                 if attempt == retries - 1:
                     raise

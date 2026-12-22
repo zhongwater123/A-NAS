@@ -1842,7 +1842,8 @@ def write_story(facts, key_photos, ask, library_names=(), place_names=(), look=N
     raises when the model is unavailable); look(photo, prompt, schema) asks the same model
     about one photo's image. Returns the title, subtitle, segments, where they came from,
     what the repair changed, every rejected attempt's problems and the rejected answers
-    themselves, and with look what each photo was checked for and whether it was rewritten."""
+    themselves, and with look what each photo was checked for, whether it was rewritten, and
+    the photos whose check got no answer (look_failed: such a story was not fully checked)."""
     template = template_title(facts)
     text = card(facts, key_photos, template)
     refs = [photo.ref for photo in key_photos]
@@ -1897,8 +1898,11 @@ def write_story(facts, key_photos, ask, library_names=(), place_names=(), look=N
             return written(plan, repaired)
         checks = look_again(plan, key_photos, look)
         doubts = doubtful(checks)
+        looked = {"checked": checks}
+        if len(checks) < len(refs):
+            looked["look_failed"] = [ref for ref in refs if ref not in checks]
         if not doubts:
-            return written(plan, repaired, checked=checks, rewritten=False)
+            return written(plan, repaired, **looked, rewritten=False)
         # G5: what the photos do not bear out is taken out or said more generally.
         before = {"title": plan["title"], "subtitle": plan["subtitle"], "segments": plan["segments"]}
         for attempt in range(2):
@@ -1907,7 +1911,7 @@ def write_story(facts, key_photos, ask, library_names=(), place_names=(), look=N
                 break
             plan2, repaired2, problems = finish(answer, attempt == 1)
             if not problems:
-                return written(plan2, repaired + repaired2, checked=checks, rewritten=True, before_rewrite=before)
+                return written(plan2, repaired + repaired2, **looked, rewritten=True, before_rewrite=before)
             attempts.append(problems)
         break
     return {"title": template[0], "subtitle": template[1], "segments": template_segments(key_photos),
@@ -1939,7 +1943,8 @@ def look_text(plan, ref):
 
 def look_again(plan, key_photos, look):
     """{ref: [{"words", "verdict", "in"}]}: each photo's claims, with where the words stand
-    (title, subtitle, line). Words the text does not hold are dropped."""
+    (title, subtitle, line). Words the text does not hold are dropped. A photo whose check
+    got no usable answer is left out: absent is not the same as nothing to check (an empty list)."""
     checks = {}
     for photo in key_photos:
         text, line = look_text(plan, photo.ref)
@@ -1947,9 +1952,10 @@ def look_again(plan, key_photos, look):
             answer = parse(look(photo, LOOK_PROMPT.format(ref=photo.ref) + text, LOOK_SCHEMA))
         except (OSError, TimeoutError, ValueError):
             continue
-        items = answer.get("checks", []) if isinstance(answer, dict) else []
+        if not isinstance(answer, dict) or not isinstance(answer.get("checks"), list):
+            continue
         found = []
-        for item in items:
+        for item in answer["checks"]:
             if not isinstance(item, dict) or item.get("verdict") not in LOOK_VERDICTS:
                 continue
             claim = (item.get("words") or "").strip("“”\" 。，")
