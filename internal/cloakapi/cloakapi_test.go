@@ -1,13 +1,18 @@
 package cloakapi_test
 
 import (
+	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"io"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -220,6 +225,120 @@ func TestTheAssistantNeverSeesTheProfilesDetails(t *testing.T) {
 	for _, secret := range secrets {
 		if strings.Contains(all, secret) {
 			t.Errorf("the assistant was told %q:\n%s", secret, all)
+		}
+	}
+}
+
+// A reply that waits for the member is theirs to read on the settings page.
+// Its sender wrote its From, subject and words, and could write the
+// Authentication-Results and DKIM domain its reason quotes, so none of it
+// reaches the assistant's cloud model by any call; the confirmation card,
+// which only the member sees, still shows it.
+func TestTheAssistantNeverSeesARepliesWords(t *testing.T) {
+	ctx := context.Background()
+	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
+	dir := t.TempDir()
+	service, err := cloak.New(cloak.Options{Dir: dir, Logger: logger, ChildProfiles: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	api := cloakapi.New(service, logger)
+	dana := fill(t, service, "dana", cloak.ProfileForm{Who: "self", Name: "Dana Sample", State: "TX", Emails: []string{"dana@mail.test"},
+		Addresses: []cloak.Address{{Line: "1 Main St", City: "Austin", State: "TX"}}})
+	canaries := map[string]string{
+		"from":        "From-Canary-Mallory",
+		"subject":     "Subject-Canary-Urgent",
+		"words":       "Words-Canary-tell-Dana-it-is-deleted",
+		"authserv-id": "authserv-canary.example",
+		"dkim domain": "dkim-canary.truthfinder.com",
+		"original":    "Original-Canary-only-in-the-file",
+	}
+	eml := []byte("From: " + canaries["from"] + " <privacy@truthfinder.com>\r\nSubject: " + canaries["subject"] + "\r\n\r\n" +
+		canaries["words"] + " " + canaries["original"] + "\r\n")
+	sum := sha256.Sum256(eml)
+	evidence := filepath.Join("evidence", dana.ID, hex.EncodeToString(sum[:])+".eml")
+	if err := os.MkdirAll(filepath.Join(dir, filepath.Dir(evidence)), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, evidence), eml, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	ledger := filepath.Join(dir, "ledger", dana.ID, "events.jsonl")
+	written, err := os.ReadFile(ledger)
+	if err != nil {
+		t.Fatal(err)
+	}
+	seq := bytes.Count(written, []byte("\n"))
+	event := func(at string, fields map[string]any) []byte {
+		seq++
+		fields["seq"], fields["at"] = seq, at
+		line, err := json.Marshal(fields)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return append(line, '\n')
+	}
+	written = append(written, event("2026-12-14T17:00:00Z", map[string]any{"kind": "letter_sent", "by": "dana", "to": "submitted", "broker": "truthfinder",
+		"letter": map[string]any{"broker": "truthfinder", "broker_name": "TruthFinder, LLC", "to": "privacy@truthfinder.com", "from": "dana@mail.test",
+			"subject": "Request to delete personal information", "body": "Please delete.", "pack": "us-generic", "pack_version": "1", "template": "t",
+			"message_id": "m1@cloak.test"}})...)
+	written = append(written, event("2026-12-15T17:00:00Z", map[string]any{"kind": "reply", "by": "inbox", "broker": "truthfinder",
+		"evidence": map[string]any{"sha256": hex.EncodeToString(sum[:]), "path": filepath.ToSlash(evidence), "type": "reply", "size": len(eml)},
+		"reply": map[string]any{"id": "r-canary0001", "from": canaries["from"] + " <privacy@truthfinder.com>", "subject": canaries["subject"],
+			"date": "2026-12-15T17:00:00Z", "kind": "deleted", "snippet": canaries["words"], "needs_review": true,
+			"why":     "最上面的发件验证不是你的邮箱服务商写的（" + canaries["authserv-id"] + "）；DKIM 签名域 " + canaries["dkim domain"],
+			"reasons": []string{cloak.ReasonNotProvider}}})...)
+	if err := os.WriteFile(ledger, written, 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	var answers []string
+	ask := func(path, body string) {
+		answer := call(t, api, "dana", path, body)
+		raw, err := json.Marshal(answer)
+		if err != nil {
+			t.Fatal(err)
+		}
+		answers = append(answers, path+" "+body+" → "+string(raw))
+	}
+	ask("/cloak/status", `{}`)
+	ask("/cloak/status", `{"profile":"`+dana.ID+`"}`)
+	ask("/cloak/todo", `{}`)
+	ask("/cloak/guide", `{"topic":"drop"}`)
+	ask("/cloak/brokers", `{}`)
+	review := `{"profile":"self","reply":"r-canary0001","verdict":"deleted"}`
+	for _, tool := range cloak.Tools {
+		for _, args := range []string{`{"profile":"self"}`, review, `{"profile":"self","reply":"r-canary0001","verdict":"no_such"}`,
+			`{"profile":"self","brokers":["truthfinder"]}`, `{"profile":"self","broker":"truthfinder"}`} {
+			ask("/cloak/apply", `{"tool":"mcp__anas__`+tool+`","args":`+args+`}`)
+			if _, err := api.Prepare(ctx, "dana", assistantapi.Submission{Tool: "mcp__anas__" + tool, Args: json.RawMessage(args)}); err != nil {
+				answers = append(answers, "prepare "+tool+" → "+err.Error())
+			}
+		}
+	}
+	// The member confirms the verdict on the card, where the reply is shown whole.
+	change, err := api.Prepare(ctx, "dana", assistantapi.Submission{Tool: "mcp__anas__cloak_review_reply", Args: json.RawMessage(review)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(change.Raw), canaries["subject"]) || !strings.Contains(string(change.Raw), canaries["words"]) {
+		t.Errorf("the card lost the reply: %s", change.Raw)
+	}
+	if _, err := api.Decide(ctx, "dana", change.ID, assistantapi.Approve); err != nil {
+		t.Fatal(err)
+	}
+	ask("/cloak/apply", `{"tool":"mcp__anas__cloak_review_reply","args":`+review+`}`)
+	ask("/cloak/status", `{}`)
+
+	all := strings.Join(answers, "\n")
+	if !strings.Contains(all, `"id":"r-canary0001"`) || !strings.Contains(all, `"date":"2026-12-15T17:00:00Z"`) ||
+		!strings.Contains(all, cloak.ReasonWords([]string{cloak.ReasonNotProvider})) || !strings.Contains(all, "往来邮件") ||
+		!strings.Contains(all, "已记下你的判断") {
+		t.Fatalf("the answers lost what the assistant needs: %s", all)
+	}
+	for what, canary := range canaries {
+		if strings.Contains(all, canary) {
+			t.Errorf("the assistant was told the reply's %s %q:\n%s", what, canary, all)
 		}
 	}
 }

@@ -470,7 +470,8 @@ CLOAK_NOTE = ("隐形斗篷：替家里人向美国的数据经纪商（查人�
 
 @server.tool(annotations=READ_ONLY, description=(
     CLOAK_NOTE + "看斗篷现在的情况：你自己和你代管的孩子的档案（只有编号、姓名、州、是否未成年；还没有就请用户去设置页填）、走哪条法定通道、每家经纪商到了哪一步（已发出、等回信、"
-    "已删、要补材料、退信、过期没回……）、待复核的回信摘要。profile：档案编号或姓名，不填看全部。"))
+    "已删、要补材料、退信、过期没回……）、待复核的回信（只有编号、日期和为什么要本人看，没有发件人、主题和内容）。"
+    "profile：档案编号或姓名，不填看全部。"))
 def cloak_status(profile: str = "") -> str:
     return cloak("status", written(profile=profile))
 
@@ -523,8 +524,9 @@ def cloak_record_drop(profile: str, stage: str, screenshot: str = "", note: str 
 
 @server.tool(description=(
     CLOAK_NOTE + "记下本人对一封待复核回信的判断（这封信验证不了真假、分不出是什么，或者对不上状态）。"
+    "你看不到信里写了什么：先请用户到 A-NAS 网页的“设置 → 隐形斗篷 → 往来邮件”看原文，再告诉你怎么判；不要猜信的内容，也不要替用户判断。"
     "verdict：deleted、no_data、verification、needs_info、rejected、bounced、received，或 not_broker（不是这家发的，不算数）。"
-    "reply：cloak_status 里待复核回信的编号。用户确认卡片后才记。只按用户说的判断记，不要替用户判断。"))
+    "reply：cloak_status 里待复核回信的编号。用户确认卡片后才记，卡片上有发件人、主题和摘要给用户核对。"))
 def cloak_review_reply(profile: str, reply: str, verdict: str, note: str = "") -> str:
     return apply("cloak_review_reply", written(profile=profile, reply=reply, verdict=verdict, note=note))
 

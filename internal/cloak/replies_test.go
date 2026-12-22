@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -32,43 +33,50 @@ func TestVerifyReply(t *testing.T) {
 		raw     []byte
 		trusted string
 		ok      bool
+		// reason is what the assistant is told, when the person must look.
+		reason string
 	}{
-		{"dmarc pass", with(header("Authentication-Results", "mx.mail.test; dkim=pass header.d=beenverified.com; spf=pass smtp.mailfrom=beenverified.com; dmarc=pass header.from=beenverified.com")), "mx.mail.test", true},
-		{"aligned dkim without dmarc", with(header("Authentication-Results", "mx.mail.test; dkim=pass header.d=mail.beenverified.com")), "mx.mail.test", true},
-		{"dkim for another domain", with(header("Authentication-Results", "mx.mail.test; dkim=pass header.d=bulkmailer.example; dmarc=fail header.from=beenverified.com")), "mx.mail.test", false},
-		{"dmarc fail", with(header("Authentication-Results", "mx.mail.test; spf=fail smtp.mailfrom=beenverified.com; dmarc=fail header.from=beenverified.com")), "", false},
-		{"no results", with(), "", false},
+		{"dmarc pass", with(header("Authentication-Results", "mx.mail.test; dkim=pass header.d=beenverified.com; spf=pass smtp.mailfrom=beenverified.com; dmarc=pass header.from=beenverified.com")), "mx.mail.test", true, ""},
+		{"aligned dkim without dmarc", with(header("Authentication-Results", "mx.mail.test; dkim=pass header.d=mail.beenverified.com")), "mx.mail.test", true, ""},
+		{"dkim for another domain", with(header("Authentication-Results", "mx.mail.test; dkim=pass header.d=bulkmailer.example; dmarc=fail header.from=beenverified.com")), "mx.mail.test", false, ReasonDMARCFail},
+		{"dmarc fail", with(header("Authentication-Results", "mx.mail.test; spf=fail smtp.mailfrom=beenverified.com; dmarc=fail header.from=beenverified.com")), "", false, ReasonDMARCFail},
+		{"no results", with(), "", false, ReasonNoAuth},
+		{"a fail with no dmarc", with(header("Authentication-Results", "mx.mail.test; dkim=fail header.d=beenverified.com; spf=fail smtp.mailfrom=beenverified.com")), "mx.mail.test", false, ReasonNoAuth},
+		{"unreadable results", with(header("Authentication-Results", "mx.mail.test; dkim")), "mx.mail.test", false, ReasonNoAuth},
 		// The sender wrote a passing header of its own below the receiving server's.
 		{"forged lower header", with(header("Authentication-Results", "mx.mail.test; dmarc=fail header.from=beenverified.com"),
-			header("Authentication-Results", "mx.mail.test; dmarc=pass header.from=beenverified.com")), "mx.mail.test", false},
-		{"someone else's server", with(header("Authentication-Results", "evil.example; dmarc=pass header.from=beenverified.com")), "mx.mail.test", false},
+			header("Authentication-Results", "mx.mail.test; dmarc=pass header.from=beenverified.com")), "mx.mail.test", false, ReasonDMARCFail},
+		{"someone else's server", with(header("Authentication-Results", "evil.example; dmarc=pass header.from=beenverified.com")), "mx.mail.test", false, ReasonNotProvider},
 		// Without a trusted name the top header may be the sender's own.
-		{"a pass when none is trusted", with(header("Authentication-Results", "mx.other.test; dmarc=pass header.from=beenverified.com")), "", false},
-		{"aligned dkim when none is trusted", with(header("Authentication-Results", "mx.other.test; dkim=pass header.d=beenverified.com")), "", false},
+		{"a pass when none is trusted", with(header("Authentication-Results", "mx.other.test; dmarc=pass header.from=beenverified.com")), "", false, ReasonUntrustedPass},
+		{"aligned dkim when none is trusted", with(header("Authentication-Results", "mx.other.test; dkim=pass header.d=beenverified.com")), "", false, ReasonUntrustedPass},
 		{"a pass in our thread when none is trusted", with(header("Authentication-Results", "mx.other.test; dmarc=pass header.from=beenverified.com"),
-			header("In-Reply-To", "<"+ourLetter+">")), "", true},
-		{"answers our letter", with(header("In-Reply-To", "<"+ourLetter+">")), "mx.mail.test", true},
+			header("In-Reply-To", "<"+ourLetter+">")), "", true, ""},
+		{"answers our letter", with(header("In-Reply-To", "<"+ourLetter+">")), "mx.mail.test", true, ""},
 		// The provider's DMARC verdict comes before the quoted Message-ID: a fail
 		// is reviewed even in the letter's thread, and only without a verdict does
 		// the thread show the reply is the broker's.
 		{"dmarc fail in our thread", with(header("Authentication-Results", "mx.mail.test; spf=softfail smtp.mailfrom=beenverified.com; dkim=none; dmarc=fail header.from=beenverified.com"),
-			header("In-Reply-To", "<"+ourLetter+">")), "mx.mail.test", false},
+			header("In-Reply-To", "<"+ourLetter+">")), "mx.mail.test", false, ReasonDMARCFail},
 		{"dmarc fail quoting our letter", with(header("Authentication-Results", "mx.mail.test; dmarc=fail header.from=beenverified.com"),
-			header("References", "<other@mail.test> <"+ourLetter+">")), "", false},
+			header("References", "<other@mail.test> <"+ourLetter+">")), "", false, ReasonDMARCFail},
 		{"dmarc none in our thread", with(header("Authentication-Results", "mx.mail.test; spf=pass smtp.mailfrom=zendesk.example; dmarc=none header.from=beenverified.com"),
-			header("In-Reply-To", "<"+ourLetter+">")), "mx.mail.test", true},
+			header("In-Reply-To", "<"+ourLetter+">")), "mx.mail.test", true, ""},
 		{"dmarc temperror in our thread", with(header("Authentication-Results", "mx.mail.test; dmarc=temperror header.from=beenverified.com"),
-			header("In-Reply-To", "<"+ourLetter+">")), "mx.mail.test", true},
+			header("In-Reply-To", "<"+ourLetter+">")), "mx.mail.test", true, ""},
 		{"dmarc pass in our thread", with(header("Authentication-Results", "mx.mail.test; dmarc=pass header.from=beenverified.com"),
-			header("In-Reply-To", "<"+ourLetter+">")), "mx.mail.test", true},
+			header("In-Reply-To", "<"+ourLetter+">")), "mx.mail.test", true, ""},
 		// A fail from a server that is not the provider is no verdict of the provider's.
 		{"another server's fail in our thread", with(header("Authentication-Results", "evil.example; dmarc=fail header.from=beenverified.com"),
-			header("In-Reply-To", "<"+ourLetter+">")), "mx.mail.test", true},
-		{"references another letter", with(header("References", "<other@mail.test>")), "mx.mail.test", false},
+			header("In-Reply-To", "<"+ourLetter+">")), "mx.mail.test", true, ""},
+		{"references another letter", with(header("References", "<other@mail.test>")), "mx.mail.test", false, ReasonNoAuth},
 	} {
-		ok, why := verify(parse(t, tc.raw), sent, tc.trusted)
+		ok, why, reason := verify(parse(t, tc.raw), sent, tc.trusted)
 		if ok != tc.ok {
 			t.Errorf("%s: verified %v (%s), want %v", tc.name, ok, why, tc.ok)
+		}
+		if reason != tc.reason {
+			t.Errorf("%s: reason %q, want %q", tc.name, reason, tc.reason)
 		}
 		if why == "" {
 			t.Errorf("%s: no reason given", tc.name)
@@ -82,7 +90,7 @@ func TestBounceQuotingLetterIsVerified(t *testing.T) {
 		"Your message wasn't delivered to legal@whitepages.com because the address couldn't be found.\n\n"+
 			"----- Original message -----\nMessage-ID: <"+ourLetter+">\nSubject: Consumer privacy request")
 	p := parse(t, raw)
-	if ok, why := verify(p, map[string]bool{ourLetter: true}, "mx.mail.test"); !ok {
+	if ok, why, _ := verify(p, map[string]bool{ourLetter: true}, "mx.mail.test"); !ok {
 		t.Fatalf("bounce quoting our Message-ID not verified: %s", why)
 	}
 	if kind := classify(p); kind != ReplyBounced {
@@ -160,7 +168,7 @@ func TestReplyWithAttachments(t *testing.T) {
 		"--b2", "Content-Type: message/rfc822", "", "Message-ID: <"+ourLetter+">", "Subject: Consumer privacy request", "", "To Nuwber Inc",
 		"--b2--")
 	p = parse(t, bounce)
-	if ok, why := verify(p, map[string]bool{ourLetter: true}, "mx.mail.test"); !ok || classify(p) != ReplyBounced {
+	if ok, why, _ := verify(p, map[string]bool{ourLetter: true}, "mx.mail.test"); !ok || classify(p) != ReplyBounced {
 		t.Fatalf("bounce with the letter attached: verified %v (%s), %s", ok, why, classify(p))
 	}
 }
@@ -278,7 +286,8 @@ func TestRepliesKeepWithinLimits(t *testing.T) {
 		t.Helper()
 		c := caseOf(t, s, ben.ID, broker)
 		pending := pendingOf(t, s, "ben", broker)
-		if c.State != StateSubmitted || len(c.Review) != 1 || len(pending) != 1 || !strings.Contains(pending[0].Why, why) || kept() != letters {
+		if c.State != StateSubmitted || len(c.Review) != 1 || len(pending) != 1 || !strings.Contains(pending[0].Why, why) || kept() != letters ||
+			!slices.Equal(pending[0].Reasons, []string{ReasonUnkept}) {
 			t.Fatalf("%s: %+v, pending %+v, %d files kept for %d letters", broker, c, pending, kept(), letters)
 		}
 	}

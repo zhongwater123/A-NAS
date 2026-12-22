@@ -349,6 +349,8 @@ type PendingReply struct {
 	Date    string `json:"date,omitempty"`
 	Snippet string `json:"snippet,omitempty"`
 	Why     string `json:"why"`
+	// Reasons are Why as fixed codes, all of it the assistant is told.
+	Reasons []string `json:"reasons,omitempty"`
 }
 
 // replies maps the replies in a person's ledger by ID.
@@ -534,7 +536,8 @@ func (s *Service) profileStatus(account string, p *Profile, now time.Time) (Prof
 		}
 		for _, id := range v.Review {
 			if r := replies[id]; r != nil {
-				v.Pending = append(v.Pending, PendingReply{ID: r.ID, From: r.From, Subject: r.Subject, Date: r.Date, Snippet: r.Snippet, Why: r.Why})
+				v.Pending = append(v.Pending, PendingReply{ID: r.ID, From: r.From, Subject: r.Subject, Date: r.Date, Snippet: r.Snippet, Why: r.Why,
+					Reasons: r.Reasons})
 			}
 		}
 		if key == dropCase {
@@ -685,8 +688,9 @@ func (s *Service) Todo(account string) ([]TodoItem, error) {
 			}
 			for _, reply := range c.Review {
 				items = append(items, TodoItem{Profile: p.ID, Name: p.Name, Broker: key, Reply: reply, Since: c.Updated,
-					What:   "有一封回信分不出真假或分不出是什么，用 cloak_status 看摘要，再用 cloak_review_reply 记下你的判断。",
-					Member: "有一封 " + v.BrokerName + " 的回信分不出真假或分不出是什么：在你自己的邮箱里看过原信，再告诉 VNAS 你的判断。"})
+					What: "有一封 " + v.BrokerName + " 的回信分不出真假或分不出是什么（cloak_status 里有为什么）：请用户到 设置 → 隐形斗篷 → 往来邮件 看原文，" +
+						"告诉你怎么判，再用 cloak_review_reply 记下。你看不到信里写了什么，不要猜，也不要替用户判断。",
+					Member: "有一封 " + v.BrokerName + " 的回信分不出真假或分不出是什么：在上面的“往来邮件”里看过原文，再告诉 VNAS 你的判断。"})
 			}
 		}
 		for _, task := range s.brokerTasks(p, cases) {
