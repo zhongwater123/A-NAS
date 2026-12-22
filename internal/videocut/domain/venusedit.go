@@ -440,7 +440,15 @@ func (t *VenusTimeline) replace(edit VenusEdit, sources VenusSources) ([]int, er
 	if edit.Beat == "" {
 		return nil, fmt.Errorf("%w: replace without a beat", ErrInvalid)
 	}
-	k := slices.IndexFunc(t.Candidates[i], func(c VenusShot) bool { return c.Beat == edit.Beat })
+	choices := t.Candidates[i]
+	matches := func(c VenusShot) bool { return c.Beat == edit.Beat }
+	k := slices.IndexFunc(choices, matches)
+	if k < 0 && edit.From != nil && edit.At == nil {
+		// Resolve an explicitly offered neighbour even on older films that
+		// no longer have planning data. The store rechecks the live grant.
+		choices = t.RefinementPool(edit.Slot)
+		k = slices.IndexFunc(choices, matches)
+	}
 	if edit.From == nil && (k < 0 || edit.At != nil) && inFilm(t.Shots)[edit.Beat] {
 		return nil, refuse(VenusBeatInFilm)
 	}
@@ -450,14 +458,14 @@ func (t *VenusTimeline) replace(edit VenusEdit, sources VenusSources) ([]int, er
 	var content VenusShot
 	switch {
 	case k >= 0 && edit.At == nil:
-		content = into(t.Shots[i], t.Candidates[i][k])
+		content = into(t.Shots[i], choices[k])
 		if edit.From == nil && overlapsFootage(content, t.Shots) {
 			return nil, refuse(VenusBeatInFilm)
 		}
 	default:
 		source, ok := VenusSource{}, false
 		if k >= 0 {
-			c := t.Candidates[i][k]
+			c := choices[k]
 			source, ok = VenusSource{Beat: c.Beat, AssetID: c.AssetID, SourceDuration: c.SourceDuration, Center: (c.From + c.To) / 2, Fitted: c.Fitted, TakenAt: c.TakenAt}, true
 		} else if sources.Beat != nil {
 			source, ok = sources.Beat(edit.Beat)
@@ -481,7 +489,6 @@ func (t *VenusTimeline) replace(edit VenusEdit, sources VenusSources) ([]int, er
 		content.From = min(from, max(0, content.SourceDuration-length))
 		content.To = min(content.SourceDuration, content.From+length)
 		content.Speed = min(1, content.SourceDuration/length)
-		// The user's explicit in-point may reuse footage from a different shot.
 	}
 	t.put(i, content)
 	return []int{edit.Slot}, nil

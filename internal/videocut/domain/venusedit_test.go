@@ -528,9 +528,7 @@ func TestVenusCrossSlotDragUsesTargetLengthAndCanReuseAnotherShot(t *testing.T) 
 		t.Fatalf("nonadjacent footage first: %v %v", offer, err)
 	}
 	edit := VenusEdit{Kind: VenusReplace, Slot: 1, Beat: source.Beat, From: new(source.From)}
-	got, err := film.Edit(edit, VenusSources{Beat: func(beat string) (VenusSource, bool) {
-		return VenusSource{Beat: beat, AssetID: source.AssetID, SourceDuration: source.SourceDuration}, true
-	}})
+	got, err := film.Edit(edit, VenusSources{})
 	if err != nil || got.Timeline.Shots[0].AssetID != source.AssetID || got.Timeline.Shots[0].From != source.From || got.Timeline.Shots[0].End != film.Shots[0].End {
 		t.Fatalf("drag: %v %v", got, err)
 	}
