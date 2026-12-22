@@ -76,12 +76,12 @@ import {
 } from "./records";
 import {
   type ConflictChoice,
+  canRetryDownload,
   type Hold,
   hasFailedReceipt,
   sendingEmptyFile,
   transferStore,
   unknownOutcome,
-  useTransfers,
 } from "./store";
 import styles from "./transfers.module.css";
 
@@ -90,6 +90,9 @@ type HistoryFilter = "all" | "upload" | "download" | "unfinished";
 
 // visibleFiles bounds how many rows an expanded batch shows at first.
 const visibleFiles = 100;
+// The minimized center retains its view controls but does not follow progress.
+// Other store subscribers, including the rail indicator, remain live.
+const subscribeWhileHidden = () => () => undefined;
 
 export function TransferCenter({
   onOpenFiles,
@@ -98,9 +101,12 @@ export function TransferCenter({
   onOpenFiles: () => void;
   onOpenLocation: (location: TransferLocation) => void;
 }) {
-  const snapshot = useTransfers();
   const root = useRef<HTMLDivElement>(null);
   const shown = useWindowShown(root);
+  const snapshot = useSyncExternalStore(
+    shown ? transferStore.subscribe : subscribeWhileHidden,
+    transferStore.getSnapshot,
+  );
   useEffect(() => (shown ? transferStore.watch() : undefined), [shown]);
   const [view, setView] = useState<View>("current");
   const [filter, setFilter] = useState<HistoryFilter>("all");
@@ -562,7 +568,9 @@ function BatchCard({
     "skipped",
     "canceled",
   ];
-  const sorted = [...group.items].sort((left, right) => order.indexOf(left.status) - order.indexOf(right.status));
+  const sorted = open
+    ? [...group.items].sort((left, right) => order.indexOf(left.status) - order.indexOf(right.status))
+    : [];
   const answer = (choice: ConflictChoice) => transferStore.resolveConflicts(batch, choice, remember);
   const local = group.items.some((item) => item.local);
   return (
@@ -897,7 +905,7 @@ function RowActions({ item }: { item: TransferItem }) {
     ) : null;
   return (
     <>
-      {server.direction === "download" && ["interrupted", "failed", "canceled", "completed"].includes(server.state) && (
+      {canRetryDownload(server) && (
         <IconButton label="重新下载" onClick={() => transferStore.retryDownload(server)}>
           <RotateCcw />
         </IconButton>

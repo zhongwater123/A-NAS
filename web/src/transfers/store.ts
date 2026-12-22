@@ -817,11 +817,19 @@ export class TransferStore {
     }
   }
 
-  // retryDownload fetches an interrupted or failed download again; a single
-  // file resumes in the browser where its connection dropped.
+  // retryDownload reuses a live retryable ticket; a single file may resume
+  // in the browser where its connection dropped.
   retryDownload(transfer: Transfer) {
-    this.merge({ ...transfer, state: "pending", error: undefined });
-    fetchDownload(transfer);
+    const current = this.snapshot.server.find((item) => item.id === transfer.id);
+    if (
+      !canRetryDownload(transfer) ||
+      !current ||
+      !canRetryDownload(current) ||
+      this.snapshot.serverCancels?.has(current.id)
+    )
+      return;
+    this.merge({ ...current, state: "pending", error: undefined, finishedAt: undefined, skipped: undefined });
+    fetchDownload(current);
     this.poll(500);
   }
 
@@ -1506,6 +1514,16 @@ async function terminate(url: string) {
   } catch {
     // Unreachable: the destination drops it later.
   }
+}
+
+// The NAS can reuse failed, completed and partial download tickets, but a
+// canceled one is retired.
+export function canRetryDownload(transfer: Transfer): boolean {
+  return (
+    transfer.direction === "download" &&
+    Boolean(transfer.contentUrl) &&
+    ["interrupted", "failed", "completed"].includes(transfer.state)
+  );
 }
 
 // fetchDownload lets the browser save a download as it saves any file.
