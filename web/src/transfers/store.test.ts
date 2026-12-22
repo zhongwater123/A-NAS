@@ -83,7 +83,7 @@ import { server } from "../test/server";
 import type { Transfer } from "./api";
 import * as transferAPI from "./api";
 import { transferItems } from "./model";
-import { classifyUploadError, TransferStore, type UploadTarget } from "./store";
+import { classifyUploadError, hasFailedReceipt, TransferStore, type UploadTarget } from "./store";
 
 const target: UploadTarget = {
   spaceId: "space:shared",
@@ -216,6 +216,29 @@ describe("the upload queue", () => {
     retry.fail("HEAD", 404);
     expect(tus.uploads[2].options.endpoint).toBe(endpoint);
     expect(tus.uploads[2].url).toBeNull();
+  });
+
+  // Only the NAS's own uploads report a failed receipt (Upload-Receipt-State);
+  // even if a destination's did, the queue resumes its own address and does
+  // not look up a saved one.
+  it("resumes a photo upload's own address on retry, whatever its receipt said", async () => {
+    const endpoint = "/api/v1/photos/uploads";
+    const destination = { endpoint, metadata: { libraryId: "mine" }, resumeKey: "work:a" };
+    store.enqueue([{ file: file("a.mov") }], { ...target, destination });
+    const [first] = tus.uploads;
+    await vi.waitFor(() => expect(first.started).toBe(1));
+    first.url = `${endpoint}/up-1`;
+    first.options.onUploadUrlAvailable();
+    tus.previousUploads.push({ uploadUrl: `${endpoint}/stale`, urlStorageKey: "venus:stale" });
+    first.fail("PATCH", 423, "", "failed");
+    const [task] = store.getSnapshot().uploads;
+    expect(task).toMatchObject({ phase: "failed", transferId: "up-1", error: { code: "upload_receipt_failed" } });
+    expect(hasFailedReceipt(task)).toBe(false);
+    store.retry(task.key);
+    const second = tus.uploads[1];
+    expect(second.options.endpoint).toBeNull();
+    expect(second.url).toBe(`${endpoint}/up-1`);
+    expect(second.started).toBe(1);
   });
 
   it("detaches a photo upload locally without terminating its tus URL", async () => {
