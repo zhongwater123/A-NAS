@@ -381,10 +381,11 @@ def build_page(stories, titles, base=None, form="worth", round_tag=""):
     finally:
         files.close()
     page = PAGE_OWNER if form == "owner" else PAGE
+    # The stories go in last: a title that happens to hold "{{ROUND}}" is text, not a place to fill.
     return page.replace("{{STYLE}}", STYLE).replace("{{RULE}}", RULES[form]).replace("{{COUNT}}", str(count)).replace(
         "{{DAYS}}", str(len(order))).replace("{{LIBRARY}}", json.dumps(users[0] if users else "")).replace(
-        "{{BODY}}", "\n".join(cards)).replace("{{ROUND}}", round_tag).replace(
-        "{{EXTRA}}", ROUND_NOTE if round_tag else "")
+        "{{ROUND}}", round_tag).replace("{{EXTRA}}", ROUND_NOTE if round_tag else "").replace(
+        "{{BODY}}", "\n".join(cards))
 
 
 RULE_TEXT = ("假设这是你自己的相册，这一天打开时看到它。值得看：会点开、愿意看完；一般：不讨厌，但不太会点开；"

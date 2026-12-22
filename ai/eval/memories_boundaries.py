@@ -12,8 +12,7 @@ those within-day decisions only, where they differ:
 
 Decided before the second library was scored (2026-11-18): calibrate on the first
 labelled library (13544852_N04), validate on the second (21146772_N06); R1
-changes only if a rule is clearly better on the validation library ("效果明显更好
-就换", 选型卡 A, R1).
+changes only if a rule is clearly better on the validation library.
 
     python -m eval.memories_boundaries --model-dir <vector cache> [--out runs/memories/r1-boundaries.json]
 
@@ -34,6 +33,7 @@ import os
 import numpy as np
 
 from eval import datasets, memories_data, memories_label, memories_recall as recall
+from eval.memories_types import auc
 
 K = 3
 TOLERANCE = 2  # photos
@@ -98,12 +98,9 @@ def tolerant_scores(rows, rule, tolerance=TOLERANCE):
             "cuts": len(made), "truth": len(marked)}
 
 
-def auc(rows, column):
-    pos = [r[column] for r in rows if r[3]]
-    neg = [r[column] for r in rows if not r[3]]
-    if not pos or not neg:
-        return None
-    return sum((p > n) + 0.5 * (p == n) for p in pos for n in neg) / (len(pos) * len(neg))
+def column_auc(rows, column):
+    """How well a column tells the marked decisions (r[3]) from the others."""
+    return auc([r[column] for r in rows if r[3]], [r[column] for r in rows if not r[3]])
 
 
 def calibrate(rows):
@@ -139,15 +136,15 @@ def main():
     report = {"calibrated_on": CALIBRATE, "validated_on": VALIDATE, "visual_params": params, "k": K, "libraries": {}}
     for user, part in rows.items():
         report["libraries"][user] = {"decisions": len(part), "marked": sum(r[3] for r in part),
-                                     "auc_gap": auc(part, 1), "auc_visual": auc(part, 2),
+                                     "auc_gap": column_auc(part, 1), "auc_visual": column_auc(part, 2),
                                      "rules": {name: scores(part, rule) for name, rule in rules.items()},
                                      "measures": {name: tolerant_scores(part, rule) for name, rule in rules.items()}}
     half = len(memories_label.read_stream(datasets.ROOT, VALIDATE)) // 2
     for name, part in (("first half", [r for r in rows[VALIDATE] if r[0] < half]),
                        ("second half", [r for r in rows[VALIDATE] if r[0] >= half])):
         report["libraries"][f"{VALIDATE} {name}"] = {
-            "decisions": len(part), "marked": sum(r[3] for r in part), "auc_gap": auc(part, 1),
-            "auc_visual": auc(part, 2), "rules": {n: scores(part, rule) for n, rule in rules.items()},
+            "decisions": len(part), "marked": sum(r[3] for r in part), "auc_gap": column_auc(part, 1),
+            "auc_visual": column_auc(part, 2), "rules": {n: scores(part, rule) for n, rule in rules.items()},
             "measures": {n: tolerant_scores(part, rule) for n, rule in rules.items()}}
     with open(args.out, "w", encoding="utf-8") as file:
         json.dump(report, file, ensure_ascii=False, indent=1)

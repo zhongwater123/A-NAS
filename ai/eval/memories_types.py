@@ -1,7 +1,7 @@
 """Shared shapes for the album-memories offline experiment (development only).
 
-The experiment follows the decided selection cards in the "相册「回忆 / 精选」推荐方案"
-doc: stories are computed from what the Catalog already holds (capture time,
+The experiment follows the selection cards as decided (docs/research/photo-memories-offline-experiment.md;
+the product decisions in docs/decisions/2026-11-12-photo-memories-offline-decisions.md): stories are computed from what the Catalog already holds (capture time,
 vectors, people, signals), so these records carry only that. Every module of
 the experiment (memories_data, _signals, _recall, _select, _titles, _report)
 passes photos around as Photo and writes results through Report-like JSON.
@@ -48,6 +48,16 @@ class Photo:
     lat: float | None = None
     lon: float | None = None
     phash: int | None = None  # 63-bit perceptual hash (memories_layout), V1's composition check
+
+
+def auc(yes, no):
+    """Area under the ROC curve: the chance that a score from yes is above one from no,
+    a tie counting half; None when either side is empty. Written out here, like
+    wilson_lower, because make ai-test and CI install NumPy but not scikit-learn;
+    where scikit-learn is there, a test checks it against roc_auc_score."""
+    if not yes or not no:
+        return None
+    return sum((a > b) + 0.5 * (a == b) for a in yes for b in no) / (len(yes) * len(no))
 
 
 def wilson_lower(right, judged, z=1.6448536269514722):

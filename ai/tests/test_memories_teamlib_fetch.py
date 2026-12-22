@@ -5,6 +5,7 @@ import hashlib
 import io
 import json
 import os
+import re
 import tempfile
 import threading
 import unittest
@@ -52,6 +53,8 @@ class FakeNas:
         self.downloads = []
         self.ended = []
         self.hidden = set()
+        self.names = {}  # asset or directory id -> the name the NAS gives it instead
+        self.requests = set()  # (method, path) of everything asked
         self.member = False
         self.photos = {"a1": jpeg(31.0, offset="+08:00"), "a2": jpeg(None), "a3": jpeg(32.0), "a4": live_zip()}
         self.files = {"f1": jpeg(30.0), "f2": b"not media", "h1": jpeg(33.0)}
@@ -64,6 +67,7 @@ class FakeNas:
                 pass
 
             def send(self, status, body=b"", kind="application/json"):
+                nas.requests.add((self.command, urllib.parse.urlparse(self.path).path))
                 data = json.dumps(body).encode() if isinstance(body, (dict, list)) else body
                 self.send_response(status)
                 self.send_header("Content-Type", kind)
@@ -143,7 +147,7 @@ class FakeNas:
                         size = len(nas.photos[i])
                         if i in nas.paired:
                             extra = {**extra, "motion": {"kind": "live-photo", "duration": 2}}
-                        return {"id": i, "libraryId": "L7", "name": name, "mediaType": "image/jpeg", "sizeBytes": size,
+                        return {"id": i, "libraryId": "L7", "name": nas.names.get(i, name), "mediaType": "image/jpeg", "sizeBytes": size,
                                 "takenAt": "2025-08-05T10:00:00Z", **extra}
                     if query.get("directoryId") == "D1":
                         return self.send(200, {"directories": [], "assets": [
@@ -152,7 +156,7 @@ class FakeNas:
                         return self.send(200, {"directories": [], "assets": [
                             asset("a4", "IMG_9.HEIC", motion={"kind": "live-photo", "duration": 2}),
                             {**asset("a2", "gone.JPG"), "trash": {"at": "x"}}]})
-                    return self.send(200, {"directories": [{"id": "D1", "libraryId": "L7", "name": "旅行"}],
+                    return self.send(200, {"directories": [{"id": "D1", "libraryId": "L7", "name": nas.names.get("D1", "旅行")}],
                                            "assets": [asset("a1", "IMG_1.JPG"), asset("a2", "IMG_2.JPG")], "next": "p2"})
                 if path.startswith("/api/v1/photos/assets/") and self.sees(
                         "u8" if path.split("/")[5] in nas.bob else "u7", "library"):
@@ -296,6 +300,35 @@ class TeamlibFetchTest(unittest.TestCase):
         self.assertTrue(os.path.exists(os.path.join(removed, "P1", "旅行", "IMG_1.JPG")))
         self.assertEqual([r["relpath"] for r in tf.read_manifest(os.path.join(removed, "P1", "manifest.csv"))],
                          ["旅行/IMG_1.JPG"])
+
+    def test_a_name_that_would_leave_the_folder_is_not_written(self):
+        self.nas.names = {"a1": "../../outside.jpg", "D1": "..", "a2": "..\\outside.jpg"}
+        self.nas.photos["a4"] = live_zip(mov="..")
+        self.run_fetch()
+        rows = tf.read_manifest(os.path.join(self.out, "P1", "manifest.csv"))
+        self.assertEqual([r["relpath"] for r in rows], ["IMG_9.HEIC"])
+        self.assertEqual(self.nas.downloads, ["a4"])  # refused by name, before anything is downloaded
+        saved = [name for _folder, _dirs, names in os.walk(self.out) for name in names]
+        self.assertEqual(sorted(saved), ["IMG_9.HEIC", "manifest.csv", "people.json"])
+
+    def test_local_path_stays_inside(self):
+        inside = tf.local_path(self.out, "旅行/IMG_1.JPG")
+        self.assertEqual(inside, os.path.join(os.path.abspath(self.out), "旅行", "IMG_1.JPG"))
+        for name in ("../a.jpg", "a/../../b.jpg", "/etc/passwd", "a//b.jpg", "", ".", "..\\a.jpg", "a\\b.jpg", "a\0.jpg"):
+            with self.assertRaises(ValueError):
+                tf.local_path(self.out, name)
+
+    def test_every_route_it_calls_is_in_the_contract(self):
+        self.run_fetch()
+        self.run_fetch(scope="space")
+        with open(os.path.join(os.path.dirname(__file__), "..", "..", "api", "openapi.yaml"), encoding="utf-8") as file:
+            routes = re.findall(r"^  (/api/v1/[^:\s]+):", file.read(), re.MULTILINE)
+        known = [re.compile(re.sub(r"\\\{\w+\\\}", "[^/]+", re.escape(route))) for route in routes]
+        self.assertGreater(len(known), 100)
+        self.assertEqual([path for _method, path in sorted(self.nas.requests)
+                          if not any(route.fullmatch(path) for route in known)], [])
+        shapes = {re.sub(r"/(u|L|S|g|a|f)\d+(?=/|$)", "/*", path) for _method, path in self.nas.requests}
+        self.assertEqual(len(shapes), 11, shapes)  # the docstring's number: every route was exercised
 
     def test_signed_in_as_the_member_no_viewing_is_opened(self):
         a = args(self.out)

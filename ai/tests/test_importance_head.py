@@ -60,6 +60,7 @@ class ImportanceHeadTest(unittest.TestCase):
         self.assertGreater(result["spearman"], 0.8)
         self.assertGreater(result["ndcg_head"], result["ndcg_random"])
         self.assertGreater(result["interval_95"][0], 0)
+        self.assertGreater(result["interval_95_raw"][0], 0)
 
     def test_no_album_is_predicted_by_a_head_trained_on_it(self):
         from eval import importance_head as head
@@ -133,6 +134,21 @@ class ImportanceHeadTest(unittest.TestCase):
         importance = [0.1, 0.9, 0.5]
         self.assertAlmostEqual(head.ndcg([1, 2], importance), 1.0)
         self.assertLess(head.ndcg([0, 2], importance), 1.0)
+
+    def test_the_gain_is_the_percentile_so_ndcg_is_never_negative(self):
+        from eval import importance_head as head
+
+        # Ratings run from -2 to 2. The picks below are the album's six worst photos.
+        importance = [2.0, 1.0, -0.5, -0.8, -1.0, -1.2, -1.5, -2.0]
+        y = np.asarray(head.percentiles(importance))
+        rows = [("a", [f"cufed:a/{i}" for i in range(8)], np.zeros((8, 2)), y, importance)]
+        worst = {f"cufed:a/{i}": float(i) for i in range(8)}
+        album = head.evaluate(rows, worst)[0]
+        self.assertLess(album["ndcg_raw"], 0)
+        self.assertGreater(album["ndcg"], 0)
+        self.assertLess(album["ndcg"], album["random"])
+        self.assertAlmostEqual(album["ndcg"], head.ndcg([7, 6, 5, 4, 3, 2], y.tolist()))
+        self.assertAlmostEqual(album["ndcg_raw"], head.ndcg([7, 6, 5, 4, 3, 2], importance))
 
     def test_exported_head_predicts_the_same_as_fit(self):
         from eval import importance_head as head

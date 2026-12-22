@@ -14,6 +14,11 @@ pHash: grey, 32 x 32 (box filter), the 2-D DCT's top-left 8 x 8 without the DC
 term (63 values), each bit set when the value is above their median. Two
 photos are near copies when at most PHASH_BITS of the 63 bits differ.
 
+Written out here (ten lines of NumPy) rather than taken from imagehash: PHASH_BITS and
+the comparison above were set on this definition, and imagehash (which keeps the DC term
+and resamples with Lanczos) brings SciPy and PyWavelets, which neither make ai-test nor
+CI installs.
+
     python -m eval.memories_layout --signals <set-signals.csv> --out runs/memories/<set>-phash.json
 """
 
