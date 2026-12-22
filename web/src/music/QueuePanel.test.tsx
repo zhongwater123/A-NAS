@@ -1,8 +1,10 @@
-import { createEvent, fireEvent, render, within } from "@testing-library/react";
+import { act, createEvent, fireEvent, render, within } from "@testing-library/react";
+import { useState } from "react";
 import { expect, it, vi } from "vitest";
 
 import { dragType, type Music, MusicContext } from "./context";
 import styles from "./music.module.css";
+import { usePlayer } from "./player";
 import { QueuePanel } from "./QueuePanel";
 import { track } from "./testTracks";
 
@@ -154,4 +156,95 @@ it("clears a promoted source cue without repainting unchanged upcoming rows", ()
   rerender(panel({ ...player, current: b, index: 1 }));
   expect(row).not.toHaveClass(styles.dropBefore);
   expect(count.covers).toBeLessThanOrEqual(2);
+});
+
+it("keeps focus on a neighboring remove control after a focused row is removed", () => {
+  const tracks = ["A", "B", "C"].map((id) => track(id, { title: id }));
+  function TestQueue() {
+    const [queue, setQueue] = useState(["A", "B", "C"]);
+    const player = {
+      queue,
+      index: 0,
+      current: tracks[0],
+      queueTraversal: 0,
+      remove: (position: number) => setQueue((previous) => previous.filter((_, index) => index !== position)),
+    };
+    const value = { player, index: { byId: new Map(tracks.map((item) => [item.id, item])) } } as unknown as Music;
+    return (
+      <MusicContext.Provider value={value}>
+        <QueuePanel onClose={vi.fn()} />
+      </MusicContext.Provider>
+    );
+  }
+  const { getByRole } = render(<TestQueue />);
+  const buttonB = getByRole("button", { name: "从队列移除 B" });
+  buttonB.focus();
+  fireEvent.click(buttonB);
+  const buttonC = getByRole("button", { name: "从队列移除 C" });
+  expect(buttonC).toHaveFocus();
+  fireEvent.click(buttonC);
+  expect(getByRole("button", { name: "关闭播放队列" })).toHaveFocus();
+});
+
+it.each(["focused", "outside", "no-op"] as const)("handles focus on clear upcoming: %s", (mode) => {
+  const a = track("a", { title: "Alpha" });
+  const b = track("b", { title: "Beta" });
+  const c = track("c", { title: "Gamma" });
+  const tracks = new Map([
+    ["a", a],
+    ["b", b],
+    ["c", c],
+  ]);
+  const store = "test.queue-clear-focus";
+  localStorage.removeItem(store);
+  const play = vi.spyOn(HTMLMediaElement.prototype, "play").mockResolvedValue(undefined);
+  const pause = vi.spyOn(HTMLMediaElement.prototype, "pause").mockImplementation(() => {});
+  const load = vi.spyOn(HTMLMediaElement.prototype, "load").mockImplementation(() => {});
+  let start = () => {};
+  const onClose = vi.fn();
+  const clear = vi.fn<() => void>();
+  function TestQueue() {
+    const player = usePlayer({ storageKey: store, ready: true, tracks, onError: vi.fn(), onPlayed: vi.fn() });
+    start = () => player.play(["a", "b", "c"], 1);
+    clear.mockImplementation(mode === "no-op" ? () => {} : player.clearUpcoming);
+    const value = { player: { ...player, clearUpcoming: clear }, index: { byId: tracks } } as unknown as Music;
+    return (
+      <MusicContext.Provider value={value}>
+        <button type="button">其他窗口操作</button>
+        <QueuePanel onClose={onClose} />
+      </MusicContext.Provider>
+    );
+  }
+  const { getByRole, queryByRole, getByText, unmount } = render(<TestQueue />);
+  try {
+    act(() => start());
+    const button = getByRole("button", { name: "清空接下来" });
+    const outside = getByRole("button", { name: "其他窗口操作" });
+    (mode === "outside" ? outside : button).focus();
+    play.mockClear();
+    pause.mockClear();
+    load.mockClear();
+    fireEvent.click(button);
+    expect(clear).toHaveBeenCalledTimes(1);
+    expect(onClose).not.toHaveBeenCalled();
+    expect(play).not.toHaveBeenCalled();
+    expect(pause).not.toHaveBeenCalled();
+    expect(load).not.toHaveBeenCalled();
+    expect(getByText("Beta")).toBeInTheDocument();
+    if (mode === "no-op") {
+      expect(button).toHaveFocus();
+      expect(getByText("Gamma")).toBeInTheDocument();
+    } else {
+      expect(button).not.toBeInTheDocument();
+      expect(queryByRole("button", { name: "播放 Gamma" })).not.toBeInTheDocument();
+      expect(getByText("2 首")).toBeInTheDocument();
+      expect(mode === "outside" ? outside : getByRole("button", { name: "关闭播放队列" })).toHaveFocus();
+    }
+  } finally {
+    unmount();
+    localStorage.removeItem(store);
+    play.mockRestore();
+    pause.mockRestore();
+    load.mockRestore();
+  }
 });

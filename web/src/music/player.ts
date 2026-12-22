@@ -588,12 +588,13 @@ export function usePlayer({
     const onError = () => {
       const source = currentSource();
       if (!source) return;
+      // A refreshed catalog may omit the loaded track. Its media error
+      // still owns this attempt even when there is no current metadata.
       const track = tracksRef.current.get(source.id);
-      if (!track) return;
       source.failed = true;
       cancelPending();
       setLoading(false);
-      reportError(track);
+      if (track) reportError(track);
       if (!wantPlay.current) return;
       errors.current += 1;
       // Skip an unplayable file, but stop rather than spin through a queue
