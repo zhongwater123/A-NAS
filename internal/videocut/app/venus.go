@@ -346,10 +346,10 @@ func (s *Store) VenusProject(ctx context.Context, owner, id string) (domain.Venu
 	return project.answerWithUploadSlot(ctx, s.db)
 }
 
-// A partially read import is already a recoverable draft. Match db.notLapsed
+// A read or starred file keeps the draft recoverable. Match db.notLapsed
 // between the last report and the next sweep.
-func (p *venusProject) hasReadyImport() bool {
-	return slices.ContainsFunc(p.files, func(f db.VenusFileRow) bool { return f.Read && !f.ReadFailed })
+func (p *venusProject) hasRecoverableImport() bool {
+	return slices.ContainsFunc(p.files, func(f db.VenusFileRow) bool { return f.Starred || f.Read && !f.ReadFailed })
 }
 
 // liveVenus is readVenus of a project not lapsed: a lapsed one is
@@ -359,7 +359,7 @@ func (s *Store) liveVenus(ctx context.Context, q venusQueryer, owner, id string)
 	if err != nil {
 		return nil, err
 	}
-	if project.state() == domain.VenusImporting && !project.row.Reported.After(s.reportCutoff()) && !project.hasReadyImport() {
+	if project.state() == domain.VenusImporting && !project.row.Reported.After(s.reportCutoff()) && !project.hasRecoverableImport() {
 		return nil, domain.ErrNotFound
 	}
 	return project, nil
@@ -740,7 +740,7 @@ func (s *Store) AddVenusSources(ctx context.Context, owner, session, id string, 
 
 // put takes files into the list, all or none. A file already in it is told
 // again as the browser read it: one whose reading failed is read, and
-// loses its 勾选 and 星标; read again, it stays unselected until the page
+// loses its 勾选 but retains any required star; read again, it stays unselected until the page
 // selects it. One read already stays read when told again unread, as
 // 继续选择 may. A new file is selected unless its reading failed. An
 // importing project is pending once every file is read; a pending one stays
@@ -773,7 +773,7 @@ func (p *venusProject) put(files []domain.VenusLocalFile) error {
 		known.Read, known.ReadFailed = read, local.ReadFailed
 		known.Duration, known.Width, known.Height, known.TakenAt = local.Duration, local.Width, local.Height, local.TakenAt
 		if local.ReadFailed {
-			known.Selected, known.Starred = false, false
+			known.Selected = false
 		}
 	}
 	p.settle()
@@ -804,7 +804,7 @@ func (s *Store) CancelVenusImport(ctx context.Context, owner, id string, fileIDs
 	return s.trimVenusImport(ctx, owner, id, func(tx *db.Tx, project *venusProject) error {
 		before := len(project.files)
 		project.dropFiles(func(f db.VenusFileRow) bool {
-			return requested[f.ID] && (!f.Read || f.ReadFailed)
+			return requested[f.ID] && !f.Starred && (!f.Read || f.ReadFailed)
 		})
 		if len(project.files) == before {
 			return errVenusUnchanged
@@ -837,7 +837,12 @@ func (s *Store) removeVenusFiles(ctx context.Context, owner, id, fileID string, 
 			return domain.ErrProjectState
 		}
 		keepDraft := file.ReadFailed
-		project.dropFiles(func(f db.VenusFileRow) bool { return f.ID == fileID || (ignoreAllFailed && f.ReadFailed) })
+		project.dropFiles(func(f db.VenusFileRow) bool {
+			if ignoreAllFailed {
+				return f.ReadFailed && !f.Starred
+			}
+			return f.ID == fileID
+		})
 		if keepDraft {
 			return nil
 		}
@@ -887,19 +892,20 @@ func (p *venusProject) dropFiles(drop func(db.VenusFileRow) bool) {
 	p.settle()
 }
 
-// SelectVenusFiles changes 勾选 and 星标 (M3-3), all or none. A file whose
-// reading failed is never selected or starred. A starred file is always
-// selected, since the film puts it in: starring selects it, and leaving it
-// out unstars it. Asking for both a star and leaving it out is invalid.
+func (p *venusProject) missingStar() bool {
+	return slices.ContainsFunc(p.files, func(f db.VenusFileRow) bool {
+		return f.Starred && (!f.Selected || f.ReadFailed || f.MissingOnResume)
+	})
+}
+
+// SelectVenusFiles saves selection and stars independently. A bulk gesture
+// changes checkboxes alone. A direct deselection can clear both in one patch.
 func (s *Store) SelectVenusFiles(ctx context.Context, owner, id string, changes []VenusSelection) (domain.VenusProject, error) {
 	if len(changes) == 0 || len(changes) > domain.MaxVenusFiles {
 		return domain.VenusProject{}, domain.ErrInvalid
 	}
 	for _, change := range changes {
 		if change.FileID == "" || change.Selected == nil && change.Starred == nil {
-			return domain.VenusProject{}, domain.ErrInvalid
-		}
-		if change.Starred != nil && *change.Starred && change.Selected != nil && !*change.Selected {
 			return domain.VenusProject{}, domain.ErrInvalid
 		}
 	}
@@ -921,13 +927,6 @@ func (s *Store) SelectVenusFiles(ctx context.Context, owner, id string, changes 
 			}
 			if change.Starred != nil {
 				file.Starred = *change.Starred
-			}
-			// The server keeps 星标 within 勾选, whatever the page sends.
-			if change.Starred != nil && *change.Starred {
-				file.Selected = true
-			}
-			if change.Selected != nil && !*change.Selected {
-				file.Starred = false
 			}
 		}
 		stars := 0
@@ -1023,6 +1022,9 @@ func (s *Store) GenerateVenus(ctx context.Context, owner, id, requestKey string)
 	}
 	nas := selectedNAS(initial)
 	if initial.state() == domain.VenusPending {
+		if initial.missingStar() {
+			return domain.VenusProject{}, domain.ErrInvalid
+		}
 		if err := s.verifyNAS(ctx, initial.row.GrantID, nas); err != nil {
 			return domain.VenusProject{}, err
 		}
@@ -1051,6 +1053,9 @@ func (s *Store) GenerateVenus(ctx context.Context, owner, id, requestKey string)
 		}
 		if err := project.in(domain.VenusPending); err != nil {
 			return err
+		}
+		if project.missingStar() {
+			return domain.ErrInvalid
 		}
 		if !maps.Equal(nas, selectedNAS(project)) {
 			return domain.ErrProjectState
@@ -1253,12 +1258,18 @@ func (s *Store) sweepVenus(ctx context.Context, owner, id string, cutoff time.Ti
 		}
 		switch project.state() {
 		case domain.VenusImporting, domain.VenusPending:
-			if project.state() == domain.VenusImporting && !project.hasReadyImport() {
+			if project.state() == domain.VenusImporting && !project.hasRecoverableImport() {
 				deleted = true
 				return tx.DeleteVenusProject(ctx, id)
 			}
 			if project.allRead() {
 				return nil
+			}
+			for i := range project.files {
+				file := &project.files[i]
+				if file.Starred && !file.Read {
+					file.Read, file.ReadFailed, file.Selected = true, true, false
+				}
 			}
 			project.dropFiles(func(file db.VenusFileRow) bool { return !file.Read })
 			if err := dropIfEmpty(ctx, tx, project); errors.Is(err, errVenusDropped) {

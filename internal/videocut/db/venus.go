@@ -298,10 +298,10 @@ func (c *conn) VenusProjects(ctx context.Context, owner string, limit int, lapse
 }
 
 // Before the sweep, an expired import is already gone unless a file is
-// ready. Keep the same predicate for queries that alias venus_projects p.
+// ready or starred. Keep the same predicate for queries that alias venus_projects p.
 const (
 	liveImport = `(state <> 'importing' OR reported_at > ? OR EXISTS (
-        SELECT 1 FROM venus_files ready WHERE ready.read AND NOT ready.read_failed
+        SELECT 1 FROM venus_files ready WHERE (ready.starred OR (ready.read AND NOT ready.read_failed))
             AND ready.project_id = `
 	notLapsed     = liveImport + "venus_projects.id))"
 	notLapsedJoin = liveImport + "p.id))"

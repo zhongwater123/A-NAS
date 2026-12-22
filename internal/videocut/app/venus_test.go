@@ -104,12 +104,12 @@ func TestAVenusProjectIsPendingOnceEveryFileIsReadOrFailed(t *testing.T) {
 	if _, err := e.store.SelectVenusFiles(t.Context(), "user:alice", project.ID, []app.VenusSelection{choose(b, nil, yes())}); err != nil {
 		t.Fatal(err)
 	}
-	// Its reading fails: it is read, and loses its 勾选 and 星标.
+	// Its reading fails: it is read, loses selection, and retains its star.
 	project = e.add("user:alice", project.ID, failedFile("b.mov"))
 	if project.State != domain.VenusPending || project.FilesRead != 2 {
 		t.Fatalf("after b failed: %+v", project.VenusSummary)
 	}
-	if file := project.Files[1]; !file.Read || !file.ReadFailed || file.Selected || file.Starred {
+	if file := project.Files[1]; !file.Read || !file.ReadFailed || file.Selected || !file.Starred {
 		t.Fatalf("failed file: %+v", file)
 	}
 	for _, change := range []app.VenusSelection{choose(b, yes(), nil), choose(b, nil, yes())} {
@@ -119,7 +119,7 @@ func TestAVenusProjectIsPendingOnceEveryFileIsReadOrFailed(t *testing.T) {
 	}
 	// Read again, it stays unselected until the page selects it.
 	project = e.add("user:alice", project.ID, localFile("b.mov", 3))
-	if file := project.Files[1]; file.ReadFailed || file.Selected || file.Duration == nil {
+	if file := project.Files[1]; file.ReadFailed || file.Selected || !file.Starred || file.Duration == nil {
 		t.Fatalf("read again: %+v", file)
 	}
 	project, err := e.store.SelectVenusFiles(t.Context(), "user:alice", project.ID, []app.VenusSelection{choose(b, yes(), nil)})
@@ -128,26 +128,25 @@ func TestAVenusProjectIsPendingOnceEveryFileIsReadOrFailed(t *testing.T) {
 	}
 }
 
-func TestAStarSelectsItsFile(t *testing.T) {
+func TestStarredFilesRequireConfirmationBeforeGenerating(t *testing.T) {
 	e := newVenusEnv(t)
 	project := e.create("user:alice", "k", localFile("a.mov", 2), localFile("b.mov", 3))
 	b := project.Files[1].ID
-	if _, err := e.store.SelectVenusFiles(t.Context(), "user:alice", project.ID, []app.VenusSelection{choose(b, no(), nil)}); err != nil {
+	if _, err := e.store.SelectVenusFiles(t.Context(), "user:alice", project.ID, []app.VenusSelection{choose(b, no(), yes())}); err != nil {
 		t.Fatal(err)
 	}
-	// A star with selected false says two things at once: nothing changes.
-	if _, err := e.store.SelectVenusFiles(t.Context(), "user:alice", project.ID, []app.VenusSelection{choose(b, no(), yes())}); !errors.Is(err, domain.ErrInvalid) {
-		t.Fatalf("a star unselected: %v", err)
+	if got, want := fileStates(e.project("user:alice", project.ID)), [][3]any{{"a.mov", true, false}, {"b.mov", false, true}}; !slices.Equal(got, want) {
+		t.Fatalf("separate starred state: %v", got)
 	}
-	if got, want := fileStates(e.project("user:alice", project.ID)), [][3]any{{"a.mov", true, false}, {"b.mov", false, false}}; !slices.Equal(got, want) {
-		t.Fatalf("after the refusal: %v", got)
+	if _, err := e.store.GenerateVenus(t.Context(), "user:alice", project.ID, "g"); !errors.Is(err, domain.ErrInvalid) {
+		t.Fatalf("generated without confirming the star: %v", err)
 	}
-	// The star alone selects it, kept for the next look (星标自动勾选).
-	if _, err := e.store.SelectVenusFiles(t.Context(), "user:alice", project.ID, []app.VenusSelection{choose(b, nil, yes())}); err != nil {
+	if _, err := e.store.SelectVenusFiles(t.Context(), "user:alice", project.ID, []app.VenusSelection{choose(b, yes(), nil)}); err != nil {
 		t.Fatal(err)
 	}
-	if got, want := fileStates(e.project("user:alice", project.ID)), [][3]any{{"a.mov", true, false}, {"b.mov", true, true}}; !slices.Equal(got, want) {
-		t.Fatalf("starred: %v", got)
+	got, err := e.store.GenerateVenus(t.Context(), "user:alice", project.ID, "g")
+	if err != nil || !got.Files[1].Selected || !got.Files[1].Starred {
+		t.Fatalf("confirmed: %v %+v", err, got)
 	}
 }
 
@@ -805,7 +804,7 @@ func TestALapsedProjectTakesNoPlaceInTheList(t *testing.T) {
 	}
 }
 
-func TestAStarredFileIsAlwaysSelected(t *testing.T) {
+func TestStarsAndSelectionAreIndependent(t *testing.T) {
 	e := newVenusEnv(t)
 	project := e.create("user:alice", "k", localFile("a.mov", 2), localFile("b.mov", 2))
 	a, b := project.Files[0].ID, project.Files[1].ID
@@ -818,18 +817,43 @@ func TestAStarredFileIsAlwaysSelected(t *testing.T) {
 		return project
 	}
 	selection(choose(a, no(), nil))
-	// Starring an unselected file selects it.
+	// A star alone does not change the checkbox.
 	project = selection(choose(a, nil, yes()))
-	if got := fileStates(project)[0]; got != [3]any{"a.mov", true, true} {
+	if got := fileStates(project)[0]; got != [3]any{"a.mov", false, true} {
 		t.Fatalf("starred: %v", got)
 	}
-	// Leaving a starred file out unstars it, alone or with its day.
+	// A bulk toggle retains stars.
 	project = selection(choose(a, no(), nil), choose(b, no(), nil))
-	if got := fileStates(project); !slices.Equal(got, [][3]any{{"a.mov", false, false}, {"b.mov", false, false}}) {
+	if got := fileStates(project); !slices.Equal(got, [][3]any{{"a.mov", false, true}, {"b.mov", false, false}}) {
 		t.Fatalf("left out: %v", got)
 	}
-	// Both at once cannot be.
-	if _, err := e.store.SelectVenusFiles(t.Context(), "user:alice", project.ID, []app.VenusSelection{choose(a, no(), yes())}); !errors.Is(err, domain.ErrInvalid) {
-		t.Fatalf("starred and left out: %v", err)
+	// A direct click on a selected starred file explicitly clears both.
+	selection(choose(a, yes(), nil))
+	if got := fileStates(selection(choose(a, no(), no())))[0]; got != [3]any{"a.mov", false, false} {
+		t.Fatalf("both cleared: %v", got)
+	}
+}
+
+func TestStarredReadFailureSurvivesBulkRemoval(t *testing.T) {
+	e := newVenusEnv(t)
+	const owner = "user:alice"
+	p := e.create(owner, "k", localFile("a.mov", 2), localFile("b.mov", 2), failedFile("c.mov"))
+	a := p.Files[0].ID
+	_, err := e.store.SelectVenusFiles(t.Context(), owner, p.ID, []app.VenusSelection{choose(a, nil, yes())})
+	if err != nil {
+		t.Fatal(err)
+	}
+	p = e.add(owner, p.ID, failedFile("a.mov"))
+	p, err = e.store.IgnoreVenusReadFailures(t.Context(), owner, p.ID, a)
+	if err != nil || len(p.Files) != 2 || !p.Files[0].Starred || !p.Files[0].ReadFailed {
+		t.Fatalf("bulk: %v %+v", err, p.Files)
+	}
+	p, deleted, err := e.store.CancelVenusImport(t.Context(), owner, p.ID, []string{a})
+	if err != nil || deleted || len(p.Files) != 2 || !p.Files[0].Starred {
+		t.Fatalf("cancel: %v %+v", err, p.Files)
+	}
+	p, err = e.store.SelectVenusFiles(t.Context(), owner, p.ID, []app.VenusSelection{choose(a, nil, no())})
+	if err != nil || p.Files[0].Starred {
+		t.Fatalf("unstar: %v %+v", err, p.Files)
 	}
 }

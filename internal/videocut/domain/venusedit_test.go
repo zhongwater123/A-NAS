@@ -413,6 +413,10 @@ func TestVenusReplaceAtInPoint(t *testing.T) {
 		t.Fatalf("replacement = %+v", got)
 	}
 	from = 10000
+	if got := mustEdit(t, timeline, edit).Timeline.Shots[0]; got.From != 18 || got.To != 20 {
+		t.Fatalf("clamp to last in-point: %+v", got)
+	}
+	from = -1
 	if _, err := timeline.Edit(edit, VenusSources{}); !errors.Is(err, ErrInvalid) {
 		t.Fatalf("out of bounds: %v", err)
 	}
@@ -468,6 +472,9 @@ func TestVenusMoveShotKeepsClearOfTheSameVideo(t *testing.T) {
 		shot.AssetID, shot.From, shot.To = windows[i].asset, windows[i].from, windows[i].to
 	}
 	edited := mustEdit(t, timeline, VenusEdit{Kind: VenusMoveShot, Slot: 1, To: 2})
+	if parts := edited.Timeline.Parts; parts[0].End != 3 || parts[0].Slots[0].End != 3 || parts[1].Start != 3 || parts[1].Slots[0].Start != 3 || parts[1].End != 5 {
+		t.Fatalf("part boundaries after move: %v", parts)
+	}
 	moved := edited.Timeline.Shots[1]
 	if moved.AssetID != "v" || moved.From != 2 || moved.To != 3 || moved.Start != 3 || moved.End != 4 || moved.Part != 2 || edited.Timeline.Shots[0].End != 3 {
 		t.Fatalf("moved = %+v", moved)
@@ -511,4 +518,18 @@ func TestDistinctAssetsBeforeCandidateLimit(t *testing.T) {
 		t.Fatalf("by beat: %+v, %v", ordinary, err)
 	}
 	mustEdit(t, timeline, VenusEdit{Kind: VenusReplace, Slot: 1, Beat: "z/1", From: new(1.0)})
+}
+
+func TestVenusCrossSlotDragUsesTargetLengthAndCanReuseAnotherShot(t *testing.T) {
+	film := editTimeline([]int{1, 2}, nil)
+	source := film.Shots[2]
+	offer, err := film.CandidatesAnswer(1, true)
+	if err != nil || len(offer.Items) != 2 || offer.Items[0].Beat != source.Beat {
+		t.Fatalf("nonadjacent footage first: %v %v", offer, err)
+	}
+	edit := VenusEdit{Kind: VenusReplace, Slot: 1, Beat: source.Beat, From: new(source.From)}
+	got, err := film.Edit(edit, VenusSources{})
+	if err != nil || got.Timeline.Shots[0].AssetID != source.AssetID || got.Timeline.Shots[0].From != source.From || got.Timeline.Shots[0].End != film.Shots[0].End {
+		t.Fatalf("drag: %v %v", got, err)
+	}
 }
