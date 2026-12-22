@@ -500,8 +500,10 @@ func TestVideoCutCenterKeepsToTheContract(t *testing.T) {
 		t.Fatalf("unavailable replacement: %q", conflict.Error.Code)
 	}
 	decode(t, owner.do(http.MethodGet, path+"/slots/2/candidates?distinctAssets=true", "", nil, http.StatusOK).Body, &candidates)
-	if len(candidates.Items) != 0 {
-		t.Fatalf("trashed replacement still offered: %+v", candidates)
+	// The only remaining alternative is a neighbouring shot. It can be
+	// reused explicitly, while the trashed source must never reappear.
+	if len(candidates.Items) != 1 || candidates.Items[0].Beat != "card:"+first+"/1" {
+		t.Fatalf("expected only the granted neighbour: %+v", candidates)
 	}
 	if _, err := photoService.Restore(t.Context(), principal, replacement); err != nil {
 		t.Fatal(err)
