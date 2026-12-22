@@ -3,6 +3,7 @@ import { HttpResponse, http } from "msw";
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 
 import { setWriteGate } from "../api/client";
+import { deferred } from "../test/deferred";
 import { transfersHandlers } from "../test/handlers/transfers";
 import { server } from "../test/server";
 import { TransferStore } from "./store";
@@ -107,13 +108,23 @@ it.each([
   }
 });
 
+// The photo library's tus endpoint, tus's protocol header, and the paths of the
+// addresses saved in localStorage.
+const endpoint = "/api/v1/photos/uploads";
+const tus = { "Tus-Resumable": "1.0.0" };
+const saved = () =>
+  Object.keys(localStorage)
+    .filter((key) => key.startsWith("tus::"))
+    .map((key) => new URL((JSON.parse(localStorage.getItem(key)!) as { uploadUrl: string }).uploadUrl, location.href))
+    .map((url) => url.pathname)
+    .sort();
+
 // A photo upload an app can resume after reload keeps its tus address in
 // localStorage. Canceling terminates the upload and forgets that address at
 // once: tus-js-client retries the termination for seconds, so a retry that
 // resumed the same address could finish it and then lose it to a late DELETE.
 // A retry therefore always sends the file again as a new upload.
 describe("retrying a canceled photo upload saved for resuming", () => {
-  const endpoint = "/api/v1/photos/uploads";
   const destination = {
     endpoint,
     metadata: { libraryId: "mine" },
@@ -121,13 +132,6 @@ describe("retrying a canceled photo upload saved for resuming", () => {
     retainResumeUntilProcessed: true,
   };
   const target = { spaceId: "", spaceKind: "private" as const, parentId: "", folders: [], destination };
-  const saved = () =>
-    Object.keys(localStorage)
-      .filter((key) => key.startsWith("tus::"))
-      .map((key) => {
-        const { uploadUrl } = JSON.parse(localStorage.getItem(key)!) as { uploadUrl: string };
-        return new URL(uploadUrl, window.location.href).pathname;
-      });
 
   beforeEach(() => localStorage.clear());
 
@@ -138,11 +142,9 @@ describe("retrying a canceled photo upload saved for resuming", () => {
   // bytes that arrived.
   async function retryCanceled(termination: "applies" | "pending") {
     const requests: string[] = [];
-    let release = () => {};
-    const held = new Promise<void>((resolve) => (release = resolve));
+    const held = deferred();
     let created = 0;
     let terminated = false;
-    const tus = { "Tus-Resumable": "1.0.0" };
     server.use(
       ...transfersHandlers().handlers,
       http.post(`*${endpoint}`, () => {
@@ -154,14 +156,14 @@ describe("retrying a canceled photo upload saved for resuming", () => {
         const offset = request.headers.get("Upload-Offset");
         requests.push(`PATCH ${params.id} @${offset}`);
         if (params.id === "up-1" && offset === "0") {
-          await held;
+          await held.promise;
           return new HttpResponse(null, { status: 503 });
         }
         return new HttpResponse(null, { status: 204, headers: { ...tus, "Upload-Offset": "10" } });
       }),
       http.delete(`*${endpoint}/:id`, async ({ params }) => {
         requests.push(`DELETE ${params.id}`);
-        if (termination === "pending") await held;
+        if (termination === "pending") await held.promise;
         else terminated = true;
         return new HttpResponse(null, { status: 204, headers: tus });
       }),
@@ -176,7 +178,7 @@ describe("retrying a canceled photo upload saved for resuming", () => {
     );
     const store = new TransferStore();
     onTestFinished(() => {
-      release();
+      held.resolve();
       store.reset();
     });
     store.attach("user:alice");
@@ -192,7 +194,7 @@ describe("retrying a canceled photo upload saved for resuming", () => {
     store.retry(task.key);
     await waitFor(() => expect(store.getSnapshot().uploads[0]?.phase).toBe("completed"));
     // Let the held requests end: a late DELETE of up-1 is answered now.
-    release();
+    held.resolve();
     return { upload: store.getSnapshot().uploads[0], requests };
   }
 
@@ -212,9 +214,7 @@ describe("retrying a canceled photo upload saved for resuming", () => {
 // Saved addresses of uploads a destination may resume after reload. The rules
 // they follow are written above SavedAddresses in store.ts.
 describe("saved addresses of resumable destination uploads", () => {
-  const endpoint = "/api/v1/photos/uploads";
   const metadata = { libraryId: "mine" };
-  const tus = { "Tus-Resumable": "1.0.0" };
   const content = "x".repeat(10);
   const lastModified = 1;
   const destination = (extra: Record<string, unknown> = {}) => ({
@@ -230,12 +230,6 @@ describe("saved addresses of resumable destination uploads", () => {
     folders: [],
     destination: destination(extra),
   });
-  const saved = () =>
-    Object.keys(localStorage)
-      .filter((key) => key.startsWith("tus::"))
-      .map((key) => new URL((JSON.parse(localStorage.getItem(key)!) as { uploadUrl: string }).uploadUrl, location.href))
-      .map((url) => url.pathname)
-      .sort();
   // preset saves an address as an earlier page would have, under the
   // fingerprint the queue computes for alice's a.mov.
   const preset = (id: string, created: string, key = id) =>
@@ -315,14 +309,13 @@ describe("saved addresses of resumable destination uploads", () => {
   const upload = (index = 0) => store.getSnapshot().uploads[index];
 
   it("saves one address however often the upload pauses, and forgets it once sent", async () => {
-    let release = () => {};
-    const held = new Promise<void>((resolve) => (release = resolve));
+    const held = deferred();
     let first = true;
     const { requests } = nas({
       patch: async () => {
         if (!first) return undefined;
         first = false;
-        await held;
+        await held.promise;
         return 4;
       },
     });
@@ -330,7 +323,7 @@ describe("saved addresses of resumable destination uploads", () => {
     await waitFor(() => expect(requests).toEqual(["POST up-1", "PATCH up-1 @0"]));
     await waitFor(() => expect(saved()).toEqual([`${endpoint}/up-1`]));
     store.pause(upload().key);
-    release();
+    held.resolve();
     store.resume(upload().key);
     await waitFor(() => expect(upload().phase).toBe("completed"));
     expect(requests.slice(2)).toEqual(["HEAD up-1", "PATCH up-1 @4"]);
@@ -358,6 +351,32 @@ describe("saved addresses of resumable destination uploads", () => {
     expect(saved()).toEqual([`${endpoint}/up-old`, `${endpoint}/up-old`]);
     await upload().forgetResume?.();
     expect(saved()).toEqual([]);
+  });
+
+  it("still tries the next saved address when the one it resumed is gone after a pause", async () => {
+    preset("up-old", new Date(2026, 0, 1).toString(), "1");
+    preset("up-new", new Date(2026, 0, 2).toString(), "2");
+    const held = deferred();
+    let first = true;
+    const { requests, offsets } = nas({
+      offsets: { "up-old": 4, "up-new": 2 },
+      patch: async () => {
+        if (!first) return undefined;
+        first = false;
+        await held.promise;
+        return 6;
+      },
+    });
+    store.enqueue([{ file: file() }], target());
+    await waitFor(() => expect(requests).toEqual(["HEAD up-new", "PATCH up-new @2"]));
+    store.pause(upload().key);
+    held.resolve();
+    await waitFor(() => expect(offsets["up-new"]).toBe(6));
+    delete offsets["up-new"]; // The destination drops it while the task waits.
+    store.resume(upload().key);
+    await waitFor(() => expect(upload().phase).toBe("completed"));
+    expect(requests.slice(2)).toEqual(["HEAD up-new", "HEAD up-old", "PATCH up-old @4"]);
+    expect(upload()).toMatchObject({ transferId: "up-old" });
   });
 
   it("sends a refused file again from the start", async () => {
