@@ -274,7 +274,7 @@ def main():
             library_name = files.get(photo.key)
             if not library_name:
                 return ""
-            src = f"../../{memories_label.CAMROLL}/{library_name[0]}/images/{html.escape(library_name[1])}"
+            src = memories_label.photo_url(args.out, datasets.ROOT, *library_name)
             return f'<img loading="lazy" src="{src}" title="{photo.taken_at:%Y-%m-%d %H:%M}">'
 
         before = timeline[max(0, first - CONTEXT): first]
