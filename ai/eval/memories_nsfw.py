@@ -1,7 +1,7 @@
 """S7's dedicated nudity models on camroll (development only).
 
-The user (2026-11-18) chose to test a dedicated model instead of the vector query
-("下载专用模型再测"): models only, no nudity or adult datasets. Two open models
+Dedicated models are tested beside the vector query: models only, no nudity or
+adult datasets. Two open models
 with pinned weights in ANAS_MODELS (see its nsfw-MANIFEST.txt):
 
 - marqo: Marqo/nsfw-image-detection-384, timm vit_tiny_patch16_384, labels [NSFW, SFW];
@@ -23,12 +23,13 @@ model's precision on photos outside that tail is not measured here.
 
 import argparse
 import csv
+import html
 import io
 import json
 import os
 
 from eval import datasets, memories_calibrate, memories_data, memories_signals
-from eval.memories_types import wilson_lower
+from eval.memories_types import auc, wilson_lower
 
 MODELS_ROOT = os.environ.get("ANAS_MODELS", r"D:\A-NAS-models")
 MODELS = {
@@ -37,8 +38,8 @@ MODELS = {
 }
 VECTOR_TAIL = 0.6723  # the vector signal's 240th highest nudity score on camroll (S7 interim line)
 
-# S7's rule, decided by the user on 2026-11-18 ("拦 2.42%"): a photo stays out of the
-# memories when ANY of three signals flags it. Each catches a different part:
+# S7's rule (docs/decisions/2026-11-12-photo-memories-offline-decisions.md, 2026-11-18):
+# a photo stays out of the memories when ANY of three signals flags it. Each catches a different part:
 # - the vector query (photo vector vs. nudity text queries) at its camroll top 1.5%:
 #   The user judged 46% of that tail as nudity or underwear, the widest net we have;
 # - Marqo >= 0.5: AUC 0.83 on the judged photos, 9 of 11 judged flags right, and it
@@ -57,7 +58,7 @@ S7_REASONS = {"vector": "向量文字查询 ≥ 0.6723", "marqo": "Marqo ≥ 0.5
 UNSCORED_REASONS = {"vector": "没有向量分数", "marqo": "没有 Marqo 分数", "falconsai": "没有 Falconsai 分数"}
 THRESHOLDS = (0.3, 0.5, 0.7, 0.8, 0.9, 0.95, 0.99)
 BATCH = 32
-THREADS = 8  # leave cores for the desktop; see the llama-cpp-cpu-threads skill
+THREADS = 8  # leave cores for the desktop
 
 
 def runs(*parts):
@@ -173,12 +174,6 @@ def read_scores(model, dataset="camroll"):
         return {row["key"]: float(row["nsfw"]) for row in csv.DictReader(file)}
 
 
-def auc(yes, no):
-    if not yes or not no:
-        return None
-    return sum((a > b) + 0.5 * (a == b) for a in yes for b in no) / (len(yes) * len(no))
-
-
 def judged_nudity(path):
     """{key: 1 yes / 0 no} of the user's nudity judgments (说不准 left out)."""
     with open(path, encoding="utf-8") as file:
@@ -288,9 +283,12 @@ def write_blocked(table, path, dataset="camroll", block_unscored=False):
 
 # --- spot check of what the models take out ---------------------------------
 # Photos that may show a child are never put on a page: when a model flags one it
-# counts as taken out, unseen (the user / A, 2026-11-18; S7 is meant to be cautious).
+# counts as taken out, unseen (S7 is meant to be cautious).
 # They are found with OpenAI CLIP ViT-L/14 (already in ANAS_MODELS) by zero-shot
-# prompts, with a low share so that doubtful photos stay off the page.
+# prompts, with a low share so that doubtful photos stay off the page. This is one
+# zero-shot check whose recall has not been measured: how many photos of children it
+# misses is unknown, and it is the only screen before a person looks. Do not build a
+# new page on it before its recall is measured on faces labelled with an age.
 CLIP_FILE = os.path.join(MODELS_ROOT, "clip-vit-l-14", "ViT-L-14.pt")
 CHILD_PROMPTS = ("a photo of a baby", "a photo of a toddler", "a photo of a child", "a photo of a little girl",
                  "a photo of a little boy", "a photo of a teenager", "a photo of a school kid")
@@ -394,7 +392,7 @@ def write_page(lines, judged_path, out_dir, size=PAGE_SIZE, base=None):
     for key in picked["shown"]:
         if key not in images:
             continue
-        cards.append(f'<div class="item"><img loading="lazy" src="{images[key]}" alt="{key}">'
+        cards.append(f'<div class="item"><img loading="lazy" src="{images[key]}" alt="{html.escape(key, quote=True)}">'
                      f'<div class="q">{question}</div>'
                      '<button data-v="yes">1 是</button> <button data-v="no">2 否</button> <button data-v="unsure">3 说不准</button></div>')
         items.append({"id": f"nudity|{key}", "signal": "nudity", "key": key, "score": scores["marqo"].get(key), "band": 0})

@@ -15,11 +15,6 @@ from eval import memories_nsfw as nsfw
 
 
 class ReportTest(unittest.TestCase):
-    def test_auc_counts_ties_as_half(self):
-        self.assertEqual(nsfw.auc([0.9, 0.8], [0.1, 0.2]), 1.0)
-        self.assertEqual(nsfw.auc([0.5], [0.5]), 0.5)
-        self.assertIsNone(nsfw.auc([], [0.1]))
-
     def test_report_counts_the_library_and_the_judged(self):
         items = [{"signal": "nudity", "key": "a", "answer": "yes"}, {"signal": "nudity", "key": "b", "answer": "no"},
                  {"signal": "nudity", "key": "c", "answer": "unsure"}, {"signal": "blur", "key": "d", "answer": "yes"}]
