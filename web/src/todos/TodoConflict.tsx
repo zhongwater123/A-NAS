@@ -54,6 +54,10 @@ function display(draft: Draft, field: DraftField, owner: string) {
   return cents === undefined ? draft.amount.trim() || "未填金额" : formatYuan(cents);
 }
 
+// summary is what a to-do holds, in one line.
+export const summary = (todo: Todo, owner: string) =>
+  fields.map((field) => display(asDraft(todo), field, owner)).join(" · ");
+
 function Definitions({ draft, keys, owner }: { draft: Draft; keys: DraftField[]; owner: string }) {
   return (
     <dl className={styles.tdDifferences}>

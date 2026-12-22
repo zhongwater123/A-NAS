@@ -12,6 +12,7 @@ import {
 } from "react";
 
 import { APIError } from "../api/client";
+import { readInTime } from "../api/readInTime";
 import { useWindowShown } from "../ui/useWindowShown";
 import { AppDetail } from "./AppDetail";
 import { CatalogApp, readApps } from "./api";
@@ -20,7 +21,6 @@ import { CategoryPage, CategoryTile, Discover, Installed, listedAsInstalled, Sea
 import { InstallSheet, UninstallDialog } from "./InstallSheet";
 import { categories, categoryOf, isBusy, search } from "./model";
 import { preloadMarkdown } from "./parts";
-import { readInTime } from "./readInTime";
 
 const busyPollInterval = 1_500;
 const idlePollInterval = 10_000;

@@ -1,4 +1,4 @@
-// Only bounds a catalog/plan read in the browser. Stopping the browser's
+// readInTime only bounds a read in the browser, a slow proxy or body included. Stopping the browser's
 // wait does not undo work the server has already done.
 export function readInTime<T>(
   read: (signal: AbortSignal) => Promise<T>,

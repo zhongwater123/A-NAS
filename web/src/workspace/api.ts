@@ -1,4 +1,5 @@
-import { APIError, call, client, rawBody } from "../api/client";
+import { call, client, rawBody } from "../api/client";
+import { expectedStatus } from "../api/expectedStatus";
 import { requestKey } from "../api/requestKey";
 import type { components } from "../api.generated";
 import { isLocalConsole } from "../lib/localConsole";
@@ -18,14 +19,6 @@ export type AgentKind = components["schemas"]["AgentKind"];
 const page = (pageId: string) => ({ params: { path: { pageId } } });
 // A page is sent as its file: the contract types text/html as a string.
 const html = (file: Blob) => ({ ...rawBody(file), headers: { "Content-Type": "text/html" } });
-
-// A complete snapshot or a creation receipt must use the success status in
-// the workspace contract. A different 2xx is not a completed operation.
-const expectedStatus = (status: number) => ({
-  onResponse({ response }: { response: Response }) {
-    if (response.ok && response.status !== status) throw new APIError(response.status, "malformed_response");
-  },
-});
 
 export const readPageList = (signal?: AbortSignal) =>
   call(client.GET("/api/v1/workspace/pages", { signal, middleware: [expectedStatus(200)] }));

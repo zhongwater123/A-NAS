@@ -17,6 +17,7 @@ import {
 import { ReactNode, useCallback, useEffect, useEffectEvent, useLayoutEffect, useRef, useState } from "react";
 
 import { APIError, watchSession } from "../api/client";
+import { readInTime } from "../api/readInTime";
 import { validateAppJob } from "../appcenter.validators.generated";
 import { AppJob, CatalogApp, InstallPlan, installApp, readPlan, uninstallApp } from "./api";
 import styles from "./appcenter.module.css";
@@ -33,7 +34,6 @@ import {
   useElapsed,
 } from "./model";
 import { AppIcon, JobOutput, Layer, Logins, Progress, RichText } from "./parts";
-import { readInTime } from "./readInTime";
 
 interface SheetProps {
   app: CatalogApp;

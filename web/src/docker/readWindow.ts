@@ -34,11 +34,13 @@ export async function readWhileShown<T>(
     if (!canRead() || !signedIn() || signal.aborted) throw new CancelledError({ revert: true });
   };
   check();
-  const value = await read(signal).finally(() => {
+  let value: T;
+  try {
+    value = await read(signal);
+  } finally {
     // Also fence transports that finish after body decoding despite abort.
     check();
-  });
-  check();
+  }
   accept?.(value);
   return value;
 }

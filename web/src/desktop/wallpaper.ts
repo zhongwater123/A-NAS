@@ -1,9 +1,10 @@
-import { QueryClient, useQuery } from "@tanstack/react-query";
+import { useQuery } from "@tanstack/react-query";
 import { type CSSProperties, createContext, use, useCallback, useEffect, useMemo, useRef, useState } from "react";
 
 import { watchSession } from "../api/client";
 import type { Wallpaper, WallpaperStyle } from "../api.generated";
 import defaultWallpaperURL from "../assets/a-nas-wallpaper.webp";
+import { useLocalQueryClient } from "../ui/useLocalQueryClient";
 import { usePageVisible } from "../ui/usePageVisible";
 import { readWallpaper, wallpaperImageURL } from "./api";
 
@@ -37,7 +38,7 @@ export function useWallpaper() {
 // The query client belongs to one signed-in desktop, shared by the drawing
 // and the settings preview. Changing the session discards the entire cache.
 export function useWallpaperOwner(userId: string, sessionToken: string): WallpaperOwner {
-  const [client] = useState(() => new QueryClient());
+  const client = useLocalQueryClient();
   const [scope, setScope] = useState({ userId, sessionToken, epoch: 0 });
   if (scope.userId !== userId || scope.sessionToken !== sessionToken) {
     setScope({ userId, sessionToken, epoch: scope.epoch + 1 });
@@ -59,10 +60,6 @@ export function useWallpaperOwner(userId: string, sessionToken: string): Wallpap
       void client.cancelQueries({ queryKey: wallpaperKey, exact: true });
     };
   }, [client, scope, wallpaperKey]);
-  useEffect(() => {
-    client.mount();
-    return () => client.unmount();
-  }, [client]);
 
   const query = useQuery(
     {
@@ -80,10 +77,6 @@ export function useWallpaperOwner(userId: string, sessionToken: string): Wallpap
       refetchInterval: () => (writing.current ? false : wallpaperRefreshMs),
       refetchOnWindowFocus: false,
       refetchOnReconnect: false,
-      retry: false,
-      gcTime: 0,
-      // The local console reaches the NAS even with its network down.
-      networkMode: "always",
     },
     client,
   );
@@ -119,13 +112,12 @@ export function useWallpaperOwner(userId: string, sessionToken: string): Wallpap
       try {
         await client.cancelQueries({ queryKey: wallpaperKey, exact: true });
         if (!owns()) return false;
-        const epoch = scope.epoch;
         const assertCurrent = () => {
           controller.signal.throwIfAborted();
-          if (epoch !== scope.epoch || !owns()) throw new DOMException("Wallpaper session changed", "AbortError");
+          if (!owns()) throw new DOMException("Wallpaper session changed", "AbortError");
         };
         assertCurrent();
-        setInFlight({ epoch, optimisticStyle });
+        setInFlight({ epoch: scope.epoch, optimisticStyle });
         const confirmed = await action(controller.signal, assertCurrent);
         if (!owns()) return false;
         client.setQueryData(wallpaperKey, confirmed);

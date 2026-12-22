@@ -2,6 +2,7 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { ArrowDown, LockKeyhole, Send, X } from "lucide-react";
 import { Fragment, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 
+import { accessLost } from "../api/access";
 import { APIError, watchSession } from "../api/client";
 import { usePeople } from "../people/people";
 import {
@@ -104,7 +105,7 @@ export function useThread(shareId: string, recipientId: string, visible = true) 
         )
           throw error;
         // A denial ends the history, and with it every cursor.
-        if (error.status === 401 || error.status === 403 || error.status === 404) return { error };
+        if (accessLost(error)) return { error };
         // Only valid whole pages survive a transient failure; other failures
         // start the next catch-up again after the history as last read.
         const pending = transient(error) && collected.length ? collected : undefined;

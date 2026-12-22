@@ -1,4 +1,4 @@
-import { isCancelledError, skipToken, useQuery } from "@tanstack/react-query";
+import { isCancelledError, useQuery } from "@tanstack/react-query";
 import { CircleAlert, Download, RefreshCw, Search, X } from "lucide-react";
 import { ReactNode, useLayoutEffect, useMemo, useRef, useState } from "react";
 
@@ -28,14 +28,8 @@ export function ContainerLogs({
   const pinned = useRef(true);
   const client = useLocalQueryClient();
   const key = useMemo(() => ["docker", "logs", item.id, tail] as const, [item.id, tail]);
-  const confirmedKey = ["docker", "last-logs", item.id] as const;
-  const confirmed = useQuery<{ lines: ContainerLogLine[]; at: number }>(
-    {
-      queryKey: confirmedKey,
-      queryFn: skipToken,
-    },
-    client,
-  );
+  // The last lines read, kept through a failed read and another tail.
+  const [confirmed, setConfirmed] = useState<{ lines: ContainerLogLine[]; at: number }>();
   const logs = useQuery(
     {
       queryKey: key,
@@ -45,7 +39,7 @@ export function ContainerLogs({
             canRead,
             signal,
             (readSignal) => readContainerLogs(item.id, tail, readSignal),
-            (lines) => client.setQueryData(confirmedKey, { lines, at: Date.now() }),
+            (lines) => setConfirmed({ lines, at: Date.now() }),
           );
           return { failed: false };
         } catch (error) {
@@ -66,8 +60,8 @@ export function ContainerLogs({
   useLayoutEffect(() => {
     if (!shown) void client.cancelQueries({ queryKey: key, exact: true });
   }, [client, key, shown]);
-  const lines = confirmed.data?.lines;
-  const updatedAt = confirmed.data?.at;
+  const lines = confirmed?.lines;
+  const updatedAt = confirmed?.at;
   const failure = logs.data?.failed ? "无法读取日志" : undefined;
   const loading = logs.isFetching;
   const load = () => {

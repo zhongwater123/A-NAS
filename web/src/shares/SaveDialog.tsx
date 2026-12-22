@@ -2,6 +2,7 @@ import { useQuery } from "@tanstack/react-query";
 import { ChevronRight, Folder, FolderPlus, HardDrive, LoaderCircle, Users, X } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
 
+import { accessLost } from "../api/access";
 import { APIError } from "../api/client";
 import type { FileEntry, Space } from "../api.generated";
 import { createDirectory, listEntries, listSpaces } from "../files/api";
@@ -19,7 +20,6 @@ import { useDialogAttempts } from "./useDialogAttempts";
 // The spaces as the file manager names them: the shared space's stored name
 // is "Shared", which the desktop shows as 共享空间 everywhere else.
 const spaceName = (space: Space) => (space.kind === "shared" ? "共享空间" : "个人空间");
-const accessWithdrawn = (error: unknown) => error instanceof APIError && [401, 403, 404].includes(error.status);
 
 function summarizeSelection(entries: Share["entries"], entryIds: string[]) {
   const selected = new Set(entryIds);
@@ -98,7 +98,7 @@ export function SaveDialog({
     ? space
       ? "ready"
       : "retired"
-    : accessWithdrawn(discovery.error)
+    : accessLost(discovery.error)
       ? "retired"
       : undefined;
   if (discoveryOutcome && discoveryOutcome !== spaceProof.state) {
@@ -112,7 +112,7 @@ export function SaveDialog({
   const [operationError, setError] = useState("");
   const [working, setWorking] = useState<"" | "save" | "create">("");
   const busy = working !== "";
-  const [proof, setProof] = useState<{ key: string; state: "ready" | "retired" }>();
+  const [provenKey, setProvenKey] = useState<string>();
   const [naming, setNaming] = useState<string>();
   const begin = useDialogAttempts();
   const layer = useRef<HTMLDivElement>(null);
@@ -131,21 +131,21 @@ export function SaveDialog({
     discoveryClient,
   );
   const key = JSON.stringify([spaceId, parentId, spaceProof.epoch]);
-  const revoked = accessWithdrawn(listing.error);
-  const verified = spaceReady && !revoked && (listing.isSuccess || (proof?.key === key && proof.state === "ready"));
+  const revoked = accessLost(listing.error);
+  const verified = spaceReady && !revoked && (listing.isSuccess || provenKey === key);
   const folders = verified ? (listing.data ?? []) : [];
   const loading = discovery.isLoading || listing.isLoading;
   const error =
     operationError || (discovery.error ? errorText(discovery.error) : listing.error ? errorText(listing.error) : "");
   // A transient retry may retain the current folder's last proof, but a
   // rejected destination is retired until this exact key succeeds again.
-  const outcome = revoked ? "retired" : listing.isSuccess ? "ready" : undefined;
-  if (outcome && (proof?.key !== key || proof.state !== outcome)) setProof({ key, state: outcome });
+  const proven = revoked ? undefined : listing.isSuccess ? key : provenKey;
+  if (proven !== provenKey) setProvenKey(proven);
 
   function navigate(next: FileEntry[]) {
     setError("");
     setNaming(undefined);
-    setProof(undefined);
+    setProvenKey(undefined);
     setTrail(next);
   }
   function retryRead() {
@@ -239,7 +239,7 @@ export function SaveDialog({
               <button
                 key={item.id}
                 aria-pressed={item.id === spaceId}
-                disabled={busy || accessWithdrawn(discovery.error)}
+                disabled={busy || accessLost(discovery.error)}
                 onClick={() => {
                   setSpaceId(item.id);
                   navigate([]);

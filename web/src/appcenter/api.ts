@@ -1,4 +1,5 @@
-import { APIError, call, client } from "../api/client";
+import { call, client } from "../api/client";
+import { expectedStatus } from "../api/expectedStatus";
 import type { AppListResponse, AppPlan, AppStatus } from "../api.generated";
 
 export type { AppCredential, AppJob, AppShortcut } from "../api.generated";
@@ -13,14 +14,7 @@ export type InstallState = CatalogApp["state"];
 export type ServiceRuntime = NonNullable<InstallPlan["services"]>[number];
 
 export const readApps = (signal?: AbortSignal) =>
-  call(
-    client.GET("/api/v1/apps", { signal }).then((result) => {
-      if (result.response.ok && result.response.status !== 200) {
-        throw new APIError(result.response.status, "malformed_response");
-      }
-      return result;
-    }),
-  );
+  call(client.GET("/api/v1/apps", { signal, middleware: [expectedStatus(200)] }));
 
 export const readPlan = (appId: string, signal?: AbortSignal) =>
   call(client.GET("/api/v1/apps/{appId}/plan", { params: { path: { appId } }, signal }));
@@ -31,16 +25,7 @@ export const installApp = (appId: string, digest: string, signal: AbortSignal) =
       params: { path: { appId } },
       body: { digest },
       signal,
-      middleware: [
-        {
-          onResponse({ response }) {
-            // Check before parsing: an unexpected 2xx need not have usable JSON.
-            if (response.ok && response.status !== 202) {
-              throw new APIError(response.status, "malformed_response");
-            }
-          },
-        },
-      ],
+      middleware: [expectedStatus(202)],
     }),
   );
 

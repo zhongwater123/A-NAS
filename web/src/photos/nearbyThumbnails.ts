@@ -1,4 +1,4 @@
-import { QueryClient, QueryObserver } from "@tanstack/react-query";
+import { hashKey, QueryClient, QueryObserver } from "@tanstack/react-query";
 import { useEffectEvent, useLayoutEffect, useRef } from "react";
 
 import { APIError, watchSession } from "../api/client";
@@ -146,7 +146,6 @@ function photoChecks(onSettled: (states: ThumbnailStates) => void) {
   }
 
   function start({ id, target, key }: ReturnType<typeof candidates>[number]) {
-    if (leased.has(id) || leased.size >= maxReading) return false;
     leased.add(id);
     let enteredTransport = false;
     void queries
@@ -179,7 +178,6 @@ function photoChecks(onSettled: (states: ThumbnailStates) => void) {
         if (!enteredTransport) leased.delete(id);
         plan();
       });
-    return true;
   }
 
   function check() {
@@ -197,9 +195,8 @@ function photoChecks(onSettled: (states: ThumbnailStates) => void) {
           a.attempts - b.attempts || Number(b.target.foreground) - Number(a.target.foreground) || a.last - b.last,
       )
       .slice(0, maxReading - leased.size);
-    let admitted = 0;
-    for (const candidate of batch) if (start(candidate)) admitted++;
-    return admitted;
+    for (const candidate of batch) start(candidate);
+    return 0;
   }
 
   // Several detail replies can finish in different turns in one frame. Apply
@@ -254,7 +251,9 @@ function photoChecks(onSettled: (states: ThumbnailStates) => void) {
           continue;
         }
         wanted.delete(id);
-        queries.removeQueries({ queryKey: receiptKey(id, target.libraryId), exact: true });
+        // removeQueries would compare every cached key, for each tile leaving.
+        const query = queries.getQueryCache().get(hashKey(receiptKey(id, target.libraryId)));
+        if (query) queries.getQueryCache().remove(query);
       }
       for (const [id, target] of inView)
         if (!wanted.has(id)) wanted.set(id, { libraryId: target.asset.libraryId, foreground: target.foreground });

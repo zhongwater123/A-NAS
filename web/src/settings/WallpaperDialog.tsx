@@ -2,13 +2,13 @@ import { ArrowLeft, Wallpaper as WallpaperIcon, X } from "lucide-react";
 import { useCallback, useEffect, useState } from "react";
 
 import type { WallpaperStyle } from "../api.generated";
-import { uploadWallpaper } from "../desktop/api";
 import { useWallpaper, wallpaperBackdrop } from "../desktop/wallpaper";
 import { DesktopPreview } from "./DesktopPreview";
 import { ImageSources } from "./ImageSources";
 import { Banner, messageOf } from "./parts";
 import styles from "./settings.module.css";
 import { useImageDraft } from "./useImageDraft";
+import { uploadWallpaper } from "./wallpaperApi";
 
 // WallpaperDialog lets an administrator pick the picture every desktop shows,
 // from this computer, their NAS files or their photo libraries. The page

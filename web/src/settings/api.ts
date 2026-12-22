@@ -50,8 +50,7 @@ function receiptStatus<Result extends { response: Response }>(result: Result, ex
   return result;
 }
 
-export const requestVolumes = (signal?: AbortSignal) => client.GET("/api/v1/volumes", { signal });
-export const listVolumes = async () => (await call(requestVolumes())).items;
+export const listVolumes = async () => (await call(client.GET("/api/v1/volumes"))).items;
 
 export const createStoragePlan = (diskIds: string[], layout?: VolumeLayout) =>
   call(client.POST("/api/v1/storage/plans", { body: { diskIds, layout } }));

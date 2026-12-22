@@ -1,8 +1,9 @@
-import { CancelledError, type InfiniteData, QueryClient, useInfiniteQuery } from "@tanstack/react-query";
+import { CancelledError, type InfiniteData, useInfiniteQuery } from "@tanstack/react-query";
 import { useEffect, useEffectEvent, useMemo, useRef, useState } from "react";
 
 import { APIError, watchSession } from "../api/client";
 import { type ErrorDomain, errorText } from "../api/errorMessages";
+import { useLocalQueryClient } from "../ui/useLocalQueryClient";
 import type { PhotoAsset, PhotoPage } from "./api";
 
 interface Failure {
@@ -66,21 +67,7 @@ function present(accepted: Pages, epoch: number, old: Presentation | undefined):
 // listKey already keys the owning grid. A new epoch asks for the first page,
 // rather than refetching all of an InfiniteQuery's previously loaded pages.
 export function useAssetPages(options: Options) {
-  const [client] = useState(
-    () =>
-      new QueryClient({
-        defaultOptions: {
-          queries: {
-            gcTime: 0,
-            retry: false,
-            staleTime: Infinity,
-            refetchOnWindowFocus: false,
-            refetchOnReconnect: false,
-            networkMode: "always",
-          },
-        },
-      }),
-  );
+  const client = useLocalQueryClient();
   const [requested, setRequested] = useState({ refreshKey: options.refreshKey, epoch: 0 });
   const epoch = requested.epoch + Number(requested.refreshKey !== options.refreshKey);
   if (epoch !== requested.epoch) setRequested({ refreshKey: options.refreshKey, epoch });
@@ -89,6 +76,9 @@ export function useAssetPages(options: Options) {
   const read = useInfiniteQuery<PhotoPage, Error, Pages, typeof scope.key, string>(
     {
       queryKey: scope.key,
+      staleTime: Infinity,
+      refetchOnWindowFocus: false,
+      refetchOnReconnect: false,
       initialPageParam: "",
       getNextPageParam: (page) => page.next || undefined,
       queryFn: async ({ pageParam, signal }) => {

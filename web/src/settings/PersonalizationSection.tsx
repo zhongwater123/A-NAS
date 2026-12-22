@@ -2,13 +2,14 @@ import { Clapperboard, ImagePlus, Monitor, Moon, RotateCcw } from "lucide-react"
 import { useEffect, useState } from "react";
 
 import type { LocalDisplay, WallpaperStyle } from "../api.generated";
-import { readLocalDisplay, resetWallpaper, updateLocalDisplay, updateWallpaperStyle } from "../desktop/api";
+import { readLocalDisplay, updateLocalDisplay } from "../desktop/api";
 import { useWallpaper, type WallpaperWrite, wallpaperPicture } from "../desktop/wallpaper";
 import { localConsoleScreenSaverIdleMs } from "../lib/localConsole";
 import { DesktopPreview } from "./DesktopPreview";
 import { Banner, Group, messageOf, PageHeader, Segmented } from "./parts";
 import styles from "./settings.module.css";
 import { WallpaperDialog } from "./WallpaperDialog";
+import { resetWallpaper, updateWallpaperStyle } from "./wallpaperApi";
 
 const saverDelayMinutes = localConsoleScreenSaverIdleMs / 60_000;
 

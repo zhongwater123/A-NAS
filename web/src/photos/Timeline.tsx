@@ -1,6 +1,7 @@
 import { CircleAlert, RotateCcw } from "lucide-react";
 import { ReactNode, useCallback, useEffect, useEffectEvent, useLayoutEffect, useMemo, useRef, useState } from "react";
 
+import { accessLost } from "../api/access";
 import { APIError, watchSession } from "../api/client";
 import { errorCodeText } from "../api/errorMessages";
 import { listTimelineMonths, type PhotoAsset, type PhotoMonth } from "./api";
@@ -58,10 +59,6 @@ interface Visit {
 class RestartMonth extends Error {}
 
 const photoListText = (code: "forbidden" | "invalid_cursor") => errorCodeText(code, "photoList") ?? "";
-
-function unavailable(error: unknown): error is APIError {
-  return error instanceof APIError && (error.status === 401 || error.status === 403 || error.status === 404);
-}
 
 function currentVisit(visit: Visit) {
   return !visit.abort.signal.aborted && visit.signedIn();
@@ -182,7 +179,7 @@ function TimelineLibrary(props: Props) {
         },
         (error: unknown) => {
           if (!currentVisit(visit)) return;
-          if (unavailable(error)) {
+          if (accessLost(error)) {
             loseAccess(visit, error);
             return;
           }
@@ -233,7 +230,7 @@ function TimelineLibrary(props: Props) {
               const assets = await readMonth(libraryId, month, visit);
               return [month, { assets }] as const;
             } catch (error) {
-              if (unavailable(error)) loseAccess(visit, error);
+              if (accessLost(error)) loseAccess(visit, error);
               throw error;
             }
           }),
@@ -260,7 +257,7 @@ function TimelineLibrary(props: Props) {
         for (const month of inView.current) ensure(month);
       } catch (error) {
         if (!currentVisit(visit)) return;
-        if (unavailable(error)) {
+        if (accessLost(error)) {
           loseAccess(visit, error);
           return;
         }

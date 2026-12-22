@@ -3,6 +3,7 @@ import { ImagePlus, Play } from "lucide-react";
 import { motion } from "motion/react";
 import { useEffect, useEffectEvent, useMemo, useRef, useState } from "react";
 
+import { accessLost } from "../api/access";
 import { APIError } from "../api/client";
 import type { FamilyAlbumPage, FamilyAlbumPhoto } from "../api.generated";
 import { type FamilyBaby, familyError, getAlbum } from "./api";
@@ -19,8 +20,7 @@ async function readPage(babyId: string, cursor: string, signal: AbortSignal): Pr
   try {
     return { ...(await getAlbum(babyId, cursor, signal)), kind: "photos" };
   } catch (error) {
-    if (error instanceof APIError && (error.status === 401 || error.status === 403 || error.status === 404))
-      return { kind: "denied", message: familyError(error) };
+    if (accessLost(error)) return { kind: "denied", message: familyError(error) };
     throw error;
   }
 }

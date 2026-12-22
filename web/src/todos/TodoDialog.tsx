@@ -2,7 +2,7 @@ import { type ReactNode, type RefObject, useLayoutEffect, useRef, useState } fro
 
 import { APIError, watchSession } from "../api/client";
 import { errorText } from "../api/errorMessages";
-import { formatYuan, parseYuan } from "../lib/money";
+import { parseYuan } from "../lib/money";
 import { nameOfAccount, usePeople } from "../people/people";
 import { Modal, ModalClose } from "../ui/modal";
 import {
@@ -18,7 +18,7 @@ import {
 } from "./api";
 import { accountName } from "./format";
 import { forgetUnreadableTodos, readTodoEditList, useTodoOwners } from "./queries";
-import { asDraft, type Draft, DraftOnly, sameFields, TodoConflict } from "./TodoConflict";
+import { asDraft, type Draft, DraftOnly, sameFields, summary, TodoConflict } from "./TodoConflict";
 import styles from "./todos.module.css";
 
 // TodoDialog adds a to-do, or edits one from the version it was read at.
@@ -59,8 +59,8 @@ export function TodoDialog({
   // One key for every attempt to create from this dialog, so a retry adds it once.
   const key = useRef<string>(undefined);
   const unconfirmed = useRef(false);
-  const [recovery, setRecovery] = useState<{ existing: Todo; editing: boolean }>();
-  const needsEdit = recovery && !recovery.editing;
+  const [recovery, setRecovery] = useState<Todo>();
+  const needsEdit = recovery && !editingTodo;
   const [conflict, setConflict] = useState<
     { state: "checking" | "retry" | "inaccessible" } | { state: "review"; latest: Todo }
   >();
@@ -87,7 +87,7 @@ export function TodoDialog({
     ...(ownerId ? { ownerId } : {}),
     ...(cents === undefined ? {} : { amountCents: cents }),
   };
-  const dirty = amountWrong || !sameFields(fields, editingTodo ?? recovery?.existing ?? { title: "" });
+  const dirty = amountWrong || !sameFields(fields, editingTodo ?? recovery ?? { title: "" });
   // Only active accounts are offered; a to-do's owner whose account was
   // disabled or is gone stays chosen, under the name it had.
   const owners: Array<{ id: string; name: string; disabled?: boolean }> = active.map((owner) => ({
@@ -161,7 +161,7 @@ export function TodoDialog({
         if (unconfirmed.current && !sameFields(saved, fields)) {
           // Another member may have edited the item even if this draft
           // never changed. Show the current row before offering an edit.
-          setRecovery({ existing: saved, editing: false });
+          setRecovery(saved);
           onRecovered(saved);
           setProblem("待办已存在，但未能确认这次填写的内容已保存。");
           return;
@@ -295,15 +295,10 @@ export function TodoDialog({
             <div>
               <p className={styles.tdFieldHint}>
                 重试时查到的内容：
-                {[
-                  recovery.existing.title,
-                  CATEGORY_LABEL[recovery.existing.category],
-                  recovery.existing.due ?? "不限日期",
-                  recovery.existing.ownerId
-                    ? accountName(people, recovery.existing.ownerId, recovery.existing.ownerName)
-                    : "全家",
-                  recovery.existing.amountCents === undefined ? "未填金额" : formatYuan(recovery.existing.amountCents),
-                ].join(" · ")}
+                {summary(
+                  recovery,
+                  recovery.ownerId ? accountName(people, recovery.ownerId, recovery.ownerName) : "全家",
+                )}
               </p>
               {needsEdit && (
                 <button
@@ -311,8 +306,7 @@ export function TodoDialog({
                   className={styles.tdPrimary}
                   onClick={() => {
                     setProblem("");
-                    setRecovery({ ...recovery, editing: true });
-                    setEditingTodo(recovery.existing);
+                    setEditingTodo(recovery);
                     titleInput.current?.focus();
                   }}
                 >

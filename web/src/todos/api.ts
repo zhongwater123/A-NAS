@@ -2,6 +2,7 @@
 // to-dos; the server keeps each account's private ones, when there are any,
 // to that account. Errors are worded by api/errorMessages.ts, domain "todos".
 import { APIError, call, client } from "../api/client";
+import { expectedStatus } from "../api/expectedStatus";
 import type {
   Todo,
   TodoCategory,
@@ -18,18 +19,12 @@ export type { Todo, TodoCategory, TodoEdit, TodoFields, TodoOwner, TodoReminder,
 
 const todo = (todoId: string) => ({ params: { path: { todoId } } });
 
-const requestTodos = (signal?: AbortSignal) => client.GET("/api/v1/todos", { signal });
-export const listTodos = async (signal?: AbortSignal) => (await call(requestTodos(signal))).items;
+export const listTodos = async (signal?: AbortSignal) => (await call(client.GET("/api/v1/todos", { signal }))).items;
 
 // Editing replaces every field. Only conflict recovery loads this validator;
 // desktop reminders and the ordinary list do not need it.
 export async function listTodosForEdit(signal: AbortSignal) {
-  const body = await call(
-    requestTodos(signal).then((result) => {
-      if (result.response.ok && result.response.status !== 200) throw new APIError(0, "malformed_response");
-      return result;
-    }),
-  );
+  const body = await call(client.GET("/api/v1/todos", { signal, middleware: [expectedStatus(200)] }));
   const { validateListTodos } = await import("../todos.validators.generated");
   if (!validateListTodos(body)) throw new APIError(0, "malformed_response");
 

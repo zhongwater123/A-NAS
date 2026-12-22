@@ -2,6 +2,7 @@ import { ArrowDown, LoaderCircle, RotateCw, Search, X } from "lucide-react";
 import { Tabs } from "radix-ui";
 import { type CSSProperties, type FormEvent, Fragment, type ReactNode, useEffect, useRef, useState } from "react";
 
+import { accessDenied } from "../api/access";
 import { APIError, watchSession } from "../api/client";
 import { errorText } from "../api/errorMessages";
 import { WebSearchIcon } from "../desktop/AppIconArtwork";
@@ -92,10 +93,6 @@ function silentEnginesMessage(page: Page | undefined, engines: readonly string[]
   const left = page.paused.length + page.busy.length;
   if (page.unresponsive.length + left < engines.length) return;
   return left > 0 ? "搜索引擎暂时不可用，请稍后再试" : "搜索引擎都没有响应，请稍后再试";
-}
-
-function accessDenied(error: unknown): boolean {
-  return error instanceof APIError && (error.status === 401 || error.status === 403);
 }
 
 type SearchFailure = { error: Error } | { message: string };

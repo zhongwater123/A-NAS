@@ -181,21 +181,15 @@ export function SettingsPanel({
   const [pageShown, setPageShown] = useState(false);
   useLayoutEffect(() => {
     const page = main.current;
-    let current = true;
     // The CSS container query alone decides when "sections" hides the page.
     // Forget the measurement while minimized: a resize of a hidden window
     // may not report a size before the window is shown again.
-    const measure = () => {
-      if (current) setPageShown(Boolean(shown && page && getComputedStyle(page).display !== "none"));
-    };
+    const measure = () => setPageShown(Boolean(shown && page && getComputedStyle(page).display !== "none"));
     measure();
     if (!shown || !page || typeof ResizeObserver === "undefined") return;
     const observer = new ResizeObserver(measure);
     observer.observe(page);
-    return () => {
-      current = false;
-      observer.disconnect();
-    };
+    return () => observer.disconnect();
   }, [pane, shown]);
   const volumes = useVolumes(
     planFlow.plan,

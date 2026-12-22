@@ -1,8 +1,10 @@
-import { QueryCache, QueryClient, useQuery } from "@tanstack/react-query";
+import { QueryClient, useQuery } from "@tanstack/react-query";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 
+import { accessDenied, forgetWhen } from "../api/access";
 import { APIError, watchSession } from "../api/client";
 import { errorText } from "../api/errorMessages";
+import { readInTime } from "../api/readInTime";
 import type { Session, StoragePlan, Volume } from "../api.generated";
 import { usePageVisible } from "../ui/usePageVisible";
 import { readSettingsVolumes } from "./volumeApi";
@@ -15,33 +17,8 @@ export interface VolumesView {
   refresh: () => Promise<void>;
 }
 
+// The normal Host state request has a 3s limit.
 const volumeReadLimit = 30_000;
-
-function readVolumesInTime(signal: AbortSignal): Promise<Volume[]> {
-  signal.throwIfAborted();
-  // The normal Host state request has a 3s limit. This only bounds the
-  // browser's wait, including a slow proxy or response body, not Host work.
-  return new Promise((resolve, reject) => {
-    const request = new AbortController();
-    const stop = (error: unknown) => {
-      reject(error);
-      request.abort(error);
-      cleanup();
-    };
-    const cancel = () => stop(signal.reason);
-    const timer = window.setTimeout(() => stop(new APIError(0, "volume_read_timeout")), volumeReadLimit);
-    const cleanup = () => {
-      window.clearTimeout(timer);
-      signal.removeEventListener("abort", cancel);
-    };
-    signal.addEventListener("abort", cancel, { once: true });
-    void readSettingsVolumes(request.signal).then(resolve, reject).finally(cleanup);
-  });
-}
-
-function denied(error: unknown) {
-  return error instanceof APIError && (error.status === 401 || error.status === 403);
-}
 
 function pollEvery(items?: Volume[]) {
   const moving = items?.find((volume) => volume.conversion || volume.spread);
@@ -56,18 +33,7 @@ function pollEvery(items?: Volume[]) {
 export function useVolumes(plan?: Pick<StoragePlan, "id" | "state">, session?: Session, shown = true): VolumesView {
   const pageVisible = usePageVisible();
   const enabled = shown && pageVisible;
-  const [cache] = useState(
-    () =>
-      new QueryClient({
-        queryCache: new QueryCache({
-          onError(error, query) {
-            // A later transient error must not show data from before an
-            // access refusal. Keep the refusal but forget the old data.
-            if (denied(error)) query.setState({ data: undefined, dataUpdatedAt: 0 });
-          },
-        }),
-      }),
-  );
+  const [cache] = useState(() => new QueryClient({ queryCache: forgetWhen(accessDenied) }));
   const account = session?.user.id;
   const role = session?.user.role;
   const credential = session?.csrfToken;
@@ -106,7 +72,7 @@ export function useVolumes(plan?: Pick<StoragePlan, "id" | "state">, session?: S
       queryKey: filter.queryKey,
       queryFn: async ({ signal }) => {
         if (!matches()) throw new APIError(401, "authentication_required");
-        const items = await readVolumesInTime(signal);
+        const items = await readInTime(readSettingsVolumes, signal, volumeReadLimit);
         if (!matches()) throw new APIError(401, "authentication_required");
         return { items, revision };
       },
@@ -116,7 +82,7 @@ export function useVolumes(plan?: Pick<StoragePlan, "id" | "state">, session?: S
       retry: false,
       refetchOnReconnect: false,
       refetchOnWindowFocus: false,
-      refetchInterval: ({ state }) => (denied(state.error) ? false : pollEvery(state.data?.items)),
+      refetchInterval: ({ state }) => (accessDenied(state.error) ? false : pollEvery(state.data?.items)),
     },
     cache,
   );
@@ -148,13 +114,13 @@ export function useVolumes(plan?: Pick<StoragePlan, "id" | "state">, session?: S
     }
   }, [cache, enabled, filter, generation, refresh, revision]);
 
-  const data = denied(query.error) ? undefined : query.data;
+  const data = accessDenied(query.error) ? undefined : query.data;
   return {
     items: data?.items,
     readAt: data ? query.dataUpdatedAt : 0,
     historical: data !== undefined && (query.isError || data.revision !== revision),
     error:
-      query.error instanceof APIError && query.error.code === "volume_read_timeout"
+      query.error instanceof DOMException && query.error.name === "TimeoutError"
         ? "读取数据卷超时。"
         : query.isError
           ? errorText(query.error)
