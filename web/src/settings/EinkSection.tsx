@@ -199,13 +199,13 @@ function Visitor() {
           : "访客模式已关掉，各块屏下次来问时换回平时的画面。",
       });
     },
-    onError: (error) => toast({ text: errorText(error, "eink"), tone: "error" }),
+    onError: (error) => toast({ text: errorText(error, "einkVisitor"), tone: "error" }),
   });
   const state = visitor.data;
   const on = Boolean(state?.until);
   return (
     <Group title="访客模式" anchor="eink-visitor">
-      {visitor.isError && <Banner tone="error">{errorText(visitor.error, "eink")}</Banner>}
+      {visitor.isError && <Banner tone="error">{errorText(visitor.error, "einkVisitor")}</Banner>}
       <Row
         label="来客人了"
         detail={
@@ -302,7 +302,7 @@ function VisitorDialog({
           <input type="checkbox" checked={open} onChange={(event) => setOpen(event.target.checked)} />{" "}
           没有密码（开放网络）
         </label>
-        {save.isError && <Banner tone="error">{errorText(save.error, "eink")}</Banner>}
+        {save.isError && <Banner tone="error">{errorText(save.error, "einkVisitor")}</Banner>}
         <footer>
           <button type="button" className={styles.setBtn} disabled={save.isPending} onClick={onClose}>
             取消

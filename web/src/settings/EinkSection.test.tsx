@@ -106,6 +106,23 @@ describe("Settings → 墨水屏", () => {
     expect(eink.visitor.state.until).toBeUndefined();
   });
 
+  it("says what a guests' Wi-Fi may be when it is refused", async () => {
+    const eink = einkHandlers([]);
+    server.use(...eink.handlers);
+    server.use(
+      http.put("/api/v1/eink/screens/visitor", ({ response }) =>
+        response(422).json(apiError("validation_failed", "invalid Wi-Fi")),
+      ),
+    );
+    const user = userEvent.setup();
+    render(<EinkSection />);
+    await user.click(await screen.findByRole("button", { name: "填写" }));
+    await user.type(screen.getByRole("textbox", { name: "Wi-Fi 名称" }), "访客");
+    await user.type(screen.getByLabelText("密码"), "short");
+    await user.click(screen.getByRole("button", { name: "保存" }));
+    expect(await screen.findByText(/名称最多 32 字节/)).toHaveTextContent("密码要 8–63 个英文字母、数字或符号");
+  });
+
   it("says when a name is taken", async () => {
     serve([einkScreen("客厅")]);
     const user = userEvent.setup();

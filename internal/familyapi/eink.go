@@ -292,6 +292,7 @@ func (h *handler) deviceNext(w http.ResponseWriter, r *http.Request) {
 	decision := eink.Decide(eink.Ask{
 		Now: now, Known: screen.SeenAt != nil, Shown: shown, Current: key, Dirty: dirty, Pressed: pressed,
 		Poll: time.Duration(screen.PollMinutes) * time.Minute, Turn: content.turn,
+		Called: screen.NextAt != nil && eink.AtNight(screen.NextAt.In(now.Location())),
 	})
 	answer := deviceAnswer{Action: decision.Action, Reason: decision.Reason, Key: key, Bar: BarPath,
 		ServerTime: now.Format(deviceTime), NextAt: decision.NextAt.Format(deviceTime)}

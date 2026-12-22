@@ -2,6 +2,7 @@ package eink
 
 import (
 	"image"
+	"strings"
 	"testing"
 	"time"
 
@@ -47,6 +48,21 @@ func TestVisitorPicture(t *testing.T) {
 	}
 	if blackIn(f.Visitor(page, "NAS 需要管理员看一下", now), words) <= blackIn(picture, words) {
 		t.Fatal("the notice draws nothing")
+	}
+	// The longest Wi-Fi the settings take, every character escaped: the code
+	// is at its densest, and still drawn whole at 6 pixels a module.
+	longest := page
+	longest.SSID, longest.Password = strings.Repeat(";", 32), strings.Repeat(";", 63)
+	longest.QR = "WIFI:T:WPA;S:" + strings.Repeat(`\;`, 32) + ";P:" + strings.Repeat(`\;`, 63) + ";;"
+	dense, err := qr.Encode(longest.QR, qr.M)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if scale := visitorQRBox / (dense.Size + 2*visitorQuiet); scale != 6 {
+		t.Fatalf("the longest Wi-Fi draws modules of %d pixels, the spec says 6", scale)
+	}
+	if blackIn(f.Visitor(longest, "", now), image.Rect(0, 0, Width/2, Height)) == 0 {
+		t.Fatal("the longest Wi-Fi draws no code")
 	}
 	open := page
 	open.Password, open.QR = "", "WIFI:T:nopass;S:家里的访客网络;;"
