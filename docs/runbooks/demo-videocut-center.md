@@ -367,6 +367,8 @@ journalctl --since "$started_at" -u anas-videocut.service -u anas-photos.service
        kept=/srv/a-nas/data/.a-nas-backups/catalog-before-restore/photos
        photos=/srv/a-nas/data/photos
        test -f "$kept/catalog.db"
+       systemctl stop anas-photos-grants.socket anas-photos-assistant.socket anas-videocut-assistant.socket anas-companion-assistant.socket
+       systemctl stop anas-photos.service anas-videocut.service anas-api.service
        rm -f "$photos/catalog.db-wal" "$photos/catalog.db-shm"
        install -o a-nas-photos -g a-nas-photos -m 0600 "$kept/catalog.db" "$photos/catalog.db"
        if [[ -s "$kept/catalog.db-wal" ]]; then install -o a-nas-photos -g a-nas-photos -m 0600 "$kept/catalog.db-wal" "$photos/catalog.db-wal"; fi
