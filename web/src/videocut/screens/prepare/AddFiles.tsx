@@ -8,7 +8,7 @@ import { editable } from "../../lib/pages";
 import { messages } from "../../ui/messages";
 import { useToast } from "../../ui/Toast";
 import { Picker } from "../start/ImportPanel";
-import styles from "../start/start.module.css";
+import styles from "./prepare.module.css";
 export function AddFiles({ work }: { work: Project }) {
   const files = useProjectFiles(work);
   const { entries } = useLocalFiles();
@@ -19,7 +19,7 @@ export function AddFiles({ work }: { work: Project }) {
   const trigger = (
     <button
       type="button"
-      className={styles.append}
+      className={styles.addFiles}
       disabled={importingFiles(work, entries)}
       onClick={full ? () => toast(messages.maximum) : undefined}
     >

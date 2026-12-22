@@ -83,7 +83,7 @@ describe("Venus's shell", () => {
 
     // Pending: the prepare page.
     await userEvent.click(await screen.findByRole("button", { name: messages.startGenerating }));
-    expect(await screen.findByText("AI 生成")).toBeInTheDocument();
+    expect(await screen.findByText("AI 生成")).toHaveAttribute("aria-current", "step");
     expect(screen.getAllByRole("progressbar")).toHaveLength(1);
     expect(screen.queryByRole("region", { name: messages.shotTrack })).toBeNull();
     const first = await waitFor(
@@ -97,7 +97,7 @@ describe("Venus's shell", () => {
     Object.defineProperty(first, "readyState", { value: 4 });
     fireEvent.loadedData(first);
     expect(await screen.findByRole("button", { name: "镜头 1" })).toHaveAttribute("aria-pressed", "true");
-    expect(screen.queryByText("AI 生成")).toBeNull();
+    expect(screen.getByText(t.title)).toHaveAttribute("aria-current", "step");
     expect(screen.getByRole("region", { name: messages.player })).toBeInTheDocument();
     expect(screen.getByRole("complementary", { name: "画面选择与调整" })).toBeInTheDocument();
   });
@@ -112,7 +112,7 @@ describe("Venus's shell", () => {
       within(screen.getByRole("complementary", { name: "画面选择与调整" })).getByText("镜头 03"),
     ).toBeInTheDocument();
     // Slot 3 starts 4 seconds in: two 2-second slots of 前奏 before it.
-    expect(screen.getByRole("status", { name: "播放头" })).toHaveTextContent(/^0:04\.0$/);
+    expect(screen.getByRole("status", { name: "播放头" })).toHaveTextContent(/^00:04\.00$/);
   });
 });
 

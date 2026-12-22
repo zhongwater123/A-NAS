@@ -863,7 +863,7 @@ export function createLocalImport({
      * a file this tab has already is neither.
      */
     rechoose(project: Project, files: File[]): { matched: number; left: number } {
-      const listed = new Map(project.files.map((f) => [projectFileKey(f), f]));
+      const listed = new Map(project.files.filter((f) => !f.nasAssetId).map((f) => [projectFileKey(f), f]));
       const matched: { id: number; known?: Metadata }[] = [];
       let left = 0;
       for (const file of files) {

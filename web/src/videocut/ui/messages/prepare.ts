@@ -52,6 +52,7 @@ export const prepare = {
   undatedClips: "拍摄时间未知",
   noMatchingClips: "没有符合条件的素材，试试「全部」",
   noUsableClips: "暂无可用素材，请添加视频后继续",
+  exampleClip: (n: number) => "示例 " + String(n).padStart(2, "0"),
   clipPreview: "预览中",
   waitingClip: "等待导入",
   readingClip: "读取中",

@@ -8,6 +8,14 @@ const clips = Array.from({ length: 9 }, (_, i) => ({
   lastModified: Date.UTC(2026, 10, 14 + Math.floor(i / 3), 8, i),
   url: "/assets/venus/trip-" + (i + 1) + ".mp4",
 }));
+
+// Keep sample labels stable when a filter or selection changes the grid order.
+export function exampleNumber(file: Project["files"][number]): number | undefined {
+  if (file.nasAssetId) return undefined;
+  const index = clips.findIndex((clip) => file.name === clip.name && Date.parse(file.modifiedAt) === clip.lastModified);
+  return index < 0 ? undefined : index + 1;
+}
+
 async function load(clip: (typeof clips)[number], signal?: AbortSignal) {
   const response = await fetch(clip.url, { signal });
   if (!response.ok) throw new Error("Sample unavailable");
@@ -28,7 +36,11 @@ export async function restoreExample(project: Project, signal: AbortSignal) {
   const missing = clips.filter((c) =>
     project.files.some(
       (f) =>
-        !f.assetId && !known.has(projectFileKey(f)) && f.name === c.name && Date.parse(f.modifiedAt) === c.lastModified,
+        !f.nasAssetId &&
+        !f.assetId &&
+        !known.has(projectFileKey(f)) &&
+        f.name === c.name &&
+        Date.parse(f.modifiedAt) === c.lastModified,
     ),
   );
   if (!missing.length) return;

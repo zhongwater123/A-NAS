@@ -260,7 +260,9 @@ export function AspectPicker({ work }: { work: Project }) {
       </section>
       <section className={styles.setting} aria-label={messages.durationLabel}>
         <h3>{messages.durationLabel}</h3>
-        <span>{length ? messages.estimatedLength(Math.round(length)) : "—"}</span>
+        <span aria-live="polite" className={styles.estimate}>
+          {length ? messages.estimatedLength(Math.round(length)) : "—"}
+        </span>
       </section>
     </>
   );

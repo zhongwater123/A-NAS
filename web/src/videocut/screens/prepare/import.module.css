@@ -2,21 +2,21 @@
   position: relative;
   display: flex;
   align-items: center;
-  gap: 12px;
-  padding: 0 20px;
+  flex-wrap: wrap;
+  align-content: center;
+  gap: 6px 12px;
+  padding: 0 2cqw;
+  background: #131315;
   border-bottom: 1px solid var(--vn-line);
   font-size: 14px;
-  color: #b1b1b7;
+  color: #a4a9b1;
   white-space: nowrap;
   font-variant-numeric: tabular-nums;
 }
 .bar h1 {
-  font:
-    italic 900 24px / 1 Arial,
-    sans-serif;
-  letter-spacing: -0.06em;
-  margin: 0;
-  color: white;
+  display: flex;
+  margin: 0 5px;
+  line-height: 1;
 }
 .bar button {
   cursor: pointer;
@@ -25,17 +25,44 @@
   color: inherit;
   display: inline-flex;
   align-items: center;
+  justify-content: center;
   gap: 6px;
   font: inherit;
-  padding: 4px;
+  padding: 0;
 }
-.bar button:hover {
-  color: white;
+.bar > button:not(.warning) {
+  flex: none;
+  width: 30px;
+  height: 30px;
+  border-radius: 50%;
+  color: #dcdfe4;
+}
+.bar > button:first-child {
+  width: 32px;
+  height: 32px;
+}
+.bar > span + button {
+  margin-left: 14px;
+}
+.bar > button:hover {
+  color: var(--vn-brand);
+  background: #ffffff12;
 }
 .bar strong {
-  border-left: 1px solid var(--vn-line-2);
-  padding-left: 16px;
+  display: flex;
+  align-items: center;
+  gap: 17px;
   color: var(--vn-brand);
+  font-weight: 600;
+}
+.bar strong::before {
+  content: "";
+  width: 1px;
+  height: 17px;
+  background: var(--vn-line-2);
+}
+.bar strong[data-paused] {
+  font-size: 15px;
 }
 .bar strong[data-paused="true"] {
   color: #bbbbc1;
@@ -48,23 +75,24 @@
 }
 .line {
   position: absolute;
-  bottom: 0;
+  bottom: -2px;
+  z-index: 1;
   left: 0;
   width: 100%;
   height: 3px;
-  background: #36363c;
+  background: #2a3432;
 }
 .line div {
   height: 100%;
   background: var(--vn-brand);
-  transition: width 0.24s ease-out;
+  transition: width 0.35s ease-out;
 }
 .line[data-paused="true"] div {
   background: #9d9da4;
 }
 .line[data-done="true"] {
   opacity: 0;
-  transition: opacity 1s 0.45s;
+  transition: opacity 0.65s 0.45s;
 }
 .failed {
   position: absolute;
@@ -84,19 +112,32 @@
 .failed h2 {
   margin: 5px;
 }
+@container venus (max-width: 1140px) {
+  .bar h1 {
+    margin-inline: -3px;
+  }
+}
 @container venus (max-width: 760px) {
   .bar {
-    gap: 5px;
-    padding: 0 8px;
-    font-size: 12px;
-    flex-wrap: wrap;
-    align-content: center;
+    gap: 6px;
+    padding: 0 10px;
+    font-size: 11px;
   }
   .bar h1 {
-    font-size: 18px;
+    margin-inline: 0;
   }
   .bar strong {
-    padding-left: 6px;
+    gap: 6px;
+  }
+  .bar strong[data-paused] {
+    font-size: 12px;
+  }
+  .bar > span + button {
+    margin-left: 2px;
+  }
+  .bar > button:not(.warning, :first-child) {
+    width: 24px;
+    height: 24px;
   }
   .eta,
   .warning span {

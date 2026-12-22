@@ -1,4 +1,4 @@
-import { Ellipsis, Play } from "lucide-react";
+import { Ellipsis, Pencil, Play, Trash2 } from "lucide-react";
 import { DropdownMenu } from "radix-ui";
 import { useEffect, useRef, useState } from "react";
 
@@ -17,6 +17,8 @@ import { messages as m } from "../../ui/messages";
 import { RetryImage } from "../../ui/RetryImage";
 import { useToast } from "../../ui/Toast";
 import { useWindowRoot } from "../../ui/windowRoot";
+import sampleFront from "./sample-front.webp";
+import sampleMiddle from "./sample-middle.webp";
 import styles from "./start.module.css";
 
 export function stateLine(work: ProjectSummary) {
@@ -75,9 +77,9 @@ function Example() {
   return (
     <div className={styles.empty}>
       <div aria-hidden="true">
-        {[4, 2, 1].map((i) => (
-          <img key={i} src={"/assets/venus/cover-" + i + ".webp"} alt="" />
-        ))}
+        <img src="/assets/venus/cover-1.webp" alt="" />
+        <img src={sampleMiddle} alt="" />
+        <img src={sampleFront} alt="" />
       </div>
       <div>
         <h3>{m.noWorks}</h3>
@@ -127,13 +129,7 @@ export function WorkCards() {
       {deleting && (
         <ConfirmDialog
           title={m.deleteHeading}
-          message={
-            <>
-              {m.deleteTitle(deleting.name)}
-              <p>{m.deleteBody}</p>
-              {stateLine(deleting) === m.rendering && <p>{m.deleteBusy}</p>}
-            </>
-          }
+          message={m.deleteBody(deleting.name, stateLine(deleting) === m.rendering)}
           confirm={m.delete}
           onCancel={() => setDeleting(undefined)}
           onConfirm={() => {
@@ -154,6 +150,7 @@ function Card({ work, now, onDelete }: { work: ProjectSummary; now: Date; onDele
   const root = useWindowRoot();
   const rename = useRename(work.id);
   const input = useRef<HTMLInputElement>(null);
+  const more = useRef<HTMLButtonElement>(null);
   const [name, setName] = useState<string>();
   const [warning, setWarning] = useState("");
   const state = stateLine(work);
@@ -208,6 +205,7 @@ function Card({ work, now, onDelete }: { work: ProjectSummary; now: Date; onDele
             value={name}
             readOnly={rename.isPending}
             aria-label={m.renameWork}
+            aria-invalid={!!warning}
             onChange={(e) => {
               setName(Array.from(e.target.value).slice(0, 60).join(""));
               setWarning("");
@@ -216,7 +214,11 @@ function Card({ work, now, onDelete }: { work: ProjectSummary; now: Date; onDele
             onKeyDown={(e) => {
               e.stopPropagation();
               if (e.nativeEvent.isComposing || e.keyCode === 229) return;
-              if (e.key === "Escape") close();
+              if (e.key === "Escape") {
+                e.preventDefault();
+                close();
+                more.current?.focus();
+              }
               if (e.key === "Enter") void save();
             }}
           />
@@ -225,19 +227,25 @@ function Card({ work, now, onDelete }: { work: ProjectSummary; now: Date; onDele
       )}
       {editing && statusLine}
       <DropdownMenu.Root>
-        <DropdownMenu.Trigger className={styles.more} aria-label={m.moreActions(work.name)}>
-          <Ellipsis size={18} />
+        <DropdownMenu.Trigger ref={more} className={styles.more} aria-label={m.moreActions(work.name)}>
+          <Ellipsis size={24} aria-hidden="true" />
         </DropdownMenu.Trigger>
         <DropdownMenu.Portal container={root?.current}>
           <DropdownMenu.Content
             className={styles.menu}
             align="end"
+            side="top"
+            sideOffset={2}
             onCloseAutoFocus={(e) => {
               if (input.current) e.preventDefault();
             }}
           >
-            <DropdownMenu.Item onSelect={() => setName(work.name)}>{m.renameWork}</DropdownMenu.Item>
+            <DropdownMenu.Item onSelect={() => setName(work.name)}>
+              <Pencil size={14} aria-hidden="true" />
+              {m.renameWork}
+            </DropdownMenu.Item>
             <DropdownMenu.Item className={styles.red} onSelect={onDelete}>
+              <Trash2 size={14} aria-hidden="true" />
               {m.delete}
             </DropdownMenu.Item>
           </DropdownMenu.Content>

@@ -1,4 +1,4 @@
-import { ArrowDownToLine, Film, Folder, Upload, X } from "lucide-react";
+import { Clapperboard, Folder, HardDrive, Plus, Upload, X } from "lucide-react";
 import { Dialog } from "radix-ui";
 import { type ReactNode, useEffect, useRef, useState } from "react";
 
@@ -7,9 +7,12 @@ import { isIOS } from "../../../lib/touch";
 import type { Project } from "../../api/client";
 import { useBeginWork, useLocalFiles } from "../../app/features";
 import { inspectBatch, type Rejection } from "../../app/importBatch";
+import { useNasImport } from "../../app/nas";
 import { ACCEPT } from "../../lib/localRead";
 import { messages as m } from "../../ui/messages";
+import { nasText } from "../../ui/messages/nas";
 import { useWindowRoot } from "../../ui/windowRoot";
+import { NasPicker } from "./NasPicker";
 import styles from "./start.module.css";
 
 export function Failures({ items }: { items: Rejection[] }) {
@@ -30,7 +33,9 @@ export function Picker({
   trigger,
   recoverable,
   onAdd,
+  onNasAdded,
 }: {
+  onNasAdded?: () => void;
   work?: Project;
   trigger: ReactNode;
   recoverable?: ReadonlySet<string>;
@@ -39,6 +44,7 @@ export function Picker({
   const root = useWindowRoot();
   const folder = useRef<HTMLInputElement>(null);
   const version = useRef(0);
+  const [nas, setNas] = useState(false);
   const [open, setOpen] = useState(false);
   const [busy, setBusy] = useState(false);
   const [over, setOver] = useState(false);
@@ -46,10 +52,12 @@ export function Picker({
   const [bad, setBad] = useState<Rejection[]>([]);
   const { creating } = useLocalFiles();
   const begin = useBeginWork();
+  const importNas = useNasImport(work);
   const folders = "webkitdirectory" in HTMLInputElement.prototype && !isIOS() && !/Android/.test(navigator.userAgent);
   const change = (next: boolean) => {
     if (busy || creating) return;
     version.current++;
+    setNas(false);
     setError("");
     setBad([]);
     setOver(false);
@@ -110,7 +118,7 @@ export function Picker({
           onDragOver={(e) => {
             if (carriesFiles(e.dataTransfer)) {
               e.preventDefault();
-              if (!busy && !bad.length) setOver(true);
+              if (!nas && !busy && !bad.length) setOver(true);
             }
           }}
           onDragLeave={(e) => {
@@ -119,7 +127,7 @@ export function Picker({
           onDrop={(e) => {
             e.preventDefault();
             setOver(false);
-            if (!busy && !bad.length && carriesFiles(e.dataTransfer))
+            if (!nas && !busy && !bad.length && carriesFiles(e.dataTransfer))
               void take(
                 pickedFromDrop(e.dataTransfer),
                 Array.from(e.dataTransfer.items ?? []).filter((i) => i.kind === "file").length || undefined,
@@ -127,7 +135,29 @@ export function Picker({
           }}
         >
           <Dialog.Title>{bad.length ? m.noVideos : work ? m.appendVideo : m.importVideo}</Dialog.Title>
-          {bad.length ? (
+          {nas ? (
+            <>
+              <Dialog.Close className={styles.x} aria-label={m.close} disabled={busy}>
+                <X size={20} />
+              </Dialog.Close>
+              <NasPicker
+                work={work}
+                recoverable={recoverable}
+                onBack={() => setNas(false)}
+                onPick={async (items) => {
+                  setBusy(true);
+                  try {
+                    await importNas(items);
+                    setOpen(false);
+                    setNas(false);
+                    onNasAdded?.();
+                  } finally {
+                    setBusy(false);
+                  }
+                }}
+              />
+            </>
+          ) : bad.length ? (
             <>
               <Failures items={bad} />
               <div className={styles.actions}>
@@ -143,13 +173,13 @@ export function Picker({
                 <X size={20} />
               </Dialog.Close>
               <div className={styles.drop} data-over={over}>
-                {over ? <ArrowDownToLine size={40} /> : <Upload size={44} />}
+                {!over && <Upload size={52} aria-hidden="true" />}
                 <strong>{over ? m.release : m.dropHere}</strong>
                 <span>{over ? m.releaseHint : m.dropHint}</span>
                 {!over && (
                   <div className={styles.actions}>
                     <button type="button" disabled={busy} onClick={choose}>
-                      <Film size={17} />
+                      <Clapperboard size={17} />
                       {m.chooseVideos}
                     </button>
                     {folders && (
@@ -158,6 +188,18 @@ export function Picker({
                         {m.chooseFolder}
                       </button>
                     )}
+                    <button
+                      type="button"
+                      disabled={busy}
+                      onClick={() => {
+                        version.current++;
+                        setError("");
+                        setNas(true);
+                      }}
+                    >
+                      <HardDrive size={17} />
+                      {nasText.title}
+                    </button>
                   </div>
                 )}
               </div>
@@ -192,20 +234,20 @@ export function ImportPanel() {
   const { creating } = useLocalFiles();
   return (
     <section className={styles.hero} aria-label="Venus">
-      {[0, 1].map((side) => (
-        <div key={side} aria-hidden="true" className={styles.strip}>
-          {[1, 2, 3, 4].map((i) => (
-            <img key={i} alt="" draggable={false} src={"/assets/venus/cover-" + (i + 4 * side) + ".webp"} />
-          ))}
-        </div>
-      ))}
+      <div aria-hidden="true" className={styles.leftRibbon} />
+      <div aria-hidden="true" className={styles.rightRibbon} />
       <div className={styles.intro}>
-        <h1>Venus</h1>
+        <h1>
+          Venus
+          <svg className={styles.star} viewBox="0 0 60 60" aria-hidden="true">
+            <path fill="currentColor" d="M30 0C34 21 39 26 60 30 39 34 34 39 30 60 26 39 21 34 0 30 21 26 26 21 30 0" />
+          </svg>
+        </h1>
         <p>{m.hero}</p>
         <Picker
           trigger={
             <button type="button" disabled={creating} className={styles.cta}>
-              <Upload size={20} />
+              <Plus size={23} strokeWidth={1.8} />
               {m.importVideo}
             </button>
           }

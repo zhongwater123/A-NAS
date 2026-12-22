@@ -42,7 +42,7 @@ export function useUploadEstimate(work: Project) {
     done = 0,
     speed = 0;
   for (const file of work.files) {
-    if (!file.selected || file.readFailed) continue;
+    if (!file.selected || file.readFailed || file.nasAssetId) continue;
     total += file.size;
     if (file.upload === "done") {
       done += file.size;

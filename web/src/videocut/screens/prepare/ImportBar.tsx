@@ -13,6 +13,7 @@ import { usePreview } from "../../app/resources";
 import { ConfirmDialog } from "../../ui/ConfirmDialog";
 import { messages as m } from "../../ui/messages";
 import { useToast } from "../../ui/Toast";
+import { VenusMark } from "../../ui/VenusMark";
 import { useWindowRoot } from "../../ui/windowRoot";
 import { Failures, Picker } from "../start/ImportPanel";
 import shared from "../start/start.module.css";
@@ -136,9 +137,13 @@ export function ImportBar({ work }: { work: Project }) {
     <>
       <header className={styles.bar}>
         <button type="button" aria-label={m.back} onClick={() => request(true)}>
-          <ArrowLeft size={20} />
+          <ArrowLeft size={18} />
         </button>
-        <h1>Venus</h1>
+        <h1>
+          <button type="button" onClick={() => request(true)}>
+            <VenusMark />
+          </button>
+        </h1>
         {active && (
           <>
             <strong data-paused={paused}>
@@ -250,6 +255,7 @@ export function ImportBar({ work }: { work: Project }) {
               )}
               <Picker
                 work={work}
+                onNasAdded={() => show(false)}
                 recoverable={new Set(failed.filter((f) => !files.entryOf(f)).map(projectFileKey))}
                 trigger={
                   <button type="button" disabled={busy || active}>

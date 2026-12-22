@@ -42,10 +42,13 @@ export const start = {
   minutesAgo: (n: number) => n + " 分钟前",
   hoursAgo: (n: number) => n + " 小时前",
   delete: "删除",
-  deleteHeading: "删除作品",
-  deleteTitle: (name: string) => "删除「" + name + "」？",
-  deleteBody: "作品及剪辑记录将被删除，无法撤销。原始素材会保留。",
-  deleteBusy: "正在进行的生成任务也会停止。",
+  deleteHeading: "删除作品？",
+  deleteBody: (name: string, generating: boolean) =>
+    "将删除「" +
+    name +
+    "」及其剪辑记录。" +
+    (generating ? "正在进行的生成任务也会停止。" : "") +
+    "原始素材会保留。此操作无法撤销。",
   deleted: "已删除",
   deleteFailed: "没能删除，请重试",
   createFailed: "没能建好作品，请重试",
