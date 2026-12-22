@@ -29,7 +29,7 @@ export const getMusicStatus = (signal: AbortSignal) =>
   receipt(client.GET("/api/v1/music/library", { signal }), 200, validateMusicStatus);
 export const scanMusic = (signal?: AbortSignal) =>
   receipt(client.POST("/api/v1/music/library/scan", { signal }), 202, validateMusicStatus);
-export const readTracks = (signal?: AbortSignal) => call(client.GET("/api/v1/music/tracks", { signal }));
+export const readTracks = (signal?: AbortSignal) => receipt(client.GET("/api/v1/music/tracks", { signal }), 200);
 export const listTracks = () => readTracks();
 export const getLyrics = async (trackId: string, signal?: AbortSignal) =>
   (await call(client.GET("/api/v1/music/tracks/{trackId}/lyrics", { ...track(trackId), signal }))).text;
