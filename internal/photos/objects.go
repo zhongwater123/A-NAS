@@ -367,6 +367,9 @@ func (s *Service) syncDir(name string) error {
 }
 
 func (s *Service) removeObject(id string) error {
+	if isNAS(id) {
+		return nil
+	}
 	err := s.root.Remove(objectPath(id))
 	if errors.Is(err, fs.ErrNotExist) {
 		return nil

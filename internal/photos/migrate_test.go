@@ -682,3 +682,47 @@ func TestLocationRemovedMigrationRoundTrips(t *testing.T) {
 		t.Fatalf("after migrating again: location_removed = %d, %v", removed, err)
 	}
 }
+
+// Before step 28 the album would list NAS references with no backing file.
+// Rollback must discard only those rows, including project memberships.
+func TestNASMigrationRollbackKeepsAlbumObjects(t *testing.T) {
+	ctx := t.Context()
+	s, err := Open(filepath.Join(t.TempDir(), "photos"), Options{DisableCapacityReserve: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = s.Close() }()
+	lib, err := s.ensurePrivateLibrary(ctx, Principal{UserID: "owner", Username: "member"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, id := range []string{zeroObjectID, "nas-reference"} {
+		if _, err := s.db.ExecContext(ctx, "INSERT INTO objects(id,size_bytes,media_type,created_at) VALUES(?,1,'video/mp4','')", id); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := s.db.ExecContext(ctx, "INSERT INTO assets(id,library_id,object_id,name,uploaded_by,imported_at) VALUES(?,?,?,'video.mp4','owner','')", id, lib.id, id); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := s.db.ExecContext(ctx, `
+			INSERT INTO videos VALUES('nas-reference',8,'{}');
+			INSERT INTO montage_objects(object_id,requested_at) VALUES('nas-reference','');
+			INSERT INTO montage_card_results(object_id,cards_identity) VALUES('nas-reference','cards');
+			INSERT INTO venus_nas_sources(object_id,entry_id) VALUES('nas-reference','file:1');
+			INSERT INTO montage_grants(id,owner_user_id,project_id,created_at) VALUES('grant','owner','project','');
+			INSERT INTO montage_grant_assets(grant_id,asset_id,added_at) VALUES('grant','nas-reference','')`); err != nil {
+		t.Fatal(err)
+	}
+	older := sqlitedb.Schema{Name: "the photo catalog", Steps: migrations[:27], WithoutDown: migrationsWithoutDown}
+	if err := sqlitedb.Migrate(ctx, s.db, older); err != nil {
+		t.Fatal(err)
+	}
+	var objects, assets, members int
+	if err := s.db.QueryRowContext(ctx, `SELECT (SELECT COUNT(*) FROM objects),(SELECT COUNT(*) FROM assets WHERE object_id=?),
+			(SELECT COUNT(*) FROM montage_grant_assets)`, zeroObjectID).Scan(&objects, &assets, &members); err != nil || objects != 1 || assets != 1 || members != 0 {
+		t.Fatalf("rollback: %d objects, %d album assets, %d grant members, %v", objects, assets, members, err)
+	}
+	if err := migrate(ctx, s.db); err != nil {
+		t.Fatal(err)
+	}
+}
