@@ -1,21 +1,26 @@
-import { ChevronsDown, ScanText } from "lucide-react";
-import { ReactNode, useCallback, useEffect, useEffectEvent, useMemo, useRef, useState } from "react";
+import { ChevronsDown, CircleAlert, RotateCcw, ScanText } from "lucide-react";
+import { ReactNode, useEffect, useEffectEvent, useLayoutEffect, useMemo, useRef, useState } from "react";
 
-import { type ErrorDomain, errorText } from "../api/errorMessages";
+import type { ErrorDomain } from "../api/errorMessages";
 import type { PhotoAsset, PhotoPage } from "./api";
-import { EmptyPlace, Loading } from "./Collections";
-import { type GridProps, gridInset, usePendingThumbnails, useTileRenderer } from "./grid";
+import { Empty, EmptyPlace, Loading } from "./Collections";
+import { type GridProps, gridInset, useTileRenderer, useVideoThumbnails } from "./grid";
 import { type Entry, flatEntries, type Split } from "./layout";
+import { applyThumbnailStates } from "./nearbyThumbnails";
 import { PhotoScroller, useContentWidth } from "./PhotoScroller";
 import styles from "./photos.module.css";
+import { useAssetPages } from "./useAssetPages";
 
 interface Props extends GridProps {
   // listKey names the list; a new key starts it over.
   listKey: string;
-  load: (cursor: string) => Promise<PhotoPage>;
+  load: (cursor: string, signal: AbortSignal) => Promise<PhotoPage>;
   onPage?: (page: PhotoPage, first: boolean) => void;
   onCount?: (photos: number | undefined) => void;
-  onError: (message: string) => void;
+  onError?: (message: string, initial: boolean) => void;
+  // A scope change or an authoritative loss of access retires selection and viewer.
+  onRetire?: () => void;
+  renderInitialError?: (message: string, retry: () => void) => ReactNode;
   errorDomain?: ErrorDomain;
   badge?: (asset: PhotoAsset) => ReactNode;
   empty: ReactNode;
@@ -29,65 +34,34 @@ interface Props extends GridProps {
 // AssetGrid shows a list without dates, such as an album, search results or
 // the trash, loading the next page as its end scrolls into view.
 export function AssetGrid(props: Props) {
-  const {
-    listKey,
-    load,
-    refreshKey,
-    hidden,
-    rowHeight,
-    onAssets,
-    onCount,
-    onPage,
-    onError,
-    errorDomain = "photos",
-  } = props;
+  const previous = useRef(props.listKey);
+  const retire = useEffectEvent(() => props.onRetire?.());
+  useLayoutEffect(() => {
+    if (previous.current === props.listKey) return;
+    previous.current = props.listKey;
+    retire();
+  }, [props.listKey]);
+
+  return <AssetGridList key={props.listKey} {...props} />;
+}
+
+function AssetGridList(props: Props) {
+  const { hidden, rowHeight, onAssets, onCount, splits, errorDomain = "photos" } = props;
   const scrollRef = useRef<HTMLDivElement>(null);
   const width = useContentWidth(scrollRef, gridInset);
-  const [assets, setAssets] = useState<PhotoAsset[]>();
-  const [next, setNext] = useState<string>();
-  const generation = useRef(0);
-  const busy = useRef(false);
-
-  const fetchPage = useCallback(
-    (cursor: string, current: number) => {
-      busy.current = true;
-      // A load that throws at once fails like one that rejects.
-      return new Promise<PhotoPage>((resolve) => resolve(load(cursor)))
-        .then((page) => {
-          if (current !== generation.current) return;
-          setAssets((value) => (cursor && value ? [...value, ...page.items] : page.items));
-          setNext(page.next);
-          onPage?.(page, !cursor);
-        })
-        .catch((caught: unknown) => {
-          if (current !== generation.current) return;
-          setAssets((value) => value ?? []);
-          setNext(undefined);
-          onError(errorText(caught, errorDomain));
-        })
-        .finally(() => {
-          if (current === generation.current) busy.current = false;
-        });
+  // Each accepted first page starts the nearby still-photo checks over.
+  const [thumbnailRevision, setThumbnailRevision] = useState(0);
+  const { assets, setAssets, complete, footer, refreshing, failure, retry, next, loadNext } = useAssetPages({
+    ...props,
+    errorDomain,
+    onPage: (page, first) => {
+      if (first) setThumbnailRevision((version) => version + 1);
+      props.onPage?.(page, first);
     },
-    [load, onPage, onError, errorDomain],
-  );
-
-  const keyRef = useRef(listKey);
-  const startOver = useEffectEvent(() => {
-    const fresh = keyRef.current !== listKey;
-    keyRef.current = listKey;
-    const current = ++generation.current;
-    if (fresh) {
-      setAssets(undefined);
-      setNext(undefined);
-    }
-    void fetchPage("", current);
   });
-  useEffect(() => startOver(), [listKey, refreshKey]);
 
   const shown = useMemo(() => assets?.filter((asset) => !hidden.has(asset.id)), [assets, hidden]);
-  usePendingThumbnails(shown, (ready) => setAssets((value) => value?.map((asset) => ready.get(asset.id) ?? asset)));
-  const { splits } = props;
+  useVideoThumbnails(shown, (ready) => setAssets((value) => value?.map((asset) => ready.get(asset.id) ?? asset)));
   // Hidden photos leave the groups before them smaller.
   const shownSplits = useMemo(
     () =>
@@ -99,22 +73,41 @@ export function AssetGrid(props: Props) {
         : undefined,
     [splits, assets, hidden],
   );
+  const end = complete ? props.end : undefined;
   const entries = useMemo(
-    () => flatEntries(shown ?? [], width, rowHeight, Boolean(next), props.end, shownSplits),
-    [shown, width, rowHeight, next, props.end, shownSplits],
+    () => flatEntries(shown ?? [], width, rowHeight, footer, end, shownSplits),
+    [shown, width, rowHeight, footer, end, shownSplits],
   );
   const reportAssets = useEffectEvent(onAssets);
   const reportCount = useEffectEvent((photos: number | undefined) => onCount?.(photos));
+  const total = complete ? shown?.length : undefined;
   useEffect(() => reportAssets(shown ?? []), [shown]);
-  useEffect(() => reportCount(shown && !next ? shown.length : undefined), [shown, next]);
+  useEffect(() => reportCount(total), [total]);
 
+  const retryButton = (label: string) =>
+    retry && (
+      <button type="button" className={styles.phButton} onClick={retry}>
+        <RotateCcw />
+        {label}
+      </button>
+    );
   const renderTile = useTileRenderer(props, props.badge);
   const renderEntry = (entry: Entry): ReactNode =>
     entry.kind === "more" ? (
-      <div className={styles.phMore}>
-        <span className={styles.phSpinner} />
-        正在载入更多
-      </div>
+      failure ? (
+        <div className={styles.phMore} data-no-marquee>
+          <span role="alert">
+            {failure.kind === "retry" && "没能载入更多照片。 "}
+            {failure.message}
+          </span>
+          {retryButton(failure.kind === "retry" ? "重试" : "重新载入")}
+        </div>
+      ) : (
+        <div className={styles.phMore} role="status">
+          <span className={styles.phSpinner} />
+          正在载入更多
+        </div>
+      )
     ) : entry.kind === "end" ? (
       <div className={styles.phEnd}>{entry.text}</div>
     ) : entry.kind === "divider" ? (
@@ -135,10 +128,27 @@ export function AssetGrid(props: Props) {
       inset={gridInset}
       renderTile={renderTile}
       renderEntry={renderEntry}
-      onRange={(inView) => {
-        if (next && !busy.current && inView.some((entry) => entry.kind === "more"))
-          void fetchPage(next, generation.current);
+      thumbnailRead={{
+        scope: JSON.stringify([props.listKey, props.refreshKey, thumbnailRevision]),
+        onSettled: (states) => setAssets((value) => value && applyThumbnailStates(value, states)),
       }}
+      onRange={(inView) => {
+        if (next && inView.some((entry) => entry.key === footer)) loadNext();
+      }}
+      notice={
+        refreshing || (assets !== undefined && failure && !failure.cursor) ? (
+          <div className={styles.phReadNotice} style={{ top: props.topInset + 8 }}>
+            {failure ? (
+              <>
+                <span role="alert">没能刷新照片。 {failure.message}</span>
+                {retryButton(failure.kind === "retry" ? "重试" : "重新载入")}
+              </>
+            ) : (
+              <span role="status">正在刷新照片</span>
+            )}
+          </div>
+        ) : undefined
+      }
       onZoom={props.onZoom}
       onMarquee={props.onMarquee}
       onMarqueeEnd={props.onGestureEnd}
@@ -146,9 +156,28 @@ export function AssetGrid(props: Props) {
       floatingLabel={Boolean(splits?.length)}
       handle={props.scroller}
     >
-      {assets === undefined
-        ? (props.loading ?? <Loading topInset={props.topInset} />)
-        : !shown?.length && <EmptyPlace topInset={props.topInset}>{props.empty}</EmptyPlace>}
+      {assets === undefined ? (
+        failure ? (
+          <EmptyPlace topInset={props.topInset}>
+            <div role="alert">
+              {retry && props.renderInitialError && failure.kind !== "unavailable" ? (
+                props.renderInitialError(failure.message, retry)
+              ) : (
+                <Empty
+                  icon={<CircleAlert />}
+                  title="没能载入照片"
+                  text={failure.message}
+                  action={retryButton(failure.kind === "retry" ? "重试" : "重新载入")}
+                />
+              )}
+            </div>
+          </EmptyPlace>
+        ) : (
+          (props.loading ?? <Loading topInset={props.topInset} />)
+        )
+      ) : (
+        complete && !shown?.length && <EmptyPlace topInset={props.topInset}>{props.empty}</EmptyPlace>
+      )}
     </PhotoScroller>
   );
 }

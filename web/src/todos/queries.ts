@@ -13,6 +13,7 @@ import {
   listTodoOwners,
   listTodoReminders,
   listTodos,
+  listTodosForEdit,
   type Todo,
   type TodoOwner,
   type TodoReminder,
@@ -153,6 +154,35 @@ export function changedTodo(account: string, todo: Todo): void {
 /** Reads the list again, as when someone else changed a to-do first. */
 export function readListAgain(account: string): Promise<void> {
   return todoClient.invalidateQueries({ queryKey: keys.list(account) });
+}
+
+// Conflict recovery must not join a read that left before the rejected
+// edit. Unlike the ordinary list policy, this check makes one attempt.
+export async function readTodoEditList(account: string, current: () => boolean): Promise<Todo[] | undefined> {
+  const queryKey = keys.list(account);
+  await todoClient.cancelQueries({ queryKey, exact: true });
+  if (!current()) return undefined;
+  return todoClient.fetchQuery({
+    queryKey,
+    queryFn: ({ signal }) => listTodosForEdit(signal),
+    staleTime: 0,
+    retry: false,
+    networkMode: "always",
+  });
+}
+
+// A refused/vanished item must not return from a previous list read. Keep
+// any list access error in place rather than turning it into a cached empty.
+export function forgetUnreadableTodos(account: string, id?: string) {
+  const queryKey = keys.list(account);
+  void todoClient.cancelQueries({ queryKey, exact: true });
+  const query = todoClient.getQueryCache().find<Todo[]>({ queryKey, exact: true });
+  if (query?.state.data) {
+    query.setState({
+      data: id === undefined ? undefined : query.state.data.filter((item) => item.id !== id),
+      dataUpdatedAt: id === undefined ? 0 : query.state.dataUpdatedAt,
+    });
+  }
 }
 
 /** Reads the account's to-dos and reminders again now, as when someone wakes the local console. */

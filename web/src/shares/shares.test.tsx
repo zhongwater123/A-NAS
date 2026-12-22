@@ -917,7 +917,9 @@ it("saves all top-level entries without requiring manual selection", async () =>
   );
   await user.click(await screen.findByRole("button", { name: /资料 等 2 项/ }));
   await user.click(await screen.findByRole("button", { name: "保存全部" }));
-  await user.click(await screen.findByRole("button", { name: "保存到此文件夹" }));
+  const save = await screen.findByRole("button", { name: "保存到此文件夹" });
+  await waitFor(() => expect(save).toBeEnabled());
+  await user.click(save);
   await waitFor(() => expect(saves.sent).toHaveLength(1));
   expect(saves.sent[0].entryIds).toEqual(["dir", "other"]);
 });
