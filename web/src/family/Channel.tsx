@@ -101,6 +101,21 @@ export function Channel({ baby, board: first = "timeline" }: { baby: FamilyBaby;
     else if (audio) setDraft({ kind: "recording", audio });
   };
   const carriesFiles = (event: React.DragEvent) => !draft && event.dataTransfer.types.includes("Files");
+  const next = nextDay(baby);
+  // A guardian edits the baby's profile from its portrait.
+  const portrait = (className: string) =>
+    family.overview.me.guardian ? (
+      <button
+        type="button"
+        className={styles.fcPortraitButton}
+        onClick={() => setEditing(true)}
+        aria-label="编辑宝宝资料"
+      >
+        <BabyAvatar baby={baby} className={className} />
+      </button>
+    ) : (
+      <BabyAvatar baby={baby} className={className} />
+    );
 
   // A paste goes to the window last pressed in, unless into a field.
   const inside = useRef(false);
@@ -175,6 +190,17 @@ export function Channel({ baby, board: first = "timeline" }: { baby: FamilyBaby;
       }}
     >
       <Tabs.Root value={board} onValueChange={(value) => setBoard(value as Board)} className={styles.fcMain}>
+        {/* A narrow window has no room for the side panel; who the baby is and how old stay above the boards. */}
+        <div className={styles.fcBrief}>
+          {portrait(styles.fcBriefFace)}
+          <div>
+            <h1>
+              {baby.name}
+              {baby.nickname && <small>{baby.nickname}</small>}
+            </h1>
+            <p>{[ageText(baby.age), next].filter(Boolean).join(" · ")}</p>
+          </div>
+        </div>
         <Tabs.List className={styles.fcTabs} aria-label="板块">
           {boards.map(({ id, label }) => (
             <Tabs.Trigger key={id} value={id} className={styles.fcTab}>
@@ -228,18 +254,7 @@ export function Channel({ baby, board: first = "timeline" }: { baby: FamilyBaby;
 
       <aside className={styles.fcSide} aria-label={`${baby.name}的资料`}>
         <div className={styles.fcProfile}>
-          {family.overview.me.guardian ? (
-            <button
-              type="button"
-              className={styles.fcPortraitButton}
-              onClick={() => setEditing(true)}
-              aria-label="编辑宝宝资料"
-            >
-              <BabyAvatar baby={baby} className={styles.fcPortrait} />
-            </button>
-          ) : (
-            <BabyAvatar baby={baby} className={styles.fcPortrait} />
-          )}
+          {portrait(styles.fcPortrait)}
           <h1>
             {baby.name}
             {baby.nickname && <small>{baby.nickname}</small>}
@@ -252,7 +267,12 @@ export function Channel({ baby, board: first = "timeline" }: { baby: FamilyBaby;
           </p>
           <p className={styles.fcBorn}>
             {longDate(baby.birthDate)}出生
-            <NextDay baby={baby} />
+            {next && (
+              <>
+                <br />
+                {next}
+              </>
+            )}
           </p>
         </div>
 
@@ -408,8 +428,8 @@ function DueRow({ dose, onRecord }: { dose: FamilyScheduledDose; onRecord: (draf
   );
 }
 
-// NextDay counts down to the next 满月, 百天 or birthday.
-function NextDay({ baby }: { baby: FamilyBaby }) {
+// nextDay counts down to the next 满月, 百天 or birthday.
+function nextDay(baby: FamilyBaby): string | undefined {
   const [year, month, day] = baby.birthDate.split("-").map(Number);
   const birth = new Date(year, month - 1, day);
   const addMonths = (months: number) => {
@@ -431,12 +451,7 @@ function NextDay({ baby }: { baby: FamilyBaby }) {
     // A number takes a space after the character before it: 距 2 岁生日, 距周岁.
     const named = /^\d/.test(title) ? ` ${title}` : title;
     const days = Math.round((date.getTime() - start) / 86_400_000);
-    if (days > 0)
-      return (
-        <>
-          <br />距{named}还有 {days} 天
-        </>
-      );
+    if (days > 0) return `距${named}还有 ${days} 天`;
   }
-  return null;
+  return undefined;
 }

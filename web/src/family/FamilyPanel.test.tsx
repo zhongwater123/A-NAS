@@ -933,6 +933,9 @@ describe("FamilyPanel", () => {
     render(<FamilyPanel userId="user:mom" onShowPhoto={vi.fn()} />);
     const side = await screen.findByRole("complementary", { name: "小米粒的资料" });
     expect(side.textContent).toContain(said);
+    // A window too narrow for the side panel says the same above the boards;
+    // jsdom has no container queries, so the line stays hidden here.
+    expect(screen.getByText(`7 个月 14 天 · ${said}`)).not.toBeVisible();
   });
 
   it("folds the vaccine ages already done in the booklet", async () => {
