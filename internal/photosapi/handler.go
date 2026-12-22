@@ -122,6 +122,7 @@ func (h *handler) routes() {
 	h.mux.HandleFunc("GET "+p+"/libraries/{libraryID}/timeline/months", h.timelineMonths)
 	h.mux.HandleFunc("GET "+p+"/libraries/{libraryID}/entries", h.entries)
 	h.mux.HandleFunc("POST "+p+"/libraries/{libraryID}/uploads", h.upload)
+	h.mux.HandleFunc("POST "+p+"/nas-videos", h.referenceNASVideo)
 	h.mux.HandleFunc("POST "+p+"/libraries/{libraryID}/asset-matches", h.matchAssets)
 	h.mux.HandleFunc("POST "+p+"/libraries/{libraryID}/live-photos", h.uploadLive)
 	h.mux.HandleFunc("POST "+p+"/libraries/{libraryID}/live-videos", h.uploadLiveVideo)

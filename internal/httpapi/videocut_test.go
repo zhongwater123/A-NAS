@@ -17,6 +17,7 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/zhongwater123/A-NAS/internal/accounts"
 	"github.com/zhongwater123/A-NAS/internal/ffmpegworker"
@@ -115,6 +116,7 @@ func TestVideoCutCenterKeepsToTheContract(t *testing.T) {
 		Reader: fake.NewHealthy(), DataSource: httpapi.DataSourceSimulated, Accounts: users,
 		// The headers VideoCut gets are those its socket would carry.
 		VideoCut: serviceproxy.Local(counted), PlanGrants: grants, Logger: logger,
+		Photos: localPhotos(t, photoService, sessions),
 	})
 	f := &activityFixture{t: t, handler: handler, client: &contractClient{t: t, handler: handler}}
 	owner := f.signIn("/api/v1/setup/admin", "owner", "correct horse battery staple", "", http.StatusCreated)
@@ -695,6 +697,7 @@ func TestVideoCutCenterKeepsToTheContract(t *testing.T) {
 		t.Fatalf("notices = %+v", notices)
 	}
 
+	checkNASVideo(t, photoService, ownerID, owner, bob)
 	// Switched off, the API is not there at all.
 	off := checkedProduct(t, httpapi.ProductDependencies{
 		Reader: fake.NewHealthy(), DataSource: httpapi.DataSourceSimulated, Accounts: users, Logger: logger,
@@ -709,6 +712,57 @@ func TestVideoCutCenterKeepsToTheContract(t *testing.T) {
 			t.Fatalf("switched off, %s: %d %s", path, recorder.Code, recorder.Body)
 		}
 	}
+}
+
+// A NAS draft can be reopened and submitted with just the project ID.
+// The file-service boundary is replaced here; the Catalog and grants are real.
+func checkNASVideo(t *testing.T, lib *photos.Service, ownerID string, owner, bob *contractClient) {
+	t.Helper()
+	path := filepath.Join(t.TempDir(), "test.mp4")
+	if err := os.WriteFile(path, []byte("\x00\x00\x00\x18ftypisom"+strings.Repeat("\x00", 988)), 0600); err != nil {
+		t.Fatal(err)
+	}
+	info, err := os.Stat(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	lib.SetNASOpener(func(_ context.Context, source photos.NASSource) (*os.File, error) {
+		if source.OwnerID != ownerID || source.EntryID != "entry:clip" || source.Name != "test.mp4" {
+			return nil, os.ErrPermission
+		}
+		return os.Open(path)
+	})
+	const endpoint = "/api/v1/photos/nas-videos"
+	metadata := `"name":"test.mp4","size":1000,"modifiedAt":"` + info.ModTime().UTC().Truncate(time.Millisecond).Format(time.RFC3339Nano) + `"`
+	body := `{"entryId":"entry:clip",` + metadata + `}`
+	owner.do(http.MethodPost, endpoint, `{"entryId":"../clip",`+metadata+`}`, nil, http.StatusBadRequest)
+	bob.do(http.MethodPost, endpoint, body, nil, http.StatusNotFound)
+	var ref struct {
+		AssetID  string  `json:"assetId"`
+		Duration float64 `json:"duration"`
+	}
+	decode(t, owner.do(http.MethodPost, endpoint, body, nil, http.StatusOK).Body, &ref)
+	if !domain.NASAssetID.MatchString(ref.AssetID) || ref.Duration != 8 {
+		t.Fatalf("NAS reference: %+v", ref)
+	}
+	const projects = "/api/v1/videocut/projects"
+	create := `{"requestKey":"nas-direct","files":[{` + metadata + `,"read":true,"nasAssetId":"` + ref.AssetID + `"}]}`
+	bob.do(http.MethodPost, projects, create, nil, http.StatusUnprocessableEntity)
+	var project domain.VenusProject
+	decode(t, owner.do(http.MethodPost, projects, create, nil, http.StatusCreated).Body, &project)
+	route := projects + "/" + project.ID
+	decode(t, owner.do(http.MethodGet, route, "", nil, http.StatusOK).Body, &project)
+	if project.State != domain.VenusPending || len(project.Files) != 1 || project.Files[0].NASAssetID != ref.AssetID || project.Files[0].Analysis != "none" {
+		t.Fatalf("NAS draft = %+v", project)
+	}
+	decode(t, owner.do(http.MethodPost, route+"/generate", `{"requestKey":"nas-submit"}`, nil, http.StatusOK).Body, &project)
+	if project.State != domain.VenusGenerating && project.State != domain.VenusQueued {
+		t.Fatalf("expected a job without upload, got %s", project.State)
+	}
+	if err := os.Remove(path); err != nil {
+		t.Fatal(err)
+	}
+	owner.do(http.MethodPost, endpoint, body, nil, http.StatusNotFound)
 }
 
 // finishVenus leaves a timeline of two shots with the given project state.

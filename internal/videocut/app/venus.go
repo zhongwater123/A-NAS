@@ -301,6 +301,9 @@ func venusFile(file db.VenusFileRow) domain.VenusFile {
 	}
 	if file.AssetID != "" {
 		out.Upload = venusUploadDone
+		if domain.NASAssetID.MatchString(file.AssetID) {
+			out.NASAssetID = file.AssetID
+		}
 	}
 	return out
 }
@@ -436,9 +439,15 @@ func (s *Store) changeVenusThen(ctx context.Context, owner, id string, reported 
 		return domain.VenusProject{}, err
 	}
 	defer unlock()
+	return s.changeVenusLocked(ctx, owner, id, reported, change, then)
+}
+
+// changeVenusLocked lets a caller authorize external resources while holding
+// the member lock but before taking a SQLite writer.
+func (s *Store) changeVenusLocked(ctx context.Context, owner, id string, reported bool, change, then func(*db.Tx, *venusProject) error) (domain.VenusProject, error) {
 	var answer domain.VenusProject
 	dropped := false
-	err = s.db.Update(ctx, func(tx *db.Tx) error {
+	err := s.db.Update(ctx, func(tx *db.Tx) error {
 		project, err := s.liveVenus(ctx, tx, owner, id)
 		if err != nil {
 			return err
@@ -519,6 +528,9 @@ func venusRequest(files []domain.VenusLocalFile, folder string) string {
 		_, _ = fmt.Fprintf(digest, "folder %q\n", folder)
 	}
 	for _, file := range files {
+		if file.NASAssetID != "" {
+			_, _ = fmt.Fprintf(digest, "nas %q\n", file.NASAssetID)
+		}
 		_, _ = fmt.Fprintf(digest, "%q %d %d\n", file.Name, file.Size, file.ModifiedAt.UnixNano())
 	}
 	return "create:" + hex.EncodeToString(digest.Sum(nil))
@@ -576,6 +588,12 @@ func (s *Store) CreateVenusProject(ctx context.Context, owner, requestKey string
 
 // CreateVenusProjectWithImport also associates browser events already kept for a draft.
 func (s *Store) CreateVenusProjectWithImport(ctx context.Context, owner, requestKey, importDraftID, folderName string, files []domain.VenusLocalFile) (domain.VenusProject, bool, error) {
+	return s.CreateVenusWithSources(ctx, owner, "", requestKey, importDraftID, folderName, files)
+}
+
+// CreateVenusWithSources grants selected NAS references with the current
+// session. Like a local draft it starts no analysis until GenerateVenus.
+func (s *Store) CreateVenusWithSources(ctx context.Context, owner, session, requestKey, importDraftID, folderName string, files []domain.VenusLocalFile) (domain.VenusProject, bool, error) {
 	if !printable(requestKey, MaxRequestKey) || importDraftID != "" && !venusImportDraftID.MatchString(importDraftID) {
 		return domain.VenusProject{}, false, domain.ErrInvalid
 	}
@@ -596,6 +614,20 @@ func (s *Store) CreateVenusProjectWithImport(ctx context.Context, owner, request
 	defer unlock()
 	var answer domain.VenusProject
 	created := false
+	projectID := newID("project")
+	var refs nasReferences
+	if hasNAS(files) {
+		made, err := requestMade(ctx, s.db, owner, requestKey, request)
+		if err != nil {
+			return domain.VenusProject{}, false, err
+		}
+		if made == "" {
+			refs, err = s.grantNAS(ctx, owner, session, projectID, files)
+			if err != nil {
+				return domain.VenusProject{}, false, err
+			}
+		}
+	}
 	err = s.db.Update(ctx, func(tx *db.Tx) error {
 		if made, err := requestMade(ctx, tx, owner, requestKey, request); err != nil {
 			return err
@@ -632,11 +664,11 @@ func (s *Store) CreateVenusProjectWithImport(ctx context.Context, owner, request
 		}
 		now := s.now()
 		project := &venusProject{
-			row:      db.VenusProjectRow{ID: newID("project"), Owner: owner, Name: domain.VenusName(strings.TrimSpace(folderName), names), State: string(domain.VenusImporting), Reported: now, Created: now, Updated: now},
+			row:      db.VenusProjectRow{ID: projectID, Owner: owner, Name: domain.VenusName(strings.TrimSpace(folderName), names), State: string(domain.VenusImporting), Reported: now, Created: now, Updated: now},
 			settings: s.newVenusSettings(),
 			files:    []db.VenusFileRow{},
 		}
-		if err := project.put(files); err != nil {
+		if err := project.putSources(files, refs, s.now()); err != nil {
 			return err
 		}
 		if err := s.keepVenus(ctx, tx, project); err != nil {
@@ -663,15 +695,46 @@ func (s *Store) CreateVenusProjectWithImport(ctx context.Context, owner, request
 // AddVenusFiles adds files to owner's project id, or what the browser read
 // of files already in it (继续选择, 添加素材 and each file as it is read).
 func (s *Store) AddVenusFiles(ctx context.Context, owner, id string, files []domain.VenusLocalFile) (domain.VenusProject, error) {
+	return s.AddVenusSources(ctx, owner, "", id, files)
+}
+
+// AddVenusSources extends the same grant, even when local videos were
+// selected first. No session or filesystem path enters the draft.
+func (s *Store) AddVenusSources(ctx context.Context, owner, session, id string, files []domain.VenusLocalFile) (domain.VenusProject, error) {
 	if err := checkVenusFiles(files); err != nil {
 		return domain.VenusProject{}, err
 	}
-	return s.changeVenus(ctx, owner, id, true, func(_ *db.Tx, project *venusProject) error {
+	if id == VenusSampleID {
+		return domain.VenusProject{}, domain.ErrSampleReadOnly
+	}
+	unlock, err := s.members.Lock(ctx, owner)
+	if err != nil {
+		return domain.VenusProject{}, err
+	}
+	defer unlock()
+	var refs nasReferences
+	if hasNAS(files) {
+		project, err := s.liveVenus(ctx, s.db, owner, id)
+		if err != nil {
+			return domain.VenusProject{}, err
+		}
+		if err := project.in(domain.VenusImporting, domain.VenusPending); err != nil {
+			return domain.VenusProject{}, err
+		}
+		if err := project.put(files); err != nil {
+			return domain.VenusProject{}, err
+		}
+		refs, err = s.grantNAS(ctx, owner, session, id, files)
+		if err != nil {
+			return domain.VenusProject{}, err
+		}
+	}
+	return s.changeVenusLocked(ctx, owner, id, true, func(_ *db.Tx, project *venusProject) error {
 		if err := project.in(domain.VenusImporting, domain.VenusPending); err != nil {
 			return err
 		}
-		return project.put(files)
-	})
+		return project.putSources(files, refs, s.now())
+	}, nil)
 }
 
 // put takes files into the list, all or none. A file already in it is told
@@ -698,10 +761,12 @@ func (p *venusProject) put(files []domain.VenusLocalFile) error {
 			p.files = append(p.files, db.VenusFileRow{ID: newID("file"), Name: local.Name, Size: local.Size,
 				ModifiedAt: local.ModifiedAt.UTC(), Selected: !local.ReadFailed, Analysis: venusAnalysisNone})
 			known = &p.files[len(p.files)-1]
+		} else if (known.AssetID != "" && local.NASAssetID != "" && known.AssetID != local.NASAssetID) || (domain.NASAssetID.MatchString(known.AssetID) && local.NASAssetID == "") {
+			return domain.ErrConflict
 		} else if known.Read && !read {
 			continue
 		}
-		if known.MissingOnResume && read {
+		if (known.MissingOnResume || (known.ReadFailed && local.NASAssetID != "")) && read {
 			known.MissingOnResume, known.Selected = false, !local.ReadFailed
 		}
 		known.Read, known.ReadFailed = read, local.ReadFailed
@@ -949,6 +1014,20 @@ func (s *Store) GenerateVenus(ctx context.Context, owner, id, requestKey string)
 	if err != nil {
 		return domain.VenusProject{}, err
 	}
+	// A draft may have been closed for days. Check selected NAS files again
+	// before accepting generation, including when all originals are remote.
+	if initial.state() == domain.VenusPending {
+		for _, f := range initial.files {
+			if f.Selected && domain.NASAssetID.MatchString(f.AssetID) {
+				if err := s.checkNAS(ctx, initial.row.GrantID, f.AssetID, f.ObjectID); err != nil {
+					if errors.Is(err, domain.ErrNotFound) {
+						err = domain.ErrAssetsRefused
+					}
+					return domain.VenusProject{}, err
+				}
+			}
+		}
+	}
 	var reanalysing []string
 	var restarted time.Time
 	if initial.state() == domain.VenusPending && initial.recovery != "" && initial.row.FailureStep == VenusStepAnalysis &&
@@ -1009,6 +1088,9 @@ func (s *Store) GenerateVenus(ctx context.Context, owner, id, requestKey string)
 			}
 			project.recovery = ""
 		}
+		if err := s.startNAS(ctx, tx, project); err != nil {
+			return err
+		}
 		// Uploading begins: what the estimate's upload speed counts from (G8).
 		if err := tx.SetVenusUploadStarted(ctx, id, s.now()); err != nil {
 			return err
@@ -1025,6 +1107,7 @@ func (s *Store) GenerateVenus(ctx context.Context, owner, id, requestKey string)
 	})
 	if err == nil {
 		s.wakeJobs()
+		s.wakeProxies()
 	}
 	return answer, err
 }
