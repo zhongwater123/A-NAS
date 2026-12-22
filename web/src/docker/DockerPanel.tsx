@@ -562,7 +562,11 @@ function useContainerSnapshot({ shown, canRead }: DockerReadWindow) {
     await client.cancelQueries({ queryKey: inventoryKey, exact: true });
     if (canRead()) await client.refetchQueries({ queryKey: inventoryKey, exact: true, type: "active" });
   }, [canRead, client]);
-  const failure = query.error;
+  // Reading again without a snapshot clears the query's error; the last one
+  // stays up until a read succeeds, so the error page does not flicker.
+  const [lastError, setLastError] = useState<Error | null>(null);
+  if (query.error && query.error !== lastError) setLastError(query.error);
+  const failure = query.error ?? (query.data ? null : lastError);
   const error = failure ? (failure instanceof APIError ? failure.code : "request_failed") : undefined;
   return { snapshot: query.data, error, refreshing: query.isFetching, refresh };
 }

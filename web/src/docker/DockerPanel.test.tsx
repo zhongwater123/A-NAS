@@ -1,9 +1,11 @@
+import { onlineManager } from "@tanstack/react-query";
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { setSession } from "../api/client";
 import type { ContainerSnapshotResponse } from "../api.generated";
+import { deferred } from "../test/deferred";
 import { session } from "../test/fixtures";
 import { app, appsHandlers } from "../test/handlers/apps";
 import { container, containerSnapshot, dockerActions, dockerHandlers } from "../test/handlers/docker";
@@ -456,6 +458,50 @@ describe("DockerPanel", () => {
     } finally {
       release();
       vi.useRealTimers();
+    }
+  });
+
+  it("keeps the error page, not the spinner, while a first read is tried again", async () => {
+    vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
+    const second = deferred();
+    let reads = 0;
+    server.use(
+      ...appsHandlers(() => []),
+      http.get("/api/v1/containers", async ({ response }) => {
+        reads += 1;
+        if (reads === 2) await second.promise;
+        if (reads > 2) return response(200).json(snapshot);
+        return response(503).json(apiError("containers_unavailable", "down"));
+      }),
+    );
+    try {
+      render(<DockerPanel />);
+      expect(await screen.findByText("无法连接 Docker 引擎")).toBeVisible();
+      await act(async () => vi.advanceTimersByTime(containerPollInterval));
+      await vi.waitFor(() => expect(reads).toBe(2));
+      // The query tells React of the new read on a timer.
+      await act(() => new Promise((resolve) => setTimeout(resolve, 20)));
+      expect(screen.getByText("无法连接 Docker 引擎")).toBeVisible();
+      expect(screen.queryByText(/正在连接 Docker/)).toBeNull();
+      await act(async () => second.resolve());
+      expect(screen.getByText("无法连接 Docker 引擎")).toBeVisible();
+      await act(async () => vi.advanceTimersByTime(containerPollInterval));
+      expect(await screen.findByRole("article", { name: "容器 watchtower" })).toBeVisible();
+      expect(screen.queryByText("无法连接 Docker 引擎")).toBeNull();
+    } finally {
+      second.resolve();
+      vi.useRealTimers();
+    }
+  });
+
+  it("reads containers while the browser says it is offline", async () => {
+    serve();
+    onlineManager.setOnline(false);
+    try {
+      render(<DockerPanel />);
+      expect(await screen.findByRole("article", { name: "容器 watchtower" })).toBeVisible();
+    } finally {
+      onlineManager.setOnline(true);
     }
   });
 

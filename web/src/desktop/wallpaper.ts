@@ -82,6 +82,8 @@ export function useWallpaperOwner(userId: string, sessionToken: string): Wallpap
       refetchOnReconnect: false,
       retry: false,
       gcTime: 0,
+      // The local console reaches the NAS even with its network down.
+      networkMode: "always",
     },
     client,
   );
@@ -144,7 +146,9 @@ export function useWallpaperOwner(userId: string, sessionToken: string): Wallpap
     },
     [client, owns, refreshOnOpen, scope, wallpaperKey],
   );
-  const wallpaper = query.data ?? (query.isError ? fallbackWallpaper : undefined);
+  // Reading again without data clears the query's error, not its count, so
+  // the default wallpaper stays until a read succeeds.
+  const wallpaper = query.data ?? (query.errorUpdateCount > 0 ? fallbackWallpaper : undefined);
   const busy = inFlight?.epoch === scope.epoch;
   const style = busy ? inFlight.optimisticStyle : undefined;
   return useMemo(

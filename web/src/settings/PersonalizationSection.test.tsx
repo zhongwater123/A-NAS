@@ -1,3 +1,4 @@
+import { onlineManager } from "@tanstack/react-query";
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { HttpResponse } from "msw";
@@ -252,6 +253,35 @@ describe("Settings → 个性化", () => {
     } finally {
       obsolete.resolve();
       Object.defineProperty(document, "hidden", hiddenDescriptor);
+    }
+  });
+
+  it("keeps the default wallpaper while a failed first read is tried again, offline too", async () => {
+    serve();
+    const second = deferred();
+    let reads = 0;
+    server.use(
+      http.get("/api/v1/wallpaper", async ({ response }) => {
+        if (++reads === 1) return HttpResponse.error();
+        await second.promise;
+        return response(200).json({ style: "fit" });
+      }),
+    );
+    onlineManager.setOnline(false);
+    try {
+      render(<Panel settings={false} />);
+      await waitFor(() => expect(desktop().style.backgroundImage).toMatch(/a-nas-wallpaper/));
+      expect(reads).toBe(1);
+      fireEvent(document, new Event("visibilitychange"));
+      await waitFor(() => expect(reads).toBe(2));
+      // The query tells React of the new read on a timer.
+      await act(() => new Promise((resolve) => setTimeout(resolve, 20)));
+      expect(desktop().style.backgroundImage).toMatch(/a-nas-wallpaper/);
+      await act(async () => second.resolve());
+      await waitFor(() => expect(desktop().style.backgroundSize).toBe("contain"));
+    } finally {
+      second.resolve();
+      onlineManager.setOnline(true);
     }
   });
 
