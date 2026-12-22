@@ -346,6 +346,111 @@ describe("FamilyPanel", () => {
     await waitFor(() => expect(handled).toHaveBeenCalledExactlyOnceWith(vaccines));
   });
 
+  it("keeps what is typed on the boards while notices open other boards and channels", async () => {
+    const first = familyBaby({ nickname: "" });
+    const second = familyBaby({ id: "baby_2", name: "二宝", nickname: "" });
+    server.use(
+      ...familyHandlers({ overview: familyOverview({ babies: [first, second] }), records: [familyRecord()] }),
+      http.get("/api/v1/family/babies/{babyId}/wall", ({ response }) => response(200).json({ items: [] })),
+    );
+    const props = { userId: "user:mom", onShowPhoto: vi.fn() };
+    const panel = render(<FamilyPanel {...props} />);
+    await userEvent.type(await screen.findByRole("textbox", { name: "写日志" }), "今天去了公园");
+    await userEvent.click(await screen.findByRole("button", { name: "留言" }));
+    await userEvent.type(screen.getByRole("textbox", { name: "留言" }), "笑得真");
+
+    // A join request, whose notice opens 家人.
+    panel.rerender(<FamilyPanel {...props} intent={{ board: "family" }} />);
+    await waitFor(() => expect(screen.getByRole("tab", { name: "家人" }).getAttribute("aria-selected")).toBe("true"));
+    const letter = await screen.findByRole("textbox", { name: "留言" });
+    expect(letter).toHaveValue("");
+    await userEvent.type(letter, "等你长大");
+    // A vaccine that came due, of the other baby, whose boards have texts of their own.
+    panel.rerender(<FamilyPanel {...props} intent={{ babyId: second.id, board: "vaccines" }} />);
+    expect(await screen.findByRole("complementary", { name: "二宝的资料" })).toBeVisible();
+    await userEvent.click(screen.getByRole("tab", { name: "时间线" }));
+    expect(await screen.findByRole("textbox", { name: "写日志" })).toHaveValue("");
+
+    await userEvent.click(screen.getByRole("button", { name: first.name }));
+    expect(await screen.findByRole("textbox", { name: "写日志" })).toHaveValue("今天去了公园");
+    expect(await screen.findByRole("textbox", { name: "留言" })).toHaveValue("笑得真");
+    await userEvent.click(screen.getByRole("tab", { name: "家人" }));
+    expect(await screen.findByRole("textbox", { name: "留言" })).toHaveValue("等你长大");
+  });
+
+  it("does not bring back what was sent once its board was left", async () => {
+    server.use(
+      ...familyHandlers({ overview: familyOverview({ babies: [familyBaby()] }) }),
+      http.get("/api/v1/family/babies/{babyId}/wall", ({ response }) => response(200).json({ items: [] })),
+    );
+    const props = { userId: "user:mom", onShowPhoto: vi.fn() };
+    render(<FamilyPanel {...props} />);
+    const answers: Array<() => void> = [];
+    const held = () => new Promise<void>((answer) => answers.push(answer));
+    server.use(
+      http.post("/api/v1/family/babies/{babyId}/records", async ({ response }) => {
+        await held();
+        return response(201).json(familyRecord({ id: "rec_late" }));
+      }),
+      http.post("/api/v1/family/babies/{babyId}/wall", async ({ response }) => {
+        await held();
+        return response(201).json({
+          id: "note_late",
+          text: "等你长大",
+          authorId: "user:mom",
+          authorName: "mom",
+          createdAt: "2026-10-29T10:00:00Z",
+        });
+      }),
+    );
+    await userEvent.type(await screen.findByRole("textbox", { name: "写日志" }), "今天去了公园");
+    await userEvent.keyboard("{Control>}{Enter}{/Control}");
+    await waitFor(() => expect(answers).toHaveLength(1));
+    await userEvent.click(screen.getByRole("tab", { name: "家人" }));
+    await userEvent.type(await screen.findByRole("textbox", { name: "留言" }), "等你长大");
+    await userEvent.click(screen.getByRole("button", { name: "留言" }));
+    await waitFor(() => expect(answers).toHaveLength(2));
+    await userEvent.click(screen.getByRole("tab", { name: "时间线" }));
+    const line = await screen.findByRole("textbox", { name: "写日志" });
+    expect(line).toHaveValue("今天去了公园");
+    for (const answer of answers) answer();
+    await waitFor(() => expect(line).toHaveValue(""));
+    await userEvent.click(screen.getByRole("tab", { name: "家人" }));
+    await waitFor(() => expect(screen.getByRole("textbox", { name: "留言" })).toHaveValue(""));
+  });
+
+  it("keeps the vaccine plan being changed when a notice opens another board or channel", async () => {
+    let planned: string[] | undefined;
+    const second = familyBaby({ id: "baby_2", name: "二宝", nickname: "" });
+    server.use(
+      ...familyHandlers({ overview: familyOverview({ babies: [familyBaby(), second] }) }),
+      http.get("/api/v1/family/babies/{babyId}/wall", ({ response }) => response(200).json({ items: [] })),
+      http.put("/api/v1/family/babies/{babyId}/vaccine-plan", async ({ request, response }) => {
+        planned = (await request.json()).codes;
+        return response(200).json(emptySchedule);
+      }),
+    );
+    const props = { userId: "user:mom", onShowPhoto: vi.fn() };
+    const panel = render(<FamilyPanel {...props} intent={{ board: "vaccines" }} />);
+    await userEvent.click(await screen.findByRole("button", { name: "自费疫苗" }));
+    const plan = await screen.findByRole("dialog", { name: "自费疫苗计划" });
+    const [choice] = within(plan).getAllByRole("checkbox");
+    await userEvent.click(choice);
+
+    panel.rerender(<FamilyPanel {...props} intent={{ board: "family" }} />);
+    await waitFor(() =>
+      expect(screen.getByRole("tab", { name: "家人", hidden: true }).getAttribute("aria-selected")).toBe("true"),
+    );
+    panel.rerender(<FamilyPanel {...props} intent={{ babyId: second.id }} />);
+    await act(() => new Promise((settle) => setTimeout(settle, 50)));
+    expect(screen.getByRole("dialog", { name: "自费疫苗计划" })).toBe(plan);
+    expect(choice).toBeChecked();
+    await userEvent.click(within(plan).getByRole("button", { name: "保存" }));
+    await waitFor(() => expect(planned).toHaveLength(1));
+    expect(await screen.findByRole("complementary", { name: "二宝的资料" })).toBeVisible();
+    expect(screen.queryByRole("dialog")).toBeNull();
+  });
+
   it("falls back to a remaining channel when the one asked for was just deleted", async () => {
     const gone = familyBaby({ nickname: "" });
     const kept = familyBaby({ id: "baby_2", name: "二宝", nickname: "" });

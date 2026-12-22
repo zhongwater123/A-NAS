@@ -4,6 +4,7 @@ import { useRef, useState } from "react";
 
 import { addRecord, type FamilyBaby, type FamilyRecord, familyError, requestKey } from "./api";
 import { useFamily } from "./context";
+import { useDraft } from "./drafts";
 import styles from "./family.module.css";
 import { today } from "./format";
 import { MemberFace } from "./parts";
@@ -24,11 +25,12 @@ export function QuickJournal({
 }) {
   const family = useFamily();
   const me = family.overview.members.find((member) => member.accountId === family.userId);
-  const [text, setText] = useState("");
-  const [open, setOpen] = useState(false);
-  const [busy, setBusy] = useState(false);
   // One key per entry, made once rather than on every render.
-  const [key, setKey] = useState(requestKey);
+  const [entry, setEntry] = useDraft(`journal/${baby.id}`, () => ({ text: "", key: requestKey() }));
+  const { text } = entry;
+  const setText = (value: string) => setEntry((current) => ({ ...current, text: value }));
+  const [open, setOpen] = useState(() => Boolean(text));
+  const [busy, setBusy] = useState(false);
   const field = useRef<HTMLTextAreaElement>(null);
 
   const close = () => {
@@ -37,8 +39,7 @@ export function QuickJournal({
   };
   // begin empties the line for the next entry.
   const begin = () => {
-    setKey(requestKey());
-    setText("");
+    setEntry(() => ({ text: "", key: requestKey() }));
     close();
   };
   const save = async () => {
@@ -50,9 +51,12 @@ export function QuickJournal({
         kind: "journal",
         text: value,
         occurredOn: today(),
-        requestKey: key,
+        requestKey: entry.key,
       });
-      begin();
+      // The board may have been left and come back to meanwhile, and the line
+      // written on: that is another entry.
+      setEntry((current) => ({ text: current === entry ? "" : current.text, key: requestKey() }));
+      close();
       onAdded(record);
     } catch (caught) {
       family.toast({ text: familyError(caught), tone: "error" });

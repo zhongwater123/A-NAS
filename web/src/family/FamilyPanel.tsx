@@ -20,6 +20,7 @@ import {
 import { BabyAvatar, BabyDialog } from "./BabyDialog";
 import { type Board, Channel, type ChannelRequest } from "./Channel";
 import { FamilyContext } from "./context";
+import { Drafts } from "./drafts";
 import styles from "./family.module.css";
 import { useFamilyWindow } from "./queries";
 
@@ -61,8 +62,9 @@ export function FamilyPanel({ userId, onShowPhoto, intent, onIntentHandled }: Pr
   const [restoring, setRestoring] = useState(false);
   // The last request to show a channel, with the board it asked for.
   const [asked, setAsked] = useState<{ babyId: string } & ChannelRequest>();
-  // A record being written, or the baby's profile being edited, in the channel shown.
+  // Whether a dialog of the channel shown holds something not saved.
   const [writing, setWriting] = useState(false);
+  const [drafts] = useState(() => new Drafts());
   const root = useRef<HTMLDivElement>(null);
   const { prompt, confirm, dialog } = useDialogs();
   const { toast, element: toasts } = useToasts();
@@ -82,9 +84,9 @@ export function FamilyPanel({ userId, onShowPhoto, intent, onIntentHandled }: Pr
   const context = useMemo(
     () =>
       overview && catalog
-        ? { userId, overview, catalog, reload, toast, prompt, confirm, container: root, onShowPhoto }
+        ? { userId, overview, catalog, reload, toast, prompt, confirm, container: root, onShowPhoto, drafts }
         : undefined,
-    [userId, overview, catalog, reload, toast, prompt, confirm, onShowPhoto],
+    [userId, overview, catalog, reload, toast, prompt, confirm, onShowPhoto, drafts],
   );
 
   // A channel asked for from another window shows once the family is read
@@ -92,8 +94,8 @@ export function FamilyPanel({ userId, onShowPhoto, intent, onIntentHandled }: Pr
   // the one opening the window; if it left too early to name the channel, the
   // family is read once more. An intent replaced before then is left to its
   // successor, and one the window could not open for waits for 重试. One for
-  // another baby also waits while something is being written here, as leaving
-  // this channel would throw it away.
+  // another baby also waits while something is being written in a dialog here,
+  // as leaving this channel would throw it away.
   const intentHandled = useEffectEvent((handled: FamilyIntent) => onIntentHandled?.(handled));
   const shownBaby = useEffectEvent(() => selected);
   const held = writing && intent?.babyId !== undefined && intent.babyId !== selected;

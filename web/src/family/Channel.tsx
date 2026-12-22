@@ -24,7 +24,7 @@ import { Members } from "./Members";
 import { Milestones } from "./Milestones";
 import { MemberFace } from "./parts";
 import { Timeline } from "./Timeline";
-import { Vaccines } from "./Vaccines";
+import { PlanDialog, Vaccines } from "./Vaccines";
 
 export type Board = "timeline" | "album" | "growth" | "vaccines" | "milestones" | "family";
 
@@ -72,7 +72,8 @@ const backlogDays = 60;
 // or a recording dropped anywhere on it, or pasted, start a record. It opens
 // on the timeline unless asked for another board. A request made while it is
 // open changes the board and reads the records again, as photos may have
-// joined them, and leaves a record being written where it is.
+// joined them. What is being written stays: the dialogs belong to the channel,
+// not to a board, and the window keeps the text typed on a board (drafts.ts).
 export function Channel({
   baby,
   request,
@@ -80,13 +81,15 @@ export function Channel({
 }: {
   baby: FamilyBaby;
   request?: ChannelRequest;
-  /** Says whether a record is being written or the profile edited, which leaving the channel would lose. */
+  /** Says whether a record, the profile or the vaccine plan is being edited, which leaving the channel would lose. */
   onWriting: (writing: boolean) => void;
 }) {
   const family = useFamily();
   const [board, setBoard] = useState<Board>(request?.board ?? "timeline");
   const [draft, setDraft] = useState<Draft>();
   const [editing, setEditing] = useState(false);
+  // The vaccine plan as it was when its dialog opened.
+  const [planning, setPlanning] = useState<string[]>();
   // Every change to the channel bumps the version, so each board reads again.
   const [version, setVersion] = useState(0);
   const [answered, setAnswered] = useState(request);
@@ -95,7 +98,7 @@ export function Channel({
     setBoard(request.board ?? "timeline");
     setVersion((value) => value + 1);
   }
-  const writing = Boolean(draft) || editing;
+  const writing = Boolean(draft) || editing || planning !== undefined;
   useEffect(() => {
     if (!writing) return;
     onWriting(true);
@@ -270,7 +273,7 @@ export function Channel({
             />
           </Tabs.Content>
           <Tabs.Content value="vaccines" className={styles.fcBoard}>
-            <Vaccines baby={baby} schedule={schedule} fresh={fresh} onPlanned={setSchedule} onRecord={setDraft} />
+            <Vaccines schedule={schedule} fresh={fresh} onPlan={setPlanning} onRecord={setDraft} />
           </Tabs.Content>
           <Tabs.Content value="milestones" className={styles.fcBoard}>
             <Milestones baby={baby} version={version} onAdd={setDraft} />
@@ -382,6 +385,9 @@ export function Channel({
       </DropdownMenu.Root>
 
       {draft && <Composer baby={baby} draft={draft} onClose={() => setDraft(undefined)} onSaved={saved} />}
+      {planning && (
+        <PlanDialog baby={baby} plan={planning} onClose={() => setPlanning(undefined)} onPlanned={setSchedule} />
+      )}
       {editing && (
         <BabyDialog
           baby={baby}
