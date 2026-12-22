@@ -27,7 +27,9 @@ const automaticVolumeKey = ["files", "automatic-volume"] as const;
 
 // useFileListing follows the open space and folder: the spaces there are,
 // the folder's entries and the data volume, each read again as it changes.
-export function useFileListing(keepReceiptTarget = false) {
+export function useFileListing(keepReceiptTarget = false, windowShown = true) {
+  const automaticShown = useRef(windowShown);
+  const visibilityChanged = useRef<(shown: boolean) => void>(undefined);
   const [spaces, setSpaces] = useState<Space[]>([]);
   const [spaceID, setSpaceID] = useState("");
   const [volume, setVolume] = useState<Volume>();
@@ -88,6 +90,7 @@ export function useFileListing(keepReceiptTarget = false) {
         reads.retired ||
         volumeReads.current !== reads ||
         !reads.automaticDue ||
+        !automaticShown.current ||
         client.getQueryState(automaticVolumeKey)?.fetchStatus === "fetching"
       )
         return;
@@ -123,6 +126,9 @@ export function useFileListing(keepReceiptTarget = false) {
     },
     [client],
   );
+  useLayoutEffect(() => {
+    automaticShown.current = windowShown;
+  }, [windowShown]);
   useLayoutEffect(() => {
     if (capacityScope.current.spaceID === spaceID) return;
     const scope = { spaceID };
@@ -283,7 +289,7 @@ export function useFileListing(keepReceiptTarget = false) {
       refreshAutomaticVolume(reads);
     }
     function flush() {
-      if (retired || !due || client.getQueryState(queryKey)?.fetchStatus !== "idle") return;
+      if (retired || !automaticShown.current || !due || client.getQueryState(queryKey)?.fetchStatus !== "idle") return;
       due = false;
       refreshDirtyVolume();
       void client.refetchQueries({ queryKey, exact: true }, { cancelRefetch: false });
@@ -298,6 +304,12 @@ export function useFileListing(keepReceiptTarget = false) {
       const reads = volumeReads.current;
       if (reads) reads.dirty = true;
       if (due) return;
+      if (!automaticShown.current) {
+        clearTimers();
+        due = true;
+        setPendingNotice(queryKey);
+        return;
+      }
       // Only the upload/restore notification policy is coalesced here.
       // Query supplies request status and owns every actual read.
       if (deadline === undefined) {
@@ -320,10 +332,19 @@ export function useFileListing(keepReceiptTarget = false) {
       if (due) queueMicrotask(flush);
       else if (deadline === undefined) setPendingNotice((current) => (current === queryKey ? undefined : current));
     });
+    function visibility(shown: boolean) {
+      if (shown) flush();
+      else if (deadline !== undefined) {
+        clearTimers();
+        due = true;
+      }
+    }
+    visibilityChanged.current = visibility;
     const stopUploads = transferStore.onUploaded((target) => arrived(target.spaceId));
     const stopRestores = onRestored(arrived);
     return () => {
       retired = true;
+      if (visibilityChanged.current === visibility) visibilityChanged.current = undefined;
       stopSettled();
       stopUploads();
       stopRestores();
@@ -334,6 +355,12 @@ export function useFileListing(keepReceiptTarget = false) {
         reads.deferred = setTimeout(() => refreshDirtyVolume(reads), refreshDelay);
     };
   }, [client, queryKey, refreshAutomaticVolume, spaceID]);
+  useLayoutEffect(() => {
+    visibilityChanged.current?.(windowShown);
+    // A previously retired folder can still owe a shared capacity read.
+    const reads = volumeReads.current;
+    if (windowShown && reads) refreshAutomaticVolume(reads);
+  }, [refreshAutomaticVolume, windowShown]);
   return {
     spaces,
     spaceID,

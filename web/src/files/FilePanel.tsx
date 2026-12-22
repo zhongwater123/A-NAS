@@ -168,6 +168,8 @@ export function FilePanel({
     const owner = people.byId(space.ownerUserId);
     return owner ? displayName(owner) : space.name;
   };
+  const managerRef = useRef<HTMLDivElement>(null);
+  const windowShown = useWindowShown(managerRef);
   const [receiptTarget, setReceiptTarget] = useState(false);
   const {
     spaces,
@@ -191,7 +193,7 @@ export function FilePanel({
     reload,
     refreshVolume,
     listingFresh,
-  } = useFileListing(receiptTarget);
+  } = useFileListing(receiptTarget, windowShown);
   // Nothing is written into a receipt target before its listing is read.
   // An automatic refresh of a listing already read does not hold it back.
   const unverified = receiptTarget && (loading || Boolean(listingError || spaceError || receiptSpaceMissing));
@@ -256,9 +258,7 @@ export function FilePanel({
     setSelectedItemID("");
     setSelectedItemIDs([]);
   }
-  const managerRef = useRef<HTMLDivElement>(null);
   const listRef = useRef<HTMLDivElement>(null);
-  const windowShown = useWindowShown(managerRef);
   const dragDepth = useRef(0);
   const panes = usePaneWidths(managerRef, windowShown);
   const { order, save: saveOrder, storageError, scope: orderScope } = useFileOrder(userID, spaceID, parentID);
