@@ -313,11 +313,14 @@ export function BackupCenter({
       if (!owns()) return {};
       const snapshotReadKey = snapshotsKey(userId, id);
       const scheduleReadKey = scheduleKey(userId, id);
-      const publish = (key: typeof snapshotReadKey | typeof scheduleReadKey, patch: SpaceData) => {
-        if (owns()) {
-          client.setQueryData<DetailState>(key, (known) =>
-            known && known.round > round ? known : { ...known, ...patch, round },
-          );
+      const publish = (
+        key: typeof snapshotReadKey | typeof scheduleReadKey,
+        patch: SpaceData,
+        accepted?: () => void,
+      ) => {
+        if (owns() && (client.getQueryData<DetailState>(key)?.round ?? 0) <= round) {
+          client.setQueryData<DetailState>(key, (known) => ({ ...known, ...patch, round }));
+          accepted?.();
         }
         return patch;
       };
@@ -339,10 +342,9 @@ export function BackupCenter({
               queryFn: ({ signal: detail }) => readInTime((child) => listSnapshots(id, child), detail, spaceReadLimit),
             })
             .then(
-              (items) => {
-                settleSnapshots(id, items);
-                return publish(snapshotReadKey, snapshotRead(items));
-              },
+              // A superseded list must not settle an operation on a snapshot
+              // that the newer visible list still contains.
+              (items) => publish(snapshotReadKey, snapshotRead(items), () => settleSnapshots(id, items)),
               (error: unknown) => publish(snapshotReadKey, snapshotFailure(error)),
             ),
           client
