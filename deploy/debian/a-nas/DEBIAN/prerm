@@ -12,7 +12,11 @@
 # each time: root's planner or a member's planning instance that connects to it
 # starts the service again (its Service=), which would then run on after the
 # rollback, or write videocut.db while the next release's preinst copies it.
-# It starts again with the VideoCut service (its Wants=). Removing the product
+# It starts again with the VideoCut service (its Wants=). Root's planner stops
+# first on an upgrade too: a release before VideoCut has no unit for it, so it
+# would run on as root after a rollback; the next release's postinst restarts
+# it. Members' planning instances are the next release's to stop, as every
+# release's postinst does. Removing the product
 # also stops the planner, VNAS's gateway, which holds the cloud model's key,
 # and every member's assistant: first what starts other units (the timer, the
 # path and the waker), last the assistants, which the services before them
@@ -46,6 +50,7 @@ if [[ -d /run/systemd/system ]]; then
       systemctl stop 'anas-assistant*' || true
       ;;
     upgrade)
+      systemctl stop anas-videocut-planner.service || true
       systemctl stop anas-videocut-assistant.socket || true
       systemctl stop anas-videocut.service anas-photos-grants.socket anas-videocut-compute.socket anas-videocut-compute.service \
         anas-workspace.service || true

@@ -3284,7 +3284,7 @@ check "no workspace process runs on the previous release" fails pgrep -u a-nas-w
 check "nor the photo service's grant socket, which stopped before its unit went" \
   test "$(systemctl show -p LoadState --value anas-photos-grants.socket):$(systemctl show -p ActiveState --value anas-photos-grants.socket)" = \
   not-found:inactive
-for unit in anas-videocut-compute.socket anas-videocut-compute.service anas-videocut-assistant.socket; do
+for unit in anas-videocut-compute.socket anas-videocut-compute.service anas-videocut-assistant.socket anas-videocut-planner.service; do
   check "rollback removed and stopped $unit" \
     test "$(systemctl show -p LoadState --value "$unit"):$(systemctl show -p ActiveState --value "$unit")" = not-found:inactive
 done

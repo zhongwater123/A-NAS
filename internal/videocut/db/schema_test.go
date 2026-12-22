@@ -203,19 +203,7 @@ func TestVideosGivenBeforeTheProxiesWaitForThem(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = d.Close() })
-	// The step that makes the table, found by what it does, so steps added
-	// after it do not move it.
-	step := slices.IndexFunc(schema.Steps, func(s sqlitedb.Step) bool {
-		return strings.Contains(s.Up, "CREATE TABLE venus_proxies")
-	})
-	if step < 0 {
-		t.Fatal("no step makes venus_proxies")
-	}
-	before := schema
-	before.Steps = schema.Steps[:step]
-	if err := sqlitedb.Migrate(ctx, d.SQLForTests(), before); err != nil {
-		t.Fatalf("going back: %v", err)
-	}
+	goBackBefore(t, d, "CREATE TABLE venus_proxies")
 	at := time.Date(2026, 12, 7, 9, 0, 0, 0, time.UTC)
 	when := sqlitedb.FormatTime(at)
 	// Seed with the columns available before the proxy migration.
@@ -260,5 +248,53 @@ func TestVideosGivenBeforeTheProxiesWaitForThem(t *testing.T) {
 	}
 	if ok, err := d.SetVenusProxy(ctx, "p", "asset:1", ProxyReady, ""); err != nil || ok {
 		t.Fatalf("set after deleting %v %v", ok, err)
+	}
+}
+
+// The step that records the projects VideoCut made counts every project it
+// keeps already, Venus's too: reconciling revokes their stray grants as
+// before, and none of a project the montage center made.
+func TestTheProjectsKeptBeforeAreVideoCutsOwn(t *testing.T) {
+	ctx := t.Context()
+	d, err := Open(ctx, t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = d.Close() })
+	goBackBefore(t, d, "CREATE TABLE own_projects")
+	when := sqlitedb.FormatTime(time.Date(2026, 12, 22, 9, 0, 0, 0, time.UTC))
+	for _, statement := range []string{
+		`INSERT INTO projects(id, owner_user_id, name, state, created_at, updated_at)
+			VALUES('project:cut', 'user:alice', '海边', 'ready', '` + when + `', '` + when + `')`,
+		`INSERT INTO venus_projects(id, owner_user_id, name, state, settings_json, reported_at, created_at, updated_at)
+			VALUES('project:venus', 'user:bob', '旅行', 'uploading', '{}', '` + when + `', '` + when + `', '` + when + `')`,
+	} {
+		if _, err := d.SQLForTests().ExecContext(ctx, statement); err != nil {
+			t.Fatalf("%s: %v", statement, err)
+		}
+	}
+	if err := sqlitedb.Migrate(ctx, d.SQLForTests(), schema); err != nil {
+		t.Fatalf("going forward: %v", err)
+	}
+	for owner, want := range map[string]string{"user:alice": "project:cut", "user:bob": "project:venus"} {
+		own, err := d.OwnProjects(ctx, owner)
+		if err != nil || len(own) != 1 || !own[want] {
+			t.Fatalf("projects of %s VideoCut made = %v, %v", owner, own, err)
+		}
+	}
+}
+
+// goBackBefore takes d back to before the step whose Up contains what. The
+// step is found by what it does, so steps added after it do not move it.
+func goBackBefore(t *testing.T, d *DB, what string) {
+	t.Helper()
+	step := slices.IndexFunc(schema.Steps, func(s sqlitedb.Step) bool { return strings.Contains(s.Up, what) })
+	if step < 0 {
+		t.Fatalf("no step does %q", what)
+	}
+	before := schema
+	before.Steps = schema.Steps[:step]
+	if err := sqlitedb.Migrate(t.Context(), d.SQLForTests(), before); err != nil {
+		t.Fatalf("going back: %v", err)
 	}
 }
