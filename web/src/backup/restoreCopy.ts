@@ -2,14 +2,14 @@ import { client } from "../api/client";
 import type { FileEntry } from "../api.generated";
 import { validateFileEntry } from "../file-entry.validators.generated";
 import { announceRestored } from "../files/changes";
-import { receipt, reported } from "./api";
+import { gateRefusals, receipt, reported } from "./api";
 
 export class RestoreUnconfirmed extends Error {}
 
 // Precisely the errors the file service reports. Generic status codes (for
 // example from a proxy) do not tell whether the restore reached that service.
 const reportedErrors = {
-  403: ["forbidden", "not_allowed_for_vnas"],
+  403: ["forbidden"],
   404: ["not_found"],
   409: ["name_conflict", "source_changed"],
   422: ["name_too_long", "name_not_portable", "validation_failed"],
@@ -49,7 +49,7 @@ export async function restoreCopy(
         data.kind === target.kind,
     );
   } catch (caught) {
-    if (reported(caught, reportedErrors)) throw caught;
+    if (reported(caught, gateRefusals) || reported(caught, reportedErrors)) throw caught;
     throw new RestoreUnconfirmed();
   }
   announceRestored(restored.spaceId);

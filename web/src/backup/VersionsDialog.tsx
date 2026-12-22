@@ -1,7 +1,6 @@
 import { CopyPlus, Download, History, RotateCcw } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 
-import { APIError } from "../api/client";
 import type { FileEntry, Space } from "../api.generated";
 import { listEntries } from "../files/api";
 import { formatBytes } from "../lib/bytes";
@@ -10,6 +9,7 @@ import { Dialog, EmptyState, EntryIcon, Notice, Spinner } from "../ui/workspace"
 import workspaceStyles from "../ui/workspace.module.css";
 import {
   canRetryBackupRead,
+  gateRefusals,
   listVersions,
   messageOf,
   reported,
@@ -17,19 +17,13 @@ import {
   type SnapshotMatch,
   type SnapshotVersion,
   snapshotDownloadURL,
+  statedReason,
 } from "./api";
 import styles from "./backup.module.css";
 import { formatDateTime, formatDay, restoredName, snapshotTitle } from "./format";
 import { RestoreDialog, type RestoreRequest } from "./RestoreDialog";
 
 const versionTime = (version: SnapshotVersion) => formatDateTime(version.modifiedAt ?? version.createdAt);
-
-const refusedBeforeRestore = {
-  400: ["invalid_request"],
-  401: ["authentication_required"],
-  403: ["csrf_failed", "password_change_required", "not_allowed_for_vnas"],
-  413: ["request_too_large"],
-};
 
 const movedFile = "原位置已没有原来的文件，或它的位置已变化。请关闭后从文件管理重新打开历史版本。";
 
@@ -42,15 +36,6 @@ function sameFileLocation(left: FileEntry, right: FileEntry) {
     (left.parentId ?? "") === (right.parentId ?? "") &&
     left.name === right.name
   );
-}
-
-function restoreFailureHint(caught: unknown) {
-  if (!(caught instanceof APIError)) return "";
-  // A conflict can also arrive after the current file was moved to the bin.
-  if (caught.status === 409 && caught.code === "name_conflict") return messageOf(caught);
-  if (caught.status === 404 && caught.code === "not_found") return "快照或文件已不存在";
-  if (caught.status === 403 && caught.code === "forbidden") return messageOf(caught);
-  return "";
 }
 
 interface VersionsDialogProps {
@@ -243,15 +228,17 @@ function FileVersions({ file, space, folders, onClose }: VersionsDialogProps) {
         setError(`无法刷新原文件的历史版本：${messageOf(caught)}`);
       }
     } catch (caught) {
-      if (reported(caught, refusedBeforeRestore)) {
+      if (reported(caught, gateRefusals)) {
         keepConfirmation = true;
         setReplaceError(messageOf(caught));
       } else {
         // A list read can show the current file, never settle a lost receipt.
+        // Even a stated reason, such as a name conflict, can arrive after the
+        // current file was moved to the bin.
         // Discard the old confirmation before offering only a read.
         setReplacing(undefined);
         setNotice(undefined);
-        setUnconfirmed({ entry: target, path, hint: restoreFailureHint(caught) });
+        setUnconfirmed({ entry: target, path, hint: statedReason(caught) });
         clearHistory();
       }
     } finally {

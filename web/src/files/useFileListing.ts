@@ -66,7 +66,12 @@ export function useFileListing(keepReceiptTarget = false) {
   // Apply discovery to the latest location, including requests from other
   // windows that arrived while the space list was in flight.
   const [previousSpaces, setPreviousSpaces] = useState(spaces);
-  if (previousSpaces !== spaces) {
+  // Leaving a receipt check also ends its hold on a space that is not there;
+  // while the list is still being read, its answer decides.
+  const [heldTarget, setHeldTarget] = useState(keepReceiptTarget);
+  const released = heldTarget && !keepReceiptTarget && !discoveringSpaces && !spaceError;
+  if (heldTarget !== keepReceiptTarget) setHeldTarget(keepReceiptTarget);
+  if (previousSpaces !== spaces || released) {
     setPreviousSpaces(spaces);
     if (!keepReceiptTarget && !spaces.some((space) => space.id === spaceID)) {
       setSpaceID(spaces[0]?.id ?? "");

@@ -897,3 +897,27 @@ it("uses one new-folder policy before and after a receipt target listing is conf
   await waitFor(() => expect(requests).toEqual([{ parentId, name: "已核对" }]));
   await waitFor(() => expect(form).not.toBeInTheDocument());
 });
+
+it("returns to an existing space when the person leaves a receipt target whose space is gone", async () => {
+  const gone = {
+    spaceId: "space:gone",
+    spaceKind: "shared" as const,
+    receiptTarget: true as const,
+    folders: [{ id: "folder:receipt", name: "归档" }],
+  };
+  const reads: string[] = [];
+  serve({ spaces: [space], entries: [file] });
+  server.use(
+    http.get("/api/v1/spaces/{spaceId}/entries", ({ params, response }) => {
+      reads.push(params.spaceId);
+      return response(200).json({ items: [file] });
+    }),
+  );
+  const user = userEvent.setup();
+  render(fileWindow(gone));
+  await screen.findByRole("alert");
+  await user.click(screen.getByRole("button", { name: "核对目标空间" }));
+  expect(await screen.findByRole("row", { name: /A.bin/ })).toBeVisible();
+  expect(reads).toEqual([space.id]);
+  expect(screen.queryByRole("alert")).toBeNull();
+});

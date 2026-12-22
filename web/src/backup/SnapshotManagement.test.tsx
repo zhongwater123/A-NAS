@@ -456,4 +456,74 @@ describe("snapshot management receipts", () => {
     expect(await screen.findByText(/已删除快照/)).toBeVisible();
     expect(writes).toBe(2);
   });
+
+  it("brings the overview up to date with the list read after a deletion", async () => {
+    serve({ snapshots: [nightly, familyShot] });
+    let deleted = false;
+    server.use(
+      http.delete("/api/v1/snapshots/{snapshotId}", ({ response }) => {
+        deleted = true;
+        return response(204).empty();
+      }),
+      http.get("/api/v1/spaces/{spaceId}/snapshots", ({ params, response }) => {
+        if (deleted && params.spaceId === personal.id) return response(200).json({ items: [] });
+      }),
+    );
+    const { user } = await open();
+    const nav = within(screen.getByRole("navigation", { name: "备份中心导航" }));
+    await user.click(nav.getByRole("button", { name: "概览" }));
+    expect(await within(screen.getByRole("region", { name: "保护状态" })).findByText("共 2 份快照")).toBeVisible();
+    await user.click(nav.getByRole("button", { name: "快照" }));
+    await user.click(
+      within(await screen.findByRole("region", { name: "快照 " + nightly.name })).getByRole("button", { name: "删除" }),
+    );
+    await user.click(
+      within(await screen.findByRole("dialog", { name: "删除这份快照？" })).getByRole("button", { name: "删除快照" }),
+    );
+    await waitFor(() => expect(screen.queryByRole("region", { name: "快照 " + nightly.name })).toBeNull());
+    await user.click(nav.getByRole("button", { name: "概览" }));
+    expect(await within(screen.getByRole("region", { name: "保护状态" })).findByText("共 1 份快照")).toBeVisible();
+  });
+
+  it("drops the unread-list notice once any later list shows the deletion", async () => {
+    serve();
+    let deleted = false;
+    let reads = 0;
+    server.use(
+      http.delete("/api/v1/snapshots/{snapshotId}", ({ response }) => {
+        deleted = true;
+        return response(204).empty();
+      }),
+      http.get("/api/v1/spaces/{spaceId}/snapshots", ({ params, response }) => {
+        if (!deleted || params.spaceId !== personal.id) return;
+        reads++;
+        if (reads === 1) return HttpResponse.json(apiError("unavailable"), { status: 503 });
+        return response(200).json({ items: [manual] });
+      }),
+    );
+    const { user, browser } = await open();
+    await user.click(browser.getByRole("button", { name: "删除" }));
+    await user.click(
+      within(await screen.findByRole("dialog", { name: "删除这份快照？" })).getByRole("button", { name: "删除快照" }),
+    );
+    expect(await screen.findByRole("button", { name: "核对快照列表" })).toBeVisible();
+    await user.click(screen.getByRole("button", { name: "刷新快照" }));
+    await waitFor(() => expect(screen.queryByRole("button", { name: "核对快照列表" })).toBeNull());
+    expect(reads).toBe(2);
+  });
+
+  it("says why the service failed an operation it cannot confirm", async () => {
+    serve();
+    server.use(
+      http.delete("/api/v1/snapshots/{snapshotId}", () =>
+        HttpResponse.json(apiError("volume_unavailable"), { status: 423 }),
+      ),
+    );
+    const { user, browser } = await open();
+    await user.click(browser.getByRole("button", { name: "删除" }));
+    await user.click(
+      within(await screen.findByRole("dialog", { name: "删除这份快照？" })).getByRole("button", { name: "删除快照" }),
+    );
+    expect(await screen.findByText(/无法确认.*操作结果。数据卷当前不可用/)).toBeVisible();
+  });
 });

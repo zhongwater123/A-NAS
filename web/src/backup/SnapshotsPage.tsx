@@ -180,7 +180,7 @@ export function SnapshotsPage() {
         .map((item) => (
           <Notice tone="warning" key={item.id}>
             {item.status === "unknown"
-              ? `无法确认“${item.name}”的操作结果。`
+              ? `无法确认“${item.name}”的操作结果。${item.reason ? `${item.reason}。` : ""}`
               : `“${item.name}”的操作已确认，快照列表尚未确认更新。`}{" "}
             <button type="button" disabled={item.checking} onClick={() => void snapshotManagement.verify(item)}>
               核对快照列表

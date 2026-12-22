@@ -303,3 +303,34 @@ it("keeps the previously established error view for a settled snapshot 503", asy
     clock.restore();
   }
 });
+
+it("lets the create dialog go when checking the list gets no answer", async () => {
+  vi.useFakeTimers({ shouldAdvanceTime: true });
+  serveReads();
+  let created = false;
+  server.use(
+    http.post("/api/v1/spaces/{spaceId}/snapshots", ({ response }) => {
+      created = true;
+      return response.untyped(Response.json(apiError("insufficient_storage"), { status: 507 }));
+    }),
+    http.get("/api/v1/spaces/{spaceId}/snapshots", () => (created ? new Promise<never>(() => {}) : undefined)),
+  );
+  try {
+    const { go } = openBackup();
+    await screen.findByRole("navigation", { name: "备份中心导航" });
+    go("快照");
+    const open = await screen.findByRole("button", { name: "创建快照" });
+    await vi.waitFor(() => expect(open).toBeEnabled());
+    fireEvent.click(open);
+    const dialog = within(await screen.findByRole("dialog", { name: "创建快照" }));
+    fireEvent.click(dialog.getByRole("button", { name: "创建快照" }));
+    expect(await dialog.findByText(/创建结果未确认。数据卷剩余空间不足。/)).toBeVisible();
+    fireEvent.click(dialog.getByRole("button", { name: "核对快照" }));
+    expect(dialog.getByRole("button", { name: "稍后核对" })).toBeDisabled();
+    await act(() => vi.advanceTimersByTimeAsync(30_000));
+    expect(dialog.getByText("未能读取快照列表，请稍后再核对。")).toBeVisible();
+    expect(dialog.getByRole("button", { name: "稍后核对" })).toBeEnabled();
+  } finally {
+    vi.useRealTimers();
+  }
+});

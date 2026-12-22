@@ -8,7 +8,7 @@ import { foldersOnly, usePickerEntries } from "../files/usePickerEntries";
 import { spaceLabel } from "../lib/spaces";
 import { Dialog, EntryIcon, Spinner } from "../ui/workspace";
 import workspaceStyles from "../ui/workspace.module.css";
-import { messageOf } from "./api";
+import { gateRefusals, messageOf, reported } from "./api";
 import styles from "./backup.module.css";
 import { formatDateTime, restoredName } from "./format";
 import { RestoreUnconfirmed, restoreCopy } from "./restoreCopy";
@@ -200,7 +200,7 @@ export function RestoreDialog({
       // A recursive restore can report errors from a child after creating
       // the new folder. Only a denied write gate or an invalid new name
       // (which the child keeps instead of choosing) is known to be refused.
-      const partial = entry.kind === "directory" && code !== "not_allowed_for_vnas" && code !== "name_not_portable";
+      const partial = entry.kind === "directory" && !reported(caught, gateRefusals) && code !== "name_not_portable";
       if (caught instanceof RestoreUnconfirmed || partial) {
         phase.current = "settled";
         const review =

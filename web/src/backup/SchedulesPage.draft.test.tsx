@@ -267,3 +267,28 @@ it.each([
     stop();
   }
 });
+
+it.each([
+  { code: "volume_unavailable", status: 423, notice: /无法确认保存结果，草稿仍在。数据卷当前不可用/ },
+  { code: "not_allowed_for_vnas", status: 403, notice: undefined },
+])("words a save that ends in $code", async ({ code, status, notice }) => {
+  const { user, editHour, stop } = await setup(true);
+  server.use(
+    http.put("/api/v1/spaces/{spaceId}/snapshot-schedule", ({ response }) =>
+      response.untyped(Response.json({ error: { code, message: code } }, { status })),
+    ),
+  );
+  try {
+    editHour("04");
+    await user.click(button("保存"));
+    if (notice) expect(await card().findByText(notice)).toBeVisible();
+    else {
+      // Refused before the request reached the schedule: the draft can be saved again.
+      expect(await screen.findByRole("alert")).toBeVisible();
+      expect(button("保存")).toBeEnabled();
+      expect(card().queryByText(/无法确认保存结果/)).toBeNull();
+    }
+  } finally {
+    stop();
+  }
+});

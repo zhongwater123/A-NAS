@@ -24,6 +24,7 @@ import { Dialog, Notice, Spinner, type Toast, useToasts } from "../ui/workspace"
 import workspaceStyles from "../ui/workspace.module.css";
 import {
   createSnapshot,
+  gateRefusals,
   getSchedule,
   isVolumeOffline,
   listSnapshots,
@@ -31,6 +32,7 @@ import {
   reported,
   type Snapshot,
   type SnapshotSchedule,
+  statedReason,
 } from "./api";
 import styles from "./backup.module.css";
 import { ExternalPage } from "./ExternalPage";
@@ -77,7 +79,8 @@ const scheduleKey = (user: string, space: string) => [...spaceKey(user, space), 
 const pairKey = (user: string, space: string) => [...spaceKey(user, space), "pair"] as const;
 const pollKey = (user: string, space: string) => [...spaceKey(user, space), "poll"] as const;
 type DetailState = SpaceData & { round: number };
-type PairState = DetailState & { settled: boolean; scheduleSavedAt?: number };
+// The rounds of a later read or save of one half, which an older pair keeps.
+type PairState = DetailState & { settled: boolean; snapshotsReadAt?: number; scheduleSavedAt?: number };
 
 function snapshotRead(snapshots: Snapshot[]): SpaceData {
   return { snapshots, error: undefined, offline: false, snapshotsTimedOut: false };
@@ -292,6 +295,47 @@ export function BackupCenter({
     return () => controller.abort();
   }, [spaceAttempt]);
 
+  // A receipt check reads only the strict snapshot list of one space, without
+  // waiting for the schedule. The Overview takes the new list into the pair it
+  // already has; alone, the list does not complete a first pair.
+  const readManagedSnapshot = useCallback(
+    async (id: string) => {
+      const element = root.current;
+      const hidden = () => !element || !appWindowShown(element);
+      if (!shown || !element || hidden()) return;
+      const signedIn = watchSession();
+      const round = ++readRound.current;
+      const key = snapshotsKey(userId, id);
+      const owns = () => signedIn() && !hidden() && (client.getQueryData<DetailState>(key)?.round ?? 0) <= round;
+      try {
+        const snapshots = await client.fetchQuery({
+          queryKey: [...key, round],
+          queryFn: ({ signal }) => readSpaceInTime(signal, (child) => listSnapshots(id, child, true)),
+          retry: false,
+          gcTime: 0,
+        });
+        if (!owns()) return;
+        const patch = snapshotRead(snapshots);
+        client.setQueryData<DetailState>(key, (known) => ({ ...known, ...patch, round }));
+        client.setQueryData<PairState>(pairKey(userId, id), (known) => ({
+          round: 0,
+          settled: false,
+          ...known,
+          ...patch,
+          snapshotsReadAt: round,
+        }));
+        return snapshots;
+      } catch (error) {
+        if (owns()) {
+          client.setQueryData<DetailState>(key, (known) => ({ ...known, ...snapshotFailure(error), round }));
+        }
+      }
+    },
+    [client, shown, userId],
+  );
+  const snapshotManagement = useSnapshotManagement(userId, readManagedSnapshot, toast);
+  const settleSnapshots = snapshotManagement.settle;
+
   const loadPair = useCallback(
     async (id: string, round: number, signal: AbortSignal): Promise<SpaceData> => {
       const signedIn = watchSession();
@@ -330,7 +374,10 @@ export function BackupCenter({
               gcTime: 0,
             })
             .then(
-              (items) => publish(snapshotReadKey, snapshotRead(items)),
+              (items) => {
+                settleSnapshots(id, items);
+                return publish(snapshotReadKey, snapshotRead(items));
+              },
               (error: unknown) => publish(snapshotReadKey, snapshotFailure(error)),
             ),
           client
@@ -348,48 +395,21 @@ export function BackupCenter({
         if (!owns()) return {};
         const paired = client.setQueryData<PairState>(pairKey(userId, id), (known) => {
           if (known && known.round > round) return known;
-          const keepSaved = (known?.scheduleSavedAt ?? 0) > round;
-          return { ...known, ...snapshots, ...(keepSaved ? {} : schedule), round, settled: true };
+          return {
+            ...known,
+            ...((known?.snapshotsReadAt ?? 0) > round ? {} : snapshots),
+            ...((known?.scheduleSavedAt ?? 0) > round ? {} : schedule),
+            round,
+            settled: true,
+          };
         });
         return paired ?? {};
       } finally {
         signal.removeEventListener("abort", cancel);
       }
     },
-    [client, userId],
+    [client, settleSnapshots, userId],
   );
-
-  // A receipt check reads only the strict snapshot list of one space. It
-  // proves the snapshot detail, not the paired Overview, and does not wait
-  // for the schedule.
-  const readManagedSnapshot = useCallback(
-    async (id: string) => {
-      const element = root.current;
-      const hidden = () => !element || !appWindowShown(element);
-      if (!shown || !element || hidden()) return;
-      const signedIn = watchSession();
-      const round = ++readRound.current;
-      const key = snapshotsKey(userId, id);
-      const owns = () => signedIn() && !hidden() && (client.getQueryData<DetailState>(key)?.round ?? 0) <= round;
-      try {
-        const snapshots = await client.fetchQuery({
-          queryKey: [...key, round],
-          queryFn: ({ signal }) => readSpaceInTime(signal, (child) => listSnapshots(id, child, true)),
-          retry: false,
-          gcTime: 0,
-        });
-        if (!owns()) return;
-        client.setQueryData<DetailState>(key, (known) => ({ ...known, ...snapshotRead(snapshots), round }));
-        return snapshots;
-      } catch (error) {
-        if (owns()) {
-          client.setQueryData<DetailState>(key, (known) => ({ ...known, ...snapshotFailure(error), round }));
-        }
-      }
-    },
-    [client, shown, userId],
-  );
-  const snapshotManagement = useSnapshotManagement(userId, readManagedSnapshot, toast);
 
   useEffect(() => {
     client.mount();
@@ -831,12 +851,10 @@ function SidebarStatus({ spaces, data }: { spaces: Space[]; data: Record<string,
 // Only the existing create endpoint's explicit refusals are safe to correct
 // directly; an unrecognizable error is not proof the snapshot was not taken.
 const snapshotCreateRefusals = {
-  400: ["invalid_request"],
-  401: ["authentication_required"],
-  403: ["csrf_failed", "forbidden", "not_allowed_for_vnas", "password_change_required"],
+  ...gateRefusals,
+  403: [...gateRefusals[403], "forbidden"],
   404: ["not_found"],
   409: ["name_conflict"],
-  413: ["request_too_large"],
   422: ["validation_failed"],
   423: ["volume_unavailable"],
 };
@@ -878,6 +896,7 @@ function CreateSnapshotDialog({
     if (doc.activeElement === doc.body || doc.activeElement === nameInput.current) button.focus();
   }, [busy, checkingName]);
   const [error, setError] = useState("");
+  const [reason, setReason] = useState("");
   const [listed, setListed] = useState<boolean>();
   const active = useRef<AbortController | null>(null);
   const inFlight = useRef(false);
@@ -933,6 +952,7 @@ function CreateSnapshotDialog({
         setError(messageOf(caught).replace("目标位置已有同名项目", "这个空间已有同名快照"));
       } else {
         setCreatingAnother(false);
+        setReason(statedReason(caught));
         onUnconfirmed(chosen);
       }
     } finally {
@@ -946,7 +966,7 @@ function CreateSnapshotDialog({
     if (!operation) return;
     setListed(undefined);
     try {
-      const items = await listSnapshots(space.id, operation.signal, true);
+      const items = await readSpaceInTime(operation.signal, (child) => listSnapshots(space.id, child, true));
       if (!operation.isCurrent()) return;
       setListed(items.some((item) => item.name === checkingName));
     } catch {
@@ -1038,7 +1058,9 @@ function CreateSnapshotDialog({
         </label>
         {checkingName && (
           <div className={workspaceStyles.bkInlineError} role="alert">
-            <span>“{checkingName}”的创建结果未确认。这一步不会重发。</span>
+            <span>
+              “{checkingName}”的创建结果未确认。{reason && `${reason}。`}这一步不会重发。
+            </span>
           </div>
         )}
         {listed !== undefined && (

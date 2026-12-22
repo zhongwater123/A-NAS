@@ -1,5 +1,5 @@
 import { APIError, call, client, normalizeAPIError } from "../api/client";
-import { errorText } from "../api/errorMessages";
+import { errorCodeText, errorText } from "../api/errorMessages";
 import type { Snapshot, SnapshotEntry, SnapshotSchedule, SnapshotScheduleSettings } from "../api.generated";
 import { validateSnapshot } from "../backup.validators.generated";
 import { validateFileEntry } from "../file-entry.validators.generated";
@@ -54,6 +54,15 @@ export function receipt<Data>(
 // a refusal the service is known to answer before it writes anything.
 export const reported = (error: unknown, table: Readonly<Record<number, readonly string[]>>) =>
   error instanceof APIError && Boolean(table[error.status]?.includes(error.code));
+
+// Every write can be refused with these before its handler runs, so nothing
+// was written.
+export const gateRefusals = {
+  400: ["invalid_request"],
+  401: ["authentication_required"],
+  403: ["csrf_failed", "password_change_required", "not_allowed_for_vnas"],
+  413: ["request_too_large"],
+};
 
 // A receipt check reads the list strictly: every row must be a complete
 // snapshot with an ID. The poll only needs the rows to belong to the space.
@@ -151,9 +160,9 @@ export const saveSchedule = (spaceId: string, settings: ScheduleSettings) =>
   );
 export const scheduleSaveUnconfirmed = (error: unknown) => {
   const { status } = normalizeAPIError(error);
-  // The update validates the request before writing (422). Its final read
+  // Past the gate, the update validates the request before writing (422). Its final read
   // can answer 403 after the write if access was withdrawn.
-  return status !== 422;
+  return status !== 422 && !reported(error, gateRefusals);
 };
 export const searchSnapshots = (spaceId: string, query: string, signal?: AbortSignal) =>
   call(
@@ -167,6 +176,12 @@ export const searchSnapshots = (spaceId: string, query: string, signal?: AbortSi
 export function messageOf(error: unknown): string {
   return errorText(error, "backup");
 }
+
+// statedReason words why a write failed when the service said so. A dropped
+// connection, an unreadable reply or an internal error states no reason.
+const unstated = ["network_error", "malformed_response", "request_failed", "internal_error"];
+export const statedReason = (error: unknown) =>
+  (error instanceof APIError && !unstated.includes(error.code) && errorCodeText(error.code, "backup")) || "";
 
 export const isVolumeOffline = (error: unknown) => error instanceof APIError && error.code === "volume_unavailable";
 

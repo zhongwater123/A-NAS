@@ -2,7 +2,7 @@ import { useCallback, useLayoutEffect, useMemo, useRef, useState } from "react";
 
 import { APIError } from "../api/client";
 import type { Toast } from "../ui/workspace";
-import { deleteSnapshot, keepSnapshot, messageOf, type Snapshot } from "./api";
+import { deleteSnapshot, keepSnapshot, messageOf, type Snapshot, statedReason } from "./api";
 
 type Action = "keep" | "delete";
 type Target = Pick<Snapshot, "spaceId" | "id" | "name">;
@@ -10,9 +10,18 @@ type Pending = Target & {
   action: Action;
   status: "writing" | "confirmed" | "unknown";
   checking?: boolean;
+  // Why the service said an operation of unknown result failed.
+  reason?: string;
 };
 
 const none: Pending[] = [];
+
+// A list shows a deletion by leaving the snapshot out, and a kept snapshot
+// as manual; one that is gone has nothing left to keep.
+function reflects({ action, id }: Pending, snapshots: Snapshot[]) {
+  const snapshot = snapshots.find((item) => item.id === id);
+  return !snapshot || (action === "keep" && snapshot.origin === "manual");
+}
 
 const keyOf = ({ spaceId, id }: Target) => JSON.stringify([spaceId, id]);
 
@@ -56,7 +65,7 @@ export function useSnapshotManagement(
         // The strict list read rejects wrong-scope rows; no list is no proof of absence.
         if (!snapshots) return;
         const snapshot = snapshots.find((item) => item.id === target.id);
-        const reflected = operation.action === "delete" ? !snapshot : !snapshot || snapshot.origin === "manual";
+        const reflected = reflects(operation, snapshots);
         // A list can show current state, but never substitute for the original receipt.
         if (reflected || operation.status === "unknown") {
           operations.current.delete(key);
@@ -99,7 +108,7 @@ export function useSnapshotManagement(
           toast(messageOf(error), "error");
           return false;
         }
-        operations.current.set(key, { ...operation, status: "unknown" });
+        operations.current.set(key, { ...operation, status: "unknown", reason: statedReason(error) });
         publish();
         return true;
       }
@@ -113,6 +122,21 @@ export function useSnapshotManagement(
     [publish, toast, verify],
   );
 
+  // Any later list that shows a confirmed operation settles it.
+  const settle = useCallback(
+    (spaceId: string, snapshots: Snapshot[]) => {
+      let settled = false;
+      for (const [key, operation] of operations.current) {
+        if (operation.spaceId !== spaceId || operation.status !== "confirmed" || !reflects(operation, snapshots))
+          continue;
+        operations.current.delete(key);
+        settled = true;
+      }
+      if (settled) publish();
+    },
+    [publish],
+  );
+
   const pending = visible?.userId === userId ? visible.pending : none;
-  return useMemo(() => ({ pending, run, verify }), [pending, run, verify]);
+  return useMemo(() => ({ pending, run, settle, verify }), [pending, run, settle, verify]);
 }

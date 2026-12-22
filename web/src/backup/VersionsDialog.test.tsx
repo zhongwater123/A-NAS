@@ -394,6 +394,7 @@ describe("VersionsDialog", () => {
     ["a lost connection", () => HttpResponse.error(), ""],
     ["a server error", () => HttpResponse.json(apiError("internal_error"), { status: 500 }), ""],
     ["a name conflict", () => HttpResponse.json(apiError("name_conflict"), { status: 409 }), "目标位置已有同名项目"],
+    ["a full disk", () => HttpResponse.json(apiError("insufficient_storage"), { status: 507 }), "数据卷剩余空间不足"],
     ["an incomplete receipt", () => HttpResponse.json({ id: "file:saved" }, { status: 201 }), ""],
     [
       "an invalid receipt timestamp",
