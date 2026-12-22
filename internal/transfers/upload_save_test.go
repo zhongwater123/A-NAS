@@ -66,6 +66,14 @@ func (f *fixture) wantFinished(t *testing.T, id string) Transfer {
 	return got
 }
 
+func (f *fixture) restart(t *testing.T) {
+	t.Helper()
+	if err := f.service.Close(); err != nil {
+		t.Fatal(err)
+	}
+	f.open(t)
+}
+
 func (f *fixture) wantContent(t *testing.T, name, want string) {
 	t.Helper()
 	if body, err := os.ReadFile(filepath.Join(f.root, name)); err != nil || string(body) != want {
@@ -224,6 +232,61 @@ func TestARenameWhoseAnswerWasLostIsFoundAgain(t *testing.T) {
 	}
 }
 
+// While nobody knows whether a file got its name, nothing may tell the browser
+// to send it again: not a restart, a day without an answer, or a later attempt
+// that finds neither the temporary nor the file, because it was moved away.
+func TestAnUploadThatMayBeSavedIsNeverSentAgain(t *testing.T) {
+	for _, test := range []struct {
+		name  string
+		lost  bool
+		event func(f *fixture, t *testing.T)
+		code  string
+	}{
+		{"restart", true, (*fixture).restart, "upload_result_unknown"},
+		{"restart, never renamed", false, (*fixture).restart, "service_restarted"},
+		{"a day", true, func(f *fixture, _ *testing.T) {
+			f.advance(abandonedAfter + time.Minute)
+			f.service.endAbandoned(f.ctx)
+			f.service.flushUploadReceipts(f.ctx, uploadReceiptTimeout)
+		}, "upload_result_unknown"},
+		{"moved away", true, func(f *fixture, t *testing.T) {
+			if err := os.Rename(filepath.Join(f.root, "movie.mkv"), filepath.Join(t.TempDir(), "movie.mkv")); err != nil {
+				t.Fatal(err)
+			}
+			f.signIn()
+			f.advance(saveRetryAfter)
+			f.service.saveReceived(f.ctx)
+			f.service.saves.Wait()
+		}, "upload_result_unknown"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			f, fsys := newSavingFixture(t)
+			fsys.rename = func(_ context.Context, _, _ string, rename func() error) error {
+				if !test.lost {
+					return files.ErrVolumeUnavailable
+				}
+				if err := rename(); err != nil {
+					return err
+				}
+				return errors.New("the file broker went away")
+			}
+			item := f.receive(t, "movie.mkv", "every byte")
+			if _, err := f.service.FinishUpload(f.ctx, f.alice, item.ID); err == nil {
+				t.Fatal("FinishUpload() reported the file saved")
+			}
+			// Another browser may record a pause meanwhile.
+			f.service.flush(f.ctx)
+			if _, err := f.service.Pause(f.ctx, f.alice, item.ID); err != nil {
+				t.Fatal(err)
+			}
+			test.event(f, t)
+			if got := f.state(t, f.alice, item.ID); got.State != StateFailed || got.Error == nil || got.Error.Code != test.code {
+				t.Fatalf("transfer = %#v, want failed with %s", got, test.code)
+			}
+		})
+	}
+}
+
 // An original that a replacing upload moved to the recycle bin still counts
 // as replaced when the rename after it only succeeds later.
 func TestARetriedReplacementRemembersTheOriginal(t *testing.T) {
@@ -320,10 +383,7 @@ func TestCloseWaitsForASaveUnderWay(t *testing.T) {
 		t.Fatalf("FinishUpload() = %v", err)
 	}
 	<-saving
-	if err := f.service.Close(); err != nil {
-		t.Fatal(err)
-	}
-	f.open(t)
+	f.restart(t)
 	if got := f.state(t, f.alice, item.ID); got.State != StateCompleted {
 		t.Fatalf("after a restart = %#v", got)
 	}

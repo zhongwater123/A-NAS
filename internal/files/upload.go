@@ -49,9 +49,10 @@ var (
 	// ErrUploadUnlisted reports a commit that saved the file but could not
 	// add it to the catalog; the next listing of its folder does.
 	ErrUploadUnlisted = errors.New("the file was saved but is not in the catalog yet")
-	// ErrUploadUnsettled reports a commit that gave the file its name but
-	// could not write the name to the disk, so a power cut may take it back.
-	ErrUploadUnsettled = errors.New("the file was saved but its name may not outlast a power cut")
+	// ErrUploadUnsettled reports an upload whose file may or may not be in its
+	// folder: its name did not reach the disk, so a power cut may take it back,
+	// or nothing told whether the file got its name (see MayBeSaved).
+	ErrUploadUnsettled = errors.New("the file may or may not be saved")
 )
 
 const (
@@ -100,9 +101,9 @@ type PendingUpload struct {
 	// failed: the kernel may have dropped the bytes it could not write, and
 	// a later sync would not say so.
 	synced, lost bool
-	// inode is the temporary's, and renaming the path a rename was asked to
-	// give it whose answer was a failure: a File Broker that went away may
-	// have renamed the file all the same. renamed is set once it has its name.
+	// inode is the temporary's, and renaming the path of a rename that failed
+	// without a definite answer: a File Broker that went away may have renamed
+	// the file all the same. renamed is set once it has its name.
 	inode    uint64
 	renaming string
 	renamed  bool
@@ -296,6 +297,8 @@ func (s *Service) CommitUpload(ctx context.Context, actor accounts.User, upload 
 		if parentPath, err = s.uploadParent(ctx, space, root, upload); err != nil {
 			return CommittedUpload{}, err
 		}
+		// The temporary is still there, so no earlier rename took effect.
+		upload.renaming = ""
 		if isAgentPolicyDirectory(root, space.ID, filepath.Join(parentPath, upload.Name)) {
 			return CommittedUpload{}, ErrForbidden
 		}
@@ -323,8 +326,7 @@ func (s *Service) CommitUpload(ctx context.Context, actor accounts.User, upload 
 		Entry:    Entry{SpaceID: space.ID, ParentID: upload.ParentID, Name: filepath.Base(target), Kind: EntryKindFile, SizeBytes: upload.Size},
 		Replaced: upload.replaced,
 	}
-	// A listing may have cataloged a file that an earlier attempt renamed.
-	entry, err := s.registerPath(ctx, space.ID, upload.ParentID, root, target, created)
+	entry, err := s.registerPath(ctx, space.ID, upload.ParentID, root, target)
 	if err == nil {
 		saved.Entry = entry
 		detail := entry.Name
@@ -345,6 +347,11 @@ func (s *Service) CommitUpload(ctx context.Context, actor accounts.User, upload 
 // placeUpload gives the upload its name in the folder at parentPath and
 // returns where it is. The caller's change must be in flight.
 func (s *Service) placeUpload(ctx context.Context, actor accounts.User, spaceID, root, parentPath string, upload *PendingUpload) (string, error) {
+	// Before the rename, no row can be the upload's own. After it, a listing
+	// may catalog the file before this commit, or a later one, gets to it.
+	if err := newInode(ctx, s.store.db, spaceID, upload.inode); err != nil {
+		return "", err
+	}
 	temporary := filepath.Join(parentPath, upload.temporary)
 	s.keepModTime(ctx, temporary, upload.modTime)
 	if upload.replaces != nil && !upload.replaced {
@@ -367,12 +374,24 @@ func (s *Service) placeUpload(ctx context.Context, actor accounts.User, spaceID,
 		if err == nil {
 			return target, nil
 		}
+		if refusedRename(err) {
+			upload.renaming = ""
+		}
 		if !errors.Is(err, fs.ErrExist) {
 			return "", err
 		}
-		upload.renaming = ""
 	}
 	return "", ErrConflict
+}
+
+// refusedRename reports whether a rename failed with an answer that says it
+// did not take place, rather than with none, as when the File Broker goes away.
+// A missing temporary is no such answer: an earlier rename may have taken
+// effect late.
+func refusedRename(err error) bool {
+	return slices.ContainsFunc([]error{
+		fs.ErrExist, fs.ErrPermission, ErrForbidden, ErrUnsupportedType, ErrInvalidName, ErrInsufficientSpace, ErrVolumeUnavailable,
+	}, func(target error) bool { return errors.Is(err, target) })
 }
 
 // renamedBefore returns where an earlier commit renamed the upload although
@@ -410,14 +429,19 @@ func (u *PendingUpload) Retryable(err error) bool {
 		!slices.ContainsFunc(lastingCommitErrors, func(target error) bool { return errors.Is(err, target) })
 }
 
+// MayBeSaved reports whether the file may have its name although no commit
+// succeeded: a rename ended without an answer, and no later commit has found
+// out. The upload must then not be sent again on its own.
+func (u *PendingUpload) MayBeSaved() bool { return u.renaming != "" }
+
 // AbortUpload discards an upload. Its space is released at once; the
 // temporary itself is removed as the actor, and when that is impossible, for
 // example because no session is left, reconciliation removes it later.
 func (s *Service) AbortUpload(ctx context.Context, actor accounts.User, upload *PendingUpload) error {
 	if upload.file != nil {
-		// A rename that failed may have taken effect: the file is then no
-		// temporary any more, and its bytes are the user's.
-		if upload.renaming == "" {
+		// A file that got its name is no temporary any more, and its bytes
+		// are the user's.
+		if !upload.MayBeSaved() {
 			_ = upload.file.Truncate(0)
 		}
 		_ = upload.file.Close()

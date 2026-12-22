@@ -3,6 +3,7 @@ package transfers
 import (
 	"context"
 	"errors"
+	"fmt"
 	"time"
 
 	"github.com/zhongwater123/A-NAS/internal/accounts"
@@ -124,6 +125,9 @@ func (s *Service) saveUpload(ctx context.Context, live *liveTransfer) (Transfer,
 		}
 		return Transfer{}, ErrUploadReceiptPending
 	}
+	if commitErr != nil && upload.MayBeSaved() {
+		commitErr = fmt.Errorf("%w: %w", files.ErrUploadUnsettled, commitErr)
+	}
 	if commitErr != nil {
 		s.abort(ctx, live)
 		s.mu.Lock()
@@ -154,7 +158,8 @@ func (s *Service) saveUpload(ctx context.Context, live *liveTransfer) (Transfer,
 
 // keepUpload returns an upload that could not be saved to the ones that
 // wait: it can be saved again or canceled, and a restart loses it like any
-// other. It reports false when nothing follows the upload any more.
+// other, unless the file may be in its folder already. It reports false when
+// nothing follows the upload any more.
 func (s *Service) keepUpload(live *liveTransfer, err error) bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -163,6 +168,7 @@ func (s *Service) keepUpload(live *liveTransfer, err error) bool {
 	}
 	live.uploadEnding = uploadNotEnding
 	live.saveError = err
+	live.mayBeSaved = live.upload.MayBeSaved()
 	// Saving the progress again replaces the mark of a save under way.
 	live.dirty = true
 	return true

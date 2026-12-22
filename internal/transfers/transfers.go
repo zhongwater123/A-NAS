@@ -202,6 +202,9 @@ type liveTransfer struct {
 	saving    *uploadSave
 	triedAt   time.Time
 	saveError error
+	// mayBeSaved says that the last attempt could not tell whether the file
+	// is in its folder.
+	mayBeSaved bool
 	// cancel cuts the request streaming a download, and done is closed once
 	// that request has recorded how it ended. moved says that it has sent
 	// something, and superseded that another request for the same download
@@ -546,8 +549,14 @@ func (s *Service) saveLive(ctx context.Context, live *liveTransfer, change func(
 	live.transfer.UpdatedAt = now
 	t := live.snapshot(now)
 	live.dirty = false
+	saved := t
+	if live.mayBeSaved {
+		// The mark of a save under way stays (store.markFinalizing): after a
+		// restart the browser must not send the file again on its own.
+		saved.Error = FailureOf(ErrUploadReceiptPending)
+	}
 	s.mu.Unlock()
-	if err := saveTransfer(ctx, conn, live.owner.ID, t); err != nil {
+	if err := saveTransfer(ctx, conn, live.owner.ID, saved); err != nil {
 		s.mu.Lock()
 		live.dirty = true
 		s.mu.Unlock()
@@ -582,6 +591,9 @@ func (s *Service) endAbandoned(ctx context.Context) {
 		live.uploadEnding = uploadExpiring
 		live.canceled = true
 		failure := volumeFailure(live.saveError)
+		if live.mayBeSaved {
+			failure = FailureOf(files.ErrUploadUnsettled)
+		}
 		s.mu.Unlock()
 		if failure == nil {
 			failure = &Failure{Code: "expired", Message: "the upload received nothing for a day"}
@@ -676,6 +688,8 @@ var failures = []struct {
 	code, message string
 	errors        []error
 }{
+	// First: it wraps the error that left the upload unsettled.
+	{"upload_result_unknown", "check the destination", []error{files.ErrUploadUnsettled}},
 	{"forbidden", "file space access is forbidden", []error{files.ErrForbidden}},
 	{"not_found", "the file or folder was not found", []error{files.ErrNotFound, ErrNotFound}},
 	{"name_conflict", "a file with this name already exists", []error{files.ErrConflict}},
@@ -689,7 +703,6 @@ var failures = []struct {
 	{"transfer_state", "the transfer state does not allow this", []error{ErrState, files.ErrUploadOffset, files.ErrUploadIncomplete}},
 	{"canceled", "the transfer was canceled", []error{ErrCanceled}},
 	{"upload_receipt_pending", "the upload receipt is not yet available", []error{ErrUploadReceiptPending}},
-	{"upload_result_unknown", "check the destination", []error{files.ErrUploadUnsettled}},
 	{"archive_changed", errArchiveChanged.Error(), []error{errArchiveChanged}},
 	{"interrupted", "the connection dropped during the transfer", []error{ErrInterrupted}},
 }

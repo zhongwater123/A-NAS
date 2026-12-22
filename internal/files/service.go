@@ -1453,24 +1453,30 @@ FROM entries WHERE id = ? AND space_id = ? AND trashed = 0`, entryID, spaceID).S
 // registerCreated catalogs a file or folder that A-NAS has just created at
 // path (see newInode).
 func (s *Service) registerCreated(ctx context.Context, spaceID, parentID, root, path string) (Entry, error) {
-	return s.registerPath(ctx, spaceID, parentID, root, path, true)
-}
-
-// registerPath catalogs the file or folder at path; created says that its
-// inode is new (see newInode).
-func (s *Service) registerPath(ctx context.Context, spaceID, parentID, root, path string, created bool) (Entry, error) {
 	info, err := s.fs.Lstat(ctx, path)
 	if err != nil {
 		return Entry{}, err
 	}
+	if err := newInode(ctx, s.store.db, spaceID, info.Inode); err != nil {
+		return Entry{}, err
+	}
+	return s.registerFound(ctx, spaceID, parentID, root, path, info)
+}
+
+// registerPath catalogs the file or folder at path under the ID of the row
+// that has its inode, if there is one.
+func (s *Service) registerPath(ctx context.Context, spaceID, parentID, root, path string) (Entry, error) {
+	info, err := s.fs.Lstat(ctx, path)
+	if err != nil {
+		return Entry{}, err
+	}
+	return s.registerFound(ctx, spaceID, parentID, root, path, info)
+}
+
+func (s *Service) registerFound(ctx context.Context, spaceID, parentID, root, path string, info FileInfo) (Entry, error) {
 	relativePath, err := filepath.Rel(root, path)
 	if err != nil || relativePath == "." || strings.HasPrefix(relativePath, "..") {
 		return Entry{}, ErrNotFound
-	}
-	if created {
-		if err := newInode(ctx, s.store.db, spaceID, info.Inode); err != nil {
-			return Entry{}, err
-		}
 	}
 	return s.registerInfo(ctx, s.store.db, root, spaceID, parentID, filepath.ToSlash(relativePath), info)
 }
