@@ -72,7 +72,7 @@ function FileVersions({ file, space, folders, onClose }: VersionsDialogProps) {
   const [checking, setChecking] = useState(false);
   // Either sheet can receive keyboard events. Claim the interaction before
   // React renders disabled controls.
-  const action = useRef<"check" | "confirm" | "replace" | undefined>(undefined);
+  const action = useRef<"check" | "confirm" | "replace" | "copy" | undefined>(undefined);
 
   useEffect(() => {
     const controller = new AbortController();
@@ -98,7 +98,9 @@ function FileVersions({ file, space, folders, onClose }: VersionsDialogProps) {
     name: snapshotTitle({ name: version.snapshotName, origin: version.origin }),
     createdAt: version.createdAt,
   });
-  const copy = (version: SnapshotVersion) =>
+  const copy = (version: SnapshotVersion) => {
+    if (action.current) return;
+    action.current = "copy";
     setCopying({
       space,
       folders: currentFolders,
@@ -106,6 +108,15 @@ function FileVersions({ file, space, folders, onClose }: VersionsDialogProps) {
       entry: { id: version.entryId, name: entry.name, kind: "file" },
       name: restoredName(entry.name, "file"),
     });
+  };
+  const closeCopy = () => {
+    if (action.current !== "copy") return;
+    action.current = undefined;
+    setCopying(undefined);
+  };
+  const closeHistory = () => {
+    if (action.current !== "copy") onClose();
+  };
   const clearHistory = () => {
     setCurrent(undefined);
     setMatch(undefined);
@@ -151,7 +162,7 @@ function FileVersions({ file, space, folders, onClose }: VersionsDialogProps) {
     }
   };
 
-  const canChoose = Boolean(!busy && !checking && !replacing && match && current?.spaceId === space.id);
+  const canChoose = Boolean(!busy && !checking && !replacing && !copying && match && current?.spaceId === space.id);
   const chooseReplacement = (version: SnapshotVersion) => {
     if (action.current || !canChoose || !current || !match) return;
     action.current = "confirm";
@@ -243,21 +254,27 @@ function FileVersions({ file, space, folders, onClose }: VersionsDialogProps) {
         title="历史版本"
         icon={<History />}
         wide
-        busy={busy}
-        onClose={onClose}
+        busy={busy || Boolean(copying)}
+        onClose={closeHistory}
         footer={
           <>
             {unconfirmed && (
               <button
                 type="button"
                 className={workspaceStyles.bkSecondary}
-                disabled={busy || checking || Boolean(replacing)}
+                disabled={busy || checking || Boolean(replacing) || Boolean(copying)}
                 onClick={() => void refreshOriginal()}
               >
                 刷新原位置
               </button>
             )}
-            <button type="button" className={workspaceStyles.bkSecondary} data-autofocus onClick={onClose}>
+            <button
+              type="button"
+              className={workspaceStyles.bkSecondary}
+              data-autofocus
+              disabled={Boolean(copying)}
+              onClick={closeHistory}
+            >
               完成
             </button>
           </>
@@ -353,6 +370,7 @@ function FileVersions({ file, space, folders, onClose }: VersionsDialogProps) {
                     className={styles.bkTextButton}
                     aria-label={`把 ${versionTime(version)} 的版本另存一份`}
                     title="在原文件夹另存一份，不动现在的文件"
+                    disabled={busy || checking || Boolean(replacing) || Boolean(copying)}
                     onClick={() => copy(version)}
                   >
                     <CopyPlus />
@@ -425,14 +443,13 @@ function FileVersions({ file, space, folders, onClose }: VersionsDialogProps) {
       {copying && (
         <RestoreDialog
           request={copying}
-          onClose={() => setCopying(undefined)}
-          onBackground={() => undefined}
+          onClose={closeCopy}
           onRestored={(restored) => {
-            setCopying(undefined);
+            closeCopy();
             setNotice({ tone: "success", text: `已另存为“${restored.name}”。` });
           }}
           onFailed={(message) => {
-            setCopying(undefined);
+            closeCopy();
             setNotice({ tone: "danger", text: message });
           }}
         />
