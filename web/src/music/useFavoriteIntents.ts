@@ -7,7 +7,7 @@ import type { Toast } from "../ui/feedback";
 import { type Favorite, readFavoriteStatus, setFavorite } from "./api";
 
 interface FavoriteIntent {
-  state: "pending" | "unknown";
+  state: "queued" | "pending" | "unknown";
   lastConfirmed: boolean;
   latest: boolean;
 }
@@ -18,7 +18,12 @@ interface FavoriteOwner {
   signal?: AbortSignal;
   ready: boolean;
   intents: Map<string, FavoriteIntent>;
+  pending: Array<[string, FavoriteIntent]>;
+  next: number;
+  active: number;
+  bulkSaving: boolean;
 }
+const favoriteWriteLimit = 8;
 
 type FavoriteBits = ReadonlyArray<readonly [trackId: string, favorite: boolean]>;
 type FavoriteCheck = "reading" | "observed" | "failed";
@@ -45,13 +50,23 @@ export function useFavoriteIntents(
   const activeOwner = useRef<FavoriteOwner>(undefined);
   const [locked, setLocked] = useState<ReadonlySet<string>>(() => new Set());
   const [check, setCheck] = useState<FavoriteCheck>();
+  const [saving, setSaving] = useState(false);
 
   useLayoutEffect(() => {
-    const owner: FavoriteOwner = { signal: writeSignal(), ready: false, intents: new Map() };
+    const owner: FavoriteOwner = {
+      signal: writeSignal(),
+      ready: false,
+      intents: new Map(),
+      pending: [],
+      next: 0,
+      active: 0,
+      bulkSaving: false,
+    };
     activeOwner.current = owner;
     return () => {
       activeOwner.current = undefined;
       owner.intents.clear();
+      owner.pending.length = 0;
       void client.cancelQueries({ queryKey: ["music", "favorite-check", userId] });
     };
   }, [client, userId, writeSignal]);
@@ -120,28 +135,72 @@ export function useFavoriteIntents(
     },
     [owns, show, toast],
   );
+  // Bound the number of tracks with an admitted write. A slot stays with
+  // that track until its existing serial intent settles; a queued gesture
+  // that has already returned to its confirmed value needs no request.
+  const drain = useCallback(
+    (owner: FavoriteOwner) => {
+      const admit = () => {
+        while (owns(owner) && owner.active < favoriteWriteLimit && owner.next < owner.pending.length) {
+          const [id, intent] = owner.pending[owner.next++];
+          if (owner.intents.get(id) !== intent || intent.state !== "queued") continue;
+          intent.state = "pending";
+          owner.active++;
+          void write(owner, id, intent).finally(() => {
+            owner.active--;
+            if (owns(owner)) admit();
+          });
+        }
+        if (owner.next === owner.pending.length) {
+          owner.pending = [];
+          owner.next = 0;
+        }
+        if (owner.bulkSaving && owner.active === 0 && owns(owner)) {
+          owner.bulkSaving = false;
+          setSaving(false);
+        }
+      };
+      admit();
+    },
+    [owns, write],
+  );
+
   const markFavorites = useCallback(
     (ids: readonly string[], on: boolean) => {
       const owner = activeOwner.current;
       if (!owner?.ready || !owns(owner)) return;
       const changed: Array<[string, boolean]> = [];
-      const launch: Array<[string, FavoriteIntent]> = [];
       for (const id of new Set(ids)) {
         const existing = owner.intents.get(id);
         const before = displayed.current.has(id);
         if (existing?.state === "unknown" || before === on) continue;
         changed.push([id, on]);
-        if (existing) existing.latest = on;
-        else {
-          const intent: FavoriteIntent = { state: "pending", lastConfirmed: before, latest: on };
+        if (existing) {
+          existing.latest = on;
+          // Nothing has been sent for a queued intent. Drop it instead of
+          // sending a compensating write, and skip its stale FIFO token.
+          if (existing.state === "queued" && on === existing.lastConfirmed) owner.intents.delete(id);
+        } else {
+          const intent: FavoriteIntent = { state: "queued", lastConfirmed: before, latest: on };
           owner.intents.set(id, intent);
-          launch.push([id, intent]);
+          owner.pending.push([id, intent]);
         }
       }
       show(changed);
-      for (const [id, intent] of launch) void write(owner, id, intent);
+      // A series of reversals can leave many never-admitted tokens behind a
+      // held request. Compact on gestures only, amortizing the scan instead
+      // of shifting or rescanning the queue on each response.
+      if (owner.pending.length > 2 * owner.intents.size + 64) {
+        owner.pending = owner.pending.slice(owner.next).filter(([id, intent]) => owner.intents.get(id) === intent);
+        owner.next = 0;
+      }
+      if (!owner.bulkSaving && owner.active + owner.pending.length - owner.next > favoriteWriteLimit) {
+        owner.bulkSaving = true;
+        setSaving(true);
+      }
+      drain(owner);
     },
-    [owns, show, write],
+    [owns, show, drain],
   );
   const toggleFavorite = useCallback((id: string) => markFavorites([id], !displayed.current.has(id)), [markFavorites]);
 
@@ -173,5 +232,5 @@ export function useFavoriteIntents(
       if (owns(owner)) setCheck("failed");
     }
   };
-  return { favorites, loadFavorites, markFavorites, toggleFavorite, locked, check, checkFavorites };
+  return { favorites, loadFavorites, markFavorites, toggleFavorite, locked, check, checkFavorites, saving };
 }

@@ -343,6 +343,7 @@ function MemberMusicPanel({ userId, onOpenFiles }: Props) {
     markFavorites,
     toggleFavorite,
     locked: favoriteLocked,
+    saving: favoriteSaving,
     check: favoriteCheck,
     checkFavorites,
   } = useFavoriteIntents(userId, client, toast, writeSignal);
@@ -469,7 +470,15 @@ function MemberMusicPanel({ userId, onOpenFiles }: Props) {
 
   const scanning = status?.scan.state === "scanning";
   const shown = useWindowShown(appRef);
-  if (!shown && menu) setMenu(undefined);
+  // Transient surfaces belong to the tracks that could be selected in the
+  // accepted catalog. A later scan must not revive an old dialog or let a
+  // stale menu act on a song that is no longer available.
+  const unavailableMenuTarget = useMemo(
+    () => menu?.target.ids.some((id) => !index.byId.has(id)) ?? false,
+    [menu, index.byId],
+  );
+  if (info && library && !index.byId.has(info.id)) setInfo(undefined);
+  if (menu && (!shown || (library && unavailableMenuTarget))) setMenu(undefined);
 
   const refreshSources = useQuery(
     {
@@ -1543,6 +1552,11 @@ function MemberMusicPanel({ userId, onOpenFiles }: Props) {
               </button>
             )}
           </div>
+          {favoriteSaving && (
+            <div className={styles.muFavoriteStatus}>
+              <p role="status">正在保存收藏，关闭窗口会停止尚未发送的修改。</p>
+            </div>
+          )}
           {favoriteLocked.size > 0 && (
             <div className={styles.muFavoriteStatus}>
               <p role="status">
