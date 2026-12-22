@@ -308,8 +308,10 @@ journalctl --since "$started_at" -u anas-videocut.service -u anas-photos.service
      mkdir -p /var/backups/a-nas/catalog-before-restore
      cp -a "$photos"/catalog.db* /var/backups/a-nas/catalog-before-restore/
      rm -f "$photos/catalog.db-wal" "$photos/catalog.db-shm"
-     cp -a "$saved/photos/catalog.db" "$photos/catalog.db"
-     if [[ -e "$saved/photos/catalog.db-wal" ]]; then cp -a "$saved/photos/catalog.db-wal" "$photos/"; fi
+     install -o a-nas-photos -g a-nas-photos -m 0600 "$saved/photos/catalog.db" "$photos/catalog.db"
+     if [[ -e "$saved/photos/catalog.db-wal" ]]; then
+       install -o a-nas-photos -g a-nas-photos -m 0600 "$saved/photos/catalog.db-wal" "$photos/catalog.db-wal"
+     fi
      systemctl start anas-photos.service anas-videocut.service anas-api.service
      systemctl start anas-photos-grants.socket anas-photos-assistant.socket anas-videocut-assistant.socket anas-companion-assistant.socket
      a-nas-check
