@@ -1577,6 +1577,20 @@ describe("MediaCenter", () => {
     ];
     expect(subtitleFor(embedded, { language: "en", label: "English", external: true })).toBe("e");
     expect(subtitleFor(embedded, { language: "zh-Hans", label: "简体中文", external: true })).toBe("z");
+    // Among tracks of one language, the one of the same name.
+    const twins = [
+      { id: "s", label: "简体中文", language: "chi", external: false },
+      { id: "t", label: "繁体中文", language: "chi", external: false },
+      { id: "f", label: "Forced", language: "eng", external: false },
+      { id: "l", label: "Full", language: "eng", external: false },
+      { id: "x", label: "繁体中文", language: "chi", external: true },
+    ];
+    expect(subtitleFor(twins, { language: "chi", label: "繁体中文", external: false })).toBe("t");
+    expect(subtitleFor(twins, { language: "eng", label: "Full", external: false })).toBe("l");
+    // The same kind of source counts before the name, and the name decides
+    // when only the other kind is left.
+    expect(subtitleFor(twins, { language: "chi", label: "简体中文", external: true })).toBe("x");
+    expect(subtitleFor(twins, { language: "eng", label: "Full", external: true })).toBe("l");
     // An undetermined language is no language: the name decides.
     expect(subtitleFor(embedded, { language: "und", label: "English", external: false })).toBe("e");
     expect(subtitleFor(tracks, "off")).toBe("off");

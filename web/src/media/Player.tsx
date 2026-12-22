@@ -209,8 +209,10 @@ export function subtitleFor(tracks: SubtitleTrack[], choice?: SubtitleChoice): s
   if (choice) {
     const wanted = languageOf(choice.language);
     // The same tag (简体中文 for 简体中文) before the same language (any
-    // 中文), each from the same kind of source first; a track without a
-    // language is known by its name.
+    // 中文). Among those the same name, as 繁体中文 beside 简体中文 or a full
+    // translation beside a forced one, and the same kind of source come
+    // first, the source before the name. A track without a language is known
+    // by its name.
     const passes: ((track: SubtitleTrack) => boolean)[] = wanted
       ? [
           (track) => languageOf(track.language)?.tag === wanted.tag,
@@ -218,8 +220,11 @@ export function subtitleFor(tracks: SubtitleTrack[], choice?: SubtitleChoice): s
         ]
       : [(track) => track.label === choice.label];
     for (const same of passes) {
-      const like = tracks.find((track) => same(track) && track.external === choice.external) ?? tracks.find(same);
-      if (like) return like.id;
+      const like = tracks.filter(same);
+      const beside = like.filter((track) => track.external === choice.external);
+      const named = (some: SubtitleTrack[]) => some.find((track) => track.label === choice.label);
+      const best = named(beside) ?? beside[0] ?? named(like) ?? like[0];
+      if (best) return best.id;
     }
   }
   const preferred =
