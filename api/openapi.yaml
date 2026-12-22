@@ -482,6 +482,7 @@ components:
     WallpaperStyleChange: { $ref: "components/desktop.yaml#/schemas/WallpaperStyleChange" }
     VolumeLayout: { $ref: "components/storage.yaml#/schemas/VolumeLayout" }
     Volume: { $ref: "components/storage.yaml#/schemas/Volume" }
+    VolumeList: { $ref: "components/storage.yaml#/schemas/VolumeList" }
     VolumeConversion: { $ref: "components/storage.yaml#/schemas/VolumeConversion" }
     VolumeSpread: { $ref: "components/storage.yaml#/schemas/VolumeSpread" }
     StorageAction: { $ref: "components/storage.yaml#/schemas/StorageAction" }
