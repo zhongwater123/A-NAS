@@ -436,11 +436,11 @@ function MemberMusicPanel({ userId, onOpenFiles }: Props) {
   const playlistsRead = useOpeningResource(client, loadAttempt, "playlists", listPlaylists, opening, sessionActive);
   // The newest scan result a sources read is known to reflect: a read that
   // starts after a finished scan was seen needs no refresh for that scan.
-  const sourcesFreshFor = useRef(0);
+  const [sourcesFreshFor, setSourcesFreshFor] = useState(0);
   const readSources = useCallback(async (signal: AbortSignal) => {
     const covers = currentSourceTarget.current ?? 0;
     const result = await listSources(signal);
-    sourcesFreshFor.current = Math.max(sourcesFreshFor.current, covers);
+    setSourcesFreshFor((current) => Math.max(current, covers));
     return result;
   }, []);
   const sourcesRead = useOpeningResource(client, loadAttempt, "sources", readSources, opening, sessionActive);
@@ -478,7 +478,7 @@ function MemberMusicPanel({ userId, onOpenFiles }: Props) {
         shown &&
         query.state.status !== "error" &&
         sourceRead !== undefined &&
-        sourceRead > sourcesFreshFor.current &&
+        sourceRead > sourcesFreshFor &&
         sources?.custom === true &&
         sources.items.some((source) => !!source.folderId),
       staleTime: Infinity,
@@ -493,7 +493,7 @@ function MemberMusicPanel({ userId, onOpenFiles }: Props) {
           scope === catalogScope.current &&
           sourceRead === currentSourceTarget.current
         ) {
-          sourcesFreshFor.current = Math.max(sourcesFreshFor.current, sourceRead ?? 0);
+          setSourcesFreshFor((current) => Math.max(current, sourceRead ?? 0));
           setSourcesState(() => next);
         }
         return next;
@@ -595,6 +595,20 @@ function MemberMusicPanel({ userId, onOpenFiles }: Props) {
         : "reading"
       : undefined;
   const retryCatalog = () => void catalog.refetch();
+  // A completed scan gives the source path and track reads a common minimum
+  // catalog version. Each can finish first (or wait for an explicit GET).
+  const sourceMetadataPending =
+    sourceRead !== undefined &&
+    sourceRead > sourcesFreshFor &&
+    sources?.custom &&
+    sources.items.some((source) => !!source.folderId);
+  const sourceMetadataRefresh = sourceMetadataPending ? (refreshSources.isError ? "failed" : "reading") : undefined;
+  const sourceCatalogRefresh =
+    sourceRead !== undefined && library && library.version < sourceRead
+      ? catalog.fetchStatus === "idle" && (catalog.isError || (catalog.data !== undefined && catalog.data < sourceRead))
+        ? "failed"
+        : "reading"
+      : undefined;
 
   const pendingHistoryPlays = useRef(0);
   const recentRecovery = useRef<RecentRecovery | undefined>(undefined);
@@ -1432,16 +1446,22 @@ function MemberMusicPanel({ userId, onOpenFiles }: Props) {
       case "folders":
         content = (
           <>
-            {refreshSources.isError ? (
+            {sourceMetadataRefresh === "failed" ? (
               <button type="button" onClick={() => void refreshSources.refetch({ cancelRefetch: false })}>
                 重试读取音乐来源
+              </button>
+            ) : null}
+            {sourceCatalogRefresh === "failed" && catalogRefresh !== "failed" && (!place.key || place.sourceRoot) ? (
+              <button type="button" onClick={retryCatalog}>
+                重试读取歌曲
               </button>
             ) : null}
             <FoldersView
               folderKey={place.key}
               sourceRoot={place.sourceRoot}
               sources={sources}
-              sourceRefresh={refreshSources.isFetching ? "reading" : refreshSources.isError ? "failed" : undefined}
+              sourceRefresh={sourceMetadataRefresh}
+              catalogRefresh={sourceCatalogRefresh}
             />
           </>
         );

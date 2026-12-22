@@ -587,20 +587,22 @@ export function FoldersView({
   sourceRoot,
   sources,
   sourceRefresh,
+  catalogRefresh,
 }: {
   folderKey?: string;
   sourceRoot?: SourceRoot;
   sources?: MusicSources;
   sourceRefresh?: "reading" | "failed";
+  catalogRefresh?: "reading" | "failed";
 }) {
   const music = useMusic();
   const { scrollRef } = useList();
   const selected =
     sourceRoot &&
     sources?.items.find((source) => source.spaceId === sourceRoot.spaceId && source.folderId === sourceRoot.folderId);
-  // The catalog may advance before the source path is verified. A configured
-  // source route must not show a different folder at that old path meanwhile.
-  const waitingForSource = Boolean(sourceRoot && sourceRefresh);
+  // A completed scan refreshes the source paths and catalog independently.
+  // Do not interpret either side of the pair using the other, stale side.
+  const waitingForSource = Boolean(sourceRoot && (sourceRefresh || catalogRefresh));
   const root = !waitingForSource && selected ? sourceFolder(music.index, selected) : undefined;
   // Resolve only under the configured source, never an old absolute path
   // that another folder may now occupy.
@@ -618,38 +620,54 @@ export function FoldersView({
   );
   const all = useMemo(() => (folder ? folderTracks(folder) : []), [folder]);
   const sourceAvailability = sourceRefresh === "reading" ? "正在读取音乐来源" : "未能读取最新音乐来源";
+  const catalogAvailability = catalogRefresh === "reading" ? "正在读取更新后的歌曲" : "暂未读取到最新歌曲";
   if (!folderKey && !sourceRoot) {
     return (
       <div className={styles.muView}>
         <Heading title="文件夹" meta="按音乐所在的文件夹浏览" />
         <div className={styles.muFolders}>
-          {roots.map(({ source, folder: root }) => (
-            <button
-              key={JSON.stringify([source.spaceId, source.folderId ?? null, source.folderId ? null : source.path])}
-              type="button"
-              className={styles.muFolder}
-              disabled={!root}
-              onClick={() => {
-                if (!root) return;
-                const { spaceId, folderId } = source;
-                music.open(
-                  folderId
-                    ? { kind: "folders", sourceRoot: { spaceId, folderId } }
-                    : { kind: "folders", key: root.key },
-                );
-              }}
-            >
-              <span className={styles.muFolderIcon}>
-                <FolderOpen />
-              </span>
-              <span>
-                <strong>{source.path ? source.path.split("/").at(-1) : spaceLabel({ kind: source.spaceKind })}</strong>
-                <small>{source.path ? `${spaceLabel({ kind: source.spaceKind })} / ${source.path}` : "整个空间"}</small>
-              </span>
-              <em>{root ? `${root.total} 首` : sourceRefresh && source.folderId ? sourceAvailability : "没有音乐"}</em>
-              <ChevronRight />
-            </button>
-          ))}
+          {roots.map(({ source, folder: root }) => {
+            const waiting = Boolean(source.folderId && (sourceRefresh || catalogRefresh));
+            return (
+              <button
+                key={JSON.stringify([source.spaceId, source.folderId ?? null, source.folderId ? null : source.path])}
+                type="button"
+                className={styles.muFolder}
+                disabled={!root || waiting}
+                onClick={() => {
+                  if (!root || waiting) return;
+                  const { spaceId, folderId } = source;
+                  music.open(
+                    folderId
+                      ? { kind: "folders", sourceRoot: { spaceId, folderId } }
+                      : { kind: "folders", key: root.key },
+                  );
+                }}
+              >
+                <span className={styles.muFolderIcon}>
+                  <FolderOpen />
+                </span>
+                <span>
+                  <strong>
+                    {source.path ? source.path.split("/").at(-1) : spaceLabel({ kind: source.spaceKind })}
+                  </strong>
+                  <small>
+                    {source.path ? `${spaceLabel({ kind: source.spaceKind })} / ${source.path}` : "整个空间"}
+                  </small>
+                </span>
+                <em>
+                  {waiting
+                    ? sourceRefresh
+                      ? sourceAvailability
+                      : catalogAvailability
+                    : root
+                      ? `${root.total} 首`
+                      : "没有音乐"}
+                </em>
+                <ChevronRight />
+              </button>
+            );
+          })}
         </div>
       </div>
     );
@@ -657,7 +675,16 @@ export function FoldersView({
   if (!folder)
     return (
       <div className={styles.muView}>
-        <Empty icon={<FolderIcon />} title={sourceRoot && sourceRefresh ? sourceAvailability : "文件夹里没有音乐"} />
+        <Empty
+          icon={<FolderIcon />}
+          title={
+            sourceRoot && sourceRefresh
+              ? sourceAvailability
+              : sourceRoot && catalogRefresh
+                ? catalogAvailability
+                : "文件夹里没有音乐"
+          }
+        />
       </div>
     );
   const kind = sources?.items.find((source) => source.spaceId === folder.spaceId)?.spaceKind ?? "private";
