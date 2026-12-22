@@ -45,7 +45,13 @@
 - [2026-11-03：OCR 字段核对的单字概率取 0.99](2026-11-03-ocr-character-confidence.md)
 - [2026-11-06：照片中的文字在界面上不遮挡](2026-11-06-ocr-no-masking-in-the-ui.md)
 - [2026-11-10：AI 助手看不到证件、票据和文字还没读完的照片的画面](2026-11-10-assistant-view-of-documents.md)
+- [2026-11-12：相册回忆离线实验中定下的产品决定](2026-11-12-photo-memories-offline-decisions.md)
 - [2026-11-25：成员在等的后台 AI 工作要不要等相册空闲](2026-11-25-photo-ai-gate-member-work.md)
+- [2026-12-11：宝宝月龄回忆做不做、在哪里算](2026-12-11-photo-memories-baby-months.md)
+- [2026-12-11：回忆推送与公共出口的默认值](2026-12-11-photo-memories-push-defaults.md)
+- [2026-12-11：相册回忆接进相册服务时定下的决定](2026-12-11-photo-memories-implementation-decisions.md)
+- [2026-12-11：出游识别换不换新版](2026-12-11-photo-memories-trips-v3.md)（pending）
+- [2026-12-11：回忆用到的模型与权重能否进产品](2026-12-11-photo-memories-model-licenses.md)（pending）
 
 ### AI 助手
 

@@ -1,7 +1,7 @@
 # 相册回忆实施方案
 
 状态：draft（范围与五项决定 2026-12-11 由用户定下，见“已定的决定”；离线实验已过隐私闸门和“推得对”闸门，实验 NAS 实测待做；第 1–10 步已在相册服务里实现，第 11 步的主人评审等合入后在实验 NAS 上做，第 12 步的打包与系统测试已做、闸门 ③ 等合入后在实验 NAS 上量）
-更新时间：2026-12-21
+更新时间：2026-12-22
 
 本文把[回忆规格](../specs/photo-memories.md)落到现有的相册服务、AI Worker 和 Web 相册上：存什么、谁来算、什么时候算、接口和界面长什么样、分几步做。产品行为以规格为准，规则的来历与数字见[离线实验报告](../research/photo-memories-offline-experiment.md)。方案尽量复用已有的东西：持久任务表与[三类工作的门控](photo-ai.md#门控与三类工作)、Worker 的单连接协议、剪辑中心的关键帧描述（[任务与调度](photo-ai.md#任务与调度)）、人物库的开关与清除（[人物与宠物](photo-people.md#关闭与清除)）、AI 聚合页与幻灯片。
 
@@ -355,38 +355,13 @@ story_preferences(id, account_id, library_id, scope ∈ {story, kind, person, th
 
 ## 已定的决定
 
-2026-12-11 由用户定下：
+用户在起草和实现时定下的事（2026-12-11、2026-12-14、2026-12-21），日期、内容和理由都写在决定记录里，本文各节只写做法：
 
-| 决定 | 内容 |
-| --- | --- |
-| 范围 | 五类故事和宝宝月龄都做；未评审的类别实现后补主人评审，过了闸门 ② 再默认打开 |
-| 出口 | AI 聚合页、推送、墨水屏、桌宠、短片、年度回顾都做，按“出口”一节的规则 |
-| 敏感画面 | 三路都上：向量查询加两个分类器 |
-| 重要性小头 | 保留。许可在当前阶段只记录，不影响选择（同 2026-11-12 的决定） |
-| 每天几点算 | 凌晨 4 点后，压力允许就算，不等空闲；标题仍等空闲 |
-
-2026-12-14 由用户定下：
-
-| 决定 | 内容 |
-| --- | --- |
-| 标题校验放在哪 | 离线实验的规则原样复制进 Worker，测试逐项比对；相册服务只再查人名、号码和长度。原因见“标题” |
-| 学习按谁算 | 按图库：共享图库合并全家成员的行为，私有图库就是主人；故事仍全家一份 |
-| 学习默认开不开 | 做好但默认关，攒够一个月真实行为、定好先验再打开 |
-| 未评审的类别先关 | 人物与宠物、主题和宝宝月龄在主人评审通过前都关着；第 3 步起人物与主题在代码里是开的，按 2026-12-11 的决定改回关 |
-| 试用开关按图库 | 每个图库一个“试用未评审的回忆”开关，私有图库的主人、共享图库的管理员能开，宝宝月龄看共享图库的；不做全局的设备开关 |
-| 出口分两批 | 先做相册里的（出口函数、提醒、公共屏开关、年度回顾，墨水屏和桌宠的过滤接口）；墨水屏岗位、桌宠和短片的接入第二批再做 |
-| 提醒走哪 | 相册自己的提醒，桌面轮询；不动账号服务的站内通知 |
-| 第二批先做什么 | 先接桌宠和墨水屏的“回忆”岗位；“做成短片”等剪辑中心的项目授权能收照片再做，在那之前幻灯片里不放这一项 |
-| 宝宝月龄做多少 | 完整做：相册服务的选片接口，家庭中心算日子、存选片，宝宝频道展示和播放，AI 聚合页当天也显示 |
-| 宝宝月龄谁看得到 | 只给家人：没加入家庭中心的账号在 AI 聚合页看不到宝宝的回忆，也看不到宝宝的名字 |
-
-2026-12-21 由用户定下：
-
-| 决定 | 内容 |
-| --- | --- |
-| 人物与主题在哪评 | 等合入后在实验 NAS 的产品里评：图库主人打开试用开关，按真实日子攒故事；不离线补算人脸和主题标签来模拟一年 |
-| 宝宝月龄先不评 | 孩子的照片不收集，宝宝月龄继续关着；有家长愿意在自家产品里评、只交回对错时再评 |
-| 第 12 步做到哪 | 打包、署名、系统测试和量法都做；闸门 ③ 等合入、装到实验 NAS 后再量 |
+- [相册回忆接进相册服务时定下的决定](../decisions/2026-12-11-photo-memories-implementation-decisions.md)：范围、出口、每天几点算、标题校验、学习、未评审的类别和试用开关、评审在哪做、第 12 步做到哪。
+- [宝宝月龄回忆](../decisions/2026-12-11-photo-memories-baby-months.md)：做多少、谁看得到、先不评。
+- [推送与公共出口的默认值](../decisions/2026-12-11-photo-memories-push-defaults.md)。
+- [回忆用到的模型与权重能否进产品](../decisions/2026-12-11-photo-memories-model-licenses.md)：重要性小头保留，许可当前阶段仍只记录；进产品前的逐项确认还没做。
+- 离线实验里定下的产品决定：[另一篇](../decisions/2026-11-12-photo-memories-offline-decisions.md)。
 
 ## 风险
 
@@ -402,7 +377,7 @@ story_preferences(id, account_id, library_id, scope ∈ {story, kind, person, th
 - 实施方案：[相册本地 AI](photo-ai.md)、[人物与宠物](photo-people.md)、[物体检测](photo-objects.md)、[文字识别](photo-ocr.md)
 - 研究：[离线实验报告](../research/photo-memories-offline-experiment.md)、[团队图库主人评审分析](../research/photo-memories-owner-review-2026-12.md)、[重要性小头](../research/photo-importance-head.md)
 - ADR：[0043 墨水屏向相册取公共屏的回忆](../adr/0043-let-the-eink-screens-read-public-memories-through-the-family-service.md)、[0011 相册服务身份](../adr/0011-run-the-photo-library-as-a-dedicated-service-identity.md)、[0016 AI 随系统内置安装](../adr/0016-ship-photo-ai-as-a-built-in-offline-capability.md)、[0028 可重建的向量索引](../adr/0028-index-vectors-in-a-rebuildable-qdrant-instance-per-owner.md)、[0034 发布与回滚（迁移带 Down，决定 1）](../adr/0034-release-as-signed-debian-packages-and-update-devices-with-sysupdate.md)
-- 决定：[AI 用空闲算力](../decisions/2026-10-13-ai-uses-idle-capacity.md)、[AI 内存余量](../decisions/2026-10-28-ai-memory-headroom.md)、[模型许可规则](../decisions/2026-10-10-model-license-rule.md)
+- 决定：[接进相册服务时定下的决定](../decisions/2026-12-11-photo-memories-implementation-decisions.md)、[宝宝月龄回忆](../decisions/2026-12-11-photo-memories-baby-months.md)、[推送与公共出口的默认值](../decisions/2026-12-11-photo-memories-push-defaults.md)、[模型与权重的许可](../decisions/2026-12-11-photo-memories-model-licenses.md)、[AI 用空闲算力](../decisions/2026-10-13-ai-uses-idle-capacity.md)、[AI 内存余量](../decisions/2026-10-28-ai-memory-headroom.md)、[模型许可规则](../decisions/2026-10-10-model-license-rule.md)
 - 打包：[`content.sh`](../../scripts/lib/content.sh)、[`build-content-packages.sh`](../../scripts/build-content-packages.sh)、[地名表清单](../../deploy/places/geonames-places-zh.json)、[系统测试](../../scripts/system-test.sh)
 - 主人评审的导出：[`memoryreview.go`](../../internal/photos/memoryreview.go)、[`tools/memoryreview`](../../tools/memoryreview/main.go)
 - 离线实验代码：[`memories_pipeline.py`](../../ai/eval/memories_pipeline.py)、[`memories_controls.py`](../../ai/eval/memories_controls.py)、[`memories_titles.py`](../../ai/eval/memories_titles.py)、[`memories_synth.py`](../../ai/eval/memories_synth.py)
