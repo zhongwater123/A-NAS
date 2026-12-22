@@ -1,5 +1,6 @@
 import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
+import { HttpResponse } from "msw";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { coarsePointer, installTouchInput } from "../lib/touch";
@@ -19,6 +20,7 @@ import {
 import { http, server } from "../test/server";
 import { transferStore } from "../transfers/store";
 import { FilePanel } from "./FilePanel";
+import { fileOrderKey } from "./useFileOrder";
 
 // Uploads go through tus-js-client; tests answer its requests themselves.
 const tus = vi.hoisted(() => {
@@ -41,6 +43,18 @@ const tus = vi.hoisted(() => {
 });
 vi.mock("tus-js-client", () => ({ Upload: tus.FakeUpload }));
 
+const { nameComparisons } = vi.hoisted(() => ({ nameComparisons: { count: 0 } }));
+vi.mock("../lib/fileNames", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("../lib/fileNames")>();
+  return {
+    ...actual,
+    compareNames: (left: string, right: string) => {
+      nameComparisons.count++;
+      return actual.compareNames(left, right);
+    },
+  };
+});
+
 // serve answers the file manager's reads, and the share provider's, which
 // polls for notices and counts unread shares around every window: nothing is
 // shared here.
@@ -54,9 +68,9 @@ function serve(options: FilesOptions) {
 
 // renderFiles renders the file manager as the desktop does, inside the share
 // provider; the windows it opens are callbacks the test sees.
-function renderFiles() {
+function renderFiles(userID = "user:owner") {
   const props = {
-    userID: "user:owner",
+    userID,
     onIntentHandled: vi.fn(),
     onOpenTransfers: vi.fn(),
     onOpenPhotos: vi.fn(),
@@ -229,6 +243,31 @@ describe("file manager", () => {
     expect(item("b").querySelector('[aria-label="已置顶"]')).toBeNull();
   });
 
+  it("offers only commands that can work, each named where its text is hidden", async () => {
+    serve({
+      spaces: [ownSpace],
+      entries: [
+        folder("家庭", { id: "file:1", spaceId: ownSpace.id }),
+        entry("A.txt", { id: "file:2", spaceId: ownSpace.id, parentId: "file:1" }),
+      ],
+    });
+    const user = userEvent.setup();
+    renderFiles();
+    await user.dblClick(await screen.findByText("家庭"));
+    await user.click(await screen.findByText("A.txt"));
+    await user.click(screen.getByRole("button", { name: "复制" }));
+    // One file selected, one copied, inside a folder: nothing is left to wait for.
+    const buttons = [
+      screen.getByRole("button", { name: "刷新文件列表" }).parentElement!,
+      screen.getByLabelText("文件命令"),
+    ].flatMap((bar) => within(bar).getAllByRole("button"));
+    expect(buttons.filter((button) => button.hasAttribute("disabled"))).toEqual([]);
+    expect(buttons.map((button) => button.getAttribute("aria-label")).join(" ")).toBe(
+      "向上一级 刷新文件列表 新建 分享 剪切 复制 粘贴 下载 重命名 删除 切换排序方向 查看",
+    );
+    expect(buttons.filter((button) => !button.title)).toEqual([]);
+  });
+
   it("enables file management and lists only the signed-in user's spaces", async () => {
     const writes = fileWrites();
     serve({
@@ -368,6 +407,112 @@ describe("file manager", () => {
     expect(screen.getByRole("heading", { name: "笔记.txt" })).toBeTruthy();
   });
 
+  it("uses the remaining selected file for preview, history and the rename dialog", async () => {
+    const first = entry("A.txt", { spaceId: ownSpace.id });
+    const anchor = entry("B.txt", { spaceId: ownSpace.id });
+    const writes = fileWrites();
+    const previews: string[] = [];
+    const histories: string[] = [];
+    serve({ spaces: [ownSpace], entries: [first, anchor] });
+    server.use(
+      ...writes.handlers,
+      http.get("/api/v1/files/{fileId}/content", ({ params, response }) => {
+        previews.push(params.fileId);
+        return response.untyped(HttpResponse.text(`合成预览：${params.fileId}`));
+      }),
+      http.get("/api/v1/files/{fileId}/versions", ({ params, response }) => {
+        histories.push(params.fileId);
+        const file = params.fileId === first.id ? first : anchor;
+        return response(200).json({ path: file.name, name: file.name, kind: "file", inSpace: true, versions: [] });
+      }),
+    );
+    const user = userEvent.setup();
+    renderFiles();
+    const a = await screen.findByRole("row", { name: /A\.txt/ });
+    const b = screen.getByRole("row", { name: /B\.txt/ });
+    const inspector = within(screen.getByRole("complementary", { name: "详细信息" }));
+    await user.click(a);
+    expect(await inspector.findByText("合成预览：file:A.txt")).toBeVisible();
+    await user.keyboard("{Control>}");
+    await user.click(b);
+    await user.click(b);
+    await user.keyboard("{/Control}");
+    expect(a).toHaveAttribute("aria-selected", "true");
+    expect(b).toHaveAttribute("aria-selected", "false");
+    expect(inspector.getByRole("heading", { name: "A.txt" })).toBeVisible();
+    expect(await inspector.findByText("合成预览：file:A.txt")).toBeVisible();
+    expect(previews.every((id) => id === first.id)).toBe(true);
+
+    await user.keyboard("{F2}");
+    const rename = screen.getByRole("form", { name: "重命名 A.txt" });
+    await user.click(within(rename).getByRole("button", { name: "取消" }));
+    expect(writes.moves).toEqual([]);
+
+    await user.click(inspector.getByRole("button", { name: "历史版本" }));
+    await screen.findByRole("dialog", { name: "历史版本" });
+    await waitFor(() => expect(histories).toEqual([first.id]));
+  });
+
+  it("keeps the deselected range anchor without showing it as the selected item", async () => {
+    serve({
+      spaces: [ownSpace],
+      entries: ["A.txt", "B.txt", "C.txt"].map((name) => entry(name, { spaceId: ownSpace.id })),
+    });
+    const user = userEvent.setup();
+    renderFiles();
+    const row = (name: string) => screen.getByRole("row", { name: new RegExp(name) });
+    const inspector = within(screen.getByRole("complementary", { name: "详细信息" }));
+    await user.click(await screen.findByRole("row", { name: /A\.txt/ }));
+    await user.keyboard("{Meta>}");
+    await user.click(row("B.txt"));
+    await user.click(row("B.txt"));
+    await user.keyboard("{/Meta}");
+
+    const query = screen.getByLabelText("搜索当前目录");
+    await user.type(query, "B.txt");
+    expect(row("B.txt")).toHaveAttribute("aria-selected", "false");
+    expect(inspector.getByText("选择一个项目")).toBeVisible();
+    await user.clear(query);
+    expect(row("A.txt")).toHaveAttribute("aria-selected", "true");
+    expect(row("B.txt")).toHaveAttribute("aria-selected", "false");
+    expect(inspector.getByRole("heading", { name: "A.txt" })).toBeVisible();
+
+    await user.keyboard("{Shift>}");
+    await user.click(row("C.txt"));
+    await user.keyboard("{/Shift}");
+    expect(row("A.txt")).toHaveAttribute("aria-selected", "false");
+    expect(row("B.txt")).toHaveAttribute("aria-selected", "true");
+    expect(row("C.txt")).toHaveAttribute("aria-selected", "true");
+    expect(inspector.getByText("已选择 2 个项目")).toBeVisible();
+  });
+
+  it("manually moves the remaining selected item, not the deselected anchor", async () => {
+    serve({
+      spaces: [sharedSpace],
+      entries: ["A.txt", "B.txt", "C.txt"].map((name) => entry(name, { spaceId: sharedSpace.id })),
+    });
+    const user = userEvent.setup();
+    renderFiles();
+    const a = await screen.findByRole("row", { name: /A\.txt/ });
+    const c = screen.getByRole("row", { name: /C\.txt/ });
+    await user.selectOptions(screen.getByLabelText("排序方式"), "manual");
+    await user.click(a);
+    await user.keyboard("{Control>}");
+    await user.click(c);
+    await user.click(c);
+    await user.keyboard("{/Control}");
+    expect(a).toHaveAttribute("aria-selected", "true");
+    expect(c).toHaveAttribute("aria-selected", "false");
+    const down = screen.getByRole("button", { name: "下移所选项目" });
+    expect(down).toBeEnabled();
+    await user.click(down);
+    expect(screen.getAllByRole("row").flatMap((row) => row.dataset.fileItem ?? [])).toEqual([
+      "file:B.txt",
+      "file:A.txt",
+      "file:C.txt",
+    ]);
+  });
+
   it("previews images and PDFs in place on double click and keeps download a separate action", async () => {
     const entries = [
       entry("beach.jpg", { id: "file:beach", spaceId: ownSpace.id, sizeBytes: 20 * 1024 ** 2 }),
@@ -481,6 +626,7 @@ describe("file manager", () => {
           0,
         ),
       );
+      expect(within(screen.getByRole("complementary", { name: "详细信息" })).getByText("选择一个项目")).toBeVisible();
       await user.pointer({ keys: "[TouchA]", target: row("beach.jpg") });
       expect(await screen.findByRole("dialog", { name: "预览 beach.jpg" })).toBeTruthy();
     } finally {
@@ -696,5 +842,89 @@ describe("ADR 0008 viewing in the file manager", () => {
     expect(screen.getByRole("button", { name: "删除" }).hasAttribute("disabled")).toBe(true);
     await user.click(screen.getByRole("button", { name: "结束查看" }));
     await waitFor(() => expect(ended).toHaveBeenCalledWith("viewing:1"));
+  });
+});
+
+function searchFixture(count: number) {
+  const prefixes = ["旅行", "资料", "收据", "课堂", "Recipe", "Work", "清单", "维修"];
+  return Array.from({ length: count }, (_, i) => {
+    const name = `${prefixes[i % prefixes.length]}${i + 1}_资料${i % 25}`;
+    const modifiedAt = new Date(Date.UTC(2026, 0, 1) + ((i * 40717) % count) * 86512000).toISOString();
+    const id = `search:${i}`;
+    return i % 9 === 0
+      ? folder(name, { id, modifiedAt })
+      : entry(`${name}.bin`, { id, modifiedAt, sizeBytes: 100000 + i * 13 });
+  }).sort((a, b) => {
+    // Like the service listing, return folders ahead of files, then NOCASE names.
+    if (a.kind !== b.kind) return a.kind < b.kind ? -1 : 1;
+    return a.name.toLowerCase() < b.name.toLowerCase() ? -1 : 1;
+  });
+}
+
+const fileRows = (container: HTMLElement) => [...container.querySelectorAll<HTMLElement>("[data-file-item]")];
+const fileIDs = (container: HTMLElement) => fileRows(container).map((row) => row.dataset.fileItem);
+
+describe("searching the current folder", () => {
+  it.each([false, true])("filters without sorting unchanged entries (persisted descending: %s)", async (persisted) => {
+    if (persisted) {
+      localStorage.setItem(
+        fileOrderKey("user:owner", sharedSpace.id, ""),
+        JSON.stringify({ sortBy: "name", direction: "descending", pinned: [], manual: [] }),
+      );
+    }
+    serve({ spaces: [sharedSpace], entries: searchFixture(1200) });
+    const { container } = renderFiles();
+    await waitFor(() => expect(fileIDs(container)).toHaveLength(1200));
+    const initial = fileIDs(container);
+    const firstBeforeSecond = (ids: ReturnType<typeof fileIDs>) => ids.indexOf("search:7") < ids.indexOf("search:15");
+    expect(firstBeforeSecond(initial)).toBe(!persisted);
+    const matches = fileRows(container)
+      .filter((row) => row.textContent?.includes("维修"))
+      .map((row) => row.dataset.fileItem);
+    const search = screen.getByRole("searchbox", { name: "搜索当前目录" });
+
+    nameComparisons.count = 0;
+    fireEvent.change(search, { target: { value: "维修" } });
+    expect(fileIDs(container)).toEqual(matches);
+    expect(nameComparisons.count).toBe(0);
+    fireEvent.change(search, { target: { value: "维修8_" } });
+    expect(fileIDs(container)).toEqual(["search:7"]);
+    expect(nameComparisons.count).toBe(0);
+    fireEvent.change(search, { target: { value: "" } });
+    expect(fileIDs(container)).toEqual(initial);
+    expect(nameComparisons.count).toBe(0);
+
+    fireEvent.click(screen.getByRole("button", { name: "切换排序方向" }));
+    expect(firstBeforeSecond(fileIDs(container))).toBe(persisted);
+    expect(nameComparisons.count).toBeGreaterThan(0);
+  });
+
+  it("rebuilds the listing for refreshed entries, another folder, and another signed-in user", async () => {
+    const entries = [
+      folder("次目录", { id: "child" }),
+      entry("A.txt", { id: "root-a" }),
+      entry("Z.txt", { id: "root-z" }),
+      entry("A内.txt", { id: "child-a", parentId: "child" }),
+      entry("Z内.txt", { id: "child-z", parentId: "child" }),
+    ];
+    serve({ spaces: [sharedSpace], entries });
+    const rootKey = fileOrderKey("user:owner", sharedSpace.id, "");
+    localStorage.setItem(rootKey, JSON.stringify({ sortBy: "name", direction: "descending", pinned: [], manual: [] }));
+    const owner = renderFiles();
+    const user = userEvent.setup();
+    await waitFor(() => expect(fileIDs(owner.container)).toEqual(["child", "root-z", "root-a"]));
+
+    await user.dblClick(screen.getByRole("row", { name: /次目录/ }));
+    await waitFor(() => expect(fileIDs(owner.container)).toEqual(["child-a", "child-z"]));
+    entries.push(entry("M内.txt", { id: "child-m", parentId: "child" }));
+    await user.click(screen.getByRole("button", { name: "刷新文件列表" }));
+    await waitFor(() => expect(fileIDs(owner.container)).toEqual(["child-a", "child-m", "child-z"]));
+
+    await user.click(screen.getByRole("button", { name: "向上一级" }));
+    await waitFor(() => expect(fileIDs(owner.container)).toEqual(["child", "root-z", "root-a"]));
+    owner.unmount();
+    const another = renderFiles("user:other");
+    await waitFor(() => expect(fileIDs(another.container)).toEqual(["child", "root-a", "root-z"]));
+    expect(localStorage.getItem(fileOrderKey("user:other", sharedSpace.id, ""))).toBeNull();
   });
 });

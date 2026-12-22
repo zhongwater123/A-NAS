@@ -10,6 +10,8 @@ export interface DockEntry {
   id: string;
   title: string;
   minimized: boolean;
+  // This window's open sequence, unchanged while it stays open.
+  opened: number;
   icon: AppGlyph;
   tone: string;
 }
@@ -160,6 +162,7 @@ export function Dock({ entries, focusedID, onOpen, onMinimize, onClose }: DockPr
                 collisionPadding={12}
               >
                 <WindowPreview
+                  key={entry.opened}
                   entry={entry}
                   minimized={state === "minimized"}
                   snapshots={snapshots}
@@ -276,7 +279,7 @@ function useRenderedEntries(entries: DockEntry[]): RenderedEntry[] {
   const [rendered, setRendered] = useState<RenderedEntry[]>(() =>
     entries.map((entry) => ({ ...entry, leaving: false })),
   );
-  const signature = entries.map((entry) => `${entry.id}:${entry.minimized}:${entry.title}`).join("|");
+  const signature = entries.map((entry) => `${entry.id}:${entry.opened}:${entry.minimized}:${entry.title}`).join("|");
   const [merged, setMerged] = useState(signature);
   if (merged !== signature) {
     setMerged(signature);

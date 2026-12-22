@@ -20,6 +20,7 @@ Where the eighth version kept a music-<song>.json from that run, it is
 compared too; an older file (旧切点, 副歌未修正) is not.
 """
 
+import argparse
 import json
 import os
 import shutil
@@ -31,6 +32,7 @@ import numpy as np
 
 from anas_videocut.algo import music
 from anas_videocut.ops import music as music_ops
+from eval.music_fixtures import music_structures
 
 CUTS = "剪辑对比/规划与成片"
 TARGET = 90.0
@@ -52,10 +54,15 @@ def rms_curve(y):
 
 
 def main():
+    parser = argparse.ArgumentParser(
+        description=__doc__.splitlines()[0],
+        epilog="Set ANAS_VIDEOCUT_SAMPLES to the parent of 剪辑对比 and ANAS_VIDEOCUT_SONGS to the songs folder.",
+    )
+    parser.parse_args()
     root = Path(os.environ.get("ANAS_VIDEOCUT_SAMPLES", "~/A-NAS-datasets")).expanduser() / CUTS
     songs = Path(os.environ.get("ANAS_VIDEOCUT_SONGS", "~/Music/QQ音乐")).expanduser()
     failures = 0
-    for path in sorted(root.glob("structure-*.json")):
+    for path in music_structures(root):
         st = json.loads(path.read_text(encoding="utf-8"))
         name = path.stem.removeprefix("structure-")
         song = next(songs.glob(f"{name}.*"))

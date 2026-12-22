@@ -9,6 +9,7 @@ import (
 
 	"github.com/zhongwater123/A-NAS/internal/appid"
 	"github.com/zhongwater123/A-NAS/internal/appstore"
+	"github.com/zhongwater123/A-NAS/internal/appstore/engine"
 	"github.com/zhongwater123/A-NAS/internal/appstore/engine/enginetest"
 	"github.com/zhongwater123/A-NAS/internal/appstore/fake"
 )
@@ -107,4 +108,37 @@ func TestAnInstallOnATakenPortIsRefused(t *testing.T) {
 	if err := install("pyload"); !errors.Is(err, appstore.ErrPortInUse) || !strings.Contains(err.Error(), "8000") {
 		t.Fatalf("installing pyload beside filedrop = %v, want ErrPortInUse on 8000", err)
 	}
+}
+
+func TestTheFakeKeepsTheUninstallAdmissionContract(t *testing.T) {
+	const id = "uptimekuma"
+	ctx := t.Context()
+	entries, err := appstore.Catalog()
+	if err != nil {
+		t.Fatal(err)
+	}
+	inspector, runner := fake.NewDocker(0)
+	probe := &enginetest.UninstallProbe{Inspector: inspector, Runner: runner}
+	state := t.TempDir()
+	store := engine.New(entries, fake.Policy, state, probe, probe)
+	store.SetStartupCheck(0, 0)
+	install := func() {
+		t.Helper()
+		plan, err := store.Plan(ctx, id, identity(id))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := store.Install(ctx, id, plan.Digest, identity(id)); err != nil {
+			t.Fatal(err)
+		}
+		store.Wait()
+	}
+	install()
+	probe.CheckUninstallAfterReinstall(t, store, state, id, func() {
+		if _, err := store.Uninstall(ctx, id); err != nil {
+			t.Fatal(err)
+		}
+		store.Wait()
+		install()
+	})
 }

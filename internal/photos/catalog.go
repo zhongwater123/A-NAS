@@ -1078,3 +1078,15 @@ func (s *Service) directoryByID(ctx context.Context, q queryer, directoryID stri
 func (s *Service) withTx(ctx context.Context, fn func(*sql.Tx) error) error {
 	return sqlitedb.WithTx(ctx, s.db, fn)
 }
+
+// catalogState changes with every row the Catalog gains, loses or updates: the
+// rows this service's one connection has written, and SQLite's mark of other
+// connections' commits. Taken before a costly read, it tells later whether the
+// read would still find the same. The zero value is no state of any Catalog.
+type catalogState struct{ written, others int64 }
+
+func (s *Service) catalogState(ctx context.Context) (catalogState, error) {
+	var state catalogState
+	err := s.db.QueryRowContext(ctx, "SELECT total_changes(), data_version FROM pragma_data_version").Scan(&state.written, &state.others)
+	return state, err
+}

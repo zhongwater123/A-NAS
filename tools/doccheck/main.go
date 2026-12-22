@@ -20,6 +20,11 @@ const (
 	investigationIndex     = "docs/investigations/README.md"
 	acceptanceRunbook      = "docs/runbooks/accept-features-on-experimental-nas.md"
 
+	specDirectory    = "docs/specs"
+	specIndex        = "docs/specs/README.md"
+	runbookDirectory = "docs/runbooks"
+	runbookIndex     = "docs/runbooks/README.md"
+
 	decisionDirectory = "docs/decisions"
 	decisionIndex     = "docs/decisions/README.md"
 	// The section of the current state that lists what waits for the user:
@@ -143,6 +148,17 @@ var (
 	decisionStatuses    = map[string]bool{"pending": true, "decided": true, "superseded": true}
 	decisionIndexStatus = regexp.MustCompile(`^\s*[（(]\s*((?i:pending|decided|superseded))\b`)
 	isoDate             = regexp.MustCompile(`\d{4}-\d{2}-\d{2}`)
+
+	// The spec and runbook indexes give each document's status word, and may
+	// say in a few words what it covers: "- [title](file)（draft；……）". What
+	// was run where and when stays on the document's own 状态 line. The
+	// indexes used to repeat that too, and on 2026-12-16 they still called
+	// the photo scoring module, the assistant and the montage demo not yet
+	// installed, four weeks after they were.
+	specStatuses        = []string{"draft", "partial", "implemented", "superseded"}
+	runbookStatuses     = []string{"draft", "partial", "verified", "active", "superseded", "historical"}
+	indexStatus         = regexp.MustCompile(`^\s*[（(]\s*([A-Za-z]+)`)
+	indexProgressPhrase = regexp.MustCompile(`待(?:执行|安装|部署|验收|完成)|已(?:执行|安装|部署|验证)|\d{4}-\d{2}-\d{2}`)
 )
 
 // The skills live in .agents/skills, where Codex and other agents find them.
@@ -230,7 +246,7 @@ func validateDocumentation(root string) ([]string, int) {
 
 	files := 0
 	adrDocuments, investigations, decisions, runbook := map[string]string{}, map[string]string{}, map[string]string{}, ""
-	snapshots := map[string]string{}
+	snapshots, specs, runbooks := map[string]string{}, map[string]string{}, map[string]string{}
 	err = filepath.WalkDir(root, func(filePath string, entry os.DirEntry, walkErr error) error {
 		if walkErr != nil {
 			return walkErr
@@ -277,8 +293,13 @@ func validateDocumentation(root string) ([]string, int) {
 			investigations[relativePath] = string(data)
 		case path.Dir(relativePath) == decisionDirectory:
 			decisions[relativePath] = string(data)
-		case relativePath == acceptanceRunbook:
-			runbook = string(data)
+		case path.Dir(relativePath) == specDirectory:
+			specs[relativePath] = string(data)
+		case path.Dir(relativePath) == runbookDirectory:
+			runbooks[relativePath] = string(data)
+			if relativePath == acceptanceRunbook {
+				runbook = string(data)
+			}
 		}
 		return nil
 	})
@@ -290,9 +311,56 @@ func validateDocumentation(root string) ([]string, int) {
 	problems = append(problems, validateADRNumbers(adrDocuments)...)
 	problems = append(problems, validateInvestigations(investigations, runbook)...)
 	problems = append(problems, validateDecisions(decisions, string(current))...)
+	problems = append(problems, validateStatusIndex(specs, specIndex, specStatuses)...)
+	problems = append(problems, validateStatusIndex(runbooks, runbookIndex, runbookStatuses)...)
 	problems = append(problems, validateSnapshots(snapshots, string(current))...)
 	problems = append(problems, validateSkillsCopy(root)...)
 	return problems, files
+}
+
+// validateStatusIndex checks that each document's 状态 line starts with one of
+// statuses, and that the index lists the document with that word and no
+// progress of its own. documents maps the slash-separated paths of the
+// Markdown files in the index's directory to their contents.
+func validateStatusIndex(documents map[string]string, index string, statuses []string) []string {
+	var problems []string
+	markers := map[string]string{}
+	for line := range strings.SplitSeq(documents[index], "\n") {
+		match := indexEntry.FindStringSubmatch(line)
+		if match == nil {
+			continue
+		}
+		name := path.Join(path.Dir(index), normalizeLinkTarget(match[1]))
+		markers[name] = match[2]
+		if phrase := indexProgressPhrase.FindString(match[2]); phrase != "" {
+			problems = append(problems, fmt.Sprintf("%s says %s of %s: what was run and when stays on the document's 状态 line", index, phrase, name))
+		}
+	}
+
+	for _, name := range slices.Sorted(maps.Keys(documents)) {
+		if name == index || path.Base(name) == "_TEMPLATE.md" {
+			continue
+		}
+		marker, listed := markers[name]
+		if !listed {
+			problems = append(problems, fmt.Sprintf("%s is not listed in %s", name, index))
+			continue
+		}
+		status, indexed := "", ""
+		if match, _ := headerStatus(documents[name]); match != nil {
+			status = match[1]
+		}
+		if match := indexStatus.FindStringSubmatch(marker); match != nil {
+			indexed = match[1]
+		}
+		switch {
+		case !slices.Contains(statuses, status):
+			problems = append(problems, fmt.Sprintf("%s: start the 状态 line under the title with %s", name, strings.Join(statuses, ", ")))
+		case indexed != status:
+			problems = append(problems, fmt.Sprintf("%s is %s, but %s does not mark it （%s）", name, status, index, status))
+		}
+	}
+	return problems
 }
 
 // validateSkillsCopy checks that .claude/skills holds exactly the files of

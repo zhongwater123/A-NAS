@@ -1,4 +1,4 @@
-import { render, screen, within } from "@testing-library/react";
+import { act, render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
@@ -8,7 +8,8 @@ import { session } from "../test/fixtures";
 import { app, appsHandlers } from "../test/handlers/apps";
 import { container, containerSnapshot, dockerActions, dockerHandlers } from "../test/handlers/docker";
 import { apiError, http, server } from "../test/server";
-import { DockerPanel } from "./DockerPanel";
+import { ContainerLogs, logFollowInterval } from "./ContainerLogs";
+import { containerPollInterval, DockerPanel } from "./DockerPanel";
 
 const snapshot = containerSnapshot({
   containers: [
@@ -215,6 +216,44 @@ describe("DockerPanel", () => {
     const nav = screen.getByRole("navigation", { name: "Docker 导航" });
     await user.click(within(nav).getByRole("button", { name: /镜像/ }));
     expect(within(screen.getByRole("table", { name: "镜像列表" })).getByText("jellyfin/jellyfin")).toBeTruthy();
+  });
+
+  it("lets a read slower than its interval finish instead of starting over", async () => {
+    vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
+    try {
+      let answer: () => void = () => undefined;
+      const slow = new Promise<void>((resolve) => {
+        answer = resolve;
+      });
+      let lists = 0;
+      let logs = 0;
+      server.use(
+        ...appsHandlers(() => []),
+        http.get("/api/v1/containers", async ({ response }) => {
+          lists += 1;
+          await slow;
+          return response(200).json(snapshot);
+        }),
+        http.get("/api/v1/containers/{containerId}/logs", async ({ response }) => {
+          logs += 1;
+          await slow;
+          return response(200).json({ lines: [{ stream: "stdout", time: "2026-10-06T00:00:00Z", text: "ready" }] });
+        }),
+      );
+      render(<DockerPanel />);
+      render(<ContainerLogs item={container("jellyfin")} />);
+      await vi.waitFor(() => expect([lists, logs]).toEqual([1, 1]));
+      act(() => vi.advanceTimersByTime(3 * Math.max(logFollowInterval, containerPollInterval)));
+      answer();
+      expect(await screen.findByText("ready")).toBeTruthy();
+      expect(await screen.findByRole("article", { name: "容器 watchtower" })).toBeTruthy();
+      expect([lists, logs]).toEqual([1, 1]);
+      // The next tick reads again.
+      act(() => vi.advanceTimersByTime(logFollowInterval));
+      await vi.waitFor(() => expect(logs).toBe(2));
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("explains when Docker is not enabled", async () => {

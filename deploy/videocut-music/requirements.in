@@ -11,7 +11,7 @@ allin1==1.1.0
 demucs==4.1.0
 # PyTorch for the processor alone, from PyTorch's own index: the build
 # compiles NATTEN against this version.
-torch==2.6.0+cpu
+torch==2.14.1+cpu
 # allin1 reads its checkpoints' configuration with OmegaConf 2; without these
 # bounds the resolver falls back to Hydra 0.11, whose antlr4 runtime it would
 # otherwise build from source (it is pure Python: --no-binary allows it).

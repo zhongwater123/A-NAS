@@ -1,5 +1,6 @@
-import { apiFetch, call, client, failure } from "../api/client";
+import { APIError, apiFetch, call, client, failure } from "../api/client";
 import type { CreateMemberShare, MemberShareEntry, operations, SaveMemberShare } from "../api.generated";
+import { validateMemberShareMessage } from "../shares.validators.generated";
 
 export type ShareEntry = MemberShareEntry;
 export type {
@@ -31,8 +32,26 @@ export const listMessages = (shareId: string, recipientId: string, after = 0, si
       signal,
     }),
   );
-export const sendMessage = (shareId: string, body: { recipientId: string; requestId: string; text: string }) =>
-  call(client.POST("/api/v1/shares/{shareId}/messages", { ...share(shareId), body }));
+type Reply = operations["sendShareMessage"]["requestBody"]["content"]["application/json"];
+export const sendMessage = (shareId: string, body: Reply, userId: string) =>
+  call(
+    client.POST("/api/v1/shares/{shareId}/messages", { ...share(shareId), body }).then((result) => {
+      const { data, response } = result;
+      if (
+        response.ok &&
+        (response.status !== 201 ||
+          !data ||
+          !validateMemberShareMessage(data) ||
+          data.sender.id !== userId ||
+          data.text !== body.text ||
+          !Number.isSafeInteger(data.id) ||
+          data.id < 1)
+      ) {
+        throw new APIError(response.status, "malformed_response");
+      }
+      return result;
+    }),
+  );
 export const markRead = (shareId: string, recipientId: string, through: number) =>
   call(client.POST("/api/v1/shares/{shareId}/read", { ...share(shareId), body: { recipientId, through } }));
 export const saveShare = (shareId: string, body: SaveMemberShare) =>

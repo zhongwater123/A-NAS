@@ -30,7 +30,7 @@
   min-height: 600px;
   overflow: hidden;
   color: white;
-  background: #031127 url("./assets/a-nas-wallpaper.png") center center / cover no-repeat;
+  background: #031127;
 }
 
 .desktop-shell::before,
@@ -1399,20 +1399,21 @@ button.net-rates {
   overflow: hidden;
   background: var(--color-bg);
 }
-/* The notices of VNAS's scheduled tasks, 家庭中心, 剪辑中心 and 待办, one under
-   another below the status bar. Between them the wallpaper takes the pointer. */
+/* The notices of VNAS's scheduled tasks, 家庭中心, 剪辑中心, 待办 and 分享, one
+   under another below the status bar. Between them the wallpaper takes the pointer. */
 .notice-stack {
   position: absolute;
   z-index: 78;
-  top: 78px;
+  top: 120px;
   right: 22px;
   width: min(352px, calc(100% - 140px));
   display: grid;
   gap: 10px;
   pointer-events: none;
 }
-.notice-stack:empty {
-  display: none;
+/* 分享's place in the stack; with nothing to show it leaves no gap. */
+.share-notices {
+  display: contents;
 }
 /* 分享 */
 .app-window-shares .window-app-icon {
@@ -2066,6 +2067,12 @@ button.net-rates {
 }
 .desktop-shell[data-phone] .gauge-caption small {
   display: none;
+}
+/* Under the smaller bar, and as wide as it: no rail stands beside the notices. */
+.desktop-shell[data-phone] .notice-stack {
+  top: 93px;
+  right: 10px;
+  width: min(352px, calc(100% - 20px));
 }
 /* Still 4px inside the bar's smaller padding. */
 .desktop-shell[data-phone] .status-gauges-open {

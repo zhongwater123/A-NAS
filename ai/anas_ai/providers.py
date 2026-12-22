@@ -22,6 +22,7 @@ import math
 import multiprocessing
 import os
 import pathlib
+import re
 import shutil
 import socket
 import struct
@@ -102,18 +103,27 @@ def verify_file(model_path, manifest, stopped=None):
     stopped, when given, is asked between chunks and raises Cancelled once it
     says so: hashing gigabytes takes seconds.
     """
-    try:
-        size = os.stat(model_path).st_size
-    except OSError as error:
-        raise Unavailable(f"model file {model_path}: {error.strerror}") from error
-    if size != manifest["sizeBytes"]:
-        raise Unavailable(f"model file {model_path} has {size} bytes, the manifest pins {manifest['sizeBytes']}")
+    if (not isinstance(manifest, dict) or type(manifest.get("sizeBytes")) is not int
+            or not isinstance(manifest.get("sha256"), str)):
+        raise Unavailable(f"model file {model_path} needs a sizeBytes and sha256 pin")
+
+    def check_size(size):
+        if size != manifest["sizeBytes"]:
+            raise Unavailable(f"model file {model_path} has {size} bytes, the manifest pins {manifest['sizeBytes']}")
+
     digest = hashlib.sha256()
-    with open(model_path, "rb") as file:
-        for chunk in iter(lambda: file.read(1 << 20), b""):
-            if stopped is not None and stopped():
-                raise Cancelled()
-            digest.update(chunk)
+    try:
+        # Reject a size mismatch before opening, then check the file we
+        # actually hash in case the path changed between stat and open.
+        check_size(os.stat(model_path).st_size)
+        with open(model_path, "rb") as file:
+            check_size(os.fstat(file.fileno()).st_size)
+            for chunk in iter(lambda: file.read(1 << 20), b""):
+                if stopped is not None and stopped():
+                    raise Cancelled()
+                digest.update(chunk)
+    except OSError as error:
+        raise Unavailable(f"model file {model_path}: {error.strerror or error}") from error
     if digest.hexdigest() != manifest["sha256"]:
         raise Unavailable(f"model file {model_path} does not match the manifest's SHA-256")
 
@@ -128,12 +138,14 @@ def model_parts(model_path, manifest):
     part first: llama.cpp opens the first and finds the others by its name.
     """
     parts = manifest.get("parts")
+    if parts is not None and not isinstance(parts, list):
+        raise Unavailable(f"the manifest of {model_path} must list its parts as an array")
     if not parts:
         return ((model_path, manifest),)
     directory = os.path.dirname(os.path.realpath(model_path))
     files = []
     for part in parts:
-        name = part.get("file")
+        name = part.get("file") if isinstance(part, dict) else None
         if not isinstance(name, str) or not name or os.path.basename(name) != name:
             raise Unavailable(f"the manifest of {model_path} lists a part without a plain file name")
         files.append((os.path.join(directory, name), part))
@@ -264,6 +276,37 @@ class RunHandle:
     terminate = False
 
 
+def _check_cancelled(run):
+    """Do not start another stage once the request watcher has stopped this run."""
+    if run.terminate:
+        raise Cancelled()
+
+
+def _run_session(load, inputs, run, outputs=None):
+    """Runs the ONNX Runtime session load returns on what inputs makes of it, unless run is told to stop first.
+
+    The session leaves this frame before an exception does, and Cancelled is
+    raised outside the handler: whoever keeps the exception would otherwise
+    keep the session, its memory and its threads, after release()
+    (docs/investigations/2026-10-13-ai-worker-kept-cancelled-detector-sessions.md).
+    """
+    _check_cancelled(run)
+    session = None
+    try:
+        session = load()
+        _check_cancelled(run)
+        feeds = inputs(session)
+        _check_cancelled(run)
+        return session.run(outputs, feeds, run)
+    except Exception:  # pylint: disable=broad-except
+        # A terminated run fails with ONNX Runtime's generic error.
+        if not run.terminate:
+            raise
+    finally:
+        del session
+    raise Cancelled()
+
+
 class OnnxDetector:
     """D-FINE (Objects365) exported with its post-processing, through ONNX Runtime.
 
@@ -299,20 +342,11 @@ class OnnxDetector:
     def detect(self, data, run):
         import numpy
 
+        _check_cancelled(run)
         pixels = detector_pixels(data)
         size = numpy.array([[DETECTOR_INPUT, DETECTOR_INPUT]], dtype=numpy.int64)
-        try:
-            labels, boxes, scores = self._load().run(["labels", "boxes", "scores"],
-                                                     {"images": pixels, "orig_target_sizes": size}, run)
-        except Exception:  # pylint: disable=broad-except
-            # A terminated run fails with ONNX Runtime's generic error.
-            if not run.terminate:
-                raise
-            labels = None
-        # Raised outside the handler, so no traceback keeps this frame, or the
-        # session it ran, alive after a release.
-        if labels is None:
-            raise Cancelled()
+        labels, boxes, scores = _run_session(
+            self._load, lambda _: {"images": pixels, "orig_target_sizes": size}, run, ["labels", "boxes", "scores"])
         return kept_boxes(labels[0].tolist(), (boxes[0] / DETECTOR_INPUT).tolist(), scores[0].tolist())
 
     def release(self):
@@ -349,11 +383,16 @@ def detector_pixels(data):
 
     try:
         with Image.open(io.BytesIO(data)) as opened:
-            image = ImageOps.exif_transpose(opened).convert("RGB")
+            # The photo service sends upright RGB JPEGs. Avoid copying that
+            # decoded image for both orientation and RGB conversion.
+            ImageOps.exif_transpose(opened, in_place=True)
+            image = opened if opened.mode == "RGB" else opened.convert("RGB")
             resized = image.resize((DETECTOR_INPUT, DETECTOR_INPUT), Image.Resampling.BILINEAR)
     except (UnidentifiedImageError, OSError, ValueError) as error:
         raise InvalidInput(f"not an image: {error}") from error
-    return (numpy.asarray(resized, dtype=numpy.float32) / 255.0).transpose(2, 0, 1)[None]
+    pixels = numpy.asarray(resized, dtype=numpy.float32)
+    pixels /= 255.0
+    return pixels.transpose(2, 0, 1)[None]
 
 
 def kept_boxes(labels, boxes, scores):
@@ -491,19 +530,28 @@ class FaceProvider:
         import cv2
         import numpy
 
+        _check_cancelled(run)
         image = cv2.imdecode(numpy.frombuffer(data, numpy.uint8), cv2.IMREAD_COLOR)
         if image is None:
             raise InvalidInput("not an image")
         height, width = image.shape[:2]
+        _check_cancelled(run)
         detector = self._load_detector()
-        detector.setInputSize((width, height))
-        _, found = detector.detect(image)
-        if run.terminate:
-            raise Cancelled()
+        try:
+            detector.setInputSize((width, height))
+            _check_cancelled(run)
+            _, found = detector.detect(image)
+        finally:
+            # No exception keeps the model after release(), as in _run_session.
+            del detector
+        _check_cancelled(run)
         rows = [] if found is None else [row for row in found.tolist() if row[14] >= FACE_MIN_SCORE]
         rows.sort(key=lambda row: -row[14])
         rows = rows[:MAX_FACES]
-        crops = [align_face(image, numpy.array(row[4:14]).reshape(5, 2)) for row in rows]
+        crops = []
+        for row in rows:
+            _check_cancelled(run)
+            crops.append(align_face(image, numpy.array(row[4:14]).reshape(5, 2)))
         vectors = self._embed(crops, run) if crops else []
         faces = []
         for row, vector in zip(rows, vectors, strict=True):
@@ -523,26 +571,17 @@ class FaceProvider:
         import numpy
 
         if self.kind == "sface":
+            _check_cancelled(run)
             recognizer = self._load_embedder()
             vectors = []
             for crop in crops:
-                if run.terminate:
-                    raise Cancelled()
+                _check_cancelled(run)
                 vectors.append(recognizer.feature(crop).reshape(-1))
             vectors = numpy.stack(vectors)
         else:
-            session = self._load_embedder()
-            blob = cv2.dnn.blobFromImages(crops, 1 / 127.5, (ALIGNED_FACE, ALIGNED_FACE), (127.5, 127.5, 127.5),
-                                          swapRB=True)
-            try:
-                vectors = session.run(None, {session.get_inputs()[0].name: blob}, run)[0]
-            except Exception:  # pylint: disable=broad-except
-                # A terminated run fails with ONNX Runtime's generic error.
-                if not run.terminate:
-                    raise
-                vectors = None
-            if vectors is None:
-                raise Cancelled()
+            vectors = _run_session(self._load_embedder, lambda session: {
+                session.get_inputs()[0].name: cv2.dnn.blobFromImages(
+                    crops, 1 / 127.5, (ALIGNED_FACE, ALIGNED_FACE), (127.5, 127.5, 127.5), swapRB=True)}, run)[0]
         return vectors / numpy.linalg.norm(vectors, axis=1, keepdims=True)
 
     def release(self):
@@ -678,26 +717,20 @@ class AnimalProvider:
         import cv2
         import numpy
 
+        _check_cancelled(run)
         image = cv2.imdecode(numpy.frombuffer(data, numpy.uint8), cv2.IMREAD_COLOR)
         if image is None:
             raise InvalidInput("not an image")
         if not boxes:
             return []
         mean, std = numpy.array(IMAGENET_MEAN, numpy.float32), numpy.array(IMAGENET_STD, numpy.float32)
-        batch = numpy.stack([
-            ((cv2.resize(animal_crop(image, box), (ANIMAL_INPUT, ANIMAL_INPUT), interpolation=cv2.INTER_AREA)
-              [:, :, ::-1].astype(numpy.float32) / 255 - mean) / std).transpose(2, 0, 1)
-            for box in boxes])
-        session = self._load()
-        try:
-            found = session.run(None, {session.get_inputs()[0].name: batch}, run)[0]
-        except Exception:  # pylint: disable=broad-except
-            # A terminated run fails with ONNX Runtime's generic error.
-            if not run.terminate:
-                raise
-            found = None
-        if found is None:
-            raise Cancelled()
+        crops = []
+        for box in boxes:
+            _check_cancelled(run)
+            crop = cv2.resize(animal_crop(image, box), (ANIMAL_INPUT, ANIMAL_INPUT), interpolation=cv2.INTER_AREA)
+            crops.append(((crop[:, :, ::-1].astype(numpy.float32) / 255 - mean) / std).transpose(2, 0, 1))
+        batch = numpy.stack(crops)
+        found = _run_session(self._load, lambda session: {session.get_inputs()[0].name: batch}, run)[0]
         # last_hidden_state: the CLS token after the final norm.
         vectors = found[:, 0] if found.ndim == 3 else found
         return [encode_unit(vector / numpy.linalg.norm(vector)) for vector in vectors]
@@ -914,6 +947,29 @@ class ReadingRun:
                     sock.shutdown(socket.SHUT_RDWR)
 
 
+def ocr_model(model_path, manifest_path):
+    """Returns a model's manifest and files (model_parts) once the manifest gives all the reader takes from it.
+
+    The files are hashed only before the first reading: a manifest that lacks
+    something must say so now, before the Worker offers to read text.
+    """
+    manifest = read_manifest(manifest_path)
+    name = manifest.get("name")
+    if not isinstance(name, str) or not name.strip():
+        raise Unavailable(f"the manifest {manifest_path} gives no model name")
+    files = model_parts(model_path, manifest)
+    for path, pin in files:
+        size = pin.get("sizeBytes")
+        if type(size) is not int or size < 0:
+            raise Unavailable(f"the manifest {manifest_path} gives no valid sizeBytes for {path}")
+    # The manifest's own digest names the model, also when its parts have theirs.
+    for pin in (manifest, *(pin for _, pin in files)):
+        digest = pin.get("sha256")
+        if not isinstance(digest, str) or re.fullmatch("[0-9a-f]{64}", digest) is None:
+            raise Unavailable(f"the manifest {manifest_path} gives no valid sha256")
+    return manifest, files
+
+
 class LlamaReader:
     """Reads the text in photos through a llama-server child of the Worker.
 
@@ -927,16 +983,19 @@ class LlamaReader:
 
     def __init__(self, server, model_path, model_manifest, mmproj_path, mmproj_manifest, runtime_manifest,
                  threads=None, cache_dir=None):
-        model, mmproj = read_manifest(model_manifest), read_manifest(mmproj_manifest)
+        model, model_files = ocr_model(model_path, model_manifest)
+        mmproj, mmproj_files = ocr_model(mmproj_path, mmproj_manifest)
         try:
             with open(runtime_manifest, encoding="utf-8") as file:
-                version = json.load(file)["version"]
-        except (OSError, ValueError, KeyError) as error:
+                runtime = json.load(file)
+        except (OSError, ValueError) as error:
             raise Unavailable(f"the llama.cpp manifest {runtime_manifest}: {error}") from error
+        version = runtime.get("version") if isinstance(runtime, dict) else None
+        if not isinstance(version, str) or not version.strip():
+            raise Unavailable(f"the llama.cpp manifest {runtime_manifest} gives no version")
         self._server = list(server)
-        model_files = model_parts(model_path, model)
-        self._files = (*model_files, (mmproj_path, mmproj))
-        self._model_file, self._mmproj_file = model_files[0][0], mmproj_path
+        self._files = (*model_files, *mmproj_files)
+        self._model_file, self._mmproj_file = model_files[0][0], mmproj_files[0][0]
         self._cache_dir = cache_dir
         self._verified = False
         self._process = None
@@ -1040,10 +1099,12 @@ class LlamaReader:
 
         Raises Cancelled once run is told to stop, InvalidInput for a request
         the server refuses (4xx), and Failed for a server that fails
-        otherwise; the server is then stopped, so the next call starts anew.
+        otherwise. A connection that breaks off, or an answer that is not what
+        llama-server sends, raises its own error. The server is stopped after
+        any such failure, so the next call starts anew.
         """
         path = self._start(run)
-        text, tokens, finish, refused, failed = [], [], None, None, None
+        text, tokens, finish, refused, failed, broken = [], [], None, None, None, None
         prompt_tokens = 0
         connection = UnixHTTPConnection(path, OCR_SILENCE_SECONDS)
         try:
@@ -1058,7 +1119,16 @@ class LlamaReader:
                 else:
                     failed = answer
             else:
+                event_lines = []
                 for line in response:
+                    if line in (b"\n", b"\r\n"):
+                        # Only a complete, standalone [DONE] event can replace
+                        # the HTTP end, for an answer with content and a reason.
+                        if event_lines == [b"data: [DONE]"] and finish in ("stop", "length") and text:
+                            break
+                        event_lines = []
+                        continue
+                    event_lines.append(line.rstrip(b"\r\n"))
                     if not line.startswith(b"data: ") or line.strip() == b"data: [DONE]":
                         continue
                     event = json.loads(line[6:])
@@ -1070,6 +1140,8 @@ class LlamaReader:
                         break
                     for choice in event.get("choices") or []:
                         piece = (choice.get("delta") or {}).get("content")
+                        if piece is not None and not isinstance(piece, str):
+                            raise TypeError("llama-server returned non-text content")
                         if piece:
                             text.append(piece)
                         tokens.extend(
@@ -1080,9 +1152,10 @@ class LlamaReader:
                     if len(text) >= 400 and len(text) % 50 == 0 and looping("".join(text)):
                         finish = "repetition"
                         break  # closing the connection makes llama-server stop generating
-        except (OSError, http.client.HTTPException):
-            if not run.terminate:
-                raise
+        except Exception as error:  # noqa: BLE001  raised again below
+            # The connection broke off, also inside a data line when its close
+            # ends the response, or a line is not what llama-server sends.
+            broken = error
         finally:
             connection.close()
         if run.terminate:
@@ -1094,6 +1167,11 @@ class LlamaReader:
                 # at once; it keeps nothing, and the next reading starts it.
                 self.release(kill=True)
             raise Cancelled()
+        if broken is not None:
+            # As with a failed response, do not reuse the broken child.
+            # The caller already owns retry policy for the failed reading.
+            self.release()
+            raise broken
         if refused is not None:
             # The server checks the request; one it refuses fails again.
             raise InvalidInput(refused)
@@ -1354,8 +1432,7 @@ class AestheticScorer:
         if not data:
             raise InvalidInput("empty image")
         try:
-            if run.terminate:
-                raise Cancelled()
+            _check_cancelled(run)
             if self._process is None:
                 self._connection, child = multiprocessing.Pipe()
                 with child:

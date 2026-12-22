@@ -78,7 +78,7 @@ func TestVideoCutCenterKeepsToTheContract(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = store.Close() })
-	users := accounts.NewService(store, apiCredentials{}, accounts.Options{})
+	users := accounts.NewService(store, apiCredentials{}, accounts.Options{PasswordCost: fixturePasswordCost})
 	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
 	photoService, err := photos.Open(filepath.Join(dir, "photos"), photos.Options{DisableCapacityReserve: true, Media: shortVideos{}})
 	if err != nil {
@@ -628,15 +628,20 @@ func TestVideoCutCenterKeepsToTheContract(t *testing.T) {
 	off := checkedProduct(t, httpapi.ProductDependencies{
 		Reader: fake.NewHealthy(), DataSource: httpapi.DataSourceSimulated, Accounts: users, Logger: logger,
 	})
-	for _, path := range []string{"/api/v1/videocut", "/api/v1/videocut/projects"} {
-		request := httptest.NewRequest(http.MethodGet, "http://127.0.0.1:8080"+path, nil)
-		request.AddCookie(owner.cookie)
-		request.Header.Set("X-Forwarded-For", owner.forwardedFor)
-		recorder := httptest.NewRecorder()
-		off.ServeHTTP(recorder, request)
-		if recorder.Code != http.StatusNotFound {
-			t.Fatalf("switched off, %s: %d %s", path, recorder.Code, recorder.Body)
-		}
+	for _, call := range []struct{ method, path, body string }{
+		{http.MethodGet, "/api/v1/videocut", ""},
+		{http.MethodGet, "/api/v1/videocut/projects", ""},
+		{http.MethodGet, "/api/v1/videocut/notices", ""},
+		{http.MethodPost, "/api/v1/videocut/projects", `{"requestKey":"disabled","files":[` + file("a.mov", true) + `]}`},
+	} {
+		t.Run("disabled "+call.method+" "+call.path, func(t *testing.T) {
+			offClient := *owner
+			offClient.t, offClient.handler = t, off
+			got := offClient.do(call.method, call.path, call.body, nil, http.StatusNotFound)
+			if code := answerCode(got); code != "not_found" {
+				t.Errorf("switched off, %s %s: code = %q", call.method, call.path, code)
+			}
+		})
 	}
 }
 

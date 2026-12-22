@@ -33,7 +33,7 @@ func TestVideoCutServesItsVideosFramesAndProxies(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = store.Close() })
-	users := accounts.NewService(store, apiCredentials{}, accounts.Options{})
+	users := accounts.NewService(store, apiCredentials{}, accounts.Options{PasswordCost: fixturePasswordCost})
 	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
 	proxy := filepath.Join(dir, "proxy.mp4")
 	if err := os.WriteFile(proxy, []byte("an mp4 proxy"), 0o600); err != nil {

@@ -360,8 +360,11 @@
   gap: 10px;
   padding-left: 2px;
 }
+/* The count gives way before the name does: a name short of a fraction of a
+   pixel would already end in an ellipsis. */
 .ph-title h2 {
-  min-width: 0;
+  max-width: 100%;
+  flex: none;
   margin: 0;
   overflow: hidden;
   font-size: 18px;
@@ -2597,10 +2600,23 @@
     display: none;
   }
 }
+/* An action's progress and the toasts above it keep low on the photo, off the
+   bar even where the information below leaves it little height, and clear of a
+   video's controls. */
 .ph-viewer-stage {
+  --ph-toasts-bottom: 60px;
   position: relative;
   min-height: 0;
   flex: 1;
+}
+.ph-viewer-stage .ph-busy {
+  bottom: 14px;
+}
+.ph-viewer-stage.video {
+  --ph-toasts-bottom: 114px;
+}
+.ph-viewer-stage.video .ph-busy {
+  bottom: 70px;
 }
 .ph-viewer-stage .ph-zoom-wrapper {
   width: 100% !important;
@@ -2633,6 +2649,36 @@
 }
 .ph-viewer-full.ready {
   opacity: 1;
+}
+/* Keep the message and action outside the zoomed image, so a fallback
+   thumbnail stays visible and the action is reachable at every scale. */
+.ph-preview-feedback {
+  position: absolute;
+  z-index: 1;
+  inset: auto 16px 12px;
+  width: max-content;
+  max-width: calc(100% - 32px);
+  margin-inline: auto;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: center;
+  gap: 6px 12px;
+  padding: 8px 12px;
+  border-radius: var(--radius-sm);
+  background: #000c;
+  font-size: 13px;
+}
+.ph-preview-feedback p {
+  margin: 0;
+}
+.ph-viewer .ph-preview-feedback button {
+  padding: 5px 10px;
+  border-radius: var(--radius-xs);
+  background: rgba(255, 255, 255, 0.16);
+}
+.ph-viewer .ph-preview-feedback button:hover {
+  background: rgba(255, 255, 255, 0.24);
 }
 .ph-viewer-nav {
   position: absolute;
@@ -3303,6 +3349,41 @@ button.ph-face-name:hover {
   color: #7f8794;
 }
 
+/* A toolbar without room for everything in it (useRowFit). First the slider
+   of the photo size goes, its two buttons stay, and 添加照片 keeps its icon
+   alone; the selection's buttons move closer. Then the search box and the
+   photo size take a second row, as on a phone, and the selection's buttons
+   keep their icons alone. */
+.ph-toolbar-row[data-tight] .ph-zoom input,
+.ph-toolbar-row[data-tight] > .ph-button:not(:global(.primary)) span {
+  display: none;
+}
+.ph-selection-row[data-tight] {
+  gap: 4px;
+}
+.ph-selection-row[data-tight] > button:not(.ph-icon-button) {
+  padding: 0 9px;
+}
+.ph-toolbar-row[data-tight="2"]:not(.ph-selection-row) {
+  flex-wrap: wrap;
+  row-gap: 8px;
+}
+.ph-toolbar-row[data-tight="2"]:not(.ph-selection-row) > .ph-search {
+  order: 1;
+  flex: 1 1 calc(100% - 74px);
+}
+.ph-toolbar-row[data-tight="2"]:not(.ph-selection-row) > .ph-zoom {
+  order: 2;
+}
+/* Out of sight, but still the buttons' names. */
+.ph-selection-row[data-tight="2"] > button span {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+}
+
 /* Narrow windows: the sidebar slides over the photos. */
 .ph-app.narrow .ph-sidebar {
   position: absolute;
@@ -3349,6 +3430,10 @@ button.ph-face-name:hover {
 }
 .ph-app.compact .ph-title {
   min-width: 0;
+}
+/* Six actions of an album's photos beside the count, on a 360px phone. */
+.ph-app.compact .ph-selection-row[data-tight="2"] > button:not(.ph-icon-button) {
+  padding: 0 6px;
 }
 /* A phone: no sidebar. Its places are a row under the toolbar (PlacesBar).
    上传 keeps its word as on a computer (.narrow:not(.phone) below). */
@@ -3404,8 +3489,7 @@ button.ph-face-name:hover {
   background: var(--ph-accent);
 }
 .ph-app.narrow:not(.phone) .ph-button:global(.primary) span,
-.ph-app.narrow .ph-selection-hint,
-.ph-app.narrow .ph-selection-row > button span {
+.ph-app.narrow .ph-selection-hint {
   display: none;
 }
 .ph-app.narrow .ph-image-replace span {
