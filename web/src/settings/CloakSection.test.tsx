@@ -328,7 +328,11 @@ describe("Settings → 隐形斗篷", () => {
     await user.click(await screen.findByRole("button", { name: "修改" }));
     const dialog = await screen.findByRole("dialog", { name: "修改发信邮箱" });
     expect(within(dialog).getByRole("radio", { name: "Gmail" })).toBeChecked();
+    expect(dialog).not.toHaveTextContent("没有公开资料核实过");
     await user.click(within(dialog).getByRole("radio", { name: "iCloud" }));
+    // No public source names iCloud's verifying server: no pass is believed.
+    expect(dialog).toHaveTextContent("不信任何“发件验证通过”");
+    expect(dialog).toHaveTextContent("没有公开资料核实过");
     const password = within(dialog).getByLabelText("应用专用密码");
     expect(password).toBeRequired();
     expect(dialog).toHaveTextContent("旧密码不会发给新的服务器");
@@ -347,6 +351,7 @@ describe("Settings → 隐形斗篷", () => {
       smtpHost: "smtp.mail.me.com",
       smtpPort: 587,
       smtpSecurity: "starttls",
+      trustedAuthServId: "",
     });
   });
 

@@ -83,6 +83,11 @@ export interface Provider {
   passwordHint: string;
 }
 
+// trustedAuthServId comes from public sources only. Gmail writes
+// mx.google.com. No public source gives one fixed name for iCloud or
+// Fastmail, and Yahoo writes the receiving host (atlas….yahoo.com), which
+// changes; they stay empty, so a reply counts there only when it cites the
+// letter (checked 2026-12-22).
 export const providers: Provider[] = [
   {
     id: "gmail",

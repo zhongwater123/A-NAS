@@ -17,7 +17,7 @@ schemas:
       smtpSecurity: { $ref: "#/schemas/CloakSMTPSecurity" }
       imapHost: { type: string, description: "The inbox is read with IMAP over TLS, read-only." }
       imapPort: { type: integer, minimum: 1, maximum: 65535 }
-      trustedAuthServId: { type: string, description: "The authserv-id the provider writes in Authentication-Results (mx.google.com for Gmail): a reply's sender check is believed only from it. Empty believes the topmost one." }
+      trustedAuthServId: { type: string, description: "The authserv-id the provider writes in Authentication-Results (mx.google.com for Gmail): a reply's sender check is believed only from it. Empty believes no provider's pass: a reply then counts only when it cites the letter, and the rest wait for the member." }
       updated: { type: string, format: date-time }
   CloakMailboxFields:
     type: object

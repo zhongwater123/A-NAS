@@ -260,7 +260,10 @@ const (
 )
 
 // serverVerdict reads the Authentication-Results the receiving server put on
-// top; lower ones may be the sender's own words.
+// top; lower ones may be the sender's own words. Without the name the
+// member's provider writes there, the top header may as well be the
+// sender's: its pass is not believed, while its fail still has the person
+// look.
 func serverVerdict(p parsedReply, trusted string) (int, string) {
 	fields := p.header.FieldsByKey("Authentication-Results")
 	if !fields.Next() {
@@ -283,12 +286,18 @@ func serverVerdict(p parsedReply, trusted string) (int, string) {
 		case *authres.DMARCResult:
 			switch r.Value {
 			case authres.ResultPass:
+				if trusted == "" {
+					return authNone, untrustedPass(id)
+				}
 				return authPass, "DMARC 通过（" + id + "）"
 			case authres.ResultFail:
 				failed = true
 			}
 		case *authres.DKIMResult:
 			if r.Value == authres.ResultPass && aligned(r.Domain, p.fromDomain) {
+				if trusted == "" {
+					return authNone, untrustedPass(id)
+				}
 				return authPass, "DKIM 通过且签名域 " + r.Domain + " 与发件域对齐（" + id + "）"
 			}
 		}
@@ -297,6 +306,10 @@ func serverVerdict(p parsedReply, trusted string) (int, string) {
 		return authFail, "你的邮箱服务商判定 DMARC 没有通过，可能是冒充的（" + id + "）"
 	}
 	return authNone, "发件验证没有通过（" + id + "）"
+}
+
+func untrustedPass(id string) string {
+	return "最上面的发件验证写着通过（" + id + "），但邮箱设置里没有填信任的验证服务器，分不出是不是服务商写的"
 }
 
 // aligned reports relaxed alignment: one domain is the other or under it.

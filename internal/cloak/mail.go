@@ -42,8 +42,8 @@ type Mailbox struct {
 	IMAPHost     string `json:"imap_host"`
 	IMAPPort     int    `json:"imap_port"`
 	// TrustedAuthServID is the authserv-id the member's provider writes in
-	// Authentication-Results (mx.google.com for Gmail); empty trusts the
-	// topmost header whoever wrote it.
+	// Authentication-Results (mx.google.com for Gmail). Empty believes no
+	// pass: a reply then counts only when it cites the letter.
 	TrustedAuthServID string    `json:"trusted_authserv_id,omitempty"`
 	Updated           time.Time `json:"updated"`
 }

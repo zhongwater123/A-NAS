@@ -42,7 +42,11 @@ func TestVerifyReply(t *testing.T) {
 		{"forged lower header", with(header("Authentication-Results", "mx.mail.test; dmarc=fail header.from=beenverified.com"),
 			header("Authentication-Results", "mx.mail.test; dmarc=pass header.from=beenverified.com")), "mx.mail.test", false},
 		{"someone else's server", with(header("Authentication-Results", "evil.example; dmarc=pass header.from=beenverified.com")), "mx.mail.test", false},
-		{"any server when none is trusted", with(header("Authentication-Results", "mx.other.test; dmarc=pass header.from=beenverified.com")), "", true},
+		// Without a trusted name the top header may be the sender's own.
+		{"a pass when none is trusted", with(header("Authentication-Results", "mx.other.test; dmarc=pass header.from=beenverified.com")), "", false},
+		{"aligned dkim when none is trusted", with(header("Authentication-Results", "mx.other.test; dkim=pass header.d=beenverified.com")), "", false},
+		{"a pass in our thread when none is trusted", with(header("Authentication-Results", "mx.other.test; dmarc=pass header.from=beenverified.com"),
+			header("In-Reply-To", "<"+ourLetter+">")), "", true},
 		{"answers our letter", with(header("In-Reply-To", "<"+ourLetter+">")), "mx.mail.test", true},
 		// The provider's DMARC verdict comes before the quoted Message-ID: a fail
 		// is reviewed even in the letter's thread, and only without a verdict does

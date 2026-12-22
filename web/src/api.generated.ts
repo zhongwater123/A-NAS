@@ -7046,7 +7046,7 @@ export interface components {
             /** @description The inbox is read with IMAP over TLS, read-only. */
             imapHost: string;
             imapPort: number;
-            /** @description The authserv-id the provider writes in Authentication-Results (mx.google.com for Gmail): a reply's sender check is believed only from it. Empty believes the topmost one. */
+            /** @description The authserv-id the provider writes in Authentication-Results (mx.google.com for Gmail): a reply's sender check is believed only from it. Empty believes no provider's pass: a reply then counts only when it cites the letter, and the rest wait for the member. */
             trustedAuthServId?: string;
             /** Format: date-time */
             updated: string;

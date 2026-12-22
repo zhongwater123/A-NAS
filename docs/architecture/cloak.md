@@ -91,7 +91,7 @@ VNAS 窗口（成员的浏览器）              设置 → 隐形斗篷（成�
 
 **坏了的行**：账本一行一个事件，追加后 `fsync`；写到一半失败（比如磁盘满了）就把文件截回写之前的长度，不留半行给下一次接上。读的时候，读不出来的行（写了一半的最后一行、内容坏了、超过 1 MB）不连累别的行：原样挪到同目录的 `events.damaged.jsonl`（记下第几行、为什么），其余照常；设置页和 `cloak_status` 在这个人的档案下说“账本里有 N 行读不出来”，不悄悄丢。回信的主题、发件人和 Message-ID 进账本前截到 300 字，发件人写多长都不会撑出读不了的一行。
 
-**回信真假**照 delistd 的思路自己写（它的代码在 `internal/`，没有引用）：只认收件服务器加在最上面的那条 `Authentication-Results`（go-msgauth 的 `authres` 解析），其中 `dmarc=pass`，或 `dkim=pass` 且签名域与发件域对齐，算真的。这条头明确写了 `dmarc=fail` 的，一律进“待复核”，就算它引用了我们那封信的 `Message-ID` 也一样：多复核一次只是本人多看一眼，放过一封伪造的“已删除”，家里人会以为删干净了；用第三方客服系统、DMARC 配置不对的真回信因此会多进几次复核。服务商没有给出 DMARC 判断时（没有这条头、不是服务商写的、`dmarc=none`、`temperror`、`permerror`），回信的 `In-Reply-To`/`References` 引用了我们发出那封信的 `Message-ID` 才算真。都不满足的进“待复核”，不改状态，由本人在卡片上判断。分类用简单的关键词规则，不调模型；只看回信人自己写的部分，下面引用的往来不算（`>` 开头的行、“On … wrote:”、Outlook 的 “-----Original Message-----” 或 “From: … Sent:” 之后），退信附上的原信也只用来认 `Message-ID`。
+**回信真假**照 delistd 的思路自己写（它的代码在 `internal/`，没有引用）：只认收件服务器加在最上面的那条 `Authentication-Results`（go-msgauth 的 `authres` 解析），其中 `dmarc=pass`，或 `dkim=pass` 且签名域与发件域对齐，算真的。这条头明确写了 `dmarc=fail` 的，一律进“待复核”，就算它引用了我们那封信的 `Message-ID` 也一样：多复核一次只是本人多看一眼，放过一封伪造的“已删除”，家里人会以为删干净了；用第三方客服系统、DMARC 配置不对的真回信因此会多进几次复核。服务商没有给出 DMARC 判断时（没有这条头、不是服务商写的、`dmarc=none`、`temperror`、`permerror`），回信的 `In-Reply-To`/`References` 引用了我们发出那封信的 `Message-ID` 才算真。都不满足的进“待复核”，不改状态，由本人在卡片上判断。“最上面那条是服务商写的”要靠邮箱设置里填的信任的验证服务器（authserv-id）来认；没填时，那条写的通过不算（可能是发件人自己写的），写的不通过照样进待复核。预设里只有 Gmail 填了 `mx.google.com`：iCloud、Fastmail 查不到公开资料写明这个名字，Yahoo 写的是收件主机名（`atlas….yahoo.com`），随主机而变，三家都空着，回信只靠引用原信认（2026-12-22 查）。分类用简单的关键词规则，不调模型；只看回信人自己写的部分，下面引用的往来不算（`>` 开头的行、“On … wrote:”、Outlook 的 “-----Original Message-----” 或 “From: … Sent:” 之后），退信附上的原信也只用来认 `Message-ID`。
 
 ## DROP 引导
 

@@ -493,7 +493,11 @@ function MailboxDialog({
           </Field>
           <Field
             label="信任的验证服务器（可不填）"
-            hint="邮件服务商写在 Authentication-Results 里的名字，Gmail 是 mx.google.com。填了只信它的判定"
+            hint={
+              servers.trustedAuthServId
+                ? "邮件服务商写在 Authentication-Results 里的名字，Gmail 是 mx.google.com。只信它的判定"
+                : "不填时不信任何“发件验证通过”：回信要引用原信才认，其余的等你看一眼。iCloud、Yahoo、Fastmail 的名字没有公开资料核实过，所以空着"
+            }
           >
             <input
               className={styles.setInput}
