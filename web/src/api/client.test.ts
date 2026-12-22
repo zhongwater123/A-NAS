@@ -11,6 +11,7 @@ import {
   APIError,
   apiFetch,
   csrfHeader,
+  currentSessionEpoch,
   onSessionEnded,
   passWriteGate,
   setSession,
@@ -48,6 +49,25 @@ describe("csrfHeader", () => {
 
   it("has nothing to send without a session", () => {
     expect(csrfHeader("POST")).toEqual({});
+  });
+});
+
+describe("currentSessionEpoch", () => {
+  // Work queued under one sign-in compares epochs to drop itself after the next.
+  it("changes with each new sign-in and sign-out, not when the same session is set again", () => {
+    const start = currentSessionEpoch();
+    setSession(session);
+    const signedIn = currentSessionEpoch();
+    expect(signedIn).not.toBe(start);
+    setSession({ ...session });
+    expect(currentSessionEpoch()).toBe(signedIn);
+    setSession();
+    const signedOut = currentSessionEpoch();
+    expect(signedOut).not.toBe(signedIn);
+    // Signing in again, even as the same member, is a new sign-in.
+    setSession(session);
+    expect(currentSessionEpoch()).not.toBe(signedOut);
+    expect(currentSessionEpoch()).not.toBe(signedIn);
   });
 });
 
