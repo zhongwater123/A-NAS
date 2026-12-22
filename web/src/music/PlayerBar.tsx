@@ -25,6 +25,7 @@ import { usePlaybackTime } from "./player";
 
 interface SliderProps {
   label: string;
+  disabled?: boolean;
   value: number;
   max: number;
   buffered?: number;
@@ -41,6 +42,7 @@ interface SliderProps {
 // Slider is a pointer- and keyboard-operable range with a buffered track.
 export function Slider({
   label,
+  disabled = false,
   value,
   max,
   buffered,
@@ -57,11 +59,11 @@ export function Slider({
   const dragging = preview?.scope === dragScope ? preview?.value : undefined;
   useLayoutEffect(() => {
     const previous = gesture.current;
-    if (!previous || previous.scope === dragScope) return;
+    if (!previous || (!disabled && previous.scope === dragScope)) return;
     gesture.current = undefined;
     const target = track.current;
     if (target?.hasPointerCapture(previous.pointerId)) target.releasePointerCapture(previous.pointerId);
-  }, [dragScope]);
+  }, [dragScope, disabled]);
   const shown = dragging ?? value;
   const fraction = max > 0 ? Math.min(1, Math.max(0, shown / max)) : 0;
   const at = (event: PointerEvent) => {
@@ -69,7 +71,7 @@ export function Slider({
     return Math.min(1, Math.max(0, (event.clientX - box.left) / box.width)) * max;
   };
   const down = (event: PointerEvent<HTMLDivElement>) => {
-    if (max <= 0 || event.button !== 0 || gesture.current) return;
+    if (disabled || max <= 0 || event.button !== 0 || gesture.current) return;
     event.currentTarget.setPointerCapture(event.pointerId);
     gesture.current = { pointerId: event.pointerId, scope: dragScope };
     const next = at(event);
@@ -77,6 +79,7 @@ export function Slider({
     else onChange(next);
   };
   const owns = (event: PointerEvent<HTMLDivElement>) =>
+    !disabled &&
     gesture.current?.pointerId === event.pointerId &&
     gesture.current.scope === dragScope &&
     event.currentTarget.hasPointerCapture(event.pointerId);
@@ -110,8 +113,9 @@ export function Slider({
     if (delta === undefined) return;
     event.preventDefault();
     event.stopPropagation();
-    onChange(Math.min(max, Math.max(0, value + delta)));
+    if (!disabled) onChange(Math.min(max, Math.max(0, value + delta)));
   };
+  if (disabled && preview) setPreview(undefined);
   return (
     <div
       ref={track}
@@ -119,6 +123,7 @@ export function Slider({
       role="slider"
       tabIndex={0}
       aria-label={label}
+      aria-disabled={disabled || undefined}
       aria-valuemin={0}
       aria-valuemax={Math.round(max)}
       aria-valuenow={Math.round(shown)}
@@ -152,6 +157,7 @@ function Progress() {
       <span>{formatDuration(time.position * 1000)}</span>
       <Slider
         label="播放进度"
+        disabled={!player.canPlayCurrent}
         value={time.position}
         max={duration}
         buffered={time.buffered}
@@ -230,6 +236,11 @@ export function PlayerBar({ view, onView }: Props) {
               </button>
             )}
           </>
+        ) : player.index >= 0 && player.index < player.queue.length ? (
+          <div className={styles.muNowText}>
+            <strong>当前歌曲暂未在曲库中</strong>
+            {player.playing && player.canPlayCurrent && <span className={styles.muLinks}>音频仍在播放</span>}
+          </div>
         ) : (
           <p className={styles.muNowIdle}>选一首歌开始播放</p>
         )}

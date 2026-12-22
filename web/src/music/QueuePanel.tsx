@@ -228,16 +228,18 @@ export function QueuePanel({ onClose }: { onClose: () => void }) {
         </button>
       </header>
       <div className={styles.muQueueList}>
-        {current && (
+        {player.index >= 0 && player.index < player.queue.length && (
           <>
-            <h3>正在播放</h3>
+            <h3>{current ? "正在播放" : "当前歌曲"}</h3>
             <div className={`${styles.muQueueItem} ${styles.current}`}>
-              <Cover id={current.coverId} name={current.album || current.title} />
+              <Cover id={current?.coverId} name={current?.album || current?.title || ""} />
               <span>
-                <strong>{current.title}</strong>
-                <small>{artistLine(current)}</small>
+                <strong>{current?.title ?? "当前歌曲暂未在曲库中"}</strong>
+                <small>
+                  {current ? artistLine(current) : player.playing && player.canPlayCurrent ? "音频仍在播放" : ""}
+                </small>
               </span>
-              <Equalizer paused={!player.playing} />
+              <Equalizer paused={!player.playing || (!current && !player.canPlayCurrent)} />
             </div>
           </>
         )}

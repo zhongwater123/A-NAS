@@ -88,6 +88,10 @@ interface LoadedSelection {
   releasedOnPause?: boolean;
 }
 
+function retainsSelection(source: LoadedSelection | undefined, id: string | undefined, generation: number) {
+  return !!id && !!source && source.id === id && source.generation === generation && !source.failed;
+}
+
 // The media handle can outlive a catalogue entry. Publish load changes
 // separately from playback time so controls follow the actual selection.
 class LoadedSelectionStore {
@@ -111,7 +115,7 @@ export interface Player {
   queue: string[];
   index: number;
   current?: Track;
-  // The selected entry is in the catalog, or is the source already loaded for it.
+  // The selected entry is in the catalog, or is a healthy source already loaded for it.
   canPlayCurrent: boolean;
   // Identifies a selected playback occurrence, not its position in the queue.
   playbackSelection: string;
@@ -504,15 +508,20 @@ export function usePlayer({
     [decoding, go, moveTo, release],
   );
 
+  const failedMissing = useCallback(() => {
+    const source = loaded.get();
+    return !!source?.failed && !tracksRef.current.has(source.id);
+  }, [loaded]);
+
   const previous = useCallback(() => {
     const value = stateRef.current;
     if (positionNow() > 3 || (value.index <= 0 && value.repeat !== "all")) {
-      moveTo(0);
+      if (!failedMissing()) moveTo(0);
       return;
     }
     const index = value.index > 0 ? value.index - 1 : value.queue.length - 1;
     go(index, value.queue[index], wantPlay.current || !media().paused);
-  }, [media, go, moveTo, positionNow]);
+  }, [media, go, moveTo, positionNow, failedMissing]);
 
   useEffect(() => {
     const audio = media();
@@ -595,7 +604,8 @@ export function usePlayer({
       // A refreshed catalog may omit the loaded track. Its media error
       // still owns this attempt even when there is no current metadata.
       const track = tracksRef.current.get(source.id);
-      source.failed = true;
+      const failed = { ...source, failed: true };
+      loaded.set(failed);
       cancelPending();
       setLoading(false);
       if (track) reportError(track);
@@ -606,7 +616,7 @@ export function usePlayer({
       if (!admissionRef.current && errors.current < 3 && stateRef.current.queue.length > 1) {
         skip.current = window.setTimeout(() => {
           skip.current = undefined;
-          if (!wantPlay.current || loaded.get() !== source) return;
+          if (!wantPlay.current || loaded.get() !== failed) return;
           // Saving music sources may have blocked admission since this
           // error. Stop the failed attempt instead of losing its skip
           // while still presenting it as playing.
@@ -674,7 +684,7 @@ export function usePlayer({
     // unless it is the source already loaded for this selection.
     const selected = queue[index];
     const source = loaded.get();
-    const retained = source?.id === selected && source?.generation === generationRef.current;
+    const retained = retainsSelection(source, selected, generationRef.current);
     if (!selected || (!tracksRef.current.has(selected) && !retained)) return;
     // A manual play request owns this selection even when it reuses the
     // already-loaded source and doesn't advance the selection generation.
@@ -712,9 +722,9 @@ export function usePlayer({
 
   const seek = useCallback(
     (seconds: number) => {
-      if (Number.isFinite(seconds)) moveTo(seconds);
+      if (Number.isFinite(seconds) && !failedMissing()) moveTo(seconds);
     },
-    [moveTo],
+    [moveTo, failedMissing],
   );
 
   const play = useCallback(
@@ -998,8 +1008,7 @@ export function usePlayer({
     queueTraversal: state.queueTraversal,
     index: state.index,
     current,
-    canPlayCurrent:
-      !!current || (!!currentId && loadedSelection?.id === currentId && loadedSelection.generation === generation),
+    canPlayCurrent: !!current || retainsSelection(loadedSelection, currentId, generation),
     playbackSelection: `${generation}:${currentId ?? ""}`,
     playing,
     loading,
