@@ -29,10 +29,12 @@ type mailView struct {
 	To         string    `json:"to,omitempty"`
 	Subject    string    `json:"subject"`
 	Kept       bool      `json:"kept"`
+	Unverified bool      `json:"unverified,omitempty"`
 }
 
 func viewMail(m cloak.Mail) mailView {
-	return mailView{ID: m.ID, Kind: m.Kind, Broker: m.Broker, BrokerName: m.BrokerName, At: m.At, From: m.From, To: m.To, Subject: m.Subject, Kept: m.Kept}
+	return mailView{ID: m.ID, Kind: m.Kind, Broker: m.Broker, BrokerName: m.BrokerName, At: m.At, From: m.From, To: m.To, Subject: m.Subject, Kept: m.Kept,
+		Unverified: m.Unverified}
 }
 
 type mailTextView struct {

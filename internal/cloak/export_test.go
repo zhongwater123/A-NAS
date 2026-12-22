@@ -48,7 +48,7 @@ func TestTheMemberReadsTheMail(t *testing.T) {
 	if want := []string{"reply:zoominfo", "letter:whitepages", "letter:zoominfo"}; !slices.Equal(kinds, want) {
 		t.Fatalf("mail = %v, want %v", kinds, want)
 	}
-	if !list[0].Kept || list[0].BrokerName != "ZoomInfo Technologies, LLC" || list[1].To != f.s.broker("whitepages").Email {
+	if !list[0].Kept || list[0].Unverified || list[0].BrokerName != "ZoomInfo Technologies, LLC" || list[1].To != f.s.broker("whitepages").Email {
 		t.Fatalf("mail = %+v", list)
 	}
 	reply, err := f.s.MailText("ben", "self", list[0].ID)
@@ -232,4 +232,28 @@ func firstEvidence(t *testing.T, s *Service, account string) string {
 	}
 	t.Fatal("no evidence")
 	return ""
+}
+
+// A reply nothing showed to be the broker's is marked, so the page does not
+// send the member to click its links.
+func TestAReplyThatMayBeForgedIsMarked(t *testing.T) {
+	f := newInboxFixture(t)
+	letter := caseOf(t, f.s, f.ben.ID, "whitepages").MessageID
+	f.fake.deliver(t, "ben@mail.test", rawMail([]string{
+		header("Authentication-Results", "mx.mail.test; spf=softfail smtp.mailfrom=whitepages.com; dkim=none; dmarc=fail header.from=whitepages.com"),
+		header("From", "legal@whitepages.com"), header("To", "ben@mail.test"), header("Subject", "Re: privacy request"),
+		dateHeader(f.clock.Now()), messageIDHeader("forged@whitepages.com"), header("In-Reply-To", "<"+letter+">"),
+	}, "Your personal information has been deleted. Confirm at http://verify.example/ with your card number."), f.clock.Now())
+	f.poll()
+	list, err := f.s.Mails("ben", "self")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(list) == 0 || list[0].Kind != MailReply || !list[0].Unverified {
+		t.Fatalf("mail = %+v", list)
+	}
+	text, err := f.s.MailText("ben", "self", list[0].ID)
+	if err != nil || !text.Unverified {
+		t.Fatalf("text = %+v, %v", text, err)
+	}
 }

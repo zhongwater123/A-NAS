@@ -30,6 +30,9 @@ type Mail struct {
 	// Kept says the words can be read here: a reply too large, or past the
 	// profile's quota, was recorded by its header only.
 	Kept bool `json:"kept"`
+	// Unverified says nothing showed the reply is the broker's: it may be
+	// a forgery, and its links are not to be followed.
+	Unverified bool `json:"unverified,omitempty"`
 }
 
 // MailText is one mail with its words, as text: a reply's are the
@@ -83,7 +86,7 @@ func (s *Service) mailOf(e Event) (Mail, bool) {
 			From: e.Letter.From, To: e.Letter.To, Subject: e.Letter.Subject, Kept: true}, true
 	case e.Kind == EventReply && e.Reply != nil:
 		return Mail{ID: id, Kind: MailReply, Broker: e.Broker, BrokerName: name, At: e.At,
-			From: e.Reply.From, Subject: e.Reply.Subject, Kept: e.Evidence != nil}, true
+			From: e.Reply.From, Subject: e.Reply.Subject, Kept: e.Evidence != nil, Unverified: !e.Reply.Verified}, true
 	}
 	return Mail{}, false
 }

@@ -20088,6 +20088,9 @@ components:
         kept:
           type: boolean
           description: The words can be read here. A reply too large, or past the profile's quota, was recorded by its header only.
+        unverified:
+          type: boolean
+          description: 'Nothing showed this reply is the broker''s: it may be forged, and its links are not to be followed.'
     CloakMailList:
       type: object
       additionalProperties: false
@@ -20134,6 +20137,8 @@ components:
         subject:
           type: string
         kept:
+          type: boolean
+        unverified:
           type: boolean
         text:
           type: string

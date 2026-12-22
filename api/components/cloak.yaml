@@ -188,6 +188,7 @@ schemas:
       to: { type: string }
       subject: { type: string }
       kept: { type: boolean, description: "The words can be read here. A reply too large, or past the profile's quota, was recorded by its header only." }
+      unverified: { type: boolean, description: "Nothing showed this reply is the broker's: it may be forged, and its links are not to be followed." }
   CloakMailList:
     type: object
     additionalProperties: false
@@ -209,6 +210,7 @@ schemas:
       to: { type: string }
       subject: { type: string }
       kept: { type: boolean }
+      unverified: { type: boolean }
       text: { type: string, description: "Plain text; a reply's is the broker's, untrusted." }
       clipped: { type: boolean, description: "Only the first 64 KiB are here; the export has it whole." }
   CloakDone:

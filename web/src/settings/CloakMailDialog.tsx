@@ -42,11 +42,19 @@ export function MailDialog({ profile, name, onClose }: { profile: string; name: 
               label={open.subject || "（没有主题）"}
               detail={`${open.from}${open.to ? ` → ${open.to}` : ""} · ${when(open.at)}`}
             />
-            {open.kind === "reply" && (
-              <Banner tone="warning">
-                这是经纪商写的原文，照原样显示。里面的链接不能从这里点：要点确认链接，请到你自己的邮箱里打开这封信。
-              </Banner>
-            )}
+            {open.kind === "reply" &&
+              (open.unverified ? (
+                // Nothing showed it is the broker's: a forged one asks for a click or a card number.
+                <Banner tone="warning">
+                  这封信分不出是不是 {open.brokerName}{" "}
+                  写的，可能是冒充的：先别点里面的链接，也别照它说的回信、补资料。照原样显示，看过后在 VNAS
+                  里说你的判断。
+                </Banner>
+              ) : (
+                <Banner tone="warning">
+                  这是经纪商写的原文，照原样显示。里面的链接不能从这里点：要点确认链接，请到你自己的邮箱里打开这封信。
+                </Banner>
+              ))}
             {open.kept ? (
               <pre className={styles.setMailText} aria-label="邮件正文">
                 {open.text}
@@ -62,7 +70,11 @@ export function MailDialog({ profile, name, onClose }: { profile: string; name: 
           <p className={styles.setDisclosure}>还没有寄出的信，也没有收到回信。</p>
         ) : (
           list.map((mail) => (
-            <Row key={mail.id} label={mailTitle(mail)} detail={`${mail.subject || "（没有主题）"} · ${when(mail.at)}`}>
+            <Row
+              key={mail.id}
+              label={mailTitle(mail)}
+              detail={`${mail.unverified ? "分不出真假 · " : ""}${mail.subject || "（没有主题）"} · ${when(mail.at)}`}
+            >
               <button type="button" className={styles.setBtn} onClick={() => void show(mail)}>
                 看全文
               </button>

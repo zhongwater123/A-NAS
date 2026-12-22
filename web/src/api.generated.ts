@@ -9655,6 +9655,8 @@ export interface components {
             subject: string;
             /** @description The words can be read here. A reply too large, or past the profile's quota, was recorded by its header only. */
             kept: boolean;
+            /** @description Nothing showed this reply is the broker's: it may be forged, and its links are not to be followed. */
+            unverified?: boolean;
         };
         CloakMailList: {
             mail: components["schemas"]["CloakMail"][];
@@ -9672,6 +9674,7 @@ export interface components {
             to?: string;
             subject: string;
             kept: boolean;
+            unverified?: boolean;
             /** @description Plain text; a reply's is the broker's, untrusted. */
             text: string;
             /** @description Only the first 64 KiB are here; the export has it whole. */

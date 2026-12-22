@@ -126,6 +126,16 @@ const reply = {
   text: 'Your information has been deleted.\n<a href="https://zoominfo.example/confirm">Confirm here</a>',
 };
 
+// One nothing showed to be the broker's: what it asks is not to be done.
+const forged = {
+  ...reply,
+  id: "m12",
+  at: "2026-12-17T17:00:00Z",
+  subject: "Action required",
+  unverified: true,
+  text: "Confirm your identity at http://verify-zoominfo.example/ with your card number.",
+};
+
 function serve(status: CloakStatus | null, initial: CloakMailbox | null) {
   let mailbox = initial;
   const sent: {
@@ -161,6 +171,7 @@ function serve(status: CloakStatus | null, initial: CloakMailbox | null) {
     http.get("/api/v1/cloak/profiles/{profileID}/mail", ({ response }) =>
       response(200).json({
         mail: [
+          (({ text: _text, ...listed }) => listed)(forged),
           (({ text: _text, ...listed }) => listed)(reply),
           {
             id: "m3",
@@ -177,7 +188,11 @@ function serve(status: CloakStatus | null, initial: CloakMailbox | null) {
       }),
     ),
     http.get("/api/v1/cloak/profiles/{profileID}/mail/{mailID}", ({ params, response }) =>
-      params.mailID === "m9" ? response(200).json(reply) : response(404).json(apiError("cloak_profile_not_found")),
+      params.mailID === "m9"
+        ? response(200).json(reply)
+        : params.mailID === "m12"
+          ? response(200).json(forged)
+          : response(404).json(apiError("cloak_profile_not_found")),
     ),
     http.post("/api/v1/cloak/profiles/{profileID}/done", async ({ params, request, response }) => {
       const body = await request.json();
@@ -493,9 +508,20 @@ describe("Settings → 隐形斗篷", () => {
     );
     await user.click(within(group).getByRole("button", { name: "往来邮件" }));
     const dialog = await screen.findByRole("dialog", { name: "Ben Sample 的往来邮件" });
-    expect(await within(dialog).findByText("ZoomInfo 的回信")).toBeInTheDocument();
+    expect(await within(dialog).findAllByText("ZoomInfo 的回信")).toHaveLength(2);
     expect(within(dialog).getByText("寄给 ZoomInfo 的信")).toBeInTheDocument();
+    expect(within(dialog).getByText(/分不出真假 · Action required/)).toBeInTheDocument();
     await user.click(within(dialog).getAllByRole("button", { name: "看全文" })[0]);
+    // A reply that may be forged is not one to click through from the mailbox either.
+    let suspect = await screen.findByRole("dialog", { name: "ZoomInfo 的回信" });
+    expect(within(suspect).getByText(/可能是冒充的：先别点里面的链接/)).toBeInTheDocument();
+    expect(within(suspect).queryByText(/到你自己的邮箱里打开这封信/)).not.toBeInTheDocument();
+    await user.click(within(suspect).getByRole("button", { name: "返回列表" }));
+    suspect = await screen.findByRole("dialog", { name: "Ben Sample 的往来邮件" });
+    expect(within(suspect).getAllByText(/Request to delete personal information/)[0]).not.toHaveTextContent(
+      "分不出真假",
+    );
+    await user.click(within(suspect).getAllByRole("button", { name: "看全文" })[1]);
 
     const shown = await screen.findByRole("dialog", { name: "ZoomInfo 的回信" });
     // The broker's words as they are: what would be a link on a page is text here.
@@ -504,6 +530,7 @@ describe("Settings → 隐形斗篷", () => {
     );
     expect(within(shown).queryByRole("link")).not.toBeInTheDocument();
     expect(within(shown).getByText(/到你自己的邮箱里打开这封信/)).toBeInTheDocument();
+    expect(within(shown).queryByText(/可能是冒充的/)).not.toBeInTheDocument();
     await user.click(within(shown).getByRole("button", { name: "返回列表" }));
     expect(await screen.findByRole("dialog", { name: "Ben Sample 的往来邮件" })).toBeInTheDocument();
   });
