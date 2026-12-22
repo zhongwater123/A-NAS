@@ -86,7 +86,7 @@ func TestFamilyCenterKeepsToTheContract(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = store.Close() })
-	users := accounts.NewService(store, apiCredentials{}, accounts.Options{})
+	users := accounts.NewService(store, apiCredentials{}, accounts.Options{PasswordCost: fixturePasswordCost})
 	photoService, err := photos.Open(filepath.Join(dir, "photos"), photos.Options{DisableCapacityReserve: true})
 	if err != nil {
 		t.Fatal(err)

@@ -10,15 +10,15 @@ description: 在 Windows 开发机的 WSL 中运行 A-NAS 的完整门禁（make
 ## 为什么用副本
 
 - 开发机的 Go、Node、jq 与 ShellCheck 只在 WSL 中；开发机 B 由 `. ~/.anas-env` 加入 `PATH`。
-- 在 `/mnt/<盘符>` 上运行时 vitest worker 启动超时，复制到 WSL 的 ext4 目录后正常。复制时排除 `.git`、`web/node_modules` 与 `build`。
-- 副本没有 `.git`，所以运行 `make -k check-steps`。它就是 `make check` 的全部检查，`-k` 让一步失败后其余各步照常运行；`make check` 之后还要用 `git rev-parse` 写部署用的 `build/.validated-build`，只在部署前需要，见[测试与验证](../../../docs/development/testing.md)和[暂存注意事项](../../../docs/runbooks/provision-v1.0.1-experimental-storage.md#开发机暂存注意事项)。
+- 在 `/mnt/<盘符>` 上运行时 vitest worker 启动超时，复制到 WSL 的 ext4 目录后正常。复制时排除 `.git`、`web/node_modules` 与顶层的 `build/`。
+- 副本没有 `.git`，所以运行 `make -k check-steps`。它就是 `make check` 的全部检查，`-k` 让一步失败后其余各步照常运行。副本不会生成 `build/.validated-build`。部署前在有 Git 元数据的干净检出运行完整 `make check`。凭证生成条件见[测试与验证](../../../docs/development/testing.md)和[暂存注意事项](../../../docs/runbooks/provision-v1.0.1-experimental-storage.md#开发机暂存注意事项)。
 
 ## 一次只跑一个门禁
 
 同一台开发机上，各会话的门禁排队运行，用 WSL 中的锁文件 `~/anas-check/.gate.lock`：
 
 - 为什么：开发机 B 是低功耗笔记本处理器，WSL 最多约 7.7 GB 内存（[硬件](../../../docs/development/environments/windows.md#开发机-bda-nas)）。2026-11-09 三个会话的门禁同时跑时负载到 30 左右：Web 测试一轮要四十多分钟，用例因超时失败，WSL 一度无响应。排队跑，每个都更早结束。
-- 下面的脚本先把检出同步到副本，再等锁，所以排队期间检出的改动不会混进这一轮。等待时打印当前持有者，`~/anas-check/.gate.holder` 记着它的副本名与开始时间。
+- 脚本先锁定这个副本，再同步检出，然后等全局门禁锁。用同一个副本的另一轮门禁或 Fake 预览构建要等这一轮结束；不同副本仍可提前同步；同步完、开始等全局锁后，原检出的后续改动不会混进来。等待全局锁时打印当前持有者，`~/anas-check/.gate.holder` 记着它的副本名与开始时间。
 - 持有锁的门禁限时 90 分钟，`pip-audit` 限时 10 分钟（它曾因 DNS 卡住 14 小时），一个卡住的门禁不会挡住后面的会话太久。进程结束，锁就释放，不用手动清理。
 - [system-test](../system-test/SKILL.md) 沿用这段脚本，也在同一把锁下排队。单独跑的 `go test -race` 整包测试同样先取锁：把命令放在脚本里取锁那两行之后。
 - 只跑一个 vitest 文件或一个 Go 包时，不用取锁。
@@ -33,8 +33,13 @@ MSYS_NO_PATHCONV=1 wsl.exe -e bash -s -- "$(cygpath -w "$PWD")" <<'EOF'
 set -euo pipefail
 if [ -f ~/.anas-env ]; then . ~/.anas-env; fi
 src=$(wslpath -a "$1")
-dst=~/anas-check/$(basename "$src")
-mkdir -p "$dst"
+copies=~/anas-check locks=~/.anas-check-copy-locks
+checkout=$(basename "$src")
+dst="$copies/$checkout"
+mkdir -p "$dst" "$locks"
+# Keep this lock outside the tree rsync --delete updates.
+exec 8>"$locks/$checkout"
+if ! flock -n 8; then echo "waiting for checkout copy $dst"; flock 8; fi
 rsync -a --delete --exclude .git --exclude web/node_modules --exclude /build "$src"/ "$dst"/
 cd "$dst"
 # One gate at a time on this machine; the lock goes with this process.
@@ -48,7 +53,7 @@ if timeout 90m make -k check-steps CHECK_JOBS=2 PIP_AUDIT="timeout 600 pip-audit
 EOF
 ```
 
-- 每个检出有自己的副本，副本名取检出目录名。再次运行时，rsync 只同步改动，`web/node_modules` 留在副本中；锁文件没变时 `make web-install` 不会重新安装。
+- 副本和锁按检出目录名选取；副本锁的文件留在 `~/.anas-check-copy-locks`，不随同步删除。不同路径若目录同名，会复用一个副本并排队。再次运行时，rsync 只同步改动，`web/node_modules` 留在副本中；锁文件没变时 `make web-install` 不会重新安装。
 - `--exclude /build` 只排除顶层的 `build/`（构建产物）。不带 `/` 会排除所有叫 `build` 的目录，连 `tools/openapi/node_modules/yargs-parser/build/` 也不复制，副本里 `openapi-typescript` 起不来，`api-check` 失败。
 - 默认发行版不是开发用的发行版时，在 `wsl.exe` 后加 `-d <发行版>`。开发机 A 的发行版与账号见上述 Windows 与 WSL 环境。
 - 只想跑其中几项时，把 `check-steps` 换成对应目标，例如 `make docs-check ops-check vet test`。

@@ -788,6 +788,9 @@
 .mc-home-rows {
   position: relative;
   display: grid;
+  /* An automatic column is as wide as its longest shelf, which then has
+     nothing left to scroll. */
+  grid-template-columns: minmax(0, 1fr);
   gap: 6px;
   margin-top: -26px;
 }
@@ -1143,6 +1146,10 @@
 .mc-page {
   min-height: 100%;
   padding: 70px clamp(20px, 4cqw, 40px) 40px;
+}
+.mc-page.mc-home-notice {
+  min-height: 0;
+  padding-bottom: 0;
 }
 .mc-page-header {
   display: flex;
@@ -1897,12 +1904,6 @@
   line-height: 1.15;
   letter-spacing: -0.4px;
   text-shadow: 0 4px 30px rgba(0, 0, 0, 0.45);
-}
-.mc-detail-episode {
-  margin: 8px 0 0;
-  color: #cfd7e3;
-  font-size: 15px;
-  font-weight: 600;
 }
 .mc-detail-meta {
   display: flex;

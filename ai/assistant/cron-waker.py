@@ -19,6 +19,7 @@ processes wrote into the store, which is the member's file.
 import hashlib
 import http.client
 import json
+import multiprocessing
 import os
 import pwd
 import re
@@ -210,17 +211,35 @@ def wake(account):
     print(f"started {unit}" + (f" (round {spent + 1} for the same due jobs)" if spent else ""), flush=True)
 
 
+def look(account):
+    """One member's look, in a process of its own."""
+    try:
+        wake(account)
+    except Exception as error:  # noqa: BLE001 - this process handles one untrusted member store.
+        print(f"skipped {account}: {type(error).__name__}", file=sys.stderr, flush=True)
+
+
 def run_cycle():
     # A member's file, filesystem or systemctl request cannot indefinitely hold
-    # up the others. subprocess.run kills and reaps a timed-out worker.
+    # up the others (#178): each member has a process of its own, killed when it
+    # takes too long. It is forked: starting Python anew for every member every
+    # INTERVAL seconds took more of the processor than any other A-NAS service.
+    fork = multiprocessing.get_context("fork")
     for account in accounts():
+        worker = fork.Process(target=look, args=(account,))
         try:
-            subprocess.run(
-                [sys.executable, "-I", os.path.abspath(__file__), "--account", account],
-                check=True, timeout=ACCOUNT_TIMEOUT,
-            )
-        except Exception as error:  # noqa: BLE001 - failure containment between members (#178).
+            worker.start()
+        except OSError as error:
+            worker.close()
             print(f"skipped {account}: {type(error).__name__}", file=sys.stderr, flush=True)
+            continue
+        worker.join(ACCOUNT_TIMEOUT)
+        if worker.is_alive():
+            worker.kill()
+            worker.join()
+        if worker.exitcode:
+            print(f"skipped {account}: exit code {worker.exitcode}", file=sys.stderr, flush=True)
+        worker.close()
 
 
 def main():
@@ -230,15 +249,13 @@ def main():
 
 
 if __name__ == "__main__":
-    if len(sys.argv) == 3 and sys.argv[1] in ("--account", "--active"):
+    if len(sys.argv) == 3 and sys.argv[1] == "--active":
         try:
-            if sys.argv[1] == "--active":
-                sys.exit(0 if active_account(sys.argv[2]) else 1)
-            wake(sys.argv[2])
-        except Exception as error:  # noqa: BLE001 - this worker handles one untrusted member store.
+            sys.exit(0 if active_account(sys.argv[2]) else 1)
+        except Exception as error:  # noqa: BLE001 - the caller reads the exit status.
             print(f"skipped {sys.argv[2]}: {type(error).__name__}", file=sys.stderr, flush=True)
             sys.exit(2)
     elif len(sys.argv) == 1:
         main()
     else:
-        sys.exit("usage: cron-waker.py [--account ACCOUNT | --active ACCOUNT]")
+        sys.exit("usage: cron-waker.py [--active ACCOUNT]")

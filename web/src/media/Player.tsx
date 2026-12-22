@@ -107,6 +107,27 @@ export interface PlayRequest {
   restart?: boolean;
 }
 
+type ExitClockSignal = "metadata" | "playing";
+
+interface ExitClock {
+  source: string;
+  loadedSource: string;
+  offset: number;
+}
+
+interface ExitProgress {
+  request: PlayRequest;
+  clock?: ExitClock;
+  last: number;
+}
+
+function readExitClock(element: HTMLVideoElement | null, clock: ExitClock | undefined) {
+  if (!element || !clock || element.getAttribute("src") !== clock.source) return;
+  if (clock.loadedSource && element.currentSrc !== clock.loadedSource) return;
+  const position = clock.offset + element.currentTime;
+  return Number.isFinite(position) && position >= 0 ? position : undefined;
+}
+
 // useHeldFocus keeps the keyboard on the player. Its keys work only while
 // focus is inside it, and a control that goes away while focused, such as
 // the episode button while the next episode loads, leaves focus on the page;
@@ -225,11 +246,33 @@ export function Player({
   const lastSaved = useRef(0);
   // Only a video that actually played goes into the history.
   const started = useRef(false);
+  const latestVariant = useRef<AbortController | undefined>(undefined);
+  const exitSource = useRef<{ request: PlayRequest; signal: ExitClockSignal }>(undefined);
+  const exitProgress = useRef<ExitProgress>(undefined);
   const hideTimer = useRef(0);
 
   const converted = playback ? playback.mode !== "direct" : false;
   const duration = playback?.duration || detail?.duration || 0;
   const absolute = useCallback(() => (converted ? offset : 0) + (video.current?.currentTime ?? 0), [converted, offset]);
+
+  // Until another source of this request has a clock, keep the last actual
+  // position. Its offset belongs to that clock, not to a later decision.
+  const rememberExitPosition = () => {
+    const progress = exitProgress.current;
+    if (progress?.request !== request) return;
+    progress.last = readExitClock(video.current, progress.clock) ?? progress.last;
+  };
+  const acceptExitClock = (element: HTMLVideoElement) => {
+    if (!source || !playback || detail?.id !== request.videoId || exitSource.current?.request !== request) return;
+    // A held media event from a retiring source must not label its time as
+    // coming from the newly selected URL.
+    if (element.currentSrc && element.currentSrc !== element.src) return;
+    // During the skip debounce, events still belong to the retiring stream.
+    if (pendingSeek.current !== undefined) return;
+    const clock = { source, loadedSource: element.currentSrc, offset: converted ? offset : 0 };
+    const position = readExitClock(element, clock);
+    if (position !== undefined) exitProgress.current = { request, clock, last: position };
+  };
 
   // Another video starts without the last one's state.
   const [requestBefore, setRequestBefore] = useState(request);
@@ -274,6 +317,7 @@ export function Player({
       },
       onFallback: () => {
         if (feed.current !== next) return;
+        rememberExitPosition();
         next.close();
         feed.current = undefined;
         setSource(url);
@@ -285,7 +329,9 @@ export function Player({
   useEffect(() => () => feed.current?.close(), []);
 
   // begin points the video at a decision, starting at an absolute position.
-  const begin = (decision: Playback, start: number, play: boolean) => {
+  const begin = (decision: Playback, start: number, play: boolean, exitClockSignal: ExitClockSignal = "metadata") => {
+    rememberExitPosition();
+    exitSource.current = { request, signal: exitClockSignal };
     resumePlaying.current = play;
     setPlayback(decision);
     setWaiting(true);
@@ -327,6 +373,7 @@ export function Player({
     pendingSeek.current = undefined;
     fellBack.current = false;
     started.current = false;
+    exitProgress.current = undefined;
     lastSaved.current = 0;
     Promise.all([getVideo(request.videoId), getPlayback(request.videoId, { caps })]).then(
       ([value, decision]) => {
@@ -344,19 +391,22 @@ export function Player({
   const save = useCallback(
     (force = false) => {
       if (!detail || !playback || !started.current) return;
+      const progress = exitProgress.current;
+      if (progress?.request !== request) return;
       const now = Date.now();
       if (!force && now - lastSaved.current < saveEvery) return;
       lastSaved.current = now;
-      const position = absolute();
+      const position = readExitClock(video.current, progress.clock) ?? progress.last;
       if (position <= 0 && !force) return;
       saveProgress(detail.id, position, duration).then(onSaved, () => undefined);
     },
-    [detail, playback, absolute, duration, onSaved],
+    [detail, playback, request, duration, onSaved],
   );
 
-  // Save when the player closes or moves on to another episode.
+  // Read the current video's clock while the child ref is still attached.
+  // A passive cleanup would run after React cleared it.
   const saveOnClose = useEffectEvent(() => save(true));
-  useEffect(() => () => saveOnClose(), []);
+  useLayoutEffect(() => () => saveOnClose(), []);
   // The control that moved on, a panel's episode or the countdown's button,
   // goes away with the video, so the player keeps the keyboard itself.
   const go = (videoId: string) => {
@@ -390,23 +440,27 @@ export function Player({
   const seek = (target: number, settle = 0) => {
     const element = video.current;
     if (!element || !playback) return;
+    latestVariant.current?.abort();
     target = Math.max(0, Math.min(duration ? duration - 1 : target, target));
     setCountdown(undefined);
     setTime(target);
-    if (!converted) {
-      if (!buffered(element, target)) setJump(target);
-      element.currentTime = target;
-      return;
-    }
     window.clearTimeout(restart.current);
-    const local = target - offset;
-    if (local >= 0 && buffered(element, local)) {
+    const local = converted ? target - offset : target;
+    const available = local >= 0 && buffered(element, local);
+    // A deliberate seek (including restart) wins even while paused on a
+    // replacement source that has metadata but no trusted clock yet.
+    if (!converted || available) {
+      // Metadata may arrive after the seek. It must not restore a stale start.
+      pendingStart.current = 0;
       pendingSeek.current = undefined;
-      setJump(undefined);
+      setJump(available ? undefined : target);
       element.currentTime = local;
+      if (started.current && readExitClock(element, exitProgress.current?.clock) === undefined)
+        exitProgress.current = { request, last: target };
       return;
     }
     pendingSeek.current = target;
+    if (started.current) exitProgress.current = { request, last: target };
     setJump(target);
     const playing = !element.paused || resumePlaying.current;
     restart.current = window.setTimeout(() => {
@@ -418,21 +472,35 @@ export function Player({
   // Where the next skip starts: a pending seek's target, or the picture.
   const position = () => pendingSeek.current ?? absolute();
 
+  // Only the newest settings decision for this playback request can change the player.
+  useLayoutEffect(
+    () => () => {
+      latestVariant.current?.abort();
+    },
+    [request],
+  );
+
   const reconfigure = async (options: { audio?: number; quality?: Quality }) => {
     if (!detail || !playback) return;
+    latestVariant.current?.abort();
+    const variant = new AbortController();
+    latestVariant.current = variant;
     const position = absolute();
-    const playing = !(video.current?.paused ?? true);
     setMenu(undefined);
     try {
       const decision = await getPlayback(detail.id, {
+        signal: variant.signal,
         caps,
         audio: options.audio ?? playback.audio,
         quality: options.quality ?? playback.quality,
       });
+      if (variant.signal.aborted) return;
       holdFrame();
-      begin(decision, position, playing);
+      // The old stream can play past the captured position while this
+      // decision is pending. Metadata alone does not show the new picture.
+      begin(decision, position, video.current?.paused === false, "playing");
     } catch (caught) {
-      setFailure(messageOf(caught));
+      if (!variant.signal.aborted) setFailure(messageOf(caught));
     }
   };
 
@@ -526,6 +594,7 @@ export function Player({
         element.currentTime = pendingStart.current;
         pendingStart.current = 0;
       }
+      if (started.current && exitSource.current?.signal === "metadata") acceptExitClock(element);
       if (resumePlaying.current)
         playSafely(element, () => {
           setPaused(true);
@@ -537,6 +606,7 @@ export function Player({
       const element = video.current;
       if (!element) return;
       if (scrub === undefined && pendingSeek.current === undefined) setTime(absolute());
+      rememberExitPosition();
       readRanges();
       if (!element.paused) save();
     },
@@ -561,6 +631,7 @@ export function Player({
     onWaiting: () => setWaiting(true),
     onPlaying: () => {
       started.current = true;
+      if (video.current) acceptExitClock(video.current);
       setWaiting(false);
       setFrozen(false);
       if (pendingSeek.current === undefined) setJump(undefined);

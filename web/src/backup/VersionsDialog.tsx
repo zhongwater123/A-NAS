@@ -30,15 +30,12 @@ export function VersionsDialog({
   space,
   folders,
   onClose,
-  onChanged,
 }: {
   file: FileEntry;
   space: Space;
   // Folder names from the space root down to the file's folder.
   folders: string[];
   onClose: () => void;
-  // onChanged reports that the folder holding the file changed.
-  onChanged: () => void;
 }) {
   const [current, setCurrent] = useState<FileEntry | undefined>(file);
   const entry = current ?? file;
@@ -97,7 +94,6 @@ export function VersionsDialog({
       setCurrent(undefined);
       setMatch(undefined);
       setError("");
-      onChanged();
 
       // A parent keeps its ID through a rename. Read the saved file's own
       // path; if it is gone already, the receipt still confirms its name.
@@ -304,7 +300,6 @@ export function VersionsDialog({
           onRestored={(restored) => {
             setCopying(undefined);
             setNotice({ tone: "success", text: `已另存为“${restored.name}”。` });
-            onChanged();
           }}
           onFailed={(message) => {
             setCopying(undefined);

@@ -67,6 +67,31 @@ prelude='
   set -euo pipefail
   export GNUPGHOME=$(mktemp -d)
   gpg_secret=(gpg --batch --quiet --pinentry-mode loopback --passphrase-file /secret/passphrase)
+  # publish_public KEY [create]: keep the current public key visible until
+  # a non-empty export is ready in the same directory.
+  publish_public() (
+    local target="/public/$PUBLIC" staged status
+    if [[ "${2:-}" != create ]]; then
+      target=$(realpath -e -- "$target")
+    fi
+    staged=$(mktemp "$(dirname "$target")/.archive-key.XXXXXX")
+    trap '\''rm -f -- "$staged"'\'' EXIT
+    gpg --batch --armor --export "$1" >"$staged" || {
+      status=$?
+      echo "could not export the archive public key; $target was not changed" >&2
+      return "$status"
+    }
+    [[ -s "$staged" ]] || { echo "no archive public key was exported; $target was not changed" >&2; return 2; }
+    if [[ "${2:-}" == create ]]; then
+      ln -T -- "$staged" "$target" || {
+        echo "could not create $target without overwriting it; check the output directory before retrying" >&2
+        return 2
+      }
+    else
+      chmod --reference="$target" "$staged"
+      mv -fT -- "$staged" "$target"
+    fi
+  )
   # primary LISTING: the first fingerprint.
   primary() { awk -F: '\''$1 == "fpr" { print $10; exit }'\'' <<<"$1"; }
   # last_subkey LISTING: the fingerprint of the last subkey.
@@ -79,15 +104,23 @@ prelude='
 # was exported stay.
 # shellcheck disable=SC2016 # the container's shell expands these
 with_primary='
-  "${gpg_secret[@]}" --import /primary.asc 2>/dev/null
+  # Serialize the entire update, including the import of previous revocations.
+  exec 9<"/public"
+  flock -n 9 || { echo "cannot lock the archive public key directory" >&2; exit 2; }
   gpg --batch --quiet --import "/public/$PUBLIC" 2>/dev/null
-  fpr=$(primary "$(gpg --batch --with-colons --list-secret-keys)")
+  keys=$(gpg --batch --with-colons --list-keys)
+  archive=$(primary "$keys")
+  "${gpg_secret[@]}" --import /primary.asc 2>/dev/null
+  secret=$(gpg --batch --with-colons --list-secret-keys)
+  fpr=$(primary "$secret")
+  [[ -n "$fpr" && "$fpr" == "$archive" ]] ||
+    { echo "the primary key does not match the archive public key" >&2; exit 3; }
 '
 
 case "${1:-}" in
   create)
     [[ $# -ge 3 ]] || { echo "usage: $0 create OUT MACHINE..." >&2; exit 2; }
-    [[ ! -e "$public" ]] || { echo "$public exists: the archive key is made once; see docs/runbooks/manage-release-key.md" >&2; exit 2; }
+    [[ ! -e "$public" && ! -L "$public" ]] || { echo "$public exists: the archive key is made once; see docs/runbooks/manage-release-key.md" >&2; exit 2; }
     for machine in "${@:3}"; do machine_name "$machine"; done
     ask_passphrase --new
     out=$(new_directory "$2")
@@ -106,7 +139,7 @@ case "${1:-}" in
       done
       "${gpg_secret[@]}" --armor --export-secret-keys "$fpr" >/out/primary-secret.asc
       cp "$GNUPGHOME/openpgp-revocs.d/$fpr.rev" /out/revocation.asc
-      gpg --batch --armor --export "$fpr" >"/public/$PUBLIC"
+      publish_public "$fpr" create
       echo "primary $fpr"
       cat /out/subkeys.txt' \
       bash "$uid" "${@:3}"
@@ -176,7 +209,7 @@ case "${1:-}" in
       sub=$(last_subkey "$(gpg --batch --with-colons --list-keys "$fpr")")
       "${gpg_secret[@]}" --armor --export-secret-subkeys "$sub!" >"/out/signing-$machine.asc"
       echo "$machine $sub" >/out/subkeys.txt
-      gpg --batch --armor --export "$fpr" >"/public/$PUBLIC"
+      publish_public "$fpr"
       echo "$machine $sub"' \
       bash "$4"
     ;;
@@ -203,7 +236,7 @@ case "${1:-}" in
         "${gpg_secret[@]}" --command-fd 0 --edit-key "$fpr" >/dev/null 2>&1 || true
       [[ "$(validity "$(gpg --batch --with-colons --list-keys "$fpr")" "$sub")" == r ]] ||
         { echo "gpg did not revoke $sub" >&2; exit 3; }
-      gpg --batch --armor --export "$fpr" >"/public/$PUBLIC"
+      publish_public "$fpr"
       echo "revoked $sub"' \
       bash "$3" "$reason"
     ;;

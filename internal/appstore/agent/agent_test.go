@@ -214,7 +214,7 @@ func TestInstallPreparationRoundTripUsesTheCreatedAccount(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(store.Stop)
+	t.Cleanup(func() { _ = store.Stop() })
 	accounts := fakeIdentities{accounts: map[string]appstore.Identity{}, users: map[int]bool{}, groups: map[int]string{}}
 	client := agent.NewClient(serve(t, agent.NewHandler(store, accounts, discard)))
 	ctx := context.Background()

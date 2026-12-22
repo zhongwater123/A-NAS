@@ -87,6 +87,13 @@ let csrfToken = "";
 export function setSession(session?: Session) {
   csrfToken = session?.csrfToken ?? "";
 }
+// A batch can outlive the desktop that started it. Later requests would
+// otherwise get the new session's header from the client.
+export function watchSession() {
+  const original = csrfToken;
+  return () => csrfToken === original;
+}
+
 // csrfHeader is the header that carries the session's CSRF token on a request
 // of this method: the server checks it on every method but GET and HEAD. The
 // typed client, uploads with progress and tus all take it from here.

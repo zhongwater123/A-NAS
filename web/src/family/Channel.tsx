@@ -67,7 +67,11 @@ const backlogDays = 60;
 export function Channel({ baby }: { baby: FamilyBaby }) {
   const family = useFamily();
   const [board, setBoard] = useState<Board>("timeline");
-  const [draft, setDraft] = useState<Draft>();
+  const [draft, holdDraft] = useState<Draft>();
+  const [timelineDenied, setTimelineDenied] = useState(false);
+  const setDraft = (next?: Draft) => {
+    if (!timelineDenied || !next) holdDraft(next);
+  };
   const [editing, setEditing] = useState(false);
   // Every change to the channel bumps the version, so each board reads again.
   const [version, setVersion] = useState(0);
@@ -84,6 +88,7 @@ export function Channel({ baby }: { baby: FamilyBaby }) {
   // A record saved shows where it was added from when that board holds its
   // kind, and in the timeline otherwise.
   const saved = (record: FamilyRecord) => {
+    draft?.saved?.();
     setDraft(undefined);
     setFresh(record.id);
     if (!shows[board].includes(record.kind)) setBoard("timeline");
@@ -190,6 +195,7 @@ export function Channel({ baby }: { baby: FamilyBaby }) {
         <div className={styles.fcScroll}>
           <Tabs.Content value="timeline" className={styles.fcBoard}>
             <Timeline
+              key={`${family.userId}:${baby.id}`}
               baby={baby}
               version={version}
               growth={growth}
@@ -198,6 +204,10 @@ export function Channel({ baby }: { baby: FamilyBaby }) {
               onAdded={saved}
               onEdit={setDraft}
               onRecord={record}
+              onAccess={(allowed) => {
+                setTimelineDenied(!allowed);
+                if (!allowed) holdDraft(undefined);
+              }}
             />
           </Tabs.Content>
           <Tabs.Content value="album" className={styles.fcBoard}>
@@ -330,7 +340,9 @@ export function Channel({ baby }: { baby: FamilyBaby }) {
         </DropdownMenu.Portal>
       </DropdownMenu.Root>
 
-      {draft && <Composer baby={baby} draft={draft} onClose={() => setDraft(undefined)} onSaved={saved} />}
+      {!timelineDenied && draft && (
+        <Composer baby={baby} draft={draft} onClose={() => setDraft(undefined)} onSaved={saved} />
+      )}
       {editing && (
         <BabyDialog
           baby={baby}
@@ -426,11 +438,13 @@ function NextDay({ baby }: { baby: FamilyBaby }) {
   const now = new Date();
   const start = new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime();
   for (const [title, date] of candidates) {
+    // A number takes a space after the character before it: 距 2 岁生日, 距周岁.
+    const named = /^\d/.test(title) ? ` ${title}` : title;
     const days = Math.round((date.getTime() - start) / 86_400_000);
     if (days > 0)
       return (
         <>
-          <br />距{title}还有 {days} 天
+          <br />距{named}还有 {days} 天
         </>
       );
   }

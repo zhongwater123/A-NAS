@@ -35,6 +35,7 @@ import { loadPinyin } from "../music/pinyin";
 import { displayName } from "../people/people";
 import { hasNewVersion, useSystemUpdate, waitsForRestart } from "../systemupdate/status";
 import { useToasts } from "../ui/feedback";
+import { useWindowShown } from "../ui/useWindowShown";
 import { AccountSection } from "./AccountSection";
 import { AssistantSection } from "./AssistantSection";
 import { EinkSection } from "./EinkSection";
@@ -44,19 +45,19 @@ import { NetworkSection } from "./NetworkSection";
 import { OverviewSection } from "./OverviewSection";
 import { PersonalizationSection } from "./PersonalizationSection";
 import { Avatar, type SettingsKit, SettingsKitContext } from "./parts";
-import { StorageSection, useVolumes } from "./StorageSection";
+import { StorageSection } from "./StorageSection";
 import { SystemUpdateSection } from "./SystemUpdateSection";
 import { type SearchEntry, searchEntries, searchSettings } from "./search";
 // After the sections' stylesheets, which these rules follow.
 import styles from "./settings.module.css";
-import type { StoragePlanFlow } from "./storagePlan";
+import { useStoragePlan } from "./storagePlan";
+import type { StoragePlanSlot } from "./storagePlanSlot";
 import { TerminalSection } from "./TerminalSection";
 import { TaskManagerSection } from "./taskmanager/TaskManagerSection";
 import type { SessionStatus } from "./terminal";
 import { UsersSection } from "./UsersSection";
+import { useVolumes } from "./useVolumes";
 import { WebSearchSection } from "./WebSearchSection";
-
-export { type StoragePlanFlow, useStoragePlan } from "./storagePlan";
 
 export type SettingsSection =
   | "account"
@@ -131,7 +132,7 @@ export function SettingsPanel({
   // A row the desktop asks to bring into view, in the section it set (apps.tsx WindowIntentPayloads).
   intent?: { anchor: string };
   onIntentHandled?: (handled: { anchor: string }) => void;
-  storagePlan: StoragePlanFlow;
+  storagePlan: StoragePlanSlot;
   // onUserChange receives the account after its owner changed the nickname or avatar.
   onUserChange: (user: User) => void;
   onLogout: () => void;
@@ -146,7 +147,7 @@ export function SettingsPanel({
   const [passwordRequested, setPasswordRequested] = useState(false);
   // "登录记录" in My account opens the logs on sign-ins.
   const [logsPreset, setLogsPreset] = useState<LogsPreset>();
-  const volumes = useVolumes(storagePlan.plan?.state);
+  const planFlow = useStoragePlan(storagePlan);
   // A new version is marked in the sidebar and listed in the overview.
   const { status, error: updateReadError } = useSystemUpdate(isAdmin);
   const update = updateReadError !== undefined && hasNewVersion(status) ? undefined : status;
@@ -176,6 +177,25 @@ export function SettingsPanel({
 
   const shell = useRef<HTMLDivElement>(null);
   const main = useRef<HTMLDivElement>(null);
+  const shown = useWindowShown(shell);
+  const [pageShown, setPageShown] = useState(false);
+  useLayoutEffect(() => {
+    const page = main.current;
+    // The CSS container query alone decides when "sections" hides the page.
+    // Forget the measurement while minimized: a resize of a hidden window
+    // may not report a size before the window is shown again.
+    const measure = () => setPageShown(Boolean(shown && page && getComputedStyle(page).display !== "none"));
+    measure();
+    if (!shown || !page || typeof ResizeObserver === "undefined") return;
+    const observer = new ResizeObserver(measure);
+    observer.observe(page);
+    return () => observer.disconnect();
+  }, [pane, shown]);
+  const volumes = useVolumes(
+    planFlow.plan,
+    session,
+    shown && pageShown && (current === "overview" || current === "storage"),
+  );
   const { toast, element: toasts } = useToasts();
   const kit = useMemo<SettingsKit>(
     () => ({ container: shell, toast, showSections: () => setPane("sections") }),
@@ -289,7 +309,7 @@ export function SettingsPanel({
                 />
               )}
               {current === "storage" && (
-                <StorageSection host={host} volumes={volumes} isAdmin={isAdmin} flow={storagePlan} />
+                <StorageSection host={host} volumes={volumes} isAdmin={isAdmin} flow={planFlow} />
               )}
               {current === "system-update" && <SystemUpdateSection onOpenLogs={() => openLogs("system")} />}
               {current === "personalization" && <PersonalizationSection />}

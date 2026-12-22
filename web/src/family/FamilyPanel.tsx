@@ -8,11 +8,9 @@ import { useDialogs, useToasts } from "../ui/feedback";
 import { Modal } from "../ui/modal";
 import {
   cancelJoin,
-  type FamilyCatalog,
+  type FamilyBaby,
   type FamilyOverview,
   familyError,
-  getCatalog,
-  getFamily,
   issueRecoveryCode,
   joinFamily,
   recoverFamily,
@@ -23,6 +21,12 @@ import { BabyAvatar, BabyDialog } from "./BabyDialog";
 import { Channel } from "./Channel";
 import { FamilyContext } from "./context";
 import styles from "./family.module.css";
+import { useFamilyWindow } from "./queries";
+
+function canKeepFamily(error: unknown, overview: FamilyOverview | undefined, intent: Props["intent"]) {
+  if (error instanceof APIError && [401, 403, 404].includes(error.status)) return false;
+  return overview?.me.status === "member" && (!intent || overview.babies.some((baby) => baby.id === intent.babyId));
+}
 
 interface Props {
   userId: string;
@@ -35,9 +39,12 @@ interface Props {
 // FamilyPanel is the 家庭中心 window. Accounts outside the family see how to
 // join; members pick a baby in the narrow rail and read the channel beside it.
 export function FamilyPanel({ userId, onShowPhoto, intent, onIntentHandled }: Props) {
-  const [overview, setOverview] = useState<FamilyOverview>();
-  const [catalog, setCatalog] = useState<FamilyCatalog>();
-  const [failure, setFailure] = useState("");
+  const { data, error, refetch } = useFamilyWindow(userId);
+  const overview = data?.overview;
+  const catalog = data?.catalog;
+  // A failed refresh keeps the last data. Do not offer a stale join form
+  // or acknowledge a channel request that this copy cannot answer.
+  const failed = error !== null && !canKeepFamily(error, overview, intent);
   const [selected, setSelected] = useState<string>();
   const [adding, setAdding] = useState(false);
   const [codeDialog, setCodeDialog] = useState(false);
@@ -48,20 +55,15 @@ export function FamilyPanel({ userId, onShowPhoto, intent, onIntentHandled }: Pr
   const { prompt, confirm, dialog } = useDialogs();
   const { toast, element: toasts } = useToasts();
 
+  // The channel shown stays while the family has it; the first one is shown
+  // when the window opens and when that channel is gone.
+  if (overview && !overview.babies.some((baby) => baby.id === selected) && selected !== overview.babies[0]?.id)
+    setSelected(overview.babies[0]?.id);
+
+  // A read on its way may have left before the change, so it is replaced.
   const reload = useCallback(async () => {
-    try {
-      const next = await getFamily();
-      setOverview(next);
-      setFailure("");
-      setSelected((current) =>
-        next.babies.some((baby) => baby.id === current) ? current : (next.babies[0]?.id ?? undefined),
-      );
-      return next;
-    } catch (caught) {
-      setFailure(familyError(caught));
-      return undefined;
-    }
-  }, []);
+    await refetch();
+  }, [refetch]);
 
   // The window's parts read the family through context; a new value only
   // when the family or the catalog changes keeps them from reading again.
@@ -73,57 +75,42 @@ export function FamilyPanel({ userId, onShowPhoto, intent, onIntentHandled }: Pr
     [userId, overview, catalog, reload, toast, prompt, confirm, onShowPhoto],
   );
 
-  useEffect(() => {
-    let live = true;
-    Promise.all([getFamily(), getCatalog()]).then(
-      ([family, shipped]) => {
-        if (!live) return;
-        setOverview(family);
-        setCatalog(shipped);
-        // A channel another window asked for may have been chosen already.
-        setSelected((current) => current ?? family.babies[0]?.id);
-      },
-      (caught: unknown) => {
-        if (live) setFailure(familyError(caught));
-      },
-    );
-    return () => {
-      live = false;
-    };
-  }, []);
-
   // A channel asked for from another window shows once the family is read
-  // again. An intent replaced before then is left to its successor.
+  // again, as it may be new. That joins a read already on its way, such as
+  // the one opening the window; if it left too early to name the channel, the
+  // family is read once more. An intent replaced before then is left to its
+  // successor, and one the window could not open for waits for 重试.
   const intentHandled = useEffectEvent((handled: { babyId: string }) => onIntentHandled?.(handled));
   useEffect(() => {
-    if (!intent) return;
+    if (!intent || failed) return;
     let current = true;
-    getFamily()
-      .then(
-        (next) => {
-          if (!current) return;
-          setOverview(next);
-          if (next.babies.some((baby) => baby.id === intent.babyId)) {
-            setSelected(intent.babyId);
-            setOpened((value) => value + 1);
-          }
-        },
-        () => undefined,
-      )
-      .finally(() => {
-        if (current) intentHandled(intent);
-      });
+    const named = (babies: FamilyBaby[]) => babies.some((baby) => baby.id === intent.babyId);
+    const read = async () => {
+      const result = await refetch({ cancelRefetch: false });
+      if (result.error && !canKeepFamily(result.error, result.data?.overview, intent)) return;
+      return result.data?.overview.babies;
+    };
+    void (async () => {
+      let babies = await read();
+      if (current && babies && !named(babies)) babies = await read();
+      if (!current || !babies) return;
+      if (named(babies)) {
+        setSelected(intent.babyId);
+        setOpened((value) => value + 1);
+      }
+      intentHandled(intent);
+    })();
     return () => {
       current = false;
     };
-  }, [intent]);
+  }, [intent, failed, refetch]);
 
-  if (failure && !overview) {
+  if (failed) {
     return (
       <div className={styles.fcApp} ref={root}>
         <div className={styles.fcCentered}>
-          <p className={styles.fcFailure}>{failure}</p>
-          <button type="button" className={styles.fcSecondary} onClick={() => void reload()}>
+          <p className={styles.fcFailure}>{familyError(error)}</p>
+          <button type="button" className={styles.fcSecondary} onClick={() => void refetch()}>
             重试
           </button>
         </div>
@@ -181,6 +168,16 @@ export function FamilyPanel({ userId, onShowPhoto, intent, onIntentHandled }: Pr
       <MotionConfig reducedMotion="user">
         <div className={`${styles.fcApp} ${styles.fcLayout}`} ref={root}>
           <nav className={styles.fcRail} aria-label="宝宝">
+            {error && (
+              <button
+                type="button"
+                className={styles.fcSecondary}
+                title={familyError(error)}
+                onClick={() => void refetch()}
+              >
+                重试读取
+              </button>
+            )}
             {overview.babies.map((item) => (
               <button
                 key={item.id}
