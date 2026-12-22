@@ -150,7 +150,7 @@ func TestFamilyDemo(t *testing.T) {
 	// For Cleo: Intelius wants its link clicked; PeopleFinders acknowledges.
 	fake.deliver(t, "ava@mail.test", rawMail(append([]string{ar("dkim=pass header.d=intelius.com; spf=pass smtp.mailfrom=intelius.com")},
 		common("privacy@intelius.com", "ava@mail.test", "Action required", 6)...),
-		"Please click the link below to verify your email address: https://intelius.example/verify/123"), now)
+		"Please click the link below to verify your email address and complete your opt-out request: https://intelius.example/verify/123"), now)
 	fake.deliver(t, "ava@mail.test", rawMail(append(common("privacy@truepeoplesearch.com", "ava@mail.test", "Re: Request to delete personal information", 7),
 		header("References", "<"+letterID(cleo.ID, "truepeoplesearch")+">")),
 		"We have received your request. Your ticket number is 48213."), now)
