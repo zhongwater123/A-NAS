@@ -3,6 +3,7 @@ package photos
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io/fs"
@@ -71,19 +72,33 @@ type GrantedAsset struct {
 // current source analysis. No images, paths or descriptions are included.
 // The calls, retries and time are measured only by LookupMeasuredGrant
 // (MeasuredSince set) and LookupDescriptionWindows (MeasuredWindows set);
-// LookupGrant, which answers for a whole list, gives the cards alone and
-// leaves them out rather than report zero.
+// LookupGrant, which answers for a whole list, gives the cards alone, and
+// its answer leaves the calls out rather than report zero (MarshalJSON).
 type MontageAnalysisMetrics struct {
 	Cards              int   `json:"cards"`
 	SkippedCards       int   `json:"skippedCards"`
-	DescriptionCalls   int   `json:"descriptionCalls,omitempty"`
-	DescriptionRetries int   `json:"descriptionRetries,omitempty"`
-	DescriptionMillis  int64 `json:"descriptionMillis,omitempty"`
+	DescriptionCalls   int   `json:"descriptionCalls"`
+	DescriptionRetries int   `json:"descriptionRetries"`
+	DescriptionMillis  int64 `json:"descriptionMillis"`
 	// MeasuredSince is set only when calls are filtered for the requesting
 	// work's analysis attempt. A nil value is an unfiltered lookup.
 	MeasuredSince   *time.Time `json:"measuredSince,omitempty"`
 	LastCall        *time.Time `json:"lastCall,omitempty"`
 	MeasuredWindows bool       `json:"measuredWindows,omitempty"`
+}
+
+// MarshalJSON writes the calls, retries and time, zero or not, only when
+// they were measured; a plain lookup's answer gives the cards alone.
+func (m MontageAnalysisMetrics) MarshalJSON() ([]byte, error) {
+	type measured MontageAnalysisMetrics
+	if m.MeasuredSince != nil || m.MeasuredWindows {
+		return json.Marshal(measured(m))
+	}
+	return json.Marshal(struct {
+		Cards        int        `json:"cards"`
+		SkippedCards int        `json:"skippedCards"`
+		LastCall     *time.Time `json:"lastCall,omitempty"`
+	}{m.Cards, m.SkippedCards, m.LastCall})
 }
 
 // grantable reports whether owner may grant record: a video it sees,
@@ -344,14 +359,15 @@ func (s *Service) LookupGrantedTransfer(ctx context.Context, owner Principal, gr
 	transfer := &GrantedTransfer{ImportedAt: asset.ImportedAt}
 	oldest := now.Add(-venusUploadReceiptRetention)
 	// The receipt keeps the name the upload stored, cleaned as any upload's
-	// is; a name that cannot be cleaned matches none.
-	key, _ := matchFileKey(file)
+	// is (and as matchFileKey cleans); a name that cannot be cleaned is ""
+	// and matches none.
+	name, _ := cleanName(file.Name)
 	var bytes int64
 	// The import marked the receipt done only after finishing the declared
 	// upload. The original may then have deduplicated to an existing asset.
 	err = s.db.QueryRowContext(ctx, `SELECT id, size_bytes FROM venus_upload_receipts WHERE user_id = ? AND project_id = ?
         AND asset_id = ? AND filename_sha256 = ? AND size_bytes = ? AND modified_ms = ? AND completed_at >= ?
-        ORDER BY completed_at DESC LIMIT 1`, owner.UserID, grant.ProjectID, assetID, receiptFilename(key.Name), file.Size, file.ModifiedMS, formatTime(oldest)).Scan(&transfer.ReceiptID, &bytes)
+        ORDER BY completed_at DESC LIMIT 1`, owner.UserID, grant.ProjectID, assetID, receiptFilename(name), file.Size, file.ModifiedMS, formatTime(oldest)).Scan(&transfer.ReceiptID, &bytes)
 	if errors.Is(err, sql.ErrNoRows) {
 		// Absence proves nothing in the period before receipts were created
 		// or in an older period whose receipts are eligible for pruning.

@@ -1050,37 +1050,34 @@ func TestFailuresWithoutARecordedReleaseAreTriedOnce(t *testing.T) {
 }
 
 // A plain lookup, which answers for a whole list, gives the cards alone: it
-// does not measure the calls, so it leaves them out rather than report none.
-// The measured lookup gives them.
+// does not measure the calls, so its answer leaves them out rather than
+// report none. A measured lookup writes them, a measured zero too.
 func TestAPlainLookupLeavesTheCallsItDidNotMeasureOut(t *testing.T) {
 	f := newDescribeFixture(t)
 	processAI(t, f.service, f.embedder, f.gate)
-	fields := func(metrics *photos.MontageAnalysisMetrics) map[string]any {
+	encode := func(metrics *photos.MontageAnalysisMetrics) string {
 		t.Helper()
 		encoded, err := json.Marshal(metrics)
 		if err != nil {
 			t.Fatal(err)
 		}
-		var decoded map[string]any
-		if err := json.Unmarshal(encoded, &decoded); err != nil {
-			t.Fatal(err)
+		return string(encoded)
+	}
+	if plain := encode(f.lookup(t).AnalysisMetrics); plain != `{"cards":2,"skippedCards":0}` {
+		t.Fatalf("plain lookup = %s, want its 2 cards alone", plain)
+	}
+	measure := func(since time.Time) string {
+		t.Helper()
+		found, err := f.service.LookupMeasuredGrant(t.Context(), granting(namedAlice), f.grant.ID, f.video.ID, since)
+		if err != nil || len(found) != 1 {
+			t.Fatalf("measured lookup = %+v, %v", found, err)
 		}
-		return decoded
+		return encode(found[0].AnalysisMetrics)
 	}
-	plain := fields(f.lookup(t).AnalysisMetrics)
-	if plain["cards"] != float64(2) {
-		t.Fatalf("plain lookup = %v, want its 2 cards", plain)
+	if all := measure(time.Time{}); !strings.Contains(all, `"descriptionCalls":2,"descriptionRetries":0,`) {
+		t.Fatalf("measured lookup = %s, want its 2 calls and no retry", all)
 	}
-	for _, name := range []string{"descriptionCalls", "descriptionRetries", "descriptionMillis"} {
-		if value, ok := plain[name]; ok {
-			t.Errorf("plain lookup reports %s = %v, which it did not measure", name, value)
-		}
-	}
-	found, err := f.service.LookupMeasuredGrant(t.Context(), granting(namedAlice), f.grant.ID, f.video.ID, time.Time{})
-	if err != nil || len(found) != 1 {
-		t.Fatalf("measured lookup = %+v, %v", found, err)
-	}
-	if measured := fields(found[0].AnalysisMetrics); measured["descriptionCalls"] != float64(2) {
-		t.Fatalf("measured lookup = %v, want its 2 calls", measured)
+	if none := measure(f.clock.Now().Add(time.Hour)); !strings.Contains(none, `"descriptionCalls":0,"descriptionRetries":0,"descriptionMillis":0,`) {
+		t.Fatalf("measured lookup with no call since = %s, want measured zeros", none)
 	}
 }

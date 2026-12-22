@@ -643,7 +643,7 @@ func TestGrantLookupsAnswerForWhatIsOutOfReachAsForNothing(t *testing.T) {
 		}
 	}
 	noGrant := ask(alice, "grant:missing", trip.AssetID)
-	if noGrant.errs != [4]string{photos.ErrGrantNotFound.Error(), photos.ErrGrantNotFound.Error(), photos.ErrGrantNotFound.Error(), photos.ErrGrantNotFound.Error()} {
+	if gone := photos.ErrGrantNotFound.Error(); noGrant.errs != [4]string{gone, gone, gone, gone} {
 		t.Fatalf("no grant = %+v", noGrant)
 	}
 	asNoGrant := func(stage string, got answer) {
