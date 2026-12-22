@@ -315,7 +315,7 @@ journalctl --since "$started_at" -u anas-videocut.service -u anas-photos.service
      PY
      ```
 
-     核对无误后执行下面这段。它先把现有相册库存进 `catalog-before-restore`，用来撤回；这个目录已经存在时，说明恢复过一次，命令在停任何服务之前就拒绝。中途失败会自动放回原来的库并启动服务；连放回也失败时，相册服务保持停止，按屏幕提示做，不要手动启动它。原库已放回、服务已启动的，删掉 `catalog-before-restore` 后可以重试。
+     核对无误后执行下面这段。它先把现有相册库存进 `catalog-before-restore`，用来撤回；这个目录已经存在时，说明恢复过一次，命令在停任何服务之前就拒绝。中途失败会自动放回原来的库并启动服务；连放回也失败时，相册、剪辑和产品服务保持停止，不要手动启动相册服务：先排除原因（例如数据卷满了），再执行第 4 步的撤回命令，它把现在不完整的库存进 `catalog-before-undo`，装回 `catalog-before-restore` 里原来的库，并启动服务。原库已放回、服务已启动的，删掉 `catalog-before-restore` 后可以重试。
 
      ```bash
      (
@@ -337,7 +337,7 @@ journalctl --since "$started_at" -u anas-videocut.service -u anas-photos.service
          local status=$?
          if ((status != 0)); then
            if $replaced && ! put "$kept/photos"; then
-             echo "失败，也放不回原来的相册库：相册服务保持停止，不要启动它；原来的库在 $kept/photos" >&2
+             echo "失败，也放不回原来的相册库（在 $kept/photos）：服务保持停止，不要启动相册服务；排除原因后执行第 4 步的撤回" >&2
              return
            fi
            echo "失败，原来的相册库在原处，服务已重新启动" >&2
