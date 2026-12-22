@@ -17,7 +17,7 @@ import {
   space,
   volume,
 } from "../test/handlers/files";
-import { http, server } from "../test/server";
+import { apiError, http, server } from "../test/server";
 import { transferStore } from "../transfers/store";
 import { FilePanel } from "./FilePanel";
 import { fileOrderKey } from "./useFileOrder";
@@ -766,6 +766,33 @@ describe("file manager", () => {
     fireEvent.pointerMove(window, { clientX: 10, clientY: 150 });
     expect(await screen.findByText("已选择 2 个项目")).toBeTruthy();
     fireEvent.pointerUp(window, { clientX: 10, clientY: 150 });
+  });
+
+  it("keeps a new folder's problem with its form, gone once the form closes", async () => {
+    serve({ spaces: [ownSpace], entries: [folder("家庭", { spaceId: ownSpace.id })] });
+    server.use(
+      http.post("/api/v1/spaces/{spaceId}/directories", ({ response }) =>
+        response(409).json(apiError("conflict", "an entry with that name already exists")),
+      ),
+    );
+    const user = userEvent.setup();
+    renderFiles();
+    await screen.findByRole("row", { name: /家庭/ });
+    await user.click(screen.getByRole("button", { name: "新建" }));
+    const name = screen.getByRole("textbox", { name: "新文件夹名称" });
+    await user.type(name, "a/b{Enter}");
+    expect(await screen.findByRole("alert")).toBeTruthy();
+    expect(name).toHaveAttribute("aria-invalid", "true");
+    // Typing again clears it; the server's refusal shows the same way.
+    await user.clear(name);
+    expect(screen.queryByRole("alert")).toBeNull();
+    await user.type(name, "家庭{Enter}");
+    expect(await screen.findByRole("alert")).toBeTruthy();
+
+    await user.click(within(screen.getByRole("form", { name: "新建文件夹" })).getByRole("button", { name: "取消" }));
+    expect(screen.queryByRole("alert")).toBeNull();
+    await user.click(screen.getByRole("button", { name: "新建" }));
+    expect(screen.queryByRole("alert")).toBeNull();
   });
 
   it("counts what the folder shows and details only what the type line leaves out", async () => {

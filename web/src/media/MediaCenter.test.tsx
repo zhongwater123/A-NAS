@@ -589,7 +589,7 @@ describe("MediaCenter", () => {
     );
     const user = userEvent.setup();
     render(<MediaCenter userId="user:admin" isAdmin />);
-    expect(await screen.findByRole("heading", { name: "把你的视频变成私人影院" })).toBeTruthy();
+    expect(await screen.findByRole("heading", { name: "还没有媒体库" })).toBeTruthy();
     await user.click(screen.getByRole("button", { name: "新建媒体库" }));
 
     const dialog = await screen.findByRole("dialog", { name: "新建媒体库" });
