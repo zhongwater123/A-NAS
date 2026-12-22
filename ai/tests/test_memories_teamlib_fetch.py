@@ -228,10 +228,10 @@ class TeamlibFetchTest(unittest.TestCase):
     def tearDown(self):
         self.nas.close()
 
-    def run_fetch(self, scope="library", person="P1"):
+    def run_fetch(self, scope="library", person="P1", log=lambda *_: None):
         a = args(self.out, scope, person)
         a.url = self.nas.url
-        return tf.run_fetch(a, password="admin-password-1", log=lambda *_: None)  # noqa: S106  a made-up test password
+        return tf.run_fetch(a, password="admin-password-1", log=log)  # noqa: S106  a made-up test password
 
     def test_library_originals_are_saved_unchanged_with_a_manifest_and_the_viewing_ends(self):
         stats = self.run_fetch()
@@ -310,12 +310,28 @@ class TeamlibFetchTest(unittest.TestCase):
     def test_a_name_that_would_leave_the_folder_is_not_written(self):
         self.nas.names = {"a1": "../../outside.jpg", "D1": "..", "a2": "..\\outside.jpg"}
         self.nas.photos["a4"] = live_zip(mov="..")
-        self.run_fetch()
+        lines = []
+        self.run_fetch(log=lines.append)
+        # a1, a2, a3 (in the folder named ..) and the MOV inside a4, counted in the last line too
+        self.assertEqual(len([line for line in lines if "unsafe name" in line]), 4)
+        self.assertIn("1 saved, 0 already there, 4 refused for their names", lines[-1])
         rows = tf.read_manifest(os.path.join(self.out, "P1", "manifest.csv"))
         self.assertEqual([r["relpath"] for r in rows], ["IMG_9.HEIC"])
         self.assertEqual(self.nas.downloads, ["a4"])  # refused by name, before anything is downloaded
         saved = [name for _folder, _dirs, names in os.walk(self.out) for name in names]
         self.assertEqual(sorted(saved), ["IMG_9.HEIC", "manifest.csv", "people.json"])
+
+    def test_names_that_differ_only_in_case_get_two_files(self):
+        self.nas.names = {"a1": "IMG_2.jpg"}  # next to a2's IMG_2.JPG
+        for _ in range(2):  # and a rerun keeps both
+            self.run_fetch()
+            rows = {r["source_id"]: r for r in tf.read_manifest(os.path.join(self.out, "P1", "manifest.csv"))}
+            names = [rows["a1"]["relpath"], rows["a2"]["relpath"]]
+            self.assertEqual(len({name.casefold() for name in names}), 2, names)
+            for asset, name in zip(("a1", "a2"), names, strict=True):
+                with open(os.path.join(self.out, "P1", name), "rb") as file:
+                    self.assertEqual(file.read(), self.nas.photos[asset])
+        self.assertEqual(sorted(self.nas.downloads), ["a1", "a2", "a3", "a4"])
 
     def test_a_download_cut_short_is_not_kept(self):
         for cut in ("short", "resized"):
