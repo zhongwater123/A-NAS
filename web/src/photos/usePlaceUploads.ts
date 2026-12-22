@@ -34,7 +34,7 @@ interface Options {
   mine?: PhotoLibrary;
   viewingLibrary?: PhotoLibrary;
   toast: ReturnType<typeof useToasts>["toast"];
-  // visible says whether the window can be seen now, not minimized.
+  // visible says whether a toast shown now can be seen (useToasts).
   visible: () => boolean;
   setRefreshKey: Dispatch<SetStateAction<number>>;
   setAlbumsKey: Dispatch<SetStateAction<number>>;
@@ -97,6 +97,7 @@ export function usePlaceUploads({
       },
       [toast, visible, setRefreshKey, setAlbumsKey],
     ),
+    { announces: true },
   );
   // Uploading photos and videos show in the timeline at once.
   const pending = useMemo(

@@ -136,9 +136,14 @@ function queueView(item: UploadItem, upload: LocalUpload | undefined): UploadIte
 // request, two pairs at a time. Each shows at once, a photo from a small
 // copy of the file once one is drawn; onSettled runs once nothing is left to
 // send, so views can load the uploaded photos, after which prune drops the
-// finished previews. It returns false when what it said could not be seen,
-// and the desktop then tells of those files.
-export function useUploads(onSettled: (summary: UploadSummary) => boolean | undefined) {
+// finished previews. announces is for a window that says in onSettled where
+// the files went, as 相册 does: the desktop's transfer toast leaves them out
+// then, unless onSettled returns false because what it said could not be
+// seen. Without it, as in 剪辑中心, the desktop tells of every batch.
+export function useUploads(
+  onSettled: (summary: UploadSummary) => boolean | undefined,
+  { announces = false }: { announces?: boolean } = {},
+) {
   const [items, setItems] = useState<UploadItem[]>([]);
   // run counts the files sent since the queue was last idle, finished ones
   // included: views other than the timeline drop finished previews at once
@@ -157,9 +162,8 @@ export function useUploads(onSettled: (summary: UploadSummary) => boolean | unde
   // The transfer center lists every Live Photo pair as soon as it is added,
   // as one batch, not only the two being sent.
   const tracked = useRef(new Map<string, ReturnType<typeof transferStore.trackExternal>>());
-  // This window says where the photos went once they are in (onSettled), so
-  // the desktop's transfer toast leaves its batches out; one this window
-  // closes before telling of goes back to the toast.
+  // The batches the desktop's transfer toast leaves to this window (announces);
+  // one this window closes before telling of goes back to the toast.
   const claims = useRef(new Map<string, { keys: string[] } & ReturnType<typeof claimBatch>>());
   // dropped holds files that were in before a view dropped their previews
   // (prune), as album views do while the rest upload: the run's end tells
@@ -303,7 +307,7 @@ export function useUploads(onSettled: (summary: UploadSummary) => boolean | unde
           destination: photoDestination(target.libraryId),
         },
       );
-      claims.current.set(batch, { keys: queued.map((item) => item.key), ...claimBatch(batch) });
+      if (announces) claims.current.set(batch, { keys: queued.map((item) => item.key), ...claimBatch(batch) });
       // The queue keeps the batch in the order it was given.
       const keys = transferStore
         .getSnapshot()
@@ -316,7 +320,7 @@ export function useUploads(onSettled: (summary: UploadSummary) => boolean | unde
         return sent;
       });
     },
-    [follow],
+    [follow, announces],
   );
 
   const add = useCallback(
@@ -491,10 +495,13 @@ export function useUploads(onSettled: (summary: UploadSummary) => boolean | unde
         liveStills: kept.filter((item) => item.liveStill).length,
         locationsRemoved: kept.filter((item) => item.locationRemoved).length,
       });
-      // A batch whose files are all in has been told of, here or, when this
-      // window could not be seen, by the desktop.
+      // A batch with files that are in has been told of, here or, when this
+      // window could not be seen, by the desktop, as nothing is left to send.
+      // Its canceled files (failed here) have nothing to tell, and a failure
+      // is the desktop's to tell either way. A batch with no file in keeps
+      // its claim, for a retry.
       for (const [batch, claim] of claims.current)
-        if (claim.keys.every((key) => settled.current.has(key))) {
+        if (claim.keys.some((key) => settled.current.has(key))) {
           if (seen === false) claim.release();
           else claim.told();
           claims.current.delete(batch);

@@ -499,6 +499,46 @@ describe("PhotosPanel uploads that finish while its window is minimized", () => 
   });
 });
 
+describe("PhotosPanel uploads that finish while another window covers it", () => {
+  it.each([
+    ["in front", 2, "told"],
+    ["behind", 1, undefined],
+  ])("tells of them itself only %s", async (_where, level, claim) => {
+    vi.stubGlobal(
+      "URL",
+      Object.assign(URL, { createObjectURL: () => "blob:preview", revokeObjectURL: () => undefined }),
+    );
+    serve({ timelines: mine(() => []) });
+    queueUploads((file) => asset("photo:new", { name: file.name }));
+    // Both windows fill the screen, as on a phone.
+    const bounds = Element.prototype.getBoundingClientRect;
+    vi.spyOn(Element.prototype, "getBoundingClientRect").mockImplementation(function (this: Element) {
+      return this.hasAttribute("data-window-id") ? new DOMRect(0, 0, 375, 700) : bounds.call(this);
+    });
+    render(
+      <>
+        <div data-window-id="photos" style={{ zIndex: level }}>
+          <PhotosPanel userId="user:alice" userName="alice" isAdmin={false} />
+        </div>
+        <div data-window-id="files" style={{ zIndex: 1 + (level === 1 ? 1 : 0) }} />
+      </>,
+    );
+    expect(await screen.findByText("把照片拖到这里")).toBeTruthy();
+    const files = [new File(["jpeg"], "cat.jpg", { type: "image/jpeg" })];
+    // The toasts' place in the window, at its bottom.
+    for (const stack of document.querySelectorAll<HTMLElement>('[role="status"][aria-live="polite"]'))
+      stack.getBoundingClientRect = () => new DOMRect(187, 600, 0, 0);
+    fireEvent.drop(dropArea(), { dataTransfer: { types: ["Files"], files } });
+    const [batch] = await waitFor(() => {
+      const { batches } = transferStore.getSnapshot();
+      expect(batches).toHaveLength(1);
+      return batches;
+    });
+    expect(await screen.findByText(/^照片已保存到/)).toBeTruthy();
+    await waitFor(() => expect(claimOf(batch.id)).toBe(claim));
+  });
+});
+
 describe("PhotosPanel uploads the library refuses", () => {
   it("says why an import failed, offers no retry that would fail again, and warns on closing until it is known", async () => {
     vi.stubGlobal(

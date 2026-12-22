@@ -5,7 +5,6 @@ import { useBabies } from "../family/useBabies";
 import { useDialogs, useToasts } from "../ui/feedback";
 import { usePhoneLayout } from "../ui/usePhoneLayout";
 import { useStoredState } from "../ui/useStoredState";
-import { appWindowShown } from "../ui/useWindowShown";
 import { ActionDialogs } from "./ActionDialogs";
 import type { PhotoAsset, PhotoLibrary } from "./api";
 import { Empty } from "./Collections";
@@ -100,7 +99,7 @@ export function PhotosPanel({ userId, userName, isAdmin, intent, onIntentHandled
   const searchInput = useRef<HTMLInputElement>(null);
   const scroller = useRef<ScrollerHandle>(null);
   const dialogs = useDialogs();
-  const { toast, element: toastElement } = useToasts();
+  const { toast, element: toastElement, inView: toastsInView } = useToasts();
   const reportError = useCallback((message: string) => toast({ text: message, tone: "error" }), [toast]);
   // Results that mix libraries mark the photos that are not the caller's own.
   const sourceBadge = useCallback((asset: PhotoAsset) => <SourceBadge caller={caller} asset={asset} />, [caller]);
@@ -151,14 +150,13 @@ export function PhotosPanel({ userId, userName, isAdmin, intent, onIntentHandled
     place?.kind === "albums" ? libraryOf(caller, place.libraryId) : sidebarOpen ? sideLibrary : undefined;
   const albumList = useAlbumList(userId, albumsLibrary, albumsKey, place?.kind === "albums");
 
-  const visible = useCallback(() => !root.current || appWindowShown(root.current), []);
   const { uploadTarget, uploads, pending, pickFiles, reading, stopReading } = usePlaceUploads({
     place,
     caller,
     mine,
     viewingLibrary,
     toast,
-    visible,
+    visible: toastsInView,
     setRefreshKey,
     setAlbumsKey,
   });

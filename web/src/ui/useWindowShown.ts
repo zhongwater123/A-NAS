@@ -4,8 +4,31 @@ import { type RefObject, useEffect, useState } from "react";
 // (desktop/windowSnapshot.ts); ui does not import the desktop.
 const WINDOW_ID = "data-window-id";
 
-export function appWindowShown(element: HTMLElement): boolean {
-  return !element.closest(`[${WINDOW_ID}]`)?.hasAttribute("hidden");
+// The usual size of a toast, in px: one line of text (feedback.module.css).
+const toastWidth = 320;
+const toastHeight = 44;
+
+// toastPlaceInView says whether a toast at stack, whose toasts grow up from
+// its bottom around its middle, can be seen: its app window is not minimized,
+// no window over it covers the place and the place is on the screen. A window
+// behind the others keeps showing its toasts, so being mounted is not enough.
+export function toastPlaceInView(stack: HTMLElement): boolean {
+  const frame = stack.closest<HTMLElement>(`[${WINDOW_ID}]`);
+  if (!frame) return true;
+  if (frame.hidden) return false;
+  const { width } = frame.getBoundingClientRect();
+  const { left, right, bottom } = stack.getBoundingClientRect();
+  const middle = (left + right) / 2;
+  const half = Math.min(toastWidth, width) / 2;
+  if (middle - half < 0 || middle + half > window.innerWidth || bottom > window.innerHeight) return false;
+  const level = (element: HTMLElement) => Number(getComputedStyle(element).zIndex) || 0;
+  return ![...document.querySelectorAll<HTMLElement>(`[${WINDOW_ID}]:not([hidden])`)].some((other) => {
+    if (level(other) <= level(frame)) return false;
+    const over = other.getBoundingClientRect();
+    return (
+      over.left < middle + half && over.right > middle - half && over.top < bottom && over.bottom > bottom - toastHeight
+    );
+  });
 }
 
 // useWindowShown follows the hidden attribute of the app window root is in;

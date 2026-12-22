@@ -132,7 +132,7 @@ describe("the upload queue's count", () => {
 
   it("tells of files a view dropped with the run's end, where they went included", async () => {
     const settled = vi.fn();
-    const { result, unmount } = renderHook(() => useUploads(settled));
+    const { result, unmount } = renderHook(() => useUploads(settled, { announces: true }));
     const home = { libraryId: "library:mine", albumId: "album:home", label: "相册“家”" };
     // a goes to one album; b, chosen in another, is still on its way when a is in.
     act(() => result.current.add(photos("a.jpg"), target));
@@ -153,7 +153,7 @@ describe("the upload queue's count", () => {
 
   it("tells of a dropped file though the run's last file failed", async () => {
     const settled = vi.fn();
-    const { result } = renderHook(() => useUploads(settled));
+    const { result } = renderHook(() => useUploads(settled, { announces: true }));
     act(() => result.current.add(photos("a.jpg"), target));
     act(() => result.current.add(photos("b.jpg"), target));
     const [first, second] = transferStore.getSnapshot().batches;
@@ -165,6 +165,44 @@ describe("the upload queue's count", () => {
     expect(claimOf(first.id)).toBe("told");
     // A failure is the desktop's to tell.
     expect(claimOf(second.id)).toBe("waiting");
+  });
+
+  it.each([
+    ["last, with the other file in", true, "told"],
+    ["first", false, "told"],
+    ["last, where what the window says cannot be seen", true, undefined],
+  ] as const)("ends a batch with a file canceled %s", async (_when, canceledLast, claim) => {
+    const settled = vi.fn(() => claim === "told");
+    const { result, unmount } = renderHook(() => useUploads(settled, { announces: true }));
+    act(() => result.current.add(photos("a.jpg", "b.jpg"), target));
+    const { batches, uploads } = transferStore.getSnapshot();
+    const cancel = () =>
+      act(async () => {
+        transferStore.cancel(uploads[1].key);
+        await tick();
+      });
+    if (!canceledLast) await cancel();
+    await finish("a.jpg");
+    if (canceledLast) {
+      expect(claimOf(batches[0].id)).toBe("waiting");
+      await cancel();
+    }
+    expect(settled).toHaveBeenCalledOnce();
+    expect(claimOf(batches[0].id)).toBe(claim);
+    // Closing the window later brings nothing up again.
+    unmount();
+    expect(claimOf(batches[0].id)).toBe(claim);
+  });
+
+  it("leaves the batches of a window that shows no notice, as 剪辑中心, to the desktop", async () => {
+    const settled = vi.fn();
+    const { result } = renderHook(() => useUploads(settled));
+    act(() => result.current.add(photos("a.jpg"), target));
+    const [batch] = transferStore.getSnapshot().batches;
+    expect(claimOf(batch.id)).toBeUndefined();
+    await finish("a.jpg");
+    expect(settled).toHaveBeenCalledOnce();
+    expect(claimOf(batch.id)).toBeUndefined();
   });
 
   it("leaves refused files out and counts a retried one once", async () => {
