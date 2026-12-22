@@ -158,7 +158,7 @@ class CardTest(unittest.TestCase):
         self.assertNotIn("参考标题", dated)
 
     def test_the_card_names_where_the_key_photos_are(self):
-        # Owner review 2026-12-09: most photos in one district, the key photos in another.
+        # Most photos in one district, the key photos in another.
         story = facts(cities=[("松岭", 6), ("云溪", 3)], located=9)
         below = [KeyPhoto(f"p{n}", f"k{n}", datetime(2023, 5, 3, 19), None, caption=f"5 月 3 日，云溪；街头的灯火 {n}") for n in (1, 2)]
         self.assertIn("地点：松岭、云溪\n", titles.card(story, below, titles.template_title(story)))
@@ -173,26 +173,26 @@ class CardTest(unittest.TestCase):
         text = titles.card(story, photos, titles.template_title(story))
         self.assertIn("- p1；一个打开的纸箱里放着两本封面写着（文字略）的杂志。", text)
         self.assertNotIn("bitch", text)
-        # Since 2026-12-08 every quote goes: a sign's words are often misread (酸菜鱼 read as 酸莱鱼).
+        # Every quote goes: a sign's words are often misread (酸菜鱼 read as 酸莱鱼).
         self.assertIn("- p2；一家名为（文字略）的旅馆", text)
         self.assertEqual(titles.masked_caption("墙上涂着 fuck 和“Hauptbahnhof”"), "墙上涂着 （文字略） 和（文字略）")
         self.assertIsNone(titles.masked_caption(None))
 
     def test_a_shop_name_and_a_venue_behind_people_leave_the_card(self):
-        # The user, 2026-12-08: a dish read off a sign wrongly; a hall behind a hand taken for an airport.
-        self.assertEqual(titles.masked_caption("一人在老码头酸莱鱼餐厅用餐，桌上摆着一盆鱼和米饭。"), "一人在一家餐厅用餐，桌上摆着一盆鱼和米饭。")
+        # A dish read off a sign wrongly; a hall behind a hand taken for an airport.
+        self.assertEqual(titles.masked_caption("一人在海澄湾酸莱鱼餐厅用餐，桌上摆着一盆鱼和米饭。"), "一人在一家餐厅用餐，桌上摆着一盆鱼和米饭。")
         self.assertEqual(titles.masked_caption("一人举着相机，背景是机场航站楼。"), "一人举着相机。")
         for caption in ("顾客在面包店挑选", "两人坐在顶楼餐厅", "男士在装修简洁的餐厅", "一家馄饨店",  # kinds of shop
                         "渡轮驶过江面，背景是连绵的群山。"):  # a background with no venue stays
             self.assertEqual(titles.masked_caption(caption), caption)
-        self.assertEqual(titles.masked_caption("街角一家老码头酸莱鱼餐厅"), "街角一家餐厅")
-        self.assertEqual(titles.masked_caption("夜色里，海天皇宫酒店的招牌亮着"), "夜色里，海天皇宫酒店的招牌亮着")  # a landmark
+        self.assertEqual(titles.masked_caption("街角一家海澄湾酸莱鱼餐厅"), "街角一家餐厅")
+        self.assertEqual(titles.masked_caption("夜色里，白鹭湖湾酒店的招牌亮着"), "夜色里，白鹭湖湾酒店的招牌亮着")  # a landmark
         self.assertEqual(titles.background_problems("湖边的午餐与机场的送别", ["一人举着相机，背景是机场航站楼"]),
                          ["“机场”只在照片背景里，背景常认错；不写背景里的场所，写主线"])
         self.assertEqual(titles.background_problems("机场送别", ["一男一女在机场", "背景是机场航站楼"]), [])
-        self.assertEqual(titles.shop_name_problems("酸莱鱼之夜", ["一人在老码头酸莱鱼餐厅用餐"]), [])  # a piece: left to the card
-        self.assertEqual(titles.shop_name_problems("老码头酸莱鱼之夜", ["一人在老码头酸莱鱼餐厅用餐"]),
-                         ["“老码头酸莱鱼”是招牌上的店名，常认错；不写店名，写主线"])
+        self.assertEqual(titles.shop_name_problems("酸莱鱼之夜", ["一人在海澄湾酸莱鱼餐厅用餐"]), [])  # a piece: left to the card
+        self.assertEqual(titles.shop_name_problems("海澄湾酸莱鱼之夜", ["一人在海澄湾酸莱鱼餐厅用餐"]),
+                         ["“海澄湾酸莱鱼”是招牌上的店名，常认错；不写店名，写主线"])
 
 
 def good_plan():
@@ -225,7 +225,7 @@ class ValidateTest(unittest.TestCase):
         self.assertEqual(self.check({"mainline": "一件事", "theme": "放风筝", **good_plan()}), [])
 
     def test_looking_again_rewrites_what_a_photo_does_not_show(self):
-        # The user, 2026-12-08: the hall behind a hand was no airport; the text copied the description.
+        # The hall behind a hand was no airport; the text copied the description.
         plan = {"title": "湖边一日", "subtitle": "一杯咖啡与机场的送别",
                 "segments": [{"photos": ["p1"], "line": "两杯咖啡", "weight": 5}, {"photos": ["p2"], "line": "机场里举着相机", "weight": 5}]}
         seen = {"p1": '{"checks": [{"words": "两杯咖啡", "verdict": "看得到"}, {"words": "一杯咖啡", "verdict": "看得到"}]}',
@@ -244,7 +244,7 @@ class ValidateTest(unittest.TestCase):
         self.assertEqual(titles.doubtful(checks), [("招牌", "看不清", None)])
 
     def test_one_thread_not_a_list_of_photos(self):
-        # Trial of 2026-12-08: each photo's thing, one after another, under a main-thread prompt.
+        # Each photo's thing, one after another, under a main-thread prompt.
         self.assertEqual(titles.list_problems("白鹭春日小记", "风筝、长椅与喷泉旁的悠闲午后", {"白鹭"}),
                          ["副标题“风筝、长椅与喷泉旁的悠闲午后”把几张照片里的东西逐个列出来了；围绕主线写这组照片的整体"])
         self.assertEqual(len(titles.list_problems("青石展会日", "排队取票、展厅参观、合影留念", {"青石"})), 1)
@@ -274,7 +274,7 @@ class ValidateTest(unittest.TestCase):
         self.assertIn("“临别”是编的：照片看不出先后和原因，只写看得见的人、动作和东西", self.check(plan))
 
     def test_food_not_the_spoon(self):
-        # Owner review 2026-12-09: what was eaten is the point, not the spoon or the chopsticks.
+        # What was eaten is the point, not the spoon or the chopsticks.
         plan = {"title": "云溪小馆", "subtitle": "", "segments": [
             {"photos": ["p1"], "line": "桌上一碗馄饨配勺子", "weight": 3},
             {"photos": ["p2"], "line": "筷子和一锅热汤", "weight": 3},
@@ -317,7 +317,7 @@ class ValidateTest(unittest.TestCase):
         self.assertEqual([s["photos"] for s in fixed["segments"]], [["p1"], ["p2"], ["p3"], ["p4"]])  # every photo still plays
 
     def test_the_next_day_holds_what_its_photos_show(self):
-        # A's review 2026-12-09: the evening's ride was put on the next day, whose photo showed parked bikes.
+        # The evening's ride put on the next day.
         photos = [KeyPhoto("p1", "k1", datetime(2023, 5, 3, 20), None, caption="5 月 3 日，白鹭；几个人围着一锅羊肉"),
                   KeyPhoto("p2", "k2", datetime(2023, 5, 3, 22), None, caption="5 月 3 日，白鹭；夜里有人骑着单车穿过小巷"),
                   KeyPhoto("p3", "k3", datetime(2023, 5, 4, 9), None, caption="5 月 4 日；路边停着一排单车")]
@@ -329,7 +329,7 @@ class ValidateTest(unittest.TestCase):
         self.assertEqual(len(titles.day_phrase_problems("当晚围着羊肉锅", photos, start)), 1)
 
     def test_a_number_of_meals_is_counted_in_the_photos(self):
-        # Owner review 2026-12-09: three photos of one dinner were called three meals a day.
+        # Three photos of one dinner are not three meals a day.
         def photo(ref, hour, caption):
             return KeyPhoto(ref, ref, datetime(2023, 5, 3, hour), None, caption=caption, utc_offset=480)
         dinner = [photo("p1", 19, "桌上一盘炒年糕"), photo("p2", 19, "一碗牛肉汤"), photo("p3", 20, "有人夹起一块烤鱼")]
@@ -346,7 +346,7 @@ class ValidateTest(unittest.TestCase):
         self.assertEqual(titles.fix_meal_count(plan, day), (plan, []))
 
     def test_the_photographer_does_not_fly_with_the_plane(self):
-        # Owner review 2026-12-09: a plane in the sky became the owner's own flight.
+        # A plane in the sky is not the photographer's own flight.
         self.assertEqual(titles.own_travel_problems("云溪黄昏飞行", "", ["天上有一架客机拖着白色尾迹"]),
                          ["“飞行”是画面里的东西在动，不是拍照的人；写看到了什么（天上的飞机、江上的船）"])
         self.assertEqual(titles.own_travel_problems("云溪黄昏飞行", "", ["乘客从舷窗看云层"]), [])
@@ -357,7 +357,7 @@ class ValidateTest(unittest.TestCase):
                          ["标题里的“两日行”像一段行程；这是一件事，不写几日行，写这件事本身"])
         self.assertEqual(titles.event_trip_problems("标题", "白鹭两日行", "trip"), [])
         self.assertEqual(titles.event_trip_problems("标题", "白鹭的一天", "event"), [])
-        self.assertEqual(titles.event_trip_problems("标题", "白鹭一日游", "event"), [])  # one day: the owner judged these right
+        self.assertEqual(titles.event_trip_problems("标题", "白鹭一日游", "event"), [])  # one day: judged right
         plan = good_plan()
         plan["title"] = "小明的三天游"
         self.assertIn("标题里的“三天游”像一段行程；这是一件事，不写几日行，写这件事本身", self.check(plan))
@@ -406,12 +406,12 @@ class ValidateTest(unittest.TestCase):
         for text in ("工作人员在停机坪旁作业", "坐在长椅上休息", "国际会议中心外", "陶艺工作室里", "工作日的午后",
                      "游客排队等待入场", "两人在书桌前用平板电脑"):
             self.assertEqual(titles.guessed_words(text), [], text)
-        # A room's use guessed from people at computers: the owner's 会议桌 was an internet cafe (2026-12-08).
+        # A room's use guessed from people at computers.
         laptops = "几个人围坐会议桌，各自对着电脑，桌上摆着咖啡杯。"
         self.assertEqual(titles.masked_caption(laptops), "几个人围坐桌子，各自对着电脑，桌上摆着咖啡杯。")
         self.assertEqual(titles.room_use_problems("周五的会议时光", [laptops]),
                          ["照片描述里看不出是开会：房间是做什么用的不要猜，只写看得见的桌椅、电脑和人"])
-        # An empty meeting room, or one facing an event screen, the owner judged right: kept.
+        # An empty meeting room, or one facing an event screen, is usually right: kept.
         for caption in ("会议室里只有几把椅子和一块白板。", "会议室里，几个人对着投影屏幕听讲。"):
             self.assertEqual(titles.masked_caption(caption), caption)
             self.assertEqual(titles.room_use_problems("会议室里的白板", [caption]), [])
@@ -611,7 +611,7 @@ class ValidateTest(unittest.TestCase):
         self.assertEqual(titles.clock_times([photo(datetime(2026, 10, 31, 6, 40))]), {0})
 
     def test_dark_is_not_late(self):
-        # 2026-12-08: "青石深夜烧烤" on photos at 19:40-20:15.
+        # "青石深夜烧烤" on photos taken around eight in the evening.
         def photo(hour, minute=0):
             return KeyPhoto("p1", "k", datetime(2026, 11, 25, hour, minute), None, [], "烤架上的肉串", 22.5, 114.1, 480)
         evening = titles.clock_times([photo(20, 15)])
@@ -622,7 +622,7 @@ class ValidateTest(unittest.TestCase):
         self.assertEqual(titles.time_problems("青石深夜烧烤", ["烤架上的肉串"], titles.clock_times([photo(23, 10)])), [])
 
     def test_a_meal_the_phone_clock_rules_out_goes_back(self):
-        # 2026-12-08: "青石秋日早餐时光" on photos taken at 19:10-20:00.
+        # "青石秋日早餐时光" on photos taken in the evening.
         def photo(hour, minute=0, offset=480, caption="有人用勺子舀起一碗粥"):
             return KeyPhoto("p1", "k", datetime(2026, 11, 19, hour, minute), None, [], caption, 22.5, 114.1, offset)
         evening = [photo(19, 10), photo(20)]
@@ -635,7 +635,7 @@ class ValidateTest(unittest.TestCase):
         self.assertEqual(titles.meal_problems("湾仔夜宵", [photo(13)]), ["“夜宵”和照片的拍摄时间对不上，不要写"])
 
     def test_a_wrong_count_of_years_is_put_right(self):
-        # 2026-12-08: "十年前的今天" on October stories from one year ago, in both answers.
+        # "十年前的今天" on October stories from one year ago, in both answers.
         plan = {"title": "十年前的今天", "subtitle": "10 年前的秋日",
                 "segments": [{"photos": ["p1"], "line": "百年前的老建筑前", "weight": 5}]}
         fixed, notes = titles.fix_years_ago(plan, 1)
@@ -725,7 +725,7 @@ class ValidateTest(unittest.TestCase):
         self.assertEqual(titles.input_word_problems("贺卡与气球", ["桌上放着一张贺卡和几个气球"]), [])
 
     def test_a_clock_puts_a_wrong_time_or_meal_right(self):
-        # The user, 2026-12-08: put right what can be put right instead of the template.
+        # Put right what can be put right instead of the template.
         def photo(ref, hour, minute=0, caption="烤架上的肉串"):
             return KeyPhoto(ref, "k" + ref, datetime(2026, 11, 25, hour, minute), None, [], caption, 22.5, 114.1, 480)
         evening = [photo("p1", 20, 5), photo("p2", 19, 30), photo("p3", 19, 30)]
@@ -762,7 +762,7 @@ class ValidateTest(unittest.TestCase):
         self.assertEqual(titles.fix_areas({"title": "港岛与港城"}, story, photos)[0]["title"], "港岛与港城")
 
     def test_a_count_of_people_needs_a_description_that_gives_it(self):
-        # 2026-12-08: "四人围坐" on one diner; 4 was on the card only as 共 4 张.
+        # "四人围坐" on one diner; 4 was on the card only as 共 4 张.
         self.assertEqual(titles.people_count_problems("四人围坐吃烤鱼", ["一人在小馆里吃饭"]),
                          ["“四人”和照片描述里的人数对不上；照片张数不是人数"])
         for text, captions in (("三人在喷泉前", ["三人站在喷泉前合影"]), ("四人同游", ["4 名游客在山上"]),
@@ -773,7 +773,7 @@ class ValidateTest(unittest.TestCase):
             self.assertEqual(titles.people_count_problems(text, captions), [], text)
 
     def test_a_count_of_animals_must_add_up_over_the_descriptions(self):
-        # 2026-12-08: "两只" animals over one in the descriptions, after a direct fix rescued the story.
+        # "两只" animals over one in the descriptions, after a direct fix rescued the story.
         self.assertEqual(titles.animal_count_problems("两只狗与一人，守在窗前",
                                                       ["一只黑狗趴在窗边", "一人坐在沙发上看书"]),
                          ["“两只狗”和照片描述里的只数对不上；照着描述写"])
@@ -786,7 +786,7 @@ class ValidateTest(unittest.TestCase):
             self.assertEqual(titles.animal_count_problems(text, captions), [], text)
 
     def test_a_part_of_a_city_must_hold_a_card_place(self):
-        # 2026-12-08: a title naming 港岛 on photos taken in Kowloon.
+        # A title naming 港岛 on photos taken in Kowloon.
         self.assertEqual(titles.area_problems("港岛晚风与散步", {"港城", "红磡"}),
                          ["“港岛”和卡片上的地点对不上；地名照卡片原样写"])
         self.assertEqual(titles.area_problems("港岛夜色", {"港城", "湾仔"}), [])
@@ -914,6 +914,17 @@ class BlindTest(unittest.TestCase):
         with open(old, "w", encoding="utf-8", newline="") as file:
             file.write("story,A,B,order\n" + "".join(f"{s},x,y,{o}\n" for s, o in orders.items()))
         self.assertEqual(titles.blind_score(old, judged)["model_wins"], 6)
+
+
+class LlamaClientTest(unittest.TestCase):
+    def test_only_a_server_on_this_machine_is_sent_photos(self):
+        for url in ("http://127.0.0.1:8090", "http://localhost:8090/", "http://[::1]:8090"):
+            titles.LlamaClient(url)
+        # The names below only look local: a LAN address, a prefix of the loopback one, user info.
+        for url in ("http://192.168.1.20:8090", "http://127.0.0.1.example.com", "http://localhost@example.com", "example.com:8090", ""):
+            with self.assertRaisesRegex(ValueError, "not this machine"):
+                titles.LlamaClient(url)
+        self.assertTrue(titles.LlamaClient("http://192.168.1.20:8090", allow_remote=True).url.startswith("http://192.168.1.20:8090/"))
 
 
 if __name__ == "__main__":

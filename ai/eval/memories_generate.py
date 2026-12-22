@@ -210,7 +210,7 @@ def main_destination(trip):
 
 def trip_visit(user, trip, context):
     """(n, start of the trip before) where this is the library's nth trip whose main
-    destination is this one's (R5, the user 2026-11-19). Names are compared, so the
+    destination is this one's (R5). Names are compared, so the
     trips must name prefecture-level cities (S5's roll-up: a city's districts take its name)."""
     main = main_destination(trip)
     if main is None:
@@ -437,7 +437,8 @@ def in_order(stories, rows):
 def main():
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--stories", required=True, help="stage 4's shown stories (memories_pipeline JSON)")
-    parser.add_argument("--url", default="http://127.0.0.1:8090")
+    parser.add_argument("--url", default="http://127.0.0.1:8090", help="llama-server on this machine")
+    parser.add_argument("--allow-remote-model", action="store_true", help="let --url name another machine; it is sent the photos")
     parser.add_argument("--per-kind", type=int, default=PER_KIND)
     runs = os.path.join(datasets.ROOT, "runs", "memories")
     parser.add_argument("--signals", default=os.path.join(runs, "camroll-signals.csv"))
@@ -457,7 +458,7 @@ def main():
     stories = sample(shown, args.per_kind, judged_keys(args.exclude))
     print(f"{len(stories)} stories: {dict(collections.Counter(s['kind'] for s in stories))}", flush=True)
     context = Context.load(args.signals, args.trips)
-    client = memories_titles.LlamaClient(args.url, timeout=600)
+    client = memories_titles.LlamaClient(args.url, timeout=600, allow_remote=args.allow_remote_model)
     captions = Captions(args.captions, client)
 
     kept = []
