@@ -38,6 +38,7 @@ type profileView struct {
 	Channel       channelView `json:"channel"`
 	Drop          *caseView   `json:"drop,omitempty"`
 	DropNote      string      `json:"dropNote,omitempty"`
+	LedgerNote    string      `json:"ledgerNote,omitempty"`
 	Cases         []caseView  `json:"cases"`
 	UnsentBrokers int         `json:"unsentBrokers"`
 	Tasks         []taskView  `json:"tasks"`
@@ -98,7 +99,7 @@ func viewStatus(status cloak.Status, todo []cloak.TodoItem) statusView {
 	out := statusView{Mailbox: status.Mailbox, Note: status.Note, Profiles: []profileView{}, Todo: []todoView{}}
 	for _, p := range status.Profiles {
 		v := profileView{ID: p.ID, Name: p.Name, State: p.State, StateName: cloak.StateName(p.State), Minor: p.Minor, Mine: p.Mine,
-			Active: p.Active, DropNote: p.DropNote, Cases: []caseView{}, UnsentBrokers: len(p.Unsent), Tasks: []taskView{},
+			Active: p.Active, DropNote: p.DropNote, LedgerNote: p.LedgerNote, Cases: []caseView{}, UnsentBrokers: len(p.Unsent), Tasks: []taskView{},
 			Channel: channelView{Law: p.Channel.Law, Universal: p.Channel.Universal, DropFirst: p.Channel.DropFirst,
 				LegalReview: p.Channel.LegalReview, ReviewBy: p.Channel.ReviewBy, Note: p.Channel.Note}}
 		if p.Drop != nil {

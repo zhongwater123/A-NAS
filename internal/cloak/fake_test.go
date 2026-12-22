@@ -65,7 +65,9 @@ type sentMail struct {
 // fakeMail is a mail provider on 127.0.0.1 with a self-signed certificate.
 type fakeMail struct {
 	// refuse are recipients the server answers 550.
-	refuse       map[string]bool
+	refuse map[string]bool
+	// taken runs when the server has a message, before it answers 250.
+	taken        func()
 	client       *tls.Config
 	server       *tls.Config
 	smtpTLS      int
@@ -74,6 +76,7 @@ type fakeMail struct {
 	mem          *imapmemserver.Server
 
 	mu        sync.Mutex
+	isDown    bool
 	passwords map[string]string
 	users     map[string]*imapmemserver.User
 	sent      []sentMail
@@ -102,6 +105,11 @@ func newFakeMail(t *testing.T) *fakeMail {
 
 	imapServer := imapserver.New(&imapserver.Options{
 		NewSession: func(*imapserver.Conn) (imapserver.Session, *imapserver.GreetingData, error) {
+			f.mu.Lock()
+			defer f.mu.Unlock()
+			if f.isDown {
+				return nil, nil, errors.New("down for maintenance")
+			}
 			return f.mem.NewSession(), nil, nil
 		},
 		Caps:      imap.CapSet{imap.CapIMAP4rev1: {}, imap.CapIMAP4rev2: {}},
@@ -144,6 +152,13 @@ func (f *fakeMail) mailbox(address, displayName string) Mailbox {
 	return Mailbox{Address: address, DisplayName: displayName, Username: address, Password: password,
 		SMTPHost: "127.0.0.1", SMTPPort: f.smtpTLS, SMTPSecurity: SecurityTLS,
 		IMAPHost: "127.0.0.1", IMAPPort: f.imapPort, TrustedAuthServID: "mx.mail.test"}
+}
+
+// down has the IMAP server turn every connection away, or stop doing so.
+func (f *fakeMail) down(is bool) {
+	f.mu.Lock()
+	f.isDown = is
+	f.mu.Unlock()
 }
 
 // deliver puts a message in a member's inbox as their provider received it.
@@ -268,7 +283,11 @@ func (s *smtpSession) Data(r io.Reader) error {
 	}
 	s.f.mu.Lock()
 	s.f.sent = append(s.f.sent, sentMail{User: s.user, From: s.from, To: s.to, Data: data})
+	taken := s.f.taken
 	s.f.mu.Unlock()
+	if taken != nil {
+		taken()
+	}
 	return nil
 }
 

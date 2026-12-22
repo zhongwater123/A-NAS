@@ -6,8 +6,9 @@
 // once, and those that change something run only what the member approved on
 // a confirmation card, which the assistant API raises through this package
 // (assistantapi.Cloak). The web sets and checks the member's own mailbox
-// here, whose password never passes through the assistant, and shows where
-// the member's cloak stands.
+// and fills in profiles here: neither the password nor what a profile holds
+// passes through the assistant, whose model is in the cloud. It also shows
+// where the member's cloak stands.
 package cloakapi
 
 import (
@@ -58,6 +59,10 @@ func (a *API) Routes() []apiroute.Route {
 		{Method: http.MethodGet, Pattern: StatusPath, Posture: apiroute.Session, Handler: a.ready(a.status)},
 		{Method: http.MethodGet, Pattern: NoticesPath, Posture: apiroute.Session, Handler: a.ready(a.notices)},
 		{Method: http.MethodPost, Pattern: NoticesSeenPath, Posture: apiroute.Mutation, Handler: a.ready(a.markNoticesSeen)},
+		{Method: http.MethodPut, Pattern: ProfilePath, Posture: apiroute.Mutation, Handler: a.ready(a.saveProfile)},
+		{Method: http.MethodPost, Pattern: ProfileConsentPath, Posture: apiroute.Mutation, Handler: a.ready(a.profileConsent)},
+		{Method: http.MethodGet, Pattern: ProfileItemPath, Posture: apiroute.Session, Handler: a.ready(a.profile)},
+		{Method: http.MethodPost, Pattern: DonePath, Posture: apiroute.Mutation, Handler: a.ready(a.markDone)},
 	}
 }
 
@@ -217,7 +222,9 @@ func (a *API) ServeAssistant(w http.ResponseWriter, r *http.Request, account str
 	var err error
 	switch op {
 	case "status":
-		result, err = a.service.Status(account, call.Profile)
+		var status cloak.Status
+		status, err = a.service.Status(account, call.Profile)
+		result = viewForAssistant(status)
 	case "todo":
 		var items []cloak.TodoItem
 		items, err = a.service.Todo(account)

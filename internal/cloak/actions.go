@@ -21,7 +21,6 @@ import (
 // grant bound to the account, the tool and the arguments' digest, and the
 // tool's own call then carries out exactly what the card showed, once.
 const (
-	ToolSaveProfile     = "cloak_save_profile"
 	ToolSendLetters     = "cloak_send_letters"
 	ToolRecordDrop      = "cloak_record_drop"
 	ToolReviewReply     = "cloak_review_reply"
@@ -30,11 +29,17 @@ const (
 )
 
 // Tools lists the tools that need a card.
-var Tools = []string{ToolSaveProfile, ToolSendLetters, ToolRecordDrop, ToolReviewReply, ToolWithdrawConsent, ToolSendAppeal}
+var Tools = []string{ToolSendLetters, ToolRecordDrop, ToolReviewReply, ToolWithdrawConsent, ToolSendAppeal}
 
-// grantLife bounds how long a confirmed card waits for its tool, the same
-// as the approval's own timeout.
+// grantLife bounds how long a card waits for the person, the same as the
+// approval's own timeout.
 const grantLife = 24 * time.Hour
+
+// approvedLife bounds how long a confirmed card waits for its tool. Hermes
+// calls the tool as soon as the approval comes back, and the product service
+// voids the grant when the turn ends; a grant left over must not let a
+// later turn act without a card.
+const approvedLife = 10 * time.Minute
 
 // keepDecided is how long a decided card stays readable.
 const keepDecided = 48 * time.Hour
@@ -93,17 +98,6 @@ type action struct {
 // Arguments of the tools. Parsing into these and marshalling again is the
 // canonical form the grant's digest is taken over: the product service sees
 // the call as Hermes reports it starting, the MCP tool as the model wrote it.
-type saveProfileArgs struct {
-	Profile     string    `json:"profile,omitempty"`
-	Who         string    `json:"who,omitempty"`
-	Name        string    `json:"name"`
-	FormerNames []string  `json:"former_names,omitempty"`
-	Addresses   []Address `json:"addresses,omitempty"`
-	Phones      []string  `json:"phones,omitempty"`
-	Emails      []string  `json:"emails,omitempty"`
-	State       string    `json:"state"`
-}
-
 type sendLettersArgs struct {
 	Profile string   `json:"profile"`
 	Brokers []string `json:"brokers"`
@@ -189,8 +183,6 @@ func (s *Service) prepare(account, tool string, args []byte) (*action, error) {
 	a := &action{account: account, tool: tool, created: s.now()}
 	var err error
 	switch tool {
-	case ToolSaveProfile:
-		err = s.prepareSaveProfile(a, args)
 	case ToolSendLetters:
 		err = s.prepareSendLetters(a, args)
 	case ToolRecordDrop:
@@ -216,7 +208,7 @@ func (s *Service) prune() {
 		if a.card.Status == CardAwaiting && now.Sub(a.created) > grantLife {
 			a.card.Status, a.decided = CardExpired, now
 		}
-		if a.card.Status == CardApproved && !a.used && now.Sub(a.decided) > grantLife {
+		if a.card.Status == CardApproved && !a.used && now.Sub(a.decided) > approvedLife {
 			a.card.Status = CardExpired
 		}
 		if !a.decided.IsZero() && now.Sub(a.decided) > keepDecided {
@@ -274,8 +266,6 @@ func (s *Service) CardOf(account, id string) (Card, error) {
 func (s *Service) Apply(ctx context.Context, account, tool string, args, attachment []byte) string {
 	var into any
 	switch tool {
-	case ToolSaveProfile:
-		into = &saveProfileArgs{}
 	case ToolSendLetters:
 		into = &sendLettersArgs{}
 	case ToolRecordDrop:
@@ -313,6 +303,21 @@ func (s *Service) Apply(ctx context.Context, account, tool string, args, attachm
 		}
 		return "没有执行：本人没有在确认卡片上同意这一次操作，或者同意已经用过、过期了。"
 	}
+	// The card is made again from the state as it is now: what happens must
+	// still be what the person saw, and a call the state no longer allows,
+	// such as a letter another card sent meanwhile, is refused. The card's
+	// own run then carries out what was shown, with its own checks of the
+	// mailbox and the consent.
+	fresh, err := s.prepare(account, tool, args)
+	if err == nil && !sameCard(fresh.card, granted.card) {
+		err = invalid("确认之后情况变了，现在要做的和卡片上的不一样：请重新确认")
+	}
+	if err != nil {
+		s.actionsMu.Lock()
+		granted.card.Status, granted.card.Result = CardFailed, reason(err)
+		s.actionsMu.Unlock()
+		return "没有执行：" + reason(err)
+	}
 	result, err := granted.run(ctx, attachment)
 	s.actionsMu.Lock()
 	defer s.actionsMu.Unlock()
@@ -324,6 +329,11 @@ func (s *Service) Apply(ctx context.Context, account, tool string, args, attachm
 	return result
 }
 
+// sameCard says whether two cards show the same thing to be done.
+func sameCard(a, b Card) bool {
+	return a.Title == b.Title && slices.Equal(a.Items, b.Items)
+}
+
 func reason(err error) string {
 	return strings.TrimPrefix(strings.TrimPrefix(err.Error(), ErrInvalid.Error()+": "), ErrNotFound.Error()+": ")
 }
@@ -333,105 +343,6 @@ func lines(values []string) string {
 		return "（无）"
 	}
 	return strings.Join(values, "\n")
-}
-
-func (s *Service) prepareSaveProfile(a *action, raw []byte) error {
-	var args saveProfileArgs
-	digest, err := canonical(a.tool, raw, &args)
-	if err != nil {
-		return err
-	}
-	a.digest = digest
-	var existing *Profile
-	if args.Profile != "" {
-		if existing, err = s.profileFor(a.account, args.Profile); err != nil {
-			return invalid("没有你能改的档案 %s", args.Profile)
-		}
-	}
-	child := args.Who == "child"
-	switch {
-	case args.Who != "" && args.Who != "self" && args.Who != "child":
-		return invalid("who 只能是 self（本人）或 child（你代管的未成年孩子）")
-	case existing != nil && existing.Minor != child && args.Who != "":
-		return invalid("这份档案是%s的，who 不对", map[bool]string{true: "孩子", false: "成年人本人"}[existing.Minor])
-	case existing != nil && !existing.Minor && existing.Account != a.account:
-		return invalid("成年人的档案只能由本人在自己的账号里改")
-	}
-	if existing != nil {
-		child = existing.Minor
-	}
-	if existing == nil && !child {
-		// A member has one profile of their own.
-		if own, err := s.profileFor(a.account, "self"); err == nil {
-			existing = own
-		}
-	}
-	p := &Profile{Name: strings.TrimSpace(args.Name), FormerNames: args.FormerNames, Addresses: args.Addresses, Phones: args.Phones,
-		Emails: args.Emails, State: strings.ToUpper(strings.TrimSpace(args.State)), Minor: child}
-	for i := range p.Addresses {
-		p.Addresses[i].State = strings.ToUpper(strings.TrimSpace(p.Addresses[i].State))
-	}
-	if problems := p.check(); len(problems) > 0 {
-		return invalid("%s", strings.Join(problems, "；"))
-	}
-	if existing != nil {
-		p.ID, p.Account, p.Guardians, p.Created = existing.ID, existing.Account, existing.Guardians, existing.Created
-	} else {
-		p.ID = newID("p-")
-		if child {
-			p.Guardians = []string{a.account}
-		} else {
-			p.Account = a.account
-		}
-	}
-	consent := Consent{By: a.account, As: p.Sender(), Text: consentText(p, a.account)}
-	var addresses []string
-	for _, addr := range p.Addresses {
-		when := strings.Trim(addr.From+"–"+addr.To, "–")
-		addresses = append(addresses, strings.TrimSpace(strings.Join(slices.DeleteFunc([]string{addr.Line, addr.City, addr.State, addr.Zip, when},
-			func(v string) bool { return v == "" }), ", ")))
-	}
-	whose := "本人"
-	if child {
-		whose = "你代管的孩子（未成年）"
-	}
-	verb := "建立"
-	if existing != nil {
-		verb = "更新"
-	}
-	a.card.Title = fmt.Sprintf("%s斗篷档案：%s（%s）", verb, p.Name, whose)
-	a.card.Items = []CardItem{
-		{"姓名", p.Name}, {"曾用名", lines(p.FormerNames)}, {"住过的地址", lines(addresses)}, {"电话", lines(p.Phones)},
-		{"邮箱", lines(p.Emails)}, {"现在住的州", fmt.Sprintf("%s（%s）", StateName(p.State), p.State)}, {"同意", consent.Text},
-	}
-	a.card.Notes = []string{
-		"这些资料只存在这台 NAS 上，家里其他人（包括管理员）看不到。",
-		"删除信里只写姓名、所在州和回信地址，不写住址、电话和生日。",
-	}
-	a.run = func(context.Context, []byte) (string, error) {
-		now := s.now().UTC()
-		if p.Created.IsZero() {
-			p.Created = now
-		}
-		p.Updated = now
-		c := consent
-		c.At = now
-		p.Consent = &c
-		s.mu.Lock()
-		err := s.saveProfile(p)
-		s.mu.Unlock()
-		if err != nil {
-			return "", err
-		}
-		if _, _, err := s.record(p.ID, Event{Kind: EventProfileSaved, By: a.account, Card: a.card.ID}); err != nil {
-			return "", err
-		}
-		if _, _, err := s.record(p.ID, Event{Kind: EventConsent, By: a.account, Card: a.card.ID, Note: c.Text}); err != nil {
-			return "", err
-		}
-		return fmt.Sprintf("档案已%s：%s，编号 %s。同意已记进账本。", verb, p.Name, p.ID), nil
-	}
-	return nil
 }
 
 func (s *Service) prepareSendLetters(a *action, raw []byte) error {
@@ -491,7 +402,9 @@ func (s *Service) prepareSendLetters(a *action, raw []byte) error {
 			notes = append(notes, b.Name+"："+b.Note)
 		}
 		if c := cases[id]; c != nil && c.State != StateNew {
-			return invalid("%s 已经发过（%s），不重发", b.Name, s.view(c, s.now()).Label)
+			if err := s.resendable(p.ID, c, b); err != nil {
+				return err
+			}
 		}
 		rendered, err := s.packs.Render(sel, b.Name, p.Name, p.Sender(), m.Address)
 		if err != nil {
@@ -554,7 +467,7 @@ func (s *Service) sendLetters(ctx context.Context, a *action, p *Profile, letter
 	}
 	s.sendMu.Lock()
 	defer s.sendMu.Unlock()
-	var done, failed []string
+	var done, maybe, failed []string
 	for i, letter := range letters {
 		if err := s.throttle(ctx, a.account); err != nil {
 			failed = append(failed, letter.BrokerName+"（"+reason(err)+"）")
@@ -573,30 +486,73 @@ func (s *Service) sendLetters(ctx context.Context, a *action, p *Profile, letter
 			return "", err
 		}
 		if c := cases[letter.Broker]; c != nil && c.State != StateNew {
-			failed = append(failed, letter.BrokerName+"（已经发过）")
-			continue
-		}
-		if err := s.deliver(ctx, a, p, m, letter, ResponseDue); err != nil {
-			var sendErr sendError
-			if !errors.As(err, &sendErr) {
-				return "", err
+			if err := s.resendable(p.ID, c, s.broker(letter.Broker)); err != nil {
+				failed = append(failed, letter.BrokerName+"（已经发过）")
+				continue
 			}
+		}
+		err = s.deliver(ctx, a, p, m, letter, ResponseDue)
+		var sendErr sendError
+		var unrecorded unrecordedError
+		switch {
+		case err == nil:
+			done = append(done, letter.BrokerName)
+			continue
+		case errors.As(err, &sendErr):
 			failed = append(failed, letter.BrokerName+"（"+sendErr.err.Error()+"）")
-			if errors.Is(sendErr.err, ErrMailAuth) {
-				break
+			if !errors.Is(sendErr.err, ErrMailAuth) {
+				continue
 			}
-			continue
+		default:
+			// The ledger cannot be written: the rest of the batch would
+			// fail the same way, so it waits.
+			s.logger.Error("cloak letter not recorded", "profile", p.ID, "broker", letter.Broker, "error", err)
+			rest := letters[i:]
+			if errors.As(err, &unrecorded) {
+				maybe, rest = append(maybe, letter.BrokerName), letters[i+1:]
+			}
+			for _, r := range rest {
+				failed = append(failed, r.BrokerName+"（账本写不进去，没有寄）")
+			}
 		}
-		done = append(done, letter.BrokerName)
+		break
 	}
-	result := fmt.Sprintf("已发出 %d 封：%s。", len(done), strings.Join(done, "、"))
+	var result string
+	if len(done) > 0 {
+		result = fmt.Sprintf("已发出 %d 封：%s。", len(done), strings.Join(done, "、"))
+	}
+	if len(maybe) > 0 {
+		result += fmt.Sprintf(" 可能已发出 %d 封：%s（邮件服务器收下了，但没能记进账本；账本里记作“可能已寄出”，不会再寄）。",
+			len(maybe), strings.Join(maybe, "、"))
+	}
 	if len(failed) > 0 {
 		result += fmt.Sprintf(" 没发出 %d 封：%s。", len(failed), strings.Join(failed, "；"))
 	}
-	if len(done) == 0 {
+	result = strings.TrimSpace(result)
+	if len(done) == 0 && len(maybe) == 0 {
 		return "", errors.New(result)
 	}
 	return result + " 回信会自动收进账本。", nil
+}
+
+// resendable allows a letter to a broker that already had one only when
+// that letter bounced and the broker's address on the list has changed
+// since: the same address would bounce again.
+func (s *Service) resendable(profile string, c *Case, b *Broker) error {
+	view := s.view(c, s.now())
+	if c.State != StateBlocked || c.Outcome != "bounced" || c.Appealed || b == nil {
+		return invalid("%s 已经发过（%s），不重发", view.BrokerName, view.Label)
+	}
+	s.mu.Lock()
+	events, err := s.ledger(profile).read()
+	s.mu.Unlock()
+	if err != nil {
+		return err
+	}
+	if last := sentLetter(events, c.MessageID); last != nil && strings.EqualFold(last.To, b.Email) && strings.EqualFold(last.CC, b.CC) {
+		return invalid("%s 的地址退信了，名单上还是同一个地址（%s），寄了也会退；名单换了地址才能重寄", b.Name, b.Email)
+	}
+	return nil
 }
 
 // sameSender refuses to send when the mailbox changed after the card showed
@@ -608,15 +564,26 @@ func sameSender(m *Mailbox, address, displayName string) error {
 	return nil
 }
 
-// sendError is a letter the mail server did not take: nothing was recorded.
+// sendError is a letter the mail server did not take: it did not go out,
+// and the ledger takes its sending back.
 type sendError struct{ err error }
 
 func (e sendError) Error() string { return e.err.Error() }
 func (e sendError) Unwrap() error { return e.err }
 
-// deliver sends one letter from m and records it in p's ledger with the due
-// date due gives; a sendError means the server refused it and nothing was
-// recorded. The caller holds sendMu and has throttled.
+// unrecordedError is a letter the mail server took whose acceptance could
+// not be recorded: the ledger keeps it as sending, which reads "可能已寄出".
+type unrecordedError struct{ err error }
+
+func (e unrecordedError) Error() string { return e.err.Error() }
+func (e unrecordedError) Unwrap() error { return e.err }
+
+// deliver sends one letter from m with the due date due gives. It records
+// the letter, its Message-ID and the message as evidence before the mail
+// server sees it, so a letter that went out is never unrecorded, not even
+// when anas-api stops in the middle; then it records the server's answer.
+// Any other error means nothing was sent. The caller holds sendMu and has
+// throttled.
 func (s *Service) deliver(ctx context.Context, a *action, p *Profile, m *Mailbox, letter Letter, due func(*Pack, time.Time) time.Time) error {
 	now := s.now().UTC()
 	letter.MessageID = newMessageID(letter.From)
@@ -624,17 +591,27 @@ func (s *Service) deliver(ctx context.Context, a *action, p *Profile, m *Mailbox
 	if err != nil {
 		return err
 	}
-	if err := s.transport.Send(ctx, m, letter.To, letter.CC, message); err != nil {
-		return sendError{err}
-	}
-	s.sent[a.account] = append(s.sent[a.account], now)
 	evidence, err := s.keepEvidence(p.ID, message, "eml", "letter")
 	if err != nil {
 		return err
 	}
-	_, _, err = s.record(p.ID, Event{Kind: EventLetterSent, By: a.account, Card: a.card.ID, Broker: letter.Broker, To: StateSubmitted,
-		Letter: &letter, Evidence: evidence, Due: due(s.packs.Pack(letter.Pack), now), At: now})
-	return err
+	sending, _, err := s.record(p.ID, Event{Kind: EventLetterSending, By: a.account, Card: a.card.ID, Broker: letter.Broker,
+		To: StateSubmitted, Letter: &letter, Evidence: evidence, Due: due(s.packs.Pack(letter.Pack), now), At: now})
+	if err != nil {
+		return err
+	}
+	if err := s.transport.Send(ctx, m, letter.To, letter.CC, message); err != nil {
+		if _, _, recordErr := s.record(p.ID, Event{Kind: EventLetterRefused, By: a.account, Card: a.card.ID, Broker: letter.Broker,
+			Undoes: sending.Seq, Note: err.Error()}); recordErr != nil {
+			s.logger.Error("cloak letter refusal not recorded", "profile", p.ID, "broker", letter.Broker, "error", recordErr)
+		}
+		return sendError{err}
+	}
+	s.sent[a.account] = append(s.sent[a.account], now)
+	if _, _, err := s.record(p.ID, Event{Kind: EventLetterAccepted, By: a.account, Card: a.card.ID, Broker: letter.Broker}); err != nil {
+		return unrecordedError{err}
+	}
+	return nil
 }
 
 func (s *Service) prepareSendAppeal(a *action, raw []byte) error {
@@ -730,6 +707,9 @@ func (s *Service) sendAppeal(ctx context.Context, a *action, p *Profile, letter 
 		return "", invalid("%s 的同意已经撤回", p.Name)
 	}
 	if err := s.deliver(ctx, a, p, m, letter, AppealDue); err != nil {
+		if errors.As(err, new(unrecordedError)) {
+			return fmt.Sprintf("给 %s 的上诉信可能已寄出：邮件服务器收下了，但没能记进账本；账本里记作“可能已寄出”，不会再寄。", letter.BrokerName), nil
+		}
 		return "", err
 	}
 	return fmt.Sprintf("已给 %s 寄出上诉信，回信会自动收进账本。", letter.BrokerName), nil

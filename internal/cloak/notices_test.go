@@ -54,7 +54,7 @@ func TestNoticesTellEachStepOnce(t *testing.T) {
 	// (TestBrokerTasksAreNotices); here they would only add to every list.
 	s.brokers = slices.DeleteFunc(s.brokers, func(b Broker) bool { return b.Channel != ChannelEmail })
 	saveSelf(t, s, "ben", "Ben Sample", "TX")
-	confirm(t, s, "ava", ToolSaveProfile, map[string]any{"who": "child", "name": "Cleo Sample", "state": "TX"}, nil)
+	fill(t, s, "ava", map[string]any{"who": "child", "name": "Cleo Sample", "state": "TX"}, nil)
 	cleo, err := s.profileFor("ava", "Cleo Sample")
 	if err != nil {
 		t.Fatal(err)

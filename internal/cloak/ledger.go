@@ -1,7 +1,6 @@
 package cloak
 
 import (
-	"bufio"
 	"bytes"
 	"encoding/json"
 	"errors"
@@ -59,9 +58,12 @@ var unbrokerTransitions = map[string][]string{
 
 // aNASTransitions are the edges A-NAS adds (docs/architecture/cloak.md): the
 // first phase has no scan, so a letter to a registered broker and a DROP
-// filing leave new directly, and a DROP started waits for the person.
+// filing leave new directly, and a DROP started waits for the person. A
+// bounced letter may still be answered from another address of the broker,
+// and goes again once the broker's address changes.
 var aNASTransitions = map[string][]string{
-	StateNew: {StateSubmitted, StateHumanTask},
+	StateNew:     {StateSubmitted, StateHumanTask},
+	StateBlocked: {StateSubmitted, StateVerificationPending, StateAwaitingProcessing, StateHumanTask},
 }
 
 // CanTransition reports whether a case may move from one state to another;
@@ -80,9 +82,15 @@ const (
 	EventConsent          = "consent"
 	EventConsentWithdrawn = "consent_withdrawn"
 	EventLetterSent       = "letter_sent"
-	EventReply            = "reply"
-	EventReview           = "review"
-	EventDrop             = "drop"
+	// A letter is recorded as sending before it goes to the mail server, and
+	// then as accepted, or as refused, which undoes it. A letter left sending
+	// may have gone out (docs/architecture/cloak.md#发信与收信).
+	EventLetterSending  = "letter_sending"
+	EventLetterAccepted = "letter_accepted"
+	EventLetterRefused  = "letter_refused"
+	EventReply          = "reply"
+	EventReview         = "review"
+	EventDrop           = "drop"
 )
 
 // Event is one line of a person's ledger. It is never changed once written.
@@ -102,6 +110,11 @@ type Event struct {
 	Letter   *Letter   `json:"letter,omitempty"`
 	Reply    *Reply    `json:"reply,omitempty"`
 	Due      time.Time `json:"due,omitzero"`
+	// Undoes is the sending a letter_refused takes back.
+	Undoes int `json:"undoes,omitempty"`
+	// Mailbox is the member's mailbox when they filed a broker's form
+	// (member_done): its answers are read there, as a letter's are.
+	Mailbox string `json:"mailbox,omitempty"`
 }
 
 // Evidence is a file kept with the ledger: a letter or a reply as sent or
@@ -130,7 +143,10 @@ type Case struct {
 	DropStage string `json:"drop_stage,omitempty"`
 	// Appealed is set once an appeal of the broker's refusal was sent.
 	Appealed bool `json:"appealed,omitempty"`
-	Events   int  `json:"events"`
+	// Unconfirmed is a letter recorded as sending whose acceptance by the
+	// mail server was never recorded: it may have gone out.
+	Unconfirmed bool `json:"unconfirmed,omitempty"`
+	Events      int  `json:"events"`
 }
 
 type snapshot struct {
@@ -151,13 +167,16 @@ func (c *Case) apply(e Event) {
 		c.Due = e.Due
 	}
 	switch e.Kind {
-	case EventLetterSent:
+	case EventLetterSent, EventLetterSending:
 		// A letter opens a new round: the request, or the appeal of its refusal.
 		c.SentAt, c.MessageID, c.From, c.Pack = e.At, e.Letter.MessageID, e.Letter.From, e.Letter.Pack
 		c.Outcome, c.Review = "", nil
+		c.Unconfirmed = e.Kind == EventLetterSending
 		if e.Letter.Kind == LetterAppeal {
 			c.Appealed = true
 		}
+	case EventLetterAccepted:
+		c.Unconfirmed = false
 	case EventReply:
 		if e.Reply != nil && e.Reply.NeedsReview {
 			c.Review = append(c.Review, e.Reply.ID)
@@ -171,6 +190,13 @@ func (c *Case) apply(e Event) {
 		}
 	case EventDrop:
 		c.DropStage = e.Note
+	case EventDone:
+		// A form the member filed is the request: its answers are read from
+		// then on in their mailbox, under a key of the form's own, as no
+		// message of ours can be cited.
+		if e.To == StateSubmitted && e.Mailbox != "" {
+			c.SentAt, c.MessageID, c.From = e.At, fmt.Sprintf("form-%d.cloak.invalid", e.Seq), e.Mailbox
+		}
 	}
 }
 
@@ -180,31 +206,99 @@ type ledgerFiles struct{ dir string }
 func (l ledgerFiles) events() string   { return filepath.Join(l.dir, "events.jsonl") }
 func (l ledgerFiles) snapshot() string { return filepath.Join(l.dir, "cases.json") }
 
-// read returns the events in order.
+// maxLine bounds one line of the ledger; a longer one counts as damaged.
+const maxLine = 1 << 20
+
+// damagedFile keeps, as they were, the lines of a ledger that did not read.
+func (l ledgerFiles) damagedFile() string { return filepath.Join(l.dir, "events.damaged.jsonl") }
+
+// damagedLine is one line moved out of the events.
+type damagedLine struct {
+	Found time.Time `json:"found"`
+	Line  int       `json:"line"`
+	Why   string    `json:"why"`
+	Text  string    `json:"text"`
+}
+
+// read returns the events in order. A line that does not read, such as one
+// torn by a write that failed, does not cost the others: it is moved, as it
+// was, to the damaged file, which Damaged counts for the member to see. The
+// caller holds the service's lock.
 func (l ledgerFiles) read() ([]Event, error) {
-	f, err := os.Open(l.events())
+	data, err := os.ReadFile(l.events())
 	if errors.Is(err, os.ErrNotExist) {
 		return nil, nil
 	}
 	if err != nil {
 		return nil, err
 	}
-	defer func() { _ = f.Close() }()
 	var events []Event
-	scanner := bufio.NewScanner(f)
-	scanner.Buffer(make([]byte, 64<<10), 4<<20)
-	for scanner.Scan() {
-		line := bytes.TrimSpace(scanner.Bytes())
+	var good bytes.Buffer
+	var damaged []damagedLine
+	lines := bytes.SplitAfter(data, []byte("\n"))
+	for i, raw := range lines {
+		line := bytes.TrimSpace(raw)
 		if len(line) == 0 {
 			continue
 		}
 		var e Event
-		if err := json.Unmarshal(line, &e); err != nil {
-			return nil, fmt.Errorf("ledger %s line %d: %w", l.events(), len(events)+1, err)
+		why := ""
+		switch err := json.Unmarshal(line, &e); {
+		case len(line) > maxLine:
+			why = fmt.Sprintf("超过 %d 字节", maxLine)
+		case err != nil && i == len(lines)-1 && !bytes.HasSuffix(raw, []byte("\n")):
+			why = "写了一半（最后一行没有写完）：" + err.Error()
+		case err != nil:
+			why = err.Error()
+		}
+		if why != "" {
+			damaged = append(damaged, damagedLine{Line: i + 1, Why: why, Text: string(line)})
+			continue
 		}
 		events = append(events, e)
+		good.Write(line)
+		good.WriteByte('\n')
 	}
-	return events, scanner.Err()
+	if len(damaged) > 0 {
+		if err := l.setAside(damaged, good.Bytes()); err != nil {
+			return nil, err
+		}
+	}
+	return events, nil
+}
+
+// setAside appends damaged lines to the damaged file, then leaves only the
+// good lines in the events.
+func (l ledgerFiles) setAside(damaged []damagedLine, good []byte) error {
+	f, err := os.OpenFile(l.damagedFile(), os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o600)
+	if err != nil {
+		return err
+	}
+	now := time.Now().UTC()
+	for _, d := range damaged {
+		d.Found = now
+		line, err := json.Marshal(d)
+		if err == nil {
+			_, err = f.Write(append(line, '\n'))
+		}
+		if err != nil {
+			_ = f.Close()
+			return err
+		}
+	}
+	if err := errors.Join(f.Sync(), f.Close()); err != nil {
+		return err
+	}
+	return atomicfile.Write(l.events(), good, 0o600)
+}
+
+// Damaged counts the lines of the ledger that were set aside.
+func (l ledgerFiles) Damaged() int {
+	data, err := os.ReadFile(l.damagedFile())
+	if err != nil {
+		return 0
+	}
+	return bytes.Count(data, []byte("\n"))
 }
 
 // cases returns the snapshot, rebuilt from the events when it is missing or
@@ -228,9 +322,17 @@ func (l ledgerFiles) cases() (snapshot, error) {
 
 func fold(events []Event) snapshot {
 	snap := snapshot{Cases: map[string]*Case{}}
+	// A letter the mail server refused never went out: its round is folded
+	// as if it had not been opened.
+	undone := map[int]bool{}
+	for _, e := range events {
+		if e.Kind == EventLetterRefused {
+			undone[e.Undoes] = true
+		}
+	}
 	for _, e := range events {
 		snap.Seq = e.Seq
-		if e.Broker == "" {
+		if e.Broker == "" || undone[e.Seq] || e.Kind == EventLetterRefused {
 			continue
 		}
 		c := snap.Cases[e.Broker]
@@ -264,6 +366,9 @@ func (l ledgerFiles) append(e Event) (Event, *Case, error) {
 	if err != nil {
 		return Event{}, nil, err
 	}
+	if e.Kind == EventLetterRefused {
+		return l.appendRefused(e, snap)
+	}
 	var c *Case
 	if e.Broker != "" {
 		c = snap.Cases[e.Broker]
@@ -278,25 +383,7 @@ func (l ledgerFiles) append(e Event) (Event, *Case, error) {
 		}
 	}
 	e.Seq = snap.Seq + 1
-	line, err := json.Marshal(e)
-	if err != nil {
-		return Event{}, nil, err
-	}
-	if err := os.MkdirAll(l.dir, 0o700); err != nil {
-		return Event{}, nil, err
-	}
-	f, err := os.OpenFile(l.events(), os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o600)
-	if err != nil {
-		return Event{}, nil, err
-	}
-	_, err = f.Write(append(line, '\n'))
-	if err == nil {
-		err = f.Sync()
-	}
-	if closeErr := f.Close(); err == nil {
-		err = closeErr
-	}
-	if err != nil {
+	if err := l.writeLine(e); err != nil {
 		return Event{}, nil, err
 	}
 	snap.Seq = e.Seq
@@ -305,4 +392,55 @@ func (l ledgerFiles) append(e Event) (Event, *Case, error) {
 		snap.Cases[e.Broker] = c
 	}
 	return e, c, l.writeSnapshot(snap)
+}
+
+// appendRefused writes a letter_refused and folds the cases again without
+// the sending it undoes.
+func (l ledgerFiles) appendRefused(e Event, snap snapshot) (Event, *Case, error) {
+	e.Seq = snap.Seq + 1
+	if err := l.writeLine(e); err != nil {
+		return Event{}, nil, err
+	}
+	events, err := l.read()
+	if err != nil {
+		return Event{}, nil, err
+	}
+	snap = fold(events)
+	return e, snap.Cases[e.Broker], l.writeSnapshot(snap)
+}
+
+// writeEvent writes a line to the events file; tests make it fail.
+var writeEvent = func(f *os.File, line []byte) (int, error) { return f.Write(line) }
+
+// writeLine appends e to the events, synced. A write that fails, as on a
+// full disk, is cut back off, so that no half line is left for the next one
+// to run into.
+func (l ledgerFiles) writeLine(e Event) error {
+	line, err := json.Marshal(e)
+	if err != nil {
+		return err
+	}
+	if err := os.MkdirAll(l.dir, 0o700); err != nil {
+		return err
+	}
+	f, err := os.OpenFile(l.events(), os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o600)
+	if err != nil {
+		return err
+	}
+	info, err := f.Stat()
+	if err != nil {
+		_ = f.Close()
+		return err
+	}
+	_, err = writeEvent(f, append(line, '\n'))
+	if err == nil {
+		err = f.Sync()
+	}
+	if err != nil {
+		err = errors.Join(err, f.Truncate(info.Size()))
+	}
+	if closeErr := f.Close(); err == nil {
+		err = closeErr
+	}
+	return err
 }

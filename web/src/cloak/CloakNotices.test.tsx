@@ -51,6 +51,18 @@ describe("summarize", () => {
     };
     expect(summarize([task])).toEqual(["Epsilon Data Management, LLC 不收邮件，要你去它的网页提交删除请求"]);
   });
+
+  it("says a letter may have gone and a mailbox that cannot be read", () => {
+    expect(
+      summarize([
+        { key: "unconfirmed-1", kind: "unconfirmed", mine: true, brokerName: "TruthFinder, LLC" },
+        { key: "mailbox_unreadable-1", kind: "mailbox_unreadable", mine: true },
+      ]),
+    ).toEqual([
+      "给 TruthFinder, LLC 的信可能已寄出，去你邮箱的“已发送”里看一眼",
+      "读不了你的发信邮箱，经纪商的回信收不进来",
+    ]);
+  });
 });
 
 describe("CloakNotices", () => {

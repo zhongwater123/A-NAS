@@ -460,11 +460,16 @@ def apply(tool: str, args: dict, attachment: bytes = b"") -> str:
 
 
 CLOAK_NOTE = ("隐形斗篷：替家里人向美国的数据经纪商（查人网站等）行使删除权。只用法定通道：加州居民走州政府的 DROP，"
-              "本人在自己的浏览器里提交；其他州由本人的邮箱寄删除信。资料只存在这台 NAS 上，你不能上网，信由 NAS 发、回信由 NAS 收。")
+              "本人在自己的浏览器里提交；其他州由本人的邮箱寄删除信。档案存在这台 NAS 上，由本人在 A-NAS 网页的"
+              "“设置 → 隐形斗篷”里填（孩子的由监护人填），你建不了也改不了。对话里的话会发到云端的模型："
+              "不要在对话里问或记下住址、电话、邮箱、曾用名，用户说了也不要复述，请他到设置页去填。"
+              "用户自己办的事（点过经纪商的确认链接、在它的网页提交了、补过材料、决定不办）由他在设置页那一行点“我办完了”记下，"
+              "你没有记这件事的工具，不要说已经记下。"
+              "你不能上网，信由 NAS 发、回信由 NAS 收。")
 
 
 @server.tool(annotations=READ_ONLY, description=(
-    CLOAK_NOTE + "看斗篷现在的情况：你自己和你代管的孩子的档案、走哪条法定通道、每家经纪商到了哪一步（已发出、等回信、"
+    CLOAK_NOTE + "看斗篷现在的情况：你自己和你代管的孩子的档案（只有编号、姓名、州、是否未成年；还没有就请用户去设置页填）、走哪条法定通道、每家经纪商到了哪一步（已发出、等回信、"
     "已删、要补材料、退信、过期没回……）、待复核的回信摘要。profile：档案编号或姓名，不填看全部。"))
 def cloak_status(profile: str = "") -> str:
     return cloak("status", written(profile=profile))
@@ -487,19 +492,6 @@ def cloak_guide(topic: str = "", state: str = "") -> str:
     CLOAK_NOTE + "能寄删除信的经纪商名单（id、名称、收信地址），取自加州数据经纪商登记册，附出处和取数日期。"))
 def cloak_brokers() -> str:
     return cloak("brokers", {})
-
-
-@server.tool(description=(
-    CLOAK_NOTE + "建立或更新一份档案，并记下本人的同意。用户会在卡片上看到全部资料和同意的原文，确认后才保存。"
-    "成年人只能建自己的档案（who=self，在本人的账号里）；未成年的孩子由父母或监护人建（who=child）。"
-    "name：现在的姓名；state：现在住的州（两个字母）；former_names：用过的名字；addresses：住过的地址，每项 "
-    "{line, city, state, zip, from, to}（from/to 写成 2019 或 2019-06）；phones；emails；"
-    "profile：更新已有档案时填它的编号。不要编造资料，只写用户告诉你的。"))
-def cloak_save_profile(name: str, state: str, who: str = "", profile: str = "", former_names: list[str] | None = None,
-                       addresses: list[dict] | None = None, phones: list[str] | None = None,
-                       emails: list[str] | None = None) -> str:
-    return apply("cloak_save_profile", written(name=name, state=state, who=who, profile=profile, former_names=former_names,
-                                               addresses=addresses, phones=phones, emails=emails))
 
 
 @server.tool(description=(

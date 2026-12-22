@@ -9,15 +9,51 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/zhongwater123/A-NAS/internal/atomicfile"
 )
 
 // inFlight are the states in which a letter may still get a reply.
 var inFlight = []string{StateSubmitted, StateVerificationPending, StateAwaitingProcessing, StateHumanTask, StateBlocked}
+
+// settled reports whether a case has its last word: the broker deleted the
+// data or had none, or turned down the appeal too. Its inbox is no longer
+// read for it.
+func settled(c *Case) bool {
+	return c.Outcome == "deleted" || c.Outcome == "no_data" || (c.Outcome == "rejected" && c.Appealed)
+}
+
+// privacyWords are what a broker's answer to a privacy request talks about.
+// A message that cites none of our letters is taken only when it says one
+// of these and its kind is known (looksLikeAnAnswer).
+var privacyWords = regexp.MustCompile(`(?i)privacy (request|rights|inquiry)|personal (information|data)|(deletion|removal|delete|opt[- ]?out|do not sell|data subject|consumer)( your)? (request|rights)|your request|\b(ccpa|cpra)\b`)
+
+// looksLikeAnAnswer reports whether a message that cites none of our
+// letters reads like an answer to a privacy request: a newsletter or a bill
+// from a broker the member is a customer of does not.
+func looksLikeAnAnswer(p parsedReply, kind string) bool {
+	return kind != ReplyUnknown && privacyWords.MatchString(p.subject+"\n"+authored(p.text))
+}
+
+// maxHeaderText bounds a header kept in the ledger: a sender's subject of
+// any length must not make a line the ledger cannot read.
+const maxHeaderText = 300
+
+func clip(s string) string {
+	if utf8.RuneCountInString(s) <= maxHeaderText {
+		return s
+	}
+	return string([]rune(s)[:maxHeaderText]) + "…"
+}
+
+// skew is how far a message's Date may be before the letter it answers,
+// for clocks that disagree.
+const skew = time.Minute
 
 // letterCase is a case whose letter went out from one mailbox.
 type letterCase struct {
@@ -60,6 +96,9 @@ func (s *Service) PollAccount(ctx context.Context, account string) error {
 		return err
 	}
 	byID := map[string]letterCase{}
+	// closed are the letters of settled cases: a message citing one is left
+	// alone, not taken for another letter to the same broker.
+	closed := map[string]bool{}
 	var out []letterCase
 	since := time.Time{}
 	for _, p := range profiles {
@@ -69,6 +108,10 @@ func (s *Service) PollAccount(ctx context.Context, account string) error {
 		}
 		for _, c := range cases {
 			if c.MessageID == "" || !strings.EqualFold(c.From, m.Address) || !slices.Contains(inFlight, c.State) {
+				continue
+			}
+			if settled(c) {
+				closed[c.MessageID] = true
 				continue
 			}
 			lc := letterCase{profile: p, c: c}
@@ -87,10 +130,9 @@ func (s *Service) PollAccount(ctx context.Context, account string) error {
 		sent[id] = true
 	}
 	statePath := s.inboxStatePath(account)
-	var state inboxState
-	if data, err := os.ReadFile(statePath); err == nil {
-		_ = json.Unmarshal(data, &state)
-	}
+	s.mu.Lock()
+	state := s.readState(account)
+	s.mu.Unlock()
 	fromBroker := func(domain string) []letterCase {
 		var match []letterCase
 		for _, lc := range out {
@@ -107,6 +149,9 @@ func (s *Service) PollAccount(ctx context.Context, account string) error {
 			ids, _ := h.MsgIDList(key)
 			p.refs = append(p.refs, ids...)
 		}
+		if slices.ContainsFunc(p.refs, func(id string) bool { return closed[id] }) {
+			return false
+		}
 		if slices.ContainsFunc(p.refs, func(id string) bool { return sent[id] }) {
 			return true
 		}
@@ -120,12 +165,24 @@ func (s *Service) PollAccount(ctx context.Context, account string) error {
 	}
 	var visitErr error
 	visit := func(f fetched) bool {
-		if visitErr = s.takeReply(m, f, sent, byID, fromBroker); visitErr != nil {
+		if visitErr = s.takeReply(m, f, sent, closed, byID, fromBroker); visitErr != nil {
 			return false
 		}
 		return true
 	}
 	next, err := s.transport.Read(ctx, m, state, since.AddDate(0, 0, -1), s.replyLimit, wanted, visit)
+	switch {
+	case err == nil:
+		next.Failures, next.FailedSince, next.Problem = 0, time.Time{}, ""
+	case ctx.Err() == nil:
+		// The mailbox could not be read: the member is told once it is not
+		// a passing failure, so that replies are not missed unnoticed.
+		next.Failures++
+		if next.FailedSince.IsZero() {
+			next.FailedSince = s.now().UTC()
+		}
+		next.Problem = clip(checkResult(err, m.IMAPHost, m.IMAPPort).Problem)
+	}
 	if data, marshalErr := json.Marshal(next); marshalErr == nil {
 		s.mu.Lock()
 		if mkErr := os.MkdirAll(filepath.Dir(statePath), 0o700); mkErr == nil {
@@ -137,8 +194,12 @@ func (s *Service) PollAccount(ctx context.Context, account string) error {
 }
 
 // takeReply records one message that may answer a letter. A message that
-// belongs to no letter is left alone.
-func (s *Service) takeReply(m *Mailbox, f fetched, sent map[string]bool, byID map[string]letterCase, fromBroker func(string) []letterCase) error {
+// belongs to no letter is left alone: it is not kept, not even as evidence.
+// One that cites a letter of ours belongs to it; one that cites none
+// belongs to the latest letter to the broker it comes from only when it
+// was written after that letter and reads like an answer to it.
+func (s *Service) takeReply(m *Mailbox, f fetched, sent, closed map[string]bool, byID map[string]letterCase,
+	fromBroker func(string) []letterCase) error {
 	raw := f.Raw
 	var p parsedReply
 	if raw == nil {
@@ -149,8 +210,12 @@ func (s *Service) takeReply(m *Mailbox, f fetched, sent map[string]bool, byID ma
 			return nil
 		}
 	}
+	cited := append(slices.Clone(p.refs), quotedIDs(p.text+"\n"+p.quoted, sent)...)
+	if slices.ContainsFunc(append(cited, quotedIDs(p.text+"\n"+p.quoted, closed)...), func(id string) bool { return closed[id] }) {
+		return nil
+	}
 	var lc *letterCase
-	for _, ref := range append(slices.Clone(p.refs), quotedIDs(p.text+"\n"+p.quoted, sent)...) {
+	for _, ref := range cited {
 		if found, ok := byID[ref]; ok {
 			lc = &found
 			break
@@ -158,7 +223,11 @@ func (s *Service) takeReply(m *Mailbox, f fetched, sent map[string]bool, byID ma
 	}
 	ambiguous := false
 	if lc == nil {
-		match := fromBroker(p.fromDomain)
+		date, err := p.header.Date()
+		if err != nil || !looksLikeAnAnswer(p, classify(p)) {
+			return nil
+		}
+		match := slices.DeleteFunc(fromBroker(p.fromDomain), func(lc letterCase) bool { return date.Before(lc.c.SentAt.Add(-skew)) })
 		if len(match) == 0 {
 			return nil
 		}
@@ -183,7 +252,7 @@ func (s *Service) takeReply(m *Mailbox, f fetched, sent map[string]bool, byID ma
 	if err == nil && slices.ContainsFunc(events, func(e Event) bool { return e.Evidence != nil && e.Evidence.SHA256 == evidence.SHA256 }) {
 		return nil
 	}
-	reply := &Reply{ID: "r-" + evidence.SHA256[:10], MessageID: p.messageID, From: p.from, Subject: p.subject, Kind: kind,
+	reply := &Reply{ID: "r-" + evidence.SHA256[:10], MessageID: clip(p.messageID), From: clip(p.from), Subject: clip(p.subject), Kind: kind,
 		Verified: verified, Why: why, Snippet: snippet(p.text)}
 	if date, err := p.header.Date(); err == nil {
 		reply.Date = date.UTC().Format(time.RFC3339)
@@ -268,7 +337,7 @@ func (s *Service) recordUnkept(lc *letterCase, p parsedReply, why string) error 
 	if err == nil && slices.ContainsFunc(events, func(e Event) bool { return e.Reply != nil && e.Reply.ID == id }) {
 		return nil
 	}
-	reply := &Reply{ID: id, MessageID: p.messageID, From: p.from, Subject: p.subject, Kind: ReplyUnknown, Why: why,
+	reply := &Reply{ID: id, MessageID: clip(p.messageID), From: clip(p.from), Subject: clip(p.subject), Kind: ReplyUnknown, Why: why,
 		Snippet: snippet(p.text), NeedsReview: true}
 	if date, err := p.header.Date(); err == nil {
 		reply.Date = date.UTC().Format(time.RFC3339)

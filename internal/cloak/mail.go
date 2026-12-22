@@ -42,8 +42,8 @@ type Mailbox struct {
 	IMAPHost     string `json:"imap_host"`
 	IMAPPort     int    `json:"imap_port"`
 	// TrustedAuthServID is the authserv-id the member's provider writes in
-	// Authentication-Results (mx.google.com for Gmail); empty trusts the
-	// topmost header whoever wrote it.
+	// Authentication-Results (mx.google.com for Gmail). Empty believes no
+	// pass: a reply then counts only when it cites the letter.
 	TrustedAuthServID string    `json:"trusted_authserv_id,omitempty"`
 	Updated           time.Time `json:"updated"`
 }
@@ -104,14 +104,27 @@ func (s *Service) mailboxPath(account string) string {
 	return filepath.Join(s.dir, "mailboxes", account+".json")
 }
 
+// sameAccount reports whether m logs in where old does: the same address,
+// user name and servers.
+func sameAccount(old, m *Mailbox) bool {
+	return strings.EqualFold(old.Address, m.Address) && old.Username == m.Username &&
+		strings.EqualFold(old.SMTPHost, m.SMTPHost) && old.SMTPPort == m.SMTPPort && old.SMTPSecurity == m.SMTPSecurity &&
+		strings.EqualFold(old.IMAPHost, m.IMAPHost) && old.IMAPPort == m.IMAPPort
+}
+
 // SetMailbox keeps a member's mail account.
 func (s *Service) SetMailbox(account string, m Mailbox) (MailboxView, error) {
 	if !accountPattern.MatchString(account) {
 		return MailboxView{}, ErrNotFound
 	}
 	if m.Password == "" {
-		// Changing the other settings does not ask for the password again.
+		// Changing the name the brokers see or the verification server
+		// does not ask for the password again. A password is never sent to
+		// another server or account than the one it was given for.
 		if old, err := s.mailbox(account); err == nil {
+			if !sameAccount(old, &m) {
+				return MailboxView{}, invalid("换了邮箱地址、用户名或服务器，要重新填应用专用密码：旧密码不会发给新的服务器")
+			}
 			m.Password = old.Password
 		}
 	}
@@ -138,6 +151,13 @@ func (s *Service) SetMailbox(account string, m Mailbox) (MailboxView, error) {
 	// it here tells the member again if the mailbox goes away later.
 	if err := s.forgetNotice(account, noticeKey(TodoItem{Kind: TodoMailbox})); err != nil {
 		s.logger.Warn("cloak: forget the mailbox notice", "account", account, "error", err)
+	}
+	// A new password or server may well read again: the next read says.
+	if state := s.readState(account); state.Failures > 0 {
+		state.Failures, state.FailedSince, state.Problem = 0, time.Time{}, ""
+		if data, err := json.Marshal(state); err == nil {
+			_ = atomicfile.Write(s.inboxStatePath(account), data, 0o600)
+		}
 	}
 	return m.view(), nil
 }
@@ -523,6 +543,23 @@ type fetched struct {
 type inboxState struct {
 	UIDValidity uint32 `json:"uid_validity"`
 	LastUID     uint32 `json:"last_uid"`
+	// Failures counts the reads in a row that could not log in or read the
+	// inbox, since FailedSince; Problem says why in the member's words.
+	Failures    int       `json:"failures,omitempty"`
+	FailedSince time.Time `json:"failed_since,omitzero"`
+	Problem     string    `json:"problem,omitempty"`
+}
+
+// readFailures is how many failed reads in a row, ten minutes apart, tell
+// the member: one may be the network, two are the mailbox.
+const readFailures = 2
+
+func (s *Service) readState(account string) inboxState {
+	var state inboxState
+	if data, err := os.ReadFile(s.inboxStatePath(account)); err == nil {
+		_ = json.Unmarshal(data, &state)
+	}
+	return state
 }
 
 func (s *Service) inboxStatePath(account string) string {

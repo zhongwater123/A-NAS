@@ -138,5 +138,9 @@ function sentence(kind: CloakNotice["kind"], broker: string): string {
       return `有 ${broker} 的回信要你判断真假`;
     case "broker_task":
       return `${broker} 不收邮件，要你去它的网页提交删除请求`;
+    case "unconfirmed":
+      return `给 ${broker} 的信可能已寄出，去你邮箱的“已发送”里看一眼`;
+    case "mailbox_unreadable":
+      return "读不了你的发信邮箱，经纪商的回信收不进来";
   }
 }

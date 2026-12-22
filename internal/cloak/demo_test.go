@@ -27,17 +27,16 @@ func TestFamilyDemo(t *testing.T) {
 	s, clock := newTestService(t, fake.transport())
 
 	// 1. Profiles: each adult in their own account, Cleo by her mother.
-	confirm(t, s, "ava", ToolSaveProfile, map[string]any{
+	fill(t, s, "ava", map[string]any{
 		"who": "self", "name": "Ava Sample", "former_names": []string{"Ava Testerson"}, "state": "CA",
 		"addresses": []map[string]any{{"line": "100 Example St", "city": "Sampleville", "state": "CA", "zip": "90000", "from": "2019"}},
 		"phones":    []string{"+1 555 0100"}, "emails": []string{"ava@mail.test"},
 	}, nil)
-	_, result := confirm(t, s, "ava", ToolSaveProfile, map[string]any{
+	fill(t, s, "ava", map[string]any{
 		"who": "child", "name": "Cleo Sample", "state": "NY",
 		"addresses": []map[string]any{{"line": "5 Placeholder Rd", "city": "Exampleton", "state": "NY", "zip": "10000"}},
 	}, nil)
-	t.Log("Cleo:", result)
-	confirm(t, s, "ben", ToolSaveProfile, map[string]any{
+	fill(t, s, "ben", map[string]any{
 		"who": "self", "name": "Ben Sample", "state": "TX",
 		"addresses": []map[string]any{{"line": "200 Sample Ave", "city": "Testville", "state": "TX", "zip": "70000"}},
 		"phones":    []string{"+1 555 0101"},
@@ -151,7 +150,7 @@ func TestFamilyDemo(t *testing.T) {
 	// For Cleo: Intelius wants its link clicked; PeopleFinders acknowledges.
 	fake.deliver(t, "ava@mail.test", rawMail(append([]string{ar("dkim=pass header.d=intelius.com; spf=pass smtp.mailfrom=intelius.com")},
 		common("privacy@intelius.com", "ava@mail.test", "Action required", 6)...),
-		"Please click the link below to verify your email address: https://intelius.example/verify/123"), now)
+		"Please click the link below to verify your email address and complete your opt-out request: https://intelius.example/verify/123"), now)
 	fake.deliver(t, "ava@mail.test", rawMail(append(common("privacy@truepeoplesearch.com", "ava@mail.test", "Re: Request to delete personal information", 7),
 		header("References", "<"+letterID(cleo.ID, "truepeoplesearch")+">")),
 		"We have received your request. Your ticket number is 48213."), now)

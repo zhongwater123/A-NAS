@@ -2,7 +2,6 @@ package httpapi_test
 
 import (
 	"bytes"
-	"context"
 	"encoding/json"
 	"io"
 	"log/slog"
@@ -82,15 +81,32 @@ func TestCloakMailboxIsTheMembersOwn(t *testing.T) {
 		t.Fatalf("check = %s", checked.Body.String())
 	}
 
-	profile := json.RawMessage(`{"name":"Owner Sample","state":"TX","phones":["+1 512 555 0100"],"addresses":[{"city":"Austin","state":"TX"}]}`)
-	card, err := service.Prepare(context.Background(), "owner", "cloak_save_profile", profile)
-	if err != nil {
-		t.Fatal(err)
+	// The member fills in their profile here, reads the consent for it and
+	// ticks it; a consent for other details is not theirs.
+	profile := `{"who":"self","name":"Owner Sample","state":"TX","phones":["+1 512 555 0100",""],"addresses":[{"city":"Austin","state":"TX"}]`
+	consentBody := client.do(http.MethodPost, cloakapi.ProfileConsentPath, profile+"}", nil, http.StatusOK)
+	var consent struct{ Text string }
+	if err := json.Unmarshal(consentBody.Body.Bytes(), &consent); err != nil || !strings.Contains(consent.Text, "Texas") {
+		t.Fatalf("consent = %s", consentBody.Body.String())
 	}
-	if _, err := service.Decide("owner", card.ID, cloak.Approve); err != nil {
-		t.Fatal(err)
+	quoted, _ := json.Marshal(consent.Text)
+	client.do(http.MethodPut, cloakapi.ProfilePath, profile+`,"consent":"I agree"}`, nil, http.StatusUnprocessableEntity)
+	client.do(http.MethodPut, cloakapi.ProfilePath, strings.Replace(profile, `"TX","phones"`, `"NY","phones"`, 1)+`,"consent":`+string(quoted)+`}`, nil, http.StatusUnprocessableEntity)
+	saved := client.do(http.MethodPut, cloakapi.ProfilePath, profile+`,"consent":`+string(quoted)+`}`, nil, http.StatusOK)
+	var edit struct {
+		ID     string
+		Phones []string
 	}
-	service.Apply(context.Background(), "owner", "cloak_save_profile", profile, nil)
+	if err := json.Unmarshal(saved.Body.Bytes(), &edit); err != nil || len(edit.Phones) != 1 {
+		t.Fatalf("saved = %s", saved.Body.String())
+	}
+	if got := client.do(http.MethodGet, strings.Replace(cloakapi.ProfileItemPath, "{profileID}", edit.ID, 1), "", nil, http.StatusOK).Body.String(); !strings.Contains(got, "Austin") {
+		t.Fatalf("the member's own profile to edit = %s", got)
+	}
+	client.do(http.MethodGet, strings.Replace(cloakapi.ProfileItemPath, "{profileID}", "p-00000000", 1), "", nil, http.StatusNotFound)
+	if events, err := service.Events("owner", edit.ID); err != nil || len(events) != 2 || events[1].Note != consent.Text {
+		t.Fatalf("ledger = %+v, %v", events, err)
+	}
 	status := client.do(http.MethodGet, cloakapi.StatusPath, "", nil, http.StatusOK).Body.String()
 	if !strings.Contains(status, `"name":"Owner Sample"`) || !strings.Contains(status, `"stateName":"Texas"`) || !strings.Contains(status, `"unsentBrokers":7`) {
 		t.Fatalf("status = %s", status)
@@ -102,6 +118,16 @@ func TestCloakMailboxIsTheMembersOwn(t *testing.T) {
 	}
 	if strings.Contains(status, "555") || strings.Contains(status, "Austin") {
 		t.Fatalf("the status page carries the profile's details: %s", status)
+	}
+	// The member says they filed Epsilon's form: it leaves what waits.
+	done := strings.Replace(cloakapi.DonePath, "{profileID}", edit.ID, 1)
+	client.do(http.MethodPost, done, `{"broker":"epsilon","what":"not_doing"}`, nil, http.StatusUnprocessableEntity)
+	client.do(http.MethodPost, strings.Replace(cloakapi.DonePath, "{profileID}", "p-00000000", 1), `{"broker":"epsilon","what":"submitted_form"}`, nil, http.StatusNotFound)
+	if got := client.do(http.MethodPost, done, `{"broker":"epsilon","what":"submitted_form"}`, nil, http.StatusOK).Body.String(); !strings.Contains(got, `"outcome":"form_submitted"`) {
+		t.Fatalf("marked done = %s", got)
+	}
+	if status := client.do(http.MethodGet, cloakapi.StatusPath, "", nil, http.StatusOK).Body.String(); strings.Count(status, `"url":"https://legal.epsilon.com/dsr/"`) != 0 {
+		t.Fatalf("a filed form still waits: %s", status)
 	}
 
 	client.do(http.MethodPut, cloakapi.MailboxPath, strings.Replace(fields, `"owner@mail.test","displayName"`, `"not an address","displayName"`, 1), nil, http.StatusUnprocessableEntity)
