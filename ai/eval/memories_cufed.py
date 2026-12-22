@@ -168,7 +168,7 @@ def read_scores(paths):
             for row in csv.DictReader(file):
                 values = scores.setdefault(row.pop("key"), {})
                 # An empty cell is no score: it must not wipe one an earlier file gave
-                # (Charm writes every head's column, empty for the heads not run).
+                # (a column can be there for a head that was not run).
                 values.update({c: float(v) for c, v in row.items() if v is not None and v.strip()})
     return scores
 

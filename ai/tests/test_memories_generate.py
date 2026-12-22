@@ -80,6 +80,8 @@ class GenerateTest(unittest.TestCase):
                 {"user": "u1", "key": "event:3", "input_id": "id3", "captioned": rejected},
                 {"user": "u1", "key": "event:1", "input_id": "id1", "captioned": no_caption},
                 {"user": "u1", "key": "event:9", "input_id": "id9", "captioned": ok}]
+        unchecked = {"user": "u1", "key": "event:2", "input_id": "id2", "captioned": {**ok, "look_failed": ["p1"]}}
+        self.assertEqual(gen.finished(ids, [unchecked]), [])
         kept = gen.finished(ids, rows)
         self.assertEqual([r["key"] for r in kept], ["event:2", "event:3"])  # a real fall-back stays; event:9 is not sampled
         self.assertEqual([r["key"] for r in gen.in_order(stories, [*kept, {"user": "u1", "key": "event:1"}])],
@@ -217,12 +219,14 @@ class GenerateTest(unittest.TestCase):
         directory = tempfile.mkdtemp()
         captions = gen.Captions(os.path.join(directory, "c.json"), FakeClient([]))
         captions.cache = {"camroll:u1/1": {"caption": None, "seconds": 5.0},
-                          "camroll:u1/2": {"caption": "旧描述", "seconds": 1.0}}
+                          "camroll:u1/2": {"caption": "旧描述", "seconds": 1.0},
+                          "camroll:u1/3": {"caption": "", "seconds": 1.0}}
         old = gen.thumbnail
         gen.thumbnail = lambda _key: b"jpeg"
         try:
             self.assertEqual(captions.get("camroll:u1/1"), "两个人在湖边散步")
             self.assertEqual(captions.get("camroll:u1/2"), "旧描述")
+            self.assertEqual(captions.get("camroll:u1/3"), "两个人在湖边散步")
         finally:
             gen.thumbnail = old
 

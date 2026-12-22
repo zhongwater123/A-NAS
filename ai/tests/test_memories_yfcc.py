@@ -7,6 +7,7 @@ import sqlite3
 import struct
 import tempfile
 import unittest
+from unittest import mock
 
 try:
     import numpy  # noqa: F401
@@ -158,6 +159,37 @@ class YfccTest(unittest.TestCase):
         self.assertEqual(yfcc.varint(bytes([0x7F]), 0), (127, 1))
         self.assertEqual(yfcc.varint(bytes([0x81, 0x00]), 0), (128, 2))
         self.assertEqual(yfcc.varint(bytes([0xFF] * 8 + [0x01]), 0)[1], 9)
+
+
+class HttpRangeTest(unittest.TestCase):
+    """http_range on a stand-in for urlopen (no network)."""
+
+    def read(self, *answers, retries=4):
+        """(what read(100, 10) returns, the byte counts asked of each response)."""
+        asked, left = [], list(answers)
+
+        def urlopen(_request, timeout):  # noqa: ARG001  urlopen's signature
+            status, body = left.pop(0)
+            response = mock.MagicMock(status=status)
+            response.__enter__.return_value = response
+            response.read.side_effect = lambda n: asked.append(n) or body[:n]
+            return response
+
+        with mock.patch.object(yfcc.urllib.request, "urlopen", urlopen), mock.patch.object(yfcc.time, "sleep"):
+            return yfcc.http_range("https://example.invalid/db", retries=retries)(100, 10), asked
+
+    def test_a_part_of_the_right_length_is_returned(self):
+        self.assertEqual(self.read((206, b"0123456789")), (b"0123456789", [11]))
+
+    def test_a_server_that_sends_the_whole_file_is_refused_unread(self):
+        with self.assertRaisesRegex(ValueError, "HTTP 200"):
+            self.read((200, b"x" * 1000))
+
+    def test_a_cut_part_is_asked_for_again_and_never_returned(self):
+        self.assertEqual(self.read((206, b"0123"), (206, b"0123456789"))[0], b"0123456789")
+        for body in (b"0123", b"x" * 1000):
+            with self.assertRaises(ConnectionError):
+                self.read((206, body), (206, body), retries=2)
 
 
 if __name__ == "__main__":
