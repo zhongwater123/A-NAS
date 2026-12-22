@@ -357,7 +357,12 @@ func (e *Executor) SetAssistantKey(ctx context.Context, key string) (assistantke
 		state.Check = check
 		return state, err
 	}
+	// The key is kept: the key before goes, on disk before anything else, since a second name
+	// that a power cut brought back would put the key before over this one as the Host Agent
+	// starts (RecoverAssistantKey).
 	if err := os.Remove(backup); err != nil && !errors.Is(err, os.ErrNotExist) {
+		failures = append(failures, fmt.Errorf("delete the assistant's key before: %w", err))
+	} else if err := syncDir(filepath.Dir(path)); err != nil {
 		failures = append(failures, fmt.Errorf("delete the assistant's key before: %w", err))
 	}
 	for _, command := range [][]string{{"start", "--no-block", assistantWakerUnit}, {"start", "--no-block", assistantPlannerUnit}} {
@@ -381,6 +386,9 @@ func (e *Executor) SetAssistantKey(ctx context.Context, key string) (assistantke
 // assistantKeyBefore names, after the key's file, the key saved before while a new one is
 // asked about (SetAssistantKey).
 const assistantKeyBefore = ".before"
+
+// syncDir makes what a directory holds survive a power cut; tests watch it.
+var syncDir = atomicfile.SyncDir
 
 // RecoverAssistantKey finishes a save of the key that the Host Agent's exit cut short (a
 // crash, an update restarting it, a power cut), as the Host Agent starts. Such a save leaves
@@ -410,7 +418,9 @@ func (e *Executor) RecoverAssistantKey(ctx context.Context) error {
 		return nil
 	}
 	e.logger.Warn("a save of the assistant's key was cut short; the key before is put back")
-	restore, cancel := context.WithTimeout(ctx, assistantKeyRollback)
+	// Once the key before is back in place the gateway must restart with it, even if the Host
+	// Agent is told to stop meanwhile: nothing would be left to recover.
+	restore, cancel := context.WithTimeout(context.WithoutCancel(ctx), assistantKeyRollback)
 	defer cancel()
 	return e.restoreAssistantKey(restore, path, backup, true)
 }
@@ -429,7 +439,7 @@ func (e *Executor) restoreAssistantKey(ctx context.Context, path, backup string,
 			// gateway restarts even when that sync fails: the key is back in place, and the
 			// gateway would otherwise go on with the refused one.
 			var failures []error
-			if err := atomicfile.SyncDir(filepath.Dir(path)); err != nil {
+			if err := syncDir(filepath.Dir(path)); err != nil {
 				failures = append(failures, fmt.Errorf("put back the assistant's key before: %w", err))
 			}
 			if output, err := e.runner.Run(ctx, "systemctl", []string{"restart", "--no-block", assistantGatewayUnit}, ""); err != nil {
@@ -468,12 +478,19 @@ func (e *Executor) DeleteAssistantKey(ctx context.Context) (assistantkey.State, 
 	}
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), assistantKeyChange)
 	defer cancel()
-	for _, path := range []string{e.assistantCredentialPath() + assistantKeyBefore, e.assistantCredentialPath()} {
-		if err := os.Remove(path); err != nil && !errors.Is(err, os.ErrNotExist) {
+	// The key before goes first: an exit between the two leaves the key saved, not a second name
+	// that the next start would put back. Both stay gone across a power cut, or the gateway
+	// would start again at boot with a key the administrator deleted.
+	path := e.assistantCredentialPath()
+	for _, name := range []string{path + assistantKeyBefore, path} {
+		if err := os.Remove(name); err != nil && !errors.Is(err, os.ErrNotExist) {
 			return assistantkey.State{}, fmt.Errorf("delete the assistant's key: %w", err)
 		}
 	}
 	var failures []error
+	if err := syncDir(filepath.Dir(path)); err != nil && !errors.Is(err, os.ErrNotExist) {
+		failures = append(failures, fmt.Errorf("delete the assistant's key: %w", err))
+	}
 	if output, err := e.systemctlWithoutKey(ctx, "stop", assistantWakerUnit, assistantPlannerUnit, assistantGatewayUnit); err != nil {
 		failures = append(failures, commandError("stop the model gateway", err, output))
 	}
