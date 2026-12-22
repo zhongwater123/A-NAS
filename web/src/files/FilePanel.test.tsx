@@ -1,4 +1,4 @@
-import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { HttpResponse } from "msw";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -399,6 +399,82 @@ describe("file manager", () => {
     expect(within(viewer).getByRole("alert").textContent).toContain("文本超过 1 MiB，请下载后查看完整内容。");
     expect(within(viewer).getAllByRole("button", { name: "下载" })).toHaveLength(2);
     expect(within(viewer).queryByText("never read")).toBeNull();
+  });
+
+  describe("reading text files one after another", () => {
+    const openNotes = async () => {
+      const names = ["a.txt", "b.txt", "c.txt"];
+      const entries = names.map((name) => entry(name, { id: `file:${name}`, spaceId: ownSpace.id }));
+      serve({ spaces: [ownSpace], entries, text: "one line of text" });
+      const user = userEvent.setup();
+      renderFiles();
+      await user.dblClick(await screen.findByRole("row", { name: /a\.txt/ }));
+      return { user, text: (name: string) => screen.findByRole("region", { name: `${name} 的内容` }) };
+    };
+
+    it("keeps the keys working after stepping on from a text that had the focus", async () => {
+      const { user, text } = await openNotes();
+      act(() => screen.getByRole("dialog", { name: "预览 a.txt" }).focus());
+      (await text("a.txt")).focus();
+      await user.keyboard("{ArrowRight}");
+      await text("b.txt");
+      expect(screen.getByRole("dialog", { name: "预览 b.txt" })).toHaveFocus();
+      await user.keyboard("{ArrowRight}");
+      await text("c.txt");
+      await user.keyboard("{Escape}");
+      expect(screen.queryByRole("dialog", { name: /^预览/ })).toBeNull();
+    });
+
+    it("leaves arrows with a modifier to the text's selection and the browser", async () => {
+      const { text } = await openNotes();
+      const shown = await text("a.txt");
+      for (const held of [{ shiftKey: true }, { ctrlKey: true }, { altKey: true }, { metaKey: true }])
+        for (const key of ["ArrowLeft", "ArrowRight"]) {
+          // Not prevented, the key does what the browser does with it.
+          expect(fireEvent.keyDown(shown, { key, ...held })).toBe(true);
+          expect(screen.getByRole("dialog", { name: "预览 a.txt" })).toBeTruthy();
+        }
+    });
+
+    it("closes on a click beside the text, not when a selection ends or begins there", async () => {
+      const { text } = await openNotes();
+      const shown = await text("a.txt");
+      const stage = shown.parentElement!;
+      const press = (from: Element, start: number, to: Element, end: number) => {
+        fireEvent.mouseDown(from, { clientX: start });
+        fireEvent.mouseUp(to, { clientX: end });
+        // The browser sends the click to what both ends have in common.
+        fireEvent.click(from === to ? from : stage, { clientX: end });
+      };
+      press(shown, 400, stage, 780);
+      press(stage, 20, shown, 400);
+      press(stage, 20, stage, 780);
+      press(shown, 400, shown, 400);
+      expect(screen.getByRole("dialog", { name: "预览 a.txt" })).toBeTruthy();
+      press(stage, 20, stage, 21);
+      expect(screen.queryByRole("dialog", { name: /^预览/ })).toBeNull();
+    });
+  });
+
+  it("reads a text file saved as GBK, and says so when it cannot tell the encoding", async () => {
+    const list = entry("名单.csv", { id: "file:list", spaceId: ownSpace.id });
+    const odd = entry("odd.txt", { id: "file:odd", spaceId: ownSpace.id });
+    serve({ spaces: [ownSpace], entries: [list, odd] });
+    // “需求” as Excel in Chinese Windows writes it, and bytes that are no text.
+    const bytes: Record<string, number[]> = { "file:list": [0xd0, 0xe8, 0xc7, 0xf3], "file:odd": [0x61, 0xff, 0xff] };
+    server.use(
+      http.get("/api/v1/files/{fileId}/content", ({ params, response }) =>
+        response.untyped(HttpResponse.arrayBuffer(new Uint8Array(bytes[params.fileId]).buffer)),
+      ),
+    );
+    const user = userEvent.setup();
+    renderFiles();
+    await user.dblClick(await screen.findByRole("row", { name: /名单\.csv/ }));
+    expect((await screen.findByRole("region", { name: "名单.csv 的内容" })).textContent).toBe("需求");
+    await user.keyboard("{ArrowRight}");
+    const viewer = await screen.findByRole("dialog", { name: "预览 odd.txt" });
+    expect((await within(viewer).findByRole("alert")).textContent).toContain("无法识别文本的编码，请下载后打开。");
+    expect(within(viewer).getAllByRole("button", { name: "下载" })).toHaveLength(2);
   });
 
   it("acts only on the selected items the search leaves in the list", async () => {

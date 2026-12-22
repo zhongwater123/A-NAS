@@ -9,7 +9,7 @@ import {
   ZoomIn,
   ZoomOut,
 } from "lucide-react";
-import { KeyboardEvent, useEffect, useRef, useState } from "react";
+import { KeyboardEvent, useCallback, useEffect, useRef, useState } from "react";
 
 import type { FileEntry } from "../api.generated";
 import { formatBytes } from "../lib/bytes";
@@ -17,6 +17,9 @@ import { isPDFPreviewable, isTextPreviewable } from "../lib/fileTypes";
 import viewerStyles from "../ui/viewer.module.css";
 import { fileVisualURL } from "./preview";
 import { useFileText } from "./useTextPreview";
+
+// A press that moved this far, in px, before its release was a drag, not a click.
+const dragDistance = 6;
 
 // FileViewer shows the images, PDFs and text files of the open folder over
 // the file manager, one at a time, straight from the file endpoint; nothing
@@ -58,6 +61,19 @@ export function FileViewer({
       if (focused === document.body || viewer?.contains(focused)) returnTo?.focus({ preventScroll: true });
     };
   }, []);
+  // The ref of what the stage shows of a file that can take the focus. It goes
+  // with the file, and the focus in it goes to the viewer, whose keys would
+  // otherwise stop working; the cleanup runs while it is still in the page.
+  const keepFocus = useCallback(
+    (shown: HTMLElement | null) => () => {
+      if (shown?.contains(document.activeElement)) layer.current?.focus({ preventScroll: true });
+    },
+    [],
+  );
+  // Where a press on the stage itself, beside the file, began. A click goes to
+  // what both of its ends have in common, so one that selected text from or
+  // to beyond its edge would otherwise count as a click beside the file.
+  const beside = useRef<{ x: number; y: number }>(undefined);
   // Another file starts afresh.
   const shown = JSON.stringify([entry.id, pdf]);
   const [shownBefore, setShownBefore] = useState(shown);
@@ -74,7 +90,9 @@ export function FileViewer({
       event.stopPropagation();
       onClose();
     }
-    if (pdf) return;
+    // With Shift an arrow extends the selection in a text; with the other
+    // modifiers it is the browser's.
+    if (pdf || event.shiftKey || event.ctrlKey || event.altKey || event.metaKey) return;
     if (many && event.key === "ArrowLeft") {
       event.preventDefault();
       step(-1);
@@ -151,8 +169,13 @@ export function FileViewer({
 
       <div
         className={`${viewerStyles.fvStage}${zoomed ? ` ${viewerStyles.zoomed}` : ""}`}
+        onMouseDown={(event) => {
+          beside.current = event.target === event.currentTarget ? { x: event.clientX, y: event.clientY } : undefined;
+        }}
         onClick={(event) => {
-          if (event.target === event.currentTarget && !zoomed) onClose();
+          const from = beside.current;
+          if (event.target !== event.currentTarget || !from || zoomed) return;
+          if (Math.hypot(event.clientX - from.x, event.clientY - from.y) < dragDistance) onClose();
         }}
       >
         {pdf ? (
@@ -162,6 +185,7 @@ export function FileViewer({
             // A region the keyboard can focus, so a long text scrolls with it too.
             <pre
               key={entry.id}
+              ref={keepFocus}
               className={viewerStyles.fvText}
               role="region"
               tabIndex={0}
@@ -170,7 +194,7 @@ export function FileViewer({
               {content.content}
             </pre>
           ) : content?.error ? (
-            <div className={viewerStyles.fvFailed} role="alert">
+            <div ref={keepFocus} className={viewerStyles.fvFailed} role="alert">
               <FileText />
               <strong>无法预览这个文件</strong>
               <span>{content.error}</span>
@@ -186,7 +210,7 @@ export function FileViewer({
             </div>
           )
         ) : state === "failed" ? (
-          <div className={viewerStyles.fvFailed} role="alert">
+          <div ref={keepFocus} className={viewerStyles.fvFailed} role="alert">
             <ImageOff />
             <strong>无法预览这张图片</strong>
             <span>暂时无法生成或显示预览，下载后用其他应用打开。</span>

@@ -1,5 +1,6 @@
 import { APIError, call, client } from "../api/client";
 import { compareEntries } from "../lib/fileNames";
+import { decodeText } from "../lib/textEncoding";
 import { announceTrashed } from "./changes";
 
 export const listSpaces = async (signal?: AbortSignal) => (await call(client.GET("/api/v1/spaces", { signal }))).items;
@@ -38,12 +39,13 @@ export const fileDownloadURL = (fileId: string) => `/api/v1/files/${encodeURICom
 export const fileRenderedPreviewURL = (fileId: string, size: "thumbnail" | "preview") =>
   `/api/v1/files/${encodeURIComponent(fileId)}/preview?size=${size}`;
 export const filePreviewURL = (fileId: string) => `${fileDownloadURL(fileId)}?disposition=inline`;
-export async function readFileTextPreview(fileId: string, signal?: AbortSignal) {
+// readFileTextPreview reads a text file; null is one in an encoding it does not know.
+export async function readFileTextPreview(fileId: string, signal?: AbortSignal): Promise<string | null> {
   const { data, response } = await client.GET("/api/v1/files/{fileId}/content", {
     params: { path: { fileId } },
-    parseAs: "text",
+    parseAs: "arrayBuffer",
     signal,
   });
   if (!response.ok) throw new APIError(response.status, "preview_failed", "无法读取文件预览");
-  return data ?? "";
+  return decodeText(data ?? new ArrayBuffer(0)) ?? null;
 }

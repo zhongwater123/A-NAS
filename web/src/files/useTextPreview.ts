@@ -26,6 +26,7 @@ export function useFileText(entry: FileEntry | undefined): { content?: string; e
   );
   if (!entry) return undefined;
   if (tooLarge) return { error: "文本超过 1 MiB，请下载后查看完整内容。" };
+  if (text.data === null) return { error: "无法识别文本的编码，请下载后打开。" };
   return { content: text.data, error: text.error ? messageOf(text.error) : undefined };
 }
 
