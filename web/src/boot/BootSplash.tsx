@@ -48,6 +48,8 @@ export function BootSplash({ userId }: { userId: string }) {
     skipRef.current = skip;
     // Keys must not reach the desktop underneath, even while the CRT loads.
     const onKey = (event: KeyboardEvent) => {
+      // A key can arrive after dismissal and before passive listener cleanup.
+      if (retired || !shell.isConnected) return;
       event.preventDefault();
       event.stopPropagation();
       skip();

@@ -204,3 +204,39 @@ it("releases the desktop if starting the downloaded renderer throws", async () =
   fireEvent(document.body, next);
   expect(next.defaultPrevented).toBe(false);
 });
+
+it("does not consume keys once its overlay is retired, even before listener removal finishes", async () => {
+  const download = held();
+  const BootSplash = await splashWithRenderer(download.load);
+  const added = vi.spyOn(window, "addEventListener");
+  const { container } = render(<BootSplash userId={owner} />);
+  await waitFor(() => expect(download.load).toHaveBeenCalledOnce());
+  download.release(renderer);
+  await flushModules();
+  const owned = added.mock.calls.find(([type, , options]) => type === "keydown" && options === true)?.[1];
+  expect(owned).toBeDefined();
+  const remove = window.removeEventListener.bind(window);
+  const removal = vi.spyOn(window, "removeEventListener").mockImplementation((type, listener, options) => {
+    // Hold only this listener's passive removal to model the interval after
+    // the overlay no longer owns input, but the browser still calls it.
+    if (type === "keydown" && listener === owned) return;
+    remove(type, listener, options);
+  });
+  const page = vi.fn();
+  document.body.addEventListener("keydown", page);
+  try {
+    const hooks = start.mock.calls[0][1];
+    act(() => hooks.onDone());
+    expect(container.firstChild).toBeNull();
+    const next = new KeyboardEvent("keydown", { key: "ArrowLeft", altKey: true, bubbles: true, cancelable: true });
+    fireEvent(document.body, next);
+    expect(next.defaultPrevented).toBe(false);
+    expect(page).toHaveBeenCalledOnce();
+    expect(localStorage.getItem(key(owner))).toBeNull();
+  } finally {
+    document.body.removeEventListener("keydown", page);
+    if (owned) remove("keydown", owned, true);
+    removal.mockRestore();
+    added.mockRestore();
+  }
+});
