@@ -30,7 +30,8 @@ interface SliderProps {
   buffered?: number;
   step: number;
   format?: (value: number) => string;
-  onChange: (value: number) => void;
+  onChange: (value: number, pointer?: boolean) => void;
+  onGestureEnd?: () => void;
   // Seeking applies on release, so dragging does not reload audio each step.
   commitOnRelease?: boolean;
   // A release must not apply to a different item than the press did.
@@ -47,6 +48,7 @@ export function Slider({
   step,
   format,
   onChange,
+  onGestureEnd,
   commitOnRelease,
   dragScope,
   className = "",
@@ -61,7 +63,8 @@ export function Slider({
     gesture.current = undefined;
     const target = track.current;
     if (target?.hasPointerCapture(previous.pointerId)) target.releasePointerCapture(previous.pointerId);
-  }, [dragScope]);
+    onGestureEnd?.();
+  }, [dragScope, onGestureEnd]);
   const shown = dragging ?? value;
   const fraction = max > 0 ? Math.min(1, Math.max(0, shown / max)) : 0;
   const at = (event: PointerEvent) => {
@@ -74,7 +77,7 @@ export function Slider({
     gesture.current = { pointerId: event.pointerId, scope: dragScope };
     const next = at(event);
     if (commitOnRelease) setPreview({ value: next, scope: dragScope });
-    else onChange(next);
+    else onChange(next, true);
   };
   const owns = (event: PointerEvent<HTMLDivElement>) =>
     gesture.current?.pointerId === event.pointerId &&
@@ -84,7 +87,7 @@ export function Slider({
     if (!owns(event)) return;
     const next = at(event);
     if (commitOnRelease) setPreview({ value: next, scope: dragScope });
-    else onChange(next);
+    else onChange(next, true);
   };
   const end = (event: PointerEvent<HTMLDivElement>) => {
     if (gesture.current?.pointerId !== event.pointerId) return;
@@ -92,6 +95,7 @@ export function Slider({
     const target = event.currentTarget;
     if (target.hasPointerCapture(event.pointerId)) target.releasePointerCapture(event.pointerId);
     setPreview(undefined);
+    onGestureEnd?.();
   };
   const up = (event: PointerEvent<HTMLDivElement>) => {
     const commit = commitOnRelease && owns(event);
@@ -170,11 +174,12 @@ const repeatLabels = { off: "列表播放完停止", all: "列表循环", one: "
 
 interface Props {
   view: "lyrics" | "queue" | undefined;
+  shown?: boolean;
   onView: (view: "lyrics" | "queue" | undefined, opener?: HTMLButtonElement) => void;
 }
 
 // PlayerBar is the console along the bottom of the window.
-export function PlayerBar({ view, onView }: Props) {
+export function PlayerBar({ view, onView, shown = true }: Props) {
   const music = useMusic();
   const { player } = music;
   const track = player.current;
@@ -331,7 +336,9 @@ export function PlayerBar({ view, onView }: Props) {
             max={100}
             step={5}
             format={(value) => `${Math.round(value)}%`}
-            onChange={(value) => player.setVolume(value / 100)}
+            onChange={(value, pointer) => player.setVolume(value / 100, pointer)}
+            onGestureEnd={player.finishVolumeGesture}
+            dragScope={shown ? "shown" : "hidden"}
             className={styles.volume}
           />
         </div>

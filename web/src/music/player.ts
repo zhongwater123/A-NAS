@@ -135,7 +135,8 @@ export interface Player {
   move: (from: number, to: number, queue: string[], traversal: number) => void;
   queueTraversal: number;
   clearUpcoming: () => void;
-  setVolume: (volume: number) => void;
+  setVolume: (volume: number, pointer?: boolean) => void;
+  finishVolumeGesture: () => void;
   toggleMute: () => void;
   toggleShuffle: () => void;
   cycleRepeat: () => void;
@@ -422,9 +423,13 @@ export function usePlayer({
     [media, loaded, time],
   );
 
+  const volumeGesture = useRef(false);
+  const immediateVolumeSave = useRef(false);
+  const lastSaveAttempt = useRef<{ state: QueueState; generation: number } | undefined>(undefined);
   const save = useCallback(() => {
+    const value = stateRef.current;
+    lastSaveAttempt.current = { state: value, generation: generationRef.current };
     try {
-      const value = stateRef.current;
       const selected = value.queue[value.index];
       const source = loaded.get();
       // A new occurrence can commit before its audio is loaded, even with the same track ID.
@@ -439,8 +444,36 @@ export function usePlayer({
     }
   }, [loaded, positionNow, storageKey]);
   useEffect(() => {
+    const previous = lastSaveAttempt.current;
+    // Continuous pointer volume updates affect the audio immediately, but
+    // need not rewrite the entire queue until the gesture ends. Any actual
+    // queue/selection or mode change still keeps its normal save.
+    if (
+      volumeGesture.current &&
+      !immediateVolumeSave.current &&
+      previous &&
+      previous.generation === generationRef.current &&
+      previous.state.queue === state.queue &&
+      previous.state.index === state.index &&
+      previous.state.queueTraversal === state.queueTraversal &&
+      previous.state.original === state.original &&
+      previous.state.originalPositions === state.originalPositions &&
+      previous.state.shuffle === state.shuffle &&
+      previous.state.repeat === state.repeat
+    )
+      return;
+    immediateVolumeSave.current = false;
     save();
   }, [state, save]);
+  const finishVolumeGesture = useCallback(() => {
+    if (!volumeGesture.current) return;
+    volumeGesture.current = false;
+    if (
+      lastSaveAttempt.current?.state !== stateRef.current ||
+      lastSaveAttempt.current?.generation !== generationRef.current
+    )
+      save();
+  }, [save]);
 
   // A page reload can discard React without running its effect cleanup.
   // Do not touch the audio: a page returning from the back/forward cache
@@ -906,19 +939,23 @@ export function usePlayer({
     [setState],
   );
   const setVolume = useCallback(
-    (volume: number) =>
-      setState((value) => ({ ...value, volume: Math.min(1, Math.max(0, volume)), muted: volume <= 0 })),
+    (volume: number, pointer = false) => {
+      volumeGesture.current = pointer;
+      // Keyboard/mute may share the commit with a pointer move.
+      if (!pointer) immediateVolumeSave.current = true;
+      setState((value) => ({ ...value, volume: Math.min(1, Math.max(0, volume)), muted: volume <= 0 }));
+    },
     [setState],
   );
-  const toggleMute = useCallback(
-    () =>
-      setState((value) => ({
-        ...value,
-        muted: !value.muted,
-        volume: value.muted && value.volume === 0 ? 0.5 : value.volume,
-      })),
-    [setState],
-  );
+  const toggleMute = useCallback(() => {
+    volumeGesture.current = false;
+    immediateVolumeSave.current = true;
+    setState((value) => ({
+      ...value,
+      muted: !value.muted,
+      volume: value.muted && value.volume === 0 ? 0.5 : value.volume,
+    }));
+  }, [setState]);
 
   // Media keys, headset buttons and the system media panel.
   const mediaOwner = useRef<object>(null);
@@ -1012,6 +1049,7 @@ export function usePlayer({
     move,
     clearUpcoming,
     setVolume,
+    finishVolumeGesture,
     toggleMute,
     toggleShuffle,
     cycleRepeat,

@@ -1572,6 +1572,7 @@ function MemberMusicPanel({ userId, onOpenFiles }: Props) {
         )}
         <PlayerBar
           view={overlay}
+          shown={shown}
           onView={(next, opener) => {
             setLyricsOpener(next === "lyrics" ? opener : undefined);
             setOverlay(next);
