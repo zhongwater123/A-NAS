@@ -9,7 +9,9 @@ import styles from "./music.module.css";
 import type { Player } from "./player";
 
 // Place is what the main area shows; detail places sit on a back stack.
-export type SourceRoot = { spaceId: string; folderId: string };
+// A configured source keeps its identity across a move; its descendants have
+// path components relative to that source (the catalog has no child IDs).
+export type SourceRoot = { spaceId: string; folderId: string; relative?: string[] };
 
 export type Place =
   | { kind: "songs" }

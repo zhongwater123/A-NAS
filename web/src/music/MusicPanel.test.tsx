@@ -582,6 +582,84 @@ describe("MusicPanel", () => {
     expect(statusReads).toBe(0);
   });
 
+  it.each(["normal", "retry"])("keeps a nested folder within the relocated custom source (%s)", async (kind) => {
+    const fails = kind === "retry";
+    const source = { spaceId: "space:shared", spaceKind: "shared" as const, folderId: "folder:music", path: "Old" };
+    const song = track("file:relocated", { title: "原来的曲目", folder: "Old/Child/Grandchild" });
+    let sources = 0;
+    let scans = 0;
+    let tracks = 0;
+    let writes = 0;
+    let statusReads = 0;
+    const { promise: ready, resolve: release } = deferred();
+    server.use(...musicHandlers({ tracks: [song] }));
+    server.use(
+      http.get("/api/v1/music/sources", ({ response }) => {
+        ++sources;
+        if (fails && sources === 2) return new HttpResponse(null, { status: 503 });
+        return response(200).json({ custom: true, items: [{ ...source, path: sources === 1 ? "Old" : "Renamed" }] });
+      }),
+      http.put("/api/v1/music/sources", () => {
+        writes++;
+        return HttpResponse.error();
+      }),
+      http.get("/api/v1/music/library", ({ response }) => {
+        statusReads++;
+        return response(200).json(musicStatus(1, { version: 2 }));
+      }),
+      http.get("/api/v1/music/tracks", ({ response }) =>
+        response(200).json({
+          version: ++tracks === 1 ? 1 : 2,
+          items: [tracks === 1 ? song : { ...song, folder: "Renamed/Child/Grandchild" }],
+        }),
+      ),
+      http.post("/api/v1/music/library/scan", async ({ response }) => {
+        scans++;
+        await ready;
+        return response(202).json(musicStatus(1, { version: 2 }));
+      }),
+    );
+    render(<MusicPanel userId="user:u1" />);
+
+    const user = userEvent.setup();
+    await user.click(await screen.findByRole("button", { name: "文件夹" }));
+    try {
+      await user.click(await screen.findByRole("button", { name: /Old.*1 首/ }));
+      expect(await screen.findByRole("heading", { name: "Old" })).toBeTruthy();
+      await user.click(screen.getByRole("button", { name: "Child 1 首" }));
+      await user.click(screen.getByRole("button", { name: "Grandchild 1 首" }));
+      expect(await screen.findByText("原来的曲目")).toBeVisible();
+    } finally {
+      release();
+    }
+    if (fails) {
+      const retry = await screen.findByRole("button", { name: "重试读取音乐来源" });
+      expect(sources).toBe(2);
+      await user.click(retry);
+    }
+    expect(await screen.findByRole("button", { name: "Renamed" })).toBeVisible();
+    expect(
+      within(screen.getByRole("navigation", { name: "文件夹路径" })).getByRole("button", { name: "Renamed" }),
+    ).toBeVisible();
+    expect(await screen.findByRole("heading", { name: "Grandchild" })).toBeTruthy();
+    expect(await screen.findByText("原来的曲目")).toBeTruthy();
+    expect(sources).toBe(fails ? 3 : 2);
+    expect(scans).toBe(1);
+    expect(writes).toBe(0);
+    expect(tracks).toBe(2);
+    expect(statusReads).toBe(0);
+    await user.click(
+      within(screen.getByRole("navigation", { name: "文件夹路径" })).getByRole("button", { name: "Child" }),
+    );
+    expect(await screen.findByRole("heading", { name: "Child" })).toBeVisible();
+    await user.click(
+      within(screen.getByRole("navigation", { name: "文件夹路径" })).getByRole("button", { name: "Renamed" }),
+    );
+    expect(await screen.findByRole("heading", { name: "Renamed" })).toBeVisible();
+    expect(tracks).toBe(2);
+    expect(sources).toBe(fails ? 3 : 2);
+  });
+
   it.each(["account", "generation", "save"])("discards a retired source response (%s)", async (kind) => {
     const source = { spaceId: "space:shared", spaceKind: "shared" as const, folderId: "folder:music" };
     const song = track("file:relocated", { folder: "Old" });

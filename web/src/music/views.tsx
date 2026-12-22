@@ -598,8 +598,17 @@ export function FoldersView({
   const selected =
     sourceRoot &&
     sources?.items.find((source) => source.spaceId === sourceRoot.spaceId && source.folderId === sourceRoot.folderId);
+  // The catalog may advance before the source path is verified. A configured
+  // source route must not show a different folder at that old path meanwhile.
+  const waitingForSource = Boolean(sourceRoot && sourceRefresh);
+  const root = !waitingForSource && selected ? sourceFolder(music.index, selected) : undefined;
+  // Resolve only under the configured source, never an old absolute path
+  // that another folder may now occupy.
   const folder = sourceRoot
-    ? selected && sourceFolder(music.index, selected)
+    ? (sourceRoot.relative ?? []).reduce<typeof root>(
+        (parent, name) => parent?.folders.find((child) => child.name === name),
+        root,
+      )
     : folderKey
       ? music.index.folders.get(folderKey)
       : undefined;
@@ -653,6 +662,12 @@ export function FoldersView({
     );
   const kind = sources?.items.find((source) => source.spaceId === folder.spaceId)?.spaceKind ?? "private";
   const trail = folder.path ? folder.path.split("/") : [];
+  const relative = sourceRoot?.relative ?? [];
+  const rootDepth = trail.length - relative.length;
+  const sourcePlace = (parts: string[]) => ({
+    kind: "folders" as const,
+    sourceRoot: sourceRoot && { ...sourceRoot, relative: parts },
+  });
   return (
     <div className={styles.muView} ref={scrollRef}>
       <nav className={styles.muCrumbs} aria-label="文件夹路径">
@@ -660,7 +675,14 @@ export function FoldersView({
           文件夹
         </button>
         <ChevronRight />
-        <button type="button" onClick={() => music.open({ kind: "folders", key: `${folder.spaceId}\u0000` })}>
+        <button
+          type="button"
+          onClick={() =>
+            music.open(
+              sourceRoot && rootDepth === 0 ? sourcePlace([]) : { kind: "folders", key: `${folder.spaceId}\u0000` },
+            )
+          }
+        >
           {spaceLabel({ kind })}
         </button>
         {trail.map((name, at) => (
@@ -670,8 +692,8 @@ export function FoldersView({
               type="button"
               onClick={() =>
                 music.open(
-                  sourceRoot && at === trail.length - 1
-                    ? { kind: "folders", sourceRoot }
+                  sourceRoot && at >= rootDepth - 1
+                    ? sourcePlace(relative.slice(0, at - rootDepth + 1))
                     : { kind: "folders", key: `${folder.spaceId}\u0000${trail.slice(0, at + 1).join("/")}` },
                 )
               }
@@ -691,7 +713,9 @@ export function FoldersView({
               key={child.key}
               type="button"
               className={styles.muFolder}
-              onClick={() => music.open({ kind: "folders", key: child.key })}
+              onClick={() =>
+                music.open(sourceRoot ? sourcePlace([...relative, child.name]) : { kind: "folders", key: child.key })
+              }
               onContextMenu={(event) => albumMenu(music, event, folderTracks(child))}
             >
               <span className={styles.muFolderIcon}>

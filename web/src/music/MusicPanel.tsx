@@ -124,7 +124,7 @@ const placeKey = (place: Place) => {
       return `${place.kind}:${place.key}`;
     case "folders":
       return place.sourceRoot
-        ? `source:${JSON.stringify([place.sourceRoot.spaceId, place.sourceRoot.folderId])}`
+        ? `source:${JSON.stringify([place.sourceRoot.spaceId, place.sourceRoot.folderId, place.sourceRoot.relative ?? []])}`
         : `folders:${place.key ?? ""}`;
     default:
       return place.kind;
