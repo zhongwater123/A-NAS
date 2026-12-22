@@ -17,12 +17,12 @@ import type { MissingDisk, StoragePlan, Volume, VolumeConversion, VolumeLayout, 
 import { HostState } from "../desktop/api";
 import type { HostStateView } from "../desktop/useHostState";
 import { formatBytes, formatNominalCapacity } from "../lib/bytes";
-import { continueVolumeConversion, listUnfinishedStoragePlans, listVolumes, StorageStep } from "./api";
+import { aboutDuration } from "../lib/time";
+import { continueVolumeConversion, listUnfinishedStoragePlans, StorageStep } from "./api";
 import { HostStateBanner, HostStatePending, isStale } from "./hostState";
 import {
   conversionPercent,
   fits,
-  formatRemaining,
   layoutLabel,
   layouts,
   multiDiskLayouts,
@@ -31,80 +31,60 @@ import {
   usableBytes,
   usedBytes,
 } from "./layouts";
-import { Banner, Callout, Group, IconTile, messageOf, PageHeader, Pill, RefreshButton, type Tone } from "./parts";
+import { Banner, Callout, Group, IconTile, PageHeader, Pill, RefreshButton, type Tone } from "./parts";
 import styles from "./settings.module.css";
 import { type StoragePlanFlow, storageErrorText } from "./storagePlan";
+import type { VolumesView } from "./useVolumes";
 
 type Disk = HostState["disks"][number];
-export interface VolumesView {
-  items?: Volume[];
-  // When items were read, in milliseconds since the epoch.
-  readAt: number;
-  error: string;
-  refresh: () => Promise<void>;
-}
 
-// useVolumes reads the data volume again when a storage plan changes state,
-// and while the volume converts or its files are spread: every few seconds
-// so the progress moves, or every half minute while a stopped one waits for
-// the Host Agent. A volume that restores its redundancy is read every quarter
-// minute, so that the card shows when it is done.
-export function useVolumes(planState?: string): VolumesView {
-  const [items, setItems] = useState<Volume[]>();
-  const [readAt, setReadAt] = useState(0);
-  const [error, setError] = useState("");
-  const refresh = useCallback(
-    () =>
-      listVolumes()
-        .then((volumes) => {
-          setItems(volumes);
-          setReadAt(Date.now());
-          setError("");
-        })
-        .catch((caught: unknown) => {
-          setError(messageOf(caught));
-        }),
-    [],
+// A failed volume read is independent of device state and plan receipts.
+export function VolumeReadNotice({ volumes }: { volumes: VolumesView }) {
+  if (!volumes.error) {
+    return volumes.historical ? <Banner tone="warning">正在更新数据卷状态，显示的是上次读取的结果。</Banner> : null;
+  }
+  return (
+    <Banner tone="error">
+      {volumes.historical ? "数据卷状态未能更新，显示的是上次读取的结果。" : "暂时无法读取数据卷状态。"} {volumes.error}
+      <button className={`${styles.setBtn} ${styles.volumeReadAction}`} onClick={() => void volumes.refresh()}>
+        重新读取数据卷
+      </button>
+    </Banner>
   );
-  useEffect(() => {
-    void refresh();
-  }, [refresh, planState]);
-  const moving = items?.find((volume) => volume.conversion || volume.spread);
-  const conversion = moving?.conversion?.state ?? moving?.spread?.state;
-  const restoring = items?.some((volume) => volume.restoring);
-  const every = conversion === "running" ? 5000 : restoring ? 15_000 : conversion ? 30_000 : 0;
-  useEffect(() => {
-    if (!every) return;
-    const timer = window.setInterval(() => void refresh(), every);
-    return () => window.clearInterval(timer);
-  }, [every, refresh]);
-  return { items, readAt, error, refresh };
 }
 
 // useUnfinishedPlan finds a plan that ran on the device while this page was
 // away: a running one is shown at once, one that stopped is offered.
-function useUnfinishedPlan(isAdmin: boolean, flow: StoragePlanFlow): StoragePlan | undefined {
-  const [stopped, setStopped] = useState<StoragePlan>();
-  const showing = Boolean(flow.plan);
+function useUnfinishedPlan(isAdmin: boolean, flow: StoragePlanFlow) {
+  const [result, setResult] = useState<StoragePlan | "failed">();
+  const [attempt, setAttempt] = useState(0);
+  // A list read must not take over a plan the desktop already shows or is changing.
+  const canRead = isAdmin && !flow.plan && !flow.busy;
   const { resume } = flow;
   useEffect(() => {
-    if (!isAdmin || showing) return;
+    if (!canRead) return;
     let current = true;
     listUnfinishedStoragePlans()
       .then((items) => {
         if (!current) return;
         const running = items.find((plan) => plan.state === "running");
         if (running) resume(running);
-        setStopped(running ? undefined : items[0]);
+        setResult(running ? undefined : items[0]);
       })
       .catch(() => {
-        if (current) setStopped(undefined);
+        if (current) setResult("failed");
       });
     return () => {
       current = false;
     };
-  }, [isAdmin, showing, resume]);
-  return showing ? undefined : stopped;
+  }, [canRead, resume, attempt]);
+  return {
+    stopped: canRead && result !== "failed" ? result : undefined,
+    failed: canRead && result === "failed",
+    refresh: () => {
+      if (canRead) setAttempt((last) => last + 1);
+    },
+  };
 }
 
 export function StorageSection({
@@ -121,7 +101,13 @@ export function StorageSection({
   const { snapshot, refresh: refreshHost } = host;
   // The wizard the administrator opened, until a plan takes its place.
   const [wizardOpen, setWizardOpen] = useState<WizardMode>();
-  const stopped = useUnfinishedPlan(isAdmin, flow);
+  // Hide only the UI, not the desktop's unresolved receipt or its write guard.
+  const [receiptCollapsed, setReceiptCollapsed] = useState(false);
+  // It lasts as long as that receipt: the same plan may run again and lose the next one.
+  if (receiptCollapsed && !flow.awaitingReceipt) setReceiptCollapsed(false);
+  const volumeIsCurrent = volumes.items !== undefined && !volumes.historical && !volumes.error;
+  const allowStorageWrites = isAdmin && !flow.awaitingReceipt && volumeIsCurrent;
+  const { stopped, failed: planReadFailed, refresh: refreshPlan } = useUnfinishedPlan(isAdmin, flow);
   const planState = flow.plan?.state;
   useEffect(() => {
     if (planState === "succeeded") void refreshHost();
@@ -146,12 +132,13 @@ export function StorageSection({
   const degraded = volume?.state === "degraded";
   const canReplace = degraded && volume?.layout === "mirror";
   const allowed: Record<WizardMode, boolean> = { create: noVolume, add: canAdd, replace: canReplace };
-  const showWizard = isAdmin && (Boolean(flow.plan) || (wizardOpen !== undefined && allowed[wizardOpen]));
+  const showWizard =
+    isAdmin && !receiptCollapsed && (Boolean(flow.plan) || (wizardOpen !== undefined && allowed[wizardOpen]));
   const mode: WizardMode = flow.plan ? planModes[flow.plan.kind] : (wizardOpen ?? "create");
   const finish = () => {
     flow.dismiss();
+    // Dismissing the plan changes its read revision.
     setWizardOpen(undefined);
-    void volumes.refresh();
   };
   return (
     <>
@@ -160,15 +147,33 @@ export function StorageSection({
         action={
           <RefreshButton
             label="刷新存储状态"
-            busy={host.refreshing}
+            busy={!flow.awaitingReceipt && host.refreshing}
             onClick={() => {
+              if (isAdmin && flow.awaitingReceipt) {
+                void flow.checkReceipt();
+                if (!receiptCollapsed) return;
+              }
               void volumes.refresh();
               void refreshHost();
+              refreshPlan();
             }}
           />
         }
       />
-      {volumes.error && <Banner tone="error">{volumes.error}</Banner>}
+      <VolumeReadNotice volumes={volumes} />
+      {planReadFailed && <Banner tone="error">无法读取未完成的存储操作。点“刷新存储状态”重试。</Banner>}
+      {receiptCollapsed && flow.plan && (
+        <div className={`${styles.setCard} ${styles.spareCard}`}>
+          <IconTile tone="danger" icon={TriangleAlert} size="lg" />
+          <div>
+            <h3>存储操作结果待确认</h3>
+            <p>{planKinds[flow.plan.kind]}。点“刷新存储状态”继续核对，不要重复执行。</p>
+          </div>
+          <button className={styles.setBtn} onClick={() => setReceiptCollapsed(false)}>
+            查看待确认计划
+          </button>
+        </div>
+      )}
       {!showWizard && stopped && <StoppedPlan plan={stopped} onOpen={() => flow.resume(stopped)} />}
       {showWizard ? (
         <VolumeWizard
@@ -176,7 +181,9 @@ export function StorageSection({
           disks={disks}
           volume={volume}
           flow={flow}
+          canPlan={volumeIsCurrent}
           onClose={() => setWizardOpen(undefined)}
+          onCollapseReceipt={() => setReceiptCollapsed(true)}
           onFinish={finish}
           onCancel={async () => {
             if (await flow.cancel()) setWizardOpen(undefined);
@@ -194,13 +201,15 @@ export function StorageSection({
           <span className={styles.setEmptyArt}>
             <Database />
           </span>
-          <h3>尚未创建数据卷</h3>
-          <p>
-            {isAdmin
-              ? "选择空闲硬盘初始化为数据卷后，就可以开始存放文件、照片和共享内容。"
-              : "文件、照片和共享内容都保存在数据卷中。尚未创建数据卷，请联系管理员初始化。"}
-          </p>
-          {isAdmin && (
+          <h3>{receiptCollapsed || volumes.historical ? "上次读取未发现数据卷" : "尚未创建数据卷"}</h3>
+          {!receiptCollapsed && !volumes.historical && (
+            <p>
+              {isAdmin
+                ? "选择空闲硬盘初始化为数据卷后，就可以开始存放文件、照片和共享内容。"
+                : "文件、照片和共享内容都保存在数据卷中。尚未创建数据卷，请联系管理员初始化。"}
+            </p>
+          )}
+          {allowStorageWrites && (
             <button className={`${styles.setBtn} primary`} onClick={() => setWizardOpen("create")}>
               初始化数据卷…
             </button>
@@ -211,13 +220,14 @@ export function StorageSection({
           <>
             <VolumeCard
               volume={volume}
+              historical={volumes.historical}
               readAt={volumes.readAt}
               disks={disks}
-              isAdmin={isAdmin}
+              isAdmin={allowStorageWrites}
               onRefresh={volumes.refresh}
-              onReplace={isAdmin && canReplace ? () => setWizardOpen("replace") : undefined}
+              onReplace={allowStorageWrites && canReplace ? () => setWizardOpen("replace") : undefined}
             />
-            {isAdmin && usable.length > 0 && !degraded && (
+            {allowStorageWrites && usable.length > 0 && !degraded && (
               <SpareDisks count={usable.length} volume={volume} canAdd={canAdd} onOpen={() => setWizardOpen("add")} />
             )}
           </>
@@ -240,7 +250,9 @@ export function StorageSection({
                 <p>设备重新出现后会自动更新。</p>
               </div>
             ) : (
-              disks.map((disk) => <DiskRow key={disk.id} disk={disk} member={members.includes(disk.id)} />)
+              disks.map((disk) => (
+                <DiskRow key={disk.id} disk={disk} member={members.includes(disk.id)} historical={volumes.historical} />
+              ))
             )}
           </>
         )}
@@ -303,6 +315,7 @@ function SpareDisks({
 
 function VolumeCard({
   volume,
+  historical,
   readAt,
   disks,
   isAdmin,
@@ -310,6 +323,7 @@ function VolumeCard({
   onReplace,
 }: {
   volume: Volume;
+  historical: boolean;
   readAt: number;
   disks: Disk[];
   isAdmin: boolean;
@@ -339,9 +353,9 @@ function VolumeCard({
             Btrfs · {layoutLabel(volume.layout)} · {members.length + missing.length} 块硬盘
           </p>
         </div>
-        <Pill tone={state.tone}>
+        <Pill tone={historical ? "neutral" : state.tone}>
           <span className={styles.setDot} />
-          {state.label}
+          {historical ? `上次：${state.label}` : state.label}
         </Pill>
       </div>
       {usage.known ? (
@@ -382,12 +396,16 @@ function VolumeCard({
         <section className={styles.volMissing} aria-label="缺少的硬盘">
           <TriangleAlert />
           <div>
-            <strong>缺少 {missing.length} 块硬盘</strong>
-            <p>
-              {volume.state === "degraded"
-                ? "在更换硬盘之前，新写入的数据只有一份。"
-                : "接回缺少的硬盘并重启设备后，数据卷恢复在线。"}
-            </p>
+            <strong>
+              {historical ? "上次缺少" : "缺少"} {missing.length} 块硬盘
+            </strong>
+            {!historical && (
+              <p>
+                {volume.state === "degraded"
+                  ? "在更换硬盘之前，新写入的数据只有一份。"
+                  : "接回缺少的硬盘并重启设备后，数据卷恢复在线。"}
+              </p>
+            )}
           </div>
           {onReplace && (
             <button className={`${styles.setBtn} primary`} onClick={onReplace}>
@@ -399,6 +417,7 @@ function VolumeCard({
       {/* A volume without a disk converts nothing until the disk is back. */}
       {volume.conversion && volume.state !== "degraded" && (
         <ConversionProgress
+          historical={historical}
           volume={volume}
           conversion={volume.conversion}
           restoring={Boolean(volume.restoring)}
@@ -410,16 +429,24 @@ function VolumeCard({
       {volume.restoring && !volume.conversion && (
         <section className={styles.volConvert} aria-label="恢复冗余">
           <div className={styles.volConvertHead}>
-            <strong>正在恢复冗余</strong>
+            <strong>{historical ? "上次正在恢复冗余" : "正在恢复冗余"}</strong>
           </div>
           <div className={styles.wizProgress} role="progressbar" aria-label="恢复冗余">
             <span />
           </div>
-          <p className={styles.volConvertNote}>缺少硬盘期间写入的数据正在补上第二份，期间可以照常使用。</p>
+          {!historical && (
+            <p className={styles.volConvertNote}>缺少硬盘期间写入的数据正在补上第二份，期间可以照常使用。</p>
+          )}
         </section>
       )}
       {volume.spread && !volume.conversion && (
-        <SpreadProgress volume={volume} spread={volume.spread} isAdmin={isAdmin} onRefresh={onRefresh} />
+        <SpreadProgress
+          volume={volume}
+          spread={volume.spread}
+          historical={historical}
+          isAdmin={isAdmin}
+          onRefresh={onRefresh}
+        />
       )}
       {members.length + missing.length > 0 && (
         <ul className={styles.volMembers} aria-label="组成数据卷的硬盘">
@@ -435,7 +462,7 @@ function VolumeCard({
             <li key={disk.id} className={styles.missing}>
               <Unplug />
               <span>{disk.model || "型号未知"}</span>
-              <Pill tone="danger">缺少</Pill>
+              <Pill tone={historical ? "neutral" : "danger"}>{historical ? "上次缺少" : "缺少"}</Pill>
               <small className={styles.setMono}>{shortID(disk.id)}</small>
               {disk.capacityBytes ? <small>{formatBytes(disk.capacityBytes)}</small> : null}
             </li>
@@ -456,6 +483,7 @@ function VolumeCard({
 function ConversionProgress({
   volume,
   conversion,
+  historical,
   restoring,
   readAt,
   isAdmin,
@@ -463,6 +491,7 @@ function ConversionProgress({
 }: {
   volume: Volume;
   conversion: VolumeConversion;
+  historical: boolean;
   restoring: boolean;
   readAt: number;
   isAdmin: boolean;
@@ -482,7 +511,10 @@ function ConversionProgress({
   return (
     <section className={`${styles.volConvert} ${running ? "" : styles.waiting}`} aria-label="转换进度">
       <div className={styles.volConvertHead}>
-        <strong>{running ? `正在${target}` : `${target}已暂停`}</strong>
+        <strong>
+          {historical ? "上次：" : ""}
+          {running ? `正在${target}` : `${target}已暂停`}
+        </strong>
         <em>{percent}%</em>
       </div>
       <div
@@ -497,13 +529,15 @@ function ConversionProgress({
       </div>
       <p>
         已转换 {formatBytes(conversion.convertedBytes)}，共 {formatBytes(conversion.totalBytes)}
-        {running && left !== undefined ? ` · 预计还需${formatRemaining(left)}` : ""}
+        {!historical && running && left !== undefined ? ` · 预计还需${aboutDuration(left)}` : ""}
       </p>
-      <p className={styles.volConvertNote}>
-        {running
-          ? `${restoring ? "" : "转换"}期间可以照常使用，关机或重启后会自动继续。${volume.layout === "mirror" ? "完成前坏一块硬盘仍可能丢失文件。" : ""}`
-          : "系统每 15 分钟会自动继续一次；停下来的原因记录在“日志”的系统日志中。"}
-      </p>
+      {!historical && (
+        <p className={styles.volConvertNote}>
+          {running
+            ? `${restoring ? "" : "转换"}期间可以照常使用，关机或重启后会自动继续。${volume.layout === "mirror" ? "完成前坏一块硬盘仍可能丢失文件。" : ""}`
+            : "系统每 15 分钟会自动继续一次；停下来的原因记录在“日志”的系统日志中。"}
+        </p>
+      )}
       {!running && isAdmin && (
         <div className={styles.volConvertActions}>
           <button className={styles.setBtn} disabled={busy} onClick={() => void resume()}>
@@ -555,11 +589,13 @@ const spreadText = {
 function SpreadProgress({
   volume,
   spread,
+  historical,
   isAdmin,
   onRefresh,
 }: {
   volume: Volume;
   spread: VolumeSpread;
+  historical: boolean;
   isAdmin: boolean;
   onRefresh: () => Promise<void>;
 }) {
@@ -569,7 +605,10 @@ function SpreadProgress({
   return (
     <section className={`${styles.volConvert} ${running ? "" : styles.waiting}`} aria-label="分散文件">
       <div className={styles.volConvertHead}>
-        <strong>{text.title}</strong>
+        <strong>
+          {historical ? "上次：" : ""}
+          {text.title}
+        </strong>
       </div>
       {spread.unusableBytes > 0 && (
         <p>
@@ -577,7 +616,7 @@ function SpreadProgress({
           {spread.state === "stopped" ? "用不上" : "要等文件分散完才能使用"}
         </p>
       )}
-      <p className={styles.volConvertNote}>{text.note}</p>
+      {!historical && <p className={styles.volConvertNote}>{text.note}</p>}
       {!running && isAdmin && (
         <div className={styles.volConvertActions}>
           <button className={styles.setBtn} disabled={busy} onClick={() => void resume()}>
@@ -611,14 +650,18 @@ function ineligibleText(disk: Disk): string {
 
 // member marks a disk of the data volume, which the host shows as unassigned
 // while the volume is not mounted.
-function DiskRow({ disk, member }: { disk: Disk; member: boolean }) {
+function DiskRow({ disk, member, historical }: { disk: Disk; member: boolean; historical: boolean }) {
   const health = diskHealth(disk.health);
   const spare = disk.role === "unassigned" && !member;
   const role = {
     system: { label: "系统盘", tone: "neutral" as Tone },
     data: { label: "数据盘", tone: "accent" as Tone },
     unassigned: { label: "未使用", tone: "neutral" as Tone },
-  }[member && disk.role === "unassigned" ? "data" : disk.role];
+  }[disk.role];
+  const shownRole =
+    member && disk.role === "unassigned"
+      ? { label: historical ? "上次数据盘" : "数据盘", tone: "neutral" as Tone }
+      : role;
   // Only an unused disk needs a reason why it cannot join the volume; the
   // system disk and the volume's own disks are in use as they should be.
   const blocked = spare && !disk.eligibleForDataVolume ? ineligibleText(disk) : "";
@@ -628,8 +671,8 @@ function DiskRow({ disk, member }: { disk: Disk; member: boolean }) {
       <div className={styles.setRowText}>
         <span className={styles.diskName}>
           <strong>{diskName(disk)}</strong>
-          <Pill tone={role.tone} outline={spare}>
-            {role.label}
+          <Pill tone={shownRole.tone} outline={spare}>
+            {shownRole.label}
           </Pill>
           {spare && disk.filesystems.length > 0 && (
             <Pill tone="warning" outline>
@@ -742,13 +785,15 @@ interface LayoutOption {
 
 // The wizard can be left at every step but while a plan runs: before a plan
 // by closing it, with a plan that has not run by cancelling it, and once a
-// plan ended by finishing it.
+// plan ended by finishing it. An unknown receipt can be collapsed, not dismissed.
 function VolumeWizard({
   mode,
   disks,
   volume,
   flow,
+  canPlan,
   onClose,
+  onCollapseReceipt,
   onFinish,
   onCancel,
 }: {
@@ -756,11 +801,13 @@ function VolumeWizard({
   disks: Disk[];
   volume?: Volume;
   flow: StoragePlanFlow;
+  canPlan: boolean;
   onClose: () => void;
+  onCollapseReceipt: () => void;
   onFinish: () => void;
   onCancel: () => Promise<void>;
 }) {
-  const { plan, busy } = flow;
+  const { plan, busy, awaitingReceipt } = flow;
   const replacing = mode === "replace";
   // The new disk must hold what the missing one held.
   const missing = volume?.missingDisks ?? [];
@@ -800,18 +847,26 @@ function VolumeWizard({
         ? ["选择硬盘", "冗余方式", "核对计划", "执行"]
         : ["选择硬盘", "核对计划", "执行"];
 
-  const pending = plan?.state === "planned" || plan?.state === "confirmed";
+  const pending = !awaitingReceipt && (plan?.state === "planned" || plan?.state === "confirmed");
   const minutesLeft = useMinutesLeft(plan && pending ? Date.parse(plan.expiresAt) : undefined);
   const expired = Boolean(plan && pending && minutesLeft === 0);
-  const running = busy === "execute" || plan?.state === "running";
-  const state = !plan ? stage : running ? "running" : expired ? "expired" : plan.state;
+  const running = !awaitingReceipt && (busy === "execute" || plan?.state === "running");
+  const state = !plan
+    ? stage
+    : awaitingReceipt
+      ? "unconfirmed"
+      : running
+        ? "running"
+        : expired
+          ? "expired"
+          : plan.state;
   const review = steps.indexOf("核对计划");
   const stepIndex =
     state === "disks"
       ? 0
       : state === "layout"
         ? 1
-        : state === "confirmed" || state === "running"
+        : state === "confirmed" || state === "running" || state === "unconfirmed"
           ? review + 1
           : state === "succeeded"
             ? steps.length
@@ -821,7 +876,9 @@ function VolumeWizard({
     setSelected((current) =>
       replacing ? [id] : current.includes(id) ? current.filter((value) => value !== id) : [...current, id],
     );
-  const generate = () => void flow.generate(selected, needsLayout ? choice : undefined);
+  const generate = () => {
+    if (canPlan) void flow.generate(selected, needsLayout ? choice : undefined);
+  };
 
   return (
     <section className={styles.wiz} aria-label={title}>
@@ -832,8 +889,12 @@ function VolumeWizard({
           <p>{summary}</p>
         </div>
         <span className={styles.wizHeadEnd}>
-          {plan && <Pill tone={planTone(state)}>{planStateLabel(state)}</Pill>}
-          {!running && (
+          {plan && (
+            <Pill tone={awaitingReceipt ? "warning" : planTone(state)}>
+              {awaitingReceipt ? "执行结果待确认" : planStateLabel(state)}
+            </Pill>
+          )}
+          {!running && !awaitingReceipt && (
             <button
               className={styles.setIconBtn}
               aria-label={pending && !expired ? "取消计划并关闭" : `关闭${title}`}
@@ -863,6 +924,13 @@ function VolumeWizard({
       </ol>
       <div className={styles.wizBody}>
         {flow.error && <Banner tone="error">{flow.error}</Banner>}
+        {awaitingReceipt && (
+          <Banner tone="error">
+            {flow.checkingReceipt
+              ? "网络连接中断，正在核对这项计划的执行状态。"
+              : "网络连接中断后，尚不能确认这项计划是否已执行。请点“刷新存储状态”继续核对。若一直无法确认，请先查看设备状态和操作记录，不要重复执行。"}
+          </Banner>
+        )}
         {!plan && stage === "disks" && (
           <>
             {mode === "add" && (
@@ -1026,6 +1094,11 @@ function VolumeWizard({
         )}
       </div>
       <div className={styles.wizFoot}>
+        {awaitingReceipt && (
+          <button className={styles.setBtn} onClick={onCollapseReceipt}>
+            收起向导，查看存储概况
+          </button>
+        )}
         {!plan && stage === "disks" && (
           <>
             <p className={styles.wizWarn}>
@@ -1046,7 +1119,7 @@ function VolumeWizard({
             ) : (
               <button
                 className={`${styles.setBtn} primary`}
-                disabled={!selected.length || Boolean(busy)}
+                disabled={!canPlan || !selected.length || Boolean(busy)}
                 onClick={generate}
               >
                 {busy === "plan" ? "正在生成…" : mode === "add" || replacing ? "生成计划" : "生成格式化计划"}
@@ -1060,7 +1133,11 @@ function VolumeWizard({
               <ChevronLeft />
               上一步
             </button>
-            <button className={`${styles.setBtn} primary`} disabled={!choice || Boolean(busy)} onClick={generate}>
+            <button
+              className={`${styles.setBtn} primary`}
+              disabled={!canPlan || !choice || Boolean(busy)}
+              onClick={generate}
+            >
               {busy === "plan" ? "正在生成…" : mode === "add" ? "生成计划" : "生成格式化计划"}
             </button>
           </>
@@ -1097,7 +1174,7 @@ function VolumeWizard({
             完成
           </button>
         )}
-        {state === "expired" && (
+        {(state === "expired" || state === "cancelled") && (
           <button className={`${styles.setBtn} primary`} onClick={flow.dismiss}>
             重新开始
           </button>
@@ -1281,6 +1358,11 @@ function PlanReview({
           为保证硬盘身份没有变化，计划只在十分钟内有效。请重新开始。
         </Callout>
       )}
+      {state === "cancelled" && (
+        <Callout tone="warning" title="计划已取消">
+          可以重新开始。
+        </Callout>
+      )}
       {(state === "failed" || state === "needs_attention") && (
         <Callout tone="danger" title={state === "failed" ? "执行失败" : "需要人工处理"}>
           {planKinds[plan.kind]}
@@ -1434,6 +1516,7 @@ function planStateLabel(state: string): string {
     failed: "失败",
     needs_attention: "需要人工处理",
     expired: "已过期",
+    cancelled: "已取消",
   };
   return labels[state] ? `${labels[state]} · ${state}` : state;
 }
@@ -1441,7 +1524,7 @@ function planStateLabel(state: string): string {
 function planTone(state: string): Tone {
   if (state === "succeeded") return "success";
   if (state === "failed" || state === "needs_attention") return "danger";
-  if (state === "expired") return "warning";
+  if (state === "expired" || state === "cancelled") return "warning";
   return "accent";
 }
 

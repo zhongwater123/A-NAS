@@ -1,4 +1,5 @@
 import { call, client } from "../api/client";
+import { expectedStatus } from "../api/expectedStatus";
 import type { AppListResponse, AppPlan, AppStatus } from "../api.generated";
 
 export type { AppCredential, AppJob, AppShortcut } from "../api.generated";
@@ -12,13 +13,21 @@ export type InstallState = CatalogApp["state"];
 // the image's own user, which may be root, and only reaches its app's data.
 export type ServiceRuntime = NonNullable<InstallPlan["services"]>[number];
 
-export const readApps = (signal?: AbortSignal) => call(client.GET("/api/v1/apps", { signal }));
+export const readApps = (signal?: AbortSignal) =>
+  call(client.GET("/api/v1/apps", { signal, middleware: [expectedStatus(200)] }));
 
 export const readPlan = (appId: string, signal?: AbortSignal) =>
   call(client.GET("/api/v1/apps/{appId}/plan", { params: { path: { appId } }, signal }));
 
-export const installApp = (appId: string, digest: string) =>
-  call(client.POST("/api/v1/apps/{appId}/install", { params: { path: { appId } }, body: { digest } }));
+export const installApp = (appId: string, digest: string, signal: AbortSignal) =>
+  call(
+    client.POST("/api/v1/apps/{appId}/install", {
+      params: { path: { appId } },
+      body: { digest },
+      signal,
+      middleware: [expectedStatus(202)],
+    }),
+  );
 
 export const uninstallApp = (appId: string) =>
   call(client.POST("/api/v1/apps/{appId}/uninstall", { params: { path: { appId } }, body: {} }));

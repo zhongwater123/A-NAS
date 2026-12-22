@@ -3,7 +3,8 @@ import { useEffect, useState } from "react";
 
 import { errorText } from "../api/errorMessages";
 import type { FileEntry, Space } from "../api.generated";
-import { listEntries, listSpaces } from "../files/api";
+import { listSpaces } from "../files/api";
+import { foldersOnly, usePickerEntries } from "../files/usePickerEntries";
 import { spaceLabel } from "../lib/spaces";
 import feedbackStyles from "../ui/feedback.module.css";
 import type { MusicSources } from "./api";
@@ -63,7 +64,13 @@ export function SourcesDialog({ sources, onSave, onClose }: Props) {
         <header>
           <h3>音乐文件夹</h3>
           <small>音乐库只整理这些位置里的音乐。文件留在原处，不会被复制或移动。</small>
-          <button type="button" className={feedbackStyles.phDialogClose} aria-label="关闭" onClick={onClose}>
+          <button
+            type="button"
+            className={feedbackStyles.phDialogClose}
+            aria-label="关闭"
+            disabled={saving}
+            onClick={onClose}
+          >
             <X />
           </button>
         </header>
@@ -87,6 +94,7 @@ export function SourcesDialog({ sources, onSave, onClose }: Props) {
                 role="radio"
                 aria-checked={!custom}
                 className={!custom ? styles.active : ""}
+                disabled={saving}
                 onClick={() => setCustom(false)}
               >
                 <span className={styles.muRadio} />
@@ -100,6 +108,7 @@ export function SourcesDialog({ sources, onSave, onClose }: Props) {
                 role="radio"
                 aria-checked={custom}
                 className={custom ? styles.active : ""}
+                disabled={saving}
                 onClick={() => setCustom(true)}
               >
                 <span className={styles.muRadio} />
@@ -124,6 +133,7 @@ export function SourcesDialog({ sources, onSave, onClose }: Props) {
                     <button
                       type="button"
                       className={`${styles.muIconButton} ${styles.small}`}
+                      disabled={saving}
                       aria-label="移除文件夹"
                       onClick={() => setChosen((current) => current.filter((other) => other !== item))}
                     >
@@ -132,7 +142,7 @@ export function SourcesDialog({ sources, onSave, onClose }: Props) {
                   </div>
                 ))}
                 {!chosen.length && <p className={styles.muSourceEmpty}>还没有选择文件夹</p>}
-                <button type="button" className={styles.muSourceAdd} onClick={() => setPicking(true)}>
+                <button type="button" className={styles.muSourceAdd} disabled={saving} onClick={() => setPicking(true)}>
                   <FolderPlus />
                   添加文件夹
                 </button>
@@ -140,7 +150,7 @@ export function SourcesDialog({ sources, onSave, onClose }: Props) {
             )}
             {error && <p className={styles.muFormError}>{error}</p>}
             <div className={`${styles.phDialogActions} ${feedbackStyles.phDialogActions}`}>
-              <button type="button" onClick={onClose}>
+              <button type="button" disabled={saving} onClick={onClose}>
                 取消
               </button>
               <button
@@ -164,8 +174,7 @@ function FolderPicker({ onPick, onCancel }: { onPick: (item: Chosen) => void; on
   const [spaces, setSpaces] = useState<Space[]>();
   const [space, setSpace] = useState<Space>();
   const [trail, setTrail] = useState<FileEntry[]>([]);
-  const [entries, setEntries] = useState<FileEntry[]>();
-  const [error, setError] = useState("");
+  const [spacesError, setError] = useState("");
   useEffect(() => {
     listSpaces().then(
       (items) => setSpaces(items.filter((item) => !item.viewing)),
@@ -173,26 +182,8 @@ function FolderPicker({ onPick, onCancel }: { onPick: (item: Chosen) => void; on
     );
   }, []);
   const parent = trail.at(-1);
-  const [browsedBefore, setBrowsedBefore] = useState({ space, parent });
-  if (browsedBefore.space !== space || browsedBefore.parent !== parent) {
-    setBrowsedBefore({ space, parent });
-    if (space) setEntries(undefined);
-  }
-  useEffect(() => {
-    if (!space) return;
-    let live = true;
-    listEntries(space.id, parent?.id ?? "").then(
-      (items) => {
-        if (live) setEntries(items.filter((item) => item.kind === "directory"));
-      },
-      () => {
-        if (live) setError("无法读取文件夹");
-      },
-    );
-    return () => {
-      live = false;
-    };
-  }, [space, parent]);
+  const { data: entries, isError } = usePickerEntries(space?.id ?? "", parent?.id ?? "", foldersOnly);
+  const error = isError ? "无法读取文件夹" : spacesError;
   const path = trail.map((entry) => entry.name).join("/");
   return (
     <div className={styles.muPicker}>
@@ -220,7 +211,7 @@ function FolderPicker({ onPick, onCancel }: { onPick: (item: Chosen) => void; on
               <ChevronRight />
             </button>
           ))}
-        {space && !entries && (
+        {space && !entries && !error && (
           <p className={styles.muPickerNote}>
             <Loader2 className={styles.spin} />
             正在读取…

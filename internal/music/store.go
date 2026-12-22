@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"slices"
 	"strings"
 	"time"
 
@@ -40,6 +41,13 @@ func (s *Store) Close() error { return s.db.Close() }
 var databaseSchema = sqlitedb.Schema{
 	Name:     "music.db",
 	Baseline: sqlitedb.Statements(schema),
+	Steps: []sqlitedb.Step{{
+		// A page of albums asks for every cover on it, and each request checks
+		// that a track of the member's library has it (CoverPath).
+		Up: `CREATE INDEX tracks_embedded_cover ON tracks(embedded_cover) WHERE embedded_cover <> '';
+CREATE INDEX tracks_folder_cover ON tracks(folder_cover) WHERE folder_cover <> '';`,
+		Down: "DROP INDEX tracks_embedded_cover; DROP INDEX tracks_folder_cover;",
+	}},
 }
 
 const schema = `
@@ -176,7 +184,10 @@ func scopeClause(scope scope) (string, []any) {
 	if scope.Path == "" {
 		return "space_id = ?", []any{scope.SpaceID}
 	}
-	return "space_id = ? AND (dir = ? OR (dir >= ? AND dir < ?))", []any{scope.SpaceID, scope.Path, scope.Path + "/", scope.Path + "0"}
+	// Bound the index lookup by space and directory. The final predicate
+	// still excludes siblings such as "Music-old" inside the index range.
+	return "space_id = ? AND dir >= ? AND dir < ? AND (dir = ? OR dir >= ?)",
+		[]any{scope.SpaceID, scope.Path, scope.Path + "0", scope.Path, scope.Path + "/"}
 }
 
 func (s *Store) rowsIn(ctx context.Context, scopes []scope) ([]row, error) {
@@ -260,6 +271,51 @@ func (s *Store) rowByID(ctx context.Context, id string) (row, error) {
 	return value, err
 }
 
+// requireTracksInScopes validates unique IDs in batches; insertion still
+// receives the original ordered list, including repeated tracks.
+func requireTracksInScopes(ctx context.Context, db musicReader, scopes []scope, ids []string) error {
+	seen := make(map[string]struct{}, len(ids))
+	keys := make([]any, 0, len(ids))
+	for _, id := range ids {
+		if _, ok := seen[id]; !ok {
+			seen[id] = struct{}{}
+			keys = append(keys, id)
+		}
+	}
+	for batch := range slices.Chunk(keys, playlistTrackBatchSize) {
+		if err := requireTrackBatchInScopes(ctx, db, scopes, batch); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func requireTrackBatchInScopes(ctx context.Context, db musicReader, scopes []scope, keys []any) error {
+	rows, err := db.QueryContext(ctx, "SELECT space_id, dir FROM tracks WHERE id IN ("+sqlitedb.Placeholders(len(keys))+")", keys...)
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	count := 0
+	for rows.Next() {
+		var spaceID, dir string
+		if err := rows.Scan(&spaceID, &dir); err != nil {
+			return err
+		}
+		if !inScopes(scopes, spaceID, dir) {
+			return ErrNotFound
+		}
+		count++
+	}
+	if err := rows.Err(); err != nil {
+		return err
+	}
+	if count != len(keys) {
+		return ErrNotFound
+	}
+	return nil
+}
+
 func (s *Store) upsert(ctx context.Context, tx *sql.Tx, value row) error {
 	_, err := tx.ExecContext(ctx, `
 INSERT INTO tracks(`+trackColumns+`) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
@@ -281,6 +337,11 @@ sample_rate=excluded.sample_rate, bit_depth=excluded.bit_depth`,
 func formatTime(value time.Time) string { return sqlitedb.FormatTime(value) }
 
 var errNoRows = sql.ErrNoRows
+
+type musicReader interface {
+	QueryRowContext(context.Context, string, ...any) *sql.Row
+	QueryContext(context.Context, string, ...any) (*sql.Rows, error)
+}
 
 type execer interface {
 	ExecContext(context.Context, string, ...any) (sql.Result, error)

@@ -1,8 +1,9 @@
 import { render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { describe, expect, it, vi } from "vitest";
+import { describe, expect, it, onTestFinished, vi } from "vitest";
 
 import type { FileEntry, Space, TransferLocation } from "../api.generated";
+import { onRestored } from "../files/changes";
 import { FilePanel } from "../files/FilePanel";
 import { SharesProvider } from "../shares/SharesProvider";
 import { backupHandlers, restores } from "../test/handlers/backup";
@@ -64,6 +65,14 @@ const versions = (fileId: string): SnapshotMatch => ({
   ],
 });
 
+// hearRestores hears the spaces files were put back into, as 文件管理 does to
+// refresh the folder behind the dialog.
+function hearRestores() {
+  const heard = vi.fn();
+  onTestFinished(onRestored(heard));
+  return heard;
+}
+
 describe("VersionsDialog", () => {
   it.each(["renamed-folder", "edited-original", "replaced-original"] as const)(
     "reports the committed location and the live original after %s",
@@ -110,15 +119,7 @@ describe("VersionsDialog", () => {
         ...restore.handlers,
       );
       const user = userEvent.setup();
-      render(
-        <VersionsDialog
-          file={plan}
-          space={personal}
-          folders={["文档"]}
-          onClose={() => undefined}
-          onChanged={() => undefined}
-        />,
-      );
+      render(<VersionsDialog file={plan} space={personal} folders={["文档"]} onClose={() => undefined} />);
       const dialog = await screen.findByRole("dialog", { name: "历史版本" });
       await user.click(await within(dialog).findByRole("button", { name: /^还原到/ }));
       const confirm = await screen.findByRole("dialog", { name: "还原到这个版本？" });
@@ -152,15 +153,7 @@ describe("VersionsDialog", () => {
       }),
     );
     const user = userEvent.setup();
-    render(
-      <VersionsDialog
-        file={plan}
-        space={personal}
-        folders={["文档"]}
-        onClose={() => undefined}
-        onChanged={() => undefined}
-      />,
-    );
+    render(<VersionsDialog file={plan} space={personal} folders={["文档"]} onClose={() => undefined} />);
     const dialog = await screen.findByRole("dialog", { name: "历史版本" });
     await user.click(await within(dialog).findByRole("button", { name: /^还原到/ }));
     const confirm = await screen.findByRole("dialog", { name: "还原到这个版本？" });
@@ -198,17 +191,9 @@ describe("VersionsDialog", () => {
       }),
       ...restored.handlers,
     );
-    const onChanged = vi.fn();
+    const heard = hearRestores();
     const user = userEvent.setup();
-    render(
-      <VersionsDialog
-        file={plan}
-        space={personal}
-        folders={["文档"]}
-        onClose={() => undefined}
-        onChanged={onChanged}
-      />,
-    );
+    render(<VersionsDialog file={plan} space={personal} folders={["文档"]} onClose={() => undefined} />);
 
     const dialog = await screen.findByRole("dialog", { name: "历史版本" });
     expect(within(dialog).getByText("个人空间 / 文档 · 现在 2.0 KiB，修改于", { exact: false })).toBeTruthy();
@@ -237,7 +222,7 @@ describe("VersionsDialog", () => {
         body: { parentId: "file:docs", name: "计划.docx", replace: true },
       },
     ]);
-    expect(onChanged).toHaveBeenCalledTimes(1);
+    expect(heard.mock.calls).toEqual([[personal.id]]);
     // The list now follows the restored file, which holds the older version.
     await waitFor(() => expect(asked).toEqual([plan.id, "file:plan-restored"]));
     const refreshed = await within(dialog).findByRole("list", { name: "版本" });
@@ -285,17 +270,9 @@ describe("VersionsDialog", () => {
       }),
       ...restored.handlers,
     );
-    const onChanged = vi.fn();
+    const heard = hearRestores();
     const user = userEvent.setup();
-    render(
-      <VersionsDialog
-        file={plan}
-        space={personal}
-        folders={["文档"]}
-        onClose={() => undefined}
-        onChanged={onChanged}
-      />,
-    );
+    render(<VersionsDialog file={plan} space={personal} folders={["文档"]} onClose={() => undefined} />);
 
     const dialog = await screen.findByRole("dialog", { name: "历史版本" });
     const list = await within(dialog).findByRole("list", { name: "版本" });
@@ -315,7 +292,7 @@ describe("VersionsDialog", () => {
     expect(within(currentRow).getByText("当前版本")).toBeTruthy();
     expect(within(previousRow).getByRole("link", { name: /下载/ })).toHaveAttribute("download", plan.name);
     expect(asked).toEqual([plan.id, "file:plan-copy", plan.id]);
-    expect(onChanged).toHaveBeenCalledTimes(1);
+    expect(heard.mock.calls).toEqual([[personal.id]]);
     expect(restored.sent).toEqual([
       {
         snapshotId: "snapshot:manual",
@@ -412,17 +389,9 @@ describe("VersionsDialog", () => {
       }),
       ...restored.handlers,
     );
-    const onChanged = vi.fn();
+    const heard = hearRestores();
     const user = userEvent.setup();
-    render(
-      <VersionsDialog
-        file={plan}
-        space={personal}
-        folders={["文档"]}
-        onClose={() => undefined}
-        onChanged={onChanged}
-      />,
-    );
+    render(<VersionsDialog file={plan} space={personal} folders={["文档"]} onClose={() => undefined} />);
 
     const list = await screen.findByRole("list", { name: "版本" });
     await user.click(within(within(list).getAllByRole("listitem")[1]).getByRole("button", { name: /另存一份$/ }));
@@ -436,6 +405,6 @@ describe("VersionsDialog", () => {
     expect(restored.sent).toEqual([
       { snapshotId: "snapshot:manual", entryId: "entry:before", body: { parentId: "file:docs", name: name.value } },
     ]);
-    expect(onChanged).toHaveBeenCalledTimes(1);
+    expect(heard.mock.calls).toEqual([[personal.id]]);
   });
 });
