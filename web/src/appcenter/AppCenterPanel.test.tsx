@@ -447,11 +447,13 @@ describe("AppCenterPanel", () => {
 
   it("follows an install from its plan through progress to opening the app", async () => {
     let memos = app("memos", { webPort: 5230, notes: "默认账号 `admin`" });
+    // The receipt and catalog show successive states of the same job.
+    const started = job({ startedAt: "2026-10-12T09:00:00Z" });
     const posts = serve(
       () => [memos],
       () => {
-        memos = { ...memos, state: "installing", job: job({ output: ["Pulling images"] }) };
-        return job();
+        memos = { ...memos, state: "installing", job: { ...started, output: ["Pulling images"] } };
+        return started;
       },
     );
     const open = vi.spyOn(window, "open").mockReturnValue(null);
@@ -467,6 +469,7 @@ describe("AppCenterPanel", () => {
 
     const progress = await screen.findByRole("dialog", { name: "安装进度" });
     expect(within(progress).getByText("正在安装 Memos")).toBeTruthy();
+    await refresh();
     expect((await within(progress).findAllByText("Pulling images")).length).toBeGreaterThan(0);
 
     memos = {
@@ -474,7 +477,7 @@ describe("AppCenterPanel", () => {
       state: "installed",
       running: 1,
       total: 1,
-      job: job({ state: "succeeded", output: ["Started"] }),
+      job: { ...started, state: "succeeded", output: ["Started"] },
     };
     await refresh();
     const done = await screen.findByRole("dialog", { name: "安装完成" });
@@ -488,6 +491,7 @@ describe("AppCenterPanel", () => {
     );
     expect(screen.queryByRole("dialog", { name: "安装完成" })).toBeNull();
     expect(screen.getByText(/已安装 · 1\/1 个容器运行中/)).toBeTruthy();
+    expect(posts).toEqual(["/api/v1/apps/memos/install"]);
   });
 
   it.each([
