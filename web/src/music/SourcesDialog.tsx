@@ -2,6 +2,7 @@ import { useQuery } from "@tanstack/react-query";
 import { ArrowLeft, Check, ChevronRight, Folder, FolderPlus, HardDrive, Loader2, Users, X } from "lucide-react";
 import { type RefObject, useLayoutEffect, useRef, useState } from "react";
 
+import { accessDenied } from "../api/access";
 import { APIError } from "../api/client";
 import { errorText } from "../api/errorMessages";
 import type { FileEntry, Space } from "../api.generated";
@@ -279,7 +280,7 @@ function FolderPicker({
   const read = space ? foldersRead : spacesRead;
   const wrongScope = foldersRead.data?.some((item) => item.spaceId !== space?.id || (item.parentId ?? "") !== parentId);
   const unavailable = read.isError || wrongScope;
-  const restricted = read.error instanceof APIError && (read.error.status === 401 || read.error.status === 403);
+  const restricted = accessDenied(read.error);
   const subject = space ? "文件夹" : "空间";
   const path = trail.map((entry) => entry.name).join("/");
   return (

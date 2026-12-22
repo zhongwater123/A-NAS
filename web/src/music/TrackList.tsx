@@ -276,8 +276,6 @@ export function TrackList({
         event.preventDefault();
         setActive(position ?? 0);
         const box = row.getBoundingClientRect();
-        const playlistView = playlist ? scrollRef.current : null;
-        let removalFocus: Element | null = null;
         openMenu(
           {
             clientX: box.left,
@@ -285,25 +283,10 @@ export function TrackList({
             keyboardOrigin: {
               isCurrent: () => grid.isConnected && owner.current === scope,
               allowFocusAfterPlaylistRemoval: () => {
-                removalFocus = grid.ownerDocument.activeElement;
-                removalFallback.current = playlistView ?? undefined;
+                removalFallback.current = (playlist && scrollRef.current) ?? undefined;
               },
               restoreFocus: () => {
                 if (grid.isConnected && owner.current === scope) grid.focus({ preventScroll: true });
-                else if (
-                  removalFocus &&
-                  (grid.ownerDocument.activeElement === removalFocus ||
-                    grid.ownerDocument.activeElement === grid.ownerDocument.body) &&
-                  !grid.isConnected &&
-                  playlistView?.isConnected &&
-                  scrollRef.current === playlistView &&
-                  playlistView.dataset.playlistId === playlist?.id &&
-                  !playlistView.querySelector('[role="grid"]')
-                ) {
-                  // Optimistic removal can unmount the focused grid before the menu closes.
-                  playlistView.focus({ preventScroll: true });
-                }
-                removalFocus = null;
               },
             },
           },

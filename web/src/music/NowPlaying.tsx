@@ -2,6 +2,7 @@ import { type QueryClient, useQuery } from "@tanstack/react-query";
 import { ChevronDown, Disc3, Mic2 } from "lucide-react";
 import { type RefObject, useEffect, useId, useRef, useState } from "react";
 
+import { accessDenied } from "../api/access";
 import { APIError, watchSession } from "../api/client";
 import { coverURL, getLyrics, type Track } from "./api";
 import { Cover, useMusic } from "./context";
@@ -60,11 +61,10 @@ function useLyrics(track: Track | undefined, userId: string, client: QueryClient
           return sameSession() ? { kind: "ready", lyrics: parseLyrics(text) } : { kind: "denied" };
         } catch (error) {
           signal.throwIfAborted();
-          const status = error instanceof APIError ? error.status : undefined;
           // Replace previous lyrics on a decisive response. An error that
           // keeps old data could show revoked lyrics after a later retry.
-          if (!sameSession() || status === 401 || status === 403) return { kind: "denied" };
-          if (status === 404) return { kind: "missing" };
+          if (!sameSession() || accessDenied(error)) return { kind: "denied" };
+          if (error instanceof APIError && error.status === 404) return { kind: "missing" };
           throw error;
         }
       },

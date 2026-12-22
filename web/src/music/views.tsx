@@ -866,14 +866,7 @@ export function PlaylistView({
     );
   const missing = playlist.trackIds.length - slots.length;
   return (
-    <div
-      className={styles.muView}
-      ref={scrollRef}
-      role="region"
-      aria-label={playlist.name}
-      data-playlist-id={playlist.id}
-      tabIndex={-1}
-    >
+    <div className={styles.muView} ref={scrollRef} role="region" aria-label={playlist.name} tabIndex={-1}>
       <Hero
         art={<Mosaic coverIds={playlistCovers(playlist.trackIds, music.index.byId)} name={playlist.name} />}
         label="歌单"

@@ -5,7 +5,7 @@ import styles from "./floating.module.css";
 
 // A submenu uses the same Radix keyboard, collision and dismissal handling
 // as its parent, even when it grows beyond the parent card. It has its own
-// module because Menu.tsx is in the first load and nothing there has one.
+// module because only the music window has one, and Menu.tsx serves others.
 export function MenuSub({
   trigger,
   className = "",
