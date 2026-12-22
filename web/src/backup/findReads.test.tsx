@@ -335,3 +335,84 @@ describe("备份中心按空间读取", () => {
     }
   });
 });
+
+it("Chinese filename composition sends only the committed query to each space", async () => {
+  serve();
+  const calls: Array<{ spaceId: string; term: string | null }> = [];
+  const final = match(snapshots[0], "合同.pdf");
+  server.use(
+    http.get(searchPath, ({ params, query }) => {
+      const term = query.get("q");
+      calls.push({ spaceId: params.spaceId, term });
+      return list(term === "合同" && params.spaceId === personal.id ? [final] : []);
+    }),
+  );
+  await enter();
+  const field = input();
+  fireEvent.compositionStart(field, { data: "" });
+  fireEvent.change(field, { target: { value: "he" } });
+  await act(async () => {
+    await new Promise((resolve) => setTimeout(resolve, 500));
+  });
+  fireEvent.change(field, { target: { value: "hetong" } });
+  await act(async () => {
+    await new Promise((resolve) => setTimeout(resolve, 500));
+  });
+  fireEvent.compositionEnd(field, { data: "合同", target: { value: "合同" } });
+  fireEvent.change(field, { target: { value: "合同" } });
+  expect(await screen.findByTitle(final.path)).toBeVisible();
+  await waitFor(() => expect(calls.filter((c) => c.term === "合同")).toHaveLength(2));
+  expect(calls.map((c) => c.term)).toEqual(["合同", "合同"]);
+});
+
+it("discards interrupted composition on blur or range change and keeps ordinary search usable", async () => {
+  serve();
+  const calls: Array<{ spaceId: string; term: string | null }> = [];
+  const privateMatch = match(snapshots[0], "原合同.pdf");
+  const sharedMatch = match(snapshots[1], "共享合同.pdf");
+  server.use(
+    http.get(searchPath, ({ params, query }) => {
+      const term = query.get("q");
+      calls.push({ spaceId: params.spaceId, term });
+      return list(term === "合同" ? [params.spaceId === personal.id ? privateMatch : sharedMatch] : []);
+    }),
+  );
+  await enter();
+  search("合同");
+  expect(await screen.findByTitle(privateMatch.path)).toBeVisible();
+  expect(await screen.findByTitle(sharedMatch.path)).toBeVisible();
+  const field = input();
+  fireEvent.compositionStart(field);
+  fireEvent.change(field, { target: { value: "he" } });
+  await act(async () => {
+    await new Promise((resolve) => setTimeout(resolve, 350));
+  });
+  expect(calls).toHaveLength(2);
+  fireEvent.blur(field);
+  expect(field).toHaveValue("合同");
+
+  fireEvent.compositionStart(field);
+  fireEvent.change(field, { target: { value: "hetong" } });
+  fireEvent.click(screen.getByRole("radio", { name: "共享空间" }));
+  expect(field).toHaveValue("合同");
+  await waitFor(() => expect(calls).toHaveLength(3));
+  expect(calls[2]).toEqual({ spaceId: shared.id, term: "合同" });
+  expect(screen.queryByTitle(privateMatch.path)).toBeNull();
+  fireEvent.compositionEnd(field, { data: "hetong" });
+  fireEvent.input(field, { target: { value: "hetong" }, inputType: "insertCompositionText", isComposing: false });
+  expect(field).toHaveValue("合同");
+  await act(async () => {
+    await new Promise((resolve) => setTimeout(resolve, 350));
+  });
+  expect(calls).toHaveLength(3);
+
+  fireEvent.compositionStart(field);
+  fireEvent.change(field, { target: { value: "new" } });
+  fireEvent.click(screen.getByRole("button", { name: "清除" }));
+  fireEvent.compositionEnd(field, { data: "new" });
+  fireEvent.input(field, { target: { value: "new" }, inputType: "insertCompositionText", isComposing: false });
+  expect(field).toHaveValue("");
+  search("另一份");
+  await waitFor(() => expect(calls).toHaveLength(4));
+  expect(calls[3]).toEqual({ spaceId: shared.id, term: "另一份" });
+});
