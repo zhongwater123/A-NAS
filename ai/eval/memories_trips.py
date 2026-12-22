@@ -1,6 +1,6 @@
 """R5 trips: home cities by vote of days, then runs of photos away from all of them.
 
-As the R5 card decided (the user, 2026-11-12; H1 + T1):
+As the R5 card decided (H1 + T1; docs/research/photo-memories-offline-experiment.md):
 
 - Home cities (H1). For each month of a library, look at the located days in
   the months from six before to six after it; every city that holds at least
@@ -40,9 +40,7 @@ not count.
 
 import collections
 import json
-import math
 import os
-import re
 from datetime import date
 
 from eval import datasets, memories_signals
@@ -506,67 +504,11 @@ def admin2_names(path, chinese_names):
     return names
 
 
-def photobench_photos(root):
-    """PhotoBench's photos (keys photobench:albumN/<file name>) with the capture time
-    and location of its metadata.json (the Protected release's, per album)."""
-    from datetime import datetime
-
-    from eval.memories_types import Photo
-
+def placed(entries):
+    """memories_signals' (Photo, lat, lon, path) entries as Photos that carry their place, as trips reads them."""
     found = []
-    for album in sorted(os.listdir(os.path.join(root, "meta", "protected"))):
-        path = os.path.join(root, "meta", "protected", album, "images", "metadata", "metadata.json")
-        with open(path, encoding="utf-8") as file:
-            rows = json.load(file)
-        for name, row in sorted(rows.items()):
-            when = row.get("time")
-            photo = Photo(key=f"photobench:{album}/{name}", library=album,
-                          taken_at=datetime.fromisoformat(when) if when else None)
-            photo.lat, photo.lon = row.get("latitude"), row.get("longitude")
-            found.append(photo)
-    return found
-
-
-def teamlib_capture_time(row):
-    """A team-library file's capture time as the photo service reads it: the EXIF
-    wall clock, else the API's UTC time moved by the EXIF offset, else none."""
-    from datetime import datetime, timedelta, timezone
-
-    if row["exif_taken_at"]:
-        return datetime.fromisoformat(row["exif_taken_at"])
-    if not row["api_taken_at"]:
-        return None
-    when = datetime.fromisoformat(row["api_taken_at"].replace("Z", "+00:00"))
-    match = re.fullmatch(r"([+-])(\d\d):(\d\d)", row["offset"] or "")
-    if match:
-        sign = 1 if match.group(1) == "+" else -1
-        zone = timezone(sign * timedelta(hours=int(match.group(2)), minutes=int(match.group(3))))
-        return when.astimezone(zone).replace(tzinfo=None)
-    return when.replace(tzinfo=None)
-
-
-def teamlib_photos(base=None):
-    """The team library's stills, one library per person (P<n>), with the capture
-    time and location the export recorded (keys teamlib:P<n>/<path>)."""
-    from eval import memories_data
-    from eval.memories_types import Photo
-
-    # A copy of a photo the library also has as the original (runs/memories/
-    # teamlib-duplicates.csv) would count its days twice.
-    dropped = memories_signals.teamlib_dropped(base)
-    # Times and places estimated where the file has none (runs/memories/teamlib-filled.csv), if there.
-    filled = memories_signals.teamlib_filled(base)
-    found = []
-    for person, row in memories_data.teamlib_rows(base):
-        if row["kind"] not in memories_data.TEAMLIB_STILLS or f"teamlib:{person}/{row['relpath']}" in dropped:
-            continue
-        photo = Photo(key=f"teamlib:{person}/{row['relpath']}", library=person, taken_at=teamlib_capture_time(row))
-        # A phone that records 0/0 or no fix reads as NaN; that is no location.
-        lat, lon = (float(row[k]) if row[k] else math.nan for k in ("lat", "lon"))
-        located = math.isfinite(lat) and math.isfinite(lon) and (lat, lon) != (0.0, 0.0)
-        photo.lat, photo.lon = (lat, lon) if located else (None, None)
-        if photo.key in filled:
-            photo.taken_at, photo.lat, photo.lon = filled[photo.key]
+    for photo, lat, lon, _path in entries:
+        photo.lat, photo.lon = lat, lon
         found.append(photo)
     return found
 
@@ -586,9 +528,9 @@ def main():
     if args.source == "camroll":
         photos = camroll_photos()
     elif args.source == "photobench":
-        photos = photobench_photos(os.path.join(datasets.ROOT, "photobench"))
+        photos = placed(memories_signals.photobench_photos())
     else:
-        photos = teamlib_photos()
+        photos = placed(memories_signals.teamlib_photos())
     found = trips(photos, index, destinations, group=destinations)
     for library in found.values():
         for trip in library:

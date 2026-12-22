@@ -1,6 +1,7 @@
 """Photo signals S1-S7 for the album-memories experiment (development only).
 
-Decided cards (doc "相册「回忆 / 精选」推荐方案", tab "选型卡 · B"):
+The cards as decided (docs/research/photo-memories-offline-experiment.md,
+section 40 个点; the product decisions in docs/decisions/2026-11-12-photo-memories-offline-decisions.md):
 
 - S1 sharpness and exposure: variance of the Laplacian on the whole picture,
   the largest of a 4 x 4 grid of tiles and inside face boxes ("subject
@@ -564,10 +565,10 @@ def camroll_table(base=None, model_dir=None, geonames=None, edge=CAMROLL_EDGE, w
             archive.close()
 
 
-# PhotoBench (three real phone albums, A 2026-11-19): metadata.json gives each photo's
+# PhotoBench (three real phone albums): metadata.json gives each photo's
 # time and GPS; the photos are phone originals, so S1 is measured at the product's
 # EDGE (K1 takes percentiles within a library, so the size only has to be the same
-# for every photo of it). Keys are photobench:<album>/<file name>, as A's trips use.
+# for every photo of it). Keys are photobench:<album>/<file name>, as the trips use.
 PHOTOBENCH = "photobench"
 PHOTOBENCH_ALBUMS = ("album1", "album2", "album3")
 
@@ -617,10 +618,11 @@ def photobench_table(base=None, model_dir=None, geonames=None, edge=EDGE, window
 
 # The team library (colleagues' phone uploads, 2026-12-02): memories_teamlib_fetch saves
 # each person's originals under teamlib/P<n>/ with manifest.csv. Keys are
-# teamlib:P<n>/<relpath>, one library per person, still images only (A's ingest takes
-# photo, live_photo and motion_photo; videos stay out). Phone originals, so S1 at EDGE.
+# teamlib:P<n>/<relpath>, one library per person, still images only (memories_data's
+# TEAMLIB_STILLS; videos stay out). Phone originals, so S1 at EDGE. teamlib_photos and
+# photobench_photos are the only readers of these libraries: memories_trips uses them too,
+# so a photo has one capture time and one place in every module.
 TEAMLIB = "teamlib"
-TEAMLIB_STILLS = ("photo", "live_photo", "motion_photo")
 
 
 def teamlib_capture_time(row):
@@ -642,7 +644,7 @@ def teamlib_capture_time(row):
 
 
 def teamlib_dropped(base=None):
-    """Keys A's dedup (runs/memories/teamlib-duplicates.csv: dropped, kept, cosine) leaves out:
+    """Keys the dedup (runs/memories/teamlib-duplicates.csv: dropped, kept, cosine) leaves out:
     the same picture twice in one library, cosine >= 0.98, the GPS / camera / larger copy kept."""
     path = os.path.join(base or datasets.ROOT, "runs", "memories", "teamlib-duplicates.csv")
     if not os.path.isfile(path):
@@ -652,7 +654,7 @@ def teamlib_dropped(base=None):
 
 
 def teamlib_filled(base=None):
-    """{key: (taken_at, lat, lon)} from A's runs/memories/teamlib-filled.csv: the file's own time
+    """{key: (taken_at, lat, lon)} from runs/memories/teamlib-filled.csv: the file's own time
     and place, else a time from the burst numbering or a near copy and a place borrowed from photos
     taken close by; None where it stays unknown. Empty when the file is not there."""
     from datetime import datetime
@@ -670,49 +672,31 @@ def teamlib_filled(base=None):
     return filled
 
 
-def teamlib_excluded(base=None):
-    """People teamlib/excluded.json ({P<n>: why}) keeps out of the round, as A's teamlib_rows does."""
-    path = os.path.join(base or datasets.ROOT, TEAMLIB, "excluded.json")
-    if not os.path.isfile(path):
-        return frozenset()
-    with open(path, encoding="utf-8") as file:
-        return frozenset(json.load(file))
-
-
 def teamlib_photos(base=None, vectors=None):
     """[(Photo, lat, lon, path or None)] for every still image in the team library's manifests,
     less the duplicates teamlib-duplicates.csv names; times and places from teamlib-filled.csv
-    where it has the photo, so S2's stacks and S5's places match A's trips and pipeline."""
+    where it has the photo, so S2's stacks and S5's places match the trips and the pipeline."""
+    from eval import memories_data
     from eval.memories_types import Photo
 
     top = os.path.join(base or datasets.ROOT, TEAMLIB)
     dropped = teamlib_dropped(base)
     filled = teamlib_filled(base)
-    excluded = teamlib_excluded(base)
     found = []
-    for person in sorted(os.listdir(top)) if os.path.isdir(top) else []:
-        if person in excluded:
+    for person, row in sorted(memories_data.teamlib_rows(base), key=lambda item: (item[0], item[1]["relpath"])):
+        key = f"{TEAMLIB}:{person}/{row['relpath']}"
+        if row.get("kind") not in memories_data.TEAMLIB_STILLS or key in dropped:
             continue
-        manifest = os.path.join(top, person, "manifest.csv")
-        if not os.path.isfile(manifest):
-            continue
-        with open(manifest, encoding="utf-8", newline="") as file:
-            rows = list(csv.DictReader(file))
-        for row in sorted(rows, key=lambda r: r["relpath"]):
-            if row.get("kind") not in TEAMLIB_STILLS:
-                continue
-            key = f"{TEAMLIB}:{person}/{row['relpath']}"
-            if key in dropped:
-                continue
-            path = os.path.join(top, person, *row["relpath"].split("/"))
-            lat, lon = (float(row["lat"]), float(row["lon"])) if row.get("lat") and row.get("lon") else (None, None)
-            if lat is not None and not (math.isfinite(lat) and math.isfinite(lon)):
-                lat = lon = None  # a NaN written before the copy checked for GPS tags without a fix
-            taken = teamlib_capture_time(row)
-            if key in filled:
-                taken, lat, lon = filled[key]
-            photo = Photo(key=key, library=person, taken_at=taken, vector=(vectors or {}).get(key))
-            found.append((photo, lat, lon, path if os.path.isfile(path) else None))
+        path = os.path.join(top, person, *row["relpath"].split("/"))
+        lat, lon = (float(row["lat"]), float(row["lon"])) if row.get("lat") and row.get("lon") else (None, None)
+        # A phone without a fix records 0/0, which reads as NaN or as 0, 0: neither is a place.
+        if lat is not None and (not (math.isfinite(lat) and math.isfinite(lon)) or (lat, lon) == (0.0, 0.0)):
+            lat = lon = None
+        taken = teamlib_capture_time(row)
+        if key in filled:
+            taken, lat, lon = filled[key]
+        photo = Photo(key=key, library=person, taken_at=taken, vector=(vectors or {}).get(key))
+        found.append((photo, lat, lon, path if os.path.isfile(path) else None))
     return found
 
 

@@ -381,6 +381,7 @@ class TeamlibTest(unittest.TestCase):
         self.assertEqual(t({"exif_taken_at": "", "api_taken_at": "2026-08-05T02:00:00Z", "offset": "无偏移"}),
                          datetime(2026, 8, 5, 2))
         self.assertIsNone(t({"exif_taken_at": "", "api_taken_at": "0001-01-01T00:00:00Z"}))
+        self.assertIsNone(t({"exif_taken_at": "", "api_taken_at": "0001-01-01T00:00:00Z", "offset": "-05:00"}))
         self.assertIsNone(t({"exif_taken_at": "", "api_taken_at": ""}))
 
     def test_photos_are_the_still_images_of_every_manifest_keyed_by_person(self):
@@ -399,7 +400,7 @@ class TeamlibTest(unittest.TestCase):
             writer.writerow({"relpath": "v.mov", "kind": "live_video", "exif_taken_at": "", "api_taken_at": "",
                              "offset": "", "lat": "", "lon": ""})
             writer.writerow({"relpath": "b.jpg", "kind": "motion_photo", "exif_taken_at": "", "api_taken_at": "",
-                             "offset": "", "lat": "", "lon": ""})
+                             "offset": "", "lat": "0", "lon": "0"})  # GPS tags without a fix
         found = signals.teamlib_photos(base, {"teamlib:P2/旅行/a.jpg": [1.0]})
         self.assertEqual([(p.key, p.library, lat, path is not None, p.vector) for p, lat, _lon, path in found],
                          [("teamlib:P2/b.jpg", "P2", None, False, None),
