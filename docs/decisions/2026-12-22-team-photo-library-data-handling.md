@@ -37,7 +37,8 @@
 
 - `teamlib/`、`teamlib-removed/`、`teamlib-snapshots/`：原件、清单、账号对应表和它们的旧版本；
 - `labels/teamlib-owner/`：主人的答案；
-- `cache/*/teamlib.npz` 和 `runs/memories/teamlib-*`：向量、照片描述、标题和选中的照片清单；
+- `cache/*/teamlib.npz`：向量；
+- `runs/memories/` 和 `scratch/` 里由团队图库算出来的文件：照片描述、标题和选中的照片清单。多数名字里有 `teamlib`，也有没写的，所以要按内容再查一遍 `P<n>/` 和 `teamlib`；
 - 发给主人的评审页，里面有缩略图。
 
 实验 NAS 上的原件由本人删除，或本人同意后由管理员删除账号。删完在本页写下日期。
