@@ -104,3 +104,80 @@ it("keeps the old catalog after a partial response to a finished scan, and only 
     play.mockRestore();
   }
 });
+
+it("rejects incomplete recent history on opening and retries only that read", async () => {
+  const id = "user:recent-opening";
+  localStorage.clear();
+  setSession(session({ id, username: "recent", role: "member" }, { csrfToken: "fixture" }));
+  const song = track("history-song", { title: "Verified history song" });
+  const item = { trackId: song.id, playedAt: "2026-12-18T05:00:00Z", plays: 1 };
+  let reads = 0;
+  let deletes = 0;
+  let scans = 0;
+  server.use(...musicHandlers({ tracks: [song] }));
+  server.use(
+    http.get("*/api/v1/music/recent", () => {
+      reads++;
+      return reads === 1 ? HttpResponse.json({ items: [] }, { status: 206 }) : HttpResponse.json({ items: [item] });
+    }),
+    http.delete("*/api/v1/music/recent", () => {
+      deletes++;
+      return new HttpResponse(null, { status: 204 });
+    }),
+    http.post("*/api/v1/music/library/scan", () => {
+      scans++;
+      return HttpResponse.json(musicStatus(1), { status: 202 });
+    }),
+  );
+  render(<MusicPanel userId={id} />);
+  expect(await screen.findByText(song.title)).toBeVisible();
+  fireEvent.click(screen.getByRole("button", { name: "最近播放" }));
+  expect(await screen.findByRole("button", { name: /重试读取/ })).toBeEnabled();
+  expect(screen.queryByText("还没有播放记录")).not.toBeInTheDocument();
+  expect(screen.queryByText("清空记录")).not.toBeInTheDocument();
+  fireEvent.click(screen.getByRole("button", { name: /重试读取/ }));
+  expect(await screen.findByText(song.title)).toBeVisible();
+  expect([reads, deletes, scans]).toEqual([2, 0, 1]);
+});
+
+it.each([206, 200])("holds unknown clear after incomplete history read (%s)", async (invalidStatus) => {
+  const id = "user:recent-clear";
+  localStorage.clear();
+  setSession(session({ id, username: "recent", role: "member" }, { csrfToken: "fixture" }));
+  const song = track("history-retained", { title: "Retained history song" });
+  const item = { trackId: song.id, playedAt: "2026-12-18T05:00:00Z", plays: 1 };
+  let reads = 0;
+  let deletes = 0;
+  let scans = 0;
+  server.use(...musicHandlers({ tracks: [song] }));
+  server.use(
+    http.get("*/api/v1/music/recent", () => {
+      reads++;
+      if (reads === 2)
+        return invalidStatus === 206 ? HttpResponse.json({ items: [] }, { status: 206 }) : HttpResponse.json({});
+      return HttpResponse.json({ items: [item] });
+    }),
+    http.delete("*/api/v1/music/recent", () => {
+      deletes++;
+      return new HttpResponse(null, { status: 202 });
+    }),
+    http.post("*/api/v1/music/library/scan", () => {
+      scans++;
+      return HttpResponse.json(musicStatus(1), { status: 202 });
+    }),
+  );
+  render(<MusicPanel userId={id} />);
+  await screen.findByText(song.title);
+  fireEvent.click(screen.getByRole("button", { name: "最近播放" }));
+  fireEvent.click(await screen.findByRole("button", { name: "清空记录" }));
+  fireEvent.click(await screen.findByRole("button", { name: "清空" }));
+  const retry = await screen.findByRole("button", { name: "重新读取" });
+  expect(screen.getByText(song.title)).toBeVisible();
+  expect(screen.queryByText("还没有播放记录")).not.toBeInTheDocument();
+  expect(screen.queryByRole("button", { name: "清空记录" })).not.toBeInTheDocument();
+  expect([reads, deletes, scans]).toEqual([2, 1, 1]);
+  fireEvent.click(retry);
+  await waitFor(() => expect(screen.getByRole("button", { name: "清空记录" })).toBeEnabled());
+  expect(screen.getByText(song.title)).toBeVisible();
+  expect([reads, deletes, scans]).toEqual([3, 1, 1]);
+});
