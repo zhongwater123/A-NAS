@@ -1,6 +1,8 @@
+import { Check } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 
 import type { Project } from "../../api/client";
+import { exampleNumber } from "../../app/example";
 import { useProjectFiles, useSelection } from "../../app/features";
 import type { LocalEntry } from "../../app/localImport";
 import { fileThumbnailURL } from "../../app/media";
@@ -68,7 +70,6 @@ export function DayOverview({ work, paused }: { work: Project; paused: boolean }
   const checked = (file: ProjectFile) => ready(file) && (preview?.ids.has(file.id) ? preview.selected : file.selected);
   const selected = usable.filter(checked).length;
   const all = choices.length > 0 && choices.every(checked);
-  const importing = work.files.some((file) => !file.read);
   const labels = {
     all: messages.allClips(usable.length),
     landscape: messages.landscape(usable.filter((file) => orientationOf(file) === "landscape").length),
@@ -113,7 +114,9 @@ export function DayOverview({ work, paused }: { work: Project; paused: boolean }
             <div className={styles.dayHead}>
               <span>{dayLabel(day)}</span>
               <span className={styles.muted}>
-                {importing ? messages.dayReady(list.filter(ready).length, list.length) : messages.dayFiles(list.length)}
+                {list.some((file) => !file.read)
+                  ? messages.dayReady(list.filter(ready).length, list.length)
+                  : messages.dayFiles(list.length)}
               </span>
             </div>
             <div className={styles.thumbs}>
@@ -121,6 +124,7 @@ export function DayOverview({ work, paused }: { work: Project; paused: boolean }
                 const entry = files.entryOf(file);
                 const available = ready(file);
                 const selected = checked(file);
+                const example = exampleNumber(file);
                 const reading = paused
                   ? messages.pausedClip
                   : entry?.state === "reading"
@@ -133,6 +137,7 @@ export function DayOverview({ work, paused }: { work: Project; paused: boolean }
                     title={file.name}
                     data-portrait={orientationOf(file) === "portrait" || undefined}
                     data-off={!selected || undefined}
+                    data-reading={!file.read || undefined}
                   >
                     <Preview
                       workId={work.id}
@@ -159,7 +164,7 @@ export function DayOverview({ work, paused }: { work: Project; paused: boolean }
                     />
                     {available && (
                       <span className={styles.tick} aria-hidden="true">
-                        {selected ? "✓" : ""}
+                        {selected && <Check size={14} strokeWidth={2.5} />}
                       </span>
                     )}
                     {file.missingOnResume && <span className={styles.overlay}>{messages.resumeMissing}</span>}
@@ -172,7 +177,13 @@ export function DayOverview({ work, paused }: { work: Project; paused: boolean }
                       </span>
                     )}
                     <span className={styles.length}>
-                      {!file.read ? reading : file.duration !== undefined ? clock(file.duration) : ""}
+                      {!file.read
+                        ? reading
+                        : example
+                          ? messages.exampleClip(example)
+                          : file.duration !== undefined
+                            ? clock(file.duration)
+                            : ""}
                     </span>
                   </div>
                 );

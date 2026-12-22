@@ -137,6 +137,21 @@ function occupyUploadSlot() {
 }
 
 describe("the prepare page's files", () => {
+  it("labels sample clips by their stable identity and leaves local durations intact", async () => {
+    const name = "venus-mountain-2.mp4";
+    const example = new File(["sample"], name, { lastModified: Date.UTC(2026, 10, 14, 8, 1) });
+    await localImport.addToPanel([video(name), example]);
+    await waitFor(() =>
+      expect(localImport.getSnapshot().entries.filter((entry) => entry.state === "read")).toHaveLength(2),
+    );
+    await openWork(await localImport.create(), 30);
+
+    expect(screen.getByText("示例 02")).toBeInTheDocument();
+    expect(screen.getByText("0:08")).toBeInTheDocument();
+    await userEvent.click(screen.getByRole("button", { name: "竖屏 2" }));
+    expect(screen.getByText("示例 02")).toBeInTheDocument();
+  });
+
   it("blocks start while another work uploads and unblocks after release", async () => {
     const other = occupyUploadSlot();
     await prepare(["a.mov"]);

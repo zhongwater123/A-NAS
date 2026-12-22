@@ -6,7 +6,7 @@ import { usePreview } from "../../app/resources";
 import { waitsForUploadSlot } from "../../lib/pages";
 import { ActionButton } from "../../ui/ActionButton";
 import { messages } from "../../ui/messages";
-import styles from "../layout.module.css";
+import { VenusStar } from "../../ui/VenusMark";
 import { DayOverview } from "./DayOverview";
 import { ImportBar } from "./ImportBar";
 import own from "./prepare.module.css";
@@ -23,7 +23,7 @@ export function PreparePage({ work }: { work: Project }) {
   const ready = allRead && chosen > 0 && !missingSelectedCount(work, entries);
   const uploadBlocked = allRead && waitsForUploadSlot(work);
   return (
-    <div className={styles.page} style={{ gridTemplateRows: "minmax(64px,auto) minmax(0,1fr)" }}>
+    <div className={own.page}>
       <ImportBar work={work} />
       <div className={own.prepare}>
         <div className={own.body} inert={generate.starting}>
@@ -47,6 +47,7 @@ export function PreparePage({ work }: { work: Project }) {
                 }}
                 disabled={generate.starting || !ready || uploadBlocked}
               >
+                {!importing && <VenusStar />}
                 {importing ? (paused ? messages.waitForResume : messages.waitForImport) : messages.startGenerating}
               </ActionButton>
             </div>
