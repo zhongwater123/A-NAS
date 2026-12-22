@@ -70,6 +70,9 @@ type UploadRequest struct {
 	Name        string
 	Size        int64
 	Conflict    ConflictPolicy
+	// ModTime, when set, is the modification time the file is saved with
+	// instead of the time its bytes arrived.
+	ModTime time.Time
 }
 
 // PendingUpload is a file whose bytes are still arriving. It keeps open the
@@ -187,7 +190,7 @@ func (s *Service) BeginUpload(ctx context.Context, actor accounts.User, request 
 	}
 	upload := &PendingUpload{
 		SpaceID: space.ID, ParentID: parentID, Name: request.Name, Size: request.Size, Conflict: request.Conflict,
-		file: file, temporary: filepath.Base(temporaryPath), path: temporaryPath, replaces: replaces,
+		file: file, modTime: request.ModTime, temporary: filepath.Base(temporaryPath), path: temporaryPath, replaces: replaces,
 	}
 	s.holdTemporary(upload.temporary, true)
 	return upload, nil

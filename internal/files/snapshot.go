@@ -423,11 +423,11 @@ func (s *Service) replaceWithSnapshotFile(ctx context.Context, actor accounts.Us
 	}
 	upload, err := s.BeginUpload(ctx, actor, UploadRequest{
 		SpaceID: snapshot.SpaceID, ParentID: targetParentID, Name: targetName, Size: object.SizeBytes, Conflict: ConflictReplace,
+		ModTime: entry.ModifiedAt,
 	})
 	if err != nil {
 		return Entry{}, err
 	}
-	upload.modTime = entry.ModifiedAt
 	committed := false
 	defer func() {
 		if !committed {

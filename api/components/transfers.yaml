@@ -19,7 +19,7 @@ schemas:
       error: { $ref: "#/schemas/TransferFailure" }
       batch: { type: string, description: Groups the uploads one action started. }
       relativePath: { type: string, description: Folders a folder upload created below its target. }
-      lastModified: { type: integer, description: "The uploaded file's modification time in milliseconds, as its browser saw it." }
+      lastModified: { type: integer, description: "The uploaded file's modification time in milliseconds, as its browser saw it. The saved file keeps it." }
       entryId: { type: string, description: The saved file of a completed upload. }
       savedName: { type: string, description: The name an upload was saved under when the requested one was taken. }
       replaced: { type: boolean, description: The upload sent the file it replaced to the trash. }

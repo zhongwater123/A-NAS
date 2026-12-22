@@ -40,8 +40,8 @@ type FileSystem interface {
 	// Usage returns the total size of the regular files at or below path.
 	Usage(ctx context.Context, path string) (int64, error)
 	// SetModTime sets the modification time of a regular file and leaves
-	// its access time; it never follows a symlink. Restores use it so a
-	// file comes back as it was saved.
+	// its access time; it never follows a symlink. Restores and uploads use
+	// it so a file keeps the time it had.
 	SetModTime(ctx context.Context, path string, modTime time.Time) error
 }
 

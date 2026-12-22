@@ -37,6 +37,7 @@
 - Given：用户在文件管理中打开“共享空间 › 照片”。
 - When：选择或拖入 200 个文件。
 - Then：传输中心出现“上传 200 个文件”的批次，同时最多传 3 个文件，每个文件分为 8 MiB 的分片发送；批次显示已传大小、已完成与失败数量、速度和剩余时间，展开后每个文件有自己的进度。单个文件失败不影响其余文件。
+- 文件保存后保留它在电脑上的修改时间；浏览器没有给出修改时间时，以到达 NAS 的时间为准。
 
 ### 上传文件夹
 
@@ -149,4 +150,5 @@
 - ADR：[0019：上传经 tus 分片到达，写入文件代理以用户身份创建的临时文件](../adr/0019-resume-uploads-over-tus-with-broker-held-files.md)、[0008：统一身份与文件 ACL](../adr/0008-use-unified-linux-identities-and-filesystem-acls.md)
 - 代码：[上传会话](../../internal/files/upload.go)、[下载清单](../../internal/files/download.go)、[传输服务](../../internal/transfers/transfers.go)、[tus 数据存储](../../internal/transfersapi/uploads.go)、[传输 API](../../internal/transfersapi/handler.go)、[接口契约](../../api/openapi.yaml)、[传输队列](../../web/src/transfers/store.ts)、[记录的移除、清除与取消](../../web/src/transfers/records.ts)、[传输中心窗口](../../web/src/transfers/TransferCenter.tsx)、[桌面提示](../../web/src/transfers/TransferNotices.tsx)
 - 续传与下载测试：[选择文件时的任务变化](../../web/src/transfers/TransferCenter.reattach.test.tsx)、[单文件续传](../../internal/transfers/download_if_range_test.go)、[打包一致性](../../internal/transfers/download_archive_consistency_test.go)、[重新打包](../../internal/transfers/download_archive_retry_test.go)。
+- 保存测试：[修改时间](../../internal/transfers/upload_save_test.go)。
 - 回执与轮询测试：[终态持久化](../../internal/transfers/upload_terminal_test.go)、[读取失败](../../internal/transfers/upload_receipt_http_test.go)、[列表查询](../../internal/transfers/store_list_test.go)、[取消与清除历史](../../web/src/transfers/TransferCenter.cancel.test.tsx)、[浏览器客户端重试](../../web/src/transfers/replay.test.ts)。其余测试见“验收证据”。

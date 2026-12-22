@@ -5,6 +5,8 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
+	"time"
 
 	"github.com/zhongwater123/A-NAS/internal/accounts"
 	"github.com/zhongwater123/A-NAS/internal/files"
@@ -42,6 +44,7 @@ func (s *Service) BeginUpload(ctx context.Context, owner accounts.User, request 
 	if open >= maxLiveUploads {
 		return Transfer{}, ErrTooManyUploads
 	}
+	request.ModTime = modTime(request.LastModified)
 	pending, err := s.files.BeginUpload(ctx, owner, request.UploadRequest)
 	if err != nil {
 		return Transfer{}, err
@@ -64,6 +67,16 @@ func (s *Service) BeginUpload(ctx context.Context, owner accounts.User, request 
 	s.track(owner, t, pending)
 	t.decorate()
 	return t, nil
+}
+
+// modTime is a file's modification time from the milliseconds its browser
+// reports: none for 0, which browsers give for an unknown one, or for a time
+// that Unix nanoseconds cannot hold.
+func modTime(milliseconds int64) time.Time {
+	if milliseconds <= 0 || milliseconds > math.MaxInt64/int64(time.Millisecond) {
+		return time.Time{}
+	}
+	return time.UnixMilli(milliseconds)
 }
 
 // UploadStatus reports an upload for resuming it: how far a live one is,

@@ -1315,8 +1315,8 @@ func (s *Service) upload(ctx context.Context, actor accounts.User, spaceID, pare
 	return entry, nil
 }
 
-// keepModTime gives a restored file the modification time it was saved
-// with. It is best effort: the content is what a restore must bring back.
+// keepModTime gives a restored or uploaded file the modification time it had.
+// It is best effort: the content is what must arrive.
 func (s *Service) keepModTime(ctx context.Context, path string, modTime time.Time) {
 	if !modTime.IsZero() {
 		_ = s.fs.SetModTime(ctx, path, modTime)
