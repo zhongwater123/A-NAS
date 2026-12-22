@@ -1154,7 +1154,12 @@ export class TransferStore {
             ({ SavedAddresses }) => new SavedAddresses(storage, fingerprint, destination!, task.file.size),
           )
         : undefined;
-    if (saved) this.addresses.set(task.key, saved);
+    if (saved) {
+      // A load that fails leaves the upload to go on without saved addresses;
+      // a resumed upload may never ask for them.
+      saved.catch(() => undefined);
+      this.addresses.set(task.key, saved);
+    }
     this.running.set(task.key, upload);
     if (!saved || resuming || task.restarted) {
       upload.start();
