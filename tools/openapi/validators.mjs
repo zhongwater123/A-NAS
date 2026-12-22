@@ -155,6 +155,14 @@ const WINDOW_SCHEMAS = [
   { schema: "VolumeList", file: "volume.validators.generated.ts" },
   // Web search publishes each stream frame only once it is whole (web/src/websearch/api.ts).
   { schema: "WebSearchUpdate", file: "websearch.validators.generated.ts" },
+  // Music never uses an incomplete status to settle a scan request.
+  { schema: ["MusicStatus", "MusicSources"], file: "music.validators.generated.ts" },
+  // Music checks uncertain favorite and playlist writes against complete replies.
+  {
+    schema: ["MusicFavorites", "MusicPlaylists", "MusicPlaylist"],
+    file: "music-lists.validators.generated.ts",
+    dates: true,
+  },
 ];
 for (const { schema, file, dates, response } of WINDOW_SCHEMAS) {
   const compiler = dates ? new Ajv2020({ ...options, validateFormats: true }) : ajv;

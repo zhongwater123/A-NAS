@@ -1,5 +1,6 @@
 import { APIError, call, client, normalizeAPIError } from "../api/client";
 import { errorCodeText, errorText } from "../api/errorMessages";
+import { receipt } from "../api/receipt";
 import type { Snapshot, SnapshotEntry, SnapshotSchedule, SnapshotScheduleSettings } from "../api.generated";
 import { validateSnapshot } from "../backup.validators.generated";
 import { validateFileEntry } from "../file-entry.validators.generated";
@@ -31,24 +32,6 @@ export const maxKeep = 100;
 
 const space = (spaceId: string) => ({ params: { path: { spaceId } } });
 const snapshot = (snapshotId: string) => ({ params: { path: { snapshotId } } });
-
-// receipt accepts an OK reply only with the expected status and a matching
-// body. Anything else is malformed: the request may or may not have taken effect.
-export function receipt<Data>(
-  pending: Promise<{ data?: Data; error?: unknown; response: Response }>,
-  status: number,
-  matches: (data: Data | undefined) => boolean = () => true,
-) {
-  return call(
-    pending.then((result) => {
-      const { response, data } = result;
-      if (response.ok && (response.status !== status || !matches(data))) {
-        throw new APIError(response.status, "malformed_response");
-      }
-      return result;
-    }),
-  );
-}
 
 // The status and code pairs of refusals known to come before anything is written.
 type Refusals = Readonly<Record<number, readonly string[]>>;
