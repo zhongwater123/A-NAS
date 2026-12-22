@@ -104,14 +104,27 @@ func (s *Service) mailboxPath(account string) string {
 	return filepath.Join(s.dir, "mailboxes", account+".json")
 }
 
+// sameAccount reports whether m logs in where old does: the same address,
+// user name and servers.
+func sameAccount(old, m *Mailbox) bool {
+	return strings.EqualFold(old.Address, m.Address) && old.Username == m.Username &&
+		strings.EqualFold(old.SMTPHost, m.SMTPHost) && old.SMTPPort == m.SMTPPort && old.SMTPSecurity == m.SMTPSecurity &&
+		strings.EqualFold(old.IMAPHost, m.IMAPHost) && old.IMAPPort == m.IMAPPort
+}
+
 // SetMailbox keeps a member's mail account.
 func (s *Service) SetMailbox(account string, m Mailbox) (MailboxView, error) {
 	if !accountPattern.MatchString(account) {
 		return MailboxView{}, ErrNotFound
 	}
 	if m.Password == "" {
-		// Changing the other settings does not ask for the password again.
+		// Changing the name the brokers see or the verification server
+		// does not ask for the password again. A password is never sent to
+		// another server or account than the one it was given for.
 		if old, err := s.mailbox(account); err == nil {
+			if !sameAccount(old, &m) {
+				return MailboxView{}, invalid("换了邮箱地址、用户名或服务器，要重新填应用专用密码：旧密码不会发给新的服务器")
+			}
 			m.Password = old.Password
 		}
 	}

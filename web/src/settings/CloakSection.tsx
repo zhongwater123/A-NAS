@@ -353,6 +353,19 @@ function MailboxDialog({
     return mailbox && providerOf(mailbox) === "other" ? serversOf(mailbox) : blankServers;
   };
   const [servers, setServers] = useState(() => (mailbox ? serversOf(mailbox) : serversFor(provider)));
+  const [address, setAddress] = useState(mailbox?.address ?? "");
+  const [username, setUsername] = useState(mailbox?.username ?? "");
+  // A kept password goes only to the account it was given for: a new address, user name or
+  // server asks for it again (internal/cloak/mail.go, sameAccount).
+  const sameAccount =
+    mailbox !== null &&
+    address.trim().toLowerCase() === mailbox.address.toLowerCase() &&
+    (username.trim() || address.trim()) === mailbox.username &&
+    servers.smtpHost.toLowerCase() === mailbox.smtpHost.toLowerCase() &&
+    servers.smtpPort === mailbox.smtpPort &&
+    servers.smtpSecurity === mailbox.smtpSecurity &&
+    servers.imapHost.toLowerCase() === mailbox.imapHost.toLowerCase() &&
+    servers.imapPort === mailbox.imapPort;
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const pick = (id: string) => {
@@ -363,11 +376,10 @@ function MailboxDialog({
     event.preventDefault();
     const form = new FormData(event.currentTarget);
     const text = (name: string) => String(form.get(name) ?? "").trim();
-    const address = text("address");
     const fields: CloakMailboxFields = {
-      address,
+      address: address.trim(),
       displayName: text("displayName"),
-      username: text("username") || address,
+      username: username.trim() || address.trim(),
       ...servers,
     };
     const password = String(form.get("password") ?? "");
@@ -402,7 +414,8 @@ function MailboxDialog({
             name="address"
             type="email"
             required
-            defaultValue={mailbox?.address}
+            value={address}
+            onChange={(event) => setAddress(event.target.value)}
             autoFocus
           />
         </Field>
@@ -411,14 +424,25 @@ function MailboxDialog({
         </Field>
         <Field
           label="应用专用密码"
-          hint={`${preset?.passwordHint ?? "多数邮箱要专门生成的应用密码，而不是登录密码"}。${mailbox ? "留空就不改。" : ""}只存在这台 NAS 上，不经过 VNAS，保存后不再显示`}
+          hint={`${preset?.passwordHint ?? "多数邮箱要专门生成的应用密码，而不是登录密码"}。${
+            sameAccount
+              ? "留空就不改。"
+              : mailbox
+                ? "换了邮箱地址、用户名或服务器，要重新填：旧密码不会发给新的服务器。"
+                : ""
+          }只存在这台 NAS 上，不经过 VNAS，保存后不再显示`}
         >
-          <PasswordInput name="password" autoComplete="off" required={!mailbox} />
+          <PasswordInput name="password" autoComplete="off" required={!sameAccount} />
         </Field>
         <details className={styles.setPackages} open={provider === "other"}>
           <summary>服务器设置</summary>
           <Field label="用户名" hint="不填就用邮箱地址">
-            <input className={styles.setInput} name="username" defaultValue={mailbox?.username} />
+            <input
+              className={styles.setInput}
+              name="username"
+              value={username}
+              onChange={(event) => setUsername(event.target.value)}
+            />
           </Field>
           <Field label="SMTP 服务器">
             <input

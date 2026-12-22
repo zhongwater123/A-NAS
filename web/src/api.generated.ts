@@ -1062,7 +1062,7 @@ export interface paths {
         };
         /** The caller's own mailbox that the cloak sends their deletion letters from and reads the brokers' replies in (docs/architecture/cloak.md), without its password; not found when none is set */
         get: operations["getCloakMailbox"];
-        /** Keep the caller's mailbox for the cloak: their own address and an app password they made for it, which never passes through the assistant. Only TLS or STARTTLS are offered. An empty password keeps the one kept already */
+        /** Keep the caller's mailbox for the cloak: their own address and an app password they made for it, which never passes through the assistant. Only TLS or STARTTLS are offered. An empty password keeps the one kept already while the address, user name and servers stay the same, and is refused (422) when any of them changes */
         put: operations["setCloakMailbox"];
         post?: never;
         /** Forget the caller's mailbox and how far its inbox was read; letters already sent stay in the ledger */
@@ -7056,7 +7056,7 @@ export interface components {
             address: string;
             displayName?: string;
             username: string;
-            /** @description An app password made for this; empty or left out keeps the one kept already. */
+            /** @description An app password made for this. Empty or left out keeps the one kept already, but only while the address, user name and servers stay the same: otherwise 422, so a password never goes to another server. */
             password?: string;
             smtpHost: string;
             smtpPort: number;

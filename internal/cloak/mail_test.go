@@ -91,6 +91,60 @@ func TestMailboxNeverShowsPassword(t *testing.T) {
 	}
 }
 
+// An empty password keeps the kept one only for the account it was given
+// for: switching provider, server, port, address or user name asks for it
+// again, so the old password never goes to another server.
+func TestAPasswordStaysWithItsServer(t *testing.T) {
+	s, _ := newTestService(t, Transport{})
+	m := Mailbox{Address: "ben@gmail.com", Username: "ben@gmail.com", Password: "gmail-app-password", SMTPHost: "smtp.gmail.com",
+		SMTPPort: 465, SMTPSecurity: SecurityTLS, IMAPHost: "imap.gmail.com", IMAPPort: 993, TrustedAuthServID: "mx.google.com"}
+	if _, err := s.SetMailbox("ben", m); err != nil {
+		t.Fatal(err)
+	}
+	blank := m
+	blank.Password = ""
+	for name, change := range map[string]func(*Mailbox){
+		"provider": func(m *Mailbox) {
+			m.SMTPHost, m.SMTPPort, m.SMTPSecurity, m.IMAPHost = "smtp.mail.yahoo.com", 465, SecurityTLS, "imap.mail.yahoo.com"
+		},
+		"smtp host": func(m *Mailbox) { m.SMTPHost = "smtp.attacker.test" },
+		"smtp port": func(m *Mailbox) { m.SMTPPort = 587 },
+		"security":  func(m *Mailbox) { m.SMTPSecurity = SecurityStartTLS },
+		"imap host": func(m *Mailbox) { m.IMAPHost = "imap.attacker.test" },
+		"imap port": func(m *Mailbox) { m.IMAPPort = 1993 },
+		"address":   func(m *Mailbox) { m.Address = "ben@yahoo.com" },
+		"username":  func(m *Mailbox) { m.Username = "ben.other" },
+	} {
+		changed := blank
+		change(&changed)
+		if _, err := s.SetMailbox("ben", changed); !errors.Is(err, ErrInvalid) || !strings.Contains(err.Error(), "重新填") {
+			t.Errorf("%s changed with no password: %v", name, err)
+		}
+		if kept, _ := s.mailbox("ben"); kept.Password != m.Password || kept.SMTPHost != m.SMTPHost || kept.Address != m.Address {
+			t.Fatalf("%s: the mailbox changed: %+v", name, kept)
+		}
+	}
+	// The name brokers see, the verification server and the hosts' case
+	// keep the password.
+	renamed := blank
+	renamed.DisplayName, renamed.TrustedAuthServID, renamed.SMTPHost = "Ben Sample", "", "SMTP.gmail.com"
+	if _, err := s.SetMailbox("ben", renamed); err != nil {
+		t.Fatal(err)
+	}
+	if kept, _ := s.mailbox("ben"); kept.Password != m.Password || kept.DisplayName != "Ben Sample" {
+		t.Fatalf("renamed: %+v", kept)
+	}
+	// With the new password, any change goes.
+	moved := blank
+	moved.SMTPHost, moved.IMAPHost, moved.Password = "smtp.mail.yahoo.com", "imap.mail.yahoo.com", "yahoo-app-password"
+	if _, err := s.SetMailbox("ben", moved); err != nil {
+		t.Fatal(err)
+	}
+	if kept, _ := s.mailbox("ben"); kept.Password != "yahoo-app-password" {
+		t.Fatalf("moved: %+v", kept)
+	}
+}
+
 func TestCheckMailboxSendsNothingAndSaysWhatIsWrong(t *testing.T) {
 	fake := newFakeMail(t)
 	s, _ := newTestService(t, fake.transport())

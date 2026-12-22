@@ -300,7 +300,25 @@ describe("Settings → 隐形斗篷", () => {
     });
   });
 
-  it("leaves the password out when the member changes only the servers", async () => {
+  it("leaves the password out when the member changes only the name brokers see", async () => {
+    const sent = serve(ben, kept);
+    const user = userEvent.setup();
+    render(<CloakSection />);
+
+    await user.click(await screen.findByRole("button", { name: "修改" }));
+    const dialog = await screen.findByRole("dialog", { name: "修改发信邮箱" });
+    expect(within(dialog).getByLabelText("应用专用密码")).not.toBeRequired();
+    expect(dialog).toHaveTextContent("留空就不改");
+    await user.type(within(dialog).getByLabelText("发件人名字（可不填）"), "Ben Sample");
+    await user.click(within(dialog).getByRole("button", { name: "保存" }));
+
+    await screen.findByText("不能登录");
+    expect(sent.saved).toHaveLength(1);
+    expect(sent.saved[0]).not.toHaveProperty("password");
+    expect(sent.saved[0]).toMatchObject({ displayName: "Ben Sample", smtpHost: "smtp.gmail.com" });
+  });
+
+  it("asks for the password again when the provider changes", async () => {
     const sent = serve(ben, kept);
     const user = userEvent.setup();
     render(<CloakSection />);
@@ -309,12 +327,38 @@ describe("Settings → 隐形斗篷", () => {
     const dialog = await screen.findByRole("dialog", { name: "修改发信邮箱" });
     expect(within(dialog).getByRole("radio", { name: "Gmail" })).toBeChecked();
     await user.click(within(dialog).getByRole("radio", { name: "iCloud" }));
+    const password = within(dialog).getByLabelText("应用专用密码");
+    expect(password).toBeRequired();
+    expect(dialog).toHaveTextContent("旧密码不会发给新的服务器");
+    await user.click(within(dialog).getByRole("button", { name: "保存" }));
+    expect(sent.saved).toHaveLength(0);
+    // Back to the kept servers, the kept password will do again.
+    await user.click(within(dialog).getByRole("radio", { name: "Gmail" }));
+    expect(password).not.toBeRequired();
+    await user.click(within(dialog).getByRole("radio", { name: "iCloud" }));
+    await user.type(password, "icloud-app-password");
     await user.click(within(dialog).getByRole("button", { name: "保存" }));
 
     await screen.findByText("不能登录");
-    expect(sent.saved).toHaveLength(1);
-    expect(sent.saved[0]).not.toHaveProperty("password");
-    expect(sent.saved[0]).toMatchObject({ smtpHost: "smtp.mail.me.com", smtpPort: 587, smtpSecurity: "starttls" });
+    expect(sent.saved[0]).toMatchObject({
+      password: "icloud-app-password",
+      smtpHost: "smtp.mail.me.com",
+      smtpPort: 587,
+      smtpSecurity: "starttls",
+    });
+  });
+
+  it("asks for the password again when the address changes", async () => {
+    serve(ben, kept);
+    const user = userEvent.setup();
+    render(<CloakSection />);
+
+    await user.click(await screen.findByRole("button", { name: "修改" }));
+    const dialog = await screen.findByRole("dialog", { name: "修改发信邮箱" });
+    const address = within(dialog).getByLabelText("邮箱地址");
+    await user.clear(address);
+    await user.type(address, "ben.new@gmail.com");
+    expect(within(dialog).getByLabelText("应用专用密码")).toBeRequired();
   });
 
   it("forgets the mailbox after confirming", async () => {

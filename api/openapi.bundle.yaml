@@ -1854,7 +1854,7 @@ paths:
           $ref: '#/components/responses/ProductError'
     put:
       operationId: setCloakMailbox
-      summary: 'Keep the caller''s mailbox for the cloak: their own address and an app password they made for it, which never passes through the assistant. Only TLS or STARTTLS are offered. An empty password keeps the one kept already'
+      summary: 'Keep the caller''s mailbox for the cloak: their own address and an app password they made for it, which never passes through the assistant. Only TLS or STARTTLS are offered. An empty password keeps the one kept already while the address, user name and servers stay the same, and is refused (422) when any of them changes'
       parameters:
         - $ref: '#/components/parameters/CSRFToken'
       requestBody:
@@ -13686,7 +13686,7 @@ components:
           type: string
           maxLength: 1024
           writeOnly: true
-          description: An app password made for this; empty or left out keeps the one kept already.
+          description: 'An app password made for this. Empty or left out keeps the one kept already, but only while the address, user name and servers stay the same: otherwise 422, so a password never goes to another server.'
         smtpHost:
           type: string
           maxLength: 253

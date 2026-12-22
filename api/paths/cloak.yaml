@@ -9,7 +9,7 @@
       "503": { $ref: "../components/common.yaml#/responses/ProductError" }
   put:
     operationId: setCloakMailbox
-    summary: "Keep the caller's mailbox for the cloak: their own address and an app password they made for it, which never passes through the assistant. Only TLS or STARTTLS are offered. An empty password keeps the one kept already"
+    summary: "Keep the caller's mailbox for the cloak: their own address and an app password they made for it, which never passes through the assistant. Only TLS or STARTTLS are offered. An empty password keeps the one kept already while the address, user name and servers stay the same, and is refused (422) when any of them changes"
     parameters: [{ $ref: "../components/common.yaml#/parameters/CSRFToken" }]
     requestBody: { required: true, content: { application/json: { schema: { $ref: "../components/cloak.yaml#/schemas/CloakMailboxFields" } } } }
     responses:
