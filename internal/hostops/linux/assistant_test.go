@@ -329,27 +329,37 @@ func newModelGateway(t *testing.T, status int) *modelGateway {
 
 // Each change of the key is on disk before anything goes on from it. A power cut must not
 // bring back the key before a save DeepSeek accepted (the next start would put it back over
-// the accepted key) nor a key the administrator deleted. Putting the key before back when the
-// Host Agent starts runs to its end even when it is told to stop meanwhile.
+// the accepted key), a first key DeepSeek refused, nor a key the administrator deleted.
 func TestTheKeysChangesReachTheDiskFirst(t *testing.T) {
 	root := installedAssistant(t)
 	host := newCredsHost()
-	gateway := newModelGateway(t, http.StatusOK)
+	gateway := newModelGateway(t, http.StatusUnauthorized)
 	executor := linux.NewExecutor(nil, host, linux.Options{SystemRoot: root, MountPoint: filepath.Join(t.TempDir(), "data"),
 		AssistantGateway: gateway.socket})
 	credential := filepath.Join(root, "etc", "credstore.encrypted", "a-nas-assistant-deepseek")
 	waker := "systemctl start --no-block anas-assistant-cron-waker.service"
-	// What the credential's directory held at each sync of it, and whether the waker had started.
+	// What the credential's directory held at each sync of it.
 	var synced []string
 	defer linux.SetSyncDir(func(dir string) error {
 		if dir == filepath.Dir(credential) {
 			_, keyErr := os.Stat(credential)
 			_, beforeErr := os.Stat(credential + ".before")
-			synced = append(synced, fmt.Sprintf("key=%t before=%t waker=%t", keyErr == nil, beforeErr == nil, host.ran(waker)))
+			synced = append(synced, fmt.Sprintf("key=%t before=%t", keyErr == nil, beforeErr == nil))
+			if host.ran(waker) {
+				synced = append(synced, "waker started")
+			}
 		}
 		return nil
 	})()
 	first, second := "sk-0123456789abcdef0123456789abcdef", "sk-fedcba9876543210fedcba9876543210"
+	if state, err := executor.SetAssistantKey(context.Background(), first); err != nil || state.Check != assistantkey.Refused {
+		t.Fatalf("SetAssistantKey(refused, no key before) = %+v, %v", state, err)
+	}
+	if !slices.Contains(synced, "key=false before=false") {
+		t.Errorf("the refused key's removal was not synced: %q", synced)
+	}
+
+	gateway.status.Store(http.StatusOK)
 	if _, err := executor.SetAssistantKey(context.Background(), first); err != nil {
 		t.Fatal(err)
 	}
@@ -357,36 +367,47 @@ func TestTheKeysChangesReachTheDiskFirst(t *testing.T) {
 	if state, err := executor.SetAssistantKey(context.Background(), second); err != nil || state.Check != assistantkey.Accepted {
 		t.Fatalf("SetAssistantKey(accepted) = %+v, %v", state, err)
 	}
-	if !slices.Contains(synced, "key=true before=false waker=false") {
+	// Synced before the waker starts: nothing after it goes on from a key that might yet revert.
+	if i := slices.Index(synced, "key=true before=false"); i < 0 || slices.Contains(synced[:i], "waker started") {
 		t.Errorf("the key before's removal was not synced before the waker started: %q", synced)
-	}
-
-	// Cut short after the new key was written; the Host Agent is told to stop as it starts.
-	if err := os.Rename(credential, credential+".before"); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(credential, []byte("encrypted:"+first), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	stopping, stop := context.WithCancel(context.Background())
-	stop()
-	host.commands = nil
-	if err := executor.RecoverAssistantKey(stopping); err != nil {
-		t.Fatal(err)
-	}
-	if contents, _ := os.ReadFile(credential); string(contents) != "encrypted:"+second {
-		t.Fatalf("credential %q: the key before is not back", contents)
-	}
-	if !host.ran("systemctl restart --no-block anas-assistant-gateway.service") {
-		t.Errorf("the gateway was not restarted with the key before:\n%s", strings.Join(host.commands, "\n"))
 	}
 
 	synced = nil
 	if _, err := executor.DeleteAssistantKey(context.Background()); err != nil {
 		t.Fatal(err)
 	}
-	if !slices.Contains(synced, "key=false before=false waker=false") {
+	if !slices.Contains(synced, "key=false before=false") {
 		t.Errorf("the key's deletion was not synced: %q", synced)
+	}
+}
+
+// Putting the key before back as the Host Agent starts runs to its end even when the Host
+// Agent is told to stop meanwhile: once the key before is in place, nothing else would
+// restart the gateway with it.
+func TestRecoveringTheKeyOutlivesAStop(t *testing.T) {
+	root := installedAssistant(t)
+	host := newCredsHost()
+	executor := linux.NewExecutor(nil, host, linux.Options{SystemRoot: root, MountPoint: filepath.Join(t.TempDir(), "data")})
+	credential := filepath.Join(root, "etc", "credstore.encrypted", "a-nas-assistant-deepseek")
+	if err := os.MkdirAll(filepath.Dir(credential), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	// A save cut short after the new key was written.
+	for name, contents := range map[string]string{credential + ".before": "encrypted:before", credential: "encrypted:new"} {
+		if err := os.WriteFile(name, []byte(contents), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	stopping, stop := context.WithCancel(context.Background())
+	stop()
+	if err := executor.RecoverAssistantKey(stopping); err != nil {
+		t.Fatal(err)
+	}
+	if contents, _ := os.ReadFile(credential); string(contents) != "encrypted:before" {
+		t.Fatalf("credential %q: the key before is not back", contents)
+	}
+	if !host.ran("systemctl restart --no-block anas-assistant-gateway.service") {
+		t.Errorf("the gateway was not restarted with the key before:\n%s", strings.Join(host.commands, "\n"))
 	}
 }
 
