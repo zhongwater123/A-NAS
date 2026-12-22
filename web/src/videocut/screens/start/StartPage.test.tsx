@@ -134,6 +134,8 @@ describe("v1.12 start", () => {
     expect(screen.getByText("草稿")).toBeInTheDocument();
     await click(/的更多操作/);
     await userEvent.click(await screen.findByRole("menuitem", { name: "删除" }));
+    const confirm = await screen.findByRole("alertdialog", { name: "删除作品？" });
+    expect(confirm).toHaveTextContent("原始素材会保留。此操作无法撤销。");
     await click("删除");
     await button("体验示例");
   });
@@ -201,7 +203,9 @@ describe("v1.12 start", () => {
     expect(screen.queryByText("请输入作品名称")).toBeNull();
     await userEvent.keyboard("{Enter}");
     expect(await screen.findByText("请输入作品名称")).toBeInTheDocument();
+    expect(input).toHaveAttribute("aria-invalid", "true");
     await userEvent.keyboard("{Escape}");
+    expect(await button(/的更多操作/)).toHaveFocus();
     await button(project.name);
     expect(stateLine(project)).toBe("草稿");
     expect(stateLine({ ...project, state: "generating" })).toBe("正在生成");

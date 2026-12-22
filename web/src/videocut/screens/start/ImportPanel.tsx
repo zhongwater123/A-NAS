@@ -1,4 +1,4 @@
-import { ArrowDownToLine, Film, Folder, Upload, X } from "lucide-react";
+import { Clapperboard, Folder, Plus, Upload, X } from "lucide-react";
 import { Dialog } from "radix-ui";
 import { type ReactNode, useEffect, useRef, useState } from "react";
 
@@ -143,13 +143,13 @@ export function Picker({
                 <X size={20} />
               </Dialog.Close>
               <div className={styles.drop} data-over={over}>
-                {over ? <ArrowDownToLine size={40} /> : <Upload size={44} />}
+                {!over && <Upload size={52} aria-hidden="true" />}
                 <strong>{over ? m.release : m.dropHere}</strong>
                 <span>{over ? m.releaseHint : m.dropHint}</span>
                 {!over && (
                   <div className={styles.actions}>
                     <button type="button" disabled={busy} onClick={choose}>
-                      <Film size={17} />
+                      <Clapperboard size={17} />
                       {m.chooseVideos}
                     </button>
                     {folders && (
@@ -192,20 +192,20 @@ export function ImportPanel() {
   const { creating } = useLocalFiles();
   return (
     <section className={styles.hero} aria-label="Venus">
-      {[0, 1].map((side) => (
-        <div key={side} aria-hidden="true" className={styles.strip}>
-          {[1, 2, 3, 4].map((i) => (
-            <img key={i} alt="" draggable={false} src={"/assets/venus/cover-" + (i + 4 * side) + ".webp"} />
-          ))}
-        </div>
-      ))}
+      <div aria-hidden="true" className={styles.leftRibbon} />
+      <div aria-hidden="true" className={styles.rightRibbon} />
       <div className={styles.intro}>
-        <h1>Venus</h1>
+        <h1>
+          Venus
+          <svg className={styles.star} viewBox="0 0 60 60" aria-hidden="true">
+            <path fill="currentColor" d="M30 0C34 21 39 26 60 30 39 34 34 39 30 60 26 39 21 34 0 30 21 26 26 21 30 0" />
+          </svg>
+        </h1>
         <p>{m.hero}</p>
         <Picker
           trigger={
             <button type="button" disabled={creating} className={styles.cta}>
-              <Upload size={20} />
+              <Plus size={23} strokeWidth={1.8} />
               {m.importVideo}
             </button>
           }
