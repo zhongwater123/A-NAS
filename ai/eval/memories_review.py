@@ -319,6 +319,8 @@ def fallback_title(story):
     if story["kind"] == "on_this_day":
         year = int(story["key"].rsplit(":", 1)[1])
         return f"{day.year - year} 年前的今天", f"{year} 年 {day.month} 月 {day.day} 日"
+    if story["kind"] in ("person", "theme"):  # the key holds a person's id or a tag, not a day
+        return f"{KIND_NAMES[story['kind']]}回忆", f"{len(story['picks'])} 张"
     when = story["key"].split(":", 1)[1][:10]
     y, m, d = when.split("-")
     return f"{int(y)} 年 {int(m)} 月 {int(d)} 日", f"{len(story['picks'])} 张"

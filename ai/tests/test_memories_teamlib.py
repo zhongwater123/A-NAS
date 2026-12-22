@@ -91,6 +91,11 @@ class FillTest(unittest.TestCase):
         found = self.fill(rows, gps={"x.jpg": datetime(2026, 5, 3, 20, tzinfo=UTC)})
         self.assertEqual(found["x.jpg"][:2], (datetime(2026, 5, 4, 5), "gps_date"))
 
+    def test_a_photos_own_offset_comes_before_the_librarys(self):
+        rows = [row("x.jpg", offset="-05:30"), row("a.jpg", self.NOON), row("b.jpg", self.NOON)]
+        found = self.fill(rows, gps={"x.jpg": datetime(2026, 5, 3, 20, tzinfo=UTC)})
+        self.assertEqual(found["x.jpg"][:2], (datetime(2026, 5, 3, 14, 30), "gps_date"))
+
     def test_file_name(self):
         found = self.fill([row("IMG_20260503_081530.jpg"), row("IMG_20261399_081530.jpg"), row("photo.jpg")])
         self.assertEqual(found["IMG_20260503_081530.jpg"][:2], (datetime(2026, 5, 3, 8, 15, 30), "file_name"))

@@ -55,6 +55,7 @@ class FakeNas:
         self.hidden = set()
         self.names = {}  # asset or directory id -> the name the NAS gives it instead
         self.requests = set()  # (method, path) of everything asked
+        self.cut = None  # "short": a download stops early; "resized": it is whole, but not of the listed size
         self.member = False
         self.photos = {"a1": jpeg(31.0, offset="+08:00"), "a2": jpeg(None), "a3": jpeg(32.0), "a4": live_zip()}
         self.files = {"f1": jpeg(30.0), "f2": b"not media", "h1": jpeg(33.0)}
@@ -71,7 +72,12 @@ class FakeNas:
                 data = json.dumps(body).encode() if isinstance(body, (dict, list)) else body
                 self.send_response(status)
                 self.send_header("Content-Type", kind)
+                if nas.cut == "resized" and kind == "image/jpeg":
+                    data = data[:-10]
                 self.send_header("Content-Length", str(len(data)))
+                if nas.cut == "short" and kind == "image/jpeg":
+                    data = data[:-10]
+                    self.close_connection = True
                 if status == 200 and self.path == "/api/v1/session":
                     self.send_header("Set-Cookie", "anas_session=s1; Path=/; HttpOnly")
                 self.end_headers()
@@ -310,6 +316,18 @@ class TeamlibFetchTest(unittest.TestCase):
         self.assertEqual(self.nas.downloads, ["a4"])  # refused by name, before anything is downloaded
         saved = [name for _folder, _dirs, names in os.walk(self.out) for name in names]
         self.assertEqual(sorted(saved), ["IMG_9.HEIC", "manifest.csv", "people.json"])
+
+    def test_a_download_cut_short_is_not_kept(self):
+        for cut in ("short", "resized"):
+            self.nas.cut = cut
+            with self.assertRaisesRegex(ConnectionError, "bytes arrived"):
+                self.run_fetch()
+            saved = [name for _folder, _dirs, names in os.walk(self.out) for name in names]
+            self.assertEqual(saved, ["people.json"], cut)
+        self.assertEqual(len(self.nas.ended), 2)  # the viewing is closed all the same
+        self.nas.cut = None
+        self.run_fetch()
+        self.assertEqual(len(tf.read_manifest(os.path.join(self.out, "P1", "manifest.csv"))), 5)
 
     def test_local_path_stays_inside(self):
         inside = tf.local_path(self.out, "旅行/IMG_1.JPG")
