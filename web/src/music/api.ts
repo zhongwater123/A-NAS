@@ -47,9 +47,8 @@ export const setSources = (
 ) => receipt(client.PUT("/api/v1/music/sources", { body: { custom, items }, signal }), 200, validateMusicSources);
 
 export const listFavorites = async (signal?: AbortSignal) =>
-  (await call(client.GET("/api/v1/music/favorites", { signal }))).items;
-export const readFavoriteStatus = async (signal?: AbortSignal) =>
   (await receipt(client.GET("/api/v1/music/favorites", { signal }), 200, validateMusicFavorites)).items;
+export const readFavoriteStatus = listFavorites;
 
 export const setFavorite = (trackId: string, favorite: boolean, signal?: AbortSignal) =>
   receipt(

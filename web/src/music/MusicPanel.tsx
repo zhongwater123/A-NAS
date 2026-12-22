@@ -685,6 +685,9 @@ function MemberMusicPanel({ userId, onOpenFiles }: Props) {
       }
       const recovery = updated ? prepareRecentRecovery(signal, "ready") : undefined;
       void recordPlay(trackId, signal)
+        // A failed receipt can follow a committed play. Reconcile the owned
+        // snapshot rather than replaying the write or retaining a phantom play.
+        .catch(() => false)
         .then((confirmed) => {
           if (confirmed || !recovery?.ownsRead()) return;
           const current = recentRecovery.current;
