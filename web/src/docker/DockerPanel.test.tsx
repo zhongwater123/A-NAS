@@ -1,9 +1,11 @@
-import { act, render, screen, within } from "@testing-library/react";
+import { onlineManager } from "@tanstack/react-query";
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { setSession } from "../api/client";
 import type { ContainerSnapshotResponse } from "../api.generated";
+import { deferred } from "../test/deferred";
 import { session } from "../test/fixtures";
 import { app, appsHandlers } from "../test/handlers/apps";
 import { container, containerSnapshot, dockerActions, dockerHandlers } from "../test/handlers/docker";
@@ -241,7 +243,9 @@ describe("DockerPanel", () => {
         }),
       );
       render(<DockerPanel />);
-      render(<ContainerLogs item={container("jellyfin")} />);
+      render(
+        <ContainerLogs item={container("jellyfin")} readWindow={{ shown: true, canRead: () => !document.hidden }} />,
+      );
       await vi.waitFor(() => expect([lists, logs]).toEqual([1, 1]));
       act(() => vi.advanceTimersByTime(3 * Math.max(logFollowInterval, containerPollInterval)));
       answer();
@@ -253,6 +257,251 @@ describe("DockerPanel", () => {
       await vi.waitFor(() => expect(logs).toBe(2));
     } finally {
       vi.useRealTimers();
+    }
+  });
+
+  it("pauses both readers in a minimized frame and resumes once only when the page is also visible", async () => {
+    vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
+    const pageHidden = vi.spyOn(document, "hidden", "get").mockReturnValue(false);
+    try {
+      let lists = 0;
+      let logs = 0;
+      let appReads = 0;
+      server.use(
+        ...appsHandlers(() => {
+          appReads += 1;
+          return [];
+        }),
+        http.get("/api/v1/containers", ({ response }) => {
+          lists += 1;
+          return response(200).json(snapshot);
+        }),
+        http.get("/api/v1/containers/{containerId}/logs", ({ response }) =>
+          response(200).json({ lines: [{ stream: "stdout", text: `sample ${++logs}` }] }),
+        ),
+      );
+      const { container: host } = render(
+        <div data-window-id="docker" hidden>
+          <DockerPanel />
+        </div>,
+      );
+      const frame = host.firstElementChild!;
+      await expect.poll(() => appReads).toBe(1);
+      expect(lists).toBe(0);
+      await act(async () => frame.removeAttribute("hidden"));
+      const row = await screen.findByRole("article", { name: "容器 immich-server" });
+      fireEvent.click(within(row).getByRole("button", { name: "查看 immich-server 的日志" }));
+      await screen.findByText("sample 1");
+      expect([lists, logs, appReads]).toEqual([1, 1, 1]);
+
+      await act(async () => frame.setAttribute("hidden", ""));
+      await act(async () => vi.advanceTimersByTime(30_000));
+      expect([lists, logs]).toEqual([1, 1]);
+
+      pageHidden.mockReturnValue(true);
+      await act(async () => {
+        document.dispatchEvent(new Event("visibilitychange"));
+      });
+      await act(async () => frame.removeAttribute("hidden"));
+      await act(async () => vi.advanceTimersByTime(30_000));
+      expect([lists, logs]).toEqual([1, 1]);
+
+      pageHidden.mockReturnValue(false);
+      await act(async () => {
+        document.dispatchEvent(new Event("visibilitychange"));
+      });
+      await screen.findByText("sample 2");
+      await expect.poll(() => [lists, logs, appReads]).toEqual([2, 2, 1]);
+      await act(async () => vi.advanceTimersByTime(logFollowInterval - 1));
+      expect([lists, logs]).toEqual([2, 2]);
+      await act(async () => vi.advanceTimersByTime(1));
+      await screen.findByText("sample 3");
+      await act(async () => vi.advanceTimersByTime(containerPollInterval - logFollowInterval));
+      await expect.poll(() => [lists, logs]).toEqual([3, 3]);
+    } finally {
+      pageHidden.mockRestore();
+      vi.useRealTimers();
+    }
+  });
+
+  it("cancels held inventory and log reads on minimize without replacing retained data", async () => {
+    vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
+    let release: () => void = () => undefined;
+    const held = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    try {
+      let lists = 0;
+      let logs = 0;
+      let oldList: AbortSignal | undefined;
+      let oldLog: AbortSignal | undefined;
+      server.use(
+        ...appsHandlers(() => []),
+        http.get("/api/v1/containers", async ({ request, response }) => {
+          if (++lists === 1) return response(200).json(snapshot);
+          const older = lists === 2;
+          if (older) {
+            oldList = request.signal;
+            await held;
+          }
+          return response(200).json({
+            ...snapshot,
+            containers: [{ ...snapshot.containers[0], name: older ? "retired" : "current" }],
+          });
+        }),
+        http.get("/api/v1/containers/{containerId}/logs", async ({ request, response }) => {
+          const attempt = ++logs;
+          if (attempt === 2) {
+            oldLog = request.signal;
+            await held;
+          }
+          return response(200).json({ lines: [{ stream: "stdout", text: `line ${attempt}` }] });
+        }),
+      );
+      const { container: host } = render(
+        <div data-window-id="docker">
+          <DockerPanel />
+        </div>,
+      );
+      const frame = host.firstElementChild!;
+      const row = await screen.findByRole("article", { name: "容器 immich-server" });
+      fireEvent.click(within(row).getByRole("button", { name: "查看 immich-server 的日志" }));
+      await screen.findByText("line 1");
+      await act(async () => vi.advanceTimersByTime(containerPollInterval));
+      await expect.poll(() => [!!oldList, !!oldLog]).toEqual([true, true]);
+
+      await act(async () => frame.setAttribute("hidden", ""));
+      await expect.poll(() => [oldList?.aborted, oldLog?.aborted]).toEqual([true, true]);
+      expect(screen.getByText("line 1")).toBeInTheDocument();
+      await act(async () => vi.advanceTimersByTime(30_000));
+      expect([lists, logs]).toEqual([2, 2]);
+
+      await act(async () => frame.removeAttribute("hidden"));
+      expect(await screen.findByRole("heading", { name: "current" })).toBeInTheDocument();
+      expect(await screen.findByText("line 3")).toBeInTheDocument();
+      await act(async () => release());
+      expect(screen.getByRole("heading", { name: "current" })).toBeInTheDocument();
+      expect(screen.getByText("line 3")).toBeInTheDocument();
+      expect(screen.queryByText("line 2")).not.toBeInTheDocument();
+      expect([lists, logs]).toEqual([3, 3]);
+    } finally {
+      release();
+      vi.useRealTimers();
+    }
+  });
+
+  it("finishes an interrupted tail selection on restore but leaves settled, paused logs untouched", async () => {
+    vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
+    let release: () => void = () => undefined;
+    const held = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    try {
+      let lists = 0;
+      const logTails: string[] = [];
+      let stoppedRead: AbortSignal | undefined;
+      server.use(
+        ...appsHandlers(() => []),
+        http.get("/api/v1/containers", ({ response }) => {
+          lists += 1;
+          return response(200).json(snapshot);
+        }),
+        http.get("/api/v1/containers/{containerId}/logs", async ({ request, response }) => {
+          const tail = new URL(request.url).searchParams.get("tail") ?? "";
+          const attempt = logTails.push(tail);
+          if (attempt === 2) {
+            stoppedRead = request.signal;
+            await held;
+          }
+          return response(200).json({ lines: [{ stream: "stdout", text: `seen ${attempt}` }] });
+        }),
+      );
+      const { container: host } = render(
+        <div data-window-id="docker">
+          <DockerPanel />
+        </div>,
+      );
+      const frame = host.firstElementChild!;
+      const row = await screen.findByRole("article", { name: "容器 immich-server" });
+      fireEvent.click(within(row).getByRole("button", { name: "查看 immich-server 的日志" }));
+      await screen.findByText("seen 1");
+      const follow = screen.getByRole("button", { name: "自动刷新" });
+      fireEvent.click(follow);
+      const filter = screen.getByRole("textbox", { name: "筛选日志" });
+      fireEvent.change(filter, { target: { value: "seen" } });
+      const tail = screen.getByRole("combobox", { name: "读取行数" });
+      fireEvent.change(tail, { target: { value: "500" } });
+      await expect.poll(() => stoppedRead).toBeDefined();
+      await act(async () => frame.setAttribute("hidden", ""));
+      await expect.poll(() => stoppedRead?.aborted).toBe(true);
+
+      await act(async () => frame.removeAttribute("hidden"));
+      const log = screen.getByRole("log", { name: "immich-server 日志" });
+      await waitFor(() => expect(log).toHaveTextContent("seen 3"));
+      await act(async () => release());
+      expect(filter).toHaveValue("seen");
+      expect(tail).toHaveValue("500");
+      expect(follow).toHaveAttribute("aria-pressed", "false");
+      expect(logTails).toEqual(["200", "500", "500"]);
+
+      await act(async () => frame.setAttribute("hidden", ""));
+      await act(async () => vi.advanceTimersByTime(30_000));
+      await act(async () => frame.removeAttribute("hidden"));
+      await expect.poll(() => lists).toBe(3);
+      expect(log).toHaveTextContent("seen 3");
+      expect(logTails).toEqual(["200", "500", "500"]);
+      const refresh = screen.getByRole("button", { name: "刷新日志" });
+      expect(refresh).toBeEnabled();
+      fireEvent.click(refresh);
+      await waitFor(() => expect(log).toHaveTextContent("seen 4"));
+      expect(logTails).toEqual(["200", "500", "500", "500"]);
+    } finally {
+      release();
+      vi.useRealTimers();
+    }
+  });
+
+  it("keeps the error page, not the spinner, while a first read is tried again", async () => {
+    vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
+    const second = deferred();
+    let reads = 0;
+    server.use(
+      ...appsHandlers(() => []),
+      http.get("/api/v1/containers", async ({ response }) => {
+        reads += 1;
+        if (reads === 2) await second.promise;
+        if (reads > 2) return response(200).json(snapshot);
+        return response(503).json(apiError("containers_unavailable", "down"));
+      }),
+    );
+    try {
+      render(<DockerPanel />);
+      expect(await screen.findByText("无法连接 Docker 引擎")).toBeVisible();
+      await act(async () => vi.advanceTimersByTime(containerPollInterval));
+      await vi.waitFor(() => expect(reads).toBe(2));
+      // The query tells React of the new read on a timer.
+      await act(() => new Promise((resolve) => setTimeout(resolve, 20)));
+      expect(screen.getByText("无法连接 Docker 引擎")).toBeVisible();
+      expect(screen.queryByText(/正在连接 Docker/)).toBeNull();
+      await act(async () => second.resolve());
+      expect(screen.getByText("无法连接 Docker 引擎")).toBeVisible();
+      await act(async () => vi.advanceTimersByTime(containerPollInterval));
+      expect(await screen.findByRole("article", { name: "容器 watchtower" })).toBeVisible();
+      expect(screen.queryByText("无法连接 Docker 引擎")).toBeNull();
+    } finally {
+      second.resolve();
+      vi.useRealTimers();
+    }
+  });
+
+  it("reads containers while the browser says it is offline", async () => {
+    serve();
+    onlineManager.setOnline(false);
+    try {
+      render(<DockerPanel />);
+      expect(await screen.findByRole("article", { name: "容器 watchtower" })).toBeVisible();
+    } finally {
+      onlineManager.setOnline(true);
     }
   });
 

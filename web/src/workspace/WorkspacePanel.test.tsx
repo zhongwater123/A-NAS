@@ -196,15 +196,12 @@ describe("共享工作区", () => {
     const input = container.querySelector<HTMLInputElement>('header input[type="file"]');
     await user.upload(input as HTMLInputElement, [html("甲"), html("乙"), html("丙")]);
     await user.click(await screen.findByRole("button", { name: "原因" }));
-    expect(screen.getByText("3 个文件没有上传")).toBeTruthy();
-    // 丙 is neither read nor sent: it would only have met the same failure.
+    expect(screen.getByText("2 个文件没有上传")).toBeTruthy();
+    expect(screen.getByText(/“乙.html”上传结果未确认/)).toBeTruthy();
+    // 丙 is neither read nor sent while the result for 乙 is unknown.
     expect(sent).toEqual(["甲.html", "乙.html"]);
     expect(screen.getAllByRole("listitem").map((item) => item.textContent)).toEqual(
-      expect.arrayContaining([
-        "甲.html：页面不能超过 20 MB",
-        "乙.html：网络连接中断，请检查网络后重试",
-        "丙.html：网络连接中断，请检查网络后重试",
-      ]),
+      expect.arrayContaining(["甲.html：页面不能超过 20 MB", "丙.html：上一项的上传结果未确认，未发送"]),
     );
   });
 

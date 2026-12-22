@@ -4,6 +4,7 @@ import { HttpResponse } from "msw";
 import type { ReactNode } from "react";
 import { afterEach, expect, it, onTestFinished, vi } from "vitest";
 
+import { deferred } from "../test/deferred";
 import { memberShare, notice, readCursors, sharesHandlers } from "../test/handlers/shares";
 import { apiError, http, server } from "../test/server";
 import type { Share } from "./api";
@@ -172,13 +173,166 @@ it("retries a failed page without dropping history or skipping messages", async 
   await tick();
   expect(cursors).toEqual([0, 100]);
   expect(result.current.loaded).toBe(false);
+  expect(result.current.messages).toEqual([]);
   fail = false;
   await tick(3000);
+  expect(cursors).toEqual([0, 100, 100]);
   expect(result.current.messages.map((item) => item.id)).toEqual(Array.from({ length: 102 }, (_, index) => index + 1));
   await tick(3000);
   expect(cursors.at(-1)).toBe(102);
   expect(result.current.messages).toHaveLength(102);
 });
+
+it("resumes after the pages a transient failure kept, also after the window was minimized", async () => {
+  vi.useFakeTimers();
+  const cursors: number[] = [];
+  let fail = true;
+  server.use(
+    http.get("/api/v1/shares/{shareId}/messages", ({ query, response }) => {
+      const after = Number(query.get("after"));
+      cursors.push(after);
+      if (after === 100 && fail) return response("default").json(apiError("unavailable"), { status: 503 });
+      return response(200).json({ items: pageAfter(after, 102) });
+    }),
+  );
+  const client = sharesQueryClient();
+  const { result, rerender } = renderHook(({ visible }) => useThread("s1", "bob", visible), {
+    initialProps: { visible: true },
+    wrapper: queries(client),
+  });
+  await tick();
+  expect(cursors).toEqual([0, 100]);
+  // The kept page belongs to the thread's query, but is neither shown nor read.
+  expect(client.getQueryData<{ pending?: unknown[] }>(threadKey("s1", "bob"))?.pending).toHaveLength(100);
+  expect(result.current.messages).toEqual([]);
+  expect(result.current.loaded).toBe(false);
+  expect(result.current.error).toBeTruthy();
+  rerender({ visible: false });
+  fail = false;
+  await tick(9000);
+  expect(cursors).toEqual([0, 100]);
+  rerender({ visible: true });
+  await tick();
+  expect(cursors).toEqual([0, 100, 100]);
+  expect(result.current.messages.map((item) => item.id)).toEqual(Array.from({ length: 102 }, (_, index) => index + 1));
+  expect(result.current.error).toBe("");
+});
+
+it("cancels and forgets an unfinished visit when the window is minimized", async () => {
+  vi.useFakeTimers();
+  const cursors: number[] = [];
+  const tail = deferred();
+  let held: AbortSignal | undefined;
+  server.use(
+    http.get("/api/v1/shares/{shareId}/messages", async ({ query, request, response }) => {
+      const after = Number(query.get("after"));
+      cursors.push(after);
+      if (after === 100 && !held) {
+        held = request.signal;
+        await tail.promise;
+      }
+      return response(200).json({ items: pageAfter(after, 102) });
+    }),
+  );
+  const { result, rerender } = renderHook(({ visible }) => useThread("s1", "bob", visible), {
+    initialProps: { visible: true },
+    wrapper: queries(),
+  });
+  try {
+    await tick();
+    expect(cursors).toEqual([0, 100]);
+    expect(result.current.loaded).toBe(false);
+    expect(result.current.messages).toEqual([]);
+    rerender({ visible: false });
+    await tick(9000);
+    expect(held?.aborted).toBe(true);
+    expect(cursors).toEqual([0, 100]);
+    expect(result.current.loaded).toBe(false);
+    rerender({ visible: true });
+    await tick();
+    expect(cursors).toEqual([0, 100, 0, 100]);
+    expect(result.current.messages.map((item) => item.id)).toEqual(
+      pageAfter(0, 100)
+        .concat(pageAfter(100, 102))
+        .map((item) => item.id),
+    );
+    const settled = result.current.messages;
+    tail.resolve();
+    await tick();
+    expect(result.current.messages).toBe(settled);
+  } finally {
+    tail.resolve();
+  }
+});
+
+it.each([401, 403, 404] as const)(
+  "loses the committed and staged cursors after a current %i denial",
+  async (status) => {
+    vi.useFakeTimers();
+    const cursors: number[] = [];
+    let stage: "initial" | "catchup" | "recovered" = "initial";
+    server.use(
+      http.get("/api/v1/shares/{shareId}/messages", ({ query, response }) => {
+        const after = Number(query.get("after"));
+        cursors.push(after);
+        if (stage === "initial") return response(200).json({ items: [message(1)] });
+        if (stage === "catchup") {
+          if (after === 101) return response("default").json(apiError("share_not_found"), { status });
+          return response(200).json({ items: pageAfter(after, 103) });
+        }
+        return response(200).json({ items: [] });
+      }),
+    );
+    const { result } = renderHook(() => useThread("s1", "bob"), { wrapper: queries() });
+    await tick();
+    expect(result.current.messages.map((item) => item.id)).toEqual([1]);
+    stage = "catchup";
+    await tick(3000);
+    expect(cursors).toEqual([0, 1, 101]);
+    expect(result.current.error).toBeTruthy();
+    expect(result.current.loaded).toBe(false);
+    expect(result.current.messages).toEqual([]);
+    stage = "recovered";
+    await tick(3000);
+    expect(cursors).toEqual([0, 1, 101, 0]);
+    expect(result.current.error).toBe("");
+    expect(result.current.loaded).toBe(true);
+    expect(result.current.messages).toEqual([]);
+  },
+);
+
+it.each([
+  { name: "repeats the cursor", ids: [100] },
+  { name: "skips a message", ids: [102] },
+  { name: "reorders new IDs", ids: [102, 101] },
+])("does not publish or retain a batch when a 200 page $name", async ({ ids }) => {
+  vi.useFakeTimers();
+  const cursors: number[] = [];
+  let malformed = true;
+  server.use(
+    http.get("/api/v1/shares/{shareId}/messages", ({ query, response }) => {
+      const after = Number(query.get("after"));
+      cursors.push(after);
+      return response(200).json({
+        items: malformed && after === 100 ? ids.map((id) => message(id)) : pageAfter(after, 102),
+      });
+    }),
+  );
+  const { result } = renderHook(() => useThread("s1", "bob"), { wrapper: queries() });
+  await tick();
+  expect(cursors).toEqual([0, 100]);
+  expect(result.current.error).toBeTruthy();
+  expect(result.current.messages).toEqual([]);
+  expect(result.current.loaded).toBe(false);
+  malformed = false;
+  await tick(3000);
+  expect(cursors).toEqual([0, 100, 0, 100]);
+  expect(result.current.messages.map((item) => item.id)).toEqual(Array.from({ length: 102 }, (_, index) => index + 1));
+});
+
+function pageAfter(after: number, latest: number) {
+  return Array.from({ length: Math.min(100, Math.max(0, latest - after)) }, (_, index) => message(after + index + 1));
+}
 
 it("refreshes desktop unread counts with the share window closed and no new notifications", async () => {
   vi.useFakeTimers();
