@@ -258,6 +258,33 @@ describe("FamilyPanel", () => {
     expect(catalogReads).toHaveBeenCalledOnce();
   });
 
+  it("opens the board a desktop notice points at, on the channel shown or the baby it names", async () => {
+    const first = familyBaby({ nickname: "" });
+    const second = familyBaby({ id: "baby_2", name: "二宝", nickname: "" });
+    server.use(
+      ...familyHandlers({ overview: familyOverview({ babies: [first, second] }) }),
+      http.get("/api/v1/family/babies/{babyId}/wall", ({ response }) => response(200).json({ items: [] })),
+    );
+    const handled = vi.fn();
+    const props = { userId: "user:mom", onShowPhoto: vi.fn(), onIntentHandled: handled };
+    const join = { board: "family" } as const;
+    const panel = render(<FamilyPanel {...props} intent={join} />);
+    await waitFor(() => expect(screen.getByRole("tab", { name: "家人" }).getAttribute("aria-selected")).toBe("true"));
+    expect(screen.getByRole("complementary", { name: `${first.name}的资料` })).toBeVisible();
+    await waitFor(() => expect(handled).toHaveBeenCalledExactlyOnceWith(join));
+
+    const vaccines = { babyId: second.id, board: "vaccines" } as const;
+    panel.rerender(<FamilyPanel {...props} intent={vaccines} />);
+    expect(await screen.findByRole("complementary", { name: "二宝的资料" })).toBeVisible();
+    expect(screen.getByRole("tab", { name: "疫苗" }).getAttribute("aria-selected")).toBe("true");
+    await waitFor(() => expect(handled).toHaveBeenLastCalledWith(vaccines));
+
+    // Choosing another baby opens its timeline, as it always does.
+    await userEvent.click(screen.getByRole("button", { name: first.name }));
+    expect(await screen.findByRole("complementary", { name: `${first.name}的资料` })).toBeVisible();
+    expect(screen.getByRole("tab", { name: "时间线" }).getAttribute("aria-selected")).toBe("true");
+  });
+
   it("falls back to a remaining channel when the one asked for was just deleted", async () => {
     const gone = familyBaby({ nickname: "" });
     const kept = familyBaby({ id: "baby_2", name: "二宝", nickname: "" });
@@ -419,6 +446,29 @@ describe("FamilyPanel", () => {
     await userEvent.click(join);
     expect(asked).toBe("舅舅");
     expect(await screen.findByText("等待家长批准")).toBeTruthy();
+  });
+
+  it("shows the family once a guardian approves, while the window stays open", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    try {
+      const waiting = familyOverview({
+        me: { status: "pending", role: "妈妈", guardian: false },
+        members: [],
+        babies: [],
+      });
+      server.use(...familyHandlers({ overview: waiting }));
+      render(<FamilyPanel userId="user:mom" onShowPhoto={vi.fn()} />);
+      expect(await screen.findByText("等待家长批准")).toBeTruthy();
+
+      server.use(http.get("/api/v1/family", ({ response }) => response(200).json(familyOverview())));
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(10_000);
+      });
+      expect(await screen.findByRole("tab", { name: "时间线" })).toBeTruthy();
+      expect(screen.queryByText("等待家长批准")).toBeNull();
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("shows the baby, what is due and the channel's records", async () => {

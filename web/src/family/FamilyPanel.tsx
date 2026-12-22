@@ -18,22 +18,32 @@ import {
   revokeRecoveryCode,
 } from "./api";
 import { BabyAvatar, BabyDialog } from "./BabyDialog";
-import { Channel } from "./Channel";
+import { type Board, Channel } from "./Channel";
 import { FamilyContext } from "./context";
 import styles from "./family.module.css";
 import { useFamilyWindow } from "./queries";
 
+// FamilyIntent is what another window asks the family window to show: a
+// baby's channel, a board of it, or both. Without a baby the board opens on
+// the channel already shown.
+export interface FamilyIntent {
+  babyId?: string;
+  board?: Board;
+}
+
 function canKeepFamily(error: unknown, overview: FamilyOverview | undefined, intent: Props["intent"]) {
   if (error instanceof APIError && [401, 403, 404].includes(error.status)) return false;
-  return overview?.me.status === "member" && (!intent || overview.babies.some((baby) => baby.id === intent.babyId));
+  return (
+    overview?.me.status === "member" && (!intent?.babyId || overview.babies.some((baby) => baby.id === intent.babyId))
+  );
 }
 
 interface Props {
   userId: string;
   onShowPhoto: (assetId: string) => void;
-  /** A baby's channel another window asks to show, read afresh; onIntentHandled hands it back. */
-  intent?: { babyId: string };
-  onIntentHandled?(handled: { babyId: string }): void;
+  /** What another window asks to show, read afresh; onIntentHandled hands it back. */
+  intent?: FamilyIntent;
+  onIntentHandled?(handled: FamilyIntent): void;
 }
 
 // FamilyPanel is the 家庭中心 window. Accounts outside the family see how to
@@ -51,6 +61,8 @@ export function FamilyPanel({ userId, onShowPhoto, intent, onIntentHandled }: Pr
   const [restoring, setRestoring] = useState(false);
   // Each request to show a channel reads it again, as photos may have joined it.
   const [opened, setOpened] = useState(0);
+  // The board the last request asked for, on the channel it opened.
+  const [asked, setAsked] = useState<{ babyId: string; board: Board }>();
   const root = useRef<HTMLDivElement>(null);
   const { prompt, confirm, dialog } = useDialogs();
   const { toast, element: toasts } = useToasts();
@@ -80,11 +92,12 @@ export function FamilyPanel({ userId, onShowPhoto, intent, onIntentHandled }: Pr
   // the one opening the window; if it left too early to name the channel, the
   // family is read once more. An intent replaced before then is left to its
   // successor, and one the window could not open for waits for 重试.
-  const intentHandled = useEffectEvent((handled: { babyId: string }) => onIntentHandled?.(handled));
+  const intentHandled = useEffectEvent((handled: FamilyIntent) => onIntentHandled?.(handled));
+  const shownBaby = useEffectEvent(() => selected);
   useEffect(() => {
     if (!intent || failed) return;
     let current = true;
-    const named = (babies: FamilyBaby[]) => babies.some((baby) => baby.id === intent.babyId);
+    const named = (babies: FamilyBaby[]) => !intent.babyId || babies.some((baby) => baby.id === intent.babyId);
     const read = async () => {
       const result = await refetch({ cancelRefetch: false });
       if (result.error && !canKeepFamily(result.error, result.data?.overview, intent)) return;
@@ -95,7 +108,9 @@ export function FamilyPanel({ userId, onShowPhoto, intent, onIntentHandled }: Pr
       if (current && babies && !named(babies)) babies = await read();
       if (!current || !babies) return;
       if (named(babies)) {
-        setSelected(intent.babyId);
+        const babyId = intent.babyId ?? shownBaby() ?? babies[0]?.id;
+        setSelected(babyId);
+        setAsked(babyId && intent.board ? { babyId, board: intent.board } : undefined);
         setOpened((value) => value + 1);
       }
       intentHandled(intent);
@@ -184,7 +199,10 @@ export function FamilyPanel({ userId, onShowPhoto, intent, onIntentHandled }: Pr
                 type="button"
                 className={`${styles.fcRailBaby} ${item.id === selected ? styles.active : ""}`}
                 aria-current={item.id === selected ? "page" : undefined}
-                onClick={() => setSelected(item.id)}
+                onClick={() => {
+                  setSelected(item.id);
+                  setAsked(undefined);
+                }}
               >
                 <BabyAvatar baby={item} className={styles.fcRailFace} />
                 <span>{item.nickname || item.name}</span>
@@ -219,7 +237,11 @@ export function FamilyPanel({ userId, onShowPhoto, intent, onIntentHandled }: Pr
             )}
           </nav>
           {baby ? (
-            <Channel key={`${baby.id}:${opened}`} baby={baby} />
+            <Channel
+              key={`${baby.id}:${opened}`}
+              baby={baby}
+              board={asked?.babyId === baby.id ? asked.board : undefined}
+            />
           ) : (
             <NoBabies guardian={overview.me.guardian} onAdd={() => setAdding(true)} />
           )}

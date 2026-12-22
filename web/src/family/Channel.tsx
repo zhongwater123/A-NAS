@@ -63,10 +63,11 @@ const backlogDays = 60;
 
 // Channel is a baby's channel: the boards in the middle, and beside them
 // who the baby is, how old, what to record and what is due. Photos, videos
-// or a recording dropped anywhere on it, or pasted, start a record.
-export function Channel({ baby }: { baby: FamilyBaby }) {
+// or a recording dropped anywhere on it, or pasted, start a record. It opens
+// on the timeline unless asked for another board.
+export function Channel({ baby, board: first = "timeline" }: { baby: FamilyBaby; board?: Board }) {
   const family = useFamily();
-  const [board, setBoard] = useState<Board>("timeline");
+  const [board, setBoard] = useState<Board>(first);
   const [draft, setDraft] = useState<Draft>();
   const [editing, setEditing] = useState(false);
   // Every change to the channel bumps the version, so each board reads again.

@@ -5,6 +5,7 @@ import type { Session, User } from "../api.generated";
 import { AssistantGlyph } from "../assistant/AssistantGlyph";
 import { DockerGlyph } from "../docker/DockerGlyph";
 import { appProject } from "../docker/model";
+import type { FamilyIntent } from "../family/FamilyPanel";
 import { type AppGlyph, MediaCenterGlyph } from "../media/MediaCenterGlyph";
 import { displayName } from "../people/people";
 import { PhotosGlyph } from "../photos/PhotosGlyph";
@@ -55,8 +56,8 @@ export interface WindowIntentPayloads {
   files: TransferLocation;
   // A photo another window names, such as one the assistant found.
   photos: { assetId: string };
-  // A baby's channel that photos from 相册 joined.
-  family: { babyId: string };
+  // A baby's channel that photos from 相册 joined, or the board a desktop notice is about.
+  family: FamilyIntent;
   // A to-do the desktop's reminder points at.
   todos: { todoId: string };
   // The App Center's 在 Docker 中查看 opens Docker on that app's containers.
