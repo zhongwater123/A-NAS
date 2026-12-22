@@ -36,7 +36,11 @@ func (h *handler) venusFrame(w http.ResponseWriter, r *http.Request, user accoun
 	w.Header().Set("Content-Type", "image/jpeg")
 	// A video given to a project keeps its content (another is another
 	// video, not found here): the same instant is the same frame.
-	w.Header().Set("Cache-Control", "private, max-age=31536000, immutable")
+	if domain.NASAssetID.MatchString(r.PathValue("assetID")) {
+		w.Header().Set("Cache-Control", "private, no-store")
+	} else {
+		w.Header().Set("Cache-Control", "private, max-age=31536000, immutable")
+	}
 	_, _ = w.Write(jpeg)
 }
 

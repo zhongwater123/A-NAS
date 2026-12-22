@@ -5,14 +5,13 @@ import (
 	"slices"
 	"time"
 
-	"github.com/zhongwater123/A-NAS/internal/photos"
 	"github.com/zhongwater123/A-NAS/internal/videocut/db"
 	"github.com/zhongwater123/A-NAS/internal/videocut/domain"
 )
 
 type nasReferences struct {
 	grantID string
-	assets  map[string]photos.GrantedAsset
+	assets  map[string]photoGrantedAsset
 }
 
 func hasNAS(files []domain.VenusLocalFile) bool {
@@ -40,8 +39,8 @@ func (s *Store) grantNAS(ctx context.Context, owner, session, id string, files [
 	if grant.OwnerUserID != owner || grant.ProjectID != id || grant.ID == "" {
 		return empty, domain.ErrAssetsRefused
 	}
-	refs := nasReferences{grantID: grant.ID, assets: make(map[string]photos.GrantedAsset, len(ids))}
-	for batch := range slices.Chunk(ids, photos.MaxNASLookup) {
+	refs := nasReferences{grantID: grant.ID, assets: make(map[string]photoGrantedAsset, len(ids))}
+	for batch := range slices.Chunk(ids, maxNASLookup) {
 		assets, err := s.grants.Lookup(ctx, grant.ID, batch)
 		if err != nil {
 			return empty, domain.GrantError(err)
@@ -128,6 +127,40 @@ func (s *Store) checkNAS(ctx context.Context, grantID, assetID, objectID string)
 	}
 	if len(assets) != 1 || !grantAvailable(assets[0]) || assets[0].ObjectID != objectID {
 		return domain.ErrNotFound
+	}
+	return nil
+}
+
+// Verify the selection outside the SQLite write transaction. The admission
+// transaction must still see this selection, even if another tab edited it.
+func selectedNAS(p *venusProject) map[string]string {
+	selected := map[string]string{}
+	for _, f := range p.files {
+		if f.Selected && domain.NASAssetID.MatchString(f.AssetID) {
+			selected[f.AssetID] = f.ObjectID
+		}
+	}
+	return selected
+}
+
+func (s *Store) verifyNAS(ctx context.Context, grantID string, selected map[string]string) error {
+	ids := make([]string, 0, len(selected))
+	for id := range selected {
+		ids = append(ids, id)
+	}
+	for batch := range slices.Chunk(ids, maxNASLookup) {
+		assets, err := s.grants.Lookup(ctx, grantID, batch)
+		if err != nil {
+			return domain.GrantError(err)
+		}
+		if len(assets) != len(batch) {
+			return domain.ErrAssetsRefused
+		}
+		for _, a := range assets {
+			if !grantAvailable(a) || a.ObjectID == "" || selected[a.AssetID] != a.ObjectID {
+				return domain.ErrAssetsRefused
+			}
+		}
 	}
 	return nil
 }

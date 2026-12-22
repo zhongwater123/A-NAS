@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"math"
 	"slices"
 	"strings"
@@ -849,7 +850,13 @@ func (s *Store) trimVenusImport(ctx context.Context, owner, id string, trim func
 		if err := project.in(domain.VenusImporting, domain.VenusPending); err != nil {
 			return err
 		}
-		return trim(tx, project)
+		err := trim(tx, project)
+		if errors.Is(err, errVenusDropped) && project.row.GrantID != "" {
+			if queueErr := s.queueRevocation(ctx, tx, project.row.GrantID); queueErr != nil {
+				return queueErr
+			}
+		}
+		return err
 	})
 	if errors.Is(err, errVenusDropped) {
 		// Deleted, as by DeleteVenusProject: its imported song goes unless
@@ -862,7 +869,7 @@ func (s *Store) trimVenusImport(ctx context.Context, owner, id string, trim func
 
 // dropIfEmpty deletes project when no file is left in it, answering
 // errVenusDropped then. Only an importing or pending project can be left
-// so, and it has no photo grant yet.
+// so. trimVenusImport queues revocation even for a never-submitted NAS draft.
 func dropIfEmpty(ctx context.Context, tx *db.Tx, project *venusProject) error {
 	if len(project.files) > 0 || project.recovery != "" {
 		return nil
@@ -1014,18 +1021,10 @@ func (s *Store) GenerateVenus(ctx context.Context, owner, id, requestKey string)
 	if err != nil {
 		return domain.VenusProject{}, err
 	}
-	// A draft may have been closed for days. Check selected NAS files again
-	// before accepting generation, including when all originals are remote.
+	nas := selectedNAS(initial)
 	if initial.state() == domain.VenusPending {
-		for _, f := range initial.files {
-			if f.Selected && domain.NASAssetID.MatchString(f.AssetID) {
-				if err := s.checkNAS(ctx, initial.row.GrantID, f.AssetID, f.ObjectID); err != nil {
-					if errors.Is(err, domain.ErrNotFound) {
-						err = domain.ErrAssetsRefused
-					}
-					return domain.VenusProject{}, err
-				}
-			}
+		if err := s.verifyNAS(ctx, initial.row.GrantID, nas); err != nil {
+			return domain.VenusProject{}, err
 		}
 	}
 	var reanalysing []string
@@ -1052,6 +1051,9 @@ func (s *Store) GenerateVenus(ctx context.Context, owner, id, requestKey string)
 		}
 		if err := project.in(domain.VenusPending); err != nil {
 			return err
+		}
+		if !maps.Equal(nas, selectedNAS(project)) {
+			return domain.ErrProjectState
 		}
 		if !project.allRead() {
 			return domain.ErrFilesUnread

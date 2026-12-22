@@ -73,7 +73,17 @@ func TestVenusNASAdmissionChecksRevisionAndAccess(t *testing.T) {
 	if again, created, err := create("draft"); err != nil || created || p.ID != again.ID {
 		t.Fatalf("replayed %+v %v", again, err)
 	}
+	e.store.SetRoom(true)
+	if err := e.store.SaveVenusThumbnail(ctx, nasAlice, p.ID, p.Files[0].ID, venusThumbnailJPEG(t, 20)); err != nil {
+		t.Fatal(err)
+	}
+	if image, cacheable, err := e.store.VenusPoster(ctx, nasAlice, p.ID, p.Files[0].ID); err != nil || cacheable || len(image) == 0 {
+		t.Fatalf("NAS poster cacheable=%v err=%v", cacheable, err)
+	}
 	e.lib.trash(f.NASAssetID)
+	if _, err := e.store.VenusThumbnail(ctx, nasAlice, p.ID, p.Files[0].ID); !errors.Is(err, domain.ErrNotFound) {
+		t.Fatalf("revoked thumbnail: %v", err)
+	}
 	if _, err := e.store.GenerateVenus(ctx, nasAlice, p.ID, "g"); !errors.Is(err, domain.ErrAssetsRefused) {
 		t.Fatalf("revoked: %v", err)
 	}

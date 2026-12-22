@@ -2899,7 +2899,7 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** @description Add files to the list, or what the browser has read of files already in it, told by name, size and modification time: 继续选择 on the start page, 添加素材 on the prepare page, and each file as it is read or fails to be. An importing project is pending once every file is read; a pending one stays pending, though generating waits for the new files (files_unread). A file told with readFailed loses its 勾选 and 星标; told again without it, it is read and stays unselected until the page selects it. Only while importing or pending (project_state, 409); past 200 files is too_many_files (422). It counts as a 报到. */
+        /** @description Add files to the list, or what the browser has read of files already in it, told by name, size and modification time: 继续选择 on the start page, 添加素材 on the prepare page, and each file as it is read or fails to be. An importing project is pending once every file is read; a pending one stays pending, though generating waits for the new files (files_unread). A file told with readFailed loses its 勾选 and 星标; told again without it, it is read and stays unselected until the page selects it. Only while importing or pending (project_state, 409); past 200 files is too_many_files (422). A NAS reference binds directly to the grant and selects a recovered failed file. It counts as a 报到. */
         post: operations["addVideoCutProjectFiles"];
         delete?: never;
         options?: never;
@@ -16650,6 +16650,7 @@ export interface operations {
             404: components["responses"]["ProductError"];
             409: components["responses"]["ProductError"];
             422: components["responses"]["ProductError"];
+            503: components["responses"]["ProductError"];
         };
     };
     cancelVideoCutImport: {
