@@ -23,7 +23,7 @@ schemas:
         enum: [accepted, refused, unverified]
         description: >-
           What DeepSeek said of the key when asked through the gateway (GET /v1/models, no tokens): on saving it, and
-          on reading the state while the gateway runs. accepted: it answered; refused: it answered 401 or 403, the key
+          on reading the state while the gateway runs. accepted: it answered; refused: it answered 401, the key
           is not valid (a key refused on saving is not kept, 400 key_refused); unverified: it could not be asked or
           answered something else, and a key saved so is kept. Absent when it was not asked.
   AssistantKeyRequest:

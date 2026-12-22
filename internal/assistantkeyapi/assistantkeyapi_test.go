@@ -104,7 +104,7 @@ func TestThePagesStateChecksTheKeySaved(t *testing.T) {
 }
 
 func TestCheckOf(t *testing.T) {
-	for status, want := range map[int]string{200: assistantkey.Accepted, 401: assistantkey.Refused, 403: assistantkey.Refused,
+	for status, want := range map[int]string{200: assistantkey.Accepted, 401: assistantkey.Refused, 403: assistantkey.Unverified,
 		404: assistantkey.Unverified, 429: assistantkey.Unverified, 502: assistantkey.Unverified} {
 		if got := assistantkey.CheckOf(status); got != want {
 			t.Errorf("CheckOf(%d) = %s, want %s", status, got, want)

@@ -196,6 +196,10 @@ func run(logger *slog.Logger) error {
 	})
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
+	// Before anything asks for the key: a save of it that the last run's exit cut short.
+	if err := executor.RecoverAssistantKey(ctx); err != nil {
+		logger.Error("the assistant's key before an unfinished save is not back", "error", err)
+	}
 	var reconcileFailed atomic.Bool
 	sessions := sessiondir.New(filepath.Join(config.StateDir, "control.db"))
 	defer func() { _ = sessions.Close() }()

@@ -280,7 +280,7 @@
       the file contents and photo information it reads to answer, and the photos and desktop screens it looks at go to
       DeepSeek's servers (400 acknowledgement_required). The Host Agent keeps the key encrypted on the device, where only
       the model gateway reads it, restarts the gateway with it and asks DeepSeek about it (check); 400 key_refused when
-      DeepSeek refuses it (401 or 403), and the key saved before, if any, stays. Otherwise it prepares every active
+      DeepSeek refuses it (401), and the key saved before, if any, stays. Otherwise it prepares every active
       member's assistant; 400 invalid_key when it cannot be a DeepSeek key. Nothing logs the key.
     parameters: [{ $ref: "../components/common.yaml#/parameters/CSRFToken" }]
     requestBody: { required: true, content: { application/json: { schema: { $ref: "../components/assistant.yaml#/schemas/AssistantKeyRequest" } } } }

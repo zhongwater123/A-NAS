@@ -10360,7 +10360,7 @@ paths:
       operationId: saveAssistantKey
       x-anas-posture: admin
       summary: Save or replace the DeepSeek key, which gives every member VNAS
-      description: 'Administrators only. acknowledged must be true: the administrator confirms that members'' conversations with VNAS, the file contents and photo information it reads to answer, and the photos and desktop screens it looks at go to DeepSeek''s servers (400 acknowledgement_required). The Host Agent keeps the key encrypted on the device, where only the model gateway reads it, restarts the gateway with it and asks DeepSeek about it (check); 400 key_refused when DeepSeek refuses it (401 or 403), and the key saved before, if any, stays. Otherwise it prepares every active member''s assistant; 400 invalid_key when it cannot be a DeepSeek key. Nothing logs the key.'
+      description: 'Administrators only. acknowledged must be true: the administrator confirms that members'' conversations with VNAS, the file contents and photo information it reads to answer, and the photos and desktop screens it looks at go to DeepSeek''s servers (400 acknowledgement_required). The Host Agent keeps the key encrypted on the device, where only the model gateway reads it, restarts the gateway with it and asks DeepSeek about it (check); 400 key_refused when DeepSeek refuses it (401), and the key saved before, if any, stays. Otherwise it prepares every active member''s assistant; 400 invalid_key when it cannot be a DeepSeek key. Nothing logs the key.'
       parameters:
         - $ref: '#/components/parameters/CSRFToken'
       requestBody:
@@ -18629,7 +18629,7 @@ components:
             - accepted
             - refused
             - unverified
-          description: 'What DeepSeek said of the key when asked through the gateway (GET /v1/models, no tokens): on saving it, and on reading the state while the gateway runs. accepted: it answered; refused: it answered 401 or 403, the key is not valid (a key refused on saving is not kept, 400 key_refused); unverified: it could not be asked or answered something else, and a key saved so is kept. Absent when it was not asked.'
+          description: 'What DeepSeek said of the key when asked through the gateway (GET /v1/models, no tokens): on saving it, and on reading the state while the gateway runs. accepted: it answered; refused: it answered 401, the key is not valid (a key refused on saving is not kept, 400 key_refused); unverified: it could not be asked or answered something else, and a key saved so is kept. Absent when it was not asked.'
     AssistantKeyRequest:
       type: object
       additionalProperties: false

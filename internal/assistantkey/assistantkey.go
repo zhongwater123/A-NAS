@@ -32,9 +32,10 @@ const (
 )
 
 // What Check says. Accepted: the model answered GET /v1/models with the key. Refused: it
-// answered 401 or 403, which only the key explains; a key refused on saving is not kept.
+// answered 401, which only the key explains; a key refused on saving is not kept.
 // Unverified: it did not answer, or answered something else, and nothing is known of the
-// key; one saved so is kept.
+// key; one saved so is kept. A 403 is Unverified: a proxy or firewall between the device and
+// DeepSeek may answer it, and a valid key would then not be saved.
 const (
 	Accepted   = "accepted"
 	Refused    = "refused"
@@ -47,7 +48,7 @@ func CheckOf(status int) string {
 	switch status {
 	case 200:
 		return Accepted
-	case 401, 403:
+	case 401:
 		return Refused
 	}
 	return Unverified

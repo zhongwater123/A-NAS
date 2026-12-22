@@ -10,6 +10,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"golang.org/x/sys/unix"
 
@@ -233,14 +234,34 @@ func TestDisablingReportsAUnitThatDidNotStop(t *testing.T) {
 
 // credsHost is the fake host with systemd-creds, which answers what it encrypts, systemctl
 // show, which reports the model gateway running, and systemctl commands that fail as many
-// times as cancelled says, as a stop does whose job a start replaced.
+// times as cancelled says, as a stop does whose job a start replaced. onRun runs a function as
+// the command it names starts.
 type credsHost struct {
 	*fakeHost
 	cancelled map[string]int
+	onRun     map[string]func()
+}
+
+func newCredsHost() credsHost { return credsHost{newFakeHost(), map[string]int{}, map[string]func(){}} }
+
+// notRun records command as not run, as exec.CommandContext does not run one whose context is
+// done, and says why.
+func (h credsHost) notRun(ctx context.Context, command string) error {
+	err := ctx.Err()
+	if err != nil {
+		h.commands = append(h.commands, command+" (not run: "+err.Error()+")")
+	}
+	return err
 }
 
 func (h credsHost) Run(ctx context.Context, name string, args []string, stdin string) ([]byte, error) {
 	command := name + " " + strings.Join(args, " ")
+	if run := h.onRun[command]; run != nil {
+		run()
+	}
+	if err := h.notRun(ctx, command); err != nil {
+		return nil, err
+	}
 	if h.cancelled[command] > 0 {
 		h.cancelled[command]--
 		h.commands = append(h.commands, command)
@@ -250,6 +271,9 @@ func (h credsHost) Run(ctx context.Context, name string, args []string, stdin st
 }
 
 func (h credsHost) Output(ctx context.Context, name string, args []string, stdin string) ([]byte, error) {
+	if err := h.notRun(ctx, name+" "+strings.Join(args, " ")); err != nil {
+		return nil, err
+	}
 	switch {
 	case name == "systemd-creds":
 		h.commands = append(h.commands, name+" "+strings.Join(args, " "))
@@ -262,11 +286,13 @@ func (h credsHost) Output(ctx context.Context, name string, args []string, stdin
 }
 
 // modelGateway stands in for anas-assistant-gateway.service on its socket: what DeepSeek
-// answers GET /v1/models with the key it holds is status.
+// answers GET /v1/models with the key it holds is status. onAsk, when set, runs as it is asked,
+// before it answers.
 type modelGateway struct {
 	socket string
 	status atomic.Int32
 	asked  atomic.Int32
+	onAsk  atomic.Pointer[func()]
 }
 
 func newModelGateway(t *testing.T, status int) *modelGateway {
@@ -289,6 +315,9 @@ func newModelGateway(t *testing.T, status int) *modelGateway {
 			return
 		}
 		gateway.asked.Add(1)
+		if onAsk := gateway.onAsk.Load(); onAsk != nil {
+			(*onAsk)()
+		}
 		w.WriteHeader(int(gateway.status.Load()))
 	})}
 	go func() { _ = server.Serve(listener) }()
@@ -298,7 +327,7 @@ func newModelGateway(t *testing.T, status int) *modelGateway {
 
 func TestTheAssistantKeyTurnsEveryAssistantOnAndOff(t *testing.T) {
 	root := installedAssistant(t)
-	host := credsHost{newFakeHost(), map[string]int{}}
+	host := newCredsHost()
 	gateway := newModelGateway(t, http.StatusOK)
 	executor := linux.NewExecutor(nil, host, linux.Options{SystemRoot: root, MountPoint: filepath.Join(t.TempDir(), "data"),
 		AssistantGateway: gateway.socket})
@@ -385,13 +414,13 @@ func TestTheAssistantKeyTurnsEveryAssistantOnAndOff(t *testing.T) {
 	}
 }
 
-// A key DeepSeek refuses (401 or 403, asked through the restarted gateway) is not kept: with
+// A key DeepSeek refuses (401, asked through the restarted gateway) is not kept: with
 // none saved before it is deleted and the gateway stopped, and no assistant is turned on;
 // replacing one, the key before is put back. A key it could not be asked about is kept
 // (#952 P0-9).
 func TestAKeyDeepSeekRefusesIsNotKept(t *testing.T) {
 	root := installedAssistant(t)
-	host := credsHost{newFakeHost(), map[string]int{}}
+	host := newCredsHost()
 	gateway := newModelGateway(t, http.StatusUnauthorized)
 	executor := linux.NewExecutor(nil, host, linux.Options{SystemRoot: root, MountPoint: filepath.Join(t.TempDir(), "data"),
 		AssistantGateway: gateway.socket})
@@ -426,7 +455,7 @@ func TestAKeyDeepSeekRefusesIsNotKept(t *testing.T) {
 	if _, err := os.Stat(credential + ".before"); !os.IsNotExist(err) {
 		t.Fatalf("the key before is left beside an accepted one: %v", err)
 	}
-	gateway.status.Store(http.StatusForbidden)
+	gateway.status.Store(http.StatusUnauthorized)
 	host.commands = nil
 	state, err = executor.SetAssistantKey(ctx, second)
 	if err != nil || !state.Configured || state.Check != assistantkey.Refused {
@@ -455,13 +484,149 @@ func TestAKeyDeepSeekRefusesIsNotKept(t *testing.T) {
 	if contents, _ := os.ReadFile(credential); string(contents) != "encrypted:"+second {
 		t.Fatalf("credential %q: the unverified key is not kept", contents)
 	}
+	// A 403 may come from a proxy or firewall on the way, not from DeepSeek's judgement of
+	// the key: the key is kept, unverified.
+	gateway.status.Store(http.StatusForbidden)
+	state, err = executor.SetAssistantKey(ctx, first)
+	if err != nil || !state.Configured || state.Check != assistantkey.Unverified {
+		t.Fatalf("SetAssistantKey(403) = %+v, %v", state, err)
+	}
+	if contents, _ := os.ReadFile(credential); string(contents) != "encrypted:"+first {
+		t.Fatalf("credential %q: the key answered 403 is not kept", contents)
+	}
+}
+
+// Saving the key runs to its end when the request goes away while DeepSeek is being asked (the
+// page closed or reloaded, the connection lost): a refused key is not kept and the key before
+// is back, and a key DeepSeek accepts turns the assistants on (#1346).
+func TestSavingTheKeyOutlivesItsRequest(t *testing.T) {
+	root := installedAssistant(t)
+	host := newCredsHost()
+	gateway := newModelGateway(t, http.StatusOK)
+	executor := linux.NewExecutor(nil, host, linux.Options{SystemRoot: root, MountPoint: filepath.Join(t.TempDir(), "data"),
+		AssistantGateway: gateway.socket})
+	if err := executor.SyncIdentities(context.Background(), []accounts.Identity{{Username: "alice", UID: 20100, Role: accounts.RoleMember, Enabled: true}}); err != nil {
+		t.Fatal(err)
+	}
+	credential := filepath.Join(root, "etc", "credstore.encrypted", "a-nas-assistant-deepseek")
+	first, second := "sk-0123456789abcdef0123456789abcdef", "sk-fedcba9876543210fedcba9876543210"
+	if state, err := executor.SetAssistantKey(context.Background(), first); err != nil || state.Check != assistantkey.Accepted {
+		t.Fatalf("SetAssistantKey(accepted) = %+v, %v", state, err)
+	}
+	// askedThenGone is a request that goes away while DeepSeek is asked about its key.
+	askedThenGone := func() context.Context {
+		ctx, cancel := context.WithCancel(context.Background())
+		t.Cleanup(cancel)
+		gone := func() {
+			cancel()
+			// Long enough for a client that follows the request to give up before the answer.
+			time.Sleep(50 * time.Millisecond)
+		}
+		gateway.onAsk.Store(&gone)
+		return ctx
+	}
+	defer gateway.onAsk.Store(nil)
+
+	gateway.status.Store(http.StatusUnauthorized)
+	host.commands = nil
+	state, err := executor.SetAssistantKey(askedThenGone(), second)
+	if err != nil || !state.Configured || state.Check != assistantkey.Refused {
+		t.Fatalf("SetAssistantKey(refused, request gone) = %+v, %v", state, err)
+	}
+	if contents, err := os.ReadFile(credential); err != nil || string(contents) != "encrypted:"+first {
+		t.Fatalf("credential %q, %v: the key before is not back", contents, err)
+	}
+	if _, err := os.Stat(credential + ".before"); !os.IsNotExist(err) {
+		t.Fatalf("the key before is left beside itself: %v", err)
+	}
+	if !host.ran("systemctl restart --no-block anas-assistant-gateway.service") {
+		t.Errorf("the gateway was not restarted with the key before:\n%s", strings.Join(host.commands, "\n"))
+	}
+
+	gateway.status.Store(http.StatusOK)
+	host.commands = nil
+	state, err = executor.SetAssistantKey(askedThenGone(), second)
+	if err != nil || !state.Configured || state.Check != assistantkey.Accepted {
+		t.Fatalf("SetAssistantKey(accepted, request gone) = %+v, %v", state, err)
+	}
+	if contents, _ := os.ReadFile(credential); string(contents) != "encrypted:"+second {
+		t.Fatalf("credential %q: the accepted key is not kept", contents)
+	}
+	for _, command := range []string{
+		"systemctl start --no-block anas-assistant-cron-waker.service",
+		"systemctl start --no-block anas-montage-planner.service",
+		"systemctl enable --now --quiet anas-assistant-api@alice.socket anas-assistant-planapi@alice.socket anas-assistant-curator@alice.timer",
+	} {
+		if !host.ran(command) {
+			t.Errorf("did not run %q:\n%s", command, strings.Join(host.commands, "\n"))
+		}
+	}
+
+	// A save that the Host Agent's exit cut short after writing the new key: as it starts, the
+	// key before is put back and the gateway restarted with it.
+	if err := os.Rename(credential, credential+".before"); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(credential, []byte("encrypted:"+first), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	host.commands = nil
+	if err := executor.RecoverAssistantKey(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if contents, err := os.ReadFile(credential); err != nil || string(contents) != "encrypted:"+second {
+		t.Fatalf("credential %q, %v: the key before an unfinished save is not back", contents, err)
+	}
+	if _, err := os.Stat(credential + ".before"); !os.IsNotExist(err) {
+		t.Fatalf("the key before is left beside itself: %v", err)
+	}
+	if !host.ran("systemctl restart --no-block anas-assistant-gateway.service") {
+		t.Errorf("the gateway was not restarted with the key before:\n%s", strings.Join(host.commands, "\n"))
+	}
+	// Cut short before the new key was written: the second name is the key itself, and goes.
+	if err := os.Link(credential, credential+".before"); err != nil {
+		t.Fatal(err)
+	}
+	host.commands = nil
+	if err := executor.RecoverAssistantKey(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if contents, _ := os.ReadFile(credential); string(contents) != "encrypted:"+second {
+		t.Fatalf("credential %q: the key changed", contents)
+	}
+	if _, err := os.Stat(credential + ".before"); !os.IsNotExist(err) || len(host.commands) != 0 {
+		t.Fatalf("the second name stays (%v), or the gateway was touched: %v", err, host.commands)
+	}
+
+	// Deleting the key, its request gone once the files are, still stops the gateway that holds
+	// it and every member's assistant.
+	gone, cancel := context.WithCancel(context.Background())
+	stopAll := "systemctl stop anas-assistant-cron-waker.service anas-montage-planner.service anas-assistant-gateway.service"
+	host.onRun[stopAll] = cancel
+	defer delete(host.onRun, stopAll)
+	host.commands = nil
+	if state, err := executor.DeleteAssistantKey(gone); err != nil || state.Configured {
+		t.Fatalf("DeleteAssistantKey(request gone) = %+v, %v", state, err)
+	}
+	for _, command := range []string{stopAll, "systemctl disable --now --quiet anas-assistant-api@alice.socket anas-assistant-planapi@alice.socket anas-assistant-curator@alice.timer"} {
+		if !host.ran(command) {
+			t.Errorf("did not run %q:\n%s", command, strings.Join(host.commands, "\n"))
+		}
+	}
+	// A request given up while it waited changes nothing.
+	if _, err := executor.SetAssistantKey(gone, first); !errors.Is(err, context.Canceled) {
+		t.Fatalf("SetAssistantKey(given up) = %v", err)
+	}
+	if _, err := os.Stat(credential); !os.IsNotExist(err) {
+		t.Fatalf("a save given up wrote the key: %v", err)
+	}
 }
 
 // A refused key whose gateway does not restart with the key before still leaves that key on
 // disk, and says what failed (#952 P0-9).
 func TestARefusedKeyIsTakenBackWhenTheGatewayDoesNotRestart(t *testing.T) {
 	root := installedAssistant(t)
-	host := credsHost{newFakeHost(), map[string]int{}}
+	host := newCredsHost()
 	gateway := newModelGateway(t, http.StatusOK)
 	executor := linux.NewExecutor(nil, host, linux.Options{SystemRoot: root, MountPoint: filepath.Join(t.TempDir(), "data"),
 		AssistantGateway: gateway.socket})
