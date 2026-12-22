@@ -872,3 +872,92 @@ describe("download ticket reuse", () => {
     expect(transferStore.getSnapshot().server[0].finishedAt).toBeUndefined();
   });
 });
+
+it.each(["failed", "completed", "interrupted"] as const)(
+  "does not reopen a %s download action from a list admitted before retry",
+  async (state) => {
+    const old = transfer({
+      id: "held-download",
+      name: "旧文档.txt",
+      contentUrl: "/api/v1/transfers/held-download/content",
+      state,
+      error: state === "failed" ? { code: "interrupted", message: "" } : undefined,
+      finishedAt: state === "interrupted" ? undefined : new Date().toISOString(),
+      transferredBytes: state === "completed" ? 1024 : 256,
+    });
+    listed = [old];
+    const { promise: held, resolve: release } = deferred();
+    const received = deferred();
+    let holdNext = false;
+    let staleSignal: AbortSignal | undefined;
+    let reads = 0;
+    server.use(
+      http.get("/api/v1/transfers", async ({ request, response }) => {
+        reads++;
+        const captured = listed;
+        if (holdNext) {
+          holdNext = false;
+          staleSignal = request.signal;
+          received.resolve();
+          await held;
+        }
+        return response(200).json({ items: captured });
+      }),
+    );
+    transferStore.attach("user:alice");
+    open();
+    const user = userEvent.setup();
+    if (state !== "interrupted") await user.click(await screen.findByRole("button", { name: /传输记录/ }));
+    await screen.findByRole("button", { name: "重新下载" });
+    const click = vi.spyOn(HTMLAnchorElement.prototype, "click").mockImplementation(() => {});
+    try {
+      holdNext = true;
+      let staleRead: Promise<void> | undefined;
+      act(() => {
+        staleRead = transferStore.retryList();
+      });
+      await received.promise;
+      const oldReads = reads;
+      await user.click(screen.getByRole("button", { name: "重新下载" }));
+      expect(click).toHaveBeenCalledTimes(1);
+      expect(click.mock.contexts[0]).toHaveProperty("href", expect.stringContaining(old.contentUrl!));
+      expect(transferStore.getSnapshot().server[0]).toMatchObject({ id: old.id, state: "pending" });
+      listed = [
+        {
+          ...old,
+          state: "running",
+          finishedAt: undefined,
+          error: undefined,
+          skipped: undefined,
+          transferredBytes: 384,
+        },
+      ];
+      await act(async () => {
+        release();
+        await staleRead;
+      });
+      const resurrected = screen.queryByRole("button", { name: "重新下载" });
+      if (resurrected) await user.click(resurrected);
+      expect(click).toHaveBeenCalledTimes(1);
+      expect(staleSignal?.aborted).toBe(true);
+      expect(transferStore.getSnapshot().server[0]).toMatchObject({ id: old.id, state: "pending" });
+      expect(screen.queryByRole("button", { name: "从列表移除" })).toBeNull();
+      await act(async () => {
+        await transferStore.refresh();
+      });
+      expect(reads).toBeGreaterThan(oldReads);
+      await user.click(screen.getByRole("button", { name: /正在传输/ }));
+      const active = await screen.findByRole("article", { name: `下载 ${old.name}` });
+      expect(within(active).getByRole("button", { name: "取消" })).toBeEnabled();
+      expect(within(active).queryByRole("button", { name: "重新下载" })).toBeNull();
+      expect(transferStore.getSnapshot().server[0]).toMatchObject({
+        id: old.id,
+        state: "running",
+        transferredBytes: 384,
+      });
+      expect(click).toHaveBeenCalledTimes(1);
+    } finally {
+      release();
+    }
+  },
+);

@@ -828,6 +828,11 @@ export class TransferStore {
       this.snapshot.serverCancels?.has(current.id)
     )
       return;
+    // A list that started before this gesture still describes the old
+    // attempt. Retire it before showing pending, without deferring the
+    // browser download out of this explicit click. The existing poll
+    // observes the new attempt afterwards.
+    void this.listClient?.cancelQueries();
     this.merge({ ...current, state: "pending", error: undefined, finishedAt: undefined, skipped: undefined });
     fetchDownload(current);
     this.poll(500);
