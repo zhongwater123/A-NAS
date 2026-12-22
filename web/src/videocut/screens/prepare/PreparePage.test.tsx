@@ -60,6 +60,8 @@ const video = (name: string) => new File([new Uint8Array(10)], name, { lastModif
 
 let fake: VenusFake;
 beforeEach(() => {
+  vi.spyOn(HTMLMediaElement.prototype, "play").mockResolvedValue();
+  vi.spyOn(HTMLMediaElement.prototype, "pause").mockReturnValue();
   fake = new VenusFake({ advanceOnRead: false });
   server.use(...videocutHandlers(fake, http));
   venusUpload.setAlbum(photoAlbum);
@@ -320,8 +322,6 @@ describe("the prepare page's files", () => {
   });
 
   it("moves the preview's line only while there is a picture (Chrome 解不出 HEVC 时进度线不走)", async () => {
-    vi.spyOn(HTMLMediaElement.prototype, "play").mockResolvedValue();
-    vi.spyOn(HTMLMediaElement.prototype, "pause").mockReturnValue();
     await prepare(["a.mov"]);
     const frame = await waitFor(() => {
       const img = screen.getByRole("region", { name: "按天概览" }).querySelector("img");
