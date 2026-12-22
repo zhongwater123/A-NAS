@@ -23,7 +23,7 @@ schemas:
       entryId: { type: string, description: The saved file of a completed upload. }
       savedName: { type: string, description: The name an upload was saved under when the requested one was taken. }
       replaced: { type: boolean, description: The upload sent the file it replaced to the trash. }
-      skipped: { type: integer, minimum: 0, description: "Files an archive could not read; they are listed in a text file inside it." }
+      skipped: { type: integer, minimum: 0, description: "Files and folders whose contents an archive could not read; they are listed in a text file inside it." }
       contentUrl: { type: string, description: Where a download's browser fetches it. }
       createdAt: { type: string, format: date-time }
       updatedAt: { type: string, format: date-time }

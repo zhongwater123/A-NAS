@@ -133,7 +133,8 @@ type Transfer struct {
 	SavedName string `json:"savedName,omitempty"`
 	// Replaced is set when an upload sent the file it replaced to the trash.
 	Replaced bool `json:"replaced,omitempty"`
-	// Skipped counts files an archive could not read and left out.
+	// Skipped counts files and folders whose contents an archive could not
+	// read and left out.
 	Skipped    int        `json:"skipped,omitempty"`
 	ContentURL string     `json:"contentUrl,omitempty"`
 	CreatedAt  time.Time  `json:"createdAt"`

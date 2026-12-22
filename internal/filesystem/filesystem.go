@@ -22,7 +22,7 @@ type FileSystem interface {
 	Lstat(ctx context.Context, path string) (FileInfo, error)
 	// Scan lists everything below path in pre-order. It does not follow
 	// symlinks, does not descend into skipped names, and lists opaque and
-	// unreadable directories without their contents.
+	// unreadable directories without their contents, the latter Unlisted.
 	Scan(ctx context.Context, path string, skip ScanSkip) ([]ScanEntry, error)
 	Mkdir(ctx context.Context, path string) error
 	MkdirAll(ctx context.Context, path string) error
@@ -89,6 +89,9 @@ type ScanEntry struct {
 	// Path is slash-separated and relative to the scanned directory.
 	Path string   `json:"path"`
 	Info FileInfo `json:"info"`
+	// Unlisted marks a directory the caller cannot read, so what it holds is
+	// missing from the scan.
+	Unlisted bool `json:"unlisted,omitempty"`
 }
 
 type ScanSkip struct {

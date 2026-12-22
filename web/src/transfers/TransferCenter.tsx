@@ -979,7 +979,7 @@ function HistoryRow({
   const notes: string[] = [];
   if (item.savedName) notes.push(`已保存为“${item.savedName}”`);
   if (item.replaced) notes.push("原文件已移到回收站");
-  if (item.skipped) notes.push(`${item.skipped} 个文件无法读取，未打包`);
+  if (item.skipped) notes.push(`${item.skipped} 项无法读取，未打包`);
   if (nasCancellationLabel(item)) notes.push("文件可能已保存，请检查目标文件夹");
   if (item.failure && item.status !== "completed") notes.push(item.failure);
   return (

@@ -21,7 +21,8 @@ import (
 // maxDownloadEntries matches what one archive may select.
 const maxDownloadEntries = 1000
 
-// skippedListName lists, inside an archive, the files that could not be read.
+// skippedListName lists, inside an archive, the files and folders that could
+// not be read.
 const skippedListName = "未能读取的文件.txt"
 
 // errPartial marks a range that was sent whole but stops before the end of
@@ -171,7 +172,8 @@ func (s *Service) serveFile(ctx context.Context, w *countingWriter, r *http.Requ
 // now because they may have changed since the download was created. Files
 // are stored, not compressed: most large files on a NAS are compressed
 // already, and storing keeps the NAS CPU out of the way. Files that cannot
-// be opened are left out and listed in a text file inside the archive.
+// be opened and folders that cannot be listed are named in a text file inside
+// the archive.
 func (s *Service) serveArchive(ctx context.Context, w *countingWriter, owner accounts.User, live *liveTransfer, t Transfer) error {
 	items, err := s.files.ArchiveItems(ctx, owner, t.entries)
 	if err != nil {
@@ -196,6 +198,9 @@ func (s *Service) serveArchive(ctx context.Context, w *countingWriter, owner acc
 			header.Name += "/"
 			if _, err := archive.CreateHeader(header); err != nil {
 				return err
+			}
+			if item.Unlisted {
+				skipped = append(skipped, header.Name)
 			}
 			continue
 		}
@@ -224,7 +229,7 @@ func (s *Service) serveArchive(ctx context.Context, w *countingWriter, owner acc
 		if err != nil {
 			return err
 		}
-		if _, err := io.WriteString(list, "以下文件在打包时无法读取，未包含在压缩包中：\r\n\r\n"+strings.Join(skipped, "\r\n")+"\r\n"); err != nil {
+		if _, err := io.WriteString(list, "以下文件和文件夹（以 / 结尾）在打包时无法读取，其内容未包含在压缩包中：\r\n\r\n"+strings.Join(skipped, "\r\n")+"\r\n"); err != nil {
 			return err
 		}
 	}
