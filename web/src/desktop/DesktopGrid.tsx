@@ -49,7 +49,7 @@ interface DragState {
   width: number;
   height: number;
   started: boolean;
-  originalOrder: string[];
+  originalCanonical: string[];
 }
 
 // Movement below this many pixels is a click, not a drag.
@@ -78,7 +78,9 @@ function fitGrid(count: number, width: number, height: number) {
 }
 
 export function DesktopGrid({ apps, phone }: { apps: DesktopApp[]; phone: boolean }) {
-  const { order, setOrder, save } = useDesktopOrder(apps.map((app) => app.id));
+  const appIDs = apps.map((app) => app.id);
+  const { order, canonical, setOrder, restoreOrder, save } = useDesktopOrder(appIDs);
+  const membership = appIDs.slice().sort().join("\n");
   const appsByID = new Map(apps.map((app) => [app.id, app]));
   const gridRef = useRef<HTMLElement>(null);
   const [layout, setLayout] = useState({ columns: 1, scale: 1 });
@@ -105,6 +107,7 @@ export function DesktopGrid({ apps, phone }: { apps: DesktopApp[]; phone: boolea
   const positions = useRef(new Map<string, Position>());
   const orderRef = useRef(order);
   const drag = useRef<DragState | null>(null);
+  const stopDrag = useRef<(cancelled: boolean, unmount?: boolean) => void>(undefined);
   const suppressClick = useRef(false);
   // The icon being dragged and the size of its preview.
   const [dragging, setDragging] = useState<{ id: string; width: number; height: number }>();
@@ -123,11 +126,14 @@ export function DesktopGrid({ apps, phone }: { apps: DesktopApp[]; phone: boolea
 
   // Capture the current cells immediately before reordering: a resize may
   // have moved the icons since the last drag or key press.
-  const reorder = (next: Parameters<typeof setOrder>[0]) => {
+  const capturePositions = () => {
     positions.current.clear();
     slots.current.forEach((slot, id) => {
       positions.current.set(id, { left: slot.offsetLeft, top: slot.offsetTop });
     });
+  };
+  const reorder = (next: Parameters<typeof setOrder>[0]) => {
+    capturePositions();
     setOrder(next);
   };
 
@@ -152,13 +158,15 @@ export function DesktopGrid({ apps, phone }: { apps: DesktopApp[]; phone: boolea
     setAnnouncement(`已将${appsByID.get(id)?.label ?? ""}移动到第 ${next.indexOf(id) + 1} 位`);
   };
 
-  const finishDrag = (cancelled: boolean) => {
-    const state = drag.current;
+  const finishDrag = (state: DragState, cancelled: boolean, unmount = false) => {
+    if (drag.current !== state) return;
     drag.current = null;
-    if (!state?.started) return;
+    stopDrag.current = undefined;
+    if (!state.started || unmount) return;
     setDragging(undefined);
     if (cancelled) {
-      reorder(state.originalOrder);
+      capturePositions();
+      restoreOrder(state.originalCanonical);
       return;
     }
     save(orderRef.current);
@@ -170,10 +178,17 @@ export function DesktopGrid({ apps, phone }: { apps: DesktopApp[]; phone: boolea
     }, 0);
   };
 
+  // A changing set of available icons retires the previous gesture and its
+  // geometry. It must not overwrite new apps or persist a partial reorder.
+  useLayoutEffect(() => {
+    stopDrag.current?.(true);
+  }, [membership]);
+  useLayoutEffect(() => () => stopDrag.current?.(true, true), []);
+
   const beginPointer = (event: ReactPointerEvent<HTMLDivElement>, id: string) => {
     // Touch keeps native scrolling of the icon grid; mouse and pen can drag.
     if (event.button !== 0 || event.pointerType === "touch" || drag.current) return;
-    drag.current = {
+    const owner: DragState = {
       id,
       pointerID: event.pointerId,
       startX: event.clientX,
@@ -185,13 +200,14 @@ export function DesktopGrid({ apps, phone }: { apps: DesktopApp[]; phone: boolea
       width: 0,
       height: 0,
       started: false,
-      originalOrder: orderRef.current,
+      originalCanonical: canonical,
     };
+    drag.current = owner;
 
     const move = (moveEvent: PointerEvent) => {
       const state = drag.current;
       const grid = gridRef.current;
-      if (!state || moveEvent.pointerId !== state.pointerID || !grid) return;
+      if (state !== owner || moveEvent.pointerId !== state.pointerID || !grid) return;
       state.pointerX = moveEvent.clientX;
       state.pointerY = moveEvent.clientY;
       if (!state.started) {
@@ -218,18 +234,20 @@ export function DesktopGrid({ apps, phone }: { apps: DesktopApp[]; phone: boolea
         placePreview();
       }
     };
-    const stop = (cancelled: boolean) => {
+    const stop = (cancelled: boolean, unmount = false) => {
+      if (drag.current !== owner) return;
       window.removeEventListener("pointermove", move);
       window.removeEventListener("pointerup", up);
       window.removeEventListener("pointercancel", cancel);
       window.removeEventListener("keydown", escape);
-      finishDrag(cancelled);
+      finishDrag(owner, cancelled, unmount);
     };
-    const up = (upEvent: PointerEvent) => upEvent.pointerId === drag.current?.pointerID && stop(false);
-    const cancel = (cancelEvent: PointerEvent) => cancelEvent.pointerId === drag.current?.pointerID && stop(true);
+    const up = (upEvent: PointerEvent) => upEvent.pointerId === owner.pointerID && stop(false);
+    const cancel = (cancelEvent: PointerEvent) => cancelEvent.pointerId === owner.pointerID && stop(true);
     const escape = (keyEvent: globalThis.KeyboardEvent) => {
       if (keyEvent.key === "Escape") stop(true);
     };
+    stopDrag.current = stop;
     window.addEventListener("pointermove", move);
     window.addEventListener("pointerup", up);
     window.addEventListener("pointercancel", cancel);

@@ -1,29 +1,67 @@
-import { useCallback, useState } from "react";
+import { type SetStateAction, useCallback, useLayoutEffect, useRef, useState } from "react";
 
 export const desktopOrderStorageKey = "a-nas.desktop-order.v1";
 
-// Keeps the user's icon order per browser. Unknown IDs from older layouts are
-// dropped and apps added since then are appended, so a stored order never
-// hides or duplicates an app.
+interface OrderState {
+  canonical: string[];
+  order: string[];
+  ids: string[];
+  signature: string;
+}
+
+// Remember opaque IDs without admitting them to the visible desktop. A list
+// of installed shortcuts can arrive after built-in icons, or omit an app on
+// a later read. Only the current app list establishes what can be shown.
+function rememberOrder(stored: readonly string[], ids: readonly string[]): string[] {
+  return [...new Set([...stored, ...ids])];
+}
+
+function stateFor(canonical: string[], ids: string[], signature: string): OrderState {
+  const remembered = rememberOrder(canonical, ids);
+  return { canonical: remembered, order: mergeOrder(remembered, ids), ids, signature };
+}
+
+// A gesture rearranges the visible slots only, leaving temporarily absent
+// IDs in their remembered slots.
+export function reorderVisible(canonical: readonly string[], current: readonly string[], next: readonly string[]) {
+  const reordered = mergeOrder(next, current);
+  const visible = new Set(current);
+  let at = 0;
+  return canonical.map((id) => (visible.has(id) ? reordered[at++] : id));
+}
+
+// Keeps one browser-wide order; unknown IDs never render or participate in
+// gestures. A new ID appends, and a returning stable ID keeps its position.
 export function useDesktopOrder(defaultIDs: string[]) {
   const signature = defaultIDs.join("\n");
-  const [order, setOrder] = useState(() => mergeOrder(readStoredOrder(), defaultIDs));
+  const [state, setState] = useState(() => stateFor(readStoredOrder() ?? [], defaultIDs, signature));
+  if (state.signature !== signature) setState(stateFor(state.canonical, defaultIDs, signature));
+  const committed = useRef(state);
+  useLayoutEffect(() => {
+    committed.current = state;
+  }, [state]);
 
-  const [merged, setMerged] = useState(signature);
-  if (merged !== signature) {
-    setMerged(signature);
-    setOrder((current) => mergeOrder(current, defaultIDs));
-  }
+  const setOrder = useCallback((update: SetStateAction<string[]>) => {
+    setState((current) => {
+      const next = typeof update === "function" ? update(current.order) : update;
+      return stateFor(reorderVisible(current.canonical, current.order, next), current.ids, current.signature);
+    });
+  }, []);
+
+  const restoreOrder = useCallback((snapshot: string[]) => {
+    setState((current) => stateFor(rememberOrder(snapshot, current.canonical), current.ids, current.signature));
+  }, []);
 
   const save = useCallback((next: string[]) => {
+    const { canonical, order } = committed.current;
     try {
-      localStorage.setItem(desktopOrderStorageKey, JSON.stringify(next));
+      localStorage.setItem(desktopOrderStorageKey, JSON.stringify(reorderVisible(canonical, order, next)));
     } catch {
       // Storage can be unavailable (private mode, quota); the order still applies for this session.
     }
   }, []);
 
-  return { order, setOrder, save };
+  return { order: state.order, canonical: state.canonical, setOrder, restoreOrder, save };
 }
 
 export function mergeOrder(stored: readonly string[] | undefined, ids: readonly string[]): string[] {
