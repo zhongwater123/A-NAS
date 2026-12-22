@@ -5,7 +5,7 @@
 // aspect (the user's decision of 12-03, as the prototype draws it); a 9:16
 // film shows inside it.
 import { Maximize, Pause, Play } from "lucide-react";
-import { type ReactNode, type RefObject, useRef, useSyncExternalStore } from "react";
+import { type ReactNode, useRef } from "react";
 
 import { useCut } from "../../app/cutStore";
 import { useTimeline } from "../../app/features";
@@ -15,6 +15,7 @@ import { clock, timecode } from "../../lib/time";
 import { messages } from "../../ui/messages";
 import venus from "../../ui/venus.module.css";
 import layout from "../layout.module.css";
+import { FullScreen } from "./FullScreen";
 import styles from "./player.module.css";
 
 export function Player({ workId, aspect }: { workId: string; aspect: string }) {
@@ -64,7 +65,7 @@ export function Player({ workId, aspect }: { workId: string; aspect: string }) {
         time={<Timecode />}
         length={length}
         aspect={aspect}
-        fullScreen={<FullScreen target={screen} />}
+        fullScreen={<FullScreen target={screen} className={venus.iconButton} />}
       />
     </section>
   );
@@ -167,38 +168,4 @@ function PlayingShot({ workId }: { workId: string }) {
   const part = timeline?.parts.find((p) => p.index === shot.part);
   const name = part && timeline ? partName(part, timeline.parts) : "";
   return <span className={styles.playingShot}>{messages.playingShot(name, shot.slot)}</span>;
-}
-
-const onFullScreenChange = (changed: () => void) => {
-  document.addEventListener("fullscreenchange", changed);
-  return () => document.removeEventListener("fullscreenchange", changed);
-};
-
-// FullScreen puts the picture alone over the screen (M6-1: 全屏只放预览),
-// the shot playing still in its corner, and takes it back; the transport row
-// stays on the page.
-function FullScreen({ target }: { target: RefObject<HTMLDivElement | null> }) {
-  // Its own full screen only: the window may fill the screen too (全屏, the
-  // title bar's). Leaving the preview's from this button goes back to the
-  // window's; Esc is the browser's and leaves both.
-  const full = useSyncExternalStore(
-    onFullScreenChange,
-    () => target.current !== null && document.fullscreenElement === target.current,
-  );
-  const turn = () => {
-    const done = full ? document.exitFullscreen() : target.current?.requestFullscreen();
-    void done?.catch(() => undefined);
-  };
-  return (
-    <button
-      type="button"
-      className={venus.iconButton}
-      aria-label={messages.fullScreen}
-      aria-pressed={full}
-      title={messages.fullScreen}
-      onClick={turn}
-    >
-      <Maximize size={16} />
-    </button>
-  );
 }

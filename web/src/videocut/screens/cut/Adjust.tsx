@@ -14,10 +14,23 @@ import { filmPosition } from "../../lib/time";
 import { ActionButton } from "../../ui/ActionButton";
 import { messages as m } from "../../ui/messages";
 import { numberOfShot as num, filmText as t } from "../../ui/messages/refine";
+import { useToast } from "../../ui/Toast";
 import s from "./refine.module.css";
+import type { TrackDrag } from "./useTrackDrag";
 
 type Candidate = Candidates["items"][number];
-export function Adjust({ workId, shot, timeline }: { workId: string; shot: Shot; timeline: Timeline }) {
+export function Adjust({
+  workId,
+  shot,
+  timeline,
+  drag,
+}: {
+  workId: string;
+  shot: Shot;
+  timeline: Timeline;
+  drag: TrackDrag;
+}) {
+  const toast = useToast();
   const store = useCutStore();
   const player = usePlayer(workId);
   const editor = useEditor(workId);
@@ -108,17 +121,32 @@ export function Adjust({ workId, shot, timeline }: { workId: string; shot: Shot;
     const from = Math.max(0, Math.min(sourceDuration - duration, memory.current.get(assetId) ?? candidate.from));
     preview({ candidate, from, slot: shot.slot, assetId, duration, sourceDuration, autoplay: true });
   };
-  const apply = async () => {
-    if (!canApply) return;
-    keep.current = true;
-    const candidate = trial.candidate;
-    const done = await (candidate
-      ? editor.applyCandidate(shot.slot, candidate.beat, trial.from, candidate.at)
-      : editor.setInPoint(shot.slot, trial.from));
+  const replace = async (candidate: Candidate, target: Shot) => {
+    const length = lengthOf(candidate.assetId);
+    if (!length || !Number.isFinite(length) || length <= 0) {
+      toast(t.badTrial);
+      return;
+    }
+    const from = Math.max(
+      0,
+      Math.min(length - (target.end - target.start), memory.current.get(candidate.assetId) ?? candidate.from),
+    );
+    if (candidate.assetId === target.assetId) {
+      toast(t.alreadyUsed);
+      return;
+    }
+    keep.current = shot.slot === target.slot;
+    const done = await editor.applyCandidate(target.slot, candidate.beat, from, candidate.at);
     if (!done) {
       keep.current = false;
       if (query) void search.refetch();
-    } else if (candidate && query) setApplied(query);
+    } else if (query && shot.slot === target.slot) setApplied(query);
+  };
+  const apply = async () => {
+    if (!canApply) return;
+    if (trial.candidate) return replace(trial.candidate, shot);
+    keep.current = true;
+    if (!(await editor.setInPoint(shot.slot, trial.from))) keep.current = false;
   };
   return (
     <aside className={s.adjust} aria-label={t.adjust}>
@@ -160,6 +188,7 @@ export function Adjust({ workId, shot, timeline }: { workId: string; shot: Shot;
               if (event.nativeEvent.isComposing || composing) return;
               if (event.key === "Escape") {
                 event.preventDefault();
+                event.stopPropagation();
                 close();
               }
               if (event.key === "Enter") setQuery(typed.trim());
@@ -198,6 +227,8 @@ export function Adjust({ workId, shot, timeline }: { workId: string; shot: Shot;
             fetching={assets.isFetching}
             retryAssets={() => void assets.refetch()}
             choose={choose}
+            drag={drag}
+            replace={replace}
           />
         ) : query ? (
           <span>
@@ -279,7 +310,11 @@ function Choices({
   fetching,
   retryAssets,
   choose,
+  drag,
+  replace,
 }: {
+  drag: TrackDrag;
+  replace: (candidate: Candidate, target: Shot) => Promise<void>;
   workId: string;
   choices: Candidate[];
   selected?: string;
@@ -329,9 +364,13 @@ function Choices({
             disabled={!available(c)}
             aria-label={t.option(i + 1)}
             aria-pressed={c.assetId === selected}
-            onClick={() => choose(c)}
+            onPointerDown={(event) => drag.begin(event, { replace: (target) => void replace(c, target) })}
+            onClick={(event) => {
+              if (!drag.ignoreClick(event)) choose(c);
+            }}
           >
             <img
+              draggable={false}
               key={attempt[c.assetId] ?? 0}
               alt=""
               src={frameURL(workId, c.assetId, c.from)}

@@ -1,4 +1,4 @@
-import { ChevronLeft, ChevronRight, Maximize, Pause, Play, Volume2, VolumeX } from "lucide-react";
+import { ChevronLeft, ChevronRight, Pause, Play, Volume2, VolumeX } from "lucide-react";
 import { type RefObject, useEffect, useLayoutEffect, useRef, useState } from "react";
 
 import type { Project, Shot, Timeline } from "../../api/client";
@@ -9,6 +9,7 @@ import { filmClock, filmPosition } from "../../lib/time";
 import { messages as m } from "../../ui/messages";
 import { filmText as t } from "../../ui/messages/refine";
 import { useToast } from "../../ui/Toast";
+import { FullScreen } from "./FullScreen";
 import p from "./player.module.css";
 import s from "./refine.module.css";
 
@@ -35,7 +36,7 @@ export function Viewer({
   const previews = trial ? (decoded && decoded.assetId !== trial.assetId ? [decoded, trial] : [trial]) : [];
   const [trialPlaying, setTrialPlaying] = useState(false);
   const preview = useRef<() => void>(() => {});
-  const screen = useRef<HTMLDivElement>(null);
+  const screen = useRef<HTMLElement>(null);
   const playing = trial ? trialPlaying : view.playing;
   const index = current.slot - 1;
   const jump = (i: number) => {
@@ -47,9 +48,9 @@ export function Viewer({
   }, [toggleRef, trial, player.toggle]);
   const label = playing ? m.pause : m.play;
   return (
-    <section className={s.viewer} aria-label={m.player}>
+    <section ref={screen} className={s.viewer} aria-label={m.player}>
       <div className={`${p.stage} ${s.stage}`}>
-        <div ref={screen} className={p.screen} data-vertical={work.settings.aspect === "9:16"}>
+        <div className={p.screen} data-vertical={work.settings.aspect === "9:16"}>
           {pictures.map((ref, index) => (
             <video
               key={index}
@@ -121,13 +122,7 @@ export function Viewer({
           <button type="button" aria-label={t.mute} aria-pressed={muted} onClick={() => setMuted(!muted)}>
             {muted ? <VolumeX /> : <Volume2 />}
           </button>
-          <button
-            type="button"
-            aria-label={m.fullScreen}
-            onClick={() => void screen.current?.requestFullscreen?.().catch(() => undefined)}
-          >
-            <Maximize />
-          </button>
+          <FullScreen target={screen} />
         </div>
       </div>
     </section>

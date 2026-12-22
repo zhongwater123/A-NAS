@@ -175,6 +175,7 @@ const GUIDES: [RegExp, VideoCutAssistantReply["category"]][] = [
 // Step is what an undo or a redo puts back: the timeline with each slot's
 // candidates and blacklist as they were.
 interface Step {
+  changed?: number[];
   timeline: VideoCutTimeline;
   replaced?: Map<number, VideoCutCandidate[]>;
   blacklist?: Map<number, Set<string>>;
@@ -185,9 +186,9 @@ interface Stored {
   project: VideoCutProject;
   requestKeys: Map<string, string>;
   timeline?: VideoCutTimeline;
-  // Before the last edit, for its undo; after it, once undone, for its redo.
-  undo?: Step;
-  redo?: Step;
+  // Previous and next snapshots follow the service’s 32-step limit.
+  undo?: Step[];
+  redo?: Step[];
   assets: VideoCutProjectAsset[];
   thumbnails?: Map<string, ArrayBuffer>;
   // What a pending proxy becomes, by video, and after how many more reads
@@ -1424,7 +1425,7 @@ export class VenusFake {
       }
     }
     // One step back is to before this edit; the step a last undo took back is gone.
-    stored.undo = stepBefore;
+    stored.undo = [...(stored.undo ?? []), { ...stepBefore, changed }].slice(-32);
     stored.redo = undefined;
     stored.timeline = {
       ...before,
@@ -1461,12 +1462,16 @@ export class VenusFake {
     if (baseRevision !== now.revision) throw new FakeError(409, "timeline_conflict");
     const left = this.stepOf(stored);
     // An undo replays from what the edit changed; a redo from what it changes again.
-    const changed = back ? now.changedSlots : step.timeline.changedSlots;
+    const changed = step.changed;
+    const past = back ? "undo" : "redo",
+      future = back ? "redo" : "undo";
+    stored[past]?.pop();
+    stored[future] = [...(stored[future] ?? []), { ...left, changed }].slice(-32);
     stored.timeline = {
       ...step.timeline,
       revision: now.revision + 1,
-      canUndo: !back,
-      canRedo: back,
+      canUndo: !!stored.undo?.length,
+      canRedo: !!stored.redo?.length,
       changedSlots: changed,
     };
     // unfilledSlots tells of the swap just made: an undo answers none, even
@@ -1475,13 +1480,6 @@ export class VenusFake {
     delete stored.timeline.droppedAnchors;
     stored.replaced = step.replaced;
     stored.blacklist = step.blacklist;
-    if (back) {
-      stored.undo = undefined;
-      stored.redo = left;
-    } else {
-      stored.redo = undefined;
-      stored.undo = left;
-    }
     // Changed again after an export: 已完成, as an edit leaves it.
     if (stored.project.state === "exported") stored.project.state = "ready";
     this.touch(stored);
@@ -1492,17 +1490,19 @@ export class VenusFake {
     const stored = this.writable(id);
     this.inState(stored, "ready", "exported");
     if (baseRevision !== this.timeline(id).revision) throw new FakeError(409, "timeline_conflict");
-    if (!stored.undo) throw new FakeError(409, "nothing_to_undo");
-    return this.goTo(stored, baseRevision, stored.undo, true);
+    const step = stored.undo?.at(-1);
+    if (!step) throw new FakeError(409, "nothing_to_undo");
+    return this.goTo(stored, baseRevision, step, true);
   }
 
-  // redo puts back the step the last undo took back (M6-5); only that one.
+  // redo puts back the step the last undo took back (M6-5); one step at a time.
   redo(id: string, baseRevision: number): VideoCutTimeline {
     const stored = this.writable(id);
     this.inState(stored, "ready", "exported");
     if (baseRevision !== this.timeline(id).revision) throw new FakeError(409, "timeline_conflict");
-    if (!stored.redo) throw new FakeError(409, "nothing_to_redo");
-    return this.goTo(stored, baseRevision, stored.redo, false);
+    const step = stored.redo?.at(-1);
+    if (!step) throw new FakeError(409, "nothing_to_redo");
+    return this.goTo(stored, baseRevision, step, false);
   }
 
   // reportEvents keeps the page's events (PRD 3.6); the same batch again keeps nothing more.

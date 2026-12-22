@@ -24,15 +24,134 @@ beforeEach(() => {
 afterEach(() => vi.restoreAllMocks());
 
 const button = (name: string) => screen.getByRole("button", { name });
-async function openFilm(poll = 60_000) {
-  const project = fake.made("film", [input]);
+async function openFilm(poll = 60_000, files = [input]) {
+  const project = fake.made("film", files);
   render(<VideoCutPanel poll={poll} />);
   await userEvent.click(await screen.findByRole("button", { name: project.name }));
   await screen.findByRole("button", { name: m.shot(1) });
   return project;
 }
 
+function mockTrack() {
+  const row = button(m.shot(1)).parentElement as HTMLElement;
+  const rail = row.parentElement?.parentElement as HTMLElement;
+  vi.spyOn(rail, "getBoundingClientRect").mockReturnValue(new DOMRect(0, 0, 600, 180));
+  vi.spyOn(row, "getBoundingClientRect").mockReturnValue(new DOMRect(0, 40, 1500, 64));
+  for (const [index, node] of [...row.children].entries())
+    vi.spyOn(node, "getBoundingClientRect").mockImplementation(
+      () => new DOMRect(index * 100 - rail.scrollLeft, 40, 100, 64),
+    );
+  return rail;
+}
+function drag(source: HTMLElement, x: number, y = 55, cancel = false) {
+  const pointer = { pointerId: 1, isPrimary: true, button: 0 };
+  fireEvent.pointerDown(source, { ...pointer, clientX: 5, clientY: 5 });
+  // Pressing another button blurs the previously focused child of the window.
+  fireEvent.blur(button(t.next));
+  fireEvent.pointerMove(window, { ...pointer, clientX: x, clientY: y });
+  if (cancel) fireEvent.keyDown(window, { key: "Escape" });
+  fireEvent.pointerUp(window, { ...pointer, clientX: x, clientY: y });
+  fireEvent.click(source, { detail: 1 });
+}
+
 describe("editing one timeline", () => {
+  it("restores the server's undo stack on reopening and follows the affected shots", async () => {
+    const work = fake.made("reopen", [input]);
+    fake.edit(work.id, 1, { kind: "set_in_point", slot: 2, from: 1 });
+    fake.edit(work.id, 2, { kind: "set_in_point", slot: 4, from: 2 });
+    render(<VideoCutPanel poll={60_000} />);
+    await userEvent.click(await screen.findByRole("button", { name: work.name }));
+    await screen.findByRole("button", { name: m.shot(1) });
+    for (const slot of [4, 2]) {
+      await userEvent.click(button(m.undo));
+      await waitFor(() => expect(button(m.shot(slot))).toHaveAttribute("aria-pressed", "true"));
+      expect(fake.timeline(work.id).shots[slot - 1].from).toBe(0);
+    }
+    expect(button(m.undo)).toBeDisabled();
+    expect(button(m.redo)).toBeEnabled();
+  });
+  it("follows each insertion through undo and redo and ignores cancelled or unchanged drops", async () => {
+    const work = await openFilm();
+    const rail = mockTrack();
+    const beat = fake.timeline(work.id).shots[0].beat;
+    const source = button(m.shot(1));
+    const edit = vi.spyOn(fake, "edit");
+    drag(source, 130);
+    drag(source, 270, 120);
+    drag(source, 270, 55, true);
+    expect(edit).not.toHaveBeenCalled();
+    const selected = async (slot: number) => {
+      await waitFor(() => expect(button(m.shot(slot))).toHaveAttribute("aria-pressed", "true"));
+      expect(fake.timeline(work.id).shots[slot - 1].beat).toBe(beat);
+    };
+    drag(source, 270);
+    await selected(3);
+    drag(button(m.shot(3)), 430);
+    await selected(4);
+    for (const [action, slot] of [
+      [m.undo, 3],
+      [m.undo, 1],
+      [m.redo, 3],
+      [m.redo, 4],
+    ] as const) {
+      await userEvent.click(button(action));
+      await selected(slot);
+    }
+    expect(fake.timeline(work.id).revision).toBe(7);
+    await userEvent.click(button(t.zoomIn));
+    Object.defineProperties(rail, { clientWidth: { value: 600 }, scrollWidth: { value: 1200 } });
+    fireEvent.wheel(rail, { shiftKey: true, deltaY: 75 });
+    expect(rail.scrollLeft).toBe(75);
+  });
+  it("drops an adjusted candidate into another shot and undoes it in one step", async () => {
+    const work = await openFilm(60_000, [input, { ...input, name: "lake.mp4" }]);
+    mockTrack();
+    const [, other, original] = fake.timeline(work.id).shots;
+    const option = await screen.findByLabelText(t.option(1));
+    fireEvent.load(within(option).getByRole("presentation", { hidden: true }));
+    await userEvent.click(await screen.findByRole("button", { name: t.option(1) }));
+    const videos = document.querySelectorAll("video");
+    fireEvent.loadedData(videos[videos.length - 1]);
+    fireEvent.change(screen.getByRole("slider", { name: t.start }), { target: { value: "2.5" } });
+    drag(button(t.option(1)), 250);
+    await waitFor(() => expect(button(m.shot(3))).toHaveAttribute("aria-pressed", "true"));
+    expect(fake.timeline(work.id).shots[2]).toMatchObject({
+      assetId: other.assetId,
+      from: 2.5,
+      start: original.start,
+      end: original.end,
+    });
+    expect(fake.timeline(work.id).revision).toBe(2);
+    await userEvent.click(button(m.undo));
+    await waitFor(() => expect(fake.timeline(work.id).shots[2]).toEqual(original));
+  });
+  it("keeps the query after dropping a search result onto the selected shot and discards it when changing shots", async () => {
+    const work = await openFilm(60_000, [input, { ...input, name: "lake.mp4" }]);
+    const edit = vi.spyOn(fake, "edit");
+    mockTrack();
+    const { shots } = fake.timeline(work.id);
+    await userEvent.click(button(t.search));
+    const field = screen.getByRole("textbox", { name: t.search });
+    fireEvent.change(field, { target: { value: "lake" } });
+    fireEvent.keyDown(field, { key: "Enter" });
+    const load = async () => {
+      const option = await screen.findByLabelText(t.option(1));
+      fireEvent.load(within(option).getByRole("presentation", { hidden: true }));
+      return screen.findByRole("button", { name: t.option(1) });
+    };
+    const first = await load();
+    drag(first, 150);
+    expect(edit).not.toHaveBeenCalled();
+    drag(first, 50);
+    await waitFor(() => expect(fake.timeline(work.id).shots[0].assetId).toEqual(shots[1].assetId));
+    expect(edit.mock.calls[0][2]).toMatchObject({ kind: "replace", slot: 1, at: expect.any(Number) });
+    await waitFor(() => expect(button(m.undo)).toBeEnabled());
+    expect(field).toHaveValue("lake");
+    drag(await load(), 350);
+    await waitFor(() => expect(button(m.shot(4))).toHaveAttribute("aria-pressed", "true"));
+    expect(fake.timeline(work.id).shots[3].assetId).toEqual(shots[0].assetId);
+    expect(screen.queryByRole("textbox", { name: t.search })).toBeNull();
+  });
   it("keeps the playhead on screen or anchors the viewport centre when changing zoom", () => {
     expect(zoomOffset(600, 0, 0.5, 1, 3)).toBe(600);
     expect(zoomOffset(600, 0, 0.5, 3, 5)).toBe(200);
