@@ -466,6 +466,39 @@ describe("PhotosPanel timeline", () => {
   });
 });
 
+describe("PhotosPanel uploads that finish while its window is minimized", () => {
+  it("leaves telling of them to the desktop's toast", async () => {
+    vi.stubGlobal(
+      "URL",
+      Object.assign(URL, { createObjectURL: () => "blob:preview", revokeObjectURL: () => undefined }),
+    );
+    serve({ timelines: mine(() => []) });
+    queueUploads((file) => asset("photo:new", { name: file.name }));
+    let answer = () => {};
+    const held = new Promise<void>((resolve) => {
+      answer = resolve;
+    });
+    // The library takes its time; undefined passes on to queueUploads' answer.
+    server.use(http.get("/api/v1/photos/uploads/{uploadId}", () => held));
+    const frame = (hidden: boolean) => (
+      <div data-window-id="photos" hidden={hidden}>
+        <PhotosPanel userId="user:alice" userName="alice" isAdmin={false} />
+      </div>
+    );
+    const { rerender } = render(frame(false));
+    expect(await screen.findByText("把照片拖到这里")).toBeTruthy();
+    const files = [new File(["jpeg"], "cat.jpg", { type: "image/jpeg" })];
+    fireEvent.drop(dropArea(), { dataTransfer: { types: ["Files"], files } });
+    await waitFor(() => expect(transferStore.getSnapshot().uploads[0]?.phase).toBe("completed"));
+    const [batch] = transferStore.getSnapshot().batches;
+    expect(claimOf(batch.id)).toBe("waiting");
+    // Minimized, the window stays mounted, but its toast cannot be seen.
+    rerender(frame(true));
+    answer();
+    await waitFor(() => expect(claimOf(batch.id)).toBeUndefined());
+  });
+});
+
 describe("PhotosPanel uploads the library refuses", () => {
   it("says why an import failed, offers no retry that would fail again, and warns on closing until it is known", async () => {
     vi.stubGlobal(

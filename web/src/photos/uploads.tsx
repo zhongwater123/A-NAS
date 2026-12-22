@@ -136,8 +136,9 @@ function queueView(item: UploadItem, upload: LocalUpload | undefined): UploadIte
 // request, two pairs at a time. Each shows at once, a photo from a small
 // copy of the file once one is drawn; onSettled runs once nothing is left to
 // send, so views can load the uploaded photos, after which prune drops the
-// finished previews.
-export function useUploads(onSettled: (summary: UploadSummary) => void) {
+// finished previews. It returns false when what it said could not be seen,
+// and the desktop then tells of those files.
+export function useUploads(onSettled: (summary: UploadSummary) => boolean | undefined) {
   const [items, setItems] = useState<UploadItem[]>([]);
   // run counts the files sent since the queue was last idle, finished ones
   // included: views other than the timeline drop finished previews at once
@@ -482,7 +483,7 @@ export function useUploads(onSettled: (summary: UploadSummary) => void) {
         kept.map((item) => [`${item.target.libraryId}/${item.target.albumId ?? ""}`, item.target]),
       );
       const videos = kept.filter((item) => item.video).length;
-      onSettled({
+      const seen = onSettled({
         targets: [...targets.values()],
         photos: kept.length - videos,
         videos,
@@ -490,10 +491,12 @@ export function useUploads(onSettled: (summary: UploadSummary) => void) {
         liveStills: kept.filter((item) => item.liveStill).length,
         locationsRemoved: kept.filter((item) => item.locationRemoved).length,
       });
-      // A batch whose files are all in has been told of.
+      // A batch whose files are all in has been told of, here or, when this
+      // window could not be seen, by the desktop.
       for (const [batch, claim] of claims.current)
         if (claim.keys.every((key) => settled.current.has(key))) {
-          claim.told();
+          if (seen === false) claim.release();
+          else claim.told();
           claims.current.delete(batch);
         }
     }
