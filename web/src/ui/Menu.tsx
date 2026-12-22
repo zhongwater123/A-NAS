@@ -14,29 +14,35 @@ export function Menu({
   trigger,
   triggerClassName,
   title,
+  disabled,
+  contentLabel,
   className = "",
   align = "start",
   side = "bottom",
   open,
   onOpenChange,
   onPointerDownOutside,
+  onCloseAutoFocus,
   children,
 }: {
   label: string;
   trigger: ReactNode;
   triggerClassName?: string;
   title?: string;
+  disabled?: boolean;
+  contentLabel?: string;
   className?: string;
   align?: "start" | "center" | "end";
   side?: "top" | "bottom";
   open?: boolean;
   onOpenChange?: (open: boolean) => void;
   onPointerDownOutside?: ComponentProps<typeof DropdownMenu.Content>["onPointerDownOutside"];
+  onCloseAutoFocus?: ComponentProps<typeof DropdownMenu.Content>["onCloseAutoFocus"];
   children: ReactNode;
 }) {
   return (
     <DropdownMenu.Root modal={false} open={open} onOpenChange={onOpenChange}>
-      <DropdownMenu.Trigger className={triggerClassName} aria-label={label} title={title}>
+      <DropdownMenu.Trigger className={triggerClassName} aria-label={label} title={title} disabled={disabled}>
         {trigger}
       </DropdownMenu.Trigger>
       <DropdownMenu.Portal>
@@ -44,7 +50,9 @@ export function Menu({
           className={`${styles.floating} ${className}`}
           align={align}
           side={side}
+          {...(contentLabel ? { "aria-label": contentLabel, "aria-labelledby": undefined } : {})}
           onPointerDownOutside={onPointerDownOutside}
+          onCloseAutoFocus={onCloseAutoFocus}
           sideOffset={8}
           collisionPadding={12}
         >
@@ -59,21 +67,27 @@ export function Menu({
 export function MenuItem({
   className = "",
   current,
+  disabled,
+  asButton = false,
   onSelect,
   children,
 }: {
   className?: string;
   current?: boolean;
-  onSelect: () => void;
+  disabled?: boolean;
+  asButton?: boolean;
+  onSelect: (event: Event) => void;
   children: ReactNode;
 }) {
   return (
     <DropdownMenu.Item
+      asChild={asButton}
       className={`${styles.floatingItem} ${className}`}
       data-current={current || undefined}
+      disabled={disabled}
       onSelect={onSelect}
     >
-      {children}
+      {asButton ? <button type="button">{children}</button> : children}
     </DropdownMenu.Item>
   );
 }
@@ -93,6 +107,8 @@ export function MenuAt({
   onClose,
   returnFocus,
   keepOpenOn,
+  vnasPrivate,
+  leaveOnTab = false,
   children,
 }: {
   at: { x: number; y: number } | null;
@@ -101,9 +117,13 @@ export function MenuAt({
   onClose: () => void;
   returnFocus: () => void;
   keepOpenOn?: string;
+  vnasPrivate?: string;
+  leaveOnTab?: boolean;
   children: ReactNode;
 }) {
   const elsewhere = useRef(false);
+  // left: the person closed the menu, rather than its owner.
+  const left = useRef(false);
   // Radix places the menu against its trigger: an empty one at the point, on
   // the page itself, so no transformed parent moves it.
   const anchor = createPortal(
@@ -118,6 +138,7 @@ export function MenuAt({
       modal={false}
       onOpenChange={(open) => {
         if (open) return;
+        left.current = true;
         const back = !elsewhere.current;
         elsewhere.current = false;
         onClose();
@@ -128,12 +149,15 @@ export function MenuAt({
       <DropdownMenu.Portal>
         <DropdownMenu.Content
           aria-label={label}
+          data-vnas-private={vnasPrivate}
           // Named by label, not by the empty trigger Radix would name it after.
           aria-labelledby={undefined}
+          style={at ? undefined : { display: "none" }}
           className={`${styles.floating} ${className}`}
           align="start"
           sideOffset={4}
           collisionPadding={8}
+          onContextMenu={(event) => event.preventDefault()}
           onFocusOutside={(event) => {
             if (keepOpenOn && event.target instanceof Element && event.target.closest(keepOpenOn))
               event.preventDefault();
@@ -141,8 +165,27 @@ export function MenuAt({
           onInteractOutside={(event) => {
             if (!event.defaultPrevented) elsewhere.current = true;
           }}
-          // returnFocus has placed the focus already; not on the empty trigger.
-          onCloseAutoFocus={(event) => event.preventDefault()}
+          // Never on the empty trigger. Leaving the menu has placed the focus;
+          // a menu its owner took away returns the focus it still held.
+          onCloseAutoFocus={(event) => {
+            event.preventDefault();
+            if (!left.current && document.activeElement === document.body) returnFocus();
+            left.current = false;
+          }}
+          onKeyDownCapture={
+            leaveOnTab
+              ? (event) => {
+                  if (event.key !== "Tab" || event.ctrlKey || event.altKey || event.metaKey) return;
+                  // Leave from the invoking control, not from the end of the
+                  // portal. Stop the menu's Tab handling but allow native Tab.
+                  event.stopPropagation();
+                  returnFocus();
+                  elsewhere.current = false;
+                  left.current = true;
+                  onClose();
+                }
+              : undefined
+          }
         >
           {children}
         </DropdownMenu.Content>

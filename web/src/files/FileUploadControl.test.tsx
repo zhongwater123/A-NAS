@@ -1,15 +1,30 @@
 import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
+import { useRef, useState } from "react";
 import { describe, expect, it, vi } from "vitest";
 
 import { finishExitAnimation } from "../test/animation";
-import { FileUploadControl } from "./FileUploadControl";
+import { type FilePicker, FileUploadControl } from "./FileUploadControl";
 
 describe("FileUploadControl", () => {
   function setup() {
     const onUpload = vi.fn();
     const user = userEvent.setup();
-    render(<FileUploadControl onUpload={onUpload} />);
+    function Harness() {
+      const [open, setOpen] = useState(false);
+      const pickerRef = useRef<FilePicker>(null);
+      return (
+        <FileUploadControl
+          enabled
+          menuOpen={open}
+          onMenuOpen={setOpen}
+          onBeforePick={() => undefined}
+          onUpload={onUpload}
+          pickerRef={pickerRef}
+        />
+      );
+    }
+    render(<Harness />);
     const trigger = screen.getByRole("button", { name: "上传到当前目录" });
     const fileInput = screen.getByLabelText<HTMLInputElement>("选择要上传的文件");
     const folderInput = screen.getByLabelText<HTMLInputElement>("选择要上传的文件夹");
