@@ -33,7 +33,10 @@ const (
 	catalogVersion = "catalog/v1"
 	promptVersion  = "plan/v8"
 	fillVersion    = "fill/v10"
-	renderVersion  = "render/v1"
+	// render/v2: segments take the source frame shown at each shot's start
+	// (ffmpegworker's segmentCommand, #863), so a film rendered before, whose
+	// job stopped before saving it, is rendered again rather than saved.
+	renderVersion = "render/v2"
 )
 
 func digest(parts ...string) string {
