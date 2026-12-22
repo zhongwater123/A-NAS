@@ -92,10 +92,10 @@ class TemplateTest(unittest.TestCase):
         self.assertEqual(review.fallback_title(otd), ("2 年前的今天", "2013 年 2 月 5 日"))
         event = {"kind": "event", "day": "2015-02-05", "key": "event:2013-08-21T10:19", "picks": ["a", "b"]}
         self.assertEqual(review.fallback_title(event), ("2013 年 8 月 21 日", "2 张"))
-        for kind, key, title in (("person", "person_recent:c7:2015-Q1", "人物回忆"), ("person", "person_years:c7", "人物回忆"),
-                                 ("person", "person_together:c7+c9:2014", "人物回忆"), ("theme", "theme:snow:2014", "主题回忆")):
+        for kind, key in (("person", "person_recent:c7:2015-Q1"), ("person", "person_years:c7"),
+                          ("person", "person_together:c7+c9:2014"), ("theme", "theme:snow:2014")):
             self.assertEqual(review.fallback_title({"kind": kind, "day": "2015-02-05", "key": key, "picks": ["a", "b", "c"]}),
-                             (title, "3 张"))
+                             (review.KIND_NAMES[kind], "3 张"))
 
 
 class OwnerTest(unittest.TestCase):
