@@ -29,6 +29,7 @@ func (s *Service) Tree(ctx context.Context, actor accounts.User, spaceID, direct
 SELECT id, space_id, parent_id, name, kind, size_bytes, modified_at, relative_path
 FROM entries WHERE space_id = ? AND trashed = 0`
 	arguments := []any{spaceID}
+	var catalog queryer = s.store.db
 	prefix := ""
 	if directoryID == "" {
 		if err := s.reconcileWhole(ctx, space, root); err != nil {
@@ -42,12 +43,29 @@ FROM entries WHERE space_id = ? AND trashed = 0`
 		if _, err := s.reconcile(ctx, spaceID, root, scope{id: directoryID, relative: relative}); err != nil {
 			return nil, err
 		}
+		// A move can invalidate the scan or land just after it. Check the
+		// root and read its children in one snapshot, so an old prefix
+		// cannot report an empty library or another directory's contents.
+		tx, err := s.store.db.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
+		if err != nil {
+			return nil, err
+		}
+		defer func() { _ = tx.Rollback() }()
+		var current string
+		err = tx.QueryRowContext(ctx, "SELECT relative_path FROM entries WHERE id = ? AND space_id = ? AND trashed = 0", directoryID, spaceID).Scan(&current)
+		if errors.Is(err, sql.ErrNoRows) || (err == nil && current != relative) {
+			return nil, errMoved
+		}
+		if err != nil {
+			return nil, err
+		}
+		catalog = tx
 		from, to := below(relative)
 		query += " AND relative_path >= ? AND relative_path < ?"
 		arguments = append(arguments, from, to)
 		prefix = from
 	}
-	rows, err := s.store.db.QueryContext(ctx, query+" ORDER BY relative_path", arguments...)
+	rows, err := catalog.QueryContext(ctx, query+" ORDER BY relative_path", arguments...)
 	if err != nil {
 		return nil, err
 	}

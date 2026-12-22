@@ -2,9 +2,10 @@
 // name to enter, a result with an undo. They follow the window's palette
 // through the --ph-* variables its root sets.
 import { CircleAlert, CircleCheck, X } from "lucide-react";
-import { FormEvent, ReactNode, useCallback, useEffect, useRef, useState } from "react";
+import { FormEvent, ReactNode, useCallback, useEffect, useEffectEvent, useRef, useState } from "react";
 
 import feedbackStyles from "./feedback.module.css";
+import { useReturnFocus } from "./useReturnFocus";
 
 type DialogRequest =
   | {
@@ -14,6 +15,7 @@ type DialogRequest =
       value: string;
       confirm: string;
       maxLength: number;
+      selection?: [number, number];
       resolve: (value?: string) => void;
     }
   | {
@@ -26,11 +28,20 @@ type DialogRequest =
     };
 
 // useDialogs replaces window.prompt and window.confirm with dialogs inside
-// the photos window; each call resolves when the dialog closes.
+// the photos window; each call resolves when the dialog closes. A prompt
+// selects its whole value for typing over, or the selection it is given: a
+// file's name without its extension, as 文件管理 does.
 export function useDialogs() {
   const [request, setRequest] = useState<DialogRequest>();
   const prompt = useCallback(
-    (options: { title: string; label: string; value?: string; confirm?: string; maxLength?: number }) =>
+    (options: {
+      title: string;
+      label: string;
+      value?: string;
+      confirm?: string;
+      maxLength?: number;
+      selection?: [number, number];
+    }) =>
       new Promise<string | undefined>((resolve) =>
         setRequest({ kind: "prompt", value: "", confirm: "确定", maxLength: 100, ...options, resolve }),
       ),
@@ -56,11 +67,16 @@ function Dialog({ request, onClose }: { request: DialogRequest; onClose: (value?
   const input = useRef<HTMLInputElement>(null);
   const button = useRef<HTMLButtonElement>(null);
   useEffect(() => {
+    const selection = request.kind === "prompt" ? request.selection : undefined;
     if (input.current) {
       input.current.focus();
-      input.current.select();
+      if (selection) input.current.setSelectionRange(...selection);
+      else input.current.select();
     } else button.current?.focus();
-  }, []);
+  }, [request]);
+  // Once the dialog is gone; without it the window's keys have no target.
+  const returnFocus = useEffectEvent(useReturnFocus());
+  useEffect(() => () => returnFocus(), []);
   const submit = (event: FormEvent) => {
     event.preventDefault();
     if (request.kind === "prompt") {
@@ -134,7 +150,9 @@ export interface Toast {
 // useToasts shows short outcomes at the bottom of the window; an action such
 // as undo stays a little longer.
 export function useToasts() {
-  const [toasts, setToasts] = useState<Array<Toast & { id: number }>>([]);
+  // Whether a toast's details are unfolded is kept with it: a window may show
+  // its toasts somewhere else meanwhile, as 相册 does over an open photo.
+  const [toasts, setToasts] = useState<Array<Toast & { id: number; expanded?: boolean }>>([]);
   const next = useRef(0);
   // Pending dismissals, by toast, end with the window that showed them.
   const timers = useRef(new Map<number, number>());
@@ -151,10 +169,11 @@ export function useToasts() {
     held.current.delete(id);
     setToasts((current) => current.filter((toast) => toast.id !== id));
   }, []);
-  const hold = useCallback((id: number) => {
+  const fold = useCallback((id: number) => {
     window.clearTimeout(timers.current.get(id));
     timers.current.delete(id);
     held.current.add(id);
+    setToasts((current) => current.map((item) => (item.id === id ? { ...item, expanded: !item.expanded } : item)));
   }, []);
   const toast = useCallback(
     (value: Toast) => {
@@ -184,27 +203,36 @@ export function useToasts() {
   const element = (
     <div className={feedbackStyles.phToasts} role="status" aria-live="polite">
       {toasts.map((item) => (
-        <ToastView key={item.id} toast={item} onHold={() => hold(item.id)} onClose={() => dismiss(item.id)} />
+        <ToastView
+          key={item.id}
+          toast={item}
+          expanded={Boolean(item.expanded)}
+          onFold={() => fold(item.id)}
+          onClose={() => dismiss(item.id)}
+        />
       ))}
     </div>
   );
   return { toast, element };
 }
 
-function ToastView({ toast, onHold, onClose }: { toast: Toast; onHold: () => void; onClose: () => void }) {
-  const [expanded, setExpanded] = useState(false);
+function ToastView({
+  toast,
+  expanded,
+  onFold,
+  onClose,
+}: {
+  toast: Toast;
+  expanded: boolean;
+  onFold: () => void;
+  onClose: () => void;
+}) {
   return (
     <div className={`${feedbackStyles.phToast} ${feedbackStyles[toast.tone ?? ""] ?? ""}`}>
       {toast.tone === "error" ? <CircleAlert /> : <CircleCheck />}
       <span>{toast.text}</span>
       {toast.details?.length ? (
-        <button
-          type="button"
-          onClick={() => {
-            setExpanded(!expanded);
-            onHold();
-          }}
-        >
+        <button type="button" aria-expanded={expanded} onClick={onFold}>
           {expanded ? "收起" : (toast.detailsLabel ?? "原因")}
         </button>
       ) : null}

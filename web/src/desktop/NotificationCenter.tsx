@@ -1,60 +1,57 @@
-import { useEffect, useState } from "react";
+import { Suspense, useEffect, useState } from "react";
+import { ErrorBoundary } from "react-error-boundary";
 
+import { watchSession } from "../api/client";
 import type { Notification } from "../api.generated";
-import { fullName, type People, usePeople } from "../people/people";
-import { acknowledgeNotification, listNotifications } from "./api";
+import { lazyCode } from "../ui/lazyCode";
 import styles from "./desktop.module.css";
+import { pendingNotices } from "./notices";
+
+// The dialog and its acknowledgement are rare; they download with the first
+// notice instead of with every desktop (web/.size-limit.js).
+const AccountNotices = lazyCode(() => import("./AccountNotices").then((module) => module.AccountNotices));
 
 // NotificationCenter shows what administrators did to the account since the
 // user last acknowledged it: viewing the private space or resetting the password.
 // Runs of VNAS's scheduled tasks are toasts of their own (TaskToasts).
 export function NotificationCenter() {
-  const people = usePeople();
-  const [items, setItems] = useState<Notification[]>([]);
+  const [sameSession] = useState(watchSession);
+  const [notices, setNotices] = useState<Notification[]>();
   useEffect(() => {
-    void listNotifications()
-      .then((list) => setItems(list.filter((item) => item.kind !== "assistant_task")))
+    const initial = new AbortController();
+    void pendingNotices(initial.signal)
+      .then((list) => {
+        const items = list.filter((item) => item.kind !== "assistant_task");
+        if (!initial.signal.aborted && sameSession() && items.length) setNotices(items);
+      })
       .catch(() => undefined);
-  }, []);
-  if (!items.length) return null;
-  const acknowledge = async () => {
-    await Promise.allSettled(items.map((item) => acknowledgeNotification(item.id)));
-    setItems([]);
-  };
+    return () => initial.abort();
+  }, [sameSession]);
+  if (!notices) return null;
   return (
-    <div className={styles.noticeLayer}>
-      <section className={styles.noticeCard} role="alertdialog" aria-label="账号通知">
-        <p className={styles.sectionLabel}>ACCOUNT NOTICE</p>
-        <h2>账号通知</h2>
-        <ul>
-          {items.map((item) => (
-            <li key={item.id}>{describeNotification(item, people)}</li>
-          ))}
-        </ul>
-        <button className="primary" onClick={() => void acknowledge()}>
-          知道了
-        </button>
-      </section>
-    </div>
+    <ErrorBoundary
+      fallback={
+        <div className={styles.noticeFallback}>
+          <div className={styles.noticeCard} role="alert">
+            无法打开账号通知。通知没有被确认。
+            <button type="button" onClick={() => window.location.reload()}>
+              刷新页面
+            </button>
+          </div>
+        </div>
+      }
+    >
+      <Suspense
+        fallback={
+          <div className={styles.noticeFallback}>
+            <p className={styles.noticeCard} role="status">
+              正在打开账号通知…
+            </p>
+          </div>
+        }
+      >
+        <AccountNotices initial={notices} sameSession={sameSession} />
+      </Suspense>
+    </ErrorBoundary>
   );
-}
-
-function describeNotification(item: Notification, people: People): string {
-  const when = new Date(item.createdAt).toLocaleString("zh-CN");
-  // What an administrator did names them with the account name too.
-  const actor = fullName(people.byUsername(item.actorUsername) ?? { username: item.actorUsername });
-  if (item.kind === "admin_viewing" || item.kind === "admin_library_viewing") {
-    const what = item.kind === "admin_library_viewing" ? "私有图库" : "个人空间";
-    const until = item.expiresAt ? `，${new Date(item.expiresAt).toLocaleString("zh-CN")} 自动结束` : "";
-    return `管理员 ${actor} 于 ${when} 开启了对你${what}的只读查看${until}。原因：${item.reason ?? "未填写"}`;
-  }
-  if (item.kind === "account_deleted") {
-    // The deleted account is gone from the directory; its name is what is left.
-    const where = [
-      item.folder ? `文件在你个人空间的“${item.folder}”文件夹` : "",
-      item.album ? `照片在你私有图库的“${item.album}”相册` : "",
-    ].filter(Boolean);
-    return `账号 ${item.actorUsername} 已于 ${when} 删除。${where.join("，")}。`;
-  }
-  return `管理员 ${actor} 于 ${when} 重置了你的密码。`;
 }

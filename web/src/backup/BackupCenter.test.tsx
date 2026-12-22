@@ -1,5 +1,7 @@
-import { render, screen, waitFor, within } from "@testing-library/react";
+import { focusManager } from "@tanstack/react-query";
+import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
+import { HttpResponse } from "msw";
 import { describe, expect, it, vi } from "vitest";
 
 import type { FileEntry, Space } from "../api.generated";
@@ -15,6 +17,7 @@ import { filesHandlers } from "../test/handlers/files";
 import { apiError, http, server } from "../test/server";
 import { fixToday } from "../test/today";
 import type { RemovedEntry, Snapshot, SnapshotEntry, SnapshotMatch, SnapshotSchedule } from "./api";
+import * as backupAPI from "./api";
 import { BackupCenter } from "./BackupCenter";
 
 fixToday();
@@ -124,6 +127,175 @@ function serveSchedules(schedules: SnapshotSchedule[]) {
 }
 
 describe("BackupCenter", () => {
+  it("does not reread fresh snapshots when returning to the browser tab", async () => {
+    serve();
+    const reads = vi.spyOn(backupAPI, "listSnapshots");
+    try {
+      render(<BackupCenter userId={owner} isAdmin />);
+      await screen.findByRole("heading", { name: "共享空间还没有开启定时快照" });
+      expect(reads).toHaveBeenCalledTimes(2);
+      await act(async () => {
+        focusManager.setFocused(false);
+        focusManager.setFocused(true);
+      });
+      expect(reads).toHaveBeenCalledTimes(2);
+    } finally {
+      reads.mockRestore();
+      focusManager.setFocused(undefined);
+    }
+  });
+
+  it("cancels polling when minimized and reloads on return", async () => {
+    serve();
+    const signals: AbortSignal[] = [];
+    server.use(
+      http.get("/api/v1/spaces/{spaceId}/snapshots", async ({ request, response }) => {
+        signals.push(request.signal);
+        if (signals.length === 1)
+          await new Promise<void>((resolve) => {
+            request.signal.addEventListener("abort", () => resolve(), { once: true });
+          });
+        return response(200).json({ items: [] });
+      }),
+    );
+    const frame = (hidden: boolean) => (
+      <div data-window-id="backup" hidden={hidden}>
+        <BackupCenter userId={owner} isAdmin />
+      </div>
+    );
+    const { rerender } = render(frame(false));
+    await waitFor(() => expect(signals.length).toBe(2));
+    rerender(frame(true));
+    await waitFor(() => expect(signals[0].aborted).toBe(true));
+    rerender(frame(false));
+    await waitFor(() => expect(signals.length).toBe(4));
+  });
+  it("retries the initial space list in the same window and keeps the selected page and access rules", async () => {
+    const reads = vi.fn();
+    const loadedSchedules = vi.fn();
+    let release = () => {};
+    const recovered = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    serve({ schedules: [schedule(personal), schedule(shared, { canManage: false })] });
+    server.use(
+      http.untyped.get(window.location.origin + "/api/v1/spaces", async () => {
+        reads();
+        if (reads.mock.calls.length === 1) {
+          return Response.json(apiError("request_failed"), { status: 503 });
+        }
+        await recovered;
+        return Response.json({ items: [viewed, shared, personal] });
+      }),
+      http.get("/api/v1/spaces/{spaceId}/snapshot-schedule", ({ params }) => {
+        loadedSchedules(params.spaceId);
+      }),
+    );
+    const user = userEvent.setup();
+    render(<BackupCenter userId={owner} isAdmin={false} />);
+    try {
+      await screen.findByText("请求失败，请稍后重试");
+      const nav = screen.getByRole("navigation", { name: "备份中心导航" });
+      await user.click(within(nav).getByRole("button", { name: "找回文件" }));
+      expect(screen.getByRole("main")).toHaveTextContent("请求失败，请稍后重试");
+      expect(reads).toHaveBeenCalledOnce();
+      expect(loadedSchedules).not.toHaveBeenCalled();
+
+      await user.click(screen.getByRole("button", { name: "重试" }));
+      await waitFor(() => expect(reads).toHaveBeenCalledTimes(2));
+      expect(screen.getByRole("main")).toHaveTextContent("正在读取空间…");
+      expect(screen.queryByRole("button", { name: "重试" })).toBeNull();
+      const schedules = within(nav).getByRole("button", { name: "定时快照" });
+      await user.click(schedules);
+      expect(schedules).toHaveAttribute("aria-current", "page");
+      release();
+
+      expect(await screen.findByRole("heading", { name: "定时快照" })).toBeVisible();
+      const personalCard = await screen.findByRole("region", { name: "个人空间的定时快照" });
+      const sharedCard = await screen.findByRole("region", { name: "共享空间的定时快照" });
+      expect(await within(personalCard).findByRole("switch", { name: "开启个人空间的定时快照" })).toBeEnabled();
+      expect(await within(sharedCard).findByRole("switch")).toBeDisabled();
+      expect(screen.queryByText(/alice/)).toBeNull();
+      expect(screen.queryByText("请求失败，请稍后重试")).toBeNull();
+      await waitFor(() =>
+        expect(loadedSchedules.mock.calls.map(([id]) => id).sort()).toEqual([personal.id, shared.id]),
+      );
+      expect(reads).toHaveBeenCalledTimes(2);
+    } finally {
+      release();
+    }
+  });
+
+  it.each(["old success while the new read waits", "old failure after the new read"] as const)(
+    "ignores a retry from a closed Backup Center (%s)",
+    async (ordering) => {
+      const listSpaces = vi.spyOn(await import("../files/api"), "listSpaces");
+      const schedules = vi.fn();
+      const stale = { ...personal, id: "space:stale" };
+      let requests = 0;
+      let releaseOld = () => {};
+      let releaseCurrent = () => {};
+      const heldOld = new Promise<void>((resolve) => {
+        releaseOld = resolve;
+      });
+      const heldCurrent = new Promise<void>((resolve) => {
+        releaseCurrent = resolve;
+      });
+      serve();
+      server.use(
+        http.untyped.get(window.location.origin + "/api/v1/spaces", async () => {
+          switch (++requests) {
+            case 1:
+              return Response.json(apiError("request_failed"), { status: 503 });
+            case 2:
+              await heldOld;
+              return ordering === "old success while the new read waits"
+                ? Response.json({ items: [stale] })
+                : Response.json(apiError("request_failed"), { status: 503 });
+            default:
+              await heldCurrent;
+              return Response.json({ items: [personal, shared] });
+          }
+        }),
+        http.get("/api/v1/spaces/{spaceId}/snapshot-schedule", ({ params }) => {
+          schedules(params.spaceId);
+        }),
+      );
+      const user = userEvent.setup();
+      const { unmount } = render(<BackupCenter userId={owner} isAdmin />);
+      try {
+        await user.click(await screen.findByRole("button", { name: "重试" }));
+        await waitFor(() => expect(requests).toBe(2));
+        unmount();
+        render(<BackupCenter userId={owner} isAdmin />);
+        await waitFor(() => expect(requests).toBe(3));
+
+        const settleOld = () =>
+          act(async () => {
+            releaseOld();
+            await listSpaces.mock.results[1]?.value.catch(() => undefined);
+          });
+        if (ordering === "old success while the new read waits") {
+          await settleOld();
+          expect(screen.getByRole("main")).toHaveTextContent("正在读取空间…");
+          expect(schedules).not.toHaveBeenCalled();
+        }
+
+        releaseCurrent();
+        expect(await screen.findByRole("region", { name: "个人空间" })).toBeVisible();
+        expect(await screen.findByRole("region", { name: "共享空间" })).toBeVisible();
+        if (ordering === "old failure after the new read") await settleOld();
+        expect(screen.queryByRole("button", { name: "重试" })).toBeNull();
+        expect(screen.queryByText("请求失败，请稍后重试")).toBeNull();
+        await waitFor(() => expect(schedules.mock.calls.map(([id]) => id).sort()).toEqual([personal.id, shared.id]));
+        expect(requests).toBe(3);
+      } finally {
+        releaseOld();
+        releaseCurrent();
+      }
+    },
+  );
+
   it("sums up how each of the user's own spaces is protected", async () => {
     serve();
     const user = userEvent.setup();
@@ -143,6 +315,205 @@ describe("BackupCenter", () => {
     const hero = screen.getByRole("region", { name: "保护状态" });
     await user.click(within(hero).getByRole("button", { name: "开启定时快照" }));
     expect(await screen.findByRole("heading", { name: "定时快照" })).toBeTruthy();
+  });
+
+  const tomorrow = new Date(2026, 9, 13, 3).toISOString();
+  it("does not call files recoverable before the first snapshot, and offers to take it", async () => {
+    const snapshots: Snapshot[] = [];
+    serve({
+      snapshots,
+      schedules: [
+        schedule(personal, { enabled: true, nextRunAt: tomorrow }),
+        schedule(shared, { enabled: true, nextRunAt: tomorrow }),
+      ],
+    });
+    server.use(
+      http.post("/api/v1/spaces/{spaceId}/snapshots", async ({ params, request, response }) => {
+        const taken = { ...manual, id: "snapshot:first", spaceId: params.spaceId, name: (await request.json()).name };
+        snapshots.push(taken);
+        return response(201).json(taken);
+      }),
+    );
+    const user = userEvent.setup();
+    render(<BackupCenter userId={owner} isAdmin />);
+    expect(await screen.findByRole("heading", { name: "明天 03:00 拍第一份快照" })).toBeVisible();
+    const hero = screen.getByRole("region", { name: "保护状态" });
+    expect(within(hero).getByText("还没有快照")).toBeVisible();
+    expect(within(hero).queryByText("防误删已开启")).toBeNull();
+
+    // With the personal space's taken, only the shared space is still waiting.
+    await user.click(within(hero).getByRole("button", { name: "立即创建快照" }));
+    const dialog = await screen.findByRole("dialog", { name: "创建快照" });
+    expect(within(dialog).getByText("个人空间")).toBeVisible();
+    await user.click(within(dialog).getByRole("button", { name: "创建快照" }));
+    expect(await within(hero).findByRole("heading", { name: "共享空间明天 03:00 拍第一份快照" })).toBeVisible();
+    expect(within(hero).getByText("部分空间还没有快照")).toBeVisible();
+    expect(within(screen.getByRole("region", { name: "能防范什么" })).queryByText("已防护")).toBeNull();
+    await user.click(within(hero).getByRole("button", { name: "立即创建快照" }));
+    expect(within(await screen.findByRole("dialog", { name: "创建快照" })).getByText("共享空间")).toBeVisible();
+  });
+
+  it("tells a member about the shared space's first snapshot without offering to take it", async () => {
+    serve({
+      snapshots: [nightly],
+      schedules: [
+        schedule(personal, { enabled: true, nextRunAt: tomorrow }),
+        // The server leaves the time out when it has none to give.
+        schedule(shared, { enabled: true, canManage: false }),
+      ],
+    });
+    render(<BackupCenter userId={owner} isAdmin={false} />);
+    expect(await screen.findByRole("heading", { name: "共享空间等待第一份快照" })).toBeVisible();
+    const hero = screen.getByRole("region", { name: "保护状态" });
+    expect(within(hero).queryByRole("button", { name: "立即创建快照" })).toBeNull();
+    expect(within(hero).getByRole("button", { name: "找回文件" })).toBeVisible();
+  });
+
+  it.each([
+    ["schedule only", false],
+    ["snapshots and schedule", true],
+  ] as const)("reports %s as unconfirmed and retries only the affected space", async (_case, snapshotsFail) => {
+    const scheduleReads: string[] = [];
+    const snapshotReads: string[] = [];
+    let release!: () => void;
+    const retry = new Promise<void>((resolve) => (release = resolve));
+    serve();
+    server.use(
+      http.get("/api/v1/spaces/{spaceId}/snapshot-schedule", async ({ params, response }) => {
+        scheduleReads.push(params.spaceId);
+        if (params.spaceId !== shared.id) return;
+        if (scheduleReads.filter((id) => id === shared.id).length === 1)
+          return response.untyped(Response.json(apiError("request_failed"), { status: 503 }));
+        await retry;
+      }),
+      http.get("/api/v1/spaces/{spaceId}/snapshots", ({ params, response }) => {
+        snapshotReads.push(params.spaceId);
+        if (
+          snapshotsFail &&
+          params.spaceId === shared.id &&
+          snapshotReads.filter((id) => id === shared.id).length === 1
+        )
+          return response.untyped(Response.json(apiError("request_failed"), { status: 503 }));
+      }),
+    );
+    const user = userEvent.setup();
+    render(<BackupCenter userId={owner} isAdmin />);
+    try {
+      const hero = await screen.findByRole("region", { name: "保护状态" });
+      expect(await within(hero).findByRole("heading", { name: "无法确认保护状态" })).toBeVisible();
+      expect(hero).toHaveAttribute("aria-busy", "false");
+      expect(within(hero).queryByText("防误删已开启")).toBeNull();
+      expect(within(screen.getByRole("region", { name: "能防范什么" })).queryByText("已防护")).toBeNull();
+
+      const personalCard = screen.getByRole("region", { name: "个人空间" });
+      expect(within(personalCard).getByText("定时 · 每天 03:00")).toBeVisible();
+      expect(within(personalCard).getByText("共 2 份快照")).toBeVisible();
+      const sharedCard = screen.getByRole("region", { name: "共享空间" });
+      expect(within(sharedCard).getByText(/无法读取定时快照设置/)).toBeVisible();
+      expect(within(sharedCard).queryByText("未开启定时快照")).toBeNull();
+      if (snapshotsFail) expect(within(sharedCard).getByText(/无法读取快照/)).toBeVisible();
+      else expect(within(sharedCard).getByText("共 1 份快照")).toBeVisible();
+
+      const retryButton = within(sharedCard).getByRole("button", { name: "重试读取共享空间的保护状态" });
+      await user.click(retryButton);
+      expect(retryButton).toBeDisabled();
+      await waitFor(() => {
+        const expected = [personal.id, shared.id, shared.id].sort();
+        expect([...scheduleReads].sort()).toEqual(expected);
+        expect([...snapshotReads].sort()).toEqual(expected);
+      });
+      const nav = screen.getByRole("navigation", { name: "备份中心导航" });
+      expect(within(nav).getByRole("button", { name: "概览" })).toHaveAttribute("aria-current", "page");
+
+      release();
+      expect(await within(hero).findByRole("heading", { name: "共享空间还没有开启定时快照" })).toBeVisible();
+      expect(within(sharedCard).getByText("未开启定时快照")).toBeVisible();
+      expect(within(sharedCard).queryByRole("button", { name: "重试读取共享空间的保护状态" })).toBeNull();
+    } finally {
+      release();
+    }
+  });
+
+  it.each(["概览", "外部备份"] as const)(
+    "does not treat a cached enabled schedule as confirmed on %s after a failed refresh",
+    async (page) => {
+      let failShared = false;
+      const sharedReads = vi.fn();
+      serve({ schedules: [schedule(personal, { enabled: true }), schedule(shared, { enabled: true })] });
+      server.use(
+        http.get("/api/v1/spaces/{spaceId}/snapshot-schedule", ({ params, response }) => {
+          if (params.spaceId !== shared.id) return;
+          sharedReads();
+          if (failShared) return response.untyped(Response.json(apiError("request_failed"), { status: 503 }));
+        }),
+      );
+      const user = userEvent.setup();
+      render(<BackupCenter userId={owner} isAdmin />);
+      expect(await screen.findByRole("heading", { name: "误删、改坏的文件都能找回" })).toBeVisible();
+      expect(within(screen.getByRole("region", { name: "能防范什么" })).getByText("已防护")).toBeVisible();
+      const nav = screen.getByRole("navigation", { name: "备份中心导航" });
+      await user.click(within(nav).getByRole("button", { name: "快照" }));
+      await user.click(screen.getByRole("radio", { name: "共享空间" }));
+      failShared = true;
+      await user.click(screen.getByRole("button", { name: "刷新快照" }));
+      await waitFor(() => expect(sharedReads).toHaveBeenCalledTimes(2));
+      await user.click(within(nav).getByRole("button", { name: new RegExp(`^${page}`) }));
+
+      if (page === "概览") {
+        expect(await screen.findByRole("heading", { name: "无法确认保护状态" })).toBeVisible();
+        expect(screen.queryByText("误删、改坏的文件都能找回")).toBeNull();
+      } else {
+        const advice = screen.getByRole("region", { name: "在此之前" });
+        expect(await within(advice).findByText(/快照保护状态暂未确认/)).toBeVisible();
+        expect(within(advice).queryByText(/每个空间都已开启定时快照/)).toBeNull();
+        expect(within(advice).queryByRole("button", { name: "开启定时快照" })).toBeNull();
+      }
+      expect(within(nav).queryByText("2/2 个空间已开启定时快照")).toBeNull();
+    },
+  );
+
+  it("lets the member retry a failed schedule read without leaving the schedules page", async () => {
+    const scheduleReads: string[] = [];
+    serve({ schedules: [schedule(personal, { enabled: true }), schedule(shared, { canManage: false })] });
+    server.use(
+      http.get("/api/v1/spaces/{spaceId}/snapshot-schedule", ({ params, response }) => {
+        scheduleReads.push(params.spaceId);
+        if (params.spaceId === shared.id && scheduleReads.filter((id) => id === shared.id).length === 1)
+          return response.untyped(Response.json(apiError("request_failed"), { status: 503 }));
+      }),
+    );
+    const user = userEvent.setup();
+    render(<BackupCenter userId={owner} isAdmin={false} />);
+    const nav = screen.getByRole("navigation", { name: "备份中心导航" });
+    const tab = within(nav).getByRole("button", { name: "定时快照" });
+    await user.click(tab);
+    expect(await screen.findByText(/无法读取共享空间的定时快照设置/)).toBeVisible();
+    expect(screen.queryByText("正在读取共享空间的设置…")).toBeNull();
+    const personalCard = screen.getByRole("region", { name: "个人空间的定时快照" });
+    expect(within(personalCard).getByRole("switch")).toBeEnabled();
+    await user.click(screen.getByRole("button", { name: "重试读取共享空间的保护状态" }));
+
+    const sharedCard = await screen.findByRole("region", { name: "共享空间的定时快照" });
+    expect(await within(sharedCard).findByRole("switch")).toBeDisabled();
+    expect(tab).toHaveAttribute("aria-current", "page");
+    await waitFor(() => expect([...scheduleReads].sort()).toEqual([personal.id, shared.id, shared.id].sort()));
+  });
+
+  it("still reports an offline data volume and keeps the other space's known status", async () => {
+    serve();
+    server.use(
+      http.get("/api/v1/spaces/{spaceId}/snapshots", ({ params, response }) => {
+        if (params.spaceId === shared.id)
+          return response.untyped(Response.json(apiError("volume_unavailable"), { status: 423 }));
+      }),
+    );
+    render(<BackupCenter userId={owner} isAdmin />);
+    expect(await screen.findByRole("heading", { name: "数据卷当前不可用" })).toBeVisible();
+    const sharedCard = screen.getByRole("region", { name: "共享空间" });
+    expect(within(sharedCard).getByText("数据卷离线")).toBeVisible();
+    expect(within(sharedCard).getByRole("button", { name: "立即创建快照" })).toBeDisabled();
+    const personalCard = screen.getByRole("region", { name: "个人空间" });
+    expect(within(personalCard).getByText("定时 · 每天 03:00")).toBeVisible();
   });
 
   it("names a snapshot after the minute it is taken, unless the name was changed", async () => {
@@ -199,6 +570,80 @@ describe("BackupCenter", () => {
     release();
     expect(await within(hero).findByRole("heading", { name: "共享空间还没有开启定时快照" })).toBeTruthy();
   });
+
+  it.each(["retry", "choose", "missing"] as const)(
+    "distinguishes an unreadable original folder from a missing one (%s)",
+    async (action) => {
+      const { sent, handlers } = restores(({ body }) => ({
+        id: "file:restored",
+        spaceId: personal.id,
+        ...(body.parentId && { parentId: body.parentId }),
+        name: body.name,
+        kind: "file",
+        sizeBytes: plan.sizeBytes,
+        modifiedAt: hoursAgo(0),
+      }));
+      const nested = { ...folder, id: "entry:archive", parentId: folder.id, name: "归档" };
+      const liveNested = { ...liveDocs, id: "file:archive", parentId: liveDocs.id, name: nested.name };
+      const storedPlan = action === "retry" ? { ...plan, parentId: nested.id } : plan;
+      serve({ entries: [liveDocs, liveNested], snapshotEntries: [folder, nested, storedPlan] });
+      let unavailable = action !== "missing";
+      server.use(
+        ...handlers,
+        http.get("/api/v1/spaces/{spaceId}/entries", ({ params, query, response }) => {
+          const parent = query.get("parentId") ?? "";
+          if (params.spaceId !== personal.id || parent !== (action === "retry" ? liveDocs.id : "")) return;
+          if (unavailable) return response(423).json(apiError("volume_unavailable", "File list unavailable"));
+          if (action === "missing") return response(200).json({ items: [] });
+        }),
+      );
+      const user = userEvent.setup();
+      render(<BackupCenter userId={owner} isAdmin />);
+      await user.click(
+        within(await screen.findByRole("navigation", { name: "备份中心导航" })).getByRole("button", { name: "快照" }),
+      );
+      const browser = await screen.findByRole("region", { name: `快照 ${nightly.name}` });
+      await user.click(await within(browser).findByRole("button", { name: "文档" }));
+      if (action === "retry") await user.click(await within(browser).findByRole("button", { name: "归档" }));
+      await user.click(await within(browser).findByRole("button", { name: "恢复 计划.docx" }));
+
+      const dialog = within(await screen.findByRole("dialog", { name: "恢复文件" }));
+      const submit = dialog.getByRole("button", { name: "恢复" });
+      if (action === "missing") {
+        expect(await dialog.findByText(/原文件夹“文档”已不在空间中/)).toBeTruthy();
+      } else {
+        await dialog.findByRole("alert");
+        expect(submit).toBeDisabled();
+        expect(dialog.queryByText("原位置")).toBeNull();
+        await user.click(submit);
+        expect(sent).toEqual([]);
+        unavailable = false;
+        if (action === "retry") {
+          await user.click(dialog.getByRole("button", { name: "重试查找" }));
+          expect(await dialog.findByText("原位置")).toBeTruthy();
+          expect(dialog.getByText("个人空间 / 文档 / 归档")).toBeTruthy();
+        } else {
+          await user.click(dialog.getByRole("button", { name: "选择位置" }));
+          const picker = dialog.getByRole("group", { name: "选择恢复位置" });
+          expect(submit).toBeDisabled();
+          await user.click(within(picker).getByRole("button", { name: "恢复到这里" }));
+          expect(dialog.queryByRole("alert")).toBeNull();
+        }
+      }
+      // The original location appears before its name-conflict check finishes.
+      await waitFor(() => expect(submit).toBeEnabled());
+      await user.click(submit);
+      await waitFor(() =>
+        expect(sent).toEqual([
+          {
+            snapshotId: nightly.id,
+            entryId: plan.id,
+            body: { parentId: action === "retry" ? liveNested.id : "", name: plan.name },
+          },
+        ]),
+      );
+    },
+  );
 
   it("restores a file to its original folder and offers another name when it is taken", async () => {
     const sent: Restore[] = [];
@@ -285,6 +730,217 @@ describe("BackupCenter", () => {
     const sharedCard = screen.getByRole("region", { name: "共享空间的定时快照" });
     expect((within(sharedCard).getByRole("switch") as HTMLButtonElement).disabled).toBe(true);
     expect(within(sharedCard).getByText(/管理员尚未为共享空间开启定时快照/)).toBeTruthy();
+  });
+
+  it.each([
+    { outcome: "saved enable, earlier value", enabled: true, readFailed: false, saveFailed: false },
+    { outcome: "saved disable, earlier read error", enabled: false, readFailed: true, saveFailed: false },
+    { outcome: "refused disable, earlier valid value", enabled: false, readFailed: false, saveFailed: true },
+  ])(
+    "keeps the authoritative schedule and accepts the other reads: $outcome",
+    async ({ enabled, readFailed, saveFailed }) => {
+      const initial = schedule(personal, { enabled: !enabled });
+      const earlier = saveFailed ? { ...initial, time: "04:00" } : initial;
+      const later = schedule(personal, { enabled: !enabled, time: "07:00" });
+      const earlierSnapshot = { ...manual, id: "snapshot:earlier-list", name: "之前刷新返回的新快照条目" };
+      const laterSnapshot = { ...manual, id: "snapshot:later-list", name: "保存后刷新返回的快照条目" };
+      let phase: "initial" | "earlier" | "later" = "initial";
+      let release!: () => void;
+      const pending = new Promise<void>((resolve) => {
+        release = resolve;
+      });
+      const earlierScheduleReads: string[] = [];
+      const earlierSnapshotReads: string[] = [];
+      const writes: Array<[string, boolean]> = [];
+      serve({ schedules: [initial, schedule(shared)] });
+      server.use(
+        http.get("/api/v1/spaces/{spaceId}/snapshot-schedule", async ({ params, response }) => {
+          if (phase === "initial") return;
+          if (phase === "later") return response(200).json(later);
+          earlierScheduleReads.push(params.spaceId);
+          if (params.spaceId === shared.id) {
+            return response(200).json(schedule(shared, { enabled: true, time: "06:00" }));
+          }
+          if (readFailed) {
+            await pending;
+            return response.untyped(Response.json(apiError("request_failed"), { status: 503 }));
+          }
+          return response(200).json(earlier);
+        }),
+        http.get("/api/v1/spaces/{spaceId}/snapshots", async ({ params, response }) => {
+          if (phase === "initial") return;
+          if (phase === "later") return response(200).json({ items: [laterSnapshot] });
+          earlierSnapshotReads.push(params.spaceId);
+          // A quick schedule read may still wait for its paired snapshot list.
+          await pending;
+          return response(200).json({ items: [params.spaceId === personal.id ? earlierSnapshot : familyShot] });
+        }),
+        http.put("/api/v1/spaces/{spaceId}/snapshot-schedule", async ({ params, request, response }) => {
+          const settings = await request.json();
+          writes.push([params.spaceId, settings.enabled]);
+          if (saveFailed) return response.untyped(Response.json(apiError("request_failed"), { status: 503 }));
+          return response(200).json({ ...initial, ...settings, tiers: settings.tiers ?? initial.tiers });
+        }),
+      );
+      const user = userEvent.setup();
+      render(<BackupCenter userId={owner} isAdmin />);
+      try {
+        const initialSharedCard = await screen.findByRole("region", { name: "共享空间" });
+        expect(await within(initialSharedCard).findByText("未开启定时快照")).toBeVisible();
+        const nav = await screen.findByRole("navigation", { name: "备份中心导航" });
+        const navigate = (page: string) => user.click(within(nav).getByRole("button", { name: page }));
+        await navigate("快照");
+        const pickSpace = (name: string) => user.click(screen.getByRole("radio", { name }));
+        const refresh = () => user.click(screen.getByRole("button", { name: "刷新快照" }));
+        const list = () => screen.getByRole("listbox", { name: "快照列表" });
+        await within(list()).findByText(manual.name);
+
+        phase = "earlier";
+        await refresh();
+        await pickSpace("共享空间");
+        await refresh();
+        await waitFor(() => {
+          expect(earlierScheduleReads).toEqual([personal.id, shared.id]);
+          expect(earlierSnapshotReads).toEqual([personal.id, shared.id]);
+        });
+
+        await navigate("定时快照");
+        const card = await screen.findByRole("region", { name: "个人空间的定时快照" });
+        const toggle = within(card).getByRole("switch");
+        expect(toggle).toHaveAttribute("aria-checked", String(!enabled));
+        await user.click(toggle);
+        await user.click(within(card).getByRole("button", { name: "保存" }));
+        const successMessage = enabled ? "个人空间将每天 03:00拍摄快照" : "已关闭个人空间的定时快照";
+        await waitFor(() => expect(writes).toEqual([[personal.id, enabled]]));
+        if (saveFailed) {
+          await waitFor(() => expect(within(card).getByRole("button", { name: "保存" })).toBeEnabled());
+          expect(screen.queryByText(successMessage)).toBeNull();
+        } else {
+          expect(await screen.findByText(successMessage)).toBeVisible();
+        }
+
+        await navigate("快照");
+        await pickSpace("个人空间");
+        await act(async () => release());
+        expect(await within(list()).findByText(earlierSnapshot.name)).toBeVisible();
+        await navigate("概览");
+        const personalCard = await screen.findByRole("region", { name: "个人空间" });
+        const sharedCard = await screen.findByRole("region", { name: "共享空间" });
+        expect(await within(sharedCard).findByText("定时 · 每天 06:00")).toBeVisible();
+        expect(within(personalCard).queryByText(/无法读取定时快照设置/)).toBeNull();
+        expect(
+          within(personalCard).getByText(
+            saveFailed ? "定时 · 每天 04:00" : enabled ? "定时 · 每天 03:00" : "未开启定时快照",
+          ),
+        ).toBeVisible();
+
+        phase = "later";
+        await navigate("快照");
+        await refresh();
+        expect(await within(list()).findByText(laterSnapshot.name)).toBeVisible();
+        await navigate("定时快照");
+        expect(
+          within(await screen.findByRole("region", { name: "个人空间的定时快照" })).getByRole("switch"),
+        ).toHaveAttribute("aria-checked", String(!enabled));
+        expect(writes).toEqual([[personal.id, enabled]]);
+      } finally {
+        release();
+      }
+    },
+  );
+
+  it.each([
+    { name: "older healthy read", earlierFails: false, laterFails: false, earlierFirst: false },
+    { name: "older offline read", earlierFails: true, laterFails: false, earlierFirst: false },
+    { name: "newer unconfirmed schedule", earlierFails: false, laterFails: true, earlierFirst: false },
+    { name: "newer pending read", earlierFails: false, laterFails: false, earlierFirst: true },
+  ])("keeps the newest applied protection state: $name", async ({ earlierFails, laterFails, earlierFirst }) => {
+    const api = await import("./api");
+    const snapshots = vi.spyOn(api, "listSnapshots");
+    const schedules = vi.spyOn(api, "getSchedule");
+    let snapshotsRead = 0;
+    let schedulesRead = 0;
+    const release: (() => void)[] = [];
+    const pending = [0, 1].map(
+      (read) =>
+        new Promise<void>((resolve) => {
+          release[read] = resolve;
+        }),
+    );
+    const earlier = { ...manual, id: "snapshot:earlier", name: "较早刷新返回的快照" };
+    const later = { ...manual, id: "snapshot:later", name: "较新刷新返回的快照" };
+    serve();
+    server.use(
+      http.get("/api/v1/spaces/{spaceId}/snapshots", async ({ params, response }) => {
+        if (params.spaceId !== personal.id) return;
+        const read = snapshotsRead++ - 1;
+        if (read < 0) return;
+        await pending[read];
+        if (read === 0 && earlierFails)
+          return response.untyped(Response.json(apiError("volume_unavailable"), { status: 423 }));
+        return response(200).json({ items: [read === 0 ? earlier : later] });
+      }),
+      http.get("/api/v1/spaces/{spaceId}/snapshot-schedule", async ({ params, response }) => {
+        if (params.spaceId !== personal.id) return;
+        const read = schedulesRead++ - 1;
+        if (read < 0) return;
+        await pending[read];
+        if (read === 0 ? earlierFails : laterFails) {
+          return response.untyped(Response.json(apiError("request_failed"), { status: 503 }));
+        }
+        return response(200).json(schedule(personal, { enabled: true, time: read === 0 ? "04:00" : "06:00" }));
+      }),
+    );
+    const user = userEvent.setup();
+    render(<BackupCenter userId={owner} isAdmin />);
+    const nav = screen.getByRole("navigation", { name: "备份中心导航" });
+    const overviewCard = () => screen.getByRole("region", { name: "个人空间" });
+    const goTo = (page: string) => user.click(within(nav).getByRole("button", { name: page }));
+    const list = () => screen.getByRole("listbox", { name: "快照列表" });
+    const settle = (read: number) =>
+      act(async () => {
+        release[read]();
+        // Observe the real API calls, not just the release of MSW's bodies,
+        // so late reads cannot pass a negative assertion by still waiting.
+        const snapshotIndex = snapshots.mock.calls.findLastIndex(([id]) => id === personal.id) - (1 - read);
+        const scheduleIndex = schedules.mock.calls.findLastIndex(([id]) => id === personal.id) - (1 - read);
+        await Promise.allSettled([
+          snapshots.mock.results[snapshotIndex].value,
+          schedules.mock.results[scheduleIndex].value,
+        ]);
+      });
+
+    try {
+      await waitFor(() => expect(within(overviewCard()).getByText("定时 · 每天 03:00")).toBeVisible());
+      await goTo("快照");
+      const refresh = screen.getByRole("button", { name: "刷新快照" });
+      await user.click(refresh);
+      await waitFor(() => expect([snapshotsRead, schedulesRead]).toEqual([2, 2]));
+      await user.click(refresh);
+      await waitFor(() => expect([snapshotsRead, schedulesRead]).toEqual([3, 3]));
+
+      if (earlierFirst) {
+        await settle(0);
+        expect(await within(list()).findByText(earlier.name)).toBeVisible();
+      }
+      await settle(1);
+      expect(await within(list()).findByText(later.name)).toBeVisible();
+      if (!earlierFirst) await settle(0);
+      expect(within(list()).getByText(later.name)).toBeVisible();
+      expect(within(list()).queryByText(earlier.name)).toBeNull();
+
+      await goTo("概览");
+      if (laterFails) {
+        expect(within(overviewCard()).getByText(/无法读取定时快照设置/)).toBeVisible();
+      } else {
+        expect(within(overviewCard()).getByText("定时 · 每天 06:00")).toBeVisible();
+        expect(within(overviewCard()).queryByText(/无法读取定时快照设置|数据卷离线/)).toBeNull();
+      }
+    } finally {
+      release.forEach((end) => end());
+      snapshots.mockRestore();
+      schedules.mockRestore();
+    }
   });
 
   it("reaches far back with tiered retention, keeping fewer snapshots the older they are", async () => {
@@ -525,6 +1181,86 @@ describe("BackupCenter", () => {
     expect(await screen.findByText("照片.jpg")).toBeTruthy();
   });
 
+  it("does not restore until the destination listing confirms the name", async () => {
+    serve();
+    let release!: () => void;
+    const pending = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    let reads = 0;
+    let writes = 0;
+    server.use(
+      http.get("/api/v1/spaces/{spaceId}/entries", async ({ query, response }) => {
+        if (query.get("parentId") !== liveDocs.id) return;
+        if (++reads === 1) {
+          await pending;
+          return response(423).json(apiError("volume_unavailable"));
+        }
+        return response(200).json({
+          items: [{ ...liveDocs, id: "file:clash", parentId: liveDocs.id, name: "计划.DOCX", kind: "file" }],
+        });
+      }),
+      http.post("/api/v1/snapshots/{snapshotId}/entries/{entryId}/restore", ({ response }) => {
+        writes++;
+        return response(409).json(apiError("name_conflict"));
+      }),
+    );
+    const user = userEvent.setup();
+    render(<BackupCenter userId={owner} isAdmin />);
+    await user.click(
+      within(await screen.findByRole("navigation", { name: "备份中心导航" })).getByRole("button", { name: "快照" }),
+    );
+    const browser = await screen.findByRole("region", { name: `快照 ${nightly.name}` });
+    await user.click(await within(browser).findByRole("button", { name: "文档" }));
+    await user.click(await within(browser).findByRole("button", { name: "恢复 计划.docx" }));
+    const dialog = within(await screen.findByRole("dialog", { name: "恢复文件" }));
+    const submit = dialog.getByRole("button", { name: "恢复" });
+    try {
+      await waitFor(() => expect(reads).toBe(1));
+      expect(submit).toBeDisabled();
+    } finally {
+      release();
+    }
+    expect(await dialog.findByRole("alert")).toHaveTextContent("无法读取恢复位置");
+    expect(submit).toBeDisabled();
+    await user.click(dialog.getByRole("textbox", { name: "恢复后的名称" }));
+    await user.keyboard("{Enter}");
+    expect(writes).toBe(0);
+    await user.click(dialog.getByRole("button", { name: "重试读取" }));
+    expect(await dialog.findByText(/原位置已有/)).toBeVisible();
+    expect(submit).toBeEnabled();
+    expect(reads).toBe(2);
+    expect(writes).toBe(0);
+  });
+
+  it("does not skip comparison after an empty snapshot list fails to refresh", async () => {
+    serve({ snapshots: [] });
+    let fail = false;
+    server.use(
+      http.get("/api/v1/spaces/{spaceId}/snapshots", ({ params, response }) => {
+        if (fail && params.spaceId === personal.id)
+          return response.untyped(Response.json(apiError("volume_unavailable"), { status: 423 }));
+      }),
+      http.get("/api/v1/spaces/{spaceId}/removed-entries", ({ params, response }) =>
+        params.spaceId === personal.id
+          ? response(423).json(apiError("volume_unavailable"))
+          : response(200).json({ items: [], truncated: false }),
+      ),
+    );
+    const user = userEvent.setup();
+    render(<BackupCenter userId={owner} isAdmin />);
+    const nav = within(await screen.findByRole("navigation", { name: "备份中心导航" }));
+    await user.click(nav.getByRole("button", { name: "找回文件" }));
+    expect(await screen.findByText("所有空间还没有快照")).toBeVisible();
+    fail = true;
+    await user.click(nav.getByRole("button", { name: "快照" }));
+    await user.click(screen.getByRole("button", { name: "刷新快照" }));
+    expect(await screen.findByText(/恢复后才能浏览快照/)).toBeVisible();
+    await user.click(nav.getByRole("button", { name: "找回文件" }));
+    expect(await screen.findByRole("button", { name: "重试比对" })).toBeVisible();
+    expect(screen.queryByText("所有空间还没有快照")).toBeNull();
+  });
+
   it("suggests a new name before restoring when the original folder already has one", async () => {
     const restored = restores(({ body }) => ({
       id: "file:copy",
@@ -584,6 +1320,77 @@ describe("BackupCenter", () => {
       spaceKind: "private",
       folders: [{ id: liveDocs.id, name: "文档" }],
     });
+  });
+
+  it("does not report a complete search when one space is unavailable and the other has no match", async () => {
+    let sharedOffline = true;
+    let personalOffline = false;
+    const searched: string[] = [];
+    serve();
+    server.use(
+      http.get("/api/v1/spaces/{spaceId}/snapshot-search", ({ params, response }) => {
+        searched.push(params.spaceId);
+        return (params.spaceId === shared.id && sharedOffline) || (params.spaceId === personal.id && personalOffline)
+          ? HttpResponse.error()
+          : response(200).json({ items: [], truncated: false });
+      }),
+    );
+    const user = userEvent.setup();
+    render(<BackupCenter userId={owner} isAdmin />);
+    await user.click(await screen.findByRole("button", { name: "找回文件" }));
+    await user.type(screen.getByRole("textbox", { name: "在快照中查找" }), "合同");
+    expect(await screen.findByText(/共享空间暂时无法查找/)).toBeTruthy();
+    expect(screen.queryByText("没有找到“合同”")).toBeNull();
+    expect(screen.getByText("在已查找的空间中没有找到“合同”")).toBeTruthy();
+
+    personalOffline = true;
+    await user.click(screen.getByRole("button", { name: "重试查找" }));
+    expect(await screen.findByRole("alert")).toHaveTextContent("网络连接中断，请检查网络后重试");
+    expect(screen.queryByText("没有找到“合同”")).toBeNull();
+    personalOffline = false;
+    sharedOffline = false;
+    await user.click(screen.getByRole("button", { name: "重试查找" }));
+    expect(await screen.findByText("没有找到“合同”")).toBeTruthy();
+    expect(screen.queryByText(/共享空间暂时无法查找/)).toBeNull();
+    expect(searched.sort()).toEqual([personal.id, personal.id, personal.id, shared.id, shared.id, shared.id]);
+  });
+
+  it("does not say all files are present when only the newest snapshots were compared", async () => {
+    serve();
+    server.use(
+      http.get("/api/v1/spaces/{spaceId}/removed-entries", ({ params, response }) =>
+        response(200).json({ items: [], truncated: params.spaceId === personal.id }),
+      ),
+    );
+    const user = userEvent.setup();
+    render(<BackupCenter userId={owner} isAdmin />);
+    await user.click(await screen.findByRole("button", { name: "找回文件" }));
+    expect(await screen.findByText("已比对的快照中没有最近删除或移走的项目")).toBeTruthy();
+    expect(screen.getByText(/只比对了较新的快照/)).toBeTruthy();
+    expect(screen.queryByText("快照里的文件都还在")).toBeNull();
+    expect(screen.queryByRole("button", { name: "重试比对" })).toBeNull();
+  });
+
+  it("does not say all files are present when a space could not be compared", async () => {
+    let sharedOffline = true;
+    serve();
+    server.use(
+      http.get("/api/v1/spaces/{spaceId}/removed-entries", ({ params, response }) =>
+        params.spaceId === shared.id && sharedOffline
+          ? response(423).json(apiError("volume_unavailable"))
+          : response(200).json({ items: [], truncated: false }),
+      ),
+    );
+    const user = userEvent.setup();
+    render(<BackupCenter userId={owner} isAdmin />);
+    await user.click(await screen.findByRole("button", { name: "找回文件" }));
+    expect(await screen.findByText(/共享空间暂时无法比对/)).toBeTruthy();
+    expect(screen.queryByText("快照里的文件都还在")).toBeNull();
+    expect(screen.getByText("已比对的空间没有最近删除或移走的项目")).toBeTruthy();
+
+    sharedOffline = false;
+    await user.click(screen.getByRole("button", { name: "重试比对" }));
+    expect(await screen.findByText("快照里的文件都还在")).toBeTruthy();
   });
 
   it("finds every version of a file and says when it is gone from the space", async () => {
@@ -655,5 +1462,8 @@ describe("BackupCenter", () => {
     const sharedCard = (await screen.findByText("共享空间 / 共享资料")).closest("li")!;
     expect(within(sharedCard).getByText("当前版本")).toBeTruthy();
     expect(within(sharedCard).queryByRole("button", { name: "恢复" })).toBeNull();
+    await user.click(screen.getByRole("radio", { name: "个人空间" }));
+    expect(screen.queryByText("共享空间 / 共享资料")).toBeNull();
+    expect(await screen.findByText("个人空间 / 文档")).toBeTruthy();
   });
 });

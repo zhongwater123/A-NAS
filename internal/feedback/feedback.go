@@ -195,6 +195,13 @@ CREATE INDEX IF NOT EXISTS comment_images_comment ON comment_images(comment_id, 
 	return err
 }
 
+// PendingCount counts the items the desktop's feedback badge represents.
+func (s *Store) PendingCount(ctx context.Context) (int, error) {
+	var pending int
+	err := s.db.QueryRowContext(ctx, "SELECT COUNT(*) FROM items WHERE resolved_at = ''").Scan(&pending)
+	return pending, err
+}
+
 // List returns every item, newest first, with its comments and without image
 // content.
 func (s *Store) List(ctx context.Context) ([]Item, error) {
