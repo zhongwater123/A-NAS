@@ -54,6 +54,9 @@ var (
 	ErrVolumeUnavailable = errors.New("data volume is unavailable")
 	ErrInsufficientSpace = errors.New("data volume reserve would be exhausted")
 	ErrInvalidSelection  = errors.New("download selection is invalid")
+	// ErrUnauthenticated reports that the File Broker does not know the
+	// session a request came with: it ended. Such an error is ErrForbidden too.
+	ErrUnauthenticated = errors.New("the session has ended")
 	// ErrNameTooLong reports a name over the 255 bytes Linux allows for one
 	// path component: 85 Chinese characters fill it.
 	ErrNameTooLong = fmt.Errorf("%w: longer than %d bytes", ErrInvalidName, MaxNameBytes)

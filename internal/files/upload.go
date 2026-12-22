@@ -9,6 +9,7 @@ import (
 	"os"
 	"path"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"syscall"
@@ -45,6 +46,12 @@ var (
 	ErrUploadOffset = errors.New("upload part does not continue the upload")
 	// ErrUploadIncomplete reports a commit before every byte arrived.
 	ErrUploadIncomplete = errors.New("upload is incomplete")
+	// ErrUploadUnlisted reports a commit that saved the file but could not
+	// add it to the catalog; the next listing of its folder does.
+	ErrUploadUnlisted = errors.New("the file was saved but is not in the catalog yet")
+	// ErrUploadUnsettled reports a commit that gave the file its name but
+	// could not write the name to the disk, so a power cut may take it back.
+	ErrUploadUnsettled = errors.New("the file was saved but its name may not outlast a power cut")
 )
 
 const (
@@ -87,9 +94,18 @@ type PendingUpload struct {
 	Size     int64
 	Conflict ConflictPolicy
 
-	file *os.File
-	// modTime, when set, is the modification time the file is saved with.
+	file    *os.File
 	modTime time.Time
+	// synced is set once every byte is on the disk. lost is set when that
+	// failed: the kernel may have dropped the bytes it could not write, and
+	// a later sync would not say so.
+	synced, lost bool
+	// inode is the temporary's, and renaming the path a rename was asked to
+	// give it whose answer was a failure: a File Broker that went away may
+	// have renamed the file all the same. renamed is set once it has its name.
+	inode    uint64
+	renaming string
+	renamed  bool
 	// temporary is the temporary's name in the parent folder; path is where
 	// it was when the upload began, which a moved folder makes stale.
 	temporary string
@@ -97,7 +113,9 @@ type PendingUpload struct {
 	written   atomic.Int64
 	// replaces is the file a ConflictReplace upload found under its name when
 	// it began, the only one it may move to the trash; nil when there was none.
+	// replaced is set once it is there.
 	replaces *replacedFile
+	replaced bool
 }
 
 // replacedFile identifies a file as it was when an upload set out to replace
@@ -247,7 +265,8 @@ func (s *Service) WriteUpload(ctx context.Context, upload *PendingUpload, offset
 
 // CommitUpload saves a complete upload under its name, applying its conflict
 // policy. The temporary sits in the target folder, so a folder moved while
-// the bytes arrived takes the upload along.
+// the bytes arrived takes the upload along. After a failure that
+// upload.Retryable, the upload is still whole and can be committed again.
 func (s *Service) CommitUpload(ctx context.Context, actor accounts.User, upload *PendingUpload) (CommittedUpload, error) {
 	if upload.written.Load() != upload.Size {
 		return CommittedUpload{}, ErrUploadIncomplete
@@ -256,69 +275,139 @@ func (s *Service) CommitUpload(ctx context.Context, actor accounts.User, upload 
 	if err != nil {
 		return CommittedUpload{}, err
 	}
-	if upload.file != nil {
+	if upload.file == nil || upload.lost || upload.renamed {
+		return CommittedUpload{}, ErrUploadIncomplete
+	}
+	if !upload.synced {
 		// Sync before the rename so that a crash cannot show a file with
 		// missing data under its real name.
-		if err := upload.file.Sync(); err != nil {
+		if err := s.syncFile(upload.file); err != nil {
+			upload.lost = true
 			return CommittedUpload{}, uploadWriteError(err)
 		}
-		if err := upload.file.Close(); err != nil {
-			return CommittedUpload{}, uploadWriteError(err)
-		}
-		upload.file = nil
+		upload.synced = true
 	}
-	parentPath, err := s.uploadParent(ctx, space, root, upload)
+	target, err := s.renamedBefore(ctx, upload)
 	if err != nil {
 		return CommittedUpload{}, err
 	}
-	if isAgentPolicyDirectory(root, space.ID, filepath.Join(parentPath, upload.Name)) {
-		return CommittedUpload{}, ErrForbidden
+	parentPath, created := filepath.Dir(target), target == ""
+	if created {
+		if parentPath, err = s.uploadParent(ctx, space, root, upload); err != nil {
+			return CommittedUpload{}, err
+		}
+		if isAgentPolicyDirectory(root, space.ID, filepath.Join(parentPath, upload.Name)) {
+			return CommittedUpload{}, ErrForbidden
+		}
 	}
 	done, err := s.change(ctx, space.ID)
 	if err != nil {
 		return CommittedUpload{}, err
 	}
 	defer done()
+	if created {
+		if target, err = s.placeUpload(ctx, actor, space.ID, root, parentPath, upload); err != nil {
+			return CommittedUpload{}, err
+		}
+	}
+	upload.renamed = true
+	s.holdTemporary(upload.temporary, false)
+	// A rename reaches the disk later than the file it renames. A power cut
+	// before then brings the temporary name back, and reconciliation removes
+	// the file as a leftover, so sync it once more under its name
+	// (docs/investigations/2026-12-23-finished-upload-lost-on-power-cut.md).
+	syncErr := s.syncFile(upload.file)
+	_ = upload.file.Close()
+	upload.file = nil
+	saved := CommittedUpload{
+		Entry:    Entry{SpaceID: space.ID, ParentID: upload.ParentID, Name: filepath.Base(target), Kind: EntryKindFile, SizeBytes: upload.Size},
+		Replaced: upload.replaced,
+	}
+	// A listing may have cataloged a file that an earlier attempt renamed.
+	entry, err := s.registerPath(ctx, space.ID, upload.ParentID, root, target, created)
+	if err == nil {
+		saved.Entry = entry
+		detail := entry.Name
+		if saved.Replaced {
+			detail += " (replaced)"
+		}
+		_ = s.audit(ctx, actor.ID, "file.uploaded", space.ID, entry.ID, detail)
+	}
+	if syncErr != nil {
+		return saved, fmt.Errorf("%w: %w", ErrUploadUnsettled, syncErr)
+	}
+	if err != nil {
+		return saved, fmt.Errorf("%w: %w", ErrUploadUnlisted, err)
+	}
+	return saved, nil
+}
+
+// placeUpload gives the upload its name in the folder at parentPath and
+// returns where it is. The caller's change must be in flight.
+func (s *Service) placeUpload(ctx context.Context, actor accounts.User, spaceID, root, parentPath string, upload *PendingUpload) (string, error) {
 	temporary := filepath.Join(parentPath, upload.temporary)
 	s.keepModTime(ctx, temporary, upload.modTime)
-	replaced := false
-	if upload.replaces != nil {
-		if replaced, err = s.trashForReplacement(ctx, actor, space.ID, root, upload.ParentID, filepath.Join(parentPath, upload.replaces.name), upload.replaces); err != nil {
-			return CommittedUpload{}, err
+	if upload.replaces != nil && !upload.replaced {
+		var err error
+		if upload.replaced, err = s.trashForReplacement(ctx, actor, spaceID, root, upload.ParentID, filepath.Join(parentPath, upload.replaces.name), upload.replaces); err != nil {
+			return "", err
 		}
 	}
 	// Renames never replace, so a name taken in the meantime keeps both.
-	var target string
-	for number := 0; ; number++ {
-		if number > maxNumberedCopies {
-			return CommittedUpload{}, ErrConflict
-		}
+	for number := range maxNumberedCopies + 1 {
 		name := numberedName(upload.Name, number)
-		if _, taken, err := s.caseTwin(ctx, space.ID, upload.ParentID, name, ""); err != nil {
-			return CommittedUpload{}, err
+		if _, taken, err := s.caseTwin(ctx, spaceID, upload.ParentID, name, ""); err != nil {
+			return "", err
 		} else if taken {
 			continue
 		}
-		target = filepath.Join(parentPath, name)
-		err = s.fs.Rename(ctx, temporary, target)
+		target := filepath.Join(parentPath, name)
+		upload.renaming = target
+		err := s.fs.Rename(ctx, temporary, target)
 		if err == nil {
-			break
+			return target, nil
 		}
 		if !errors.Is(err, fs.ErrExist) {
-			return CommittedUpload{}, err
+			return "", err
 		}
+		upload.renaming = ""
 	}
-	s.holdTemporary(upload.temporary, false)
-	entry, err := s.registerCreated(ctx, space.ID, upload.ParentID, root, target)
-	if err != nil {
-		return CommittedUpload{}, err
+	return "", ErrConflict
+}
+
+// renamedBefore returns where an earlier commit renamed the upload although
+// its answer was a failure, and "" when it did not.
+func (s *Service) renamedBefore(ctx context.Context, upload *PendingUpload) (string, error) {
+	if upload.renaming == "" {
+		return "", nil
 	}
-	detail := entry.Name
-	if replaced {
-		detail += " (replaced)"
+	info, err := s.fs.Lstat(ctx, upload.renaming)
+	switch {
+	case err == nil && info.Kind == KindFile && info.Inode == upload.inode:
+		return upload.renaming, nil
+	case err == nil || errors.Is(err, fs.ErrNotExist):
+		return "", nil
 	}
-	_ = s.audit(ctx, actor.ID, "file.uploaded", space.ID, entry.ID, detail)
-	return CommittedUpload{Entry: entry, Replaced: replaced}, nil
+	return "", err
+}
+
+// lastingCommitErrors are what another attempt to commit an upload would
+// meet again: they come from the request, the folder or its permissions.
+var lastingCommitErrors = []error{
+	ErrForbidden, fs.ErrPermission, ErrNotFound, ErrConflict, ErrInvalidName, ErrNameTooLong, ErrNameNotPortable,
+	ErrUnsupportedType, ErrInvalidUpload, ErrUploadIncomplete,
+}
+
+// Retryable reports whether committing u again may succeed after it failed
+// with err: every byte is still there, and what failed can pass, such as an
+// offline volume, a full one, a File Broker that did not answer, or a
+// session that ended.
+func (u *PendingUpload) Retryable(err error) bool {
+	if u.file == nil || u.lost || u.renamed {
+		return false
+	}
+	return errors.Is(err, filesystem.ErrUnauthenticated) ||
+		!slices.ContainsFunc(lastingCommitErrors, func(target error) bool { return errors.Is(err, target) })
 }
 
 // AbortUpload discards an upload. Its space is released at once; the
@@ -326,7 +415,11 @@ func (s *Service) CommitUpload(ctx context.Context, actor accounts.User, upload 
 // example because no session is left, reconciliation removes it later.
 func (s *Service) AbortUpload(ctx context.Context, actor accounts.User, upload *PendingUpload) error {
 	if upload.file != nil {
-		_ = upload.file.Truncate(0)
+		// A rename that failed may have taken effect: the file is then no
+		// temporary any more, and its bytes are the user's.
+		if upload.renaming == "" {
+			_ = upload.file.Truncate(0)
+		}
 		_ = upload.file.Close()
 		upload.file = nil
 	}
@@ -343,12 +436,14 @@ func (s *Service) AbortUpload(ctx context.Context, actor accounts.User, upload *
 	return nil
 }
 
-// uploadParent finds the upload's folder, reconciling once when the folder
-// was moved outside A-NAS (for example over SMB) and the catalog is behind.
+// uploadParent finds the upload's folder with its temporary, reconciling once
+// when the folder was moved outside A-NAS (for example over SMB) and the
+// catalog is behind.
 func (s *Service) uploadParent(ctx context.Context, space accounts.Space, root string, upload *PendingUpload) (string, error) {
 	parentPath, err := s.parentPath(ctx, root, space.ID, upload.ParentID)
 	if err == nil {
-		if _, statErr := s.fs.Lstat(ctx, filepath.Join(parentPath, upload.temporary)); statErr == nil {
+		if info, statErr := s.fs.Lstat(ctx, filepath.Join(parentPath, upload.temporary)); statErr == nil {
+			upload.inode = info.Inode
 			return parentPath, nil
 		}
 	}
@@ -359,12 +454,14 @@ func (s *Service) uploadParent(ctx context.Context, space accounts.Space, root s
 	if err != nil {
 		return "", err
 	}
-	if _, err := s.fs.Lstat(ctx, filepath.Join(parentPath, upload.temporary)); err != nil {
-		if errors.Is(err, fs.ErrNotExist) {
-			return "", ErrNotFound
-		}
+	info, err := s.fs.Lstat(ctx, filepath.Join(parentPath, upload.temporary))
+	if errors.Is(err, fs.ErrNotExist) {
+		return "", ErrNotFound
+	}
+	if err != nil {
 		return "", err
 	}
+	upload.inode = info.Inode
 	return parentPath, nil
 }
 

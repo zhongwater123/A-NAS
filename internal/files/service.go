@@ -114,6 +114,8 @@ type Service struct {
 	reportedUnfound    int
 	ordersMu           sync.Mutex
 	orders             map[string]*spaceOrder
+	// syncFile writes a file to the disk; tests watch when it happens.
+	syncFile func(*os.File) error
 }
 
 // queryer is the catalog or a transaction on it.
@@ -162,7 +164,7 @@ func newService(store *Store, volumeRoot string, policy Policy, fsys FileSystem,
 		spaceRoots: make(map[string]string), trashRetention: options.TrashRetention, fs: fsys, snapshots: options.SnapshotBackend,
 		location: options.Location, scheduledSpaces: make(map[string]accounts.Space),
 		temporaries: make(map[string]struct{}), takingSnapshots: make(map[string]struct{}),
-		orders: make(map[string]*spaceOrder),
+		orders: make(map[string]*spaceOrder), syncFile: (*os.File).Sync,
 	}
 	if service.location == nil {
 		service.location = time.Local
@@ -1451,6 +1453,12 @@ FROM entries WHERE id = ? AND space_id = ? AND trashed = 0`, entryID, spaceID).S
 // registerCreated catalogs a file or folder that A-NAS has just created at
 // path (see newInode).
 func (s *Service) registerCreated(ctx context.Context, spaceID, parentID, root, path string) (Entry, error) {
+	return s.registerPath(ctx, spaceID, parentID, root, path, true)
+}
+
+// registerPath catalogs the file or folder at path; created says that its
+// inode is new (see newInode).
+func (s *Service) registerPath(ctx context.Context, spaceID, parentID, root, path string, created bool) (Entry, error) {
 	info, err := s.fs.Lstat(ctx, path)
 	if err != nil {
 		return Entry{}, err
@@ -1459,8 +1467,10 @@ func (s *Service) registerCreated(ctx context.Context, spaceID, parentID, root, 
 	if err != nil || relativePath == "." || strings.HasPrefix(relativePath, "..") {
 		return Entry{}, ErrNotFound
 	}
-	if err := newInode(ctx, s.store.db, spaceID, info.Inode); err != nil {
-		return Entry{}, err
+	if created {
+		if err := newInode(ctx, s.store.db, spaceID, info.Inode); err != nil {
+			return Entry{}, err
+		}
 	}
 	return s.registerInfo(ctx, s.store.db, root, spaceID, parentID, filepath.ToSlash(relativePath), info)
 }

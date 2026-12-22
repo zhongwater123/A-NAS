@@ -126,7 +126,7 @@
 
 - 所有接口要求有效会话，写操作要求 CSRF 令牌；每名账号只能看到和操作自己的传输，别人的传输一律按不存在处理。上传以登录者本人的 Linux 身份写入（[ADR 0008](../adr/0008-use-unified-linux-identities-and-filesystem-acls.md)），能否写入某个文件夹仍由内核 ACL 决定。
 - 上传使用 tus 1.0 协议（[ADR 0019](../adr/0019-resume-uploads-over-tus-with-broker-held-files.md)）。上传开始时检查权限、文件名、文件夹和整个文件能否放进数据卷的保留空间之外，每个分片写入前再检查一次。文件名与文件夹名按[名称规则](basic-storage-and-sharing.md#名称规则)检查（不超过 255 字节、Windows 与 macOS 能用、不与只差大小写的名称并存）；文件夹上传最多 32 层。
-- 上传先写入目标文件夹中的隐藏临时文件，全部收到并同步到磁盘后才以真实名称出现，所以列表、SMB 和其他应用永远看不到写了一半的文件。上传期间文件夹被移动时上传跟着移动；文件夹被删除时上传失败，并说明目标文件夹已不存在，同一位置排队的文件一并失败。
+- 上传先写入目标文件夹中的隐藏临时文件，全部收到并同步到磁盘后才以真实名称出现，所以列表、SMB 和其他应用永远看不到写了一半的文件。改名后再同步一次才报告完成，所以报告完成的文件断电后仍在（[调查](../investigations/2026-12-23-finished-upload-lost-on-power-cut.md)）；这次同步失败时提示核对目标文件夹。上传期间文件夹被移动时上传跟着移动；文件夹被删除时上传失败，并说明目标文件夹已不存在，同一位置排队的文件一并失败。
 - 一名账号同时最多保持 64 个未完成的上传；更多时新上传等待片刻再试。60 秒没有收到数据的连接被 NAS 关闭，30 秒没有数据的上传在其他浏览器中显示为“已中断”。
 - 取消上传立即释放已占用的空间并删除临时文件；会话已失效而无法删除时，临时文件留给目录整理删除。
 - 下载的进度按 NAS 发送的字节计算，略早于浏览器写完文件。同一个下载同时只能有一个连接；单个文件的续传请求被视为同一个下载。
@@ -150,5 +150,5 @@
 - ADR：[0019：上传经 tus 分片到达，写入文件代理以用户身份创建的临时文件](../adr/0019-resume-uploads-over-tus-with-broker-held-files.md)、[0008：统一身份与文件 ACL](../adr/0008-use-unified-linux-identities-and-filesystem-acls.md)
 - 代码：[上传会话](../../internal/files/upload.go)、[下载清单](../../internal/files/download.go)、[传输服务](../../internal/transfers/transfers.go)、[tus 数据存储](../../internal/transfersapi/uploads.go)、[传输 API](../../internal/transfersapi/handler.go)、[接口契约](../../api/openapi.yaml)、[传输队列](../../web/src/transfers/store.ts)、[记录的移除、清除与取消](../../web/src/transfers/records.ts)、[传输中心窗口](../../web/src/transfers/TransferCenter.tsx)、[桌面提示](../../web/src/transfers/TransferNotices.tsx)
 - 续传与下载测试：[选择文件时的任务变化](../../web/src/transfers/TransferCenter.reattach.test.tsx)、[单文件续传](../../internal/transfers/download_if_range_test.go)、[打包一致性](../../internal/transfers/download_archive_consistency_test.go)、[重新打包](../../internal/transfers/download_archive_retry_test.go)。
-- 保存测试：[修改时间](../../internal/transfers/upload_save_test.go)。
+- 保存测试：[修改时间](../../internal/transfers/upload_save_test.go)、[同步与改名](../../internal/files/upload_durability_test.go)。
 - 回执与轮询测试：[终态持久化](../../internal/transfers/upload_terminal_test.go)、[读取失败](../../internal/transfers/upload_receipt_http_test.go)、[列表查询](../../internal/transfers/store_list_test.go)、[取消与清除历史](../../web/src/transfers/TransferCenter.cancel.test.tsx)、[浏览器客户端重试](../../web/src/transfers/replay.test.ts)。其余测试见“验收证据”。

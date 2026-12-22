@@ -78,7 +78,7 @@ const domains = {
     upload_lost: "NAS 上的上传进度已丢失",
     upload_cancellation_unknown: "找不到取消记录，文件可能已保存，请检查目标文件夹",
     upload_history_missing: "找不到上传记录，文件可能已经保存，请检查目标文件夹",
-    upload_result_unknown: "NAS 在保存时重启，重试前请检查目标文件夹",
+    upload_result_unknown: "NAS 没有确认保存结果，重试前请检查目标文件夹",
     upload_receipt_failed: "NAS 报告上传失败，重试前请检查目标文件夹",
     upload_creation_unconfirmed: "文件可能已经保存，请检查目标文件夹；确认没有文件后再手动上传",
     service_restarted: "NAS 服务重启，上传需要重新开始",
