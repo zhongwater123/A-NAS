@@ -508,6 +508,31 @@ describe("Settings → 隐形斗篷", () => {
     expect(await screen.findByRole("dialog", { name: "Ben Sample 的往来邮件" })).toBeInTheDocument();
   });
 
+  it("makes no new child's profile in the first trial, and says why", async () => {
+    const childNote = "这次试用先不新建孩子的档案：档案还没有生日。已经建好的孩子档案照旧能看、能改。";
+    serve({ ...ben, profiles: [], childNote }, kept);
+    const user = userEvent.setup();
+    render(<CloakSection />);
+
+    const profiles = await screen.findByRole("region", { name: "档案" });
+    expect(within(profiles).getByText(childNote)).toBeInTheDocument();
+    expect(within(profiles).queryByRole("button", { name: "添加" })).not.toBeInTheDocument();
+    await user.click(within(profiles).getByRole("button", { name: "填写" }));
+    const dialog = await screen.findByRole("dialog", { name: "填写我的档案" });
+    expect(within(dialog).queryByRole("radio", { name: "我代管的孩子（未成年）" })).not.toBeInTheDocument();
+  });
+
+  it("lets a guardian add a child's profile when the device allows it", async () => {
+    serve({ ...ben, profiles: [] }, kept);
+    const user = userEvent.setup();
+    render(<CloakSection />);
+
+    const profiles = await screen.findByRole("region", { name: "档案" });
+    await user.click(within(profiles).getByRole("button", { name: "添加" }));
+    const dialog = await screen.findByRole("dialog", { name: "添加孩子的档案" });
+    expect(within(dialog).getByRole("radio", { name: "我代管的孩子（未成年）" })).toBeChecked();
+  });
+
   it("keeps a profile filled in here, with the consent the member read and ticked", async () => {
     const sent = serve({ ...ben, profiles: [] }, kept);
     const user = userEvent.setup();

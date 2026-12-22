@@ -14036,6 +14036,9 @@ components:
           description: The address letters go from; absent before the member sets one.
         note:
           type: string
+        childNote:
+          type: string
+          description: Why no new profile of a minor can be made now; absent when one can. Profiles of minors made before stay.
         profiles:
           type: array
           items:

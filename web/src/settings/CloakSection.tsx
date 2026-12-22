@@ -181,11 +181,15 @@ export function CloakSection() {
               </button>
             </Row>
           )}
-          <Row label="你代管的未成年孩子" detail="孩子的档案由父母或监护人填，信以监护人的名义寄。">
-            <button type="button" className={styles.setBtn} onClick={() => setProfileTarget({ who: "child" })}>
-              添加
-            </button>
-          </Row>
+          {status.childNote ? (
+            <Row label="孩子的档案暂不新建" detail={status.childNote} />
+          ) : (
+            <Row label="你代管的未成年孩子" detail="孩子的档案由父母或监护人填，信以监护人的名义寄。">
+              <button type="button" className={styles.setBtn} onClick={() => setProfileTarget({ who: "child" })}>
+                添加
+              </button>
+            </Row>
+          )}
         </Group>
       )}
       {status && <p className={styles.setDisclosure}>{status.note}</p>}
@@ -205,6 +209,7 @@ export function CloakSection() {
       {profileTarget && (
         <ProfileDialog
           target={profileTarget}
+          minors={!status?.childNote}
           onClose={() => setProfileTarget(undefined)}
           onSaved={(name) => {
             setProfileTarget(undefined);

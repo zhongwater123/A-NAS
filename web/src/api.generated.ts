@@ -7234,6 +7234,8 @@ export interface components {
             /** @description The address letters go from; absent before the member sets one. */
             mailbox?: string;
             note: string;
+            /** @description Why no new profile of a minor can be made now; absent when one can. Profiles of minors made before stay. */
+            childNote?: string;
             profiles: components["schemas"]["CloakProfile"][];
             todo: components["schemas"]["CloakTodo"][];
         };

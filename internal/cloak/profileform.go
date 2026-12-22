@@ -4,6 +4,11 @@ import (
 	"strings"
 )
 
+// NoChildProfiles is why no new profile of a minor is made in the first
+// trial: a profile has no birthday, so a child who turns 18 would stay
+// with the parent, and a Californian child's profile leads nowhere yet.
+const NoChildProfiles = "这次试用先不新建孩子的档案：档案还没有生日，孩子满 18 岁以后仍归家长管；加州的孩子建了档也还走不了 DROP。已经建好的孩子档案照旧能看、能改，账本都留着。"
+
 // ProfileForm is a profile as the member fills it in on the settings page
 // (docs/architecture/cloak.md#档案在设置页填). It never passes through the
 // assistant: what is said to VNAS goes to its cloud model.
@@ -41,6 +46,9 @@ func (s *Service) buildProfile(account string, form ProfileForm) (p, existing *P
 	}
 	if existing != nil {
 		child = existing.Minor
+	}
+	if existing == nil && child && !s.childProfiles {
+		return nil, nil, invalid("%s", NoChildProfiles)
 	}
 	if existing == nil && !child {
 		// A member has one profile of their own.

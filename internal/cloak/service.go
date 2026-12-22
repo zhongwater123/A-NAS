@@ -116,6 +116,10 @@ type BrokerSource struct {
 type Options struct {
 	// Dir holds everything the cloak keeps; it is created 0700.
 	Dir string
+	// ChildProfiles lets a guardian make a new profile for a minor. The
+	// first trial leaves it off (NoChildProfiles says why); profiles made
+	// before stay as they are.
+	ChildProfiles bool
 	// Now is the clock; time.Now when nil.
 	Now func() time.Time
 	// Transport reaches members' mail servers.
@@ -147,6 +151,7 @@ type Service struct {
 	logger       *slog.Logger
 	// replyLimit and evidenceQuota bound what replies take of the disk.
 	replyLimit, evidenceQuota int64
+	childProfiles             bool
 
 	// mu guards the files under dir.
 	mu sync.Mutex
@@ -190,7 +195,8 @@ func New(options Options) (*Service, error) {
 	}
 	s := &Service{dir: options.Dir, now: options.Now, packs: packs, brokers: list.Brokers, brokerSource: list.Source,
 		transport: options.Transport, sendGap: options.SendGap, dailyLimit: options.DailyLimit, logger: options.Logger,
-		actions: map[string]*action{}, sent: map[string][]time.Time{}, replyLimit: options.ReplyLimit, evidenceQuota: options.EvidenceQuota}
+		actions: map[string]*action{}, sent: map[string][]time.Time{}, replyLimit: options.ReplyLimit, evidenceQuota: options.EvidenceQuota,
+		childProfiles: options.ChildProfiles}
 	if s.now == nil {
 		s.now = time.Now
 	}
@@ -463,6 +469,9 @@ type Status struct {
 	Profiles []ProfileStatus `json:"profiles"`
 	Mailbox  string          `json:"mailbox,omitempty"`
 	Note     string          `json:"note"`
+	// ChildNote says why no new profile of a minor can be made, while
+	// none can.
+	ChildNote string `json:"child_note,omitempty"`
 }
 
 // Status reports the cloak for account, or one profile of it.
@@ -484,6 +493,9 @@ func (s *Service) Status(account, profileRef string) (Status, error) {
 		Note: "只列出你自己和你代管的孩子的档案。第一期只有法定通道（DROP 和删除信），不搜查人网站。"}
 	if m, err := s.mailbox(account); err == nil {
 		out.Mailbox = m.Address
+	}
+	if !s.childProfiles {
+		out.ChildNote = NoChildProfiles
 	}
 	now := s.now()
 	for _, p := range list {

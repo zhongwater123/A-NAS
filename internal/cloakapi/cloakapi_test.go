@@ -25,7 +25,7 @@ func newAPI(t *testing.T) *cloakapi.API {
 func newAPIAndService(t *testing.T) (*cloakapi.API, *cloak.Service) {
 	t.Helper()
 	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
-	service, err := cloak.New(cloak.Options{Dir: t.TempDir(), Logger: logger})
+	service, err := cloak.New(cloak.Options{Dir: t.TempDir(), Logger: logger, ChildProfiles: true})
 	if err != nil {
 		t.Fatal(err)
 	}
