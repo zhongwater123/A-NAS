@@ -263,6 +263,8 @@ func (s *Service) UploadStatus(ctx context.Context, p Principal, id string) (Upl
 // WriteUpload appends a part that starts at offset and returns how many of
 // its bytes were written.
 func (s *Service) WriteUpload(ctx context.Context, p Principal, id string, offset int64, part io.Reader) (int64, error) {
+	s.markWriting(id, 1)
+	defer s.markWriting(id, -1)
 	row, err := s.uploadOf(ctx, p, id)
 	if err != nil {
 		return 0, err
@@ -298,6 +300,18 @@ func (s *Service) WriteUpload(ctx context.Context, p Principal, id string, offse
 		}
 	}
 	return written, err
+}
+
+// markWriting counts a part of upload id starting (1) or ending (-1).
+func (s *Service) markWriting(id string, delta int) {
+	s.writingMu.Lock()
+	defer s.writingMu.Unlock()
+	if s.writing == nil {
+		s.writing = map[string]int{}
+	}
+	if s.writing[id] += delta; s.writing[id] <= 0 {
+		delete(s.writing, id)
+	}
 }
 
 // receive writes a part, keeping to the capacity reserve as it goes.
@@ -358,29 +372,67 @@ const abandonedAfter = 2 * time.Minute
 // video limit, and one of its member's maxReceivingUploads for a day (#719
 // review). It takes only the same member's uploads of the same file (library,
 // name, size and modification time) that are still receiving parts and no
-// part reached for abandonedAfter; one with all its bytes waits to import and
-// stays. A failure is logged: the upload sent whole is fine either way.
+// part reached for abandonedAfter (reclaimUpload decides again); one with all
+// its bytes waits to import and stays. A failure is logged: the upload sent
+// whole is fine either way.
 func (s *Service) reclaimAbandoned(ctx context.Context, p Principal, row uploadRow) {
 	if row.modifiedMS <= 0 {
 		return
 	}
 	// Read whole before any is discarded: the Catalog has one connection.
+	cutoff := formatTime(s.now().Add(-abandonedAfter))
 	ids, err := s.strings(ctx, `SELECT id FROM uploads WHERE user_id = ? AND library_id = ? AND name = ?
 AND size_bytes = ? AND modified_ms = ? AND state = 'receiving' AND id <> ? AND updated_at < ?`,
-		p.UserID, row.libraryID, row.name, row.size, row.modifiedMS, row.id, formatTime(s.now().Add(-abandonedAfter)))
+		p.UserID, row.libraryID, row.name, row.size, row.modifiedMS, row.id, cutoff)
 	if err != nil {
 		s.logUploadError(row.id, err)
 		return
 	}
 	for _, id := range ids {
+		if afterReclaimQuery != nil {
+			afterReclaimQuery(id)
+		}
 		if received, err := s.received(id); err == nil && received == row.size {
 			continue
 		}
-		if err := s.CancelUpload(ctx, p, id); err != nil && !errors.Is(err, ErrNotFound) && !errors.Is(err, ErrUploadState) {
+		if err := s.reclaimUpload(ctx, id, cutoff); err != nil {
 			s.logUploadError(id, err)
 		}
 	}
 }
+
+// reclaimUpload discards upload id unless a part is being written or one
+// arrived since cutoff (it touched updated_at), as the member may have
+// resumed it since the query. writingMu keeps a part from starting until the
+// row is gone; one that starts after finds no upload, so the part file is
+// no one's by then.
+func (s *Service) reclaimUpload(ctx context.Context, id, cutoff string) error {
+	if gone, err := s.deleteIfLeft(ctx, id, cutoff); err != nil || !gone {
+		return err
+	}
+	if err := s.root.Remove(uploadPath(id)); err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return err
+	}
+	return nil
+}
+
+func (s *Service) deleteIfLeft(ctx context.Context, id, cutoff string) (bool, error) {
+	s.writingMu.Lock()
+	defer s.writingMu.Unlock()
+	if s.writing[id] > 0 {
+		return false, nil
+	}
+	deleted, err := s.db.ExecContext(ctx, "DELETE FROM uploads WHERE id = ? AND state = 'receiving' AND updated_at < ?", id, cutoff)
+	if err != nil {
+		return false, err
+	}
+	count, err := deleted.RowsAffected()
+	return count == 1, err
+}
+
+// afterReclaimQuery, when set, runs before reclaimAbandoned decides on each
+// upload it found. Tests set it.
+var afterReclaimQuery func(uploadID string)
 
 // importQueue lines up received uploads for importSlots, since each import
 // reads its whole original once more. An upload waiting in line stays
