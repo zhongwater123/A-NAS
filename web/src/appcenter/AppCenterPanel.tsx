@@ -13,12 +13,13 @@ import {
 
 import { APIError } from "../api/client";
 import { readInTime } from "../api/readInTime";
-import { useWindowShown } from "../ui/useWindowShown";
+import { useWindowActive } from "../desktop/windowActivation";
+import { appWindowShown, useWindowShown } from "../ui/useWindowShown";
 import { AppDetail } from "./AppDetail";
 import { CatalogApp, readApps } from "./api";
 import styles from "./appcenter.module.css";
 import { CategoryPage, CategoryTile, Discover, Installed, listedAsInstalled, SearchResults } from "./Browse";
-import { InstallSheet, UninstallDialog } from "./InstallSheet";
+import { InstallSheet, UninstallDialog, type UninstallTarget, uninstallTarget } from "./InstallSheet";
 import { categories, categoryOf, isBusy, search } from "./model";
 import { preloadMarkdown } from "./parts";
 
@@ -31,12 +32,15 @@ const idlePollInterval = 10_000;
 const listReadLimit = 30_000;
 
 type View = { kind: "discover" } | { kind: "installed" } | { kind: "category"; id: string };
-type Modal = { kind: "install"; appId: string; observing: boolean } | { kind: "uninstall"; appId: string };
+type Modal =
+  | { kind: "install"; appId: string; observing: boolean }
+  | { kind: "uninstall"; appId: string; target: UninstallTarget };
 
 // onOpenDocker shows an installed app's containers in the Docker window.
 export function AppCenterPanel({ onOpenDocker }: { onOpenDocker?: (appID: string) => void }) {
   const shell = useRef<HTMLDivElement>(null);
   const shown = useWindowShown(shell, false);
+  const windowActive = useWindowActive();
   const { list, error, refresh } = useAppList(shown);
   const [view, setView] = useState<View>({ kind: "discover" });
   const [query, setQuery] = useState("");
@@ -75,9 +79,17 @@ export function AppCenterPanel({ onOpenDocker }: { onOpenDocker?: (appID: string
     if (modal || !opener.current) return;
     const target =
       opener.current.isConnected && opener.current !== document.body ? opener.current : searchField.current;
-    target?.focus();
+    const focus = document.activeElement;
+    if (
+      windowActive &&
+      shell.current &&
+      appWindowShown(shell.current) &&
+      (focus === document.body || shell.current.contains(focus))
+    ) {
+      target?.focus();
+    }
     opener.current = null;
-  }, [modal]);
+  }, [modal, windowActive]);
 
   const show = (app: CatalogApp) => {
     listScroll.current = main.current?.scrollTop ?? 0;
@@ -98,8 +110,8 @@ export function AppCenterPanel({ onOpenDocker }: { onOpenDocker?: (appID: string
     setView(next);
   };
   const closeModal = useCallback(() => setModal(undefined), []);
-  const closeInstallation = useCallback(() => {
-    if (modal?.kind === "install" && !modalApp) {
+  const closeOperation = useCallback(() => {
+    if (modal && !modalApp) {
       setSelected((current) => (current === modal.appId ? undefined : current));
     }
     closeModal();
@@ -142,7 +154,7 @@ export function AppCenterPanel({ onOpenDocker }: { onOpenDocker?: (appID: string
         backLabel={backLabel}
         onBack={() => setSelected(undefined)}
         onInstall={() => install(current)}
-        onUninstall={() => openModal({ kind: "uninstall", appId: current.id })}
+        onUninstall={() => openModal({ kind: "uninstall", appId: current.id, target: uninstallTarget(current) })}
         onOpenDocker={onOpenDocker && (() => onOpenDocker(current.id))}
       />
     );
@@ -260,7 +272,7 @@ export function AppCenterPanel({ onOpenDocker }: { onOpenDocker?: (appID: string
         </footer>
       </nav>
       <main className={styles.acMain} ref={main} inert={Boolean(modal)}>
-        {modal?.kind !== "install" && offline}
+        {!modal && offline}
         {page}
       </main>
       {modal?.kind === "install" && (
@@ -272,11 +284,21 @@ export function AppCenterPanel({ onOpenDocker }: { onOpenDocker?: (appID: string
           busyApp={busyApp}
           offline={offline}
           onChanged={afterChange}
-          onClose={closeInstallation}
+          onClose={closeOperation}
         />
       )}
-      {modal?.kind === "uninstall" && modalApp && (
-        <UninstallDialog app={modalApp} onChanged={afterChange} onClose={closeModal} />
+      {modal?.kind === "uninstall" && (
+        <UninstallDialog
+          key={modal.appId}
+          appId={modal.appId}
+          app={modalApp}
+          target={modal.target}
+          busyApp={busyApp}
+          offline={offline}
+          listFailed={Boolean(error)}
+          onChanged={afterChange}
+          onClose={closeOperation}
+        />
       )}
     </div>
   );
