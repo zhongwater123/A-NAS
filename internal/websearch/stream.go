@@ -33,6 +33,10 @@ type Update struct {
 	// Pending counts the engines still searching or waiting for their turn;
 	// none in the last update.
 	Pending int `json:"pending"`
+	// Answered counts the engines that have answered so far, whether or not
+	// they found anything. The lists above cannot tell: Paused names websites,
+	// not engines, and a later page leaves some engines out unmentioned.
+	Answered int `json:"answered"`
 }
 
 // Found names the engines that found a result sent before.
@@ -57,6 +61,7 @@ const (
 type answer struct {
 	engine   string
 	response Response
+	answered bool
 	busy     bool
 	paused   *PausedEngine
 	err      error
@@ -112,7 +117,7 @@ func (s *Service) Search(ctx context.Context, account string, query Query, send 
 		case query.Page > 1 && (!engines.paging[name] || found != nil && !found[name]):
 			// Only engines that found something on the page before turn it.
 		case isKept:
-			answers <- answer{engine: name, response: response}
+			answers <- answer{engine: name, response: response, answered: true}
 			total++
 		case isPaused:
 			if shown := pause.shown(site); !slices.Contains(paused, shown) {
@@ -208,11 +213,12 @@ func (s *Service) ask(ctx context.Context, account string, record *record, query
 	if err != nil {
 		return answer{engine: engine, err: err}
 	}
-	if _, failed := failure(engine, response); !failed {
+	_, failed := failure(engine, response)
+	if !failed {
 		record.keep(query.Page, engine, response)
 	}
 	s.judge(requestCtx, engine, response)
-	a := answer{engine: engine, response: response}
+	a := answer{engine: engine, response: response, answered: !failed}
 	if pauses, err := s.pausedEngines(requestCtx); err == nil {
 		if pause, ok := pauses[website(engine)]; ok {
 			shown := pause.shown(website(engine))
@@ -231,6 +237,7 @@ type merger struct {
 	sent         map[string]*Found
 	paused       []PausedEngine
 	started      bool
+	answered     int
 	answers      []string
 	infobox      bool
 	suggestions  []string
@@ -257,6 +264,9 @@ func (m *merger) update(wave []answer, pending int) Update {
 	})
 	var raws []RawResult
 	for _, a := range wave {
+		if a.answered {
+			m.answered++
+		}
 		if a.paused != nil {
 			if !slices.Contains(m.paused, *a.paused) {
 				m.paused = append(m.paused, *a.paused)
@@ -287,6 +297,7 @@ func (m *merger) update(wave []answer, pending int) Update {
 		}
 		m.extras(&update, a.response)
 	}
+	update.Answered = m.answered
 	found := map[string]bool{}
 	for _, raw := range interleave(raws, m.order) {
 		result, ok := m.service.result(m.category, raw)

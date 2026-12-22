@@ -451,6 +451,11 @@ export function PhotosPanel({ userId, userName, isAdmin, intent, onIntentHandled
           setAISettings={setAISettings}
           setPhotoPicker={setPhotoPicker}
           reportError={reportError}
+          retireGrid={() => {
+            selection.clear();
+            setViewer(undefined);
+            setSlideshow(undefined);
+          }}
           dragging={dragging}
           imageOver={imageOver}
           imageDrop={imageDrop}

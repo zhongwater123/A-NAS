@@ -1,7 +1,9 @@
-import { QueryClient, useQuery } from "@tanstack/react-query";
-import { useEffect, useState, useSyncExternalStore } from "react";
+import { useQuery } from "@tanstack/react-query";
+import { useEffect } from "react";
 
 import { errorText } from "../api/errorMessages";
+import { useLocalQueryClient } from "./useLocalQueryClient";
+import { usePageVisible } from "./usePageVisible";
 
 export interface SnapshotView<T> {
   data?: T;
@@ -12,13 +14,6 @@ export interface SnapshotView<T> {
 const interval = 2000;
 const snapshotKey = ["snapshot"] as const;
 
-function subscribeToVisibility(onChange: () => void) {
-  document.addEventListener("visibilitychange", onChange);
-  return () => document.removeEventListener("visibilitychange", onChange);
-}
-
-const pageVisible = () => !document.hidden;
-
 // useSnapshot reads a snapshot every two seconds while shown and the page is
 // in view; a failed reading keeps the last data and says why. It is a query
 // (TanStack Query, #271): one request at a time, and the interval restarts
@@ -26,16 +21,9 @@ const pageVisible = () => !document.hidden;
 // and the next starts two seconds later. A window passes shown from
 // useWindowShown, so a minimized one reads nothing.
 export function useSnapshot<T>(read: (signal: AbortSignal) => Promise<T>, shown = true): SnapshotView<T> {
-  const visible = useSyncExternalStore(subscribeToVisibility, pageVisible);
+  const visible = usePageVisible();
   const enabled = shown && visible;
-  // Each reader has its own client, so no reading outlives what shows it.
-  const [client] = useState(() => new QueryClient({ defaultOptions: { queries: { retry: false, gcTime: 0 } } }));
-  // Without a QueryClientProvider nothing mounts the client, and an unmounted
-  // client does not hear the network come back.
-  useEffect(() => {
-    client.mount();
-    return () => client.unmount();
-  }, [client]);
+  const client = useLocalQueryClient();
   const query = useQuery(
     {
       queryKey: snapshotKey,
@@ -60,11 +48,4 @@ export function useSnapshot<T>(read: (signal: AbortSignal) => Promise<T>, shown 
       if (enabled) void query.refetch();
     },
   };
-}
-
-// useHistory keeps the last limit distinct snapshots of data, for charts.
-export function useHistory<T extends { observedAt: string }>(data: T | undefined, limit = 60): T[] {
-  const [history, setHistory] = useState<T[]>([]);
-  if (data && history.at(-1)?.observedAt !== data.observedAt) setHistory([...history, data].slice(-limit));
-  return history;
 }
