@@ -7785,6 +7785,94 @@ paths:
           $ref: '#/components/responses/ProductError'
         '422':
           $ref: '#/components/responses/ProductError'
+  /api/v1/photos/nas-videos:
+    post:
+      operationId: referenceNASVideo
+      summary: Reference a member-selected NAS video for VideoCut without uploading or copying its original
+      description: Opens the current member's own or shared file through file authorization. The expected name, size and modification time must still match. Returns a private reference, not a public photo or a filesystem path. A thumbnail is optional. Selecting a video does not start analysis.
+      parameters:
+        - $ref: '#/components/parameters/CSRFToken'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required:
+                - entryId
+                - name
+                - size
+                - modifiedAt
+              properties:
+                entryId:
+                  type: string
+                  minLength: 1
+                  maxLength: 255
+                name:
+                  type: string
+                  minLength: 1
+                  maxLength: 255
+                size:
+                  type: integer
+                  minimum: 1
+                  maximum: 4294967296
+                modifiedAt:
+                  type: string
+                  format: date-time
+      responses:
+        '200':
+          description: Ready NAS reference and probed video dimensions
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                required:
+                  - assetId
+                  - duration
+                  - width
+                  - height
+                properties:
+                  assetId:
+                    type: string
+                    minLength: 1
+                    maxLength: 64
+                  duration:
+                    type: number
+                    exclusiveMinimum: 0
+                    description: Seconds
+                  width:
+                    type: integer
+                    minimum: 1
+                  height:
+                    type: integer
+                    minimum: 1
+                  thumbnail:
+                    type: string
+                    description: Base64 encoded JPEG poster without a data URL prefix.
+        '400':
+          $ref: '#/components/responses/ProductError'
+        '401':
+          $ref: '#/components/responses/ProductError'
+        '403':
+          $ref: '#/components/responses/ProductError'
+        '404':
+          $ref: '#/components/responses/ProductError'
+        '409':
+          $ref: '#/components/responses/ProductError'
+        '413':
+          $ref: '#/components/responses/ProductError'
+        '415':
+          $ref: '#/components/responses/ProductError'
+        '422':
+          $ref: '#/components/responses/ProductError'
+        '500':
+          $ref: '#/components/responses/ProductError'
+        '503':
+          $ref: '#/components/responses/ProductError'
+        '507':
+          $ref: '#/components/responses/ProductError'
   /api/v1/photos/uploads:
     post:
       operationId: createPhotoUpload
@@ -20322,7 +20410,7 @@ components:
         - size
         - modifiedAt
         - read
-      description: 'A file as the browser has it. name, size and modifiedAt together tell it: the same three are the same file, once in the list, and a file chosen again after a reload is matched to its entry by them. The rest is what the browser read from it; the file itself stays in the browser until uploaded.'
+      description: 'A file as the browser has it. name, size and modifiedAt together tell it: the same three are the same file, once in the list, and a file chosen again after a reload is matched to its entry by them. The rest is what the browser read from it. Local files stay in the browser until uploaded. For a NAS reference send read=true and nasAssetId from referenceNASVideo.'
       properties:
         name:
           type: string
@@ -20335,6 +20423,10 @@ components:
         modifiedAt:
           type: string
           format: date-time
+        nasAssetId:
+          type: string
+          pattern: ^photo:nas-[0-9a-f]{32}$
+          description: A server-side NAS reference, bound through the project grant. No original is uploaded.
         read:
           type: boolean
           description: 'Whether the browser has read it, or failed to: either way it counts as read. The rest is there once it has read it.'
@@ -20503,6 +20595,10 @@ components:
         modifiedAt:
           type: string
           format: date-time
+        nasAssetId:
+          type: string
+          pattern: ^photo:nas-[0-9a-f]{32}$
+          description: A server-side NAS reference, bound through the project grant. No original is uploaded.
         read:
           type: boolean
           description: Read in the browser, or failed to be.

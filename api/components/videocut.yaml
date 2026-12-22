@@ -83,11 +83,12 @@ schemas:
     description: >-
       A file as the browser has it. name, size and modifiedAt together tell it: the same three are the same file,
       once in the list, and a file chosen again after a reload is matched to its entry by them. The rest is what the
-      browser read from it; the file itself stays in the browser until uploaded.
+      browser read from it. Local files stay in the browser until uploaded. For a NAS reference send read=true and nasAssetId from referenceNASVideo.
     properties:
       name: { type: string, minLength: 1, maxLength: 255 }
       size: { type: integer, minimum: 1, description: "Bytes. More than 4 GB is file_too_large (422), not validation_failed, so the page can say why." }
       modifiedAt: { type: string, format: date-time }
+      nasAssetId: { type: string, pattern: "^photo:nas-[0-9a-f]{32}$", description: "A server-side NAS reference, bound through the project grant. No original is uploaded." }
       read: { type: boolean, description: "Whether the browser has read it, or failed to: either way it counts as read. The rest is there once it has read it." }
       readFailed: { type: boolean, description: "The browser could not read it (读取失败). It is read too, but never selected, starred or uploaded; reading it again and telling it without readFailed undoes it." }
       duration: { type: number, minimum: 0, description: Seconds. }
@@ -126,6 +127,7 @@ schemas:
       name: { type: string }
       size: { type: integer, minimum: 1 }
       modifiedAt: { type: string, format: date-time }
+      nasAssetId: { type: string, pattern: "^photo:nas-[0-9a-f]{32}$", description: "A server-side NAS reference, bound through the project grant. No original is uploaded." }
       read: { type: boolean, description: "Read in the browser, or failed to be." }
       readFailed: { type: boolean, description: "读取失败: the browser could not read it. Never selected or starred while so; once read again it stays unselected until the page selects it." }
       duration: { type: number, minimum: 0 }

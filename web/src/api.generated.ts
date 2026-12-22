@@ -4306,6 +4306,26 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/photos/nas-videos": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Reference a member-selected NAS video for VideoCut without uploading or copying its original
+         * @description Opens the current member's own or shared file through file authorization. The expected name, size and modification time must still match. Returns a private reference, not a public photo or a filesystem path. A thumbnail is optional. Selecting a video does not start analysis.
+         */
+        post: operations["referenceNASVideo"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/photos/uploads": {
         parameters: {
             query?: never;
@@ -9734,13 +9754,15 @@ export interface components {
         };
         /** @description Unique per member: the same key again repeats the same request and nothing more; with another request it is a conflict. */
         VideoCutRequestKey: string;
-        /** @description A file as the browser has it. name, size and modifiedAt together tell it: the same three are the same file, once in the list, and a file chosen again after a reload is matched to its entry by them. The rest is what the browser read from it; the file itself stays in the browser until uploaded. */
+        /** @description A file as the browser has it. name, size and modifiedAt together tell it: the same three are the same file, once in the list, and a file chosen again after a reload is matched to its entry by them. The rest is what the browser read from it. Local files stay in the browser until uploaded. For a NAS reference send read=true and nasAssetId from referenceNASVideo. */
         VideoCutLocalFile: {
             name: string;
             /** @description Bytes. More than 4 GB is file_too_large (422), not validation_failed, so the page can say why. */
             size: number;
             /** Format: date-time */
             modifiedAt: string;
+            /** @description A server-side NAS reference, bound through the project grant. No original is uploaded. */
+            nasAssetId?: string;
             /** @description Whether the browser has read it, or failed to: either way it counts as read. The rest is there once it has read it. */
             read: boolean;
             /** @description The browser could not read it (读取失败). It is read too, but never selected, starred or uploaded; reading it again and telling it without readFailed undoes it. */
@@ -9826,6 +9848,8 @@ export interface components {
             size: number;
             /** Format: date-time */
             modifiedAt: string;
+            /** @description A server-side NAS reference, bound through the project grant. No original is uploaded. */
+            nasAssetId?: string;
             /** @description Read in the browser, or failed to be. */
             read: boolean;
             /** @description 读取失败: the browser could not read it. Never selected or starred while so; once read again it stays unselected until the page selects it. */
@@ -19412,6 +19436,57 @@ export interface operations {
             400: components["responses"]["ProductError"];
             404: components["responses"]["ProductError"];
             422: components["responses"]["ProductError"];
+        };
+    };
+    referenceNASVideo: {
+        parameters: {
+            query?: never;
+            header: {
+                "X-CSRF-Token": components["parameters"]["CSRFToken"];
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": {
+                    entryId: string;
+                    name: string;
+                    size: number;
+                    /** Format: date-time */
+                    modifiedAt: string;
+                };
+            };
+        };
+        responses: {
+            /** @description Ready NAS reference and probed video dimensions */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        assetId: string;
+                        /** @description Seconds */
+                        duration: number;
+                        width: number;
+                        height: number;
+                        /** @description Base64 encoded JPEG poster without a data URL prefix. */
+                        thumbnail?: string;
+                    };
+                };
+            };
+            400: components["responses"]["ProductError"];
+            401: components["responses"]["ProductError"];
+            403: components["responses"]["ProductError"];
+            404: components["responses"]["ProductError"];
+            409: components["responses"]["ProductError"];
+            413: components["responses"]["ProductError"];
+            415: components["responses"]["ProductError"];
+            422: components["responses"]["ProductError"];
+            500: components["responses"]["ProductError"];
+            503: components["responses"]["ProductError"];
+            507: components["responses"]["ProductError"];
         };
     };
     createPhotoUpload: {

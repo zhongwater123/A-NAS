@@ -259,6 +259,7 @@ paths:
   /api/v1/photos/libraries/{libraryId}/entries: { $ref: "paths/photos.yaml#/~1api~1v1~1photos~1libraries~1{libraryId}~1entries" }
   /api/v1/photos/libraries/{libraryId}/uploads: { $ref: "paths/photos.yaml#/~1api~1v1~1photos~1libraries~1{libraryId}~1uploads" }
   /api/v1/photos/libraries/{libraryId}/asset-matches: { $ref: "paths/photos.yaml#/~1api~1v1~1photos~1libraries~1{libraryId}~1asset-matches" }
+  /api/v1/photos/nas-videos: { $ref: "paths/photos.yaml#/~1api~1v1~1photos~1nas-videos" }
   /api/v1/photos/uploads: { $ref: "paths/photos.yaml#/~1api~1v1~1photos~1uploads" }
   /api/v1/photos/uploads/{uploadId}: { $ref: "paths/photos.yaml#/~1api~1v1~1photos~1uploads~1{uploadId}" }
   /api/v1/photos/libraries/{libraryId}/directories: { $ref: "paths/photos.yaml#/~1api~1v1~1photos~1libraries~1{libraryId}~1directories" }
