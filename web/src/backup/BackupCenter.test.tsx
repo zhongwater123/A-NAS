@@ -4,7 +4,7 @@ import userEvent from "@testing-library/user-event";
 import { HttpResponse } from "msw";
 import { describe, expect, it, vi } from "vitest";
 
-import type { FileEntry, Space } from "../api.generated";
+import type { FileEntry, Space, Volume } from "../api.generated";
 import {
   type BackupOptions,
   backupHandlers,
@@ -19,6 +19,7 @@ import { fixToday } from "../test/today";
 import type { RemovedEntry, Snapshot, SnapshotEntry, SnapshotMatch, SnapshotSchedule } from "./api";
 import * as backupAPI from "./api";
 import { BackupCenter } from "./BackupCenter";
+import { diskCoverage } from "./OverviewPage";
 
 fixToday();
 
@@ -102,9 +103,13 @@ const liveDocs: FileEntry = {
 // snapshots and a daily schedule, the shared one with one snapshot and none,
 // and alice's space, viewed through Administrative Viewing Mode. options
 // replace any of that; entries are what the spaces hold now.
-function serve({ entries = [liveDocs], ...options }: BackupOptions & { entries?: FileEntry[] } = {}) {
+function serve({
+  entries = [liveDocs],
+  volumes = [],
+  ...options
+}: BackupOptions & { entries?: FileEntry[]; volumes?: Volume[] } = {}) {
   server.use(
-    ...filesHandlers({ spaces: [personal, shared, viewed], entries }),
+    ...filesHandlers({ spaces: [personal, shared, viewed], entries, volumes }),
     ...backupHandlers({
       snapshots: [nightly, manual, familyShot],
       schedules: [
@@ -310,11 +315,54 @@ describe("BackupCenter", () => {
     expect(screen.queryByText(/alice/)).toBeNull();
     // What snapshots cannot do is said beside the status, not below the fold.
     const coverage = screen.getByRole("region", { name: "能防范什么" });
-    expect(within(coverage).getByRole("note", { name: "快照不是备份" }).textContent).toContain("尚未防护");
+    expect(within(coverage).getByRole("note", { name: "快照不是备份" }).textContent).toContain(
+      "快照和文件保存在同一个数据卷上",
+    );
     // With a space unprotected, turning it on comes first and opens that space.
     const hero = screen.getByRole("region", { name: "保护状态" });
     await user.click(within(hero).getByRole("button", { name: "开启定时快照" }));
     expect(await screen.findByRole("heading", { name: "定时快照" })).toBeTruthy();
+  });
+
+  it("says what a failed disk takes from the data volume, and where to put in a missing disk", async () => {
+    const data: Volume = { id: "volume:data", diskIds: ["disk:a", "disk:b"], layout: "mirror", state: "available" };
+    const volumes = [data];
+    serve({ volumes });
+    const openStorage = vi.fn();
+    const user = userEvent.setup();
+    const { unmount } = render(<BackupCenter userId={owner} isAdmin onOpenStorage={openStorage} />);
+    const disk = await screen.findByRole("note", { name: "快照不是备份" });
+    await waitFor(() => expect(disk.textContent).toContain("一块硬盘损坏已防护"));
+    expect(disk.textContent).toContain("两块硬盘都坏时");
+    expect(within(disk).queryByRole("button", { name: "更换硬盘" })).toBeNull();
+    unmount();
+
+    volumes[0] = { ...data, state: "degraded", missingDisks: [{ id: "disk:b" }] };
+    render(<BackupCenter userId={owner} isAdmin onOpenStorage={openStorage} />);
+    const degraded = await screen.findByRole("note", { name: "快照不是备份" });
+    await waitFor(() => expect(degraded.textContent).toContain("缺少一块硬盘"));
+    await user.click(within(degraded).getByRole("button", { name: "更换硬盘" }));
+    expect(openStorage).toHaveBeenCalledOnce();
+  });
+
+  it("stops calling a mirror protected once the volume can no longer be read", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    try {
+      serve({ volumes: [{ id: "volume:data", diskIds: ["disk:a", "disk:b"], layout: "mirror", state: "available" }] });
+      render(<BackupCenter userId={owner} isAdmin />);
+      const disk = await screen.findByRole("note", { name: "快照不是备份" });
+      await waitFor(() => expect(disk.textContent).toContain("一块硬盘损坏已防护"));
+      server.use(
+        http.get("/api/v1/volumes", ({ response }) =>
+          response.untyped(Response.json(apiError("request_failed"), { status: 503 })),
+        ),
+      );
+      await act(() => vi.advanceTimersByTimeAsync(60_000));
+      await waitFor(() => expect(disk.textContent).not.toContain("已防护"));
+      expect(disk.textContent).toContain("快照和文件保存在同一个数据卷上");
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   const tomorrow = new Date(2026, 9, 13, 3).toISOString();
@@ -1465,5 +1513,56 @@ describe("BackupCenter", () => {
     await user.click(screen.getByRole("radio", { name: "个人空间" }));
     expect(screen.queryByText("共享空间 / 共享资料")).toBeNull();
     expect(await screen.findByText("个人空间 / 文档")).toBeTruthy();
+  });
+});
+
+describe("diskCoverage", () => {
+  const volume = (overrides: Partial<Volume>): Volume => ({
+    id: "volume:data",
+    diskIds: ["disk:a", "disk:b"],
+    layout: "mirror",
+    state: "available",
+    ...overrides,
+  });
+
+  it("calls only a mirror with both disks and every copy made safe from one failed disk", () => {
+    expect(diskCoverage(volume({}))).toMatchObject({ safe: true, badge: "已防护" });
+    expect(diskCoverage(volume({ state: "degraded" }))).toMatchObject({ safe: false, replace: true });
+    expect(diskCoverage(volume({ state: "unavailable", missingDisks: [{ id: "disk:b" }] }))).toMatchObject({
+      safe: false,
+      badge: "缺少一块硬盘",
+      replace: true,
+    });
+    // Without either disk no file has a copy left to count on.
+    const both = diskCoverage(volume({ state: "unavailable", missingDisks: [{ id: "disk:a" }, { id: "disk:b" }] }));
+    expect(both).toMatchObject({ safe: false, badge: "缺少 2 块硬盘", replace: true });
+    expect(both.text).not.toContain("只有一份");
+    expect(diskCoverage(volume({ restoring: true }))).toMatchObject({ safe: false, badge: "正在恢复冗余" });
+    // Offline with both disks seen, it has not shown that the copies are whole.
+    expect(diskCoverage(volume({ state: "unavailable" }))).toMatchObject({ safe: false, badge: "无法确认" });
+    expect(diskCoverage(volume({ state: "read_only" })).text).toBe(
+      "数据卷变为只读，恢复正常后才能确认每个文件是否有两份。",
+    );
+    expect(diskCoverage(volume({ conversion: { state: "running", convertedBytes: 1, totalBytes: 2 } }))).toMatchObject({
+      safe: false,
+      badge: "正在转为镜像",
+    });
+  });
+
+  it("says what each layout without a second copy loses", () => {
+    expect(diskCoverage(volume({ layout: "single", diskIds: ["disk:a"] })).text).toBe(
+      "数据卷为单盘，硬盘损坏会丢失全部文件，快照也一起丢失。",
+    );
+    expect(diskCoverage(volume({ layout: "span" })).text).toContain("那块盘上的文件会丢失");
+    expect(diskCoverage(volume({ layout: "stripe" })).text).toContain("几乎所有文件都会丢失");
+    expect(diskCoverage(volume({ layout: "stripe" })).badge).toBe("尚未防护");
+  });
+
+  it("claims nothing while the volume is unknown", () => {
+    expect(diskCoverage(undefined)).toEqual({
+      safe: false,
+      text: "快照和文件保存在同一个数据卷上，数据卷损坏时会一起丢失。",
+    });
+    expect(diskCoverage(null).badge).toBeUndefined();
   });
 });

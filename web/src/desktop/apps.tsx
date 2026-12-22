@@ -289,12 +289,13 @@ const definitions = {
     bounds: { x: 220, y: 52, width: 1080, height: 700 },
     // 备份中心 replaced the separate 文件快照 window and the planned 备份 entry; it keeps the backup ID so stored icon orders still place it.
     launcher: { id: "backup", keywords: "备份 快照 文件快照 恢复 找回 历史版本 定时 snapshot backup" },
-    render: ({ session, isAdmin, open }) => (
+    render: ({ session, isAdmin, open, openSettings }) => (
       <BackupCenter
         userId={session.user.id}
         isAdmin={isAdmin}
         onShowInFiles={(location) => open("files", location)}
         onOpenTrash={() => open("trash")}
+        onOpenStorage={isAdmin ? () => openSettings("storage") : undefined}
       />
     ),
   },

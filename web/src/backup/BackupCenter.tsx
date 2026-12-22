@@ -1,4 +1,4 @@
-import { QueryClient, useQueries } from "@tanstack/react-query";
+import { QueryClient, useQueries, useQuery } from "@tanstack/react-query";
 import { CalendarClock, Camera, FileSearch, HardDriveUpload, LayoutDashboard, PanelLeft } from "lucide-react";
 import {
   createContext,
@@ -12,10 +12,11 @@ import {
   useState,
 } from "react";
 
-import type { FileEntry, Space } from "../api.generated";
+import type { FileEntry, Space, Volume } from "../api.generated";
 import { BackupCenterIcon } from "../desktop/AppIconArtwork";
 import { listSpaces } from "../files/api";
 import { spaceLabel } from "../lib/spaces";
+import { listVolumes } from "../settings/api";
 import type { TransferLocation } from "../transfers/api";
 import { useWindowShown } from "../ui/useWindowShown";
 import { Dialog, Spinner, type Toast, useToasts } from "../ui/workspace";
@@ -81,6 +82,11 @@ interface Backup {
   // showInFiles opens the file manager at a folder of a space.
   showInFiles?: (space: Space, folders: Crumb[]) => void;
   openTrash?: () => void;
+  // volume is the data volume, whose layout decides what a failed disk
+  // takes; undefined until read or when the read failed.
+  volume?: Volume | null;
+  // openStorage opens the storage settings, for an administrator.
+  openStorage?: () => void;
 }
 
 const BackupContext = createContext<Backup | null>(null);
@@ -141,11 +147,13 @@ export function BackupCenter({
   isAdmin,
   onShowInFiles,
   onOpenTrash,
+  onOpenStorage,
 }: {
   userId: string;
   isAdmin: boolean;
   onShowInFiles?: (location: TransferLocation) => void;
   onOpenTrash?: () => void;
+  onOpenStorage?: () => void;
 }) {
   const [page, setPage] = useState<Page>("overview");
   const [spaces, setSpaces] = useState<Space[]>();
@@ -270,6 +278,24 @@ export function BackupCenter({
     client,
   );
 
+  // A volume that could not be read again is not known to be whole any
+  // more: the last answer is not shown as the current one.
+  const volumeQuery = useQuery(
+    {
+      queryKey: ["backup", "volume"],
+      queryFn: async () => {
+        const volumes = await listVolumes();
+        return volumes.find((item) => item.id === "volume:data") ?? volumes[0] ?? null;
+      },
+      enabled: shown,
+      staleTime: refreshEvery,
+      refetchInterval: refreshEvery,
+      retry: false,
+    },
+    client,
+  );
+  const volume = volumeQuery.isError ? undefined : volumeQuery.data;
+
   const navigate = useCallback((next: Page, options?: { spaceId?: string; focus?: string }) => {
     if (options?.spaceId) setSpaceId(options.spaceId);
     setFocus(options?.focus);
@@ -322,6 +348,8 @@ export function BackupCenter({
       toast,
       showInFiles,
       openTrash: onOpenTrash,
+      volume,
+      openStorage: onOpenStorage,
     }),
     [
       userId,
@@ -340,6 +368,8 @@ export function BackupCenter({
       toast,
       showInFiles,
       onOpenTrash,
+      volume,
+      onOpenStorage,
     ],
   );
 
