@@ -47,12 +47,14 @@ export function Menu({
 export function MenuItem({
   className = "",
   current,
+  disabled,
   asButton = false,
   onSelect,
   children,
 }: {
   className?: string;
   current?: boolean;
+  disabled?: boolean;
   asButton?: boolean;
   onSelect: (event: Event) => void;
   children: ReactNode;
@@ -62,6 +64,7 @@ export function MenuItem({
       asChild={asButton}
       className={`${styles.floatingItem} ${className}`}
       data-current={current || undefined}
+      disabled={disabled}
       onSelect={onSelect}
     >
       {asButton ? <button type="button">{children}</button> : children}
@@ -84,6 +87,7 @@ export function MenuAt({
   onClose,
   returnFocus,
   keepOpenOn,
+  vnasPrivate,
   leaveOnTab = false,
   children,
 }: {
@@ -93,10 +97,13 @@ export function MenuAt({
   onClose: () => void;
   returnFocus: () => void;
   keepOpenOn?: string;
+  vnasPrivate?: string;
   leaveOnTab?: boolean;
   children: ReactNode;
 }) {
   const elsewhere = useRef(false);
+  // left: the person closed the menu, rather than its owner.
+  const left = useRef(false);
   // Radix places the menu against its trigger: an empty one at the point, on
   // the page itself, so no transformed parent moves it.
   const anchor = createPortal(
@@ -111,6 +118,7 @@ export function MenuAt({
       modal={false}
       onOpenChange={(open) => {
         if (open) return;
+        left.current = true;
         const back = !elsewhere.current;
         elsewhere.current = false;
         onClose();
@@ -121,6 +129,7 @@ export function MenuAt({
       <DropdownMenu.Portal>
         <DropdownMenu.Content
           aria-label={label}
+          data-vnas-private={vnasPrivate}
           // Named by label, not by the empty trigger Radix would name it after.
           aria-labelledby={undefined}
           style={at ? undefined : { display: "none" }}
@@ -136,8 +145,13 @@ export function MenuAt({
           onInteractOutside={(event) => {
             if (!event.defaultPrevented) elsewhere.current = true;
           }}
-          // returnFocus has placed the focus already; not on the empty trigger.
-          onCloseAutoFocus={(event) => event.preventDefault()}
+          // Never on the empty trigger. Leaving the menu has placed the focus;
+          // a menu its owner took away returns the focus it still held.
+          onCloseAutoFocus={(event) => {
+            event.preventDefault();
+            if (!left.current && document.activeElement === document.body) returnFocus();
+            left.current = false;
+          }}
           onKeyDownCapture={
             leaveOnTab
               ? (event) => {
@@ -147,6 +161,7 @@ export function MenuAt({
                   event.stopPropagation();
                   returnFocus();
                   elsewhere.current = false;
+                  left.current = true;
                   onClose();
                 }
               : undefined
