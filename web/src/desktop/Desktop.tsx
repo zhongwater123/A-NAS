@@ -59,7 +59,7 @@ import { StatusBar } from "./StatusBar";
 import { DesktopView, SystemRail } from "./SystemRail";
 import { useHostState } from "./useHostState";
 import { useReadOnShow } from "./useReadOnShow";
-import { useWallpaper, wallpaperBackground } from "./wallpaper";
+import { useWallpaperOwner, WallpaperContext, wallpaperBackground } from "./wallpaper";
 import { closedWindow, type DesktopArea, MAXIMIZED_INSET, windowReducer } from "./windows";
 
 /**
@@ -141,7 +141,8 @@ export function Desktop({
   const host = useHostState(true);
   // The companion's dot while the device is in critical trouble, held steady over the reads (health.ts).
   const trouble = useDeviceTrouble(host.snapshot, host.disconnected, host.readAt);
-  const wallpaper = useWallpaper();
+  const wallpaperOwner = useWallpaperOwner(session.user.id, session.csrfToken);
+  const { wallpaper } = wallpaperOwner;
   // Names and avatars of every account; read again whenever the page comes
   // back into view, so someone else's new nickname shows up without a reload.
   useEffect(() => {
@@ -449,19 +450,21 @@ export function Desktop({
           <NotificationCenter />
         </ShellPart>
 
-        <SettingsStateContext.Provider value={settingsState}>
-          <section className={styles.windowLayer} ref={setWindowLayer} aria-label="A-NAS 桌面窗口">
-            {windows.map((window) => {
-              // Minimized windows stay mounted so a running terminal session in Settings survives.
-              if (!window.open) return null;
-              return (
-                <AppWindow key={window.id} model={window} dispatch={dispatch} active={focusedID === window.id}>
-                  <WindowContent id={window.id} context={context} />
-                </AppWindow>
-              );
-            })}
-          </section>
-        </SettingsStateContext.Provider>
+        <WallpaperContext value={wallpaperOwner}>
+          <SettingsStateContext.Provider value={settingsState}>
+            <section className={styles.windowLayer} ref={setWindowLayer} aria-label="A-NAS 桌面窗口">
+              {windows.map((window) => {
+                // Minimized windows stay mounted so a running terminal session in Settings survives.
+                if (!window.open) return null;
+                return (
+                  <AppWindow key={window.id} model={window} dispatch={dispatch} active={focusedID === window.id}>
+                    <WindowContent id={window.id} context={context} />
+                  </AppWindow>
+                );
+              })}
+            </section>
+          </SettingsStateContext.Provider>
+        </WallpaperContext>
 
         <ShellPart name="dock">
           <Dock

@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-import { restoreEntry, restoreSnapshot } from "../backup/api";
+import { restoreEntry } from "../backup/api";
+import { restoreCopy } from "../backup/restoreCopy";
 import { restores } from "../test/handlers/backup";
 import { entry, fileWrites, folder, ownSpace, sharedSpace } from "../test/handlers/files";
 import { trashHandlers, trashItem } from "../test/handlers/trash";
@@ -57,17 +58,25 @@ describe("what other windows hear about files", () => {
     const item = trashItem("a.txt", { spaceId: ownSpace.id });
     server.use(
       ...trashHandlers(() => [item]).handlers,
-      ...restores(({ entryId, body }) => (entryId ? entry : folder)(body.name)).handlers,
+      ...restores(({ entryId, body }) =>
+        entryId ? entry(body.name, body.replace ? { id: "file:restored-version" } : {}) : folder(body.name),
+      ).handlers,
     );
     await restoreTrash(item.id, item.name);
     expect(restored).toHaveBeenLastCalledWith(ownSpace.id);
-    await restoreEntry("snapshot:1", "entry:a", "", "a (恢复).txt");
+    await restoreCopy(
+      { snapshotId: "snapshot:1", entryId: "entry:a" },
+      { spaceId: sharedSpace.id, parentId: "", name: "a (恢复).txt", kind: "file" },
+    );
     expect(restored).toHaveBeenLastCalledWith(sharedSpace.id);
-    await restoreSnapshot("snapshot:1", "", "快照");
+    await restoreCopy(
+      { snapshotId: "snapshot:1" },
+      { spaceId: sharedSpace.id, parentId: "", name: "快照", kind: "directory" },
+    );
     expect(restored).toHaveBeenCalledTimes(3);
     expect(trashed).not.toHaveBeenCalled();
     // The file a version takes the place of goes to the recycle bin.
-    await restoreEntry("snapshot:1", "entry:a", "", "a.txt", true);
+    await restoreEntry("snapshot:1", "entry:a", "", "a.txt", { previousFileId: item.entryId, spaceId: sharedSpace.id });
     expect(restored).toHaveBeenCalledTimes(4);
     expect(trashed).toHaveBeenCalledTimes(1);
   });

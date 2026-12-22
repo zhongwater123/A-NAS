@@ -9,7 +9,7 @@ import { listEntries, listSpaces } from "./api";
 import { onRestored } from "./changes";
 import { FileFolder, messageOf } from "./model";
 
-type DirectoryVisit = { spaceID: string; parentID: string; number: number };
+type DirectoryVisit = { spaceID: string; parentID: string; canRead: boolean; number: number };
 type ListingKey = readonly ["files", "directory", string, string, number, number];
 type VolumeReads = {
   retired: boolean;
@@ -27,7 +27,7 @@ const automaticVolumeKey = ["files", "automatic-volume"] as const;
 
 // useFileListing follows the open space and folder: the spaces there are,
 // the folder's entries and the data volume, each read again as it changes.
-export function useFileListing() {
+export function useFileListing(keepReceiptTarget = false) {
   const [spaces, setSpaces] = useState<Space[]>([]);
   const [spaceID, setSpaceID] = useState("");
   const [volume, setVolume] = useState<Volume>();
@@ -182,19 +182,30 @@ export function useFileListing() {
   // Apply discovery to the latest location, including requests from other
   // windows that arrived while the space list was in flight.
   const [previousSpaces, setPreviousSpaces] = useState(spaces);
-  if (previousSpaces !== spaces) {
+  // Leaving a receipt check also ends its hold on a space that is not there;
+  // while the list is still being read, its answer decides.
+  const [heldTarget, setHeldTarget] = useState(keepReceiptTarget);
+  const released = heldTarget && !keepReceiptTarget && !discoveringSpaces && !spaceError;
+  if (heldTarget !== keepReceiptTarget) setHeldTarget(keepReceiptTarget);
+  if (previousSpaces !== spaces || released) {
     setPreviousSpaces(spaces);
-    if (!spaces.some((space) => space.id === spaceID)) {
+    if (!keepReceiptTarget && !spaces.some((space) => space.id === spaceID)) {
       setSpaceID(spaces[0]?.id ?? "");
       setTrail([]);
     }
   }
+  const receiptSpaceMissing =
+    keepReceiptTarget && !discoveringSpaces && !spaceError && !spaces.some((space) => space.id === spaceID);
+  const canRead =
+    Boolean(spaceID) && (!keepReceiptTarget || (!discoveringSpaces && !spaceError && !receiptSpaceMissing));
   // A directory reached again is another visit, even when its IDs match an
   // unfinished earlier visit. Manual reload uses a fresh key too, so it can
-  // replace a cold request rather than joining it.
-  const [visit, setVisit] = useState<DirectoryVisit>({ spaceID, parentID, number: 0 });
-  const visitNumber = visit.number + Number(visit.spaceID !== spaceID || visit.parentID !== parentID);
-  if (visitNumber !== visit.number) setVisit({ spaceID, parentID, number: visitNumber });
+  // replace a cold request rather than joining it. A receipt target that
+  // becomes unreadable, or readable, starts over without its earlier rows.
+  const [visit, setVisit] = useState<DirectoryVisit>({ spaceID, parentID, canRead, number: 0 });
+  const visitNumber =
+    visit.number + Number(visit.spaceID !== spaceID || visit.parentID !== parentID || visit.canRead !== canRead);
+  if (visitNumber !== visit.number) setVisit({ spaceID, parentID, canRead, number: visitNumber });
   const queryKey = useMemo<ListingKey>(
     () => ["files", "directory", spaceID, parentID, visitNumber, revision],
     [spaceID, parentID, visitNumber, revision],
@@ -202,7 +213,7 @@ export function useFileListing() {
   const listing = useQuery(
     {
       queryKey,
-      enabled: Boolean(spaceID),
+      enabled: canRead,
       queryFn: async ({ signal }) => {
         // Never send an abandoned render/StrictMode visit.
         await Promise.resolve();
@@ -332,7 +343,8 @@ export function useFileListing() {
     trail,
     setTrail,
     parentID,
-    loading: Boolean(spaceID) && !listing.isFetched,
+    loading: (canRead && !listing.isFetched) || (keepReceiptTarget && discoveringSpaces),
+    receiptSpaceMissing,
     listingError,
     listingUnavailable,
     listingDenialEpoch: denial.epoch,
@@ -345,6 +357,6 @@ export function useFileListing() {
     refreshVolume,
     // Keep the last rows visible during automatic reads. Interrupted writes
     // still need an up-to-date listing before they can continue.
-    listingFresh: Boolean(spaceID) && listing.isSuccess && !listing.isFetching && pendingNotice !== queryKey,
+    listingFresh: canRead && listing.isSuccess && !listing.isFetching && pendingNotice !== queryKey,
   };
 }

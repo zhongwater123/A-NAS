@@ -32,7 +32,8 @@ export function useTextPreview(item: FileBrowserItem | undefined, count: number)
       queryKey: ["files", "text", shown?.id, shown?.entry, shown?.sizeBytes],
       queryFn: ({ signal }) => readFileTextPreview(shown!.entry!.id, textPreviewLimit, signal),
       enabled: Boolean(shown) && !tooLarge,
-      refetchOnReconnect: (query) => query.state.status !== "error",
+      // A NAS on the local network can be reachable without internet access.
+      networkMode: "always",
     },
     client,
   );

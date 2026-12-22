@@ -12,10 +12,28 @@ const tus = vi.hoisted(() => {
       readonly options: Record<string, any>,
     ) {
       this.url = options.uploadUrl ?? null;
+      options.urlStorage = {
+        removeUpload: async (key: string) => {
+          const index = previousUploads.findIndex((entry) => entry.urlStorageKey === key);
+          if (index >= 0) previousUploads.splice(index, 1);
+        },
+      };
       uploads.push(this);
     }
     start() {
       this.started += 1;
+    }
+    async findPreviousUploads() {
+      return previousUploads;
+    }
+    resumeFromPreviousUpload(previous: { uploadUrl: string }) {
+      this.url = previous.uploadUrl;
+    }
+    async complete() {
+      const saved = previousUploads.find((entry) => entry.uploadUrl === this.url);
+      if (this.options.removeFingerprintOnSuccess && saved?.urlStorageKey)
+        await this.options.urlStorage.removeUpload(saved.urlStorageKey);
+      this.options.onSuccess();
     }
     abort() {
       this.aborted += 1;
@@ -40,9 +58,16 @@ const tus = vi.hoisted(() => {
       this.options.onError(error);
       return retries;
     }
+    // Termination at another destination, as tus-js-client sends it.
+    static terminate(url: string, options: Record<string, any>) {
+      terminated.push({ url, headers: options.headers });
+      return Promise.resolve();
+    }
   }
   const uploads: FakeUpload[] = [];
-  return { FakeUpload, uploads };
+  const terminated: { url: string; headers: Record<string, string> }[] = [];
+  const previousUploads: { uploadUrl: string; urlStorageKey?: string }[] = [];
+  return { FakeUpload, uploads, terminated, previousUploads };
 });
 vi.mock("tus-js-client", () => ({ Upload: tus.FakeUpload }));
 
@@ -52,15 +77,15 @@ vi.mock("../api/client", async (original) => ({
   sessionEnded: api.sessionEnded,
 }));
 
-import { APIError } from "../api/client";
+import { APIError, csrfHeader } from "../api/client";
 import { deferred } from "../test/deferred";
 import { transfer, transfersHandlers } from "../test/handlers/transfers";
-import { http, server } from "../test/server";
+import { server } from "../test/server";
 import type { Transfer } from "./api";
 import * as transferAPI from "./api";
 import { transferItems } from "./model";
 import { clearFinished, dismiss } from "./records";
-import { classifyUploadError, TransferStore, type UploadTarget } from "./store";
+import { classifyUploadError, hasFailedReceipt, TransferStore, type UploadTarget } from "./store";
 
 const target: UploadTarget = {
   spaceId: "space:shared",
@@ -81,6 +106,8 @@ beforeEach(() => {
   // MSW's interceptors answer on setImmediate, which stays real.
   vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "setInterval", "clearInterval", "Date"] });
   tus.uploads.length = 0;
+  tus.terminated.length = 0;
+  tus.previousUploads.length = 0;
   listed = [];
   api.sessionEnded.mockReset();
   const transfers = transfersHandlers(() => listed);
@@ -98,6 +125,173 @@ afterEach(() => {
 const phases = () => store.getSnapshot().uploads.map((upload) => upload.phase);
 
 describe("the upload queue", () => {
+  it("counts tus acknowledgements separately from bytes that were only sent", () => {
+    store.enqueue([{ file: file("a.mov") }], target);
+    const [upload] = tus.uploads;
+    const acknowledge = (url: string, offset: number, status = 204) =>
+      upload.options.onAfterResponse(
+        { getMethod: () => "PATCH", getURL: () => url },
+        { getStatus: () => status, getHeader: () => String(offset) },
+      );
+    upload.options.onProgress(9);
+    expect(store.getSnapshot().uploads[0].confirmed).toBeUndefined();
+    acknowledge("/api/v1/uploads/first", 4);
+    acknowledge("/api/v1/uploads/first", 2);
+    acknowledge("/api/v1/uploads/first", 8, 409);
+    expect(store.getSnapshot().uploads[0].confirmed).toBe(4);
+    acknowledge("/api/v1/uploads/restarted", 3);
+    acknowledge("/api/v1/uploads/restarted", 5);
+    expect(store.getSnapshot().uploads[0].confirmed).toBe(9);
+  });
+
+  it("resumes only scoped photo uploads once the app unlocks their queue", async () => {
+    let allowed = false;
+    const endpoint = "/api/v1/photos/uploads";
+    const destination = { endpoint, metadata: { libraryId: "mine" }, resumeKey: "work:a", mayStart: () => allowed };
+    tus.previousUploads.push(
+      { uploadUrl: `${endpoint}/kept` },
+      { uploadUrl: `https://unrelated.test${endpoint}/different-origin` },
+    );
+    store.enqueue([{ file: file("a.mov") }], { ...target, destination });
+    expect(tus.uploads).toHaveLength(0);
+    allowed = true;
+    store.reconsiderQueue();
+    const [upload] = tus.uploads;
+    expect(upload.options.storeFingerprintForResuming).toBe(true);
+    expect(await upload.options.fingerprint()).toContain("work:a");
+    expect(upload.options.endpoint).toBeNull();
+    expect(upload.url).toBe(`${endpoint}/kept`);
+    expect(upload.started).toBe(1);
+  });
+
+  it("recovers the completed tus URL after reload while the album is still creating the asset", async () => {
+    const endpoint = "/api/v1/photos/uploads";
+    const url = `${endpoint}/kept`;
+    const destination = {
+      endpoint,
+      metadata: { libraryId: "mine" },
+      resumeKey: "work:a",
+      retainResumeUntilProcessed: true,
+    };
+    store.enqueue([{ file: file("a.mov") }], { ...target, destination });
+    const [first] = tus.uploads;
+    await vi.waitFor(() => expect(first.started).toBe(1));
+    first.url = url;
+    first.options.onUploadUrlAvailable();
+    tus.previousUploads.push({ uploadUrl: url, urlStorageKey: "venus:kept" });
+    await first.complete();
+    expect(tus.previousUploads).toHaveLength(1);
+
+    // The browser closed after the bytes but before the album's final status.
+    store.reset();
+    store = new TransferStore();
+    store.attach("user:alice");
+    store.enqueue([{ file: file("a.mov") }], { ...target, destination });
+    const [, reopened] = tus.uploads;
+    await vi.waitFor(() => expect(reopened.started).toBe(1));
+    expect(reopened.options.endpoint).toBeNull();
+    expect(reopened.url).toBe(url);
+    await reopened.complete();
+    const [task] = store.getSnapshot().uploads;
+    const sent = await store.settled(task.key);
+    expect(sent?.transferId).toBe("kept");
+    expect(tus.previousUploads).toHaveLength(1);
+    await sent?.forgetResume?.(); // The album has now acknowledged the asset.
+    expect(tus.previousUploads).toEqual([]);
+  });
+
+  it("keeps a saved photo upload after an inconclusive HEAD and restarts only when it is missing", async () => {
+    const endpoint = "/api/v1/photos/uploads";
+    const destination = { endpoint, metadata: { libraryId: "mine" }, resumeKey: "work:a" };
+    tus.previousUploads.push({ uploadUrl: `${endpoint}/kept` });
+    store.enqueue([{ file: file("a.mov") }], { ...target, destination });
+    const [saved] = tus.uploads;
+    await vi.waitFor(() => expect(saved.started).toBe(1));
+    saved.fail("HEAD", 503);
+    expect(tus.uploads).toHaveLength(1);
+    const [task] = store.getSnapshot().uploads;
+    expect(task).toMatchObject({ phase: "failed", transferId: "kept" });
+    store.resume(task.key);
+    const retry = tus.uploads[1];
+    expect(retry.options.endpoint).toBeNull();
+    expect(retry.url).toBe(`${endpoint}/kept`);
+    retry.fail("HEAD", 404);
+    expect(tus.uploads[2].options.endpoint).toBe(endpoint);
+    expect(tus.uploads[2].url).toBeNull();
+  });
+
+  // Only the NAS's own uploads report a failed receipt (Upload-Receipt-State);
+  // even if a destination's did, the queue resumes its own address and does
+  // not look up a saved one.
+  it("resumes a photo upload's own address on retry, whatever its receipt said", async () => {
+    const endpoint = "/api/v1/photos/uploads";
+    const destination = { endpoint, metadata: { libraryId: "mine" }, resumeKey: "work:a" };
+    store.enqueue([{ file: file("a.mov") }], { ...target, destination });
+    const [first] = tus.uploads;
+    await vi.waitFor(() => expect(first.started).toBe(1));
+    first.url = `${endpoint}/up-1`;
+    first.options.onUploadUrlAvailable();
+    tus.previousUploads.push({ uploadUrl: `${endpoint}/stale`, urlStorageKey: "venus:stale" });
+    first.fail("PATCH", 423, "", "failed");
+    const [task] = store.getSnapshot().uploads;
+    expect(task).toMatchObject({ phase: "failed", transferId: "up-1", error: { code: "upload_receipt_failed" } });
+    expect(hasFailedReceipt(task)).toBe(false);
+    store.retry(task.key);
+    const second = tus.uploads[1];
+    expect(second.options.endpoint).toBeNull();
+    expect(second.url).toBe(`${endpoint}/up-1`);
+    expect(second.started).toBe(1);
+  });
+
+  it("detaches a photo upload locally without terminating its tus URL", async () => {
+    const endpoint = "/api/v1/photos/uploads";
+    store.enqueue([{ file: file("a.mov") }], { ...target, destination: { endpoint, metadata: {} } });
+    const [task] = store.getSnapshot().uploads;
+    const [active] = tus.uploads;
+    active.created("existing");
+    const settled = store.settled(task.key);
+    store.detach(task.key);
+    expect(await settled).toBeUndefined();
+    expect(active.aborted).toBe(1);
+    expect(tus.terminated).toEqual([]);
+  });
+
+  it("ignores what a photo upload answers after it was canceled", async () => {
+    const endpoint = "/api/v1/photos/uploads";
+    const arrived: UploadTarget[] = [];
+    const stop = store.onUploaded((target) => arrived.push(target));
+    store.enqueue([{ file: file("a.mov") }], { ...target, destination: { endpoint, metadata: {} } });
+    const [task] = store.getSnapshot().uploads;
+    const [canceled] = tus.uploads;
+    canceled.created("up-a");
+    store.cancel(task.key);
+    // The last PATCH was already on its way: its answers belong to no upload now.
+    canceled.options.onProgress(task.size);
+    canceled.options.onSuccess();
+    canceled.fail("PATCH", 500);
+    expect(store.getSnapshot().uploads[0]).toMatchObject({ phase: "canceled", transferred: 0 });
+    expect(arrived).toEqual([]);
+    expect(tus.terminated.map((call) => call.url)).toEqual([`${endpoint}/up-a`]);
+    stop();
+  });
+
+  it("counts a resumed upload's own answers, not those of the attempt it replaced", () => {
+    store.enqueue([{ file: file("a.mov") }], target);
+    const [task] = store.getSnapshot().uploads;
+    const [first] = tus.uploads;
+    first.created("t1");
+    store.pause(task.key);
+    store.resume(task.key);
+    const second = tus.uploads[1];
+    expect(second.options.uploadUrl).toContain("t1");
+    // The paused attempt answers late; only the running one may finish the task.
+    first.options.onSuccess();
+    first.options.onProgress(task.size);
+    expect(store.getSnapshot().uploads[0]).toMatchObject({ phase: "running", transferred: 0 });
+    second.options.onSuccess();
+    expect(store.getSnapshot().uploads[0]).toMatchObject({ phase: "completed", transferred: task.size });
+  });
+
   it("refreshes after clearing history even if the first list is still pending", async () => {
     store.reset();
     const { promise: first, resolve: answer } = deferred<Transfer[]>();
@@ -322,7 +516,7 @@ describe("the upload queue", () => {
     });
     store.pauseBatch(batch);
     store.resumeBatch(batch);
-    await expect(preparing).rejects.toThrow("Upload stopped");
+    await expect(preparing).rejects.toThrow("upload was stopped");
     const current = tus.uploads[1];
     current.created("new");
     old.created("old");
@@ -513,13 +707,6 @@ describe("the upload queue", () => {
   });
 
   it("sends files to another destination resumably, apart from the NAS's transfer list", async () => {
-    const terminated: string[] = [];
-    server.use(
-      http.delete("/api/v1/photos/uploads/{uploadId}", ({ params, response }) => {
-        terminated.push(params.uploadId);
-        return response(204).empty();
-      }),
-    );
     const photos: UploadTarget = {
       spaceId: "",
       spaceKind: "private",
@@ -549,8 +736,12 @@ describe("the upload queue", () => {
     // Pausing and canceling ask the destination, never the transfer list.
     store.pause(b.key);
     store.cancel(b.key);
-    await vi.waitFor(() => expect(terminated).toEqual(["up-b"]));
+    expect(tus.terminated.map((call) => call.url)).toEqual(["/api/v1/photos/uploads/up-b"]);
+    expect(tus.terminated[0].headers).toEqual(csrfHeader("DELETE"));
     expect(await store.settled(b.key)).toMatchObject({ phase: "canceled" });
+    // Dismissing what was sent there leaves the NAS's transfer list alone too.
+    void dismiss(store, a.key);
+    void dismiss(store, b.key);
     await vi.advanceTimersByTimeAsync(0);
     expect(calls.filter((call) => call.method !== "GET")).toEqual([]);
   });

@@ -48,23 +48,26 @@ export function MenuItem({
   className = "",
   current,
   disabled,
+  asButton = false,
   onSelect,
   children,
 }: {
   className?: string;
   current?: boolean;
   disabled?: boolean;
-  onSelect: () => void;
+  asButton?: boolean;
+  onSelect: (event: Event) => void;
   children: ReactNode;
 }) {
   return (
     <DropdownMenu.Item
+      asChild={asButton}
       className={`${styles.floatingItem} ${className}`}
       data-current={current || undefined}
       disabled={disabled}
       onSelect={onSelect}
     >
-      {children}
+      {asButton ? <button type="button">{children}</button> : children}
     </DropdownMenu.Item>
   );
 }
@@ -126,10 +129,12 @@ export function MenuAt({
           data-vnas-private={vnasPrivate}
           // Named by label, not by the empty trigger Radix would name it after.
           aria-labelledby={undefined}
+          style={at ? undefined : { display: "none" }}
           className={`${styles.floating} ${className}`}
           align="start"
           sideOffset={4}
           collisionPadding={8}
+          onContextMenu={(event) => event.preventDefault()}
           onFocusOutside={(event) => {
             if (keepOpenOn && event.target instanceof Element && event.target.closest(keepOpenOn))
               event.preventDefault();
@@ -143,8 +148,8 @@ export function MenuAt({
             leaveOnTab
               ? (event) => {
                   if (event.key !== "Tab" || event.ctrlKey || event.altKey || event.metaKey) return;
-                  // Radix traps Tab inside its menu. Leave from the invoking
-                  // control while preserving native forward/backward order.
+                  // Leave from the invoking control, not from the end of the
+                  // portal. Stop the menu's Tab handling but allow native Tab.
                   event.stopPropagation();
                   returnFocus();
                   elsewhere.current = false;

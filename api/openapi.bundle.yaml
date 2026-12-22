@@ -853,15 +853,7 @@ paths:
           content:
             application/json:
               schema:
-                type: object
-                additionalProperties: false
-                required:
-                  - items
-                properties:
-                  items:
-                    type: array
-                    items:
-                      $ref: '#/components/schemas/Volume'
+                $ref: '#/components/schemas/VolumeList'
   /api/v1/volumes/{volumeId}/conversion:
     post:
       operationId: continueVolumeConversion
@@ -9471,15 +9463,7 @@ paths:
           content:
             application/json:
               schema:
-                type: object
-                additionalProperties: false
-                required:
-                  - items
-                properties:
-                  items:
-                    type: array
-                    items:
-                      $ref: '#/components/schemas/MusicFavorite'
+                $ref: '#/components/schemas/MusicFavorites'
   /api/v1/music/favorites/{trackId}:
     put:
       operationId: addMusicFavorite
@@ -9556,15 +9540,7 @@ paths:
           content:
             application/json:
               schema:
-                type: object
-                additionalProperties: false
-                required:
-                  - items
-                properties:
-                  items:
-                    type: array
-                    items:
-                      $ref: '#/components/schemas/MusicPlaylist'
+                $ref: '#/components/schemas/MusicPlaylists'
     post:
       operationId: createMusicPlaylist
       parameters:
@@ -12503,6 +12479,16 @@ components:
           description: The volume has all its disks again after running without one and is being scrubbed, so that data written meanwhile gets its second copy.
         spread:
           $ref: '#/components/schemas/VolumeSpread'
+    VolumeList:
+      type: object
+      additionalProperties: false
+      required:
+        - items
+      properties:
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/Volume'
     VolumeConversion:
       type: object
       additionalProperties: false
@@ -13808,7 +13794,7 @@ components:
     WebSearchUpdate:
       type: object
       additionalProperties: false
-      description: Part of a page, sent as the tab's engines answer; each field holds only what is new since the update before.
+      description: Part of a page, sent as the tab's engines answer; each field holds only what is new since the update before, except the counts pending and answered.
       required:
         - results
         - found
@@ -13818,6 +13804,7 @@ components:
         - paused
         - busy
         - pending
+        - answered
       properties:
         results:
           type: array
@@ -13858,6 +13845,10 @@ components:
           type: integer
           minimum: 0
           description: The engines still searching or waiting for their turn; 0 in the last update.
+        answered:
+          type: integer
+          minimum: 0
+          description: The engines that have answered this search so far, whether or not they found anything. 0 in the last update, with engines under unresponsive, paused or busy, means that nothing is known about the page.
     WebSearchFound:
       type: object
       additionalProperties: false
@@ -20801,6 +20792,26 @@ components:
           type: integer
           minimum: 0
           description: Current answers to photos shown again; rows with include repeats.
+    MusicFavorites:
+      type: object
+      additionalProperties: false
+      required:
+        - items
+      properties:
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/MusicFavorite'
+    MusicPlaylists:
+      type: object
+      additionalProperties: false
+      required:
+        - items
+      properties:
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/MusicPlaylist'
     FeedbackSummary:
       type: object
       additionalProperties: false

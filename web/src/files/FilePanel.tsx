@@ -23,7 +23,6 @@ import { lastPointerWasTouch, touchScreen } from "../lib/touch";
 import { displayName, usePeople } from "../people/people";
 import { endViewing } from "../settings/api";
 import { useShares } from "../shares/SharesProvider";
-import type { TransferLocation } from "../transfers/api";
 import { transferStore, type UploadTarget } from "../transfers/store";
 import { useToasts } from "../ui/feedback";
 import { useWindowShown } from "../ui/useWindowShown";
@@ -44,6 +43,7 @@ import {
   duplicateFileName,
   FileBrowserItem,
   FileClipboard,
+  type FileLocationIntent,
   FileResource,
   FileView,
   formatFileDate,
@@ -143,8 +143,8 @@ const enqueueDrop = (files: PickedFile[], target: UploadTarget) => {
 interface FilePanelProps {
   userID: string;
   // A folder another window asked for; onIntentHandled hands it back once it is shown.
-  intent?: TransferLocation;
-  onIntentHandled: (handled: TransferLocation) => void;
+  intent?: FileLocationIntent;
+  onIntentHandled: (handled: FileLocationIntent) => void;
   onOpenTransfers: () => void;
   onOpenPhotos: () => void;
   onOpenMedia: () => void;
@@ -167,6 +167,7 @@ export function FilePanel({
     const owner = people.byId(space.ownerUserId);
     return owner ? displayName(owner) : space.name;
   };
+  const [receiptTarget, setReceiptTarget] = useState(false);
   const {
     spaces,
     spaceID,
@@ -180,6 +181,7 @@ export function FilePanel({
     listingError,
     listingUnavailable,
     listingDenialEpoch,
+    receiptSpaceMissing,
     spaceError,
     discoveringSpaces,
     error,
@@ -188,7 +190,10 @@ export function FilePanel({
     reload,
     refreshVolume,
     listingFresh,
-  } = useFileListing();
+  } = useFileListing(receiptTarget);
+  // Nothing is written into a receipt target before its listing is read.
+  // An automatic refresh of a listing already read does not hold it back.
+  const unverified = receiptTarget && (loading || Boolean(listingError || spaceError || receiptSpaceMissing));
   const [query, setQuery] = useState("");
   const [view, setView] = useState<FileView>("list");
   const [viewMenuOpen, setViewMenuOpen] = useState(false);
@@ -269,7 +274,7 @@ export function FilePanel({
   // A location change can also come from the space list when the current
   // space disappears. Only a refresh in place can retain an open viewer.
   const [previousScope, setPreviousScope] = useState(orderScope);
-  const [intentBefore, setIntentBefore] = useState<TransferLocation>();
+  const [intentBefore, setIntentBefore] = useState<FileLocationIntent>();
   const moved = previousScope !== orderScope;
   const requested = intent && intentBefore !== intent;
   if (moved) {
@@ -281,6 +286,7 @@ export function FilePanel({
   }
   if (intentBefore !== intent) setIntentBefore(intent);
   if (requested) {
+    setReceiptTarget(intent.receiptTarget === true);
     setSpaceID(intent.spaceId);
     setTrail(intent.folders.map((folder) => ({ id: folder.id, name: folder.name })));
     reload();
@@ -376,9 +382,11 @@ export function FilePanel({
   }
   const selectedSpaceLabel = selectedSpace
     ? spaceLabel(selectedSpace, ownerName(selectedSpace))
-    : kindLabel({ kind: "private" });
+    : receiptTarget
+      ? "核对目标空间"
+      : kindLabel({ kind: "private" });
   const uploadTarget: UploadTarget | undefined =
-    selectedSpace && !viewing
+    selectedSpace && !viewing && !unverified
       ? { spaceId: selectedSpace.id, spaceKind: selectedSpace.kind, parentId: parentID, folders: trail }
       : undefined;
   const pickerRef = useRef<FilePicker>(null);
@@ -422,7 +430,7 @@ export function FilePanel({
     spaceID,
     parentID,
     viewing: Boolean(viewing),
-    loading,
+    loading: loading || unverified,
     busy: Boolean(activity),
   });
   // At a stopped destination, only the explicit continuation may send writes.
@@ -456,7 +464,7 @@ export function FilePanel({
       setError(`“${renaming.name}”的重命名未确认：${renameError.text}`);
     setReselect(confirmationUnavailable ? (listingUnavailable ? undefined : "unavailable") : "changed");
   } else if (pendingDelete && !activity && !canRemove) setPendingDelete(undefined);
-  const canCreate = Boolean(spaceID) && !viewing && !activity;
+  const canCreate = Boolean(spaceID) && !viewing && !activity && !unverified;
   const canReorder = order.sortBy === "manual" && !normalizedQuery && !loading && !activity;
   const reorderPeers =
     canReorder && selectedItem
@@ -486,6 +494,7 @@ export function FilePanel({
   const textPreview = useTextPreview(selectedItem, selectedItems.length);
 
   const chooseSpace = (nextSpaceID: string) => {
+    setReceiptTarget(false);
     setSpaceID(nextSpaceID);
     setTrail([]);
     setQuery("");
@@ -507,6 +516,7 @@ export function FilePanel({
     );
   };
   const navigateTo = (index: number) => {
+    setReceiptTarget(false);
     setTrail((value) => value.slice(0, index));
     setQuery("");
     setSelectedItemID("");
@@ -515,14 +525,20 @@ export function FilePanel({
     setContextMenu(undefined);
   };
   const openDirectory = (entry: FileEntry) => {
+    setReceiptTarget(false);
     setTrail((value) => [...value, { id: entry.id, name: entry.name }]);
   };
+  const rediscoverReceipt = receiptTarget && Boolean(receiptSpaceMissing || spaceError);
   const refreshAll = () => {
-    if (!spaceID) void loadSpaces();
+    if (!spaceID || rediscoverReceipt) void loadSpaces();
     else reload();
-    void refreshVolume();
+    if (!receiptTarget) void refreshVolume();
   };
-  const readError = spaceError || listingError;
+  const readError = rediscoverReceipt
+    ? "暂时无法核对目标空间。"
+    : receiptTarget && listingError
+      ? `暂时无法核对目标文件夹：${listingError}`
+      : spaceError || listingError;
   // Downloads go through the transfer center, which follows their progress;
   // a folder or several items arrive as one ZIP archive.
   const download = (targets: FileEntry[]) => {
@@ -630,6 +646,7 @@ export function FilePanel({
     setActivity("正在结束只读查看…");
     try {
       await endViewing(viewing.grantId);
+      setReceiptTarget(false);
       setTrail([]);
       await loadSpaces();
       setError("");
@@ -1130,7 +1147,7 @@ export function FilePanel({
             </span>
             {readError && (
               <button onClick={spaceError && spaceID ? () => void loadSpaces() : refreshAll}>
-                {spaceError ? "重试读取空间" : "重试读取目录"}
+                {rediscoverReceipt || spaceError ? "重试读取空间" : "重试读取目录"}
               </button>
             )}
           </div>
@@ -1258,7 +1275,7 @@ export function FilePanel({
               required
               onKeyDown={handleCreateFolderEscape}
             />
-            <button disabled={Boolean(activity)} onKeyDown={handleCreateFolderEscape}>
+            <button disabled={!canCreate} onKeyDown={handleCreateFolderEscape}>
               创建
             </button>
             <button type="button" onClick={() => setCreatingDirectory(false)} onKeyDown={handleCreateFolderEscape}>
@@ -1349,7 +1366,7 @@ export function FilePanel({
         viewing={Boolean(viewing)}
         can={can}
         commands={commands}
-        canCreate={!viewing && !activity}
+        canCreate={canCreate}
         canRefresh={Boolean(spaceID) && !loading}
         canRemove={canRemove}
         onOpen={openItem}
