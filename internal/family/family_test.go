@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/zhongwater123/A-NAS/internal/activity"
+	"github.com/zhongwater123/A-NAS/internal/ffmpegworker"
 	"github.com/zhongwater123/A-NAS/internal/sqlitedb"
 	"github.com/zhongwater123/A-NAS/internal/sqlitedb/sqlitedbtest"
 )
@@ -820,6 +821,10 @@ func TestRecordingsAreStoredWholeOrNotAtAll(t *testing.T) {
 	}
 	file, recording, err := f.store.OpenRecording(ctx, dad, record.ID)
 	if err != nil {
+		t.Fatal(err)
+	}
+	// The FFmpeg worker decodes the recording and takes only read-only inputs.
+	if err := ffmpegworker.ReadOnly(file); err != nil {
 		t.Fatal(err)
 	}
 	_ = file.Close()

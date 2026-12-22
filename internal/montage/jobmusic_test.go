@@ -6,6 +6,7 @@ import (
 	"io"
 	"testing"
 
+	"github.com/zhongwater123/A-NAS/internal/ffmpegworker"
 	"github.com/zhongwater123/A-NAS/internal/montage"
 )
 
@@ -75,6 +76,11 @@ func TestAJobFindsItsProjectsSong(t *testing.T) {
 	// The copy is what the film's sound is made from.
 	audio, err := f.store.Audio(ctx, "user:alice", id)
 	if err != nil {
+		t.Fatal(err)
+	}
+	// The film is assembled with it by the FFmpeg worker, which takes only
+	// read-only inputs.
+	if err := ffmpegworker.ReadOnly(audio); err != nil {
 		t.Fatal(err)
 	}
 	defer func() { _ = audio.Close() }()

@@ -12,6 +12,7 @@ import (
 	"testing"
 
 	"github.com/zhongwater123/A-NAS/internal/accounts"
+	"github.com/zhongwater123/A-NAS/internal/ffmpegworker"
 	"github.com/zhongwater123/A-NAS/internal/files"
 )
 
@@ -145,6 +146,11 @@ func TestMemberCanManageFilesWithoutSeeingAnotherPrivateSpace(t *testing.T) {
 	content, err := service.OpenContent(ctx, alice, restored.ID)
 	if err != nil {
 		t.Fatalf("OpenContent() error = %v", err)
+	}
+	// The media center, music and file previews hand this file to the FFmpeg
+	// worker, which takes only read-only inputs.
+	if err := ffmpegworker.ReadOnly(content.Reader); err != nil {
+		t.Fatal(err)
 	}
 	defer func() { _ = content.Reader.Close() }()
 	gotContents, err := io.ReadAll(content.Reader)
