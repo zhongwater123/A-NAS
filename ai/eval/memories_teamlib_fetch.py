@@ -338,11 +338,13 @@ def local_path(person_dir, relpath):
 
 
 def unique(relpath, taken):
-    if relpath not in taken:
+    """relpath, numbered when taken already has it. taken holds casefolded names: macOS and
+    Windows keep A.jpg and a.jpg in one file, so the second would overwrite the first."""
+    if relpath.casefold() not in taken:
         return relpath
     stem, ext = os.path.splitext(relpath)
     n = 2
-    while f"{stem} ({n}){ext}" in taken:
+    while f"{stem} ({n}){ext}".casefold() in taken:
         n += 1
     return f"{stem} ({n}){ext}"
 
@@ -371,7 +373,8 @@ def live_parts(item):
 
 
 def fetch(client, user_id, person_dir, scope, log=print):
-    """Saves every original the viewing shows into person_dir; returns (saved, kept) counts."""
+    """Saves every original the viewing shows into person_dir; returns (saved, kept, refused) counts.
+    refused are the files whose name local_path does not accept."""
     manifest_path = os.path.join(person_dir, "manifest.csv")
     rows = read_manifest(manifest_path)
     for r in rows:  # a manifest from before the check may hold a camera's blank time: no time
@@ -379,10 +382,10 @@ def fetch(client, user_id, person_dir, scope, log=print):
     done = collections.defaultdict(list)  # (source, asset id) -> its rows: a Live Photo has a still and a MOV
     for r in rows:
         done[(r["source"], r["source_id"].split("#")[0])].append(r)
-    taken = {r["relpath"] for r in rows}
+    taken = {r["relpath"].casefold() for r in rows}
     _owner, items = library_items(client, user_id) if scope == "library" else space_items(client, user_id)
     items = list(items)
-    saved = kept = 0
+    saved = kept = refused = 0
     for relpath, item in items:
         source = "library" if scope == "library" else "space"
         old = done.pop((source, item["id"]), [])
@@ -394,11 +397,12 @@ def fetch(client, user_id, person_dir, scope, log=print):
         try:
             local_path(person_dir, relpath)
         except ValueError as error:
+            refused += 1
             log(f"  skipped, {error}")
             continue
         for r in old:
             rows.remove(r)
-            taken.discard(r["relpath"])
+            taken.discard(r["relpath"].casefold())
         relpath = unique(relpath, taken)
         dest = local_path(person_dir, relpath)
         url = (f"/api/v1/photos/assets/{item['id']}/download" if scope == "library"
@@ -427,12 +431,13 @@ def fetch(client, user_id, person_dir, scope, log=print):
                     try:
                         inner_dest = local_path(person_dir, inner)
                     except ValueError as error:
+                        refused += 1
                         log(f"  skipped, {error}")
                         continue
                     data = archive.read(member)
                     with open(inner_dest, "wb") as file:
                         file.write(data)
-                    taken.add(inner)
+                    taken.add(inner.casefold())
                     is_mov = os.path.splitext(inner)[1].lower() in VIDEO
                     files.append((inner, inner_dest, hashlib.sha256(data).hexdigest(), len(data),
                                   "video/quicktime" if is_mov else media, f"{item['id']}#{len(files)}",
@@ -454,7 +459,7 @@ def fetch(client, user_id, person_dir, scope, log=print):
                          "offset": local["offset"] or ("" if is_video else "无偏移"), "camera": local["camera"],
                          "lat": "" if lat is None else f"{lat:.6f}", "lon": "" if lon is None else f"{lon:.6f}",
                          "gps_from": gps_from, "fetched_at": now})
-            taken.add(rel)
+            taken.add(rel.casefold())
         saved += 1
         if saved % 50 == 0:
             write_manifest(manifest_path, rows)
@@ -463,7 +468,7 @@ def fetch(client, user_id, person_dir, scope, log=print):
     if gone:
         log(f"  {gone} files no longer on the NAS moved out of the copy")
     write_manifest(manifest_path, rows)
-    return saved, kept
+    return saved, kept, refused
 
 
 def retire(person_dir, rows, source, listed):
@@ -544,13 +549,13 @@ def run_fetch(args, password=None, log=print, client=None):
         grant = start_viewing(client, member["id"], password, args.scope, args.reason or reason_for(args.scope))
         log(f"{args.person}: viewing {'opened' if grant else 'already open'} ({args.scope})")
     try:
-        saved, kept = fetch(client, member["id"], os.path.join(args.out, args.person), args.scope, log)
+        saved, kept, refused = fetch(client, member["id"], os.path.join(args.out, args.person), args.scope, log)
     finally:
         if grant and not args.keep_viewing:
             end_viewing(client, grant["id"])
             log(f"{args.person}: viewing ended")
     stats = summary(os.path.join(args.out, args.person))
-    log(f"{args.person}: {saved} saved, {kept} already there; {json.dumps(stats, ensure_ascii=False)}")
+    log(f"{args.person}: {saved} saved, {kept} already there, {refused} refused for their names; {json.dumps(stats, ensure_ascii=False)}")
     return stats
 
 
