@@ -14,11 +14,13 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
+	"syscall"
 	"testing"
 	"time"
 	"unicode"
 
 	"github.com/zhongwater123/A-NAS/internal/accounts"
+	"github.com/zhongwater123/A-NAS/internal/filebroker/wire"
 	"github.com/zhongwater123/A-NAS/internal/files/nameindex"
 	"github.com/zhongwater123/A-NAS/internal/sqlitedb"
 )
@@ -584,7 +586,7 @@ func TestFileSearchChecksSoManyMatchesAsTheMember(t *testing.T) {
 	files.keptOut = func(_ context.Context, path string) bool { return strings.Contains(path, "私密") }
 	hidden := make([]string, searchChecks+50)
 	for i := range hidden {
-		hidden[i] = fmt.Sprintf("私密/报告%03d.txt", i)
+		hidden[i] = fmt.Sprintf("私密%03d/报告%03d.txt", i, i)
 	}
 	// Names sort after the hidden ones within their tier.
 	addEntries(t, store, "space:shared", "公开/报告甲.txt", "公开/报告乙.txt")
@@ -605,6 +607,68 @@ func TestFileSearchChecksSoManyMatchesAsTheMember(t *testing.T) {
 	if n := files.lstats.Load(); n != searchChecks {
 		t.Fatalf("%d lookups; want %d", n, searchChecks)
 	}
+}
+
+// TestFileSearchAsksOnceForAFolderThatIsClosed: a folder that refuses one
+// match refuses every other in it and below it, so they are left out
+// unasked, and the matches ranked after them are still found.
+func TestFileSearchAsksOnceForAFolderThatIsClosed(t *testing.T) {
+	store, service := searchCatalog(t, visibleSpaces{{ID: "space:shared", Kind: accounts.SpaceKindShared}})
+	files := service.fs.(*catalogFiles)
+	files.keptOut = func(_ context.Context, path string) bool { return strings.Contains(path, "私密") }
+	hidden := make([]string, 2*searchChecks)
+	for i := range hidden {
+		hidden[i] = fmt.Sprintf("私密/报告%03d.txt", i)
+	}
+	addEntries(t, store, "space:shared", "报告/我的报告.txt", "私密/内层/报告内.txt")
+	addEntries(t, store, "space:shared", hidden...)
+	for searchNames(t, service, "x").Indexing {
+	}
+	files.lstats.Store(0)
+	result := searchNames(t, service, "报告")
+	if got := names(result); !sameStrings(got, []string{"我的报告.txt"}) || result.Truncated {
+		t.Fatalf("found %q, truncated %v; want the one reachable name", got, result.Truncated)
+	}
+	// The closed folder, the reachable match and, when it was asked about
+	// together with the closed folder, the one below it.
+	if n := files.lstats.Load(); n > 3 {
+		t.Fatalf("%d lookups; want one for each folder", n)
+	}
+}
+
+// TestFileSearchLeavesOutWhatLiesUnderAReplacedFolder: a folder replaced
+// outside A-NAS by a file or a symbolic link of its name, before a pass sees
+// it, hides what the catalog still keeps under it, not every match. The File
+// Broker answers "unsupported" for both, the local file system the errno.
+func TestFileSearchLeavesOutWhatLiesUnderAReplacedFolder(t *testing.T) {
+	for name, refusal := range map[string]error{
+		"through the broker": &wire.Error{Code: wire.CodeUnsupported, Message: "not a directory"},
+		"a file":             &fs.PathError{Op: "lstat", Path: "旧夹", Err: syscall.ENOTDIR},
+		"a symbolic link":    &fs.PathError{Op: "lstat", Path: "旧夹", Err: syscall.ELOOP},
+	} {
+		t.Run(name, func(t *testing.T) {
+			store, service := searchCatalog(t, visibleSpaces{{ID: "space:shared", Kind: accounts.SpaceKindShared}})
+			addEntries(t, store, "space:shared", "旧夹/报告1.txt", "新夹/报告2.txt")
+			service.fs = replacedFolder{service.fs, refusal}
+			result := searchNames(t, service, "报告")
+			if got := names(result); !sameStrings(got, []string{"报告2.txt"}) {
+				t.Fatalf("found %q; want the match that is still there", got)
+			}
+		})
+	}
+}
+
+// replacedFolder answers err for what the catalog keeps under 旧夹.
+type replacedFolder struct {
+	FileSystem
+	err error
+}
+
+func (r replacedFolder) Lstat(ctx context.Context, path string) (FileInfo, error) {
+	if strings.Contains(path, "旧夹") {
+		return FileInfo{}, r.err
+	}
+	return r.FileSystem.Lstat(ctx, path)
 }
 
 // TestFileSearchFailsWhenTheFileSystemCannotAnswer: a lookup that fails for

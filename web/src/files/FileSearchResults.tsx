@@ -45,7 +45,8 @@ export function FileSearchResults({
   spaceName: (spaceID: string) => string;
   onOpen: (match: FileSearchMatch) => void;
 }) {
-  const settled = useDebounced(query.trim(), typingPause);
+  // Mounted by the first letter typed, which is not a pause either.
+  const settled = useDebounced(query.trim(), typingPause, "");
   const search = useQuery(
     {
       queryKey: ["file-search", userID, settled, revision],
@@ -94,10 +95,17 @@ export function FileSearchResults({
       {body}
       {result && (
         <p className={styles.fileSearchFooter} role="status">
-          {result.items.length > 0 && `找到 ${result.items.length} 项`}
-          {result.truncated && "；匹配的项目较多，只显示前面的，输入更多字可缩小范围"}
-          {result.indexing && `${result.items.length > 0 ? "；" : ""}文件名索引尚未建完，结果可能不全`}
-          {search.isError && `${result.items.length > 0 ? "；" : ""}${failure(search.error)}`}
+          {[
+            result.items.length > 0 && `找到 ${result.items.length} 项`,
+            result.truncated &&
+              (result.items.length > 0
+                ? "匹配的项目较多，只显示前面的，输入更多字可缩小范围"
+                : "没有查完所有名称，输入更多字再试"),
+            result.indexing && "文件名索引尚未建完，结果可能不全",
+            search.isError && failure(search.error),
+          ]
+            .filter(Boolean)
+            .join("；")}
         </p>
       )}
     </div>

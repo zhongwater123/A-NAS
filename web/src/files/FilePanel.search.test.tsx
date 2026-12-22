@@ -1,4 +1,4 @@
-import { render, screen, waitFor, within } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
@@ -161,6 +161,54 @@ describe("searching all spaces", () => {
     await user.click(screen.getByRole("button", { name: "刷新文件列表" }));
     const results = await screen.findByRole("list", { name: "搜索结果" });
     expect(within(results).getByRole("button", { name: /2024体检报告\.pdf/ })).toBeTruthy();
+  });
+
+  it("waits for typing to pause before the first search too", async () => {
+    const searched: string[] = [];
+    serve({
+      spaces: [ownSpace, sharedSpace],
+      entries: [notes],
+      found: (q) => {
+        searched.push(q);
+        return [];
+      },
+    });
+    const user = userEvent.setup();
+    renderFiles();
+    await screen.findByRole("row", { name: /笔记\.txt/ });
+    await user.click(screen.getByRole("button", { name: "所有空间" }));
+    const box = screen.getByLabelText("搜索所有空间");
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    try {
+      fireEvent.change(box, { target: { value: "体" } });
+      await act(() => vi.advanceTimersByTimeAsync(200));
+      fireEvent.change(box, { target: { value: "体检" } });
+      await act(() => vi.advanceTimersByTimeAsync(200));
+      expect(searched).toEqual([]);
+      await act(() => vi.advanceTimersByTimeAsync(100));
+    } finally {
+      vi.useRealTimers();
+    }
+    expect(await screen.findByText("没有找到“体检”")).toBeTruthy();
+    expect(searched).toEqual(["体检"]);
+  });
+
+  it("says that a search was cut short when it found nothing", async () => {
+    serve({ spaces: [ownSpace], entries: [notes] });
+    server.use(
+      http.get("/api/v1/files/search", ({ response }) =>
+        response(200).json({ items: [], truncated: true, indexing: true }),
+      ),
+    );
+    const user = userEvent.setup();
+    renderFiles();
+    await screen.findByRole("row", { name: /笔记\.txt/ });
+    await user.click(screen.getByRole("button", { name: "所有空间" }));
+    await user.type(screen.getByLabelText("搜索所有空间"), "ti");
+    expect(await screen.findByText("没有找到“ti”")).toBeTruthy();
+    expect(screen.getByText(/没有查完所有名称/).textContent).toBe(
+      "没有查完所有名称，输入更多字再试；文件名索引尚未建完，结果可能不全",
+    );
   });
 
   it("folds width, says what it left out and opens a folder that matched", async () => {

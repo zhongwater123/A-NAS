@@ -554,54 +554,123 @@ WHERE e.space_id IN (`+sqlitedb.Placeholders(len(visible))+`) AND e.trashed = 0 
 // them: the catalog is shared by every member, but a folder's permissions
 // may keep one out of it, and listing the folder would show them nothing
 // (ADR 0008). It checks until searchResults+1 are kept or searchChecks are
-// checked; stopped says that it ran out of checks with matches left.
+// checked; stopped says that it ran out of checks with matches left. A
+// folder that refuses one match refuses all in it, so the others are left
+// out unasked: one closed folder does not use up the checks.
 func (s *Service) reachableMatches(ctx context.Context, roots map[string]string, ranked []rankedMatch) ([]SearchMatch, bool, error) {
 	out := make([]SearchMatch, 0, min(len(ranked), searchResults+1))
-	checked := 0
-	for checked < len(ranked) && len(out) <= searchResults {
-		if checked >= searchChecks {
-			return out, true, nil
+	closed, asked := map[string]bool{}, map[string]bool{}
+	checks, next := 0, 0
+	for next < len(ranked) && len(out) <= searchResults {
+		batch := ranked[next:min(len(ranked), next+searchResults+1-len(out))]
+		next += len(batch)
+		found := make([]reach, len(batch))
+		waiting := make([]int, len(batch))
+		for i := range waiting {
+			waiting[i] = i
 		}
-		batch := ranked[checked:min(len(ranked), checked+searchResults+1-len(out), searchChecks)]
-		reached := make([]bool, len(batch))
-		group, groupCtx := errgroup.WithContext(ctx)
-		group.SetLimit(searchCheckers)
+		stopped := false
+		// The first round asks for one match of each folder not asked about
+		// before, the second for the rest of those that are not closed.
+		for len(waiting) > 0 && !stopped {
+			var round, later []int
+			first := map[string]bool{}
+			for _, i := range waiting {
+				root, path, ok := matchPath(roots, batch[i])
+				folder := filepath.Dir(path)
+				switch {
+				case !ok || underClosed(closed, root, folder):
+				case asked[folder] || !first[folder]:
+					first[folder] = true
+					round = append(round, i)
+				default:
+					later = append(later, i)
+				}
+			}
+			if left := searchChecks - checks; len(round) > left {
+				round, stopped = round[:left], true
+			}
+			checks += len(round)
+			group, groupCtx := errgroup.WithContext(ctx)
+			group.SetLimit(searchCheckers)
+			for _, i := range round {
+				_, path, _ := matchPath(roots, batch[i])
+				group.Go(func() (err error) {
+					found[i], err = s.reaches(groupCtx, path)
+					return err
+				})
+			}
+			if err := group.Wait(); err != nil {
+				return nil, false, err
+			}
+			for _, i := range round {
+				_, path, _ := matchPath(roots, batch[i])
+				asked[filepath.Dir(path)] = true
+				if found[i] == reachRefused {
+					closed[filepath.Dir(path)] = true
+				}
+			}
+			waiting = later
+		}
 		for i, match := range batch {
-			group.Go(func() (err error) {
-				reached[i], err = s.reaches(groupCtx, roots[match.SpaceID], match.relativePath)
-				return err
-			})
-		}
-		if err := group.Wait(); err != nil {
-			return nil, false, err
-		}
-		for i, match := range batch {
-			if reached[i] {
+			if found[i] == reachYes {
 				out = append(out, match.SearchMatch)
 			}
 		}
-		checked += len(batch)
+		if stopped {
+			return out, true, nil
+		}
 	}
 	return out, false, nil
 }
 
-// reaches says whether the member reaches the entry at relativePath below
-// root: that every folder above it lets them through. An entry that is no
-// longer there is left out too, until a pass finds where it went.
-func (s *Service) reaches(ctx context.Context, root, relativePath string) (bool, error) {
-	path := filepath.Join(root, filepath.FromSlash(relativePath))
-	if root == "" || !withinRoot(root, path) {
-		return false, nil
+// matchPath is where match is and the root of its space; ok is false when
+// the path does not lie below that root.
+func matchPath(roots map[string]string, match rankedMatch) (root, path string, ok bool) {
+	root = roots[match.SpaceID]
+	path = filepath.Join(root, filepath.FromSlash(match.relativePath))
+	return root, path, root != "" && withinRoot(root, path)
+}
+
+// underClosed says whether folder, or one above it up to root, is closed.
+func underClosed(closed map[string]bool, root, folder string) bool {
+	for ; withinRoot(root, folder); folder = filepath.Dir(folder) {
+		if closed[folder] {
+			return true
+		}
+		if folder == root {
+			break
+		}
 	}
+	return false
+}
+
+// reach is what asking for one match as the member told.
+type reach int
+
+const (
+	reachNo      reach = iota // it is no longer at its path, or not asked
+	reachRefused              // a folder above it does not let them through
+	reachYes
+)
+
+// reaches says whether the member reaches the entry at path: that every
+// folder above it lets them through. An entry that is no longer there is
+// left out too, until a pass finds where it went; so is one whose folder was
+// replaced by a file or a symbolic link, which the File Broker reports as an
+// unsupported type.
+func (s *Service) reaches(ctx context.Context, path string) (reach, error) {
 	_, err := s.fs.Lstat(ctx, path)
 	switch {
 	case err == nil:
-		return true, nil
-	case errors.Is(err, fs.ErrPermission), errors.Is(err, ErrForbidden), errors.Is(err, fs.ErrNotExist),
-		errors.Is(err, ErrNotFound), errors.Is(err, syscall.ENOTDIR):
-		return false, nil
+		return reachYes, nil
+	case errors.Is(err, fs.ErrPermission):
+		return reachRefused, nil
+	case errors.Is(err, ErrForbidden), errors.Is(err, fs.ErrNotExist), errors.Is(err, ErrNotFound),
+		errors.Is(err, ErrUnsupportedType), errors.Is(err, syscall.ENOTDIR), errors.Is(err, syscall.ELOOP):
+		return reachNo, nil
 	}
-	return false, err
+	return reachNo, err
 }
 
 func holdsAll(name string, words []string) bool {
@@ -613,10 +682,10 @@ func holdsAll(name string, words []string) bool {
 	return true
 }
 
-// searchFolders fills in the folders above each match, reading each folder
-// once however many matches it holds.
 type searchFolder struct{ name, parentID string }
 
+// searchFolders fills in the folders above each match, reading each folder
+// once however many matches it holds.
 func (s *Service) searchFolders(ctx context.Context, matches []SearchMatch) error {
 	known := map[string]searchFolder{}
 	wanted := map[string]bool{}
