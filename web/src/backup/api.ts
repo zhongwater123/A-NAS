@@ -1,8 +1,11 @@
-import { APIError, call, client } from "../api/client";
-import { errorText } from "../api/errorMessages";
+import { APIError, call, client, normalizeAPIError } from "../api/client";
+import { errorCodeText, errorText } from "../api/errorMessages";
 import type { Snapshot, SnapshotEntry, SnapshotSchedule, SnapshotScheduleSettings } from "../api.generated";
+import { validateSnapshot } from "../backup.validators.generated";
+import { validateFileEntry } from "../file-entry.validators.generated";
 import { announceRestored, announceTrashed } from "../files/changes";
 import { compareEntries } from "../lib/fileNames";
+import { validateSnapshotSchedule } from "../snapshot-schedule.validators.generated";
 
 export type {
   RemovedEntry,
@@ -29,61 +32,140 @@ export const maxKeep = 100;
 const space = (spaceId: string) => ({ params: { path: { spaceId } } });
 const snapshot = (snapshotId: string) => ({ params: { path: { snapshotId } } });
 
-export const listSnapshots = async (spaceId: string, signal?: AbortSignal) =>
-  (await call(client.GET("/api/v1/spaces/{spaceId}/snapshots", { ...space(spaceId), signal }))).items;
+// receipt accepts an OK reply only with the expected status and a matching
+// body. Anything else is malformed: the request may or may not have taken effect.
+export function receipt<Data>(
+  pending: Promise<{ data?: Data; error?: unknown; response: Response }>,
+  status: number,
+  matches: (data: Data | undefined) => boolean = () => true,
+) {
+  return call(
+    pending.then((result) => {
+      const { response, data } = result;
+      if (response.ok && (response.status !== status || !matches(data))) {
+        throw new APIError(response.status, "malformed_response");
+      }
+      return result;
+    }),
+  );
+}
+
+// The status and code pairs of refusals known to come before anything is written.
+type Refusals = Readonly<Record<number, readonly string[]>>;
+
+// Every write can be refused with these before its handler runs.
+const gateRefusals: Refusals = {
+  400: ["invalid_request"],
+  401: ["authentication_required"],
+  403: ["csrf_failed", "password_change_required", "not_allowed_for_vnas"],
+  413: ["request_too_large"],
+};
+
+// refused says that the service turned a write down before writing anything;
+// own lists the refusals of that write's handler.
+export const refused = (error: unknown, own: Refusals = {}) =>
+  error instanceof APIError && [gateRefusals, own].some((table) => Boolean(table[error.status]?.includes(error.code)));
+
+// A receipt check reads the list strictly: every row must be a complete
+// snapshot with an ID. The poll only needs the rows to belong to the space.
+export const listSnapshots = async (spaceId: string, signal?: AbortSignal, strict = false) =>
+  (
+    await receipt(
+      client.GET("/api/v1/spaces/{spaceId}/snapshots", { ...space(spaceId), signal }),
+      200,
+      (data) =>
+        Array.isArray(data?.items) &&
+        data.items.every(
+          (item) => item?.spaceId === spaceId && (!strict || (validateSnapshot(item) && item.id.trim() !== "")),
+        ),
+    )
+  ).items;
 export const createSnapshot = (spaceId: string, name: string) =>
-  call(client.POST("/api/v1/spaces/{spaceId}/snapshots", { ...space(spaceId), body: { name } }));
+  // An OK HTTP response alone is not a receipt for the submitted snapshot.
+  receipt(
+    client.POST("/api/v1/spaces/{spaceId}/snapshots", { ...space(spaceId), body: { name } }),
+    201,
+    (data) =>
+      validateSnapshot(data) &&
+      !!data?.id.trim() &&
+      data.spaceId === spaceId &&
+      data.name === name &&
+      data.origin === "manual",
+  );
 export const deleteSnapshot = (snapshotId: string) =>
-  call(client.DELETE("/api/v1/snapshots/{snapshotId}", snapshot(snapshotId)));
-export const keepSnapshot = (snapshotId: string) =>
-  call(client.POST("/api/v1/snapshots/{snapshotId}/keep", snapshot(snapshotId)));
+  receipt(client.DELETE("/api/v1/snapshots/{snapshotId}", snapshot(snapshotId)), 204);
+// Keeping turns the snapshot into a manual one in the same space.
+export const keepSnapshot = (target: Pick<Snapshot, "id" | "spaceId">) =>
+  receipt(
+    client.POST("/api/v1/snapshots/{snapshotId}/keep", snapshot(target.id)),
+    200,
+    (data) =>
+      validateSnapshot(data) && data?.id === target.id && data.spaceId === target.spaceId && data.origin === "manual",
+  );
 // listSnapshotEntries lists a snapshot's folder in 文件管理's order, so the
 // same folder reads the same in a snapshot as it does now.
-export const listSnapshotEntries = async (snapshotId: string, parentId = "") =>
+export const listSnapshotEntries = async (snapshotId: string, parentId = "", signal?: AbortSignal) =>
   (
     await call(
-      client.GET("/api/v1/snapshots/{snapshotId}/entries", { params: { path: { snapshotId }, query: { parentId } } }),
+      client.GET("/api/v1/snapshots/{snapshotId}/entries", {
+        params: { path: { snapshotId }, query: { parentId } },
+        signal,
+      }),
     )
   ).items.sort(compareEntries);
 export const snapshotDownloadURL = (snapshotId: string, entryId: string) =>
   `/api/v1/snapshots/${encodeURIComponent(snapshotId)}/entries/${encodeURIComponent(entryId)}/content`;
-// restoreEntry copies a file or a whole folder into parentId of the
-// snapshot's space. With replace, a file of that name goes to the recycle bin
-// and the restored file takes its place.
+// Only history replacement may put the current file of this name in the
+// recycle bin. Ordinary copies use restoreCopy for their own receipts.
 export async function restoreEntry(
   snapshotId: string,
   entryId: string,
   parentId: string,
   name: string,
-  replace = false,
+  replacement: { previousFileId: string; spaceId: string },
 ) {
-  const restored = await call(
+  const restored = await receipt(
     client.POST("/api/v1/snapshots/{snapshotId}/entries/{entryId}/restore", {
       params: { path: { snapshotId, entryId } },
-      body: replace ? { parentId, name, replace } : { parentId, name },
+      body: { parentId, name, replace: true },
     }),
+    201,
+    // Both replacement and numbered fallback create a fresh file in the requested folder.
+    (data) =>
+      validateFileEntry(data) &&
+      data?.kind === "file" &&
+      !!data.id &&
+      data.spaceId === replacement.spaceId &&
+      (data.parentId ?? "") === parentId &&
+      !!data.name &&
+      data.id !== replacement.previousFileId,
   );
   announceRestored(restored.spaceId);
-  if (replace) announceTrashed();
+  announceTrashed();
   return restored;
-}
-// restoreSnapshot copies everything a snapshot holds into a new folder.
-export async function restoreSnapshot(snapshotId: string, parentId: string, name: string) {
-  const folder = await call(
-    client.POST("/api/v1/snapshots/{snapshotId}/restore", { ...snapshot(snapshotId), body: { parentId, name } }),
-  );
-  announceRestored(folder.spaceId);
-  return folder;
 }
 export const listRemovedEntries = (spaceId: string, signal?: AbortSignal) =>
   call(client.GET("/api/v1/spaces/{spaceId}/removed-entries", { ...space(spaceId), signal }));
 // listVersions reads the versions snapshots hold of a file in the space.
-export const listVersions = (fileId: string) =>
-  call(client.GET("/api/v1/files/{fileId}/versions", { params: { path: { fileId } } }));
+export const listVersions = (fileId: string, signal?: AbortSignal) =>
+  call(client.GET("/api/v1/files/{fileId}/versions", { params: { path: { fileId } }, signal }));
+const scheduleReceipt = (spaceId: string, pending: ReturnType<typeof getScheduleResponse>) =>
+  receipt(pending, 200, (data) => validateSnapshotSchedule(data) && data?.spaceId === spaceId);
+const getScheduleResponse = (spaceId: string, signal?: AbortSignal) =>
+  client.GET("/api/v1/spaces/{spaceId}/snapshot-schedule", { ...space(spaceId), signal });
 export const getSchedule = (spaceId: string, signal?: AbortSignal) =>
-  call(client.GET("/api/v1/spaces/{spaceId}/snapshot-schedule", { ...space(spaceId), signal }));
+  scheduleReceipt(spaceId, getScheduleResponse(spaceId, signal));
 export const saveSchedule = (spaceId: string, settings: ScheduleSettings) =>
-  call(client.PUT("/api/v1/spaces/{spaceId}/snapshot-schedule", { ...space(spaceId), body: settings }));
+  scheduleReceipt(
+    spaceId,
+    client.PUT("/api/v1/spaces/{spaceId}/snapshot-schedule", { ...space(spaceId), body: settings }),
+  );
+export const scheduleSaveUnconfirmed = (error: unknown) => {
+  const { status } = normalizeAPIError(error);
+  // Past the gate, the update validates the request before writing (422). Its final read
+  // can answer 403 after the write if access was withdrawn.
+  return status !== 422 && !refused(error);
+};
 export const searchSnapshots = (spaceId: string, query: string, signal?: AbortSignal) =>
   call(
     client.GET("/api/v1/spaces/{spaceId}/snapshot-search", {
@@ -97,4 +179,15 @@ export function messageOf(error: unknown): string {
   return errorText(error, "backup");
 }
 
+// statedReason words why a write failed when the service said so. A dropped
+// connection, an unreadable reply or an internal error states no reason.
+const unstated = ["network_error", "malformed_response", "request_failed", "internal_error"];
+export const statedReason = (error: unknown) =>
+  (error instanceof APIError && !unstated.includes(error.code) && errorCodeText(error.code, "backup")) || "";
+
 export const isVolumeOffline = (error: unknown) => error instanceof APIError && error.code === "volume_unavailable";
+
+// Retry only temporary read failures, not a removed or inaccessible target.
+export const canRetryBackupRead = (error: unknown) =>
+  error instanceof APIError &&
+  (error.code === "network_error" || error.status === 408 || error.status === 429 || error.status >= 500);
