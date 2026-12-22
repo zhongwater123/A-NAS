@@ -808,6 +808,9 @@ export class TransferStore {
     try {
       const transfer = await createDownload(entryIds);
       if (!active()) return;
+      // A list admitted before the new ticket can omit it. Do not let that
+      // snapshot replace the confirmed receipt before the next poll.
+      void this.listClient?.cancelQueries();
       this.merge(transfer);
       fetchDownload(transfer);
       this.poll(500);
@@ -914,8 +917,18 @@ export class TransferStore {
       refetchIntervalInBackground: true,
       refetchInterval: this.listInterval,
     });
-    this.list.subscribe(({ isFetching, isFetched, isError, data }) => {
+    const list = this.list;
+    let observedData = 0;
+    let observedErrors = 0;
+    list.subscribe(({ isFetching, isFetched, isError, data }) => {
       if (isFetching || !isFetched) return;
+      // Cancellation restores the previous query state. That is not a new
+      // list response: replaying it here can erase locally confirmed tickets
+      // that arrived since the cached response (including concurrent downloads).
+      const { dataUpdateCount, errorUpdateCount } = list.getCurrentQuery().state;
+      if (dataUpdateCount === observedData && errorUpdateCount === observedErrors) return;
+      observedData = dataUpdateCount;
+      observedErrors = errorUpdateCount;
       if (isError || !data) {
         if (!this.snapshot.listError) this.set({ listError: true });
         return;
