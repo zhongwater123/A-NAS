@@ -3,10 +3,12 @@ package httpapi_test
 import (
 	"bytes"
 	"encoding/json"
+	"fmt"
 	"io"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -140,6 +142,26 @@ func TestCloakMailboxIsTheMembersOwn(t *testing.T) {
 	if export.Header().Get("Content-Type") != "application/zip" || !strings.Contains(export.Header().Get("Content-Disposition"), "attachment") ||
 		!bytes.Contains(export.Body.Bytes(), []byte("events.jsonl")) {
 		t.Fatalf("export = %v", export.Header())
+	}
+
+	// A letter sent earlier, as the ledger keeps it, is read back whole.
+	ledger := filepath.Join(dir, "cloak", "ledger", edit.ID, "events.jsonl")
+	written, err := os.ReadFile(ledger)
+	if err != nil {
+		t.Fatal(err)
+	}
+	seq := bytes.Count(written, []byte("\n")) + 1
+	letter := fmt.Sprintf(`{"seq":%d,"at":"2026-12-14T17:00:00Z","kind":"letter_sent","by":"owner","to":"submitted","broker":"truthfinder",`+
+		`"letter":{"broker":"truthfinder","broker_name":"TruthFinder, LLC","to":"privacy@truthfinder.com","from":"owner@mail.test",`+
+		`"subject":"Request to delete personal information","body":"Please delete the personal information of Owner Sample.",`+
+		`"pack":"us-generic","pack_version":"1","template":"t","message_id":"m1@cloak.test"}}`+"\n", seq)
+	if err := os.WriteFile(ledger, append(written, letter...), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	read := strings.Replace(path(cloakapi.MailItemPath), "{mailID}", fmt.Sprintf("m%d", seq), 1)
+	if got := client.do(http.MethodGet, read, "", nil, http.StatusOK).Body.String(); !strings.Contains(got, "Please delete the personal information of Owner Sample.") ||
+		!strings.Contains(got, `"kind":"letter"`) {
+		t.Fatalf("the letter = %s", got)
 	}
 
 	client.do(http.MethodPut, cloakapi.MailboxPath, strings.Replace(fields, `"owner@mail.test","displayName"`, `"not an address","displayName"`, 1), nil, http.StatusUnprocessableEntity)

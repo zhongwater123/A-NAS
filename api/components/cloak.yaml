@@ -195,13 +195,22 @@ schemas:
     properties:
       mail: { type: array, items: { $ref: "#/schemas/CloakMail" } }
   CloakMailText:
-    allOf:
-      - { $ref: "#/schemas/CloakMail" }
-      - type: object
-        required: [text]
-        properties:
-          text: { type: string, description: "Plain text; a reply's is the broker's, untrusted." }
-          clipped: { type: boolean }
+    type: object
+    description: "A CloakMail with its words."
+    additionalProperties: false
+    required: [id, kind, broker, brokerName, at, from, subject, kept, text]
+    properties:
+      id: { type: string }
+      kind: { type: string, enum: [letter, reply] }
+      broker: { type: string }
+      brokerName: { type: string }
+      at: { type: string, format: date-time }
+      from: { type: string }
+      to: { type: string }
+      subject: { type: string }
+      kept: { type: boolean }
+      text: { type: string, description: "Plain text; a reply's is the broker's, untrusted." }
+      clipped: { type: boolean, description: "Only the first 64 KiB are here; the export has it whole." }
   CloakDone:
     type: object
     additionalProperties: false

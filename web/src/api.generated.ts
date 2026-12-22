@@ -9654,9 +9654,22 @@ export interface components {
         CloakMailList: {
             mail: components["schemas"]["CloakMail"][];
         };
-        CloakMailText: components["schemas"]["CloakMail"] & {
+        /** @description A CloakMail with its words. */
+        CloakMailText: {
+            id: string;
+            /** @enum {string} */
+            kind: "letter" | "reply";
+            broker: string;
+            brokerName: string;
+            /** Format: date-time */
+            at: string;
+            from: string;
+            to?: string;
+            subject: string;
+            kept: boolean;
             /** @description Plain text; a reply's is the broker's, untrusted. */
             text: string;
+            /** @description Only the first 64 KiB are here; the export has it whole. */
             clipped?: boolean;
         };
         CloakDone: {
