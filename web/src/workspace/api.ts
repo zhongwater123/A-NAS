@@ -1,4 +1,5 @@
 import { call, client, rawBody } from "../api/client";
+import { expectedStatus } from "../api/expectedStatus";
 import { requestKey } from "../api/requestKey";
 import type { components } from "../api.generated";
 import { isLocalConsole } from "../lib/localConsole";
@@ -19,15 +20,38 @@ const page = (pageId: string) => ({ params: { path: { pageId } } });
 // A page is sent as its file: the contract types text/html as a string.
 const html = (file: Blob) => ({ ...rawBody(file), headers: { "Content-Type": "text/html" } });
 
-export async function listPages(signal?: AbortSignal): Promise<WorkspacePageSummary[]> {
-  return (await call(client.GET("/api/v1/workspace/pages", { signal }))).items;
-}
+export const readPageList = (signal?: AbortSignal) =>
+  call(client.GET("/api/v1/workspace/pages", { signal, middleware: [expectedStatus(200)] }));
 
 export const getPage = (pageId: string, signal?: AbortSignal) =>
   call(client.GET("/api/v1/workspace/pages/{pageId}", { ...page(pageId), signal }));
 
+// A visible tab already has its history in the query cache. Ask only for
+// current metadata when that history is unchanged, while still accepting a
+// full response from an older service that ignores the opt-in parameter.
+export async function pollPage(pageId: string, cached: WorkspacePage | undefined, signal: AbortSignal) {
+  const historyKey = cached?.historyKey ?? "";
+  const fresh = await call(
+    client.GET("/api/v1/workspace/pages/{pageId}", {
+      params: { path: { pageId }, query: { historyKey } },
+      signal,
+    }),
+  );
+  if (fresh.versions.length) return fresh;
+  if (cached?.versions.length && historyKey && fresh.historyKey === historyKey) {
+    return { ...fresh, versions: cached.versions };
+  }
+  return getPage(pageId, signal);
+}
+
 export const createPage = (file: File) =>
-  call(client.POST("/api/v1/workspace/pages", { params: { query: { name: file.name } }, ...html(file) }));
+  call(
+    client.POST("/api/v1/workspace/pages", {
+      params: { query: { name: file.name } },
+      ...html(file),
+      middleware: [expectedStatus(201)],
+    }),
+  );
 
 // saveVersion uploads file as the version after baseVersion; another version
 // saved since answers 409 page_changed.

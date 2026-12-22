@@ -31,7 +31,12 @@ const STATUS_DONE: Record<TodoStatus, string> = { done: "已处理", ignored: "�
 
 // TodosPanel is the 待办 window: what to be reminded of, what is open, what
 // waits until a later day, and what was closed in the last 30 days.
-export function TodosPanel({ userId, intent, onIntentHandled }: Props) {
+export function TodosPanel(props: Props) {
+  // A dialog, including an unsaved draft, belongs only to this signed-in account.
+  return <AccountTodos key={props.userId} {...props} />;
+}
+
+function AccountTodos({ userId, intent, onIntentHandled }: Props) {
   // In the server's order, the most urgent first; it is read again just
   // after midnight, when what is due moves a day closer (queries.ts).
   const list = useTodos(userId);
@@ -254,6 +259,7 @@ export function TodosPanel({ userId, intent, onIntentHandled }: Props) {
       {content()}
       {editing && (
         <TodoDialog
+          key={editing === "new" ? editing : editing.id}
           userId={userId}
           todo={editing === "new" ? undefined : editing}
           container={root}
@@ -263,7 +269,8 @@ export function TodosPanel({ userId, intent, onIntentHandled }: Props) {
             changedTodo(userId, saved);
             toast({ text: created ? `已新建“${saved.title}”` : "已保存", tone: "done" });
           }}
-          onChanged={() => {
+          onRecovered={(existing) => changedTodo(userId, existing)}
+          onUnchangedConflict={() => {
             setEditing(undefined);
             toast({ text: errorCodeText("changed", "todos") ?? "", tone: "error" });
             void readListAgain(userId);

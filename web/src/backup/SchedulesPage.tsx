@@ -1,9 +1,9 @@
 import { CalendarClock, CircleAlert, CircleCheck, Clock3, Info, SlidersHorizontal } from "lucide-react";
-import { useEffect, useRef, useState } from "react";
+import { Fragment, useEffect, useRef, useState } from "react";
 
 import type { Space } from "../api.generated";
 import { spaceLabel } from "../lib/spaces";
-import { Spinner } from "../ui/workspace";
+import { Notice, Spinner } from "../ui/workspace";
 import workspaceStyles from "../ui/workspace.module.css";
 import {
   type Frequency,
@@ -15,7 +15,7 @@ import {
   type SnapshotSchedule,
   saveSchedule,
 } from "./api";
-import { useBackup } from "./BackupCenter";
+import { SpaceReadRetry, useBackup } from "./BackupCenter";
 import styles from "./backup.module.css";
 import {
   describeRetention,
@@ -138,14 +138,29 @@ export function SchedulesPage() {
       </header>
       <div className={styles.bkScheduleList}>
         {spaces.map((space) => {
-          const schedule = data[space.id]?.schedule;
-          return schedule ? (
-            <ScheduleCard key={space.id} space={space} schedule={schedule} />
-          ) : (
-            <section key={space.id} className={`${styles.bkCard} ${styles.bkScheduleCard} ${styles.loading}`}>
-              <Spinner small />
-              正在读取{spaceLabel(space)}的设置…
-            </section>
+          const { schedule, scheduleError } = data[space.id] ?? {};
+          return (
+            <Fragment key={space.id}>
+              {scheduleError && (
+                <section className={`${styles.bkCard} ${styles.bkScheduleCard}`}>
+                  <Notice tone="danger">
+                    <span>
+                      无法读取{spaceLabel(space)}的定时快照设置。{scheduleError}
+                      {schedule && "下方仍显示上次读取的设置。"}
+                    </span>
+                  </Notice>
+                  <SpaceReadRetry space={space} />
+                </section>
+              )}
+              {schedule ? (
+                <ScheduleCard space={space} schedule={schedule} />
+              ) : !scheduleError ? (
+                <section className={`${styles.bkCard} ${styles.bkScheduleCard} ${styles.loading}`}>
+                  <Spinner small />
+                  正在读取{spaceLabel(space)}的设置…
+                </section>
+              ) : null}
+            </Fragment>
           );
         })}
       </div>

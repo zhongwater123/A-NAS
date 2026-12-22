@@ -1,0 +1,266 @@
+import { QueryClient } from "@tanstack/react-query";
+import { act, render, screen, waitFor, within } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import { HttpResponse } from "msw";
+import { expect, it, vi } from "vitest";
+
+import { filesHandlers, fileWrites, folder, ownSpace, sharedSpace } from "../test/handlers/files";
+import { memberShare, shareSaves } from "../test/handlers/shares";
+import { apiError, http, server } from "../test/server";
+import { SaveDialog } from "./SaveDialog";
+
+const target = folder("收件箱", { id: "folder:inbox", spaceId: ownSpace.id });
+const share = memberShare();
+
+function open() {
+  render(<SaveDialog share={share} entryIds={[share.entries[0].id]} onClose={vi.fn()} onSaved={vi.fn()} />);
+  return within(screen.getByRole("dialog", { name: "保存到我的空间" }));
+}
+
+function deferred() {
+  let release!: () => void;
+  const promise = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  return { promise, release };
+}
+
+it("does not report an empty destination list after discovery fails, and retries in place by GET", async () => {
+  let reads = 0;
+  const saves = shareSaves([]);
+  const writes = fileWrites();
+  server.use(...filesHandlers(), ...writes.handlers, saves.handler);
+  server.use(
+    http.get("/api/v1/spaces", ({ response }) => {
+      if (++reads === 1) return response.untyped(HttpResponse.json(apiError("unavailable"), { status: 503 }));
+      return response(200).json({ items: [ownSpace] });
+    }),
+  );
+  const dialog = open();
+  const user = userEvent.setup();
+  await dialog.findByRole("alert");
+  expect(dialog.queryByText("没有可以写入的个人空间或共享文件夹")).not.toBeInTheDocument();
+  expect(dialog.getByRole("button", { name: "保存到此文件夹" })).toBeDisabled();
+  expect(dialog.getByRole("button", { name: "新建文件夹" })).toBeDisabled();
+  await user.click(dialog.getByRole("button", { name: "重试读取目标空间" }));
+  expect(await dialog.findByText("这里没有子文件夹")).toBeVisible();
+  expect(reads).toBe(2);
+  expect(saves.sent).toHaveLength(0);
+  expect(writes.directories).toHaveLength(0);
+});
+
+it("holds save and mkdir for an unverified child, then retries only the selected destination by GET", async () => {
+  const first = deferred();
+  let childReads = 0;
+  const saves = shareSaves([]);
+  const writes = fileWrites();
+  server.use(...filesHandlers({ spaces: [ownSpace] }), ...writes.handlers, saves.handler);
+  server.use(
+    http.get("/api/v1/spaces/{spaceId}/entries", async ({ query, response }) => {
+      if (!(query.get("parentId") ?? "")) return response(200).json({ items: [target] });
+      if (++childReads === 1) {
+        await first.promise;
+        return response.untyped(HttpResponse.json(apiError("unavailable"), { status: 503 }));
+      }
+      return response(200).json({ items: [] });
+    }),
+  );
+  const dialog = open();
+  const user = userEvent.setup();
+  try {
+    await user.click(await dialog.findByRole("button", { name: target.name }));
+    await waitFor(() => expect(childReads).toBe(1));
+    const save = dialog.getByRole("button", { name: "保存到此文件夹" });
+    expect(save).toBeDisabled();
+    expect(dialog.getByRole("button", { name: "新建文件夹" })).toBeDisabled();
+    await act(() => first.release());
+    await dialog.findByRole("alert");
+    expect(save).toBeDisabled();
+    expect(dialog.getByRole("button", { name: "新建文件夹" })).toBeDisabled();
+    expect(dialog.getByRole("navigation", { name: "保存位置" })).toHaveTextContent(target.name);
+    await user.click(dialog.getByRole("button", { name: "重试读取文件夹" }));
+    await waitFor(() => expect(save).toBeEnabled());
+    expect(childReads).toBe(2);
+    expect(writes.directories).toHaveLength(0);
+    expect(saves.sent).toHaveLength(0);
+    await user.click(save);
+    await waitFor(() => expect(saves.sent).toHaveLength(1));
+    expect(saves.sent[0]).toMatchObject({
+      entryIds: [share.entries[0].id],
+      target: { rootId: ownSpace.id, parentId: target.id },
+    });
+  } finally {
+    first.release();
+  }
+});
+
+it("keeps the created folder selected but waits for its first successful listing before another write", async () => {
+  const first = deferred();
+  let childReads = 0;
+  const saves = shareSaves([]);
+  const writes = fileWrites();
+  server.use(...filesHandlers({ spaces: [ownSpace] }), ...writes.handlers, saves.handler);
+  server.use(
+    http.get("/api/v1/spaces/{spaceId}/entries", async ({ query, response }) => {
+      const parent = query.get("parentId") ?? "";
+      if (!parent) return response(200).json({ items: [] });
+      if (++childReads === 1) {
+        await first.promise;
+        return response(404).json(apiError("not_found"));
+      }
+      if (childReads === 2) return response.untyped(HttpResponse.json(apiError("unavailable"), { status: 503 }));
+      return response(200).json({ items: [] });
+    }),
+  );
+  const dialog = open();
+  const user = userEvent.setup();
+  try {
+    await dialog.findByText("这里没有子文件夹");
+    await user.click(dialog.getByRole("button", { name: "新建文件夹" }));
+    await user.type(dialog.getByRole("textbox", { name: "新文件夹名称" }), "另存目录");
+    await user.click(dialog.getByRole("button", { name: "创建" }));
+    await waitFor(() => expect(childReads).toBe(1));
+    expect(dialog.getByRole("navigation", { name: "保存位置" })).toHaveTextContent("另存目录");
+    expect(dialog.getByRole("button", { name: "保存到此文件夹" })).toBeDisabled();
+    expect(dialog.getByRole("button", { name: "新建文件夹" })).toBeDisabled();
+    await act(() => first.release());
+    await user.click(await dialog.findByRole("button", { name: "重试读取文件夹" }));
+    await waitFor(() => expect(childReads).toBe(2));
+    await dialog.findByRole("alert");
+    expect(dialog.getByRole("button", { name: "保存到此文件夹" })).toBeDisabled();
+    expect(dialog.getByRole("button", { name: "新建文件夹" })).toBeDisabled();
+    expect(writes.directories).toHaveLength(1);
+    expect(saves.sent).toHaveLength(0);
+    await user.click(dialog.getByRole("button", { name: "重试读取文件夹" }));
+    await waitFor(() => expect(dialog.getByRole("button", { name: "保存到此文件夹" })).toBeEnabled());
+    expect(childReads).toBe(3);
+    expect(saves.sent).toHaveLength(0);
+  } finally {
+    first.release();
+  }
+});
+
+// A same-dialog discovery refresh is injected through the real TanStack
+// observer; the normal UI exposes Retry only after a read has failed.
+function watchDiscovery() {
+  const cache = vi.spyOn(QueryClient.prototype, "getQueryCache");
+  return {
+    restore: () => cache.mockRestore(),
+    refresh: () => {
+      const queryKey = ["shares", "save-spaces"];
+      const owner = cache.mock.contexts.find(
+        (client) => client instanceof QueryClient && client.getQueryCache().find({ queryKey }),
+      );
+      if (!(owner instanceof QueryClient)) throw new Error("Missing mounted discovery query");
+      return owner.refetchQueries({ queryKey, exact: true });
+    },
+  };
+}
+
+it("pins the chosen space and breadcrumb when a held discovery refresh reorders spaces", async () => {
+  const delayed = deferred();
+  const reads: string[] = [];
+  const saves = shareSaves([]);
+  const observer = watchDiscovery();
+  let discoveryReads = 0;
+  server.use(
+    ...filesHandlers({
+      entries: [target],
+      onList: (spaceId, parentId) => reads.push(`${spaceId}/${parentId}`),
+    }),
+    saves.handler,
+  );
+  server.use(
+    http.get("/api/v1/spaces", async ({ response }) => {
+      if (++discoveryReads === 1) return response(200).json({ items: [ownSpace, sharedSpace] });
+      await delayed.promise;
+      return response(200).json({ items: [sharedSpace, ownSpace] });
+    }),
+  );
+  const dialog = open();
+  const user = userEvent.setup();
+  try {
+    await user.click(await dialog.findByRole("button", { name: target.name }));
+    const save = dialog.getByRole("button", { name: "保存到此文件夹" });
+    await waitFor(() => expect(save).toBeEnabled());
+    let refresh!: Promise<void>;
+    act(() => {
+      refresh = observer.refresh();
+    });
+    await waitFor(() => expect(discoveryReads).toBe(2));
+    expect(dialog.getByRole("navigation", { name: "保存位置" })).toHaveTextContent(target.name);
+    await act(async () => {
+      delayed.release();
+      await refresh;
+    });
+    expect(dialog.getByRole("button", { name: "个人空间", pressed: true })).toBeVisible();
+    expect(dialog.getByRole("navigation", { name: "保存位置" })).toHaveTextContent(target.name);
+    await user.click(save);
+    await waitFor(() => expect(saves.sent).toHaveLength(1));
+    expect(saves.sent[0]).toMatchObject({ target: { rootId: ownSpace.id, parentId: target.id } });
+    expect(reads.every((query) => query.startsWith(`${ownSpace.id}/`))).toBe(true);
+  } finally {
+    delayed.release();
+    observer.restore();
+  }
+});
+
+it("retires cached child proof on terminal discovery denial until rediscovery and a fresh exact child GET", async () => {
+  const delayed = deferred();
+  const observer = watchDiscovery();
+  const saves = shareSaves([]);
+  const writes = fileWrites();
+  let discoveries = 0;
+  let childReads = 0;
+  server.use(...filesHandlers(), ...writes.handlers, saves.handler);
+  server.use(
+    http.get("/api/v1/spaces", ({ response }) => {
+      discoveries += 1;
+      if (discoveries === 2) return response.untyped(HttpResponse.json(apiError("forbidden"), { status: 403 }));
+      if (discoveries === 3) return response.untyped(HttpResponse.json(apiError("unavailable"), { status: 503 }));
+      if (discoveries === 4) return response(200).json({ items: [sharedSpace] });
+      return response(200).json({ items: [ownSpace, sharedSpace] });
+    }),
+    http.get("/api/v1/spaces/{spaceId}/entries", async ({ query, params, response }) => {
+      if (params.spaceId !== ownSpace.id) return response(200).json({ items: [] });
+      if (!(query.get("parentId") ?? "")) return response(200).json({ items: [target] });
+      if (++childReads === 2) await delayed.promise;
+      return response(200).json({ items: [] });
+    }),
+  );
+  const dialog = open();
+  const user = userEvent.setup();
+  try {
+    await user.click(await dialog.findByRole("button", { name: target.name }));
+    const save = dialog.getByRole("button", { name: "保存到此文件夹" });
+    const mkdir = dialog.getByRole("button", { name: "新建文件夹" });
+    await waitFor(() => expect(save).toBeEnabled());
+    await act(() => observer.refresh());
+    await dialog.findByRole("alert");
+    expect(save).toBeDisabled();
+    expect(mkdir).toBeDisabled();
+    await user.click(dialog.getByRole("button", { name: "重试读取目标空间" }));
+    await waitFor(() => expect(discoveries).toBe(3));
+    expect(save).toBeDisabled();
+    expect(mkdir).toBeDisabled();
+    expect(childReads).toBe(1);
+    await user.click(dialog.getByRole("button", { name: "重试读取目标空间" }));
+    expect(await dialog.findByText("当前目标已不在可写空间列表中")).toBeVisible();
+    expect(dialog.getByRole("button", { name: "共享空间", pressed: false })).toBeVisible();
+    expect(save).toBeDisabled();
+    expect(childReads).toBe(1);
+    await user.click(dialog.getByRole("button", { name: "重试读取目标空间" }));
+    await waitFor(() => expect(childReads).toBe(2));
+    expect(save).toBeDisabled();
+    expect(mkdir).toBeDisabled();
+    expect(dialog.getByRole("navigation", { name: "保存位置" })).toHaveTextContent(target.name);
+    expect(saves.sent).toHaveLength(0);
+    expect(writes.directories).toHaveLength(0);
+    await act(() => delayed.release());
+    await waitFor(() => expect(save).toBeEnabled());
+    expect(mkdir).toBeEnabled();
+  } finally {
+    delayed.release();
+    observer.restore();
+  }
+});

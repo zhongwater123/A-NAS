@@ -10,4 +10,8 @@ const (
 	SystemUpdateSettingsPath = "/v1/system-update/settings"
 	// UpdateBusyCode refuses a request while the service runs.
 	UpdateBusyCode = "update_busy"
+
+	// SystemUpdateEstimateQuery opts into the size warning on update status
+	// responses. Older Product Services strictly decode the original shape.
+	SystemUpdateEstimateQuery = "spaceEstimate"
 )

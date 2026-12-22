@@ -93,7 +93,7 @@ func TestStoppingCancelsARequestsLookup(t *testing.T) {
 			}
 			listed := make(chan error, 1)
 			go func() {
-				_, err := s.List(context.Background(), User{ID: "alice", Username: "alice"}, "received")
+				_, err := s.ListPage(context.Background(), User{ID: "alice", Username: "alice"}, "received", 0, MaxPage)
 				listed <- err
 			}()
 			select {

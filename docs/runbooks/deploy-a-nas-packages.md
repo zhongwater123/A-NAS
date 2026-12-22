@@ -1,6 +1,6 @@
 # 部署 A-NAS 软件包
 
-状态：draft（2026-11-11 在系统测试的 Debian 13 容器中验证了安装、升级、回滚与再升级，2026-11-12 起包括从软件源装上 Docker 与 Caddy；Experimental NAS 自 2026-11-17 起按本手册升级，最近一次见[当前状态](../status/CURRENT.md)）
+状态：partial（2026-11-11 在系统测试的 Debian 13 容器中验证了安装、升级、回滚与再升级，2026-11-12 起包括从软件源装上 Docker 与 Caddy；Experimental NAS 自 2026-11-17 起按本手册升级，最近一次见[当前状态](../status/CURRENT.md)；没有实机回滚的记录）
 更新时间：2026-11-25
 
 ## 目的
@@ -34,17 +34,18 @@ A-NAS 以签名软件源中的 Debian 软件包发布（[ADR 0034](../adr/0034-r
 
 ## 步骤
 
-1. 开发机：在要部署的提交上跑完门禁，再写进软件源。工作区必须干净；版本由提交与它的 release 标签得出（[`scripts/release-version.sh`](../../scripts/release-version.sh)）。
+1. 开发机：在要部署的提交上跑完门禁，再写进软件源。工作区必须干净；版本由提交与它的 release 标签得出（[`scripts/release-version.sh`](../../scripts/release-version.sh)）。如果 Git 读取标签或提交计数失败，发布会在签名前停止，不会改用开发版本；检查 Git 检出后再重试。
    ```bash
    make check
    make system-test
    make release REPO=/mnt/d/A-NAS-releases/apt CONTENT=/mnt/d/A-NAS-releases/content
    ```
-   - `CONTENT` 是内容库：模型、两个 Python 运行环境、Qdrant、llama.cpp 与 AI 助手的 Hermes 运行环境，目录结构见 [`scripts/build-content-packages.sh`](../../scripts/build-content-packages.sh)。软件源里已有的内容包不再构建。`make release` 还把 [`packages.json`](../../deploy/upstream/packages.json) 固定的 Docker 与 Caddy 软件包取到 `CONTENT/upstream`，按 SHA-256 核对；已有的不再下载。
+   - `CONTENT` 是内容库：模型、两个 Python 运行环境、Qdrant、llama.cpp 与 AI 助手的 Hermes 运行环境，目录结构见 [`scripts/build-content-packages.sh`](../../scripts/build-content-packages.sh)。软件源里已有的内容包不再构建。新构建的项目软件包写入 `Installed-Size`（解包后的估算 KiB 数，不是下载量）；不会只为补这个字段而重打、覆盖已有的软件包。`make release` 还把 [`packages.json`](../../deploy/upstream/packages.json) 固定的 Docker 与 Caddy 软件包取到 `CONTENT/upstream`，按 SHA-256 核对；已有的不再下载。
    - 软件源缺少内容包且本地也缺少对应的运行环境时，按[恢复内容库中的运行环境](#恢复内容库中的运行环境)准备文件，再运行 `make release`。
    - `make release` 要存档密钥的口令（[管理发布签名密钥](manage-release-key.md)第 6 步）。
    - 预期：最后三行是 `A-NAS <版本> (<提交>) is in …`、签名密钥的指纹（主密钥与本机的子密钥）与 `a-nas-archive-keyring` 的 SHA-256。
    - 完成标准：把版本、指纹与哈希交给部署的人。打了 release 标签的提交进 `release` 与 `dev`，其他提交只进 `dev`。
+   - 产品包都构建好才替换输出；构建期间上一次的包和新包同时占用输出目录所在磁盘的空间。构建中途报错（包括读取内容依赖和链接目标失败）时保留上一套包。同一目录的产品包构建器用 flock 串行替换，发布脚本在同一把锁下验证并复制产品包，其他未加锁的读取仍可能看到新旧版本混合的文件。报错后不要拿输出目录发布，先重跑构建和检查。
    - 备选，发布到 GitHub（需要 `gh` 已登录并能写 `A-NAS-dist`；平时不做）：
      ```bash
      make publish REPO=/mnt/d/A-NAS-releases/apt CHANNEL=dev
@@ -97,7 +98,7 @@ A-NAS 以签名软件源中的 Debian 软件包发布（[ADR 0034](../adr/0034-r
    - 显式写出 `a-nas-docker-policy`，使其保留为手动安装的宿主机保护。它不与产品一起降级；即使回滚到尚不依赖它的历史版本，`apt autoremove` 也不会删掉它。不要为回滚而卸载此包。
    - `a-nas-host` 带上 Caddy、Docker、WireGuard 与 nftables，Caddy 与 Docker 不低于这一版固定的版本，低了 apt 就升级它们；Docker 升级时它与全部容器重启。Caddy 装上即提供局域网入口（[启用局域网 Web 访问](enable-lan-web-access.md)）；Docker 在地址池写好之前不启动，应用中心按[容器代理手册](install-container-agent.md)打开。`a-nas-check` 的 `INFO` 行列出这几项的状态。
    - `--force-confold` 保留 A-NAS 与管理员改过的配置文件，例如 `/etc/caddy/Caddyfile`；没有它时，上游包改了自带的配置文件，apt 会停下来询问。
-   - 预期：`preinst` 输出数据库副本的位置（升级时），`postinst` 最后运行 `a-nas-check`，全部 `PASS`。
+   - 预期：`preinst` 输出数据库副本的位置（升级时），`postinst` 最后运行 `a-nas-check`，全部 `PASS`。如果读不到 `a-nas` 软件包的单元清单，或清单没有产品单元，不把“没有旧单元覆盖”算作通过；先核对包管理器的文件记录。已保存 VNAS 的模型密钥时，还检查 VNAS 的模型网关、定时任务唤醒器与剪辑规划器都在运行。
    - 完成标准：`a-nas-check` 退出码为 0。
 7. NAS（root）：本机设置改了之后（`site.conf`、`internet.env`），不用重装，运行：
    ```bash
@@ -220,7 +221,7 @@ git diff deploy/upstream/packages.json
   systemctl start anas-workspace
   a-nas-check
   ```
-  副本是升级那一刻的数据库，之后的改动会丢失。两处各保留最近两份；副本不含 `-shm`，它由 SQLite 从日志重建。
+  副本是升级那一刻的数据库，之后的改动会丢失。两处各保留最近两份，两边都有新副本时，数据卷还会保留系统盘这两份的同名副本，以免断电留下的单边副本挤掉完整的一对；副本不含 `-shm`，它由 SQLite 从日志重建。停止写入服务失败且无法确认它们都已停止时不开始复制。数据库与日志均复制完成后才以时间命名，复制失败（例如系统盘写满）时升级停在解包之前，不留下残缺的副本，也不淘汰旧副本；腾出空间后重新运行同一条 apt 命令，不要加 `--reinstall`（apt 会对已解包、还没配置的 `a-nas-host` 报内部错误）。若中途断电，不要使用隐藏的 `.incoming.*` 目录，下一次升级会删掉它；恢复时确认所需数据库所在位置都有这次升级的同名副本。
 - 第一次换成软件包后要回到安装器：
   ```bash
   apt-get remove a-nas
