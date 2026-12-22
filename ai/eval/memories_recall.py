@@ -1,6 +1,7 @@
 """Recall for the album-memories offline experiment: candidate stories (development only).
 
-Decided cards (doc "相册「回忆 / 精选」推荐方案", tab "选型卡 · A"):
+The cards as decided (docs/research/photo-memories-offline-experiment.md,
+section 40 个点; the product decisions in docs/decisions/2026-11-12-photo-memories-offline-decisions.md):
 
 - R1 events: sort by capture time, cut where two neighbours are at least a gap
   apart (6 hours to start with); PhotoTOC's adaptive gap is the comparison.
@@ -148,7 +149,7 @@ def dedupe(stories, threshold=OVERLAP):
 
 
 def shown_recently(picks, shown, today, days=365, threshold=OVERLAP):
-    """R6 across days (the user, 2026-11-13): a candidate that shares at least
+    """R6 across days (decided 2026-11-13): a candidate that shares at least
     `threshold` of its picks (intersection over union) with any story shown in
     the last `days` days counts as already shown, whatever its key. `shown` is
     [(day, picks)]. Without it an event shown on a quiet day comes back on its

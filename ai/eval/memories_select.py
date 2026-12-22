@@ -1,6 +1,7 @@
 """Scoring and picking for the album-memories offline experiment (development only).
 
-Decided cards (doc "相册「回忆 / 精选」推荐方案", tab "选型卡 · A"):
+The cards as decided (docs/research/photo-memories-offline-experiment.md,
+section 40 个点; the product decisions in docs/decisions/2026-11-12-photo-memories-offline-decisions.md):
 
 - K1 photo score: each signal turned into its percentile within the library,
   then a weighted sum; a signal not computed counts as 0.5.
@@ -25,7 +26,8 @@ import numpy as np
 from eval.importance_head import MAX_PICKS, MIN_PICKS, pick_count
 from eval.memories_types import Photo
 
-# K1 weights (the user, 2026-11-16, from stage 3 on CUFED and AlbumBench): the
+# K1 weights (docs/decisions/2026-11-12-photo-memories-offline-decisions.md,
+# 2026-11-16, from stage 3 on CUFED and AlbumBench): the
 # "importance" head (importance_head, a ridge on the image vector) replaces the
 # aesthetic term, which no aesthetic model beat (S6 off in the first version);
 # exposure is a hard line only (S1) and rarity is left to V1's MMR and time
@@ -276,7 +278,8 @@ def cover(photos, scores, picks, protagonist=None, median_sharpness=None):
 
 def ndcg(picked, importance, k=None):
     """NDCG@k of picked indexes (in the order they would be shown best-first) against
-    ground-truth importance (higher is better), with gain = importance."""
+    ground-truth importance (higher is better), with gain = importance as given:
+    CUFED's raw ratings run from -2 to 2, so a poor pick can score below 0."""
     k = k or len(picked)
     gains = [importance[i] for i in picked[:k]]
     ideal = sorted(importance, reverse=True)[:k]
