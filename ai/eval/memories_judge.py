@@ -194,7 +194,7 @@ paint();
 
 KIND_NAMES = {"event": "事件", "trip": "旅行", "on_this_day": "那年今日"}
 
-# Where a version is untrue, asked once it is marked 有不实 (the user, 2026-11-20:
+# Where a version is untrue, asked once it is marked 有不实 (2026-11-20:
 # "选不实的时候，要有一个解释可以选"); any number of them, or a note. They follow
 # the rule's own cases, plus R5's two open questions: a transit stop or a place
 # near home named as the trip's destination ("destination").

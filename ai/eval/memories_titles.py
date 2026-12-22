@@ -1,6 +1,7 @@
 """Titles and storylines for the album-memories experiment: G1-G4 (development only).
 
-Decided cards (doc "相册「回忆 / 精选」推荐方案", tab "选型卡 · B"):
+The cards as decided (docs/research/photo-memories-offline-experiment.md, section 40 个点;
+what the owner reviews changed is in docs/research/photo-memories-owner-review-2026-12.md):
 
 - G1 template titles: one set of phrasings per story kind, filled only with
   facts recall and the signals gave; a field that does not qualify falls back
@@ -31,10 +32,12 @@ import csv
 import dataclasses
 import difflib
 import hashlib
+import ipaddress
 import json
 import math
 import os
 import re
+import urllib.parse
 import urllib.request
 from datetime import date, datetime, timedelta
 
@@ -44,7 +47,7 @@ TITLE_MAX = 16
 # Asked for in the prompt, below TITLE_MAX: the schema cuts a longer title mid-word
 # ("2009 阿姆斯特丹、布拉格、伦" in the stage 5 run).
 TITLE_HINT = 12
-# A set 28 on 2026-11-12 (I1); 24 dropped the person from "2023 年 5 月 3 日 · 白鹭 · 和小明".
+# 24 was too short: it dropped the person from "2023 年 5 月 3 日 · 白鹭 · 和小明".
 SUBTITLE_MAX = 28
 # As TITLE_HINT: with dates barred from titles the model put them in the subtitle,
 # and half of those were cut ("2013 年 2 月 5 日全家在市中心与华盛顿的愉快一").
@@ -84,7 +87,7 @@ class StoryFacts:
     destination_days: list[int] = dataclasses.field(default_factory=list)
     days: int | None = None  # trip: local days spanned
     countries: list[str] = dataclasses.field(default_factory=list)  # trip: countries by days, Chinese names
-    # Trip: the library's Nth trip with this main destination (R5, the user 2026-11-19), and
+    # Trip: the library's Nth trip with this main destination (R5), and
     # the start of the one before; set from 2 on. The card says it so a title may say
     # 又到{城市} instead of a first-time {城市}之旅; never 回老家, which no photo shows.
     visit: int | None = None
@@ -92,7 +95,7 @@ class StoryFacts:
     # Trip: the level A's naming gave the main destination: place (a town), admin2 (a
     # prefecture-level city, a Taiwan county or city), region (Hong Kong, Macao) or admin1
     # (it fell back to a province or state). An admin1 name (卡拉斯区) stays on the card as
-    # a fact but does not name the trip in the template: the country does (A, 2026-11-19).
+    # a fact but does not name the trip in the template: the country does.
     main_level: str | None = None
 
 
@@ -253,10 +256,9 @@ def template_segments(key_photos):
 CAPTION_PROMPT = ("用一句中文描述这张照片：谁在做什么、在什么场景。不超过 30 个字。"
                   "不要猜人的名字、年龄或彼此的关系，不要写出画面里的号码或文字，只写看得见的东西。")
 # Asked again for a photo whose first description guesses what a person thinks or
-# what they are doing it for (GUESSED below). Owner review, 2026-12-07: a man fishing
-# by a river was said to gaze into the distance, people gaming in an internet cafe to work
-# in a meeting room.
-# On stage 5/6 photos (camroll, never owner-reviewed) the gaze words were doubtful in
+# what they are doing it for (GUESSED below): someone standing still "gazes into the
+# distance", people at computers "work in a meeting room".
+# On camroll the gaze words were doubtful in
 # 3 of 3; asked again this way, 2 became what the photo shows (低头看着脚下的石头, 手扶着
 # 岩壁) and 1 "望向窗外". A vaguer true line costs less than a wrong one.
 CAPTION_PROMPT_VISIBLE = ("用一句中文描述这张照片里看得见的人、动作和东西，以及在什么场景。不超过 30 个字。"
@@ -268,6 +270,16 @@ LOOK_TOKENS = 400
 PLAN_TOP_K = 20
 
 
+def loopback(host):
+    """Whether a URL's host is this machine itself."""
+    if host == "localhost":
+        return True
+    try:
+        return ipaddress.ip_address(host or "").is_loopback
+    except ValueError:
+        return False
+
+
 class LlamaClient:
     """llama-server's OpenAI-compatible chat endpoint, as the Worker calls it
     (temperature 0, Qwen's thinking turned off).
@@ -277,9 +289,15 @@ class LlamaClient:
     call llama-server. An OpenAI client is not in requirements.in; adding it would change
     the AI runtime's lock and ID for an experiment, and the body is mostly llama-server's
     own fields (cache_prompt, chat_template_kwargs, top_k) that such a client passes
-    through as extra_body unchecked anyway."""
+    through as extra_body unchecked anyway.
 
-    def __init__(self, url, timeout=120):
+    The photos it is sent are private libraries', so a URL that is not this machine
+    is refused unless the caller says allow_remote."""
+
+    def __init__(self, url, timeout=120, allow_remote=False):
+        host = urllib.parse.urlsplit(url).hostname
+        if not allow_remote and not loopback(host):
+            raise ValueError(f"{host} is not this machine: photos would leave it (allow_remote / --allow-remote-model)")
         self.url = url.rstrip("/") + "/v1/chat/completions"
         self.timeout = timeout
 
@@ -320,15 +338,14 @@ def structured_description(when, place, people, labels):
 
 
 # --- G3 ---------------------------------------------------------------------
-# The main thread first (the user, three times: "每一次推荐最好有一个主题，类似主线任务和支线任务",
-# "讲不出故事的可以控制推的频率", and on 10-28 "不用描述的那么细致，每一组图片要有一个主线，显然
-# 不是这碗饭"). Written before the title, so the title is about it; never shown. 无 when the photos
-# share none: the story is marked for showing less often, not dropped (2026-12-08, not yet decided).
+# The main thread first: every story should have one, and the details matter less.
+# Written before the title, so the title is about it; never shown. 无 when the photos
+# share none: the story is marked for showing less often, not dropped (not yet decided).
 THEME_HINT = 12
 NO_THEME = ("无", "没有", "无主线", "没有主线")
 # Asked as a choice first: given only a free theme, the model always found one
-# ("城市里的平常一天" for a bowl of noodles, a key ring and a bike rack, the story the user meant
-# by 讲不出故事; trial of 12).
+# ("城市里的平常一天" for a bowl of noodles, a key ring and a bike rack, photos
+# that tell no story).
 MAINLINES = ("一件事", "一段行程", "一种氛围", "说不出")
 # The enum did not help: in the full run the model never chose 说不出, not even for a dinner, a
 # toy box and a bar stool, and called them a day of random shots (随拍). Such a theme counts as none.
@@ -343,9 +360,8 @@ PLAN_SCHEMA = {
         "subtitle": {"type": "string", "maxLength": SUBTITLE_MAX + SCHEMA_SLACK},
         "segments": {"type": "array", "minItems": 1, "maxItems": SEGMENTS_MAX, "items": {
             "type": "object", "additionalProperties": False, "required": ["photos", "line", "weight"],
-            # One photo a segment (owner review, 2026-12-07): with two, the line joined
-            # them into one scene that never was (two tables' food on one table, a hand
-            # with a drink beside women in another photo, a museum statue before a street).
+            # One photo a segment: with two, the line joined them into one scene that
+            # never was (the food of two tables on one table).
             "properties": {"photos": {"type": "array", "minItems": 1, "maxItems": 1, "items": {"type": "string"}},
                            "line": {"type": "string", "maxLength": LINE_MAX + SCHEMA_SLACK},
                            "weight": {"type": "integer", "minimum": 1, "maximum": 10}}}},
@@ -400,7 +416,7 @@ def card(facts, key_photos, template):
         lines.append(f"距今：{facts.today.year - facts.start.year} 年")
     place = place_phrase(facts)
     if place:
-        # Owner review 2026-12-09: most photos in one district, all key photos in another;
+        # Most photos in one district, all key photos in another:
         # the card's one place over descriptions all naming the other read as a mismatch.
         elsewhere = [name for name in dict.fromkeys(
             found.group(1) for found in (PHOTO_PLACE.match(photo.caption or "") for photo in key_photos) if found)
@@ -455,7 +471,7 @@ KINSHIP = ("爸爸", "妈妈", "爷爷", "奶奶", "外公", "外婆", "姥姥",
 # Relations a photo cannot show (stage 5 v3: "一家人在雪山与河流间" on three road photos,
 # "夫妻二人" for a man and a child): allowed only when a photo description on the card
 # already names a relation of the same group. "一家" alone is left out (一家餐厅).
-# 亲友 / 亲人 / 亲戚 added 2026-12-08 ("与亲友小聚的午后" on photos of strangers at a noodle bar).
+# 亲友 / 亲人 / 亲戚 too: people in one picture may be strangers ("与亲友小聚的午后").
 RELATIONS = (("一家人", "一家三口", "一家四口", "一家五口", "全家", "家人", "家庭", "亲友", "亲人", "亲戚"),
              ("夫妻", "夫妇", "情侣", "恋人"),
              ("亲子", "父子", "母子", "父女", "母女"),
@@ -472,7 +488,7 @@ RELATION_HINTS = (("一家", "全家", "家人", "家庭", "亲友", "亲人", "
 _DAWN = ("凌晨", "清晨", "早晨", "晨光", "晨曦", "黎明", "拂晓", "日出", "朝阳", "晨")
 _DUSK = ("傍晚", "黄昏", "日落", "夕阳", "落日", "暮色")
 _NIGHT = ("晚上", "夜晚", "夜里", "夜间", "夜幕", "夜色", "今晚", "夜")
-# Late night is a group of its own: dark is not late ("青石深夜烧烤" at 19:40-20:15, 2026-12-08).
+# Late night is a group of its own: dark is not late ("青石深夜烧烤" at eight in the evening).
 _LATE = ("深夜", "午夜", "半夜", "子夜")
 # 午后 / 正午 added after v4 ("墨尔本春日午后时光", no description said so); 上午 / 下午
 # themselves are still not checked, but a description saying 下午 allows 午后.
@@ -495,7 +511,7 @@ DIGITS = re.compile(r"\d+")
 TITLE_DATE = re.compile(r"[\d一二三四五六七八九十]+\s*月|\d+\s*[日号]")
 # A day is not for a title (the date shows on its own), but a month alone reads well
 # and is checked against the story's dates: "那年八月去看海" was sent back twice for
-# 八月 and fell to the template (2026-12-08).
+# 八月 and fell to the template.
 TITLE_MONTH = re.compile(r"(?<![\d一二三四五六七八九十])([\d一二三四五六七八九十]{1,3})\s*月"
                          r"(\s*(?:[\d一二三四五六七八九十廿]{1,3}\s*[日号]|[\d一二三四五六七八九十廿]{1,3}(?=的|[\s，,、：:·]|$)"
                          r"|初[一二三四五六七八九十]{1,2}))?")
@@ -602,9 +618,9 @@ def spoken_years(n):
 
 
 def fix_years_ago(plan, ago):
-    """"十年前" on a story from one year ago is put right, not sent back: the team
-    library, 2026-12-08, the model wrote it in both answers on four October stories
-    (10 is on the card as the month), and the card says how many years it is."""
+    """"十年前" on a story from one year ago is put right, not sent back: on October
+    stories the model wrote it in both answers (10 is on the card as the month), and
+    the card says how many years it is."""
     if not isinstance(plan, dict) or ago < 1:
         return plan, []
 
@@ -645,7 +661,7 @@ MAIN_SHARE = 0.1  # or this share of the trip's days; a one-day stop on a long t
 
 
 def main_destinations(facts):
-    """The destinations a title may count (A, 2026-11-19): two days or more, or at
+    """The destinations a title may count: two days or more, or at
     least a tenth of the trip's days. All of them when the days are not known."""
     if len(facts.destination_days) != len(facts.destinations):
         return list(facts.destinations)
@@ -687,8 +703,8 @@ def count_problems(text, facts):
     return problems
 
 
-# What the prompt calls the photos, written back as if it were in them: stage 5 "六张卡片记录美好时光",
-# the team library 2026-12-08 "四张卡片串起一次野餐". Allowed when a photo description has
+# What the prompt calls the photos, written back as if it were in them ("六张卡片记录美好时光",
+# "四张卡片串起一次野餐"). Allowed when a photo description has
 # the word (a hand holding a toy and a card).
 INPUT_WORDS = ("卡片",)
 
@@ -700,7 +716,7 @@ def input_word_problems(text, captions):
 
 
 # Parts of a city a title may name only when a place on the card lies in them: a title
-# naming 港岛 on photos taken in Kowloon is wrong (2026-12-08). Neither part is in a
+# naming 港岛 on photos taken in Kowloon is wrong. Neither part is in a
 # library's place index, so the card-place check never saw them.
 # 九龙壁 / 九龙江 / 九龙坡 are not Kowloon.
 AREAS = ((re.compile(r"港岛"), "港岛",
@@ -719,7 +735,7 @@ def area_problems(text, places):
 
 
 # A count of people the descriptions do not give: "四人围坐" on one diner, let through by
-# the number check because the card says 共 4 张 (2026-12-08). 1 and 2 are left alone, as
+# the number check because the card says 共 4 张. 1 and 2 are left alone, as
 # in the number check (一人, 两人 are words as often as counts).
 PEOPLE_COUNT = re.compile(r"(\d+|[一二两三四五六七八九十]+)\s*(?:(?:个|位|名)[^\s，。、；：人]{0,3}人|人(?![民物生间气家员士类口形影像]))")
 
@@ -747,8 +763,8 @@ def people_count_problems(text, captions):
             if (count_value(m.group(1)) or 0) > 2 and count_value(m.group(1)) not in seen]
 
 
-# A count of animals the descriptions do not add up to: "两只猫" over one 橘白猫 (the team
-# library, 2026-12-08). Counts add up over the photos: "一只小狗" and "一只站立的浅色狗" make the
+# A count of animals the descriptions do not add up to: "两只猫" over one 橘白猫.
+# Counts add up over the photos: "一只小狗" and "一只站立的浅色狗" make the
 # "两只小狗" judged true in stage 5. "一群小猪", "几只小猪" leave the count unjudged, and 1 is
 # never judged, so a title may still say "一碗面" over two bowls. An earlier check of every
 # counted thing per photo blocked three judged-true stories; this one only adds up 只.
@@ -776,7 +792,7 @@ def animal_count_problems(text, captions):
 
 
 # A title or subtitle that names one thing from each photo ("风筝、长椅与喷泉旁的悠闲午后",
-# "排队取票、展厅参观、合影留念"): the user wants one main thread, not a list (2026-12-08).
+# "排队取票、展厅参观、合影留念"): a story has one main thread, not a list.
 # Three or more items in one clause, joined by 、 and then 、 / 与 / 和 / 及. A trip's list of
 # its destinations ("汉堡、汉诺威与不来梅的旅行记忆") is a thread, not a list of photos.
 LIST_JOINS = re.compile(r"[与和及、]")
@@ -816,8 +832,8 @@ def list_problems(title, subtitle, places):
     return problems
 
 
-# "三道菜与一壶茶" over 点心, 小菜 and a teapot: the photo count taken for dishes
-# (trial of 2026-12-08), as "四人围坐" took it for people. N 道 / 盘 (N ≥ 2) must add up over
+# "三道菜与一壶茶" over 点心, 小菜 and a teapot: the photo count taken for dishes,
+# as "四人围坐" took it for people. N 道 / 盘 (N ≥ 2) must add up over
 # the descriptions with the same measure word; "多种", "各式" do not give a number.
 DISH_COUNT = re.compile(r"(\d+|[一二两三四五六七八九十]+)\s*(道|盘)")
 
@@ -885,8 +901,8 @@ def clock_times(key_photos):
     were hours off (a daylight photo at 2:13). Night, dusk and dawn go by the sun at
     the photo's place, so a July lake at 20:13, still light, is no 夜; a photo
     without GPS borrows another key photo's, or else only 21:00-4:00 counts as
-    night and noon to 17:00 as 午后. The team library, 2026-12-08: 14 of 21 template
-    titles were the model's 夜 / 午后 sent back twice, at a concert at night among them."""
+    night and noon to 17:00 as 午后. Without this most template titles were the
+    model's right 夜 / 午后 sent back twice."""
     return set().union(*photo_clocks(key_photos))
 
 
@@ -929,8 +945,8 @@ def only_one(values):
 
 
 # What a time of day the phone clock rules out becomes, when every key photo's clock is in
-# the same group (the user, 2026-12-08: put right what can be put right, do not fall back to
-# the template). A word not listed (a lone 夜 or 晨, 日出) is still sent back.
+# the same group: put right what can be put right, do not fall back to
+# the template. A word not listed (a lone 夜 or 晨, 日出) is still sent back.
 _SWAP_PLAIN = {0: "清晨", 1: "傍晚", 2: "夜晚", 3: "午后"}
 _SWAP_LIGHT = {0: "晨光", 1: "暮色", 2: "夜色", 3: "阳光"}
 TIME_SWAPS = {**dict.fromkeys(("凌晨", "清晨", "早晨", "黎明", "拂晓", "傍晚", "黄昏", "晚上", "夜晚", "夜里", "夜间", "今晚", "深夜", "午夜", "半夜", "子夜", "午后", "正午"), _SWAP_PLAIN),
@@ -1000,8 +1016,7 @@ def fix_repeated_subtitle(plan):
     return {**plan, "subtitle": ""}, [f"去掉重复标题的副标题：{plan['subtitle']}"]
 
 
-# Owner review of 2026-12-09: a bowl of noodles "with a spoon" twice in one person's stories;
-# what was eaten is the point, not the spoon. The descriptions name the spoon, the model copies it.
+# In a story about food, what was eaten is the point, not the spoon. The descriptions name the spoon, the model copies it.
 UTENSIL = r"(?:勺子|汤勺|汤匙|调羹|筷子|叉子|刀叉|餐具|碗筷)"
 UTENSILS = re.compile(UTENSIL)
 UTENSIL_TAIL = re.compile(r"[，,、]?(?:配有|配着|配上|配|摆着|放着|附带|附|带着|带|加上|加|和|与|及)"
@@ -1027,7 +1042,7 @@ def utensil_problems(text):
 
 
 # Christmas trees in late November: the model wrote "<town>街头圣诞" on both tries and the
-# story fell back to the template (owner review, 2026-12-09). A bare 圣诞 outside the
+# story fell back to the template. A bare 圣诞 outside the
 # Christmas window, when a description shows the decoration, becomes the decoration.
 BARE_CHRISTMAS = re.compile(r"圣诞(?!树|灯|帽|袜|老人|装饰|布置|橱窗|市集|集市|小镇|氛围|气氛|元素|主题|花环|礼物|雪人"
                             r"|节|夜|日|前夜|前夕|假期|当天)")
@@ -1056,7 +1071,7 @@ def same_line(before, line):
 
 def fix_repeated_lines(plan):
     """A line that says the line before it again ("骑着单车穿过湖边小路" / "骑着单车继续穿过
-    湖边小路"; owner review 2026-12-09: two near-identical photos in a row) is left empty;
+    湖边小路", two near-identical photos in a row) is left empty;
     the photo still plays."""
     if not isinstance(plan, dict) or not isinstance(plan.get("segments"), list):
         return plan, []
@@ -1150,8 +1165,8 @@ def time_problems(text, captions, clock=frozenset()):
     return problems
 
 
-# Meals a phone's own clock rules out: the team library, 2026-12-08, "青石秋日早餐时光"
-# on photos taken at 19:10-20:00 (a bowl of porridge read as breakfast). Local hours; 早茶 runs
+# Meals a phone's own clock rules out: "青石秋日早餐时光" on photos taken in the
+# evening (porridge read as breakfast). Local hours; 早茶 runs
 # into the afternoon in Guangdong; 早点 is left out (早点回家).
 MEALS = ((("早餐", "早饭"), 4, 11), (("早茶",), 4, 15), (("午餐", "午饭", "午宴"), 10, 16),
          (("晚餐", "晚饭", "晚宴"), 16, 24), (("夜宵", "宵夜"), 20, 28))
@@ -1173,7 +1188,7 @@ def meal_problems(text, key_photos):
     return problems
 
 
-# Owner review 2026-12-09: three photos of one dinner became "一日三餐". A number of meals has
+# Three photos of one dinner are not "一日三餐": a number of meals has
 # to be counted in the key photos: food photos in different parts of the day (by the phone's
 # clock), or meals the descriptions name.
 MEAL_COUNT = re.compile(r"一日三餐|([两二三四五六2-6])\s*(?:顿|餐)(?!厅|馆|桌|具|盘|巾|食)")
@@ -1194,7 +1209,7 @@ def meal_count_problems(text, key_photos):
 
 
 def fix_meal_count(plan, key_photos):
-    """"一日三餐" / "三餐" that the photos cannot count becomes "美食" (the owner: "写成美食就行");
+    """"一日三餐" / "三餐" that the photos cannot count becomes "美食";
     the model wrote it again on both tries. A count with a noun after it ("两顿好饭") is left to validate."""
     def fix(text):
         if not meal_count_problems(text, key_photos):
@@ -1203,8 +1218,7 @@ def fix_meal_count(plan, key_photos):
     return each_text(plan, fix, "{field}里数不出来的几顿饭换成“美食”")
 
 
-# Owner review 2026-12-09: a plane crossing the sky became the story's own flight; the owner only
-# photographed the sky. Flying or sailing is the photographer's only when a description puts
+# A plane crossing the sky is not the photographer's own flight. Flying or sailing is the photographer's only when a description puts
 # someone on board.
 OWN_TRAVEL = re.compile(r"飞行|航行|翱翔")
 ON_BOARD = re.compile(r"乘坐|乘客|舷窗|机舱|机上|登机|机翼|船上|甲板|坐船|乘船|船舱")
@@ -1265,10 +1279,10 @@ def season_problems(text, key_photos):
 # Mount Pleasant, "埃利泽伯斯敦" for Elizabethtown) and is not on the card goes back, so the
 # card's own spelling is copied. Offline on rounds 1-4 (both versions, 29 hits): 6 names
 # garbled or wrong, 22 the model's own (correct) translations, 1 ordinary word (喀斯特).
-# Holidays a title may name only when the story's dates reach them (owner review,
-# 2026-12-07: a mall Christmas tree in late November became "那年冬天的圣诞夜").
-# Words that name the day, not its decorations (圣诞树 stays allowed; the regenerated
-# titles of 2026-12-07 still slipped "街角圣诞日" and "海岛五日圣诞游" onto early December,
+# Holidays a title may name only when the story's dates reach them (a Christmas
+# tree in late November is no "那年冬天的圣诞夜").
+# Words that name the day, not its decorations (圣诞树 stays allowed; the model
+# still slipped "街角圣诞日" and "海岛五日圣诞游" onto early December,
 # so a bare 圣诞 counts too unless a decoration follows it). The windows
 # are (month, day) ranges, inclusive; a lunar holiday's covers every year it can
 # fall on (no lunar calendar here), so only a date far off it is caught.
@@ -1360,11 +1374,11 @@ def offensive_words(text):
 # What a photo cannot show: where someone looks or what they think (远眺, 专注) and
 # what they do it for (工作, 开会, 测试). Words for what is plainly seen stay: 休息 on a
 # bench, 排队等待, 工作人员 in vests, 工作室 as a name. So do rooms (办公室, 会议室): on
-# stage 5/6 photos all 6 offices were offices, and in the team library the owners took
-# 3 of 4 (the fourth, an internet cafe, is re-described once 工作 sends it back).
+# camroll all 6 offices were offices, and a room taken for one (people at computers)
+# is re-described once 工作 sends it back.
 GUESSED = re.compile(r"远眺|眺望|遥望|凝望|张望|沉思|冥想|思考|发呆|若有所思|专注|工作(?!人员|服|室|台|日)|"
                      r"开会|加班|出差|学习|复习|上课|自习|测试|调试|"
-                     # 办公 as a verb is 工作 again (said of an internet cafe, 2026-12-08);
+                     # 办公 as a verb is 工作 again;
                      # the place stays (办公室: five of five right on camroll).
                      r"办公(?!室|桌|楼|区|椅|日|大楼|园区|用品|场所|空间|环境|设备)")
 
@@ -1382,8 +1396,8 @@ def sequence_words(text):
     return sorted({m.group() for m in SEQUENCE.finditer(text or "")})
 
 
-# A's review of 2026-12-09: a subtitle like "羊肉锅与次日小巷骑行" put the evening's ride on the next day, whose
-# only photo showed two people beside parked bikes. What follows 次日 / 当晚 has to be seen in
+# A subtitle can put one day's activity on the next ("火锅与次日小巷骑行" when the ride was the
+# evening before). What follows 次日 / 当晚 has to be seen in
 # a description of that day's (or that night's) photos: one two-character piece is enough.
 DAY_PHRASE = re.compile(r"(次日|第二天|翌日|隔天|当晚)([^，,、。；与和及\n]{2,10})")
 NIGHT_WORDS = re.compile(r"夜|晚|灯火|霓虹")
@@ -1405,8 +1419,8 @@ def day_phrase_problems(text, key_photos, start):
     return problems
 
 
-# An event that runs past midnight is still one event: "<city>两日行" read as a trip (A's review,
-# 2026-12-09). "一日行" for one day stays: the owner judged such titles right.
+# An event that runs past midnight is still one event: "<city>两日行" reads as a trip.
+# "一日行" for one day stays: it was judged right.
 DAYS_TRIP = re.compile(r"(?:[二两三四五六七八九十]|[2-9]|\d{2,})\s*[日天](?:行|游|之旅|旅程|旅行)")
 
 
@@ -1429,10 +1443,10 @@ QUOTED = re.compile(r"“[^”]*”|\"[^\"]*\"|「[^」]*」|『[^』]*』")
 WITHHELD = "（文字略）"
 
 
-# A room's use, guessed from people at computers: an internet cafe was described as 会议桌
-# twice, by the visible-only prompt too (the owner, 2026-12-08). Round a computer, a meeting,
+# A room's use, guessed from people at computers (会议桌), by the visible-only prompt
+# too. Round a computer, a meeting,
 # a game and a lesson look alike, so the card keeps the room and drops its use. An empty
-# 会议室, or one facing a screen of the event, the owner judged right: left alone.
+# 会议室, or one facing a screen of the event, is usually right: left alone.
 # 办公室 stays: five of five were offices on camroll.
 ROOM_USES = (("会议室", "房间"), ("会议桌", "桌子"))
 ROOM_CLUE = "电脑"
@@ -1453,17 +1467,17 @@ def room_use_problems(text, captions):
             for word in ("会议",) if re.search(word + "(?!中心|厅|展|馆|大厦)", text) and word not in seen]
 
 
-# A shop's name read off its sign: "老码头酸莱鱼餐厅" for a 酸菜鱼 restaurant (the user,
-# 2026-12-08), copied from the description into the story. The caption prompt already says
+# A shop's name read off its sign, often misread ("海澄湾酸莱鱼餐厅" for a 酸菜鱼
+# restaurant) and copied from the description into the story. The caption prompt already says
 # not to write what the photo spells out. A name is 4–8 characters right before the kind of
-# shop with no 的 / 在 / 一 in it, the shortest such (海天皇宫 in 一家海天皇宫酒店, not 海天皇宫酒 + 店);
-# 面包店, 顶楼餐厅, 装修简洁的餐厅 are kinds, not names. Hotels and malls are left: the two on file
-# (海天皇宫酒店, 山景酒店) are landmarks told by their buildings, and the owner judged 海天皇宫 right.
+# shop with no 的 / 在 / 一 in it, the shortest such (白鹭湖湾 in 一家白鹭湖湾酒店, not 白鹭湖湾酒 + 店);
+# 面包店, 顶楼餐厅, 装修简洁的餐厅 are kinds, not names. Hotels and malls are left: they are
+# landmarks told by their buildings.
 SHOP = re.compile(r"(?<!一)((?:(?![的在是和与着了个从向把被一])[一-鿿]){4,8}?)"
                   r"(茶餐厅|餐厅|饭店|酒楼|酒家|饭馆|面馆|餐馆|咖啡馆|咖啡店|酒吧|超市|专卖店|(?<!酒)店)")
 # A place told only from what is behind the people: "一人举着相机，背景是机场航站楼" for a hall
-# that was no airport (the user, 2026-12-08). The clause goes from the card when it names a venue,
-# though the owner judged one such right (服务员托着餐盘…背景是书店): a vaguer true line costs less than a wrong one.
+# that was no airport. The clause goes from the card when it names a venue,
+# though it is sometimes right: a vaguer true line costs less than a wrong one.
 BACKGROUND = re.compile(r"[，,]?\s*(?:背景|远处|身后|后方|窗外)(?:是|为|有|里有|中有|中是|可见|里是)([^，。；]{1,16})")
 VENUES = ("机场", "车站", "火车站", "高铁站", "地铁站", "码头", "港口", "酒店", "宾馆", "餐厅", "商场", "超市", "学校",
           "医院", "教堂", "寺", "庙", "会议室", "办公室", "网吧", "面包店", "书店", "体育馆", "博物馆", "剧院", "游乐园")
@@ -1681,8 +1695,8 @@ NUMERAL = r"[\d一二三四五六七八九十]{1,4}"
 # alone (2007 年夏末), a day count (七日游) and a date mid-sentence (记录全家在 8 月 21
 # 日的时光, which would not read without it) stay.
 # 初 / 中旬 / 底 go with the month: v4 cut "七月初的客厅" to "初的客厅". So does a day
-# written without 日, lunar or not: "九月初九的老街小吃" was cut to "九的老街小吃"
-# (titles of 2026-12-07); a bare numeral day goes only before 的 or a break.
+# written without 日, lunar or not: "九月初九的老街小吃" was cut to "九的老街小吃";
+# a bare numeral day goes only before 的 or a break.
 DATE_PHRASE = re.compile(rf"\s*(?:\d{{4}}\s*年\s*)?{NUMERAL}\s*月"
                          r"(?:(?:初|廿)[一二三四五六七八九十]{1,2}[日号]?|[一二三四五六七八九十]{1,3}(?=[的\s，,、：:]|$)|[上中下]旬|初|中|底|末)?"
                          rf"(?:\s*{NUMERAL}\s*[日号])?"
@@ -1700,7 +1714,7 @@ def width(text):
 def words(plan):
     """G4's mechanical repair of the title and subtitle, and of over-long lines.
     The model wrote a date into the title or subtitle in most answers even when
-    sent back (stage 5 check, 2026-11-16), and the date shows on its own: it is
+    sent back, and the date shows on its own: it is
     taken out, unless the title would be left with fewer than 4 characters
     (2013 年 8 月 21 日晨), which G4 then sends back. A subtitle or line over its
     limit is cut at the last comma inside it, if that keeps half of it."""
@@ -1746,7 +1760,6 @@ def words(plan):
 # reads as one named museum; the photo was in some museum in that city), so 的 goes between them
 # unless the card itself has the name; before another 的 it is 一座 / 一所 instead.
 # Shops (海澄餐厅, 漓城书店) and a city's station read as "one there", and are left.
-# Seen in the titles regenerated on 2026-12-07.
 INSTITUTIONS = {"博物馆": "座", "美术馆": "座", "艺术馆": "座", "图书馆": "座", "科技馆": "座", "纪念馆": "座",
                 "展览馆": "座", "体育馆": "座", "大剧院": "座", "动物园": "座", "植物园": "座", "海洋馆": "座",
                 "水族馆": "座", "公园": "座", "大学": "所", "医院": "家"}
@@ -1904,10 +1917,9 @@ def write_story(facts, key_photos, ask, library_names=(), place_names=(), look=N
 
 # --- G5: look at the photos again -------------------------------------------
 # The rules check the text against the photo descriptions, so a description's own misreading
-# goes through: a hall taken for an airport, 酸菜鱼 read off a sign as 酸莱鱼 (the user, 2026-12-08).
+# goes through: a hall taken for an airport, 酸菜鱼 read off a sign as 酸莱鱼.
 # Each photo is asked about once more, now with the text in hand, claim by claim. What it
-# cannot make out is said more generally, what it sees otherwise is taken out (the user,
-# 2026-12-08: "有把握的就讲得像故事一些……没把握的就用比较通用的语言带过").
+# cannot make out is said more generally, what it sees otherwise is taken out.
 LOOK_VERDICTS = ("看得到", "看不清", "不对")
 LOOK_SCHEMA = {"type": "object", "additionalProperties": False, "required": ["checks"], "properties": {
     "checks": {"type": "array", "maxItems": 8, "items": {

@@ -351,6 +351,12 @@ class DestinationsTest(unittest.TestCase):
 class TeamlibPhotosTest(unittest.TestCase):
     """--source teamlib on a made-up two-person library, with this layer's modules only."""
 
+    def test_the_trips_and_the_signals_read_a_library_through_one_function(self):
+        # Two copies of a reader once gave one photo two capture times (#981 review).
+        for name in ("teamlib_capture_time", "teamlib_photos", "photobench_photos", "teamlib_excluded"):
+            self.assertFalse(hasattr(trips, name), name)
+        self.assertFalse(hasattr(signals, "teamlib_excluded"))
+
     def test_manifest_duplicates_and_filled_times(self):
         import csv
         import os
@@ -381,7 +387,7 @@ class TeamlibPhotosTest(unittest.TestCase):
         with open(os.path.join(runs, "teamlib-filled.csv"), "w", encoding="utf-8", newline="") as file:
             file.write("key,taken_at,time_source,lat,lon,place_source\n"
                        "teamlib:P1/b.jpg,2026-08-05 11:00:00,file_name,30.6,120.2,time_neighbour\n")
-        found = {p.key: (p.library, p.taken_at, p.lat, p.lon) for p in trips.teamlib_photos(base)}
+        found = {p.key: (p.library, p.taken_at, p.lat, p.lon) for p in trips.placed(signals.teamlib_photos(base))}
         self.assertEqual(found, {
             "teamlib:P1/a.jpg": ("P1", datetime(2026, 8, 5, 10), 30.5, 120.1),
             "teamlib:P1/b.jpg": ("P1", datetime(2026, 8, 5, 11), 30.6, 120.2),
