@@ -64,23 +64,17 @@ export interface CutState {
   reloads: number; // how many times 刷新 was asked for (useRefresh writes); the player loads its pictures anew on each
 }
 
-// History is whether this opening of the page has a step to undo, and one
-// to redo (M6-5): the server's canUndo and canRedo are only upper bounds, as
-// it cannot tell one opening or tab from another. An edit gives a step to
-// undo and none to redo; an undo the opposite; a redo as an edit. A refresh
-// or a conflict clears both, and another project, or the page opened again,
-// starts with none (the store is the page's). Each holds only on the
-// revision it was written on: a timeline read again at another revision
-// (changed elsewhere, read after the network came back) holds another's
-// step, which this opening must not undo.
+// Only remember which shot to follow. The server owns the undo and redo
+// stacks; opening an existing film initially trusts its canUndo/canRedo.
+// A revision conflict invalidates this opening until the next local edit.
+type Move = { from: number; to: number } | undefined;
 export interface History {
-  moved?: { from: number; to: number };
-  undo: boolean;
-  redo: boolean;
-  revision?: number; // the timeline's revision when written
+  undo: Move[];
+  redo: Move[];
+  revision?: number;
 }
 
-export const noHistory: History = { undo: false, redo: false };
+export const noHistory: History = { undo: [], redo: [], revision: -1 };
 
 export interface CutStore {
   get: () => CutState;
@@ -102,7 +96,7 @@ export function createCutStore(initial: Partial<CutState> = {}): CutStore {
     waitingSlots: [],
     chat: [],
     opening: requestKey(),
-    history: noHistory,
+    history: { undo: [], redo: [] },
     reloads: 0,
     ...initial,
   };

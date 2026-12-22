@@ -1,17 +1,21 @@
-import { Check } from "lucide-react";
+import { Check, Star } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 
+import { chooseFiles } from "../../../lib/pickedFiles";
 import type { Project } from "../../api/client";
 import { exampleNumber } from "../../app/example";
 import { useProjectFiles, useSelection } from "../../app/features";
-import type { LocalEntry } from "../../app/localImport";
+import { keyOf, type LocalEntry, projectFileKey } from "../../app/localImport";
 import { fileThumbnailURL } from "../../app/media";
+import { useNasPreview } from "../../app/nas";
 import { useObjectURL, usePreview } from "../../app/resources";
 import { dayOf } from "../../lib/days";
+import { ACCEPT } from "../../lib/localRead";
 import { editable as isEditable } from "../../lib/pages";
 import { clock } from "../../lib/time";
 import { messages } from "../../ui/messages";
 import { RetryImage } from "../../ui/RetryImage";
+import { useToast } from "../../ui/Toast";
 import { AddFiles } from "./AddFiles";
 import styles from "./prepare.module.css";
 import { useBrush } from "./useBrush";
@@ -52,6 +56,21 @@ const ready = (file: ProjectFile) => file.read && !file.readFailed && !file.miss
 
 export function DayOverview({ work, paused }: { work: Project; paused: boolean }) {
   const selection = useSelection(work.id);
+  const toast = useToast();
+  const starCount = work.files.filter((file) => file.starred).length;
+  const toggleStar = async (file: ProjectFile) => {
+    if (!file.starred && starCount >= 5) return toast(messages.starsFull);
+    const saved = await selection.change([{ fileId: file.id, starred: !file.starred }]);
+    if (saved)
+      toast(file.starred ? messages.starRemoved : messages.starAdded(saved.files.filter((f) => f.starred).length));
+  };
+  const toggleClip = async (file: ProjectFile) => {
+    const clear = file.selected && file.starred;
+    const saved = await selection.change([
+      { fileId: file.id, selected: !file.selected, ...(clear ? { starred: false } : {}) },
+    ]);
+    if (saved && clear) toast(messages.starRemoved);
+  };
   const files = useProjectFiles(work);
   const [filter, setFilter] = useState<Orientation | "all">("all");
   const [hovered, setHovered] = useState<string>();
@@ -159,7 +178,7 @@ export function DayOverview({ work, paused }: { work: Project; paused: boolean }
                       onPointerLeave={() => setHovered(undefined)}
                       onChange={(event) => {
                         if (skipClick() && (event.nativeEvent as MouseEvent).detail > 0) return;
-                        apply(new Set([file.id]), !selected);
+                        void toggleClip(file);
                       }}
                     />
                     {available && (
@@ -167,6 +186,40 @@ export function DayOverview({ work, paused }: { work: Project; paused: boolean }
                         {selected && <Check size={14} strokeWidth={2.5} />}
                       </span>
                     )}
+                    {available && (
+                      <button
+                        type="button"
+                        aria-label={messages.starFile(file.name)}
+                        aria-pressed={!!file.starred}
+                        className={styles.star}
+                        disabled={!editable}
+                        onClick={() => void toggleStar(file)}
+                      >
+                        <Star size={20} strokeWidth={2} fill={file.starred ? "currentColor" : "none"} />
+                      </button>
+                    )}
+                    {available &&
+                      (selected || file.starred) &&
+                      !entry &&
+                      !file.assetId &&
+                      !file.nasAssetId &&
+                      editable && (
+                        <button
+                          type="button"
+                          className={styles.reselect}
+                          onClick={() => {
+                            chooseFiles({ accept: ACCEPT, multiple: false }, (chosen) => {
+                              const first = chosen[0];
+                              if (!first) return;
+                              if (keyOf(first, first.lastModified) !== projectFileKey(file))
+                                return toast(messages.pickMatchingClip(file.name));
+                              files.rechoose([first]);
+                            });
+                          }}
+                        >
+                          {messages.reselectClip}
+                        </button>
+                      )}
                     {file.missingOnResume && <span className={styles.overlay}>{messages.resumeMissing}</span>}
                     {missing.has(file) && editable && (
                       <span className={styles.overlay}>
@@ -212,19 +265,20 @@ function Preview({
   return (
     <span className={styles.preview}>
       {frame ? <RetryImage key={frame} src={frame} loading="lazy" fallback={blank} /> : blank}
-      {hover && entry?.file && <HoverVideo file={entry.file} />}
+      {hover && (entry?.file || file.nasAssetId) && <HoverVideo file={entry?.file} nasAsset={file.nasAssetId} />}
     </span>
   );
 }
 
 // Only the hovered clip owns a media element. Its unmount also cancels a
 // pending preview when a drag starts, or the filter removes the clip.
-function HoverVideo({ file }: { file: File }) {
+function HoverVideo({ file, nasAsset }: { file?: File; nasAsset?: string }) {
   const player = usePreview("hover");
   const video = useRef<HTMLVideoElement>(null);
   const [playing, setPlaying] = useState(false);
   const [share, setShare] = useState<number>();
-  const src = useObjectURL(playing ? file : undefined);
+  const inline = useNasPreview(playing ? nasAsset : undefined);
+  const src = useObjectURL(playing ? file : undefined) ?? inline;
   useEffect(() => {
     const timer = setTimeout(() => setPlaying(true), PREVIEW_AFTER);
     return () => clearTimeout(timer);

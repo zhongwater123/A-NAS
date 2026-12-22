@@ -12,6 +12,7 @@ import { ActionButton } from "../../ui/ActionButton";
 import { messages as m } from "../../ui/messages";
 import { numberOfShot as num, filmText as t } from "../../ui/messages/refine";
 import s from "./refine.module.css";
+import type { TrackDrag } from "./useTrackDrag";
 
 export function zoomOffset(width: number, left: number, position: number, before: number, after: number) {
   const x = width * position * before - left;
@@ -19,17 +20,27 @@ export function zoomOffset(width: number, left: number, position: number, before
   return Math.min(width * (after - 1), Math.max(0, ((left + anchor) * after) / before - anchor));
 }
 
-export function Composition({ workId, timeline, current }: { workId: string; timeline: Timeline; current: Shot }) {
+export function Composition({
+  workId,
+  timeline,
+  current,
+  drag,
+}: {
+  workId: string;
+  timeline: Timeline;
+  current: Shot;
+  drag: TrackDrag;
+}) {
   const store = useCutStore();
   const editor = useEditor(workId);
   const player = usePlayer(workId);
   const [zoom, setZoom] = useState(1);
   const [width, setWidth] = useState(720);
   const scroll = useRef<HTMLDivElement>(null);
-  const [target, setTarget] = useState<number>();
-  const drag = useRef<number | undefined>(undefined);
+  const { row } = drag;
   const { duration, shots } = timeline;
   const prior = useRef(1);
+  const beforeZoom = useRef<number | undefined>(undefined);
   useLayoutEffect(() => {
     const box = scroll.current;
     if (!box) return;
@@ -49,21 +60,41 @@ export function Composition({ workId, timeline, current }: { workId: string; tim
       setWidth(width);
     };
     measure();
+    const pan = (event: WheelEvent) => {
+      if (!event.shiftKey || event.ctrlKey || event.deltaX || !event.deltaY || box.scrollWidth <= box.clientWidth)
+        return;
+      event.preventDefault();
+      box.scrollLeft += event.deltaY * (event.deltaMode === 1 ? 16 : event.deltaMode === 2 ? box.clientWidth : 1);
+    };
+    box.addEventListener("wheel", pan, { passive: false });
     box.addEventListener("scroll", remember);
     const observer = new ResizeObserver(measure);
     observer.observe(box);
     return () => {
+      box.removeEventListener("wheel", pan);
       box.removeEventListener("scroll", remember);
       observer.disconnect();
     };
-  }, []);
+  }, [scroll]);
   useLayoutEffect(() => {
     const box = scroll.current;
     if (!box) return;
-    box.scrollLeft = zoomOffset(box.clientWidth, box.scrollLeft, store.get().playhead / duration, prior.current, zoom);
+    box.scrollLeft = zoomOffset(
+      box.clientWidth,
+      beforeZoom.current ?? box.scrollLeft,
+      store.get().playhead / duration,
+      prior.current,
+      zoom,
+    );
+    beforeZoom.current = undefined;
     prior.current = zoom;
-  }, [zoom, duration, store]);
-  const adjust = (to: number) => setZoom(Math.max(1, Math.min(5, Number(to.toFixed(1)))));
+  }, [zoom, duration, store, scroll]);
+  const adjust = (to: number) => {
+    // The browser clamps scrollLeft as soon as the strip becomes narrower.
+    // Anchor to the time visible before that layout change.
+    beforeZoom.current = scroll.current?.scrollLeft;
+    setZoom(Math.max(1, Math.min(5, Number(to.toFixed(1)))));
+  };
   const interval = Math.max(1, Math.ceil((duration * 60) / (zoom * width)));
   const seek = (event: PointerEvent<HTMLElement>) => {
     const box = event.currentTarget.getBoundingClientRect();
@@ -74,6 +105,7 @@ export function Composition({ workId, timeline, current }: { workId: string; tim
   const pressed = (event: PointerEvent<HTMLElement>) => {
     if (event.button !== 0 || (event.target as HTMLElement).closest("button")) return;
     event.currentTarget.setPointerCapture?.(event.pointerId);
+    player.pause();
     store.set({ dragging: true });
     seek(event);
   };
@@ -114,7 +146,7 @@ export function Composition({ workId, timeline, current }: { workId: string; tim
           <Clapperboard />
           <Music2 />
         </div>
-        <div className={s.scroll} ref={scroll}>
+        <div className={s.scroll} ref={scroll} data-track-scroll>
           <div
             className={s.strip}
             style={{ width: `${zoom * 100}%` }}
@@ -137,40 +169,17 @@ export function Composition({ workId, timeline, current }: { workId: string; tim
               ))}
               <span>{filmClock(duration)}</span>
             </div>
-            <div className={s.shots}>
+            <div className={s.shots} ref={row}>
               {shots.map((shot) => (
                 <button
                   type="button"
                   key={shot.slot}
                   aria-label={m.shot(shot.slot)}
                   aria-pressed={current.slot === shot.slot}
-                  data-target={target === shot.slot}
                   style={{ width: `${(100 * (shot.end - shot.start)) / duration}%` }}
-                  draggable={!editor.locked}
-                  onDragStart={(event) => {
-                    player.pause();
-                    drag.current = shot.slot;
-                    event.dataTransfer.setData("text/plain", String(shot.slot));
-                    event.dataTransfer.effectAllowed = "move";
-                  }}
-                  onDragOver={(event) => {
-                    if (drag.current) {
-                      event.preventDefault();
-                      setTarget(shot.slot);
-                    }
-                  }}
-                  onDragEnd={() => {
-                    drag.current = undefined;
-                    setTarget(undefined);
-                  }}
-                  onDrop={(event) => {
-                    event.preventDefault();
-                    const from = drag.current;
-                    drag.current = undefined;
-                    setTarget(undefined);
-                    if (from && from !== shot.slot) void editor.moveShot(from, shot.slot);
-                  }}
+                  onPointerDown={(event) => drag.begin(event, { slot: shot.slot })}
                   onClick={(event) => {
+                    if (drag.ignoreClick(event)) return;
                     const box = event.currentTarget.getBoundingClientRect();
                     const ratio =
                       event.detail && box.width ? Math.max(0, Math.min(1, (event.clientX - box.left) / box.width)) : 0;
@@ -179,11 +188,18 @@ export function Composition({ workId, timeline, current }: { workId: string; tim
                   }}
                 >
                   <img alt="" draggable={false} src={frameURL(workId, shot.assetId, shot.from)} />
-                  {((shot.end - shot.start) * width * zoom) / duration > 36 && <span>{num(shot.slot)}</span>}
+                  {zoom > 1 && (
+                    <i
+                      className={s.tiles}
+                      aria-hidden="true"
+                      style={{ backgroundImage: `url("${frameURL(workId, shot.assetId, shot.from)}")` }}
+                    />
+                  )}
+                  {((shot.end - shot.start) * width * zoom) / duration > 32 && <span>{num(shot.slot)}</span>}
                 </button>
               ))}
             </div>
-            <Wave workId={workId} duration={duration} pixels={width * zoom} />
+            <Wave workId={workId} duration={duration} pixels={width * zoom} viewport={width} />
             <Cursor duration={duration} />
           </div>
         </div>
@@ -201,14 +217,24 @@ function Cursor({ duration }: { duration: number }) {
     const box = cursor?.parentElement?.parentElement;
     if (!cursor || !box || !box.clientWidth) return;
     const x = cursor.offsetLeft - box.scrollLeft;
-    if (x < 0 || x > box.clientWidth - 2) box.scrollLeft = cursor.offsetLeft - box.clientWidth * (playing ? 0.25 : 0.5);
+    if (x < 0 || x > box.clientWidth - 1) box.scrollLeft = cursor.offsetLeft - box.clientWidth * (playing ? 0.25 : 0.5);
   }, [at, playing]);
   return (
     <div className={s.cursor} ref={ref} style={{ left: `clamp(1px,${(at * 100) / duration}%,calc(100% - 1px))` }} />
   );
 }
 
-function Wave({ workId, duration, pixels }: { workId: string; duration: number; pixels: number }) {
+function Wave({
+  workId,
+  duration,
+  pixels,
+  viewport,
+}: {
+  workId: string;
+  duration: number;
+  pixels: number;
+  viewport: number;
+}) {
   const song = useSongStructure(workId);
   const failed = useCut((state) => state.audioFailed);
   const player = usePlayer(workId);
@@ -222,16 +248,18 @@ function Wave({ workId, duration, pixels }: { workId: string; duration: number; 
   return (
     <div className={s.wave} role="group" aria-label={t.wave}>
       {failed || !energy?.length ? (
-        song.isFetching && !failed ? (
-          t.waveLoading
-        ) : (
-          <>
-            {failed ? t.audio : t.waveFailed}
-            <button type="button" disabled={!failed && song.isFetching} onClick={retry}>
-              {m.retry}
-            </button>
-          </>
-        )
+        <span style={{ width: viewport }}>
+          {song.isFetching && !failed ? (
+            t.waveLoading
+          ) : (
+            <>
+              {failed ? t.audio : t.waveFailed}
+              <button type="button" disabled={!failed && song.isFetching} onClick={retry}>
+                {m.retry}
+              </button>
+            </>
+          )}
+        </span>
       ) : (
         <svg aria-hidden="true" viewBox={`0 0 ${bars} 100`} preserveAspectRatio="none">
           <path

@@ -7,25 +7,21 @@
 // changed shot's part, the preview plays again from that shot, and a toast
 // says what was done.
 //
-// Undo and redo are the server's (timeline/undo, timeline/redo; the user's
-// decision of 12-04), one step each (M6-5). Whether this opening may undo
-// or redo is the page's own (useCutStore's history); the timeline's canUndo
-// and canRedo only bound it.
+// The service stores the actual timeline snapshots, including across
+// page opens. Local history only pins the revision and follows moved shots.
 import { useQueryClient } from "@tanstack/react-query";
 
 import { APIError } from "../../api/client";
 import { type Edit, editTimeline, redoTimeline, type Timeline, undoTimeline } from "../api/client";
 import { messages } from "../ui/messages";
 import { useToast } from "../ui/Toast";
-import { type History, noHistory, readOnly, refusal, useCut, useCutStore, useLocked } from "./cutStore";
+import { noHistory, readOnly, refusal, useCut, useCutStore, useLocked } from "./cutStore";
 import { useTimeline } from "./features";
 import { trackShot } from "./track";
 import { keys } from "./works";
 
-// What each kind of change leaves this opening to undo and redo (the
-// revision is the answer's, written with it).
-const afterEdit = { undo: true, redo: false };
-const afterUndo = { undo: false, redo: true };
+// Keep only the move coordinates for the 32 steps the service retains.
+const historyLimit = 32;
 
 export function useEditor(workId: string) {
   const store = useCutStore();
@@ -40,9 +36,9 @@ export function useEditor(workId: string) {
   // This opening's step holds only on the revision it was written on: a
   // timeline read again at another revision (changed elsewhere, read after
   // the network came back) has a step that is not this opening's.
-  const ours = timeline !== undefined && timeline.revision === history.revision;
-  const mayUndo = ours && history.undo && timeline.canUndo;
-  const mayRedo = ours && history.redo && timeline.canRedo;
+  const ours = timeline !== undefined && (history.revision === undefined || timeline.revision === history.revision);
+  const mayUndo = ours && timeline.canUndo;
+  const mayRedo = ours && timeline.canRedo;
 
   // What a slot may take changes with the film: a beat taken out is a
   // candidate again, and the one put in is not. The lists are emptied at
@@ -52,11 +48,10 @@ export function useEditor(workId: string) {
 
   // run makes one change, under the page's lock; it answers whether it was
   // made. done is its toast; an edit PRD A.3 has no line for says nothing.
-  // after is what this opening may then undo and redo; op is the change, as
+  // op is the change as
   // the page's events keep it once made (app/track.ts).
   const run = async (
     done: string | undefined,
-    after: Omit<History, "revision">,
     op: Edit | "undo" | "redo",
     call: (revision: number) => Promise<Timeline>,
     swapped = false,
@@ -68,18 +63,30 @@ export function useEditor(workId: string) {
       async () => {
         const timeline = await call(revision);
         client.setQueryData(keys.timeline(workId), timeline);
-        // A move follows the shot rather than the first affected slot.
-        // This opening remembers the pair for its single undo and redo.
+        // A move follows the dragged shot rather than the first affected
+        // slot. Other edits use the service's changedSlots, as do steps
+        // performed before this page was opened.
+        const previous = store.get().history;
+        const known = previous.revision === revision;
+        const undo = known ? [...previous.undo] : [];
+        const redo = known ? [...previous.redo] : [];
         const moved =
-          typeof op === "string"
-            ? store.get().history.moved
-            : op.kind === "move_shot"
-              ? { from: op.slot, to: op.to }
-              : undefined;
+          op === "undo"
+            ? undo.pop()
+            : op === "redo"
+              ? redo.pop()
+              : op.kind === "move_shot"
+                ? { from: op.slot, to: op.to }
+                : undefined;
+        if (op === "undo") redo.push(moved);
+        else {
+          undo.push(moved);
+          if (op !== "redo") redo.length = 0;
+        }
         const first = moved ? (op === "undo" ? moved.from : moved.to) : timeline.changedSlots?.[0];
         const shot = timeline.shots.find((s) => s.slot === first);
         store.set({
-          history: { ...after, revision: timeline.revision, moved },
+          history: { undo: undo.slice(-historyLimit), redo: redo.slice(-historyLimit), revision: timeline.revision },
           ...(shot && { playhead: shot.start, activePart: shot.part }),
         });
         if (done) toast(done);
@@ -102,8 +109,9 @@ export function useEditor(workId: string) {
           await client.invalidateQueries({ queryKey: keys.timeline(workId) });
         }
         // The server has no step for it after all: neither has this opening.
-        if (code === "nothing_to_undo") store.set({ history: { ...store.get().history, undo: false } });
-        if (code === "nothing_to_redo") store.set({ history: { ...store.get().history, redo: false } });
+        if (code === "nothing_to_undo" || code === "nothing_to_redo") {
+          await client.invalidateQueries({ queryKey: keys.timeline(workId) });
+        }
         // The film changed elsewhere, or the beat clicked is no longer one the
         // slot may take: the lists are as stale as after an edit.
         if (code === "timeline_conflict" || code === "edit_refused") freshCandidates();
@@ -112,9 +120,9 @@ export function useEditor(workId: string) {
   };
 
   const edit = (done: string | undefined, change: Edit) =>
-    run(done, afterEdit, change, (revision) => editTimeline(workId, revision, change), change.kind === "reorder_parts");
-  const undo = () => run(messages.undone, afterUndo, "undo", (revision) => undoTimeline(workId, revision));
-  const redo = () => run(messages.redone, afterEdit, "redo", (revision) => redoTimeline(workId, revision));
+    run(done, change, (revision) => editTimeline(workId, revision, change), change.kind === "reorder_parts");
+  const undo = () => run(messages.undone, "undo", (revision) => undoTimeline(workId, revision));
+  const redo = () => run(messages.redone, "redo", (revision) => redoTimeline(workId, revision));
 
   return {
     // at is a search result's hit frame (M8-2): the shot is taken around it.
@@ -129,7 +137,7 @@ export function useEditor(workId: string) {
       ),
     remove: (slot: number) => edit(messages.done.remove(), { kind: "remove", slot }),
     setInPoint: (slot: number, from: number) => edit(undefined, { kind: "set_in_point", slot, from }),
-    // A shot card dragged onto another card of its part (12-08).
+    // The destination is the moved shot’s final one-based position.
     moveShot: (slot: number, to: number) => edit(messages.done.move_shot(to), { kind: "move_shot", slot, to }),
     reorderParts: (from: number, to: number) =>
       edit(messages.done.reorder_parts(), { kind: "reorder_parts", from, to }),

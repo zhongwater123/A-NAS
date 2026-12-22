@@ -5,6 +5,7 @@ import { useCatalog, useSettings } from "../../app/features";
 import { lastSongOf, rememberSong } from "../../app/lastSong";
 import { projectSongURL, songAudioURL } from "../../app/media";
 import { releaseMedia, usePreview } from "../../app/resources";
+import { trackProjectEvent } from "../../app/track";
 import { editable } from "../../lib/pages";
 import { clock } from "../../lib/time";
 import { messages } from "../../ui/messages";
@@ -26,7 +27,7 @@ export function sampleStart(song: Pick<Song, "duration" | "highlightStart">) {
 
 // Each click owns its media element. A late rejection or ended event from
 // the previous play can never clear the new row or show a spurious toast.
-function useListen() {
+function useListen(workId: string) {
   const player = usePreview("song");
   const toast = useToast();
   const active = useRef<HTMLAudioElement | null>(null);
@@ -47,8 +48,14 @@ function useListen() {
     setListening(undefined);
   };
   const toggle = (song: Song, mode: Mode) => {
+    const stopping = listening?.id === song.id && listening.mode === mode;
+    trackProjectEvent(workId, {
+      name: mode === "highlight" ? "prep_music_preview_click" : "prep_music_full_click",
+      at: new Date().toISOString(),
+      data: { action: stopping ? "stop" : "play" },
+    });
     stop();
-    if (listening?.id === song.id && listening.mode === mode) return;
+    if (stopping) return;
     const audio = new Audio(song.url);
     active.current = audio;
     const start = mode === "highlight" ? sampleStart(song) : 0;
@@ -135,6 +142,7 @@ export function MusicPicker({ work, locked }: { work: Project; locked: boolean }
       <h2 className={styles.settingsHead}>{messages.music}</h2>
       {catalog && (
         <SongList
+          workId={work.id}
           key={locked ? "locked" : song?.source}
           songs={songs}
           selected={song?.id}
@@ -147,17 +155,19 @@ export function MusicPicker({ work, locked }: { work: Project; locked: boolean }
 }
 
 function SongList({
+  workId,
   songs,
   selected,
   disabled,
   choose,
 }: {
+  workId: string;
   songs: Song[];
   selected?: string;
   disabled: boolean;
   choose: (id: string) => void;
 }) {
-  const listen = useListen();
+  const listen = useListen(workId);
   const list = useRef<HTMLDivElement>(null);
   useEffect(() => {
     const box = list.current;

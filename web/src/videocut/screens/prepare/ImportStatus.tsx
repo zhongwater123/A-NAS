@@ -1,23 +1,28 @@
+import { useMutation } from "@tanstack/react-query";
 import { useState } from "react";
 
 import { chooseFiles } from "../../../lib/pickedFiles";
 import type { Project } from "../../api/client";
-import { useProjectFiles, useUpload } from "../../app/features";
+import { useGenerate, useProjectFiles, useUpload } from "../../app/features";
 import { ACCEPT } from "../../lib/localRead";
 import { editable as isEditable, isUnsent, waitsForUploadSlot } from "../../lib/pages";
 import { ConfirmDialog } from "../../ui/ConfirmDialog";
 import { messages } from "../../ui/messages";
+import { filmText as t } from "../../ui/messages/refine";
 import { useToast } from "../../ui/Toast";
 import styles from "./prepare.module.css";
 
 export function RecoverFiles({ work }: { work: Project }) {
   const files = useProjectFiles(work);
   const upload = useUpload(work);
+  const generate = useGenerate(work.id);
+  const probe = useMutation({ mutationFn: upload.resumeMissing });
   const [confirmation, setConfirmation] = useState<{
     workId: string;
     attempt: Project["uploadAttempt"];
     chosen: File[];
     missing: string[];
+    index: number;
   }>();
   const toast = useToast();
   const missing = files.missing;
@@ -34,13 +39,19 @@ export function RecoverFiles({ work }: { work: Project }) {
     return entry && entry.state !== "failed";
   }).length;
   const received = selected.length - unsent.length;
-  const canGoOn = sendable > 0 || (unsent.length === 0 && received > 0);
+  const canGoOn = selected.length > 0;
   const uploadBlocked = waitsForUploadSlot(work);
   const needsFiles = sendable < unsent.length;
+  const current = confirmation && work.files.find((file) => file.id === confirmation.missing[confirmation.index]);
+  // Only the latest check still on screen may open the dialog or resume.
   const goOn = (chosen: File[] = []) => {
-    const missing = upload.resumeMissing(chosen);
-    if (missing.length) setConfirmation({ workId: work.id, attempt: work.uploadAttempt, chosen, missing });
-    else upload.resume(chosen);
+    probe.mutate(chosen, {
+      onSuccess(missing) {
+        if (missing.length)
+          setConfirmation({ workId: work.id, attempt: work.uploadAttempt, chosen, missing, index: 0 });
+        else upload.resume(chosen);
+      },
+    });
   };
   const chooseToGoOn = () => chooseFiles({ accept: ACCEPT, multiple: true }, goOn);
 
@@ -72,7 +83,7 @@ export function RecoverFiles({ work }: { work: Project }) {
               type="button"
               className={styles.link}
               onClick={chooseToGoOn}
-              disabled={upload.resuming || (uploadBlocked && received === 0)}
+              disabled={probe.isPending || generate.starting || upload.resuming || (uploadBlocked && received === 0)}
             >
               {messages.chooseFiles}
             </button>
@@ -81,8 +92,8 @@ export function RecoverFiles({ work }: { work: Project }) {
             <button
               type="button"
               className={styles.link}
-              onClick={() => void goOn()}
-              disabled={upload.resuming || (uploadBlocked && sendable > 0)}
+              onClick={() => goOn()}
+              disabled={probe.isPending || generate.starting || upload.resuming || (uploadBlocked && sendable > 0)}
             >
               {messages.resumeUpload}
             </button>
@@ -112,16 +123,35 @@ export function RecoverFiles({ work }: { work: Project }) {
           </button>
         </p>
       )}
-      {interrupted && confirmation?.workId === work.id && confirmation.attempt === work.uploadAttempt && (
+      {interrupted && current && confirmation?.workId === work.id && confirmation.attempt === work.uploadAttempt && (
         <ConfirmDialog
           title={messages.confirmResumeTitle}
-          message={messages.confirmResumeMissing(confirmation.missing.length)}
-          confirm={messages.confirmResumeSkip}
+          message={
+            <>
+              <div>{t.missingUpload(current.name, selected.length - confirmation.missing.length)}</div>
+              {current.starred && <div>{t.starredUpload}</div>}
+            </>
+          }
+          confirmTone="primary"
+          confirmDisabled={current.starred}
+          confirm={t.skipUpload}
+          cancel={t.prepare}
           onConfirm={() => {
+            // Only submit the exclusions once the user has reviewed each one.
+            if (current.starred) return;
+            if (confirmation.index + 1 < confirmation.missing.length) {
+              setConfirmation({ ...confirmation, index: confirmation.index + 1 });
+              return;
+            }
             setConfirmation(undefined);
             upload.resume(confirmation.chosen, confirmation.missing);
           }}
-          onCancel={() => setConfirmation(undefined)}
+          onCancel={() => {
+            files.rechoose(confirmation.chosen);
+            setConfirmation(undefined);
+            void generate.prepare();
+          }}
+          onDismiss={() => setConfirmation(undefined)}
         />
       )}
     </>

@@ -132,6 +132,19 @@ describe("v1.12 start", () => {
     await waitFor(() => expect(fake.project(id).files.map((f) => f.hasThumbnail)).toEqual([true, true]));
     expect(fake.project(id).files.map((f) => f.nasAssetId)).toEqual(["ref:" + first.id, "ref:" + second.id]);
     expect(localImport.getSnapshot().entries).toHaveLength(0);
+    const selectedClip = screen.getByRole("checkbox", { name: "勾选 " + first.name });
+    vi.spyOn(HTMLMediaElement.prototype, "play").mockResolvedValue();
+    vi.spyOn(HTMLMediaElement.prototype, "pause").mockReturnValue();
+    fireEvent.pointerEnter(selectedClip, { pointerType: "mouse" });
+    expect(document.querySelector("video")).toBeNull();
+    await waitFor(() =>
+      expect(document.querySelector("video")).toHaveAttribute(
+        "src",
+        "/api/v1/files/" + encodeURIComponent(first.id) + "/content?disposition=inline",
+      ),
+    );
+    fireEvent.pointerLeave(selectedClip, { pointerType: "mouse" });
+    expect(document.querySelector("video")).toBeNull();
     await click("返回");
     await click(name);
     expect(await button("开始 AI 剪辑")).toBeEnabled();

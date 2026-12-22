@@ -776,24 +776,21 @@ describe("VenusFake for the start and prepare pages", () => {
   };
   const stepped = () => new VenusFake({ uploadsArrive: false, advanceOnRead: false });
 
-  it("selects a file its star is put on, and refuses a star unselected", () => {
+  it("saves a star independently, requiring inclusion at generation", () => {
     const fake = stepped();
     const { project } = fake.create("k", [file("a.mp4"), file("b.mp4")]);
-    const [, b] = project.files;
-    fake.select(project.id, [{ fileId: b.id, selected: false }]);
-    expect(refused(() => fake.select(project.id, [{ fileId: b.id, selected: false, starred: true }]))).toMatchObject({
+    const b = project.files[1];
+    fake.select(project.id, [{ fileId: b.id, selected: false, starred: true }]);
+    expect(project.files[1]).toMatchObject({ selected: false, starred: true });
+    expect(refused(() => fake.generate(project.id, "missed"))).toMatchObject({
       status: 400,
       code: "validation_failed",
     });
-    expect(project.files[1]).toMatchObject({ selected: false, starred: false });
-    fake.select(project.id, [{ fileId: b.id, starred: true }]);
-    expect(project.files[1]).toMatchObject({ selected: true, starred: true });
-    // Taking the star off leaves it selected.
     fake.select(project.id, [{ fileId: b.id, starred: false }]);
-    expect(project.files[1]).toMatchObject({ selected: true, starred: false });
+    expect(project.files[1]).toMatchObject({ selected: false, starred: false });
   });
 
-  it("counts a file whose reading failed as read, and takes its 勾选 and 星标", () => {
+  it("counts a failed read as settled but protects the star from bulk removal", () => {
     const fake = stepped();
     const { project } = fake.create("k", [file("a.mp4"), file("b.mp4", false)]);
     const [, b] = project.files;
@@ -801,7 +798,8 @@ describe("VenusFake for the start and prepare pages", () => {
     expect(project.state).toBe("importing");
     fake.addFiles(project.id, [failed("b.mp4")]);
     expect(project.state).toBe("pending");
-    expect(project.files[1]).toMatchObject({ read: true, readFailed: true, selected: false, starred: false });
+    fake.removeFile(project.id, b.id, true);
+    expect(project.files[1]).toMatchObject({ read: true, readFailed: true, selected: false, starred: true });
     // It cannot be chosen while so, and a refused change changes nothing.
     for (const change of [{ selected: true }, { starred: true }]) {
       expect(refused(() => fake.select(project.id, [{ fileId: b.id, ...change }]))).toMatchObject({

@@ -4,7 +4,7 @@ import { useEffect, useState } from "react";
 
 import type { Project } from "../../api/client";
 import { restoreExample } from "../../app/example";
-import { useImportIssues, useLocalFiles, useProjectFiles } from "../../app/features";
+import { useImportIssues, useLocalFiles, useProjectFiles, useSelection } from "../../app/features";
 import { batchProgress, type Rejection } from "../../app/importBatch";
 import { keyOf, localImport, projectFileKey } from "../../app/localImport";
 import { useNav } from "../../app/nav";
@@ -41,6 +41,27 @@ export function ImportBar({ work }: { work: Project }) {
   const song = usePreview("song");
   const root = useWindowRoot();
   const failed = work.files.filter((f) => f.readFailed);
+  const protectedFiles = failed.filter((f) => f.starred);
+  const selection = useSelection(work.id);
+  const protectedNotice = protectedFiles.length > 0 && (
+    <>
+      <p>{m.missingStarOriginal}</p>
+      {protectedFiles.map((file) => (
+        <button
+          key={file.id}
+          type="button"
+          disabled={busy || selection.saving}
+          onClick={() =>
+            void selection.change([{ fileId: file.id, starred: false }]).then((saved) => {
+              if (saved) toast(m.starRemoved);
+            })
+          }
+        >
+          {m.unstarMissing(file.name)}
+        </button>
+      ))}
+    </>
+  );
   const offline = useOffline(work.id);
   const reportPending = failed.some((f) => files.entryOf(f)?.state === "read");
   const retryable = failed.flatMap((f) => {
@@ -73,7 +94,7 @@ export function ImportBar({ work }: { work: Project }) {
     setAsk({
       leave,
       paused,
-      files: work.files.filter((f) => keys.has(projectFileKey(f)) && (!f.read || f.readFailed)),
+      files: work.files.filter((f) => keys.has(projectFileKey(f)) && !f.starred && (!f.read || f.readFailed)),
     });
   }
   function cancel() {
@@ -106,12 +127,12 @@ export function ImportBar({ work }: { work: Project }) {
   async function retry() {
     if (busy || active) return;
     setAction("retry");
-    show(false);
     setAgain(false);
     localImport.beginRetry(work.id, retryable);
     try {
       const results = await Promise.all(retryable.map((key) => files.retry(key)));
       setAgain(results.every((ok) => !ok));
+      show(false);
     } finally {
       setAction(undefined);
     }
@@ -219,6 +240,7 @@ export function ImportBar({ work }: { work: Project }) {
             <Dialog.Title>{m.allFailed}</Dialog.Title>
             <Dialog.Description>{m.batchReady(0, failed.length)}</Dialog.Description>
             <Failures items={problems} />
+            {protectedNotice}
             {offline || (reportPending && !busy) ? (
               <p>{m.importConnection}</p>
             ) : (
@@ -228,7 +250,7 @@ export function ImportBar({ work }: { work: Project }) {
               <button type="button" disabled={busy || !retryable.length} onClick={() => void retry()}>
                 {action === "retry" ? m.retryingImport : m.retryImport}
               </button>
-              <button type="button" disabled={busy} onClick={() => void ignore()}>
+              <button type="button" disabled={busy || protectedFiles.length > 0} onClick={() => void ignore()}>
                 {m.backPrepare}
               </button>
             </div>
@@ -245,12 +267,13 @@ export function ImportBar({ work }: { work: Project }) {
             </Dialog.Close>
             <Dialog.Description>{m.batchDone(available)}</Dialog.Description>
             <Failures items={problems} />
+            {protectedNotice}
             {active && <p>{m.afterImport}</p>}
             {!active && (offline || reportPending) && <p>{m.importConnection}</p>}
             <div className={shared.actions}>
-              {retryable.length > 0 && (
+              {(retryable.length > 0 || action === "retry") && (
                 <button type="button" disabled={busy || active} onClick={() => void retry()}>
-                  {m.retryFiles(retryable.length)}
+                  {action === "retry" ? m.retryingImport : m.retryFiles(retryable.length)}
                 </button>
               )}
               <Picker
@@ -277,7 +300,7 @@ export function ImportBar({ work }: { work: Project }) {
                   return true;
                 }}
               />
-              <button type="button" disabled={busy} onClick={() => void ignore()}>
+              <button type="button" disabled={busy || protectedFiles.length > 0} onClick={() => void ignore()}>
                 {m.ignoreFiles}
               </button>
             </div>

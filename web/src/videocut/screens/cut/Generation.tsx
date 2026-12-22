@@ -1,11 +1,12 @@
 import { CircleAlert, Clapperboard, Music2, RotateCcw, ShieldCheck, SlidersHorizontal, Sparkles } from "lucide-react";
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 
 import type { Project } from "../../api/client";
-import { useGenerate, useUploadingHere, useUploadStall } from "../../app/features";
+import { useGenerate, useUpload, useUploadingHere, useUploadStall } from "../../app/features";
+import { useGenerationProgress } from "../../app/generationProgress";
 import { useNav } from "../../app/nav";
 import { useOffline } from "../../app/network";
-import { useIncreasing, useUploadEstimate } from "../../app/refinement";
+import { useUploadEstimate } from "../../app/refinement";
 import { venusUpload } from "../../app/venusUpload";
 import { useWork } from "../../app/works";
 import { failureReason } from "../../lib/words";
@@ -18,7 +19,15 @@ import { SongReplaced } from "./SongReplaced";
 import { StudioHeader } from "./StudioHeader";
 
 const photos = [4, 1, 2, 3, 7];
-export function Generation({ work, opening = false }: { work: Project; opening?: boolean }) {
+export function Generation({
+  work,
+  opening = false,
+  retryPicture,
+}: {
+  work: Project;
+  opening?: boolean;
+  retryPicture?: () => void;
+}) {
   const nav = useNav();
   const generate = useGenerate(work.id);
   const query = useWork(work.id, false);
@@ -28,7 +37,30 @@ export function Generation({ work, opening = false }: { work: Project; opening?:
   const [leaving, setLeaving] = useState(false);
   const [tried, setTried] = useState(false);
   const offline = useOffline(work.id);
-  const disconnected = query.isError || offline;
+  const { state } = useUpload(work);
+  const [stale, setStale] = useState<number>();
+  if (offline && stale !== query.dataUpdatedAt) setStale(query.dataUpdatedAt);
+  const disconnected =
+    query.isError || offline || stale === query.dataUpdatedAt || (uploading && local && !!state?.failure);
+  const [connecting, setConnecting] = useState(false);
+  const inFlight = useRef(false);
+  const reconnect = async () => {
+    if (inFlight.current) return;
+    if (!navigator.onLine) {
+      setTried(true);
+      return;
+    }
+    inFlight.current = true;
+    setConnecting(true);
+    try {
+      const result = await query.refetch({ cancelRefetch: false });
+      if (local && !result.isError && result.data?.state === "uploading") await venusUpload.retry(work.id);
+      setTried(result.isError || Boolean(venusUpload.getSnapshot()[work.id]?.failure));
+    } finally {
+      inFlight.current = false;
+      setConnecting(false);
+    }
+  };
   if (tried && !disconnected) setTried(false);
   if (leaving && (!uploading || !local)) setLeaving(false);
   const stay = uploading && local;
@@ -123,15 +155,6 @@ export function Generation({ work, opening = false }: { work: Project; opening?:
   return (
     <section className={s.generation}>
       <StudioHeader stage={2} back={back}>
-        {disconnected && (
-          <button
-            type="button"
-            disabled={query.isFetching}
-            onClick={() => void query.refetch({ cancelRefetch: false }).then(({ isError }) => setTried(isError))}
-          >
-            {t.reconnect}
-          </button>
-        )}
         {!uploading && (
           <button type="button" onClick={nav.toStart}>
             {t.works}
@@ -148,11 +171,13 @@ export function Generation({ work, opening = false }: { work: Project; opening?:
           <h2 role="status">
             {!disconnected && <VenusStar />}
             {disconnected
-              ? tried
-                ? t.retry
-                : offline
-                  ? t.disconnected
-                  : t.timeout
+              ? uploading
+                ? t.offlineUpload
+                : tried
+                  ? t.retry
+                  : offline
+                    ? t.disconnected
+                    : t.timeout
               : uploading
                 ? t.upload
                 : t.generating}
@@ -165,6 +190,21 @@ export function Generation({ work, opening = false }: { work: Project; opening?:
             halted={disconnected || opening}
             disconnected={disconnected}
           />
+          {disconnected && (
+            <div className={s.reconnect}>
+              <button type="button" className={s.primary} onClick={() => void reconnect()} disabled={connecting}>
+                {connecting ? t.connecting : uploading ? m.retry : t.reconnect}
+              </button>
+            </div>
+          )}
+          {!disconnected && retryPicture && (
+            <div className={s.reconnect}>
+              <span role="status">{t.firstFrameFailed}</span>
+              <button type="button" className={s.primary} onClick={retryPicture}>
+                {m.retry}
+              </button>
+            </div>
+          )}
           <SongReplaced work={work} />
         </div>
       </div>
@@ -201,19 +241,28 @@ function Progress({
   const upload = useUploadEstimate(work);
   const stall = useUploadStall(work.id);
   const p = work.progress;
-  const percent = useIncreasing(uploading ? upload.percent : p.percent);
-  const secs = uploading ? upload.seconds : p.remainingSeconds;
-  const estimate =
-    halted || stall
+  const actual = uploading ? upload.percent : p.percent;
+  const estimated = uploading ? upload.seconds : p.remainingSeconds;
+  const { percent, left } = useGenerationProgress({
+    actual,
+    seconds: estimated,
+    halted: halted || Boolean(stall),
+    slow: !uploading && p.slow,
+    uploading,
+  });
+  const amount = Math.floor(percent);
+  const estimate = disconnected
+    ? t.offline
+    : halted || stall
       ? null
-      : !uploading && p.slow
+      : !uploading && (p.slow || left === 0)
         ? t.slow
-        : secs
-          ? t.eta(secs)
+        : left !== undefined
+          ? t.eta(left)
           : uploading
             ? t.estimating
-            : percent !== undefined
-              ? m.makingPercent(percent)
+            : actual !== undefined
+              ? m.makingPercent(amount)
               : work.state === "queued"
                 ? m.queued
                 : null;
@@ -229,13 +278,9 @@ function Progress({
         className={s.track}
         role="progressbar"
         aria-label={uploading ? t.upload : t.generating}
-        aria-valuenow={percent}
+        aria-valuenow={amount}
       >
-        <span
-          data-halted={disconnected}
-          data-moving={percent === undefined && !halted}
-          style={{ width: `${percent ?? (halted ? 0 : 32)}%` }}
-        />
+        <span data-halted={disconnected} style={{ width: `${percent}%` }} />
       </div>
     </>
   );

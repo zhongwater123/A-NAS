@@ -901,7 +901,27 @@ export function createLocalImport({
       return { matched: matched.length, left };
     },
 
-    resumeMissing,
+    // A File reference can outlive a moved/deleted original or revoked
+    // permission. Probe one byte after waking before reusing the entry.
+    async resumeMissing(project: Project, chosen: File[]) {
+      const stale = new Set<number>();
+      for (const file of project.files.filter(isUnsent)) {
+        const entry = find(projectFileKey(file), project.id);
+        if (!entry || !entry.file.arrayBuffer) continue;
+        try {
+          await entry.file.slice(0, 1).arrayBuffer();
+        } catch {
+          stale.add(entry.id);
+        }
+      }
+      if (stale.size) {
+        for (const id of stale) parked.delete(id);
+        telemetry?.discard([...stale]);
+        entries = entries.filter((entry) => !stale.has(entry.id));
+        changed();
+      }
+      return resumeMissing(project, chosen);
+    },
 
     /** Reconcile reselected files and locally read extras with the same resume request. */
     async resumeWithFiles(
@@ -914,7 +934,11 @@ export function createLocalImport({
       const previouslyRead = project.files.filter((file) => file.read && !file.readFailed && !file.missingOnResume);
       this.rechoose({ ...project, files: previouslyRead }, chosen);
       const missingFileIds = resumeMissing(project, []);
-      if (missingFileIds.some((id) => !confirmedMissing.includes(id))) {
+      if (
+        missingFileIds.some(
+          (id) => !confirmedMissing.includes(id) || waiting.some((file) => file.id === id && file.starred),
+        )
+      ) {
         throw new ResumeSelectionChanged();
       }
       const availableFileIds = waiting.filter((file) => !missingFileIds.includes(file.id)).map((file) => file.id);

@@ -24,5 +24,5 @@ export async function referenceNasVideo(entry: FileEntry, signal: AbortSignal) {
     width: video.width,
     height: video.height,
   } satisfies LocalFile;
-  return { file, thumbnail: video.thumbnail };
+  return { file, thumbnail: video.thumbnail, entry };
 }

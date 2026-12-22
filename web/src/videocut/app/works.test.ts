@@ -24,25 +24,25 @@ function shown(changes: (fileId: string) => SelectionChange[]) {
 }
 
 describe("勾选 and 星标 before the server answers", () => {
-  it("selects a file it stars, as the server does", () => {
-    expect(shown((id) => [{ fileId: id, starred: true }])).toMatchObject({ selected: true, starred: true });
+  it("can star an unchecked file", () => {
+    expect(shown((id) => [{ fileId: id, starred: true }])).toMatchObject({ selected: false, starred: true });
   });
 
-  it("unstars a file it leaves out, as the server does", () => {
+  it("keeps stars across bulk deselection", () => {
     expect(
       shown((id) => [
         { fileId: id, starred: true },
         { fileId: id, selected: false },
       ]),
-    ).toMatchObject({ selected: false, starred: false });
+    ).toMatchObject({ selected: false, starred: true });
   });
 
-  it("keeps a file selected when its star is taken off", () => {
+  it("keeps an unchecked file unchecked when its star is taken off", () => {
     expect(
       shown((id) => [
         { fileId: id, starred: true },
         { fileId: id, starred: false },
       ]),
-    ).toMatchObject({ selected: true, starred: false });
+    ).toMatchObject({ selected: false, starred: false });
   });
 });

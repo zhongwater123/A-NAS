@@ -1,5 +1,5 @@
 import { Upload } from "lucide-react";
-import { useLayoutEffect, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
 
 import type { Project, Timeline } from "../../api/client";
 import { CutProvider, createCutStore, useCut, useCutStore } from "../../app/cutStore";
@@ -20,6 +20,7 @@ import { Generation } from "./Generation";
 import { RenderFilm } from "./RenderFilm";
 import s from "./refine.module.css";
 import { StudioHeader } from "./StudioHeader";
+import { useTrackDrag } from "./useTrackDrag";
 import { Viewer } from "./Viewer";
 
 type Props = { work: Project };
@@ -40,8 +41,15 @@ function Film({ work }: Props) {
   useKeepAssistantWarm(work.id, !generating);
   const [waiting, setWaiting] = useState(generating);
   const player = usePlayerView();
+  const { retryPicture } = usePlayer(work.id);
+  const toast = useToast();
+  const wasWaiting = useRef(waiting);
+  useEffect(() => {
+    if (wasWaiting.current && !waiting) toast(m.generated);
+    wasWaiting.current = waiting;
+  }, [waiting, toast]);
   if (generating && !waiting) setWaiting(true);
-  if (waiting && !generating && (player.picture || player.failed)) setWaiting(false);
+  if (waiting && !generating && player.picture && !player.failed) setWaiting(false);
   const nav = useNav();
   if (generating) return <Generation work={work} />;
   const data = timeline.data;
@@ -60,7 +68,7 @@ function Film({ work }: Props) {
   }
   return (
     <>
-      {waiting && <Generation work={work} opening />}
+      {waiting && <Generation work={work} opening retryPicture={player.failed ? retryPicture : undefined} />}
       <div className={s.film} hidden={waiting}>
         <Studio work={work} timeline={data} waiting={waiting} />
       </div>
@@ -77,6 +85,7 @@ function Studio({ work, timeline, waiting }: Props & { timeline: Timeline; waiti
   const [exportOpen, setExportOpen] = useState(work.state === "exporting");
   const exporting = exportOpen || work.state === "exporting";
   const current = useCut((state) => shotAt(timeline.shots, state.playhead)) ?? timeline.shots[0];
+  const drag = useTrackDrag(work.id, timeline, current.slot);
   const trial = useCut((state) => state.trial);
   const audioFailed = useCut((state) => state.audioFailed);
   const toggle = useRef<() => void>(() => {});
@@ -117,8 +126,9 @@ function Studio({ work, timeline, waiting }: Props & { timeline: Timeline; waiti
           </button>
         </StudioHeader>
         <Viewer work={work} timeline={timeline} current={current} toggleRef={toggle} />
-        <Adjust key={current.slot} workId={work.id} shot={current} timeline={timeline} />
-        <Composition workId={work.id} timeline={timeline} current={current} />
+        <Adjust key={current.slot} workId={work.id} shot={current} timeline={timeline} drag={drag} />
+        <Composition workId={work.id} timeline={timeline} current={current} drag={drag} />
+        {drag.overlay}
       </div>
       {exporting && <RenderFilm work={work} timeline={timeline} close={() => setExportOpen(false)} />}
     </ActionLock.Provider>

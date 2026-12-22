@@ -70,11 +70,17 @@ export function useBrush(commit: (stroke: Stroke) => void) {
       scrolling = 0;
       const rect = list.getBoundingClientRect();
       if (previous.x < rect.left || previous.x > rect.right) return;
-      const speed = previous.y < rect.top + 28 ? -12 : previous.y > rect.bottom - 28 ? 12 : 0;
+      const intoTop = rect.top + 28 - previous.y;
+      const intoBottom = previous.y - (rect.bottom - 28);
+      const distance = Math.max(intoTop, intoBottom);
+      if (distance <= 0) return;
+      const speed = (intoTop > intoBottom ? -1 : 1) * Math.min(28, Math.ceil(distance / 3));
       const before = list.scrollTop;
       list.scrollTop += speed;
       if (list.scrollTop === before) return;
-      mark(previous);
+      const point = previous;
+      previous = { x: point.x, y: Math.max(rect.top, Math.min(rect.bottom, point.y)) - (list.scrollTop - before) };
+      mark(point);
       scrolling = requestAnimationFrame(scroll);
     };
     const move = (event: PointerEvent) => {

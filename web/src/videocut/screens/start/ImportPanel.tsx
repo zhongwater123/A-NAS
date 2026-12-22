@@ -1,4 +1,4 @@
-import { Clapperboard, Folder, HardDrive, Plus, Upload, X } from "lucide-react";
+import { Clapperboard, Download, Folder, HardDrive, Plus, Upload, X } from "lucide-react";
 import { Dialog } from "radix-ui";
 import { type ReactNode, useEffect, useRef, useState } from "react";
 
@@ -172,8 +172,23 @@ export function Picker({
               <Dialog.Close className={styles.x} aria-label={m.close} disabled={busy}>
                 <X size={20} />
               </Dialog.Close>
+              {!over && (
+                <button
+                  className={styles.nasSource}
+                  type="button"
+                  disabled={busy}
+                  onClick={() => {
+                    version.current++;
+                    setError("");
+                    setNas(true);
+                  }}
+                >
+                  <HardDrive size={17} />
+                  {nasText.title}
+                </button>
+              )}
               <div className={styles.drop} data-over={over}>
-                {!over && <Upload size={52} aria-hidden="true" />}
+                {over ? <Download size={52} aria-hidden="true" /> : <Upload size={52} aria-hidden="true" />}
                 <strong>{over ? m.release : m.dropHere}</strong>
                 <span>{over ? m.releaseHint : m.dropHint}</span>
                 {!over && (
@@ -188,18 +203,6 @@ export function Picker({
                         {m.chooseFolder}
                       </button>
                     )}
-                    <button
-                      type="button"
-                      disabled={busy}
-                      onClick={() => {
-                        version.current++;
-                        setError("");
-                        setNas(true);
-                      }}
-                    >
-                      <HardDrive size={17} />
-                      {nasText.title}
-                    </button>
                   </div>
                 )}
               </div>

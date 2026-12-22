@@ -175,6 +175,7 @@ const GUIDES: [RegExp, VideoCutAssistantReply["category"]][] = [
 // Step is what an undo or a redo puts back: the timeline with each slot's
 // candidates and blacklist as they were.
 interface Step {
+  changed?: number[];
   timeline: VideoCutTimeline;
   replaced?: Map<number, VideoCutCandidate[]>;
   blacklist?: Map<number, Set<string>>;
@@ -185,9 +186,9 @@ interface Stored {
   project: VideoCutProject;
   requestKeys: Map<string, string>;
   timeline?: VideoCutTimeline;
-  // Before the last edit, for its undo; after it, once undone, for its redo.
-  undo?: Step;
-  redo?: Step;
+  // Previous and next snapshots follow the service’s 32-step limit.
+  undo?: Step[];
+  redo?: Step[];
   assets: VideoCutProjectAsset[];
   thumbnails?: Map<string, ArrayBuffer>;
   // What a pending proxy becomes, by video, and after how many more reads
@@ -653,7 +654,7 @@ export class VenusFake {
         if (local.nasAssetId && known.readFailed) known.selected = true;
         Object.assign(known, local, { read, readFailed });
         if (local.nasAssetId) Object.assign(known, { assetId: local.nasAssetId, upload: "done" });
-        if (readFailed) Object.assign(known, { selected: false, starred: false });
+        if (readFailed) known.selected = false;
         continue;
       }
       if (next.length >= MAX_FILES) throw new FakeError(422, "too_many_files");
@@ -718,7 +719,9 @@ export class VenusFake {
     const stored = this.writable(id);
     this.inState(stored, "importing", "pending");
     const { project } = stored;
-    const cancelled = project.files.filter((file) => requested.has(file.id) && (!file.read || file.readFailed));
+    const cancelled = project.files.filter(
+      (file) => requested.has(file.id) && !file.starred && (!file.read || file.readFailed),
+    );
     if (!cancelled.length) return project;
     if (cancelled.length === project.files.length) {
       this.stored.delete(id);
@@ -752,13 +755,15 @@ export class VenusFake {
     const target = stored.project.files.find((file) => file.id === fileId);
     if (!target) throw new FakeError(404, "not_found");
     if (ignoreAllFailed && !target.readFailed) throw new FakeError(409, "project_state");
-    const files = stored.project.files.filter((file) => (ignoreAllFailed ? !file.readFailed : file.id !== fileId));
+    const files = stored.project.files.filter((file) =>
+      ignoreAllFailed ? !file.readFailed || file.starred : file.id !== fileId,
+    );
     if (files.length === 0 && !target.readFailed) {
       this.stored.delete(id);
       return undefined;
     }
     for (const file of stored.project.files)
-      if (ignoreAllFailed ? file.readFailed : file.id === fileId) stored.thumbnails?.delete(file.id);
+      if (ignoreAllFailed ? file.readFailed && !file.starred : file.id === fileId) stored.thumbnails?.delete(file.id);
     stored.project.files = files;
     stored.project.fileCount = files.length;
     stored.project.filesRead = files.filter((file) => file.read).length;
@@ -778,12 +783,8 @@ export class VenusFake {
       // A file the browser could not read is never chosen.
       if ((file.readFailed || file.missingOnResume) && (change.selected || change.starred))
         throw new FakeError(400, "validation_failed");
-      if (change.starred && change.selected === false) throw new FakeError(400, "validation_failed");
       if (change.selected !== undefined) file.selected = change.selected;
       if (change.starred !== undefined) file.starred = change.starred;
-      // A star is within 勾选: starring selects, leaving out unstars.
-      if (change.starred) file.selected = true;
-      if (change.selected === false) file.starred = false;
     }
     if (next.filter((file) => file.starred).length > MAX_STARS) throw new FakeError(422, "too_many_stars");
     stored.project.files = next;
@@ -947,6 +948,8 @@ export class VenusFake {
     if (!isRead(stored.project.files)) throw new FakeError(409, "files_unread");
     const chosen = stored.project.files.filter((file) => file.selected).length;
     if (chosen === 0) throw new FakeError(422, "nothing_selected");
+    if (stored.project.files.some((file) => file.starred && !file.selected))
+      throw new FakeError(400, "validation_failed");
     if (stored.project.settings.song?.status === "unusable") throw new FakeError(422, "song_unusable");
     if (this.hasUploadsLeft(stored.project) && this.uploadBlocked(id)) throw new FakeError(409, "upload_busy");
     stored.recovering = false;
@@ -1014,6 +1017,7 @@ export class VenusFake {
       const reported = accounted.delete(file.id);
       if (file.upload === "done") continue;
       if (!reported) throw new FakeError(409, "project_state");
+      if (missing.has(file.id) && file.starred) throw new FakeError(400, "validation_failed");
       if (missing.has(file.id)) Object.assign(file, { selected: false, starred: false, missingOnResume: true });
     }
     if (accounted.size) throw new FakeError(409, "project_state");
@@ -1046,7 +1050,7 @@ export class VenusFake {
   prepareFailed(id: string): VideoCutProject {
     const stored = this.writable(id);
     if (stored.project.state === "pending" && stored.recovering) return stored.project;
-    this.inState(stored, "failed");
+    this.inState(stored, "failed", "upload_interrupted");
     stored.recovering = true;
     stored.project.state = "pending";
     stored.project.failure = undefined;
@@ -1425,7 +1429,7 @@ export class VenusFake {
       }
     }
     // One step back is to before this edit; the step a last undo took back is gone.
-    stored.undo = stepBefore;
+    stored.undo = [...(stored.undo ?? []), { ...stepBefore, changed }].slice(-32);
     stored.redo = undefined;
     stored.timeline = {
       ...before,
@@ -1462,12 +1466,16 @@ export class VenusFake {
     if (baseRevision !== now.revision) throw new FakeError(409, "timeline_conflict");
     const left = this.stepOf(stored);
     // An undo replays from what the edit changed; a redo from what it changes again.
-    const changed = back ? now.changedSlots : step.timeline.changedSlots;
+    const changed = step.changed;
+    const past = back ? "undo" : "redo",
+      future = back ? "redo" : "undo";
+    stored[past]?.pop();
+    stored[future] = [...(stored[future] ?? []), { ...left, changed }].slice(-32);
     stored.timeline = {
       ...step.timeline,
       revision: now.revision + 1,
-      canUndo: !back,
-      canRedo: back,
+      canUndo: !!stored.undo?.length,
+      canRedo: !!stored.redo?.length,
       changedSlots: changed,
     };
     // unfilledSlots tells of the swap just made: an undo answers none, even
@@ -1476,13 +1484,6 @@ export class VenusFake {
     delete stored.timeline.droppedAnchors;
     stored.replaced = step.replaced;
     stored.blacklist = step.blacklist;
-    if (back) {
-      stored.undo = undefined;
-      stored.redo = left;
-    } else {
-      stored.redo = undefined;
-      stored.undo = left;
-    }
     // Changed again after an export: 已完成, as an edit leaves it.
     if (stored.project.state === "exported") stored.project.state = "ready";
     this.touch(stored);
@@ -1493,17 +1494,19 @@ export class VenusFake {
     const stored = this.writable(id);
     this.inState(stored, "ready", "exported");
     if (baseRevision !== this.timeline(id).revision) throw new FakeError(409, "timeline_conflict");
-    if (!stored.undo) throw new FakeError(409, "nothing_to_undo");
-    return this.goTo(stored, baseRevision, stored.undo, true);
+    const step = stored.undo?.at(-1);
+    if (!step) throw new FakeError(409, "nothing_to_undo");
+    return this.goTo(stored, baseRevision, step, true);
   }
 
-  // redo puts back the step the last undo took back (M6-5); only that one.
+  // redo puts back the step the last undo took back (M6-5); one step at a time.
   redo(id: string, baseRevision: number): VideoCutTimeline {
     const stored = this.writable(id);
     this.inState(stored, "ready", "exported");
     if (baseRevision !== this.timeline(id).revision) throw new FakeError(409, "timeline_conflict");
-    if (!stored.redo) throw new FakeError(409, "nothing_to_redo");
-    return this.goTo(stored, baseRevision, stored.redo, false);
+    const step = stored.redo?.at(-1);
+    if (!step) throw new FakeError(409, "nothing_to_redo");
+    return this.goTo(stored, baseRevision, step, false);
   }
 
   // reportEvents keeps the page's events (PRD 3.6); the same batch again keeps nothing more.
