@@ -25,7 +25,7 @@ const messages: Record<string, string> = {
   malformed_response: "服务返回的内容不完整，请稍后重试",
   not_allowed_for_vnas: "没有允许 VNAS 这一步，什么都没有改",
   request_failed: "请求失败，请稍后重试",
-  file_unreadable: "无法读取本地文件，可能已被移动或删除",
+  file_unreadable: "无法读取本地文件，可能已被修改、移动或删除",
 };
 const domains = {
   phoneHotspot: {

@@ -56,6 +56,52 @@ it("does not replay a committed upload after a lost PATCH reply and history remo
   }
 });
 
+// A browser reports a changed, moved or unplugged local file as it reports a
+// lost connection, and the queue used to stop every upload and try it again
+// for as long as the page was open.
+it("fails only the upload whose local file can no longer be read", async () => {
+  const store = new TransferStore();
+  const requests: string[] = [];
+  server.use(
+    ...transfersHandlers().handlers,
+    http.post("*/api/v1/uploads", ({ request }) => {
+      const id = atob(/filename ([^,]+)/.exec(request.headers.get("Upload-Metadata") ?? "")![1]);
+      requests.push(`POST ${id}`);
+      return new HttpResponse(null, {
+        status: 201,
+        headers: { Location: `/api/v1/uploads/${id}`, "Tus-Resumable": "1.0.0" },
+      });
+    }),
+    http.patch("*/api/v1/uploads/:id", ({ params }) => {
+      requests.push(`PATCH ${String(params.id)}`);
+      return new HttpResponse(null, { status: 204, headers: { "Upload-Offset": "5", "Tus-Resumable": "1.0.0" } });
+    }),
+  );
+  const gone = new File(["hello"], "gone.mov");
+  gone.slice = (...range) => {
+    const part = File.prototype.slice.apply(gone, range);
+    part.arrayBuffer = () => Promise.reject(new DOMException("The file changed.", "NotReadableError"));
+    return part;
+  };
+  try {
+    store.attach("user:alice");
+    store.enqueue([{ file: gone }, { file: new File(["hello"], "kept.mov") }], {
+      spaceId: "space:shared",
+      spaceKind: "shared",
+      parentId: "",
+      folders: [],
+    });
+    await waitFor(() =>
+      expect(store.getSnapshot().uploads.map((upload) => upload.phase)).toEqual(["failed", "completed"]),
+    );
+    expect(store.getSnapshot().uploads[0].error?.code).toBe("file_unreadable");
+    expect(store.getSnapshot().holds).toEqual([]);
+    expect(requests.toSorted()).toEqual(["PATCH kept.mov", "POST gone.mov", "POST kept.mov"]);
+  } finally {
+    store.reset();
+  }
+});
+
 it("sends only the current attempt after a batch pause and resume during tus preparation", async () => {
   const store = new TransferStore();
   const requests: string[] = [];

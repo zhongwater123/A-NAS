@@ -221,11 +221,14 @@ export function classifyUploadError(error: Error, upload?: LocalUpload): Classif
   const detailed = error as Partial<DetailedError>;
   const classified = (kind: FailureKind, status: number, code: string, message: string): ClassifiedFailure =>
     Object.assign(new APIError(status, code, message), { kind });
-  // The member did not allow the VNAS step that started it; a retry must not
-  // outlast the step and go without asking.
+  // Thrown before the request was sent. The member did not allow the VNAS step
+  // that started it: a retry must not outlast the step and go without asking.
+  // Or the local file cannot be read, which concerns this file alone.
   const cause = detailed.causingError;
   if (cause instanceof APIError && cause.code === "not_allowed_for_vnas")
     return classified("denied", cause.status, cause.code, cause.message);
+  if (cause instanceof APIError && cause.code === "file_unreadable")
+    return classified("file", 0, cause.code, cause.message);
   if (!detailed.originalRequest) return classified("file", 0, "file_unreadable", error.message);
   const response = detailed.originalResponse;
   const status = response?.getStatus() ?? 0;
@@ -1050,6 +1053,18 @@ export class TransferStore {
         for (const [name, value] of Object.entries(csrfHeader(request.getMethod()))) request.setHeader(name, value);
         if (request.getMethod() === "POST") {
           await passWriteGate("POST", request.getURL());
+          checkAdmission();
+        }
+        // Sending a file that was changed, moved or unplugged since it was
+        // chosen fails just like a lost connection, which holds the queue.
+        // Reading a byte first tells them apart.
+        if (request.getMethod() === "PATCH") {
+          await task.file
+            .slice(0, 1)
+            .arrayBuffer()
+            .catch((error: unknown) => {
+              throw new APIError(0, "file_unreadable", String(error));
+            });
           checkAdmission();
         }
       },
