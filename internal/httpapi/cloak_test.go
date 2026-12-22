@@ -129,6 +129,18 @@ func TestCloakMailboxIsTheMembersOwn(t *testing.T) {
 	if status := client.do(http.MethodGet, cloakapi.StatusPath, "", nil, http.StatusOK).Body.String(); strings.Count(status, `"url":"https://legal.epsilon.com/dsr/"`) != 0 {
 		t.Fatalf("a filed form still waits: %s", status)
 	}
+	// No letter has gone yet; the ledger is the member's to take away.
+	path := func(pattern string) string { return strings.Replace(pattern, "{profileID}", edit.ID, 1) }
+	if got := client.do(http.MethodGet, path(cloakapi.MailPath), "", nil, http.StatusOK).Body.String(); !strings.Contains(got, `"mail":[]`) {
+		t.Fatalf("mail = %s", got)
+	}
+	client.do(http.MethodGet, strings.Replace(path(cloakapi.MailItemPath), "{mailID}", "m1", 1), "", nil, http.StatusNotFound)
+	client.do(http.MethodGet, strings.Replace(cloakapi.MailPath, "{profileID}", "p-00000000", 1), "", nil, http.StatusNotFound)
+	export := client.do(http.MethodGet, path(cloakapi.ExportPath), "", nil, http.StatusOK)
+	if export.Header().Get("Content-Type") != "application/zip" || !strings.Contains(export.Header().Get("Content-Disposition"), "attachment") ||
+		!bytes.Contains(export.Body.Bytes(), []byte("events.jsonl")) {
+		t.Fatalf("export = %v", export.Header())
+	}
 
 	client.do(http.MethodPut, cloakapi.MailboxPath, strings.Replace(fields, `"owner@mail.test","displayName"`, `"not an address","displayName"`, 1), nil, http.StatusUnprocessableEntity)
 	client.do(http.MethodDelete, cloakapi.MailboxPath, "", nil, http.StatusNoContent)

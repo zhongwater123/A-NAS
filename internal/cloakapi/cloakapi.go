@@ -61,6 +61,9 @@ func (a *API) Routes() []apiroute.Route {
 		{Method: http.MethodPost, Pattern: ProfileConsentPath, Posture: apiroute.Mutation, Handler: a.ready(a.profileConsent)},
 		{Method: http.MethodGet, Pattern: ProfileItemPath, Posture: apiroute.Session, Handler: a.ready(a.profile)},
 		{Method: http.MethodPost, Pattern: DonePath, Posture: apiroute.Mutation, Handler: a.ready(a.markDone)},
+		{Method: http.MethodGet, Pattern: MailPath, Posture: apiroute.Session, Handler: a.ready(a.mail)},
+		{Method: http.MethodGet, Pattern: MailItemPath, Posture: apiroute.Session, Handler: a.ready(a.mailItem)},
+		{Method: http.MethodGet, Pattern: ExportPath, Posture: apiroute.Session, Handler: a.ready(a.export)},
 	}
 }
 

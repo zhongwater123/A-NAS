@@ -5172,3 +5172,20 @@ button.set-row-command:disabled:hover {
   word-break: break-all;
   resize: none;
 }
+/* A letter or a broker's reply in Settings → 隐形斗篷, as plain text. */
+.setMailText {
+  max-height: 50vh;
+  margin: 0;
+  padding: 12px;
+  overflow: auto;
+  border-radius: 8px;
+  background: var(--set-fill);
+  color: var(--set-text);
+  font:
+    13px / 1.55 ui-monospace,
+    SFMono-Regular,
+    Consolas,
+    monospace;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}

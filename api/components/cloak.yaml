@@ -173,6 +173,34 @@ schemas:
       phones: { type: array, items: { type: string } }
       emails: { type: array, items: { type: string } }
       consent: { type: string, description: "The consent last given for it." }
+  CloakMail:
+    type: object
+    additionalProperties: false
+    required: [id, kind, broker, brokerName, at, from, subject, kept]
+    properties:
+      id: { type: string }
+      kind: { type: string, enum: [letter, reply] }
+      broker: { type: string }
+      brokerName: { type: string }
+      at: { type: string, format: date-time }
+      from: { type: string }
+      to: { type: string }
+      subject: { type: string }
+      kept: { type: boolean, description: "The words can be read here. A reply too large, or past the profile's quota, was recorded by its header only." }
+  CloakMailList:
+    type: object
+    additionalProperties: false
+    required: [mail]
+    properties:
+      mail: { type: array, items: { $ref: "#/schemas/CloakMail" } }
+  CloakMailText:
+    allOf:
+      - { $ref: "#/schemas/CloakMail" }
+      - type: object
+        required: [text]
+        properties:
+          text: { type: string, description: "Plain text; a reply's is the broker's, untrusted." }
+          clipped: { type: boolean }
   CloakDone:
     type: object
     additionalProperties: false

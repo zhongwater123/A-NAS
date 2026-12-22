@@ -1157,6 +1157,57 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/cloak/profiles/{profileID}/mail": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** The letters sent and the replies taken for a profile the caller may see, newest first, without their words. A letter the mail server refused is not listed */
+        get: operations["listCloakMail"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/cloak/profiles/{profileID}/mail/{mailID}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** One letter or reply with its words as plain text, at most 64 KiB. A reply's words are the broker's, shown as they are and never as a page */
+        get: operations["getCloakMail"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/cloak/profiles/{profileID}/export": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** The profile's ledger as a ZIP to keep: events.jsonl as written, any lines set aside, cases.csv, and every letter, reply and screenshot kept as evidence. A failure once it began cuts the connection */
+        get: operations["exportCloakLedger"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/cloak/profiles/{profileID}/done": {
         parameters: {
             query?: never;
@@ -9584,6 +9635,28 @@ export interface components {
             /** Format: int64 */
             capacityBytes?: number;
         };
+        CloakMail: {
+            id: string;
+            /** @enum {string} */
+            kind: "letter" | "reply";
+            broker: string;
+            brokerName: string;
+            /** Format: date-time */
+            at: string;
+            from: string;
+            to?: string;
+            subject: string;
+            /** @description The words can be read here. A reply too large, or past the profile's quota, was recorded by its header only. */
+            kept: boolean;
+        };
+        CloakMailList: {
+            mail: components["schemas"]["CloakMail"][];
+        };
+        CloakMailText: components["schemas"]["CloakMail"] & {
+            /** @description Plain text; a reply's is the broker's, untrusted. */
+            text: string;
+            clipped?: boolean;
+        };
         CloakDone: {
             broker: string;
             /** @enum {string} */
@@ -10676,6 +10749,9 @@ export type AgentTokenList = components['schemas']['AgentTokenList'];
 export type AgentTokenRequest = components['schemas']['AgentTokenRequest'];
 export type AgentTokenCreated = components['schemas']['AgentTokenCreated'];
 export type MissingDisk = components['schemas']['MissingDisk'];
+export type CloakMail = components['schemas']['CloakMail'];
+export type CloakMailList = components['schemas']['CloakMailList'];
+export type CloakMailText = components['schemas']['CloakMailText'];
 export type CloakDone = components['schemas']['CloakDone'];
 export type PhoneHotspotSettings = components['schemas']['PhoneHotspotSettings'];
 export type PhoneHotspotSettingsChange = components['schemas']['PhoneHotspotSettingsChange'];
@@ -13118,6 +13194,82 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["CloakProfileEdit"];
+                };
+            };
+            404: components["responses"]["ProductError"];
+            500: components["responses"]["ProductError"];
+            503: components["responses"]["ProductError"];
+        };
+    };
+    listCloakMail: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                profileID: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The mail */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CloakMailList"];
+                };
+            };
+            404: components["responses"]["ProductError"];
+            500: components["responses"]["ProductError"];
+            503: components["responses"]["ProductError"];
+        };
+    };
+    getCloakMail: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                profileID: string;
+                mailID: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The mail */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CloakMailText"];
+                };
+            };
+            404: components["responses"]["ProductError"];
+            500: components["responses"]["ProductError"];
+            503: components["responses"]["ProductError"];
+        };
+    };
+    exportCloakLedger: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                profileID: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The ledger */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/zip": string;
                 };
             };
             404: components["responses"]["ProductError"];

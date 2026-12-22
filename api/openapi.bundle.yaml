@@ -2011,6 +2011,81 @@ paths:
           $ref: '#/components/responses/ProductError'
         '503':
           $ref: '#/components/responses/ProductError'
+  /api/v1/cloak/profiles/{profileID}/mail:
+    get:
+      operationId: listCloakMail
+      summary: The letters sent and the replies taken for a profile the caller may see, newest first, without their words. A letter the mail server refused is not listed
+      parameters:
+        - name: profileID
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        '200':
+          description: The mail
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CloakMailList'
+        '404':
+          $ref: '#/components/responses/ProductError'
+        '500':
+          $ref: '#/components/responses/ProductError'
+        '503':
+          $ref: '#/components/responses/ProductError'
+  /api/v1/cloak/profiles/{profileID}/mail/{mailID}:
+    get:
+      operationId: getCloakMail
+      summary: One letter or reply with its words as plain text, at most 64 KiB. A reply's words are the broker's, shown as they are and never as a page
+      parameters:
+        - name: profileID
+          in: path
+          required: true
+          schema:
+            type: string
+        - name: mailID
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        '200':
+          description: The mail
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CloakMailText'
+        '404':
+          $ref: '#/components/responses/ProductError'
+        '500':
+          $ref: '#/components/responses/ProductError'
+        '503':
+          $ref: '#/components/responses/ProductError'
+  /api/v1/cloak/profiles/{profileID}/export:
+    get:
+      operationId: exportCloakLedger
+      summary: 'The profile''s ledger as a ZIP to keep: events.jsonl as written, any lines set aside, cases.csv, and every letter, reply and screenshot kept as evidence. A failure once it began cuts the connection'
+      parameters:
+        - name: profileID
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        '200':
+          description: The ledger
+          content:
+            application/zip:
+              schema:
+                type: string
+                format: binary
+        '404':
+          $ref: '#/components/responses/ProductError'
+        '500':
+          $ref: '#/components/responses/ProductError'
+        '503':
+          $ref: '#/components/responses/ProductError'
   /api/v1/cloak/profiles/{profileID}/done:
     post:
       operationId: markCloakTaskDone
@@ -19967,6 +20042,64 @@ components:
           type: integer
           format: int64
           minimum: 0
+    CloakMail:
+      type: object
+      additionalProperties: false
+      required:
+        - id
+        - kind
+        - broker
+        - brokerName
+        - at
+        - from
+        - subject
+        - kept
+      properties:
+        id:
+          type: string
+        kind:
+          type: string
+          enum:
+            - letter
+            - reply
+        broker:
+          type: string
+        brokerName:
+          type: string
+        at:
+          type: string
+          format: date-time
+        from:
+          type: string
+        to:
+          type: string
+        subject:
+          type: string
+        kept:
+          type: boolean
+          description: The words can be read here. A reply too large, or past the profile's quota, was recorded by its header only.
+    CloakMailList:
+      type: object
+      additionalProperties: false
+      required:
+        - mail
+      properties:
+        mail:
+          type: array
+          items:
+            $ref: '#/components/schemas/CloakMail'
+    CloakMailText:
+      allOf:
+        - $ref: '#/components/schemas/CloakMail'
+        - type: object
+          required:
+            - text
+          properties:
+            text:
+              type: string
+              description: Plain text; a reply's is the broker's, untrusted.
+            clipped:
+              type: boolean
     CloakDone:
       type: object
       additionalProperties: false

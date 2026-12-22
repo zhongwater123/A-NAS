@@ -113,6 +113,19 @@ const benProfile: CloakProfileEdit = {
 };
 
 // serve answers the cloak as the Product Service would and records what the page sent.
+// A broker's reply, with words that would be a link on a page.
+const reply = {
+  id: "m9",
+  kind: "reply" as const,
+  broker: "zoominfo",
+  brokerName: "ZoomInfo",
+  at: "2026-12-16T17:00:00Z",
+  from: "privacy@zoominfo.example",
+  subject: "Re: Request to delete personal information",
+  kept: true,
+  text: 'Your information has been deleted.\n<a href="https://zoominfo.example/confirm">Confirm here</a>',
+};
+
 function serve(status: CloakStatus | null, initial: CloakMailbox | null) {
   let mailbox = initial;
   const sent: {
@@ -145,6 +158,27 @@ function serve(status: CloakStatus | null, initial: CloakMailbox | null) {
       return response(200).json({ ...benProfile, name: body.name, state: body.state });
     }),
     http.get("/api/v1/cloak/profiles/{profileID}", ({ response }) => response(200).json(benProfile)),
+    http.get("/api/v1/cloak/profiles/{profileID}/mail", ({ response }) =>
+      response(200).json({
+        mail: [
+          (({ text: _text, ...listed }) => listed)(reply),
+          {
+            id: "m3",
+            kind: "letter",
+            broker: "zoominfo",
+            brokerName: "ZoomInfo",
+            at: "2026-12-14T17:00:00Z",
+            from: "ben@gmail.com",
+            to: "privacy@zoominfo.example",
+            subject: "Request to delete personal information",
+            kept: true,
+          },
+        ],
+      }),
+    ),
+    http.get("/api/v1/cloak/profiles/{profileID}/mail/{mailID}", ({ params, response }) =>
+      params.mailID === "m9" ? response(200).json(reply) : response(404).json(apiError("cloak_profile_not_found")),
+    ),
     http.post("/api/v1/cloak/profiles/{profileID}/done", async ({ params, request, response }) => {
       const body = await request.json();
       sent.done.push({ profile: params.profileID, ...body });
@@ -445,6 +479,33 @@ describe("Settings → 隐形斗篷", () => {
     await user.click(within(dialog).getByRole("button", { name: "记下来" }));
     await screen.findByText("ZoomInfo：你点过确认链接，等处理。已记进账本");
     expect(sent.done[1]).toEqual({ profile: "p-ben", broker: "zoominfo", what: "clicked_link", note: "" });
+  });
+
+  it("shows the letters and replies as text, and takes the ledger away", async () => {
+    serve(ben, kept);
+    const user = userEvent.setup();
+    render(<CloakSection />);
+
+    const group = await screen.findByRole("region", { name: "Ben Sample（Texas）" });
+    expect(within(group).getByRole("link", { name: "导出账本" })).toHaveAttribute(
+      "href",
+      "/api/v1/cloak/profiles/p-ben/export",
+    );
+    await user.click(within(group).getByRole("button", { name: "往来邮件" }));
+    const dialog = await screen.findByRole("dialog", { name: "Ben Sample 的往来邮件" });
+    expect(await within(dialog).findByText("ZoomInfo 的回信")).toBeInTheDocument();
+    expect(within(dialog).getByText("寄给 ZoomInfo 的信")).toBeInTheDocument();
+    await user.click(within(dialog).getAllByRole("button", { name: "看全文" })[0]);
+
+    const shown = await screen.findByRole("dialog", { name: "ZoomInfo 的回信" });
+    // The broker's words as they are: what would be a link on a page is text here.
+    expect(within(shown).getByLabelText("邮件正文")).toHaveTextContent(
+      '<a href="https://zoominfo.example/confirm">Confirm here</a>',
+    );
+    expect(within(shown).queryByRole("link")).not.toBeInTheDocument();
+    expect(within(shown).getByText(/到你自己的邮箱里打开这封信/)).toBeInTheDocument();
+    await user.click(within(shown).getByRole("button", { name: "返回列表" }));
+    expect(await screen.findByRole("dialog", { name: "Ben Sample 的往来邮件" })).toBeInTheDocument();
   });
 
   it("keeps a profile filled in here, with the consent the member read and ticked", async () => {
