@@ -13,6 +13,7 @@ import (
 	"fmt"
 	"io"
 	"os/exec"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -60,7 +61,9 @@ func Arguments(q systemlog.Query) []string {
 	for _, unit := range systemlog.Units(q.Services) {
 		args = append(args, "--unit="+unit)
 	}
-	if !q.Since.IsZero() {
+	// journalctl rejects --since together with --after-cursor. ReadLogs
+	// enforces the same lower bound on subsequent pages and live reads.
+	if !q.Since.IsZero() && q.Before == "" && q.After == "" {
 		args = append(args, "--since=@"+strconv.FormatInt(q.Since.Unix(), 10))
 	}
 	if !q.Until.IsZero() {
@@ -89,8 +92,8 @@ func (r *Reader) ReadLogs(ctx context.Context, q systemlog.Query) (systemlog.Pag
 	}
 	lines := bufio.NewReaderSize(stream.Output, 64<<10)
 	page := systemlog.Page{Items: []systemlog.Entry{}}
-	var last systemlog.Entry
-	scanned, exhausted, full := 0, false, false
+	var first, last systemlog.Entry
+	scanned, exhausted, atStart := 0, false, false
 	for scanned < systemlog.ScanLimit {
 		line, err := readLine(lines)
 		if errors.Is(err, io.EOF) {
@@ -110,17 +113,29 @@ func (r *Reader) ReadLogs(ctx context.Context, q systemlog.Query) (systemlog.Pag
 		if !ok {
 			continue
 		}
-		last = entry
-		if !q.Matches(entry) {
+		if entry.Time.Before(q.Since) {
+			if q.After == "" {
+				atStart = true
+				break
+			}
+			last = entry
 			continue
 		}
-		if q.After != "" {
-			page.Items = append([]systemlog.Entry{entry}, page.Items...)
-		} else {
-			page.Items = append(page.Items, entry)
+		if first.Cursor == "" {
+			first = entry
 		}
-		if len(page.Items) == q.Limit {
-			full = true
+		match := q.Matches(entry)
+		if match && q.After != "" && len(page.Items) == q.Limit {
+			// Leave the first extra match for the next read.
+			page.Overflow = true
+			break
+		}
+		last = entry
+		if !match {
+			continue
+		}
+		page.Items = append(page.Items, entry)
+		if q.After == "" && len(page.Items) == q.Limit {
 			break
 		}
 	}
@@ -138,12 +153,16 @@ func (r *Reader) ReadLogs(ctx context.Context, q systemlog.Query) (systemlog.Pag
 		return systemlog.Page{}, fmt.Errorf("journalctl: %v: %s", finishErr, strings.TrimSpace(stderr))
 	}
 	if q.After != "" {
-		page.Overflow = full
+		slices.Reverse(page.Items)
+		page.Latest = last.Cursor
 		return page, nil
 	}
-	if !exhausted && last.Cursor != "" {
+	if q.Before == "" {
+		page.Latest = first.Cursor
+	}
+	if !exhausted && !atStart && last.Cursor != "" {
 		page.Next = last.Cursor
-		if !full {
+		if len(page.Items) < q.Limit {
 			scannedThrough := last.Time
 			page.ScannedThrough = &scannedThrough
 		}

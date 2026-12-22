@@ -92,60 +92,80 @@ ORDER BY p.updated_at DESC, p.id`)
 
 // Page returns a page with its versions.
 func (s *Store) Page(ctx context.Context, id string) (Page, error) {
-	return s.page(ctx, s.db, id)
+	page, _, err := s.PageWithHistory(ctx, id, "")
+	return page, err
 }
 
-func (s *Store) page(ctx context.Context, q queryer, id string) (Page, error) {
-	var page Page
-	var createdAt string
-	var latest int
-	err := q.QueryRowContext(ctx, "SELECT id, title, created_by, created_by_name, created_at, latest_version FROM pages WHERE id = ? AND deleted_at = ''", id).
-		Scan(&page.ID, &page.Title, &page.CreatedBy.ID, &page.CreatedBy.Name, &createdAt, &latest)
-	if errors.Is(err, sql.ErrNoRows) {
-		return Page{}, ErrNotFound
-	}
-	if err != nil {
-		return Page{}, err
-	}
-	page.CreatedAt = parseTime(createdAt)
-	rows, err := q.QueryContext(ctx, "SELECT "+versionColumns+" FROM versions v WHERE v.page_id = ? ORDER BY v.version DESC", id)
-	if err != nil {
-		return Page{}, err
-	}
-	defer rows.Close()
-	for rows.Next() {
-		info, err := scanVersion(rows.Scan)
+// PageWithHistory returns the current summary and a key for its history.
+// Versions are immutable while this store is open. If the browser already
+// has this history, return an empty list; the summary can still have changed.
+func (s *Store) PageWithHistory(ctx context.Context, id, knownHistory string) (Page, string, error) {
+	if knownHistory != "" {
+		summary, _, err := describe(ctx, s.db, id, 0, nil)
 		if err != nil {
-			return Page{}, err
+			return Page{}, "", err
 		}
-		page.Versions = append(page.Versions, info)
+		key := s.historyKey(summary)
+		if knownHistory == key {
+			return Page{PageSummary: summary, Versions: []VersionInfo{}}, key, nil
+		}
 	}
-	if err := rows.Err(); err != nil {
-		return Page{}, err
+
+	var page Page
+	var key string
+	// Read the summary and any history at one point in time. Otherwise a
+	// concurrent save can change the latest version between the two reads.
+	err := sqlitedb.WithTx(ctx, s.db, func(tx *sql.Tx) error {
+		summary, _, err := describe(ctx, tx, id, 0, nil)
+		if err != nil {
+			return err
+		}
+		page = Page{PageSummary: summary, Versions: []VersionInfo{}}
+		key = s.historyKey(summary)
+		if summary.Latest.Version == 1 {
+			page.Versions = append(page.Versions, summary.Latest)
+			return nil
+		}
+		rows, err := tx.QueryContext(ctx, "SELECT "+versionColumns+" FROM versions v WHERE v.page_id = ? ORDER BY v.version DESC", id)
+		if err != nil {
+			return err
+		}
+		defer rows.Close()
+		for rows.Next() {
+			info, err := scanVersion(rows.Scan)
+			if err != nil {
+				return err
+			}
+			page.Versions = append(page.Versions, info)
+		}
+		return rows.Err()
+	})
+	if err != nil {
+		return Page{}, "", err
 	}
-	if len(page.Versions) == 0 || page.Versions[0].Version != latest {
-		return Page{}, fmt.Errorf("page %s lost its latest version", id)
-	}
-	page.Latest = page.Versions[0]
-	return page, nil
+	return page, key, nil
+}
+
+func (s *Store) historyKey(page PageSummary) string {
+	return fmt.Sprintf("%s:%s:%d", s.historyEpoch, page.ID, page.Latest.Version)
 }
 
 // Content returns a version's source and what it was; version 0 is the
 // latest.
 func (s *Store) Content(ctx context.Context, pageID string, version int) ([]byte, PageSummary, error) {
 	var content []byte
-	summary, _, err := s.describe(ctx, pageID, version, &content)
+	summary, _, err := describe(ctx, s.db, pageID, version, &content)
 	return content, summary, err
 }
 
 // Version returns what a version was without its source, and the page's
 // latest version; version 0 is the latest.
 func (s *Store) Version(ctx context.Context, pageID string, version int) (PageSummary, int, error) {
-	return s.describe(ctx, pageID, version, nil)
+	return describe(ctx, s.db, pageID, version, nil)
 }
 
 // describe reads a version, and its source into content unless that is nil.
-func (s *Store) describe(ctx context.Context, pageID string, version int, content *[]byte) (PageSummary, int, error) {
+func describe(ctx context.Context, q queryer, pageID string, version int, content *[]byte) (PageSummary, int, error) {
 	var summary PageSummary
 	var createdAt string
 	var latest int
@@ -161,17 +181,43 @@ func (s *Store) describe(ctx context.Context, pageID string, version int, conten
 		query += "?"
 		arguments = append(arguments, version)
 	} else {
-		query += "p.latest_version"
+		// Validate the pointer against the last entry in the page's version
+		// index, even on a poll that omits the full history.
+		query += "(SELECT MAX(last.version) FROM versions last WHERE last.page_id = p.id)"
 	}
-	info, err := scanVersion(s.db.QueryRowContext(ctx, query, arguments...).Scan, targets...)
+	info, err := scanVersion(q.QueryRowContext(ctx, query, arguments...).Scan, targets...)
 	if errors.Is(err, sql.ErrNoRows) {
-		return PageSummary{}, 0, ErrNotFound
+		if version == 0 {
+			err = missingLatest(ctx, q, pageID)
+		} else {
+			err = ErrNotFound
+		}
 	}
 	if err != nil {
 		return PageSummary{}, 0, err
 	}
+	if version == 0 && info.Version != latest {
+		return PageSummary{}, 0, fmt.Errorf("page %s lost its latest version, v%d (last stored v%d)", pageID, latest, info.Version)
+	}
 	summary.Latest, summary.CreatedAt = info, parseTime(createdAt)
 	return summary, latest, nil
+}
+
+// missingLatest says why a page's latest version could not be read. A page
+// whose latest version is gone is damaged, and its open tab must not say that
+// someone deleted it. One statement decides, so that a page taken out of the
+// trash just now does not pass for a damaged one.
+func missingLatest(ctx context.Context, q queryer, pageID string) error {
+	var latest int
+	err := q.QueryRowContext(ctx, `SELECT latest_version FROM pages p WHERE id = ? AND deleted_at = ''
+AND NOT EXISTS (SELECT 1 FROM versions v WHERE v.page_id = p.id AND v.version = p.latest_version)`, pageID).Scan(&latest)
+	if errors.Is(err, sql.ErrNoRows) {
+		return ErrNotFound
+	}
+	if err != nil {
+		return err
+	}
+	return fmt.Errorf("page %s lost its latest version, v%d", pageID, latest)
 }
 
 // CreatePage stores a new page as its version 1. Its title is the page's
@@ -210,7 +256,8 @@ func (s *Store) CreatePage(ctx context.Context, actor Actor, fileName string, co
 		if err := s.audit(ctx, tx, actor, "workspace.page_created", "page", id, title); err != nil {
 			return err
 		}
-		page, err = s.page(ctx, tx, id)
+		summary, _, err := describe(ctx, tx, id, 1, nil)
+		page = Page{PageSummary: summary, Versions: []VersionInfo{summary.Latest}}
 		return err
 	})
 	if err != nil {
@@ -253,22 +300,22 @@ type Edit struct {
 // EditConflictError refuses an edit whose old text is not, or not once, in
 // the latest version. Nothing of the call was saved.
 type EditConflictError struct {
-	// Index is the 1-based edit that failed; Occurrences how often its old
-	// text occurs in the latest version.
-	Index       int
-	Occurrences int
-	Folded      bool
-	Latest      int
+	// Index is the 1-based edit that failed. Ambiguous means its old text
+	// has more than one match, including overlaps.
+	Index     int
+	Ambiguous bool
+	Folded    bool
+	Latest    int
 }
 
 func (e *EditConflictError) Error() string {
 	switch {
 	case e.Folded:
 		return fmt.Sprintf("edit %d copies folded inline data (%q…); download the whole page with workspace_checkout to change it", e.Index, FoldedMarker)
-	case e.Occurrences == 0:
-		return fmt.Sprintf("edit %d: its old_text is not in the latest version v%d; someone may have changed that part: read it again", e.Index, e.Latest)
+	case e.Ambiguous:
+		return fmt.Sprintf("edit %d: its old_text occurs more than once in v%d; copy more of the text around it", e.Index, e.Latest)
 	default:
-		return fmt.Sprintf("edit %d: its old_text occurs %d times in v%d; copy more of the text around it", e.Index, e.Occurrences, e.Latest)
+		return fmt.Sprintf("edit %d: its old_text is not in the latest version v%d; someone may have changed that part: read it again", e.Index, e.Latest)
 	}
 }
 
@@ -303,7 +350,7 @@ func (s *Store) EditPage(ctx context.Context, actor Actor, pageID string, base i
 		if err != nil {
 			return nil, nil, err
 		}
-		updated, positions, err := ApplyEdits(source, edits, latest.Version)
+		updated, spans, err := applyEdits(source, edits, latest.Version)
 		if err != nil {
 			return nil, nil, err
 		}
@@ -313,8 +360,14 @@ func (s *Store) EditPage(ctx context.Context, actor Actor, pageID string, base i
 		if err := s.admit(int64(len(updated))); err != nil {
 			return nil, nil, err
 		}
-		for i, position := range positions {
-			lines = append(lines, [2]int{LineAt(updated, position), LineAt(updated, max(position, position+len(edits[i].NewText)-1))})
+		positions := make([]int, 0, len(spans))
+		for _, span := range spans {
+			lines = append(lines, [2]int{LineAt(updated, span.start), LineAt(updated, max(span.start, span.end-1))})
+			// A deletion has a line for the receipt, but no remaining
+			// bytes to highlight. Its start may now be the next sibling.
+			if span.start < span.end {
+				positions = append(positions, span.start)
+			}
 		}
 		return updated, Deepest(updated, positions), nil
 	}, via, note)
@@ -324,11 +377,17 @@ func (s *Store) EditPage(ctx context.Context, actor Actor, pageID string, base i
 	return EditResult{Version: info, OnTopOf: onTopOf, Lines: lines}, nil
 }
 
-// ApplyEdits applies edits in order to source, which is version latest, and
-// returns the result with where each new text starts in it.
-func ApplyEdits(source []byte, edits []Edit, latest int) ([]byte, []int, error) {
+// editSpan is a half-open byte range in the current source. A deletion has
+// an empty span at the place it changed.
+type editSpan struct {
+	start, end int
+}
+
+// applyEdits applies edits in order and tracks which ranges still describe
+// the final source, not ranges in text a later replacement removed.
+func applyEdits(source []byte, edits []Edit, latest int) ([]byte, []editSpan, error) {
 	text := string(source)
-	positions := make([]int, 0, len(edits))
+	spans := make([]editSpan, 0, len(edits))
 	for i, edit := range edits {
 		if edit.OldText == "" {
 			return nil, nil, fmt.Errorf("%w: edit %d has no old_text", ErrInvalid, i+1)
@@ -336,22 +395,87 @@ func ApplyEdits(source []byte, edits []Edit, latest int) ([]byte, []int, error) 
 		if strings.Contains(edit.OldText, FoldedMarker) {
 			return nil, nil, &EditConflictError{Index: i + 1, Folded: true, Latest: latest}
 		}
-		if count := strings.Count(text, edit.OldText); count != 1 {
-			return nil, nil, &EditConflictError{Index: i + 1, Occurrences: count, Latest: latest}
-		}
 		at := strings.Index(text, edit.OldText)
-		text = text[:at] + edit.NewText + text[at+len(edit.OldText):]
-		for j := range positions {
-			if positions[j] > at {
-				positions[j] += len(edit.NewText) - len(edit.OldText)
-			}
+		if at < 0 {
+			return nil, nil, &EditConflictError{Index: i + 1, Latest: latest}
 		}
-		positions = append(positions, at)
+		// Search from the next byte, not the end of the first match: two
+		// matches can share bytes. Finding a second is enough to refuse.
+		if strings.Contains(text[at+1:], edit.OldText) {
+			return nil, nil, &EditConflictError{Index: i + 1, Ambiguous: true, Latest: latest}
+		}
+		// A byte-identical edit still has to match uniquely. It does not,
+		// however, change the page or overwrite earlier receipt ranges.
+		if edit.OldText == edit.NewText {
+			continue
+		}
+		oldEnd, newEnd := at+len(edit.OldText), at+len(edit.NewText)
+		text = text[:at] + edit.NewText + text[oldEnd:]
+		if len(spans) != 0 {
+			prefix, suffix := unchangedEditEdges(edit.OldText, edit.NewText)
+			spans = updateEditSpans(spans, at, oldEnd, newEnd, prefix, suffix)
+		}
+		spans = append(spans, editSpan{at, newEnd})
 	}
 	if text == string(source) {
 		return nil, nil, fmt.Errorf("%w: the edits change nothing", ErrInvalid)
 	}
-	return []byte(text), positions, nil
+	return []byte(text), spans, nil
+}
+
+// unchangedEditEdges finds equal prefix/suffix bytes without overlapping
+// or cutting a UTF-8 rune. It need not find equal runs inside the edit.
+func unchangedEditEdges(oldText, newText string) (prefix, suffix int) {
+	for prefix < min(len(oldText), len(newText)) && oldText[prefix] == newText[prefix] {
+		prefix++
+	}
+	isBoundary := func(s string, i int) bool {
+		return i == len(s) || utf8.RuneStart(s[i])
+	}
+	for prefix > 0 && (!isBoundary(oldText, prefix) || !isBoundary(newText, prefix)) {
+		prefix--
+	}
+	for suffix < min(len(oldText)-prefix, len(newText)-prefix) &&
+		oldText[len(oldText)-1-suffix] == newText[len(newText)-1-suffix] {
+		suffix++
+	}
+	for suffix > 0 && (!isBoundary(oldText, len(oldText)-suffix) || !isBoundary(newText, len(newText)-suffix)) {
+		suffix--
+	}
+	return prefix, suffix
+}
+
+// updateEditSpans moves or clips earlier ranges around a replacement. When a
+// prior range is fully replaced, the new edit supplies the only range there,
+// unless the full prior span lies within unchanged leading or trailing context.
+func updateEditSpans(spans []editSpan, at, oldEnd, newEnd, prefix, suffix int) []editSpan {
+	delta := newEnd - oldEnd
+	kept := spans[:0]
+	for _, span := range spans {
+		switch {
+		case span.end <= at:
+			// Before the replacement, including an earlier deletion at its start.
+		case span.start >= oldEnd:
+			span.start += delta
+			span.end += delta
+		case prefix > 0 && span.start >= at && span.end <= at+prefix:
+			// The entire earlier range is inside unchanged leading context.
+		case suffix > 0 && span.start >= oldEnd-suffix && span.end <= oldEnd:
+			span.start += delta
+			span.end += delta
+		case span.start < at && span.end > oldEnd:
+			span.end += delta // The earlier range still spans both sides.
+		case span.start < at:
+			span.end = at
+		case span.end > oldEnd:
+			span.start = newEnd
+			span.end += delta
+		default:
+			continue
+		}
+		kept = append(kept, span)
+	}
+	return kept
 }
 
 // commitVersion lets change make the next version from the latest, reading
@@ -419,7 +543,7 @@ func (s *Store) RenamePage(ctx context.Context, actor Actor, pageID, title strin
 	}
 	s.writes.Lock()
 	defer s.writes.Unlock()
-	var page Page
+	var page PageSummary
 	err := sqlitedb.WithTx(ctx, s.db, func(tx *sql.Tx) error {
 		result, err := tx.ExecContext(ctx, "UPDATE pages SET title = ? WHERE id = ? AND deleted_at = ''", title, pageID)
 		if err != nil {
@@ -431,13 +555,13 @@ func (s *Store) RenamePage(ctx context.Context, actor Actor, pageID, title strin
 		if err := s.audit(ctx, tx, actor, "workspace.page_renamed", "page", pageID, title); err != nil {
 			return err
 		}
-		page, err = s.page(ctx, tx, pageID)
+		page, _, err = describe(ctx, tx, pageID, 0, nil)
 		return err
 	})
 	if err != nil {
 		return PageSummary{}, err
 	}
-	return page.PageSummary, nil
+	return page, nil
 }
 
 // DeletePage moves a page with all its versions to the trash, where it can

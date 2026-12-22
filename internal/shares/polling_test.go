@@ -107,9 +107,9 @@ func TestRevokedHistoryDoesNotRepeatMaintenanceIPC(t *testing.T) {
 		t.Errorf("one maintenance cycle repeated %d acknowledged fences, want zero", got)
 	}
 	activeCalls.Store(0)
-	listed, err := store.List(probe, sender, "sent")
-	if err != nil || len(listed) != 24 {
-		t.Fatalf("history = %d records, %v; all history must remain readable", len(listed), err)
+	listed, err := store.ListPage(probe, sender, "sent", 0, MaxPage)
+	if err != nil || len(listed.Items) != 24 {
+		t.Fatalf("history = %d records, %v; all history must remain readable", len(listed.Items), err)
 	}
 	if got := activeCalls.Load(); got > 1 {
 		t.Errorf("one history listing made %d active-account calls, want at most one", got)

@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"time"
 
 	"github.com/zhongwater123/A-NAS/internal/sqlitedb"
@@ -132,6 +133,22 @@ func (s *Store) RecoverJobs(ctx context.Context) error {
 	return s.removeEndedFiles(ctx)
 }
 
+// ending is how a run ended, kept while the database does not take it.
+type ending struct {
+	job      claimed
+	err      error
+	stopping bool
+}
+
+// settleOwed records the ends the database did not take before, as on a full
+// disk. Until one is recorded its job still reads as running: the project
+// takes no other, and cancelling it has nothing to stop.
+func (s *Store) settleOwed(ctx context.Context) {
+	s.owed = slices.DeleteFunc(s.owed, func(end ending) bool {
+		return s.settleJob(ctx, end) == nil
+	})
+}
+
 // removeEndedFiles removes tmp/<job-id>/ of every job not in progress.
 func (s *Store) removeEndedFiles(ctx context.Context) error {
 	entries, err := os.ReadDir(filepath.Join(s.root, tmpDir))
@@ -193,21 +210,27 @@ func (s *Store) RunJobs(ctx context.Context) {
 	}
 }
 
-// nextDue is how long until a queued or waiting job is due.
+// nextDue is how long until a queued or waiting job is due, or an end owed
+// is tried again.
 func (s *Store) nextDue(ctx context.Context) time.Duration {
+	idle := idlePoll
+	if len(s.owed) > 0 {
+		idle = jobRetryDelay
+	}
 	var next sql.NullString
 	if err := s.db.QueryRowContext(ctx, "SELECT MIN(not_before) FROM jobs WHERE "+dueStates).Scan(&next); err != nil || !next.Valid {
-		return idlePoll
+		return idle
 	}
 	at := scanTime(next)
 	if at == nil {
-		return idlePoll
+		return idle
 	}
-	return min(max(at.Sub(s.now()), 0), idlePoll)
+	return min(max(at.Sub(s.now()), 0), idle)
 }
 
-// claim takes the job due first.
+// claim takes the job due first, once the ends owed are recorded.
 func (s *Store) claim(ctx context.Context) (claimed, bool, error) {
+	s.settleOwed(ctx)
 	var job claimed
 	found := false
 	err := s.withTx(ctx, func(tx *sql.Tx) error {
@@ -255,7 +278,10 @@ func (s *Store) run(ctx context.Context, job claimed) {
 		// The lease keeper or the member stopped the step: its reason wins.
 		err = cause
 	}
-	s.settleJob(context.WithoutCancel(ctx), job, err, ctx.Err() != nil)
+	end := ending{job: job, err: err, stopping: ctx.Err() != nil}
+	if s.settleJob(context.WithoutCancel(ctx), end) != nil {
+		s.owed = append(s.owed, end)
+	}
 }
 
 // keepJob renews the job's lease every 30 seconds, ends the step when the
@@ -310,12 +336,14 @@ func (s *Store) keepJob(ctx context.Context, job claimed, cancel context.CancelC
 	}
 }
 
-// settleJob records how a run ended.
-func (s *Store) settleJob(ctx context.Context, job claimed, err error, stopping bool) {
+// settleJob records how a run ended; it fails when the database did not
+// take it.
+func (s *Store) settleJob(ctx context.Context, end ending) error {
+	job, err, stopping := end.job, end.err, end.stopping
 	if err == nil {
 		// Saving finishes the job and releases its intermediates.
 		s.releaseSong(ctx, job.owner)
-		return
+		return nil
 	}
 	dbErr := s.withTx(ctx, func(tx *sql.Tx) error {
 		var attempts int
@@ -379,13 +407,14 @@ func (s *Store) settleJob(ctx context.Context, job claimed, err error, stopping 
 	})
 	if dbErr != nil {
 		s.logger.ErrorContext(ctx, "recording a montage job's step failed", "job", job.id, "error", dbErr)
-		return
+		return dbErr
 	}
 	s.logger.InfoContext(ctx, "montage job stopped", "job", job.id, "reason", err.Error())
 	if s.finished(ctx, job.id) {
 		s.removeJobFiles(job.id)
 		s.releaseSong(ctx, job.owner)
 	}
+	return nil
 }
 
 func (s *Store) cancelRequested(ctx context.Context, jobID string) bool {

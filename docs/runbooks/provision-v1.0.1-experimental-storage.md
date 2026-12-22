@@ -123,6 +123,8 @@ journalctl -u anas-host-agent | grep -E 'repaired drifted|file worker'
 6. 保持数据盘连接并正常重启，验证数据卷按 UUID 自动挂载，空间和 SMB 自动恢复；本版不执行运行中热拔插。
 7. 导出 `timedatectl`、SMART、温度、容量、mount、`anas-host-agent`/`anas-photos`/`anas-api` 服务状态和审计记录作为 RC 证据。
 
+首次安装向导只在必要命令全部成功、a-nas 软件包已配置完成且版本与请求安装的版本一致后写出 `/var/lib/a-nas/acceptance/<版本>.txt`。若收集失败，同版本文件仍是上次成功收集的证据，不代表本次通过。按本清单补齐向导未收集的项目。
+
 ## 回滚
 
 在尚未执行格式化计划时，可以退回上一个版本：按[部署 A-NAS 软件包的回滚](deploy-a-nas-packages.md#回滚或恢复)执行，之后运行 `a-nas-check`。第一次换成软件包后要回到安装器的 release，也按该节执行。
@@ -144,6 +146,7 @@ journalctl -u anas-host-agent | grep -E 'repaired drifted|file worker'
 
 ## 关联
 
+- [安装向导验收记录测试](../../scripts/test_provision_evidence.py)
 - [基础存储与共享规格](../specs/basic-storage-and-sharing.md)
 - [存储与文件架构](../architecture/storage-and-files.md)
 - [部署 A-NAS 软件包](deploy-a-nas-packages.md)

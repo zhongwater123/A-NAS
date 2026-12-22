@@ -45,14 +45,31 @@ func (s *Store) Wake() {
 func (s *Store) runImports(ctx context.Context) {
 	ticker := time.NewTicker(30 * time.Second)
 	defer ticker.Stop()
+	// A source that cannot be listed does not hold up other batches.
+	// It remains pending and is tried again in the next retry period.
+	deferred := make(map[string]bool)
 	for {
-		worked, err := s.ImportStep(ctx)
-		// A pause at the reserve is logged once by ImportStep and shown
+		worked, err := s.importStep(ctx, deferred)
+		if ctx.Err() != nil {
+			return
+		}
+		// A pause at the reserve is logged once by importStep and shown
 		// on the batch; the import goes on once space is freed.
-		if err != nil && !errors.Is(err, ErrInsufficientSpace) && ctx.Err() == nil {
+		if err != nil && !errors.Is(err, ErrInsufficientSpace) {
 			s.logger.ErrorContext(ctx, "photo scoring import failed", "error", err)
 		}
+		if unlisted, ok := errors.AsType[*unlistedSourceError](err); ok {
+			deferred[unlisted.batch] = true
+			continue
+		}
 		if worked && err == nil {
+			// Even while a later batch has more files, the next retry
+			// period makes the earlier source eligible again.
+			select {
+			case <-ticker.C:
+				clear(deferred)
+			default:
+			}
 			continue
 		}
 		select {
@@ -60,18 +77,57 @@ func (s *Store) runImports(ctx context.Context) {
 			return
 		case <-s.wake:
 		case <-ticker.C:
+			clear(deferred)
 		}
 	}
 }
 
-// ImportStep does one unit of import work: scanning one batch's folder or
-// importing one file. It reports whether there was any. While the data
-// volume is at its reserve it does nothing and returns ErrInsufficientSpace.
-func (s *Store) ImportStep(ctx context.Context) (bool, error) {
-	var batchID, source string
-	var scanned bool
-	err := s.db.QueryRowContext(ctx, `SELECT id, source, scanned FROM batches WHERE state = 'importing'
-		ORDER BY created_at, id LIMIT 1`).Scan(&batchID, &source, &scanned)
+type importBatch struct {
+	id, source string
+	scanned    bool
+}
+
+// unlistedSourceError means the batch's folder is no longer available.
+// Only that batch waits for it; other errors pause the whole import rather
+// than skip a write.
+type unlistedSourceError struct {
+	error
+	batch string
+}
+
+func (e *unlistedSourceError) Unwrap() error { return e.error }
+
+// nextImport picks the oldest batch still importing that is not deferred, or
+// returns sql.ErrNoRows. Its rows are closed before the batch is worked on.
+func (s *Store) nextImport(ctx context.Context, deferred map[string]bool) (importBatch, error) {
+	// At most len(deferred) earlier batches can be waiting. Keep the
+	// usual one-row limit when no source has failed.
+	rows, err := s.db.QueryContext(ctx, "SELECT id, source, scanned FROM batches WHERE state = 'importing' ORDER BY created_at, id LIMIT ?", len(deferred)+1)
+	if err != nil {
+		return importBatch{}, err
+	}
+	defer func() { _ = rows.Close() }()
+	for rows.Next() {
+		var batch importBatch
+		if err := rows.Scan(&batch.id, &batch.source, &batch.scanned); err != nil {
+			return importBatch{}, err
+		}
+		if !deferred[batch.id] {
+			return batch, nil
+		}
+	}
+	if err := rows.Err(); err != nil {
+		return importBatch{}, err
+	}
+	return importBatch{}, sql.ErrNoRows
+}
+
+// importStep does one unit of import work: scanning one batch's folder or
+// importing one file. It reports whether there was any outside the deferred
+// batches. While the data volume is at its reserve it does nothing and
+// returns ErrInsufficientSpace.
+func (s *Store) importStep(ctx context.Context, deferred map[string]bool) (bool, error) {
+	batch, err := s.nextImport(ctx, deferred)
 	if errors.Is(err, sql.ErrNoRows) {
 		s.importPaused.Store(false)
 		return false, nil
@@ -88,21 +144,21 @@ func (s *Store) ImportStep(ctx context.Context) (bool, error) {
 	if s.importPaused.Swap(false) {
 		s.logger.InfoContext(ctx, "photo scoring import resumed")
 	}
-	if !scanned {
-		return true, s.scan(ctx, batchID, source)
+	if !batch.scanned {
+		return true, s.scan(ctx, batch)
 	}
 	var file string
 	var anchor sql.NullInt64
 	err = s.db.QueryRowContext(ctx, `SELECT path, anchor_score FROM import_files WHERE batch_id = ? AND status = 'pending'
-		ORDER BY path LIMIT 1`, batchID).Scan(&file, &anchor)
+		ORDER BY path LIMIT 1`, batch.id).Scan(&file, &anchor)
 	if errors.Is(err, sql.ErrNoRows) {
-		_, err = s.db.ExecContext(ctx, "UPDATE batches SET state = 'open' WHERE id = ? AND state = 'importing'", batchID)
+		_, err = s.db.ExecContext(ctx, "UPDATE batches SET state = 'open' WHERE id = ? AND state = 'importing'", batch.id)
 		return true, err
 	}
 	if err != nil {
 		return false, err
 	}
-	return true, s.importFile(ctx, batchID, source, file, anchor)
+	return true, s.importFile(ctx, batch.id, batch.source, file, anchor)
 }
 
 // anchorName is a reference photo's file name: its score from 0 to 5 with
@@ -111,10 +167,10 @@ var anchorName = regexp.MustCompile(`^(5(?:\.0{1,2})?|[0-4](?:\.[0-9]{1,2})?)[-_
 
 // scan lists the batch's folder once: every regular file not hidden, with
 // the anchors' scores taken from their names.
-func (s *Store) scan(ctx context.Context, batchID, source string) error {
-	entries, err := s.photos.Scan(ctx, filepath.Join(s.photosDir, source), filesystem.ScanSkip{Prefixes: []string{"."}})
+func (s *Store) scan(ctx context.Context, batch importBatch) error {
+	entries, err := s.photos.Scan(ctx, filepath.Join(s.photosDir, batch.source), filesystem.ScanSkip{Prefixes: []string{"."}})
 	if err != nil {
-		return fmt.Errorf("scanning %q: %w", source, err)
+		return &unlistedSourceError{fmt.Errorf("scanning %q: %w", batch.source, err), batch.id}
 	}
 	return s.within(ctx, func(tx *sql.Tx) error {
 		for _, entry := range entries {
@@ -133,22 +189,33 @@ func (s *Store) scan(ctx context.Context, batchID, source string) error {
 				}
 			}
 			if _, err := tx.ExecContext(ctx, "INSERT INTO import_files (batch_id, path, anchor_score, status, reason) VALUES (?, ?, ?, ?, NULLIF(?, ''))",
-				batchID, entry.Path, anchor, status, reason); err != nil {
+				batch.id, entry.Path, anchor, status, reason); err != nil {
 				return err
 			}
 		}
-		_, err := tx.ExecContext(ctx, "UPDATE batches SET scanned = 1 WHERE id = ?", batchID)
+		_, err := tx.ExecContext(ctx, "UPDATE batches SET scanned = 1 WHERE id = ?", batch.id)
 		return err
 	})
 }
 
 // importFile hashes one original, renders its preview unless another batch
 // already did, and adds it to the batch. A file it cannot use is skipped
-// with the reason, never retried.
+// with the reason unless the whole source has gone away since the scan.
 func (s *Store) importFile(ctx context.Context, batchID, source, file string, anchor sql.NullInt64) error {
 	content, reason, err := s.render(ctx, filepath.Join(s.photosDir, source, filepath.FromSlash(file)))
 	if err != nil {
 		return err
+	}
+	if reason == "missing" || reason == "unreadable" {
+		// Distinguish a lost source from a single missing file without
+		// walking a large directory again for every skipped file.
+		info, err := s.photos.Lstat(ctx, filepath.Join(s.photosDir, source))
+		if err != nil {
+			return &unlistedSourceError{err, batchID}
+		}
+		if info.Kind != filesystem.KindDirectory {
+			return &unlistedSourceError{fmt.Errorf("source %q is no longer a directory", source), batchID}
+		}
 	}
 	return s.within(ctx, func(tx *sql.Tx) error {
 		if reason != "" {

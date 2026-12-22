@@ -158,7 +158,7 @@ func (m *Manager) Logs(ctx context.Context, id string, tail int) ([]containers.L
 	}
 	defer stream.Close()
 	tty := inspect.Container.Config != nil && inspect.Container.Config.Tty
-	lines, err := parseLogs(io.LimitReader(stream, maxLogBytes), tty)
+	lines, err := parseLogs(stream, tty)
 	if err != nil {
 		return nil, fmt.Errorf("read container logs: %w", err)
 	}
@@ -250,11 +250,23 @@ func usageFromStats(stats container.StatsResponse) *containers.Usage {
 	return usage
 }
 
-// parseLogs decodes timestamped log output. Without a TTY the engine
-// multiplexes stdout and stderr into frames; stdcopy hands them over in order,
-// which keeps the two streams interleaved as they were written.
+// parseLogs decodes timestamped log output, oldest first, and keeps the last
+// maxLogBytes of it: a container in trouble writes long lines, and the newest
+// ones tell why. The engine sends no more than the lines asked for. Without a
+// TTY it multiplexes stdout and stderr into frames; stdcopy hands them over in
+// order, which keeps the two streams interleaved as they were written.
 func parseLogs(r io.Reader, tty bool) ([]containers.LogLine, error) {
 	var lines []containers.LogLine
+	kept := 0
+	add := func(stream, raw string) {
+		line := parseLogLine(stream, strings.TrimRight(raw, "\r\n"))
+		lines, kept = append(lines, line), kept+len(line.Text)
+		for kept > maxLogBytes || len(lines) > containers.MaxLogLines {
+			kept -= len(lines[0].Text)
+			lines[0] = containers.LogLine{}
+			lines = lines[1:]
+		}
+	}
 	pending := map[string]*bytes.Buffer{}
 	emit := func(stream string, chunk []byte) {
 		buffer := pending[stream]
@@ -262,27 +274,33 @@ func parseLogs(r io.Reader, tty bool) ([]containers.LogLine, error) {
 			buffer = &bytes.Buffer{}
 			pending[stream] = buffer
 		}
-		buffer.Write(chunk)
 		for {
-			line, err := buffer.ReadBytes('\n')
-			if err != nil {
+			line, rest, ended := bytes.Cut(chunk, []byte{'\n'})
+			// Bound the pending line before copying it, even when one
+			// Docker frame holds the whole line and its newline.
+			if len(line) >= maxLogBytes {
 				buffer.Reset()
-				buffer.Write(line)
-				return
+				line = line[len(line)-maxLogBytes:]
+			} else if excess := buffer.Len() + len(line) - maxLogBytes; excess > 0 {
+				buffer.Next(excess)
 			}
-			lines = append(lines, parseLogLine(stream, strings.TrimRight(string(line), "\r\n")))
+			buffer.Write(line)
+			if !ended {
+				break
+			}
+			add(stream, buffer.String())
+			buffer.Reset()
+			chunk = rest
 		}
 	}
 
+	stdout := frameWriter(func(frame []byte) { emit("stdout", frame) })
 	if tty {
-		data, err := io.ReadAll(r)
-		if err != nil {
+		if _, err := io.Copy(stdout, r); err != nil {
 			return nil, err
 		}
-		emit("stdout", data)
 	} else {
-		// The byte limit can cut the final frame; stdcopy keeps what was complete.
-		stdout := frameWriter(func(frame []byte) { emit("stdout", frame) })
+		// A stream cut within a frame ends there; stdcopy keeps what was complete.
 		stderr := frameWriter(func(frame []byte) { emit("stderr", frame) })
 		if _, err := stdcopy.StdCopy(stdout, stderr, r); err != nil {
 			return nil, err
@@ -290,7 +308,7 @@ func parseLogs(r io.Reader, tty bool) ([]containers.LogLine, error) {
 	}
 	for _, stream := range []string{"stdout", "stderr"} {
 		if buffer := pending[stream]; buffer != nil && buffer.Len() > 0 {
-			lines = append(lines, parseLogLine(stream, strings.TrimRight(buffer.String(), "\r\n")))
+			add(stream, buffer.String())
 		}
 	}
 	return lines, nil
