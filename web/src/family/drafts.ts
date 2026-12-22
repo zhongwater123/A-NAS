@@ -1,5 +1,6 @@
 import { useCallback, useState, useSyncExternalStore } from "react";
 
+import { requestKey } from "./api";
 import { useFamily } from "./context";
 
 // Drafts holds what was typed on the boards and not sent yet. A board
@@ -36,4 +37,19 @@ export function useDraft<T>(name: string, empty: () => T): [T, (change: (current
   return [draft, change];
 }
 
+// TextDraft is a text to send, with its request key. The server answers a
+// repeated key with what it saved first, whatever the text is now: sending
+// the same draft again, as after coming back to a board that was still
+// sending, saves it once, and changing the text makes a new draft.
+export interface TextDraft {
+  text: string;
+  key: string;
+}
+export const textDraft = (text = ""): TextDraft => ({ text, key: requestKey() });
+
+export const useTextDraft = (name: string) => useDraft(name, textDraft);
+
 export const commentDraft = (recordId: string) => `comment/${recordId}`;
+// commentBegun says whether a comment on a record is waiting to be sent.
+export const commentBegun = (drafts: Drafts, recordId: string) =>
+  Boolean((drafts.get(commentDraft(recordId)) as TextDraft | undefined)?.text);

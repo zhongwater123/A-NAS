@@ -419,6 +419,75 @@ describe("FamilyPanel", () => {
     await waitFor(() => expect(screen.getByRole("textbox", { name: "留言" })).toHaveValue(""));
   });
 
+  it("saves both the entry still being sent and the one written over it after coming back", async () => {
+    // The server keeps what it got first under a request key.
+    const saved = new Map<string, string>();
+    const answers: Array<() => void> = [];
+    const keep = async (key: string | undefined, text: string | undefined) => {
+      if (!saved.has(key!)) saved.set(key!, text!);
+      await new Promise<void>((answer) => answers.push(answer));
+      return saved.get(key!)!;
+    };
+    server.use(
+      ...familyHandlers({ overview: familyOverview({ babies: [familyBaby()] }), records: [familyRecord()] }),
+      http.get("/api/v1/family/babies/{babyId}/wall", ({ response }) => response(200).json({ items: [] })),
+      http.post("/api/v1/family/babies/{babyId}/records", async ({ request, response }) => {
+        const input = await request.json();
+        const text = await keep(input.requestKey, input.text);
+        return response(201).json(familyRecord({ id: `rec_${text}`, text }));
+      }),
+      http.post("/api/v1/family/records/{recordId}/comments", async ({ request, response }) => {
+        const input = await request.json();
+        const text = await keep(input.requestKey, input.text);
+        return response(201).json({
+          id: `c_${text}`,
+          recordId: "rec_1",
+          text,
+          authorId: "user:mom",
+          authorName: "mom",
+          createdAt: "2026-10-29T10:00:00Z",
+        });
+      }),
+    );
+    render(<FamilyPanel userId="user:mom" onShowPhoto={vi.fn()} />);
+    const leaveAndReturn = async () => {
+      await userEvent.click(screen.getByRole("tab", { name: "家人" }));
+      await screen.findByRole("heading", { name: "留言墙" });
+      await userEvent.click(screen.getByRole("tab", { name: "时间线" }));
+      return screen.findByRole("textbox", { name: "写日志" });
+    };
+    const submit = (count: number) => waitFor(() => expect(answers).toHaveLength(count));
+
+    await userEvent.type(await screen.findByRole("textbox", { name: "写日志" }), "去了公园{Control>}{Enter}{/Control}");
+    await submit(1);
+    // Sent again unchanged, it is the same entry; written on, it is another.
+    await userEvent.type(await leaveAndReturn(), "{Control>}{Enter}{/Control}");
+    await submit(2);
+    const line = await leaveAndReturn();
+    await userEvent.type(line, "，看了鸭子{Control>}{Enter}{/Control}");
+    await submit(3);
+    expect([...saved.values()]).toEqual(["去了公园", "去了公园，看了鸭子"]);
+    answers[0]();
+    answers[1]();
+    await act(() => new Promise((settle) => setTimeout(settle, 50)));
+    expect(line).toHaveValue("去了公园，看了鸭子");
+    answers[2]();
+    await waitFor(() => expect(line).toHaveValue(""));
+
+    // A comment follows the same rule.
+    saved.clear();
+    answers.length = 0;
+    await userEvent.click(await screen.findByRole("button", { name: "留言" }));
+    await userEvent.type(screen.getByRole("textbox", { name: "留言" }), "真好{Enter}");
+    await submit(1);
+    await leaveAndReturn();
+    await userEvent.type(await screen.findByRole("textbox", { name: "留言" }), "{Enter}");
+    await submit(2);
+    expect([...saved.values()]).toEqual(["真好"]);
+    for (const answer of answers) answer();
+    await waitFor(() => expect(screen.getByRole("textbox", { name: "留言" })).toHaveValue(""));
+  });
+
   it("keeps the vaccine plan being changed when a notice opens another board or channel", async () => {
     let planned: string[] | undefined;
     const second = familyBaby({ id: "baby_2", name: "二宝", nickname: "" });

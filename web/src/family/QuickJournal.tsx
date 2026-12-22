@@ -2,9 +2,9 @@ import { ImagePlus } from "lucide-react";
 import { AnimatePresence, motion } from "motion/react";
 import { useRef, useState } from "react";
 
-import { addRecord, type FamilyBaby, type FamilyRecord, familyError, requestKey } from "./api";
+import { addRecord, type FamilyBaby, type FamilyRecord, familyError } from "./api";
 import { useFamily } from "./context";
-import { useDraft } from "./drafts";
+import { textDraft, useTextDraft } from "./drafts";
 import styles from "./family.module.css";
 import { today } from "./format";
 import { MemberFace } from "./parts";
@@ -25,10 +25,9 @@ export function QuickJournal({
 }) {
   const family = useFamily();
   const me = family.overview.members.find((member) => member.accountId === family.userId);
-  // One key per entry, made once rather than on every render.
-  const [entry, setEntry] = useDraft(`journal/${baby.id}`, () => ({ text: "", key: requestKey() }));
+  const [entry, setEntry] = useTextDraft(`journal/${baby.id}`);
   const { text } = entry;
-  const setText = (value: string) => setEntry((current) => ({ ...current, text: value }));
+  const setText = (value: string) => setEntry(() => textDraft(value));
   const [open, setOpen] = useState(() => Boolean(text));
   const [busy, setBusy] = useState(false);
   const field = useRef<HTMLTextAreaElement>(null);
@@ -39,7 +38,7 @@ export function QuickJournal({
   };
   // begin empties the line for the next entry.
   const begin = () => {
-    setEntry(() => ({ text: "", key: requestKey() }));
+    setText("");
     close();
   };
   const save = async () => {
@@ -55,7 +54,7 @@ export function QuickJournal({
       });
       // The board may have been left and come back to meanwhile, and the line
       // written on: that is another entry.
-      setEntry((current) => ({ text: current === entry ? "" : current.text, key: requestKey() }));
+      setEntry((current) => (current === entry ? textDraft() : current));
       close();
       onAdded(record);
     } catch (caught) {

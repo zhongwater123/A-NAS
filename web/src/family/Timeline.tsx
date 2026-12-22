@@ -15,12 +15,11 @@ import {
   familyError,
   listRecords,
   listTrash,
-  requestKey,
   restoreRecord,
 } from "./api";
 import type { Draft } from "./Composer";
 import { canDelete, useFamily } from "./context";
-import { commentDraft, useDraft } from "./drafts";
+import { commentBegun, commentDraft, textDraft, useTextDraft } from "./drafts";
 import styles from "./family.module.css";
 import { assess, bandShort, decimal, kindLabels, monthLabel, monthRange, sealText, shortDate, verbs } from "./format";
 import { ItemMenu, MemberFace, MonthTitle, Mosaic, scrollerOf, scrollWithin, useMemberName } from "./parts";
@@ -280,7 +279,7 @@ function Entry({
   const family = useFamily();
   const nameOf = useMemberName();
   // A comment begun before the timeline was left is there to go on with.
-  const [talking, setTalking] = useState(() => Boolean(family.drafts.get(commentDraft(record.id))));
+  const [talking, setTalking] = useState(() => commentBegun(family.drafts, record.id));
   const element = useRef<HTMLElement>(null);
   const reactTo = useReact(record, onChanged);
   const author = nameOf(record.authorId, record.authorName);
@@ -450,7 +449,8 @@ function Comments({
 }) {
   const family = useFamily();
   const nameOf = useMemberName();
-  const [text, setText] = useDraft(commentDraft(record.id), () => "");
+  const [draft, setDraft] = useTextDraft(commentDraft(record.id));
+  const { text } = draft;
   const [begun] = useState(Boolean(text));
   const [busy, setBusy] = useState(false);
   const send = async () => {
@@ -458,9 +458,9 @@ function Comments({
     if (!value || busy) return;
     setBusy(true);
     try {
-      const comment = await addComment(record.id, value, requestKey());
-      onChanged({ ...record, comments: [...record.comments, comment] });
-      setText((current) => (current === text ? "" : current));
+      const comment = await addComment(record.id, value, draft.key);
+      onChanged({ ...record, comments: [...record.comments.filter((item) => item.id !== comment.id), comment] });
+      setDraft((current) => (current === draft ? textDraft() : current));
     } catch (caught) {
       family.toast({ text: familyError(caught), tone: "error" });
     }
@@ -527,7 +527,7 @@ function Comments({
           placeholder="写一句留言"
           maxLength={1000}
           value={text}
-          onChange={(event) => setText(() => event.target.value)}
+          onChange={(event) => setDraft(() => textDraft(event.target.value))}
           aria-label="留言"
           // oxlint-disable-next-line jsx-a11y/no-autofocus -- the field opens because the member chose to comment, unless it only came back with the timeline
           autoFocus={!begun}
