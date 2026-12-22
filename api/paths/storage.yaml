@@ -2,7 +2,7 @@
   get:
     operationId: listVolumes
     responses:
-      "200": { description: Data volumes, content: { application/json: { schema: { type: object, additionalProperties: false, required: [items], properties: { items: { type: array, items: { $ref: "../components/storage.yaml#/schemas/Volume" } } } } } } }
+      "200": { description: Data volumes, content: { application/json: { schema: { $ref: "../components/storage.yaml#/schemas/VolumeList" } } } }
 /api/v1/volumes/{volumeId}/conversion:
   post:
     operationId: continueVolumeConversion

@@ -1,7 +1,7 @@
 import { act, renderHook } from "@testing-library/react";
 import { afterEach, expect, it, vi } from "vitest";
 
-import { useHistory, useSnapshot } from "./useSnapshot";
+import { useSnapshot } from "./useSnapshot";
 
 afterEach(() => hide(false));
 // hide shows or hides the page as a browser does; TanStack Query hears it on
@@ -135,17 +135,4 @@ it("does not start reading until an initially hidden tab becomes visible", async
   await advance(0);
   expect(read).toHaveBeenCalledTimes(1);
   expect(hook.result.current.data).toBe("first");
-});
-
-it("keeps the last 60 distinct snapshots", () => {
-  const hook = renderHook(({ observedAt }) => useHistory(observedAt ? { observedAt } : undefined), {
-    initialProps: { observedAt: "" },
-  });
-  expect(hook.result.current).toEqual([]);
-  for (let index = 0; index < 65; index++) hook.rerender({ observedAt: String(index) });
-  // The same snapshot again adds nothing.
-  hook.rerender({ observedAt: "64" });
-  expect(hook.result.current).toHaveLength(60);
-  expect(hook.result.current[0].observedAt).toBe("5");
-  expect(hook.result.current.at(-1)?.observedAt).toBe("64");
 });

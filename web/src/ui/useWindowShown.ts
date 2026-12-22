@@ -9,13 +9,14 @@ const WINDOW_ID = "data-window-id";
 // a minimized window mounted and only hides its frame (AppWindow), so what a
 // window polls reads this and stops meanwhile. A page in a background tab is
 // the queries' own to notice (refetchIntervalInBackground).
-export function useWindowShown(root: RefObject<HTMLElement | null>): boolean {
-  const [shown, setShown] = useState(true);
+// Start pessimistically when the caller must not read before seeing its frame.
+export function useWindowShown(root: RefObject<HTMLElement | null>, initiallyShown = true): boolean {
+  const [shown, setShown] = useState(initiallyShown);
   useEffect(() => {
     const frame = root.current?.closest(`[${WINDOW_ID}]`);
-    if (!frame) return;
-    const read = () => setShown(!frame.hasAttribute("hidden"));
+    const read = () => setShown(!frame?.hasAttribute("hidden"));
     read();
+    if (!frame) return;
     const observer = new MutationObserver(read);
     observer.observe(frame, { attributes: true, attributeFilter: ["hidden"] });
     return () => observer.disconnect();

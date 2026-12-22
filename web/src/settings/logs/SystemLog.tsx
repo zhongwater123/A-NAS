@@ -1,6 +1,6 @@
 import { QueryClient, useQuery } from "@tanstack/react-query";
 import { ChevronDown, Radio, RefreshCw, ServerCog } from "lucide-react";
-import { useCallback, useEffect, useRef, useState } from "react";
+import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
 
 import { APIError } from "../../api/client";
 import { useWindowShown } from "../../ui/useWindowShown";
@@ -163,13 +163,17 @@ export function SystemLog() {
   );
   const readError = state.error || (updates.error ? failure(updates.error) : "");
 
-  const toggle = (cursor: string) =>
-    setExpanded((current) => {
-      const next = new Set(current);
-      if (next.has(cursor)) next.delete(cursor);
-      else next.add(cursor);
-      return next;
-    });
+  const calendar = useLogCalendar();
+  const toggle = useCallback(
+    (cursor: string) =>
+      setExpanded((current) => {
+        const next = new Set(current);
+        if (next.has(cursor)) next.delete(cursor);
+        else next.add(cursor);
+        return next;
+      }),
+    [],
+  );
   const filtered = Boolean(filters.service || filters.level || filters.range !== "all" || filters.q);
   const clear = () => {
     setText("");
@@ -294,22 +298,14 @@ export function SystemLog() {
             </span>
             {state.simulated && <Pill tone="warning">模拟数据</Pill>}
           </div>
-          <ol
-            className={`${styles.setCard} ${styles.lgConsole}`}
-            role="log"
-            aria-label="系统日志"
-            aria-live={following ? "polite" : "off"}
-          >
-            {state.items.map((entry) => (
-              <LogLine
-                key={entry.cursor}
-                entry={entry}
-                fresh={fresh.has(entry.cursor)}
-                open={expanded.has(entry.cursor)}
-                onToggle={() => toggle(entry.cursor)}
-              />
-            ))}
-          </ol>
+          <LogLines
+            items={state.items}
+            calendar={calendar}
+            following={following}
+            fresh={fresh}
+            expanded={expanded}
+            onToggle={toggle}
+          />
         </>
       )}
       {state.loaded && scanned && (
@@ -335,25 +331,80 @@ function failure(caught: unknown): string {
   return messageOf(caught);
 }
 
-function LogLine({
+// Time labels depend on the local calendar day and the time-zone rules, not
+// the render's exact time. A different zone can share the current UTC
+// offset but format historical timestamps differently. Recheck both on the
+// existing renders, without a timer or work per unchanged row.
+function useLogCalendar() {
+  const now = new Date();
+  const offset = now.getTimezoneOffset();
+  const day = now.setHours(0, 0, 0, 0);
+  const zone = new Intl.DateTimeFormat().resolvedOptions().timeZone;
+  return useMemo(() => ({ today: new Date(day), zone, offset }), [day, zone, offset]);
+}
+
+type LogCalendar = ReturnType<typeof useLogCalendar>;
+
+const LogLines = memo(function LogLines({
+  items,
+  calendar,
+  following,
+  fresh,
+  expanded,
+  onToggle,
+}: {
+  items: SystemLogEntry[];
+  calendar: LogCalendar;
+  following: boolean;
+  fresh: Set<string>;
+  expanded: Set<string>;
+  onToggle: (cursor: string) => void;
+}) {
+  return (
+    <ol
+      className={`${styles.setCard} ${styles.lgConsole}`}
+      role="log"
+      aria-label="系统日志"
+      aria-live={following ? "polite" : "off"}
+    >
+      {items.map((entry) => (
+        <LogLine
+          key={entry.cursor}
+          entry={entry}
+          calendar={calendar}
+          fresh={fresh.has(entry.cursor)}
+          open={expanded.has(entry.cursor)}
+          onToggle={onToggle}
+        />
+      ))}
+    </ol>
+  );
+});
+
+// History append and live prepend retain the accepted entry objects. A
+// replacement entry under the same cursor must still render its new content.
+const LogLine = memo(function LogLine({
   entry,
+  calendar,
   fresh,
   open,
   onToggle,
 }: {
   entry: SystemLogEntry;
+  calendar: LogCalendar;
   fresh: boolean;
   open: boolean;
-  onToggle: () => void;
+  onToggle: (cursor: string) => void;
 }) {
-  const time = logTime(entry.time);
+  const time = logTime(entry.time, calendar.today);
+  const absolute = fullTime(entry.time);
   const fields = Object.entries(entry.fields ?? {});
   return (
     <li
       className={`${styles.lgLine} ${styles[entry.level] ?? ""} ${fresh ? styles.fresh : ""} ${open ? styles.open : ""}`}
     >
-      <button className={styles.lgLineMain} aria-expanded={open} onClick={onToggle}>
-        <time dateTime={entry.time} title={fullTime(entry.time)}>
+      <button className={styles.lgLineMain} aria-expanded={open} onClick={() => onToggle(entry.cursor)}>
+        <time dateTime={entry.time} title={absolute}>
           <span>{time.day}</span>
           {time.clock}
         </time>
@@ -379,7 +430,7 @@ function LogLine({
         <dl className={`${styles.lgDetails} ${styles.console}`}>
           <div>
             <dt>时间</dt>
-            <dd>{fullTime(entry.time)}</dd>
+            <dd>{absolute}</dd>
           </div>
           <div>
             <dt>服务</dt>
@@ -421,4 +472,4 @@ function LogLine({
       )}
     </li>
   );
-}
+});
