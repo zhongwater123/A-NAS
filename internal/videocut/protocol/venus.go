@@ -47,7 +47,7 @@ func (h *handler) createVenusProject(w http.ResponseWriter, r *http.Request, use
 	if !httpjson.Read(w, r, maxVenusListBytes, &request) {
 		return
 	}
-	project, created, err := h.store.CreateVenusProjectWithImport(r.Context(), user.ID, request.RequestKey, request.ImportDraftID, request.FolderName, request.Files)
+	project, created, err := h.store.CreateVenusWithSources(r.Context(), user.ID, accounts.SessionToken(r.Context()), request.RequestKey, request.ImportDraftID, request.FolderName, request.Files)
 	if err != nil {
 		h.fail(w, r, err)
 		return
@@ -79,7 +79,7 @@ func (h *handler) addVenusFiles(w http.ResponseWriter, r *http.Request, user acc
 	if !httpjson.Read(w, r, maxVenusListBytes, &request) {
 		return
 	}
-	project, err := h.store.AddVenusFiles(r.Context(), user.ID, r.PathValue("projectID"), request.Files)
+	project, err := h.store.AddVenusSources(r.Context(), user.ID, accounts.SessionToken(r.Context()), r.PathValue("projectID"), request.Files)
 	h.answerVenus(w, r, project, err)
 }
 

@@ -681,7 +681,7 @@ func (r *aiRunner) montageWindows(ctx context.Context, embedder Embedder, gate G
 	if stored >= len(windows) {
 		return true, false, lib.completeWindows(ctx, job, identity, len(windows))
 	}
-	original, err := lib.openObject(job.objectID)
+	original, err := lib.openMontageObject(ctx, job.objectID)
 	if errors.Is(err, fs.ErrNotExist) {
 		return true, false, lib.failJob(ctx, job, jobErrorMissingOriginal)
 	}
@@ -872,7 +872,10 @@ func (s *Service) PruneMontageAnalysis(ctx context.Context) (int, error) {
 			return err
 		}
 		removed, err = result.RowsAffected()
-		return err
+		if err != nil {
+			return err
+		}
+		return pruneNAS(ctx, tx, formatTime(now), cutoff)
 	})
 	return int(removed), err
 }

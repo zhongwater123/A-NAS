@@ -66,6 +66,7 @@ func (s *Service) RemoveAccount(ctx context.Context, userID, spaceID string) err
 		args  []any
 	}{
 		{"DELETE FROM trash WHERE space_id = ? OR deleted_by = ?", []any{spaceID, userID}},
+		{"DELETE FROM nas_video_selections WHERE owner_id = ?", []any{userID}},
 		{"DELETE FROM entries WHERE space_id = ?", []any{spaceID}},
 	} {
 		if _, err := tx.ExecContext(ctx, statement.query, statement.args...); err != nil {

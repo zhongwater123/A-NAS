@@ -24,14 +24,18 @@ type exportEnv struct {
 }
 
 func newExportEnv(t *testing.T) *exportEnv {
+	lib := newLibrary()
+	return exportWithGrants(t, lib, lib)
+}
+func exportWithGrants(t *testing.T, lib *library, grants app.Grants) *exportEnv {
 	t.Helper()
 	c := &clock{at: time.Date(2026, 12, 1, 9, 0, 0, 0, time.UTC)}
 	root := t.TempDir()
 	if err := app.WriteDemoCatalog(filepath.Join(root, app.CatalogDir)); err != nil {
 		t.Fatal(err)
 	}
-	lib, edit := newLibrary(), &editing{}
-	store, err := app.Open(context.Background(), root, app.Options{Grants: lib, JobCompute: &compute{}, Editing: edit,
+	edit := &editing{}
+	store, err := app.Open(context.Background(), root, app.Options{Grants: grants, JobCompute: &compute{}, Editing: edit,
 		Planner: &planner{}, Now: c.now, Plans: 1})
 	if err != nil {
 		t.Fatal(err)

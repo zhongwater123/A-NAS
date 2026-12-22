@@ -21,6 +21,7 @@ import (
 	"github.com/coreos/go-systemd/v22/activation"
 	"golang.org/x/sync/errgroup"
 
+	"github.com/zhongwater123/A-NAS/internal/accountid"
 	"github.com/zhongwater123/A-NAS/internal/accounts"
 	"github.com/zhongwater123/A-NAS/internal/aiworker"
 	"github.com/zhongwater123/A-NAS/internal/appid"
@@ -174,6 +175,7 @@ func runPhotoService(logger *slog.Logger) error {
 		Root:                config.Root,
 		SocketPath:          config.Socket,
 		Sessions:            lookup,
+		NASOpen:             photoservice.RemoteNASOpener(config.PhotoFilesSocket),
 		AssistantSocketPath: config.AssistantSocket,
 		Accounts:            lookup,
 		Logger:              logger,
@@ -277,6 +279,14 @@ func run(logger *slog.Logger) error {
 	var photoGate *photoservice.Gate
 	photoAPI := photoservice.Proxy(config.PhotosSocket, logger)
 	var videoCutGrants videocut.Grants
+	nas := nasFiles{files: fileService, accounts: accountService}
+	if live {
+		stopNAS, err := photoservice.ServeNASFiles(ctx, config.PhotoFilesSocket, accountid.PhotoServiceUID, nas.open)
+		if err != nil {
+			return err
+		}
+		defer stopNAS()
+	}
 	if !live {
 		// Development reaches an AI Worker only when ANAS_AI_SOCKET names
 		// one, so development without the AI component keeps local AI off.
@@ -288,6 +298,7 @@ func run(logger *slog.Logger) error {
 			return err
 		}
 		defer closeAtExit(logger, "photo library", photoService)
+		photoService.SetNASOpener(nas.open)
 		// Requests find their caller, and keep AI work waiting, as in the
 		// photo service, with this process's account store for the Host
 		// Agent's session directory.
@@ -297,6 +308,7 @@ func run(logger *slog.Logger) error {
 		photoAPI = photoservice.Local(photoService, sessions, photoGate, logger)
 		videoCutGrants = photoservice.LocalGrants(photoService, sessions, photoGate, logger)
 	}
+	photoAPI = nas.guard(photoAPI)
 	mediaStore, err := media.OpenSQLite(filepath.Join(stateDirectory, "media.db"))
 	if err != nil {
 		return err

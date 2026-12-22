@@ -90,6 +90,13 @@ func (s *Service) readVideo(ctx context.Context, staged *stagedObject) error {
 		return err
 	}
 	defer func() { _ = file.Close() }()
+	return s.probeVideo(ctx, file, staged)
+}
+
+func (s *Service) probeVideo(ctx context.Context, file *os.File, staged *stagedObject) error {
+	if s.media == nil {
+		return ffmpegworker.ErrUnavailable
+	}
 	probe, err := s.media.Probe(ffmpegworker.WithTimeout(ctx, videoProbeTimeout), file)
 	if errors.Is(err, ffmpegworker.ErrUnreadable) {
 		return ErrUnsupportedType

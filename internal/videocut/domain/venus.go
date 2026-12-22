@@ -3,6 +3,7 @@ package domain
 import (
 	"errors"
 	"math/big"
+	"regexp"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -71,9 +72,13 @@ var (
 	ErrVenusSongUnusable = errors.New("the project's song cannot be used")
 )
 
+// NASAssetID distinguishes direct references from uploaded photo assets.
+var NASAssetID = regexp.MustCompile(`^photo:nas-[0-9a-f]{32}$`)
+
 // VenusLocalFile is a file as the browser tells it. Name, Size and
 // ModifiedAt together are the file.
 type VenusLocalFile struct {
+	NASAssetID string    `json:"nasAssetId,omitempty"`
 	Name       string    `json:"name"`
 	Size       int64     `json:"size"`
 	ModifiedAt time.Time `json:"modifiedAt"`
@@ -93,6 +98,7 @@ func (f VenusLocalFile) Check() error {
 	switch {
 	case f.Name == "" || utf8.RuneCountInString(f.Name) > MaxVenusFileName || !utf8.ValidString(f.Name) || strings.ContainsRune(f.Name, 0),
 		f.Size < 1, f.ModifiedAt.IsZero(),
+		f.NASAssetID != "" && (!f.Read || f.ReadFailed || !NASAssetID.MatchString(f.NASAssetID)),
 		f.Duration != nil && *f.Duration < 0,
 		f.Width != nil && *f.Width < 1, f.Height != nil && *f.Height < 1:
 		return ErrInvalid
@@ -124,6 +130,7 @@ type VenusResumeFiles struct {
 
 // VenusFile is a file of a project's list (VideoCutProjectFile).
 type VenusFile struct {
+	NASAssetID      string    `json:"nasAssetId,omitempty"`
 	ID              string    `json:"id"`
 	Name            string    `json:"name"`
 	Size            int64     `json:"size"`

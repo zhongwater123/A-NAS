@@ -109,7 +109,15 @@ var assistantSeesNoVideos = assetRule{
 	allowsSQL: func(alias string) string { return notVideo(alias + ".object_id") },
 }
 
-var assetRules = []assetRule{assistantSeesNoVideos}
+// A file reference is available only to its owner's project grants, never
+// to the album, including via viewing grants, searches or upload matching.
+var nasProjectOnly = assetRule{
+	binds:     func(p Principal) bool { return !p.Grant },
+	allows:    func(record assetRecord) bool { return !isNAS(record.objectID) },
+	allowsSQL: func(alias string) string { return alias + ".object_id NOT GLOB '" + nasPrefix + "*'" },
+}
+
+var assetRules = []assetRule{assistantSeesNoVideos, nasProjectOnly}
 
 // seesAsset reports whether every asset rule that binds p lets it see
 // record, an asset of a library it can view.

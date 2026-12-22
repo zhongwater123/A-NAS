@@ -48,9 +48,16 @@ type Grant struct {
 	ProjectID   string `json:"projectId"`
 }
 
+// MaxNASLookup bounds attachment metadata in a grant response. Normal
+// analysis polling can look up larger batches without file names or IDs.
+const MaxNASLookup = 32
+
 // GrantedAsset is one asset of a grant as the owner sees it now. Only an
 // available asset carries its object and video details.
 type GrantedAsset struct {
+	// NAS identifies the original for matching a reference to a draft file.
+	// Only sent in small batches on the private grant socket.
+	NAS      *NASSource       `json:"nas,omitempty"`
 	AssetID  string           `json:"assetId"`
 	Status   GrantAssetStatus `json:"status"`
 	ObjectID string           `json:"objectId,omitempty"`
@@ -126,6 +133,14 @@ func (s *Service) RegisterGrant(ctx context.Context, owner Principal, projectID 
 			}
 			if err != nil {
 				return err
+			}
+			if isNAS(record.objectID) {
+				if s.lookupNAS(ctx, tx, owner, record) == nil {
+					return ErrGrantAssets
+				}
+				if _, err := tx.ExecContext(ctx, "UPDATE venus_nas_sources SET unreferenced_since = NULL WHERE object_id = ?", record.objectID); err != nil {
+					return err
+				}
 			}
 		}
 		created := formatTime(now)
@@ -288,6 +303,15 @@ func (s *Service) lookupGrant(ctx context.Context, owner Principal, grantID stri
 		case record.Trash != nil:
 			entry.Status = GrantTrashed
 		default:
+			if isNAS(record.objectID) {
+				source := s.lookupNAS(ctx, s.db, owner, record)
+				if source == nil {
+					break
+				}
+				if len(ids) <= MaxNASLookup {
+					entry.NAS = source
+				}
+			}
 			entry.Status, entry.ObjectID = GrantAvailable, record.objectID
 			entry.Duration, entry.Width, entry.Height, entry.TakenAt = record.Video.Duration, record.Width, record.Height, record.TakenAt
 			videos[record.objectID] = record.Video.Duration
@@ -331,7 +355,7 @@ func (s *Service) LookupGrantedTransfer(ctx context.Context, owner Principal, gr
 	}
 	asset, ok := assets[assetID]
 	now := s.now()
-	if !ok || asset.Video == nil || asset.Trash != nil || !canView(owner, asset.library, now) || !seesAsset(owner, asset) {
+	if !ok || isNAS(asset.objectID) || asset.Video == nil || asset.Trash != nil || !canView(owner, asset.library, now) || !seesAsset(owner, asset) {
 		return nil, nil
 	}
 	transfer := &GrantedTransfer{ImportedAt: asset.ImportedAt}
@@ -376,7 +400,10 @@ func (s *Service) OpenGrant(ctx context.Context, owner Principal, grantID, asset
 	if len(looked) != 1 || looked[0].Status != GrantAvailable {
 		return nil, "", ErrNotFound
 	}
-	file, err := s.openObject(looked[0].ObjectID)
+	file, err := s.openMontageObject(ctx, looked[0].ObjectID)
+	if errors.Is(err, fs.ErrNotExist) && isNAS(looked[0].ObjectID) {
+		return nil, "", ErrNotFound
+	}
 	if errors.Is(err, fs.ErrNotExist) {
 		return nil, "", fmt.Errorf("original of %s is missing from the content store", assetID)
 	}
