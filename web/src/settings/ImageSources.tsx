@@ -9,9 +9,10 @@ import {
   type LucideIcon,
   UsersRound,
 } from "lucide-react";
-import { DragEvent, ReactNode, useEffect, useRef, useState } from "react";
+import { DragEvent, ReactNode, type RefObject, useEffect, useEffectEvent, useRef, useState } from "react";
 
 import type { FileEntry, Space } from "../api.generated";
+import { useWindowActive } from "../desktop/windowActivation";
 import { listSpaces } from "../files/api";
 import { fileVisualURL } from "../files/preview";
 import { usePickerEntries } from "../files/usePickerEntries";
@@ -25,6 +26,7 @@ import {
   type PhotoLibrary,
   previewURL,
 } from "../photos/api";
+import { appWindowShown } from "../ui/useWindowShown";
 import { Banner, messageOf } from "./parts";
 import styles from "./settings.module.css";
 
@@ -48,11 +50,13 @@ const maxLocalBytes = 64 << 20;
 // revoke frees a picture read from this computer. A rejected selection
 // replaces an opening draft; switching source only clears the error.
 export function ImageSources({
+  dialog,
   opening,
   onPick,
   onClearError,
   onReject,
 }: {
+  dialog: RefObject<HTMLDivElement | null>;
   opening: boolean;
   onPick: (url: string, revoke?: () => void) => void;
   onClearError: () => void;
@@ -86,6 +90,7 @@ export function ImageSources({
       >
         {source === "device" && (
           <DeviceSource
+            dialog={dialog}
             onPick={(file) => {
               if (!file.type.startsWith("image/")) {
                 onReject("请选择图片文件。");
@@ -113,21 +118,34 @@ export function ImageSources({
   );
 }
 
-function DeviceSource({ onPick }: { onPick: (file: File) => void }) {
+function DeviceSource({ dialog, onPick }: { dialog: RefObject<HTMLDivElement | null>; onPick: (file: File) => void }) {
+  const active = useWindowActive();
   const input = useRef<HTMLInputElement>(null);
   const [over, setOver] = useState(false);
-  // A screenshot on the clipboard can be pasted straight in.
+  // A screenshot can be pasted anywhere in this device picker, but not
+  // into another window or a different selected image source.
+  const acceptPaste = useEffectEvent((event: ClipboardEvent, element: HTMLDivElement) => {
+    if (
+      !active ||
+      event.defaultPrevented ||
+      !appWindowShown(element) ||
+      !(event.target instanceof Node) ||
+      !element.contains(event.target)
+    )
+      return;
+    const file = [...(event.clipboardData?.files ?? [])].find((item) => item.type.startsWith("image/"));
+    if (file) {
+      event.preventDefault();
+      onPick(file);
+    }
+  });
   useEffect(() => {
-    const paste = (event: ClipboardEvent) => {
-      const file = [...(event.clipboardData?.files ?? [])].find((item) => item.type.startsWith("image/"));
-      if (file) {
-        event.preventDefault();
-        onPick(file);
-      }
-    };
-    window.addEventListener("paste", paste);
-    return () => window.removeEventListener("paste", paste);
-  }, [onPick]);
+    const element = dialog.current;
+    if (!element) return;
+    const paste = (event: ClipboardEvent) => acceptPaste(event, element);
+    element.addEventListener("paste", paste);
+    return () => element.removeEventListener("paste", paste);
+  }, [dialog]);
   const drop = (event: DragEvent<HTMLDivElement>) => {
     event.preventDefault();
     setOver(false);
