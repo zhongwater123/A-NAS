@@ -370,20 +370,25 @@ const abandonedAfter = 2 * time.Minute
 // sent whole left behind, as a page reloaded midway leaves its uploads: the
 // browser cannot find them again, and each would keep its part, up to the
 // video limit, and one of its member's maxReceivingUploads for a day (#719
-// review). It takes only the same member's uploads of the same file (library,
-// name, size and modification time) that are still receiving parts and no
-// part reached for abandonedAfter (reclaimUpload decides again); one with all
-// its bytes waits to import and stays. A failure is logged: the upload sent
-// whole is fine either way.
+// review). It takes only the same member's uploads of the same file (name,
+// size and modification time) to the same place (library, directory and
+// VideoCut work) that are still receiving parts and no part reached for
+// abandonedAfter (reclaimUpload decides again); one with all its bytes waits
+// to import and stays. An upload paused that long looks the same as one left
+// behind, so sending the same file to the same place again resends the paused
+// one from the start; one paused for another directory or work keeps its
+// bytes (#1341 review). A failure is logged: the upload sent whole is fine
+// either way.
 func (s *Service) reclaimAbandoned(ctx context.Context, p Principal, row uploadRow) {
 	if row.modifiedMS <= 0 {
 		return
 	}
 	// Read whole before any is discarded: the Catalog has one connection.
 	cutoff := formatTime(s.now().Add(-abandonedAfter))
-	ids, err := s.strings(ctx, `SELECT id FROM uploads WHERE user_id = ? AND library_id = ? AND name = ?
-AND size_bytes = ? AND modified_ms = ? AND state = 'receiving' AND id <> ? AND updated_at < ?`,
-		p.UserID, row.libraryID, row.name, row.size, row.modifiedMS, row.id, cutoff)
+	ids, err := s.strings(ctx, `SELECT id FROM uploads WHERE user_id = ? AND library_id = ?
+AND COALESCE(directory_id, '') = ? AND venus_project_id = ? AND name = ? AND size_bytes = ? AND modified_ms = ?
+AND state = 'receiving' AND id <> ? AND updated_at < ?`,
+		p.UserID, row.libraryID, row.directoryID, row.venusProjectID, row.name, row.size, row.modifiedMS, row.id, cutoff)
 	if err != nil {
 		s.logUploadError(row.id, err)
 		return
