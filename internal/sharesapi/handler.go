@@ -177,23 +177,12 @@ func (h *handler) list(w http.ResponseWriter, r *http.Request) {
 		h.fail(w, r, err)
 		return
 	}
-	items, err := h.store.List(r.Context(), actor(r), direction)
+	page, err := h.store.ListPage(r.Context(), actor(r), direction, offset, limit)
 	if err != nil {
 		h.fail(w, r, err)
 		return
 	}
-	if offset > int64(len(items)) {
-		offset = int64(len(items))
-	}
-	end := int(offset) + limit
-	response := map[string]any{}
-	if end < len(items) {
-		response["nextOffset"] = end
-	} else {
-		end = len(items)
-	}
-	response["items"] = items[int(offset):end]
-	httpjson.Write(w, http.StatusOK, response)
+	httpjson.Write(w, http.StatusOK, page)
 }
 func (h *handler) listMembers(w http.ResponseWriter, r *http.Request) {
 	if h.members == nil {

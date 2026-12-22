@@ -20,9 +20,11 @@ description: 在共享开发服务器上运行 A-NAS 的完整门禁（make chec
 
 ```bash
 host=shared-dev
-rev=$(git rev-parse --short=12 HEAD)
-dir=anas-check/gate-$rev
-git archive --format=tar HEAD | ssh "$host" "rm -rf ~/$dir && mkdir -p ~/$dir/src && tar -C ~/$dir/src -xf -"
+commit=$(git rev-parse --verify HEAD) || exit 1
+rev=${commit:0:12}
+dir=anas-check/gate-$rev-$$
+git -c core.autocrlf=false -c core.eol=lf archive --format=tar "$commit" |
+  ssh "$host" "mkdir -p ~/anas-check && mkdir ~/$dir && mkdir ~/$dir/src && tar -C ~/$dir/src -xf -" || exit 1
 ssh "$host" "cat > ~/$dir/run.sh" <<'EOF'
 #!/usr/bin/env bash
 cd "$(dirname "$0")/src" || exit
@@ -35,6 +37,7 @@ EOF
 ssh "$host" "cd ~/$dir && { setsid nohup bash run.sh > /dev/null 2>&1 < /dev/null & echo \$! > pid; }"
 ```
 
+- 目录名和归档都从同一提交生成。Windows 的 Git 归档可能把 LF 改成 CRLF，导致 Go 格式检查和工作区 HTML 定位测试失败，所以归档时显式指定 LF。若目录已存在，先查运行状态，不覆盖已有副本。
 - 提交解到 `src/`，运行脚本、进程号、退出码与日志放在它外面：`ops-check` 对副本里所有 `.sh` 跑 shellcheck，放在里面的运行脚本会让门禁失败（2026-11-26）。
 - 写脚本与启动分成两次 SSH 调用：写在一起时，`cat > f && … &` 会把 `cat` 也放到后台，脚本传过去是空的。
 - 启动命令报 255（连接被重置）时，先看 `ssh "$host" "cat ~/$dir/pid"` 与进程还在不在，不要直接再启动一遍。
@@ -48,7 +51,7 @@ until ssh -o ServerAliveInterval=30 "$host" \
 
 不要用 `pgrep -f` 判断任务是否还在：远端的 `bash -c` 自己的命令行里就带着那个名字，循环永远不会结束。
 
-要中途停掉，杀整个进程组：`ssh "$host" "kill -- -\$(cat ~/$dir/pid)"`。`setsid` 让这个进程号同时是进程组号；只杀 `bash run.sh` 一个进程，make 与测试进程会成为孤儿留下来（2026-11-26 试过）。
+要中途停掉，杀整个会话：`ssh "$host" "pkill -s \$(cat ~/$dir/pid)"`。`setsid` 让这个进程号同时是会话号。不要用 `kill -- -<进程号>` 杀进程组：脚本里的 `timeout` 自成一个进程组，门禁会留下来继续占着槽位（2026-12-16 实测）；只杀 `bash run.sh` 一个进程，make 与测试进程也会成为孤儿（2026-11-26 试过）。
 
 **3. 取结果并清理：**
 
@@ -67,7 +70,7 @@ ssh "$host" "rm -rf ~/$dir; ps -u \"\$USER\" -o pid,ppid,etime,args | grep -v -e
 - **只跑其中几项**：把 `check-steps` 换成对应目标，例如 `anas-gate -k docs-check ops-check vet test`。纯文档变更只要 `docs-check`。
 - **race 测试**：`anas-gate race-test`，和门禁一样占一个槽位。
 - **系统测试**：`anas-gate system-test` 独占全部槽位，排队期间别人的门禁也排在它后面。先看 `cat /opt/anas/lock/anas-gate.holder` 有没有长时间的占用，再用 `anas-images` 看共享镜像 `anas-systemd:trixie` 是否跟得上当前检出（[system-test](../system-test/SKILL.md) 的前提）。共享镜像不要改、不要删。
-- **长时间的评估、覆盖率或变异测试**：同样脱离会话运行，命令前加 `anas-batch`，并限制并行数。临时虚拟环境要自己装 NumPy 与 Pillow，见[共享开发服务器 · Python 环境](../../../docs/development/environments/shared-dev-server.md#python-环境)。
+- **长时间的评估、覆盖率或变异测试**：同样脱离会话运行，命令前加 `nice -n 15`（经 SSH 时 `anas-batch` 没有权限），并限制并行数。临时虚拟环境要自己装 NumPy 与 Pillow，见[共享开发服务器 · Python 环境](../../../docs/development/environments/shared-dev-server.md#python-环境)。
 
 ## 结果
 

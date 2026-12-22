@@ -3,22 +3,32 @@
 export type TimeValue = string | number | Date;
 const minute = 60_000;
 const day = 86_400_000;
-const dateFormats = new Map<string, Intl.DateTimeFormat>();
 const relativeFormats = {
   always: new Intl.RelativeTimeFormat("zh-CN", { numeric: "always" }),
   auto: new Intl.RelativeTimeFormat("zh-CN", { numeric: "auto" }),
 };
 
+// A caller with a batch of dates can reuse the layouts within its own scope.
+// A new scope picks up the local time zone without affecting other callers.
+export function createDateFormatter() {
+  let formats: Map<string, Intl.DateTimeFormat> | undefined;
+  return (date: Date, options: Intl.DateTimeFormatOptions): string => {
+    if (!Number.isFinite(date.getTime())) return "—";
+    const dateFormats = (formats ??= new Map<string, Intl.DateTimeFormat>());
+    const key = JSON.stringify(options);
+    let formatter = dateFormats.get(key);
+    if (!formatter) {
+      formatter = new Intl.DateTimeFormat("zh-CN", options);
+      dateFormats.set(key, formatter);
+    }
+    return formatter.format(date);
+  };
+}
+
+const formatSharedDate = createDateFormatter();
+
 export function formatDate(value: TimeValue, options: Intl.DateTimeFormatOptions = {}): string {
-  const date = new Date(value);
-  if (!Number.isFinite(date.getTime())) return "—";
-  const key = JSON.stringify(options);
-  let formatter = dateFormats.get(key);
-  if (!formatter) {
-    formatter = new Intl.DateTimeFormat("zh-CN", options);
-    dateFormats.set(key, formatter);
-  }
-  return formatter.format(date);
+  return formatSharedDate(new Date(value), options);
 }
 
 export function formatClock(value: TimeValue, seconds = false): string {
@@ -82,6 +92,16 @@ export function untilNextDay(now: TimeValue = Date.now(), after = minute): numbe
   const date = new Date(now);
   const midnight = new Date(date.getFullYear(), date.getMonth(), date.getDate() + 1);
   return midnight.getTime() - date.getTime() + after;
+}
+
+// aboutDuration says how long is left: “约 10 分钟”, “约 1 小时 30 分钟”. It
+// rounds up to whole minutes before splitting them, so that a minute short of
+// two hours does not read “1 小时 60 分钟”.
+export function aboutDuration(seconds: number): string {
+  const minutes = Math.max(1, Math.ceil(seconds / 60));
+  if (minutes < 60) return `约 ${minutes} 分钟`;
+  const rest = minutes % 60;
+  return `约 ${Math.floor(minutes / 60)} 小时${rest ? ` ${rest} 分钟` : ""}`;
 }
 
 export function calendarDate(value: TimeValue, now: TimeValue = Date.now(), weekday?: "short" | "long"): string {

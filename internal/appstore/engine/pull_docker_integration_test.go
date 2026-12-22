@@ -142,7 +142,7 @@ services:
 	root := t.TempDir()
 	policy := appstore.Policy{AppDataRoot: filepath.Join(root, "apps"), DataRoot: filepath.Join(root, "shared"), TZ: "UTC"}
 	identity := appstore.Identity{Username: "app-" + id, UID: 30005, GID: 30005}
-	store := New([]appstore.Entry{entry}, policy, filepath.Join(root, "state"), cleanupIntegrationDocker{DockerInspector{Client: engineClient}}, CLIRunner{})
+	store := New([]appstore.Entry{entry}, policy, filepath.Join(root, "state"), CleanupIntegrationDocker{DockerInspector{Client: engineClient}}, CLIRunner{})
 	plan, err := store.Plan(ctx, id, identity)
 	if err != nil {
 		t.Fatal(err)

@@ -2,7 +2,7 @@ import { ChevronDown, ListChecks, Plus } from "lucide-react";
 import { motion } from "motion/react";
 import { useMemo, useState } from "react";
 
-import { Modal } from "../ui/modal";
+import { Modal, ModalClose } from "../ui/modal";
 import {
   type FamilyBaby,
   type FamilyScheduledDose,
@@ -251,14 +251,15 @@ function PlanDialog({
       title="自费疫苗计划"
       container={container}
       busy={busy}
+      dirty={chosen.size !== plan.length || plan.some((code) => !chosen.has(code))}
       wide
       onClose={onClose}
       footer={
         <>
           <span className={styles.fcGrow} />
-          <button type="button" className={styles.fcSecondary} onClick={onClose} disabled={busy}>
+          <ModalClose className={styles.fcSecondary} disabled={busy}>
             取消
-          </button>
+          </ModalClose>
           <button
             type="button"
             className={styles.fcPrimary}
