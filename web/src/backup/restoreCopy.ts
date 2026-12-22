@@ -2,7 +2,7 @@ import { client } from "../api/client";
 import type { FileEntry } from "../api.generated";
 import { validateFileEntry } from "../file-entry.validators.generated";
 import { announceRestored } from "../files/changes";
-import { gateRefusals, receipt, reported } from "./api";
+import { receipt, refused } from "./api";
 
 export class RestoreUnconfirmed extends Error {}
 
@@ -49,7 +49,7 @@ export async function restoreCopy(
         data.kind === target.kind,
     );
   } catch (caught) {
-    if (reported(caught, gateRefusals) || reported(caught, reportedErrors)) throw caught;
+    if (refused(caught, reportedErrors)) throw caught;
     throw new RestoreUnconfirmed();
   }
   announceRestored(restored.spaceId);

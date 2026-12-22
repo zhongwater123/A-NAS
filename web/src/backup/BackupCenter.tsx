@@ -14,22 +14,23 @@ import {
 } from "react";
 
 import { watchSession } from "../api/client";
+import { readInTime } from "../api/readInTime";
 import type { FileEntry, Space } from "../api.generated";
 import { BackupCenterIcon } from "../desktop/AppIconArtwork";
 import { listSpaces } from "../files/api";
 import type { FileLocationIntent } from "../files/model";
 import { spaceLabel } from "../lib/spaces";
+import { useLocalQueryClient } from "../ui/useLocalQueryClient";
 import { appWindowShown, useWindowShown } from "../ui/useWindowShown";
 import { Dialog, Notice, Spinner, type Toast, useToasts } from "../ui/workspace";
 import workspaceStyles from "../ui/workspace.module.css";
 import {
   createSnapshot,
-  gateRefusals,
   getSchedule,
   isVolumeOffline,
   listSnapshots,
   messageOf,
-  reported,
+  refused,
   type Snapshot,
   type SnapshotSchedule,
   statedReason,
@@ -79,8 +80,9 @@ const scheduleKey = (user: string, space: string) => [...spaceKey(user, space), 
 const pairKey = (user: string, space: string) => [...spaceKey(user, space), "pair"] as const;
 const pollKey = (user: string, space: string) => [...spaceKey(user, space), "poll"] as const;
 type DetailState = SpaceData & { round: number };
-// The rounds of a later read or save of one half, which an older pair keeps.
-type PairState = DetailState & { settled: boolean; snapshotsReadAt?: number; scheduleSavedAt?: number };
+// Round 0 has only one half so far. The other two are the rounds of a later
+// read or save of one half, which an older pair keeps.
+type PairState = DetailState & { snapshotsReadAt?: number; scheduleSavedAt?: number };
 
 function snapshotRead(snapshots: Snapshot[]): SpaceData {
   return { snapshots, error: undefined, offline: false, snapshotsTimedOut: false };
@@ -162,34 +164,6 @@ const refreshEvery = 60_000;
 const spaceReadLimit = 30_000;
 const narrowWidth = 720;
 
-// A stalled GET must release its poll, even if its transport is already
-// decoding a reply and does not settle on abort. Each leg has its own signal;
-// hiding the window cancels the pair, but one deadline never cancels its sibling.
-async function readSpaceInTime<T>(parent: AbortSignal, request: (signal: AbortSignal) => Promise<T>): Promise<T> {
-  parent.throwIfAborted();
-  const child = new AbortController();
-  let rejectRead: (reason: unknown) => void = () => undefined;
-  const interrupted = new Promise<never>((_, reject) => {
-    rejectRead = reject;
-  });
-  const interrupt = (reason: unknown) => {
-    rejectRead(reason);
-    child.abort(reason);
-  };
-  const cancel = () => interrupt(parent.reason);
-  parent.addEventListener("abort", cancel, { once: true });
-  const timer = window.setTimeout(
-    () => interrupt(new DOMException("Backup read took too long", "TimeoutError")),
-    spaceReadLimit,
-  );
-  try {
-    return await Promise.race([interrupted, request(child.signal)]);
-  } finally {
-    window.clearTimeout(timer);
-    parent.removeEventListener("abort", cancel);
-  }
-}
-
 function readTimedOut(error: unknown) {
   return error instanceof DOMException && error.name === "TimeoutError";
 }
@@ -260,9 +234,7 @@ export function BackupCenter({
   const [drawer, setDrawer] = useState(false);
   const root = useRef<HTMLDivElement>(null);
   const shown = useWindowShown(root);
-  // Every read here goes to the NAS, which can answer over the LAN while the
-  // browser reports offline; nested fetchQuery reads need this as much as the poll.
-  const [client] = useState(() => new QueryClient({ defaultOptions: { queries: { networkMode: "always" } } }));
+  const client = useLocalQueryClient();
   const readRound = useRef(0);
   const restoreKey = useRef(0);
   const { toast, element: toasts } = useToasts();
@@ -295,35 +267,33 @@ export function BackupCenter({
     return () => controller.abort();
   }, [spaceAttempt]);
 
+  const visible = useCallback(() => !!root.current && appWindowShown(root.current), []);
+  const patchPair = useCallback(
+    (id: string, patch: Partial<PairState>) => {
+      client.setQueryData<PairState>(pairKey(userId, id), (known) => ({ round: 0, ...known, ...patch }));
+    },
+    [client, userId],
+  );
+
   // A receipt check reads only the strict snapshot list of one space, without
   // waiting for the schedule. The Overview takes the new list into the pair it
   // already has; alone, the list does not complete a first pair.
   const readManagedSnapshot = useCallback(
     async (id: string) => {
-      const element = root.current;
-      const hidden = () => !element || !appWindowShown(element);
-      if (!shown || !element || hidden()) return;
+      if (!shown || !visible()) return;
       const signedIn = watchSession();
       const round = ++readRound.current;
       const key = snapshotsKey(userId, id);
-      const owns = () => signedIn() && !hidden() && (client.getQueryData<DetailState>(key)?.round ?? 0) <= round;
+      const owns = () => signedIn() && visible() && (client.getQueryData<DetailState>(key)?.round ?? 0) <= round;
       try {
         const snapshots = await client.fetchQuery({
           queryKey: [...key, round],
-          queryFn: ({ signal }) => readSpaceInTime(signal, (child) => listSnapshots(id, child, true)),
-          retry: false,
-          gcTime: 0,
+          queryFn: ({ signal }) => readInTime((child) => listSnapshots(id, child, true), signal, spaceReadLimit),
         });
         if (!owns()) return;
         const patch = snapshotRead(snapshots);
         client.setQueryData<DetailState>(key, (known) => ({ ...known, ...patch, round }));
-        client.setQueryData<PairState>(pairKey(userId, id), (known) => ({
-          round: 0,
-          settled: false,
-          ...known,
-          ...patch,
-          snapshotsReadAt: round,
-        }));
+        patchPair(id, { ...patch, snapshotsReadAt: round });
         return snapshots;
       } catch (error) {
         if (owns()) {
@@ -331,7 +301,7 @@ export function BackupCenter({
         }
       }
     },
-    [client, shown, userId],
+    [client, patchPair, shown, userId, visible],
   );
   const snapshotManagement = useSnapshotManagement(userId, readManagedSnapshot, toast);
   const settleSnapshots = snapshotManagement.settle;
@@ -339,10 +309,7 @@ export function BackupCenter({
   const loadPair = useCallback(
     async (id: string, round: number, signal: AbortSignal): Promise<SpaceData> => {
       const signedIn = watchSession();
-      const owns = () => {
-        const element = root.current;
-        return !!element && !signal.aborted && signedIn() && appWindowShown(element);
-      };
+      const owns = () => !signal.aborted && signedIn() && visible();
       if (!owns()) return {};
       const snapshotReadKey = snapshotsKey(userId, id);
       const scheduleReadKey = scheduleKey(userId, id);
@@ -369,9 +336,7 @@ export function BackupCenter({
           client
             .fetchQuery({
               queryKey: snapshotsAttempt,
-              queryFn: ({ signal: detail }) => readSpaceInTime(detail, (child) => listSnapshots(id, child)),
-              retry: false,
-              gcTime: 0,
+              queryFn: ({ signal: detail }) => readInTime((child) => listSnapshots(id, child), detail, spaceReadLimit),
             })
             .then(
               (items) => {
@@ -383,9 +348,7 @@ export function BackupCenter({
           client
             .fetchQuery({
               queryKey: scheduleAttempt,
-              queryFn: ({ signal: detail }) => readSpaceInTime(detail, (child) => getSchedule(id, child)),
-              retry: false,
-              gcTime: 0,
+              queryFn: ({ signal: detail }) => readInTime((child) => getSchedule(id, child), detail, spaceReadLimit),
             })
             .then(
               (plan) => publish(scheduleReadKey, scheduleRead(plan)),
@@ -400,7 +363,6 @@ export function BackupCenter({
             ...((known?.snapshotsReadAt ?? 0) > round ? {} : snapshots),
             ...((known?.scheduleSavedAt ?? 0) > round ? {} : schedule),
             round,
-            settled: true,
           };
         });
         return paired ?? {};
@@ -408,13 +370,8 @@ export function BackupCenter({
         signal.removeEventListener("abort", cancel);
       }
     },
-    [client, settleSnapshots, userId],
+    [client, settleSnapshots, userId, visible],
   );
-
-  useEffect(() => {
-    client.mount();
-    return () => client.unmount();
-  }, [client]);
 
   useQueries(
     {
@@ -424,7 +381,8 @@ export function BackupCenter({
         enabled: shown,
         staleTime: refreshEvery,
         refetchInterval: refreshEvery,
-        retry: false,
+        // It only drives the reads; the queries below render what they store.
+        notifyOnChangeProps: [],
       })),
     },
     client,
@@ -473,7 +431,7 @@ export function BackupCenter({
   const data = Object.fromEntries(
     (spaces ?? []).flatMap((space, index) => {
       const pair = pairs[index].data;
-      return pair?.settled ? [[space.id, pair]] : [];
+      return pair?.round ? [[space.id, pair]] : [];
     }),
   );
   const detailData = Object.fromEntries(
@@ -482,8 +440,7 @@ export function BackupCenter({
 
   const refresh = useCallback(
     async (id?: string) => {
-      const element = root.current;
-      if (!shown || !element || !appWindowShown(element)) return;
+      if (!shown || !visible()) return;
       const targets = id ? [id] : (spaces ?? []).map((space) => space.id);
       await Promise.allSettled(
         targets.map((target) => {
@@ -491,13 +448,11 @@ export function BackupCenter({
           return client.fetchQuery({
             queryKey: [...spaceKey(userId, target), "refresh", round],
             queryFn: ({ signal }) => loadPair(target, round, signal),
-            retry: false,
-            gcTime: 0,
           });
         }),
       );
     },
-    [client, loadPair, shown, spaces, userId],
+    [client, loadPair, shown, spaces, userId, visible],
   );
 
   const navigate = useCallback((next: Page, options?: { spaceId?: string; focus?: string }) => {
@@ -519,15 +474,9 @@ export function BackupCenter({
     (schedule: SnapshotSchedule, round: number) => {
       const patch = scheduleRead(schedule);
       client.setQueryData<DetailState>(scheduleKey(userId, schedule.spaceId), { ...patch, round });
-      client.setQueryData<PairState>(pairKey(userId, schedule.spaceId), (known) => ({
-        round: 0,
-        settled: false,
-        ...known,
-        ...patch,
-        scheduleSavedAt: round,
-      }));
+      patchPair(schedule.spaceId, { ...patch, scheduleSavedAt: round });
     },
-    [client, userId],
+    [client, patchPair, userId],
   );
   const setSchedule = useCallback(
     (schedule: SnapshotSchedule) => publishSchedule(schedule, ++readRound.current),
@@ -538,24 +487,20 @@ export function BackupCenter({
   // has: a later read or a confirmed save makes it stale.
   const checkSchedule = useCallback(
     async (id: string) => {
-      const element = root.current;
-      const hidden = () => !element || !appWindowShown(element);
-      if (!shown || !element || hidden()) return false;
+      if (!shown || !visible()) return false;
       const signedIn = watchSession();
       const round = ++readRound.current;
       const schedule = await client.fetchQuery({
         queryKey: [...scheduleKey(userId, id), round],
-        queryFn: ({ signal }) => readSpaceInTime(signal, (child) => getSchedule(id, child)),
-        retry: false,
-        gcTime: 0,
+        queryFn: ({ signal }) => readInTime((child) => getSchedule(id, child), signal, spaceReadLimit),
       });
-      if (!signedIn() || hidden()) return false;
+      if (!signedIn() || !visible()) return false;
       const known = client.getQueryData<DetailState>(scheduleKey(userId, id));
       if (known && known.round > round) return false;
       publishSchedule(schedule, round);
       return true;
     },
-    [client, publishSchedule, shown, userId],
+    [client, publishSchedule, shown, userId, visible],
   );
   const restore = useCallback((request: RestoreRequest) => {
     setRestores((current) => [...current, { key: ++restoreKey.current, request, background: false }]);
@@ -851,8 +796,7 @@ function SidebarStatus({ spaces, data }: { spaces: Space[]; data: Record<string,
 // Only the existing create endpoint's explicit refusals are safe to correct
 // directly; an unrecognizable error is not proof the snapshot was not taken.
 const snapshotCreateRefusals = {
-  ...gateRefusals,
-  403: [...gateRefusals[403], "forbidden"],
+  403: ["forbidden"],
   404: ["not_found"],
   409: ["name_conflict"],
   422: ["validation_failed"],
@@ -948,7 +892,7 @@ function CreateSnapshotDialog({
       }
     } catch (caught) {
       if (!operation.isCurrent()) return;
-      if (reported(caught, snapshotCreateRefusals)) {
+      if (refused(caught, snapshotCreateRefusals)) {
         setError(messageOf(caught).replace("目标位置已有同名项目", "这个空间已有同名快照"));
       } else {
         setCreatingAnother(false);
@@ -966,7 +910,7 @@ function CreateSnapshotDialog({
     if (!operation) return;
     setListed(undefined);
     try {
-      const items = await readSpaceInTime(operation.signal, (child) => listSnapshots(space.id, child, true));
+      const items = await readInTime((child) => listSnapshots(space.id, child, true), operation.signal, spaceReadLimit);
       if (!operation.isCurrent()) return;
       setListed(items.some((item) => item.name === checkingName));
     } catch {

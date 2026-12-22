@@ -141,6 +141,8 @@ export function FilePanel({
     refreshVolume,
     listingFresh,
   } = useFileListing(receiptTarget);
+  // Nothing is written into a receipt target before its listing is read.
+  const unverified = receiptTarget && !listingFresh;
   const [query, setQuery] = useState("");
   const [view, setView] = useState<FileView>("list");
   const [viewMenuOpen, setViewMenuOpen] = useState(false);
@@ -318,7 +320,7 @@ export function FilePanel({
     spaceID,
     parentID,
     viewing: Boolean(viewing),
-    loading: loading || (receiptTarget && !listingFresh),
+    loading: loading || unverified,
     busy: Boolean(activity),
   });
   // At a stopped destination, only the explicit continuation may send writes.
@@ -326,7 +328,7 @@ export function FilePanel({
   const canRemove = can.mutate && (!removalHere || listingFresh);
   // A refresh can invalidate a confirmation before the person submits it.
   if (pendingDelete && !activity && !canRemove) setPendingDelete(undefined);
-  const canCreate = Boolean(spaceID) && !viewing && !activity && (!receiptTarget || listingFresh);
+  const canCreate = Boolean(spaceID) && !viewing && !activity && !unverified;
   const canReorder = order.sortBy === "manual" && !normalizedQuery && !loading && !activity;
   const reorderPeers =
     canReorder && selectedItem
@@ -520,7 +522,7 @@ export function FilePanel({
   // Uploads run in the transfer center, so the folder stays usable and a
   // failed file does not stop the others.
   const upload = (picked: PickedFile[]) => {
-    if (!picked.length || !selectedSpace || viewing || (receiptTarget && !listingFresh)) return;
+    if (!picked.length || !selectedSpace || viewing || unverified) return;
     transferStore.enqueue(picked, {
       spaceId: selectedSpace.id,
       spaceKind: selectedSpace.kind,
@@ -823,15 +825,7 @@ export function FilePanel({
           <div className={`${styles.statusBanner} ${styles.error} ${styles.readError}`}>
             <CircleAlert />
             <span role="alert">{readError}</span>
-            <button
-              onClick={
-                rediscoverReceipt || (spaceError && spaceID)
-                  ? () => void loadSpaces()
-                  : receiptTarget
-                    ? reload
-                    : refreshAll
-              }
-            >
+            <button onClick={spaceError && spaceID ? () => void loadSpaces() : refreshAll}>
               {rediscoverReceipt || spaceError ? "重试读取空间" : "重试读取目录"}
             </button>
           </div>
@@ -947,7 +941,7 @@ export function FilePanel({
           onKeyDown={keyDown}
           shellRef={listRef}
         />
-        {!viewing && spaceID && (!receiptTarget || listingFresh) && (
+        {!viewing && spaceID && !unverified && (
           <FileUploadControl menuOpen={uploadMenuOpen} onMenuOpen={setUploadMenuOpen} onUpload={upload} />
         )}
         {dragging && (

@@ -8,7 +8,7 @@ import { foldersOnly, usePickerEntries } from "../files/usePickerEntries";
 import { spaceLabel } from "../lib/spaces";
 import { Dialog, EntryIcon, Spinner } from "../ui/workspace";
 import workspaceStyles from "../ui/workspace.module.css";
-import { gateRefusals, messageOf, reported } from "./api";
+import { messageOf, refused } from "./api";
 import styles from "./backup.module.css";
 import { formatDateTime, restoredName } from "./format";
 import { RestoreUnconfirmed, restoreCopy } from "./restoreCopy";
@@ -184,7 +184,6 @@ export function RestoreDialog({
     if (!finalName) return;
     phase.current = "sending";
     setBusy(true);
-    setPicking(false);
     setError("");
     setConflict(false);
     const attempted = { name: finalName, location, folders: target };
@@ -200,7 +199,7 @@ export function RestoreDialog({
       // A recursive restore can report errors from a child after creating
       // the new folder. Only a denied write gate or an invalid new name
       // (which the child keeps instead of choosing) is known to be refused.
-      const partial = entry.kind === "directory" && !reported(caught, gateRefusals) && code !== "name_not_portable";
+      const partial = entry.kind === "directory" && !refused(caught) && code !== "name_not_portable";
       if (caught instanceof RestoreUnconfirmed || partial) {
         phase.current = "settled";
         const review =
@@ -537,9 +536,7 @@ function FolderPicker({ space, start, onPick }: { space: Space; start: Crumb[]; 
           type="button"
           className={`${workspaceStyles.bkPrimary} ${styles.small} ${workspaceStyles.small}`}
           disabled={!ready}
-          onClick={() => {
-            if (ready) onPick(trail);
-          }}
+          onClick={() => onPick(trail)}
         >
           恢复到这里
         </button>

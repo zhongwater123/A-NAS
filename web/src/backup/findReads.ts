@@ -55,8 +55,6 @@ export function useFindReads<T extends { path: string }>(
             queryKey: ["backup", "find", userId, reader, id, revision(id)],
             enabled: started,
             staleTime: Infinity,
-            gcTime: 0,
-            retry: false,
             refetchOnWindowFocus: false,
             refetchOnReconnect: false,
             queryFn: async ({ signal }: { signal: AbortSignal }): Promise<Receipt<T>> => {

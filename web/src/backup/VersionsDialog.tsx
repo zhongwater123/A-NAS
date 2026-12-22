@@ -9,10 +9,9 @@ import { Dialog, EmptyState, EntryIcon, Notice, Spinner } from "../ui/workspace"
 import workspaceStyles from "../ui/workspace.module.css";
 import {
   canRetryBackupRead,
-  gateRefusals,
   listVersions,
   messageOf,
-  reported,
+  refused,
   restoreEntry,
   type SnapshotMatch,
   type SnapshotVersion,
@@ -117,7 +116,7 @@ function FileVersions({ file, space, folders, onClose }: VersionsDialogProps) {
     return () => controller.abort();
   }, []);
   const refreshOriginal = async () => {
-    if (action.current || !unconfirmed || replacing || busy || checking) return;
+    if (action.current || !unconfirmed) return;
     const signal = lifetime.current?.signal;
     action.current = "check";
     setChecking(true);
@@ -151,8 +150,7 @@ function FileVersions({ file, space, folders, onClose }: VersionsDialogProps) {
 
   const canChoose = Boolean(!busy && !checking && !replacing && match && current?.spaceId === space.id);
   const chooseReplacement = (version: SnapshotVersion) => {
-    if (action.current || !canChoose || !current || !match || version.current || !match.versions.includes(version))
-      return;
+    if (action.current || !canChoose || !current || !match) return;
     action.current = "confirm";
     setReplaceError("");
     setReplacing({ version, entry: current, path: match.path });
@@ -163,20 +161,9 @@ function FileVersions({ file, space, folders, onClose }: VersionsDialogProps) {
     action.current = undefined;
     setReplacing(undefined);
   };
-  const canConfirm = Boolean(
-    !busy &&
-      !checking &&
-      replacing &&
-      current &&
-      match &&
-      current.spaceId === space.id &&
-      sameFileLocation(current, replacing.entry) &&
-      match.path === replacing.path &&
-      match.versions.includes(replacing.version),
-  );
 
   const replace = async () => {
-    if (action.current !== "confirm" || !canConfirm || !replacing) return;
+    if (action.current !== "confirm" || !replacing) return;
     const { version, entry: target, path } = replacing;
     action.current = "replace";
     setBusy(true);
@@ -228,7 +215,7 @@ function FileVersions({ file, space, folders, onClose }: VersionsDialogProps) {
         setError(`无法刷新原文件的历史版本：${messageOf(caught)}`);
       }
     } catch (caught) {
-      if (reported(caught, gateRefusals)) {
+      if (refused(caught)) {
         keepConfirmation = true;
         setReplaceError(messageOf(caught));
       } else {
@@ -406,7 +393,7 @@ function FileVersions({ file, space, folders, onClose }: VersionsDialogProps) {
               <button
                 type="button"
                 className={workspaceStyles.bkPrimary}
-                disabled={!canConfirm}
+                disabled={busy}
                 onClick={() => void replace()}
               >
                 {busy ? (

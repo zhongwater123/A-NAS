@@ -250,16 +250,8 @@ function ScheduleCard({ space, schedule }: { space: Space; schedule: SnapshotSch
   const [hour, minute] = draft.time.split(":");
   const minutes = fiveMinutes.includes(minute) ? fiveMinutes : [...fiveMinutes, minute].sort();
 
-  const save = async (overwrite: boolean) => {
-    if (
-      readOnly ||
-      !dirty ||
-      unconfirmed !== undefined ||
-      writing.current ||
-      overwrite !== conflict ||
-      (overwrite && !reviewing)
-    )
-      return;
+  const save = async () => {
+    if (writing.current) return;
     writing.current = true;
     setSaving(true);
     const sameSession = watchSession();
@@ -284,7 +276,7 @@ function ScheduleCard({ space, schedule }: { space: Space; schedule: SnapshotSch
   };
 
   const reread = async () => {
-    if (unconfirmed === undefined || writing.current) return;
+    if (writing.current) return;
     writing.current = true;
     setSaving(true);
     const sameSession = watchSession();
@@ -576,7 +568,7 @@ function ScheduleCard({ space, schedule }: { space: Space; schedule: SnapshotSch
               type="button"
               className={`${workspaceStyles.bkPrimary} ${styles.small} ${workspaceStyles.small}`}
               disabled={saving || unconfirmed !== undefined}
-              onClick={() => void save(conflict)}
+              onClick={() => void save()}
             >
               {saving ? (
                 <>

@@ -315,9 +315,7 @@ function SnapshotBrowser({ snapshot, manage, onBack }: { snapshot: Snapshot; man
     {
       queryKey: folder,
       queryFn: async ({ signal }) => ({ entries: await listSnapshotEntries(snapshotId, parentId, signal), restored }),
-      gcTime: 0,
       staleTime: Infinity,
-      retry: false,
       refetchOnWindowFocus: false,
       refetchOnReconnect: false,
     },

@@ -50,19 +50,21 @@ export function receipt<Data>(
   );
 }
 
-// reported says whether an error is one of the given status and code pairs:
-// a refusal the service is known to answer before it writes anything.
-export const reported = (error: unknown, table: Readonly<Record<number, readonly string[]>>) =>
-  error instanceof APIError && Boolean(table[error.status]?.includes(error.code));
+// The status and code pairs of refusals known to come before anything is written.
+type Refusals = Readonly<Record<number, readonly string[]>>;
 
-// Every write can be refused with these before its handler runs, so nothing
-// was written.
-export const gateRefusals = {
+// Every write can be refused with these before its handler runs.
+const gateRefusals: Refusals = {
   400: ["invalid_request"],
   401: ["authentication_required"],
   403: ["csrf_failed", "password_change_required", "not_allowed_for_vnas"],
   413: ["request_too_large"],
 };
+
+// refused says that the service turned a write down before writing anything;
+// own lists the refusals of that write's handler.
+export const refused = (error: unknown, own: Refusals = {}) =>
+  error instanceof APIError && [gateRefusals, own].some((table) => Boolean(table[error.status]?.includes(error.code)));
 
 // A receipt check reads the list strictly: every row must be a complete
 // snapshot with an ID. The poll only needs the rows to belong to the space.
@@ -162,7 +164,7 @@ export const scheduleSaveUnconfirmed = (error: unknown) => {
   const { status } = normalizeAPIError(error);
   // Past the gate, the update validates the request before writing (422). Its final read
   // can answer 403 after the write if access was withdrawn.
-  return status !== 422 && !reported(error, gateRefusals);
+  return status !== 422 && !refused(error);
 };
 export const searchSnapshots = (spaceId: string, query: string, signal?: AbortSignal) =>
   call(
