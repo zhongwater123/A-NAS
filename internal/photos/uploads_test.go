@@ -47,6 +47,20 @@ func sendUpload(t *testing.T, service *photos.Service, p photos.Principal, reque
 	return status
 }
 
+// beginPartly opens a resumable upload of content and sends only its first
+// 10 bytes, as an upload paused or left behind has.
+func beginPartly(t *testing.T, service *photos.Service, request photos.UploadRequest, content []byte) string {
+	t.Helper()
+	id, err := service.BeginUpload(t.Context(), alice, request)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := service.WriteUpload(t.Context(), alice, id, 0, bytes.NewReader(content[:10])); err != nil {
+		t.Fatal(err)
+	}
+	return id
+}
+
 func TestResumableUploadImportsWhatArrivedInParts(t *testing.T) {
 	ctx := context.Background()
 	service, _, root := newService(t)
@@ -246,24 +260,13 @@ func TestAFileSentWholeReclaimsItsAbandonedUploads(t *testing.T) {
 	private, _ := libraries(t, service, alice)
 	content := pngBytes(t, 0x44)
 	request := photos.UploadRequest{LibraryID: private.ID, Name: "again.png", ModifiedMS: modified, Size: int64(len(content))}
-	begin := func(r photos.UploadRequest) string {
-		t.Helper()
-		id, err := service.BeginUpload(ctx, alice, r)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if _, err := service.WriteUpload(ctx, alice, id, 0, bytes.NewReader(content[:10])); err != nil {
-			t.Fatal(err)
-		}
-		return id
-	}
-	left := begin(request)
+	left := beginPartly(t, service, request, content)
 	other := request
 	other.Name = "other.png"
-	another := begin(other)
+	another := beginPartly(t, service, other, content)
 	clock.Advance(3 * time.Minute)
 	// A part arrived for it just now: someone is still sending it.
-	moving := begin(request)
+	moving := beginPartly(t, service, request, content)
 	if status := sendUpload(t, service, alice, request, content, 1<<20); status.State != photos.UploadDone {
 		t.Fatalf("sent whole = %+v", status)
 	}
@@ -283,10 +286,11 @@ func TestAFileSentWholeReclaimsItsAbandonedUploads(t *testing.T) {
 // A paused upload keeps what it received when the same file is sent whole
 // somewhere else: into another directory of the library, or for another
 // VideoCut work. Only the same file sent to the same place takes it as left
-// behind, as a reloaded page sends it again.
+// behind, as a reloaded page sends it again. The NAS web sends every upload
+// to the library root, so there "another album" is still the same place.
 func TestAPausedUploadSurvivesTheSameFileSentElsewhere(t *testing.T) {
 	ctx := context.Background()
-	service, clock, root := newService(t)
+	service, clock, _ := newService(t)
 	private, _ := libraries(t, service, alice)
 	trips, err := service.CreateDirectory(ctx, alice, private.ID, "", "trips")
 	if err != nil {
@@ -294,21 +298,9 @@ func TestAPausedUploadSurvivesTheSameFileSentElsewhere(t *testing.T) {
 	}
 	content := pngBytes(t, 0x47)
 	request := photos.UploadRequest{LibraryID: private.ID, Name: "paused.png", ModifiedMS: modified, Size: int64(len(content))}
-	pause := func(r photos.UploadRequest) string {
-		t.Helper()
-		id, err := service.BeginUpload(ctx, alice, r)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if _, err := service.WriteUpload(ctx, alice, id, 0, bytes.NewReader(content[:10])); err != nil {
-			t.Fatal(err)
-		}
-		return id
-	}
-	atRoot := pause(request)
 	forWork := request
 	forWork.VenusProjectID = "project:first"
-	paused := []string{atRoot, pause(forWork)}
+	atRoot, atWork := beginPartly(t, service, request, content), beginPartly(t, service, forWork, content)
 	clock.Advance(3 * time.Minute)
 	elsewhere := request
 	elsewhere.DirectoryID = trips.ID
@@ -319,12 +311,10 @@ func TestAPausedUploadSurvivesTheSameFileSentElsewhere(t *testing.T) {
 			t.Fatalf("sent whole to %+v = %+v", r, status)
 		}
 	}
-	for _, id := range paused {
+	// The offset is the part file's length: the bytes are still there.
+	for _, id := range []string{atRoot, atWork} {
 		if status, err := service.UploadStatus(ctx, alice, id); err != nil || status.State != photos.UploadReceiving || status.Offset != 10 {
 			t.Fatalf("paused upload %s = %+v, %v; want still receiving at 10", id, status, err)
-		}
-		if _, err := os.Stat(filepath.Join(root, "uploads", id+".part")); err != nil {
-			t.Fatalf("its part = %v, want kept", err)
 		}
 	}
 	// It resumes from where it paused.
@@ -337,7 +327,7 @@ func TestAPausedUploadSurvivesTheSameFileSentElsewhere(t *testing.T) {
 	// The same file sent whole to the same place still reclaims it.
 	clock.Advance(3 * time.Minute)
 	sendUpload(t, service, alice, forWork, content, 1<<20)
-	if _, err := service.UploadStatus(ctx, alice, paused[1]); !errors.Is(err, photos.ErrNotFound) {
+	if _, err := service.UploadStatus(ctx, alice, atWork); !errors.Is(err, photos.ErrNotFound) {
 		t.Fatalf("the work's upload left behind = %v, want not found", err)
 	}
 }

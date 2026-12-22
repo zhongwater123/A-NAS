@@ -362,8 +362,9 @@ func (s *Service) FinishUpload(ctx context.Context, p Principal, id string) erro
 }
 
 // abandonedAfter is how long no part arrived for an upload before another
-// upload of the same file takes it as left behind: tus closes a connection
-// silent for a minute, so by then no request is sending it.
+// upload of the same file to the same place takes it as left behind: tus
+// closes a connection silent for a minute, so by then no request is sending
+// it.
 const abandonedAfter = 2 * time.Minute
 
 // reclaimAbandoned discards what earlier uploads of the file row's upload
@@ -374,11 +375,9 @@ const abandonedAfter = 2 * time.Minute
 // size and modification time) to the same place (library, directory and
 // VideoCut work) that are still receiving parts and no part reached for
 // abandonedAfter (reclaimUpload decides again); one with all its bytes waits
-// to import and stays. An upload paused that long looks the same as one left
-// behind, so sending the same file to the same place again resends the paused
-// one from the start; one paused for another directory or work keeps its
-// bytes (#1341 review). A failure is logged: the upload sent whole is fine
-// either way.
+// to import and stays. A paused upload looks left behind too, so the same
+// file sent to the same place again discards it (#1341 review). A failure is
+// logged: the upload sent whole is fine either way.
 func (s *Service) reclaimAbandoned(ctx context.Context, p Principal, row uploadRow) {
 	if row.modifiedMS <= 0 {
 		return
