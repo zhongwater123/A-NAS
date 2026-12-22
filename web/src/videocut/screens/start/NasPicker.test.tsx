@@ -27,6 +27,46 @@ async function click(name: string) {
 
 const video = (assetId: string) => ({ assetId, duration: 8, width: 1920, height: 1080 });
 
+it("excludes hidden files before pagination and registers only the selected originals", async () => {
+  const sidecars = Array.from({ length: 107 }, (_, i) => entry(`._视频-${i}.MOV`, { sizeBytes: 4096 }));
+  const originals = Array.from({ length: 33 }, (_, i) => entry(`视频-${i + 1}.MOV`));
+  const seen: string[] = [];
+  server.use(
+    http.post("/api/v1/photos/nas-videos", async ({ request, response }) => {
+      const body = await request.json();
+      seen.push(body.name);
+      return response(200).json(video("ref:" + body.entryId));
+    }),
+    ...filesHandlers({
+      spaces: [sharedSpace],
+      entries: [...sidecars, entry(".hidden.mp4"), ...originals],
+    }),
+  );
+  const { onPick } = open();
+  await click("共享空间");
+  await screen.findByText("1 / 2");
+  expect(screen.queryByRole("button", { name: /^\./ })).not.toBeInTheDocument();
+  await click("视频-2.MOV");
+  await click("下一页");
+  await click("视频-33.MOV");
+  await click("导入所选视频");
+  await waitFor(() => expect(onPick).toHaveBeenCalledTimes(1));
+  expect(seen).toEqual(["视频-2.MOV", "视频-33.MOV"]);
+});
+
+it("explains a rejected file name in the NAS picker", async () => {
+  server.use(
+    http.post("/api/v1/photos/nas-videos", ({ response }) => response(422).json(apiError("validation_failed"))),
+    ...filesHandlers({ spaces: [sharedSpace], entries: [entry("clip.mov")] }),
+  );
+  const { onPick } = open();
+  await click("共享空间");
+  await click("clip.mov");
+  await click("导入所选视频");
+  expect(await screen.findByRole("alert")).toHaveTextContent("文件名不符合要求，请重新选择视频原片");
+  expect(onPick).not.toHaveBeenCalled();
+});
+
 it("registers only the selected videos in order without fetching any original", async () => {
   const day = folder("一日游");
   const first = entry("a.mp4", { parentId: day.id });
