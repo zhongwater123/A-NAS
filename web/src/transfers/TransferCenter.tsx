@@ -235,31 +235,31 @@ export function TransferCenter({
 
         <div className={styles.tcScroll}>
           {snapshot.listError && <ListReadFailure stale={snapshot.loaded} />}
-          {view === "history" &&
-            [...(snapshot.dismissals?.values() ?? [])].map((attempt) => (
-              <div key={attempt.id} role="status">
-                <span>
-                  {attempt.name}：
-                  {attempt.state === "pending"
-                    ? "正在清除…"
-                    : attempt.state === "checking"
-                      ? "正在核对…"
-                      : "清除结果未确认。"}
-                </span>
-                {attempt.state === "unknown" && (
-                  <button
-                    type="button"
-                    aria-label={`核对单条清除结果：${attempt.name}`}
-                    onClick={async () => {
-                      if (await checkDismissal(transferStore, attempt.id))
-                        setNotice(`“${attempt.name}”的记录仍在，可以再次移除。`);
-                    }}
-                  >
-                    核对单条清除结果
-                  </button>
-                )}
-              </div>
-            ))}
+          {/* In every view: a failed upload is removed from the running ones. */}
+          {[...(snapshot.dismissals?.values() ?? [])].map((attempt) => (
+            <div key={attempt.id} role="status">
+              <span>
+                {attempt.name}：
+                {attempt.state === "pending"
+                  ? "正在清除…"
+                  : attempt.state === "checking"
+                    ? "正在核对…"
+                    : "清除结果未确认。"}
+              </span>
+              {attempt.state === "unknown" && (
+                <button
+                  type="button"
+                  aria-label={`核对单条清除结果：${attempt.name}`}
+                  onClick={async () => {
+                    if (await checkDismissal(transferStore, attempt.id))
+                      setNotice(`“${attempt.name}”的记录仍在，可以再次移除。`);
+                  }}
+                >
+                  核对单条清除结果
+                </button>
+              )}
+            </div>
+          ))}
           {view === "history" && snapshot.historyClear === "unknown" && (
             <Notice
               text="无法确认清除记录的结果。已尝试刷新记录，没有重发清除请求。"
@@ -880,7 +880,7 @@ function RowActions({ item }: { item: TransferItem }) {
             <X />
           </IconButton>
         )}
-        {(hasFailedReceipt(local) || ["completed", "canceled", "skipped"].includes(item.status)) && (
+        {!dismissal && (hasFailedReceipt(local) || ["completed", "canceled", "skipped"].includes(item.status)) && (
           <IconButton label="从列表移除" onClick={() => dismiss(transferStore, item.id)}>
             <X />
           </IconButton>

@@ -22,13 +22,14 @@ const tus = vi.hoisted(() => {
       this.url = `http://nas/api/v1/uploads/${id}`;
       this.options.onUploadUrlAvailable();
     }
-    fail(method: string, status: number, code: string) {
+    fail(method: string, status: number, code: string, receipt?: string) {
       this.options.onError(
         Object.assign(new Error(code), {
           originalRequest: { getMethod: () => method },
           originalResponse: {
             getStatus: () => status,
             getBody: () => JSON.stringify({ error: { code, message: code } }),
+            getHeader: (name: string) => (name === "Upload-Receipt-State" ? receipt : undefined),
           },
         }),
       );
@@ -165,6 +166,31 @@ describe("传输中心", () => {
     await user.click(screen.getByRole("button", { name: "从列表移除" }));
     await waitFor(() => expect(screen.queryByText(row.name, { exact: true })).not.toBeInTheDocument());
     expect(deletes).toBe(2);
+  });
+
+  it("offers the check beside a failed upload whose removal is uncertain", async () => {
+    server.use(
+      http.delete("/api/v1/transfers/{transferId}", ({ response }) =>
+        response.untyped(HttpResponse.json(apiError("unavailable"), { status: 503 })),
+      ),
+      http.get("/api/v1/transfers/{transferId}", ({ response }) =>
+        response.untyped(HttpResponse.json(apiError("not_found"), { status: 404 })),
+      ),
+    );
+    transferStore.attach("user:alice");
+    transferStore.enqueue([{ file: new File(["x"], "失败.txt") }], target);
+    act(() => {
+      tus.uploads[0].created("failed-upload");
+      tus.uploads[0].fail("PATCH", 423, "upload_failed", "failed");
+    });
+    open();
+    const user = userEvent.setup();
+    await user.click(await screen.findByRole("button", { name: "从列表移除" }));
+    const check = await screen.findByRole("button", { name: "核对单条清除结果：失败.txt" });
+    expect(screen.queryByRole("button", { name: "从列表移除" })).toBeNull();
+    await user.click(check);
+    await waitFor(() => expect(screen.queryByText("失败.txt")).not.toBeInTheDocument());
+    expect(check).not.toBeInTheDocument();
   });
 
   it("takes a record the NAS no longer has as removed", async () => {
