@@ -1,4 +1,5 @@
 import csv
+import io
 import json
 import os
 import tempfile
@@ -7,7 +8,7 @@ from unittest import mock
 
 try:
     import numpy  # noqa: F401
-    import PIL  # noqa: F401
+    import PIL.Image
 except ImportError:  # make ai-test runs on the standard library; the evaluation needs these
     raise unittest.SkipTest("the evaluation needs NumPy and Pillow") from None
 
@@ -87,6 +88,26 @@ class BlockTest(unittest.TestCase):
         (count, _total, missing), rows = self.write(partial, block_unscored=True)
         self.assertEqual((count, missing), (3, {"vector": 1, "marqo": 1, "falconsai": 0}))
         self.assertEqual(rows["c"], "没有向量分数；没有 Marqo 分数")
+
+
+    def test_a_score_that_is_not_a_number_counts_as_missing(self):
+        self.table = {k: {"nudity": 0.1} for k in "ab"} | {"c": {"nudity": float("nan")}}
+        scores = {"marqo": {"a": float("nan"), "b": 0.1, "c": 0.1}, "falconsai": {"a": 0.1, "b": 0.1, "c": 0.1}}
+        with self.assertRaises(nsfw.IncompleteScores) as caught:
+            self.write(scores)
+        self.assertEqual(caught.exception.missing, {"vector": ["c"], "marqo": ["a"], "falconsai": []})
+        (count, _total, _missing), rows = self.write(scores, block_unscored=True)
+        self.assertEqual((count, sorted(rows)), (2, ["a", "c"]))
+
+
+class DecodeTest(unittest.TestCase):
+    def test_one_unreadable_picture_is_left_out_and_the_rest_go_on(self):
+        out = io.BytesIO()
+        PIL.Image.new("RGB", (8, 6)).save(out, format="PNG")
+        good, failed = out.getvalue(), []
+        items = [("a", good), ("bad", b"not a picture"), ("cut", good[:40]), ("b", good)]
+        self.assertEqual(list(nsfw.decoded(items, lambda picture: picture.size, failed)), [("a", (8, 6)), ("b", (8, 6))])
+        self.assertEqual([line.split(":")[0] for line in failed], ["bad", "cut"])
 
 
 class DrawTest(unittest.TestCase):

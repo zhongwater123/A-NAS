@@ -1,5 +1,6 @@
 """Signals S1-S7 of the album-memories experiment (NumPy and Pillow, no datasets)."""
 
+import contextlib
 import io
 import os
 import tempfile
@@ -259,6 +260,26 @@ class VectorSignalsTest(unittest.TestCase):
             signals.query_matrix("nudity", {})
         vectors = {text: unit(1, 0) for text in signals.QUERIES["nudity"]}
         self.assertEqual(signals.query_matrix("nudity", vectors).shape, (len(signals.NUDITY), 2))
+
+
+class SignalTableTest(unittest.TestCase):
+    def test_a_picture_that_cannot_be_read_keeps_its_row_and_the_run_goes_on(self):
+        start = datetime(2024, 5, 1, 9, 0)
+        photos = [Photo(key=k, library="L", taken_at=start + timedelta(hours=i)) for i, k in enumerate("abcd")]
+        good = encoded(np.random.default_rng(0).uniform(0, 255, (60, 80)))
+        files = {"a": b"not a picture", "b": good[: len(good) // 2], "d": good}
+
+        def image(photo):
+            if photo.key == "c":
+                raise PermissionError("locked")
+            return files[photo.key]
+
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            rows, _found = signals.signal_table(photos, image, lambda _photo: (None, None))
+        self.assertEqual(sorted(rows), ["a", "b", "c", "d"])
+        self.assertEqual([k for k, row in rows.items() if "sharpness" in row], ["d"])
+        self.assertIn("3 pictures could not be read", out.getvalue())
 
 
 class CamrollTableTest(unittest.TestCase):

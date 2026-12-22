@@ -64,6 +64,10 @@ def s1_version(edge=EDGE):
     return f"s1/v1@{edge}"
 
 
+# What reading or decoding one bad picture raises: a run skips and counts it, as eval.embed does.
+UNREADABLE = (OSError, SyntaxError, ValueError, Image.DecompressionBombError)
+
+
 def grey(data, edge=EDGE):
     """The picture as float64 luminance, upright, scaled down so its long edge is
     at most `edge` (Lanczos, as the photo service's renders). Pillow's "L" uses
@@ -756,7 +760,8 @@ def signal_table(photos, image, location, model_dir=None, geonames=None, edge=ED
     its (lat, lon) or Nones; model_dir holds the query vectors for S3/S6/S7. With
     display, place_display holds the name a reader knows (memories_trips' naming,
     A 2026-11-19: a section without a Chinese name takes its city's); place_name stays
-    S5's own for judged results."""
+    S5's own for judged results. A picture that cannot be read keeps its row, without
+    S1's values, and is reported at the end."""
     from eval import memories_data
 
     matrices = None
@@ -767,13 +772,16 @@ def signal_table(photos, image, location, model_dir=None, geonames=None, edge=ED
     if geonames:
         places = load_places(os.path.join(geonames, "cities1000.zip"))
         index = PlaceIndex(places)
-    rows = {}
+    rows, unreadable = {}, []
     for photo in sorted(photos, key=lambda p: (p.library, p.key)):
         row = {"key": photo.key, "library": photo.library,
                "taken_at": photo.taken_at.isoformat(sep=" ") if photo.taken_at else None}
-        data = image(photo)
-        if data is not None:
-            row.update(s1(data, (), edge))
+        try:
+            data = image(photo)
+            if data is not None:
+                row.update(s1(data, (), edge))
+        except UNREADABLE as error:
+            unreadable.append(f"{photo.key}: {error}")
         if matrices is not None and photo.vector is not None:
             row.update(vector_signals(photo.vector, matrices))
         lat, lon = location(photo)
@@ -781,6 +789,8 @@ def signal_table(photos, image, location, model_dir=None, geonames=None, edge=ED
         if index is not None:
             row.update(s5(index, lat, lon))
         rows[photo.key] = row
+    if unreadable:
+        print(f"{len(unreadable)} pictures could not be read and have no S1 values, such as {unreadable[:5]}", flush=True)
     if index is not None:
         ids = {row["place"] for row in rows.values() if row.get("place") is not None}
         names = load_chinese_names(os.path.join(geonames, "alternateNamesV2.zip"), ids)
