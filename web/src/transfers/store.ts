@@ -91,6 +91,9 @@ export interface LocalUpload {
   // superseded holds the transfers it replaced, which belong to it.
   restarted?: boolean;
   superseded?: string[];
+  // restored is the saved upload a task resumed after reload (SavedAddresses):
+  // when the destination no longer has it, the task looks up the next.
+  restored?: string;
   // refused holds why a destination would not take a file it received (refuse);
   // a lasting refusal is one sending the file again cannot help.
   refused?: { text: string; lasting: boolean };
@@ -319,10 +322,9 @@ export class TransferStore {
   private uploadedListeners = new Set<(target: UploadTarget) => void>();
   private running = new Map<string, Upload>();
   // addresses holds the saved tus addresses of each task that may resume
-  // after reload (SavedAddresses), once their code has loaded; restored, the
-  // saved upload a task resumed.
-  private addresses = new Map<string, Promise<SavedAddresses>>();
-  private restored = new Map<string, string>();
+  // after reload (SavedAddresses), once their code has loaded: none when it
+  // could not load, and the upload goes on without.
+  private addresses = new Map<string, Promise<SavedAddresses | undefined>>();
   // Speeds count the bytes every transfer moved: this browser's uploads as
   // they are sent, and the NAS's other transfers by what each poll adds.
   private moved = { upload: 0, download: 0, batches: new Map<string, number>() };
@@ -389,7 +391,6 @@ export class TransferStore {
     this.followUps = 0;
     this.redos.clear();
     this.addresses.clear();
-    this.restored.clear();
     this.running.clear();
     this.moved = { upload: 0, download: 0, batches: new Map() };
     this.meters = { upload: new RateMeter(), download: new RateMeter(), batches: new Map(), items: new Map() };
@@ -1075,7 +1076,6 @@ export class TransferStore {
       // The queue keeps the saved addresses itself (SavedAddresses).
       storeFingerprintForResuming: false,
       removeFingerprintOnSuccess: false,
-      ...(fingerprint && { fingerprint: async () => fingerprint }),
       metadata: destination
         ? { filename: task.name, lastModified: String(task.file.lastModified || 0), ...destination.metadata }
         : {
@@ -1140,8 +1140,7 @@ export class TransferStore {
       onSuccess: () => {
         if (!live()) return;
         const id = this.find(task.key)?.transferId;
-        const forget =
-          saved && id ? () => saved.then((addresses) => addresses.forget(id)).catch(() => undefined) : undefined;
+        const forget = saved && id ? () => saved.then((addresses) => addresses?.forget(id)) : undefined;
         const retain = destination?.retainResumeUntilProcessed;
         if (!retain) void forget?.();
         this.succeeded(task.key, retain ? forget : undefined);
@@ -1152,14 +1151,10 @@ export class TransferStore {
       fingerprint && storage
         ? import("./savedAddresses").then(
             ({ SavedAddresses }) => new SavedAddresses(storage, fingerprint, destination!, task.file.size),
+            () => undefined,
           )
         : undefined;
-    if (saved) {
-      // A load that fails leaves the upload to go on without saved addresses;
-      // a resumed upload may never ask for them.
-      saved.catch(() => undefined);
-      this.addresses.set(task.key, saved);
-    }
+    if (saved) this.addresses.set(task.key, saved);
     this.running.set(task.key, upload);
     if (!saved || resuming || task.restarted) {
       upload.start();
@@ -1172,7 +1167,7 @@ export class TransferStore {
     // task's lookup already sees it held.
     void saved
       .then((addresses) =>
-        addresses.lookUp((id, entry) => {
+        addresses?.lookUp((id, entry) => {
           if (!live()) return true;
           // Another task of the queue holds it.
           if (this.snapshot.uploads.some((other) => other.transferId === id && sameTarget(other.target, task.target)))
@@ -1182,21 +1177,17 @@ export class TransferStore {
           upload.options.endpoint = null;
           // Without the entry's storage key, tus-js-client neither saves nor drops it.
           upload.resumeFromPreviousUpload({ ...entry, urlStorageKey: "" });
-          this.restored.set(task.key, id);
-          this.update(task.key, { transferId: id });
+          this.update(task.key, { transferId: id, restored: id });
           return true;
         }),
       )
-      .then(start, start);
+      .then(start);
   }
 
   // onSaved runs work on a task's saved addresses once their code has loaded.
   // When it cannot load, the upload goes on without them.
   private onSaved(key: string, work: (saved: SavedAddresses) => Promise<void>) {
-    void this.addresses
-      .get(key)
-      ?.then(work)
-      .catch(() => undefined);
+    void this.addresses.get(key)?.then((saved) => saved && work(saved));
   }
 
   private progress(key: string, sent: number) {
@@ -1351,9 +1342,8 @@ export class TransferStore {
     if ((failure.kind === "lost" || failure.kind === "canceled") && upload.target.destination && upload.transferId) {
       const id = upload.transferId;
       this.onSaved(key, (saved) => saved.forget(id));
-      if (this.restored.get(key) === id) {
-        this.restored.delete(key);
-        this.update(key, { phase: "queued", transferId: undefined, transferred: 0, speed: 0 });
+      if (upload.restored === id) {
+        this.update(key, { phase: "queued", transferId: undefined, restored: undefined, transferred: 0, speed: 0 });
         this.schedule();
         return;
       }
@@ -1497,10 +1487,9 @@ export class TransferStore {
   private pruneBatches() {
     const used = new Set(this.snapshot.uploads.map((upload) => upload.batch));
     this.set({ batches: this.snapshot.batches.filter((batch) => used.has(batch.id)) });
-    // What the queue kept for uploads that left it goes with their batches.
+    // The saved addresses of uploads that left the queue go with their batches.
     const keys = new Set(this.snapshot.uploads.map((upload) => upload.key));
-    for (const tasks of [this.addresses, this.restored])
-      for (const key of tasks.keys()) if (!keys.has(key)) tasks.delete(key);
+    for (const key of this.addresses.keys()) if (!keys.has(key)) this.addresses.delete(key);
   }
 
   private find(key: string) {

@@ -164,7 +164,6 @@ describe("the upload queue", () => {
     // The queue saves and drops the address itself; tus-js-client does neither.
     expect(upload.options.storeFingerprintForResuming).toBe(false);
     expect(upload.options.removeFingerprintOnSuccess).toBe(false);
-    expect(await upload.options.fingerprint()).toContain("work:a");
     await vi.waitFor(() => expect(upload.started).toBe(1));
     expect(upload.options.endpoint).toBeNull();
     expect(upload.url).toBe(`${endpoint}/kept`);
