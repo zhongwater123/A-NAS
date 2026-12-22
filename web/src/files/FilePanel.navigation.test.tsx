@@ -765,3 +765,159 @@ describe("file operations across navigation", () => {
     await waitFor(() => expect(screen.queryByRole("option", { name: /A.bin/ })).toBeNull());
   });
 });
+
+it.each(["", "folder:receipt"])("keeps an undiscovered cold receipt target: %s", async (parentId) => {
+  const destination = { ...space, id: "space:receipt", name: "核对空间" };
+  const exact = {
+    spaceId: destination.id,
+    spaceKind: "shared" as const,
+    receiptTarget: true as const,
+    folders: parentId ? [{ id: parentId, name: "归档" }] : [],
+  };
+  const reads: string[][] = [];
+  let discovered = 0;
+  serve({ spaces: [space], entries: [file] });
+  server.use(
+    http.get("/api/v1/spaces", ({ response }) => {
+      discovered++;
+      return response(200).json({ items: discovered === 1 ? [space] : [space, destination] });
+    }),
+    http.get("/api/v1/spaces/{spaceId}/entries", ({ params, query, response }) => {
+      reads.push([params.spaceId, query.get("parentId") ?? ""]);
+      return response(200).json({
+        items:
+          params.spaceId === destination.id
+            ? [
+                {
+                  ...file,
+                  name: "核对文件.txt",
+                  spaceId: destination.id,
+                  parentId,
+                },
+              ]
+            : [file],
+      });
+    }),
+  );
+  const user = userEvent.setup();
+  render(fileWindow(exact));
+  expect(await screen.findByRole("alert")).toHaveTextContent("暂时无法核对目标空间");
+  expect(reads).toEqual([]);
+  expect(screen.queryByRole("row", { name: /A.bin/ })).toBeNull();
+  await user.click(screen.getByRole("button", { name: "重试读取空间" }));
+  await screen.findByRole("row", { name: /核对文件.txt/ });
+  expect(discovered).toBe(2);
+  expect(reads).toEqual([[destination.id, parentId]]);
+});
+
+it("retains a warm receipt folder during a missing and transient response", async () => {
+  const exact = {
+    spaceId: space.id,
+    spaceKind: "shared" as const,
+    receiptTarget: true as const,
+    folders: [{ id: "folder:receipt", name: "归档" }],
+  };
+  const reads: string[] = [];
+  let attempt = 0;
+  serve({ spaces: [space], entries: [file] });
+  server.use(
+    http.get("/api/v1/spaces/{spaceId}/entries", ({ query, response }) => {
+      const parentId = query.get("parentId") ?? "";
+      reads.push(parentId);
+      if (!parentId) return response(200).json({ items: [file] });
+      attempt++;
+      if (attempt === 1) return response(404).json(apiError("not_found"));
+      if (attempt === 2) return response.untyped(Response.json(apiError("request_failed"), { status: 503 }));
+      return response(200).json({ items: [{ ...file, name: "核对文件.txt", parentId }] });
+    }),
+  );
+  const user = userEvent.setup();
+  const mounted = render(fileWindow());
+  await screen.findByRole("row", { name: /A.bin/ });
+  mounted.rerender(fileWindow(exact));
+  expect(await screen.findByRole("alert")).toHaveTextContent("暂时无法核对目标文件夹");
+  expect(screen.queryByRole("row", { name: /A.bin/ })).toBeNull();
+  await user.click(screen.getByRole("button", { name: "重试读取目录" }));
+  expect(await screen.findByRole("alert")).toHaveTextContent("暂时无法核对目标文件夹");
+  await user.click(screen.getByRole("button", { name: "重试读取目录" }));
+  await screen.findByRole("row", { name: /核对文件.txt/ });
+  expect(reads).toEqual(["", "folder:receipt", "folder:receipt", "folder:receipt"]);
+});
+
+it("uses one new-folder policy before and after a receipt target listing is confirmed", async () => {
+  const parentId = "folder:receipt";
+  const intent = {
+    spaceId: space.id,
+    spaceKind: "shared" as const,
+    receiptTarget: true as const,
+    folders: [{ id: parentId, name: "归档" }],
+  };
+  let available = false;
+  const requests: { parentId?: string; name: string }[] = [];
+  serve({ spaces: [space], entries: [file] });
+  server.use(
+    http.get("/api/v1/spaces/{spaceId}/entries", ({ query, response }) =>
+      query.get("parentId") === parentId && !available
+        ? response.untyped(Response.json(apiError("request_failed"), { status: 503 }))
+        : response(200).json({ items: [] }),
+    ),
+    http.post("/api/v1/spaces/{spaceId}/directories", async ({ request, response }) => {
+      const body = await request.json();
+      requests.push(body);
+      return response(201).json(folder(body.name, { spaceId: space.id, parentId }));
+    }),
+  );
+  const user = userEvent.setup();
+  render(fileWindow(intent));
+  await screen.findByRole("alert");
+  expect(screen.getByRole("button", { name: /^新建$/ })).toBeDisabled();
+  const list = screen.getByRole("table", { name: "文件列表" });
+  fireEvent.contextMenu(list);
+  expect(screen.getByRole("menuitem", { name: "新建文件夹" })).toBeDisabled();
+  await user.keyboard("{Escape}");
+
+  available = true;
+  await user.click(screen.getByRole("button", { name: "重试读取目录" }));
+  await waitFor(() => expect(screen.getByRole("button", { name: /^新建$/ })).toBeEnabled());
+  fireEvent.contextMenu(list);
+  await user.click(screen.getByRole("menuitem", { name: "新建文件夹" }));
+  const form = screen.getByRole("form", { name: "新建文件夹" });
+  await user.type(within(form).getByRole("textbox"), "已核对");
+  available = false;
+  await user.click(screen.getByRole("button", { name: "刷新文件列表" }));
+  await screen.findByRole("alert");
+  expect(within(form).getByRole("button", { name: "创建" })).toBeDisabled();
+  fireEvent.submit(form);
+  expect(requests).toEqual([]);
+
+  available = true;
+  await user.click(screen.getByRole("button", { name: "重试读取目录" }));
+  await waitFor(() => expect(within(form).getByRole("button", { name: "创建" })).toBeEnabled());
+  await user.click(within(form).getByRole("button", { name: "创建" }));
+  await waitFor(() => expect(requests).toEqual([{ parentId, name: "已核对" }]));
+  await waitFor(() => expect(form).not.toBeInTheDocument());
+});
+
+it("returns to an existing space when the person leaves a receipt target whose space is gone", async () => {
+  const gone = {
+    spaceId: "space:gone",
+    spaceKind: "shared" as const,
+    receiptTarget: true as const,
+    folders: [{ id: "folder:receipt", name: "归档" }],
+  };
+  const reads: string[] = [];
+  serve({ spaces: [space], entries: [file] });
+  server.use(
+    http.get("/api/v1/spaces/{spaceId}/entries", ({ params, response }) => {
+      reads.push(params.spaceId);
+      return response(200).json({ items: [file] });
+    }),
+  );
+  const user = userEvent.setup();
+  render(fileWindow(gone));
+  await screen.findByRole("alert");
+  await user.click(screen.getByRole("button", { name: "核对目标空间" }));
+  expect(await screen.findByRole("row", { name: /A.bin/ })).toBeVisible();
+  expect(reads).toEqual([space.id]);
+  expect(screen.queryByRole("alert")).toBeNull();
+});
