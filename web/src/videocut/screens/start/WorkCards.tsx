@@ -9,6 +9,7 @@ import { useEntryOf } from "../../app/localImport";
 import { fileThumbnailURL, frameURL } from "../../app/media";
 import { useNav } from "../../app/nav";
 import { useObjectURL } from "../../app/resources";
+import { keepDraft, uploadDraftVisible } from "../../app/uploadDraft";
 import { useRemoveWork, useRename, useWork, useWorks } from "../../app/works";
 import { draftCoverFile } from "../../lib/cover";
 import { ConfirmDialog } from "../../ui/ConfirmDialog";
@@ -26,6 +27,7 @@ export function stateLine(work: ProjectSummary) {
     case "failed":
       return m.renderFailed;
     case "uploading":
+      return m.draft;
     case "queued":
     case "generating":
       return m.rendering;
@@ -95,13 +97,18 @@ function Example() {
 
 export function WorkCards() {
   const works = useWorks();
+  useEffect(() => {
+    for (const work of works.data ?? []) {
+      if (work.state === "upload_interrupted" || work.state === "uploading") keepDraft(work);
+    }
+  }, [works.data]);
   const [deleting, setDeleting] = useState<ProjectSummary>();
   const remove = useRemoveWork();
   const toast = useToast();
   // Recompute relative dates even when a successful poll returned identical projects.
   const now = new Date(works.dataUpdatedAt);
   const projects = works.data
-    ?.filter((w) => !w.sample)
+    ?.filter((w) => !w.sample && uploadDraftVisible(w))
     .sort((a, b) => Date.parse(b.updatedAt) - Date.parse(a.updatedAt));
   return (
     <section className={styles.works} aria-label={m.works}>
@@ -129,7 +136,7 @@ export function WorkCards() {
       {deleting && (
         <ConfirmDialog
           title={m.deleteHeading}
-          message={m.deleteBody(deleting.name, stateLine(deleting) === m.rendering)}
+          message={m.deleteBody(deleting.name, deleting.state === "uploading" || stateLine(deleting) === m.rendering)}
           confirm={m.delete}
           onCancel={() => setDeleting(undefined)}
           onConfirm={() => {

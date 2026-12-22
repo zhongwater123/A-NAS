@@ -30,7 +30,8 @@ export function useWorkEvents(work: Project | undefined, legacyDownload = true) 
     const last = before.current?.id === work.id ? before.current : undefined;
     before.current = work;
 
-    if (last && making.has(last.state) && work.state === "ready") toast(messages.generated);
+    // The refinement screen announces completion once its first frame is visible.
+    if (legacyDownload && last && making.has(last.state) && work.state === "ready") toast(messages.generated);
     if (hasFilm(work.state) && work.progress.fewAssets && tell(`fewAssets:${work.id}`)) toast(messages.fewAssets);
     if (work.progress.skipped > 0 && hasFilm(work.state)) {
       if (tell(`skipped:${work.id}:${work.progress.skipped}`)) toast(messages.skipped(work.progress.skipped));

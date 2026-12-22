@@ -156,6 +156,16 @@
   color: var(--vn-danger-text);
 }
 
+.action.primary {
+  background: var(--vn-brand);
+  color: #0d1a17;
+  font-weight: 600;
+}
+
+.action.primary:hover:enabled {
+  background: #88ffdb;
+}
+
 /* The prototype's .btn.ghost (取消): no fill until the pointer is on it. */
 .quiet {
   background: none;

@@ -244,8 +244,8 @@
   --k: 2;
 }
 .generation .center h2 svg {
-  width: 1em;
-  height: 1em;
+  width: 1.1em;
+  height: 1.1em;
   color: var(--vn-brand);
   margin-right: 10px;
   vertical-align: -0.1em;
@@ -287,13 +287,20 @@
 .track span[data-halted="true"] {
   background: #999;
 }
-.track span[data-moving="true"] {
-  animation: waiting 1.6s ease-in-out infinite alternate;
+.generation .center:has(.reconnect) {
+  padding: 20px 0 26px;
 }
-@keyframes waiting {
-  to {
-    transform: translateX(212%);
-  }
+.generation .center .reconnect {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex-wrap: wrap;
+  gap: 12px;
+  margin-top: 28px;
+}
+.generation .reconnect button {
+  min-width: 134px;
+  min-height: 44px;
 }
 .actions {
   justify-content: flex-end;
@@ -1175,7 +1182,7 @@
     height: 51px;
   }
   .fan img {
-    width: 29cqw;
+    width: 31cqw;
     border-radius: 9px;
   }
   .generation .center h2 {

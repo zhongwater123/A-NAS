@@ -1,5 +1,4 @@
 import { useQuery } from "@tanstack/react-query";
-import { useState } from "react";
 
 import { useTransfers } from "../../transfers/store";
 import { ask, type Project } from "../api/client";
@@ -57,10 +56,4 @@ export function useUploadEstimate(work: Project) {
     percent: total ? Math.floor((done * 100) / total) : undefined,
     seconds: speed > 0 && total > done ? (total - done) / speed : undefined,
   };
-}
-
-export function useIncreasing(value: number | undefined) {
-  const [max, setMax] = useState(value);
-  if (value !== undefined && (max === undefined || value > max)) setMax(value);
-  return max;
 }
