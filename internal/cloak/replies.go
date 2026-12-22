@@ -27,7 +27,11 @@ type Reply struct {
 	// answer our letter, and Why says how, or why not.
 	Verified bool   `json:"verified"`
 	Why      string `json:"why"`
-	Snippet  string `json:"snippet,omitempty"`
+	// Reasons are why the person is asked to look, as fixed codes: Why
+	// quotes the message's own headers, which its sender can write, so
+	// only these reach the assistant's model (ReasonWords).
+	Reasons []string `json:"reasons,omitempty"`
+	Snippet string   `json:"snippet,omitempty"`
 	// NeedsReview leaves the case as it was until the person judges the reply.
 	NeedsReview bool `json:"needs_review,omitempty"`
 }
@@ -222,8 +226,8 @@ func htmlText(content []byte) string {
 // DMARC passing, or DKIM passing for a domain aligned with From; or the
 // reply quotes the Message-ID of a letter we sent. trusted, when set, is
 // the only authserv-id believed.
-func verify(p parsedReply, sent map[string]bool, trusted string) (bool, string) {
-	verdict, why := serverVerdict(p, trusted)
+func verify(p parsedReply, sent map[string]bool, trusted string) (bool, string, string) {
+	verdict, why, reason := serverVerdict(p, trusted)
 	threaded := false
 	// A Message-ID is random and only the broker saw it, so a message that
 	// names one answers our letter, in its headers or quoted in its text as
@@ -236,20 +240,62 @@ func verify(p parsedReply, sent map[string]bool, trusted string) (bool, string) 
 	}
 	switch {
 	case verdict == authPass:
-		return true, why
+		return true, why, ""
 	case verdict == authFail && threaded:
 		// The provider says the sender is not who it claims; a forged
 		// "deleted" would have the family believe it is gone, so the
 		// person looks first even when the letter is quoted.
-		return false, why + "；它虽然引用了原信的 Message-ID，也要你看一眼"
+		return false, why + "；它虽然引用了原信的 Message-ID，也要你看一眼", reason
 	case verdict == authFail:
-		return false, why
+		return false, why, reason
 	case threaded:
 		// Without the provider's DMARC verdict the quoted Message-ID is
 		// what shows it answers our letter.
-		return true, "回信引用了原信的 Message-ID"
+		return true, "回信引用了原信的 Message-ID", ""
 	}
-	return false, why
+	return false, why, reason
+}
+
+// Why a reply waits for the person, in words of A-NAS's own, the same for
+// every message: what reaches the assistant's model.
+const (
+	ReasonNoAuth           = "no_auth"
+	ReasonNotProvider      = "not_provider"
+	ReasonUnbelievedResult = "unbelieved_result"
+	ReasonDMARCFail        = "dmarc_fail"
+	ReasonCopyUnclear      = "copy_unclear"
+	ReasonUnknownKind      = "unknown_kind"
+	ReasonAmbiguous        = "ambiguous"
+	ReasonState            = "state"
+	ReasonUnkept           = "unkept"
+)
+
+var reasonWords = map[string]string{
+	ReasonNoAuth:           "收件服务器没有给出能确认发件人的验证结果",
+	ReasonNotProvider:      "最上面那条发件验证不是本人的邮箱服务商写的",
+	ReasonUnbelievedResult: "发件验证写着通过，但邮箱设置里没填信任的验证服务器，分不出真假",
+	ReasonDMARCFail:        "本人的邮箱服务商判定发件人验证没有通过，可能是冒充的",
+	ReasonCopyUnclear:      "这是一封退信，分不出退回的是收件地址还是抄送地址",
+	ReasonUnknownKind:      "看不出是哪一种回复",
+	ReasonAmbiguous:        "同一家有几封信在途，分不出它回的是哪一封",
+	ReasonState:            "照它说的记，和账本里这家现在的状态接不上",
+	ReasonUnkept:           "回信太大或存的邮件已满，只记了信头，原信在本人的邮箱里",
+}
+
+// ReasonWords says why a reply waits, for the assistant: fixed sentences,
+// never a word of the message. A reply recorded before the reasons were
+// kept says only that the person should look.
+func ReasonWords(reasons []string) string {
+	var out []string
+	for _, r := range reasons {
+		if words, ok := reasonWords[r]; ok {
+			out = append(out, words)
+		}
+	}
+	if len(out) == 0 {
+		return "要本人看过原信再判断"
+	}
+	return strings.Join(out, "；")
 }
 
 // What the member's provider found of a reply's sender.
@@ -264,21 +310,21 @@ const (
 // member's provider writes there, the top header may as well be the
 // sender's: its pass is not believed, while its fail still has the person
 // look.
-func serverVerdict(p parsedReply, trusted string) (int, string) {
+func serverVerdict(p parsedReply, trusted string) (int, string, string) {
 	fields := p.header.FieldsByKey("Authentication-Results")
 	if !fields.Next() {
-		return authNone, "没有收件服务器的发件验证（Authentication-Results）"
+		return authNone, "没有收件服务器的发件验证（Authentication-Results）", ReasonNoAuth
 	}
 	value, err := fields.Text()
 	if err != nil {
-		return authNone, "收件服务器的发件验证看不懂"
+		return authNone, "收件服务器的发件验证看不懂", ReasonNoAuth
 	}
 	id, results, err := authres.Parse(value)
 	if err != nil {
-		return authNone, "收件服务器的发件验证看不懂"
+		return authNone, "收件服务器的发件验证看不懂", ReasonNoAuth
 	}
 	if trusted != "" && !strings.EqualFold(id, trusted) {
-		return authNone, "最上面的发件验证不是你的邮箱服务商写的（" + id + "）"
+		return authNone, "最上面的发件验证不是你的邮箱服务商写的（" + id + "）", ReasonNotProvider
 	}
 	failed := false
 	for _, result := range results {
@@ -287,25 +333,25 @@ func serverVerdict(p parsedReply, trusted string) (int, string) {
 			switch r.Value {
 			case authres.ResultPass:
 				if trusted == "" {
-					return authNone, untrustedPass(id)
+					return authNone, untrustedPass(id), ReasonUnbelievedResult
 				}
-				return authPass, "DMARC 通过（" + id + "）"
+				return authPass, "DMARC 通过（" + id + "）", ""
 			case authres.ResultFail:
 				failed = true
 			}
 		case *authres.DKIMResult:
 			if r.Value == authres.ResultPass && aligned(r.Domain, p.fromDomain) {
 				if trusted == "" {
-					return authNone, untrustedPass(id)
+					return authNone, untrustedPass(id), ReasonUnbelievedResult
 				}
-				return authPass, "DKIM 通过且签名域 " + r.Domain + " 与发件域对齐（" + id + "）"
+				return authPass, "DKIM 通过且签名域 " + r.Domain + " 与发件域对齐（" + id + "）", ""
 			}
 		}
 	}
 	if failed {
-		return authFail, "你的邮箱服务商判定 DMARC 没有通过，可能是冒充的（" + id + "）"
+		return authFail, "你的邮箱服务商判定 DMARC 没有通过，可能是冒充的（" + id + "）", ReasonDMARCFail
 	}
-	return authNone, "发件验证没有通过（" + id + "）"
+	return authNone, "发件验证没有通过（" + id + "）", ReasonNoAuth
 }
 
 func untrustedPass(id string) string {

@@ -62,7 +62,6 @@ export function usePlace({
   // How reading the image of a search by image went; trying again starts
   // its results over.
   const [imageResult, setImageResult] = useState<ImageResult>();
-  const [imageAttempt, setImageAttempt] = useState(0);
   const [query, setQuery] = useState("");
 
   // Each view reports its own photos when it mounts, so going to the place
@@ -96,6 +95,7 @@ export function usePlace({
       setClosest(undefined);
       setTextBand(undefined);
       setFound(undefined);
+      setSearchPeople(undefined);
       setSimilarReady(undefined);
       setImageResult(next.kind === "image" && isEncoded(next.query) ? {} : undefined);
       setQuery(next.kind === "search" ? next.query : "");
@@ -128,8 +128,6 @@ export function usePlace({
     setSimilarReady,
     imageResult,
     setImageResult,
-    imageAttempt,
-    setImageAttempt,
     query,
     setQuery,
     aiHomeReturn,

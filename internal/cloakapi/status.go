@@ -21,10 +21,11 @@ const MailboxCheckPath = "/api/v1/cloak/mailbox/check"
 // holds beyond the name and state (former names, addresses, phones, emails):
 // the page does not need them, and VNAS shows them on its cards.
 type statusView struct {
-	Mailbox  string        `json:"mailbox,omitempty"`
-	Note     string        `json:"note"`
-	Profiles []profileView `json:"profiles"`
-	Todo     []todoView    `json:"todo"`
+	Mailbox   string        `json:"mailbox,omitempty"`
+	Note      string        `json:"note"`
+	ChildNote string        `json:"childNote,omitempty"`
+	Profiles  []profileView `json:"profiles"`
+	Todo      []todoView    `json:"todo"`
 }
 
 type profileView struct {
@@ -96,7 +97,7 @@ func viewCase(c cloak.CaseView) caseView {
 }
 
 func viewStatus(status cloak.Status, todo []cloak.TodoItem) statusView {
-	out := statusView{Mailbox: status.Mailbox, Note: status.Note, Profiles: []profileView{}, Todo: []todoView{}}
+	out := statusView{Mailbox: status.Mailbox, Note: status.Note, ChildNote: status.ChildNote, Profiles: []profileView{}, Todo: []todoView{}}
 	for _, p := range status.Profiles {
 		v := profileView{ID: p.ID, Name: p.Name, State: p.State, StateName: cloak.StateName(p.State), Minor: p.Minor, Mine: p.Mine,
 			Active: p.Active, DropNote: p.DropNote, LedgerNote: p.LedgerNote, Cases: []caseView{}, UnsentBrokers: len(p.Unsent), Tasks: []taskView{},

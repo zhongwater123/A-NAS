@@ -130,6 +130,185 @@ it("cancels the device request when Settings is minimized and reads once when re
   }
 });
 
+it("retains observations and CPU detail during the same Task Manager visit without polling devices in the other board", async () => {
+  vi.useFakeTimers({ shouldAdvanceTime: true });
+  serve();
+  let deviceReads = 0;
+  let taskReads = 0;
+  const sampleTime = Date.parse(device.observedAt);
+  server.use(
+    http.get("/api/v1/task-manager/device", ({ response }) => {
+      const index = deviceReads++;
+      const offset = index * 2000 + (index >= 2 ? 6000 : 0);
+      return response(200).json({ ...device, observedAt: new Date(sampleTime + offset).toISOString() });
+    }),
+    http.get("/api/v1/task-manager/tasks", ({ response }) => {
+      taskReads++;
+      return response(200).json(tasks);
+    }),
+  );
+  render(<Panel />);
+  fireEvent.click(screen.getByRole("button", { name: "任务管理器" }));
+  await screen.findByRole("img", { name: /CPU 使用率，最近 1 个/ });
+  fireEvent.click(screen.getByRole("button", { name: "CPU" }));
+  await act(async () => {
+    await vi.advanceTimersByTimeAsync(2000);
+  });
+  await screen.findByRole("img", { name: /CPU 使用率，最近 2 个/ });
+  expect(taskReads).toBe(0);
+
+  fireEvent.click(screen.getByRole("button", { name: "服务与进程" }));
+  await screen.findByText("a-nas.service");
+  expect(screen.queryByRole("img", { name: /CPU 使用率，最近/, hidden: true })).toBeNull();
+  await act(async () => {
+    await vi.advanceTimersByTimeAsync(6000);
+  });
+  expect(deviceReads).toBe(2);
+
+  fireEvent.click(screen.getByRole("button", { name: "设备运行状态" }));
+  expect(screen.getByRole("button", { name: "CPU" }).getAttribute("aria-pressed")).toBe("true");
+  const graph = await screen.findByRole("img", { name: /CPU 使用率，最近 3 个/ });
+  const line = graph.querySelectorAll("path")[2]?.getAttribute("d");
+  expect(line?.match(/M/g)).toHaveLength(2);
+  expect(line?.match(/L/g)).toHaveLength(1);
+  expect(deviceReads).toBe(3);
+});
+
+it("restores the current process controls on fresh data and resets them when leaving Task Manager", async () => {
+  serve();
+  let taskReads = 0;
+  const fresh = deferred();
+  server.use(
+    http.get("/api/v1/task-manager/tasks", async ({ response }) => {
+      if (++taskReads !== 2) return response(200).json(tasks);
+      await fresh.promise;
+      return response(200).json({
+        ...tasks,
+        processes: {
+          ...tasks.processes,
+          items: tasks.processes.items.map((item) => (item.name === "ten" ? { ...item, name: "ten-new" } : item)),
+        },
+      });
+    }),
+  );
+  render(<Panel />);
+  const settings = within(screen.getByRole("navigation", { name: "设置分区" }));
+  const boards = () => within(screen.getByRole("navigation", { name: "任务管理器板块" }));
+  const memorySort = () => screen.getByRole("button", { name: "内存占用" });
+  const processTab = () => screen.getByRole("button", { name: "进程" });
+  fireEvent.click(settings.getByRole("button", { name: "任务管理器" }));
+  await screen.findByRole("img", { name: /CPU 使用率，最近 1 个/ });
+  fireEvent.click(boards().getByRole("button", { name: "服务与进程" }));
+  await screen.findByText("a-nas.service");
+  fireEvent.click(processTab());
+  fireEvent.change(screen.getByRole("searchbox"), { target: { value: "t" } });
+  fireEvent.click(memorySort());
+  fireEvent.click(memorySort());
+  fireEvent.click(boards().getByRole("button", { name: "设备运行状态" }));
+  await screen.findByRole("img", { name: /CPU 使用率，最近 1 个/ });
+  expect(screen.queryByRole("table", { hidden: true })).toBeNull();
+
+  try {
+    fireEvent.click(boards().getByRole("button", { name: "服务与进程" }));
+    await waitFor(() => expect(taskReads).toBe(2));
+    expect(screen.queryByRole("table", { hidden: true })).toBeNull();
+    fresh.resolve();
+    expect(await screen.findByText("ten-new")).toBeTruthy();
+    expect(processTab().getAttribute("aria-pressed")).toBe("true");
+    expect((screen.getByRole("searchbox") as HTMLInputElement).value).toBe("t");
+    expect(screen.getByRole("columnheader", { name: "内存占用" }).getAttribute("aria-sort")).toBe("ascending");
+    const rows = within(screen.getByRole("table"))
+      .getAllByRole("row")
+      .slice(1)
+      .map((row) => within(row).getAllByRole("cell")[0].textContent);
+    expect(rows).toEqual(["ten-new", "two"]);
+
+    // Choices for one list do not silently apply to the other.
+    fireEvent.click(screen.getByRole("button", { name: "运行中的服务" }));
+    expect((screen.getByRole("searchbox") as HTMLInputElement).value).toBe("");
+    expect(screen.getByRole("columnheader", { name: "CPU 占用" }).getAttribute("aria-sort")).toBe("descending");
+    fireEvent.click(processTab());
+    expect((screen.getByRole("searchbox") as HTMLInputElement).value).toBe("");
+    fireEvent.change(screen.getByRole("searchbox"), { target: { value: "two" } });
+
+    fireEvent.click(settings.getByRole("button", { name: "概览" }));
+    fireEvent.click(settings.getByRole("button", { name: "任务管理器" }));
+    expect(await screen.findByRole("img", { name: /CPU 使用率，最近 1 个/ })).toBeTruthy();
+    expect(boards().getByRole("button", { name: "设备运行状态" }).getAttribute("aria-pressed")).toBe("true");
+    fireEvent.click(boards().getByRole("button", { name: "服务与进程" }));
+    await screen.findByText("a-nas.service");
+    expect(screen.getByRole("button", { name: "运行中的服务" }).getAttribute("aria-pressed")).toBe("true");
+    expect((screen.getByRole("searchbox") as HTMLInputElement).value).toBe("");
+  } finally {
+    fresh.resolve();
+  }
+});
+
+it("aborts both inactive boards and rejoins only accepted device samples after a read retry", async () => {
+  vi.useFakeTimers({ shouldAdvanceTime: true });
+  serve();
+  const oldDevice = deferred();
+  const oldTasks = deferred();
+  let deviceSignal: AbortSignal | undefined;
+  let taskSignal: AbortSignal | undefined;
+  let reads = 0;
+  const sampleTime = Date.parse(device.observedAt);
+  server.use(
+    http.get("/api/v1/task-manager/device", async ({ request, response }) => {
+      if (++reads === 1) return response(200).json(device);
+      if (reads === 2) {
+        deviceSignal = request.signal;
+        await oldDevice.promise;
+        return response(200).json({
+          ...device,
+          observedAt: new Date(sampleTime + 2000).toISOString(),
+          cpu: { ...device.cpu, usagePercent: 99 },
+        });
+      }
+      if (reads === 3) return HttpResponse.error();
+      return response(200).json({
+        ...device,
+        observedAt: new Date(sampleTime + 8000).toISOString(),
+        cpu: { ...device.cpu, usagePercent: 34 },
+      });
+    }),
+    http.get("/api/v1/task-manager/tasks", async ({ request, response }) => {
+      taskSignal = request.signal;
+      await oldTasks.promise;
+      return response(200).json(tasks);
+    }),
+  );
+  render(<Panel />);
+  try {
+    fireEvent.click(screen.getByRole("button", { name: "任务管理器" }));
+    await screen.findByRole("img", { name: /CPU 使用率，最近 1 个/ });
+    fireEvent.click(screen.getByRole("button", { name: "CPU" }));
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(2000);
+    });
+    await waitFor(() => expect(deviceSignal).toBeDefined());
+    fireEvent.click(screen.getByRole("button", { name: "服务与进程" }));
+    await waitFor(() => expect(taskSignal).toBeDefined());
+    expect(deviceSignal?.aborted).toBe(true);
+    fireEvent.click(screen.getByRole("button", { name: "设备运行状态" }));
+    const retry = await screen.findByRole("button", { name: "重试" });
+    expect(taskSignal?.aborted).toBe(true);
+    expect(screen.queryByRole("img", { name: /CPU 使用率，最近/ })).toBeNull();
+
+    oldDevice.resolve();
+    oldTasks.resolve();
+    fireEvent.click(retry);
+    await screen.findByRole("img", { name: /CPU 使用率，最近 2 个/ });
+    expect(screen.getByText("34.0%")).toBeTruthy();
+    expect(screen.queryByText("99.0%")).toBeNull();
+    expect(screen.queryByText("a-nas.service")).toBeNull();
+    expect(reads).toBe(4);
+  } finally {
+    oldDevice.resolve();
+    oldTasks.resolve();
+  }
+});
+
 it("keeps a failed service observation distinct from an empty running list", async () => {
   serve({ tasks: { ...tasks, services: { status: "unavailable", items: [] } } });
   render(<Panel />);

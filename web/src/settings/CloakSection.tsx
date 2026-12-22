@@ -12,6 +12,7 @@ import {
   type CloakStatus,
   checkMailbox,
   deleteMailbox,
+  exportURL,
   providerOf,
   providers,
   readCloakStatus,
@@ -22,6 +23,7 @@ import {
 import { calendarDate } from "../lib/time";
 import { PasswordInput } from "./AccountSection";
 import { DoneDialog, type DoneTarget, doneChoices } from "./CloakDoneDialog";
+import { MailDialog } from "./CloakMailDialog";
 import { ProfileDialog, type ProfileTarget } from "./CloakProfileDialog";
 import { Banner, Field, Group, IconTile, Modal, PageHeader, Pill, Row, Segmented, type Tone } from "./parts";
 import styles from "./settings.module.css";
@@ -40,6 +42,7 @@ export function CloakSection() {
   const [dialog, setDialog] = useState<"mailbox" | "delete" | null>(null);
   const [profileTarget, setProfileTarget] = useState<ProfileTarget>();
   const [doneTarget, setDoneTarget] = useState<DoneTarget>();
+  const [mailOf, setMailOf] = useState<CloakProfile>();
   const [check, setCheck] = useState<CloakMailboxCheck>();
   const [checking, setChecking] = useState(false);
 
@@ -159,6 +162,7 @@ export function CloakSection() {
           profile={profile}
           onEdit={() => setProfileTarget({ id: profile.id, minor: profile.minor })}
           onDone={setDoneTarget}
+          onMail={() => setMailOf(profile)}
         />
       ))}
       {status && (
@@ -177,11 +181,15 @@ export function CloakSection() {
               </button>
             </Row>
           )}
-          <Row label="你代管的未成年孩子" detail="孩子的档案由父母或监护人填，信以监护人的名义寄。">
-            <button type="button" className={styles.setBtn} onClick={() => setProfileTarget({ who: "child" })}>
-              添加
-            </button>
-          </Row>
+          {status.childNote ? (
+            <Row label="孩子的档案暂不新建" detail={status.childNote} />
+          ) : (
+            <Row label="你代管的未成年孩子" detail="孩子的档案由父母或监护人填，信以监护人的名义寄。">
+              <button type="button" className={styles.setBtn} onClick={() => setProfileTarget({ who: "child" })}>
+                添加
+              </button>
+            </Row>
+          )}
         </Group>
       )}
       {status && <p className={styles.setDisclosure}>{status.note}</p>}
@@ -201,6 +209,7 @@ export function CloakSection() {
       {profileTarget && (
         <ProfileDialog
           target={profileTarget}
+          minors={!status?.childNote}
           onClose={() => setProfileTarget(undefined)}
           onSaved={(name) => {
             setProfileTarget(undefined);
@@ -209,6 +218,7 @@ export function CloakSection() {
           }}
         />
       )}
+      {mailOf && <MailDialog profile={mailOf.id} name={mailOf.name} onClose={() => setMailOf(undefined)} />}
       {doneTarget && (
         <DoneDialog
           target={doneTarget}
@@ -257,10 +267,12 @@ function ProfileGroup({
   profile,
   onEdit,
   onDone,
+  onMail,
 }: {
   profile: CloakProfile;
   onEdit: () => void;
   onDone: (target: DoneTarget) => void;
+  onMail: () => void;
 }) {
   const done = (broker: string, brokerName: string, choices: DoneTarget["choices"]) =>
     choices.length > 0 && (
@@ -300,6 +312,17 @@ function ProfileGroup({
       )}
       {profile.dropNote && <Row label={profile.dropNote} />}
       {profile.ledgerNote && <Row label="账本有几行读不出来" detail={profile.ledgerNote} />}
+      <Row
+        label="账本"
+        detail="寄出的每封信、收到的每封回信，都可以在这里看；导出是一个压缩包，账本原文和信件原件都在里面"
+      >
+        <button type="button" className={styles.setBtn} onClick={onMail}>
+          往来邮件
+        </button>
+        <a className={styles.setBtn} href={exportURL(profile.id)} download>
+          导出账本
+        </a>
+      </Row>
       {profile.cases.map((item) => (
         <Row
           key={item.broker}

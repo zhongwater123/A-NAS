@@ -3,10 +3,12 @@ package httpapi_test
 import (
 	"bytes"
 	"encoding/json"
+	"fmt"
 	"io"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -128,6 +130,38 @@ func TestCloakMailboxIsTheMembersOwn(t *testing.T) {
 	}
 	if status := client.do(http.MethodGet, cloakapi.StatusPath, "", nil, http.StatusOK).Body.String(); strings.Count(status, `"url":"https://legal.epsilon.com/dsr/"`) != 0 {
 		t.Fatalf("a filed form still waits: %s", status)
+	}
+	// No letter has gone yet; the ledger is the member's to take away.
+	path := func(pattern string) string { return strings.Replace(pattern, "{profileID}", edit.ID, 1) }
+	if got := client.do(http.MethodGet, path(cloakapi.MailPath), "", nil, http.StatusOK).Body.String(); !strings.Contains(got, `"mail":[]`) {
+		t.Fatalf("mail = %s", got)
+	}
+	client.do(http.MethodGet, strings.Replace(path(cloakapi.MailItemPath), "{mailID}", "m1", 1), "", nil, http.StatusNotFound)
+	client.do(http.MethodGet, strings.Replace(cloakapi.MailPath, "{profileID}", "p-00000000", 1), "", nil, http.StatusNotFound)
+	export := client.do(http.MethodGet, path(cloakapi.ExportPath), "", nil, http.StatusOK)
+	if export.Header().Get("Content-Type") != "application/zip" || !strings.Contains(export.Header().Get("Content-Disposition"), "attachment") ||
+		!bytes.Contains(export.Body.Bytes(), []byte("events.jsonl")) {
+		t.Fatalf("export = %v", export.Header())
+	}
+
+	// A letter sent earlier, as the ledger keeps it, is read back whole.
+	ledger := filepath.Join(dir, "cloak", "ledger", edit.ID, "events.jsonl")
+	written, err := os.ReadFile(ledger)
+	if err != nil {
+		t.Fatal(err)
+	}
+	seq := bytes.Count(written, []byte("\n")) + 1
+	letter := fmt.Sprintf(`{"seq":%d,"at":"2026-12-14T17:00:00Z","kind":"letter_sent","by":"owner","to":"submitted","broker":"truthfinder",`+
+		`"letter":{"broker":"truthfinder","broker_name":"TruthFinder, LLC","to":"privacy@truthfinder.com","from":"owner@mail.test",`+
+		`"subject":"Request to delete personal information","body":"Please delete the personal information of Owner Sample.",`+
+		`"pack":"us-generic","pack_version":"1","template":"t","message_id":"m1@cloak.test"}}`+"\n", seq)
+	if err := os.WriteFile(ledger, append(written, letter...), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	read := strings.Replace(path(cloakapi.MailItemPath), "{mailID}", fmt.Sprintf("m%d", seq), 1)
+	if got := client.do(http.MethodGet, read, "", nil, http.StatusOK).Body.String(); !strings.Contains(got, "Please delete the personal information of Owner Sample.") ||
+		!strings.Contains(got, `"kind":"letter"`) {
+		t.Fatalf("the letter = %s", got)
 	}
 
 	client.do(http.MethodPut, cloakapi.MailboxPath, strings.Replace(fields, `"owner@mail.test","displayName"`, `"not an address","displayName"`, 1), nil, http.StatusUnprocessableEntity)

@@ -32,8 +32,12 @@ class _Server:
     def __init__(self, name, instructions=""):
         self.name = name
 
-    def tool(self, **_):
-        return lambda function: function
+    def tool(self, description="", **_):
+        def keep(function):
+            function.description = description
+            return function
+
+        return keep
 
 
 def load():
@@ -343,6 +347,11 @@ class CloakToolTests(unittest.TestCase):
         self.assertIn("设置 → 隐形斗篷", anas.CLOAK_NOTE)
         self.assertIn("云端", anas.CLOAK_NOTE)
         self.assertNotIn("只存在", anas.CLOAK_NOTE)
+        # A reply that waits is read by the member on the settings page; the
+        # tools never offer its words.
+        self.assertNotIn("摘要", anas.cloak_status.description)
+        self.assertIn("往来邮件", anas.cloak_review_reply.description)
+        self.assertIn("不要猜", anas.cloak_review_reply.description)
         # What the member did themselves is theirs to record there too.
         self.assertIn("我办完了", anas.CLOAK_NOTE)
 

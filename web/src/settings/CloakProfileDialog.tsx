@@ -24,10 +24,13 @@ const lines = (text: string) =>
 // state, and ticking it and saving is the consent the ledger records.
 export function ProfileDialog({
   target,
+  minors,
   onClose,
   onSaved,
 }: {
   target: ProfileTarget;
+  // minors says a new profile may be a minor's; the first trial makes none.
+  minors: boolean;
   onClose: () => void;
   onSaved: (name: string) => void;
 }) {
@@ -122,7 +125,7 @@ export function ProfileDialog({
           档案存在这台 NAS 上，只有你{who === "child" ? "和孩子的其他监护人" : ""}看得到，不经过 VNAS。
           删除信里只写姓名、所在州和回信地址。
         </p>
-        {!id && (
+        {!id && minors && (
           <Field label="这份档案是谁的" group>
             <Segmented
               label="这份档案是谁的"

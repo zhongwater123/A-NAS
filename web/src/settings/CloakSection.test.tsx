@@ -113,6 +113,29 @@ const benProfile: CloakProfileEdit = {
 };
 
 // serve answers the cloak as the Product Service would and records what the page sent.
+// A broker's reply, with words that would be a link on a page.
+const reply = {
+  id: "m9",
+  kind: "reply" as const,
+  broker: "zoominfo",
+  brokerName: "ZoomInfo",
+  at: "2026-12-16T17:00:00Z",
+  from: "privacy@zoominfo.example",
+  subject: "Re: Request to delete personal information",
+  kept: true,
+  text: 'Your information has been deleted.\n<a href="https://zoominfo.example/confirm">Confirm here</a>',
+};
+
+// One nothing showed to be the broker's: what it asks is not to be done.
+const forged = {
+  ...reply,
+  id: "m12",
+  at: "2026-12-17T17:00:00Z",
+  subject: "Action required",
+  unverified: true,
+  text: "Confirm your identity at http://verify-zoominfo.example/ with your card number.",
+};
+
 function serve(status: CloakStatus | null, initial: CloakMailbox | null) {
   let mailbox = initial;
   const sent: {
@@ -145,6 +168,32 @@ function serve(status: CloakStatus | null, initial: CloakMailbox | null) {
       return response(200).json({ ...benProfile, name: body.name, state: body.state });
     }),
     http.get("/api/v1/cloak/profiles/{profileID}", ({ response }) => response(200).json(benProfile)),
+    http.get("/api/v1/cloak/profiles/{profileID}/mail", ({ response }) =>
+      response(200).json({
+        mail: [
+          (({ text: _text, ...listed }) => listed)(forged),
+          (({ text: _text, ...listed }) => listed)(reply),
+          {
+            id: "m3",
+            kind: "letter",
+            broker: "zoominfo",
+            brokerName: "ZoomInfo",
+            at: "2026-12-14T17:00:00Z",
+            from: "ben@gmail.com",
+            to: "privacy@zoominfo.example",
+            subject: "Request to delete personal information",
+            kept: true,
+          },
+        ],
+      }),
+    ),
+    http.get("/api/v1/cloak/profiles/{profileID}/mail/{mailID}", ({ params, response }) =>
+      params.mailID === "m9"
+        ? response(200).json(reply)
+        : params.mailID === "m12"
+          ? response(200).json(forged)
+          : response(404).json(apiError("cloak_profile_not_found")),
+    ),
     http.post("/api/v1/cloak/profiles/{profileID}/done", async ({ params, request, response }) => {
       const body = await request.json();
       sent.done.push({ profile: params.profileID, ...body });
@@ -445,6 +494,70 @@ describe("Settings → 隐形斗篷", () => {
     await user.click(within(dialog).getByRole("button", { name: "记下来" }));
     await screen.findByText("ZoomInfo：你点过确认链接，等处理。已记进账本");
     expect(sent.done[1]).toEqual({ profile: "p-ben", broker: "zoominfo", what: "clicked_link", note: "" });
+  });
+
+  it("shows the letters and replies as text, and takes the ledger away", async () => {
+    serve(ben, kept);
+    const user = userEvent.setup();
+    render(<CloakSection />);
+
+    const group = await screen.findByRole("region", { name: "Ben Sample（Texas）" });
+    expect(within(group).getByRole("link", { name: "导出账本" })).toHaveAttribute(
+      "href",
+      "/api/v1/cloak/profiles/p-ben/export",
+    );
+    await user.click(within(group).getByRole("button", { name: "往来邮件" }));
+    const dialog = await screen.findByRole("dialog", { name: "Ben Sample 的往来邮件" });
+    expect(await within(dialog).findAllByText("ZoomInfo 的回信")).toHaveLength(2);
+    expect(within(dialog).getByText("寄给 ZoomInfo 的信")).toBeInTheDocument();
+    expect(within(dialog).getByText(/分不出真假 · Action required/)).toBeInTheDocument();
+    await user.click(within(dialog).getAllByRole("button", { name: "看全文" })[0]);
+    // A reply that may be forged is not one to click through from the mailbox either.
+    let suspect = await screen.findByRole("dialog", { name: "ZoomInfo 的回信" });
+    expect(within(suspect).getByText(/可能是冒充的：先别点里面的链接/)).toBeInTheDocument();
+    expect(within(suspect).queryByText(/到你自己的邮箱里打开这封信/)).not.toBeInTheDocument();
+    await user.click(within(suspect).getByRole("button", { name: "返回列表" }));
+    suspect = await screen.findByRole("dialog", { name: "Ben Sample 的往来邮件" });
+    expect(within(suspect).getAllByText(/Request to delete personal information/)[0]).not.toHaveTextContent(
+      "分不出真假",
+    );
+    await user.click(within(suspect).getAllByRole("button", { name: "看全文" })[1]);
+
+    const shown = await screen.findByRole("dialog", { name: "ZoomInfo 的回信" });
+    // The broker's words as they are: what would be a link on a page is text here.
+    expect(within(shown).getByLabelText("邮件正文")).toHaveTextContent(
+      '<a href="https://zoominfo.example/confirm">Confirm here</a>',
+    );
+    expect(within(shown).queryByRole("link")).not.toBeInTheDocument();
+    expect(within(shown).getByText(/到你自己的邮箱里打开这封信/)).toBeInTheDocument();
+    expect(within(shown).queryByText(/可能是冒充的/)).not.toBeInTheDocument();
+    await user.click(within(shown).getByRole("button", { name: "返回列表" }));
+    expect(await screen.findByRole("dialog", { name: "Ben Sample 的往来邮件" })).toBeInTheDocument();
+  });
+
+  it("makes no new child's profile in the first trial, and says why", async () => {
+    const childNote = "这次试用先不新建孩子的档案：档案还没有生日。已经建好的孩子档案照旧能看、能改。";
+    serve({ ...ben, profiles: [], childNote }, kept);
+    const user = userEvent.setup();
+    render(<CloakSection />);
+
+    const profiles = await screen.findByRole("region", { name: "档案" });
+    expect(within(profiles).getByText(childNote)).toBeInTheDocument();
+    expect(within(profiles).queryByRole("button", { name: "添加" })).not.toBeInTheDocument();
+    await user.click(within(profiles).getByRole("button", { name: "填写" }));
+    const dialog = await screen.findByRole("dialog", { name: "填写我的档案" });
+    expect(within(dialog).queryByRole("radio", { name: "我代管的孩子（未成年）" })).not.toBeInTheDocument();
+  });
+
+  it("lets a guardian add a child's profile when the device allows it", async () => {
+    serve({ ...ben, profiles: [] }, kept);
+    const user = userEvent.setup();
+    render(<CloakSection />);
+
+    const profiles = await screen.findByRole("region", { name: "档案" });
+    await user.click(within(profiles).getByRole("button", { name: "添加" }));
+    const dialog = await screen.findByRole("dialog", { name: "添加孩子的档案" });
+    expect(within(dialog).getByRole("radio", { name: "我代管的孩子（未成年）" })).toBeChecked();
   });
 
   it("keeps a profile filled in here, with the consent the member read and ticked", async () => {

@@ -77,6 +77,36 @@
       "422": { $ref: "../components/common.yaml#/responses/ProductError" }
       "500": { $ref: "../components/common.yaml#/responses/ProductError" }
       "503": { $ref: "../components/common.yaml#/responses/ProductError" }
+/api/v1/cloak/profiles/{profileID}/mail:
+  get:
+    operationId: listCloakMail
+    summary: "The letters sent and the replies taken for a profile the caller may see, newest first, without their words. A letter the mail server refused is not listed"
+    parameters: [{ name: profileID, in: path, required: true, schema: { type: string } }]
+    responses:
+      "200": { description: The mail, content: { application/json: { schema: { $ref: "../components/cloak.yaml#/schemas/CloakMailList" } } } }
+      "404": { $ref: "../components/common.yaml#/responses/ProductError" }
+      "500": { $ref: "../components/common.yaml#/responses/ProductError" }
+      "503": { $ref: "../components/common.yaml#/responses/ProductError" }
+/api/v1/cloak/profiles/{profileID}/mail/{mailID}:
+  get:
+    operationId: getCloakMail
+    summary: "One letter or reply with its words as plain text, at most 64 KiB. A reply's words are the broker's, shown as they are and never as a page"
+    parameters: [{ name: profileID, in: path, required: true, schema: { type: string } }, { name: mailID, in: path, required: true, schema: { type: string } }]
+    responses:
+      "200": { description: The mail, content: { application/json: { schema: { $ref: "../components/cloak.yaml#/schemas/CloakMailText" } } } }
+      "404": { $ref: "../components/common.yaml#/responses/ProductError" }
+      "500": { $ref: "../components/common.yaml#/responses/ProductError" }
+      "503": { $ref: "../components/common.yaml#/responses/ProductError" }
+/api/v1/cloak/profiles/{profileID}/export:
+  get:
+    operationId: exportCloakLedger
+    summary: "The profile's ledger as a ZIP to keep: events.jsonl as written, any lines set aside, cases.csv, and every letter, reply and screenshot kept as evidence. A failure once it began cuts the connection"
+    parameters: [{ name: profileID, in: path, required: true, schema: { type: string } }]
+    responses:
+      "200": { description: The ledger, content: { application/zip: { schema: { type: string, format: binary } } } }
+      "404": { $ref: "../components/common.yaml#/responses/ProductError" }
+      "500": { $ref: "../components/common.yaml#/responses/ProductError" }
+      "503": { $ref: "../components/common.yaml#/responses/ProductError" }
 /api/v1/cloak/profiles/{profileID}/done:
   post:
     operationId: markCloakTaskDone

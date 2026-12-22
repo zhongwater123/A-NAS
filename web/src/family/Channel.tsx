@@ -67,7 +67,11 @@ const backlogDays = 60;
 export function Channel({ baby }: { baby: FamilyBaby }) {
   const family = useFamily();
   const [board, setBoard] = useState<Board>("timeline");
-  const [draft, setDraft] = useState<Draft>();
+  const [draft, holdDraft] = useState<Draft>();
+  const [timelineDenied, setTimelineDenied] = useState(false);
+  const setDraft = (next?: Draft) => {
+    if (!timelineDenied || !next) holdDraft(next);
+  };
   const [editing, setEditing] = useState(false);
   // Every change to the channel bumps the version, so each board reads again.
   const [version, setVersion] = useState(0);
@@ -191,6 +195,7 @@ export function Channel({ baby }: { baby: FamilyBaby }) {
         <div className={styles.fcScroll}>
           <Tabs.Content value="timeline" className={styles.fcBoard}>
             <Timeline
+              key={`${family.userId}:${baby.id}`}
               baby={baby}
               version={version}
               growth={growth}
@@ -199,6 +204,10 @@ export function Channel({ baby }: { baby: FamilyBaby }) {
               onAdded={saved}
               onEdit={setDraft}
               onRecord={record}
+              onAccess={(allowed) => {
+                setTimelineDenied(!allowed);
+                if (!allowed) holdDraft(undefined);
+              }}
             />
           </Tabs.Content>
           <Tabs.Content value="album" className={styles.fcBoard}>
@@ -331,7 +340,9 @@ export function Channel({ baby }: { baby: FamilyBaby }) {
         </DropdownMenu.Portal>
       </DropdownMenu.Root>
 
-      {draft && <Composer baby={baby} draft={draft} onClose={() => setDraft(undefined)} onSaved={saved} />}
+      {!timelineDenied && draft && (
+        <Composer baby={baby} draft={draft} onClose={() => setDraft(undefined)} onSaved={saved} />
+      )}
       {editing && (
         <BabyDialog
           baby={baby}

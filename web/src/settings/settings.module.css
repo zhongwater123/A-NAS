@@ -3213,6 +3213,10 @@ button.set-row-command.danger {
   height: 24px;
   color: inherit;
 }
+.set-banner .volume-read-action {
+  min-height: 26px;
+  margin-inline-start: 8px;
+}
 .set-banner.error {
   color: #a32c38;
   background: var(--set-danger-soft);
@@ -5171,4 +5175,21 @@ button.set-row-command:disabled:hover {
   letter-spacing: 0.02em;
   word-break: break-all;
   resize: none;
+}
+/* A letter or a broker's reply in Settings → 隐形斗篷, as plain text. */
+.setMailText {
+  max-height: 50vh;
+  margin: 0;
+  padding: 12px;
+  overflow: auto;
+  border-radius: 8px;
+  background: var(--set-fill);
+  color: var(--set-text);
+  font:
+    13px / 1.55 ui-monospace,
+    SFMono-Regular,
+    Consolas,
+    monospace;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
 }

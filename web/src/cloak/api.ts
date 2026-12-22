@@ -10,9 +10,11 @@ import type {
   CloakBrokerTask,
   CloakCase,
   CloakDone,
+  CloakMail,
   CloakMailbox,
   CloakMailboxCheck,
   CloakMailboxFields,
+  CloakMailText,
   CloakNotice,
   CloakProfile,
   CloakProfileEdit,
@@ -26,9 +28,11 @@ export type {
   CloakAddress,
   CloakBrokerTask,
   CloakCase,
+  CloakMail,
   CloakMailbox,
   CloakMailboxCheck,
   CloakMailboxFields,
+  CloakMailText,
   CloakNotice,
   CloakProfile,
   CloakProfileEdit,
@@ -84,6 +88,19 @@ export const markDone = (profile: string, done: CloakDone) =>
   call(
     client.POST("/api/v1/cloak/profiles/{profileID}/done", { params: { path: { profileID: profile } }, body: done }),
   );
+
+// readMail lists a profile's letters and replies, newest first; readMailText is one with its
+// words, which for a reply are the broker's, to show as text.
+export const readMail = (profile: string, signal?: AbortSignal) =>
+  call(client.GET("/api/v1/cloak/profiles/{profileID}/mail", { params: { path: { profileID: profile } }, signal }));
+export const readMailText = (profile: string, mail: string) =>
+  call(
+    client.GET("/api/v1/cloak/profiles/{profileID}/mail/{mailID}", {
+      params: { path: { profileID: profile, mailID: mail } },
+    }),
+  );
+// exportURL is where the browser downloads a profile's ledger as a ZIP.
+export const exportURL = (profile: string) => `/api/v1/cloak/profiles/${encodeURIComponent(profile)}/export`;
 
 // A provider's servers, filled in when the member picks it. Outlook and Hotmail take only
 // OAuth for SMTP and IMAP now, which the cloak does not do.

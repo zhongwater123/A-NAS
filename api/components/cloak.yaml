@@ -140,6 +140,7 @@ schemas:
     properties:
       mailbox: { type: string, description: "The address letters go from; absent before the member sets one." }
       note: { type: string }
+      childNote: { type: string, description: "Why no new profile of a minor can be made now; absent when one can. Profiles of minors made before stay." }
       profiles: { type: array, items: { $ref: "#/schemas/CloakProfile" } }
       todo: { type: array, items: { $ref: "#/schemas/CloakTodo" } }
   CloakAddress:
@@ -184,6 +185,45 @@ schemas:
       phones: { type: array, items: { type: string } }
       emails: { type: array, items: { type: string } }
       consent: { type: string, description: "The consent last given for it." }
+  CloakMail:
+    type: object
+    additionalProperties: false
+    required: [id, kind, broker, brokerName, at, from, subject, kept]
+    properties:
+      id: { type: string }
+      kind: { type: string, enum: [letter, reply] }
+      broker: { type: string }
+      brokerName: { type: string }
+      at: { type: string, format: date-time }
+      from: { type: string }
+      to: { type: string }
+      subject: { type: string }
+      kept: { type: boolean, description: "The words can be read here. A reply too large, or past the profile's quota, was recorded by its header only." }
+      unverified: { type: boolean, description: "Nothing showed this reply is the broker's: it may be forged, and its links are not to be followed." }
+  CloakMailList:
+    type: object
+    additionalProperties: false
+    required: [mail]
+    properties:
+      mail: { type: array, items: { $ref: "#/schemas/CloakMail" } }
+  CloakMailText:
+    type: object
+    description: "A CloakMail with its words."
+    additionalProperties: false
+    required: [id, kind, broker, brokerName, at, from, subject, kept, text]
+    properties:
+      id: { type: string }
+      kind: { type: string, enum: [letter, reply] }
+      broker: { type: string }
+      brokerName: { type: string }
+      at: { type: string, format: date-time }
+      from: { type: string }
+      to: { type: string }
+      subject: { type: string }
+      kept: { type: boolean }
+      unverified: { type: boolean }
+      text: { type: string, description: "Plain text; a reply's is the broker's, untrusted." }
+      clipped: { type: boolean, description: "Only the first 64 KiB are here; the export has it whole." }
   CloakDone:
     type: object
     additionalProperties: false

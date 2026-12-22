@@ -239,7 +239,7 @@ func (s *Service) takeReply(m *Mailbox, f fetched, sent, closed map[string]bool,
 	if unkept := s.unkeptReason(lc.profile.ID, f); unkept != "" {
 		return s.recordUnkept(lc, p, unkept)
 	}
-	verified, why := verify(p, sent, m.TrustedAuthServID)
+	verified, why, reason := verify(p, sent, m.TrustedAuthServID)
 	kind := classify(p)
 	evidence, err := s.keepEvidence(lc.profile.ID, raw, "eml", "reply")
 	if err != nil {
@@ -266,24 +266,27 @@ func (s *Service) takeReply(m *Mailbox, f fetched, sent, closed map[string]bool,
 			reply.Why += "；退回的只是抄送地址 " + letter.CC + "，信已经送到 " + letter.To
 		}
 	}
+	look := func(code, words string) {
+		reply.NeedsReview, reply.Why, reply.Reasons = true, reply.Why+words, append(reply.Reasons, code)
+	}
 	switch {
 	case !verified:
-		reply.NeedsReview = true
+		look(reason, "")
 	case copyOnly:
 		// The broker has the letter: the case stays where it is.
 	case unclear:
-		reply.NeedsReview, reply.Why = true, reply.Why+"；这封信有抄送，分不出退回的是哪个地址"
+		look(ReasonCopyUnclear, "；这封信有抄送，分不出退回的是哪个地址")
 	case !known:
-		reply.NeedsReview, reply.Why = true, reply.Why+"；分不出是什么回复"
+		look(ReasonUnknownKind, "；分不出是什么回复")
 	case ambiguous:
-		reply.NeedsReview, reply.Why = true, reply.Why+"；同一家有几封信在途，分不出是回哪一封"
+		look(ReasonAmbiguous, "；同一家有几封信在途，分不出是回哪一封")
 	case effect.state == "":
 		// A receipt shows only until the broker says something more.
 		if lc.c.Outcome == "" {
 			e.Outcome = effect.outcome
 		}
 	case !CanTransition(lc.c.State, effect.state):
-		reply.NeedsReview, reply.Why = true, reply.Why+"；账本的状态机不允许从 "+lc.c.State+" 到 "+effect.state
+		look(ReasonState, "；账本的状态机不允许从 "+lc.c.State+" 到 "+effect.state)
 	default:
 		e.To, e.Outcome = effect.state, effect.outcome
 	}
@@ -338,7 +341,7 @@ func (s *Service) recordUnkept(lc *letterCase, p parsedReply, why string) error 
 		return nil
 	}
 	reply := &Reply{ID: id, MessageID: clip(p.messageID), From: clip(p.from), Subject: clip(p.subject), Kind: ReplyUnknown, Why: why,
-		Snippet: snippet(p.text), NeedsReview: true}
+		Reasons: []string{ReasonUnkept}, Snippet: snippet(p.text), NeedsReview: true}
 	if date, err := p.header.Date(); err == nil {
 		reply.Date = date.UTC().Format(time.RFC3339)
 	}

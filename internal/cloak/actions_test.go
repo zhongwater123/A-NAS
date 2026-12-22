@@ -17,7 +17,8 @@ var start = time.Date(2026, 12, 14, 17, 0, 0, 0, time.UTC)
 func newTestService(t *testing.T, transport Transport) (*Service, *fakeClock) {
 	t.Helper()
 	clock := &fakeClock{now: start}
-	s, err := New(Options{Dir: t.TempDir(), Now: clock.Now, Transport: transport, SendGap: time.Millisecond, Logger: quietLogger()})
+	s, err := New(Options{Dir: t.TempDir(), Now: clock.Now, Transport: transport, SendGap: time.Millisecond, Logger: quietLogger(),
+		ChildProfiles: true})
 	if err != nil {
 		t.Fatal(err)
 	}

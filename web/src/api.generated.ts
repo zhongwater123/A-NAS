@@ -1191,6 +1191,57 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/cloak/profiles/{profileID}/mail": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** The letters sent and the replies taken for a profile the caller may see, newest first, without their words. A letter the mail server refused is not listed */
+        get: operations["listCloakMail"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/cloak/profiles/{profileID}/mail/{mailID}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** One letter or reply with its words as plain text, at most 64 KiB. A reply's words are the broker's, shown as they are and never as a page */
+        get: operations["getCloakMail"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/cloak/profiles/{profileID}/export": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** The profile's ledger as a ZIP to keep: events.jsonl as written, any lines set aside, cases.csv, and every letter, reply and screenshot kept as evidence. A failure once it began cuts the connection */
+        get: operations["exportCloakLedger"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/cloak/profiles/{profileID}/done": {
         parameters: {
             query?: never;
@@ -6659,6 +6710,9 @@ export interface components {
             restoring?: boolean;
             spread?: components["schemas"]["VolumeSpread"];
         };
+        VolumeList: {
+            items: components["schemas"]["Volume"][];
+        };
         /** @description Present while data or metadata are outside the layout's Btrfs profiles, after disks were added. */
         VolumeConversion: {
             /**
@@ -7217,6 +7271,8 @@ export interface components {
             /** @description The address letters go from; absent before the member sets one. */
             mailbox?: string;
             note: string;
+            /** @description Why no new profile of a minor can be made now; absent when one can. Profiles of minors made before stay. */
+            childNote?: string;
             profiles: components["schemas"]["CloakProfile"][];
             todo: components["schemas"]["CloakTodo"][];
         };
@@ -7436,7 +7492,7 @@ export interface components {
             url?: string;
             thumbnail?: string;
         };
-        /** @description Part of a page, sent as the tab's engines answer; each field holds only what is new since the update before. */
+        /** @description Part of a page, sent as the tab's engines answer; each field holds only what is new since the update before, except the counts pending and answered. */
         WebSearchUpdate: {
             /** @description To show after the results of the updates before: the engines that answered since take turns in the tab's order, each with its own results in its own order. */
             results: components["schemas"]["WebSearchResult"][];
@@ -7453,6 +7509,8 @@ export interface components {
             busy: string[];
             /** @description The engines still searching or waiting for their turn; 0 in the last update. */
             pending: number;
+            /** @description The engines that have answered this search so far, whether or not they found anything. 0 in the last update, with engines under unresponsive, paused or busy, means that nothing is known about the page. */
+            answered: number;
         };
         WebSearchFound: {
             /** Format: uri */
@@ -9629,6 +9687,44 @@ export interface components {
             /** Format: int64 */
             capacityBytes?: number;
         };
+        CloakMail: {
+            id: string;
+            /** @enum {string} */
+            kind: "letter" | "reply";
+            broker: string;
+            brokerName: string;
+            /** Format: date-time */
+            at: string;
+            from: string;
+            to?: string;
+            subject: string;
+            /** @description The words can be read here. A reply too large, or past the profile's quota, was recorded by its header only. */
+            kept: boolean;
+            /** @description Nothing showed this reply is the broker's: it may be forged, and its links are not to be followed. */
+            unverified?: boolean;
+        };
+        CloakMailList: {
+            mail: components["schemas"]["CloakMail"][];
+        };
+        /** @description A CloakMail with its words. */
+        CloakMailText: {
+            id: string;
+            /** @enum {string} */
+            kind: "letter" | "reply";
+            broker: string;
+            brokerName: string;
+            /** Format: date-time */
+            at: string;
+            from: string;
+            to?: string;
+            subject: string;
+            kept: boolean;
+            unverified?: boolean;
+            /** @description Plain text; a reply's is the broker's, untrusted. */
+            text: string;
+            /** @description Only the first 64 KiB are here; the export has it whole. */
+            clipped?: boolean;
+        };
         CloakDone: {
             broker: string;
             /** @enum {string} */
@@ -10495,6 +10591,7 @@ export type Wallpaper = components['schemas']['Wallpaper'];
 export type WallpaperStyleChange = components['schemas']['WallpaperStyleChange'];
 export type VolumeLayout = components['schemas']['VolumeLayout'];
 export type Volume = components['schemas']['Volume'];
+export type VolumeList = components['schemas']['VolumeList'];
 export type VolumeConversion = components['schemas']['VolumeConversion'];
 export type VolumeSpread = components['schemas']['VolumeSpread'];
 export type StorageAction = components['schemas']['StorageAction'];
@@ -10722,6 +10819,9 @@ export type AgentTokenList = components['schemas']['AgentTokenList'];
 export type AgentTokenRequest = components['schemas']['AgentTokenRequest'];
 export type AgentTokenCreated = components['schemas']['AgentTokenCreated'];
 export type MissingDisk = components['schemas']['MissingDisk'];
+export type CloakMail = components['schemas']['CloakMail'];
+export type CloakMailList = components['schemas']['CloakMailList'];
+export type CloakMailText = components['schemas']['CloakMailText'];
 export type CloakDone = components['schemas']['CloakDone'];
 export type PhoneHotspotSettings = components['schemas']['PhoneHotspotSettings'];
 export type PhoneHotspotSettingsChange = components['schemas']['PhoneHotspotSettingsChange'];
@@ -11937,9 +12037,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": {
-                        items: components["schemas"]["Volume"][];
-                    };
+                    "application/json": components["schemas"]["VolumeList"];
                 };
             };
         };
@@ -13215,6 +13313,82 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["CloakProfileEdit"];
+                };
+            };
+            404: components["responses"]["ProductError"];
+            500: components["responses"]["ProductError"];
+            503: components["responses"]["ProductError"];
+        };
+    };
+    listCloakMail: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                profileID: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The mail */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CloakMailList"];
+                };
+            };
+            404: components["responses"]["ProductError"];
+            500: components["responses"]["ProductError"];
+            503: components["responses"]["ProductError"];
+        };
+    };
+    getCloakMail: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                profileID: string;
+                mailID: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The mail */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CloakMailText"];
+                };
+            };
+            404: components["responses"]["ProductError"];
+            500: components["responses"]["ProductError"];
+            503: components["responses"]["ProductError"];
+        };
+    };
+    exportCloakLedger: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                profileID: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The ledger */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/zip": string;
                 };
             };
             404: components["responses"]["ProductError"];

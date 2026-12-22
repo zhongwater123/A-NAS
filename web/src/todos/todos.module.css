@@ -316,3 +316,50 @@
     transition: none;
   }
 }
+
+/* Shown inside the edit dialog; choices never submit the form. */
+.td-conflict {
+  display: grid;
+  gap: 8px;
+}
+.td-conflict p {
+  margin: 0;
+}
+.td-conflict > button {
+  justify-self: start;
+}
+.td-differences {
+  display: grid;
+  gap: 4px;
+  margin: 6px 0;
+}
+.td-differences > div {
+  display: grid;
+  grid-template-columns: minmax(76px, auto) minmax(0, 1fr);
+  gap: 10px;
+  font-size: 13px;
+}
+.td-differences dt {
+  color: var(--td-muted);
+}
+.td-differences dd {
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+.td-conflict-choice {
+  display: grid;
+  gap: 4px;
+  min-width: 0;
+  margin: 0;
+  border: 0;
+  padding: 0 0 4px;
+}
+.td-conflict-choice legend {
+  font-weight: 600;
+}
+.td-conflict-choice label {
+  display: flex;
+  gap: 6px;
+  align-items: baseline;
+  overflow-wrap: anywhere;
+}

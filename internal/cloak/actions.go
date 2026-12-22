@@ -338,13 +338,6 @@ func reason(err error) string {
 	return strings.TrimPrefix(strings.TrimPrefix(err.Error(), ErrInvalid.Error()+": "), ErrNotFound.Error()+": ")
 }
 
-func lines(values []string) string {
-	if len(values) == 0 {
-		return "（无）"
-	}
-	return strings.Join(values, "\n")
-}
-
 func (s *Service) prepareSendLetters(a *action, raw []byte) error {
 	var args sendLettersArgs
 	digest, err := canonical(a.tool, raw, &args)
@@ -493,7 +486,6 @@ func (s *Service) sendLetters(ctx context.Context, a *action, p *Profile, letter
 		}
 		err = s.deliver(ctx, a, p, m, letter, ResponseDue)
 		var sendErr sendError
-		var unrecorded unrecordedError
 		switch {
 		case err == nil:
 			done = append(done, letter.BrokerName)
@@ -508,7 +500,7 @@ func (s *Service) sendLetters(ctx context.Context, a *action, p *Profile, letter
 			// fail the same way, so it waits.
 			s.logger.Error("cloak letter not recorded", "profile", p.ID, "broker", letter.Broker, "error", err)
 			rest := letters[i:]
-			if errors.As(err, &unrecorded) {
+			if _, ok := errors.AsType[unrecordedError](err); ok {
 				maybe, rest = append(maybe, letter.BrokerName), letters[i+1:]
 			}
 			for _, r := range rest {
@@ -707,7 +699,7 @@ func (s *Service) sendAppeal(ctx context.Context, a *action, p *Profile, letter 
 		return "", invalid("%s 的同意已经撤回", p.Name)
 	}
 	if err := s.deliver(ctx, a, p, m, letter, AppealDue); err != nil {
-		if errors.As(err, new(unrecordedError)) {
+		if _, ok := errors.AsType[unrecordedError](err); ok {
 			return fmt.Sprintf("给 %s 的上诉信可能已寄出：邮件服务器收下了，但没能记进账本；账本里记作“可能已寄出”，不会再寄。", letter.BrokerName), nil
 		}
 		return "", err
