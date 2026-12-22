@@ -19,7 +19,9 @@ day of recall, R6 and V2. It recomputes everything, the worst case; caching
 the per-photo scores would make it cheaper. Running it for 30 days as well
 separates the per-day part from the part that does not depend on today. The
 importance head is a per-photo signal worked out once when a photo is
-indexed, so it is timed apart, per photo. K3 rarity (weight 0 since
+indexed, so it is timed apart, per photo. The product runs the pass on one thread,
+so the children do too (ONE_THREAD); CPU time adds up every thread, and OpenBLAS's
+spin while they wait for each other. K3 rarity (weight 0 since
 2026-11-16) is timed on the single libraries only and estimated beyond them:
 it holds an n x n matrix.
 
@@ -57,6 +59,7 @@ from eval import (
 
 SIZES = ("user", "all", "all3")
 SHIFTS = (12, 24)  # years; multiples of 4 keep 29 February valid
+ONE_THREAD = {"OPENBLAS_NUM_THREADS": "1"}  # read when NumPy is imported, so it is set for the child, not in it
 RARITY_LIMIT = 5000  # photos; above this the n x n matrix is only estimated
 
 
@@ -66,6 +69,11 @@ def peak_mib():
     import resource
 
     return resource.getrusage(resource.RUSAGE_SELF).ru_maxrss / 1024
+
+
+def threads():
+    """Threads of this process: 1 when OpenBLAS kept to ONE_THREAD (it starts its own on import)."""
+    return len(os.listdir("/proc/self/task"))
 
 
 def shifted(photo, years, tag):
@@ -145,7 +153,7 @@ def child(args):
         rows = [measure(f"synthetic-{n}", photos, stacks, trips, synth.head(), dict(select.WEIGHTS), rules)]
         rows[0].update(stacks=len(stacks), trip_count=len(trips))
         out = {"size": args.child, "interpreter_peak_mib": round(started), "after_loading_peak_mib": round(loaded),
-               "final_peak_mib": round(peak_mib()), "libraries": rows}
+               "final_peak_mib": round(peak_mib()), "threads": threads(), "libraries": rows}
         print(json.dumps(out))
         return
     table = signals.read_table(args.signals)
@@ -162,7 +170,7 @@ def child(args):
     loaded = peak_mib()
     rows = [measure(name, photos, stacks, trips, head, dict(select.WEIGHTS), rules) for name, photos, stacks, trips in rows_in]
     out = {"size": args.child, "interpreter_peak_mib": round(started), "after_loading_peak_mib": round(loaded),
-           "final_peak_mib": round(peak_mib()), "libraries": rows}
+           "final_peak_mib": round(peak_mib()), "threads": threads(), "libraries": rows}
     print(json.dumps(out))
 
 
@@ -173,7 +181,7 @@ def summarise(result):
             "photos": rows[0]["photos"] if len(rows) == 1 else [min(r["photos"] for r in rows),
                                                                  max(r["photos"] for r in rows)],
             "daily_cpu_s_median": daily[len(daily) // 2], "daily_cpu_s_max": daily[-1],
-            "peak_mib": result["final_peak_mib"], "after_loading_mib": result["after_loading_peak_mib"]}
+            "threads": result["threads"], "peak_mib": result["final_peak_mib"], "after_loading_mib": result["after_loading_peak_mib"]}
 
 
 def main():
@@ -207,7 +215,7 @@ def main():
     results = []
     for size in sizes:
         done = subprocess.run([sys.executable, "-m", "eval.memories_cost", *passed, "--child", size],
-                              check=False, capture_output=True, text=True)
+                              check=False, capture_output=True, text=True, env={**os.environ, **ONE_THREAD})
         if done.returncode:
             raise SystemExit(f"size {size} failed:\n{done.stderr[-3000:]}")
         results.append(json.loads(done.stdout.strip().splitlines()[-1]))

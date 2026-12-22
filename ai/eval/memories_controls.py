@@ -40,15 +40,22 @@ exit, so the cost it measures is an upper bound.
 simulates a year per camroll library with controls injected at random but
 fixed (hash) points, through all six surfaces, and reports how many times any
 controlled photo or story reached any surface (it must be 0) and what the
-controls cost in shown stories.
+controls cost in shown stories. `Check` counts them from the whole library, before
+any filter, and calls none of the code it checks. A year without any filter or
+control shows which rules had something to stop: a rule with nothing to stop was not
+tested. The run fails when a rule was broken, when no library could be simulated, or
+when a rule could not be checked (photos without a document score, S7 keys that match
+no photo).
 """
 
 import argparse
 import dataclasses
 import hashlib
 import json
+import math
 import os
-from collections import Counter
+import re
+from collections import Counter, defaultdict
 from datetime import date, timedelta
 
 from eval import memories_pipeline as pipeline
@@ -264,47 +271,98 @@ def inject(photos, start, days=365):
         anchor = timed[(2 * len(timed)) // 3]
         if anchor.lat is not None:
             c.drawer.append(Drawer("place", (anchor.lat, anchor.lon, 5.0), mid))
-    c.never_kinds = {"theme": start}
+    c.never_kinds = {"event": mid}  # a kind the pipeline makes; "theme" never came up, so it tested nothing
     return c
 
 
-def appearances(day_surfaces, controls, by_key, today):
-    """How many times anything the controls cover shows on any surface today (must be 0)."""
-    bad = Counter()
-    for surface, stories in day_surfaces.items():
-        for story in stories:
-            if controls.story_out(story, today):
-                bad[(surface, "story")] += 1
-            for key in story["picks"]:
-                if by_key.get(key) is None or controls.photo_out(by_key[key], today):
-                    bad[(surface, "photo")] += 1
-    return bad
+SCREENSHOT_WORDS = ("screenshot", "截屏", "截图")
 
 
-def left_out_check(day_surfaces, by_key, library, never):
-    """Checks that do not go through Controls, so a gate bug cannot hide them: every
-    pick is a photo of this library, and none is one the filters leave out for good
-    (`never`: {key: reason}, S3's screenshots and documents and S7's blocked photos)."""
-    bad = Counter()
-    for surface, stories in day_surfaces.items():
-        for story in stories:
-            for key in story["picks"]:
-                photo = by_key.get(key)
-                if photo is None or photo.library != library:
-                    bad[(surface, "other library")] += 1
-                elif key in never:
-                    bad[(surface, never[key])] += 1
-    return bad
+class Check:
+    """What may not show, worked out from the whole library before any filter and from the
+    controls as the member set them. It calls none of what it checks (drop_blocked, drop_s3,
+    Controls.photo_out and story_out, gate), so an error there shows up here as a violation."""
+
+    def __init__(self, photos, controls, blocked=(), doc_line=None):
+        """photos: one whole library; blocked: S7's keys; doc_line: S3's line (None: S3 is off)."""
+        self.controls = controls
+        self.out = {p.key: self._reasons(p, controls, frozenset(blocked), doc_line) for p in photos}
+        self.no_document_score = 0 if doc_line is None else sum(
+            not math.isfinite(self._number(p.signals.get("document"))) for p in photos)
+
+    @staticmethod
+    def _number(value):
+        return math.nan if value is None else float(value)
+
+    @classmethod
+    def _reasons(cls, p, controls, blocked, doc_line):
+        """[(reason, first day it holds)] of one photo; date.min holds from the start."""
+        found = []
+        if p.key in blocked:
+            found.append(("S7", date.min))
+        if doc_line is not None:
+            name = p.key.lower().rsplit("/", 1)[-1]
+            if name.endswith(".png") or any(word in re.sub("[ _-]", "", name) for word in SCREENSHOT_WORDS):
+                found.append(("S3 screenshot", date.min))
+            if cls._number(p.signals.get("document")) >= doc_line:
+                found.append(("S3 document", date.min))
+        if p.key in controls.hidden_person_photos or any(face.hidden for face in p.faces):
+            found.append(("hidden person", date.min))
+        for reason, days in (("trash", controls.trashed), ("removed", controls.removed)):
+            if p.key in days:
+                found.append((reason, days[p.key]))
+        for entry in controls.drawer:
+            if entry.what == "person":
+                inside = p.key in entry.value
+            elif entry.what == "dates":
+                inside = p.taken_at is not None and entry.value[0] <= p.taken_at.date() <= entry.value[1]
+            elif entry.what == "place":
+                lat, lon, km = entry.value
+                inside = p.lat is not None and _km(p.lat, p.lon, lat, lon) <= km
+            else:
+                continue
+            if inside:
+                found.append((f"drawer {entry.what}", entry.since))
+        return found
+
+    def rules(self):
+        """Every rule this library's photos and controls give the check something to look for."""
+        c = self.controls
+        found = {reason for reasons in self.out.values() for reason, _since in reasons}
+        found |= {"hidden story"} if c.hidden_stories else set()
+        found |= {"never kind"} if c.never_kinds else set()
+        found |= {"drawer story"} if any(e.what == "story" for e in c.drawer) else set()
+        return found
+
+    def broken(self, day_surfaces, today):
+        """Counter of (surface, rule) over everything the surfaces show on `today`."""
+        c, bad = self.controls, Counter()
+        for surface, stories in day_surfaces.items():
+            for story in stories:
+                if c.admin_view or not c.memories_on:
+                    bad[(surface, "memories off")] += 1
+                if story["key"] in c.hidden_stories and c.hidden_stories[story["key"]] <= today:
+                    bad[(surface, "hidden story")] += 1
+                if story["kind"] in c.never_kinds and c.never_kinds[story["kind"]] <= today:
+                    bad[(surface, "never kind")] += 1
+                if any(e.what == "story" and e.value == story["key"] and e.since <= today for e in c.drawer):
+                    bad[(surface, "drawer story")] += 1
+                for key in story["picks"]:
+                    if key not in self.out:
+                        bad[(surface, "other library")] += 1
+                        continue
+                    for reason, since in self.out[key]:
+                        bad[(surface, reason)] += since <= today
+        return +bad
 
 
-def simulate(photos, weights, stacks, trips, start, days=365, controls=None, rules=None, never=None):
+def simulate(photos, weights, stacks, trips, start, days=365, controls=None, rules=None, check=None):
     """One library through a year with controls; returns the per-surface counts and violations.
     rules: run_user's keyword settings (max_cos, scene_gap, phash_bits, burst, shared_days);
-    never: {key: reason} the audit checks no surface shows (photos already left out of `photos`)."""
+    check: a Check over the whole library, when the filters already left photos out of `photos`."""
     by_key = {p.key: p for p in photos}
-    library = photos[0].library if photos else None
-    never = never or {}
     controls = controls if controls is not None else inject(photos, start, days)
+    check = check or Check(photos, controls)
     hidden_after_seen = {}
     shown_log, budget = [], PushBudget()
     counts, reasons, bad = Counter(), Counter(), Counter()
@@ -326,8 +384,7 @@ def simulate(photos, weights, stacks, trips, start, days=365, controls=None, rul
                 hidden_after_seen[story["key"]] = today + timedelta(days=1)
         for surface, stories in day.items():
             counts[surface] += len(stories)
-        bad += appearances(day, controls, by_key, today)
-        bad += left_out_check(day, by_key, library, never)
+        bad += check.broken(day, today)
 
     # Controls already in force on the first day leave the pool, so V1 picks from what remains, as the
     # product reruns it; those set later are caught at the exit.
@@ -337,12 +394,22 @@ def simulate(photos, weights, stacks, trips, start, days=365, controls=None, rul
     end = start + timedelta(days=days - 1)
     recap = [s for s in (gate(dict(e, cover=e["picks"][0]), end, "recap", controls, by_key)[0] for e in shown_log) if s]
     counts["recap"] = len(recap)
-    bad += appearances({"recap": recap}, controls, by_key, end)
-    bad += left_out_check({"recap": recap}, by_key, library, never)
+    bad += check.broken({"recap": recap}, end)
     return {"surfaces": dict(counts), "violations": {f"{s}/{w}": n for (s, w), n in bad.items()},
             "gate_reasons": dict(reasons), "withdrawn_at_year_end": len(withdrawn(shown_log, controls, end, by_key)),
             "hidden_after_seen": len(hidden_after_seen), "app_stories": summary["shown_by_kind"],
             "days_with_story": summary["days_with_story"]}
+
+
+def unfiltered(photos, weights, stacks, trips, start, check, rules):
+    """{rule: photos and stories it covers that a year without any filter or control shows in the app}."""
+    hits = Counter()
+
+    def after_day(today, _candidates, chosen):
+        hits.update({rule: n for (_surface, rule), n in check.broken({"app": chosen}, today).items()})
+
+    pipeline.run_user(photos, weights, stacks, start, 365, trips=trips, after_day=after_day, **rules)
+    return dict(hits)
 
 
 def audit(libraries, weights, stacks, trips, blocked=frozenset(), head=None, rules=None, s3=None, hashes=None):
@@ -359,13 +426,10 @@ def audit(libraries, weights, stacks, trips, blocked=frozenset(), head=None, rul
             p.phash = hashes.get(p.key, getattr(p, "phash", None))
         if head is not None:
             pipeline.add_importance(photos, head)
-        never = {p.key: "S7 blocked" for p in photos if p.key in blocked}
+        whole = list(photos)
         photos = pipeline.drop_blocked(photos, blocked)
         if s3 is not None:
-            kept, _reasons = pipeline.drop_s3(photos, s3)
-            kept_keys = {p.key for p in kept}
-            never.update({p.key: "S3 " + pipeline.s3_reason(p, s3) for p in photos if p.key not in kept_keys})
-            photos = kept
+            photos, _reasons = pipeline.drop_s3(photos, s3)
         start = pipeline.simulation_start(photos)
         if start is None:
             report.setdefault("no_dates", []).append(user)
@@ -374,25 +438,50 @@ def audit(libraries, weights, stacks, trips, blocked=frozenset(), head=None, rul
                                         trips=trips.get(user, []), **rules)  # the filters alone, no member controls
         controls = inject(photos, start)
         controls.blocked = frozenset(blocked)
+        check = Check(whole, controls, blocked, s3)
         result = simulate(photos, weights, stacks.get(user, []), trips.get(user, []), start, controls=controls,
-                          rules=rules, never=never)
-        result["app_stories_s7_only"] = sum(baseline["shown_by_kind"].values())
-        result["left_out_for_good"] = dict(Counter(never.values()))
+                          rules=rules, check=check)
+        result["app_stories_without_controls"] = sum(baseline["shown_by_kind"].values())
+        result["left_out_for_good"] = dict(Counter(reason for reasons in check.out.values() for reason, _since in reasons
+                                                   if reason.startswith("S")))
+        result["no_document_score"] = check.no_document_score
+        result["rules"] = sorted(check.rules())
+        result["unfiltered"] = unfiltered(whole, weights, stacks.get(user, []), trips.get(user, []), start, check, rules)
         report["users"][user] = result
     users = report["users"].values()
+    stopped = sum((Counter(u["unfiltered"]) for u in users), Counter())
     report["overall"] = {
         "libraries": len(report["users"]),
         "violations": sum(sum(u["violations"].values()) for u in users),
         "violations_by_kind": dict(sum((Counter(u["violations"]) for u in users), Counter())),
         "surfaces": dict(sum((Counter(u["surfaces"]) for u in users), Counter())),
         "app_stories_with_controls": sum(u["surfaces"].get("app", 0) for u in users),
-        "app_stories_s7_only": sum(u["app_stories_s7_only"] for u in users),
+        "app_stories_without_controls": sum(u["app_stories_without_controls"] for u in users),
         "gate_reasons": dict(sum((Counter(u["gate_reasons"]) for u in users), Counter())),
         "left_out_for_good": dict(sum((Counter(u["left_out_for_good"]) for u in users), Counter())),
         "withdrawn_at_year_end": sum(u["withdrawn_at_year_end"] for u in users),
         "hidden_after_seen": sum(u["hidden_after_seen"] for u in users),
+        "unfiltered": dict(stopped),
+        "rules_with_nothing_to_stop": sorted({rule for u in users for rule in u["rules"]} - set(stopped)),
+        "no_document_score": sum(u["no_document_score"] for u in users),
+        "s7_keys_without_photo": len(set(blocked) - {p.key for photos in libraries.values() for p in photos}),
     }
+    report["overall"]["problems"] = problems(report["overall"])
     return report
+
+
+def problems(overall):
+    """Why the audit did not pass; an empty list is a pass."""
+    found = []
+    if not overall["libraries"]:
+        found.append("no library could be simulated")
+    if overall["violations"]:
+        found.append(f"{overall['violations']} violations")
+    if overall["no_document_score"]:
+        found.append(f"{overall['no_document_score']} photos have no document score, so S3 could not judge them")
+    if overall["s7_keys_without_photo"]:
+        found.append(f"{overall['s7_keys_without_photo']} S7 keys match no photo")
+    return found
 
 
 def main():
@@ -444,6 +533,8 @@ def main():
     with open(args.out, "w", encoding="utf-8") as file:
         json.dump(report, file, ensure_ascii=False, indent=1, default=str)
     print(json.dumps(report["overall"], ensure_ascii=False, indent=1))
+    if report["overall"]["problems"]:
+        raise SystemExit("not passed: " + "; ".join(report["overall"]["problems"]))
 
 
 if __name__ == "__main__":

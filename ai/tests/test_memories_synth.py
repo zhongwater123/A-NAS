@@ -1,4 +1,10 @@
+import contextlib
+import io
+import json
+import os
+import tempfile
 import unittest
+from unittest import mock
 
 try:
     import numpy as np
@@ -36,6 +42,25 @@ class LibraryTest(unittest.TestCase):
         self.assertGreater(row["stories_considered"]["events"], 0)
         self.assertGreater(row["stories_considered"]["trips"], 0)
         self.assertEqual(set(memories_cost.adopted_rules()) - set(pipeline.run_user.__code__.co_varnames), set())
+
+
+class ThreadTest(unittest.TestCase):
+    def test_every_size_runs_in_a_child_held_to_one_thread(self):
+        row = {"library": "s", "photos": 10, "daily_cpu_s": 0.1}
+        line = json.dumps({"size": "synthetic:10", "after_loading_peak_mib": 1, "final_peak_mib": 2, "threads": 1,
+                           "libraries": [row]})
+        with tempfile.TemporaryDirectory() as folder, \
+                mock.patch.object(memories_cost.subprocess, "run",
+                                  return_value=mock.Mock(returncode=0, stdout=line + "\n")) as run, \
+                mock.patch.object(memories_cost.os, "sched_getaffinity", create=True, return_value={0}), \
+                mock.patch("sys.argv", ["memories_cost", "--synthetic", "10", "--out", os.path.join(folder, "c.json")]), \
+                contextlib.redirect_stdout(io.StringIO()):
+            memories_cost.main()
+            with open(os.path.join(folder, "c.json"), encoding="utf-8") as file:
+                self.assertEqual(json.load(file)["summary"][0]["threads"], 1)
+        env = run.call_args.kwargs["env"]
+        self.assertEqual(env["OPENBLAS_NUM_THREADS"], "1")
+        self.assertLessEqual(set(os.environ), set(env))
 
 
 if __name__ == "__main__":

@@ -5,16 +5,31 @@
 # NAS from a seed by eval/memories_synth.py. Development only: it runs as an
 # unprivileged account and changes nothing on the device but its own directory.
 #
-# The directory beside this script holds ai/eval/ from the repository (the
-# memories_*.py modules with __init__.py, importance_head.py and datasets.py);
+# The directory beside this script holds, from the repository, ai/eval/ (the
+# memories_*.py modules with __init__.py, importance_head.py and datasets.py) and
+# internal/photos/textroute/route.json, which memories_signals reads on import;
 # the runtime of the installed release supplies Python with NumPy and Pillow.
 # The run sits in a user scope of its own; every second it records the NAS's
 # MemAvailable, the scope's memory, the load and the hottest thermal zone, and
-# below 700 MiB available it stops the run, as ocr_nas_bench.sh does. Run it
-# detached, so that it outlives the SSH session:
+# below 700 MiB available it stops the run, as ocr_nas_bench.sh does. The pass runs
+# on one thread, as in the product (memories_cost sets it for its children).
 #
+# Run it detached, so that it outlives the SSH session. That needs lingering: without
+# it the user's units stop with the last session. Check first; if it says "no", ask
+# the NAS's administrator to turn it on:
+#
+#   loginctl show-user "$USER" --property=Linger
 #   systemd-run --user --unit memories-cost --working-directory="$HOME/memories-cost" \
 #     bash "$HOME/memories-cost/memories_nas_cost.sh"
+#
+# To stop it, stop the run's scope: the script then writes its last line and ends by
+# itself. Stopping memories-cost alone would leave the scope running with nothing
+# watching the memory. Before another run, clear the failed unit:
+#
+#   systemctl --user stop memories-cost-run.scope
+#   systemctl --user reset-failed memories-cost
+#
+# To clean up, copy the results out and delete this script's directory.
 #
 # SIZES (default "10000 30000 100000") selects the libraries; results go to
 # runs/ beside the script: cost.log, cost.memory.csv and synthetic-cost.json.

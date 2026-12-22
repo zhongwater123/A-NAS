@@ -1,7 +1,9 @@
 """P1-1's single exit on made-up photos and stories (no real photo, person or place)."""
 
+import dataclasses
 import unittest
 from datetime import date, datetime, timedelta
+from unittest import mock
 
 try:
     import numpy as np
@@ -139,20 +141,28 @@ class WithdrawTest(unittest.TestCase):
 
 
 class CheckerTest(unittest.TestCase):
-    def test_a_surface_that_skips_the_gate_is_caught(self):
+    def test_every_rule_is_found_by_name_from_its_first_day(self):
         ps = photos()
-        by_key = {p.key: p for p in ps}
-        c = mc.Controls(trashed={"p3": DAY}, hidden_stories={"event:1": DAY})
-        bad = mc.appearances({"eink": [story(ps)]}, c, by_key, DAY)
-        self.assertEqual(bad, {("eink", "story"): 1, ("eink", "photo"): 1})
-
-    def test_the_audit_catches_other_libraries_and_photos_left_out_for_good(self):
-        ps = photos()
-        stranger = Photo(key="x1", library="M", taken_at=ps[0].taken_at)
-        by_key = {p.key: p for p in [*ps, stranger]}
-        shown = {"app": [dict(story(ps), picks=["p1", "p2", "x1"])]}
-        bad = mc.left_out_check(shown, by_key, "L", {"p2": "S3 png"})
-        self.assertEqual(bad, {("app", "S3 png"): 1, ("app", "other library"): 1})
+        ps[1].faces = [Face(box=(0, 0, 9, 9), hidden=True)]
+        ps[2].signals["document"] = 0.9
+        ps.append(Photo(key="Screen_Shot 1.jpg", library="L", taken_at=ps[0].taken_at))
+        ps.append(Photo(key="note.PNG", library="L", taken_at=ps[0].taken_at))
+        ps[-1].lat = ps[-1].lon = ps[-2].lat = ps[-2].lon = None
+        c = mc.Controls(hidden_person_photos=frozenset({"p0"}), trashed={"p3": DAY}, removed={"p4": DAY},
+                        hidden_stories={"event:1": DAY}, never_kinds={"event": DAY},
+                        drawer=[mc.Drawer("person", frozenset({"p5"}), DAY), mc.Drawer("story", "event:1", DAY),
+                                mc.Drawer("place", (30.0, 120.0, 1.0), DAY),
+                                mc.Drawer("dates", (date(2024, 6, 1), date(2024, 6, 1)), DAY)])
+        check = mc.Check(ps, c, blocked={"p6"}, doc_line=0.72)
+        shown = {"eink": [dict(story(ps), picks=[p.key for p in ps] + ["x1"])]}
+        always = {"S7": 1, "S3 document": 1, "S3 screenshot": 2, "hidden person": 2, "other library": 1}
+        self.assertEqual(check.broken(shown, DAY - timedelta(days=1)), {("eink", k): n for k, n in always.items()})
+        dated = {"trash": 1, "removed": 1, "hidden story": 1, "never kind": 1, "drawer person": 1, "drawer story": 1,
+                 "drawer place": 10, "drawer dates": 12}
+        self.assertEqual(check.broken(shown, DAY), {("eink", k): n for k, n in {**always, **dated}.items()})
+        self.assertEqual(check.rules(), {*always, *dated} - {"other library"})
+        self.assertEqual(mc.Check(ps, mc.Controls(memories_on=False)).broken(shown, DAY),
+                         {("eink", "memories off"): 1, ("eink", "hidden person"): 1, ("eink", "other library"): 1})
 
 
 class YearTest(unittest.TestCase):
@@ -173,13 +183,88 @@ class YearTest(unittest.TestCase):
         result = mc.simulate(library, dict(select.WEIGHTS), [], [], start, controls=controls)
         self.assertEqual(result["violations"], {})
         rules = {"max_cos": 0.95, "scene_gap": 1.5, "shared_days": 7, "phash_bits": None, "burst": (15, 0.91)}
-        left_out, rest = library[0], library[1:]  # the filters take it out before the year starts
-        ruled = mc.simulate(rest, dict(select.WEIGHTS), [], [], start, controls=mc.inject(rest, start), rules=rules,
-                            never={left_out.key: "S7 blocked"})
+        ruled = mc.simulate(library, dict(select.WEIGHTS), [], [], start, controls=mc.inject(library, start), rules=rules)
         self.assertEqual(ruled["violations"], {})
         self.assertGreater(result["surfaces"].get("app", 0), 0)
         self.assertGreater(result["surfaces"].get("push", 0), 0)
         self.assertLessEqual(result["surfaces"].get("push", 0), 2 * 53)
+
+
+def library_with_something_for_every_filter():
+    """Two years of days with eight photos each; in every fourth day all are documents, in every
+    fifth all are S7's: (photos, S7's keys)."""
+    rng = np.random.default_rng(1)
+    out, blocked = [], set()
+    for year in (2023, 2024):
+        for n, day in enumerate(range(0, 360, 9)):
+            for i in range(8):
+                v = rng.normal(size=8)
+                p = Photo(key=f"{year}-{day}-{i}.jpg", library="L", vector=v / np.linalg.norm(v),
+                          taken_at=datetime(year, 1, 1, 10) + timedelta(days=day, minutes=7 * i),
+                          signals={"document": 0.9 if n % 4 == 0 else 0.1})
+                p.lat, p.lon = 30.0 + day / 1000, 120.0
+                out.append(p)
+                if n % 5 == 0:
+                    blocked.add(p.key)
+    return out, blocked
+
+
+class BrokenFilterTest(unittest.TestCase):
+    """The audit's check calls none of the code it checks: break that code, and the audit has to say so."""
+
+    def audit(self, change=None):
+        library, blocked = library_with_something_for_every_filter()
+        if change:
+            change(library, blocked)
+        return mc.audit({"L": library}, dict(select.WEIGHTS), {}, {}, blocked, s3=0.72)["overall"]
+
+    def broken_rules(self, overall):
+        return {rule.split("/", 1)[1] for rule in overall["violations_by_kind"]}
+
+    def test_the_real_filters_pass_and_every_rule_had_something_to_stop(self):
+        overall = self.audit()
+        self.assertEqual((overall["violations"], overall["problems"]), (0, []))
+        self.assertGreater(overall["app_stories_with_controls"], 0)
+        for rule in ("S7", "S3 document", "trash", "hidden person", "never kind"):
+            self.assertGreater(overall["unfiltered"].get(rule, 0), 0, rule)
+
+    def test_a_document_filter_that_drops_nothing_is_caught(self):
+        with mock.patch.object(mc.pipeline, "drop_s3", side_effect=lambda photos, _line: (photos, {})):
+            overall = self.audit()
+        self.assertEqual(self.broken_rules(overall), {"S3 document"})
+        self.assertIn("violations", overall["problems"][0])
+
+    def test_a_blocked_list_that_is_not_applied_is_caught(self):
+        real = mc.Controls.photo_out
+        with mock.patch.object(mc.pipeline, "drop_blocked", side_effect=lambda photos, _blocked: photos), \
+                mock.patch.object(mc.Controls, "photo_out", lambda self, photo, today: real(
+                    dataclasses.replace(self, blocked=frozenset()), photo, today)):
+            self.assertEqual(self.broken_rules(self.audit()), {"S7"})
+
+    def test_a_gate_that_forgets_the_trash_or_hidden_people_is_caught(self):
+        real = mc.Controls.photo_out
+        for field, empty, rule in (("trashed", {}, "trash"), ("hidden_person_photos", frozenset(), "hidden person")):
+            with self.subTest(rule=rule), mock.patch.object(
+                    mc.Controls, "photo_out",
+                    lambda self, photo, today, f=field, e=empty: real(dataclasses.replace(self, **{f: e}), photo, today)):
+                self.assertEqual(self.broken_rules(self.audit()), {rule})
+
+    def test_a_gate_that_forgets_never_this_kind_is_caught(self):
+        real = mc.Controls.story_out
+        with mock.patch.object(mc.Controls, "story_out", lambda self, story, today: real(
+                dataclasses.replace(self, never_kinds={}), story, today)):
+            self.assertEqual(self.broken_rules(self.audit()), {"never kind"})
+
+    def test_what_could_not_be_checked_fails_the_audit(self):
+        def lose_scores(library, blocked):
+            library[0].signals["document"], library[1].signals["document"] = None, float("nan")
+            blocked.add("another-key-format")
+
+        overall = self.audit(lose_scores)
+        self.assertEqual((overall["no_document_score"], overall["s7_keys_without_photo"]), (2, 1))
+        self.assertEqual(len(overall["problems"]), 2)
+        nothing = mc.audit({"M": [Photo(key="q", library="M", taken_at=None)]}, dict(select.WEIGHTS), {}, {})
+        self.assertEqual(nothing["overall"]["problems"], ["no library could be simulated"])
 
 
 class AuditTest(unittest.TestCase):
