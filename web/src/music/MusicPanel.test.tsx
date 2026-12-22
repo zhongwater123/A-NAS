@@ -1721,7 +1721,7 @@ describe("MusicPanel", () => {
     server.use(
       ...musicHandlers({ tracks: [track("file:l1", { title: "有歌词的歌", lyrics: true, durationMs: 200_000 })] }),
       http.get("/api/v1/music/tracks/{trackId}/lyrics", ({ response }) =>
-        response(200).json({ text: `[offset:${offset}]\n[00:01.00]第一句\n[00:05.00]第二句\n[00:10.00]第三句` }),
+        response(200).json({ text: `[offset:${-offset}]\n[00:01.00]第一句\n[00:05.00]第二句\n[00:10.00]第三句` }),
       ),
     );
     const user = userEvent.setup();
@@ -1973,11 +1973,11 @@ describe("MusicPanel", () => {
   });
 
   it.each([
-    ["+2400", "7.400"],
-    ["-2400", "2.600"],
-    ["-8000", null],
-    ["+195000", "inert"],
-    ["+210000", "inert"],
+    ["-2400", "7.400"],
+    ["+2400", "2.600"],
+    ["+8000", null],
+    ["-195000", "inert"],
+    ["-210000", "inert"],
     ["+2400bad", "5.000"],
     ["0", "5.000"],
     ["bad", "5.000"],
@@ -2022,7 +2022,7 @@ describe("MusicPanel", () => {
     server.use(
       ...musicHandlers({ tracks: [track("file:length", { title: "未知时长", lyrics: true, durationMs: 0 })] }),
       http.get("/api/v1/music/tracks/{trackId}/lyrics", ({ response }) =>
-        response(200).json({ text: "[offset:+2400]\n[00:05.00]第一句" }),
+        response(200).json({ text: "[offset:-2400]\n[00:05.00]第一句" }),
       ),
     );
     render(<MusicPanel userId="user:u1" />);
@@ -2535,12 +2535,10 @@ describe("MusicPanel", () => {
       fireEvent.click(song.getByRole("button", { name: "取消收藏" }));
       if (readd) fireEvent.click(song.getByRole("button", { name: "收藏" }));
       expect(sent).toEqual([true]);
-      expect(screen.getByText("正在保存 1 首歌曲的收藏修改。")).toBeTruthy();
     } finally {
       held.resolve();
     }
-    await waitFor(() => expect(screen.queryByText(/正在保存.*收藏修改/)).toBeNull());
-    expect(song.getByRole("button", { name: refused ? "收藏" : "取消收藏" })).toBeEnabled();
+    expect(await song.findByRole("button", { name: refused ? "收藏" : "取消收藏" })).toBeEnabled();
     expect(screen.queryAllByText("内容已不存在")).toHaveLength(refused && readd ? 1 : 0);
     expect(sent).toEqual([true]);
   });

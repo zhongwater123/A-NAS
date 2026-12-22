@@ -43,7 +43,6 @@ export function useFavoriteIntents(
   const [favorites, setFavorites] = useState<ReadonlySet<string>>(() => new Set());
   const displayed = useRef(favorites);
   const activeOwner = useRef<FavoriteOwner>(undefined);
-  const [pending, setPending] = useState(0);
   const [locked, setLocked] = useState<ReadonlySet<string>>(() => new Set());
   const [check, setCheck] = useState<FavoriteCheck>();
 
@@ -97,7 +96,6 @@ export function useFavoriteIntents(
         } catch (caught) {
           if (!current()) return;
           show([[id, intent.lastConfirmed]]);
-          setPending((count) => count - 1);
           if (refusedBeforeWrite(caught, target)) {
             owner.intents.delete(id);
             if (intent.latest !== intent.lastConfirmed) toast({ tone: "error", text: errorText(caught, "music") });
@@ -116,7 +114,6 @@ export function useFavoriteIntents(
         intent.lastConfirmed = target;
         if (intent.latest === target) {
           owner.intents.delete(id);
-          setPending((count) => count - 1);
           return;
         }
       }
@@ -142,7 +139,6 @@ export function useFavoriteIntents(
         }
       }
       show(changed);
-      if (launch.length) setPending((count) => count + launch.length);
       for (const [id, intent] of launch) void write(owner, id, intent);
     },
     [owns, show, write],
@@ -161,8 +157,6 @@ export function useFavoriteIntents(
       const rows = await client.fetchQuery({
         queryKey: key,
         queryFn: ({ signal }) => readFavoriteStatus(signal),
-        retry: false,
-        networkMode: "always",
         staleTime: 0,
       });
       if (!owns(owner)) return;
@@ -179,5 +173,5 @@ export function useFavoriteIntents(
       if (owns(owner)) setCheck("failed");
     }
   };
-  return { favorites, loadFavorites, markFavorites, toggleFavorite, pending, locked, check, checkFavorites };
+  return { favorites, loadFavorites, markFavorites, toggleFavorite, locked, check, checkFavorites };
 }

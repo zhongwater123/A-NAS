@@ -1,4 +1,4 @@
-import { QueryClient, useQuery } from "@tanstack/react-query";
+import { useQuery } from "@tanstack/react-query";
 import { ArrowLeft, Check, ChevronRight, Folder, FolderPlus, HardDrive, Loader2, Users, X } from "lucide-react";
 import { type RefObject, useLayoutEffect, useRef, useState } from "react";
 
@@ -10,6 +10,7 @@ import { foldersOnly, usePickerEntries } from "../files/usePickerEntries";
 import { spaceLabel } from "../lib/spaces";
 import feedbackStyles from "../ui/feedback.module.css";
 import { Modal } from "../ui/modal";
+import { useLocalQueryClient } from "../ui/useLocalQueryClient";
 import type { MusicSources } from "./api";
 import styles from "./music.module.css";
 
@@ -256,7 +257,7 @@ function FolderPicker({
   sessionActive: () => boolean;
   back: RefObject<HTMLButtonElement | null>;
 }) {
-  const [client] = useState(() => new QueryClient());
+  const client = useLocalQueryClient();
   const [space, setSpace] = useState<Space>();
   const [trail, setTrail] = useState<FileEntry[]>([]);
   const active = sessionActive();
@@ -266,9 +267,6 @@ function FolderPicker({
       queryFn: ({ signal }) => listSpaces(signal),
       enabled: active,
       select: (items) => items.filter((item) => !item.viewing),
-      gcTime: 0,
-      networkMode: "always",
-      retry: false,
       refetchOnWindowFocus: false,
       refetchOnReconnect: false,
     },

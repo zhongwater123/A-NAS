@@ -271,6 +271,7 @@ export function usePlayer({
   // seek, so seeking loads its stream again from a new start.
   const offset = useRef(0);
   const listened = useRef({ seconds: 0, last: 0, counted: false });
+  // Songs that failed in a row since the person last chose what to play.
   const errors = useRef(0);
   // The wait before an unplayable song is skipped.
   const skip = useRef<number>(undefined);
@@ -481,14 +482,24 @@ export function usePlayer({
       if (admissionRef.current) return;
       const value = stateRef.current;
       if (!value.queue.length) return;
-      if (value.index < value.queue.length - 1) go(value.index + 1, value.queue[value.index + 1]);
-      else if (value.repeat === "all") go(0, value.queue[0]);
-      else if (automatic) {
+      if (automatic) {
+        // A song that left the library, or that a scan has not listed yet,
+        // does not end the music for those after it.
+        const listed = (id: string) => tracksRef.current.has(id);
+        let index = value.queue.findIndex((id, position) => position > value.index && listed(id));
+        if (index < 0 && value.repeat === "all") index = value.queue.findIndex(listed);
+        if (index >= 0) {
+          go(index, value.queue[index]);
+          return;
+        }
         wantPlay.current = false;
         setPlaying(false);
         if (decoding()) release(0);
         else moveTo(0);
-      } else go(0, value.queue[0], false);
+        return;
+      }
+      if (value.index < value.queue.length - 1) go(value.index + 1, value.queue[value.index + 1]);
+      else go(0, value.queue[0], value.repeat === "all");
     },
     [decoding, go, moveTo, release],
   );
@@ -700,6 +711,7 @@ export function usePlayer({
   const play = useCallback(
     (ids: string[], startAt = 0) => {
       if (admissionRef.current || !ids.length) return;
+      errors.current = 0;
       const first = Math.min(Math.max(0, startAt), ids.length - 1);
       setState((value) =>
         value.shuffle
@@ -718,6 +730,7 @@ export function usePlayer({
   const playShuffled = useCallback(
     (ids: string[]) => {
       if (admissionRef.current || !ids.length) return;
+      errors.current = 0;
       const order = shuffleOrder(ids);
       setState((value) => ({ ...value, shuffle: true, ...order, index: 0 }));
       go(0, order.queue[0]);
@@ -754,7 +767,13 @@ export function usePlayer({
     [go, setState],
   );
 
-  const jump = useCallback((index: number) => go(index, stateRef.current.queue[index]), [go]);
+  const jump = useCallback(
+    (index: number) => {
+      errors.current = 0;
+      go(index, stateRef.current.queue[index]);
+    },
+    [go],
+  );
 
   const remove = useCallback(
     (index: number) => {

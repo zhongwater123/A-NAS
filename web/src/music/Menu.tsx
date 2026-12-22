@@ -42,11 +42,8 @@ export function TrackMenu({ menu, onClose, onRemoveFromPlaylist, onInfo }: Props
   const { ids = [], playlist } = menu?.target ?? {};
   const single = ids.length === 1 ? music.index.byId.get(ids[0]) : undefined;
   const allFavorite = ids.every((id) => music.favorites.has(id));
-  const act = (run: () => void) => () => {
-    if (menu && (!menu.keyboardOrigin || menu.keyboardOrigin.isCurrent())) run();
-  };
   const item = (icon: ReactNode, label: string, run: () => void, danger = false) => (
-    <MenuItem asButton className={danger ? styles.danger : ""} onSelect={act(run)}>
+    <MenuItem asButton className={danger ? styles.danger : ""} onSelect={run}>
       {icon}
       <span>{label}</span>
     </MenuItem>
@@ -61,6 +58,9 @@ export function TrackMenu({ menu, onClose, onRemoveFromPlaylist, onInfo }: Props
       className={styles.muMenu}
       onClose={onClose}
       returnFocus={() => {
+        // A choice that opened a dialog has put the focus there.
+        const focused = document.activeElement;
+        if (focused && focused !== document.body && !focused.closest("[role=menu]")) return;
         if (infoMenu.current !== menu) menu?.keyboardOrigin?.restoreFocus();
       }}
       leaveOnTab={Boolean(menu?.keyboardOrigin)}
@@ -87,7 +87,7 @@ export function TrackMenu({ menu, onClose, onRemoveFromPlaylist, onInfo }: Props
             {music.playlists.length > 0 && <hr />}
             <div className={styles.muSubmenuList}>
               {music.playlists.map((list) => (
-                <MenuItem asButton key={list.id} onSelect={act(() => music.addToPlaylist(list.id, ids))}>
+                <MenuItem asButton key={list.id} onSelect={() => music.addToPlaylist(list.id, ids)}>
                   <span>{list.name}</span>
                   <small>{list.trackIds.length}</small>
                 </MenuItem>
@@ -110,7 +110,6 @@ export function TrackMenu({ menu, onClose, onRemoveFromPlaylist, onInfo }: Props
         <MenuItem
           asButton
           onSelect={(event) => {
-            if (!menu || (menu.keyboardOrigin && !menu.keyboardOrigin.isCurrent())) return;
             // This action hands focus to a second surface instead of the list.
             infoMenu.current = menu;
             onInfo(single.id, event.target);
@@ -126,6 +125,8 @@ export function TrackMenu({ menu, onClose, onRemoveFromPlaylist, onInfo }: Props
           <Trash2 />,
           "从歌单移除",
           () => {
+            // The list may have changed under the menu, and with it the positions.
+            if (menu?.keyboardOrigin && !menu.keyboardOrigin.isCurrent()) return;
             menu?.keyboardOrigin?.allowFocusAfterPlaylistRemoval?.();
             onRemoveFromPlaylist(playlist.id, playlist.positions);
           },

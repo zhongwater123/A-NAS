@@ -128,6 +128,7 @@ export function MenuAt({
           align="start"
           sideOffset={4}
           collisionPadding={8}
+          onContextMenu={(event) => event.preventDefault()}
           onFocusOutside={(event) => {
             if (keepOpenOn && event.target instanceof Element && event.target.closest(keepOpenOn))
               event.preventDefault();

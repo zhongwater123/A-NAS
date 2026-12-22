@@ -302,7 +302,7 @@ describe("moveRows", () => {
 });
 
 it("preserves clamped zero lyric order and excludes the end from active-line tolerance", () => {
-  const lyrics = parseLyrics("[offset:-8000]\n[00:05.00]先\n[00:07.00]后\n[00:18.00]曲尾");
+  const lyrics = parseLyrics("[offset:+8000]\n[00:05.00]先\n[00:07.00]后\n[00:18.00]曲尾");
   expect(lyrics.lines.map((line) => [line.time, line.text])).toEqual([
     [0, "先"],
     [0, "后"],

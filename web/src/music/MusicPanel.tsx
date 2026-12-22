@@ -1,4 +1,4 @@
-import { QueryClient, replaceEqualDeep, useMutation, useQuery } from "@tanstack/react-query";
+import { replaceEqualDeep, useMutation, useQuery } from "@tanstack/react-query";
 import { ArrowLeft, CircleAlert } from "lucide-react";
 import {
   KeyboardEvent,
@@ -16,6 +16,7 @@ import { errorText } from "../api/errorMessages";
 import { formatBytes } from "../lib/bytes";
 import { spaceLabel } from "../lib/spaces";
 import { useDialogs, useToasts } from "../ui/feedback";
+import { useLocalQueryClient } from "../ui/useLocalQueryClient";
 import { useStoredState } from "../ui/useStoredState";
 import { useWindowShown } from "../ui/useWindowShown";
 import {
@@ -335,17 +336,12 @@ function MemberMusicPanel({ userId, onOpenFiles }: Props) {
   const [pinyin, setPinyin] = useState<{ match: PinyinMatch } | "failed">();
   const { prompt, confirm, dialog } = useDialogs();
   const { toast, element: toasts } = useToasts();
-  const [client] = useState(() => new QueryClient({ defaultOptions: { queries: { retry: false, gcTime: 0 } } }));
-  useEffect(() => {
-    client.mount();
-    return () => client.unmount();
-  }, [client]);
+  const client = useLocalQueryClient();
   const {
     favorites,
     loadFavorites,
     markFavorites,
     toggleFavorite,
-    pending: favoritePending,
     locked: favoriteLocked,
     check: favoriteCheck,
     checkFavorites,
@@ -362,9 +358,6 @@ function MemberMusicPanel({ userId, onOpenFiles }: Props) {
   const { mutate: requestScan, isPending: scanStarting } = useMutation(
     {
       mutationKey: scanKey,
-      gcTime: 0,
-      retry: false,
-      networkMode: "always",
       mutationFn: (intent: ScanIntent) => {
         if (!ownsScan(intent)) throw new DOMException("Scan no longer belongs to this window", "AbortError");
         return scanMusic(intent.controller.signal);
@@ -486,7 +479,6 @@ function MemberMusicPanel({ userId, onOpenFiles }: Props) {
         sources?.custom === true &&
         sources.items.some((source) => !!source.folderId),
       staleTime: Infinity,
-      networkMode: "always",
       refetchOnWindowFocus: false,
       refetchOnReconnect: false,
       queryFn: async ({ signal }) => {
@@ -515,7 +507,6 @@ function MemberMusicPanel({ userId, onOpenFiles }: Props) {
       enabled: polling,
       initialData: null,
       staleTime: Infinity,
-      networkMode: checkingScan ? "always" : "online",
       refetchInterval: polling ? statusPoll : false,
       queryFn: async ({ signal }) => {
         const scope = catalogScope.current;
@@ -831,8 +822,6 @@ function MemberMusicPanel({ userId, onOpenFiles }: Props) {
       const items = await client.fetchQuery({
         queryKey: key,
         queryFn: ({ signal }) => listPlaylists(signal),
-        retry: false,
-        networkMode: "always",
         staleTime: 0,
       });
       if (!current()) return;
@@ -928,7 +917,14 @@ function MemberMusicPanel({ userId, onOpenFiles }: Props) {
   const createPlaylistFlow = useCallback(
     async (ids: string[] = []) => {
       const signal = writeSignal();
-      if (!playlistsReady || createIntent.current || !signal) return;
+      if (!playlistsReady || !signal) return;
+      if (createIntent.current) {
+        toast({
+          tone: "error",
+          text: createIntent.current.phase === "creating" ? "正在创建歌单，请稍后再试" : "请先核对歌单",
+        });
+        return;
+      }
       const intent = { phase: "creating" as const, signal };
       createIntent.current = intent;
       const current = () => createIntent.current === intent && writeSignal() === signal;
@@ -1544,28 +1540,23 @@ function MemberMusicPanel({ userId, onOpenFiles }: Props) {
               </button>
             )}
           </div>
-          {(favoritePending > 0 || favoriteLocked.size > 0) && (
+          {favoriteLocked.size > 0 && (
             <div className={styles.muFavoriteStatus}>
-              {favoritePending > 0 && <p role="status">正在保存 {favoritePending} 首歌曲的收藏修改。</p>}
-              {favoriteLocked.size > 0 && (
-                <>
-                  <p role="status">
-                    {favoriteCheck === "observed"
-                      ? "已读取当前收藏状态，未确认的歌曲在本窗口仍不能修改。"
-                      : favoriteCheck === "failed"
-                        ? "暂未读到收藏状态，未确认的歌曲在本窗口仍不能修改。"
-                        : `${favoriteLocked.size} 首歌曲的收藏修改未确认，在本窗口不能再修改这些歌曲的收藏。`}
-                  </p>
-                  <button
-                    type="button"
-                    className={styles.muSecondary}
-                    disabled={favoriteCheck === "reading"}
-                    onClick={() => void checkFavorites()}
-                  >
-                    {favoriteCheck === "reading" ? "正在读取收藏状态…" : "查看收藏状态"}
-                  </button>
-                </>
-              )}
+              <p role="status">
+                {favoriteCheck === "observed"
+                  ? "已读取当前收藏状态，未确认的歌曲在本窗口仍不能修改。"
+                  : favoriteCheck === "failed"
+                    ? "暂未读到收藏状态，未确认的歌曲在本窗口仍不能修改。"
+                    : `${favoriteLocked.size} 首歌曲的收藏修改未确认，在本窗口不能再修改这些歌曲的收藏。`}
+              </p>
+              <button
+                type="button"
+                className={styles.muSecondary}
+                disabled={favoriteCheck === "reading"}
+                onClick={() => void checkFavorites()}
+              >
+                {favoriteCheck === "reading" ? "正在读取收藏状态…" : "查看收藏状态"}
+              </button>
             </div>
           )}
           <div className={styles.muContent} key={placeKey(place)}>

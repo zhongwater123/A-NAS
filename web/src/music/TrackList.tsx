@@ -114,6 +114,8 @@ export function TrackList({
     estimateSize: () => rowHeight,
     overscan: 12,
     scrollMargin: margin,
+    // The column heads stay above the rows: 36px and their margin.
+    scrollPaddingStart: 40,
     // The scroller is the parent's element, whose ref React attaches after this
     // component's layout effects on mount: the virtualizer can measure it only
     // on a later render, and until then initialRect decides which rows show.
@@ -263,10 +265,10 @@ export function TrackList({
                 : Math.max((position ?? 1) - 1, 0);
         setActive(next);
         virtualizer.scrollToIndex(next, { align: "auto" });
-      } else if (key === " " && position !== undefined) {
+      } else if (key === " " && active !== undefined) {
         event.preventDefault();
         event.stopPropagation();
-        select(position, event);
+        select(active, event);
       } else if (key === "ContextMenu" || (key === "F10" && event.shiftKey)) {
         if (!activeRow && position !== undefined && !items.some((item) => item.index === position)) return;
         const row = grid.ownerDocument.getElementById(rowId + "-" + (position ?? 0));

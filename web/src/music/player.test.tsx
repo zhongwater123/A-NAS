@@ -227,3 +227,31 @@ describe("music playback intent", () => {
     expect(audio.paused).toBe(false);
   });
 });
+
+it("goes on past a queued song the library no longer has", () => {
+  const { play, fire, result } = mountPlayer();
+  act(() => result.current.play(["a", "gone", "b"]));
+  fire("playing");
+  fire("ended");
+  expect(result.current.index).toBe(2);
+  fire("playing");
+  fire("ended");
+  expect(result.current.index).toBe(2);
+  expect(result.current.playing).toBe(false);
+  play();
+  expect(result.current.index).toBe(0);
+});
+
+it("counts failures anew for a queue the person chooses", () => {
+  const { play, fire, wait, result } = mountPlayer();
+  play();
+  for (let failed = 0; failed < 3; failed++) {
+    fire("error");
+    wait();
+  }
+  expect(result.current.index).toBe(2);
+  play();
+  fire("error");
+  wait();
+  expect(result.current.index).toBe(1);
+});

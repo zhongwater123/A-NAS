@@ -464,7 +464,8 @@ export function parseLyrics(text: string): Lyrics {
   const rawOffset = parsed.info.offset;
   const milliseconds = rawOffset && /^[+-]?\d+$/.test(rawOffset) ? Number(rawOffset) : 0;
   const offsetApplied = Number.isSafeInteger(milliseconds) && milliseconds !== 0;
-  if (offsetApplied) parsed.offset(milliseconds / 1000);
+  // A positive offset brings the lyrics forward; lrc-kit adds what it is given.
+  if (offsetApplied) parsed.offset(-milliseconds / 1000);
   const lines = parsed.lyrics
     .map((lyric) => ({ time: lyric.timestamp, text: lyric.content.trim() }))
     .sort((left, right) => left.time - right.time);

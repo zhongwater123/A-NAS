@@ -35,6 +35,7 @@ export function MenuSub({
           }}
           sideOffset={4}
           collisionPadding={8}
+          onContextMenu={(event) => event.preventDefault()}
         >
           {children}
         </DropdownMenu.SubContent>

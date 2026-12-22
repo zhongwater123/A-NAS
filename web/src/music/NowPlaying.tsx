@@ -102,7 +102,9 @@ export function NowPlaying({
   if (!track) return null;
   const lyrics = read.lyrics?.lines.length ? read.lyrics : undefined;
   return (
-    <section ref={stage} className={styles.muStage} aria-label="正在播放">
+    // Focusable, so that a click on the cover or a plain line keeps the focus,
+    // and with it Escape, in this view.
+    <section ref={stage} tabIndex={-1} className={styles.muStage} aria-label="正在播放">
       {track.coverId && (
         <span
           className={styles.muStageBackdrop}
