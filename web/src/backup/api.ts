@@ -6,7 +6,9 @@ import { validateSnapshot } from "../backup.validators.generated";
 import { validateFileEntry } from "../file-entry.validators.generated";
 import { announceRestored, announceTrashed } from "../files/changes";
 import { compareEntries } from "../lib/fileNames";
+import { validateSnapshotMatch } from "../snapshot-match.validators.generated";
 import { validateSnapshotSchedule } from "../snapshot-schedule.validators.generated";
+import { validateSnapshotSearch } from "../snapshot-search.validators.generated";
 
 export type {
   RemovedEntry,
@@ -135,15 +137,7 @@ export const listVersions = (fileId: string, signal?: AbortSignal) =>
     client.GET("/api/v1/files/{fileId}/versions", { params: { path: { fileId } }, signal }),
     200,
     // The endpoint reports the live name and path, but no current file ID.
-    (data) =>
-      !!data &&
-      typeof data.inSpace === "boolean" &&
-      (data.kind === "file" || data.kind === "directory") &&
-      typeof data.name === "string" &&
-      !!data.name &&
-      typeof data.path === "string" &&
-      data.path.split("/").at(-1) === data.name &&
-      Array.isArray(data.versions),
+    (data) => validateSnapshotMatch(data) && !!data?.name && data.path.split("/").at(-1) === data.name,
   );
 
 // Actionable history must still belong to the entry opened by the person.
@@ -172,11 +166,13 @@ export const scheduleSaveUnconfirmed = (error: unknown) => {
   return status !== 422 && !refused(error);
 };
 export const searchSnapshots = (spaceId: string, query: string, signal?: AbortSignal) =>
-  call(
+  receipt(
     client.GET("/api/v1/spaces/{spaceId}/snapshot-search", {
       params: { path: { spaceId }, query: { q: query } },
       signal,
     }),
+    200,
+    validateSnapshotSearch,
   );
 
 // messageOf words a failed request for people; the server's messages are for logs.

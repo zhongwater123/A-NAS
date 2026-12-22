@@ -154,6 +154,15 @@ const WINDOW_SCHEMAS = [
   { schema: "MemberShareMessage", file: "shares.validators.generated.ts", dates: true },
   // Only the manual snapshot recovery flow needs these strict receipts.
   { schema: "Snapshot", file: "backup.validators.generated.ts", dates: true },
+  // Live file history must contain complete versions before offering a restore.
+  { schema: "SnapshotMatch", file: "snapshot-match.validators.generated.ts", dates: true },
+  // Each space's Find results must be complete before publishing its matches.
+  {
+    schema: "SnapshotSearch",
+    file: "snapshot-search.validators.generated.ts",
+    response: ["paths", "/api/v1/spaces/{spaceId}/snapshot-search", "get", "responses", "200", "content", "application/json", "schema"],
+    dates: true,
+  },
   // Settings uses a complete volume listing before offering storage actions.
   { schema: "VolumeList", file: "volume.validators.generated.ts" },
   // Web search publishes each stream frame only once it is whole (web/src/websearch/api.ts).

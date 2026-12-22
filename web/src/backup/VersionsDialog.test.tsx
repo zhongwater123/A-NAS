@@ -104,7 +104,7 @@ describe("VersionsDialog", () => {
     expect(restore.sent).toHaveLength(1);
   });
 
-  it.each(["partial", "wrong name", "wrong kind", "outside space"] as const)(
+  it.each(["partial", "wrong name", "wrong kind", "outside space", "malformed version"] as const)(
     "requires a complete history receipt for the opened file (%s)",
     async (kind) => {
       const reads: string[] = [];
@@ -115,6 +115,7 @@ describe("VersionsDialog", () => {
           const match = versions(plan.id);
           if (reads.length > 1) return response(200).json({ ...match, path: `归档/${plan.name}` });
           if (kind === "partial") return response.untyped(Response.json(match, { status: 206 }));
+          if (kind === "malformed version") return response.untyped(Response.json({ ...match, versions: [null] }));
           return response(200).json({
             ...match,
             ...(kind === "wrong name" ? { name: "其他.docx", path: "文档/其他.docx" } : {}),

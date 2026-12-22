@@ -8,6 +8,7 @@ import {
   listVersions,
   type SnapshotEntry,
   type SnapshotMatch,
+  searchSnapshots,
 } from "./api";
 
 describe("snapshot listings", () => {
@@ -62,6 +63,42 @@ describe("live version receipts", () => {
     });
   });
 
+  const historical = {
+    snapshotId: "snapshot:1",
+    snapshotName: "Before",
+    origin: "manual",
+    createdAt: "2026-10-01T03:00:00Z",
+    entryId: "entry:1",
+    sizeBytes: 0,
+    snapshots: 1,
+    oldestAt: "2026-10-01T03:00:00Z",
+  } as const;
+
+  it("accepts complete historical directory versions, including optional fields absent", async () => {
+    const complete = { ...live, versions: [historical] };
+    server.use(http.get("/api/v1/files/{fileId}/versions", ({ response }) => response(200).json(complete)));
+    await expect(listVersions("file:1")).resolves.toEqual(complete);
+  });
+
+  it.each([
+    null,
+    {},
+    { ...historical, snapshots: 0 },
+    { ...historical, createdAt: "not-a-date" },
+    { ...historical, sizeBytes: -1 },
+  ])("rejects a malformed history version before exposing the match (%j)", async (version) => {
+    server.use(
+      http.get("/api/v1/files/{fileId}/versions", ({ response }) =>
+        response.untyped(Response.json({ ...live, versions: [version] })),
+      ),
+    );
+    await expect(listVersions("file:1")).rejects.toMatchObject({ status: 200, code: "malformed_response" });
+    await expect(listVerifiedFileVersions({ id: "file:1", name: live.name, kind: live.kind })).rejects.toMatchObject({
+      status: 200,
+      code: "malformed_response",
+    });
+  });
+
   it("does not accept a partial live location response", async () => {
     server.use(
       http.get("/api/v1/files/{fileId}/versions", ({ response }) =>
@@ -69,5 +106,16 @@ describe("live version receipts", () => {
       ),
     );
     await expect(listVersions("file:1")).rejects.toMatchObject({ status: 206, code: "malformed_response" });
+  });
+});
+
+describe("snapshot search receipts", () => {
+  it.each([false, true])("accepts an empty result with truncated=%s", async (truncated) => {
+    server.use(
+      http.get("/api/v1/spaces/{spaceId}/snapshot-search", ({ response }) =>
+        response(200).json({ items: [], truncated }),
+      ),
+    );
+    await expect(searchSnapshots("space:1", "合同")).resolves.toEqual({ items: [], truncated });
   });
 });
