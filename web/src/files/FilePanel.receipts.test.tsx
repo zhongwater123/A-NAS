@@ -254,7 +254,8 @@ it("does not revive an old rename or receipt notice after leaving and reopening 
     });
     expect(screen.queryByRole("form", { name: /重命名/ })).toBeNull();
     expect(screen.queryByRole("alert", { name: "重命名结果" })).toBeNull();
-    expect(listed.mock.calls).toHaveLength(readsBeforeReceipt);
+    await waitFor(() => expect(listed.mock.calls).toHaveLength(readsBeforeReceipt + 1));
+    expect(listed.mock.calls.at(-1)).toEqual([ownSpace.id, ""]);
     expect(writes).toHaveBeenCalledTimes(1);
   } finally {
     release();

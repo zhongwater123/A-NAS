@@ -889,7 +889,18 @@ export function FilePanel({
       setSelectedItemIDs([]);
       reload();
     } catch (caught) {
-      if (activeVisit.current !== visit) return;
+      const currentVisit = activeVisit.current;
+      if (currentVisit !== visit) {
+        // The old dialog is retired, but an incomplete receipt can still
+        // follow an applied rename in the directory the user has reopened.
+        // Check that directory without reviving the old confirmation.
+        if (currentVisit && currentVisit.scope === visit?.scope && unconfirmedFileReceipt(caught)) {
+          setSelectedItemID((id) => (id === renaming.id ? "" : id));
+          setSelectedItemIDs((ids) => ids.filter((id) => id !== renaming.id));
+          reload();
+        }
+        return;
+      }
       if (unconfirmedFileReceipt(caught)) {
         setStoppedRename({
           spaceID: renaming.spaceId,
@@ -914,7 +925,8 @@ export function FilePanel({
     }
   };
   const removeEntry = async () => {
-    if (!pendingDelete?.length || !canRemove || retired) return;
+    const visit = activeVisit.current;
+    if (!pendingDelete?.length || !canRemove || retired || !visit) return;
     const location = { spaceID: pendingDelete[0].spaceId, parentID: pendingDelete[0].parentId ?? "" };
     let confirmed = 0;
     setActivity(`正在移动 ${pendingDelete.length} 个项目…`);
@@ -923,10 +935,12 @@ export function FilePanel({
         await deleteFile(entry);
         confirmed++;
       }
-      setStoppedRemoval((current) =>
-        current?.spaceID === location.spaceID && current.parentID === location.parentID ? undefined : current,
-      );
+      if (activeVisit.current?.userID === visit.userID)
+        setStoppedRemoval((current) =>
+          current?.spaceID === location.spaceID && current.parentID === location.parentID ? undefined : current,
+        );
     } catch (caught) {
+      if (activeVisit.current?.userID !== visit.userID) return;
       // A refreshed directory is not a receipt: the failed request may
       // already have moved this item. Never send the old batch again.
       setStoppedRemoval({
@@ -939,10 +953,16 @@ export function FilePanel({
         listingWasReady: false,
       });
     } finally {
-      setPendingDelete(undefined);
-      selectBox([]);
-      refreshAll();
-      setActivity("");
+      // Navigation already retired the old confirmation. Its response must
+      // not clear a new selection in the directory now being browsed.
+      if (activeVisit.current === visit) {
+        setPendingDelete(undefined);
+        selectBox([]);
+      }
+      if (activeVisit.current?.userID === visit.userID) {
+        refreshAll();
+        setActivity("");
+      }
     }
   };
   const commands: FileCommands = {
