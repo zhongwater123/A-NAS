@@ -49,6 +49,7 @@ import {
 import { transfersHandlers } from "../test/handlers/transfers";
 import { scrolls, sizedScrollers } from "../test/layout";
 import { apiError, formOf, http, pathOf, server } from "../test/server";
+import { claimOf } from "../transfers/announcedElsewhere";
 import { transferStore } from "../transfers/store";
 import { phoneLayoutQuery } from "../ui/usePhoneLayout";
 import * as photosAPI from "./api";
@@ -404,7 +405,7 @@ describe("PhotosPanel timeline", () => {
       uploaded = true;
       return asset("photo:new", { name: file.name });
     });
-    render(<PhotosPanel userId="user:alice" userName="alice" isAdmin={false} />);
+    const panel = render(<PhotosPanel userId="user:alice" userName="alice" isAdmin={false} />);
     expect(await screen.findByText("把照片拖到这里")).toBeTruthy();
 
     const files = [
@@ -436,6 +437,32 @@ describe("PhotosPanel timeline", () => {
     expect(screen.queryByText("支持 JPEG、PNG、HEIC 照片与 MP4、MOV 等常见视频")).toBeNull();
     await userEvent.setup().click(screen.getByRole("button", { name: "展开上传队列" }));
     expect(screen.getByText("支持 JPEG、PNG、HEIC 照片与 MP4、MOV 等常见视频")).toBeTruthy();
+    // The window said where the photo went, so the desktop's transfer toast
+    // leaves the batch out, also after the window closes.
+    const [batch] = transferStore.getSnapshot().batches;
+    expect(claimOf(batch.id)).toBe("told");
+    panel.unmount();
+    expect(claimOf(batch.id)).toBe("told");
+  });
+
+  it("hands a batch back to the desktop's toast when the window closes before the library answers", async () => {
+    vi.stubGlobal(
+      "URL",
+      Object.assign(URL, { createObjectURL: () => "blob:preview", revokeObjectURL: () => undefined }),
+    );
+    serve({ timelines: mine(() => []) });
+    queueUploads((file) => asset("photo:new", { name: file.name }));
+    // The library has the bytes but has not said yet what they became.
+    server.use(http.get("/api/v1/photos/uploads/{uploadId}", () => new Promise<never>(() => undefined)));
+    const panel = render(<PhotosPanel userId="user:alice" userName="alice" isAdmin={false} />);
+    expect(await screen.findByText("把照片拖到这里")).toBeTruthy();
+    const files = [new File(["jpeg"], "cat.jpg", { type: "image/jpeg" })];
+    fireEvent.drop(dropArea(), { dataTransfer: { types: ["Files"], files } });
+    await waitFor(() => expect(transferStore.getSnapshot().uploads[0]?.phase).toBe("completed"));
+    const [batch] = transferStore.getSnapshot().batches;
+    expect(claimOf(batch.id)).toBe("waiting");
+    panel.unmount();
+    expect(claimOf(batch.id)).toBeUndefined();
   });
 });
 
@@ -1269,6 +1296,38 @@ describe("PhotosPanel 加入宝宝频道", () => {
     await user.click(await screen.findByRole("checkbox", { name: "选择 photo:1.jpg" }));
     expect(screen.getByRole("button", { name: "加入相册" })).toBeTruthy();
     expect(screen.queryByRole("button", { name: "加入宝宝频道" })).toBeNull();
+  });
+});
+
+describe("PhotosPanel viewer albums", () => {
+  it("lists the album a photo was just added to in the viewer's details", async () => {
+    let added = false;
+    serve(
+      { timelines: mine(() => [asset("photo:a")]) },
+      photoDetails(() => [asset("photo:a", added ? { albums: [{ id: trip.id, name: trip.name }] } : {})]),
+      http.get("/api/v1/photos/libraries/{libraryId}/albums", ({ params, response }) =>
+        response(200).json({ items: params.libraryId === privateLibrary.id ? [trip] : [] }),
+      ),
+      http.post("/api/v1/photos/albums/{albumId}/assets", ({ response }) => {
+        added = true;
+        return response(200).json(asset("photo:a"));
+      }),
+    );
+    const user = userEvent.setup();
+    render(<PhotosPanel userId="user:alice" userName="alice" isAdmin={false} />);
+    await user.click(await screen.findByRole("button", { name: "查看 photo:a.jpg" }));
+    const viewer = await screen.findByRole("dialog", { name: "查看 photo:a.jpg" });
+    if (!within(viewer).queryByRole("region", { name: "相册" }))
+      await user.click(within(viewer).getByRole("button", { name: "显示信息" }));
+    const albums = await within(viewer).findByRole("region", { name: "相册" });
+    expect(within(albums).queryByRole("button", { name: "旅行" })).toBeNull();
+
+    await user.click(within(albums).getByRole("button", { name: "加入相册" }));
+    await user.click(
+      within(await screen.findByRole("dialog", { name: "加入相册" })).getByRole("button", { name: /旅行/ }),
+    );
+    expect(await screen.findByText("已加入相册“旅行”")).toBeTruthy();
+    expect(await within(albums).findByRole("button", { name: "旅行" })).toBeTruthy();
   });
 });
 

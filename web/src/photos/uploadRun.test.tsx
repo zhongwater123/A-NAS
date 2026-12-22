@@ -41,6 +41,7 @@ import { APIError, setSession } from "../api/client";
 import { session } from "../test/fixtures";
 import { transfersHandlers } from "../test/handlers/transfers";
 import { server } from "../test/server";
+import { claimOf } from "../transfers/announcedElsewhere";
 import { transferStore } from "../transfers/store";
 import { previewOf } from "./previews";
 import { useUploads } from "./uploads";
@@ -127,6 +128,43 @@ describe("the upload queue's count", () => {
 
     act(() => result.current.add(photos("e.jpg"), target));
     expect(result.current.run).toEqual({ total: 1, done: 0, video: false });
+  });
+
+  it("tells of files a view dropped with the run's end, where they went included", async () => {
+    const settled = vi.fn();
+    const { result, unmount } = renderHook(() => useUploads(settled));
+    const home = { libraryId: "library:mine", albumId: "album:home", label: "相册“家”" };
+    // a goes to one album; b, chosen in another, is still on its way when a is in.
+    act(() => result.current.add(photos("a.jpg"), target));
+    act(() => result.current.add(photos("b.jpg"), home));
+    const [first, second] = transferStore.getSnapshot().batches;
+    await finish("a.jpg");
+    // The album view drops a's preview.
+    act(() => result.current.prune());
+    expect(claimOf(first.id)).toBe("waiting");
+    await finish("b.jpg");
+    expect(settled).toHaveBeenCalledOnce();
+    expect(settled.mock.calls[0][0]).toMatchObject({ targets: [target, home], photos: 2 });
+    expect([claimOf(first.id), claimOf(second.id)]).toEqual(["told", "told"]);
+    // Closing the window afterwards hands nothing back to the desktop.
+    unmount();
+    expect(claimOf(first.id)).toBe("told");
+  });
+
+  it("tells of a dropped file though the run's last file failed", async () => {
+    const settled = vi.fn();
+    const { result } = renderHook(() => useUploads(settled));
+    act(() => result.current.add(photos("a.jpg"), target));
+    act(() => result.current.add(photos("b.jpg"), target));
+    const [first, second] = transferStore.getSnapshot().batches;
+    await finish("a.jpg");
+    act(() => result.current.prune());
+    await fail("b.jpg");
+    expect(settled).toHaveBeenCalledOnce();
+    expect(settled.mock.calls[0][0]).toMatchObject({ targets: [target], photos: 1 });
+    expect(claimOf(first.id)).toBe("told");
+    // A failure is the desktop's to tell.
+    expect(claimOf(second.id)).toBe("waiting");
   });
 
   it("leaves refused files out and counts a retried one once", async () => {

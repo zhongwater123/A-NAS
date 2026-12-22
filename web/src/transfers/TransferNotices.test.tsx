@@ -34,6 +34,7 @@ vi.mock("tus-js-client", () => ({ Upload: tus.FakeUpload }));
 
 import { transfersHandlers } from "../test/handlers/transfers";
 import { server } from "../test/server";
+import { claimBatch } from "./announcedElsewhere";
 import { transferStore, type UploadTarget } from "./store";
 import { TransferIndicator, TransferToasts } from "./TransferNotices";
 
@@ -77,6 +78,48 @@ describe("transfer notices on the desktop", () => {
     expect(screen.queryByRole("button", { name: /传输中心/ })).toBeNull();
     await user.click(screen.getByRole("button", { name: "查看传输" }));
     expect(onOpen).toHaveBeenCalled();
+  });
+
+  it("leaves out a batch the window that sent it tells of, unless a file failed or that window closed first", async () => {
+    render(<TransferToasts hidden={false} onOpen={() => undefined} />);
+    const send = (name: string) => {
+      let batch = "";
+      act(() => {
+        batch = transferStore.enqueue([{ file: new File(["a"], name) }], target);
+      });
+      return { batch, upload: tus.uploads.at(-1)! };
+    };
+
+    const settle = () => act(() => new Promise((resolve) => setTimeout(resolve, 20)));
+
+    // 相册 is open: the bytes are in, and it says where the photo went once
+    // the library took it.
+    const told = send("a.jpg");
+    const first = claimBatch(told.batch);
+    act(() => told.upload.options.onSuccess());
+    await settle();
+    expect(screen.queryByText(/已上传/)).toBeNull();
+    act(() => first.told());
+    // Closing 相册 afterwards hands back nothing.
+    act(() => first.release());
+    await settle();
+    expect(screen.queryByText(/已上传/)).toBeNull();
+
+    // A failure is told here all the same.
+    const broken = send("b.jpg");
+    claimBatch(broken.batch);
+    act(() => broken.upload.fail(400, "validation_failed"));
+    expect(await screen.findByText("1 个文件未能上传")).toBeTruthy();
+    await userEvent.click(screen.getByRole("button", { name: "关闭提示" }));
+
+    // 相册 closed before it could tell of a batch: the desktop does.
+    const left = send("c.jpg");
+    const second = claimBatch(left.batch);
+    act(() => left.upload.options.onSuccess());
+    await settle();
+    expect(screen.queryByText(/已上传/)).toBeNull();
+    act(() => second.release());
+    expect(await screen.findByText("已上传 1 个文件")).toBeTruthy();
   });
 
   it("names the file being sent, how many are left, and lists the queue on hover", async () => {

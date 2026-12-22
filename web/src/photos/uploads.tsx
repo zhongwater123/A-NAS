@@ -15,6 +15,7 @@ import { APIError } from "../api/client";
 import { errorCodeText } from "../api/errorMessages";
 import type { PhotoUploadStatus } from "../api.generated";
 import { isIOS, touchScreen } from "../lib/touch";
+import { claimBatch } from "../transfers/announcedElsewhere";
 import { failureText } from "../transfers/model";
 import { type LocalUpload, transferStore, useTransfers } from "../transfers/store";
 import { addToAlbum, photoDestination, uploadPhoto, waitForPhotoUpload } from "./api";
@@ -155,6 +156,21 @@ export function useUploads(onSettled: (summary: UploadSummary) => void) {
   // The transfer center lists every Live Photo pair as soon as it is added,
   // as one batch, not only the two being sent.
   const tracked = useRef(new Map<string, ReturnType<typeof transferStore.trackExternal>>());
+  // This window says where the photos went once they are in (onSettled), so
+  // the desktop's transfer toast leaves its batches out; one this window
+  // closes before telling of goes back to the toast.
+  const claims = useRef(new Map<string, { keys: string[] } & ReturnType<typeof claimBatch>>());
+  // dropped holds files that were in before a view dropped their previews
+  // (prune), as album views do while the rest upload: the run's end tells
+  // of them with the rest, where they went included.
+  const dropped = useRef(new Map<string, UploadItem>());
+  useEffect(
+    () => () => {
+      for (const claim of claims.current.values()) claim.release();
+      claims.current.clear();
+    },
+    [],
+  );
   const update = useCallback(
     (key: string, change: Partial<UploadItem>) =>
       setItems((current) => current.map((item) => (item.key === key ? { ...item, ...change } : item))),
@@ -286,6 +302,7 @@ export function useUploads(onSettled: (summary: UploadSummary) => void) {
           destination: photoDestination(target.libraryId),
         },
       );
+      claims.current.set(batch, { keys: queued.map((item) => item.key), ...claimBatch(batch) });
       // The queue keeps the batch in the order it was given.
       const keys = transferStore
         .getSnapshot()
@@ -453,9 +470,13 @@ export function useUploads(onSettled: (summary: UploadSummary) => void) {
       })();
     }
     const busy = items.some((item) => item.state === "waiting" || item.state === "uploading");
-    const finished = items.filter((item) => item.state === "done" && !settled.current.has(item.key));
+    const finished = [
+      ...dropped.current.values(),
+      ...items.filter((item) => item.state === "done" && !settled.current.has(item.key)),
+    ];
     if (!busy && finished.length) {
       for (const item of finished) settled.current.add(item.key);
+      dropped.current.clear();
       const kept = finished.filter((item) => item.completed === undefined);
       const targets = new Map(
         kept.map((item) => [`${item.target.libraryId}/${item.target.albumId ?? ""}`, item.target]),
@@ -469,6 +490,12 @@ export function useUploads(onSettled: (summary: UploadSummary) => void) {
         liveStills: kept.filter((item) => item.liveStill).length,
         locationsRemoved: kept.filter((item) => item.locationRemoved).length,
       });
+      // A batch whose files are all in has been told of.
+      for (const [batch, claim] of claims.current)
+        if (claim.keys.every((key) => settled.current.has(key))) {
+          claim.told();
+          claims.current.delete(batch);
+        }
     }
   }, [items, update, onSettled, finish]);
 
@@ -477,6 +504,7 @@ export function useUploads(onSettled: (summary: UploadSummary) => void) {
       setItems((current) => {
         for (const item of current) {
           if (keep(item)) continue;
+          if (item.state === "done" && !settled.current.has(item.key)) dropped.current.set(item.key, item);
           live.current.delete(item.key);
           videos.current.delete(item.key);
           if (item.url) URL.revokeObjectURL(item.url);
