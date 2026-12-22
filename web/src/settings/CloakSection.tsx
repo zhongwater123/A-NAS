@@ -21,13 +21,15 @@ import {
 } from "../cloak/api";
 import { calendarDate } from "../lib/time";
 import { PasswordInput } from "./AccountSection";
+import { ProfileDialog, type ProfileTarget } from "./CloakProfileDialog";
 import { Banner, Field, Group, IconTile, Modal, PageHeader, Pill, Row, Segmented, type Tone } from "./parts";
 import styles from "./settings.module.css";
 
 // CloakSection is Settings → 隐形斗篷 (docs/architecture/cloak.md), for every member while the
 // device has the cloak on: the member's own mailbox, which the deletion letters go from and the
-// brokers' replies are read in, and where their cloak stands. The page only reads the cloak:
-// profiles, letters and DROP records change through VNAS, each on a card the member confirms.
+// brokers' replies are read in, their profiles and where their cloak stands. Profiles are filled
+// in here, never through VNAS, whose model is in the cloud; letters and DROP records change
+// through VNAS, each on a card the member confirms.
 export function CloakSection() {
   // undefined while reading; null while the device has the cloak off.
   const [status, setStatus] = useState<CloakStatus | null>();
@@ -35,6 +37,7 @@ export function CloakSection() {
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
   const [dialog, setDialog] = useState<"mailbox" | "delete" | null>(null);
+  const [profileTarget, setProfileTarget] = useState<ProfileTarget>();
   const [check, setCheck] = useState<CloakMailboxCheck>();
   const [checking, setChecking] = useState(false);
 
@@ -94,7 +97,7 @@ export function CloakSection() {
         <Row
           icon={<IconTile tone="accent" icon={EyeOff} />}
           label="替你和你代管的孩子，向美国的数据经纪商要求删除资料"
-          detail="只走法定通道：加州居民走州政府的 DROP，其他州从你的邮箱寄删除信。资料只存在这台 NAS 上。建档案、寄信、记 DROP 都在 VNAS 里说，每一步都要你在卡片上确认。"
+          detail="只走法定通道：加州居民走州政府的 DROP，其他州从你的邮箱寄删除信。档案在这里填，存在这台 NAS 上，不经过 VNAS。寄信、记 DROP 在 VNAS 里说，每一步都要你在卡片上确认；对 VNAS 说的话会发到云端的模型。"
         />
       </Group>
       <Group title="发信邮箱" anchor="cloak-mailbox">
@@ -149,11 +152,33 @@ export function CloakSection() {
         </Group>
       )}
       {status?.profiles.map((profile) => (
-        <ProfileGroup key={profile.id} profile={profile} />
+        <ProfileGroup
+          key={profile.id}
+          profile={profile}
+          onEdit={() => setProfileTarget({ id: profile.id, minor: profile.minor })}
+        />
       ))}
-      {status && status.profiles.length === 0 && (
-        <Group title="档案">
-          <Row label="还没有档案" detail="在 VNAS 里说“帮我建隐形斗篷的档案”，确认卡片上的资料和同意后才会保存。" />
+      {status && (
+        <Group title="档案" anchor="cloak-profiles">
+          {!status.profiles.some((profile) => profile.mine) && (
+            <Row
+              label="还没有你自己的档案"
+              detail="填姓名和现在住的州就够了。档案存在这台 NAS 上，不经过 VNAS；保存时要读过并勾选同意。"
+            >
+              <button
+                type="button"
+                className={`${styles.setBtn} primary`}
+                onClick={() => setProfileTarget({ who: "self" })}
+              >
+                填写
+              </button>
+            </Row>
+          )}
+          <Row label="你代管的未成年孩子" detail="孩子的档案由父母或监护人填，信以监护人的名义寄。">
+            <button type="button" className={styles.setBtn} onClick={() => setProfileTarget({ who: "child" })}>
+              添加
+            </button>
+          </Row>
         </Group>
       )}
       {status && <p className={styles.setDisclosure}>{status.note}</p>}
@@ -167,6 +192,17 @@ export function CloakSection() {
             setNotice("已保存，并自动检查一次能不能登录。检查不寄任何信");
             refresh();
             void runCheck();
+          }}
+        />
+      )}
+      {profileTarget && (
+        <ProfileDialog
+          target={profileTarget}
+          onClose={() => setProfileTarget(undefined)}
+          onSaved={(name) => {
+            setProfileTarget(undefined);
+            setNotice(`${name} 的档案已保存，同意已记进账本`);
+            refresh();
           }}
         />
       )}
@@ -203,11 +239,16 @@ function caseTone(item: CloakCase): Tone {
   return "neutral";
 }
 
-function ProfileGroup({ profile }: { profile: CloakProfile }) {
+function ProfileGroup({ profile, onEdit }: { profile: CloakProfile; onEdit: () => void }) {
   const { channel } = profile;
   const title = `${profile.name}（${profile.stateName || profile.state}）`;
   return (
     <Group title={title} aside={profile.minor ? "你代管的孩子" : undefined}>
+      <Row label="档案" detail="姓名、所在州，以及以后体检才用的曾用名、地址和电话">
+        <button type="button" className={styles.setBtn} onClick={onEdit}>
+          修改档案
+        </button>
+      </Row>
       <Row
         label={
           <>

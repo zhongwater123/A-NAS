@@ -1916,7 +1916,7 @@ paths:
   /api/v1/cloak/status:
     get:
       operationId: getCloakStatus
-      summary: 'Where the caller''s cloak stands (docs/architecture/cloak.md): their own profile and those of the minors they manage, each one''s legal channel, DROP and the case with each broker, and what waits for them. Read-only: changes go through VNAS and its cards'
+      summary: 'Where the caller''s cloak stands (docs/architecture/cloak.md): their own profile and those of the minors they manage, each one''s legal channel, DROP and the case with each broker, and what waits for them. Only the name and state of each profile. Read-only: profiles are filled in with putCloakProfile, other changes go through VNAS and its cards'
       responses:
         '200':
           description: The caller's cloak
@@ -1924,6 +1924,89 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/CloakStatus'
+        '500':
+          $ref: '#/components/responses/ProductError'
+        '503':
+          $ref: '#/components/responses/ProductError'
+  /api/v1/cloak/profile:
+    put:
+      operationId: putCloakProfile
+      summary: 'Keep a profile the caller filled in on their settings page (docs/architecture/cloak.md#档案在设置页填): their own, or a minor''s they look after, which never passes through the assistant. The consent must be the text getCloakProfileConsent gave for the same name and state, or nothing is kept (422); the ledger records the profile and the consent. A member has one profile of their own: saving it again updates it. Only the name and state are required'
+      parameters:
+        - $ref: '#/components/parameters/CSRFToken'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CloakProfileFields'
+      responses:
+        '200':
+          description: The profile as kept
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CloakProfileEdit'
+        '400':
+          $ref: '#/components/responses/ProductError'
+        '404':
+          $ref: '#/components/responses/ProductError'
+        '413':
+          $ref: '#/components/responses/ProductError'
+        '422':
+          $ref: '#/components/responses/ProductError'
+        '500':
+          $ref: '#/components/responses/ProductError'
+        '503':
+          $ref: '#/components/responses/ProductError'
+  /api/v1/cloak/profile/consent:
+    post:
+      operationId: getCloakProfileConsent
+      summary: The consent the caller agrees to by saving a profile with these fields, for the form to show beside its checkbox; 422 says what is wrong with the fields. Nothing is kept
+      parameters:
+        - $ref: '#/components/parameters/CSRFToken'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CloakProfileFields'
+      responses:
+        '200':
+          description: The consent
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CloakProfileConsent'
+        '400':
+          $ref: '#/components/responses/ProductError'
+        '404':
+          $ref: '#/components/responses/ProductError'
+        '413':
+          $ref: '#/components/responses/ProductError'
+        '422':
+          $ref: '#/components/responses/ProductError'
+        '503':
+          $ref: '#/components/responses/ProductError'
+  /api/v1/cloak/profiles/{profileID}:
+    get:
+      operationId: getCloakProfile
+      summary: 'One profile in full, for the caller to edit: their own, or a minor''s they look after. Another adult''s is not found'
+      parameters:
+        - name: profileID
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        '200':
+          description: The profile
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CloakProfileEdit'
+        '404':
+          $ref: '#/components/responses/ProductError'
         '500':
           $ref: '#/components/responses/ProductError'
         '503':
@@ -13724,7 +13807,7 @@ components:
           format: date-time
     CloakProfile:
       type: object
-      description: 'A person the member''s cloak works for: the member, or a minor they manage. Only the name and state; VNAS shows the rest on its cards.'
+      description: 'A person the member''s cloak works for: the member, or a minor they manage. Only the name and state; the rest is in CloakProfileEdit, for the member''s form.'
       additionalProperties: false
       required:
         - id
@@ -13842,6 +13925,137 @@ components:
           type: array
           items:
             $ref: '#/components/schemas/CloakTodo'
+    CloakAddress:
+      type: object
+      description: An address the person lived at. Only the city and state are required.
+      additionalProperties: false
+      required:
+        - city
+        - state
+      properties:
+        line:
+          type: string
+          maxLength: 200
+          description: Street and number.
+        city:
+          type: string
+          maxLength: 200
+        state:
+          type: string
+          maxLength: 2
+          description: Two letters.
+        zip:
+          type: string
+          maxLength: 10
+        from:
+          type: string
+          maxLength: 7
+          description: 2019 or 2019-06.
+        to:
+          type: string
+          maxLength: 7
+          description: 2019 or 2019-06; empty for where they live now.
+    CloakProfileFields:
+      type: object
+      description: A profile as the member fills it in on the settings page. Only the name and state are required; former names, addresses and phones are for check-ups later, not for phase 1's letters.
+      additionalProperties: false
+      required:
+        - name
+        - state
+      properties:
+        profile:
+          type: string
+          maxLength: 64
+          description: The profile to change; absent makes one.
+        who:
+          type: string
+          enum:
+            - self
+            - child
+          description: The member, or a minor they look after; absent is self.
+        name:
+          type: string
+          maxLength: 200
+        state:
+          type: string
+          maxLength: 2
+          description: 'Two letters: the state the person lives in now.'
+        formerNames:
+          type: array
+          maxItems: 20
+          items:
+            type: string
+            maxLength: 200
+        addresses:
+          type: array
+          maxItems: 20
+          items:
+            $ref: '#/components/schemas/CloakAddress'
+        phones:
+          type: array
+          maxItems: 20
+          items:
+            type: string
+            maxLength: 200
+        emails:
+          type: array
+          maxItems: 20
+          items:
+            type: string
+            maxLength: 254
+        consent:
+          type: string
+          maxLength: 2000
+          description: The consent text the member read and ticked, as getCloakProfileConsent gave it.
+    CloakProfileEdit:
+      type: object
+      description: 'A profile in full, for its member''s form: their own, or a minor''s they look after.'
+      additionalProperties: false
+      required:
+        - id
+        - minor
+        - name
+        - state
+        - formerNames
+        - addresses
+        - phones
+        - emails
+      properties:
+        id:
+          type: string
+        minor:
+          type: boolean
+        name:
+          type: string
+        state:
+          type: string
+        formerNames:
+          type: array
+          items:
+            type: string
+        addresses:
+          type: array
+          items:
+            $ref: '#/components/schemas/CloakAddress'
+        phones:
+          type: array
+          items:
+            type: string
+        emails:
+          type: array
+          items:
+            type: string
+        consent:
+          type: string
+          description: The consent last given for it.
+    CloakProfileConsent:
+      type: object
+      additionalProperties: false
+      required:
+        - text
+      properties:
+        text:
+          type: string
     WebSearchCategory:
       type: string
       description: A tab of the window; torrents only while an administrator has turned it on.
@@ -19418,7 +19632,7 @@ components:
                 description: Bytes of old content omitted from before.
     AssistantCloakCard:
       type: object
-      description: 'A call of one of the cloak''s tools that changes something, as the member decides on it (docs/architecture/cloak.md): a profile and its consent, deletion letters, a DROP record, a reply''s verdict or a consent withdrawn.'
+      description: 'A call of one of the cloak''s tools that changes something, as the member decides on it (docs/architecture/cloak.md): deletion letters, an appeal, a DROP record, a reply''s verdict or a consent withdrawn. Profiles are filled in on the settings page, not on a card.'
       additionalProperties: false
       required:
         - id
@@ -19441,8 +19655,8 @@ components:
         tool:
           type: string
           enum:
-            - cloak_save_profile
             - cloak_send_letters
+            - cloak_send_appeal
             - cloak_record_drop
             - cloak_review_reply
             - cloak_withdraw_consent
@@ -19450,7 +19664,7 @@ components:
           type: string
         items:
           type: array
-          description: 'What the member reads before confirming: each letter in full, or each field of the profile.'
+          description: 'What the member reads before confirming: each letter in full, or what is recorded.'
           items:
             type: object
             additionalProperties: false

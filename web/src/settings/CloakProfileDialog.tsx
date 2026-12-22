@@ -1,0 +1,275 @@
+import { UserRound } from "lucide-react";
+import { type FormEvent, useEffect, useState } from "react";
+
+import { errorText } from "../api/errorMessages";
+import { type CloakAddress, type CloakProfileFields, profileConsent, readProfile, saveProfile } from "../cloak/api";
+import { Banner, Field, IconTile, Modal, Segmented } from "./parts";
+import styles from "./settings.module.css";
+
+// What a profile is for: a new one is the member's own or a minor's they look after; an
+// existing one is edited in place.
+export type ProfileTarget = { who: "self" | "child" } | { id: string; minor: boolean };
+
+const blankAddress: CloakAddress = { line: "", city: "", state: "", zip: "", from: "", to: "" };
+
+const lines = (text: string) =>
+  text
+    .split("\n")
+    .map((line) => line.trim())
+    .filter(Boolean);
+
+// ProfileDialog is where the member fills in a cloak profile (docs/architecture/cloak.md#档案在设置页填):
+// their own, or a minor's they look after. It goes straight to the device, never through VNAS, whose
+// model is in the cloud. The consent for it sits in the form: the device words it for the name and
+// state, and ticking it and saving is the consent the ledger records.
+export function ProfileDialog({
+  target,
+  onClose,
+  onSaved,
+}: {
+  target: ProfileTarget;
+  onClose: () => void;
+  onSaved: (name: string) => void;
+}) {
+  const id = "id" in target ? target.id : undefined;
+  const [who, setWho] = useState<"self" | "child">("id" in target ? (target.minor ? "child" : "self") : target.who);
+  const [name, setName] = useState("");
+  const [state, setState] = useState("");
+  const [formerNames, setFormerNames] = useState("");
+  const [phones, setPhones] = useState("");
+  const [emails, setEmails] = useState("");
+  const [addresses, setAddresses] = useState<CloakAddress[]>([]);
+  const [loading, setLoading] = useState(id !== undefined);
+  // The consent and the tick are for the name and state they were given for (key): changing
+  // either takes both away until the device words the consent again.
+  const [worded, setWorded] = useState({ key: "", text: "" });
+  const [agreedTo, setAgreedTo] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+
+  useEffect(() => {
+    if (id === undefined) return;
+    const controller = new AbortController();
+    readProfile(id, controller.signal)
+      .then((profile) => {
+        if (controller.signal.aborted) return;
+        setName(profile.name);
+        setState(profile.state);
+        setFormerNames(profile.formerNames.join("\n"));
+        setPhones(profile.phones.join("\n"));
+        setEmails(profile.emails.join("\n"));
+        setAddresses(profile.addresses.map((address) => ({ ...blankAddress, ...address })));
+        setLoading(false);
+      })
+      .catch((caught: unknown) => !controller.signal.aborted && setError(errorText(caught, "cloak")));
+    return () => controller.abort();
+  }, [id]);
+
+  const fields = (): CloakProfileFields => ({
+    ...(id ? { profile: id } : { who }),
+    name: name.trim(),
+    state: state.trim().toUpperCase(),
+    formerNames: lines(formerNames),
+    phones: lines(phones),
+    emails: lines(emails),
+    addresses: addresses
+      .map((address) => ({ ...address, state: address.state.trim().toUpperCase() }))
+      .filter((address) => address.line?.trim() || address.city.trim()),
+  });
+
+  // The consent follows the name and state as the member types them: reading it again is
+  // part of saving changed ones.
+  const ready = !loading && name.trim() !== "" && /^[A-Za-z]{2}$/.test(state.trim());
+  const key = ready ? JSON.stringify([id, who, name.trim(), state.trim().toUpperCase()]) : "";
+  const consent = key && worded.key === key ? worded.text : "";
+  const agreed = consent !== "" && agreedTo === key;
+  useEffect(() => {
+    if (!key) return;
+    const controller = new AbortController();
+    const timer = setTimeout(() => {
+      const [, , wordedName, wordedState] = JSON.parse(key) as [string, string, string, string];
+      profileConsent({ ...(id ? { profile: id } : { who }), name: wordedName, state: wordedState })
+        .then((text) => !controller.signal.aborted && setWorded({ key, text }))
+        .catch((caught: unknown) => !controller.signal.aborted && setError(errorText(caught, "cloak")));
+    }, 300);
+    return () => {
+      clearTimeout(timer);
+      controller.abort();
+    };
+  }, [key, id, who]);
+
+  const submit = async (event: FormEvent<HTMLFormElement>) => {
+    event.preventDefault();
+    if (!consent || !agreed) return;
+    setBusy(true);
+    setError("");
+    try {
+      const saved = await saveProfile({ ...fields(), consent });
+      onSaved(saved.name);
+    } catch (caught) {
+      setError(errorText(caught, "cloak"));
+      setBusy(false);
+    }
+  };
+  const setAddress = (index: number, change: Partial<CloakAddress>) =>
+    setAddresses(addresses.map((address, at) => (at === index ? { ...address, ...change } : address)));
+
+  const title = id ? "修改档案" : who === "child" ? "添加孩子的档案" : "填写我的档案";
+  return (
+    <Modal title={title} icon={<IconTile tone="accent" icon={UserRound} size="lg" />} busy={busy} onClose={onClose}>
+      <form className={styles.setDialogForm} aria-label={title} autoComplete="off" onSubmit={submit}>
+        <p className={styles.setDisclosure}>
+          档案存在这台 NAS 上，只有你{who === "child" ? "和孩子的其他监护人" : ""}看得到，不经过 VNAS。
+          删除信里只写姓名、所在州和回信地址。
+        </p>
+        {!id && (
+          <Field label="这份档案是谁的" group>
+            <Segmented
+              label="这份档案是谁的"
+              value={who}
+              choices={[
+                { value: "self", label: "我自己" },
+                { value: "child", label: "我代管的孩子（未成年）" },
+              ]}
+              onChange={setWho}
+            />
+          </Field>
+        )}
+        <Field label="姓名" hint="现在用的英文全名，和经纪商那里登记的一样">
+          <input
+            className={styles.setInput}
+            name="name"
+            required
+            maxLength={200}
+            disabled={loading}
+            value={name}
+            onChange={(event) => setName(event.target.value)}
+            autoFocus
+          />
+        </Field>
+        <Field label="现在住的州" hint="两个字母，如 TX、NY、CA">
+          <input
+            className={styles.setInput}
+            name="state"
+            required
+            maxLength={2}
+            pattern="[A-Za-z]{2}"
+            disabled={loading}
+            value={state}
+            onChange={(event) => setState(event.target.value)}
+          />
+        </Field>
+        <details className={styles.setPackages}>
+          <summary>曾用名、住过的地址、电话、邮箱（可不填）</summary>
+          <p className={styles.setDisclosure}>第一期的信里用不到，以后体检才用。</p>
+          <Field label="曾用名" hint="一行一个">
+            <textarea
+              className={styles.setInput}
+              rows={2}
+              value={formerNames}
+              onChange={(event) => setFormerNames(event.target.value)}
+            />
+          </Field>
+          {addresses.map((address, index) => (
+            <fieldset key={index} className={styles.setField} aria-label={`第 ${index + 1} 个地址`}>
+              <Field label="街道">
+                <input
+                  className={styles.setInput}
+                  value={address.line}
+                  onChange={(event) => setAddress(index, { line: event.target.value })}
+                />
+              </Field>
+              <Field label="城市">
+                <input
+                  className={styles.setInput}
+                  value={address.city}
+                  onChange={(event) => setAddress(index, { city: event.target.value })}
+                />
+              </Field>
+              <Field label="州">
+                <input
+                  className={styles.setInput}
+                  maxLength={2}
+                  value={address.state}
+                  onChange={(event) => setAddress(index, { state: event.target.value })}
+                />
+              </Field>
+              <Field label="邮编">
+                <input
+                  className={styles.setInput}
+                  maxLength={10}
+                  value={address.zip}
+                  onChange={(event) => setAddress(index, { zip: event.target.value })}
+                />
+              </Field>
+              <Field label="从" hint="2019 或 2019-06">
+                <input
+                  className={styles.setInput}
+                  maxLength={7}
+                  value={address.from}
+                  onChange={(event) => setAddress(index, { from: event.target.value })}
+                />
+              </Field>
+              <Field label="到" hint="现在还住就不填">
+                <input
+                  className={styles.setInput}
+                  maxLength={7}
+                  value={address.to}
+                  onChange={(event) => setAddress(index, { to: event.target.value })}
+                />
+              </Field>
+              <button
+                type="button"
+                className={styles.setBtn}
+                onClick={() => setAddresses(addresses.filter((_, at) => at !== index))}
+              >
+                去掉这个地址
+              </button>
+            </fieldset>
+          ))}
+          <button type="button" className={styles.setBtn} onClick={() => setAddresses([...addresses, blankAddress])}>
+            添加一个地址
+          </button>
+          <Field label="电话" hint="一行一个">
+            <textarea
+              className={styles.setInput}
+              rows={2}
+              value={phones}
+              onChange={(event) => setPhones(event.target.value)}
+            />
+          </Field>
+          <Field label="邮箱" hint="一行一个">
+            <textarea
+              className={styles.setInput}
+              rows={2}
+              value={emails}
+              onChange={(event) => setEmails(event.target.value)}
+            />
+          </Field>
+        </details>
+        {consent && (
+          <>
+            <p className={styles.setDisclosure}>{consent}</p>
+            <label className={styles.setConsent}>
+              <input
+                type="checkbox"
+                checked={agreed}
+                onChange={(event) => setAgreedTo(event.target.checked ? key : "")}
+              />
+              <span>我已读过上面这段，同意</span>
+            </label>
+          </>
+        )}
+        {error && <Banner tone="error">{error}</Banner>}
+        <footer>
+          <button type="button" className={styles.setBtn} onClick={onClose} disabled={busy}>
+            取消
+          </button>
+          <button className={`${styles.setBtn} primary`} disabled={busy || !consent || !agreed}>
+            {busy ? "正在保存…" : "同意并保存"}
+          </button>
+        </footer>
+      </form>
+    </Modal>
+  );
+}

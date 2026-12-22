@@ -18,12 +18,32 @@ import (
 
 func newAPI(t *testing.T) *cloakapi.API {
 	t.Helper()
+	api, _ := newAPIAndService(t)
+	return api
+}
+
+func newAPIAndService(t *testing.T) (*cloakapi.API, *cloak.Service) {
+	t.Helper()
 	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
 	service, err := cloak.New(cloak.Options{Dir: t.TempDir(), Logger: logger})
 	if err != nil {
 		t.Fatal(err)
 	}
-	return cloakapi.New(service, logger)
+	return cloakapi.New(service, logger), service
+}
+
+// fill is the member filling in a profile on the settings page.
+func fill(t *testing.T, service *cloak.Service, account string, form cloak.ProfileForm) *cloak.Profile {
+	t.Helper()
+	consent, err := service.ConsentFor(account, form)
+	if err != nil {
+		t.Fatal(err)
+	}
+	p, err := service.SaveProfile(account, form, consent)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return p
 }
 
 // call is one call of the member's assistant on the companion socket.
@@ -46,7 +66,7 @@ func call(t *testing.T, api *cloakapi.API, account, path, body string) map[strin
 func TestConfirmedTools(t *testing.T) {
 	api := newAPI(t)
 	for tool, want := range map[string]bool{
-		"mcp__anas__cloak_send_letters": true, "mcp__anas__cloak_save_profile": true, "mcp__anas__cloak_record_drop": true,
+		"mcp__anas__cloak_send_letters": true, "mcp__anas__cloak_save_profile": false, "mcp__anas__cloak_record_drop": true,
 		"mcp__anas__cloak_review_reply": true, "mcp__anas__cloak_withdraw_consent": true, "mcp__anas__cloak_send_appeal": true,
 		"mcp__anas__cloak_status": false, "mcp__anas__submit_changes": false, "cloak_send_letters": false, "mcp__other__cloak_send_letters": false,
 	} {
@@ -57,15 +77,16 @@ func TestConfirmedTools(t *testing.T) {
 }
 
 func TestACardRunsOnceThroughTheTool(t *testing.T) {
-	api := newAPI(t)
+	api, service := newAPIAndService(t)
 	ctx := context.Background()
-	args := `{"name":"Ben Sample","state":"TX"}`
-	apply := `{"tool":"mcp__anas__cloak_save_profile","args":` + args + `}`
+	fill(t, service, "ben", cloak.ProfileForm{Name: "Ben Sample", State: "TX"})
+	args := `{"profile":"self"}`
+	apply := `{"tool":"mcp__anas__cloak_withdraw_consent","args":` + args + `}`
 
 	if got := call(t, api, "ben", "/cloak/apply", apply)["result"]; !strings.HasPrefix(got.(string), "没有执行") {
 		t.Fatalf("applied without a card: %v", got)
 	}
-	change, err := api.Prepare(ctx, "ben", assistantapi.Submission{Tool: "mcp__anas__cloak_save_profile", Args: json.RawMessage(args)})
+	change, err := api.Prepare(ctx, "ben", assistantapi.Submission{Tool: "mcp__anas__cloak_withdraw_consent", Args: json.RawMessage(args)})
 	if err != nil || change.Status != "awaiting" || !strings.Contains(string(change.Raw), "Ben Sample") {
 		t.Fatalf("prepared %+v %s, %v", change, change.Raw, err)
 	}
@@ -78,37 +99,34 @@ func TestACardRunsOnceThroughTheTool(t *testing.T) {
 	if _, err := api.Decide(ctx, "ben", change.ID, assistantapi.Reject); !errors.Is(err, assistantapi.ErrChangeDecided) {
 		t.Fatalf("decided twice: %v", err)
 	}
-	if got := call(t, api, "ben", "/cloak/apply", apply)["result"]; !strings.Contains(got.(string), "档案已建立") {
+	if got := call(t, api, "ben", "/cloak/apply", apply)["result"]; !strings.Contains(got.(string), "已撤回") {
 		t.Fatalf("approved call: %v", got)
 	}
 	if got, _ := api.Get(ctx, "ben", change.ID); got.Status != "applied" {
 		t.Fatalf("card after the tool ran: %+v", got)
 	}
+	// The profile is filled in on the settings page, not through a card.
+	if _, err := api.Prepare(ctx, "ben", assistantapi.Submission{Tool: "mcp__anas__cloak_save_profile", Args: json.RawMessage(`{"name":"Ben Sample","state":"TX"}`)}); !errors.Is(err, assistantapi.ErrInvalidSubmission) {
+		t.Fatalf("a profile through the assistant: %v", err)
+	}
 
 	// A call that cannot be carried out gets no card, and its tool says why.
+	fill(t, service, "cal", cloak.ProfileForm{Name: "Cal Sample", State: "TX"})
 	letters := `{"profile":"self","brokers":["truthfinder"]}`
-	if _, err := api.Prepare(ctx, "ben", assistantapi.Submission{Tool: "mcp__anas__cloak_send_letters", Args: json.RawMessage(letters)}); !errors.Is(err, assistantapi.ErrInvalidSubmission) {
+	if _, err := api.Prepare(ctx, "cal", assistantapi.Submission{Tool: "mcp__anas__cloak_send_letters", Args: json.RawMessage(letters)}); !errors.Is(err, assistantapi.ErrInvalidSubmission) {
 		t.Fatalf("letters without a mailbox: %v", err)
 	}
-	if got := call(t, api, "ben", "/cloak/apply", `{"tool":"mcp__anas__cloak_send_letters","args":`+letters+`}`)["result"]; !strings.Contains(got.(string), "邮箱") {
+	if got := call(t, api, "cal", "/cloak/apply", `{"tool":"mcp__anas__cloak_send_letters","args":`+letters+`}`)["result"]; !strings.Contains(got.(string), "邮箱") {
 		t.Fatalf("the tool does not say why: %v", got)
 	}
-	if got := call(t, api, "ben", "/cloak/apply", `{"tool":"mcp__anas__cloak_record_drop","args":{},"attachment":"%%%"}`); got["error"] == nil {
+	if got := call(t, api, "cal", "/cloak/apply", `{"tool":"mcp__anas__cloak_record_drop","args":{},"attachment":"%%%"}`); got["error"] == nil {
 		t.Fatalf("a broken attachment was taken: %v", got)
 	}
 }
 
 func TestReadOnlyCalls(t *testing.T) {
-	api := newAPI(t)
-	ctx := context.Background()
-	change, err := api.Prepare(ctx, "ben", assistantapi.Submission{Tool: "mcp__anas__cloak_save_profile", Args: json.RawMessage(`{"name":"Ben Sample","state":"TX"}`)})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := api.Decide(ctx, "ben", change.ID, assistantapi.Approve); err != nil {
-		t.Fatal(err)
-	}
-	call(t, api, "ben", "/cloak/apply", `{"tool":"mcp__anas__cloak_save_profile","args":{"name":"Ben Sample","state":"TX"}}`)
+	api, service := newAPIAndService(t)
+	fill(t, service, "ben", cloak.ProfileForm{Name: "Ben Sample", State: "TX"})
 
 	status := call(t, api, "ben", "/cloak/status", `{}`)
 	if profiles := status["profiles"].([]any); len(profiles) != 1 || profiles[0].(map[string]any)["name"] != "Ben Sample" {
@@ -138,5 +156,70 @@ func TestReadOnlyCalls(t *testing.T) {
 	brokers := call(t, api, "ben", "/cloak/brokers", `{}`)
 	if list := brokers["brokers"].([]any); len(list) != 12 || brokers["source"].(map[string]any)["sha256"] == "" {
 		t.Fatalf("brokers = %v", brokers)
+	}
+}
+
+// What a profile holds beyond the name and state never reaches the
+// assistant, whose model is in the cloud: not in the status, the todo, a
+// tool's result or its refusals, for the member or for a child they look
+// after.
+func TestTheAssistantNeverSeesTheProfilesDetails(t *testing.T) {
+	api, service := newAPIAndService(t)
+	ctx := context.Background()
+	secrets := []string{"Quillfeather", "742 Evergreen Terrace", "Zephyrton", "73301", "555 0142", "5550142", "dana.private@mail.test",
+		"Brightwater", "9 Juniper Lane", "Owlcreek", "555 0199", "dana.box@mail.test", "danabox-login"}
+	dana := fill(t, service, "dana", cloak.ProfileForm{Who: "self", Name: "Dana Sample", State: "TX",
+		FormerNames: []string{"Dana Quillfeather"}, Phones: []string{"+1 512 555 0142", "5125550142"}, Emails: []string{"dana.private@mail.test"},
+		Addresses: []cloak.Address{{Line: "742 Evergreen Terrace", City: "Zephyrton", State: "TX", Zip: "73301", From: "2019"}}})
+	fill(t, service, "dana", cloak.ProfileForm{Who: "child", Name: "Eli Sample", State: "NY", FormerNames: []string{"Eli Brightwater"},
+		Phones: []string{"+1 212 555 0199"}, Addresses: []cloak.Address{{Line: "9 Juniper Lane", City: "Owlcreek", State: "NY"}}})
+
+	if _, err := service.SetMailbox("dana", cloak.Mailbox{Address: "dana.box@mail.test", Username: "danabox-login", Password: "app-password",
+		SMTPHost: "smtp.mail.test", SMTPPort: 465, SMTPSecurity: "tls", IMAPHost: "imap.mail.test", IMAPPort: 993}); err != nil {
+		t.Fatal(err)
+	}
+
+	var answers []string
+	ask := func(path, body string) {
+		answer := call(t, api, "dana", path, body)
+		raw, err := json.Marshal(answer)
+		if err != nil {
+			t.Fatal(err)
+		}
+		answers = append(answers, path+" "+body+" → "+string(raw))
+	}
+	ask("/cloak/status", `{}`)
+	ask("/cloak/status", `{"profile":"`+dana.ID+`"}`)
+	ask("/cloak/status", `{"profile":"Eli Sample"}`)
+	ask("/cloak/todo", `{}`)
+	ask("/cloak/guide", `{"topic":"channel","state":"TX"}`)
+	for _, tool := range cloak.Tools {
+		for _, args := range []string{`{"profile":"self"}`, `{"profile":"Eli Sample"}`, `{"profile":"` + dana.ID + `","brokers":["truthfinder"]}`, `{}`} {
+			ask("/cloak/apply", `{"tool":"mcp__anas__`+tool+`","args":`+args+`}`)
+			// A call that cannot be carried out tells the assistant why.
+			if _, err := api.Prepare(ctx, "dana", assistantapi.Submission{Tool: "mcp__anas__" + tool, Args: json.RawMessage(args)}); err != nil {
+				answers = append(answers, "prepare "+tool+" → "+err.Error())
+			}
+		}
+	}
+	change, err := api.Prepare(ctx, "dana", assistantapi.Submission{Tool: "mcp__anas__cloak_withdraw_consent", Args: json.RawMessage(`{"profile":"Eli Sample"}`)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := api.Decide(ctx, "dana", change.ID, assistantapi.Approve); err != nil {
+		t.Fatal(err)
+	}
+	ask("/cloak/apply", `{"tool":"mcp__anas__cloak_withdraw_consent","args":{"profile":"Eli Sample"}}`)
+	ask("/cloak/status", `{}`)
+
+	all := strings.Join(answers, "\n")
+	if !strings.Contains(all, "Dana Sample") || !strings.Contains(all, "Eli Sample") || !strings.Contains(all, "已撤回") ||
+		!strings.Contains(all, `"mailbox_set":true`) {
+		t.Fatalf("the answers lost what the assistant needs: %s", all)
+	}
+	for _, secret := range secrets {
+		if strings.Contains(all, secret) {
+			t.Errorf("the assistant was told %q:\n%s", secret, all)
+		}
 	}
 }

@@ -2,6 +2,7 @@ package cloak
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"os"
 	"path/filepath"
@@ -61,9 +62,46 @@ func refused(t *testing.T, s *Service, account, tool string, args any, want stri
 	}
 }
 
+// fill is the member filling in a profile on the settings page and
+// ticking the consent it shows.
+func fill(t *testing.T, s *Service, account string, args any, _ []byte) *Profile {
+	t.Helper()
+	var form ProfileForm
+	if err := json.Unmarshal(mustJSON(t, args), &form); err != nil {
+		t.Fatal(err)
+	}
+	consent, err := s.ConsentFor(account, form)
+	if err != nil {
+		t.Fatalf("%s's form: %v", account, err)
+	}
+	p, err := s.SaveProfile(account, form, consent)
+	if err != nil {
+		t.Fatalf("%s's form: %v", account, err)
+	}
+	return p
+}
+
+func refusedForm(t *testing.T, s *Service, account string, args any, want string) {
+	t.Helper()
+	var form ProfileForm
+	if err := json.Unmarshal(mustJSON(t, args), &form); err != nil {
+		t.Fatal(err)
+	}
+	_, err := s.SaveProfile(account, form, "")
+	if !errors.Is(err, ErrInvalid) && !errors.Is(err, ErrNotFound) {
+		t.Fatalf("%s's form should be refused, got %v", account, err)
+	}
+	if consent, cerr := s.ConsentFor(account, form); cerr == nil {
+		t.Fatalf("%s's form had a consent: %s", account, consent)
+	}
+	if want != "" && !strings.Contains(err.Error(), want) {
+		t.Fatalf("%s's form refused with %q, want %q", account, err, want)
+	}
+}
+
 func saveSelf(t *testing.T, s *Service, account, name, state string) *Profile {
 	t.Helper()
-	confirm(t, s, account, ToolSaveProfile, map[string]any{"who": "self", "name": name, "state": state}, nil)
+	fill(t, s, account, map[string]any{"who": "self", "name": name, "state": state}, nil)
 	p, err := s.profileFor(account, "self")
 	if err != nil {
 		t.Fatal(err)
@@ -74,14 +112,15 @@ func saveSelf(t *testing.T, s *Service, account, name, state string) *Profile {
 func TestGrantIsOnceAndExact(t *testing.T) {
 	s, _ := newTestService(t, Transport{})
 	ctx := context.Background()
-	args := []byte(`{"who":"self","name":"Dana Sample","state":"TX"}`)
+	saveSelf(t, s, "dana", "Dana Sample", "TX")
+	args := []byte(`{"profile":"self"}`)
 
 	// Without the person's approval nothing happens.
-	card, err := s.Prepare(ctx, "dana", ToolSaveProfile, args)
+	card, err := s.Prepare(ctx, "dana", ToolWithdrawConsent, args)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got := s.Apply(ctx, "dana", ToolSaveProfile, args, nil); !strings.HasPrefix(got, "没有执行") {
+	if got := s.Apply(ctx, "dana", ToolWithdrawConsent, args, nil); !strings.HasPrefix(got, "没有执行") {
 		t.Fatalf("applied without approval: %s", got)
 	}
 	// Someone else cannot decide it.
@@ -95,17 +134,20 @@ func TestGrantIsOnceAndExact(t *testing.T) {
 		t.Fatalf("decided twice: %v", err)
 	}
 	// Other arguments, another tool or another account are not what was approved.
-	if got := s.Apply(ctx, "dana", ToolSaveProfile, []byte(`{"who":"self","name":"Dana Sample","state":"CA"}`), nil); !strings.HasPrefix(got, "没有执行") {
+	if got := s.Apply(ctx, "dana", ToolWithdrawConsent, []byte(`{"profile":"Dana Sample"}`), nil); !strings.HasPrefix(got, "没有执行") {
 		t.Fatalf("changed arguments applied: %s", got)
 	}
-	if got := s.Apply(ctx, "eve", ToolSaveProfile, args, nil); !strings.HasPrefix(got, "没有执行") {
+	if got := s.Apply(ctx, "eve", ToolWithdrawConsent, args, nil); !strings.HasPrefix(got, "没有执行") {
 		t.Fatalf("another account applied: %s", got)
 	}
+	if got := s.Apply(ctx, "dana", ToolSendLetters, args, nil); !strings.HasPrefix(got, "没有执行") {
+		t.Fatalf("another tool applied: %s", got)
+	}
 	// The same arguments written differently are the same call.
-	if got := s.Apply(ctx, "dana", ToolSaveProfile, []byte(`{ "state": "TX", "name": "Dana Sample", "who": "self" }`), nil); !strings.Contains(got, "档案已建立") {
+	if got := s.Apply(ctx, "dana", ToolWithdrawConsent, []byte(`{ "profile" : "self" }`), nil); !strings.Contains(got, "已撤回") {
 		t.Fatalf("approved call not applied: %s", got)
 	}
-	if got := s.Apply(ctx, "dana", ToolSaveProfile, args, nil); !strings.HasPrefix(got, "没有执行") {
+	if got := s.Apply(ctx, "dana", ToolWithdrawConsent, args, nil); !strings.HasPrefix(got, "没有执行") {
 		t.Fatalf("applied twice: %s", got)
 	}
 	if card, _ := s.CardOf("dana", card.ID); card.Status != CardApplied {
@@ -113,15 +155,15 @@ func TestGrantIsOnceAndExact(t *testing.T) {
 	}
 
 	// A rejected card grants nothing.
-	again := []byte(`{"profile":"self","name":"Dana Q. Sample","state":"TX"}`)
-	rejected, err := s.Prepare(ctx, "dana", ToolSaveProfile, again)
+	saveSelf(t, s, "fay", "Fay Sample", "TX")
+	rejected, err := s.Prepare(ctx, "fay", ToolWithdrawConsent, args)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := s.Decide("dana", rejected.ID, Reject); err != nil {
+	if _, err := s.Decide("fay", rejected.ID, Reject); err != nil {
 		t.Fatal(err)
 	}
-	if got := s.Apply(ctx, "dana", ToolSaveProfile, again, nil); !strings.HasPrefix(got, "没有执行") {
+	if got := s.Apply(ctx, "fay", ToolWithdrawConsent, args, nil); !strings.HasPrefix(got, "没有执行") {
 		t.Fatalf("rejected card applied: %s", got)
 	}
 }
@@ -129,8 +171,9 @@ func TestGrantIsOnceAndExact(t *testing.T) {
 func TestGrantExpires(t *testing.T) {
 	s, clock := newTestService(t, Transport{})
 	ctx := context.Background()
-	args := []byte(`{"name":"Dana Sample","state":"TX"}`)
-	card, err := s.Prepare(ctx, "dana", ToolSaveProfile, args)
+	saveSelf(t, s, "dana", "Dana Sample", "TX")
+	args := []byte(`{"profile":"self"}`)
+	card, err := s.Prepare(ctx, "dana", ToolWithdrawConsent, args)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -138,7 +181,7 @@ func TestGrantExpires(t *testing.T) {
 		t.Fatal(err)
 	}
 	clock.Advance(grantLife + time.Minute)
-	if got := s.Apply(ctx, "dana", ToolSaveProfile, args, nil); !strings.HasPrefix(got, "没有执行") {
+	if got := s.Apply(ctx, "dana", ToolWithdrawConsent, args, nil); !strings.HasPrefix(got, "没有执行") {
 		t.Fatalf("stale approval applied: %s", got)
 	}
 	if card, _ := s.CardOf("dana", card.ID); card.Status != CardExpired {
@@ -150,7 +193,7 @@ func TestProfilesStayWithTheirPeople(t *testing.T) {
 	s, _ := newTestService(t, Transport{})
 	ava := saveSelf(t, s, "ava", "Ava Sample", "CA")
 	ben := saveSelf(t, s, "ben", "Ben Sample", "TX")
-	confirm(t, s, "ava", ToolSaveProfile, map[string]any{"who": "child", "name": "Cleo Sample", "state": "NY"}, nil)
+	fill(t, s, "ava", map[string]any{"who": "child", "name": "Cleo Sample", "state": "NY"}, nil)
 	cleo, err := s.profileFor("ava", "Cleo Sample")
 	if err != nil || !cleo.Minor || cleo.Account != "" || cleo.Guardians[0] != "ava" || cleo.Consent.As != SenderParent {
 		t.Fatalf("Cleo = %+v, %v", cleo, err)
@@ -169,13 +212,13 @@ func TestProfilesStayWithTheirPeople(t *testing.T) {
 			t.Errorf("Ben read the ledger of %s: %v", id, err)
 		}
 	}
-	refused(t, s, "ben", ToolSaveProfile, map[string]any{"profile": ava.ID, "name": "Ava Sample", "state": "CA"}, "")
+	refusedForm(t, s, "ben", map[string]any{"profile": ava.ID, "name": "Ava Sample", "state": "CA"}, "")
 	refused(t, s, "ben", ToolWithdrawConsent, map[string]any{"profile": cleo.ID}, "")
 	// Ava manages Cleo but an adult's profile is only its own person's.
 	if status, _ := s.Status("ava", ""); len(status.Profiles) != 2 || !status.Profiles[0].Mine || status.Profiles[1].Mine {
 		t.Fatalf("Ava sees %+v", status.Profiles)
 	}
-	refused(t, s, "ava", ToolSaveProfile, map[string]any{"profile": cleo.ID, "who": "self", "name": "Cleo Sample", "state": "NY"}, "who")
+	refusedForm(t, s, "ava", map[string]any{"profile": cleo.ID, "who": "self", "name": "Cleo Sample", "state": "NY"}, "who")
 
 	// A member keeps one profile of their own: saving again updates it.
 	saveSelf(t, s, "ben", "Ben Q. Sample", "TX")
@@ -190,6 +233,28 @@ func TestProfilesStayWithTheirPeople(t *testing.T) {
 	}
 }
 
+// A status names the person and their state and holds nothing else of the
+// profile: what it says may go to the assistant's cloud model.
+func TestStatusCarriesNoProfileDetails(t *testing.T) {
+	s, _ := newTestService(t, Transport{})
+	fill(t, s, "dana", map[string]any{"name": "Dana Sample", "state": "TX", "former_names": []string{"Dana Quillfeather"},
+		"phones": []string{"+1 512 555 0142"}, "emails": []string{"dana.private@mail.test"},
+		"addresses": []map[string]any{{"line": "742 Evergreen Terrace", "city": "Zephyrton", "state": "TX", "zip": "73301"}}}, nil)
+	status, err := s.Status("dana", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw, _ := json.Marshal(status)
+	for _, detail := range []string{"Quillfeather", "555", "dana.private", "Evergreen", "Zephyrton", "73301", "guardians", "consent"} {
+		if strings.Contains(string(raw), detail) {
+			t.Errorf("the status carries %q: %s", detail, raw)
+		}
+	}
+	if !strings.Contains(string(raw), `"name":"Dana Sample"`) || !strings.Contains(string(raw), `"state":"TX"`) {
+		t.Fatalf("status = %s", raw)
+	}
+}
+
 func TestProfileFieldsAreChecked(t *testing.T) {
 	s, _ := newTestService(t, Transport{})
 	for _, args := range []map[string]any{
@@ -199,16 +264,16 @@ func TestProfileFieldsAreChecked(t *testing.T) {
 		{"name": "Ben Sample", "state": "TX", "addresses": []map[string]any{{"city": "Sampleton", "state": "TX", "zip": "7"}}},
 		{"name": "Ben Sample", "state": "TX", "who": "spouse"},
 	} {
-		refused(t, s, "ben", ToolSaveProfile, args, "")
+		refusedForm(t, s, "ben", args, "")
 	}
-	refused(t, s, "Not An Account", ToolSaveProfile, map[string]any{"name": "Ben Sample", "state": "TX"}, "")
+	refusedForm(t, s, "Not An Account", map[string]any{"name": "Ben Sample", "state": "TX"}, "")
 }
 
 func TestDropRules(t *testing.T) {
 	s, _ := newTestService(t, Transport{})
 	ava := saveSelf(t, s, "ava", "Ava Sample", "CA")
 	saveSelf(t, s, "ben", "Ben Sample", "TX")
-	confirm(t, s, "ava", ToolSaveProfile, map[string]any{"who": "child", "name": "Dot Sample", "state": "CA"}, nil)
+	fill(t, s, "ava", map[string]any{"who": "child", "name": "Dot Sample", "state": "CA"}, nil)
 
 	refused(t, s, "ben", ToolRecordDrop, map[string]any{"profile": "self", "stage": "started"}, "加州")
 	refused(t, s, "ava", ToolRecordDrop, map[string]any{"profile": "Dot Sample", "stage": "started"}, "未成年")

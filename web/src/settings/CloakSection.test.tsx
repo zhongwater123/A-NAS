@@ -3,7 +3,13 @@ import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { setSession } from "../api/client";
-import type { CloakMailbox, CloakMailboxFields, CloakStatus } from "../api.generated";
+import type {
+  CloakMailbox,
+  CloakMailboxFields,
+  CloakProfileEdit,
+  CloakProfileFields,
+  CloakStatus,
+} from "../api.generated";
 import { session } from "../test/fixtures";
 import { apiError, http, server } from "../test/server";
 import { CloakSection } from "./CloakSection";
@@ -83,11 +89,39 @@ const kept: CloakMailbox = {
   updated: "2026-12-14T17:00:00Z",
 };
 
+const benProfile: CloakProfileEdit = {
+  id: "p-ben",
+  minor: false,
+  name: "Ben Sample",
+  state: "TX",
+  formerNames: ["Ben Oldname"],
+  addresses: [{ line: "1 Sample Rd", city: "Austin", state: "TX", zip: "73301", from: "2019", to: "" }],
+  phones: ["+1 512 555 0100"],
+  emails: [],
+};
+
 // serve answers the cloak as the Product Service would and records what the page sent.
 function serve(status: CloakStatus | null, initial: CloakMailbox | null) {
   let mailbox = initial;
-  const sent: { saved: CloakMailboxFields[]; checks: number; deleted: number } = { saved: [], checks: 0, deleted: 0 };
+  const sent: { saved: CloakMailboxFields[]; checks: number; deleted: number; profiles: CloakProfileFields[] } = {
+    saved: [],
+    checks: 0,
+    deleted: 0,
+    profiles: [],
+  };
+  const wording = (fields: CloakProfileFields) =>
+    `我（ben）同意 A-NAS 用 ${fields.name} 的档案（${fields.state}）寄删除信。`;
   server.use(
+    http.post("/api/v1/cloak/profile/consent", async ({ request, response }) =>
+      response(200).json({ text: wording(await request.json()) }),
+    ),
+    http.put("/api/v1/cloak/profile", async ({ request, response }) => {
+      const body = await request.json();
+      if (body.consent !== wording(body)) return response(422).json(apiError("invalid_profile"));
+      sent.profiles.push(body);
+      return response(200).json({ ...benProfile, name: body.name, state: body.state });
+    }),
+    http.get("/api/v1/cloak/profiles/{profileID}", ({ response }) => response(200).json(benProfile)),
     http.get("/api/v1/cloak/status", ({ response }) =>
       status ? response(200).json(status) : response(503).json(apiError("cloak_unavailable")),
     ),
@@ -295,5 +329,71 @@ describe("Settings → 隐形斗篷", () => {
 
     expect(await screen.findByText("未填写")).toBeInTheDocument();
     expect(sent.deleted).toBe(1);
+  });
+
+  it("keeps a profile filled in here, with the consent the member read and ticked", async () => {
+    const sent = serve({ ...ben, profiles: [] }, kept);
+    const user = userEvent.setup();
+    render(<CloakSection />);
+
+    const profiles = await screen.findByRole("region", { name: "档案" });
+    await user.click(within(profiles).getByRole("button", { name: "填写" }));
+    const dialog = await screen.findByRole("dialog", { name: "填写我的档案" });
+    expect(dialog).toHaveTextContent("不经过 VNAS");
+    const save = within(dialog).getByRole("button", { name: "同意并保存" });
+    await user.type(within(dialog).getByLabelText("姓名"), "Ben Sample");
+    await user.type(within(dialog).getByLabelText(/现在住的州/), "tx");
+    expect(
+      await within(dialog).findByText("我（ben）同意 A-NAS 用 Ben Sample 的档案（TX）寄删除信。"),
+    ).toBeInTheDocument();
+    expect(save).toBeDisabled();
+    await user.click(within(dialog).getByRole("checkbox"));
+    expect(save).toBeEnabled();
+    // A changed name is another consent: the tick goes until it is read again.
+    await user.type(within(dialog).getByLabelText("姓名"), " Jr");
+    expect(save).toBeDisabled();
+    expect(await within(dialog).findByText(/Ben Sample Jr 的档案/)).toBeInTheDocument();
+    expect(within(dialog).getByRole("checkbox")).not.toBeChecked();
+    await user.click(within(dialog).getByRole("checkbox"));
+    await user.click(save);
+
+    expect(await screen.findByText("Ben Sample Jr 的档案已保存，同意已记进账本")).toBeInTheDocument();
+    expect(sent.profiles).toEqual([
+      {
+        who: "self",
+        name: "Ben Sample Jr",
+        state: "TX",
+        formerNames: [],
+        phones: [],
+        emails: [],
+        addresses: [],
+        consent: "我（ben）同意 A-NAS 用 Ben Sample Jr 的档案（TX）寄删除信。",
+      },
+    ]);
+  });
+
+  it("edits a profile with what it holds, which only this page shows", async () => {
+    const sent = serve(ben, kept);
+    const user = userEvent.setup();
+    render(<CloakSection />);
+
+    const group = await screen.findByRole("region", { name: "Ben Sample（Texas）" });
+    expect(group).not.toHaveTextContent("Austin");
+    await user.click(within(group).getByRole("button", { name: "修改档案" }));
+    const dialog = await screen.findByRole("dialog", { name: "修改档案" });
+    expect(await within(dialog).findByDisplayValue("1 Sample Rd")).toBeInTheDocument();
+    expect(within(dialog).getByDisplayValue("Ben Oldname")).toBeInTheDocument();
+    expect(within(dialog).queryByRole("group", { name: "这份档案是谁的" })).not.toBeInTheDocument();
+    await user.click(await within(dialog).findByRole("checkbox"));
+    await user.click(within(dialog).getByRole("button", { name: "同意并保存" }));
+
+    await screen.findByText("Ben Sample 的档案已保存，同意已记进账本");
+    expect(sent.profiles[0]).toMatchObject({
+      profile: "p-ben",
+      formerNames: ["Ben Oldname"],
+      phones: ["+1 512 555 0100"],
+      addresses: [{ line: "1 Sample Rd", city: "Austin", state: "TX", zip: "73301", from: "2019", to: "" }],
+    });
+    expect(sent.profiles[0]).not.toHaveProperty("who");
   });
 });

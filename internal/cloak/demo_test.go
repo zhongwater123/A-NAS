@@ -27,17 +27,16 @@ func TestFamilyDemo(t *testing.T) {
 	s, clock := newTestService(t, fake.transport())
 
 	// 1. Profiles: each adult in their own account, Cleo by her mother.
-	confirm(t, s, "ava", ToolSaveProfile, map[string]any{
+	fill(t, s, "ava", map[string]any{
 		"who": "self", "name": "Ava Sample", "former_names": []string{"Ava Testerson"}, "state": "CA",
 		"addresses": []map[string]any{{"line": "100 Example St", "city": "Sampleville", "state": "CA", "zip": "90000", "from": "2019"}},
 		"phones":    []string{"+1 555 0100"}, "emails": []string{"ava@mail.test"},
 	}, nil)
-	_, result := confirm(t, s, "ava", ToolSaveProfile, map[string]any{
+	fill(t, s, "ava", map[string]any{
 		"who": "child", "name": "Cleo Sample", "state": "NY",
 		"addresses": []map[string]any{{"line": "5 Placeholder Rd", "city": "Exampleton", "state": "NY", "zip": "10000"}},
 	}, nil)
-	t.Log("Cleo:", result)
-	confirm(t, s, "ben", ToolSaveProfile, map[string]any{
+	fill(t, s, "ben", map[string]any{
 		"who": "self", "name": "Ben Sample", "state": "TX",
 		"addresses": []map[string]any{{"line": "200 Sample Ave", "city": "Testville", "state": "TX", "zip": "70000"}},
 		"phones":    []string{"+1 555 0101"},

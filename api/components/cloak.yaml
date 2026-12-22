@@ -80,7 +80,7 @@ schemas:
       updated: { type: string, format: date-time }
   CloakProfile:
     type: object
-    description: "A person the member's cloak works for: the member, or a minor they manage. Only the name and state; VNAS shows the rest on its cards."
+    description: "A person the member's cloak works for: the member, or a minor they manage. Only the name and state; the rest is in CloakProfileEdit, for the member's form."
     additionalProperties: false
     required: [id, name, state, stateName, minor, mine, active, channel, cases, unsentBrokers, tasks]
     properties:
@@ -130,3 +130,51 @@ schemas:
       note: { type: string }
       profiles: { type: array, items: { $ref: "#/schemas/CloakProfile" } }
       todo: { type: array, items: { $ref: "#/schemas/CloakTodo" } }
+  CloakAddress:
+    type: object
+    description: "An address the person lived at. Only the city and state are required."
+    additionalProperties: false
+    required: [city, state]
+    properties:
+      line: { type: string, maxLength: 200, description: "Street and number." }
+      city: { type: string, maxLength: 200 }
+      state: { type: string, maxLength: 2, description: "Two letters." }
+      zip: { type: string, maxLength: 10 }
+      from: { type: string, maxLength: 7, description: "2019 or 2019-06." }
+      to: { type: string, maxLength: 7, description: "2019 or 2019-06; empty for where they live now." }
+  CloakProfileFields:
+    type: object
+    description: "A profile as the member fills it in on the settings page. Only the name and state are required; former names, addresses and phones are for check-ups later, not for phase 1's letters."
+    additionalProperties: false
+    required: [name, state]
+    properties:
+      profile: { type: string, maxLength: 64, description: "The profile to change; absent makes one." }
+      who: { type: string, enum: [self, child], description: "The member, or a minor they look after; absent is self." }
+      name: { type: string, maxLength: 200 }
+      state: { type: string, maxLength: 2, description: "Two letters: the state the person lives in now." }
+      formerNames: { type: array, maxItems: 20, items: { type: string, maxLength: 200 } }
+      addresses: { type: array, maxItems: 20, items: { $ref: "#/schemas/CloakAddress" } }
+      phones: { type: array, maxItems: 20, items: { type: string, maxLength: 200 } }
+      emails: { type: array, maxItems: 20, items: { type: string, maxLength: 254 } }
+      consent: { type: string, maxLength: 2000, description: "The consent text the member read and ticked, as getCloakProfileConsent gave it." }
+  CloakProfileEdit:
+    type: object
+    description: "A profile in full, for its member's form: their own, or a minor's they look after."
+    additionalProperties: false
+    required: [id, minor, name, state, formerNames, addresses, phones, emails]
+    properties:
+      id: { type: string }
+      minor: { type: boolean }
+      name: { type: string }
+      state: { type: string }
+      formerNames: { type: array, items: { type: string } }
+      addresses: { type: array, items: { $ref: "#/schemas/CloakAddress" } }
+      phones: { type: array, items: { type: string } }
+      emails: { type: array, items: { type: string } }
+      consent: { type: string, description: "The consent last given for it." }
+  CloakProfileConsent:
+    type: object
+    additionalProperties: false
+    required: [text]
+    properties:
+      text: { type: string }

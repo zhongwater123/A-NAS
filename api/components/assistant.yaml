@@ -122,17 +122,17 @@ schemas:
       approval: { $ref: "#/schemas/AssistantApproval" }
   AssistantCloakCard:
     type: object
-    description: "A call of one of the cloak's tools that changes something, as the member decides on it (docs/architecture/cloak.md): a profile and its consent, deletion letters, a DROP record, a reply's verdict or a consent withdrawn."
+    description: "A call of one of the cloak's tools that changes something, as the member decides on it (docs/architecture/cloak.md): deletion letters, an appeal, a DROP record, a reply's verdict or a consent withdrawn. Profiles are filled in on the settings page, not on a card."
     additionalProperties: false
     required: [id, status, tool, title, items]
     properties:
       id: { type: string }
       status: { type: string, enum: [awaiting, approved, applied, failed, rejected, expired] }
-      tool: { type: string, enum: [cloak_save_profile, cloak_send_letters, cloak_record_drop, cloak_review_reply, cloak_withdraw_consent] }
+      tool: { type: string, enum: [cloak_send_letters, cloak_send_appeal, cloak_record_drop, cloak_review_reply, cloak_withdraw_consent] }
       title: { type: string }
       items:
         type: array
-        description: "What the member reads before confirming: each letter in full, or each field of the profile."
+        description: "What the member reads before confirming: each letter in full, or what is recorded."
         items:
           type: object
           additionalProperties: false

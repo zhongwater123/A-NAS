@@ -20,7 +20,7 @@ func TestRemoveAccountForgetsItsFiles(t *testing.T) {
 	ava := saveSelf(t, s, "ava", "Ava Sample", "TX")
 	ben := saveSelf(t, s, "ben", "Ben Sample", "TX")
 	for _, name := range []string{"Cleo Sample", "Dora Sample"} {
-		confirm(t, s, "ava", ToolSaveProfile, map[string]any{"who": "child", "name": name, "state": "TX"}, nil)
+		fill(t, s, "ava", map[string]any{"who": "child", "name": name, "state": "TX"}, nil)
 	}
 	cleo, _ := s.profileFor("ava", "Cleo Sample")
 	dora, _ := s.profileFor("ava", "Dora Sample")

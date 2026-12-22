@@ -4,27 +4,27 @@
 
 ## 一句话
 
-家里的 NAS 替每位成员走法定的删除通道：加州成员由 VNAS 一步步带着在 DROP 上自己提交、截图入账、到期提醒；其他州按州法给登记过的数据经纪商写删除信，从成员自己的邮箱发出，收回信、判断真假、记进账本。每封信、每次改档案都由本人在 VNAS 的确认卡片上点过才做。
+家里的 NAS 替每位成员走法定的删除通道：加州成员由 VNAS 一步步带着在 DROP 上自己提交、截图入账、到期提醒；其他州按州法给登记过的数据经纪商写删除信，从成员自己的邮箱发出，收回信、判断真假、记进账本。档案由本人在设置页填，读过同意的原文、勾选了才保存；每封信都由本人在 VNAS 的确认卡片上点过才寄。
 
 ## 组成
 
 ```text
 VNAS 窗口（成员的浏览器）              设置 → 隐形斗篷（成员的浏览器）
-   │ 确认卡片（kind: cloak）            │ 邮箱、检查邮箱、账本（只读）
+   │ 确认卡片（kind: cloak）            │ 邮箱、检查邮箱、档案、账本（只读）
    ▼                                    ▼
 产品服务 anas-api
    ├─ internal/assistantapi：把 cloak_* 写工具的审批配成确认卡片（与“提交更改”同一条路）
-   ├─ internal/cloakapi：伙伴套接字上的 /cloak/*（按对端 UID 认成员）；/api/v1/cloak/{mailbox,mailbox/check,status}（成员会话）
+   ├─ internal/cloakapi：伙伴套接字上的 /cloak/*（按对端 UID 认成员）；/api/v1/cloak/{mailbox,mailbox/check,status,profile,profile/consent,profiles/{id}}（成员会话）
    └─ internal/cloak：档案、通道表、账本、DROP 引导、删除信、发信（SMTP）、收信（IMAP）、回信判定
           │ 数据在 $ANAS_STATE_DIR/cloak/（a-nas 用户，0700）
           ▼ 出网：成员自己的邮箱服务器（SMTP 465/587，IMAP 993）
 沙箱里的 Hermes（anas MCP 服务器，ai/assistant/anas_mcp.py）
-   └─ cloak_status、cloak_todo、cloak_guide、cloak_brokers（只读）；cloak_save_profile、cloak_send_letters、
-      cloak_send_appeal、cloak_record_drop、cloak_review_reply、cloak_withdraw_consent（要确认）
+   └─ cloak_status、cloak_todo、cloak_guide、cloak_brokers（只读）；cloak_send_letters、cloak_send_appeal、
+      cloak_record_drop、cloak_review_reply、cloak_withdraw_consent（要确认）。没有建档案的工具
 ```
 
 - **放在产品服务里**，不新加服务、身份或套接字：沙箱里的 MCP 服务器经已有的伙伴套接字（`/run/anas-assistant-companion/companion.sock`，ADR 0024 决定 3、8）到产品服务，产品服务按对端 UID 认出成员。定时任务与闲时整理的单元没有这个套接字，斗篷工具在那里答“没有连接”。
-- Hermes 不上网、不拿邮箱密码。发信、收信都在产品服务里做。
+- Hermes 不上网、不拿邮箱密码，也不经手档案。发信、收信都在产品服务里做。
 - 斗篷默认关闭：产品服务的环境里设了 `ANAS_CLOAK_ENABLED=true` 才打开（`cmd/anas-api/cloak.go`）；关着时 `/api/v1/cloak/*` 答 503 `cloak_unavailable`，伙伴套接字上没有 `/cloak/*`，工具答“隐形斗篷没有在这台 NAS 上打开”。
 
 ## 数据
@@ -41,8 +41,8 @@ VNAS 窗口（成员的浏览器）              设置 → 隐形斗篷（成�
 | `imap/<账号>.json` | 收信进度：`UIDVALIDITY` 和已看过的最大 UID |
 
 - **按成员隔离**：一个账号只看得到自己的档案和自己代管的孩子的档案。管理员没有例外，接口里没有“看全家”的路径。
-- **成年人本人同意**：成年人的档案只能在本人的 VNAS 对话里建，确认卡片上写着同意的原文，点了才算同意。替别的成年人建档案的路径不存在。
-- **孩子由父母代管**：监护人在自己的对话里给孩子建档案，档案记监护人；孩子的删除信以“父母或监护人代为请求”的措辞，从监护人的邮箱发出。
+- **成年人本人同意**：成年人的档案只能在本人账号的设置页里填（见[档案在设置页填](#档案在设置页填)），同意的原文就在表单里，读过、勾选、保存才算同意，账本记下原文。替别的成年人建档案的路径不存在。
+- **孩子由父母代管**：监护人在自己的设置页给孩子填档案，档案记监护人；孩子的删除信以“父母或监护人代为请求”的措辞，从监护人的邮箱发出。
 - 撤回同意后，这个档案不再发任何信，账本留着。
 - 删除账号时（[删除账号](../specs/account-enable-and-delete.md)第 4 步，`cmd/anas-api/deletion.go` 的 `cloak`）：删掉这个账号自己的档案和只由它代管的孩子的档案，连同账本和证据，以及它的发信邮箱、收信进度和没用掉的确认卡片；孩子还有别的监护人的，档案留给那位监护人。斗篷关着也照样清掉以前留下的文件。斗篷按账号名记，不清的话，以后同名的新账号会看到这些档案。
 
@@ -120,28 +120,48 @@ VNAS 窗口（成员的浏览器）              设置 → 隐形斗篷（成�
 - 检查（`POST /api/v1/cloak/mailbox/check`）：登录 SMTP、登录 IMAP 并只读打开收件箱，不寄任何信、不改任何邮件；每台服务器用成员的话说哪里不对（密码不对、连不上、超时、证书不可信）。保存后自动检查一次。同一个成员的检查同时只跑一次，这时再点检查的等它的结果；IMAP 服务器连上后不回话，检查最多等两个超时（默认各 60 秒）。
 - 账本（`GET /api/v1/cloak/status`）：每份档案的通道、DROP、每家经纪商的状态和待你做的事；不收邮件的经纪商各占一行，带一个“去这家点一下”的链接，打开它自己的请求页。只读，页面上没有寄信的按钮；接口只给姓名和所在州，不给曾用名、地址、电话、邮箱。“等你做的事”用给成员看的话，不出现工具名；给 VNAS 的那句在 `cloak_todo` 里。
 
+## 档案在设置页填
+
+2026-12-22 起（[决定记录](../decisions/2026-12-14-cloak-phase1-departures.md#2026-12-22档案改在设置页填)），档案在设置 → 隐形斗篷里填（`web/src/settings/CloakProfileDialog.tsx`），直接存进设备，不经过 VNAS。原因：VNAS 的模型在云端（[决定记录](../decisions/2026-11-17-assistant-v1-cloud-model.md)），在对话里说的住址、电话、曾用名会发到模型那里。
+
+- 只有姓名和现在住的州必填。曾用名、住过的地址、电话、邮箱可以不填，表单上写着“第一期的信里用不到，以后体检才用”。
+- 同意书在表单里：产品服务按姓名、州和是谁的档案写出原文（`POST /api/v1/cloak/profile/consent`），表单显示在勾选框旁边；姓名或州一改，勾选就清掉，等新的原文出来再勾。保存（`PUT /api/v1/cloak/profile`）时带上勾选的那段原文，和产品服务按同样的字段写出的不一致就不保存（422）。账本记 `profile_saved`（来自“设置页”）和 `consent`（原文）。
+- 成年人只能填自己的；孩子的由监护人填。修改时（`GET /api/v1/cloak/profiles/{id}`）读回全部字段，只给本人或孩子的监护人，别的成年人的档案答 404。
+- 在 VNAS 里说“帮我开隐形斗篷”，它请你去设置页填。工具说明里写着不要在对话里问或记下住址、电话、邮箱、曾用名，用户说了也不要复述。
+
+### 哪些资料会到云端的模型
+
+| 会到模型那里 | 不会 |
+|---|---|
+| 你在对话里对 VNAS 说的话 | 档案里的曾用名、住址、电话、邮箱（只在设置页和设备上） |
+| 档案的编号、姓名、所在州、是不是未成年 | 发信邮箱的地址、用户名、密码（`cloak_status` 只说填了没有） |
+| 每家经纪商的状态、期限、通道、DROP 进度，等你做的事 | 信的全文（只在确认卡片上，卡片在你的浏览器里，不交给模型） |
+| 待复核回信的发件人、主题、前 300 字摘要和为什么要你看（待定：可能改成只给编号） | 回信原件和 DROP 截图的内容（截图由工具从 `/nas/` 读出交给产品服务） |
+| 工具的结果和拒绝的理由（如“已寄出 3 封”“这家不收邮件”） | |
+
+给 VNAS 的状态是单独的结构（`internal/cloakapi/assistant.go`），不是网页那份，也不是 `cloak.Status` 原样；`cloak.ProfileStatus` 本身也不再带档案的其他字段。`internal/cloakapi` 的 `TestTheAssistantNeverSeesTheProfilesDetails` 填上可辨认的假地址、电话、曾用名和邮箱，逐个调用伙伴套接字上的每个操作和每个工具（包括拒绝），断言答复里一样都没有。
+
 ## 要确认的动作
 
 沙箱里的 `anas` MCP 服务器是 `trust: untrusted`，没有 `readOnlyHint` 的工具每次调用前 Hermes 都要审批。产品服务把审批配成确认卡片（`kind: cloak`），与“提交更改”同一套：卡片由工具开始时的参数生成；本人在自己的会话里点确认，产品服务记一次性授权（账号、工具、参数摘要，24 小时）；工具随后到 `/cloak/apply`，只执行授权过、参数相同、没用过的那一次。拒绝、超时、停止这一轮都等于没做。
 
 - 卡片在 VNAS 窗口里是 `CloakCard`（`web/src/assistant/AssistantPanel.tsx`）：标题、每一项（每封信一项）的全文、说明（这次告诉经纪商哪几样资料、发件人显示名），确认后显示结果。
 - 卡片参数取自 Hermes 的 `tool.start` 事件。参照的 Hermes 版本里这个事件带的是完整参数、不去敏（`tui_gateway/tool_progress.py`）；以后 Hermes 若开始去敏，摘要对不上，工具会答“没有执行”，不会多做。
-- MCP 工具把模型写的参数原样交给产品服务，没写的可选参数一律不填（`written()`），否则与卡片对不上。档案是谁的用 `who`（`self` 或 `child`）。
+- MCP 工具把模型写的参数原样交给产品服务，没写的可选参数一律不填（`written()`），否则与卡片对不上。
 
 | 工具 | 卡片上看到什么 |
 |---|---|
-| `cloak_save_profile` | 档案的每一项，以及同意的原文；成年人只能给自己建 |
 | `cloak_send_letters` | 每封信的收件人、抄送、发件地址和全文（一张卡最多 12 封）；名单里不收邮件的经纪商不能放进来 |
 | `cloak_record_drop` | 阶段、截图的路径、说明 |
 | `cloak_review_reply` | 那封回信的发件人、主题、摘要，以及要记成的结果 |
 | `cloak_send_appeal` | 上诉信的收件人、发件地址和全文，以及按哪条州法、多少天内答复 |
 | `cloak_withdraw_consent` | 撤回后不再发信 |
 
-只读、不问的：`cloak_status`（可见档案的状态、通道、DROP、每家经纪商，以及待复核回信的发件人、主题、摘要和为什么要你看）、`cloak_todo`（到期的提醒、待复核、等你做的事）、`cloak_guide`（DROP 步骤、某州的通道）、`cloak_brokers`（经纪商名单）。
+只读、不问的：`cloak_status`（可见档案的编号、姓名、州、是不是未成年，通道、DROP、每家经纪商，以及待复核回信的发件人、主题、摘要和为什么要你看；不给档案的其他字段）、`cloak_todo`（到期的提醒、待复核、等你做的事）、`cloak_guide`（DROP 步骤、某州的通道）、`cloak_brokers`（经纪商名单）。
 
 ## 和方案不一样的地方
 
-第一期有十处和方案写的不一样，2026-12-14 用户按建议通过；每条的问题、代价和决定见[决定记录](../decisions/2026-12-14-cloak-phase1-departures.md)。其中放在产品服务里、档案不加密、没体检就发信这三条只适用于原型和试用，对外卖之前要重新看。
+第一期有十处和方案写的不一样，2026-12-14 用户按建议通过；2026-12-22 又改了一处（档案改在设置页填）；每条的问题、代价和决定见[决定记录](../decisions/2026-12-14-cloak-phase1-departures.md)。其中放在产品服务里、档案不加密、没体检就发信这三条只适用于原型和试用，对外卖之前要重新看。
 
 ## 许可与出处
 
@@ -154,7 +174,7 @@ VNAS 窗口（成员的浏览器）              设置 → 隐形斗篷（成�
 ## 测试与演示
 
 - 测试只用合成身份和进程内的假 SMTP、IMAP 服务器（go-smtp 的服务端、go-imap 的 `imapmemserver`），不连任何真实经纪商或查人网站。
-- 各层的测试：`internal/cloak`（通道、账本、回信判定、发信收信、确认授权、演示）、`internal/cloakapi`、`internal/assistantapi/cloak_test.go`（审批变成 `kind: cloak` 的卡片；没开斗篷时拒绝）、`internal/httpapi/cloak_test.go`（邮箱、检查、账本接口与契约；账本不带档案细节）、`ai/tests/test_anas_mcp.py`（工具原样转交参数、截图只读 `/nas/`）、`web/src/assistant/cards.test.tsx`（卡片）、`web/src/settings/CloakSection.test.tsx`（设置页）。
+- 各层的测试：`internal/cloak`（通道、账本、回信判定、发信收信、确认授权、演示）、`internal/cloakapi`（给 VNAS 的答复不带档案细节）、`internal/assistantapi/cloak_test.go`（审批变成 `kind: cloak` 的卡片；没开斗篷时拒绝）、`internal/httpapi/cloak_test.go`（邮箱、检查、档案、账本接口与契约；同意原文对不上不保存；账本不带档案细节）、`ai/tests/test_anas_mcp.py`（工具原样转交参数、截图只读 `/nas/`、没有建档案的工具）、`web/src/assistant/cards.test.tsx`（卡片）、`web/src/settings/CloakSection.test.tsx`（设置页）。
 - `internal/cloak/appeal_test.go`：上诉措辞（德州、带延期的科罗拉多、监护人、没有上诉的州），以及拒绝 → 上诉 → 再被拒绝的整条路。`mail_test.go` 的检查邮箱：能登录、密码不对、端口不通、证书不可信，检查时一封信都不寄。
 - `go test ./internal/cloak -run TestFamilyDemo -v`：一家三口，加州的 Ava 走 DROP（开始、提交、截图、到期提醒）；德州的 Ben 按德州法发信；纽约的 Cleo（16 岁，Ava 代管）按通用请求从 Ava 的邮箱发信。假经纪商回信（真回信、伪造的回信、退信、要补材料），账本逐步打印。
 

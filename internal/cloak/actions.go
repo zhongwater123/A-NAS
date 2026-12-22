@@ -21,7 +21,6 @@ import (
 // grant bound to the account, the tool and the arguments' digest, and the
 // tool's own call then carries out exactly what the card showed, once.
 const (
-	ToolSaveProfile     = "cloak_save_profile"
 	ToolSendLetters     = "cloak_send_letters"
 	ToolRecordDrop      = "cloak_record_drop"
 	ToolReviewReply     = "cloak_review_reply"
@@ -30,7 +29,7 @@ const (
 )
 
 // Tools lists the tools that need a card.
-var Tools = []string{ToolSaveProfile, ToolSendLetters, ToolRecordDrop, ToolReviewReply, ToolWithdrawConsent, ToolSendAppeal}
+var Tools = []string{ToolSendLetters, ToolRecordDrop, ToolReviewReply, ToolWithdrawConsent, ToolSendAppeal}
 
 // grantLife bounds how long a confirmed card waits for its tool, the same
 // as the approval's own timeout.
@@ -93,17 +92,6 @@ type action struct {
 // Arguments of the tools. Parsing into these and marshalling again is the
 // canonical form the grant's digest is taken over: the product service sees
 // the call as Hermes reports it starting, the MCP tool as the model wrote it.
-type saveProfileArgs struct {
-	Profile     string    `json:"profile,omitempty"`
-	Who         string    `json:"who,omitempty"`
-	Name        string    `json:"name"`
-	FormerNames []string  `json:"former_names,omitempty"`
-	Addresses   []Address `json:"addresses,omitempty"`
-	Phones      []string  `json:"phones,omitempty"`
-	Emails      []string  `json:"emails,omitempty"`
-	State       string    `json:"state"`
-}
-
 type sendLettersArgs struct {
 	Profile string   `json:"profile"`
 	Brokers []string `json:"brokers"`
@@ -189,8 +177,6 @@ func (s *Service) prepare(account, tool string, args []byte) (*action, error) {
 	a := &action{account: account, tool: tool, created: s.now()}
 	var err error
 	switch tool {
-	case ToolSaveProfile:
-		err = s.prepareSaveProfile(a, args)
 	case ToolSendLetters:
 		err = s.prepareSendLetters(a, args)
 	case ToolRecordDrop:
@@ -274,8 +260,6 @@ func (s *Service) CardOf(account, id string) (Card, error) {
 func (s *Service) Apply(ctx context.Context, account, tool string, args, attachment []byte) string {
 	var into any
 	switch tool {
-	case ToolSaveProfile:
-		into = &saveProfileArgs{}
 	case ToolSendLetters:
 		into = &sendLettersArgs{}
 	case ToolRecordDrop:
@@ -333,105 +317,6 @@ func lines(values []string) string {
 		return "（无）"
 	}
 	return strings.Join(values, "\n")
-}
-
-func (s *Service) prepareSaveProfile(a *action, raw []byte) error {
-	var args saveProfileArgs
-	digest, err := canonical(a.tool, raw, &args)
-	if err != nil {
-		return err
-	}
-	a.digest = digest
-	var existing *Profile
-	if args.Profile != "" {
-		if existing, err = s.profileFor(a.account, args.Profile); err != nil {
-			return invalid("没有你能改的档案 %s", args.Profile)
-		}
-	}
-	child := args.Who == "child"
-	switch {
-	case args.Who != "" && args.Who != "self" && args.Who != "child":
-		return invalid("who 只能是 self（本人）或 child（你代管的未成年孩子）")
-	case existing != nil && existing.Minor != child && args.Who != "":
-		return invalid("这份档案是%s的，who 不对", map[bool]string{true: "孩子", false: "成年人本人"}[existing.Minor])
-	case existing != nil && !existing.Minor && existing.Account != a.account:
-		return invalid("成年人的档案只能由本人在自己的账号里改")
-	}
-	if existing != nil {
-		child = existing.Minor
-	}
-	if existing == nil && !child {
-		// A member has one profile of their own.
-		if own, err := s.profileFor(a.account, "self"); err == nil {
-			existing = own
-		}
-	}
-	p := &Profile{Name: strings.TrimSpace(args.Name), FormerNames: args.FormerNames, Addresses: args.Addresses, Phones: args.Phones,
-		Emails: args.Emails, State: strings.ToUpper(strings.TrimSpace(args.State)), Minor: child}
-	for i := range p.Addresses {
-		p.Addresses[i].State = strings.ToUpper(strings.TrimSpace(p.Addresses[i].State))
-	}
-	if problems := p.check(); len(problems) > 0 {
-		return invalid("%s", strings.Join(problems, "；"))
-	}
-	if existing != nil {
-		p.ID, p.Account, p.Guardians, p.Created = existing.ID, existing.Account, existing.Guardians, existing.Created
-	} else {
-		p.ID = newID("p-")
-		if child {
-			p.Guardians = []string{a.account}
-		} else {
-			p.Account = a.account
-		}
-	}
-	consent := Consent{By: a.account, As: p.Sender(), Text: consentText(p, a.account)}
-	var addresses []string
-	for _, addr := range p.Addresses {
-		when := strings.Trim(addr.From+"–"+addr.To, "–")
-		addresses = append(addresses, strings.TrimSpace(strings.Join(slices.DeleteFunc([]string{addr.Line, addr.City, addr.State, addr.Zip, when},
-			func(v string) bool { return v == "" }), ", ")))
-	}
-	whose := "本人"
-	if child {
-		whose = "你代管的孩子（未成年）"
-	}
-	verb := "建立"
-	if existing != nil {
-		verb = "更新"
-	}
-	a.card.Title = fmt.Sprintf("%s斗篷档案：%s（%s）", verb, p.Name, whose)
-	a.card.Items = []CardItem{
-		{"姓名", p.Name}, {"曾用名", lines(p.FormerNames)}, {"住过的地址", lines(addresses)}, {"电话", lines(p.Phones)},
-		{"邮箱", lines(p.Emails)}, {"现在住的州", fmt.Sprintf("%s（%s）", StateName(p.State), p.State)}, {"同意", consent.Text},
-	}
-	a.card.Notes = []string{
-		"这些资料只存在这台 NAS 上，家里其他人（包括管理员）看不到。",
-		"删除信里只写姓名、所在州和回信地址，不写住址、电话和生日。",
-	}
-	a.run = func(context.Context, []byte) (string, error) {
-		now := s.now().UTC()
-		if p.Created.IsZero() {
-			p.Created = now
-		}
-		p.Updated = now
-		c := consent
-		c.At = now
-		p.Consent = &c
-		s.mu.Lock()
-		err := s.saveProfile(p)
-		s.mu.Unlock()
-		if err != nil {
-			return "", err
-		}
-		if _, _, err := s.record(p.ID, Event{Kind: EventProfileSaved, By: a.account, Card: a.card.ID}); err != nil {
-			return "", err
-		}
-		if _, _, err := s.record(p.ID, Event{Kind: EventConsent, By: a.account, Card: a.card.ID, Note: c.Text}); err != nil {
-			return "", err
-		}
-		return fmt.Sprintf("档案已%s：%s，编号 %s。同意已记进账本。", verb, p.Name, p.ID), nil
-	}
-	return nil
 }
 
 func (s *Service) prepareSendLetters(a *action, raw []byte) error {

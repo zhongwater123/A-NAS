@@ -1096,8 +1096,59 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** Where the caller's cloak stands (docs/architecture/cloak.md): their own profile and those of the minors they manage, each one's legal channel, DROP and the case with each broker, and what waits for them. Read-only: changes go through VNAS and its cards */
+        /** Where the caller's cloak stands (docs/architecture/cloak.md): their own profile and those of the minors they manage, each one's legal channel, DROP and the case with each broker, and what waits for them. Only the name and state of each profile. Read-only: profiles are filled in with putCloakProfile, other changes go through VNAS and its cards */
         get: operations["getCloakStatus"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/cloak/profile": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        /** Keep a profile the caller filled in on their settings page (docs/architecture/cloak.md#档案在设置页填): their own, or a minor's they look after, which never passes through the assistant. The consent must be the text getCloakProfileConsent gave for the same name and state, or nothing is kept (422); the ledger records the profile and the consent. A member has one profile of their own: saving it again updates it. Only the name and state are required */
+        put: operations["putCloakProfile"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/cloak/profile/consent": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** The consent the caller agrees to by saving a profile with these fields, for the form to show beside its checkbox; 422 says what is wrong with the fields. Nothing is kept */
+        post: operations["getCloakProfileConsent"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/cloak/profiles/{profileID}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** One profile in full, for the caller to edit: their own, or a minor's they look after. Another adult's is not found */
+        get: operations["getCloakProfile"];
         put?: never;
         post?: never;
         delete?: never;
@@ -7063,7 +7114,7 @@ export interface components {
             /** Format: date-time */
             updated: string;
         };
-        /** @description A person the member's cloak works for: the member, or a minor they manage. Only the name and state; VNAS shows the rest on its cards. */
+        /** @description A person the member's cloak works for: the member, or a minor they manage. Only the name and state; the rest is in CloakProfileEdit, for the member's form. */
         CloakProfile: {
             id: string;
             name: string;
@@ -7112,6 +7163,54 @@ export interface components {
             note: string;
             profiles: components["schemas"]["CloakProfile"][];
             todo: components["schemas"]["CloakTodo"][];
+        };
+        /** @description An address the person lived at. Only the city and state are required. */
+        CloakAddress: {
+            /** @description Street and number. */
+            line?: string;
+            city: string;
+            /** @description Two letters. */
+            state: string;
+            zip?: string;
+            /** @description 2019 or 2019-06. */
+            from?: string;
+            /** @description 2019 or 2019-06; empty for where they live now. */
+            to?: string;
+        };
+        /** @description A profile as the member fills it in on the settings page. Only the name and state are required; former names, addresses and phones are for check-ups later, not for phase 1's letters. */
+        CloakProfileFields: {
+            /** @description The profile to change; absent makes one. */
+            profile?: string;
+            /**
+             * @description The member, or a minor they look after; absent is self.
+             * @enum {string}
+             */
+            who?: "self" | "child";
+            name: string;
+            /** @description Two letters: the state the person lives in now. */
+            state: string;
+            formerNames?: string[];
+            addresses?: components["schemas"]["CloakAddress"][];
+            phones?: string[];
+            emails?: string[];
+            /** @description The consent text the member read and ticked, as getCloakProfileConsent gave it. */
+            consent?: string;
+        };
+        /** @description A profile in full, for its member's form: their own, or a minor's they look after. */
+        CloakProfileEdit: {
+            id: string;
+            minor: boolean;
+            name: string;
+            state: string;
+            formerNames: string[];
+            addresses: components["schemas"]["CloakAddress"][];
+            phones: string[];
+            emails: string[];
+            /** @description The consent last given for it. */
+            consent?: string;
+        };
+        CloakProfileConsent: {
+            text: string;
         };
         /**
          * @description A tab of the window; torrents only while an administrator has turned it on.
@@ -9349,15 +9448,15 @@ export interface components {
         } & {
             [key: string]: unknown;
         };
-        /** @description A call of one of the cloak's tools that changes something, as the member decides on it (docs/architecture/cloak.md): a profile and its consent, deletion letters, a DROP record, a reply's verdict or a consent withdrawn. */
+        /** @description A call of one of the cloak's tools that changes something, as the member decides on it (docs/architecture/cloak.md): deletion letters, an appeal, a DROP record, a reply's verdict or a consent withdrawn. Profiles are filled in on the settings page, not on a card. */
         AssistantCloakCard: {
             id: string;
             /** @enum {string} */
             status: "awaiting" | "approved" | "applied" | "failed" | "rejected" | "expired";
             /** @enum {string} */
-            tool: "cloak_save_profile" | "cloak_send_letters" | "cloak_record_drop" | "cloak_review_reply" | "cloak_withdraw_consent";
+            tool: "cloak_send_letters" | "cloak_send_appeal" | "cloak_record_drop" | "cloak_review_reply" | "cloak_withdraw_consent";
             title: string;
-            /** @description What the member reads before confirming: each letter in full, or each field of the profile. */
+            /** @description What the member reads before confirming: each letter in full, or what is recorded. */
             items: {
                 label: string;
                 /** @description Shown as written, line breaks kept. */
@@ -10362,6 +10461,10 @@ export type CloakProfile = components['schemas']['CloakProfile'];
 export type CloakBrokerTask = components['schemas']['CloakBrokerTask'];
 export type CloakTodo = components['schemas']['CloakTodo'];
 export type CloakStatus = components['schemas']['CloakStatus'];
+export type CloakAddress = components['schemas']['CloakAddress'];
+export type CloakProfileFields = components['schemas']['CloakProfileFields'];
+export type CloakProfileEdit = components['schemas']['CloakProfileEdit'];
+export type CloakProfileConsent = components['schemas']['CloakProfileConsent'];
 export type WebSearchCategory = components['schemas']['WebSearchCategory'];
 export type WebSearchStatus = components['schemas']['WebSearchStatus'];
 export type PhoneHotspotStatus = components['schemas']['PhoneHotspotStatus'];
@@ -12900,6 +13003,94 @@ export interface operations {
                     "application/json": components["schemas"]["CloakStatus"];
                 };
             };
+            500: components["responses"]["ProductError"];
+            503: components["responses"]["ProductError"];
+        };
+    };
+    putCloakProfile: {
+        parameters: {
+            query?: never;
+            header: {
+                "X-CSRF-Token": components["parameters"]["CSRFToken"];
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["CloakProfileFields"];
+            };
+        };
+        responses: {
+            /** @description The profile as kept */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CloakProfileEdit"];
+                };
+            };
+            400: components["responses"]["ProductError"];
+            404: components["responses"]["ProductError"];
+            413: components["responses"]["ProductError"];
+            422: components["responses"]["ProductError"];
+            500: components["responses"]["ProductError"];
+            503: components["responses"]["ProductError"];
+        };
+    };
+    getCloakProfileConsent: {
+        parameters: {
+            query?: never;
+            header: {
+                "X-CSRF-Token": components["parameters"]["CSRFToken"];
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["CloakProfileFields"];
+            };
+        };
+        responses: {
+            /** @description The consent */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CloakProfileConsent"];
+                };
+            };
+            400: components["responses"]["ProductError"];
+            404: components["responses"]["ProductError"];
+            413: components["responses"]["ProductError"];
+            422: components["responses"]["ProductError"];
+            503: components["responses"]["ProductError"];
+        };
+    };
+    getCloakProfile: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                profileID: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The profile */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CloakProfileEdit"];
+                };
+            };
+            404: components["responses"]["ProductError"];
             500: components["responses"]["ProductError"];
             503: components["responses"]["ProductError"];
         };

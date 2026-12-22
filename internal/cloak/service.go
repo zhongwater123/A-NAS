@@ -425,9 +425,15 @@ func (s *Service) appealable(c *Case) bool {
 		pack.Clocks.Appeal.Response != nil && pack.Templates.Appeal != nil
 }
 
-// ProfileStatus is a person's cloak as it stands.
+// ProfileStatus is a person's cloak as it stands. It names the person and
+// their state, and holds none of the rest of the profile (former names,
+// addresses, phones, emails): what it says may go to the assistant's cloud
+// model.
 type ProfileStatus struct {
-	*Profile
+	ID      string     `json:"id"`
+	Name    string     `json:"name"`
+	State   string     `json:"state"`
+	Minor   bool       `json:"minor,omitempty"`
 	Mine    bool       `json:"mine"`
 	Active  bool       `json:"active"`
 	Channel Channel    `json:"channel"`
@@ -489,7 +495,7 @@ func (s *Service) profileStatus(account string, p *Profile, now time.Time) (Prof
 	if err != nil {
 		return ProfileStatus{}, err
 	}
-	ps := ProfileStatus{Profile: p, Mine: p.Account == account, Active: p.Active(), Channel: channel, Cases: []CaseView{}}
+	ps := ProfileStatus{ID: p.ID, Name: p.Name, State: p.State, Minor: p.Minor, Mine: p.Account == account, Active: p.Active(), Channel: channel, Cases: []CaseView{}}
 	counts := map[string]int{}
 	keys := make([]string, 0, len(cases))
 	for key := range cases {
