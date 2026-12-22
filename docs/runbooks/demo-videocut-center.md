@@ -293,15 +293,15 @@ journalctl --since "$started_at" -u anas-videocut.service -u anas-photos.service
 - 回退软件包前，确认签名源还能提供旧版本和依赖。若本次另装了同版配乐分析包，先卸掉该包或将匹配旧版本的配乐包纳入同一次降级计划。按通用手册降级产品相关包。只有自动反向迁移失败或体检提示数据库打不开时，才按手册恢复升级前副本。先确认恢复会丢失的变更，再操作。回到改名前的版本时，在旧包就绪后恢复备份的 `montage-demo.conf`，执行 `systemctl daemon-reload` 和 `systemctl restart anas-api.service`。成员重新登录后复查旧入口，以及旧包版本、数据卷、`a-nas-check` 和原有桌面功能，记录演练结果。[装包回滚](deploy-a-nas-packages.md#回滚或恢复)
 - 退回改名前的版本时，正在换下的剪辑中心版本的 prerm 在旧包删除其单元之前，先停下根的规划器（`anas-videocut-planner.service`）、规划用的套接字和剪辑服务。退回后确认 `pgrep -f '[v]ideocut-planner\.py'` 与 `pgrep -u a-nas-videocut` 都没有输出（方括号让命令不匹配运行它的 shell 自己）。从没有这项修复的剪辑中心版本退回时，规划器会以 root 一直运行到重启：趁它还在，执行 `systemctl stop anas-videocut-planner.service`，或者重启。
 - 退回后旧项目的授权仍在（见上方“从改名前的 Montage 升级”），旧项目能正常打开自己的视频。反过来，改名前 Montage 的对账会撤销它不认识的授权：退回后约一分钟，剪辑中心作品的相册授权被撤销，而相册不允许为同一个作品重新登记已撤销的授权。`videocut.db` 不受影响（旧版本不打开它），再升级回剪辑中心后作品还在，代理片能预览，但用不了相册里的视频，进行中的任务以 `too_few_assets` 失败。升级前另存的相册库救不回它们：作品是升级之后才建的，那份库里没有它们的授权和上传。有重要草稿的设备不要退回改名前的版本；已经退回的，按下一条恢复。
-- 用退回那一刻的相册库救回剪辑中心作品（2026-12-22 在本机容器演练过）。代价是从退回到恢复为止相册的全部改动：这期间新上传的照片和视频，恢复后相册服务对账时会删掉它们的文件（日志 `orphanObjectsRemoved`）；删掉的照片回到图库；相册、标签、人物等改动回到退回那一刻。先确认这些代价再做。
-  1. 退回后立即另存这次的备份：再装两次就会被淘汰。改名前版本的 preinst 在 `/srv/a-nas/data/.a-nas-backups/` 留下 `<时间>-<被换下的剪辑中心版本>`，例如 `20261222T093254Z-1.0.0~reh5`（名字里是换下的版本，不是要装的旧版本；里面有相册库和 `montage.db`，没有 `videocut.db`，也不需要）。在同一目录下另存为不以数字开头的名字，轮换不会碰它，`--reflink=auto` 与原文件共用数据块，几乎不占空间；它防的是轮换，不防坏盘。
+- 用退回那一刻的相册库救回剪辑中心作品（2026-12-22 在本机容器演练过）。代价是从退回到恢复为止相册的全部改动：这期间新上传的照片和视频，恢复后相册服务对账时会删掉它们的文件（日志 `orphanObjectsRemoved`）；还在回收站里的照片回到图库；已经永久删除的（彻底删除、清空回收站，或在回收站里过了 15 天），原文件已经没了，恢复后只剩打不开的记录：详情还在，原图和缩略图都打不开，相册对账记 `missingObjects`，要在图库里再删一次；相册、标签、人物等改动回到退回那一刻。先确认这些代价再做。
+  1. 退回后立即另存这次的备份：再装两次就会被淘汰。改名前版本的 preinst 在 `/srv/a-nas/data/.a-nas-backups/` 留下 `<时间>-<被换下的剪辑中心版本>`，例如 `20270105T080000Z-1.2.0`（名字里是换下的版本，不是要装的旧版本；里面有相册库和 `montage.db`，没有 `videocut.db`，也不需要）。在同一目录下另存为不以数字开头的名字，轮换不会碰它，`--reflink=auto` 与原文件共用数据块，几乎不占空间；它防的是轮换，不防坏盘。
 
      ```bash
      cd /srv/a-nas/data/.a-nas-backups && cp -a --reflink=auto <时间-剪辑中心版本> keep-<时间-剪辑中心版本>
      ```
 
   2. 下载保存这期间新上传、要留下的照片和视频。
-  3. 重新装回剪辑中心后尽早恢复，不要在改名前的版本上恢复：旧对账一分钟内会再撤销一次，旧版本打开时还会把相册库降到它的迁移步数，删掉剪辑中心的回执与测量表。只恢复相册库，不要套用[装包回滚](deploy-a-nas-packages.md#回滚或恢复)里恢复全部数据库的步骤，`videocut.db` 保持原样。先以 root 核对另存的相册库版本不高于现在的（启动时会按迁移补齐较低的）：
+  3. 重新装回剪辑中心后尽早恢复，不要在改名前的版本上恢复：旧对账一分钟内会再撤销一次，旧版本打开时还会把相册库降到它的迁移步数，删掉剪辑中心的回执与测量表。只恢复相册库，不要套用[装包回滚](deploy-a-nas-packages.md#回滚或恢复)里恢复全部数据库的步骤，`videocut.db` 保持原样。先以 root 核对另存的相册库版本不高于现在的（启动时会按迁移补齐较低的）。这条只读命令会在另存目录里留下 `-shm` 与空的 `-wal`，下面的恢复不会装它们：
 
      ```bash
      saved=/srv/a-nas/data/.a-nas-backups/keep-<时间-剪辑中心版本>
@@ -309,27 +309,66 @@ journalctl --since "$started_at" -u anas-videocut.service -u anas-photos.service
        "$saved/photos/catalog.db" /srv/a-nas/data/photos/catalog.db
      ```
 
-     核对无误后执行下面这段。它先把现有相册库另存到 `catalog-before-restore`，用来撤回；任何一步失败就停下：
+     核对无误后执行下面这段。它先把现有相册库另存到 `catalog-before-restore`（这个目录已经存在时，说明恢复过一次，命令在停任何服务之前就拒绝），再装入另存的 `catalog.db` 与非空的 `catalog.db-wal`，从不装 `-shm`。中途任何一步失败：库已经换掉的，先放回原来的库再启动服务；放不回时相册服务保持停止并提示，这时不要手动启动它，按第 4 步撤回；还没换掉的，原库没动，直接启动服务。命令报错后，删掉 `catalog-before-restore` 才能重试。
 
      ```bash
      (
        set -eu
        saved=/srv/a-nas/data/.a-nas-backups/keep-<时间-剪辑中心版本>
        photos=/srv/a-nas/data/photos kept=/srv/a-nas/data/.a-nas-backups/catalog-before-restore
+       sockets='anas-photos-grants.socket anas-photos-assistant.socket anas-videocut-assistant.socket anas-companion-assistant.socket'
+       services='anas-photos.service anas-videocut.service anas-api.service'
+       put() { # DIR: DIR 里的 catalog.db 与非空的 -wal 成为相册服务的库；用 && 连起来，在 if 里调用时失败也能返回
+         rm -f "$photos/catalog.db-wal" "$photos/catalog.db-shm" &&
+           install -o a-nas-photos -g a-nas-photos -m 0600 "$1/catalog.db" "$photos/catalog.db" &&
+           { [[ ! -s "$1/catalog.db-wal" ]] || install -o a-nas-photos -g a-nas-photos -m 0600 "$1/catalog.db-wal" "$photos/catalog.db-wal"; }
+       }
        test -f "$saved/photos/catalog.db"
+       if [[ -e "$kept" ]]; then echo "$kept 已存在：恢复过一次。撤回或确认不再需要后删掉它，再重试" >&2; exit 1; fi
+       replaced=false
+       finish() {
+         local status=$?
+         if ((status != 0)); then
+           if $replaced && ! put "$kept"; then
+             echo "恢复失败，也放不回原来的相册库：相册服务保持停止，按第 4 步撤回" >&2
+             return
+           fi
+           echo "恢复失败，原来的相册库已在原处，服务重新启动" >&2
+         fi
+         systemctl start $services
+         systemctl start $sockets
+       }
+       trap finish EXIT
+       systemctl stop $sockets
+       systemctl stop $services
+       mkdir "$kept"
+       cp -a --reflink=auto "$photos/catalog.db" "$kept/"
+       if [[ -s "$photos/catalog.db-wal" ]]; then cp -a --reflink=auto "$photos/catalog.db-wal" "$kept/"; fi
+       replaced=true
+       put "$saved/photos"
+     )
+     a-nas-check
+     ```
+
+  4. 核对：剪辑服务的日志在恢复之后没有 `revoking a photo grant no project holds`，改名前项目的授权照常保留；作品的视频列表回到可用。恢复前已经失败为 `too_few_assets` 的作品，在作品页点“重试”，生成继续。重启一次 `anas-videocut.service`，一分钟后再核对一遍。要撤回恢复，放回 `catalog-before-restore` 里的库，确认不再需要后再删掉这个目录：
+
+     ```bash
+     (
+       set -eu
+       photos=/srv/a-nas/data/photos kept=/srv/a-nas/data/.a-nas-backups/catalog-before-restore
+       test -f "$kept/catalog.db"
        systemctl stop anas-photos-grants.socket anas-photos-assistant.socket anas-videocut-assistant.socket anas-companion-assistant.socket
-       systemctl stop anas-api.service anas-videocut.service anas-photos.service
-       mkdir -p "$kept"
-       cp -a --reflink=auto "$photos"/catalog.db* "$kept/"
+       systemctl stop anas-photos.service anas-videocut.service anas-api.service
        rm -f "$photos/catalog.db-wal" "$photos/catalog.db-shm"
-       install -o a-nas-photos -g a-nas-photos -m 0600 "$saved"/photos/catalog.db* "$photos/"
+       install -o a-nas-photos -g a-nas-photos -m 0600 "$kept/catalog.db" "$photos/catalog.db"
+       if [[ -s "$kept/catalog.db-wal" ]]; then
+         install -o a-nas-photos -g a-nas-photos -m 0600 "$kept/catalog.db-wal" "$photos/catalog.db-wal"
+       fi
        systemctl start anas-photos.service anas-videocut.service anas-api.service
        systemctl start anas-photos-grants.socket anas-photos-assistant.socket anas-videocut-assistant.socket anas-companion-assistant.socket
      )
      a-nas-check
      ```
-
-  4. 核对：剪辑服务的日志在恢复之后没有 `revoking a photo grant no project holds`，改名前项目的授权照常保留；作品的视频列表回到可用。恢复前已经失败为 `too_few_assets` 的作品，在作品页点“重试”，生成继续。重启一次 `anas-videocut.service`，一分钟后再核对一遍。要撤回恢复，按同样的步骤停服务、删掉 `-wal` 与 `-shm`，再把 `catalog-before-restore` 里的 `catalog.db`（及 `catalog.db-wal`）放回。
 
   已经做出的卡片和窗口在备份的相册库里，恢复后不必重新分析。退回超过 7 天的例外：相册删掉了没有授权引用的分析结果（[剪辑分析的保留](../architecture/videocut-center.md#剪辑分析)），向量索引里的窗口点也随之删除；恢复后相册库里有、索引里没有，要等相册对向量索引的每日对账补回（[向量索引](../architecture/vector-index.md)）。演练只核对了授权、作品打开、代理片和帧预览、重试与重启后的对账；分析、规划、渲染和导出因测试环境没有真实的 AI 运行环境没有验证，7 天后的情形也没有实测。
 - 降回实验 NAS 原来的 `main` 构建时，用升级前记录核对照片库、家庭库和样本数据。降级会按目标版本撤销新增迁移。装过单分支预览包的测试卷，按上面的前提先恢复对应版本的 `videocut.db` 副本再启动；可丢弃的测试则新建卷。恢复前先确认要保留的验收记录与素材。
