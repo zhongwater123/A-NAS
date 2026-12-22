@@ -1048,3 +1048,39 @@ func TestFailuresWithoutARecordedReleaseAreTriedOnce(t *testing.T) {
 		t.Fatalf("stored = %+v", stored)
 	}
 }
+
+// A plain lookup, which answers for a whole list, gives the cards alone: it
+// does not measure the calls, so it leaves them out rather than report none.
+// The measured lookup gives them.
+func TestAPlainLookupLeavesTheCallsItDidNotMeasureOut(t *testing.T) {
+	f := newDescribeFixture(t)
+	processAI(t, f.service, f.embedder, f.gate)
+	fields := func(metrics *photos.MontageAnalysisMetrics) map[string]any {
+		t.Helper()
+		encoded, err := json.Marshal(metrics)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var decoded map[string]any
+		if err := json.Unmarshal(encoded, &decoded); err != nil {
+			t.Fatal(err)
+		}
+		return decoded
+	}
+	plain := fields(f.lookup(t).AnalysisMetrics)
+	if plain["cards"] != float64(2) {
+		t.Fatalf("plain lookup = %v, want its 2 cards", plain)
+	}
+	for _, name := range []string{"descriptionCalls", "descriptionRetries", "descriptionMillis"} {
+		if value, ok := plain[name]; ok {
+			t.Errorf("plain lookup reports %s = %v, which it did not measure", name, value)
+		}
+	}
+	found, err := f.service.LookupMeasuredGrant(t.Context(), granting(namedAlice), f.grant.ID, f.video.ID, time.Time{})
+	if err != nil || len(found) != 1 {
+		t.Fatalf("measured lookup = %+v, %v", found, err)
+	}
+	if measured := fields(found[0].AnalysisMetrics); measured["descriptionCalls"] != float64(2) {
+		t.Fatalf("measured lookup = %v, want its 2 calls", measured)
+	}
+}

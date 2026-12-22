@@ -69,12 +69,16 @@ type GrantedAsset struct {
 
 // MontageAnalysisMetrics reports the measured card-describer calls for the
 // current source analysis. No images, paths or descriptions are included.
+// The calls, retries and time are measured only by LookupMeasuredGrant
+// (MeasuredSince set) and LookupDescriptionWindows (MeasuredWindows set);
+// LookupGrant, which answers for a whole list, gives the cards alone and
+// leaves them out rather than report zero.
 type MontageAnalysisMetrics struct {
 	Cards              int   `json:"cards"`
 	SkippedCards       int   `json:"skippedCards"`
-	DescriptionCalls   int   `json:"descriptionCalls"`
-	DescriptionRetries int   `json:"descriptionRetries"`
-	DescriptionMillis  int64 `json:"descriptionMillis"`
+	DescriptionCalls   int   `json:"descriptionCalls,omitempty"`
+	DescriptionRetries int   `json:"descriptionRetries,omitempty"`
+	DescriptionMillis  int64 `json:"descriptionMillis,omitempty"`
 	// MeasuredSince is set only when calls are filtered for the requesting
 	// work's analysis attempt. A nil value is an unfiltered lookup.
 	MeasuredSince   *time.Time `json:"measuredSince,omitempty"`
