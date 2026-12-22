@@ -17,7 +17,7 @@ import (
 )
 
 // Editing a Venus film on the cut page (#884, docs/architecture/venus-cut.md
-// 9b): the slots' candidates, the edits, and one step of undo and redo, all
+// 9b): the slots' candidates, the edits, and bounded undo and redo, all
 // on the timeline's revision (M6-5, 12-04 决定第 1 条). The rules are
 // domain's (venusedit.go); here they are read and kept. An edit, undo or redo
 // is kept only on the revision it was made on, in the member's lock; it takes
@@ -34,15 +34,15 @@ func (s *Store) VenusCandidates(ctx context.Context, owner, id string, slot int,
 	if err != nil {
 		return domain.VenusCandidatesAnswer{}, err
 	}
-	if distinctAssets && slot > 0 && slot <= len(kept.timeline.Candidates) {
-		list := kept.timeline.Candidates[slot-1]
+	if distinctAssets && slot > 0 && slot <= len(kept.timeline.Shots) {
+		list := kept.timeline.RefinementPool(slot)
 		available, err := s.usableFootage(ctx, kept.project, list)
 		if err != nil {
 			return domain.VenusCandidatesAnswer{}, err
 		}
-		kept.timeline.Candidates[slot-1] = slices.DeleteFunc(list, func(c domain.VenusShot) bool {
+		return kept.timeline.RefinementAnswer(slot, slices.DeleteFunc(list, func(c domain.VenusShot) bool {
 			return !sameSourceDuration(available[c.AssetID], c.SourceDuration)
-		})
+		})), nil
 	}
 	return kept.timeline.CandidatesAnswer(slot, distinctAssets)
 }
@@ -104,8 +104,12 @@ func (s *Store) EditVenusTimeline(ctx context.Context, owner, id string, base in
 		if err != nil {
 			return row, domain.VenusTimelineAnswer{}, err
 		}
-		// A new edit drops the step an undo took back.
-		next := db.VenusTimelineRow{Revision: edited.Timeline.Revision, Timeline: string(encoded), Undo: row.Timeline}
+		undo, err := pushHistory(row.Undo, timeline)
+		if err != nil {
+			return row, domain.VenusTimelineAnswer{}, err
+		}
+		// Only the redo branch becomes unreachable after a fresh edit.
+		next := db.VenusTimelineRow{Revision: edited.Timeline.Revision, Timeline: string(encoded), Undo: undo}
 		answer := edited.Timeline.Answer(true, false)
 		answer.ChangedSlots, answer.UnfilledSlots = edited.Changed, edited.Unfilled
 		answer.DroppedAnchors = edited.DroppedAnchors
@@ -120,7 +124,7 @@ func (s *Store) UndoVenusTimeline(ctx context.Context, owner, id string, base in
 		if row.Undo == "" {
 			return row, domain.VenusTimelineAnswer{}, domain.ErrNothingToUndo
 		}
-		return turn(id, row, timeline, row.Undo, func(next *db.VenusTimelineRow, now string) { next.Redo = now })
+		return turn(row, timeline, true)
 	})
 }
 
@@ -131,14 +135,63 @@ func (s *Store) RedoVenusTimeline(ctx context.Context, owner, id string, base in
 		if row.Redo == "" {
 			return row, domain.VenusTimelineAnswer{}, domain.ErrNothingToRedo
 		}
-		return turn(id, row, timeline, row.Redo, func(next *db.VenusTimelineRow, now string) { next.Undo = now })
+		return turn(row, timeline, false)
 	})
 }
 
-// turn makes the timeline kept as to the next revision; keep keeps the
-// timeline as it is now on the other side, to go back to.
-func turn(id string, row db.VenusTimelineRow, now domain.VenusTimeline, to string, keep func(*db.VenusTimelineRow, string)) (db.VenusTimelineRow, domain.VenusTimelineAnswer, error) {
-	back, err := decodeVenusTimeline(id, to)
+// Each stack keeps the most recent revision at the top level, so both
+// old single-step rows and a downgrade can read it. Never nest histories.
+type venusHistory struct {
+	domain.VenusTimeline
+	Older []json.RawMessage `json:"older,omitempty"`
+}
+
+const venusHistoryLimit = 32
+
+func pushHistory(stack string, now domain.VenusTimeline) (string, error) {
+	next := venusHistory{VenusTimeline: now}
+	if stack != "" {
+		var prior venusHistory
+		if err := json.Unmarshal([]byte(stack), &prior); err != nil {
+			return "", err
+		}
+		top, err := json.Marshal(prior.VenusTimeline)
+		if err != nil {
+			return "", err
+		}
+		next.Older = append(prior.Older[max(0, len(prior.Older)-venusHistoryLimit+2):], top)
+	}
+	encoded, err := json.Marshal(next)
+	return string(encoded), err
+}
+
+func popHistory(stack string) (domain.VenusTimeline, string, error) {
+	var top venusHistory
+	if err := json.Unmarshal([]byte(stack), &top); err != nil {
+		return domain.VenusTimeline{}, "", err
+	}
+	if len(top.Older) == 0 {
+		return top.VenusTimeline, "", nil
+	}
+	last := len(top.Older) - 1
+	next := venusHistory{Older: top.Older[:last]}
+	if err := json.Unmarshal(top.Older[last], &next.VenusTimeline); err != nil {
+		return domain.VenusTimeline{}, "", err
+	}
+	encoded, err := json.Marshal(next)
+	return top.VenusTimeline, string(encoded), err
+}
+
+func turn(row db.VenusTimelineRow, now domain.VenusTimeline, undo bool) (db.VenusTimelineRow, domain.VenusTimelineAnswer, error) {
+	from, to := row.Undo, row.Redo
+	if !undo {
+		from, to = to, from
+	}
+	back, remaining, err := popHistory(from)
+	if err != nil {
+		return row, domain.VenusTimelineAnswer{}, err
+	}
+	moved, err := pushHistory(to, now)
 	if err != nil {
 		return row, domain.VenusTimelineAnswer{}, err
 	}
@@ -148,7 +201,10 @@ func turn(id string, row db.VenusTimelineRow, now domain.VenusTimeline, to strin
 		return row, domain.VenusTimelineAnswer{}, err
 	}
 	next := db.VenusTimelineRow{Revision: back.Revision, Timeline: string(encoded)}
-	keep(&next, row.Timeline)
+	next.Undo, next.Redo = remaining, moved
+	if !undo {
+		next.Undo, next.Redo = moved, remaining
+	}
 	answer := back.Answer(next.Undo != "", next.Redo != "")
 	answer.ChangedSlots = domain.VenusChanged(now, back)
 	return next, answer, nil
@@ -447,7 +503,13 @@ func (s *Store) replacementOrder(ctx context.Context, project *venusProject, tim
 		return nil
 	}
 	byAsset := map[string][]domain.VenusBeat{}
-	for _, c := range shots {
+	contextShots := slices.Clone(shots)
+	for _, i := range []int{slot - 2, slot} {
+		if i >= 0 && i < len(timeline.Shots) {
+			contextShots = append(contextShots, timeline.Shots[i])
+		}
+	}
+	for _, c := range contextShots {
 		byAsset[c.AssetID] = append(byAsset[c.AssetID], domain.VenusBeat{Beat: c.Beat, Video: c.AssetID, Start: c.From, End: c.To})
 	}
 	means := map[string][]float32{}

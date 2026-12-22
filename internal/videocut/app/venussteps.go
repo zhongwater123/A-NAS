@@ -241,6 +241,13 @@ func (s *Store) venusAnalysisKey(ctx context.Context, run *jobRun) (string, erro
 	if pending {
 		return "", &stepWait{reason: WaitAnalysis, delay: waitPoll}
 	}
+	if venus := run.settings.Venus; venus != nil {
+		for _, id := range venus.Starred {
+			if !usable[id] {
+				return "", failVenusAs(VenusStepAnalysis, VenusCorruptFile, "星标素材不可用，请补回素材或取消星标")
+			}
+		}
+	}
 	if len(usable) == 0 {
 		if failed > 0 && lost == 0 {
 			failure := failVenusAs(VenusStepAnalysis, VenusCorruptFile, "勾选的素材全部分析失败")

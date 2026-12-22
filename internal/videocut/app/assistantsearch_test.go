@@ -431,9 +431,9 @@ func TestSearchVenusCandidates(t *testing.T) {
 			}
 		}
 	})
-	unusable, err := e.store.SearchVenusCandidates(ctx, "user:alice", e.project, "鲸鱼", new(2))
-	if err != nil || unusable.Kind != domain.AssistantNoneFound {
-		t.Fatalf("overlap: %+v, %v", unusable, err)
+	repeated, err := e.store.SearchVenusCandidates(ctx, "user:alice", e.project, "鲸鱼", new(2))
+	if err != nil || repeated.Kind != domain.AssistantResults || repeated.Group == nil || len(repeated.Group.Items) != 1 {
+		t.Fatalf("the only match can still be reused: %+v, %v", repeated, err)
 	}
 	// Free the other asset's windows for replacement.
 	e.film(func(film *domain.VenusTimeline) {

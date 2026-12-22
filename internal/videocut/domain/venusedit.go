@@ -1,6 +1,7 @@
 package domain
 
 import (
+	"cmp"
 	"errors"
 	"fmt"
 	"maps"
@@ -179,26 +180,43 @@ func (timeline VenusTimeline) candidates(slot int, distinctAssets bool) ([]Venus
 	if slot < 1 || slot > len(t.Shots) {
 		return nil, ErrNotFound
 	}
-	list := t.offered(slot - 1)
 	if distinctAssets {
-		if order := t.Refinement[slot]; len(order) > 0 {
-			rank := func(beat string) int {
-				if i := slices.Index(order, beat); i >= 0 {
-					return i
-				}
-				return len(order)
-			}
-			slices.SortStableFunc(list, func(a, b VenusShot) int { return rank(a.Beat) - rank(b.Beat) })
-		}
-		seen := map[string]bool{t.Shots[slot-1].AssetID: true}
-		list = slices.DeleteFunc(list, func(c VenusShot) bool {
-			duplicate := seen[c.AssetID]
-			seen[c.AssetID] = true
-			return duplicate
-		})
+		return t.rankedPool(slot, t.RefinementPool(slot)), nil
 	}
+	list := t.offered(slot - 1)
 	list = list[:min(len(list), VenusMaxCandidates)]
 	return list, nil
+}
+
+func (t *VenusTimeline) rankedPool(slot int, list []VenusShot) []VenusShot {
+	order := t.Refinement[slot]
+	used := map[string]bool{}
+	for _, shot := range t.Shots {
+		used[shot.AssetID] = true
+	}
+	rank := func(c VenusShot) int {
+		if i := slices.Index(order, c.Beat); i >= 0 {
+			return i
+		}
+		r := len(order)
+		if t.adjacent(slot, c.AssetID) {
+			r += 4
+		}
+		if c.Speed < 1 {
+			r += 2
+		}
+		if used[c.AssetID] {
+			r++
+		}
+		return r
+	}
+	slices.SortStableFunc(list, func(a, b VenusShot) int {
+		if d := rank(a) - rank(b); d != 0 || len(order) > 0 {
+			return d
+		}
+		return cmp.Compare(b.SourceDuration, a.SourceDuration)
+	})
+	return list[:min(len(list), VenusMaxCandidates)]
 }
 
 // VenusCandidate is a candidate as the page reads it (VideoCutCandidate).
@@ -227,12 +245,21 @@ func (timeline VenusTimeline) CandidatesAnswer(slot int, distinctAssets bool) (V
 	if err != nil {
 		return VenusCandidatesAnswer{}, err
 	}
+	return candidatesAnswer(slot, list), nil
+}
+
+// RefinementAnswer ranks only the grant-checked pool supplied by the caller.
+func (t *VenusTimeline) RefinementAnswer(slot int, pool []VenusShot) VenusCandidatesAnswer {
+	return candidatesAnswer(slot, t.rankedPool(slot, pool))
+}
+
+func candidatesAnswer(slot int, list []VenusShot) VenusCandidatesAnswer {
 	answer := VenusCandidatesAnswer{Slot: slot, Items: make([]VenusCandidate, 0, len(list))}
 	for _, c := range list {
 		answer.Items = append(answer.Items, VenusCandidate{Beat: c.Beat, AssetID: c.AssetID, From: c.From, To: c.To,
 			Duration: venusRound3(c.To - c.From), Fitted: c.Fitted, TakenAt: c.TakenAt})
 	}
-	return answer, nil
+	return answer
 }
 
 // SourcesOf finds beats and videos in what generating read (in's aspect,
@@ -414,7 +441,7 @@ func (t *VenusTimeline) replace(edit VenusEdit, sources VenusSources) ([]int, er
 		return nil, fmt.Errorf("%w: replace without a beat", ErrInvalid)
 	}
 	k := slices.IndexFunc(t.Candidates[i], func(c VenusShot) bool { return c.Beat == edit.Beat })
-	if (k < 0 || edit.At != nil) && inFilm(t.Shots)[edit.Beat] {
+	if edit.From == nil && (k < 0 || edit.At != nil) && inFilm(t.Shots)[edit.Beat] {
 		return nil, refuse(VenusBeatInFilm)
 	}
 	if slices.Contains(t.Blocked[i], edit.Beat) {
@@ -448,17 +475,13 @@ func (t *VenusTimeline) replace(edit VenusEdit, sources VenusSources) ([]int, er
 	if edit.From != nil {
 		length := content.End - content.Start
 		from := *edit.From
-		if math.IsNaN(from) || from < 0 || from > max(0, content.SourceDuration-length)+0.001 {
+		if math.IsNaN(from) || math.IsInf(from, 0) || from < 0 {
 			return nil, fmt.Errorf("%w: replacement outside source", ErrInvalid)
 		}
 		content.From = min(from, max(0, content.SourceDuration-length))
 		content.To = min(content.SourceDuration, content.From+length)
 		content.Speed = min(1, content.SourceDuration/length)
-		for j, other := range t.Shots {
-			if i != j && overlapsFootage(content, []VenusShot{other}) {
-				return nil, refuse(VenusBeatInFilm)
-			}
-		}
+		// The user's explicit in-point may reuse footage from a different shot.
 	}
 	t.put(i, content)
 	return []int{edit.Slot}, nil
@@ -638,6 +661,22 @@ func (t *VenusTimeline) moveShot(edit VenusEdit) ([]int, error) {
 		}
 		t.Shots[i], t.Candidates[i], t.Blocked[i] = shot, c.candidates, c.blocked
 		start = shot.End
+	}
+	// A move can cross a part boundary. Rebuild the public cut points from
+	// the moved shots without mutating the prior revision's slot slices.
+	for i := range t.Parts {
+		t.Parts[i].Slots = nil
+	}
+	for _, shot := range t.Shots {
+		if shot.Part < 1 || shot.Part > len(t.Parts) {
+			continue
+		}
+		part := &t.Parts[shot.Part-1]
+		if len(part.Slots) == 0 {
+			part.Start = shot.Start
+		}
+		part.End = shot.End
+		part.Slots = append(part.Slots, VenusSlotSpan{Slot: shot.Slot, Start: shot.Start, End: shot.End})
 	}
 	return changed, nil
 }

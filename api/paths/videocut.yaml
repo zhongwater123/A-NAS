@@ -108,7 +108,7 @@
       Add files to the list, or what the browser has read of files already in it, told by name, size and modification
       time: 继续选择 on the start page, 添加素材 on the prepare page, and each file as it is read or fails to be. An
       importing project is pending once every file is read; a pending one stays pending, though generating waits for
-      the new files (files_unread). A file told with readFailed loses its 勾选 and 星标; told again without it, it is
+      the new files (files_unread). A file told with readFailed loses its selection but keeps its star; told again without it, it is
       read and stays unselected until the page selects it. Only while importing or pending (project_state, 409); past
       200 files is too_many_files (422). A NAS reference binds directly to the grant and selects a recovered failed file. It counts as a 报到.
     parameters: [{ $ref: "../components/videocut.yaml#/parameters/VideoCutProjectID" }, { $ref: "../components/common.yaml#/parameters/CSRFToken" }]
@@ -135,7 +135,7 @@
     operationId: cancelVideoCutImport
     summary: Cancel unfinished reads from a specified batch while the project is importing or pending
     description: >-
-      In one transaction, remove only named files that are still unread or failed. Already removed IDs,
+      In one transaction, remove only unstarred named files that are still unread or failed. Already removed IDs,
       completed reads and other files are left alone. A repeated request leaves the project unchanged.
       Deleting the final file also deletes the project unless recovering a failed generation.
       After generation starts the request is refused (project_state, 409).
@@ -164,7 +164,7 @@
     parameters:
       - name: ignoreAllFailed
         in: query
-        description: "When true, remove all currently failed reads in one transaction. The named file must still have readFailed=true (otherwise project_state, 409). The project remains editable even if files is empty."
+        description: "When true, remove all currently failed unstarred reads in one transaction. The named file must still have readFailed=true (otherwise project_state, 409). The project remains editable even if files is empty."
         schema: { type: boolean, default: false }
       - { $ref: "../components/videocut.yaml#/parameters/VideoCutProjectID" }
       - { $ref: "../components/videocut.yaml#/parameters/VideoCutFileID" }
@@ -212,7 +212,7 @@
 /api/v1/videocut/projects/{projectId}/selection:
   patch:
     operationId: updateVideoCutSelection
-    summary: "勾选 and 星标 (M3-3), saved as they change, while importing or pending (project_state, 409). A starred file is always selected: starring selects it, taking the star off leaves it selected, and leaving it out unstars it; asking for both a star and leaving it out is validation_failed (400). A sixth star is too_many_stars (422); selecting or starring a file whose reading failed is validation_failed (400). Either changes nothing"
+    summary: "勾选 and 星标 (M3-3), saved as they change, while importing or pending (project_state, 409). Selection and stars are independent. A direct deselection sends both as false. Bulk actions change only selection. A sixth star is too_many_stars (422); selecting or starring a file whose reading failed is validation_failed (400). Either changes nothing"
     parameters: [{ $ref: "../components/videocut.yaml#/parameters/VideoCutProjectID" }, { $ref: "../components/common.yaml#/parameters/CSRFToken" }]
     requestBody:
       required: true
@@ -327,7 +327,7 @@
     operationId: reportVideoCutProject
     description: >-
       报到 (docs/specs/venus.md#网页报到). Local reading reports every 30 seconds while this tab still has unread
-      files. After two minutes without a report the server removes unread entries. An initial import with no successfully read file is dropped. Otherwise the draft is kept as pending. During upload the desktop reports the active attempt every 15 seconds until the selected files are
+      files. After two minutes without a report the server removes unstarred unread entries. Starred unread files become read failures. An initial import without any successful reads or stars is dropped. Otherwise the draft is kept as pending. During upload the desktop reports the active attempt every 15 seconds until the selected files are
       given to the project. A reload or tab close may send leaving for that attempt to immediately mark it
       upload_interrupted. An expired attempt is interrupted after 75 seconds without a report; a late or repeated
       leaving notice for an attempt that has ended changes nothing. A numbered heartbeat confirms admission and
@@ -365,7 +365,9 @@
   post:
     operationId: generateVideoCutFilm
     description: >-
-      开始生成 (M4-5): take a snapshot of the settings and start uploading the selected files. If every selected
+      开始生成 (M4-5): take a snapshot of the settings and start uploading the selected files.
+      Every starred file must be selected and readable (validation_failed, 400).
+      A successful generation or retry includes each of them, splitting shots within the same song span if needed. If every selected
       video already arrived, as after a failed project returned to preparation, it goes straight on to queued or
       generating. Otherwise require the NAS's upload slot (upload_busy, 409). Only while pending (project_state, 409), with every file of the list read
       (files_unread, 409), a file selected (nothing_selected, 422) and a song that is not unusable (song_unusable,
@@ -397,6 +399,7 @@
     operationId: resumeVideoCutUpload
     summary: "Go on uploading an upload_interrupted project; it is uploading again. Other states are project_state (409)"
     description: >-
+      A missing starred file cannot be skipped (validation_failed, 400). Restore it or return to preparation to unstar it.
       Called once the files are chosen again after a reload, and by the tab that still has them once the network is
       back. Only this takes the project back to uploading: files given to it while interrupted were kept, and if
       every selected file has been, it goes straight on to queued or generating. Otherwise require the NAS's upload
@@ -451,7 +454,7 @@
 /api/v1/videocut/projects/{projectId}/prepare:
   post:
     operationId: prepareFailedVideoCutProject
-    summary: "Return a failed project to editable preparation, keeping its received files and analysis"
+    summary: "Return a failed or upload_interrupted project to editable preparation, keeping its received files and analysis"
     description: >-
       Repeating this request while the failed project is already back in preparation returns it as it is.
       After the member changes files or settings, the next generate request uses the updated inputs.
@@ -551,7 +554,7 @@
 /api/v1/videocut/projects/{projectId}/timeline:
   get:
     operationId: getVideoCutTimeline
-    summary: "The film as it is: its parts, one shot a slot, its revision and whether one step can be undone. A project whose film is not made yet is project_state (409)"
+    summary: "The film as it is: its parts, one shot a slot, its revision and whether undo or redo is available. A project whose film is not made yet is project_state (409)"
     parameters: [{ $ref: "../components/videocut.yaml#/parameters/VideoCutProjectID" }]
     responses:
       "200": { description: The timeline, content: { application/json: { schema: { $ref: "../components/videocut.yaml#/schemas/VideoCutTimeline" } } } }
@@ -592,7 +595,7 @@
     operationId: undoVideoCutTimeline
     summary: "Undo the last edit (M6-5), made on baseRevision. Nothing to undo is nothing_to_undo (409); conflicts and states as for an edit"
     description: >-
-      One step back: the timeline and everything the edit changed is as it was before it, so an undo is not an edit
+      Undo up to 32 steps, including moves across parts. Each step restores the timeline and everything the edit changed, so an undo is not an edit
       the other way. Of each kind: replace and place put the shot back with its anchor as it was, and the beat they
       took out leaves the head of the slot's candidates, which are in their order before; remove puts the shot back,
       takes the removed beat off the slot's blacklist and gives back the candidate that filled it, with the anchor as
@@ -621,7 +624,7 @@
     summary: "Redo the edit the last undo took back (M6-5), made on baseRevision. Nothing to redo is nothing_to_redo (409); conflicts and states as for an edit"
     description: >-
       One step forward again: the timeline and everything the edit changed is as it was right after the edit, which
-      can then be undone again. Only the step the last undo took back: an edit since drops it.
+      can then be undone again. Repeat until canRedo is false. A new edit clears the redo history.
     parameters: [{ $ref: "../components/videocut.yaml#/parameters/VideoCutProjectID" }, { $ref: "../components/common.yaml#/parameters/CSRFToken" }]
     requestBody:
       required: true

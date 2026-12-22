@@ -18,7 +18,7 @@ import (
 
 // venusMusicVersion is the version of how venus-song cuts the parts and
 // slots; a new one redoes the step and the planning after it.
-const venusMusicVersion = "venus-music/v3-full-catalog"
+const venusMusicVersion = "venus-music/v4-star-slots"
 
 // venusSongResult is what the venus-song step keeps: the song it read and
 // the film's music.
@@ -87,6 +87,13 @@ func venusSongStepError(err error) error {
 	return err
 }
 
+func venusStarCount(run *jobRun) int {
+	if run.settings.Venus == nil {
+		return 0
+	}
+	return len(run.settings.Venus.Starred)
+}
+
 // venusSongKey is the venus-song step's key: the song's source, id and
 // structure as read now, so that a song replaced or analysed again redoes
 // the step and the planning after it.
@@ -96,7 +103,7 @@ func (s *Store) venusSongKey(ctx context.Context, run *jobRun) (string, error) {
 		return "", venusSongStepError(err)
 	}
 	run.venusStructure = &structure
-	return digest(song.Source, song.ID, digestJSON(song.Duration), digestJSON(structure), venusMusicVersion), nil
+	return digest(song.Source, song.ID, digestJSON(song.Duration), digestJSON(structure), digestJSON(venusStarCount(run)), venusMusicVersion), nil
 }
 
 // venusSongStep cuts the film's parts and slots from the song its key read.
@@ -112,7 +119,7 @@ func (s *Store) venusSongStep(ctx context.Context, run *jobRun) (any, error) {
 	if !ok {
 		return nil, failVenusAs(VenusStepGenerate, VenusServiceDown, "成片的歌找不到可剪的段落")
 	}
-	return venusSongResult{Song: song, Music: music}, nil
+	return venusSongResult{Song: song, Music: music.WithStarSlots(venusStarCount(run))}, nil
 }
 
 // venusSongDone is what jobID's venus-song step kept, read from q, the
@@ -177,5 +184,11 @@ func (s *Store) VenusSongStructure(ctx context.Context, owner, id string) (domai
 	if !ok {
 		return domain.VenusSongStructure{}, domain.ErrSongNotReady
 	}
-	return domain.VenusStructureOf(song, music), nil
+	stars := 0
+	for _, file := range p.files {
+		if file.Starred {
+			stars++
+		}
+	}
+	return domain.VenusStructureOf(song, music.WithStarSlots(stars)), nil
 }

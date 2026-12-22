@@ -129,6 +129,8 @@ func (s *Store) searchVenus(ctx context.Context, round db.AssistantRoundRow, que
 		if distinctAssets {
 			input.DistinctFrom = shot.AssetID
 			input.Film = timeline.Shots
+			input.Slot = *slot
+			input.Refinement = timeline.Refinement[*slot]
 		}
 		if *slot <= len(timeline.Blocked) {
 			input.Blocked = timeline.Blocked[*slot-1]

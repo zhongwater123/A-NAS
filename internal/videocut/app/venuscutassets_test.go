@@ -90,8 +90,15 @@ func TestAVideoAddedOnTheFilmPageIsAnalysedAndPutIn(t *testing.T) {
 	if err != nil || undone.Shots[0].Beat != shot.Beat {
 		t.Fatalf("undone %+v %v", undone, err)
 	}
-	if _, err := e.store.UndoVenusTimeline(ctx, alice, id, 4); !errors.Is(err, domain.ErrNothingToUndo) {
-		t.Fatalf("one step: %v", err)
+	back, err := e.store.UndoVenusTimeline(ctx, alice, id, 4)
+	if err != nil || back.CanUndo || !back.CanRedo || back.Shots[0].Beat != kept.Shots[0].Beat {
+		t.Fatalf("second undo: %v %+v", err, back)
+	}
+	for rev := 5; rev <= 6; rev++ {
+		redone, err := e.store.RedoVenusTimeline(ctx, alice, id, rev)
+		if err != nil || !redone.CanUndo || redone.CanRedo != (rev == 5) || redone.Shots[0].Beat != shot.Beat {
+			t.Fatalf("redo revision %d: %v %+v", rev, err, redone)
+		}
 	}
 	// A video the project has already answers as it is, nothing added.
 	had := kept.Shots[1].AssetID
