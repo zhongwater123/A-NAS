@@ -129,22 +129,31 @@ export async function restoreEntry(
 }
 export const listRemovedEntries = (spaceId: string, signal?: AbortSignal) =>
   call(client.GET("/api/v1/spaces/{spaceId}/removed-entries", { ...space(spaceId), signal }));
-// listVersions reads the versions snapshots hold of a file in the space.
-export const listVersions = (file: Pick<FileEntry, "id" | "name" | "kind">, signal?: AbortSignal) =>
+// listVersions reads the live catalog path and versions of a file or directory.
+export const listVersions = (fileId: string, signal?: AbortSignal) =>
   receipt(
-    client.GET("/api/v1/files/{fileId}/versions", { params: { path: { fileId: file.id } }, signal }),
+    client.GET("/api/v1/files/{fileId}/versions", { params: { path: { fileId } }, signal }),
     200,
-    // History contains the live name and path, but no current file ID.
-    // A parent folder may have been renamed, so only check the basename.
+    // The endpoint reports the live name and path, but no current file ID.
     (data) =>
       !!data &&
-      data.inSpace === true &&
-      data.kind === file.kind &&
-      data.name === file.name &&
+      typeof data.inSpace === "boolean" &&
+      (data.kind === "file" || data.kind === "directory") &&
+      typeof data.name === "string" &&
+      !!data.name &&
       typeof data.path === "string" &&
-      data.path.split("/").at(-1) === file.name &&
+      data.path.split("/").at(-1) === data.name &&
       Array.isArray(data.versions),
   );
+
+// Actionable history must still belong to the entry opened by the person.
+// A parent folder may have been renamed; the basename must remain the same.
+export const listVerifiedFileVersions = async (file: Pick<FileEntry, "id" | "name" | "kind">, signal?: AbortSignal) => {
+  const found = await listVersions(file.id, signal);
+  if (!found.inSpace || found.name !== file.name || found.kind !== file.kind)
+    throw new APIError(200, "malformed_response");
+  return found;
+};
 const scheduleReceipt = (spaceId: string, pending: ReturnType<typeof getScheduleResponse>) =>
   receipt(pending, 200, (data) => validateSnapshotSchedule(data) && data?.spaceId === spaceId);
 const getScheduleResponse = (spaceId: string, signal?: AbortSignal) =>

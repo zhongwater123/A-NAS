@@ -1,8 +1,14 @@
 import { describe, expect, it } from "vitest";
 
 import { backupHandlers } from "../test/handlers/backup";
-import { server } from "../test/server";
-import { listSnapshotEntries, type SnapshotEntry } from "./api";
+import { http, server } from "../test/server";
+import {
+  listSnapshotEntries,
+  listVerifiedFileVersions,
+  listVersions,
+  type SnapshotEntry,
+  type SnapshotMatch,
+} from "./api";
 
 describe("snapshot listings", () => {
   it("come in the file manager's order", async () => {
@@ -26,5 +32,42 @@ describe("snapshot listings", () => {
       "文档",
       "a.txt",
     ]);
+  });
+});
+
+describe("live version receipts", () => {
+  const live: SnapshotMatch = {
+    path: "Archive/Renamed",
+    name: "Renamed",
+    kind: "directory",
+    inSpace: true,
+    versions: [],
+  };
+
+  it("keeps ID-based live location reads compatible with a renamed item, not actionable old history", async () => {
+    server.use(http.get("/api/v1/files/{fileId}/versions", ({ response }) => response(200).json(live)));
+    await expect(listVersions("file:1")).resolves.toEqual(live);
+    await expect(listVerifiedFileVersions({ id: "file:1", name: "Old", kind: "directory" })).rejects.toMatchObject({
+      code: "malformed_response",
+    });
+  });
+
+  it("allows an out-of-space match as generic data, but not actionable history", async () => {
+    server.use(
+      http.get("/api/v1/files/{fileId}/versions", ({ response }) => response(200).json({ ...live, inSpace: false })),
+    );
+    await expect(listVersions("file:1")).resolves.toMatchObject({ inSpace: false });
+    await expect(listVerifiedFileVersions({ id: "file:1", name: live.name, kind: live.kind })).rejects.toMatchObject({
+      code: "malformed_response",
+    });
+  });
+
+  it("does not accept a partial live location response", async () => {
+    server.use(
+      http.get("/api/v1/files/{fileId}/versions", ({ response }) =>
+        response.untyped(Response.json(live, { status: 206 })),
+      ),
+    );
+    await expect(listVersions("file:1")).rejects.toMatchObject({ status: 206, code: "malformed_response" });
   });
 });

@@ -10,7 +10,7 @@ import { Dialog, EmptyState, EntryIcon, Notice, Spinner } from "../ui/workspace"
 import workspaceStyles from "../ui/workspace.module.css";
 import {
   canRetryBackupRead,
-  listVersions,
+  listVerifiedFileVersions,
   messageOf,
   refused,
   restoreEntry,
@@ -77,7 +77,7 @@ function FileVersions({ file, space, folders, onClose }: VersionsDialogProps) {
   useEffect(() => {
     const controller = new AbortController();
     const { signal } = controller;
-    listVersions({ id: file.id, name: file.name, kind: file.kind }, signal)
+    listVerifiedFileVersions({ id: file.id, name: file.name, kind: file.kind }, signal)
       .then((items) => {
         if (!signal.aborted) setMatch(items);
       })
@@ -134,7 +134,7 @@ function FileVersions({ file, space, folders, onClose }: VersionsDialogProps) {
         setError(movedFile);
         return;
       }
-      const found = await listVersions(original, signal);
+      const found = await listVerifiedFileVersions(original, signal);
       // History is keyed by the file's current path, not the snapshot path.
       // Do not silently transfer an open confirmation to a different file.
       if (!found.inSpace || found.kind !== "file" || found.name !== original.name || found.path !== unconfirmed.path) {
@@ -192,7 +192,7 @@ function FileVersions({ file, space, folders, onClose }: VersionsDialogProps) {
             : `未在原位置还原，已另存为“${path}”。`,
         });
       report(restored.name);
-      const savedHistory = await listVersions(restored).catch(() => undefined);
+      const savedHistory = await listVerifiedFileVersions(restored).catch(() => undefined);
       if (savedHistory && restored.spaceId === space.id) {
         report([spaceLabel(space), ...savedHistory.path.split("/")].join(" / "));
       }
@@ -204,7 +204,7 @@ function FileVersions({ file, space, folders, onClose }: VersionsDialogProps) {
               (item) => item.kind === "file" && item.name === target.name,
             );
         if (original) {
-          const found = inPlace ? savedHistory : await listVersions(original);
+          const found = inPlace ? savedHistory : await listVerifiedFileVersions(original);
           if (found) {
             setCurrent(original);
             setMatch(found);
