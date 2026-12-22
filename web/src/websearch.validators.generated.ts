@@ -3,7 +3,7 @@
 "use strict";
 export const validateWebSearchUpdate = validate374;
 const schema178 = {"$ref":"openapi.json#/components/schemas/WebSearchUpdate"};
-const schema179 = {"type":"object","additionalProperties":false,"description":"Part of a page, sent as the tab's engines answer; each field holds only what is new since the update before.","required":["results","found","answers","suggestions","unresponsive","paused","busy","pending"],"properties":{"results":{"type":"array","description":"To show after the results of the updates before: the engines that answered since take turns in the tab's order, each with its own results in its own order.","items":{"$ref":"#/components/schemas/WebSearchResult"}},"found":{"type":"array","description":"Results sent before that more engines have found since, with every engine that found them.","items":{"$ref":"#/components/schemas/WebSearchFound"}},"answers":{"type":"array","items":{"$ref":"#/components/schemas/WebSearchAnswer"}},"infobox":{"$ref":"#/components/schemas/WebSearchInfobox"},"suggestions":{"type":"array","items":{"type":"string"}},"unresponsive":{"type":"array","description":"The tab's engines that did not answer; website blocks are reported under paused.","items":{"type":"string"}},"paused":{"type":"array","description":"Websites paused before or during this search, each reported once as the block becomes known.","items":{"$ref":"#/components/schemas/WebSearchPausedEngine"}},"busy":{"type":"array","description":"The engines this search left out because their website had been asked too often just before: each website is asked a few times in a row, then every ten seconds, whoever searches.","items":{"type":"string"}},"pending":{"type":"integer","minimum":0,"description":"The engines still searching or waiting for their turn; 0 in the last update."}}};
+const schema179 = {"type":"object","additionalProperties":false,"description":"Part of a page, sent as the tab's engines answer; each field holds only what is new since the update before, except the counts pending and answered.","required":["results","found","answers","suggestions","unresponsive","paused","busy","pending","answered"],"properties":{"results":{"type":"array","description":"To show after the results of the updates before: the engines that answered since take turns in the tab's order, each with its own results in its own order.","items":{"$ref":"#/components/schemas/WebSearchResult"}},"found":{"type":"array","description":"Results sent before that more engines have found since, with every engine that found them.","items":{"$ref":"#/components/schemas/WebSearchFound"}},"answers":{"type":"array","items":{"$ref":"#/components/schemas/WebSearchAnswer"}},"infobox":{"$ref":"#/components/schemas/WebSearchInfobox"},"suggestions":{"type":"array","items":{"type":"string"}},"unresponsive":{"type":"array","description":"The tab's engines that did not answer; website blocks are reported under paused.","items":{"type":"string"}},"paused":{"type":"array","description":"Websites paused before or during this search, each reported once as the block becomes known.","items":{"$ref":"#/components/schemas/WebSearchPausedEngine"}},"busy":{"type":"array","description":"The engines this search left out because their website had been asked too often just before: each website is asked a few times in a row, then every ten seconds, whoever searches.","items":{"type":"string"}},"pending":{"type":"integer","minimum":0,"description":"The engines still searching or waiting for their turn; 0 in the last update."},"answered":{"type":"integer","minimum":0,"description":"The engines that have answered this search so far, whether or not they found anything. 0 in the last update, with engines under unresponsive, paused or busy, means that nothing is known about the page."}}};
 const func1 = Object.prototype.hasOwnProperty;
 const schema180 = {"type":"object","additionalProperties":false,"required":["url","title","domain","engines"],"properties":{"url":{"type":"string","format":"uri","description":"An http or https address."},"title":{"type":"string"},"content":{"type":"string"},"domain":{"type":"string"},"engines":{"type":"array","items":{"type":"string"},"description":"The names the window shows of the engines that found it."},"publishedAt":{"type":"string","format":"date-time"},"thumbnail":{"type":"string","description":"A path of this API (getWebSearchThumbnail), never another host."},"platform":{"type":"string","description":"A video's site."},"author":{"type":"string"},"durationSeconds":{"type":"integer","minimum":1},"width":{"type":"integer","minimum":1,"description":"An image's width."},"height":{"type":"integer","minimum":1},"source":{"type":"string","description":"Where an image appears."},"magnet":{"type":"string","description":"A torrent's magnet link (magnet:?…)."},"sizeBytes":{"type":"integer","minimum":1},"seeders":{"type":"integer","minimum":0},"leechers":{"type":"integer","minimum":0},"kind":{"type":"string","enum":["paper","package","place"],"description":"A result with details of its own, from the layout SearXNG gives it; others follow their tab."},"authors":{"type":"array","items":{"type":"string"},"description":"A paper's authors."},"journal":{"type":"string","description":"A paper's journal, or else its publisher."},"doi":{"type":"string"},"pdf":{"type":"string","format":"uri","description":"A paper's PDF."},"version":{"type":"string","description":"A package's version."},"license":{"type":"string"},"popularity":{"type":"string","description":"A package's popularity as its site counts it: stars, downloads or pulls."},"homepage":{"type":"string","format":"uri"},"sourceCode":{"type":"string","format":"uri"},"address":{"type":"string","description":"A place's address."},"latitude":{"type":"number","minimum":-90,"maximum":90},"longitude":{"type":"number","minimum":-180,"maximum":180}}};
 
@@ -936,7 +936,7 @@ evaluated0.items = undefined;
 if(errors === 0){
 if(data && typeof data == "object" && !Array.isArray(data)){
 let missing0;
-if(((((((((data.results === undefined) && (missing0 = "results")) || ((data.found === undefined) && (missing0 = "found"))) || ((data.answers === undefined) && (missing0 = "answers"))) || ((data.suggestions === undefined) && (missing0 = "suggestions"))) || ((data.unresponsive === undefined) && (missing0 = "unresponsive"))) || ((data.paused === undefined) && (missing0 = "paused"))) || ((data.busy === undefined) && (missing0 = "busy"))) || ((data.pending === undefined) && (missing0 = "pending"))){
+if((((((((((data.results === undefined) && (missing0 = "results")) || ((data.found === undefined) && (missing0 = "found"))) || ((data.answers === undefined) && (missing0 = "answers"))) || ((data.suggestions === undefined) && (missing0 = "suggestions"))) || ((data.unresponsive === undefined) && (missing0 = "unresponsive"))) || ((data.paused === undefined) && (missing0 = "paused"))) || ((data.busy === undefined) && (missing0 = "busy"))) || ((data.pending === undefined) && (missing0 = "pending"))) || ((data.answered === undefined) && (missing0 = "answered"))){
 validate375.errors = [{instancePath,schemaPath:"#/required",keyword:"required",params:{missingProperty: missing0}}];
 return false;
 }
@@ -1191,6 +1191,28 @@ var valid0 = _errs27 === errors;
 }
 else {
 var valid0 = true;
+}
+if(valid0){
+if(data.answered !== undefined){
+let data16 = data.answered;
+const _errs29 = errors;
+if(!((typeof data16 == "number") && (!(data16 % 1) && !isNaN(data16)))){
+validate375.errors = [{instancePath:instancePath+"/answered",schemaPath:"#/properties/answered/type",keyword:"type",params:{type: "integer"}}];
+return false;
+}
+if(errors === _errs29){
+if(typeof data16 == "number"){
+if(data16 < 0 || isNaN(data16)){
+validate375.errors = [{instancePath:instancePath+"/answered",schemaPath:"#/properties/answered/minimum",keyword:"minimum",params:{comparison: ">=", limit: 0}}];
+return false;
+}
+}
+}
+var valid0 = _errs29 === errors;
+}
+else {
+var valid0 = true;
+}
 }
 }
 }

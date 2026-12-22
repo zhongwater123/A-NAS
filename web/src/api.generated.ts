@@ -7084,7 +7084,7 @@ export interface components {
             url?: string;
             thumbnail?: string;
         };
-        /** @description Part of a page, sent as the tab's engines answer; each field holds only what is new since the update before. */
+        /** @description Part of a page, sent as the tab's engines answer; each field holds only what is new since the update before, except the counts pending and answered. */
         WebSearchUpdate: {
             /** @description To show after the results of the updates before: the engines that answered since take turns in the tab's order, each with its own results in its own order. */
             results: components["schemas"]["WebSearchResult"][];
@@ -7101,6 +7101,8 @@ export interface components {
             busy: string[];
             /** @description The engines still searching or waiting for their turn; 0 in the last update. */
             pending: number;
+            /** @description The engines that have answered this search so far, whether or not they found anything. 0 in the last update, with engines under unresponsive, paused or busy, means that nothing is known about the page. */
+            answered: number;
         };
         WebSearchFound: {
             /** Format: uri */

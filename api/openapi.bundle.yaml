@@ -13810,7 +13810,7 @@ components:
     WebSearchUpdate:
       type: object
       additionalProperties: false
-      description: Part of a page, sent as the tab's engines answer; each field holds only what is new since the update before.
+      description: Part of a page, sent as the tab's engines answer; each field holds only what is new since the update before, except the counts pending and answered.
       required:
         - results
         - found
@@ -13820,6 +13820,7 @@ components:
         - paused
         - busy
         - pending
+        - answered
       properties:
         results:
           type: array
@@ -13860,6 +13861,10 @@ components:
           type: integer
           minimum: 0
           description: The engines still searching or waiting for their turn; 0 in the last update.
+        answered:
+          type: integer
+          minimum: 0
+          description: The engines that have answered this search so far, whether or not they found anything. 0 in the last update, with engines under unresponsive, paused or busy, means that nothing is known about the page.
     WebSearchFound:
       type: object
       additionalProperties: false

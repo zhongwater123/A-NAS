@@ -34,6 +34,7 @@ const emptyUpdate: WebSearchUpdate = {
   paused: [],
   busy: [],
   pending: 0,
+  answered: 0,
 };
 
 function exampleUpdate(query: WebSearchQuery, label: string, pending = 0): WebSearchUpdate {
@@ -157,6 +158,7 @@ describe("网页搜索", () => {
               paused: [],
               busy: [],
               pending: 0,
+              answered: query.category === "web" ? 0 : 1,
             },
     });
     render(<WebSearchPanel />);
@@ -453,7 +455,7 @@ describe("网页搜索", () => {
           case 4:
             return response.untyped(ndjson(frame({ ...emptyUpdate, unresponsive: ["百度", "搜狗", "360 搜索"] })));
           default:
-            return response.untyped(ndjson(frame(emptyUpdate)));
+            return response.untyped(ndjson(frame({ ...emptyUpdate, answered: 3 })));
         }
       }),
     );
@@ -472,6 +474,43 @@ describe("网页搜索", () => {
     expect(screen.queryByRole("link", { name: "已收到 1" })).toBeNull();
     expect(screen.queryByRole("alert")).toBeNull();
     expect(reads).toBe(5);
+  });
+
+  // A later page leaves engines out, and one paused website can be several
+  // engines, so fewer notices than the tab has engines can be all of them.
+  it("keeps a later page when none of the engines it asked answered the retry", async () => {
+    serve();
+    let retries = 0;
+    server.use(
+      http.post("/api/v1/web-search/query", async ({ request, response }) => {
+        const query = await request.json();
+        if (query.page !== 2) return response.untyped(ndjson(frame({ ...exampleUpdate(query, "首页"), answered: 3 })));
+        if (++retries === 1)
+          return response.untyped(ndjson(frame({ ...exampleUpdate(query, "次页", 1), answered: 1 })));
+        return response.untyped(
+          ndjson(
+            frame({
+              ...emptyUpdate,
+              paused: [{ engine: "百度", reason: "captcha", until: "2026-11-02T08:30:00Z" }],
+              answered: retries === 2 ? 0 : 1,
+            }),
+          ),
+        );
+      }),
+    );
+    render(<WebSearchPanel />);
+    const user = await search("示例资料");
+    await user.click(await screen.findByRole("button", { name: "更多结果" }));
+    await screen.findByRole("alert");
+    await user.click(screen.getByRole("button", { name: "重试" }));
+    expect(await screen.findByText("搜索引擎暂时不可用，请稍后再试")).toBeVisible();
+    expect(screen.getByRole("link", { name: "次页 1" })).toBeVisible();
+
+    // One engine answered that there is nothing: that empties the page.
+    await user.click(screen.getByRole("button", { name: "重试" }));
+    await waitFor(() => expect(screen.queryByRole("link", { name: "次页 1" })).toBeNull());
+    expect(screen.getByRole("link", { name: "首页 1" })).toBeVisible();
+    expect(screen.queryByRole("alert")).toBeNull();
   });
 
   it("rejects a frame that breaks the contract and keeps the page it would have replaced", async () => {
@@ -680,6 +719,7 @@ describe("网页搜索", () => {
               ...pageFor(query),
               results: [],
               infobox: undefined,
+              answered: 0,
               unresponsive: ["360 搜索"],
               paused: [{ engine: "百度", reason: "captcha", until: "2026-11-02T08:30:00Z" }],
               busy: ["搜狗"],

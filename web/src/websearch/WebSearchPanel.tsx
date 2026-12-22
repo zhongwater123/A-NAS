@@ -56,6 +56,8 @@ interface Page {
   paused: WebSearchPausedEngine[];
   busy: string[];
   pending: number;
+  // The engines that answered, even with nothing.
+  answered: number;
 }
 
 const emptyPage: Page = {
@@ -66,6 +68,7 @@ const emptyPage: Page = {
   paused: [],
   busy: [],
   pending: 0,
+  answered: 0,
 };
 
 // withUpdate adds an update to its page: new results after the others, and
@@ -85,13 +88,14 @@ export function withUpdate(page: Page, update: WebSearchUpdate): Page {
     paused: [...page.paused, ...update.paused],
     busy: [...page.busy, ...update.busy],
     pending: update.pending,
+    answered: update.answered,
   };
 }
 
-function silentEnginesMessage(page: Page | undefined, engines: readonly string[]): string | undefined {
-  if (!page || !engines.length) return;
+function silentEnginesMessage(page: Page | undefined): string | undefined {
+  if (!page || page.answered > 0) return;
   const left = page.paused.length + page.busy.length;
-  if (page.unresponsive.length + left < engines.length) return;
+  if (page.unresponsive.length + left === 0) return;
   return left > 0 ? "搜索引擎暂时不可用，请稍后再试" : "搜索引擎都没有响应，请稍后再试";
 }
 
@@ -193,7 +197,7 @@ export function WebSearchPanel() {
           return;
         }
         if (complete && retained) {
-          const message = silentEnginesMessage(current, status?.engines[nextCategory] ?? []);
+          const message = silentEnginesMessage(current);
           if (message) {
             setShown({ ...scope, pages: waiting, retryStatus: current, failure: { message }, failed: page });
             return;
@@ -362,7 +366,6 @@ export function WebSearchPanel() {
           >
             <Results
               shown={shown}
-              engines={status?.engines[shown.category] ?? []}
               onMore={() => run(shown.query, shown.category, shown.timeRange, shown.pages.length + 1)}
               // Again the page that failed, or the last when no engine answered.
               onRetry={() =>
@@ -389,15 +392,12 @@ export function WebSearchPanel() {
 
 function Results({
   shown,
-  engines,
   onMore,
   onRetry,
   onSearch,
   onCopied,
 }: {
   shown: Shown;
-  // The tab's engines, to tell no results from no engine answering.
-  engines: string[];
   onMore: () => void;
   onRetry: () => void;
   onSearch: (query: string) => void;
@@ -436,7 +436,7 @@ function Results({
     );
   }
   if (first && !hasContent) {
-    const message = silentEnginesMessage(last, engines);
+    const message = silentEnginesMessage(last);
     return message ? (
       <Failure message={message} onRetry={onRetry}>
         {engineStatus}
