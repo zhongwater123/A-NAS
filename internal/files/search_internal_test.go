@@ -50,7 +50,7 @@ type catalogFiles struct {
 	lstats  atomic.Int64
 }
 
-func (c *catalogFiles) Lstat(ctx context.Context, path string) (FileInfo, error) {
+func (c *catalogFiles) LstatListed(ctx context.Context, _, path string) (FileInfo, error) {
 	c.lstats.Add(1)
 	if c.keptOut != nil && c.keptOut(ctx, path) {
 		return FileInfo{}, &fs.PathError{Op: "lstat", Path: path, Err: fs.ErrPermission}
@@ -664,11 +664,11 @@ type replacedFolder struct {
 	err error
 }
 
-func (r replacedFolder) Lstat(ctx context.Context, path string) (FileInfo, error) {
+func (r replacedFolder) LstatListed(ctx context.Context, root, path string) (FileInfo, error) {
 	if strings.Contains(path, "旧夹") {
 		return FileInfo{}, r.err
 	}
-	return r.FileSystem.Lstat(ctx, path)
+	return r.FileSystem.LstatListed(ctx, root, path)
 }
 
 // TestFileSearchFailsWhenTheFileSystemCannotAnswer: a lookup that fails for
@@ -687,7 +687,9 @@ var errBrokerDown = errors.New("file broker unavailable")
 
 type brokenLstat struct{ FileSystem }
 
-func (brokenLstat) Lstat(context.Context, string) (FileInfo, error) { return FileInfo{}, errBrokerDown }
+func (brokenLstat) LstatListed(context.Context, string, string) (FileInfo, error) {
+	return FileInfo{}, errBrokerDown
+}
 
 // TestFileSearchScansOnlyTheNamesIndexedLast: a query without an index
 // term reads the searchScanWindow names indexed last, whatever space they

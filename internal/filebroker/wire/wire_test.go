@@ -17,6 +17,7 @@ func FuzzReadMessage(f *testing.F) {
 	f.Add(frame(`{"op":"scan","path":"/srv/a","skip":{"names":["x"],"limit":3},"paged":true}`))
 	f.Add(frame(`{"op":"change_prepare","change":{"arguments":{"operations":[]}}}`))
 	f.Add(frame(`{"op":"set_mod_time","modTime":"not a time"}`))
+	f.Add(frame(`{"op":"lstat_listed","path":"/srv/a","target":"/srv/a/b"}`))
 	f.Add([]byte{0, 0, 0})
 	f.Fuzz(func(t *testing.T, data []byte) {
 		fds, err := syscall.Socketpair(syscall.AF_UNIX, syscall.SOCK_STREAM|syscall.SOCK_CLOEXEC, 0)

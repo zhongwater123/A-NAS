@@ -27,7 +27,11 @@ var (
 )
 
 const (
-	OpLstat      = "lstat"
+	OpLstat = "lstat"
+	// OpLstatListed is lstat of target below path, both of which the caller
+	// must find by listing folders (filesystem.LstatListed).
+	OpLstatListed = "lstat_listed"
+
 	OpScan       = "scan"
 	OpMkdir      = "mkdir"
 	OpMkdirAll   = "mkdir_all"
@@ -68,7 +72,7 @@ const (
 // IsFileOp reports whether op is one of the file operations a worker runs.
 func IsFileOp(op string) bool {
 	switch op {
-	case OpLstat, OpScan, OpMkdir, OpMkdirAll, OpRename, OpRemove, OpRemoveAll, OpOpen, OpCreateTemp, OpCopy, OpUsage, OpSetModTime:
+	case OpLstat, OpLstatListed, OpScan, OpMkdir, OpMkdirAll, OpRename, OpRemove, OpRemoveAll, OpOpen, OpCreateTemp, OpCopy, OpUsage, OpSetModTime:
 		return true
 	}
 	return false

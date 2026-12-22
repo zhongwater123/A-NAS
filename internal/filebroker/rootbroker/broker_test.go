@@ -87,6 +87,12 @@ func TestClientRunsFileOperationsThroughAWorker(t *testing.T) {
 	if err != nil || info.Kind != filesystem.KindFile || info.Size != int64(len(contents)) || info.Inode == 0 {
 		t.Fatalf("Lstat() = %#v, %v", info, err)
 	}
+	if listed, err := fsys.LstatListed(ctx, space, target); err != nil || listed != info {
+		t.Fatalf("LstatListed() = %#v, %v; want %#v", listed, err, info)
+	}
+	if _, err := fsys.LstatListed(ctx, filepath.Join(space, "docs"), space); !errors.Is(err, filesystem.ErrForbidden) {
+		t.Fatalf("LstatListed() of a folder above the root error = %v, want ErrForbidden", err)
+	}
 	saved := time.Date(2026, 9, 24, 10, 0, 0, 123456789, time.UTC)
 	if err := fsys.SetModTime(ctx, target, saved); err != nil {
 		t.Fatalf("SetModTime() error = %v", err)

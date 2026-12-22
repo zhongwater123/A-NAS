@@ -63,6 +63,11 @@ func execute(ctx context.Context, fsys filesystem.FileSystem, req wire.Request) 
 		if info, err = fsys.Lstat(ctx, req.Path); err == nil {
 			result.Info = &info
 		}
+	case wire.OpLstatListed:
+		var info filesystem.FileInfo
+		if info, err = fsys.LstatListed(ctx, req.Path, req.Target); err == nil {
+			result.Info = &info
+		}
 	case wire.OpScan:
 		result.Entries, err = fsys.Scan(ctx, req.Path, req.Skip)
 	case wire.OpMkdir:

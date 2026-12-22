@@ -20,6 +20,11 @@ import (
 // decides every access; paths are absolute and must stay on the data volume.
 type FileSystem interface {
 	Lstat(ctx context.Context, path string) (FileInfo, error)
+	// LstatListed is Lstat for an entry that browsing from root would show:
+	// it fails with fs.ErrPermission unless the caller can list root and
+	// every folder between it and path. Lstat needs only to pass through
+	// them. root is a folder above path.
+	LstatListed(ctx context.Context, root, path string) (FileInfo, error)
 	// Scan lists everything below path in pre-order. It does not follow
 	// symlinks, does not descend into skipped names, and lists opaque and
 	// unreadable directories without their contents.
