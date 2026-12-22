@@ -315,7 +315,7 @@ journalctl --since "$started_at" -u anas-videocut.service -u anas-photos.service
      PY
      ```
 
-     核对无误后执行下面这段。它先把现有相册库存进 `catalog-before-restore`，用来撤回；这个目录已经存在时，说明恢复过一次，命令在停任何服务之前就拒绝。中途失败会自动放回原来的库并启动服务；连放回也失败时，相册、剪辑和产品服务保持停止，不要手动启动相册服务：先排除原因（例如数据卷满了），再执行第 4 步的撤回命令，它把现在不完整的库存进 `catalog-before-undo`，装回 `catalog-before-restore` 里原来的库，并启动服务。原库已放回、服务已启动的，删掉 `catalog-before-restore` 后可以重试。
+     核对无误后执行下面这段。它先把现有相册库存进 `catalog-before-restore`，用来撤回；这个目录已经存在时，说明恢复过一次，命令在停任何服务之前就拒绝。中途失败会自动放回原来的库并启动服务；连放回也失败时，相册、剪辑和产品服务保持停止，相册库可能已经不在或不完整，不要手动启动相册服务：先排除原因（例如数据卷满了），再执行下面第二段，把 `catalog-before-restore` 里原来的库装回去并启动服务。原库已放回、服务已启动的，删掉 `catalog-before-restore` 后可以重试。
 
      ```bash
      (
@@ -337,7 +337,7 @@ journalctl --since "$started_at" -u anas-videocut.service -u anas-photos.service
          local status=$?
          if ((status != 0)); then
            if $replaced && ! put "$kept/photos"; then
-             echo "失败，也放不回原来的相册库（在 $kept/photos）：服务保持停止，不要启动相册服务；排除原因后执行第 4 步的撤回" >&2
+             echo "失败，也放不回原来的相册库（在 $kept/photos）：服务保持停止，不要启动相册服务；排除原因后执行手册里装回原库的那段" >&2
              return
            fi
            echo "失败，原来的相册库在原处，服务已重新启动" >&2
@@ -355,6 +355,23 @@ journalctl --since "$started_at" -u anas-videocut.service -u anas-photos.service
        mv "$kept.incoming" "$kept"
        replaced=true
        put "$saved/photos"
+     )
+     a-nas-check
+     ```
+
+     恢复与放回都失败、排除原因之后，装回原来的库：
+
+     ```bash
+     (
+       set -eu
+       kept=/srv/a-nas/data/.a-nas-backups/catalog-before-restore/photos
+       photos=/srv/a-nas/data/photos
+       test -f "$kept/catalog.db"
+       rm -f "$photos/catalog.db-wal" "$photos/catalog.db-shm"
+       install -o a-nas-photos -g a-nas-photos -m 0600 "$kept/catalog.db" "$photos/catalog.db"
+       if [[ -s "$kept/catalog.db-wal" ]]; then install -o a-nas-photos -g a-nas-photos -m 0600 "$kept/catalog.db-wal" "$photos/catalog.db-wal"; fi
+       systemctl start anas-photos.service anas-videocut.service anas-api.service
+       systemctl start anas-photos-grants.socket anas-photos-assistant.socket anas-videocut-assistant.socket anas-companion-assistant.socket
      )
      a-nas-check
      ```
