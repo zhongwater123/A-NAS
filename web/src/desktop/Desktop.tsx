@@ -187,6 +187,13 @@ export function Desktop({
   // Where other windows asked an app to go. Each request is a new object, so
   // asking for the same place twice shows it twice.
   const [intents, setIntents] = useState<WindowIntents>({});
+  const dispatchWindow = useCallback<typeof dispatch>((action) => {
+    // Closing Files cancels an undelivered navigation. Minimizing still
+    // keeps both the window and its pending location.
+    if (action.type === "close" && action.id === "files")
+      setIntents((current) => (current.files ? { ...current, files: undefined } : current));
+    dispatch(action);
+  }, []);
   const open = useCallback<OpenWindow>(
     (id, intent?: object) => {
       if (intent) setIntents((current) => ({ ...current, [id]: { ...intent } }));
@@ -457,7 +464,7 @@ export function Desktop({
                 // Minimized windows stay mounted so a running terminal session in Settings survives.
                 if (!window.open) return null;
                 return (
-                  <AppWindow key={window.id} model={window} dispatch={dispatch} active={focusedID === window.id}>
+                  <AppWindow key={window.id} model={window} dispatch={dispatchWindow} active={focusedID === window.id}>
                     <WindowContent id={window.id} context={context} />
                   </AppWindow>
                 );
@@ -482,7 +489,7 @@ export function Desktop({
             focusedID={focusedID}
             onOpen={(id) => open(id as WindowID)}
             onMinimize={(id) => dispatch({ type: "minimize", id: id as WindowID })}
-            onClose={(id) => dispatch({ type: "close", id: id as WindowID })}
+            onClose={(id) => dispatchWindow({ type: "close", id: id as WindowID })}
           />
         </ShellPart>
         <ShellPart name="transfer toasts">
