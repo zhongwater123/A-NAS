@@ -349,6 +349,12 @@ def unique(relpath, taken):
     return f"{stem} ({n}){ext}"
 
 
+def whole(person_dir, row):
+    """Whether the file of a manifest row is there, at the size recorded for it."""
+    path = os.path.join(person_dir, row["relpath"])
+    return os.path.exists(path) and os.path.getsize(path) == int(row["size"])
+
+
 def read_manifest(path):
     if not os.path.exists(path):
         return []
@@ -389,7 +395,7 @@ def fetch(client, user_id, person_dir, scope, log=print):
     for relpath, item in items:
         source = "library" if scope == "library" else "space"
         old = done.pop((source, item["id"]), [])
-        if old and all(os.path.exists(os.path.join(person_dir, r["relpath"])) for r in old) and \
+        if old and all(whole(person_dir, r) for r in old) and \
                 sum(int(r["size"]) for r in old if "#" not in r["source_id"]) in (0, int(item["sizeBytes"])) and \
                 live_parts(item) == {r["kind"] for r in old if r["kind"] in ("live_photo", "live_video")}:
             kept += 1

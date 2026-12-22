@@ -921,7 +921,7 @@ class BlindTest(unittest.TestCase):
             for row in rows:  # always pick the model's title
                 file.write(f"{row['story']},{'A' if row['A'].startswith('模型') else 'B'}\n")
         score = titles.blind_score(sheet, judged)
-        self.assertEqual((score["judged"], score["model_wins"]), (6, 6))
+        self.assertEqual((score["version"], score["judged"], score["wins"]), ("model", 6, 6))
         # The judges' file shows no order; the key file beside it does.
         with open(sheet, encoding="utf-8", newline="") as file:
             self.assertEqual(next(csv.reader(file)), ["story", "A", "B"])
@@ -933,7 +933,12 @@ class BlindTest(unittest.TestCase):
         old = os.path.join(directory, "old.csv")
         with open(old, "w", encoding="utf-8", newline="") as file:
             file.write("story,A,B,order\n" + "".join(f"{s},x,y,{o}\n" for s, o in orders.items()))
-        self.assertEqual(titles.blind_score(old, judged)["model_wins"], 6)
+        self.assertEqual(titles.blind_score(old, judged)["wins"], 6)
+        # An order it does not know is refused, not counted as a win for B.
+        with open(old, "a", encoding="utf-8", newline="") as file:
+            file.write("s9,x,y,other-first\n")
+        with self.assertRaisesRegex(ValueError, "cannot tell which version is A"):
+            titles.blind_score(old, judged)
 
 
 class LlamaClientTest(unittest.TestCase):

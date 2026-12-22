@@ -15,14 +15,18 @@ it with the separate environment D:\\A-NAS-datasets\\envs\\aesthetic.
 
     <env>\\Scripts\\python.exe -m eval.memories_aesthetic --set cufed --models-dir D:\\A-NAS-models --out <csv>
 
-Output CSV: key,topiq,laion (blank where an image could not be read). It
-resumes: keys already in the output are skipped.
+Output CSV: key,topiq,laion (blank where an image could not be read). The models
+run one after another, each over every photo into its own file beside the output
+(<out>-topiq.csv, <out>-laion.csv), so one is in memory at a time; the output is
+written when all are done. It resumes: keys already in the output, or in a model's
+own file, are skipped.
 """
 
 import argparse
 import csv
 import os
 import sys
+import time
 
 from eval import datasets, memories_data
 
@@ -52,14 +56,16 @@ def laion_head(torch):
                          nn.Linear(128, 64), nn.Dropout(0.1), nn.Linear(64, 16), nn.Linear(16, 1))
 
 
-def load_models(models_dir):
-    import open_clip
+def load_topiq(models_dir):
     import pyiqa
+
+    return pyiqa.create_metric("topiq_iaa_res50", device="cpu", pretrained_model_path=os.path.join(models_dir, TOPIQ))
+
+
+def load_laion(models_dir):
+    import open_clip
     import torch
 
-    torch.set_num_threads(max(1, (os.cpu_count() or 2) - 1))
-    topiq = pyiqa.create_metric("topiq_iaa_res50", device="cpu",
-                                pretrained_model_path=os.path.join(models_dir, TOPIQ))
     # open_clip 4 no longer reads OpenAI's TorchScript file: take its state dict
     # and load it into the matching architecture (OpenAI's models use QuickGELU).
     state = torch.jit.load(os.path.join(models_dir, CLIP), map_location="cpu").state_dict()
@@ -73,19 +79,16 @@ def load_models(models_dir):
     state = torch.load(os.path.join(models_dir, LAION), map_location="cpu")
     head.load_state_dict({k.removeprefix("layers."): v for k, v in state.items()})
     head.eval()
-    return torch, topiq, clip, preprocess, head
+    return clip, preprocess, head
 
 
 BATCH = 16  # CLIP runs about 2.4x faster per image in batches of this size on CPU
 
 
-def score_batch(paths, models):
-    """[(topiq, laion)] for image paths; (None, None) where an image cannot be read.
-    TOPIQ goes one image at a time (sizes differ), CLIP in one batch."""
+def read_images(paths):
+    """RGB images, None where one cannot be read."""
     from PIL import Image
-    from torchvision.transforms.functional import to_tensor
 
-    torch, topiq, clip, preprocess, head = models
     images = []
     for path in paths:
         try:
@@ -94,16 +97,93 @@ def score_batch(paths, models):
         except (OSError, ValueError) as error:
             print(f"{path}: {error}", file=sys.stderr)
             images.append(None)
+    return images
+
+
+def topiq_scores(topiq, paths):
+    """One image at a time: their sizes differ."""
+    import torch
+    from torchvision.transforms.functional import to_tensor
+
+    with torch.no_grad():
+        return [None if im is None else float(topiq(to_tensor(im).unsqueeze(0)).item())  # RGB in 0-1
+                for im in read_images(paths)]
+
+
+def laion_scores(models, paths):
+    """CLIP and the head on it, in one batch."""
+    import torch
+
+    clip, preprocess, head = models
+    images = read_images(paths)
     present = [im for im in images if im is not None]
     if not present:
-        return [(None, None)] * len(paths)
+        return [None] * len(paths)
     with torch.no_grad():
-        topiq_scores = [float(topiq(to_tensor(im).unsqueeze(0)).item()) for im in present]  # RGB in 0-1
         features = clip.encode_image(torch.stack([preprocess(im) for im in present]))
         features = features / features.norm(dim=-1, keepdim=True)
-        laion_scores = head(features.float()).squeeze(1).tolist()
-    scores = iter(zip(topiq_scores, laion_scores, strict=True))
-    return [(None, None) if im is None else next(scores) for im in images]
+        scores = iter(head(features.float()).squeeze(1).tolist())
+    return [None if im is None else next(scores) for im in images]
+
+
+def started(path):
+    """Whether a scores CSV has its header: a run stopped as it opened the file leaves it empty."""
+    return os.path.exists(path) and os.path.getsize(path) > 0
+
+
+def read_rows(path):
+    """{key: row} of a scores CSV; empty when there is none yet."""
+    if not started(path):
+        return {}
+    with open(path, encoding="utf-8", newline="") as file:
+        return {row["key"]: row for row in csv.DictReader(file)}
+
+
+def run_model(column, load, score, todo, out, batch=1, digits=5):
+    """Scores the photos of todo not yet in out with one model: load() makes it,
+    score(model, paths) gives one value a path, None where there is none. The model is
+    freed on return, so models run through here are never in memory together."""
+    new, done = not started(out), read_rows(out)
+    left = [(key, path) for key, path in todo if key not in done]
+    if left:
+        model, began = load(), time.monotonic()
+        with open(out, "a", encoding="utf-8", newline="") as file:
+            writer = csv.writer(file)
+            if new:
+                writer.writerow(["key", column])
+            for start in range(0, len(left), batch):
+                chunk = left[start:start + batch]
+                for (key, _path), value in zip(chunk, score(model, [path for _key, path in chunk]), strict=True):
+                    writer.writerow([key, "" if value is None else f"{value:.{digits}f}"])
+                file.flush()
+                count = start + len(chunk)
+                if (start // batch) % 50 == 49:
+                    print(f"{column}: {count}/{len(left)}, {(time.monotonic() - began) / count:.1f} s each", flush=True)
+    print(f"{column}: {len(todo)} photos scored in {out}", flush=True)
+
+
+def run_models(models, todo, out):
+    """models: [(column, load, score, batch)], one after another over the photos of todo not
+    yet in out, each into its own file beside it; then their rows are added to out."""
+    header = ["key", *[column for column, *_rest in models]]
+    done = read_rows(out)
+    if done and list(next(iter(done.values()))) != header:
+        raise SystemExit(f"{out} has other columns than {header}: give another --out")
+    todo = [(key, path) for key, path in todo if key not in done]
+    if not todo:
+        return
+    stem, extension = os.path.splitext(out)
+    values = {}
+    for column, load, score, batch in models:
+        part = f"{stem}-{column}{extension}"
+        run_model(column, load, score, todo, part, batch)
+        values[column] = read_rows(part)
+    new = not started(out)
+    with open(out, "a", encoding="utf-8", newline="") as file:
+        writer = csv.writer(file)
+        if new:
+            writer.writerow(header)
+        writer.writerows([key, *[values[column][key][column] for column in header[1:]]] for key, _path in todo)
 
 
 def main():
@@ -116,24 +196,12 @@ def main():
     todo = jobs(args.set, datasets.ROOT)
     if args.limit:
         todo = todo[:args.limit]
-    done = set()
-    if os.path.exists(args.out):
-        with open(args.out, encoding="utf-8") as file:
-            done = {row["key"] for row in csv.DictReader(file)}
-    models = load_models(args.models_dir)
-    new = not os.path.exists(args.out)
-    with open(args.out, "a", encoding="utf-8", newline="") as file:
-        writer = csv.writer(file)
-        if new:
-            writer.writerow(["key", "topiq", "laion"])
-        todo = [(key, path) for key, path in todo if key not in done]
-        for start in range(0, len(todo), BATCH):
-            chunk = todo[start:start + BATCH]
-            for (key, _path), (topiq, laion) in zip(chunk, score_batch([p for _k, p in chunk], models), strict=True):
-                writer.writerow([key, "" if topiq is None else f"{topiq:.5f}", "" if laion is None else f"{laion:.5f}"])
-            file.flush()
-            if (start // BATCH) % 10 == 0:
-                print(f"{start + len(chunk)}/{len(todo)}", flush=True)
+    import torch
+
+    torch.set_num_threads(max(1, (os.cpu_count() or 2) - 1))
+    run_models([("topiq", lambda: load_topiq(args.models_dir), topiq_scores, 1),
+                ("laion", lambda: load_laion(args.models_dir), laion_scores, BATCH)], todo, args.out)
+
 
 if __name__ == "__main__":
     main()

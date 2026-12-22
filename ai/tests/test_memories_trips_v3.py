@@ -135,6 +135,25 @@ class TripsV3Test(unittest.TestCase):
         found = lib.records()
         self.assertEqual(kinds(found), ["stay"])
 
+    def test_photos_without_location_after_the_last_place_do_not_make_a_stay(self):
+        lib = Library()
+        lib.add(0, HOME, count=1)
+        for day in range(1, 60):  # evidence of a place on one day only
+            lib.add(day, None, count=1)
+        self.assertEqual(lib.records(), [])
+        lib.add(60, HOME, count=1)  # seen there again: the photos between stay in the run
+        self.assertEqual([len(r["photos"]) for r in lib.records()], [61])
+
+    def test_a_shared_province_is_not_a_shared_city(self):
+        far = offset(HOME, 333)
+        for key, expected in (("admin1:US.AK", ["trip"]), ("admin2:CN.02.0201", [])):
+            lib = Library()
+            lib.live_at_home(away=range(200, 204))
+            for day in range(200, 204):
+                lib.add(day, far, count=12)
+            found, _ = v3.library_trips(lib.photos, FakeIndex(), {}, group=lambda _place, key=key: key)
+            self.assertEqual(kinds(found), expected, key)
+
     def test_a_home_the_member_gives_makes_that_journey_a_trip(self):
         lib = Library()
         for day in range(5):
