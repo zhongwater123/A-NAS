@@ -1,9 +1,9 @@
 # 相册回忆的选型与离线实验
 
 > 状态：离线实验进行中（8 个阶段完成 6 个）；代码进入 `ai/eval/`，相册服务里没有任何实现  
-> 更新日期：2026-12-11（进度截至 2026-12-09）  
+> 更新日期：2026-12-22（进度截至 2026-12-09）  
 > 适用范围：EmbeddingGemma 2 图像向量（512 px 缩略图）、本机 Qwen3.5-4B（照片描述与标题）；公开数据 CUFED 镜像、camroll-yfcc20、PhotoBench，以及同事自愿上传到实验 NAS 的团队图库  
-> 关联：[回忆方案（draft）](../specs/photo-memories.md)、[进度看板](photo-memories-board.html)、[团队图库主人评审分析](photo-memories-owner-review-2026-12.md)、[开源借鉴调研](photo-memories-prior-art.md)、[精读与新玩法](photo-memories-feature-review.md)、[重要性小头](photo-importance-head.md)
+> 关联：[回忆方案（draft）](../specs/photo-memories.md)、[团队图库主人评审分析](photo-memories-owner-review-2026-12.md)、[开源借鉴调研](photo-memories-prior-art.md)、[精读与新玩法](photo-memories-feature-review.md)、[重要性小头](photo-importance-head.md)
 
 ## 结论
 
@@ -26,7 +26,7 @@
 3. 一张卡依赖另一张时，先由另一张的作者看一遍。
 4. 要拍板的事汇总后一次问完。
 
-所有约束里，除了许可都是硬约束，候选违反一条就出局：8 GB 纯 CPU 设备、空闲时才跑、载入模型后留 1 GiB；画面不出设备、行为按成员隔离；Catalog 是事实源、向量索引可重建；回忆不可用时相册照常可用；涉及未成年人的敏感数据一律不用。许可在实验阶段只记录，不作淘汰理由（用户 2026-11-12 定），进产品前按[模型许可规则](../decisions/2026-10-10-model-license-rule.md)确认。
+所有约束里，除了许可都是硬约束，候选违反一条就出局：8 GB 纯 CPU 设备、空闲时才跑、载入模型后留 1 GiB；画面不出设备、行为按成员隔离；Catalog 是事实源、向量索引可重建；回忆不可用时相册照常可用；涉及未成年人的敏感数据一律不用。许可在实验阶段只记录，不作淘汰理由（用户 2026-11-12 定，见[决定记录](../decisions/2026-11-12-photo-memories-offline-decisions.md)），进产品前按[模型许可规则](../decisions/2026-10-10-model-license-rule.md)确认。
 
 门槛口径统一：类比例的指标取单侧 95% Wilson 下限不低于 0.80，和[AI 聚合的精度要求](../decisions/2026-10-12-ai-group-precision.md)一致。样本只有几十到一百个，直接相除可能只是运气好，所以每个比例都报下限。
 
@@ -133,7 +133,7 @@
 | 重要性小头 | **0.704** | **0.756** | 基准 | 基准 |
 | 提示词余弦 | 0.592 | 0.664 | +0.003 | −0.010 |
 | LAION 美学头 | 0.640 | 0.686 | −0.019 | −0.008 |
-| 另一个团队的 Qwen 美学打分器 | 0.636 | 0.689 | +0.018（不显著） | −0.009 |
+| Qwen3.5-4B 美学打分器 | 0.636 | 0.689 | +0.018（不显著） | −0.009 |
 | 同一打分器的技术分 | 0.594 | 0.650 | −0.011 | 0.000 |
 | CLIP-IQA+ | 0.613 | 0.697 | +0.006 | −0.009 |
 | MUSIQ（AVA） | 0.587 | 0.676 | +0.003 | −0.018 |
@@ -142,6 +142,8 @@
 | Charm TAD66K | 0.561 | 0.662 | −0.001 | −0.019 |
 | LIQE | 0.554 | 0.612 | −0.008 | 0.000 |
 | NIMA | 0.552 | 0.643 | 0.000 | 0.000 |
+
+Qwen3.5-4B 美学打分器是同事训练的发行包 `qwen35-4b-aesthetic-scorer`：Qwen3.5-4B 的视觉部分，加两个在 EVA 美学数据集上训练的头，给美学分和技术分（[`memories_qwen_aesthetic.py`](../../ai/eval/memories_qwen_aesthetic.py)）。
 
 没有一个美学或画质模型能在小头之上稳定涨分，和 CUFED 原论文“美学只略好于随机”一致，所以 S6 第一版不启用。
 
@@ -225,7 +227,7 @@
 
 ## 进度、卡点与下一步
 
-截至 2026-12-09，8 个阶段完成 6 个，还差评审收尾（闸门 ② 正式验收）和实验 NAS 实测。看板见[进度看板](photo-memories-board.html)。
+截至 2026-12-09，8 个阶段完成 6 个，还差评审收尾（闸门 ② 正式验收）和实验 NAS 实测。
 
 卡点：
 
@@ -245,7 +247,7 @@
 
 - 许可：CUFED 镜像的标注是 CC BY-NC 2.0，重要性小头的权重由它训练而来。[模型许可规则](../decisions/2026-10-10-model-license-rule.md)要求进入产品的模型代码与权重都允许商用，权重进入模型清单之前要先确认能否使用，或换用允许商用的数据重训。camroll（CC BY-NC-SA 4.0）和 PhotoBench（CC BY-NC 4.0）只用于开发机评估。另试过的模型许可没有逐项核对。
 - 同分布优势：重要性小头只在公开事件相册上训练和验证，家庭随手拍上的效果还要用团队图库复核。
-- 样本小：团队图库 7 个图库、106 个故事，人均约 130 张，只有真实中位用户一年拍摄量的七分之一左右；按人算的下限没有意义，只看总数。错误也很依赖谁来评：28 个错里 21 个来自两位评得细的主人。
+- 样本小：团队图库 7 个图库、106 个故事，人均约 130 张，只有真实中位用户一年拍摄量的七分之一左右；按人算的下限没有意义，只看总数。错误也很依赖谁来评：评得细、写了备注的主人标出的错占了大半。
 - 估算不是实测：评审后的数字大多是按原答案推算的，规则也是拿这批答案调出来的；计分工具按故事键接旧答案，换过照片或标题的故事也会接上，当时没有逐个记下答案对应的版本。
 - 公开照片流不是家庭图库：camroll 每人不到 800 张、跨多年，图只有约 500 px、没有 EXIF，人物和主题两路故事无法在上面测。
 - 开销只在开发机上测过。
@@ -261,8 +263,8 @@
 ## 关联
 
 - 规格：[回忆方案（draft）](../specs/photo-memories.md)
-- 研究：[进度看板](photo-memories-board.html)、[团队图库主人评审分析](photo-memories-owner-review-2026-12.md)、[开源借鉴调研](photo-memories-prior-art.md)、[精读与新玩法](photo-memories-feature-review.md)、[重要性小头](photo-importance-head.md)、[Qdrant 检索特性试验](qdrant-retrieval-features.md)、[相册 AI 标签校准](photo-ai-label-calibration.md)、[文字分流评估](photo-ocr-routing.md)
-- 决定：[模型许可规则](../decisions/2026-10-10-model-license-rule.md)、[AI 聚合的精度要求](../decisions/2026-10-12-ai-group-precision.md)、[AI 内存余量](../decisions/2026-10-28-ai-memory-headroom.md)
+- 研究：[团队图库主人评审分析](photo-memories-owner-review-2026-12.md)、[开源借鉴调研](photo-memories-prior-art.md)、[精读与新玩法](photo-memories-feature-review.md)、[重要性小头](photo-importance-head.md)、[Qdrant 检索特性试验](qdrant-retrieval-features.md)、[相册 AI 标签校准](photo-ai-label-calibration.md)、[文字分流评估](photo-ocr-routing.md)
+- 决定：[回忆离线实验中定下的产品决定](../decisions/2026-11-12-photo-memories-offline-decisions.md)、[模型许可规则](../decisions/2026-10-10-model-license-rule.md)、[AI 聚合的精度要求](../decisions/2026-10-12-ai-group-precision.md)、[AI 内存余量](../decisions/2026-10-28-ai-memory-headroom.md)
 - 代码（`ai/eval/`）：
   - 全流程与召回、选片：[`memories_pipeline.py`](../../ai/eval/memories_pipeline.py)、[`memories_recall.py`](../../ai/eval/memories_recall.py)、[`memories_select.py`](../../ai/eval/memories_select.py)、[`memories_layout.py`](../../ai/eval/memories_layout.py)（构图哈希）、[`memories_controls.py`](../../ai/eval/memories_controls.py)（统一出口与成员控制）
   - 信号与校准：[`memories_signals.py`](../../ai/eval/memories_signals.py)、[`memories_calibrate.py`](../../ai/eval/memories_calibrate.py)、[`memories_pairs.py`](../../ai/eval/memories_pairs.py)（连拍对）、[`memories_spotcheck.py`](../../ai/eval/memories_spotcheck.py)（硬线抽查）、[`memories_nsfw.py`](../../ai/eval/memories_nsfw.py)
