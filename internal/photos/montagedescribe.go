@@ -331,7 +331,7 @@ func (r *aiRunner) montageDescribe(ctx context.Context, embedder Embedder, gate 
 		r.switchPhase(ctx, detector, true)
 	}
 	r.progress.set(AIWorking, "", info.Model)
-	original, err := lib.openObject(job.objectID)
+	original, err := lib.openMontageObject(ctx, job.objectID)
 	if errors.Is(err, fs.ErrNotExist) {
 		return true, true, lib.failJob(ctx, job, jobErrorMissingOriginal)
 	}

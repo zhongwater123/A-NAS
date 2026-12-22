@@ -40,11 +40,19 @@ func (c *conn) SaveVenusThumbnail(ctx context.Context, owner, projectID, fileID 
 	return err
 }
 
-func (c *conn) VenusThumbnail(ctx context.Context, owner, projectID, fileID string, cutoff time.Time) ([]byte, error) {
-	var jpeg []byte
-	err := queryRow(ctx, c.q, `SELECT t.jpeg FROM venus_file_thumbnails t
-		JOIN venus_projects p ON p.id = t.project_id
-		WHERE p.owner_user_id = ? AND p.id = ? AND t.file_id = ? AND `+notLapsedJoin,
-		owner, projectID, fileID, sqlitedb.FormatTime(cutoff)).Scan(&jpeg)
-	return jpeg, err
+// VenusPoster returns the immutable draft thumbnail together with its source
+// identity in one read. NAS thumbnails require a fresh grant check.
+type VenusPoster struct {
+	JPEG                       []byte
+	GrantID, AssetID, ObjectID string
+}
+
+func (c *conn) VenusThumbnail(ctx context.Context, owner, projectID, fileID string, cutoff time.Time) (VenusPoster, error) {
+	var poster VenusPoster
+	err := queryRow(ctx, c.q, `SELECT t.jpeg,p.grant_id,f.asset_id,f.object_id FROM venus_file_thumbnails t
+ JOIN venus_projects p ON p.id=t.project_id
+ JOIN venus_files f ON f.project_id=t.project_id AND f.id=t.file_id
+ WHERE p.owner_user_id = ? AND p.id = ? AND t.file_id = ? AND `+notLapsedJoin,
+		owner, projectID, fileID, sqlitedb.FormatTime(cutoff)).Scan(&poster.JPEG, &poster.GrantID, &poster.AssetID, &poster.ObjectID)
+	return poster, err
 }

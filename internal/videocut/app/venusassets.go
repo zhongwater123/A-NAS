@@ -546,7 +546,7 @@ func (p *venusProject) applyResumeFiles(selection domain.VenusResumeFiles) error
 		return err
 	}
 	for _, local := range selection.AdditionalFiles {
-		if !local.Read || local.ReadFailed {
+		if !local.Read || local.ReadFailed || local.NASAssetID != "" {
 			return domain.ErrInvalid
 		}
 		for _, file := range p.files {

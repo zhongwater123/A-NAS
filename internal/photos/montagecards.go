@@ -410,7 +410,7 @@ func (s *Service) cardQuality(ctx context.Context, taker FrameTaker, job claimed
 	if err := s.db.QueryRowContext(ctx, "SELECT width, height FROM objects WHERE id = ?", job.objectID).Scan(&width, &height); err != nil {
 		return CardQuality{}, errors.Join(ErrComputeFailed, err)
 	}
-	original, err := s.openObject(job.objectID)
+	original, err := s.openMontageObject(ctx, job.objectID)
 	if err != nil && !errors.Is(err, fs.ErrNotExist) {
 		// A storage fault, not an original that cannot be read: tried again
 		// like the Catalog's above, and as a thumbnail's is (renderJob).

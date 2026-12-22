@@ -121,6 +121,8 @@ type (
 	photoTransferReceipt   = photos.GrantedTransfer
 )
 
+const maxNASLookup = photos.MaxNASLookup
+
 type venusMeasuredGrant interface {
 	LookupMeasured(ctx context.Context, grantID, assetID string, since time.Time) ([]photoGrantedAsset, error)
 }

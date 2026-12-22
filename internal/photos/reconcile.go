@@ -82,7 +82,9 @@ func (s *Service) Reconcile(ctx context.Context) (ReconcileReport, error) {
 		if err := rows.Scan(&id); err != nil {
 			return report, err
 		}
-		referenced[id] = false
+		if !isNAS(id) {
+			referenced[id] = false
+		}
 	}
 	if err := errors.Join(rows.Err(), rows.Close()); err != nil {
 		return report, err

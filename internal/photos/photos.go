@@ -255,6 +255,7 @@ type Options struct {
 // owned by the photo service identity; the caller proves the volume is
 // mounted before calling Open.
 type Service struct {
+	nasOpen func(context.Context, NASSource) (*os.File, error)
 	// media decodes HEIC and video. Its turns are shared with the Product
 	// and Share Services, so there is no limit of its own here.
 	media          MediaDecoder

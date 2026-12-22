@@ -110,7 +110,7 @@
       importing project is pending once every file is read; a pending one stays pending, though generating waits for
       the new files (files_unread). A file told with readFailed loses its 勾选 and 星标; told again without it, it is
       read and stays unselected until the page selects it. Only while importing or pending (project_state, 409); past
-      200 files is too_many_files (422). It counts as a 报到.
+      200 files is too_many_files (422). A NAS reference binds directly to the grant and selects a recovered failed file. It counts as a 报到.
     parameters: [{ $ref: "../components/videocut.yaml#/parameters/VideoCutProjectID" }, { $ref: "../components/common.yaml#/parameters/CSRFToken" }]
     requestBody:
       required: true
@@ -129,6 +129,7 @@
       "404": { $ref: "../components/common.yaml#/responses/ProductError" }
       "409": { $ref: "../components/common.yaml#/responses/ProductError" }
       "422": { $ref: "../components/common.yaml#/responses/ProductError" }
+      "503": { $ref: "../components/common.yaml#/responses/ProductError" }
 /api/v1/videocut/projects/{projectId}/cancel-import:
   post:
     operationId: cancelVideoCutImport

@@ -64,6 +64,7 @@ type library struct {
 
 // A video lasts ten seconds unless seconds says otherwise.
 type video struct {
+	nas           *photos.NASSource
 	owner, object string
 	trashed       bool
 	takenAt       time.Time
@@ -195,7 +196,7 @@ func (l *library) Lookup(_ context.Context, grantID string, ids []string) ([]pho
 			if v.seconds > 0 {
 				seconds = v.seconds
 			}
-			out = append(out, photos.GrantedAsset{AssetID: id, Status: photos.GrantAvailable, ObjectID: v.object, Duration: seconds, TakenAt: &taken,
+			out = append(out, photos.GrantedAsset{AssetID: id, Status: photos.GrantAvailable, NAS: v.nas, ObjectID: v.object, Duration: seconds, TakenAt: &taken,
 				Width: 1920, Height: 1080, Windows: state, Cards: state, Quality: state, Descriptions: state})
 		}
 	}

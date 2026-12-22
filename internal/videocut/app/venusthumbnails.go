@@ -51,9 +51,24 @@ func (s *Store) SaveVenusThumbnail(ctx context.Context, owner, projectID, fileID
 }
 
 func (s *Store) VenusThumbnail(ctx context.Context, owner, projectID, fileID string) ([]byte, error) {
-	image, err := s.db.VenusThumbnail(ctx, owner, projectID, fileID, s.reportCutoff())
-	if errors.Is(err, db.ErrNotFound) {
-		return nil, domain.ErrNotFound
-	}
+	image, _, err := s.VenusPoster(ctx, owner, projectID, fileID)
 	return image, err
+}
+
+// VenusPoster also tells HTTP whether the JPEG may be cached permanently.
+func (s *Store) VenusPoster(ctx context.Context, owner, projectID, fileID string) ([]byte, bool, error) {
+	poster, err := s.db.VenusThumbnail(ctx, owner, projectID, fileID, s.reportCutoff())
+	if errors.Is(err, db.ErrNotFound) {
+		return nil, false, domain.ErrNotFound
+	}
+	if err != nil {
+		return nil, false, err
+	}
+	nas := domain.NASAssetID.MatchString(poster.AssetID)
+	if nas {
+		if err := s.checkNAS(ctx, poster.GrantID, poster.AssetID, poster.ObjectID); err != nil {
+			return nil, false, err
+		}
+	}
+	return poster.JPEG, !nas, nil
 }

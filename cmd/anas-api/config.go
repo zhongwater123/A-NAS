@@ -84,6 +84,7 @@ type Config struct {
 	FileBrokerSocket string `env:"ANAS_FILE_BROKER_SOCKET"`
 	PhotosSocket     string `env:"ANAS_PHOTOS_SOCKET" envDefault:"/run/a-nas-photos/photos.sock"`
 	SharesSocket     string `env:"ANAS_SHARES_SOCKET" envDefault:"/run/a-nas-shares/shares.sock"`
+	PhotoFilesSocket string `env:"ANAS_PHOTO_FILES_SOCKET" envDefault:"/run/a-nas-photo-files/files.sock"`
 	ShareFilesSocket string `env:"ANAS_SHARE_FILES_SOCKET" envDefault:"/run/a-nas-share-files/files.sock"`
 	FamilySocket     string `env:"ANAS_FAMILY_SOCKET" envDefault:"/run/a-nas-family/family.sock"`
 	// VideoCutEnabled mounts /api/v1/videocut, 剪辑中心 (ADR 0038). It stays off
@@ -261,7 +262,7 @@ func loadConfig(environment map[string]string) (Config, error) {
 		value *string
 	}{
 		{"ANAS_PHOTOS_SOCKET", &c.PhotosSocket}, {"ANAS_SHARES_SOCKET", &c.SharesSocket},
-		{"ANAS_SHARE_FILES_SOCKET", &c.ShareFilesSocket}, {"ANAS_FAMILY_SOCKET", &c.FamilySocket}, {"ANAS_VIDEOCUT_SOCKET", &c.VideoCutSocket},
+		{"ANAS_PHOTO_FILES_SOCKET", &c.PhotoFilesSocket}, {"ANAS_SHARE_FILES_SOCKET", &c.ShareFilesSocket}, {"ANAS_FAMILY_SOCKET", &c.FamilySocket}, {"ANAS_VIDEOCUT_SOCKET", &c.VideoCutSocket},
 		{"ANAS_WORKSPACE_SOCKET", &c.WorkspaceSocket}, {"ANAS_MODULE_SOCKET_DIR", &c.ModuleSocketDir},
 		{"ANAS_FFMPEG_SOCKET", &c.Media.Socket},
 		{"ANAS_FFMPEG_SLOTS", &c.Media.Slots}, {"ANAS_SCREENSAVER_DIRECTORY", &c.ScreensaverDirectory},
@@ -390,6 +391,8 @@ func domainName(name string) (string, error) {
 // photoServiceConfig configures the photo service (ADR 0011), which runs
 // from this binary as its own process and identity.
 type photoServiceConfig struct {
+	PhotoFilesSocket string `env:"ANAS_PHOTO_FILES_SOCKET" envDefault:"/run/a-nas-photo-files/files.sock"`
+
 	Root          string `env:"ANAS_PHOTOS_ROOT" envDefault:"/srv/a-nas/data/photos"`
 	Socket        string `env:"ANAS_PHOTOS_SOCKET" envDefault:"/run/a-nas-photos/photos.sock"`
 	SessionSocket string `env:"ANAS_PHOTO_SESSION_SOCKET" envDefault:"/run/a-nas-sessions/photos.sock"`
@@ -424,7 +427,7 @@ func loadPhotoServiceConfig(environment map[string]string) (photoServiceConfig, 
 		return photoServiceConfig{}, err
 	}
 	problems := absolutePaths(map[string]*string{
-		"ANAS_PHOTOS_ROOT": &c.Root, "ANAS_PHOTOS_SOCKET": &c.Socket, "ANAS_PHOTO_SESSION_SOCKET": &c.SessionSocket,
+		"ANAS_PHOTO_FILES_SOCKET": &c.PhotoFilesSocket, "ANAS_PHOTOS_ROOT": &c.Root, "ANAS_PHOTOS_SOCKET": &c.Socket, "ANAS_PHOTO_SESSION_SOCKET": &c.SessionSocket,
 		"ANAS_PHOTOS_ASSISTANT_SOCKET": &c.AssistantSocket, "ANAS_AI_SOCKET": &c.AISocket, "ANAS_PHOTOS_VECTOR_SOCKET": &c.VectorSocket,
 		"ANAS_VIDEOCUT_COMPUTE_SOCKET": &c.ComputeSocket,
 		"ANAS_FFMPEG_SOCKET":           &c.Media.Socket, "ANAS_FFMPEG_SLOTS": &c.Media.Slots,
