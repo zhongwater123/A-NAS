@@ -585,6 +585,10 @@ export function usePlayer({
       }
       next(true);
     };
+    const stopFailedPlayback = () => {
+      wantPlay.current = false;
+      setPlaying(false);
+    };
     const onError = () => {
       const source = currentSource();
       if (!source) return;
@@ -599,14 +603,18 @@ export function usePlayer({
       errors.current += 1;
       // Skip an unplayable file, but stop rather than spin through a queue
       // that cannot play at all.
-      if (errors.current < 3 && stateRef.current.queue.length > 1) {
+      if (!admissionRef.current && errors.current < 3 && stateRef.current.queue.length > 1) {
         skip.current = window.setTimeout(() => {
           skip.current = undefined;
-          if (wantPlay.current && loaded.get() === source) next(true);
+          if (!wantPlay.current || loaded.get() !== source) return;
+          // Saving music sources may have blocked admission since this
+          // error. Stop the failed attempt instead of losing its skip
+          // while still presenting it as playing.
+          if (admissionRef.current) stopFailedPlayback();
+          else next(true);
         }, 1200);
       } else {
-        wantPlay.current = false;
-        setPlaying(false);
+        stopFailedPlayback();
       }
     };
     const events: Array<[string, () => void]> = [
