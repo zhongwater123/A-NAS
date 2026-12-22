@@ -49,6 +49,7 @@ ProtectHome=true
 ProtectSystem=strict
 # File contents are read and written through the File Broker as the user.
 ReadWritePaths=/var/lib/a-nas /run/a-nas-share-files
+ReadWritePaths=/run/a-nas-photo-files
 RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
 # Ceilings far above what the Product Service uses (tens of threads and of
 # descriptors), so that a runaway, or callers on its sockets getting past

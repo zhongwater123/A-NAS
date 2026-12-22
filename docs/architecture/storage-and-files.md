@@ -94,6 +94,12 @@ Windows SMB ── SMB3 ── 个人子卷 / Shared 子卷
 - 派生工作进程要求 Host Agent 保留 `CAP_SETUID`/`CAP_SETGID`。systemd 257 在单元同时写 `User=` 与 seccomp 过滤（`RestrictAddressFamilies`）时会拿走 `CAP_SETUID`，所以 `anas-host-agent.service` 不写 `User=`/`Group=`，由 `make ops-check` 保证。Broker 启动时以 `nobody` 身份按工作进程相同的参数运行探针，记录 `file broker identity switch verified` 或失败原因；安装器在探针未通过或能力缺失时以退出码 5 结束。
 - Product Service 以 `ProtectSystem=strict` 运行，它看到的数据卷挂载始终是只读的。它在文件操作前只确认挂载的是预期的数据卷（Btrfs、卷标记与已初始化卷的 UUID 一致），预期 UUID 取自已初始化卷的记录，不在每次请求时读取主机状态，也不判断可写性；真正只读的数据卷由执行写入的工作进程以 `EROFS` 报告为卷不可用。
 
+### 剪辑引用 NAS 原片
+
+在 `videocut-center-v2`，产品服务仅在成员主动向 `POST /api/v1/photos/nas-videos` 提交选择、通过会话和 CSRF 检查后，按文件条目 ID 打开视频，验证名称、大小和修改时间。管理员代看的空间不可选。`files.db` 的 `nas_video_selections` 只记成员、条目、inode 和 ctime。删除条目或移除账号时清理记录，数据库降级只删除这张表，原文件不变。
+
+相册每次读取仍需通过产品服务复核选择和文件版本，使用成员在本进程已有的有效会话经文件代理重新打开原片。关闭页面不结束会话，退出、过期或产品服务重启后需要成员重新建立有效会话。生产环境仅相册服务 UID 可经 `/run/a-nas-photo-files/files.sock` 接收只读文件描述符。开发环境在同一进程内执行相同检查。相册侧不保存文件会话令牌，也不获得个人空间的路径权限。
+
 ## 上传与下载
 
 传输中心（[规格](../specs/transfer-center.md)）的数据流：
@@ -146,6 +152,8 @@ Windows SMB ── SMB3 ── 个人子卷 / Shared 子卷
 - Host Agent 先提供服务，再在后台对账数据卷：修复空间权限、把身份清单写到数据卷、刷新 Samba 配置（[#166](https://github.com/zhongwater123/A-NAS/issues/166)）。任何一步失败（如数据卷被 Btrfs 转为只读、身份注册表无法解析、`testparm` 或 `smbcontrol` 失败）只记录并经宿主机状态报告（`reconcileFailed`），系统健康显示[“数据卷的权限与共享设置没能更新”](../specs/system-health.md)；此后每 15 分钟重做完整对账，成功后恢复为只修权限。数据卷只读时 Web 文件可以读，写入返回卷不可用，终端与日志照常可用。原因与证据见[调查](../investigations/2026-10-21-host-agent-single-failures-stop-everything.md)。
 
 ## 关联
+
+- [剪辑选片与原片读取](../../cmd/anas-api/nas.go)、[文件版本检查](../../internal/files/nasvideo.go)、[只读描述符传递](../../internal/photoservice/nas.go)及[跨服务测试](../../cmd/anas-api/nas_test.go)。
 
 - [ADR 0007](../adr/0007-use-btrfs-sqlite-and-a-typed-privilege-boundary.md)
 - [ADR 0008](../adr/0008-use-unified-linux-identities-and-filesystem-acls.md)：本页描述的身份与授权模型

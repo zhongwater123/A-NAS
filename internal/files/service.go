@@ -168,6 +168,16 @@ func (s *Store) migrate(ctx context.Context) error {
 var databaseSchema = sqlitedb.Schema{
 	Name:     "files.db",
 	Baseline: func(ctx context.Context, db *sql.DB) error { return (&Store{db: db}).baseline(ctx) },
+	Steps: []sqlitedb.Step{{
+		Up: `CREATE TABLE nas_video_selections (
+                entry_id TEXT NOT NULL REFERENCES entries(id) ON DELETE CASCADE,
+                owner_id TEXT NOT NULL,
+                inode INTEGER NOT NULL,
+                changed_ns INTEGER NOT NULL,
+                PRIMARY KEY(entry_id, owner_id)
+            )`,
+		Down: "DROP TABLE nas_video_selections",
+	}},
 }
 
 // baseline is the structure the store made before it had steps.
