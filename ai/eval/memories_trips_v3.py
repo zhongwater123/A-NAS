@@ -31,7 +31,9 @@ commit 81fc8d4c), with these differences:
 - Two tiers: 10 to 50 km from home, a different city, is an outing; 50 km and
   more is a trip. Ente has only the second (and "the same urban centre", which
   we approximate by the destination group, a Chinese prefecture-level city).
-- Photos without a location inside an away run stay in it, as in the first R5.
+- Photos without a location inside an away run stay in it, as in the first R5, and
+  count towards its photo minimum: one located photo and 14 saved from a chat on the
+  same day make a day trip (known; left as it is until the two versions are compared).
 - Not ported: stays with relatives (nights near a regular place), shared
   photos, and the urban-centre polygons.
 
@@ -467,9 +469,9 @@ def main():
     if args.source == "camroll":
         photos = v1.camroll_photos()
     elif args.source == "photobench":
-        photos = v1.photobench_photos(os.path.join(datasets.ROOT, "photobench"))
+        photos = v1.placed(memories_signals.photobench_photos())
     else:
-        photos = v1.teamlib_photos()
+        photos = v1.placed(memories_signals.teamlib_photos())
     by_library = collections.defaultdict(list)
     for photo in photos:
         by_library[photo.library].append(photo)
