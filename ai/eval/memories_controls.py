@@ -55,7 +55,7 @@ import json
 import math
 import os
 import re
-from collections import Counter, defaultdict
+from collections import Counter
 from datetime import date, timedelta
 
 from eval import memories_pipeline as pipeline
