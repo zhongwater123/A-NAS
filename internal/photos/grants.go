@@ -339,12 +339,15 @@ func (s *Service) LookupGrantedTransfer(ctx context.Context, owner Principal, gr
 	}
 	transfer := &GrantedTransfer{ImportedAt: asset.ImportedAt}
 	oldest := now.Add(-venusUploadReceiptRetention)
+	// The receipt keeps the name the upload stored, cleaned as any upload's
+	// is; a name that cannot be cleaned matches none.
+	key, _ := matchFileKey(file)
 	var bytes int64
 	// The import marked the receipt done only after finishing the declared
 	// upload. The original may then have deduplicated to an existing asset.
 	err = s.db.QueryRowContext(ctx, `SELECT id, size_bytes FROM venus_upload_receipts WHERE user_id = ? AND project_id = ?
         AND asset_id = ? AND filename_sha256 = ? AND size_bytes = ? AND modified_ms = ? AND completed_at >= ?
-        ORDER BY completed_at DESC LIMIT 1`, owner.UserID, grant.ProjectID, assetID, receiptFilename(file.Name), file.Size, file.ModifiedMS, formatTime(oldest)).Scan(&transfer.ReceiptID, &bytes)
+        ORDER BY completed_at DESC LIMIT 1`, owner.UserID, grant.ProjectID, assetID, receiptFilename(key.Name), file.Size, file.ModifiedMS, formatTime(oldest)).Scan(&transfer.ReceiptID, &bytes)
 	if errors.Is(err, sql.ErrNoRows) {
 		// Absence proves nothing in the period before receipts were created
 		// or in an older period whose receipts are eligible for pruning.

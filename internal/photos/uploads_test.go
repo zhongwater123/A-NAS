@@ -1021,3 +1021,32 @@ func TestAPartThatArrivesAfterTheReclaimLookedKeepsItsUpload(t *testing.T) {
 		t.Fatalf("the resumed upload = %+v, %v; want its part kept", status, err)
 	}
 }
+
+// A file whose name has spaces around it is stored under its cleaned name,
+// as any upload is, and its receipt is found by the name the browser has.
+func TestAVenusReceiptIsFoundByTheNameTheBrowserHas(t *testing.T) {
+	ctx := t.Context()
+	service, _, _ := videoService(t, motionProbe())
+	private, _ := libraries(t, service, alice)
+	original := movieBytes()
+	const project = "project:spaces"
+	file := photos.FileKey{Name: "  trip.mov ", Size: int64(len(original)), ModifiedMS: modified}
+	upload := sendUpload(t, service, alice, photos.UploadRequest{
+		LibraryID: private.ID, Name: file.Name, ModifiedMS: file.ModifiedMS, VenusProjectID: project,
+	}, original, 1<<20)
+	if upload.State != photos.UploadDone || upload.Asset == nil || upload.Asset.Name != "trip.mov" {
+		t.Fatalf("uploaded: %+v", upload)
+	}
+	grant, err := service.RegisterGrant(ctx, granting(alice), project, []string{upload.AssetID})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{file.Name, "trip.mov"} {
+		key := file
+		key.Name = name
+		receipt, err := service.LookupGrantedTransfer(ctx, granting(alice), grant.ID, upload.AssetID, key)
+		if err != nil || receipt == nil || receipt.Bytes == nil || *receipt.Bytes != int64(len(original)) {
+			t.Fatalf("receipt for %q: %+v, %v", name, receipt, err)
+		}
+	}
+}
