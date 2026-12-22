@@ -14,15 +14,15 @@ candidates share). Run with the separate environment D:\\A-NAS-datasets\\envs\\a
 
     <env>\\Scripts\\python.exe -m eval.memories_iqa --albums-file <txt> --out <csv>
 
-Output CSV: key plus one column per metric; it resumes like memories_aesthetic.
+Output CSV: key plus one column per metric. One model after another, and it resumes,
+like memories_aesthetic.
 """
 
 import argparse
-import csv
 import os
 import sys
 
-from eval import datasets, memories_data
+from eval import datasets, memories_aesthetic, memories_data
 
 MIN_SIDE = 224
 METRICS = ("nima-vgg16-ava", "musiq-ava", "clipiqa+_vitL14_512", "liqe_mix")
@@ -30,6 +30,28 @@ METRICS = ("nima-vgg16-ava", "musiq-ava", "clipiqa+_vitL14_512", "liqe_mix")
 
 def column(metric):
     return metric.replace("-", "_").replace("+", "plus").lower()
+
+
+def score(model, paths):
+    """One value a path; None where the photo cannot be read or this model refuses it."""
+    import torch
+    from PIL import Image
+    from torchvision.transforms.functional import to_tensor
+
+    values = []
+    for path in paths:
+        try:
+            with Image.open(path) as image:
+                rgb = image.convert("RGB")
+            if min(rgb.size) < MIN_SIDE:  # LIQE refuses images under 224 px; a few CUFED photos are
+                scale = MIN_SIDE / min(rgb.size)
+                rgb = rgb.resize((round(rgb.width * scale), round(rgb.height * scale)), Image.BICUBIC)
+            with torch.no_grad():
+                values.append(float(model(to_tensor(rgb).unsqueeze(0)).item()))
+        except (OSError, ValueError, RuntimeError, AssertionError) as error:
+            print(f"{path}: {error}", file=sys.stderr)
+            values.append(None)
+    return values
 
 
 def main():
@@ -42,8 +64,6 @@ def main():
     import pyiqa
     import timm
     import torch
-    from PIL import Image
-    from torchvision.transforms.functional import to_tensor
 
     # NIMA builds its backbone with timm pretrained=True, which would fetch ImageNet
     # weights (553 MB for VGG16) only to overwrite every one of them with NIMA's own
@@ -54,36 +74,9 @@ def main():
     with open(args.albums_file, encoding="utf-8") as file:
         albums = {line.strip() for line in file if line.strip()}
     todo = [(k, p) for k, p in memories_data.cufed_jobs(datasets.ROOT) if k.split(":")[1].split("/")[0] in albums]
-    metrics = args.metrics.split(",")
-    done = set()
-    if os.path.exists(args.out):
-        with open(args.out, encoding="utf-8") as file:
-            done = {row["key"] for row in csv.DictReader(file)}
-    models = {m: pyiqa.create_metric(m, device="cpu") for m in metrics}
-    new = not os.path.exists(args.out)
-    with open(args.out, "a", encoding="utf-8", newline="") as file:
-        writer = csv.writer(file)
-        if new:
-            writer.writerow(["key", *[column(m) for m in metrics]])
-        for n, (key, path) in enumerate(todo, 1):
-            if key in done:
-                continue
-            try:
-                with Image.open(path) as image:
-                    rgb = image.convert("RGB")
-                if min(rgb.size) < MIN_SIDE:  # LIQE refuses images under 224 px; a few CUFED photos are
-                    scale = MIN_SIDE / min(rgb.size)
-                    rgb = rgb.resize((round(rgb.width * scale), round(rgb.height * scale)), Image.BICUBIC)
-                x = to_tensor(rgb).unsqueeze(0)
-                with torch.no_grad():
-                    values = [f"{float(models[m](x).item()):.5f}" for m in metrics]
-            except (OSError, ValueError, RuntimeError, AssertionError) as error:
-                print(f"{key}: {error}", file=sys.stderr)
-                values = [""] * len(metrics)
-            writer.writerow([key, *values])
-            file.flush()
-            if n % 100 == 0:
-                print(f"{n}/{len(todo)}", flush=True)
+    memories_aesthetic.run_models(
+        [(column(m), lambda m=m: pyiqa.create_metric(m, device="cpu"), score, 1) for m in args.metrics.split(",")],
+        todo, args.out)
 
 
 if __name__ == "__main__":

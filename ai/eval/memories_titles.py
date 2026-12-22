@@ -2053,9 +2053,18 @@ def blind_order(sheet):
         return {row["story"]: row["order"] for row in csv.DictReader(file)}
 
 
+# The two versions a blind sheet compares: blind_sheet's, and memories_generate.pair_sheet's.
+BLIND_PAIRS = (("model", "template"), ("captioned", "structured"))
+
+
 def blind_score(sheet, judged):
-    """The model's win rate over judged stories (prefer: A, B or 同样), ties left out, with its Wilson lower bound."""
+    """How often the judges prefer the first version of the sheet's pair (BLIND_PAIRS) over the
+    other (prefer: A, B or 同样), ties left out, with its Wilson lower bound."""
     order = blind_order(sheet)
+    orders = set(order.values())
+    pair = next((p for p in BLIND_PAIRS if orders <= {f"{name}-first" for name in p}), None)
+    if pair is None:
+        raise ValueError(f"{sheet}: cannot tell which version is A from {sorted(orders)}")
     wins = total = ties = 0
     with open(judged, encoding="utf-8", newline="") as file:
         for row in csv.DictReader(file):
@@ -2064,8 +2073,8 @@ def blind_score(sheet, judged):
                 ties += prefer not in ("A", "B")
                 continue
             total += 1
-            wins += (prefer == "A") == (order[row["story"]] == "model-first")
-    return {"judged": total, "ties": ties, "model_wins": wins, "share": wins / total if total else None,
+            wins += (prefer == "A") == (order[row["story"]] == f"{pair[0]}-first")
+    return {"version": pair[0], "against": pair[1], "judged": total, "ties": ties, "wins": wins, "share": wins / total if total else None,
             "lower": wilson_lower(wins, total) if total else None}
 
 

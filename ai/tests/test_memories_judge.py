@@ -61,6 +61,20 @@ class JudgeTest(unittest.TestCase):
         self.assertEqual(judge.page_photos([legacy], captions, {"u|k": ["camroll:u/9"]}),
                          {"camroll:u/1", "camroll:u/2", "camroll:u/9"})
 
+    def test_a_page_of_some_stories_does_not_need_the_others(self):
+        captions = {"camroll:u/1": {"caption": "孩子放风筝"}, "camroll:u/2": {"caption": "草地野餐"}}
+        lost = row("lost")  # from before key_photos was stored, and its captions are in no cache
+        lost["captioned"]["card"] = "类型：event\n- p1；5 月 3 日上午；没有缓存的描述"
+        results, picks = [row("k"), lost], {"u|k": ["camroll:u/3"], "u|lost": ["camroll:u/4"]}
+        with tempfile.TemporaryDirectory() as out, \
+                mock.patch.object(judge, "thumbnails", side_effect=lambda keys, _size: dict.fromkeys(keys, "data:,")) as thumbnails:
+            _path, count = judge.write_page(results, captions, out, only={"u|k"}, picks=picks)
+            with self.assertRaises(ValueError):
+                judge.write_page(results, captions, out, picks=picks)
+        self.assertEqual(count, 1)
+        self.assertEqual([call.args[0] for call in thumbnails.call_args_list], [{"camroll:u/1", "camroll:u/2"}, {"camroll:u/3"}])
+        self.assertEqual(judge.page_photos(results, captions, picks, {"u|k"}), {"camroll:u/1", "camroll:u/2", "camroll:u/3"})
+
     def test_score_maps_labels_back_to_versions(self):
         results = [row("k1"), row("k2", captioned_source="template")]
         judged = []

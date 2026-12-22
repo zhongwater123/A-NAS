@@ -26,9 +26,9 @@ model is in memory at a time; memories_cufed reads them all.
 """
 
 import argparse
-import csv
 import os
-import time
+
+from eval import memories_aesthetic
 
 HEADS = {"para": "para_charm.pth", "aadb": "aadb_charm.pth", "tad66k": "tad66k_charm.pth", "spaq": "spaq_charm.pth"}
 # Every name the four published checkpoints (para, aadb, tad66k, spaq) give torch's
@@ -81,24 +81,9 @@ def score(model, name, tokens, pos_embed, mask):
 
 def run_head(name, weights, todo, out, tokenizer):
     """Scores the photos of todo not yet in out with one head. The model is freed on return."""
-    done = set()
-    new = not os.path.exists(out)
-    if not new:
-        with open(out, encoding="utf-8", newline="") as file:
-            done = {row["key"] for row in csv.DictReader(file)}
-    left = [(key, path) for key, path in todo if key not in done]
-    if left:
-        model, started = load(weights, name), time.monotonic()
-        with open(out, "a", encoding="utf-8", newline="") as file:
-            writer = csv.writer(file)
-            if new:
-                writer.writerow(["key", f"charm_{name}"])
-            for count, (key, path) in enumerate(left, 1):
-                writer.writerow([key, f"{score(model, name, *tokenizer.preprocess(path)):.4f}"])
-                file.flush()
-                if count % 50 == 0:
-                    print(f"{name}: {len(done) + count}/{len(todo)}, {(time.monotonic() - started) / count:.1f} s each", flush=True)
-    print(f"{name}: {len(todo)} photos scored in {out}", flush=True)
+    memories_aesthetic.run_model(
+        f"charm_{name}", lambda: load(weights, name),
+        lambda model, paths: [score(model, name, *tokenizer.preprocess(path)) for path in paths], todo, out, digits=4)
 
 
 def main():

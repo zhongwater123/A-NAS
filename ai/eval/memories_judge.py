@@ -297,11 +297,16 @@ def on_card(caption):
     return {caption, memories_titles.masked_caption(caption)}
 
 
-def page_photos(results, captions, picks=None):
+def on_page(row, only):
+    return only is None or f"{row['user']}|{row['key']}" in only
+
+
+def page_photos(results, captions, picks=None, only=None):
     """Every photo key write_page would show: each story's key photos, recovered the way
     write_page does it, and the picks strips."""
-    shown = {key for row in results for key in recover_key_photos(row, captions)}
-    return shown | {key for keys in (picks or {}).values() for key in keys}
+    rows = [row for row in results if on_page(row, only)]
+    shown = {key for row in rows for key in recover_key_photos(row, captions)}
+    return shown | {key for row in rows for key in (picks or {}).get(f"{row['user']}|{row['key']}", ())}
 
 
 FULL_RULE = ("每个故事先看照片和照片下的描述：描述和画面一致选“全对”，有一处不对选“有错”。"
@@ -349,18 +354,17 @@ def write_page(results, captions, out, only=None, storage_key="s5-judging", name
         rows = spread(results, seed)
     else:
         rows = sorted(results, key=lambda r: memories_titles.variant(f"{r['user']}|{r['key']}", 1 << 30))
+    rows = [(number, row) for number, row in enumerate(rows) if on_page(row, only)]
     photo_keys = {}
-    for row in rows:
+    for _number, row in rows:
         story_key = f"{row['user']}|{row['key']}"
         keys = recover_key_photos(row, captions)
         photo_keys.update({f"{story_key}|p{i}": key for i, key in enumerate(keys, start=1)})
     images = thumbnails(set(photo_keys.values()), 420)
-    small = thumbnails({k for keys in (picks or {}).values() for k in keys}, 240) if picks else {}
+    small = thumbnails({k for _number, row in rows for k in (picks or {}).get(f"{row['user']}|{row['key']}", ())}, 240) if picks else {}
     parts, stories = [], []
-    for number, row in enumerate(rows):
+    for number, row in rows:
         story_key = f"{row['user']}|{row['key']}"
-        if only is not None and story_key not in only:
-            continue
         captions = key_photos(row)
         versions = [v for v in (model_order(story_key) if truth_only else order(story_key)) if v == "template" or row.get(v)]
         labels = LABELS[:len(versions)]
@@ -489,7 +493,7 @@ def main():
             import csv
             with open(args.blocked, encoding="utf-8", newline="") as file:
                 blocked = {row["key"] for row in csv.DictReader(file)}
-            shown = page_photos(results, captions, picks)  # older rows' keys recovered as the page will
+            shown = page_photos(results, captions, picks, only)  # older rows' keys recovered as the page will
             if shown & blocked:
                 raise SystemExit(f"{len(shown & blocked)} photos on S7's list would be shown: {sorted(shown & blocked)[:5]}")
             print(f"S7 check: none of the {len(shown)} photos on the page is on the list of {len(blocked)}")
