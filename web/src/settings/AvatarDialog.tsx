@@ -19,13 +19,13 @@ import { useImagePickerDialog } from "./useImagePickerDialog";
 const croppedEdge = 512;
 
 export function AvatarDialog({ onClose, onSaved }: { onClose: () => void; onSaved: (user: User) => void }) {
-  const { picked, opening, error, setError, open, reset } = useImageDraft();
   const [saving, setSaving] = useState(false);
 
   const close = useCallback(() => {
     if (!saving) onClose();
   }, [saving, onClose]);
-  const { dialog, onKeyDown } = useImagePickerDialog(close);
+  const { dialog, onKeyDown, beforePreview, beforeReselect } = useImagePickerDialog(close);
+  const { picked, opening, error, setError, open, reset } = useImageDraft(beforePreview);
 
   const save = async (pixels: Area) => {
     if (!picked) return;
@@ -59,7 +59,15 @@ export function AvatarDialog({ onClose, onSaved }: { onClose: () => void; onSave
       >
         <header className={styles.avdHead}>
           {picked ? (
-            <button className={styles.setIconBtn} aria-label="重新选择图片" onClick={() => reset()} disabled={saving}>
+            <button
+              className={styles.setIconBtn}
+              aria-label="重新选择图片"
+              onClick={() => {
+                beforeReselect();
+                reset();
+              }}
+              disabled={saving}
+            >
               <ArrowLeft />
             </button>
           ) : (

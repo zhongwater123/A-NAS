@@ -4,6 +4,7 @@ import { expect, it, vi } from "vitest";
 
 import App from "./App";
 import { track } from "./music/testTracks";
+import { entry, filesHandlers, ownSpace } from "./test/handlers/files";
 import { musicHandlers } from "./test/handlers/music";
 import { personalizationHandlers, settingsHandlers } from "./test/handlers/settings";
 import { serveDesktop, session } from "./test/handlers/shell";
@@ -25,9 +26,9 @@ const draft = (kind: Kind, picker: HTMLElement) =>
     ? within(picker).queryByTestId("cropper")?.getAttribute("data-image")
     : within(picker).queryByRole("img", { name: "新壁纸在桌面上的预览" })?.style.backgroundImage;
 
-async function setup(kind: Kind) {
+async function setup(kind: Kind, hold = true) {
   localStorage.clear();
-  const pictures = stubPictures({ hold: true });
+  const pictures = stubPictures({ hold });
   const account = accountHandlers(session.user);
   const wallpaper = personalizationHandlers();
   serveDesktop();
@@ -35,6 +36,7 @@ async function setup(kind: Kind) {
     ...settingsHandlers().handlers,
     ...account.handlers,
     ...wallpaper.handlers,
+    ...filesHandlers({ spaces: [ownSpace], entries: [entry("sample.jpg", { spaceId: ownSpace.id })] }),
     ...musicHandlers({ tracks: [track("file:song", { title: "合成音乐" })] }),
   );
   vi.spyOn(HTMLMediaElement.prototype, "load").mockImplementation(() => undefined);
@@ -124,6 +126,7 @@ it.each([
     expect(fx.pictures.revoke).not.toHaveBeenCalled();
     // Completing the originally selected decode must still own the draft.
     await fx.pictures.complete("older.png");
+    expect(target).toHaveFocus();
     await fx.restore(hidden);
     expect(draft(kind, fx.picker)).toContain("blob:older.png");
     if (!accepted) {
@@ -180,6 +183,70 @@ it.each(["avatar", "wallpaper"] as const)(
       if (!fx.picker.isConnected) return;
       fireEvent.keyDown(tab, { key: "Escape" });
       expect(fx.picker.isConnected).toBe(false);
+      expect(fx.opener).toHaveFocus();
+      fx.noWrites();
+    } finally {
+      fx.cleanup();
+    }
+  },
+);
+
+it.each([
+  ["avatar", false],
+  ["wallpaper", false],
+  ["avatar", true],
+  ["wallpaper", true],
+] as const)("owned %s keyboard Escape works after selection stage change (reselect=%s)", async (kind, reselect) => {
+  const fx = await setup(kind);
+  try {
+    const choose = within(fx.picker).getByRole("button", { name: "选择图片…" });
+    choose.focus();
+    expect(choose).toHaveFocus();
+    fireEvent.paste(choose, { clipboardData: { files: [fx.pictures.file("stage.png")] } });
+    // The user may move focus within the same source while decoding. The
+    // accepted result replaces that control as well as the original picker.
+    const tab = within(fx.picker).getByRole("tab", { name: "本机图片" });
+    await fx.user.click(tab);
+    expect(tab).toHaveFocus();
+    await fx.pictures.complete("stage.png");
+    expect(draft(kind, fx.picker)).toContain("blob:stage.png");
+    if (reselect) {
+      await fx.user.click(within(fx.picker).getByRole("button", { name: "重新选择图片" }));
+      expect(within(fx.picker).getByRole("tab", { name: "本机图片" })).toBeVisible();
+    }
+    expect(fx.picker.contains(document.activeElement)).toBe(true);
+    await fx.user.keyboard("{Escape}");
+    expect(fx.picker.isConnected).toBe(false);
+    expect(fx.opener).toHaveFocus();
+    fx.noWrites();
+  } finally {
+    fx.cleanup();
+  }
+});
+
+it.each(["avatar", "wallpaper"] as const)(
+  "owned %s NAS preview and reselect keep ordinary keyboard Escape",
+  async (kind) => {
+    const fx = await setup(kind, false);
+    try {
+      const chooseNAS = async (picker: HTMLElement) => {
+        await fx.user.click(within(picker).getByRole("tab", { name: "NAS 文件" }));
+        await fx.user.click(await within(picker).findByRole("button", { name: "选择 sample.jpg" }));
+        return within(picker).findByRole("button", { name: "重新选择图片" });
+      };
+      await chooseNAS(fx.picker);
+      expect(fx.picker.contains(document.activeElement)).toBe(true);
+      await fx.user.keyboard("{Escape}");
+      expect(fx.picker).not.toBeInTheDocument();
+      expect(fx.opener).toHaveFocus();
+
+      await fx.user.click(fx.opener);
+      const second = within(fx.settings).getByRole("dialog", { name: title(kind) });
+      await fx.user.click(await chooseNAS(second));
+      expect(within(second).getByRole("tab", { name: "NAS 文件" })).toBeVisible();
+      expect(second.contains(document.activeElement)).toBe(true);
+      await fx.user.keyboard("{Escape}");
+      expect(second).not.toBeInTheDocument();
       expect(fx.opener).toHaveFocus();
       fx.noWrites();
     } finally {
