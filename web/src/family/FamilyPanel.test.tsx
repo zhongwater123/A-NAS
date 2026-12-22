@@ -285,6 +285,67 @@ describe("FamilyPanel", () => {
     expect(screen.getByRole("tab", { name: "时间线" }).getAttribute("aria-selected")).toBe("true");
   });
 
+  it("keeps a record being written when a desktop notice opens another board of the same channel", async () => {
+    server.use(
+      ...familyHandlers({ overview: familyOverview({ babies: [familyBaby()] }) }),
+      http.get("/api/v1/family/babies/{babyId}/wall", ({ response }) => response(200).json({ items: [] })),
+    );
+    const recordReads = vi.spyOn(familyAPI, "listRecords");
+    const handled = vi.fn();
+    const props = { userId: "user:mom", onShowPhoto: vi.fn(), onIntentHandled: handled };
+    const panel = render(<FamilyPanel {...props} />);
+    const side = await screen.findByRole("complementary");
+    await userEvent.click(within(side).getByRole("button", { name: "日志" }));
+    const composer = await screen.findByRole("dialog", { name: "记录日志" });
+    await userEvent.type(composer.querySelector("textarea")!, "第一次自己吃饭");
+
+    const join = { board: "family" } as const;
+    panel.rerender(<FamilyPanel {...props} intent={join} />);
+    await waitFor(() => expect(handled).toHaveBeenCalledExactlyOnceWith(join));
+    expect(screen.getByRole("dialog", { name: "记录日志" })).toBe(composer);
+    expect(composer.querySelector("textarea")).toHaveValue("第一次自己吃饭");
+    expect(screen.getByRole("tab", { name: "家人", hidden: true }).getAttribute("aria-selected")).toBe("true");
+
+    // 相册 asks for the channel its photos joined: the timeline, read again.
+    const reads = recordReads.mock.calls.length;
+    const joined = { babyId: familyBaby().id };
+    panel.rerender(<FamilyPanel {...props} intent={joined} />);
+    await waitFor(() => expect(handled).toHaveBeenLastCalledWith(joined));
+    expect(screen.getByRole("tab", { name: "时间线", hidden: true }).getAttribute("aria-selected")).toBe("true");
+    expect(recordReads.mock.calls.length).toBe(reads + 1);
+    // The same board asked for once more is read once more.
+    panel.rerender(<FamilyPanel {...props} intent={{ ...joined }} />);
+    await waitFor(() => expect(recordReads.mock.calls.length).toBe(reads + 2));
+    expect(composer.querySelector("textarea")).toHaveValue("第一次自己吃饭");
+  });
+
+  it("opens another baby's channel only once the record being written is done with", async () => {
+    const second = familyBaby({ id: "baby_2", name: "二宝", nickname: "" });
+    server.use(...familyHandlers({ overview: familyOverview({ babies: [familyBaby({ nickname: "" }), second] }) }));
+    const handled = vi.fn();
+    const props = { userId: "user:mom", onShowPhoto: vi.fn(), onIntentHandled: handled };
+    const panel = render(<FamilyPanel {...props} />);
+    const side = await screen.findByRole("complementary");
+    await userEvent.click(within(side).getByRole("button", { name: "日志" }));
+    const composer = await screen.findByRole("dialog", { name: "记录日志" });
+    await userEvent.type(composer.querySelector("textarea")!, "写到一半");
+
+    const familyReads = vi.spyOn(familyAPI, "getFamily");
+    const vaccines = { babyId: second.id, board: "vaccines" } as const;
+    panel.rerender(<FamilyPanel {...props} intent={vaccines} />);
+    await act(() => new Promise((settle) => setTimeout(settle, 50)));
+    expect(composer).toBeInTheDocument();
+    expect(composer.querySelector("textarea")).toHaveValue("写到一半");
+    expect(familyReads).not.toHaveBeenCalled();
+    expect(handled).not.toHaveBeenCalled();
+
+    await userEvent.keyboard("{Escape}");
+    await userEvent.click(await screen.findByRole("button", { name: "放弃" }));
+    expect(await screen.findByRole("complementary", { name: "二宝的资料" })).toBeVisible();
+    expect(screen.getByRole("tab", { name: "疫苗" }).getAttribute("aria-selected")).toBe("true");
+    await waitFor(() => expect(handled).toHaveBeenCalledExactlyOnceWith(vaccines));
+  });
+
   it("falls back to a remaining channel when the one asked for was just deleted", async () => {
     const gone = familyBaby({ nickname: "" });
     const kept = familyBaby({ id: "baby_2", name: "二宝", nickname: "" });

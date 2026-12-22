@@ -28,6 +28,12 @@ import { Vaccines } from "./Vaccines";
 
 export type Board = "timeline" | "album" | "growth" | "vaccines" | "milestones" | "family";
 
+// ChannelRequest is what another window or a notice asks a channel to show;
+// each request is a new object, so asking for the same board twice shows it twice.
+export interface ChannelRequest {
+  board?: Board;
+}
+
 const boards: Array<{ id: Board; label: string }> = [
   { id: "timeline", label: "时间线" },
   { id: "album", label: "相册" },
@@ -64,14 +70,37 @@ const backlogDays = 60;
 // Channel is a baby's channel: the boards in the middle, and beside them
 // who the baby is, how old, what to record and what is due. Photos, videos
 // or a recording dropped anywhere on it, or pasted, start a record. It opens
-// on the timeline unless asked for another board.
-export function Channel({ baby, board: first = "timeline" }: { baby: FamilyBaby; board?: Board }) {
+// on the timeline unless asked for another board. A request made while it is
+// open changes the board and reads the records again, as photos may have
+// joined them, and leaves a record being written where it is.
+export function Channel({
+  baby,
+  request,
+  onWriting,
+}: {
+  baby: FamilyBaby;
+  request?: ChannelRequest;
+  /** Says whether a record is being written or the profile edited, which leaving the channel would lose. */
+  onWriting: (writing: boolean) => void;
+}) {
   const family = useFamily();
-  const [board, setBoard] = useState<Board>(first);
+  const [board, setBoard] = useState<Board>(request?.board ?? "timeline");
   const [draft, setDraft] = useState<Draft>();
   const [editing, setEditing] = useState(false);
   // Every change to the channel bumps the version, so each board reads again.
   const [version, setVersion] = useState(0);
+  const [answered, setAnswered] = useState(request);
+  if (request && request !== answered) {
+    setAnswered(request);
+    setBoard(request.board ?? "timeline");
+    setVersion((value) => value + 1);
+  }
+  const writing = Boolean(draft) || editing;
+  useEffect(() => {
+    if (!writing) return;
+    onWriting(true);
+    return () => onWriting(false);
+  }, [writing, onWriting]);
   // Growth and the schedule feed the side panel and two boards; null is a
   // failed read.
   const [growth, setGrowth] = useState<FamilyGrowth | null>();

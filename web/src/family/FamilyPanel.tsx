@@ -18,7 +18,7 @@ import {
   revokeRecoveryCode,
 } from "./api";
 import { BabyAvatar, BabyDialog } from "./BabyDialog";
-import { type Board, Channel } from "./Channel";
+import { type Board, Channel, type ChannelRequest } from "./Channel";
 import { FamilyContext } from "./context";
 import styles from "./family.module.css";
 import { useFamilyWindow } from "./queries";
@@ -59,10 +59,10 @@ export function FamilyPanel({ userId, onShowPhoto, intent, onIntentHandled }: Pr
   const [adding, setAdding] = useState(false);
   const [codeDialog, setCodeDialog] = useState(false);
   const [restoring, setRestoring] = useState(false);
-  // Each request to show a channel reads it again, as photos may have joined it.
-  const [opened, setOpened] = useState(0);
-  // The board the last request asked for, on the channel it opened.
-  const [asked, setAsked] = useState<{ babyId: string; board: Board }>();
+  // The last request to show a channel, with the board it asked for.
+  const [asked, setAsked] = useState<{ babyId: string } & ChannelRequest>();
+  // A record being written, or the baby's profile being edited, in the channel shown.
+  const [writing, setWriting] = useState(false);
   const root = useRef<HTMLDivElement>(null);
   const { prompt, confirm, dialog } = useDialogs();
   const { toast, element: toasts } = useToasts();
@@ -91,11 +91,14 @@ export function FamilyPanel({ userId, onShowPhoto, intent, onIntentHandled }: Pr
   // again, as it may be new. That joins a read already on its way, such as
   // the one opening the window; if it left too early to name the channel, the
   // family is read once more. An intent replaced before then is left to its
-  // successor, and one the window could not open for waits for 重试.
+  // successor, and one the window could not open for waits for 重试. One for
+  // another baby also waits while something is being written here, as leaving
+  // this channel would throw it away.
   const intentHandled = useEffectEvent((handled: FamilyIntent) => onIntentHandled?.(handled));
   const shownBaby = useEffectEvent(() => selected);
+  const held = writing && intent?.babyId !== undefined && intent.babyId !== selected;
   useEffect(() => {
-    if (!intent || failed) return;
+    if (!intent || failed || held) return;
     let current = true;
     const named = (babies: FamilyBaby[]) => !intent.babyId || babies.some((baby) => baby.id === intent.babyId);
     const read = async () => {
@@ -110,15 +113,14 @@ export function FamilyPanel({ userId, onShowPhoto, intent, onIntentHandled }: Pr
       if (named(babies)) {
         const babyId = intent.babyId ?? shownBaby() ?? babies[0]?.id;
         setSelected(babyId);
-        setAsked(babyId && intent.board ? { babyId, board: intent.board } : undefined);
-        setOpened((value) => value + 1);
+        setAsked(babyId ? { babyId, board: intent.board } : undefined);
       }
       intentHandled(intent);
     })();
     return () => {
       current = false;
     };
-  }, [intent, failed, refetch]);
+  }, [intent, failed, held, refetch]);
 
   if (failed) {
     return (
@@ -238,9 +240,10 @@ export function FamilyPanel({ userId, onShowPhoto, intent, onIntentHandled }: Pr
           </nav>
           {baby ? (
             <Channel
-              key={`${baby.id}:${opened}`}
+              key={baby.id}
               baby={baby}
-              board={asked?.babyId === baby.id ? asked.board : undefined}
+              request={asked?.babyId === baby.id ? asked : undefined}
+              onWriting={setWriting}
             />
           ) : (
             <NoBabies guardian={overview.me.guardian} onAdd={() => setAdding(true)} />
