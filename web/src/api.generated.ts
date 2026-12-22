@@ -6676,6 +6676,9 @@ export interface components {
             restoring?: boolean;
             spread?: components["schemas"]["VolumeSpread"];
         };
+        VolumeList: {
+            items: components["schemas"]["Volume"][];
+        };
         /** @description Present while data or metadata are outside the layout's Btrfs profiles, after disks were added. */
         VolumeConversion: {
             /**
@@ -7444,7 +7447,7 @@ export interface components {
             url?: string;
             thumbnail?: string;
         };
-        /** @description Part of a page, sent as the tab's engines answer; each field holds only what is new since the update before. */
+        /** @description Part of a page, sent as the tab's engines answer; each field holds only what is new since the update before, except the counts pending and answered. */
         WebSearchUpdate: {
             /** @description To show after the results of the updates before: the engines that answered since take turns in the tab's order, each with its own results in its own order. */
             results: components["schemas"]["WebSearchResult"][];
@@ -7461,6 +7464,8 @@ export interface components {
             busy: string[];
             /** @description The engines still searching or waiting for their turn; 0 in the last update. */
             pending: number;
+            /** @description The engines that have answered this search so far, whether or not they found anything. 0 in the last update, with engines under unresponsive, paused or busy, means that nothing is known about the page. */
+            answered: number;
         };
         WebSearchFound: {
             /** Format: uri */
@@ -10538,6 +10543,7 @@ export type Wallpaper = components['schemas']['Wallpaper'];
 export type WallpaperStyleChange = components['schemas']['WallpaperStyleChange'];
 export type VolumeLayout = components['schemas']['VolumeLayout'];
 export type Volume = components['schemas']['Volume'];
+export type VolumeList = components['schemas']['VolumeList'];
 export type VolumeConversion = components['schemas']['VolumeConversion'];
 export type VolumeSpread = components['schemas']['VolumeSpread'];
 export type StorageAction = components['schemas']['StorageAction'];
@@ -11982,9 +11988,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": {
-                        items: components["schemas"]["Volume"][];
-                    };
+                    "application/json": components["schemas"]["VolumeList"];
                 };
             };
         };

@@ -691,6 +691,16 @@
 .fc-timeline-end .fc-link {
   margin-left: auto;
 }
+.fc-timeline-read {
+  display: flex;
+  align-items: baseline;
+  flex-wrap: wrap;
+  gap: 8px 12px;
+  padding: 12px 0;
+}
+.fc-timeline-read p {
+  margin: 0;
+}
 
 /* A record's photos as one picture. */
 .fc-mosaic {
@@ -1238,7 +1248,14 @@
 .fc-album-end {
   display: grid;
   place-items: center;
-  height: 48px;
+  min-height: 48px;
+}
+.fc-album-retry {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px 12px;
+  margin: 12px 0;
 }
 
 /* 成长. */
