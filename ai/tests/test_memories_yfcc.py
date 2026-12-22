@@ -168,7 +168,7 @@ class HttpRangeTest(unittest.TestCase):
         """(what read(100, 10) returns, the byte counts asked of each response)."""
         asked, left = [], list(answers)
 
-        def urlopen(_request, timeout):  # noqa: ARG001  urlopen's signature
+        def urlopen(_request, timeout):
             status, body = left.pop(0)
             response = mock.MagicMock(status=status)
             response.__enter__.return_value = response
