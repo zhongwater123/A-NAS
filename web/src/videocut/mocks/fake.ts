@@ -719,7 +719,9 @@ export class VenusFake {
     const stored = this.writable(id);
     this.inState(stored, "importing", "pending");
     const { project } = stored;
-    const cancelled = project.files.filter((file) => requested.has(file.id) && (!file.read || file.readFailed));
+    const cancelled = project.files.filter(
+      (file) => requested.has(file.id) && !file.starred && (!file.read || file.readFailed),
+    );
     if (!cancelled.length) return project;
     if (cancelled.length === project.files.length) {
       this.stored.delete(id);
@@ -753,13 +755,15 @@ export class VenusFake {
     const target = stored.project.files.find((file) => file.id === fileId);
     if (!target) throw new FakeError(404, "not_found");
     if (ignoreAllFailed && !target.readFailed) throw new FakeError(409, "project_state");
-    const files = stored.project.files.filter((file) => (ignoreAllFailed ? !file.readFailed : file.id !== fileId));
+    const files = stored.project.files.filter((file) =>
+      ignoreAllFailed ? !file.readFailed || file.starred : file.id !== fileId,
+    );
     if (files.length === 0 && !target.readFailed) {
       this.stored.delete(id);
       return undefined;
     }
     for (const file of stored.project.files)
-      if (ignoreAllFailed ? file.readFailed : file.id === fileId) stored.thumbnails?.delete(file.id);
+      if (ignoreAllFailed ? file.readFailed && !file.starred : file.id === fileId) stored.thumbnails?.delete(file.id);
     stored.project.files = files;
     stored.project.fileCount = files.length;
     stored.project.filesRead = files.filter((file) => file.read).length;

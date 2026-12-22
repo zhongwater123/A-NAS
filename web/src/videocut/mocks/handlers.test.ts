@@ -790,7 +790,7 @@ describe("VenusFake for the start and prepare pages", () => {
     expect(project.files[1]).toMatchObject({ selected: false, starred: false });
   });
 
-  it("counts a file whose reading failed as read, and takes its 勾选 and 星标", () => {
+  it("counts a failed read as settled but protects the star from bulk removal", () => {
     const fake = stepped();
     const { project } = fake.create("k", [file("a.mp4"), file("b.mp4", false)]);
     const [, b] = project.files;
@@ -798,7 +798,8 @@ describe("VenusFake for the start and prepare pages", () => {
     expect(project.state).toBe("importing");
     fake.addFiles(project.id, [failed("b.mp4")]);
     expect(project.state).toBe("pending");
-    expect(project.files[1]).toMatchObject({ read: true, readFailed: true, selected: false, starred: false });
+    fake.removeFile(project.id, b.id, true);
+    expect(project.files[1]).toMatchObject({ read: true, readFailed: true, selected: false, starred: true });
     // It cannot be chosen while so, and a refused change changes nothing.
     for (const change of [{ selected: true }, { starred: true }]) {
       expect(refused(() => fake.select(project.id, [{ fileId: b.id, ...change }]))).toMatchObject({
