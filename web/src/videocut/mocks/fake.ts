@@ -778,12 +778,8 @@ export class VenusFake {
       // A file the browser could not read is never chosen.
       if ((file.readFailed || file.missingOnResume) && (change.selected || change.starred))
         throw new FakeError(400, "validation_failed");
-      if (change.starred && change.selected === false) throw new FakeError(400, "validation_failed");
       if (change.selected !== undefined) file.selected = change.selected;
       if (change.starred !== undefined) file.starred = change.starred;
-      // A star is within 勾选: starring selects, leaving out unstars.
-      if (change.starred) file.selected = true;
-      if (change.selected === false) file.starred = false;
     }
     if (next.filter((file) => file.starred).length > MAX_STARS) throw new FakeError(422, "too_many_stars");
     stored.project.files = next;
@@ -947,6 +943,8 @@ export class VenusFake {
     if (!isRead(stored.project.files)) throw new FakeError(409, "files_unread");
     const chosen = stored.project.files.filter((file) => file.selected).length;
     if (chosen === 0) throw new FakeError(422, "nothing_selected");
+    if (stored.project.files.some((file) => file.starred && !file.selected))
+      throw new FakeError(400, "validation_failed");
     if (stored.project.settings.song?.status === "unusable") throw new FakeError(422, "song_unusable");
     if (this.hasUploadsLeft(stored.project) && this.uploadBlocked(id)) throw new FakeError(409, "upload_busy");
     stored.recovering = false;
@@ -1014,6 +1012,7 @@ export class VenusFake {
       const reported = accounted.delete(file.id);
       if (file.upload === "done") continue;
       if (!reported) throw new FakeError(409, "project_state");
+      if (missing.has(file.id) && file.starred) throw new FakeError(400, "validation_failed");
       if (missing.has(file.id)) Object.assign(file, { selected: false, starred: false, missingOnResume: true });
     }
     if (accounted.size) throw new FakeError(409, "project_state");
@@ -1046,7 +1045,7 @@ export class VenusFake {
   prepareFailed(id: string): VideoCutProject {
     const stored = this.writable(id);
     if (stored.project.state === "pending" && stored.recovering) return stored.project;
-    this.inState(stored, "failed");
+    this.inState(stored, "failed", "upload_interrupted");
     stored.recovering = true;
     stored.project.state = "pending";
     stored.project.failure = undefined;

@@ -194,7 +194,7 @@ export function useSelection(workId: string) {
   return {
     select: (fileId: string, selected: boolean) => mutation.mutateAsync([{ fileId, selected }]),
     star: (fileId: string, starred: boolean) => mutation.mutateAsync([{ fileId, starred }]),
-    // Several at once, all or none: a whole day, or a star that selects too.
+    // Several at once, all or none: a whole day, or an explicit uncheck and unstar.
     // A refusal, as a sixth star, is said here, never thrown at the page; it
     // answers the project as saved, or nothing where the server did not take
     // the change.

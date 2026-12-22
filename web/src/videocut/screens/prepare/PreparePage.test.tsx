@@ -137,6 +137,42 @@ function occupyUploadSlot() {
 }
 
 describe("the prepare page's files", () => {
+  it("keeps stars through bulk selection, asks before adding omitted stars, and unstars an individual click", async () => {
+    const work = await prepare(["a.mov", "b.mov", "v.mov"]);
+    const star = () => screen.getByRole("button", { name: "星标 a.mov" });
+    await userEvent.click(box("a.mov"));
+    await userEvent.click(star());
+    expect(box("a.mov")).not.toBeChecked();
+    expect(await screen.findByText("已星标，生成时一定保留（1/5）")).toBeVisible();
+    await userEvent.click(start());
+    expect(await screen.findByRole("alertdialog")).toHaveTextContent("有 1 段星标素材尚未勾选");
+    await userEvent.click(screen.getByRole("button", { name: "返回调整" }));
+    expect(box("a.mov")).not.toBeChecked();
+    await userEvent.click(screen.getByRole("button", { name: "全选" }));
+    await userEvent.click(box("a.mov"));
+    await waitFor(() => expect(fake.project(work.id).files[0]).toMatchObject({ selected: false, starred: false }));
+    await userEvent.click(star());
+    await userEvent.click(screen.getByRole("button", { name: "全选" }));
+    await userEvent.click(screen.getByRole("button", { name: "取消全选" }));
+    expect(start()).toBeDisabled();
+    await userEvent.click(box("b.mov"));
+    await userEvent.click(start());
+    await userEvent.click(await screen.findByRole("button", { name: "勾选并继续" }));
+    await waitFor(() => expect(fake.project(work.id).files[0]).toMatchObject({ selected: true, starred: true }));
+    await waitFor(() => expect(fake.project(work.id).state).toBe("uploading"));
+  });
+  it("counts stars across filters and refuses the sixth without changing selection", async () => {
+    const work = await prepare(["a.mov", "b.mov", "c.mov", "d.mov", "e.mov", "v.mov"]);
+    await waitFor(() => expect(start()).toBeEnabled());
+    for (const letter of "abcde")
+      await userEvent.click(await screen.findByRole("button", { name: "星标 " + letter + ".mov" }));
+    await userEvent.click(screen.getByRole("button", { name: "竖屏 1" }));
+    await userEvent.click(screen.getByRole("button", { name: "星标 v.mov" }));
+    expect(await screen.findByText("最多星标5段")).toBeVisible();
+    await waitFor(() => expect(fake.project(work.id).files.filter((f) => f.starred)).toHaveLength(5));
+    expect(box("v.mov")).toBeChecked();
+  });
+
   it("labels sample clips by their stable identity and leaves local durations intact", async () => {
     const name = "venus-mountain-2.mp4";
     const example = new File(["sample"], name, { lastModified: Date.UTC(2026, 10, 14, 8, 1) });
@@ -220,7 +256,14 @@ describe("the prepare page's files", () => {
     expect(start()).toBeEnabled();
     reading.broken.delete("bad-1.mov");
     await userEvent.click(screen.getByRole("button", { name: /2 个文件未导入/ }));
+    reading.held.add("bad-1.mov");
     await userEvent.click(await screen.findByRole("button", { name: "重新导入 2 个" }));
+    expect(await screen.findByRole("button", { name: "正在重新导入…" })).toBeDisabled();
+    await waitFor(() => expect(reading.waiting.length).toBeGreaterThan(0));
+    reading.held.clear();
+    await act(async () => {
+      for (const release of reading.waiting.splice(0)) release();
+    });
     await screen.findByRole("button", { name: /1 个文件未导入/ });
     await waitFor(() => expect(box("bad-1.mov")).toBeChecked());
     expect(screen.queryByRole("checkbox", { name: "勾选 bad-2.mov" })).toBeNull();

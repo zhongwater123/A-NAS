@@ -1,11 +1,15 @@
+import { useState } from "react";
+
 import type { Project } from "../../api/client";
-import { useGenerate, useLocalFiles } from "../../app/features";
+import { useGenerate, useLocalFiles, useSelection } from "../../app/features";
 import { importingFiles } from "../../app/importBatch";
 import { missingSelectedCount } from "../../app/localImport";
 import { usePreview } from "../../app/resources";
 import { waitsForUploadSlot } from "../../lib/pages";
 import { ActionButton } from "../../ui/ActionButton";
+import { ConfirmDialog } from "../../ui/ConfirmDialog";
 import { messages } from "../../ui/messages";
+import { useToast } from "../../ui/Toast";
 import { VenusStar } from "../../ui/VenusMark";
 import { DayOverview } from "./DayOverview";
 import { ImportBar } from "./ImportBar";
@@ -16,6 +20,20 @@ export function PreparePage({ work }: { work: Project }) {
   const generate = useGenerate(work.id);
   const song = usePreview("song");
   const { batches, entries } = useLocalFiles();
+  const [askStars, setAskStars] = useState(false);
+  const selection = useSelection(work.id);
+  const toast = useToast();
+  const omitted = work.files.filter((f) => f.starred && !f.selected);
+  const includeStars = async () => {
+    setAskStars(false);
+    const saved = await selection.change(omitted.map((f) => ({ fileId: f.id, selected: true })));
+    if (!saved) return;
+    if (missingSelectedCount(saved, entries)) {
+      toast(messages.missingStarOriginal);
+      return;
+    }
+    void generate.start();
+  };
   const paused = Boolean(batches.get(work.id)?.paused);
   const importing = importingFiles(work, entries);
   const allRead = work.state === "pending" && !importing;
@@ -25,6 +43,17 @@ export function PreparePage({ work }: { work: Project }) {
   return (
     <div className={own.page}>
       <ImportBar work={work} />
+      {askStars && omitted.length > 0 && (
+        <ConfirmDialog
+          title={messages.starsTitle}
+          message={messages.starsMessage(omitted.length)}
+          cancel={messages.adjustStars}
+          confirm={messages.includeStars}
+          confirmTone="primary"
+          onCancel={() => setAskStars(false)}
+          onConfirm={() => void includeStars()}
+        />
+      )}
       <div className={own.prepare}>
         <div className={own.body} inert={generate.starting}>
           <div className={own.files}>
@@ -43,9 +72,10 @@ export function PreparePage({ work }: { work: Project }) {
                 className={own.primary}
                 onClick={() => {
                   song.stop();
-                  void generate.start();
+                  if (omitted.length) setAskStars(true);
+                  else void generate.start();
                 }}
-                disabled={generate.starting || !ready || uploadBlocked}
+                disabled={generate.starting || selection.saving || !ready || uploadBlocked}
               >
                 {!importing && <VenusStar />}
                 {importing ? (paused ? messages.waitForResume : messages.waitForImport) : messages.startGenerating}

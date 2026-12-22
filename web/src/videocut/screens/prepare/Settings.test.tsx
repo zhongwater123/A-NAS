@@ -5,6 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { http, server } from "../../../test/server";
 import { localImport } from "../../app/localImport";
+import * as tracking from "../../app/track";
 import { venusUpload } from "../../app/venusUpload";
 import { CUSTOM_STYLE, VenusFake } from "../../mocks/fake";
 import { videocutHandlers } from "../../mocks/handlers";
@@ -52,6 +53,25 @@ async function open(poll = 30) {
 }
 
 describe("生成设置", () => {
+  it("counts only explicit preview and full song clicks, including stops and failed plays", async () => {
+    const music = await open();
+    const log = vi.spyOn(tracking, "trackProjectEvent");
+    const preview = await within(music).findByRole("button", { name: "试听 夏日" });
+    const whole = within(music).getByRole("button", { name: "听整首 夏日" });
+    await userEvent.click(preview);
+    await userEvent.click(whole);
+    await userEvent.click(whole);
+    vi.mocked(HTMLMediaElement.prototype.play).mockRejectedValueOnce(new Error("blocked"));
+    await userEvent.click(preview);
+    await userEvent.click(within(music).getByRole("radio", { name: "回家" }));
+    expect(log.mock.calls.map(([id, e]) => [id, e.name, e.data?.action])).toEqual([
+      [workId, "prep_music_preview_click", "play"],
+      [workId, "prep_music_full_click", "play"],
+      [workId, "prep_music_full_click", "stop"],
+      [workId, "prep_music_preview_click", "play"],
+    ]);
+  });
+
   it("uses the inline catalog and estimates the full selected track", async () => {
     const music = await open();
     const radios = await within(music).findAllByRole("radio");

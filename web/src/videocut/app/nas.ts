@@ -5,7 +5,7 @@ import { APIError, currentSessionEpoch } from "../../api/client";
 import { errorText } from "../../api/errorMessages";
 import { requestKey } from "../../api/requestKey";
 import type { FileEntry } from "../../api.generated";
-import { listEntries, listSpaces } from "../../files/api";
+import { filePreviewURL, listEntries, listSpaces } from "../../files/api";
 import { spaceLabel } from "../../lib/spaces";
 import { addFiles, createProject, type Project, putFileThumbnail } from "../api/client";
 import { referenceNasVideo } from "../api/nas";
@@ -127,6 +127,36 @@ async function savePreviews(work: Project, videos: NasVideo[], session: number) 
   );
 }
 
+// A thumbnail belongs to the saved draft. Only the session that picked
+// the entry may also stream an inline preview. Recheck the version after
+// the hover delay, without downloading any bytes during import.
+const previewKey = (session: number, asset: string) => ["videocut", "nasPreview", session, asset] as const;
+
+export function useNasPreview(asset?: string) {
+  const client = useQueryClient();
+  const session = currentSessionEpoch();
+  const entry = asset ? client.getQueryData<FileEntry>(previewKey(session, asset)) : undefined;
+  return useQuery({
+    queryKey: ["videocut", "nasInline", session, asset],
+    enabled: !!entry,
+    queryFn: async () => {
+      if (!entry) return null;
+      const items = await listEntries(entry.spaceId, entry.parentId);
+      if (session !== currentSessionEpoch()) return null;
+      const original = items.find((item) => item.id === entry.id);
+      return original &&
+        original.name === entry.name &&
+        original.sizeBytes === entry.sizeBytes &&
+        original.modifiedAt === entry.modifiedAt
+        ? filePreviewURL(entry.id)
+        : null;
+    },
+    retry: false,
+    gcTime: 0,
+    refetchOnWindowFocus: false,
+  }).data;
+}
+
 // NAS sources have already been probed. They never enter localImport's
 // browser file pool, so a reopened NAS draft needs no file selection.
 export function useNasImport(work?: Project) {
@@ -154,6 +184,13 @@ export function useNasImport(work?: Project) {
     )
       throw new APIError(409, "source_changed");
     pending.current = null;
+    client.setQueryDefaults(["videocut", "nasPreview"], { gcTime: Infinity });
+    for (const video of videos) {
+      // Keep the picked entry for this signed-in session even when the
+      // member spends more than the default five minutes choosing clips.
+      const queryKey = previewKey(session, video.file.nasAssetId);
+      client.setQueryData(queryKey, video.entry);
+    }
     setWork(saved);
     if (!work) nav.openWork(saved.id);
     void client.invalidateQueries({ queryKey: keys.works });

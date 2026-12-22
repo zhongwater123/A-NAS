@@ -106,12 +106,12 @@ export function ImportBar({ work }: { work: Project }) {
   async function retry() {
     if (busy || active) return;
     setAction("retry");
-    show(false);
     setAgain(false);
     localImport.beginRetry(work.id, retryable);
     try {
       const results = await Promise.all(retryable.map((key) => files.retry(key)));
       setAgain(results.every((ok) => !ok));
+      show(false);
     } finally {
       setAction(undefined);
     }
@@ -248,9 +248,9 @@ export function ImportBar({ work }: { work: Project }) {
             {active && <p>{m.afterImport}</p>}
             {!active && (offline || reportPending) && <p>{m.importConnection}</p>}
             <div className={shared.actions}>
-              {retryable.length > 0 && (
+              {(retryable.length > 0 || action === "retry") && (
                 <button type="button" disabled={busy || active} onClick={() => void retry()}>
-                  {m.retryFiles(retryable.length)}
+                  {action === "retry" ? m.retryingImport : m.retryFiles(retryable.length)}
                 </button>
               )}
               <Picker

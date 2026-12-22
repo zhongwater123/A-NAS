@@ -460,8 +460,30 @@
   border-radius: 50%;
 }
 .drop[data-over="true"] {
-  background: linear-gradient(120deg, #252628, #18191b 78%);
   border-color: var(--vn-brand);
+}
+.drop[data-over="true"] > svg {
+  padding: 5px;
+  background: transparent;
+}
+.nasSource {
+  position: absolute;
+  right: 78px;
+  top: 30px;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  height: 32px;
+  padding-inline: 12px;
+  color: #f4f4f5;
+  border: 1px solid #4b4b50;
+  border-radius: 16px;
+  background: #2c2c2f;
+  font-size: 13px;
+}
+.nasSource:hover:not(:disabled) {
+  border-color: var(--vn-brand);
+  color: var(--vn-brand);
 }
 .drop strong {
   font-size: 19px;
@@ -486,8 +508,8 @@
   gap: 7px;
   font-weight: 600;
 }
-.drop .actions button {
-  padding-inline: 15px;
+.drop .actions button:first-child:hover:not(:disabled) {
+  transform: translateY(-1px);
 }
 .actions button:not(:first-child) {
   background: #2c2c2f;
@@ -610,6 +632,12 @@
     padding: 0 13px;
     font-size: 13px;
   }
+  .nasSource {
+    right: 60px;
+    top: 20px;
+    padding-inline: 9px;
+    font-size: 12px;
+  }
   .modal {
     padding: 20px;
     border-radius: 22px;
@@ -638,6 +666,14 @@
   }
 }
 @container venus (max-width: 480px) {
+  .drop .actions {
+    flex-wrap: nowrap;
+    gap: 8px;
+  }
+  .drop .actions button {
+    padding-inline: clamp(5px, 3cqw, 13px);
+    white-space: nowrap;
+  }
   .leftRibbon,
   .rightRibbon {
     width: 43.4%;
