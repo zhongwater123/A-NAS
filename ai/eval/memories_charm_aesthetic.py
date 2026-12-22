@@ -20,6 +20,9 @@ timm 0.4.12, Charm-tokenizer 1.0.17), offline, from local weights:
 
     python -m eval.memories_charm_aesthetic --weights D:\\A-NAS-models\\charm --albums cufed-sample40-albums.txt \\
         --out cufed-charm.csv [--threads 12]
+
+One head after another, each into its own file (cufed-charm-para.csv, ...), so one
+model is in memory at a time; memories_cufed reads them all.
 """
 
 import argparse
@@ -76,6 +79,28 @@ def score(model, name, tokens, pos_embed, mask):
         return float(prediction.reshape(-1)[0])
 
 
+def run_head(name, weights, todo, out, tokenizer):
+    """Scores the photos of todo not yet in out with one head. The model is freed on return."""
+    done = set()
+    new = not os.path.exists(out)
+    if not new:
+        with open(out, encoding="utf-8", newline="") as file:
+            done = {row["key"] for row in csv.DictReader(file)}
+    left = [(key, path) for key, path in todo if key not in done]
+    if left:
+        model, started = load(weights, name), time.monotonic()
+        with open(out, "a", encoding="utf-8", newline="") as file:
+            writer = csv.writer(file)
+            if new:
+                writer.writerow(["key", f"charm_{name}"])
+            for count, (key, path) in enumerate(left, 1):
+                writer.writerow([key, f"{score(model, name, *tokenizer.preprocess(path)):.4f}"])
+                file.flush()
+                if count % 50 == 0:
+                    print(f"{name}: {len(done) + count}/{len(todo)}, {(time.monotonic() - started) / count:.1f} s each", flush=True)
+    print(f"{name}: {len(todo)} photos scored in {out}", flush=True)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--weights", required=True)
@@ -84,7 +109,7 @@ def main():
     parser.add_argument("--threads", type=int, default=None)
     parser.add_argument("--check-only", action="store_true")
     parser.add_argument("--heads", default=",".join(HEADS),
-                        help="the heads to run; the others' columns stay empty (each head costs a full model pass)")
+                        help="the heads to run, one after another (each costs a full model pass)")
     args = parser.parse_args()
     os.environ["HF_HUB_OFFLINE"] = "1"
     os.environ["TRANSFORMERS_OFFLINE"] = "1"
@@ -106,37 +131,11 @@ def main():
     with open(args.albums, encoding="utf-8") as file:
         albums = [line.strip() for line in file if line.strip()]
     todo = memories_qwen_aesthetic.jobs(albums)
-    chosen = [name for name in args.heads.split(",") if name]
-    models = {name: load(args.weights, name) for name in chosen}
-    tokenizers = {name: ImageProcessor.Charm_Tokenizer(patch_selection="frequency", training_dataset=name,
-                                                       backbone="facebook/dinov2-small", without_pad_or_dropping=True)
-                  for name in chosen}
-    done = set()
-    if os.path.exists(args.out):
-        with open(args.out, encoding="utf-8", newline="") as file:
-            done = {row["key"] for row in csv.DictReader(file)}
-    new = not os.path.exists(args.out)
-    started, count = time.monotonic(), 0
-    with open(args.out, "a", encoding="utf-8", newline="") as file:
-        writer = csv.writer(file)
-        if new:
-            writer.writerow(["key", *(f"charm_{name}" for name in HEADS)])
-        for key, path in todo:
-            if key in done:
-                continue
-            row = [key]
-            for name in HEADS:
-                if name not in models:
-                    row.append("")
-                    continue
-                tokens, pos_embed, mask = tokenizers[name].preprocess(path)
-                row.append(f"{score(models[name], name, tokens, pos_embed, mask):.4f}")
-            writer.writerow(row)
-            file.flush()
-            count += 1
-            if count % 50 == 0:
-                print(f"{len(done) + count}/{len(todo)}, {(time.monotonic() - started) / count:.1f} s each", flush=True)
-    print(f"{len(done) + count}/{len(todo)} scored into {args.out}", flush=True)
+    stem, extension = os.path.splitext(args.out)
+    for name in filter(None, args.heads.split(",")):
+        tokenizer = ImageProcessor.Charm_Tokenizer(patch_selection="frequency", training_dataset=name,
+                                                   backbone="facebook/dinov2-small", without_pad_or_dropping=True)
+        run_head(name, args.weights, todo, f"{stem}-{name}{extension}", tokenizer)
 
 
 if __name__ == "__main__":
