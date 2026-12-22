@@ -357,6 +357,9 @@ function MemberMusicPanel({ userId, onOpenFiles }: Props) {
     intent.scope === catalogScope.current && !intent.controller.signal.aborted && sessionActive();
   const { mutate: requestScan, isPending: scanStarting } = useMutation(
     {
+      // The shared client asks an offline browser only for reads.
+      networkMode: "always",
+      gcTime: 0,
       mutationKey: scanKey,
       mutationFn: (intent: ScanIntent) => {
         if (!ownsScan(intent)) throw new DOMException("Scan no longer belongs to this window", "AbortError");

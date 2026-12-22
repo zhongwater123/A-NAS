@@ -5,7 +5,7 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 
 import { setSession } from "../api/client";
 import { session } from "../test/fixtures";
-import { musicFavorites, musicHandlers } from "../test/handlers/music";
+import { musicFavorites, musicHandlers, musicStatus } from "../test/handlers/music";
 import { sizedScrollers } from "../test/layout";
 import { apiError, http, server } from "../test/server";
 import { MusicPanel } from "./MusicPanel";
@@ -39,8 +39,15 @@ const lyrics = http.get("/api/v1/music/tracks/{trackId}/lyrics", ({ response }) 
   response(200).json({ text: "[00:01.00]第一句" }),
 );
 
-it("reads favorites and lyrics from the NAS while the browser reports offline", async () => {
+it("scans and reads favorites and lyrics while the browser reports offline", async () => {
   server.use(...musicHandlers({ tracks: songs, favorites: [{ trackId: "file:a", addedAt }] }), lyrics);
+  let scans = 0;
+  server.use(
+    http.post("/api/v1/music/library/scan", ({ response }) => {
+      scans++;
+      return response(202).json(musicStatus(songs.length));
+    }),
+  );
   act(() => onlineManager.setOnline(false));
   render(<MusicPanel userId="user:u1" />);
   const row = await rowOf("第一首");
@@ -48,6 +55,7 @@ it("reads favorites and lyrics from the NAS while the browser reports offline", 
   fireEvent.doubleClick(row);
   fireEvent.click(await screen.findByRole("button", { name: "歌词" }));
   expect(await screen.findByText("第一句")).toBeInTheDocument();
+  await waitFor(() => expect(scans).toBe(1));
 });
 
 it("closes the lyrics with Escape after a click on their title", async () => {
