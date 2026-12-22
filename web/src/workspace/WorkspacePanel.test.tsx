@@ -1,10 +1,12 @@
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { HttpResponse } from "msw";
+import { StrictMode } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { setSession } from "../api/client";
 import { AgentTokens } from "../settings/AgentTokens";
+import { deferred } from "../test/deferred";
 import { user as account, session } from "../test/fixtures";
 import {
   addVersion,
@@ -580,3 +582,243 @@ describe("共享工作区", () => {
     await waitFor(() => expect(store.members.find((item) => item.id === "user:bob")?.member).toBe(true));
   });
 });
+
+it.each(["both", "cancel-first"] as const)(
+  "keeps both separately chosen new versions when their conflict confirmations overlap (%s)",
+  async (decision) => {
+    const user = userEvent.setup();
+    const { promise: heldA, resolve: releaseA } = deferred();
+    const { promise: heldB, resolve: releaseB } = deferred();
+    const writes: Array<{ pageId: string; base: number; body: string }> = [];
+    const reads: string[] = [];
+    server.use(
+      http.get("/api/v1/workspace/pages/{pageId}", ({ params, response }) => {
+        const current = store.pages.find((page) => page.id === params.pageId)!;
+        reads.push(params.pageId);
+        return response(200).json(current);
+      }),
+      http.post("/api/v1/workspace/pages/{pageId}/versions", async ({ params, query, request, response }) => {
+        const pageId = params.pageId;
+        const base = Number(query.get("baseVersion"));
+        const body = await request.text();
+        writes.push({ pageId, base, body });
+        if (pageId === "page_prd" && base === 2) {
+          await heldA;
+          return response(409).json({
+            ...apiError("page_changed"),
+            latest: store.pages.find((page) => page.id === pageId)!.latest,
+          });
+        }
+        if (pageId === "page_old" && base === 1) {
+          await heldB;
+          return response(409).json({
+            ...apiError("page_changed"),
+            latest: store.pages.find((page) => page.id === pageId)!.latest,
+          });
+        }
+        const current = store.pages.find((page) => page.id === pageId)!;
+        if (current.latest.version !== base)
+          return response(409).json({
+            ...apiError("page_changed"),
+            latest: store.pages.find((page) => page.id === pageId)!.latest,
+          });
+        return response(201).json(addVersion(store, pageId, {}));
+      }),
+    );
+    render(<WorkspacePanel userId={reader.id} admin={false} />);
+    const prd = await row("家庭相册分享 PRD");
+    const older = await row("旧方案");
+    // Both pages were displayed at their original versions when another
+    // ordinary user saved new ones; first network responses are held.
+    addVersion(store, "page_prd", { savedBy: other });
+    addVersion(store, "page_old", { savedBy: other });
+    const pick = async (card: HTMLElement, title: string, filename: string) => {
+      await user.click(within(card).getByRole("button", { name: `更多操作：${title}` }));
+      await user.click(await screen.findByRole("menuitem", { name: "上传新版本…" }));
+      await user.upload(card.querySelector<HTMLInputElement>('input[type="file"]')!, html(filename));
+    };
+    try {
+      await pick(prd, "家庭相册分享 PRD", "第一份");
+      await waitFor(() => expect(writes).toHaveLength(1));
+      // A different page can independently start its own upload before A responds.
+      await pick(older, "旧方案", "第二份");
+      await waitFor(() => expect(writes).toHaveLength(2));
+
+      await act(async () => releaseA());
+      const first = await screen.findByRole("dialog", { name: "页面已有新版本" });
+      expect(within(first).getByText(/刚保存了 v3/)).toBeVisible();
+      await act(async () => releaseB());
+      // B's failure and recovery read finish while the first question is shown.
+      await waitFor(() => expect(reads).toEqual(["page_prd", "page_old"]));
+      expect(screen.getByRole("dialog", { name: "页面已有新版本" })).toBeVisible();
+      // Settle the network and observe that A is still the first question.
+      await act(async () => {
+        await new Promise((resolve) => setTimeout(resolve, 100));
+      });
+      expect(within(screen.getByRole("dialog", { name: "页面已有新版本" })).getByText(/刚保存了 v3/)).toBeVisible();
+      expect(within(first).getByText(/家庭相册分享 PRD/)).toBeVisible();
+      await user.click(within(first).getByRole("button", { name: decision === "both" ? "上传为 v4" : "取消" }));
+      const secondButton = await screen.findByRole("button", { name: "上传为 v3" });
+      const second = screen.getByRole("dialog", { name: "页面已有新版本" });
+      expect(within(second).getByText(/刚保存了 v2/)).toBeVisible();
+      expect(within(second).getByText(/旧方案/)).toBeVisible();
+      await user.click(secondButton);
+      await screen.findByText("“旧方案”已保存为 v3");
+      if (decision === "both") {
+        await screen.findByText("“家庭相册分享 PRD”已保存为 v4");
+        expect(writes.map(({ pageId, base }) => [pageId, base])).toEqual([
+          ["page_prd", 2],
+          ["page_old", 1],
+          ["page_prd", 3],
+          ["page_old", 2],
+        ]);
+        expect(writes[2].body).toContain("第一份");
+      } else
+        expect(writes.map(({ pageId, base }) => [pageId, base])).toEqual([
+          ["page_prd", 2],
+          ["page_old", 1],
+          ["page_old", 2],
+        ]);
+      expect(writes.at(-1)?.body).toContain("第二份");
+    } finally {
+      releaseA();
+      releaseB();
+    }
+  },
+);
+
+it("keeps a rename prompt and its draft while another page's conflict arrives", async () => {
+  const user = userEvent.setup();
+  const { promise: held, resolve: release } = deferred();
+  let posts = 0;
+  let details = 0;
+  server.use(
+    http.post("/api/v1/workspace/pages/{pageId}/versions", async ({ response }) => {
+      posts++;
+      await held;
+      return response(409).json({
+        ...apiError("page_changed"),
+        latest: store.pages.find((page) => page.id === "page_prd")!.latest,
+      });
+    }),
+    http.get("/api/v1/workspace/pages/{pageId}", ({ params, response }) => {
+      details++;
+      return response(200).json(store.pages.find((page) => page.id === params.pageId)!);
+    }),
+  );
+  render(
+    <StrictMode>
+      <WorkspacePanel userId={reader.id} admin={false} />
+    </StrictMode>,
+  );
+  const prd = await row("家庭相册分享 PRD");
+  const older = await row("旧方案");
+  addVersion(store, "page_prd", { savedBy: other });
+  try {
+    await user.click(within(prd).getByRole("button", { name: "更多操作：家庭相册分享 PRD" }));
+    await user.click(await screen.findByRole("menuitem", { name: "上传新版本…" }));
+    await user.upload(prd.querySelector<HTMLInputElement>('input[type="file"]')!, html("准备上传"));
+    await waitFor(() => expect(posts).toBe(1));
+    await user.click(within(older).getByRole("button", { name: "更多操作：旧方案" }));
+    await user.click(await screen.findByRole("menuitem", { name: "改名…" }));
+    const rename = await screen.findByRole("dialog", { name: "改名" });
+    const field = within(rename).getByRole("textbox", { name: "标题" });
+    await user.clear(field);
+    await user.type(field, "新版方案");
+    await act(async () => release());
+    await waitFor(() => expect(details).toBe(1));
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 100));
+    });
+    expect(screen.getByRole("dialog", { name: "改名" })).toBe(rename);
+    expect(field).toHaveValue("新版方案");
+    expect(screen.queryByRole("dialog", { name: "页面已有新版本" })).toBeNull();
+    await user.click(within(rename).getByRole("button", { name: "保存" }));
+    await row("新版方案");
+    const conflict = await screen.findByRole("dialog", { name: "页面已有新版本" });
+    expect(within(conflict).getByText(/家庭相册分享 PRD/)).toBeVisible();
+    await user.click(within(conflict).getByRole("button", { name: "取消" }));
+    expect(posts).toBe(1);
+  } finally {
+    release();
+  }
+});
+
+it("keeps the page owner across filtering and retires an unsent retry from the old card", async () => {
+  const user = userEvent.setup();
+  const { promise: held, resolve: release } = deferred();
+  let posts = 0;
+  let details = 0;
+  server.use(
+    http.post("/api/v1/workspace/pages/{pageId}/versions", async ({ response }) => {
+      posts++;
+      await held;
+      return response(409).json({
+        ...apiError("page_changed"),
+        latest: store.pages.find((page) => page.id === "page_prd")!.latest,
+      });
+    }),
+    http.get("/api/v1/workspace/pages/{pageId}", ({ params, response }) => {
+      details++;
+      return response(200).json(store.pages.find((page) => page.id === params.pageId)!);
+    }),
+  );
+  render(<WorkspacePanel userId={reader.id} admin={false} />);
+  const prd = await row("家庭相册分享 PRD");
+  addVersion(store, "page_prd", { savedBy: other });
+  try {
+    await user.click(within(prd).getByRole("button", { name: "更多操作：家庭相册分享 PRD" }));
+    await user.click(await screen.findByRole("menuitem", { name: "上传新版本…" }));
+    await user.upload(prd.querySelector<HTMLInputElement>('input[type="file"]')!, html("原文件"));
+    await waitFor(() => expect(posts).toBe(1));
+    const search = screen.getByRole("searchbox", { name: "搜索页面" });
+    await user.type(search, "旧方案");
+    expect(screen.queryByRole("link", { name: /家庭相册分享 PRD/ })).toBeNull();
+    await user.clear(search);
+    const reopened = await row("家庭相册分享 PRD");
+    const picker = reopened.querySelector<HTMLInputElement>('input[type="file"]')!;
+    expect(picker).toBeDisabled();
+    await user.click(within(reopened).getByRole("button", { name: "更多操作：家庭相册分享 PRD" }));
+    expect(screen.queryByRole("menuitem", { name: "上传新版本…" })).toBeNull();
+    await user.keyboard("{Escape}");
+    await act(async () => release());
+    await waitFor(() => expect(picker).toBeEnabled());
+    expect(posts).toBe(1);
+    expect(details).toBe(0);
+    expect(screen.queryByRole("dialog", { name: "页面已有新版本" })).toBeNull();
+  } finally {
+    release();
+  }
+});
+
+it.each(["partial", "wrong-id"] as const)(
+  "does not offer another upload on an invalid conflict detail (%s)",
+  async (kind) => {
+    const user = userEvent.setup();
+    let posts = 0;
+    server.use(
+      http.post("/api/v1/workspace/pages/{pageId}/versions", ({ response }) => {
+        posts++;
+        return response(409).json({
+          ...apiError("page_changed"),
+          latest: store.pages.find((page) => page.id === "page_prd")!.latest,
+        });
+      }),
+      http.get("/api/v1/workspace/pages/{pageId}", ({ params, response }) => {
+        const full = store.pages.find((page) => page.id === params.pageId)!;
+        return kind === "partial"
+          ? response.untyped(HttpResponse.json(full, { status: 206 }))
+          : response(200).json({ ...full, id: "unrelated" });
+      }),
+    );
+    render(<WorkspacePanel userId={reader.id} admin={false} />);
+    const prd = await row("家庭相册分享 PRD");
+    addVersion(store, "page_prd", { savedBy: other });
+    await user.click(within(prd).getByRole("button", { name: "更多操作：家庭相册分享 PRD" }));
+    await user.click(await screen.findByRole("menuitem", { name: "上传新版本…" }));
+    await user.upload(prd.querySelector<HTMLInputElement>('input[type="file"]')!, html("重新选择"));
+    expect(await screen.findByText(/读不到最新版本，这个文件未重新上传/)).toBeVisible();
+    expect(screen.queryByRole("dialog", { name: "页面已有新版本" })).toBeNull();
+    expect(posts).toBe(1);
+  },
+);
