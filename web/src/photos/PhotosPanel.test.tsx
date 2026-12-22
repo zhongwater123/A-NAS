@@ -253,7 +253,7 @@ describe("PhotosPanel timeline", () => {
     await user.click(screen.getByRole("button", { name: "重试" }));
     expect(await screen.findByRole("heading", { name: "2026年5月" })).toBeVisible();
     expect(await screen.findByRole("button", { name: "查看 photo:first.jpg" })).toBeVisible();
-    expect(screen.getByRole("button", { name: "查看 photo:second.jpg" })).toBeVisible();
+    expect(await screen.findByRole("button", { name: "查看 photo:second.jpg" })).toBeVisible();
     expect(screen.queryByRole("button", { name: "重试" })).toBeNull();
     expect(months.mock.calls).toEqual([[privateLibrary.id], [privateLibrary.id], [privateLibrary.id]]);
     expect(pages.mock.calls).toEqual([
