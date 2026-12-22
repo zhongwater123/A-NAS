@@ -43,6 +43,17 @@ class SampleTest(unittest.TestCase):
             with self.assertRaises(SystemExit):
                 review.checked_answers(small, exported)
 
+    def test_the_same_span_with_other_photos_is_another_question(self):
+        before = review.sample_key([("new", "L", trip(1, 2))])
+        reordered = dict(trip(1, 2), photos=["p2", "p1"])
+        self.assertEqual(review.sample_key([("new", "L", reordered)]), before)
+        after = review.sample_key([("new", "L", dict(trip(1, 2), photos=["p1", "p3"]))])
+        self.assertNotEqual(after["sample"], before["sample"])
+        answers = {next(iter(before["items"])): {"trip": "yes", "span": "right"}}
+        for sample in (before["sample"], after["sample"]):  # the old export, and one relabelled by hand
+            with self.assertRaises(SystemExit):
+                review.checked_answers(after, {"sample": sample, "answers": answers})
+
     def test_the_page_stores_and_exports_under_its_sample(self):
         key = review.sample_key([("new", "L", trip(1, 2))])
         text = review.page(key, "")
