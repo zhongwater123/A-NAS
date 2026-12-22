@@ -639,8 +639,11 @@ func (s *Service) Todo(account string) ([]TodoItem, error) {
 					v.BrokerName+" 拒绝了：看它给的理由。州法允许上诉一次，想上诉就在 VNAS 里说一声，它会把上诉信拿给你确认。")
 			case c.Outcome == "rejected":
 				say(v.BrokerName + " 拒绝了：看它给的理由。这封信是自愿请求或所在州没有法定上诉，不能按州法上诉。")
+			case c.Outcome == "bounced" && s.resendable(p.ID, c, s.broker(key)) == nil:
+				say(v.BrokerName+" 的地址退过信，名单上已经换了新地址（"+s.broker(key).Email+"）：可以用 cloak_send_letters 重寄。",
+					v.BrokerName+" 的地址退过信，名单上已经换了新地址（"+s.broker(key).Email+"）：想重寄就在 VNAS 里说一声。")
 			case c.Outcome == "bounced":
-				say(v.BrokerName + " 的地址退信了：要另找它收隐私请求的地址。")
+				say(v.BrokerName + " 的地址退信了：名单换了它的地址才能重寄；在那之前它从别的地址回信，照样会记下。")
 			case c.Unconfirmed && c.Outcome == "":
 				say("给 "+v.BrokerName+" 的信可能已寄出：邮件服务器也许收下了，没来得及记进账本，不会再寄。请用户去自己邮箱的“已发送”里看一眼。",
 					"给 "+v.BrokerName+" 的信可能已寄出：邮件服务器也许收下了，没来得及记进账本，不会再寄。去你邮箱的“已发送”里看一眼。")

@@ -376,7 +376,9 @@ func (s *Service) prepareSendLetters(a *action, raw []byte) error {
 			notes = append(notes, b.Name+"："+b.Note)
 		}
 		if c := cases[id]; c != nil && c.State != StateNew {
-			return invalid("%s 已经发过（%s），不重发", b.Name, s.view(c, s.now()).Label)
+			if err := s.resendable(p.ID, c, b); err != nil {
+				return err
+			}
 		}
 		rendered, err := s.packs.Render(sel, b.Name, p.Name, p.Sender(), m.Address)
 		if err != nil {
@@ -458,8 +460,10 @@ func (s *Service) sendLetters(ctx context.Context, a *action, p *Profile, letter
 			return "", err
 		}
 		if c := cases[letter.Broker]; c != nil && c.State != StateNew {
-			failed = append(failed, letter.BrokerName+"（已经发过）")
-			continue
+			if err := s.resendable(p.ID, c, s.broker(letter.Broker)); err != nil {
+				failed = append(failed, letter.BrokerName+"（已经发过）")
+				continue
+			}
 		}
 		err = s.deliver(ctx, a, p, m, letter, ResponseDue)
 		var sendErr sendError
@@ -503,6 +507,26 @@ func (s *Service) sendLetters(ctx context.Context, a *action, p *Profile, letter
 		return "", errors.New(result)
 	}
 	return result + " 回信会自动收进账本。", nil
+}
+
+// resendable allows a letter to a broker that already had one only when
+// that letter bounced and the broker's address on the list has changed
+// since: the same address would bounce again.
+func (s *Service) resendable(profile string, c *Case, b *Broker) error {
+	view := s.view(c, s.now())
+	if c.State != StateBlocked || c.Outcome != "bounced" || c.Appealed || b == nil {
+		return invalid("%s 已经发过（%s），不重发", view.BrokerName, view.Label)
+	}
+	s.mu.Lock()
+	events, err := s.ledger(profile).read()
+	s.mu.Unlock()
+	if err != nil {
+		return err
+	}
+	if last := sentLetter(events, c.MessageID); last != nil && strings.EqualFold(last.To, b.Email) && strings.EqualFold(last.CC, b.CC) {
+		return invalid("%s 的地址退信了，名单上还是同一个地址（%s），寄了也会退；名单换了地址才能重寄", b.Name, b.Email)
+	}
+	return nil
 }
 
 // sameSender refuses to send when the mailbox changed after the card showed

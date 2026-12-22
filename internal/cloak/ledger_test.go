@@ -31,7 +31,10 @@ func TestTransitions(t *testing.T) {
 		{StateConfirmedRemoved, StateReappeared, true},
 		{StateConfirmedRemoved, StateSubmitted, false},
 		{StateHumanTask, StateSubmitted, true},
-		{StateBlocked, StateSubmitted, false},
+		{StateBlocked, StateSubmitted, true},          // A-NAS: the broker's address changed, the letter goes again
+		{StateBlocked, StateAwaitingProcessing, true}, // A-NAS: answered from another address after all
+		{StateBlocked, StateHumanTask, true},
+		{StateBlocked, StateConfirmedRemoved, false},
 	} {
 		if got := CanTransition(tc.from, tc.to); got != tc.ok {
 			t.Errorf("%s → %s = %v, want %v", tc.from, tc.to, got, tc.ok)

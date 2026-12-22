@@ -69,10 +69,12 @@ VNAS 窗口（成员的浏览器）              设置 → 隐形斗篷（成�
 
 ## 账本
 
-状态机照 Hermes 的可选技能 unbroker（MIT，`optional-skills/security/unbroker/scripts/ledger.py`，本机参照 `0e427d78`）：13 个状态和它的合法转换原样照抄，代码里注明出处。多出的两条边：
+状态机照 Hermes 的可选技能 unbroker（MIT，`optional-skills/security/unbroker/scripts/ledger.py`，本机参照 `0e427d78`）：13 个状态和它的合法转换原样照抄，代码里注明出处。多出的几条边：
 
 - `new → submitted`：本期没有体检，信直接发给登记册里的经纪商，DROP 也是一次提交。unbroker 自己的 `references/legal/drop.md` 要求 DROP 案子 `new → submitted`，它的表里却没有这条边。
 - `new → human_task_queued`：DROP 开始后等本人去做身份核实。
+- `blocked → awaiting_processing`、`verification_pending`、`human_task_queued`：退信不是经纪商的最后答复。退过信的那家后来从别的地址回信，经核实的照记，分不出真假的进“待复核”，本人判断后照样改状态。
+- `blocked → submitted`：退了信的那家，名单上的地址（收件或抄送）换了以后可以重寄，开始新的一轮。名单还是同一个地址就不重寄，寄了也会退；别的案子仍然一家只寄一次。
 
 回信和状态的对应。unbroker 规定“确认删除”只能由复查得出，本期没有复查，所以经纪商说删了只记成结果，不标 `confirmed_removed`：
 
@@ -83,7 +85,7 @@ VNAS 窗口（成员的浏览器）              设置 → 隐形斗篷（成�
 | 要点确认链接 | `verification_pending` | 等你点确认链接 |
 | 要补材料 | `human_task_queued` | 要补材料 |
 | 拒绝 | `human_task_queued` | 拒绝 |
-| 退信 | `blocked` | 地址不通 |
+| 退信 | `blocked` | 地址不通（名单换了地址可以重寄） |
 | 只是收到回执 | 不变 | 对方已收到 |
 | 发出后过了包里的答复期限（通用包按 45 天）还没有可信回信 | 不变 | 没回 |
 

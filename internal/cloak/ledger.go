@@ -58,9 +58,12 @@ var unbrokerTransitions = map[string][]string{
 
 // aNASTransitions are the edges A-NAS adds (docs/architecture/cloak.md): the
 // first phase has no scan, so a letter to a registered broker and a DROP
-// filing leave new directly, and a DROP started waits for the person.
+// filing leave new directly, and a DROP started waits for the person. A
+// bounced letter may still be answered from another address of the broker,
+// and goes again once the broker's address changes.
 var aNASTransitions = map[string][]string{
-	StateNew: {StateSubmitted, StateHumanTask},
+	StateNew:     {StateSubmitted, StateHumanTask},
+	StateBlocked: {StateSubmitted, StateVerificationPending, StateAwaitingProcessing, StateHumanTask},
 }
 
 // CanTransition reports whether a case may move from one state to another;
