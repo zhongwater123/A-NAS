@@ -3,7 +3,15 @@ import { formatRate } from "../lib/bytes";
 import { spaceLabel } from "../lib/spaces";
 import { aboutDuration } from "../lib/time";
 import type { Transfer, TransferDirection, TransferLocation } from "./api";
-import type { ExternalUpload, Hold, LocalUpload, TransferRates, TransferSnapshot, UploadPhase } from "./store";
+import type {
+  ExternalUpload,
+  Hold,
+  LocalUpload,
+  ServerCancelState,
+  TransferRates,
+  TransferSnapshot,
+  UploadPhase,
+} from "./store";
 
 export type ItemStatus =
   | "queued"
@@ -44,6 +52,7 @@ export interface TransferItem {
   finishedAt?: number;
   batch?: string;
   local?: LocalUpload;
+  serverCancel?: ServerCancelState;
   server?: Transfer;
   external?: ExternalUpload;
 }
@@ -147,6 +156,7 @@ export function transferItems(snapshot: TransferSnapshot): TransferItem[] {
       finishedAt: transfer.finishedAt ? Date.parse(transfer.finishedAt) : undefined,
       batch: transfer.batch,
       server: transfer,
+      serverCancel: snapshot.serverCancels?.get(transfer.id),
     });
   }
   for (const upload of snapshot.external) {
