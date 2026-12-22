@@ -99,7 +99,7 @@ def timed(fn, *args, **kwargs):
 
 
 def measure(name, photos, stacks, trips, head, weights):
-    """One library: importance per photo, the daily pass, 30 days, and rarity when small."""
+    """One library: importance per photo, the daily pass, and 30 days of it."""
     last = max(p.taken_at for p in photos if p.taken_at)
     today = date(last.year + 1, 1, 1)
     row = {"library": name, "photos": len(photos), "today": today.isoformat()}
@@ -113,10 +113,16 @@ def measure(name, photos, stacks, trips, head, weights):
     row["per_extra_day_cpu_s"] = round(max(0.0, cpu30 - row["daily_cpu_s"]) / 29, 4)
     present = [p for p in photos if p.vector is not None]
     row["rarity_matrix_mib"] = round(2 * len(present) ** 2 * 8 / 2**20)  # similarity + its sorted copy, float64
-    if len(present) <= RARITY_LIMIT:
-        _, cpu, _ = timed(select.rarity, np.stack([p.vector for p in present]).astype(np.float64))
-        row["rarity_cpu_s"] = cpu
     return row
+
+
+def time_rarity(rows, photos_by_row):
+    """K3's CPU time for the small libraries. Its n x n matrix is not part of the daily pass (weight 0),
+    so it runs only once the peak memory of every library has been read."""
+    for row, photos in zip(rows, photos_by_row, strict=True):
+        present = [p.vector for p in photos if p.vector is not None]
+        if present and len(present) <= RARITY_LIMIT:
+            _, row["rarity_cpu_s"], _ = timed(select.rarity, np.stack(present).astype(np.float64))
 
 
 def child(args):
@@ -134,8 +140,10 @@ def child(args):
     del table, vectors
     loaded = peak_mib()
     rows = [measure(name, photos, stacks, trips, head, dict(select.WEIGHTS)) for name, photos, stacks, trips in rows_in]
+    peak = peak_mib()
+    time_rarity(rows, [photos for _name, photos, _stacks, _trips in rows_in])
     out = {"size": args.child, "interpreter_peak_mib": round(started), "after_loading_peak_mib": round(loaded),
-           "final_peak_mib": round(peak_mib()), "libraries": rows}
+           "final_peak_mib": round(peak), "libraries": rows}
     print(json.dumps(out))
 
 

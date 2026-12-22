@@ -403,13 +403,15 @@ def run_user(photos, weights, stacks, start, days, floor=None, window=None, cros
         offered = scored
         if exit is not None:
             offered = [s for s in (exit(story, today) for story in scored) if s is not None]
+        # A kind still in its cooldown cannot be shown today, so it must not push out, as the
+        # higher priority, a story that can.
+        offered = [s for s in offered if s["kind"] not in last_kind
+                   or (today - last_kind[s["kind"]]).days >= KIND_COOLDOWN[s["kind"]]]
         kept_today, dropped = recall.dedupe(offered)
         chosen, kinds_today = [], set()
         for story in sorted(kept_today, key=lambda s: -s["score"]):
             kind = story["kind"]
             if kind in kinds_today or len(chosen) >= DAILY_LIMIT:
-                continue
-            if kind in last_kind and (today - last_kind[kind]).days < KIND_COOLDOWN[kind]:
                 continue
             if shared_days and shares_photo(story["picks"], [(today, other["picks"]) for other in chosen], today,
                                             shared_days):
