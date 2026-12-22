@@ -135,10 +135,13 @@ const WINDOW_SCHEMAS = [
   },
   // The storage wizard offers its next step by the plan a device answers with (web/src/settings/storagePlan.ts).
   { schema: "StoragePlan", file: "storage.validators.generated.ts" },
+  // The recycle bin only offers to open a folder from a complete restore receipt.
+  { schema: "RestoredEntry", file: "trash-restore.validators.generated.ts", dates: true },
   // Photos verifies an undo against the returned asset (web/src/photos/undoReceipts.ts).
   { schema: "PhotoAsset", file: "photos.validators.generated.ts" },
-  // Backup confirms a restore only against a full, matching file receipt.
+  // File management and backup only advance a write on a full, matching receipt.
   { schema: "FileEntry", file: "file-entry.validators.generated.ts", dates: true },
+  { schema: "TrashItem", file: "trash-item.validators.generated.ts", dates: true },
   // The timeline groups photographs by their browser-local dates. A shape
   // or timestamp failure ends this page before any of its photos are shown.
   { schema: "PhotoTimeline", file: "photo-timeline.validators.generated.ts", dates: true },
