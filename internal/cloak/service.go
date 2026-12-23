@@ -256,9 +256,13 @@ func (s *Service) Events(account, profileRef string) ([]Event, error) {
 	if err != nil {
 		return nil, err
 	}
+	return s.events(p.ID)
+}
+
+func (s *Service) events(profile string) ([]Event, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	return s.ledger(p.ID).read()
+	return s.ledger(profile).read()
 }
 
 // keepEvidence stores a file once, named by its SHA-256.

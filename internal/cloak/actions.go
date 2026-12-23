@@ -545,9 +545,7 @@ func (s *Service) resendable(profile string, c *Case, b *Broker) error {
 	if c.State != StateBlocked || c.Outcome != "bounced" || c.Appealed || b == nil {
 		return invalid("%s 已经发过（%s），不重发", view.BrokerName, view.Label)
 	}
-	s.mu.Lock()
-	events, err := s.ledger(profile).read()
-	s.mu.Unlock()
+	events, err := s.events(profile)
 	if err != nil {
 		return err
 	}

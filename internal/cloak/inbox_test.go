@@ -148,3 +148,31 @@ func TestSettled(t *testing.T) {
 		}
 	}
 }
+
+// Two replies about one letter read together are each judged by the case as
+// the one before left it, as they would be in two reads.
+func TestRepliesReadTogetherFollowOneAnother(t *testing.T) {
+	const deleted = "Your personal information has been deleted."
+	for name, second := range map[string]string{
+		"receipt":      "We have received your request and will respond within 45 days.",
+		"verification": "Please confirm your request by clicking the link below to verify your privacy request.",
+		"refusal":      "We are unable to honor your request.",
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := newInboxFixture(t)
+			now := f.clock.Now()
+			cite := header("In-Reply-To", "<"+caseOf(t, f.s, f.ben.ID, "zoominfo").MessageID+">")
+			kept := f.kept(f.ben.ID)
+			f.mail("ben", "zoominfo", "Re: privacy request", deleted, now, cite)
+			f.mail("ben", "zoominfo", "Re: privacy request", second, now, cite)
+			f.mail("ben", "whitepages", "Your privacy request", deleted, now)
+			f.poll()
+			expectCase(t, f.s, f.ben.ID, "zoominfo", StateAwaitingProcessing, "deleted")
+			expectCase(t, f.s, f.ben.ID, "whitepages", StateAwaitingProcessing, "deleted")
+			expectCase(t, f.s, f.dan.ID, "zoominfo", StateSubmitted, "")
+			if got := f.kept(f.ben.ID); got != kept+2 {
+				t.Fatalf("%d replies kept, want 2", got-kept)
+			}
+		})
+	}
+}
