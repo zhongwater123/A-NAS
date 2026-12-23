@@ -145,6 +145,21 @@ describe("v1.12 start", () => {
     );
     fireEvent.pointerLeave(selectedClip, { pointerType: "mouse" });
     expect(document.querySelector("video")).toBeNull();
+
+    let pending: AbortSignal | undefined;
+    server.use(
+      http.get("/api/v1/spaces/{spaceId}/entries", async ({ request, response }) => {
+        pending = request.signal;
+        await new Promise<void>((resolve) => request.signal.addEventListener("abort", () => resolve(), { once: true }));
+        return response(200).json({ items: [first, second] });
+      }),
+    );
+    fireEvent.pointerEnter(selectedClip, { pointerType: "mouse" });
+    await waitFor(() => expect(pending?.aborted).toBe(false));
+    fireEvent.pointerLeave(selectedClip, { pointerType: "mouse" });
+    await waitFor(() => expect(pending?.aborted).toBe(true));
+    expect(document.querySelector("video")).toBeNull();
+
     await click("返回");
     await click(name);
     expect(await button("开始 AI 剪辑")).toBeEnabled();

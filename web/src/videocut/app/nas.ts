@@ -5,7 +5,7 @@ import { APIError, currentSessionEpoch } from "../../api/client";
 import { errorText } from "../../api/errorMessages";
 import { requestKey } from "../../api/requestKey";
 import type { FileEntry } from "../../api.generated";
-import { filePreviewURL, listEntries, listSpaces } from "../../files/api";
+import { filePreviewURL, listEntries, listSpaces, readEntries } from "../../files/api";
 import { spaceLabel } from "../../lib/spaces";
 import { addFiles, createProject, type Project, putFileThumbnail } from "../api/client";
 import { referenceNasVideo } from "../api/nas";
@@ -139,9 +139,9 @@ export function useNasPreview(asset?: string) {
   return useQuery({
     queryKey: ["videocut", "nasInline", session, asset],
     enabled: !!entry,
-    queryFn: async () => {
+    queryFn: async ({ signal }) => {
       if (!entry) return null;
-      const items = await listEntries(entry.spaceId, entry.parentId);
+      const items = await readEntries(entry.spaceId, entry.parentId, signal);
       if (session !== currentSessionEpoch()) return null;
       const original = items.find((item) => item.id === entry.id);
       return original &&
