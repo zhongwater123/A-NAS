@@ -1,8 +1,9 @@
 import { client } from "../api/client";
+import { receipt } from "../api/receipt";
 import type { FileEntry } from "../api.generated";
 import { validateFileEntry } from "../file-entry.validators.generated";
 import { announceRestored } from "../files/changes";
-import { receipt, refused } from "./api";
+import { refused } from "./api";
 
 export class RestoreUnconfirmed extends Error {}
 

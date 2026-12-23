@@ -5,12 +5,13 @@ import { keepPreviousData, QueryClient, useQuery } from "@tanstack/react-query";
 import { ReactNode } from "react";
 
 import { APIError } from "../api/client";
+import { errorText } from "../api/errorMessages";
 import { formatBytes } from "../lib/bytes";
 import { useDebounced } from "../lib/debounce";
 import { EntryIcon, Spinner } from "../ui/workspace";
 import { type FileSearchMatch, searchFiles } from "./api";
 import styles from "./files.module.css";
-import { formatFileDate, messageOf } from "./model";
+import { formatFileDate } from "./model";
 
 // A refused search (4xx) is not tried again; one the server could not answer
 // is, once. Nothing is kept once the results are no longer shown.
@@ -61,7 +62,7 @@ export function FileSearchResults({
 
   let body: ReactNode;
   if (search.isError && !result) {
-    body = <p className={styles.fileSearchState}>{failure(search.error)}</p>;
+    body = <p className={styles.fileSearchState}>{errorText(search.error, "fileSearch")}</p>;
   } else if (!result) {
     body = (
       <p className={styles.fileSearchState}>
@@ -102,7 +103,7 @@ export function FileSearchResults({
                 ? "匹配的项目较多，只显示前面的，输入更多字可缩小范围"
                 : "没有查完所有名称，输入更多字再试"),
             result.indexing && "文件名索引尚未建完，结果可能不全",
-            search.isError && failure(search.error),
+            search.isError && errorText(search.error, "fileSearch"),
           ]
             .filter(Boolean)
             .join("；")}
@@ -110,15 +111,6 @@ export function FileSearchResults({
       )}
     </div>
   );
-}
-
-// failure says why a search failed; the server refuses a query that is
-// empty or longer than 100 characters, and a member's searches past the few
-// it runs or keeps waiting at once.
-function failure(error: unknown): string {
-  if (error instanceof APIError && error.code === "validation_failed") return "搜索词需要 1 到 100 个字";
-  if (error instanceof APIError && error.code === "search_busy") return "同时进行的搜索太多，请稍后再试";
-  return messageOf(error);
 }
 
 // place is where a match is: its space, then the folders down to it.

@@ -74,7 +74,8 @@ export async function listTrash(signal?: AbortSignal): Promise<WorkspaceTrashedP
 }
 export const restorePage = (pageId: string) =>
   call(client.POST("/api/v1/workspace/trash/{pageId}/restore", page(pageId)));
-export const purgePage = (pageId: string) => call(client.DELETE("/api/v1/workspace/trash/{pageId}", page(pageId)));
+export const purgePage = (pageId: string) =>
+  call(client.DELETE("/api/v1/workspace/trash/{pageId}", { ...page(pageId), middleware: [expectedStatus(204)] }));
 
 const versionPath = (pageId: string, version: number) =>
   `/api/v1/workspace/pages/${encodeURIComponent(pageId)}/versions/${version}`;
