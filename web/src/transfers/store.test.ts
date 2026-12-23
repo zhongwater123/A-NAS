@@ -1,4 +1,6 @@
 import { focusManager } from "@tanstack/react-query";
+import { HttpResponse } from "msw";
+import { Upload } from "tus-js-client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 const tus = vi.hoisted(() => {
@@ -78,11 +80,13 @@ vi.mock("../api/client", async (original) => ({
 }));
 
 import { APIError, csrfHeader } from "../api/client";
+import { deferred } from "../test/deferred";
 import { transfer, transfersHandlers } from "../test/handlers/transfers";
-import { server } from "../test/server";
+import { apiError, http, server } from "../test/server";
 import type { Transfer } from "./api";
 import * as transferAPI from "./api";
 import { transferItems } from "./model";
+import { clearFinished, dismiss, reattach } from "./records";
 import { classifyUploadError, hasFailedReceipt, TransferStore, type UploadTarget } from "./store";
 
 const target: UploadTarget = {
@@ -111,7 +115,7 @@ beforeEach(() => {
   const transfers = transfersHandlers(() => listed);
   calls = transfers.sent;
   server.use(...transfers.handlers);
-  store = new TransferStore();
+  store = new TransferStore(Upload);
   store.attach("user:alice");
 });
 
@@ -182,7 +186,7 @@ describe("the upload queue", () => {
 
     // The browser closed after the bytes but before the album's final status.
     store.reset();
-    store = new TransferStore();
+    store = new TransferStore(Upload);
     store.attach("user:alice");
     store.enqueue([{ file: file("a.mov") }], { ...target, destination });
     const [, reopened] = tus.uploads;
@@ -292,14 +296,11 @@ describe("the upload queue", () => {
 
   it("refreshes after clearing history even if the first list is still pending", async () => {
     store.reset();
-    let answer!: (items: Transfer[]) => void;
-    const first = new Promise<Transfer[]>((resolve) => {
-      answer = resolve;
-    });
+    const { promise: first, resolve: answer } = deferred<Transfer[]>();
     const list = vi.spyOn(transferAPI, "listTransfers").mockReturnValueOnce(first).mockResolvedValue([]);
     try {
       store.attach("user:alice");
-      const clearing = store.clearFinished();
+      const clearing = clearFinished(store);
       await vi.waitFor(() => expect(list).toHaveBeenCalledTimes(2), { timeout: 600 });
       expect(list.mock.calls[0][0]?.aborted).toBe(true);
       answer([transfer({ id: "removed" })]);
@@ -318,6 +319,7 @@ describe("the upload queue", () => {
       .spyOn(transferAPI, "listTransfers")
       .mockResolvedValueOnce([current])
       .mockRejectedValueOnce(new Error("offline"))
+      .mockRejectedValueOnce(new Error("still offline"))
       .mockResolvedValue([]);
     focusManager.setFocused(false);
     const unwatch = store.watch();
@@ -326,26 +328,60 @@ describe("the upload queue", () => {
       expect(store.getSnapshot().server).toEqual([current]);
       await vi.advanceTimersByTimeAsync(1500);
       expect(list).toHaveBeenCalledTimes(2);
-      expect(store.getSnapshot().server).toEqual([current]);
+      const stale = store.getSnapshot();
+      expect(stale).toMatchObject({ server: [current], listError: true });
+      await vi.advanceTimersByTimeAsync(1500);
+      expect(list).toHaveBeenCalledTimes(3);
+      expect(store.getSnapshot()).toBe(stale);
       await vi.advanceTimersByTimeAsync(1500);
       expect(store.getSnapshot().server).toEqual([]);
+      expect(store.getSnapshot().listError).toBe(false);
       store.reset();
       await vi.advanceTimersByTimeAsync(30000);
-      expect(list).toHaveBeenCalledTimes(3);
+      expect(list).toHaveBeenCalledTimes(4);
     } finally {
       focusManager.setFocused(undefined);
       unwatch();
       list.mockRestore();
     }
   });
+
+  it("joins a running list read on retry and drops its failure on account switch", async () => {
+    await store.refresh();
+    const late = deferred<Transfer[]>();
+    const list = vi
+      .spyOn(transferAPI, "listTransfers")
+      .mockRejectedValueOnce(new Error("offline"))
+      .mockReturnValueOnce(late.promise)
+      .mockResolvedValue([]);
+    try {
+      await store.refresh();
+      expect(store.getSnapshot()).toMatchObject({ loaded: true, listError: true });
+      const pending = store.refresh();
+      const retry = store.retryList();
+      const signal = list.mock.calls[1][0];
+      expect(list).toHaveBeenCalledTimes(2);
+      expect(signal?.aborted).toBe(false);
+
+      store.attach("user:bob");
+      expect(signal?.aborted).toBe(true);
+      expect(store.getSnapshot()).toMatchObject({ loaded: false, listError: false, server: [] });
+      await store.retryList();
+      late.reject(new Error("old account's read failed"));
+      await Promise.all([pending, retry]);
+      expect(list).toHaveBeenCalledTimes(3);
+      expect(store.getSnapshot()).toMatchObject({ loaded: true, listError: false, server: [] });
+    } finally {
+      late.resolve([]);
+      list.mockRestore();
+    }
+  });
+
   it.each(["same", "different"])("ignores a delayed list after a newer poll for the %s account", async (account) => {
     await store.refresh();
     const old = transfer({ id: "old" });
     const recent = transfer({ id: "recent" });
-    let answer!: (items: Transfer[]) => void;
-    const first = new Promise<Transfer[]>((resolve) => {
-      answer = resolve;
-    });
+    const { promise: first, resolve: answer } = deferred<Transfer[]>();
     const list = vi.spyOn(transferAPI, "listTransfers").mockReturnValueOnce(first).mockResolvedValue([recent]);
     try {
       const pending = store.refresh();
@@ -401,6 +437,155 @@ describe("the upload queue", () => {
     expect(phases()).toEqual(Array(6).fill(phase));
     store.enqueue([{ file: file("later.jpg") }], target);
     expect(tus.uploads).toHaveLength(4);
+  });
+
+  it.each(["batch", "all"])("publishes one complete queue per %s control, including new starts", async (scope) => {
+    const files = Array.from({ length: 64 }, (_, i) => ({ file: file(`f${i}`), directories: ["A", "B"] }));
+    const batch = store.enqueue(files, target);
+    const before = store.getSnapshot().uploads;
+    const seen: string[][] = [];
+    const stop = store.subscribe(() => seen.push(phases()));
+    const pause = () => (scope === "all" ? store.pauseAll() : store.pauseBatch(batch));
+    const resume = () => (scope === "all" ? store.resumeAll() : store.resumeBatch(batch));
+    pause();
+    pause();
+    expect(seen).toHaveLength(1);
+    expect(seen[0]).toEqual(Array(64).fill("paused"));
+    expect(tus.uploads.map((upload) => upload.aborted)).toEqual([1, 1, 1]);
+    expect(before[0].phase).toBe("running");
+    expect(before[3].phase).toBe("queued");
+
+    resume();
+    resume();
+    expect(seen).toHaveLength(2);
+    expect(seen[1]).toEqual(before.map((upload) => upload.phase));
+    expect(tus.uploads.slice(3).map((upload) => upload.file.name)).toEqual(["f0", "f1", "f2"]);
+    expect(tus.uploads[3].options.metadata.relativePath).toBe("A/B");
+    expect(store.getSnapshot().uploads[3].file).toBe(files[3].file);
+
+    const settled = before.map(({ key }) => store.settled(key));
+    store.cancelBatch(batch);
+    store.cancelBatch(batch);
+    stop();
+    expect(seen).toHaveLength(3);
+    expect(seen[2]).toEqual(Array(64).fill("canceled"));
+    expect(tus.uploads.map((upload) => upload.aborted)).toEqual(Array(6).fill(1));
+    expect((await Promise.all(settled)).map((upload) => upload?.phase)).toEqual(Array(64).fill("canceled"));
+  });
+
+  it("fills freed slots from other batches and keeps each known upload pending until its own receipt", async () => {
+    listed = ["a", "b"].map((id) => transfer({ id, direction: "upload", state: "running", finishedAt: undefined }));
+    const batch = store.enqueue([{ file: file("a") }, { file: file("b") }], target);
+    store.enqueue(
+      ["c", "d", "e", "f"].map((name) => ({ file: file(name) })),
+      target,
+    );
+    tus.uploads[0].created("a");
+    tus.uploads[1].created("b");
+    const before = store.getSnapshot().uploads;
+    const seen: string[][] = [];
+    const stop = store.subscribe(() => seen.push(phases()));
+    store.pauseBatch(batch);
+    store.pauseBatch(batch);
+    expect(seen).toEqual([["paused", "paused", "running", "running", "running", "queued"]]);
+    expect(store.getSnapshot().uploads[2]).toBe(before[2]);
+    expect(tus.uploads.map((upload) => upload.file.name)).toEqual(["a", "b", "c", "d", "e"]);
+    stop();
+    await vi.waitFor(() => expect(calls).toHaveLength(2));
+    store.resumeBatch(batch);
+    expect(phases().slice(0, 2)).toEqual(["queued", "queued"]);
+    tus.uploads[2].options.onSuccess();
+    expect(tus.uploads[5].options).toMatchObject({ endpoint: null, uploadUrl: "/api/v1/uploads/a" });
+    store.cancelBatch(batch);
+    store.cancelBatch(batch);
+    expect(phases()).toEqual(["canceling", "canceling", "completed", "running", "running", "running"]);
+    await vi.waitFor(() => expect(phases().slice(0, 2)).toEqual(["canceled", "canceled"]));
+    expect(calls.map((call) => call.path).sort()).toEqual([
+      "/api/v1/transfers/a/cancel",
+      "/api/v1/transfers/a/pause",
+      "/api/v1/transfers/b/cancel",
+      "/api/v1/transfers/b/pause",
+    ]);
+  });
+
+  it("does not let stopped attempts update or finish their replacement", async () => {
+    const batch = store.enqueue([{ file: file("a") }], target);
+    const old = tus.uploads[0];
+    const preparing = old.options.onBeforeRequest({
+      getMethod: () => "POST",
+      getURL: () => "/api/v1/uploads",
+      setHeader: vi.fn(),
+    });
+    store.pauseBatch(batch);
+    store.resumeBatch(batch);
+    await expect(preparing).rejects.toThrow("upload was stopped");
+    const current = tus.uploads[1];
+    current.created("new");
+    old.created("old");
+    old.options.onProgress(8);
+    old.options.onSuccess();
+    expect(old.fail("PATCH", 503)).toBe(false);
+    expect(store.getSnapshot().uploads[0]).toMatchObject({ phase: "running", transferId: "new", transferred: 0 });
+    store.cancelBatch(batch);
+    expect(current.aborted).toBe(1);
+  });
+
+  it("resumes only paused files globally, and only recoverable failures in a batch", async () => {
+    const batch = store.enqueue(
+      [{ file: file("empty", 0) }, { file: file("terminal") }, { file: file("retry") }, { file: file("pause") }],
+      target,
+    );
+    tus.uploads[1].created("terminal");
+    tus.uploads[1].fail("HEAD", 423, "", "failed");
+    tus.uploads[2].fail("POST", 400);
+    const reopened = store.reopened(store.getSnapshot().uploads[2].key);
+    store.pauseAll();
+    expect(phases()).toEqual(["running", "failed", "failed", "paused"]);
+    tus.uploads[0].fail("POST", 423, "upload_receipt_pending");
+    store.resumeAll();
+    expect(phases()).toEqual(["failed", "failed", "failed", "running"]);
+    store.resumeBatch(batch);
+    expect(await reopened).toBe(true);
+    expect(phases()).toEqual(["failed", "failed", "running", "running"]);
+    store.cancelBatch(batch);
+    expect(phases()).toEqual(["failed", "failed", "canceled", "canceled"]);
+    expect(tus.uploads.slice(4).map((upload) => upload.file.name)).toEqual(["pause", "retry"]);
+    expect(calls).toEqual([]);
+  });
+
+  it("follows the same files when dismissing an earlier record shifts their rows", async () => {
+    store.enqueue(
+      ["first", "second", "third"].map((name) => ({ file: file(name) })),
+      target,
+    );
+    const [first, second, third] = store.getSnapshot().uploads;
+    store.cancel(first.key);
+    tus.uploads[1].fail("POST", 400);
+    const gone = store.reopened(first.key);
+    const reopened = store.reopened(second.key);
+    const settled = store.settled(third.key);
+    dismiss(store, first.key);
+    expect(await gone).toBe(false);
+    store.cancel(third.key);
+    dismiss(store, second.key);
+    expect(await reopened).toBe(false);
+    expect(await settled).toMatchObject({ key: third.key, phase: "canceled" });
+  });
+
+  it("runs a destination follow-up once without resending the file or blocking a newly queued upload", () => {
+    const batch = store.enqueue([{ file: file("photo") }], {
+      ...target,
+      destination: { endpoint: "/api/v1/photos/uploads", metadata: { libraryId: "library:mine" } },
+    });
+    const [photo] = store.getSnapshot().uploads;
+    tus.uploads[0].options.onSuccess();
+    const redo = vi.fn(() => store.enqueue([{ file: file("next") }], target));
+    store.refuse(photo.key, { code: "photos_unavailable", message: "" }, "相册服务暂时不可用", false, redo);
+    store.resumeBatch(batch);
+    store.resumeBatch(batch);
+    expect(redo).toHaveBeenCalledOnce();
+    expect(phases()).toEqual(["completed", "running"]);
+    expect(tus.uploads.map((upload) => upload.file.name)).toEqual(["photo", "next"]);
   });
 
   it("asks once about taken names and remembers the answer for the batch", () => {
@@ -557,8 +742,8 @@ describe("the upload queue", () => {
     expect(tus.terminated[0].headers).toEqual(csrfHeader("DELETE"));
     expect(await store.settled(b.key)).toMatchObject({ phase: "canceled" });
     // Dismissing what was sent there leaves the NAS's transfer list alone too.
-    store.dismiss(a.key);
-    store.dismiss(b.key);
+    void dismiss(store, a.key);
+    void dismiss(store, b.key);
     await vi.advanceTimersByTimeAsync(0);
     expect(calls.filter((call) => call.method !== "GET")).toEqual([]);
   });
@@ -721,6 +906,18 @@ describe("the upload queue", () => {
     expect(calls).toContainEqual({ path: "/api/v1/transfers/upload-a/cancel", method: "POST" });
   });
 
+  it("removes an upload that just completed although the last list still shows it running", async () => {
+    listed = [transfer({ id: "upload-a", direction: "upload", state: "running", finishedAt: undefined })];
+    store.enqueue([{ file: file("a.jpg") }], target);
+    tus.uploads[0].created("upload-a");
+    await store.refresh();
+    tus.uploads[0].options.onSuccess();
+    listed = [];
+    await dismiss(store, store.getSnapshot().uploads[0].key);
+    expect(calls).toContainEqual({ path: "/api/v1/transfers/upload-a", method: "DELETE" });
+    expect(store.getSnapshot().uploads).toEqual([]);
+  });
+
   it("matches files picked again to uploads a closed page left behind", async () => {
     const left = (id: string, name: string, size: number, lastModified: number): Transfer => ({
       id,
@@ -739,7 +936,7 @@ describe("the upload queue", () => {
     });
     listed = [left("upload-x", "x.mov", 10, 1), left("upload-y", "y.mov", 10, 2)];
     await store.refresh();
-    const result = store.reattach([file("x.mov", 10, 1), file("y.mov", 10, 99), file("z.mov", 10, 1)]);
+    const result = reattach(store, [file("x.mov", 10, 1), file("y.mov", 10, 99), file("z.mov", 10, 1)]);
     expect(result).toEqual({ matched: 1, ambiguous: 0, unmatched: 2 });
     expect(tus.uploads[0].options).toMatchObject({ uploadUrl: "/api/v1/uploads/upload-x", endpoint: null });
     expect(store.getSnapshot().uploads[0]).toMatchObject({ transferred: 4, target: { parentId: "file:photos" } });
@@ -873,6 +1070,8 @@ describe("the upload queue", () => {
     ["network", 0, ""],
     ["gateway", 502, ""],
     ["pending", 423, "upload_receipt_pending"],
+    ["an uncertain save", 422, "upload_result_unknown"],
+    ["an uncertain save, from an older NAS", 423, "upload_result_unknown"],
   ] as const)("does not repeat an empty upload after %s", async (_, status, code) => {
     const empty = file("empty.txt", 0);
     store.enqueue([{ file: empty }], target);
@@ -890,9 +1089,141 @@ describe("the upload queue", () => {
     await vi.advanceTimersByTimeAsync(15_000);
     expect(tus.uploads).toHaveLength(1);
     expect(store.getSnapshot().uploads[0].error?.code).toBe("upload_creation_unconfirmed");
-    store.dismiss(key);
+    dismiss(store, key);
     expect(store.getSnapshot().uploads).toEqual([]);
     expect(calls).toEqual([]);
+  });
+
+  it("lets later files upload while the NAS saves the ones it has", async () => {
+    store.enqueue(
+      ["a", "b", "c", "d", "e", "f", "g"].map((name) => ({ file: file(`${name}.mov`) })),
+      target,
+    );
+    expect(tus.uploads).toHaveLength(3);
+    for (const [index, upload] of tus.uploads.slice(0, 3).entries()) {
+      upload.created(`upload-${index}`);
+      upload.options.onProgress(10);
+      // Asking again at once would keep the place in the queue.
+      expect(upload.fail("PATCH", 423, "upload_receipt_pending")).toBe(false);
+    }
+    const sent = () => tus.uploads.slice(3).map((upload) => upload.file.name);
+    expect(sent()).toEqual(["d.mov", "e.mov", "f.mov"]);
+    expect(phases()).toEqual(["queued", "queued", "queued", "running", "running", "running", "queued"]);
+
+    // The three are asked about beside the files being sent, again and again.
+    for (let round = 0; round < 3; round += 1) {
+      const before = tus.uploads.length;
+      await vi.advanceTimersByTimeAsync(5000);
+      const asked = tus.uploads.slice(before);
+      expect(asked.map((upload) => upload.url)).toEqual([0, 1, 2].map((index) => `/api/v1/uploads/upload-${index}`));
+      for (const upload of asked) expect(upload.fail("HEAD", 423)).toBe(false);
+    }
+    await vi.advanceTimersByTimeAsync(5000);
+    void tus.uploads.at(-3)!.complete();
+    expect(phases()).toEqual(["completed", "running", "running", "running", "running", "running", "queued"]);
+    void tus.uploads[3].complete();
+    expect(phases()).toEqual(["completed", "running", "running", "completed", "running", "running", "running"]);
+  });
+
+  it("stops sending files when too many wait to be saved", async () => {
+    store.enqueue(
+      Array.from({ length: 20 }, (_, index) => ({ file: file(`${index}.mov`) })),
+      target,
+    );
+    for (let index = 0; index < tus.uploads.length; index += 1) {
+      tus.uploads[index].created(`upload-${index}`);
+      tus.uploads[index].options.onProgress(10);
+      tus.uploads[index].fail("PATCH", 423, "upload_receipt_pending");
+    }
+    expect(tus.uploads).toHaveLength(15);
+    // Once one is saved, the next is sent.
+    await vi.advanceTimersByTimeAsync(5000);
+    expect(tus.uploads).toHaveLength(30);
+    void tus.uploads[15].complete();
+    expect(tus.uploads.slice(30).map((upload) => upload.file.name)).toEqual(["15.mov"]);
+  });
+
+  it("gives a file that still has bytes to send a place again", async () => {
+    store.enqueue(
+      ["a", "b", "c", "d", "e"].map((name) => ({ file: file(`${name}.mov`) })),
+      target,
+    );
+    tus.uploads[0].created("upload-a");
+    tus.uploads[0].options.onProgress(10);
+    tus.uploads[0].fail("PATCH", 423, "ERR_UPLOAD_LOCKED");
+    expect(tus.uploads.at(-1)!.file.name).toBe("d.mov");
+    await vi.advanceTimersByTimeAsync(5000);
+    // The NAS answers for the address, so the rest is sent there.
+    const again = tus.uploads.at(-1)!;
+    expect(again.url).toBe("/api/v1/uploads/upload-a");
+    again.options.onUploadUrlAvailable();
+    void tus.uploads[1].complete();
+    expect(phases()).toEqual(["running", "completed", "running", "running", "queued"]);
+  });
+
+  it("keeps the place of a file the NAS has not received in full", async () => {
+    store.enqueue(
+      ["a", "b", "c", "d"].map((name) => ({ file: file(`${name}.mov`) })),
+      target,
+    );
+    tus.uploads[0].created("upload-a");
+    tus.uploads[0].options.onProgress(4);
+    expect(tus.uploads[0].fail("PATCH", 423, "ERR_UPLOAD_LOCKED")).toBe(true);
+    expect(tus.uploads).toHaveLength(3);
+    await vi.advanceTimersByTimeAsync(5000);
+    expect(tus.uploads.slice(3).map((upload) => upload.file.name)).toEqual(["a.mov"]);
+  });
+
+  it("settles a cancellation whose file was saved but is not listed yet", async () => {
+    await store.refresh();
+    listed = [transfer({ id: "upload-a", direction: "upload", state: "running", finishedAt: undefined })];
+    store.enqueue([{ file: file("a.mov") }], target);
+    tus.uploads[0].created("upload-a");
+    tus.uploads[0].options.onProgress(10);
+    server.use(
+      http.post("/api/v1/transfers/{transferId}/cancel", ({ response }) =>
+        response.untyped(HttpResponse.json(apiError("upload_receipt_pending"), { status: 423 })),
+      ),
+    );
+    store.cancel(store.getSnapshot().uploads[0].key);
+    expect(phases()).toEqual(["canceling"]);
+    listed = [
+      transfer({ id: "upload-a", direction: "upload", state: "completed", entryId: undefined, savedName: "a (1).mov" }),
+    ];
+    await vi.waitFor(() => expect(store.getSnapshot().uploads[0].cancelUnconfirmed).toBe("unknown"));
+    await vi.advanceTimersByTimeAsync(500);
+    await vi.waitFor(() => expect(phases()).toEqual(["completed"]));
+    expect(store.getSnapshot().uploads[0]).toMatchObject({ savedName: "a (1).mov", cancelUnconfirmed: undefined });
+  });
+
+  it("reads the list again soon after a change when an older read answers in between", async () => {
+    await store.refresh();
+    const older = deferred<Transfer[]>();
+    const started = transfer({ id: "download-new", state: "pending", finishedAt: undefined, contentUrl: undefined });
+    const create = vi.spyOn(transferAPI, "createDownload").mockResolvedValue(started);
+    const list = vi
+      .spyOn(transferAPI, "listTransfers")
+      .mockReturnValueOnce(older.promise)
+      .mockResolvedValue([transfer({ id: "download-new" })]);
+    try {
+      const reading = store.refresh();
+      await store.download(["file:a"]);
+      expect(store.getSnapshot().server).toEqual([started]);
+      // Sent before the download began, so it does not know of it.
+      older.resolve([]);
+      await reading;
+      expect(store.getSnapshot().server).toEqual([]);
+      await vi.advanceTimersByTimeAsync(500);
+      expect(list).toHaveBeenCalledTimes(2);
+      expect(store.getSnapshot().server).toMatchObject([{ id: "download-new", state: "completed" }]);
+      // One read answers the change; the usual cadence follows.
+      await vi.advanceTimersByTimeAsync(5000);
+      expect(list).toHaveBeenCalledTimes(2);
+    } finally {
+      older.resolve([]);
+      list.mockRestore();
+      create.mockRestore();
+    }
   });
 
   it("asks before the page closes while uploads are unfinished", () => {

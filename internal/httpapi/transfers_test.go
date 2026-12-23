@@ -8,6 +8,7 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -401,6 +402,20 @@ func accountsUser(f *transferFixture, username string) (accounts.User, error) {
 }
 
 func TestUploadReceiptGateEmptyCreationDoesNotClaimSuccessWithoutReceipt(t *testing.T) {
+	// The browser replay test consumes the same response, including its JSON bytes.
+	raw, err := os.ReadFile("testdata/tus-empty-creation-pending.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var response struct {
+		Status  int               `json:"status"`
+		Headers map[string]string `json:"headers"`
+		Body    string            `json:"body"`
+	}
+	if err := json.Unmarshal(raw, &response); err != nil {
+		t.Fatal(err)
+	}
+
 	f := newTransferFixture(t)
 	db, err := sqlitedb.Open(f.path, sqlitedb.Options{})
 	if err != nil {
@@ -417,12 +432,16 @@ func TestUploadReceiptGateEmptyCreationDoesNotClaimSuccessWithoutReceipt(t *test
 		"Upload-Length":   "0",
 		"Upload-Metadata": tusMetadata(map[string]string{"filename": name, "spaceId": f.shared.ID, "conflict": "rename"}),
 	}, "", true)
-	if created.Code != http.StatusLocked || errorCode(t, created) != "upload_receipt_pending" {
-		t.Fatalf("zero-byte POST with pending receipt = %d %s", created.Code, created.Body.String())
+	if created.Code != response.Status || created.Body.String() != response.Body {
+		t.Fatalf("zero-byte POST with pending receipt = %d %q, want %d %q", created.Code, created.Body.String(), response.Status, response.Body)
 	}
-	// tusd's early error currently sends no creation Location; the browser
-	// must not turn this ordinary unknown result into a new POST.
-	if location := created.Header().Get("Location"); location != "" {
+	for key, want := range response.Headers {
+		if got := created.Header().Get(key); got != want {
+			t.Fatalf("zero-byte POST %s = %q, want %q", key, got, want)
+		}
+	}
+	// The early error provides no upload URL, so the browser cannot resume it by ID.
+	if location := created.Header().Values("Location"); len(location) != 0 {
 		t.Fatalf("unexpected creation URL on the unconfirmed response: %q", location)
 	}
 	readList := func() transfers.Transfer {
@@ -440,6 +459,39 @@ func TestUploadReceiptGateEmptyCreationDoesNotClaimSuccessWithoutReceipt(t *test
 	if pending.ID == "" || pending.FinishedAt != nil || pending.EntryID != "" {
 		t.Fatalf("pending zero receipt projected terminal metadata: %#v", pending)
 	}
+	owner, err := accountsUser(f, "member")
+	if err != nil {
+		t.Fatal(err)
+	}
+	fileCtx := accounts.WithSessionToken(ctx, f.member.cookie.Value)
+	readSaved := func(stage string) files.Entry {
+		t.Helper()
+		entries, err := f.files.List(fileCtx, owner, f.shared.ID, "")
+		if err != nil || len(entries) != 1 || entries[0].ID == "" || entries[0].Name != name ||
+			entries[0].Kind != files.EntryKindFile || entries[0].SizeBytes != 0 {
+			t.Fatalf("%s: want one saved empty file, got %#v, %v", stage, entries, err)
+		}
+		return entries[0]
+	}
+	saved := readSaved("before receipt flush")
+	content, err := f.files.OpenContent(fileCtx, owner, saved.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	body, readErr := io.ReadAll(io.LimitReader(content.Reader, 1))
+	closeErr := content.Reader.Close()
+	if readErr != nil || closeErr != nil || len(body) != 0 {
+		t.Fatalf("saved file before receipt flush: read %d bytes, read error %v, close error %v", len(body), readErr, closeErr)
+	}
+
+	uploadPath := "/api/v1/uploads/" + pending.ID
+	head := tus(f.member, http.MethodHead, uploadPath, nil, "", false)
+	if head.Code != http.StatusLocked || head.Body.Len() != 0 || head.Header().Get("Tus-Resumable") != "1.0.0" ||
+		len(head.Header().Values("Upload-Offset")) != 0 || len(head.Header().Values("Location")) != 0 ||
+		len(head.Header().Values("Upload-Receipt-State")) != 0 {
+		t.Fatalf("pending HEAD = %d %v %q, want 423 without a body, offset, URL or terminal state",
+			head.Code, head.Header(), head.Body.String())
+	}
 	if _, err := db.ExecContext(ctx, "DROP TRIGGER gate_fail_empty_terminal"); err != nil {
 		t.Fatal(err)
 	}
@@ -450,16 +502,15 @@ func TestUploadReceiptGateEmptyCreationDoesNotClaimSuccessWithoutReceipt(t *test
 	f.service.Run(runCtx)
 	final := readList()
 	if final.ID != pending.ID || final.State != transfers.StateCompleted ||
-		final.EntryID == "" || final.FinishedAt == nil || final.TotalBytes != 0 || final.TransferredBytes != 0 {
-		t.Fatalf("durable zero-byte receipt: %#v", final)
+		final.EntryID != saved.ID || final.FinishedAt == nil || final.TotalBytes != 0 || final.TransferredBytes != 0 {
+		t.Fatalf("durable zero-byte receipt: %#v, saved file ID %q", final, saved.ID)
 	}
-	owner, err := accountsUser(f, "member")
-	if err != nil {
-		t.Fatal(err)
+	head = tus(f.member, http.MethodHead, uploadPath, nil, "", false)
+	if head.Code != http.StatusOK || head.Body.Len() != 0 || head.Header().Get("Upload-Offset") != "0" ||
+		head.Header().Get("Upload-Length") != "0" {
+		t.Fatalf("completed HEAD = %d %v %q, want 200 with zero offset and length", head.Code, head.Header(), head.Body.String())
 	}
-	fileCtx := accounts.WithSessionToken(ctx, f.member.cookie.Value)
-	filesInSpace, err := f.files.List(fileCtx, owner, f.shared.ID, "")
-	if err != nil || len(filesInSpace) != 1 || filesInSpace[0].Name != name || filesInSpace[0].ID != final.EntryID {
-		t.Fatalf("empty upload was not committed exactly once: %#v, %v", filesInSpace, err)
+	if entry := readSaved("after receipt flush"); entry.ID != saved.ID {
+		t.Fatalf("receipt flush changed the saved file ID: %q to %q", saved.ID, entry.ID)
 	}
 }

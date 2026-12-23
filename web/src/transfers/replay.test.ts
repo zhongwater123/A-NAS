@@ -1,7 +1,9 @@
 import { waitFor } from "@testing-library/react";
 import { HttpResponse, http } from "msw";
+import { Upload } from "tus-js-client";
 import { beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 
+import pendingCreation from "../../../internal/httpapi/testdata/tus-empty-creation-pending.json";
 import { setWriteGate } from "../api/client";
 import { transfersHandlers } from "../test/handlers/transfers";
 import { server } from "../test/server";
@@ -15,7 +17,7 @@ vi.mock("tus-js-client", () =>
 // Exercise tus-js-client itself: on a failed HEAD it can fall back to POST
 // internally, before the queue sees an error.
 it("does not replay a committed upload after a lost PATCH reply and history removal in another tab", async () => {
-  const store = new TransferStore();
+  const store = new TransferStore(Upload);
   const requests: string[] = [];
   server.use(
     ...transfersHandlers().handlers,
@@ -54,13 +56,93 @@ it("does not replay a committed upload after a lost PATCH reply and history remo
   }
 });
 
+// A browser reports a changed, moved or unplugged local file as it reports a
+// lost connection, and the queue used to stop every upload and try it again
+// for as long as the page was open.
+it("fails only the upload whose local file can no longer be read", async () => {
+  const store = new TransferStore();
+  const requests: string[] = [];
+  server.use(
+    ...transfersHandlers().handlers,
+    http.post("*/api/v1/uploads", ({ request }) => {
+      const id = atob(/filename ([^,]+)/.exec(request.headers.get("Upload-Metadata") ?? "")![1]);
+      requests.push(`POST ${id}`);
+      return new HttpResponse(null, {
+        status: 201,
+        headers: { Location: `/api/v1/uploads/${id}`, "Tus-Resumable": "1.0.0" },
+      });
+    }),
+    http.patch("*/api/v1/uploads/:id", ({ params }) => {
+      requests.push(`PATCH ${String(params.id)}`);
+      return new HttpResponse(null, { status: 204, headers: { "Upload-Offset": "5", "Tus-Resumable": "1.0.0" } });
+    }),
+  );
+  const gone = new File(["hello"], "gone.mov");
+  gone.slice = (...range) => {
+    const part = File.prototype.slice.apply(gone, range);
+    part.arrayBuffer = () => Promise.reject(new DOMException("The file changed.", "NotReadableError"));
+    return part;
+  };
+  try {
+    store.attach("user:alice");
+    store.enqueue([{ file: gone }, { file: new File(["hello"], "kept.mov") }], {
+      spaceId: "space:shared",
+      spaceKind: "shared",
+      parentId: "",
+      folders: [],
+    });
+    await waitFor(() =>
+      expect(store.getSnapshot().uploads.map((upload) => upload.phase)).toEqual(["failed", "completed"]),
+    );
+    expect(store.getSnapshot().uploads[0].error?.code).toBe("file_unreadable");
+    expect(store.getSnapshot().holds).toEqual([]);
+    expect(requests.toSorted()).toEqual(["PATCH kept.mov", "POST gone.mov", "POST kept.mov"]);
+  } finally {
+    store.reset();
+  }
+});
+
+it("sends only the current attempt after a batch pause and resume during tus preparation", async () => {
+  const store = new TransferStore(Upload);
+  const requests: string[] = [];
+  server.use(
+    ...transfersHandlers().handlers,
+    http.post("*/api/v1/uploads", () => {
+      requests.push("POST");
+      return new HttpResponse(null, {
+        status: 201,
+        headers: { Location: "/api/v1/uploads/current", "Tus-Resumable": "1.0.0" },
+      });
+    }),
+    http.patch("*/api/v1/uploads/current", () => {
+      requests.push("PATCH");
+      return new HttpResponse(null, { status: 204, headers: { "Upload-Offset": "5", "Tus-Resumable": "1.0.0" } });
+    }),
+  );
+  try {
+    store.attach("user:alice");
+    const batch = store.enqueue([{ file: new File(["hello"], "a.txt") }], {
+      spaceId: "space:shared",
+      spaceKind: "shared",
+      parentId: "",
+      folders: [],
+    });
+    store.pauseBatch(batch);
+    store.resumeBatch(batch);
+    await waitFor(() => expect(store.getSnapshot().uploads[0].phase).toBe("completed"));
+    expect(requests).toEqual(["POST", "PATCH"]);
+  } finally {
+    store.reset();
+  }
+});
+
 // An upload is a write like any other, though tus-js-client sends it and not
 // the API client: one that a step of VNAS starts waits for the member.
 it.each([
   { answer: "does not allow", allowed: false },
   { answer: "allows", allowed: true },
 ])("asks before it creates an upload, and the member $answer it", async ({ allowed }) => {
-  const store = new TransferStore();
+  const store = new TransferStore(Upload);
   const asked: string[] = [];
   const requests: string[] = [];
   const release = setWriteGate(async (method, path) => {
@@ -103,6 +185,49 @@ it.each([
     expect(asked).toEqual(["POST /api/v1/uploads"]);
   } finally {
     release();
+    store.reset();
+  }
+});
+
+it.each(["legacy", "current"] as const)("does not resend an uncertain empty creation (%s)", async (client) => {
+  const store = new TransferStore(Upload);
+  const requests: string[] = [];
+  server.use(
+    ...transfersHandlers().handlers,
+    http.post("*/api/v1/uploads", ({ request }) => {
+      requests.push(request.headers.get("Upload-Length") ?? "missing");
+      return new HttpResponse(pendingCreation.body, {
+        status: pendingCreation.status,
+        headers: pendingCreation.headers,
+      });
+    }),
+  );
+  const file = new File([], "empty.txt");
+  try {
+    if (client === "legacy") {
+      // Old store treats an initial 422 as invalid, while 423 is busy.
+      const ended = new Promise<Error>((resolve) =>
+        new Upload(file, {
+          endpoint: "/api/v1/uploads",
+          storeFingerprintForResuming: false,
+          retryDelays: [0, 1],
+          onShouldRetry: (error) => error.originalResponse?.getStatus() === 423,
+          onError: resolve,
+        }).start(),
+      );
+      expect(await ended).toBeInstanceOf(Error);
+    } else {
+      store.attach("user:alice");
+      store.enqueue([{ file }], { spaceId: "space:shared", spaceKind: "shared", parentId: "", folders: [] });
+      await waitFor(() =>
+        expect(store.getSnapshot().uploads[0]).toMatchObject({
+          phase: "failed",
+          error: { code: "upload_creation_unconfirmed" },
+        }),
+      );
+    }
+    expect(requests).toEqual(["0"]);
+  } finally {
     store.reset();
   }
 });
@@ -173,7 +298,7 @@ describe("retrying a canceled photo upload saved for resuming", () => {
         });
       }),
     );
-    const store = new TransferStore();
+    const store = new TransferStore(Upload);
     onTestFinished(() => {
       release();
       store.reset();
