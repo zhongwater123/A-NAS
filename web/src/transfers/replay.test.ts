@@ -194,60 +194,26 @@ it.each(["legacy", "current"] as const)("does not resend an uncertain empty crea
 // resumed the same address could finish it and then lose it to a late DELETE.
 // A retry therefore always sends the file again as a new upload.
 describe("retrying a canceled photo upload saved for resuming", () => {
-  const destination = {
-    endpoint,
-    metadata: { libraryId: "mine" },
-    resumeKey: "work:a",
-    retainResumeUntilProcessed: true,
-  };
-  const target = { spaceId: "", spaceKind: "private" as const, parentId: "", folders: [], destination };
-
   beforeEach(() => localStorage.clear());
 
-  const cancels = {
-    alone: (store: TransferStore) => store.cancel(store.getSnapshot().uploads[0].key),
-    "with its batch": (store: TransferStore) => store.cancelBatch(store.getSnapshot().uploads[0].batch),
-  };
-
   // retryCanceled cancels up-1 while its first part is on the way, then
-  // retries it, and returns what was asked of the NAS after the cancel. The
-  // NAS answers as photosapi does: a termination that applies drops up-1, so
-  // its HEAD is 404 (tusd's ErrNotFound); one still pending leaves the four
-  // bytes that arrived.
-  async function retryCanceled(termination: "applies" | "pending", cancel: keyof typeof cancels) {
-    const requests: string[] = [];
+  // retries it, and returns what was asked of the NAS after the cancel. A
+  // termination that applies drops up-1, so its HEAD is 404 (tusd's
+  // ErrNotFound); one still pending leaves the four bytes that arrived.
+  async function retryCanceled(cancel: "alone" | "with its batch", termination: "applies" | "pending") {
     const held = deferred();
-    let created = 0;
-    let terminated = false;
+    const { requests, offsets } = photoNas({
+      patch: async (id) => {
+        if (id === "up-1") await held.promise;
+        return undefined;
+      },
+    });
     server.use(
-      ...transfersHandlers().handlers,
-      http.post(`*${endpoint}`, () => {
-        created += 1;
-        requests.push(`POST up-${created}`);
-        return new HttpResponse(null, { status: 201, headers: { ...tus, Location: `${endpoint}/up-${created}` } });
-      }),
-      http.patch(`*${endpoint}/:id`, async ({ params, request }) => {
-        const offset = request.headers.get("Upload-Offset");
-        requests.push(`PATCH ${params.id} @${offset}`);
-        if (params.id === "up-1" && offset === "0") {
-          await held.promise;
-          return new HttpResponse(null, { status: 503 });
-        }
-        return new HttpResponse(null, { status: 204, headers: { ...tus, "Upload-Offset": "10" } });
-      }),
       http.delete(`*${endpoint}/:id`, async ({ params }) => {
         requests.push(`DELETE ${params.id}`);
         if (termination === "pending") await held.promise;
-        else terminated = true;
+        else delete offsets[String(params.id)];
         return new HttpResponse(null, { status: 204, headers: tus });
-      }),
-      http.head(`*${endpoint}/:id`, ({ params }) => {
-        requests.push(`HEAD ${params.id}`);
-        if (terminated) return new HttpResponse(null, { status: 404, headers: tus });
-        return new HttpResponse(null, {
-          status: 200,
-          headers: { ...tus, "Upload-Offset": "4", "Upload-Length": "10" },
-        });
       }),
     );
     const store = new TransferStore();
@@ -256,10 +222,12 @@ describe("retrying a canceled photo upload saved for resuming", () => {
       store.reset();
     });
     store.attach("user:alice");
-    store.enqueue([{ file: new File(["x".repeat(10)], "a.mov", { lastModified: 1 }) }], target);
+    store.enqueue([{ file: photoFile() }], resumableTarget({ retainResumeUntilProcessed: true }));
     await waitFor(() => expect(requests).toEqual(["POST up-1", "PATCH up-1 @0"]));
+    offsets["up-1"] = 4;
     const [task] = store.getSnapshot().uploads;
-    cancels[cancel](store);
+    if (cancel === "alone") store.cancel(task.key);
+    else store.cancelBatch(task.batch);
     await waitFor(() => expect(requests).toContain("DELETE up-1"));
     expect(store.getSnapshot().uploads[0]).toMatchObject({ phase: "canceled" });
     // The address is forgotten with the cancel, before its DELETE is answered.
@@ -280,7 +248,7 @@ describe("retrying a canceled photo upload saved for resuming", () => {
   ] as const)(
     "sends the file again as a new upload, canceled $cancel, when the termination $termination",
     async ({ cancel, termination }) => {
-      const { upload, requests } = await retryCanceled(termination, cancel);
+      const { upload, requests } = await retryCanceled(cancel, termination);
       // Whether or not the NAS has dropped up-1 yet, the retry never touches it.
       expect(requests).toEqual(["POST up-2", "PATCH up-2 @0"]);
       expect(upload).toMatchObject({ transferId: "up-2", transferred: 10 });
