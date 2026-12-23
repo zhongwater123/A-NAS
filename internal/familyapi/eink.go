@@ -292,7 +292,7 @@ func (h *handler) deviceNext(w http.ResponseWriter, r *http.Request) {
 	decision := eink.Decide(eink.Ask{
 		Now: now, Known: screen.SeenAt != nil, Shown: shown, Current: key, Dirty: dirty, Pressed: pressed,
 		Poll: time.Duration(screen.PollMinutes) * time.Minute, Turn: content.turn,
-		Called: screen.NextAt != nil && eink.AtNight(screen.NextAt.In(now.Location())),
+		Called: screen.NextAt != nil && eink.AtNight(screen.NextAt.In(now.Location())), Over: content.over(shown),
 	})
 	answer := deviceAnswer{Action: decision.Action, Reason: decision.Reason, Key: key, Bar: BarPath,
 		ServerTime: now.Format(deviceTime), NextAt: decision.NextAt.Format(deviceTime)}
@@ -412,6 +412,15 @@ type screenContent struct {
 	key  string
 	draw func(*eink.Fonts, time.Time) *image.Gray
 	turn time.Time
+	// ended is the key of the visitor page whose time is up, before any
+	// notice; empty while it is on or once someone turned it off.
+	ended string
+}
+
+// over tells whether shown, a key a screen reports, is the visitor page
+// whose time is up, with or without the notice it may have carried.
+func (c screenContent) over(shown string) bool {
+	return c.ended != "" && (shown == c.ended+":bw" || shown == family.WithNotice(c.ended, hostNotice)+":bw")
 }
 
 // morningTurn is written at the bottom of the morning page.
@@ -443,6 +452,9 @@ func (h *handler) content(ctx context.Context, now time.Time, role, notice strin
 		return screenContent{}, err
 	}
 	content.key = family.WithNotice(content.key, notice)
+	if !guests && !visitor.Until.IsZero() {
+		content.ended = visitor.Key()
+	}
 	return content, nil
 }
 

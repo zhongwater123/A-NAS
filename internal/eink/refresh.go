@@ -54,6 +54,9 @@ type Ask struct {
 	Turn time.Time
 	// Called is set when the screen was told to ask in the night, for a Turn.
 	Called bool
+	// Over is set while the screen still shows a page whose time is up: the
+	// visitor page after visitor mode ended by itself.
+	Over bool
 }
 
 // Decision is the answer to an Ask.
@@ -66,16 +69,17 @@ type Decision struct {
 
 // Decide answers a screen, in the order the spec gives: power-on, a pasted
 // bar, a pressed key, night, unchanged, changed. Only the first three redraw
-// at night, and a screen called for a Turn then; anything else waits for the
-// morning. A screen so called is asked back a poll later: it may not have
-// got the picture, and would show the old one until the morning.
+// at night, and a screen called for a Turn then or showing a page that is
+// over; anything else waits for the morning. Such a screen is asked back a
+// poll later, also when that is at night: it may not have got the picture,
+// and would show the old one until the morning.
 func Decide(ask Ask) Decision {
 	poll := ask.Poll
 	if poll <= 0 {
 		poll = DayPoll
 	}
 	next := ask.Now.Add(poll).Truncate(time.Second)
-	turned := quiet(ask.Now) && ask.Called && ask.Shown != ask.Current
+	turned := ask.Shown != ask.Current && (ask.Over || quiet(ask.Now) && ask.Called)
 	if morning := morningAfter(ask.Now); turned && next.After(morning) || !turned && (quiet(ask.Now) || quiet(next)) {
 		next = morning
 	}

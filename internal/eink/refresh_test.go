@@ -55,6 +55,12 @@ func TestDecide(t *testing.T) {
 			ActionNone, ReasonNight, at(28, 7, 0)},
 		{"called near the morning, it is not asked back past it", Ask{Now: at(28, 6, 55), Known: true, Shown: shown, Current: other, Called: true},
 			ActionFull, ReasonChanged, at(28, 7, 0)},
+		{"a page over just before the night is asked about again at night", Ask{Now: at(27, 21, 50), Known: true, Shown: shown, Current: other, Over: true},
+			ActionFull, ReasonChanged, at(27, 22, 5)},
+		{"a page still over at night is redrawn", Ask{Now: at(27, 22, 5), Known: true, Shown: shown, Current: other, Over: true},
+			ActionFull, ReasonChanged, at(27, 22, 20)},
+		{"any other change just before the night is not", Ask{Now: at(27, 21, 50), Known: true, Shown: shown, Current: other},
+			ActionFull, ReasonChanged, at(28, 7, 0)},
 		{"a screen's own poll", Ask{Now: at(27, 10, 0), Known: true, Shown: shown, Current: shown, Poll: time.Minute},
 			ActionNone, ReasonSame, at(27, 10, 1)},
 	} {

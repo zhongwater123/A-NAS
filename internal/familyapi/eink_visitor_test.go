@@ -24,6 +24,7 @@ func TestVisitorModeEndsInTheNightToo(t *testing.T) {
 		want   time.Time
 	}{
 		{"15:00", time.Date(2026, 12, 11, 15, 0, 0, 0, time.Local), 0, time.Date(2026, 12, 11, 19, 0, 0, 0, time.Local)},
+		{"17:50", time.Date(2026, 12, 11, 17, 50, 0, 0, time.Local), 0, time.Date(2026, 12, 11, 21, 50, 0, 0, time.Local)},
 		{"18:00", time.Date(2026, 12, 11, 18, 0, 0, 0, time.Local), 0, time.Date(2026, 12, 11, 22, 0, 0, 0, time.Local)},
 		{"18:30", time.Date(2026, 12, 11, 18, 30, 0, 0, time.Local), 0, time.Date(2026, 12, 11, 22, 30, 0, 0, time.Local)},
 		{"20:00", time.Date(2026, 12, 11, 20, 0, 0, 0, time.Local), 0, time.Date(2026, 12, 12, 0, 0, 0, 0, time.Local)},
