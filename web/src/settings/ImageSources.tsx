@@ -301,9 +301,6 @@ function FileSource({ onPick }: { onPick: (entry: FileEntry) => void }) {
 function PhotoSource({ onPick }: { onPick: (asset: PhotoAsset) => void }) {
   const [libraries, setLibraries] = useState<PhotoLibrary[]>();
   const [libraryID, setLibraryID] = useState("");
-  const [assets, setAssets] = useState<PhotoAsset[]>();
-  const [next, setNext] = useState<string>();
-  const [more, setMore] = useState(false);
   const [error, setError] = useState("");
   useEffect(() => {
     void listPhotoLibraries()
@@ -313,57 +310,12 @@ function PhotoSource({ onPick }: { onPick: (asset: PhotoAsset) => void }) {
           .sort((left, right) => (left.kind === "private" ? -1 : 1) - (right.kind === "private" ? -1 : 1));
         setLibraries(own);
         setLibraryID(own[0]?.id ?? "");
-        if (!own.length) setAssets([]);
       })
       .catch((caught) => {
         setLibraries([]);
-        setAssets([]);
         setError(messageOf(caught));
       });
   }, []);
-  // Each library shows nothing until its own photos arrive.
-  const [libraryBefore, setLibraryBefore] = useState(libraryID);
-  if (libraryBefore !== libraryID) {
-    setLibraryBefore(libraryID);
-    if (libraryID) {
-      setAssets(undefined);
-      setNext(undefined);
-      setError("");
-    }
-  }
-  useEffect(() => {
-    if (!libraryID) return;
-    let current = true;
-    void listTimeline(libraryID, "", 120)
-      .then((page) => {
-        if (current) {
-          setAssets(page.items);
-          setNext(page.next);
-        }
-      })
-      .catch((caught) => {
-        if (current) {
-          setAssets([]);
-          setError(messageOf(caught));
-        }
-      });
-    return () => {
-      current = false;
-    };
-  }, [libraryID]);
-  const loadMore = async () => {
-    if (!next) return;
-    setMore(true);
-    try {
-      const page = await listTimeline(libraryID, next, 120);
-      setAssets([...(assets ?? []), ...page.items]);
-      setNext(page.next);
-    } catch (caught) {
-      setError(messageOf(caught));
-    } finally {
-      setMore(false);
-    }
-  };
   return (
     <div className={styles.avdBrowser}>
       {libraries && libraries.length > 1 && (
@@ -378,6 +330,63 @@ function PhotoSource({ onPick }: { onPick: (asset: PhotoAsset) => void }) {
           </div>
         </div>
       )}
+      {error && <Banner tone="error">{error}</Banner>}
+      {libraryID ? (
+        <PhotoLibraryGrid key={libraryID} libraryID={libraryID} onPick={onPick} />
+      ) : libraries === undefined ? (
+        <Loading text="正在读取照片…" />
+      ) : (
+        !error && <Empty icon={Images} title="还没有照片" text="导入相册的照片会出现在这里。" />
+      )}
+    </div>
+  );
+}
+
+// Pagination belongs to this visit, not to an ID shared by later visits.
+function PhotoLibraryGrid({ libraryID, onPick }: { libraryID: string; onPick: (asset: PhotoAsset) => void }) {
+  const [assets, setAssets] = useState<PhotoAsset[]>();
+  const [next, setNext] = useState<string>();
+  const [more, setMore] = useState(false);
+  const [error, setError] = useState("");
+  const owner = useRef<AbortController>(undefined);
+  useEffect(() => {
+    const visit = new AbortController();
+    owner.current = visit;
+    void listTimeline(libraryID, "", 120, visit.signal)
+      .then((page) => {
+        if (owner.current === visit && !visit.signal.aborted) {
+          setAssets(page.items);
+          setNext(page.next);
+        }
+      })
+      .catch((caught) => {
+        if (owner.current === visit && !visit.signal.aborted) {
+          setAssets([]);
+          setError(messageOf(caught));
+        }
+      });
+    return () => {
+      owner.current = undefined;
+      visit.abort();
+    };
+  }, [libraryID]);
+  const loadMore = async () => {
+    const visit = owner.current;
+    if (!next || !visit || visit.signal.aborted) return;
+    setMore(true);
+    try {
+      const page = await listTimeline(libraryID, next, 120, visit.signal);
+      if (owner.current !== visit || visit.signal.aborted) return;
+      setAssets([...(assets ?? []), ...page.items]);
+      setNext(page.next);
+    } catch (caught) {
+      if (owner.current === visit && !visit.signal.aborted) setError(messageOf(caught));
+    } finally {
+      if (owner.current === visit && !visit.signal.aborted) setMore(false);
+    }
+  };
+  return (
+    <>
       {error && <Banner tone="error">{error}</Banner>}
       {assets === undefined ? (
         <Loading text="正在读取照片…" />
@@ -415,7 +424,7 @@ function PhotoSource({ onPick }: { onPick: (asset: PhotoAsset) => void }) {
           )}
         </>
       )}
-    </div>
+    </>
   );
 }
 
