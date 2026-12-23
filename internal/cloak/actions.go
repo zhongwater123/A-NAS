@@ -126,6 +126,23 @@ type sendAppealArgs struct {
 	Broker  string `json:"broker"`
 }
 
+// toolArgs is the type of a tool's arguments, empty.
+func toolArgs(tool string) (into any, ok bool) {
+	switch tool {
+	case ToolSendLetters:
+		return &sendLettersArgs{}, true
+	case ToolRecordDrop:
+		return &recordDropArgs{}, true
+	case ToolReviewReply:
+		return &reviewReplyArgs{}, true
+	case ToolWithdrawConsent:
+		return &withdrawArgs{}, true
+	case ToolSendAppeal:
+		return &sendAppealArgs{}, true
+	}
+	return nil, false
+}
+
 func invalid(format string, args ...any) error {
 	return fmt.Errorf("%w: %s", ErrInvalid, fmt.Sprintf(format, args...))
 }
@@ -264,19 +281,8 @@ func (s *Service) CardOf(account, id string) (Card, error) {
 // approved for exactly these arguments, once. attachment is the screenshot
 // the MCP server read for cloak_record_drop. The answer is for the assistant.
 func (s *Service) Apply(ctx context.Context, account, tool string, args, attachment []byte) string {
-	var into any
-	switch tool {
-	case ToolSendLetters:
-		into = &sendLettersArgs{}
-	case ToolRecordDrop:
-		into = &recordDropArgs{}
-	case ToolReviewReply:
-		into = &reviewReplyArgs{}
-	case ToolWithdrawConsent:
-		into = &withdrawArgs{}
-	case ToolSendAppeal:
-		into = &sendAppealArgs{}
-	default:
+	into, ok := toolArgs(tool)
+	if !ok {
 		return "没有这个工具。"
 	}
 	digest, err := canonical(tool, args, into)

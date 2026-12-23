@@ -337,6 +337,16 @@ class CloakToolTests(unittest.TestCase):
         self.assertEqual(self.calls[-1][1]["tool"], "mcp__anas__cloak_send_appeal")
         self.assertEqual(self.calls[-1][1]["args"], {"profile": "self", "broker": "acxiom"})
 
+    def test_the_shared_calls_are_sent_as_the_product_service_expects(self):
+        # internal/cloak/contract_test.go reads the same cases: the card's call and this one
+        # must come to the same digest there.
+        fixture = Path(__file__).parent / "fixtures" / "cloak-apply.json"
+        for case in json.loads(fixture.read_text(encoding="utf-8")):
+            name = case["tool"].removeprefix("mcp__anas__")
+            getattr(anas, name)(**case["written"])
+            op, body = self.calls[-1]
+            self.assertEqual((op, body["tool"], body["args"]), ("apply", case["tool"], case["sent"]))
+
     def test_profiles_are_filled_in_on_the_settings_page(self):
         # What is said to VNAS goes to its cloud model: no tool takes a profile's details, and
         # the tools say where the profile is filled in instead of claiming it stays on the NAS.
