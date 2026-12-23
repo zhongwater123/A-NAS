@@ -227,6 +227,13 @@ class BrokenFilterTest(unittest.TestCase):
         self.assertGreater(overall["app_stories_with_controls"], 0)
         for rule in ("S7", "S3 document", "trash", "hidden person", "never kind"):
             self.assertGreater(overall["unfiltered"].get(rule, 0), 0, rule)
+        # A rule that only the yearly review tests is tested; one that nothing tests is named.
+        self.assertNotIn("drawer place", overall["unfiltered"])
+        self.assertGreater(overall["unfiltered_recap"].get("drawer place", 0), 0)
+        self.assertNotIn("drawer place", overall["rules_with_nothing_to_stop"])
+        self.assertEqual(overall["rules_with_nothing_to_stop"], ["removed"])
+        self.assertTrue(mc.untested(overall).endswith(": removed"))
+        self.assertIsNone(mc.untested({"rules_with_nothing_to_stop": []}))
 
     def test_a_document_filter_that_drops_nothing_is_caught(self):
         with mock.patch.object(mc.pipeline, "drop_s3", side_effect=lambda photos, _line: (photos, {})):

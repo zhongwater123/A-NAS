@@ -42,10 +42,10 @@ fixed (hash) points, through all six surfaces, and reports how many times any
 controlled photo or story reached any surface (it must be 0) and what the
 controls cost in shown stories. `Check` counts them from the whole library, before
 any filter, and calls none of the code it checks. A year without any filter or
-control shows which rules had something to stop: a rule with nothing to stop was not
-tested. The run fails when a rule was broken, when no library could be simulated, or
-when a rule could not be checked (photos without a document score, S7 keys that match
-no photo).
+control shows which rules had something to stop, in the app or in the yearly review at
+its end: a rule with nothing to stop was not tested, and the run ends by naming it. The
+run fails when a rule was broken, when no library could be simulated, or when a rule
+could not be checked (photos without a document score, S7 keys that match no photo).
 """
 
 import argparse
@@ -402,14 +402,17 @@ def simulate(photos, weights, stacks, trips, start, days=365, controls=None, rul
 
 
 def unfiltered(photos, weights, stacks, trips, start, check, rules):
-    """{rule: photos and stories it covers that a year without any filter or control shows in the app}."""
-    hits = Counter()
+    """{surface: {rule: photos and stories it covers that a year without any filter or control shows
+    there}}, for the app and for the yearly review of what the app showed."""
+    app, shown = Counter(), []
 
     def after_day(today, _candidates, chosen):
-        hits.update({rule: n for (_surface, rule), n in check.broken({"app": chosen}, today).items()})
+        shown.extend(chosen)
+        app.update({rule: n for (_surface, rule), n in check.broken({"app": chosen}, today).items()})
 
     pipeline.run_user(photos, weights, stacks, start, 365, trips=trips, after_day=after_day, **rules)
-    return dict(hits)
+    recap = check.broken({"recap": shown}, start + timedelta(days=364))
+    return {"app": dict(app), "recap": {rule: n for (_surface, rule), n in recap.items()}}
 
 
 def audit(libraries, weights, stacks, trips, blocked=frozenset(), head=None, rules=None, s3=None, hashes=None):
@@ -446,10 +449,12 @@ def audit(libraries, weights, stacks, trips, blocked=frozenset(), head=None, rul
                                                    if reason.startswith("S")))
         result["no_document_score"] = check.no_document_score
         result["rules"] = sorted(check.rules())
-        result["unfiltered"] = unfiltered(whole, weights, stacks.get(user, []), trips.get(user, []), start, check, rules)
+        bare = unfiltered(whole, weights, stacks.get(user, []), trips.get(user, []), start, check, rules)
+        result["unfiltered"], result["unfiltered_recap"] = bare["app"], bare["recap"]
         report["users"][user] = result
     users = report["users"].values()
     stopped = sum((Counter(u["unfiltered"]) for u in users), Counter())
+    stopped_recap = sum((Counter(u["unfiltered_recap"]) for u in users), Counter())
     report["overall"] = {
         "libraries": len(report["users"]),
         "violations": sum(sum(u["violations"].values()) for u in users),
@@ -462,7 +467,9 @@ def audit(libraries, weights, stacks, trips, blocked=frozenset(), head=None, rul
         "withdrawn_at_year_end": sum(u["withdrawn_at_year_end"] for u in users),
         "hidden_after_seen": sum(u["hidden_after_seen"] for u in users),
         "unfiltered": dict(stopped),
-        "rules_with_nothing_to_stop": sorted({rule for u in users for rule in u["rules"]} - set(stopped)),
+        "unfiltered_recap": dict(stopped_recap),
+        "rules_with_nothing_to_stop": sorted({rule for u in users for rule in u["rules"]}
+                                             - set(stopped) - set(stopped_recap)),
         "no_document_score": sum(u["no_document_score"] for u in users),
         "s7_keys_without_photo": len(set(blocked) - {p.key for photos in libraries.values() for p in photos}),
     }
@@ -482,6 +489,12 @@ def problems(overall):
     if overall["s7_keys_without_photo"]:
         found.append(f"{overall['s7_keys_without_photo']} S7 keys match no photo")
     return found
+
+
+def untested(overall):
+    """The line that names the rules a pass says nothing about, or None."""
+    rules = overall["rules_with_nothing_to_stop"]
+    return f"not tested, nothing to stop in the app or the yearly review: {', '.join(rules)}" if rules else None
 
 
 def main():
@@ -533,6 +546,8 @@ def main():
     with open(args.out, "w", encoding="utf-8") as file:
         json.dump(report, file, ensure_ascii=False, indent=1, default=str)
     print(json.dumps(report["overall"], ensure_ascii=False, indent=1))
+    if untested(report["overall"]):
+        print(untested(report["overall"]))
     if report["overall"]["problems"]:
         raise SystemExit("not passed: " + "; ".join(report["overall"]["problems"]))
 
