@@ -1,6 +1,6 @@
 import { isCancelledError, useQuery } from "@tanstack/react-query";
 import { CircleAlert, Download, RefreshCw, Search, X } from "lucide-react";
-import { Component, createRef, ReactNode, useLayoutEffect, useMemo, useState } from "react";
+import { createRef, PureComponent, ReactNode, useLayoutEffect, useMemo, useState } from "react";
 
 import { useLocalQueryClient } from "../ui/useLocalQueryClient";
 import { ContainerLogLine, ContainerSummary, readContainerLogs } from "./api";
@@ -67,7 +67,10 @@ export function ContainerLogs({
     if (canRead()) void logs.refetch({ cancelRefetch: false });
   };
   const needle = query.trim().toLowerCase();
-  const visible = lines && needle ? lines.filter((line) => line.text.toLowerCase().includes(needle)) : (lines ?? []);
+  const visible = useMemo(
+    () => (lines && needle ? lines.filter((line) => line.text.toLowerCase().includes(needle)) : (lines ?? [])),
+    [lines, needle],
+  );
   const download = () => {
     const text = visible.map((line) => `${line.time ?? ""}\t${line.stream}\t${line.text}`).join("\n");
     const url = URL.createObjectURL(new Blob([`${text}\n`], { type: "text/plain;charset=utf-8" }));
@@ -166,7 +169,7 @@ type ScrollSnapshot = { kind: "bottom" } | { kind: "anchor"; index: number; offs
 // restore an unambiguous retained line after the commit. A query may settle
 // long after the user scrolled, so neither the request nor a scroll event
 // itself is a reliable snapshot of that commit's previous layout.
-class LogViewport extends Component<LogViewportProps, Record<string, never>, ScrollSnapshot> {
+class LogViewport extends PureComponent<LogViewportProps, Record<string, never>, ScrollSnapshot> {
   private body = createRef<HTMLDivElement>();
   private pinned = true;
 

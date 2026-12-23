@@ -7,7 +7,7 @@ import { session } from "../test/fixtures";
 import { appsHandlers } from "../test/handlers/apps";
 import { container, containerSnapshot } from "../test/handlers/docker";
 import { apiError, http, server } from "../test/server";
-import { DockerPanel } from "./DockerPanel";
+import { containerPollInterval, DockerPanel } from "./DockerPanel";
 
 const example = container("reader");
 const inventory = containerSnapshot({ containers: [example] });
@@ -176,6 +176,58 @@ describe("Docker log read scope", () => {
     const retained = within(log).getByText("line 41").parentElement!;
     expect(retained.getBoundingClientRect().top).toBe(93);
   });
+  it("preserves paused filtered logs and their reading position across inventory updates", async () => {
+    vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
+    let inventories = 0;
+    let reads = 0;
+    server.use(
+      ...appsHandlers(() => []),
+      http.get("/api/v1/containers", ({ response }) =>
+        response(200).json({
+          ...inventory,
+          containers: [{ ...example, status: `Up ${++inventories} hours` }],
+        }),
+      ),
+      http.get("/api/v1/containers/{containerId}/logs", ({ response }) =>
+        response(200).json({ lines: lines(++reads === 1 ? 1 : 11, 200) }),
+      ),
+    );
+    render(<DockerPanel />);
+    const row = await screen.findByRole("article", { name: "容器 reader" });
+    fireEvent.click(within(row).getByRole("button", { name: "查看 reader 的日志" }));
+    const log = await screen.findByRole("log", { name: "reader 日志" });
+    await screen.findByText("共 200 行");
+    const follow = screen.getByRole("button", { name: "自动刷新" });
+    fireEvent.click(follow);
+    expect(follow).toHaveAttribute("aria-pressed", "false");
+    const filter = screen.getByRole("textbox", { name: "筛选日志" });
+    fireEvent.change(filter, { target: { value: "line" } });
+    filter.focus();
+    const { offset } = geometry(log);
+    log.scrollTop = offset(40) + 7;
+    fireEvent.scroll(log);
+    const anchor = () =>
+      Array.from(log.children).find((child) => child.querySelector("span")?.textContent === "line 41");
+    const before = anchor();
+    expect(before?.getBoundingClientRect().top).toBe(93);
+    const prior = log.scrollTop;
+    await act(async () => vi.advanceTimersByTime(containerPollInterval));
+    expect(await screen.findByText("已运行 2 小时")).toBeVisible();
+    expect(reads).toBe(1);
+    expect(filter).toHaveFocus();
+    expect(filter).toHaveValue("line");
+    expect(log.scrollTop).toBe(prior);
+    expect(anchor()).toBe(before);
+    fireEvent.click(screen.getByRole("button", { name: "刷新日志" }));
+    await waitFor(() => expect(log).toHaveTextContent("line 210"));
+    expect(anchor()?.getBoundingClientRect().top).toBe(93);
+    expect(reads).toBe(2);
+    fireEvent.change(filter, { target: { value: "line 210" } });
+    expect(log.children).toHaveLength(1);
+    expect(log).toHaveTextContent("line 210");
+    expect(reads).toBe(2);
+  });
+
   it("keeps an unverified paused tail failed across minimize/restore until explicit retry", async () => {
     vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
     let reads = 0;
