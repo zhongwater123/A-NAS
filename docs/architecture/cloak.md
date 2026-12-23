@@ -25,7 +25,7 @@ VNAS 窗口（成员的浏览器）              设置 → 隐形斗篷（成�
 
 - **放在产品服务里**，不新加服务、身份或套接字：沙箱里的 MCP 服务器经已有的伙伴套接字（`/run/anas-assistant-companion/companion.sock`，ADR 0024 决定 3、8）到产品服务，产品服务按对端 UID 认出成员。定时任务与闲时整理的单元没有这个套接字，斗篷工具在那里答“没有连接”。
 - Hermes 不上网、不拿邮箱密码，也不经手档案。发信、收信都在产品服务里做。
-- 斗篷默认关闭：产品服务的环境里设了 `ANAS_CLOAK_ENABLED=true` 才打开（`cmd/anas-api/cloak.go`）；关着时 `/api/v1/cloak/*` 答 503 `cloak_unavailable`，伙伴套接字上没有 `/cloak/*`，工具答“隐形斗篷没有在这台 NAS 上打开”。
+- 斗篷默认关闭：产品服务的环境里设了 `ANAS_CLOAK_ENABLED=true` 才打开（`cmd/anas-api/cloak.go`）；关着时 `/api/v1/cloak/*` 答 503 `cloak_unavailable`，伙伴套接字上没有 `/cloak/*`，助手也没有 `cloak_*` 工具：`anas_mcp.py` 启动时在套接字上问一次，答 404 或没人监听（定时任务）就不注册。所以打开或关掉之后，已经在跑的助手实例要重启才跟上。各工具共用的说明只写在 `cloak_status` 里一次；不放进 MCP 服务器的 `instructions`，Hermes（8fd9f706）不把它交给模型。
 
 ## 数据
 
