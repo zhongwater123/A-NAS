@@ -531,7 +531,8 @@ def vector_signals(vector, matrices):
 CAMROLL_EDGE = 500  # camroll's photos are Flickr's 500 px copies: S1 is measured at that size
 TABLE_FIELDS = ("key", "library", "taken_at", "lat", "lon", "sharpness", "sharpness_tiles", "sharpness_face",
                 "brightness", "clipped_high", "clipped_low", "document", "aesthetic", "nudity", "injury",
-                "place", "place_name", "country", "admin1", "place_km", "stack", "place_display", "utc_offset")
+                "place", "place_name", "country", "admin1", "place_km", "stack", "place_display", "utc_offset",
+                "media_type")  # media_type only where the key does not end in the file's name
 
 
 def read_geo(path):
@@ -775,7 +776,8 @@ def signal_table(photos, image, location, model_dir=None, geonames=None, edge=ED
     rows, unreadable = {}, []
     for photo in sorted(photos, key=lambda p: (p.library, p.key)):
         row = {"key": photo.key, "library": photo.library,
-               "taken_at": photo.taken_at.isoformat(sep=" ") if photo.taken_at else None}
+               "taken_at": photo.taken_at.isoformat(sep=" ") if photo.taken_at else None,
+               "media_type": photo.media_type}
         try:
             data = image(photo)
             if data is not None:
@@ -823,7 +825,7 @@ def write_table(path, rows):
 
 def read_table(path):
     """{key: {signal: float or None}} of a written table, for Photo.signals."""
-    text = {"key", "library", "taken_at", "place_name", "country", "admin1", "place_display"}
+    text = {"key", "library", "taken_at", "place_name", "country", "admin1", "place_display", "media_type"}
     table = {}
     with open(path, encoding="utf-8", newline="") as file:
         for row in csv.DictReader(file):

@@ -15,7 +15,9 @@ candidates share). Run with the separate environment D:\\A-NAS-datasets\\envs\\a
     <env>\\Scripts\\python.exe -m eval.memories_iqa --albums-file <txt> --out <csv>
 
 Output CSV: key plus one column per metric. One model after another, and it resumes,
-like memories_aesthetic.
+like memories_aesthetic. A photo that one model refuses is blank in that model's column
+only. Files written before 2026-12-22 left all four blank for it: do not resume into one
+that has such rows (the 40-album sample's file has none).
 """
 
 import argparse

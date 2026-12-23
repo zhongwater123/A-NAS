@@ -9,11 +9,6 @@ import tempfile
 import unittest
 import weakref
 
-try:
-    import numpy  # noqa: F401
-except ImportError:  # make ai-test runs on the standard library; the evaluation needs this
-    raise unittest.SkipTest("the evaluation needs NumPy") from None
-
 from eval import memories_aesthetic as aesthetic
 
 alive = weakref.WeakSet()  # the models in memory
@@ -83,6 +78,26 @@ class RunModelsTest(unittest.TestCase):
             open(os.path.join(self.folder.name, name), "w", encoding="utf-8").close()
         self.run_models([("k1", "1.jpg")])
         self.assertEqual(rows(self.out), [["key", "a", "b"], ["k1", "5.00000", "5.00000"]])
+
+    def test_half_a_row_left_by_a_stopped_run_is_scored_again(self):
+        todo = [("k1", "1.jpg"), ("k2", "22.jpg"), ("k3", "333.jpg")]
+        whole = [["key", "a", "b"], ["k1", "5.00000", "5.00000"], ["k2", "6.00000", "6.00000"], ["k3", "7.00000", "7.00000"]]
+        for half in ("k2,6.0", "k2", "k2,6.00000\r"):  # stopped in the value, in the key, in the line end
+            with self.subTest(half=half):
+                for name in ("scores-a.csv", "scores-b.csv", "scores.csv"):
+                    if os.path.exists(path := os.path.join(self.folder.name, name)):
+                        os.remove(path)
+                with open(os.path.join(self.folder.name, "scores-a.csv"), "w", encoding="utf-8", newline="") as file:
+                    file.write("key,a\r\nk1,5.00000\r\n" + half)
+                with contextlib.redirect_stderr(io.StringIO()) as said:
+                    self.run_models(todo)
+                self.assertEqual(rows(self.out), whole)
+                self.assertIn("scores-a.csv: dropped half a row", said.getvalue())
+        with open(self.out, "rb+") as file:  # the same in the merged output
+            file.truncate(os.path.getsize(self.out) - 9)
+        with contextlib.redirect_stderr(io.StringIO()):
+            self.run_models(todo)
+        self.assertEqual(rows(self.out), whole)
 
     def test_other_columns_are_refused(self):
         self.run_models([("k1", "1.jpg")])

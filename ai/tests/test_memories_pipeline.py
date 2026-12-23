@@ -107,6 +107,26 @@ class RunTest(unittest.TestCase):
         self.assertEqual([kind for kind, _day in kinds], ["trip", "event"])
         self.assertLessEqual(kinds[1][1], "2025-01-08")
 
+    def test_a_trip_that_waits_shares_the_cooldown_of_the_event_it_overlaps(self):
+        # Without cross_day nothing else remembers the event: the trip came back with its photos
+        # once its kind's 60 days were over.
+        rng = np.random.default_rng(4)
+        photos = []
+        for start, count, sharp in ((datetime(2023, 1, 10, 10), 8, 5), (datetime(2023, 1, 30, 10), 11, 0)):
+            for i in range(count):
+                v = rng.normal(size=8)
+                photos.append(Photo(f"u/{start:%m%d}-{i}", "u", start + timedelta(minutes=10 * i),
+                                    vector=v / np.linalg.norm(v), signals={"sharpness_tiles": float(sharp + i)}))
+        trips = [{"key": f"trip:{members[0].taken_at:%Y-%m-%d}", "start": members[0].taken_at,
+                  "end": members[-1].taken_at, "photos": [p.key for p in members]}
+                 for members in (photos[:8], photos[11:])]
+        for cross_day in (True, False):
+            with self.subTest(cross_day=cross_day):
+                _summary, log = pipeline.run_user(photos, {"sharpness": 1.0}, [], date(2025, 1, 1), 120, trips=trips,
+                                                  cross_day=cross_day)
+                self.assertEqual([entry["key"].split(":")[0] for entry in log if entry["kind"] != "on_this_day"],
+                                 ["trip", "event"])
+
     def test_an_event_inside_a_trip_is_not_a_story_of_its_own(self):
         photos = library()
         june = [p.key for p in photos if "20240601" in p.key]
@@ -218,6 +238,14 @@ class OwnerReviewRulesTest(unittest.TestCase):
         kept, reasons = pipeline.drop_s3(photos)
         self.assertEqual([p.key for p in kept], ["teamlib:P1/IMG_0003.jpg"])
         self.assertEqual(reasons, {"png": 1, "screenshot": 1, "document": 1})
+
+    def test_s3_takes_out_a_png_whose_key_has_no_extension(self):
+        # camroll's keys are photo IDs: the type comes from the signal table.
+        table = {f"camroll:1_N01/{number}": {"library": "1_N01", "taken_at": "2010-01-01 10:00:00", "media_type": kind}
+                 for number, kind in (("10", "image/jpeg"), ("11", "image/png"), ("12", ""))}
+        kept, reasons = pipeline.drop_s3(pipeline.load_photos(table, {})["1_N01"])
+        self.assertEqual([p.key for p in kept], ["camroll:1_N01/10", "camroll:1_N01/12"])
+        self.assertEqual(reasons, {"png": 1})
 
     def test_no_two_picks_are_near_copies(self):
         when = datetime(2024, 5, 1, 10)

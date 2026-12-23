@@ -479,25 +479,31 @@ def path_b(catalog, today, head, matrices, keys):
 
 def ingest_a(catalog, head, matrices, sample):
     """Per photo: score it, find its burst partners among the Catalog's photos 30 seconds either side, store
-    the numbers. Timed for `sample` photos, each as the product would on indexing it."""
+    the numbers and the links to those partners (earlier first, as burst_pairs orders them). Timed for `sample`
+    photos, each as the product would on indexing it: the Catalog holds every link already, so the photo's own
+    are taken out first, untimed, and the table is the same again afterwards."""
     w, b = head
     db = sqlite3.connect(catalog)
     times = []
     for key in sample:
+        with db:
+            db.execute("DELETE FROM memories_bursts WHERE earlier = ? OR later = ?", (key, key))
         started = time.perf_counter()
         vector = np.frombuffer(db.execute("SELECT vector FROM embeddings WHERE object_id = ?", (key,)).fetchone()[0], "<f4")
         imp = float(vector.astype(np.float64) @ w + b)
         doc = float((matrices["document"] @ vector).max())
         nud = float((matrices["nudity"] @ vector).max())
-        lib, t = db.execute("SELECT library, taken_at FROM assets WHERE object_id = ?", (key,)).fetchone()
-        near = db.execute("""SELECT e.object_id, e.vector FROM assets a JOIN embeddings e ON e.object_id = a.object_id
+        lib, t, row = db.execute("SELECT library, taken_at, rowid FROM assets WHERE object_id = ?", (key,)).fetchone()
+        near = db.execute("""SELECT a.taken_at, a.rowid, e.object_id, e.vector
+                             FROM assets a JOIN embeddings e ON e.object_id = a.object_id
                              WHERE a.library = ? AND a.taken_at BETWEEN ? AND ? AND a.object_id != ?""",
                           (lib, t - WINDOW_S, t + WINDOW_S, key)).fetchall()
-        partners = [other for other, blob in near if float(np.frombuffer(blob, "<f4") @ vector) >= STACK_COSINE]
+        links = [(other, key) if (when, number) < (t, row) else (key, other) for when, number, other, blob in near
+                 if float(np.frombuffer(blob, "<f4") @ vector) >= STACK_COSINE]
         with db:
             db.execute("INSERT OR REPLACE INTO memories_scores VALUES (?, ?, ?, ?)", (key, imp, doc, nud))
+            db.executemany("INSERT INTO memories_bursts VALUES (?, ?)", links)
         times.append((time.perf_counter() - started) * 1000)
-        del partners
     db.close()
     return {"photos": len(times), "msMedian": round(statistics.median(times), 3),
             "msP95": round(sorted(times)[int(0.95 * len(times)) - 1], 3)}

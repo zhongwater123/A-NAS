@@ -82,15 +82,25 @@ def parse_time(value):
     return None
 
 
+MEDIA_TYPES = {".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".png": "image/png"}  # camroll has these
+
+
 def read_metadata(path):
     """[(photo ID, capture time or None)] in file order."""
+    return [(photo_id, taken_at) for photo_id, taken_at, _type in read_metadata_types(path)]
+
+
+def read_metadata_types(path):
+    """[(photo ID, capture time or None, media type or None)] in file order: the photo ID,
+    and with it camroll's keys, has no file extension."""
     rows = []
     with open(path, encoding="utf-8", newline="") as file:
         for row in csv.DictReader(file):
             image = (row.get("image") or "").strip()
             if not image:
                 continue
-            rows.append((os.path.splitext(image)[0], parse_time(row.get("datetaken"))))
+            photo_id, extension = os.path.splitext(image)
+            rows.append((photo_id, parse_time(row.get("datetaken")), MEDIA_TYPES.get(extension.lower())))
     return rows
 
 
@@ -108,10 +118,10 @@ def photos(base=None, vectors=None):
     """Every camroll photo as a Photo: library = user, vector from `vectors` when given."""
     found = []
     for user in users(base):
-        for photo_id, taken_at in read_metadata(os.path.join(root(base), user, "metadata.csv")):
+        for photo_id, taken_at, kind in read_metadata_types(os.path.join(root(base), user, "metadata.csv")):
             key = key_of(user, photo_id)
             vector = None if vectors is None else vectors.get(key)
-            found.append(Photo(key=key, library=user, taken_at=taken_at, vector=vector))
+            found.append(Photo(key=key, library=user, taken_at=taken_at, vector=vector, media_type=kind))
     return found
 
 

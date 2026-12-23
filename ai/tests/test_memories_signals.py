@@ -291,7 +291,7 @@ class CamrollTableTest(unittest.TestCase):
         user = os.path.join(base, memories_data.CAMROLL, "1_N01")
         os.makedirs(user)
         with open(os.path.join(user, "metadata.csv"), "w", encoding="utf-8") as file:
-            file.write("image,datetaken\n10.jpg,2010-01-01 10:00:00.0\n11.jpg,2010-01-01 10:00:03.0\n")
+            file.write("image,datetaken\n10.jpg,2010-01-01 10:00:00.0\n11.png,2010-01-01 10:00:03.0\n")
         rng = np.random.default_rng(3)
         with zipfile.ZipFile(os.path.join(user, "images.zip"), "w") as archive:
             for name in ("10", "11"):
@@ -325,6 +325,7 @@ class CamrollTableTest(unittest.TestCase):
         self.assertEqual(table["camroll:1_N01/10"]["stack"], 0.0)
         self.assertIsNone(table["camroll:1_N01/11"]["lat"])
         self.assertEqual(table["camroll:1_N01/10"]["place_name"], "青石")
+        self.assertEqual([table[f"camroll:1_N01/{n}"]["media_type"] for n in (10, 11)], ["image/jpeg", "image/png"])
 
     def test_read_table_keeps_place_display_as_text(self):
         # B's tables (eval-b bc04e902) carry place_display, the name a reader knows.

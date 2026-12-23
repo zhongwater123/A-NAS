@@ -48,6 +48,7 @@ class Photo:
     lat: float | None = None
     lon: float | None = None
     phash: int | None = None  # 63-bit perceptual hash (memories_layout), V1's composition check
+    media_type: str | None = None  # where the key does not end in the file's name (camroll); None: the name says it
 
 
 def auc(yes, no):

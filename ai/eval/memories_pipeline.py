@@ -96,6 +96,7 @@ def load_photos(table, vectors):
                   vector=vectors.get(key))
         p.signals = {k: v for k, v in row.items() if isinstance(v, float) or v is None}
         p.lat, p.lon = row.get("lat"), row.get("lon")
+        p.media_type = row.get("media_type") or None
         photos[p.library].append(p)
     return photos
 
@@ -243,11 +244,12 @@ def one_scene(members, photos, scores, gap_hours, cut=None):
 def s3_reason(photo, doc_line=S3_DOC_LINE):
     """Why S3 leaves a photo out of memories, or None: memories_signals.screenshot()
     (any PNG, capture time or not, or a screenshot's file name; the signal table
-    has no type or size, so the name alone), then the document score's hard line
-    (a photo of a computer screen scored 0.727 in a story its owner marked)."""
+    has no size, and a type only for camroll, whose keys leave the extension out),
+    then the document score's hard line (a photo of a computer screen scored 0.727
+    in a story its owner marked)."""
     name = photo.key.rsplit("/", 1)[-1]
-    if signals.screenshot(name, taken_at=photo.taken_at):
-        return "png" if name.lower().endswith(".png") else "screenshot"
+    if signals.screenshot(name, photo.media_type, photo.taken_at):
+        return "png" if photo.media_type == "image/png" or name.lower().endswith(".png") else "screenshot"
     document = photo.signals.get("document")
     if doc_line is not None and document is not None and document >= doc_line:
         return "document"
@@ -405,8 +407,9 @@ def run_user(photos, weights, stacks, start, days, floor=None, window=None, cros
             offered = [s for s in (exit(story, today) for story in scored) if s is not None]
         # A kind still in its cooldown cannot be shown today, so it must not push out, as the
         # higher priority, a story that can.
-        offered = [s for s in offered if s["kind"] not in last_kind
-                   or (today - last_kind[s["kind"]]).days >= KIND_COOLDOWN[s["kind"]]]
+        resting = {kind for kind, last in last_kind.items() if (today - last).days < KIND_COOLDOWN[kind]}
+        waiting = [s for s in offered if s["kind"] in resting]
+        offered = [s for s in offered if s["kind"] not in resting]
         kept_today, dropped = recall.dedupe(offered)
         chosen, kinds_today = [], set()
         for story in sorted(kept_today, key=lambda s: -s["score"]):
@@ -426,8 +429,9 @@ def run_user(photos, weights, stacks, start, days, floor=None, window=None, cros
             log.append({"day": today.isoformat(), "kind": story["kind"], "key": story["key"],
                         "score": round(story["score"], 4), "content": round(story["content"], 4),
                         "candidates": story["candidates"], "picks": story["picks"], "cover": story["cover"]})
-        # R6: a story dropped for overlapping a shown one shares its cooldown.
-        for story in dropped:
+        # R6: a story dropped for overlapping a shown one shares its cooldown, and so does one
+        # that only waited for its kind (with cross_day, `recent` would stop it anyway).
+        for story in [*dropped, *waiting]:
             if any(recall.overlap(story["picks"], other["picks"]) >= recall.OVERLAP for other in chosen):
                 last_story[story["key"]] = today
         shown_days += bool(chosen)

@@ -28,7 +28,7 @@ import os
 import sys
 import time
 
-from eval import datasets, memories_data
+from eval import datasets
 
 TOPIQ = os.path.join("topiq-iaa", "cfanet_iaa_ava_res50-3cd62bb3.pth")
 LAION = os.path.join("laion-aesthetic", "sac+logos+ava1-l14-linearMSE.pth")
@@ -37,6 +37,9 @@ CLIP = os.path.join("clip-vit-l-14", "ViT-L-14.pt")
 
 def jobs(name, base=None):
     """(key, image path) of a data set."""
+    # Imported here: memories_charm_aesthetic and its test use this module's runner without NumPy.
+    from eval import memories_data
+
     if name == "cufed":
         return memories_data.cufed_jobs(base)
     found = []
@@ -131,6 +134,19 @@ def started(path):
     return os.path.exists(path) and os.path.getsize(path) > 0
 
 
+def cut_half_row(path):
+    """Takes off a last row without its line end: a run stopped while writing leaves part of one,
+    and the next row would go on in the same line. Its photo is scored again."""
+    if not started(path):
+        return
+    with open(path, "rb+") as file:
+        data = file.read()
+        whole = data.rfind(b"\n") + 1
+        if whole < len(data):
+            print(f"{path}: dropped half a row at its end", file=sys.stderr)
+            file.truncate(whole)
+
+
 def read_rows(path):
     """{key: row} of a scores CSV; empty when there is none yet."""
     if not started(path):
@@ -143,6 +159,7 @@ def run_model(column, load, score, todo, out, batch=1, digits=5):
     """Scores the photos of todo not yet in out with one model: load() makes it,
     score(model, paths) gives one value a path, None where there is none. The model is
     freed on return, so models run through here are never in memory together."""
+    cut_half_row(out)
     new, done = not started(out), read_rows(out)
     left = [(key, path) for key, path in todo if key not in done]
     if left:
@@ -166,6 +183,7 @@ def run_models(models, todo, out):
     """models: [(column, load, score, batch)], one after another over the photos of todo not
     yet in out, each into its own file beside it; then their rows are added to out."""
     header = ["key", *[column for column, *_rest in models]]
+    cut_half_row(out)
     done = read_rows(out)
     if done and list(next(iter(done.values()))) != header:
         raise SystemExit(f"{out} has other columns than {header}: give another --out")
