@@ -1090,9 +1090,13 @@ function MemberMusicPanel({ userId, onOpenFiles }: Props) {
     try {
       confirmed = await clearRecent(signalAtOpen);
     } catch (caught) {
-      if (ownsRead() && recentRecovery.current === clear) toast({ tone: "error", text: messageOf(caught) });
+      // The clear may have completed before its transport response was lost.
+      const lost = caught instanceof APIError && caught.status === 0 && caught.code === "network_error";
+      if (ownsRead() && recentRecovery.current === clear)
+        toast({ tone: "error", text: lost ? "未收到清空确认，正在读取最新播放记录。" : messageOf(caught) });
       if (recentRecovery.current === clear) {
-        if (ownsRead() && clear.playNeedsRead) {
+        if (ownsRead() && (lost || clear.playNeedsRead)) {
+          if (lost) clear.clearResult = false;
           clear.phase = "ready";
           await clear.flush();
           return;
