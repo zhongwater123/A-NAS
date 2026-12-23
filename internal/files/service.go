@@ -116,7 +116,14 @@ type Service struct {
 	orders             map[string]*spaceOrder
 	// syncFile writes a file to the disk; tests watch when it happens.
 	syncFile func(*os.File) error
+	// trashUndoWithin is trashUndoTimeout; tests shorten it.
+	trashUndoWithin time.Duration
 }
+
+// trashUndoTimeout bounds undoing a move to the recycle bin that failed. It
+// goes on when the caller's time ran out, so a File Broker that does not
+// answer would otherwise hold the caller for as long as it is stuck.
+const trashUndoTimeout = 10 * time.Second
 
 // queryer is the catalog or a transaction on it.
 type queryer interface {
@@ -165,6 +172,7 @@ func newService(store *Store, volumeRoot string, policy Policy, fsys FileSystem,
 		location: options.Location, scheduledSpaces: make(map[string]accounts.Space),
 		temporaries: make(map[string]struct{}), takingSnapshots: make(map[string]struct{}),
 		orders: make(map[string]*spaceOrder), syncFile: (*os.File).Sync,
+		trashUndoWithin: trashUndoTimeout,
 	}
 	if service.location == nil {
 		service.location = time.Local
@@ -302,14 +310,17 @@ func (s *Service) trashEntry(ctx context.Context, actor accounts.User, spaceID, 
 		return &unrecordedTrash{move: trashMove{id: trashID, relative: trashRelative, entry: entry, from: filepath.ToSlash(relative)}, err: err}
 	}
 	if err := s.fs.Rename(ctx, source, destination); err != nil {
-		_ = s.fs.Remove(context.WithoutCancel(ctx), container)
+		cleanup, cancel := context.WithTimeout(context.WithoutCancel(ctx), s.trashUndoWithin)
+		defer cancel()
+		_ = s.fs.Remove(cleanup, container)
 		if !refusedRename(err) {
 			err = unrecorded(err)
 		}
 		return TrashItem{}, err
 	}
 	rollback := func(err error) error {
-		cleanup := context.WithoutCancel(ctx)
+		cleanup, cancel := context.WithTimeout(context.WithoutCancel(ctx), s.trashUndoWithin)
+		defer cancel()
 		if s.fs.Rename(cleanup, destination, source) != nil {
 			return unrecorded(err)
 		}

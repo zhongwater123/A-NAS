@@ -210,6 +210,67 @@ func TestAnOriginalWhoseMoveToTheTrashHadNoAnswerIsRecorded(t *testing.T) {
 	}
 }
 
+// stuckBroker makes the first move to the recycle bin and then answers
+// nothing while it is stuck, to that call or a later one.
+type stuckBroker struct {
+	files.FileSystem
+	stuck bool
+}
+
+func (b *stuckBroker) wait(ctx context.Context) error {
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-time.After(5 * time.Second):
+		return errors.New("the call waits without end")
+	}
+}
+
+func (b *stuckBroker) Rename(ctx context.Context, from, to string) error {
+	if !b.stuck {
+		return b.FileSystem.Rename(ctx, from, to)
+	}
+	return errors.Join(b.FileSystem.Rename(ctx, from, to), b.wait(ctx))
+}
+
+func (b *stuckBroker) Remove(ctx context.Context, path string) error {
+	if !b.stuck {
+		return b.FileSystem.Remove(ctx, path)
+	}
+	return b.wait(ctx)
+}
+
+// A File Broker that stops answering during the move to the recycle bin does
+// not hold the upload longer than its caller waits.
+func TestAReplacementEndsWhenTheBrokerStopsAnswering(t *testing.T) {
+	broker := &stuckBroker{}
+	f := newUploadFixtureOn(t, func(volume string) files.FileSystem {
+		broker.FileSystem = files.NewRootFileSystem(volume, true)
+		return broker
+	})
+	files.SetTrashUndoWithin(f.service, 50*time.Millisecond)
+	f.send(t, files.UploadRequest{Name: "report.docx"}, "original")
+	upload := f.begin(t, files.UploadRequest{Name: "report.docx", Size: 3, Conflict: files.ConflictReplace})
+	if _, err := f.service.WriteUpload(f.ctx, upload, 0, strings.NewReader("new")); err != nil {
+		t.Fatal(err)
+	}
+	broker.stuck = true
+	ctx, cancel := context.WithTimeout(f.ctx, 50*time.Millisecond)
+	defer cancel()
+	began := time.Now()
+	if _, err := f.service.CommitUpload(ctx, f.alice, upload); !errors.Is(err, context.DeadlineExceeded) || !upload.Retryable(err) {
+		t.Fatalf("CommitUpload() = %v, retryable %t", err, upload.Retryable(err))
+	}
+	if took := time.Since(began); took > 3*time.Second {
+		t.Fatalf("CommitUpload() took %v", took)
+	}
+	broker.stuck = false
+	committed, err := f.service.CommitUpload(f.ctx, f.alice, upload)
+	if err != nil || !committed.Replaced || committed.Entry.Name != "report.docx" {
+		t.Fatalf("CommitUpload() again = %#v, %v", committed, err)
+	}
+}
+
 // An upload given up before the original was found leaves it in the recycle
 // bin under its own name.
 func TestAnAbortedReplacementRecordsItsOriginal(t *testing.T) {
