@@ -282,6 +282,9 @@ func TestAnAnswerLostAfterTheLetterIsNotARefusal(t *testing.T) {
 		t.Fatalf("case %+v, %v", cases["truthfinder"], err)
 	}
 	refused(t, s, "ben", ToolSendLetters, args, "已经发过")
+	if n := len(s.sent["ben"]); n != 2 {
+		t.Fatalf("%d letters count towards the day's limit", n)
+	}
 
 	said = "554 5.7.1 not here"
 	args["brokers"] = []string{"intelius"}

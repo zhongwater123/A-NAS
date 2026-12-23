@@ -32,6 +32,31 @@ func TestAStalledSMTPServerIsCutOff(t *testing.T) {
 	}
 }
 
+// The end of the whole send holds for each step, however long a step may take.
+func TestASendEndsWithItsContext(t *testing.T) {
+	fake := newFakeMail(t)
+	transport := fake.transport()
+	transport.Timeout = 8 * time.Second
+	s, _ := newTestService(t, transport)
+	var taken atomic.Int32
+	m := fake.mailbox("ben@mail.test", "Ben Sample")
+	m.SMTPPort = fake.flakySMTP(t, &taken, stalled(t, nil))
+	if _, err := s.SetMailbox("ben", m); err != nil {
+		t.Fatal(err)
+	}
+	kept, err := s.mailbox("ben")
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	began := time.Now()
+	err = transport.Send(ctx, kept, "privacy@broker.test", "", []byte("Subject: a letter\r\n\r\nWords.\r\n"))
+	if elapsed := time.Since(began); err == nil || elapsed > 6*time.Second {
+		t.Fatalf("after %v: %v", elapsed, err)
+	}
+}
+
 // stalled is a flakySMTP answer that comes only once release is closed, or
 // at the end of the test.
 func stalled(t *testing.T, release chan struct{}) func() string {
