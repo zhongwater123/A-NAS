@@ -549,8 +549,12 @@ func (s *Service) sendLetters(ctx context.Context, a *action, p *Profile, letter
 			done = append(done, letter.BrokerName)
 			continue
 		case isUnanswered(err):
+			// The rest may go the same way, and none of them could be sent
+			// again: they stay as never sent.
 			unanswered = append(unanswered, letter.BrokerName)
-			continue
+			for _, rest := range letters[i+1:] {
+				fail(rest, "前一封没等到答复，没有寄", "前一封没等到答复，没有寄")
+			}
 		case errors.As(err, &sendErr):
 			fail(letter, sendErr.err.Error(), toldReason(sendErr))
 			if !errors.Is(sendErr.err, ErrMailAuth) {
