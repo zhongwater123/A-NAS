@@ -6,6 +6,7 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+	"unicode"
 	"unicode/utf8"
 
 	"github.com/emersion/go-message"
@@ -133,7 +134,7 @@ func parseReply(raw []byte) (parsedReply, error) {
 }
 
 var (
-	reportBlock    = regexp.MustCompile(`\r?\n[ \t]*\r?\n`)
+	blankLine      = regexp.MustCompile(`\r?\n[ \t]*\r?\n`)
 	finalRecipient = regexp.MustCompile(`(?im)^final-recipient:\s*rfc822\s*;\s*<?([^\s<>]+@[^\s<>]+)>?`)
 	reportAction   = regexp.MustCompile(`(?im)^action:\s*(\S+)`)
 )
@@ -143,7 +144,7 @@ var (
 // or relayed is not a failure.
 func failedRecipients(status string) []string {
 	var out []string
-	for _, block := range reportBlock.Split(status, -1) {
+	for _, block := range blankLine.Split(status, -1) {
 		m := finalRecipient.FindStringSubmatch(block)
 		if m == nil {
 			continue
@@ -267,6 +268,7 @@ const (
 	ReasonCopyUnclear      = "copy_unclear"
 	ReasonUnknownKind      = "unknown_kind"
 	ReasonAmbiguous        = "ambiguous"
+	ReasonUnsure           = "unsure"
 	ReasonState            = "state"
 	ReasonUnkept           = "unkept"
 )
@@ -279,6 +281,7 @@ var reasonWords = map[string]string{
 	ReasonCopyUnclear:      "这是一封退信，分不出退回的是收件地址还是抄送地址",
 	ReasonUnknownKind:      "看不出是哪一种回复",
 	ReasonAmbiguous:        "同一家有几封信在途，分不出它回的是哪一封",
+	ReasonUnsure:           "信里像是说了结果，又像只是回执或者一般的说明，分不清",
 	ReasonState:            "照它说的记，和账本里这家现在的状态接不上",
 	ReasonUnkept:           "回信太大或存的邮件已满，只记了信头，原信在本人的邮箱里",
 }
@@ -396,20 +399,134 @@ var replyRules = []struct {
 	{ReplyRejected, regexp.MustCompile(`(?i)(not|unable to) (able to )?(honor|comply with|fulfill) (your|this) request|(request|it) (is|was|has been) (declined|denied)|we (decline|deny)|not subject to|(is|are) exempt`)},
 	{ReplyNoData, regexp.MustCompile(`(?i)no (personal )?(information|data|records?) (about|on|for|associated with|matching) you|(did not|could not|unable to|were unable to) (find|locate) any (records?|information|data)|not (in|found in) our (database|records|systems)|no matching records`)},
 	{ReplyDeleted, regexp.MustCompile(`(?i)(has|have) been (deleted|removed|suppressed|opted out)|we (have )?(deleted|removed|suppressed)|successfully (deleted|removed|opted out)|(deletion|removal|opt-out) (request )?(is|was|has been) (complete|completed|processed)`)},
-	{ReplyReceived, regexp.MustCompile(`(?i)(we have|we've) received your (request|email|message)|this is an? (automatic|automated) (reply|response)|acknowledg|ticket (number|#|id)|request (number|id|#)`)},
+	{ReplyReceived, regexp.MustCompile(`(?i)(we have|we've) received your (\w+ ){0,3}(request|email|message)|this is an? (automatic|automated) (reply|response)|acknowledg|ticket (number|#|id)|request (number|id|#)`)},
 }
 
 func classify(p parsedReply) string {
+	kind, _ := readReply(p)
+	return kind
+}
+
+// readReply says what kind of reply a message is, and whether that has to
+// be seen by the person first. What settles a case or ends in a refusal is
+// taken only from a sentence that states it as done: a receipt also says
+// what would follow "once your data has been deleted" or "if your request
+// is denied". A conclusion next to a receipt, or one put in doubt by its own
+// sentence, is for the person.
+func readReply(p parsedReply) (kind string, unsure bool) {
 	if strings.HasPrefix(p.from, "mailer-daemon@") || strings.HasPrefix(p.from, "postmaster@") {
-		return ReplyBounced
+		return ReplyBounced, false
 	}
-	text := p.subject + "\n" + authored(p.text)
+	parts := append(sentences(p.subject), sentences(authored(p.text))...)
+	text := strings.Join(parts, "\n")
+	var said, doubted []string
 	for _, rule := range replyRules {
-		if rule.match.MatchString(text) {
-			return rule.kind
+		if !conclusions[rule.kind] {
+			if rule.match.MatchString(text) {
+				said = append(said, rule.kind)
+			}
+			continue
+		}
+		switch concluded(rule.kind, rule.match, parts) {
+		case saidSo:
+			said = append(said, rule.kind)
+		case doubtful:
+			doubted = append(doubted, rule.kind)
 		}
 	}
-	return ReplyUnknown
+	switch {
+	case len(said) == 0 && len(doubted) == 0:
+		return ReplyUnknown, false
+	case len(said) == 0, said[0] == ReplyReceived && len(doubted) > 0:
+		return doubted[0], true
+	case !conclusions[said[0]]:
+		return said[0], false
+	}
+	// "We deleted this and refuse that" has two answers in it.
+	mixed := said[0] == ReplyRejected && len(said) > 1 && conclusions[said[1]] || said[0] != ReplyRejected && slices.Contains(doubted, ReplyRejected)
+	return said[0], mixed || acknowledges.MatchString(text)
+}
+
+// conclusions are the kinds a case is settled or refused by.
+var conclusions = map[string]bool{ReplyRejected: true, ReplyNoData: true, ReplyDeleted: true}
+
+// acknowledges is how a receipt says it is one. A ticket number alone does
+// not: answers carry them too.
+var acknowledges = regexp.MustCompile(`(?i)\breceived your\b|\backnowledg|\breceipt of your\b|\bthis is an? (automatic|automated) (reply|response)`)
+
+// How surely a sentence states a conclusion.
+const (
+	notSaid = iota
+	doubtful
+	saidSo
+)
+
+var (
+	// condition opens a clause about a case that may not have come.
+	condition = regexp.MustCompile(`(?i)\b(if|unless|whether|in case|in the event|provided that|assuming)\b`)
+	// moment opens a clause about a time, come or not: "once your data has
+	// been deleted", but also "after reviewing your request, we have …".
+	moment = regexp.MustCompile(`(?i)\b(once|when|whenever|after|until|till|before|upon|as soon as)\b`)
+	// ahead speaks of what is still to come (and May is a month).
+	ahead = regexp.MustCompile(`(?i)\b(will|won't|shall|(?-i:may)|might|cannot|can't)\b|'ll\b`)
+	// inGeneral is a rule about data of some kind, and yours its reader's:
+	// receipts explain what the law exempts.
+	inGeneral = regexp.MustCompile(`(?i)\b(some|certain|many|most|various|other|any|public|publicly|types?|categories|kinds?)\b`)
+	yours     = regexp.MustCompile(`(?i)\b(your?|we|our|this request)\b`)
+	// asideIf is a courtesy that puts nothing in doubt.
+	asideIf = regexp.MustCompile(`(?i)\bif you (have|need|wish|would|want|believe|think)\b`)
+)
+
+// concluded is how surely the sentences state what match finds, by the
+// surest of them.
+func concluded(kind string, match *regexp.Regexp, sentences []string) int {
+	sure := notSaid
+	for _, sentence := range sentences {
+		for _, at := range match.FindAllStringIndex(sentence, -1) {
+			sure = max(sure, howSure(kind, sentence, at[0], at[1]))
+		}
+	}
+	return sure
+}
+
+// howSure weighs the words around a conclusion in its sentence.
+func howSure(kind, sentence string, start, end int) int {
+	before, after := sentence[:start], sentence[end:]
+	// clause is what stands before it since the last comma.
+	clause := before[strings.LastIndex(before, ",")+1:]
+	future := ahead.MatchString(before) || ahead.MatchString(after)
+	general := kind == ReplyRejected && inGeneral.MatchString(clause)
+	switch {
+	case (condition.MatchString(clause) || moment.MatchString(clause)) && future:
+		return notSaid
+	case general && !yours.MatchString(sentence):
+		return notSaid
+	case condition.MatchString(before), moment.MatchString(clause), ahead.MatchString(before),
+		moment.MatchString(before) && future, general,
+		condition.MatchString(asideIf.ReplaceAllString(after, "")):
+		return doubtful
+	}
+	return saidSo
+}
+
+// sentences splits a text at its blank lines and full stops, with the line
+// breaks and spaces inside a sentence made one space: mail wraps its lines.
+func sentences(text string) []string {
+	var out []string
+	text = strings.ReplaceAll(text, "’", "'")
+	for _, paragraph := range blankLine.Split(text, -1) {
+		words := strings.Fields(paragraph)
+		from := 0
+		for i, word := range words {
+			// "Example, Inc. has" goes on: a sentence starts with no small letter.
+			ends := strings.ContainsAny(word, ".!?") && strings.TrimRight(word, `"').!?`) != strings.TrimRight(word, `"')`)
+			if i == len(words)-1 || ends && !unicode.IsLower([]rune(words[i+1])[0]) {
+				out = append(out, strings.Join(words[from:i+1], " "))
+				from = i + 1
+			}
+		}
+	}
+	return out
 }
 
 // quoteStart is where a reply's quoted history begins: a line quoted with

@@ -286,7 +286,7 @@ func (s *Service) takeReply(m *Mailbox, f fetched, sent, closed map[string]bool,
 		return s.recordUnkept(lc, p, unkept)
 	}
 	verified, why, reason := verify(p, sent, m.TrustedAuthServID)
-	kind := classify(p)
+	kind, unsure := readReply(p)
 	evidence, err := s.keepEvidence(lc.profile.ID, raw, "eml", "reply")
 	if err != nil {
 		return err
@@ -322,6 +322,8 @@ func (s *Service) takeReply(m *Mailbox, f fetched, sent, closed map[string]bool,
 		look(ReasonCopyUnclear, "；这封信有抄送，分不出退回的是哪个地址")
 	case !known:
 		look(ReasonUnknownKind, "；分不出是什么回复")
+	case unsure:
+		look(ReasonUnsure, "；像是说了结果，又像只是回执或者一般的说明，分不清")
 	case ambiguous:
 		look(ReasonAmbiguous, "；同一家有几封信在途，分不出是回哪一封")
 	case effect.state == "":
