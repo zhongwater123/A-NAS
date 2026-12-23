@@ -1,8 +1,11 @@
+import { useQuery } from "@tanstack/react-query";
 import { UserRound } from "lucide-react";
 import { type FormEvent, useEffect, useState } from "react";
 
 import { errorText } from "../api/errorMessages";
 import { type CloakAddress, type CloakProfileFields, profileConsent, readProfile, saveProfile } from "../cloak/api";
+import { useLocalQueryClient } from "../ui/useLocalQueryClient";
+import { useDebounced } from "./logs/common";
 import { Banner, Field, IconTile, Modal, Segmented } from "./parts";
 import styles from "./settings.module.css";
 
@@ -42,31 +45,35 @@ export function ProfileDialog({
   const [phones, setPhones] = useState("");
   const [emails, setEmails] = useState("");
   const [addresses, setAddresses] = useState<CloakAddress[]>([]);
-  const [loading, setLoading] = useState(id !== undefined);
-  // The consent and the tick are for the name and state they were given for (key): changing
-  // either takes both away until the device words the consent again.
-  const [worded, setWorded] = useState({ key: "", text: "" });
+  const [filled, setFilled] = useState(id === undefined);
+  const loading = !filled;
   const [agreedTo, setAgreedTo] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
 
+  // Read once: reading again would write over what the member is typing.
+  const cache = useLocalQueryClient();
+  const once = { staleTime: Infinity, refetchOnWindowFocus: false, refetchOnReconnect: false };
+  const reading = useQuery(
+    {
+      queryKey: ["cloak-profile", id],
+      queryFn: ({ signal }) => readProfile(id ?? "", signal),
+      enabled: Boolean(id),
+      ...once,
+    },
+    cache,
+  );
+  const profile = reading.data;
   useEffect(() => {
-    if (id === undefined) return;
-    const controller = new AbortController();
-    readProfile(id, controller.signal)
-      .then((profile) => {
-        if (controller.signal.aborted) return;
-        setName(profile.name);
-        setState(profile.state);
-        setFormerNames(profile.formerNames.join("\n"));
-        setPhones(profile.phones.join("\n"));
-        setEmails(profile.emails.join("\n"));
-        setAddresses(profile.addresses.map((address) => ({ ...blankAddress, ...address })));
-        setLoading(false);
-      })
-      .catch((caught: unknown) => !controller.signal.aborted && setError(errorText(caught, "cloak")));
-    return () => controller.abort();
-  }, [id]);
+    if (!profile) return;
+    setName(profile.name);
+    setState(profile.state);
+    setFormerNames(profile.formerNames.join("\n"));
+    setPhones(profile.phones.join("\n"));
+    setEmails(profile.emails.join("\n"));
+    setAddresses(profile.addresses.map((address) => ({ ...blankAddress, ...address })));
+    setFilled(true);
+  }, [profile]);
 
   const fields = (): CloakProfileFields => ({
     ...(id ? { profile: id } : { who }),
@@ -80,26 +87,26 @@ export function ProfileDialog({
       .filter((address) => address.line?.trim() || address.city.trim()),
   });
 
-  // The consent follows the name and state as the member types them: reading it again is
-  // part of saving changed ones.
+  // The consent and the tick are for the name and state they were given for (key): changing
+  // either takes both away until the device words the consent again.
   const ready = !loading && name.trim() !== "" && /^[A-Za-z]{2}$/.test(state.trim());
   const key = ready ? JSON.stringify([id, who, name.trim(), state.trim().toUpperCase()]) : "";
-  const consent = key && worded.key === key ? worded.text : "";
+  const settled = useDebounced(key);
+  const wording = useQuery(
+    {
+      queryKey: ["cloak-consent", settled],
+      queryFn: () => {
+        const [, whose, wordedName, wordedState] = JSON.parse(settled) as [string, "self" | "child", string, string];
+        return profileConsent({ ...(id ? { profile: id } : { who: whose }), name: wordedName, state: wordedState });
+      },
+      enabled: settled !== "",
+      ...once,
+    },
+    cache,
+  );
+  const consent = (key === settled && wording.data) || "";
   const agreed = consent !== "" && agreedTo === key;
-  useEffect(() => {
-    if (!key) return;
-    const controller = new AbortController();
-    const timer = setTimeout(() => {
-      const [, , wordedName, wordedState] = JSON.parse(key) as [string, string, string, string];
-      profileConsent({ ...(id ? { profile: id } : { who }), name: wordedName, state: wordedState })
-        .then((text) => !controller.signal.aborted && setWorded({ key, text }))
-        .catch((caught: unknown) => !controller.signal.aborted && setError(errorText(caught, "cloak")));
-    }, 300);
-    return () => {
-      clearTimeout(timer);
-      controller.abort();
-    };
-  }, [key, id, who]);
+  const unread = reading.error ?? (key === settled ? wording.error : null);
 
   const submit = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
@@ -263,7 +270,7 @@ export function ProfileDialog({
             </label>
           </>
         )}
-        {error && <Banner tone="error">{error}</Banner>}
+        {(error || unread) && <Banner tone="error">{error || errorText(unread, "cloak")}</Banner>}
         <footer>
           <button type="button" className={styles.setBtn} onClick={onClose} disabled={busy}>
             取消

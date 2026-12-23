@@ -8,6 +8,24 @@ import (
 	"testing"
 )
 
+// A password the server refuses ends the batch, and the answer names every
+// letter that did not go: VNAS repeats it to the member.
+func TestARefusedPasswordNamesTheWholeBatch(t *testing.T) {
+	fake := newFakeMail(t)
+	s, _ := newTestService(t, fake.transport())
+	saveSelf(t, s, "ben", "Ben Sample", "TX")
+	m := fake.mailbox("ben@mail.test", "Ben Sample")
+	m.Password = "an old one"
+	if _, err := s.SetMailbox("ben", m); err != nil {
+		t.Fatal(err)
+	}
+	_, result := settle(t, s, "ben", ToolSendLetters, map[string]any{"profile": "self", "brokers": []string{"truthfinder", "nuwber", "zoominfo"}})
+	if !strings.Contains(result, "没发出 3 封") || !strings.Contains(result, "TruthFinder") || !strings.Contains(result, "Nuwber") ||
+		!strings.Contains(result, "ZoomInfo") || fake.sentCount() != 0 {
+		t.Fatalf("result = %s", result)
+	}
+}
+
 // A letter the mail server took is in the ledger even when recording the
 // server's answer fails: it reads "可能已寄出", keeps its Message-ID, and a
 // later card does not send it again.

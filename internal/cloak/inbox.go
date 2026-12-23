@@ -10,6 +10,8 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"runtime"
+	"runtime/debug"
 	"slices"
 	"strings"
 	"time"
@@ -85,8 +87,7 @@ func (s *Service) PollMail(ctx context.Context) error {
 
 // PollAccount reads the replies to the letters sent from account's mailbox.
 func (s *Service) PollAccount(ctx context.Context, account string) error {
-	s.pollMu.Lock()
-	defer s.pollMu.Unlock()
+	defer s.reading.lock(account)()
 	m, err := s.mailbox(account)
 	if err != nil {
 		return err
@@ -142,7 +143,32 @@ func (s *Service) PollAccount(ctx context.Context, account string) error {
 		}
 		return match
 	}
-	wanted := func(header []byte) bool {
+	// refresh brings the cases up to what the ledger says now: the message
+	// before this one, or the member, may have changed them during the read.
+	refresh := func() error {
+		read := map[string]map[string]*Case{}
+		for id, lc := range byID {
+			cases, ok := read[lc.profile.ID]
+			if !ok {
+				var err error
+				if cases, err = s.cases(lc.profile.ID); err != nil {
+					return err
+				}
+				read[lc.profile.ID] = cases
+			}
+			if now := cases[lc.c.Broker]; now != nil {
+				*lc.c = *now
+			}
+			if settled(lc.c) {
+				closed[id] = true
+				delete(byID, id)
+				out = slices.DeleteFunc(out, func(other letterCase) bool { return other.c == lc.c })
+			}
+		}
+		return nil
+	}
+	wanted := func(header []byte) (want bool) {
+		defer s.skipPanic(account)
 		h := headerOnly(header)
 		p := parsedReply{header: h}
 		for _, key := range []string{"In-Reply-To", "References"} {
@@ -165,10 +191,14 @@ func (s *Service) PollAccount(ctx context.Context, account string) error {
 	}
 	var visitErr error
 	visit := func(f fetched) bool {
-		if visitErr = s.takeReply(m, f, sent, closed, byID, fromBroker); visitErr != nil {
+		if visitErr = refresh(); visitErr != nil {
 			return false
 		}
-		return true
+		visitErr = func() error {
+			defer s.skipPanic(account)
+			return s.takeReply(m, f, sent, closed, byID, fromBroker)
+		}()
+		return visitErr == nil
 	}
 	next, err := s.transport.Read(ctx, m, state, since.AddDate(0, 0, -1), s.replyLimit, wanted, visit)
 	switch {
@@ -193,6 +223,22 @@ func (s *Service) PollAccount(ctx context.Context, account string) error {
 	return errors.Join(err, visitErr)
 }
 
+// skipPanic, deferred around the reading of one message, leaves out one that
+// makes a mail library panic: it comes from outside, and it would otherwise
+// end the product service, and again after every start. The log says where,
+// never what the message said.
+func (s *Service) skipPanic(account string) {
+	v := recover()
+	if v == nil {
+		return
+	}
+	what := fmt.Sprintf("%T", v)
+	if err, ok := v.(runtime.Error); ok {
+		what = err.Error()
+	}
+	s.logger.Error("cloak: a message could not be read and was skipped", "account", account, "panic", what, "stack", string(debug.Stack()))
+}
+
 // takeReply records one message that may answer a letter. A message that
 // belongs to no letter is left alone: it is not kept, not even as evidence.
 // One that cites a letter of ours belongs to it; one that cites none
@@ -206,7 +252,7 @@ func (s *Service) takeReply(m *Mailbox, f fetched, sent, closed map[string]bool,
 		p = fromHeader(headerOnly(f.Header))
 	} else {
 		var err error
-		if p, err = parseReply(raw); err != nil {
+		if p, err = s.parse(raw); err != nil {
 			return nil
 		}
 	}
@@ -246,9 +292,7 @@ func (s *Service) takeReply(m *Mailbox, f fetched, sent, closed map[string]bool,
 		return err
 	}
 	// The same message read again (after a UIDVALIDITY change) is kept once.
-	s.mu.Lock()
-	events, err := s.ledger(lc.profile.ID).read()
-	s.mu.Unlock()
+	events, err := s.events(lc.profile.ID)
 	if err == nil && slices.ContainsFunc(events, func(e Event) bool { return e.Evidence != nil && e.Evidence.SHA256 == evidence.SHA256 }) {
 		return nil
 	}
@@ -334,9 +378,7 @@ func (s *Service) evidenceUsage(profile string) int64 {
 func (s *Service) recordUnkept(lc *letterCase, p parsedReply, why string) error {
 	sum := sha256.Sum256([]byte(p.messageID + "\x00" + p.from + "\x00" + p.subject))
 	id := "r-" + hex.EncodeToString(sum[:])[:10]
-	s.mu.Lock()
-	events, err := s.ledger(lc.profile.ID).read()
-	s.mu.Unlock()
+	events, err := s.events(lc.profile.ID)
 	if err == nil && slices.ContainsFunc(events, func(e Event) bool { return e.Reply != nil && e.Reply.ID == id }) {
 		return nil
 	}

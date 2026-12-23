@@ -1,9 +1,12 @@
 package cloak
 
 import (
+	"bufio"
 	"bytes"
 	"context"
+	"crypto/tls"
 	"errors"
+	"io"
 	"net"
 	"net/netip"
 	"strings"
@@ -249,6 +252,75 @@ func TestLetterTakenBeforeQuitCountsAsSent(t *testing.T) {
 		t.Fatalf("taken %d: %s", taken.Load(), result)
 	}
 	expectCase(t, s, ben.ID, "truthfinder", StateSubmitted, "")
+}
+
+// A connection that drops after the whole letter went out, before the server
+// answers, leaves it unknown whether the letter was taken: it reads
+// "可能已寄出", keeps its Message-ID, the rest of the batch goes on, and no
+// later card sends it again. Only a server that says no takes it back.
+func TestAnAnswerLostAfterTheLetterIsNotARefusal(t *testing.T) {
+	fake := newFakeMail(t)
+	s, _ := newTestService(t, fake.transport())
+	ben := saveSelf(t, s, "ben", "Ben Sample", "TX")
+	var taken atomic.Int32
+	said := ""
+	m := fake.mailbox("ben@mail.test", "Ben Sample")
+	m.SMTPPort = fake.flakySMTP(t, &taken, func() string { return said })
+	if _, err := s.SetMailbox("ben", m); err != nil {
+		t.Fatal(err)
+	}
+	args := map[string]any{"profile": "self", "brokers": []string{"truthfinder", "zoominfo"}}
+	_, result := confirm(t, s, "ben", ToolSendLetters, args, nil)
+	if taken.Load() != 2 || !strings.Contains(result, "可能已发出 2 封") || strings.Contains(result, "没发出") {
+		t.Fatalf("taken %d: %s", taken.Load(), result)
+	}
+	for _, broker := range []string{"truthfinder", "zoominfo"} {
+		expectCase(t, s, ben.ID, broker, StateSubmitted, "")
+	}
+	cases, err := s.cases(ben.ID)
+	if err != nil || !cases["truthfinder"].Unconfirmed || cases["truthfinder"].MessageID == "" {
+		t.Fatalf("case %+v, %v", cases["truthfinder"], err)
+	}
+	refused(t, s, "ben", ToolSendLetters, args, "已经发过")
+
+	said = "554 5.7.1 not here"
+	args["brokers"] = []string{"intelius"}
+	if _, result = settle(t, s, "ben", ToolSendLetters, args); !strings.Contains(result, "没发出 1 封") || strings.Contains(result, "可能") {
+		t.Fatalf("refused: %s", result)
+	}
+	if cases, err = s.cases(ben.ID); err != nil || cases["intelius"] != nil {
+		t.Fatalf("a refused letter left %+v, %v", cases["intelius"], err)
+	}
+}
+
+// A letter that breaks off before its end was not sent, whatever the size.
+func TestALetterThatBreaksOffWasNotSent(t *testing.T) {
+	fake := newFakeMail(t)
+	listener, err := tls.Listen("tcp", "127.0.0.1:0", fake.server)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = listener.Close() })
+	go func() {
+		conn, err := listener.Accept()
+		if err != nil {
+			return
+		}
+		defer func() { _ = conn.Close() }()
+		r := bufio.NewReader(conn)
+		_, _ = io.WriteString(conn, "220 localhost ESMTP\r\n")
+		for _, answer := range []string{"250-localhost\r\n250 AUTH PLAIN", "235 ok", "250 ok", "250 ok", "354 go ahead"} {
+			_, _ = r.ReadString('\n')
+			_, _ = io.WriteString(conn, answer+"\r\n")
+		}
+		_, _ = r.ReadString('\n')
+	}()
+	m := fake.mailbox("ben@mail.test", "Ben Sample")
+	m.SMTPPort = listener.Addr().(*net.TCPAddr).Port
+	err = fake.transport().Send(context.Background(), &m, "privacy@broker.test", "", bytes.Repeat([]byte("one more line\r\n"), 1<<20))
+	if err == nil || isUnanswered(err) {
+		t.Fatalf("err = %v, want one that says it was not sent", err)
+	}
 }
 
 // An IMAP server that stops answering holds neither a mailbox check nor a

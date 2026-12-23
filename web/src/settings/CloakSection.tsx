@@ -1,5 +1,6 @@
+import { useQuery } from "@tanstack/react-query";
 import { EyeOff, Mail, Trash2 } from "lucide-react";
-import { type FormEvent, useEffect, useState } from "react";
+import { type FormEvent, useState } from "react";
 
 import { errorText } from "../api/errorMessages";
 import {
@@ -21,6 +22,7 @@ import {
   saveMailbox,
 } from "../cloak/api";
 import { calendarDate } from "../lib/time";
+import { useLocalQueryClient } from "../ui/useLocalQueryClient";
 import { PasswordInput } from "./AccountSection";
 import { DoneDialog, type DoneTarget, doneChoices } from "./CloakDoneDialog";
 import { MailDialog } from "./CloakMailDialog";
@@ -28,15 +30,27 @@ import { ProfileDialog, type ProfileTarget } from "./CloakProfileDialog";
 import { Banner, Field, Group, IconTile, Modal, PageHeader, Pill, Row, Segmented, type Tone } from "./parts";
 import styles from "./settings.module.css";
 
+const mailboxKey = ["cloak-mailbox"];
+const onlyWhenAsked = { refetchOnWindowFocus: false, refetchOnReconnect: false };
+
 // CloakSection is Settings → 隐形斗篷 (docs/architecture/cloak.md), for every member while the
 // device has the cloak on: the member's own mailbox, which the deletion letters go from and the
 // brokers' replies are read in, their profiles and where their cloak stands. Profiles are filled
 // in here, never through VNAS, whose model is in the cloud; letters and DROP records change
 // through VNAS, each on a card the member confirms.
 export function CloakSection() {
+  const cache = useLocalQueryClient();
+  const reading = useQuery(
+    { queryKey: ["cloak-status"], queryFn: ({ signal }) => readCloakStatus(signal), ...onlyWhenAsked },
+    cache,
+  );
   // undefined while reading; null while the device has the cloak off.
-  const [status, setStatus] = useState<CloakStatus | null>();
-  const [mailbox, setMailbox] = useState<CloakMailbox | null>();
+  const status: CloakStatus | null | undefined = reading.data;
+  const mailboxReading = useQuery({ queryKey: mailboxKey, queryFn: () => readMailbox(), ...onlyWhenAsked }, cache);
+  const mailbox: CloakMailbox | null | undefined = mailboxReading.data;
+  const setMailbox = (next: CloakMailbox | null) => cache.setQueryData(mailboxKey, next);
+  // A later reading that fails leaves what is shown.
+  const unread = reading.isLoadingError ? reading.error : mailboxReading.isLoadingError ? mailboxReading.error : null;
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
   const [dialog, setDialog] = useState<"mailbox" | "delete" | null>(null);
@@ -45,18 +59,6 @@ export function CloakSection() {
   const [mailOf, setMailOf] = useState<CloakProfile>();
   const [check, setCheck] = useState<CloakMailboxCheck>();
   const [checking, setChecking] = useState(false);
-
-  useEffect(() => {
-    const controller = new AbortController();
-    readCloakStatus(controller.signal)
-      .then(async (next) => {
-        if (controller.signal.aborted) return;
-        setStatus(next);
-        if (next) setMailbox(await readMailbox());
-      })
-      .catch((caught: unknown) => !controller.signal.aborted && setError(errorText(caught, "cloak")));
-    return () => controller.abort();
-  }, []);
 
   const runCheck = async () => {
     setChecking(true);
@@ -70,11 +72,7 @@ export function CloakSection() {
       setChecking(false);
     }
   };
-  const refresh = () => {
-    readCloakStatus()
-      .then(setStatus)
-      .catch(() => undefined);
-  };
+  const refresh = () => void reading.refetch();
 
   if (status === null)
     return (
@@ -88,6 +86,7 @@ export function CloakSection() {
   return (
     <>
       <PageHeader title="隐形斗篷" />
+      {unread && <Banner tone="error">{errorText(unread, "cloak")}</Banner>}
       {error && (
         <Banner tone="error" onClose={() => setError("")}>
           {error}

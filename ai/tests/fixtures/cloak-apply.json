@@ -1,0 +1,37 @@
+[
+  {
+    "tool": "mcp__anas__cloak_send_letters",
+    "written": {"profile": "self", "brokers": ["truthfinder", "nuwber"]},
+    "sent": {"profile": "self", "brokers": ["truthfinder", "nuwber"]}
+  },
+  {
+    "tool": "mcp__anas__cloak_record_drop",
+    "written": {"profile": "self", "stage": "started", "screenshot": "", "note": ""},
+    "sent": {"profile": "self", "stage": "started"}
+  },
+  {
+    "tool": "mcp__anas__cloak_record_drop",
+    "written": {"note": "州政府的页面说还在核对", "stage": "started", "profile": "陈小宝"},
+    "sent": {"profile": "陈小宝", "stage": "started", "note": "州政府的页面说还在核对"}
+  },
+  {
+    "tool": "mcp__anas__cloak_review_reply",
+    "written": {"profile": "p-0a1b2c3d", "reply": "r-0a1b2c3d4e", "verdict": "deleted", "note": ""},
+    "sent": {"profile": "p-0a1b2c3d", "reply": "r-0a1b2c3d4e", "verdict": "deleted"}
+  },
+  {
+    "tool": "mcp__anas__cloak_review_reply",
+    "written": {"profile": "self", "reply": "r-0a1b2c3d4e", "verdict": "not_broker", "note": "<look> & \"quotes\""},
+    "sent": {"profile": "self", "reply": "r-0a1b2c3d4e", "verdict": "not_broker", "note": "<look> & \"quotes\""}
+  },
+  {
+    "tool": "mcp__anas__cloak_withdraw_consent",
+    "written": {"profile": "self"},
+    "sent": {"profile": "self"}
+  },
+  {
+    "tool": "mcp__anas__cloak_send_appeal",
+    "written": {"profile": "self", "broker": "truthfinder"},
+    "sent": {"profile": "self", "broker": "truthfinder"}
+  }
+]

@@ -126,6 +126,23 @@ type sendAppealArgs struct {
 	Broker  string `json:"broker"`
 }
 
+// toolArgs is the type of a tool's arguments, empty.
+func toolArgs(tool string) (into any, ok bool) {
+	switch tool {
+	case ToolSendLetters:
+		return &sendLettersArgs{}, true
+	case ToolRecordDrop:
+		return &recordDropArgs{}, true
+	case ToolReviewReply:
+		return &reviewReplyArgs{}, true
+	case ToolWithdrawConsent:
+		return &withdrawArgs{}, true
+	case ToolSendAppeal:
+		return &sendAppealArgs{}, true
+	}
+	return nil, false
+}
+
 func invalid(format string, args ...any) error {
 	return fmt.Errorf("%w: %s", ErrInvalid, fmt.Sprintf(format, args...))
 }
@@ -264,19 +281,8 @@ func (s *Service) CardOf(account, id string) (Card, error) {
 // approved for exactly these arguments, once. attachment is the screenshot
 // the MCP server read for cloak_record_drop. The answer is for the assistant.
 func (s *Service) Apply(ctx context.Context, account, tool string, args, attachment []byte) string {
-	var into any
-	switch tool {
-	case ToolSendLetters:
-		into = &sendLettersArgs{}
-	case ToolRecordDrop:
-		into = &recordDropArgs{}
-	case ToolReviewReply:
-		into = &reviewReplyArgs{}
-	case ToolWithdrawConsent:
-		into = &withdrawArgs{}
-	case ToolSendAppeal:
-		into = &sendAppealArgs{}
-	default:
+	into, ok := toolArgs(tool)
+	if !ok {
 		return "没有这个工具。"
 	}
 	digest, err := canonical(tool, args, into)
@@ -458,9 +464,8 @@ func (s *Service) sendLetters(ctx context.Context, a *action, p *Profile, letter
 	if err != nil || !current.Active() {
 		return "", invalid("%s 的同意已经撤回", p.Name)
 	}
-	s.sendMu.Lock()
-	defer s.sendMu.Unlock()
-	var done, maybe, failed []string
+	defer s.lockLetters(a.account, p.ID)()
+	var done, unanswered, maybe, failed []string
 	for i, letter := range letters {
 		if err := s.throttle(ctx, a.account); err != nil {
 			failed = append(failed, letter.BrokerName+"（"+reason(err)+"）")
@@ -490,10 +495,17 @@ func (s *Service) sendLetters(ctx context.Context, a *action, p *Profile, letter
 		case err == nil:
 			done = append(done, letter.BrokerName)
 			continue
+		case isUnanswered(err):
+			unanswered = append(unanswered, letter.BrokerName)
+			continue
 		case errors.As(err, &sendErr):
 			failed = append(failed, letter.BrokerName+"（"+sendErr.err.Error()+"）")
 			if !errors.Is(sendErr.err, ErrMailAuth) {
 				continue
+			}
+			// The password is as wrong for the rest.
+			for _, rest := range letters[i+1:] {
+				failed = append(failed, rest.BrokerName+"（邮箱不接受登录，没有寄）")
 			}
 		default:
 			// The ledger cannot be written: the rest of the batch would
@@ -513,6 +525,10 @@ func (s *Service) sendLetters(ctx context.Context, a *action, p *Profile, letter
 	if len(done) > 0 {
 		result = fmt.Sprintf("已发出 %d 封：%s。", len(done), strings.Join(done, "、"))
 	}
+	if len(unanswered) > 0 {
+		result += fmt.Sprintf(" 可能已发出 %d 封：%s（信交给了邮件服务器，没等到它的答复；账本里记作“可能已寄出”，不会再寄）。",
+			len(unanswered), strings.Join(unanswered, "、"))
+	}
 	if len(maybe) > 0 {
 		result += fmt.Sprintf(" 可能已发出 %d 封：%s（邮件服务器收下了，但没能记进账本；账本里记作“可能已寄出”，不会再寄）。",
 			len(maybe), strings.Join(maybe, "、"))
@@ -521,7 +537,7 @@ func (s *Service) sendLetters(ctx context.Context, a *action, p *Profile, letter
 		result += fmt.Sprintf(" 没发出 %d 封：%s。", len(failed), strings.Join(failed, "；"))
 	}
 	result = strings.TrimSpace(result)
-	if len(done) == 0 && len(maybe) == 0 {
+	if len(done)+len(unanswered)+len(maybe) == 0 {
 		return "", errors.New(result)
 	}
 	return result + " 回信会自动收进账本。", nil
@@ -535,9 +551,7 @@ func (s *Service) resendable(profile string, c *Case, b *Broker) error {
 	if c.State != StateBlocked || c.Outcome != "bounced" || c.Appealed || b == nil {
 		return invalid("%s 已经发过（%s），不重发", view.BrokerName, view.Label)
 	}
-	s.mu.Lock()
-	events, err := s.ledger(profile).read()
-	s.mu.Unlock()
+	events, err := s.events(profile)
 	if err != nil {
 		return err
 	}
@@ -570,12 +584,21 @@ type unrecordedError struct{ err error }
 func (e unrecordedError) Error() string { return e.err.Error() }
 func (e unrecordedError) Unwrap() error { return e.err }
 
+// isUnanswered reports a letter that went to the mail server and got no
+// answer: the ledger keeps it as sending too.
+func isUnanswered(err error) bool {
+	_, ok := errors.AsType[unansweredError](err)
+	return ok
+}
+
 // deliver sends one letter from m with the due date due gives. It records
 // the letter, its Message-ID and the message as evidence before the mail
 // server sees it, so a letter that went out is never unrecorded, not even
 // when anas-api stops in the middle; then it records the server's answer.
-// Any other error means nothing was sent. The caller holds sendMu and has
-// throttled.
+// Only a letter that surely did not go out is taken back: one whose answer
+// never came stays as sending (unansweredError). Any error but that one and
+// unrecordedError means nothing was sent. The caller holds lockLetters
+// and has throttled.
 func (s *Service) deliver(ctx context.Context, a *action, p *Profile, m *Mailbox, letter Letter, due func(*Pack, time.Time) time.Time) error {
 	now := s.now().UTC()
 	letter.MessageID = newMessageID(letter.From)
@@ -592,14 +615,20 @@ func (s *Service) deliver(ctx context.Context, a *action, p *Profile, m *Mailbox
 	if err != nil {
 		return err
 	}
-	if err := s.transport.Send(ctx, m, letter.To, letter.CC, message); err != nil {
+	err = s.transport.Send(ctx, m, letter.To, letter.CC, message)
+	if isUnanswered(err) {
+		s.countSent(a.account, now)
+		s.logger.Warn("cloak letter unanswered by the mail server", "profile", p.ID, "broker", letter.Broker, "error", err)
+		return err
+	}
+	if err != nil {
 		if _, _, recordErr := s.record(p.ID, Event{Kind: EventLetterRefused, By: a.account, Card: a.card.ID, Broker: letter.Broker,
 			Undoes: sending.Seq, Note: err.Error()}); recordErr != nil {
 			s.logger.Error("cloak letter refusal not recorded", "profile", p.ID, "broker", letter.Broker, "error", recordErr)
 		}
 		return sendError{err}
 	}
-	s.sent[a.account] = append(s.sent[a.account], now)
+	s.countSent(a.account, now)
 	if _, _, err := s.record(p.ID, Event{Kind: EventLetterAccepted, By: a.account, Card: a.card.ID, Broker: letter.Broker}); err != nil {
 		return unrecordedError{err}
 	}
@@ -683,8 +712,7 @@ func (s *Service) sendAppeal(ctx context.Context, a *action, p *Profile, letter 
 	if err != nil || !current.Active() {
 		return "", invalid("%s 的同意已经撤回", p.Name)
 	}
-	s.sendMu.Lock()
-	defer s.sendMu.Unlock()
+	defer s.lockLetters(a.account, p.ID)()
 	cases, err := s.cases(p.ID)
 	if err != nil {
 		return "", err
@@ -699,6 +727,9 @@ func (s *Service) sendAppeal(ctx context.Context, a *action, p *Profile, letter 
 		return "", invalid("%s 的同意已经撤回", p.Name)
 	}
 	if err := s.deliver(ctx, a, p, m, letter, AppealDue); err != nil {
+		if isUnanswered(err) {
+			return fmt.Sprintf("给 %s 的上诉信可能已寄出：信交给了邮件服务器，没等到它的答复；账本里记作“可能已寄出”，不会再寄。", letter.BrokerName), nil
+		}
 		if _, ok := errors.AsType[unrecordedError](err); ok {
 			return fmt.Sprintf("给 %s 的上诉信可能已寄出：邮件服务器收下了，但没能记进账本；账本里记作“可能已寄出”，不会再寄。", letter.BrokerName), nil
 		}
@@ -708,11 +739,14 @@ func (s *Service) sendAppeal(ctx context.Context, a *action, p *Profile, letter 
 }
 
 // throttle waits out the gap since the mailbox's last letter and refuses
-// past its daily limit. The caller holds sendMu.
+// past its daily limit. The caller holds
+// lockLetters.
 func (s *Service) throttle(ctx context.Context, account string) error {
 	now := s.now()
+	s.mu.Lock()
 	recent := slices.DeleteFunc(s.sent[account], func(t time.Time) bool { return now.Sub(t) > 24*time.Hour })
 	s.sent[account] = recent
+	s.mu.Unlock()
 	if len(recent) >= s.dailyLimit {
 		return invalid("这个邮箱 24 小时内已经发了 %d 封，明天再发", len(recent))
 	}
@@ -726,6 +760,12 @@ func (s *Service) throttle(ctx context.Context, account string) error {
 		}
 	}
 	return nil
+}
+
+func (s *Service) countSent(account string, at time.Time) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.sent[account] = append(s.sent[account], at)
 }
 
 func (s *Service) prepareRecordDrop(a *action, raw []byte) error {

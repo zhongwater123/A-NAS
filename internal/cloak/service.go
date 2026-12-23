@@ -152,17 +152,18 @@ type Service struct {
 	// replyLimit and evidenceQuota bound what replies take of the disk.
 	replyLimit, evidenceQuota int64
 	childProfiles             bool
+	// parse reads a reply: parseReply, unless a test makes it fail.
+	parse func([]byte) (parsedReply, error)
 
-	// mu guards the files under dir.
-	mu sync.Mutex
+	// mu guards the files under dir and sent, each mailbox's recent letters.
+	mu   sync.Mutex
+	sent map[string][]time.Time
 	// actionsMu guards actions, the cards awaiting or decided.
 	actionsMu sync.Mutex
 	actions   map[string]*action
-	// sendMu serializes sending; sent holds each mailbox's recent letters.
-	sendMu sync.Mutex
-	sent   map[string][]time.Time
-	// pollMu serializes reading inboxes with removing an account.
-	pollMu sync.Mutex
+	// sending holds the letters of one mailbox and of one profile together
+	// (lockLetters), reading the reads of one inbox; both are taken before mu.
+	sending, reading locks
 	// noticesMu makes reading what waits and writing what the desktop was
 	// told one step, so an older mark cannot drop a newer one. Taken before mu.
 	noticesMu sync.Mutex
@@ -201,7 +202,7 @@ func New(options Options) (*Service, error) {
 	s := &Service{dir: options.Dir, now: options.Now, packs: packs, brokers: list.Brokers, brokerSource: list.Source,
 		transport: options.Transport, sendGap: options.SendGap, dailyLimit: options.DailyLimit, logger: options.Logger,
 		actions: map[string]*action{}, sent: map[string][]time.Time{}, replyLimit: options.ReplyLimit, evidenceQuota: options.EvidenceQuota,
-		childProfiles: options.ChildProfiles}
+		childProfiles: options.ChildProfiles, parse: parseReply}
 	if s.now == nil {
 		s.now = time.Now
 	}
@@ -262,9 +263,13 @@ func (s *Service) Events(account, profileRef string) ([]Event, error) {
 	if err != nil {
 		return nil, err
 	}
+	return s.events(p.ID)
+}
+
+func (s *Service) events(profile string) ([]Event, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	return s.ledger(p.ID).read()
+	return s.ledger(profile).read()
 }
 
 // keepEvidence stores a file once, named by its SHA-256.
@@ -418,7 +423,7 @@ func (s *Service) view(c *Case, now time.Time) CaseView {
 	case c.Outcome != "" && outcomeLabels[c.Outcome] != "":
 		v.Label = outcomeLabels[c.Outcome]
 	case c.Unconfirmed:
-		v.Label = "可能已寄出：邮件服务器也许收下了，没来得及记进账本；不会再寄，去你邮箱的“已发送”里看一眼"
+		v.Label = "可能已寄出：信交给了邮件服务器，没能确认它收下；不会再寄，去你邮箱的“已发送”里看一眼"
 	case c.State == StateSubmitted && c.Appealed:
 		v.Label = "已上诉，等回信"
 	case c.State == StateSubmitted:
@@ -720,8 +725,8 @@ func (s *Service) Todo(account string) ([]TodoItem, error) {
 				say(v.BrokerName + " 的地址退信了：名单换了它的地址才能重寄；在那之前它从别的地址回信，照样会记下。")
 			case c.Unconfirmed && c.Outcome == "":
 				item.Kind = TodoUnconfirmed
-				say("给 "+v.BrokerName+" 的信可能已寄出：邮件服务器也许收下了，没来得及记进账本，不会再寄。请用户去自己邮箱的“已发送”里看一眼。",
-					"给 "+v.BrokerName+" 的信可能已寄出：邮件服务器也许收下了，没来得及记进账本，不会再寄。去你邮箱的“已发送”里看一眼。")
+				say("给 "+v.BrokerName+" 的信可能已寄出：信交给了邮件服务器，没能确认它收下，不会再寄。请用户去自己邮箱的“已发送”里看一眼。",
+					"给 "+v.BrokerName+" 的信可能已寄出：信交给了邮件服务器，没能确认它收下，不会再寄。去你邮箱的“已发送”里看一眼。")
 			case v.Overdue:
 				item.Kind = TodoOverdue
 				say(v.BrokerName + " 过了答复期限还没有可信的回信。")
