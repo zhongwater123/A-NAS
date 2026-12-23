@@ -145,6 +145,7 @@ func (f *fixture) open(t *testing.T) {
 		t.Fatalf("Open() error = %v", err)
 	}
 	t.Cleanup(func() { _ = service.Close() })
+	service.stalledAfter = 20 * time.Millisecond
 	f.service = service
 }
 
@@ -419,6 +420,18 @@ func TestDownloadOfAFolderIsAZIPArchive(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = os.Chmod(filepath.Join(f.root, "相册", "locked.bin"), 0o600) })
+	// A folder that cannot be listed holds files the archive lacks.
+	closed := filepath.Join(f.root, "相册", "私密")
+	if err := os.Mkdir(closed, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(closed, "b.jpg"), []byte("b"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(closed, 0); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(closed, 0o700) })
 	response := f.serve(t, f.alice, download.ID, "")
 	if response.Code != http.StatusOK || response.Header().Get("Content-Type") != "application/zip" {
 		t.Fatalf("archive response = %d %s", response.Code, response.Header().Get("Content-Type"))
@@ -445,15 +458,15 @@ func TestDownloadOfAFolderIsAZIPArchive(t *testing.T) {
 	if os.Geteuid() == 0 {
 		t.Skip("root reads the unreadable file")
 	}
-	want := []string{"相册/", "相册/a.jpg", "相册/空/", skippedListName}
+	want := []string{"相册/", "相册/a.jpg", "相册/空/", "相册/私密/", skippedListName}
 	slices.Sort(want)
 	if !slices.Equal(names, want) {
 		t.Fatalf("archive holds %v, want %v", names, want)
 	}
-	if !strings.Contains(contents[skippedListName], "相册/locked.bin") {
+	if list := contents[skippedListName]; !strings.Contains(list, "相册/locked.bin\r\n") || !strings.Contains(list, "相册/私密/\r\n") || strings.Contains(list, "相册/空/") {
 		t.Fatalf("archive contents = %v", contents)
 	}
-	if got := f.state(t, f.alice, download.ID); got.State != StateCompleted || got.Skipped != 1 {
+	if got := f.state(t, f.alice, download.ID); got.State != StateCompleted || got.Skipped != 2 {
 		t.Fatalf("archive transfer = %#v", got)
 	}
 

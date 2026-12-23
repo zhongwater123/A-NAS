@@ -25,13 +25,32 @@ export const getShare = (shareId: string, signal?: AbortSignal) =>
 export const viewShare = (shareId: string) => call(client.POST("/api/v1/shares/{shareId}/view", share(shareId)));
 export const createShare = (body: CreateMemberShare) => call(client.POST("/api/v1/shares", { body }));
 export const revokeShare = (shareId: string) => call(client.POST("/api/v1/shares/{shareId}/revoke", share(shareId)));
+export const messagePageSize = 100;
+const messagesRequest = (shareId: string, recipientId: string, after: number, signal?: AbortSignal) =>
+  client.GET("/api/v1/shares/{shareId}/messages", {
+    params: { path: { shareId }, query: { recipientId, after, limit: messagePageSize } },
+    signal,
+  });
 export const listMessages = (shareId: string, recipientId: string, after = 0, signal?: AbortSignal) =>
-  call(
-    client.GET("/api/v1/shares/{shareId}/messages", {
-      params: { path: { shareId }, query: { recipientId, after, limit: 100 } },
-      signal,
+  call(messagesRequest(shareId, recipientId, after, signal));
+export async function readConversationPage(shareId: string, recipientId: string, after: number, signal: AbortSignal) {
+  const page = await call(
+    messagesRequest(shareId, recipientId, after, signal).then((result) => {
+      const { data, response } = result;
+      if (
+        response.ok &&
+        (response.status !== 200 ||
+          !Array.isArray(data?.items) ||
+          data.items.length > messagePageSize ||
+          !data.items.every((item) => validateMemberShareMessage(item) && Number.isSafeInteger(item.id) && item.id > 0))
+      ) {
+        throw new APIError(response.status, "malformed_response");
+      }
+      return result;
     }),
   );
+  return page.items;
+}
 type Reply = operations["sendShareMessage"]["requestBody"]["content"]["application/json"];
 export const sendMessage = (shareId: string, body: Reply, userId: string) =>
   call(

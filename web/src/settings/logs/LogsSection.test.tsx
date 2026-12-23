@@ -375,6 +375,76 @@ describe("system log", () => {
     await waitFor(() => expect(sent.systemLogs.at(-1)?.get("service")).toBe("photos"));
   });
 
+  it("keeps the focused row and does not format its siblings until the local day changes", async () => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.setSystemTime(new Date(2026, 11, 10, 23, 59, 59));
+    const selected = logLine("selected", 0, {
+      time: new Date(2026, 11, 10, 23, 30, 10, 456).toISOString(),
+      message: "selected synthetic line",
+    });
+    const sibling = logLine("sibling", 0, {
+      time: new Date(2026, 11, 10, 22, 15, 30, 789).toISOString(),
+      message: "nearby synthetic line",
+    });
+    const sent = serve({ systemLogs: () => ({ items: [selected, sibling], dataSource: "simulated" }) });
+    const user = userEvent.setup();
+    render(<LogsSection session={admin} />);
+    await user.click(screen.getByRole("tab", { name: "系统日志" }));
+    const log = await screen.findByRole("log", { name: "系统日志" });
+    const selectedButton = within(log).getByRole("button", { name: /selected synthetic line/ });
+    const siblingButton = within(log).getByRole("button", { name: /nearby synthetic line/ });
+    const time = siblingButton.querySelector("time");
+    expect(time).toHaveTextContent("今天22:15:30.789");
+    expect(time).toHaveAttribute("datetime", sibling.time);
+    const absolute = time?.getAttribute("title");
+    const checked = vi.fn();
+    const siblingMs = Date.parse(sibling.time);
+    const getMilliseconds = Date.prototype.getMilliseconds;
+    vi.spyOn(Date.prototype, "getMilliseconds").mockImplementation(function (this: Date) {
+      if (this.getTime() === siblingMs) checked();
+      return getMilliseconds.call(this);
+    });
+
+    selectedButton.focus();
+    await user.keyboard("{Enter}");
+    expect(selectedButton).toHaveFocus();
+    expect(selectedButton).toHaveAttribute("aria-expanded", "true");
+    expect(within(log).getByText("日志游标")).toBeVisible();
+    expect(checked).not.toHaveBeenCalled();
+
+    vi.setSystemTime(new Date(2026, 11, 11, 0, 0, 1));
+    await user.keyboard("{Enter}");
+    expect(selectedButton).toHaveFocus();
+    expect(selectedButton).toHaveAttribute("aria-expanded", "false");
+    expect(within(log).getByRole("button", { name: /nearby synthetic line/ })).toBe(siblingButton);
+    expect(time).toHaveTextContent("12-1022:15:30.789");
+    expect(time).toHaveAttribute("title", absolute);
+    expect(checked).toHaveBeenCalled();
+    expect(sent.systemLogs).toHaveLength(1);
+  });
+
+  it("shows a replacement entry from a refresh even if its cursor was already in the list", async () => {
+    let latest = logLine("same-cursor", 30, { message: "old synthetic line", fields: { data: "before" } });
+    const sent = serve({ systemLogs: () => ({ items: [latest], dataSource: "simulated" }) });
+    const user = userEvent.setup();
+    render(<LogsSection session={admin} />);
+    await user.click(screen.getByRole("tab", { name: "系统日志" }));
+    const log = await screen.findByRole("log", { name: "系统日志" });
+    const button = within(log).getByRole("button", { name: /old synthetic line/ });
+    await user.click(button);
+    expect(button).toHaveAttribute("aria-expanded", "true");
+    latest = logLine("same-cursor", 40, { message: "new synthetic line", fields: { data: "after" }, level: "warning" });
+    await user.click(screen.getByRole("button", { name: "刷新系统日志" }));
+    await within(log).findByRole("button", { name: /new synthetic line/ });
+    expect(within(log).getByRole("button", { name: /new synthetic line/ })).toBe(button);
+    expect(button).toHaveAttribute("aria-expanded", "false");
+    expect(button.querySelector("time")).toHaveAttribute("datetime", latest.time);
+    expect(button).toHaveTextContent("警告");
+    expect(button).toHaveTextContent("data=after");
+    expect(within(log).queryByText("old synthetic line")).toBeNull();
+    expect(sent.systemLogs.map((q) => q.get("before"))).toEqual([null, null]);
+  });
+
   it("continues after an empty scan and retries a failed history page at the same cursor", async () => {
     let attempts = 0;
     const sent = serve({

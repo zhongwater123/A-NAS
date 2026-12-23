@@ -195,6 +195,7 @@ var statuses = map[string]int{
 	"transfer_state":         http.StatusConflict,
 	"canceled":               http.StatusGone,
 	"upload_receipt_pending": http.StatusLocked,
+	"upload_result_unknown":  http.StatusLocked,
 	"interrupted":            http.StatusBadRequest,
 	"validation_failed":      http.StatusUnprocessableEntity,
 	"volume_unavailable":     http.StatusLocked,

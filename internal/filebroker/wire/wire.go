@@ -199,8 +199,10 @@ func (e *Error) Is(target error) bool {
 		return target == fs.ErrExist
 	case CodePermission:
 		return target == fs.ErrPermission || target == filesystem.ErrForbidden
-	case CodeForbidden, CodeUnauthenticated:
+	case CodeForbidden:
 		return target == filesystem.ErrForbidden
+	case CodeUnauthenticated:
+		return target == filesystem.ErrForbidden || target == filesystem.ErrUnauthenticated
 	case CodeSourceChanged:
 		return target == filesystem.ErrSourceChanged
 	case CodeUnsupported:

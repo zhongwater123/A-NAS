@@ -6,6 +6,7 @@ import {
   MouseEvent as ReactMouseEvent,
   useEffect,
   useEffectEvent,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
@@ -14,24 +15,27 @@ import {
 import { APIError } from "../api/client";
 import type { FileEntry, Space } from "../api.generated";
 import { VersionsDialog } from "../backup/VersionsDialog";
+import { useWindowActive } from "../desktop/windowActivation";
 import { nameErrorText, nameProblem } from "../lib/fileNames";
-import { carriesFiles, PickedFile, pickedFromDrop } from "../lib/pickedFiles";
+import { carriesFiles, type PickedFile } from "../lib/pickedFiles";
 import { spaceLabel as kindLabel } from "../lib/spaces";
 import { lastPointerWasTouch, touchScreen } from "../lib/touch";
 import { displayName, usePeople } from "../people/people";
 import { endViewing } from "../settings/api";
 import { useShares } from "../shares/SharesProvider";
-import type { TransferLocation } from "../transfers/api";
-import { transferStore } from "../transfers/store";
-import { copyFile, createDirectory, deleteFile, moveFile } from "./api";
+import { transferStore, type UploadTarget } from "../transfers/store";
+import { useToasts } from "../ui/feedback";
+import { useWindowShown } from "../ui/useWindowShown";
+import { createDirectory, unconfirmedFileReceipt } from "./api";
 import { FileContextMenu, FileContextMenuState } from "./FileContextMenu";
 import { DeleteDialog, RenameDialog, type RenameError } from "./FileDialogs";
+import { FileDropReview } from "./FileDropReview";
 import { FileInspector } from "./FileInspector";
 import { FileList } from "./FileList";
 import { FileSidebar } from "./FileSidebar";
 import { FileStatusBar } from "./FileStatusBar";
 import { FileCommandBar, FileCommands, FileNavigationBar, FileOrderBar } from "./FileToolbar";
-import { FileUploadControl } from "./FileUploadControl";
+import { type FilePicker, FileUploadControl } from "./FileUploadControl";
 import { FileViewer } from "./FileViewer";
 import styles from "./files.module.css";
 import {
@@ -39,6 +43,7 @@ import {
   duplicateFileName,
   FileBrowserItem,
   FileClipboard,
+  type FileLocationIntent,
   FileResource,
   FileView,
   formatFileDate,
@@ -53,9 +58,12 @@ import {
   spaceLabel,
   withPins,
 } from "./model";
+import { copyFile, deleteFile, moveFile } from "./mutationReceipts";
+import { useDownloadPreparation } from "./useDownloadPreparation";
 import { useDragReorder } from "./useDragReorder";
 import { useFileListing } from "./useFileListing";
-import { FileSort, isPinned, reorderFiles, sortFiles, useFileOrder } from "./useFileOrder";
+import { FileSort, fileOrderKey, isPinned, reorderFiles, sortFiles, useFileOrder } from "./useFileOrder";
+import { useFolderDrop } from "./useFolderDrop";
 import { usePaneWidths } from "./usePaneWidths";
 import { useTextPreview } from "./useTextPreview";
 
@@ -69,34 +77,75 @@ type StoppedPaste = {
   reason: string;
   // Why nothing was written: the name is taken there, or a folder was to go
   // into itself. Without it the result is unknown, as after a lost response.
-  refused?: "name" | "inside";
+  refused?: "name" | "inside" | "other";
+  // A success without its receipt may have written. This item stays out of
+  // the reusable batch, including in other folders, until it is acknowledged.
+  receiptUnconfirmed?: true;
+  // A refusal of a deliberate retry cannot settle its earlier lost reply.
+  earlierResultUnconfirmed?: true;
   // The answer to this paste's earlier name conflict, which covers later ones.
   choice?: PasteConflictChoice;
 };
 type PasteClipboard = FileClipboard & { stops?: StoppedPaste[] };
 
 // The server answers a taken name before it writes anything.
-const nameTaken = (caught: unknown) => caught instanceof APIError && caught.code === "name_conflict";
+const nameTaken = (caught: unknown) =>
+  caught instanceof APIError && caught.status === 409 && caught.code === "name_conflict";
+const fileWriteRefused = (caught: unknown) =>
+  caught instanceof APIError &&
+  ([400, 401, 403, 404, 409, 422, 423].includes(caught.status) ||
+    (caught.status === 507 && caught.code === "insufficient_storage"));
+const receiptUnconfirmedText = "NAS 返回的内容不足以确认这次操作";
 
-type StoppedRemoval = {
-  spaceID: string;
-  parentID: string;
+// Where a write stopped with its result unknown, and whether the listing
+// there was up to date at the last render.
+type Stopped = { spaceID: string; parentID: string; listingWasReady: boolean };
+type StoppedRename = Stopped & { before: string; after: string };
+
+// Check the entire original selection, not the visible rows that survived a
+// refresh. A stable ID can now have another name or parent. Only an accepted
+// directory read replaces entries here; loading and failure keep the old ones.
+function changedTargets(entries: FileEntry[], targets: FileEntry[]) {
+  const missing = new Map(targets.map((entry) => [entry.id, entry]));
+  for (const entry of entries) {
+    const target = missing.get(entry.id);
+    if (!target) continue;
+    if (
+      target.spaceId !== entry.spaceId ||
+      (target.parentId ?? "") !== (entry.parentId ?? "") ||
+      target.name !== entry.name ||
+      target.kind !== entry.kind
+    )
+      break;
+    missing.delete(entry.id);
+    if (!missing.size) return;
+  }
+  // Disarm the whole batch, including its unchanged rows. Enter or Delete
+  // after focus returns to the list must not act on the remaining subset.
+  return new Set(targets.map((entry) => entry.id));
+}
+
+type StoppedRemoval = Stopped & {
   confirmed: number;
   unsent: number;
   name: string;
   reason: string;
-  listingWasReady: boolean;
+  refused: boolean;
 };
 
 // A paste looks for a free name starting from what the list shows as taken.
 // The limit only ends a search that the server would refuse forever.
 const maxNameTries = 100;
 
+const enqueueDrop = (files: PickedFile[], target: UploadTarget) => {
+  transferStore.enqueue(files, target);
+};
+
 interface FilePanelProps {
   userID: string;
   // A folder another window asked for; onIntentHandled hands it back once it is shown.
-  intent?: TransferLocation;
-  onIntentHandled: (handled: TransferLocation) => void;
+  intent?: FileLocationIntent;
+  onIntentHandled: (handled: FileLocationIntent) => void;
   onOpenTransfers: () => void;
   onOpenPhotos: () => void;
   onOpenMedia: () => void;
@@ -119,6 +168,7 @@ export function FilePanel({
     const owner = people.byId(space.ownerUserId);
     return owner ? displayName(owner) : space.name;
   };
+  const [receiptTarget, setReceiptTarget] = useState(false);
   const {
     spaces,
     spaceID,
@@ -130,6 +180,9 @@ export function FilePanel({
     parentID,
     loading,
     listingError,
+    listingUnavailable,
+    listingDenialEpoch,
+    receiptSpaceMissing,
     spaceError,
     discoveringSpaces,
     error,
@@ -138,7 +191,10 @@ export function FilePanel({
     reload,
     refreshVolume,
     listingFresh,
-  } = useFileListing();
+  } = useFileListing(receiptTarget);
+  // Nothing is written into a receipt target before its listing is read.
+  // An automatic refresh of a listing already read does not hold it back.
+  const unverified = receiptTarget && (loading || Boolean(listingError || spaceError || receiptSpaceMissing));
   const [query, setQuery] = useState("");
   const [view, setView] = useState<FileView>("list");
   const [viewMenuOpen, setViewMenuOpen] = useState(false);
@@ -151,16 +207,32 @@ export function FilePanel({
   const [collapsedSpaceIDs, setCollapsedSpaceIDs] = useState<string[]>([]);
   const [clipboard, setClipboard] = useState<PasteClipboard>();
   const stoppedHere = clipboard?.stops?.find((stop) => stop.spaceID === spaceID && stop.parentID === parentID);
+  const quarantined = new Set(clipboard?.stops?.filter((stop) => stop.receiptUnconfirmed).map((stop) => stop.sourceID));
+  const reusableClipboard =
+    clipboard && quarantined.size
+      ? { ...clipboard, entries: clipboard.entries.filter((entry) => !quarantined.has(entry.id)) }
+      : clipboard;
   const unpasted =
     clipboard && stoppedHere
-      ? clipboard.entries.length - clipboard.entries.findIndex((entry) => entry.id === stoppedHere.sourceID)
+      ? clipboard.entries
+          .slice(clipboard.entries.findIndex((entry) => entry.id === stoppedHere.sourceID))
+          .filter((entry) => !quarantined.has(entry.id)).length
       : 0;
   const [activity, setActivity] = useState("");
+  const { prepare, preparing } = useDownloadPreparation(userID);
+  // What the downloads asked for during this visit to the folder came to.
+  const [downloadFeedback, setDownloadFeedback] = useState<{
+    unconfirmed?: boolean;
+    failure?: { key: string; message: string };
+  }>({});
   const [creatingDirectory, setCreatingDirectory] = useState(false);
+  const { toast, element: creationToasts } = useToasts();
   const [renaming, setRenaming] = useState<FileEntry>();
   // Why the last save in the rename dialog failed.
-  const [renameError, setRenameError] = useState<RenameError>();
+  const [renameError, setRenameError] = useState<RenameError & { afterRequest?: true }>();
+  const [stoppedRename, setStoppedRename] = useState<StoppedRename>();
   const [pendingDelete, setPendingDelete] = useState<FileEntry[]>();
+  const [confirmationEpoch, setConfirmationEpoch] = useState(listingDenialEpoch);
   // History keeps the file's opening location even when a transfer opens another folder.
   const [versionsOf, setVersionsOf] = useState<{ file: FileEntry; space: Space; folders: string[] }>();
   const [failedPreviewID, setFailedPreviewID] = useState("");
@@ -170,27 +242,40 @@ export function FilePanel({
   const [uploadMenuOpen, setUploadMenuOpen] = useState(false);
   const [dragging, setDragging] = useState(false);
   const [stoppedRemoval, setStoppedRemoval] = useState<StoppedRemoval>();
-  const removalHere =
-    stoppedRemoval?.spaceID === spaceID && stoppedRemoval.parentID === parentID ? stoppedRemoval : undefined;
+  const stoppedAt = <Stop extends Stopped>(stop: Stop | undefined) =>
+    stop?.spaceID === spaceID && stop.parentID === parentID ? stop : undefined;
+  const removalHere = stoppedAt(stoppedRemoval);
+  const renameHere = stoppedAt(stoppedRename);
+  const removalChanged = removalHere && removalHere.listingWasReady !== listingFresh;
+  const renameChanged = renameHere && renameHere.listingWasReady !== listingFresh;
+  if (removalChanged) setStoppedRemoval({ ...removalHere, listingWasReady: listingFresh });
+  if (renameChanged) setStoppedRename({ ...renameHere, listingWasReady: listingFresh });
   // Selections made while the affected listing was stale are not a fresh
   // choice, even if an item still appears after the read.
-  if (removalHere && removalHere.listingWasReady !== listingFresh) {
-    setStoppedRemoval({ ...removalHere, listingWasReady: listingFresh });
-    if (listingFresh) {
-      setSelectedItemID("");
-      setSelectedItemIDs([]);
-    }
+  if (listingFresh && (removalChanged || renameChanged)) {
+    setSelectedItemID("");
+    setSelectedItemIDs([]);
   }
   const managerRef = useRef<HTMLDivElement>(null);
   const listRef = useRef<HTMLDivElement>(null);
+  const windowShown = useWindowShown(managerRef);
   const dragDepth = useRef(0);
-  const panes = usePaneWidths(managerRef);
+  const panes = usePaneWidths(managerRef, windowShown);
   const { order, save: saveOrder, storageError, scope: orderScope } = useFileOrder(userID, spaceID, parentID);
+  // Returning to the same folder is a new visit, even though its listing
+  // must still reflect completed writes in that folder.
+  const activeVisit = useRef<{ scope: string; userID: string } | undefined>(undefined);
+  useLayoutEffect(() => {
+    activeVisit.current = { scope: orderScope, userID };
+    return () => {
+      activeVisit.current = undefined;
+    };
+  }, [orderScope, userID]);
 
   // A location change can also come from the space list when the current
   // space disappears. Only a refresh in place can retain an open viewer.
   const [previousScope, setPreviousScope] = useState(orderScope);
-  const [intentBefore, setIntentBefore] = useState<TransferLocation>();
+  const [intentBefore, setIntentBefore] = useState<FileLocationIntent>();
   const moved = previousScope !== orderScope;
   const requested = intent && intentBefore !== intent;
   if (moved) {
@@ -198,9 +283,11 @@ export function FilePanel({
     setViewingID("");
     setRenaming(undefined);
     setCreatingDirectory(false);
+    setDownloadFeedback({});
   }
   if (intentBefore !== intent) setIntentBefore(intent);
   if (requested) {
+    setReceiptTarget(intent.receiptTarget === true);
     setSpaceID(intent.spaceId);
     setTrail(intent.folders.map((folder) => ({ id: folder.id, name: folder.name })));
     reload();
@@ -219,46 +306,30 @@ export function FilePanel({
     if (intent) intentHandled(intent);
   }, [intent]);
   useEffect(() => {
-    if (!pendingDelete && !renaming && !viewMenuOpen && !contextMenu && !uploadMenuOpen) return;
+    if (!pendingDelete && !renaming && !viewMenuOpen && !uploadMenuOpen) return;
     const closeOnEscape = (event: KeyboardEvent) => {
       if (event.key !== "Escape" || activity) return;
       setPendingDelete(undefined);
       setRenaming(undefined);
       setViewMenuOpen(false);
-      setContextMenu(undefined);
       setUploadMenuOpen(false);
     };
     window.addEventListener("keydown", closeOnEscape);
     return () => window.removeEventListener("keydown", closeOnEscape);
-  }, [pendingDelete, renaming, viewMenuOpen, contextMenu, uploadMenuOpen, activity]);
+  }, [pendingDelete, renaming, viewMenuOpen, uploadMenuOpen, activity]);
   useEffect(() => {
     if (!contextMenu) return;
     const close = () => setContextMenu(undefined);
-    window.addEventListener("pointerdown", close);
     window.addEventListener("blur", close);
     window.addEventListener("resize", close);
     return () => {
-      window.removeEventListener("pointerdown", close);
       window.removeEventListener("blur", close);
       window.removeEventListener("resize", close);
     };
   }, [contextMenu]);
-  // A dialog, the viewer or the menu takes the focus with it to the page when
-  // it goes; the list takes it back, so the keys go on working, as in the
-  // trash. Focus that went somewhere else, such as another window, stays there.
-  const overlay = Boolean(contextMenu || pendingDelete || renaming || viewingID || versionsOf);
-  useEffect(() => {
-    // The list stays mounted under every dialog, so this is the one to focus.
-    const list = listRef.current;
-    if (!overlay || !list) return;
-    return () => {
-      if (list.isConnected && (!document.activeElement || document.activeElement === document.body))
-        list.focus({ preventScroll: true });
-    };
-  }, [overlay]);
-
   const selectedSpace = spaces.find((space) => space.id === spaceID);
   const viewing = selectedSpace?.viewing;
+  const creatingFolder = creatingDirectory && !viewing;
   const showResources = selectedSpace?.kind === "private" && !viewing && trail.length === 0;
   const opens = touchScreen() ? "点按" : "双击";
   const browserItems = useMemo(
@@ -275,6 +346,14 @@ export function FilePanel({
   // shows: an item the search hides is not acted on, and comes back selected
   // when the search is cleared.
   const selectedSet = new Set(selectedItemIDs);
+  // The menu is portaled outside the window and must not survive a hidden
+  // frame or a refresh/search that removes its target from the visible list.
+  if (
+    contextMenu &&
+    (!windowShown || (contextMenu.item && !visibleItems.some(({ id }) => id === contextMenu.item?.id)))
+  ) {
+    setContextMenu(undefined);
+  }
   const selectedItems = visibleItems.filter((item) => selectedSet.has(item.id));
   const picking = longPressed && selectedItems.length > 0;
   const selectedItem = selectedItems.find((item) => item.id === selectedItemID) ?? selectedItems.at(-1);
@@ -304,24 +383,89 @@ export function FilePanel({
   }
   const selectedSpaceLabel = selectedSpace
     ? spaceLabel(selectedSpace, ownerName(selectedSpace))
-    : kindLabel({ kind: "private" });
+    : receiptTarget
+      ? "核对目标空间"
+      : kindLabel({ kind: "private" });
+  const uploadTarget: UploadTarget | undefined =
+    selectedSpace && !viewing && !unverified
+      ? { spaceId: selectedSpace.id, spaceKind: selectedSpace.kind, parentId: parentID, folders: trail }
+      : undefined;
+  const pickerRef = useRef<FilePicker>(null);
+  const dropDestination = [selectedSpaceLabel, ...trail.map((item) => item.name)].join(" › ");
+  const dropReadError = "无法读取拖入的文件，请改用上传按钮选择";
+  const dropped = useFolderDrop(uploadTarget ? orderScope : undefined, uploadTarget, dropDestination, enqueueDrop, () =>
+    setError(dropReadError),
+  );
+  const windowActive = useWindowActive();
+  const dropReview =
+    dropped.drop?.kind === "review" &&
+    !contextMenu &&
+    !pendingDelete &&
+    !renaming &&
+    !viewingID &&
+    !versionsOf &&
+    !creatingDirectory &&
+    !activity &&
+    !uploadMenuOpen
+      ? dropped.drop
+      : undefined;
+  // A form, dialog or the viewer takes the focus with it to the page when
+  // it goes; the list takes it back, so the keys go on working, as in the
+  // trash. Focus that went somewhere else, such as another window, stays there.
+  const overlay = Boolean(creatingFolder || pendingDelete || renaming || viewingID || versionsOf || dropReview);
+  useEffect(() => {
+    // The list stays mounted under every dialog, so this is the one to focus.
+    const list = listRef.current;
+    if (!overlay || !list) return;
+    return () => {
+      if (list.isConnected && (!document.activeElement || document.activeElement === document.body))
+        list.focus({ preventScroll: true });
+    };
+  }, [overlay]);
+
   const available = selectionCommands({
     items: selectedItems,
     item: selectedItem,
     order,
-    clipboard,
+    clipboard: reusableClipboard,
     spaceID,
     parentID,
     viewing: Boolean(viewing),
-    loading,
+    loading: loading || unverified,
     busy: Boolean(activity),
   });
   // At a stopped destination, only the explicit continuation may send writes.
-  const can = stoppedHere ? { ...available, paste: false } : available;
-  const canRemove = can.mutate && (!removalHere || listingFresh);
-  // A refresh can invalidate a confirmation before the person submits it.
-  if (pendingDelete && !activity && !canRemove) setPendingDelete(undefined);
-  const canCreate = Boolean(spaceID) && !viewing && !activity;
+  const renameNeedsRead = Boolean(renameHere && !listingFresh);
+  const renameBlocked = listingUnavailable || renameNeedsRead;
+  const can =
+    stoppedHere || renameBlocked
+      ? { ...available, paste: available.paste && !stoppedHere, rename: available.rename && !renameBlocked }
+      : available;
+  const canAcknowledgeReceipt = listingFresh && !activity && !viewing;
+  const canRemove = can.mutate && !listingUnavailable && (!removalHere || listingFresh);
+  // A successful tail can arrive in the same render batch as a denial. It
+  // allows a new confirmation but cannot restore a draft opened before it.
+  const confirmationUnavailable = listingUnavailable || confirmationEpoch !== listingDenialEpoch;
+  const retired = useMemo(() => {
+    const targets = renaming ? [renaming, ...(pendingDelete ?? [])] : pendingDelete;
+    if (targets?.length)
+      return confirmationUnavailable ? new Set(targets.map((entry) => entry.id)) : changedTargets(entries, targets);
+  }, [entries, confirmationUnavailable, renaming, pendingDelete]);
+  const [reselect, setReselect] = useState<"changed" | "unavailable">();
+  if (reselect && (moved || requested || selectedItems.length)) setReselect(undefined);
+  if (!activity && !moved && retired) {
+    setRenaming(undefined);
+    setPendingDelete(undefined);
+    // A selected row hidden by search can now match. Leave only those
+    // still hidden, so focus returning to the list has no active target.
+    const visible = new Set(selectedItems.map((item) => item.id));
+    setSelectedItemIDs((ids) => ids.filter((id) => !retired.has(id) && !visible.has(id)));
+    setSelectedItemID("");
+    if (confirmationUnavailable && renaming && renameError?.afterRequest)
+      setError(`“${renaming.name}”的重命名未确认：${renameError.text}`);
+    setReselect(confirmationUnavailable ? (listingUnavailable ? undefined : "unavailable") : "changed");
+  } else if (pendingDelete && !activity && !canRemove) setPendingDelete(undefined);
+  const canCreate = Boolean(spaceID) && !viewing && !activity && !unverified;
   const canReorder = order.sortBy === "manual" && !normalizedQuery && !loading && !activity;
   const reorderPeers =
     canReorder && selectedItem
@@ -351,6 +495,7 @@ export function FilePanel({
   const textPreview = useTextPreview(selectedItem, selectedItems.length);
 
   const chooseSpace = (nextSpaceID: string) => {
+    setReceiptTarget(false);
     setSpaceID(nextSpaceID);
     setTrail([]);
     setQuery("");
@@ -372,6 +517,7 @@ export function FilePanel({
     );
   };
   const navigateTo = (index: number) => {
+    setReceiptTarget(false);
     setTrail((value) => value.slice(0, index));
     setQuery("");
     setSelectedItemID("");
@@ -380,40 +526,67 @@ export function FilePanel({
     setContextMenu(undefined);
   };
   const openDirectory = (entry: FileEntry) => {
+    setReceiptTarget(false);
     setTrail((value) => [...value, { id: entry.id, name: entry.name }]);
   };
+  const rediscoverReceipt = receiptTarget && Boolean(receiptSpaceMissing || spaceError);
   const refreshAll = () => {
-    if (!spaceID) void loadSpaces();
+    if (!spaceID || rediscoverReceipt) void loadSpaces();
     else reload();
-    void refreshVolume();
+    if (!receiptTarget) void refreshVolume();
   };
-  const readError = spaceError || listingError;
+  const readError = rediscoverReceipt
+    ? "暂时无法核对目标空间。"
+    : receiptTarget && listingError
+      ? `暂时无法核对目标文件夹：${listingError}`
+      : spaceError || listingError;
   // Downloads go through the transfer center, which follows their progress;
   // a folder or several items arrive as one ZIP archive.
   const download = (targets: FileEntry[]) => {
-    if (!targets.length) return;
-    void transferStore
-      .download(targets.map((entry) => entry.id))
-      .then(() => setError(""))
-      .catch((caught) => setError(messageOf(caught)));
+    const entryIDs = targets.map((entry) => entry.id);
+    const key = JSON.stringify(entryIDs);
+    const visit = activeVisit.current;
+    // A later response cannot resolve an earlier unconfirmed request.
+    const updateFeedback = (unconfirmed: boolean, message?: string) =>
+      activeVisit.current === visit &&
+      setDownloadFeedback((current) => {
+        if (unconfirmed) return current.unconfirmed ? current : { ...current, unconfirmed: true };
+        if (message) return { ...current, failure: { key, message } };
+        return current.failure?.key === key ? { ...current, failure: undefined } : current;
+      });
+    void prepare(entryIDs)
+      ?.then((transfer) => {
+        if (transfer) updateFeedback(false);
+      })
+      .catch((caught) => {
+        const unknown =
+          caught instanceof APIError &&
+          (caught.status === 0 ||
+            caught.status === 408 ||
+            caught.status >= 500 ||
+            caught.code === "malformed_response");
+        updateFeedback(unknown, unknown ? undefined : messageOf(caught));
+      });
   };
   const openVersions = (file?: FileEntry) => {
     if (file && selectedSpace) setVersionsOf({ file, space: selectedSpace, folders: trail.map((item) => item.name) });
   };
-  const showViewer = (entry: FileEntry) => {
+  const showViewer = (entry: FileEntry, keepSelection = false) => {
     setLongPressed(false);
     setViewingID(entry.id);
-    setSelectedItemIDs([entry.id]);
-    setSelectedItemID(entry.id);
+    if (!keepSelection) {
+      setSelectedItemIDs([entry.id]);
+      setSelectedItemID(entry.id);
+    }
   };
   const openResource = (resource: FileResource) => {
     if (resource === "photos") onOpenPhotos();
     else if (resource === "movies") onOpenMedia();
     else onOpenMusic();
   };
-  const openItem = (item: FileBrowserItem) => {
+  const openItem = (item: FileBrowserItem, keepSelection = false) => {
     if (item.entry?.kind === "directory") openDirectory(item.entry);
-    else if (item.entry?.kind === "file" && isViewable(item.name)) showViewer(item.entry);
+    else if (item.entry?.kind === "file" && isViewable(item.name)) showViewer(item.entry, keepSelection);
     else if (item.entry?.kind === "file") download([item.entry]);
     else if (item.resource) openResource(item.resource);
   };
@@ -451,27 +624,30 @@ export function FilePanel({
     setSelectedItemIDs(ids);
     setSelectedItemID(ids.at(-1) ?? "");
   };
+  const openContextMenu = (x: number, y: number, item?: FileBrowserItem, trigger?: HTMLElement) => {
+    if (item && !selectedSet.has(item.id)) selectItem(item);
+    setContextMenu({ x, y, item, trigger });
+  };
   const showContextMenu = (event: ReactMouseEvent, item?: FileBrowserItem) => {
     event.preventDefault();
     event.stopPropagation();
-    if (item && !selectedSet.has(item.id)) selectItem(item);
     if (item) setLongPressed(lastPointerWasTouch());
-    const bounds = managerRef.current?.getBoundingClientRect();
-    if (!bounds) return;
-    const width = 178;
-    const height = item ? 320 : 170;
-    const edge = 8;
-    setContextMenu({
-      x: Math.max(edge, Math.min(event.clientX - bounds.left, bounds.width - width - edge)),
-      y: Math.max(edge, Math.min(event.clientY - bounds.top, bounds.height - height - edge)),
-      item,
-    });
+    const target = event.target instanceof Element ? event.target.closest<HTMLElement>("[data-file-item]") : null;
+    openContextMenu(event.clientX, event.clientY, item, target ?? undefined);
+  };
+  const returnToContextSource = () => {
+    const list = listRef.current;
+    if (!list?.isConnected || list.closest("[hidden], [inert]")) return;
+    const source = contextMenu?.trigger;
+    if (source && !list.contains(source)) return;
+    (source ?? list).focus({ preventScroll: true });
   };
   const stopViewing = async () => {
     if (!viewing) return;
     setActivity("正在结束只读查看…");
     try {
       await endViewing(viewing.grantId);
+      setReceiptTarget(false);
       setTrail([]);
       await loadSpaces();
       setError("");
@@ -481,8 +657,17 @@ export function FilePanel({
       setActivity("");
     }
   };
+  const refreshListingAfterWrite = (visibleScope: string, mayMoveSource = false) => {
+    // A write changes the destination's contents and may change its directory
+    // row in the containing list. A cut item's source path may have changed
+    // since it entered the clipboard, so a move conservatively rereads.
+    const containingScope = fileOrderKey(userID, spaceID, trail.at(-2)?.id ?? "");
+    if (mayMoveSource || visibleScope === orderScope || visibleScope === containingScope) reload();
+  };
   const makeDirectory = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
+    const visit = activeVisit.current;
+    if (!canCreate || !visit) return;
     const form = event.currentTarget;
     const name = String(new FormData(form).get("name"));
     const problem = nameProblem(name);
@@ -490,14 +675,25 @@ export function FilePanel({
       setError(problem);
       return;
     }
+    const locationName = [selectedSpaceLabel, ...trail.map(({ name }) => name)].join(" / ");
     setActivity(`正在创建“${name}”…`);
     try {
       await createDirectory(spaceID, parentID, name);
-      form.reset();
-      setCreatingDirectory(false);
-      reload();
+      const visible = activeVisit.current;
+      if (visible?.userID !== visit.userID) return;
+      if (visible === visit && form.isConnected) {
+        form.reset();
+        setCreatingDirectory(false);
+      }
+      refreshListingAfterWrite(visible.scope);
     } catch (caught) {
-      setError(messageOf(caught));
+      const visible = activeVisit.current;
+      if (visible === visit && form.isConnected) setError(messageOf(caught));
+      else if (visible?.userID === visit.userID)
+        toast({
+          tone: "error",
+          text: `“${locationName} / ${name}”${fileWriteRefused(caught) ? "未创建" : "的创建结果未确认"}：${messageOf(caught)}`,
+        });
     } finally {
       setActivity("");
     }
@@ -505,13 +701,9 @@ export function FilePanel({
   // Uploads run in the transfer center, so the folder stays usable and a
   // failed file does not stop the others.
   const upload = (picked: PickedFile[]) => {
-    if (!picked.length || !selectedSpace || viewing) return;
-    transferStore.enqueue(picked, {
-      spaceId: selectedSpace.id,
-      spaceKind: selectedSpace.kind,
-      parentId: parentID,
-      folders: trail,
-    });
+    if (!picked.length || !uploadTarget) return;
+    dropped.reset();
+    transferStore.enqueue(picked, uploadTarget);
   };
   const dragEvents = {
     onDragEnter: (event: ReactDragEvent) => {
@@ -523,7 +715,7 @@ export function FilePanel({
     onDragOver: (event: ReactDragEvent) => {
       if (!carriesFiles(event.dataTransfer)) return;
       event.preventDefault();
-      event.dataTransfer.dropEffect = viewing || !spaceID ? "none" : "copy";
+      event.dataTransfer.dropEffect = uploadTarget ? "copy" : "none";
     },
     onDragLeave: (event: ReactDragEvent) => {
       if (!carriesFiles(event.dataTransfer)) return;
@@ -535,28 +727,33 @@ export function FilePanel({
       event.preventDefault();
       dragDepth.current = 0;
       setDragging(false);
-      if (viewing || !spaceID) return;
-      void pickedFromDrop(event.dataTransfer)
-        .then(upload)
-        .catch(() => setError("无法读取拖入的文件，请改用上传按钮选择"));
+      if (!uploadTarget) return;
+      setUploadMenuOpen(false);
+      if (error === dropReadError) setError("");
+      pickerRef.current?.retire();
+      dropped.readDrop(event.dataTransfer);
     },
   };
   const pasteEntry = async (continuation?: StoppedPaste, answer?: PasteConflictChoice) => {
-    if (!clipboard || !available.paste || continuation !== stoppedHere) return;
+    if (!clipboard || continuation !== stoppedHere) return;
+    if (continuation?.receiptUnconfirmed ? !canAcknowledgeReceipt : !available.paste) return;
     // An unknown result has to be checked against a fresh list first; a
     // refusal certainly wrote nothing.
     if (continuation && !continuation.refused && !listingFresh) return;
     const { entries: sources, mode } = clipboard;
+    const visit = activeVisit.current;
     const updateThisClipboard = (next: PasteClipboard | undefined) =>
       setClipboard((current) => (current === clipboard ? next : current));
     const start = continuation ? sources.findIndex((source) => source.id === continuation.sourceID) : 0;
-    const pending = sources.slice(start);
+    if (start < 0) return;
+    const pending = sources.slice(start).filter((source) => !quarantined.has(source.id));
+    const consumed = new Set(continuation?.receiptUnconfirmed ? [continuation.sourceID] : []);
     const otherStops = clipboard.stops?.filter((stop) => stop !== continuation) ?? [];
     // A skip after checking an uncertain write applies only to that item, as does skipping a folder inside itself.
     const choice = continuation?.refused === "name" ? answer : continuation?.choice;
     // Names that differ only in case count as the same one.
     const taken = new Set(entries.map((entry) => entry.name.toLowerCase()));
-    const skipped: FileEntry[] = [];
+    let skipped = 0;
     let done = 0;
     let targetName = "";
     // place writes one entry here, or returns false when it skips it.
@@ -578,8 +775,8 @@ export function FilePanel({
       for (let tries = 1; ; tries++, number++) {
         targetName = resent ?? nameAt(number);
         try {
-          if (mode === "copy") await copyFile(source.id, parentID, targetName, spaceID);
-          else await moveFile(source.id, parentID, targetName, spaceID);
+          if (mode === "copy") await copyFile(source, parentID, targetName, spaceID);
+          else await moveFile(source, parentID, targetName, spaceID);
           taken.add(targetName.toLowerCase());
           return true;
         } catch (caught) {
@@ -593,47 +790,84 @@ export function FilePanel({
     // other hand, have consumed their source even if the next paste is
     // elsewhere; what was skipped is still cut.
     const settle = (stop?: StoppedPaste) => {
-      const left =
-        mode === "copy" ? sources : [...sources.slice(0, start), ...skipped, ...pending.slice(done + skipped.length)];
+      const left = sources.filter((entry) => !consumed.has(entry.id));
       const leftIDs = new Set(left.map((entry) => entry.id));
       // A rejection elsewhere cannot resolve an unacknowledged write here.
       const stops = otherStops.filter((prior) => leftIDs.has(prior.sourceID));
       updateThisClipboard(left.length ? { mode, entries: left, stops: stop ? [...stops, stop] : stops } : undefined);
     };
+    if (!pending.length) {
+      settle();
+      return;
+    }
     setActivity(`${mode === "copy" ? "正在复制" : "正在移动"} ${pending.length} 个项目…`);
     try {
       for (const source of pending) {
-        if (await place(source)) done++;
-        else skipped.push(source);
+        if (await place(source)) {
+          done++;
+          if (mode === "move") consumed.add(source.id);
+        } else skipped++;
       }
       settle();
-      setSelectedItemID("");
-      setSelectedItemIDs([]);
+      if (visit && activeVisit.current === visit) {
+        setSelectedItemID("");
+        setSelectedItemIDs([]);
+      }
     } catch (caught) {
       // A lost response does not prove the write failed. Keep the first
       // unacknowledged item; never replay it merely because the list refreshed.
-      const source = pending[done + skipped.length];
+      const source = pending[done + skipped];
       const inside = trail.some((folder) => folder.id === source.id);
+      const missingReceipt = unconfirmedFileReceipt(caught);
+      const crossSpace = mode === "move" && source.spaceId !== spaceID;
+      const knownRefusal = fileWriteRefused(caught);
+      const earlierUnknown =
+        continuation?.sourceID === source.id &&
+        !continuation.receiptUnconfirmed &&
+        (!continuation.refused || continuation.earlierResultUnconfirmed);
+      // A cross-space move can finish its copy before recycling fails. The
+      // name-conflict response is the one refusal before the copy starts.
+      const refused = inside
+        ? "inside"
+        : nameTaken(caught)
+          ? "name"
+          : !crossSpace && !earlierUnknown && knownRefusal
+            ? "other"
+            : undefined;
+      const checkCopy = crossSpace && knownRefusal && !refused;
       settle({
         spaceID,
         parentID,
         sourceID: source.id,
         confirmed: (continuation?.confirmed ?? 0) + done,
-        skipped: (continuation?.skipped ?? 0) + skipped.length,
+        skipped: (continuation?.skipped ?? 0) + skipped,
         name: targetName,
-        reason: inside ? "文件夹不能放进它自己里面" : messageOf(caught),
-        refused: inside ? "inside" : nameTaken(caught) ? "name" : undefined,
+        reason: inside
+          ? "文件夹不能放进它自己里面"
+          : missingReceipt
+            ? receiptUnconfirmedText
+            : checkCopy
+              ? `${messageOf(caught)}；目标目录可能已生成副本`
+              : messageOf(caught),
+        refused,
+        receiptUnconfirmed: missingReceipt || undefined,
+        earlierResultUnconfirmed: earlierUnknown || undefined,
         choice,
       });
     } finally {
-      reload();
-      await refreshVolume();
+      const visible = activeVisit.current;
+      if (visible?.userID === userID) {
+        refreshListingAfterWrite(visible.scope, mode === "move");
+        // A capacity read is independent of the settled paste and directory recovery.
+        void refreshVolume();
+      }
       setActivity("");
     }
   };
   const renameEntry = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
-    if (!renaming) return;
+    if (!renaming || activity || viewing || retired) return;
+    const visit = activeVisit.current;
     const name = String(new FormData(event.currentTarget).get("name"));
     const problem = name === renaming.name ? undefined : nameProblem(name);
     if (problem) {
@@ -642,25 +876,51 @@ export function FilePanel({
     }
     setActivity(`正在重命名“${renaming.name}”…`);
     try {
-      await moveFile(renaming.id, renaming.parentId ?? "", name);
+      await moveFile(renaming, renaming.parentId ?? "", name);
+      const currentVisit = activeVisit.current;
+      if (currentVisit !== visit) {
+        // A different visit must not revive the old dialog, but a matched
+        // receipt still changes the listing if that directory is open again.
+        if (currentVisit && currentVisit.scope === visit?.scope) reload();
+        return;
+      }
       setRenaming(undefined);
       setSelectedItemID("");
       setSelectedItemIDs([]);
       reload();
     } catch (caught) {
-      setRenameError({ text: messageOf(caught), invalidName: nameErrorText(caught) !== undefined });
+      if (activeVisit.current !== visit) return;
+      if (unconfirmedFileReceipt(caught)) {
+        setStoppedRename({
+          spaceID: renaming.spaceId,
+          parentID: renaming.parentId ?? "",
+          before: renaming.name,
+          after: name,
+          listingWasReady: false,
+        });
+        setRenaming(undefined);
+        setSelectedItemID("");
+        setSelectedItemIDs((ids) => ids.filter((id) => id !== renaming.id));
+        reload();
+      } else {
+        setRenameError({
+          text: messageOf(caught),
+          invalidName: nameErrorText(caught) !== undefined,
+          afterRequest: true,
+        });
+      }
     } finally {
       setActivity("");
     }
   };
   const removeEntry = async () => {
-    if (!pendingDelete?.length || !canRemove) return;
+    if (!pendingDelete?.length || !canRemove || retired) return;
     const location = { spaceID: pendingDelete[0].spaceId, parentID: pendingDelete[0].parentId ?? "" };
     let confirmed = 0;
     setActivity(`正在移动 ${pendingDelete.length} 个项目…`);
     try {
       for (const entry of pendingDelete) {
-        await deleteFile(entry.id);
+        await deleteFile(entry);
         confirmed++;
       }
       setStoppedRemoval((current) =>
@@ -674,7 +934,8 @@ export function FilePanel({
         confirmed,
         unsent: pendingDelete.length - confirmed - 1,
         name: pendingDelete[confirmed].name,
-        reason: messageOf(caught),
+        reason: unconfirmedFileReceipt(caught) ? receiptUnconfirmedText : messageOf(caught),
+        refused: fileWriteRefused(caught),
         listingWasReady: false,
       });
     } finally {
@@ -691,13 +952,18 @@ export function FilePanel({
     paste: () => void pasteEntry(),
     download: () => download(can.entries),
     rename: () => {
+      if (!can.rename) return;
+      setConfirmationEpoch(listingDenialEpoch);
+      if (renameHere) setStoppedRename(undefined);
       setRenameError(undefined);
       setRenaming(selectedEntry);
     },
     versions: () => openVersions(selectedEntry),
     pin: togglePinned,
     remove: () => {
-      if (canRemove) setPendingDelete(can.entries);
+      if (!canRemove) return;
+      setConfirmationEpoch(listingDenialEpoch);
+      setPendingDelete(can.entries);
     },
   };
   // The list's keys do what the toolbar and the context menu do, as in a
@@ -706,11 +972,40 @@ export function FilePanel({
   // icon view's cards are buttons). Nothing happens while the context menu, a
   // dialog, the viewer or an operation is under way: the menu takes Esc.
   const keyDown = (event: ReactKeyboardEvent<HTMLDivElement>) => {
-    const fromItem = event.target instanceof Element && event.target.closest("[data-file-item]") !== null;
+    const fromItem = event.target instanceof Element ? event.target.closest<HTMLElement>("[data-file-item]") : null;
     if (event.target !== event.currentTarget && !fromItem) return;
-    if (contextMenu || pendingDelete || renaming || viewingID || versionsOf || activity) return;
+    if (contextMenu || pendingDelete || renaming || viewingID || versionsOf || dropReview || activity) return;
     const command = event.ctrlKey || event.metaKey;
     const key = event.key.length === 1 ? event.key.toLowerCase() : event.key;
+    if (key === "ContextMenu" || (event.shiftKey && key === "F10")) {
+      const item = fromItem && visibleItems.find((candidate) => candidate.id === fromItem.dataset.fileItem);
+      if (fromItem && !item) return;
+      event.preventDefault();
+      event.stopPropagation();
+      if (event.repeat) return;
+      const source = fromItem ?? event.currentTarget;
+      const bounds = source.getBoundingClientRect();
+      setLongPressed(false);
+      openContextMenu(bounds.left + Math.min(24, bounds.width), bounds.bottom, item || undefined, source);
+      return;
+    }
+    if (fromItem?.role === "row" && !event.shiftKey && !command) {
+      const target =
+        key === "ArrowDown"
+          ? fromItem.nextElementSibling
+          : key === "ArrowUp"
+            ? fromItem.previousElementSibling
+            : key === "Home"
+              ? fromItem.parentElement?.querySelector("[data-file-item]")
+              : key === "End"
+                ? fromItem.parentElement?.lastElementChild
+                : undefined;
+      if (target instanceof HTMLElement && target.dataset.fileItem) {
+        event.preventDefault();
+        target.focus();
+        return;
+      }
+    }
     // 图库, 音乐 and 影视 are not files: selecting them would turn off copy, cut and delete.
     if (command && key === "a") selectBox(visibleItems.flatMap((item) => (item.entry ? [item.id] : [])));
     else if (command && key === "c" && can.mutate) commands.copy();
@@ -718,11 +1013,24 @@ export function FilePanel({
     else if (command && key === "v" && can.paste) commands.paste();
     else if ((key === "Delete" || (event.metaKey && key === "Backspace")) && canRemove) commands.remove();
     else if (key === "F2" && can.rename) commands.rename();
-    // The one item still selected, which a Ctrl click may have left apart from the last one clicked.
-    else if (key === "Enter" && selectedItems.length === 1) openItem(selectedItems[0]);
+    else if (key === "Enter" && fromItem?.role === "row") {
+      if (command || event.shiftKey || event.altKey) return;
+      const focused = visibleItems.find((item) => item.id === fromItem.dataset.fileItem);
+      // Focus can move without changing the selection used by batch commands.
+      if (!focused || focused.planned) return;
+      openItem(focused, true);
+    } else if (key === "Enter" && selectedItems.length === 1) openItem(selectedItems[0]);
     else if (key === "Escape" && selectedItemIDs.length) selectBox([]);
     else return;
     event.preventDefault();
+  };
+
+  const handleCreateFolderEscape = (event: ReactKeyboardEvent<HTMLInputElement | HTMLButtonElement>) => {
+    if (event.key !== "Escape") return;
+    event.stopPropagation();
+    if (event.nativeEvent.isComposing) return;
+    event.preventDefault();
+    if (!activity) setCreatingDirectory(false);
   };
 
   return (
@@ -804,13 +1112,47 @@ export function FilePanel({
             {error}
           </div>
         )}
-        {readError && (
+        {downloadFeedback.unconfirmed && (
+          <div className={`${styles.statusBanner} ${styles.error}`} role="alert">
+            <CircleAlert />
+            无法确认下载是否已准备好。请先在传输中心查看，再决定是否重试。
+          </div>
+        )}
+        {downloadFeedback.failure && (
+          <div className={`${styles.statusBanner} ${styles.error}`} role="alert">
+            <CircleAlert />
+            {downloadFeedback.failure.message}
+          </div>
+        )}
+        {reselect && (
+          <div className={`${styles.statusBanner} ${styles.error}`} role="alert">
+            <CircleAlert />
+            {reselect === "changed"
+              ? "所选项目已变化，请核对列表后重新选择。"
+              : "目录曾无法读取，请核对列表后重新选择。"}
+          </div>
+        )}
+        {dropped.drop?.kind === "reading" && (
+          <div className={styles.statusBanner}>
+            <FolderUp />
+            <span role="status">正在读取拖入的文件…</span>
+            <button type="button" onClick={dropped.cancel}>
+              取消读取
+            </button>
+          </div>
+        )}
+        {(readError || listingUnavailable) && (
           <div className={`${styles.statusBanner} ${styles.error} ${styles.readError}`}>
             <CircleAlert />
-            <span role="alert">{readError}</span>
-            <button onClick={spaceError && spaceID ? () => void loadSpaces() : refreshAll}>
-              {spaceError ? "重试读取空间" : "重试读取目录"}
-            </button>
+            <span role="alert">
+              {readError}
+              {listingUnavailable && <>{readError && "。"}目录读取成功前，不能重命名或移到回收站。</>}
+            </span>
+            {readError && (
+              <button onClick={spaceError && spaceID ? () => void loadSpaces() : refreshAll}>
+                {rediscoverReceipt || spaceError ? "重试读取空间" : "重试读取目录"}
+              </button>
+            )}
           </div>
         )}
         {viewing && (
@@ -822,13 +1164,16 @@ export function FilePanel({
             </button>
           </div>
         )}
-        {clipboard && (
+        {reusableClipboard && reusableClipboard.entries.length > 0 && (
           <div className={styles.fileClipboardState} role="status">
-            {clipboard.mode === "copy" ? "已复制" : "已剪切"}
-            {clipboard.entries.length === 1 ? `“${clipboard.entries[0].name}”` : ` ${clipboard.entries.length} 个项目`}
-            {clipboard.mode === "move" && clipboard.entries.some((entry) => entry.spaceId !== spaceID) && (
-              <span>；跨空间移动后，源内容保留在原空间回收站，清空或到期前仍占用容量。</span>
-            )}
+            {reusableClipboard.mode === "copy" ? "已复制" : "已剪切"}
+            {reusableClipboard.entries.length === 1
+              ? `“${reusableClipboard.entries[0].name}”`
+              : ` ${reusableClipboard.entries.length} 个项目`}
+            {reusableClipboard.mode === "move" &&
+              reusableClipboard.entries.some((entry) => entry.spaceId !== spaceID) && (
+                <span>；跨空间移动后，源内容保留在原空间回收站，清空或到期前仍占用容量。</span>
+              )}
           </div>
         )}
 
@@ -837,7 +1182,9 @@ export function FilePanel({
             <CircleAlert />
             <span>
               已粘贴 {stoppedHere.confirmed} 项，{stoppedHere.skipped > 0 && `跳过 ${stoppedHere.skipped} 项，`}还剩{" "}
-              {unpasted} 项。“{stoppedHere.name}”未粘贴：{stoppedHere.reason}。
+              {unpasted} 项。“{stoppedHere.name}”
+              {stoppedHere.refused === "other" || stoppedHere.earlierResultUnconfirmed ? "的本次请求被拒绝" : "未粘贴"}
+              ：{stoppedHere.reason}。{stoppedHere.earlierResultUnconfirmed && "此前发送的这项结果仍未确认。"}
               {stoppedHere.refused === "name" && unpasted > 1 && "这一批的同名项目都按你的选择处理。"}
             </span>
             <div>
@@ -854,7 +1201,23 @@ export function FilePanel({
             </div>
           </div>
         )}
-        {stoppedHere && !stoppedHere.refused && !viewing && (
+        {stoppedHere?.receiptUnconfirmed && !viewing && (
+          <div className={`${styles.statusBanner} ${styles.error}`} role="alert" aria-label="粘贴结果">
+            <CircleAlert />
+            <span>
+              已确认完成 {stoppedHere.confirmed} 项。“{stoppedHere.name}”的粘贴结果未确认，请核对目标目录；
+              这项不会从当前剪贴板重发。{unpasted > 0 && `另有 ${unpasted} 项尚未发送。`}
+            </span>
+            <button disabled={Boolean(activity) || loading} onClick={reload}>
+              核对目标目录
+            </button>
+            <button disabled={!canAcknowledgeReceipt} onClick={() => void pasteEntry(stoppedHere)}>
+              {unpasted ? `核对后继续剩余 ${unpasted} 项` : "核对后结束"}
+            </button>
+          </div>
+        )}
+
+        {stoppedHere && !stoppedHere.refused && !stoppedHere.receiptUnconfirmed && !viewing && (
           <div className={`${styles.statusBanner} ${styles.error}`} role="alert">
             <CircleAlert />
             <span>
@@ -870,6 +1233,18 @@ export function FilePanel({
           </div>
         )}
 
+        {renameHere && !viewing && (
+          <div className={`${styles.statusBanner} ${styles.error}`} role="alert" aria-label="重命名结果">
+            <CircleAlert />
+            <span>
+              “{renameHere.before}”改为“{renameHere.after}”的结果未确认。请核对当前目录，再重新选择。
+            </span>
+            <button disabled={Boolean(activity) || loading} onClick={reload}>
+              核对当前目录
+            </button>
+          </div>
+        )}
+
         {removalHere && !viewing && (
           <div className={`${styles.statusBanner} ${styles.error}`} role="alert" aria-label="移到回收站结果">
             <CircleAlert />
@@ -877,8 +1252,8 @@ export function FilePanel({
               {removalHere.confirmed
                 ? `已确认移到回收站 ${removalHere.confirmed} 项。`
                 : "尚未确认任何项目移到回收站。"}
-              “{removalHere.name}”的结果未确认：<span>{removalHere.reason}</span>。
-              {removalHere.unsent > 0 && `另有 ${removalHere.unsent} 项尚未发送。`}
+              “{removalHere.name}”{removalHere.refused ? "的请求被拒绝" : "的结果未确认"}：
+              <span>{removalHere.reason}</span>。{removalHere.unsent > 0 && `另有 ${removalHere.unsent} 项尚未发送。`}
               {listingFresh
                 ? "请核对当前列表，再重新选择要移到回收站的项目。"
                 : loading
@@ -888,16 +1263,25 @@ export function FilePanel({
           </div>
         )}
 
-        {creatingDirectory && !viewing && (
+        {creatingFolder && (
           <form
             className={styles.fileCreateForm}
             aria-label="新建文件夹"
             onSubmit={(event) => void makeDirectory(event)}
           >
             <FolderPlus />
-            <input autoFocus name="name" aria-label="新文件夹名称" placeholder="输入文件夹名称" required />
-            <button disabled={Boolean(activity)}>创建</button>
-            <button type="button" onClick={() => setCreatingDirectory(false)}>
+            <input
+              autoFocus
+              name="name"
+              aria-label="新文件夹名称"
+              placeholder="输入文件夹名称"
+              required
+              onKeyDown={handleCreateFolderEscape}
+            />
+            <button disabled={!canCreate} onKeyDown={handleCreateFolderEscape}>
+              创建
+            </button>
+            <button type="button" onClick={() => setCreatingDirectory(false)} onKeyDown={handleCreateFolderEscape}>
               取消
             </button>
           </form>
@@ -925,7 +1309,15 @@ export function FilePanel({
           shellRef={listRef}
         />
         {!viewing && spaceID && (
-          <FileUploadControl menuOpen={uploadMenuOpen} onMenuOpen={setUploadMenuOpen} onUpload={upload} />
+          <FileUploadControl
+            key={orderScope}
+            pickerRef={pickerRef}
+            enabled={Boolean(uploadTarget)}
+            menuOpen={Boolean(uploadTarget) && uploadMenuOpen}
+            onMenuOpen={setUploadMenuOpen}
+            onBeforePick={dropped.reset}
+            onUpload={upload}
+          />
         )}
         {dragging && (
           <div className={`${styles.fileDropOverlay} ${viewing ? styles.refused : ""}`} aria-hidden="true">
@@ -946,6 +1338,7 @@ export function FilePanel({
           filtered={Boolean(query)}
           spaceID={spaceID}
           view={view}
+          preparingDownloads={preparing}
           onOpenTransfers={onOpenTransfers}
         />
       </section>
@@ -971,23 +1364,35 @@ export function FilePanel({
         onVersions={openVersions}
       />
 
-      {contextMenu && (
-        <FileContextMenu
-          menu={contextMenu}
-          viewing={Boolean(viewing)}
-          can={can}
-          commands={commands}
-          canCreate={!viewing && !activity}
-          canRefresh={Boolean(spaceID) && !loading}
-          canRemove={canRemove}
-          onOpen={openItem}
-          onDownload={download}
-          onCreateDirectory={() => setCreatingDirectory(true)}
-          onRefresh={refreshAll}
-          onClose={() => setContextMenu(undefined)}
+      <FileContextMenu
+        menu={contextMenu}
+        viewing={Boolean(viewing)}
+        can={can}
+        commands={commands}
+        canCreate={canCreate}
+        canRefresh={Boolean(spaceID) && !loading}
+        canRemove={canRemove}
+        onOpen={openItem}
+        onDownload={download}
+        onCreateDirectory={() => setCreatingDirectory(true)}
+        onRefresh={refreshAll}
+        onClose={() => setContextMenu(undefined)}
+        returnFocus={returnToContextSource}
+      />
+
+      {/* Keep the attempt and its focus-return bookkeeping, but not a
+          background Radix layer that can intercept another window's Escape. */}
+      {windowActive && dropReview && (
+        <FileDropReview
+          scan={dropReview.scan}
+          destination={dropReview.attempt.destination}
+          onCancel={dropped.cancel}
+          onConfirm={dropped.confirm}
+          onPick={(kind) => dropped.chooseInstead(() => pickerRef.current?.choose(kind))}
         />
       )}
 
+      {creationToasts}
       {versionsOf && <VersionsDialog {...versionsOf} onClose={() => setVersionsOf(undefined)} />}
       {viewingIndex >= 0 && (
         <FileViewer

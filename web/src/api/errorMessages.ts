@@ -25,7 +25,7 @@ const messages: Record<string, string> = {
   malformed_response: "服务返回的内容不完整，请稍后重试",
   not_allowed_for_vnas: "没有允许 VNAS 这一步，什么都没有改",
   request_failed: "请求失败，请稍后重试",
-  file_unreadable: "无法读取本地文件，可能已被移动或删除",
+  file_unreadable: "无法读取本地文件，可能已被修改、移动或删除",
 };
 const domains = {
   phoneHotspot: {
@@ -35,6 +35,13 @@ const domains = {
   imageSearch: {
     unsupported_media_type: "无法读取这张图片，换一张试试",
     too_large: "图片太大，换一张小一些的试试",
+    search_expired: "这次图片搜索已过期，请重新载入。",
+  },
+  photoList: {
+    forbidden: "没有权限查看这些照片。",
+    not_found: "这个列表已不存在，或你已无法查看。",
+    invalid_cursor: "分页状态已失效，请重新载入照片。",
+    read_interrupted: "载入中断，请重试。",
   },
   photos: {
     unsupported_media_type: "支持 JPEG、PNG、HEIC 照片与 MP4、MOV 等常见视频",
@@ -68,10 +75,11 @@ const domains = {
     validation_failed: "文件名无效，或 NAS 不接受这个请求",
     file_too_large: "文件大于数据卷可用空间",
     too_many_uploads: "未完成的上传过多",
+    upload_engine_unavailable: "上传组件加载失败，请重试。如果仍无法加载，请刷新页面后重新选择文件",
     upload_lost: "NAS 上的上传进度已丢失",
     upload_cancellation_unknown: "找不到取消记录，文件可能已保存，请检查目标文件夹",
     upload_history_missing: "找不到上传记录，文件可能已经保存，请检查目标文件夹",
-    upload_result_unknown: "NAS 在保存时重启，重试前请检查目标文件夹",
+    upload_result_unknown: "NAS 没有确认保存结果，重试前请检查目标文件夹",
     upload_receipt_failed: "NAS 报告上传失败，重试前请检查目标文件夹",
     upload_creation_unconfirmed: "文件可能已经保存，请检查目标文件夹；确认没有文件后再手动上传",
     service_restarted: "NAS 服务重启，上传需要重新开始",
@@ -108,6 +116,7 @@ const domains = {
     not_found: "内容不存在或已被移除。",
   },
   apps: {
+    plan_read_timeout: "读取安装计划超时，未提交安装",
     plan_changed: "应用清单已变化，请重新确认安装计划",
     app_busy: "另一个应用正在安装或卸载，请稍候",
     already_installed: "该应用已经安装",

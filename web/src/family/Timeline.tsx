@@ -1,7 +1,8 @@
 import { Flag, RotateCcw, Syringe } from "lucide-react";
 import { motion } from "motion/react";
-import { useCallback, useEffect, useEffectEvent, useMemo, useRef, useState } from "react";
+import { useEffect, useEffectEvent, useLayoutEffect, useMemo, useRef, useState } from "react";
 
+import { watchSession } from "../api/client";
 import { relativeTime } from "../lib/time";
 import { Modal } from "../ui/modal";
 import {
@@ -13,7 +14,6 @@ import {
   type FamilyKind,
   type FamilyRecord,
   familyError,
-  listRecords,
   listTrash,
   requestKey,
   restoreRecord,
@@ -26,6 +26,7 @@ import { ItemMenu, MemberFace, MonthTitle, Mosaic, scrollerOf, scrollWithin, use
 import { QuickJournal } from "./QuickJournal";
 import { ReactionPicker, Reactions, useReact } from "./Reactions";
 import { Scrubber } from "./Scrubber";
+import { useTimelineRead } from "./useTimelineRead";
 import { Voice } from "./Voice";
 
 // Timeline is the channel's 时间线: every record by the day it happened,
@@ -41,6 +42,7 @@ export function Timeline({
   onAdded,
   onEdit,
   onRecord,
+  onAccess,
 }: {
   baby: FamilyBaby;
   version: number;
@@ -51,71 +53,51 @@ export function Timeline({
   onAdded: (record: FamilyRecord) => void;
   onEdit: (draft: Draft) => void;
   onRecord: (kind: FamilyKind) => void;
+  onAccess: (allowed: boolean) => void;
 }) {
   const family = useFamily();
-  const [records, setRecords] = useState<FamilyRecord[]>();
-  const [next, setNext] = useState("");
-  const [loading, setLoading] = useState(false);
-  const [failure, setFailure] = useState("");
+  const read = useTimelineRead(family.userId, baby.id, version);
+  const { records } = read;
+  const reportAccess = useEffectEvent((allowed: boolean) => onAccess(allowed));
+  const readable = records !== undefined && !read.stale && !read.error;
+  useLayoutEffect(() => {
+    // The editor lives beside the timeline, so a denied timeline must also
+    // retire that view. A failed refresh that is not a denial leaves it alone.
+    if (read.denied || readable) reportAccess(!read.denied);
+  }, [read.denied, readable]);
   const [trashOpen, setTrashOpen] = useState(false);
   const [active, setActive] = useState<number>();
   const body = useRef<HTMLDivElement>(null);
   // wanted is a month a jump is still reading older pages for.
   const wanted = useRef<{ month: number; smooth: boolean } | undefined>(undefined);
 
-  useEffect(() => {
-    let live = true;
-    listRecords(baby.id).then(
-      (page) => {
-        if (!live) return;
-        setRecords(page.records);
-        setNext(page.next ?? "");
-        setFailure("");
-      },
-      (caught: unknown) => {
-        if (live) setFailure(familyError(caught));
-      },
-    );
-    return () => {
-      live = false;
-    };
-  }, [baby.id, version]);
-
-  const more = async () => {
-    if (!next || loading) return;
-    setLoading(true);
-    try {
-      const page = await listRecords(baby.id, next);
-      setRecords((current) => [...(current ?? []), ...page.records]);
-      setNext(page.next ?? "");
-    } catch (caught) {
-      wanted.current = undefined;
-      family.toast({ text: familyError(caught), tone: "error" });
-    }
-    setLoading(false);
-  };
-
-  const replace = useCallback((record: FamilyRecord) => {
-    setRecords((current) => current?.map((item) => (item.id === record.id ? record : item)));
-  }, []);
-
   const remove = async (record: FamilyRecord) => {
+    const sameSession = watchSession();
     try {
       await deleteRecord(record.id);
-      setRecords((current) => current?.filter((item) => item.id !== record.id));
+      if (!sameSession()) return;
+      read.amend(record.id, () => undefined, "deleted");
       family.toast({
         text: `已删除这条${kindLabels[record.kind]}`,
         action: {
           label: "撤销",
-          run: () =>
-            void restoreRecord(record.id).then(onChanged, (caught: unknown) =>
-              family.toast({ text: familyError(caught), tone: "error" }),
-            ),
+          run: () => {
+            if (sameSession()) {
+              void restoreRecord(record.id).then(
+                () => {
+                  if (sameSession()) onChanged();
+                },
+                (caught: unknown) => {
+                  if (sameSession()) family.toast({ text: familyError(caught), tone: "error" });
+                },
+              );
+            }
+          },
         },
       });
       onChanged();
     } catch (caught) {
-      family.toast({ text: familyError(caught), tone: "error" });
+      if (sameSession()) family.toast({ text: familyError(caught), tone: "error" });
     }
   };
 
@@ -163,46 +145,69 @@ export function Timeline({
     const sections = [...(body.current?.querySelectorAll<HTMLElement>("[data-month]") ?? [])];
     const target = sections.find((section) => Number(section.dataset.month) <= month);
     if (target) {
+      wanted.current = undefined;
       scrollWithin(target, smooth);
-    } else if (next) {
+    } else if (read.hasOlder || read.stale) {
       wanted.current = { month, smooth };
-      void more();
+      // After a failure more reads nothing: choosing a month asks again.
+      if (read.error) read.retry();
+      else read.more();
     } else if (sections.length > 0) {
       scrollWithin(sections[sections.length - 1], smooth);
     }
   };
   const resume = useEffectEvent(() => {
     const jumpTo = wanted.current;
-    if (!jumpTo || loading) return;
+    if (!jumpTo) return;
+    // A failed read ends the jump; a later retry must not move the view.
+    if (read.error && !read.busy) wanted.current = undefined;
+    if (read.blocked) return;
     wanted.current = undefined;
     jump(jumpTo.month, jumpTo.smooth);
   });
   useEffect(() => {
     resume();
-  }, [months, loading]);
+  }, [months, read.blocked, read.busy]);
 
-  if (failure) return <p className={styles.fcFailure}>{failure}</p>;
-  if (!records) return <span className="loader" aria-label="正在读取时间线" />;
+  if (!records) {
+    if (!read.error) return <span className="loader" aria-label="正在读取时间线" />;
+    return <ReadProblem message={read.error} busy={read.busy} onRetry={read.denied ? undefined : read.retry} />;
+  }
   const quick = (
-    <QuickJournal baby={baby} onAdded={onAdded} onMore={(text, saved) => onEdit({ kind: "journal", text, saved })} />
+    <QuickJournal
+      baby={baby}
+      onAdded={(record) => {
+        if (!read.sameSession()) return;
+        onAdded(record);
+        family.toast({ text: "日志已保存", tone: "done" });
+      }}
+      onMore={(text, saved) => onEdit({ kind: "journal", text, saved })}
+    />
   );
-  if (records.length === 0)
-    return (
-      <div className={styles.fcTimelineBody}>
-        {quick}
-        <div className={styles.fcBlank}>
-          <h2>还没有记录</h2>
-          <button type="button" className={styles.fcPrimary} onClick={() => onRecord("photos")}>
-            上传照片视频
-          </button>
-        </div>
-      </div>
-    );
   const now = baby.age.totalMonths;
   return (
     <div className={styles.fcTimeline}>
       <div className={styles.fcTimelineBody} ref={body}>
         {quick}
+        {read.error && !read.olderError ? (
+          <ReadProblem
+            message={`时间线未能更新，显示的是上次读取的记录。${read.error}`}
+            busy={read.busy}
+            onRetry={read.retry}
+          />
+        ) : read.stale ? (
+          <p className={styles.fcNote} role="status">
+            正在更新时间线，显示的是上次读取的记录。
+          </p>
+        ) : null}
+        {records.length === 0 && !read.stale && !read.error && !read.hasOlder && (
+          <div className={styles.fcBlank}>
+            <h2>还没有记录</h2>
+            <button type="button" className={styles.fcPrimary} onClick={() => onRecord("photos")}>
+              上传照片视频
+            </button>
+          </div>
+        )}
         {months.map((group) => (
           <section
             key={`${group.month}-${group.records[0].id}`}
@@ -223,7 +228,7 @@ export function Timeline({
                   record={record}
                   growth={growth}
                   fresh={record.id === fresh}
-                  onChanged={replace}
+                  onChanged={read.amend}
                   onEdit={() => onEdit({ kind: record.kind, record })}
                   onDelete={() => void remove(record)}
                 />
@@ -231,22 +236,53 @@ export function Timeline({
             </div>
           </section>
         ))}
-        <footer className={styles.fcTimelineEnd}>
-          {next && (
-            <button type="button" className={styles.fcSecondary} onClick={() => void more()} disabled={loading}>
-              {loading ? "正在读取…" : "更早的记录"}
+        {(records.length > 0 || read.hasOlder) && (
+          <footer className={styles.fcTimelineEnd}>
+            {read.olderError ? (
+              <ReadProblem message={`更早的记录未能读取。${read.error}`} older busy={read.busy} onRetry={read.retry} />
+            ) : read.hasOlder ? (
+              <button type="button" className={styles.fcSecondary} onClick={read.more} disabled={read.blocked}>
+                {read.busy ? "正在读取…" : "更早的记录"}
+              </button>
+            ) : null}
+            <button type="button" className={styles.fcLink} onClick={() => setTrashOpen(true)}>
+              最近删除
             </button>
-          )}
-          <button type="button" className={styles.fcLink} onClick={() => setTrashOpen(true)}>
-            最近删除
-          </button>
-        </footer>
+          </footer>
+        )}
       </div>
-      {now >= 2 && <Scrubber now={now} filled={filled} active={active} onJump={jump} />}
+      {records.length > 0 && now >= 2 && <Scrubber now={now} filled={filled} active={active} onJump={jump} />}
       {trashOpen && <TrashDialog baby={baby} onClose={() => setTrashOpen(false)} onRestored={onChanged} />}
     </div>
   );
 }
+
+function ReadProblem({
+  message,
+  busy,
+  older,
+  onRetry,
+}: {
+  message: string;
+  busy: boolean;
+  older?: boolean;
+  onRetry?: () => void;
+}) {
+  return (
+    <div className={styles.fcTimelineRead}>
+      <p className={styles.fcProblem} role="alert">
+        {message}
+      </p>
+      {onRetry && (
+        <button type="button" className={styles.fcSecondary} onClick={onRetry} disabled={busy}>
+          {older ? "重新读取更早的记录" : "重新读取时间线"}
+        </button>
+      )}
+    </div>
+  );
+}
+
+type AmendRecord = (id: string, patch: (record: FamilyRecord) => FamilyRecord, stage: "preview" | "settled") => void;
 
 // DayRange says a month's first and last day, wrapping between them.
 function DayRange({ days: [start, end] }: { days: [string, string] }) {
@@ -272,7 +308,7 @@ function Entry({
   record: FamilyRecord;
   growth?: FamilyGrowth | null;
   fresh: boolean;
-  onChanged: (record: FamilyRecord) => void;
+  onChanged: AmendRecord;
   onEdit: () => void;
   onDelete: () => void;
 }) {
@@ -280,7 +316,9 @@ function Entry({
   const nameOf = useMemberName();
   const [talking, setTalking] = useState(false);
   const element = useRef<HTMLElement>(null);
-  const reactTo = useReact(record, onChanged);
+  const reactTo = useReact(record, (reactions, settled) =>
+    onChanged(record.id, (current) => ({ ...current, reactions }), settled ? "settled" : "preview"),
+  );
   const author = nameOf(record.authorId, record.authorName);
   const items = [
     ...(record.authorId === family.userId ? [{ label: "编辑", run: onEdit }] : []),
@@ -444,7 +482,7 @@ function Comments({
   record: FamilyRecord;
   open: boolean;
   onOpen: () => void;
-  onChanged: (record: FamilyRecord) => void;
+  onChanged: AmendRecord;
 }) {
   const family = useFamily();
   const nameOf = useMemberName();
@@ -456,7 +494,14 @@ function Comments({
     setBusy(true);
     try {
       const comment = await addComment(record.id, value, requestKey());
-      onChanged({ ...record, comments: [...record.comments, comment] });
+      onChanged(
+        record.id,
+        (current) =>
+          current.comments.some((item) => item.id === comment.id)
+            ? current
+            : { ...current, comments: [...current.comments, comment] },
+        "settled",
+      );
       setText("");
     } catch (caught) {
       family.toast({ text: familyError(caught), tone: "error" });
@@ -466,7 +511,11 @@ function Comments({
   const remove = async (commentId: string) => {
     try {
       await deleteComment(commentId);
-      onChanged({ ...record, comments: record.comments.filter((comment) => comment.id !== commentId) });
+      onChanged(
+        record.id,
+        (current) => ({ ...current, comments: current.comments.filter((comment) => comment.id !== commentId) }),
+        "settled",
+      );
     } catch (caught) {
       family.toast({ text: familyError(caught), tone: "error" });
     }
