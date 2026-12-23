@@ -2323,7 +2323,7 @@ paths:
     post:
       operationId: createUpload
       summary: 'tus 1.0 creation (ADR 0019): open an upload of one file whose parts follow by PATCH'
-      description: 'Upload-Metadata carries base64 values: filename, spaceId, parentId (empty for the space root), relativePath (folders to create below it, separated by /), conflict (ask, rename or replace; default ask), lastModified (milliseconds) and batch. With conflict=ask a taken name answers name_conflict before any byte is sent; a name taken while the bytes arrive keeps both. replace sends the existing file to the trash. The whole file must fit in the volume reserve. An empty file is saved at once. If its creation answers 423 upload_receipt_pending, the file may have been saved; do not retry creation automatically.'
+      description: 'Upload-Metadata carries base64 values: filename, spaceId, parentId (empty for the space root), relativePath (folders to create below it, separated by /), conflict (ask, rename or replace; default ask), lastModified (milliseconds) and batch. With conflict=ask a taken name answers name_conflict before any byte is sent; a name taken while the bytes arrive keeps both. replace sends the existing file to the trash. The whole file must fit in the volume reserve. An empty file is saved at once. If its initial creation answers 422 upload_receipt_pending, the file may have been saved; do not retry creation automatically.'
       parameters:
         - $ref: '#/components/parameters/CSRFToken'
         - $ref: '#/components/parameters/TusResumable'
@@ -9537,15 +9537,7 @@ paths:
           content:
             application/json:
               schema:
-                type: object
-                additionalProperties: false
-                required:
-                  - items
-                properties:
-                  items:
-                    type: array
-                    items:
-                      $ref: '#/components/schemas/MusicFavorite'
+                $ref: '#/components/schemas/MusicFavorites'
   /api/v1/music/favorites/{trackId}:
     put:
       operationId: addMusicFavorite
@@ -9622,15 +9614,7 @@ paths:
           content:
             application/json:
               schema:
-                type: object
-                additionalProperties: false
-                required:
-                  - items
-                properties:
-                  items:
-                    type: array
-                    items:
-                      $ref: '#/components/schemas/MusicPlaylist'
+                $ref: '#/components/schemas/MusicPlaylists'
     post:
       operationId: createMusicPlaylist
       parameters:
@@ -20920,6 +20904,26 @@ components:
           type: integer
           minimum: 0
           description: Current answers to photos shown again; rows with include repeats.
+    MusicFavorites:
+      type: object
+      additionalProperties: false
+      required:
+        - items
+      properties:
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/MusicFavorite'
+    MusicPlaylists:
+      type: object
+      additionalProperties: false
+      required:
+        - items
+      properties:
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/MusicPlaylist'
     FeedbackSummary:
       type: object
       additionalProperties: false

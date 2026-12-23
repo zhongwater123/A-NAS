@@ -1,10 +1,11 @@
-import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { act, createEvent, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { HttpResponse } from "msw";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { coarsePointer, installTouchInput } from "../lib/touch";
 import { SharesProvider } from "../shares/SharesProvider";
+import { deferred } from "../test/deferred";
 import {
   downloads,
   entry,
@@ -17,6 +18,7 @@ import {
   space,
   volume,
 } from "../test/handlers/files";
+import { sharesHandlers } from "../test/handlers/shares";
 import { http, server } from "../test/server";
 import { transferStore } from "../transfers/store";
 import { FilePanel } from "./FilePanel";
@@ -59,16 +61,12 @@ vi.mock("../lib/fileNames", async (importOriginal) => {
 // polls for notices and counts unread shares around every window: nothing is
 // shared here.
 function serve(options: FilesOptions) {
-  server.use(
-    ...filesHandlers(options),
-    http.get("/api/v1/shares/unread", ({ response }) => response(200).json({ received: 0, sent: 0 })),
-    http.get("/api/v1/shares/notifications", ({ response }) => response(200).json({ items: [] })),
-  );
+  server.use(...filesHandlers(options), ...sharesHandlers());
 }
 
 // renderFiles renders the file manager as the desktop does, inside the share
 // provider; the windows it opens are callbacks the test sees.
-function renderFiles(userID = "user:owner") {
+function renderFiles(userID = "user:owner", inWindow = false) {
   const props = {
     userID,
     onIntentHandled: vi.fn(),
@@ -77,12 +75,12 @@ function renderFiles(userID = "user:owner") {
     onOpenMedia: vi.fn(),
     onOpenMusic: vi.fn(),
   };
-  const view = render(
+  const panel = (
     <SharesProvider userId={props.userID} active={false} onOpen={() => undefined}>
       <FilePanel {...props} />
-    </SharesProvider>,
+    </SharesProvider>
   );
-  return { ...props, ...view };
+  return { ...props, ...render(inWindow ? <div data-window-id="files-test">{panel}</div> : panel) };
 }
 
 // The file manager's body, which holds its panes and places its menus.
@@ -188,6 +186,92 @@ describe("file manager", () => {
       expect(within(viewer).getByRole("alert").textContent).toContain("无法预览这张图片");
       expect(within(viewer).getAllByRole("button", { name: "下载" }).length).toBeGreaterThan(0);
     }
+  });
+
+  it("cancels the inline folder form with Escape and returns focus to the file list", async () => {
+    serve({ spaces: [sharedSpace] });
+    const writes = fileWrites();
+    server.use(...writes.handlers);
+    renderFiles();
+    const user = userEvent.setup();
+    const list = await screen.findByRole("table", { name: "文件列表" });
+    await user.click(screen.getByRole("button", { name: "新建" }));
+    const input = screen.getByRole("textbox", { name: "新文件夹名称" });
+    expect(input).toHaveFocus();
+    await user.type(input, "旅行");
+    expect(fireEvent.keyDown(input, { key: "Escape", isComposing: true })).toBe(true);
+    expect(input).toHaveValue("旅行");
+    await user.keyboard("{Escape}");
+    expect(screen.queryByRole("textbox", { name: "新文件夹名称" })).toBeNull();
+    expect(writes.directories).toHaveLength(0);
+    expect(list.parentElement).toHaveFocus();
+    for (const name of ["创建", "取消"]) {
+      await user.click(screen.getByRole("button", { name: "新建" }));
+      const control = screen.getByRole("button", { name });
+      control.focus();
+      await user.keyboard("{Escape}");
+      expect(screen.queryByRole("textbox", { name: "新文件夹名称" })).toBeNull();
+      expect(writes.directories).toHaveLength(0);
+      expect(list.parentElement).toHaveFocus();
+    }
+  });
+
+  it.each([false, true])("restores list focus after folder creation when appropriate (%s)", async (outside) => {
+    serve({ spaces: [sharedSpace] });
+    let writes = 0;
+    const { promise: held, resolve: release } = deferred();
+    server.use(
+      http.post("/api/v1/spaces/{spaceId}/directories", async ({ request, response }) => {
+        const { name } = await request.json();
+        writes++;
+        await held;
+        return response(201).json(folder(name, { spaceId: sharedSpace.id }));
+      }),
+    );
+    renderFiles();
+    render(<button type="button">另一个窗口</button>);
+    const user = userEvent.setup();
+    const list = await screen.findByRole("table", { name: "文件列表" });
+    await user.click(screen.getByRole("button", { name: "新建" }));
+    const input = screen.getByRole("textbox", { name: "新文件夹名称" });
+    const other = screen.getByRole("button", { name: "另一个窗口" });
+    try {
+      await user.type(input, "旅行{Enter}");
+      await waitFor(() => expect(writes).toBe(1));
+      expect(fireEvent.keyDown(input, { key: "Escape" })).toBe(false);
+      expect(input).toBeInTheDocument();
+      expect(writes).toBe(1);
+      if (outside) await user.click(other);
+    } finally {
+      release();
+    }
+
+    await waitFor(() => expect(screen.queryByRole("textbox", { name: "新文件夹名称" })).toBeNull());
+    // The list takes the focus back in an effect after the form has gone.
+    await waitFor(() => expect(outside ? other : list.parentElement).toHaveFocus());
+    expect(writes).toBe(1);
+  });
+
+  it("keeps the folder name and input focus when creation fails", async () => {
+    serve({ spaces: [sharedSpace] });
+    let writes = 0;
+    server.use(
+      http.post("/api/v1/spaces/{spaceId}/directories", ({ response }) => {
+        writes++;
+        return response.untyped(HttpResponse.json({ code: "request_failed" }, { status: 503 }));
+      }),
+    );
+    renderFiles();
+    const user = userEvent.setup();
+    await screen.findByRole("table", { name: "文件列表" });
+    await user.click(screen.getByRole("button", { name: "新建" }));
+    const input = screen.getByRole("textbox", { name: "新文件夹名称" });
+    await user.type(input, "旅行{Enter}");
+    await waitFor(() => expect(writes).toBe(1));
+    await waitFor(() => expect(screen.getByRole("button", { name: "创建" })).toBeEnabled());
+    expect(input).toHaveValue("旅行");
+    expect(input).toHaveFocus();
+    expect(writes).toBe(1);
   });
 
   it("pins folders and preserves manual ordering across views and reopening without moving files", async () => {
@@ -326,11 +410,9 @@ describe("file manager", () => {
   });
 
   it("moves a cut file into the space it is pasted in", async () => {
-    const writes = fileWrites();
-    serve({
-      spaces: [ownSpace, sharedSpace],
-      entries: [entry("Heat (1995).mp4", { id: "file:film", spaceId: ownSpace.id })],
-    });
+    const film = entry("Heat (1995).mp4", { id: "file:film", spaceId: ownSpace.id });
+    const writes = fileWrites([film]);
+    serve({ spaces: [ownSpace, sharedSpace], entries: [film] });
     server.use(...writes.handlers);
     const user = userEvent.setup();
     renderFiles();
@@ -373,8 +455,8 @@ describe("file manager", () => {
     manager().getBoundingClientRect = () => rect(50, 70, 900, 620);
     fireEvent.contextMenu(row, { clientX: 120, clientY: 160 });
     const menu = await screen.findByRole("menu", { name: "文件操作" });
-    expect(menu.getAttribute("style")).toContain("left: 70px");
-    expect(menu.getAttribute("style")).toContain("top: 90px");
+    const anchor = document.body.querySelector<HTMLElement>('span[aria-hidden="true"][data-state="open"]');
+    expect(anchor).toHaveStyle({ position: "fixed", left: "120px", top: "160px" });
     expect(within(menu).getByRole("menuitem", { name: "下载" })).toBeTruthy();
     expect(within(menu).getByRole("menuitem", { name: /重命名/ })).toBeTruthy();
     expect(within(menu).getByRole("menuitem", { name: /移到回收站/ })).toBeTruthy();
@@ -405,6 +487,45 @@ describe("file manager", () => {
     await user.clear(screen.getByLabelText("搜索当前目录"));
     expect(screen.getByRole("button", { name: "删除" }).hasAttribute("disabled")).toBe(false);
     expect(screen.getByRole("heading", { name: "笔记.txt" })).toBeTruthy();
+  });
+
+  it("retries only the selected text preview on explicit request", async () => {
+    const file = entry("A.txt", { spaceId: ownSpace.id });
+    let reads = 0;
+    const { promise: heldRetry, resolve: finishRetry } = deferred();
+    serve({ spaces: [ownSpace], entries: [file] });
+    server.use(
+      http.get("/api/v1/files/{fileId}/content", async ({ response }) => {
+        reads++;
+        if (reads === 1) return response.untyped(new HttpResponse(null, { status: 503 }));
+        if (reads === 2) {
+          await heldRetry;
+          return response.untyped(new HttpResponse(null, { status: 503 }));
+        }
+        return response.untyped(HttpResponse.text("恢复后的文本"));
+      }),
+    );
+    const user = userEvent.setup();
+    renderFiles();
+    const a = await screen.findByRole("row", { name: /A\.txt/ });
+    await user.click(a);
+    const inspector = within(screen.getByRole("complementary", { name: "详细信息" }));
+    const retry = await inspector.findByRole("button", { name: "重试文本预览" });
+    expect(reads).toBe(1);
+    retry.focus();
+    await user.keyboard("{Enter}");
+    await waitFor(() => expect(retry).toHaveAttribute("aria-disabled", "true"));
+    expect(document.activeElement).toBe(retry);
+    finishRetry();
+    await waitFor(() => expect(retry).not.toHaveAttribute("aria-disabled", "true"));
+    expect(document.activeElement).toBe(retry);
+    await user.keyboard("{Enter}");
+    expect(a).toHaveAttribute("aria-selected", "true");
+    expect(await inspector.findByText("恢复后的文本")).toBeVisible();
+    expect(inspector.getByText("恢复后的文本").closest("aside")).toContainElement(
+      document.activeElement as HTMLElement,
+    );
+    expect(reads).toBe(3);
   });
 
   it("uses the remaining selected file for preview, history and the rename dialog", async () => {
@@ -837,7 +958,7 @@ describe("ADR 0008 viewing in the file manager", () => {
     const user = userEvent.setup();
     renderFiles();
     expect(await screen.findByText("photo.jpg")).toBeTruthy();
-    expect(screen.getByRole("status").textContent).toContain("只读查看他人个人空间");
+    expect(screen.getByText(/正在只读查看他人个人空间/).closest('[role="status"]')).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "新建" }).hasAttribute("disabled")).toBe(true);
     expect(screen.getByRole("button", { name: "删除" }).hasAttribute("disabled")).toBe(true);
     await user.click(screen.getByRole("button", { name: "结束查看" }));
@@ -926,5 +1047,201 @@ describe("searching the current folder", () => {
     const another = renderFiles("user:other");
     await waitFor(() => expect(fileIDs(another.container)).toEqual(["child", "root-a", "root-z"]));
     expect(localStorage.getItem(fileOrderKey("user:other", sharedSpace.id, ""))).toBeNull();
+  });
+});
+
+describe("file context menu keyboard", () => {
+  it.each(["list", "grid"] as const)(
+    "opens from the actual keyboard-focused %s item and returns there",
+    async (mode) => {
+      const first = entry("Alpha.png", { spaceId: sharedSpace.id });
+      const second = entry("Beta.png", { spaceId: sharedSpace.id });
+      serve({ spaces: [sharedSpace], entries: [first, second] });
+      const user = userEvent.setup();
+      renderFiles();
+      await screen.findByRole("row", { name: /Alpha\.png/ });
+      if (mode === "grid") {
+        await user.click(screen.getByRole("button", { name: "查看" }));
+        await user.click(screen.getByRole("button", { name: "图标视图" }));
+      }
+      const role = mode === "grid" ? "option" : "row";
+      const a = screen.getByRole(role, { name: /Alpha\.png/ });
+      const b = screen.getByRole(role, { name: /Beta\.png/ });
+      await user.click(a);
+      if (mode === "list") {
+        expect(a).toHaveAttribute("tabindex", "0");
+        expect(b).toHaveAttribute("tabindex", "-1");
+        const headers = screen.getAllByRole("columnheader");
+        const buttons = headers.flatMap((header) => within(header).queryAllByRole("button"));
+        buttons.at(-1)?.focus();
+        await user.tab();
+        expect(a).toHaveFocus();
+        await user.keyboard("{ArrowDown}");
+        expect(b).toHaveAttribute("tabindex", "0");
+        expect(a).toHaveAttribute("tabindex", "-1");
+      } else {
+        expect(a).toHaveFocus();
+        await user.tab();
+      }
+      expect(b).toHaveFocus();
+      await user.keyboard(mode === "grid" ? "{ContextMenu}" : "{Shift>}{F10}{/Shift}");
+      const menu = await screen.findByRole("menu", { name: "文件操作" });
+      expect(b).toHaveAttribute("aria-selected", "true");
+      expect(a).toHaveAttribute("aria-selected", "false");
+      expect(within(menu).getByRole("menuitem", { name: "预览" })).toHaveFocus();
+      await user.keyboard("{ArrowDown}");
+      expect(within(menu).getByRole("menuitem", { name: "下载" })).toHaveFocus();
+      await user.keyboard("{Escape}");
+      await waitFor(() => expect(screen.queryByRole("menu", { name: "文件操作" })).not.toBeInTheDocument());
+      expect(b).toHaveFocus();
+    },
+  );
+
+  it("keeps keyboard multi-selection and lets mouse targets and the blank menu retain their meaning", async () => {
+    const first = entry("Alpha.txt", { spaceId: sharedSpace.id });
+    const second = entry("Beta.txt", { spaceId: sharedSpace.id });
+    const third = entry("Delta.txt", { spaceId: sharedSpace.id });
+    const writes = fileWrites();
+    serve({ spaces: [sharedSpace], entries: [first, second, third] });
+    server.use(...writes.handlers);
+    const user = userEvent.setup();
+    renderFiles();
+    const a = await screen.findByRole("row", { name: /Alpha\.txt/ });
+    const b = screen.getByRole("row", { name: /Beta\.txt/ });
+    const d = screen.getByRole("row", { name: /Delta\.txt/ });
+    await user.click(a);
+    await user.keyboard("{Control>}");
+    await user.click(b);
+    await user.keyboard("{/Control}{Shift>}{F10}{/Shift}");
+    const menu = await screen.findByRole("menu", { name: "文件操作" });
+    expect(within(menu).getByRole("menuitem", { name: /打包下载 2 项/ })).toBeInTheDocument();
+    expect(a).toHaveAttribute("aria-selected", "true");
+    expect(b).toHaveAttribute("aria-selected", "true");
+    const copy = within(menu).getByRole("menuitem", { name: /^复制/ });
+    for (let cursor = 0; cursor < 8 && document.activeElement !== copy; cursor++) {
+      await user.keyboard("{ArrowDown}");
+    }
+    expect(copy).toHaveFocus();
+    await user.keyboard("{Enter}");
+    await waitFor(() => expect(screen.queryByRole("menu", { name: "文件操作" })).not.toBeInTheDocument());
+    expect(b).toHaveFocus();
+    expect(a).toHaveAttribute("aria-selected", "true");
+    expect(b).toHaveAttribute("aria-selected", "true");
+
+    fireEvent.contextMenu(d);
+    expect(await screen.findByRole("menu", { name: "文件操作" })).toBeInTheDocument();
+    expect(a).toHaveAttribute("aria-selected", "false");
+    expect(b).toHaveAttribute("aria-selected", "false");
+    expect(d).toHaveAttribute("aria-selected", "true");
+    await user.keyboard("{Escape}");
+
+    const list = screen.getByRole("table", { name: "文件列表" });
+    fireEvent.contextMenu(list);
+    const blank = await screen.findByRole("menu", { name: "文件操作" });
+    expect(within(blank).getByRole("menuitem", { name: /^粘贴/ })).not.toHaveAttribute("aria-disabled", "true");
+    expect(within(blank).queryByRole("menuitem", { name: /^复制/ })).not.toBeInTheDocument();
+    expect(d).toHaveAttribute("aria-selected", "true");
+    const outside = screen.getByRole("button", { name: "查看" });
+    await user.click(outside);
+    await waitFor(() => expect(screen.queryByRole("menu", { name: "文件操作" })).not.toBeInTheDocument());
+    expect(outside).toHaveFocus();
+    expect(writes.trashed).toEqual([]);
+    expect(writes.moves).toEqual([]);
+  });
+
+  it("opens history only for the focused file, without requesting a write", async () => {
+    const first = entry("Alpha.txt", { spaceId: sharedSpace.id });
+    const second = entry("Beta.txt", { spaceId: sharedSpace.id });
+    const writes = fileWrites();
+    const histories: string[] = [];
+    serve({ spaces: [sharedSpace], entries: [first, second] });
+    server.use(
+      ...writes.handlers,
+      http.get("/api/v1/files/{fileId}/versions", ({ params, response }) => {
+        histories.push(params.fileId);
+        return response(200).json({ path: second.name, name: second.name, kind: "file", inSpace: true, versions: [] });
+      }),
+    );
+    const user = userEvent.setup();
+    renderFiles();
+    await user.click(await screen.findByRole("row", { name: /Alpha\.txt/ }));
+    await user.keyboard("{ArrowDown}{Shift>}{F10}{/Shift}");
+    const menu = await screen.findByRole("menu", { name: "文件操作" });
+    await user.keyboard("{End}{ArrowUp}");
+    expect(within(menu).getByRole("menuitem", { name: "历史版本" })).toHaveFocus();
+    await user.keyboard("{Enter}");
+    expect(await screen.findByRole("dialog", { name: "历史版本" })).toBeInTheDocument();
+    expect(histories).toEqual([second.id]);
+    expect(writes.trashed).toEqual([]);
+    expect(writes.moves).toEqual([]);
+  });
+
+  it("keeps the portal private and disables mutations in an administrative viewing fixture", async () => {
+    serve({
+      spaces: [
+        space("viewed", {
+          kind: "private",
+          ownerUserId: "user:fixture",
+          viewing: { grantId: "mock-view", expiresAt: "2099-01-01T00:00:00Z" },
+        }),
+      ],
+      entries: [entry("Synthetic.png", { spaceId: "viewed" })],
+    });
+    const user = userEvent.setup();
+    renderFiles();
+    const row = await screen.findByRole("row", { name: /Synthetic\.png/ });
+    await user.click(row);
+    await user.keyboard("{Shift>}{F10}{/Shift}");
+    const menu = await screen.findByRole("menu", { name: "文件操作" });
+    expect(menu).toHaveAttribute("data-vnas-private");
+    expect(within(menu).getByRole("menuitem", { name: /^复制/ })).toHaveAttribute("aria-disabled", "true");
+    expect(within(menu).getByRole("menuitem", { name: "移到回收站" })).toHaveAttribute("aria-disabled", "true");
+    expect(within(menu).getByRole("menuitem", { name: "预览" })).toHaveFocus();
+    await user.keyboard("{Escape}");
+    expect(row).toHaveFocus();
+  });
+
+  it("clears the portaled menu when its own window is minimized, without borrowing focus", async () => {
+    serve({ spaces: [sharedSpace], entries: [entry("Alpha.txt", { spaceId: sharedSpace.id })] });
+    const user = userEvent.setup();
+    renderFiles("user:owner", true);
+    const row = await screen.findByRole("row", { name: /Alpha\.txt/ });
+    await user.click(row);
+    await user.keyboard("{Shift>}{F10}{/Shift}");
+    await screen.findByRole("menu", { name: "文件操作" });
+    const frame = row.closest<HTMLElement>("[data-window-id]")!;
+    await act(async () => {
+      frame.hidden = true;
+    });
+    await waitFor(() => expect(screen.queryByRole("menu", { name: "文件操作" })).not.toBeInTheDocument());
+    expect(row).not.toHaveFocus();
+    await act(async () => {
+      frame.hidden = false;
+    });
+    expect(screen.queryByRole("menu", { name: "文件操作" })).not.toBeInTheDocument();
+  });
+
+  it.each([false, true])("closes on Tab without canceling native traversal (Shift=%s)", async (shiftKey) => {
+    const writes = fileWrites();
+    serve({ spaces: [sharedSpace], entries: [entry("Alpha.txt", { spaceId: sharedSpace.id })] });
+    server.use(...writes.handlers);
+    const user = userEvent.setup();
+    renderFiles();
+    const row = await screen.findByRole("row", { name: /Alpha\.txt/ });
+    await user.click(row);
+    await user.keyboard("{Shift>}{F10}{/Shift}");
+    const menu = await screen.findByRole("menu", { name: "文件操作" });
+    const focused = within(menu).getByRole("menuitem", { name: "下载" });
+    expect(focused).toHaveFocus();
+    // Fire one cancelable key event without simulating the browser's native
+    // focus order. The menu must return to its opener and leave Tab uncanceled.
+    const tab = createEvent.keyDown(focused, { key: "Tab", shiftKey, bubbles: true, cancelable: true });
+    fireEvent(focused, tab);
+    expect(tab.defaultPrevented).toBe(false);
+    expect(row).toHaveFocus();
+    await waitFor(() => expect(screen.queryByRole("menu", { name: "文件操作" })).not.toBeInTheDocument());
+    expect(row).toHaveAttribute("aria-selected", "true");
+    expect(writes.trashed).toEqual([]);
+    expect(writes.moves).toEqual([]);
   });
 });
