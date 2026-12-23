@@ -75,8 +75,15 @@ export function Dock({ entries, focusedID, onOpen, onMinimize, onClose }: DockPr
     lastFocus.current = next && focusedID ? { id: focusedID, rect: next.getBoundingClientRect() } : undefined;
   }, [focusedID, rendered]);
 
+  // Windows open when the dock first shows already have their icons on the
+  // desktop (WindowDock.tsx): those do not slide in a second time.
+  const shelf = useRef<HTMLElement>(null);
+  useLayoutEffect(() => {
+    for (const animation of shelf.current?.getAnimations?.({ subtree: true }) ?? []) animation.finish();
+  }, []);
+
   return (
-    <nav className={`${styles.taskShelf} ${entries.length ? styles.visible : ""}`} aria-label="已打开窗口">
+    <nav ref={shelf} className={`${styles.taskShelf} ${entries.length ? styles.visible : ""}`} aria-label="已打开窗口">
       {rendered.map((entry) => {
         return (
           <HoverCard.Root
