@@ -17,7 +17,7 @@ vi.mock("tus-js-client", () =>
 // Exercise tus-js-client itself: on a failed HEAD it can fall back to POST
 // internally, before the queue sees an error.
 it("does not replay a committed upload after a lost PATCH reply and history removal in another tab", async () => {
-  const store = new TransferStore();
+  const store = new TransferStore(Upload);
   const requests: string[] = [];
   server.use(
     ...transfersHandlers().handlers,
@@ -103,7 +103,7 @@ it("fails only the upload whose local file can no longer be read", async () => {
 });
 
 it("sends only the current attempt after a batch pause and resume during tus preparation", async () => {
-  const store = new TransferStore();
+  const store = new TransferStore(Upload);
   const requests: string[] = [];
   server.use(
     ...transfersHandlers().handlers,
@@ -142,7 +142,7 @@ it.each([
   { answer: "does not allow", allowed: false },
   { answer: "allows", allowed: true },
 ])("asks before it creates an upload, and the member $answer it", async ({ allowed }) => {
-  const store = new TransferStore();
+  const store = new TransferStore(Upload);
   const asked: string[] = [];
   const requests: string[] = [];
   const release = setWriteGate(async (method, path) => {
@@ -190,7 +190,7 @@ it.each([
 });
 
 it.each(["legacy", "current"] as const)("does not resend an uncertain empty creation (%s)", async (client) => {
-  const store = new TransferStore();
+  const store = new TransferStore(Upload);
   const requests: string[] = [];
   server.use(
     ...transfersHandlers().handlers,
@@ -298,7 +298,7 @@ describe("retrying a canceled photo upload saved for resuming", () => {
         });
       }),
     );
-    const store = new TransferStore();
+    const store = new TransferStore(Upload);
     onTestFinished(() => {
       release();
       store.reset();
