@@ -496,6 +496,22 @@ describe("Settings → 隐形斗篷", () => {
     expect(sent.done[1]).toEqual({ profile: "p-ben", broker: "zoominfo", what: "clicked_link", note: "" });
   });
 
+  it("says when the mail cannot be read, and no longer that it is reading", async () => {
+    serve(ben, kept);
+    server.use(
+      http.get("/api/v1/cloak/profiles/{profileID}/mail", ({ response }) =>
+        response(500).json(apiError("cloak_failed")),
+      ),
+    );
+    const user = userEvent.setup();
+    render(<CloakSection />);
+
+    await user.click(await screen.findByRole("button", { name: "往来邮件" }));
+    const dialog = await screen.findByRole("dialog", { name: "Ben Sample 的往来邮件" });
+    expect(await within(dialog).findByRole("alert")).toBeInTheDocument();
+    expect(within(dialog).queryByText("正在读…")).not.toBeInTheDocument();
+  });
+
   it("shows the letters and replies as text, and takes the ledger away", async () => {
     serve(ben, kept);
     const user = userEvent.setup();
