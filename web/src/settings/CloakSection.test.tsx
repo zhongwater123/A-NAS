@@ -1,4 +1,4 @@
-import { render, screen, within } from "@testing-library/react";
+import { render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
@@ -491,9 +491,14 @@ describe("Settings → 隐形斗篷", () => {
     dialog = await screen.findByRole("dialog", { name: "ZoomInfo：我办完了" });
     expect(within(dialog).getByRole("radio", { name: "点过确认链接" })).toBeChecked();
     expect(within(dialog).getByLabelText("说明（可不填）")).not.toBeRequired();
+    // The page then shows where things stand as the device has it now.
+    server.use(
+      http.get("/api/v1/cloak/status", ({ response }) => response(200).json({ ...ben, todo: [], profiles: [] })),
+    );
     await user.click(within(dialog).getByRole("button", { name: "记下来" }));
     await screen.findByText("ZoomInfo：你点过确认链接，等处理。已记进账本");
     expect(sent.done[1]).toEqual({ profile: "p-ben", broker: "zoominfo", what: "clicked_link", note: "" });
+    await waitFor(() => expect(screen.queryByRole("region", { name: "等你做的事" })).not.toBeInTheDocument());
   });
 
   it("says when the mail cannot be read, and no longer that it is reading", async () => {
