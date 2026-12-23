@@ -50,9 +50,8 @@ export function Generation({
     setConnecting(true);
     try {
       const result = await query.refetch({ cancelRefetch: false });
-      const again = local && !result.isError && result.data?.state === "uploading";
-      const stillFailing = again ? await upload.retry() : uploadFailed;
-      setTried(result.isError || stillFailing);
+      if (local && !result.isError && result.data?.state === "uploading") await upload.retry();
+      setTried(result.isError || upload.failedNow());
     } finally {
       inFlight.current = false;
       setConnecting(false);

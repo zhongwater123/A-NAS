@@ -120,50 +120,62 @@ func TestSnapshotPreviewIndexFollowsTrashIndex(t *testing.T) {
 
 // Venus v2 builds made the table of selected NAS videos as step one, before
 // it followed the released steps. Their database gets every step and keeps
-// the members' selections, which its projects read their videos by.
+// the members' selections, which its projects read their videos by, also
+// when a released build, which took step one as its own, opened it between.
 func TestNASSelectionsMadeAsStepOneAreKept(t *testing.T) {
-	ctx := t.Context()
-	db, err := sqlitedb.Open(filepath.Join(t.TempDir(), "files.db"), sqlitedb.Options{})
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = db.Close() })
 	venus := databaseSchema
 	venus.Steps = databaseSchema.Steps[3:]
-	if err := sqlitedb.Migrate(ctx, db, venus); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := db.ExecContext(ctx, `INSERT INTO entries(id,space_id,name,kind,relative_path,inode,size_bytes,modified_at)
-			VALUES('entry','space','a.mp4','file','a.mp4',7,12,'now');
-		INSERT INTO nas_video_selections VALUES('entry','owner',7,9)`); err != nil {
-		t.Fatal(err)
-	}
-	store := &Store{db: db}
-	// Opening it again changes nothing.
-	for range 2 {
-		if err := store.migrate(ctx); err != nil {
-			t.Fatal(err)
-		}
-		var version, downs, selections int
-		if err := db.QueryRowContext(ctx, `SELECT (SELECT user_version FROM pragma_user_version), (SELECT count(*) FROM schema_downgrades),
-			(SELECT count(*) FROM nas_video_selections WHERE entry_id='entry' AND owner_id='owner' AND inode=7 AND changed_ns=9)`).Scan(&version, &downs, &selections); err != nil {
-			t.Fatal(err)
-		}
-		if version != len(databaseSchema.Steps) || downs != version || selections != 1 {
-			t.Fatalf("version = %d with %d downs, %d selections", version, downs, selections)
-		}
-		if _, err := db.ExecContext(ctx, "SELECT cadence_revision FROM snapshot_schedules"); err != nil {
-			t.Fatal(err)
-		}
-	}
-	// The released build before step four takes the table away.
 	released := databaseSchema
 	released.Steps = databaseSchema.Steps[:3]
-	if err := sqlitedb.Migrate(ctx, db, released); err != nil {
-		t.Fatal(err)
-	}
-	var left int
-	if err := db.QueryRowContext(ctx, "SELECT count(*) FROM sqlite_schema WHERE name = 'nas_video_selections'").Scan(&left); err != nil || left != 0 {
-		t.Fatalf("tables left = %d, %v", left, err)
+	for name, between := range map[string][]sqlitedb.Schema{"directly": nil, "after a released build": {released}} {
+		t.Run(name, func(t *testing.T) {
+			ctx := t.Context()
+			db, err := sqlitedb.Open(filepath.Join(t.TempDir(), "files.db"), sqlitedb.Options{})
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { _ = db.Close() })
+			for _, schema := range append([]sqlitedb.Schema{venus}, between...) {
+				if err := sqlitedb.Migrate(ctx, db, schema); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if _, err := db.ExecContext(ctx, `INSERT INTO entries(id,space_id,name,kind,relative_path,inode,size_bytes,modified_at)
+					VALUES('entry','space','a.mp4','file','a.mp4',7,12,'now');
+				INSERT INTO nas_video_selections VALUES('entry','owner',7,9)`); err != nil {
+				t.Fatal(err)
+			}
+			store := &Store{db: db}
+			// Opening it again changes nothing.
+			for range 2 {
+				if err := store.migrate(ctx); err != nil {
+					t.Fatal(err)
+				}
+				var version, downs, selections int
+				if err := db.QueryRowContext(ctx, `SELECT (SELECT user_version FROM pragma_user_version), (SELECT count(*) FROM schema_downgrades),
+					(SELECT count(*) FROM nas_video_selections WHERE entry_id='entry' AND owner_id='owner' AND inode=7 AND changed_ns=9)`).Scan(&version, &downs, &selections); err != nil {
+					t.Fatal(err)
+				}
+				if version != len(databaseSchema.Steps) || downs != version || selections != 1 {
+					t.Fatalf("version = %d with %d downs, %d selections", version, downs, selections)
+				}
+				if _, err := db.ExecContext(ctx, "SELECT cadence_revision FROM snapshot_schedules"); err != nil {
+					t.Fatal(err)
+				}
+			}
+			// The released build before step four takes the table away, and
+			// one before the steps takes back the rest.
+			before := databaseSchema
+			before.Steps = nil
+			for _, older := range []sqlitedb.Schema{released, before} {
+				if err := sqlitedb.Migrate(ctx, db, older); err != nil {
+					t.Fatal(err)
+				}
+				var left int
+				if err := db.QueryRowContext(ctx, "SELECT count(*) FROM sqlite_schema WHERE name = 'nas_video_selections'").Scan(&left); err != nil || left != 0 {
+					t.Fatalf("tables left = %d, %v", left, err)
+				}
+			}
+		})
 	}
 }

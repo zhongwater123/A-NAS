@@ -86,11 +86,10 @@ export function useUpload(work: Project) {
     state: uploads[work.id],
     resume: (chosen: File[], confirmedMissing: readonly string[] = []) => resume.mutate({ chosen, confirmedMissing }),
     resuming: resume.isPending,
-    /** Tries the upload again now, and answers whether it failed again. */
-    retry: async () => {
-      await venusUpload.retry(work.id);
-      return Boolean(venusUpload.getSnapshot()[work.id]?.failure);
-    },
+    /** Tries the upload again now. */
+    retry: () => venusUpload.retry(work.id),
+    /** Whether it has failed as of now, for after a wait, when state is the last render's. */
+    failedNow: () => Boolean(venusUpload.getSnapshot()[work.id]?.failure),
     /** Leaves the upload to go on later; what was sent is kept. */
     leave: () => void venusUpload.leave(work.id),
   };

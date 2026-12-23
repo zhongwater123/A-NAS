@@ -42,7 +42,7 @@ func (s *Store) migrate(ctx context.Context) error {
 	if err := s.db.QueryRowContext(ctx, "PRAGMA user_version").Scan(&version); err != nil {
 		return err
 	}
-	if version == 1 {
+	if version > 0 {
 		if err := s.renumberNASSelections(ctx); err != nil {
 			return err
 		}
@@ -63,20 +63,24 @@ func (s *Store) migrate(ctx context.Context) error {
 	return sqlitedb.Migrate(ctx, s.db, databaseSchema)
 }
 
-// renumberNASSelections takes a database whose step 1 is Venus v2's table of
-// selected NAS videos, now step 4, back to no steps. Only that exact Down
-// identifies it. The table and the members' selections in it stay: the other
-// steps do not touch them, and step 4 keeps a table already there.
+// renumberNASSelections makes the released step 1 in a database whose step 1
+// was Venus v2's table of selected NAS videos, now step 4. Only that exact
+// Down identifies it, at any version: a released build that opened it since
+// took step 1 as its own and applied the later ones, without step 1's column.
+// The table and the members' selections in it stay: step 4 keeps a table
+// already there.
 func (s *Store) renumberNASSelections(ctx context.Context) error {
 	return sqlitedb.WithTx(ctx, s.db, func(tx *sql.Tx) error {
-		deleted, err := tx.ExecContext(ctx, "DELETE FROM schema_downgrades WHERE version = 1 AND statements = ?", databaseSchema.Steps[3].Down)
+		first := databaseSchema.Steps[0]
+		renumbered, err := tx.ExecContext(ctx, "UPDATE schema_downgrades SET statements = ? WHERE version = 1 AND statements = ?",
+			first.Down, databaseSchema.Steps[3].Down)
 		if err != nil {
 			return err
 		}
-		if count, err := deleted.RowsAffected(); err != nil || count == 0 {
+		if count, err := renumbered.RowsAffected(); err != nil || count == 0 {
 			return err
 		}
-		_, err = tx.ExecContext(ctx, "PRAGMA user_version = 0")
+		_, err = tx.ExecContext(ctx, first.Up)
 		return err
 	})
 }
