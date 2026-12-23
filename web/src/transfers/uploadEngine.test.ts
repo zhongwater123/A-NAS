@@ -87,3 +87,18 @@ it("allows an explicit retry after a chunk failure without reviving other files"
   store.retry(one.key);
   await waitFor(() => expect(start.mock.calls).toEqual([["one"]]));
 });
+
+it("keeps a file its destination holds back queued when the chunk fails, and sends it once released", async () => {
+  vi.doMock("tus-js-client", () => {
+    throw new Error("offline");
+  });
+  let allowed = false;
+  const held = { ...target, destination: { endpoint: "/held", metadata: {}, mayStart: () => allowed } };
+  store.enqueue([{ file: new File([], "held") }], held as UploadTarget);
+  queue("free");
+  await waitFor(() => expect(store.getSnapshot().uploads.map((item) => item.phase)).toEqual(["queued", "failed"]));
+  vi.doMock("tus-js-client", () => ({ Upload }));
+  allowed = true;
+  store.reconsiderQueue();
+  await waitFor(() => expect(start.mock.calls).toEqual([["held"]]));
+});

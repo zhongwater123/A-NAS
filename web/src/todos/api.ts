@@ -1,7 +1,8 @@
 // 待办's calls to /api/v1/todos. Every account reads and edits the shared
 // to-dos; the server keeps each account's private ones, when there are any,
 // to that account. Errors are worded by api/errorMessages.ts, domain "todos".
-import { call, client } from "../api/client";
+import { APIError, call, client } from "../api/client";
+import { expectedStatus } from "../api/expectedStatus";
 import type {
   Todo,
   TodoCategory,
@@ -19,9 +20,35 @@ export type { Todo, TodoCategory, TodoEdit, TodoFields, TodoOwner, TodoReminder,
 const todo = (todoId: string) => ({ params: { path: { todoId } } });
 
 export const listTodos = async (signal?: AbortSignal) => (await call(client.GET("/api/v1/todos", { signal }))).items;
+
+// Editing replaces every field. Only conflict recovery loads this validator;
+// desktop reminders and the ordinary list do not need it.
+export async function listTodosForEdit(signal: AbortSignal) {
+  const body = await call(client.GET("/api/v1/todos", { signal, middleware: [expectedStatus(200)] }));
+  const { validateListTodos } = await import("../todos.validators.generated");
+  if (!validateListTodos(body)) throw new APIError(0, "malformed_response");
+
+  const ids = new Set<string>();
+  for (const { id, title, version, amountCents } of body.items) {
+    // Only rows that can round-trip through this editor may become a new base.
+    const length = [...title.trim()].length;
+    if (
+      !id ||
+      ids.has(id) ||
+      !length ||
+      length > TITLE_MAX ||
+      !Number.isSafeInteger(version) ||
+      (amountCents !== undefined && !Number.isSafeInteger(amountCents))
+    ) {
+      throw new APIError(0, "malformed_response");
+    }
+    ids.add(id);
+  }
+  return body.items;
+}
 export const addTodo = (fields: TodoFields) => call(client.POST("/api/v1/todos", { body: fields }));
-export const updateTodo = (todoId: string, edit: TodoEdit) =>
-  call(client.PATCH("/api/v1/todos/{todoId}", { ...todo(todoId), body: edit }));
+export const updateTodo = (todoId: string, edit: TodoEdit, signal?: AbortSignal) =>
+  call(client.PATCH("/api/v1/todos/{todoId}", { ...todo(todoId), body: edit, signal }));
 export const setTodoStatus = (todoId: string, status: TodoStatus) =>
   call(client.PUT("/api/v1/todos/{todoId}/status", { ...todo(todoId), body: { status } }));
 export const snoozeTodo = (todoId: string, days: number) =>

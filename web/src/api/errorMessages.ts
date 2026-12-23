@@ -35,6 +35,13 @@ const domains = {
   imageSearch: {
     unsupported_media_type: "无法读取这张图片，换一张试试",
     too_large: "图片太大，换一张小一些的试试",
+    search_expired: "这次图片搜索已过期，请重新载入。",
+  },
+  photoList: {
+    forbidden: "没有权限查看这些照片。",
+    not_found: "这个列表已不存在，或你已无法查看。",
+    invalid_cursor: "分页状态已失效，请重新载入照片。",
+    read_interrupted: "载入中断，请重试。",
   },
   photos: {
     unsupported_media_type: "支持 JPEG、PNG、HEIC 照片与 MP4、MOV 等常见视频",
@@ -109,6 +116,7 @@ const domains = {
     not_found: "内容不存在或已被移除。",
   },
   apps: {
+    plan_read_timeout: "读取安装计划超时，未提交安装",
     plan_changed: "应用清单已变化，请重新确认安装计划",
     app_busy: "另一个应用正在安装或卸载，请稍候",
     already_installed: "该应用已经安装",
