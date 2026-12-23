@@ -83,7 +83,6 @@ export function InstallSheet({
 }) {
   const [sameSession] = useState(watchSession);
   const authorized = sameSession();
-  const canReadPlan = authorized && app !== undefined;
   const [submitted, setSubmitted] = useState(observing);
   // The job this sheet started; until the list catches up, an earlier failed job is not ours.
   const [started, setStarted] = useState<AppJob>();
@@ -103,6 +102,8 @@ export function InstallSheet({
   const planRead = useRef<AbortController>(undefined);
   const present = useRef(false);
   const attempted = submitting || submitted || missingReceipt !== undefined;
+  const installable = app?.state === "available" || app?.state === "failed";
+  const canReadPlan = authorized && installable;
   if (authorized && attempted && !app && !catalogLost) setCatalogLost(true);
   if (
     authorized &&
@@ -123,8 +124,8 @@ export function InstallSheet({
     present.current = canReadPlan;
     if (canReadPlan) return;
     retirePlan();
-    // An omitted app retires an unsubmitted plan, not the user's already
-    // submitted or observed job. That operation still owns its receipt.
+    // An unavailable or omitted app retires an unsubmitted plan, not the
+    // user's already submitted or observed job. That operation still owns its receipt.
     if (!attempted || !authorized) onClose();
   }, [attempted, authorized, canReadPlan, onClose, retirePlan]);
 
@@ -178,7 +179,7 @@ export function InstallSheet({
   }, [retirePlan]);
 
   const confirm = async () => {
-    if (!app || !plan) return;
+    if (!app || !plan || !installable) return;
     const previousStart = app.job?.startedAt;
     setSubmitting(true);
     setFailure(undefined);
@@ -224,7 +225,7 @@ export function InstallSheet({
     void loadPlan();
   };
 
-  if (!authorized || (!app && !attempted)) return null;
+  if (!authorized || (!installable && !attempted)) return null;
 
   const statusActions = (
     <footer className={styles.acSheetFoot}>
