@@ -614,10 +614,11 @@ export class TransferStore {
       return false;
     const phase = transfer.state;
     // Older servers can report cancellation while the final save is already
-    // under way. A later completed receipt with a saved entry supersedes it.
+    // under way. A later completed receipt supersedes it. It names no entry
+    // while the saved file waits for its folder to be listed.
     if (upload.phase !== "canceling" && !(upload.phase === "canceled" && phase === "completed")) return false;
     if (phase !== "completed" && phase !== "canceled" && phase !== "failed") return false;
-    if (phase === "completed" && !transfer.entryId) return false;
+    if (phase === "completed" && !transfer.entryId && !transfer.finishedAt) return false;
 
     // A completed upload may have lost its last tus response before Cancel.
     // Publish the real destination once, not a second attempt to send the file.

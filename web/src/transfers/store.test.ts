@@ -1,4 +1,5 @@
 import { focusManager } from "@tanstack/react-query";
+import { HttpResponse } from "msw";
 import { Upload } from "tus-js-client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
@@ -81,7 +82,7 @@ vi.mock("../api/client", async (original) => ({
 import { APIError, csrfHeader } from "../api/client";
 import { deferred } from "../test/deferred";
 import { transfer, transfersHandlers } from "../test/handlers/transfers";
-import { server } from "../test/server";
+import { apiError, http, server } from "../test/server";
 import type { Transfer } from "./api";
 import * as transferAPI from "./api";
 import { transferItems } from "./model";
@@ -1091,6 +1092,26 @@ describe("the upload queue", () => {
     dismiss(store, key);
     expect(store.getSnapshot().uploads).toEqual([]);
     expect(calls).toEqual([]);
+  });
+
+  it("settles a cancellation whose file was saved but is not listed yet", async () => {
+    listed = [transfer({ id: "upload-a", direction: "upload", state: "running", finishedAt: undefined })];
+    store.enqueue([{ file: file("a.mov") }], target);
+    tus.uploads[0].created("upload-a");
+    tus.uploads[0].options.onProgress(10);
+    server.use(
+      http.post("/api/v1/transfers/{transferId}/cancel", ({ response }) =>
+        response.untyped(HttpResponse.json(apiError("upload_receipt_pending"), { status: 423 })),
+      ),
+    );
+    store.cancel(store.getSnapshot().uploads[0].key);
+    expect(phases()).toEqual(["canceling"]);
+    listed = [
+      transfer({ id: "upload-a", direction: "upload", state: "completed", entryId: undefined, savedName: "a (1).mov" }),
+    ];
+    await vi.advanceTimersByTimeAsync(10_000);
+    await vi.waitFor(() => expect(phases()).toEqual(["completed"]));
+    expect(store.getSnapshot().uploads[0]).toMatchObject({ savedName: "a (1).mov", cancelUnconfirmed: undefined });
   });
 
   it("asks before the page closes while uploads are unfinished", () => {
