@@ -13,6 +13,12 @@ const tus = vi.hoisted(() => {
     ) {
       this.url = options.uploadUrl ?? null;
       options.urlStorage = {
+        findUploadsByFingerprint: async () => previousUploads,
+        addUpload: async (_fingerprint: string, entry: { uploadUrl: string }) => {
+          const urlStorageKey = `saved:${previousUploads.length}`;
+          previousUploads.push({ ...entry, urlStorageKey });
+          return urlStorageKey;
+        },
         removeUpload: async (key: string) => {
           const index = previousUploads.findIndex((entry) => entry.urlStorageKey === key);
           if (index >= 0) previousUploads.splice(index, 1);
@@ -157,11 +163,12 @@ describe("the upload queue", () => {
     allowed = true;
     store.reconsiderQueue();
     const [upload] = tus.uploads;
-    expect(upload.options.storeFingerprintForResuming).toBe(true);
-    expect(await upload.options.fingerprint()).toContain("work:a");
+    // The queue saves and drops the address itself; tus-js-client does neither.
+    expect(upload.options.storeFingerprintForResuming).toBe(false);
+    expect(upload.options.removeFingerprintOnSuccess).toBe(false);
+    await vi.waitFor(() => expect(upload.started).toBe(1));
     expect(upload.options.endpoint).toBeNull();
     expect(upload.url).toBe(`${endpoint}/kept`);
-    expect(upload.started).toBe(1);
   });
 
   it("recovers the completed tus URL after reload while the album is still creating the asset", async () => {
@@ -178,7 +185,8 @@ describe("the upload queue", () => {
     await vi.waitFor(() => expect(first.started).toBe(1));
     first.url = url;
     first.options.onUploadUrlAvailable();
-    tus.previousUploads.push({ uploadUrl: url, urlStorageKey: "venus:kept" });
+    // The queue saves the address the destination confirmed.
+    await vi.waitFor(() => expect(tus.previousUploads.map((entry) => entry.uploadUrl)).toEqual([url]));
     await first.complete();
     expect(tus.previousUploads).toHaveLength(1);
 
