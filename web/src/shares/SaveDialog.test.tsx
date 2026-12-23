@@ -584,3 +584,165 @@ it.each(["opener", "inside"] as const)(
     }
   },
 );
+
+it.each(["malformed", "lost", "unreadable"] as const)(
+  "checks an applied %s mkdir's exact parent without replay or automatic selection",
+  async (fault) => {
+    const name = "归档目录";
+    const created = folder(name, { id: "folder:actual-created", spaceId: ownSpace.id, parentId: target.id });
+    const oldRead = deferred();
+    const saves = shareSaves([]);
+    const creates: Array<{ spaceId: string; parentId: string; name: string }> = [];
+    const reads: string[] = [];
+    const cache = vi.spyOn(QueryClient.prototype, "getQueryCache");
+    let parentReads = 0;
+    let staleSignal: AbortSignal | undefined;
+    server.use(...filesHandlers({ spaces: [ownSpace] }), saves.handler);
+    server.use(
+      http.get("/api/v1/spaces/{spaceId}/entries", async ({ params, query, request, response }) => {
+        const parentId = query.get("parentId") ?? "";
+        reads.push(`${params.spaceId}/${parentId}`);
+        if (!parentId) return response(200).json({ items: [target] });
+        if (parentId === created.id) return response(200).json({ items: [] });
+        expect(parentId).toBe(target.id);
+        const attempt = ++parentReads;
+        if (attempt === 1) return response(200).json({ items: [] });
+        if (fault === "malformed" && attempt === 2) {
+          staleSignal = request.signal;
+          await oldRead.promise;
+          return response(200).json({ items: [] });
+        }
+        if (attempt === (fault === "malformed" ? 3 : 2))
+          return response.untyped(HttpResponse.json(apiError("unavailable"), { status: 503 }));
+        return response(200).json({ items: creates.length ? [created] : [] });
+      }),
+      http.post("/api/v1/spaces/{spaceId}/directories", async ({ params, request, response }) => {
+        const body = await request.json();
+        creates.push({ spaceId: params.spaceId, parentId: body.parentId ?? "", name: body.name });
+        if (fault === "malformed") return response.untyped(HttpResponse.json({}, { status: 201 }));
+        if (fault === "unreadable")
+          return response.untyped(
+            new HttpResponse("not JSON", { status: 201, headers: { "Content-Type": "application/json" } }),
+          );
+        return response.untyped(HttpResponse.error());
+      }),
+    );
+    const dialog = open();
+    const user = userEvent.setup();
+    try {
+      await user.click(await dialog.findByRole("button", { name: target.name }));
+      const mkdir = dialog.getByRole("button", { name: "新建文件夹" });
+      await waitFor(() => expect(mkdir).toBeEnabled());
+      await user.click(mkdir);
+      const input = dialog.getByRole("textbox", { name: "新文件夹名称" });
+      await user.type(input, name);
+      if (fault === "malformed") {
+        const queryKey = ["shares", "save-target", ownSpace.id, target.id, 0];
+        const client = cache.mock.contexts.find(
+          (owner) => owner instanceof QueryClient && owner.getQueryCache().find({ queryKey, exact: true }),
+        );
+        if (!(client instanceof QueryClient)) throw new Error("Missing mounted parent query");
+        act(() => {
+          void client.refetchQueries({ queryKey, exact: true });
+        });
+        await waitFor(() => expect(staleSignal).toBeDefined());
+      }
+      const create = dialog.getByRole("button", { name: "创建" });
+      await user.click(create);
+      expect(await dialog.findByText(/创建结果未确认/)).toBeVisible();
+      await waitFor(() => expect(create).toBeDisabled());
+      expect(input).toHaveValue(name);
+      expect(dialog.getByRole("navigation", { name: "保存位置" })).toHaveTextContent(target.name);
+      expect(dialog.queryByRole("button", { name })).toBeNull();
+      expect(creates).toEqual([{ spaceId: ownSpace.id, parentId: target.id, name }]);
+      expect(parentReads).toBe(fault === "malformed" ? 2 : 1);
+      expect(saves.sent).toHaveLength(0);
+
+      const check = dialog.getByRole("button", { name: "核对当前文件夹" });
+      await user.click(check);
+      await waitFor(() => expect(parentReads).toBe(fault === "malformed" ? 3 : 2));
+      await waitFor(() => expect(check).toBeEnabled());
+      expect(create).toBeDisabled();
+      expect(dialog.getByRole("alert")).toHaveTextContent("创建结果未确认");
+      if (fault === "malformed") {
+        expect(staleSignal?.aborted).toBe(true);
+        await act(() => oldRead.release());
+      }
+      expect(dialog.queryByRole("button", { name })).toBeNull();
+      await user.click(check);
+      await waitFor(() => expect(parentReads).toBe(fault === "malformed" ? 4 : 3));
+      const actual = await dialog.findByRole("button", { name });
+      await waitFor(() => expect(dialog.queryByRole("button", { name: "核对当前文件夹" })).toBeNull());
+      expect(input).toHaveValue(name);
+      expect(dialog.getByRole("navigation", { name: "保存位置" })).not.toHaveTextContent(name);
+      expect(creates).toHaveLength(1);
+      expect(saves.sent).toHaveLength(0);
+      // Choosing the listed child is a separate deliberate action.
+      await user.click(actual);
+      await waitFor(() => expect(dialog.getByRole("button", { name: "保存到此文件夹" })).toBeEnabled());
+      expect(dialog.getByRole("navigation", { name: "保存位置" })).toHaveTextContent(name);
+      expect(reads.at(-1)).toBe(`${ownSpace.id}/${created.id}`);
+      expect(creates).toHaveLength(1);
+      expect(saves.sent).toHaveLength(0);
+    } finally {
+      oldRead.release();
+      cache.mockRestore();
+    }
+  },
+);
+
+it("keeps an unconfirmed create associated only with its original parent across ordinary folder navigation", async () => {
+  const other = folder("其他目录", { id: "folder:other", spaceId: ownSpace.id });
+  const saves = shareSaves([]);
+  const writes: string[] = [];
+  server.use(...filesHandlers({ spaces: [ownSpace], entries: [target, other] }), saves.handler);
+  server.use(
+    http.post("/api/v1/spaces/{spaceId}/directories", async ({ request }) => {
+      writes.push((await request.json()).parentId ?? "");
+      return HttpResponse.error();
+    }),
+  );
+  const dialog = open();
+  const user = userEvent.setup();
+  await user.click(await dialog.findByRole("button", { name: target.name }));
+  await user.click(await dialog.findByRole("button", { name: "新建文件夹" }));
+  await user.type(dialog.getByRole("textbox", { name: "新文件夹名称" }), "未确认目录");
+  await user.click(dialog.getByRole("button", { name: "创建" }));
+  expect(await dialog.findByText(/创建结果未确认/)).toBeVisible();
+  const location = within(dialog.getByRole("navigation", { name: "保存位置" }));
+  await user.click(location.getByRole("button", { name: "个人空间" }));
+  await user.click(await dialog.findByRole("button", { name: other.name }));
+  await waitFor(() => expect(dialog.getByRole("button", { name: "新建文件夹" })).toBeEnabled());
+  expect(dialog.queryByRole("button", { name: "核对当前文件夹" })).toBeNull();
+  await user.click(location.getByRole("button", { name: "个人空间" }));
+  await user.click(await dialog.findByRole("button", { name: target.name }));
+  expect(await dialog.findByRole("button", { name: "核对当前文件夹" })).toBeEnabled();
+  expect(dialog.getByRole("button", { name: "新建文件夹" })).toBeDisabled();
+  expect(writes).toEqual([target.id]);
+  expect(saves.sent).toHaveLength(0);
+});
+
+it("keeps an ordinary definite mkdir name conflict editable without an unconfirmed creation guard", async () => {
+  const saves = shareSaves([]);
+  const writes: string[] = [];
+  server.use(...filesHandlers({ spaces: [ownSpace], entries: [target] }), saves.handler);
+  server.use(
+    http.post("/api/v1/spaces/{spaceId}/directories", async ({ request, response }) => {
+      writes.push((await request.json()).name);
+      return response(409).json(apiError("name_conflict"));
+    }),
+  );
+  const dialog = open();
+  const user = userEvent.setup();
+  await user.click(await dialog.findByRole("button", { name: target.name }));
+  await user.click(await dialog.findByRole("button", { name: "新建文件夹" }));
+  await user.type(dialog.getByRole("textbox", { name: "新文件夹名称" }), "已有名称");
+  await user.click(dialog.getByRole("button", { name: "创建" }));
+  const alert = await dialog.findByRole("alert");
+  expect(alert).not.toHaveTextContent("创建结果未确认");
+  expect(dialog.queryByRole("button", { name: "核对当前文件夹" })).toBeNull();
+  expect(dialog.getByRole("textbox", { name: "新文件夹名称" })).toHaveValue("已有名称");
+  expect(dialog.getByRole("button", { name: "创建" })).toBeEnabled();
+  expect(writes).toEqual(["已有名称"]);
+  expect(saves.sent).toHaveLength(0);
+});
