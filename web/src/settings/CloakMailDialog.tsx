@@ -1,8 +1,10 @@
+import { useQuery } from "@tanstack/react-query";
 import { ArrowLeft, Mail } from "lucide-react";
-import { useEffect, useState } from "react";
+import { useState } from "react";
 
 import { errorText } from "../api/errorMessages";
 import { type CloakMail, type CloakMailText, readMail, readMailText } from "../cloak/api";
+import { useLocalQueryClient } from "../ui/useLocalQueryClient";
 import { Banner, IconTile, Modal, Row } from "./parts";
 import styles from "./settings.module.css";
 
@@ -10,16 +12,18 @@ import styles from "./settings.module.css";
 // one's words as plain text. A reply is the broker's writing: it is never rendered as a page and
 // its links are not links here, so a confirmation link is opened from the member's own mailbox.
 export function MailDialog({ profile, name, onClose }: { profile: string; name: string; onClose: () => void }) {
-  const [list, setList] = useState<CloakMail[]>();
+  const reading = useQuery(
+    {
+      queryKey: ["cloak-mail", profile],
+      queryFn: ({ signal }) => readMail(profile, signal),
+      refetchOnWindowFocus: false,
+      refetchOnReconnect: false,
+    },
+    useLocalQueryClient(),
+  );
+  const list = reading.data?.mail;
   const [open, setOpen] = useState<CloakMailText>();
   const [error, setError] = useState("");
-  useEffect(() => {
-    const controller = new AbortController();
-    readMail(profile, controller.signal)
-      .then((answer) => setList(answer.mail))
-      .catch((caught: unknown) => !controller.signal.aborted && setError(errorText(caught, "cloak")));
-    return () => controller.abort();
-  }, [profile]);
   const show = async (mail: CloakMail) => {
     setError("");
     try {
@@ -32,7 +36,7 @@ export function MailDialog({ profile, name, onClose }: { profile: string; name: 
   return (
     <Modal title={title} icon={<IconTile tone="accent" icon={Mail} size="lg" />} onClose={onClose}>
       <div className={styles.setDialogForm}>
-        {error && <Banner tone="error">{error}</Banner>}
+        {(error || reading.error) && <Banner tone="error">{error || errorText(reading.error, "cloak")}</Banner>}
         {open ? (
           <>
             <button type="button" className={styles.setBtn} onClick={() => setOpen(undefined)}>
