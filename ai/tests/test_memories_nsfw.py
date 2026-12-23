@@ -108,6 +108,9 @@ class DecodeTest(unittest.TestCase):
         items = [("a", good), ("bad", b"not a picture"), ("cut", good[:40]), ("b", good)]
         self.assertEqual(list(nsfw.decoded(items, lambda picture: picture.size, failed)), [("a", (8, 6)), ("b", (8, 6))])
         self.assertEqual([line.split(":")[0] for line in failed], ["bad", "cut"])
+        for limit, keys in ((1, ["a"]), (2, ["a", "b"]), (None, ["a", "b"])):  # two that cannot be read lie between them
+            with self.subTest(limit=limit):
+                self.assertEqual([key for key, _size in nsfw.decoded(items, lambda picture: picture.size, [], limit)], keys)
 
 
 class DrawTest(unittest.TestCase):

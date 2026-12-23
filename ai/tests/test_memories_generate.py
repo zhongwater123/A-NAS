@@ -102,8 +102,13 @@ class GenerateTest(unittest.TestCase):
         self.assertNotEqual(gen.input_id({**story, "cover": "camroll:u1/2"}, ctx), same)  # key photo order
         self.assertNotEqual(gen.input_id(story, ctx, ("structured",)), same)
         self.assertNotEqual(gen.input_id(story, ctx, check=True), same)
-        ctx.table["camroll:u1/1"] = {**ctx.table["camroll:u1/1"], "place_name": "青石"}  # the card changed
+        before = ctx.table["camroll:u1/1"]
+        ctx.table["camroll:u1/1"] = {**before, "place_name": "青石"}  # the card changed
         self.assertNotEqual(gen.input_id(story, ctx), same)
+        for field, value in (("utc_offset", 480.0), ("lat", -33.9), ("lon", 151.2)):  # not on the card, but G4 reads them
+            with self.subTest(field=field):
+                ctx.table["camroll:u1/1"] = {**before, field: value}
+                self.assertNotEqual(gen.input_id(story, ctx), same)
 
     def test_a_key_photo_without_a_caption_sends_the_captioned_version_to_the_template(self):
         ctx = context()
@@ -130,6 +135,12 @@ class GenerateTest(unittest.TestCase):
         # Left for --resume to ask again.
         self.assertEqual(gen.finished({("u1", story["key"]): result["input_id"]}, [result]), [])
         self.assertEqual(result["input_id"], gen.input_id(story, ctx))
+
+    def test_the_summary_counts_the_stories_not_looked_at(self):
+        written = {"source": "model", "rejected": [], "seconds": 1.0}
+        results = [{"kind": "event", "captioned": {**written, "look_failed": ["p1"]}}, {"kind": "event", "captioned": written}]
+        captions = gen.Captions(os.path.join(tempfile.mkdtemp(), "c.json"), None)
+        self.assertEqual(gen.summary(results, captions, ("captioned",))["captioned"]["look_failed"], 1)
 
     def test_problem_kinds_drop_the_quoted_words(self):
         self.assertEqual(gen.problem_kind("出现了卡片之外的国家“波兰”"), "出现了卡片之外的国家")

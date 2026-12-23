@@ -319,6 +319,8 @@ def input_id(story, context, variants=VARIANTS, check=False):
     photos = key_photos(story, context)
     data = {"user": story["user"], "key": story["key"], "kind": story["kind"], "day": story["day"],
             "picks": story["picks"], "cover": story.get("cover"), "key_photos": key_order(story),
+            # G4 works out the sun and the season from these; the card does not show them.
+            "sky": [(p.taken_at.isoformat() if p.taken_at else None, p.latitude, p.longitude, p.utc_offset) for p in photos],
             "variants": list(variants), "look": bool(check),
             "card": memories_titles.card(facts, photos, memories_titles.template_title(facts))}
     return hashlib.sha256(json.dumps(data, ensure_ascii=False, sort_keys=True).encode()).hexdigest()[:16]
@@ -387,6 +389,7 @@ def summary(results, captions, variants=VARIANTS):
             "after_retry": sum(w["source"] == "model" and bool(w["rejected"]) for w in written),
             "template": sum(w["source"] == "template" for w in written),
             "caption_failed": sum(bool(w.get("caption_failed")) for w in written),  # of template: no model call
+            "look_failed": sum(bool(w.get("look_failed")) for w in written),  # G5 had no answer: written, not checked
             "seconds_median": sorted(w["seconds"] for w in written)[len(written) // 2] if written else None,
             "problems": dict(problems.most_common(12)),
         }

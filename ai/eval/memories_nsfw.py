@@ -124,17 +124,22 @@ def load(model):
     return net, prep
 
 
-def decoded(items, prep, failed):
+def decoded(items, prep, failed, limit=None):
     """(key, prep(the upright RGB picture)) of every readable picture. One that cannot be
-    read goes to failed instead: it stays without a score, and only it does."""
+    read goes to failed instead: it stays without a score, and only it does. limit counts
+    the readable ones: the others get no row, so they would use up every run's limit again."""
     from PIL import Image, ImageOps
+    readable = 0
     for key, data in items:
+        if limit and readable == limit:
+            return
         try:
             with Image.open(io.BytesIO(data)) as opened:
                 picture = ImageOps.exif_transpose(opened).convert("RGB")
         except memories_signals.UNREADABLE as error:
             failed.append(f"{key}: {error}")
             continue
+        readable += 1
         yield key, prep(picture)
 
 
@@ -152,9 +157,6 @@ def score(model, limit=None, base=None, dataset="camroll"):
             done = {row["key"] for row in csv.DictReader(file)}
     net, prep = load(model)
     index = MODELS[model]["nsfw_index"]
-    todo = images(dataset, done, base)
-    if limit:
-        todo = itertools.islice(todo, limit)
     new = not os.path.isfile(path)
     written, failed = 0, []
     with open(path, "a", encoding="utf-8", newline="") as out:
@@ -162,7 +164,7 @@ def score(model, limit=None, base=None, dataset="camroll"):
         if new:
             writer.writerow(["key", "nsfw"])
         batch = []
-        for item in itertools.chain(decoded(todo, prep, failed), [None]):
+        for item in itertools.chain(decoded(images(dataset, done, base), prep, failed, limit), [None]):
             if item is not None:
                 batch.append(item)
             if batch and (item is None or len(batch) == BATCH):

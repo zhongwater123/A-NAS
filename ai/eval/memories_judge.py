@@ -22,6 +22,7 @@ Answers stay in the browser and export as JSON; `score` reads that file.
 
 import argparse
 import collections
+import hashlib
 import html
 import json
 import os
@@ -130,7 +131,7 @@ function explained(a, l) {{
   return ((a.why || {{}})[l] || []).length > 0 || ((a.notes || {{}})[l] || "").trim() !== "";
 }}
 function complete(s) {{
-  const a = answers[s.key] || {{}};
+  const a = answers[s.id] || {{}};
   const truth = a.truth || {{}};
   return !!(s.refs.every(r => (a.captions || {{}})[r]) && s.labels.every(l => truth[l] && (truth[l] !== "false" || explained(a, l)))
             && (a.best || !s.best));
@@ -184,7 +185,7 @@ function exported(a) {{
   return out;
 }}
 document.getElementById("export").addEventListener("click", () => {{
-  const data = {{stories: STORIES.map(s => ({{key: s.key, user: s.user, order: s.order, answers: exported(answers[s.key])}}))}};
+  const data = {{stories: STORIES.map(s => ({{key: s.key, user: s.user, order: s.order, answers: exported(answers[s.id])}}))}};
   const a = document.createElement("a");
   a.href = URL.createObjectURL(new Blob([JSON.stringify(data, null, 1)], {{type: "application/json"}}));
   a.download = "{download}"; document.body.appendChild(a); a.click(); a.remove();
@@ -284,7 +285,11 @@ def recover_key_photos(row, captions):
                 raise ValueError(f"{row['user']}|{row['key']} {ref}: no single photo has the caption on its card")
             keys.append(next(iter(found)))
     captioned = bool(row.get("captioned"))  # a structured card has no captions to match
+    # Nor has the line of a photo that had no caption then; another story's run may have got one since.
+    failed = (row.get("captioned") or {}).get("caption_failed") or ()
     for (ref, text), key in zip(lines, keys, strict=True):
+        if ref in failed:
+            continue
         cached = (captions.get(key) or {}).get("caption")
         if captioned and cached and not any(text.endswith(version) for version in on_card(cached)):
             raise ValueError(f"{row['user']}|{row['key']} {ref}: {key}'s caption is not the one on the card")
@@ -340,6 +345,17 @@ def spread(rows, seed):
     return [row for _position, _kind, row in sorted(placed, key=lambda item: item[:2])]
 
 
+def answer_id(row, versions, photo_keys, truth_only):
+    """What a story's answers are saved under in the browser: the story and a hash of what
+    was judged (the versions in the order shown, the card, the photos, and which rule). An
+    answer counts for exactly that: on a page built again with the versions in another order
+    or with other titles, 甲 is another text, and the story is asked again. The earlier
+    answers stay in the browser, and come back with the page they were given on."""
+    shown = [[[version, *version_text(row, version)] for version in versions], card_text(row), photo_keys, truth_only]
+    digest = hashlib.sha256(json.dumps(shown, ensure_ascii=False).encode()).hexdigest()[:12]
+    return f"{row['user']}|{row['key']}#{digest}"
+
+
 def write_page(results, captions, out, only=None, storage_key="s5-judging", name="stage5.html", banner="",
                truth_only=False, seed=None, facts=False, picks=None):
     """One self-contained page; returns its path and the stories on it.
@@ -368,10 +384,11 @@ def write_page(results, captions, out, only=None, storage_key="s5-judging", name
         captions = key_photos(row)
         versions = [v for v in (model_order(story_key) if truth_only else order(story_key)) if v == "template" or row.get(v)]
         labels = LABELS[:len(versions)]
+        saved = answer_id(row, versions, [photo_keys.get(f"{story_key}|{ref}") for ref, _ in captions], truth_only)
         photos = []
         for ref, caption in captions:
             src = images.get(photo_keys.get(f"{story_key}|{ref}"), "")
-            ask = "" if truth_only else f'<div class="row">{buttons(story_key, "captions", ref, (("right", "全对"), ("wrong", "有错")))}</div>'
+            ask = "" if truth_only else f'<div class="row">{buttons(saved, "captions", ref, (("right", "全对"), ("wrong", "有错")))}</div>'
             photos.append(f'<div class="photo"><img loading="lazy" src="{src}" alt="{ref}"><div class="cap">{ref}：{html.escape(caption)}</div>'
                           f'{ask}</div>')
         blocks = []
@@ -380,9 +397,9 @@ def write_page(results, captions, out, only=None, storage_key="s5-judging", name
             items = "".join(f"<li>{html.escape(line)}</li>" for line in lines)
             blocks.append(f'<div class="version"><div class="t">{label}　{html.escape(title)}</div><div class="s">{html.escape(subtitle)}</div>'
                           f'{"<ul>" + items + "</ul>" if items else ""}'
-                          f'<div class="row">{buttons(story_key, "truth", label, (("true", "属实"), ("false", "有不实")))}</div>'
-                          f'{why_block(story_key, label)}</div>')
-        best = "" if truth_only else buttons(story_key, "best", "", [(label, f"最好：{label}") for label in labels] + [("same", "差不多")])
+                          f'<div class="row">{buttons(saved, "truth", label, (("true", "属实"), ("false", "有不实")))}</div>'
+                          f'{why_block(saved, label)}</div>')
+        best = "" if truth_only else buttons(saved, "best", "", [(label, f"最好：{label}") for label in labels] + [("same", "差不多")])
         total = photo_count(row)
         note = (f"本故事共 {total} 张照片，下面只展示交给模型的 {len(captions)} 张关键照片；"
                 "标题里的张数指整个故事，不是这几张。") if total else ""
@@ -400,7 +417,7 @@ def write_page(results, captions, out, only=None, storage_key="s5-judging", name
         parts.append(f'<div class="story" id="{dom}"><div class="kind">#{number + 1} · {KIND_NAMES.get(row["kind"], row["kind"])} · '
                      f'{html.escape(row["key"])}</div><div class="note">{note}</div>{extra}<div class="photos">{"".join(photos)}</div>'
                      f'<div class="titles">{"".join(blocks)}</div><div class="row">{best}</div></div>')
-        stories.append({"key": story_key, "user": row["user"], "order": versions, "dom": dom, "best": not truth_only,
+        stories.append({"key": story_key, "id": saved, "user": row["user"], "order": versions, "dom": dom, "best": not truth_only,
                         "refs": [] if truth_only else [ref for ref, _ in captions], "labels": list(labels)})
     os.makedirs(out, exist_ok=True)
     path = os.path.join(out, name)

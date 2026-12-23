@@ -1,5 +1,7 @@
 """Stage 5's judging page: blind order and the scores read back."""
 
+import json
+import re
 import tempfile
 import unittest
 from unittest import mock
@@ -147,6 +149,39 @@ class JudgeTest(unittest.TestCase):
                 self.assertIn("不加描述", page)
         self.assertEqual(judge.score([alone], [{"key": "u|k", "order": ["structured"], "answers": {"truth": {"甲": "true"}}}])
                          ["truth"], {"structured:model": {"true": 1, "judged": 1, "lower": judge.wilson_lower(1, 1)}})
+
+    def test_a_photo_whose_caption_failed_is_not_held_to_a_later_one(self):
+        # p2's caption failed in this story's run; another story's run described the photo since.
+        failed = {**row("k", "template"), "key_photos": ["camroll:u/1", "camroll:u/2"]}
+        failed["captioned"]["card"] = "类型：event\n- p1；5 月 3 日上午；孩子放风筝\n- p2；5 月 3 日上午"
+        failed["captioned"]["caption_failed"] = ["p2"]
+        captions = {"camroll:u/1": {"caption": "孩子放风筝"}, "camroll:u/2": {"caption": "草地野餐"}}
+        self.assertEqual(judge.recover_key_photos(failed, captions), ["camroll:u/1", "camroll:u/2"])
+        captions["camroll:u/1"] = {"caption": "湖边散步"}  # p1 had one: it is still checked
+        with self.assertRaises(ValueError):
+            judge.recover_key_photos(failed, captions)
+
+    def test_answers_are_kept_by_what_the_page_showed(self):
+        captions = {"camroll:u/1": {"caption": "孩子放风筝"}, "camroll:u/2": {"caption": "草地野餐"}}
+
+        def shown(story, **options):
+            with tempfile.TemporaryDirectory() as out, mock.patch.object(judge, "thumbnails", return_value={}):
+                path, _count = judge.write_page([story], captions, out, **options)
+                with open(path, encoding="utf-8") as file:
+                    page = file.read()
+            (entry,) = json.loads(re.search(r"const STORIES = (.*);", page).group(1))
+            self.assertEqual({entry["id"]}, set(re.findall(r'data-k="([^"]*)"', page)))  # every button saves under it
+            self.assertEqual(entry["key"], "u|k")  # the export still names the story
+            return entry["id"]
+
+        first = shown(row("k"))
+        self.assertEqual(shown(row("k")), first)  # built again unchanged: the answers come back
+        retitled = row("k")
+        retitled["structured"]["title"] = "另一个标题"
+        self.assertNotEqual(shown(retitled), first)
+        with mock.patch.object(judge, "order", return_value=judge.order("u|k")[::-1]):  # 甲 is another version
+            self.assertNotEqual(shown(row("k")), first)
+        self.assertNotEqual(shown(row("k"), truth_only=True), first)
 
     def test_a_page_of_one_version_scores(self):
         results = [{k: v for k, v in row("k1").items() if k != "structured"}]
