@@ -227,7 +227,11 @@ export function useFavoriteIntents(
       show(toCheck.filter(([id, intent]) => owner.intents.get(id) === intent).map(([id]) => [id, present.has(id)]));
       // A GET reports a membership bit, not the completion of a write.
       // It cannot release the affected track's fence in this window.
-      setCheck("observed");
+      // Unknown intents stay fenced until this owner retires, so a larger
+      // count means another write became unknown after this read began.
+      let unknown = 0;
+      for (const intent of owner.intents.values()) if (intent.state === "unknown") unknown++;
+      setCheck(unknown === toCheck.length ? "observed" : undefined);
     } catch {
       if (owns(owner)) setCheck("failed");
     }
