@@ -281,8 +281,9 @@ def centre_of(run):
 
 
 def frequent(visits):
-    """Indices of visits to a place visited at least FREQUENT_VISITS times within FREQUENT_WINDOW_DAYS,
-    counted over every visit before any photo-count filter."""
+    """Indices of visits with at least FREQUENT_VISITS visits to their place, themselves among them,
+    from FREQUENT_WINDOW_DAYS before to as many after, as in Ente: those visits may lie up to twice
+    the window apart. Counted over every visit before any photo-count filter."""
     if not visits:
         return set()
     centres = [centre_of(v) for v in visits]

@@ -144,6 +144,22 @@ class TripsV3Test(unittest.TestCase):
         lib.add(60, HOME, count=1)  # seen there again: the photos between stay in the run
         self.assertEqual([len(r["photos"]) for r in lib.records()], [61])
 
+    def test_a_place_is_frequent_by_the_half_year_on_either_side_of_each_visit(self):
+        place = offset(HOME, 120)
+        visits = []
+        for day in (0, 170, 180, 350):  # as Ente counts: no four of them within one half year
+            lib = Library()
+            lib.add(day, place)
+            visits.append(lib.photos)
+        self.assertEqual(v3.frequent(visits), {1, 2})
+
+    def test_two_points_without_a_place_nearby_are_not_the_same_city(self):
+        for north, expected in ((333, "away"), (20, "outing")):
+            lib = Library()
+            lib.add(0, offset(HOME, north), count=1)
+            found = v3.state(lib.photos[0], [v3.Home(HOME, given=True)], lambda _point: None)
+            self.assertEqual(found, expected)
+
     def test_a_shared_province_is_not_a_shared_city(self):
         far = offset(HOME, 333)
         for key, expected in (("admin1:US.AK", ["trip"]), ("admin2:CN.02.0201", [])):

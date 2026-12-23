@@ -48,6 +48,7 @@ import json
 import math
 import os
 import sys
+import unicodedata
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -337,14 +338,20 @@ def local_path(person_dir, relpath):
     return path
 
 
+def same_file(relpath):
+    """What two names of one file have in common: macOS and Windows keep A.jpg and a.jpg in one
+    file, and macOS also é.jpg written with one character and with two."""
+    return unicodedata.normalize("NFC", relpath).casefold()
+
+
 def unique(relpath, taken):
-    """relpath, numbered when taken already has it. taken holds casefolded names: macOS and
-    Windows keep A.jpg and a.jpg in one file, so the second would overwrite the first."""
-    if relpath.casefold() not in taken:
+    """relpath, numbered when taken (names as same_file gives them) already has it: the second
+    file would overwrite the first."""
+    if same_file(relpath) not in taken:
         return relpath
     stem, ext = os.path.splitext(relpath)
     n = 2
-    while f"{stem} ({n}){ext}".casefold() in taken:
+    while same_file(f"{stem} ({n}){ext}") in taken:
         n += 1
     return f"{stem} ({n}){ext}"
 
@@ -388,7 +395,7 @@ def fetch(client, user_id, person_dir, scope, log=print):
     done = collections.defaultdict(list)  # (source, asset id) -> its rows: a Live Photo has a still and a MOV
     for r in rows:
         done[(r["source"], r["source_id"].split("#")[0])].append(r)
-    taken = {r["relpath"].casefold() for r in rows}
+    taken = {same_file(r["relpath"]) for r in rows}
     _owner, items = library_items(client, user_id) if scope == "library" else space_items(client, user_id)
     items = list(items)
     saved = kept = refused = 0
@@ -408,7 +415,7 @@ def fetch(client, user_id, person_dir, scope, log=print):
             continue
         for r in old:
             rows.remove(r)
-            taken.discard(r["relpath"].casefold())
+            taken.discard(same_file(r["relpath"]))
         relpath = unique(relpath, taken)
         dest = local_path(person_dir, relpath)
         url = (f"/api/v1/photos/assets/{item['id']}/download" if scope == "library"
@@ -443,7 +450,7 @@ def fetch(client, user_id, person_dir, scope, log=print):
                     data = archive.read(member)
                     with open(inner_dest, "wb") as file:
                         file.write(data)
-                    taken.add(inner.casefold())
+                    taken.add(same_file(inner))
                     is_mov = os.path.splitext(inner)[1].lower() in VIDEO
                     files.append((inner, inner_dest, hashlib.sha256(data).hexdigest(), len(data),
                                   "video/quicktime" if is_mov else media, f"{item['id']}#{len(files)}",
@@ -465,7 +472,7 @@ def fetch(client, user_id, person_dir, scope, log=print):
                          "offset": local["offset"] or ("" if is_video else "无偏移"), "camera": local["camera"],
                          "lat": "" if lat is None else f"{lat:.6f}", "lon": "" if lon is None else f"{lon:.6f}",
                          "gps_from": gps_from, "fetched_at": now})
-            taken.add(rel.casefold())
+            taken.add(same_file(rel))
         saved += 1
         if saved % 50 == 0:
             write_manifest(manifest_path, rows)

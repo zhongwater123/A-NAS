@@ -345,6 +345,15 @@ class TeamlibFetchTest(unittest.TestCase):
                     self.assertEqual(file.read(), self.nas.photos[asset])
         self.assertEqual(sorted(self.nas.downloads), ["a1", "a2", "a3", "a4"])
 
+    def test_names_that_differ_only_in_how_an_accent_is_written_get_two_files(self):
+        self.nas.names = {"a1": "caf\u00e9.jpg", "a2": "cafe\u0301.JPG"}  # macOS keeps both in one file
+        for _ in range(2):  # and a rerun keeps both
+            self.run_fetch()
+            rows = {r["source_id"]: r for r in tf.read_manifest(os.path.join(self.out, "P1", "manifest.csv"))}
+            self.assertEqual(rows["a1"]["relpath"], "caf\u00e9.jpg")
+            self.assertEqual(rows["a2"]["relpath"], "cafe\u0301 (2).JPG")
+        self.assertEqual(sorted(self.nas.downloads), ["a1", "a2", "a3", "a4"])
+
     def test_a_download_cut_short_is_not_kept(self):
         for cut in ("short", "resized"):
             self.nas.cut = cut
