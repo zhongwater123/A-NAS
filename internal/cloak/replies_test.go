@@ -40,6 +40,8 @@ func TestVerifyReply(t *testing.T) {
 		{"aligned dkim without dmarc", with(header("Authentication-Results", "mx.mail.test; dkim=pass header.d=mail.beenverified.com")), "mx.mail.test", true, ""},
 		{"dkim for another domain", with(header("Authentication-Results", "mx.mail.test; dkim=pass header.d=bulkmailer.example; dmarc=fail header.from=beenverified.com")), "mx.mail.test", false, ReasonDMARCFail},
 		{"dmarc fail", with(header("Authentication-Results", "mx.mail.test; spf=fail smtp.mailfrom=beenverified.com; dmarc=fail header.from=beenverified.com")), "", false, ReasonDMARCFail},
+		{"dmarc fail after an aligned dkim", with(header("Authentication-Results", "mx.mail.test; dkim=pass header.d=beenverified.com; dmarc=fail header.from=beenverified.com")), "mx.mail.test", false, ReasonDMARCFail},
+		{"dmarc fail before an aligned dkim", with(header("Authentication-Results", "mx.mail.test; dmarc=fail header.from=beenverified.com; dkim=pass header.d=beenverified.com")), "mx.mail.test", false, ReasonDMARCFail},
 		{"no results", with(), "", false, ReasonNoAuth},
 		{"a fail with no dmarc", with(header("Authentication-Results", "mx.mail.test; dkim=fail header.d=beenverified.com; spf=fail smtp.mailfrom=beenverified.com")), "mx.mail.test", false, ReasonNoAuth},
 		{"unreadable results", with(header("Authentication-Results", "mx.mail.test; dkim")), "mx.mail.test", false, ReasonNoAuth},
@@ -118,6 +120,54 @@ func TestClassifyReply(t *testing.T) {
 	}
 }
 
+// A receipt also says what would follow, and a rule that holds for everyone:
+// only a sentence that states a result as done is a conclusion, and one that
+// may be either is for the person.
+func TestAReceiptIsNoConclusion(t *testing.T) {
+	const received = "We have received your request. "
+	for _, tc := range []struct {
+		body, want string
+		unsure     bool
+	}{
+		// What would follow, in a receipt.
+		{received + "We will notify you once your personal information has been deleted.", ReplyReceived, false},
+		{"We have received your deletion request (ticket # 4411) and will email you when your records have been removed.", ReplyReceived, false},
+		{"We've received your request. You will receive a confirmation once your deletion request has been processed.", ReplyReceived, false},
+		{"We’ve received your request. You’ll hear from us as soon as your records have been removed.", ReplyReceived, false},
+		{received + "If we find no information about you, we will let you know within 45 days.", ReplyReceived, false},
+		{received + "If your request is denied, you may appeal.", ReplyReceived, false},
+		{received + "Some public records are exempt from deletion.", ReplyReceived, false},
+		{received + "We will write to you once\nyour personal information\nhas been deleted.", ReplyReceived, false},
+		// The same without a receipt says nothing yet.
+		{"We will notify you once your personal information has been deleted.", ReplyUnknown, false},
+		// A result beside a receipt, or in doubt by its own sentence.
+		{received + "We will notify you once the records held by\nExample Holdings, Inc. have been removed.", ReplyDeleted, true},
+		{received + "Your personal information has been deleted.", ReplyDeleted, true},
+		{received + "We did not find any records about you.", ReplyNoData, true},
+		{received + "We are unable to honor your request.", ReplyRejected, true},
+		{received + "Some of your records are exempt from deletion.", ReplyRejected, true},
+		{"This email will serve as confirmation that your information has been deleted.", ReplyDeleted, true},
+		{"If you are the person named above, your information has been deleted.", ReplyDeleted, true},
+		{"Your information has been deleted unless the law has us keep it.", ReplyDeleted, true},
+		{"Your personal information has been deleted. Some of your records are exempt from deletion.", ReplyDeleted, true},
+		{"We are unable to comply with your request in part. The rest of your data has been deleted.", ReplyRejected, true},
+		// Results, however they are put.
+		{"After reviewing your request, we have deleted your personal information.", ReplyDeleted, false},
+		{"As of May 5, 2027 your records have been removed and will no longer appear in our search results.", ReplyDeleted, false},
+		{"Your opt-out request has been completed. If you have any questions, please reply to this email. Your ticket number is 4411.", ReplyDeleted, false},
+		{"Your information has been deleted; if you have questions, write to us.", ReplyDeleted, false},
+		{"When we searched our systems, we did not find any records matching your details.", ReplyNoData, false},
+		{"We have no personal information about you. We may keep this email for our records.", ReplyNoData, false},
+		{"Your request was denied because we could not match it to a consumer. You may appeal within 45 days.", ReplyRejected, false},
+		{"Your information is exempt from deletion under the Gramm-Leach-Bliley Act.", ReplyRejected, false},
+	} {
+		kind, unsure := readReply(parse(t, rawMail([]string{header("From", "privacy@broker.test"), header("Subject", "Re: Consumer privacy request")}, tc.body)))
+		if kind != tc.want || unsure != tc.unsure {
+			t.Errorf("%q = %s, unsure %v; want %s, %v", tc.body, kind, unsure, tc.want, tc.unsure)
+		}
+	}
+}
+
 func TestParseHTMLReply(t *testing.T) {
 	raw := []byte("From: privacy@truthfinder.com\r\nSubject: Update\r\nMIME-Version: 1.0\r\nContent-Type: text/html; charset=utf-8\r\n\r\n" +
 		"<html><style>p{color:red}</style><body><p>Your data has <b>been deleted</b>.</p><script>alert(1)</script></body></html>\r\n")
@@ -138,11 +188,43 @@ func TestAligned(t *testing.T) {
 		{"beenverified.com", "beenverified.com", true},
 		{"mail.beenverified.com", "beenverified.com", true},
 		{"beenverified.com", "privacy.beenverified.com", true},
+		// Two names under one organization, as a mail system and its sender.
+		{"em123.beenverified.com", "privacy.beenverified.com", true},
+		{"BeenVerified.com.", "beenverified.com", true},
+		{"privacy.broker.co.uk", "broker.co.uk", true},
 		{"notbeenverified.com", "beenverified.com", false},
 		{"", "beenverified.com", false},
+		{"", "", false},
+		// A public suffix belongs to no organization.
+		{"evil.com", "com", false},
+		{"intelius.com", "com", false},
+		{"com", "com", false},
+		{"evil.co.uk", "co.uk", false},
+		{"evil.co.uk", "broker.co.uk", false},
 	} {
 		if got := aligned(tc.signer, tc.from); got != tc.ok {
 			t.Errorf("aligned(%q, %q) = %v", tc.signer, tc.from, got)
+		}
+	}
+}
+
+// A sender is a broker's when its domain is one on the list or under it.
+func TestWithin(t *testing.T) {
+	for _, tc := range []struct {
+		sender, domain string
+		ok             bool
+	}{
+		{"mtalley.zendesk.com", "mtalley.zendesk.com", true},
+		{"mail.Intelius.com", "intelius.com", true},
+		{"notintelius.com", "intelius.com", false},
+		{"com", "intelius.com", false},
+		{"zendesk.com", "mtalley.zendesk.com", false},
+		{"other.zendesk.com", "mtalley.zendesk.com", false},
+		{"", "intelius.com", false},
+		{"intelius.com", "", false},
+	} {
+		if got := within(tc.sender, tc.domain); got != tc.ok {
+			t.Errorf("within(%q, %q) = %v", tc.sender, tc.domain, got)
 		}
 	}
 }
@@ -219,6 +301,35 @@ func TestReceiptLeavesTheCaseOpen(t *testing.T) {
 	}
 	confirm(t, s, "ben", ToolReviewReply, map[string]any{"profile": "self", "reply": pending.Review[0], "verdict": "received"}, nil)
 	expectCase(t, s, ben.ID, "whitepages", StateSubmitted, "received")
+}
+
+// A receipt that tells what will follow settles nothing: the answer after it
+// is still read. A result that may be only talk waits for the person.
+func TestAReceiptThatTellsWhatFollowsSettlesNothing(t *testing.T) {
+	f := newInboxFixture(t)
+	reply := func(broker, body string) {
+		f.mail("ben", broker, "Re: Consumer privacy request", body, f.clock.Now(), header("In-Reply-To", "<"+caseOf(t, f.s, f.ben.ID, broker).MessageID+">"))
+		f.poll()
+	}
+	reply("whitepages", "We have received your request. We will notify you once your personal information has been deleted.")
+	expectCase(t, f.s, f.ben.ID, "whitepages", StateSubmitted, "received")
+	reply("whitepages", "We are unable to honor your request.")
+	expectCase(t, f.s, f.ben.ID, "whitepages", StateHumanTask, "rejected")
+
+	reply("zoominfo", "We have received your request. Your personal information has been deleted.")
+	c := caseOf(t, f.s, f.ben.ID, "zoominfo")
+	if c.State != StateSubmitted || c.Outcome != "" || len(c.Review) != 1 {
+		t.Fatalf("a result beside a receipt: %+v", c)
+	}
+	events, err := f.s.Events("ben", f.ben.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if last := events[len(events)-1].Reply; last == nil || !slices.Equal(last.Reasons, []string{ReasonUnsure}) || last.Kind != ReplyDeleted {
+		t.Fatalf("the reply to review: %+v", last)
+	}
+	confirm(t, f.s, "ben", ToolReviewReply, map[string]any{"profile": "self", "reply": c.Review[0], "verdict": "deleted"}, nil)
+	expectCase(t, f.s, f.ben.ID, "zoominfo", StateAwaitingProcessing, "deleted")
 }
 
 // A reply is classified by what its sender wrote, not by the history it

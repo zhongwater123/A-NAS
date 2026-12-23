@@ -269,21 +269,28 @@ func TestAnAnswerLostAfterTheLetterIsNotARefusal(t *testing.T) {
 	if _, err := s.SetMailbox("ben", m); err != nil {
 		t.Fatal(err)
 	}
-	args := map[string]any{"profile": "self", "brokers": []string{"truthfinder", "zoominfo"}}
+	args := map[string]any{"profile": "self", "brokers": []string{"truthfinder", "zoominfo", "nuwber"}}
 	_, result := confirm(t, s, "ben", ToolSendLetters, args, nil)
-	if taken.Load() != 2 || !strings.Contains(result, "可能已发出 2 封") || strings.Contains(result, "没发出") {
+	// The rest of the batch waits: it is not sent into the same silence.
+	if taken.Load() != 1 || !strings.Contains(result, "可能已发出 1 封") || !strings.Contains(result, "没发出 2 封") ||
+		strings.Count(result, "前一封没等到答复，没有寄") != 2 {
 		t.Fatalf("taken %d: %s", taken.Load(), result)
 	}
-	for _, broker := range []string{"truthfinder", "zoominfo"} {
-		expectCase(t, s, ben.ID, broker, StateSubmitted, "")
-	}
+	expectCase(t, s, ben.ID, "truthfinder", StateSubmitted, "")
 	cases, err := s.cases(ben.ID)
-	if err != nil || !cases["truthfinder"].Unconfirmed || cases["truthfinder"].MessageID == "" {
-		t.Fatalf("case %+v, %v", cases["truthfinder"], err)
+	if err != nil || !cases["truthfinder"].Unconfirmed || cases["truthfinder"].MessageID == "" || cases["zoominfo"] != nil || cases["nuwber"] != nil {
+		t.Fatalf("cases %+v, %v", cases, err)
 	}
-	refused(t, s, "ben", ToolSendLetters, args, "已经发过")
-	if n := len(s.sent["ben"]); n != 2 {
+	refused(t, s, "ben", ToolSendLetters, map[string]any{"profile": "self", "brokers": []string{"truthfinder"}}, "已经发过")
+	if n := len(s.sent["ben"]); n != 1 {
 		t.Fatalf("%d letters count towards the day's limit", n)
+	}
+
+	// They can still go once the server answers.
+	said = "250 2.0.0 queued"
+	args["brokers"] = []string{"zoominfo", "nuwber"}
+	if _, result = confirm(t, s, "ben", ToolSendLetters, args, nil); taken.Load() != 3 || !strings.Contains(result, "已发出 2 封") {
+		t.Fatalf("taken %d: %s", taken.Load(), result)
 	}
 
 	said = "554 5.7.1 not here"

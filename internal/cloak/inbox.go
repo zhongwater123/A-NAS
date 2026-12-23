@@ -137,7 +137,7 @@ func (s *Service) PollAccount(ctx context.Context, account string) error {
 	fromBroker := func(domain string) []letterCase {
 		var match []letterCase
 		for _, lc := range out {
-			if b := s.broker(lc.c.Broker); b != nil && slices.ContainsFunc(b.Domains, func(d string) bool { return aligned(d, domain) }) {
+			if b := s.broker(lc.c.Broker); b != nil && slices.ContainsFunc(b.Domains, func(d string) bool { return within(domain, d) }) {
 				match = append(match, lc)
 			}
 		}
@@ -203,7 +203,7 @@ func (s *Service) PollAccount(ctx context.Context, account string) error {
 	next, err := s.transport.Read(ctx, m, state, since.AddDate(0, 0, -1), s.replyLimit, wanted, visit)
 	switch {
 	case err == nil:
-		next.Failures, next.FailedSince, next.Problem = 0, time.Time{}, ""
+		next.Failures, next.FailedSince, next.Problem, next.Trouble = 0, time.Time{}, "", ""
 	case ctx.Err() == nil:
 		// The mailbox could not be read: the member is told once it is not
 		// a passing failure, so that replies are not missed unnoticed.
@@ -211,12 +211,16 @@ func (s *Service) PollAccount(ctx context.Context, account string) error {
 		if next.FailedSince.IsZero() {
 			next.FailedSince = s.now().UTC()
 		}
-		next.Problem = clip(checkResult(err, m.IMAPHost, m.IMAPPort).Problem)
+		next.Problem, next.Trouble = clip(checkResult(err, m.IMAPHost, m.IMAPPort).Problem), mailTrouble(err)
 	}
 	if data, marshalErr := json.Marshal(next); marshalErr == nil {
 		s.mu.Lock()
-		if mkErr := os.MkdirAll(filepath.Dir(statePath), 0o700); mkErr == nil {
-			_ = atomicfile.Write(statePath, data, 0o600)
+		// The member may have changed or deleted the mailbox meanwhile: how
+		// far this one was read is then nobody's.
+		if now, err := s.mailbox(account); err == nil && sameInbox(now, m) {
+			if mkErr := os.MkdirAll(filepath.Dir(statePath), 0o700); mkErr == nil {
+				_ = atomicfile.Write(statePath, data, 0o600)
+			}
 		}
 		s.mu.Unlock()
 	}
@@ -286,7 +290,7 @@ func (s *Service) takeReply(m *Mailbox, f fetched, sent, closed map[string]bool,
 		return s.recordUnkept(lc, p, unkept)
 	}
 	verified, why, reason := verify(p, sent, m.TrustedAuthServID)
-	kind := classify(p)
+	kind, unsure := readReply(p)
 	evidence, err := s.keepEvidence(lc.profile.ID, raw, "eml", "reply")
 	if err != nil {
 		return err
@@ -322,6 +326,8 @@ func (s *Service) takeReply(m *Mailbox, f fetched, sent, closed map[string]bool,
 		look(ReasonCopyUnclear, "；这封信有抄送，分不出退回的是哪个地址")
 	case !known:
 		look(ReasonUnknownKind, "；分不出是什么回复")
+	case unsure:
+		look(ReasonUnsure, "；像是说了结果，又像只是回执或者一般的说明，分不清")
 	case ambiguous:
 		look(ReasonAmbiguous, "；同一家有几封信在途，分不出是回哪一封")
 	case effect.state == "":

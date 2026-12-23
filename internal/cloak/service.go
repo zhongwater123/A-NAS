@@ -395,6 +395,11 @@ var outcomeLabels = map[string]string{
 	"not_doing":      "你决定不办",
 }
 
+// awaitsBroker are the outcomes after which the next word is the broker's:
+// past its deadline such a case is overdue. Every other outcome is an answer
+// or waits for the member.
+var awaitsBroker = map[string]bool{"": true, "received": true, "form_submitted": true, "link_clicked": true, "info_sent": true}
+
 var dropLabels = map[string]string{
 	DropStarted:   "DROP 开始了，等你完成身份核实并提交",
 	DropSubmitted: "DROP 已提交，等经纪商处理",
@@ -431,8 +436,7 @@ func (s *Service) view(c *Case, now time.Time) CaseView {
 	default:
 		v.Label = c.State
 	}
-	waiting := c.Outcome == "" || c.Outcome == "received"
-	if !c.SentAt.IsZero() && waiting && !c.Due.IsZero() && now.After(c.Due) {
+	if !c.SentAt.IsZero() && awaitsBroker[c.Outcome] && !c.Due.IsZero() && now.After(c.Due) {
 		v.Overdue = true
 		v.Label = fmt.Sprintf("没回（%s 到期）", c.Due.Format(time.DateOnly))
 	}
@@ -651,7 +655,7 @@ func (s *Service) Todo(account string) ([]TodoItem, error) {
 		if state.Failures >= readFailures {
 			since := state.FailedSince.In(time.Local).Format("1月2日 15:04")
 			items = append(items, TodoItem{Since: state.FailedSince, Kind: TodoMailUnreadable, Mine: true,
-				What: "从 " + since + " 起读不了用户的发信邮箱，经纪商的回信收不进来：" + state.Problem +
+				What: "从 " + since + " 起读不了用户的发信邮箱，经纪商的回信收不进来：" + troubleWords(state.Trouble) + "。" +
 					"请用户到 A-NAS 的斗篷设置里检查邮箱；改过邮箱密码的话，应用专用密码多半作废了，要重新生成再填。",
 				Member: "从 " + since + " 起读不了你的发信邮箱，经纪商的回信收不进来：" + state.Problem +
 					"点上面“发信邮箱”的“检查”看看；改过邮箱密码的话，应用专用密码多半作废了，要重新生成再填。"})

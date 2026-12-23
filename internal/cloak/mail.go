@@ -112,21 +112,28 @@ func sameAccount(old, m *Mailbox) bool {
 		strings.EqualFold(old.IMAPHost, m.IMAPHost) && old.IMAPPort == m.IMAPPort
 }
 
+// sameInbox reports whether two accounts read the same inbox. How far an
+// inbox was read means nothing in another: two accounts may have the same
+// UIDVALIDITY.
+func sameInbox(old, m *Mailbox) bool {
+	return strings.EqualFold(old.Address, m.Address) && old.Username == m.Username &&
+		strings.EqualFold(old.IMAPHost, m.IMAPHost) && old.IMAPPort == m.IMAPPort
+}
+
 // SetMailbox keeps a member's mail account.
 func (s *Service) SetMailbox(account string, m Mailbox) (MailboxView, error) {
 	if !accountPattern.MatchString(account) {
 		return MailboxView{}, ErrNotFound
 	}
-	if m.Password == "" {
+	old, oldErr := s.mailbox(account)
+	if m.Password == "" && oldErr == nil {
 		// Changing the name the brokers see or the verification server
 		// does not ask for the password again. A password is never sent to
 		// another server or account than the one it was given for.
-		if old, err := s.mailbox(account); err == nil {
-			if !sameAccount(old, &m) {
-				return MailboxView{}, invalid("换了邮箱地址、用户名或服务器，要重新填应用专用密码：旧密码不会发给新的服务器")
-			}
-			m.Password = old.Password
+		if !sameAccount(old, &m) {
+			return MailboxView{}, invalid("换了邮箱地址、用户名或服务器，要重新填应用专用密码：旧密码不会发给新的服务器")
 		}
+		m.Password = old.Password
 	}
 	if err := m.check(); err != nil {
 		return MailboxView{}, err
@@ -152,9 +159,12 @@ func (s *Service) SetMailbox(account string, m Mailbox) (MailboxView, error) {
 	if err := s.forgetNotice(account, noticeKey(TodoItem{Kind: TodoMailbox})); err != nil {
 		s.logger.Warn("cloak: forget the mailbox notice", "account", account, "error", err)
 	}
+	if oldErr == nil && !sameInbox(old, &m) {
+		_ = os.Remove(s.inboxStatePath(account))
+	}
 	// A new password or server may well read again: the next read says.
 	if state := s.readState(account); state.Failures > 0 {
-		state.Failures, state.FailedSince, state.Problem = 0, time.Time{}, ""
+		state.Failures, state.FailedSince, state.Problem, state.Trouble = 0, time.Time{}, "", ""
 		if data, err := json.Marshal(state); err == nil {
 			_ = atomicfile.Write(s.inboxStatePath(account), data, 0o600)
 		}
@@ -556,25 +566,76 @@ func (s *Service) checkMailbox(ctx context.Context, account string) (MailboxChec
 }
 
 func checkResult(err error, host string, port int) CheckResult {
-	var certificate *tls.CertificateVerificationError
-	var dial *net.OpError
-	var timeout interface{ Timeout() bool }
-	switch {
-	case err == nil:
+	if err == nil {
 		return CheckResult{OK: true}
-	case errors.Is(err, ErrMailAuth):
+	}
+	switch mailTrouble(err) {
+	case troubleAuth:
 		return CheckResult{Problem: "服务器不接受这个用户名和密码。多数邮箱要用专门生成的应用专用密码，而不是登录密码。"}
-	case errors.Is(err, ErrMailAddress):
+	case troubleAddress:
 		return CheckResult{Problem: fmt.Sprintf("%s 指向这台 NAS、家里的网络或保留的网段。斗篷只连公网上的邮箱服务器，没有连接。", host)}
-	case errors.As(err, &certificate):
+	case troubleCertificate:
 		return CheckResult{Problem: "服务器的证书不可信，没有登录。请核对服务器地址。"}
-	case errors.As(err, &timeout) && timeout.Timeout():
+	case troubleTimeout:
 		return CheckResult{Problem: fmt.Sprintf("连接 %s:%d 超时。", host, port)}
-	case errors.As(err, &dial) && dial.Op == "dial":
+	case troubleUnreachable:
 		return CheckResult{Problem: fmt.Sprintf("连不上 %s:%d，请核对服务器地址和端口。", host, port)}
 	default:
 		return CheckResult{Problem: "服务器回答出错：" + err.Error()}
 	}
+}
+
+// What went wrong with a member's mail server, as fixed codes: the member's
+// own words for it name the server and may quote its answer, so only these
+// reach the assistant's model (troubleWords).
+const (
+	troubleAuth        = "auth"
+	troubleAddress     = "address"
+	troubleCertificate = "certificate"
+	troubleTimeout     = "timeout"
+	troubleUnreachable = "unreachable"
+	troubleRefused     = "refused"
+	troubleAnswer      = "answer"
+)
+
+var troubleSentences = map[string]string{
+	troubleAuth:        "邮箱服务器不接受用户名和密码",
+	troubleAddress:     "邮箱服务器的地址不在公网上，没有连接",
+	troubleCertificate: "邮箱服务器的证书不可信，没有登录",
+	troubleTimeout:     "连接邮箱服务器超时",
+	troubleUnreachable: "连不上邮箱服务器",
+	troubleRefused:     "邮箱服务器拒收",
+	troubleAnswer:      "邮箱服务器回答出错",
+}
+
+// troubleWords is a trouble in a fixed sentence, for the assistant.
+func troubleWords(code string) string {
+	if words, ok := troubleSentences[code]; ok {
+		return words
+	}
+	return troubleSentences[troubleAnswer]
+}
+
+func mailTrouble(err error) string {
+	var certificate *tls.CertificateVerificationError
+	var dial *net.OpError
+	var refused *smtp.SMTPError
+	var timeout interface{ Timeout() bool }
+	switch {
+	case errors.Is(err, ErrMailAuth):
+		return troubleAuth
+	case errors.Is(err, ErrMailAddress):
+		return troubleAddress
+	case errors.As(err, &certificate):
+		return troubleCertificate
+	case errors.As(err, &timeout) && timeout.Timeout():
+		return troubleTimeout
+	case errors.As(err, &dial) && dial.Op == "dial":
+		return troubleUnreachable
+	case errors.As(err, &refused):
+		return troubleRefused
+	}
+	return troubleAnswer
 }
 
 // ErrMailAuth reports that the member's mail server refused the password.
@@ -594,10 +655,12 @@ type inboxState struct {
 	UIDValidity uint32 `json:"uid_validity"`
 	LastUID     uint32 `json:"last_uid"`
 	// Failures counts the reads in a row that could not log in or read the
-	// inbox, since FailedSince; Problem says why in the member's words.
+	// inbox, since FailedSince; Problem says why in the member's words, and
+	// Trouble as a code, for the assistant.
 	Failures    int       `json:"failures,omitempty"`
 	FailedSince time.Time `json:"failed_since,omitzero"`
 	Problem     string    `json:"problem,omitempty"`
+	Trouble     string    `json:"trouble,omitempty"`
 }
 
 // readFailures is how many failed reads in a row, ten minutes apart, tell

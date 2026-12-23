@@ -93,6 +93,9 @@ type action struct {
 	decided time.Time
 	used    bool
 	run     func(ctx context.Context, attachment []byte) (string, error)
+	// told is what the assistant is told of the run, when the card's result
+	// holds words that stay with the member (privateError).
+	told string
 }
 
 // Arguments of the tools. Parsing into these and marshalling again is the
@@ -305,7 +308,7 @@ func (s *Service) Apply(ctx context.Context, account, tool string, args, attachm
 	if granted == nil {
 		// A call refused before any card was shown gets its reason.
 		if err := s.check(account, tool, args); err != nil {
-			return "没有执行：" + reason(err)
+			return "没有执行：" + s.told(account, tool, err)
 		}
 		return "没有执行：本人没有在确认卡片上同意这一次操作，或者同意已经用过、过期了。"
 	}
@@ -322,17 +325,30 @@ func (s *Service) Apply(ctx context.Context, account, tool string, args, attachm
 		s.actionsMu.Lock()
 		granted.card.Status, granted.card.Result = CardFailed, reason(err)
 		s.actionsMu.Unlock()
-		return "没有执行：" + reason(err)
+		return "没有执行：" + s.told(account, tool, err)
 	}
 	result, err := granted.run(ctx, attachment)
 	s.actionsMu.Lock()
 	defer s.actionsMu.Unlock()
 	if err != nil {
 		granted.card.Status, granted.card.Result = CardFailed, reason(err)
-		return "没有做完：" + reason(err)
+		return "没有做完：" + s.told(account, tool, err)
 	}
 	granted.card.Status, granted.card.Result = CardApplied, result
+	if granted.told != "" {
+		return granted.told
+	}
 	return result
+}
+
+// told is toldReason, with the error as it is in the log when the sentence
+// leaves its words out.
+func (s *Service) told(account, tool string, err error) string {
+	words := toldReason(err)
+	if words != reason(err) {
+		s.logger.Warn("cloak call not carried out", "account", account, "tool", tool, "error", err)
+	}
+	return words
 }
 
 // sameCard says whether two cards show the same thing to be done.
@@ -342,6 +358,36 @@ func sameCard(a, b Card) bool {
 
 func reason(err error) string {
 	return strings.TrimPrefix(strings.TrimPrefix(err.Error(), ErrInvalid.Error()+": "), ErrNotFound.Error()+": ")
+}
+
+// privateError is an error whose words name the member's mailbox or quote
+// its server: the member reads them on the card, and the assistant, whose
+// model is in the cloud, is told a fixed sentence instead.
+type privateError struct {
+	err  error
+	told string
+}
+
+func (e privateError) Error() string { return e.err.Error() }
+func (e privateError) Unwrap() error { return e.err }
+
+// toldReason is why a call was not carried out, for the assistant. Only a
+// refusal of the cloak's own is told as it stands; any other error may hold
+// a server's words or a path of the device.
+func toldReason(err error) string {
+	if private, ok := errors.AsType[privateError](err); ok {
+		return private.told
+	}
+	if sending, ok := errors.AsType[sendError](err); ok {
+		return troubleWords(mailTrouble(sending.err))
+	}
+	switch {
+	case errors.Is(err, ErrInvalid), errors.Is(err, ErrNotFound):
+		return reason(err)
+	case errors.Is(err, context.Canceled), errors.Is(err, context.DeadlineExceeded):
+		return "这次调用中断了"
+	}
+	return "斗篷出了问题，请稍后再试"
 }
 
 func (s *Service) prepareSendLetters(a *action, raw []byte) error {
@@ -465,17 +511,24 @@ func (s *Service) sendLetters(ctx context.Context, a *action, p *Profile, letter
 		return "", invalid("%s 的同意已经撤回", p.Name)
 	}
 	defer s.lockLetters(a.account, p.ID)()
-	var done, unanswered, maybe, failed []string
+	var done, unanswered, maybe []string
+	// failed are the letters not sent and why, told what the assistant hears
+	// of them.
+	var failed, told []string
+	fail := func(letter Letter, why, toldWhy string) {
+		failed = append(failed, letter.BrokerName+"（"+why+"）")
+		told = append(told, letter.BrokerName+"（"+toldWhy+"）")
+	}
 	for i, letter := range letters {
 		if err := s.throttle(ctx, a.account); err != nil {
-			failed = append(failed, letter.BrokerName+"（"+reason(err)+"）")
+			fail(letter, reason(err), toldReason(err))
 			continue
 		}
 		// Consent withdrawn while the batch waited, for the lock or between
 		// two letters, stops the letters not sent yet.
 		if current, err := s.profileFor(a.account, p.ID); err != nil || !current.Active() {
 			for _, rest := range letters[i:] {
-				failed = append(failed, rest.BrokerName+"（"+p.Name+" 的同意已经撤回）")
+				fail(rest, p.Name+" 的同意已经撤回", p.Name+" 的同意已经撤回")
 			}
 			break
 		}
@@ -485,7 +538,7 @@ func (s *Service) sendLetters(ctx context.Context, a *action, p *Profile, letter
 		}
 		if c := cases[letter.Broker]; c != nil && c.State != StateNew {
 			if err := s.resendable(p.ID, c, s.broker(letter.Broker)); err != nil {
-				failed = append(failed, letter.BrokerName+"（已经发过）")
+				fail(letter, "已经发过", "已经发过")
 				continue
 			}
 		}
@@ -496,16 +549,20 @@ func (s *Service) sendLetters(ctx context.Context, a *action, p *Profile, letter
 			done = append(done, letter.BrokerName)
 			continue
 		case isUnanswered(err):
+			// The rest may go the same way, and none of them could be sent
+			// again: they stay as never sent.
 			unanswered = append(unanswered, letter.BrokerName)
-			continue
+			for _, rest := range letters[i+1:] {
+				fail(rest, "前一封没等到答复，没有寄", "前一封没等到答复，没有寄")
+			}
 		case errors.As(err, &sendErr):
-			failed = append(failed, letter.BrokerName+"（"+sendErr.err.Error()+"）")
+			fail(letter, sendErr.err.Error(), toldReason(sendErr))
 			if !errors.Is(sendErr.err, ErrMailAuth) {
 				continue
 			}
 			// The password is as wrong for the rest.
 			for _, rest := range letters[i+1:] {
-				failed = append(failed, rest.BrokerName+"（邮箱不接受登录，没有寄）")
+				fail(rest, "邮箱不接受登录，没有寄", "邮箱不接受登录，没有寄")
 			}
 		default:
 			// The ledger cannot be written: the rest of the batch would
@@ -516,7 +573,7 @@ func (s *Service) sendLetters(ctx context.Context, a *action, p *Profile, letter
 				maybe, rest = append(maybe, letter.BrokerName), letters[i+1:]
 			}
 			for _, r := range rest {
-				failed = append(failed, r.BrokerName+"（账本写不进去，没有寄）")
+				fail(r, "账本写不进去，没有寄", "账本写不进去，没有寄")
 			}
 		}
 		break
@@ -533,13 +590,17 @@ func (s *Service) sendLetters(ctx context.Context, a *action, p *Profile, letter
 		result += fmt.Sprintf(" 可能已发出 %d 封：%s（邮件服务器收下了，但没能记进账本；账本里记作“可能已寄出”，不会再寄）。",
 			len(maybe), strings.Join(maybe, "、"))
 	}
+	forModel := result
 	if len(failed) > 0 {
-		result += fmt.Sprintf(" 没发出 %d 封：%s。", len(failed), strings.Join(failed, "；"))
+		unsent := " 没发出 %d 封：%s。"
+		result += fmt.Sprintf(unsent, len(failed), strings.Join(failed, "；"))
+		forModel += fmt.Sprintf(unsent, len(told), strings.Join(told, "；"))
 	}
-	result = strings.TrimSpace(result)
+	result, forModel = strings.TrimSpace(result), strings.TrimSpace(forModel)
 	if len(done)+len(unanswered)+len(maybe) == 0 {
-		return "", errors.New(result)
+		return "", privateError{errors.New(result), forModel}
 	}
+	a.told = forModel + " 回信会自动收进账本。"
 	return result + " 回信会自动收进账本。", nil
 }
 
@@ -565,7 +626,8 @@ func (s *Service) resendable(profile string, c *Case, b *Broker) error {
 // it: the address and the name the member approved are the ones on the card.
 func sameSender(m *Mailbox, address, displayName string) error {
 	if !strings.EqualFold(m.Address, address) || m.DisplayName != displayName {
-		return invalid("发信邮箱在卡片生成之后改过了（卡片上是 %s），没有发信；请重新生成卡片", address)
+		return privateError{invalid("发信邮箱在卡片生成之后改过了（卡片上是 %s），没有发信；请重新生成卡片", address),
+			"发信邮箱在卡片生成之后改过了，没有发信；请重新生成卡片"}
 	}
 	return nil
 }

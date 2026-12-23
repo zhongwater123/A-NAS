@@ -96,6 +96,61 @@ func TestTheMemberSaysTheyClickedOrAnswered(t *testing.T) {
 	}
 }
 
+// A broker that never answers shows as overdue whichever way the request
+// went to it, and is in the member's to-do.
+func TestWhatTheMemberDidIsOverdueToo(t *testing.T) {
+	f := newInboxFixture(t)
+	reply := func(broker, body string) {
+		f.mail("ben", broker, "Re: privacy request", body, f.clock.Now(), header("In-Reply-To", "<"+caseOf(t, f.s, f.ben.ID, broker).MessageID+">"))
+		f.poll()
+	}
+	reply("zoominfo", "Please click the link below to verify your email address: https://zoominfo.example/v/1")
+	reply("whitepages", "To process your request, please provide additional information.")
+	letterDue := caseOf(t, f.s, f.ben.ID, "zoominfo").Due
+	// The brokers asked, and the member gets to it only after the letters'
+	// deadline: each broker's time starts again.
+	f.clock.Advance(letterDue.Sub(f.clock.Now()) + 24*time.Hour)
+	done := map[string]string{"peoplefinders": DoneForm, "zoominfo": DoneLink, "whitepages": DoneInfo}
+	for broker, what := range done {
+		v, err := f.s.MarkDone("ben", "self", Done{Broker: broker, What: what})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if v.Overdue || !v.Due.Equal(ResponseDue(f.s.packs.Pack("us-tx"), f.clock.Now())) {
+			t.Fatalf("%s, just done: %+v", broker, v)
+		}
+	}
+	overdue := func() (brokers []string) {
+		items, err := f.s.Todo("ben")
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, item := range items {
+			if item.Profile == f.ben.ID && strings.Contains(item.Member, "过了答复期限") {
+				brokers = append(brokers, item.Broker)
+			}
+		}
+		return brokers
+	}
+	if got := overdue(); len(got) != 0 {
+		t.Fatalf("overdue before their time: %v", got)
+	}
+	f.clock.Advance(caseOf(t, f.s, f.ben.ID, "zoominfo").Due.Sub(f.clock.Now()) + 24*time.Hour)
+	if got := overdue(); !slices.Equal(got, []string{"peoplefinders", "whitepages", "zoominfo"}) {
+		t.Fatalf("overdue in the to-do: %v", got)
+	}
+	for broker := range done {
+		if v := f.s.view(caseOf(t, f.s, f.ben.ID, broker), f.clock.Now()); !v.Overdue || !strings.HasPrefix(v.Label, "没回（") {
+			t.Errorf("%s past its deadline: %+v", broker, v)
+		}
+	}
+	// An answer ends the wait.
+	reply("whitepages", "Your personal information has been removed.")
+	if v := f.s.view(caseOf(t, f.s, f.ben.ID, "whitepages"), f.clock.Now()); v.Overdue {
+		t.Fatalf("answered: %+v", v)
+	}
+}
+
 func TestMarkDoneRefuses(t *testing.T) {
 	f := newInboxFixture(t)
 	ca := fill(t, f.s, "ava", map[string]any{"who": "child", "name": "Cal Sample", "state": "CA"}, nil)
