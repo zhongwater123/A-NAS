@@ -146,7 +146,8 @@ func (r *RootFileSystem) Scan(ctx context.Context, name string, skip ScanSkip) (
 }
 
 // scanDirectory lists the directory open at fd, which it closes. A child
-// directory the caller cannot read is listed without its contents.
+// directory the caller cannot read is listed, marked Unlisted, without its
+// contents.
 func scanDirectory(ctx context.Context, fd int, prefix string, skip ScanSkip, entries *[]ScanEntry) error {
 	directory := os.NewFile(uintptr(fd), prefix)
 	defer func() { _ = directory.Close() }()
@@ -200,6 +201,7 @@ func scanDirectory(ctx context.Context, fd int, prefix string, skip ScanSkip, en
 		}
 		childFD, err := unix.Openat(fd, child, unix.O_RDONLY|unix.O_DIRECTORY|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0)
 		if !skip.Strict && (errors.Is(err, unix.EACCES) || errors.Is(err, unix.ENOENT)) {
+			(*entries)[len(*entries)-1].Unlisted = errors.Is(err, unix.EACCES)
 			continue
 		}
 		if err != nil {

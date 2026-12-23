@@ -1,4 +1,4 @@
-import { QueryClient, QueryObserver } from "@tanstack/react-query";
+import { QueryClient, QueryObserver, type QueryState } from "@tanstack/react-query";
 import { useSyncExternalStore } from "react";
 import type { DetailedError, Upload } from "tus-js-client";
 
@@ -81,6 +81,8 @@ export interface LocalUpload {
   confirmedAt?: { url: string; offset: number };
   speed: number;
   transferId?: string;
+  // saving is the transfer the NAS has in full and has not saved yet.
+  saving?: string;
   error?: TransferFailure;
   hold?: Hold;
   savedName?: string;
@@ -161,6 +163,9 @@ export interface Dismissal {
 const noRates: TransferRates = { upload: 0, download: 0, batches: {} };
 
 export const parallelUploads = 3;
+// How many files may wait for the NAS to save them before the queue slows
+// down: nothing more is saved either, and each one is asked about again.
+const waitingUploads = 12;
 const chunkSize = 8 * 1024 * 1024;
 const retryDelays = [0, 1000, 3000, 6000, 10000];
 export const unfinishedPhases: readonly UploadPhase[] = [
@@ -177,6 +182,10 @@ export const settledPhases: readonly UploadPhase[] = ["completed", "failed", "ca
 export function sendingEmptyFile(upload: LocalUpload) {
   return upload.phase === "running" && !upload.target.destination && upload.size === 0 && !upload.transferId;
 }
+
+// awaitsSave says that only the NAS still works on an upload: asking it
+// whether the file is saved moves no bytes and takes no place in the queue.
+const awaitsSave = ({ saving, transferId }: LocalUpload) => saving !== undefined && saving === transferId;
 
 export function unknownOutcome(upload: LocalUpload) {
   return (
@@ -221,11 +230,14 @@ export function classifyUploadError(error: Error, upload?: LocalUpload): Classif
   const detailed = error as Partial<DetailedError>;
   const classified = (kind: FailureKind, status: number, code: string, message: string): ClassifiedFailure =>
     Object.assign(new APIError(status, code, message), { kind });
-  // The member did not allow the VNAS step that started it; a retry must not
-  // outlast the step and go without asking.
+  // Thrown before the request was sent. The member did not allow the VNAS step
+  // that started it: a retry must not outlast the step and go without asking.
+  // Or the local file cannot be read, which concerns this file alone.
   const cause = detailed.causingError;
   if (cause instanceof APIError && cause.code === "not_allowed_for_vnas")
     return classified("denied", cause.status, cause.code, cause.message);
+  if (cause instanceof APIError && cause.code === "file_unreadable")
+    return classified("file", 0, cause.code, cause.message);
   if (!detailed.originalRequest) return classified("file", 0, "file_unreadable", error.message);
   const response = detailed.originalResponse;
   const status = response?.getStatus() ?? 0;
@@ -254,7 +266,7 @@ export function classifyUploadError(error: Error, upload?: LocalUpload): Classif
   if (
     (status === 422 || status === 423) &&
     detailed.originalRequest.getMethod() === "POST" &&
-    code === "upload_receipt_pending"
+    (code === "upload_receipt_pending" || code === "upload_result_unknown")
   ) {
     return classified("invalid", status, "upload_creation_unconfirmed", message);
   }
@@ -323,6 +335,8 @@ export class TransferStore {
   private listeners = new Set<() => void>();
   private uploadedListeners = new Set<(target: UploadTarget) => void>();
   private running = new Map<string, Upload>();
+  // resting holds the uploads the NAS is asked about again in a moment.
+  private resting = new Set<string>();
   private loadingEngine = false;
   // Speeds count the bytes every transfer moved: this browser's uploads as
   // they are sent, and the NAS's other transfers by what each poll adds.
@@ -404,6 +418,7 @@ export class TransferStore {
     this.followUps = 0;
     this.redos.clear();
     this.running.clear();
+    this.resting.clear();
     this.moved = { upload: 0, download: 0, batches: new Map() };
     this.meters = { upload: new RateMeter(), download: new RateMeter(), batches: new Map(), items: new Map() };
     this.sent.clear();
@@ -611,10 +626,11 @@ export class TransferStore {
       return false;
     const phase = transfer.state;
     // Older servers can report cancellation while the final save is already
-    // under way. A later completed receipt with a saved entry supersedes it.
+    // under way. A later completed receipt supersedes it. It names no entry
+    // while the saved file waits for its folder to be listed.
     if (upload.phase !== "canceling" && !(upload.phase === "canceled" && phase === "completed")) return false;
     if (phase !== "completed" && phase !== "canceled" && phase !== "failed") return false;
-    if (phase === "completed" && !transfer.entryId) return false;
+    if (phase === "completed" && !transfer.entryId && !transfer.finishedAt) return false;
 
     // A completed upload may have lost its last tus response before Cancel.
     // Publish the real destination once, not a second attempt to send the file.
@@ -961,27 +977,33 @@ export class TransferStore {
     return this.watchers > 0 || serverActive ? 1500 : localActive ? 4000 : 30000;
   };
 
-  // Shorten only the next interval after a local change. The observer
-  // resumes its usual cadence as soon as the query advances.
+  // Shorten only the next interval after a local change. The observer resumes
+  // its usual cadence once a read sent after the change is answered: one
+  // already under way left before it, so its answer does not count.
   private poll(delay: number) {
     const list = this.list;
     if (!list) return;
-    const { dataUpdateCount, errorUpdateCount } = list.getCurrentQuery().state;
+    const { state } = list.getCurrentQuery();
+    const earlier = answers(state) + (state.fetchStatus === "idle" ? 0 : 1);
     list.setOptions({
       ...list.options,
-      refetchInterval: ({ state }) =>
-        state.dataUpdateCount === dataUpdateCount && state.errorUpdateCount === errorUpdateCount
-          ? delay
-          : this.listInterval(),
+      refetchInterval: ({ state }) => (answers(state) <= earlier ? delay : this.listInterval()),
     });
   }
 
   schedule() {
     if (this.changing || this.loadingEngine || this.snapshot.holds.length || !this.userID) return;
-    const active = this.snapshot.uploads.filter((upload) => upload.phase === "running").length;
-    const ready = this.snapshot.uploads
-      .filter((upload) => this.mayStart(upload))
-      .slice(0, Math.max(0, parallelUploads - active));
+    let sending = 0;
+    let waiting = 0;
+    for (const upload of this.snapshot.uploads) {
+      if (upload.phase !== "running" && upload.phase !== "queued") continue;
+      if (awaitsSave(upload)) waiting += 1;
+      else if (upload.phase === "running") sending += 1;
+    }
+    let free = parallelUploads - sending - Math.max(0, waiting - waitingUploads);
+    const ready = this.snapshot.uploads.filter(
+      (upload) => this.mayStart(upload) && (awaitsSave(upload) ? !this.resting.has(upload.key) : free-- > 0),
+    );
     if (!ready.length) return;
     if (!this.engine) {
       void this.loadEngine(this.following.signal);
@@ -1087,6 +1109,18 @@ export class TransferStore {
           await passWriteGate("POST", request.getURL());
           checkAdmission();
         }
+        // Sending a file that was changed, moved or unplugged since it was
+        // chosen fails just like a lost connection, which holds the queue.
+        // Reading a byte first tells them apart.
+        if (request.getMethod() === "PATCH") {
+          await task.file
+            .slice(0, 1)
+            .arrayBuffer()
+            .catch((error: unknown) => {
+              throw new APIError(0, "file_unreadable", String(error));
+            });
+          checkAdmission();
+        }
       },
       onUploadUrlAvailable: () => {
         if (!live()) return;
@@ -1097,7 +1131,9 @@ export class TransferStore {
           upload.options.uploadUrl = upload.url;
           upload.options.endpoint = null;
         }
-        if (id && id !== this.find(task.key)?.transferId) this.update(task.key, { transferId: id });
+        // An address the NAS answers for is one it takes bytes at, or saved.
+        const { transferId, saving } = this.find(task.key) ?? {};
+        if (id && (id !== transferId || saving)) this.update(task.key, { transferId: id, saving: undefined });
       },
       onProgress: (sent) => {
         if (live()) this.progress(task.key, sent);
@@ -1120,7 +1156,10 @@ export class TransferStore {
           });
         }
       },
-      onShouldRetry: (error) => live() && retryable(classifyUploadError(error, task)),
+      onShouldRetry: (error) => {
+        const failure = classifyUploadError(error, task);
+        return live() && retryable(failure) && !this.received(task.key, failure);
+      },
       onError: (error) => {
         if (live()) this.failed(task.key, error);
       },
@@ -1308,6 +1347,18 @@ export class TransferStore {
     this.poll(1000);
   }
 
+  // received tells an upload that waits to be saved from one that waits for
+  // its turn on the NAS: every byte was sent, and the NAS asks to come back.
+  // An app's own endpoint keeps its own order (mayStart).
+  private received(key: string, { kind, status }: ClassifiedFailure) {
+    const upload = this.find(key);
+    return (
+      kind === "busy" &&
+      status === 423 &&
+      Boolean(upload?.transferId && !upload.target.destination && upload.transferred >= upload.size)
+    );
+  }
+
   private failed(key: string, error: Error) {
     this.running.delete(key);
     const upload = this.find(key);
@@ -1357,10 +1408,17 @@ export class TransferStore {
       case "canceled":
         this.update(key, { phase: "canceled", speed: 0, finishedAt: Date.now() });
         break;
-      case "busy":
-        this.update(key, { phase: "queued", speed: 0 });
-        setTimeout(() => this.schedule(), 5000);
-        return;
+      case "busy": {
+        const received = this.received(key, failure);
+        this.update(key, { phase: "queued", speed: 0, saving: received ? upload.transferId : undefined });
+        if (received) this.resting.add(key);
+        setTimeout(() => {
+          this.resting.delete(key);
+          this.schedule();
+        }, 5000);
+        if (!received) return;
+        break;
+      }
       default:
         this.update(key, {
           phase: "failed",
@@ -1509,6 +1567,10 @@ function sameMetadata(left: Record<string, string> = {}, right: Record<string, s
   const keys = new Set([...Object.keys(left), ...Object.keys(right)]);
   return [...keys].every((key) => left[key] === right[key]);
 }
+
+// answers counts how often the list was answered, with an error too.
+const answers = (state: Pick<QueryState, "dataUpdateCount" | "errorUpdateCount">) =>
+  state.dataUpdateCount + state.errorUpdateCount;
 
 // listedId is an upload's transfer in the NAS's transfer list, to pause,
 // cancel, read or remove there: none for one sent to another destination,

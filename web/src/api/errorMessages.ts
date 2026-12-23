@@ -25,7 +25,7 @@ const messages: Record<string, string> = {
   malformed_response: "服务返回的内容不完整，请稍后重试",
   not_allowed_for_vnas: "没有允许 VNAS 这一步，什么都没有改",
   request_failed: "请求失败，请稍后重试",
-  file_unreadable: "无法读取本地文件，可能已被移动或删除",
+  file_unreadable: "无法读取本地文件，可能已被修改、移动或删除",
 };
 const domains = {
   phoneHotspot: {
@@ -79,7 +79,7 @@ const domains = {
     upload_lost: "NAS 上的上传进度已丢失",
     upload_cancellation_unknown: "找不到取消记录，文件可能已保存，请检查目标文件夹",
     upload_history_missing: "找不到上传记录，文件可能已经保存，请检查目标文件夹",
-    upload_result_unknown: "NAS 在保存时重启，重试前请检查目标文件夹",
+    upload_result_unknown: "NAS 没有确认保存结果，重试前请检查目标文件夹",
     upload_receipt_failed: "NAS 报告上传失败，重试前请检查目标文件夹",
     upload_creation_unconfirmed: "文件可能已经保存，请检查目标文件夹；确认没有文件后再手动上传",
     service_restarted: "NAS 服务重启，上传需要重新开始",
