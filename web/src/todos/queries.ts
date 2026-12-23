@@ -171,7 +171,11 @@ export async function checkTodoAction(account: string, current: () => boolean) {
 /** A preceding list read cannot replace the acknowledged row. */
 export async function settleTodoAction(account: string, item: Todo, current: () => boolean) {
   await todoClient.cancelQueries({ queryKey: keys.list(account), exact: true });
-  if (current()) changedTodo(account, item);
+  if (!current()) return;
+  // A successful status receipt can predate an edit already observed by the list.
+  // The edit version orders those edits, not status changes within one version.
+  const observed = todoClient.getQueryData<Todo[]>(keys.list(account))?.find((row) => row.id === item.id);
+  changedTodo(account, observed && observed.version > item.version ? observed : item);
 }
 
 /** Reads the list again, as when someone else changed a to-do first. */
