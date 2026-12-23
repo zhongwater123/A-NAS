@@ -291,19 +291,8 @@ func TestAnUploadThatMayBeSavedIsNeverSentAgain(t *testing.T) {
 // as replaced when the rename after it only succeeds later.
 func TestARetriedReplacementRemembersTheOriginal(t *testing.T) {
 	f, fsys := newSavingFixture(t)
-	if _, err := f.files.Upload(f.ctx, f.alice, f.shared.ID, "", "report.docx", strings.NewReader("original")); err != nil {
-		t.Fatal(err)
-	}
+	item := f.replace(t)
 	fsys.rename = func(context.Context, string, string, func() error) error { return files.ErrVolumeUnavailable }
-	item, err := f.service.BeginUpload(f.ctx, f.alice, UploadRequest{
-		SpaceID: f.shared.ID, Name: "report.docx", Size: 3, Conflict: files.ConflictReplace,
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := f.service.WriteUpload(f.ctx, f.alice, item.ID, 0, strings.NewReader("new")); err != nil {
-		t.Fatal(err)
-	}
 	if _, err := f.service.FinishUpload(f.ctx, f.alice, item.ID); !errors.Is(err, files.ErrVolumeUnavailable) {
 		t.Fatalf("FinishUpload() = %v", err)
 	}
@@ -315,6 +304,68 @@ func TestARetriedReplacementRemembersTheOriginal(t *testing.T) {
 		t.Fatalf("transfer = %#v, want completed and replaced", got)
 	}
 	f.wantContent(t, "report.docx", "new")
+}
+
+// replace sends "new" as report.docx in full, to take the place of the file
+// of that name.
+func (f *fixture) replace(t *testing.T) Transfer {
+	t.Helper()
+	if _, err := f.files.Upload(f.ctx, f.alice, f.shared.ID, "", "report.docx", strings.NewReader("original")); err != nil {
+		t.Fatal(err)
+	}
+	item, err := f.service.BeginUpload(f.ctx, f.alice, UploadRequest{
+		SpaceID: f.shared.ID, Name: "report.docx", Size: 3, Conflict: files.ConflictReplace,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.service.WriteUpload(f.ctx, f.alice, item.ID, 0, strings.NewReader("new")); err != nil {
+		t.Fatal(err)
+	}
+	return item
+}
+
+// A replacing upload that is given up after its original went to the recycle
+// bin leaves neither file in the folder, so its record says where that is.
+func TestAReplacementThatIsGivenUpSaysWhereTheOriginalIs(t *testing.T) {
+	for _, test := range []struct {
+		name  string
+		err   error
+		event func(f *fixture, t *testing.T, id string)
+		state State
+	}{
+		{"canceled", files.ErrVolumeUnavailable, func(f *fixture, t *testing.T, id string) {
+			if got, err := f.service.Cancel(f.ctx, f.alice, id); err != nil || !got.Replaced {
+				t.Fatalf("Cancel() = %#v, %v; want replaced", got, err)
+			}
+		}, StateCanceled},
+		{"expired", files.ErrVolumeUnavailable, func(f *fixture, _ *testing.T, _ string) {
+			f.advance(abandonedAfter + time.Minute)
+			f.service.endAbandoned(f.ctx)
+			f.service.flushUploadReceipts(f.ctx, uploadReceiptTimeout)
+		}, StateFailed},
+		{"restarted", files.ErrVolumeUnavailable, func(f *fixture, t *testing.T, _ string) {
+			f.service.flush(f.ctx)
+			f.restart(t)
+		}, StateFailed},
+		{"refused", files.ErrForbidden, func(*fixture, *testing.T, string) {}, StateFailed},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			f, fsys := newSavingFixture(t)
+			item := f.replace(t)
+			fsys.rename = func(context.Context, string, string, func() error) error { return test.err }
+			if _, err := f.service.FinishUpload(f.ctx, f.alice, item.ID); !errors.Is(err, test.err) {
+				t.Fatalf("FinishUpload() = %v, want %v", err, test.err)
+			}
+			test.event(f, t, item.ID)
+			if got := f.state(t, f.alice, item.ID); got.State != test.state || !got.Replaced {
+				t.Fatalf("transfer = %#v, want %s and replaced", got, test.state)
+			}
+			if items, err := f.files.ListTrash(f.ctx, f.alice); err != nil || len(items) != 1 || items[0].Name != "report.docx" {
+				t.Fatalf("ListTrash() = %v, %v; want the original", items, err)
+			}
+		})
+	}
 }
 
 // A reason that stays discards the bytes at once, and so does an empty file,

@@ -225,6 +225,26 @@ describe("传输中心", () => {
     expect(row("这里.mov")).not.toHaveTextContent("等待中");
   });
 
+  it("says where the original is when the upload replacing it was given up", async () => {
+    const ended = { direction: "upload" as const, replaced: true };
+    listed = [
+      transfer({ ...ended, id: "failed-here", name: "报告.docx", state: "failed", error: { code: "forbidden", message: "" } }),
+      transfer({ ...ended, id: "canceled", name: "清单.xlsx", state: "canceled" }),
+    ];
+    transferStore.attach("user:alice");
+    transferStore.enqueue([{ file: new File(["x"], "报告.docx") }], target);
+    await waitFor(() => expect(tus.uploads).toHaveLength(1));
+    act(() => {
+      tus.uploads[0].created("failed-here");
+      tus.uploads[0].fail("PATCH", 403, "forbidden");
+    });
+    open();
+    const row = () => screen.getByText("报告.docx").closest("article")!;
+    await waitFor(() => expect(row()).toHaveTextContent("原文件已移到回收站"));
+    await userEvent.setup().click(await screen.findByRole("button", { name: /传输记录/ }));
+    expect((await screen.findByText("清单.xlsx")).closest("div")!.parentElement).toHaveTextContent("原文件已移到回收站");
+  });
+
   it("takes a record the NAS no longer has as removed", async () => {
     const row = transfer({ id: "gone", name: "已不在.txt" });
     listed = [row];

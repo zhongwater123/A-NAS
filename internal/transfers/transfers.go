@@ -632,7 +632,8 @@ func (s *Service) endAbandoned(ctx context.Context) {
 	}
 }
 
-// abort discards a live upload's bytes; the caller holds live.op.
+// abort discards a live upload's bytes; the caller holds live.op. The file
+// it replaced stays in the recycle bin, and the transfer says so.
 func (s *Service) abort(ctx context.Context, live *liveTransfer) {
 	s.mu.Lock()
 	upload := live.upload
@@ -644,6 +645,9 @@ func (s *Service) abort(ctx context.Context, live *liveTransfer) {
 	if err := s.files.AbortUpload(ctx, live.owner, upload); err != nil {
 		s.logger.WarnContext(ctx, "upload temporary left for reconciliation", "transfer_id", live.transfer.ID, "error", err)
 	}
+	s.mu.Lock()
+	live.transfer.Replaced = upload.Replaced()
+	s.mu.Unlock()
 }
 
 // location describes a folder of a space for the owner.

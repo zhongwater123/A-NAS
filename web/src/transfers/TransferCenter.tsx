@@ -763,6 +763,8 @@ function ConflictBar({
   );
 }
 
+const replacedText = "原文件已移到回收站";
+
 function RowDetail({ item }: { item: TransferItem }) {
   if (item.serverCancel)
     return (
@@ -793,7 +795,12 @@ function RowDetail({ item }: { item: TransferItem }) {
   if (nasCancellationLabel(item))
     return <span className={`${styles.warning} ${notices.warning}`}>文件可能已保存，请检查目标文件夹</span>;
   if (item.failure && (item.status === "failed" || item.status === "canceled"))
-    return <span className={`${styles.danger} ${notices.danger}`}>{item.failure}</span>;
+    return (
+      <span className={`${styles.danger} ${notices.danger}`}>
+        {item.failure}
+        {item.replaced && ` · ${replacedText}`}
+      </span>
+    );
   if (item.status === "waiting" && item.hold)
     return <span className={`${styles.warning} ${notices.warning}`}>{holdText[item.hold].title}</span>;
   if (item.status === "conflict")
@@ -983,7 +990,7 @@ function HistoryRow({
 }) {
   const notes: string[] = [];
   if (item.savedName) notes.push(`已保存为“${item.savedName}”`);
-  if (item.replaced) notes.push("原文件已移到回收站");
+  if (item.replaced) notes.push(replacedText);
   if (item.skipped) notes.push(`${item.skipped} 项无法读取，未打包`);
   if (nasCancellationLabel(item)) notes.push("文件可能已保存，请检查目标文件夹");
   if (item.failure && item.status !== "completed") notes.push(item.failure);

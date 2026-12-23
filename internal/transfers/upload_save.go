@@ -169,6 +169,7 @@ func (s *Service) keepUpload(live *liveTransfer, err error) bool {
 	live.uploadEnding = uploadNotEnding
 	live.saveError = err
 	live.mayBeSaved = live.upload.MayBeSaved()
+	live.transfer.Replaced = live.upload.Replaced()
 	// Saving the progress again replaces the mark of a save under way.
 	live.dirty = true
 	return true
