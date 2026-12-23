@@ -361,3 +361,30 @@ func TestEveryTodoHasAKindOfTheContract(t *testing.T) {
 		t.Errorf("the kinds seen are %v, the contract's %v", got, want)
 	}
 }
+
+// A mark that read what waits before the account was removed does not write
+// the account's file back.
+func TestAMarkDoesNotOutliveTheAccount(t *testing.T) {
+	s, _ := newTestService(t, newFakeMail(t).transport())
+	saveSelf(t, s, "ava", "Ava Sample", "CA")
+	told := noticesOf(t, s, "ava")
+	if len(told) == 0 {
+		t.Fatal("nothing waits for Ava")
+	}
+	removed := make(chan error, 1)
+	s.afterNoticeSnapshot = func() {
+		go func() { removed <- s.RemoveAccount("ava") }()
+		select {
+		case err := <-removed:
+			removed <- err
+		case <-time.After(200 * time.Millisecond):
+		}
+	}
+	markSeen(t, s, "ava", told...)
+	if err := <-removed; err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(s.noticesPath("ava")); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("what Ava was told is still kept: %v", err)
+	}
+}

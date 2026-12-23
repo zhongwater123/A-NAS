@@ -28,6 +28,9 @@ func (s *Service) RemoveAccount(account string) error {
 	// neither writes back what is removed. Other members' do not matter.
 	defer s.reading.lock(account)()
 	defer s.sending.lock(accountLetters(account))()
+	// So does a mark of what the desktop told it.
+	s.noticesMu.Lock()
+	defer s.noticesMu.Unlock()
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	delete(s.sent, account)
