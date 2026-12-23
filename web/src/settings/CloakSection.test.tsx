@@ -597,6 +597,8 @@ describe("Settings → 隐形斗篷", () => {
     // A changed name is another consent: the tick goes until it is read again.
     await user.type(within(dialog).getByLabelText("姓名"), " Jr");
     expect(save).toBeDisabled();
+    // The old wording is not there to be ticked while the new one is on its way.
+    expect(within(dialog).queryByText(/用 Ben Sample 的档案/)).not.toBeInTheDocument();
     expect(await within(dialog).findByText(/Ben Sample Jr 的档案/)).toBeInTheDocument();
     expect(within(dialog).getByRole("checkbox")).not.toBeChecked();
     await user.click(within(dialog).getByRole("checkbox"));
