@@ -328,8 +328,10 @@ export function speedText(bytesPerSecond: number, remainingBytes: number): strin
   return [formatRate(bytesPerSecond), formatRemaining(remainingBytes, bytesPerSecond)].filter(Boolean).join(" · ");
 }
 
-export function formatClock(value: number): string {
-  return new Intl.DateTimeFormat("zh-CN", { hour: "2-digit", minute: "2-digit", hour12: false }).format(value);
+export function formatClock(value: number, timeZone?: string): string {
+  return new Intl.DateTimeFormat("zh-CN", { hour: "2-digit", minute: "2-digit", hour12: false, timeZone }).format(
+    value,
+  );
 }
 
 // dayLabel names the day a transfer finished for the history's headings.

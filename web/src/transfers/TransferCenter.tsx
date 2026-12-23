@@ -28,6 +28,7 @@ import {
   X,
 } from "lucide-react";
 import {
+  memo,
   type ReactNode,
   useEffect,
   useId,
@@ -946,6 +947,8 @@ function HistoryList({
   groups: TransferGroup[];
   onOpenLocation: (location: TransferLocation) => void;
 }) {
+  // The host zone can change while a history record stays the same.
+  const timeZone = new Intl.DateTimeFormat().resolvedOptions().timeZone;
   const days = new Map<string, TransferGroup[]>();
   for (const group of [...groups].sort(
     (left, right) => (right.finishedAt ?? right.createdAt) - (left.finishedAt ?? left.createdAt),
@@ -963,9 +966,9 @@ function HistoryList({
           <div className={styles.tcHistoryCard}>
             {entries.map((group) =>
               group.batch && group.items.length > 1 ? (
-                <HistoryBatch key={group.key} group={group} onOpenLocation={onOpenLocation} />
+                <HistoryBatch key={group.key} group={group} timeZone={timeZone} onOpenLocation={onOpenLocation} />
               ) : (
-                <HistoryRow key={group.key} item={group.items[0]} onOpenLocation={onOpenLocation} />
+                <HistoryRow key={group.key} {...group.items[0]} timeZone={timeZone} onOpenLocation={onOpenLocation} />
               ),
             )}
           </div>
@@ -992,13 +995,14 @@ function nasCancellationLabel(item: TransferItem): string | undefined {
   }
 }
 
-function HistoryRow({
-  item,
+// The display fields are derived again on each progress update, but a
+// finished row's flat props (including its raw records and actions) usually
+// stay the same. Keep all rows mounted and let React compare every field.
+const HistoryRow = memo(function HistoryRow({
+  timeZone,
   onOpenLocation,
-}: {
-  item: TransferItem;
-  onOpenLocation: (location: TransferLocation) => void;
-}) {
+  ...item
+}: TransferItem & { timeZone: string; onOpenLocation: (location: TransferLocation) => void }) {
   const notes: string[] = [];
   if (item.savedName) notes.push(`已保存为“${item.savedName}”`);
   if (item.replaced) notes.push(replacedText);
@@ -1032,19 +1036,21 @@ function HistoryRow({
         </div>
       </div>
       <span className={styles.tcHistorySize}>{formatBytes(item.total)}</span>
-      <time>{formatClock(item.finishedAt ?? item.createdAt)}</time>
+      <time>{formatClock(item.finishedAt ?? item.createdAt, timeZone)}</time>
       <div className={styles.tcActions}>
         <RowActions item={item} />
       </div>
     </div>
   );
-}
+});
 
 function HistoryBatch({
   group,
+  timeZone,
   onOpenLocation,
 }: {
   group: TransferGroup;
+  timeZone: string;
   onOpenLocation: (location: TransferLocation) => void;
 }) {
   const [open, setOpen] = useState(false);
@@ -1088,7 +1094,7 @@ function HistoryBatch({
       {open && (
         <div className={styles.tcHistoryChildren}>
           {group.items.map((item) => (
-            <HistoryRow key={item.id} item={item} onOpenLocation={onOpenLocation} />
+            <HistoryRow key={item.id} {...item} timeZone={timeZone} onOpenLocation={onOpenLocation} />
           ))}
         </div>
       )}
