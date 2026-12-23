@@ -390,6 +390,11 @@ var outcomeLabels = map[string]string{
 	"not_doing":      "你决定不办",
 }
 
+// awaitsBroker are the outcomes after which the next word is the broker's:
+// past its deadline such a case is overdue. Every other outcome is an answer
+// or waits for the member.
+var awaitsBroker = map[string]bool{"": true, "received": true, "form_submitted": true, "link_clicked": true, "info_sent": true}
+
 var dropLabels = map[string]string{
 	DropStarted:   "DROP 开始了，等你完成身份核实并提交",
 	DropSubmitted: "DROP 已提交，等经纪商处理",
@@ -426,8 +431,7 @@ func (s *Service) view(c *Case, now time.Time) CaseView {
 	default:
 		v.Label = c.State
 	}
-	waiting := c.Outcome == "" || c.Outcome == "received"
-	if !c.SentAt.IsZero() && waiting && !c.Due.IsZero() && now.After(c.Due) {
+	if !c.SentAt.IsZero() && awaitsBroker[c.Outcome] && !c.Due.IsZero() && now.After(c.Due) {
 		v.Overdue = true
 		v.Label = fmt.Sprintf("没回（%s 到期）", c.Due.Format(time.DateOnly))
 	}

@@ -2,6 +2,7 @@ package cloak
 
 import (
 	"strings"
+	"time"
 	"unicode/utf8"
 )
 
@@ -72,6 +73,9 @@ func (s *Service) MarkDone(account, profileRef string, d Done) (CaseView, error)
 			return CaseView{}, invalid("%s 没有在等你点确认链接", b.Name)
 		}
 		e.To = StateAwaitingProcessing
+		if e.Due, err = s.dueAgain(p, c); err != nil {
+			return CaseView{}, err
+		}
 	case DoneForm:
 		switch {
 		case b.Channel == ChannelEmail:
@@ -94,6 +98,9 @@ func (s *Service) MarkDone(account, profileRef string, d Done) (CaseView, error)
 			return CaseView{}, invalid("%s 没有要你补材料", b.Name)
 		}
 		e.To = StateSubmitted
+		if e.Due, err = s.dueAgain(p, c); err != nil {
+			return CaseView{}, err
+		}
 	case DoneSkip:
 		switch {
 		case c != nil && c.Outcome == doneOutcome[DoneSkip]:
@@ -113,6 +120,25 @@ func (s *Service) MarkDone(account, profileRef string, d Done) (CaseView, error)
 		return CaseView{}, err
 	}
 	return s.view(after, s.now()), nil
+}
+
+// dueAgain is the broker's time to answer anew once the member did what it
+// asked for: the letter's own deadline may have passed while it waited for
+// them.
+func (s *Service) dueAgain(p *Profile, c *Case) (time.Time, error) {
+	pack, now := s.packs.Pack(c.Pack), s.now().UTC()
+	if c.Appealed {
+		return AppealDue(pack, now), nil
+	}
+	if pack == nil {
+		// A form the member filed cites no pack: their state's clock counts.
+		_, sel, err := s.channel(p.State)
+		if err != nil {
+			return time.Time{}, err
+		}
+		pack = s.packs.Pack(sel.Pack.ID)
+	}
+	return ResponseDue(pack, now), nil
 }
 
 // skippable are the outcomes that leave something for the member to do.
