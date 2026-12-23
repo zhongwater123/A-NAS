@@ -7,7 +7,9 @@ import (
 	"time"
 
 	"github.com/zhongwater123/A-NAS/internal/accounts"
+	"github.com/zhongwater123/A-NAS/internal/filebroker"
 	"github.com/zhongwater123/A-NAS/internal/files"
+	"github.com/zhongwater123/A-NAS/internal/filesystem"
 )
 
 const (
@@ -19,6 +21,10 @@ const (
 	saveAnswerWithin = 30 * time.Second
 	// saveRetryAfter is how long a received upload waits to be saved again.
 	saveRetryAfter = 30 * time.Second
+	// maxUnexplainedSaves is how many attempts in a row may fail for a reason
+	// that is not known to pass, about five minutes of them. The upload then
+	// fails with that reason instead of waiting for a day.
+	maxUnexplainedSaves = 10
 	// commitWithin bounds one attempt to put a received upload in its folder,
 	// which no request ends: a File Broker that does not answer, as on a
 	// failing disk, would keep the upload from being canceled and the space
@@ -172,11 +178,16 @@ func (s *Service) saveUpload(ctx context.Context, live *liveTransfer) (Transfer,
 // keepUpload returns an upload that could not be saved to the ones that
 // wait: it can be saved again or canceled, and a restart loses it like any
 // other, unless the file may be in its folder already. It reports false when
-// nothing follows the upload any more.
+// nothing follows the upload any more, or when saving it failed too often.
 func (s *Service) keepUpload(live *liveTransfer, err error) bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.live[live.transfer.ID] != live {
+		return false
+	}
+	if mayPass(err) {
+		live.unexplained = 0
+	} else if live.unexplained++; live.unexplained >= maxUnexplainedSaves {
 		return false
 	}
 	live.uploadEnding = uploadNotEnding
@@ -217,6 +228,14 @@ func (s *Service) saveReceived(ctx context.Context) {
 // be saved. The caller holds Service.mu.
 func (l *liveTransfer) received() bool {
 	return l.upload != nil && l.upload.Offset() == l.upload.Size
+}
+
+// mayPass reports whether what kept an upload from being saved is known to end
+// by itself or by what its owner does: the volume, their session, or a File
+// Broker that went away.
+func mayPass(err error) bool {
+	return volumeFailure(err) != nil || errors.Is(err, filesystem.ErrUnauthenticated) ||
+		errors.Is(err, filebroker.ErrUnavailable) || errors.Is(err, context.DeadlineExceeded)
 }
 
 // volumeFailure is the failure of a save when the volume is what keeps the

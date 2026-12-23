@@ -786,6 +786,9 @@ function RowDetail({ item }: { item: TransferItem }) {
               ? speedText(item.speed, item.total - item.transferred)
               : "正在连接…"}
         </span>
+        {isSaving(item) && item.failure && (
+          <span className={`${styles.warning} ${notices.warning}`}>{item.failure}</span>
+        )}
         {item.restarted && (
           <span className={`${styles.warning} ${notices.warning}`}>NAS 丢失了进度，已从头重新上传</span>
         )}

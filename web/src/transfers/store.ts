@@ -81,6 +81,8 @@ export interface LocalUpload {
   confirmedAt?: { url: string; offset: number };
   speed: number;
   transferId?: string;
+  // saving is the transfer the NAS has in full and has not saved yet.
+  saving?: string;
   error?: TransferFailure;
   hold?: Hold;
   savedName?: string;
@@ -177,6 +179,10 @@ export const settledPhases: readonly UploadPhase[] = ["completed", "failed", "ca
 export function sendingEmptyFile(upload: LocalUpload) {
   return upload.phase === "running" && !upload.target.destination && upload.size === 0 && !upload.transferId;
 }
+
+// awaitsSave says that only the NAS still works on an upload: asking it
+// whether the file is saved moves no bytes and takes no place in the queue.
+const awaitsSave = ({ saving, transferId }: LocalUpload) => saving !== undefined && saving === transferId;
 
 export function unknownOutcome(upload: LocalUpload) {
   return (
@@ -326,6 +332,8 @@ export class TransferStore {
   private listeners = new Set<() => void>();
   private uploadedListeners = new Set<(target: UploadTarget) => void>();
   private running = new Map<string, Upload>();
+  // resting holds the uploads the NAS is asked about again in a moment.
+  private resting = new Set<string>();
   private loadingEngine = false;
   // Speeds count the bytes every transfer moved: this browser's uploads as
   // they are sent, and the NAS's other transfers by what each poll adds.
@@ -407,6 +415,7 @@ export class TransferStore {
     this.followUps = 0;
     this.redos.clear();
     this.running.clear();
+    this.resting.clear();
     this.moved = { upload: 0, download: 0, batches: new Map() };
     this.meters = { upload: new RateMeter(), download: new RateMeter(), batches: new Map(), items: new Map() };
     this.sent.clear();
@@ -982,10 +991,12 @@ export class TransferStore {
 
   schedule() {
     if (this.changing || this.loadingEngine || this.snapshot.holds.length || !this.userID) return;
-    const active = this.snapshot.uploads.filter((upload) => upload.phase === "running").length;
-    const ready = this.snapshot.uploads
-      .filter((upload) => this.mayStart(upload))
-      .slice(0, Math.max(0, parallelUploads - active));
+    let free =
+      parallelUploads -
+      this.snapshot.uploads.filter((upload) => upload.phase === "running" && !awaitsSave(upload)).length;
+    const ready = this.snapshot.uploads.filter(
+      (upload) => this.mayStart(upload) && (awaitsSave(upload) ? !this.resting.has(upload.key) : free-- > 0),
+    );
     if (!ready.length) return;
     if (!this.engine) {
       void this.loadEngine(this.following.signal);
@@ -1136,7 +1147,10 @@ export class TransferStore {
           });
         }
       },
-      onShouldRetry: (error) => live() && retryable(classifyUploadError(error, task)),
+      onShouldRetry: (error) => {
+        const failure = classifyUploadError(error, task);
+        return live() && retryable(failure) && !this.received(task.key, failure);
+      },
       onError: (error) => {
         if (live()) this.failed(task.key, error);
       },
@@ -1324,6 +1338,18 @@ export class TransferStore {
     this.poll(1000);
   }
 
+  // received tells an upload that waits to be saved from one that waits for
+  // its turn on the NAS: every byte was sent, and the NAS asks to come back.
+  // An app's own endpoint keeps its own order (mayStart).
+  private received(key: string, { kind, status }: ClassifiedFailure) {
+    const upload = this.find(key);
+    return (
+      kind === "busy" &&
+      status === 423 &&
+      Boolean(upload?.transferId && !upload.target.destination && upload.transferred >= upload.size)
+    );
+  }
+
   private failed(key: string, error: Error) {
     this.running.delete(key);
     const upload = this.find(key);
@@ -1373,10 +1399,17 @@ export class TransferStore {
       case "canceled":
         this.update(key, { phase: "canceled", speed: 0, finishedAt: Date.now() });
         break;
-      case "busy":
-        this.update(key, { phase: "queued", speed: 0 });
-        setTimeout(() => this.schedule(), 5000);
-        return;
+      case "busy": {
+        const received = this.received(key, failure);
+        this.update(key, { phase: "queued", speed: 0, saving: received ? upload.transferId : undefined });
+        if (received) this.resting.add(key);
+        setTimeout(() => {
+          this.resting.delete(key);
+          this.schedule();
+        }, 5000);
+        if (!received) return;
+        break;
+      }
       default:
         this.update(key, {
           phase: "failed",

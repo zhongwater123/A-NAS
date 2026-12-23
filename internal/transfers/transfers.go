@@ -120,7 +120,9 @@ type Transfer struct {
 	TransferredBytes int64     `json:"transferredBytes"`
 	BytesPerSecond   int64     `json:"bytesPerSecond"`
 	State            State     `json:"state"`
-	Error            *Failure  `json:"error,omitempty"`
+	// Error says why the transfer failed, or, while a received upload waits
+	// to be saved, that the volume is why.
+	Error *Failure `json:"error,omitempty"`
 	// Batch groups the uploads one action started; the client chooses it.
 	Batch string `json:"batch,omitempty"`
 	// RelativePath and LastModified describe an upload's file as its browser
@@ -200,10 +202,12 @@ type liveTransfer struct {
 	uploadEnding uploadEnding
 	uploadResult *uploadReceipt
 	// saving is the attempt to save the upload under way; triedAt and
-	// saveError are when the last one ended and why it failed.
-	saving    *uploadSave
-	triedAt   time.Time
-	saveError error
+	// saveError are when the last one ended and why it failed. unexplained
+	// counts the latest ones that failed for a reason that may not pass.
+	saving      *uploadSave
+	triedAt     time.Time
+	saveError   error
+	unexplained int
 	// mayBeSaved says that the last attempt could not tell whether the file
 	// is in its folder.
 	mayBeSaved bool
@@ -688,6 +692,9 @@ func (l *liveTransfer) snapshot(now time.Time) Transfer {
 	if t.Direction == Upload && t.State == StateRunning && waits && l.active == 0 && now.Sub(l.lastActivity) > interruptedAfter {
 		t.State = StateInterrupted
 		t.BytesPerSecond = 0
+	}
+	if l.received() {
+		t.Error = volumeFailure(l.saveError)
 	}
 	return t
 }

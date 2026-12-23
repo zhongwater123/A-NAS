@@ -118,6 +118,9 @@ export function transferItems(snapshot: TransferSnapshot): TransferItem[] {
   const items: TransferItem[] = snapshot.uploads.map((upload) => {
     const remote = upload.transferId ? server.get(upload.transferId) : undefined;
     for (const id of [upload.transferId, ...(upload.superseded ?? [])]) if (id) owned.add(id);
+    // The NAS says why a file it has in full is not saved yet.
+    const waits = (upload.phase === "queued" || upload.phase === "running") && upload.transferred >= upload.size;
+    const error = upload.error ?? (waits ? remote?.error : undefined);
     return {
       // The NAS knows the folders a folder upload created; before it answers,
       // the target stands in.
@@ -135,7 +138,7 @@ export function transferItems(snapshot: TransferSnapshot): TransferItem[] {
         upload.phase === "queued" && upload.size > 0 && upload.transferred >= upload.size
           ? "running"
           : phaseStatus[upload.phase],
-      failure: upload.refused?.text ?? (upload.error ? failureText(upload.error.code) : undefined),
+      failure: upload.refused?.text ?? (error ? failureText(error.code) : undefined),
       hold: upload.hold,
       savedName: upload.savedName ?? remote?.savedName,
       replaced: upload.replaced ?? remote?.replaced,

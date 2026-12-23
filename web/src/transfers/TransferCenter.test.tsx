@@ -223,12 +223,31 @@ describe("传输中心", () => {
     expect(transferStore.getSnapshot().uploads[0].phase).toBe("queued");
     expect(row("这里.mov")).toHaveTextContent("正在保存…");
     expect(row("这里.mov")).not.toHaveTextContent("等待中");
+    // What keeps the NAS from saving it stands beside that.
+    listed = [
+      transfer({
+        id: "here",
+        name: "这里.mov",
+        direction: "upload",
+        state: "running",
+        transferredBytes: 2,
+        totalBytes: 2,
+        error: { code: "insufficient_storage", message: "" },
+      }),
+    ];
+    await waitFor(() => expect(row("这里.mov")).toHaveTextContent("正在保存…数据卷剩余空间不足"), { timeout: 5000 });
   });
 
   it("says where the original is when the upload replacing it was given up", async () => {
     const ended = { direction: "upload" as const, replaced: true };
     listed = [
-      transfer({ ...ended, id: "failed-here", name: "报告.docx", state: "failed", error: { code: "forbidden", message: "" } }),
+      transfer({
+        ...ended,
+        id: "failed-here",
+        name: "报告.docx",
+        state: "failed",
+        error: { code: "forbidden", message: "" },
+      }),
       transfer({ ...ended, id: "canceled", name: "清单.xlsx", state: "canceled" }),
     ];
     transferStore.attach("user:alice");
@@ -242,7 +261,9 @@ describe("传输中心", () => {
     const row = () => screen.getByText("报告.docx").closest("article")!;
     await waitFor(() => expect(row()).toHaveTextContent("原文件已移到回收站"));
     await userEvent.setup().click(await screen.findByRole("button", { name: /传输记录/ }));
-    expect((await screen.findByText("清单.xlsx")).closest("div")!.parentElement).toHaveTextContent("原文件已移到回收站");
+    expect((await screen.findByText("清单.xlsx")).closest("div")!.parentElement).toHaveTextContent(
+      "原文件已移到回收站",
+    );
   });
 
   it("takes a record the NAS no longer has as removed", async () => {

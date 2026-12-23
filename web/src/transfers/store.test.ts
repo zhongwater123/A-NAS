@@ -1094,6 +1094,50 @@ describe("the upload queue", () => {
     expect(calls).toEqual([]);
   });
 
+  it("lets later files upload while the NAS saves the ones it has", async () => {
+    store.enqueue(
+      ["a", "b", "c", "d", "e", "f", "g"].map((name) => ({ file: file(`${name}.mov`) })),
+      target,
+    );
+    expect(tus.uploads).toHaveLength(3);
+    for (const [index, upload] of tus.uploads.slice(0, 3).entries()) {
+      upload.created(`upload-${index}`);
+      upload.options.onProgress(10);
+      // Asking again at once would keep the place in the queue.
+      expect(upload.fail("PATCH", 423, "upload_receipt_pending")).toBe(false);
+    }
+    const sent = () => tus.uploads.slice(3).map((upload) => upload.file.name);
+    expect(sent()).toEqual(["d.mov", "e.mov", "f.mov"]);
+    expect(phases()).toEqual(["queued", "queued", "queued", "running", "running", "running", "queued"]);
+
+    // The three are asked about beside the files being sent, again and again.
+    for (let round = 0; round < 3; round += 1) {
+      const before = tus.uploads.length;
+      await vi.advanceTimersByTimeAsync(5000);
+      const asked = tus.uploads.slice(before);
+      expect(asked.map((upload) => upload.url)).toEqual([0, 1, 2].map((index) => `/api/v1/uploads/upload-${index}`));
+      for (const upload of asked) expect(upload.fail("HEAD", 423)).toBe(false);
+    }
+    await vi.advanceTimersByTimeAsync(5000);
+    void tus.uploads.at(-3)!.complete();
+    expect(phases()).toEqual(["completed", "running", "running", "running", "running", "running", "queued"]);
+    void tus.uploads[3].complete();
+    expect(phases()).toEqual(["completed", "running", "running", "completed", "running", "running", "running"]);
+  });
+
+  it("keeps the place of a file the NAS has not received in full", async () => {
+    store.enqueue(
+      ["a", "b", "c", "d"].map((name) => ({ file: file(`${name}.mov`) })),
+      target,
+    );
+    tus.uploads[0].created("upload-a");
+    tus.uploads[0].options.onProgress(4);
+    expect(tus.uploads[0].fail("PATCH", 423, "ERR_UPLOAD_LOCKED")).toBe(true);
+    expect(tus.uploads).toHaveLength(3);
+    await vi.advanceTimersByTimeAsync(5000);
+    expect(tus.uploads.slice(3).map((upload) => upload.file.name)).toEqual(["a.mov"]);
+  });
+
   it("settles a cancellation whose file was saved but is not listed yet", async () => {
     listed = [transfer({ id: "upload-a", direction: "upload", state: "running", finishedAt: undefined })];
     store.enqueue([{ file: file("a.mov") }], target);

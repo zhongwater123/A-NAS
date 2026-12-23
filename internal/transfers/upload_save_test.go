@@ -3,6 +3,7 @@ package transfers
 import (
 	"context"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -10,7 +11,9 @@ import (
 	"time"
 
 	"github.com/zhongwater123/A-NAS/internal/accounts"
+	"github.com/zhongwater123/A-NAS/internal/filebroker"
 	"github.com/zhongwater123/A-NAS/internal/files"
+	"github.com/zhongwater123/A-NAS/internal/filesystem"
 	"github.com/zhongwater123/A-NAS/internal/tusupload"
 )
 
@@ -169,6 +172,14 @@ func TestAFailedSaveKeepsTheBytesAndIsRetried(t *testing.T) {
 			if got, err := f.service.UploadStatus(f.ctx, f.alice, item.ID); !errors.Is(err, ErrUploadReceiptPending) {
 				t.Fatalf("UploadStatus() = %#v, %v; want ErrUploadReceiptPending", got, err)
 			}
+			// The list says when the volume is what keeps it from being saved.
+			items, err := f.service.List(f.ctx, f.alice)
+			if err != nil || len(items) != 1 {
+				t.Fatalf("List() = %v, %v", items, err)
+			}
+			if want := volumeFailure(failure.err); (items[0].Error == nil) != (want == nil) || want != nil && *items[0].Error != *want {
+				t.Fatalf("the waiting upload's error = %v, want %v", items[0].Error, want)
+			}
 			fsys.rename = nil
 			f.signIn()
 			f.service.saveReceived(f.ctx)
@@ -178,7 +189,7 @@ func TestAFailedSaveKeepsTheBytesAndIsRetried(t *testing.T) {
 			}
 			f.advance(saveRetryAfter)
 			f.service.saveReceived(f.ctx)
-			if got := f.wantFinished(t, item.ID); got.State != StateCompleted || got.EntryID == "" {
+			if got := f.wantFinished(t, item.ID); got.State != StateCompleted || got.EntryID == "" || got.Error != nil {
 				t.Fatalf("transfer = %#v", got)
 			}
 			f.wantContent(t, "movie.mkv", "every byte")
@@ -328,6 +339,48 @@ func TestAnUploadThatMayBeSavedIsNeverSentAgain(t *testing.T) {
 			if got := f.state(t, f.alice, item.ID); got.State != StateFailed || got.Error == nil || got.Error.Code != test.code {
 				t.Fatalf("transfer = %#v, want failed with %s", got, test.code)
 			}
+		})
+	}
+}
+
+// A reason nobody knows to pass, such as a catalog that answers every attempt
+// with the same error, ends the upload after some minutes. One that is known
+// to pass is waited out for a day, however often it came.
+func TestASaveThatKeepsFailingIsGivenUp(t *testing.T) {
+	for _, test := range []struct {
+		name string
+		err  error
+		code string
+	}{
+		{"unexplained", errors.New("the catalog is damaged"), "upload_result_unknown"},
+		{"offline volume", files.ErrVolumeUnavailable, ""},
+		{"no File Broker", fmt.Errorf("%w: connection refused", filebroker.ErrUnavailable), ""},
+		{"no session", filesystem.ErrUnauthenticated, ""},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			f, fsys := newSavingFixture(t)
+			fsys.rename = func(context.Context, string, string, func() error) error { return test.err }
+			f.signIn()
+			item := f.receive(t, "movie.mkv", "every byte")
+			if _, err := f.service.FinishUpload(f.ctx, f.alice, item.ID); err == nil {
+				t.Fatal("FinishUpload() reported the file saved")
+			}
+			for range maxUnexplainedSaves + 2 {
+				f.advance(saveRetryAfter)
+				f.service.saveReceived(f.ctx)
+				f.service.saves.Wait()
+			}
+			got := f.state(t, f.alice, item.ID)
+			if test.code == "" {
+				if got.State != StateRunning {
+					t.Fatalf("transfer = %#v, want it to wait", got)
+				}
+				return
+			}
+			if got.State != StateFailed || got.Error == nil || got.Error.Code != test.code {
+				t.Fatalf("transfer = %#v, want failed with %s", got, test.code)
+			}
+			f.wantNoTemporaries(t)
 		})
 	}
 }

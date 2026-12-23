@@ -1398,7 +1398,7 @@ export interface paths {
         put?: never;
         /**
          * tus 1.0 creation (ADR 0019): open an upload of one file whose parts follow by PATCH
-         * @description Upload-Metadata carries base64 values: filename, spaceId, parentId (empty for the space root), relativePath (folders to create below it, separated by /), conflict (ask, rename or replace; default ask), lastModified (milliseconds; the saved file keeps it) and batch. With conflict=ask a taken name answers name_conflict before any byte is sent; a name taken while the bytes arrive keeps both. replace sends the existing file to the trash. The whole file must fit in the volume reserve. An empty file is saved at once. If its initial creation answers 422 upload_receipt_pending, the file may have been saved; do not retry creation automatically.
+         * @description Upload-Metadata carries base64 values: filename, spaceId, parentId (empty for the space root), relativePath (folders to create below it, separated by /), conflict (ask, rename or replace; default ask), lastModified (milliseconds; the saved file keeps it) and batch. With conflict=ask a taken name answers name_conflict before any byte is sent; a name taken while the bytes arrive keeps both. replace sends the existing file to the trash. The whole file must fit in the volume reserve. An empty file is saved at once. If its initial creation answers 422 upload_receipt_pending or upload_result_unknown, the file may have been saved; do not retry creation automatically.
          */
         post: operations["createUpload"];
         delete?: never;
@@ -1426,7 +1426,7 @@ export interface paths {
         head: operations["getUploadOffset"];
         /**
          * tus append: write a part at Upload-Offset. The last part saves the file in its folder.
-         * @description Saving goes on when the request ends first, and is tried again after a failure that can pass. The request then answers 423 upload_receipt_pending, or volume_unavailable or insufficient_storage when that is why, and the upload keeps every byte: ask for its offset until it is saved.
+         * @description Saving goes on when the request ends first, and is tried again after a failure that can pass. The request then answers 423 upload_receipt_pending, or volume_unavailable or insufficient_storage when that is why, and the upload keeps every byte: ask for its offset until it is saved. The transfer's error says meanwhile that the volume is why.
          */
         patch: operations["appendUpload"];
         trace?: never;
@@ -7222,6 +7222,7 @@ export interface components {
              * @enum {string}
              */
             state: "pending" | "running" | "paused" | "interrupted" | "completed" | "failed" | "canceled";
+            /** @description Why the transfer failed, or why the volume keeps a received upload that is still running from being saved. */
             error?: components["schemas"]["TransferFailure"];
             /** @description Groups the uploads one action started. */
             batch?: string;
@@ -7233,7 +7234,7 @@ export interface components {
             entryId?: string;
             /** @description The name an upload was saved under when the requested one was taken. */
             savedName?: string;
-            /** @description The upload sent the file it replaced to the trash. */
+            /** @description The upload sent the file it replaced to the trash, even when it was canceled or failed afterwards. */
             replaced?: boolean;
             /** @description Files and folders whose contents an archive could not read; they are listed in a text file inside it. */
             skipped?: number;
