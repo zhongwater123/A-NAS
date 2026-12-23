@@ -19,6 +19,17 @@ const (
 	saveAnswerWithin = 30 * time.Second
 	// saveRetryAfter is how long a received upload waits to be saved again.
 	saveRetryAfter = 30 * time.Second
+	// commitWithin bounds one attempt to put a received upload in its folder,
+	// which no request ends: a File Broker that does not answer, as on a
+	// failing disk, would keep the upload from being canceled and the space
+	// from being scanned. An attempt that runs out counts as one without an
+	// answer. Writing out a large file may take minutes; the next attempt
+	// finds it written.
+	commitWithin = 5 * time.Minute
+	// abortWithin bounds removing the temporary of an upload that is given up,
+	// for which the user's cancellation waits; reconciliation removes one that
+	// is left.
+	abortWithin = 10 * time.Second
 	// closeSavesWithin bounds how long Close waits for uploads being saved,
 	// within what the system unit leaves after serve's shutdownGrace.
 	closeSavesWithin = 3 * time.Second
@@ -110,7 +121,9 @@ func (s *Service) saveUpload(ctx context.Context, live *liveTransfer) (Transfer,
 	var committed files.CommittedUpload
 	commitErr := s.store.markFinalizing(ctx, owner.ID, id)
 	if commitErr == nil {
-		committed, commitErr = s.files.CommitUpload(ctx, owner, upload)
+		commitCtx, cancel := context.WithTimeout(ctx, s.commitWithin)
+		committed, commitErr = s.files.CommitUpload(commitCtx, owner, upload)
+		cancel()
 	}
 	if errors.Is(commitErr, files.ErrUploadUnlisted) {
 		s.logger.WarnContext(ctx, "uploaded file waits for its folder to be listed", "transfer_id", id, "error", commitErr)

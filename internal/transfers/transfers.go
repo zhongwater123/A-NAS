@@ -178,8 +178,8 @@ type Service struct {
 	// closed stops new saves; saves counts the ones under way.
 	closed bool
 	saves  sync.WaitGroup
-	// saveAnswerWithin and stalledAfter are shorter in tests.
-	saveAnswerWithin, stalledAfter time.Duration
+	// These are shorter in tests.
+	saveAnswerWithin, commitWithin, stalledAfter time.Duration
 }
 
 // liveTransfer is a transfer this process is moving bytes for. Service.mu
@@ -228,7 +228,7 @@ func Open(path string, fileService *files.Service, spaces Spaces, options Option
 	service := &Service{
 		store: db, files: fileService, spaces: spaces, sessions: options.Sessions, changed: options.FilesChanged,
 		now: options.Now, logger: options.Logger, live: make(map[string]*liveTransfer),
-		saveAnswerWithin: saveAnswerWithin, stalledAfter: stalledAfter,
+		saveAnswerWithin: saveAnswerWithin, commitWithin: commitWithin, stalledAfter: stalledAfter,
 	}
 	if service.now == nil {
 		service.now = time.Now
@@ -642,6 +642,8 @@ func (s *Service) abort(ctx context.Context, live *liveTransfer) {
 	if upload == nil {
 		return
 	}
+	ctx, cancel := context.WithTimeout(ctx, abortWithin)
+	defer cancel()
 	if err := s.files.AbortUpload(ctx, live.owner, upload); err != nil {
 		s.logger.WarnContext(ctx, "upload temporary left for reconciliation", "transfer_id", live.transfer.ID, "error", err)
 	}

@@ -190,6 +190,51 @@ func TestAFailedSaveKeepsTheBytesAndIsRetried(t *testing.T) {
 	}
 }
 
+// A File Broker that never answers, as on a failing disk, holds an attempt
+// only for so long. The upload can then be canceled, or is saved once the
+// broker answers again.
+func TestASaveWithoutAnAnswerEnds(t *testing.T) {
+	for _, next := range []string{"saved again", "canceled"} {
+		t.Run(next, func(t *testing.T) {
+			f, fsys := newSavingFixture(t)
+			f.service.commitWithin = 50 * time.Millisecond
+			fsys.rename = func(ctx context.Context, _, _ string, _ func() error) error {
+				select {
+				case <-ctx.Done():
+					return ctx.Err()
+				case <-time.After(10 * time.Second):
+					return errors.New("the save waits without end")
+				}
+			}
+			item := f.receive(t, "movie.mkv", "every byte")
+			if _, err := f.service.FinishUpload(f.ctx, f.alice, item.ID); !errors.Is(err, ErrUploadReceiptPending) {
+				t.Fatalf("FinishUpload() = %v, want ErrUploadReceiptPending", err)
+			}
+			f.service.mu.Lock()
+			saveError := f.service.live[item.ID].saveError
+			f.service.mu.Unlock()
+			if !errors.Is(saveError, context.DeadlineExceeded) {
+				t.Fatalf("the attempt ended with %v, want its time to run out", saveError)
+			}
+			fsys.rename = nil
+			if next == "canceled" {
+				if got, err := f.service.Cancel(f.ctx, f.alice, item.ID); err != nil || got.State != StateCanceled {
+					t.Fatalf("Cancel() = %#v, %v", got, err)
+				}
+				f.wantNoTemporaries(t)
+				return
+			}
+			f.signIn()
+			f.advance(saveRetryAfter)
+			f.service.saveReceived(f.ctx)
+			if got := f.wantFinished(t, item.ID); got.State != StateCompleted {
+				t.Fatalf("transfer = %#v", got)
+			}
+			f.wantContent(t, "movie.mkv", "every byte")
+		})
+	}
+}
+
 // A File Broker that went away may have renamed the file before its answer
 // was lost: the file is neither saved twice nor emptied as a leftover.
 func TestARenameWhoseAnswerWasLostIsFoundAgain(t *testing.T) {
