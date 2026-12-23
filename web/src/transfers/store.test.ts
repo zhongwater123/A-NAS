@@ -1,4 +1,5 @@
 import { focusManager } from "@tanstack/react-query";
+import { Upload } from "tus-js-client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 const tus = vi.hoisted(() => {
@@ -113,7 +114,7 @@ beforeEach(() => {
   const transfers = transfersHandlers(() => listed);
   calls = transfers.sent;
   server.use(...transfers.handlers);
-  store = new TransferStore();
+  store = new TransferStore(Upload);
   store.attach("user:alice");
 });
 
@@ -184,7 +185,7 @@ describe("the upload queue", () => {
 
     // The browser closed after the bytes but before the album's final status.
     store.reset();
-    store = new TransferStore();
+    store = new TransferStore(Upload);
     store.attach("user:alice");
     store.enqueue([{ file: file("a.mov") }], { ...target, destination });
     const [, reopened] = tus.uploads;

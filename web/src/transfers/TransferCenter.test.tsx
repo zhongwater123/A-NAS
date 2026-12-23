@@ -179,6 +179,7 @@ describe("传输中心", () => {
     );
     transferStore.attach("user:alice");
     transferStore.enqueue([{ file: new File(["x"], "失败.txt") }], target);
+    await waitFor(() => expect(tus.uploads).toHaveLength(1));
     act(() => {
       tus.uploads[0].created("failed-upload");
       tus.uploads[0].fail("PATCH", 423, "upload_failed", "failed");
@@ -403,6 +404,7 @@ describe("传输中心", () => {
     transferStore.attach("user:alice");
     transferStore.enqueue([{ file: new File(["x"], "已完成.txt") }], target);
     transferStore.enqueue([{ file: new File(["y"], "重新上传.txt") }], target);
+    await waitFor(() => expect(tus.uploads).toHaveLength(2));
     const retry = transferStore.getSnapshot().uploads.find((upload) => upload.name === "重新上传.txt")!;
     transferStore.cancel(retry.key);
     tus.uploads[0].created("finished-old");
@@ -694,6 +696,7 @@ describe("传输中心", () => {
   it("shows an upload batch with its progress and answers name conflicts from the card", async () => {
     transferStore.attach("user:alice");
     transferStore.enqueue([{ file: new File(["12345678"], "a.jpg") }, { file: new File(["1234"], "b.jpg") }], target);
+    await waitFor(() => expect(tus.uploads).toHaveLength(2));
     tus.uploads[0].created("upload-a");
     tus.uploads[0].options.onProgress(4, 8);
     tus.uploads[1].fail("POST", 409, "name_conflict");
@@ -716,6 +719,7 @@ describe("传输中心", () => {
   it("explains a full volume and continues when asked", async () => {
     transferStore.attach("user:alice");
     transferStore.enqueue([{ file: new File(["1234"], "big.iso") }], target);
+    await waitFor(() => expect(tus.uploads).toHaveLength(1));
     tus.uploads[0].fail("PATCH", 507, "insufficient_storage");
     open();
     const user = userEvent.setup();

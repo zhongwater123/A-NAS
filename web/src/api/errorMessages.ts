@@ -75,6 +75,7 @@ const domains = {
     validation_failed: "文件名无效，或 NAS 不接受这个请求",
     file_too_large: "文件大于数据卷可用空间",
     too_many_uploads: "未完成的上传过多",
+    upload_engine_unavailable: "上传组件加载失败，请重试。如果仍无法加载，请刷新页面后重新选择文件",
     upload_lost: "NAS 上的上传进度已丢失",
     upload_cancellation_unknown: "找不到取消记录，文件可能已保存，请检查目标文件夹",
     upload_history_missing: "找不到上传记录，文件可能已经保存，请检查目标文件夹",
