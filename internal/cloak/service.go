@@ -413,7 +413,7 @@ func (s *Service) view(c *Case, now time.Time) CaseView {
 	case c.Outcome != "" && outcomeLabels[c.Outcome] != "":
 		v.Label = outcomeLabels[c.Outcome]
 	case c.Unconfirmed:
-		v.Label = "可能已寄出：邮件服务器也许收下了，没来得及记进账本；不会再寄，去你邮箱的“已发送”里看一眼"
+		v.Label = "可能已寄出：信交给了邮件服务器，没能确认它收下；不会再寄，去你邮箱的“已发送”里看一眼"
 	case c.State == StateSubmitted && c.Appealed:
 		v.Label = "已上诉，等回信"
 	case c.State == StateSubmitted:
@@ -678,8 +678,8 @@ func (s *Service) Todo(account string) ([]TodoItem, error) {
 			case c.Outcome == "bounced":
 				say(v.BrokerName + " 的地址退信了：名单换了它的地址才能重寄；在那之前它从别的地址回信，照样会记下。")
 			case c.Unconfirmed && c.Outcome == "":
-				say("给 "+v.BrokerName+" 的信可能已寄出：邮件服务器也许收下了，没来得及记进账本，不会再寄。请用户去自己邮箱的“已发送”里看一眼。",
-					"给 "+v.BrokerName+" 的信可能已寄出：邮件服务器也许收下了，没来得及记进账本，不会再寄。去你邮箱的“已发送”里看一眼。")
+				say("给 "+v.BrokerName+" 的信可能已寄出：信交给了邮件服务器，没能确认它收下，不会再寄。请用户去自己邮箱的“已发送”里看一眼。",
+					"给 "+v.BrokerName+" 的信可能已寄出：信交给了邮件服务器，没能确认它收下，不会再寄。去你邮箱的“已发送”里看一眼。")
 			case v.Overdue:
 				say(v.BrokerName + " 过了答复期限还没有可信的回信。")
 			}

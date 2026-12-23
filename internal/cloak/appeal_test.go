@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -68,6 +69,32 @@ func TestAppealWording(t *testing.T) {
 // A broker that refuses can be appealed once, under the law the letter cited:
 // the appeal goes in the original letter's thread, waits on the appeal's own
 // clock, and a second refusal points the person at the attorney general.
+// An appeal whose answer never came is not sent again either.
+func TestAnAppealWithoutAnAnswerMayHaveGone(t *testing.T) {
+	fake := newFakeMail(t)
+	s, clock := newTestService(t, fake.transport())
+	ben := saveSelf(t, s, "ben", "Ben Sample", "TX")
+	var taken atomic.Int32
+	said := "250 2.0.0 queued"
+	m := fake.mailbox("ben@mail.test", "Ben Sample")
+	m.SMTPPort = fake.flakySMTP(t, &taken, func() string { return said })
+	if _, err := s.SetMailbox("ben", m); err != nil {
+		t.Fatal(err)
+	}
+	confirm(t, s, "ben", ToolSendLetters, map[string]any{"profile": "self", "brokers": []string{"truthfinder"}}, nil)
+	if _, _, err := s.record(ben.ID, Event{Kind: EventReply, By: "inbox", Broker: "truthfinder", To: StateHumanTask, Outcome: "rejected",
+		Reply: &Reply{ID: "r-0000000001", Kind: ReplyRejected}}); err != nil {
+		t.Fatal(err)
+	}
+	clock.Advance(24 * time.Hour)
+	said = ""
+	appeal := map[string]any{"profile": "self", "broker": "truthfinder"}
+	if _, result := confirm(t, s, "ben", ToolSendAppeal, appeal, nil); taken.Load() != 2 || !strings.Contains(result, "可能已寄出") {
+		t.Fatalf("taken %d: %s", taken.Load(), result)
+	}
+	refused(t, s, "ben", ToolSendAppeal, appeal, "")
+}
+
 func TestAppealAfterARefusal(t *testing.T) {
 	ctx := context.Background()
 	fake := newFakeMail(t)

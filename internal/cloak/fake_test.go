@@ -381,10 +381,18 @@ func (f *fakeMail) closedPort(t *testing.T) int {
 	return port
 }
 
-// quitDropper is an SMTP server over TLS that takes every message, counting
-// them in taken, and drops the connection at QUIT without answering, as a
-// flaky provider can. It returns the server's port.
+// quitDropper is a flakySMTP that takes every message and drops the
+// connection only at QUIT.
 func (f *fakeMail) quitDropper(t *testing.T, taken *atomic.Int32) int {
+	t.Helper()
+	return f.flakySMTP(t, taken, func() string { return "250 2.0.0 queued" })
+}
+
+// flakySMTP is an SMTP server over TLS that reads every message to its end,
+// counting them in taken, and then says what answer returns, or drops the
+// connection when that is empty. It never answers QUIT. It returns the
+// server's port.
+func (f *fakeMail) flakySMTP(t *testing.T, taken *atomic.Int32, answer func() string) int {
 	t.Helper()
 	listener, err := tls.Listen("tcp", "127.0.0.1:0", f.server)
 	if err != nil {
@@ -413,7 +421,11 @@ func (f *fakeMail) quitDropper(t *testing.T, taken *atomic.Int32) int {
 					}
 				}
 				taken.Add(1)
-				say("250 2.0.0 queued")
+				said := answer()
+				if said == "" {
+					return
+				}
+				say(said)
 			case command == "QUIT":
 				return
 			default:

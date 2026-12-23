@@ -373,7 +373,16 @@ func (t Transport) smtpLogin(ctx context.Context, m *Mailbox) (*smtp.Client, err
 	return client, nil
 }
 
-// Send delivers one message from the member's own account.
+// unansweredError is a message that went out whole and whose answer never
+// came: the server may have taken it or not.
+type unansweredError struct{ err error }
+
+func (e unansweredError) Error() string { return e.err.Error() }
+func (e unansweredError) Unwrap() error { return e.err }
+
+// Send delivers one message from the member's own account. An
+// unansweredError means it may have gone out; any other error that it did
+// not.
 func (t Transport) Send(ctx context.Context, m *Mailbox, to, cc string, message []byte) error {
 	client, err := t.smtpLogin(ctx, m)
 	if err != nil {
@@ -394,12 +403,17 @@ func (t Transport) Send(ctx context.Context, m *Mailbox, to, cc string, message 
 	if err != nil {
 		return err
 	}
+	// Without its end the server drops a message, so one that breaks off
+	// here was not sent. Closing data would write that end after half a
+	// letter; closing the connection does not.
 	if _, err := data.Write(message); err != nil {
-		_ = data.Close()
 		return err
 	}
 	if err := data.Close(); err != nil {
-		return err
+		if _, ok := errors.AsType[*smtp.SMTPError](err); ok {
+			return err
+		}
+		return unansweredError{err}
 	}
 	// The server has taken the letter: a connection that drops at QUIT does
 	// not undo that, and reporting it unsent would invite sending it twice.

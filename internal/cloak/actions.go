@@ -460,7 +460,7 @@ func (s *Service) sendLetters(ctx context.Context, a *action, p *Profile, letter
 	}
 	s.sendMu.Lock()
 	defer s.sendMu.Unlock()
-	var done, maybe, failed []string
+	var done, unanswered, maybe, failed []string
 	for i, letter := range letters {
 		if err := s.throttle(ctx, a.account); err != nil {
 			failed = append(failed, letter.BrokerName+"（"+reason(err)+"）")
@@ -490,6 +490,9 @@ func (s *Service) sendLetters(ctx context.Context, a *action, p *Profile, letter
 		case err == nil:
 			done = append(done, letter.BrokerName)
 			continue
+		case isUnanswered(err):
+			unanswered = append(unanswered, letter.BrokerName)
+			continue
 		case errors.As(err, &sendErr):
 			failed = append(failed, letter.BrokerName+"（"+sendErr.err.Error()+"）")
 			if !errors.Is(sendErr.err, ErrMailAuth) {
@@ -513,6 +516,10 @@ func (s *Service) sendLetters(ctx context.Context, a *action, p *Profile, letter
 	if len(done) > 0 {
 		result = fmt.Sprintf("已发出 %d 封：%s。", len(done), strings.Join(done, "、"))
 	}
+	if len(unanswered) > 0 {
+		result += fmt.Sprintf(" 可能已发出 %d 封：%s（信交给了邮件服务器，没等到它的答复；账本里记作“可能已寄出”，不会再寄）。",
+			len(unanswered), strings.Join(unanswered, "、"))
+	}
 	if len(maybe) > 0 {
 		result += fmt.Sprintf(" 可能已发出 %d 封：%s（邮件服务器收下了，但没能记进账本；账本里记作“可能已寄出”，不会再寄）。",
 			len(maybe), strings.Join(maybe, "、"))
@@ -521,7 +528,7 @@ func (s *Service) sendLetters(ctx context.Context, a *action, p *Profile, letter
 		result += fmt.Sprintf(" 没发出 %d 封：%s。", len(failed), strings.Join(failed, "；"))
 	}
 	result = strings.TrimSpace(result)
-	if len(done) == 0 && len(maybe) == 0 {
+	if len(done)+len(unanswered)+len(maybe) == 0 {
 		return "", errors.New(result)
 	}
 	return result + " 回信会自动收进账本。", nil
@@ -570,11 +577,20 @@ type unrecordedError struct{ err error }
 func (e unrecordedError) Error() string { return e.err.Error() }
 func (e unrecordedError) Unwrap() error { return e.err }
 
+// isUnanswered reports a letter that went to the mail server and got no
+// answer: the ledger keeps it as sending too.
+func isUnanswered(err error) bool {
+	_, ok := errors.AsType[unansweredError](err)
+	return ok
+}
+
 // deliver sends one letter from m with the due date due gives. It records
 // the letter, its Message-ID and the message as evidence before the mail
 // server sees it, so a letter that went out is never unrecorded, not even
 // when anas-api stops in the middle; then it records the server's answer.
-// Any other error means nothing was sent. The caller holds sendMu and has
+// Only a letter that surely did not go out is taken back: one whose answer
+// never came stays as sending (unansweredError). Any error but that one and
+// unrecordedError means nothing was sent. The caller holds sendMu and has
 // throttled.
 func (s *Service) deliver(ctx context.Context, a *action, p *Profile, m *Mailbox, letter Letter, due func(*Pack, time.Time) time.Time) error {
 	now := s.now().UTC()
@@ -592,7 +608,13 @@ func (s *Service) deliver(ctx context.Context, a *action, p *Profile, m *Mailbox
 	if err != nil {
 		return err
 	}
-	if err := s.transport.Send(ctx, m, letter.To, letter.CC, message); err != nil {
+	err = s.transport.Send(ctx, m, letter.To, letter.CC, message)
+	if isUnanswered(err) {
+		s.sent[a.account] = append(s.sent[a.account], now)
+		s.logger.Warn("cloak letter unanswered by the mail server", "profile", p.ID, "broker", letter.Broker, "error", err)
+		return err
+	}
+	if err != nil {
 		if _, _, recordErr := s.record(p.ID, Event{Kind: EventLetterRefused, By: a.account, Card: a.card.ID, Broker: letter.Broker,
 			Undoes: sending.Seq, Note: err.Error()}); recordErr != nil {
 			s.logger.Error("cloak letter refusal not recorded", "profile", p.ID, "broker", letter.Broker, "error", recordErr)
@@ -699,6 +721,9 @@ func (s *Service) sendAppeal(ctx context.Context, a *action, p *Profile, letter 
 		return "", invalid("%s 的同意已经撤回", p.Name)
 	}
 	if err := s.deliver(ctx, a, p, m, letter, AppealDue); err != nil {
+		if isUnanswered(err) {
+			return fmt.Sprintf("给 %s 的上诉信可能已寄出：信交给了邮件服务器，没等到它的答复；账本里记作“可能已寄出”，不会再寄。", letter.BrokerName), nil
+		}
 		if _, ok := errors.AsType[unrecordedError](err); ok {
 			return fmt.Sprintf("给 %s 的上诉信可能已寄出：邮件服务器收下了，但没能记进账本；账本里记作“可能已寄出”，不会再寄。", letter.BrokerName), nil
 		}

@@ -52,6 +52,24 @@ func confirm(t *testing.T, s *Service, account, tool string, args any, attachmen
 	return card, result
 }
 
+// settle is confirm for a call that may fail: the caller judges the result.
+func settle(t *testing.T, s *Service, account, tool string, args any) (Card, string) {
+	t.Helper()
+	raw := mustJSON(t, args)
+	card, err := s.Prepare(context.Background(), account, tool, raw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.Decide(account, card.ID, Approve); err != nil {
+		t.Fatal(err)
+	}
+	result := s.Apply(context.Background(), account, tool, raw, nil)
+	if card, err = s.CardOf(account, card.ID); err != nil {
+		t.Fatal(err)
+	}
+	return card, result
+}
+
 func refused(t *testing.T, s *Service, account, tool string, args any, want string) {
 	t.Helper()
 	_, err := s.Prepare(context.Background(), account, tool, mustJSON(t, args))
