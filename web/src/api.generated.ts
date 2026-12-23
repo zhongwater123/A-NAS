@@ -7280,7 +7280,7 @@ export interface components {
         CloakNotice: {
             key: string;
             /** @enum {string} */
-            kind: "mailbox" | "drop_start" | "drop_submit" | "drop_check" | "verify_link" | "needs_info" | "rejected" | "bounced" | "overdue" | "review" | "broker_task" | "unconfirmed" | "mailbox_unreadable";
+            kind: "mailbox" | "drop_start" | "drop_submit" | "drop_check" | "verify_link" | "needs_info" | "rejected" | "bounced" | "resend" | "overdue" | "review" | "broker_task" | "unconfirmed" | "mailbox_unreadable";
             /** @description Whose profile it concerns; absent for the mailbox. */
             name?: string;
             /** @description The member's own profile or mailbox, not a minor's they manage. */

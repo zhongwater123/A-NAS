@@ -621,6 +621,8 @@ const (
 	TodoNeedsInfo  = "needs_info"
 	TodoRejected   = "rejected"
 	TodoBounced    = "bounced"
+	// A broker whose letter bounced has a new address: the letter can go again.
+	TodoResend     = "resend"
 	TodoOverdue    = "overdue"
 	TodoReview     = "review"
 	TodoBrokerTask = "broker_task"
@@ -718,6 +720,7 @@ func (s *Service) Todo(account string) ([]TodoItem, error) {
 				item.Kind = TodoRejected
 				say(v.BrokerName + " 拒绝了：看它给的理由。这封信是自愿请求或所在州没有法定上诉，不能按州法上诉。")
 			case c.Outcome == "bounced" && s.resendable(p.ID, c, s.broker(key)) == nil:
+				item.Kind = TodoResend
 				say(v.BrokerName+" 的地址退过信，名单上已经换了新地址（"+s.broker(key).Email+"）：可以用 cloak_send_letters 重寄。",
 					v.BrokerName+" 的地址退过信，名单上已经换了新地址（"+s.broker(key).Email+"）：想重寄就在 VNAS 里说一声。")
 			case c.Outcome == "bounced":

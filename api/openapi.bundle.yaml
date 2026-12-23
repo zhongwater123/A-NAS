@@ -14130,6 +14130,7 @@ components:
             - needs_info
             - rejected
             - bounced
+            - resend
             - overdue
             - review
             - broker_task

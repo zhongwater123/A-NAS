@@ -128,7 +128,7 @@ schemas:
     required: [key, kind, mine]
     properties:
       key: { type: string }
-      kind: { type: string, enum: [mailbox, drop_start, drop_submit, drop_check, verify_link, needs_info, rejected, bounced, overdue, review, broker_task, unconfirmed, mailbox_unreadable] }
+      kind: { type: string, enum: [mailbox, drop_start, drop_submit, drop_check, verify_link, needs_info, rejected, bounced, resend, overdue, review, broker_task, unconfirmed, mailbox_unreadable] }
       name: { type: string, description: "Whose profile it concerns; absent for the mailbox." }
       mine: { type: boolean, description: "The member's own profile or mailbox, not a minor's they manage." }
       brokerName: { type: string }

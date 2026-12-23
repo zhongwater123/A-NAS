@@ -52,6 +52,13 @@ describe("summarize", () => {
     expect(summarize([task])).toEqual(["Epsilon Data Management, LLC 不收邮件，要你去它的网页提交删除请求"]);
   });
 
+  it("says a letter that bounced can go again, and something of a kind it does not know", () => {
+    const moved: CloakNotice = { key: "resend-1", kind: "resend", mine: true, brokerName: "ZoomInfo" };
+    // A device newer than the page.
+    const unknown = { ...moved, key: "later-1", kind: "later", brokerName: "Spokeo" } as unknown as CloakNotice;
+    expect(summarize([moved, unknown])).toEqual(["ZoomInfo 换了收信地址，可以重寄了", "Spokeo 有一件事等你"]);
+  });
+
   it("says a letter may have gone and a mailbox that cannot be read", () => {
     expect(
       summarize([

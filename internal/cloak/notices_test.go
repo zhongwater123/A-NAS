@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"regexp"
 	"slices"
 	"strings"
 	"sync"
@@ -263,5 +264,100 @@ func TestAnOlderMarkKeepsANewerOne(t *testing.T) {
 	<-newer
 	if left := noticesOf(t, s, "ava"); len(left) != 0 {
 		t.Fatalf("after both marks: %+v", left)
+	}
+}
+
+// Every step that waits has a kind the contract names: the desktop words its
+// notice from the kind alone, and a kind left out would be an empty line.
+func TestEveryTodoHasAKindOfTheContract(t *testing.T) {
+	contract, err := os.ReadFile("../../api/components/cloak.yaml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	list := regexp.MustCompile(`kind: \{ type: string, enum: \[(mailbox, [^\]]*)\] \}`).FindSubmatch(contract)
+	if list == nil {
+		t.Fatal("the contract lists no kinds of notice")
+	}
+	want := strings.Split(string(list[1]), ", ")
+	slices.Sort(want)
+
+	fake := newFakeMail(t)
+	s, clock := newTestService(t, fake.transport())
+	saveSelf(t, s, "ava", "Ava Sample", "CA") // No mailbox, no DROP.
+	dan, eve := saveSelf(t, s, "dan", "Dan Sample", "CA"), saveSelf(t, s, "eve", "Eve Sample", "CA")
+	ben := saveSelf(t, s, "ben", "Ben Sample", "TX") // No DROP, so brokers' forms.
+	for _, who := range []string{"dan", "eve", "ben"} {
+		if _, err := s.SetMailbox(who, fake.mailbox(who+"@mail.test", "")); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	put := func(profile *Profile, e Event) {
+		t.Helper()
+		e.By = "test"
+		if _, _, err := s.record(profile.ID, e); err != nil {
+			t.Fatal(err)
+		}
+	}
+	due := clock.Now().Add(24 * time.Hour)
+	put(dan, Event{Kind: EventDrop, Broker: dropCase, Note: DropStarted, Due: due})
+	put(eve, Event{Kind: EventDrop, Broker: dropCase, Note: DropSubmitted, Due: due})
+	var mail []string
+	for _, b := range s.brokers {
+		if b.Channel == ChannelEmail {
+			mail = append(mail, b.ID)
+		}
+	}
+	// One broker for each way a letter may end; Dan has what Ben has no broker left for.
+	for i, end := range []Event{
+		{}, // No answer by the deadline.
+		{Kind: EventReply, Outcome: "verify_link"},
+		{Kind: EventReply, Outcome: "needs_info"},
+		{Kind: EventReply, Outcome: "rejected", To: StateBlocked},
+		{Kind: EventReply, Outcome: "bounced", To: StateBlocked},
+		{Kind: EventReply, Outcome: "bounced", To: StateBlocked, Note: "moved"},
+		{Kind: EventReply, Reply: &Reply{ID: "r-1", NeedsReview: true}},
+		{Kind: EventLetterSending},
+	} {
+		who, b := ben, s.broker(mail[i%len(mail)])
+		if i >= len(mail) {
+			who = dan
+		}
+		sent := Event{Kind: EventLetterSent, Broker: b.ID, To: StateSubmitted, Due: due,
+			Letter: &Letter{MessageID: fmt.Sprintf("l%d@cloak.invalid", i), From: "ben@mail.test", To: b.Email, CC: b.CC}}
+		switch {
+		case end.Kind == EventLetterSending:
+			sent.Kind = end.Kind
+		case end.Note == "moved":
+			sent.Letter.To = "old@broker.test"
+		}
+		put(who, sent)
+		if end.Kind == EventReply {
+			end.Broker = b.ID
+			put(who, end)
+		}
+	}
+	clock.Advance(48 * time.Hour)
+	fake.down(true)
+	for range readFailures {
+		_ = s.PollMail(context.Background())
+	}
+
+	var got []string
+	for _, account := range []string{"ava", "dan", "eve", "ben"} {
+		items, err := s.Todo(account)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, item := range items {
+			if !slices.Contains(want, item.Kind) {
+				t.Errorf("%q is of kind %q, which the contract does not name", item.What, item.Kind)
+			}
+			got = append(got, item.Kind)
+		}
+	}
+	slices.Sort(got)
+	if got = slices.Compact(got); !slices.Equal(got, want) {
+		t.Errorf("the kinds seen are %v, the contract's %v", got, want)
 	}
 }

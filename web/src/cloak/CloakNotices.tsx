@@ -132,6 +132,8 @@ function sentence(kind: CloakNotice["kind"], broker: string): string {
       return `${broker} 拒绝了删除`;
     case "bounced":
       return `${broker} 的收信地址退信了`;
+    case "resend":
+      return `${broker} 换了收信地址，可以重寄了`;
     case "overdue":
       return `${broker} 过了答复期限还没回`;
     case "review":
@@ -142,5 +144,9 @@ function sentence(kind: CloakNotice["kind"], broker: string): string {
       return `给 ${broker} 的信可能已寄出，去你邮箱的“已发送”里看一眼`;
     case "mailbox_unreadable":
       return "读不了你的发信邮箱，经纪商的回信收不进来";
+    default:
+      // A device newer than this page may tell of a kind the page does not know.
+      kind satisfies never;
+      return `${broker} 有一件事等你`;
   }
 }

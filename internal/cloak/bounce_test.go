@@ -69,6 +69,10 @@ func TestABouncedLetterGoesAgainWhenTheAddressChanges(t *testing.T) {
 	if items, _ := f.s.Todo("ben"); !strings.Contains(todoText(items), "名单上已经换了新地址（privacy-requests@zoominfo.com）") {
 		t.Fatalf("todo: %s", todoText(items))
 	}
+	// It is a step of its own: told again, though the bounce was told.
+	if kinds := kindsOf(noticesOf(t, f.s, "ben")); !strings.Contains(kinds, TodoResend) || strings.Contains(kinds, TodoBounced) {
+		t.Fatalf("the desktop tells %s", kinds)
+	}
 	// Two cards for it, both approved: only the first goes.
 	ctx, raw := context.Background(), mustJSON(t, send)
 	for range 2 {
