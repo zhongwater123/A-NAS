@@ -4,11 +4,11 @@ import { HttpResponse } from "msw";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { http, server } from "../../../test/server";
-import { localImport } from "../../app/localImport";
-import * as tracking from "../../app/track";
-import { venusUpload } from "../../app/venusUpload";
 import { CUSTOM_STYLE, VenusFake } from "../../mocks/fake";
 import { videocutHandlers } from "../../mocks/handlers";
+import { localImport } from "../../model/localImport";
+import * as tracking from "../../model/track";
+import { venusUpload } from "../../model/venusUpload";
 import { VideoCutPanel } from "../../VideoCutPanel";
 import { sampleStart } from "./Settings";
 

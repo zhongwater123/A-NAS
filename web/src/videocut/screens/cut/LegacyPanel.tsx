@@ -1,8 +1,7 @@
 // Existing component suites exercise the v3 controls independently of
 // the current routes. Keep this fixture out of the product entry point.
 
-import { useNav } from "../../app/nav";
-import { useWorks } from "../../app/works";
+import { useNav, useWorks } from "../../app/shell";
 import { VenusShell } from "../../VideoCutPanel";
 import { CutPage } from "./LegacyCutPage";
 

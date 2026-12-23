@@ -1,15 +1,17 @@
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { HttpResponse, http as transport } from "msw";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 
+import { WindowFullscreenContext } from "../../../desktop/windowFullscreen";
 import { entry, filesHandlers, sharedSpace } from "../../../test/handlers/files";
 import { http, server } from "../../../test/server";
-import { inspectBatch } from "../../app/importBatch";
-import { localImport } from "../../app/localImport";
-import { venusUpload } from "../../app/venusUpload";
+import { inspectBatch } from "../../app/shell";
 import { VenusFake } from "../../mocks/fake";
 import { videocutHandlers } from "../../mocks/handlers";
+import { localImport } from "../../model/localImport";
+import { markDeparture } from "../../model/uploadDraft";
+import { venusUpload } from "../../model/venusUpload";
 import { VideoCutPanel } from "../../VideoCutPanel";
 import { editedAt, stateLine } from "./WorkCards";
 
@@ -380,7 +382,7 @@ describe("v1.12 start", () => {
   });
   it("creates one editable nine-clip example and reopens the same draft", async () => {
     const videos = vi
-      .spyOn(await import("../../app/example"), "sampleFiles")
+      .spyOn(await import("../../model/example"), "sampleFiles")
       .mockResolvedValue(Array.from({ length: 9 }, (_, i) => video("sample-" + i + ".mp4")));
     try {
       render(<VideoCutPanel poll={40} />);
@@ -427,5 +429,158 @@ describe("v1.12 start", () => {
     expect(editedAt(new Date(2025, 11, 31, 23, 55).toISOString(), now)).toBe("昨天");
     expect(editedAt(new Date(2026, 0, 1, 0, 7).toISOString(), now)).toBe("3 分钟前");
     expect(editedAt(new Date(2025, 11, 29).toISOString(), now)).toBe("2025年12月29日");
+  });
+});
+
+// The rest of the page: the list, the covers, and what it did before v1.12 and still does.
+describe("the start page", () => {
+  const ready = (name: string) => ({
+    name,
+    size: 10,
+    modifiedAt: new Date(modified).toISOString(),
+    read: true,
+    duration: 8,
+  });
+
+  it("ends the window's full screen from the top bar, there only while it is full (交叉评审 #1076)", async () => {
+    const toggle = vi.fn();
+    const panel = (full: boolean) => (
+      <WindowFullscreenContext.Provider value={{ full, toggle }}>
+        <VideoCutPanel poll={40} />
+      </WindowFullscreenContext.Provider>
+    );
+    const { rerender } = render(panel(false));
+    await button("体验示例");
+    expect(screen.queryByRole("button", { name: "退出全屏" })).toBeNull();
+    rerender(panel(true));
+    await userEvent.click(within(screen.getByRole("banner")).getByRole("button", { name: "退出全屏" }));
+    expect(toggle).toHaveBeenCalledOnce();
+  });
+
+  describe("选择文件夹", () => {
+    // A browser that picks folders; jsdom has no webkitdirectory, as iOS Safari.
+    function picksFolders() {
+      Object.defineProperty(HTMLInputElement.prototype, "webkitdirectory", { configurable: true, value: false });
+      onTestFinished(() => {
+        delete (HTMLInputElement.prototype as { webkitdirectory?: boolean }).webkitdirectory;
+      });
+    }
+
+    it("opens the folders' picker, and 选择视频 the videos' (M2-1)", async () => {
+      picksFolders();
+      // Each picker opened: whether it was the folder's.
+      const opened: boolean[] = [];
+      const clicked = vi.spyOn(HTMLInputElement.prototype, "click").mockImplementation(function (
+        this: HTMLInputElement,
+      ) {
+        opened.push(this.hasAttribute("webkitdirectory"));
+      });
+      onTestFinished(() => {
+        clicked.mockRestore();
+        // The videos' picker waits in the page until a file is chosen (chooseFiles).
+        for (const input of document.querySelectorAll("body > input[type=file]")) input.remove();
+      });
+      await open();
+      await click("选择文件夹");
+      await click("选择视频");
+      expect(opened).toEqual([true, false]);
+    });
+
+    it("is not offered where the browser cannot pick a folder (iOS Safari, 交叉评审)", async () => {
+      await open();
+      await button("选择视频");
+      expect(screen.queryByRole("button", { name: "选择文件夹" })).toBeNull();
+      expect(screen.queryByLabelText("选择文件夹")).toBeNull();
+    });
+
+    it("is not offered on Android, whose Chrome has webkitdirectory and picks files only (交叉评审)", async () => {
+      picksFolders();
+      Object.defineProperty(navigator, "userAgent", {
+        configurable: true,
+        value: "Mozilla/5.0 (Linux; Android 15) Chrome/140",
+      });
+      onTestFinished(() => {
+        delete (navigator as { userAgent?: string }).userAgent;
+      });
+      await open();
+      await button("选择视频");
+      expect(screen.queryByRole("button", { name: "选择文件夹" })).toBeNull();
+    });
+  });
+
+  it("asks to delete some first when the member keeps 999 projects already, and says it once (作品已满)", async () => {
+    server.use(
+      http.post("/api/v1/videocut/projects", ({ response }) =>
+        response(422).json({ error: { code: "too_many_projects", message: "x" } }),
+      ),
+    );
+    await open();
+    drop([video("a.mov")]);
+    expect(await screen.findAllByText("作品已满999个，请先删除一些不要的作品")).toHaveLength(1);
+    expect(screen.queryByText("没能建好作品，请重试")).toBeNull();
+    expect(screen.getByRole("region", { name: "我的作品" })).toBeInTheDocument();
+  });
+
+  it("says once that the example was not made when its videos do not load, and offers it again", async () => {
+    server.use(transport.get("*/assets/venus/:clip", () => HttpResponse.error()));
+    render(<VideoCutPanel poll={40} />);
+    await click("体验示例");
+    expect(await screen.findAllByText("没能建好作品，请重试")).toHaveLength(1);
+    await waitFor(() => expect(screen.getByRole("button", { name: "体验示例" })).toBeEnabled());
+    expect(fake.list().items.filter((work) => !work.sample)).toHaveLength(0);
+  });
+
+  it("lists the member's works last edited first, without the sample or a draft its closed tab left", async () => {
+    const older = fake.create("k1", [ready("a.mp4")]).project;
+    const newer = fake.create("k2", [ready("b.mp4")]).project;
+    const items = fake.list().items;
+    const edited = (id: string, updatedAt: string) => ({ ...items.find((work) => work.id === id)!, updatedAt });
+    const departed = { ...edited(older.id, "2026-11-22T08:00:00Z"), id: "departed", state: "uploading" as const };
+    markDeparture(departed);
+    // The tab that uploaded it is closed: its session goes with it.
+    sessionStorage.clear();
+    onTestFinished(() => localStorage.clear());
+    server.use(
+      http.get("/api/v1/videocut/projects", ({ response }) =>
+        response(200).json({
+          items: [
+            edited(older.id, "2026-11-20T08:00:00Z"),
+            departed,
+            ...items.filter((work) => work.sample),
+            edited(newer.id, "2026-11-21T08:00:00Z"),
+          ],
+        }),
+      ),
+    );
+    render(<VideoCutPanel poll={40} />);
+    await button(newer.name);
+    const cards = within(screen.getByRole("region", { name: "我的作品" })).getAllByRole("article");
+    expect(cards.map((card) => within(card).getAllByRole("button")[0].getAttribute("aria-label"))).toEqual([
+      newer.name,
+      older.name,
+    ]);
+  });
+
+  it("uses the draft's frame from this tab when the server keeps no thumbnail", async () => {
+    server.use(
+      http.put("/api/v1/videocut/projects/{projectId}/files/{fileId}/thumbnail", ({ response }) =>
+        response(413).json({ error: { code: "storage_full", message: "reserve" } }),
+      ),
+    );
+    const { project } = fake.create("k", [ready("a.mov"), ready("b.mov")]);
+    const urls = vi.spyOn(URL, "createObjectURL");
+    onTestFinished(() => urls.mockRestore());
+    localImport.rechoose(project, [video("a.mov"), video("b.mov")]);
+    render(<VideoCutPanel poll={40} />);
+    const card = await button(project.name);
+    // The first import supplies the cover (lib/cover.ts).
+    await waitFor(() => {
+      const url = card.querySelector("img")?.getAttribute("src");
+      const frame = localImport.getSnapshot().entries.find((entry) => entry.file.name === "a.mov")?.frame;
+      expect(url).toMatch(/^blob:/);
+      expect(urls.mock.calls.some(([blob], i) => blob === frame && urls.mock.results[i]?.value === url)).toBe(true);
+    });
+    await act(async () => localImport.clear());
+    expect(card.querySelector("img")).toBeNull();
   });
 });

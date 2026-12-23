@@ -20,7 +20,7 @@
 #
 # Usage: make packages && scripts/build-system-test-image.sh &&
 #        scripts/system-test.sh [IMAGE]
-# Needs Docker and Go. Prints PASS/FAIL lines and exits non-zero on any
+# Needs Docker, Go, and flock. Prints PASS/FAIL lines and exits non-zero on any
 # failure.
 #
 # The AI assistant (ai/assistant-spike/system-test.sh) runs on the content
@@ -47,26 +47,47 @@ if [[ "${1:-}" != --inside ]]; then
   # would run in an environment nobody built for it (scripts/check-system-test-env.sh).
   bash "$repo/scripts/check-system-test-env.sh" --image "$image" || exit 2
   shopt -s nullglob
-  products=("$repo"/build/packages/a-nas_*.deb)
-  ((${#products[@]} == 1)) || { echo "build/packages needs exactly one a-nas package: run make packages" >&2; exit 2; }
   # The photo scoring module is not in the packages; its own script installs it (ADR 0037).
   [[ -x "$repo/build/anas-scoring" ]] || { echo "missing build/anas-scoring: run make build-binaries" >&2; exit 2; }
+  # The temporary repository and the package receipt belong to one run.
+  # Keep this lock file: unlinking it could let two callers lock different inodes.
+  command -v flock >/dev/null || { echo "flock is needed to serialize system tests in this checkout" >&2; exit 2; }
+  exec {system_test_lock}>>"$repo/build/.system-test.lock"
+  flock -n "$system_test_lock" || { echo "cannot lock the checkout: another system test may already be running" >&2; exit 2; }
   real=()
   if [[ -n "${ANAS_SYSTEM_TEST_CONTENT:-}" ]]; then
     content=build/content-packages
-    bash "$repo/scripts/build-content-packages.sh" "$repo/$content" "$ANAS_SYSTEM_TEST_CONTENT" >/dev/null
+    built=$(bash "$repo/scripts/build-content-packages.sh" "$repo/$content" "$ANAS_SYSTEM_TEST_CONTENT")
     real=(-e ANAS_SYSTEM_TEST_AI=real -e ANAS_SYSTEM_TEST_SEARCH=real)
   else
     content=build/stand-in-content
-    bash "$repo/scripts/build-content-packages.sh" --stand-in "$repo/$content" "$repo/build" >/dev/null
+    built=$(bash "$repo/scripts/build-content-packages.sh" --stand-in "$repo/$content" "$repo/build")
   fi
   # The repository, signed with a key made for this run; GnuPG and aptly
   # run in the same image (scripts/apt-repository.sh).
   export IMAGE=$image
-  version=$(dpkg-deb --field "${products[0]}" Version)
   work=$repo/build/system-test
   rm -rf -- "$work"
+  mkdir -p "$work"
   trap 'rm -rf -- "$work"' EXIT
+  # Use the builder's directory lock only to take a private copy and later
+  # compare it. A rebuild could otherwise swap A for B during publication
+  # and put A back before we check the receipt.
+  mkdir "$work/packages"
+  exec 9<"$repo/build/packages"
+  flock -s 9
+  cp --reflink=auto -- "$repo"/build/packages/*.deb "$work/packages/"
+  exec 9<&-
+  products=("$work"/packages/a-nas_*.deb)
+  ((${#products[@]} == 1)) || { echo "build/packages needs exactly one a-nas package: run make packages" >&2; exit 2; }
+  package_hashes() (
+    cd "$1" || return
+    local packages=(*.deb)
+    ((${#packages[@]} > 0)) || return 1
+    sha256sum -- "${packages[@]}"
+  )
+  package_hashes "$work/packages" >"$work/packages.before"
+  version=$(dpkg-deb --field "${products[0]}" Version)
   bash "$repo/scripts/apt-repository.sh" key "$work/gnupg" >/dev/null
   # Exercise internal model packaging outside the signed repository.
   scorer=$(bash "$repo/scripts/build-content-packages.sh" --stand-in --aesthetic-scorer-only "$work/scorer" "$repo/build")
@@ -107,7 +128,7 @@ if [[ "${1:-}" != --inside ]]; then
     "$legacy_product/usr/lib/systemd/system/anas-videocut-compute.socket" \
     "$legacy_product/usr/lib/systemd/system/sockets.target.wants/anas-videocut-compute.socket" \
     "$legacy_product/usr/lib/systemd/system/anas-videocut-compute.service"
-  sed -i -e '/systemctl stop anas-videocut-assistant\.socket/d' -e 's/ anas-videocut-assistant\.socket//g' \
+  sed -i -e '/systemctl stop anas-videocut-assistant\.socket/d' -e '/stop_writers anas-videocut-assistant\.socket/d' -e 's/ anas-videocut-assistant\.socket//g' \
     -e 's/ anas-videocut-planner\.service//g' -e '/anas-videocut-claim/d' -e '/^# VNAS runs while the administrator/,/^fi$/d' \
     -e 's/anas-videocut\.service//g' -e "s/ 'anas-videocut videocut\/videocut\.db videocut'//" -e 's/ a-nas-videocut:31005//' \
     -e 's/ anas-photos-grants\.socket//g' -e 's/ anas-videocut-compute\.\(socket\|service\)//g' \
@@ -139,12 +160,22 @@ if [[ "${1:-}" != --inside ]]; then
   for release in "$version" "$version+next"; do
     bash "$repo/scripts/apt-repository.sh" keyring "$work/keyring" "$release" "$work/gnupg" >/dev/null
   done
+  # Every package built in this run says how much it unpacks. A content package
+  # the directory had already may be older than the field, so of those only the
+  # ones build-content-packages.sh named as built are checked.
+  content_debs=()
+  for name in $built; do content_debs+=("$repo/$content/$name"_1_*.deb); done
+  for deb in "$work"/packages/*.deb "$work"/next/*.deb "$work"/keyring/*.deb "$work"/scorer/*.deb \
+    "${content_debs[@]}"; do
+    size=$(dpkg-deb -f "$deb" Installed-Size)
+    [[ "$size" =~ ^[1-9][0-9]*$ ]] || { echo "${deb##*/} has no usable Installed-Size" >&2; exit 2; }
+  done
   upstream=$(bash "$repo/scripts/fetch-upstream-packages.sh")
   mapfile -t upstream <<<"$upstream"
   radio=$(bash "$repo/scripts/fetch-upstream-packages.sh" "$repo/build/upstream" "$repo/deploy/upstream/hotspot-radio-amd64.json")
   mapfile -t radio <<<"$radio"
   bash "$repo/scripts/apt-repository.sh" publish "$work/repository" dev "$work/gnupg" \
-    "$work"/previous/a-nas{,-host}_*.deb "$repo"/build/packages/a-nas{,-host,-docker-policy,-hotspot-radio}_*.deb \
+    "$work"/previous/a-nas{,-host}_*.deb "$work"/packages/a-nas{,-host,-docker-policy,-hotspot-radio}_*.deb \
     "$work"/next/a-nas{,-host,-docker-policy,-hotspot-radio}_*.deb \
     "$repo/$content"/*.deb "$work"/keyring/*.deb "${upstream[@]}" "${radio[@]}" >/dev/null
   assistant=()
@@ -166,7 +197,15 @@ if [[ "${1:-}" != --inside ]]; then
   rm -f "$repo/build/.system-tested"
   docker exec "$name" bash /src/scripts/system-test.sh --inside || status=$?
   if ((status == 0)); then
-    (cd "$repo/build/packages" && sha256sum -- *.deb >"$repo/build/.system-tested")
+    exec 9<"$repo/build/packages"
+    flock -s 9
+    if package_hashes "$repo/build/packages" >"$work/packages.after" && cmp -s "$work/packages.before" "$work/packages.after"; then
+      mv -fT -- "$work/packages.before" "$repo/build/.system-tested" || status=$?
+    else
+      echo "build/packages changed or could not be verified during the system test; rerun make system-test" >&2
+      status=1
+    fi
+    exec 9<&-
   fi
   # The container goes with this script, so the logs a failed run gathered
   # come out first; CI uploads them (#318).
@@ -555,17 +594,16 @@ check "no link the installer made is left in /etc" \
 check "the vector index's socket is on after the takeover" \
   test "$(systemctl is-active anas-vectors-proxy@a-nas-photos.socket)" = active
 
-# reinstall NAME [VERSION]: installs the product's packages at VERSION, this
-# release's unless given, with apt, the runbook's command, which runs their
-# scripts as an upgrade does even over the same version; the content packages
-# stay as they are. Then waits until the restarted Product Service answers and
-# the photo service is ready again. apt's output goes to /tmp/NAME.log.
+# install_release NAME VERSION [APT_OPTION...]: installs the product's packages
+# at VERSION with apt, as the runbook does; the content packages stay as they
+# are. Then waits until the restarted Product Service answers and the photo
+# service is ready again. apt's output goes to /tmp/NAME.log.
 # shellcheck disable=SC2317,SC2329 # invoked through check (SC2317 in older shellcheck)
-reinstall() {
+install_release() {
   local since
   since=$(journal_mark) || return 1
-  if ! apt-get install -y --no-install-recommends --allow-downgrades --reinstall \
-    "a-nas=${2:-$version}" "a-nas-host=${2:-$version}" >"/tmp/$1.log" 2>&1; then
+  if ! apt-get install -y --no-install-recommends --allow-downgrades "${@:3}" \
+    "a-nas=$2" "a-nas-host=$2" >"/tmp/$1.log" 2>&1; then
     echo "  apt failed; the end of /tmp/$1.log:"
     tail -n 30 "/tmp/$1.log" | sed 's/^/  | /'
     return 1
@@ -579,6 +617,10 @@ reinstall() {
   systemctl status --no-pager --lines=10 anas-api anas-photos | sed 's/^/  | /'
   return 1
 }
+# reinstall NAME [VERSION]: the same at this release's version unless given,
+# and runs the packages' scripts as an upgrade does even over that version.
+# shellcheck disable=SC2317,SC2329 # invoked through check (SC2317 in older shellcheck)
+reinstall() { install_release "$1" "${2:-$version}" --reinstall; }
 # site_apply NAME: a-nas-site applies site.conf and internet.env, as the
 # runbooks run it; its output goes to /tmp/NAME.log.
 # shellcheck disable=SC2317,SC2329 # invoked through check (SC2317 in older shellcheck)
@@ -920,6 +962,9 @@ lasting_login() { # URL USER PASSWORD JAR -> the session JSON of a login that as
 check "Caddy serves the LAN entry" systemctl is-active --quiet caddy
 check "anas-site.service replaced Caddy's own configuration" grep -Fqx '# Managed by A-NAS.' /etc/caddy/Caddyfile
 check "LAN entry reaches the Product Service" test "$(curl -fsS "$lan/healthz" | jq -r .status)" = ok
+desktop_script=$(curl -fsS "$lan/" | sed -n 's|.*src="\(/assets/[^"]*\.js\)".*|\1|p' | sed -n 1p)
+check "the LAN entry compresses the desktop's code" \
+  test "$(curl -fsS -o /dev/null -H 'Accept-Encoding: gzip' -w '%header{content-encoding}' "$lan$desktop_script")" = gzip
 check "local console login lasts until sign-out" \
   test "$(lasting_login "$api" alice "$alice_password" /tmp/console.jar | jq -r .expiresAt)" = 9999-12-31T23:59:59Z
 lan_session=$(lasting_login "$lan" alice "$alice_password" /tmp/lan.jar || true)
@@ -949,20 +994,24 @@ header_of() { tr -d '\r' | sed -n "s/^$1: //Ip"; }
 head -c 3000000 /dev/urandom > /tmp/resumable.bin
 tus_location=$(curl -fsS -D - -o /dev/null -b /tmp/lan.jar -H "X-CSRF-Token: $lan_csrf" -H 'Tus-Resumable: 1.0.0' \
   -H 'Upload-Length: 3000000' -H "Upload-Metadata: $(tus_meta filename resumable.bin spaceId "$alice_private" relativePath 续传/2026)" \
-  -X POST "$lan/api/v1/uploads" | header_of Location || true)
+  -X POST "$lan/api/v1/uploads" | header_of Location) || tus_location=
 check "LAN upload address points back at the LAN entry" grep -q "^$lan/api/v1/uploads/" <<<"$tus_location"
+# shellcheck disable=SC2317,SC2329 # invoked through check
 tus_part() { # OFFSET COUNT
-  head -c "$(($1 + $2))" /tmp/resumable.bin | tail -c "$2" | curl -fsS -o /dev/null -b /tmp/lan.jar -H "X-CSRF-Token: $lan_csrf" \
-    -H 'Tus-Resumable: 1.0.0' -H "Upload-Offset: $1" -H 'Content-Type: application/offset+octet-stream' --data-binary @- -X PATCH "$tus_location"
+  local receipt
+  receipt=$(head -c "$(($1 + $2))" /tmp/resumable.bin | tail -c "$2" |
+    curl -fsS -o /dev/null -w '%{http_code} %header{upload-offset}' -b /tmp/lan.jar -H "X-CSRF-Token: $lan_csrf" \
+      -H 'Tus-Resumable: 1.0.0' -H "Upload-Offset: $1" -H 'Content-Type: application/offset+octet-stream' --data-binary @- -X PATCH "$tus_location") || return 1
+  [[ $receipt == "204 $(($1 + $2))" ]]
 }
-tus_part 0 1000000 || true
+check "the first upload part is acknowledged at byte 1000000" tus_part 0 1000000
 resumed_dir="$data/spaces/private/alice/续传/2026"
 temporary=$(find "$resumed_dir" -maxdepth 1 -name '.a-nas-upload-*' 2>/dev/null | head -n 1)
 check "an unfinished upload is a hidden temporary owned by the member" \
   test -n "$temporary" -a "$(owner_uid "$temporary" 2>/dev/null)" = "$alice_id"
 check "the NAS reports where the upload stopped" \
   test "$(curl -fsS -I -b /tmp/lan.jar -H 'Tus-Resumable: 1.0.0' "$tus_location" | header_of Upload-Offset)" = 1000000
-tus_part 1000000 2000000 || true
+check "the last upload part is acknowledged at byte 3000000" tus_part 1000000 2000000
 check "the resumed upload saves the whole file" cmp -s /tmp/resumable.bin "$resumed_dir/resumable.bin"
 check "the saved upload is owned by the member's UID" test "$(owner_uid "$resumed_dir/resumable.bin" 2>/dev/null)" = "$alice_id"
 check "a saved upload leaves no temporary" test -z "$(find "$resumed_dir" -name '.a-nas-upload-*' 2>/dev/null)"
@@ -989,6 +1038,15 @@ check "a member's activity holds only the member's own events" \
 check "administrators read the Product Service's log through the Host Agent" \
   bash -c "curl -fsS -b /tmp/owner.jar '$api/api/v1/system-logs?service=api&q=A-NAS%20API%20listening' |
     jq -e '.dataSource == \"live\" and any(.items[]; .message == \"A-NAS API listening\" and .level == \"info\")' >/dev/null"
+read_log_with_cursor() {
+  local cursor
+  cursor=$(curl -fsS -b /tmp/owner.jar "$api/api/v1/system-logs?service=api&limit=1" | jq -er '.items[0].cursor') || return 1
+  # journalctl rejects --since together with --after-cursor in either direction.
+  curl -fsSG -b /tmp/owner.jar "$api/api/v1/system-logs?service=api" \
+    --data-urlencode "$1=$cursor" --data-urlencode "since=2020-01-01T00:00:00Z" | jq -e '.items | type == "array"' >/dev/null
+}
+check "system log history accepts a cursor and a time range" read_log_with_cursor before
+check "live system logs accept a cursor and a time range" read_log_with_cursor after
 check "systemd's own lines about a unit are included" \
   bash -c "curl -fsS -b /tmp/owner.jar '$api/api/v1/system-logs?service=host-agent&q=Started' | jq -e '.items | length > 0' >/dev/null"
 check "members cannot read system logs" test "$(status_of -b /tmp/alice.jar "$api/api/v1/system-logs")" = 403
@@ -1323,17 +1381,112 @@ check "SMB reports exactly zero available bytes below the reserve" smb_below_res
 check "administrator reads Shared over SMB" quiet smb owner Shared "get shared.txt /tmp/shared-smb.txt"
 check "SMB read of Shared returns the Web upload" cmp -s /tmp/shared.txt /tmp/shared-smb.txt
 
+# Carry the same resumed LAN upload through encrypted SMB and back to Web.
+resumed_smb_folder="cd 续传; cd 2026"
+resumed_web_name=resumable-renamed.bin
+check "Alice reads the resumed LAN upload over encrypted SMB" \
+  quiet smb alice alice "$resumed_smb_folder; get resumable.bin /tmp/resumable-smb.bin"
+check "SMB returns the exact resumed LAN upload" cmp -s /tmp/resumable.bin /tmp/resumable-smb.bin
+
+# An equal-sized replacement rules out a metadata-only check.
+python3 - /tmp/resumable.bin /tmp/resumable-replacement.bin <<'PY'
+import sys
+from pathlib import Path
+
+data = bytearray(Path(sys.argv[1]).read_bytes())
+data[0] ^= 0xff
+Path(sys.argv[2]).write_bytes(data)
+PY
+resumed_original_hash=$(sha256sum /tmp/resumable.bin | cut -d' ' -f1)
+resumed_replacement_hash=$(sha256sum /tmp/resumable-replacement.bin | cut -d' ' -f1)
+check "the SMB overwrite fixture keeps the length" \
+  test "$(stat -c %s /tmp/resumable.bin)" = "$(stat -c %s /tmp/resumable-replacement.bin)"
+check "the SMB overwrite fixture changes the hash" test "$resumed_original_hash" != "$resumed_replacement_hash"
+
+# These assertions return 1 for a verified mismatch and 2 for unusable input.
+# shellcheck disable=SC2317,SC2329 # invoked through check
+resumed_entry_id() { # LISTING KIND NAME
+  local id
+  id=$(jq -er --arg kind "$2" --arg name "$3" '
+    if (.items | type) != "array" then error("expected an entry listing")
+    else [.items[] | select(.name == $name)]
+      | if length == 0 then ""
+        elif length == 1 and (.[0] | .kind == $kind and (.id | type == "string" and length > 0)) then .[0].id
+        else error("unexpected entry kind, ID or duplicate name")
+        end
+    end
+  ' <<<"$1") || return 2
+  [[ -n $id ]] || return 1
+  printf '%s\n' "$id"
+}
+# shellcheck disable=SC2317,SC2329 # invoked through check
+resumed_hash_matches() { # FILE EXPECTED_SHA256
+  local digest
+  digest=$(sha256sum "$1") || return 2
+  [[ ${digest%% *} == "$2" ]]
+}
+# shellcheck disable=SC2317,SC2329 # invoked through check
+resumed_expected_mismatch() {
+  local status=0
+  "$@" || status=$?
+  [[ $status == 1 ]]
+}
+resumed_web_level() {
+  curl -fsS --max-time 15 -b /tmp/lan.jar --get --data-urlencode "parentId=${1:-}" \
+    "$lan/api/v1/spaces/$alice_private/entries"
+}
+resumed_web_listing() {
+  local listing parent
+  listing=$(resumed_web_level) || return 2
+  parent=$(resumed_entry_id "$listing" directory 续传) || return 2
+  listing=$(resumed_web_level "$parent") || return 2
+  parent=$(resumed_entry_id "$listing" directory 2026) || return 2
+  resumed_web_level "$parent"
+}
+# shellcheck disable=SC2317,SC2329 # invoked through check
+resumed_web_read() { # LOCAL_FILE
+  local listing id
+  listing=$(resumed_web_listing) || return 2
+  id=$(resumed_entry_id "$listing" file "$resumed_web_name") || {
+    echo "Web did not resolve the renamed LAN upload" >&2; return 2;
+  }
+  resumed_expected_mismatch resumed_entry_id "$listing" file resumable.bin || {
+    echo "Web still lists the old LAN upload name or could not verify it" >&2; return 2;
+  }
+  curl -fsS --max-time 15 -b /tmp/lan.jar -o "$1" "$lan/api/v1/files/$id/content"
+}
+
+resumed_before_rename=$(resumed_web_listing) || resumed_before_rename=
+check "Web sees the original upload before SMB rename" quiet resumed_entry_id "$resumed_before_rename" file resumable.bin
+check "negative control: without SMB rename Web cannot resolve the new name" \
+  resumed_expected_mismatch resumed_entry_id "$resumed_before_rename" file "$resumed_web_name"
+check "Alice renames that LAN upload over encrypted SMB" \
+  quiet smb alice alice "$resumed_smb_folder; rename resumable.bin $resumed_web_name"
+check "Web reopens the SMB-renamed upload under its new name only" \
+  quiet resumed_web_read /tmp/resumable-before-overwrite.bin
+check "the renamed upload still has its original bytes" \
+  resumed_hash_matches /tmp/resumable-before-overwrite.bin "$resumed_original_hash"
+check "negative control: without SMB overwrite the new hash does not match" \
+  resumed_expected_mismatch resumed_hash_matches /tmp/resumable-before-overwrite.bin "$resumed_replacement_hash"
+check "Alice overwrites the renamed LAN upload over encrypted SMB" \
+  quiet smb alice alice "$resumed_smb_folder; put /tmp/resumable-replacement.bin $resumed_web_name"
+check "after SMB closes, Web resolves the new name and not the old name" \
+  quiet resumed_web_read /tmp/resumable-after-overwrite.bin
+check "Web reads the replacement bytes, not the equal-sized original" \
+  resumed_hash_matches /tmp/resumable-after-overwrite.bin "$resumed_replacement_hash"
+
 # --- One recycle bin per user for Web and SMB deletes.
-trash_id=$(curl -fsS -X DELETE -b /tmp/alice.jar -H "X-CSRF-Token: $alice_csrf" "$api/api/v1/files/$alice_file" | jq -r .id || true)
-check "Web delete removes the file from the space" \
-  test ! -e "$data/spaces/private/alice/alice.txt" -a -n "$trash_id"
-check "Web-deleted bytes are in the member's recycle bin" in_trash alice "$data/spaces/private/alice" /tmp/alice.txt
-check "Web restore brings the file back" test "$(status_of -b /tmp/alice.jar -H "X-CSRF-Token: $alice_csrf" \
-  -H 'Content-Type: application/json' -d '{"name":"alice.txt"}' "$api/api/v1/trash/$trash_id/restore")" = 200
-check "SMB delete" quiet smb alice alice "del alice-smb.txt"
-check "SMB delete appears in the member's Web recycle bin" \
-  grep -qx alice-smb.txt <(curl -fsS -b /tmp/alice.jar "$api/api/v1/trash" | jq -r '.items[].name')
-check "SMB-deleted bytes are in the same recycle bin" in_trash alice "$data/spaces/private/alice" /tmp/alice-smb.txt
+# shellcheck source=lib/system-test-recycle-bin.sh
+. /src/scripts/lib/system-test-recycle-bin.sh
+# Keep the CSRF token out of check's logged arguments.
+# shellcheck disable=SC2317,SC2329 # invoked through quiet (SC2317 in older ShellCheck)
+recycle_alice_round_trip() {
+  recycle_round_trip "$api" "$alice_private" "$alice_csrf" "$data/spaces/private/alice" "$@"
+}
+check "Web-deleted file can be restored from the recycle bin and read intact through Web and SMB" \
+  quiet recycle_alice_round_trip web alice.txt /tmp/alice.txt "$alice_file"
+check "SMB-deleted file can be restored from the recycle bin and read intact through Web and SMB" \
+  quiet recycle_alice_round_trip smb alice-smb.txt /tmp/alice-smb.txt
 
 # --- Cross-space moves (#180) preserve times through the confined Worker
 # and recycle the source instead of deleting it permanently.
@@ -1365,14 +1518,8 @@ check "the restored source keeps its content" cmp -s /tmp/alice.txt "$move_sourc
 # Host Agent's reply used to be cut at, and the sweep that removes what a
 # failed or interrupted snapshot leaves on the volume or in the catalog.
 alice_root="$data/spaces/private/alice"
-subvolume_of() { # SNAPSHOT_ID -> the Host Agent's subvolume path for it
-  printf '%s/.a-nas-snapshots/%s' "$data" "$(printf 'a-nas:snapshot:v1\0%s' "$1" | sha256sum | cut -c1-32)"
-}
-snapshot_ids() { curl -fsS -b /tmp/alice.jar "$api/api/v1/spaces/$alice_private/snapshots" | jq -r '.items[].id'; }
-take_snapshot() { # NAME -> the snapshot JSON
-  curl -fsS -b /tmp/alice.jar -H "X-CSRF-Token: $alice_csrf" -H 'Content-Type: application/json' \
-    -d "{\"name\":\"$1\"}" "$api/api/v1/spaces/$alice_private/snapshots"
-}
+# shellcheck source=lib/system-test-snapshots.sh
+. /src/scripts/lib/system-test-snapshots.sh
 as alice python3 - "$alice_root/快照压力" <<'PY'
 import os, sys
 for folder in range(100):
@@ -1381,20 +1528,19 @@ for folder in range(100):
     for index in range(1000):
         open(os.path.join(path, f"照片_{index:04d}.jpg"), "wb").close()
 PY
-large_snapshot=$(take_snapshot 十万个文件 || true)
-large_snapshot_id=$(jq -r '.id // empty' <<<"$large_snapshot" 2>/dev/null || true)
-check "a snapshot of a space with 100,000 files succeeds" \
-  test "$(jq -r '.fileCount // 0' <<<"$large_snapshot" 2>/dev/null || echo 0)" -ge 100000
-check "the backup center lists it" grep -qx "$large_snapshot_id" <(snapshot_ids)
-check "its folders can be browsed" grep -qx 快照压力 \
-  <(curl -fsS -b /tmp/alice.jar "$api/api/v1/snapshots/$large_snapshot_id/entries" | jq -r '.items[].name')
+snapshot_restore_seed
+if ! large_snapshot=$(take_snapshot 十万个文件); then large_snapshot=; fi
+if ! large_snapshot_id=$(snapshot_id <<<"$large_snapshot" 2>/dev/null); then large_snapshot_id=; fi
+check "a snapshot of a space with 100,000 files succeeds" quiet jq -es '
+  length == 1 and (.[0] | (.id | type == "string" and length > 0)
+    and (.fileCount | type == "number" and . >= 100000))' <<<"$large_snapshot"
+check "the backup center lists it" quiet snapshot_catalog_contains "$large_snapshot_id"
+check "its folders can be browsed" quiet snapshot_browses_folder "$large_snapshot_id" 快照压力
 # Later sections list this space; keep them quick.
 rm -rf "$alice_root/快照压力"
-gone_snapshot=$(take_snapshot 卷上已删除 | jq -r '.id // empty' || true)
-btrfs subvolume delete "$(subvolume_of "$gone_snapshot")" >/dev/null 2>&1 || true
-check "a snapshot already gone from the volume can still be deleted" \
-  test "$(status_of -X DELETE -b /tmp/alice.jar -H "X-CSRF-Token: $alice_csrf" "$api/api/v1/snapshots/$gone_snapshot")" = 204
-check "its record is gone" fails grep -qx "$gone_snapshot" <(snapshot_ids)
+check "restoring a snapshot copy serves the captured bytes without replacing the live file" quiet snapshot_restore_proof "$large_snapshot_id"
+rm -f -- "$alice_root/$snapshot_source" "$alice_root/$snapshot_copy"
+check "a snapshot already gone from the volume can still be deleted" quiet delete_missing_snapshot "$large_snapshot_id"
 # What a crash leaves: a subvolume noted as pending and a record without a
 # subvolume. The Product Service sweeps both when it starts, and leaves a
 # subvolume the catalog never noted, as one of a lost catalog (#269).
@@ -1414,12 +1560,18 @@ db.commit()
 PY
 systemctl start anas-api
 for _ in $(seq 1 100); do curl -fsS "$api/healthz" >/dev/null 2>&1 && break; sleep 0.2; done
-# shellcheck disable=SC2317,SC2329 # invoked through check (SC2317 in older shellcheck)
-lost_record_gone() { snapshot_ids >/tmp/snapshot-ids.txt && ! grep -qx snapshot:lost /tmp/snapshot-ids.txt; }
-for _ in $(seq 1 100); do test ! -e "$orphan" && lost_record_gone && break; sleep 0.2; done
+check "after the Product Service restarts, Web resolves the SMB-renamed upload only by its new name" \
+  quiet resumed_web_read /tmp/resumable-after-restart.bin
+check "the SMB replacement hash survives the Product Service restart" \
+  resumed_hash_matches /tmp/resumable-after-restart.bin "$resumed_replacement_hash"
+for _ in $(seq 1 100); do
+  test ! -e "$orphan" && snapshot_catalog_contains "$large_snapshot_id" snapshot:lost 2>/dev/null && break
+  sleep 0.2
+done
 check "on start the Product Service deletes a snapshot whose taking never finished" test ! -e "$orphan"
-check "and the record of a snapshot gone from the volume" lost_record_gone
+check "the missing record is gone but the recorded snapshot remains in the catalog" quiet snapshot_catalog_contains "$large_snapshot_id" snapshot:lost
 check "recorded snapshots survive the sweep" test -d "$(subvolume_of "$large_snapshot_id")"
+check "the recorded snapshot can still be browsed after the sweep" quiet snapshot_browses_folder "$large_snapshot_id" 快照压力
 check "a snapshot the catalog never noted survives too" test -d "$foreign"
 curl -fsS -b /tmp/owner.jar "$api/api/v1/activity?category=file" | jq -r '.items[].action' >/tmp/sweep-actions.txt || true
 check "the sweep is in the activity log" grep -qx snapshot.missing /tmp/sweep-actions.txt
@@ -2556,7 +2708,8 @@ check "web search turned off stays off across an upgrade" test "$(systemctl is-a
 rm -f /var/lib/a-nas-host/web-search-disabled
 systemctl start anas-search
 check "the upgrade copied the databases first" \
-  test -n "$(find /var/backups/a-nas -path '*/system-disk/control.db')" -a -n "$(find "$data/.a-nas-backups" -path '*/photos/catalog.db')"
+  test -n "$(find /var/backups/a-nas -path '*/system-disk/control.db')" -a -n "$(find "$data/.a-nas-backups" -path '*/photos/catalog.db')" \
+  -a -n "$(find "$data/.a-nas-backups" -path '*/shares/catalog.db')" -a -n "$(find "$data/.a-nas-backups" -path '*/family/family.db')"
 check "the databases' copies are root's alone" \
   test "$(stat -c '%U %a' /var/backups/a-nas):$(stat -c '%U %a' "$data/.a-nas-backups")" = 'root 700:root 700'
 # The data volume's copies share the catalog's blocks: reflinked, not
@@ -3088,7 +3241,23 @@ PY
 # This release's own steps, which the next release's step follows.
 steps=$(probe_table)
 steps=${steps%%:*}
-check "apt upgrades to a release with a newer database step" reinstall upgrade-next "$next"
+# Out of room while preinst copies the databases, the upgrade stops before the
+# product is unpacked: dpkg's old postinst starts what preinst stopped, and no
+# part of a copy stays. A small file system over the copies stands for the full
+# disk; with it gone, the upgrade below is the administrator's second try, with
+# the runbook's command: dpkg has unpacked the next a-nas-host without
+# configuring it, which apt cannot --reinstall.
+mount -t tmpfs -o size=16k,mode=0700 tmpfs /var/backups/a-nas
+check "an upgrade without room for the databases' copies stops" fails reinstall upgrade-no-room "$next"
+check "apt shows why" grep -q 'No space left on device' /tmp/upgrade-no-room.log
+check "no part of a copy stays on either disk" \
+  test -z "$(find /var/backups/a-nas -mindepth 1; find "$data/.a-nas-backups" -name '.incoming.*')"
+umount /var/backups/a-nas
+check "this release stays installed" test "$(dpkg-query -W -f='${Version} ${db:Status-Status}' a-nas)" = "$version installed"
+for unit in anas-api anas-photos anas-shares anas-family anas-videocut anas-workspace; do
+  check "$unit runs again after the stopped upgrade" systemctl is-active --quiet "$unit"
+done
+check "apt upgrades to a release with a newer database step" install_release upgrade-next "$next"
 check "the newer release applied its step" test "$(probe_table)" = "$((steps + 1)):1"
 check "the newer release brought its keyring" test "$(dpkg-query -W -f='${Version}' a-nas-archive-keyring)" = "$next"
 check "the upgrade copied the databases first" \
@@ -3115,7 +3284,7 @@ check "no workspace process runs on the previous release" fails pgrep -u a-nas-w
 check "nor the photo service's grant socket, which stopped before its unit went" \
   test "$(systemctl show -p LoadState --value anas-photos-grants.socket):$(systemctl show -p ActiveState --value anas-photos-grants.socket)" = \
   not-found:inactive
-for unit in anas-videocut-compute.socket anas-videocut-compute.service anas-videocut-assistant.socket; do
+for unit in anas-videocut-compute.socket anas-videocut-compute.service anas-videocut-assistant.socket anas-videocut-planner.service; do
   check "rollback removed and stopped $unit" \
     test "$(systemctl show -p LoadState --value "$unit"):$(systemctl show -p ActiveState --value "$unit")" = not-found:inactive
 done
@@ -3315,10 +3484,15 @@ systemctl daemon-reload
 rm /var/lib/a-nas-update/state.json
 update_ask check >/dev/null
 update_settled >/dev/null || true
+package_inventory() { dpkg-query -W -f='${binary:Package} ${db:Status-Status} ${Version}\n'; }
+before_cut=$(package_inventory)
 check "an administrator asks for an install that will be cut short" test "$(update_ask install)" = 202
 caught=false
 for _ in $(seq 1 1200); do
-  if pgrep -x dpkg >/dev/null; then
+  # Apt also runs dpkg for read-only queries, including before the updater
+  # records the install. Interrupt an actual unpack, not a preflight check.
+  if jq -e '.phase == "installing"' /var/lib/a-nas-update/state.json >/dev/null 2>&1 &&
+    pgrep -a -x dpkg | grep -Eq ' --unpack( |$)'; then
     systemctl kill --signal=KILL anas-update.service
     caught=true
     break
@@ -3333,14 +3507,20 @@ systemctl start --no-block anas-update.service
 state=$(update_settled || true)
 # shellcheck disable=SC2317,SC2329 # invoked through check (SC2317 in older shellcheck)
 finished_or_back() {
-  local got
+  local got after_cut
   got=$(jq -r '"\(.phase)|\(.current)|\(.records[0].kind)"' <<<"$state")
   echo "settled as $got" >>"$hidden"
-  [[ "$got" == "up-to-date|$next|updated" || "$got" == "rolled-back|$version|rolled-back" ||
-    "$got" == "ready|$version|failed" ]]
+  if [[ "$got" == "ready|$version|failed" ]]; then
+    # Offering the install again is safe only when even its dependencies are unchanged.
+    after_cut=$(package_inventory) && [[ -n "$before_cut" && "$after_cut" == "$before_cut" ]]
+  else
+    [[ "$got" == "up-to-date|$next|updated" || "$got" == "rolled-back|$version|rolled-back" ]]
+  fi
 }
 check "the next run finished the install, went back, or offers it again" finished_or_back
-check "dpkg has nothing left half done" test -z "$(dpkg --audit 2>&1)"
+# shellcheck disable=SC2317,SC2329 # invoked through check
+clean_dpkg() { dpkg --audit >"$hidden" 2>&1 && test ! -s "$hidden"; }
+check "dpkg has nothing left half done" clean_dpkg
 check "a-nas-check passes after the run that finished the install" quiet a-nas-check
 check "the activity log has the administrator's requests and the update's outcomes" \
   update_logged system.update.install system.update.revert system.update.result.updated \

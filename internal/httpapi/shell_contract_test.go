@@ -3,6 +3,7 @@ package httpapi_test
 import (
 	"encoding/json"
 	"net/http"
+	"slices"
 	"testing"
 	"time"
 
@@ -25,6 +26,13 @@ func TestShellResponsesKeepToTheContract(t *testing.T) {
 	}
 	if err := json.Unmarshal(created.Body.Bytes(), &member); err != nil {
 		t.Fatal(err)
+	}
+	var members struct {
+		Items []accounts.User `json:"items"`
+	}
+	decode(t, owner.do(http.MethodGet, "/api/v1/users", "", nil, http.StatusOK).Body, &members)
+	if !slices.ContainsFunc(members.Items, func(user accounts.User) bool { return user.ID == member.ID }) {
+		t.Fatal("the checked account list does not include the newly created member")
 	}
 	// Resetting alice's password leaves her a notification.
 	owner.do(http.MethodPatch, "/api/v1/users/"+member.ID+"/credential", `{"password":"a new password for alice"}`, nil, http.StatusNoContent)

@@ -6,7 +6,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import "../../../test/resizeObserver";
 
 import { http, server } from "../../../test/server";
-import { ASSISTANT_TIMEOUT } from "../../app/features";
+import { ASSISTANT_TIMEOUT } from "../../app/cut";
 import { FAKE_TAG, VenusFake } from "../../mocks/fake";
 import { videocutHandlers } from "../../mocks/handlers";
 import { messages } from "../../ui/messages";

@@ -2,9 +2,9 @@ import { ChevronLeft, ChevronRight, Pause, Play, Volume2, VolumeX } from "lucide
 import { type RefObject, useEffect, useLayoutEffect, useRef, useState } from "react";
 
 import type { Project, Shot, Timeline } from "../../api/client";
-import { type Trial, useCut, useCutStore } from "../../app/cutStore";
-import { proxyURL } from "../../app/media";
-import { SLOWEST, usePlayer, usePlayerMedia, usePlayerView } from "../../app/player";
+import { type Trial, useCut, useCutScreen, usePlayerMedia, usePlayerView } from "../../app/cut";
+import { proxyURL } from "../../app/shell";
+import { SLOWEST } from "../../lib/shots";
 import { filmClock, filmPosition } from "../../lib/time";
 import { messages as m } from "../../ui/messages";
 import { filmText as t } from "../../ui/messages/refine";
@@ -24,9 +24,8 @@ export function Viewer({
   current: Shot;
   toggleRef: RefObject<() => void>;
 }) {
-  const store = useCutStore();
+  const { store, player } = useCutScreen();
   const { audio, pictures, still } = usePlayerMedia(work.id);
-  const player = usePlayer(work.id);
   const view = usePlayerView();
   const [muted, setMuted] = useState(false);
   const trial = useCut((state) => state.trial);
@@ -149,7 +148,7 @@ function Preview({
 }) {
   const video = useRef<HTMLVideoElement>(null);
   const toast = useToast();
-  const store = useCutStore();
+  const { store } = useCutScreen();
   const [shown, setShown] = useState(false);
   useEffect(() => {
     const element = video.current;

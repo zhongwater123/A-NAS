@@ -1,6 +1,6 @@
 import { X } from "lucide-react";
 
-import { select, useCut, useCutStore } from "../../app/cutStore";
+import { select, useCut, useCutScreen } from "../../app/cut";
 import { messages } from "../../ui/messages";
 import styles from "./cut.module.css";
 
@@ -10,7 +10,7 @@ import styles from "./cut.module.css";
 // redraws the button alone. The focus it leaves is the inspector's to put
 // back (CutPage's Inspector).
 export function Untarget() {
-  const store = useCutStore();
+  const { store } = useCutScreen();
   const locked = useCut((state) => state.busy || state.mode === "exporting");
   return (
     <button

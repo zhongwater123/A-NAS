@@ -2,8 +2,8 @@ import { Check, LoaderCircle } from "lucide-react";
 import { useEffect } from "react";
 
 import type { Project } from "../../api/client";
-import { useGenerate, useUploadingHere } from "../../app/features";
-import { workTold } from "../../app/told";
+import { useCutScreen } from "../../app/cut";
+import { useUploadingHere } from "../../app/shell";
 import { failureReason } from "../../lib/words";
 import { messages } from "../../ui/messages";
 import { useToast } from "../../ui/Toast";
@@ -160,7 +160,6 @@ function Estimate({ work }: { work: Project }) {
 // CONTACT_FROM is from which retry count on a failure also says to contact
 // us: retries 2 is the third failure (the contract's VideoCutFailure).
 const CONTACT_FROM = 2;
-const { tell } = workTold;
 
 /**
  * 生成失败 (M5-3): retry the same inputs or go back to prepare to edit them.
@@ -170,12 +169,12 @@ const { tell } = workTold;
  */
 export function MakingFailed({ work }: { work: Project }) {
   const toast = useToast();
-  const { retry, prepare, starting } = useGenerate(work.id);
+  const { retry, prepare, starting, tell } = useCutScreen().making;
   const failure = work.failure;
   useEffect(() => {
     if (!failure || failure.retries < CONTACT_FROM) return;
     if (tell(`makingFailed:${work.id}:${failure.retries}`)) toast(messages.tooManyRetries);
-  }, [work.id, failure, toast]);
+  }, [work.id, failure, toast, tell]);
   return (
     <div className={styles.failed}>
       {failure && <p className={styles.alert}>{messages.makingFailed(failureReason(failure))}</p>}

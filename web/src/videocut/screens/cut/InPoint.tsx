@@ -15,7 +15,6 @@
 // The bar is radix's Slider with the window as its thumb: the thumb is kept
 // within the track, its centre moving by the track less its own width, so a
 // window as wide as the slot starts at from / source of the bar.
-import { useQueryClient } from "@tanstack/react-query";
 import { Slider } from "radix-ui";
 import {
   type CSSProperties,
@@ -27,10 +26,8 @@ import {
   useState,
 } from "react";
 
-import type { Shot, Timeline } from "../../api/client";
-import { useCutStore } from "../../app/cutStore";
-import { useEditor } from "../../app/editor";
-import { keys } from "../../app/works";
+import type { Shot } from "../../api/client";
+import { useCutScreen } from "../../app/cut";
 import { clock, timecode } from "../../lib/time";
 import { useActionLock } from "../../ui/lock";
 import { messages } from "../../ui/messages";
@@ -65,10 +62,8 @@ const KEY_STEPS: Record<string, number> = {
   PageDown: -10,
 };
 
-export function InPoint({ workId, shot }: { workId: string; shot: Shot }) {
-  const editor = useEditor(workId);
-  const store = useCutStore();
-  const client = useQueryClient();
+export function InPoint({ shot }: { shot: Shot }) {
+  const { editor, store } = useCutScreen();
   const locked = useActionLock();
   // The in point while the window is dragged, before it is let go, or
   // where the keys left it, before it is sent; of the slot it was made on,
@@ -109,7 +104,7 @@ export function InPoint({ workId, shot }: { workId: string; shot: Shot }) {
     pending.current = null;
     // The slot shows other footage by then (删除 filled it, 替换, 撤销): the
     // in point was of the beat that was there, so it goes (#980 review).
-    const now = client.getQueryData<Timeline>(keys.timeline(workId))?.shots.find((s) => s.slot === move.slot);
+    const now = editor.shotNow(move.slot);
     if (now?.beat !== move.beat) {
       setKept((kept) => (kept?.slot === move.slot ? null : kept));
       return;

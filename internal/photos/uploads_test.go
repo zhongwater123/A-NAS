@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"testing"
 	"time"
 
@@ -133,6 +134,55 @@ func TestResumableUploadImportsWhatArrivedInParts(t *testing.T) {
 	if _, err := service.MatchAssets(ctx, alice, private.ID, make([]photos.FileKey, photos.MaxAssetMatches+1)); !errors.Is(err, photos.ErrTooManyMatches) {
 		t.Fatalf("MatchAssets() of too many error = %v", err)
 	}
+}
+
+func TestMatchAssetsKeepsInputPositionsAndPicksTheOldestVisibleCopy(t *testing.T) {
+	ctx := t.Context()
+	service, clock, _ := newService(t)
+	private, _ := libraries(t, service, alice)
+	content := pngBytes(t, 0x35)
+	create := func(name string) photos.Asset {
+		t.Helper()
+		asset, err := service.Import(ctx, alice, photos.ImportRequest{
+			LibraryID: private.ID, Name: name, ModifiedMS: modified, Content: bytes.NewReader(content),
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		clock.Advance(time.Second)
+		return asset
+	}
+	oldest, newer, other := create("a.png"), create("a.png"), create("另一张.png")
+	key := photos.FileKey{Name: "a.png", Size: int64(len(content)), ModifiedMS: modified}
+	trimmed, invalid, differentSize, otherKey := key, key, key, key
+	trimmed.Name = " a.png "
+	invalid.Name = "../a.png"
+	differentSize.Size++
+	otherKey.Name = "另一张.png"
+
+	check := func(first string) {
+		t.Helper()
+		for _, trial := range []struct {
+			keys []photos.FileKey
+			want []string
+		}{
+			{nil, []string{}},
+			{[]photos.FileKey{key, invalid, otherKey, differentSize}, []string{first, "", other.ID, ""}},
+			{[]photos.FileKey{key, invalid, otherKey, differentSize, trimmed, key}, []string{first, "", other.ID, "", first, first}},
+			{make([]photos.FileKey, photos.MaxAssetMatches), make([]string, photos.MaxAssetMatches)},
+		} {
+			got, err := service.MatchAssets(ctx, alice, private.ID, trial.keys)
+			if err != nil || got == nil || !slices.Equal(got, trial.want) {
+				t.Fatalf("match for %d keys = %q, %v; want %q", len(trial.keys), got, err, trial.want)
+			}
+		}
+	}
+
+	check(oldest.ID)
+	if _, err := service.Trash(ctx, alice, oldest.ID); err != nil {
+		t.Fatal(err)
+	}
+	check(newer.ID)
 }
 
 func TestResumableUploadReusesTheSameBytesOnlyWhenAsked(t *testing.T) {
@@ -825,5 +875,87 @@ func TestAVenusReceiptStopsCountingAtItsRetentionCutoffBeforeCleanup(t *testing.
 	var stillStored int
 	if err := catalog(t, root).QueryRow("SELECT COUNT(*) FROM venus_upload_receipts WHERE id = ?", upload.ID).Scan(&stillStored); err != nil || stillStored != 1 {
 		t.Fatalf("physical receipt without cleanup: %d, %v", stillStored, err)
+	}
+}
+
+// pacedPart is a part that arrives over a slow link: before each read after
+// the first, arriving runs, as the clock and other requests move meanwhile.
+type pacedPart struct {
+	content  []byte
+	reads    int
+	arriving func(read int)
+}
+
+func (p *pacedPart) Read(buffer []byte) (int, error) {
+	if len(p.content) == 0 {
+		return 0, io.EOF
+	}
+	p.reads++
+	if p.reads > 1 {
+		p.arriving(p.reads)
+	}
+	n := copy(buffer[:min(len(buffer), 1<<20)], p.content)
+	p.content = p.content[n:]
+	return n, nil
+}
+
+// One part that takes minutes over a slow link keeps its upload alive: the
+// same file sent whole meanwhile does not take it as left behind.
+func TestAPartStillArrivingIsNotReclaimed(t *testing.T) {
+	ctx := context.Background()
+	service, clock, _ := newService(t)
+	private, _ := libraries(t, service, alice)
+	content := bytes.Repeat([]byte{0x45}, 3<<20)
+	request := photos.UploadRequest{LibraryID: private.ID, Name: "slow.png", ModifiedMS: modified, Size: int64(len(content))}
+	slow, err := service.BeginUpload(ctx, alice, request)
+	if err != nil {
+		t.Fatal(err)
+	}
+	part := &pacedPart{content: content, arriving: func(read int) {
+		clock.Advance(90 * time.Second)
+		if read == 3 {
+			// Three minutes into the part, the same file arrives whole.
+			sendUpload(t, service, alice, request, content, 1<<20)
+		}
+	}}
+	if written, err := service.WriteUpload(ctx, alice, slow, 0, part); err != nil || written != int64(len(content)) {
+		t.Fatalf("WriteUpload() = %d, %v", written, err)
+	}
+	// All its bytes are there; asking about it starts its import.
+	if status, err := service.UploadStatus(ctx, alice, slow); err != nil || status.Offset != int64(len(content)) {
+		t.Fatalf("the slow upload = %+v, %v; want it whole", status, err)
+	}
+}
+
+// A member who resumes an upload just after another upload of the same file
+// found it left behind keeps it, and the part just sent: the reclaim decides
+// again when it discards, not from its earlier query.
+func TestAPartThatArrivesAfterTheReclaimLookedKeepsItsUpload(t *testing.T) {
+	ctx := context.Background()
+	service, clock, _ := newService(t)
+	private, _ := libraries(t, service, alice)
+	content := bytes.Repeat([]byte{0x46}, 3<<20)
+	request := photos.UploadRequest{LibraryID: private.ID, Name: "resumed.png", ModifiedMS: modified, Size: int64(len(content))}
+	resumed, err := service.BeginUpload(ctx, alice, request)
+	if err != nil {
+		t.Fatal(err)
+	}
+	clock.Advance(3 * time.Minute)
+	arrived := false
+	defer photos.SetAfterReclaimQuery(func(string) {
+		if arrived {
+			return
+		}
+		arrived = true
+		if written, err := service.WriteUpload(ctx, alice, resumed, 0, bytes.NewReader(content[:1<<20])); err != nil || written != 1<<20 {
+			t.Fatalf("the resumed part = %d, %v", written, err)
+		}
+	})()
+	sendUpload(t, service, alice, request, content, 1<<20)
+	if !arrived {
+		t.Fatal("the reclaim never found the idle upload")
+	}
+	if status, err := service.UploadStatus(ctx, alice, resumed); err != nil || status.Offset != 1<<20 {
+		t.Fatalf("the resumed upload = %+v, %v; want its part kept", status, err)
 	}
 }

@@ -2,13 +2,8 @@ import { CircleAlert, Clapperboard, Music2, RotateCcw, ShieldCheck, SlidersHoriz
 import { useEffect, useRef, useState } from "react";
 
 import type { Project } from "../../api/client";
-import { useGenerate, useUpload, useUploadingHere, useUploadStall } from "../../app/features";
-import { useGenerationProgress } from "../../app/generationProgress";
-import { useNav } from "../../app/nav";
-import { useOffline } from "../../app/network";
-import { useUploadEstimate } from "../../app/refinement";
-import { venusUpload } from "../../app/venusUpload";
-import { useWork } from "../../app/works";
+import { useCutScreen } from "../../app/cut";
+import { useNav, useUpload, useUploadEstimate, useUploadStall, useWork } from "../../app/shell";
 import { failureReason } from "../../lib/words";
 import { ConfirmDialog } from "../../ui/ConfirmDialog";
 import { messages as m } from "../../ui/messages";
@@ -17,6 +12,7 @@ import { VenusStar } from "../../ui/VenusMark";
 import s from "./refine.module.css";
 import { SongReplaced } from "./SongReplaced";
 import { StudioHeader } from "./StudioHeader";
+import { useGenerationProgress } from "./useGenerationProgress";
 
 const photos = [4, 1, 2, 3, 7];
 export function Generation({
@@ -29,19 +25,19 @@ export function Generation({
   retryPicture?: () => void;
 }) {
   const nav = useNav();
-  const generate = useGenerate(work.id);
+  const { offline, making } = useCutScreen();
   const query = useWork(work.id, false);
-  const local = useUploadingHere(work.id);
+  const local = making.uploadingHere;
   const uploading = work.state === "uploading" || work.state === "upload_interrupted";
   const failed = work.state === "failed";
   const [leaving, setLeaving] = useState(false);
   const [tried, setTried] = useState(false);
-  const offline = useOffline(work.id);
-  const { state } = useUpload(work);
+  const upload = useUpload(work);
+  const uploadFailed = Boolean(upload.state?.failure);
   const [stale, setStale] = useState<number>();
   if (offline && stale !== query.dataUpdatedAt) setStale(query.dataUpdatedAt);
   const disconnected =
-    query.isError || offline || stale === query.dataUpdatedAt || (uploading && local && !!state?.failure);
+    query.isError || offline || stale === query.dataUpdatedAt || (uploading && local && uploadFailed);
   const [connecting, setConnecting] = useState(false);
   const inFlight = useRef(false);
   const reconnect = async () => {
@@ -54,8 +50,9 @@ export function Generation({
     setConnecting(true);
     try {
       const result = await query.refetch({ cancelRefetch: false });
-      if (local && !result.isError && result.data?.state === "uploading") await venusUpload.retry(work.id);
-      setTried(result.isError || Boolean(venusUpload.getSnapshot()[work.id]?.failure));
+      const again = local && !result.isError && result.data?.state === "uploading";
+      const stillFailing = again ? await upload.retry() : uploadFailed;
+      setTried(result.isError || stillFailing);
     } finally {
       inFlight.current = false;
       setConnecting(false);
@@ -138,13 +135,13 @@ export function Generation({
               <button
                 type="button"
                 className={s.primary}
-                disabled={generate.starting}
-                onClick={() => void generate.retry()}
+                disabled={making.starting}
+                onClick={() => void making.retry()}
               >
                 <RotateCcw size={15} />
                 {t.again}
               </button>
-              <button type="button" disabled={generate.starting} onClick={() => void generate.prepare()}>
+              <button type="button" disabled={making.starting} onClick={() => void making.prepare()}>
                 {t.prepare}
               </button>
             </div>
@@ -216,7 +213,7 @@ export function Generation({
           cancel={t.stayHere}
           onCancel={() => setLeaving(false)}
           onConfirm={() => {
-            void venusUpload.leave(work.id);
+            upload.leave();
             nav.toStart();
           }}
         />

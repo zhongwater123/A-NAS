@@ -251,10 +251,19 @@ def secret(account):
 
 def marked():
     """The members with a job waiting for a plan, the longest waiting first."""
+    entries = []
     try:
-        entries = [(e.stat(follow_symlinks=False).st_mtime, e.name) for e in os.scandir(MARKERS)
-                   if ACCOUNT.fullmatch(e.name) and e.is_file(follow_symlinks=False)]
-    except OSError:
+        with os.scandir(MARKERS) as markers:
+            for entry in markers:
+                if not ACCOUNT.fullmatch(entry.name):
+                    continue
+                try:
+                    info = entry.stat(follow_symlinks=False)
+                except FileNotFoundError:
+                    continue  # VideoCut no longer needs this marker.
+                if stat.S_ISREG(info.st_mode):
+                    entries.append((info.st_mtime, entry.name))
+    except FileNotFoundError:
         return []
     return [name for _, name in sorted(entries)]
 
@@ -796,25 +805,29 @@ async def converse(account, key, claim, texts, title):
 
 
 def plan_round(account, key):
-    """Claim a round for the member and see it through. Unreachable when VideoCut does not answer."""
+    """Claim a round for the member and see it through. True lets the cycle try the next member: VideoCut said
+    that this one has nothing to plan. Any other answer may stand for a round, so the cycle ends with it.
+    Unreachable when VideoCut does not answer."""
     status, claim = videocut(account, "/v1/rounds/claim")
-    if status == 409:
-        say(f"{account}: no job to plan")
-        return
     if status != 200:
+        error = claim.get("error") if isinstance(claim, dict) else None
+        if status == 409 and isinstance(error, dict) and error.get("code") == "no_plan_wanted":
+            say(f"{account}: no job to plan")
+            return True
         say(f"{account}: the claim answered {status}")
-        return
+        return False
     round_id = claim.get("roundId", "") if isinstance(claim, dict) else ""
     if not isinstance(round_id, str) or not ROUND_ID.fullmatch(round_id):
         say(f"{account}: the claim named no round")
-        return
+        return False
     say(f"{account}: round {round_id} of job {claim.get('jobId')} claimed")
     try:
         texts, title = checked(claim)
     except (OSError, ValueError, KeyError) as broken:
         abandon(account, round_id, "error", f"the claim cannot be planned here: {broken}")
-        return
-    asyncio.run(converse(account, key, claim, texts, title))
+    else:
+        asyncio.run(converse(account, key, claim, texts, title))
+    return False
 
 
 # --- the loop ---
@@ -829,6 +842,7 @@ class Planner:
 
     def cycle(self, now):
         """Give the first member who may plan now a round."""
+        started = time.monotonic()
         members = []
         for account in marked():
             grant = plan_grant(account, now)
@@ -841,6 +855,7 @@ class Planner:
             self.until = 0.0
         prune(now)
         counts = load_state()["counts"]
+        answered = False
         for account, (issued, rounds) in members:
             key = f"{account}|{issued}"
             if counts.get(key, 0) >= rounds or not os.path.isfile(os.path.join(TOKENS, f"{account}.env")):
@@ -850,16 +865,24 @@ class Planner:
                     continue
             except Unreachable:
                 continue
+            # Earlier members and the account check can take time. Do not
+            # claim against an expired, revoked or replaced grant.
+            if plan_grant(account, now + (time.monotonic() - started)) != (issued, rounds):
+                continue
             try:
-                plan_round(account, key)
+                try_next = plan_round(account, key)
             except Unreachable as broken:
                 wait = VIDEOCUT_WAITS[min(self.waits, len(VIDEOCUT_WAITS) - 1)]
                 self.waits += 1
                 self.since, self.until = now, now + wait
                 say(f"VideoCut does not answer ({broken}); claiming again in {wait // 60} minutes")
                 return
+            answered = True
+            if not try_next:
+                break
+        # A no-work reply must not reset the backoff if a later claim failed.
+        if answered:
             self.waits = 0
-            return
 
 
 def main():

@@ -8,7 +8,7 @@ import { memberShare, notice, readCursors, sharesHandlers } from "../test/handle
 import { apiError, http, server } from "../test/server";
 import type { Share } from "./api";
 import { useThread } from "./Conversation";
-import { sharesQueryClient } from "./queries";
+import { sharesQueryClient, threadKey } from "./queries";
 import { SharesPanel } from "./SharesPanel";
 import { SharesProvider, useShares } from "./SharesProvider";
 
@@ -49,8 +49,7 @@ function paths() {
 }
 
 // queries gives a hook the query client SharesProvider gives the window.
-function queries() {
-  const client = sharesQueryClient();
+function queries(client = sharesQueryClient()) {
   return ({ children }: { children: ReactNode }) => (
     <QueryClientProvider client={client}>{children}</QueryClientProvider>
   );
@@ -80,18 +79,22 @@ it("resumes a conversation from its last message across polls, refreshes and vis
       });
     }),
   );
+  const client = sharesQueryClient();
   const { result, rerender } = renderHook(({ recipient, visible }) => useThread("s1", recipient, visible), {
     initialProps: { recipient: "bob", visible: true },
-    wrapper: queries(),
+    wrapper: queries(client),
   });
   await tick();
   expect(result.current.messages.map((item) => item.id)).toEqual([1, 2]);
+  const firstMessage = result.current.messages[0];
   newest = 3;
   await tick(3000);
   expect(requests.at(-1)).toEqual({ recipient: "bob", after: 2 });
   expect(result.current.messages.map((item) => item.id)).toEqual([1, 2, 3]);
+  expect(result.current.messages[0]).toBe(firstMessage);
   const unchanged = result.current.messages;
-  act(() => result.current.reload());
+  // A sent reply reads the conversation again this way.
+  act(() => void client.invalidateQueries({ queryKey: threadKey("s1", "bob"), exact: true }));
   await tick();
   expect(requests.at(-1)).toEqual({ recipient: "bob", after: 3 });
   expect(result.current.messages).toBe(unchanged);
@@ -209,6 +212,34 @@ it("refreshes desktop unread counts with the share window closed and no new noti
   } finally {
     Object.defineProperty(document, "visibilityState", { configurable: true, value: "visible" });
   }
+});
+
+it("does not render share-window consumers when only a toast is dismissed", async () => {
+  vi.useFakeTimers();
+  let count = 1;
+  server.use(...sharesHandlers());
+  server.use(http.get("/api/v1/shares/unread", ({ response }) => response(200).json({ received: count, sent: 0 })));
+  const renders = vi.fn();
+  function Badge() {
+    const { unread } = useShares();
+    renders(unread.received);
+    return <output>{unread.received}</output>;
+  }
+  render(
+    <SharesProvider userId="bob" active={false} windowVisible={false} onOpen={() => undefined}>
+      <Badge />
+    </SharesProvider>,
+  );
+  await tick();
+  const close = screen.getByRole("button", { name: "关闭分享通知" });
+  renders.mockClear();
+  fireEvent.click(close);
+  expect(screen.queryByRole("button", { name: "关闭分享通知" })).not.toBeInTheDocument();
+  expect(renders).not.toHaveBeenCalled();
+  count = 2;
+  await tick(30_000);
+  expect(screen.getByRole("status")).toHaveTextContent("2");
+  expect(renders).toHaveBeenLastCalledWith(2);
 });
 
 it("keeps the last unread counts when the server answers counts outside the contract", async () => {

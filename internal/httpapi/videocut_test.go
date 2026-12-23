@@ -79,7 +79,7 @@ func TestVideoCutCenterKeepsToTheContract(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = store.Close() })
-	users := accounts.NewService(store, apiCredentials{}, accounts.Options{})
+	users := accounts.NewService(store, apiCredentials{}, accounts.Options{PasswordCost: fixturePasswordCost})
 	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
 	photoService, err := photos.Open(filepath.Join(dir, "photos"), photos.Options{DisableCapacityReserve: true, Media: shortVideos{}})
 	if err != nil {
@@ -94,7 +94,8 @@ func TestVideoCutCenterKeepsToTheContract(t *testing.T) {
 	if err := app.WriteDemoCatalog(filepath.Join(dir, "videocut", app.CatalogDir)); err != nil {
 		t.Fatal(err)
 	}
-	// Jobs are queued and polled here; no job runs.
+	// Jobs are queued and polled here; idleCompute fails any that runs, so a
+	// request that wakes one waits for it to end.
 	videoCutStore, err := app.Open(t.Context(), filepath.Join(dir, "videocut"),
 		app.Options{Grants: photoservice.LocalGrants(photoService, sessions, nil, logger), Logger: logger,
 			Media: songMedia{}, JobCompute: idleCompute{}, Editing: ffmpegworker.Local{}, Planner: external.FixedPlanner{},
@@ -225,6 +226,14 @@ func TestVideoCutCenterKeepsToTheContract(t *testing.T) {
 	owner.do(http.MethodGet, path+"/song/audio", "", map[string]string{
 		"If-None-Match": heard.Header().Get("ETag"), "If-Modified-Since": heard.Header().Get("Last-Modified"),
 	}, http.StatusOK)
+	// The film's parts as the catalog song makes them (#852), before any
+	// timeline; another member's project is not found.
+	var structure domain.VenusSongStructure
+	decode(t, owner.do(http.MethodGet, path+"/song", "", nil, http.StatusOK).Body, &structure)
+	if structure.Song.ID != "demo-fast" || len(structure.Parts) == 0 {
+		t.Fatalf("song structure = %+v", structure)
+	}
+	bob.do(http.MethodGet, path+"/song", "", nil, http.StatusNotFound)
 	owner.do(http.MethodPost, "/api/v1/videocut/projects", `{"requestKey":"k1","folderName":"周末","files":[`+file("a.mov", true)+`,`+file("b.mov", false)+`]}`, nil, http.StatusOK)
 	owner.do(http.MethodPost, "/api/v1/videocut/projects", `{"requestKey":"k1","folderName":"周末","files":[`+file("c.mov", true)+`]}`, nil, http.StatusConflict)
 	owner.do(http.MethodPost, path+"/generate", `{"requestKey":"g1"}`, nil, http.StatusConflict)
@@ -374,19 +383,27 @@ func TestVideoCutCenterKeepsToTheContract(t *testing.T) {
 	}
 	owner.do(http.MethodGet, "/api/v1/videocut/projects/sample", "", nil, http.StatusOK)
 
+	// 重试 after a failure (#852) goes back to generating, with a planning
+	// grant registered first; another member's project is not found.
+	failVenus(t, filepath.Join(dir, "videocut"), project.ID)
+	bob.do(http.MethodPost, path+"/retry", "", nil, http.StatusNotFound)
+	retryGrants := grants.registered
+	decode(t, owner.do(http.MethodPost, path+"/retry", "", nil, http.StatusOK).Body, &project)
+	if project.State != "generating" || grants.registered != retryGrants+1 {
+		t.Fatalf("retried %+v, grants %d", project, grants.registered-retryGrants)
+	}
+	// The job it wakes runs on the store's scheduler and, with no videos
+	// here, fails the project again: wait for it, so that it writes nothing
+	// under the steps below.
+	receiptWaitFor(t, func() bool {
+		decode(t, owner.do(http.MethodGet, path, "", nil, http.StatusOK).Body, &project)
+		return project.State == "failed"
+	})
+	// Only a failed project is retried: bob's still waits for the upload slot.
+	bob.do(http.MethodPost, "/api/v1/videocut/projects/"+waiting.ID+"/retry", "", nil, http.StatusConflict)
+
 	// The prepare action is available after a failure and does not ask for
 	// a VNAS grant. The same project can then begin generation again.
-	database, err := sqlitedb.Open(filepath.Join(dir, "videocut", videocutdb.DatabaseName), sqlitedb.Options{})
-	if err != nil {
-		t.Fatal(err)
-	}
-	_, err = database.ExecContext(t.Context(), "UPDATE venus_projects SET state = 'failed', failure_step = 'generate', failure_reason = 'too_few_assets' WHERE id = ?", project.ID)
-	if closeErr := database.Close(); err == nil {
-		err = closeErr
-	}
-	if err != nil {
-		t.Fatal(err)
-	}
 	bob.do(http.MethodPost, path+"/prepare", "", nil, http.StatusNotFound)
 	decode(t, owner.do(http.MethodPost, path+"/prepare", "", nil, http.StatusOK).Body, &project)
 	if project.State != "pending" {
@@ -704,15 +721,34 @@ func TestVideoCutCenterKeepsToTheContract(t *testing.T) {
 	off := checkedProduct(t, httpapi.ProductDependencies{
 		Reader: fake.NewHealthy(), DataSource: httpapi.DataSourceSimulated, Accounts: users, Logger: logger,
 	})
-	for _, path := range []string{"/api/v1/videocut", "/api/v1/videocut/projects"} {
-		request := httptest.NewRequest(http.MethodGet, "http://127.0.0.1:8080"+path, nil)
-		request.AddCookie(owner.cookie)
-		request.Header.Set("X-Forwarded-For", owner.forwardedFor)
-		recorder := httptest.NewRecorder()
-		off.ServeHTTP(recorder, request)
-		if recorder.Code != http.StatusNotFound {
-			t.Fatalf("switched off, %s: %d %s", path, recorder.Code, recorder.Body)
-		}
+	for _, call := range []struct{ method, path, body string }{
+		{http.MethodGet, "/api/v1/videocut", ""},
+		{http.MethodGet, "/api/v1/videocut/projects", ""},
+		{http.MethodGet, "/api/v1/videocut/notices", ""},
+		{http.MethodPost, "/api/v1/videocut/projects", `{"requestKey":"disabled","files":[` + file("a.mov", true) + `]}`},
+	} {
+		t.Run("disabled "+call.method+" "+call.path, func(t *testing.T) {
+			offClient := *owner
+			offClient.t, offClient.handler = t, off
+			got := offClient.do(call.method, call.path, call.body, nil, http.StatusNotFound)
+			if code := answerCode(got); code != "not_found" {
+				t.Errorf("switched off, %s %s: code = %q", call.method, call.path, code)
+			}
+		})
+	}
+}
+
+// failVenus fails Venus project id, under root, at the generate step as
+// too_few_assets, as the planning does when it runs out of videos.
+func failVenus(t *testing.T, root, id string) {
+	t.Helper()
+	database, err := sqlitedb.Open(filepath.Join(root, videocutdb.DatabaseName), sqlitedb.Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = database.Close() }()
+	if _, err := database.ExecContext(t.Context(), "UPDATE venus_projects SET state = 'failed', failure_step = 'generate', failure_reason = 'too_few_assets' WHERE id = ?", id); err != nil {
+		t.Fatal(err)
 	}
 }
 
@@ -867,7 +903,7 @@ func (mergeModel) Ask(ctx context.Context, prompt app.AssistantPrompt, call app.
 	return err
 }
 
-// idleCompute lets jobs be queued; no job runs in this test.
+// idleCompute lets jobs be queued, and fails any that runs in this test.
 type idleCompute struct{}
 
 func (idleCompute) Catalog(context.Context, videocutcompute.CatalogRequest) ([]string, error) {

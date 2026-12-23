@@ -10,8 +10,7 @@ import { ThumbsDown, ThumbsUp } from "lucide-react";
 import { useId, useState } from "react";
 
 import type { AssistantRating } from "../../api/client";
-import { useCut } from "../../app/cutStore";
-import { useAssistant } from "../../app/features";
+import { useCut, useCutScreen } from "../../app/cut";
 import { messages } from "../../ui/messages";
 import { useToast } from "../../ui/Toast";
 import styles from "./cut.module.css";
@@ -23,8 +22,8 @@ const REASONS = Object.keys(chat.reasons) as Reason[];
 // WANTED_MAX is the contract's longest 说说你想要的.
 const WANTED_MAX = 200;
 
-export function Rating({ workId, messageId, rating }: { workId: string; messageId: string; rating?: "up" | "down" }) {
-  const { rate } = useAssistant(workId);
+export function Rating({ messageId, rating }: { messageId: string; rating?: "up" | "down" }) {
+  const { rate } = useCutScreen().assistant;
   const toast = useToast();
   const exporting = useCut((state) => state.mode === "exporting");
   const [open, setOpen] = useState(false);

@@ -1,7 +1,7 @@
 # 成员文件分享
 
 状态：implemented
-更新时间：2026-11-16
+更新时间：2026-12-16
 
 ## 目标
 
@@ -128,12 +128,12 @@
 - 接收者的主按钮为“保存全部”，勾选后变为“保存所选 N 项”。私聊收起时顶部显示最新一条消息，分享者的留言不会被藏起来。
 - 文件区提供目录面包屑、当前文件夹搜索、全选和跨目录保留选择；文件夹在前、按名称排序。点击文件预览、点击文件夹进入，悬停时可单独保存某一项。目录与消息各自滚动，收到消息不滚动整个窗口。
 - 预览覆盖整个分享窗口，外观与文件管理的查看器一致：左右方向键在当前文件夹的文件间切换，可直接保存；不能预览的格式显示文件信息和保存入口。
-- 保存位置弹窗左侧选个人空间或可写的共享文件夹，右侧逐级浏览，可新建文件夹；只列出可写位置，写入时服务端再次检查。最新的保存任务在文件区底部显示进度、项数和本次选择的位置，其余记录折叠。
+- 保存位置弹窗左侧选个人空间或可写的共享文件夹，右侧逐级浏览，可新建文件夹；只列出可写位置，写入时服务端再次检查。最新的保存任务在文件区底部显示进度、文件数和保存到的位置，其余记录折叠；保存结束后，“在文件管理中显示”打开那个文件夹。文件数不含为保留目录结构而建的上级文件夹，只存了空文件夹时按文件夹计。保存到的位置只由当前页面记住：换看别的分享或关闭分享窗口后仍显示，刷新页面或退出登录后不再显示。
 
 ### 私聊
 
 - 消息按天分隔，同一人五分钟内的连续消息合并显示；只在自己最后一条消息下显示对方是否已读。
-- 发出者有多名接收者时，私聊顶部用头像切换讨论；每个讨论有自己的草稿和已读位置。
+- 发出者有多名接收者时，私聊顶部用头像切换讨论；每个讨论有自己的草稿和已读位置。回执丢失或内容不符时保留草稿和重试标识。重试原文沿用对应标识，另一条消息发送成功只清空编辑框和它自己的标识。此后，如果私聊里已显示从该次尝试起自己发出的相同文字，再输入相同文字算新消息；读取失败或还没显示时仍按重试处理。草稿和重发标识只在这份分享打开时保留，换看别的分享或关闭窗口后清空。
 - Enter 发送，Shift+Enter 换行，输入法组字时的 Enter 不发送；输入框随内容增高，最多五行。分享结束后不能回复并说明原因。
 - 私聊收起不丢草稿，不推进隐藏消息的已读游标，也不抑制该讨论的新消息提醒；撤回、到期、私聊隔离等规则不变。
 - 自己发出的消息对自己视为已读，但若之前还有对方的未读消息，已读游标不越过它们；分享时附的留言对分享者也是已读。
@@ -146,8 +146,8 @@
 
 ### 提醒
 
-- 在线收到新分享或新回复时，状态栏下方弹出提醒：对方头像与名称、回复内容或分享名称；同一讨论的多条回复合并为一条并计数。提醒 10 秒后自动消失，指针悬停时保留，点击打开对应分享或私聊。正在查看对应讨论时不弹提醒。
-- 登录或刷新后不逐条重放此前的提醒：若有新内容，只弹一条汇总提醒，未读以列表与快捷栏角标为准，离线期间的分享和回复由此补收。
+- 在线收到新分享或新回复时，状态栏下方弹出提醒：对方头像与名称、回复内容或分享名称；同一讨论的多条回复合并为一条并计数。提醒 10 秒后自动消失，指针悬停时保留，点击打开对应分享或私聊。待办、家庭中心等的提示同时出现时，分享的提醒排在它们下面，互不遮挡。正在查看对应讨论时不弹提醒。
+- 登录或刷新后不逐条重放此前的提醒：若有新内容，只弹一条汇总提醒，未读以列表与快捷栏角标为准，离线期间的分享和回复由此补收。汇总提醒、“还有 N 条提醒”和快捷栏没有指定某个分享：只有发出的分享有新内容时打开“发出”，否则打开“收到”；窗口打开后不因数量变化自己换列表。
 
 ### 表情
 
@@ -183,5 +183,5 @@
 - ADR：[统一身份与文件 ACL](../adr/0008-use-unified-linux-identities-and-filesystem-acls.md)、[相册服务身份与 Catalog 授权](../adr/0011-run-the-photo-library-as-a-dedicated-service-identity.md)。
 - 规格：[基础存储与共享](basic-storage-and-sharing.md)、[统一身份与文件授权](unified-identity-and-file-acl.md)、[传输中心](transfer-center.md)。
 - 现有代码：[文件代理](../../internal/filebroker/rootbroker/server.go)、[文件操作](../../internal/files/service.go)、[桌面](../../web/src/desktop/Desktop.tsx)与[通知](../../web/src/desktop/NotificationCenter.tsx)、[文件预览](../../web/src/files/FileViewer.tsx)。
-- 界面：[分享窗口](../../web/src/shares/SharesPanel.tsx)、[详情](../../web/src/shares/ShareDetail.tsx)、[私聊](../../web/src/shares/Conversation.tsx)、[提醒与未读](../../web/src/shares/SharesProvider.tsx)；[界面测试](../../web/src/shares/shares.test.tsx)与[轮询测试](../../web/src/shares/polling.test.tsx)；未读规则的两边共用[样例](../../internal/shares/testdata/unread.json)；已读游标见[讨论](../../internal/shares/discussions.go)与[测试](../../internal/shares/lifecycle_test.go)。
+- 界面：[分享窗口](../../web/src/shares/SharesPanel.tsx)、[详情](../../web/src/shares/ShareDetail.tsx)、[私聊](../../web/src/shares/Conversation.tsx)、[提醒与未读](../../web/src/shares/SharesProvider.tsx)；[界面测试](../../web/src/shares/shares.test.tsx)、[轮询测试](../../web/src/shares/polling.test.tsx)与[草稿和重发测试](../../web/src/shares/Conversation.drafts.test.tsx)；未读规则的两边共用[样例](../../internal/shares/testdata/unread.json)；已读游标见[讨论](../../internal/shares/discussions.go)与[测试](../../internal/shares/lifecycle_test.go)。
 - 现有测试参考：[文件操作测试](../../internal/files/service_test.go)、[文件管理测试](../../web/src/files/FilePanel.test.tsx)。

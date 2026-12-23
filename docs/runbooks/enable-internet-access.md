@@ -59,6 +59,7 @@
    - 预期：`cat /etc/a-nas/internet.env` 正好四行。域名用小写；中文域名写成 `xn--` 形式。
    - 完成标准：文件属主为 root，内容与上面一致。
 5. 在 NAS 上应用配置（root）：运行 `a-nas-site`。还没有装包含本功能的版本时，先按[部署 A-NAS 软件包](deploy-a-nas-packages.md)安装，安装时同样会应用。`anas-site.service` 发现 `internet.env` 后先校验四项配置，确认 Caddy 2.7 起的版本、WireGuard 与 nftables 都已安装，再写入隧道配置与 Caddy 的互联网站点；`a-nas-generator` 让产品服务监听 `127.0.0.1:8081`，开机时启动防火墙与隧道。
+   - 若 systemd 配置重新载入失败，`a-nas-site` 会在重启任何服务前退出；先按报错排查，再重试。
    - 预期：`a-nas-site` 以 0 结束；`journalctl -u anas-site -b -o cat` 中有 `internet entry: https://<域名> through 172.25.4.8:51820; this NAS's tunnel public key: <NAS 公钥>`。
    - 完成标准：
      - `systemctl is-active anas-internet-firewall wg-quick@wg-anas caddy anas-api` 均为 `active`；

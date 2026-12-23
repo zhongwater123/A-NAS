@@ -5,6 +5,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -92,6 +93,40 @@ func TestVenusNASAdmissionChecksRevisionAndAccess(t *testing.T) {
 	}
 	if len(e.lib.asked) != 0 || e.project(nasAlice, p.ID).State != domain.VenusPending {
 		t.Fatal("invalid file started a job")
+	}
+}
+
+// A NAS draft's grant is registered before its project is kept. Stopped in
+// between, reconciling revokes it, and leaves alone one VideoCut did not make.
+func TestVenusNASGrantWithoutItsProjectIsRevoked(t *testing.T) {
+	e := newUploadEnv(t)
+	ctx := t.Context()
+	f := nasClip(e.lib, "draft.mp4", "d")
+	other, err := e.lib.Register(ctx, "alice", "project:montage", []string{f.NASAssetID})
+	if err != nil {
+		t.Fatal(err)
+	}
+	e.store.Exec(t, "CREATE TRIGGER fault BEFORE INSERT ON venus_projects BEGIN SELECT RAISE(ABORT, 'injected failure'); END")
+	if _, _, err := e.store.CreateVenusWithSources(ctx, nasAlice, "alice", "draft", "", "", []domain.VenusLocalFile{f}); err == nil {
+		t.Fatal("the project was kept")
+	}
+	e.store.Exec(t, "DROP TRIGGER fault")
+	var left []string
+	e.lib.mu.Lock()
+	for id := range e.lib.grants {
+		if id != other.ID {
+			left = append(left, id)
+		}
+	}
+	e.lib.mu.Unlock()
+	if len(left) != 1 {
+		t.Fatalf("grants registered for the draft = %v", left)
+	}
+	_ = e.store.Close()
+	e.store = openStore(t, e.root, e.lib, e.clock.now)
+	e.store.Upkeep(ctx)
+	if revoked := e.lib.revokedGrants(); !slices.Equal(revoked, left) {
+		t.Fatalf("revoked = %v; want the draft's grant alone, %v", revoked, left)
 	}
 }
 

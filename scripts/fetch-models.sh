@@ -9,8 +9,10 @@
 # in DIR, in the directories listed below (layout), from which the
 # release content store is filled (scripts/build-content-packages.sh). A file already in place that
 # passes the check is kept. An interrupted download, or a join that runs out
-# of room, keeps the parts it finished in DIR/.incoming/<sha256>/; a file
-# that fails the check is removed, and the next run downloads it again.
+# of room, keeps the parts it finished in DIR/.incoming/<sha256>/; a download
+# that fails the check is removed, and the next run downloads it again. The
+# file it replaces stays until then, except for a split one, whose room the
+# join needs.
 #
 # --publish uploads the files the given manifests pin from the same layout in
 # DIR, after the same check. It skips a model whose release exists already:
@@ -20,9 +22,9 @@
 #        scripts/fetch-models.sh --publish DIR MANIFEST...
 # DIR is D:\A-NAS-models (/mnt/d/A-NAS-models in WSL) on Windows and
 # ~/A-NAS-models on macOS. Without MANIFEST, fetch all except the internal evaluation scorer,
-# which takes its manifest given explicitly, and the montage center's music models (allin1,
+# which takes its manifest given explicitly, and VideoCut's music models (allin1,
 # htdemucs), which are not in the repository while their licence is pending: they come from
-# Hugging Face (docs/runbooks/enable-montage-music.md). Both forms need jq and gh signed in to an account that can read
+# Hugging Face (docs/runbooks/enable-videocut-music.md). Both forms need jq and gh signed in to an account that can read
 # (for --publish, write) the repository; ANAS_ASSETS_REPO names another one.
 # VideoCut's search model (videocut-jd) is also left out until its release is published.
 set -euo pipefail
@@ -89,46 +91,60 @@ fetch() {
     echo "$target"
     return
   fi
-  mkdir -p -- "$incoming"
-  # gh writes an asset under its own name as it downloads, so a part an
-  # interruption cut short goes before --skip-existing would keep it.
-  if listing=$(gh release view "sha256-$4" --repo "$assets" --json assets --jq '.assets[] | "\(.size) \(.name)"'); then
-    while read -r bytes asset; do
-      if [[ -f "$incoming/$asset" && "$(wc -c <"$incoming/$asset" | tr -d ' ')" != "$bytes" ]]; then
-        rm -f -- "$incoming/$asset"
-      fi
-    done <<<"$listing"
-  fi
-  if ! gh release download "sha256-$4" --repo "$assets" --dir "$incoming" --skip-existing; then
-    rmdir -- "$incoming" "$root/.incoming" 2>/dev/null || true
-    echo "cannot download $1 (release sha256-$4) from $assets" >&2
+  # Before downloading anything: mv would put a valid model inside a directory
+  # at its path, and the rm before a join would stop on it without a reason.
+  if [[ -d "$target" ]]; then
+    echo "the model destination $target is a directory" >&2
     exit 4
   fi
-  # A file in place that failed the check goes once its replacement is here,
-  # so the join does not need room for both.
-  rm -f -- "$target"
-  parts=("$incoming/$2".part-*)
-  if [[ -f "${parts[0]}" ]]; then
-    # While the parts are here, the file is joined again, over whatever a join
-    # cut short left; one that fails goes at once, so its room is free.
-    if ! cat -- "${parts[@]}" >"$incoming/$2"; then
-      rm -f -- "$incoming/$2"
-      echo "cannot join $2 (is the disk full?): free some room and run again; the downloaded parts stay" >&2
+  mkdir -p -- "$incoming"
+  # A failed placement can leave a verified join after its parts were removed.
+  # Reuse it without requiring access to the release, but never trust its size alone.
+  if ! pinned "$incoming/$2" "$3" "$4"; then
+    # --skip-existing would keep even a full-length file with a wrong
+    # digest. Discard just the failed candidate, keeping its split parts.
+    if [[ -f "$incoming/$2" ]]; then rm -f -- "$incoming/$2"; fi
+    # gh writes an asset under its own name as it downloads, so a part an
+    # interruption cut short goes before --skip-existing would keep it.
+    if listing=$(gh release view "sha256-$4" --repo "$assets" --json assets --jq '.assets[] | "\(.size) \(.name)"'); then
+      while read -r bytes asset; do
+        if [[ -f "$incoming/$asset" && "$(wc -c <"$incoming/$asset" | tr -d ' ')" != "$bytes" ]]; then
+          rm -f -- "$incoming/$asset"
+        fi
+      done <<<"$listing"
+    fi
+    if ! gh release download "sha256-$4" --repo "$assets" --dir "$incoming" --skip-existing; then
+      rmdir -- "$incoming" "$root/.incoming" 2>/dev/null || true
+      echo "cannot download $1 (release sha256-$4) from $assets" >&2
       exit 4
     fi
-  elif [[ ! -f "$incoming/$2" ]]; then
-    echo "release sha256-$4 in $assets holds no $2" >&2
-    exit 4
-  fi
-  if ! pinned "$incoming/$2" "$3" "$4"; then
-    rm -rf -- "$incoming"
-    echo "the downloaded $2 does not match its manifest; run again to download it again" >&2
-    exit 4
+    parts=("$incoming/$2".part-*)
+    if [[ -f "${parts[0]}" ]]; then
+      # Free the stale file before joining: otherwise the old file, the parts
+      # and their join must all fit. An unsplit download is already assembled,
+      # so it can leave the old file in place until the verified replacement.
+      rm -f -- "$target"
+      # While the parts are here, the file is joined again, over whatever a join
+      # cut short left; one that fails goes at once, so its room is free.
+      if ! cat -- "${parts[@]}" >"$incoming/$2"; then
+        rm -f -- "$incoming/$2"
+        echo "cannot join $2 (is the disk full?): free some room and run again; the downloaded parts stay" >&2
+        exit 4
+      fi
+    elif [[ ! -f "$incoming/$2" ]]; then
+      echo "release sha256-$4 in $assets holds no $2" >&2
+      exit 4
+    fi
+    if ! pinned "$incoming/$2" "$3" "$4"; then
+      rm -rf -- "$incoming"
+      echo "the downloaded $2 does not match its manifest; run again to download it again" >&2
+      exit 4
+    fi
   fi
   # The parts go before the file takes its place: a run stopped between the
   # two would leave them in .incoming, which the next run, finding the file
   # in place, never visits.
-  rm -f -- "${parts[@]}"
+  rm -f -- "$incoming/$2".part-*
   mkdir -p -- "$5"
   mv -f -- "$incoming/$2" "$target"
   rm -rf -- "$incoming"

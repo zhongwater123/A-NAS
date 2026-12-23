@@ -279,6 +279,8 @@ type Service struct {
 	mediaWake chan struct{}
 	// ai runs local AI and owns what its rounds share (airunner.go).
 	ai *aiRunner
+	// organised keeps the counts AIStatus gives until the Catalog changes.
+	organised organisedCounts
 	// filmMu keeps two saves of one film from both importing it.
 	filmMu keylock.Map[filmKey]
 	// compute is Options.Compute.
@@ -339,6 +341,10 @@ type Service struct {
 	// imports lines up the resumable uploads whose bytes all arrived for an
 	// import slot (startImports).
 	imports importQueue
+	// writing counts, by upload, the parts arriving now: reclaimAbandoned
+	// leaves those uploads however long a part takes over a slow link.
+	writingMu sync.Mutex
+	writing   map[string]int
 }
 
 const (

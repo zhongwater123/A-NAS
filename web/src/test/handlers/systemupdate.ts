@@ -62,6 +62,7 @@ export function systemUpdateHandlers(options: SystemUpdateOptions = {}) {
           previous: status.current,
           current: status.candidate,
           candidate: undefined,
+          spaceEstimateIncomplete: undefined,
           records: [{ at, kind: "updated", version: status.candidate, from: status.current, by: "owner" }],
         };
       } else if (action === "revert" && status.previous) {

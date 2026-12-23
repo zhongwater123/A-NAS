@@ -6,15 +6,16 @@ import type { ReactNode } from "react";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 
 import "../../../test/resizeObserver";
+
 import { publishFocusedWindow } from "../../../desktop/focusedWindow";
 import { WINDOW_ID } from "../../../desktop/windowSnapshot";
 import { http, server } from "../../../test/server";
-import { CutProvider, createCutStore } from "../../app/cutStore";
-import { keys } from "../../app/works";
+import { CutScreen, createCutStore } from "../../app/cut";
 import { VenusFake } from "../../mocks/fake";
 import { videocutHandlers } from "../../mocks/handlers";
+import { keys } from "../../model/works";
 import { messages } from "../../ui/messages";
-import { ToastProvider } from "../../ui/Toast";
+import { VenusProviders } from "../../VenusProviders";
 import { VideoCutPanel } from "./LegacyPanel";
 import { ThisShot } from "./ThisShot";
 
@@ -126,11 +127,11 @@ describe("分镜: replacing a shot with a candidate (M7-1)", () => {
     client.setQueryData(keys.timeline(workId), fake.timeline(workId));
     render(
       <QueryClientProvider client={client}>
-        <ToastProvider>
-          <CutProvider store={createCutStore({ mode: "exporting" })}>
+        <VenusProviders>
+          <CutScreen workId={workId} store={createCutStore({ mode: "exporting" })}>
             <ThisShot workId={workId} slot={2} />
-          </CutProvider>
-        </ToastProvider>
+          </CutScreen>
+        </VenusProviders>
       </QueryClientProvider>,
     );
     const panel = screen.getByRole("region", { name: "分镜" });

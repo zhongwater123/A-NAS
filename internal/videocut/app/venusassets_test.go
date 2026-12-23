@@ -25,8 +25,8 @@ type uploadEnv struct {
 func newUploadEnv(t *testing.T) *uploadEnv {
 	t.Helper()
 	c := &clock{at: time.Date(2026, 12, 1, 9, 0, 0, 0, time.UTC)}
-	lib := newLibrary()
-	return &uploadEnv{venusEnv: &venusEnv{t: t, store: openStore(t, t.TempDir(), lib, c.now), clock: c}, lib: lib, keys: map[string]string{}}
+	lib, root := newLibrary(), t.TempDir()
+	return &uploadEnv{venusEnv: &venusEnv{t: t, store: openStore(t, root, lib, c.now), clock: c}, lib: lib, root: root, keys: map[string]string{}}
 }
 
 // uploading is alice's project of names, every file read and selected,
@@ -618,6 +618,37 @@ func TestReconcilingKeepsAVenusGrantAndDeletingRevokesIt(t *testing.T) {
 	if _, ok := e.lib.videos["asset:k:a.mov"]; !ok {
 		t.Fatal("the video left the library")
 	}
+}
+
+// A Venus project is kept, with the record that VideoCut made it, before a
+// grant is registered for it. Stopped after the registration and before the
+// project kept its grant, it takes the grant when it starts again, however
+// often, and deleting it revokes the grant; one never given a video has no
+// grant and loses nothing.
+func TestAVenusGrantRegisteredButNotKeptStaysWithItsProject(t *testing.T) {
+	ctx := t.Context()
+	e := newUploadEnv(t)
+	lib := e.lib
+	given := e.uploadingAs("k", "a.mov")
+	e.create("user:alice", "m", localFile("b.mov", 2))
+	if _, err := lib.Register(ctx, "alice", given.ID, []string{"asset:k:a.mov"}); err != nil {
+		t.Fatal(err)
+	}
+	grant, _ := lib.grantOf(given.ID)
+	for range 3 {
+		_ = e.store.Close()
+		e.store = openStore(t, e.root, lib, e.clock.now)
+		e.store.Upkeep(ctx)
+	}
+	if revoked := lib.revokedGrants(); len(revoked) != 0 {
+		t.Fatalf("reconciling revoked %v", revoked)
+	}
+	if err := e.store.DeleteVenusProject(ctx, "user:alice", given.ID); err != nil {
+		t.Fatal(err)
+	}
+	eventually(t, "deleting the project revokes the grant it took", func() bool {
+		return slices.Equal(lib.revokedGrants(), []string{grant.ID})
+	})
 }
 
 func TestAFileKeepsTheVideoItWasGiven(t *testing.T) {

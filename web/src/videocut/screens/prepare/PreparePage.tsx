@@ -1,10 +1,8 @@
 import { useState } from "react";
 
 import type { Project } from "../../api/client";
-import { useGenerate, useLocalFiles, useSelection } from "../../app/features";
-import { importingFiles } from "../../app/importBatch";
-import { missingSelectedCount } from "../../app/localImport";
-import { usePreview } from "../../app/resources";
+import { PrepareScreen, usePrepareScreen } from "../../app/prepare";
+import { usePreview } from "../../app/shell";
 import { waitsForUploadSlot } from "../../lib/pages";
 import { ActionButton } from "../../ui/ActionButton";
 import { ConfirmDialog } from "../../ui/ConfirmDialog";
@@ -17,28 +15,37 @@ import own from "./prepare.module.css";
 import { AspectPicker, MusicPicker, StylePicker } from "./Settings";
 
 export function PreparePage({ work }: { work: Project }) {
-  const generate = useGenerate(work.id);
+  return (
+    <PrepareScreen work={work}>
+      <Prepare work={work} />
+    </PrepareScreen>
+  );
+}
+
+function Prepare({ work }: { work: Project }) {
+  const { selection, generate, importing, paused, missingSelected, missingSelectedNow } = usePrepareScreen();
   const song = usePreview("song");
-  const { batches, entries } = useLocalFiles();
   const [askStars, setAskStars] = useState(false);
-  const selection = useSelection(work.id);
+  // The omitted stars being selected, before 开始生成 goes on. Any other
+  // selection still being saved leaves the button on: generating waits for it.
+  const [including, setIncluding] = useState(false);
   const toast = useToast();
   const omitted = work.files.filter((f) => f.starred && !f.selected);
   const includeStars = async () => {
     setAskStars(false);
+    setIncluding(true);
     const saved = await selection.change(omitted.map((f) => ({ fileId: f.id, selected: true })));
+    setIncluding(false);
     if (!saved) return;
-    if (missingSelectedCount(saved, entries)) {
+    if (missingSelectedNow(saved)) {
       toast(messages.missingStarOriginal);
       return;
     }
     void generate.start();
   };
-  const paused = Boolean(batches.get(work.id)?.paused);
-  const importing = importingFiles(work, entries);
   const allRead = work.state === "pending" && !importing;
   const chosen = work.files.filter((file) => file.read && !file.readFailed && file.selected).length;
-  const ready = allRead && chosen > 0 && !missingSelectedCount(work, entries);
+  const ready = allRead && chosen > 0 && !missingSelected;
   const uploadBlocked = allRead && waitsForUploadSlot(work);
   return (
     <div className={own.page}>
@@ -57,7 +64,7 @@ export function PreparePage({ work }: { work: Project }) {
       <div className={own.prepare}>
         <div className={own.body} inert={generate.starting}>
           <div className={own.files}>
-            <DayOverview work={work} paused={paused} />
+            <DayOverview work={work} />
           </div>
           <aside className={own.settings} aria-label={messages.settingsTitle}>
             <MusicPicker work={work} locked={generate.starting} />
@@ -76,7 +83,7 @@ export function PreparePage({ work }: { work: Project }) {
                   else if (omitted.length) setAskStars(true);
                   else void generate.start();
                 }}
-                disabled={generate.starting || selection.saving || !ready || uploadBlocked}
+                disabled={generate.starting || including || !ready || uploadBlocked}
               >
                 {!importing && <VenusStar />}
                 {importing ? (paused ? messages.waitForResume : messages.waitForImport) : messages.startGenerating}

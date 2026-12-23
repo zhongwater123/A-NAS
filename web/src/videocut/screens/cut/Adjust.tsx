@@ -3,13 +3,16 @@ import { useEffect, useLayoutEffect, useRef, useState } from "react";
 
 import { HintButton } from "../../../ui/HintButton";
 import type { Candidates, Shot, Timeline } from "../../api/client";
-import { type Trial, useCut, useCutStore } from "../../app/cutStore";
-import { useEditor } from "../../app/editor";
-import { ASSISTANT_TIMEOUT, useCandidates, useImported } from "../../app/features";
-import { frameURL } from "../../app/media";
-import { usePlayer } from "../../app/player";
-import { useSearch } from "../../app/refinement";
-import { useWork } from "../../app/works";
+import {
+  ASSISTANT_TIMEOUT,
+  type Trial,
+  useCandidates,
+  useCut,
+  useCutScreen,
+  useImported,
+  useSearch,
+} from "../../app/cut";
+import { frameURL, useWork } from "../../app/shell";
 import { filmPosition } from "../../lib/time";
 import { ActionButton } from "../../ui/ActionButton";
 import { messages as m } from "../../ui/messages";
@@ -31,9 +34,7 @@ export function Adjust({
   drag: TrackDrag;
 }) {
   const toast = useToast();
-  const store = useCutStore();
-  const player = usePlayer(workId);
-  const editor = useEditor(workId);
+  const { store, player, editor } = useCutScreen();
   const trial = useCut((state) => (state.trial?.slot === shot.slot ? state.trial : undefined));
   const loaded = useCut((state) => state.loadedTrial);
   const canApply = trial && (!trial.candidate || loaded === trial);

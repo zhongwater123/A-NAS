@@ -271,6 +271,18 @@ func (l *library) grantOf(projectID string) (grant, bool) {
 	return grant{}, false
 }
 
+// unrevoke brings back a revoked grant with assets, as a Catalog restored
+// to before its revocation.
+func (l *library) unrevoke(grantID string, assets ...string) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	g := l.grants[grantID]
+	g.revoked = false
+	for _, id := range assets {
+		g.assets[id] = true
+	}
+}
+
 // forget drops the project's grant, as a Catalog restored to before it.
 func (l *library) forget(projectID string) {
 	l.mu.Lock()
@@ -546,8 +558,9 @@ func TestReconcilingFollowsWhatThePhotoLibraryHolds(t *testing.T) {
 	lib.mu.Unlock()
 	lib.setDown(false)
 	unfinished, _ := lib.grantOf(projectOf(t, lib, "asset:a5"))
-	// A grant no project holds, and the Catalog restored to before the
-	// second project's grant.
+	// A grant no project holds that VideoCut did not make, as the montage
+	// center's from before the rename, and the Catalog restored to before
+	// the second project's grant.
 	if _, err := lib.Register(ctx, "alice", "project:orphan", []string{"asset:a3"}); err != nil {
 		t.Fatal(err)
 	}
@@ -557,8 +570,8 @@ func TestReconcilingFollowsWhatThePhotoLibraryHolds(t *testing.T) {
 	_ = store.Close()
 	store = openStore(t, root, lib, nil)
 	store.Upkeep(ctx)
-	if revoked := lib.revokedGrants(); !slices.Equal(revoked, []string{orphan.ID}) {
-		t.Fatalf("revoked = %v; want the grant no project holds (%s) alone", revoked, orphan.ID)
+	if revoked := lib.revokedGrants(); len(revoked) != 0 {
+		t.Fatalf("revoked = %v; want none: VideoCut did not make the grant no project holds (%s)", revoked, orphan.ID)
 	}
 	if detail, err := store.Project(ctx, "user:alice", kept.ID); err != nil || detail.Assets[0].Status != app.AssetAvailable {
 		t.Fatalf("kept project = %+v, %v", detail, err)
@@ -575,8 +588,8 @@ func TestReconcilingFollowsWhatThePhotoLibraryHolds(t *testing.T) {
 	// The second, never repeated, is settled by the next round: its project
 	// goes and its grant is revoked.
 	store.Upkeep(ctx)
-	if revoked := lib.revokedGrants(); !slices.Equal(revoked, []string{orphan.ID, unfinished.ID}) {
-		t.Fatalf("revoked = %v; want the unfinished creation's grant (%s) too", revoked, unfinished.ID)
+	if revoked := lib.revokedGrants(); !slices.Equal(revoked, []string{unfinished.ID}) {
+		t.Fatalf("revoked = %v; want the unfinished creation's grant (%s) alone", revoked, unfinished.ID)
 	}
 	page, err := store.Projects(ctx, "user:alice", "")
 	if err != nil || len(page.Items) != 3 {
@@ -585,6 +598,105 @@ func TestReconcilingFollowsWhatThePhotoLibraryHolds(t *testing.T) {
 	// Its key, repeated now, makes a project anew.
 	if again, created, err := store.CreateProject(ctx, "user:alice", "alice", "key:4", "", []string{"asset:a5"}); err != nil || !created || again.Assets[0].Status != app.AssetAvailable {
 		t.Fatalf("repeating the settled request = %+v, %v, %v", again, created, err)
+	}
+}
+
+// A device moving from main's montage center keeps its old projects' photo
+// grants however often VideoCut starts, so that going back to main they
+// still open their videos; what VideoCut made itself and no project holds
+// any more is still revoked, and a member's deletion forgets both.
+func TestReconcilingLeavesTheMontageCentersGrantsAlone(t *testing.T) {
+	ctx := context.Background()
+	store, lib, root := newStore(t)
+	// The montage center registered these before the rename; again is the
+	// video it adds after going back.
+	montage := []struct{ owner, first, again string }{{"alice", "asset:a1", "asset:a3"}, {"bob", "asset:b1", "asset:b1"}}
+	for _, m := range montage {
+		if _, err := lib.Register(ctx, m.owner, "project:montage-"+m.owner, []string{m.first}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// A project VideoCut made, deleted, and its grant back with a Catalog
+	// restored to before the revocation.
+	made, _, err := store.CreateProject(ctx, "user:alice", "alice", "key:1", "", []string{"asset:a2"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := store.DeleteProject(ctx, "user:alice", made.ID); err != nil {
+		t.Fatal(err)
+	}
+	left, _ := lib.grantOf(made.ID)
+	eventually(t, "deleting revokes the project's grant", func() bool {
+		return slices.Equal(lib.revokedGrants(), []string{left.ID})
+	})
+	lib.unrevoke(left.ID, "asset:a2")
+
+	for range 3 {
+		_ = store.Close()
+		store = openStore(t, root, lib, nil)
+		store.Upkeep(ctx)
+	}
+	if revoked := lib.revokedGrants(); !slices.Equal(revoked, []string{left.ID, left.ID}) {
+		t.Fatalf("revoked = %v; want VideoCut's own grant (%s) again, alone", revoked, left.ID)
+	}
+	for _, m := range montage {
+		kept, ok := lib.grantOf("project:montage-" + m.owner)
+		if !ok || kept.revoked || len(kept.assets) != 1 {
+			t.Fatalf("the montage center's grant for %s = %+v, %v", m.owner, kept, ok)
+		}
+		// main's montage center adds to it again (RegisterGrant).
+		if _, err := lib.Register(ctx, m.owner, "project:montage-"+m.owner, []string{m.again}); err != nil {
+			t.Fatalf("registering the montage center's grant again for %s: %v", m.owner, err)
+		}
+	}
+
+	if err := store.RemoveAccount(ctx, "user:alice"); err != nil {
+		t.Fatal(err)
+	}
+	if own := store.Count(t, "SELECT COUNT(*) FROM own_projects WHERE owner_user_id = 'user:alice'"); own != 0 {
+		t.Fatalf("projects VideoCut made that a deleted member keeps = %d", own)
+	}
+}
+
+// Making a project keeps it, with the record that VideoCut made it, in one
+// transaction before its grant is registered, and records the grant after.
+// Stopped between the steps, however often it starts again, reconciling
+// settles each: a project never registered goes, and one registered but
+// never recorded goes with its grant revoked, VideoCut's own.
+func TestReconcilingSettlesACreationStoppedBetweenItsSteps(t *testing.T) {
+	ctx := context.Background()
+	store, lib, root := newStore(t)
+	// Kept and recorded; the photo library never got the registration.
+	lib.setDown(true)
+	if _, _, err := store.CreateProject(ctx, "user:alice", "alice", "key:1", "", []string{"asset:a1"}); !errors.Is(err, domain.ErrPhotosUnavailable) {
+		t.Fatalf("CreateProject() before registering = %v", err)
+	}
+	lib.setDown(false)
+	// Registered; stopped before the grant was recorded.
+	lib.mu.Lock()
+	lib.registered = func() { lib.setDown(true) }
+	lib.mu.Unlock()
+	if _, _, err := store.CreateProject(ctx, "user:alice", "alice", "key:2", "", []string{"asset:a2"}); !errors.Is(err, domain.ErrPhotosUnavailable) {
+		t.Fatalf("CreateProject() after registering = %v", err)
+	}
+	lib.mu.Lock()
+	lib.registered = nil
+	lib.mu.Unlock()
+	lib.setDown(false)
+	registered, _ := lib.grantOf(projectOf(t, lib, "asset:a2"))
+
+	for range 3 {
+		_ = store.Close()
+		store = openStore(t, root, lib, nil)
+		// The round after the one that first found a batch settles it.
+		store.Upkeep(ctx)
+		store.Upkeep(ctx)
+	}
+	if revoked := lib.revokedGrants(); !slices.Equal(revoked, []string{registered.ID}) {
+		t.Fatalf("revoked = %v; want the grant registered but not recorded (%s) alone", revoked, registered.ID)
+	}
+	if page, err := store.Projects(ctx, "user:alice", ""); err != nil || len(page.Items) != 0 {
+		t.Fatalf("projects after settling = %+v, %v", page, err)
 	}
 }
 

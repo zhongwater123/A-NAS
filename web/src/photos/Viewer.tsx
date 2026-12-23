@@ -12,7 +12,18 @@ import {
   Square,
   Trash2,
 } from "lucide-react";
-import { KeyboardEvent, useCallback, useEffect, useEffectEvent, useLayoutEffect, useRef, useState } from "react";
+import {
+  KeyboardEvent,
+  type ReactNode,
+  type Ref,
+  useCallback,
+  useEffect,
+  useEffectEvent,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
 import { type ReactZoomPanPinchContentRef, TransformComponent, TransformWrapper } from "react-zoom-pan-pinch";
 
 import { type SwipeStart, swipeEnd, swipeStart } from "../lib/swipe";
@@ -47,6 +58,9 @@ interface Props {
   // A changed photo, such as a new name, for the views to show.
   onChanged: (asset: PhotoAsset) => void;
   actions: ViewerActions;
+  // The window's toasts and the progress of its actions, shown over the photo:
+  // the viewer covers the rest of the window.
+  notices?: ReactNode;
 }
 
 const idleDelay = 2600;
@@ -85,6 +99,89 @@ function fly(root: HTMLElement, src: string, from: DOMRect, to: DOMRect, reverse
   return animation.finished.finally(() => image.remove());
 }
 
+type PreviewAttempt = { number: number; status: "loading" | "ready" | "failed" };
+
+// Keep each photo's preview state with its source and each retry with its own image.
+function ViewerPhoto({
+  asset,
+  src,
+  zoom,
+  onZoomed,
+  returnFocus,
+}: {
+  asset: PhotoAsset;
+  src: string;
+  zoom: Ref<ReactZoomPanPinchContentRef>;
+  onZoomed: (zoomed: boolean) => void;
+  returnFocus: () => void;
+}) {
+  const [attempt, setAttempt] = useState<PreviewAttempt>({ number: 0, status: "loading" });
+  const ready = attempt.status === "ready";
+  const failed = attempt.status === "failed";
+  // An image keeps the handlers of the attempt it was shown for, so a late
+  // event of one a retry replaced finds another attempt here and changes nothing.
+  const settle = (status: "ready" | "failed") =>
+    setAttempt((current) => (current === attempt && current.status === "loading" ? { ...current, status } : current));
+  const retry = () => {
+    returnFocus();
+    setAttempt((current) =>
+      current === attempt && current.status === "failed" ? { number: current.number + 1, status: "loading" } : current,
+    );
+  };
+  // An image error does not tell us why it failed, or whether the thumbnail loaded.
+  const message = failed ? "无法显示清晰预览。" : !ready && attempt.number > 0 ? "正在重新加载预览…" : "";
+
+  return (
+    <>
+      <TransformWrapper
+        ref={zoom}
+        minScale={1}
+        maxScale={8}
+        centerOnInit
+        limitToBounds
+        doubleClick={{ mode: "toggle", step: 1.4 }}
+        wheel={{ step: 0.18 }}
+        panning={{ velocityDisabled: true }}
+        onTransform={(_, state) => onZoomed(state.scale > 1.01)}
+      >
+        <TransformComponent wrapperClass={styles.phZoomWrapper} contentClass={styles.phZoomContent}>
+          <div className={styles.phViewerImage}>
+            {asset.thumbnail === "ready" && !ready && (
+              <img className={styles.phViewerLow} src={thumbnailURL(asset.id)} alt="" draggable={false} />
+            )}
+            <img
+              key={attempt.number}
+              className={`${styles.phViewerFull}${ready ? ` ${styles.ready}` : ""}`}
+              src={src}
+              alt={asset.name}
+              draggable={false}
+              onLoad={() => settle("ready")}
+              onError={() => settle("failed")}
+            />
+          </div>
+        </TransformComponent>
+      </TransformWrapper>
+      {message && (
+        <div className={styles.phPreviewFeedback}>
+          <p role="status">{message}</p>
+          {failed && (
+            <button
+              type="button"
+              onClick={retry}
+              onKeyDown={(event) => {
+                // Let a focused button use Space instead of starting the slideshow.
+                if (event.key === " ") event.stopPropagation();
+              }}
+            >
+              重试预览
+            </button>
+          )}
+        </div>
+      )}
+    </>
+  );
+}
+
 // Viewer shows one photo or video at a time over the whole window.
 export function Viewer({
   assets,
@@ -98,14 +195,18 @@ export function Viewer({
   onInfo,
   onChanged,
   actions,
+  notices,
 }: Props) {
-  const asset = assets[index];
+  const listed = assets[index];
+  const [details, setDetails] = useState<PhotoAsset>();
+  // The list keeps a photo's old name until the viewer closes; its details
+  // have the new one as soon as it is renamed here.
+  const name = listed && details?.id === listed.id ? details.name : listed?.name;
+  const asset = useMemo(() => (listed && name ? { ...listed, name } : listed), [listed, name]);
   const root = useRef<HTMLDivElement>(null);
   const stage = useRef<HTMLDivElement>(null);
   const zoom = useRef<ReactZoomPanPinchContentRef>(null);
   const player = useRef<VideoControls>(null);
-  const [details, setDetails] = useState<PhotoAsset>();
-  const [originalReady, setOriginalReady] = useState(false);
   const [entering, setEntering] = useState(Boolean(origin));
   const [closing, setClosing] = useState(false);
   const [idle, setIdle] = useState(false);
@@ -125,7 +226,6 @@ export function Viewer({
     setDetails(undefined);
     setLivePlaying(false);
     setLiveError(false);
-    setOriginalReady(false);
     setZoomed(false);
   }
   // The neighbours' originals load ahead.
@@ -219,6 +319,7 @@ export function Viewer({
   const film = assets.slice(start, index + filmstripReach + 1);
   const moment = momentOf(asset);
   const video = Boolean(asset.video);
+  const photoSrc = displayURL(asset);
   const keyDown = (event: KeyboardEvent) => {
     // Typing a tag keeps its keys; Escape there only leaves the field.
     if ((event.target as HTMLElement).closest("video") && event.key !== "Escape") return;
@@ -428,33 +529,14 @@ export function Viewer({
               onDownload={() => actions.download([asset])}
             />
           ) : (
-            <TransformWrapper
-              key={asset.id}
-              ref={zoom}
-              minScale={1}
-              maxScale={8}
-              centerOnInit
-              limitToBounds
-              doubleClick={{ mode: "toggle", step: 1.4 }}
-              wheel={{ step: 0.18 }}
-              panning={{ velocityDisabled: true }}
-              onTransform={(_, state) => setZoomed(state.scale > 1.01)}
-            >
-              <TransformComponent wrapperClass={styles.phZoomWrapper} contentClass={styles.phZoomContent}>
-                <div className={styles.phViewerImage}>
-                  {asset.thumbnail === "ready" && !originalReady && (
-                    <img className={styles.phViewerLow} src={thumbnailURL(asset.id)} alt="" draggable={false} />
-                  )}
-                  <img
-                    className={`${styles.phViewerFull}${originalReady ? ` ${styles.ready}` : ""}`}
-                    src={displayURL(asset)}
-                    alt={asset.name}
-                    draggable={false}
-                    onLoad={() => setOriginalReady(true)}
-                  />
-                </div>
-              </TransformComponent>
-            </TransformWrapper>
+            <ViewerPhoto
+              key={photoSrc}
+              asset={asset}
+              src={photoSrc}
+              zoom={zoom}
+              onZoomed={setZoomed}
+              returnFocus={() => root.current?.focus({ preventScroll: true })}
+            />
           )}
           {livePlaying && (
             <video
@@ -498,6 +580,21 @@ export function Viewer({
               <ChevronRight />
             </button>
           )}
+          {/* oxlint-disable-next-line jsx-a11y/click-events-have-key-events, jsx-a11y/no-static-element-interactions */}
+          <div
+            // A toast leaves with the button pressed in it, such as 撤销. The
+            // viewer takes the focus first, so its keys go on working.
+            onClick={(event) => {
+              if ((event.target as HTMLElement).closest("button:not([aria-expanded])"))
+                root.current?.focus({ preventScroll: true });
+            }}
+            // The space bar presses the focused button instead of starting the slideshow.
+            onKeyDown={(event) => {
+              if (event.key === " ") event.stopPropagation();
+            }}
+          >
+            {notices}
+          </div>
         </div>
 
         <div ref={strip} className={styles.phFilmstrip} aria-label="胶片条">
@@ -506,7 +603,7 @@ export function Viewer({
               type="button"
               key={item.id}
               className={start + offset === index ? styles.current : ""}
-              aria-label={`跳到 ${item.name}`}
+              aria-label={`跳到 ${item.id === asset.id ? asset.name : item.name}`}
               aria-current={start + offset === index}
               onClick={() => onIndex(start + offset)}
               style={{ aspectRatio: `${Math.min(2, Math.max(0.5, (item.width || 1) / (item.height || 1)))}` }}
@@ -532,6 +629,12 @@ export function Viewer({
             onChanged={(value) => {
               setDetails(value);
               onChanged(value);
+            }}
+            onRenamed={(name) => {
+              // Only the name: the answer to a rename leaves out the tags and
+              // albums shown here.
+              setDetails((shown) => ({ ...(shown ?? asset), name }));
+              onChanged({ ...asset, name });
             }}
           />
         )}

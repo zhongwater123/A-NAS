@@ -287,4 +287,4 @@ PRD 没写清或前后矛盾、写接口契约前要定的：
 - 上一版规格：[剪辑中心](videocut-center.md)
 - Issue：总 issue [#689](https://github.com/zhongwater123/A-NAS/issues/689)、骨架与接口契约 [#690](https://github.com/zhongwater123/A-NAS/issues/690)、网页分层 [#639](https://github.com/zhongwater123/A-NAS/issues/639)、新交互 [#632](https://github.com/zhongwater123/A-NAS/issues/632)
 - 代码：[`web/src/videocut/`](../../web/src/videocut/)、上传队列 [`web/src/transfers/store.ts`](../../web/src/transfers/store.ts)
-- 生成与恢复：[进度](../../web/src/videocut/app/generationProgress.ts)、[上传中断](../../web/src/videocut/app/venusUpload.ts)、[关页标记](../../web/src/videocut/app/uploadDraft.ts)、[重连与首帧测试](../../web/src/videocut/screens/cut/Generation.test.tsx)、[续传测试](../../web/src/videocut/screens/prepare/PreparePage.test.tsx)
+- 生成与恢复：[进度](../../web/src/videocut/lib/generationProgress.ts)、[上传中断](../../web/src/videocut/model/venusUpload.ts)、[关页标记](../../web/src/videocut/model/uploadDraft.ts)、[重连与首帧测试](../../web/src/videocut/screens/cut/Generation.test.tsx)、[续传测试](../../web/src/videocut/screens/prepare/PreparePage.test.tsx)

@@ -52,10 +52,20 @@ func TestAnotherMembersPrivateLibraryIsIndistinguishableFromNothing(t *testing.T
 			_, err := service.Similar(ctx, namedBob, a, photos.SimilarRequest{})
 			return err
 		},
-		"timeline":    func(l, _, _ string) error { _, err := service.Timeline(ctx, namedBob, l, "", 10); return err },
-		"entries":     func(l, d, _ string) error { _, err := service.ListDirectory(ctx, namedBob, l, d, "", 0); return err },
-		"trash":       func(l, _, _ string) error { _, err := service.ListTrash(ctx, namedBob, l); return err },
-		"empty trash": func(l, _, _ string) error { _, err := service.EmptyTrash(ctx, namedBob, l); return err },
+		"match assets in batch": func(l, _, _ string) error {
+			keys := make([]photos.FileKey, 5)
+			size := int64(len(encodePNG(40)))
+			for i := range keys {
+				keys[i] = photos.FileKey{Name: "secret.png", Size: size, ModifiedMS: modified}
+			}
+			_, err := service.MatchAssets(ctx, namedBob, l, keys)
+			return err
+		},
+		"timeline":        func(l, _, _ string) error { _, err := service.Timeline(ctx, namedBob, l, "", 10); return err },
+		"timeline months": func(l, _, _ string) error { _, err := service.TimelineMonths(ctx, namedBob, l); return err },
+		"entries":         func(l, d, _ string) error { _, err := service.ListDirectory(ctx, namedBob, l, d, "", 0); return err },
+		"trash":           func(l, _, _ string) error { _, err := service.ListTrash(ctx, namedBob, l); return err },
+		"empty trash":     func(l, _, _ string) error { _, err := service.EmptyTrash(ctx, namedBob, l); return err },
 		"rename": func(_, _, a string) error {
 			_, err := service.Update(ctx, namedBob, a, photos.AssetUpdate{Name: new("x.png")})
 			return err
@@ -110,6 +120,52 @@ func TestAnotherMembersPrivateLibraryIsIndistinguishableFromNothing(t *testing.T
 	// Nothing Bob did changed Alice's library.
 	if got, err := service.Get(ctx, namedAlice, aliceAsset.ID); err != nil || got.Name != "secret.png" || got.Trash != nil {
 		t.Fatalf("alice's photo changed: %+v, %v", got, err)
+	}
+}
+
+// A large library's months are counted in ranges instead of row by row
+// (timeline_months.go). That path too tells a member nothing about a library
+// they cannot see, and leaves out what is in the trash of one they can.
+func TestMonthsCountedInRangesShowOnlyWhatTheMemberSees(t *testing.T) {
+	ctx := t.Context()
+	const copies = 20
+	t.Cleanup(photos.SetMinTimelineRangeAssets(copies))
+	service, _, root := newService(t)
+	alicePrivate, shared := libraries(t, service, namedAlice)
+	libraries(t, service, namedBob)
+	secret := importPhoto(t, service, namedAlice, alicePrivate.ID, "", "secret.png", encodePNG(40))
+	everyones := importPhoto(t, service, namedAlice, shared.ID, "", "for everyone.png", encodePNG(43))
+	trashed := importPhoto(t, service, namedAlice, shared.ID, "", "trashed.png", encodePNG(44))
+	if _, err := service.Trash(ctx, namedAlice, trashed.ID); err != nil {
+		t.Fatal(err)
+	}
+	// The trashed photos have a month of their own, which must not appear.
+	db := catalogDB(t, root)
+	if _, err := db.ExecContext(ctx, "UPDATE assets SET taken_at = '2001-02-03T04:05:06.000000000Z' WHERE id = ?", trashed.ID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.ExecContext(ctx, `WITH RECURSIVE n(v) AS (SELECT 1 UNION ALL SELECT v+1 FROM n WHERE v < ?)
+INSERT INTO assets(id, library_id, object_id, name, uploaded_by, imported_at, taken_at, trashed_at, trashed_by, purge_after)
+SELECT id || ':' || v, library_id, object_id, name, uploaded_by, imported_at, taken_at, trashed_at, trashed_by, purge_after FROM assets, n`, copies); err != nil {
+		t.Fatal(err)
+	}
+	for _, library := range []photos.Library{alicePrivate, shared} {
+		if ranges, err := service.CountsMonthsInRanges(ctx, namedBob, library.ID); err != nil || !ranges {
+			t.Fatalf("%s library counted in ranges = %t, %v; want true", library.Kind, ranges, err)
+		}
+	}
+
+	_, hidden := service.TimelineMonths(ctx, namedBob, alicePrivate.ID)
+	_, missing := service.TimelineMonths(ctx, namedBob, "library:missing")
+	if !errors.Is(hidden, photos.ErrNotFound) || hidden.Error() != missing.Error() {
+		t.Errorf("hidden library's months: %v, missing library's: %v; want the same not-found", hidden, missing)
+	}
+	want := []photos.TimelineMonth{{Month: everyones.ImportedAt.Local().Format("2006-01"), Photos: 1 + copies}}
+	if months, err := service.TimelineMonths(ctx, namedBob, shared.ID); err != nil || !slices.Equal(months, want) {
+		t.Errorf("shared months for bob = %v, %v; want %v", months, err, want)
+	}
+	if months, err := service.TimelineMonths(ctx, namedAlice, alicePrivate.ID); err != nil || len(months) != 1 || months[0].Photos != 1+copies {
+		t.Errorf("alice's own months = %v, %v; want the %d photos of %s", months, err, 1+copies, secret.Name)
 	}
 }
 
@@ -544,5 +600,36 @@ func TestNASReferencesAreNotAlbumAssetsOrTransferable(t *testing.T) {
 	album, err := s.RemoveAccount(ctx, photos.AccountRemoval{UserID: namedAlice.UserID, Transfer: true, AdminID: admin.UserID, AdminUsername: admin.Username})
 	if err != nil || album != "" {
 		t.Fatalf("unexpected transferred reference: %q, %v", album, err)
+	}
+}
+
+func TestMatchAssetBatchOmitsVideoForAssistant(t *testing.T) {
+	ctx := t.Context()
+	service, _, _ := videoService(t, phoneVideo())
+	_, shared := libraries(t, service, namedAlice)
+	clip, still := mp4Bytes(3), encodePNG(43)
+	create := func(name string, content []byte) photos.Asset {
+		t.Helper()
+		asset, err := service.Import(ctx, namedAlice, photos.ImportRequest{
+			LibraryID: shared.ID, Name: name, ModifiedMS: modified, Content: bytes.NewReader(content),
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return asset
+	}
+	video, image := create("video.mp4", clip), create("still.png", still)
+	videoKey := photos.FileKey{Name: "video.mp4", Size: int64(len(clip)), ModifiedMS: modified}
+	imageKey := photos.FileKey{Name: "still.png", Size: int64(len(still)), ModifiedMS: modified}
+	keys := []photos.FileKey{videoKey, imageKey, videoKey, imageKey, videoKey}
+	userMatches, err := service.MatchAssets(ctx, namedAlice, shared.ID, keys)
+	if err != nil || !slices.Equal(userMatches, []string{video.ID, image.ID, video.ID, image.ID, video.ID}) {
+		t.Fatalf("member's matches = %q, %v", userMatches, err)
+	}
+	assistant := namedAlice
+	assistant.Assistant = true
+	assistantMatches, err := service.MatchAssets(ctx, assistant, shared.ID, keys)
+	if err != nil || !slices.Equal(assistantMatches, []string{"", image.ID, "", image.ID, ""}) {
+		t.Fatalf("assistant's matches = %q, %v", assistantMatches, err)
 	}
 }

@@ -5,11 +5,11 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { http, server } from "../../../test/server";
 import type { Project } from "../../api/client";
-import { photoAlbum } from "../../app/album";
-import { localImport } from "../../app/localImport";
-import { venusUpload } from "../../app/venusUpload";
 import { VenusFake } from "../../mocks/fake";
 import { videocutHandlers } from "../../mocks/handlers";
+import { photoAlbum } from "../../model/album";
+import { localImport } from "../../model/localImport";
+import { venusUpload } from "../../model/venusUpload";
 import { VideoCutPanel } from "../../VideoCutPanel";
 
 // The browser's reading stands in here: jsdom decodes no video. A file
@@ -45,7 +45,7 @@ vi.mock("../../../lib/pickedFiles", async (actual) => ({
 
 // The photo library stands in for the upload that resume starts: it has
 // none of the files and holds every upload.
-vi.mock("../../app/album", () => ({
+vi.mock("../../model/album", () => ({
   photoAlbum: {
     known: async (files: File[]) => files.map(() => undefined),
     upload: (files: File[]) => files.map(() => new Promise<string>(() => undefined)),
@@ -57,6 +57,17 @@ vi.mock("../../app/album", () => ({
 
 const modified = Date.parse("2026-11-20T08:00:00Z");
 const video = (name: string) => new File([new Uint8Array(10)], name, { lastModified: modified });
+// listed is a file the server already has read, as VenusFake.create takes it.
+const listed = (name: string, takenAt = "2026-11-02T20:00:00+08:00") => ({
+  name,
+  size: 10,
+  modifiedAt: new Date(modified).toISOString(),
+  read: true,
+  duration: 8,
+  width: 1920,
+  height: 1080,
+  takenAt,
+});
 
 let fake: VenusFake;
 beforeEach(() => {
@@ -94,16 +105,7 @@ async function prepare(names: string[], poll = 30): Promise<Project> {
 function openDraft(names: string[]): Project {
   return fake.create(
     `create:${names.join()}`,
-    names.map((name) => ({
-      name,
-      size: 10,
-      modifiedAt: new Date(modified).toISOString(),
-      read: true,
-      duration: 8,
-      width: 1920,
-      height: 1080,
-      takenAt: "2026-11-02T20:00:00+08:00",
-    })),
+    names.map((name) => listed(name)),
   ).project;
 }
 
@@ -122,18 +124,7 @@ const start = () => screen.getByRole("button", { name: /^(开始 AI 剪辑|素�
 const box = (name: string) => screen.getByRole("checkbox", { name: `勾选 ${name}` });
 
 function occupyUploadSlot() {
-  const { project } = fake.create("create:other", [
-    {
-      name: "other.mov",
-      size: 10,
-      modifiedAt: new Date(modified).toISOString(),
-      read: true,
-      duration: 8,
-      width: 1920,
-      height: 1080,
-      takenAt: "2026-11-04T20:00:00+08:00",
-    },
-  ]);
+  const { project } = fake.create("create:other", [listed("other.mov", "2026-11-04T20:00:00+08:00")]);
   fake.generate(project.id, "generate:other");
   return project.id;
 }
@@ -527,8 +518,12 @@ describe("the prepare page's files", () => {
   });
 
   it("adds files up to 200 (添加素材)", async () => {
-    const names = Array.from({ length: 198 }, (_, i) => `${i}.mov`);
-    await prepare(names);
+    // The existing files are already imported, as when reopening a work.
+    const files = Array.from({ length: 198 }, (_, i) => listed(`${i}.mov`));
+    const { project } = fake.create("create:near-limit", files);
+    // Polls as slowly as the page does by default (VideoCutPanel): the
+    // tests' 30 ms keeps 198 files busy on CI.
+    await openWork(project, 5_000);
     picked.files = [video("x.mov"), video("y.mov"), video("z.mov")];
     await append();
     expect(await screen.findByText(/还可以添加 2 段/)).toBeInTheDocument();
@@ -660,6 +655,30 @@ describe("the prepare page's files", () => {
     expect(box("a.mov")).toBeChecked();
   });
 
+  it("takes 开始生成 while a 勾选 is still saved, and generates with it once saved", async () => {
+    const project = await prepare(["a.mov", "b.mov"]);
+    await waitFor(() => expect(start()).toBeEnabled());
+    let release = () => {};
+    const saving = new Promise<void>((go) => {
+      release = go;
+    });
+    server.use(
+      http.patch("/api/v1/videocut/projects/{projectId}/selection", async () => {
+        await saving;
+        return undefined;
+      }),
+    );
+    const generated = vi.spyOn(fake, "generate");
+    await userEvent.click(box("a.mov"));
+    expect(start()).toBeEnabled();
+    await userEvent.click(start());
+    await waitFor(() => expect(start()).toBeDisabled());
+    expect(generated).not.toHaveBeenCalled();
+    release();
+    await waitFor(() => expect(generated).toHaveBeenCalledOnce());
+    expect(fake.project(project.id).files.map((file) => file.selected)).toEqual([false, true]);
+  });
+
   it("puts back a 勾选 the server refused, without waiting for the next read", async () => {
     await prepare(["a.mov", "b.mov"], 60_000);
     await waitFor(() => expect(box("a.mov")).toBeChecked());
@@ -754,6 +773,28 @@ describe("the prepare page's files", () => {
     await userEvent.click(await screen.findByRole("button", { name: "重新选择文件继续" }));
     await waitFor(() => expect(start()).toBeEnabled());
     expect(screen.getByText("已选 3 / 3")).toBeInTheDocument();
+  });
+  it("does not generate when a star just included has no original in this tab", async () => {
+    const project = openDraft(["a.mov", "star.mov"]);
+    fake.select(project.id, [{ fileId: project.files[1].id, selected: false, starred: true }]);
+    await openWork(project);
+    picked.files = [video("a.mov")];
+    await userEvent.click(await screen.findByRole("button", { name: "重新选择文件继续" }));
+    await waitFor(() => expect(start()).toBeEnabled());
+    const generated = vi.spyOn(fake, "generate");
+    await userEvent.click(start());
+    await userEvent.click(await screen.findByRole("button", { name: "勾选并继续" }));
+    expect(await screen.findByText("请先补回星标原片，或取消该素材的星标")).toBeInTheDocument();
+    expect(box("star.mov")).toBeChecked();
+    expect(start()).toBeDisabled();
+    expect(generated).not.toHaveBeenCalled();
+  });
+  it("asks for no file again after a reload when every clip is on the NAS", async () => {
+    const { project } = fake.create("nas-only", [{ ...listed("cloud.mov"), nasAssetId: "ref:cloud" }]);
+    await openWork(project);
+    await waitFor(() => expect(start()).toBeEnabled());
+    expect(screen.queryByRole("button", { name: /重新选择/ })).toBeNull();
+    expect(screen.queryByText("这个标签页没有这些文件，开始生成前要重新选择")).toBeNull();
   });
   it("keeps 开始生成 off while this tab has none of the files, until they are chosen again", async () => {
     await prepare(["a.mov"]);

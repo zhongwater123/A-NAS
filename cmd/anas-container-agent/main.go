@@ -74,7 +74,11 @@ func run(logger *slog.Logger) error {
 	}
 	// An install still running on shutdown is cancelled and rolled back
 	// before the agent exits; an uninstall is let finish.
-	defer apps.Stop()
+	defer func() {
+		if err := apps.Stop(); err != nil {
+			logger.Error("finished app jobs could not be recorded; the next start rolls back their installs and repeats their uninstalls", "error", err)
+		}
+	}()
 
 	listener, err := listen(socketPath)
 	if err != nil {

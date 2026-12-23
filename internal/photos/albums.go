@@ -39,20 +39,24 @@ type albumRecord struct {
 	library library
 }
 
+const albumColumns = "SELECT al.id, al.library_id, al.name, al.created_by, al.created_at, "
+const albumLibrary = `, l.kind, IFNULL(l.owner_user_id, ''), l.created_at
+FROM albums al
+JOIN libraries l ON l.id = al.library_id`
+
+// Album access only needs the record and its library, never its summary.
+const albumMetadataSelect = albumColumns + "0, ''" + albumLibrary
+
 // albumSelect reads albums with how many photos p sees in each and the
 // newest of them as its cover.
 func albumSelect(p Principal) string {
 	shown := listedAssets(p, "a")
-	return `
-SELECT al.id, al.library_id, al.name, al.created_by, al.created_at,
+	return albumColumns + `
        (SELECT COUNT(*) FROM album_assets aa JOIN assets a ON a.id = aa.asset_id
         WHERE aa.album_id = al.id AND ` + shown + `),
        IFNULL((SELECT a.id FROM album_assets aa JOIN assets a ON a.id = aa.asset_id
                WHERE aa.album_id = al.id AND ` + shown + `
-               ORDER BY IFNULL(a.taken_at, a.imported_at) DESC, a.id DESC LIMIT 1), ''),
-       l.kind, IFNULL(l.owner_user_id, ''), l.created_at
-FROM albums al
-JOIN libraries l ON l.id = al.library_id`
+               ORDER BY IFNULL(a.taken_at, a.imported_at) DESC, a.id DESC LIMIT 1), '')` + albumLibrary
 }
 
 func scanAlbum(row rowScanner) (albumRecord, error) {
@@ -132,29 +136,30 @@ func (s *Service) RenameAlbum(ctx context.Context, p Principal, albumID, name st
 	if !ok {
 		return Album{}, ErrInvalidName
 	}
-	return s.changeAlbum(ctx, p, albumID, func(tx *sql.Tx, record albumRecord) error {
+	var renamed Album
+	err := s.changeAlbum(ctx, p, albumID, &renamed, func(tx *sql.Tx, record albumRecord) error {
 		if _, err := tx.ExecContext(ctx, "UPDATE albums SET name = ? WHERE id = ?", name, record.ID); err != nil {
 			return conflictOnUnique(err)
 		}
 		return s.audit(ctx, tx, p.UserID, "photo.album_renamed", record.ID, name)
 	})
+	return renamed, err
 }
 
 // DeleteAlbum removes an album; its photos stay in the library.
 func (s *Service) DeleteAlbum(ctx context.Context, p Principal, albumID string) error {
-	_, err := s.changeAlbum(ctx, p, albumID, func(tx *sql.Tx, record albumRecord) error {
+	return s.changeAlbum(ctx, p, albumID, nil, func(tx *sql.Tx, record albumRecord) error {
 		if _, err := tx.ExecContext(ctx, "DELETE FROM albums WHERE id = ?", record.ID); err != nil {
 			return err
 		}
 		return s.audit(ctx, tx, p.UserID, "photo.album_deleted", record.ID, record.Name)
 	})
-	return err
 }
 
 // AlbumPhotos pages through an album's photos outside the trash, newest
 // first.
 func (s *Service) AlbumPhotos(ctx context.Context, p Principal, albumID, cursor string, limit int) (Page, error) {
-	record, err := s.visibleAlbum(ctx, s.db, p, albumID)
+	record, err := s.visibleAlbumMetadata(ctx, s.db, p, albumID)
 	if err != nil {
 		return Page{}, err
 	}
@@ -167,7 +172,7 @@ func (s *Service) AlbumPhotos(ctx context.Context, p Principal, albumID, cursor 
 // made there.
 func (s *Service) AddToAlbum(ctx context.Context, p Principal, albumID, assetID string) (Asset, error) {
 	var added assetRecord
-	_, err := s.changeAlbum(ctx, p, albumID, func(tx *sql.Tx, album albumRecord) error {
+	err := s.changeAlbum(ctx, p, albumID, nil, func(tx *sql.Tx, album albumRecord) error {
 		source, err := s.visibleAsset(ctx, tx, p, assetID)
 		if err != nil {
 			return err
@@ -198,7 +203,7 @@ func (s *Service) AddToAlbum(ctx context.Context, p Principal, albumID, assetID 
 
 // RemoveFromAlbum takes a photo out of an album without deleting it.
 func (s *Service) RemoveFromAlbum(ctx context.Context, p Principal, albumID, assetID string) error {
-	_, err := s.changeAlbum(ctx, p, albumID, func(tx *sql.Tx, album albumRecord) error {
+	return s.changeAlbum(ctx, p, albumID, nil, func(tx *sql.Tx, album albumRecord) error {
 		result, err := tx.ExecContext(ctx, "DELETE FROM album_assets WHERE album_id = ? AND asset_id = ?", album.ID, assetID)
 		if err != nil {
 			return err
@@ -211,14 +216,13 @@ func (s *Service) RemoveFromAlbum(ctx context.Context, p Principal, albumID, ass
 		}
 		return s.audit(ctx, tx, p.UserID, "photo.album_removed", album.ID, assetID)
 	})
-	return err
 }
 
-func (s *Service) visibleAlbum(ctx context.Context, q queryer, p Principal, albumID string) (albumRecord, error) {
+func (s *Service) visibleAlbumMetadata(ctx context.Context, q queryer, p Principal, albumID string) (albumRecord, error) {
 	if !p.valid() {
 		return albumRecord{}, ErrForbidden
 	}
-	record, err := scanAlbum(q.QueryRowContext(ctx, albumSelect(p)+" WHERE al.id = ?", albumID))
+	record, err := scanAlbum(q.QueryRowContext(ctx, albumMetadataSelect+" WHERE al.id = ?", albumID))
 	if err != nil {
 		return albumRecord{}, err
 	}
@@ -228,12 +232,11 @@ func (s *Service) visibleAlbum(ctx context.Context, q queryer, p Principal, albu
 	return record, nil
 }
 
-// changeAlbum runs change, which also writes its audit events, on an album p
-// may change, and returns the album as it is afterwards.
-func (s *Service) changeAlbum(ctx context.Context, p Principal, albumID string, change func(*sql.Tx, albumRecord) error) (Album, error) {
-	var changed Album
-	err := s.withTx(ctx, func(tx *sql.Tx) error {
-		record, err := s.visibleAlbum(ctx, tx, p, albumID)
+// changeAlbum runs change, including its audit events, on an album p may
+// change. Only callers that return the updated summary request one.
+func (s *Service) changeAlbum(ctx context.Context, p Principal, albumID string, result *Album, change func(*sql.Tx, albumRecord) error) error {
+	return s.withTx(ctx, func(tx *sql.Tx) error {
+		record, err := s.visibleAlbumMetadata(ctx, tx, p, albumID)
 		if err != nil {
 			return err
 		}
@@ -243,14 +246,15 @@ func (s *Service) changeAlbum(ctx context.Context, p Principal, albumID string, 
 		if err := change(tx, record); err != nil {
 			return err
 		}
-		updated, err := scanAlbum(tx.QueryRowContext(ctx, albumSelect(p)+" WHERE al.id = ?", albumID))
-		if errors.Is(err, ErrNotFound) {
-			return nil // deleted
+		if result == nil {
+			return nil
 		}
-		changed = updated.Album
+		updated, err := scanAlbum(tx.QueryRowContext(ctx, albumSelect(p)+" WHERE al.id = ?", albumID))
+		if err == nil {
+			*result = updated.Album
+		}
 		return err
 	})
-	return changed, err
 }
 
 func (s *Service) albumsOf(ctx context.Context, assetID string) ([]AlbumRef, error) {
