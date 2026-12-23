@@ -1069,6 +1069,8 @@ describe("the upload queue", () => {
     ["network", 0, ""],
     ["gateway", 502, ""],
     ["pending", 423, "upload_receipt_pending"],
+    ["an uncertain save", 422, "upload_result_unknown"],
+    ["an uncertain save, from an older NAS", 423, "upload_result_unknown"],
   ] as const)("does not repeat an empty upload after %s", async (_, status, code) => {
     const empty = file("empty.txt", 0);
     store.enqueue([{ file: empty }], target);

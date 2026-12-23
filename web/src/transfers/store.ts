@@ -257,7 +257,7 @@ export function classifyUploadError(error: Error, upload?: LocalUpload): Classif
   if (
     (status === 422 || status === 423) &&
     detailed.originalRequest.getMethod() === "POST" &&
-    code === "upload_receipt_pending"
+    (code === "upload_receipt_pending" || code === "upload_result_unknown")
   ) {
     return classified("invalid", status, "upload_creation_unconfirmed", message);
   }
