@@ -3213,6 +3213,10 @@ button.set-row-command.danger {
   height: 24px;
   color: inherit;
 }
+.set-banner .volume-read-action {
+  min-height: 26px;
+  margin-inline-start: 8px;
+}
 .set-banner.error {
   color: #a32c38;
   background: var(--set-danger-soft);
