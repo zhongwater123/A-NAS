@@ -620,7 +620,7 @@ func (s *Service) Todo(account string) ([]TodoItem, error) {
 		if state.Failures >= readFailures {
 			since := state.FailedSince.In(time.Local).Format("1月2日 15:04")
 			items = append(items, TodoItem{Since: state.FailedSince,
-				What: "从 " + since + " 起读不了用户的发信邮箱，经纪商的回信收不进来：" + state.Problem +
+				What: "从 " + since + " 起读不了用户的发信邮箱，经纪商的回信收不进来：" + troubleWords(state.Trouble) + "。" +
 					"请用户到 A-NAS 的斗篷设置里检查邮箱；改过邮箱密码的话，应用专用密码多半作废了，要重新生成再填。",
 				Member: "从 " + since + " 起读不了你的发信邮箱，经纪商的回信收不进来：" + state.Problem +
 					"点上面“发信邮箱”的“检查”看看；改过邮箱密码的话，应用专用密码多半作废了，要重新生成再填。"})

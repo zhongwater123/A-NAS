@@ -1,20 +1,26 @@
 package cloakapi_test
 
 import (
+	"bufio"
 	"bytes"
 	"context"
 	"crypto/sha256"
+	"crypto/tls"
+	"crypto/x509"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"io"
 	"log/slog"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/zhongwater123/A-NAS/internal/assistantapi"
 	"github.com/zhongwater123/A-NAS/internal/cloak"
@@ -227,6 +233,170 @@ func TestTheAssistantNeverSeesTheProfilesDetails(t *testing.T) {
 			t.Errorf("the assistant was told %q:\n%s", secret, all)
 		}
 	}
+}
+
+// mailServer is a mail provider of the test's own on the loopback. It takes
+// letters until it is told to refuse, and lets nobody open an inbox; what
+// it says then names the member's address.
+type mailServer struct {
+	client     *tls.Config
+	smtp, imap int
+	refusing   atomic.Bool
+}
+
+const serverWords = "Server-Canary: dana.box@mail.test is not welcome"
+
+func newMailServer(t *testing.T) *mailServer {
+	t.Helper()
+	// Only its certificate for 127.0.0.1 is used.
+	web := httptest.NewTLSServer(http.NotFoundHandler())
+	t.Cleanup(web.Close)
+	pool := x509.NewCertPool()
+	pool.AddCert(web.Certificate())
+	m := &mailServer{client: &tls.Config{RootCAs: pool, MinVersion: tls.VersionTLS12}}
+	listen := func(serve func(net.Conn)) int {
+		listener, err := tls.Listen("tcp", "127.0.0.1:0", &tls.Config{Certificates: web.TLS.Certificates, MinVersion: tls.VersionTLS12})
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = listener.Close() })
+		go func() {
+			for {
+				conn, err := listener.Accept()
+				if err != nil {
+					return
+				}
+				serve(conn)
+				_ = conn.Close()
+			}
+		}()
+		return listener.Addr().(*net.TCPAddr).Port
+	}
+	m.imap = listen(func(conn net.Conn) {
+		lines := bufio.NewScanner(conn)
+		_, _ = io.WriteString(conn, "* OK [CAPABILITY IMAP4rev1] ready\r\n")
+		for lines.Scan() {
+			fields := append(strings.Fields(lines.Text()), "", "")
+			answer := " OK done"
+			if command := strings.ToUpper(fields[1]); command == "EXAMINE" || command == "SELECT" {
+				answer = " NO " + serverWords
+			}
+			_, _ = io.WriteString(conn, fields[0]+answer+"\r\n")
+		}
+	})
+	m.smtp = listen(func(conn net.Conn) {
+		lines, letter := bufio.NewScanner(conn), false
+		say := func(answer string) { _, _ = io.WriteString(conn, answer+"\r\n") }
+		say("220 mail.test ESMTP")
+		for lines.Scan() {
+			command, _, _ := strings.Cut(strings.ToUpper(lines.Text()), " ")
+			switch {
+			case letter:
+				if lines.Text() == "." {
+					letter = false
+					say("250 taken")
+				}
+			case command == "EHLO":
+				say("250-mail.test\r\n250 AUTH PLAIN")
+			case command == "AUTH":
+				say("235 welcome")
+			case command == "MAIL" && m.refusing.Load():
+				say("550 5.7.1 " + serverWords)
+			case command == "DATA":
+				letter = true
+				say("354 go ahead")
+			default:
+				say("250 ok")
+			}
+		}
+	})
+	return m
+}
+
+// The member's mailbox and their mail server's words stay with the member
+// too, when a letter does not go out or the inbox cannot be read: the
+// confirmation card and the settings page show them, and the assistant's
+// cloud model gets a fixed sentence.
+func TestTheAssistantNeverSeesTheMailboxOrItsServersWords(t *testing.T) {
+	ctx := context.Background()
+	server := newMailServer(t)
+	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
+	service, err := cloak.New(cloak.Options{Dir: t.TempDir(), Logger: logger, SendGap: time.Millisecond,
+		Transport: cloak.Transport{TLS: server.client, Timeout: 10 * time.Second, AllowPrivate: true}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	api := cloakapi.New(service, logger)
+	fill(t, service, "dana", cloak.ProfileForm{Who: "self", Name: "Dana Sample", State: "TX"})
+	mailbox := cloak.Mailbox{Address: "dana.box@mail.test", Username: "danabox-login", Password: "app-password", SMTPHost: "127.0.0.1",
+		SMTPPort: server.smtp, SMTPSecurity: "tls", IMAPHost: "127.0.0.1", IMAPPort: server.imap}
+	if _, err := service.SetMailbox("dana", mailbox); err != nil {
+		t.Fatal(err)
+	}
+	// send confirms a letter to a broker and returns what the assistant and
+	// the member are told of it; between runs after the member's yes.
+	send := func(broker string, between func()) (told, shown string) {
+		t.Helper()
+		args := `{"profile":"self","brokers":["` + broker + `"]}`
+		change, err := api.Prepare(ctx, "dana", assistantapi.Submission{Tool: "mcp__anas__cloak_send_letters", Args: json.RawMessage(args)})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := api.Decide(ctx, "dana", change.ID, assistantapi.Approve); err != nil {
+			t.Fatal(err)
+		}
+		between()
+		told, _ = call(t, api, "dana", "/cloak/apply", `{"tool":"mcp__anas__cloak_send_letters","args":`+args+`}`)["result"].(string)
+		card, err := service.CardOf("dana", change.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return told, card.Result
+	}
+	check := func(what, told, want, shown, private string) {
+		t.Helper()
+		if !strings.Contains(told, want) {
+			t.Errorf("%s: the assistant is told %q, want %q", what, told, want)
+		}
+		if !strings.Contains(shown, private) {
+			t.Errorf("%s: the member is shown %q, want %q", what, shown, private)
+		}
+		for _, secret := range []string{"dana.box", "mail.test", "danabox-login", "127.0.0.1", "Canary"} {
+			if strings.Contains(told, secret) {
+				t.Errorf("%s: the assistant was told %q: %s", what, secret, told)
+			}
+		}
+	}
+
+	if told, _ := send("intelius", func() {}); !strings.Contains(told, "已发出 1 封") {
+		t.Fatalf("the letter before: %s", told)
+	}
+	told, shown := send("truthfinder", func() {
+		mailbox.DisplayName = "Dana S."
+		if _, err := service.SetMailbox("dana", mailbox); err != nil {
+			t.Fatal(err)
+		}
+	})
+	check("mailbox changed after the card", told, "发信邮箱在卡片生成之后改过了", shown, "dana.box@mail.test")
+
+	server.refusing.Store(true)
+	told, shown = send("truthfinder", func() {})
+	check("letter refused", told, "邮箱服务器拒收", shown, serverWords)
+
+	for range 2 {
+		if err := service.PollMail(ctx); err == nil {
+			t.Fatal("the inbox was read")
+		}
+	}
+	items, err := json.Marshal(call(t, api, "dana", "/cloak/todo", `{}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	page, err := service.Todo("dana")
+	if err != nil {
+		t.Fatal(err)
+	}
+	check("inbox not read", string(items), "邮箱服务器回答出错", page[0].Member, serverWords)
 }
 
 // A reply that waits for the member is theirs to read on the settings page.

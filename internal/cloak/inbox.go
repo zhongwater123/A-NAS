@@ -203,7 +203,7 @@ func (s *Service) PollAccount(ctx context.Context, account string) error {
 	next, err := s.transport.Read(ctx, m, state, since.AddDate(0, 0, -1), s.replyLimit, wanted, visit)
 	switch {
 	case err == nil:
-		next.Failures, next.FailedSince, next.Problem = 0, time.Time{}, ""
+		next.Failures, next.FailedSince, next.Problem, next.Trouble = 0, time.Time{}, "", ""
 	case ctx.Err() == nil:
 		// The mailbox could not be read: the member is told once it is not
 		// a passing failure, so that replies are not missed unnoticed.
@@ -211,7 +211,7 @@ func (s *Service) PollAccount(ctx context.Context, account string) error {
 		if next.FailedSince.IsZero() {
 			next.FailedSince = s.now().UTC()
 		}
-		next.Problem = clip(checkResult(err, m.IMAPHost, m.IMAPPort).Problem)
+		next.Problem, next.Trouble = clip(checkResult(err, m.IMAPHost, m.IMAPPort).Problem), mailTrouble(err)
 	}
 	if data, marshalErr := json.Marshal(next); marshalErr == nil {
 		s.mu.Lock()

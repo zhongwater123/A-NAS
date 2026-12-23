@@ -66,10 +66,9 @@ func TestAppealWording(t *testing.T) {
 	}
 }
 
-// A broker that refuses can be appealed once, under the law the letter cited:
-// the appeal goes in the original letter's thread, waits on the appeal's own
-// clock, and a second refusal points the person at the attorney general.
-// An appeal whose answer never came is not sent again either.
+// An appeal whose answer never came is not sent again either. One the mail
+// server refuses can go later; the assistant is told only that it refused,
+// and the card has the server's words.
 func TestAnAppealWithoutAnAnswerMayHaveGone(t *testing.T) {
 	fake := newFakeMail(t)
 	s, clock := newTestService(t, fake.transport())
@@ -87,14 +86,22 @@ func TestAnAppealWithoutAnAnswerMayHaveGone(t *testing.T) {
 		t.Fatal(err)
 	}
 	clock.Advance(24 * time.Hour)
-	said = ""
 	appeal := map[string]any{"profile": "self", "broker": "truthfinder"}
-	if _, result := confirm(t, s, "ben", ToolSendAppeal, appeal, nil); taken.Load() != 2 || !strings.Contains(result, "可能已寄出") {
+	said = "554 5.7.1 ben@mail.test may not send this"
+	if card, told := settle(t, s, "ben", ToolSendAppeal, appeal); !strings.Contains(card.Result, "ben@mail.test may not send this") ||
+		!strings.Contains(told, "邮箱服务器拒收") || strings.Contains(told, "ben@mail.test") {
+		t.Fatalf("refused appeal: card %q, told %q", card.Result, told)
+	}
+	said = ""
+	if _, result := confirm(t, s, "ben", ToolSendAppeal, appeal, nil); taken.Load() != 3 || !strings.Contains(result, "可能已寄出") {
 		t.Fatalf("taken %d: %s", taken.Load(), result)
 	}
 	refused(t, s, "ben", ToolSendAppeal, appeal, "")
 }
 
+// A broker that refuses can be appealed once, under the law the letter cited:
+// the appeal goes in the original letter's thread, waits on the appeal's own
+// clock, and a second refusal points the person at the attorney general.
 func TestAppealAfterARefusal(t *testing.T) {
 	ctx := context.Background()
 	fake := newFakeMail(t)
