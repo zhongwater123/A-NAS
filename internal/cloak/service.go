@@ -152,6 +152,8 @@ type Service struct {
 	// replyLimit and evidenceQuota bound what replies take of the disk.
 	replyLimit, evidenceQuota int64
 	childProfiles             bool
+	// parse reads a reply: parseReply, unless a test makes it fail.
+	parse func([]byte) (parsedReply, error)
 
 	// mu guards the files under dir and sent, each mailbox's recent letters.
 	mu   sync.Mutex
@@ -195,7 +197,7 @@ func New(options Options) (*Service, error) {
 	s := &Service{dir: options.Dir, now: options.Now, packs: packs, brokers: list.Brokers, brokerSource: list.Source,
 		transport: options.Transport, sendGap: options.SendGap, dailyLimit: options.DailyLimit, logger: options.Logger,
 		actions: map[string]*action{}, sent: map[string][]time.Time{}, replyLimit: options.ReplyLimit, evidenceQuota: options.EvidenceQuota,
-		childProfiles: options.ChildProfiles}
+		childProfiles: options.ChildProfiles, parse: parseReply}
 	if s.now == nil {
 		s.now = time.Now
 	}

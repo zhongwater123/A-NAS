@@ -10,6 +10,8 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"runtime"
+	"runtime/debug"
 	"slices"
 	"strings"
 	"time"
@@ -165,7 +167,8 @@ func (s *Service) PollAccount(ctx context.Context, account string) error {
 		}
 		return nil
 	}
-	wanted := func(header []byte) bool {
+	wanted := func(header []byte) (want bool) {
+		defer s.skipPanic(account)
 		h := headerOnly(header)
 		p := parsedReply{header: h}
 		for _, key := range []string{"In-Reply-To", "References"} {
@@ -191,7 +194,10 @@ func (s *Service) PollAccount(ctx context.Context, account string) error {
 		if visitErr = refresh(); visitErr != nil {
 			return false
 		}
-		visitErr = s.takeReply(m, f, sent, closed, byID, fromBroker)
+		visitErr = func() error {
+			defer s.skipPanic(account)
+			return s.takeReply(m, f, sent, closed, byID, fromBroker)
+		}()
 		return visitErr == nil
 	}
 	next, err := s.transport.Read(ctx, m, state, since.AddDate(0, 0, -1), s.replyLimit, wanted, visit)
@@ -217,6 +223,22 @@ func (s *Service) PollAccount(ctx context.Context, account string) error {
 	return errors.Join(err, visitErr)
 }
 
+// skipPanic, deferred around the reading of one message, leaves out one that
+// makes a mail library panic: it comes from outside, and it would otherwise
+// end the product service, and again after every start. The log says where,
+// never what the message said.
+func (s *Service) skipPanic(account string) {
+	v := recover()
+	if v == nil {
+		return
+	}
+	what := fmt.Sprintf("%T", v)
+	if err, ok := v.(runtime.Error); ok {
+		what = err.Error()
+	}
+	s.logger.Error("cloak: a message could not be read and was skipped", "account", account, "panic", what, "stack", string(debug.Stack()))
+}
+
 // takeReply records one message that may answer a letter. A message that
 // belongs to no letter is left alone: it is not kept, not even as evidence.
 // One that cites a letter of ours belongs to it; one that cites none
@@ -230,7 +252,7 @@ func (s *Service) takeReply(m *Mailbox, f fetched, sent, closed map[string]bool,
 		p = fromHeader(headerOnly(f.Header))
 	} else {
 		var err error
-		if p, err = parseReply(raw); err != nil {
+		if p, err = s.parse(raw); err != nil {
 			return nil
 		}
 	}

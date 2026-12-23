@@ -1,10 +1,13 @@
 package cloak
 
 import (
+	"bytes"
 	"context"
 	"fmt"
+	"log/slog"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 )
@@ -174,5 +177,35 @@ func TestRepliesReadTogetherFollowOneAnother(t *testing.T) {
 				t.Fatalf("%d replies kept, want 2", got-kept)
 			}
 		})
+	}
+}
+
+// A message that makes a mail library panic is left out: the replies after
+// it are read, it is not read again, and the log says nothing of its words.
+func TestAMessageThatPanicsIsSkipped(t *testing.T) {
+	f := newInboxFixture(t)
+	var log bytes.Buffer
+	f.s.logger = slog.New(slog.NewTextHandler(&log, nil))
+	reads := 0
+	f.s.parse = func(raw []byte) (parsedReply, error) {
+		if bytes.Contains(raw, []byte("poison")) {
+			reads++
+			panic("cannot read: " + string(raw))
+		}
+		return parseReply(raw)
+	}
+	now := f.clock.Now()
+	f.mail("ben", "whitepages", "Your privacy request", "poison: your personal information has been deleted.", now)
+	f.mail("ben", "zoominfo", "Your privacy request", "Your personal information has been deleted.", now,
+		header("In-Reply-To", "<"+caseOf(t, f.s, f.ben.ID, "zoominfo").MessageID+">"))
+	f.poll()
+	f.poll()
+	expectCase(t, f.s, f.ben.ID, "zoominfo", StateAwaitingProcessing, "deleted")
+	expectCase(t, f.s, f.ben.ID, "whitepages", StateSubmitted, "")
+	if reads != 1 {
+		t.Errorf("the message was read %d times", reads)
+	}
+	if said := log.String(); !strings.Contains(said, "ben") || strings.Contains(said, "poison") {
+		t.Errorf("log = %s", said)
 	}
 }
