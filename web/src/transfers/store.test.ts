@@ -1,4 +1,6 @@
 import { focusManager } from "@tanstack/react-query";
+import { HttpResponse } from "msw";
+import { Upload } from "tus-js-client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 const tus = vi.hoisted(() => {
@@ -80,7 +82,7 @@ vi.mock("../api/client", async (original) => ({
 import { APIError, csrfHeader } from "../api/client";
 import { deferred } from "../test/deferred";
 import { transfer, transfersHandlers } from "../test/handlers/transfers";
-import { server } from "../test/server";
+import { apiError, http, server } from "../test/server";
 import type { Transfer } from "./api";
 import * as transferAPI from "./api";
 import { transferItems } from "./model";
@@ -113,7 +115,7 @@ beforeEach(() => {
   const transfers = transfersHandlers(() => listed);
   calls = transfers.sent;
   server.use(...transfers.handlers);
-  store = new TransferStore();
+  store = new TransferStore(Upload);
   store.attach("user:alice");
 });
 
@@ -184,7 +186,7 @@ describe("the upload queue", () => {
 
     // The browser closed after the bytes but before the album's final status.
     store.reset();
-    store = new TransferStore();
+    store = new TransferStore(Upload);
     store.attach("user:alice");
     store.enqueue([{ file: file("a.mov") }], { ...target, destination });
     const [, reopened] = tus.uploads;
@@ -1068,6 +1070,8 @@ describe("the upload queue", () => {
     ["network", 0, ""],
     ["gateway", 502, ""],
     ["pending", 423, "upload_receipt_pending"],
+    ["an uncertain save", 422, "upload_result_unknown"],
+    ["an uncertain save, from an older NAS", 423, "upload_result_unknown"],
   ] as const)("does not repeat an empty upload after %s", async (_, status, code) => {
     const empty = file("empty.txt", 0);
     store.enqueue([{ file: empty }], target);
@@ -1088,6 +1092,138 @@ describe("the upload queue", () => {
     dismiss(store, key);
     expect(store.getSnapshot().uploads).toEqual([]);
     expect(calls).toEqual([]);
+  });
+
+  it("lets later files upload while the NAS saves the ones it has", async () => {
+    store.enqueue(
+      ["a", "b", "c", "d", "e", "f", "g"].map((name) => ({ file: file(`${name}.mov`) })),
+      target,
+    );
+    expect(tus.uploads).toHaveLength(3);
+    for (const [index, upload] of tus.uploads.slice(0, 3).entries()) {
+      upload.created(`upload-${index}`);
+      upload.options.onProgress(10);
+      // Asking again at once would keep the place in the queue.
+      expect(upload.fail("PATCH", 423, "upload_receipt_pending")).toBe(false);
+    }
+    const sent = () => tus.uploads.slice(3).map((upload) => upload.file.name);
+    expect(sent()).toEqual(["d.mov", "e.mov", "f.mov"]);
+    expect(phases()).toEqual(["queued", "queued", "queued", "running", "running", "running", "queued"]);
+
+    // The three are asked about beside the files being sent, again and again.
+    for (let round = 0; round < 3; round += 1) {
+      const before = tus.uploads.length;
+      await vi.advanceTimersByTimeAsync(5000);
+      const asked = tus.uploads.slice(before);
+      expect(asked.map((upload) => upload.url)).toEqual([0, 1, 2].map((index) => `/api/v1/uploads/upload-${index}`));
+      for (const upload of asked) expect(upload.fail("HEAD", 423)).toBe(false);
+    }
+    await vi.advanceTimersByTimeAsync(5000);
+    void tus.uploads.at(-3)!.complete();
+    expect(phases()).toEqual(["completed", "running", "running", "running", "running", "running", "queued"]);
+    void tus.uploads[3].complete();
+    expect(phases()).toEqual(["completed", "running", "running", "completed", "running", "running", "running"]);
+  });
+
+  it("stops sending files when too many wait to be saved", async () => {
+    store.enqueue(
+      Array.from({ length: 20 }, (_, index) => ({ file: file(`${index}.mov`) })),
+      target,
+    );
+    for (let index = 0; index < tus.uploads.length; index += 1) {
+      tus.uploads[index].created(`upload-${index}`);
+      tus.uploads[index].options.onProgress(10);
+      tus.uploads[index].fail("PATCH", 423, "upload_receipt_pending");
+    }
+    expect(tus.uploads).toHaveLength(15);
+    // Once one is saved, the next is sent.
+    await vi.advanceTimersByTimeAsync(5000);
+    expect(tus.uploads).toHaveLength(30);
+    void tus.uploads[15].complete();
+    expect(tus.uploads.slice(30).map((upload) => upload.file.name)).toEqual(["15.mov"]);
+  });
+
+  it("gives a file that still has bytes to send a place again", async () => {
+    store.enqueue(
+      ["a", "b", "c", "d", "e"].map((name) => ({ file: file(`${name}.mov`) })),
+      target,
+    );
+    tus.uploads[0].created("upload-a");
+    tus.uploads[0].options.onProgress(10);
+    tus.uploads[0].fail("PATCH", 423, "ERR_UPLOAD_LOCKED");
+    expect(tus.uploads.at(-1)!.file.name).toBe("d.mov");
+    await vi.advanceTimersByTimeAsync(5000);
+    // The NAS answers for the address, so the rest is sent there.
+    const again = tus.uploads.at(-1)!;
+    expect(again.url).toBe("/api/v1/uploads/upload-a");
+    again.options.onUploadUrlAvailable();
+    void tus.uploads[1].complete();
+    expect(phases()).toEqual(["running", "completed", "running", "running", "queued"]);
+  });
+
+  it("keeps the place of a file the NAS has not received in full", async () => {
+    store.enqueue(
+      ["a", "b", "c", "d"].map((name) => ({ file: file(`${name}.mov`) })),
+      target,
+    );
+    tus.uploads[0].created("upload-a");
+    tus.uploads[0].options.onProgress(4);
+    expect(tus.uploads[0].fail("PATCH", 423, "ERR_UPLOAD_LOCKED")).toBe(true);
+    expect(tus.uploads).toHaveLength(3);
+    await vi.advanceTimersByTimeAsync(5000);
+    expect(tus.uploads.slice(3).map((upload) => upload.file.name)).toEqual(["a.mov"]);
+  });
+
+  it("settles a cancellation whose file was saved but is not listed yet", async () => {
+    await store.refresh();
+    listed = [transfer({ id: "upload-a", direction: "upload", state: "running", finishedAt: undefined })];
+    store.enqueue([{ file: file("a.mov") }], target);
+    tus.uploads[0].created("upload-a");
+    tus.uploads[0].options.onProgress(10);
+    server.use(
+      http.post("/api/v1/transfers/{transferId}/cancel", ({ response }) =>
+        response.untyped(HttpResponse.json(apiError("upload_receipt_pending"), { status: 423 })),
+      ),
+    );
+    store.cancel(store.getSnapshot().uploads[0].key);
+    expect(phases()).toEqual(["canceling"]);
+    listed = [
+      transfer({ id: "upload-a", direction: "upload", state: "completed", entryId: undefined, savedName: "a (1).mov" }),
+    ];
+    await vi.waitFor(() => expect(store.getSnapshot().uploads[0].cancelUnconfirmed).toBe("unknown"));
+    await vi.advanceTimersByTimeAsync(500);
+    await vi.waitFor(() => expect(phases()).toEqual(["completed"]));
+    expect(store.getSnapshot().uploads[0]).toMatchObject({ savedName: "a (1).mov", cancelUnconfirmed: undefined });
+  });
+
+  it("reads the list again soon after a change when an older read answers in between", async () => {
+    await store.refresh();
+    const older = deferred<Transfer[]>();
+    const started = transfer({ id: "download-new", state: "pending", finishedAt: undefined, contentUrl: undefined });
+    const create = vi.spyOn(transferAPI, "createDownload").mockResolvedValue(started);
+    const list = vi
+      .spyOn(transferAPI, "listTransfers")
+      .mockReturnValueOnce(older.promise)
+      .mockResolvedValue([transfer({ id: "download-new" })]);
+    try {
+      const reading = store.refresh();
+      await store.download(["file:a"]);
+      expect(store.getSnapshot().server).toEqual([started]);
+      // Sent before the download began; its reply must not erase the new ticket.
+      older.resolve([]);
+      await reading;
+      expect(store.getSnapshot().server).toEqual([started]);
+      await vi.advanceTimersByTimeAsync(500);
+      expect(list).toHaveBeenCalledTimes(2);
+      expect(store.getSnapshot().server).toMatchObject([{ id: "download-new", state: "completed" }]);
+      // One read answers the change; the usual cadence follows.
+      await vi.advanceTimersByTimeAsync(5000);
+      expect(list).toHaveBeenCalledTimes(2);
+    } finally {
+      older.resolve([]);
+      list.mockRestore();
+      create.mockRestore();
+    }
   });
 
   it("asks before the page closes while uploads are unfinished", () => {

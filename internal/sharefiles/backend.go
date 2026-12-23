@@ -418,9 +418,7 @@ func (l *Local) Commit(ctx context.Context, u shares.User, id string) error {
 	// Once accepted, wait for the worker even if the requesting connection dies.
 	publication := l.publicationContext(ctx, p.shareID)
 	_, err = l.Files.CommitUpload(publication, a, p.upload)
-	if errors.Is(err, filebroker.ErrUnavailable) {
-		err = shares.ErrPublicationUnknown
-	}
+	err = publicationError(err)
 	l.outcomes["commit/"+id] = outcome{id, err, time.Now()}
 	if err == nil {
 		delete(l.pending, id)
@@ -428,6 +426,20 @@ func (l *Local) Commit(ctx context.Context, u shares.User, id string) error {
 	}
 	return err
 }
+
+// publicationError is what the end of a commit means to the person who saves
+// a share: whether the file is in their folder.
+func publicationError(err error) error {
+	switch {
+	case errors.Is(err, files.ErrUploadUnlisted):
+		// It is; the next listing of the folder catalogs it.
+		return nil
+	case errors.Is(err, files.ErrUploadUnsettled), errors.Is(err, filebroker.ErrUnavailable):
+		return shares.ErrPublicationUnknown
+	}
+	return err
+}
+
 func (l *Local) discard(p *pending) {
 	p.cancel()
 	l.cleanup.Go(func() {

@@ -81,7 +81,13 @@ WHERE owner_id = excluded.owner_id`,
 }
 
 func (s *store) get(ctx context.Context, ownerID, id string) (Transfer, error) {
-	row := s.db.QueryRowContext(ctx, "SELECT "+transferColumns+" FROM transfers WHERE id = ? AND owner_id = ?", id, ownerID)
+	return getTransfer(ctx, s.db, ownerID, id)
+}
+
+func getTransfer(ctx context.Context, db interface {
+	QueryRowContext(context.Context, string, ...any) *sql.Row
+}, ownerID, id string) (Transfer, error) {
+	row := db.QueryRowContext(ctx, "SELECT "+transferColumns+" FROM transfers WHERE id = ? AND owner_id = ?", id, ownerID)
 	t, err := scanTransfer(row)
 	if errors.Is(err, sql.ErrNoRows) {
 		return Transfer{}, ErrNotFound

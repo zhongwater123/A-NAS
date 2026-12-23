@@ -179,6 +179,7 @@ describe("传输中心", () => {
     );
     transferStore.attach("user:alice");
     transferStore.enqueue([{ file: new File(["x"], "失败.txt") }], target);
+    await waitFor(() => expect(tus.uploads).toHaveLength(1));
     act(() => {
       tus.uploads[0].created("failed-upload");
       tus.uploads[0].fail("PATCH", 423, "upload_failed", "failed");
@@ -191,6 +192,78 @@ describe("传输中心", () => {
     await user.click(check);
     await waitFor(() => expect(screen.queryByText("失败.txt")).not.toBeInTheDocument());
     expect(check).not.toBeInTheDocument();
+  });
+
+  it("says that the NAS is saving a file it has in full", async () => {
+    listed = [
+      transfer({
+        id: "elsewhere",
+        name: "别处.mov",
+        direction: "upload",
+        state: "running",
+        transferredBytes: 9,
+        totalBytes: 9,
+      }),
+    ];
+    transferStore.attach("user:alice");
+    transferStore.enqueue([{ file: new File(["xx"], "这里.mov") }], target);
+    open();
+    const row = (name: string) => screen.getByText(name).closest("article")!;
+    await screen.findByText("别处.mov");
+    expect(row("别处.mov")).toHaveTextContent("正在保存…");
+    expect(row("这里.mov")).toHaveTextContent("正在连接…");
+    act(() => {
+      tus.uploads[0].created("here");
+      tus.uploads[0].options.onProgress(2);
+    });
+    await waitFor(() => expect(row("这里.mov")).toHaveTextContent("正在保存…"));
+    // The NAS ended the request before the file was saved: the row stays as
+    // it is while the queue asks again.
+    act(() => void tus.uploads[0].fail("PATCH", 423, "upload_receipt_pending"));
+    expect(transferStore.getSnapshot().uploads[0].phase).toBe("queued");
+    expect(row("这里.mov")).toHaveTextContent("正在保存…");
+    expect(row("这里.mov")).not.toHaveTextContent("等待中");
+    // What keeps the NAS from saving it stands beside that.
+    listed = [
+      transfer({
+        id: "here",
+        name: "这里.mov",
+        direction: "upload",
+        state: "running",
+        transferredBytes: 2,
+        totalBytes: 2,
+        error: { code: "insufficient_storage", message: "" },
+      }),
+    ];
+    await waitFor(() => expect(row("这里.mov")).toHaveTextContent("正在保存…数据卷剩余空间不足"), { timeout: 5000 });
+  });
+
+  it("says where the original is when the upload replacing it was given up", async () => {
+    const ended = { direction: "upload" as const, replaced: true };
+    listed = [
+      transfer({
+        ...ended,
+        id: "failed-here",
+        name: "报告.docx",
+        state: "failed",
+        error: { code: "forbidden", message: "" },
+      }),
+      transfer({ ...ended, id: "canceled", name: "清单.xlsx", state: "canceled" }),
+    ];
+    transferStore.attach("user:alice");
+    transferStore.enqueue([{ file: new File(["x"], "报告.docx") }], target);
+    await waitFor(() => expect(tus.uploads).toHaveLength(1));
+    act(() => {
+      tus.uploads[0].created("failed-here");
+      tus.uploads[0].fail("PATCH", 403, "forbidden");
+    });
+    open();
+    const row = () => screen.getByText("报告.docx").closest("article")!;
+    await waitFor(() => expect(row()).toHaveTextContent("原文件已移到回收站"));
+    await userEvent.setup().click(await screen.findByRole("button", { name: /传输记录/ }));
+    expect((await screen.findByText("清单.xlsx")).closest("div")!.parentElement).toHaveTextContent(
+      "原文件已移到回收站",
+    );
   });
 
   it("takes a record the NAS no longer has as removed", async () => {
@@ -403,6 +476,7 @@ describe("传输中心", () => {
     transferStore.attach("user:alice");
     transferStore.enqueue([{ file: new File(["x"], "已完成.txt") }], target);
     transferStore.enqueue([{ file: new File(["y"], "重新上传.txt") }], target);
+    await waitFor(() => expect(tus.uploads).toHaveLength(2));
     const retry = transferStore.getSnapshot().uploads.find((upload) => upload.name === "重新上传.txt")!;
     transferStore.cancel(retry.key);
     tus.uploads[0].created("finished-old");
@@ -694,6 +768,7 @@ describe("传输中心", () => {
   it("shows an upload batch with its progress and answers name conflicts from the card", async () => {
     transferStore.attach("user:alice");
     transferStore.enqueue([{ file: new File(["12345678"], "a.jpg") }, { file: new File(["1234"], "b.jpg") }], target);
+    await waitFor(() => expect(tus.uploads).toHaveLength(2));
     tus.uploads[0].created("upload-a");
     tus.uploads[0].options.onProgress(4, 8);
     tus.uploads[1].fail("POST", 409, "name_conflict");
@@ -716,6 +791,7 @@ describe("传输中心", () => {
   it("explains a full volume and continues when asked", async () => {
     transferStore.attach("user:alice");
     transferStore.enqueue([{ file: new File(["1234"], "big.iso") }], target);
+    await waitFor(() => expect(tus.uploads).toHaveLength(1));
     tus.uploads[0].fail("PATCH", 507, "insufficient_storage");
     open();
     const user = userEvent.setup();
