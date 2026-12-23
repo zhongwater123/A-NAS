@@ -13,7 +13,7 @@ import {
   useState,
 } from "react";
 
-import { watchSession } from "../api/client";
+import { currentSessionEpoch, watchSession } from "../api/client";
 import { readInTime } from "../api/readInTime";
 import type { FileEntry, Space } from "../api.generated";
 import { BackupCenterIcon } from "../desktop/AppIconArtwork";
@@ -50,6 +50,7 @@ import {
 } from "./RestoreDialog";
 import { SchedulesPage } from "./SchedulesPage";
 import { SnapshotsPage } from "./SnapshotsPage";
+import { useScheduleOperations } from "./useScheduleOperations";
 import { useSnapshotManagement } from "./useSnapshotManagement";
 
 export type Page = "overview" | "snapshots" | "find" | "schedules" | "external";
@@ -117,8 +118,7 @@ interface Backup {
   navigate: (page: Page, options?: { spaceId?: string; focus?: string }) => void;
   refresh: (spaceId?: string) => Promise<void>;
   snapshotManagement: ReturnType<typeof useSnapshotManagement>;
-  setSchedule: (schedule: SnapshotSchedule) => void;
-  checkSchedule: (spaceId: string) => Promise<boolean>;
+  scheduleOperations: ReturnType<typeof useScheduleOperations>;
   canManage: (space: Space) => boolean;
   createSnapshot: (space: Space) => void;
   restore: (request: RestoreRequest) => void;
@@ -489,12 +489,13 @@ export function BackupCenter({
     async (id: string) => {
       if (!shown || !visible()) return false;
       const signedIn = watchSession();
+      const epoch = currentSessionEpoch();
       const round = ++readRound.current;
       const schedule = await client.fetchQuery({
         queryKey: [...scheduleKey(userId, id), round],
         queryFn: ({ signal }) => readInTime((child) => getSchedule(id, child), signal, spaceReadLimit),
       });
-      if (!signedIn() || !visible()) return false;
+      if (!signedIn() || currentSessionEpoch() !== epoch || !visible()) return false;
       const known = client.getQueryData<DetailState>(scheduleKey(userId, id));
       if (known && known.round > round) return false;
       publishSchedule(schedule, round);
@@ -502,6 +503,7 @@ export function BackupCenter({
     },
     [client, publishSchedule, shown, userId, visible],
   );
+  const scheduleOperations = useScheduleOperations(userId, setSchedule, checkSchedule, toast);
   const restore = useCallback((request: RestoreRequest) => {
     setRestores((current) => [...current, { key: ++restoreKey.current, request, background: false }]);
   }, []);
@@ -535,8 +537,7 @@ export function BackupCenter({
       navigate,
       refresh,
       snapshotManagement,
-      setSchedule,
-      checkSchedule,
+      scheduleOperations,
       canManage,
       createSnapshot: openCreate,
       restore,
@@ -558,8 +559,7 @@ export function BackupCenter({
       navigate,
       refresh,
       snapshotManagement,
-      setSchedule,
-      checkSchedule,
+      scheduleOperations,
       canManage,
       openCreate,
       restore,

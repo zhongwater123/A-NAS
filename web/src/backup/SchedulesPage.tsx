@@ -1,7 +1,6 @@
 import { CalendarClock, CircleAlert, CircleCheck, Clock3, Info, SlidersHorizontal } from "lucide-react";
-import { Fragment, useRef, useState } from "react";
+import { Fragment, useState } from "react";
 
-import { watchSession } from "../api/client";
 import type { Space } from "../api.generated";
 import { spaceLabel } from "../lib/spaces";
 import { Notice, Spinner } from "../ui/workspace";
@@ -9,14 +8,10 @@ import workspaceStyles from "../ui/workspace.module.css";
 import {
   type Frequency,
   maxKeep,
-  messageOf,
   type Retention,
   type RetentionTiers,
   type ScheduleSettings,
   type SnapshotSchedule,
-  saveSchedule,
-  scheduleSaveUnconfirmed,
-  statedReason,
 } from "./api";
 import { SpaceReadRetry, useBackup } from "./BackupCenter";
 import styles from "./backup.module.css";
@@ -199,7 +194,7 @@ const cleanEditor = (stored: ScheduleSettings, readOnly: boolean) => ({
 });
 
 function ScheduleCard({ space, schedule }: { space: Space; schedule: SnapshotSchedule }) {
-  const { setSchedule, checkSchedule, toast, data } = useBackup();
+  const { scheduleOperations, data } = useBackup();
   const stored = settingsOf(schedule);
   const readOnly = !schedule.canManage;
   const [editor, setEditor] = useState(() => cleanEditor(stored, readOnly));
@@ -207,10 +202,11 @@ function ScheduleCard({ space, schedule }: { space: Space; schedule: SnapshotSch
   // draft. A whole-settings PUT must never silently send that old number.
   const [numberEdits, setNumberEdits] = useState<NumberEdits>({});
   const invalidNumbers = Object.keys(numberEdits).length > 0;
-  const [saving, setSaving] = useState(false);
-  const writing = useRef(false);
-  // Why the service said the save failed, or empty when it gave no reason.
-  const [unconfirmed, setUnconfirmed] = useState<string>();
+  const [owner] = useState<object>(() => ({}));
+  const operation = scheduleOperations.pending.get(space.id);
+  const pending = operation?.signedIn() ? operation : undefined;
+  const saving = pending?.status === "writing" || Boolean(pending?.checking);
+  const unconfirmed = pending?.status === "unknown" ? (pending.reason ?? "") : undefined;
   // custom shows the full editor; a schedule outside the plans starts there.
   const [custom, setCustom] = useState(() => !planOf(stored));
 
@@ -276,44 +272,11 @@ function ScheduleCard({ space, schedule }: { space: Space; schedule: SnapshotSch
   const minutes = fiveMinutes.includes(minute) ? fiveMinutes : [...fiveMinutes, minute].sort();
 
   const save = async () => {
-    if (writing.current || invalidNumbers || invalidRetention) return;
-    writing.current = true;
-    setSaving(true);
-    const sameSession = watchSession();
-    try {
-      const next = await saveSchedule(space.id, saved(draft));
-      if (!sameSession()) return;
-      setSchedule(next);
-      setEditor(cleanEditor(settingsOf(next), !next.canManage));
-      setNumberEdits({});
-      toast(
-        next.enabled
-          ? `${spaceLabel(space)}将${describeSchedule(next)}拍摄快照`
-          : `已关闭${spaceLabel(space)}的定时快照`,
-      );
-    } catch (caught) {
-      if (!sameSession()) return;
-      if (scheduleSaveUnconfirmed(caught)) setUnconfirmed(statedReason(caught));
-      else toast(messageOf(caught), "error");
-    } finally {
-      writing.current = false;
-      setSaving(false);
-    }
-  };
-
-  const reread = async () => {
-    if (writing.current) return;
-    writing.current = true;
-    setSaving(true);
-    const sameSession = watchSession();
-    try {
-      if ((await checkSchedule(space.id)) && sameSession()) setUnconfirmed(undefined);
-    } catch (caught) {
-      if (sameSession()) toast(messageOf(caught), "error");
-    } finally {
-      writing.current = false;
-      setSaving(false);
-    }
+    if (invalidNumbers || invalidRetention) return;
+    const next = await scheduleOperations.write(space, saved(draft), owner);
+    if (!next) return;
+    setEditor(cleanEditor(settingsOf(next), !next.canManage));
+    setNumberEdits({});
   };
 
   return (
@@ -549,12 +512,16 @@ function ScheduleCard({ space, schedule }: { space: Space; schedule: SnapshotSch
       {readOnly && draft.enabled && (
         <p className={styles.bkReadonlyNote}>共享空间的定时快照由管理员设置，你可以浏览和恢复其中的文件。</p>
       )}
+      {pending?.status === "writing" && (!dirty || pending.editor !== owner) && (
+        <Notice>这份定时快照设置正在保存，收到结果后才能再次保存。</Notice>
+      )}
       {unconfirmed !== undefined && (
         <Notice>
           <span>
-            无法确认保存结果，草稿仍在。{unconfirmed && `${unconfirmed}。`}先读取设备当前设置，再决定是否保存。
+            {pending?.editor === owner && dirty ? "无法确认保存结果，草稿仍在。" : "无法确认此前保存结果。"}
+            {unconfirmed && `${unconfirmed}。`}先读取设备当前设置，再决定是否保存。
           </span>
-          <button type="button" disabled={saving} onClick={() => void reread()}>
+          <button type="button" disabled={saving} onClick={() => void scheduleOperations.verify(space.id)}>
             读取设备设置
           </button>
         </Notice>
