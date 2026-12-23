@@ -1175,6 +1175,7 @@ describe("the upload queue", () => {
   });
 
   it("settles a cancellation whose file was saved but is not listed yet", async () => {
+    await store.refresh();
     listed = [transfer({ id: "upload-a", direction: "upload", state: "running", finishedAt: undefined })];
     store.enqueue([{ file: file("a.mov") }], target);
     tus.uploads[0].created("upload-a");
@@ -1189,9 +1190,40 @@ describe("the upload queue", () => {
     listed = [
       transfer({ id: "upload-a", direction: "upload", state: "completed", entryId: undefined, savedName: "a (1).mov" }),
     ];
-    await vi.advanceTimersByTimeAsync(10_000);
+    await vi.waitFor(() => expect(store.getSnapshot().uploads[0].cancelUnconfirmed).toBe("unknown"));
+    await vi.advanceTimersByTimeAsync(500);
     await vi.waitFor(() => expect(phases()).toEqual(["completed"]));
     expect(store.getSnapshot().uploads[0]).toMatchObject({ savedName: "a (1).mov", cancelUnconfirmed: undefined });
+  });
+
+  it("reads the list again soon after a change when an older read answers in between", async () => {
+    await store.refresh();
+    const older = deferred<Transfer[]>();
+    const started = transfer({ id: "download-new", state: "pending", finishedAt: undefined, contentUrl: undefined });
+    const create = vi.spyOn(transferAPI, "createDownload").mockResolvedValue(started);
+    const list = vi
+      .spyOn(transferAPI, "listTransfers")
+      .mockReturnValueOnce(older.promise)
+      .mockResolvedValue([transfer({ id: "download-new" })]);
+    try {
+      const reading = store.refresh();
+      await store.download(["file:a"]);
+      expect(store.getSnapshot().server).toEqual([started]);
+      // Sent before the download began, so it does not know of it.
+      older.resolve([]);
+      await reading;
+      expect(store.getSnapshot().server).toEqual([]);
+      await vi.advanceTimersByTimeAsync(500);
+      expect(list).toHaveBeenCalledTimes(2);
+      expect(store.getSnapshot().server).toMatchObject([{ id: "download-new", state: "completed" }]);
+      // One read answers the change; the usual cadence follows.
+      await vi.advanceTimersByTimeAsync(5000);
+      expect(list).toHaveBeenCalledTimes(2);
+    } finally {
+      older.resolve([]);
+      list.mockRestore();
+      create.mockRestore();
+    }
   });
 
   it("asks before the page closes while uploads are unfinished", () => {

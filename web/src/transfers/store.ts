@@ -1,4 +1,4 @@
-import { QueryClient, QueryObserver } from "@tanstack/react-query";
+import { QueryClient, QueryObserver, type QueryState } from "@tanstack/react-query";
 import { useSyncExternalStore } from "react";
 import type { DetailedError, Upload } from "tus-js-client";
 
@@ -977,18 +977,17 @@ export class TransferStore {
     return this.watchers > 0 || serverActive ? 1500 : localActive ? 4000 : 30000;
   };
 
-  // Shorten only the next interval after a local change. The observer
-  // resumes its usual cadence as soon as the query advances.
+  // Shorten only the next interval after a local change. The observer resumes
+  // its usual cadence once a read sent after the change is answered: one
+  // already under way left before it, so its answer does not count.
   private poll(delay: number) {
     const list = this.list;
     if (!list) return;
-    const { dataUpdateCount, errorUpdateCount } = list.getCurrentQuery().state;
+    const { state } = list.getCurrentQuery();
+    const earlier = answers(state) + (state.fetchStatus === "idle" ? 0 : 1);
     list.setOptions({
       ...list.options,
-      refetchInterval: ({ state }) =>
-        state.dataUpdateCount === dataUpdateCount && state.errorUpdateCount === errorUpdateCount
-          ? delay
-          : this.listInterval(),
+      refetchInterval: ({ state }) => (answers(state) <= earlier ? delay : this.listInterval()),
     });
   }
 
@@ -1568,6 +1567,10 @@ function sameMetadata(left: Record<string, string> = {}, right: Record<string, s
   const keys = new Set([...Object.keys(left), ...Object.keys(right)]);
   return [...keys].every((key) => left[key] === right[key]);
 }
+
+// answers counts how often the list was answered, with an error too.
+const answers = (state: Pick<QueryState, "dataUpdateCount" | "errorUpdateCount">) =>
+  state.dataUpdateCount + state.errorUpdateCount;
 
 // listedId is an upload's transfer in the NAS's transfer list, to pause,
 // cancel, read or remove there: none for one sent to another destination,
