@@ -606,7 +606,7 @@ func (s *Service) reachableMatches(ctx context.Context, roots map[string]string,
 			for _, i := range round {
 				_, path, _ := matchPath(roots, batch[i])
 				asked[filepath.Dir(path)] = true
-				if found[i] == reachRefused {
+				if found[i] == reachClosed {
 					closed[filepath.Dir(path)] = true
 				}
 			}
@@ -649,8 +649,8 @@ func underClosed(closed map[string]bool, root, folder string) bool {
 type reach int
 
 const (
-	reachNo      reach = iota // it is no longer at its path, or not asked
-	reachRefused              // a folder above it does not let them list it
+	reachNo     reach = iota // it is no longer at its path, or not asked
+	reachClosed              // nor is anything else in its folder: they may not list one above it, or it was replaced
 	reachYes
 )
 
@@ -665,10 +665,10 @@ func (s *Service) reaches(ctx context.Context, root, path string) (reach, error)
 	switch {
 	case err == nil:
 		return reachYes, nil
-	case errors.Is(err, fs.ErrPermission):
-		return reachRefused, nil
-	case errors.Is(err, ErrForbidden), errors.Is(err, fs.ErrNotExist), errors.Is(err, ErrNotFound),
+	case errors.Is(err, fs.ErrPermission),
 		errors.Is(err, ErrUnsupportedType), errors.Is(err, syscall.ENOTDIR), errors.Is(err, syscall.ELOOP):
+		return reachClosed, nil
+	case errors.Is(err, ErrForbidden), errors.Is(err, fs.ErrNotExist), errors.Is(err, ErrNotFound):
 		return reachNo, nil
 	}
 	return reachNo, err

@@ -94,6 +94,22 @@ func TestLstatListedNeedsEveryFolderAboveToBeListed(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = os.Chmod(box, 0o700) })
+	// A folder that lets its names be listed but no one in: what lies in it
+	// cannot be looked at either.
+	names := filepath.Join(space, "names")
+	if err := os.Mkdir(names, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(names, "d.txt"), []byte("x"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(names, 0o400); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(names, 0o700) })
+	if _, err := r.LstatListed(ctx, space, filepath.Join(names, "d.txt")); !errors.Is(err, fs.ErrPermission) {
+		t.Errorf("LstatListed(names/d.txt) error = %v, want fs.ErrPermission", err)
+	}
 	for _, name := range []string{"box/a.txt", "box/inner/b.txt"} {
 		if _, err := r.Lstat(ctx, filepath.Join(space, name)); err != nil {
 			t.Fatalf("Lstat(%s) = %v; the folder lets one through", name, err)

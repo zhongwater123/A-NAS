@@ -638,8 +638,9 @@ func TestFileSearchAsksOnceForAFolderThatIsClosed(t *testing.T) {
 
 // TestFileSearchLeavesOutWhatLiesUnderAReplacedFolder: a folder replaced
 // outside A-NAS by a file or a symbolic link of its name, before a pass sees
-// it, hides what the catalog still keeps under it, not every match. The File
-// Broker answers "unsupported" for both, the local file system the errno.
+// it, hides what the catalog still keeps under it, not every match, and is
+// asked about once. The File Broker answers "unsupported" for both, the
+// local file system the errno.
 func TestFileSearchLeavesOutWhatLiesUnderAReplacedFolder(t *testing.T) {
 	for name, refusal := range map[string]error{
 		"through the broker": &wire.Error{Code: wire.CodeUnsupported, Message: "not a directory"},
@@ -648,24 +649,38 @@ func TestFileSearchLeavesOutWhatLiesUnderAReplacedFolder(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			store, service := searchCatalog(t, visibleSpaces{{ID: "space:shared", Kind: accounts.SpaceKindShared}})
-			addEntries(t, store, "space:shared", "旧夹/报告1.txt", "新夹/报告2.txt")
-			service.fs = replacedFolder{service.fs, refusal}
+			stale := make([]string, 2*searchChecks)
+			for i := range stale {
+				stale[i] = fmt.Sprintf("旧夹/报告%03d.txt", i)
+			}
+			addEntries(t, store, "space:shared", "新夹/报告.txt")
+			addEntries(t, store, "space:shared", stale...)
+			for searchNames(t, service, "x").Indexing {
+			}
+			var asked atomic.Int64
+			service.fs = replacedFolder{service.fs, refusal, &asked}
 			result := searchNames(t, service, "报告")
-			if got := names(result); !sameStrings(got, []string{"报告2.txt"}) {
-				t.Fatalf("found %q; want the match that is still there", got)
+			if got := names(result); !sameStrings(got, []string{"报告.txt"}) || result.Truncated {
+				t.Fatalf("found %q, truncated %v; want the match that is still there", got, result.Truncated)
+			}
+			if n := asked.Load(); n != 1 {
+				t.Fatalf("%d lookups under the replaced folder, want one", n)
 			}
 		})
 	}
 }
 
-// replacedFolder answers err for what the catalog keeps under 旧夹.
+// replacedFolder answers err for what the catalog keeps under 旧夹 and counts
+// how often it is asked.
 type replacedFolder struct {
 	FileSystem
-	err error
+	err   error
+	asked *atomic.Int64
 }
 
 func (r replacedFolder) LstatListed(ctx context.Context, root, path string) (FileInfo, error) {
 	if strings.Contains(path, "旧夹") {
+		r.asked.Add(1)
 		return FileInfo{}, r.err
 	}
 	return r.FileSystem.LstatListed(ctx, root, path)
