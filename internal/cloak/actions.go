@@ -498,6 +498,10 @@ func (s *Service) sendLetters(ctx context.Context, a *action, p *Profile, letter
 			if !errors.Is(sendErr.err, ErrMailAuth) {
 				continue
 			}
+			// The password is as wrong for the rest.
+			for _, rest := range letters[i+1:] {
+				failed = append(failed, rest.BrokerName+"（邮箱不接受登录，没有寄）")
+			}
 		default:
 			// The ledger cannot be written: the rest of the batch would
 			// fail the same way, so it waits.
