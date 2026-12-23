@@ -1920,6 +1920,65 @@ paths:
           $ref: '#/components/responses/ProductError'
         '503':
           $ref: '#/components/responses/ProductError'
+  /api/v1/cloak/notices:
+    get:
+      operationId: listCloakNotices
+      summary: 'What waits for the caller in their cloak that the desktop has not told them yet: a link to click, a reply to judge, a refusal, a bounce, a broker past its deadline, a DROP step or a missing mailbox. A notice''s key changes when its case moves on'
+      responses:
+        '200':
+          description: Notices
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                required:
+                  - items
+                properties:
+                  items:
+                    type: array
+                    items:
+                      $ref: '#/components/schemas/CloakNotice'
+        '500':
+          $ref: '#/components/responses/ProductError'
+        '503':
+          $ref: '#/components/responses/ProductError'
+  /api/v1/cloak/notices/seen:
+    post:
+      operationId: markCloakNoticesSeen
+      summary: Record that the caller was told, so the desktop does not tell them again on any device. Keys that wait for nothing any more are left out
+      parameters:
+        - $ref: '#/components/parameters/CSRFToken'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required:
+                - keys
+              properties:
+                keys:
+                  type: array
+                  maxItems: 200
+                  items:
+                    type: string
+                    minLength: 1
+                    maxLength: 200
+      responses:
+        '204':
+          description: Recorded
+        '400':
+          $ref: '#/components/responses/ProductError'
+        '413':
+          $ref: '#/components/responses/ProductError'
+        '422':
+          $ref: '#/components/responses/ProductError'
+        '500':
+          $ref: '#/components/responses/ProductError'
+        '503':
+          $ref: '#/components/responses/ProductError'
   /api/v1/cloak/profile:
     put:
       operationId: putCloakProfile
@@ -14049,6 +14108,42 @@ components:
           type: array
           items:
             $ref: '#/components/schemas/CloakTodo'
+    CloakNotice:
+      type: object
+      description: Something waiting for the member that the desktop tells them about once. The key changes when the case moves on, so a new step is told again.
+      additionalProperties: false
+      required:
+        - key
+        - kind
+        - mine
+      properties:
+        key:
+          type: string
+        kind:
+          type: string
+          enum:
+            - mailbox
+            - drop_start
+            - drop_submit
+            - drop_check
+            - verify_link
+            - needs_info
+            - rejected
+            - bounced
+            - resend
+            - overdue
+            - review
+            - broker_task
+            - unconfirmed
+            - mailbox_unreadable
+        name:
+          type: string
+          description: Whose profile it concerns; absent for the mailbox.
+        mine:
+          type: boolean
+          description: The member's own profile or mailbox, not a minor's they manage.
+        brokerName:
+          type: string
     CloakAddress:
       type: object
       description: An address the person lived at. Only the city and state are required.

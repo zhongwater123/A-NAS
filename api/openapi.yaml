@@ -83,6 +83,8 @@ paths:
   /api/v1/cloak/mailbox: { $ref: "paths/cloak.yaml#/~1api~1v1~1cloak~1mailbox" }
   /api/v1/cloak/mailbox/check: { $ref: "paths/cloak.yaml#/~1api~1v1~1cloak~1mailbox~1check" }
   /api/v1/cloak/status: { $ref: "paths/cloak.yaml#/~1api~1v1~1cloak~1status" }
+  /api/v1/cloak/notices: { $ref: "paths/cloak.yaml#/~1api~1v1~1cloak~1notices" }
+  /api/v1/cloak/notices/seen: { $ref: "paths/cloak.yaml#/~1api~1v1~1cloak~1notices~1seen" }
   /api/v1/cloak/profile: { $ref: "paths/cloak.yaml#/~1api~1v1~1cloak~1profile" }
   /api/v1/cloak/profile/consent: { $ref: "paths/cloak.yaml#/~1api~1v1~1cloak~1profile~1consent" }
   /api/v1/cloak/profiles/{profileID}: { $ref: "paths/cloak.yaml#/~1api~1v1~1cloak~1profiles~1{profileID}" }
@@ -532,6 +534,7 @@ components:
     CloakBrokerTask: { $ref: "components/cloak.yaml#/schemas/CloakBrokerTask" }
     CloakTodo: { $ref: "components/cloak.yaml#/schemas/CloakTodo" }
     CloakStatus: { $ref: "components/cloak.yaml#/schemas/CloakStatus" }
+    CloakNotice: { $ref: "components/cloak.yaml#/schemas/CloakNotice" }
     CloakAddress: { $ref: "components/cloak.yaml#/schemas/CloakAddress" }
     CloakProfileFields: { $ref: "components/cloak.yaml#/schemas/CloakProfileFields" }
     CloakProfileEdit: { $ref: "components/cloak.yaml#/schemas/CloakProfileEdit" }

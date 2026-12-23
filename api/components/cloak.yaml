@@ -121,6 +121,17 @@ schemas:
       what: { type: string }
       url: { type: string, description: "The page to go to, for a broker that takes no email." }
       since: { type: string, format: date-time }
+  CloakNotice:
+    type: object
+    description: "Something waiting for the member that the desktop tells them about once. The key changes when the case moves on, so a new step is told again."
+    additionalProperties: false
+    required: [key, kind, mine]
+    properties:
+      key: { type: string }
+      kind: { type: string, enum: [mailbox, drop_start, drop_submit, drop_check, verify_link, needs_info, rejected, bounced, resend, overdue, review, broker_task, unconfirmed, mailbox_unreadable] }
+      name: { type: string, description: "Whose profile it concerns; absent for the mailbox." }
+      mine: { type: boolean, description: "The member's own profile or mailbox, not a minor's they manage." }
+      brokerName: { type: string }
   CloakStatus:
     type: object
     description: "The member's cloak as their settings page shows it."

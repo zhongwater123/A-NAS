@@ -1,9 +1,9 @@
 // Client for /api/v1/cloak (internal/cloakapi): the member's own mailbox for the cloak's
 // letters, a check of it that sends nothing, their profiles and where their cloak stands
-// (docs/architecture/cloak.md). Profiles are filled in here and go straight to the device,
-// never through VNAS, whose model is in the cloud; letters and DROP records change through
-// VNAS and its cards. The mailbox's password goes from this form to the device and is never
-// read back.
+// (docs/architecture/cloak.md), and the desktop's notices of what waits for them. Profiles are
+// filled in here and go straight to the device, never through VNAS, whose model is in the cloud;
+// letters and DROP records change through VNAS and its cards. The mailbox's password goes from
+// this form to the device and is never read back.
 import { APIError, call, client } from "../api/client";
 import type {
   CloakAddress,
@@ -15,6 +15,7 @@ import type {
   CloakMailboxCheck,
   CloakMailboxFields,
   CloakMailText,
+  CloakNotice,
   CloakProfile,
   CloakProfileEdit,
   CloakProfileFields,
@@ -32,6 +33,7 @@ export type {
   CloakMailboxCheck,
   CloakMailboxFields,
   CloakMailText,
+  CloakNotice,
   CloakProfile,
   CloakProfileEdit,
   CloakProfileFields,
@@ -61,6 +63,12 @@ export async function readMailbox(): Promise<CloakMailbox | null> {
     throw error;
   }
 }
+
+// What waits for the member that the desktop has not told them yet, and telling the device it did
+// (CloakNotices).
+export const listNotices = async (signal?: AbortSignal) =>
+  (await call(client.GET("/api/v1/cloak/notices", { signal }))).items;
+export const markNoticesSeen = (keys: string[]) => call(client.POST("/api/v1/cloak/notices/seen", { body: { keys } }));
 
 export const saveMailbox = (fields: CloakMailboxFields) => call(client.PUT("/api/v1/cloak/mailbox", { body: fields }));
 export const deleteMailbox = () => call(client.DELETE("/api/v1/cloak/mailbox"));

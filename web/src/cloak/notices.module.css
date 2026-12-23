@@ -1,0 +1,7 @@
+/* 隐形斗篷's notice on the desktop (ui/DeskNotice), in the desktop's stack of
+   notices under the status bar (desktop.module.css .notice-stack), in a quiet
+   indigo. Kept apart from the settings' styles, which load with the window. */
+.cn-notice {
+  --desk-notice-mark: linear-gradient(155deg, #8f8ef0, #4b47c4);
+  --desk-notice-link: #4b47c4;
+}

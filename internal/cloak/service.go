@@ -155,15 +155,22 @@ type Service struct {
 	// parse reads a reply: parseReply, unless a test makes it fail.
 	parse func([]byte) (parsedReply, error)
 
-	// mu guards the files under dir and sent, each mailbox's recent letters.
-	mu   sync.Mutex
-	sent map[string][]time.Time
+	// mu guards the files under dir, sent, each mailbox's recent letters, and
+	// outgoing, the Message-IDs of the letters being sent now.
+	mu       sync.Mutex
+	sent     map[string][]time.Time
+	outgoing map[string]bool
 	// actionsMu guards actions, the cards awaiting or decided.
 	actionsMu sync.Mutex
 	actions   map[string]*action
 	// sending holds the letters of one mailbox and of one profile together
 	// (lockLetters), reading the reads of one inbox; both are taken before mu.
 	sending, reading locks
+	// noticesMu makes reading what waits and writing what the desktop was
+	// told one step, so an older mark cannot drop a newer one. Taken before mu.
+	noticesMu sync.Mutex
+	// afterNoticeSnapshot, set only by tests, runs between the two.
+	afterNoticeSnapshot func()
 	// checks runs one mailbox check per account at a time.
 	checks singleflight.Group
 }
@@ -196,7 +203,7 @@ func New(options Options) (*Service, error) {
 	}
 	s := &Service{dir: options.Dir, now: options.Now, packs: packs, brokers: list.Brokers, brokerSource: list.Source,
 		transport: options.Transport, sendGap: options.SendGap, dailyLimit: options.DailyLimit, logger: options.Logger,
-		actions: map[string]*action{}, sent: map[string][]time.Time{}, replyLimit: options.ReplyLimit, evidenceQuota: options.EvidenceQuota,
+		actions: map[string]*action{}, sent: map[string][]time.Time{}, outgoing: map[string]bool{}, replyLimit: options.ReplyLimit, evidenceQuota: options.EvidenceQuota,
 		childProfiles: options.ChildProfiles, parse: parseReply}
 	if s.now == nil {
 		s.now = time.Now
@@ -249,6 +256,9 @@ func (s *Service) cases(profile string) (map[string]*Case, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	snap, err := s.ledger(profile).cases()
+	for _, c := range snap.Cases {
+		c.Outgoing = c.Unconfirmed && s.outgoing[c.MessageID]
+	}
 	return snap.Cases, err
 }
 
@@ -422,6 +432,8 @@ func (s *Service) view(c *Case, now time.Time) CaseView {
 		v.Label = "上诉也被拒绝"
 	case c.Outcome != "" && outcomeLabels[c.Outcome] != "":
 		v.Label = outcomeLabels[c.Outcome]
+	case c.Outgoing:
+		v.Label = "正在寄"
 	case c.Unconfirmed:
 		v.Label = "可能已寄出：信交给了邮件服务器，没能确认它收下；不会再寄，去你邮箱的“已发送”里看一眼"
 	case c.State == StateSubmitted && c.Appealed:
@@ -590,20 +602,46 @@ func (s *Service) profileStatus(account string, p *Profile, now time.Time) (Prof
 	return ps, nil
 }
 
-// TodoItem is something waiting for the person.
+// TodoItem is something waiting for the person. What says it for VNAS;
+// the desktop words its notice from Kind (docs/architecture/cloak.md#桌面提示).
 type TodoItem struct {
-	Profile string    `json:"profile"`
-	Name    string    `json:"name"`
-	Broker  string    `json:"broker,omitempty"`
-	Reply   string    `json:"reply,omitempty"`
-	What    string    `json:"what"`
-	Since   time.Time `json:"since,omitzero"`
+	Profile string `json:"profile"`
+	Name    string `json:"name"`
+	// Mine is the member's own profile or mailbox, not a minor's.
+	Mine       bool      `json:"mine"`
+	Broker     string    `json:"broker,omitempty"`
+	BrokerName string    `json:"broker_name,omitempty"`
+	Reply      string    `json:"reply,omitempty"`
+	Kind       string    `json:"kind"`
+	What       string    `json:"what"`
+	Since      time.Time `json:"since,omitzero"`
 	// URL is the page to go to, for a broker that takes no email.
 	URL string `json:"url,omitempty"`
-	// Member is the same in the member's own words, for the settings page:
+	// Member is What in the member's own words, for the settings page:
 	// What speaks to the assistant, with its tools' names.
 	Member string `json:"-"`
 }
+
+// What a TodoItem is about, for the desktop's notice.
+const (
+	TodoMailbox    = "mailbox"
+	TodoDropStart  = "drop_start"
+	TodoDropSubmit = "drop_submit"
+	TodoDropCheck  = "drop_check"
+	TodoVerifyLink = "verify_link"
+	TodoNeedsInfo  = "needs_info"
+	TodoRejected   = "rejected"
+	TodoBounced    = "bounced"
+	// A broker whose letter bounced has a new address: the letter can go again.
+	TodoResend     = "resend"
+	TodoOverdue    = "overdue"
+	TodoReview     = "review"
+	TodoBrokerTask = "broker_task"
+	// A letter the mail server may have taken without the ledger knowing.
+	TodoUnconfirmed = "unconfirmed"
+	// The member's mailbox has failed to read twice in a row.
+	TodoMailUnreadable = "mailbox_unreadable"
+)
 
 // Todo lists what waits for account: reminders that came due, replies to
 // review and steps only the person can take.
@@ -614,16 +652,19 @@ func (s *Service) Todo(account string) ([]TodoItem, error) {
 	}
 	now := s.now()
 	items := []TodoItem{}
-	if _, err := s.mailbox(account); errors.Is(err, ErrNotFound) && len(list) > 0 {
-		items = append(items, TodoItem{What: "还没有填发信用的邮箱：在 A-NAS 的斗篷设置里填你自己的邮箱和应用专用密码（密码不经过对话）。",
+	// With every consent withdrawn no letter goes out and no answer is
+	// waited for: the mailbox is then nothing to remind of.
+	active := slices.ContainsFunc(list, (*Profile).Active)
+	if _, err := s.mailbox(account); active && errors.Is(err, ErrNotFound) {
+		items = append(items, TodoItem{Mine: true, Kind: TodoMailbox, What: "还没有填发信用的邮箱：在 A-NAS 的斗篷设置里填你自己的邮箱和应用专用密码（密码不经过对话）。",
 			Member: "还没有填发信用的邮箱：在上面的“发信邮箱”里填你自己的邮箱和应用专用密码，删除信才寄得出去。"})
-	} else if err == nil {
+	} else if active && err == nil {
 		s.mu.Lock()
 		state := s.readState(account)
 		s.mu.Unlock()
 		if state.Failures >= readFailures {
 			since := state.FailedSince.In(time.Local).Format("1月2日 15:04")
-			items = append(items, TodoItem{Since: state.FailedSince,
+			items = append(items, TodoItem{Since: state.FailedSince, Kind: TodoMailUnreadable, Mine: true,
 				What: "从 " + since + " 起读不了用户的发信邮箱，经纪商的回信收不进来：" + troubleWords(state.Trouble) + "。" +
 					"请用户到 A-NAS 的斗篷设置里检查邮箱；改过邮箱密码的话，应用专用密码多半作废了，要重新生成再填。",
 				Member: "从 " + since + " 起读不了你的发信邮箱，经纪商的回信收不进来：" + state.Problem +
@@ -638,8 +679,9 @@ func (s *Service) Todo(account string) ([]TodoItem, error) {
 		if err != nil {
 			return nil, err
 		}
+		mine := p.Account == account
 		if strings.EqualFold(p.State, "CA") && !p.Minor && cases[dropCase] == nil {
-			items = append(items, TodoItem{Profile: p.ID, Name: p.Name, Broker: dropCase, What: "开始加州 DROP：cloak_guide 有一步步的说明。",
+			items = append(items, TodoItem{Profile: p.ID, Name: p.Name, Mine: mine, Broker: dropCase, Kind: TodoDropStart, What: "开始加州 DROP：cloak_guide 有一步步的说明。",
 				Member: "可以开始加州 DROP 了：一次提交覆盖全部登记的经纪商。在 VNAS 里说“带我走 DROP”，它会一步步带你。"})
 		}
 		keys := make([]string, 0, len(cases))
@@ -650,7 +692,10 @@ func (s *Service) Todo(account string) ([]TodoItem, error) {
 		for _, key := range keys {
 			c := cases[key]
 			v := s.view(c, now)
-			item := TodoItem{Profile: p.ID, Name: p.Name, Broker: key, Since: c.Updated}
+			item := TodoItem{Profile: p.ID, Name: p.Name, Mine: mine, Broker: key, Since: c.Updated}
+			if key != dropCase {
+				item.BrokerName = v.BrokerName
+			}
 			// say gives the sentence for the assistant and, when it differs,
 			// the member's own.
 			say := func(what string, member ...string) {
@@ -661,49 +706,62 @@ func (s *Service) Todo(account string) ([]TodoItem, error) {
 			}
 			switch {
 			case key == dropCase && v.Overdue && c.DropStage == DropStarted:
+				item.Kind = TodoDropSubmit
 				say("DROP 开始一周了还没提交：回 "+DropURL+" 完成身份核实并提交，再截图入账。",
 					"DROP 开始一周了还没提交：回 "+DropURL+" 完成身份核实并提交，再把截图交给 VNAS 记进账本。")
 			case key == dropCase && v.Overdue:
+				item.Kind = TodoDropCheck
 				say("该回 DROP 看各家经纪商的处理情况了：截一张状态页，用 cloak_record_drop（stage=status）入账。",
 					"该回 DROP 看各家经纪商的处理情况了：截一张状态页，交给 VNAS 记进账本。")
 			case key == dropCase:
 				continue
 			case c.Outcome == "verify_link":
+				item.Kind = TodoVerifyLink
 				say(v.BrokerName+" 要你点邮件里的确认链接：请用户在自己的邮箱里打开它的回信点链接，再到设置 → 隐形斗篷点“我办完了”。",
 					v.BrokerName+" 要你点邮件里的确认链接：在你自己的邮箱里打开它的回信点链接，再在这一行点“我办完了”。")
 			case c.Outcome == "needs_info":
+				item.Kind = TodoNeedsInfo
 				say(v.BrokerName+" 要补材料：请用户看它的回信，补了或决定不补，都到设置 → 隐形斗篷点“我办完了”记一笔。",
 					v.BrokerName+" 要补材料：看它的回信，补了或决定不补，都在这一行点“我办完了”记一笔。")
 			case c.Outcome == "rejected" && c.Appealed:
+				item.Kind = TodoRejected
 				say(v.BrokerName + " 连上诉也拒绝了：多数州法要它告诉你怎样向州检察长投诉，看它的回信。")
 			case c.Outcome == "rejected" && s.appealable(c):
+				item.Kind = TodoRejected
 				say(v.BrokerName+" 拒绝了：看它给的理由。州法允许上诉，可以用 cloak_send_appeal 寄上诉信。",
 					v.BrokerName+" 拒绝了：看它给的理由。州法允许上诉一次，想上诉就在 VNAS 里说一声，它会把上诉信拿给你确认。")
 			case c.Outcome == "rejected":
+				item.Kind = TodoRejected
 				say(v.BrokerName + " 拒绝了：看它给的理由。这封信是自愿请求或所在州没有法定上诉，不能按州法上诉。")
 			case c.Outcome == "bounced" && s.resendable(p.ID, c, s.broker(key)) == nil:
+				item.Kind = TodoResend
 				say(v.BrokerName+" 的地址退过信，名单上已经换了新地址（"+s.broker(key).Email+"）：可以用 cloak_send_letters 重寄。",
 					v.BrokerName+" 的地址退过信，名单上已经换了新地址（"+s.broker(key).Email+"）：想重寄就在 VNAS 里说一声。")
 			case c.Outcome == "bounced":
+				item.Kind = TodoBounced
 				say(v.BrokerName + " 的地址退信了：名单换了它的地址才能重寄；在那之前它从别的地址回信，照样会记下。")
-			case c.Unconfirmed && c.Outcome == "":
+			case c.Unconfirmed && !c.Outgoing && c.Outcome == "":
+				item.Kind = TodoUnconfirmed
 				say("给 "+v.BrokerName+" 的信可能已寄出：信交给了邮件服务器，没能确认它收下，不会再寄。请用户去自己邮箱的“已发送”里看一眼。",
 					"给 "+v.BrokerName+" 的信可能已寄出：信交给了邮件服务器，没能确认它收下，不会再寄。去你邮箱的“已发送”里看一眼。")
 			case v.Overdue:
+				item.Kind = TodoOverdue
 				say(v.BrokerName + " 过了答复期限还没有可信的回信。")
 			}
 			if item.What != "" {
 				items = append(items, item)
 			}
 			for _, reply := range c.Review {
-				items = append(items, TodoItem{Profile: p.ID, Name: p.Name, Broker: key, Reply: reply, Since: c.Updated,
+				items = append(items, TodoItem{Profile: p.ID, Name: p.Name, Mine: mine, Broker: key, BrokerName: item.BrokerName,
+					Reply: reply, Kind: TodoReview, Since: c.Updated,
 					What: "有一封 " + v.BrokerName + " 的回信分不出真假或分不出是什么（cloak_status 里有为什么）：请用户到 设置 → 隐形斗篷 → 往来邮件 看原文，" +
 						"告诉你怎么判，再用 cloak_review_reply 记下。你看不到信里写了什么，不要猜，也不要替用户判断。",
 					Member: "有一封 " + v.BrokerName + " 的回信分不出真假或分不出是什么：在上面的“往来邮件”里看过原文，再告诉 VNAS 你的判断。"})
 			}
 		}
 		for _, task := range s.brokerTasks(p, cases) {
-			items = append(items, TodoItem{Profile: p.ID, Name: p.Name, Broker: task.Broker, URL: task.URL,
+			items = append(items, TodoItem{Profile: p.ID, Name: p.Name, Mine: mine, Broker: task.Broker, BrokerName: task.BrokerName,
+				Kind: TodoBrokerTask, URL: task.URL,
 				What: task.BrokerName + " 不收邮件，删除请求要本人去它的" + task.words() + " 提交；斗篷不替人填表。" + task.Note +
 					"提交了，请用户到设置 → 隐形斗篷点“我办完了”。",
 				Member: "去 " + task.BrokerName + " 的" + channelWords[task.Channel] + "提交删除请求（它不收邮件），提交了点“我办完了”。" + task.Note})

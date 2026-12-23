@@ -17,7 +17,7 @@ import type {
   WebSearchStatus,
 } from "../../api.generated";
 import { healthyState, metricsState, session as sessionFixture } from "../fixtures";
-import { http, server } from "../server";
+import { apiError, http, server } from "../server";
 import { webSearchStatus } from "./websearch";
 
 export const session = sessionFixture();
@@ -93,6 +93,8 @@ export function shellHandlers(options: ShellOptions = {}) {
     http.get("/api/v1/family/hints", ({ response }) => response(200).json({ items: [] })),
     // 待办's reminders after signing in.
     http.get("/api/v1/todos/reminders", ({ response }) => response(200).json({ items: [] })),
+    // 隐形斗篷's notices: the device has the cloak off.
+    http.get("/api/v1/cloak/notices", ({ response }) => response(503).json(apiError("cloak_unavailable"))),
     // The companion's animations, served beside the API (internal/webui): none installed.
     http.untyped.get(`/companion/animations`, () => HttpResponse.json({ pool: "", animations: {} })),
   ];

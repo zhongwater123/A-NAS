@@ -144,6 +144,8 @@ func (s *Service) SetMailbox(account string, m Mailbox) (MailboxView, error) {
 	if err != nil {
 		return MailboxView{}, err
 	}
+	s.noticesMu.Lock()
+	defer s.noticesMu.Unlock()
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if err := os.MkdirAll(filepath.Join(s.dir, "mailboxes"), 0o700); err != nil {
@@ -151,6 +153,11 @@ func (s *Service) SetMailbox(account string, m Mailbox) (MailboxView, error) {
 	}
 	if err := atomicfile.Write(s.mailboxPath(account), data, 0o600); err != nil {
 		return MailboxView{}, err
+	}
+	// The missing-mailbox notice has the same key every time: forgetting
+	// it here tells the member again if the mailbox goes away later.
+	if err := s.forgetNotice(account, noticeKey(TodoItem{Kind: TodoMailbox})); err != nil {
+		s.logger.Warn("cloak: forget the mailbox notice", "account", account, "error", err)
 	}
 	if oldErr == nil && !sameInbox(old, &m) {
 		_ = os.Remove(s.inboxStatePath(account))

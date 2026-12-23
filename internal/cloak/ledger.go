@@ -146,7 +146,10 @@ type Case struct {
 	// Unconfirmed is a letter recorded as sending whose acceptance by the
 	// mail server was never recorded: it may have gone out.
 	Unconfirmed bool `json:"unconfirmed,omitempty"`
-	Events      int  `json:"events"`
+	// Outgoing is such a letter still on its way in this process: the mail
+	// server's answer is awaited, not missing. It is not kept.
+	Outgoing bool `json:"-"`
+	Events   int  `json:"events"`
 }
 
 type snapshot struct {
