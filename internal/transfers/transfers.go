@@ -92,6 +92,8 @@ const (
 	maxFinished    = 500
 	maxLiveUploads = 64
 	flushEvery     = 5 * time.Second
+	// cancelTimeout bounds how long canceling a download may take.
+	cancelTimeout = 5 * time.Second
 )
 
 // Location is the folder a transfer reads from or writes to.
@@ -384,38 +386,48 @@ func (s *Service) pause(ctx context.Context, live *liveTransfer) (Transfer, erro
 // canceled download's connection is cut, so the browser reports it failed.
 func (s *Service) Cancel(ctx context.Context, owner accounts.User, id string) (Transfer, error) {
 	s.mu.Lock()
-	live, ok := s.live[id]
-	if ok && live.owner.ID == owner.ID {
-		if live.transfer.Direction == Upload {
-			return s.cancelUploadLocked(ctx, live)
-		}
-		live.canceled = true
-		delete(s.live, id)
-		if live.cancel != nil {
-			live.cancel()
-		}
-		t := live.snapshot(s.now())
-		s.mu.Unlock()
-		t = s.finish(t, StateCanceled, nil)
-		if err := s.store.save(ctx, owner.ID, t); err != nil {
-			return Transfer{}, err
-		}
-		t.decorate()
-		return t, nil
+	if live, ok := s.live[id]; ok && live.owner.ID == owner.ID && live.transfer.Direction == Upload {
+		return s.cancelUploadLocked(ctx, live)
 	}
 	s.mu.Unlock()
-	t, err := s.store.get(ctx, owner.ID, id)
+
+	// A download, or an upload whose process restarted. The store's single
+	// connection is held until the download is saved as canceled and no longer
+	// live, so no request starts sending it in between (claimDownload).
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), cancelTimeout)
+	defer cancel()
+	conn, err := s.store.db.Conn(ctx)
 	if err != nil {
 		return Transfer{}, err
 	}
+	defer func() { _ = conn.Close() }()
+	t, err := getTransfer(ctx, conn, owner.ID, id)
+	if err != nil {
+		return Transfer{}, err
+	}
+	s.mu.Lock()
+	live := s.live[id]
+	sending := live != nil && live.transfer.Direction == Download
+	if sending {
+		t = live.snapshot(s.now())
+	}
+	s.mu.Unlock()
 	if t.State.finished() {
 		t.decorate()
 		return t, nil
 	}
-	// A download not being sent, or an upload whose process restarted.
 	t = s.finish(t, StateCanceled, nil)
-	if err := s.store.save(ctx, owner.ID, t); err != nil {
+	if err := saveTransfer(ctx, conn, owner.ID, t); err != nil {
 		return Transfer{}, err
+	}
+	if sending {
+		s.mu.Lock()
+		live.canceled = true
+		if s.live[id] == live {
+			delete(s.live, id)
+		}
+		live.cancel()
+		s.mu.Unlock()
 	}
 	t.decorate()
 	return t, nil
@@ -484,19 +496,32 @@ func (s *Service) end(live *liveTransfer) (canceled bool) {
 	return live.canceled
 }
 
-// settle stops following a live transfer and saves its final state.
-func (s *Service) settle(ctx context.Context, live *liveTransfer, state State, failure *Failure) Transfer {
+// settle stops following a live download and saves how it ended, unless it
+// was canceled or its account removed meanwhile. Like Cancel it holds the
+// store's single connection throughout.
+func (s *Service) settle(ctx context.Context, live *liveTransfer, state State, failure *Failure) {
+	ctx = context.WithoutCancel(ctx)
+	id := live.transfer.ID
+	conn, err := s.store.db.Conn(ctx)
+	if err == nil {
+		defer func() { _ = conn.Close() }()
+	}
 	s.mu.Lock()
-	if current, ok := s.live[live.transfer.ID]; ok && current == live {
-		delete(s.live, live.transfer.ID)
+	followed := s.live[id] == live
+	if followed {
+		delete(s.live, id)
 	}
 	t := live.snapshot(s.now())
 	s.mu.Unlock()
-	t = s.finish(t, state, failure)
-	if err := s.store.save(context.WithoutCancel(ctx), live.owner.ID, t); err != nil {
-		s.logger.ErrorContext(ctx, "save transfer", "transfer_id", t.ID, "error", err)
+	if !followed {
+		return
 	}
-	return t
+	if err == nil {
+		err = saveTransfer(ctx, conn, live.owner.ID, s.finish(t, state, failure))
+	}
+	if err != nil {
+		s.logger.ErrorContext(ctx, "save transfer", "transfer_id", id, "error", err)
+	}
 }
 
 func (s *Service) finish(t Transfer, state State, failure *Failure) Transfer {

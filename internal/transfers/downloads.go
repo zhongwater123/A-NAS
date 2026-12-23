@@ -102,8 +102,11 @@ func (s *Service) ServeDownload(w http.ResponseWriter, r *http.Request, owner ac
 	case canceled:
 		// Cancel already saved the transfer.
 		return writer.started, ErrCanceled
-	case s.yield(live):
-		// The request that took over says how the download ends.
+	case s.superseded(live):
+		// The request that takes over starts from here. Its browser may have
+		// left meanwhile; the download then waits to be resumed like any other
+		// that stopped part-way.
+		s.settle(ctx, live, StateInterrupted, nil)
 		return writer.started, ErrInterrupted
 	case failure == nil:
 		s.mu.Lock()
@@ -136,41 +139,10 @@ func (s *Service) trackDownload(ctx context.Context, owner accounts.User, id str
 	deadline := time.NewTimer(3 * s.stalledAfter)
 	defer deadline.Stop()
 	for {
-		// Read again after waiting: the download may have been canceled.
-		t, err := s.store.get(ctx, owner.ID, id)
-		if err != nil {
-			return nil, Transfer{}, err
+		live, t, present, err := s.claimDownload(ctx, owner, id, start, cut)
+		if err != nil || live != nil {
+			return live, t, err
 		}
-		if t.Direction != Download {
-			return nil, Transfer{}, ErrNotFound
-		}
-		if t.State == StateCanceled {
-			return nil, Transfer{}, ErrState
-		}
-		// A failed or finished download starts again when its browser resumes
-		// it or fetches it anew.
-		t.State, t.Error, t.FinishedAt = StateRunning, nil, nil
-		// A retry creates a new archive; only this attempt may report skipped files.
-		t.Skipped = 0
-		s.mu.Lock()
-		present, busy := s.live[id]
-		if !busy {
-			live := &liveTransfer{owner: owner, transfer: t, lastActivity: s.now(), cancel: cut, done: make(chan struct{})}
-			live.meter.reset(s.now(), t.TransferredBytes)
-			s.live[id] = live
-			s.mu.Unlock()
-			return live, t, nil
-		}
-		if start > present.transfer.TransferredBytes {
-			s.mu.Unlock()
-			return nil, Transfer{}, ErrState
-		}
-		// One that has sent nothing yet still finds out what to send.
-		if present.moved && s.now().Sub(present.lastActivity) >= s.stalledAfter {
-			present.superseded = true
-			present.cancel()
-		}
-		s.mu.Unlock()
 		select {
 		case <-present.done:
 		case <-time.After(s.stalledAfter / 10):
@@ -182,13 +154,55 @@ func (s *Service) trackDownload(ctx context.Context, owner accounts.User, id str
 	}
 }
 
-// yield stops following a download that another request takes over.
-func (s *Service) yield(live *liveTransfer) bool {
+// claimDownload starts following a download, or returns the connection that
+// is present, which it cuts once that has stalled. It holds the store's
+// single connection from reading the download until the download is live, as
+// Cancel and settle do for ending one: a download canceled while a request
+// waits for its connection does not start again.
+func (s *Service) claimDownload(ctx context.Context, owner accounts.User, id string, start int64, cut func()) (live *liveTransfer, t Transfer, present *liveTransfer, err error) {
+	conn, err := s.store.db.Conn(ctx)
+	if err != nil {
+		return nil, Transfer{}, nil, err
+	}
+	defer func() { _ = conn.Close() }()
+	if t, err = getTransfer(ctx, conn, owner.ID, id); err != nil {
+		return nil, Transfer{}, nil, err
+	}
+	if t.Direction != Download {
+		return nil, Transfer{}, nil, ErrNotFound
+	}
+	if t.State == StateCanceled {
+		return nil, Transfer{}, nil, ErrState
+	}
+	// A failed or finished download starts again when its browser resumes
+	// it or fetches it anew.
+	t.State, t.Error, t.FinishedAt = StateRunning, nil, nil
+	// A retry creates a new archive; only this attempt may report skipped files.
+	t.Skipped = 0
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if live.superseded {
-		delete(s.live, live.transfer.ID)
+	present, busy := s.live[id]
+	if !busy {
+		live = &liveTransfer{owner: owner, transfer: t, lastActivity: s.now(), cancel: cut, done: make(chan struct{})}
+		live.meter.reset(s.now(), t.TransferredBytes)
+		s.live[id] = live
+		return live, t, nil, nil
 	}
+	if start > present.transfer.TransferredBytes {
+		return nil, Transfer{}, nil, ErrState
+	}
+	// One that has sent nothing yet still finds out what to send.
+	if present.moved && s.now().Sub(present.lastActivity) >= s.stalledAfter {
+		present.superseded = true
+		present.cancel()
+	}
+	return nil, Transfer{}, present, nil
+}
+
+// superseded reports a download that another request takes over.
+func (s *Service) superseded(live *liveTransfer) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
 	return live.superseded
 }
 

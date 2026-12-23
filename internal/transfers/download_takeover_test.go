@@ -2,6 +2,7 @@ package transfers
 
 import (
 	"bufio"
+	"errors"
 	"fmt"
 	"io"
 	"math"
@@ -10,6 +11,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -102,6 +104,128 @@ func TestAResumedDownloadTakesOverAStalledConnection(t *testing.T) {
 	}
 	if got := f.state(t, f.alice, download.ID); got.State != StateCompleted || got.TransferredBytes != size {
 		t.Fatalf("resumed download = %#v", got)
+	}
+}
+
+// stuckResponse takes the first part of a download and then holds the next
+// one until it is released, as a connection does whose computer left.
+type stuckResponse struct {
+	*httptest.ResponseRecorder
+	stuck, release chan struct{}
+	parts          int
+}
+
+func (s *stuckResponse) Write(part []byte) (int, error) {
+	if s.parts++; s.parts == 2 {
+		close(s.stuck)
+		<-s.release
+	}
+	if s.parts > 1 {
+		return 0, os.ErrDeadlineExceeded
+	}
+	return s.ResponseRecorder.Write(part)
+}
+
+// stall starts a download whose connection stops taking bytes; ended answers
+// how its request ended once release is closed.
+func (f *fixture) stall(t *testing.T, entryID string) (download Transfer, release chan struct{}, ended chan error) {
+	t.Helper()
+	download, err := f.service.CreateDownload(f.ctx, f.alice, []string{entryID})
+	if err != nil {
+		t.Fatal(err)
+	}
+	response := &stuckResponse{ResponseRecorder: httptest.NewRecorder(), stuck: make(chan struct{}), release: make(chan struct{})}
+	ended = make(chan error, 1)
+	go func() {
+		_, err := f.service.ServeDownload(response, httptest.NewRequest(http.MethodGet, "/", nil), f.alice, download.ID)
+		ended <- err
+	}()
+	<-response.stuck
+	return download, response.release, ended
+}
+
+func (f *fixture) resume(id string) error {
+	request := httptest.NewRequest(http.MethodGet, "/", nil)
+	request.Header.Set("Range", "bytes=1-")
+	_, err := f.service.ServeDownload(httptest.NewRecorder(), request, f.alice, id)
+	return err
+}
+
+// The request that resumes a download gives up before the stalled connection
+// has ended. The download is then not left running with nothing sending it.
+func TestADownloadWhoseTakeoverGaveUpCanBeResumed(t *testing.T) {
+	f := newFixture(t)
+	entry, err := f.files.Upload(f.ctx, f.alice, f.shared.ID, "", "movie.mkv", strings.NewReader(strings.Repeat("x", 256<<10)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.service.stalledAfter = 10 * time.Millisecond
+	download, release, ended := f.stall(t, entry.ID)
+	f.advance(time.Minute)
+	if err := f.resume(download.ID); !errors.Is(err, ErrState) {
+		t.Fatalf("a resume that waited in vain = %v, want ErrState", err)
+	}
+	close(release)
+	if err := <-ended; !errors.Is(err, ErrInterrupted) {
+		t.Fatalf("the stalled request = %v, want ErrInterrupted", err)
+	}
+	if got := f.state(t, f.alice, download.ID); got.State != StateInterrupted {
+		t.Fatalf("download nobody sends = %#v, want interrupted", got)
+	}
+	if err := f.resume(download.ID); err != nil {
+		t.Fatal(err)
+	}
+	if got := f.state(t, f.alice, download.ID); got.State != StateCompleted {
+		t.Fatalf("resumed download = %#v", got)
+	}
+}
+
+// Canceling a download also ends the request that waits to take it over,
+// whichever of the two reads the download first.
+func TestACanceledDownloadIsNotTakenOver(t *testing.T) {
+	f := newFixture(t)
+	entry, err := f.files.Upload(f.ctx, f.alice, f.shared.ID, "", "movie.mkv", strings.NewReader(strings.Repeat("x", 256<<10)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.service.stalledAfter = 100 * time.Millisecond
+	for range 20 {
+		download, release, ended := f.stall(t, entry.ID)
+		f.advance(time.Minute)
+		// The resume request and the cancellation wait for the database at once.
+		conn, err := f.service.store.db.Conn(f.ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		waiting := f.service.store.db.Stats().WaitCount
+		resumed, canceled := make(chan error, 1), make(chan error, 1)
+		go func() { resumed <- f.resume(download.ID) }()
+		go func() {
+			got, err := f.service.Cancel(f.ctx, f.alice, download.ID)
+			if err == nil && got.State != StateCanceled {
+				err = fmt.Errorf("canceled download = %#v", got)
+			}
+			canceled <- err
+		}()
+		for f.service.store.db.Stats().WaitCount < waiting+2 {
+			time.Sleep(time.Millisecond)
+		}
+		if err := conn.Close(); err != nil {
+			t.Fatal(err)
+		}
+		if err := <-canceled; err != nil {
+			t.Fatal(err)
+		}
+		if err := <-resumed; !errors.Is(err, ErrState) {
+			t.Fatalf("resuming a canceled download = %v, want ErrState", err)
+		}
+		close(release)
+		if err := <-ended; !errors.Is(err, ErrCanceled) {
+			t.Fatalf("the canceled request = %v, want ErrCanceled", err)
+		}
+		if got := f.state(t, f.alice, download.ID); got.State != StateCanceled {
+			t.Fatalf("download = %#v, want canceled", got)
+		}
 	}
 }
 
