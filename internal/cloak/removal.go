@@ -25,14 +25,12 @@ func (s *Service) RemoveAccount(account string) error {
 	}
 	s.actionsMu.Unlock()
 	// A read of its inbox or a batch of its letters finishes first, so that
-	// neither writes back what is removed.
-	s.pollMu.Lock()
-	defer s.pollMu.Unlock()
-	s.sendMu.Lock()
-	defer s.sendMu.Unlock()
-	delete(s.sent, account)
+	// neither writes back what is removed. Other members' do not matter.
+	defer s.reading.lock(account)()
+	defer s.sending.lock(accountLetters(account))()
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	delete(s.sent, account)
 	return RemoveAccountFiles(s.dir, account)
 }
 

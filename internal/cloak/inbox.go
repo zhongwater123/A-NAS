@@ -85,8 +85,7 @@ func (s *Service) PollMail(ctx context.Context) error {
 
 // PollAccount reads the replies to the letters sent from account's mailbox.
 func (s *Service) PollAccount(ctx context.Context, account string) error {
-	s.pollMu.Lock()
-	defer s.pollMu.Unlock()
+	defer s.reading.lock(account)()
 	m, err := s.mailbox(account)
 	if err != nil {
 		return err

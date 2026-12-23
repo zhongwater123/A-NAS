@@ -458,8 +458,7 @@ func (s *Service) sendLetters(ctx context.Context, a *action, p *Profile, letter
 	if err != nil || !current.Active() {
 		return "", invalid("%s 的同意已经撤回", p.Name)
 	}
-	s.sendMu.Lock()
-	defer s.sendMu.Unlock()
+	defer s.lockLetters(a.account, p.ID)()
 	var done, unanswered, maybe, failed []string
 	for i, letter := range letters {
 		if err := s.throttle(ctx, a.account); err != nil {
@@ -594,8 +593,8 @@ func isUnanswered(err error) bool {
 // when anas-api stops in the middle; then it records the server's answer.
 // Only a letter that surely did not go out is taken back: one whose answer
 // never came stays as sending (unansweredError). Any error but that one and
-// unrecordedError means nothing was sent. The caller holds sendMu and has
-// throttled.
+// unrecordedError means nothing was sent. The caller holds lockLetters
+// and has throttled.
 func (s *Service) deliver(ctx context.Context, a *action, p *Profile, m *Mailbox, letter Letter, due func(*Pack, time.Time) time.Time) error {
 	now := s.now().UTC()
 	letter.MessageID = newMessageID(letter.From)
@@ -614,7 +613,7 @@ func (s *Service) deliver(ctx context.Context, a *action, p *Profile, m *Mailbox
 	}
 	err = s.transport.Send(ctx, m, letter.To, letter.CC, message)
 	if isUnanswered(err) {
-		s.sent[a.account] = append(s.sent[a.account], now)
+		s.countSent(a.account, now)
 		s.logger.Warn("cloak letter unanswered by the mail server", "profile", p.ID, "broker", letter.Broker, "error", err)
 		return err
 	}
@@ -625,7 +624,7 @@ func (s *Service) deliver(ctx context.Context, a *action, p *Profile, m *Mailbox
 		}
 		return sendError{err}
 	}
-	s.sent[a.account] = append(s.sent[a.account], now)
+	s.countSent(a.account, now)
 	if _, _, err := s.record(p.ID, Event{Kind: EventLetterAccepted, By: a.account, Card: a.card.ID, Broker: letter.Broker}); err != nil {
 		return unrecordedError{err}
 	}
@@ -709,8 +708,7 @@ func (s *Service) sendAppeal(ctx context.Context, a *action, p *Profile, letter 
 	if err != nil || !current.Active() {
 		return "", invalid("%s 的同意已经撤回", p.Name)
 	}
-	s.sendMu.Lock()
-	defer s.sendMu.Unlock()
+	defer s.lockLetters(a.account, p.ID)()
 	cases, err := s.cases(p.ID)
 	if err != nil {
 		return "", err
@@ -737,11 +735,14 @@ func (s *Service) sendAppeal(ctx context.Context, a *action, p *Profile, letter 
 }
 
 // throttle waits out the gap since the mailbox's last letter and refuses
-// past its daily limit. The caller holds sendMu.
+// past its daily limit. The caller holds
+// lockLetters.
 func (s *Service) throttle(ctx context.Context, account string) error {
 	now := s.now()
+	s.mu.Lock()
 	recent := slices.DeleteFunc(s.sent[account], func(t time.Time) bool { return now.Sub(t) > 24*time.Hour })
 	s.sent[account] = recent
+	s.mu.Unlock()
 	if len(recent) >= s.dailyLimit {
 		return invalid("这个邮箱 24 小时内已经发了 %d 封，明天再发", len(recent))
 	}
@@ -755,6 +756,12 @@ func (s *Service) throttle(ctx context.Context, account string) error {
 		}
 	}
 	return nil
+}
+
+func (s *Service) countSent(account string, at time.Time) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.sent[account] = append(s.sent[account], at)
 }
 
 func (s *Service) prepareRecordDrop(a *action, raw []byte) error {

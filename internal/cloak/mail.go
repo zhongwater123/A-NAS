@@ -266,7 +266,8 @@ func newMessageID(from string) string {
 type Transport struct {
 	// TLS is the client configuration; nil uses the system's roots.
 	TLS *tls.Config
-	// Timeout bounds dialing and each exchange.
+	// Timeout bounds dialing and each step of an exchange; sending one
+	// letter takes at most sendRounds of them, reading an inbox readRounds.
 	Timeout time.Duration
 	// AllowPrivate lets tests reach their servers on the loopback. Otherwise
 	// only public addresses are dialed, the range web search may reach: a
@@ -333,8 +334,36 @@ func (t Transport) tlsConfig(host string) *tls.Config {
 	return config
 }
 
-// readRounds is how many timeouts one read of an inbox may take in all.
-const readRounds = 10
+// readRounds and sendRounds are how many timeouts one read of an inbox and
+// the sending of one letter may take in all.
+const (
+	readRounds = 10
+	sendRounds = 3
+)
+
+// boundedConn keeps every deadline on a connection near: go-smtp sets its
+// own, minutes long, for each command and clears them in between. Here none
+// is further away than step or past until, and clearing one starts a step.
+type boundedConn struct {
+	net.Conn
+	step  time.Duration
+	until time.Time
+}
+
+func (c boundedConn) bound(t time.Time) time.Time {
+	latest := time.Now().Add(c.step)
+	if !c.until.IsZero() && c.until.Before(latest) {
+		latest = c.until
+	}
+	if t.IsZero() || t.After(latest) {
+		return latest
+	}
+	return t
+}
+
+func (c boundedConn) SetDeadline(t time.Time) error      { return c.Conn.SetDeadline(c.bound(t)) }
+func (c boundedConn) SetReadDeadline(t time.Time) error  { return c.Conn.SetReadDeadline(c.bound(t)) }
+func (c boundedConn) SetWriteDeadline(t time.Time) error { return c.Conn.SetWriteDeadline(c.bound(t)) }
 
 func (t Transport) timeout() time.Duration {
 	if t.Timeout > 0 {
@@ -343,14 +372,17 @@ func (t Transport) timeout() time.Duration {
 	return 60 * time.Second
 }
 
-// smtpLogin dials the member's SMTP server, encrypted, and logs in.
+// smtpLogin dials the member's SMTP server, encrypted, and logs in. The
+// connection ends at ctx's deadline.
 func (t Transport) smtpLogin(ctx context.Context, m *Mailbox) (*smtp.Client, error) {
 	address := net.JoinHostPort(m.SMTPHost, strconv.Itoa(m.SMTPPort))
-	conn, err := t.dialer().DialContext(ctx, "tcp", address)
+	dialed, err := t.dialer().DialContext(ctx, "tcp", address)
 	if err != nil {
 		return nil, err
 	}
-	_ = conn.SetDeadline(time.Now().Add(t.timeout()))
+	until, _ := ctx.Deadline()
+	conn := boundedConn{Conn: dialed, step: t.timeout(), until: until}
+	_ = conn.SetDeadline(time.Time{})
 	var client *smtp.Client
 	if m.SMTPSecurity == SecurityTLS {
 		tlsConn := tls.Client(conn, t.tlsConfig(m.SMTPHost))
@@ -384,6 +416,8 @@ func (e unansweredError) Unwrap() error { return e.err }
 // unansweredError means it may have gone out; any other error that it did
 // not.
 func (t Transport) Send(ctx context.Context, m *Mailbox, to, cc string, message []byte) error {
+	ctx, cancel := context.WithTimeout(ctx, sendRounds*t.timeout())
+	defer cancel()
 	client, err := t.smtpLogin(ctx, m)
 	if err != nil {
 		return err
@@ -449,8 +483,8 @@ func (t Transport) imapLogin(ctx context.Context, m *Mailbox) (*imapclient.Clien
 // read-only, sending nothing and changing nothing: whether the settings work
 // before any letter depends on them.
 func (t Transport) Check(ctx context.Context, m *Mailbox) (smtpErr, imapErr error) {
-	// The SMTP connection has its own deadline; an IMAP server that stops
-	// answering after the handshake is cut off here.
+	// Each server has one timeout: an SMTP server that stops answering
+	// leaves the IMAP server its own.
 	ctx, cancel := context.WithTimeout(ctx, 2*t.timeout())
 	defer cancel()
 	defer func() {
@@ -458,7 +492,9 @@ func (t Transport) Check(ctx context.Context, m *Mailbox) (smtpErr, imapErr erro
 			imapErr = ctx.Err()
 		}
 	}()
-	if client, err := t.smtpLogin(ctx, m); err != nil {
+	smtpCtx, smtpCancel := context.WithTimeout(ctx, t.timeout())
+	defer smtpCancel()
+	if client, err := t.smtpLogin(smtpCtx, m); err != nil {
 		smtpErr = err
 	} else {
 		smtpErr = client.Quit()

@@ -153,16 +153,15 @@ type Service struct {
 	replyLimit, evidenceQuota int64
 	childProfiles             bool
 
-	// mu guards the files under dir.
-	mu sync.Mutex
+	// mu guards the files under dir and sent, each mailbox's recent letters.
+	mu   sync.Mutex
+	sent map[string][]time.Time
 	// actionsMu guards actions, the cards awaiting or decided.
 	actionsMu sync.Mutex
 	actions   map[string]*action
-	// sendMu serializes sending; sent holds each mailbox's recent letters.
-	sendMu sync.Mutex
-	sent   map[string][]time.Time
-	// pollMu serializes reading inboxes with removing an account.
-	pollMu sync.Mutex
+	// sending holds the letters of one mailbox and of one profile together
+	// (lockLetters), reading the reads of one inbox; both are taken before mu.
+	sending, reading locks
 	// checks runs one mailbox check per account at a time.
 	checks singleflight.Group
 }
