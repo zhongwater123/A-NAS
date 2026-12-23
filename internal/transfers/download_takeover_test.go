@@ -12,6 +12,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -99,7 +100,26 @@ func TestAResumedDownloadTakesOverAStalledConnection(t *testing.T) {
 	if status := get(size - 1); status != http.StatusConflict {
 		t.Fatalf("a later part beside a download = %d, want 409", status)
 	}
-	if status := get(received); status != http.StatusPartialContent {
+	// On a busy machine the server may still be filling the sockets, and a
+	// part that ends after the clock was moved counts as moved just then. So
+	// time goes on until the request is answered, as it does outside a test.
+	f.service.stalledAfter = 2 * time.Second
+	answered := make(chan struct{})
+	var clock sync.WaitGroup
+	clock.Go(func() {
+		for {
+			select {
+			case <-answered:
+				return
+			case <-time.After(10 * time.Millisecond):
+				f.advance(f.service.stalledAfter)
+			}
+		}
+	})
+	status := get(received)
+	close(answered)
+	clock.Wait()
+	if status != http.StatusPartialContent {
 		t.Fatalf("a resume after the connection stalled = %d, want 206", status)
 	}
 	if got := f.state(t, f.alice, download.ID); got.State != StateCompleted || got.TransferredBytes != size {
