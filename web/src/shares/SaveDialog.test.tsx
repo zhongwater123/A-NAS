@@ -2,6 +2,7 @@ import { QueryClient } from "@tanstack/react-query";
 import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { HttpResponse } from "msw";
+import { useState } from "react";
 import { expect, it, vi } from "vitest";
 
 import { filesHandlers, fileWrites, folder, ownSpace, sharedSpace } from "../test/handlers/files";
@@ -377,5 +378,209 @@ it.each(["unexpected status", "wrong share", "empty job identity"] as const)(
       spaceKind: ownSpace.kind,
       folders: [{ id: target.id, name: target.name }],
     });
+  },
+);
+
+it("does not steal a new-folder draft's keyboard focus when discovery adds an ordinary space", async () => {
+  const delayed = deferred();
+  const observer = watchDiscovery();
+  const writes = fileWrites();
+  const saves = shareSaves([]);
+  const reads: string[] = [];
+  let discoveries = 0;
+  server.use(
+    ...filesHandlers({ entries: [target], onList: (spaceId, parentId) => reads.push(`${spaceId}/${parentId}`) }),
+    ...writes.handlers,
+    saves.handler,
+  );
+  server.use(
+    http.get("/api/v1/spaces", async ({ response }) => {
+      if (++discoveries === 1) return response(200).json({ items: [ownSpace] });
+      await delayed.promise;
+      return response(200).json({ items: [ownSpace, sharedSpace] });
+    }),
+  );
+  const dialog = open();
+  const user = userEvent.setup();
+  try {
+    const first = await dialog.findByRole("button", { name: "个人空间", pressed: true });
+    await waitFor(() => expect(first).toHaveFocus());
+    await user.click(await dialog.findByRole("button", { name: target.name }));
+    const mkdir = dialog.getByRole("button", { name: "新建文件夹" });
+    await waitFor(() => expect(mkdir).toBeEnabled());
+    await user.click(mkdir);
+    const input = dialog.getByRole("textbox", { name: "新文件夹名称" });
+    await user.type(input, "archive-");
+    expect(input).toHaveFocus();
+    let refresh!: Promise<void>;
+    act(() => {
+      refresh = observer.refresh();
+    });
+    await waitFor(() => expect(discoveries).toBe(2));
+    await act(async () => {
+      delayed.release();
+      await refresh;
+    });
+    expect(await dialog.findByRole("button", { name: "共享空间", pressed: false })).toBeVisible();
+    expect(dialog.getByRole("button", { name: "个人空间", pressed: true })).toBeVisible();
+    expect(dialog.getByRole("navigation", { name: "保存位置" })).toHaveTextContent(target.name);
+    await user.keyboard("2026");
+    expect(input).toHaveFocus();
+    expect(input).toHaveValue("archive-2026");
+    expect(writes.directories).toHaveLength(0);
+    expect(saves.sent).toHaveLength(0);
+    expect(reads.every((query) => query.startsWith(`${ownSpace.id}/`))).toBe(true);
+  } finally {
+    delayed.release();
+    observer.restore();
+  }
+});
+
+it("recovers focus from a removed space control with the same discovery length without changing the chosen child", async () => {
+  const observer = watchDiscovery();
+  const delayed = deferred();
+  const extra = { ...sharedSpace, id: "space:replacement" };
+  const writes = fileWrites();
+  const saves = shareSaves([]);
+  let discoveries = 0;
+  server.use(...filesHandlers({ entries: [target] }), ...writes.handlers, saves.handler);
+  server.use(
+    http.get("/api/v1/spaces", async ({ response }) => {
+      if (++discoveries === 1) return response(200).json({ items: [ownSpace, sharedSpace] });
+      await delayed.promise;
+      return response(200).json({ items: [ownSpace, extra] });
+    }),
+  );
+  const dialog = open();
+  const user = userEvent.setup();
+  try {
+    await user.click(await dialog.findByRole("button", { name: target.name }));
+    const first = dialog.getByRole("button", { name: "个人空间", pressed: true });
+    const old = dialog.getByRole("button", { name: "共享空间", pressed: false });
+    first.focus();
+    await user.tab();
+    expect(old).toHaveFocus();
+    let refresh!: Promise<void>;
+    act(() => {
+      refresh = observer.refresh();
+    });
+    await waitFor(() => expect(discoveries).toBe(2));
+    await act(async () => {
+      delayed.release();
+      await refresh;
+    });
+    await waitFor(() => expect(old).not.toBeInTheDocument());
+    expect(dialog.getByRole("button", { name: "共享空间", pressed: false })).not.toBe(old);
+    await waitFor(() => expect(first).toHaveFocus());
+    expect(dialog.getByRole("navigation", { name: "保存位置" })).toHaveTextContent(target.name);
+    expect(writes.directories).toHaveLength(0);
+    expect(saves.sent).toHaveLength(0);
+  } finally {
+    delayed.release();
+    observer.restore();
+  }
+});
+
+it("does not reclaim deliberately moved focus outside the dialog on a later discovery update", async () => {
+  const observer = watchDiscovery();
+  const delayed = deferred();
+  let discoveries = 0;
+  const saves = shareSaves([]);
+  const writes = fileWrites();
+  server.use(...filesHandlers({ entries: [target] }), ...writes.handlers, saves.handler);
+  server.use(
+    http.get("/api/v1/spaces", async ({ response }) => {
+      if (++discoveries === 1) return response(200).json({ items: [ownSpace] });
+      await delayed.promise;
+      return response(200).json({ items: [ownSpace, sharedSpace] });
+    }),
+  );
+  render(
+    <>
+      <button type="button">其他窗口操作</button>
+      <SaveDialog share={share} entryIds={[share.entries[0].id]} onClose={vi.fn()} onSaved={vi.fn()} />
+    </>,
+  );
+  const dialog = within(screen.getByRole("dialog", { name: "保存到我的空间" }));
+  const other = screen.getByRole("button", { name: "其他窗口操作" });
+  try {
+    const first = await dialog.findByRole("button", { name: "个人空间", pressed: true });
+    await waitFor(() => expect(first).toHaveFocus());
+    other.focus();
+    expect(other).toHaveFocus();
+    let refresh!: Promise<void>;
+    act(() => {
+      refresh = observer.refresh();
+    });
+    await waitFor(() => expect(discoveries).toBe(2));
+    await act(async () => {
+      delayed.release();
+      await refresh;
+    });
+    expect(await dialog.findByRole("button", { name: "共享空间", pressed: false })).toBeVisible();
+    expect(other).toHaveFocus();
+    expect(writes.directories).toHaveLength(0);
+    expect(saves.sent).toHaveLength(0);
+  } finally {
+    delayed.release();
+    observer.restore();
+  }
+});
+
+it.each(["opener", "inside"] as const)(
+  "places late initial discovery focus only when appropriate (%s)",
+  async (focus) => {
+    const delayed = deferred();
+    const writes = fileWrites();
+    const saves = shareSaves([]);
+    let discoveries = 0;
+    server.use(...filesHandlers(), ...writes.handlers, saves.handler);
+    server.use(
+      http.get("/api/v1/spaces", async ({ response }) => {
+        discoveries++;
+        await delayed.promise;
+        return response(200).json({ items: [ownSpace] });
+      }),
+    );
+    function Harness() {
+      const [show, setShow] = useState(false);
+      return (
+        <>
+          <button type="button" onClick={() => setShow(true)}>
+            打开保存位置
+          </button>
+          {show && (
+            <SaveDialog
+              share={share}
+              entryIds={[share.entries[0].id]}
+              onClose={() => setShow(false)}
+              onSaved={vi.fn()}
+            />
+          )}
+        </>
+      );
+    }
+    const user = userEvent.setup();
+    render(<Harness />);
+    try {
+      const opener = screen.getByRole("button", { name: "打开保存位置" });
+      await user.click(opener);
+      const dialog = within(screen.getByRole("dialog", { name: "保存到我的空间" }));
+      await waitFor(() => expect(discoveries).toBe(1));
+      expect(dialog.queryByRole("button", { name: "个人空间" })).toBeNull();
+      expect(opener).toHaveFocus();
+      const close = dialog.getByRole("button", { name: "关闭保存位置" });
+      if (focus === "inside") {
+        await user.tab();
+        expect(close).toHaveFocus();
+      }
+      await act(() => delayed.release());
+      const first = await dialog.findByRole("button", { name: "个人空间", pressed: true });
+      await waitFor(() => expect(focus === "opener" ? first : close).toHaveFocus());
+      expect(writes.directories).toHaveLength(0);
+      expect(saves.sent).toHaveLength(0);
+    } finally {
+      delayed.release();
+    }
   },
 );

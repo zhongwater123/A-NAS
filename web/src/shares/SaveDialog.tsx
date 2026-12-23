@@ -1,6 +1,6 @@
 import { useQuery } from "@tanstack/react-query";
 import { ChevronRight, Folder, FolderPlus, HardDrive, LoaderCircle, Users, X } from "lucide-react";
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 
 import { accessLost } from "../api/access";
 import { APIError } from "../api/client";
@@ -153,9 +153,31 @@ export function SaveDialog({
     if (discovery.isError || missingSpace) void discovery.refetch({ cancelRefetch: false });
     else void listing.refetch({ cancelRefetch: false });
   }
+  const focusOwner = useRef<{ opener: Element | null; entered: boolean }>(undefined);
+  useLayoutEffect(() => {
+    focusOwner.current = { opener: layer.current?.ownerDocument.activeElement ?? null, entered: false };
+  }, []);
   useEffect(() => {
-    layer.current?.querySelector<HTMLElement>(`.${styles.shSaveSpaces} button`)?.focus();
-  }, [spaces.length]);
+    const dialog = layer.current;
+    const owner = focusOwner.current;
+    if (!dialog || !owner) return;
+    const doc = dialog.ownerDocument;
+    const active = doc.activeElement;
+    const inside = active && active.isConnected && dialog.contains(active);
+    // Discovery can add or replace spaces while the person is using another
+    // control. Keep that focus; only place the default or recover lost focus.
+    if (inside && !active.matches(":disabled")) {
+      owner.entered = true;
+      return;
+    }
+    if (active && active.isConnected && !inside && active !== doc.body && active !== doc.documentElement) {
+      if (owner.entered || active !== owner.opener) return;
+    }
+    const first = dialog.querySelector<HTMLButtonElement>(`.${styles.shSaveSpaces} button:not(:disabled)`);
+    if (!first) return;
+    first.focus();
+    owner.entered = true;
+  }, [spaces]);
 
   const { chosen, bytes } = useMemo(() => summarizeSelection(share.entries, entryIds), [share.entries, entryIds]);
   const summary = chosen.length === 1 ? leaf(chosen[0].path) : `${leaf(chosen[0]?.path ?? "")} 等 ${chosen.length} 项`;
