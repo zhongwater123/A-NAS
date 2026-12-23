@@ -204,12 +204,17 @@ describe("retrying a canceled photo upload saved for resuming", () => {
 
   beforeEach(() => localStorage.clear());
 
+  const cancels = {
+    alone: (store: TransferStore) => store.cancel(store.getSnapshot().uploads[0].key),
+    "with its batch": (store: TransferStore) => store.cancelBatch(store.getSnapshot().uploads[0].batch),
+  };
+
   // retryCanceled cancels up-1 while its first part is on the way, then
   // retries it, and returns what was asked of the NAS after the cancel. The
   // NAS answers as photosapi does: a termination that applies drops up-1, so
   // its HEAD is 404 (tusd's ErrNotFound); one still pending leaves the four
   // bytes that arrived.
-  async function retryCanceled(termination: "applies" | "pending") {
+  async function retryCanceled(termination: "applies" | "pending", cancel: keyof typeof cancels) {
     const requests: string[] = [];
     const held = deferred();
     let created = 0;
@@ -254,7 +259,7 @@ describe("retrying a canceled photo upload saved for resuming", () => {
     store.enqueue([{ file: new File(["x".repeat(10)], "a.mov", { lastModified: 1 }) }], target);
     await waitFor(() => expect(requests).toEqual(["POST up-1", "PATCH up-1 @0"]));
     const [task] = store.getSnapshot().uploads;
-    store.cancel(task.key);
+    cancels[cancel](store);
     await waitFor(() => expect(requests).toContain("DELETE up-1"));
     expect(store.getSnapshot().uploads[0]).toMatchObject({ phase: "canceled" });
     // The address is forgotten with the cancel, before its DELETE is answered.
@@ -267,10 +272,15 @@ describe("retrying a canceled photo upload saved for resuming", () => {
     return { upload: store.getSnapshot().uploads[0], requests };
   }
 
-  it.each(["applies", "pending"] as const)(
-    "sends the file again as a new upload when the termination %s",
-    async (termination) => {
-      const { upload, requests } = await retryCanceled(termination);
+  it.each([
+    { cancel: "alone", termination: "applies" },
+    { cancel: "alone", termination: "pending" },
+    { cancel: "with its batch", termination: "applies" },
+    { cancel: "with its batch", termination: "pending" },
+  ] as const)(
+    "sends the file again as a new upload, canceled $cancel, when the termination $termination",
+    async ({ cancel, termination }) => {
+      const { upload, requests } = await retryCanceled(termination, cancel);
       // Whether or not the NAS has dropped up-1 yet, the retry never touches it.
       expect(requests).toEqual(["POST up-2", "PATCH up-2 @0"]);
       expect(upload).toMatchObject({ transferId: "up-2", transferred: 10 });
@@ -281,7 +291,7 @@ describe("retrying a canceled photo upload saved for resuming", () => {
 });
 
 // Saved addresses of uploads a destination may resume after reload. The rules
-// they follow are written above SavedAddresses in store.ts.
+// they follow are written above SavedAddresses in savedAddresses.ts.
 describe("saved addresses of resumable destination uploads", () => {
   let store: TransferStore;
   beforeEach(() => {
