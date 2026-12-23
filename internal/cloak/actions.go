@@ -672,6 +672,10 @@ func (s *Service) deliver(ctx context.Context, a *action, p *Profile, m *Mailbox
 	if err != nil {
 		return err
 	}
+	// Until this returns the letter is on its way, not one that may have been
+	// lost: nobody is asked to look for it.
+	s.setOutgoing(letter.MessageID, true)
+	defer s.setOutgoing(letter.MessageID, false)
 	sending, _, err := s.record(p.ID, Event{Kind: EventLetterSending, By: a.account, Card: a.card.ID, Broker: letter.Broker,
 		To: StateSubmitted, Letter: &letter, Evidence: evidence, Due: due(s.packs.Pack(letter.Pack), now), At: now})
 	if err != nil {
@@ -798,6 +802,16 @@ func (s *Service) sendAppeal(ctx context.Context, a *action, p *Profile, letter 
 		return "", err
 	}
 	return fmt.Sprintf("已给 %s 寄出上诉信，回信会自动收进账本。", letter.BrokerName), nil
+}
+
+func (s *Service) setOutgoing(messageID string, is bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if !is {
+		delete(s.outgoing, messageID)
+		return
+	}
+	s.outgoing[messageID] = true
 }
 
 // throttle waits out the gap since the mailbox's last letter and refuses

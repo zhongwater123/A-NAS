@@ -155,9 +155,11 @@ type Service struct {
 	// parse reads a reply: parseReply, unless a test makes it fail.
 	parse func([]byte) (parsedReply, error)
 
-	// mu guards the files under dir and sent, each mailbox's recent letters.
-	mu   sync.Mutex
-	sent map[string][]time.Time
+	// mu guards the files under dir, sent, each mailbox's recent letters, and
+	// outgoing, the Message-IDs of the letters being sent now.
+	mu       sync.Mutex
+	sent     map[string][]time.Time
+	outgoing map[string]bool
 	// actionsMu guards actions, the cards awaiting or decided.
 	actionsMu sync.Mutex
 	actions   map[string]*action
@@ -201,7 +203,7 @@ func New(options Options) (*Service, error) {
 	}
 	s := &Service{dir: options.Dir, now: options.Now, packs: packs, brokers: list.Brokers, brokerSource: list.Source,
 		transport: options.Transport, sendGap: options.SendGap, dailyLimit: options.DailyLimit, logger: options.Logger,
-		actions: map[string]*action{}, sent: map[string][]time.Time{}, replyLimit: options.ReplyLimit, evidenceQuota: options.EvidenceQuota,
+		actions: map[string]*action{}, sent: map[string][]time.Time{}, outgoing: map[string]bool{}, replyLimit: options.ReplyLimit, evidenceQuota: options.EvidenceQuota,
 		childProfiles: options.ChildProfiles, parse: parseReply}
 	if s.now == nil {
 		s.now = time.Now
@@ -254,6 +256,9 @@ func (s *Service) cases(profile string) (map[string]*Case, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	snap, err := s.ledger(profile).cases()
+	for _, c := range snap.Cases {
+		c.Outgoing = c.Unconfirmed && s.outgoing[c.MessageID]
+	}
 	return snap.Cases, err
 }
 
@@ -427,6 +432,8 @@ func (s *Service) view(c *Case, now time.Time) CaseView {
 		v.Label = "上诉也被拒绝"
 	case c.Outcome != "" && outcomeLabels[c.Outcome] != "":
 		v.Label = outcomeLabels[c.Outcome]
+	case c.Outgoing:
+		v.Label = "正在寄"
 	case c.Unconfirmed:
 		v.Label = "可能已寄出：信交给了邮件服务器，没能确认它收下；不会再寄，去你邮箱的“已发送”里看一眼"
 	case c.State == StateSubmitted && c.Appealed:
@@ -730,7 +737,7 @@ func (s *Service) Todo(account string) ([]TodoItem, error) {
 			case c.Outcome == "bounced":
 				item.Kind = TodoBounced
 				say(v.BrokerName + " 的地址退信了：名单换了它的地址才能重寄；在那之前它从别的地址回信，照样会记下。")
-			case c.Unconfirmed && c.Outcome == "":
+			case c.Unconfirmed && !c.Outgoing && c.Outcome == "":
 				item.Kind = TodoUnconfirmed
 				say("给 "+v.BrokerName+" 的信可能已寄出：信交给了邮件服务器，没能确认它收下，不会再寄。请用户去自己邮箱的“已发送”里看一眼。",
 					"给 "+v.BrokerName+" 的信可能已寄出：信交给了邮件服务器，没能确认它收下，不会再寄。去你邮箱的“已发送”里看一眼。")
