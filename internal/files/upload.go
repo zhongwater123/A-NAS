@@ -114,9 +114,11 @@ type PendingUpload struct {
 	written   atomic.Int64
 	// replaces is the file a ConflictReplace upload found under its name when
 	// it began, the only one it may move to the trash; nil when there was none.
-	// replaced is set once it is there.
+	// replaced is set once it is there, and trashing after a move there that
+	// ended without an answer.
 	replaces *replacedFile
 	replaced bool
+	trashing *trashMove
 }
 
 // replacedFile identifies a file as it was when an upload set out to replace
@@ -354,9 +356,15 @@ func (s *Service) placeUpload(ctx context.Context, actor accounts.User, spaceID,
 	}
 	temporary := filepath.Join(parentPath, upload.temporary)
 	s.keepModTime(ctx, temporary, upload.modTime)
+	if err := s.findTrashedOriginal(ctx, actor, root, upload); err != nil {
+		return "", err
+	}
 	if upload.replaces != nil && !upload.replaced {
 		var err error
 		if upload.replaced, err = s.trashForReplacement(ctx, actor, spaceID, root, upload.ParentID, filepath.Join(parentPath, upload.replaces.name), upload.replaces); err != nil {
+			if unrecorded := (*unrecordedTrash)(nil); errors.As(err, &unrecorded) {
+				upload.trashing = &unrecorded.move
+			}
 			return "", err
 		}
 	}
@@ -410,6 +418,21 @@ func (s *Service) renamedBefore(ctx context.Context, upload *PendingUpload) (str
 	return "", err
 }
 
+// findTrashedOriginal settles whether the file the upload replaces went to
+// the recycle bin although the answer was a failure. The caller's change must
+// be in flight.
+func (s *Service) findTrashedOriginal(ctx context.Context, actor accounts.User, root string, upload *PendingUpload) error {
+	if upload.trashing == nil {
+		return nil
+	}
+	found, err := s.findUnrecorded(ctx, actor, root, *upload.trashing)
+	if err != nil {
+		return err
+	}
+	upload.replaced, upload.trashing = found, nil
+	return nil
+}
+
 // lastingCommitErrors are what another attempt to commit an upload would
 // meet again: they come from the request, the folder or its permissions.
 var lastingCommitErrors = []error{
@@ -434,9 +457,14 @@ func (u *PendingUpload) Retryable(err error) bool {
 // out. The upload must then not be sent again on its own.
 func (u *PendingUpload) MayBeSaved() bool { return u.renaming != "" }
 
+// Replaced reports whether the file the upload replaces went to the recycle
+// bin, or may have: whoever gives the upload up must say where that file is.
+func (u *PendingUpload) Replaced() bool { return u.replaced || u.trashing != nil }
+
 // AbortUpload discards an upload. Its space is released at once; the
 // temporary itself is removed as the actor, and when that is impossible, for
-// example because no session is left, reconciliation removes it later.
+// example because no session is left, reconciliation removes it later. A file
+// it replaced stays in the recycle bin.
 func (s *Service) AbortUpload(ctx context.Context, actor accounts.User, upload *PendingUpload) error {
 	if upload.file != nil {
 		// A file that got its name is no temporary any more, and its bytes
@@ -450,6 +478,10 @@ func (s *Service) AbortUpload(ctx context.Context, actor accounts.User, upload *
 	defer s.holdTemporary(upload.temporary, false)
 	temporary := upload.path
 	if space, root, err := s.authorizedSpace(ctx, actor, upload.SpaceID, true); err == nil {
+		if done, err := s.change(ctx, space.ID); err == nil {
+			_ = s.findTrashedOriginal(ctx, actor, root, upload)
+			done()
+		}
 		if parentPath, err := s.parentPath(ctx, root, space.ID, upload.ParentID); err == nil {
 			temporary = filepath.Join(parentPath, upload.temporary)
 		}

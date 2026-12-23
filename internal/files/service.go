@@ -297,26 +297,33 @@ func (s *Service) trashEntry(ctx context.Context, actor accounts.User, spaceID, 
 		return TrashItem{}, err
 	}
 	destination := filepath.Join(root, filepath.FromSlash(trashRelative))
+	unrecorded := func(err error) error {
+		relative, _ := filepath.Rel(root, source)
+		return &unrecordedTrash{move: trashMove{id: trashID, relative: trashRelative, entry: entry, from: filepath.ToSlash(relative)}, err: err}
+	}
 	if err := s.fs.Rename(ctx, source, destination); err != nil {
 		_ = s.fs.Remove(context.WithoutCancel(ctx), container)
+		if !refusedRename(err) {
+			err = unrecorded(err)
+		}
 		return TrashItem{}, err
 	}
-	rollback := func() {
+	rollback := func(err error) error {
 		cleanup := context.WithoutCancel(ctx)
-		if s.fs.Rename(cleanup, destination, source) == nil {
-			_ = s.fs.Remove(cleanup, container)
+		if s.fs.Rename(cleanup, destination, source) != nil {
+			return unrecorded(err)
 		}
+		_ = s.fs.Remove(cleanup, container)
+		return err
 	}
 	var oldRelative string
 	if err := s.store.db.QueryRowContext(ctx, "SELECT relative_path FROM entries WHERE id = ?", entryID).Scan(&oldRelative); err != nil {
-		rollback()
-		return TrashItem{}, err
+		return TrashItem{}, rollback(err)
 	}
 	now := s.now().UTC()
 	tx, err := s.store.db.BeginTx(ctx, nil)
 	if err != nil {
-		rollback()
-		return TrashItem{}, err
+		return TrashItem{}, rollback(err)
 	}
 	defer func() { _ = tx.Rollback() }()
 	from, to := below(oldRelative)
@@ -325,8 +332,7 @@ UPDATE entries
 SET relative_path = ? || substr(relative_path, length(?) + 1), trashed = 1, trash_id = ?
 WHERE space_id = ? AND trashed = 0 AND (relative_path = ? OR relative_path >= ? AND relative_path < ?)`,
 		trashRelative, oldRelative, trashID, spaceID, oldRelative, from, to); err != nil {
-		rollback()
-		return TrashItem{}, err
+		return TrashItem{}, rollback(err)
 	}
 	// Earlier items deleted from these folders keep where the folders were.
 	if _, err := tx.ExecContext(ctx, `
@@ -334,23 +340,91 @@ UPDATE trash SET original_path = (
     SELECT ? || substr(p.relative_path, length(?) + 1) FROM entries p WHERE p.id = trash.original_parent_id)
 WHERE original_parent_id IN (SELECT id FROM entries WHERE trash_id = ? AND kind = 'directory')`,
 		oldRelative, trashRelative, trashID); err != nil {
-		rollback()
-		return TrashItem{}, err
+		return TrashItem{}, rollback(err)
 	}
-	if _, err := tx.ExecContext(ctx, `
-INSERT INTO trash(id, entry_id, space_id, original_parent_id, original_path, original_name, trash_relative_path, deleted_by, deleted_at)
-VALUES(?,?,?,?,?,?,?,?,?)`, trashID, entry.ID, spaceID, entry.ParentID, folderOf(oldRelative), entry.Name, trashRelative, actor.ID, formatTime(now)); err != nil {
-		rollback()
-		return TrashItem{}, err
+	if err := insertTrash(ctx, tx, trashMove{id: trashID, relative: trashRelative, entry: entry, from: oldRelative}, actor.ID, now); err != nil {
+		return TrashItem{}, rollback(err)
 	}
 	if err := tx.Commit(); err != nil {
-		rollback()
-		return TrashItem{}, err
+		return TrashItem{}, rollback(err)
 	}
 	if auditDelete {
 		_ = s.audit(ctx, actor.ID, "file.trashed", spaceID, entry.ID, entry.Name)
 	}
 	return s.trashItem(ctx, trashID)
+}
+
+// trashMove is an entry's move to the recycle bin: the item it becomes, where
+// that is, and where in the space the entry was.
+type trashMove struct {
+	id, relative string
+	entry        Entry
+	from         string
+}
+
+// unrecordedTrash is the failure of a move to the recycle bin that may have
+// taken place all the same, although no row says so.
+type unrecordedTrash struct {
+	move trashMove
+	err  error
+}
+
+func (e *unrecordedTrash) Error() string { return e.err.Error() }
+func (e *unrecordedTrash) Unwrap() error { return e.err }
+
+func insertTrash(ctx context.Context, tx *sql.Tx, move trashMove, deletedBy string, now time.Time) error {
+	_, err := tx.ExecContext(ctx, `
+INSERT INTO trash(id, entry_id, space_id, original_parent_id, original_path, original_name, trash_relative_path, deleted_by, deleted_at)
+VALUES(?,?,?,?,?,?,?,?,?)`, move.id, move.entry.ID, move.entry.SpaceID, move.entry.ParentID, folderOf(move.from), move.entry.Name,
+		move.relative, deletedBy, formatTime(now))
+	return err
+}
+
+// findUnrecorded reports whether a file is in the recycle bin after a move
+// that ended without an answer, and records it there. When it is not, the
+// folder made for it goes, so that a move still under way fails. The
+// caller's change must be in flight.
+func (s *Service) findUnrecorded(ctx context.Context, actor accounts.User, root string, move trashMove) (bool, error) {
+	destination := filepath.Join(root, filepath.FromSlash(move.relative))
+	info, err := s.fs.Lstat(ctx, destination)
+	if errors.Is(err, fs.ErrNotExist) {
+		if err := s.fs.Remove(ctx, filepath.Dir(destination)); err != nil && !errors.Is(err, fs.ErrNotExist) {
+			return false, err
+		}
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	tx, err := s.store.db.BeginTx(ctx, nil)
+	if err != nil {
+		return false, err
+	}
+	defer func() { _ = tx.Rollback() }()
+	// Reconciliation may have been there meanwhile: it drops the row of a file
+	// it misses, and makes one it finds in the recycle bin an item under the
+	// name the file has there. The row keeps the entry's ID, whatever became
+	// of it.
+	if _, err := tx.ExecContext(ctx, "DELETE FROM trash WHERE space_id = ? AND trash_relative_path = ?", move.entry.SpaceID, move.relative); err != nil {
+		return false, err
+	}
+	if _, err := tx.ExecContext(ctx, "DELETE FROM entries WHERE space_id = ? AND inode = ?", move.entry.SpaceID, info.Inode); err != nil {
+		return false, err
+	}
+	if _, err := tx.ExecContext(ctx, `INSERT INTO entries
+(id, space_id, parent_id, name, kind, relative_path, inode, size_bytes, modified_at, trashed, trash_id)
+VALUES(?,?,?,?,?,?,?,?,?,1,?)`, move.entry.ID, move.entry.SpaceID, move.entry.ParentID, move.entry.Name, move.entry.Kind, move.relative,
+		info.Inode, info.Size, formatTime(info.ModTime), move.id); err != nil {
+		return false, err
+	}
+	if err := insertTrash(ctx, tx, move, actor.ID, s.now().UTC()); err != nil {
+		return false, err
+	}
+	if err := tx.Commit(); err != nil {
+		return false, err
+	}
+	_ = s.audit(ctx, actor.ID, "file.trashed", move.entry.SpaceID, move.entry.ID, move.entry.Name)
+	return true, nil
 }
 
 // folderOf is the folder of a space-relative path, empty for the root.
