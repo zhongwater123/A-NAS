@@ -236,12 +236,12 @@ func TestTheAssistantNeverSeesTheProfilesDetails(t *testing.T) {
 }
 
 // mailServer is a mail provider of the test's own on the loopback. It takes
-// letters until it is told to refuse, and lets nobody open an inbox; what
+// as many letters as it is told to and refuses the rest, and lets nobody open an inbox; what
 // it says then names the member's address.
 type mailServer struct {
 	client     *tls.Config
 	smtp, imap int
-	refusing   atomic.Bool
+	takes      atomic.Int32
 }
 
 const serverWords = "Server-Canary: dana.box@mail.test is not welcome"
@@ -300,7 +300,7 @@ func newMailServer(t *testing.T) *mailServer {
 				say("250-mail.test\r\n250 AUTH PLAIN")
 			case command == "AUTH":
 				say("235 welcome")
-			case command == "MAIL" && m.refusing.Load():
+			case command == "MAIL" && m.takes.Add(-1) < 0:
 				say("550 5.7.1 " + serverWords)
 			case command == "DATA":
 				letter = true
@@ -335,9 +335,9 @@ func TestTheAssistantNeverSeesTheMailboxOrItsServersWords(t *testing.T) {
 	}
 	// send confirms a letter to a broker and returns what the assistant and
 	// the member are told of it; between runs after the member's yes.
-	send := func(broker string, between func()) (told, shown string) {
+	send := func(brokers string, between func()) (told, shown string) {
 		t.Helper()
-		args := `{"profile":"self","brokers":["` + broker + `"]}`
+		args := `{"profile":"self","brokers":["` + strings.ReplaceAll(brokers, " ", `","`) + `"]}`
 		change, err := api.Prepare(ctx, "dana", assistantapi.Submission{Tool: "mcp__anas__cloak_send_letters", Args: json.RawMessage(args)})
 		if err != nil {
 			t.Fatal(err)
@@ -368,10 +368,11 @@ func TestTheAssistantNeverSeesTheMailboxOrItsServersWords(t *testing.T) {
 		}
 	}
 
-	if told, _ := send("intelius", func() {}); !strings.Contains(told, "已发出 1 封") {
-		t.Fatalf("the letter before: %s", told)
-	}
-	told, shown := send("truthfinder", func() {
+	server.takes.Store(1)
+	told, shown := send("intelius nuwber", func() {})
+	check("one letter of two refused", told, "已发出 1 封", shown, serverWords)
+	check("one letter of two refused", told, "没发出 1 封：Nuwber Inc（邮箱服务器拒收）", shown, serverWords)
+	told, shown = send("truthfinder", func() {
 		mailbox.DisplayName = "Dana S."
 		if _, err := service.SetMailbox("dana", mailbox); err != nil {
 			t.Fatal(err)
@@ -379,7 +380,6 @@ func TestTheAssistantNeverSeesTheMailboxOrItsServersWords(t *testing.T) {
 	})
 	check("mailbox changed after the card", told, "发信邮箱在卡片生成之后改过了", shown, "dana.box@mail.test")
 
-	server.refusing.Store(true)
 	told, shown = send("truthfinder", func() {})
 	check("letter refused", told, "邮箱服务器拒收", shown, serverWords)
 

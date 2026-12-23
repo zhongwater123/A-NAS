@@ -153,11 +153,12 @@ func TestRepliesAreComparedByOrganization(t *testing.T) {
 			t.Fatalf("%s: %+v, want an open case with %d replies to review", broker, c, review)
 		}
 	}
-	kept := f.kept(f.ben.ID)
+	kept := f.kept(f.ben.ID) + f.kept(f.dan.ID)
 	write("privacy@com", "dkim=pass header.d=signer.com")
 	untouched("whitepages", 0)
 	untouched("zoominfo", 0)
-	if n := f.kept(f.ben.ID); n != kept {
+	// Ben's mailbox has his son's letters too.
+	if n := f.kept(f.ben.ID) + f.kept(f.dan.ID); n != kept {
 		t.Fatalf("%d files kept of a message that belongs to no broker", n-kept)
 	}
 	thread := header("In-Reply-To", "<"+caseOf(t, f.s, f.ben.ID, "whitepages").MessageID+">")
