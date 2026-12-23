@@ -822,3 +822,113 @@ it.each(["partial", "wrong-id"] as const)(
     expect(posts).toBe(1);
   },
 );
+
+it("reconciles the list for an applied version with a lost reply after the search retires its card", async () => {
+  const user = userEvent.setup();
+  const { promise: held, resolve: release } = deferred();
+  let listReads = 0;
+  let details = 0;
+  const posts: { pageId: string; base: number }[] = [];
+  server.use(
+    http.get("/api/v1/workspace/pages", ({ response }) => {
+      listReads++;
+      return response(200).json({
+        items: store.pages.map(({ id, title, createdAt, createdBy, latest, presence }) => ({
+          id,
+          title,
+          createdAt,
+          createdBy,
+          latest,
+          presence,
+        })),
+      });
+    }),
+    http.get("/api/v1/workspace/pages/{pageId}", ({ params, response }) => {
+      details++;
+      return response(200).json(store.pages.find((page) => page.id === params.pageId)!);
+    }),
+    http.post("/api/v1/workspace/pages/{pageId}/versions", async ({ params, query, request }) => {
+      expect(await request.text()).toContain("原文件");
+      posts.push({ pageId: params.pageId, base: Number(query.get("baseVersion")) });
+      if (posts.length === 1) addVersion(store, params.pageId, {});
+      await held;
+      return HttpResponse.error();
+    }),
+  );
+  render(<WorkspacePanel userId={reader.id} admin={false} />);
+  try {
+    const first = await row("家庭相册分享 PRD");
+    expect(within(first).getByText("v2")).toBeVisible();
+    expect(listReads).toBe(1);
+    await user.click(within(first).getByRole("button", { name: "更多操作：家庭相册分享 PRD" }));
+    await user.click(await screen.findByRole("menuitem", { name: "上传新版本…" }));
+    await user.upload(first.querySelector<HTMLInputElement>('input[type="file"]')!, html("原文件"));
+    await waitFor(() => expect(posts).toEqual([{ pageId: "page_prd", base: 2 }]));
+    const search = screen.getByRole("searchbox", { name: "搜索页面" });
+    await user.type(search, "旧方案");
+    expect(screen.queryByRole("link", { name: /家庭相册分享 PRD/ })).toBeNull();
+    expect(listReads).toBe(1);
+    await act(async () => release());
+    expect(await screen.findByText(/上传结果未确认，请核对页面当前版本/)).toBeVisible();
+    await waitFor(() => expect(listReads).toBe(2));
+    await user.clear(search);
+    const reopened = await row("家庭相册分享 PRD");
+    expect(await within(reopened).findByText("v3")).toBeVisible();
+    expect(reopened.querySelector<HTMLInputElement>('input[type="file"]')).toBeEnabled();
+    expect(screen.queryByText(/已保存为 v3/)).toBeNull();
+    expect(screen.queryByRole("dialog", { name: "页面已有新版本" })).toBeNull();
+    expect(details).toBe(0);
+    expect(posts).toEqual([{ pageId: "page_prd", base: 2 }]);
+  } finally {
+    release();
+  }
+});
+
+it("does not reconcile a lost version reply after the workspace window itself has closed", async () => {
+  const user = userEvent.setup();
+  const { promise: held, resolve: release } = deferred();
+  let listReads = 0;
+  let posts = 0;
+  const finished = deferred();
+  server.use(
+    http.get("/api/v1/workspace/pages", ({ response }) => {
+      listReads++;
+      return response(200).json({
+        items: store.pages.map(({ id, title, createdAt, createdBy, latest, presence }) => ({
+          id,
+          title,
+          createdAt,
+          createdBy,
+          latest,
+          presence,
+        })),
+      });
+    }),
+    http.post("/api/v1/workspace/pages/{pageId}/versions", async ({ params }) => {
+      posts++;
+      addVersion(store, params.pageId, {});
+      await held;
+      finished.resolve();
+      return HttpResponse.error();
+    }),
+  );
+  const panel = render(<WorkspacePanel userId={reader.id} admin={false} />);
+  try {
+    const first = await row("家庭相册分享 PRD");
+    await user.click(within(first).getByRole("button", { name: "更多操作：家庭相册分享 PRD" }));
+    await user.click(await screen.findByRole("menuitem", { name: "上传新版本…" }));
+    await user.upload(first.querySelector<HTMLInputElement>('input[type="file"]')!, html("原文件"));
+    await waitFor(() => expect(posts).toBe(1));
+    panel.unmount();
+    await act(async () => {
+      release();
+      await finished.promise;
+      await new Promise<void>((resolve) => setTimeout(resolve, 100));
+    });
+    expect(listReads).toBe(1);
+    expect(posts).toBe(1);
+    expect(screen.queryByText(/上传结果未确认/)).toBeNull();
+  } finally {
+    release();
+  }
+});

@@ -405,7 +405,16 @@ function PageCard({
         }
         return;
       } catch (error) {
-        if (!current()) return;
+        if (!current()) {
+          // Filtering can retire the card after its version was sent, not
+          // the window that owns the outcome. A lost reply says nothing
+          // about whether the version was saved; only reread the page list.
+          if (windowCurrent() && error instanceof APIError && error.status === 0 && error.code === "network_error") {
+            onChanged();
+            kit.toast({ text: `“${page.title}”上传结果未确认，请核对页面当前版本。`, tone: "error" });
+          }
+          return;
+        }
         if (!(error instanceof APIError) || error.status !== 409 || error.code !== "page_changed") {
           failed(error);
           return;
