@@ -23,7 +23,7 @@ import { useBrush } from "./useBrush";
 type ProjectFile = Project["files"][number];
 type Orientation = "landscape" | "portrait";
 
-const PREVIEW_AFTER = 500;
+const PREVIEW_AFTER = 100;
 const weekday = new Intl.DateTimeFormat("zh-CN", { weekday: "short", timeZone: "UTC" });
 
 const orientationOf = (file: ProjectFile): Orientation | undefined =>
@@ -304,6 +304,10 @@ function HoverVideo({ file, nasAsset }: { file?: File; nasAsset?: string }) {
         src={src}
         onError={() => setPlaying(false)}
         style={{ visibility: share === undefined ? "hidden" : "visible" }}
+        // The first timeupdate can lag the decoded picture by a quarter second.
+        onLoadedData={(event) => {
+          if (event.currentTarget.videoWidth > 0) setShare(0);
+        }}
         onTimeUpdate={(event) => {
           const { duration, videoWidth, currentTime } = event.currentTarget;
           setShare(videoWidth > 0 && duration ? currentTime / duration : undefined);

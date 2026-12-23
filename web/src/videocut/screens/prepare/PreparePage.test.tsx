@@ -336,6 +336,24 @@ describe("the prepare page's files", () => {
     expect(save).toHaveBeenCalledOnce();
   });
 
+  it("ignores a quick pass and starts loading only the clip hovered for 100 ms", async () => {
+    await prepare(["a.mov", "b.mov"]);
+    const first = box("a.mov");
+    const second = box("b.mov");
+    const mouse = { pointerType: "mouse" };
+    vi.useFakeTimers();
+    fireEvent.pointerEnter(first, mouse);
+    await act(() => vi.advanceTimersByTimeAsync(50));
+    fireEvent.pointerLeave(first, mouse);
+    fireEvent.pointerEnter(second, mouse);
+    await act(() => vi.advanceTimersByTimeAsync(50));
+    expect(HTMLMediaElement.prototype.play).not.toHaveBeenCalled();
+    await act(() => vi.advanceTimersByTimeAsync(50));
+    expect(HTMLMediaElement.prototype.play).toHaveBeenCalledOnce();
+    fireEvent.pointerLeave(second, mouse);
+    expect(document.querySelector("video")).toBeNull();
+  });
+
   it("moves the preview's line only while there is a picture (Chrome 解不出 HEVC 时进度线不走)", async () => {
     await prepare(["a.mov"]);
     const frame = await waitFor(() => {
@@ -361,7 +379,14 @@ describe("the prepare page's files", () => {
       });
       fireEvent.timeUpdate(player);
     };
+    fireEvent.loadedData(player);
+    expect(player.style.visibility).toBe("hidden");
     play(0);
+    expect(line.style.width).toBe("0%");
+    Object.defineProperty(player, "videoWidth", { value: 1920, configurable: true });
+    player.currentTime = 0;
+    fireEvent.loadedData(player);
+    expect(player.style.visibility).toBe("visible");
     expect(line.style.width).toBe("0%");
     play(1920);
     await waitFor(() => expect(line.style.width).toBe("50%"));
