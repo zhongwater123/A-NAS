@@ -296,9 +296,14 @@ const maxSessionCookies = 4
 // same name for longer paths, which the browser then sends first; so a cookie
 // alone proves nothing and a foreign one must not hide the user's own
 // (issue #161).
-func (h *productHandler) clientSession(r *http.Request) (accounts.Session, string, bool) {
+//
+// It returns accounts.ErrSessionNotFound when no cookie names a session, and
+// another error when a session could not be read: that is no sign-out, and
+// the browser must keep its session.
+func (h *productHandler) clientSession(r *http.Request) (accounts.Session, string, error) {
 	origin := clientOrigin(r)
 	tried := 0
+	var unreadable error
 	for _, cookie := range r.Cookies() {
 		if cookie.Name != sessionCookieName || strings.TrimSpace(cookie.Value) == "" {
 			continue
@@ -307,14 +312,19 @@ func (h *productHandler) clientSession(r *http.Request) (accounts.Session, strin
 			break
 		}
 		session, err := h.Accounts.ResolveClientSession(r.Context(), cookie.Value, origin)
-		if err == nil {
-			return session, cookie.Value, true
-		}
-		if errors.Is(err, accounts.ErrSessionElsewhere) {
+		switch {
+		case err == nil:
+			return session, cookie.Value, nil
+		case errors.Is(err, accounts.ErrSessionElsewhere):
 			h.Logger.WarnContext(r.Context(), "session refused from another client", "via", origin.Via, "address", origin.Address)
+		case !errors.Is(err, accounts.ErrSessionNotFound):
+			unreadable = err
 		}
 	}
-	return accounts.Session{}, "", false
+	if unreadable != nil {
+		return accounts.Session{}, "", unreadable
+	}
+	return accounts.Session{}, "", accounts.ErrSessionNotFound
 }
 
 // maxCookieLifetime is the longest cookie lifetime Chromium honours.

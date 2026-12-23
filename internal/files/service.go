@@ -379,8 +379,11 @@ func (s *Service) spaceOf(ctx context.Context, entryID string) (string, error) {
 
 func (s *Service) ListTrash(ctx context.Context, actor accounts.User) ([]TrashItem, error) {
 	spaces, err := s.policy.ListSpaces(ctx, actor)
-	if err != nil {
+	if errors.Is(err, accounts.ErrForbidden) {
 		return nil, ErrForbidden
+	}
+	if err != nil {
+		return nil, err
 	}
 	visible := make(map[string]accounts.Space, len(spaces))
 	for _, space := range spaces {
@@ -1328,7 +1331,10 @@ func (s *Service) authorizedSpace(ctx context.Context, actor accounts.User, spac
 		return accounts.Space{}, "", ErrForbidden
 	}
 	allowed, err := s.policy.CanAccessSpace(ctx, actor, spaceID, write)
-	if err != nil || !allowed {
+	if err != nil {
+		return accounts.Space{}, "", err
+	}
+	if !allowed {
 		return accounts.Space{}, "", ErrForbidden
 	}
 	spaces, err := s.policy.ListSpaces(ctx, actor)

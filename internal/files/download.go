@@ -111,7 +111,10 @@ func (s *Service) OpenArchiveItem(ctx context.Context, item ArchiveItem) (*os.Fi
 // a client can show and open where a file is. The space root is empty.
 func (s *Service) Folders(ctx context.Context, actor accounts.User, spaceID, folderID string) ([]Folder, error) {
 	allowed, err := s.policy.CanAccessSpace(ctx, actor, spaceID, false)
-	if err != nil || !allowed {
+	if err != nil {
+		return nil, err
+	}
+	if !allowed {
 		return nil, ErrForbidden
 	}
 	var folders []Folder

@@ -70,7 +70,10 @@ func (s *Service) ServeDownload(w http.ResponseWriter, r *http.Request, owner ac
 		return false, ErrInvalid
 	}
 	t, err := s.store.get(r.Context(), owner.ID, id)
-	if err != nil || t.Direction != Download {
+	if err != nil {
+		return false, err
+	}
+	if t.Direction != Download {
 		return false, ErrNotFound
 	}
 	if t.State == StateCanceled {

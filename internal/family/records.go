@@ -689,8 +689,11 @@ func (s *Store) AddRecord(ctx context.Context, actor Actor, babyID string, input
 func (s *Store) byRequest(ctx context.Context, actor Actor, key string) (Record, error) {
 	var id string
 	err := s.db.QueryRowContext(ctx, "SELECT id FROM records WHERE author_id = ? AND request_key = ?", actor.AccountID, key).Scan(&id)
-	if err != nil {
+	if errors.Is(err, sql.ErrNoRows) {
 		return Record{}, ErrNotFound
+	}
+	if err != nil {
+		return Record{}, err
 	}
 	return s.readRecord(ctx, s.db, actor, id, false)
 }

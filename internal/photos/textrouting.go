@@ -27,11 +27,18 @@ type routeIndex struct {
 
 // routeVectors returns the route's query vectors, or nil while any query
 // still lacks one. It needs no Worker: the vectors come from the Catalog.
+//
+// The Catalog is read without routeIndex.mu held: enqueueTextReading takes
+// that lock inside a transaction, which holds the Catalog's one connection,
+// so waiting for the connection here with the lock held would stop both, and
+// every other Catalog call behind them, for good. A query's vector never
+// changes once stored, so two readers that both load them agree.
 func (s *Service) routeVectors(ctx context.Context) ([][]float32, error) {
 	s.routeIndex.mu.Lock()
-	defer s.routeIndex.mu.Unlock()
-	if s.routeIndex.vectors != nil {
-		return s.routeIndex.vectors, nil
+	loaded := s.routeIndex.vectors
+	s.routeIndex.mu.Unlock()
+	if loaded != nil {
+		return loaded, nil
 	}
 	have, err := s.queryVectors(ctx, s.textRoute.Model)
 	if err != nil {
@@ -45,8 +52,12 @@ func (s *Service) routeVectors(ctx context.Context) ([][]float32, error) {
 		}
 		vectors = append(vectors, vector)
 	}
-	s.routeIndex.vectors = vectors
-	return vectors, nil
+	s.routeIndex.mu.Lock()
+	defer s.routeIndex.mu.Unlock()
+	if s.routeIndex.vectors == nil {
+		s.routeIndex.vectors = vectors
+	}
+	return s.routeIndex.vectors, nil
 }
 
 // hasText reports whether a photo's vector routes it to be read.

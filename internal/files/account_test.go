@@ -51,6 +51,59 @@ func TestRemovingADeletedAccountDeletesItsSnapshotsAndSchedule(t *testing.T) {
 	}
 }
 
+// Files a deleted account moved to the trash of the Shared space go with
+// its trash records: nothing could list, restore or empty them afterwards.
+// What others moved to the trash stays.
+func TestRemovingAnAccountForgetsWhatItTrashedInTheSharedSpace(t *testing.T) {
+	f := newSnapshotFixture(t)
+	f.open()
+	ctx := context.Background()
+	folder, err := f.files.CreateDirectory(ctx, f.member, f.shared.ID, "", "她的旧照片")
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.upload(f.member, f.shared, folder.ID, "一.jpg", "one")
+	f.upload(f.member, f.shared, folder.ID, "二.jpg", "two")
+	if _, err := f.files.Delete(ctx, f.member, f.shared.ID, folder.ID); err != nil {
+		t.Fatal(err)
+	}
+	kept := f.upload(f.admin, f.shared, "", "管理员的.txt", "owner")
+	if _, err := f.files.Delete(ctx, f.admin, f.shared.ID, kept.ID); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := f.files.RemoveAccount(ctx, f.member.ID, f.memberPrivate.ID); err != nil {
+		t.Fatalf("RemoveAccount() error = %v", err)
+	}
+	catalog := catalogDB(t, f.catalogPath)
+	var orphans int
+	if err := catalog.QueryRowContext(ctx, `
+SELECT count(*) FROM entries WHERE trash_id IS NOT NULL AND trash_id NOT IN (SELECT id FROM trash)`).Scan(&orphans); err != nil {
+		t.Fatal(err)
+	}
+	if orphans != 0 {
+		t.Fatalf("%d catalog entries kept a trash record that is gone", orphans)
+	}
+	trash, err := f.files.ListTrash(ctx, f.admin)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var names []string
+	for _, item := range trash {
+		names = append(names, item.Name)
+	}
+	if len(names) != 1 || names[0] != "管理员的.txt" {
+		t.Fatalf("the administrator's trash = %q, want only their own file", names)
+	}
+	var keptEntries int
+	if err := catalog.QueryRowContext(ctx, "SELECT count(*) FROM entries WHERE id = ?", kept.ID).Scan(&keptEntries); err != nil {
+		t.Fatal(err)
+	}
+	if keptEntries != 1 {
+		t.Fatal("the administrator's trashed file left the catalog")
+	}
+}
+
 // removingLookup answers the scheduler's question about a space after doing
 // something first: here, removing the space's account.
 type removingLookup struct {

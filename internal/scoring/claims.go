@@ -65,8 +65,8 @@ func (s *Store) Claim(ctx context.Context, batchID, rater string) ([]Claim, bool
 	var claims []Claim
 	finished := false
 	err := s.within(ctx, func(tx *sql.Tx) error {
-		if ok, err := raterIn(ctx, tx, rater); err != nil || !ok {
-			return errors.Join(err, ErrNotRater)
+		if err := raterOnly(raterIn(ctx, tx, rater)); err != nil {
+			return err
 		}
 		// Below the reserve nobody scores: the page says why instead of
 		// showing photos whose answers it could not keep.
@@ -115,6 +115,19 @@ func (s *Store) Claim(ctx context.Context, batchID, rater string) ([]Claim, bool
 		return nil
 	})
 	return claims, finished, err
+}
+
+// raterOnly is nil for a rater, ErrNotRater for another account, and the
+// error of a check that could not be made: a database error is no answer
+// that the account is not a rater.
+func raterOnly(rater bool, err error) error {
+	if err != nil {
+		return err
+	}
+	if !rater {
+		return ErrNotRater
+	}
+	return nil
 }
 
 func raterIn(ctx context.Context, db querier, account string) (bool, error) {
@@ -193,8 +206,8 @@ type claimed struct {
 // force, which the rater can revise or compare against. A claim whose lease
 // ended unanswered went back to the batch, and with it the photo.
 func (s *Store) claimedPhoto(ctx context.Context, token, rater string) (claimed, error) {
-	if ok, err := raterIn(ctx, s.db, rater); err != nil || !ok {
-		return claimed{}, errors.Join(err, ErrNotRater)
+	if err := raterOnly(raterIn(ctx, s.db, rater)); err != nil {
+		return claimed{}, err
 	}
 	var photo claimed
 	err := s.db.QueryRowContext(ctx, `SELECT i.id, i.sha256, b.source FROM claims c
@@ -347,8 +360,8 @@ func (s *Store) Submit(ctx context.Context, token, rater string, submission Subm
 		case !errors.Is(err, sql.ErrNoRows):
 			return err
 		}
-		if ok, err := raterIn(ctx, tx, rater); err != nil || !ok {
-			return errors.Join(err, ErrNotRater)
+		if err := raterOnly(raterIn(ctx, tx, rater)); err != nil {
+			return err
 		}
 		if err := s.room(rowBytes); err != nil {
 			return err

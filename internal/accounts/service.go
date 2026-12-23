@@ -481,6 +481,9 @@ func (s *Service) SetupAdministrator(ctx context.Context, username, password str
 	err := s.store.db.QueryRowContext(ctx, `SELECT u.id, u.username, u.role, u.status, u.created_at, s.id
 FROM users u JOIN spaces s ON s.owner_user_id = u.id AND s.kind = 'private'`).Scan(
 		&user.ID, &user.Username, &user.Role, &user.Status, &createdAt, &privateSpaceID)
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return User{}, err
+	}
 	if err != nil || user.Role != RoleAdmin || user.Username != username || (user.Status != UserStatusPending && user.Status != UserStatusError) {
 		return User{}, ErrSetupComplete
 	}
@@ -679,7 +682,7 @@ func (s *Service) authenticate(ctx context.Context, username, password string, l
 	case errors.Is(err, sql.ErrNoRows):
 		failure = SignInUnknownUser
 	case err != nil:
-		return Session{}, ErrInvalidCredentials
+		return Session{}, fmt.Errorf("read the account: %w", err)
 	case user.Status == UserStatusDisabled:
 		failure = SignInDisabled
 	case user.Status != UserStatusActive:
@@ -710,6 +713,12 @@ func (s *Service) authenticate(ctx context.Context, username, password string, l
 	expiresAt := now.Add(sessionLifetime)
 	if localConsole {
 		expiresAt = localConsoleExpiry
+	}
+	// lookupSession deletes an expired session it is shown, but a browser
+	// drops an expired cookie instead of sending it, so most expired
+	// sessions are never shown again. Signing in forgets the account's.
+	if _, err := s.store.db.ExecContext(ctx, "DELETE FROM sessions WHERE user_id = ? AND expires_at <= ?", user.ID, formatTime(now)); err != nil {
+		return Session{}, err
 	}
 	if _, err := s.store.db.ExecContext(ctx,
 		"INSERT INTO sessions(token_hash, csrf_token, user_id, expires_at, created_at, client) VALUES(?,?,?,?,?,?)",
@@ -765,8 +774,13 @@ WHERE s.token_hash = ?`, tokenHash(token)).Scan(
 		&session.User.Role, &session.User.Status, &createdAt, &session.User.MustChangePassword,
 		&session.User.Nickname, &session.User.AvatarVersion,
 	)
-	if err != nil {
+	if errors.Is(err, sql.ErrNoRows) {
 		return Session{}, "", ErrSessionNotFound
+	}
+	if err != nil {
+		// Not a sign-out: the caller answers that the account service is
+		// unavailable, and the browser keeps its session.
+		return Session{}, "", fmt.Errorf("read the session: %w", err)
 	}
 	session.ExpiresAt, _ = time.Parse(time.RFC3339Nano, expiresAt)
 	session.User.CreatedAt, _ = time.Parse(time.RFC3339Nano, createdAt)

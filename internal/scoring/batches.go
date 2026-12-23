@@ -425,8 +425,8 @@ type RaterBatch struct {
 
 // OpenBatches lists the open batches for a rater.
 func (s *Store) OpenBatches(ctx context.Context, rater string) ([]RaterBatch, error) {
-	if ok, err := s.IsRater(ctx, rater); err != nil || !ok {
-		return nil, errors.Join(err, ErrNotRater)
+	if err := raterOnly(s.IsRater(ctx, rater)); err != nil {
+		return nil, err
 	}
 	type open struct {
 		RaterBatch

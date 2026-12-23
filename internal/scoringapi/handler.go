@@ -302,8 +302,11 @@ func (h *handler) canSee(ctx context.Context, user accounts.User) error {
 		return nil
 	}
 	rater, err := h.store.IsRater(ctx, user.ID)
-	if err != nil || !rater {
-		return errors.Join(err, scoring.ErrNotRater)
+	if err != nil {
+		return err
+	}
+	if !rater {
+		return scoring.ErrNotRater
 	}
 	return nil
 }

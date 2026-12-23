@@ -290,7 +290,11 @@ FROM account_deletions`)
 // a session alone must not be enough for.
 func (s *Service) confirmPassword(ctx context.Context, actor User, password string) error {
 	var encodedHash string
-	if err := s.store.db.QueryRowContext(ctx, "SELECT password_hash FROM users WHERE id = ?", actor.ID).Scan(&encodedHash); err != nil || encodedHash == "" {
+	err := s.store.db.QueryRowContext(ctx, "SELECT password_hash FROM users WHERE id = ?", actor.ID).Scan(&encodedHash)
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return fmt.Errorf("read the password: %w", err)
+	}
+	if err != nil || encodedHash == "" {
 		return ErrInvalidCredentials
 	}
 	if matches, err := s.passwords.matches(ctx, password, encodedHash); err != nil || !matches {

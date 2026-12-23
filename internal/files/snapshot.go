@@ -14,6 +14,8 @@ import (
 	"time"
 	"unicode/utf8"
 
+	sqlite3 "github.com/mattn/go-sqlite3"
+
 	"github.com/zhongwater123/A-NAS/internal/accounts"
 	"github.com/zhongwater123/A-NAS/internal/sqlitedb"
 )
@@ -217,6 +219,13 @@ SELECT ?,?,? WHERE EXISTS (SELECT 1 FROM snapshot_schedules WHERE ` + currentSna
 	if _, err := tx.ExecContext(ctx, "INSERT INTO snapshots("+snapshotColumns+") VALUES(?,?,?,?,?,?,?,?)",
 		snapshot.ID, snapshot.SpaceID, snapshot.Name, snapshot.Origin, snapshot.CreatedBy, formatTime(snapshot.CreatedAt),
 		snapshot.FileCount, snapshot.SizeBytes); err != nil {
+		// Another request took the name while this one was taking the
+		// snapshot (a double click): the same answer as the check above,
+		// and the deferred discard removes this snapshot.
+		var sqliteErr sqlite3.Error
+		if errors.As(err, &sqliteErr) && sqliteErr.ExtendedCode == sqlite3.ErrConstraintUnique {
+			return Snapshot{}, ErrConflict
+		}
 		return Snapshot{}, err
 	}
 	if _, err := tx.ExecContext(ctx, "DELETE FROM pending_snapshots WHERE id = ?", snapshot.ID); err != nil {

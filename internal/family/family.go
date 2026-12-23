@@ -98,6 +98,9 @@ type Store struct {
 	admits        func(string, int64) (bool, error)
 	uploadsMu     sync.Mutex
 	activeUploads map[string]bool
+	// listed holds, for each open transaction, the account list asked for
+	// just before it began (inTx, accountsFor).
+	listed sync.Map
 }
 
 // Open opens the family store in directory, which holds family.db and the
@@ -322,8 +325,37 @@ func (s *Store) migrate(ctx context.Context) error {
 
 var databaseSchema = sqlitedb.Schema{Name: "family.db", Steps: migrations, WithoutDown: 3}
 
+// inTx runs apply in a transaction. The account list is asked for before the
+// transaction begins and kept for it (accountsFor): it comes from the Host
+// Agent, which can take seconds to answer, and family.db's one connection
+// would wait on it with every other family request queued behind. A failed
+// question fails only the work that needs the list.
 func (s *Store) inTx(ctx context.Context, apply func(*sql.Tx) error) error {
-	return sqlitedb.WithTx(ctx, s.db, apply)
+	accounts, err := s.accounts(ctx)
+	listed := accountList{accounts: accounts, err: err}
+	return sqlitedb.WithTx(ctx, s.db, func(tx *sql.Tx) error {
+		s.listed.Store(tx, listed)
+		defer s.listed.Delete(tx)
+		return apply(tx)
+	})
+}
+
+// accountList is the answer to one question for the account list.
+type accountList struct {
+	accounts map[string]Account
+	err      error
+}
+
+// accountsFor returns the account list for work on q: in a transaction of
+// inTx, the list asked for before it began; otherwise it asks now, which
+// holds no connection.
+func (s *Store) accountsFor(ctx context.Context, q queryer) (map[string]Account, error) {
+	if tx, ok := q.(*sql.Tx); ok {
+		if listed, ok := s.listed.Load(tx); ok {
+			return listed.(accountList).accounts, listed.(accountList).err
+		}
+	}
+	return s.accounts(ctx)
 }
 
 type queryer interface {
