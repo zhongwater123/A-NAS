@@ -197,6 +197,39 @@ func TestBrokerTasksAreNotices(t *testing.T) {
 	}
 }
 
+// Withdrawing consent promises no more reminders, and that holds for the
+// mailbox too, missing or unreadable; a child's consent still in force keeps
+// them.
+func TestNoMailboxReminderWithoutConsent(t *testing.T) {
+	ctx := context.Background()
+	f := newInboxFixture(t)
+	f.s.brokers = slices.DeleteFunc(f.s.brokers, func(b Broker) bool { return b.Channel != ChannelEmail })
+	f.fake.down(true)
+	for range readFailures {
+		if err := f.s.PollMail(ctx); err == nil {
+			t.Fatal("the inbox was read")
+		}
+	}
+	kinds := func(want string) {
+		t.Helper()
+		if got := kindsOf(noticesOf(t, f.s, "ben")); got != want {
+			t.Fatalf("notices = %q, want %q", got, want)
+		}
+	}
+	kinds("mailbox_unreadable")
+	confirm(t, f.s, "ben", ToolWithdrawConsent, map[string]any{"profile": "self"}, nil)
+	kinds("mailbox_unreadable")
+	confirm(t, f.s, "ben", ToolWithdrawConsent, map[string]any{"profile": f.dan.ID}, nil)
+	kinds("")
+	if err := f.s.DeleteMailbox("ben"); err != nil {
+		t.Fatal(err)
+	}
+	kinds("")
+	// Consent given again, the missing mailbox is said again.
+	saveSelf(t, f.s, "ben", "Ben Sample", "TX")
+	kinds("mailbox")
+}
+
 // A mailbox told missing, set, and removed again is told again, even with
 // no mark in between to drop the old key.
 func TestMailboxNoticeReturnsAfterTheMailboxGoesAgain(t *testing.T) {

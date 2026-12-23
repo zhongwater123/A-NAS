@@ -652,10 +652,13 @@ func (s *Service) Todo(account string) ([]TodoItem, error) {
 	}
 	now := s.now()
 	items := []TodoItem{}
-	if _, err := s.mailbox(account); errors.Is(err, ErrNotFound) && len(list) > 0 {
+	// With every consent withdrawn no letter goes out and no answer is
+	// waited for: the mailbox is then nothing to remind of.
+	active := slices.ContainsFunc(list, (*Profile).Active)
+	if _, err := s.mailbox(account); active && errors.Is(err, ErrNotFound) {
 		items = append(items, TodoItem{Mine: true, Kind: TodoMailbox, What: "还没有填发信用的邮箱：在 A-NAS 的斗篷设置里填你自己的邮箱和应用专用密码（密码不经过对话）。",
 			Member: "还没有填发信用的邮箱：在上面的“发信邮箱”里填你自己的邮箱和应用专用密码，删除信才寄得出去。"})
-	} else if err == nil {
+	} else if active && err == nil {
 		s.mu.Lock()
 		state := s.readState(account)
 		s.mu.Unlock()
