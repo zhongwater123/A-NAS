@@ -61,6 +61,23 @@ function mountPlayer() {
 }
 
 describe("music playback intent", () => {
+  it("keeps the queue append action stable across volume changes and reads the latest queue", () => {
+    const { result, play, audio } = mountPlayer();
+    play();
+    const enqueue = result.current.enqueue;
+    act(() => result.current.setVolume(0.35));
+    expect(result.current.enqueue).toBe(enqueue);
+    act(() => result.current.toggleMute());
+    expect(result.current.enqueue).toBe(enqueue);
+    expect(result.current.queue).toEqual(["a", "b", "c", "d"]);
+    act(() => result.current.remove(1));
+    expect(result.current.enqueue).toBe(enqueue);
+    act(() => enqueue(["b", "b"]));
+    expect(result.current.queue).toEqual(["a", "c", "d", "b", "b"]);
+    expect(result.current.index).toBe(0);
+    expect(audio.play).toHaveBeenCalledOnce();
+  });
+
   it("treats media play and pause as commands, not toggles", () => {
     const { audio, play, key, fire, result } = mountPlayer();
     play();

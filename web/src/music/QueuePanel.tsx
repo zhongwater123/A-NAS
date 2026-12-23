@@ -80,7 +80,7 @@ export function QueuePanel({ onClose }: { onClose: () => void }) {
   const music = useMusic();
   const { player, index } = music;
   const [hover, setHover] = useState<QueueHover>();
-  const { queue, index: currentIndex, move, enqueue, remove, queueTraversal } = player;
+  const { queue, index: currentIndex, move, enqueue, remove, jump, queueTraversal } = player;
   const drag = useRef<QueueDragSource>(undefined);
   const renderedQueue = useRef({ queue, currentIndex });
   useLayoutEffect(() => {
@@ -201,6 +201,25 @@ export function QueuePanel({ onClose }: { onClose: () => void }) {
     [move, enqueue, onEnd],
   );
 
+  // Volume and mute change the player, not the upcoming rows or their actions.
+  const rows = useMemo(
+    () =>
+      upcoming.map(({ id, position, track }) => (
+        <QueueRow
+          key={`${id}:${position}`}
+          position={position}
+          track={track}
+          target={target === position}
+          onStart={onStart}
+          onEnd={onEnd}
+          onDrop={onDrop}
+          jump={jump}
+          remove={removeWithFocus}
+        />
+      )),
+    [upcoming, target, onStart, onEnd, onDrop, jump, removeWithFocus],
+  );
+
   return (
     <aside
       ref={panel}
@@ -244,19 +263,7 @@ export function QueuePanel({ onClose }: { onClose: () => void }) {
           </>
         )}
         {upcoming.length > 0 && <h3>接下来播放</h3>}
-        {upcoming.map(({ id, position, track }) => (
-          <QueueRow
-            key={`${id}:${position}`}
-            position={position}
-            track={track}
-            target={target === position}
-            onStart={onStart}
-            onEnd={onEnd}
-            onDrop={onDrop}
-            jump={player.jump}
-            remove={removeWithFocus}
-          />
-        ))}
+        {rows}
         {!player.queue.length && (
           <div className={styles.muQueueEmpty}>
             <ListMusic />

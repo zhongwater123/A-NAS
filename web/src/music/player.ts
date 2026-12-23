@@ -786,6 +786,8 @@ export function usePlayer({
     [go, setState],
   );
 
+  const enqueue = useCallback((ids: string[]) => insert(ids, false), [insert]);
+
   const jump = useCallback(
     (index: number) => {
       errors.current = 0;
@@ -1020,7 +1022,7 @@ export function usePlayer({
     play,
     playShuffled,
     playNext: (ids) => insert(ids, true),
-    enqueue: (ids) => insert(ids, false),
+    enqueue,
     toggle,
     next: () => next(false),
     previous,
