@@ -215,8 +215,12 @@ func (s *Service) PollAccount(ctx context.Context, account string) error {
 	}
 	if data, marshalErr := json.Marshal(next); marshalErr == nil {
 		s.mu.Lock()
-		if mkErr := os.MkdirAll(filepath.Dir(statePath), 0o700); mkErr == nil {
-			_ = atomicfile.Write(statePath, data, 0o600)
+		// The member may have changed or deleted the mailbox meanwhile: how
+		// far this one was read is then nobody's.
+		if now, err := s.mailbox(account); err == nil && sameInbox(now, m) {
+			if mkErr := os.MkdirAll(filepath.Dir(statePath), 0o700); mkErr == nil {
+				_ = atomicfile.Write(statePath, data, 0o600)
+			}
 		}
 		s.mu.Unlock()
 	}

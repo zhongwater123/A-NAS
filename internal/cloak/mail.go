@@ -112,21 +112,28 @@ func sameAccount(old, m *Mailbox) bool {
 		strings.EqualFold(old.IMAPHost, m.IMAPHost) && old.IMAPPort == m.IMAPPort
 }
 
+// sameInbox reports whether two accounts read the same inbox. How far an
+// inbox was read means nothing in another: two accounts may have the same
+// UIDVALIDITY.
+func sameInbox(old, m *Mailbox) bool {
+	return strings.EqualFold(old.Address, m.Address) && old.Username == m.Username &&
+		strings.EqualFold(old.IMAPHost, m.IMAPHost) && old.IMAPPort == m.IMAPPort
+}
+
 // SetMailbox keeps a member's mail account.
 func (s *Service) SetMailbox(account string, m Mailbox) (MailboxView, error) {
 	if !accountPattern.MatchString(account) {
 		return MailboxView{}, ErrNotFound
 	}
-	if m.Password == "" {
+	old, oldErr := s.mailbox(account)
+	if m.Password == "" && oldErr == nil {
 		// Changing the name the brokers see or the verification server
 		// does not ask for the password again. A password is never sent to
 		// another server or account than the one it was given for.
-		if old, err := s.mailbox(account); err == nil {
-			if !sameAccount(old, &m) {
-				return MailboxView{}, invalid("换了邮箱地址、用户名或服务器，要重新填应用专用密码：旧密码不会发给新的服务器")
-			}
-			m.Password = old.Password
+		if !sameAccount(old, &m) {
+			return MailboxView{}, invalid("换了邮箱地址、用户名或服务器，要重新填应用专用密码：旧密码不会发给新的服务器")
 		}
+		m.Password = old.Password
 	}
 	if err := m.check(); err != nil {
 		return MailboxView{}, err
@@ -144,6 +151,9 @@ func (s *Service) SetMailbox(account string, m Mailbox) (MailboxView, error) {
 	}
 	if err := atomicfile.Write(s.mailboxPath(account), data, 0o600); err != nil {
 		return MailboxView{}, err
+	}
+	if oldErr == nil && !sameInbox(old, &m) {
+		_ = os.Remove(s.inboxStatePath(account))
 	}
 	// A new password or server may well read again: the next read says.
 	if state := s.readState(account); state.Failures > 0 {

@@ -168,6 +168,62 @@ func TestRepliesAreComparedByOrganization(t *testing.T) {
 	expectCase(t, f.s, f.ben.ID, "whitepages", StateAwaitingProcessing, "deleted")
 }
 
+// How far an inbox was read belongs to that inbox: another account's is read
+// from the start, also when the change comes during a read; a new password
+// or display name goes on where it was.
+func TestAnotherInboxIsReadFromItsStart(t *testing.T) {
+	f := newInboxFixture(t)
+	for i := range 5 {
+		f.mail("ben", "nuwber", "Newsletter", fmt.Sprintf("Issue %d.", i), f.clock.Now())
+	}
+	f.poll()
+	read := f.s.readState("ben")
+	if read.LastUID == 0 {
+		t.Fatalf("nothing read: %+v", read)
+	}
+	m, err := f.s.mailbox("ben")
+	if err != nil {
+		t.Fatal(err)
+	}
+	same := *m
+	same.DisplayName, same.Password = "Ben Sample", ""
+	if _, err := f.s.SetMailbox("ben", same); err != nil {
+		t.Fatal(err)
+	}
+	if got := f.s.readState("ben"); got != read {
+		t.Fatalf("the same inbox starts again: %+v, was %+v", got, read)
+	}
+
+	// Ben moves to another account while the old one is being read. Its
+	// inbox has the same UIDVALIDITY and fewer messages.
+	moved := f.fake.mailbox("ben.new@mail.test", "")
+	f.mail("ben", "whitepages", "Your privacy request", "Your request needs more time.", f.clock.Now(),
+		header("In-Reply-To", "<"+caseOf(t, f.s, f.ben.ID, "whitepages").MessageID+">"))
+	f.s.parse = func(raw []byte) (parsedReply, error) {
+		if _, err := f.s.SetMailbox("ben", moved); err != nil {
+			t.Error(err)
+		}
+		return parseReply(raw)
+	}
+	f.poll()
+	f.s.parse = parseReply
+	if got := f.s.readState("ben"); got != (inboxState{}) {
+		t.Fatalf("the new inbox starts at %+v", got)
+	}
+	confirm(t, f.s, "ben", ToolSendLetters, map[string]any{"profile": "self", "brokers": []string{"nuwber"}}, nil)
+	f.mail("ben.new", "nuwber", "Your privacy request", "Your personal information has been deleted.", f.clock.Now())
+	f.poll()
+	expectCase(t, f.s, f.ben.ID, "nuwber", StateAwaitingProcessing, "deleted")
+
+	// The settings page changes it between two reads too.
+	if _, err := f.s.SetMailbox("ben", *m); err != nil {
+		t.Fatal(err)
+	}
+	if got := f.s.readState("ben"); got != (inboxState{}) {
+		t.Fatalf("the old account again starts at %+v", got)
+	}
+}
+
 func TestSettled(t *testing.T) {
 	for _, tc := range []struct {
 		c    Case
