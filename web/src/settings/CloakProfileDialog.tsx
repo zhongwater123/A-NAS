@@ -1,6 +1,6 @@
 import { useQuery } from "@tanstack/react-query";
 import { UserRound } from "lucide-react";
-import { type FormEvent, useEffect, useState } from "react";
+import { type FormEvent, useState } from "react";
 
 import { errorText } from "../api/errorMessages";
 import { type CloakAddress, type CloakProfileFields, profileConsent, readProfile, saveProfile } from "../cloak/api";
@@ -64,16 +64,16 @@ export function ProfileDialog({
     cache,
   );
   const profile = reading.data;
-  useEffect(() => {
-    if (!profile) return;
+  // Filled in while rendering, once, so the form never shows without what was read.
+  if (profile && !filled) {
+    setFilled(true);
     setName(profile.name);
     setState(profile.state);
     setFormerNames(profile.formerNames.join("\n"));
     setPhones(profile.phones.join("\n"));
     setEmails(profile.emails.join("\n"));
     setAddresses(profile.addresses.map((address) => ({ ...blankAddress, ...address })));
-    setFilled(true);
-  }, [profile]);
+  }
 
   const fields = (): CloakProfileFields => ({
     ...(id ? { profile: id } : { who }),
