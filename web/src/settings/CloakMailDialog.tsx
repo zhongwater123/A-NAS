@@ -69,7 +69,7 @@ export function MailDialog({ profile, name, onClose }: { profile: string; name: 
             {open.clipped && <p className={styles.setDisclosure}>太长了，只显示了前面一部分；全文在导出的账本里。</p>}
           </>
         ) : list === undefined ? (
-          !error && <p className={styles.setDisclosure}>正在读…</p>
+          !error && !reading.error && <p className={styles.setDisclosure}>正在读…</p>
         ) : list.length === 0 ? (
           <p className={styles.setDisclosure}>还没有寄出的信，也没有收到回信。</p>
         ) : (
