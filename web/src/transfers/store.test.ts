@@ -1125,6 +1125,42 @@ describe("the upload queue", () => {
     expect(phases()).toEqual(["completed", "running", "running", "completed", "running", "running", "running"]);
   });
 
+  it("stops sending files when too many wait to be saved", async () => {
+    store.enqueue(
+      Array.from({ length: 20 }, (_, index) => ({ file: file(`${index}.mov`) })),
+      target,
+    );
+    for (let index = 0; index < tus.uploads.length; index += 1) {
+      tus.uploads[index].created(`upload-${index}`);
+      tus.uploads[index].options.onProgress(10);
+      tus.uploads[index].fail("PATCH", 423, "upload_receipt_pending");
+    }
+    expect(tus.uploads).toHaveLength(15);
+    // Once one is saved, the next is sent.
+    await vi.advanceTimersByTimeAsync(5000);
+    expect(tus.uploads).toHaveLength(30);
+    void tus.uploads[15].complete();
+    expect(tus.uploads.slice(30).map((upload) => upload.file.name)).toEqual(["15.mov"]);
+  });
+
+  it("gives a file that still has bytes to send a place again", async () => {
+    store.enqueue(
+      ["a", "b", "c", "d", "e"].map((name) => ({ file: file(`${name}.mov`) })),
+      target,
+    );
+    tus.uploads[0].created("upload-a");
+    tus.uploads[0].options.onProgress(10);
+    tus.uploads[0].fail("PATCH", 423, "ERR_UPLOAD_LOCKED");
+    expect(tus.uploads.at(-1)!.file.name).toBe("d.mov");
+    await vi.advanceTimersByTimeAsync(5000);
+    // The NAS answers for the address, so the rest is sent there.
+    const again = tus.uploads.at(-1)!;
+    expect(again.url).toBe("/api/v1/uploads/upload-a");
+    again.options.onUploadUrlAvailable();
+    void tus.uploads[1].complete();
+    expect(phases()).toEqual(["running", "completed", "running", "running", "queued"]);
+  });
+
   it("keeps the place of a file the NAS has not received in full", async () => {
     store.enqueue(
       ["a", "b", "c", "d"].map((name) => ({ file: file(`${name}.mov`) })),

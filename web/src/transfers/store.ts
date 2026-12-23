@@ -163,6 +163,9 @@ export interface Dismissal {
 const noRates: TransferRates = { upload: 0, download: 0, batches: {} };
 
 export const parallelUploads = 3;
+// How many files may wait for the NAS to save them before the queue slows
+// down: nothing more is saved either, and each one is asked about again.
+const waitingUploads = 12;
 const chunkSize = 8 * 1024 * 1024;
 const retryDelays = [0, 1000, 3000, 6000, 10000];
 export const unfinishedPhases: readonly UploadPhase[] = [
@@ -991,9 +994,14 @@ export class TransferStore {
 
   schedule() {
     if (this.changing || this.loadingEngine || this.snapshot.holds.length || !this.userID) return;
-    let free =
-      parallelUploads -
-      this.snapshot.uploads.filter((upload) => upload.phase === "running" && !awaitsSave(upload)).length;
+    let sending = 0;
+    let waiting = 0;
+    for (const upload of this.snapshot.uploads) {
+      if (upload.phase !== "running" && upload.phase !== "queued") continue;
+      if (awaitsSave(upload)) waiting += 1;
+      else if (upload.phase === "running") sending += 1;
+    }
+    let free = parallelUploads - sending - Math.max(0, waiting - waitingUploads);
     const ready = this.snapshot.uploads.filter(
       (upload) => this.mayStart(upload) && (awaitsSave(upload) ? !this.resting.has(upload.key) : free-- > 0),
     );
@@ -1124,7 +1132,9 @@ export class TransferStore {
           upload.options.uploadUrl = upload.url;
           upload.options.endpoint = null;
         }
-        if (id && id !== this.find(task.key)?.transferId) this.update(task.key, { transferId: id });
+        // An address the NAS answers for is one it takes bytes at, or saved.
+        const { transferId, saving } = this.find(task.key) ?? {};
+        if (id && (id !== transferId || saving)) this.update(task.key, { transferId: id, saving: undefined });
       },
       onProgress: (sent) => {
         if (live()) this.progress(task.key, sent);
