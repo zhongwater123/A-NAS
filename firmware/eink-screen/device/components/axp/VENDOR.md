@@ -1,6 +1,6 @@
 # 电源芯片库的来源
 
-`upstream/` 下的 23 个文件从微雪官方仓库原样复制，一个字节都没改。2026-11-19 引入，用户已同意。
+`upstream/` 下的 20 个文件从微雪官方仓库原样复制，一个字节都没改。2026-11-19 引入，用户已同意。
 
 - 仓库：https://github.com/waveshareteam/ESP32-S3-ePaper-3.97
 - 提交：`9b12d40731a80213b927ee8a421cae4082952819`（2026-03-20，和屏幕驱动同一个提交）
@@ -39,7 +39,7 @@
 
 **我们自己写的**（不是复制来的）：
 - `CMakeLists.txt`（组件根目录这个）：只编 `axp_c.cpp` 和 `upstream/src/XPowersLibInterface.cpp`；定义 `XPOWERS_CHIP_AXP2101`（只要 AXP2101 那一套）和 `CONFIG_XPOWERS_ESP_IDF_NEW_API`（让库包含新版 I2C 驱动的头文件，新旧两套 I2C 驱动同时链进来开机会报冲突）。官方 CMakeLists 也是这两个定义。
-- `axp.h`、`axp_c.cpp`：给 C 代码用的薄接口。I2C 读写走库支持的自定义回调，由我们做，每次最多等 100ms（库自己接 ESP-IDF 驱动时超时是 -1，总线卡住会一直等）。设置值照官方示例 `axp_prot.cpp` 的 `axp_init`（没复制进来），和官方不同的三处见 `axp.h` 里 `axp_setup` 的注释。
+- `axp.h`、`axp_c.cpp`：给 C 代码用的薄接口。I2C 读写走库支持的自定义回调，由我们做，每次最多等 100ms（库自己接 ESP-IDF 驱动时超时是 -1，总线卡住会一直等）。设置值照官方示例 `axp_prot.cpp` 的 `axp_init`（没复制进来），和官方不同的四处见 `axp.h` 里 `axp_setup` 的注释。
 - 板上 I2C 总线（SDA 41、SCL 42）也在这里建（`axp_i2c_bus`），时钟芯片组件 `components/rtc` 借用。
 
 **谁替了谁**：原来的 `components/pmu`（手写寄存器、只管 ALDO3）已删掉，它的两件事改由这里做：读芯片型号 → `axp_init`；开关 ALDO3 → `axp_epd_power`。现在只有这一个组件碰电源芯片。
