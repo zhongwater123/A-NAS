@@ -137,7 +137,7 @@ func (s *Service) PollAccount(ctx context.Context, account string) error {
 	fromBroker := func(domain string) []letterCase {
 		var match []letterCase
 		for _, lc := range out {
-			if b := s.broker(lc.c.Broker); b != nil && slices.ContainsFunc(b.Domains, func(d string) bool { return aligned(d, domain) }) {
+			if b := s.broker(lc.c.Broker); b != nil && slices.ContainsFunc(b.Domains, func(d string) bool { return within(domain, d) }) {
 				match = append(match, lc)
 			}
 		}

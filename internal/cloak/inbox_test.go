@@ -132,6 +132,42 @@ func TestASettledCaseStopsCollecting(t *testing.T) {
 	}
 }
 
+// Which domain sent a reply is compared by the organization it belongs to,
+// through the whole reading of an inbox: a broker writing from one of its
+// subdomains and signing with another is believed; a sender under no
+// organization is no broker's, and the provider's own DMARC failure has the
+// person look even beside an aligned signature.
+func TestRepliesAreComparedByOrganization(t *testing.T) {
+	f := newInboxFixture(t)
+	write := func(from, results string, extra ...string) {
+		f.n++
+		now := f.clock.Now()
+		headers := append([]string{header("Authentication-Results", "mx.mail.test; "+results), header("From", from), header("To", "ben@mail.test"),
+			header("Subject", "Your privacy request"), dateHeader(now), messageIDHeader(fmt.Sprintf("org%d@broker.test", f.n))}, extra...)
+		f.fake.deliver(t, "ben@mail.test", rawMail(headers, "Your personal information has been deleted."), now)
+		f.poll()
+	}
+	untouched := func(broker string, review int) {
+		t.Helper()
+		if c := caseOf(t, f.s, f.ben.ID, broker); c.State != StateSubmitted || c.Outcome != "" || len(c.Review) != review {
+			t.Fatalf("%s: %+v, want an open case with %d replies to review", broker, c, review)
+		}
+	}
+	kept := f.kept(f.ben.ID)
+	write("privacy@com", "dkim=pass header.d=signer.com")
+	untouched("whitepages", 0)
+	untouched("zoominfo", 0)
+	if n := f.kept(f.ben.ID); n != kept {
+		t.Fatalf("%d files kept of a message that belongs to no broker", n-kept)
+	}
+	thread := header("In-Reply-To", "<"+caseOf(t, f.s, f.ben.ID, "whitepages").MessageID+">")
+	write("privacy@whitepages.com", "dkim=pass header.d=whitepages.com; dmarc=fail header.from=whitepages.com", thread)
+	untouched("whitepages", 1)
+
+	write("privacy@reply.whitepages.com", "dkim=pass header.d=em77.whitepages.com")
+	expectCase(t, f.s, f.ben.ID, "whitepages", StateAwaitingProcessing, "deleted")
+}
+
 func TestSettled(t *testing.T) {
 	for _, tc := range []struct {
 		c    Case

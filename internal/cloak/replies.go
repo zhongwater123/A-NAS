@@ -13,6 +13,7 @@ import (
 	"github.com/emersion/go-message/mail"
 	"github.com/emersion/go-msgauth/authres"
 	"golang.org/x/net/html"
+	"golang.org/x/net/publicsuffix"
 )
 
 // Reply is a message that came back about a letter.
@@ -326,30 +327,31 @@ func serverVerdict(p parsedReply, trusted string) (int, string, string) {
 	if trusted != "" && !strings.EqualFold(id, trusted) {
 		return authNone, "最上面的发件验证不是你的邮箱服务商写的（" + id + "）", ReasonNotProvider
 	}
-	failed := false
+	// A DMARC failure decides, whatever else passed: it is the provider's own
+	// verdict on the sender, and DKIM alone is read only where there is none.
+	failed, passed := false, ""
 	for _, result := range results {
 		switch r := result.(type) {
 		case *authres.DMARCResult:
 			switch r.Value {
 			case authres.ResultPass:
-				if trusted == "" {
-					return authNone, untrustedPass(id), ReasonUnbelievedResult
-				}
-				return authPass, "DMARC 通过（" + id + "）", ""
+				passed = "DMARC 通过（" + id + "）"
 			case authres.ResultFail:
 				failed = true
 			}
 		case *authres.DKIMResult:
-			if r.Value == authres.ResultPass && aligned(r.Domain, p.fromDomain) {
-				if trusted == "" {
-					return authNone, untrustedPass(id), ReasonUnbelievedResult
-				}
-				return authPass, "DKIM 通过且签名域 " + r.Domain + " 与发件域对齐（" + id + "）", ""
+			if passed == "" && r.Value == authres.ResultPass && aligned(r.Domain, p.fromDomain) {
+				passed = "DKIM 通过且签名域 " + r.Domain + " 与发件域对齐（" + id + "）"
 			}
 		}
 	}
-	if failed {
+	switch {
+	case failed:
 		return authFail, "你的邮箱服务商判定 DMARC 没有通过，可能是冒充的（" + id + "）", ReasonDMARCFail
+	case passed != "" && trusted == "":
+		return authNone, untrustedPass(id), ReasonUnbelievedResult
+	case passed != "":
+		return authPass, passed, ""
 	}
 	return authNone, "发件验证没有通过（" + id + "）", ReasonNoAuth
 }
@@ -358,10 +360,27 @@ func untrustedPass(id string) string {
 	return "最上面的发件验证写着通过（" + id + "），但邮箱设置里没有填信任的验证服务器，分不出是不是服务商写的"
 }
 
-// aligned reports relaxed alignment: one domain is the other or under it.
+// aligned reports DMARC's relaxed alignment (RFC 7489, section 3.1): both
+// domains belong to the same organizational domain.
 func aligned(signer, from string) bool {
-	signer, from = strings.ToLower(strings.TrimSuffix(signer, ".")), strings.ToLower(from)
-	return signer != "" && from != "" && (signer == from || strings.HasSuffix(from, "."+signer) || strings.HasSuffix(signer, "."+from))
+	org := orgDomain(signer)
+	return org != "" && org == orgDomain(from)
+}
+
+// orgDomain is the organizational domain of a mail domain by the public
+// suffix list; empty for a name that has none, such as a public suffix.
+func orgDomain(domain string) string {
+	org, err := publicsuffix.EffectiveTLDPlusOne(strings.ToLower(strings.TrimSuffix(domain, ".")))
+	if err != nil {
+		return ""
+	}
+	return org
+}
+
+// within reports whether a sender's domain is domain or under it.
+func within(sender, domain string) bool {
+	sender, domain = strings.ToLower(strings.TrimSuffix(sender, ".")), strings.ToLower(domain)
+	return domain != "" && (sender == domain || strings.HasSuffix(sender, "."+domain))
 }
 
 // The rules a reply's subject and text are matched against, first match

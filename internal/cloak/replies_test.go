@@ -40,6 +40,8 @@ func TestVerifyReply(t *testing.T) {
 		{"aligned dkim without dmarc", with(header("Authentication-Results", "mx.mail.test; dkim=pass header.d=mail.beenverified.com")), "mx.mail.test", true, ""},
 		{"dkim for another domain", with(header("Authentication-Results", "mx.mail.test; dkim=pass header.d=bulkmailer.example; dmarc=fail header.from=beenverified.com")), "mx.mail.test", false, ReasonDMARCFail},
 		{"dmarc fail", with(header("Authentication-Results", "mx.mail.test; spf=fail smtp.mailfrom=beenverified.com; dmarc=fail header.from=beenverified.com")), "", false, ReasonDMARCFail},
+		{"dmarc fail after an aligned dkim", with(header("Authentication-Results", "mx.mail.test; dkim=pass header.d=beenverified.com; dmarc=fail header.from=beenverified.com")), "mx.mail.test", false, ReasonDMARCFail},
+		{"dmarc fail before an aligned dkim", with(header("Authentication-Results", "mx.mail.test; dmarc=fail header.from=beenverified.com; dkim=pass header.d=beenverified.com")), "mx.mail.test", false, ReasonDMARCFail},
 		{"no results", with(), "", false, ReasonNoAuth},
 		{"a fail with no dmarc", with(header("Authentication-Results", "mx.mail.test; dkim=fail header.d=beenverified.com; spf=fail smtp.mailfrom=beenverified.com")), "mx.mail.test", false, ReasonNoAuth},
 		{"unreadable results", with(header("Authentication-Results", "mx.mail.test; dkim")), "mx.mail.test", false, ReasonNoAuth},
@@ -138,11 +140,43 @@ func TestAligned(t *testing.T) {
 		{"beenverified.com", "beenverified.com", true},
 		{"mail.beenverified.com", "beenverified.com", true},
 		{"beenverified.com", "privacy.beenverified.com", true},
+		// Two names under one organization, as a mail system and its sender.
+		{"em123.beenverified.com", "privacy.beenverified.com", true},
+		{"BeenVerified.com.", "beenverified.com", true},
+		{"privacy.broker.co.uk", "broker.co.uk", true},
 		{"notbeenverified.com", "beenverified.com", false},
 		{"", "beenverified.com", false},
+		{"", "", false},
+		// A public suffix belongs to no organization.
+		{"evil.com", "com", false},
+		{"intelius.com", "com", false},
+		{"com", "com", false},
+		{"evil.co.uk", "co.uk", false},
+		{"evil.co.uk", "broker.co.uk", false},
 	} {
 		if got := aligned(tc.signer, tc.from); got != tc.ok {
 			t.Errorf("aligned(%q, %q) = %v", tc.signer, tc.from, got)
+		}
+	}
+}
+
+// A sender is a broker's when its domain is one on the list or under it.
+func TestWithin(t *testing.T) {
+	for _, tc := range []struct {
+		sender, domain string
+		ok             bool
+	}{
+		{"mtalley.zendesk.com", "mtalley.zendesk.com", true},
+		{"mail.Intelius.com", "intelius.com", true},
+		{"notintelius.com", "intelius.com", false},
+		{"com", "intelius.com", false},
+		{"zendesk.com", "mtalley.zendesk.com", false},
+		{"other.zendesk.com", "mtalley.zendesk.com", false},
+		{"", "intelius.com", false},
+		{"intelius.com", "", false},
+	} {
+		if got := within(tc.sender, tc.domain); got != tc.ok {
+			t.Errorf("within(%q, %q) = %v", tc.sender, tc.domain, got)
 		}
 	}
 }
