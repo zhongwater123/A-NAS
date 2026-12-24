@@ -314,6 +314,8 @@
 
 /* A blank page: no baby yet, an empty timeline or album. */
 .fc-blank {
+  max-height: 100%;
+  overflow: auto;
   display: flex;
   flex-direction: column;
   align-items: flex-start;

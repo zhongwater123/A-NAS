@@ -22,6 +22,7 @@ import { type Board, Channel, type ChannelRequest } from "./Channel";
 import { FamilyContext } from "./context";
 import { Drafts } from "./drafts";
 import styles from "./family.module.css";
+import { JoinRequests } from "./Members";
 import { useFamilyWindow } from "./queries";
 
 // FamilyIntent is what another window asks the family window to show: a
@@ -355,6 +356,7 @@ function RecoveryCodeDialog({ container, onClose }: Pick<React.ComponentProps<ty
 function NoBabies({ guardian, onAdd }: { guardian: boolean; onAdd: () => void }) {
   return (
     <div className={styles.fcBlank}>
+      <JoinRequests />
       <h2>还没有宝宝</h2>
       {!guardian && <p>家长添加宝宝后会显示在这里。</p>}
       {guardian && (

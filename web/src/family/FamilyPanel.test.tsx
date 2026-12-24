@@ -285,6 +285,31 @@ describe("FamilyPanel", () => {
     expect(screen.getByRole("tab", { name: "时间线" }).getAttribute("aria-selected")).toBe("true");
   });
 
+  it("keeps a new draft when an earlier quick journal finishes on another board", async () => {
+    server.use(
+      ...familyHandlers({ overview: familyOverview({ babies: [familyBaby()] }) }),
+      http.get("/api/v1/family/babies/{babyId}/wall", ({ response }) => response(200).json({ items: [] })),
+    );
+    let reply!: (record: ReturnType<typeof familyRecord>) => void;
+    const pending = new Promise<ReturnType<typeof familyRecord>>((resolve) => {
+      reply = resolve;
+    });
+    const save = vi.spyOn(familyAPI, "addRecord").mockReturnValueOnce(pending);
+    const props = { userId: "user:mom", onShowPhoto: vi.fn(), onIntentHandled: vi.fn() };
+    const panel = render(<FamilyPanel {...props} />);
+    await userEvent.type(await screen.findByRole("textbox", { name: "写日志" }), "第一篇{Control>}{Enter}{/Control}");
+    expect(save).toHaveBeenCalledOnce();
+    panel.rerender(<FamilyPanel {...props} intent={{ board: "family" }} />);
+    await screen.findByRole("heading", { name: "留言墙" });
+    await userEvent.click(within(screen.getByRole("complementary")).getByRole("button", { name: "日志" }));
+    const composer = await screen.findByRole("dialog", { name: "记录日志" });
+    await userEvent.type(composer.querySelector("textarea")!, "尚未提交");
+    await act(async () => reply(familyRecord({ text: "第一篇" })));
+    expect(await screen.findByText("日志已保存")).toBeVisible();
+    expect(screen.getByRole("dialog", { name: "记录日志" })).toBe(composer);
+    expect(composer.querySelector("textarea")).toHaveValue("尚未提交");
+  });
+
   it("keeps a record being written when a desktop notice opens another board of the same channel", async () => {
     server.use(
       ...familyHandlers({ overview: familyOverview({ babies: [familyBaby()] }) }),
@@ -1074,10 +1099,11 @@ describe("FamilyPanel", () => {
     expect(recordReads.mock.calls.map(([babyId]) => babyId)).toEqual(["baby_2"]);
   });
 
-  it("approves a join request with the role the guardian saw", async () => {
+  it.each([true, false])("approves the request the guardian saw (baby channel: %s)", async (hasBaby) => {
     const approved: string[] = [];
     let changed = true;
     const overview = familyOverview({
+      babies: hasBaby ? [familyBaby()] : [],
       requests: [
         {
           accountId: "user:aunt",
@@ -1109,8 +1135,7 @@ describe("FamilyPanel", () => {
         });
       }),
     );
-    render(<FamilyPanel userId="user:mom" onShowPhoto={vi.fn()} />);
-    await userEvent.click(await screen.findByRole("tab", { name: "家人" }));
+    render(<FamilyPanel userId="user:mom" onShowPhoto={vi.fn()} intent={{ board: "family" }} />);
     await userEvent.click(await screen.findByRole("button", { name: "同意" }));
     expect(await screen.findByText("申请已变更，请核对最新申请后再同意")).toBeTruthy();
     await userEvent.click(screen.getByRole("button", { name: "同意" }));
