@@ -250,10 +250,11 @@ class IncompleteScores(ValueError):
 
 
 def s7_signals(table, dataset="camroll"):
-    """{signal: {key: score}} of S7's three signals for the table's photos."""
+    """{signal: {key: score}} of S7's three signals for the table's photos. The model
+    scores on file may also cover photos since removed; those are left out."""
     signals = {"vector": {k: row.get("nudity") for k, row in table.items()}}
     for model in ("marqo", "falconsai"):
-        signals[model] = read_scores(model, dataset)
+        signals[model] = {k: v for k, v in read_scores(model, dataset).items() if k in table}
     return signals
 
 

@@ -70,6 +70,12 @@ class BlockTest(unittest.TestCase):
                          {"vector": 1, "marqo": 3, "falconsai": 3})
         self.assertIn("marqo 缺 3", str(caught.exception))
 
+    def test_scores_of_photos_no_longer_in_the_table_are_left_out(self):
+        full = {"a": 0.1, "b": 0.1, "c": 0.1, "removed": 0.99}
+        self.table["c"]["nudity"] = 0.1
+        result, rows = self.write({"marqo": full, "falconsai": full})
+        self.assertEqual((result[0], set(rows)), (1, {"b"}))
+
     def test_a_partial_run_is_refused(self):
         partial = {"marqo": {"a": 0.9, "b": 0.1}, "falconsai": {"a": 0.1, "b": 0.1, "c": 0.1}}
         with self.assertRaises(nsfw.IncompleteScores) as caught:
