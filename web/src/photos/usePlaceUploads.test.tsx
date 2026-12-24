@@ -11,6 +11,7 @@ const setup = () =>
     usePlaceUploads({
       caller: {} as Caller,
       toast: () => {},
+      visible: () => true,
       setRefreshKey: () => {},
       setAlbumsKey: () => {},
     }),

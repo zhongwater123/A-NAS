@@ -19,7 +19,7 @@ import {
   volume,
 } from "../test/handlers/files";
 import { sharesHandlers } from "../test/handlers/shares";
-import { http, server } from "../test/server";
+import { apiError, http, server } from "../test/server";
 import { transferStore } from "../transfers/store";
 import { FilePanel } from "./FilePanel";
 import { fileOrderKey } from "./useFileOrder";
@@ -432,7 +432,7 @@ describe("file manager", () => {
     await waitFor(() => expect(screen.queryByText(/已剪切/)).toBeNull());
   });
 
-  it("downloads files through the transfer center only on double click and exposes the file edit context menu", async () => {
+  it("reads a text file on double click, downloads it through the transfer center and exposes the file edit context menu", async () => {
     const notes = entry("notes.txt", { id: "file:note", spaceId: ownSpace.id });
     const asked = downloads([notes]);
     serve({ spaces: [ownSpace], entries: [notes], text: "hello" });
@@ -441,12 +441,21 @@ describe("file manager", () => {
     const user = userEvent.setup();
     renderFiles();
     const row = await screen.findByRole("row", { name: /notes\.txt/ });
+    expect(row.textContent).toContain("双击预览");
 
     await user.click(row);
     expect(click).not.toHaveBeenCalled();
     expect(await screen.findByText("hello")).toBeTruthy();
     await user.dblClick(row);
+    const viewer = await screen.findByRole("dialog", { name: "预览 notes.txt" });
+    expect((await within(viewer).findByRole("region", { name: "notes.txt 的内容" })).textContent).toBe("hello");
+    // The server sends text only as a download, so no new tab is offered.
+    expect(within(viewer).queryByRole("link", { name: "在新标签页打开" })).toBeNull();
+    expect(click).not.toHaveBeenCalled();
+    await user.click(within(viewer).getByRole("button", { name: "下载" }));
     await waitFor(() => expect(click).toHaveBeenCalledTimes(1));
+    await user.keyboard("{Escape}");
+    expect(screen.queryByRole("dialog", { name: /^预览/ })).toBeNull();
     expect(asked.sent).toEqual([["file:note"]]);
     expect(click.mock.contexts[0]).toHaveProperty(
       "href",
@@ -460,6 +469,115 @@ describe("file manager", () => {
     expect(within(menu).getByRole("menuitem", { name: "下载" })).toBeTruthy();
     expect(within(menu).getByRole("menuitem", { name: /重命名/ })).toBeTruthy();
     expect(within(menu).getByRole("menuitem", { name: /移到回收站/ })).toBeTruthy();
+  });
+
+  it("says why a text file too large to read in place is not shown, and offers the download", async () => {
+    const log = entry("server.log", { id: "file:log", spaceId: ownSpace.id, sizeBytes: 3 * 1024 ** 2 });
+    serve({ spaces: [ownSpace], entries: [log], text: "never read" });
+    const user = userEvent.setup();
+    renderFiles();
+    await user.dblClick(await screen.findByRole("row", { name: /server\.log/ }));
+    const viewer = await screen.findByRole("dialog", { name: "预览 server.log" });
+    expect(within(viewer).getByRole("alert").textContent).toContain("文本超过 1 MiB，请下载后查看完整内容。");
+    expect(within(viewer).getAllByRole("button", { name: "下载" })).toHaveLength(2);
+    expect(within(viewer).queryByText("never read")).toBeNull();
+  });
+
+  describe("reading text files one after another", () => {
+    it("shares one read per file between the viewer and the details pane", async () => {
+      const entries = ["a.txt", "b.txt"].map((name) => entry(name, { id: "file:" + name, spaceId: ownSpace.id }));
+      serve({ spaces: [ownSpace], entries });
+      const reads: string[] = [];
+      server.use(
+        http.get("/api/v1/files/{fileId}/content", ({ params, response }) => {
+          reads.push(params.fileId);
+          return response.untyped(HttpResponse.text(params.fileId));
+        }),
+      );
+      const user = userEvent.setup();
+      renderFiles();
+      await user.dblClick(await screen.findByRole("row", { name: /a\.txt/ }));
+      expect(await screen.findByRole("region", { name: "a.txt 的内容" })).toHaveTextContent("file:a.txt");
+      await user.keyboard("{ArrowRight}");
+      expect(await screen.findByRole("region", { name: "b.txt 的内容" })).toHaveTextContent("file:b.txt");
+      await user.keyboard("{Escape}");
+      expect(await screen.findByText("file:b.txt")).toBeVisible();
+      expect(reads).toEqual(["file:a.txt", "file:b.txt"]);
+    });
+
+    const openNotes = async () => {
+      const names = ["a.txt", "b.txt", "c.txt"];
+      const entries = names.map((name) => entry(name, { id: `file:${name}`, spaceId: ownSpace.id }));
+      serve({ spaces: [ownSpace], entries, text: "one line of text" });
+      const user = userEvent.setup();
+      renderFiles();
+      await user.dblClick(await screen.findByRole("row", { name: /a\.txt/ }));
+      return { user, text: (name: string) => screen.findByRole("region", { name: `${name} 的内容` }) };
+    };
+
+    it("keeps the keys working after stepping on from a text that had the focus", async () => {
+      const { user, text } = await openNotes();
+      act(() => screen.getByRole("dialog", { name: "预览 a.txt" }).focus());
+      (await text("a.txt")).focus();
+      await user.keyboard("{ArrowRight}");
+      await text("b.txt");
+      expect(screen.getByRole("dialog", { name: "预览 b.txt" })).toHaveFocus();
+      await user.keyboard("{ArrowRight}");
+      await text("c.txt");
+      await user.keyboard("{Escape}");
+      expect(screen.queryByRole("dialog", { name: /^预览/ })).toBeNull();
+    });
+
+    it("leaves arrows with a modifier to the text's selection and the browser", async () => {
+      const { text } = await openNotes();
+      const shown = await text("a.txt");
+      for (const held of [{ shiftKey: true }, { ctrlKey: true }, { altKey: true }, { metaKey: true }])
+        for (const key of ["ArrowLeft", "ArrowRight"]) {
+          // Not prevented, the key does what the browser does with it.
+          expect(fireEvent.keyDown(shown, { key, ...held })).toBe(true);
+          expect(screen.getByRole("dialog", { name: "预览 a.txt" })).toBeTruthy();
+        }
+    });
+
+    it("closes on a click beside the text, not when a selection ends or begins there", async () => {
+      const { text } = await openNotes();
+      const shown = await text("a.txt");
+      const stage = shown.parentElement!;
+      const press = (from: Element, start: number, to: Element, end: number) => {
+        fireEvent.mouseDown(from, { clientX: start });
+        fireEvent.mouseUp(to, { clientX: end });
+        // The browser sends the click to what both ends have in common.
+        fireEvent.click(from === to ? from : stage, { clientX: end });
+      };
+      press(shown, 400, stage, 780);
+      press(stage, 20, shown, 400);
+      press(stage, 20, stage, 780);
+      press(shown, 400, shown, 400);
+      expect(screen.getByRole("dialog", { name: "预览 a.txt" })).toBeTruthy();
+      press(stage, 20, stage, 21);
+      expect(screen.queryByRole("dialog", { name: /^预览/ })).toBeNull();
+    });
+  });
+
+  it("reads a text file saved as GBK, and says so when it cannot tell the encoding", async () => {
+    const list = entry("名单.csv", { id: "file:list", spaceId: ownSpace.id });
+    const odd = entry("odd.txt", { id: "file:odd", spaceId: ownSpace.id });
+    serve({ spaces: [ownSpace], entries: [list, odd] });
+    // “需求” as Excel in Chinese Windows writes it, and bytes that are no text.
+    const bytes: Record<string, number[]> = { "file:list": [0xd0, 0xe8, 0xc7, 0xf3], "file:odd": [0x61, 0xff, 0xff] };
+    server.use(
+      http.get("/api/v1/files/{fileId}/content", ({ params, response }) =>
+        response.untyped(HttpResponse.arrayBuffer(new Uint8Array(bytes[params.fileId]).buffer)),
+      ),
+    );
+    const user = userEvent.setup();
+    renderFiles();
+    await user.dblClick(await screen.findByRole("row", { name: /名单\.csv/ }));
+    expect((await screen.findByRole("region", { name: "名单.csv 的内容" })).textContent).toBe("需求");
+    await user.keyboard("{ArrowRight}");
+    const viewer = await screen.findByRole("dialog", { name: "预览 odd.txt" });
+    expect((await within(viewer).findByRole("alert")).textContent).toContain("无法识别文本的编码，请下载后打开。");
+    expect(within(viewer).getAllByRole("button", { name: "下载" })).toHaveLength(2);
   });
 
   it("acts only on the selected items the search leaves in the list", async () => {
@@ -868,10 +986,37 @@ describe("file manager", () => {
     fireEvent.pointerUp(window, { clientX: 10, clientY: 150 });
   });
 
+  it("keeps a new folder's problem with its form, gone once the form closes", async () => {
+    serve({ spaces: [ownSpace], entries: [folder("家庭", { spaceId: ownSpace.id })] });
+    server.use(
+      http.post("/api/v1/spaces/{spaceId}/directories", ({ response }) =>
+        response(409).json(apiError("conflict", "an entry with that name already exists")),
+      ),
+    );
+    const user = userEvent.setup();
+    renderFiles();
+    await screen.findByRole("row", { name: /家庭/ });
+    await user.click(screen.getByRole("button", { name: "新建" }));
+    const name = screen.getByRole("textbox", { name: "新文件夹名称" });
+    await user.type(name, "a/b{Enter}");
+    expect(await screen.findByRole("alert")).toBeTruthy();
+    expect(name).toHaveAttribute("aria-invalid", "true");
+    // Typing again clears it; the server's refusal shows the same way.
+    await user.clear(name);
+    expect(screen.queryByRole("alert")).toBeNull();
+    await user.type(name, "家庭{Enter}");
+    expect(await screen.findByRole("alert")).toBeTruthy();
+
+    await user.click(within(screen.getByRole("form", { name: "新建文件夹" })).getByRole("button", { name: "取消" }));
+    expect(screen.queryByRole("alert")).toBeNull();
+    await user.click(screen.getByRole("button", { name: "新建" }));
+    expect(screen.queryByRole("alert")).toBeNull();
+  });
+
   it("counts what the folder shows and details only what the type line leaves out", async () => {
     serve({ spaces: [ownSpace], entries: [] });
     const { unmount } = renderFiles();
-    expect(await screen.findByText("3 个应用资源")).toBeTruthy();
+    expect(await screen.findByText("3 个快捷方式")).toBeTruthy();
     unmount();
 
     serve({
@@ -880,7 +1025,7 @@ describe("file manager", () => {
     });
     const user = userEvent.setup();
     renderFiles();
-    expect(await screen.findByText("3 个应用资源，1 个文件夹，1 个文件")).toBeTruthy();
+    expect(await screen.findByText("3 个快捷方式，1 个文件夹，1 个文件")).toBeTruthy();
     const details = () => within(screen.getByRole("complementary", { name: "详细信息" }));
     const terms = () =>
       details()
@@ -896,7 +1041,8 @@ describe("file manager", () => {
     expect(details().getByText("2.0 KiB")).toBeTruthy();
 
     await user.click(screen.getByRole("row", { name: /图库/ }));
-    expect(terms()).toEqual(["资源类型", "内容", "所在位置"]);
+    expect(terms()).toEqual(["打开方式", "所在位置"]);
+    expect(details().getByText("在相册中打开")).toBeTruthy();
   });
 
   it("previews an image file in the details pane", async () => {
@@ -1231,7 +1377,7 @@ describe("file context menu keyboard", () => {
     await user.click(row);
     await user.keyboard("{Shift>}{F10}{/Shift}");
     const menu = await screen.findByRole("menu", { name: "文件操作" });
-    const focused = within(menu).getByRole("menuitem", { name: "下载" });
+    const focused = within(menu).getByRole("menuitem", { name: "预览" });
     expect(focused).toHaveFocus();
     // Fire one cancelable key event without simulating the browser's native
     // focus order. The menu must return to its opener and leave Tab uncanceled.

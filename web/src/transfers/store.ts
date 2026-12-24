@@ -4,6 +4,7 @@ import type { DetailedError, Upload } from "tus-js-client";
 
 import { APIError, csrfHeader, passWriteGate, sessionEnded, watchSession } from "../api/client";
 import { today } from "../lib/time";
+import { forgetClaims } from "./announcedElsewhere";
 import {
   cancelTransfer,
   createDownload,
@@ -431,6 +432,7 @@ export class TransferStore {
     this.lastListDay = undefined;
     this.userID = undefined;
     this.clearing = false;
+    const previous = this.snapshot.batches;
     this.set({
       historyClear: undefined,
       dismissals: undefined,
@@ -445,6 +447,7 @@ export class TransferStore {
       serverCancels: undefined,
       serverCancelUnavailable: undefined,
     });
+    forgetClaims(previous);
   }
 
   // watch polls quickly while someone looks at the transfers.
@@ -1511,7 +1514,9 @@ export class TransferStore {
 
   pruneBatches() {
     const used = new Set(this.snapshot.uploads.map((upload) => upload.batch));
-    this.set({ batches: this.snapshot.batches.filter((batch) => used.has(batch.id)) });
+    const { batches } = this.snapshot;
+    this.set({ batches: batches.filter((batch) => used.has(batch.id)) });
+    forgetClaims(batches.filter((batch) => !used.has(batch.id)));
   }
 
   private find(key: string) {
