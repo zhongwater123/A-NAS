@@ -19,7 +19,7 @@ M2 交付后，成员可以：
 ## 已确认的决定
 
 - **模型包**：使用全模态 740M 官方包（约 485 MB，2026-10-09 决定）。相册只调用文本与图片编码；包内的音频编码器保留，不为相册单独裁剪。
-- **OCR**：做（[决定](../decisions/2026-10-19-photo-ocr.md)，推翻了 2026-10-09 的“不做”），识别出的文字与字段进入搜索，可见范围与照片相同（[规格](../specs/photo-library.md)）。模型为 Qwen3.5-4B 的 Q4_K_M（[决定](../decisions/2026-10-30-ocr-model.md)），见 [OCR 实施方案](photo-ocr.md)（proposed）与[模型评估](../research/photo-ocr-model-evaluation.md)。
+- **OCR**：做（[决定](../decisions/2026-10-19-photo-ocr.md)，推翻了 2026-10-09 的“不做”），识别出的文字与字段进入搜索，可见范围与照片相同（[规格](../specs/photo-library.md)）。模型为 Qwen3.5-4B 的 Q4_K_M（[决定](../decisions/2026-10-30-ocr-model.md)），见 [OCR 实施方案](photo-ocr.md)与[模型评估](../research/photo-ocr-model-evaluation.md)。
 - **内置**：AI 随系统安装和升级、默认开启，模型与运行环境由开发机经 SSH 传到设备，设备不联网获取（2026-10-10 决定，[ADR 0016](../adr/0016-ship-photo-ai-as-a-built-in-offline-capability.md)）。
 
 ## 已核实的 Runtime 事实（2026-10-08）
@@ -74,7 +74,7 @@ M2 交付后，成员可以：
 
 - 一个小型 Python 进程，内部有两个 Provider：MediaPipe Universal Embedder 加载全模态 740M `.litertlm` 产生向量；ONNX Runtime 加载 D-FINE 检测器，只在有检测任务时才创建会话（[物体检测方案](photo-objects.md#worker)）。全模态包会占用多少内存、能否只初始化文本与图片编码器，官方没有数字，由步骤 3 实测。测试用的 Fake Provider 实现同一协议，返回由输入哈希得到的确定性向量与框。
 - 单元见 [`anas-ai.service`](../../deploy/systemd/system/anas-ai.service)：以 systemd 动态分配的身份 `a-nas-ai` 运行，不在系统中常驻账号；`PrivateNetwork=yes` 与 `RestrictAddressFamilies=AF_UNIX` 使它既没有网络也打不开网络套接字，`InaccessiblePaths=/srv/a-nas` 挡住数据卷。内存不设固定预算（[决定](../decisions/2026-10-28-ai-memory-headroom.md)）：后台任务加载模型前确认加载后仍余 1 GiB，`a-nas-generator` 按本机内存写入的 `MemoryMax`（总内存减 2.5 GiB）只防失控，模型不换出（`MemorySwapMax=0`），内存耗尽时内核先结束 Worker（`OOMScoreAdjust=500`，[资源策略](photo-objects.md#资源策略)）。Worker 在 `anas-ai.slice` 中运行，上一层 `anas.slice` 的 `CPUWeight=10` 让设备上的其他工作在争用时先拿到核。CPU 不再固定为 2 核（[决定](../decisions/2026-10-13-ai-uses-idle-capacity.md)：闲时有多少用多少，始终留出余量）：检测推理用可用逻辑核数减 2 个线程，`a-nas-generator` 按本机核数在 `/run/systemd/generator/anas-ai.service.d/a-nas-reserve.conf` 中写入 `CPUQuota=(N−2)×100%` 兜底（[资源策略](photo-objects.md#资源策略)）。XNNPack 的权重缓存放在 `CacheDirectory`。系统测试把探针放进 Worker 自己的单元，确认它打不开 IPv4、IPv6 与 netlink 套接字、列不出数据卷；界面的隐私说明以此为依据（[ADR 0016](../adr/0016-ship-photo-ai-as-a-built-in-offline-capability.md)）。
-- 按需启动：[`anas-ai.socket`](../../deploy/systemd/system/anas-ai.socket) 监听 `/run/a-nas-ai/ai.sock`（`root:a-nas-photos 0660`），第一次请求时由 systemd 拉起 Worker，空闲 10 分钟后自行退出并释放模型内存。任何一次连接都会拉起 Worker 并重新计时，所以相册服务在得知模型 ID 之后，只在有到期的向量任务时才联系它；模型 ID 在服务启动后的第一轮得知，更换模型随新版本而来（软件包安装时重启相册服务），搜索遇到新模型时也会让后台重新核对。软件包启用套接字；升级时 `postinst` 停止仍在运行的旧 Worker，下一次请求启动新版本的。运行环境缺少 MediaPipe 时 Worker 回答“不可用”而不是退出，避免每次连接都重启它直至 systemd 停用套接字。搜索因此可能承担一次模型加载时间，由切片 9 实测决定是否改为常驻文本编码器。
+- 按需启动：[`anas-ai.socket`](../../deploy/systemd/system/anas-ai.socket) 监听 `/run/a-nas-ai/ai.sock`（`root:a-nas-photos 0660`），第一次请求时由 systemd 拉起 Worker，空闲 10 分钟后自行退出并释放模型内存。任何一次连接都会拉起 Worker 并重新计时，所以相册服务在得知模型 ID 之后，只在有到期的向量任务时才联系它；模型 ID 在服务启动后的第一轮得知，更换模型随新版本而来（软件包安装时重启相册服务），搜索遇到新模型时也会让后台重新核对。软件包启用套接字；升级时 `postinst` 停止仍在运行的旧 Worker，下一次请求启动新版本的。运行环境缺少 MediaPipe，或启动时读不到向量模型，Worker 都回答“不可用”而不是立即退出，避免每次连接都重启它直至 systemd 停用套接字；这样的 Worker 启动 10 分钟后退出，不管有没有人来问：相册服务有待处理的照片时每分钟来问一次，而模型文件只在启动时读，一次磁盘读取错误要重新启动才能恢复。搜索因此可能承担一次模型加载时间，由切片 9 实测决定是否改为常驻文本编码器。
 - 模型与运行环境的来源、位置与校验见“模型与运行环境的交付”。软件包随系统启用套接字，没有“未安装”状态；Worker 启动中、崩溃或模型校验失败时相册照常可用，搜索退回按名称与用户标签匹配。设备低于最低硬件（待实机测量）时不启动 Worker。这些情况下界面都不说 AI 不可用（[相册界面规格](../specs/photo-gallery-ui.md)）。
 
 ### 协议
@@ -83,7 +83,7 @@ M2 交付后，成员可以：
 
 - 相册服务是客户端，Worker 是串行服务端（并发 1）。每次调用新建一个连接，发一帧请求、读一帧响应；帧为 4 字节大端长度加 JSON，上限 1 MiB。图片随请求以 `SCM_RIGHTS` 传入只读文件描述符（Go 侧用 `golang.org/x/sys/unix`，Python 侧用 `socket.recv_fds`），Worker 不接受路径。一条请求最多 20 个描述符（`describe_frames` 的关键帧）；超出的被内核丢弃，Worker 读完这一帧后答 `invalid_request`。
 - 请求 `{"op": ...}`：`info` 返回 `model`（含权重哈希与预处理版本）与 `dimensions`，检测器可用时另有 `detector`，以及 `memoryBytes`：Worker 启动后的内存加上各可用模型清单的 `memoryBytes`，供门控在加载前核对（[资源策略](photo-objects.md#资源策略)）；`detect_objects` 返回检测器的模型与框，`release` 卸载检测会话或全部模型（[物体检测方案](photo-objects.md#worker)）；`embed_image` 返回 `vector`（小端 float32，JSON 中为 base64）；`embed_query` 把 `text`（至多 1,000 字符）当作搜索查询编码，由 Worker 加上模型自己的检索前缀（EmbeddingGemma 为 `task: search result | query: …`），向量与图片向量可直接比较。前缀属于模型的使用约定，随 Worker 与模型一起更换。`read_text` 读出图片中的文字或字段，`info` 另以 `ocrModel` 与 `ocrMemoryBytes` 报告它，单独计算内存（[照片文字识别](photo-ocr.md#在-worker-中运行)）。`describe_frames` 用同一个读文字模型描述剪辑中心的一张卡片（见下文“剪辑中心的分析”）。
-- 失败响应为 `{"ok": false, "error": {"code", "message"}}`：`invalid_input` 表示这张图片无法处理，任务记为失败；`unavailable` 表示 Worker 在运行但不能服务（例如模型文件缺失或校验不符），任务等待；`invalid_request` 表示请求本身越界（描述符太多、字段不合规则）；`invalid_result` 表示模型的回答重问几次仍不合 Schema。
+- 失败响应为 `{"ok": false, "error": {"code", "message"}}`：`invalid_input` 表示这张图片无法处理，任务记为失败；`unavailable` 表示 Worker 在运行但不能服务（例如模型文件缺失或校验不符），任务等待；`invalid_request` 表示请求本身越界（描述符太多、字段不合规则）；`invalid_result` 表示模型的回答重问几次仍不合 Schema。读图片或关键帧遇到底层 I/O 错误时，仅本次请求答 `internal`；后台任务沿用既有 I/O 重试规则，Worker 继续处理后续请求。
 - 连不上 Worker 时任务等待，不消耗尝试次数；Worker 收到图片后才失败或退出（崩溃、超时、乱码响应）则消耗一次尝试，三次后记为失败，避免反复拖垮 Worker 的图片无限重试。每次调用默认最长 2 分钟，覆盖按需启动后的模型加载。
 
 ### 输入图片
@@ -209,7 +209,7 @@ AI 输入使用已有的缩略图派生 `thumbnail/v1`：长边 512 px、已按 
 
 ### 界面上的整理进度与隐私说明
 
-- 相册侧栏的 AI 卡片（[`Sidebar.tsx`](../../web/src/photos/Sidebar.tsx)）读取 AI 状态接口（`GET /api/v1/photos/ai`，读取不计入前台活动），显示整理进度、暂停原因与无法识别的数量，AI 无法运行时隐藏；AI 聚合页（[`AIHome.tsx`](../../web/src/photos/AIHome.tsx)）说明照片只在这台设备上由本地 AI 识别。界面不显示模型名称、版本或组件状态，接口返回的模型 ID（`model`，检测器为 `objectModel`）只用于诊断。
+- 相册侧栏的 AI 卡片（[`Sidebar.tsx`](../../web/src/photos/Sidebar.tsx)）读取 AI 状态接口（`GET /api/v1/photos/ai`，读取不计入前台活动；Catalog 没有变化时返回上次的计数，不再统计整个图库），显示整理进度、暂停原因与无法识别的数量，AI 无法运行时隐藏；AI 聚合页（[`AIHome.tsx`](../../web/src/photos/AIHome.tsx)）说明照片只在这台设备上由本地 AI 识别。界面不显示模型名称、版本或组件状态，接口返回的模型 ID（`model`，检测器为 `objectModel`）只用于诊断。
 - 隐私说明以 Worker 沙箱的系统测试为前提，测试未通过的版本不得发布。
 - 各图库的 AI 开关见[规格](../specs/photo-library.md)，不在步骤 7 内实现。
 
@@ -229,7 +229,7 @@ AI 输入使用已有的缩略图派生 `thumbnail/v1`：长边 512 px、已按 
 - **运行环境**：CPU 版 PyTorch 和 torchvision 从官方 CPU wheel 安装，版本与哈希见[锁文件](../../ai/requirements.txt)。依赖门禁从 wheel 文件名提取上游公开版本进行公告审计。单元启用 Hugging Face 和 transformers 离线模式，并将其缓存放在 Worker 的缓存目录。
 - **协议**：`score_aesthetic` 接收一个缩略图描述符，返回 `model` 与 `scores`（`aesthetic`、`technical`）。模型 ID 包含已验证的发布清单 SHA-256（覆盖视觉塔、打分头及预处理配置）与推理库版本。`info` 以 `aestheticModel` 和 `aestheticMemoryBytes` 单独报告打分器，供后续调度使用。
 - **资源**：清单 `memoryBytes` 先按 2 GiB（开发机实测常驻约 1.7 GB、峰值约 1.9 GB）；推理线程与其他模型相同，为可用逻辑核数减 2。开发机 CPU 上 512 px 缩略图每张约 5.5 秒，只适合空闲时后台整理。
-- **验收与分发**：默认发布、设备镜像与主包依赖均不包含打分权重。内部验收可将原始 tar 放入内容库的 `models/<SHA-256>/`，用 `scripts/build-content-packages.sh --aesthetic-scorer-only OUT CONTENT` 单独构建模型包，安装后重启 AI Worker 即可打分。对外分发仍待法务确认训练照片涉及的权利，依据与论文引用见[部署清单](../../deploy/models/qwen35-4b-aesthetic-scorer.json)。2026-11-26 在实验 NAS（i3-12100）上重启 Worker 后给一张生成的 640 × 480 JPEG 打分：第一次 9.3 秒（含加载），第二次 3.0 秒，Worker cgroup 峰值 1.9 GiB（`MemoryPeak` 2042929152 字节），与清单估的 2 GiB 相符；真实照片的批量耗时待相册接入后再测。
+- **验收与分发**：默认发布、设备镜像与主包依赖均不包含打分权重。内部验收可将原始 tar 放入内容库的 `models/<SHA-256>/`，用 `scripts/build-content-packages.sh --aesthetic-scorer-only OUT CONTENT` 单独构建模型包，安装后重启 AI Worker 即可打分。对外分发仍待法务确认训练照片涉及的权利，依据与论文引用见[部署清单](../../deploy/models/qwen35-4b-aesthetic-scorer.json)。2026-11-26 在实验 NAS（i3-12100）上重启 Worker 后给一张生成的 640 × 480 JPEG 打分：第一次 9.3 秒（含加载），第二次 3.0 秒，Worker cgroup 峰值 1.9 GiB（`MemoryPeak` 2042929152 字节），与清单估的 2 GiB 相符。2026-12-24 换成运行环境 `d2fc985e4769ac2c`（transformers 5.27.1）后同样打一次：第一次 12.1 秒，第二次 3.3 秒；Worker 这时已载入搜索等其他模型（启动后 1189 MiB），峰值 3.2 GiB，不能只算作打分的占用。真实照片的批量耗时待相册接入后再测。
 
 ## 切片与顺序
 

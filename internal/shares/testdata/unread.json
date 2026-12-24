@@ -1,0 +1,143 @@
+{
+  "_comment": "Shares as one member sees them and whether each has news for them. The server counts by this rule (unread in internal/shares/store.go) and the share window marks list rows by it (isUnread in web/src/shares/format.ts); both tests read these cases. Open shares expire in 2099, ended ones expired in 2020.",
+  "cases": [
+    {
+      "name": "a received share not opened yet",
+      "userId": "bob",
+      "unread": true,
+      "share": {
+        "id": "s1",
+        "sender": { "id": "alice", "username": "Alice" },
+        "status": "published",
+        "createdAt": "2026-10-15T00:00:00Z",
+        "expiresAt": "2099-01-01T00:00:00Z",
+        "entries": [],
+        "recipients": [{ "userId": "bob", "readThrough": 0, "senderReadThrough": 0, "lastMessage": 0, "saved": false, "savedFiles": 0 }],
+        "preparedBytes": 0
+      }
+    },
+    {
+      "name": "a received share opened, with every message read",
+      "userId": "bob",
+      "unread": false,
+      "share": {
+        "id": "s2",
+        "sender": { "id": "alice", "username": "Alice" },
+        "status": "published",
+        "createdAt": "2026-10-15T00:00:00Z",
+        "expiresAt": "2099-01-01T00:00:00Z",
+        "entries": [],
+        "recipients": [{ "userId": "bob", "viewedAt": "2026-10-15T01:00:00Z", "readThrough": 2, "senderReadThrough": 0, "lastMessage": 2, "saved": false, "savedFiles": 0 }],
+        "preparedBytes": 0
+      }
+    },
+    {
+      "name": "a received share opened, with a reply past the reader's cursor",
+      "userId": "bob",
+      "unread": true,
+      "share": {
+        "id": "s3",
+        "sender": { "id": "alice", "username": "Alice" },
+        "status": "published",
+        "createdAt": "2026-10-15T00:00:00Z",
+        "expiresAt": "2099-01-01T00:00:00Z",
+        "entries": [],
+        "recipients": [{ "userId": "bob", "viewedAt": "2026-10-15T01:00:00Z", "readThrough": 2, "senderReadThrough": 3, "lastMessage": 3, "saved": false, "savedFiles": 0 }],
+        "preparedBytes": 0
+      }
+    },
+    {
+      "name": "a received share that ran out before it was opened",
+      "userId": "bob",
+      "unread": false,
+      "share": {
+        "id": "s4",
+        "sender": { "id": "alice", "username": "Alice" },
+        "status": "published",
+        "createdAt": "2019-12-25T00:00:00Z",
+        "expiresAt": "2020-01-01T00:00:00Z",
+        "entries": [],
+        "recipients": [{ "userId": "bob", "readThrough": 0, "senderReadThrough": 0, "lastMessage": 0, "saved": false, "savedFiles": 0 }],
+        "preparedBytes": 0
+      }
+    },
+    {
+      "name": "a received share revoked before it was opened",
+      "userId": "bob",
+      "unread": false,
+      "share": {
+        "id": "s5",
+        "sender": { "id": "alice", "username": "Alice" },
+        "status": "revoked",
+        "createdAt": "2026-10-15T00:00:00Z",
+        "expiresAt": "2099-01-01T00:00:00Z",
+        "entries": [],
+        "recipients": [{ "userId": "bob", "readThrough": 0, "senderReadThrough": 0, "lastMessage": 0, "saved": false, "savedFiles": 0 }],
+        "preparedBytes": 0
+      }
+    },
+    {
+      "name": "an expired received share with a reply still unread",
+      "userId": "bob",
+      "unread": true,
+      "share": {
+        "id": "s6",
+        "sender": { "id": "alice", "username": "Alice" },
+        "status": "expired",
+        "createdAt": "2019-12-25T00:00:00Z",
+        "expiresAt": "2020-01-01T00:00:00Z",
+        "entries": [],
+        "recipients": [{ "userId": "bob", "viewedAt": "2019-12-26T00:00:00Z", "readThrough": 1, "senderReadThrough": 2, "lastMessage": 2, "saved": false, "savedFiles": 0 }],
+        "preparedBytes": 0
+      }
+    },
+    {
+      "name": "a sent share with a reply past the sender's cursor in one conversation",
+      "userId": "alice",
+      "unread": true,
+      "share": {
+        "id": "s7",
+        "sender": { "id": "alice", "username": "Alice" },
+        "status": "published",
+        "createdAt": "2026-10-15T00:00:00Z",
+        "expiresAt": "2099-01-01T00:00:00Z",
+        "entries": [],
+        "recipients": [
+          { "userId": "bob", "viewedAt": "2026-10-15T01:00:00Z", "readThrough": 2, "senderReadThrough": 2, "lastMessage": 2, "saved": false, "savedFiles": 0 },
+          { "userId": "carol", "viewedAt": "2026-10-15T01:00:00Z", "readThrough": 3, "senderReadThrough": 1, "lastMessage": 3, "saved": false, "savedFiles": 0 }
+        ],
+        "preparedBytes": 0
+      }
+    },
+    {
+      "name": "a sent share nobody opened: not news for the sender",
+      "userId": "alice",
+      "unread": false,
+      "share": {
+        "id": "s8",
+        "sender": { "id": "alice", "username": "Alice" },
+        "status": "published",
+        "createdAt": "2026-10-15T00:00:00Z",
+        "expiresAt": "2099-01-01T00:00:00Z",
+        "entries": [],
+        "recipients": [{ "userId": "bob", "readThrough": 0, "senderReadThrough": 0, "lastMessage": 0, "saved": false, "savedFiles": 0 }],
+        "preparedBytes": 0
+      }
+    },
+    {
+      "name": "a sent share whose recipient has not read the sender's message: not news for the sender",
+      "userId": "alice",
+      "unread": false,
+      "share": {
+        "id": "s9",
+        "sender": { "id": "alice", "username": "Alice" },
+        "status": "published",
+        "createdAt": "2026-10-15T00:00:00Z",
+        "expiresAt": "2099-01-01T00:00:00Z",
+        "entries": [],
+        "recipients": [{ "userId": "bob", "viewedAt": "2026-10-15T01:00:00Z", "readThrough": 0, "senderReadThrough": 1, "lastMessage": 1, "saved": false, "savedFiles": 0 }],
+        "preparedBytes": 0
+      }
+    }
+  ]
+}

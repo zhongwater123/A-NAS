@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -77,6 +78,10 @@ func (h *fakeImage) Run(_ context.Context, name string, args ...string) ([]byte,
 	return nil, nil
 }
 
+func (h *fakeImage) Output(ctx context.Context, name string, args ...string) ([]byte, error) {
+	return h.Run(ctx, name, args...)
+}
+
 func (h *fakeImage) ran(prefix string) bool {
 	return slices.ContainsFunc(h.calls, func(call string) bool { return strings.HasPrefix(call, prefix) })
 }
@@ -138,6 +143,7 @@ func newImageService(t *testing.T) (*ImageService, *fakeImage) {
 		BootID:         func() string { return host.bootID },
 		HTTP:           http.DefaultClient,
 		BootWait:       time.Millisecond,
+		FreeBytes:      func(string) (int64, error) { return 1 << 40, nil },
 	}
 	host.service = s
 	for _, dir := range []string{s.Sysext, s.Extensions, s.Products, filepath.Join(s.ESP, "EFI", "Linux")} {
@@ -472,6 +478,9 @@ func TestImageSignatureTheKeyRefusesFailsTheCheck(t *testing.T) {
 	publish(t, s.Staging, "1002", "1.0.2", "1001", nil)
 	host.badSignature = true
 	state := runImage(t, s, RequestCheck, "owner")
+	if len(state.Records) != 1 || state.Records[0].By != "owner" {
+		t.Fatalf("manual check records = %+v", state.Records)
+	}
 	if state.Phase != PhaseCheckFailed || state.Problem == nil || state.Problem.Code != ProblemSignature {
 		t.Fatalf("state = %+v", state)
 	}
@@ -534,6 +543,36 @@ func TestImageDownloadsFromANetworkSource(t *testing.T) {
 	state = runImage(t, s, RequestInstall, "owner")
 	if state.Phase != PhaseRestartPending {
 		t.Fatalf("install: %+v", state)
+	}
+}
+
+func TestImageDownloadThatStallsEndsAndKeepsWhatItHas(t *testing.T) {
+	s, _ := newImageService(t)
+	for _, test := range []struct {
+		name, sent string
+	}{{"before the answer", ""}, {"within the file", "prod"}} {
+		t.Run(test.name, func(t *testing.T) {
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if test.sent != "" {
+					_, _ = io.WriteString(w, test.sent)
+					_ = http.NewResponseController(w).Flush()
+				}
+				<-r.Context().Done()
+			}))
+			defer server.Close()
+			s.Source, s.Stall = func() (string, error) { return server.URL, nil }, 50*time.Millisecond
+			target := filepath.Join(t.TempDir(), "file")
+			// Without the limit the download waits for this context.
+			ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+			defer cancel()
+			err := s.get(ctx, "file", target, 12, nil)
+			if err == nil || ctx.Err() != nil || !strings.Contains(err.Error(), "no data for 50ms") {
+				t.Fatalf("get() = %v, context %v; want it to end for want of data", err, ctx.Err())
+			}
+			if got, _ := os.ReadFile(target + ".partial"); string(got) != test.sent {
+				t.Fatalf("kept %q of the file, want %q", got, test.sent)
+			}
+		})
 	}
 }
 

@@ -1,5 +1,5 @@
 import { QueryClient, QueryClientProvider, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { Pencil, Trash2 } from "lucide-react";
+import { Image, Pencil, Trash2 } from "lucide-react";
 import { useEffect, useState } from "react";
 
 import { errorText } from "../api/errorMessages";
@@ -8,16 +8,26 @@ import {
   type EinkPairedScreen,
   type EinkPollMinutes,
   type EinkScreen,
+  type EinkScreenChange,
+  type EinkScreenRole,
+  type EinkVisitor,
+  type EinkVisitorWiFi,
+  getVisitor,
   idleDays,
   listScreens,
   lowBattery,
   overdueAfterMs,
   pairScreen,
+  pictureUrl,
   polls,
   removeScreen,
+  roles,
+  setVisitorWiFi,
+  switchVisitor,
+  visitorHours,
 } from "../eink/api";
 import { copyText } from "../lib/clipboard";
-import { calendarMoment, relativeTime } from "../lib/time";
+import { calendarMoment, formatClock, relativeTime } from "../lib/time";
 import { Banner, Field, Group, Modal, PageHeader, Pill, Row, RowMenu, useSettingsKit } from "./parts";
 import styles from "./settings.module.css";
 
@@ -38,10 +48,19 @@ export function EinkSection() {
 function Screens() {
   const cache = useQueryClient();
   const { toast } = useSettingsKit();
-  const screens = useQuery({ queryKey, queryFn: ({ signal }) => listScreens(signal), refetchInterval: 60_000 });
+  const screens = useQuery({
+    queryKey,
+    queryFn: ({ signal }) => listScreens(signal),
+    refetchInterval: 60_000,
+  });
   const now = useNow();
   const [adding, setAdding] = useState(false);
   const [changing, setChanging] = useState<EinkScreen>();
+  const [looking, setLooking] = useState<{
+    screen: EinkScreen;
+    at: number;
+    failed?: boolean;
+  }>();
   const [removing, setRemoving] = useState<EinkScreen>();
   const refresh = () => cache.invalidateQueries({ queryKey });
   const remove = useMutation({
@@ -64,6 +83,8 @@ function Screens() {
         }
       />
       {screens.isError && <Banner tone="error">{errorText(screens.error, "einkList")}</Banner>}
+      {/* Only on a NAS that serves screens: without the family service there is no visitor mode either. */}
+      {screens.isSuccess && <Visitor />}
       <Group title="已配对的屏" anchor="eink-screens">
         {screens.data?.length === 0 && <div className={styles.setRow}>还没有配对的墨水屏</div>}
         {screens.data?.map((screen) => (
@@ -77,14 +98,52 @@ function Screens() {
             <RowMenu
               label={`更多操作：${screen.name}`}
               items={[
-                { label: "改名与间隔", icon: Pencil, onSelect: () => setChanging(screen) },
-                { label: "移除", icon: Trash2, danger: true, onSelect: () => setRemoving(screen) },
+                {
+                  label: "看现在的画面",
+                  icon: Image,
+                  onSelect: () => setLooking({ screen, at: Date.now() }),
+                },
+                {
+                  label: "改设置",
+                  icon: Pencil,
+                  onSelect: () => setChanging(screen),
+                },
+                {
+                  label: "移除",
+                  icon: Trash2,
+                  danger: true,
+                  onSelect: () => setRemoving(screen),
+                },
               ]}
             />
           </Row>
         ))}
       </Group>
       {adding && <PairDialog onClose={() => setAdding(false)} onPaired={() => void refresh()} />}
+      {looking && (
+        <Modal title={`“${looking.screen.name}”现在的画面`} onClose={() => setLooking(undefined)}>
+          <div className={styles.setDialogForm}>
+            {looking.failed ? (
+              <Banner tone="error">画面暂时画不出来，稍后再试。</Banner>
+            ) : (
+              <img
+                className={styles.setEinkPicture}
+                src={pictureUrl(looking.screen.id, looking.at)}
+                alt={`“${looking.screen.name}”现在的画面`}
+                width={800}
+                height={480}
+                onError={() => setLooking({ ...looking, failed: true })}
+              />
+            )}
+            <p>这块屏下次整屏重画时就是这样。“NAS 需要管理员看一下”那一行只画在屏上，这里不显示。</p>
+            <footer>
+              <button type="button" className={`${styles.setBtn} primary`} onClick={() => setLooking(undefined)}>
+                关闭
+              </button>
+            </footer>
+          </div>
+        </Modal>
+      )}
       {changing && (
         <ChangeDialog screen={changing} onClose={() => setChanging(undefined)} onChanged={() => void refresh()} />
       )}
@@ -117,6 +176,150 @@ function Screens() {
   );
 }
 
+const visitorKey = ["eink-visitor"];
+
+// Visitor is 访客模式 (docs/specs/eink-visitor-mode.md): one press turns
+// every screen into the guests' Wi-Fi QR code for visitorHours.
+function Visitor() {
+  const cache = useQueryClient();
+  const { toast } = useSettingsKit();
+  const visitor = useQuery({
+    queryKey: visitorKey,
+    queryFn: ({ signal }) => getVisitor(signal),
+    refetchInterval: 60_000,
+  });
+  const [editing, setEditing] = useState(false);
+  const toggle = useMutation({
+    mutationFn: (on: boolean) => switchVisitor(on),
+    onSuccess: (state) => {
+      cache.setQueryData(visitorKey, state);
+      toast({
+        text: state.until
+          ? `访客模式已打开，各块屏下次来问时换成 Wi-Fi 二维码，${formatClock(state.until)} 自动换回。`
+          : "访客模式已关掉，各块屏下次来问时换回平时的画面。",
+      });
+    },
+    onError: (error) => toast({ text: errorText(error, "einkVisitor"), tone: "error" }),
+  });
+  const state = visitor.data;
+  const on = Boolean(state?.until);
+  return (
+    <Group title="访客模式" anchor="eink-visitor">
+      {visitor.isError && <Banner tone="error">{errorText(visitor.error, "einkVisitor")}</Banner>}
+      <Row
+        label="来客人了"
+        detail={
+          on && state?.until
+            ? `开着：所有屏显示访客 Wi-Fi 的二维码，${formatClock(state.until)} 自动换回`
+            : `打开后，所有屏下次来问时换成访客 Wi-Fi 的二维码，${visitorHours} 小时后自动换回；夜里屏不来问，按一下屏的电源键就换`
+        }
+      >
+        <button
+          type="button"
+          className={`${styles.setBtn}${on ? "" : " primary"}`}
+          disabled={!state?.ssid || toggle.isPending}
+          onClick={() => toggle.mutate(!on)}
+        >
+          {on ? "现在关掉" : "打开访客模式"}
+        </button>
+      </Row>
+      <Row
+        label="访客 Wi-Fi"
+        detail={
+          state?.ssid
+            ? `${state.ssid} · ${state.passwordConfigured ? "有密码" : "不用密码"}`
+            : "还没填：先填好客人能连的 Wi-Fi，才能打开访客模式"
+        }
+      >
+        <button type="button" className={styles.setBtn} onClick={() => setEditing(true)}>
+          {state?.ssid ? "修改" : "填写"}
+        </button>
+      </Row>
+      {editing && (
+        <VisitorDialog
+          visitor={state}
+          onClose={() => setEditing(false)}
+          onSaved={(saved) => cache.setQueryData(visitorKey, saved)}
+        />
+      )}
+    </Group>
+  );
+}
+
+function VisitorDialog({
+  visitor,
+  onClose,
+  onSaved,
+}: {
+  visitor?: EinkVisitor;
+  onClose: () => void;
+  onSaved: (visitor: EinkVisitor) => void;
+}) {
+  const [ssid, setSsid] = useState(visitor?.ssid ?? "");
+  const [password, setPassword] = useState("");
+  const [open, setOpen] = useState(Boolean(visitor?.ssid) && !visitor?.passwordConfigured);
+  const wifi: EinkVisitorWiFi = { ssid };
+  if (open) wifi.password = "";
+  else if (password) wifi.password = password;
+  const needsPassword = !open && !password && !visitor?.passwordConfigured;
+  const save = useMutation({
+    mutationFn: () => setVisitorWiFi(wifi),
+    onSuccess: (saved) => {
+      onSaved(saved);
+      onClose();
+    },
+  });
+  return (
+    <Modal title="访客 Wi-Fi" busy={save.isPending} onClose={onClose}>
+      <form
+        className={styles.setDialogForm}
+        onSubmit={(event) => {
+          event.preventDefault();
+          if (ssid.trim() && !needsPassword && !save.isPending) save.mutate();
+        }}
+      >
+        <p>
+          访客模式打开时，屏上会印出这个 Wi-Fi 的名称、密码和二维码，挂在哪块屏前的人都能看到，建议填路由器的访客网络。
+        </p>
+        <Field label="Wi-Fi 名称">
+          <input className={styles.setInput} value={ssid} onChange={(event) => setSsid(event.target.value)} />
+        </Field>
+        {/* VNAS never reads the password: it goes to the screens only. */}
+        <div data-vnas-private="访客 Wi-Fi 的密码">
+          <Field label="密码" hint={visitor?.passwordConfigured ? "不改就留空" : "8–63 个字符"}>
+            <input
+              data-picture-blank=""
+              className={styles.setInput}
+              type="password"
+              autoComplete="new-password"
+              value={password}
+              disabled={open}
+              onChange={(event) => setPassword(event.target.value)}
+            />
+          </Field>
+        </div>
+        <label>
+          <input type="checkbox" checked={open} onChange={(event) => setOpen(event.target.checked)} />{" "}
+          没有密码（开放网络）
+        </label>
+        {save.isError && <Banner tone="error">{errorText(save.error, "einkVisitor")}</Banner>}
+        <footer>
+          <button type="button" className={styles.setBtn} disabled={save.isPending} onClick={onClose}>
+            取消
+          </button>
+          <button
+            type="submit"
+            className={`${styles.setBtn} primary`}
+            disabled={save.isPending || !ssid.trim() || needsPassword}
+          >
+            {save.isPending ? "正在保存…" : "保存"}
+          </button>
+        </footer>
+      </form>
+    </Modal>
+  );
+}
+
 // useNow is the time the page reads its warnings by, kept moving while it
 // stays open: a screen that goes quiet answers the list the same way each
 // poll, so nothing else would make the page look at the clock again.
@@ -129,13 +332,15 @@ function useNow(every = 30_000): number {
   return now;
 }
 
-// describe says when the screen last asked, when it was told to ask again
-// (at night that is 07:00 the next morning, whatever its daytime interval)
-// and what it reported.
+// describe says what the screen shows, when it last asked, when it was told
+// to ask again (at night that is 07:00 the next morning, whatever its
+// daytime interval) and what it reported.
 function describe(screen: EinkScreen, now: number): string {
+  const role = roles.find((item) => item.role === screen.role);
+  const shows = role && role.role !== "todo" ? [`放${role.name}`] : [];
   const every = screen.pollMinutes === 15 ? [] : [`白天每 ${screen.pollMinutes} 分钟来问`];
-  if (!screen.seenAt) return ["还没来过", ...every].join(" · ");
-  const parts = [`${relativeTime(screen.seenAt, now)}来过`];
+  if (!screen.seenAt) return [...shows, "还没来过", ...every].join(" · ");
+  const parts = [...shows, `${relativeTime(screen.seenAt, now)}来过`];
   if (screen.nextAt) parts.push(`说好${calendarMoment(screen.nextAt, now)} 再来`);
   parts.push(...every);
   const report = screen.report;
@@ -175,15 +380,20 @@ function PairDialog({ onClose, onPaired }: { onClose: () => void; onPaired: () =
         <div className={styles.setDialogForm}>
           <p>把下面的令牌写进这块屏的配置。关掉这个窗口后再也看不到它；丢了就移除这块屏、重新添加。</p>
           {/* The whole token wraps in view, so it can be read off and typed in too. */}
-          <Field label="设备令牌">
-            <textarea
-              className={styles.setEinkToken}
-              readOnly
-              rows={2}
-              value={paired.token}
-              onFocus={(event) => event.target.select()}
-            />
-          </Field>
+          {/* VNAS never reads the token: it is for the screen only, so it is
+              neither read as text nor drawn in a picture of the page. */}
+          <div data-vnas-private="墨水屏的设备令牌">
+            <Field label="设备令牌">
+              <textarea
+                data-picture-blank=""
+                className={styles.setEinkToken}
+                readOnly
+                rows={2}
+                value={paired.token}
+                onFocus={(event) => event.target.select()}
+              />
+            </Field>
+          </div>
           {copied === false && <Banner tone="error">无法复制，请手动选择令牌。</Banner>}
           <footer>
             <button type="button" className={styles.setBtn} onClick={() => setCopied(copyText(paired.token))}>
@@ -238,21 +448,27 @@ function ChangeDialog({
   onChanged: () => void;
 }) {
   const [name, setName] = useState(screen.name);
+  const [role, setRole] = useState(screen.role);
   const [pollMinutes, setPollMinutes] = useState(screen.pollMinutes);
-  const rename = useMutation({
-    mutationFn: () => changeScreen(screen.id, { name: name.trim(), pollMinutes }),
+  const changes: EinkScreenChange = {};
+  if (name.trim() !== screen.name) changes.name = name.trim();
+  if (role !== screen.role) changes.role = role;
+  if (pollMinutes !== screen.pollMinutes) changes.pollMinutes = pollMinutes;
+  const canSave = Boolean(name.trim()) && Object.keys(changes).length > 0;
+  const save = useMutation({
+    mutationFn: () => changeScreen(screen.id, changes),
     onSuccess: () => {
       onChanged();
       onClose();
     },
   });
   return (
-    <Modal title={`“${screen.name}”的名字与间隔`} busy={rename.isPending} onClose={onClose}>
+    <Modal title={`“${screen.name}”的设置`} busy={save.isPending} onClose={onClose}>
       <form
         className={styles.setDialogForm}
         onSubmit={(event) => {
           event.preventDefault();
-          rename.mutate();
+          if (canSave && !save.isPending) save.mutate();
         }}
       >
         <Field label="名字" hint="1–6 个字">
@@ -262,6 +478,19 @@ function ChangeDialog({
             maxLength={6}
             onChange={(event) => setName(event.target.value)}
           />
+        </Field>
+        <Field label="放什么" hint="换了以后，下次来问整屏重画">
+          <select
+            className={styles.setInput}
+            value={role}
+            onChange={(event) => setRole(event.target.value as EinkScreenRole)}
+          >
+            {roles.map((item) => (
+              <option key={item.role} value={item.role}>
+                {item.label}
+              </option>
+            ))}
+          </select>
         </Field>
         <Field label="白天隔多久来问" hint="越勤越费电；夜里一律等到 7:00">
           <select
@@ -276,13 +505,13 @@ function ChangeDialog({
             ))}
           </select>
         </Field>
-        {rename.isError && <Banner tone="error">{errorText(rename.error, "eink")}</Banner>}
+        {save.isError && <Banner tone="error">{errorText(save.error, "eink")}</Banner>}
         <footer>
-          <button type="button" className={styles.setBtn} disabled={rename.isPending} onClick={onClose}>
+          <button type="button" className={styles.setBtn} disabled={save.isPending} onClick={onClose}>
             取消
           </button>
-          <button type="submit" className={`${styles.setBtn} primary`} disabled={rename.isPending || !name.trim()}>
-            {rename.isPending ? "正在保存…" : "保存"}
+          <button type="submit" className={`${styles.setBtn} primary`} disabled={save.isPending || !canSave}>
+            {save.isPending ? "正在保存…" : "保存"}
           </button>
         </footer>
       </form>

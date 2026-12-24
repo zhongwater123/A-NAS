@@ -1,5 +1,5 @@
 import { ChevronLeft, ChevronRight, Download, ExternalLink, ImageOff, X, ZoomIn, ZoomOut } from "lucide-react";
-import { KeyboardEvent, useEffect, useRef, useState } from "react";
+import { KeyboardEvent, useCallback, useEffect, useRef, useState } from "react";
 
 import type { FileEntry } from "../api.generated";
 import { formatBytes } from "../lib/bytes";
@@ -27,8 +27,18 @@ export function FileViewer({
   vnasPrivate?: string;
 }) {
   const layer = useRef<HTMLDivElement>(null);
+  const image = useRef<HTMLImageElement>(null);
+  const zoomControl = useRef<HTMLButtonElement | null>(null);
+  const setZoomControl = useCallback((node: HTMLButtonElement | null) => {
+    const previous = zoomControl.current;
+    // Retiring the focused zoom button must not strand the viewer keyboard.
+    // Never move focus back from the file list or another window.
+    if (!node && previous && document.activeElement === previous) layer.current?.focus({ preventScroll: true });
+    zoomControl.current = node;
+  }, []);
   const entry = entries[index];
   const pdf = isPDFPreviewable(entry.name);
+  const src = fileVisualURL(entry);
   const [state, setState] = useState<"loading" | "ready" | "failed">("loading");
   const [size, setSize] = useState<{ width: number; height: number }>();
   const [zoomed, setZoomed] = useState(false);
@@ -36,11 +46,16 @@ export function FileViewer({
 
   useEffect(() => {
     const returnTo = document.activeElement instanceof HTMLElement ? document.activeElement : undefined;
-    layer.current?.focus({ preventScroll: true });
-    return () => returnTo?.focus({ preventScroll: true });
+    const viewer = layer.current;
+    viewer?.focus({ preventScroll: true });
+    return () => {
+      // A different window may already have focus when it asks to open a folder.
+      const focused = document.activeElement;
+      if (focused === document.body || viewer?.contains(focused)) returnTo?.focus({ preventScroll: true });
+    };
   }, []);
-  // Another file starts afresh.
-  const shown = JSON.stringify([entry.id, pdf]);
+  // A changed preview URL belongs to a different rendition, even for the same file ID.
+  const shown = JSON.stringify([entry.id, pdf, src]);
   const [shownBefore, setShownBefore] = useState(shown);
   if (shownBefore !== shown) {
     setShownBefore(shown);
@@ -56,6 +71,27 @@ export function FileViewer({
       onClose();
     }
     if (pdf) return;
+    if (event.key === "Tab" && !event.defaultPrevented) {
+      const viewer = event.currentTarget;
+      const focused = viewer.ownerDocument.activeElement;
+      if (viewer.contains(focused)) {
+        // The image overlay contains only native links and buttons. Collect the
+        // current controls because zoom, failure downloads and paging can change.
+        const controls = viewer.querySelectorAll<HTMLElement>("a[href], button:enabled");
+        const first = controls[0];
+        const last = controls[controls.length - 1];
+        const next =
+          event.shiftKey && (focused === first || focused === viewer)
+            ? last
+            : !event.shiftKey && focused === last
+              ? first
+              : undefined;
+        if (next) {
+          event.preventDefault();
+          next.focus();
+        }
+      }
+    }
     if (many && event.key === "ArrowLeft") {
       event.preventDefault();
       step(-1);
@@ -94,6 +130,7 @@ export function FileViewer({
             <button
               type="button"
               className={viewerStyles.fvIcon}
+              ref={setZoomControl}
               aria-label={zoomed ? "适合窗口" : "实际大小"}
               title={zoomed ? "适合窗口" : "实际大小"}
               onClick={() => setZoomed(!zoomed)}
@@ -103,7 +140,7 @@ export function FileViewer({
           )}
           <a
             className={viewerStyles.fvIcon}
-            href={fileVisualURL(entry)}
+            href={src}
             target="_blank"
             rel="noopener noreferrer"
             aria-label="在新标签页打开"
@@ -134,7 +171,7 @@ export function FileViewer({
         }}
       >
         {pdf ? (
-          <iframe key={entry.id} className={viewerStyles.fvPdf} src={fileVisualURL(entry)} title={entry.name} />
+          <iframe key={entry.id} className={viewerStyles.fvPdf} src={src} title={entry.name} />
         ) : state === "failed" ? (
           <div className={viewerStyles.fvFailed} role="alert">
             <ImageOff />
@@ -154,17 +191,21 @@ export function FileViewer({
               </div>
             )}
             <img
-              key={entry.id}
+              key={src}
+              ref={image}
               className={state === "ready" ? viewerStyles.ready : ""}
-              src={fileVisualURL(entry)}
+              src={src}
               alt={entry.name}
               draggable={false}
               title={zoomed ? "点击适合窗口" : "点击查看实际大小"}
               onLoad={(event) => {
+                if (image.current !== event.currentTarget) return;
                 setState("ready");
                 setSize({ width: event.currentTarget.naturalWidth, height: event.currentTarget.naturalHeight });
               }}
-              onError={() => setState("failed")}
+              onError={(event) => {
+                if (image.current === event.currentTarget) setState("failed");
+              }}
               onClick={() => setZoomed(!zoomed)}
             />
           </>

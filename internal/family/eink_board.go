@@ -58,11 +58,25 @@ type Board struct {
 // with a due date close enough, not snoozed past today, the most pressing
 // first. Private to-dos never reach a shared screen.
 func TodoBoard(todos []Todo, today time.Time) Board {
-	type listed struct {
-		todo Todo
-		days int
+	lead := func(todo Todo) int {
+		if days, ok := boardLeadDays[todo.Category]; ok {
+			return days
+		}
+		return boardDefaultLeadDays
 	}
-	var picked []listed
+	return fillBoard(pickTodos(todos, today, lead), dueWords, func(days int) bool { return days <= boardUrgentDays })
+}
+
+// listedTodo is a to-do picked for a board, with the days left until it is due.
+type listedTodo struct {
+	todo Todo
+	days int
+}
+
+// pickTodos keeps the open shared to-dos due within lead days of today, or
+// overdue, and not snoozed past today, the most pressing first.
+func pickTodos(todos []Todo, today time.Time, lead func(Todo) int) []listedTodo {
+	var picked []listedTodo
 	for _, todo := range todos {
 		if todo.Scope != TodoShared || todo.Status != TodoOpen || todo.Due == "" {
 			continue
@@ -74,19 +88,21 @@ func TodoBoard(todos []Todo, today time.Time) Board {
 		if !ok {
 			continue
 		}
-		days := int(due.Sub(today).Hours() / 24)
-		lead, ok := boardLeadDays[todo.Category]
-		if !ok {
-			lead = boardDefaultLeadDays
-		}
-		if days <= lead {
-			picked = append(picked, listed{todo, days})
+		if days := int(due.Sub(today).Hours() / 24); days <= lead(todo) {
+			picked = append(picked, listedTodo{todo, days})
 		}
 	}
-	slices.SortStableFunc(picked, func(a, b listed) int {
+	slices.SortStableFunc(picked, func(a, b listedTodo) int {
 		return cmp.Or(cmp.Compare(a.days, b.days), cmp.Compare(a.todo.CreatedAt.UnixNano(), b.todo.CreatedAt.UnixNano()),
 			strings.Compare(a.todo.ID, b.todo.ID))
 	})
+	return picked
+}
+
+// fillBoard lists the first BoardRows picked to-dos, says how long is left
+// with words, marks the urgent ones, counts the rest and poses the companion.
+// A medical to-do is written as its kind only.
+func fillBoard(picked []listedTodo, words func(int) string, urgent func(int) bool) Board {
 	board := Board{Rows: []BoardRow{}, Pet: PetSleep}
 	for i, item := range picked {
 		if i == BoardRows {
@@ -97,7 +113,7 @@ func TodoBoard(todos []Todo, today time.Time) Board {
 		if item.todo.Category == "medical" {
 			text = boardMedical
 		}
-		board.Rows = append(board.Rows, BoardRow{Text: text, When: dueWords(item.days), Urgent: item.days <= boardUrgentDays})
+		board.Rows = append(board.Rows, BoardRow{Text: text, When: words(item.days), Urgent: urgent(item.days)})
 	}
 	switch {
 	case board.More > 0:
@@ -122,13 +138,34 @@ func dueWords(days int) string {
 // Key names what the board says: the same words give the same key, across
 // restarts, so a screen is not redrawn when nothing it shows has changed.
 // The time of the update is left out on purpose.
-func (b Board) Key() string {
+func (b Board) Key() string { return b.key("todo", "") }
+
+// key names a board of a kind; extra is anything else on its picture.
+func (b Board) key(kind, extra string) string {
 	var text strings.Builder
-	text.WriteString("todo\n")
+	text.WriteString(kind + "\n")
 	for _, row := range b.Rows {
 		text.WriteString(row.Text + "\x1f" + row.When + "\x1f" + strconv.FormatBool(row.Urgent) + "\n")
 	}
 	text.WriteString(strconv.Itoa(b.More) + "\n" + b.Pet)
-	sum := sha256.Sum256([]byte(text.String()))
+	if extra != "" {
+		text.WriteString("\n" + extra)
+	}
+	return pictureKey(text.String())
+}
+
+// WithNotice names a picture with key and a notice at its bottom left, such
+// as NAS 需要管理员看一下; no notice leaves the key as it is.
+func WithNotice(key, notice string) string {
+	if notice == "" {
+		return key
+	}
+	return pictureKey(key + "\n" + notice)
+}
+
+// pictureKey is the key of a picture's words: 16 hex digits, the same words
+// giving the same key across restarts.
+func pictureKey(words string) string {
+	sum := sha256.Sum256([]byte(words))
 	return hex.EncodeToString(sum[:8])
 }

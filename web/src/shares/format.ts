@@ -1,5 +1,7 @@
 import { errorText as requestErrorText } from "../api/errorMessages";
+import { spaceLabel } from "../lib/spaces";
 import { calendarDate, calendarDays, calendarLabel, calendarMoment, formatClock, relativeUnit } from "../lib/time";
+import type { TransferLocation } from "../transfers/api";
 import type { Job, Recipient, Share, ShareEntry } from "./api";
 
 // Paths inside a share are relative to the share, "资料/计划.txt".
@@ -61,8 +63,10 @@ export function remaining(share: Share, now = Date.now()): { text: string; urgen
   return { text: `还剩 ${Math.ceil(left / 86_400_000)} 天`, urgent: false };
 }
 
-// Unread is what a list row and the rail count: a received share not opened
-// yet, or replies past the reader's own cursor.
+// Unread is what a list row marks: a received share not opened yet, or
+// replies past the reader's own cursor. The server counts the rail's and the
+// tabs' numbers by the same rule (unread in internal/shares/store.go);
+// internal/shares/testdata/unread.json holds the cases both sides check.
 export function unreadThreads(share: Share, userId: string): Recipient[] {
   const sender = share.sender.id === userId;
   return share.recipients.filter((item) => item.lastMessage > (sender ? item.senderReadThrough : item.readThrough));
@@ -93,7 +97,24 @@ export const jobLabel: Record<string, string> = {
   cancelled: "已停止",
   interrupted: "保存中断",
 };
-export const jobDone = (job: Job) => job.completedIds?.length ?? 0;
+// jobCounter counts how much of a save has arrived, in files. A job also lists
+// the folders above a chosen item, which the NAS makes to keep the structure
+// and nobody asked for, so folders count only when a save has no file: then
+// the empty ones, as the NAS counts what a recipient has saved.
+export function jobCounter(entries: ShareEntry[]) {
+  const files = new Set(entries.filter((entry) => !entry.isDir).map((entry) => entry.id));
+  const parents = new Set(entries.map((entry) => parentPath(entry.path)));
+  const empty = new Set(entries.filter((entry) => entry.isDir && !parents.has(entry.path)).map((entry) => entry.id));
+  return (job: Job) => {
+    const inFiles = job.entryIds.some((id) => files.has(id));
+    const counted = inFiles ? files : empty;
+    const count = (ids: string[]) => ids.filter((id) => counted.has(id)).length;
+    return { done: count(job.completedIds), total: count(job.entryIds), unit: inFiles ? "个文件" : "个文件夹" };
+  };
+}
+// placeText names a folder as the save dialog shows it: 个人空间 / 收件箱.
+export const placeText = (place: TransferLocation) =>
+  [spaceLabel({ kind: place.spaceKind }), ...place.folders.map((folder) => folder.name)].join(" / ");
 
 // errorText turns a failed request into a sentence for the person using it.
 export function errorText(error: unknown): string {

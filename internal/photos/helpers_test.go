@@ -3,11 +3,14 @@ package photos_test
 import (
 	"bytes"
 	"context"
+	"errors"
 	"image"
 	"image/color"
 	"image/jpeg"
 	"image/png"
+	"os"
 	"path/filepath"
+	"sync"
 	"testing"
 	"time"
 
@@ -33,11 +36,54 @@ func openService(t *testing.T, root string, now func() time.Time) *photos.Servic
 	return service
 }
 
+// Behavior tests start from the migrations of this test binary without
+// replaying them for every fixture. The bytes have never held a library or
+// asset. Each service still gets its own file, clock and directories. Tests
+// of opening a brand-new or older catalog call Open on it directly.
+var fixtureCatalog = sync.OnceValues(func() ([]byte, error) {
+	dir, err := os.MkdirTemp("", "anas-photo-catalog-")
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = os.RemoveAll(dir) }()
+	path := filepath.Join(dir, "catalog.db")
+	if err := photos.CreateFixtureCatalog(path); err != nil {
+		return nil, err
+	}
+	return os.ReadFile(path)
+})
+
 func newService(t *testing.T) (*photos.Service, *clocktest.Clock, string) {
 	t.Helper()
 	c := newClock()
 	root := filepath.Join(t.TempDir(), "photos")
+	seed, err := fixtureCatalog()
+	if err != nil {
+		t.Fatalf("prepare fixture catalog: %v", err)
+	}
+	if err := os.Mkdir(root, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(root, "catalog.db"), seed, 0o600); err != nil {
+		t.Fatal(err)
+	}
 	return openService(t, root, c.Now), c, root
+}
+
+func TestPreparedCatalogsDoNotShareData(t *testing.T) {
+	ctx := context.Background()
+	first, _, _ := newService(t)
+	_, shared := libraries(t, first, alice)
+	asset := importPhoto(t, first, alice, shared.ID, "", "fixture.png", pngBytes(t, 1))
+
+	second, _, _ := newService(t)
+	_, otherShared := libraries(t, second, alice)
+	if otherShared.ID == shared.ID {
+		t.Fatal("the fixture seed already held a shared library")
+	}
+	if _, err := second.Get(ctx, alice, asset.ID); !errors.Is(err, photos.ErrNotFound) {
+		t.Fatalf("the other catalog sees an asset from the first: %v", err)
+	}
 }
 
 // pngBytes returns a distinct small PNG for each shade.

@@ -93,17 +93,37 @@ func TestRemovingAScreenRevokesItsToken(t *testing.T) {
 
 func TestAScreenAwayFor90DaysMustBeAddedAgain(t *testing.T) {
 	f := newFixture(t)
-	ctx := context.Background()
-	screen, token, _ := f.store.AddScreen(ctx, mom, "客厅")
-	// Never asked: counted from pairing.
-	f.now = f.now.AddDate(0, 0, ScreenIdleDays)
-	must(f.store.ScreenByToken(ctx, token))
-	must(0, f.store.RecordAsk(ctx, screen.ID, "", f.now, f.now, ScreenReport{}))
-	f.now = f.now.AddDate(0, 0, ScreenIdleDays).Add(-time.Minute)
-	must(f.store.ScreenByToken(ctx, token))
-	f.now = f.now.Add(2 * time.Minute)
+	ctx := t.Context()
+	// Start just before the fall clock change: 90 calendar days would be
+	// 90 days and an hour of elapsed time in this location.
+	zone, err := time.LoadLocation("America/Los_Angeles")
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.now = time.Date(2026, time.October, 29, 10, 0, 0, 0, zone)
+	const idle = ScreenIdleDays * 24 * time.Hour
+	screen, token, err := f.store.AddScreen(ctx, mom, "客厅")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Before the first check-in, the elapsed time starts at pairing.
+	f.now = f.now.Add(idle)
+	if _, err := f.store.ScreenByToken(ctx, token); err != nil {
+		t.Fatalf("at the pairing boundary: %v", err)
+	}
+	if err := f.store.RecordAsk(ctx, screen.ID, "", f.now, f.now, ScreenReport{}); err != nil {
+		t.Fatal(err)
+	}
+
+	// Any accepted check-in resets the elapsed-time window.
+	f.now = f.now.Add(idle)
+	if _, err := f.store.ScreenByToken(ctx, token); err != nil {
+		t.Fatalf("at the check-in boundary: %v", err)
+	}
+	f.now = f.now.Add(time.Second)
 	if _, err := f.store.ScreenByToken(ctx, token); !errors.Is(err, ErrScreenToken) {
-		t.Fatalf("a screen away for more than %d days: err = %v", ScreenIdleDays, err)
+		t.Fatalf("one second over %d days: err = %v, want expired token to be rejected", ScreenIdleDays, err)
 	}
 	// It stays listed, so an administrator sees it and removes it.
 	if names := screenNames(must(f.store.Screens(ctx))); names != "客厅" {
@@ -198,4 +218,30 @@ func screenNames(screens []Screen) string {
 		names[i] = screen.Name
 	}
 	return strings.Join(names, ",")
+}
+
+// A screen is paired to show the to-dos and may be given another role; a
+// new role gives it a new picture, so it redraws when it next asks.
+func TestScreenRoles(t *testing.T) {
+	f := newFixture(t)
+	ctx := context.Background()
+	screen := must3(f.store.AddScreen(ctx, mom, "门口"))
+	if screen.Role != RoleTodo {
+		t.Fatalf("a new screen shows %q", screen.Role)
+	}
+	door := RoleDoor
+	changed := must(f.store.ChangeScreen(ctx, screen.ID, ScreenChange{Role: &door}))
+	if changed.Role != RoleDoor || changed.Name != "门口" || changed.PollMinutes != 15 {
+		t.Fatalf("changed to %+v", changed)
+	}
+	if got := must(f.store.Screen(ctx, screen.ID)); got.Role != RoleDoor {
+		t.Fatalf("kept %q", got.Role)
+	}
+	fridge := "fridge"
+	if _, err := f.store.ChangeScreen(ctx, screen.ID, ScreenChange{Role: &fridge}); !errors.Is(err, ErrInvalid) {
+		t.Fatalf("an unknown role: %v", err)
+	}
+	if _, err := f.store.Screen(ctx, "scr_missing"); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("a missing screen: %v", err)
+	}
 }

@@ -147,16 +147,20 @@ type Asset struct {
 	Video  *Video  `json:"video,omitempty"`
 	// LiveVideoMissing marks the still of an Apple Live Photo imported
 	// without its MOV; uploading that MOV later completes it.
-	LiveVideoMissing bool      `json:"liveVideoMissing,omitempty"`
-	ID               string    `json:"id"`
-	LibraryID        string    `json:"libraryId"`
-	DirectoryID      string    `json:"directoryId,omitempty"`
-	Name             string    `json:"name"`
-	MediaType        string    `json:"mediaType"`
-	SizeBytes        int64     `json:"sizeBytes"`
-	UploadedBy       string    `json:"uploadedBy"`
-	ImportedAt       time.Time `json:"importedAt"`
-	// TakenAt is the capture time from the original's EXIF, when recorded.
+	LiveVideoMissing bool `json:"liveVideoMissing,omitempty"`
+	// LocationRemoved marks a photo whose phone removed where it was taken
+	// before uploading it (imagerender.EXIF.LocationRemoved).
+	LocationRemoved bool      `json:"locationRemoved,omitempty"`
+	ID              string    `json:"id"`
+	LibraryID       string    `json:"libraryId"`
+	DirectoryID     string    `json:"directoryId,omitempty"`
+	Name            string    `json:"name"`
+	MediaType       string    `json:"mediaType"`
+	SizeBytes       int64     `json:"sizeBytes"`
+	UploadedBy      string    `json:"uploadedBy"`
+	ImportedAt      time.Time `json:"importedAt"`
+	// TakenAt is the capture time from the original's EXIF or, failing
+	// that, its file name, when either records one.
 	TakenAt *time.Time `json:"takenAt,omitempty"`
 	// Width and Height are the upright display size; zero when unknown.
 	Width     int            `json:"width"`
@@ -274,6 +278,8 @@ type Service struct {
 	mediaWake chan struct{}
 	// ai runs local AI and owns what its rounds share (airunner.go).
 	ai *aiRunner
+	// organised keeps the counts AIStatus gives until the Catalog changes.
+	organised organisedCounts
 	// filmMu keeps two saves of one film from both importing it.
 	filmMu keylock.Map[filmKey]
 	// compute is Options.Compute.

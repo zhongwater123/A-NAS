@@ -4,10 +4,12 @@
 // (web/src/api/client.ts). Standalone code needs no eval at run time, which the
 // desktop's Content-Security-Policy would refuse.
 import { readFileSync, writeFileSync } from "node:fs";
+import { dirname, join } from "node:path";
 
 import { Ajv2020 } from "ajv/dist/2020.js";
 import standaloneCode from "ajv/dist/standalone/index.js";
 import { load } from "js-yaml";
+import { regexes } from "zod/v4/core";
 
 // The responses the desktop shell renders outside any window's error
 // boundary: sign-in, the status bar, the rail, notifications, people, the
@@ -36,6 +38,7 @@ const VALIDATED = [
   "listModules",
   "getScoringMe",
   "listShareNotifications",
+  "countUnreadMemberShares",
   "listMemberShares",
   "getMemberShare",
   "listShareMessages",
@@ -58,6 +61,10 @@ const VALIDATED = [
   "listFamilyHints",
   "listTodoReminders",
   "listMontageNotices",
+  "listUsers",
+  "createUser",
+  "scheduleUserDeletion",
+  "getFeedbackSummary",
 ];
 
 const [bundlePath, outPath] = process.argv.slice(2);
@@ -69,13 +76,14 @@ const pointer = (...parts) => "#/" + parts.map((part) => encodeURIComponent(part
 // characters; Ajv's standalone code would count UTF-16 units, or need Ajv at
 // run time to count characters, and a string of any length breaks no desktop.
 // Error messages and inlined references would only make the code larger.
-const ajv = new Ajv2020({
+const options = {
   strict: false,
   validateFormats: false,
   messages: false,
   inlineRefs: false,
   code: { source: true, esm: true, lines: true },
-});
+};
+const ajv = new Ajv2020(options);
 ajv.removeKeyword("minLength");
 ajv.removeKeyword("maxLength");
 ajv.addSchema(bundle, "openapi.json");
@@ -111,3 +119,82 @@ ${keys.map(([key, name]) => `  ${JSON.stringify(key)}: ${name},`).join("\n")}
 };
 `,
 );
+
+// A schema that only one window checks goes to a file of its own, which exports
+// validate<schema>, beside the one above, which every page loads first
+// (web/.size-limit.js).
+const WINDOW_SCHEMAS = [
+  // Backup confirms a schedule write only against a complete response.
+  { schema: "SnapshotSchedule", file: "snapshot-schedule.validators.generated.ts", dates: true },
+  // Editing after a conflict needs the complete server view, not only a row.
+  {
+    schema: "ListTodos",
+    file: "todos.validators.generated.ts",
+    response: ["paths", "/api/v1/todos", "get", "responses", "200", "content", "application/json", "schema"],
+    dates: true,
+  },
+  // The storage wizard offers its next step by the plan a device answers with (web/src/settings/storagePlan.ts).
+  { schema: "StoragePlan", file: "storage.validators.generated.ts" },
+  // The recycle bin only offers to open a folder from a complete restore receipt.
+  { schema: "RestoredEntry", file: "trash-restore.validators.generated.ts", dates: true },
+  // Photos verifies an undo against the returned asset (web/src/photos/undoReceipts.ts).
+  { schema: "PhotoAsset", file: "photos.validators.generated.ts" },
+  // File management and backup only advance a write on a full, matching receipt.
+  { schema: "FileEntry", file: "file-entry.validators.generated.ts", dates: true },
+  { schema: "TrashItem", file: "trash-item.validators.generated.ts", dates: true },
+  // The timeline groups photographs by their browser-local dates. A shape
+  // or timestamp failure ends this page before any of its photos are shown.
+  { schema: "PhotoTimeline", file: "photo-timeline.validators.generated.ts", dates: true },
+  // The App Center orders jobs by their server timestamps. Validate dates
+  // here without shipping Zod or tightening unrelated shell responses.
+  { schema: "AppJob", file: "appcenter.validators.generated.ts", dates: true },
+  // A workspace upload receipt and the subsequent complete page list.
+  { schema: ["WorkspacePage", "WorkspacePageList"], file: "workspace.validators.generated.ts" },
+  // A reply draft is cleared only after a complete message receipt.
+  { schema: "MemberShareMessage", file: "shares.validators.generated.ts", dates: true },
+  // Only the manual snapshot recovery flow needs these strict receipts.
+  { schema: "Snapshot", file: "backup.validators.generated.ts", dates: true },
+  // Settings uses a complete volume listing before offering storage actions.
+  { schema: "VolumeList", file: "volume.validators.generated.ts" },
+  // Web search publishes each stream frame only once it is whole (web/src/websearch/api.ts).
+  { schema: "WebSearchUpdate", file: "websearch.validators.generated.ts" },
+  // Music never uses an incomplete status to settle a scan request.
+  { schema: ["MusicStatus", "MusicSources"], file: "music.validators.generated.ts" },
+  // Music checks uncertain favorite and playlist writes against complete replies.
+  {
+    schema: ["MusicFavorites", "MusicPlaylists", "MusicPlaylist"],
+    file: "music-lists.validators.generated.ts",
+    dates: true,
+  },
+];
+for (const { schema, file, dates, response } of WINDOW_SCHEMAS) {
+  const compiler = dates ? new Ajv2020({ ...options, validateFormats: true }) : ajv;
+  if (dates) {
+    compiler.addFormat("date", regexes.date);
+    compiler.addFormat("date-time", regexes.datetime({ offset: true }));
+    if (response) {
+      // Like the shell responses, leave text length to the application.
+      compiler.removeKeyword("minLength");
+      compiler.removeKeyword("maxLength");
+    }
+    compiler.addSchema(bundle, "openapi.json");
+  }
+  if (response && Array.isArray(schema)) throw new Error(`${file}: a response pointer names one schema`);
+  const windowExports = {};
+  for (const item of [schema].flat()) {
+    const name = `validate${item}`;
+    // A response without a named schema is checked where the path declares it.
+    const ref = response ?? ["components", "schemas", item];
+    compiler.addSchema({ $ref: `openapi.json${pointer(...ref)}` }, name);
+    windowExports[name] = name;
+  }
+  const windowCode = standaloneCode(compiler, windowExports);
+  if (/\brequire\(/.test(windowCode)) throw new Error(`${file} needs Ajv at run time`);
+  writeFileSync(
+    join(dirname(outPath), file),
+    `// @ts-nocheck
+// Generated by \`make api\` (tools/openapi/validators.mjs) from api/openapi.bundle.yaml with Ajv. Do not edit.
+${windowCode.trimEnd()}
+`,
+  );
+}

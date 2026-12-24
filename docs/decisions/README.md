@@ -45,7 +45,13 @@
 - [2026-11-03：OCR 字段核对的单字概率取 0.99](2026-11-03-ocr-character-confidence.md)
 - [2026-11-06：照片中的文字在界面上不遮挡](2026-11-06-ocr-no-masking-in-the-ui.md)
 - [2026-11-10：AI 助手看不到证件、票据和文字还没读完的照片的画面](2026-11-10-assistant-view-of-documents.md)
+- [2026-11-12：相册回忆离线实验中定下的产品决定](2026-11-12-photo-memories-offline-decisions.md)
 - [2026-11-25：成员在等的后台 AI 工作要不要等相册空闲](2026-11-25-photo-ai-gate-member-work.md)
+- [2026-12-11：宝宝月龄回忆做不做、在哪里算](2026-12-11-photo-memories-baby-months.md)（pending）
+- [2026-12-11：回忆推送与公共出口的默认值](2026-12-11-photo-memories-push-defaults.md)（pending）
+- [2026-12-11：出游识别换不换新版](2026-12-11-photo-memories-trips-v3.md)（pending）
+- [2026-12-11：回忆用到的模型与权重能否进产品](2026-12-11-photo-memories-model-licenses.md)（pending）
+- [2026-12-22：评测用的团队图库放在哪、谁能看、什么时候删](2026-12-22-team-photo-library-data-handling.md)（pending）
 
 ### AI 助手
 
@@ -55,6 +61,7 @@
 - [2026-11-10：Hermes 的固定提交怎么越过 gateway 运行时](2026-11-10-hermes-gateway-runtime.md)
 - [2026-11-13：VNAS 评分场景用哪个模型当评审](2026-11-13-assistant-eval-judge.md)
 - [2026-11-17：AI 助手 V1 的模型、开启范围、密钥与告知](2026-11-17-assistant-v1-cloud-model.md)
+- [2026-11-24：助手目录写满时，Hermes 的状态怎样不被拖垮](2026-11-24-assistant-hermes-state-under-quota.md)（pending）
 
 ### 桌面与设置
 
@@ -93,6 +100,8 @@
 ### 墨水屏
 
 - [2026-11-27：墨水屏第一批怎么接入 A-NAS](2026-11-27-eink-screens-first-batch.md)（pending）
+- [2026-11-30：墨水屏第二批的默认值](2026-11-30-eink-screens-second-batch.md)（pending）
+- [2026-12-11：墨水屏访客模式怎么打开、印哪个 Wi-Fi](2026-12-11-eink-visitor-mode.md)
 
 ### 网页搜索
 
@@ -110,6 +119,7 @@
 - [2026-11-18：本机型不支持的功能在界面上隐藏还是标注](2026-11-18-unsupported-feature-display.md)（pending）
 - [2026-11-18：除硬件限制外，是否按档位区分功能](2026-11-18-deliberate-tiering.md)（pending）
 - [2026-11-18：低端设备上的 AI 功能：慢但完整还是关闭](2026-11-18-ai-on-low-tier.md)（pending）
+- [2026-11-18：RK3588 的开机显示使用五寸屏 A-NAS 控制台](2026-11-18-rk3588-boot-console.md)
 
 ### 发布与更新
 

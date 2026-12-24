@@ -84,15 +84,28 @@ func start(t *testing.T, configure ...func(*photoservice.Config)) running {
 	}
 	go func() { r.done <- photoservice.Run(ctx, config) }()
 	t.Cleanup(func() { cancel(); <-r.done }) //nolint:errcheck // Waits for Run to stop; tests that expect a clean stop check its error first.
-	// The socket file appears on bind, a moment before it accepts.
+	// A dial succeeds once the main socket is bound, before Run has made the
+	// grant and assistant sockets or set their modes. Run serves none of them
+	// until all are ready, so an answer, even a 401, means they are. A request
+	// waits in the socket's queue until Run serves; the timeout keeps
+	// waitFor's deadline.
+	client := unixClient(r.socket)
+	client.Timeout = time.Second
 	waitFor(t, func() bool {
-		conn, err := net.Dial("unix", r.socket)
+		response, err := client.Get("http://photos/")
 		if err == nil {
-			_ = conn.Close()
+			_ = response.Body.Close()
 		}
 		return err == nil
 	})
 	return r
+}
+
+// unixClient sends HTTP requests over the Unix socket at path.
+func unixClient(path string) *http.Client {
+	return &http.Client{Transport: &http.Transport{DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
+		return (&net.Dialer{}).DialContext(ctx, "unix", path)
+	}}}
 }
 
 func waitFor(t *testing.T, condition func() bool) {
@@ -108,14 +121,11 @@ func waitFor(t *testing.T, condition func() bool) {
 
 func (r running) get(t *testing.T, path, token string) *http.Response {
 	t.Helper()
-	client := &http.Client{Transport: &http.Transport{DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
-		return (&net.Dialer{}).DialContext(ctx, "unix", r.socket)
-	}}}
 	request, _ := http.NewRequest(http.MethodGet, "http://photos"+path, nil)
 	if token != "" {
 		request.Header.Set(serviceproxy.SessionHeader, token)
 	}
-	response, err := client.Do(request)
+	response, err := unixClient(r.socket).Do(request)
 	if err != nil {
 		t.Fatalf("GET %s: %v", path, err)
 	}
@@ -195,12 +205,9 @@ func TestStoppingServesRequestsInProgressBeforeClosingTheStore(t *testing.T) {
 	}
 	answered := make(chan answer, 1)
 	go func() {
-		client := &http.Client{Transport: &http.Transport{DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
-			return (&net.Dialer{}).DialContext(ctx, "unix", r.socket)
-		}}}
 		request, _ := http.NewRequest(http.MethodGet, "http://photos/api/v1/photos/libraries", nil)
 		request.Header.Set(serviceproxy.SessionHeader, "slow")
-		response, err := client.Do(request)
+		response, err := unixClient(r.socket).Do(request)
 		if err != nil {
 			answered <- answer{err: err}
 			return

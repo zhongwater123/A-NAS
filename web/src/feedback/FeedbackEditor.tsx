@@ -14,31 +14,13 @@ import {
 
 import { IMAGE_TYPES, MAX_IMAGE_BYTES, MAX_IMAGES, MAX_TEXT } from "./api";
 import { captureDesktop } from "./capture";
+import type { AddedImage, Draft } from "./draft";
 import styles from "./feedback.module.css";
-
-// An image picked, pasted, dropped or captured but not yet sent; url is an
-// object URL for its preview.
-export interface AddedImage {
-  key: string;
-  blob: Blob;
-  url: string;
-  label: string;
-}
-export interface Draft {
-  text: string;
-  added: AddedImage[];
-}
-export const emptyDraft: Draft = { text: "", added: [] };
 
 let sequence = 0;
 function addedImage(blob: Blob, label: string): AddedImage {
   sequence += 1;
   return { key: `added-${sequence}`, blob, url: URL.createObjectURL(blob), label };
-}
-
-// releaseDraft frees the previews of a draft that is sent or thrown away.
-export function releaseDraft(draft: Draft) {
-  for (const image of draft.added) URL.revokeObjectURL(image.url);
 }
 
 export interface AttachedImage {
@@ -56,6 +38,7 @@ interface FeedbackEditorProps {
   placeholder: string;
   submitLabel: string;
   busy: boolean;
+  submitDisabled?: boolean;
   error?: string;
   notice?: ReactNode;
   autoFocus?: boolean;
@@ -81,6 +64,7 @@ export function FeedbackEditor({
   placeholder,
   submitLabel,
   busy,
+  submitDisabled = false,
   error,
   notice,
   autoFocus,
@@ -122,8 +106,13 @@ export function FeedbackEditor({
   const full = count >= maxImages;
   const empty = !draft.text.trim() && count === 0;
   const tooLong = draft.text.length > maxText;
+  // New posts keep a snapshot of what was sent. A saved edit, on the
+  // other hand, closes its editor, so never accept changes it would lose.
+  const locked = busy && Boolean(onCancel);
+  const cannotSubmit = busy || capturing || submitDisabled || empty || tooLong;
 
   const add = (images: Array<{ blob: Blob; label: string }>) => {
+    if (locked) return;
     const current = latest.current;
     const room = maxImages - attachedCount.current - current.added.length;
     const accepted: AddedImage[] = [];
@@ -157,7 +146,10 @@ export function FeedbackEditor({
     setCapturing(true);
     setProblem("");
     try {
-      add([{ blob: await captureDesktop(), label: "界面截图" }]);
+      const blob = await captureDesktop();
+      // A cancelled edit or a closed panel no longer owns a preview.
+      if (!textArea.current) return;
+      add([{ blob, label: "界面截图" }]);
       onCaptured?.();
     } catch {
       setProblem("截图失败，可以用系统截图后直接粘贴");
@@ -184,7 +176,7 @@ export function FeedbackEditor({
 
   const submit = (event?: FormEvent) => {
     event?.preventDefault();
-    if (busy || empty || tooLong) return;
+    if (cannotSubmit) return;
     onSubmit();
   };
   const keyDown = (event: KeyboardEvent<HTMLTextAreaElement>) => {
@@ -226,6 +218,7 @@ export function FeedbackEditor({
         ref={textArea}
         id={textID}
         className={styles.fbText}
+        readOnly={locked}
         value={draft.text}
         placeholder={placeholder}
         rows={compact ? 2 : 3}
@@ -248,6 +241,7 @@ export function FeedbackEditor({
                 type="button"
                 className={styles.fbTrayRemove}
                 aria-label={`移除附图 ${index + 1}`}
+                disabled={locked}
                 onClick={() => onDetach?.(image.id)}
               >
                 <X />
@@ -268,6 +262,7 @@ export function FeedbackEditor({
                 type="button"
                 className={styles.fbTrayRemove}
                 aria-label={`移除${image.label}`}
+                disabled={locked}
                 onClick={() => remove(image)}
               >
                 <X />
@@ -286,7 +281,7 @@ export function FeedbackEditor({
           <button
             type="button"
             className={styles.fbTool}
-            disabled={capturing || full}
+            disabled={locked || capturing || full}
             onClick={() => void capture()}
             title="截取当前桌面，不含反馈面板"
           >
@@ -296,7 +291,7 @@ export function FeedbackEditor({
           <button
             type="button"
             className={styles.fbTool}
-            disabled={full}
+            disabled={locked || full}
             onClick={() => picker.current?.click()}
             title="也可以直接粘贴或拖入图片"
           >
@@ -327,7 +322,7 @@ export function FeedbackEditor({
               取消
             </button>
           )}
-          <button type="submit" className={styles.fbPrimary} disabled={busy || empty || tooLong} title="Ctrl + Enter">
+          <button type="submit" className={styles.fbPrimary} disabled={cannotSubmit} title="Ctrl + Enter">
             {busy && <LoaderCircle className={styles.fbSpin} />}
             {submitLabel}
           </button>

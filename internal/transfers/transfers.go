@@ -38,6 +38,8 @@ var (
 	ErrCanceled       = errors.New("transfer was canceled")
 	// ErrInterrupted reports a part whose connection dropped; what arrived is kept.
 	ErrInterrupted = errors.New("the connection dropped during the transfer")
+	// ErrUploadReceiptPending reports an upload whose terminal receipt is not yet durable.
+	ErrUploadReceiptPending = errors.New("the upload receipt is not yet available")
 )
 
 type Direction string
@@ -90,6 +92,8 @@ const (
 	maxFinished    = 500
 	maxLiveUploads = 64
 	flushEvery     = 5 * time.Second
+	// cancelTimeout bounds how long canceling a download may take.
+	cancelTimeout = 5 * time.Second
 )
 
 // Location is the folder a transfer reads from or writes to.
@@ -116,7 +120,9 @@ type Transfer struct {
 	TransferredBytes int64     `json:"transferredBytes"`
 	BytesPerSecond   int64     `json:"bytesPerSecond"`
 	State            State     `json:"state"`
-	Error            *Failure  `json:"error,omitempty"`
+	// Error says why the transfer failed, or, while a received upload waits
+	// to be saved, that the volume is why.
+	Error *Failure `json:"error,omitempty"`
 	// Batch groups the uploads one action started; the client chooses it.
 	Batch string `json:"batch,omitempty"`
 	// RelativePath and LastModified describe an upload's file as its browser
@@ -131,7 +137,8 @@ type Transfer struct {
 	SavedName string `json:"savedName,omitempty"`
 	// Replaced is set when an upload sent the file it replaced to the trash.
 	Replaced bool `json:"replaced,omitempty"`
-	// Skipped counts files an archive could not read and left out.
+	// Skipped counts files and folders whose contents an archive could not
+	// read and left out.
 	Skipped    int        `json:"skipped,omitempty"`
 	ContentURL string     `json:"contentUrl,omitempty"`
 	CreatedAt  time.Time  `json:"createdAt"`
@@ -167,8 +174,14 @@ type Service struct {
 	now      func() time.Time
 	logger   *slog.Logger
 
-	mu   sync.Mutex
-	live map[string]*liveTransfer
+	mu            sync.Mutex
+	live          map[string]*liveTransfer
+	receiptCursor string
+	// closed stops new saves; saves counts the ones under way.
+	closed bool
+	saves  sync.WaitGroup
+	// These are shorter in tests.
+	saveAnswerWithin, commitWithin, stalledAfter time.Duration
 }
 
 // liveTransfer is a transfer this process is moving bytes for. Service.mu
@@ -185,8 +198,26 @@ type liveTransfer struct {
 	lastActivity time.Time
 	dirty        bool
 	canceled     bool
-	// cancel stops the request streaming a download.
-	cancel context.CancelFunc
+	// The upload's first terminal claim wins; see upload_terminal.go.
+	uploadEnding uploadEnding
+	uploadResult *uploadReceipt
+	// saving is the attempt to save the upload under way; triedAt and
+	// saveError are when the last one ended and why it failed. unexplained
+	// counts the latest ones that failed for a reason that may not pass.
+	saving      *uploadSave
+	triedAt     time.Time
+	saveError   error
+	unexplained int
+	// mayBeSaved says that the last attempt could not tell whether the file
+	// is in its folder.
+	mayBeSaved bool
+	// cancel cuts the request streaming a download, and done is closed once
+	// that request has recorded how it ended. moved says that it has sent
+	// something, and superseded that another request for the same download
+	// takes its place.
+	cancel            context.CancelFunc
+	done              chan struct{}
+	moved, superseded bool
 }
 
 // Open opens transfers.db and settles transfers a restart interrupted.
@@ -201,6 +232,7 @@ func Open(path string, fileService *files.Service, spaces Spaces, options Option
 	service := &Service{
 		store: db, files: fileService, spaces: spaces, sessions: options.Sessions, changed: options.FilesChanged,
 		now: options.Now, logger: options.Logger, live: make(map[string]*liveTransfer),
+		saveAnswerWithin: saveAnswerWithin, commitWithin: commitWithin, stalledAfter: stalledAfter,
 	}
 	if service.now == nil {
 		service.now = time.Now
@@ -223,23 +255,28 @@ func Open(path string, fileService *files.Service, spaces Spaces, options Option
 	return service, nil
 }
 
-// Close stops every transfer still moving bytes and closes the database.
-// Upload temporaries stay; reconciliation removes them once nothing holds
-// them.
+// Close stops every transfer still moving bytes, gives uploads being saved
+// a moment to finish and closes the database. Upload temporaries stay;
+// reconciliation removes them once nothing holds them.
 func (s *Service) Close() error {
 	s.mu.Lock()
-	for id, live := range s.live {
+	s.closed = true
+	for _, live := range s.live {
 		if live.cancel != nil {
 			live.cancel()
 		}
-		delete(s.live, id)
 	}
+	s.mu.Unlock()
+	s.finishSaves()
+	s.mu.Lock()
+	clear(s.live)
 	s.mu.Unlock()
 	return s.store.close()
 }
 
-// Run saves progress, ends abandoned uploads and unstarted downloads, and
-// prunes history until ctx ends.
+// Run saves progress and received uploads that wait to be saved, ends
+// abandoned uploads and unstarted downloads, and prunes history until ctx
+// ends.
 func (s *Service) Run(ctx context.Context) {
 	ticker := time.NewTicker(flushEvery)
 	defer ticker.Stop()
@@ -248,10 +285,12 @@ func (s *Service) Run(ctx context.Context) {
 		select {
 		case <-ctx.Done():
 			s.flush(context.WithoutCancel(ctx))
+			s.flushUploadReceipts(context.WithoutCancel(ctx), shutdownReceiptTimeout)
 			return
 		case <-ticker.C:
 		}
 		s.flush(ctx)
+		s.saveReceived(ctx)
 		s.endAbandoned(ctx)
 		now := s.now()
 		if err := s.store.failStaleDownloads(ctx, now.Add(-unstartedAfter), now.Add(-partialAfter), now); err != nil {
@@ -263,6 +302,7 @@ func (s *Service) Run(ctx context.Context) {
 				s.logger.ErrorContext(ctx, "prune transfers", "error", err)
 			}
 		}
+		s.flushUploadReceipts(ctx, uploadReceiptTimeout)
 	}
 }
 
@@ -292,6 +332,10 @@ func (s *Service) List(ctx context.Context, owner accounts.User) ([]Transfer, er
 func (s *Service) Get(ctx context.Context, owner accounts.User, id string) (Transfer, error) {
 	s.mu.Lock()
 	if live, ok := s.live[id]; ok && live.owner.ID == owner.ID {
+		if live.uploadEnding != uploadNotEnding {
+			s.mu.Unlock()
+			return Transfer{}, ErrUploadReceiptPending
+		}
 		t := live.snapshot(s.now())
 		s.mu.Unlock()
 		t.decorate()
@@ -346,40 +390,48 @@ func (s *Service) pause(ctx context.Context, live *liveTransfer) (Transfer, erro
 // canceled download's connection is cut, so the browser reports it failed.
 func (s *Service) Cancel(ctx context.Context, owner accounts.User, id string) (Transfer, error) {
 	s.mu.Lock()
-	live, ok := s.live[id]
-	if ok && live.owner.ID == owner.ID {
-		live.canceled = true
-		delete(s.live, id)
-		if live.cancel != nil {
-			live.cancel()
-		}
-		t := live.snapshot(s.now())
-		s.mu.Unlock()
-		t = s.finish(t, StateCanceled, nil)
-		if err := s.store.save(ctx, owner.ID, t); err != nil {
-			return Transfer{}, err
-		}
-		// A write in progress discards the upload when it returns.
-		if live.op.TryLock() {
-			s.abort(ctx, live)
-			live.op.Unlock()
-		}
-		t.decorate()
-		return t, nil
+	if live, ok := s.live[id]; ok && live.owner.ID == owner.ID && live.transfer.Direction == Upload {
+		return s.cancelUploadLocked(ctx, live)
 	}
 	s.mu.Unlock()
-	t, err := s.store.get(ctx, owner.ID, id)
+
+	// A download, or an upload whose process restarted. The store's single
+	// connection is held until the download is saved as canceled and no longer
+	// live, so no request starts sending it in between (claimDownload).
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), cancelTimeout)
+	defer cancel()
+	conn, err := s.store.db.Conn(ctx)
 	if err != nil {
 		return Transfer{}, err
 	}
+	defer func() { _ = conn.Close() }()
+	t, err := getTransfer(ctx, conn, owner.ID, id)
+	if err != nil {
+		return Transfer{}, err
+	}
+	s.mu.Lock()
+	live := s.live[id]
+	sending := live != nil && live.transfer.Direction == Download
+	if sending {
+		t = live.snapshot(s.now())
+	}
+	s.mu.Unlock()
 	if t.State.finished() {
 		t.decorate()
 		return t, nil
 	}
-	// A download not being sent, or an upload whose process restarted.
 	t = s.finish(t, StateCanceled, nil)
-	if err := s.store.save(ctx, owner.ID, t); err != nil {
+	if err := saveTransfer(ctx, conn, owner.ID, t); err != nil {
 		return Transfer{}, err
+	}
+	if sending {
+		s.mu.Lock()
+		live.canceled = true
+		if s.live[id] == live {
+			delete(s.live, id)
+		}
+		live.cancel()
+		s.mu.Unlock()
 	}
 	t.decorate()
 	return t, nil
@@ -412,20 +464,6 @@ func (s *Service) track(owner accounts.User, t Transfer, upload *files.PendingUp
 	return live
 }
 
-// trackIdle follows a download unless another request already sends it; one
-// download goes over one connection at a time.
-func (s *Service) trackIdle(owner accounts.User, t Transfer, cancel context.CancelFunc) (*liveTransfer, bool) {
-	live := &liveTransfer{owner: owner, transfer: t, lastActivity: s.now(), cancel: cancel}
-	live.meter.reset(s.now(), t.TransferredBytes)
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if _, busy := s.live[t.ID]; busy {
-		return nil, false
-	}
-	s.live[t.ID] = live
-	return live, true
-}
-
 // progress records bytes moved by a live transfer.
 func (s *Service) progress(live *liveTransfer, transferred int64) {
 	s.mu.Lock()
@@ -433,6 +471,7 @@ func (s *Service) progress(live *liveTransfer, transferred int64) {
 	now := s.now()
 	live.transfer.TransferredBytes = transferred
 	live.lastActivity = now
+	live.moved = true
 	live.dirty = true
 	live.meter.observe(now, transferred)
 }
@@ -461,19 +500,32 @@ func (s *Service) end(live *liveTransfer) (canceled bool) {
 	return live.canceled
 }
 
-// settle stops following a live transfer and saves its final state.
-func (s *Service) settle(ctx context.Context, live *liveTransfer, state State, failure *Failure) Transfer {
+// settle stops following a live download and saves how it ended, unless it
+// was canceled or its account removed meanwhile. Like Cancel it holds the
+// store's single connection throughout.
+func (s *Service) settle(ctx context.Context, live *liveTransfer, state State, failure *Failure) {
+	ctx = context.WithoutCancel(ctx)
+	id := live.transfer.ID
+	conn, err := s.store.db.Conn(ctx)
+	if err == nil {
+		defer func() { _ = conn.Close() }()
+	}
 	s.mu.Lock()
-	if current, ok := s.live[live.transfer.ID]; ok && current == live {
-		delete(s.live, live.transfer.ID)
+	followed := s.live[id] == live
+	if followed {
+		delete(s.live, id)
 	}
 	t := live.snapshot(s.now())
 	s.mu.Unlock()
-	t = s.finish(t, state, failure)
-	if err := s.store.save(context.WithoutCancel(ctx), live.owner.ID, t); err != nil {
-		s.logger.ErrorContext(ctx, "save transfer", "transfer_id", t.ID, "error", err)
+	if !followed {
+		return
 	}
-	return t
+	if err == nil {
+		err = saveTransfer(ctx, conn, live.owner.ID, s.finish(t, state, failure))
+	}
+	if err != nil {
+		s.logger.ErrorContext(ctx, "save transfer", "transfer_id", id, "error", err)
+	}
 }
 
 func (s *Service) finish(t Transfer, state State, failure *Failure) Transfer {
@@ -490,7 +542,7 @@ func (s *Service) flush(ctx context.Context) {
 	s.mu.Lock()
 	var dirty []*liveTransfer
 	for _, live := range s.live {
-		if live.dirty {
+		if live.dirty && live.uploadEnding == uploadNotEnding {
 			dirty = append(dirty, live)
 		}
 	}
@@ -518,7 +570,7 @@ func (s *Service) saveLive(ctx context.Context, live *liveTransfer, change func(
 	}
 	defer func() { _ = conn.Close() }()
 	s.mu.Lock()
-	if s.live[live.transfer.ID] != live || !change() {
+	if s.live[live.transfer.ID] != live || live.uploadEnding != uploadNotEnding || !change() {
 		s.mu.Unlock()
 		return Transfer{}, false, nil
 	}
@@ -526,8 +578,14 @@ func (s *Service) saveLive(ctx context.Context, live *liveTransfer, change func(
 	live.transfer.UpdatedAt = now
 	t := live.snapshot(now)
 	live.dirty = false
+	saved := t
+	if live.mayBeSaved {
+		// The mark of a save under way stays (store.markFinalizing): after a
+		// restart the browser must not send the file again on its own.
+		saved.Error = FailureOf(ErrUploadReceiptPending)
+	}
 	s.mu.Unlock()
-	if err := saveTransfer(ctx, conn, live.owner.ID, t); err != nil {
+	if err := saveTransfer(ctx, conn, live.owner.ID, saved); err != nil {
 		s.mu.Lock()
 		live.dirty = true
 		s.mu.Unlock()
@@ -536,13 +594,14 @@ func (s *Service) saveLive(ctx context.Context, live *liveTransfer, change func(
 	return t, true, nil
 }
 
-// endAbandoned ends uploads nothing was written to for abandonedAfter.
+// endAbandoned ends uploads nothing was written to for abandonedAfter,
+// among them received ones that could not be saved in that time.
 func (s *Service) endAbandoned(ctx context.Context) {
 	s.mu.Lock()
 	cutoff := s.now().Add(-abandonedAfter)
 	var abandoned []*liveTransfer
 	for _, live := range s.live {
-		if live.upload != nil && live.active == 0 && live.lastActivity.Before(cutoff) {
+		if live.upload != nil && live.uploadEnding == uploadNotEnding && live.saving == nil && live.active == 0 && live.lastActivity.Before(cutoff) {
 			abandoned = append(abandoned, live)
 		}
 	}
@@ -552,22 +611,33 @@ func (s *Service) endAbandoned(ctx context.Context) {
 			continue
 		}
 		s.mu.Lock()
-		live.canceled = true
-		s.mu.Unlock()
-		userCtx := ctx
-		for _, session := range s.sessions(ctx) {
-			if session.User.ID == live.owner.ID {
-				userCtx = accounts.WithSessionToken(ctx, session.Token)
-				break
-			}
+		if s.live[live.transfer.ID] != live || live.upload == nil || live.uploadEnding != uploadNotEnding ||
+			live.active != 0 || !live.lastActivity.Before(cutoff) {
+			s.mu.Unlock()
+			s.unlockUpload(ctx, live)
+			continue
 		}
+		live.uploadEnding = uploadExpiring
+		live.canceled = true
+		failure := volumeFailure(live.saveError)
+		if live.mayBeSaved {
+			failure = FailureOf(files.ErrUploadUnsettled)
+		}
+		s.mu.Unlock()
+		if failure == nil {
+			failure = &Failure{Code: "expired", Message: "the upload received nothing for a day"}
+		}
+		userCtx, _ := asOwner(ctx, s.sessions(ctx), live.owner.ID)
 		s.abort(userCtx, live)
+		s.mu.Lock()
+		s.captureUploadReceipt(live, live.snapshot(s.now()), StateFailed, failure)
+		s.mu.Unlock()
 		live.op.Unlock()
-		s.settle(ctx, live, StateFailed, &Failure{Code: "expired", Message: "the upload received nothing for a day"})
 	}
 }
 
-// abort discards a live upload's bytes; the caller holds live.op.
+// abort discards a live upload's bytes; the caller holds live.op. The file
+// it replaced stays in the recycle bin, and the transfer says so.
 func (s *Service) abort(ctx context.Context, live *liveTransfer) {
 	s.mu.Lock()
 	upload := live.upload
@@ -576,9 +646,14 @@ func (s *Service) abort(ctx context.Context, live *liveTransfer) {
 	if upload == nil {
 		return
 	}
+	ctx, cancel := context.WithTimeout(ctx, abortWithin)
+	defer cancel()
 	if err := s.files.AbortUpload(ctx, live.owner, upload); err != nil {
 		s.logger.WarnContext(ctx, "upload temporary left for reconciliation", "transfer_id", live.transfer.ID, "error", err)
 	}
+	s.mu.Lock()
+	live.transfer.Replaced = upload.Replaced()
+	s.mu.Unlock()
 }
 
 // location describes a folder of a space for the owner.
@@ -612,9 +687,14 @@ func (s *Service) newID(direction Direction) string { return string(direction) +
 func (l *liveTransfer) snapshot(now time.Time) Transfer {
 	t := l.transfer
 	t.BytesPerSecond = l.meter.rate(now)
-	if t.Direction == Upload && t.State == StateRunning && l.active == 0 && now.Sub(l.lastActivity) > interruptedAfter {
+	// A received upload waits for the service, not for its browser.
+	waits := l.uploadEnding == uploadNotEnding && !l.received()
+	if t.Direction == Upload && t.State == StateRunning && waits && l.active == 0 && now.Sub(l.lastActivity) > interruptedAfter {
 		t.State = StateInterrupted
 		t.BytesPerSecond = 0
+	}
+	if l.received() {
+		t.Error = volumeFailure(l.saveError)
 	}
 	return t
 }
@@ -646,6 +726,8 @@ var failures = []struct {
 	code, message string
 	errors        []error
 }{
+	// First: it wraps the error that left the upload unsettled.
+	{"upload_result_unknown", "check the destination", []error{files.ErrUploadUnsettled}},
 	{"forbidden", "file space access is forbidden", []error{files.ErrForbidden}},
 	{"not_found", "the file or folder was not found", []error{files.ErrNotFound, ErrNotFound}},
 	{"name_conflict", "a file with this name already exists", []error{files.ErrConflict}},
@@ -658,6 +740,8 @@ var failures = []struct {
 	{"too_many_uploads", "too many unfinished uploads", []error{ErrTooManyUploads}},
 	{"transfer_state", "the transfer state does not allow this", []error{ErrState, files.ErrUploadOffset, files.ErrUploadIncomplete}},
 	{"canceled", "the transfer was canceled", []error{ErrCanceled}},
+	{"upload_receipt_pending", "the upload receipt is not yet available", []error{ErrUploadReceiptPending}},
+	{"archive_changed", errArchiveChanged.Error(), []error{errArchiveChanged}},
 	{"interrupted", "the connection dropped during the transfer", []error{ErrInterrupted}},
 }
 

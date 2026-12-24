@@ -5,6 +5,7 @@ import (
 	"net/url"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/zhongwater123/A-NAS/internal/eink"
 )
@@ -46,17 +47,24 @@ func TestDeviceAskKeepsOnlyKeys(t *testing.T) {
 func TestFontsAreReadAgainAfterAFailure(t *testing.T) {
 	loads := 0
 	missing := true
+	now := time.Date(2026, 12, 4, 10, 0, 0, 0, time.UTC)
 	cache := &fontCache{load: func() (*eink.Fonts, error) {
 		loads++
 		if missing {
 			return nil, errors.New("e-ink font: missing")
 		}
 		return &eink.Fonts{}, nil
-	}}
+	}, now: func() time.Time { return now }}
 	if _, err := cache.get(); err == nil {
 		t.Fatal("missing fonts were found")
 	}
 	missing = false
+	// Within the minute the failure answers: the screens asking meanwhile do
+	// not read the fonts again.
+	if _, err := cache.get(); err == nil || loads != 1 {
+		t.Fatalf("within the minute: %v after %d loads", err, loads)
+	}
+	now = now.Add(fontRetry)
 	for range 2 {
 		if f, err := cache.get(); f == nil || err != nil {
 			t.Fatalf("fonts back in place: %v, %v", f, err)

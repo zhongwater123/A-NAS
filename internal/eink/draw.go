@@ -11,6 +11,7 @@ import (
 	"image/png"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -193,11 +194,11 @@ func (f *Fonts) drawPet(picture *image.Gray, pose string) {
 	}
 }
 
-// Board draws the to-do board: up to three rows, the most pressing first,
+// Board draws a board of to-dos: up to three rows, the most pressing first,
 // urgent ones white on black; the rest counted at the bottom with the time
-// of the update; 都处理完了 when nothing is listed; the companion in its pose
-// in the right column.
-func (f *Fonts) Board(rows []Row, more int, empty, pose string, now time.Time) *image.Gray {
+// of the update; empty when nothing is listed; the companion in its pose
+// in the right column. A notice takes the place of the count.
+func (f *Fonts) Board(rows []Row, more int, empty, pose, notice string, now time.Time) *image.Gray {
 	picture := image.NewGray(image.Rect(0, 0, Width, Height))
 	draw.Draw(picture, picture.Bounds(), image.NewUniform(white), image.Point{}, draw.Src)
 	if len(rows) == 0 {
@@ -213,7 +214,7 @@ func (f *Fonts) Board(rows []Row, more int, empty, pose string, now time.Time) *
 		}
 		when := f.face(true, 40)
 		whenWidth := width(when, row.When)
-		title, words := f.fitLine(true, 56, 32, row.Text, leftWidth-margin*2-whenWidth-24)
+		title, words := f.rowTitle(row)
 		baseline := top + rowHeight/2 + 12
 		text(picture, title, ink, margin, baseline, words)
 		text(picture, when, ink, leftWidth-margin-whenWidth, baseline, row.When)
@@ -224,13 +225,31 @@ func (f *Fonts) Board(rows []Row, more int, empty, pose string, now time.Time) *
 		}
 	}
 	small := f.face(false, 28)
-	if more > 0 {
+	switch {
+	case notice != "":
+		f.drawNotice(picture, notice)
+	case more > 0:
 		text(picture, small, black, margin, footerY, "另有 "+strconv.Itoa(more)+" 件")
 	}
 	updated := "更新 " + now.Format("15:04")
 	text(picture, small, black, leftWidth-margin-width(small, updated), footerY, updated)
 	f.drawPet(picture, pose)
 	return picture
+}
+
+// rowTitle is a row's title as Board draws it, beside how long is left.
+func (f *Fonts) rowTitle(row Row) (font.Face, string) {
+	return f.fitLine(true, 56, 32, row.Text, leftWidth-margin*2-width(f.face(true, 40), row.When)-24)
+}
+
+// ShownRows are rows as Board draws them: each title cut short where the
+// picture cuts it, so that words past the “…” are not what a screen shows.
+func (f *Fonts) ShownRows(rows []Row) []Row {
+	shown := slices.Clone(rows)
+	for i := range shown {
+		_, shown[i].Text = f.rowTitle(shown[i])
+	}
+	return shown
 }
 
 // MorningPage is what the morning page says (family.MorningPage).
@@ -253,8 +272,9 @@ const (
 // Morning draws the morning page: the date and weekday, the solar term in a
 // black tag; what is on today, the first line white on black when urgent;
 // what happened yesterday; when the board comes back and the time of the
-// update at the bottom; the companion in its pose.
-func (f *Fonts) Morning(page MorningPage, until, pose string, now time.Time) *image.Gray {
+// update at the bottom; the companion in its pose. A notice takes the place
+// of when the board comes back.
+func (f *Fonts) Morning(page MorningPage, until, pose, notice string, now time.Time) *image.Gray {
 	picture := image.NewGray(image.Rect(0, 0, Width, Height))
 	draw.Draw(picture, picture.Bounds(), image.NewUniform(white), image.Point{}, draw.Src)
 	right := leftWidth - margin
@@ -275,23 +295,144 @@ func (f *Fonts) Morning(page MorningPage, until, pose string, now time.Time) *im
 			draw.Draw(picture, image.Rect(margin-12, top, right+20, top+morningLinePitch-8), image.NewUniform(black), image.Point{}, draw.Src)
 			ink = white
 		}
-		face, words := f.fitLine(true, 40, 28, line, right-margin)
+		face, words := f.morningLine(line)
 		text(picture, face, ink, margin, top+44, words)
 	}
 	for x := margin; x < right; x += 8 {
 		draw.Draw(picture, image.Rect(x, morningYesterday-48, x+3, morningYesterday-46), image.NewUniform(black), image.Point{}, draw.Src)
 	}
 	label := f.face(true, 30)
-	text(picture, label, black, margin, morningYesterday, "昨天")
-	start := margin + width(label, "昨天") + 14
-	yesterday, words := f.fitLine(false, 30, 22, page.Yesterday, right-start)
-	text(picture, yesterday, black, start, morningYesterday, words)
+	text(picture, label, black, margin, morningYesterday, morningYesterdayLabel)
+	yesterday, words := f.morningYesterdayLine(page.Yesterday)
+	text(picture, yesterday, black, morningYesterdayStart(label), morningYesterday, words)
 	small := f.face(false, 24)
-	text(picture, small, black, margin, footerY, until)
+	if notice != "" {
+		f.drawNotice(picture, notice)
+	} else {
+		text(picture, small, black, margin, footerY, until)
+	}
 	updated := "更新 " + now.Format("15:04")
 	text(picture, small, black, right-width(small, updated), footerY, updated)
 	f.drawPet(picture, pose)
 	return picture
+}
+
+// morningYesterdayLabel heads the yesterday line, which starts after it.
+const morningYesterdayLabel = "昨天"
+
+func morningYesterdayStart(label font.Face) int {
+	return margin + width(label, morningYesterdayLabel) + 14
+}
+
+// morningLine is a line of today as Morning draws it.
+func (f *Fonts) morningLine(line string) (font.Face, string) {
+	return f.fitLine(true, 40, 28, line, leftWidth-margin*2)
+}
+
+// morningYesterdayLine is the yesterday line as Morning draws it.
+func (f *Fonts) morningYesterdayLine(s string) (font.Face, string) {
+	return f.fitLine(false, 30, 22, s, leftWidth-margin-morningYesterdayStart(f.face(true, 30)))
+}
+
+// ShownMorning is page as Morning draws it, its lines cut short where the
+// picture cuts them.
+func (f *Fonts) ShownMorning(page MorningPage) MorningPage {
+	page.Lines = slices.Clone(page.Lines)
+	for i, line := range page.Lines {
+		_, page.Lines[i] = f.morningLine(line)
+	}
+	_, page.Yesterday = f.morningYesterdayLine(page.Yesterday)
+	return page
+}
+
+// drawNotice puts something someone should look at, such as 需要管理员看一下,
+// in a black tag at the bottom left, where the offline bar would go.
+func (f *Fonts) drawNotice(picture *image.Gray, notice string) {
+	face, words := f.fitLine(true, 28, 20, notice, leftWidth-margin*2-160)
+	x1 := margin + width(face, words) + 24
+	draw.Draw(picture, image.Rect(margin-12, footerY-34, x1, footerY+12), image.NewUniform(black), image.Point{}, draw.Src)
+	text(picture, face, white, margin, footerY, words)
+}
+
+// BabyPage is what a baby screen says (family.BabyPage).
+type BabyPage struct {
+	Name, Age, Next, Moment string
+	Today                   bool
+}
+
+// Baby page layout: the name over a rule, the age, the next milestone and
+// a moment, across the whole width: the baby page has no companion.
+const (
+	babyRule   = 124
+	babyAge    = 214
+	babyNext   = 252
+	babyMoment = 392
+)
+
+// Baby draws a baby's page: the name, a rule, the age large, the next
+// milestone (white on black when it is today), a moment from this day in
+// the past, and the time of the update at the bottom right. A notice goes
+// at the bottom left.
+func (f *Fonts) Baby(page BabyPage, notice string, now time.Time) *image.Gray {
+	picture := image.NewGray(image.Rect(0, 0, Width, Height))
+	draw.Draw(picture, picture.Bounds(), image.NewUniform(white), image.Point{}, draw.Src)
+	right := Width - margin
+	line := func(style lineStyle, s string, ink color.Gray, y int) {
+		face, words := f.babyLine(style, s)
+		text(picture, face, ink, margin, y, words)
+	}
+	if page.Name != "" {
+		line(babyNameStyle, page.Name, black, 96)
+		draw.Draw(picture, image.Rect(margin, babyRule, right, babyRule+3), image.NewUniform(black), image.Point{}, draw.Src)
+	}
+	line(babyAgeStyle, page.Age, black, babyAge)
+	if page.Next != "" {
+		ink := black
+		if page.Today {
+			draw.Draw(picture, image.Rect(margin-12, babyNext, right+12, babyNext+76), image.NewUniform(black), image.Point{}, draw.Src)
+			ink = white
+		}
+		line(babyNextStyle, page.Next, ink, babyNext+54)
+	}
+	if page.Moment != "" {
+		line(babyMomentStyle, page.Moment, black, babyMoment)
+	}
+	if notice != "" {
+		f.drawNotice(picture, notice)
+	}
+	small := f.face(false, 24)
+	updated := "更新 " + now.Format("15:04")
+	text(picture, small, black, right-width(small, updated), footerY, updated)
+	return picture
+}
+
+// lineStyle is how a line across the page is set: bold or not, the size it
+// starts at and the smallest it shrinks to before its words are cut short.
+type lineStyle struct {
+	bold       bool
+	start, low float64
+}
+
+var (
+	babyNameStyle   = lineStyle{bold: true, start: 64, low: 40}
+	babyAgeStyle    = lineStyle{bold: true, start: 56, low: 32}
+	babyNextStyle   = lineStyle{bold: true, start: 44, low: 28}
+	babyMomentStyle = lineStyle{bold: false, start: 34, low: 22}
+)
+
+// babyLine is a line of the baby page as Baby draws it, across the width.
+func (f *Fonts) babyLine(style lineStyle, s string) (font.Face, string) {
+	return f.fitLine(style.bold, style.start, style.low, s, Width-margin*2)
+}
+
+// ShownBaby is page as Baby draws it, its lines cut short where the picture
+// cuts them.
+func (f *Fonts) ShownBaby(page BabyPage) BabyPage {
+	_, page.Name = f.babyLine(babyNameStyle, page.Name)
+	_, page.Age = f.babyLine(babyAgeStyle, page.Age)
+	_, page.Next = f.babyLine(babyNextStyle, page.Next)
+	_, page.Moment = f.babyLine(babyMomentStyle, page.Moment)
+	return page
 }
 
 // Bar draws the offline bar: white on black, 停止更新 · 画面停在 M月D日 HH:MM,

@@ -1,4 +1,4 @@
-import { APIError } from "../api/client";
+import { APIError, watchSession } from "../api/client";
 import { errorText } from "../api/errorMessages";
 import { calendarLabel, formatDate } from "../lib/time";
 import type { PhotoAlbum, PhotoAsset, PhotoLabelCount, PhotoLibrary, PhotoPerson, PhotoTagCount } from "./api";
@@ -169,6 +169,8 @@ export function daysLeft(until: string, now = Date.now()) {
 export const liveVideoHint =
   "在 Mac 的“照片”App 中选中这张照片，用“文件 → 导出 → 导出未修改的原件”得到同名 MOV，上传后就会补上动态效果。";
 
+export const locationRemovedHint = "这份文件没有可用的拍摄坐标。如需保留位置，可将带有位置的手机原件复制到电脑后上传。";
+
 export function messageOf(error: unknown): string {
   return errorText(error, "photos");
 }
@@ -183,11 +185,12 @@ export async function runEach<T, R>(
   onProgress?: (done: number) => void,
   concurrency = 3,
 ) {
+  const stillSignedIn = watchSession();
   const results: Array<{ item: T; value?: R; error?: unknown }> = [];
   let next = 0;
   let done = 0;
   const worker = async () => {
-    while (next < items.length) {
+    while (next < items.length && stillSignedIn()) {
       const item = items[next++];
       try {
         results.push({ item, value: await action(item) });

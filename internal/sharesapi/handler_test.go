@@ -3,10 +3,13 @@ package sharesapi
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"io"
+	"math"
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -56,6 +59,13 @@ func published(t *testing.T, s *shares.Store) shares.Share {
 	if err != nil {
 		t.Fatal(err)
 	}
+	return awaitPublished(t, s, v)
+}
+
+// awaitPublished waits until the share Alice created is published.
+func awaitPublished(t *testing.T, s *shares.Store, v shares.Share) shares.Share {
+	t.Helper()
+	var err error
 	for range 500 {
 		v, err = s.Get(context.Background(), shares.User{ID: "a"}, v.ID, false)
 		if err != nil {
@@ -82,6 +92,96 @@ func TestAuthenticationAndMemberDirectory(t *testing.T) {
 		t.Fatalf("forged actor accepted %d", w.Code)
 	}
 }
+
+// The unread counts cover every share, not the first page of the list the
+// share window reads.
+func TestUnreadCountsPastTheFirstPage(t *testing.T) {
+	s, h, _ := fixture(t)
+	for i := range shares.MaxPage + 1 {
+		v, err := s.Create(context.Background(), shares.User{ID: "a", Username: "Alice"}, shares.CreateRequest{RequestID: fmt.Sprintf("create-%d", i), SourceIDs: []string{"src"}, RecipientIDs: []string{"b"}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		awaitPublished(t, s, v)
+	}
+	w := request(h, "b", "GET", PathPrefix+"?direction=received", "")
+	var page struct {
+		Items      []shares.Share `json:"items"`
+		NextOffset *int           `json:"nextOffset"`
+	}
+	if err := json.Unmarshal(w.Body.Bytes(), &page); err != nil || len(page.Items) != shares.MaxPage || page.NextOffset == nil {
+		t.Fatalf("first page %d %s", w.Code, w.Body.String())
+	}
+	for user, want := range map[string]string{"b": `{"received":101,"sent":0}`, "a": `{"received":0,"sent":0}`} {
+		if w = request(h, user, "GET", PathPrefix+"/unread", ""); w.Code != 200 || strings.TrimSpace(w.Body.String()) != want {
+			t.Fatalf("%s unread %d %s, want %s", user, w.Code, w.Body.String(), want)
+		}
+	}
+	if w = request(h, "", "GET", PathPrefix+"/unread", ""); w.Code != 401 {
+		t.Fatalf("unauthenticated unread %d", w.Code)
+	}
+}
+func TestShareListPagesKeepOrderAndRecipientViews(t *testing.T) {
+	s, h, clock := fixture(t)
+	var ids []string
+	for i := range 5 {
+		if i == 4 {
+			clock.Add(1)
+		}
+		share, err := s.Create(t.Context(), shares.User{ID: "a", Username: "Alice"}, shares.CreateRequest{
+			RequestID: fmt.Sprintf("page-%d", i), SourceIDs: []string{"src"}, RecipientIDs: []string{"b", "c"},
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		awaitPublished(t, s, share)
+		ids = append(ids, share.ID)
+	}
+	slices.Sort(ids[:4])
+	want := append([]string{ids[4]}, ids[:4]...)
+
+	check := func(user, direction string, recipients []string) {
+		t.Helper()
+		for _, tc := range []struct {
+			offset   int64
+			from, to int
+			next     string
+		}{
+			{0, 0, 2, "2"},
+			{2, 2, 4, "4"},
+			{4, 4, 5, ""},
+			{5, 5, 5, ""},
+			{math.MaxInt64, 5, 5, ""},
+		} {
+			w := request(h, user, "GET", fmt.Sprintf("%s?direction=%s&offset=%d&limit=2", PathPrefix, direction, tc.offset), "")
+			var page struct {
+				Items []shares.Share  `json:"items"`
+				Next  json.RawMessage `json:"nextOffset"`
+			}
+			if err := json.Unmarshal(w.Body.Bytes(), &page); w.Code != 200 || err != nil {
+				t.Fatalf("%s offset %d: response %d %s (%v)", direction, tc.offset, w.Code, w.Body.String(), err)
+			}
+			if page.Items == nil || len(page.Items) != tc.to-tc.from || string(page.Next) != tc.next {
+				t.Fatalf("%s offset %d: bad page %s", direction, tc.offset, w.Body.String())
+			}
+			for i, item := range page.Items {
+				if item.ID != want[tc.from+i] || len(item.Entries) != 1 {
+					t.Fatalf("%s offset %d row %d = %s (%d entries), want %s (1 entry)", direction, tc.offset, i, item.ID, len(item.Entries), want[tc.from+i])
+				}
+				var got []string
+				for _, person := range item.Recipients {
+					got = append(got, person.UserID)
+				}
+				if !slices.Equal(got, recipients) {
+					t.Fatalf("%s offset %d recipients = %v, want %v", direction, tc.offset, got, recipients)
+				}
+			}
+		}
+	}
+	check("b", "received", []string{"b"})
+	check("a", "sent", []string{"b", "c"})
+}
+
 func TestSaveJobListIsScopedAndHidesTargets(t *testing.T) {
 	s, h, _ := fixture(t)
 	v := published(t, s)

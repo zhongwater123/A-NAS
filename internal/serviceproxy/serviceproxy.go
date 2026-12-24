@@ -8,6 +8,7 @@ package serviceproxy
 
 import (
 	"context"
+	"io"
 	"log/slog"
 	"net"
 	"net/http"
@@ -40,6 +41,13 @@ const (
 //nolint:gosec // G101: the header's name, not a credential.
 const DeviceTokenHeader = "X-A-NAS-Device-Token"
 
+// HostAttentionHeader tells the family service, on an e-ink screen's
+// question, that the NAS needs an administrator to look at it
+// (docs/specs/eink-screens-second-batch.md, “NAS 健康一行”). The Product
+// Service sets it to 1 or leaves it out; a browser's X-A-NAS-* headers never
+// reach the service.
+const HostAttentionHeader = "X-A-NAS-Host-Attention"
+
 // ResponseHeaderTimeout is how long a service may take to start answering a
 // request it has received in full, such as importing an uploaded video or
 // encoding an image to search by. A service that hangs then frees the
@@ -71,6 +79,9 @@ func New(socketPath string, unavailable Unavailable, logger *slog.Logger) http.H
 			request.Out.URL.Host = "service"
 			request.Out.Host = "service"
 			onlyTheSession(request.In.Context(), request.Out.Header)
+			if body := request.Out.Body; body != nil && body != http.NoBody {
+				request.Out.Body = &endedBody{ReadCloser: body}
+			}
 		},
 		Transport: transport,
 		ErrorHandler: func(w http.ResponseWriter, r *http.Request, err error) {
@@ -78,6 +89,25 @@ func New(socketPath string, unavailable Unavailable, logger *slog.Logger) http.H
 			httpjson.WriteError(w, http.StatusServiceUnavailable, unavailable.Code, unavailable.Message)
 		},
 	}
+}
+
+// endedBody keeps answering io.EOF once a request's body ended. The transport
+// reads once more after the last byte, to see that nothing follows. By then the
+// service may have begun to answer, and net/http closes the browser's body as
+// the proxy passes that answer on: the read would fail, and the transport would
+// close the connection with the answer still on it.
+type endedBody struct {
+	io.ReadCloser
+	ended bool
+}
+
+func (b *endedBody) Read(p []byte) (int, error) {
+	if b.ended {
+		return 0, io.EOF
+	}
+	n, err := b.ReadCloser.Read(p)
+	b.ended = err == io.EOF
+	return n, err
 }
 
 // Local hands requests to a service's handler in this process, as

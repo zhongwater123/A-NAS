@@ -102,6 +102,7 @@ paths:
   /api/v1/shares: { $ref: "paths/shares.yaml#/~1api~1v1~1shares" }
   /api/v1/shares/members: { $ref: "paths/shares.yaml#/~1api~1v1~1shares~1members" }
   /api/v1/shares/notifications: { $ref: "paths/shares.yaml#/~1api~1v1~1shares~1notifications" }
+  /api/v1/shares/unread: { $ref: "paths/shares.yaml#/~1api~1v1~1shares~1unread" }
   /api/v1/shares/jobs/{jobId}: { $ref: "paths/shares.yaml#/~1api~1v1~1shares~1jobs~1{jobId}" }
   /api/v1/shares/{shareId}: { $ref: "paths/shares.yaml#/~1api~1v1~1shares~1{shareId}" }
   /api/v1/shares/{shareId}/view: { $ref: "paths/shares.yaml#/~1api~1v1~1shares~1{shareId}~1view" }
@@ -152,7 +153,9 @@ paths:
   /api/v1/todos/{todoId}/status: { $ref: "paths/todos.yaml#/~1api~1v1~1todos~1{todoId}~1status" }
   /api/v1/todos/{todoId}/snooze: { $ref: "paths/todos.yaml#/~1api~1v1~1todos~1{todoId}~1snooze" }
   /api/v1/eink/screens: { $ref: "paths/eink.yaml#/~1api~1v1~1eink~1screens" }
+  /api/v1/eink/screens/visitor: { $ref: "paths/eink.yaml#/~1api~1v1~1eink~1screens~1visitor" }
   /api/v1/eink/screens/{screenId}: { $ref: "paths/eink.yaml#/~1api~1v1~1eink~1screens~1{screenId}" }
+  /api/v1/eink/screens/{screenId}/picture: { $ref: "paths/eink.yaml#/~1api~1v1~1eink~1screens~1{screenId}~1picture" }
   /api/v1/eink/next: { $ref: "paths/eink.yaml#/~1api~1v1~1eink~1next" }
   /api/v1/eink/screen.bin: { $ref: "paths/eink.yaml#/~1api~1v1~1eink~1screen.bin" }
   /api/v1/eink/screen-bar.bin: { $ref: "paths/eink.yaml#/~1api~1v1~1eink~1screen-bar.bin" }
@@ -327,6 +330,7 @@ paths:
   /api/v1/terminal: { $ref: "paths/terminal.yaml#/~1api~1v1~1terminal" }
   /api/v1/terminal/session: { $ref: "paths/terminal.yaml#/~1api~1v1~1terminal~1session" }
   /api/v1/feedback: { $ref: "paths/feedback.yaml#/~1api~1v1~1feedback" }
+  /api/v1/feedback/summary: { $ref: "paths/feedback.yaml#/~1api~1v1~1feedback~1summary" }
   /api/v1/feedback/{feedbackId}: { $ref: "paths/feedback.yaml#/~1api~1v1~1feedback~1{feedbackId}" }
   /api/v1/feedback/{feedbackId}/comments: { $ref: "paths/feedback.yaml#/~1api~1v1~1feedback~1{feedbackId}~1comments" }
   /api/v1/feedback/{feedbackId}/comments/{commentId}: { $ref: "paths/feedback.yaml#/~1api~1v1~1feedback~1{feedbackId}~1comments~1{commentId}" }
@@ -478,6 +482,7 @@ components:
     WallpaperStyleChange: { $ref: "components/desktop.yaml#/schemas/WallpaperStyleChange" }
     VolumeLayout: { $ref: "components/storage.yaml#/schemas/VolumeLayout" }
     Volume: { $ref: "components/storage.yaml#/schemas/Volume" }
+    VolumeList: { $ref: "components/storage.yaml#/schemas/VolumeList" }
     VolumeConversion: { $ref: "components/storage.yaml#/schemas/VolumeConversion" }
     VolumeSpread: { $ref: "components/storage.yaml#/schemas/VolumeSpread" }
     StorageAction: { $ref: "components/storage.yaml#/schemas/StorageAction" }
@@ -535,6 +540,7 @@ components:
     MemberShare: { $ref: "components/shares.yaml#/schemas/MemberShare" }
     MemberShareMessage: { $ref: "components/shares.yaml#/schemas/MemberShareMessage" }
     MemberShareJob: { $ref: "components/shares.yaml#/schemas/MemberShareJob" }
+    MemberShareUnread: { $ref: "components/shares.yaml#/schemas/MemberShareUnread" }
     MemberShareNotification: { $ref: "components/shares.yaml#/schemas/MemberShareNotification" }
     CreateMemberShare: { $ref: "components/shares.yaml#/schemas/CreateMemberShare" }
     SaveMemberShare: { $ref: "components/shares.yaml#/schemas/SaveMemberShare" }

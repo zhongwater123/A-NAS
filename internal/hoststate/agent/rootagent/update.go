@@ -68,5 +68,13 @@ func (h *handler) handleSystemUpdate(w http.ResponseWriter, r *http.Request) {
 		httpjson.WriteError(w, http.StatusServiceUnavailable, "operation_unavailable", "system update is unavailable")
 		return
 	}
+	// A mixed-version installation or rollback may briefly have an older
+	// Product Service reading this Host Agent's response, which refuses a
+	// field it does not know. What a package revert saves to resume is the
+	// updater's own, and no Product Service reads it.
+	status.RevertBefore, status.RevertReplan = nil, ""
+	if r.URL.Query().Get(wire.SystemUpdateEstimateQuery) != "1" {
+		status.SpaceEstimateIncomplete = false
+	}
 	httpjson.Write(w, http.StatusOK, status)
 }

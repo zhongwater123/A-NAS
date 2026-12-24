@@ -5,6 +5,8 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
+	"time"
 
 	"github.com/zhongwater123/A-NAS/internal/accounts"
 	"github.com/zhongwater123/A-NAS/internal/files"
@@ -42,6 +44,7 @@ func (s *Service) BeginUpload(ctx context.Context, owner accounts.User, request 
 	if open >= maxLiveUploads {
 		return Transfer{}, ErrTooManyUploads
 	}
+	request.ModTime = modTime(request.LastModified)
 	pending, err := s.files.BeginUpload(ctx, owner, request.UploadRequest)
 	if err != nil {
 		return Transfer{}, err
@@ -66,14 +69,28 @@ func (s *Service) BeginUpload(ctx context.Context, owner accounts.User, request 
 	return t, nil
 }
 
+// modTime is a file's modification time from the milliseconds its browser
+// reports: none for 0, which browsers give for an unknown one, or for a time
+// that Unix nanoseconds cannot hold.
+func modTime(milliseconds int64) time.Time {
+	if milliseconds <= 0 || milliseconds > math.MaxInt64/int64(time.Millisecond) {
+		return time.Time{}
+	}
+	return time.UnixMilli(milliseconds)
+}
+
 // UploadStatus reports an upload for resuming it: how far a live one is,
-// or that a finished one completed, so a browser that missed the final
-// response learns the file was saved instead of sending it again. Any other
-// upload is ErrNotFound and must start over.
+// or its durable outcome. A client that missed the final response must
+// distinguish an unavailable receipt or a known terminal failure from an
+// upload the service no longer knows. An upload whose bytes have all arrived
+// is not complete until it is saved, so it has no receipt yet either.
 func (s *Service) UploadStatus(ctx context.Context, owner accounts.User, id string) (Transfer, error) {
 	if live := s.liveUpload(owner, id); live != nil {
 		s.mu.Lock()
 		defer s.mu.Unlock()
+		if live.uploadEnding != uploadNotEnding || live.received() && live.upload.Size > 0 {
+			return Transfer{}, ErrUploadReceiptPending
+		}
 		if live.upload == nil {
 			return Transfer{}, ErrNotFound
 		}
@@ -82,7 +99,10 @@ func (s *Service) UploadStatus(ctx context.Context, owner accounts.User, id stri
 		return t, nil
 	}
 	t, err := s.store.get(ctx, owner.ID, id)
-	if err != nil || t.Direction != Upload || t.State != StateCompleted {
+	if err != nil {
+		return Transfer{}, err
+	}
+	if t.Direction != Upload || !t.State.finished() {
 		return Transfer{}, ErrNotFound
 	}
 	return t, nil
@@ -97,10 +117,13 @@ func (s *Service) WriteUpload(ctx context.Context, owner accounts.User, id strin
 		return 0, ErrNotFound
 	}
 	live.op.Lock()
-	defer live.op.Unlock()
+	defer s.unlockUpload(ctx, live)
 	s.mu.Lock()
-	upload := live.upload
+	upload, ending := live.upload, live.uploadEnding
 	s.mu.Unlock()
+	if ending != uploadNotEnding {
+		return 0, ErrUploadReceiptPending
+	}
 	if upload == nil || !s.begin(live) {
 		return 0, ErrCanceled
 	}
@@ -117,55 +140,11 @@ func (s *Service) WriteUpload(ctx context.Context, owner accounts.User, id strin
 	return written, err
 }
 
-// FinishUpload saves a complete upload in its folder. When that fails the
-// bytes are discarded and the transfer fails with the reason.
-func (s *Service) FinishUpload(ctx context.Context, owner accounts.User, id string) (Transfer, error) {
-	live := s.liveUpload(owner, id)
-	if live == nil {
-		t, err := s.store.get(ctx, owner.ID, id)
-		if err == nil && t.Direction == Upload && t.State == StateCompleted {
-			t.decorate()
-			return t, nil
-		}
-		return Transfer{}, ErrNotFound
-	}
-	live.op.Lock()
-	defer live.op.Unlock()
-	s.mu.Lock()
-	canceled, upload := live.canceled, live.upload
-	s.mu.Unlock()
-	if canceled || upload == nil {
-		return Transfer{}, ErrCanceled
-	}
-	committed, err := s.files.CommitUpload(ctx, owner, upload)
-	if err != nil {
-		s.abort(context.WithoutCancel(ctx), live)
-		t := s.settle(ctx, live, StateFailed, FailureOf(err))
-		t.decorate()
-		return t, err
-	}
-	s.mu.Lock()
-	live.upload = nil
-	live.transfer.TransferredBytes = live.transfer.TotalBytes
-	live.transfer.EntryID = committed.Entry.ID
-	live.transfer.Replaced = committed.Replaced
-	if committed.Entry.Name != live.transfer.Name {
-		live.transfer.SavedName = committed.Entry.Name
-	}
-	s.mu.Unlock()
-	t := s.settle(ctx, live, StateCompleted, nil)
-	if s.changed != nil {
-		s.changed(ctx, owner, committed.Entry.SpaceID)
-	}
-	t.decorate()
-	return t, nil
-}
-
 func (s *Service) liveUpload(owner accounts.User, id string) *liveTransfer {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	live, ok := s.live[id]
-	if !ok || live.owner.ID != owner.ID || live.transfer.Direction != Upload || live.upload == nil {
+	if !ok || live.owner.ID != owner.ID || live.transfer.Direction != Upload {
 		return nil
 	}
 	return live

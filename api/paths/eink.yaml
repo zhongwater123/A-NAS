@@ -22,11 +22,55 @@
       "409": { $ref: "../components/common.yaml#/responses/ProductError" }
       "422": { $ref: "../components/common.yaml#/responses/ProductError" }
       "503": { $ref: "../components/common.yaml#/responses/ProductError" }
+/api/v1/eink/screens/visitor:
+  get:
+    operationId: getEinkVisitor
+    summary: >-
+      Visitor mode (docs/specs/eink-visitor-mode.md): the guests' Wi-Fi without its password, and until when visitor mode
+      is on. Administrators only
+    x-anas-posture: admin
+    responses:
+      "200": { description: Visitor mode, content: { application/json: { schema: { $ref: "../components/eink.yaml#/schemas/EinkVisitor" } } } }
+      "403": { $ref: "../components/common.yaml#/responses/ProductError" }
+      "503": { $ref: "../components/common.yaml#/responses/ProductError" }
+  put:
+    operationId: setEinkVisitorWiFi
+    summary: >-
+      Save the Wi-Fi guests may join, which the screens show as a QR code while visitor mode is on. A password left out keeps
+      the saved one; an empty one is an open network. Administrators only
+    x-anas-posture: admin
+    parameters: [{ $ref: "../components/common.yaml#/parameters/CSRFToken" }]
+    requestBody: { required: true, content: { application/json: { schema: { $ref: "../components/eink.yaml#/schemas/EinkVisitorWiFi" } } } }
+    responses:
+      "200": { description: Visitor mode, content: { application/json: { schema: { $ref: "../components/eink.yaml#/schemas/EinkVisitor" } } } }
+      "400": { $ref: "../components/common.yaml#/responses/ProductError" }
+      "403": { $ref: "../components/common.yaml#/responses/ProductError" }
+      "413": { $ref: "../components/common.yaml#/responses/ProductError" }
+      "422": { $ref: "../components/common.yaml#/responses/ProductError" }
+      "503": { $ref: "../components/common.yaml#/responses/ProductError" }
+  post:
+    operationId: switchEinkVisitor
+    summary: >-
+      Turn visitor mode on for four hours, or off. While it is on every screen shows the guests' Wi-Fi as a QR code the next
+      time it asks, whatever its role, and goes back by itself when it ends. Turning it on before a Wi-Fi is saved is 422.
+      Administrators only
+    x-anas-posture: admin
+    parameters: [{ $ref: "../components/common.yaml#/parameters/CSRFToken" }]
+    requestBody: { required: true, content: { application/json: { schema: { $ref: "../components/eink.yaml#/schemas/EinkVisitorSwitch" } } } }
+    responses:
+      "200": { description: Visitor mode, content: { application/json: { schema: { $ref: "../components/eink.yaml#/schemas/EinkVisitor" } } } }
+      "400": { $ref: "../components/common.yaml#/responses/ProductError" }
+      "403": { $ref: "../components/common.yaml#/responses/ProductError" }
+      "413": { $ref: "../components/common.yaml#/responses/ProductError" }
+      "422": { $ref: "../components/common.yaml#/responses/ProductError" }
+      "503": { $ref: "../components/common.yaml#/responses/ProductError" }
 /api/v1/eink/screens/{screenId}:
   parameters: [{ $ref: "../components/eink.yaml#/parameters/ScreenID" }]
   patch:
     operationId: changeEinkScreen
-    summary: Rename a paired screen, or set how long it waits between questions during the day; the name stays unique among the screens. Administrators only
+    summary: >-
+      Rename a paired screen, set what it shows or how long it waits between questions during the day; the name stays unique
+      among the screens. A new role redraws the screen the next time it asks. Administrators only
     x-anas-posture: admin
     parameters: [{ $ref: "../components/common.yaml#/parameters/CSRFToken" }]
     requestBody: { required: true, content: { application/json: { schema: { $ref: "../components/eink.yaml#/schemas/EinkScreenChange" } } } }
@@ -45,6 +89,21 @@
     parameters: [{ $ref: "../components/common.yaml#/parameters/CSRFToken" }]
     responses:
       "204": { description: Removed }
+      "403": { $ref: "../components/common.yaml#/responses/ProductError" }
+      "404": { $ref: "../components/common.yaml#/responses/ProductError" }
+      "503": { $ref: "../components/common.yaml#/responses/ProductError" }
+/api/v1/eink/screens/{screenId}/picture:
+  parameters: [{ $ref: "../components/eink.yaml#/parameters/ScreenID" }]
+  get:
+    operationId: getEinkScreenPicture
+    parameters:
+      - { name: at, in: query, required: false, schema: { type: integer }, description: "Ignored; a page changes it to have the picture drawn again." }
+    summary: >-
+      What the screen would show if it redrew now, by its role, as an 800×480 black and white PNG
+      (docs/specs/eink-screens-second-batch.md); without the line about the NAS's health. Administrators only
+    x-anas-posture: admin
+    responses:
+      "200": { description: The picture, content: { image/png: { schema: { type: string, format: binary } } } }
       "403": { $ref: "../components/common.yaml#/responses/ProductError" }
       "404": { $ref: "../components/common.yaml#/responses/ProductError" }
       "503": { $ref: "../components/common.yaml#/responses/ProductError" }

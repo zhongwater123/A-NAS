@@ -11,6 +11,10 @@ schemas:
     type: integer
     enum: [15, 5, 1]
     description: "Minutes the screen waits between questions during the day: 15 on its battery, 5, or 1 when it is always plugged in."
+  EinkScreenRole:
+    type: string
+    enum: [todo, door, baby]
+    description: "What the screen shows: todo, the shared to-dos (the default); door, what to take care of today and tomorrow by the door; baby, a baby's day."
   EinkScreenChange:
     type: object
     additionalProperties: false
@@ -18,6 +22,7 @@ schemas:
     description: What to change; a field left out stays as it is.
     properties:
       name: { type: string, minLength: 1, maxLength: 6, description: "Where the screen hangs, such as 客厅; 1–6 characters after trimming spaces." }
+      role: { $ref: "#/schemas/EinkScreenRole" }
       pollMinutes: { $ref: "#/schemas/EinkPollMinutes" }
   EinkScreenReport:
     type: object
@@ -38,11 +43,12 @@ schemas:
   EinkScreen:
     type: object
     additionalProperties: false
-    required: [id, name, createdAt, pollMinutes]
+    required: [id, name, createdAt, role, pollMinutes]
     properties:
       id: { type: string }
       name: { type: string }
       createdAt: { type: string, format: date-time }
+      role: { $ref: "#/schemas/EinkScreenRole" }
       pollMinutes: { $ref: "#/schemas/EinkPollMinutes" }
       seenAt: { type: string, format: date-time, description: "When the screen last asked; absent before its first question." }
       nextAt: { type: string, format: date-time, description: "When the screen was told to ask again." }
@@ -54,6 +60,27 @@ schemas:
     properties:
       screen: { $ref: "#/schemas/EinkScreen" }
       token: { type: string, description: "The device token, shown this once; write it into the screen." }
+  EinkVisitor:
+    type: object
+    additionalProperties: false
+    required: [ssid, passwordConfigured]
+    properties:
+      ssid: { type: string, description: "The guests' Wi-Fi; empty until an administrator saves one." }
+      passwordConfigured: { type: boolean, description: "False for an open network. The password itself is never returned." }
+      until: { type: string, format: date-time, description: "When visitor mode turns itself off; absent while it is off." }
+  EinkVisitorWiFi:
+    type: object
+    additionalProperties: false
+    required: [ssid]
+    properties:
+      ssid: { type: string, minLength: 1, description: "1–32 bytes, without control characters." }
+      password: { type: string, description: "Empty for an open network, else 8–63 printable ASCII characters; left out, the saved one stays." }
+  EinkVisitorSwitch:
+    type: object
+    additionalProperties: false
+    required: [on]
+    properties:
+      on: { type: boolean }
   EinkAnswer:
     type: object
     additionalProperties: false

@@ -62,6 +62,10 @@ func (h answering) Run(ctx context.Context, name string, args ...string) ([]byte
 	return h.Commands.Run(ctx, name, args...)
 }
 
+func (h answering) Output(ctx context.Context, name string, args ...string) ([]byte, error) {
+	return h.Run(ctx, name, args...)
+}
+
 var errExit = errors.New("exit status 1")
 
 // rewriteRelease changes release sequence's file in dir and writes the
@@ -142,11 +146,12 @@ func leftAlone(t *testing.T, before, after State, calls []string) {
 	}
 }
 
-// The command lines of apt's download and of its plan of one, as the fake
-// host records them, up to the packages.
+// The command lines of apt's download, of its plan of one and of an install,
+// as the fake host records them, up to the packages.
 var (
-	aptDownload = "apt-get " + strings.Join(aptInstall(nil, "--download-only"), " ")
-	aptPlan     = "apt-get " + strings.Join(aptInstall(nil, "--print-uris", "-qq"), " ")
+	aptDownload  = "apt-get " + strings.Join(aptInstall(nil, "--download-only"), " ")
+	aptPlan      = "apt-get " + strings.Join(aptInstall(nil, "--print-uris", "-qq"), " ")
+	aptReinstall = "apt-get " + strings.Join(aptInstall(nil, "--reinstall"), " ")
 )
 
 // networkPackage is what apt's plan lists for a version it has to download.
@@ -156,6 +161,104 @@ func gone(t *testing.T, name string) {
 	t.Helper()
 	if _, err := os.Lstat(name); !errors.Is(err, os.ErrNotExist) {
 		t.Fatalf("%s is there: %v", name, err)
+	}
+}
+
+func TestPackageTickRecoversWhenNoNewVersionIsAvailable(t *testing.T) {
+	host := newFakeHost()
+	host.versions = []string{"1"}
+	host.updateErr = errExit
+	s, now := newService(t, host)
+	before := run(t, s, RequestCheck)
+	if before.Phase != PhaseCheckFailed || before.Problem == nil || before.Problem.Code != ProblemUnreachable {
+		t.Fatalf("failed check = %+v", before)
+	}
+
+	host.updateErr = nil
+	*now = now.Add(time.Hour)
+	assertCheckRecovered(t, run(t, s, RequestTick), *now, "1")
+}
+
+func TestImageTickRecoversWhenNoNewVersionIsAvailable(t *testing.T) {
+	s, host := newImageService(t)
+	s.FreeBytes = func(string) (int64, error) { return 1 << 40, nil }
+	now := s.Now()
+	s.Now = func() time.Time { return now }
+	publish(t, s.Staging, "1001", "1.0.1", "1001", nil)
+	host.badSignature = true
+	before := runImage(t, s, RequestCheck, "owner")
+	if before.Phase != PhaseCheckFailed || before.Problem == nil || before.Problem.Code != ProblemSignature {
+		t.Fatalf("failed check = %+v", before)
+	}
+
+	host.badSignature = false
+	now = now.Add(time.Hour)
+	// The push was copied during the failed check. With no new files and
+	// less than a day elapsed, only the recorded failure can prompt a retry.
+	assertCheckRecovered(t, runImage(t, s, RequestTick, ""), now, "1.0.1")
+}
+
+func assertCheckRecovered(t *testing.T, state State, now time.Time, current string) {
+	t.Helper()
+	if state.Phase != PhaseUpToDate || state.Current != current || state.Candidate != "" ||
+		state.Problem != nil || state.LastCheckProblem != nil || !state.CheckedAt.Equal(now) {
+		t.Fatalf("recovered check = %+v, want up to date at %v with no current problem", state, now)
+	}
+	if len(state.Records) != 1 || state.Records[0].Kind != RecordCheckFailed {
+		t.Fatalf("earlier failure was not kept in the history: %+v", state.Records)
+	}
+}
+
+func TestImageTickChecksAfterADayAndHonorsAutomaticDownload(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		auto bool
+	}{
+		{name: "download on", auto: true},
+		{name: "download off", auto: false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s, _ := newImageService(t)
+			s.FreeBytes = func(string) (int64, error) { return 1 << 40, nil }
+			checked := s.Now()
+			now := checked
+			s.Now = func() time.Time { return now }
+			settings := DefaultSettings()
+			settings.AutoDownload = tc.auto
+			if err := s.Store.SaveSettings(settings); err != nil {
+				t.Fatal(err)
+			}
+			published := t.TempDir()
+			publish(t, published, "1001", "1.0.1", "1001", nil)
+			requests := fromNetwork(t, s, published)
+			if state := runImage(t, s, RequestCheck, "owner"); state.Phase != PhaseUpToDate || !state.CheckedAt.Equal(checked) {
+				t.Fatalf("initial check = %+v", state)
+			}
+
+			publish(t, published, "1002", "1.0.2", "1001", nil)
+			n := len(requests())
+			now = checked.Add(23 * time.Hour)
+			if state := runImage(t, s, RequestTick, ""); !state.CheckedAt.Equal(checked) || len(requests()) != n {
+				t.Fatalf("checked again within a day: state %+v, requests %v", state, requests()[n:])
+			}
+			now = checked.Add(24 * time.Hour)
+			state := runImage(t, s, RequestTick, "")
+			if !state.CheckedAt.Equal(now) || state.Candidate != "1.0.2" {
+				t.Fatalf("daily check did not find the new version: %+v", state)
+			}
+			product := filepath.Join(s.Updates, "product", productFile("1002"))
+			if tc.auto {
+				got, err := os.ReadFile(product)
+				if state.Phase != PhaseReady || state.DownloadedBytes == 0 || string(got) != "product 1002" || err != nil {
+					t.Fatalf("automatic download: state %+v, product %q, error %v", state, got, err)
+				}
+			} else {
+				if state.Phase != PhaseAvailable || state.DownloadedBytes != 0 {
+					t.Fatalf("download disabled but candidate was not left available: %+v", state)
+				}
+				gone(t, product)
+			}
+		})
 	}
 }
 
@@ -652,12 +755,26 @@ func TestImageInstallCutOffWithNoProductMergedGoesBack(t *testing.T) {
 	}
 }
 
+// revertRefused fails unless the page shows that the owner's revert did not
+// start, once: as the failed check on top and in the records.
+func revertRefused(t *testing.T, state State, detail string) {
+	t.Helper()
+	want := Problem{Code: ProblemCandidate, Detail: "cannot start the revert: " + detail}
+	if state.Phase != PhaseCheckFailed || state.Problem == nil || *state.Problem != want {
+		t.Fatalf("phase %s, problem %+v; want check-failed with %+v", state.Phase, state.Problem, want)
+	}
+	if len(state.Records) != 2 || state.Records[1].Kind != RecordUpdated || state.Records[0].Kind != RecordCheckFailed ||
+		state.Records[0].By != "owner" || state.Records[0].Problem == nil || *state.Records[0].Problem != want {
+		t.Fatalf("records = %+v, want one failed check by owner after the install", state.Records)
+	}
+}
+
 // "Back to the version before" switches nothing and runs no command once
 // what it goes back to is gone: the product's file, or the other base, which
 // the write of a newer base replaces (docs/specs/system-update.md, 保留).
-// All it changes is that the state no longer names a version before, so the
-// page stops offering to go back.
-func TestImageRevertWithoutTheProductBeforeOnlyStopsOfferingIt(t *testing.T) {
+// The state no longer names a version before, so the page stops offering to
+// go back, and the administrator who asked sees a failed check.
+func TestImageRevertWithoutTheProductBeforeIsAFailedCheck(t *testing.T) {
 	s, host := newImageService(t)
 	host.versions["1002"] = "1.0.2"
 	publish(t, s.Staging, "1002", "1.0.2", "1001", nil)
@@ -670,16 +787,16 @@ func TestImageRevertWithoutTheProductBeforeOnlyStopsOfferingIt(t *testing.T) {
 	}
 	host.calls = nil
 	state := runImage(t, s, RequestRevert, "owner")
-	if state.Phase != PhaseUpToDate || state.Current != "1.0.2" || state.Previous != "" || len(state.Rejected) != 0 ||
-		state.Records[0].Kind != RecordUpdated {
+	if state.Current != "1.0.2" || state.Previous != "" || len(state.Rejected) != 0 {
 		t.Fatalf("state = %+v, want still on 1.0.2 with no version to go back to", state)
 	}
+	revertRefused(t, state, "1.0.1 is no longer on this device")
 	if got := linked(t, filepath.Join(s.Extensions, "a-nas-product.raw")); got != productFile("1002") || len(host.calls) != 0 {
 		t.Fatalf("the product link points at %s; calls = %v", got, host.calls)
 	}
 }
 
-func TestImageRevertWithoutTheBaseBeforeOnlyStopsOfferingIt(t *testing.T) {
+func TestImageRevertWithoutTheBaseBeforeIsAFailedCheck(t *testing.T) {
 	s, host := newImageService(t)
 	installBase(t, s, host, "owner")
 	runImage(t, s, RequestRestart, "owner")
@@ -693,9 +810,10 @@ func TestImageRevertWithoutTheBaseBeforeOnlyStopsOfferingIt(t *testing.T) {
 	}
 	host.calls = nil
 	state := runImage(t, s, RequestRevert, "owner")
-	if state.Phase != PhaseUpToDate || state.Current != "1.0.3" || state.Previous != "" || state.Reverting {
+	if state.Current != "1.0.3" || state.Previous != "" || state.Reverting {
 		t.Fatalf("state = %+v, want still on 1.0.3 with no version to go back to", state)
 	}
+	revertRefused(t, state, "1.0.1 is no longer on this device")
 	// The base that runs keeps its tries: it is the only one left to start.
 	if _, err := os.Stat(filepath.Join(uki, "a-nas_1003+3-0.efi")); err != nil || len(host.calls) != 0 {
 		t.Fatalf("the running base was marked as failed (%v); calls = %v", err, host.calls)
@@ -892,15 +1010,16 @@ func TestDiskSpaceStopsAnInstall(t *testing.T) {
 		state.Target != "" || len(state.Records) != 0 {
 		t.Fatalf("state = %+v, want the install held for space", state)
 	}
-	if host.installed["a-nas"] != "1" || host.ran("apt-get") {
+	// apt only plans, to name the whole shortage.
+	if host.installed["a-nas"] != "1" || host.ran(aptReinstall) {
 		t.Fatalf("apt ran without room: %v", host.calls)
 	}
 }
 
 // The page offers to go back from the last check's answer; the source may
-// have dropped that version since. Then apt installs nothing, and the state
-// no longer names a version before.
-func TestRevertToAVersionTheSourceDroppedOnlyStopsOfferingIt(t *testing.T) {
+// have dropped that version since. Then apt installs nothing, the state no
+// longer names a version before, and the page shows a failed check.
+func TestRevertToAVersionTheSourceDroppedIsAFailedCheck(t *testing.T) {
 	host := newFakeHost()
 	service, _ := newService(t, host)
 	run(t, service, RequestCheck)
@@ -910,10 +1029,10 @@ func TestRevertToAVersionTheSourceDroppedOnlyStopsOfferingIt(t *testing.T) {
 	host.versions = []string{"2"}
 	host.calls = nil
 	state := run(t, service, RequestRevert)
-	if state.Phase != PhaseUpToDate || state.Current != "2" || state.Previous != "" || len(state.Rejected) != 0 ||
-		state.Records[0].Kind != RecordUpdated {
+	if state.Current != "2" || state.Previous != "" || len(state.Rejected) != 0 {
 		t.Fatalf("state = %+v, want still on 2 with no version to go back to", state)
 	}
+	revertRefused(t, state, "a-nas 1 is no longer in the package source")
 	if host.installed["a-nas"] != "2" || host.ran("apt-get install") {
 		t.Fatalf("a-nas is %s; calls = %v", host.installed["a-nas"], host.calls)
 	}
