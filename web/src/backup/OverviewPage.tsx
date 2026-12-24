@@ -520,12 +520,15 @@ function ActivityStrip({ snapshots }: { snapshots: Snapshot[] }) {
   const days = Array.from({ length: stripDays }, (_, index) => {
     const day = new Date(today.getFullYear(), today.getMonth(), today.getDate() - (stripDays - 1 - index));
     const next = new Date(day.getFullYear(), day.getMonth(), day.getDate() + 1);
-    const count = snapshots.filter((snapshot) => {
-      const at = new Date(snapshot.createdAt);
-      return at >= day && at < next;
-    }).length;
-    return { day, count };
+    return { day, start: day.getTime(), end: next.getTime(), count: 0 };
   });
+  // Each snapshot belongs to at most one of these local calendar days.
+  // Compare actual midnight boundaries rather than assuming every day is 24 hours.
+  for (const snapshot of snapshots) {
+    const at = new Date(snapshot.createdAt).getTime();
+    const bucket = days.find((day) => at >= day.start && at < day.end);
+    if (bucket) bucket.count++;
+  }
   const peak = Math.max(1, ...days.map((item) => item.count));
   return (
     <div className={styles.bkStrip}>
