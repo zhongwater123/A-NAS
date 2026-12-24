@@ -11,7 +11,7 @@ import {
   RefreshCw,
   Trash2,
 } from "lucide-react";
-import { useEffect, useId, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
 
 import { formatBytes } from "../lib/bytes";
 import { spaceLabel } from "../lib/spaces";
@@ -299,6 +299,16 @@ function SnapshotBrowser({ snapshot, manage, onBack }: { snapshot: Snapshot; man
   );
   const busy = operation?.status === "writing";
   const [onlyChanged, setOnlyChanged] = useState(false);
+  const allRef = useRef<HTMLButtonElement>(null);
+  const differencesRef = useRef<HTMLButtonElement>(null);
+  const diffShortcutRef = useCallback((button: HTMLButtonElement | null) => {
+    if (!button) return;
+    return () => {
+      // A comparison refresh can remove the focused shortcut without changing
+      // the selected filter. Move focus before its DOM node is retired.
+      if (button.ownerDocument.activeElement === button) allRef.current?.focus({ preventScroll: true });
+    };
+  }, []);
   const parentId = trail.at(-1)?.id ?? "";
   const snapshotId = snapshot.id;
   const instance = useId();
@@ -466,6 +476,7 @@ function SnapshotBrowser({ snapshot, manage, onBack }: { snapshot: Snapshot; man
           <button
             type="button"
             role="radio"
+            ref={allRef}
             aria-checked={!onlyChanged}
             className={onlyChanged ? "" : `${styles.active} ${workspaceStyles.active}`}
             onClick={() => setOnlyChanged(false)}
@@ -475,6 +486,7 @@ function SnapshotBrowser({ snapshot, manage, onBack }: { snapshot: Snapshot; man
           <button
             type="button"
             role="radio"
+            ref={differencesRef}
             aria-checked={onlyChanged}
             className={onlyChanged ? `${styles.active} ${workspaceStyles.active}` : ""}
             onClick={() => setOnlyChanged(true)}
@@ -508,7 +520,13 @@ function SnapshotBrowser({ snapshot, manage, onBack }: { snapshot: Snapshot; man
           <button
             type="button"
             className={`${styles.bkLink} ${workspaceStyles.bkLink}`}
-            onClick={() => setOnlyChanged(true)}
+            ref={diffShortcutRef}
+            onClick={(event) => {
+              if (event.currentTarget.ownerDocument.activeElement === event.currentTarget) {
+                differencesRef.current?.focus({ preventScroll: true });
+              }
+              setOnlyChanged(true);
+            }}
           >
             只看这些
           </button>

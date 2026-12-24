@@ -35,12 +35,39 @@ export function SpaceSwitcher({
   if (spaces.length < 2) return null;
   return (
     <div className={`${styles.bkSegmented} ${workspaceStyles.bkSegmented}`} role="radiogroup" aria-label="空间">
-      {spaces.map((space) => (
+      {spaces.map((space, index) => (
         <button
           key={space.id}
           type="button"
           role="radio"
           aria-checked={space.id === value}
+          tabIndex={space.id === value ? 0 : -1}
+          onKeyDown={(event) => {
+            let next: number;
+            switch (event.key) {
+              case "ArrowLeft":
+              case "ArrowUp":
+                next = (index + spaces.length - 1) % spaces.length;
+                break;
+              case "ArrowRight":
+              case "ArrowDown":
+                next = (index + 1) % spaces.length;
+                break;
+              case "Home":
+                next = 0;
+                break;
+              case "End":
+                next = spaces.length - 1;
+                break;
+              default:
+                return;
+            }
+            event.preventDefault();
+            const buttons =
+              event.currentTarget.parentElement?.querySelectorAll<HTMLButtonElement>('button[role="radio"]');
+            buttons?.[next]?.focus();
+            onChange(spaces[next].id);
+          }}
           className={space.id === value ? `${styles.active} ${workspaceStyles.active}` : ""}
           onClick={() => onChange(space.id)}
         >
