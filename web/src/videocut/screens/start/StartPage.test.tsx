@@ -288,6 +288,30 @@ describe("v1.12 start", () => {
     await click("删除");
     await button("体验示例");
   });
+  it("takes no more files while the work is being made, so none is left out of it (#878)", async () => {
+    let answer = () => {};
+    const held = new Promise<void>((resolve) => {
+      answer = resolve;
+    });
+    const create = fake.create.bind(fake);
+    server.use(
+      http.post("/api/v1/videocut/projects", async ({ request, response }) => {
+        const { requestKey, files } = await request.json();
+        await held;
+        return response(201).json(create(requestKey, files).project);
+      }),
+    );
+    await open();
+    drop([video("a.mov")]);
+    await waitFor(() => expect(localImport.getSnapshot().creating).toBe(true));
+    expect(await button("选择视频")).toBeDisabled();
+    drop([video("late.mov")]);
+    answer();
+    await button("开始 AI 剪辑");
+    expect(localImport.getSnapshot().entries.map((entry) => entry.file.name)).toEqual(["a.mov"]);
+    expect(fake.list().items[0].fileCount).toBe(1);
+  });
+
   it("keeps a paused read pending until resume", async () => {
     reading.held.add("wait.mov");
     await open();

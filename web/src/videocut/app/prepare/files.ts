@@ -60,13 +60,21 @@ export function useImporting(work: Project, store: LocalImport = localImport) {
 export const missingSelectedNow = (work: Project, store: LocalImport = localImport) =>
   missingSelectedCount(work, store.getSnapshot().entries);
 
-/** The files refused when files were added, kept with the project while the window is open. */
+/**
+ * The files refused when files were added, kept with the project while the
+ * window is open, and those the server refused since, kept with the tab.
+ */
 export function useImportIssues(workId: string) {
   const client = useQueryClient();
+  const { refused } = useLocalFiles();
+  const picked = useQuery(importIssuesQuery(workId)).data;
   return {
-    issues: useQuery(importIssuesQuery(workId)).data,
+    issues: [...picked, ...(refused.get(workId) ?? [])],
     add: (issues: Rejection[]) => setImportIssues(client, workId, (old) => [...old, ...issues]),
-    clear: () => setImportIssues(client, workId, () => []),
+    clear: () => {
+      setImportIssues(client, workId, () => []);
+      localImport.dismissRefused(workId);
+    },
   };
 }
 

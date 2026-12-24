@@ -5,10 +5,10 @@ import { type QueryClient, queryOptions } from "@tanstack/react-query";
 import type { PickedFile } from "../../lib/pickedFiles";
 import type { Project } from "../api/client";
 import { refusal } from "../lib/localRead";
-import { type Batch, keyOf, type LocalEntry, MAX_FILES, projectFileKey } from "./localImport";
+import { type Batch, keyOf, type LocalEntry, MAX_FILES, projectFileKey, type Refused } from "./localImport";
 import { keys } from "./works";
 
-export type Rejection = { name: string; reason: "format" | "empty" | "too_large" | "read" };
+export type Rejection = { name: string; reason: "format" | "empty" | "too_large" | "read" | Refused["reason"] };
 export function inspectBatch(picked: PickedFile[], work?: Project, roots?: number, recoverable?: ReadonlySet<string>) {
   const known = new Set(work?.files.map(projectFileKey));
   const missing = new Set(recoverable);
