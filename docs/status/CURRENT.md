@@ -1,6 +1,6 @@
 # 当前状态
 
-更新时间：2026-12-16
+更新时间：2026-12-24
 
 本页是目录：只记当前事实、阻塞、待用户决定的事与下一步，每条一两行，细节在链接的文档中。使用者可见的变化见 [CHANGELOG](../../CHANGELOG.md)，版本范围见[发布记录](../releases/README.md)，决定的经过见[决定记录](../decisions/README.md)与 [ADR](../adr/README.md)。每次部署前的本页存为同目录下按安装日期命名的快照（如 [2026-11-10](2026-11-10.md)），规则见[文档系统](../README.md#写入规则)第 8 条。
 
@@ -10,16 +10,16 @@
 
 ## 实验 NAS 上运行什么
 
-- 已部署：`6041ebdb6b31`，软件包 `1.0.1~rc.6+dev20261209.245+g6041ebdb6b31`（[ADR 0034](../adr/0034-release-as-signed-debian-packages-and-update-devices-with-sysupdate.md)，2026-12-09 安装），apt 源是本机软件源的 `dev`，之后在[系统更新](../specs/system-update.md)中安装。最近的 RC 标签仍是 [`v1.0.1-rc.6`](../releases/v1.0.1.md#rc6-状态)。未部署的 PR：`git fetch` 后运行 `bash scripts/undeployed.sh`。
+- 已部署：`ac4ef302f852`，软件包 `1.0.1~rc.6+dev20261223.307+gac4ef302f852`（[ADR 0034](../adr/0034-release-as-signed-debian-packages-and-update-devices-with-sysupdate.md)，2026-12-24 安装），apt 源是本机软件源的 `dev`，之后在[系统更新](../specs/system-update.md)中安装。最近的 RC 标签仍是 [`v1.0.1-rc.6`](../releases/v1.0.1.md#rc6-状态)。未部署的 PR：`git fetch` 后运行 `bash scripts/undeployed.sh`。
   - 宿主机依赖由 `a-nas-host` 与 `a-nas-console` 声明（[ADR 0031](../adr/0031-declare-host-dependencies-in-debian-packages.md)）；`ifupdown-wait-online` 已停用。
-  - 相册：排序从向量索引读（Qdrant 1.20.0，#411）；读文字用 llama.cpp b11655 与 Qwen3.5-4B，更正按内容对象存（Catalog 16，[ADR 0033](../adr/0033-keep-photo-text-corrections-per-content-object-with-a-change-log.md)）；AI 运行环境 `070a94ed23305e60`（含 PyTorch）；AI Worker 的内存上限为总内存减 2.5 GiB（13202 MiB）。
+  - 相册：排序从向量索引读（Qdrant 1.20.0，#411）；读文字用 llama.cpp b11655 与 Qwen3.5-4B，更正按内容对象存（Catalog 16，[ADR 0033](../adr/0033-keep-photo-text-corrections-per-content-object-with-a-change-log.md)）；AI 运行环境 `d2fc985e4769ac2c`（含 PyTorch）；AI Worker 的内存上限为总内存减 2.5 GiB（13202 MiB）。
   - 家庭中心以 `a-nas-family` 运行（family.db 版本 6，含墨水屏与屏的用途）；共享工作区以 `a-nas-workspace` 运行；网页搜索已开启，SearXNG 以 `a-nas-search` 运行；温度与风扇转速由 `nct6775` 驱动读取；FFmpeg Worker 是 `anas-ffmpeg.socket`；Host Agent 的记录在 root 专属的 `/var/lib/a-nas-host`。
   - 虚拟伙伴的动画池 `36492963e4112f55`（A-NAS-assets 固定副本，#445）。
   - Caddy 2.11.9 来自 A-NAS 软件源，另装了 `wireguard-tools`；互联网入口关闭（`/etc/a-nas/internet.env` 不存在），第一版暂缓（[决定](../decisions/2026-11-09-home-network-first.md)）。
 - AI 助手 V1：2026-11-19 由 `a-nas` 接管试用（[手册](../runbooks/enable-ai-assistant.md#从试用接管)），成员都能用。
-- 剪辑中心由 drop-in `montage-demo.conf` 只在本机打开（[手册](../runbooks/demo-montage-center.md)）；配乐分析[手动装](../runbooks/enable-montage-music.md)，不随 release 发布。
-- 开发者 SSH 账号：2026-11-23 起 4 个（[手册](../runbooks/manage-developer-ssh-accounts.md)），开发者首次登录待核对。NAS 上的 sshd 规则还允许转发到任何地址：合并后按手册暂存新脚本、重跑 `setup`，改为只能转发到 NAS 本机。
-- 照片打分模块以脚本装在本机（11-13 安装，12-09 更新，打分库版本 6，[手册](../runbooks/install-and-remove-photo-scoring.md)）。
+- 剪辑中心由 drop-in `montage-demo.conf` 只在本机打开（[手册](../runbooks/demo-montage-center.md)）；配乐分析[手动装](../runbooks/enable-montage-music.md)，不随 release 发布，运行环境 `d396360b34512f58`。
+- 开发者 SSH 账号：2026-11-23 起 4 个（[手册](../runbooks/manage-developer-ssh-accounts.md)），开发者首次登录待核对；端口转发只能到 NAS 本机。
+- 照片打分模块以脚本装在本机（11-13 安装，12-24 更新，打分库版本 6，[手册](../runbooks/install-and-remove-photo-scoring.md)）。
 - 美学打分模型只供内部验收，单独装包（[美学打分](../architecture/photo-ai.md#美学打分)）；相册还没有调用它。
 - 手机直连热点：装有 `a-nas-hotspot-radio`；热点证书来自 Let's Encrypt，每天检查续期（[手册](../runbooks/prepare-experimental-nas-hotspot-radio.md#热点证书)）。
 - 数据卷是两块 ST500DM002 组成的 Btrfs raid1；一块盘坏了不再卸载整个数据卷（#441，2026-11-10 重启后核对，[调查](../investigations/2026-11-06-mirror-missing-a-disk.md)）。

@@ -129,9 +129,9 @@ func (u *upload) GetReader(context.Context) (io.ReadCloser, error) {
 
 func (u *upload) FinishUpload(ctx context.Context) error {
 	if _, err := u.store.service.FinishUpload(ctx, u.user, u.id); err != nil {
-		if u.initialEmpty && errors.Is(err, transfers.ErrUploadReceiptPending) {
+		if u.initialEmpty && (errors.Is(err, transfers.ErrUploadReceiptPending) || errors.Is(err, files.ErrUploadUnsettled)) {
 			// The initial POST may have saved a zero-byte file without returning its URL.
-			// Older tabs retry 423 and would send a second creation request.
+			// A browser retries 423 and would send a second creation request.
 			failure := transfers.FailureOf(err)
 			return uploadError(http.StatusUnprocessableEntity, failure.Code, failure.Message)
 		}

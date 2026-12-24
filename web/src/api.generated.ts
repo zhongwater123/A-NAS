@@ -1339,7 +1339,7 @@ export interface paths {
         };
         /**
          * A download's content, sent as an attachment and followed as it is sent
-         * @description A single file honours Range and If-Range, so a browser resumes it after a dropped connection; an archive is streamed and starts over. Once the response began, a failure or a cancellation cuts the connection, so the browser never keeps a truncated file as complete. A second request while one is being sent answers transfer_state.
+         * @description A single file honours Range and If-Range, so a browser resumes it after a dropped connection; an archive is streamed and starts over. Once the response began, a failure or a cancellation cuts the connection, so the browser never keeps a truncated file as complete. A request that starts at or before the point reached takes over from a connection that has stalled; any other request while one is being sent answers transfer_state.
          */
         get: operations["getDownloadContent"];
         put?: never;
@@ -1378,7 +1378,7 @@ export interface paths {
         put?: never;
         /**
          * Request cancellation of a transfer from any browser
-         * @description Cancellation discards an upload only if it won before the file started saving; otherwise this returns the upload's durable outcome, or upload_receipt_pending if it is not yet available. A download's connection is cut.
+         * @description Cancellation discards an upload only while the file is not being saved; otherwise this returns the upload's durable outcome, or upload_receipt_pending if it is not yet available. A download's connection is cut.
          */
         post: operations["cancelTransfer"];
         delete?: never;
@@ -1398,7 +1398,7 @@ export interface paths {
         put?: never;
         /**
          * tus 1.0 creation (ADR 0019): open an upload of one file whose parts follow by PATCH
-         * @description Upload-Metadata carries base64 values: filename, spaceId, parentId (empty for the space root), relativePath (folders to create below it, separated by /), conflict (ask, rename or replace; default ask), lastModified (milliseconds) and batch. With conflict=ask a taken name answers name_conflict before any byte is sent; a name taken while the bytes arrive keeps both. replace sends the existing file to the trash. The whole file must fit in the volume reserve. An empty file is saved at once. If its initial creation answers 422 upload_receipt_pending, the file may have been saved; do not retry creation automatically.
+         * @description Upload-Metadata carries base64 values: filename, spaceId, parentId (empty for the space root), relativePath (folders to create below it, separated by /), conflict (ask, rename or replace; default ask), lastModified (milliseconds; the saved file keeps it) and batch. With conflict=ask a taken name answers name_conflict before any byte is sent; a name taken while the bytes arrive keeps both. replace sends the existing file to the trash. The whole file must fit in the volume reserve. An empty file is saved at once. If its initial creation answers 422 upload_receipt_pending or upload_result_unknown, the file may have been saved; do not retry creation automatically.
          */
         post: operations["createUpload"];
         delete?: never;
@@ -1424,7 +1424,10 @@ export interface paths {
         options?: never;
         /** tus offset: where to resume an upload. A completed upload reports its full length, so a browser that missed the final response does not send it again; unknown uploads and progress lost to restart or expiry answer 404. */
         head: operations["getUploadOffset"];
-        /** tus append: write a part at Upload-Offset. The last part saves the file in its folder. */
+        /**
+         * tus append: write a part at Upload-Offset. The last part saves the file in its folder.
+         * @description Saving goes on when the request ends first, and is tried again after a failure that can pass. The request then answers 423 upload_receipt_pending, or volume_unavailable or insufficient_storage when that is why, and the upload keeps every byte: ask for its offset until it is saved. The transfer's error says meanwhile that the volume is why.
+         */
         patch: operations["appendUpload"];
         trace?: never;
     };
@@ -2404,6 +2407,25 @@ export interface paths {
         put?: never;
         /** Pair a screen under a name of 1–6 characters, unique among the screens. The answer carries the screen's device token this once; the NAS keeps only its SHA-256. Administrators only */
         post: operations["pairEinkScreen"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/eink/screens/visitor": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Visitor mode (docs/specs/eink-visitor-mode.md): the guests' Wi-Fi without its password, and until when visitor mode is on. Administrators only */
+        get: operations["getEinkVisitor"];
+        /** Save the Wi-Fi guests may join, which the screens show as a QR code while visitor mode is on. A password left out keeps the saved one; an empty one is an open network. Administrators only */
+        put: operations["setEinkVisitorWiFi"];
+        /** Turn visitor mode on for four hours, or off. While it is on every screen shows the guests' Wi-Fi as a QR code the next time it asks, whatever its role, and goes back by itself when it ends. Turning it on before a Wi-Fi is saved is 422. Administrators only */
+        post: operations["switchEinkVisitor"];
         delete?: never;
         options?: never;
         head?: never;
@@ -7219,20 +7241,21 @@ export interface components {
              * @enum {string}
              */
             state: "pending" | "running" | "paused" | "interrupted" | "completed" | "failed" | "canceled";
+            /** @description Why the transfer failed, or why the volume keeps a received upload that is still running from being saved. */
             error?: components["schemas"]["TransferFailure"];
             /** @description Groups the uploads one action started. */
             batch?: string;
             /** @description Folders a folder upload created below its target. */
             relativePath?: string;
-            /** @description The uploaded file's modification time in milliseconds, as its browser saw it. */
+            /** @description The uploaded file's modification time in milliseconds, as its browser saw it. The saved file keeps it. */
             lastModified?: number;
             /** @description The saved file of a completed upload. */
             entryId?: string;
             /** @description The name an upload was saved under when the requested one was taken. */
             savedName?: string;
-            /** @description The upload sent the file it replaced to the trash. */
+            /** @description The upload sent the file it replaced to the trash, even when it was canceled or failed afterwards. */
             replaced?: boolean;
-            /** @description Files an archive could not read; they are listed in a text file inside it. */
+            /** @description Files and folders whose contents an archive could not read; they are listed in a text file inside it. */
             skipped?: number;
             /** @description Where a download's browser fetches it. */
             contentUrl?: string;
@@ -9304,6 +9327,26 @@ export interface components {
          * @enum {integer}
          */
         EinkPollMinutes: 15 | 5 | 1;
+        EinkVisitor: {
+            /** @description The guests' Wi-Fi; empty until an administrator saves one. */
+            ssid: string;
+            /** @description False for an open network. The password itself is never returned. */
+            passwordConfigured: boolean;
+            /**
+             * Format: date-time
+             * @description When visitor mode turns itself off; absent while it is off.
+             */
+            until?: string;
+        };
+        EinkVisitorWiFi: {
+            /** @description 1–32 bytes, without control characters. */
+            ssid: string;
+            /** @description Empty for an open network, else 8–63 printable ASCII characters; left out, the saved one stays. */
+            password?: string;
+        };
+        EinkVisitorSwitch: {
+            on: boolean;
+        };
         /** @description What to change; a field left out stays as it is. */
         EinkScreenChange: {
             /** @description Where the screen hangs, such as 客厅; 1–6 characters after trimming spaces. */
@@ -10344,6 +10387,9 @@ export type FamilyReaction = components['schemas']['FamilyReaction'];
 export type FamilyAssetIDs = components['schemas']['FamilyAssetIDs'];
 export type EinkScreenRole = components['schemas']['EinkScreenRole'];
 export type EinkPollMinutes = components['schemas']['EinkPollMinutes'];
+export type EinkVisitor = components['schemas']['EinkVisitor'];
+export type EinkVisitorWiFi = components['schemas']['EinkVisitorWiFi'];
+export type EinkVisitorSwitch = components['schemas']['EinkVisitorSwitch'];
 export type EinkScreenChange = components['schemas']['EinkScreenChange'];
 export type WorkspaceAccess = components['schemas']['WorkspaceAccess'];
 export type WorkspacePerson = components['schemas']['WorkspacePerson'];
@@ -13227,7 +13273,7 @@ export interface operations {
                 };
                 content?: never;
             };
-            /** @description The offset or durable receipt is temporarily unavailable, or the known upload ended without a completed receipt. An Upload-Receipt-State header identifies a known terminal state that cannot resume. */
+            /** @description The offset or durable receipt is temporarily unavailable, every byte arrived but the file is not saved yet, or the known upload ended without a completed receipt. An Upload-Receipt-State header identifies a known terminal state that cannot resume. */
             423: {
                 headers: {
                     "Upload-Receipt-State"?: "failed" | "canceled" | "unknown";
@@ -15232,6 +15278,90 @@ export interface operations {
             400: components["responses"]["ProductError"];
             403: components["responses"]["ProductError"];
             409: components["responses"]["ProductError"];
+            422: components["responses"]["ProductError"];
+            503: components["responses"]["ProductError"];
+        };
+    };
+    getEinkVisitor: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Visitor mode */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["EinkVisitor"];
+                };
+            };
+            403: components["responses"]["ProductError"];
+            503: components["responses"]["ProductError"];
+        };
+    };
+    setEinkVisitorWiFi: {
+        parameters: {
+            query?: never;
+            header: {
+                "X-CSRF-Token": components["parameters"]["CSRFToken"];
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["EinkVisitorWiFi"];
+            };
+        };
+        responses: {
+            /** @description Visitor mode */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["EinkVisitor"];
+                };
+            };
+            400: components["responses"]["ProductError"];
+            403: components["responses"]["ProductError"];
+            413: components["responses"]["ProductError"];
+            422: components["responses"]["ProductError"];
+            503: components["responses"]["ProductError"];
+        };
+    };
+    switchEinkVisitor: {
+        parameters: {
+            query?: never;
+            header: {
+                "X-CSRF-Token": components["parameters"]["CSRFToken"];
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["EinkVisitorSwitch"];
+            };
+        };
+        responses: {
+            /** @description Visitor mode */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["EinkVisitor"];
+                };
+            };
+            400: components["responses"]["ProductError"];
+            403: components["responses"]["ProductError"];
+            413: components["responses"]["ProductError"];
             422: components["responses"]["ProductError"];
             503: components["responses"]["ProductError"];
         };
