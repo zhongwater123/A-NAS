@@ -49,8 +49,14 @@ type Ask struct {
 	Poll time.Duration
 	// Turn is when the picture changes by the clock alone, such as the
 	// morning page giving way to the board; zero for none. A screen due to
-	// ask later than that asks then instead.
+	// ask later than that asks then instead, also at night: the visitor page
+	// says on the screen when it ends.
 	Turn time.Time
+	// Called is set when the screen was told to ask in the night, for a Turn.
+	Called bool
+	// Over is set while the screen still shows a page whose time is up: the
+	// visitor page after visitor mode ended by itself.
+	Over bool
 }
 
 // Decision is the answer to an Ask.
@@ -63,18 +69,22 @@ type Decision struct {
 
 // Decide answers a screen, in the order the spec gives: power-on, a pasted
 // bar, a pressed key, night, unchanged, changed. Only the first three redraw
-// at night; anything else waits for the morning.
+// at night, and a screen called for a Turn then or showing a page that is
+// over; anything else waits for the morning. Such a screen is asked back a
+// poll later, also when that is at night: it may not have got the picture,
+// and would show the old one until the morning.
 func Decide(ask Ask) Decision {
 	poll := ask.Poll
 	if poll <= 0 {
 		poll = DayPoll
 	}
 	next := ask.Now.Add(poll).Truncate(time.Second)
+	turned := ask.Shown != ask.Current && (ask.Over || quiet(ask.Now) && ask.Called)
+	if morning := morningAfter(ask.Now); turned && next.After(morning) || !turned && (quiet(ask.Now) || quiet(next)) {
+		next = morning
+	}
 	if ask.Turn.After(ask.Now) && ask.Turn.Before(next) {
 		next = ask.Turn
-	}
-	if quiet(ask.Now) || quiet(next) {
-		next = morningAfter(ask.Now)
 	}
 	decision := Decision{Action: ActionFull, NextAt: next}
 	switch {
@@ -84,7 +94,7 @@ func Decide(ask Ask) Decision {
 		decision.Reason = ReasonDirty
 	case ask.Pressed:
 		decision.Reason = ReasonPressed
-	case quiet(ask.Now):
+	case quiet(ask.Now) && !turned:
 		decision.Action, decision.Reason = ActionNone, ReasonNight
 	case ask.Shown == ask.Current:
 		decision.Action, decision.Reason = ActionNone, ReasonSame
@@ -93,6 +103,10 @@ func Decide(ask Ask) Decision {
 	}
 	return decision
 }
+
+// AtNight tells whether t falls in the night, when a screen asks only if it
+// was called for a Turn.
+func AtNight(t time.Time) bool { return quiet(t) }
 
 // quiet tells whether t falls in the night, from NightStart until Morning.
 func quiet(t time.Time) bool {

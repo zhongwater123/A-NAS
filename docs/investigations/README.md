@@ -4,6 +4,7 @@
 
 ## 索引
 
+- [2026-12-23：显示“已完成”的上传在断电后消失](2026-12-23-finished-upload-lost-on-power-cut.md)
 - [2026-12-16：AI Worker 恢复测试偶尔多算一个描述符](2026-12-16-worker-recovery-socket-count.md)
 - [2026-12-16：全量包清单读取失败引发误回退](2026-12-16-interrupted-install-package-list.md)
 - [2026-12-15：读取容器日志拖延安装失败后的回滚](2026-12-15-app-logs-delay-rollback.md)
