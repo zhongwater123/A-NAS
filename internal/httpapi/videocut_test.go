@@ -9,6 +9,7 @@ import (
 	"image"
 	"image/jpeg"
 	"io"
+	"io/fs"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
@@ -768,7 +769,12 @@ func checkNASVideo(t *testing.T, lib *photos.Service, ownerID string, owner, bob
 		if source.OwnerID != ownerID || source.EntryID != "entry:clip" || source.Name != "test.mp4" {
 			return nil, photos.ErrNotFound
 		}
-		return os.Open(path)
+		file, err := os.Open(path)
+		if errors.Is(err, fs.ErrNotExist) {
+			// As the Product Service answers for a file that is gone.
+			return nil, photos.ErrNotFound
+		}
+		return file, err
 	})
 	const endpoint = "/api/v1/photos/nas-videos"
 	metadata := `"name":"test.mp4","size":1000,"modifiedAt":"` + info.ModTime().UTC().Truncate(time.Millisecond).Format(time.RFC3339Nano) + `"`

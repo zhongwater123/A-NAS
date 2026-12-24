@@ -89,7 +89,7 @@ func TestNASSelectionAndDescriptorBridge(t *testing.T) {
 				_ = file.Close()
 				t.Fatal("opened video without permission")
 			}
-			if errors.Is(err, photos.ErrNotFound) != (want == photos.ErrNotFound) || !errors.Is(err, want) {
+			if !errors.Is(err, want) || errors.Is(err, photos.ErrNotFound) != errors.Is(want, photos.ErrNotFound) {
 				t.Fatalf("refused with %v, want %v", err, want)
 			}
 		}
@@ -172,7 +172,7 @@ func TestNASErrorTellsAnEndedSessionFromADenial(t *testing.T) {
 		wire.CodeVolumeUnavailable: photos.ErrOriginalUnavailable,
 		wire.CodeForbidden:         photos.ErrNotFound, wire.CodePermission: photos.ErrNotFound, wire.CodeNotFound: photos.ErrNotFound,
 	} {
-		if err := nasError(&wire.Error{Code: code}); !errors.Is(err, want) || errors.Is(err, photos.ErrNotFound) != (want == photos.ErrNotFound) {
+		if err := nasError(&wire.Error{Code: code}); !errors.Is(err, want) || errors.Is(err, photos.ErrNotFound) != errors.Is(want, photos.ErrNotFound) {
 			t.Errorf("%s: %v, want %v", code, err, want)
 		}
 	}
