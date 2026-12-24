@@ -304,8 +304,20 @@ function AccountTrashPanel({
   if (taken && !present(taken)) setTaken(undefined);
   const spaceOf = useCallback((item: BinItem) => spaces?.find((space) => space.id === item.spaceId), [spaces]);
   const schedule = useMemo(() => purgeSchedule(all), [all]);
-  // A day whose items are all gone no longer filters.
+  // A day whose items are all gone no longer filters. Retire the selection
+  // only after a complete read so a later entry cannot silently reactivate it.
   const day = purgeDay !== undefined && schedule[purgeDay]?.count ? purgeDay : undefined;
+  if (purgeDay !== undefined && day === undefined && listsComplete && !listsLoading) setPurgeDay(undefined);
+  // If an ordinary space becomes empty, its tab disappears. Return to all
+  // items rather than leaving an invisible filter with no way to clear it.
+  if (
+    spaceFilter &&
+    spaceFilter !== workspaceBin &&
+    complete &&
+    !loading &&
+    !all.some((item) => item.spaceId === spaceFilter)
+  )
+    setSpaceFilter("");
   const visible = useMemo(
     () =>
       sortItems(
