@@ -4,6 +4,10 @@ import type { WallpaperStyle } from "../api.generated";
 import { drawWallpaper, type WallpaperPicture } from "../desktop/wallpaper";
 import styles from "./settings.module.css";
 
+function readScreen() {
+  return { width: Math.max(1, window.innerWidth), height: Math.max(1, window.innerHeight) };
+}
+
 // DesktopPreview draws a small copy of this browser's desktop with picture
 // laid out in style, so 居中 and 平铺 show the picture's size against the
 // screen it will fill. The faint rail, status bar and dock only place it.
@@ -20,14 +24,24 @@ export function DesktopPreview({
   const [width, setWidth] = useState(0);
   useLayoutEffect(() => {
     const element = frame.current;
-    if (!element) return;
+    if (!element || typeof ResizeObserver === "undefined") return;
     setWidth(element.getBoundingClientRect().width);
-    if (typeof ResizeObserver === "undefined") return;
     const observer = new ResizeObserver(([entry]) => setWidth(entry.contentRect.width));
     observer.observe(element);
     return () => observer.disconnect();
   }, []);
-  const screen = { width: Math.max(1, window.innerWidth), height: Math.max(1, window.innerHeight) };
+  const [screen, setScreen] = useState(readScreen);
+  useLayoutEffect(() => {
+    const resize = () => setScreen(readScreen());
+    window.addEventListener("resize", resize);
+    return () => window.removeEventListener("resize", resize);
+  }, []);
+  // The preview's responsive width can itself depend on the committed aspect ratio.
+  useLayoutEffect(() => {
+    if (typeof ResizeObserver === "undefined" && frame.current) {
+      setWidth(frame.current.getBoundingClientRect().width);
+    }
+  }, [screen]);
   const scale = width > 0 ? width / screen.width : 0.2;
   return (
     <div
