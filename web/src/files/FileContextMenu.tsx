@@ -69,7 +69,7 @@ export function FileContextMenu({
     >
       {item ? (
         <>
-          <MenuItem disabled={Boolean(item.planned)} onSelect={() => onOpen(item)}>
+          <MenuItem onSelect={() => onOpen(item)}>
             {file ? isViewable(item.name) ? <Eye /> : <Download /> : <FolderOpen />}
             <span>{file && isViewable(item.name) ? "预览" : file && can.entries.length <= 1 ? "下载" : "打开"}</span>
           </MenuItem>

@@ -52,6 +52,21 @@ func TestEinkScreensKeepToTheContract(t *testing.T) {
 	}
 	bob.do(http.MethodGet, screenPath+"/picture", "", nil, http.StatusForbidden)
 	owner.do(http.MethodGet, "/api/v1/eink/screens/scr_missing/picture", "", nil, http.StatusNotFound)
+	// Visitor mode is the administrators', and no answer gives the password.
+	const visitorPath, wifi = "/api/v1/eink/screens/visitor", `{"ssid":"访客","password":"fixture-password"}`
+	bob.do(http.MethodGet, visitorPath, "", nil, http.StatusForbidden)
+	bob.do(http.MethodPut, visitorPath, wifi, nil, http.StatusForbidden)
+	bob.do(http.MethodPost, visitorPath, `{"on":true}`, nil, http.StatusForbidden)
+	for _, answer := range []*bytes.Buffer{
+		owner.do(http.MethodPut, visitorPath, wifi, nil, http.StatusOK).Body,
+		owner.do(http.MethodPost, visitorPath, `{"on":true}`, nil, http.StatusOK).Body,
+		owner.do(http.MethodGet, visitorPath, "", nil, http.StatusOK).Body,
+		owner.do(http.MethodPost, visitorPath, `{"on":false}`, nil, http.StatusOK).Body,
+	} {
+		if !bytes.Contains(answer.Bytes(), []byte(`"passwordConfigured":true`)) || bytes.Contains(answer.Bytes(), []byte("fixture-password")) {
+			t.Fatalf("visitor mode = %s; want it to say there is a password, not which", answer)
+		}
+	}
 	owner.do(http.MethodPatch, "/api/v1/eink/screens/scr_missing", `{"name":"书房"}`, nil, http.StatusNotFound)
 
 	// The screen asks: no cookie, its token as a bearer token.

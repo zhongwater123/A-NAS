@@ -63,6 +63,7 @@ function FileVersions({ file, space, folders, onClose }: VersionsDialogProps) {
   const [error, setError] = useState("");
   const [retryRead, setRetryRead] = useState(false);
   const [readAttempt, setReadAttempt] = useState(0);
+  const [savedRetry, setSavedRetry] = useState<{ entry: FileEntry; version: SnapshotVersion }>();
   const [replacing, setReplacing] = useState<{ version: SnapshotVersion; entry: FileEntry; path: string }>();
   const [replaceError, setReplaceError] = useState("");
   const [copying, setCopying] = useState<RestoreRequest>();
@@ -162,6 +163,34 @@ function FileVersions({ file, space, folders, onClose }: VersionsDialogProps) {
     }
   };
 
+  const retrySavedHistory = async () => {
+    if (action.current || !savedRetry) return;
+    const signal = lifetime.current?.signal;
+    action.current = "check";
+    setChecking(true);
+    setError("");
+    try {
+      const found = await listVerifiedFileVersions(savedRetry.entry, signal);
+      if (signal?.aborted) return;
+      setCurrent(savedRetry.entry);
+      setMatch(found);
+      setSavedRetry(undefined);
+      setNotice({
+        tone: "success",
+        text: `已还原到 ${versionTime(savedRetry.version)} 的版本：“${[spaceLabel(space), ...found.path.split("/")].join(" / ")}”。`,
+      });
+    } catch (caught) {
+      if (signal?.aborted) return;
+      setError("暂时无法读取已还原文件的位置和历史版本。");
+      if (!canRetryBackupRead(caught) && !(caught instanceof APIError && caught.code === "malformed_response")) {
+        setSavedRetry(undefined);
+      }
+    } finally {
+      action.current = undefined;
+      if (!signal?.aborted) setChecking(false);
+    }
+  };
+
   const canChoose = Boolean(!busy && !checking && !replacing && !copying && match && current?.spaceId === space.id);
   const chooseReplacement = (version: SnapshotVersion) => {
     if (action.current || !canChoose || !current || !match) return;
@@ -191,6 +220,7 @@ function FileVersions({ file, space, folders, onClose }: VersionsDialogProps) {
       const inPlace = restored.name === target.name;
       setReplacing(undefined);
       setUnconfirmed(undefined);
+      setSavedRetry(undefined);
       clearHistory();
 
       // A parent keeps its ID through a rename. Read the saved file's own
@@ -203,7 +233,16 @@ function FileVersions({ file, space, folders, onClose }: VersionsDialogProps) {
             : `未在原位置还原，已另存为“${path}”。`,
         });
       report(restored.name);
-      const savedHistory = await listVerifiedFileVersions(restored).catch(() => undefined);
+      const savedHistory = await listVerifiedFileVersions(restored).catch((caught: unknown) => {
+        if (
+          inPlace &&
+          restored.spaceId === space.id &&
+          (canRetryBackupRead(caught) || (caught instanceof APIError && caught.code === "malformed_response"))
+        ) {
+          setSavedRetry({ entry: restored, version });
+        }
+        return undefined;
+      });
       if (savedHistory && restored.spaceId === space.id) {
         report([spaceLabel(space), ...savedHistory.path.split("/")].join(" / "));
       }
@@ -310,11 +349,16 @@ function FileVersions({ file, space, folders, onClose }: VersionsDialogProps) {
         {error ? (
           <Notice tone="danger">
             {error}
-            {retryRead && (
+            {(retryRead || savedRetry) && (
               <button
                 type="button"
                 className={workspaceStyles.bkLink}
+                disabled={checking || busy}
                 onClick={() => {
+                  if (savedRetry) {
+                    void retrySavedHistory();
+                    return;
+                  }
                   setError("");
                   setRetryRead(false);
                   setReadAttempt((attempt) => attempt + 1);

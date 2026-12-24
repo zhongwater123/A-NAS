@@ -722,3 +722,37 @@ describe("VersionsDialog", () => {
     expect(heard.mock.calls).toEqual([[personal.id]]);
   });
 });
+
+it("retries only the history of a confirmed in-place restore after a temporary read failure", async () => {
+  const saved = { ...plan, id: "file:restored", sizeBytes: 1024 };
+  const restore = restores(() => saved);
+  const gets: string[] = [];
+  server.use(
+    ...restore.handlers,
+    http.get("/api/v1/files/{fileId}/versions", ({ params, response }) => {
+      gets.push(params.fileId);
+      if (params.fileId === plan.id) return response(200).json(versions(plan.id));
+      if (gets.length <= 3) return response.untyped(Response.json(apiError("volume_unavailable"), { status: 503 }));
+      return response(200).json(versions(saved.id));
+    }),
+  );
+  const user = userEvent.setup();
+  render(<VersionsDialog file={plan} space={personal} folders={["文档"]} onClose={() => undefined} />);
+  const dialog = await screen.findByRole("dialog", { name: "历史版本" });
+  await user.click(await within(dialog).findByRole("button", { name: /^还原到/ }));
+  await user.click(
+    within(await screen.findByRole("dialog", { name: "还原到这个版本？" })).getByRole("button", { name: "还原" }),
+  );
+  await within(dialog).findByText("暂时无法读取已还原文件的位置和历史版本。");
+  expect(within(dialog).getByRole("status")).toHaveTextContent("已还原到");
+  expect(within(dialog).queryByRole("list", { name: "版本" })).toBeNull();
+  await user.click(within(dialog).getByRole("button", { name: "重试" }));
+  await within(dialog).findByText("暂时无法读取已还原文件的位置和历史版本。");
+  expect(within(dialog).getByRole("status")).toHaveTextContent("已还原到");
+  expect(within(dialog).queryByRole("list", { name: "版本" })).toBeNull();
+  await user.click(within(dialog).getByRole("button", { name: "重试" }));
+  expect(await within(dialog).findByRole("list", { name: "版本" })).toBeVisible();
+  expect(within(dialog).getByRole("status")).toHaveTextContent("已还原到");
+  expect(gets).toEqual([plan.id, saved.id, saved.id, saved.id]);
+  expect(restore.sent).toHaveLength(1);
+});

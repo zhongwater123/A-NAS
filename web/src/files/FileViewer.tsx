@@ -1,17 +1,33 @@
-import { ChevronLeft, ChevronRight, Download, ExternalLink, ImageOff, X, ZoomIn, ZoomOut } from "lucide-react";
+import {
+  ChevronLeft,
+  ChevronRight,
+  Download,
+  ExternalLink,
+  FileText,
+  ImageOff,
+  X,
+  ZoomIn,
+  ZoomOut,
+} from "lucide-react";
 import { KeyboardEvent, useCallback, useEffect, useRef, useState } from "react";
 
 import type { FileEntry } from "../api.generated";
 import { formatBytes } from "../lib/bytes";
-import { isPDFPreviewable } from "../lib/fileTypes";
+import { isPDFPreviewable, isTextPreviewable } from "../lib/fileTypes";
 import viewerStyles from "../ui/viewer.module.css";
 import { fileVisualURL } from "./preview";
+import type { TextPreview } from "./useTextPreview";
 
-// FileViewer shows the images and PDFs of the open folder over the file
-// manager, one at a time, straight from the file endpoint; nothing is saved
-// until the user asks for a download (docs/specs/basic-storage-and-sharing.md).
+// A press that moved this far, in px, before its release was a drag, not a click.
+const dragDistance = 6;
+
+// FileViewer shows the images, PDFs and text files of the open folder over
+// the file manager, one at a time, straight from the file endpoint; nothing
+// is saved until the user asks for a download
+// (docs/specs/basic-storage-and-sharing.md).
 export function FileViewer({
   entries,
+  content,
   index,
   onIndex,
   onClose,
@@ -19,6 +35,7 @@ export function FileViewer({
   vnasPrivate,
 }: {
   entries: FileEntry[];
+  content?: TextPreview;
   index: number;
   onIndex: (index: number) => void;
   onClose: () => void;
@@ -38,6 +55,7 @@ export function FileViewer({
   }, []);
   const entry = entries[index];
   const pdf = isPDFPreviewable(entry.name);
+  const text = !pdf && isTextPreviewable(entry.name);
   const src = fileVisualURL(entry);
   const [state, setState] = useState<"loading" | "ready" | "failed">("loading");
   const [size, setSize] = useState<{ width: number; height: number }>();
@@ -54,6 +72,19 @@ export function FileViewer({
       if (focused === document.body || viewer?.contains(focused)) returnTo?.focus({ preventScroll: true });
     };
   }, []);
+  // The ref of what the stage shows of a file that can take the focus. It goes
+  // with the file, and the focus in it goes to the viewer, whose keys would
+  // otherwise stop working; the cleanup runs while it is still in the page.
+  const keepFocus = useCallback(
+    (shown: HTMLElement | null) => () => {
+      if (shown?.contains(document.activeElement)) layer.current?.focus({ preventScroll: true });
+    },
+    [],
+  );
+  // Where a press on the stage itself, beside the file, began. A click goes to
+  // what both of its ends have in common, so one that selected text from or
+  // to beyond its edge would otherwise count as a click beside the file.
+  const beside = useRef<{ x: number; y: number }>(undefined);
   // A changed preview URL belongs to a different rendition, even for the same file ID.
   const shown = JSON.stringify([entry.id, pdf, src]);
   const [shownBefore, setShownBefore] = useState(shown);
@@ -75,9 +106,9 @@ export function FileViewer({
       const viewer = event.currentTarget;
       const focused = viewer.ownerDocument.activeElement;
       if (viewer.contains(focused)) {
-        // The image overlay contains only native links and buttons. Collect the
+        // Include the scrollable text in the tab order. Collect the
         // current controls because zoom, failure downloads and paging can change.
-        const controls = viewer.querySelectorAll<HTMLElement>("a[href], button:enabled");
+        const controls = viewer.querySelectorAll<HTMLElement>("a[href], button:enabled, pre[tabindex]");
         const first = controls[0];
         const last = controls[controls.length - 1];
         const next =
@@ -92,6 +123,7 @@ export function FileViewer({
         }
       }
     }
+    if (event.shiftKey || event.ctrlKey || event.altKey || event.metaKey) return;
     if (many && event.key === "ArrowLeft") {
       event.preventDefault();
       step(-1);
@@ -126,7 +158,7 @@ export function FileViewer({
           <small>{details}</small>
         </div>
         <div className={viewerStyles.fvActions}>
-          {!pdf && state === "ready" && (
+          {!pdf && !text && state === "ready" && (
             <button
               type="button"
               className={viewerStyles.fvIcon}
@@ -138,16 +170,19 @@ export function FileViewer({
               {zoomed ? <ZoomOut /> : <ZoomIn />}
             </button>
           )}
-          <a
-            className={viewerStyles.fvIcon}
-            href={src}
-            target="_blank"
-            rel="noopener noreferrer"
-            aria-label="在新标签页打开"
-            title="在新标签页打开"
-          >
-            <ExternalLink />
-          </a>
+          {/* The server sends a text file only as a download (internal/filesapi), so a new tab would not show it. */}
+          {!text && (
+            <a
+              className={viewerStyles.fvIcon}
+              href={src}
+              target="_blank"
+              rel="noopener noreferrer"
+              aria-label="在新标签页打开"
+              title="在新标签页打开"
+            >
+              <ExternalLink />
+            </a>
+          )}
           <button type="button" className={viewerStyles.fvDownload} onClick={() => onDownload(entry)}>
             <Download />
             下载
@@ -166,14 +201,48 @@ export function FileViewer({
 
       <div
         className={`${viewerStyles.fvStage}${zoomed ? ` ${viewerStyles.zoomed}` : ""}`}
+        onMouseDown={(event) => {
+          beside.current = event.target === event.currentTarget ? { x: event.clientX, y: event.clientY } : undefined;
+        }}
         onClick={(event) => {
-          if (event.target === event.currentTarget && !zoomed) onClose();
+          const from = beside.current;
+          if (event.target !== event.currentTarget || !from || zoomed) return;
+          if (Math.hypot(event.clientX - from.x, event.clientY - from.y) < dragDistance) onClose();
         }}
       >
         {pdf ? (
           <iframe key={entry.id} className={viewerStyles.fvPdf} src={src} title={entry.name} />
+        ) : text ? (
+          content?.content !== undefined ? (
+            // A region the keyboard can focus, so a long text scrolls with it too.
+            <pre
+              key={entry.id}
+              ref={keepFocus}
+              className={viewerStyles.fvText}
+              role="region"
+              tabIndex={0}
+              aria-label={`${entry.name} 的内容`}
+            >
+              {content.content}
+            </pre>
+          ) : content?.error ? (
+            <div ref={keepFocus} className={viewerStyles.fvFailed} role="alert">
+              <FileText />
+              <strong>无法预览这个文件</strong>
+              <span>{content.error}</span>
+              <button type="button" className={viewerStyles.fvDownload} onClick={() => onDownload(entry)}>
+                <Download />
+                下载
+              </button>
+            </div>
+          ) : (
+            <div className={viewerStyles.fvLoading} role="status">
+              <span className={viewerStyles.fvSpinner} />
+              正在载入 · {formatBytes(entry.sizeBytes)}
+            </div>
+          )
         ) : state === "failed" ? (
-          <div className={viewerStyles.fvFailed} role="alert">
+          <div ref={keepFocus} className={viewerStyles.fvFailed} role="alert">
             <ImageOff />
             <strong>无法预览这张图片</strong>
             <span>暂时无法生成或显示预览，下载后用其他应用打开。</span>
