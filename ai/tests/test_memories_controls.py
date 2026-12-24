@@ -164,6 +164,13 @@ class CheckerTest(unittest.TestCase):
                          {("eink", "memories off"): 1, ("eink", "hidden person"): 1, ("eink", "other library"): 1})
 
 
+    def test_the_type_says_what_a_key_without_a_file_name_is(self):
+        ps = [Photo(key=f"camroll:1_N01/{n}", library="L", taken_at=None, media_type=kind)
+              for n, kind in ((1, "image/png"), (2, "image/jpeg"), (3, None))]
+        check = mc.Check(ps, mc.Controls(), doc_line=0.72)
+        self.assertEqual([bool(check.out[p.key]) for p in ps], [True, False, False])
+
+
 class YearTest(unittest.TestCase):
     def test_a_year_through_all_surfaces_shows_nothing_the_controls_cover(self):
         library = []

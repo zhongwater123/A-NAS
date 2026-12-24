@@ -277,7 +277,8 @@ class Check:
             found.append(("S7", date.min))
         if doc_line is not None:
             name = p.key.lower().rsplit("/", 1)[-1]
-            if name.endswith(".png") or any(word in re.sub("[ _-]", "", name) for word in SCREENSHOT_WORDS):
+            png = p.media_type == "image/png" if p.media_type else name.endswith(".png")
+            if png or any(word in re.sub("[ _-]", "", name) for word in SCREENSHOT_WORDS):
                 found.append(("S3 screenshot", date.min))
             if cls._number(p.signals.get("document")) >= doc_line:
                 found.append(("S3 document", date.min))
