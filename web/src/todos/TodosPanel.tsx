@@ -12,6 +12,7 @@ import { RowMenu } from "../ui/RowMenu";
 import { CATEGORY_ACTION, setTodoStatus, snoozeTodo, type Todo, type TodoReminder, type TodoStatus } from "./api";
 import { accountName, snoozed, urgent } from "./format";
 import { changedTodo, readListAgain, readTodos, useAcknowledgeReminders, useTodoReminders, useTodos } from "./queries";
+import { isFailedTodoRead } from "./readFailure";
 import { TodoDialog } from "./TodoDialog";
 import styles from "./todos.module.css";
 
@@ -179,7 +180,7 @@ function AccountTodos({ userId, intent, onIntentHandled }: Props) {
     );
     return (
       <div className={styles.tdScroll} ref={scroller}>
-        {list.error instanceof APIError && list.error.status >= 500 && (
+        {isFailedTodoRead(list.error) && (
           <div className={styles.tdReadWarning}>
             <span role="status">刷新失败，以下为上次读取的待办</span>
             <button
@@ -350,7 +351,10 @@ function details(item: Todo, people: People): string[] {
     item.ownerId ? accountName(people, item.ownerId, item.ownerName) : "全家",
   ];
   if (item.amountCents !== undefined) parts.push(formatYuan(item.amountCents));
-  if (item.status !== "open" && item.closedById)
-    parts.push(`${accountName(people, item.closedById, item.closedByName)}${item.status === "done" ? "处理" : "忽略"}`);
+  if (item.status !== "open" && item.closedById) {
+    const by = accountName(people, item.closedById, item.closedByName);
+    // A Latin name keeps a space before the Chinese word, as in grandpa 处理.
+    parts.push(`${by}${/[A-Za-z0-9]$/.test(by) ? " " : ""}${item.status === "done" ? "处理" : "忽略"}`);
+  }
   return parts;
 }

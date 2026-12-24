@@ -1,4 +1,4 @@
-import { QueryClient, queryOptions, skipToken, useQueries } from "@tanstack/react-query";
+import { QueryClient, queryOptions, skipToken, useQueries, useQuery } from "@tanstack/react-query";
 import { CalendarClock, Camera, FileSearch, HardDriveUpload, LayoutDashboard, PanelLeft } from "lucide-react";
 import {
   createContext,
@@ -15,11 +15,12 @@ import {
 
 import { watchSession } from "../api/client";
 import { readInTime } from "../api/readInTime";
-import type { FileEntry, Space } from "../api.generated";
+import type { FileEntry, Space, Volume } from "../api.generated";
 import { BackupCenterIcon } from "../desktop/AppIconArtwork";
 import { listSpaces } from "../files/api";
 import type { FileLocationIntent } from "../files/model";
 import { spaceLabel } from "../lib/spaces";
+import { listVolumes } from "../settings/api";
 import { useLocalQueryClient } from "../ui/useLocalQueryClient";
 import { appWindowShown, useWindowShown } from "../ui/useWindowShown";
 import { Dialog, Notice, Spinner, type Toast, useToasts } from "../ui/workspace";
@@ -126,6 +127,11 @@ interface Backup {
   // showInFiles opens the file manager at a folder of a space.
   showInFiles?: (space: Space, folders: Crumb[], receiptTarget?: true) => void;
   openTrash?: () => void;
+  // volume is the data volume, whose layout decides what a failed disk
+  // takes; undefined until read or when the read failed.
+  volume?: Volume | null;
+  // openStorage opens the storage settings, for an administrator.
+  openStorage?: () => void;
 }
 
 const BackupContext = createContext<Backup | null>(null);
@@ -202,11 +208,13 @@ export function BackupCenter({
   isAdmin,
   onShowInFiles,
   onOpenTrash,
+  onOpenStorage,
 }: {
   userId: string;
   isAdmin: boolean;
   onShowInFiles?: (location: FileLocationIntent) => void;
   onOpenTrash?: () => void;
+  onOpenStorage?: () => void;
 }) {
   const [page, setPage] = useState<Page>("overview");
   const [spaces, setSpaces] = useState<Space[]>();
@@ -455,6 +463,24 @@ export function BackupCenter({
     [client, loadPair, shown, spaces, userId, visible],
   );
 
+  // A volume that could not be read again is not known to be whole any
+  // more: the last answer is not shown as the current one.
+  const volumeQuery = useQuery(
+    {
+      queryKey: ["backup", userId, "volume"],
+      queryFn: async ({ signal }) => {
+        const volumes = await readInTime(listVolumes, signal, spaceReadLimit);
+        return volumes.find((item) => item.id === "volume:data") ?? volumes[0] ?? null;
+      },
+      enabled: shown,
+      staleTime: refreshEvery,
+      refetchInterval: refreshEvery,
+      retry: false,
+    },
+    client,
+  );
+  const volume = volumeQuery.isError ? undefined : volumeQuery.data;
+
   const navigate = useCallback((next: Page, options?: { spaceId?: string; focus?: string }) => {
     if (options?.spaceId) setSpaceId(options.spaceId);
     setFocus(options?.focus);
@@ -543,6 +569,8 @@ export function BackupCenter({
       toast,
       showInFiles,
       openTrash: onOpenTrash,
+      volume,
+      openStorage: onOpenStorage,
     }),
     [
       userId,
@@ -566,6 +594,8 @@ export function BackupCenter({
       toast,
       showInFiles,
       onOpenTrash,
+      volume,
+      onOpenStorage,
     ],
   );
 
@@ -1016,10 +1046,8 @@ function CreateSnapshotDialog({
           </div>
         )}
         <ul className={styles.bkFacts}>
-          <li>冻结这个空间此刻的全部文件，之后只读，可随时浏览和恢复。</li>
-          <li>适合在整理、批量改名或删除文件之前拍一份，出了差错可以整份找回。</li>
-          <li>创建时几乎不占空间；之后修改或删除的文件，旧内容会保留到快照被删除。</li>
-          <li>手动快照不会被定时快照的保留规则删除。</li>
+          <li>快照只读，可随时浏览和恢复；手动快照不会被自动删除。</li>
+          <li>之后修改或删除的文件，旧内容会一直占用空间，直到删除这份快照。</li>
         </ul>
       </form>
     </Dialog>
