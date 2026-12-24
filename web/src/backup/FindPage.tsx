@@ -1,5 +1,5 @@
 import { ArchiveRestore, ChevronRight, Download, FileSearch, History, Layers, Search, X } from "lucide-react";
-import { type ReactNode, useState } from "react";
+import { type KeyboardEvent, type ReactNode, useRef, useState } from "react";
 
 import { watchSession } from "../api/client";
 import type { Space } from "../api.generated";
@@ -80,7 +80,37 @@ export function FindPage({ shown }: { shown: boolean }) {
   // starts across all of them.
   const [chosen, setScope] = useState(allSpaces);
   const [query, setQuery] = useState("");
+  const inputRef = useRef<HTMLInputElement>(null);
   const scope = spaces.some(({ id }) => id === chosen) ? chosen : allSpaces;
+  const orderedScopes = [allSpaces, ...spaces.map(({ id }) => id)];
+  const moveScope = (event: KeyboardEvent<HTMLDivElement>) => {
+    if (event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return;
+    const buttons = Array.from(event.currentTarget.querySelectorAll<HTMLButtonElement>('button[role="radio"]'));
+    const index = buttons.findIndex((button) => button === event.target);
+    if (index < 0) return;
+    let next: number;
+    switch (event.key) {
+      case "ArrowLeft":
+      case "ArrowUp":
+        next = (index + buttons.length - 1) % buttons.length;
+        break;
+      case "ArrowRight":
+      case "ArrowDown":
+        next = (index + 1) % buttons.length;
+        break;
+      case "Home":
+        next = 0;
+        break;
+      case "End":
+        next = buttons.length - 1;
+        break;
+      default:
+        return;
+    }
+    event.preventDefault();
+    setScope(orderedScopes[next]);
+    buttons[next].focus();
+  };
   const targets = scope === allSpaces ? spaces : spaces.filter(({ id }) => id === scope);
   const text = query.trim();
   // The input and scope can stay while the window is minimized. The result
@@ -115,11 +145,14 @@ export function FindPage({ shown }: { shown: boolean }) {
               className={`${styles.bkSegmented} ${workspaceStyles.bkSegmented}`}
               role="radiogroup"
               aria-label="查找范围"
+              tabIndex={-1}
+              onKeyDown={moveScope}
             >
               <button
                 type="button"
                 role="radio"
                 aria-checked={scope === allSpaces}
+                tabIndex={scope === allSpaces ? 0 : -1}
                 className={scope === allSpaces ? `${styles.active} ${workspaceStyles.active}` : ""}
                 onClick={() => setScope(allSpaces)}
               >
@@ -132,6 +165,7 @@ export function FindPage({ shown }: { shown: boolean }) {
                   type="button"
                   role="radio"
                   aria-checked={scope === space.id}
+                  tabIndex={scope === space.id ? 0 : -1}
                   className={scope === space.id ? `${styles.active} ${workspaceStyles.active}` : ""}
                   onClick={() => setScope(space.id)}
                 >
@@ -147,6 +181,7 @@ export function FindPage({ shown }: { shown: boolean }) {
         <Search />
         <input
           autoFocus
+          ref={inputRef}
           value={query}
           maxLength={100}
           placeholder="输入文件名的一部分，例如“合同”或“.pdf”"
@@ -154,7 +189,15 @@ export function FindPage({ shown }: { shown: boolean }) {
           onChange={(event) => setQuery(event.target.value)}
         />
         {query && (
-          <button type="button" className={workspaceStyles.bkIconButton} aria-label="清除" onClick={() => setQuery("")}>
+          <button
+            type="button"
+            className={workspaceStyles.bkIconButton}
+            aria-label="清除"
+            onClick={(event) => {
+              if (document.activeElement === event.currentTarget) inputRef.current?.focus();
+              setQuery("");
+            }}
+          >
             <X />
           </button>
         )}
