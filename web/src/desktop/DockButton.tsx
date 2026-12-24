@@ -26,7 +26,7 @@ type ButtonProps = ComponentProps<"button"> &
     entry: DockEntry;
     leaving?: boolean;
     highlightRef?: Ref<HTMLSpanElement>;
-    onDismiss?: () => void;
+    onDismiss?: (keyboard: boolean) => void;
   };
 
 // The button works both on its own and as a Radix trigger once previews load.
@@ -55,7 +55,7 @@ export function DockButton({
       tabIndex={leaving ? -1 : undefined}
       onClick={(event) => {
         onClick?.(event);
-        onDismiss?.();
+        onDismiss?.(event.detail === 0);
         if (state === "focused") onMinimize(entry.id);
         else onOpen(entry.id);
       }}
