@@ -46,6 +46,7 @@ function AccountTodos({ userId, intent, onIntentHandled }: Props) {
   const [marked, setMarked] = useState<string>();
   const root = useRef<HTMLDivElement>(null);
   const scroller = useRef<HTMLDivElement>(null);
+  const heading = useRef<HTMLHeadingElement>(null);
   const { toast, element: toasts } = useToasts();
   const todos = list.data;
   // What is due counts from when the list was last read or changed.
@@ -178,6 +179,24 @@ function AccountTodos({ userId, intent, onIntentHandled }: Props) {
     );
     return (
       <div className={styles.tdScroll} ref={scroller}>
+        {list.error instanceof APIError && list.error.status >= 500 && (
+          <div className={styles.tdReadWarning}>
+            <span role="status">刷新失败，以下为上次读取的待办</span>
+            <button
+              type="button"
+              className={styles.tdSecondary}
+              disabled={list.isFetching}
+              onClick={(event) => {
+                // This button is disabled during the read and removed on success.
+                // Move only its own focus before that happens, never after the read.
+                if (document.activeElement === event.currentTarget) heading.current?.focus();
+                void list.refetch();
+              }}
+            >
+              重试刷新
+            </button>
+          </div>
+        )}
         {reminders.length > 0 && (
           <TodoSection id="td-reminders" title="要提醒的">
             <ul className={styles.tdReminders}>
@@ -251,7 +270,9 @@ function AccountTodos({ userId, intent, onIntentHandled }: Props) {
   return (
     <div className={styles.tdApp} ref={root}>
       <header className={styles.tdHead}>
-        <h2>待办</h2>
+        <h2 ref={heading} tabIndex={-1}>
+          待办
+        </h2>
         <button type="button" className={styles.tdPrimary} onClick={() => setEditing("new")} disabled={!todos}>
           <Plus size={15} /> 新建
         </button>
