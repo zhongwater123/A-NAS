@@ -1,5 +1,5 @@
 import { ArchiveRestore, ChevronRight, Download, FileSearch, History, Layers, Search, X } from "lucide-react";
-import { type ReactNode, useState } from "react";
+import { type ReactNode, useRef, useState } from "react";
 
 import { watchSession } from "../api/client";
 import type { Space } from "../api.generated";
@@ -19,6 +19,7 @@ import { useBackup } from "./BackupCenter";
 import styles from "./backup.module.css";
 import { type FindProgress, type FindScope, useFindReads } from "./findReads";
 import { formatCount, formatDateTime, formatDay, snapshotTitle } from "./format";
+import { SegmentedRadio } from "./parts";
 
 const collapsedVersions = 3;
 const allSpaces = "all";
@@ -80,6 +81,7 @@ export function FindPage({ shown }: { shown: boolean }) {
   // starts across all of them.
   const [chosen, setScope] = useState(allSpaces);
   const [query, setQuery] = useState("");
+  const searchInput = useRef<HTMLInputElement>(null);
   const scope = spaces.some(({ id }) => id === chosen) ? chosen : allSpaces;
   const targets = scope === allSpaces ? spaces : spaces.filter(({ id }) => id === scope);
   const text = query.trim();
@@ -111,34 +113,23 @@ export function FindPage({ shown }: { shown: boolean }) {
         </div>
         {spaces.length > 1 && (
           <div className={styles.bkHeadActions}>
-            <div
-              className={`${styles.bkSegmented} ${workspaceStyles.bkSegmented}`}
-              role="radiogroup"
-              aria-label="查找范围"
-            >
-              <button
-                type="button"
-                role="radio"
-                aria-checked={scope === allSpaces}
-                className={scope === allSpaces ? `${styles.active} ${workspaceStyles.active}` : ""}
-                onClick={() => setScope(allSpaces)}
-              >
-                <Layers />
-                全部空间
-              </button>
-              {spaces.map((space) => (
-                <button
-                  key={space.id}
-                  type="button"
-                  role="radio"
-                  aria-checked={scope === space.id}
-                  className={scope === space.id ? `${styles.active} ${workspaceStyles.active}` : ""}
-                  onClick={() => setScope(space.id)}
-                >
-                  {spaceLabel(space)}
-                </button>
-              ))}
-            </div>
+            <SegmentedRadio
+              label="查找范围"
+              options={[
+                {
+                  id: allSpaces,
+                  label: (
+                    <>
+                      <Layers />
+                      全部空间
+                    </>
+                  ),
+                },
+                ...spaces.map((space) => ({ id: space.id, label: spaceLabel(space) })),
+              ]}
+              value={scope}
+              onChange={setScope}
+            />
           </div>
         )}
       </header>
@@ -147,6 +138,7 @@ export function FindPage({ shown }: { shown: boolean }) {
         <Search />
         <input
           autoFocus
+          ref={searchInput}
           value={query}
           maxLength={100}
           placeholder="输入文件名的一部分，例如“合同”或“.pdf”"
@@ -154,7 +146,15 @@ export function FindPage({ shown }: { shown: boolean }) {
           onChange={(event) => setQuery(event.target.value)}
         />
         {query && (
-          <button type="button" className={workspaceStyles.bkIconButton} aria-label="清除" onClick={() => setQuery("")}>
+          <button
+            type="button"
+            className={workspaceStyles.bkIconButton}
+            aria-label="清除"
+            onClick={(event) => {
+              if (event.currentTarget === document.activeElement) searchInput.current?.focus();
+              setQuery("");
+            }}
+          >
             <X />
           </button>
         )}

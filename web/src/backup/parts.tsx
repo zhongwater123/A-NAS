@@ -1,4 +1,5 @@
 import { HardDrive, Minus, Plus, UsersRound } from "lucide-react";
+import type { ReactNode } from "react";
 
 import type { Space } from "../api.generated";
 import { spaceLabel } from "../lib/spaces";
@@ -22,6 +23,63 @@ export function OriginBadge({ origin }: { origin: SnapshotOrigin }) {
   );
 }
 
+// Native button radios keep keyboard focus and selection together.
+export function SegmentedRadio({
+  label,
+  options,
+  value,
+  onChange,
+}: {
+  label: string;
+  options: { id: string; label: ReactNode }[];
+  value: string;
+  onChange: (id: string) => void;
+}) {
+  return (
+    <div className={`${styles.bkSegmented} ${workspaceStyles.bkSegmented}`} role="radiogroup" aria-label={label}>
+      {options.map((option, index) => (
+        <button
+          key={option.id}
+          type="button"
+          role="radio"
+          aria-checked={option.id === value}
+          tabIndex={option.id === value ? 0 : -1}
+          onKeyDown={(event) => {
+            let next: number;
+            switch (event.key) {
+              case "ArrowLeft":
+              case "ArrowUp":
+                next = (index + options.length - 1) % options.length;
+                break;
+              case "ArrowRight":
+              case "ArrowDown":
+                next = (index + 1) % options.length;
+                break;
+              case "Home":
+                next = 0;
+                break;
+              case "End":
+                next = options.length - 1;
+                break;
+              default:
+                return;
+            }
+            event.preventDefault();
+            const buttons =
+              event.currentTarget.parentElement?.querySelectorAll<HTMLButtonElement>('button[role="radio"]');
+            buttons?.[next]?.focus();
+            onChange(options[next].id);
+          }}
+          className={option.id === value ? `${styles.active} ${workspaceStyles.active}` : ""}
+          onClick={() => onChange(option.id)}
+        >
+          {option.label}
+        </button>
+      ))}
+    </div>
+  );
+}
+
 // SpaceSwitcher picks the space a page works on.
 export function SpaceSwitcher({
   spaces,
@@ -34,48 +92,20 @@ export function SpaceSwitcher({
 }) {
   if (spaces.length < 2) return null;
   return (
-    <div className={`${styles.bkSegmented} ${workspaceStyles.bkSegmented}`} role="radiogroup" aria-label="空间">
-      {spaces.map((space, index) => (
-        <button
-          key={space.id}
-          type="button"
-          role="radio"
-          aria-checked={space.id === value}
-          tabIndex={space.id === value ? 0 : -1}
-          onKeyDown={(event) => {
-            let next: number;
-            switch (event.key) {
-              case "ArrowLeft":
-              case "ArrowUp":
-                next = (index + spaces.length - 1) % spaces.length;
-                break;
-              case "ArrowRight":
-              case "ArrowDown":
-                next = (index + 1) % spaces.length;
-                break;
-              case "Home":
-                next = 0;
-                break;
-              case "End":
-                next = spaces.length - 1;
-                break;
-              default:
-                return;
-            }
-            event.preventDefault();
-            const buttons =
-              event.currentTarget.parentElement?.querySelectorAll<HTMLButtonElement>('button[role="radio"]');
-            buttons?.[next]?.focus();
-            onChange(spaces[next].id);
-          }}
-          className={space.id === value ? `${styles.active} ${workspaceStyles.active}` : ""}
-          onClick={() => onChange(space.id)}
-        >
-          {space.kind === "shared" ? <UsersRound /> : <HardDrive />}
-          {spaceLabel(space)}
-        </button>
-      ))}
-    </div>
+    <SegmentedRadio
+      label="空间"
+      options={spaces.map((space) => ({
+        id: space.id,
+        label: (
+          <>
+            {space.kind === "shared" ? <UsersRound /> : <HardDrive />}
+            {spaceLabel(space)}
+          </>
+        ),
+      }))}
+      value={value}
+      onChange={onChange}
+    />
   );
 }
 
