@@ -31,7 +31,7 @@ import {
 import { useBackup } from "./BackupCenter";
 import styles from "./backup.module.css";
 import { formatClock, formatCount, formatDateTime, formatDay, restoredSnapshotName, snapshotTitle } from "./format";
-import { OriginBadge, SpaceSwitcher } from "./parts";
+import { OriginBadge, SegmentedRadio, SpaceSwitcher } from "./parts";
 
 interface Crumb {
   id: string;
@@ -468,32 +468,20 @@ function SnapshotBrowser({ snapshot, manage, onBack }: { snapshot: Snapshot; man
             </span>
           ))}
         </nav>
-        <div
-          className={`${styles.bkSegmented} ${workspaceStyles.bkSegmented} ${styles.small} ${workspaceStyles.small}`}
-          role="radiogroup"
-          aria-label="显示"
-        >
-          <button
-            type="button"
-            role="radio"
-            ref={allRef}
-            aria-checked={!onlyChanged}
-            className={onlyChanged ? "" : `${styles.active} ${workspaceStyles.active}`}
-            onClick={() => setOnlyChanged(false)}
-          >
-            全部
-          </button>
-          <button
-            type="button"
-            role="radio"
-            ref={differencesRef}
-            aria-checked={onlyChanged}
-            className={onlyChanged ? `${styles.active} ${workspaceStyles.active}` : ""}
-            onClick={() => setOnlyChanged(true)}
-          >
-            与现在不同{changed ? <span className={styles.bkCount}>{changed.length}</span> : null}
-          </button>
-        </div>
+        <SegmentedRadio
+          className={`${styles.small} ${workspaceStyles.small}`}
+          label="显示"
+          value={onlyChanged ? "different" : "all"}
+          onChange={(id) => setOnlyChanged(id === "different")}
+          options={[
+            { id: "all", label: "全部", ref: allRef },
+            {
+              id: "different",
+              ref: differencesRef,
+              label: <>与现在不同{changed ? <span className={styles.bkCount}>{changed.length}</span> : null}</>,
+            },
+          ]}
+        />
       </div>
       {entries && !compared && !onlyChanged && !error && (
         <div className={`${styles.bkLoading} ${styles.inline}`}>

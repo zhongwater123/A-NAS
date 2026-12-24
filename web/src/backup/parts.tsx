@@ -1,5 +1,5 @@
 import { HardDrive, Minus, Plus, UsersRound } from "lucide-react";
-import type { ReactNode } from "react";
+import type { ReactNode, Ref } from "react";
 
 import type { Space } from "../api.generated";
 import { spaceLabel } from "../lib/spaces";
@@ -29,17 +29,24 @@ export function SegmentedRadio({
   options,
   value,
   onChange,
+  className = "",
 }: {
   label: string;
-  options: { id: string; label: ReactNode }[];
+  options: { id: string; label: ReactNode; ref?: Ref<HTMLButtonElement> }[];
   value: string;
   onChange: (id: string) => void;
+  className?: string;
 }) {
   return (
-    <div className={`${styles.bkSegmented} ${workspaceStyles.bkSegmented}`} role="radiogroup" aria-label={label}>
+    <div
+      className={`${styles.bkSegmented} ${workspaceStyles.bkSegmented} ${className}`}
+      role="radiogroup"
+      aria-label={label}
+    >
       {options.map((option, index) => (
         <button
           key={option.id}
+          ref={option.ref}
           type="button"
           role="radio"
           aria-checked={option.id === value}
