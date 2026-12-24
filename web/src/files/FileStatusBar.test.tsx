@@ -35,7 +35,7 @@ it("keeps directory totals during upload progress and updates them when the show
     onOpenTransfers: open,
   };
   const { rerender } = render(<FileStatusBar {...props} />);
-  expect(screen.getByText("1 个应用资源，1 个文件夹，1 个文件")).toBeVisible();
+  expect(screen.getByText("1 个快捷方式，1 个文件夹，1 个文件")).toBeVisible();
   expect(screen.getByText("已筛选 3/4 项")).toBeVisible();
   const bytes = screen.getByText(/^文件共 /).textContent;
   expect(reads).toHaveBeenCalled();
