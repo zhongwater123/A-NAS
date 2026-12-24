@@ -1,4 +1,4 @@
-import { CSSProperties } from "react";
+import { CSSProperties, useMemo } from "react";
 
 import { formatBytes } from "../lib/bytes";
 import { useTransfers } from "../transfers/store";
@@ -26,10 +26,20 @@ export function FileStatusBar({
   onOpenTransfers: () => void;
 }) {
   const transfers = useTransfers();
-  const fileCount = shown.filter((item) => item.kind === "file").length;
-  const directoryCount = shown.filter((item) => item.kind === "directory").length;
-  const resourceCount = shown.filter((item) => item.kind === "resource").length;
-  const totalSize = shown.reduce((sum, item) => sum + (item.kind === "file" ? item.sizeBytes : 0), 0);
+  const { fileCount, directoryCount, resourceCount, totalSize } = useMemo(() => {
+    let fileCount = 0;
+    let directoryCount = 0;
+    let resourceCount = 0;
+    let totalSize = 0;
+    for (const item of shown) {
+      if (item.kind === "file") {
+        fileCount++;
+        totalSize += item.sizeBytes;
+      } else if (item.kind === "directory") directoryCount++;
+      else if (item.kind === "resource") resourceCount++;
+    }
+    return { fileCount, directoryCount, resourceCount, totalSize };
+  }, [shown]);
   const uploadsHere = transfers.uploads.filter(
     (upload) =>
       upload.target.spaceId === spaceID &&

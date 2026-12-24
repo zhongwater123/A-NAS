@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 
 import { type FileOrder, type OrderableFile, sortFiles } from "./useFileOrder";
 
@@ -67,4 +67,36 @@ describe("large folder ordering", () => {
       expect(result).not.toBe(items);
     }
   });
+});
+
+it("parses each modification timestamp at most once per sort and never caches across calls", () => {
+  const shared = { ...file("shared", "Shared"), modifiedAt: "invalid" };
+  const items = [
+    ...Array.from({ length: 400 }, (_, i) => ({
+      ...file(String(i), `File ${i % 20}`, i % 2 ? "resource" : "directory"),
+      modifiedAt: new Date(1700000000000 + ((i * 53) % 401) * 1000).toISOString(),
+    })),
+    shared,
+    shared,
+  ];
+  const order: FileOrder = { ...base, sortBy: "modifiedAt", pinned: new Set(["101", "102"]) };
+  const parse = vi.spyOn(Date, "parse");
+  try {
+    const sorted = sortFiles(items, order);
+    expect(parse.mock.calls.length).toBeLessThanOrEqual(items.length);
+    expect(sorted[0]?.id).toBe("102");
+    expect(sorted.filter((item) => item === shared)).toHaveLength(2);
+    expect(sorted).not.toBe(items);
+    parse.mockClear();
+    shared.modifiedAt = "2126-01-01";
+    const next = sortFiles(items, order);
+    expect(next.indexOf(shared)).toBeGreaterThan(sorted.indexOf(shared));
+    expect(parse.mock.calls.length).toBeLessThanOrEqual(items.length);
+    parse.mockClear();
+    sortFiles(items, { ...order, sortBy: "name" });
+    sortFiles(items, { ...order, sortBy: "manual" });
+    expect(parse).not.toHaveBeenCalled();
+  } finally {
+    parse.mockRestore();
+  }
 });

@@ -19,6 +19,7 @@ import {
   Share2,
   Trash2,
 } from "lucide-react";
+import { type KeyboardEvent, useRef } from "react";
 
 import type { Space } from "../api.generated";
 import styles from "./files.module.css";
@@ -161,6 +162,18 @@ export function FileCommandBar({
   activity: string;
 }) {
   const { sortBy, direction } = order;
+  const viewControl = useRef<HTMLDivElement>(null);
+  const viewTrigger = useRef<HTMLButtonElement>(null);
+  const closeViewMenu = () => {
+    if (viewControl.current?.contains(document.activeElement)) viewTrigger.current?.focus();
+    onViewMenuOpen(false);
+  };
+  const onViewMenuKeyDown = (event: KeyboardEvent<HTMLButtonElement>) => {
+    if (!viewMenuOpen || event.key !== "Escape") return;
+    event.preventDefault();
+    event.stopPropagation();
+    closeViewMenu();
+  };
   return (
     <div className={styles.fileActionBar} aria-label="文件命令">
       {/* A narrow window shows the icons alone, so every command is named here too. */}
@@ -256,10 +269,12 @@ export function FileCommandBar({
         <ArrowUpDown />
         <span>排序</span>
       </button>
-      <div className={styles.fileViewControl}>
+      <div className={styles.fileViewControl} ref={viewControl}>
         <button
           className={styles.fileCommandButton}
           aria-label="查看"
+          ref={viewTrigger}
+          onKeyDown={onViewMenuKeyDown}
           title="切换列表或图标视图"
           aria-expanded={viewMenuOpen}
           onClick={() => onViewMenuOpen(!viewMenuOpen)}
@@ -272,9 +287,10 @@ export function FileCommandBar({
           <div className={styles.fileViewMenu}>
             <button
               className={view === "list" ? styles.active : ""}
+              onKeyDown={onViewMenuKeyDown}
               onClick={() => {
                 onView("list");
-                onViewMenuOpen(false);
+                closeViewMenu();
               }}
             >
               <List />
@@ -282,9 +298,10 @@ export function FileCommandBar({
             </button>
             <button
               className={view === "icons" ? styles.active : ""}
+              onKeyDown={onViewMenuKeyDown}
               onClick={() => {
                 onView("icons");
-                onViewMenuOpen(false);
+                closeViewMenu();
               }}
             >
               <Grid2X2 />

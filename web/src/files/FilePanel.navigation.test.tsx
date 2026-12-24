@@ -1680,3 +1680,48 @@ it("says a refused folder was not created after leaving its place", async () => 
   expect(await screen.findByText(/归档”未创建：/)).toBeVisible();
   expect(screen.queryByText(/创建结果未确认/)).toBeNull();
 });
+
+it("returns keyboard focus to the view control after selection and Escape", async () => {
+  serve({ spaces: [space], entries: [file, directory] });
+  const user = userEvent.setup();
+  renderFiles();
+  await user.click(await screen.findByRole("row", { name: /A.bin/ }));
+  const trigger = screen.getByRole("button", { name: "查看" });
+
+  trigger.focus();
+  await user.keyboard("{Enter}");
+  await user.tab();
+  expect(screen.getByRole("button", { name: "列表视图" })).toHaveFocus();
+  await user.tab();
+  await user.keyboard("{Enter}");
+  expect(await screen.findByRole("option", { name: /A.bin/ })).toHaveAttribute("aria-selected", "true");
+  expect(trigger).toHaveFocus();
+
+  await user.keyboard("{Enter}");
+  await user.tab();
+  await user.keyboard("{Escape}");
+  expect(screen.queryByRole("button", { name: "列表视图" })).toBeNull();
+  expect(screen.getByRole("option", { name: /A.bin/ })).toHaveAttribute("aria-selected", "true");
+  expect(trigger).toHaveFocus();
+
+  await user.keyboard("{Enter}");
+  await user.tab();
+  await user.keyboard("{Enter}");
+  expect(await screen.findByRole("row", { name: /A.bin/ })).toHaveAttribute("aria-selected", "true");
+  expect(trigger).toHaveFocus();
+});
+
+it("does not reclaim a user's focus outside the open view control", async () => {
+  serve({ spaces: [space], entries: [file, directory] });
+  const user = userEvent.setup();
+  renderFiles();
+  await screen.findByRole("row", { name: /A.bin/ });
+  const trigger = screen.getByRole("button", { name: "查看" });
+  await user.click(trigger);
+  const search = screen.getByRole("searchbox", { name: "搜索当前目录" });
+  await user.click(search);
+  await user.keyboard("{Escape}");
+  expect(screen.queryByRole("button", { name: "列表视图" })).toBeNull();
+  expect(search).toHaveFocus();
+  expect(screen.getByRole("row", { name: /A.bin/ })).toBeInTheDocument();
+});
