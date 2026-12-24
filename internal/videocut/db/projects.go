@@ -45,12 +45,12 @@ func (tx *Tx) AddRegisteringProject(ctx context.Context, id, owner, name string,
 				VALUES(?, ?, ?, 'registering', ?, ?)`, id, owner, name, now, now); err != nil {
 		return err
 	}
-	return tx.addOwnProject(ctx, id, owner)
+	return tx.AddOwnProject(ctx, id, owner)
 }
 
-// addOwnProject records projectID as one VideoCut made, before any grant is
+// AddOwnProject records projectID as one VideoCut made, before any grant is
 // registered for it.
-func (tx *Tx) addOwnProject(ctx context.Context, projectID, owner string) error {
+func (tx *Tx) AddOwnProject(ctx context.Context, projectID, owner string) error {
 	_, err := tx.tx.ExecContext(ctx, "INSERT OR IGNORE INTO own_projects(id, owner_user_id) VALUES(?, ?)", projectID, owner)
 	return err
 }

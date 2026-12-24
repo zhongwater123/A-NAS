@@ -29,7 +29,7 @@ func TestASampleNotInstalledIsNotFound(t *testing.T) {
 	if _, err := store.VenusTimeline(ctx, "user:alice", id); !errors.Is(err, domain.ErrNotFound) {
 		t.Fatalf("timeline: %v", err)
 	}
-	if _, err := store.VenusCandidates(ctx, "user:alice", id, 1); !errors.Is(err, domain.ErrNotFound) {
+	if _, err := store.VenusCandidates(ctx, "user:alice", id, 1, false); !errors.Is(err, domain.ErrNotFound) {
 		t.Fatalf("candidates: %v", err)
 	}
 	if _, err := store.VenusProjectAssets(ctx, "user:alice", id); !errors.Is(err, domain.ErrNotFound) {
@@ -66,11 +66,11 @@ func TestTheSampleReadsAsInstalled(t *testing.T) {
 			t.Fatalf("%s's timeline = %+v", owner, timeline)
 		}
 	}
-	candidates, err := store.VenusCandidates(ctx, "user:bob", id, 11)
+	candidates, err := store.VenusCandidates(ctx, "user:bob", id, 11, false)
 	if err != nil || candidates.Slot != 11 || len(candidates.Items) != 3 || candidates.Items[0].Duration != 2 {
 		t.Fatalf("candidates = %+v, %v", candidates, err)
 	}
-	if _, err := store.VenusCandidates(ctx, "user:bob", id, 12); !errors.Is(err, domain.ErrNotFound) {
+	if _, err := store.VenusCandidates(ctx, "user:bob", id, 12, false); !errors.Is(err, domain.ErrNotFound) {
 		t.Fatalf("slot 12: %v", err)
 	}
 	videos, err := store.VenusProjectAssets(ctx, "user:alice", id)
@@ -80,6 +80,12 @@ func TestTheSampleReadsAsInstalled(t *testing.T) {
 	}
 	if _, err := store.ExportVenus(ctx, "user:alice", id, " "); !errors.Is(err, domain.ErrInvalid) {
 		t.Fatalf("export without a key: %v", err)
+	}
+	if _, err := store.ExportVenusAtRevision(ctx, alice, id, "sample", new(2)); !errors.Is(err, domain.ErrTimelineConflict) {
+		t.Fatalf("wrong sample revision: %v", err)
+	}
+	if _, err := store.ExportVenusAtRevision(ctx, alice, id, "sample", new(1)); err != nil {
+		t.Fatalf("sample revision: %v", err)
 	}
 	for _, key := range []string{"e1", "e1", "e2"} {
 		sample, err := store.ExportVenus(ctx, "user:alice", id, key)

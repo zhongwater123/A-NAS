@@ -53,6 +53,21 @@ export async function askAssistant(
   }
 }
 
+/** Videos for a slot by what they show, one of each: the 画面 panel's search, apart from the conversation. */
+export const searchQuery = (workId: string, slot: number, text: string, assetId: string, opening: string) =>
+  queryOptions({
+    queryKey: ["videocut", "work", workId, "search", opening, slot, text, assetId] as const,
+    enabled: !!text,
+    retry: false,
+    gcTime: 0,
+    queryFn: async ({ signal }) => {
+      const given = AbortSignal.any([signal, AbortSignal.timeout(ASSISTANT_TIMEOUT)]);
+      const reply = await ask(workId, text, slot, opening, given, true);
+      if (reply.kind !== "results" && reply.kind !== "none_found") throw new Error(reply.kind);
+      return reply.group?.items ?? [];
+    },
+  });
+
 /** Keeps a reply's 赞 or 踩 (M8-7). */
 export const rate = (workId: string, messageId: string, rating: AssistantRating) =>
   rateReply(workId, messageId, rating);

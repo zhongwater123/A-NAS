@@ -55,12 +55,12 @@ func TestATimelineTheWorkerCannotRenderIsRefused(t *testing.T) {
 		"a shot over 12 seconds": func(tl *domain.VenusTimeline) {
 			tl.Shots[1].End, tl.Duration = 14.1, 14.1
 		},
-		"a film over 150 seconds": func(tl *domain.VenusTimeline) {
+		"a film over 480 seconds": func(tl *domain.VenusTimeline) {
 			tl.Shots = nil
-			for i := range 16 {
+			for i := range 49 {
 				tl.Shots = append(tl.Shots, exportShot(float64(i)*10, float64(i+1)*10, 0, 1, false))
 			}
-			tl.Duration = 160
+			tl.Duration = 490
 		},
 	}
 	for name, change := range cases {

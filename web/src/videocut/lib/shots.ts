@@ -4,9 +4,8 @@
 import type { Shot } from "../api/client";
 
 // SLOWEST is the slowest a browser plays a video: playbackRate below about
-// 1/16 throws NotSupportedError. A shot slowed more plays at 1/16 and then
-// holds its last frame to the end of its slot; the exported film is slowed
-// by FFmpeg and has no such limit.
+// 1/16 throws NotSupportedError. Below it, the player seeks against the song
+// clock rather than playing at the nearest supported rate.
 export const SLOWEST = 1 / 16;
 
 /** Times closer than this are the same time. */
@@ -30,6 +29,6 @@ export const rateOf = (shot: Shot) => Math.max(shot.speed, SLOWEST);
 
 /** Where in its video a shot is t seconds into the film, and whether its video has run out and holds. */
 export function sourceAt(shot: Shot, t: number): { at: number; held: boolean } {
-  const played = Math.max(0, t - shot.start) * rateOf(shot);
+  const played = Math.max(0, t - shot.start) * shot.speed;
   return played >= shot.to - shot.from ? { at: shot.to, held: true } : { at: shot.from + played, held: false };
 }

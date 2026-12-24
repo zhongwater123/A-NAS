@@ -7,6 +7,7 @@ import {
   Poll,
   type Route,
   ShownProvider,
+  staleWork,
   useLocalAnswers,
   useUploadingHere,
   useUploadLabel,
@@ -40,6 +41,10 @@ const standIns =
 
 export function VideoCutPanel({ poll = 5_000 }: { poll?: number }) {
   if (standIns) use(standIns);
+  return <VenusShell poll={poll} Home={StartPage} Film={CutPage} />;
+}
+
+export function VenusShell({ poll, Home, Film }: { poll: number; Home: typeof StartPage; Film: typeof CutPage }) {
   const [client] = useState(
     () => new QueryClient({ defaultOptions: { queries: { retry: 1, staleTime: 2_000, refetchOnWindowFocus: false } } }),
   );
@@ -49,9 +54,13 @@ export function VideoCutPanel({ poll = 5_000 }: { poll?: number }) {
       toStart: () => setRoute({ page: "start" }),
       backFromWork: (workId: string) =>
         setRoute((current) => (current.page === "work" && current.workId === workId ? { page: "start" } : current)),
-      openWork: (workId: string) => setRoute({ page: "work", workId }),
+      openWork: (workId: string) => {
+        // A background job may have finished just after the list was read.
+        staleWork(client, workId);
+        setRoute({ page: "work", workId });
+      },
     }),
-    [],
+    [client],
   );
   const root = useRef<HTMLDivElement>(null);
   const shown = useWindowShown(root);
@@ -66,7 +75,11 @@ export function VideoCutPanel({ poll = 5_000 }: { poll?: number }) {
               <WindowRoot.Provider value={root}>
                 <VenusProviders>
                   <div className={layout.content}>
-                    {route.page === "start" ? <StartPage /> : <WorkRoute key={route.workId} workId={route.workId} />}
+                    {route.page === "start" ? (
+                      <Home />
+                    ) : (
+                      <WorkRoute Film={Film} key={route.workId} workId={route.workId} />
+                    )}
                   </div>
                 </VenusProviders>
               </WindowRoot.Provider>
@@ -85,19 +98,22 @@ function LocalAnswers() {
   return null;
 }
 
-function WorkRoute({ workId }: { workId: string }) {
+type Film = typeof CutPage;
+
+function WorkRoute({ workId, Film }: { workId: string; Film: Film }) {
   return (
     <>
       <UploadStallBanner workId={workId} />
-      <WorkPage workId={workId} />
+      <WorkPage workId={workId} Film={Film} />
     </>
   );
 }
 
-function WorkPage({ workId }: { workId: string }) {
+function WorkPage({ workId, Film }: { workId: string; Film: Film }) {
   const work = useWork(workId);
   const uploadingHere = useUploadingHere(workId);
-  useWorkAnnouncements(work.data);
+  // The refinement screen owns its download, scoped to the initiating window.
+  useWorkAnnouncements(work.data, Film !== CutPage);
   // A failed read that is not isGone keeps what was read before, or offers
   // to read again.
   if (isGone(work.error)) return <Empty text={messages.workGone} />;
@@ -117,6 +133,6 @@ function WorkPage({ workId }: { workId: string }) {
   return pageOf(work.data.state, uploadingHere) === "prepare" ? (
     <PreparePage work={work.data} />
   ) : (
-    <CutPage work={work.data} />
+    <Film work={work.data} />
   );
 }

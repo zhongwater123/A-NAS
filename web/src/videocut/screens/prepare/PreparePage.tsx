@@ -1,22 +1,19 @@
+import { useState } from "react";
+
 import type { Project } from "../../api/client";
 import { PrepareScreen, usePrepareScreen } from "../../app/prepare";
-import { useNav } from "../../app/shell";
+import { usePreview } from "../../app/shell";
 import { waitsForUploadSlot } from "../../lib/pages";
 import { ActionButton } from "../../ui/ActionButton";
-import { ExitFullScreen } from "../../ui/ExitFullScreen";
+import { ConfirmDialog } from "../../ui/ConfirmDialog";
 import { messages } from "../../ui/messages";
-import styles from "../layout.module.css";
-import { AddFiles } from "./AddFiles";
+import { useToast } from "../../ui/Toast";
+import { VenusStar } from "../../ui/VenusMark";
 import { DayOverview } from "./DayOverview";
-import { ImportStatus } from "./ImportStatus";
+import { ImportBar } from "./ImportBar";
 import own from "./prepare.module.css";
 import { AspectPicker, MusicPicker, StylePicker } from "./Settings";
 
-// The prepare page (M3, M4), laid out as the HTML prototype's
-// (prototype-desktop-v3.html, 用户 12-11): the import's progress and
-// failures under the top bar (M3-1, M3-2); the files by day on the left
-// (M3-3) with 添加素材 floating over them (M3-4); 设置 on the right, 360
-// wide, with 开始生成 at its foot (M4).
 export function PreparePage({ work }: { work: Project }) {
   return (
     <PrepareScreen work={work}>
@@ -26,33 +23,52 @@ export function PreparePage({ work }: { work: Project }) {
 }
 
 function Prepare({ work }: { work: Project }) {
-  const nav = useNav();
-  const { generate, noneHere } = usePrepareScreen();
-  const allRead = work.state === "pending" && work.files.every((file) => file.read);
-  const chosen = work.files.filter((file) => file.selected).length;
-  // Without the files in this tab there is nothing to upload: the top bar
-  // asks for them again (2026-12-02 用户决定).
-  const ready = allRead && chosen > 0 && !noneHere;
+  const { selection, generate, importing, paused, missingSelected, missingSelectedNow } = usePrepareScreen();
+  const song = usePreview("song");
+  const [askStars, setAskStars] = useState(false);
+  // The omitted stars being selected, before 开始生成 goes on. Any other
+  // selection still being saved leaves the button on: generating waits for it.
+  const [including, setIncluding] = useState(false);
+  const toast = useToast();
+  const omitted = work.files.filter((f) => f.starred && !f.selected);
+  const includeStars = async () => {
+    setAskStars(false);
+    setIncluding(true);
+    const saved = await selection.change(omitted.map((f) => ({ fileId: f.id, selected: true })));
+    setIncluding(false);
+    if (!saved) return;
+    if (missingSelectedNow(saved)) {
+      toast(messages.missingStarOriginal);
+      return;
+    }
+    void generate.start();
+  };
+  const allRead = work.state === "pending" && !importing;
+  const chosen = work.files.filter((file) => file.read && !file.readFailed && file.selected).length;
+  const ready = allRead && chosen > 0 && !missingSelected;
   const uploadBlocked = allRead && waitsForUploadSlot(work);
   return (
-    <div className={styles.page}>
-      <header className={styles.topBar}>
-        <button type="button" className={styles.back} onClick={nav.toStart}>
-          {messages.back}
-        </button>
-        <h1>{work.name}</h1>
-        <ExitFullScreen />
-      </header>
+    <div className={own.page}>
+      <ImportBar work={work} />
+      {askStars && omitted.length > 0 && (
+        <ConfirmDialog
+          title={messages.starsTitle}
+          message={messages.starsMessage(omitted.length)}
+          cancel={messages.adjustStars}
+          confirm={messages.includeStars}
+          confirmTone="primary"
+          onCancel={() => setAskStars(false)}
+          onConfirm={() => void includeStars()}
+        />
+      )}
       <div className={own.prepare}>
-        <ImportStatus work={work} />
-        <div className={own.body}>
+        <div className={own.body} inert={generate.starting}>
           <div className={own.files}>
             <DayOverview work={work} />
           </div>
-          <AddFiles work={work} />
           <aside className={own.settings} aria-label={messages.settingsTitle}>
+            <MusicPicker work={work} locked={generate.starting} />
             <h2 className={own.settingsHead}>{messages.settingsTitle}</h2>
-            <MusicPicker work={work} />
             <AspectPicker work={work} />
             <StylePicker work={work} />
             <div className={own.generate}>
@@ -61,10 +77,16 @@ function Prepare({ work }: { work: Project }) {
               {uploadBlocked && <p className={own.hint}>{messages.uploadBusy}</p>}
               <ActionButton
                 className={own.primary}
-                onClick={() => void generate.start()}
-                disabled={generate.starting || !ready || uploadBlocked}
+                onClick={() => {
+                  song.stop();
+                  if (omitted.some((f) => f.readFailed || f.missingOnResume)) toast(messages.missingStarOriginal);
+                  else if (omitted.length) setAskStars(true);
+                  else void generate.start();
+                }}
+                disabled={generate.starting || including || !ready || uploadBlocked}
               >
-                {messages.startGenerating}
+                {!importing && <VenusStar />}
+                {importing ? (paused ? messages.waitForResume : messages.waitForImport) : messages.startGenerating}
               </ActionButton>
             </div>
           </aside>

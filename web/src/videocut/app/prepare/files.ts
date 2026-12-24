@@ -1,17 +1,15 @@
 // The prepare page's files (M3): 勾选 and 星标, each file as this tab has it,
-// and the upload of the selected files.
-import { useMutation, useQueryClient } from "@tanstack/react-query";
+// and the files refused when some were added.
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useSyncExternalStore } from "react";
 
 import type { Project } from "../../api/client";
-import { type LocalImport, localImport, missingFiles, noneHere, ResumeSelectionChanged } from "../../model/localImport";
-import { resumeWithFiles, selectionMutation, uploadAfter } from "../../model/prepare";
-import { venusUpload } from "../../model/venusUpload";
+import { importIssuesQuery, importingFiles, type Rejection, setImportIssues } from "../../model/importBatch";
+import { type LocalImport, localImport, missingFiles, missingSelectedCount } from "../../model/localImport";
+import { selectionMutation } from "../../model/prepare";
 import type { SelectionChange } from "../../model/works";
-import { failureOf, useAnnounce } from "../shell/announce";
 import { useAfterSkip, useEntryOf, useLocalFiles } from "../shell/localFiles";
 import { useSay } from "../shell/say";
-import { useSetWork } from "../shell/works";
 
 /**
  * 勾选 and 星标 (M3-3), saved as they change. The page shows a change at
@@ -28,7 +26,7 @@ export function useSelection(workId: string) {
   return {
     select: (fileId: string, selected: boolean) => mutation.mutateAsync([{ fileId, selected }]),
     star: (fileId: string, starred: boolean) => mutation.mutateAsync([{ fileId, starred }]),
-    // Several at once, all or none: a whole day, or a star that selects too.
+    // Several at once, all or none: a whole day, or an explicit uncheck and unstar.
     // A refusal, as a sixth star, is said here, never thrown at the page; it
     // answers the project as saved, or nothing where the server did not take
     // the change.
@@ -38,53 +36,54 @@ export function useSelection(workId: string) {
 }
 
 /**
- * The upload of the selected files, as the desktop's Venus upload has it
- * in this tab (venusUpload.ts): state is undefined where this tab uploads
- * nothing for the project. resume goes on after an interruption (继续上传,
- * 重新选择文件继续), and the upload with it, with the files this tab has.
+ * How many of the files a project would upload this tab has not got, as after
+ * a reload, for a page that needs only that: it is drawn again when the
+ * answer changes, not as each file is read.
  */
-export function useUpload(work: Project) {
-  const announce = useAnnounce();
-  const uploads = useSyncExternalStore(venusUpload.subscribe, venusUpload.getSnapshot);
-  const client = useQueryClient();
-  const setWork = useSetWork();
-  const resume = useMutation({
-    mutationFn: ({ chosen, confirmedMissing }: { chosen: File[]; confirmedMissing: readonly string[] }) =>
-      resumeWithFiles(client, work, chosen, confirmedMissing),
-    onError(error) {
-      if (error instanceof ResumeSelectionChanged) return announce({ kind: "resumeSelectionChanged" });
-      const failure = failureOf(error);
-      announce(failure.code === "nothing_selected" ? { kind: "resumeNeedsOriginal" } : { kind: "failed", failure });
-    },
-    onSuccess({ project, added, failed, skipped }) {
-      if (added.format || added.tooLarge || added.overLimit || failed || skipped) {
-        announce({
-          kind: "filesSkipped",
-          format: added.format,
-          tooLarge: added.tooLarge,
-          overLimit: added.overLimit,
-          unreadable: failed,
-          skipped,
-        });
-      }
-      setWork(uploadAfter(project));
-    },
-  });
+export function useMissingSelected(work: Project, store: LocalImport = localImport) {
+  return useSyncExternalStore(store.subscribe, () => missingSelectedCount(work, store.getSnapshot().entries));
+}
+
+/**
+ * Whether files of the project are still to be read, and whether the member
+ * paused the reading (暂停导入), for a page that needs only that: like
+ * useMissingSelected, drawn again when an answer changes.
+ */
+export function useImporting(work: Project, store: LocalImport = localImport) {
   return {
-    state: uploads[work.id],
-    resumeMissing: (chosen: File[]) => localImport.resumeMissing(work, chosen),
-    resume: (chosen: File[], confirmedMissing: readonly string[] = []) => resume.mutate({ chosen, confirmedMissing }),
-    resuming: resume.isPending,
+    importing: useSyncExternalStore(store.subscribe, () => importingFiles(work, store.getSnapshot().entries)),
+    paused: useSyncExternalStore(store.subscribe, () => Boolean(store.getSnapshot().batches.get(work.id)?.paused)),
+  };
+}
+
+/** How many this tab has not got of the files of a project as just saved, read when called. */
+export const missingSelectedNow = (work: Project, store: LocalImport = localImport) =>
+  missingSelectedCount(work, store.getSnapshot().entries);
+
+/** The files refused when files were added, kept with the project while the window is open. */
+export function useImportIssues(workId: string) {
+  const client = useQueryClient();
+  return {
+    issues: useQuery(importIssuesQuery(workId)).data,
+    add: (issues: Rejection[]) => setImportIssues(client, workId, (old) => [...old, ...issues]),
+    clear: () => setImportIssues(client, workId, () => []),
   };
 }
 
 /**
- * Whether this tab has none of the files a project would upload (noneHere
- * in localImport.ts), for a page that needs only that: it is drawn again
- * when the answer changes, not as each file is read.
+ * Which of the files to upload this tab cannot read, looked at before an
+ * interrupted upload goes on: a file chosen earlier may have moved since.
+ * Only the latest check answers, and only while the component that asked is
+ * on screen, so that no older one opens a question or resumes the upload.
  */
-export function useNoneHere(work: Project, store: LocalImport = localImport) {
-  return useSyncExternalStore(store.subscribe, () => noneHere(work, store.getSnapshot().entries));
+export function useResumeCheck(work: Project) {
+  const { mutate, isPending } = useMutation({
+    mutationFn: (chosen: File[]) => localImport.resumeMissing(work, chosen),
+  });
+  return {
+    check: (chosen: File[], onAnswer: (missing: string[]) => void) => mutate(chosen, { onSuccess: onAnswer }),
+    checking: isPending,
+  };
 }
 
 /**
@@ -98,21 +97,32 @@ export function useProjectFiles(work: Project) {
   const said = useSay();
   const entryOf = useEntryOf(entries, work.id);
   return {
-    // This tab has none of the files to upload, as after a reload: they are
-    // wanted again (重新选择文件继续).
-    noneHere: noneHere(work, entries),
+    // How many of the files to upload this tab has not got, as after a
+    // reload: they are wanted again.
+    missingSelected: missingSelectedCount(work, entries),
     minutesLeft: minutesLeft[work.id],
     entryOf,
     missing: missingFiles(work, entries),
     add: (files: File[]) => said(localImport.addToProject(work.id, files, work.fileCount)),
+    // 停止导入: the files of the batch not read are taken out; undefined when
+    // the project went with them.
+    cancelBatch: async (files: Project["files"]) => {
+      const left = await localImport.cancelBatch(work.id, files);
+      afterSkip(work.id, left);
+      return left;
+    },
+    // 暂停 and 继续 the reading, and a batch of failed files read again.
+    pause: (stop: boolean) => localImport.pause(work.id, stop),
+    beginRetry: (keys: string[]) => localImport.beginRetry(work.id, keys),
     // Whether it read; asked again while it reads, it answers the same.
     retry: (key: string) => localImport.retry(key, work.id),
     // Whether the file was taken out: "deleted" when it was the last and
     // the project went with it (useAfterSkip), so that the page says
-    // nothing of skipping (#952); false when refused.
-    skip: (fileId: string, key = "") =>
+    // nothing of skipping (#952); false when refused. ignoreAllFailed takes
+    // out every failed file, and keeps the project though none is left.
+    skip: (fileId: string, key = "", ignoreAllFailed = false) =>
       said(
-        localImport.skip(work.id, fileId, key).then((left) => {
+        localImport.skip(work.id, fileId, key, ignoreAllFailed).then((left) => {
           afterSkip(work.id, left);
           return left ? ("skipped" as const) : ("deleted" as const);
         }),

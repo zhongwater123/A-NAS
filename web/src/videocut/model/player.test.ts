@@ -166,7 +166,8 @@ describe("the song as the clock", () => {
     songAt(audio, 1.5);
     const slowed = videos[player.getView().front];
     expect(slowed.playbackRate).toBe(SLOWEST);
-    // 0.5 s at 1/16 is past the 0.005 s of video: it holds its last frame.
+    // Slower than an element can play, it is stepped with the song: 0.5 s at
+    // 1/100 is all 0.005 s of video, so it holds its last frame.
     expect(slowed.currentTime).toBe(0.005);
     expect(playing.has(slowed)).toBe(false);
     close();

@@ -7,7 +7,7 @@ import { http, server } from "../../../test/server";
 import { VenusFake } from "../../mocks/fake";
 import { videocutHandlers } from "../../mocks/handlers";
 import { messages } from "../../ui/messages";
-import { VideoCutPanel } from "../../VideoCutPanel";
+import { VideoCutPanel } from "./LegacyPanel";
 
 // 撤销、重做与刷新 (M6-5) on the stand-ins: one step each way, the keys, and
 // 刷新 and a conflict leaving nothing to undo or redo.
@@ -52,7 +52,7 @@ describe("撤销、重做与刷新 (M6-5)", () => {
     expect(button(messages.refresh)).toBeEnabled();
   });
 
-  it("undoes one step only, and redoes the step undone (the spec's 撤销只有一步)", async () => {
+  it("undoes the first edit and redoes it until a new edit replaces it", async () => {
     const panel = await openShot(5);
     const before = beatIn(5);
     await userEvent.click(candidatesIn(panel)[0]);

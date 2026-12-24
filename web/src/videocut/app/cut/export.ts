@@ -4,15 +4,26 @@ import { useCallback, useEffect } from "react";
 
 import type { Project } from "../../api/client";
 import { startExport } from "../../model/export";
+import { rereadTimeline } from "../../model/timeline";
 import { exportedKey, workTold } from "../../model/told";
 import { exportEnded, exportStarted } from "../../model/track";
 import { keys } from "../../model/works";
 import { failureOf, useAnnounce } from "../shell/announce";
 import { downloadFilm } from "../shell/media";
 import { useSetWork } from "../shell/works";
-import { useCutStore, useLocked } from "./cutStore";
+import { noHistory, useCutStore, useLocked } from "./cutStore";
 
 const { tell } = workTold;
+
+/**
+ * An export asked of one revision of the film: onQueued once it renders,
+ * onConflict when the film moved on meanwhile and is read again.
+ */
+export interface ExportRequest {
+  baseRevision: number;
+  onQueued: () => void;
+  onConflict: () => void;
+}
 
 /**
  * 导出 (M9-1), from its button and from the 重试 of a failed export. It
@@ -32,6 +43,8 @@ const { tell } = workTold;
  * it again and useTracking keeps no second export.done for it.
  * start answers whether the export started; a refusal is told here, never
  * thrown. It stays the same function while the page does.
+ * download starts the download of the film there is, and tells it. A film
+ * is named as the page's downloadName says, if it does.
  */
 export function useExport(workId: string) {
   const locked = useLocked();
@@ -39,46 +52,66 @@ export function useExport(workId: string) {
   const announce = useAnnounce();
   const setWork = useSetWork();
   const client = useQueryClient();
-  const start = useCallback(async () => {
-    // A film there already: downloaded, told, and started and done at once.
-    const download = (made: Project, reused: boolean) => {
-      const exportedAt = made.film?.exportedAt;
-      const size = made.film?.size;
-      if (exportedAt) workTold.remember([exportedKey(workId, exportedAt)]);
-      downloadFilm(workId);
-      announce({ kind: "exported", workId, size });
-      const mark = reused ? { reused } : {};
-      exportStarted(workId, mark);
-      exportEnded(workId, "export.done", { bytes: size, ...mark }, exportedAt);
-    };
-    if (store.get().sample) {
-      let sample: Project;
-      try {
-        sample = await startExport(workId);
-      } catch (error) {
-        announce({ kind: "failed", failure: failureOf(error) });
-        return false;
+  const download = useCallback(
+    (size: number | undefined, name = store.get().downloadName) => {
+      downloadFilm(workId, name);
+      announce({ kind: "exported", workId, size, name });
+    },
+    [workId, store, announce],
+  );
+  const start = useCallback(
+    async (request?: ExportRequest) => {
+      // A film there already: downloaded, told, and started and done at once.
+      const deliver = (made: Project, reused: boolean) => {
+        const exportedAt = made.film?.exportedAt;
+        const size = made.film?.size;
+        if (exportedAt) workTold.remember([exportedKey(workId, exportedAt)]);
+        download(size);
+        const mark = reused ? { reused } : {};
+        exportStarted(workId, mark);
+        exportEnded(workId, "export.done", { bytes: size, ...mark }, exportedAt);
+      };
+      if (store.get().sample) {
+        let sample: Project;
+        try {
+          sample = await startExport(workId);
+        } catch (error) {
+          announce({ kind: "failed", failure: failureOf(error) });
+          return false;
+        }
+        deliver(sample, false);
+        return true;
       }
-      download(sample, false);
-      return true;
-    }
-    return locked(async () => {
-      const answer = await startExport(workId);
-      if (answer.state === "exported") {
-        download(answer, true);
-        setWork(answer);
-        return;
-      }
-      // Kept before anything reads the project again, which may already
-      // find the export done or failed (useTracking). Only an export that
-      // began: a key repeated after an edit is answered with the project as
-      // it is, which no export.done or export.fail would end (交叉评审 #1088).
-      if (answer.state === "exporting") exportStarted(workId);
-      setWork(answer);
-      await client.invalidateQueries({ queryKey: keys.works });
-    });
-  }, [locked, store, announce, setWork, client, workId]);
-  return { start };
+      return locked(
+        async () => {
+          const answer = await startExport(workId, request?.baseRevision);
+          if (answer.state === "exported") {
+            deliver(answer, true);
+            setWork(answer);
+            return;
+          }
+          // Kept before anything reads the project again, which may already
+          // find the export done or failed (useTracking). Only an export that
+          // began: a key repeated after an edit is answered with the project as
+          // it is, which no export.done or export.fail would end (交叉评审 #1088).
+          if (answer.state === "exporting") {
+            request?.onQueued();
+            exportStarted(workId);
+          }
+          setWork(answer);
+          await client.invalidateQueries({ queryKey: keys.works });
+        },
+        async ({ code }) => {
+          if (code !== "timeline_conflict") return;
+          request?.onConflict();
+          store.set({ history: noHistory });
+          await rereadTimeline(client, workId);
+        },
+      );
+    },
+    [locked, store, announce, setWork, client, workId, download],
+  );
+  return { start, download };
 }
 
 // useExportFailure tells a failed export once, on this device ("told" by

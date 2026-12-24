@@ -26,9 +26,11 @@ import (
 // answers grant_not_found and a project whose grant was revoked cannot
 // register again.
 type library struct {
-	mu        sync.Mutex
-	down      bool
-	inactive  bool
+	mu       sync.Mutex
+	down     bool
+	inactive bool
+	// away are the videos on the NAS whose original cannot be opened now.
+	away      map[string]bool
 	videos    map[string]video
 	grants    map[string]*grant
 	next      int
@@ -64,6 +66,7 @@ type library struct {
 
 // A video lasts ten seconds unless seconds says otherwise.
 type video struct {
+	nas           *photos.NASSource
 	owner, object string
 	trashed       bool
 	takenAt       time.Time
@@ -171,6 +174,9 @@ func (l *library) Lookup(_ context.Context, grantID string, ids []string) ([]pho
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	g, err := l.usable(grantID)
+	if err == nil && slices.ContainsFunc(ids, func(id string) bool { return l.away[id] }) {
+		err = refused(photosapi.GrantOriginalUnavailable)
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -195,7 +201,7 @@ func (l *library) Lookup(_ context.Context, grantID string, ids []string) ([]pho
 			if v.seconds > 0 {
 				seconds = v.seconds
 			}
-			out = append(out, photos.GrantedAsset{AssetID: id, Status: photos.GrantAvailable, ObjectID: v.object, Duration: seconds, TakenAt: &taken,
+			out = append(out, photos.GrantedAsset{AssetID: id, Status: photos.GrantAvailable, NAS: v.nas, ObjectID: v.object, Duration: seconds, TakenAt: &taken,
 				Width: 1920, Height: 1080, Windows: state, Cards: state, Quality: state, Descriptions: state})
 		}
 	}

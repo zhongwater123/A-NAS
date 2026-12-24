@@ -30,7 +30,6 @@ import type {
   VideoCutTimeline,
 } from "../../api.generated";
 import { draftCoverFile } from "../lib/cover";
-import { daysName } from "../lib/days";
 import { isUnsent } from "../lib/pages";
 
 // FakeError is an answer other than success: its status and error code,
@@ -176,6 +175,7 @@ const GUIDES: [RegExp, VideoCutAssistantReply["category"]][] = [
 // Step is what an undo or a redo puts back: the timeline with each slot's
 // candidates and blacklist as they were.
 interface Step {
+  changed?: number[];
   timeline: VideoCutTimeline;
   replaced?: Map<number, VideoCutCandidate[]>;
   blacklist?: Map<number, Set<string>>;
@@ -186,9 +186,9 @@ interface Stored {
   project: VideoCutProject;
   requestKeys: Map<string, string>;
   timeline?: VideoCutTimeline;
-  // Before the last edit, for its undo; after it, once undone, for its redo.
-  undo?: Step;
-  redo?: Step;
+  // Previous and next snapshots follow the service’s 32-step limit.
+  undo?: Step[];
+  redo?: Step[];
   assets: VideoCutProjectAsset[];
   thumbnails?: Map<string, ArrayBuffer>;
   // What a pending proxy becomes, by video, and after how many more reads
@@ -550,15 +550,20 @@ export class VenusFake {
       if (this.clock - stored.reportedAt < timeout) continue;
       switch (project.state) {
         case "importing":
-          this.stored.delete(id);
-          continue;
         case "pending": {
+          if (project.state === "importing") {
+            if (!project.files.some((file) => file.read && !file.readFailed)) {
+              this.stored.delete(id);
+              continue;
+            }
+            project.state = "pending";
+          }
           const read = project.files.filter((file) => file.read);
           if (read.length === project.files.length) continue;
           project.files = read;
           project.fileCount = read.length;
           project.filesRead = read.length;
-          this.followSelection(project);
+          this.autoAspect(project);
           break;
         }
         case "uploading":
@@ -576,8 +581,9 @@ export class VenusFake {
     requestKey: string,
     files: VideoCutLocalFile[],
     importDraftId?: string,
+    folderName?: string,
   ): { project: VideoCutProject; created: boolean } {
-    const request = JSON.stringify([createRequest(files), importDraftId]);
+    const request = JSON.stringify([createRequest(files), importDraftId, folderName]);
     const made = this.taken(requestKey, request);
     if (made) return { project: made.project, created: false };
     if (importDraftId && this.importDrafts.get(importDraftId)?.projectId) throw new FakeError(409, "conflict");
@@ -586,8 +592,7 @@ export class VenusFake {
     const at = this.now();
     const project: VideoCutProject = {
       id: this.nextId("project"),
-      // putFiles names it by its files' days.
-      name: "",
+      name: this.projectName(folderName),
       sample: false,
       state: "importing",
       createdAt: at,
@@ -598,7 +603,7 @@ export class VenusFake {
       settings: {
         song: this.builtinSong(catalog.defaults.song),
         aspect: catalog.defaults.aspect,
-        aspectMode: "auto",
+        aspectMode: "manual",
         style: catalog.defaults.style,
         filmDuration: filmSeconds(),
       },
@@ -646,8 +651,10 @@ export class VenusFake {
         // Told again before it is read, as 继续选择 may: what was read stays.
         if (known.read && !read) continue;
         if (known.missingOnResume && read) Object.assign(known, { missingOnResume: undefined, selected: !readFailed });
+        if (local.nasAssetId && known.readFailed) known.selected = true;
         Object.assign(known, local, { read, readFailed });
-        if (readFailed) Object.assign(known, { selected: false, starred: false });
+        if (local.nasAssetId) Object.assign(known, { assetId: local.nasAssetId, upload: "done" });
+        if (readFailed) known.selected = false;
         continue;
       }
       if (next.length >= MAX_FILES) throw new FakeError(422, "too_many_files");
@@ -658,7 +665,8 @@ export class VenusFake {
         id: this.nextId("file"),
         selected: !readFailed,
         starred: false,
-        upload: "none",
+        upload: local.nasAssetId ? "done" : "none",
+        ...(local.nasAssetId ? { assetId: local.nasAssetId } : {}),
         analysis: "none",
       });
     }
@@ -666,30 +674,27 @@ export class VenusFake {
     project.fileCount = next.length;
     project.filesRead = next.filter((file) => file.read).length;
     if (project.state === "importing" && isRead(next)) project.state = "pending";
-    if (project.state === "importing" || project.state === "pending") this.followSelection(project);
+    if (project.state === "importing" || project.state === "pending") this.autoAspect(project);
   }
 
-  // followSelection works out again what the selected files decide while
-  // importing or pending: the aspect, while automatic, and the name.
-  private followSelection(project: VideoCutProject) {
-    this.autoAspect(project);
-    this.rename(project);
-  }
-
-  // rename names the project by the days of its selected files read well,
-  // as the server does (domain.VenusName, UniqueVenusName): 11-02至11-07·2天
-  // counts the days with videos, 未知日期 without any, and a number follows
-  // a name another of the projects has.
-  private rename(project: VideoCutProject) {
-    const base = daysName(
-      project.files.filter((file) => file.selected && file.read && !file.readFailed).map((file) => file.takenAt),
-    );
-    const taken = new Set(
-      [...this.stored.values()].filter((s) => s.project.id !== project.id).map((s) => s.project.name),
-    );
-    let name = base;
-    for (let n = 2; taken.has(name); n++) name = `${base}（${n}）`;
-    project.name = name;
+  private projectName(folder?: string) {
+    if (folder !== undefined && (!folder.trim() || [...folder].length > 255 || /[/\\\r\n\0]/.test(folder))) {
+      throw new FakeError(400, "validation_failed");
+    }
+    const names = [...this.stored.values()].filter((s) => !s.project.sample).map((s) => s.project.name);
+    const base = [...(folder?.trim() ?? "新的旅行")].slice(0, 60).join("").trimEnd();
+    if (folder && !names.includes(base)) return base;
+    let highest = folder ? 1n : 0n;
+    const fit = (size: number) => [...base].slice(0, Math.max(0, 60 - size)).join("");
+    for (const name of names) {
+      const match = /^(.+) ([0-9]+)$/.exec(name);
+      if (match && match[1] === fit(match[2].length + 1)) {
+        const number = BigInt(match[2]);
+        if (number > highest) highest = number;
+      }
+    }
+    const suffix = " " + String(highest + 1n);
+    return fit(suffix.length) + suffix;
   }
 
   // autoAspect sets the aspect by the selected files while it is automatic:
@@ -705,6 +710,25 @@ export class VenusFake {
     }
     if (landscape + portrait === 0) return;
     project.settings.aspect = portrait > landscape ? "9:16" : "16:9";
+  }
+
+  cancelImport(id: string, fileIds: string[]): VideoCutProject | undefined {
+    const requested = new Set(fileIds);
+    if (!requested.size || requested.size > MAX_FILES || requested.size !== fileIds.length || requested.has(""))
+      throw new FakeError(400, "validation_failed");
+    const stored = this.writable(id);
+    this.inState(stored, "importing", "pending");
+    const { project } = stored;
+    const cancelled = project.files.filter(
+      (file) => requested.has(file.id) && !file.starred && (!file.read || file.readFailed),
+    );
+    if (!cancelled.length) return project;
+    if (cancelled.length === project.files.length) {
+      this.stored.delete(id);
+      return undefined;
+    }
+    for (const file of cancelled) this.removeFile(id, file.id);
+    return project;
   }
 
   putThumbnail(id: string, fileId: string, jpeg: ArrayBuffer) {
@@ -723,23 +747,28 @@ export class VenusFake {
     return jpeg;
   }
 
-  // removeFile is 跳过; taking out the last file deletes the project, and
-  // it answers undefined then.
-  removeFile(id: string, fileId: string): VideoCutProject | undefined {
+  // A failed import may return to preparation with no usable files.
+  // Skipping the last non-failed file still deletes the project.
+  removeFile(id: string, fileId: string, ignoreAllFailed = false): VideoCutProject | undefined {
     const stored = this.writable(id);
     this.inState(stored, "importing", "pending");
-    const files = stored.project.files.filter((file) => file.id !== fileId);
-    if (files.length === stored.project.files.length) throw new FakeError(404, "not_found");
-    if (files.length === 0) {
+    const target = stored.project.files.find((file) => file.id === fileId);
+    if (!target) throw new FakeError(404, "not_found");
+    if (ignoreAllFailed && !target.readFailed) throw new FakeError(409, "project_state");
+    const files = stored.project.files.filter((file) =>
+      ignoreAllFailed ? !file.readFailed || file.starred : file.id !== fileId,
+    );
+    if (files.length === 0 && !target.readFailed) {
       this.stored.delete(id);
       return undefined;
     }
-    stored.thumbnails?.delete(fileId);
+    for (const file of stored.project.files)
+      if (ignoreAllFailed ? file.readFailed && !file.starred : file.id === fileId) stored.thumbnails?.delete(file.id);
     stored.project.files = files;
     stored.project.fileCount = files.length;
     stored.project.filesRead = files.filter((file) => file.read).length;
     if (stored.project.state === "importing" && isRead(files)) stored.project.state = "pending";
-    this.followSelection(stored.project);
+    this.autoAspect(stored.project);
     this.touch(stored);
     return stored.project;
   }
@@ -754,16 +783,12 @@ export class VenusFake {
       // A file the browser could not read is never chosen.
       if ((file.readFailed || file.missingOnResume) && (change.selected || change.starred))
         throw new FakeError(400, "validation_failed");
-      if (change.starred && change.selected === false) throw new FakeError(400, "validation_failed");
       if (change.selected !== undefined) file.selected = change.selected;
       if (change.starred !== undefined) file.starred = change.starred;
-      // A star is within 勾选: starring selects, leaving out unstars.
-      if (change.starred) file.selected = true;
-      if (change.selected === false) file.starred = false;
     }
     if (next.filter((file) => file.starred).length > MAX_STARS) throw new FakeError(422, "too_many_stars");
     stored.project.files = next;
-    this.followSelection(stored.project);
+    this.autoAspect(stored.project);
     this.touch(stored);
     return stored.project;
   }
@@ -771,6 +796,7 @@ export class VenusFake {
   settings(
     id: string,
     change: {
+      name?: string;
       aspect?: string;
       aspectMode?: "auto" | "manual";
       style?: string;
@@ -780,6 +806,17 @@ export class VenusFake {
   ): VideoCutProject {
     const stored = this.writable(id);
     const project = stored.project;
+    if (change.name !== undefined) {
+      const name = change.name.trim();
+      if (Object.keys(change).length !== 1 || !name || [...change.name].length > 60 || /[\r\n\0]/.test(change.name)) {
+        throw new FakeError(400, "validation_failed");
+      }
+      if (project.name !== name) {
+        project.name = name;
+        this.touch(stored);
+      }
+      return project;
+    }
     this.inState(stored, "importing", "pending");
     // Every change is checked before any is made: a refused request changes nothing.
     if (change.aspect !== undefined && !catalog.aspects.some((a) => a.id === change.aspect)) {
@@ -911,6 +948,8 @@ export class VenusFake {
     if (!isRead(stored.project.files)) throw new FakeError(409, "files_unread");
     const chosen = stored.project.files.filter((file) => file.selected).length;
     if (chosen === 0) throw new FakeError(422, "nothing_selected");
+    if (stored.project.files.some((file) => file.starred && !file.selected))
+      throw new FakeError(400, "validation_failed");
     if (stored.project.settings.song?.status === "unusable") throw new FakeError(422, "song_unusable");
     if (this.hasUploadsLeft(stored.project) && this.uploadBlocked(id)) throw new FakeError(409, "upload_busy");
     stored.recovering = false;
@@ -978,6 +1017,7 @@ export class VenusFake {
       const reported = accounted.delete(file.id);
       if (file.upload === "done") continue;
       if (!reported) throw new FakeError(409, "project_state");
+      if (missing.has(file.id) && file.starred) throw new FakeError(400, "validation_failed");
       if (missing.has(file.id)) Object.assign(file, { selected: false, starred: false, missingOnResume: true });
     }
     if (accounted.size) throw new FakeError(409, "project_state");
@@ -1010,7 +1050,7 @@ export class VenusFake {
   prepareFailed(id: string): VideoCutProject {
     const stored = this.writable(id);
     if (stored.project.state === "pending" && stored.recovering) return stored.project;
-    this.inState(stored, "failed");
+    this.inState(stored, "failed", "upload_interrupted");
     stored.recovering = true;
     stored.project.state = "pending";
     stored.project.failure = undefined;
@@ -1199,12 +1239,25 @@ export class VenusFake {
     return stored.timeline;
   }
 
-  candidates(id: string, slot: number): VideoCutCandidates {
+  candidates(id: string, slot: number, distinctAssets = false): VideoCutCandidates {
     const timeline = this.timeline(id);
     const shot = timeline.shots.find((s) => s.slot === slot);
     if (!shot) throw new FakeError(404, "not_found");
     // In the film, or deleted from this slot: not offered.
     const used = new Set([...timeline.shots.map((s) => s.beat), ...(this.find(id).blacklist?.get(slot) ?? [])]);
+    if (distinctAssets) {
+      const ids = new Set(timeline.shots.map((s) => s.assetId));
+      ids.delete(shot.assetId);
+      const items = [...ids].slice(0, CANDIDATES).map((assetId, i) => ({
+        assetId,
+        beat: assetId + "/alternate-" + slot,
+        from: i,
+        to: i + SLOT_SECONDS,
+        duration: SLOT_SECONDS,
+        fitted: false,
+      }));
+      return { slot, items };
+    }
     // The beats taken out, latest first, then new ones: six at most, as the contract says.
     const items: VideoCutCandidate[] = (this.find(id).replaced?.get(slot) ?? [])
       .filter((c) => !used.has(c.beat))
@@ -1246,7 +1299,7 @@ export class VenusFake {
             : Math.min(Math.max(0, edit.at - length / 2), Math.max(0, SOURCE_SECONDS - length));
         const picked =
           around === undefined
-            ? this.candidates(id, edit.slot).items.find((c) => c.beat === edit.beat)
+            ? this.candidates(id, edit.slot, edit.beat.includes("/alternate-")).items.find((c) => c.beat === edit.beat)
             : { assetId: edit.beat.split("/")[0], from: around, to: around + length, fitted: false };
         const { beat, assetId, from, to, fitted } = shot;
         const out = { beat, assetId, from, to, fitted, duration: to - from };
@@ -1258,8 +1311,8 @@ export class VenusFake {
         Object.assign(shot, {
           beat: edit.beat,
           assetId: picked?.assetId ?? edit.beat.split("/")[0],
-          from: picked?.from ?? 0,
-          to: picked?.to ?? SLOT_SECONDS,
+          from: edit.from ?? picked?.from ?? 0,
+          to: edit.from === undefined ? (picked?.to ?? SLOT_SECONDS) : edit.from + length,
           fitted: picked?.fitted ?? false,
           anchor: true,
         });
@@ -1324,19 +1377,22 @@ export class VenusFake {
       }
       case "move_shot": {
         // The dragged card's shot takes the slot it is let go on, the shots
-        // between moving up one; each keeps its content, the slot its times.
+        // between moving up one; each keeps its content and length.
         const from = at(edit.slot);
         const to = at(edit.to);
-        if (from.slot === to.slot || from.part !== to.part) throw new FakeError(400, "validation_failed");
+        if (from.slot === to.slot) throw new FakeError(400, "validation_failed");
         const lo = Math.min(from.slot, to.slot);
         const hi = Math.max(from.slot, to.slot);
         const range = shots.filter((s) => s.slot >= lo && s.slot <= hi);
         // The shots in their new order; each one's candidates and blacklist
         // go with it, as the server's do (#963 review).
-        const order = range.map(({ slot, beat, assetId, sourceDuration, from, to, speed, anchor, fitted }) => ({
-          slot,
-          content: { beat, assetId, sourceDuration, from, to, speed, anchor, fitted },
-        }));
+        const order = range.map(
+          ({ slot, beat, assetId, sourceDuration, from, to, speed, anchor, fitted, start, end }) => ({
+            slot,
+            length: end - start,
+            content: { beat, assetId, sourceDuration, from, to, speed, anchor, fitted },
+          }),
+        );
         const [moved] = order.splice(edit.slot - lo, 1);
         order.splice(edit.to - lo, 0, moved);
         const carry = <T>(kept: Map<number, T> | undefined): Map<number, T> | undefined => {
@@ -1349,7 +1405,11 @@ export class VenusFake {
           });
           return next;
         };
-        range.forEach((shot, k) => Object.assign(shot, fitInto(shot, order[k].content)));
+        let cursor = range[0].start;
+        range.forEach((shot, k) => {
+          Object.assign(shot, order[k].content, { start: cursor, end: cursor + order[k].length });
+          cursor = shot.end;
+        });
         changed = range.map((s) => s.slot);
         stored.replaced = carry(stored.replaced);
         stored.blacklist = carry(stored.blacklist);
@@ -1369,7 +1429,7 @@ export class VenusFake {
       }
     }
     // One step back is to before this edit; the step a last undo took back is gone.
-    stored.undo = stepBefore;
+    stored.undo = [...(stored.undo ?? []), { ...stepBefore, changed }].slice(-32);
     stored.redo = undefined;
     stored.timeline = {
       ...before,
@@ -1406,12 +1466,16 @@ export class VenusFake {
     if (baseRevision !== now.revision) throw new FakeError(409, "timeline_conflict");
     const left = this.stepOf(stored);
     // An undo replays from what the edit changed; a redo from what it changes again.
-    const changed = back ? now.changedSlots : step.timeline.changedSlots;
+    const changed = step.changed;
+    const past = back ? "undo" : "redo",
+      future = back ? "redo" : "undo";
+    stored[past]?.pop();
+    stored[future] = [...(stored[future] ?? []), { ...left, changed }].slice(-32);
     stored.timeline = {
       ...step.timeline,
       revision: now.revision + 1,
-      canUndo: !back,
-      canRedo: back,
+      canUndo: !!stored.undo?.length,
+      canRedo: !!stored.redo?.length,
       changedSlots: changed,
     };
     // unfilledSlots tells of the swap just made: an undo answers none, even
@@ -1420,13 +1484,6 @@ export class VenusFake {
     delete stored.timeline.droppedAnchors;
     stored.replaced = step.replaced;
     stored.blacklist = step.blacklist;
-    if (back) {
-      stored.undo = undefined;
-      stored.redo = left;
-    } else {
-      stored.redo = undefined;
-      stored.undo = left;
-    }
     // Changed again after an export: 已完成, as an edit leaves it.
     if (stored.project.state === "exported") stored.project.state = "ready";
     this.touch(stored);
@@ -1437,17 +1494,19 @@ export class VenusFake {
     const stored = this.writable(id);
     this.inState(stored, "ready", "exported");
     if (baseRevision !== this.timeline(id).revision) throw new FakeError(409, "timeline_conflict");
-    if (!stored.undo) throw new FakeError(409, "nothing_to_undo");
-    return this.goTo(stored, baseRevision, stored.undo, true);
+    const step = stored.undo?.at(-1);
+    if (!step) throw new FakeError(409, "nothing_to_undo");
+    return this.goTo(stored, baseRevision, step, true);
   }
 
-  // redo puts back the step the last undo took back (M6-5); only that one.
+  // redo puts back the step the last undo took back (M6-5); one step at a time.
   redo(id: string, baseRevision: number): VideoCutTimeline {
     const stored = this.writable(id);
     this.inState(stored, "ready", "exported");
     if (baseRevision !== this.timeline(id).revision) throw new FakeError(409, "timeline_conflict");
-    if (!stored.redo) throw new FakeError(409, "nothing_to_redo");
-    return this.goTo(stored, baseRevision, stored.redo, false);
+    const step = stored.redo?.at(-1);
+    if (!step) throw new FakeError(409, "nothing_to_redo");
+    return this.goTo(stored, baseRevision, step, false);
   }
 
   // reportEvents keeps the page's events (PRD 3.6); the same batch again keeps nothing more.
@@ -1485,13 +1544,20 @@ export class VenusFake {
   // ask sorts a sentence by the words the fake looks for (UNSUPPORTED,
   // GUIDES): 找 searches, 哪天 and 什么 ask about the shot, anything else is
   // not understood. 找 with 没有 in it finds nothing.
-  ask(id: string, text: string, slot?: number): VideoCutAssistantReply {
+  ask(id: string, text: string, slot?: number, distinctAssets = false): VideoCutAssistantReply {
     const stored = this.find(id);
     const timeline = this.timeline(id);
     stored.replies ??= new Map();
     const reply = { id: `reply:${id}:${stored.replies.size + 1}` };
     stored.replies.set(reply.id, undefined);
     const target = slot ?? timeline.shots[0]?.slot ?? 1;
+    if (distinctAssets) {
+      if (!this.search) return { ...reply, kind: "search_unavailable" };
+      const items = this.candidates(id, target, true).items.map((c) => ({ ...c, at: c.from + c.duration / 2 }));
+      return !items.length || /没有/.test(text)
+        ? { ...reply, kind: "none_found" }
+        : { ...reply, kind: "results", group: { title: text, slot: target, items } };
+    }
     for (const [words, category, effect] of UNSUPPORTED) {
       if (words.test(text)) return { ...reply, kind: "unsupported", category, ...(effect && { effect }) };
     }

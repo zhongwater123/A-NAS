@@ -3,7 +3,9 @@
 // through (src/transfers/store.ts). app/ subscribes with
 // useSyncExternalStore; nothing here is React.
 import { transferStore } from "../../transfers/store";
+import type { Project } from "../api/client";
 import { heldUpload, type UploadHold } from "./album";
+import { keyOf, projectFileKey } from "./localImport";
 import { type UploadFailure, venusUpload } from "./venusUpload";
 
 /** Both stores an upload's progress and stall are read from. */
@@ -58,4 +60,37 @@ export function uploadStall(workId: string): UploadStall | undefined {
   if (last && same(last, stall)) return last;
   lastStalls.set(workId, stall);
   return stall;
+}
+
+/** The transfer queue's uploads, the same object until one changes: what uploadEstimate reads. */
+export const queuedUploads = () => transferStore.getSnapshot().uploads;
+export const subscribeQueue = (listener: () => void) => transferStore.subscribe(listener);
+
+/** How much of a project's upload is done, and about how many seconds are left while it moves. */
+export function uploadEstimate(work: Project, uploads: ReturnType<typeof queuedUploads>) {
+  // Ignore earlier attempts, other transfers, and anything already counted by the service.
+  const active = new Map(
+    uploads
+      .filter((u) => u.target.destination?.resumeKey === work.id && u.phase !== "canceled")
+      .map((u) => [keyOf(u.file, u.file.lastModified), u]),
+  );
+  let total = 0;
+  let done = 0;
+  let speed = 0;
+  for (const file of work.files) {
+    if (!file.selected || file.readFailed || file.nasAssetId) continue;
+    total += file.size;
+    if (file.upload === "done") {
+      done += file.size;
+      continue;
+    }
+    const task = active.get(projectFileKey(file));
+    if (!task) continue;
+    done += Math.min(file.size, task.transferred);
+    if (task.phase === "running") speed += task.speed;
+  }
+  return {
+    percent: total ? Math.floor((done * 100) / total) : undefined,
+    seconds: speed > 0 && total > done ? (total - done) / speed : undefined,
+  };
 }

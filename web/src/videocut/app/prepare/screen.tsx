@@ -8,14 +8,15 @@ import { createContext, type ReactNode, useContext } from "react";
 
 import type { Project } from "../../api/client";
 import { useGenerate } from "../shell/making";
-import { useNoneHere, useSelection } from "./files";
+import { missingSelectedNow, useImporting, useMissingSelected, useSelection } from "./files";
 import { lastSongOf, rememberSong, useSettings } from "./settings";
 
 function useViewModel(work: Project) {
   const selection = useSelection(work.id);
   const settings = useSettings(work.id);
   const generate = useGenerate(work.id);
-  const noneHere = useNoneHere(work);
+  const { importing, paused } = useImporting(work);
+  const missingSelected = useMissingSelected(work);
   return {
     work,
     /** 勾选 and 星标, saved as they change. */
@@ -24,8 +25,12 @@ function useViewModel(work: Project) {
     settings: { ...settings, lastSongOf, rememberSong },
     /** 开始生成. */
     generate,
-    /** Whether this tab has none of the files the project would upload. */
-    noneHere,
+    /** Whether files are still to be read, and whether the member paused the reading. */
+    importing,
+    paused,
+    /** How many of the files the project would upload this tab has not got; missingSelectedNow counts for a project just saved. */
+    missingSelected,
+    missingSelectedNow,
   };
 }
 

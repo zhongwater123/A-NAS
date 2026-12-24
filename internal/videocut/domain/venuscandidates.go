@@ -291,11 +291,7 @@ func (c *VenusCandidates) alike(beat string) []string {
 		if !ok || clip.beat == beat || len(u) != len(of) {
 			continue
 		}
-		dot := 0.0
-		for i := range u {
-			dot += u[i] * of[i]
-		}
-		all = append(all, scored{clip.beat, dot, clip.order})
+		all = append(all, scored{clip.beat, dot(of, u), clip.order})
 	}
 	slices.SortFunc(all, func(a, b scored) int { return cmp.Or(cmp.Compare(b.score, a.score), cmp.Compare(a.order, b.order)) })
 	out := make([]string, len(all))
@@ -341,4 +337,119 @@ func VenusMean(vectors []float32, dimensions int) []float32 {
 		mean[d] = float32(sum[d] / float64(n))
 	}
 	return mean
+}
+
+// dot is the cosine similarity of two unit vectors of the same dimension.
+func dot(a, b []float64) float64 {
+	score := 0.0
+	for i := range a {
+		score += a[i] * b[i]
+	}
+	return score
+}
+
+// RefinementPool supplements the planner's shortlist with one representative
+// of each other video in the timeline. Used windows are valid explicit
+// choices when a small project has no unseen footage left. The application
+// verifies the entire pool with a single grant lookup before showing it.
+func (t *VenusTimeline) RefinementPool(slot int) []VenusShot {
+	i := slot - 1
+	if i < 0 || i >= len(t.Shots) {
+		return nil
+	}
+	seen := map[string]bool{t.Shots[i].AssetID: true}
+	var blocked []string
+	if i < len(t.Blocked) {
+		blocked = t.Blocked[i]
+	}
+	var pool []VenusShot
+	add := func(c VenusShot) {
+		if seen[c.AssetID] || c.SourceDuration <= 0 || slices.Contains(blocked, c.Beat) {
+			return
+		}
+		seen[c.AssetID] = true
+		pool = append(pool, into(t.Shots[i], c))
+	}
+	if i < len(t.Candidates) {
+		for _, c := range t.Candidates[i] {
+			add(c)
+		}
+	}
+	for _, candidates := range t.Candidates {
+		for _, c := range candidates {
+			add(c)
+		}
+	}
+	for _, c := range t.Shots {
+		add(c)
+	}
+	return pool
+}
+
+func (t *VenusTimeline) adjacent(slot int, asset string) bool {
+	i := slot - 1
+	return i > 0 && i < len(t.Shots) && t.Shots[i-1].AssetID == asset ||
+		i >= 0 && i+1 < len(t.Shots) && t.Shots[i+1].AssetID == asset
+}
+
+// RefinementShots is the applied shot followed by a bounded pool of
+// eligible alternatives. A succession of search replacements may have
+// returned more former shots than the generation pool originally held.
+func (t *VenusTimeline) RefinementShots(slot int) []VenusShot {
+	pool := t.RefinementPool(slot)
+	return append([]VenusShot{t.Shots[slot-1]}, pool[:min(len(pool), VenusCandidatesKept)]...)
+}
+
+// RefinementOrder combines the planned/applied picture and its neighbours.
+// Similarity to both sides favours a bridge over matching one side alone.
+// Preserve planning order when context and playback features tie.
+func (t *VenusTimeline) RefinementOrder(shots []VenusShot, means map[string][]float32) []string {
+	base := unitOf(means[shots[0].Beat])
+	if base == nil {
+		return nil
+	}
+	var neighbours [][]float64
+	slot := shots[0].Slot
+	for _, i := range []int{slot - 2, slot} {
+		if slot > 0 && i >= 0 && i < len(t.Shots) {
+			if u := unitOf(means[t.Shots[i].Beat]); len(u) == len(base) {
+				neighbours = append(neighbours, u)
+			}
+		}
+	}
+	used := map[string]bool{}
+	for _, s := range t.Shots {
+		used[s.AssetID] = true
+	}
+	type rank struct{ similarity, normal, fresh int }
+	scores := map[string]rank{}
+	var order []string
+	for _, c := range shots[1:] {
+		u := unitOf(means[c.Beat])
+		if len(u) != len(base) {
+			continue
+		}
+		score := 2 * dot(base, u)
+		for _, neighbour := range neighbours {
+			score += dot(neighbour, u)
+		}
+		score /= float64(2 + len(neighbours))
+		if t.adjacent(slot, c.AssetID) {
+			score -= 0.15
+		}
+		r := rank{similarity: int(math.Round(score * 100))}
+		if c.Speed == 1 {
+			r.normal = 1
+		}
+		if !used[c.AssetID] {
+			r.fresh = 1
+		}
+		scores[c.Beat] = r
+		order = append(order, c.Beat)
+	}
+	slices.SortStableFunc(order, func(a, b string) int {
+		x, y := scores[a], scores[b]
+		return cmp.Or(y.similarity-x.similarity, y.normal-x.normal, y.fresh-x.fresh)
+	})
+	return order
 }

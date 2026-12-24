@@ -17,6 +17,9 @@ import (
 // pure function, so that generating and the cut page's edits fill the same
 // way.
 
+// ErrVenusStarUnavailable prevents completing a film without a required file.
+var ErrVenusStarUnavailable = errors.New("starred footage unavailable")
+
 // ErrVenusTooFew: the usable clips last less than half the film, or there
 // are none (PRD 3.1, 素材不足).
 var ErrVenusTooFew = errors.New("the usable clips last less than half the film")
@@ -238,7 +241,9 @@ func VenusFill(in VenusFillInput) (VenusFilled, error) {
 		}
 	}
 	filled.Shots = shots
-	filled.StarredLeftOut = in.placeStars(filled.Shots, clips, used)
+	if !in.placeStars(filled.Shots, clips, used) {
+		return VenusFilled{}, ErrVenusStarUnavailable
+	}
 	in.separateWindows(shots, clips, byBeat, owners)
 	return filled, nil
 }
@@ -315,8 +320,18 @@ func (in VenusFillInput) placeWindows(shots []VenusShot, clips []venusClip, byBe
 			continue
 		}
 		ranked := in.orderOf(owners[i], clips, byBeat)
-		keepStar := slices.Contains(in.Starred, shot.AssetID) &&
-			!slices.ContainsFunc(occupied, func(other VenusShot) bool { return other.AssetID == shot.AssetID })
+		needed := 0
+		for _, video := range in.Starred {
+			if video == shot.AssetID {
+				needed++
+			}
+		}
+		for _, fixed := range occupied {
+			if fixed.AssetID == shot.AssetID {
+				needed--
+			}
+		}
+		keepStar := needed > 0
 		ranked = slices.DeleteFunc(ranked, func(other venusClip) bool {
 			return (other.video != shot.AssetID && (keepStar || makesLongRun(shots, i, other.video))) ||
 				(len(clips) >= len(shots) && count[other.beat] > 0 && other.beat != shot.Beat)
@@ -634,32 +649,37 @@ func (in VenusFillInput) slot(n int) VenusMusicSlot {
 	return VenusMusicSlot{}
 }
 
-// placeStars puts each starred video the shots left out in the place of the
-// last shot not starred of the part nearest it in shooting order, its clip
-// the video's longest beat (author's default, 决策 4 星标), and says how many
-// starred videos it could not place: those without a clip, and those past
-// every shot already starred.
-func (in VenusFillInput) placeStars(shots []VenusShot, clips []venusClip, used map[string]bool) int {
-	left := 0
+// placeStars reserves one shot per starred file, even when two files
+// refer to the same library asset. Extra appearances are replaceable.
+func (in VenusFillInput) placeStars(shots []VenusShot, clips []venusClip, used map[string]bool) bool {
+	required, available := map[string]int{}, map[string]int{}
 	for _, video := range in.Starred {
-		if slices.ContainsFunc(shots, func(s VenusShot) bool { return s.AssetID == video }) {
+		required[video]++
+	}
+	for _, shot := range shots {
+		available[shot.AssetID]++
+	}
+	for _, video := range in.Starred {
+		if available[video] >= required[video] {
 			continue
 		}
 		var best *venusClip
 		for i := range clips {
 			c := clips[i]
-			if c.video == video && !used[c.beat] && (best == nil || c.end-c.start > best.end-best.start) {
+			if c.video != video {
+				continue
+			}
+			if best == nil || used[best.beat] && !used[c.beat] ||
+				used[best.beat] == used[c.beat] && c.end-c.start > best.end-best.start {
 				best = &clips[i]
 			}
 		}
 		if best == nil {
-			left++
-			continue
+			return false
 		}
-		// The shot nearest in shooting order whose video is not starred.
 		target := -1
 		for i, shot := range slices.Backward(shots) {
-			if slices.Contains(in.Starred, shot.AssetID) {
+			if available[shot.AssetID] <= required[shot.AssetID] {
 				continue
 			}
 			if target < 0 || math.Abs(float64(in.when(*best).Sub(in.shotWhen(shot)))) < math.Abs(float64(in.when(*best).Sub(in.shotWhen(shots[target])))) {
@@ -667,14 +687,15 @@ func (in VenusFillInput) placeStars(shots []VenusShot, clips []venusClip, used m
 			}
 		}
 		if target < 0 {
-			left++
-			continue
+			return false
 		}
+		available[shots[target].AssetID]--
+		available[video]++
 		used[best.beat] = true
 		replaced := in.shot(shots[target].Part-1, shots[target].Slot-1, *best)
 		shots[target] = replaced
 	}
-	return left
+	return true
 }
 
 func (in VenusFillInput) shotWhen(s VenusShot) time.Time {
@@ -691,8 +712,14 @@ func (in VenusFillInput) shotWhen(s VenusShot) time.Time {
 // window inside its whole video and as long as the slot at its speed; a beat
 // from the catalog, and no beat twice unless there were fewer beats than
 // slots; and nothing export cannot render, a shot over 12 seconds or a film
-// over 150 (#899 review).
-func VenusCheck(music VenusMusic, shots []VenusShot, catalog map[string]videocutcompute.CatalogCard, beats int) error {
+// over 480 (#899 review).
+func VenusCheck(music VenusMusic, shots []VenusShot, catalog map[string]videocutcompute.CatalogCard, beats int, stars ...string) error {
+	// Only identical starred files backed by one catalog beat can require
+	// a repeated beat even when other assets offer unused alternatives.
+	extra := map[string]int{}
+	for _, id := range stars {
+		extra[id]++
+	}
 	if len(shots) != music.Slots() {
 		return fmt.Errorf("%d shots for %d slots", len(shots), music.Slots())
 	}
@@ -720,7 +747,10 @@ func VenusCheck(music VenusMusic, shots []VenusShot, catalog map[string]videocut
 				return fmt.Errorf("shot %d's beat %s is not the catalog's", n, s.Beat)
 			}
 			if seen[s.Beat] && beats >= music.Slots() {
-				return fmt.Errorf("beat %s is in the film twice", s.Beat)
+				if extra[s.AssetID] < 2 {
+					return fmt.Errorf("beat %s is in the film twice", s.Beat)
+				}
+				extra[s.AssetID]--
 			}
 			seen[s.Beat] = true
 			at = s.End
@@ -750,6 +780,9 @@ type VenusTimeline struct {
 	// Blocked, one list a slot, are the beats deleted from it, never offered
 	// to it again (PRD 3.1; editing, #884). Absent until a slot has one.
 	Blocked [][]string `json:"blocked,omitempty"`
+	// Refinement is the optional order of replacement suggestions by slot.
+	// Only beat IDs are persisted, never the source vectors.
+	Refinement map[int][]string `json:"refinement,omitempty"`
 }
 
 // VenusTimelineOf is the first revision of a film's timeline, with no

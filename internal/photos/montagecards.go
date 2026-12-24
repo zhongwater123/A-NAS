@@ -104,6 +104,9 @@ func (s *Service) finishMontageError(ctx context.Context, job claimedJob, err er
 		return false, s.returnJob(context.WithoutCancel(ctx), job)
 	case errors.Is(err, ErrComputeUnavailable), errors.Is(err, ffmpegworker.ErrUnavailable), errors.Is(err, context.Canceled):
 		return false, s.releaseJob(ctx, job)
+	case errors.Is(err, ErrOriginalUnavailable):
+		// This video's alone: it waits, its attempt kept, and others go on.
+		return true, s.releaseJob(ctx, job)
 	case errors.Is(err, ErrComputeInvalidResult):
 		return true, s.failJob(ctx, job, jobErrorInvalidResult)
 	case errors.Is(err, ErrComputeFailed), errors.Is(err, context.DeadlineExceeded):
@@ -410,8 +413,8 @@ func (s *Service) cardQuality(ctx context.Context, taker FrameTaker, job claimed
 	if err := s.db.QueryRowContext(ctx, "SELECT width, height FROM objects WHERE id = ?", job.objectID).Scan(&width, &height); err != nil {
 		return CardQuality{}, errors.Join(ErrComputeFailed, err)
 	}
-	original, err := s.openObject(job.objectID)
-	if err != nil && !errors.Is(err, fs.ErrNotExist) {
+	original, err := s.openMontageObject(ctx, job.objectID)
+	if err != nil && !errors.Is(err, fs.ErrNotExist) && !errors.Is(err, ErrOriginalUnavailable) {
 		// A storage fault, not an original that cannot be read: tried again
 		// like the Catalog's above, and as a thumbnail's is (renderJob).
 		return CardQuality{}, errors.Join(ErrComputeFailed, err)

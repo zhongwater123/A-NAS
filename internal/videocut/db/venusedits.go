@@ -31,6 +31,14 @@ func (c *conn) VenusTimelineRow(ctx context.Context, id string) (VenusTimelineRo
 	return row, err
 }
 
+// VenusTimelineRevision checks the export precondition without loading
+// the timeline or its undo and redo snapshots into the transaction.
+func (tx *Tx) VenusTimelineRevision(ctx context.Context, id string) (int, error) {
+	var revision int
+	err := queryRow(ctx, tx.tx, "SELECT revision FROM venus_timelines WHERE project_id = ?", id).Scan(&revision)
+	return revision, err
+}
+
 // AdvanceVenusTimeline takes Venus project id's timeline from revision base
 // to row's, holding row's timeline, undo and redo ("" keeps none); false
 // when it is no longer at base.

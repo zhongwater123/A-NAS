@@ -6,6 +6,7 @@ import { getProject, giveVideo, report, resumeUpload } from "../api/client";
 import { VenusFake } from "../mocks/fake";
 import { videocutHandlers } from "../mocks/handlers";
 import { keyOf, type LocalEntry } from "./localImport";
+import { uploadDraftVisible } from "./uploadDraft";
 import { type Album, createVenusUpload, UploadStopped, type VenusUpload } from "./venusUpload";
 
 const modified = Date.parse("2026-11-20T08:00:00Z");
@@ -117,6 +118,41 @@ function blockedResponse() {
 }
 
 describe("the desktop's Venus upload", () => {
+  it("excludes referenced NAS originals from matching, uploads and missing-file counts in mixed works", async () => {
+    const { project } = fake.create("mixed", [{ ...listed("nas1.mov"), nasAssetId: "ref:1" }, listed("local2.mov")]);
+    fake.generate(project.id, "g");
+    const album = fakeAlbum();
+    const known = vi.spyOn(album, "known");
+    const file = video("local2.mov");
+    const local: LocalEntry = { key: keyOf(file, modified), file, state: "read", projectId: project.id };
+    const upload = venus([local]);
+    upload.setAlbum(album);
+    upload.start(fake.project(project.id));
+    expect(upload.getSnapshot()[project.id]).toMatchObject({ files: 1, missing: 0 });
+    await vi.waitFor(() => expect(allGiven(fake, project.id)).toBe(true));
+    expect(known).toHaveBeenCalledWith([file]);
+    expect(album.uploaded).toEqual(["local2.mov"]);
+  });
+
+  it("leaves one transfer without deleting resumable data or giving a late result", async () => {
+    const { project, entries } = uploading(["a1.mov"]);
+    const calls = api();
+    const album = fakeAlbum();
+    album.held = true;
+    const upload = venus(entries, calls);
+    upload.setAlbum(album);
+    upload.start(project);
+    await vi.waitFor(() => expect(album.tries).toBe(1));
+    await upload.leave(project.id);
+    expect(calls.report).toHaveBeenCalledWith(project.id, project.uploadAttempt, true);
+    expect(album.detach).toHaveBeenCalledWith([entries[0].file], project.id);
+    expect(album.canceled).toEqual([]);
+    expect(upload.getSnapshot()[project.id]).toBeUndefined();
+    album.letGo();
+    await vi.waitFor(() => expect(album.uploaded).toHaveLength(1));
+    expect(calls.give).not.toHaveBeenCalled();
+  });
+
   it("reports confirmed bytes and waits to resume a stalled attempt until the count increases", async () => {
     const { project, entries } = uploading(["a1.mov"]);
     const firstAttempt = project.uploadAttempt ?? 0;
@@ -182,10 +218,32 @@ describe("the desktop's Venus upload", () => {
     await vi.waitFor(() => expect(calls.report).toHaveBeenCalled());
     // Two minutes without a 报到 elsewhere: the server interrupted it.
     fake.interrupt(project.id);
-    await vi.waitFor(() => expect(calls.resume).toHaveBeenCalled());
-    expect(fake.project(project.id).state).toBe("uploading");
+    await vi.waitFor(() => expect(fake.project(project.id).state).toBe("uploading"));
+    expect(calls.resume).toHaveBeenCalled();
     album.letGo();
     await vi.waitFor(() => expect(allGiven(fake, project.id)).toBe(true));
+  });
+
+  it("asks to continue after sleep has spanned the upload lease", async () => {
+    const { project, entries } = uploading(["wakeup.mov"]);
+    const calls = api();
+    const album = fakeAlbum();
+    album.held = true;
+    const upload = venus(entries, calls, 35);
+    upload.setAlbum(album);
+    upload.start(project);
+    await vi.waitFor(() => expect(album.tries).toBe(1));
+    const now = Date.now;
+    const clock = vi.spyOn(Date, "now").mockImplementation(() => now() + 125_000);
+    try {
+      await vi.waitFor(() => expect(fake.project(project.id).state).toBe("upload_interrupted"));
+      expect(upload.getSnapshot()[project.id]).toBeUndefined();
+      expect(calls.resume).not.toHaveBeenCalled();
+      expect(album.canceled).toEqual([]);
+    } finally {
+      clock.mockRestore();
+      album.letGo();
+    }
   });
 
   it("interrupts on pagehide with the active attempt and leaves a hidden tab running", async () => {
@@ -207,6 +265,20 @@ describe("the desktop's Venus upload", () => {
     expect(album.pause).toHaveBeenCalledWith([entries[0].file], project.id);
     expect(album.canceled).toEqual([]);
     await vi.waitFor(() => expect(fake.project(project.id).state).toBe("upload_interrupted"));
+    const draft = fake.project(project.id);
+    // Refresh keeps the receipt; a new tab cannot display this interrupted
+    // upload. Older drafts and later edits are independent of that marker.
+    expect(uploadDraftVisible(draft)).toBe(true);
+    const get = Storage.prototype.getItem;
+    const session = vi.spyOn(Storage.prototype, "getItem");
+    session.mockImplementation(function (this: Storage, key) {
+      return this === sessionStorage ? null : get.call(this, key);
+    });
+    expect(uploadDraftVisible(draft)).toBe(false);
+    expect(uploadDraftVisible({ ...draft, id: "legacy" })).toBe(true);
+    expect(uploadDraftVisible({ ...draft, updatedAt: "2027-01-01" })).toBe(true);
+    expect(uploadDraftVisible({ ...draft, state: "generating" })).toBe(true);
+    session.mockRestore();
     window.dispatchEvent(new Event("pageshow"));
     await vi.waitFor(() => expect(fake.project(project.id).uploadAttempt).toBeGreaterThan(first!));
     album.letGo();

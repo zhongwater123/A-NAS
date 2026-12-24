@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"math"
 	"slices"
 	"strings"
@@ -281,7 +282,7 @@ func venusSummary(row db.VenusProjectRow, counts db.VenusCounts, now time.Time) 
 	}
 	summary.CoverAssetID, summary.CoverAt = row.CoverAssetID, row.CoverAt
 	// Before the first timeline shot exists, use the draft thumbnail or the
-	// earliest selected file's uploaded asset at zero seconds.
+	// first ready import's uploaded asset at zero seconds.
 	if row.CoverAt == nil {
 		summary.CoverFileID = row.CoverFileID
 		if row.CoverAssetID != "" {
@@ -301,6 +302,9 @@ func venusFile(file db.VenusFileRow) domain.VenusFile {
 	}
 	if file.AssetID != "" {
 		out.Upload = venusUploadDone
+		if domain.NASAssetID.MatchString(file.AssetID) {
+			out.NASAssetID = file.AssetID
+		}
 	}
 	return out
 }
@@ -342,12 +346,10 @@ func (s *Store) VenusProject(ctx context.Context, owner, id string) (domain.Venu
 	return project.answerWithUploadSlot(ctx, s.db)
 }
 
-// lapsed reports whether an importing project went VenusReportTimeout
-// without a 报到: it is dropped, so it is not found from then on, also
-// before the sweep comes for it, and nothing brings it back
-// (docs/specs/venus.md#网页报到; api/paths/videocut.yaml, GET).
-func (s *Store) lapsed(row db.VenusProjectRow) bool {
-	return row.State == string(domain.VenusImporting) && !row.Reported.After(s.reportCutoff())
+// A read or starred file keeps the draft recoverable. Match db.notLapsed
+// between the last report and the next sweep.
+func (p *venusProject) hasRecoverableImport() bool {
+	return slices.ContainsFunc(p.files, func(f db.VenusFileRow) bool { return f.Starred || f.Read && !f.ReadFailed })
 }
 
 // liveVenus is readVenus of a project not lapsed: a lapsed one is
@@ -357,7 +359,7 @@ func (s *Store) liveVenus(ctx context.Context, q venusQueryer, owner, id string)
 	if err != nil {
 		return nil, err
 	}
-	if s.lapsed(project.row) {
+	if project.state() == domain.VenusImporting && !project.row.Reported.After(s.reportCutoff()) && !project.hasRecoverableImport() {
 		return nil, domain.ErrNotFound
 	}
 	return project, nil
@@ -438,9 +440,15 @@ func (s *Store) changeVenusThen(ctx context.Context, owner, id string, reported 
 		return domain.VenusProject{}, err
 	}
 	defer unlock()
+	return s.changeVenusLocked(ctx, owner, id, reported, change, then)
+}
+
+// changeVenusLocked lets a caller authorize external resources while holding
+// the member lock but before taking a SQLite writer.
+func (s *Store) changeVenusLocked(ctx context.Context, owner, id string, reported bool, change, then func(*db.Tx, *venusProject) error) (domain.VenusProject, error) {
 	var answer domain.VenusProject
 	dropped := false
-	err = s.db.Update(ctx, func(tx *db.Tx) error {
+	err := s.db.Update(ctx, func(tx *db.Tx) error {
 		project, err := s.liveVenus(ctx, tx, owner, id)
 		if err != nil {
 			return err
@@ -477,32 +485,19 @@ func (s *Store) changeVenusThen(ctx context.Context, owner, id string, reported 
 	return answer, err
 }
 
-// keepVenus keeps project, naming it again by its selected files' days,
-// and setting an automatic aspect by them, while it is importing or
-// pending: generating fixes both.
+// keepVenus preserves the assigned name. Legacy automatic aspect projects
+// still follow selection until the member chooses an aspect.
 func (s *Store) keepVenus(ctx context.Context, tx *db.Tx, project *venusProject) error {
 	if state := project.state(); state == domain.VenusImporting || state == domain.VenusPending {
-		var days []string
 		var sides [][2]int
 		for _, file := range project.files {
 			if !file.Selected || !file.Read || file.ReadFailed {
 				continue
 			}
-			if file.TakenAt != "" {
-				days = append(days, file.TakenAt)
-			}
 			if file.Width != nil && file.Height != nil {
 				sides = append(sides, [2]int{*file.Width, *file.Height})
 			}
 		}
-		// Only names that could be taken by this one are read: the base and
-		// the base numbered.
-		base := domain.VenusName(days)
-		taken, err := tx.VenusNames(ctx, project.row.Owner, project.row.ID, base, s.reportCutoff())
-		if err != nil {
-			return err
-		}
-		project.row.Name = domain.UniqueVenusName(base, func(name string) bool { return taken[name] })
 		// While automatic, the aspect follows the selection (M4-2); with no
 		// sides to go by it is landscape, not the aspect chosen before.
 		if project.settings.AspectMode == domain.VenusAspectAuto {
@@ -528,9 +523,15 @@ func (s *Store) keepVenus(ctx context.Context, tx *db.Tx, project *venusProject)
 
 // venusRequest is what a create asks for, by its files as the browser
 // tells them: the same key with other files is another request.
-func venusRequest(files []domain.VenusLocalFile) string {
+func venusRequest(files []domain.VenusLocalFile, folder string) string {
 	digest := sha256.New()
+	if folder != "" {
+		_, _ = fmt.Fprintf(digest, "folder %q\n", folder)
+	}
 	for _, file := range files {
+		if file.NASAssetID != "" {
+			_, _ = fmt.Fprintf(digest, "nas %q\n", file.NASAssetID)
+		}
 		_, _ = fmt.Fprintf(digest, "%q %d %d\n", file.Name, file.Size, file.ModifiedAt.UnixNano())
 	}
 	return "create:" + hex.EncodeToString(digest.Sum(nil))
@@ -583,18 +584,27 @@ func checkVenusFiles(files []domain.VenusLocalFile) error {
 // answers the project it made, and created false. A member with
 // MaxVenusProjects already is ErrTooManyProjects.
 func (s *Store) CreateVenusProject(ctx context.Context, owner, requestKey string, files []domain.VenusLocalFile) (domain.VenusProject, bool, error) {
-	return s.CreateVenusProjectWithImport(ctx, owner, requestKey, "", files)
+	return s.CreateVenusProjectWithImport(ctx, owner, requestKey, "", "", files)
 }
 
 // CreateVenusProjectWithImport also associates browser events already kept for a draft.
-func (s *Store) CreateVenusProjectWithImport(ctx context.Context, owner, requestKey, importDraftID string, files []domain.VenusLocalFile) (domain.VenusProject, bool, error) {
+func (s *Store) CreateVenusProjectWithImport(ctx context.Context, owner, requestKey, importDraftID, folderName string, files []domain.VenusLocalFile) (domain.VenusProject, bool, error) {
+	return s.CreateVenusWithSources(ctx, owner, "", requestKey, importDraftID, folderName, files)
+}
+
+// CreateVenusWithSources grants selected NAS references with the current
+// session. Like a local draft it starts no analysis until GenerateVenus.
+func (s *Store) CreateVenusWithSources(ctx context.Context, owner, session, requestKey, importDraftID, folderName string, files []domain.VenusLocalFile) (domain.VenusProject, bool, error) {
 	if !printable(requestKey, MaxRequestKey) || importDraftID != "" && !venusImportDraftID.MatchString(importDraftID) {
 		return domain.VenusProject{}, false, domain.ErrInvalid
 	}
 	if err := checkVenusFiles(files); err != nil {
 		return domain.VenusProject{}, false, err
 	}
-	request := venusRequest(files)
+	if folderName != "" && (!validText(folderName, domain.MaxVenusFileName) || strings.ContainsAny(folderName, "/\\\r\n") || strings.TrimSpace(folderName) == "") {
+		return domain.VenusProject{}, false, domain.ErrInvalid
+	}
+	request := venusRequest(files, folderName)
 	if importDraftID != "" {
 		request += ":" + importDraftID
 	}
@@ -605,6 +615,26 @@ func (s *Store) CreateVenusProjectWithImport(ctx context.Context, owner, request
 	defer unlock()
 	var answer domain.VenusProject
 	created := false
+	projectID := newID("project")
+	var refs nasReferences
+	if hasNAS(files) {
+		made, err := requestMade(ctx, s.db, owner, requestKey, request)
+		if err != nil {
+			return domain.VenusProject{}, false, err
+		}
+		if made == "" {
+			// The grant is registered before the project is kept. Recorded as
+			// VideoCut's own first, one left without its project is revoked
+			// (reconcile).
+			if err := s.db.Update(ctx, func(tx *db.Tx) error { return tx.AddOwnProject(ctx, projectID, owner) }); err != nil {
+				return domain.VenusProject{}, false, err
+			}
+			refs, err = s.grantNAS(ctx, owner, session, projectID, files)
+			if err != nil {
+				return domain.VenusProject{}, false, err
+			}
+		}
+	}
 	err = s.db.Update(ctx, func(tx *db.Tx) error {
 		if made, err := requestMade(ctx, tx, owner, requestKey, request); err != nil {
 			return err
@@ -635,13 +665,17 @@ func (s *Store) CreateVenusProjectWithImport(ctx context.Context, owner, request
 		if count >= domain.MaxVenusProjects {
 			return domain.ErrTooManyProjects
 		}
+		names, err := tx.VenusNames(ctx, owner, s.reportCutoff())
+		if err != nil {
+			return err
+		}
 		now := s.now()
 		project := &venusProject{
-			row:      db.VenusProjectRow{ID: newID("project"), Owner: owner, State: string(domain.VenusImporting), Reported: now, Created: now, Updated: now},
+			row:      db.VenusProjectRow{ID: projectID, Owner: owner, Name: domain.VenusName(strings.TrimSpace(folderName), names), State: string(domain.VenusImporting), Reported: now, Created: now, Updated: now},
 			settings: s.newVenusSettings(),
 			files:    []db.VenusFileRow{},
 		}
-		if err := project.put(files); err != nil {
+		if err := project.putSources(files, refs, s.now()); err != nil {
 			return err
 		}
 		if err := s.keepVenus(ctx, tx, project); err != nil {
@@ -668,20 +702,51 @@ func (s *Store) CreateVenusProjectWithImport(ctx context.Context, owner, request
 // AddVenusFiles adds files to owner's project id, or what the browser read
 // of files already in it (继续选择, 添加素材 and each file as it is read).
 func (s *Store) AddVenusFiles(ctx context.Context, owner, id string, files []domain.VenusLocalFile) (domain.VenusProject, error) {
+	return s.AddVenusSources(ctx, owner, "", id, files)
+}
+
+// AddVenusSources extends the same grant, even when local videos were
+// selected first. No session or filesystem path enters the draft.
+func (s *Store) AddVenusSources(ctx context.Context, owner, session, id string, files []domain.VenusLocalFile) (domain.VenusProject, error) {
 	if err := checkVenusFiles(files); err != nil {
 		return domain.VenusProject{}, err
 	}
-	return s.changeVenus(ctx, owner, id, true, func(_ *db.Tx, project *venusProject) error {
+	if id == VenusSampleID {
+		return domain.VenusProject{}, domain.ErrSampleReadOnly
+	}
+	unlock, err := s.members.Lock(ctx, owner)
+	if err != nil {
+		return domain.VenusProject{}, err
+	}
+	defer unlock()
+	var refs nasReferences
+	if hasNAS(files) {
+		project, err := s.liveVenus(ctx, s.db, owner, id)
+		if err != nil {
+			return domain.VenusProject{}, err
+		}
+		if err := project.in(domain.VenusImporting, domain.VenusPending); err != nil {
+			return domain.VenusProject{}, err
+		}
+		if err := project.put(files); err != nil {
+			return domain.VenusProject{}, err
+		}
+		refs, err = s.grantNAS(ctx, owner, session, id, files)
+		if err != nil {
+			return domain.VenusProject{}, err
+		}
+	}
+	return s.changeVenusLocked(ctx, owner, id, true, func(_ *db.Tx, project *venusProject) error {
 		if err := project.in(domain.VenusImporting, domain.VenusPending); err != nil {
 			return err
 		}
-		return project.put(files)
-	})
+		return project.putSources(files, refs, s.now())
+	}, nil)
 }
 
 // put takes files into the list, all or none. A file already in it is told
 // again as the browser read it: one whose reading failed is read, and
-// loses its 勾选 and 星标; read again, it stays unselected until the page
+// loses its 勾选 but retains any required star; read again, it stays unselected until the page
 // selects it. One read already stays read when told again unread, as
 // 继续选择 may. A new file is selected unless its reading failed. An
 // importing project is pending once every file is read; a pending one stays
@@ -703,16 +768,18 @@ func (p *venusProject) put(files []domain.VenusLocalFile) error {
 			p.files = append(p.files, db.VenusFileRow{ID: newID("file"), Name: local.Name, Size: local.Size,
 				ModifiedAt: local.ModifiedAt.UTC(), Selected: !local.ReadFailed, Analysis: venusAnalysisNone})
 			known = &p.files[len(p.files)-1]
+		} else if (known.AssetID != "" && local.NASAssetID != "" && known.AssetID != local.NASAssetID) || (domain.NASAssetID.MatchString(known.AssetID) && local.NASAssetID == "") {
+			return domain.ErrConflict
 		} else if known.Read && !read {
 			continue
 		}
-		if known.MissingOnResume && read {
+		if (known.MissingOnResume || (known.ReadFailed && local.NASAssetID != "")) && read {
 			known.MissingOnResume, known.Selected = false, !local.ReadFailed
 		}
 		known.Read, known.ReadFailed = read, local.ReadFailed
 		known.Duration, known.Width, known.Height, known.TakenAt = local.Duration, local.Width, local.Height, local.TakenAt
 		if local.ReadFailed {
-			known.Selected, known.Starred = false, false
+			known.Selected = false
 		}
 	}
 	p.settle()
@@ -726,19 +793,81 @@ func (p *venusProject) settle() {
 	}
 }
 
-// RemoveVenusFile takes a file out of owner's project id (跳过). Taking
-// out the last one deletes the project, and dropped says so: a project
-// without files is of no use (2026-12-02 user decision).
+// CancelVenusImport acts on the batch the member saw, not on the whole
+// project. Another window may have completed a read, added new files or
+// started generation before the member confirmed.
+func (s *Store) CancelVenusImport(ctx context.Context, owner, id string, fileIDs []string) (domain.VenusProject, bool, error) {
+	if len(fileIDs) == 0 || len(fileIDs) > domain.MaxVenusFiles {
+		return domain.VenusProject{}, false, domain.ErrInvalid
+	}
+	requested := make(map[string]bool, len(fileIDs))
+	for _, fileID := range fileIDs {
+		if fileID == "" || requested[fileID] {
+			return domain.VenusProject{}, false, domain.ErrInvalid
+		}
+		requested[fileID] = true
+	}
+	return s.trimVenusImport(ctx, owner, id, func(tx *db.Tx, project *venusProject) error {
+		before := len(project.files)
+		project.dropFiles(func(f db.VenusFileRow) bool {
+			return requested[f.ID] && !f.Starred && (!f.Read || f.ReadFailed)
+		})
+		if len(project.files) == before {
+			return errVenusUnchanged
+		}
+		return dropIfEmpty(ctx, tx, project)
+	})
+}
+
+// RemoveVenusFile takes a file out of owner's project id (跳过). Ignoring
+// the last read failure frees its slot but keeps the draft for 添加素材.
+// Otherwise removing the last file follows the usual deletion rule.
 func (s *Store) RemoveVenusFile(ctx context.Context, owner, id, fileID string) (domain.VenusProject, bool, error) {
+	return s.removeVenusFiles(ctx, owner, id, fileID, false)
+}
+
+// IgnoreVenusReadFailures removes the failed imports together. The file the
+// member saw must still be failed; a retry in another tab may have fixed it.
+func (s *Store) IgnoreVenusReadFailures(ctx context.Context, owner, id, fileID string) (domain.VenusProject, error) {
+	project, _, err := s.removeVenusFiles(ctx, owner, id, fileID, true)
+	return project, err
+}
+
+func (s *Store) removeVenusFiles(ctx context.Context, owner, id, fileID string, ignoreAllFailed bool) (domain.VenusProject, bool, error) {
+	return s.trimVenusImport(ctx, owner, id, func(tx *db.Tx, project *venusProject) error {
+		file, err := project.file(fileID)
+		if err != nil {
+			return err
+		}
+		if ignoreAllFailed && !file.ReadFailed {
+			return domain.ErrProjectState
+		}
+		keepDraft := file.ReadFailed
+		project.dropFiles(func(f db.VenusFileRow) bool {
+			if ignoreAllFailed {
+				return f.ReadFailed && !f.Starred
+			}
+			return f.ID == fileID
+		})
+		if keepDraft {
+			return nil
+		}
+		return dropIfEmpty(ctx, tx, project)
+	})
+}
+
+func (s *Store) trimVenusImport(ctx context.Context, owner, id string, trim func(*db.Tx, *venusProject) error) (domain.VenusProject, bool, error) {
 	answer, err := s.changeVenus(ctx, owner, id, false, func(tx *db.Tx, project *venusProject) error {
 		if err := project.in(domain.VenusImporting, domain.VenusPending); err != nil {
 			return err
 		}
-		if _, err := project.file(fileID); err != nil {
-			return err
+		err := trim(tx, project)
+		if errors.Is(err, errVenusDropped) && project.row.GrantID != "" {
+			if queueErr := s.queueRevocation(ctx, tx, project.row.GrantID); queueErr != nil {
+				return queueErr
+			}
 		}
-		project.dropFiles(func(file db.VenusFileRow) bool { return file.ID == fileID })
-		return dropIfEmpty(ctx, tx, project)
+		return err
 	})
 	if errors.Is(err, errVenusDropped) {
 		// Deleted, as by DeleteVenusProject: its imported song goes unless
@@ -751,7 +880,7 @@ func (s *Store) RemoveVenusFile(ctx context.Context, owner, id, fileID string) (
 
 // dropIfEmpty deletes project when no file is left in it, answering
 // errVenusDropped then. Only an importing or pending project can be left
-// so, and it has no photo grant yet.
+// so. trimVenusImport queues revocation even for a never-submitted NAS draft.
 func dropIfEmpty(ctx context.Context, tx *db.Tx, project *venusProject) error {
 	if len(project.files) > 0 || project.recovery != "" {
 		return nil
@@ -769,19 +898,20 @@ func (p *venusProject) dropFiles(drop func(db.VenusFileRow) bool) {
 	p.settle()
 }
 
-// SelectVenusFiles changes 勾选 and 星标 (M3-3), all or none. A file whose
-// reading failed is never selected or starred. A starred file is always
-// selected, since the film puts it in: starring selects it, and leaving it
-// out unstars it. Asking for both a star and leaving it out is invalid.
+func (p *venusProject) missingStar() bool {
+	return slices.ContainsFunc(p.files, func(f db.VenusFileRow) bool {
+		return f.Starred && (!f.Selected || f.ReadFailed || f.MissingOnResume)
+	})
+}
+
+// SelectVenusFiles saves selection and stars independently. A bulk gesture
+// changes checkboxes alone. A direct deselection can clear both in one patch.
 func (s *Store) SelectVenusFiles(ctx context.Context, owner, id string, changes []VenusSelection) (domain.VenusProject, error) {
 	if len(changes) == 0 || len(changes) > domain.MaxVenusFiles {
 		return domain.VenusProject{}, domain.ErrInvalid
 	}
 	for _, change := range changes {
 		if change.FileID == "" || change.Selected == nil && change.Starred == nil {
-			return domain.VenusProject{}, domain.ErrInvalid
-		}
-		if change.Starred != nil && *change.Starred && change.Selected != nil && !*change.Selected {
 			return domain.VenusProject{}, domain.ErrInvalid
 		}
 	}
@@ -803,13 +933,6 @@ func (s *Store) SelectVenusFiles(ctx context.Context, owner, id string, changes 
 			}
 			if change.Starred != nil {
 				file.Starred = *change.Starred
-			}
-			// The server keeps 星标 within 勾选, whatever the page sends.
-			if change.Starred != nil && *change.Starred {
-				file.Selected = true
-			}
-			if change.Selected != nil && !*change.Selected {
-				file.Starred = false
 			}
 		}
 		stars := 0
@@ -903,6 +1026,15 @@ func (s *Store) GenerateVenus(ctx context.Context, owner, id, requestKey string)
 	if err != nil {
 		return domain.VenusProject{}, err
 	}
+	nas := selectedNAS(initial)
+	if initial.state() == domain.VenusPending {
+		if initial.missingStar() {
+			return domain.VenusProject{}, domain.ErrInvalid
+		}
+		if err := s.verifyNAS(ctx, initial.row.GrantID, nas); err != nil {
+			return domain.VenusProject{}, err
+		}
+	}
 	var reanalysing []string
 	var restarted time.Time
 	if initial.state() == domain.VenusPending && initial.recovery != "" && initial.row.FailureStep == VenusStepAnalysis &&
@@ -927,6 +1059,12 @@ func (s *Store) GenerateVenus(ctx context.Context, owner, id, requestKey string)
 		}
 		if err := project.in(domain.VenusPending); err != nil {
 			return err
+		}
+		if project.missingStar() {
+			return domain.ErrInvalid
+		}
+		if !maps.Equal(nas, selectedNAS(project)) {
+			return domain.ErrProjectState
 		}
 		if !project.allRead() {
 			return domain.ErrFilesUnread
@@ -963,6 +1101,9 @@ func (s *Store) GenerateVenus(ctx context.Context, owner, id, requestKey string)
 			}
 			project.recovery = ""
 		}
+		if err := s.startNAS(ctx, tx, project); err != nil {
+			return err
+		}
 		// Uploading begins: what the estimate's upload speed counts from (G8).
 		if err := tx.SetVenusUploadStarted(ctx, id, s.now()); err != nil {
 			return err
@@ -979,6 +1120,7 @@ func (s *Store) GenerateVenus(ctx context.Context, owner, id, requestKey string)
 	})
 	if err == nil {
 		s.wakeJobs()
+		s.wakeProxies()
 	}
 	return answer, err
 }
@@ -1056,8 +1198,8 @@ func (s *Store) DeleteVenusProject(ctx context.Context, owner, id string) error 
 }
 
 // SweepVenus does what two minutes without a 报到 means
-// (docs/specs/venus.md#网页报到): an importing project is dropped, a
-// pending one loses the files not read yet and keeps the rest, or is
+// (docs/specs/venus.md#网页报到): an importing project loses unread files,
+// as a pending one does, unless there is no ready file. The project is
 // dropped when none is left. It also releases expired Venus uploads,
 // puts the song before in place of any imported song found unusable after
 // generating that is still there (replaceUnusableSongs), moves the videos'
@@ -1121,12 +1263,19 @@ func (s *Store) sweepVenus(ctx context.Context, owner, id string, cutoff time.Ti
 			return nil
 		}
 		switch project.state() {
-		case domain.VenusImporting:
-			deleted = true
-			return tx.DeleteVenusProject(ctx, id)
-		case domain.VenusPending:
+		case domain.VenusImporting, domain.VenusPending:
+			if project.state() == domain.VenusImporting && !project.hasRecoverableImport() {
+				deleted = true
+				return tx.DeleteVenusProject(ctx, id)
+			}
 			if project.allRead() {
 				return nil
+			}
+			for i := range project.files {
+				file := &project.files[i]
+				if file.Starred && !file.Read {
+					file.Read, file.ReadFailed, file.Selected = true, true, false
+				}
 			}
 			project.dropFiles(func(file db.VenusFileRow) bool { return !file.Read })
 			if err := dropIfEmpty(ctx, tx, project); errors.Is(err, errVenusDropped) {

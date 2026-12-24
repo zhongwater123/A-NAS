@@ -2,14 +2,16 @@ import { APIError, call, client } from "../api/client";
 import { compareEntries } from "../lib/fileNames";
 
 export const listSpaces = async (signal?: AbortSignal) => (await call(client.GET("/api/v1/spaces", { signal }))).items;
-// listEntries lists a folder in 文件管理's order. The server sorts names by
-// code point, which put 文档 before 旅行照片 in every folder picker.
-export const listEntries = async (spaceId: string, parentId = "", signal?: AbortSignal) =>
+export const readEntries = async (spaceId: string, parentId = "", signal?: AbortSignal) =>
   (
     await call(
       client.GET("/api/v1/spaces/{spaceId}/entries", { signal, params: { path: { spaceId }, query: { parentId } } }),
     )
-  ).items.sort(compareEntries);
+  ).items;
+// listEntries lists a folder in 文件管理's order. The server sorts names by
+// code point, which put 文档 before 旅行照片 in every folder picker.
+export const listEntries = async (spaceId: string, parentId = "", signal?: AbortSignal) =>
+  (await readEntries(spaceId, parentId, signal)).sort(compareEntries);
 export const createDirectory = (spaceId: string, parentId: string, name: string) =>
   call(
     client.POST("/api/v1/spaces/{spaceId}/directories", { params: { path: { spaceId } }, body: { parentId, name } }),

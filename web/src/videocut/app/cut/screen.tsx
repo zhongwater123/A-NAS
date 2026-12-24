@@ -12,12 +12,12 @@ import { isMaking } from "../../lib/pages";
 import { workTold } from "../../model/told";
 import { useFeedback } from "../shell/feedback";
 import { useGenerate } from "../shell/making";
+import { useOffline } from "../shell/network";
 import { useUploadingHere } from "../shell/uploads";
 import { useAssistant, useAssistantLeave, useKeepAssistantWarm } from "./assistant";
 import { CutProvider, type CutStore, useCut, useCutStore } from "./cutStore";
 import { useEditor } from "./editor";
 import { useExport, useExportFailure } from "./export";
-import { useOffline } from "./network";
 import { useFollowSelection, usePlayer } from "./player";
 import { useRefresh } from "./refresh";
 import { useTracking } from "./track";
@@ -93,9 +93,17 @@ export function useCutScreen(): CutViewModel {
  * and its model is kept running while the made film shows.
  */
 export function useCutPage(work: Project) {
-  const mode = useCut((state) => state.mode);
   useFollowSelection(work.id);
   useExportFailure(work);
+  useStudioPage(work);
+}
+
+/**
+ * The same without the playhead following the selection, which the 精修 page
+ * takes from the playhead, nor a failed export told: RenderFilm shows it.
+ */
+export function useStudioPage(work: Project) {
+  const mode = useCut((state) => state.mode);
   useTracking(work);
   useAssistantLeave(work.id);
   useKeepAssistantWarm(work.id, !isMaking(mode));

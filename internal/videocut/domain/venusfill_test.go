@@ -156,8 +156,8 @@ func TestFittedClipsGoLastAndAStarredVideoIsPutIn(t *testing.T) {
 	}
 	// A starred video without a clip is left out, and counted.
 	in.Starred = append(in.Starred, "asset:gone")
-	if filled, _ := domain.VenusFill(in); filled.StarredLeftOut != 1 {
-		t.Fatalf("left out %d", filled.StarredLeftOut)
+	if _, err := domain.VenusFill(in); !errors.Is(err, domain.ErrVenusStarUnavailable) {
+		t.Fatalf("missing star must stop generation, got %v", err)
 	}
 }
 
@@ -262,6 +262,37 @@ func TestFillSeparatesOverlappingWindowsOfDistinctBeats(t *testing.T) {
 		for _, before := range filled.Shots[:i] {
 			if before.From < shot.To && shot.From < before.To {
 				t.Fatalf("different beats play the same source frames: %+v and %+v", before, shot)
+			}
+		}
+	}
+}
+
+func TestStarredFilesSplitSlotsWithoutChangingFilmSpan(t *testing.T) {
+	for _, last := range []string{"asset:5", "asset:4"} {
+		in := fillInput(t, 12, 12, 12, 12, 12)
+		in.Music.Parts = in.Music.Parts[:1]
+		in.Music.Span.End = in.Music.Span.Start + in.Music.Parts[0].End
+		in.Starred = []string{"asset:1", "asset:2", "asset:3", "asset:4", last}
+		original := in.Music
+		in.Music = original.WithStarSlots(len(in.Starred))
+		if original.Slots() != 2 || in.Music.Slots() != 5 || in.Music.Span != original.Span {
+			t.Fatalf("wrong slots: %v -> %v", original, in.Music)
+		}
+		filled, err := domain.VenusFill(in)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := domain.VenusCheck(in.Music, filled.Shots, in.Cards, filled.Clips, in.Starred...); err != nil {
+			t.Fatal(err)
+		}
+		count := map[string]int{}
+		for _, shot := range filled.Shots {
+			count[shot.AssetID]++
+		}
+		for _, star := range in.Starred {
+			count[star]--
+			if count[star] < 0 {
+				t.Fatalf("lost %s in %v", star, filled.Shots)
 			}
 		}
 	}

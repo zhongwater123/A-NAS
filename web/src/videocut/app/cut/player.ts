@@ -19,11 +19,11 @@ import {
 import type { Shot } from "../../api/client";
 import { FilmPlayer, type PlayerView } from "../../model/player";
 import { useAnnounce } from "../shell/announce";
+import { useNetwork } from "../shell/network";
 import { perPage } from "../shell/resources";
 import { useInterval } from "../shell/works";
 import { type CutStore, useCut, useCutStore } from "./cutStore";
 import { useImported, useSongStructure, useTimeline } from "./film";
-import { useNetwork } from "./network";
 
 export type { PlayerView, Trouble } from "../../model/player";
 
@@ -57,6 +57,7 @@ export function usePlayer(workId: string) {
     pause: player.pause,
     toggle: player.toggle,
     retryPicture: player.retryPicture,
+    retryAudio: player.retryAudio,
   };
 }
 
@@ -70,7 +71,7 @@ export function usePlayerView(): PlayerView {
  * Mounted once, by the player (M6-1): the song and the two pictures it
  * renders, given to the page's player while it is on the page (页面级, let go
  * when it leaves). The film starts where the song structure says; until that
- * is read, nothing plays.
+ * is read, at the song's start.
  */
 export function usePlayerMedia(workId: string) {
   const player = players(useCutStore());
@@ -89,8 +90,9 @@ export function usePlayerMedia(workId: string) {
   // in doubt (one read failed at the network): knowing it is down is slower
   // than the shot's wait.
   const { doubtful } = useNetwork(workId);
-  // A song structure that cannot be read leaves the film at the song's start.
-  const songFrom = song.isPending ? undefined : (song.data?.from ?? 0);
+  // The first picture does not depend on the waveform. setFilm re-seeks
+  // at the current playhead if an older excerpt's offset arrives later.
+  const songFrom = song.data?.from ?? 0;
   useEffect(() => player.setWait(wait), [player, wait]);
   useEffect(() => player.setOffline(doubtful), [player, doubtful]);
   useEffect(() => {
@@ -103,7 +105,7 @@ export function usePlayerMedia(workId: string) {
   // 12-04); a shot's picture failing a third time or more says to contact us (M6-1).
   useEffect(() => player.onTrouble((trouble) => announce({ kind: "playTrouble", trouble })), [player, announce]);
   useEffect(() => {
-    if (!timeline || songFrom === undefined) return;
+    if (!timeline) return;
     player.setFilm({ workId, shots: timeline.shots, duration: timeline.duration, songFrom });
   }, [player, workId, timeline, songFrom]);
   useEffect(() => {

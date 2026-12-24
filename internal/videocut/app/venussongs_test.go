@@ -28,7 +28,7 @@ func TestTheDemoCatalogIsServedWithItsSongs(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(catalog.Songs) != 4 || catalog.Defaults.Song != "demo-fast" || len(catalog.Styles) != 4 || len(catalog.Aspects) != 2 {
+	if len(catalog.Songs) != 9 || catalog.Defaults.Song != "demo-fast" || len(catalog.Styles) != 4 || len(catalog.Aspects) != 2 {
 		t.Fatalf("catalog = %+v", catalog)
 	}
 	for i, song := range catalog.Songs {
@@ -91,8 +91,8 @@ func TestANewProjectStartsWithTheDefaultSongAndItsLength(t *testing.T) {
 	if song == nil || song.Source != "builtin" || song.ID != "demo-fast" || song.Status != "ready" || song.Title != "演示·快" {
 		t.Fatalf("song = %+v", song)
 	}
-	// The demo's verse and chorus are 12 bars: at 140 bpm, 4 × 12 × 60/140 s.
-	if length == nil || *length < 20.5 || *length > 20.6 {
+	// Every bar of the demo track, including its intro.
+	if length == nil || *length != *song.Duration {
 		t.Fatalf("length = %v", length)
 	}
 }
@@ -110,7 +110,7 @@ func TestTheSettingsChangeAsTheMemberChoosesUntilGenerating(t *testing.T) {
 		t.Fatal(err)
 	}
 	settings := changed.Settings
-	if settings.Song.ID != "demo-slow" || *settings.FilmDuration < 35.9 || *settings.FilmDuration > 36.1 ||
+	if settings.Song.ID != "demo-slow" || *settings.FilmDuration != *settings.Song.Duration ||
 		settings.Aspect != "9:16" || settings.AspectMode != "manual" || settings.Style != "custom" || settings.StyleText != "先风景后人物" {
 		t.Fatalf("settings = %+v", settings)
 	}

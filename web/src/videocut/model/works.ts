@@ -4,7 +4,15 @@
 // and writes the cache through these; the View never does.
 import { type QueryClient, queryOptions } from "@tanstack/react-query";
 
-import { deleteProject, getProject, isGone, listProjects, type Project, type SelectionChange } from "../api/client";
+import {
+  deleteProject,
+  getProject,
+  isGone,
+  listProjects,
+  type Project,
+  type SelectionChange,
+  updateSettings,
+} from "../api/client";
 
 export type { SelectionChange };
 export { isGone };
@@ -25,9 +33,9 @@ export const keys = {
 export const selectionKey = (workId: string) => ["videocut", "selection", workId] as const;
 
 // selected is a project with 勾选 and 星标 changed as the server will
-// change them: in order, so a later change of a file wins, and keeping a
-// star within 勾选 as the server does (starring selects, leaving a file out
-// unstars it).
+// change them: in order, so a later change of a file wins. Stars and
+// checkmarks are independent: a single click can explicitly change both,
+// whereas brush and bulk operations change only checkmarks.
 export function selected(work: Project, changes: readonly SelectionChange[]): Project {
   if (changes.length === 0) return work;
   const files = new Map(work.files.map((file) => [file.id, file]));
@@ -37,8 +45,6 @@ export function selected(work: Project, changes: readonly SelectionChange[]): Pr
     const next = { ...file };
     if (chosen !== undefined) next.selected = chosen;
     if (starred !== undefined) next.starred = starred;
-    if (starred) next.selected = true;
-    if (chosen === false) next.starred = false;
     files.set(fileId, next);
   }
   return { ...work, files: work.files.map((file) => files.get(file.id) ?? file) };
@@ -71,6 +77,9 @@ export const workQuery = (client: QueryClient, workId: string) =>
     queryKey: keys.work(workId),
     queryFn: ({ signal }) => getProject(workId, signal).then((work) => withPending(client, work)),
   });
+
+/** Gives a project another name. */
+export const renameWork = (workId: string, name: string) => updateSettings(workId, { name });
 
 /** Deletes a project (M1-2). */
 export const removeWork = (workId: string) => deleteProject(workId);

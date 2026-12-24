@@ -28,13 +28,17 @@ import (
 )
 
 var (
-	ErrForbidden         = errors.New("photo library access is forbidden")
-	ErrNotFound          = errors.New("photo library item not found")
-	ErrConflict          = errors.New("photo library item conflicts with its current state")
-	ErrInvalidName       = errors.New("invalid photo library name")
-	ErrUnsupportedType   = errors.New("unsupported photo type")
-	ErrTooLarge          = errors.New("photo exceeds the import size limit")
-	ErrInsufficientSpace = errors.New("data volume reserve would be exhausted")
+	ErrForbidden = errors.New("photo library access is forbidden")
+	ErrNotFound  = errors.New("photo library item not found")
+	// ErrOriginalUnavailable: a NAS original cannot be opened now, as while
+	// the Product Service restarts or its member has no session; it may be
+	// there again later, so nothing is given up for it.
+	ErrOriginalUnavailable = errors.New("the original on the NAS cannot be opened now")
+	ErrConflict            = errors.New("photo library item conflicts with its current state")
+	ErrInvalidName         = errors.New("invalid photo library name")
+	ErrUnsupportedType     = errors.New("unsupported photo type")
+	ErrTooLarge            = errors.New("photo exceeds the import size limit")
+	ErrInsufficientSpace   = errors.New("data volume reserve would be exhausted")
 )
 
 const (
@@ -255,6 +259,7 @@ type Options struct {
 // owned by the photo service identity; the caller proves the volume is
 // mounted before calling Open.
 type Service struct {
+	nasOpen func(context.Context, NASSource) (*os.File, error)
 	// media decodes HEIC and video. Its turns are shared with the Product
 	// and Share Services, so there is no limit of its own here.
 	media          MediaDecoder

@@ -42,6 +42,11 @@ func (s *Store) migrate(ctx context.Context) error {
 	if err := s.db.QueryRowContext(ctx, "PRAGMA user_version").Scan(&version); err != nil {
 		return err
 	}
+	if version > 0 {
+		if err := s.renumberNASSelections(ctx); err != nil {
+			return err
+		}
+	}
 	if version == 2 {
 		var preview bool
 		if err := s.db.QueryRowContext(ctx, "SELECT EXISTS(SELECT 1 FROM schema_downgrades WHERE version = 2 AND statements = ?)", databaseSchema.Steps[2].Down).Scan(&preview); err != nil {
@@ -56,6 +61,28 @@ func (s *Store) migrate(ctx context.Context) error {
 		}
 	}
 	return sqlitedb.Migrate(ctx, s.db, databaseSchema)
+}
+
+// renumberNASSelections makes the released step 1 in a database whose step 1
+// was Venus v2's table of selected NAS videos, now step 4. Only that exact
+// Down identifies it, at any version: a released build that opened it since
+// took step 1 as its own and applied the later ones, without step 1's column.
+// The table and the members' selections in it stay: step 4 keeps a table
+// already there.
+func (s *Store) renumberNASSelections(ctx context.Context) error {
+	return sqlitedb.WithTx(ctx, s.db, func(tx *sql.Tx) error {
+		first := databaseSchema.Steps[0]
+		renumbered, err := tx.ExecContext(ctx, "UPDATE schema_downgrades SET statements = ? WHERE version = 1 AND statements = ?",
+			first.Down, databaseSchema.Steps[3].Down)
+		if err != nil {
+			return err
+		}
+		if count, err := renumbered.RowsAffected(); err != nil || count == 0 {
+			return err
+		}
+		_, err = tx.ExecContext(ctx, first.Up)
+		return err
+	})
 }
 
 // databaseSchema is files.db's (sqlitedb.Migrate). Its baseline is the
@@ -76,6 +103,17 @@ var databaseSchema = sqlitedb.Schema{
 		// rows: opening a folder asks once, restoring one once per folder.
 		Up:   "CREATE INDEX snapshot_entries_by_parent ON snapshot_entries(snapshot_id, parent_id)",
 		Down: "DROP INDEX snapshot_entries_by_parent",
+	}, {
+		// The NAS videos members selected for Venus, at the version selected.
+		// Venus v2 builds made the table as step 1 (renumberNASSelections).
+		Up: `CREATE TABLE IF NOT EXISTS nas_video_selections (
+                entry_id TEXT NOT NULL REFERENCES entries(id) ON DELETE CASCADE,
+                owner_id TEXT NOT NULL,
+                inode INTEGER NOT NULL,
+                changed_ns INTEGER NOT NULL,
+                PRIMARY KEY(entry_id, owner_id)
+            )`,
+		Down: "DROP TABLE nas_video_selections",
 	}},
 }
 

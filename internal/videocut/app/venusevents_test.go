@@ -414,14 +414,14 @@ func TestImportEventsKeepTheirDraftAndFollowItsWork(t *testing.T) {
 	if rows := eventsCSV(t, root); len(rows) != 1 || rows[0]["project_id"] != draft {
 		t.Fatalf("unmade work's events: %v", rows)
 	}
-	work, created, err := store.CreateVenusProjectWithImport(ctx, owner, "create", draft, []domain.VenusLocalFile{localFile("private.mov", 2)})
+	work, created, err := store.CreateVenusProjectWithImport(ctx, owner, "create", draft, "", []domain.VenusLocalFile{localFile("private.mov", 2)})
 	if err != nil || !created {
 		t.Fatalf("create: %v, created %t", err, created)
 	}
-	if _, _, err := store.CreateVenusProjectWithImport(ctx, owner, "another", draft, []domain.VenusLocalFile{localFile("private.mov", 2)}); !errors.Is(err, domain.ErrConflict) {
+	if _, _, err := store.CreateVenusProjectWithImport(ctx, owner, "another", draft, "", []domain.VenusLocalFile{localFile("private.mov", 2)}); !errors.Is(err, domain.ErrConflict) {
 		t.Fatalf("create a second work from the same draft: %v", err)
 	}
-	if again, created, err := store.CreateVenusProjectWithImport(ctx, owner, "create", draft, []domain.VenusLocalFile{localFile("private.mov", 2)}); err != nil || created || again.ID != work.ID {
+	if again, created, err := store.CreateVenusProjectWithImport(ctx, owner, "create", draft, "", []domain.VenusLocalFile{localFile("private.mov", 2)}); err != nil || created || again.ID != work.ID {
 		t.Fatalf("same draft and request: %v created=%v err=%v", again.ID, created, err)
 	}
 	report("old", start) // same in-flight batch reaches the detached URL again

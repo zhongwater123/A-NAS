@@ -476,7 +476,7 @@ videocut/
 |---|---|---|---|---|
 | `frames` | 1 个原片描述符 | 时刻列表，或起止加帧率；`jpeg`（宽或长边 64–1920、质量、可选 blurdetect）或 `gray`（宽 × 高） | 每帧一条 `unixmsg` 正文，最后一条 JSON 带模糊值 | 最多 1,200 帧；`gray` 的 n × 宽 × 高 ≤ 64 MiB；`jpeg` 最多 600 帧、宽不超过 1920；先按参数预检，不合规回答 `invalid_request`；运行中超限回答 `too_large`，不能是 `unreadable` |
 | `segment` | 1 个原片描述符 | 起点、输出帧数、放慢倍数（≥ 1，不设上限）、旋转、是否竖屏、形状与成片不同时怎么处理（默认加黑边；可选垫模糊背景或居中裁切，二选一）、结尾淡出、时间戳偏移（这段在时间线上的起点） | MPEG-TS：横屏 1920×1080 或竖屏 1080×1920、30 帧、H.264（CRF 23、veryfast、`-maxrate 16M -bufsize 16M`），无声 | 输出不超过 12 秒（360 帧）；5 分钟 |
-| `assemble` | 2 个描述符：拼好的 TS、歌曲音源 | 音乐选段起点、成片帧数、淡入 0.3 秒、结尾淡出 2.5 秒、写进 MP4 的 `creation_time` | MP4（faststart）：画面直接复制，音频 AAC 192k 立体声 | ≤ 150 秒、≤ 512 MiB；10 分钟 |
+| `assemble` | 2 个描述符：拼好的 TS、歌曲音源 | 音乐选段起点、成片帧数、淡入 0.3 秒、结尾淡出 2.5 秒、写进 MP4 的 `creation_time` | MP4（faststart）：画面直接复制，音频 AAC 192k 立体声 | ≤ 480 秒、≤ 512 MiB；10 分钟 |
 | `audio`（扩展） | 1 个歌曲描述符 | 新增 PCM 输出：f32 原始采样，声道数与采样率按配乐分析的输入定（allin1 先用 Demucs 分离音轨，按立体声 44.1 kHz 准备；退回 beat_this 时是单声道 22050 Hz） | 原始采样 | 与现有 `audio` 相同 |
 
 **`frames`**
@@ -500,7 +500,8 @@ videocut/
 **`assemble`**
 - 画面直接复制，只编码音频。
 - MP4 的 faststart 要能回头改文件，所以 Worker 先写进自己的 memfd（和 `image` 操作一样经 `/proc/self/fd` 访问），写完再作为正文发回。剪辑中心边收边写进 `tmp/<job-id>/`，再交给 `saveFilm`。这份 memfd 计入 FFmpeg slice 的 3 GiB 内存上限。
-- 512 MiB 的推导：
+- Venus 超过 150 秒的整首成片会在每段请求带上 `longFilm: true`。单段仍限 12 秒，整片最多 480 秒。长片用 `-maxrate 6M -bufsize 1M`，以压缩质量换取时长。按 0.5 秒一个槽估算，画面 360 MB、960 段缓冲约 120 MB、AAC 约 12 MB，仍保留 512 MiB 的文件硬上限。先更新 FFmpeg Worker，再启用长片生成，旧 Worker 会拒绝新字段。
+- 原有短片 512 MiB 的推导：
   - 画面码率上限：16 Mbit/s × 150 s ÷ 8 = 300,000,000 B；
   - VBV 余量：每段编码都从缓冲区装满约九成开始，最多再多出一个 bufsize，即 2,000,000 B。时间线校验限定镜头不超过 100 个（第八版最短镜头 1.5 秒，150 秒约 100 段，但槽尾可能留下更短的镜头，所以不靠它推导），合计最多 200,000,000 B；
   - 音频：192 kbit/s × 150 s ÷ 8 = 3,600,000 B；
@@ -857,7 +858,7 @@ web/src/videocut/
 - `useCutStore` 是一个小的外部存储，用 `useCut(取值函数)` 按字段订阅（`useSyncExternalStore`），不引入状态库。
 - 操作锁经 `ui/lock.ts` 的 `ActionLock` 传给 `ActionButton`：成片页按“处理中或不是可改状态”设锁，`ui/` 不必依赖 `app/`。
 - 提示文案都在 `ui/messages/`，按页面分文件，几个人加文案时不在同一个文件里冲突；键名不能重复，由测试检查。骨架先放了它自己用到的句子，各功能落地时补上附录 A 的其余部分。分头开发时各守的约定见 [web/src/videocut/AGENTS.md](../../web/src/videocut/AGENTS.md)。
-- `useLocalImport`、`useUpload`、`usePlayer`、`useFeedback` 只有签名和最小实现，真实逻辑在各功能 issue 里补；`useFeedback` 要等桌面的问题反馈能从外部打开（T11）。
+- `useUpload`、`usePlayer`、`useFeedback` 只有签名和最小实现，真实逻辑在各功能 issue 里补；`useFeedback` 要等桌面的问题反馈能从外部打开（T11）。
 - 镜头轨、段落总览和作品卡片的插槽里先放了最简单的按钮，只为走通流程和测试，功能落地时整块替换。
 - 快捷键在 `app/cut/shortcuts.ts`：监听整个文档，不只页面，因为点过的按钮在处理中会变灰，焦点就落到了页面外；只在剪辑中心是桌面的焦点窗口时响应，输入框里的按键不算。
 - 示例作品整页上锁（`useCutStore` 的 `sample`）：能看候选，按钮都是灰的，不等服务端拒绝。
@@ -870,7 +871,7 @@ web/src/videocut/
 |---|---|
 | `useNav` | 回开始页、打开项目；`backFromWork`：窗口还停在那个作品时才回开始页 |
 | `useWorks`、`useWork` | 项目列表（含[示例作品](../specs/venus.md#示例作品)）、单个项目的状态与进度、删除；每 5 秒轮询，窗口最小化时停。开始页卡片上“导入中 38/112”的进度来自本机，与服务端列表合在这里 |
-| `useLocalImport` | 本机读文件、按天分组、首帧；项目建立之前的本机清单；刷新后按文件清单对上重新选择的文件；对导入中、上传中的项目定时[报到](../specs/venus.md#网页报到) |
+| `useBeginWork`、`useLocalFiles`、`useProjectFiles` | 选好文件就建项目；本机读文件、按天分组、首帧；导入的暂停、停止与重试；刷新后按文件清单对上重新选择的文件；对导入中、上传中的项目定时[报到](../specs/venus.md#网页报到) |
 | `useSelection`、`useSettings` | 勾选、星标、横竖重排；配乐、比例、剪辑风格。待生成阶段改一次存一次服务端，不等到点“开始生成” |
 | `useGenerate`、`useUpload` | 开始生成、三条进度与重试；把勾选的文件交给上传队列 |
 | `useEditor` | 全部镜头操作与撤销：按音乐槽指明位置，带时间线修订号，冲突时重新读取；统一加锁（一次只处理一条），生成中、导出中拒绝；完成后刷新时间线、从改动的那一镜重放、给出提示 |
@@ -879,7 +880,7 @@ web/src/videocut/
 | `usePlayer`、`useCandidates`、`useAssistant`、`useExport`、`useFeedback` | 预览播放、候选、助手、导出下载、打开桌面的问题反馈 |
 | `useImported` | 成片页“添加素材 · 已导入素材”：本项目已上传、已分析的素材，缩略图从服务端取 |
 
-这张表是 `app/` 里的能力；[MVVM 第 6 步](../specs/videocut-web-layers.md)起，页面不直接调其中多数：`useEditor`、`usePlayer`、`useAssistant`、`useExport`、`useFeedback`、`useSelection`、`useSettings`、`useGenerate`、`useLocalImport` 由各屏的 ViewModel 组进屏幕对象（`useCutScreen().editor`、`usePrepareScreen().settings`、`useStartScreen().importing` 等）；`useCut`、`useCandidates`、`useImported`、`useUpload`、`useWorks`、`useNav` 这类每秒多变或带组件参数的仍由组件自己从屏幕的 `index.ts` 或 `app/shell` 调。
+这张表是 `app/` 里的能力；[MVVM 第 6 步](../specs/videocut-web-layers.md)起，页面不直接调其中多数：`useEditor`、`usePlayer`、`useAssistant`、`useExport`、`useFeedback`、`useSelection`、`useSettings`、`useGenerate` 由各屏的 ViewModel 组进屏幕对象（`useCutScreen().editor`、`usePrepareScreen().settings`、`useStartScreen().list` 等）；`useCut`、`useCandidates`、`useImported`、`useUpload`、`useWorks`、`useNav` 这类每秒多变或带组件参数的仍由组件自己从屏幕的 `index.ts` 或 `app/shell` 调。
 
 时间轴、播放器、检查器、助手互不调用，只读写 `useCutStore`：点镜头卡只写“选中镜头”，播放器和检查器各自跟着变；替换、删除这类改动只走 `useEditor`。页面状态只有外壳能改，来自服务端的项目状态。
 

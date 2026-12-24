@@ -2885,7 +2885,7 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** One project: its state, progress, settings and list of files. Another member's project is not_found; so is an importing one the browser stopped reporting for (docs/specs/venus.md#网页报到) */
+        /** One project: its state, progress, settings and list of files. Another member's project is not_found; so is a timed-out import with no successfully read files (docs/specs/venus.md#网页报到) */
         get: operations["getVideoCutProject"];
         put?: never;
         post?: never;
@@ -2908,8 +2908,28 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** @description Add files to the list, or what the browser has read of files already in it, told by name, size and modification time: 继续选择 on the start page, 添加素材 on the prepare page, and each file as it is read or fails to be. An importing project is pending once every file is read; a pending one stays pending, though generating waits for the new files (files_unread). A file told with readFailed loses its 勾选 and 星标; told again without it, it is read and stays unselected until the page selects it. Only while importing or pending (project_state, 409); past 200 files is too_many_files (422). It counts as a 报到. */
+        /** @description Add files to the list, or what the browser has read of files already in it, told by name, size and modification time: 继续选择 on the start page, 添加素材 on the prepare page, and each file as it is read or fails to be. An importing project is pending once every file is read; a pending one stays pending, though generating waits for the new files (files_unread). A file told with readFailed loses its selection but keeps its star; told again without it, it is read and stays unselected until the page selects it. Only while importing or pending (project_state, 409); past 200 files is too_many_files (422). A NAS reference binds directly to the grant and selects a recovered failed file. It counts as a 报到. */
         post: operations["addVideoCutProjectFiles"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/videocut/projects/{projectId}/cancel-import": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Cancel unfinished reads from a specified batch while the project is importing or pending
+         * @description In one transaction, remove only unstarred named files that are still unread or failed. Already removed IDs, completed reads and other files are left alone. A repeated request leaves the project unchanged. Deleting the final file also deletes the project unless recovering a failed generation. After generation starts the request is refused (project_state, 409).
+         */
+        post: operations["cancelVideoCutImport"];
         delete?: never;
         options?: never;
         head?: never;
@@ -2926,7 +2946,7 @@ export interface paths {
         get?: never;
         put?: never;
         post?: never;
-        /** Take a file out of the list, while importing or pending (project_state, 409). Taking out the last one deletes the project (204) */
+        /** Take a file out of the list, while importing or pending (project_state, 409). Ignoring the last read failure keeps an empty pending project (200). Otherwise taking out the last file deletes the project (204) unless recovering a failed generation */
         delete: operations["deleteVideoCutProjectFile"];
         options?: never;
         head?: never;
@@ -2967,7 +2987,7 @@ export interface paths {
         delete?: never;
         options?: never;
         head?: never;
-        /** 勾选 and 星标 (M3-3), saved as they change, while importing or pending (project_state, 409). A starred file is always selected: starring selects it, taking the star off leaves it selected, and leaving it out unstars it; asking for both a star and leaving it out is validation_failed (400). A sixth star is too_many_stars (422); selecting or starring a file whose reading failed is validation_failed (400). Either changes nothing */
+        /** 勾选 and 星标 (M3-3), saved as they change, while importing or pending (project_state, 409). Selection and stars are independent. A direct deselection sends both as false. Bulk actions change only selection. A sixth star is too_many_stars (422); selecting or starring a file whose reading failed is validation_failed (400). Either changes nothing */
         patch: operations["updateVideoCutSelection"];
         trace?: never;
     };
@@ -2985,8 +3005,8 @@ export interface paths {
         options?: never;
         head?: never;
         /**
-         * The aspect, the style, or one of the catalog's songs (M4), saved as they change. An id the catalog does not have is validation_failed (400)
-         * @description While importing or pending (project_state, 409 otherwise). Choosing an aspect makes aspectMode manual; aspectMode auto has the server set it by the selected files again, so an aspect with aspectMode auto is validation_failed (400). style is a preset of the catalog or custom; styleText follows any of them. Once generating was asked for the settings are its snapshot, and every change is project_state (409).
+         * The project name, aspect, style, or one of the catalog's songs (M4), saved as they change. An id the catalog does not have is validation_failed (400)
+         * @description Send name alone to rename in any state. The name is trimmed, nonblank and need not be unique. Other changes are only allowed while importing or pending (project_state, 409 otherwise). Choosing an aspect makes aspectMode manual; aspectMode auto has the server set it by the selected files again, so an aspect with aspectMode auto is validation_failed (400). style is a preset of the catalog or custom; styleText follows any of them. Once generating was asked for the settings are its snapshot, and changing them is project_state (409).
          */
         patch: operations["updateVideoCutSettings"];
         trace?: never;
@@ -3054,7 +3074,7 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** @description 报到 (docs/specs/venus.md#网页报到). Local reading reports every 30 seconds while this tab still has unread files. After two minutes without one an importing project is dropped, or a pending one loses just its unread files. During upload the desktop reports the active attempt every 15 seconds until the selected files are given to the project. A reload or tab close may send leaving for that attempt to immediately mark it upload_interrupted. An expired attempt is interrupted after 75 seconds without a report; a late or repeated leaving notice for an attempt that has ended changes nothing. A numbered heartbeat confirms admission and returns upload_inactive (409) when the attempt no longer holds the slot. A report with no query still supports older clients. */
+        /** @description 报到 (docs/specs/venus.md#网页报到). Local reading reports every 30 seconds while this tab still has unread files. After two minutes without a report the server removes unstarred unread entries. Starred unread files become read failures. An initial import without any successful reads or stars is dropped. Otherwise the draft is kept as pending. During upload the desktop reports the active attempt every 15 seconds until the selected files are given to the project. A reload or tab close may send leaving for that attempt to immediately mark it upload_interrupted. An expired attempt is interrupted after 75 seconds without a report; a late or repeated leaving notice for an attempt that has ended changes nothing. A numbered heartbeat confirms admission and returns upload_inactive (409) when the attempt no longer holds the slot. A report with no query still supports older clients. */
         post: operations["reportVideoCutProject"];
         delete?: never;
         options?: never;
@@ -3071,7 +3091,7 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** @description 开始生成 (M4-5): take a snapshot of the settings and start uploading the selected files. If every selected video already arrived, as after a failed project returned to preparation, it goes straight on to queued or generating. Otherwise require the NAS's upload slot (upload_busy, 409). Only while pending (project_state, 409), with every file of the list read (files_unread, 409), a file selected (nothing_selected, 422) and a song that is not unusable (song_unusable, 422); a song still being analysed does not wait. An imported song found unusable after is replaced by the server with the catalog's song chosen before it (song.replaced), and the project goes on. The same requestKey again returns the project while its upload attempt is still current (200), without a new planning grant. An old key never adopts a later attempt. */
+        /** @description 开始生成 (M4-5): take a snapshot of the settings and start uploading the selected files. Every starred file must be selected and readable (validation_failed, 400). A successful generation or retry includes each of them, splitting shots within the same song span if needed. If every selected video already arrived, as after a failed project returned to preparation, it goes straight on to queued or generating. Otherwise require the NAS's upload slot (upload_busy, 409). Only while pending (project_state, 409), with every file of the list read (files_unread, 409), a file selected (nothing_selected, 422) and a song that is not unusable (song_unusable, 422); a song still being analysed does not wait. An imported song found unusable after is replaced by the server with the catalog's song chosen before it (song.replaced), and the project goes on. The same requestKey again returns the project while its upload attempt is still current (200), without a new planning grant. An old key never adopts a later attempt. */
         post: operations["generateVideoCutFilm"];
         delete?: never;
         options?: never;
@@ -3090,7 +3110,7 @@ export interface paths {
         put?: never;
         /**
          * Go on uploading an upload_interrupted project; it is uploading again. Other states are project_state (409)
-         * @description Called once the files are chosen again after a reload, and by the tab that still has them once the network is back. Only this takes the project back to uploading: files given to it while interrupted were kept, and if every selected file has been, it goes straight on to queued or generating. Otherwise require the NAS's upload slot (upload_busy, 409). Generating follows once the files have arrived, so like 开始生成 it registers a planning grant first: the one 开始生成 registered may be older than the seven days a grant plans for by then. A grant that cannot be registered is assistant_unavailable (503), and the project stays as it was. A replay of an already admitted request can be recovered without a new grant. If the request includes a file selection, it is applied atomically with resume. It must account for every still outstanding selected file, and at least one selected original must be available locally or already uploaded (nothing_selected, 422). Without a body the previous selection is kept.
+         * @description A missing starred file cannot be skipped (validation_failed, 400). Restore it or return to preparation to unstar it. Called once the files are chosen again after a reload, and by the tab that still has them once the network is back. Only this takes the project back to uploading: files given to it while interrupted were kept, and if every selected file has been, it goes straight on to queued or generating. Otherwise require the NAS's upload slot (upload_busy, 409). Generating follows once the files have arrived, so like 开始生成 it registers a planning grant first: the one 开始生成 registered may be older than the seven days a grant plans for by then. A grant that cannot be registered is assistant_unavailable (503), and the project stays as it was. A replay of an already admitted request can be recovered without a new grant. If the request includes a file selection, it is applied atomically with resume. It must account for every still outstanding selected file, and at least one selected original must be available locally or already uploaded (nothing_selected, 422). Without a body the previous selection is kept.
          */
         post: operations["resumeVideoCutUpload"];
         delete?: never;
@@ -3129,7 +3149,7 @@ export interface paths {
         get?: never;
         put?: never;
         /**
-         * Return a failed project to editable preparation, keeping its received files and analysis
+         * Return a failed or upload_interrupted project to editable preparation, keeping its received files and analysis
          * @description Repeating this request while the failed project is already back in preparation returns it as it is. After the member changes files or settings, the next generate request uses the updated inputs.
          */
         post: operations["prepareFailedVideoCutProject"];
@@ -3201,7 +3221,7 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** The film as it is: its parts, one shot a slot, its revision and whether one step can be undone. A project whose film is not made yet is project_state (409) */
+        /** The film as it is: its parts, one shot a slot, its revision and whether undo or redo is available. A project whose film is not made yet is project_state (409) */
         get: operations["getVideoCutTimeline"];
         put?: never;
         post?: never;
@@ -3220,7 +3240,7 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** @description One edit, made on baseRevision, at once (docs/specs/venus.md#镜头操作). A timeline that moved on since, as when another tab changed it, answers timeline_conflict (409) and changes nothing: read it again. A project that is not ready or exported is project_state (409): exporting reads only. An edit the rules do not allow answers edit_refused (422) with the reason to show, such as no candidate left to delete with. */
+        /** @description One edit, made on baseRevision, at once (docs/specs/venus.md#镜头操作). A timeline that moved on since, as when another tab changed it, answers timeline_conflict (409) and changes nothing: read it again. A project that is not ready or exported is project_state (409): exporting reads only. An edit the rules do not allow answers edit_refused (422) with the reason to show. Replacement and in-point edits recheck the project's grant and the source video's identity and duration. If the footage has changed or become unavailable, the edit is refused and the stored revision remains unchanged. */
         post: operations["editVideoCutTimeline"];
         delete?: never;
         options?: never;
@@ -3239,7 +3259,7 @@ export interface paths {
         put?: never;
         /**
          * Undo the last edit (M6-5), made on baseRevision. Nothing to undo is nothing_to_undo (409); conflicts and states as for an edit
-         * @description One step back: the timeline and everything the edit changed is as it was before it, so an undo is not an edit the other way. Of each kind: replace and place put the shot back with its anchor as it was, and the beat they took out leaves the head of the slot's candidates, which are in their order before; remove puts the shot back, takes the removed beat off the slot's blacklist and gives back the candidate that filled it, with the anchor as it was; set_in_point puts from and to back, with the anchor as it was; reorder_parts puts both parts' shots, names, candidates, blacklists and anchors back, with the shots a part had to drop. The edit undone can then be redone (timeline/redo); a new edit drops it.
+         * @description Undo up to 32 steps, including moves across parts. Each step restores the timeline and everything the edit changed, so an undo is not an edit the other way. Of each kind: replace and place put the shot back with its anchor as it was, and the beat they took out leaves the head of the slot's candidates, which are in their order before; remove puts the shot back, takes the removed beat off the slot's blacklist and gives back the candidate that filled it, with the anchor as it was; set_in_point puts from and to back, with the anchor as it was; reorder_parts puts both parts' shots, names, candidates, blacklists and anchors back, with the shots a part had to drop. The edit undone can then be redone (timeline/redo); a new edit drops it.
          */
         post: operations["undoVideoCutTimeline"];
         delete?: never;
@@ -3259,7 +3279,7 @@ export interface paths {
         put?: never;
         /**
          * Redo the edit the last undo took back (M6-5), made on baseRevision. Nothing to redo is nothing_to_redo (409); conflicts and states as for an edit
-         * @description One step forward again: the timeline and everything the edit changed is as it was right after the edit, which can then be undone again. Only the step the last undo took back: an edit since drops it.
+         * @description One step forward again: the timeline and everything the edit changed is as it was right after the edit, which can then be undone again. Repeat until canRedo is false. A new edit clears the redo history.
          */
         post: operations["redoVideoCutTimeline"];
         delete?: never;
@@ -3380,7 +3400,7 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** @description 导出 (M9-1): render the timeline as it is at 1080p; the project is exporting and reads only until it is exported, or ready again with exportFailure. A film rendered takes the place of the last one. Only while ready or exported (project_state, 409); the same requestKey again returns the project (200). An exported project whose film is still kept, made the way films are rendered now, is not rendered again: exported means no edit since its film was made, so it answers the project as it is, still exported with the same film and updatedAt, and the page downloads getVideoCutFilm at once. The sample's film is rendered in advance: its export renders nothing, queues nothing and never makes it exporting; it answers the sample as it is, and the page downloads getVideoCutFilm at once. */
+        /** @description 导出 (M9-1): render the timeline as it is at 1080p; the project is exporting and reads only until it is exported, or ready again with exportFailure. A film rendered takes the place of the last one. Only while ready or exported (project_state, 409). A new request with a stale baseRevision returns timeline_conflict (409) without queueing an export or reusing a film. Replaying an accepted requestKey still returns the current project (200), even after an edit. An exported project whose film is still kept, made the way films are rendered now, is not rendered again: exported means no edit since its film was made, so it answers the project as it is, still exported with the same film and updatedAt, and the page downloads getVideoCutFilm at once. The sample's film is rendered in advance: its export renders nothing, queues nothing and never makes it exporting; it answers the sample as it is, and the page downloads getVideoCutFilm at once. */
         post: operations["exportVideoCutFilm"];
         delete?: never;
         options?: never;
@@ -4295,6 +4315,26 @@ export interface paths {
          * @description Matches each file by name, size and modification time against the available photos and videos of the library the caller sees; only resumable uploads (uploads) record the modification time. At most 200 files per request. items follows the order of files; an item without assetId has no match. Two different files with the same three may match each other: the montage center accepts that to save uploading again (docs/specs/photo-library.md#断点续传).
          */
         post: operations["matchPhotoAssets"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/photos/nas-videos": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Reference a member-selected NAS video for VideoCut without uploading or copying its original
+         * @description Opens the current member's own or shared file through file authorization. The expected name, size and modification time must still match. Returns a private reference, not a public photo or a filesystem path. A thumbnail is optional. Selecting a video does not start analysis.
+         */
+        post: operations["referenceNASVideo"];
         delete?: never;
         options?: never;
         head?: never;
@@ -9640,11 +9680,11 @@ export interface components {
             id: string;
             title: string;
             duration: number;
-            /** @description 情绪, as shown: the 音乐库 dialog groups the songs by it. */
+            /** @description 情绪, shown alongside the track length. */
             mood: string;
-            /** @description Seconds into the song its 15-second highlight starts at: 试听 plays from there, 整首 from the start. */
+            /** @description Preview start in seconds. 试听 plays up to 8 seconds from here. Songs of 8 seconds or less play from the beginning. */
             highlightStart: number;
-            /** @description Shown on the page without opening 音乐库: one fast, one middling and one slow. */
+            /** @description First in catalog order: one fast, one middling and one slow. */
             pinned: boolean;
         };
         VideoCutCatalogItem: {
@@ -9692,7 +9732,7 @@ export interface components {
             stage?: "waiting_vnas" | "planning" | "arranging";
             /** @description Once the film is made: its clips were fewer than half its slots, so some videos show more than once (素材较少，成片可能重复, PRD 3.1). Absent before. */
             fewAssets?: boolean;
-            /** @description Once the film is made: the starred files it could not use, analysis failed, gone or unreadable (N段星标素材无法使用, PRD M3-3). Absent before, and when none. */
+            /** @description Legacy films only. New generations cannot finish with a missing star. */
             starredLeftOut?: number;
         };
         /**
@@ -9745,9 +9785,9 @@ export interface components {
             progress: components["schemas"]["VideoCutProgress"];
             failure?: components["schemas"]["VideoCutFailure"];
             film?: components["schemas"]["VideoCutFilm"];
-            /** @description Before a film is made, the earliest selected file when its first-frame JPEG was saved. */
+            /** @description Before a film is made, the first successfully read file in import order when its first-frame JPEG was saved. */
             coverFileId?: string;
-            /** @description The asset of the film's first shot or, before the film exists, the earliest selected file's uploaded asset. */
+            /** @description The asset of the film's first shot or, before the film exists, the first successfully read file's uploaded asset in import order. */
             coverAssetId?: string;
             /** @description Seconds into coverAssetId of the cover's frame: 0, its first frame, until the film is made; then the film's first frame, where its first shot plays from. */
             coverAt?: number;
@@ -9758,13 +9798,15 @@ export interface components {
         };
         /** @description Unique per member: the same key again repeats the same request and nothing more; with another request it is a conflict. */
         VideoCutRequestKey: string;
-        /** @description A file as the browser has it. name, size and modifiedAt together tell it: the same three are the same file, once in the list, and a file chosen again after a reload is matched to its entry by them. The rest is what the browser read from it; the file itself stays in the browser until uploaded. */
+        /** @description A file as the browser has it. name, size and modifiedAt together tell it: the same three are the same file, once in the list, and a file chosen again after a reload is matched to its entry by them. The rest is what the browser read from it. Local files stay in the browser until uploaded. For a NAS reference send read=true and nasAssetId from referenceNASVideo. */
         VideoCutLocalFile: {
             name: string;
             /** @description Bytes. More than 4 GB is file_too_large (422), not validation_failed, so the page can say why. */
             size: number;
             /** Format: date-time */
             modifiedAt: string;
+            /** @description A server-side NAS reference, bound through the project grant. No original is uploaded. */
+            nasAssetId?: string;
             /** @description Whether the browser has read it, or failed to: either way it counts as read. The rest is there once it has read it. */
             read: boolean;
             /** @description The browser could not read it (读取失败). It is read too, but never selected, starred or uploaded; reading it again and telling it without readFailed undoes it. */
@@ -9815,7 +9857,7 @@ export interface components {
             title: string;
             /** @description Seconds of the whole song. */
             duration?: number;
-            /** @description Seconds into the song its 15-second highlight starts at, once it is ready: 试听 plays from there, for an imported song by the same rule as the catalog's. */
+            /** @description Preview start in seconds once ready. 试听 plays up to 8 seconds from there or stops at the end. Songs of 8 seconds or less play from the beginning. */
             highlightStart?: number;
             /**
              * @description unusable: no beats in it, its analysis failed, or a song of the catalog the catalog installed no longer has. Before generating, the page says why and chooses the one before again, or the catalog's default for a song gone from it. An imported song found unusable after generating was asked for is not kept: the server puts the catalog's song chosen before the import in its place (replaced), and the project goes on in its state.
@@ -9833,7 +9875,7 @@ export interface components {
             /** @description An aspect's id from the catalog. */
             aspect: string;
             /**
-             * @description auto: the server sets aspect by the selected files, landscape or portrait by which are more, landscape when as many. manual once the member chose an aspect: it is not changed for them again.
+             * @description New projects start at manual 16:9. For auto the server sets aspect by the selected files, landscape or portrait by which are more, landscape when as many. manual once the member chose an aspect: it is not changed for them again.
              * @enum {string}
              */
             aspectMode: "auto" | "manual";
@@ -9841,7 +9883,7 @@ export interface components {
             style: string;
             /** @description The member's own words, put after the chosen preset's sentence whatever the style; with custom they are all the style says, and empty, it is as 智能推荐. */
             styleText?: string;
-            /** @description 长度 (M4-3), read only: the song's verse and chorus, once its analysis is done. */
+            /** @description 长度 (M4-3), read only: the full catalog recording or an analyzed excerpt for a legacy import. Completed films retain their saved duration. */
             filmDuration?: number;
         };
         VideoCutProjectFile: {
@@ -9850,6 +9892,8 @@ export interface components {
             size: number;
             /** Format: date-time */
             modifiedAt: string;
+            /** @description A server-side NAS reference, bound through the project grant. No original is uploaded. */
+            nasAssetId?: string;
             /** @description Read in the browser, or failed to be. */
             read: boolean;
             /** @description 读取失败: the browser could not read it. Never selected or starred while so; once read again it stays unselected until the page selects it. */
@@ -9861,7 +9905,7 @@ export interface components {
             takenAt?: string;
             /** @description 勾选: chosen to be uploaded and made a film of. New files are, unless reading them failed. */
             selected: boolean;
-            /** @description 星标: the film puts it in. Five at most, and always selected. */
+            /** @description 星标: required in the generated film. At most five per project. Independent of selection in preparation. */
             starred: boolean;
             /** @description A saved first-frame JPEG is available at this file's thumbnail endpoint. */
             hasThumbnail?: boolean;
@@ -9879,7 +9923,7 @@ export interface components {
         };
         VideoCutProject: {
             id: string;
-            /** @description From the selected files' days (11-02至11-07·6天), worked out again as they change and fixed once generating is asked for. */
+            /** @description Assigned from the folder name or 新的旅行 N on creation. Only a rename changes it. */
             name: string;
             sample: boolean;
             state: components["schemas"]["VideoCutProjectState"];
@@ -10014,9 +10058,9 @@ export interface components {
             parts: components["schemas"]["VideoCutPart"][];
             /** @description One a slot, in order. */
             shots: components["schemas"]["VideoCutShot"][];
-            /** @description Whether the server has a step to undo. Only an upper bound: whether this opening of the page may undo is the page's own, which a refresh, a conflict or another project clears (M6-5), since the server cannot tell one opening, or tab, from another. */
+            /** @description An earlier revision is available. The server keeps up to 32 edits across refreshes. */
             canUndo: boolean;
-            /** @description Whether the server has the step the last undo took back, to redo. An upper bound, as canUndo. */
+            /** @description An undone edit can be restored. A new edit clears the redo history. */
             canRedo: boolean;
             /** @description The slots the last edit, undo or redo changed: the preview plays again from the first. */
             changedSlots?: number[];
@@ -10031,6 +10075,8 @@ export interface components {
             kind: "replace";
             slot: number;
             beat: string;
+            /** @description Optional explicit in-point in source seconds, applied atomically with the replacement. Clamped to the last usable start of the target shot, or zero for a short source. */
+            from?: number;
             /** @description A search result's hit frame, seconds into its video: the shot is taken around it (PRD 3.1). */
             at?: number;
         } | {
@@ -16587,6 +16633,8 @@ export interface operations {
             content: {
                 "application/json": {
                     requestKey: components["schemas"]["VideoCutRequestKey"];
+                    /** @description Only the top-level folder name when importing one folder alone. Otherwise omit it for 新的旅行 N. */
+                    folderName?: string;
                     /** @description Browser import events already submitted for this draft belong to the new project. */
                     importDraftId?: string;
                     /** @description 200 files at most in a project: more is too_many_files (422), not validation_failed, so the page can say why. */
@@ -16701,11 +16749,56 @@ export interface operations {
             404: components["responses"]["ProductError"];
             409: components["responses"]["ProductError"];
             422: components["responses"]["ProductError"];
+            503: components["responses"]["ProductError"];
+        };
+    };
+    cancelVideoCutImport: {
+        parameters: {
+            query?: never;
+            header: {
+                "X-CSRF-Token": components["parameters"]["CSRFToken"];
+            };
+            path: {
+                projectId: components["parameters"]["VideoCutProjectID"];
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": {
+                    fileIds: string[];
+                };
+            };
+        };
+        responses: {
+            /** @description The remaining project */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["VideoCutProject"];
+                };
+            };
+            /** @description Removing the last file deleted the project */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            400: components["responses"]["ProductError"];
+            403: components["responses"]["ProductError"];
+            404: components["responses"]["ProductError"];
+            409: components["responses"]["ProductError"];
         };
     };
     deleteVideoCutProjectFile: {
         parameters: {
-            query?: never;
+            query?: {
+                /** @description When true, remove all currently failed unstarred reads in one transaction. The named file must still have readFailed=true (otherwise project_state, 409). The project remains editable even if files is empty. */
+                ignoreAllFailed?: boolean;
+            };
             header: {
                 "X-CSRF-Token": components["parameters"]["CSRFToken"];
             };
@@ -16726,13 +16819,14 @@ export interface operations {
                     "application/json": components["schemas"]["VideoCutProject"];
                 };
             };
-            /** @description It was the last file; the project is deleted */
+            /** @description Removing the last file deleted the project */
             204: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content?: never;
             };
+            400: components["responses"]["ProductError"];
             403: components["responses"]["ProductError"];
             404: components["responses"]["ProductError"];
             409: components["responses"]["ProductError"];
@@ -16846,6 +16940,7 @@ export interface operations {
         requestBody: {
             content: {
                 "application/json": {
+                    name?: string;
                     aspect?: string;
                     /** @enum {string} */
                     aspectMode?: "auto" | "manual";
@@ -17430,7 +17525,10 @@ export interface operations {
     };
     listVideoCutCandidates: {
         parameters: {
-            query?: never;
+            query?: {
+                /** @description Recheck source availability, exclude the current video and keep the first candidate per other video before taking six. */
+                distinctAssets?: boolean;
+            };
             header?: never;
             path: {
                 projectId: components["parameters"]["VideoCutProjectID"];
@@ -17452,6 +17550,7 @@ export interface operations {
             };
             404: components["responses"]["ProductError"];
             409: components["responses"]["ProductError"];
+            503: components["responses"]["ProductError"];
         };
     };
     getVideoCutAssistant: {
@@ -17492,6 +17591,11 @@ export interface operations {
                     text: string;
                     slot?: number;
                     conversationId?: components["schemas"]["VideoCutAssistantConversationId"];
+                    /**
+                     * @description Search the selected slot's project directly by keyword, without asking a conversation model. Requires slot. Excludes that slot's video and returns the best hit per other video, at most six.
+                     * @default false
+                     */
+                    distinctAssets?: boolean;
                 };
             };
         };
@@ -17646,6 +17750,8 @@ export interface operations {
             content: {
                 "application/json": {
                     requestKey: components["schemas"]["VideoCutRequestKey"];
+                    /** @description Timeline revision seen by the caller. Omit to export the latest revision. */
+                    baseRevision?: number;
                 };
             };
         };
@@ -17668,7 +17774,10 @@ export interface operations {
     };
     getVideoCutFilm: {
         parameters: {
-            query?: never;
+            query?: {
+                /** @description Optional local download name without extension. Invalid names fall back to the project name. */
+                filename?: string;
+            };
             header?: {
                 Range?: string;
             };
@@ -17682,7 +17791,7 @@ export interface operations {
             /** @description The film */
             200: {
                 headers: {
-                    /** @description attachment, named by the project. */
+                    /** @description attachment, named by filename or the project. */
                     "Content-Disposition"?: string;
                     [name: string]: unknown;
                 };
@@ -19429,6 +19538,57 @@ export interface operations {
             400: components["responses"]["ProductError"];
             404: components["responses"]["ProductError"];
             422: components["responses"]["ProductError"];
+        };
+    };
+    referenceNASVideo: {
+        parameters: {
+            query?: never;
+            header: {
+                "X-CSRF-Token": components["parameters"]["CSRFToken"];
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": {
+                    entryId: string;
+                    name: string;
+                    size: number;
+                    /** Format: date-time */
+                    modifiedAt: string;
+                };
+            };
+        };
+        responses: {
+            /** @description Ready NAS reference and probed video dimensions */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        assetId: string;
+                        /** @description Seconds */
+                        duration: number;
+                        width: number;
+                        height: number;
+                        /** @description Base64 encoded JPEG poster without a data URL prefix. */
+                        thumbnail?: string;
+                    };
+                };
+            };
+            400: components["responses"]["ProductError"];
+            401: components["responses"]["ProductError"];
+            403: components["responses"]["ProductError"];
+            404: components["responses"]["ProductError"];
+            409: components["responses"]["ProductError"];
+            413: components["responses"]["ProductError"];
+            415: components["responses"]["ProductError"];
+            422: components["responses"]["ProductError"];
+            500: components["responses"]["ProductError"];
+            503: components["responses"]["ProductError"];
+            507: components["responses"]["ProductError"];
         };
     };
     createPhotoUpload: {

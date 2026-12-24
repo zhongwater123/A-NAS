@@ -4,4 +4,5 @@
 // told are app/cut/export.ts's useExport.
 import { exportFilm } from "../api/client";
 
-export const startExport = (workId: string) => exportFilm(workId);
+/** baseRevision, when given, refuses an export of a film that moved on (timeline_conflict). */
+export const startExport = (workId: string, baseRevision?: number) => exportFilm(workId, baseRevision);

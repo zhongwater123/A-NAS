@@ -4,13 +4,14 @@ import { delay, HttpResponse } from "msw";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import "../../../test/resizeObserver";
+
 import { http, server } from "../../../test/server";
 import { ASSISTANT_TIMEOUT } from "../../app/cut";
 import { FAKE_TAG, VenusFake } from "../../mocks/fake";
 import { videocutHandlers } from "../../mocks/handlers";
 import { messages } from "../../ui/messages";
-import { VideoCutPanel } from "../../VideoCutPanel";
 import { namedShot } from "./Assistant";
+import { VideoCutPanel } from "./LegacyPanel";
 
 // The assistant (M8) on the stand-ins: the spec's three scenarios (选中镜头后
 // 搜索并替换, 说不支持的话, 点踩并提交原因), and the rest of M8-1, M8-2, M8-5

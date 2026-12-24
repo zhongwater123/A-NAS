@@ -12,9 +12,9 @@ export const useTimeline = (workId: string, enabled = true) => useQuery({ ...tim
 /** The parts and slots the song makes, before the timeline is (the tracks of 生成中). */
 export const useSongStructure = (workId: string, enabled = true) => useQuery({ ...songQuery(workId), enabled });
 
-/** A slot's candidates, at most six (M7-1). */
-export const useCandidates = (workId: string, slot: number | null) =>
-  useQuery({ ...candidatesQuery(workId, slot ?? 0), enabled: slot !== null });
+/** A slot's candidates, at most six (M7-1); distinctAssets asks for one of each video. */
+export const useCandidates = (workId: string, slot: number | null, distinctAssets = false) =>
+  useQuery({ ...candidatesQuery(workId, slot ?? 0, distinctAssets), enabled: slot !== null });
 
 /**
  * 添加素材 · 已导入素材 (M7-4): the project's uploaded and analysed videos,

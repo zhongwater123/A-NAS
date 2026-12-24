@@ -282,3 +282,21 @@ func TestTheOpeningsConversationsAreKeptPerMember(t *testing.T) {
 		t.Fatalf("the browser's path: %d", got.Code)
 	}
 }
+
+func TestDistinctAssetsBypassesConversationModel(t *testing.T) {
+	store, api, root := newAssistantAPI(t)
+	if err := app.WriteDemoSample(filepath.Join(root, app.SampleDir)); err != nil {
+		t.Fatal(err)
+	}
+	model := &modelStandIn{store: store}
+	request := httptest.NewRequest(http.MethodPost, PathPrefix+"/projects/sample/assistant", strings.NewReader(`{"text":"湖景","slot":1,"distinctAssets":true}`))
+	request.Header.Set("Content-Type", "application/json")
+	request.SetPathValue("projectID", "sample")
+	got := httptest.NewRecorder()
+	AskAssistant(model, api, testLogger())(got, request, accounts.Session{User: accounts.User{ID: "user:alice", Username: "alice"}})
+	// The read-only sample has no catalog to search.
+	var reply domain.AssistantReply
+	if got.Code != http.StatusOK || json.Unmarshal(got.Body.Bytes(), &reply) != nil || reply.Kind != domain.AssistantSearchUnavailable || model.asked != 0 {
+		t.Fatalf("asked %d: %d %s", model.asked, got.Code, got.Body)
+	}
+}

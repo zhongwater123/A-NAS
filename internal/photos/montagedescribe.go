@@ -317,11 +317,14 @@ func (r *aiRunner) montageDescribe(ctx context.Context, embedder Embedder, gate 
 		r.releaseModels(ctx, detector, reason)
 		return reason != "memory_for_models", false, lib.returnJob(ctx, job)
 	}
-	r.switchPhase(ctx, detector, true)
-	r.progress.set(AIWorking, "", info.Model)
-	original, err := lib.openObject(job.objectID)
+	// Opened before the models change over: one that cannot be opened now is
+	// tried once a minute.
+	original, err := lib.openMontageObject(ctx, job.objectID)
 	if errors.Is(err, fs.ErrNotExist) {
 		return true, true, lib.failJob(ctx, job, jobErrorMissingOriginal)
+	}
+	if errors.Is(err, ErrOriginalUnavailable) {
+		return true, true, lib.releaseJob(ctx, job)
 	}
 	if err != nil {
 		// A fault of storage, as for the card's quality (cardQuality): tried
@@ -329,6 +332,8 @@ func (r *aiRunner) montageDescribe(ctx context.Context, embedder Embedder, gate 
 		return true, true, lib.failJob(ctx, job, jobErrorIO)
 	}
 	defer func() { _ = original.Close() }()
+	r.switchPhase(ctx, detector, true)
+	r.progress.set(AIWorking, "", info.Model)
 	stopLease := lib.keepLease(ctx, job)
 	defer stopLease()
 

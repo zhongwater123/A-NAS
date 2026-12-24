@@ -17,6 +17,7 @@ import { getProject, giveVideo, isPastImport, isUploadBusy, type Project, report
 import { shotAt } from "../lib/cover";
 import { isUnsent, waitsForUploadSlot } from "../lib/pages";
 import { type LocalEntry, localFileOf, localImport } from "./localImport";
+import { keepDraft, markDeparture } from "./uploadDraft";
 
 const REPORT_EVERY = 15_000;
 // Do not wake a queued transfer without a recent heartbeat. The server
@@ -408,6 +409,10 @@ export function createVenusUpload({
     }
     if (!active() || Date.now() - requestedAt >= CONFIRMED_FOR) return;
     job.confirmedAt = requestedAt;
+    if (job.state.failure) {
+      job.state.failure = undefined;
+      changed();
+    }
     album?.resume?.([...job.left.values()], project.id);
     if (job.left.size === 0) {
       finish(job);
@@ -447,11 +452,15 @@ export function createVenusUpload({
     pauseEpoch += 1;
     for (const job of jobs.values()) {
       pause(job);
-      if (!keepingPage && current(job)) leaveAttempt(job);
+      if (!keepingPage && current(job)) {
+        markDeparture(job.project);
+        leaveAttempt(job);
+      }
     }
   };
   const onPageShow = () => {
     away = false;
+    for (const job of jobs.values()) keepDraft(job.project);
     onOnline();
   };
   const listen = () => {
@@ -557,11 +566,27 @@ export function createVenusUpload({
         departedAttempt: sameAttempt ? before?.departedAttempt : undefined,
         state: { files: left.size, given: 0, missing: wanted.length - left.size },
       };
-      job.timer = setInterval(() => void tick(job), every);
+      let lastCheck = Date.now();
+      job.timer = setInterval(() => {
+        const now = Date.now();
+        // A frozen tab can miss every lease renewal. Only an actual gap,
+        // never a visibility change or a short outage, asks for confirmation.
+        const slept = now - lastCheck > Math.max(CONFIRMED_FOR, every * 2);
+        lastCheck = now;
+        if (slept && current(job) && !away && job.confirmedAt && !manualResumes.has(project.id)) {
+          pause(job);
+          leaveAttempt(job);
+          abandon(job);
+          return;
+        }
+        void tick(job);
+      }, every);
       jobs.set(project.id, job);
       changed();
-      if (away && !keepingPage) leaveAttempt(job);
-      else void tick(job);
+      if (away && !keepingPage) {
+        markDeparture(job.project);
+        leaveAttempt(job);
+      } else void tick(job);
     },
     /**
      * Stops a project's upload once it is deleted (its work stops): the
@@ -570,6 +595,20 @@ export function createVenusUpload({
     stop(projectId: string) {
       const job = jobs.get(projectId);
       if (job) abandon(job, true);
+    },
+    retry(projectId: string) {
+      const job = jobs.get(projectId);
+      if (job && current(job)) return tick(job);
+    },
+    /** Leave the current upload to resume later, retaining the tus offset. */
+    leave(projectId: string) {
+      const job = jobs.get(projectId);
+      if (!job) return;
+      keepDraft(job.project);
+      pause(job);
+      leaveAttempt(job);
+      abandon(job);
+      return job.leaving;
     },
     /** Stops everything; for the tests. */
     clear() {

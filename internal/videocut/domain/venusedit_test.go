@@ -404,6 +404,30 @@ func TestVenusChanged(t *testing.T) {
 
 // A shot dragged to another card of its part takes that slot, the shots
 // between moving up one, each with its candidates and blacklist (12-08).
+func TestVenusReplaceAtInPoint(t *testing.T) {
+	timeline := editTimeline([]int{2}, func(int) []VenusShot { return []VenusShot{cand("x#1", "vx")} })
+	from := 1.25
+	edit := VenusEdit{Kind: VenusReplace, Slot: 1, Beat: "x#1", From: &from}
+	edited := mustEdit(t, timeline, edit)
+	if got := edited.Timeline.Shots[0]; got.From != from || got.To != 3.25 || got.AssetID != "vx" || got.Speed != 1 {
+		t.Fatalf("replacement = %+v", got)
+	}
+	from = 10000
+	if got := mustEdit(t, timeline, edit).Timeline.Shots[0]; got.From != 18 || got.To != 20 {
+		t.Fatalf("clamp to last in-point: %+v", got)
+	}
+	from = -1
+	if _, err := timeline.Edit(edit, VenusSources{}); !errors.Is(err, ErrInvalid) {
+		t.Fatalf("out of bounds: %v", err)
+	}
+	from = 0
+	timeline.Candidates[0][0].SourceDuration = 0.25
+	short := mustEdit(t, timeline, edit).Timeline.Shots[0]
+	if short.Speed != 0.125 || short.From != 0 || short.To != 0.25 {
+		t.Fatalf("short: %+v", short)
+	}
+}
+
 func TestVenusMoveShot(t *testing.T) {
 	timeline := editTimeline([]int{4, 2}, func(slot int) []VenusShot {
 		return []VenusShot{cand(fmt.Sprintf("x%d#1", slot), fmt.Sprintf("vx%d", slot))}
@@ -427,18 +451,16 @@ func TestVenusMoveShot(t *testing.T) {
 	if back.Timeline.Shots[0].Beat != "c1#1" || back.Timeline.Shots[2].Beat != "c3#1" {
 		t.Fatalf("back = %+v", back.Timeline.Shots[:3])
 	}
-	for _, bad := range []VenusEdit{{Kind: VenusMoveShot, Slot: 1, To: 5}, {Kind: VenusMoveShot, Slot: 2, To: 2}, {Kind: VenusMoveShot, Slot: 1, To: 9}} {
+	for _, bad := range []VenusEdit{{Kind: VenusMoveShot, Slot: 2, To: 2}, {Kind: VenusMoveShot, Slot: 1, To: 9}} {
 		if _, err := timeline.Edit(bad, VenusSources{}); !errors.Is(err, ErrInvalid) {
 			t.Fatalf("%+v: %v", bad, err)
 		}
 	}
 }
 
-// A shot moved into a longer slot is cut again around its middle; where
-// that reaches into the piece of the same video another shot shows, it
-// takes the nearest free piece instead (#963 review).
+// An unequal-duration move keeps the original windows, including across parts.
 func TestVenusMoveShotKeepsClearOfTheSameVideo(t *testing.T) {
-	timeline := editTimeline([]int{3}, nil)
+	timeline := editTimeline([]int{1, 2}, nil)
 	spans := [][2]float64{{0, 1}, {1, 4}, {4, 5}}
 	windows := []struct {
 		asset    string
@@ -450,8 +472,11 @@ func TestVenusMoveShotKeepsClearOfTheSameVideo(t *testing.T) {
 		shot.AssetID, shot.From, shot.To = windows[i].asset, windows[i].from, windows[i].to
 	}
 	edited := mustEdit(t, timeline, VenusEdit{Kind: VenusMoveShot, Slot: 1, To: 2})
+	if parts := edited.Timeline.Parts; parts[0].End != 3 || parts[0].Slots[0].End != 3 || parts[1].Start != 3 || parts[1].Slots[0].Start != 3 || parts[1].End != 5 {
+		t.Fatalf("part boundaries after move: %v", parts)
+	}
 	moved := edited.Timeline.Shots[1]
-	if moved.AssetID != "v" || moved.To-moved.From != 3 {
+	if moved.AssetID != "v" || moved.From != 2 || moved.To != 3 || moved.Start != 3 || moved.End != 4 || moved.Part != 2 || edited.Timeline.Shots[0].End != 3 {
 		t.Fatalf("moved = %+v", moved)
 	}
 	if moved.From < 4.5 && 3.5 < moved.To {
@@ -474,5 +499,37 @@ func TestVenusSummarize(t *testing.T) {
 	}
 	if timeline.Parts[2].Summary != "" {
 		t.Fatalf("part 3 = %q", timeline.Parts[2].Summary)
+	}
+}
+
+func TestDistinctAssetsBeforeCandidateLimit(t *testing.T) {
+	timeline := editTimeline([]int{1}, func(_ int) []VenusShot {
+		return []VenusShot{
+			cand("a/1", "v1"), cand("b/1", "v3"), cand("b/2", "v3"), cand("b/3", "v3"),
+			cand("b/4", "v3"), cand("b/5", "v3"), cand("z/1", "v4"),
+		}
+	})
+	got, err := timeline.CandidatesAnswer(1, true)
+	if err != nil || len(got.Items) != 2 || got.Items[0].Beat != "b/1" || got.Items[1].Beat != "z/1" {
+		t.Fatalf("distinct: %+v, %v", got, err)
+	}
+	ordinary, err := timeline.CandidatesAnswer(1, false)
+	if err != nil || len(ordinary.Items) != 6 || ordinary.Items[0].Beat != "a/1" {
+		t.Fatalf("by beat: %+v, %v", ordinary, err)
+	}
+	mustEdit(t, timeline, VenusEdit{Kind: VenusReplace, Slot: 1, Beat: "z/1", From: new(1.0)})
+}
+
+func TestVenusCrossSlotDragUsesTargetLengthAndCanReuseAnotherShot(t *testing.T) {
+	film := editTimeline([]int{1, 2}, nil)
+	source := film.Shots[2]
+	offer, err := film.CandidatesAnswer(1, true)
+	if err != nil || len(offer.Items) != 2 || offer.Items[0].Beat != source.Beat {
+		t.Fatalf("nonadjacent footage first: %v %v", offer, err)
+	}
+	edit := VenusEdit{Kind: VenusReplace, Slot: 1, Beat: source.Beat, From: new(source.From)}
+	got, err := film.Edit(edit, VenusSources{})
+	if err != nil || got.Timeline.Shots[0].AssetID != source.AssetID || got.Timeline.Shots[0].From != source.From || got.Timeline.Shots[0].End != film.Shots[0].End {
+		t.Fatalf("drag: %v %v", got, err)
 	}
 }

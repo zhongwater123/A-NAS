@@ -754,6 +754,54 @@
       "204": { description: Photo asset permanently deleted }
       "404": { $ref: "../components/common.yaml#/responses/ProductError" }
       "409": { $ref: "../components/common.yaml#/responses/ProductError" }
+/api/v1/photos/nas-videos:
+  post:
+    operationId: referenceNASVideo
+    summary: Reference a member-selected NAS video for VideoCut without uploading or copying its original
+    description: >-
+      Opens the current member's own or shared file through file authorization. The expected name, size and
+      modification time must still match. Returns a private reference, not a public photo or a filesystem path.
+      A thumbnail is optional. Selecting a video does not start analysis.
+    parameters: [{ $ref: "../components/common.yaml#/parameters/CSRFToken" }]
+    requestBody:
+      required: true
+      content:
+        application/json:
+          schema:
+            type: object
+            additionalProperties: false
+            required: [entryId, name, size, modifiedAt]
+            properties:
+              entryId: { type: string, minLength: 1, maxLength: 255 }
+              name: { type: string, minLength: 1, maxLength: 255 }
+              size: { type: integer, minimum: 1, maximum: 4294967296 }
+              modifiedAt: { type: string, format: date-time }
+    responses:
+      "200":
+        description: Ready NAS reference and probed video dimensions
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [assetId, duration, width, height]
+              properties:
+                assetId: { type: string, minLength: 1, maxLength: 64 }
+                duration: { type: number, exclusiveMinimum: 0, description: Seconds }
+                width: { type: integer, minimum: 1 }
+                height: { type: integer, minimum: 1 }
+                thumbnail: { type: string, description: Base64 encoded JPEG poster without a data URL prefix. }
+      "400": { $ref: "../components/common.yaml#/responses/ProductError" }
+      "401": { $ref: "../components/common.yaml#/responses/ProductError" }
+      "403": { $ref: "../components/common.yaml#/responses/ProductError" }
+      "404": { $ref: "../components/common.yaml#/responses/ProductError" }
+      "409": { $ref: "../components/common.yaml#/responses/ProductError" }
+      "413": { $ref: "../components/common.yaml#/responses/ProductError" }
+      "415": { $ref: "../components/common.yaml#/responses/ProductError" }
+      "422": { $ref: "../components/common.yaml#/responses/ProductError" }
+      "500": { $ref: "../components/common.yaml#/responses/ProductError" }
+      "503": { $ref: "../components/common.yaml#/responses/ProductError" }
+      "507": { $ref: "../components/common.yaml#/responses/ProductError" }
 /api/v1/photos/uploads:
   post:
     operationId: createPhotoUpload

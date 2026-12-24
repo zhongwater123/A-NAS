@@ -90,6 +90,39 @@ func (m VenusMusic) Slots() int {
 	return n
 }
 
+// WithStarSlots subdivides only when the song leaves fewer shots than
+// required files. Planning, filling and export all see the same boundaries.
+func (m VenusMusic) WithStarSlots(required int) VenusMusic {
+	if n := m.Slots(); n == 0 || n >= required {
+		return m
+	}
+	m.Parts = slices.Clone(m.Parts)
+	for i := range m.Parts {
+		m.Parts[i].Slots = slices.Clone(m.Parts[i].Slots)
+	}
+	for m.Slots() < required {
+		p, k, longest := 0, 0, 0.0
+		for i, part := range m.Parts {
+			for j, slot := range part.Slots {
+				if d := slot.End - slot.Start; d > longest {
+					p, k, longest = i, j, d
+				}
+			}
+		}
+		part := &m.Parts[p]
+		left, right := part.Slots[k], part.Slots[k]
+		mid := venusRound(left.Start + longest/2)
+		if venusFrame(mid) == venusFrame(left.Start) || venusFrame(mid) == venusFrame(right.End) {
+			break
+		}
+		left.End, right.Start = mid, mid
+		left.Bars, right.Bars = 1, 1
+		part.Slots[k] = left
+		part.Slots = slices.Insert(part.Slots, k+1, right)
+	}
+	return m
+}
+
 // VenusMusicOf is the music of a film cut to structure's song (决策 2):
 // the span VenusFilmSpan gives; each of allin1's sections within it is a
 // part, its edges moved to the nearest downbeat, and a part shorter than a
@@ -108,6 +141,25 @@ func VenusMusicOf(structure videocutcompute.Structure) (VenusMusic, bool) {
 	if !ok {
 		return VenusMusic{}, false
 	}
+	return venusMusicForSpan(structure, span)
+}
+
+// VenusProjectMusic covers the full catalog recording, even if the first
+// downbeat comes after silence or the last bar ends before the recording.
+// Only legacy imported songs keep their original excerpt rule.
+func VenusProjectMusic(song VenusSong, structure videocutcompute.Structure) (VenusMusic, bool) {
+	if song.Source != VenusSongBuiltin {
+		return VenusMusicOf(structure)
+	}
+	downbeats := sortedPositive(structure.Downbeats)
+	if song.Duration == nil || !(*song.Duration >= venusMinPart && *song.Duration <= VenusMaxSongSeconds) ||
+		len(downbeats) < 2 || downbeats[1] > *song.Duration {
+		return VenusMusic{}, false
+	}
+	return venusMusicForSpan(structure, VenusSpan{End: *song.Duration})
+}
+
+func venusMusicForSpan(structure videocutcompute.Structure, span VenusSpan) (VenusMusic, bool) {
 	downbeats := sortedPositive(structure.Downbeats)
 	beats := sortedPositive(structure.Beats)
 	music := VenusMusic{Span: span, Tempo: structure.BPM, Bar: medianStep(downbeats), Beats: []float64{}}

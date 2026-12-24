@@ -160,7 +160,7 @@ func TestCandidatesFromUnusedFootageOfSelectedBeats(t *testing.T) {
 		}
 	}
 	timeline := domain.VenusTimelineWith(in.Music, filled.Shots, lists)
-	answer, err := timeline.CandidatesAnswer(1)
+	answer, err := timeline.CandidatesAnswer(1, false)
 	if err != nil || len(answer.Items) != 6 {
 		t.Fatalf("offered %+v, err %v", answer, err)
 	}
@@ -212,5 +212,34 @@ func TestLongSlotCandidatesUseFreeSpaceOutsideShortBeats(t *testing.T) {
 				t.Fatalf("duplicate candidates: %+v and %+v", candidate, other)
 			}
 		}
+	}
+}
+
+func TestRefinementOrder(t *testing.T) {
+	film := domain.VenusTimeline{Shots: []domain.VenusShot{{AssetID: "used"}}}
+	list := []domain.VenusShot{
+		{Beat: "ref"}, {Beat: "slow", Speed: .5}, {Beat: "used", AssetID: "used", Speed: 1},
+		{Beat: "fresh", Speed: 1}, {Beat: "other", Speed: 1}, {Beat: "unknown"},
+	}
+	means := map[string][]float32{
+		"ref": {1, 0}, "slow": {1, 0}, "used": {1, 0}, "fresh": {1, .01}, "other": {0, 1},
+	}
+	got := film.RefinementOrder(list, means)
+	if !slices.Equal(got, []string{"fresh", "used", "slow", "other"}) {
+		t.Fatalf("order %v", got)
+	}
+	delete(means, "ref")
+	if len(film.RefinementOrder(list, means)) > 0 {
+		t.Fatal("ranking without a reference")
+	}
+}
+
+func TestRefinementFavorsBridgeAndDownranksNeighbour(t *testing.T) {
+	film := domain.VenusTimeline{Shots: []domain.VenusShot{{Beat: "left", AssetID: "a"}, {Beat: "ref", Slot: 2}, {Beat: "right", AssetID: "b"}}}
+	order := film.RefinementOrder([]domain.VenusShot{film.Shots[1], {Beat: "repeat", AssetID: "b"}, {Beat: "near", AssetID: "c"}, {Beat: "bridge", AssetID: "d"}}, map[string][]float32{
+		"ref": {1, 0}, "left": {0, 1}, "right": {0, 1}, "repeat": {1, 1}, "bridge": {1, 1}, "near": {1, 0},
+	})
+	if !slices.Equal(order, []string{"bridge", "repeat", "near"}) {
+		t.Fatalf("context order %v", order)
 	}
 }

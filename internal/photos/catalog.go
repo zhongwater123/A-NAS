@@ -696,6 +696,32 @@ CREATE INDEX venus_upload_receipts_age ON venus_upload_receipts(completed_at);
 CREATE TABLE venus_upload_receipt_epoch (created_at TEXT NOT NULL);
 INSERT INTO venus_upload_receipt_epoch VALUES (strftime('%Y-%m-%dT%H:%M:%f', 'now') || '000000Z');
 `, Down: "DROP TABLE venus_upload_receipts; DROP TABLE venus_upload_receipt_epoch"},
+	// 28: NAS originals are not immutable blobs in objects/. Older releases
+	// must not display their private references as ordinary album assets.
+	{Up: `
+CREATE TABLE venus_nas_sources (
+    object_id TEXT PRIMARY KEY REFERENCES objects(id) ON DELETE CASCADE,
+    entry_id TEXT NOT NULL,
+    unreferenced_since TEXT
+);
+`, Down: `
+-- Downgrades run with foreign keys off. Remove the references and their
+-- possible video-analysis results explicitly, preserving the album.
+DELETE FROM montage_grant_assets WHERE asset_id IN (SELECT id FROM assets WHERE object_id IN (SELECT object_id FROM venus_nas_sources));
+DELETE FROM video_card_descriptions WHERE object_id IN (SELECT object_id FROM venus_nas_sources);
+DELETE FROM video_card_description_calls WHERE object_id IN (SELECT object_id FROM venus_nas_sources);
+DELETE FROM video_card_quality WHERE object_id IN (SELECT object_id FROM venus_nas_sources);
+DELETE FROM video_cards WHERE object_id IN (SELECT object_id FROM venus_nas_sources);
+DELETE FROM video_windows WHERE object_id IN (SELECT object_id FROM venus_nas_sources);
+DELETE FROM montage_card_results WHERE object_id IN (SELECT object_id FROM venus_nas_sources);
+DELETE FROM montage_objects WHERE object_id IN (SELECT object_id FROM venus_nas_sources);
+DELETE FROM jobs WHERE object_id IN (SELECT object_id FROM venus_nas_sources);
+DELETE FROM derived_files WHERE object_id IN (SELECT object_id FROM venus_nas_sources);
+DELETE FROM videos WHERE object_id IN (SELECT object_id FROM venus_nas_sources);
+DELETE FROM assets WHERE object_id IN (SELECT object_id FROM venus_nas_sources);
+DELETE FROM objects WHERE id IN (SELECT object_id FROM venus_nas_sources);
+DROP TABLE venus_nas_sources;
+`},
 }
 
 // migrationsWithoutDown counts the migrations released before migrations had

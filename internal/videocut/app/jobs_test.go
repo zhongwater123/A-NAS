@@ -45,6 +45,9 @@ func (l *library) Open(_ context.Context, grantID, assetID string) (*os.File, st
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	v, err := l.grantedVideo(grantID, assetID)
+	if err == nil && l.away[assetID] {
+		err = refused(photosapi.GrantOriginalUnavailable)
+	}
 	if err != nil {
 		return nil, "", err
 	}

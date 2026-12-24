@@ -41,6 +41,7 @@ type Config struct {
 	Root       string
 	SocketPath string
 	Sessions   SessionResolver
+	NASOpen    NASOpener
 	// AssistantSocketPath, when set, also serves members' AI assistants, who
 	// read through the Policy as their member and change nothing. Accounts
 	// confirms whose assistant connected. Its directory is private to this
@@ -403,6 +404,9 @@ func openWhenReady(ctx context.Context, config Config) (*photos.Service, error) 
 			}
 			service, openErr := photos.Open(config.Root, options)
 			if openErr == nil {
+				if config.NASOpen != nil {
+					service.SetNASOpener(config.NASOpen)
+				}
 				return service, nil
 			}
 			err = openErr

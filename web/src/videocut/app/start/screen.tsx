@@ -3,21 +3,17 @@
 // and read by any component of the page with useStartScreen().
 import { createContext, type ReactNode, useContext } from "react";
 
-import { useFeedback } from "../shell/feedback";
 import { useRemoveWork } from "../shell/works";
-import { leavePanel, useLocalImport } from "./localImport";
+import { useWorksList } from "./works";
 
 function useViewModel() {
-  const importing = useLocalImport();
+  const list = useWorksList();
   const removeWork = useRemoveWork();
-  const feedback = useFeedback();
   return {
-    /** The import panel's files, 导入, 继续选择, 下一步, 重试 and ×; and the panel let go once generated. */
-    importing: { ...importing, leavePanel },
+    /** The member's works, as the page lists them, and reading them again. */
+    list,
     /** Deleting a work (M1-2). */
     removeWork,
-    /** The desktop's 问题反馈, with the work filled in. */
-    feedback,
   };
 }
 

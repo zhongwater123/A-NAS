@@ -31,3 +31,10 @@ export function inLocalOffset(at: Date): string {
   const minutes = twoDigits.format(Math.abs(offset) % 60);
   return `${local}${offset < 0 ? "-" : "+"}${hours}:${minutes}`;
 }
+
+// v1.12 shows hundredths on the monitor and a zero-padded ruler.
+export const filmClock = (seconds: number) => clock(seconds).padStart(5, "0");
+export function filmPosition(seconds: number) {
+  const ticks = Math.floor(Math.max(seconds, 0) * 100 + 1e-6);
+  return filmClock(Math.floor(ticks / 100)) + "." + twoDigits.format(ticks % 100);
+}

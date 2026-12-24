@@ -4,13 +4,14 @@ import { HttpResponse } from "msw";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import "../../../test/resizeObserver";
+
 import { http, server } from "../../../test/server";
 import { footageTiming, localFootageServed } from "../../app/cut";
 import { VenusFake } from "../../mocks/fake";
 import { videocutHandlers } from "../../mocks/handlers";
 import { messages } from "../../ui/messages";
-import { VideoCutPanel } from "../../VideoCutPanel";
 import { byDay } from "./AddFootage";
+import { VideoCutPanel } from "./LegacyPanel";
 
 // The photo library stands in for #780's upload (album.ts): it has none of
 // the files, and each upload waits until the test settles it.

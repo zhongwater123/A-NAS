@@ -403,7 +403,7 @@ func TestResumeVenusReconcilesReselectedFilesWithTheSlot(t *testing.T) {
 	}
 	e.keys[project.ID] = "source"
 	a, b, c := project.Files[0].ID, project.Files[1].ID, project.Files[2].ID
-	if _, err := e.store.SelectVenusFiles(ctx, owner, project.ID, []app.VenusSelection{choose(b, nil, yes()), choose(c, nil, yes())}); err != nil {
+	if _, err := e.store.SelectVenusFiles(ctx, owner, project.ID, []app.VenusSelection{choose(b, nil, yes())}); err != nil {
 		t.Fatal(err)
 	}
 	project, err := e.store.GenerateVenus(ctx, owner, project.ID, "generate:source")
@@ -426,7 +426,7 @@ func TestResumeVenusReconcilesReselectedFilesWithTheSlot(t *testing.T) {
 		t.Fatalf("occupied slot: %v", err)
 	}
 	untouched := e.project(owner, project.ID)
-	if untouched.FileCount != 3 || !untouched.Files[2].Starred || untouched.Files[2].MissingOnResume {
+	if untouched.FileCount != 3 || !untouched.Files[1].Starred || untouched.Files[2].MissingOnResume {
 		t.Fatalf("busy request changed the file list: %+v", untouched.Files)
 	}
 	if err := e.store.DeleteVenusProject(ctx, "user:bob", bob.ID); err != nil {
@@ -731,5 +731,40 @@ func TestGivingAVideoLeavesUpdatedAt(t *testing.T) {
 	// The upload and the generating it leads to are the server's progress.
 	if got := e.project("user:alice", project.ID); got.State != domain.VenusGenerating || !got.Updated.Equal(before) {
 		t.Fatalf("after the upload: %s, updated %v, was %v", got.State, got.Updated, before)
+	}
+}
+
+func TestInterruptedStarCannotBeSkippedAndPrepareKeepsUploadedFiles(t *testing.T) {
+	e := newUploadEnv(t)
+	ctx := t.Context()
+	project := e.create(alice, "source", localFile("a.mov", 2), localFile("b.mov", 2))
+	e.lib.add("asset:source:a.mov", alice, "object:a.mov", 2)
+	e.keys[project.ID] = "source"
+	b := project.Files[1].ID
+	if _, err := e.store.SelectVenusFiles(ctx, alice, project.ID, []app.VenusSelection{choose(b, nil, yes())}); err != nil {
+		t.Fatal(err)
+	}
+	project, err := e.store.GenerateVenus(ctx, alice, project.ID, "g")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := e.give(project, 0); err != nil {
+		t.Fatal(err)
+	}
+	e.sweepAfter(app.VenusUploadTimeout + time.Second)
+	selection := &domain.VenusResumeFiles{UploadAttempt: &project.UploadAttempt, AvailableFileIDs: []string{}, MissingFileIDs: []string{b}}
+	if _, err := e.store.ResumeVenusWithFiles(ctx, alice, project.ID, selection); !errors.Is(err, domain.ErrInvalid) {
+		t.Fatalf("missing star: %v", err)
+	}
+	got, err := e.store.PrepareVenus(ctx, alice, project.ID)
+	if err != nil || got.State != domain.VenusPending || !got.Files[1].Starred || !got.Files[1].Selected || got.Files[0].AssetID == "" {
+		t.Fatalf("back to preparation: %v %+v", err, got)
+	}
+	if _, err := e.store.SelectVenusFiles(ctx, alice, project.ID, []app.VenusSelection{choose(b, no(), no())}); err != nil {
+		t.Fatal(err)
+	}
+	got, err = e.store.GenerateVenus(ctx, alice, project.ID, "g2")
+	if err != nil || got.State != domain.VenusGenerating || got.Progress.Files != 1 {
+		t.Fatalf("regenerate without the file: %v %+v", err, got)
 	}
 }

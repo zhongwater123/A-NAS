@@ -36,13 +36,20 @@ var demoSongs = []demoSong{
 	{"demo-medium", "演示·中", "轻松", domain.VenusMedium, 110, true},
 	{"demo-slow", "演示·慢", "静谧", domain.VenusSlow, 80, true},
 	{"demo-nature", "演示·自然", "自然", "", 90, false},
+	{"demo-sunrise", "演示·日出", "欢快", "", 128, false},
+	{"demo-river", "演示·溪谷", "自然", "", 96, false},
+	{"demo-cloud", "演示·云海", "轻松", "", 105, false},
+	{"demo-road", "演示·公路", "动感", "", 132, false},
+	{"demo-night", "演示·夜空", "静谧", "", 72, false},
 }
 
-// demoSections are every demo song's sections, in bars.
+// Keep the intro and first verse/chorus of the original click tracks at
+// their exact offsets. Older timelines still find their entire excerpt.
+// The demo now plays all 14 bars, so a small set of clips can fill it.
 var demoSections = []struct {
 	label string
 	bars  int
-}{{"intro", 2}, {"verse", 6}, {"chorus", 6}, {"verse", 4}, {"chorus", 6}, {"outro", 2}}
+}{{"intro", 2}, {"verse", 6}, {"chorus", 6}}
 
 const demoRate = 8000
 

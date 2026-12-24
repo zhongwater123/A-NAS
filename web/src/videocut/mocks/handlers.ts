@@ -61,6 +61,7 @@ export const served = new Set([
   "GET /api/v1/videocut/projects/{projectId}",
   "DELETE /api/v1/videocut/projects/{projectId}",
   "POST /api/v1/videocut/projects/{projectId}/files",
+  "POST /api/v1/videocut/projects/{projectId}/cancel-import",
   // With fileId (#780), and without: the film page's 本机文件 (M7-4, #880).
   "POST /api/v1/videocut/projects/{projectId}/assets",
   "DELETE /api/v1/videocut/projects/{projectId}/files/{fileId}",
@@ -127,7 +128,12 @@ export function videocutHandlers(fake: VenusFake, http: OpenApiHttpHandlers<path
     http.post("/api/v1/videocut/projects", ({ request, response }) =>
       answer(async () => {
         const body = await request.json();
-        const { project, created } = fake.create(body.requestKey, body.files, body.importDraftId);
+        const { project, created } = fake.create(
+          body.requestKey,
+          body.files,
+          body.importDraftId,
+          "folderName" in body && typeof body.folderName === "string" ? body.folderName : undefined,
+        );
         return created ? response(201).json(project) : response(200).json(project);
       }),
     ),
@@ -140,12 +146,19 @@ export function videocutHandlers(fake: VenusFake, http: OpenApiHttpHandlers<path
         return response(204).empty();
       }),
     ),
+    http.post("/api/v1/videocut/projects/{projectId}/cancel-import", ({ params, request, response }) =>
+      answer(async () => {
+        const project = fake.cancelImport(params.projectId, (await request.json()).fileIds);
+        return project ? response(200).json(project) : response(204).empty();
+      }),
+    ),
     http.post("/api/v1/videocut/projects/{projectId}/files", ({ params, request, response }) =>
       answer(async () => response(200).json(fake.addFiles(params.projectId, (await request.json()).files))),
     ),
-    http.delete("/api/v1/videocut/projects/{projectId}/files/{fileId}", ({ params, response }) =>
+    http.delete("/api/v1/videocut/projects/{projectId}/files/{fileId}", ({ params, request, response }) =>
       answer(() => {
-        const project = fake.removeFile(params.projectId, params.fileId);
+        const ignoreAllFailed = new URL(request.url).searchParams.get("ignoreAllFailed") === "true";
+        const project = fake.removeFile(params.projectId, params.fileId, ignoreAllFailed);
         return project ? response(200).json(project) : response(204).empty();
       }),
     ),
@@ -259,14 +272,24 @@ export function videocutHandlers(fake: VenusFake, http: OpenApiHttpHandlers<path
     http.post("/api/v1/videocut/projects/{projectId}/timeline/redo", ({ params, request, response }) =>
       answer(async () => response(200).json(fake.redo(params.projectId, (await request.json()).baseRevision))),
     ),
-    http.get("/api/v1/videocut/projects/{projectId}/slots/{slot}/candidates", ({ params, response }) =>
-      answer(() => response(200).json(fake.candidates(params.projectId, Number(params.slot)))),
+    http.get("/api/v1/videocut/projects/{projectId}/slots/{slot}/candidates", ({ params, request, response }) =>
+      answer(() =>
+        response(200).json(
+          fake.candidates(
+            params.projectId,
+            Number(params.slot),
+            new URL(request.url).searchParams.get("distinctAssets") === "true",
+          ),
+        ),
+      ),
     ),
     http.get("/api/v1/videocut/assistant", ({ response }) => response(200).json({ search: fake.search })),
     http.post("/api/v1/videocut/projects/{projectId}/assistant", ({ params, request, response }) =>
       answer(async () => {
         const body = await request.json();
-        return response(200).json(fake.ask(params.projectId, body.text, body.slot));
+        return response(200).json(
+          fake.ask(params.projectId, body.text, body.slot, "distinctAssets" in body && body.distinctAssets === true),
+        );
       }),
     ),
     http.delete(

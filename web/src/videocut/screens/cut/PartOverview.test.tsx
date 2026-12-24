@@ -6,7 +6,7 @@ import { http, server } from "../../../test/server";
 import { VenusFake } from "../../mocks/fake";
 import { videocutHandlers } from "../../mocks/handlers";
 import { messages } from "../../ui/messages";
-import { VideoCutPanel } from "../../VideoCutPanel";
+import { VideoCutPanel } from "./LegacyPanel";
 
 // 段落总览与换序 (M6-3) on the stand-ins: the blocks, a click turning the shot
 // track, and a block dragged onto another swapping their shots.

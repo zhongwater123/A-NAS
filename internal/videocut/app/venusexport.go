@@ -104,10 +104,25 @@ func exportReason(err error) string {
 // film at once (the user's decision of 12-11). Without its film, or with
 // one an older renderer made, it renders again.
 func (s *Store) ExportVenus(ctx context.Context, owner, id, requestKey string) (domain.VenusProject, error) {
-	if !printable(requestKey, MaxRequestKey) {
+	return s.ExportVenusAtRevision(ctx, owner, id, requestKey, nil)
+}
+
+// ExportVenusAtRevision checks the displayed revision on a new request,
+// before either returning a cached film or reserving the export queue.
+func (s *Store) ExportVenusAtRevision(ctx context.Context, owner, id, requestKey string, baseRevision *int) (domain.VenusProject, error) {
+	if !printable(requestKey, MaxRequestKey) || (baseRevision != nil && *baseRevision < 1) {
 		return domain.VenusProject{}, domain.ErrInvalid
 	}
 	if id == VenusSampleID {
+		if baseRevision != nil {
+			timeline, err := s.sampleTimeline()
+			if err != nil {
+				return domain.VenusProject{}, err
+			}
+			if timeline.Revision != *baseRevision {
+				return domain.VenusProject{}, domain.ErrTimelineConflict
+			}
+		}
 		return s.exportSample()
 	}
 	request := "export:" + id
@@ -121,6 +136,15 @@ func (s *Store) ExportVenus(ctx context.Context, owner, id, requestKey string) (
 		}
 		if err := project.in(domain.VenusReady, domain.VenusExported); err != nil {
 			return err
+		}
+		if baseRevision != nil {
+			revision, err := tx.VenusTimelineRevision(ctx, id)
+			if err != nil {
+				return err
+			}
+			if revision != *baseRevision {
+				return domain.ErrTimelineConflict
+			}
 		}
 		if project.state() == domain.VenusExported && s.venusFilmCurrent(project) {
 			// Kept, so the same key made again after an edit answers this and
@@ -321,7 +345,7 @@ func (s *Store) renderVenus(ctx context.Context, id string) (int64, float64, err
 	} else if !ok {
 		return 0, 0, &venusExportFailure{reason: domain.VenusExportNoSpace, err: errors.New("no room for the film on the VideoCut store")}
 	}
-	video, err := s.renderVenusSegments(ctx, project, dir, segments)
+	video, err := s.renderVenusSegments(ctx, project, dir, segments, frames)
 	if err != nil {
 		return 0, 0, err
 	}
@@ -394,11 +418,16 @@ func (s *Store) venusFilmSongStart(ctx context.Context, id string, timeline doma
 	return song.Music.Span.Start, nil
 }
 
+func venusSegmentRequest(segment domain.VenusSegment, portrait bool, frames int) ffmpegworker.SegmentRequest {
+	return ffmpegworker.SegmentRequest{Start: segment.Start, Frames: segment.Frames, Offset: segment.Offset, Slow: segment.Slow,
+		Portrait: portrait, Cropped: segment.Cropped, LongFilm: frames > 150*domain.FilmRate}
+}
+
 // renderVenusSegments renders segments one after another into the export's
 // directory, counting each one done, and opens what they made to read: the
 // FFmpeg Worker gets a descriptor that cannot write (ADR 0017). The last
 // shot fades to black, as the first release's films do.
-func (s *Store) renderVenusSegments(ctx context.Context, project *venusProject, dir string, segments []domain.VenusSegment) (*os.File, error) {
+func (s *Store) renderVenusSegments(ctx context.Context, project *venusProject, dir string, segments []domain.VenusSegment, frames int) (*os.File, error) {
 	path := filepath.Join(dir, segmentsFile)
 	out, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, 0o600)
 	if err != nil {
@@ -413,8 +442,7 @@ func (s *Store) renderVenusSegments(ctx context.Context, project *venusProject, 
 	}
 	portrait := project.settings.Aspect == domain.VenusPortrait
 	for i, segment := range segments {
-		request := ffmpegworker.SegmentRequest{Start: segment.Start, Frames: segment.Frames, Offset: segment.Offset, Slow: segment.Slow,
-			Portrait: portrait, Cropped: segment.Cropped}
+		request := venusSegmentRequest(segment, portrait, frames)
 		if i == len(segments)-1 {
 			request.FadeFrames = min(endingFade, segment.Frames/2)
 		}
@@ -442,7 +470,7 @@ func (s *Store) renderVenusSegment(ctx context.Context, grantID, object, assetID
 	file, opened, err := s.grants.Open(ctx, grantID, assetID)
 	if err != nil {
 		switch code := photosapi.GrantErrorCode(err); code {
-		case "", photosapi.GrantUnavailable, photosapi.GrantOwnerInactive:
+		case "", photosapi.GrantUnavailable, photosapi.GrantOriginalUnavailable, photosapi.GrantOwnerInactive:
 			return &venusExportFailure{reason: domain.VenusExportBusy, err: err}
 		default:
 			return &venusExportFailure{reason: domain.VenusExportRenderFailed, err: err}

@@ -17,9 +17,9 @@ vi.mock("mediainfo.js/MediaInfoModule.wasm?url", () => ({
 const modified = new Date("2026-10-07T02:00:00Z");
 
 describe("reading a video in the browser", () => {
-  it("takes MP4, MOV and M4V up to 4 GiB", () => {
+  it("takes MP4 and MOV up to 4 GiB", () => {
     expect(refusal({ name: "IMG_0001.MOV", size: 1 })).toBeUndefined();
-    expect(refusal({ name: "a.m4v", size: 4 * 1024 ** 3 })).toBeUndefined();
+    expect(refusal({ name: "a.mp4", size: 4 * 1024 ** 3 })).toBeUndefined();
     expect(refusal({ name: "a.mkv", size: 1 })).toBe("format");
     // An empty file is no video: the server would refuse the whole list.
     expect(refusal({ name: "IMG_0002.MOV", size: 0 })).toBe("format");

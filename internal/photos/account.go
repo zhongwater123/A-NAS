@@ -109,7 +109,7 @@ func (s *Service) forgetAccount(ctx context.Context, tx *sql.Tx, userID string) 
 // administrator's private library and a new album there, and returns the
 // album's name; with no photo to copy it makes no album.
 func (s *Service) handOverLibrary(ctx context.Context, tx *sql.Tx, lib library, removal AccountRemoval) (string, error) {
-	records, err := s.queryAssets(ctx, tx, "WHERE a.library_id = ? AND a.trashed_at IS NULL ORDER BY IFNULL(a.taken_at, a.imported_at), a.id", lib.id)
+	records, err := s.queryAssets(ctx, tx, "WHERE a.library_id = ? AND "+listedAssets(Principal{UserID: removal.UserID}, "a")+" ORDER BY IFNULL(a.taken_at, a.imported_at), a.id", lib.id)
 	if err != nil || len(records) == 0 {
 		return "", err
 	}

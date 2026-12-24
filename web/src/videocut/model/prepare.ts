@@ -23,6 +23,7 @@ import {
 } from "../api/client";
 import { photoAlbum } from "./album";
 import { localImport } from "./localImport";
+import { timed } from "./timeline";
 import { venusUpload } from "./venusUpload";
 import { keys, putWork, type SelectionChange, selected, selectionKey } from "./works";
 
@@ -39,7 +40,7 @@ export const catalogQuery = () =>
 export const songQuery = (workId: string) =>
   queryOptions({
     queryKey: keys.song(workId),
-    queryFn: ({ signal }) => getSongStructure(workId, signal),
+    queryFn: ({ signal }) => getSongStructure(workId, timed(signal)),
     retry: false,
   });
 
@@ -174,6 +175,25 @@ export const retryGeneration = (workId: string) => retry(workId).then(uploadAfte
 
 /** A failed project back to the prepare page (M5-3). */
 export const prepareAgain = (workId: string) => prepareFailed(workId);
+
+/** What makes a project's film: 开始生成, 重试 and 返回准备. */
+export type Generation = "start" | "retry" | "prepare";
+
+export const generationKey = (workId: string) => ["videocut", "generation", workId] as const;
+
+/** 开始生成, 重试 and 返回准备 as one mutation, so that only one goes at a time wherever it is asked for. */
+export const generationMutation = (client: QueryClient, workId: string) =>
+  mutationOptions({
+    mutationKey: generationKey(workId),
+    scope: settingsScope(workId),
+    mutationFn: (action: Generation) =>
+      action === "start"
+        ? startGeneration(client, workId)
+        : action === "retry"
+          ? retryGeneration(workId)
+          : prepareAgain(workId),
+    onSuccess: (work) => void putWork(client, work),
+  });
 
 /**
  * The upload goes on after an interruption (继续上传, 重新选择文件继续), with

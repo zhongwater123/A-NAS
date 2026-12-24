@@ -537,7 +537,7 @@ func jobGrantError(err error, ids []string) error {
 	switch photosapi.GrantErrorCode(err) {
 	case photosapi.GrantNotFound, photosapi.GrantAssetNotFound:
 		return &stepNeeds{reason: NeedMissing, missing: ids, err: err}
-	case photosapi.GrantOwnerInactive, photosapi.GrantUnavailable:
+	case photosapi.GrantOwnerInactive, photosapi.GrantUnavailable, photosapi.GrantOriginalUnavailable:
 		return &stepWait{reason: WaitPhotos, delay: waitPoll}
 	case photosapi.GrantInvalid, photosapi.GrantTooMany:
 		return domain.Failed("photo library refused the job's inputs: %v", err)
@@ -624,7 +624,7 @@ type videoHead struct {
 
 // sameWindows reports whether now holds the windows the video was analysed
 // with: of its content, done, by the same model and of the same dimensions.
-func (video analysedVideo) sameWindows(now photos.GrantAnalysis) bool {
+func (video videoHead) sameWindows(now photos.GrantAnalysis) bool {
 	return now.ObjectID == video.ObjectID && now.Windows == photos.AnalysisDone &&
 		now.Identity == video.Identity && now.Dimensions == video.Dimensions
 }

@@ -45,8 +45,8 @@ export type Announcement =
   | { kind: "generated" }
   | { kind: "fewAssets" }
   | { kind: "skipped"; count: number }
-  // An export done and downloading: the View offers it again (downloadFilm).
-  | { kind: "exported"; workId: string; size?: number }
+  // An export done and downloading, as name if given: the View offers it again (downloadFilm).
+  | { kind: "exported"; workId: string; size?: number; name?: string }
   // retries counts the retries before this failure; retry is the command its 重试 runs.
   | { kind: "exportFailed"; reason: ExportFailureReason; retries: number; retry: () => void }
   | { kind: "refreshed" }
@@ -54,7 +54,8 @@ export type Announcement =
   | { kind: "resumeNeedsOriginal" }
   // Files left out when files were added: each count that is not 0 is said, in this order.
   | { kind: "filesSkipped"; format: number; tooLarge: number; overLimit: number; unreadable: number; skipped: number }
-  | { kind: "removeFailed"; tooLate: boolean }
+  // A project not made: a limit reached is said, any other failure in general.
+  | { kind: "createFailed"; failure: Failure }
   | { kind: "footageInterrupted" }
   | { kind: "footageKept"; slot: number }
   | { kind: "playTrouble"; trouble: "song" | "picture" };

@@ -527,8 +527,11 @@ func (p *venusProject) applyResumeFiles(selection domain.VenusResumeFiles) error
 		case !reported:
 			return domain.ErrProjectState
 		case skip:
+			if file.Starred {
+				return domain.ErrInvalid
+			}
 			file.MissingOnResume = true
-			file.Selected, file.Starred = false, false
+			file.Selected = false
 		default:
 			kept++
 		}
@@ -546,7 +549,7 @@ func (p *venusProject) applyResumeFiles(selection domain.VenusResumeFiles) error
 		return err
 	}
 	for _, local := range selection.AdditionalFiles {
-		if !local.Read || local.ReadFailed {
+		if !local.Read || local.ReadFailed || local.NASAssetID != "" {
 			return domain.ErrInvalid
 		}
 		for _, file := range p.files {

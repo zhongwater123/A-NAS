@@ -58,6 +58,11 @@ func (s *Store) venusVideo(ctx context.Context, owner, id, assetID string) (gran
 	}
 	for _, file := range project.files {
 		if file.AssetID == assetID {
+			if domain.NASAssetID.MatchString(assetID) {
+				if err := s.checkNAS(ctx, project.row.GrantID, assetID, file.ObjectID); err != nil {
+					return "", "", err
+				}
+			}
 			return project.row.GrantID, file.ObjectID, nil
 		}
 	}

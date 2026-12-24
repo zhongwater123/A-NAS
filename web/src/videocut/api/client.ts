@@ -49,19 +49,38 @@ export async function listProjects(signal?: AbortSignal): Promise<ProjectSummary
 }
 
 export const getProject = (projectId: string, signal?: AbortSignal) =>
-  call(client.GET("/api/v1/videocut/projects/{projectId}", { ...project(projectId), signal }));
+  call(
+    client.GET("/api/v1/videocut/projects/{projectId}", {
+      ...project(projectId),
+      signal: signal && AbortSignal.any([signal, AbortSignal.timeout(15000)]),
+    }),
+  );
 
-export const createProject = (files: LocalFile[], importDraftId?: string, key = requestKey()) =>
-  call(client.POST("/api/v1/videocut/projects", { body: { requestKey: key, files, importDraftId } }));
+export const createProject = (files: LocalFile[], importDraftId?: string, key = requestKey(), folderName?: string) =>
+  call(
+    client.POST("/api/v1/videocut/projects", {
+      body: { requestKey: key, files, importDraftId, ...(folderName ? { folderName } : {}) },
+    }),
+  );
 
 export const addFiles = (projectId: string, files: LocalFile[]) =>
   call(client.POST("/api/v1/videocut/projects/{projectId}/files", { ...project(projectId), body: { files } }));
 
+/** 取消导入: takes fileIds out of the list; undefined when they were its last and the project is deleted. */
+export const cancelImport = (projectId: string, fileIds: string[]): Promise<Project | undefined> =>
+  call(
+    client.POST("/api/v1/videocut/projects/{projectId}/cancel-import", {
+      ...project(projectId),
+      body: { fileIds },
+      signal: AbortSignal.timeout(15000),
+    }),
+  );
+
 /** 跳过; undefined when it was the last file and the project is deleted. */
-export const removeFile = async (projectId: string, fileId: string): Promise<Project | undefined> =>
+export const removeFile = (projectId: string, fileId: string, ignoreAllFailed = false): Promise<Project | undefined> =>
   call(
     client.DELETE("/api/v1/videocut/projects/{projectId}/files/{fileId}", {
-      params: { path: { projectId, fileId } },
+      params: { path: { projectId, fileId }, query: ignoreAllFailed ? { ignoreAllFailed } : undefined },
     }),
   );
 
@@ -199,10 +218,10 @@ export const redoTimeline = (projectId: string, baseRevision: number) =>
     }),
   );
 
-export const listCandidates = (projectId: string, slot: number, signal?: AbortSignal) =>
+export const listCandidates = (projectId: string, slot: number, signal?: AbortSignal, distinctAssets = false) =>
   call(
     client.GET("/api/v1/videocut/projects/{projectId}/slots/{slot}/candidates", {
-      params: { path: { projectId, slot } },
+      params: { path: { projectId, slot }, query: distinctAssets ? { distinctAssets } : undefined },
       signal,
     }),
   );
@@ -221,11 +240,15 @@ export const ask = (
   slot: number | undefined,
   conversationId: string,
   signal?: AbortSignal,
+  distinctAssets = false,
 ) =>
   call(
     client.POST("/api/v1/videocut/projects/{projectId}/assistant", {
       ...project(projectId),
-      body: slot === undefined ? { text, conversationId } : { text, slot, conversationId },
+      body:
+        slot === undefined
+          ? { text, conversationId }
+          : { text, slot, conversationId, ...(distinctAssets && { distinctAssets }) },
       signal,
     }),
   );
@@ -271,16 +294,17 @@ export const reportEvents = (projectId: string, key: string, events: PageEvent[]
     }),
   );
 
-export const exportFilm = (projectId: string) =>
+export const exportFilm = (projectId: string, baseRevision?: number) =>
   call(
     client.POST("/api/v1/videocut/projects/{projectId}/export", {
       ...project(projectId),
-      body: { requestKey: requestKey() },
+      body: { requestKey: requestKey(), ...(baseRevision === undefined ? {} : { baseRevision }) },
     }),
   );
 
 // filmURL is where the exported film downloads from.
-export const filmURL = (projectId: string) => `/api/v1/videocut/projects/${encodeURIComponent(projectId)}/film`;
+export const filmURL = (projectId: string, name?: string) =>
+  `/api/v1/videocut/projects/${encodeURIComponent(projectId)}/film${name ? `?filename=${encodeURIComponent(name)}` : ""}`;
 
 // frameURL is a frame of one of the project's videos, t milliseconds in.
 export const frameURL = (projectId: string, assetId: string, t = 0) =>

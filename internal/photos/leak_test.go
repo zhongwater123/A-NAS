@@ -6,6 +6,7 @@ import (
 	"encoding/binary"
 	"errors"
 	"math"
+	"os"
 	"reflect"
 	"slices"
 	"testing"
@@ -546,6 +547,60 @@ func decodeFloats(encoded []byte) []float32 {
 		vector[i] = math.Float32frombits(binary.LittleEndian.Uint32(encoded[4*i:]))
 	}
 	return vector
+}
+
+func TestNASReferencesAreNotAlbumAssetsOrTransferable(t *testing.T) {
+	ctx := t.Context()
+	s, _, _ := videoService(t, phoneVideo())
+	source, _ := nasSource(t, s)
+	asset, err := s.ReferenceNAS(ctx, namedAlice, source)
+	if err != nil {
+		t.Fatal(err)
+	}
+	admin := namedBob
+	admin.Admin = true
+	admin.Viewing = []photos.ViewingGrant{{GrantID: "view", OwnerUserID: namedAlice.UserID, ExpiresAt: time.Now().Add(time.Hour)}}
+	for _, user := range []photos.Principal{namedAlice, admin} {
+		if _, err := s.Get(ctx, user, asset.ID); !errors.Is(err, photos.ErrNotFound) {
+			t.Fatalf("Get: %v", err)
+		}
+		if _, err := s.Open(ctx, user, asset.ID); !errors.Is(err, photos.ErrNotFound) {
+			t.Fatalf("Open: %v", err)
+		}
+		page, err := s.Timeline(ctx, user, asset.LibraryID, "", 10)
+		if err != nil || len(page.Assets) != 0 {
+			t.Fatalf("Timeline: %+v, %v", page, err)
+		}
+	}
+	if _, err := s.NASPoster(ctx, admin, asset.ID); !errors.Is(err, photos.ErrNotFound) {
+		t.Fatalf("admin poster: %v", err)
+	}
+	if _, err := s.ReferenceNAS(ctx, admin, source); !errors.Is(err, photos.ErrNotFound) {
+		t.Fatalf("admin reference: %v", err)
+	}
+	ids := []string{asset.ID}
+	if _, err := s.RegisterGrant(ctx, granting(admin), "project:admin", ids); !errors.Is(err, photos.ErrGrantAssets) {
+		t.Fatalf("admin registration: %v", err)
+	}
+	grant, err := s.RegisterGrant(ctx, granting(namedAlice), "project:1", ids)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.SetNASOpener(func(context.Context, photos.NASSource) (*os.File, error) { return nil, photos.ErrNotFound })
+	assets, err := s.LookupGrant(ctx, granting(namedAlice), grant.ID, ids)
+	if err != nil || len(assets) != 1 || assets[0].Status != photos.GrantMissing {
+		t.Fatalf("revoked lookup: %+v, %v", assets, err)
+	}
+	if _, err := s.NASPoster(ctx, namedAlice, asset.ID); !errors.Is(err, photos.ErrNotFound) {
+		t.Fatalf("revoked poster: %v", err)
+	}
+	if _, _, err := s.OpenGrant(ctx, granting(namedAlice), grant.ID, asset.ID); !errors.Is(err, photos.ErrNotFound) {
+		t.Fatalf("revoked open: %v", err)
+	}
+	album, err := s.RemoveAccount(ctx, photos.AccountRemoval{UserID: namedAlice.UserID, Transfer: true, AdminID: admin.UserID, AdminUsername: admin.Username})
+	if err != nil || album != "" {
+		t.Fatalf("unexpected transferred reference: %q, %v", album, err)
+	}
 }
 
 func TestMatchAssetBatchOmitsVideoForAssistant(t *testing.T) {

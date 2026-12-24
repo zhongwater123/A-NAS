@@ -4,15 +4,11 @@
 // (VenusProviders.tsx). Every kind is said: a kind left out fails the type check.
 import { type Announcement, downloadFilm, useAnnouncements } from "./app/shell";
 import { megabytes } from "./lib/size";
-import { failureText } from "./ui/errors";
+import { exportFailureText, failureText, limitText } from "./ui/errors";
 import { messages } from "./ui/messages";
 import { useToast } from "./ui/Toast";
 
 type Toast = ReturnType<typeof useToast>;
-
-// CONTACT_FROM is from which failure in a row a failed export also says to
-// contact us: the third (retries counts the retries before this failure).
-const CONTACT_FROM = 3;
 
 const refusals = {
   busy: messages.busy,
@@ -71,19 +67,15 @@ function say(toast: Toast, announcement: Announcement) {
       // The contract lets a film come without its size: then none is said,
       // not 0 MB. The size is in MB as the PRD writes it (lib/size.ts), not
       // the desktop's MiB. 点此下载 starts the download again.
-      const { workId, size } = announcement;
+      const { workId, size, name } = announcement;
       return toast(messages.exported(size === undefined ? undefined : megabytes(size)), {
         label: messages.downloadHere,
-        run: () => downloadFilm(workId),
+        run: () => downloadFilm(workId, name),
       });
     }
-    case "exportFailed": {
-      // 导出失败 · 原因, as PRD A.3 and the prototype write it, always with
-      // 重试 (M9-4); from the third failure in a row it also says to contact us.
-      const reason = `${messages.exportFailed} · ${messages.exportFailureReason[announcement.reason]}`;
-      const text = announcement.retries + 1 >= CONTACT_FROM ? `${reason} · ${messages.tooManyRetries}` : reason;
-      return toast(text, { label: messages.retry, run: announcement.retry });
-    }
+    case "exportFailed":
+      // Always with 重试 (M9-4).
+      return toast(exportFailureText(announcement), { label: messages.retry, run: announcement.retry });
     case "refreshed":
       return toast(messages.refreshed);
     case "resumeSelectionChanged":
@@ -99,8 +91,8 @@ function say(toast: Toast, announcement: Announcement) {
       if (skipped) toast(messages.resumeSkipped(skipped));
       return;
     }
-    case "removeFailed":
-      return toast(announcement.tooLate ? messages.removeTooLate : messages.removeFailed);
+    case "createFailed":
+      return toast(limitText(announcement.failure) ?? messages.createFailed);
     case "footageInterrupted":
       return toast(messages.footageInterrupted);
     case "footageKept":

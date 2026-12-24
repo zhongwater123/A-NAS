@@ -25,7 +25,7 @@
 // No React: app/cut/player.ts makes one per page and binds it to the page's
 // elements and data (docs/specs/videocut-web-layers.md, step 5).
 import type { ProjectAsset, Shot } from "../api/client";
-import { rateOf, SAME, shotAt, shotIndexAt, sourceAt } from "../lib/shots";
+import { rateOf, SAME, SLOWEST, shotAt, shotIndexAt, sourceAt } from "../lib/shots";
 import { projectSongURL, proxyURL, releaseMedia } from "./media";
 
 // A picture this far from where the song says it should be is put back there.
@@ -251,7 +251,14 @@ export class FilmPlayer {
     this.lookAgain();
   }
 
-  /** 重试 on a shot that failed: its picture alone is loaded again, from a new address. */
+  // load() resets media time. Restore both the playhead and the excerpt offset.
+  readonly retryAudio = () => {
+    if (!this.audio || !this.film) return;
+    const at = this.store.get().playhead;
+    this.audio.load();
+    this.seek(at);
+  };
+
   readonly retryPicture = () => {
     const film = this.film;
     const shot = film ? film.shots[shotIndexAt(film.shots, this.written)] : undefined;
@@ -1003,7 +1010,7 @@ export class FilmPlayer {
   // place keeps the front picture where the song is: at the right frame
   // after a jump, within DRIFT of it while it plays, at the shot's rate,
   // playing while the song plays, and holding its last frame once a shot
-  // slowed past SLOWEST has run out of video.
+  // has reached its last frame.
   private place(picture: Picture, shot: Shot, t: number, jump: boolean) {
     const element = picture.element;
     const { at, held } = sourceAt(shot, t);
@@ -1025,6 +1032,13 @@ export class FilmPlayer {
       }
     }
     if (element.playbackRate !== rateOf(shot)) element.playbackRate = rateOf(shot);
+    // Below the media element's minimum rate, step through frames against
+    // the song clock. A clamped playbackRate would finish too early.
+    if (shot.speed < SLOWEST) {
+      halt(element);
+      if (!element.seeking && delta > SAME) element.currentTime = at;
+      return;
+    }
     const moving = playing && !this.buffering;
     if (moving && element.paused) begin(element);
     else if (!moving) halt(element);

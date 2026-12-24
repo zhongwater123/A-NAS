@@ -35,14 +35,18 @@ func (h *handler) putVenusThumbnail(w http.ResponseWriter, r *http.Request, user
 }
 
 func (h *handler) venusThumbnail(w http.ResponseWriter, r *http.Request, user accounts.User) {
-	image, err := h.store.VenusThumbnail(r.Context(), user.ID, r.PathValue("projectID"), r.PathValue("fileID"))
+	image, cacheable, err := h.store.VenusPoster(r.Context(), user.ID, r.PathValue("projectID"), r.PathValue("fileID"))
 	if err != nil {
 		h.fail(w, r, err)
 		return
 	}
 	w.Header().Set("Content-Type", "image/jpeg")
 	// The first saved thumbnail stays fixed for this file ID.
-	w.Header().Set("Cache-Control", "private, max-age=31536000, immutable")
+	if cacheable {
+		w.Header().Set("Cache-Control", "private, max-age=31536000, immutable")
+	} else {
+		w.Header().Set("Cache-Control", "private, no-store")
+	}
 	w.Header().Set("X-Content-Type-Options", "nosniff")
 	_, _ = w.Write(image)
 }

@@ -4,12 +4,13 @@ import { http as anyRequest, HttpResponse } from "msw";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import "../../../test/resizeObserver";
+
 import { http, server } from "../../../test/server";
 import { VenusFake } from "../../mocks/fake";
 import { videocutHandlers } from "../../mocks/handlers";
 import { messages } from "../../ui/messages";
-import { VideoCutPanel } from "../../VideoCutPanel";
 import layout from "../layout.module.css";
+import { VideoCutPanel } from "./LegacyPanel";
 
 // The film page's skeleton (#843): the inspector's two tabs, 处理中, the
 // export shown in the top bar only, and the window's least width. Names come

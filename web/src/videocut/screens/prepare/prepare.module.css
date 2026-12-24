@@ -1,68 +1,57 @@
-/* The prepare page (PRD M3, M4), as the HTML prototype's #pg-prep
-   (prototype-desktop-v3.html, 用户 12-11): the import's line under the top
-   bar, then the files by day and, 360 wide on the right, 设置. */
-.prepare {
-  --settings-width: 360px;
-
-  position: relative;
+.page {
   display: grid;
-  grid-template-rows: auto minmax(0, 1fr);
-  min-height: 0;
+  grid-template-rows: minmax(64px, auto) minmax(0, 1fr);
+  height: 100%;
+  background: #101012;
+  color: #f4f5f5;
+  font:
+    14px / 1.5 "Helvetica Neue",
+    "PingFang SC",
+    "Microsoft YaHei",
+    Arial,
+    sans-serif;
+  letter-spacing: 0.012em;
 }
-
-/* The prototype's checkbox: light when on. */
-.prepare input[type="checkbox"] {
-  accent-color: var(--vn-text);
+.prepare {
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
 }
 
 .body {
   display: grid;
-  grid-template-columns: minmax(0, 1fr) var(--settings-width);
+  flex: 1;
   min-height: 0;
+  grid-template-columns: minmax(0, 1fr) clamp(390px, 35cqw, 485px);
+  width: min(100%, 1740px);
+  margin-inline: auto;
 }
 
 .files {
   min-height: 0;
-  padding: 0 var(--space-4) 64px;
-  overflow: auto;
-  container: files / inline-size;
+  padding: 21px 28px 10px;
 }
-
+.overview {
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+}
 .settings {
   display: flex;
   flex-direction: column;
   min-height: 0;
-  border-left: 1px solid var(--vn-line);
   overflow: auto;
+  padding: 21px 25px 20px;
+  background: #171719;
+  border-left: 1px solid var(--vn-line);
 }
-
-.settingsHead {
-  display: flex;
-  flex: none;
-  align-items: center;
-  height: 48px;
+.settingsHead,
+.overviewHead h2 {
   margin: 0;
-  padding: 0 var(--space-4);
-  border-bottom: 1px solid var(--vn-line);
-  font-size: var(--vn-text-13);
-  font-weight: 500;
+  font-size: 18px;
+  font-weight: 550;
+  line-height: 28px;
 }
-
-.status {
-  display: grid;
-}
-
-.progress {
-  height: 3px;
-  background: var(--vn-line);
-}
-
-.progress span {
-  display: block;
-  height: 100%;
-  background: var(--vn-brand);
-}
-
 .statusLine {
   display: flex;
   flex-wrap: wrap;
@@ -98,163 +87,305 @@
   font-size: var(--vn-text-12);
 }
 
-/* One 48 row, wrapping when the column is too narrow for it. */
-.overviewHead {
+.overviewHead,
+.dayHead,
+.filters,
+.segmented,
+.chips {
   display: flex;
-  flex-wrap: wrap;
-  gap: var(--space-1) var(--space-2);
   align-items: center;
-  min-height: 48px;
-  padding: var(--space-1) 0;
-  border-bottom: 1px solid var(--vn-line);
+  gap: 16px;
 }
-
-.overviewHead h2 {
-  margin: 0;
-  font-size: var(--vn-text-16);
+.overviewHead {
+  min-height: 30px;
+  white-space: nowrap;
+}
+.overviewHead > .muted {
+  margin-left: -4px;
+  color: #9999a0;
+  font-size: var(--vn-text-13);
+}
+.bulk,
+.addFiles,
+.filters button,
+.segmented button,
+.chips button,
+.listen,
+.songTitle {
+  border: 0;
+  color: inherit;
+  background: none;
+  font: inherit;
+  cursor: pointer;
+  padding: 0;
+}
+.bulk {
+  margin-left: auto;
+  min-height: 28px;
+  font-size: var(--vn-text-13);
+  color: #a4a4ab;
+}
+.addFiles {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 0 12px;
+  height: 28px;
+  border-radius: 15px;
+  border: 1px solid var(--vn-line-2);
+  background: #26282d;
+  color: #f4f5f7;
+  font-size: var(--vn-text-13);
   font-weight: 500;
 }
-
-.spacer {
-  flex: 1;
+.addFiles svg {
+  color: var(--vn-brand);
 }
-
-/* The prototype's small controls: 横拍 and 竖拍, 音乐库 and 导入音乐, 比例,
-   剪辑风格. */
-.overviewHead button,
-.ghost,
+.addFiles:hover:not(:disabled) {
+  border-color: var(--vn-brand);
+}
+.bulk:hover:not(:disabled),
+.addFiles:hover:not(:disabled) {
+  color: var(--vn-brand);
+}
+.overviewHead button:disabled,
+.settings button:disabled {
+  opacity: 0.45;
+  cursor: default;
+}
+.filters,
+.segmented,
+.chips {
+  background: #0d0d0f;
+  border-radius: 9px;
+  gap: 3px;
+  padding: 3px;
+}
+.filters {
+  flex: none;
+  width: min(288px, 100%);
+  margin-top: 16px;
+}
+.filters button,
 .segmented button,
 .chips button {
-  height: 24px;
-  border: 0;
-  font: inherit;
-  font-size: var(--vn-text-12);
-  cursor: pointer;
+  flex: 1;
+  min-width: 0;
+  height: 33px;
+  border-radius: 7px;
+  color: #a4a4ab;
+  font-size: var(--vn-text-13);
+  white-space: nowrap;
+}
+.filters button {
+  height: 28px;
+  word-spacing: 3px;
+}
+.filters button:hover,
+.segmented button:hover,
+.chips button:hover {
+  color: white;
+}
+.filters button[aria-pressed="true"],
+.segmented button[aria-checked="true"],
+.chips button[aria-checked="true"] {
+  color: white;
+  background: #333337;
+  box-shadow: 0 1px 3px #0005;
+}
+.filters button[aria-pressed="true"] {
+  color: var(--vn-brand);
+  background: #233934;
 }
 
-/* 横拍 N, 竖拍 N: the prototype's .tagbtn. */
-.overviewHead button {
-  padding: 0 10px;
-  border-radius: 3px;
-  background: var(--vn-surface);
+.groups {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+  padding: 11px 1px;
+  scrollbar-color: #494b52 transparent;
+  overscroll-behavior: contain;
+  user-select: none;
+}
+.empty {
+  margin: 40px 0;
+  text-align: center;
   color: var(--vn-muted);
 }
-
-.overviewHead button:hover,
-.overviewHead button[aria-pressed="true"] {
-  background: var(--vn-raised);
-  color: var(--vn-text);
+.day + .day {
+  margin-top: 11px;
 }
-
-/* A day: its box, date and count in a 150 column, the frames beside. */
-.day {
-  display: flex;
-  gap: var(--space-3);
-  align-items: flex-start;
-  padding: var(--space-3) 0;
-  border-bottom: 1px solid var(--vn-line);
-}
-
-.day[data-excluded] {
-  opacity: 0.45;
-}
-
 .dayHead {
-  display: flex;
-  flex: none;
-  gap: 10px;
-  align-items: flex-start;
-  width: 150px;
-  padding-top: 2px;
+  justify-content: space-between;
+  margin-bottom: 8px;
+  color: #dfe1e7;
+  font-size: var(--vn-text-14);
+  font-weight: 500;
+  line-height: 20px;
 }
-
-.dayName {
-  display: grid;
+.dayHead .muted {
+  font-size: var(--vn-text-13);
+  font-weight: 400;
+  color: #a3a7af;
 }
-
-.dayName small {
-  color: var(--vn-muted);
-  font-size: var(--vn-text-12);
-}
-
-/* Frames at least 176 wide, sharing the column (PRD M3-3). */
 .thumbs {
   display: grid;
-  flex: 1;
-  grid-template-columns: repeat(auto-fill, minmax(176px, 1fr));
-  gap: var(--space-3);
-  min-width: 0;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 8px 13px;
 }
-
 .thumb {
   position: relative;
-  aspect-ratio: 16 / 9;
-  border-radius: 3px;
+  aspect-ratio: 2.12;
+  border-radius: 10px;
   overflow: hidden;
-  background: var(--vn-surface);
+  background: #232326;
 }
-
-.thumb:hover {
-  box-shadow: inset 0 0 0 1px var(--vn-line-2);
+.thumb:has(:focus-visible) {
+  outline: 2px solid var(--vn-text);
+  outline-offset: -4px;
 }
-
-.thumb[data-off] .preview,
-.thumb[data-dimmed] .preview {
-  opacity: 0.4;
+.thumb::after {
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  pointer-events: none;
+  border: 2px solid var(--vn-brand);
+  content: "";
 }
-
+.thumb[data-off]::after {
+  border: 1px solid #35373c;
+}
+.thumb[data-off]:hover:not(:has(:disabled))::after {
+  border-color: #ffffff66;
+}
+.thumb[data-off]:not(:has(.previewTag)) .preview {
+  opacity: 0.48;
+}
+.thumb[data-reading]::after {
+  border: none;
+}
+.thumb[data-reading] .preview img {
+  filter: saturate(0.6);
+}
 .preview,
 .preview img,
-.preview video {
+.preview video,
+.blank,
+.select {
   position: absolute;
   inset: 0;
   width: 100%;
   height: 100%;
-  /* A portrait frame in a landscape box: black either side. */
+  object-fit: contain;
+  pointer-events: none;
+}
+.preview img {
+  object-fit: cover;
+}
+.thumb[data-portrait] .preview {
+  background: linear-gradient(90deg, #16171b, #15161a, #16171b);
+}
+.thumb[data-portrait] .preview img {
   object-fit: contain;
 }
-
+.thumb:not([data-portrait]) .preview video {
+  object-fit: cover;
+}
 .blank {
-  position: absolute;
-  inset: 0;
   background: var(--vn-raised);
 }
-
-.played {
-  position: absolute;
-  bottom: 0;
-  left: 0;
-  height: 2px;
-  background: var(--vn-brand);
-}
-
 .select {
-  position: absolute;
-  top: 6px;
-  left: 6px;
+  pointer-events: auto;
+  cursor: pointer;
+  opacity: 0;
+  margin: 0;
 }
-
 .star {
   position: absolute;
-  top: 2px;
-  right: 4px;
+  top: 3px;
+  left: 3px;
+  z-index: 1;
+  display: grid;
+  place-items: center;
+  padding: 0;
+  width: 36px;
+  height: 36px;
+  color: white;
+  background: transparent;
   border: 0;
-  background: none;
-  color: rgba(255, 255, 255, 0.7);
-  font-size: 15px;
-  text-shadow: 0 1px 2px rgba(0, 0, 0, 0.8);
-  cursor: pointer;
+  filter: drop-shadow(0 1px 2px #000b);
 }
-
 .star[aria-pressed="true"] {
-  color: var(--vn-brand);
+  color: #ffd34e;
 }
-
-.star:disabled {
+.star:hover:not(:disabled) svg {
+  transform: scale(1.12);
+}
+.reselect {
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  transform: translate(-50%, -50%);
+  color: white;
+  padding: 5px 10px;
+  border: 1px solid #ffffff45;
+  background: #08080cd9;
+  border-radius: 7px;
+  white-space: nowrap;
+}
+.select:disabled {
   cursor: default;
-  opacity: 0.3;
 }
-
+.tick,
+.length,
+.previewTag,
+.played {
+  position: absolute;
+  pointer-events: none;
+}
+.tick {
+  display: grid;
+  place-items: center;
+  width: 20px;
+  height: 20px;
+  top: 11px;
+  right: 11px;
+  border-radius: 50%;
+  color: #091712;
+  background: var(--vn-brand);
+}
+.thumb[data-off] .tick {
+  background: rgb(0 0 0 / 0.35);
+  border: 1px solid #fffb;
+}
+.length,
+.previewTag {
+  right: 10px;
+  bottom: 10px;
+  background: #08080cbf;
+  padding: 2px 6px;
+  border-radius: 4px;
+  font-size: var(--vn-text-11);
+  font-variant-numeric: tabular-nums;
+}
+.previewTag {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  left: 10px;
+  right: auto;
+}
+.previewTag::before {
+  content: "";
+  border-left: 6px solid var(--vn-brand);
+  border-block: 4px solid transparent;
+}
+.played {
+  left: 0;
+  bottom: 0;
+  height: 3px;
+  background: var(--vn-brand);
+}
 .overlay {
   position: absolute;
   inset: 0;
@@ -276,281 +407,297 @@
   cursor: pointer;
 }
 
-.length {
-  position: absolute;
-  right: 6px;
-  bottom: 4px;
-  color: #fff;
-  font-size: var(--vn-text-11);
-  text-shadow: 0 1px 2px rgba(0, 0, 0, 0.8);
+.music {
+  margin-bottom: 27px;
 }
-
-/* In two columns, 添加素材 floats at the files' bottom right (the prototype's .fab). */
-.addFiles {
-  position: absolute;
-  right: calc(var(--settings-width) + var(--space-4));
-  bottom: var(--space-4);
-  z-index: 3;
-  display: inline-flex;
-  align-items: center;
-  height: 36px;
-  padding: 0 14px;
-  border: 0;
-  border-radius: 18px;
-  background: var(--vn-raised);
-  color: var(--vn-text);
-  font: inherit;
-  box-shadow: 0 6px 18px rgba(0, 0, 0, 0.4);
-  cursor: pointer;
-}
-
-.addFiles:hover {
-  background: var(--vn-line-2);
-}
-
-/* 设置 (PRD M4): a group a row, its label small and grey. */
-.setting {
+.songs {
+  --row: 72px;
+  --gap: 10px;
+  position: relative;
   display: flex;
   flex-direction: column;
-  gap: var(--space-2);
-  padding: var(--space-3) var(--space-4);
-  border-bottom: 1px solid var(--vn-line);
+  gap: var(--gap);
+  margin-top: 16px;
+  padding-right: 5px;
+  scrollbar-color: #52565d transparent;
+  height: calc(3 * var(--row) + 2 * var(--gap));
+  overflow: auto;
+  overscroll-behavior: contain;
+  scroll-snap-type: y mandatory;
 }
-
-.groupHead {
-  display: flex;
-  gap: var(--space-2);
-  align-items: baseline;
-  justify-content: space-between;
-}
-
-.groupHead :is(h3, small) {
-  color: var(--vn-muted);
-  font-size: var(--vn-text-11);
-}
-
-.groupHead h3 {
-  margin: 0;
-  font-weight: 400;
-}
-
-.songs {
-  display: grid;
-  border-top: 1px solid var(--vn-line);
-  border-bottom: 1px solid var(--vn-line);
-}
-
 .song {
-  position: relative;
-  display: grid;
-  /* 试听, the title, its category, 试听中 or 播放中 with 听整首 or 停止, its length:
-     the fourth keeps its width so nothing moves as it changes. */
-  grid-template-columns: 24px minmax(0, 1fr) auto 112px 40px;
-  gap: var(--space-2);
+  display: flex;
+  gap: 7px;
   align-items: center;
-  height: 36px;
-  padding: 0 var(--space-2);
+  flex: 0 0 var(--row);
+  height: var(--row);
+  padding: 11px 10px;
+  min-width: 0;
+  scroll-snap-align: start;
+  border: 1px solid transparent;
+  background: #202126;
+  border-radius: 12px;
 }
-
-.song + .song {
-  border-top: 1px solid var(--vn-line);
-}
-
-.song:hover,
 .song[data-chosen] {
-  background: var(--vn-surface);
+  border-color: #56eec9;
+  background: #182d28;
 }
-
-/* The chosen song: a 2px orange mark on its left. */
-.song[data-chosen]::before {
-  position: absolute;
-  top: 8px;
-  bottom: 8px;
-  left: 0;
-  width: 2px;
-  background: var(--vn-brand);
-  content: "";
-}
-
-.listen,
 .songTitle {
-  padding: 0;
-  border: 0;
-  background: none;
-  color: inherit;
-  font: inherit;
+  display: flex;
+  align-items: center;
+  gap: 11px;
+  flex: 1;
+  min-width: 0;
   text-align: left;
-  cursor: pointer;
+  font-size: var(--vn-text-14);
+  font-weight: 500;
 }
-
-.songTitle {
+.songTitle img {
+  flex: none;
+  width: 46px;
+  height: 46px;
+  border-radius: 7px;
+  object-fit: cover;
+}
+.songTitle span,
+.songTitle small {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
-
-.tag {
-  color: var(--vn-muted);
-  font-size: var(--vn-text-11);
-}
-
-.listening {
-  display: flex;
-  gap: var(--space-2);
-  justify-content: flex-end;
-  white-space: nowrap;
-}
-
-.settingActions {
-  display: flex;
-  gap: var(--space-1);
-}
-
-/* 音乐库, 导入音乐: small ghost buttons. */
-.ghost {
-  padding: 0 var(--space-2);
-  border-radius: 4px;
-  background: none;
-  color: var(--vn-muted);
-}
-
-.ghost:hover {
-  background: var(--vn-surface);
-  color: var(--vn-text);
-}
-
-.library {
-  width: 560px;
-  max-height: 70%;
-  overflow: auto;
-}
-
-.library h4 {
-  margin: var(--space-2) 0 4px;
-  color: var(--vn-muted);
+.songTitle small {
+  display: block;
+  font-weight: 400;
+  margin-top: 4px;
   font-size: var(--vn-text-12);
+  color: #b0b4bd;
 }
-
-/* 比例: a segmented control across the panel (PRD M4-2). */
-.segmented {
-  display: flex;
-  gap: 2px;
-  padding: 2px;
-  border-radius: 4px;
-  background: var(--vn-surface);
+.listen {
+  flex: none;
+  background: #41434a;
+  color: white;
+  height: 30px;
+  border: 1px solid #ffffff18;
+  font-size: var(--vn-text-12);
+  font-weight: 500;
+  padding: 0 10px;
+  border-radius: 16px;
 }
-
+.listen:hover {
+  border-color: var(--vn-brand);
+}
+.listen[aria-pressed="true"] {
+  background: #0d1013;
+  border-color: #111517;
+  color: #a4a9b0;
+  box-shadow: inset 0 2px 5px rgb(0 0 0 / 0.25);
+}
+.setting {
+  display: grid;
+  grid-template-columns: 56px minmax(0, 1fr);
+  align-items: center;
+  gap: 14px;
+  margin-top: 17px;
+  font-size: var(--vn-text-14);
+}
+.settingsHead + .setting {
+  margin-top: 18px;
+}
+.setting h3 {
+  white-space: nowrap;
+  letter-spacing: normal;
+  margin: 0;
+  font: inherit;
+  color: #cbcbcf;
+}
+.estimate {
+  padding-inline: 3px;
+  line-height: 26px;
+  font-weight: 500;
+  color: #e6e7ea;
+}
 .segmented button {
   display: inline-flex;
-  flex: 1;
   gap: 6px;
   align-items: center;
   justify-content: center;
-  border-radius: 3px;
-  background: none;
-  color: var(--vn-muted);
 }
-
-.segmented button:hover {
-  color: var(--vn-text);
-}
-
-/* 剪辑风格: small buttons that wrap. */
 .chips {
-  display: flex;
-  flex-wrap: wrap;
-  gap: var(--space-1);
+  gap: 2px;
 }
-
 .chips button {
-  padding: 0 var(--space-2);
-  border-radius: 4px;
-  background: var(--vn-surface);
-  color: var(--vn-text);
+  height: 37px;
 }
-
-.chips button:hover {
-  background: var(--vn-raised);
-}
-
-.segmented button[aria-checked="true"],
-.chips button[aria-checked="true"] {
-  background: var(--vn-raised);
-  box-shadow: inset 0 0 0 1px var(--vn-brand);
-  color: var(--vn-text);
-}
-
-.segmented button:disabled,
-.chips button:disabled {
-  cursor: default;
-  opacity: 0.35;
-}
-
 .shape {
-  width: 14px;
-  height: 8px;
-  border: 1.5px solid currentColor;
+  width: 15px;
+  height: 10px;
+  border: 1.3px solid currentColor;
   border-radius: 2px;
 }
 
 .shape[data-portrait] {
-  width: 8px;
+  width: 9px;
   height: 14px;
 }
 
-/* 开始生成 (M4-5) at the panel's foot, on the right. */
 .generate {
-  display: flex;
-  flex: none;
-  flex-wrap: wrap;
-  gap: var(--space-2);
-  align-items: center;
-  margin-top: auto;
-  padding: var(--space-3);
-  border-top: 1px solid var(--vn-line);
+  padding-top: 58px;
+  display: grid;
+  gap: 8px;
 }
-
-/* On ActionButton's .action, which brings the padding, font and cursor. */
 .generate .primary {
-  height: 28px;
-  margin-left: auto;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  height: 48px;
   border: 0;
-  border-radius: 4px;
+  border-radius: 24px;
   background: var(--vn-brand);
-  color: #141414;
-  font-weight: 500;
+  color: #061711;
+  font-size: var(--vn-text-16);
+  font-weight: 600;
 }
-
+.generate .primary:hover:not(:disabled) {
+  background: #8bffda;
+  box-shadow: 0 6px 36px #60ffcc22;
+}
 .generate .primary:disabled {
-  opacity: 0.35;
+  opacity: 0.4;
 }
 
-/* Narrow: 设置, files and 添加素材 each take a row in the scrolling body. */
-@container venus (max-width: 717px) {
+@container venus (min-width: 761px) and (max-width: 1140px) {
+  .thumbs {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+@container venus (min-width: 761px) and (max-width: 990px) {
+  .overviewHead {
+    margin-bottom: 29px;
+  }
+  .filters {
+    margin-top: 6px;
+  }
+}
+/* Keep the action visible in the desktop's default 1200 x 720 window. */
+@container venus (min-width: 761px) and (max-height: 705px) {
+  .generate {
+    padding-top: 30px;
+  }
+  .settings {
+    padding-bottom: 10px;
+  }
+}
+@container venus (max-width: 760px) {
+  .star {
+    left: 1px;
+    top: 1px;
+    width: 28px;
+    height: 28px;
+  }
+  .star svg {
+    width: 17px;
+    height: 17px;
+  }
+  .reselect {
+    padding: 3px 6px;
+    font-size: 11px;
+  }
+  .page {
+    grid-template-rows: minmax(56px, auto) minmax(0, 1fr);
+  }
   .body {
     grid-template-columns: minmax(0, 1fr);
     grid-auto-rows: max-content;
     overflow: auto;
   }
   .files {
-    padding-bottom: var(--space-4);
-    overflow: visible;
+    padding: 17px 15px 8px;
   }
-  .settings {
-    grid-row: 1;
-    border-left: 0;
-    overflow: visible;
+  .overview {
+    height: auto;
+    max-height: max(360px, 75cqh);
+  }
+  .overviewHead {
+    gap: 10px;
+    min-height: 31px;
+  }
+  .overviewHead > .muted {
+    margin-left: 2px;
+    font-size: var(--vn-text-11);
   }
   .addFiles {
-    position: static;
-    justify-self: end;
-    margin: 0 var(--space-4) var(--space-4);
+    padding: 0 9px;
+    font-size: var(--vn-text-12);
+  }
+  .filters {
+    width: 100%;
+    margin-top: 12px;
+  }
+  .groups {
+    flex: auto;
+  }
+  .dayHead {
+    font-size: var(--vn-text-13);
+  }
+  .thumb {
+    aspect-ratio: 1.38;
+    border-radius: 6px;
+  }
+  .tick {
+    top: 6px;
+    right: 6px;
+    width: 16px;
+    height: 16px;
+  }
+  .length {
+    bottom: 6px;
+    right: 4px;
+    font-size: 9px;
+  }
+  .settings {
+    overflow: visible;
+    padding: 16px 15px 25px;
+  }
+  .songs {
+    --row: 61px;
+    --gap: 8px;
+  }
+  .song {
+    gap: 5px;
+    padding: 9px 7px;
+  }
+  .songTitle img {
+    width: 42px;
+    height: 42px;
+  }
+  .listen {
+    padding: 0 9px;
+  }
+  .setting {
+    gap: 8px;
+  }
+  .chips button {
+    font-size: var(--vn-text-12);
+  }
+  .generate {
+    padding-top: 42px;
   }
 }
-
-/* Under 520 a day's date goes above its frames. */
-@container files (max-width: 520px) {
-  .day {
-    flex-direction: column;
+@container venus (max-width: 365px) {
+  .overviewHead {
+    gap: 6px;
+  }
+  .overviewHead h2 {
+    font-size: var(--vn-text-16);
+  }
+  .addFiles {
+    padding: 0 6px;
+  }
+  .thumbs {
+    gap: 8px;
+  }
+  .setting:has(.chips) {
+    grid-template-columns: minmax(0, 1fr);
   }
 }

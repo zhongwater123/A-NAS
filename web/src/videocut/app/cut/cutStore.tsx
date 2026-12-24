@@ -5,7 +5,7 @@
 // alone to write, from the project's state.
 import { createContext, type ReactNode, useCallback, useContext, useState, useSyncExternalStore } from "react";
 
-import type { AssistantReply } from "../../api/client";
+import type { AssistantReply, Candidates } from "../../api/client";
 import type { CutMode } from "../../lib/pages";
 import { requestKey } from "../../model/requestKey";
 import { type Failure, failureOf, type Refusal, useAnnounce } from "../shell/announce";
@@ -33,7 +33,21 @@ export type ChatFailure = "timeout" | "searchUnavailable" | "failed";
 /** Whether the assistant's reply to the last sentence is still awaited. */
 export const awaitingReply = (state: CutState) => state.chat.at(-1)?.from === "member";
 
+export interface Trial {
+  slot: number;
+  candidate?: Candidates["items"][number];
+  assetId: string;
+  from: number;
+  duration: number;
+  sourceDuration: number;
+  autoplay: boolean;
+}
 export interface CutState {
+  trial?: Trial;
+  trialPosition?: number;
+  audioFailed?: boolean;
+  downloadName?: string;
+  loadedTrial?: Trial;
   selectedSlot: number | null; // the shot track writes, through select; the inspector, the player and the assistant read
   inspectorTab: InspectorTab; // the tabs write it, and select; 分镜 shows only while a shot is selected
   activePart: number; // the parts' overview writes; the shot track reads
@@ -50,22 +64,17 @@ export interface CutState {
   reloads: number; // how many times 刷新 was asked for (useRefresh writes); the player loads its pictures anew on each
 }
 
-// History is whether this opening of the page has a step to undo, and one
-// to redo (M6-5): the server's canUndo and canRedo are only upper bounds, as
-// it cannot tell one opening or tab from another. An edit gives a step to
-// undo and none to redo; an undo the opposite; a redo as an edit. A refresh
-// or a conflict clears both, and another project, or the page opened again,
-// starts with none (the store is the page's). Each holds only on the
-// revision it was written on: a timeline read again at another revision
-// (changed elsewhere, read after the network came back) holds another's
-// step, which this opening must not undo.
+// Only remember which shot to follow. The server owns the undo and redo
+// stacks; opening an existing film initially trusts its canUndo/canRedo.
+// A revision conflict invalidates this opening until the next local edit.
+type Move = { from: number; to: number } | undefined;
 export interface History {
-  undo: boolean;
-  redo: boolean;
-  revision?: number; // the timeline's revision when written
+  undo: Move[];
+  redo: Move[];
+  revision?: number;
 }
 
-export const noHistory: History = { undo: false, redo: false };
+export const noHistory: History = { undo: [], redo: [], revision: -1 };
 
 export interface CutStore {
   get: () => CutState;
@@ -87,7 +96,7 @@ export function createCutStore(initial: Partial<CutState> = {}): CutStore {
     waitingSlots: [],
     chat: [],
     opening: requestKey(),
-    history: noHistory,
+    history: { undo: [], redo: [] },
     reloads: 0,
     ...initial,
   };
@@ -98,6 +107,7 @@ export function createCutStore(initial: Partial<CutState> = {}): CutStore {
       const keys = Object.keys(change) as (keyof CutState)[];
       if (keys.every((key) => Object.is(state[key], change[key]))) return;
       state = { ...state, ...change };
+      if (!state.trial) state.loadedTrial = undefined;
       for (const listener of listeners) listener();
     },
     subscribe: (listener) => {

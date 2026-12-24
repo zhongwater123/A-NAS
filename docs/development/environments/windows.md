@@ -76,11 +76,12 @@ wsl -d Ubuntu-24.04 -u root
 
 ### 运行检查
 
-文档与运维检查可以直接在 `/mnt/d` 上运行：
+文档与运维检查可以在 WSL 能直接识别 Git 元数据的检出中运行。不要给 `make ops-check` 或完整门禁导出 `GIT_DIR`、`GIT_WORK_TREE`、`GIT_INDEX_FILE`。脚本测试会创建临时仓库、提交和切换分支，继承这些变量会误写原仓库。对于由 Windows Git 建立的链接工作树，用下文的独立 ext4 副本，进入副本后先清除这些变量。
 
 ```bash
 . ~/.anas-env
 cd /mnt/d/A-NAS
+unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE
 make docs-check ops-check
 ```
 

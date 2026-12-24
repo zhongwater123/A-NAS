@@ -2,13 +2,13 @@
 // every few seconds while the window shows (shown.ts) and stopped while it
 // is minimized (the reads are model/works.ts's). A project's state decides
 // its page (lib/pages.ts).
-import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { type QueryClient, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { createContext, useCallback, useContext } from "react";
 
 import type { Project, SelectionChange } from "../../api/client";
 import { localImport } from "../../model/localImport";
 import { venusUpload } from "../../model/venusUpload";
-import { isGone, keys, putWork, removeWork, workQuery, worksQuery } from "../../model/works";
+import { isGone, keys, putWork, removeWork, renameWork, workQuery, worksQuery } from "../../model/works";
 import { useShown } from "./shown";
 
 // Poll is how often projects are read again: 5 seconds, less in tests.
@@ -22,6 +22,10 @@ export function useInterval(): number | false {
   const poll = useContext(Poll);
   return shown ? poll : false;
 }
+
+/** The project is read again when its page opens, whatever was read of it before. */
+export const staleWork = (client: QueryClient, workId: string) =>
+  void client.invalidateQueries({ queryKey: keys.work(workId), exact: true, refetchType: "none" });
 
 /** The member's projects, newest first, and last the sample every member has (M1-1). */
 export function useWorks() {
@@ -42,6 +46,18 @@ export function useWork(workId: string, enabled = true) {
   });
 }
 
+/** Giving a project another name; the list reads again after. */
+export function useRename(workId: string) {
+  const client = useQueryClient();
+  return useMutation({
+    mutationFn: (name: string) => renameWork(workId, name),
+    onSuccess: (work) => {
+      putWork(client, work);
+      return client.invalidateQueries({ queryKey: keys.works });
+    },
+  });
+}
+
 /** Deleting a project (M1-2); the list reads again after. */
 export function useRemoveWork() {
   const client = useQueryClient();
@@ -52,6 +68,7 @@ export function useRemoveWork() {
       // uploads of its videos still on their way: its work stops.
       localImport.dropProject(workId);
       venusUpload.stop(workId);
+      client.removeQueries({ queryKey: keys.work(workId) });
       return client.invalidateQueries({ queryKey: keys.works });
     },
   });

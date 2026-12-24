@@ -19,7 +19,11 @@ import { downloadFilm } from "./media";
 const making = new Set<Project["state"]>(["uploading", "queued", "generating"]);
 const { tell } = workTold;
 
-export function useWorkAnnouncements(work: Project | undefined) {
+// ownsExport is whether the shell tells a film made and downloads an export it
+// saw finish: not where the film page does both itself (screens/cut/CutPage.tsx
+// says 生成完成 once the first frame shows, and RenderFilm downloads in the
+// window that asked for the export alone).
+export function useWorkAnnouncements(work: Project | undefined, ownsExport = true) {
   const announce = useAnnounce();
   const before = useRef<Project | undefined>(undefined);
 
@@ -28,7 +32,7 @@ export function useWorkAnnouncements(work: Project | undefined) {
     const last = before.current?.id === work.id ? before.current : undefined;
     before.current = work;
 
-    if (last && making.has(last.state) && work.state === "ready") announce({ kind: "generated" });
+    if (ownsExport && last && making.has(last.state) && work.state === "ready") announce({ kind: "generated" });
     if (hasFilm(work.state) && work.progress.fewAssets && tell(`fewAssets:${work.id}`)) announce({ kind: "fewAssets" });
     if (work.progress.skipped > 0 && hasFilm(work.state)) {
       if (tell(`skipped:${work.id}:${work.progress.skipped}`)) {
@@ -41,9 +45,15 @@ export function useWorkAnnouncements(work: Project | undefined) {
     // by itself; 下载 in the top bar has it (docs/specs/venus-cut.md#导出与反馈m9).
     // 导出 answered with the film there is downloads it itself (useExport).
     const film = work.film;
-    if (work.state === "exported" && film?.exportedAt && tell(exportedKey(work.id, film.exportedAt)) && last) {
+    if (
+      ownsExport &&
+      work.state === "exported" &&
+      film?.exportedAt &&
+      tell(exportedKey(work.id, film.exportedAt)) &&
+      last
+    ) {
       downloadFilm(work.id);
       announce({ kind: "exported", workId: work.id, size: film.size });
     }
-  }, [work, announce]);
+  }, [work, announce, ownsExport]);
 }

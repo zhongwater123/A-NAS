@@ -22,6 +22,20 @@ interface Failed {
 export const failureText = (failure: Failed): string =>
   (failure.code === "edit_refused" && forMember(failure.message)) || errorText(failure.cause, "videocut");
 
+/** nasFailureText is why a video picked on the NAS (name) could not be read or, without a name, why the project refused them all. */
+export const nasFailureText = ({ name, failure }: { name: string; failure: Failed }): string =>
+  errorText(failure.cause, name ? "nasVideo" : "videocut");
+
+// CONTACT_FROM is from which failure in a row a failed export also says to
+// contact us: the third (retries counts the retries before this failure).
+const CONTACT_FROM = 3;
+
+/** 导出失败 · 原因, as PRD A.3 and the prototype write it; from the third failure in a row also to contact us. */
+export function exportFailureText(failed: { reason: keyof typeof messages.exportFailureReason; retries: number }) {
+  const reason = `${messages.exportFailed} · ${messages.exportFailureReason[failed.reason]}`;
+  return failed.retries + 1 >= CONTACT_FROM ? `${reason} · ${messages.tooManyRetries}` : reason;
+}
+
 /**
  * limitText says a limit the server refused a request by (422), as
  * too_many_projects, in the words of api/errorMessages.ts; undefined for a

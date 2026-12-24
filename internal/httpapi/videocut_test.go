@@ -9,6 +9,7 @@ import (
 	"image"
 	"image/jpeg"
 	"io"
+	"io/fs"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
@@ -17,6 +18,7 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/zhongwater123/A-NAS/internal/accounts"
 	"github.com/zhongwater123/A-NAS/internal/ffmpegworker"
@@ -116,6 +118,7 @@ func TestVideoCutCenterKeepsToTheContract(t *testing.T) {
 		Reader: fake.NewHealthy(), DataSource: httpapi.DataSourceSimulated, Accounts: users,
 		// The headers VideoCut gets are those its socket would carry.
 		VideoCut: serviceproxy.Local(counted), PlanGrants: grants, Logger: logger,
+		Photos: localPhotos(t, photoService, sessions),
 	})
 	f := &activityFixture{t: t, handler: handler, client: &contractClient{t: t, handler: handler}}
 	owner := f.signIn("/api/v1/setup/admin", "owner", "correct horse battery staple", "", http.StatusCreated)
@@ -170,11 +173,17 @@ func TestVideoCutCenterKeepsToTheContract(t *testing.T) {
 			ID string `json:"id"`
 		} `json:"files"`
 	}
-	decode(t, owner.do(http.MethodPost, "/api/v1/videocut/projects", `{"requestKey":"k1","files":[`+file("a.mov", true)+`,`+file("b.mov", false)+`]}`, nil, http.StatusCreated).Body, &project)
-	if project.State != "importing" || project.Name != "11-02·1天" || len(project.Files) != 2 {
+	decode(t, owner.do(http.MethodPost, "/api/v1/videocut/projects", `{"requestKey":"k1","folderName":"周末","files":[`+file("a.mov", true)+`,`+file("b.mov", false)+`]}`, nil, http.StatusCreated).Body, &project)
+	if project.State != "importing" || project.Name != "周末" || len(project.Files) != 2 {
 		t.Fatalf("created %+v", project)
 	}
 	path := "/api/v1/videocut/projects/" + project.ID
+	decode(t, owner.do(http.MethodPatch, path+"/settings", `{"name":"  春游  "}`, nil, http.StatusOK).Body, &project)
+	if project.Name != "春游" {
+		t.Fatal(project.Name)
+	}
+	owner.do(http.MethodPatch, path+"/settings", `{"name":"春游","aspect":"9:16"}`, nil, http.StatusBadRequest)
+	bob.do(http.MethodPatch, path+"/settings", `{"name":"别人的项目"}`, nil, http.StatusNotFound)
 	// Local import stores a picture before any of the original videos arrive.
 	thumbnail := path + "/files/" + project.Files[0].ID + "/thumbnail"
 	jpegType := map[string]string{"Content-Type": "image/jpeg"}
@@ -226,8 +235,8 @@ func TestVideoCutCenterKeepsToTheContract(t *testing.T) {
 		t.Fatalf("song structure = %+v", structure)
 	}
 	bob.do(http.MethodGet, path+"/song", "", nil, http.StatusNotFound)
-	owner.do(http.MethodPost, "/api/v1/videocut/projects", `{"requestKey":"k1","files":[`+file("a.mov", true)+`,`+file("b.mov", false)+`]}`, nil, http.StatusOK)
-	owner.do(http.MethodPost, "/api/v1/videocut/projects", `{"requestKey":"k1","files":[`+file("c.mov", true)+`]}`, nil, http.StatusConflict)
+	owner.do(http.MethodPost, "/api/v1/videocut/projects", `{"requestKey":"k1","folderName":"周末","files":[`+file("a.mov", true)+`,`+file("b.mov", false)+`]}`, nil, http.StatusOK)
+	owner.do(http.MethodPost, "/api/v1/videocut/projects", `{"requestKey":"k1","folderName":"周末","files":[`+file("c.mov", true)+`]}`, nil, http.StatusConflict)
 	owner.do(http.MethodPost, path+"/generate", `{"requestKey":"g1"}`, nil, http.StatusConflict)
 	owner.do(http.MethodPost, path+"/heartbeat", "", nil, http.StatusNoContent)
 	failed := `{"name":"b.mov","size":1000,"modifiedAt":"2026-11-20T08:00:00Z","read":true,"readFailed":true}`
@@ -239,12 +248,39 @@ func TestVideoCutCenterKeepsToTheContract(t *testing.T) {
 	owner.do(http.MethodPatch, path+"/selection", `{"files":[{"fileId":"`+project.Files[0].ID+`","starred":true}]}`, nil, http.StatusOK)
 	owner.do(http.MethodPost, path+"/files", `{"files":[{"name":"huge.mov","size":4294967297,"modifiedAt":"2026-11-20T08:00:00Z","read":false}]}`, nil, http.StatusUnprocessableEntity)
 	owner.do(http.MethodDelete, path+"/files/"+project.Files[1].ID, "", nil, http.StatusOK)
+
+	// Ignoring every read failure returns an empty, editable project.
+	// Skipping the last usable video still deletes it.
+	var draft domain.VenusProject
+	decode(t, owner.do(http.MethodPost, "/api/v1/videocut/projects", `{"requestKey":"empty-draft","files":[`+failed+`,`+strings.Replace(failed, "b.mov", "c.mov", 1)+`]}`, nil, http.StatusCreated).Body, &draft)
+	draftPath := "/api/v1/videocut/projects/" + draft.ID
+	removePath := draftPath + "/files/" + draft.Files[0].ID
+	decode(t, owner.do(http.MethodDelete, removePath+"?ignoreAllFailed=true", "", nil, http.StatusOK).Body, &draft)
+	if draft.State != domain.VenusPending || draft.Files == nil || len(draft.Files) != 0 || draft.FileCount != 0 {
+		t.Fatalf("after ignoring the last failure: %+v", draft)
+	}
+	decode(t, owner.do(http.MethodPost, draftPath+"/files", `{"files":[`+file("again.mov", true)+`]}`, nil, http.StatusOK).Body, &draft)
+	owner.do(http.MethodDelete, draftPath+"/files/"+draft.Files[0].ID+"?ignoreAllFailed=true", "", nil, http.StatusConflict)
+	owner.do(http.MethodDelete, draftPath+"/files/"+draft.Files[0].ID, "", nil, http.StatusNoContent)
+
+	decode(t, owner.do(http.MethodPost, "/api/v1/videocut/projects", `{"requestKey":"cancel-draft","files":[`+file("a.mov", false)+`,`+file("b.mov", false)+`]}`, nil, http.StatusCreated).Body, &draft)
+	cancelPath := "/api/v1/videocut/projects/" + draft.ID + "/cancel-import"
+	cancel := `{"fileIds":["` + draft.Files[0].ID + `"]}`
+	bob.do(http.MethodPost, cancelPath, cancel, nil, http.StatusNotFound)
+	decode(t, owner.do(http.MethodPost, cancelPath, cancel, nil, http.StatusOK).Body, &draft)
+	if len(draft.Files) != 1 || draft.Files[0].Name != "b.mov" {
+		t.Fatalf("after cancelling one read: %+v", draft)
+	}
+	owner.do(http.MethodPost, cancelPath, cancel, nil, http.StatusOK)
+	owner.do(http.MethodPost, cancelPath, `{"fileIds":["`+draft.Files[0].ID+`"]}`, nil, http.StatusNoContent)
+
 	bob.do(http.MethodGet, path, "", nil, http.StatusNotFound)
 	decode(t, owner.do(http.MethodPost, path+"/generate", `{"requestKey":"g1"}`, nil, http.StatusOK).Body, &project)
 	if project.State != "uploading" || grants.registered == 0 {
 		t.Fatalf("generated %+v, grants %d", project, grants.registered)
 	}
 	firstAttempt := project.UploadAttempt
+	owner.do(http.MethodPost, path+"/cancel-import", `{"fileIds":["`+project.Files[0].ID+`"]}`, nil, http.StatusConflict)
 	generateRegistrations := grants.attempted
 	grants.err = errors.New("the File Broker restarted after generation was admitted")
 	decode(t, owner.do(http.MethodPost, path+"/generate", `{"requestKey":"g1"}`, nil, http.StatusOK).Body, &project)
@@ -382,10 +418,40 @@ func TestVideoCutCenterKeepsToTheContract(t *testing.T) {
 	// sample's is the one installed (#852 G7): none yet.
 	owner.do(http.MethodGet, path+"/timeline", "", nil, http.StatusConflict)
 	bob.do(http.MethodGet, path+"/timeline", "", nil, http.StatusNotFound)
-	finishVenus(t, filepath.Join(dir, "videocut"), project.ID, domain.VenusReady)
+	// Editing rechecks the timeline's footage against the library. Give
+	// the synthetic film two actual granted assets before editing it.
+	ownerID, err := users.UserIDForUsername(t.Context(), "owner")
+	if err != nil {
+		t.Fatal(err)
+	}
+	principal := photos.Principal{UserID: ownerID, Username: "owner", Admin: true}
+	libraries, err := photoService.Libraries(t.Context(), principal)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var private string
+	for _, library := range libraries {
+		if library.Kind == photos.LibraryKindPrivate {
+			private = library.ID
+		}
+	}
+	importVideo := func(name string) string {
+		t.Helper()
+		data := "\x00\x00\x00\x18ftypisom" + strings.Repeat("\x00", 980) + name
+		asset, err := photoService.Import(t.Context(), principal, photos.ImportRequest{LibraryID: private, Name: name, Content: strings.NewReader(data)})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return asset.ID
+	}
+	first, replacement := importVideo("a.mp4"), importVideo("c.mp4")
+	finishVenus(t, filepath.Join(dir, "videocut"), project.ID, domain.VenusReady, first, replacement)
+	for _, asset := range []string{first, replacement} {
+		owner.do(http.MethodPost, path+"/assets", `{"requestKey":"add-`+asset+`","assetId":"`+asset+`"}`, nil, http.StatusOK)
+	}
 	var covered domain.VenusProject
 	decode(t, owner.do(http.MethodGet, path, "", nil, http.StatusOK).Body, &covered)
-	if covered.CoverFileID != "" || covered.CoverAssetID != "asset:a" || covered.CoverAt == nil || *covered.CoverAt != 1 {
+	if covered.CoverFileID != "" || covered.CoverAssetID != first || covered.CoverAt == nil || *covered.CoverAt != 1 {
 		t.Fatalf("made cover source: file %q, asset %q, time %v", covered.CoverFileID, covered.CoverAssetID, covered.CoverAt)
 	}
 	var timeline struct {
@@ -418,6 +484,9 @@ func TestVideoCutCenterKeepsToTheContract(t *testing.T) {
 	if len(candidates.Items) != 1 || candidates.Items[0].Beat != "card:asset:c/1" {
 		t.Fatalf("candidates = %+v", candidates)
 	}
+	owner.do(http.MethodGet, path+"/slots/2/candidates?distinctAssets=true", "", nil, http.StatusOK)
+	owner.do(http.MethodPost, path+"/assistant", `{"text":"湖景","slot":2,"distinctAssets":true}`, nil, http.StatusOK)
+	bob.do(http.MethodPost, path+"/assistant", `{"text":"湖景","slot":2,"distinctAssets":true}`, nil, http.StatusNotFound)
 	owner.do(http.MethodGet, path+"/slots/9/candidates", "", nil, http.StatusNotFound)
 	bob.do(http.MethodGet, path+"/slots/2/candidates", "", nil, http.StatusNotFound)
 	var stepped struct {
@@ -437,6 +506,26 @@ func TestVideoCutCenterKeepsToTheContract(t *testing.T) {
 			t.Fatalf("%s %s = %+v", route, body, stepped)
 		}
 	}
+	// The user may trash the source after previewing its cached frames.
+	// Reject the edit, refresh the candidate pool, then retry on the same
+	// revision after the source is restored.
+	if _, err := photoService.Trash(t.Context(), principal, replacement); err != nil {
+		t.Fatal(err)
+	}
+	refused := owner.do(http.MethodPost, path+"/timeline/edits", `{"baseRevision":1,"edit":{"kind":"replace","slot":2,"beat":"card:asset:c/1","from":4}}`, nil, http.StatusUnprocessableEntity)
+	decode(t, refused.Body, &conflict)
+	if conflict.Error.Code != "edit_refused" {
+		t.Fatalf("unavailable replacement: %q", conflict.Error.Code)
+	}
+	decode(t, owner.do(http.MethodGet, path+"/slots/2/candidates?distinctAssets=true", "", nil, http.StatusOK).Body, &candidates)
+	// The only remaining alternative is a neighbouring shot. It can be
+	// reused explicitly, while the trashed source must never reappear.
+	if len(candidates.Items) != 1 || candidates.Items[0].Beat != "card:"+first+"/1" {
+		t.Fatalf("expected only the granted neighbour: %+v", candidates)
+	}
+	if _, err := photoService.Restore(t.Context(), principal, replacement); err != nil {
+		t.Fatal(err)
+	}
 	step("/timeline/edits", `{"baseRevision":1,"edit":{"kind":"replace","slot":2,"beat":"card:asset:c/1"}}`, http.StatusOK, 2, true, false)
 	step("/timeline/edits", `{"baseRevision":1,"edit":{"kind":"set_in_point","slot":1,"from":2}}`, http.StatusConflict, 0, false, false)
 	step("/timeline/edits", `{"baseRevision":2,"edit":{"kind":"remove","slot":1}}`, http.StatusUnprocessableEntity, 0, false, false)
@@ -446,7 +535,7 @@ func TestVideoCutCenterKeepsToTheContract(t *testing.T) {
 	step("/timeline/redo", `{"baseRevision":4}`, http.StatusConflict, 0, false, false)
 	step("/timeline/edits", `{"baseRevision":4,"edit":{"kind":"set_in_point","slot":1,"from":2}}`, http.StatusOK, 5, true, false)
 	decode(t, owner.do(http.MethodGet, path+"/timeline", "", nil, http.StatusOK).Body, &timeline)
-	if timeline.Revision != 5 || !timeline.CanUndo || timeline.Shots[1].AssetID != "asset:c" {
+	if timeline.Revision != 5 || !timeline.CanUndo || timeline.Shots[1].AssetID != replacement {
 		t.Fatalf("timeline after editing = %+v", timeline)
 	}
 	owner.do(http.MethodPost, "/api/v1/videocut/projects/sample/timeline/undo", `{"baseRevision":1}`, nil, http.StatusForbidden)
@@ -480,7 +569,11 @@ func TestVideoCutCenterKeepsToTheContract(t *testing.T) {
 			Queued  bool `json:"queued"`
 		} `json:"exportProgress"`
 	}
-	decode(t, owner.do(http.MethodPost, path+"/export", `{"requestKey":"e1"}`, nil, http.StatusOK).Body, &exporting)
+	decode(t, owner.do(http.MethodPost, path+"/export", `{"requestKey":"e1","baseRevision":4}`, nil, http.StatusConflict).Body, &conflict)
+	if conflict.Error.Code != "timeline_conflict" {
+		t.Fatalf("export with a stale timeline: %q", conflict.Error.Code)
+	}
+	decode(t, owner.do(http.MethodPost, path+"/export", `{"requestKey":"e1","baseRevision":5}`, nil, http.StatusOK).Body, &exporting)
 	if exporting.State != "exporting" || exporting.ExportProgress == nil || exporting.ExportProgress.Percent != 0 || exporting.ExportProgress.Queued {
 		t.Fatalf("exporting %+v", exporting)
 	}
@@ -531,7 +624,7 @@ func TestVideoCutCenterKeepsToTheContract(t *testing.T) {
 	}
 	film := owner.do(http.MethodGet, path+"/film", "", nil, http.StatusOK)
 	if film.Body.String() != "the film's bytes" || film.Header().Get("Content-Type") != "video/mp4" ||
-		film.Header().Get("Content-Disposition") != "attachment; filename*=utf-8''11-02%C2%B71%E5%A4%A9.mp4" {
+		film.Header().Get("Content-Disposition") != "attachment; filename*=utf-8''%E6%98%A5%E6%B8%B8.mp4" {
 		t.Fatalf("film %q %v", film.Body.String(), film.Header())
 	}
 	if part := owner.do(http.MethodGet, path+"/film", "", map[string]string{"Range": "bytes=4-7"}, http.StatusPartialContent); part.Body.String() != "film" {
@@ -578,7 +671,7 @@ func TestVideoCutCenterKeepsToTheContract(t *testing.T) {
 	decode(t, owner.do(http.MethodPost, "/api/v1/videocut/projects", `{"requestKey":"failed-cover","files":[`+file("cover.mov", true)+`]}`, nil, http.StatusCreated).Body, &failedCoverProject)
 	failedCoverThumbnail := "/api/v1/videocut/projects/" + failedCoverProject.ID + "/files/" + failedCoverProject.Files[0].ID + "/thumbnail"
 	owner.do(http.MethodPut, failedCoverThumbnail, imageBody.String(), jpegType, http.StatusNoContent)
-	finishVenus(t, filepath.Join(dir, "videocut"), failedCoverProject.ID, domain.VenusFailed)
+	finishVenus(t, filepath.Join(dir, "videocut"), failedCoverProject.ID, domain.VenusFailed, "asset:a", "asset:c")
 	var covers struct{ Items []domain.VenusSummary }
 	decode(t, owner.do(http.MethodGet, "/api/v1/videocut/projects", "", nil, http.StatusOK).Body, &covers)
 	if len(covers.Items) == 0 {
@@ -624,6 +717,7 @@ func TestVideoCutCenterKeepsToTheContract(t *testing.T) {
 		t.Fatalf("notices = %+v", notices)
 	}
 
+	checkNASVideo(t, photoService, ownerID, owner, bob)
 	// Switched off, the API is not there at all.
 	off := checkedProduct(t, httpapi.ProductDependencies{
 		Reader: fake.NewHealthy(), DataSource: httpapi.DataSourceSimulated, Accounts: users, Logger: logger,
@@ -659,8 +753,64 @@ func failVenus(t *testing.T, root, id string) {
 	}
 }
 
+// A NAS draft can be reopened and submitted with just the project ID.
+// The file-service boundary is replaced here; the Catalog and grants are real.
+func checkNASVideo(t *testing.T, lib *photos.Service, ownerID string, owner, bob *contractClient) {
+	t.Helper()
+	path := filepath.Join(t.TempDir(), "test.mp4")
+	if err := os.WriteFile(path, []byte("\x00\x00\x00\x18ftypisom"+strings.Repeat("\x00", 988)), 0600); err != nil {
+		t.Fatal(err)
+	}
+	info, err := os.Stat(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	lib.SetNASOpener(func(_ context.Context, source photos.NASSource) (*os.File, error) {
+		if source.OwnerID != ownerID || source.EntryID != "entry:clip" || source.Name != "test.mp4" {
+			return nil, photos.ErrNotFound
+		}
+		file, err := os.Open(path)
+		if errors.Is(err, fs.ErrNotExist) {
+			// As the Product Service answers for a file that is gone.
+			return nil, photos.ErrNotFound
+		}
+		return file, err
+	})
+	const endpoint = "/api/v1/photos/nas-videos"
+	metadata := `"name":"test.mp4","size":1000,"modifiedAt":"` + info.ModTime().UTC().Truncate(time.Millisecond).Format(time.RFC3339Nano) + `"`
+	body := `{"entryId":"entry:clip",` + metadata + `}`
+	owner.do(http.MethodPost, endpoint, `{"entryId":"../clip",`+metadata+`}`, nil, http.StatusBadRequest)
+	bob.do(http.MethodPost, endpoint, body, nil, http.StatusNotFound)
+	var ref struct {
+		AssetID  string  `json:"assetId"`
+		Duration float64 `json:"duration"`
+	}
+	decode(t, owner.do(http.MethodPost, endpoint, body, nil, http.StatusOK).Body, &ref)
+	if !domain.NASAssetID.MatchString(ref.AssetID) || ref.Duration != 8 {
+		t.Fatalf("NAS reference: %+v", ref)
+	}
+	const projects = "/api/v1/videocut/projects"
+	create := `{"requestKey":"nas-direct","files":[{` + metadata + `,"read":true,"nasAssetId":"` + ref.AssetID + `"}]}`
+	bob.do(http.MethodPost, projects, create, nil, http.StatusUnprocessableEntity)
+	var project domain.VenusProject
+	decode(t, owner.do(http.MethodPost, projects, create, nil, http.StatusCreated).Body, &project)
+	route := projects + "/" + project.ID
+	decode(t, owner.do(http.MethodGet, route, "", nil, http.StatusOK).Body, &project)
+	if project.State != domain.VenusPending || len(project.Files) != 1 || project.Files[0].NASAssetID != ref.AssetID || project.Files[0].Analysis != "none" {
+		t.Fatalf("NAS draft = %+v", project)
+	}
+	decode(t, owner.do(http.MethodPost, route+"/generate", `{"requestKey":"nas-submit"}`, nil, http.StatusOK).Body, &project)
+	if project.State != domain.VenusGenerating && project.State != domain.VenusQueued {
+		t.Fatalf("expected a job without upload, got %s", project.State)
+	}
+	if err := os.Remove(path); err != nil {
+		t.Fatal(err)
+	}
+	owner.do(http.MethodPost, endpoint, body, nil, http.StatusNotFound)
+}
+
 // finishVenus leaves a timeline of two shots with the given project state.
-func finishVenus(t *testing.T, root, id string, state domain.VenusState) {
+func finishVenus(t *testing.T, root, id string, state domain.VenusState, first, replacement string) {
 	t.Helper()
 	shot := func(slot int, asset string) domain.VenusShot {
 		start := float64(slot-1) * 2
@@ -670,8 +820,8 @@ func finishVenus(t *testing.T, root, id string, state domain.VenusState) {
 	timeline, err := json.Marshal(domain.VenusTimeline{Revision: 1, Duration: 4,
 		Parts: []domain.VenusPart{{Index: 1, Label: "段落 1", Section: "verse", Start: 0, End: 4,
 			Slots: []domain.VenusSlotSpan{{Slot: 1, Start: 0, End: 2}, {Slot: 2, Start: 2, End: 4}}}},
-		Shots:      []domain.VenusShot{shot(1, "asset:a"), shot(2, "asset:b")},
-		Candidates: [][]domain.VenusShot{{}, {{Beat: "card:asset:c/1", AssetID: "asset:c", SourceDuration: 8, From: 4, To: 6, Speed: 1}}},
+		Shots:      []domain.VenusShot{shot(1, first), shot(2, "asset:b")},
+		Candidates: [][]domain.VenusShot{{}, {{Beat: "card:asset:c/1", AssetID: replacement, SourceDuration: 8, From: 4, To: 6, Speed: 1}}},
 	})
 	if err != nil {
 		t.Fatal(err)

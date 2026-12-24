@@ -83,7 +83,7 @@ func (s *Store) venusMeans(ctx context.Context, run *jobRun, in domain.VenusFill
 		if len(beats) == 0 {
 			continue
 		}
-		analysis, raw, err := s.grants.Analysis(ctx, run.grantID, video.AssetID)
+		err := s.venusVideoMeans(ctx, run.grantID, video.videoHead, beats, into)
 		if ctx.Err() != nil {
 			return ctx.Err()
 		}
@@ -91,17 +91,27 @@ func (s *Store) venusMeans(ctx context.Context, run *jobRun, in domain.VenusFill
 			s.logger.WarnContext(ctx, "a Venus film's candidates go without window vectors", "job", run.id, "project", run.venusProjectID, "error", err)
 			return nil
 		}
-		if err != nil || !video.sameWindows(analysis) {
-			continue
+	}
+	return nil
+}
+
+// venusVideoMeans reads one authorized asset once and only uses its vectors
+// if they still match the generated film's object, model and dimensions.
+func (s *Store) venusVideoMeans(ctx context.Context, grant string, video videoHead, beats []domain.VenusBeat, into map[string][]float32) error {
+	analysis, raw, err := s.grants.Analysis(ctx, grant, video.AssetID)
+	if err != nil {
+		return err
+	}
+	if !video.sameWindows(analysis) {
+		return nil
+	}
+	for _, beat := range beats {
+		_, vectors, err := windowVectors(analysis, raw, func(from, to float64) bool { return from < beat.End && to > beat.Start })
+		if err != nil {
+			break
 		}
-		for _, beat := range beats {
-			_, vectors, err := windowVectors(analysis, raw, func(from, to float64) bool { return from < beat.End && to > beat.Start })
-			if err != nil {
-				break
-			}
-			if mean := domain.VenusMean(vectors, analysis.Dimensions); mean != nil {
-				into[beat.Beat] = mean
-			}
+		if mean := domain.VenusMean(vectors, analysis.Dimensions); mean != nil {
+			into[beat.Beat] = mean
 		}
 	}
 	return nil

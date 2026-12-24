@@ -122,6 +122,7 @@ func (h *handler) routes() {
 	h.mux.HandleFunc("GET "+p+"/libraries/{libraryID}/timeline/months", h.timelineMonths)
 	h.mux.HandleFunc("GET "+p+"/libraries/{libraryID}/entries", h.entries)
 	h.mux.HandleFunc("POST "+p+"/libraries/{libraryID}/uploads", h.upload)
+	h.mux.HandleFunc("POST "+p+"/nas-videos", h.referenceNASVideo)
 	h.mux.HandleFunc("POST "+p+"/libraries/{libraryID}/asset-matches", h.matchAssets)
 	h.mux.HandleFunc("POST "+p+"/libraries/{libraryID}/live-photos", h.uploadLive)
 	h.mux.HandleFunc("POST "+p+"/libraries/{libraryID}/live-videos", h.uploadLiveVideo)
@@ -693,6 +694,8 @@ func describe(err error) (status int, code, message string) {
 		return http.StatusBadRequest, "invalid_multipart", "multipart upload is invalid"
 	case errors.Is(err, photos.ErrNotFound):
 		return http.StatusNotFound, "not_found", "photo library item was not found"
+	case errors.Is(err, photos.ErrOriginalUnavailable):
+		return http.StatusServiceUnavailable, "original_unavailable", "the original on the NAS cannot be opened now; try again later"
 	case errors.Is(err, photos.ErrNotVideo):
 		return http.StatusNotFound, "not_video", "this photo library item is not a video"
 	case errors.Is(err, photos.ErrInvalidStart):

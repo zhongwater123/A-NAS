@@ -9,7 +9,7 @@ import type { PageEvent } from "../../api/client";
 import { VenusFake } from "../../mocks/fake";
 import { videocutHandlers } from "../../mocks/handlers";
 import { messages } from "../../ui/messages";
-import { VideoCutPanel } from "../../VideoCutPanel";
+import { VideoCutPanel } from "./LegacyPanel";
 
 // 埋点 (PRD 3.6, M10-2; #877), the film page's user side, on the stand-ins:
 // the page's main operations done once each, and the events the stand-in

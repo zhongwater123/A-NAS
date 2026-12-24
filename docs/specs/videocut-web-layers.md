@@ -191,11 +191,11 @@ View 一侧要改的只有这几处（另有 `app/localFiles.ts` 的 4 个页面
 ```text
 app/
   shell/    几屏共用：事件通道 announce、导航 nav、窗口是否显示 shown、桌面提示 notices、作品 works、
-            本机文件 localFiles、资源 resources、地址与下载 media、上传 uploads、
+            本机文件 localFiles、资源 resources、地址与下载 media、上传 uploads、网络中断 network、NAS 选片 nas、示例视频 example、
             曲库与开始生成 making、问题反馈 feedback、请求被拒时说一声的 say、只做一次的事 workAnnouncements
-  start/    开始页：导入面板 localImport，screen.tsx
+  start/    开始页：作品列表 works，体验示例 example，screen.tsx
   prepare/  准备页：文件与勾选 files，设置与记住的上一首歌 settings，screen.tsx
-  cut/      成片页：页面状态 cutStore、editor、player、drag、shortcuts、localFootage、network、track，
+  cut/      成片页：页面状态 cutStore、editor、player、drag、shortcuts、localFootage、track，
             查询 film，助手 assistant，导出 export，刷新 refresh，screen.tsx
   thin.test.ts
 ```
@@ -206,17 +206,17 @@ app/
 
 | 屏幕 | provider | hook | 对象 |
 |---|---|---|---|
-| 开始页 | `<StartScreen>` | `useStartScreen()` | `importing`（导入面板的文件、加文件、下一步、重试、移除，与 `leavePanel`）、`removeWork`、`feedback` |
-| 准备页 | `<PrepareScreen work>` | `usePrepareScreen()` | `work`、`selection`（勾选、星标）、`settings`（设置、导入配乐、上一首歌的读与记）、`generate`（开始生成）、`noneHere` |
+| 开始页 | `<StartScreen>` | `useStartScreen()` | `list`（作品列表：去掉示例与已离开的上传草稿，按修改时间排序）、`removeWork` |
+| 准备页 | `<PrepareScreen work>` | `usePrepareScreen()` | `work`、`selection`（勾选、星标）、`settings`（设置、导入配乐、上一首歌的读与记）、`generate`（开始生成）、`importing`、`paused`（是否还在读文件、是否暂停）、`missingSelected`、`missingSelectedNow`（本标签页缺几个要上传的原片） |
 | 成片页 | `<CutScreen workId store>` | `useCutScreen()` | `workId`、`store`（页面状态 `CutStore`）、`editor`、`player`（播放、暂停、定位到镜头、重试画面）、`assistant`（发送、评分）、`exporting`、`refresh`、`offline`、`feedback`、`making`（生成中与生成失败用的重试、回去准备、本标签页是否在上传、`tell`） |
 
 - **按功能分组**（`editor`、`player` 这样的名字），不分成 `{ state, commands }`：一个组件通常只用一两组，按功能找比按“是状态还是命令”找直接；一组里的状态和命令本来一起用（`editor.canUndo` 与 `editor.undo`）。
 - **作品只给 provider 一次**，hook 不收参数：一屏里只有一个作品。简报写的是 `usePrepareScreen(workId)`、`useCutScreen(workId)`，参数挪到了 provider 上。
 - **子组件经屏幕的 context 取，不经 props**：成片页的树深（`ShotTrack.tsx` 514 行，里面还有卡片与槽），逐层传 props 要改每个组件的签名；单独渲染一个组件的测试也只要换一个 provider。三屏都这样。
-- **对象里不放的**：每秒变很多次的状态和带组件自己参数的订阅。放进对象，provider 一变整页就跟着重画，播放头每帧都变。它们是同一个入口导出的读取 hook，由用它的组件自己订阅：成片页的 `useCut(select)`（页面状态的一片）、`useTimeline`、`useSongStructure`、`useCandidates(slot)`、`useImported(poll)`、`usePlayerView`、`usePlayerMedia`、`useAssistantWarm`、`useLocalFootage`、`useFootageHost`、`useTurnWhileDragging`、`useShortcuts`；准备页的 `useProjectFiles(work)`（读文件的进度）、`useUpload(work)`（上传的进度）；外壳的 `useLocalFiles`、`useWorks`、`useWork`、`useCatalog`、`usePreview`、`useObjectURL`、`useNav`。
-- **成片页只做一次的事**（埋点、导出失败的提示、助手对话随页面离开、让助手的模型保持运行、选中镜头时移动播放头）由页面根调 `useCutPage(work)`，不放进 provider：只渲染一个组件的测试不该跑它们。
+- **对象里不放的**：每秒变很多次的状态和带组件自己参数的订阅。放进对象，provider 一变整页就跟着重画，播放头每帧都变。它们是同一个入口导出的读取 hook，由用它的组件自己订阅：成片页的 `useCut(select)`（页面状态的一片）、`useTimeline`、`useSongStructure`、`useCandidates(slot)`、`useImported(poll)`、`usePlayerView`、`usePlayerMedia`、`useAssistantWarm`、`useLocalFootage`、`useFootageHost`、`useTurnWhileDragging`、`useShortcuts`；准备页的 `useProjectFiles(work)`（读文件的进度）；外壳的 `useUpload(work)`（上传的进度，准备页与生成中的成片页都用）、`useLocalFiles`、`useWorks`、`useWork`、`useCatalog`、`usePreview`、`useObjectURL`、`useNav`。
+- **成片页只做一次的事**（埋点、导出失败的提示、助手对话随页面离开、让助手的模型保持运行、选中镜头时移动播放头）由页面根调 `useStudioPage(work)`，不放进 provider：只渲染一个组件的测试不该跑它们。Venus v1.12 的成片页不随选中镜头移动播放头，也不在导出页以外提示导出失败；`useCutPage(work)` 另加这两样，只供旧成片页的测试（`LegacyCutPage.tsx`）使用。
 - **重画**：对象一变，取它的组件就重画。今天的 `CutPage` 已经订阅 `useEditor`、`usePlayer`、`useOffline`、`useRefresh`，它一重画整页都重画，所以成片页多出来的只有助手发送中这一处；准备页多了勾选与设置保存中的重画。成员看到的不变。
-- **`cutStore`、`network`、`track` 放 `cut/`**：简报把它们列进外壳，但只有成片页用：页面状态只在成片页建，网络中断只有成片页说，埋点只记成片页。放进外壳等于让另两屏也能取，屏幕的边界就虚了。几屏都用的 `useGenerate`（准备页开始生成、成片页生成失败时重试）、`useCatalog`、`useFeedback`、`useUploadingHere` 在外壳。
+- **`cutStore`、`track` 放 `cut/`**：简报把它们列进外壳，但只有成片页用：页面状态只在成片页建，页面埋点只由成片页挂。放进外壳等于让另两屏也能取，屏幕的边界就虚了。几屏都用的 `useGenerate`（准备页开始生成、成片页生成失败时重试）、`useCatalog`、`useFeedback`、`useUploadingHere` 在外壳。
 
 **边界**：`screens/<页>/**`（测试也算）只从 `app/<页>` 与 `app/shell` 取 `app/` 的东西，两者都只经 `index.ts`：不引用别的屏幕的 ViewModel，也不引用屏幕文件夹里的部件文件。根上的 View 文件（`VideoCutPanel.tsx` 等）只从 `app/shell` 取。这条对桌面上的 `VideoCutNotices` 也不破例，代价是打包：它经 `app/shell/index.ts` 牵进上传、相册与本机导入的模块，打包按引用关系分块，这些模块和窗口共用一块，桌面一加载提示就随之下载。2026-12-21 构建 `3f6e5d491` 实测，提示依赖的共用块从约 20 KB 变成约 58 KB（未压缩），只去掉 `model/` 里加载时运行的代码不能减小它，绕过 `index.ts` 直接引用 `app/shell/notices` 能（#1273 评审）。用户定：守住只经 `index.ts` 的规则，接受这几十 KB（局域网访问，文件名带内容指纹、可长期缓存）；桌面提示变多或这一块明显变大时，给桌面开一个 `app/desk` 入口，不给单个文件开例外。`app/` 内部：`shell/` 不引用任何屏幕，屏幕之间不互相引用。检查见“依赖规则”。
 

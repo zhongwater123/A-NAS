@@ -16,7 +16,7 @@ import { videocutHandlers } from "../../mocks/handlers";
 import { keys } from "../../model/works";
 import { messages } from "../../ui/messages";
 import { VenusProviders } from "../../VenusProviders";
-import { VideoCutPanel } from "../../VideoCutPanel";
+import { VideoCutPanel } from "./LegacyPanel";
 import { ThisShot } from "./ThisShot";
 
 // The sample chain of M7-1 (#699), on the stand-ins: select a shot, replace

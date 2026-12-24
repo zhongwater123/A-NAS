@@ -294,3 +294,29 @@ func TestIrrelevantBeatsDoNotCrowdOutARelevantOne(t *testing.T) {
 		t.Fatalf("portrait whale: %+v", got)
 	}
 }
+
+func TestDistinctAssetsBeforeSearchLimit(t *testing.T) {
+	input := domain.VenusSearchInput{In: searchFootage(8, 2), DistinctFrom: "v1", Blocked: []string{"c3/1"}, Film: []domain.VenusShot{{AssetID: "v4", From: 1, To: 2}}}
+	beats := domain.SearchFootage(input, nil)
+	for i := range beats {
+		beats[i].Dense = .95
+	}
+	// Keep the first relevant result even when its orientation differs.
+	got := domain.VenusSearchHits(input, beats)
+	want := []string{"c2/1", "c3/2", "c4/1", "c5/1", "c6/1", "c7/1"}
+	if !slices.Equal(offeredBeats(got.Items), want) {
+		t.Fatalf("offered %+v, want %v", got, want)
+	}
+}
+
+func TestDistinctSearchRanksRelevantMatchesByFilmContext(t *testing.T) {
+	input := domain.VenusSearchInput{In: searchFootage(5, 2), DistinctFrom: "v1", Slot: 2, Film: []domain.VenusShot{{AssetID: "v2"}, {AssetID: "v1"}, {AssetID: "v3"}}, Refinement: []string{"c5/1"}}
+	beats := domain.SearchFootage(input, nil)
+	for i := range beats {
+		beats[i].Dense = .95
+	}
+	got := domain.VenusSearchHits(input, beats)
+	if !slices.Equal(offeredBeats(got.Items), []string{"c5/1", "c4/1", "c2/1", "c3/1"}) {
+		t.Fatalf("search order %v", got.Items)
+	}
+}

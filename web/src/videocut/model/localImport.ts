@@ -10,6 +10,7 @@ import { APIError } from "../../api/client";
 import { requestKey } from "../../api/requestKey";
 import {
   addFiles,
+  cancelImport,
   createProject,
   deleteProject,
   isGone,
@@ -76,10 +77,10 @@ export interface Reader {
 }
 
 export interface ImportAPI {
-  create(files: LocalFile[], importDraftId?: string, requestKey?: string): Promise<Project>;
+  create(files: LocalFile[], importDraftId?: string, requestKey?: string, folderName?: string): Promise<Project>;
   add(projectId: string, files: LocalFile[]): Promise<Project>;
   thumbnail(projectId: string, fileId: string, jpeg: Blob, signal: AbortSignal): Promise<unknown>;
-  remove(projectId: string, fileId: string): Promise<Project | undefined>;
+  remove(projectId: string, fileId: string, ignoreAllFailed?: boolean): Promise<Project | undefined>;
   report(projectId: string): Promise<unknown>;
   delete(projectId: string): Promise<unknown>;
   select(projectId: string, files: { fileId: string; selected: boolean }[]): Promise<Project>;
@@ -106,7 +107,14 @@ interface Entry extends LocalEntry {
   retried: boolean;
 }
 
+export interface Batch {
+  keys: readonly string[];
+  since: number;
+  paused?: number;
+}
 interface Snapshot {
+  batches: ReadonlyMap<string, Batch>;
+
   entries: readonly LocalEntry[];
   // About how many minutes the files a project has still waiting here take
   // (M3-1): from how fast this tab read them so far, rounded up, at least
@@ -148,10 +156,13 @@ export function createLocalImport({
   run?: <T>(task: () => Promise<T>, foreground?: () => boolean) => Promise<T>;
 } = {}) {
   let entries: Entry[] = [];
-  let pendingCreate: { id: string; key: string; files: LocalFile[]; sentRead: Set<string> } | undefined;
+  let pendingCreate:
+    | { id: string; key: string; files: LocalFile[]; sentRead: Set<string>; folderName?: string }
+    | undefined;
   let panel: string | undefined;
   let panelVersion = 0;
-  let snapshot: Snapshot = { entries, panelVersion, creating: false, minutesLeft: {} };
+  const batches = new Map<string, Batch>();
+  let snapshot: Snapshot = { batches, entries, panelVersion, creating: false, minutesLeft: {} };
   // When this tab started reading each project's waiting files, how many
   // it had read then, and how many files it had: more (添加素材) start it again.
   const reading = new Map<string, { since: number; from: number; files: number; minutes?: number }>();
@@ -223,7 +234,14 @@ export function createLocalImport({
     return minutesLeft;
   };
   const changed = () => {
-    snapshot = { entries, panel, panelVersion, creating: creating.has(panelVersion), minutesLeft: estimate() };
+    snapshot = {
+      batches: new Map(batches),
+      entries,
+      panel,
+      panelVersion,
+      creating: creating.has(panelVersion),
+      minutesLeft: estimate(),
+    };
     for (const listener of listeners) listener();
     keepReporting();
   };
@@ -258,6 +276,8 @@ export function createLocalImport({
   // lost forgets a project that is gone: deleted in another tab, or dropped
   // by the server.
   const lost = (projectId: string) => {
+    for (const entry of entries) if (entry.projectId === projectId) parked.delete(entry.id);
+    batches.delete(projectId);
     telemetry?.discard(entries.filter((entry) => entry.projectId === projectId).map(({ id }) => id));
     entries = entries.filter((e) => e.projectId !== projectId);
     dropping = dropping.filter((d) => d.projectId !== projectId);
@@ -329,7 +349,7 @@ export function createLocalImport({
   async function tellNow(id: number) {
     const entry = byId(id);
     const projectId = entry?.projectId;
-    if (!entry || !projectId || entry.told || unread(entry) || holding.has(id)) return;
+    if (!entry || !projectId || entry.told || unread(entry) || holding.has(id) || paused(id)) return;
     let project: Project;
     try {
       project = answered(await api.add(projectId, [local(entry)]));
@@ -386,11 +406,20 @@ export function createLocalImport({
   // read reads an entry; known is what the server read of it already, as
   // for a file chosen again after a reload: only its frame is wanted.
   // It answers whether the file was read, once the server was told.
+  // A paused project never occupies a slot in the shared decoder pool.
+  // Park a completed decode before publishing it, and resume queued work later.
+  const paused = (id: number) => Boolean(batches.get(byId(id)?.projectId ?? "")?.paused);
+  const parked = new Map<number, Partial<Entry>>();
+  function publish(id: number, change: Partial<Entry>) {
+    if (!byId(id)) return;
+    if (paused(id)) parked.set(id, change);
+    else update(id, change);
+  }
   function read(id: number, known?: Metadata): Promise<boolean> {
     return run(
       async () => {
         const entry = byId(id);
-        if (!entry || entry.state !== "waiting") return;
+        if (!entry || entry.state !== "waiting" || paused(id)) return;
         update(id, { state: "reading" });
         if (known) {
           const frame = await reader.frame(entry.file).catch(unframed(entry.file));
@@ -403,13 +432,13 @@ export function createLocalImport({
         } catch (error) {
           // The page says only 读取失败: the console keeps why (#952).
           console.warn(`Venus could not read ${entry.file.name}`, error);
-          update(id, { state: "failed" });
+          publish(id, { state: "failed" });
           return;
         }
         // Without a frame the file still counts as read: its metadata is
         // what the server needs.
         const frame = await reader.frame(entry.file).catch(unframed(entry.file));
-        update(id, { state: "read", metadata, frame });
+        publish(id, { state: "read", metadata, frame });
       },
       () => {
         const entry = byId(id);
@@ -483,7 +512,7 @@ export function createLocalImport({
   }
 
   // makeProject makes the project of the start page's list (下一步).
-  async function makeProject(retryDraftConflict = true): Promise<Project> {
+  async function makeProject(folderName?: string, retryDraftConflict = true): Promise<Project> {
     const makingVersion = panelVersion;
     const draft = entries.filter((e) => !e.projectId);
     if (draft.length === 0) throw new Error("no files to make a project of");
@@ -494,12 +523,12 @@ export function createLocalImport({
     let project: Project;
     if (importDraftId) {
       if (pendingCreate?.id !== importDraftId) {
-        pendingCreate = { id: importDraftId, key: requestKey(), files: draft.map(local), sentRead };
+        pendingCreate = { id: importDraftId, key: requestKey(), files: draft.map(local), sentRead, folderName };
       }
       const attempt = pendingCreate;
       sentRead = attempt.sentRead;
       try {
-        project = await api.create(attempt.files, attempt.id, attempt.key);
+        project = await api.create(attempt.files, attempt.id, attempt.key, attempt.folderName);
         if (pendingCreate === attempt) pendingCreate = undefined;
       } catch (error) {
         const rejectedCurrent = pendingCreate === attempt;
@@ -523,12 +552,15 @@ export function createLocalImport({
           error.code === "conflict"
         ) {
           telemetry?.replaceDraft(attempt.id);
-          return makeProject(false);
+          return makeProject(folderName, false);
         }
         throw error;
       }
     } else {
-      project = await api.create(draft.map(local)).catch((error: unknown) => {
+      project = await (folderName
+        ? api.create(draft.map(local), undefined, undefined, folderName)
+        : api.create(draft.map(local))
+      ).catch((error: unknown) => {
         if (makingVersion !== panelVersion) throw new ListEmptied();
         throw error;
       });
@@ -556,6 +588,7 @@ export function createLocalImport({
       };
     });
     telemetry?.closeDraft(importDraftId);
+    batches.set(project.id, { keys: [...kept], since: Date.now() });
     panel = project.id;
     changed();
     const trimming = dropping.some((removal) => removal.projectId === project.id) ? drop(project.id) : undefined;
@@ -586,6 +619,31 @@ export function createLocalImport({
 
   return {
     getSnapshot: () => snapshot,
+    beginRetry(projectId: string, keys: string[]) {
+      batches.set(projectId, { keys, since: Date.now() });
+      changed();
+    },
+    pause(projectId: string, stop: boolean) {
+      const batch = batches.get(projectId);
+      if (!batch || Boolean(batch.paused) === stop) return;
+      const now = Date.now();
+      batches.set(projectId, {
+        ...batch,
+        paused: stop ? now : undefined,
+        since: batch.since + (batch.paused ? now - batch.paused : 0),
+      });
+      changed();
+      if (stop) return;
+      for (const entry of entries) {
+        if (entry.projectId !== projectId || !batch.keys.includes(entry.key)) continue;
+        const done = parked.get(entry.id);
+        if (done) {
+          parked.delete(entry.id);
+          update(entry.id, done);
+          void tell(entry.id);
+        } else if (entry.state === "waiting") void read(entry.id);
+      }
+    },
     subscribe(listener: () => void) {
       listeners.add(listener);
       return () => {
@@ -623,6 +681,8 @@ export function createLocalImport({
       const kept = before && { ...before };
       const { added, taken } = take(files, projectId, Math.max(0, MAX_FILES - used), true);
       if (taken.length === 0) return added;
+      batches.set(projectId, { keys: added.keys, since: Date.now() });
+      changed();
       sending.set(projectId, (sending.get(projectId) ?? 0) + taken.length);
       try {
         answered(
@@ -650,19 +710,42 @@ export function createLocalImport({
       return added;
     },
 
+    // A lost POST response may already have created this work. Replay only
+    // the exact same import. Never mix its files into a later selection.
+    beginWork(files: File[], folderName?: string) {
+      const draft = entries.filter((entry) => !entry.projectId);
+      const replay =
+        pendingCreate &&
+        pendingCreate.id === telemetry?.draftId &&
+        pendingCreate.folderName === folderName &&
+        draft.length === files.length &&
+        draft.every((entry, i) => entry.key === fileKey(files[i]));
+      if (!replay) {
+        for (const entry of draft) this.forget(entry.key);
+        if (!take(files, undefined, MAX_FILES).taken.length) return;
+      }
+      const version = panelVersion;
+      return this.create(folderName).catch((error: unknown) => {
+        if (version === panelVersion && !pendingCreate) {
+          for (const entry of entries) if (!entry.projectId) this.forget(entry.key);
+        }
+        throw error;
+      });
+    },
+
     /** 下一步: the project of the start page's list, with what is read of it so far. */
-    create(): Promise<Project> {
+    create(folderName?: string): Promise<Project> {
       const version = panelVersion;
       const pending = creating.get(version);
       if (pending) return pending.project;
       const abandoned = [...creating.values()].filter((making) => !making.bound).map((making) => making.project);
-      const project = makeProject()
+      const project = makeProject(folderName)
         .catch(async (error: unknown) => {
           if (!isTooManyProjects(error) || abandoned.length === 0) throw error;
           // An older request may still occupy a quota slot until its project is deleted.
           await Promise.allSettled(abandoned);
           if (version !== panelVersion) throw new ListEmptied();
-          return makeProject();
+          return makeProject(folderName);
         })
         .finally(() => {
           creating.delete(version);
@@ -701,6 +784,15 @@ export function createLocalImport({
       if (!entry) return false;
       const going = retrying.get(entry.id);
       if (going) return going;
+      if (entry.state === "read" && entry.retried && !entry.told) {
+        // The browser decoded the file but the last retry never reached
+        // the NAS. Resend the result without decoding the same file again.
+        const done = tell(entry.id)
+          .then(() => Boolean(byId(entry.id)?.told))
+          .finally(() => retrying.delete(entry.id));
+        retrying.set(entry.id, done);
+        return done;
+      }
       if (entry.state !== "failed") return entry.state === "read";
       telemetry?.begin([entry.id], projectId);
       update(entry.id, { state: "waiting", retried: true, told: false });
@@ -709,18 +801,65 @@ export function createLocalImport({
       return done;
     },
 
+    // The dialog pauses new reads. Settle already-sent reports before
+    // cancelling, so they cannot recreate files after a successful stop.
+    async cancelBatch(projectId: string, files: Project["files"]) {
+      const keys = new Set(files.map(projectFileKey));
+      const batch = entries.filter((entry) => entry.projectId === projectId && keys.has(entry.key));
+      await Promise.all(batch.map((entry) => telling.get(entry.id)));
+      const left = await cancelImport(
+        projectId,
+        files.map((file) => file.id),
+      );
+      if (!left) {
+        lost(projectId);
+        return;
+      }
+      // Invalidate even an in-flight local decode when another tab read
+      // the file successfully. A late failure must not overwrite its result.
+      const cancelled = new Set(batch.map((e) => e.id));
+      const kept = new Map(left.files.map((file) => [file.id, file]));
+      for (const id of cancelled) parked.delete(id);
+      telemetry?.discard([...cancelled]);
+      entries = entries.flatMap((entry): Entry[] => {
+        if (!cancelled.has(entry.id)) return [entry];
+        const file = entry.fileId && kept.get(entry.fileId);
+        if (!file || !file.read || file.readFailed) return [];
+        return [
+          {
+            ...entry,
+            id: ++ids,
+            state: "read",
+            metadata: serverMetadata(file),
+            told: true,
+            retried: false,
+            thumbnailSent: file.hasThumbnail,
+          },
+        ];
+      });
+      changed();
+      return answered(left);
+    },
+
     /**
-     * 跳过: takes a file out of the project's list. Taking out the last one
-     * deletes the project: it answers undefined, and its files here go too.
+     * Ignoring failures keeps an empty draft for replacement files.
+     * Skipping the last non-failed file still deletes the project.
      */
-    async skip(projectId: string, fileId: string, key: string): Promise<Project | undefined> {
-      const removed = await api.remove(projectId, fileId);
+    async skip(projectId: string, fileId: string, key: string, ignoreAllFailed = false): Promise<Project | undefined> {
+      const removed = ignoreAllFailed ? await api.remove(projectId, fileId, true) : await api.remove(projectId, fileId);
       if (!removed) {
         lost(projectId);
         return undefined;
       }
       const project = answered(removed);
-      entries = entries.filter((e) => !(e.projectId === projectId && e.key === key));
+      const retained = ignoreAllFailed ? new Set(project.files.map(projectFileKey)) : undefined;
+      entries = entries.filter((e) => {
+        if (e.projectId !== projectId) return true;
+        const discarded = retained && (e.state === "failed" || e.retried) && !retained.has(e.key);
+        if (e.key !== key && !discarded) return true;
+        parked.delete(e.id);
+        return false;
+      });
       changed();
       return project;
     },
@@ -734,7 +873,7 @@ export function createLocalImport({
      * a file this tab has already is neither.
      */
     rechoose(project: Project, files: File[]): { matched: number; left: number } {
-      const listed = new Map(project.files.map((f) => [projectFileKey(f), f]));
+      const listed = new Map(project.files.filter((f) => !f.nasAssetId).map((f) => [projectFileKey(f), f]));
       const matched: { id: number; known?: Metadata }[] = [];
       let left = 0;
       for (const file of files) {
@@ -772,7 +911,27 @@ export function createLocalImport({
       return { matched: matched.length, left };
     },
 
-    resumeMissing,
+    // A File reference can outlive a moved/deleted original or revoked
+    // permission. Probe one byte after waking before reusing the entry.
+    async resumeMissing(project: Project, chosen: File[]) {
+      const stale = new Set<number>();
+      for (const file of project.files.filter(isUnsent)) {
+        const entry = find(projectFileKey(file), project.id);
+        if (!entry || !entry.file.arrayBuffer) continue;
+        try {
+          await entry.file.slice(0, 1).arrayBuffer();
+        } catch {
+          stale.add(entry.id);
+        }
+      }
+      if (stale.size) {
+        for (const id of stale) parked.delete(id);
+        telemetry?.discard([...stale]);
+        entries = entries.filter((entry) => !stale.has(entry.id));
+        changed();
+      }
+      return resumeMissing(project, chosen);
+    },
 
     /** Reconcile reselected files and locally read extras with the same resume request. */
     async resumeWithFiles(
@@ -785,7 +944,11 @@ export function createLocalImport({
       const previouslyRead = project.files.filter((file) => file.read && !file.readFailed && !file.missingOnResume);
       this.rechoose({ ...project, files: previouslyRead }, chosen);
       const missingFileIds = resumeMissing(project, []);
-      if (missingFileIds.some((id) => !confirmedMissing.includes(id))) {
+      if (
+        missingFileIds.some(
+          (id) => !confirmedMissing.includes(id) || waiting.some((file) => file.id === id && file.starred),
+        )
+      ) {
         throw new ResumeSelectionChanged();
       }
       const availableFileIds = waiting.filter((file) => !missingFileIds.includes(file.id)).map((file) => file.id);
@@ -828,6 +991,8 @@ export function createLocalImport({
     clear() {
       telemetry?.clear();
       pendingCreate = undefined;
+      batches.clear();
+      parked.clear();
       entries = [];
       dropping = [];
       resetPanel();
@@ -869,15 +1034,12 @@ export function missingFiles(project: Project, entries: readonly LocalEntry[]) {
   return project.files.filter((file) => !file.read && !here.has(projectFileKey(file)));
 }
 
-/**
- * Whether this tab has none of the files a project would upload (selected
- * and read, as venusUpload takes them), as after a reload: 开始生成 waits
- * for them to be chosen again (重新选择文件继续, 2026-12-02 用户决定).
- */
-export function noneHere(project: Project, entries: readonly LocalEntry[]) {
+/** A draft needs all selected originals back after reload, except those
+ * already uploaded. Count across all orientations, even in a filtered view. */
+export function missingSelectedCount(project: Project, entries: readonly LocalEntry[]) {
   const here = new Set(entries.filter((e) => e.projectId === project.id).map((e) => e.key));
-  const wanted = project.files.filter((file) => file.selected && !file.readFailed && !file.assetId);
-  return wanted.length > 0 && !wanted.some((file) => here.has(projectFileKey(file)));
+  return project.files.filter((file) => file.read && isUnsent(file) && !file.assetId && !here.has(projectFileKey(file)))
+    .length;
 }
 
 /** The file chosen in this tab for a project's file, if it was. */

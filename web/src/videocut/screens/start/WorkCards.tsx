@@ -1,113 +1,234 @@
-// 作品 (M1-1): the member's projects, the most recently changed first, and
-// last the sample; each card's cover, name and state, kept up by polling
-// (useWorks, every 5 seconds). On hover a card offers 反馈 (M1-3) and 删除
-// (M1-2), which asks first. The sample's 删除 takes it out of this
-// member's list alone: every member shares it (PRD v0.5).
-import { useState } from "react";
+import { Ellipsis, Pencil, Play, Trash2 } from "lucide-react";
+import { DropdownMenu } from "radix-ui";
+import { useEffect, useRef, useState } from "react";
 
 import type { ProjectSummary } from "../../api/client";
-import {
-  fileThumbnailURL,
-  frameURL,
-  useEntryOf,
-  useLocalFiles,
-  useNav,
-  useObjectURL,
-  useWork,
-  useWorks,
-} from "../../app/shell";
-import { useStartScreen } from "../../app/start";
+import { fileThumbnailURL, frameURL, useEntryOf, useLocalFiles, useNav, useObjectURL, useWork } from "../../app/shell";
+import { useExample, useRename, useStartScreen } from "../../app/start";
 import { draftCoverFile } from "../../lib/cover";
-import { clock } from "../../lib/time";
-import { failureReason } from "../../lib/words";
 import { ConfirmDialog } from "../../ui/ConfirmDialog";
 import { Empty } from "../../ui/Empty";
-import { messages } from "../../ui/messages";
+import { messages as m } from "../../ui/messages";
 import { RetryImage } from "../../ui/RetryImage";
 import { useToast } from "../../ui/Toast";
+import { useWindowRoot } from "../../ui/windowRoot";
+import sampleFront from "./sample-front.webp";
+import sampleMiddle from "./sample-middle.webp";
 import styles from "./start.module.css";
 
-// Work still going on: deleting it stops it first (正在处理的任务会停止).
-const BUSY = new Set(["importing", "uploading", "upload_interrupted", "queued", "generating", "exporting"]);
-
-/** A card's state line, in short words and numbers (M10-1). */
-export function stateLine(work: ProjectSummary): string {
-  const { card } = messages;
-  const length = clock(work.film?.duration ?? 0);
+export function stateLine(work: ProjectSummary) {
   switch (work.state) {
-    case "importing":
-      return card.importing(work.filesRead, work.fileCount);
-    case "uploading":
-      return card.uploading(work.progress.uploaded, work.progress.files);
-    case "generating":
-      return card.generating(work.progress.percent ?? 0);
-    case "ready":
-      return card.ready(length);
-    case "exported":
-      return card.exported(length);
     case "failed":
-      return card.failed(work.failure ? failureReason(work.failure) : "");
+      return m.renderFailed;
+    case "uploading":
+      return m.draft;
+    case "queued":
+    case "generating":
+      return m.rendering;
+    case "ready":
+    case "exporting":
+    case "exported":
+      return m.rendered;
     default:
-      return card[work.state];
+      return m.draft;
   }
 }
 
-export function WorkCards() {
-  const works = useWorks();
-  const [deleting, setDeleting] = useState<ProjectSummary>();
+export function editedAt(value: string, now = new Date()) {
+  const at = new Date(value);
+  if (Number.isNaN(at.getTime())) return "";
+  const today = new Date(now.getFullYear(), now.getMonth(), now.getDate());
+  if (at >= today) {
+    const minutes = Math.floor((now.getTime() - at.getTime()) / 60000);
+    return minutes < 1 ? m.justNow : minutes < 60 ? m.minutesAgo(minutes) : m.hoursAgo(Math.floor(minutes / 60));
+  }
+  today.setDate(today.getDate() - 1);
+  if (at >= today) return m.yesterday;
+  return at.toLocaleDateString("zh-CN", {
+    year: at.getFullYear() === now.getFullYear() ? undefined : "numeric",
+    month: "long",
+    day: "numeric",
+  });
+}
+
+function Example() {
+  const example = useExample();
   return (
-    <section className={styles.works} aria-label={messages.works}>
-      <h2>{messages.works}</h2>
-      {works.data?.length === 0 && <Empty text={messages.noWorks} />}
-      <div className={styles.grid}>
-        {works.data?.map((work) => (
-          <Card key={work.id} work={work} onDelete={() => setDeleting(work)} />
-        ))}
+    <div className={styles.empty}>
+      <div aria-hidden="true">
+        <img src="/assets/venus/cover-1.webp" alt="" />
+        <img src={sampleMiddle} alt="" />
+        <img src={sampleFront} alt="" />
       </div>
-      {deleting && <Delete work={deleting} onDone={() => setDeleting(undefined)} />}
+      <div>
+        <h3>{m.noWorks}</h3>
+        <p>{m.emptyHint}</p>
+      </div>
+      <button type="button" disabled={example.starting} onClick={() => void example.start(m.sampleName)}>
+        <Play size={15} />
+        {m.trySample}
+      </button>
+    </div>
+  );
+}
+
+export function WorkCards() {
+  const { list, removeWork } = useStartScreen();
+  const { works } = list;
+  const toast = useToast();
+  const [deleting, setDeleting] = useState<ProjectSummary>();
+  const now = new Date(list.readAt);
+  return (
+    <section className={styles.works} aria-label={m.works}>
+      <h2>
+        {m.works} {!list.failed && <small>{works?.length}</small>}
+      </h2>
+      {list.failed ? (
+        <Empty
+          text={m.worksFailed}
+          action={
+            <button type="button" disabled={list.reading} onClick={list.readAgain}>
+              {m.retry}
+            </button>
+          }
+        />
+      ) : works?.length === 0 ? (
+        <Example />
+      ) : (
+        <div className={styles.grid}>
+          {works?.map((work) => (
+            <Card now={now} key={work.id} work={work} onDelete={() => setDeleting(work)} />
+          ))}
+        </div>
+      )}
+      {deleting && (
+        <ConfirmDialog
+          title={m.deleteHeading}
+          message={m.deleteBody(deleting.name, deleting.state === "uploading" || stateLine(deleting) === m.rendering)}
+          confirm={m.delete}
+          onCancel={() => setDeleting(undefined)}
+          onConfirm={() => {
+            setDeleting(undefined);
+            removeWork.mutateAsync(deleting.id).then(
+              () => toast(m.deleted),
+              () => toast(m.deleteFailed),
+            );
+          }}
+        />
+      )}
     </section>
   );
 }
 
-function Card({ work, onDelete }: { work: ProjectSummary; onDelete: () => void }) {
+function Card({ work, now, onDelete }: { work: ProjectSummary; now: Date; onDelete: () => void }) {
   const nav = useNav();
-  const { feedback } = useStartScreen();
+  const root = useWindowRoot();
+  const rename = useRename(work.id);
+  const input = useRef<HTMLInputElement>(null);
+  const more = useRef<HTMLButtonElement>(null);
+  const [name, setName] = useState<string>();
+  const [warning, setWarning] = useState("");
+  const state = stateLine(work);
+  const editing = name !== undefined;
+  const close = () => {
+    setName(undefined);
+    setWarning("");
+  };
+  useEffect(() => {
+    if (editing) input.current?.select();
+  }, [editing]);
+  async function save() {
+    if (rename.isPending) return;
+    const next = name?.trim();
+    if (!next) return setWarning(m.emptyName);
+    if (next === work.name) return close();
+    try {
+      await rename.mutateAsync(next);
+      close();
+    } catch {
+      setWarning(m.renameFailed);
+    }
+  }
+  const statusLine = (
+    <span className={styles.state} id={"state-" + work.id}>
+      <time title={new Date(work.updatedAt).toLocaleString()} dateTime={work.updatedAt}>
+        {editedAt(work.updatedAt, now)}
+      </time>
+      {" · "}
+      <span className={state === m.rendering ? styles.mint : state === m.renderFailed ? styles.red : undefined}>
+        {state}
+      </span>
+    </span>
+  );
   return (
     <article className={styles.card}>
       <button
         type="button"
         className={styles.open}
         aria-label={work.name}
-        aria-describedby={`state-${work.id}`}
+        aria-describedby={"state-" + work.id}
         onClick={() => nav.openWork(work.id)}
       >
         <Cover work={work} />
-        <span className={styles.cardName}>{work.name}</span>
-        <span className={styles.cardState} id={`state-${work.id}`}>
-          {stateLine(work)}
-          {work.state === "uploading" && work.progress.files > 0 && (
-            <span className={styles.cardBar}>
-              <span style={{ width: `${(work.progress.uploaded / work.progress.files) * 100}%` }} />
-            </span>
-          )}
-        </span>
+        {!editing && <strong title={work.name}>{work.name}</strong>}
+        {!editing && statusLine}
       </button>
-      <div className={styles.cardActions}>
-        {feedback.available && (
-          <button type="button" onClick={() => feedback.open({ text: work.name, source: messages.feedbackSource })}>
-            {messages.feedback}
-          </button>
-        )}
-        <button type="button" className={styles.danger} onClick={onDelete}>
-          {messages.delete}
-        </button>
-      </div>
+      {editing && (
+        <div className={styles.editor}>
+          <input
+            ref={input}
+            value={name}
+            readOnly={rename.isPending}
+            aria-label={m.renameWork}
+            aria-invalid={!!warning}
+            onChange={(e) => {
+              setName(Array.from(e.target.value).slice(0, 60).join(""));
+              setWarning("");
+            }}
+            onBlur={close}
+            onKeyDown={(e) => {
+              e.stopPropagation();
+              if (e.nativeEvent.isComposing || e.keyCode === 229) return;
+              if (e.key === "Escape") {
+                e.preventDefault();
+                close();
+                more.current?.focus();
+              }
+              if (e.key === "Enter") void save();
+            }}
+          />
+          {warning && <span role="alert">{warning}</span>}
+        </div>
+      )}
+      {editing && statusLine}
+      <DropdownMenu.Root>
+        <DropdownMenu.Trigger ref={more} className={styles.more} aria-label={m.moreActions(work.name)}>
+          <Ellipsis size={24} aria-hidden="true" />
+        </DropdownMenu.Trigger>
+        <DropdownMenu.Portal container={root?.current}>
+          <DropdownMenu.Content
+            className={styles.menu}
+            align="end"
+            side="top"
+            sideOffset={2}
+            onCloseAutoFocus={(e) => {
+              if (input.current) e.preventDefault();
+            }}
+          >
+            <DropdownMenu.Item onSelect={() => setName(work.name)}>
+              <Pencil size={14} aria-hidden="true" />
+              {m.renameWork}
+            </DropdownMenu.Item>
+            <DropdownMenu.Item className={styles.red} onSelect={onDelete}>
+              <Trash2 size={14} aria-hidden="true" />
+              {m.delete}
+            </DropdownMenu.Item>
+          </DropdownMenu.Content>
+        </DropdownMenu.Portal>
+      </DropdownMenu.Root>
     </article>
   );
 }
-
-// The server picks the cover, so another tab sees the same selection; it
-// names a saved thumbnail (coverFileId) only before the timeline has its first shot.
 function Cover({ work }: { work: ProjectSummary }) {
   const src =
     (work.coverFileId && fileThumbnailURL(work.id, work.coverFileId)) ||
@@ -127,34 +248,4 @@ function LocalCover({ projectId }: { projectId: string }) {
   const first = data && draftCoverFile(data.files);
   const src = useObjectURL(first && entryOf(first)?.frame);
   return src ? <img className={styles.cover} src={src} alt="" /> : <span className={styles.cover} />;
-}
-
-function Delete({ work, onDone }: { work: ProjectSummary; onDone: () => void }) {
-  const remove = useStartScreen().removeWork;
-  const toast = useToast();
-  return (
-    <ConfirmDialog
-      title={messages.deleteHeading}
-      // The prototype's #dlg-del (M1-2): what is asked, what goes with it in
-      // grey, and for a project at work a smaller line of its own.
-      message={
-        <>
-          <span>{work.sample ? messages.deleteSampleTitle : messages.deleteTitle(work.name)}</span>
-          <span className={styles.deleteNote}>{work.sample ? messages.deleteSampleBody : messages.deleteBody}</span>
-          {!work.sample && BUSY.has(work.state) && <span className={styles.deleteBusy}>{messages.deleteBusy}</span>}
-        </>
-      }
-      confirm={messages.delete}
-      onCancel={onDone}
-      onConfirm={() => {
-        onDone();
-        // The dialog is gone by the answer: a promise, not mutate's callbacks,
-        // which TanStack drops for an unmounted caller.
-        remove.mutateAsync(work.id).then(
-          () => toast(messages.deleted),
-          () => toast(messages.deleteFailed),
-        );
-      }}
-    />
-  );
 }

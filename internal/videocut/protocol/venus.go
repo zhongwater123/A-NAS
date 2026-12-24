@@ -4,6 +4,9 @@ import (
 	"mime"
 	"net/http"
 	"strconv"
+	"strings"
+	"unicode"
+	"unicode/utf8"
 
 	"github.com/zhongwater123/A-NAS/internal/accounts"
 	"github.com/zhongwater123/A-NAS/internal/httpjson"
@@ -38,12 +41,13 @@ func (h *handler) createVenusProject(w http.ResponseWriter, r *http.Request, use
 	var request struct {
 		RequestKey    string                  `json:"requestKey"`
 		ImportDraftID string                  `json:"importDraftId,omitempty"`
+		FolderName    string                  `json:"folderName,omitempty"`
 		Files         []domain.VenusLocalFile `json:"files"`
 	}
 	if !httpjson.Read(w, r, maxVenusListBytes, &request) {
 		return
 	}
-	project, created, err := h.store.CreateVenusProjectWithImport(r.Context(), user.ID, request.RequestKey, request.ImportDraftID, request.Files)
+	project, created, err := h.store.CreateVenusWithSources(r.Context(), user.ID, accounts.SessionToken(r.Context()), request.RequestKey, request.ImportDraftID, request.FolderName, request.Files)
 	if err != nil {
 		h.fail(w, r, err)
 		return
@@ -75,14 +79,41 @@ func (h *handler) addVenusFiles(w http.ResponseWriter, r *http.Request, user acc
 	if !httpjson.Read(w, r, maxVenusListBytes, &request) {
 		return
 	}
-	project, err := h.store.AddVenusFiles(r.Context(), user.ID, r.PathValue("projectID"), request.Files)
+	project, err := h.store.AddVenusSources(r.Context(), user.ID, accounts.SessionToken(r.Context()), r.PathValue("projectID"), request.Files)
 	h.answerVenus(w, r, project, err)
 }
 
-// removeVenusFile is 跳过; taking out the last file deletes the project,
-// answered 204.
+func (h *handler) cancelVenusImport(w http.ResponseWriter, r *http.Request, user accounts.User) {
+	var request struct {
+		FileIDs []string `json:"fileIds"`
+	}
+	if !httpjson.Read(w, r, maxVenusBytes, &request) {
+		return
+	}
+	project, dropped, err := h.store.CancelVenusImport(r.Context(), user.ID, r.PathValue("projectID"), request.FileIDs)
+	if err == nil && dropped {
+		w.WriteHeader(http.StatusNoContent)
+		return
+	}
+	h.answerVenus(w, r, project, err)
+}
+
+// removeVenusFile answers 204 only when 跳过 deleted the project.
+// Ignoring failed reads returns the remaining project, even when empty.
 func (h *handler) removeVenusFile(w http.ResponseWriter, r *http.Request, user accounts.User) {
-	project, dropped, err := h.store.RemoveVenusFile(r.Context(), user.ID, r.PathValue("projectID"), r.PathValue("fileID"))
+	id, fileID := r.PathValue("projectID"), r.PathValue("fileID")
+	if values, present := r.URL.Query()["ignoreAllFailed"]; present {
+		if len(values) != 1 || (values[0] != "true" && values[0] != "false") {
+			h.fail(w, r, domain.ErrInvalid)
+			return
+		}
+		if values[0] == "true" {
+			project, err := h.store.IgnoreVenusReadFailures(r.Context(), user.ID, id, fileID)
+			h.answerVenus(w, r, project, err)
+			return
+		}
+	}
+	project, dropped, err := h.store.RemoveVenusFile(r.Context(), user.ID, id, fileID)
 	if err == nil && dropped {
 		w.WriteHeader(http.StatusNoContent)
 		return
@@ -213,13 +244,27 @@ func (h *handler) venusTimeline(w http.ResponseWriter, r *http.Request, user acc
 func (h *handler) exportVenus(w http.ResponseWriter, r *http.Request, user accounts.User) {
 	id := r.PathValue("projectID")
 	var request struct {
-		RequestKey string `json:"requestKey"`
+		BaseRevision *int   `json:"baseRevision,omitempty"`
+		RequestKey   string `json:"requestKey"`
 	}
 	if !httpjson.Read(w, r, maxVenusBytes, &request) {
 		return
 	}
-	project, err := h.store.ExportVenus(r.Context(), user.ID, id, request.RequestKey)
-	h.answerVenus(w, r, project, err)
+	project, err := h.store.ExportVenusAtRevision(r.Context(), user.ID, id, request.RequestKey, request.BaseRevision)
+	if err != nil {
+		h.failEdit(w, r, err)
+		return
+	}
+	httpjson.Write(w, http.StatusOK, project)
+}
+
+// Only the response header changes. Never use a download name as a path.
+func filmDownloadName(requested, fallback string) string {
+	name := strings.TrimSpace(requested)
+	if name == "" || utf8.RuneCountInString(name) > 128 || !utf8.ValidString(name) || strings.ContainsAny(name, "/\\:*?\"<>|") || strings.IndexFunc(name, unicode.IsControl) >= 0 {
+		name = fallback
+	}
+	return name + ".mp4"
 }
 
 // venusFilm is the film the last export made, to download as 作品名.mp4
@@ -240,7 +285,7 @@ func (h *handler) venusFilm(w http.ResponseWriter, r *http.Request, user account
 	w.Header().Set("Content-Type", "video/mp4")
 	// The name may be Chinese: FormatMediaType gives it as filename* (RFC
 	// 2231), which browsers read.
-	w.Header().Set("Content-Disposition", mime.FormatMediaType("attachment", map[string]string{"filename": film.Name + ".mp4"}))
+	w.Header().Set("Content-Disposition", mime.FormatMediaType("attachment", map[string]string{"filename": filmDownloadName(r.URL.Query().Get("filename"), film.Name)}))
 	// Another export puts another film under the same address.
 	w.Header().Set("Cache-Control", "private, no-cache")
 	w.Header().Set("X-Content-Type-Options", "nosniff")

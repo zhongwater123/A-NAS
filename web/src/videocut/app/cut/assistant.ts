@@ -4,7 +4,15 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useCallback } from "react";
 
 import type { AssistantRating } from "../../api/client";
-import { askAssistant, KEEP_WARM, leave, rate as rateReply, warmQuery, warmTried } from "../../model/assistant";
+import {
+  askAssistant,
+  KEEP_WARM,
+  leave,
+  rate as rateReply,
+  searchQuery,
+  warmQuery,
+  warmTried,
+} from "../../model/assistant";
 import { requestKey } from "../../model/requestKey";
 import { trackSearch } from "../../model/track";
 import { failureOf, useAnnounce } from "../shell/announce";
@@ -127,4 +135,10 @@ export function useAssistant(workId: string) {
     [workId, store, announce],
   );
   return { send: mutation.mutateAsync, sending: mutation.isPending, rate };
+}
+
+/** Videos for a slot by what they show, in the opening's conversation but not shown in it. */
+export function useSearch(workId: string, slot: number, text: string, assetId: string) {
+  const opening = useCut((state) => state.opening);
+  return useQuery(searchQuery(workId, slot, text, assetId, opening));
 }

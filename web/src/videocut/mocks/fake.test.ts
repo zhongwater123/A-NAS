@@ -24,7 +24,7 @@ describe("the fake's move_shot", () => {
 });
 
 describe("the fake's move_shot into a slot of another length", () => {
-  it("takes the piece again around its middle, as the server does (#963 review)", () => {
+  it("preserves the moved piece and its original length", () => {
     const fake = new VenusFake();
     const id = fake.made("k", [
       { name: "a.mp4", size: 1000, modifiedAt: "2026-11-20T08:00:00Z", read: true, duration: 8 },
@@ -36,14 +36,13 @@ describe("the fake's move_shot into a slot of another length", () => {
     five.end = five.start + 3;
     const moved = timeline.shots.find((shot) => shot.slot === 3);
     if (!moved) throw new Error("no slot 3");
-    const [was, middle] = [{ from: moved.from, to: moved.to }, (moved.from + moved.to) / 2];
+    const was = { from: moved.from, to: moved.to };
     timeline = fake.edit(id, timeline.revision, { kind: "move_shot", slot: 3, to: 5 });
     const placed = timeline.shots.find((shot) => shot.slot === 5);
     if (!placed) throw new Error("no slot 5");
-    // Around its middle, within the video: what it showed, and more.
-    expect(placed.to - placed.from).toBeCloseTo(3);
-    expect(placed.from).toBe(Math.max(middle - 1.5, 0));
-    expect(placed.from <= was.from && placed.to >= was.to).toBe(true);
+    expect(placed).toMatchObject(was);
+    expect(placed.end - placed.start).toBeCloseTo(2);
+    expect(timeline.shots[3].end - timeline.shots[3].start).toBeCloseTo(3);
   });
 
   it("slows a video shorter than the slot", () => {
@@ -80,7 +79,7 @@ describe("the fake's project covers", () => {
     duration: 8,
   });
 
-  it("sorts invalid and missing times last, breaks ties by list order and respects selection", () => {
+  it("takes the first ready import regardless of capture time and selection", () => {
     const fake = new VenusFake({ advanceOnRead: false });
     const { project } = fake.create("covers", [
       file("invalid.mov", "unknown"),
@@ -91,16 +90,14 @@ describe("the fake's project covers", () => {
     ]);
     for (const entry of project.files) entry.hasThumbnail = true;
     const cover = () => fake.list().items[0].coverFileId;
-    const [invalid, missing, later, first, tied] = project.files;
-    expect(cover()).toBe(first.id);
-    fake.select(project.id, [{ fileId: first.id, selected: false }]);
-    expect(cover()).toBe(tied.id);
-    project.files[4].readFailed = true;
-    expect(cover()).toBe(later.id);
-    fake.select(project.id, [{ fileId: later.id, selected: false }]);
+    const [invalid, missing, later] = project.files;
     expect(cover()).toBe(invalid.id);
     fake.select(project.id, [{ fileId: invalid.id, selected: false }]);
+    expect(cover()).toBe(invalid.id);
+    project.files[0].read = false;
     expect(cover()).toBe(missing.id);
+    project.files[1].readFailed = true;
+    expect(cover()).toBe(later.id);
   });
 
   it("keeps cut-page imports out of the draft files and uses the first shot even without a film", () => {
