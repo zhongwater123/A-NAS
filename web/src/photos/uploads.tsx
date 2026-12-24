@@ -37,6 +37,8 @@ export interface UploadTarget {
 // arrived without its MOV, and locationRemoved a photo whose phone removed
 // where it was taken before the browser got it.
 export interface UploadItem extends PendingPhoto {
+  // Files chosen together share one notice, including Live Photo pairs.
+  batch: string;
   file: File;
   motion?: File;
   target: UploadTarget;
@@ -134,8 +136,8 @@ function queueView(item: UploadItem, upload: LocalUpload | undefined): UploadIte
 // transfer center's queue, resumably, so it continues after the network
 // drops and after this window closes; a Live Photo pair is sent in one
 // request, two pairs at a time. Each shows at once, a photo from a small
-// copy of the file once one is drawn; onSettled runs once nothing is left to
-// send, so views can load the uploaded photos, after which prune drops the
+// copy of the file once one is drawn; onSettled runs once a batch has finished,
+// so views can load the uploaded photos, after which prune drops the
 // finished previews. announces is for a window that says in onSettled where
 // the files went, as 相册 does: the desktop's transfer toast leaves them out
 // then, unless onSettled returns false because what it said could not be
@@ -166,9 +168,8 @@ export function useUploads(
   // one this window closes before telling of goes back to the toast.
   const claims = useRef(new Map<string, { keys: string[] } & ReturnType<typeof claimBatch>>());
   // dropped holds files that were in before a view dropped their previews
-  // (prune), as album views do while the rest upload: the run's end tells
-  // of them with the rest, where they went included.
-  const dropped = useRef(new Map<string, UploadItem>());
+  // (prune). Only visit those files once their own batch has ended.
+  const dropped = useRef(new Map<string, Map<string, UploadItem>>());
   useEffect(
     () => () => {
       for (const claim of claims.current.values()) claim.release();
@@ -348,6 +349,7 @@ export function useUploads(
         }
         return {
           key,
+          batch,
           name: file.name,
           file,
           motion,
@@ -474,14 +476,21 @@ export function useUploads(
         }
       })();
     }
-    const busy = items.some((item) => item.state === "waiting" || item.state === "uploading");
-    const finished = [
-      ...dropped.current.values(),
-      ...items.filter((item) => item.state === "done" && !settled.current.has(item.key)),
-    ];
-    if (!busy && finished.length) {
+    const busy = new Set<string>();
+    for (const item of items) {
+      if (item.state === "waiting" || item.state === "uploading") busy.add(item.batch);
+    }
+    const finished: UploadItem[] = [];
+    for (const [batch, files] of dropped.current) {
+      if (busy.has(batch)) continue;
+      for (const item of files.values()) finished.push(item);
+      dropped.current.delete(batch);
+    }
+    for (const item of items) {
+      if (item.state === "done" && !busy.has(item.batch) && !settled.current.has(item.key)) finished.push(item);
+    }
+    if (finished.length) {
       for (const item of finished) settled.current.add(item.key);
-      dropped.current.clear();
       const kept = finished.filter((item) => item.completed === undefined);
       const targets = new Map(
         kept.map((item) => [`${item.target.libraryId}/${item.target.albumId ?? ""}`, item.target]),
@@ -514,7 +523,11 @@ export function useUploads(
       setItems((current) => {
         for (const item of current) {
           if (keep(item)) continue;
-          if (item.state === "done" && !settled.current.has(item.key)) dropped.current.set(item.key, item);
+          if (item.state === "done" && !settled.current.has(item.key)) {
+            const files = dropped.current.get(item.batch) ?? new Map<string, UploadItem>();
+            files.set(item.key, item);
+            dropped.current.set(item.batch, files);
+          }
           live.current.delete(item.key);
           videos.current.delete(item.key);
           if (item.url) URL.revokeObjectURL(item.url);

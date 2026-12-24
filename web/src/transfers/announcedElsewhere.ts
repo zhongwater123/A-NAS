@@ -37,6 +37,15 @@ export function claimBatch(batch: string): { told: () => void; release: () => vo
   };
 }
 
+// Once a batch leaves transfer history there is no notice left to suppress.
+export function forgetClaims(batches: readonly { id: string }[]) {
+  let removed = false;
+  for (const batch of batches) {
+    if (claims.delete(batch.id)) removed = true;
+  }
+  if (removed) changed();
+}
+
 export const claimOf = (batch: string): Claim | undefined => claims.get(batch);
 
 // useClaims changes whenever a claim does, for the toast to look again.
