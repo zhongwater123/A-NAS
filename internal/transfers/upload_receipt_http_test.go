@@ -2,6 +2,7 @@ package transfers_test
 
 import (
 	"context"
+	"encoding/base64"
 	"io"
 	"log/slog"
 	"net/http"
@@ -95,5 +96,30 @@ func TestUploadHeadDistinguishesReceiptReadErrorFromMissing(t *testing.T) {
 	if status := send(http.MethodGet, transfersapi.TransfersPath+"/"+id, owner); status.Code != http.StatusInternalServerError ||
 		!strings.Contains(status.Body.String(), `"code":"internal_error"`) {
 		t.Errorf("ordinary transfer GET = %d %s, want the original internal error", status.Code, status.Body.String())
+	}
+}
+
+// Creating an empty file also saves it. When nobody knows whether that worked,
+// the answer must not be one a browser repeats: it would create a second file.
+func TestAnEmptyUploadWithAnUncertainSaveIsNotRetried(t *testing.T) {
+	service, owner, spaceID, names := transfers.LostAnswerFixture(t)
+	api, err := transfersapi.New(service, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	metadata := func(value string) string { return base64.StdEncoding.EncodeToString([]byte(value)) }
+	request := httptest.NewRequest(http.MethodPost, "http://127.0.0.1:8080"+transfersapi.UploadsPath, nil)
+	request.Header.Set("Tus-Resumable", "1.0.0")
+	request.Header.Set("X-CSRF-Token", "token")
+	request.Header.Set("Upload-Length", "0")
+	request.Header.Set("Upload-Metadata", "filename "+metadata("empty.txt")+",conflict "+metadata("rename")+",spaceId "+metadata(spaceID))
+	response := httptest.NewRecorder()
+	api.ServeHTTP(response, request.WithContext(accounts.WithUser(request.Context(), owner)))
+	if response.Code != http.StatusUnprocessableEntity || !strings.Contains(response.Body.String(), `"code":"upload_result_unknown"`) {
+		t.Fatalf("creation = %d %s, want 422 upload_result_unknown", response.Code, response.Body.String())
+	}
+	openapitest.Check(t, request, response)
+	if got := names(); len(got) != 1 || got[0] != "empty.txt" {
+		t.Fatalf("the space holds %v, want the one file", got)
 	}
 }

@@ -16,7 +16,7 @@ import {
   Volume2,
   VolumeX,
 } from "lucide-react";
-import { KeyboardEvent, PointerEvent, useRef, useState } from "react";
+import { KeyboardEvent, PointerEvent, useLayoutEffect, useRef, useState } from "react";
 
 import { Cover, useMusic } from "./context";
 import { artistKey, artistsOf, formatDuration } from "./library";
@@ -33,6 +33,8 @@ interface SliderProps {
   onChange: (value: number) => void;
   // Seeking applies on release, so dragging does not reload audio each step.
   commitOnRelease?: boolean;
+  // A release must not apply to a different item than the press did.
+  dragScope?: string;
   className?: string;
 }
 
@@ -46,10 +48,20 @@ export function Slider({
   format,
   onChange,
   commitOnRelease,
+  dragScope,
   className = "",
 }: SliderProps) {
   const track = useRef<HTMLDivElement>(null);
-  const [dragging, setDragging] = useState<number>();
+  const gesture = useRef<{ pointerId: number; scope?: string }>(undefined);
+  const [preview, setPreview] = useState<{ value: number; scope?: string }>();
+  const dragging = preview?.scope === dragScope ? preview?.value : undefined;
+  useLayoutEffect(() => {
+    const previous = gesture.current;
+    if (!previous || previous.scope === dragScope) return;
+    gesture.current = undefined;
+    const target = track.current;
+    if (target?.hasPointerCapture(previous.pointerId)) target.releasePointerCapture(previous.pointerId);
+  }, [dragScope]);
   const shown = dragging ?? value;
   const fraction = max > 0 ? Math.min(1, Math.max(0, shown / max)) : 0;
   const at = (event: PointerEvent) => {
@@ -57,25 +69,34 @@ export function Slider({
     return Math.min(1, Math.max(0, (event.clientX - box.left) / box.width)) * max;
   };
   const down = (event: PointerEvent<HTMLDivElement>) => {
-    if (max <= 0 || event.button !== 0) return;
+    if (max <= 0 || event.button !== 0 || gesture.current) return;
     event.currentTarget.setPointerCapture(event.pointerId);
+    gesture.current = { pointerId: event.pointerId, scope: dragScope };
     const next = at(event);
-    if (commitOnRelease) setDragging(next);
+    if (commitOnRelease) setPreview({ value: next, scope: dragScope });
     else onChange(next);
   };
+  const owns = (event: PointerEvent<HTMLDivElement>) =>
+    gesture.current?.pointerId === event.pointerId &&
+    gesture.current.scope === dragScope &&
+    event.currentTarget.hasPointerCapture(event.pointerId);
   const move = (event: PointerEvent<HTMLDivElement>) => {
-    if (!event.currentTarget.hasPointerCapture(event.pointerId)) return;
+    if (!owns(event)) return;
     const next = at(event);
-    if (commitOnRelease) setDragging(next);
+    if (commitOnRelease) setPreview({ value: next, scope: dragScope });
     else onChange(next);
+  };
+  const end = (event: PointerEvent<HTMLDivElement>) => {
+    if (gesture.current?.pointerId !== event.pointerId) return;
+    gesture.current = undefined;
+    const target = event.currentTarget;
+    if (target.hasPointerCapture(event.pointerId)) target.releasePointerCapture(event.pointerId);
+    setPreview(undefined);
   };
   const up = (event: PointerEvent<HTMLDivElement>) => {
-    if (!event.currentTarget.hasPointerCapture(event.pointerId)) return;
-    event.currentTarget.releasePointerCapture(event.pointerId);
-    if (commitOnRelease) {
-      onChange(at(event));
-      setDragging(undefined);
-    }
+    const commit = commitOnRelease && owns(event);
+    end(event);
+    if (commit) onChange(at(event));
   };
   const key = (event: KeyboardEvent) => {
     const delta = {
@@ -105,7 +126,10 @@ export function Slider({
       onPointerDown={down}
       onPointerMove={move}
       onPointerUp={up}
-      onPointerCancel={() => setDragging(undefined)}
+      onPointerCancel={end}
+      onLostPointerCapture={(event) => {
+        if (!event.currentTarget.hasPointerCapture(event.pointerId)) end(event);
+      }}
       onKeyDown={key}
     >
       <span className={styles.muSliderRail}>
@@ -133,6 +157,7 @@ function Progress() {
         buffered={time.buffered}
         step={5}
         commitOnRelease
+        dragScope={player.playbackSelection}
         format={(value) => formatDuration(value * 1000)}
         onChange={(value) => player.seek(value)}
       />
@@ -145,7 +170,7 @@ const repeatLabels = { off: "列表播放完停止", all: "列表循环", one: "
 
 interface Props {
   view: "lyrics" | "queue" | undefined;
-  onView: (view: "lyrics" | "queue" | undefined) => void;
+  onView: (view: "lyrics" | "queue" | undefined, opener?: HTMLButtonElement) => void;
 }
 
 // PlayerBar is the console along the bottom of the window.
@@ -172,7 +197,7 @@ export function PlayerBar({ view, onView }: Props) {
               type="button"
               className={styles.muNowArt}
               aria-label="打开正在播放"
-              onClick={() => onView(view === "lyrics" ? undefined : "lyrics")}
+              onClick={(event) => onView(view === "lyrics" ? undefined : "lyrics", event.currentTarget)}
             >
               <Cover id={track.coverId} name={track.album || track.title} />
               <span className={styles.muNowExpand}>
@@ -192,15 +217,18 @@ export function PlayerBar({ view, onView }: Props) {
                 ))}
               </span>
             </div>
-            <button
-              type="button"
-              className={`${styles.muIconButton} ${styles.like}${favorite ? ` ${styles.on}` : ""}`}
-              aria-label={favorite ? "取消收藏" : "收藏"}
-              aria-pressed={favorite}
-              onClick={() => music.toggleFavorite(track.id)}
-            >
-              <Heart />
-            </button>
+            {music.favoritesReady && (
+              <button
+                type="button"
+                className={`${styles.muIconButton} ${styles.like}${favorite ? ` ${styles.on}` : ""}`}
+                aria-label={favorite ? "取消收藏" : "收藏"}
+                aria-pressed={favorite}
+                disabled={music.favoriteLocked?.has(track.id)}
+                onClick={() => music.toggleFavorite(track.id)}
+              >
+                <Heart />
+              </button>
+            )}
           </>
         ) : (
           <p className={styles.muNowIdle}>选一首歌开始播放</p>
@@ -232,7 +260,7 @@ export function PlayerBar({ view, onView }: Props) {
             type="button"
             className={styles.muPlay}
             aria-label={player.playing ? "暂停" : "播放"}
-            disabled={empty}
+            disabled={empty || (!player.canPlayCurrent && !player.playing)}
             onClick={player.toggle}
           >
             {player.loading && player.playing ? (
@@ -273,7 +301,7 @@ export function PlayerBar({ view, onView }: Props) {
           aria-pressed={view === "lyrics"}
           title="歌词"
           disabled={!track}
-          onClick={() => onView(view === "lyrics" ? undefined : "lyrics")}
+          onClick={(event) => onView(view === "lyrics" ? undefined : "lyrics", event.currentTarget)}
         >
           <MicVocal />
         </button>

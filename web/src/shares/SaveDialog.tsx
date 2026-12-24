@@ -1,16 +1,21 @@
+import { useQuery } from "@tanstack/react-query";
 import { ChevronRight, Folder, FolderPlus, HardDrive, LoaderCircle, Users, X } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
 
+import { accessLost } from "../api/access";
+import { APIError } from "../api/client";
 import type { FileEntry, Space } from "../api.generated";
-import { createDirectory, listSpaces } from "../files/api";
-import { foldersOnly, usePickerEntries } from "../files/usePickerEntries";
+import { createDirectory, listEntries, listSpaces } from "../files/api";
+import { foldersOnly } from "../files/usePickerEntries";
 import { formatBytes } from "../lib/bytes";
 import type { TransferLocation } from "../transfers/api";
-import { type Job, requestKey, type Share, saveShare } from "./api";
+import { type Job, type Share, saveShare } from "./api";
 import { errorText, leaf } from "./format";
 import palette from "./palette.module.css";
 import { EntryTile } from "./parts";
+import { sharesQueryClient } from "./queries";
 import styles from "./shares.module.css";
+import { useDialogAttempts } from "./useDialogAttempts";
 
 // The spaces as the file manager names them: the shared space's stored name
 // is "Shared", which the desktop shows as 共享空间 everywhere else.
@@ -65,81 +70,138 @@ export function SaveDialog({
   onClose: () => void;
   onSaved: (job: Job, place: TransferLocation) => void;
 }) {
-  const [spaces, setSpaces] = useState<Space[]>([]);
-  const [spaceId, setSpaceId] = useState("");
+  const [discoveryClient] = useState(sharesQueryClient);
+  const discovery = useQuery(
+    {
+      queryKey: ["shares", "save-spaces"],
+      queryFn: ({ signal }) => listSpaces(signal),
+      gcTime: 0,
+      networkMode: "always",
+    },
+    discoveryClient,
+  );
+  const spaces = useMemo(
+    () => (discovery.data ?? []).filter((space) => !space.viewing && space.writable !== false),
+    [discovery.data],
+  );
+  const [selectedSpaceId, setSpaceId] = useState<string>();
+  const firstSpaceId = discovery.isSuccess ? spaces[0]?.id : undefined;
+  if (selectedSpaceId === undefined && firstSpaceId !== undefined) setSpaceId(firstSpaceId);
+  const spaceId = selectedSpaceId ?? firstSpaceId ?? "";
+  const space = spaces.find((item) => item.id === spaceId);
+  const missingSpace = discovery.isSuccess && Boolean(selectedSpaceId) && !space;
+  const [spaceProof, setSpaceProof] = useState<{ state: "unread" | "ready" | "retired"; epoch: number }>({
+    state: "unread",
+    epoch: 0,
+  });
+  const discoveryOutcome = discovery.isSuccess
+    ? space
+      ? "ready"
+      : "retired"
+    : accessLost(discovery.error)
+      ? "retired"
+      : undefined;
+  if (discoveryOutcome && discoveryOutcome !== spaceProof.state) {
+    setSpaceProof({
+      state: discoveryOutcome,
+      epoch: spaceProof.epoch + (discoveryOutcome === "retired" ? 1 : 0),
+    });
+  }
+  const spaceReady = (discoveryOutcome ?? spaceProof.state) === "ready" && Boolean(space);
   const [trail, setTrail] = useState<FileEntry[]>([]);
   const [operationError, setError] = useState("");
   const [working, setWorking] = useState<"" | "save" | "create">("");
   const busy = working !== "";
-  const [loadingSpaces, setLoadingSpaces] = useState(true);
+  const [provenKey, setProvenKey] = useState<string>();
   const [naming, setNaming] = useState<string>();
-  const attempt = useRef<{ signature: string; key: string } | undefined>(undefined);
+  const begin = useDialogAttempts();
   const layer = useRef<HTMLDivElement>(null);
   const parentId = trail.at(-1)?.id ?? "";
-  const listing = usePickerEntries(spaceId, parentId, foldersOnly);
-  const folders = listing.data ?? [];
-  const loading = loadingSpaces || listing.isLoading;
+  // A denied discovery retires the entire previous key lifetime. Even if the
+  // observer still holds data, a successful discovery must get a new listing.
+  const listing = useQuery(
+    {
+      queryKey: ["shares", "save-target", spaceId, parentId, spaceProof.epoch],
+      queryFn: ({ signal }) => listEntries(spaceId, parentId, signal),
+      enabled: spaceReady,
+      select: foldersOnly,
+      gcTime: 0,
+      networkMode: "always",
+    },
+    discoveryClient,
+  );
+  const key = JSON.stringify([spaceId, parentId, spaceProof.epoch]);
+  const revoked = accessLost(listing.error);
+  const verified = spaceReady && !revoked && (listing.isSuccess || provenKey === key);
+  const folders = verified ? (listing.data ?? []) : [];
+  const loading = discovery.isLoading || listing.isLoading;
+  const error =
+    operationError || (discovery.error ? errorText(discovery.error) : listing.error ? errorText(listing.error) : "");
+  // A transient retry may retain the current folder's last proof, but a
+  // rejected destination is retired until this exact key succeeds again.
+  const proven = revoked ? undefined : listing.isSuccess ? key : provenKey;
+  if (proven !== provenKey) setProvenKey(proven);
+
   function navigate(next: FileEntry[]) {
     setError("");
     setNaming(undefined);
+    setProvenKey(undefined);
     setTrail(next);
   }
-  const error = operationError || (listing.error ? errorText(listing.error) : "");
-  useEffect(() => {
-    let stopped = false;
-    void listSpaces()
-      .then((items) => {
-        if (stopped) return;
-        const allowed = items.filter((space) => !space.viewing && space.writable !== false);
-        setSpaces(allowed);
-        setSpaceId(allowed[0]?.id ?? "");
-        setLoadingSpaces(false);
-      })
-      .catch((error) => {
-        if (!stopped) {
-          setError(errorText(error));
-          setLoadingSpaces(false);
-        }
-      });
-    return () => {
-      stopped = true;
-    };
-  }, []);
+  function retryRead() {
+    setError("");
+    if (discovery.isError || missingSpace) void discovery.refetch({ cancelRefetch: false });
+    else void listing.refetch({ cancelRefetch: false });
+  }
   useEffect(() => {
     layer.current?.querySelector<HTMLElement>(`.${styles.shSaveSpaces} button`)?.focus();
   }, [spaces.length]);
 
   const { chosen, bytes } = useMemo(() => summarizeSelection(share.entries, entryIds), [share.entries, entryIds]);
   const summary = chosen.length === 1 ? leaf(chosen[0].path) : `${leaf(chosen[0]?.path ?? "")} 等 ${chosen.length} 项`;
-  const space = spaces.find((item) => item.id === spaceId);
   const save = async () => {
-    if (busy || loading || !space) return;
+    if (busy || !verified || !space || naming !== undefined) return;
+    const request = begin();
+    if (!request) return;
     const target = { rootId: spaceId, parentId };
-    const signature = JSON.stringify({ entryIds, target });
+    const signature = JSON.stringify({ shareId: share.id, entryIds, target });
     setWorking("save");
     setError("");
     try {
-      if (attempt.current?.signature !== signature) attempt.current = { signature, key: requestKey() };
-      onSaved(await saveShare(share.id, { requestId: attempt.current.key, entryIds, target }), {
+      const result = await request.send(signature, (requestId) => saveShare(share.id, { requestId, entryIds, target }));
+      if (!request.current()) return;
+      if (!result.submitted) {
+        setError("本次保存未提交。已有多次提交结果未确认，仍可回到原目标重试；请先核对已有保存任务。");
+        return;
+      }
+      onSaved(result.data, {
         spaceId,
         spaceKind: space.kind,
         folders: trail.map(({ id, name }) => ({ id, name })),
       });
     } catch (error) {
-      setError(errorText(error));
+      if (request.current()) setError(errorText(error));
     } finally {
-      setWorking("");
+      if (request.finish()) setWorking("");
     }
   };
   const create = async () => {
     const name = naming?.trim();
-    if (!name || busy) return;
+    if (!name || busy || !verified || !space) return;
     setWorking("create");
     setError("");
     try {
       const folder = await createDirectory(spaceId, parentId, name);
-      setNaming(undefined);
-      setTrail((previous) => [...previous, folder]);
+      if (
+        !folder?.id ||
+        folder.kind !== "directory" ||
+        folder.spaceId !== spaceId ||
+        (folder.parentId ?? "") !== parentId
+      ) {
+        throw new APIError(201, "malformed_response");
+      }
+      // The create receipt identifies the child; it does not list that child.
+      navigate([...trail, folder]);
     } catch (error) {
       setError(errorText(error));
     } finally {
@@ -177,7 +239,7 @@ export function SaveDialog({
               <button
                 key={item.id}
                 aria-pressed={item.id === spaceId}
-                disabled={busy}
+                disabled={busy || accessLost(discovery.error)}
                 onClick={() => {
                   setSpaceId(item.id);
                   navigate([]);
@@ -233,7 +295,7 @@ export function SaveDialog({
                   <button
                     type="submit"
                     className={`${styles.shBtn} primary ${styles.small}`}
-                    disabled={busy || !naming.trim()}
+                    disabled={busy || !verified || !naming.trim()}
                   >
                     创建
                   </button>
@@ -252,7 +314,9 @@ export function SaveDialog({
                   <LoaderCircle className={styles.shSpin} />
                   正在读取文件夹…
                 </p>
-              ) : !spaces.length ? (
+              ) : missingSpace ? (
+                <p className={styles.shFoldersNote}>当前目标已不在可写空间列表中</p>
+              ) : discovery.isSuccess && !spaces.length ? (
                 <p className={styles.shFoldersNote}>没有可以写入的个人空间或共享文件夹</p>
               ) : (
                 folders.map((entry) => (
@@ -263,7 +327,7 @@ export function SaveDialog({
                   </button>
                 ))
               )}
-              {!loading && !listing.isError && spaces.length > 0 && !folders.length && naming === undefined && (
+              {!loading && listing.isSuccess && verified && !folders.length && naming === undefined && (
                 <p className={styles.shFoldersNote}>这里没有子文件夹</p>
               )}
             </div>
@@ -274,10 +338,20 @@ export function SaveDialog({
             {error}
           </p>
         )}
+        {(discovery.isError || missingSpace || listing.isError) && (
+          <button
+            type="button"
+            className={styles.shBtn}
+            disabled={busy || discovery.isFetching || listing.isFetching}
+            onClick={retryRead}
+          >
+            {discovery.isError || missingSpace ? "重试读取目标空间" : "重试读取文件夹"}
+          </button>
+        )}
         <footer className={styles.shDialogFoot}>
           <button
             className={`${styles.shBtn} ${styles.ghost}`}
-            disabled={!spaceId || busy || naming !== undefined}
+            disabled={!verified || busy || naming !== undefined}
             onClick={() => {
               setNaming("");
             }}
@@ -291,7 +365,7 @@ export function SaveDialog({
           </button>
           <button
             className={`${styles.shBtn} primary`}
-            disabled={busy || loading || !spaceId || naming !== undefined}
+            disabled={busy || !verified || naming !== undefined}
             onClick={() => void save()}
           >
             {working === "save" && <LoaderCircle className={styles.shSpin} />}

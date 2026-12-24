@@ -11,10 +11,12 @@ export function Failed({
   error,
   onRetry,
   retrying = false,
+  retryLabel = "重试",
 }: {
   error: unknown;
   onRetry: () => void;
   retrying?: boolean;
+  retryLabel?: string;
 }) {
   return (
     <div className={styles.wsCentered}>
@@ -22,7 +24,7 @@ export function Failed({
       <p role="alert">{errorText(error, "workspace")}</p>
       <button type="button" className={styles.wsButton} disabled={retrying} onClick={onRetry}>
         <RotateCw size={15} aria-hidden="true" />
-        重试
+        {retryLabel}
       </button>
     </div>
   );

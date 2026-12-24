@@ -15,7 +15,7 @@ Web 桌面是 `web/` 下的 React + TypeScript 单页应用（[ADR 0003](../adr/
 | `desktop/` | 桌面外壳：窗口注册表 `apps.tsx`、窗口状态、`AppWindow`、程序坞、系统快捷栏、状态栏、桌面图标、通知、壁纸与屏保；外壳读取的接口在 `desktop/api.ts`，样式在 `desktop.module.css`（开机画面与根错误边界的兜底页也用它） |
 | 功能目录 | 每个应用窗口一个目录：`files`、`trash`、`settings`、`appcenter`、`docker`、`media`、`music`、`photos`、`backup`、`transfers`、`shares`、`assistant`、`family`、`todos`（家庭待办，另有外壳上的待办提醒）、`scoring`（可移除模块照片打分，模块未安装时不显示）、`workspace`（共享工作区，管理员加入的成员才显示；隔离框架里的辅助脚本在 `workspace/frame/`，由 `vite.frame.config.ts` 单独构建）；设置窗口的分区在 `settings/` 下（如 `settings/logs`、`settings/taskmanager`）；桌面上的 `feedback` |
 | 领域目录 | 不是窗口的领域：`auth`（登录与会话，登录画面的样式在 `auth.module.css`）、`people`（各账号的名字与头像）、`boot`（开机画面） |
-| `ui/` | 不认识任何功能的共享组件、钩子与样式：窗口内的对话框与提示（`feedback`）、家庭中心与待办共用的表单对话框（`modal`，挂到调用方给出的容器里）、列表行末的“更多操作”菜单（`RowMenu`）、按钮旁打开的卡片（`Popover`）与选项菜单（`Menu`，两者共用 `floating.module.css` 的卡片样式）、各功能留在桌面上的提示（`DeskNotice`，桌面把它们上下排开）、文件查看器的外框（`viewer`）、备份中心与回收站共用的工作区部件（`workspace`）、存进 localStorage 的状态（`useStoredState`）、窗口最小化时停止轮询（`useWindowShown`）、每两秒读一次的快照（`useSnapshot`，状态栏与任务管理器用，窗口最小化时不读）与图表要的历史（`useHistory`）、桌面是否按手机布局（`usePhoneLayout`）、列表行的点按与双击（`rowGestures`）、按需加载组件（`lazyCode`）。从功能移来的部件暂时保留原来的类名前缀 |
+| `ui/` | 不认识任何功能的共享组件、钩子与样式：窗口内的对话框与提示（`feedback`）、家庭中心、待办、工作区与音乐共用的表单对话框（`modal`，挂到调用方给出的容器里）、列表行末的“更多操作”菜单（`RowMenu`）、按钮旁打开的卡片（`Popover`）与选项菜单（`Menu`，两者共用 `floating.module.css` 的卡片样式）、各功能留在桌面上的提示（`DeskNotice`，桌面把它们上下排开）、文件查看器的外框（`viewer`）、备份中心与回收站共用的工作区部件（`workspace`）、存进 localStorage 的状态（`useStoredState`）、窗口最小化时停止轮询（`useWindowShown`）、每两秒读一次的快照（`useSnapshot`，状态栏与任务管理器用，窗口最小化时不读）与图表要的历史（`useHistory`）、桌面是否按手机布局（`usePhoneLayout`）、列表行的点按与双击（`rowGestures`）、按需加载组件（`lazyCode`）。从功能移来的部件暂时保留原来的类名前缀 |
 | `lib/` | 不依赖 React 与接口的函数：容量、时间、纯日期与人民币金额的格式化，文件名与类型、剪贴板、读取拖入或选择的文件、只在窗口的滚动区内滚到某一项（`scroll`）、手指与鼠标的区分（`touch`；iOS 的长按 `longPress` 与开发用的 `touchSimulator` 按需加载）、输入法的选词按键（`keys`）、照片横滑的阈值（`swipe`）、页面是否开在本机屏幕上、屏保是否盖住页面（`localConsole`） |
 | `test/` | 测试基础设施：按领域的请求处理器、测试数据与渲染帮助函数 |
 | `assets/` | 静态图片 |
@@ -71,7 +71,7 @@ Web 桌面是 `web/` 下的 React + TypeScript 单页应用（[ADR 0003](../adr/
 - **布局按窗口宽度：** 窗口用容器查询（或像相册那样按测得的宽度加类名）适应窄宽度，不读屏幕宽度。主要操作（例如相册的“上传”）在 360px 宽时仍要在第一行可见；放不下的次要控件换行或收起，不能被挤出窗口。
 - **侧栏：** 带侧栏的窗口在手机布局下（`usePhoneLayout()`）不显示侧栏和开关它的按钮，侧栏里的入口改成顶栏下的一行，两边从同一个函数得到入口（相册的 `placeTabs()`：图库切换加“图库 · 相册 · AI 聚合 · 回收站”标签，放不下时横向滑动）；只起说明作用的卡片（如 AI 整理进度）不搬过去。窗口一打开就铺满，所以手机上没有最大化按钮。
 - **触屏：** `lib/touch.ts` 在 `<html>` 上标 `data-touch`，样式写 `:root[data-touch]`，代码用 `touchScreen()`，两边不各写媒体查询；它还记录每次按下是手指还是鼠标（`lastPointerWasTouch()`，按键会清掉）。
-- **手势：** 列表行用 `ui/rowGestures.ts`：鼠标单击选中、双击打开，手指点按就打开；能用鼠标拖动的行在触屏上不拖动（会抢走长按和滚动）。长按是 `contextmenu`，打开行菜单或进入多选，之后点按增减所选。安卓、Windows、ChromeOS 的浏览器长按自带 `contextmenu`，iOS Safari 没有，由只在 iOS 上加载的 `lib/longPress.ts` 补上并吞掉随后的那次点击。框选只给鼠标；只在悬停时出现的控件在触屏上要么常显，要么不接收点按。回收站的行菜单用 radix 的 `ContextMenu`（它自带触屏长按）；文件管理与音乐的行菜单还是手写的，迁移见 #672。查看照片的横滑用 `lib/swipe.ts` 的同一条阈值。
+- **手势：** 列表行用 `ui/rowGestures.ts`：鼠标单击选中、双击打开，手指点按就打开；能用鼠标拖动的行在触屏上不拖动（会抢走长按和滚动）。长按是 `contextmenu`，打开行菜单或进入多选，之后点按增减所选。安卓、Windows、ChromeOS 的浏览器长按自带 `contextmenu`，iOS Safari 没有，由只在 iOS 上加载的 `lib/longPress.ts` 补上并吞掉随后的那次点击。框选只给鼠标；只在悬停时出现的控件在触屏上要么常显，要么不接收点按。回收站的行菜单用 radix 的 `ContextMenu`（它自带触屏长按）；文件管理的行菜单还是手写的，迁移见 #672。查看照片的横滑用 `lib/swipe.ts` 的同一条阈值。
 - **输入框：** iOS Safari 遇到小于 16px 的输入框会在聚焦时放大整页，桌面不滚动，页面就停在被裁切的样子。`installTouchInput` 只在 iOS 上给 viewport 加 `maximum-scale=1`：聚焦不再放大，双指缩放仍可用；其他设备保持窗口自己的字号。
 - **选择文件：** 临时创建的 `<input type=file>` 要放进页面再点（`lib/pickedFiles.ts` 的 `chooseFiles`），否则 iOS Safari 可能不报告用户选了什么。选好之后，iPhone 要先把 iCloud 里的照片下载下来、可能还要转格式，才交给页面；这段时间选择器一直留在屏幕上，页面收不到任何消息，也盖不过它。相册在触屏上等页面重新可见或拿回焦点时才开始显示“正在读取所选的照片和视频…”（iPad 的选择器是弹出框，不能一打开就显示），`chooseFiles` 的 `onClosed`（文件交来或取消时）结束它；不支持 `cancel` 事件的旧浏览器取消后什么也不报，回到页面 10 秒内文件没来就不再显示；选择器打开 2 分钟后页面还没回来过，就不再等（iPadOS 16.4 以下点弹出框外面关掉它时，页面既不失焦也不隐藏，否则之后从别的应用切回来会凭空显示正在读取）。说明 iCloud 的那句提示只在 iOS 上出现。
 - **上传：** 相册的上传队列（`photos/uploads.tsx`）同时传 2 个，选多少张都排进队列。等待中的照片显示由 `photos/previews.ts` 一张一张画出的小图（长边 320px；PNG 画成 PNG，保留透明，其余画成 JPEG），不同时解码原图：一张 1200 万像素的照片解码后约 48 MB，几十张一起解码会卡住手机。进度每秒最多刷新 4 次。面板的“正在上传 3/20 张”按一轮计数（`useUploads` 的 `run`：从队列空闲后第一次加入算起，传完的也算；这一轮有过视频就按“项”计，列表里留着的、不属于这一轮的视频不算），不按列表剩下几项：相册、AI 聚合等视图传完一张就从列表移走。上传中又选了一批时，面板保留这一轮的进度，另起一行显示“正在读取新选的照片和视频…”。触屏上上传时提示不要离开页面、不要锁屏：手机会暂停后台网页，局域网的 HTTP 页面也用不了屏幕常亮。
@@ -117,7 +117,7 @@ Web 桌面是 `web/` 下的 React + TypeScript 单页应用（[ADR 0003](../adr/
   - 查询键按领域划分；
   - 请求用 `signal` 取消；
   - 窗口不可见时停止轮询。
-- 迁移完成前，新代码不要再手写缓存、去重与轮询。
+- 迁移完成前，新代码不要再为接口数据手写缓存、去重与轮询；一次计算内部的临时查表不在此列。
 
 ## 界面基础组件
 
@@ -155,10 +155,17 @@ Web 桌面是 `web/` 下的 React + TypeScript 单页应用（[ADR 0003](../adr/
 
 - 计入的文件从 Vite 的 manifest（`.vite/manifest.json`）读出：`index.html` 加载的块、它们导入的块、这些块的样式，以及响应校验函数的块。
 - 响应校验函数是单独的块，页面一开始就在第一个请求旁下载它，所以也计入：第一个请求（设置状态）就要校验。下载失败时，等它的响应失败，下一个响应重新下载。
-- 窗口的代码不计入：首次打开时才加载。
+- 窗口的代码不计入：首次打开时才加载。[窗口栏](../../web/src/desktop/WindowDock.tsx)在首次开窗后加载预览，下载期间或失败时仍可最小化、切换和恢复窗口。伙伴的[菜单](../../web/src/companion/CompanionMenu.tsx)等到右键、长按或菜单键触发才加载，避免在桌面空闲时又带入预览共用的定位代码。
+- [传输队列](../../web/src/transfers/store.ts)常驻，首次有可发送的文件才加载上传引擎。文件在等待时仍可暂停、取消。加载完成后按当前账号和队列重新调度，失败的文件可以重试。
 - 外壳一开始就显示的部件不导入窗口的样式模块，否则整个窗口的样式进入首屏；它们用自己的小模块，例如 `transfers/notices.module.css`、`shares/toasts.module.css`。问题反馈在首屏只有按钮（`feedback/feedbackButton.module.css`），面板第一次打开时才加载；屏保只在本机屏幕上加载，桌面与共享页面的标签页都是（`desktop/DeviceScreenSaver.tsx`）。
 - 只有每次访问都需要的内容才能让上限上调，并在 PR 中写明原因。
 - JavaScript 上限 2026-10-30 从 170 kB 放宽到 200 kB，给桌面外壳留出余量（[决定](../decisions/2026-10-30-desktop-js-budget.md)）。
+
+### 查看 PR 的体积变化
+
+涉及 Web 构建输入的 PR 在 Project checks 的摘要里显示基线与试合并版本的 Brotli 字节变化和文件数。[对照脚本](../../scripts/compare-web-js.sh)复用本轮构建，只重建基线。包清单和锁文件相同时复用依赖。已有两份产物时，也可在仓库根运行 `node web/first-load-report.js 基线产物目录 internal/webui/dist`。
+
+[摘要](../../web/first-load-report.js)与构建上限共用[清单遍历](../../web/first-load.js)。第一行按预算计量，另列入口、校验器与其余共享代码。空桌面加入家庭和待办提醒，启用伙伴再加入空闲期加载的卡片。两种场景只观察，不设门禁，不含剪辑提醒、本机屏保、接口和媒体资源。动态入口调整后用浏览器冷启动核对实际请求，并同步场景清单。每次访问的实际传输量还取决于代理协商的压缩格式和浏览器缓存。
 
 ## 关联
 

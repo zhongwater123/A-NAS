@@ -73,9 +73,21 @@ export const byAlbumOrder = (left: Track, right: Track) =>
   compareText(left.name, right.name);
 
 export function buildIndex(tracks: Track[]): LibraryIndex {
-  const byId = new Map(tracks.map((track) => [track.id, track]));
+  // Bound temporary keys for catalogs with mostly unique credits.
+  const keyLimit = 4096;
+  const keys = new Map<string, string>();
+  const normalizedKey = (name: string) => {
+    let key = keys.get(name);
+    if (key === undefined) {
+      key = artistKey(name);
+      if (keys.size < keyLimit) keys.set(name, key);
+    }
+    return key;
+  };
+  const byId = new Map<string, Track>();
   const albumTracks = new Map<string, Track[]>();
   for (const track of tracks) {
+    byId.set(track.id, track);
     const list = albumTracks.get(track.albumId);
     if (list) list.push(track);
     else albumTracks.set(track.albumId, [track]);
@@ -109,7 +121,7 @@ export function buildIndex(tracks: Track[]): LibraryIndex {
   const artistsByKey = new Map<string, Artist>();
   for (const track of tracks) {
     for (const name of artistsOf(track)) {
-      const key = artistKey(name);
+      const key = normalizedKey(name);
       let artist = artistsByKey.get(key);
       if (!artist) {
         artist = { key, name, tracks: [], albums: [] };
@@ -123,7 +135,7 @@ export function buildIndex(tracks: Track[]): LibraryIndex {
     if (album.id === "album:unknown") continue;
     const credited = new Set<string>();
     for (const track of album.tracks) {
-      for (const name of artistsOf(track)) credited.add(artistKey(name));
+      for (const name of artistsOf(track)) credited.add(normalizedKey(name));
     }
     for (const key of credited) artistsByKey.get(key)!.albums.push(album);
   }
@@ -141,7 +153,7 @@ export function buildIndex(tracks: Track[]): LibraryIndex {
   const genresByKey = new Map<string, Genre>();
   for (const track of tracks) {
     for (const name of track.genres ?? []) {
-      const key = artistKey(name);
+      const key = normalizedKey(name);
       let genre = genresByKey.get(key);
       if (!genre) {
         genre = { key, name, tracks: [], coverIds: [] };
@@ -173,32 +185,31 @@ export function buildIndex(tracks: Track[]): LibraryIndex {
 // key "" path is each space's root.
 function buildFolders(tracks: Track[]): Map<string, Folder> {
   const folders = new Map<string, Folder>();
+  const parentFirst: Folder[] = [];
   const ensure = (spaceId: string, path: string): Folder => {
     const key = folderKey(spaceId, path);
     let folder = folders.get(key);
     if (folder) return folder;
-    folder = { key, spaceId, path, name: path.split("/").at(-1) ?? "", folders: [], tracks: [], total: 0 };
+    const slash = path.lastIndexOf("/");
+    folder = { key, spaceId, path, name: path.slice(slash + 1), folders: [], tracks: [], total: 0 };
     folders.set(key, folder);
     if (path) {
-      const parent = ensure(spaceId, path.includes("/") ? path.slice(0, path.lastIndexOf("/")) : "");
+      const parent = ensure(spaceId, path.slice(0, Math.max(0, slash)));
       parent.folders.push(folder);
     }
+    parentFirst.push(folder);
     return folder;
   };
   for (const track of tracks) {
     const folder = ensure(track.spaceId, track.folder);
     folder.tracks.push(track);
-    for (let current: Folder | undefined = folder; current; ) {
-      current.total += 1;
-      const parentPath: string | undefined = current.path
-        ? current.path.includes("/")
-          ? current.path.slice(0, current.path.lastIndexOf("/"))
-          : ""
-        : undefined;
-      current = parentPath === undefined ? undefined : folders.get(folderKey(track.spaceId, parentPath));
-    }
   }
-  for (const folder of folders.values()) {
+  // Creation finishes after the parent, even when another child comes later.
+  // Count the children once, rather than walking all ancestors for each song.
+  for (let at = parentFirst.length - 1; at >= 0; at -= 1) {
+    const folder = parentFirst[at];
+    folder.total = folder.tracks.length;
+    for (const child of folder.folders) folder.total += child.total;
     folder.folders.sort((left, right) => compareText(left.name, right.name));
     folder.tracks.sort(byAlbumOrder);
   }
@@ -211,7 +222,15 @@ export const sourceFolder = (index: LibraryIndex, source: MusicSource) =>
 
 // folderTracks lists every track in a folder and below it, in folder order.
 export function folderTracks(folder: Folder): Track[] {
-  return [...folder.tracks, ...folder.folders.flatMap(folderTracks)];
+  const tracks = [...folder.tracks];
+  const pending = [...folder.folders].reverse();
+  // A stack visits each folder once, keeping the sorted siblings in order.
+  while (pending.length) {
+    const current = pending.pop()!;
+    for (const track of current.tracks) tracks.push(track);
+    for (let i = current.folders.length - 1; i >= 0; i -= 1) pending.push(current.folders[i]);
+  }
+  return tracks;
 }
 
 export type SongSort = "title" | "artist" | "album" | "added" | "duration";
@@ -231,21 +250,76 @@ export function sortTracks(tracks: Track[], sort: SongSort, descending = false):
   return descending ? sorted.reverse() : sorted;
 }
 
+interface FoldedField {
+  raw: string;
+  value: string;
+  han: boolean | undefined;
+}
+
+type FoldSearchField = (text?: string) => FoldedField | undefined;
+const fieldFoldCountLimit = 32_768;
+const fieldFoldUnitLimit = 1_048_576;
+let searchFieldFolds: WeakMap<LibraryIndex, FoldSearchField> | undefined;
+
+// Only a nonempty search prepares text, and only the current library index
+// owns its folds. A full cache keeps its entries and folds misses normally;
+// a scan larger than the budget cannot churn the entire cache on each query.
+function foldFieldsFor(index: LibraryIndex): FoldSearchField {
+  const indexes = (searchFieldFolds ??= new WeakMap());
+  const existing = indexes.get(index);
+  if (existing) return existing;
+  const fields = new Map<string, FoldedField>();
+  let units = 0;
+  const fold: FoldSearchField = (text) => {
+    if (!text) return undefined;
+    const cached = fields.get(text);
+    if (cached) return cached;
+    const value = normalize(text);
+    const field: FoldedField = { raw: text, value: value === text ? text : value, han: undefined };
+    const added = text.length + value.length;
+    if (fields.size < fieldFoldCountLimit && added <= fieldFoldUnitLimit - units) {
+      fields.set(text, field);
+      units += added;
+    }
+    return field;
+  };
+  indexes.set(index, fold);
+  return fold;
+}
+
 // PinyinMatch tells whether Hanzi text matches a pinyin query such as "zjl"
 // or "zhoujielun"; search loads it on first use.
 export type PinyinMatch = (text: string, query: string) => boolean;
 
 const normalize = (value = "") => value.normalize("NFKC").toLocaleLowerCase("zh-CN");
 const hasHan = (value: string) => /\p{Script=Han}/u.test(value);
+const pinyinText = /^[a-z\s]+$/;
 
-// matchScore ranks how well text matches a query: 0 is no match.
-function matchScore(text: string | undefined, query: string, pinyin?: PinyinMatch): number {
-  if (!text) return 0;
-  const value = normalize(text);
-  if (value === query) return 4;
-  if (value.startsWith(query)) return 3;
-  if (value.includes(query)) return 2;
-  if (pinyin && /^[a-z\s]+$/.test(query) && hasHan(text) && pinyin(text, query.replace(/\s+/g, ""))) return 1;
+function searchTerms(rawQuery: string) {
+  const query = normalize(rawQuery.trim());
+  return { query, words: query.split(/\s+/) };
+}
+
+// A single word can need pinyin even if the others match by text.
+export function canMatchPinyin(rawQuery: string): boolean {
+  return searchTerms(rawQuery).words.some((word) => pinyinText.test(word));
+}
+
+interface SearchTerm {
+  text: string;
+  romanized?: string;
+}
+
+// A folded field keeps the original spelling for pinyin. Even the Han check
+// uses the original text, not the normalized compatibility characters.
+function matchScore(field: FoldedField | undefined, term: SearchTerm, pinyin?: PinyinMatch): number {
+  if (!field) return 0;
+  const { value } = field;
+  if (value === term.text) return 4;
+  if (value.startsWith(term.text)) return 3;
+  if (value.includes(term.text)) return 2;
+  if (term.romanized !== undefined && (field.han ??= hasHan(field.raw)) && pinyin?.(field.raw, term.romanized))
+    return 1;
   return 0;
 }
 
@@ -258,45 +332,65 @@ export interface SearchResults {
 // search matches every word of the query against titles, artists and albums,
 // by text or, for Hanzi, by pinyin, and orders closer matches first.
 export function search(index: LibraryIndex, rawQuery: string, pinyin?: PinyinMatch): SearchResults {
-  const query = normalize(rawQuery.trim());
+  const { query, words } = searchTerms(rawQuery);
   if (!query) return { tracks: [], albums: [], artists: [] };
-  const words = query.split(/\s+/);
-  const scoreAll = (fields: Array<string | undefined>, weights: number[]) => {
+  const prepare = (text: string): SearchTerm => ({
+    text,
+    romanized: pinyin && pinyinText.test(text) ? text.replace(/\s+/g, "") : undefined,
+  });
+  const terms = words.map(prepare);
+  const whole = pinyin && terms.length > 1 ? prepare(query) : undefined;
+  const fold = foldFieldsFor(index);
+  const scoreAll = (title?: string, credit?: string, album?: string) => {
+    const heading = fold(title),
+      artist = fold(credit),
+      collection = fold(album);
     let total = 0;
-    for (const word of words) {
-      let best = 0;
-      fields.forEach((field, position) => {
-        best = Math.max(best, matchScore(field, word, pinyin) * weights[position]);
-      });
+    for (const term of terms) {
+      const best = Math.max(
+        matchScore(heading, term, pinyin) * 3,
+        matchScore(artist, term, pinyin) * 2,
+        matchScore(collection, term, pinyin),
+      );
       if (!best) {
         // A whole query in pinyin may span words: "zhou jie lun".
-        if (words.length > 1 && pinyin && fields.some((field) => matchScore(field, query, pinyin))) return 1;
+        if (
+          whole &&
+          (matchScore(heading, whole, pinyin) ||
+            matchScore(artist, whole, pinyin) ||
+            matchScore(collection, whole, pinyin))
+        )
+          return 1;
         return 0;
       }
       total += best;
     }
     return total;
   };
-  const rank = <T>(items: T[], score: (item: T) => number, name: (item: T) => string) =>
-    items
-      .map((item) => ({ item, score: score(item) }))
-      .filter((entry) => entry.score > 0)
+  const rank = <T>(items: T[], score: (item: T) => number, name: (item: T) => string) => {
+    const matched: Array<{ item: T; score: number }> = [];
+    for (const item of items) {
+      const value = score(item);
+      if (value > 0) matched.push({ item, score: value });
+    }
+    return matched
       .sort((left, right) => right.score - left.score || compareText(name(left.item), name(right.item)))
       .map((entry) => entry.item);
+  };
   return {
     tracks: rank(
       index.tracks,
-      (track) => scoreAll([track.title, artistLine(track), track.album], [3, 2, 1]),
+      (track) => scoreAll(track.title, artistLine(track), track.album),
       (track) => track.title,
     ),
     albums: rank(
-      index.albums.filter((album) => album.id !== "album:unknown"),
-      (album) => scoreAll([album.title, album.artist], [3, 2]),
+      index.albums,
+      (album) => (album.id === "album:unknown" ? 0 : scoreAll(album.title, album.artist)),
       (album) => album.title,
     ),
     artists: rank(
       index.artists,
-      (artist) => scoreAll([artist.name], [3]),
+      (artist) => scoreAll(artist.name),
       (artist) => artist.name,
     ),
   };
@@ -359,6 +453,7 @@ export interface LyricLine {
 }
 export interface Lyrics {
   synced: boolean;
+  offsetApplied?: boolean;
   lines: LyricLine[];
 }
 
@@ -366,10 +461,15 @@ export interface Lyrics {
 // as plain lyrics. Times are in seconds.
 export function parseLyrics(text: string): Lyrics {
   const parsed = Lrc.parse(text);
+  const rawOffset = parsed.info.offset;
+  const milliseconds = rawOffset && /^[+-]?\d+$/.test(rawOffset) ? Number(rawOffset) : 0;
+  const offsetApplied = Number.isSafeInteger(milliseconds) && milliseconds !== 0;
+  // A positive offset brings the lyrics forward; lrc-kit adds what it is given.
+  if (offsetApplied) parsed.offset(-milliseconds / 1000);
   const lines = parsed.lyrics
     .map((lyric) => ({ time: lyric.timestamp, text: lyric.content.trim() }))
     .sort((left, right) => left.time - right.time);
-  if (lines.length) return { synced: true, lines };
+  if (lines.length) return { synced: true, ...(offsetApplied && { offsetApplied }), lines };
   const plain = text
     .split(/\r?\n/)
     .map((line) => line.trim())
@@ -377,12 +477,16 @@ export function parseLyrics(text: string): Lyrics {
   return { synced: false, lines: plain.map((line) => ({ time: -1, text: line })) };
 }
 
+export function canSeekLyric(lyrics: Lyrics, line: LyricLine, duration: number): boolean {
+  return !lyrics.offsetApplied || (Number.isFinite(duration) && duration > 0 && line.time < duration);
+}
+
 // activeLine is the index of the synced line playing at time, or -1.
-export function activeLine(lyrics: Lyrics, time: number): number {
+export function activeLine(lyrics: Lyrics, time: number, duration = 0): number {
   if (!lyrics.synced) return -1;
   let found = -1;
   for (let index = 0; index < lyrics.lines.length; index++) {
-    if (lyrics.lines[index].time <= time + 0.15) found = index;
+    if (canSeekLyric(lyrics, lyrics.lines[index], duration) && lyrics.lines[index].time <= time + 0.15) found = index;
     else break;
   }
   return found;
