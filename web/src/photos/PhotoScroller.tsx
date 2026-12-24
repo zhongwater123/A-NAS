@@ -325,6 +325,8 @@ export function PhotoScroller({
       const bottom = Math.max(y1, y2);
       const left = Math.min(x1, x2);
       const right = Math.max(x1, x2);
+      const last = entries.length - 1;
+      if (last < 0 || top >= index.starts[last] + entries[last].size) return ids;
       let position = Math.max(0, entryAt(top));
       for (; position < entries.length && index.starts[position] <= bottom; position++) {
         const entry = entries[position];
