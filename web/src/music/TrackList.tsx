@@ -7,6 +7,7 @@ import {
   ReactNode,
   RefObject,
   useCallback,
+  useId,
   useLayoutEffect,
   useMemo,
   useRef,
@@ -15,7 +16,7 @@ import {
 
 import { rowGestures } from "../ui/rowGestures";
 import type { Track } from "./api";
-import { Cover, carriesTracks, dragType, Equalizer, readDrag, useMusic } from "./context";
+import { Cover, carriesTracks, dragType, Equalizer, useMusic } from "./context";
 import { artistKey, artistLine, artistsOf, formatDuration, lossless, qualityOf, unknownAlbum } from "./library";
 import styles from "./music.module.css";
 
@@ -28,8 +29,8 @@ export interface TrackListProps {
   // An extra column, such as when a track was played.
   extra?: { label: string; render: (track: Track, position: number) => ReactNode };
   onPlay: (position: number) => void;
-  // Rows of a playlist can be dragged into a new order.
-  playlist?: { id: string; reorder: (from: number[], to: number) => void };
+  // The memoized visible-to-original mapping also identifies this projection.
+  playlist?: { id: string; slots: readonly number[]; reorder: (fromSlots: number[], toRow: number) => void };
 }
 
 const rowHeight = 54;
@@ -59,8 +60,12 @@ export function TrackList({
   const music = useMusic();
   const listRef = useRef<HTMLDivElement>(null);
   const [selected, setSelected] = useState<ReadonlySet<number>>(new Set());
+  const rowId = useId();
+  const [active, setActive] = useState<number>();
   const [anchor, setAnchor] = useState(-1);
-  const [dropAt, setDropAt] = useState<number>();
+  const playlistDrag = useRef<{ slots: readonly number[]; from: number[]; data: string }>(undefined);
+  const [drop, setDrop] = useState<{ row: number; slots: readonly number[] }>();
+  const dropAt = drop?.slots === playlist?.slots ? drop?.row : undefined;
   const [margin, setMargin] = useState(0);
   useLayoutEffect(() => {
     const list = listRef.current;
@@ -76,11 +81,31 @@ export function TrackList({
   }, [scrollRef]);
   // Selection is by row; a new list starts without one.
   const identity = useMemo(() => tracks.map((track) => track.id).join("\n"), [tracks]);
-  const [selectedFor, setSelectedFor] = useState(identity);
-  if (selectedFor !== identity) {
-    setSelectedFor(identity);
+  const scope = useMemo(() => ({ identity, playlistId: playlist?.id }), [identity, playlist?.id]);
+  const owner = useRef<typeof scope>(undefined);
+  useLayoutEffect(() => {
+    owner.current = scope;
+    return () => {
+      owner.current = undefined;
+    };
+  }, [scope]);
+  // A keyboard removal may empty the playlist only after the menu has given
+  // the grid its focus back: playlist writes land through the query cache,
+  // which renders after the menu closes. The playlist region then keeps it.
+  const removalFallback = useRef<HTMLElement>(undefined);
+  useLayoutEffect(() => {
+    const grid = listRef.current;
+    return () => {
+      const view = removalFallback.current;
+      if (view?.isConnected && grid?.contains(grid.ownerDocument.activeElement)) view.focus({ preventScroll: true });
+    };
+  }, []);
+  const [selectedFor, setSelectedFor] = useState(scope);
+  if (selectedFor !== scope) {
+    setSelectedFor(scope);
     setSelected(new Set());
     setAnchor(-1);
+    setActive(undefined);
   }
 
   const virtualizer = useVirtualizer({
@@ -89,6 +114,8 @@ export function TrackList({
     estimateSize: () => rowHeight,
     overscan: 12,
     scrollMargin: margin,
+    // The column heads stay above the rows: 36px and their margin.
+    scrollPaddingStart: 40,
     // The scroller is the parent's element, whose ref React attaches after this
     // component's layout effects on mount: the virtualizer can measure it only
     // on a later render, and until then initialRect decides which rows show.
@@ -121,14 +148,32 @@ export function TrackList({
     return { rows, ids: rows.map((row) => tracks[row].id) };
   };
 
-  const openMenu = (event: MouseEvent, position: number) => {
-    event.preventDefault();
+  const openMenu = (event: Parameters<typeof music.showMenu>[0], position: number) => {
+    removalFallback.current = undefined;
+    setActive(position);
     if (!selected.has(position)) {
       setSelected(new Set([position]));
       setAnchor(position);
     }
     const { rows, ids } = chosen(position);
-    music.showMenu(event, { ids, playlist: playlist ? { id: playlist.id, positions: rows } : undefined });
+    const grid = listRef.current;
+    const before = grid?.ownerDocument.activeElement;
+    const origin =
+      event.keyboardOrigin ??
+      (grid && {
+        isCurrent: () => grid.isConnected && owner.current === scope,
+        restoreFocus: () => {
+          if (grid.isConnected && owner.current === scope && before instanceof HTMLElement && grid.contains(before))
+            before.focus({ preventScroll: true });
+        },
+      });
+    music.showMenu(
+      { clientX: event.clientX, clientY: event.clientY, keyboardOrigin: origin ?? undefined },
+      {
+        ids,
+        playlist: playlist ? { id: playlist.id, positions: rows.map((row) => playlist.slots[row]) } : undefined,
+      },
+    );
   };
 
   const startDrag = (event: DragEvent, position: number) => {
@@ -138,48 +183,119 @@ export function TrackList({
     }
     const { rows, ids } = chosen(position);
     event.dataTransfer.effectAllowed = playlist ? "copyMove" : "copy";
-    event.dataTransfer.setData(
-      dragType,
-      JSON.stringify({ ids, playlist: playlist ? { id: playlist.id, positions: rows } : undefined }),
-    );
+    const data = JSON.stringify({ ids, playlist: playlist ? { id: playlist.id, positions: rows } : undefined });
+    event.dataTransfer.setData(dragType, data);
+    // Only this list may move these slots. The IDs in the transferable
+    // payload still work for copying into a different list or the queue.
+    playlistDrag.current = playlist
+      ? { slots: playlist.slots, from: rows.map((row) => playlist.slots[row]), data }
+      : undefined;
     event.dataTransfer.setDragImage(dragLabel(ids.length), 16, 16);
+  };
+
+  const finishDrag = () => {
+    playlistDrag.current = undefined;
+    setDrop(undefined);
   };
 
   const dropProps = (position: number) =>
     playlist
       ? {
           onDragOver: (event: DragEvent) => {
-            if (!carriesTracks(event.dataTransfer)) return;
+            if (playlistDrag.current?.slots !== playlist.slots || !carriesTracks(event.dataTransfer)) return;
             event.preventDefault();
             const box = (event.currentTarget as HTMLElement).getBoundingClientRect();
-            setDropAt(event.clientY > box.top + box.height / 2 ? position + 1 : position);
+            const row = event.clientY > box.top + box.height / 2 ? position + 1 : position;
+            setDrop((current) =>
+              current?.row === row && current.slots === playlist.slots ? current : { row, slots: playlist.slots },
+            );
           },
           onDrop: (event: DragEvent) => {
-            const payload = readDrag(event.dataTransfer);
+            const drag = playlistDrag.current;
             const target = dropAt ?? position;
-            setDropAt(undefined);
-            if (!payload || payload.playlist?.id !== playlist.id) return;
+            finishDrag();
+            // A save/rollback or library read may have shifted the rows
+            // underneath the drag, even when the picked songs still exist.
+            if (drag?.slots !== playlist.slots || drag.data !== event.dataTransfer.getData(dragType)) return;
             event.preventDefault();
             event.stopPropagation();
-            playlist.reorder(payload.playlist.positions, target);
+            playlist.reorder(drag.from, target);
             setSelected(new Set());
           },
         }
       : {};
 
-  const onKey = (event: KeyboardEvent) => {
-    // Enter on a song's own button (收藏, the artist, play) is that button's.
-    if (event.key === "Enter" && selected.size && event.target === event.currentTarget) {
+  const items = virtualizer.getVirtualItems();
+  const activeRow = items.find((item) => item.index === active);
+  const onKey = (event: KeyboardEvent<HTMLDivElement>) => {
+    if (!tracks.length || event.altKey) return;
+    const grid = event.currentTarget;
+    const target = event.target;
+    if (
+      (event.key === "a" || event.key === "A") &&
+      (event.ctrlKey || event.metaKey) &&
+      target instanceof HTMLElement &&
+      grid.contains(target) &&
+      !target.closest("input, textarea, select, [contenteditable=true]")
+    ) {
       event.preventDefault();
-      onPlay(Math.min(...selected));
+      setSelected(new Set(tracks.map((_, i) => i)));
+      return;
     }
-    if ((event.key === "a" || event.key === "A") && (event.ctrlKey || event.metaKey)) {
+    // A song's own controls handle their remaining keys.
+    if (target !== grid) return;
+    let position = active;
+    if (position === undefined && selected.size) {
+      for (const row of selected) if (position === undefined || row < position) position = row;
+    }
+    if (event.key === "Enter" && position !== undefined) {
       event.preventDefault();
-      setSelected(new Set(tracks.map((_, position) => position)));
+      onPlay(position);
+    } else if (!event.ctrlKey && !event.metaKey) {
+      const key = event.key;
+      if (key === "ArrowDown" || key === "ArrowUp" || key === "Home" || key === "End") {
+        event.preventDefault();
+        const next =
+          key === "Home"
+            ? 0
+            : key === "End"
+              ? tracks.length - 1
+              : key === "ArrowDown"
+                ? Math.min((position ?? -1) + 1, tracks.length - 1)
+                : Math.max((position ?? 1) - 1, 0);
+        setActive(next);
+        virtualizer.scrollToIndex(next, { align: "auto" });
+      } else if (key === " " && active !== undefined) {
+        event.preventDefault();
+        event.stopPropagation();
+        select(active, event);
+      } else if (key === "ContextMenu" || (key === "F10" && event.shiftKey)) {
+        if (!activeRow && position !== undefined && !items.some((item) => item.index === position)) return;
+        const row = grid.ownerDocument.getElementById(rowId + "-" + (position ?? 0));
+        if (!row) return;
+        event.preventDefault();
+        setActive(position ?? 0);
+        const box = row.getBoundingClientRect();
+        openMenu(
+          {
+            clientX: box.left,
+            clientY: box.bottom,
+            keyboardOrigin: {
+              isCurrent: () => grid.isConnected && owner.current === scope,
+              allowFocusAfterPlaylistRemoval: () => {
+                removalFallback.current = (playlist && scrollRef.current) ?? undefined;
+              },
+              restoreFocus: () => {
+                if (grid.isConnected && owner.current === scope) grid.focus({ preventScroll: true });
+              },
+            },
+          },
+          position ?? 0,
+        );
+      }
     }
   };
 
-  const items = virtualizer.getVirtualItems();
   const currentId = music.player.current?.id;
   return (
     <div
@@ -188,10 +304,12 @@ export function TrackList({
       role="grid"
       aria-label="歌曲"
       aria-rowcount={tracks.length}
+      aria-activedescendant={activeRow ? rowId + "-" + activeRow.index : undefined}
       tabIndex={0}
       onKeyDown={onKey}
+      onDragEnd={finishDrag}
       onDragLeave={(event) => {
-        if (!event.currentTarget.contains(event.relatedTarget as Node)) setDropAt(undefined);
+        if (!event.currentTarget.contains(event.relatedTarget as Node)) setDrop(undefined);
       }}
     >
       <div className={styles.muTrackHead} role="row">
@@ -211,6 +329,8 @@ export function TrackList({
           return (
             <TrackRow
               key={`${track.id}:${item.index}`}
+              rowId={rowId + "-" + item.index}
+              active={item.index === active}
               track={track}
               position={item.index}
               top={item.start - virtualizer.options.scrollMargin}
@@ -220,10 +340,13 @@ export function TrackList({
               selected={selected.has(item.index)}
               current={track.id === currentId}
               paused={!music.player.playing}
-              favorite={music.favorites.has(track.id)}
+              favorite={music.favoritesReady ? music.favorites.has(track.id) : undefined}
               dropBefore={dropAt === item.index}
               dropAfter={dropAt === tracks.length && item.index === tracks.length - 1}
-              onSelect={select}
+              onSelect={(position, event) => {
+                setActive(undefined);
+                select(position, event);
+              }}
               onPlay={onPlay}
               onMenu={openMenu}
               onDragStart={startDrag}
@@ -237,6 +360,8 @@ export function TrackList({
 }
 
 interface RowProps {
+  rowId: string;
+  active: boolean;
   track: Track;
   position: number;
   top: number;
@@ -246,7 +371,7 @@ interface RowProps {
   selected: boolean;
   current: boolean;
   paused: boolean;
-  favorite: boolean;
+  favorite?: boolean;
   dropBefore: boolean;
   dropAfter: boolean;
   onSelect: (position: number, event: MouseEvent) => void;
@@ -257,6 +382,8 @@ interface RowProps {
 }
 
 function TrackRow({
+  rowId,
+  active,
   track,
   position,
   top,
@@ -281,6 +408,8 @@ function TrackRow({
   return (
     <div
       className={`${styles.muTrack}${selected ? ` ${styles.selected}` : ""}${current ? ` ${styles.current}` : ""}${dropBefore ? ` ${styles.dropBefore}` : ""}${dropAfter ? ` ${styles.dropAfter}` : ""}`}
+      id={rowId}
+      data-keyboard-active={active || undefined}
       role="row"
       aria-selected={selected}
       aria-rowindex={position + 1}
@@ -290,7 +419,10 @@ function TrackRow({
         select: (event: MouseEvent) => onSelect(position, event),
         draggable: true,
       })}
-      onContextMenu={(event) => onMenu(event, position)}
+      onContextMenu={(event) => {
+        event.preventDefault();
+        onMenu(event, position);
+      }}
       onDragStart={(event) => onDragStart(event, position)}
       {...dropProps}
     >
@@ -350,18 +482,21 @@ function TrackRow({
       {extra !== undefined && <span className={styles.muColExtra}>{extra}</span>}
       <span className={styles.muColTime}>{formatDuration(track.durationMs)}</span>
       <span className={styles.muTrackLike}>
-        <button
-          type="button"
-          className={favorite ? styles.on : ""}
-          aria-label={favorite ? "取消收藏" : "收藏"}
-          aria-pressed={favorite}
-          onClick={(event) => {
-            event.stopPropagation();
-            music.toggleFavorite(track.id);
-          }}
-        >
-          <Heart />
-        </button>
+        {favorite !== undefined && (
+          <button
+            type="button"
+            className={favorite ? styles.on : ""}
+            aria-label={favorite ? "取消收藏" : "收藏"}
+            aria-pressed={favorite}
+            disabled={music.favoriteLocked?.has(track.id)}
+            onClick={(event) => {
+              event.stopPropagation();
+              music.toggleFavorite(track.id);
+            }}
+          >
+            <Heart />
+          </button>
+        )}
       </span>
     </div>
   );

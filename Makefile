@@ -424,14 +424,21 @@ go-lint:
 # tools/: Dependabot updates only the tool itself there, so an advisory in the
 # rest of the module would otherwise show only as a Dependabot alert. As for
 # the product, govulncheck reports only what the tool's code can reach.
+#
+# Advisories let through, each until a fixed release exists:
+# - CVE-2026-137940 (2026-12-22): Pillow's ImageMath can crash on an integer
+#   division. Pillow has no fixed release (13.0.0 is the latest), and our code
+#   does not use ImageMath.
+PILLOW_UNFIXED = --ignore-vuln CVE-2026-137940
+
 vuln-check:
 	$(GO) tool govulncheck ./...
 	for tool in actionlint gitleaks golangci-lint; do $(GO) tool govulncheck -C tools/$$tool tool || exit 1; done
 	@mkdir -p $(BUILD_DIR)
 	python3 scripts/audit-wheel-lock.py ai/requirements.txt > $(BUILD_DIR)/ai-audit-requirements.txt
-	$(PIP_AUDIT) --strict --disable-pip --require-hashes --progress-spinner off -r $(BUILD_DIR)/ai-audit-requirements.txt
+	$(PIP_AUDIT) --strict --disable-pip --require-hashes --progress-spinner off $(PILLOW_UNFIXED) -r $(BUILD_DIR)/ai-audit-requirements.txt
 	python3 scripts/audit-wheel-lock.py deploy/videocut-music/requirements.txt > $(BUILD_DIR)/videocut-music-audit-requirements.txt
-	$(PIP_AUDIT) --strict --disable-pip --require-hashes --progress-spinner off -r $(BUILD_DIR)/videocut-music-audit-requirements.txt
+	$(PIP_AUDIT) --strict --disable-pip --require-hashes --progress-spinner off $(PILLOW_UNFIXED) -r $(BUILD_DIR)/videocut-music-audit-requirements.txt
 	$(PIP_AUDIT) --disable-pip --require-hashes --progress-spinner off -r deploy/search/requirements.txt
 	cd web && $(NPM) audit --omit=dev
 

@@ -338,9 +338,9 @@ func TestResultsComeAsTheEnginesAnswer(t *testing.T) {
 		for _, f := range update.Found {
 			found = append(found, strings.TrimPrefix(f.URL, "https://example.org/")+":"+strings.Join(f.Engines, "、"))
 		}
-		got = append(got, fmt.Sprintf("results=%s found=%s unresponsive=%s suggestions=%s pending=%d",
+		got = append(got, fmt.Sprintf("results=%s found=%s unresponsive=%s suggestions=%s pending=%d answered=%d",
 			strings.Join(results, " "), strings.Join(found, " "), strings.Join(update.Unresponsive, "、"),
-			strings.Join(update.Suggestions, "、"), update.Pending))
+			strings.Join(update.Suggestions, "、"), update.Pending, update.Answered))
 		// The slow engines answer only after the window has shown the others.
 		switch len(got) {
 		case 1:
@@ -351,9 +351,9 @@ func TestResultsComeAsTheEnginesAnswer(t *testing.T) {
 		return nil
 	})
 	want := []string{
-		"results=baidu/1 sogou/1 baidu/2 found= unresponsive= suggestions=天气预报 pending=2",
-		"results=quark/2 found=baidu/1:百度、夸克 unresponsive= suggestions=天气 pending=1",
-		"results= found= unresponsive=Yandex suggestions= pending=0",
+		"results=baidu/1 sogou/1 baidu/2 found= unresponsive= suggestions=天气预报 pending=2 answered=2",
+		"results=quark/2 found=baidu/1:百度、夸克 unresponsive= suggestions=天气 pending=1 answered=3",
+		"results= found= unresponsive=Yandex suggestions= pending=0 answered=3",
 	}
 	if err != nil || !slices.Equal(got, want) {
 		t.Fatalf("updates: %v\n%s\nwant\n%s", err, strings.Join(got, "\n"), strings.Join(want, "\n"))

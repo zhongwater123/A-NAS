@@ -59,6 +59,7 @@ export function TrashRow({
   selected,
   restoring,
   disabled,
+  writeDisabled,
   onToggle,
   onRestore,
   onPurge,
@@ -70,16 +71,18 @@ export function TrashRow({
   selected: boolean;
   restoring: boolean;
   disabled: boolean;
+  writeDisabled: boolean;
   onToggle: (range: boolean) => void;
   onRestore: () => void;
   onPurge: () => void;
   onOpenOrigin: () => void;
 }) {
   const expiry = expiryOf(item);
+  const location = space ? spaceLabel(space) : "空间未确认";
   const path =
     item.kind === "page"
       ? `${workspaceName} · ${item.page.versions} 个版本`
-      : [spaceLabel(space), ...(item.originalPath ? item.originalPath.split("/") : [])].join(" / ");
+      : [location, ...(item.originalPath ? item.originalPath.split("/") : [])].join(" / ");
   const opens = item.kind === "page" ? "在共享工作区中打开" : "在文件管理中打开";
   return (
     // The checkbox selects by keyboard; a click anywhere else on the row is the same for a pointer.
@@ -104,7 +107,7 @@ export function TrashRow({
       <div className={styles.trMain}>
         <Name item={item} />
         {item.kind !== "page" && item.originalGone ? (
-          <span className={styles.trOrigin} title={`原文件夹已不在，恢复后放在${spaceLabel(space)}`}>
+          <span className={styles.trOrigin} title={`原文件夹已不在，恢复后放在${location}`}>
             <span>{path}</span>
             <em>已不在</em>
           </span>
@@ -114,6 +117,7 @@ export function TrashRow({
             className={styles.trOrigin}
             title={opens}
             aria-label={`${opens} ${path}`}
+            disabled={item.kind !== "page" && !space}
             onClick={onOpenOrigin}
           >
             <span>{path}</span>
@@ -148,7 +152,7 @@ export function TrashRow({
           className={styles.trRestore}
           aria-label={`恢复 ${item.name}`}
           aria-busy={restoring}
-          disabled={disabled || restoring}
+          disabled={disabled || writeDisabled || restoring}
           onClick={onRestore}
         >
           {restoring ? <span className={styles.trSpinner} aria-hidden="true" /> : <RotateCcw />}
@@ -159,7 +163,7 @@ export function TrashRow({
           className={styles.trPurge}
           aria-label={`永久删除 ${item.name}`}
           title="永久删除"
-          disabled={disabled || restoring}
+          disabled={disabled || writeDisabled || restoring}
           onClick={onPurge}
         >
           <Trash2 />

@@ -86,15 +86,15 @@ describe("timelineEntries", () => {
 describe("flatEntries", () => {
   it("asks for more while pages remain and ends with a note otherwise", () => {
     const photos = [photo("a", "2026-05-02T08:00:00Z")];
-    expect(flatEntries(photos, 900, 180, true).at(-1)?.kind).toBe("more");
-    expect(flatEntries(photos, 900, 180, false, "以上是相关度较高的照片").at(-1)?.kind).toBe("end");
-    expect(flatEntries([], 900, 180, false, "以上是相关度较高的照片")).toEqual([]);
+    expect(flatEntries(photos, 900, 180, "more:p2").at(-1)).toMatchObject({ key: "more:p2", kind: "more" });
+    expect(flatEntries(photos, 900, 180, undefined, "以上是相关度较高的照片").at(-1)?.kind).toBe("end");
+    expect(flatEntries([], 900, 180, undefined, "以上是相关度较高的照片")).toEqual([]);
   });
 
   it("starts the photos after a split on new rows behind a divider", () => {
     const photos = ["a", "b", "c", "d", "e"].map((id) => photo(id, "2026-05-02T08:00:00Z"));
     const split = { at: 2, title: "相关度较低", text: "差距较大" };
-    const entries = flatEntries(photos, 2000, 180, true, "", [split]);
+    const entries = flatEntries(photos, 2000, 180, "more:p2", "", [split]);
     expect(entries.map((entry) => entry.kind)).toEqual(["row", "divider", "row", "more"]);
     const ids = (entry: (typeof entries)[number]) =>
       entry.kind === "row" ? entry.boxes.map((box) => box.item.id) : [];
@@ -103,7 +103,7 @@ describe("flatEntries", () => {
     // Rows after the divider float its title while they scroll by.
     expect([entries[0].label, entries[2].label]).toEqual(["", "相关度较低"]);
     // A split at or past the loaded photos waits for them.
-    expect(flatEntries(photos, 2000, 180, true, "", [{ ...split, at: 5 }]).map((entry) => entry.kind)).toEqual([
+    expect(flatEntries(photos, 2000, 180, "more:p2", "", [{ ...split, at: 5 }]).map((entry) => entry.kind)).toEqual([
       "row",
       "more",
     ]);
@@ -113,7 +113,7 @@ describe("flatEntries", () => {
     const photos = ["a", "b", "c", "d", "e"].map((id) => photo(id, "2026-05-02T08:00:00Z"));
     const texts = { at: 1, title: "照片中的文字匹配“发票”", text: "机器识别", group: "text" as const };
     const rest = { at: 3, title: "相关度较低", text: "差距较大" };
-    const entries = flatEntries(photos, 2000, 180, false, "", [rest, texts]);
+    const entries = flatEntries(photos, 2000, 180, undefined, "", [rest, texts]);
     expect(entries.map((entry) => entry.kind)).toEqual(["row", "divider", "row", "divider", "row"]);
     expect(entries.filter((entry) => entry.kind === "divider").map((entry) => entry.title)).toEqual([
       texts.title,
@@ -122,7 +122,7 @@ describe("flatEntries", () => {
     expect(entries.map((entry) => entry.label)).toEqual(["", "", texts.title, "", rest.title]);
     // A group headed at the start has no rows before it; one that would end
     // where the next starts gives way to it.
-    const at0 = flatEntries(photos, 2000, 180, false, "", [
+    const at0 = flatEntries(photos, 2000, 180, undefined, "", [
       { ...texts, at: 0 },
       { ...rest, at: 3 },
       { ...texts, at: 3, title: "其他" },
