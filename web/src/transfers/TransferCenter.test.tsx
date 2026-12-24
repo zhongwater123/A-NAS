@@ -804,6 +804,52 @@ describe("传输中心", () => {
     expect(screen.queryByText("数据卷空间不足")).toBeNull();
   });
 
+  it("counts a partially finished upload batch only once it moves into history", async () => {
+    const done = transfer({
+      id: "done",
+      direction: "upload",
+      batch: "batch-docs",
+      name: "完成.txt",
+      contentUrl: undefined,
+    });
+    const waiting = transfer({
+      id: "waiting",
+      direction: "upload",
+      batch: "batch-docs",
+      name: "进行.txt",
+      state: "running",
+      transferredBytes: 512,
+      finishedAt: undefined,
+      contentUrl: undefined,
+    });
+    const unrelated = transfer({ id: "unrelated", name: "独立.txt" });
+    listed = [done, waiting, unrelated];
+    const observed = transfersHandlers(() => listed);
+    server.use(...observed.handlers);
+    transferStore.attach("user:alice");
+    open();
+    const user = userEvent.setup();
+    await screen.findByRole("region", { name: "上传 2 个文件" });
+    const history = screen.getByRole("button", { name: /传输记录/ });
+    await user.click(history);
+    await screen.findByText("独立.txt");
+    expect(screen.getByText("最近 1 条，保留 30 天")).toBeVisible();
+    expect(history).toHaveTextContent("1");
+    expect(screen.queryByText("完成.txt")).toBeNull();
+    await user.click(screen.getByRole("radio", { name: "上传" }));
+    expect(screen.queryByText("独立.txt")).toBeNull();
+    listed = [done, { ...waiting, state: "completed", transferredBytes: 1024, finishedAt: done.finishedAt }, unrelated];
+    await act(() => transferStore.refresh());
+    await screen.findByText("最近 3 条，保留 30 天");
+    await screen.findByText("上传 2 个文件");
+    await user.click(screen.getByRole("button", { name: "展开文件" }));
+    expect(screen.getByText("完成.txt")).toBeVisible();
+    expect(screen.getByText("进行.txt")).toBeVisible();
+    expect(history).toHaveTextContent("3");
+    expect(observed.sent).toEqual([]);
+    expect(tus.uploads).toHaveLength(0);
+  });
+
   it("lists finished transfers by day and fetches a download again", async () => {
     const yesterday = new Date(Date.now() - 86_400_000).toISOString();
     listed = [

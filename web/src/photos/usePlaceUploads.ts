@@ -34,6 +34,8 @@ interface Options {
   mine?: PhotoLibrary;
   viewingLibrary?: PhotoLibrary;
   toast: ReturnType<typeof useToasts>["toast"];
+  // visible says whether a toast shown now can be seen (useToasts).
+  visible: () => boolean;
   setRefreshKey: Dispatch<SetStateAction<number>>;
   setAlbumsKey: Dispatch<SetStateAction<number>>;
 }
@@ -41,7 +43,16 @@ interface Options {
 // usePlaceUploads sends files to the place shown: where they go, the uploads
 // themselves, the photos still on their way into the timeline, and a file
 // chooser for more.
-export function usePlaceUploads({ place, caller, mine, viewingLibrary, toast, setRefreshKey, setAlbumsKey }: Options) {
+export function usePlaceUploads({
+  place,
+  caller,
+  mine,
+  viewingLibrary,
+  toast,
+  visible,
+  setRefreshKey,
+  setAlbumsKey,
+}: Options) {
   // Uploads go to the album or library shown, else to the caller's library.
   const uploadTarget = useMemo((): UploadTarget | undefined => {
     if (!place) return undefined;
@@ -82,9 +93,11 @@ export function usePlaceUploads({ place, caller, mine, viewingLibrary, toast, se
             detailsLabel: notes.length > 1 ? "查看说明" : locationsRemoved ? "如何保留位置" : "怎么补上",
           });
         else if (done) toast({ text: done });
+        return visible();
       },
-      [toast, setRefreshKey, setAlbumsKey],
+      [toast, visible, setRefreshKey, setAlbumsKey],
     ),
+    { announces: true },
   );
   // Uploading photos and videos show in the timeline at once.
   const pending = useMemo(

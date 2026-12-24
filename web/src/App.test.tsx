@@ -9,6 +9,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import App from "./App";
 import type { AppShortcut, MemberShareJob, TodoReminder, Transfer } from "./api.generated";
+import { installTouchInput } from "./lib/touch";
 import { resetSystemUpdate } from "./systemupdate/status";
 import { finishExitAnimation } from "./test/animation";
 import { deferred } from "./test/deferred";
@@ -1167,6 +1168,38 @@ describe("A-NAS v1.0.1 desktop", () => {
     await user.keyboard("{Enter}");
     expect(screen.queryByRole("dialog", { name: "全部应用" })).toBeNull();
     expect(screen.getByRole("dialog", { name: "设置" })).toBeTruthy();
+  });
+
+  it("leaves the launcher's search unfocused after a tap, so no keyboard covers the apps", async () => {
+    serveDesktop();
+    serveWindows();
+    const uninstall = installTouchInput();
+    try {
+      const user = userEvent.setup();
+      render(<App />);
+      const rail = await screen.findByRole("complementary", { name: "系统快捷栏" });
+      await user.pointer({ keys: "[TouchA]", target: within(rail).getByRole("button", { name: "全部应用" }) });
+      const launcher = screen.getByRole("dialog", { name: "全部应用" });
+      expect(document.activeElement).not.toBe(within(launcher).getByRole("searchbox", { name: "搜索应用" }));
+    } finally {
+      uninstall();
+    }
+  });
+
+  it("opens an app once on a double click and keeps the second press out of its window", async () => {
+    serveDesktop();
+    serveWindows();
+    const user = userEvent.setup();
+    render(<App />);
+    const desktop = await screen.findByRole("region", { name: "桌面应用" });
+    await user.dblClick(within(desktop).getByRole("button", { name: "打开设置" }));
+    const settings = screen.getByRole("dialog", { name: "设置" });
+    // The second press lands where the icon was, now inside the window.
+    const minimize = within(settings).getByRole("button", { name: "最小化设置" });
+    fireEvent.click(minimize, { detail: 2 });
+    expect(screen.getByRole("dialog", { name: "设置" })).toBeTruthy();
+    await user.click(minimize);
+    expect(screen.getByRole("button", { name: "恢复设置" })).toBeTruthy();
   });
 
   it("opens the app a search names before the ones it only describes", async () => {

@@ -5,6 +5,7 @@ import type { Session, User } from "../api.generated";
 import { AssistantGlyph } from "../assistant/AssistantGlyph";
 import { DockerGlyph } from "../docker/DockerGlyph";
 import { appProject } from "../docker/model";
+import type { FamilyIntent } from "../family/FamilyPanel";
 import type { FileLocationIntent } from "../files/model";
 import { type AppGlyph, MediaCenterGlyph } from "../media/MediaCenterGlyph";
 import { displayName } from "../people/people";
@@ -55,8 +56,8 @@ export interface WindowIntentPayloads {
   files: FileLocationIntent;
   // A photo another window names, such as one the assistant found.
   photos: { assetId: string };
-  // A baby's channel that photos from 相册 joined.
-  family: { babyId: string };
+  // A baby's channel that photos from 相册 joined, or the board a desktop notice is about.
+  family: FamilyIntent;
   // A to-do the desktop's reminder points at.
   todos: { todoId: string };
   // The App Center's 在 Docker 中查看 opens Docker on that app's containers.
@@ -289,12 +290,13 @@ const definitions = {
     bounds: { x: 220, y: 52, width: 1080, height: 700 },
     // 备份中心 replaced the separate 文件快照 window and the planned 备份 entry; it keeps the backup ID so stored icon orders still place it.
     launcher: { id: "backup", keywords: "备份 快照 文件快照 恢复 找回 历史版本 定时 snapshot backup" },
-    render: ({ session, isAdmin, open }) => (
+    render: ({ session, isAdmin, open, openSettings }) => (
       <BackupCenter
         userId={session.user.id}
         isAdmin={isAdmin}
         onShowInFiles={(location) => open("files", location)}
         onOpenTrash={() => open("trash")}
+        onOpenStorage={isAdmin ? () => openSettings("storage") : undefined}
       />
     ),
   },

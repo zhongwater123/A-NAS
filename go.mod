@@ -52,6 +52,7 @@ require (
 	golang.org/x/text v0.44.0
 	golang.org/x/time v0.16.0
 	google.golang.org/grpc v1.85.0
+	rsc.io/qr v0.2.0
 )
 
 require (

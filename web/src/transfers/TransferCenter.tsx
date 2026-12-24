@@ -116,7 +116,15 @@ export function TransferCenter({
   const items = useMemo(() => transferItems(snapshot), [snapshot]);
   const totals = useMemo(() => transferTotals(items, snapshot.rates), [items, snapshot.rates]);
   const current = items.filter(isCurrent);
-  const history = items.filter((item) => !isCurrent(item));
+  const finished = items.filter((item) => !isCurrent(item));
+  // Mirror the list's batch membership for its unfiltered record count.
+  // Finished members of an active upload batch still appear in the current view.
+  const activeUploadBatches = new Set(
+    current.filter((item) => item.direction === "upload" && item.batch).map((item) => item.batch),
+  );
+  const historyCount = finished.filter(
+    (item) => item.direction !== "upload" || !item.batch || !activeUploadBatches.has(item.batch),
+  ).length;
   const listReady = snapshot.loaded && !snapshot.listError;
   const clearBlocked = historyClearBlock(snapshot);
   const historyHintID = useId();
@@ -146,10 +154,7 @@ export function TransferCenter({
     current: ["正在传输", current.length ? `${current.length} 个任务` : "没有进行中的任务"],
     uploads: ["上传", totals.uploads ? `${totals.uploads} 个上传任务` : "没有进行中的上传"],
     downloads: ["下载", totals.downloads ? `${totals.downloads} 个下载任务` : "没有进行中的下载"],
-    history: [
-      "传输记录",
-      history.length ? `最近 ${history.length} 条，保留 30 天` : "完成、失败和取消的传输会记录在这里",
-    ],
+    history: ["传输记录", historyCount ? `最近 ${historyCount} 条，保留 30 天` : "完成、失败和取消的传输会记录在这里"],
   };
   const subtitle = view === "history" && clearBlocked ? clearBlocked : listReady ? titles[view][1] : undefined;
 
@@ -187,7 +192,7 @@ export function TransferCenter({
             icon={<History />}
             tone="history"
             label="传输记录"
-            count={history.length}
+            count={historyCount}
             muted
             active={view === "history"}
             onClick={() => setView("history")}
@@ -226,7 +231,7 @@ export function TransferCenter({
                 全部暂停
               </button>
             )}
-            {view === "history" && history.length > 0 && (
+            {view === "history" && finished.length > 0 && (
               <button
                 type="button"
                 className={`${styles.tcButton} ${notices.tcButton}`}
@@ -287,7 +292,7 @@ export function TransferCenter({
               onClose={() => (notice ? setNotice("") : dismissServerCancelUnavailable(transferStore))}
             />
           )}
-          {view === "history" && history.length > 0 && (
+          {view === "history" && historyCount > 0 && (
             <div className={styles.tcFilters} role="radiogroup" aria-label="筛选传输记录">
               {(
                 [
