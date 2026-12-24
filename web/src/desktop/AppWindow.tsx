@@ -29,6 +29,8 @@ export function AppWindow({
   // cancels puts the window back, and the listeners go with the element.
   const [moving, setMoving] = useState<{ x: number; y: number }>();
   const [sizing, setSizing] = useState<{ width: number; height: number }>();
+  const retireGesture = useRef<(() => void) | null>(null);
+  useLayoutEffect(() => () => retireGesture.current?.(), [model.id, model.minimized, model.maximized]);
   const frame = useRef<HTMLElement>(null);
   const content = useRef<HTMLDivElement>(null);
   // End any offscreen capture reveal before a restored window can paint.
@@ -44,31 +46,47 @@ export function AppWindow({
     done: (value: Value) => void,
   ) => {
     const target = press.currentTarget;
-    target.setPointerCapture(press.pointerId);
+    const pointerId = press.pointerId;
+    target.setPointerCapture(pointerId);
     let latest: Value | undefined;
     const move = (moveEvent: PointerEvent) => {
+      if (moveEvent.pointerId !== pointerId) return;
       latest = update(moveEvent);
       show(latest);
     };
-    const release = () => {
+    const retire = () => {
+      target.removeEventListener("pointermove", move);
+      target.removeEventListener("pointerup", release);
+      target.removeEventListener("pointercancel", cancel);
+      target.removeEventListener("lostpointercapture", cancel);
+      retireGesture.current = null;
+      show(undefined);
+      if (target.hasPointerCapture?.(pointerId)) target.releasePointerCapture(pointerId);
+    };
+    const release = (event: PointerEvent) => {
+      if (event.pointerId !== pointerId) return;
+      retire();
       if (latest !== undefined) done(latest);
     };
+    const cancel = (event: PointerEvent) => {
+      if (event.pointerId === pointerId) retire();
+    };
+    retireGesture.current = retire;
     target.addEventListener("pointermove", move);
-    target.addEventListener("pointerup", release, { once: true });
-    // Follows pointerup, or pointercancel without one.
-    target.addEventListener(
-      "lostpointercapture",
-      () => {
-        target.removeEventListener("pointermove", move);
-        target.removeEventListener("pointerup", release);
-        show(undefined);
-      },
-      { once: true },
-    );
+    target.addEventListener("pointerup", release);
+    target.addEventListener("pointercancel", cancel);
+    target.addEventListener("lostpointercapture", cancel);
   };
 
   const beginDrag = (event: ReactPointerEvent<HTMLDivElement>) => {
-    if (model.maximized || (event.target as HTMLElement).closest("button")) return;
+    if (
+      model.maximized ||
+      model.minimized ||
+      retireGesture.current ||
+      event.button !== 0 ||
+      (event.target as HTMLElement).closest("button")
+    )
+      return;
     event.preventDefault();
     dispatch({ type: "focus", id: model.id });
     const origin = { pointerX: event.clientX, pointerY: event.clientY, x: model.x, y: model.y };
@@ -84,7 +102,7 @@ export function AppWindow({
   };
 
   const beginResize = (event: ReactPointerEvent<HTMLDivElement>) => {
-    if (model.maximized) return;
+    if (model.maximized || model.minimized || retireGesture.current || event.button !== 0) return;
     event.preventDefault();
     const origin = { pointerX: event.clientX, pointerY: event.clientY, width: model.width, height: model.height };
     follow(
