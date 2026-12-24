@@ -35,7 +35,9 @@ export function MailDialog({ profile, name, onClose }: { profile: string; name: 
   const title = open ? mailTitle(open) : `${name} 的往来邮件`;
   return (
     <Modal title={title} icon={<IconTile tone="accent" icon={Mail} size="lg" />} onClose={onClose}>
-      <div className={styles.setDialogForm}>
+      {/* Anyone can write a reply, and its words are the member's: VNAS neither reads them nor
+          acts here, and no picture of the page shows them. */}
+      <div className={styles.setDialogForm} data-vnas-private="隐形斗篷的往来邮件">
         {(error || reading.error) && <Banner tone="error">{error || errorText(reading.error, "cloak")}</Banner>}
         {open ? (
           <>
@@ -43,8 +45,10 @@ export function MailDialog({ profile, name, onClose }: { profile: string; name: 
               <ArrowLeft size={14} aria-hidden /> 返回列表
             </button>
             <Row
-              label={open.subject || "（没有主题）"}
-              detail={`${open.from}${open.to ? ` → ${open.to}` : ""} · ${when(open.at)}`}
+              label={<span data-picture-blank="">{open.subject || "（没有主题）"}</span>}
+              detail={
+                <span data-picture-blank="">{`${open.from}${open.to ? ` → ${open.to}` : ""} · ${when(open.at)}`}</span>
+              }
             />
             {open.kind === "reply" &&
               (open.unverified ? (
@@ -60,7 +64,7 @@ export function MailDialog({ profile, name, onClose }: { profile: string; name: 
                 </Banner>
               ))}
             {open.kept ? (
-              <pre className={styles.setMailText} aria-label="邮件正文">
+              <pre className={styles.setMailText} aria-label="邮件正文" data-picture-blank="">
                 {open.text}
               </pre>
             ) : (
@@ -77,7 +81,13 @@ export function MailDialog({ profile, name, onClose }: { profile: string; name: 
             <Row
               key={mail.id}
               label={mailTitle(mail)}
-              detail={`${mail.unverified ? "分不出真假 · " : ""}${mail.subject || "（没有主题）"} · ${when(mail.at)}`}
+              detail={
+                <>
+                  {mail.unverified && "分不出真假 · "}
+                  <span data-picture-blank="">{mail.subject || "（没有主题）"}</span>
+                  {` · ${when(mail.at)}`}
+                </>
+              }
             >
               <button type="button" className={styles.setBtn} onClick={() => void show(mail)}>
                 看全文

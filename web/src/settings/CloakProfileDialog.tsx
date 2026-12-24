@@ -127,7 +127,15 @@ export function ProfileDialog({
   const title = id ? "修改档案" : who === "child" ? "添加孩子的档案" : "填写我的档案";
   return (
     <Modal title={title} icon={<IconTile tone="accent" icon={UserRound} size="lg" />} busy={busy} onClose={onClose}>
-      <form className={styles.setDialogForm} aria-label={title} autoComplete="off" onSubmit={submit}>
+      {/* The profile never reaches VNAS's model, so VNAS neither reads this form nor fills it in,
+          and no picture of the page shows what its fields hold. */}
+      <form
+        className={styles.setDialogForm}
+        aria-label={title}
+        autoComplete="off"
+        data-vnas-private="隐形斗篷的档案"
+        onSubmit={submit}
+      >
         <p className={styles.setDisclosure}>
           档案存在这台 NAS 上，只有你{who === "child" ? "和孩子的其他监护人" : ""}看得到，不经过 VNAS。
           删除信里只写姓名、所在州和回信地址。
@@ -148,6 +156,7 @@ export function ProfileDialog({
         <Field label="姓名" hint="现在用的英文全名，和经纪商那里登记的一样">
           <input
             className={styles.setInput}
+            data-picture-blank=""
             name="name"
             required
             maxLength={200}
@@ -160,6 +169,7 @@ export function ProfileDialog({
         <Field label="现在住的州" hint="两个字母，如 TX、NY、CA">
           <input
             className={styles.setInput}
+            data-picture-blank=""
             name="state"
             required
             maxLength={2}
@@ -175,6 +185,7 @@ export function ProfileDialog({
           <Field label="曾用名" hint="一行一个">
             <textarea
               className={styles.setInput}
+              data-picture-blank=""
               rows={2}
               value={formerNames}
               onChange={(event) => setFormerNames(event.target.value)}
@@ -185,6 +196,7 @@ export function ProfileDialog({
               <Field label="街道">
                 <input
                   className={styles.setInput}
+                  data-picture-blank=""
                   value={address.line}
                   onChange={(event) => setAddress(index, { line: event.target.value })}
                 />
@@ -192,6 +204,7 @@ export function ProfileDialog({
               <Field label="城市">
                 <input
                   className={styles.setInput}
+                  data-picture-blank=""
                   value={address.city}
                   onChange={(event) => setAddress(index, { city: event.target.value })}
                 />
@@ -199,6 +212,7 @@ export function ProfileDialog({
               <Field label="州">
                 <input
                   className={styles.setInput}
+                  data-picture-blank=""
                   maxLength={2}
                   value={address.state}
                   onChange={(event) => setAddress(index, { state: event.target.value })}
@@ -207,6 +221,7 @@ export function ProfileDialog({
               <Field label="邮编">
                 <input
                   className={styles.setInput}
+                  data-picture-blank=""
                   maxLength={10}
                   value={address.zip}
                   onChange={(event) => setAddress(index, { zip: event.target.value })}
@@ -215,6 +230,7 @@ export function ProfileDialog({
               <Field label="从" hint="2019 或 2019-06">
                 <input
                   className={styles.setInput}
+                  data-picture-blank=""
                   maxLength={7}
                   value={address.from}
                   onChange={(event) => setAddress(index, { from: event.target.value })}
@@ -223,6 +239,7 @@ export function ProfileDialog({
               <Field label="到" hint="现在还住就不填">
                 <input
                   className={styles.setInput}
+                  data-picture-blank=""
                   maxLength={7}
                   value={address.to}
                   onChange={(event) => setAddress(index, { to: event.target.value })}
@@ -243,6 +260,7 @@ export function ProfileDialog({
           <Field label="电话" hint="一行一个">
             <textarea
               className={styles.setInput}
+              data-picture-blank=""
               rows={2}
               value={phones}
               onChange={(event) => setPhones(event.target.value)}
@@ -251,6 +269,7 @@ export function ProfileDialog({
           <Field label="邮箱" hint="一行一个">
             <textarea
               className={styles.setInput}
+              data-picture-blank=""
               rows={2}
               value={emails}
               onChange={(event) => setEmails(event.target.value)}
@@ -259,7 +278,9 @@ export function ProfileDialog({
         </details>
         {consent && (
           <>
-            <p className={styles.setDisclosure}>{consent}</p>
+            <p className={styles.setDisclosure} data-picture-blank="">
+              {consent}
+            </p>
             <label className={styles.setConsent}>
               <input
                 type="checkbox"

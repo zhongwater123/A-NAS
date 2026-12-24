@@ -18,6 +18,16 @@ describe("blankSecret", () => {
     expect(token.style.width).toBe("320px");
   });
 
+  it("leaves no value in the drawn copy of a text field", () => {
+    const field = document.createElement("input");
+    field.setAttribute(PICTURE_BLANK, "");
+    // As the renderer copies a field: what was typed becomes an attribute.
+    field.setAttribute("value", "1 Sample Rd");
+    blankSecret(field);
+    expect(field.value).toBe("");
+    expect(field.outerHTML).not.toContain("Sample");
+  });
+
   it("empties a marked block of its children", () => {
     const box = document.createElement("div");
     box.setAttribute(PICTURE_BLANK, "");
