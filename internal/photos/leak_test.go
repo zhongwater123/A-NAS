@@ -586,7 +586,7 @@ func TestNASReferencesAreNotAlbumAssetsOrTransferable(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	s.SetNASOpener(func(context.Context, photos.NASSource) (*os.File, error) { return nil, os.ErrPermission })
+	s.SetNASOpener(func(context.Context, photos.NASSource) (*os.File, error) { return nil, photos.ErrNotFound })
 	assets, err := s.LookupGrant(ctx, granting(namedAlice), grant.ID, ids)
 	if err != nil || len(assets) != 1 || assets[0].Status != photos.GrantMissing {
 		t.Fatalf("revoked lookup: %+v, %v", assets, err)

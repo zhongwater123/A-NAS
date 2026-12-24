@@ -766,7 +766,7 @@ func checkNASVideo(t *testing.T, lib *photos.Service, ownerID string, owner, bob
 	}
 	lib.SetNASOpener(func(_ context.Context, source photos.NASSource) (*os.File, error) {
 		if source.OwnerID != ownerID || source.EntryID != "entry:clip" || source.Name != "test.mp4" {
-			return nil, os.ErrPermission
+			return nil, photos.ErrNotFound
 		}
 		return os.Open(path)
 	})

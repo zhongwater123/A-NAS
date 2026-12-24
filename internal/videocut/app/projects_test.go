@@ -26,9 +26,11 @@ import (
 // answers grant_not_found and a project whose grant was revoked cannot
 // register again.
 type library struct {
-	mu        sync.Mutex
-	down      bool
-	inactive  bool
+	mu       sync.Mutex
+	down     bool
+	inactive bool
+	// away are the videos on the NAS whose original cannot be opened now.
+	away      map[string]bool
 	videos    map[string]video
 	grants    map[string]*grant
 	next      int
@@ -172,6 +174,9 @@ func (l *library) Lookup(_ context.Context, grantID string, ids []string) ([]pho
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	g, err := l.usable(grantID)
+	if err == nil && slices.ContainsFunc(ids, func(id string) bool { return l.away[id] }) {
+		err = refused(photosapi.GrantOriginalUnavailable)
+	}
 	if err != nil {
 		return nil, err
 	}

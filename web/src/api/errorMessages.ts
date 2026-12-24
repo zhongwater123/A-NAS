@@ -125,6 +125,7 @@ const domains = {
   nasVideo: {
     validation_failed: "文件名不符合要求，请重新选择视频原片",
     not_found: "原片已移动、已删除或当前无法访问，请重新选择",
+    original_unavailable: "原片暂时打不开，请稍后重试",
     forbidden: "当前账号没有读取原片的权限",
     source_changed: "原片已更改，请重新选择",
     too_large: "单段素材不能超过 4 GiB",

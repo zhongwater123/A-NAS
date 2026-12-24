@@ -685,6 +685,9 @@ func (r *aiRunner) montageWindows(ctx context.Context, embedder Embedder, gate G
 	if errors.Is(err, fs.ErrNotExist) {
 		return true, false, lib.failJob(ctx, job, jobErrorMissingOriginal)
 	}
+	if errors.Is(err, ErrOriginalUnavailable) {
+		return true, false, lib.releaseJob(ctx, job)
+	}
 	if err != nil {
 		return false, false, errors.Join(err, lib.releaseJob(ctx, job))
 	}

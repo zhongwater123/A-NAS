@@ -323,6 +323,9 @@ func (r *aiRunner) montageDescribe(ctx context.Context, embedder Embedder, gate 
 	if errors.Is(err, fs.ErrNotExist) {
 		return true, true, lib.failJob(ctx, job, jobErrorMissingOriginal)
 	}
+	if errors.Is(err, ErrOriginalUnavailable) {
+		return true, true, lib.releaseJob(ctx, job)
+	}
 	if err != nil {
 		// A fault of storage, as for the card's quality (cardQuality): tried
 		// again with an attempt spent, not once a minute for ever.

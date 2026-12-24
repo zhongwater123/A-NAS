@@ -135,7 +135,11 @@ func (s *Service) RegisterGrant(ctx context.Context, owner Principal, projectID 
 				return err
 			}
 			if isNAS(record.objectID) {
-				if s.lookupNAS(ctx, tx, owner, record) == nil {
+				source, err := s.lookupNAS(ctx, tx, owner, record)
+				if err != nil {
+					return err
+				}
+				if source == nil {
 					return ErrGrantAssets
 				}
 				if _, err := tx.ExecContext(ctx, "UPDATE venus_nas_sources SET unreferenced_since = NULL WHERE object_id = ?", record.objectID); err != nil {
@@ -222,7 +226,8 @@ func (s *Service) grantedAssets(ctx context.Context, grantID string, ids []strin
 
 // LookupGrant says where each of assetIDs stands for the grant's owner: an
 // asset outside the grant, gone or no longer seen is missing; one the owner
-// put in the trash is trashed.
+// put in the trash is trashed. While the original of one on the NAS cannot
+// be opened, the whole lookup fails with ErrOriginalUnavailable.
 func (s *Service) LookupGrant(ctx context.Context, owner Principal, grantID string, assetIDs []string) ([]GrantedAsset, error) {
 	found, _, err := s.lookupGrant(ctx, owner, grantID, assetIDs)
 	return found, err
@@ -304,7 +309,10 @@ func (s *Service) lookupGrant(ctx context.Context, owner Principal, grantID stri
 			entry.Status = GrantTrashed
 		default:
 			if isNAS(record.objectID) {
-				source := s.lookupNAS(ctx, s.db, owner, record)
+				source, err := s.lookupNAS(ctx, s.db, owner, record)
+				if err != nil {
+					return nil, nil, err
+				}
 				if source == nil {
 					break
 				}

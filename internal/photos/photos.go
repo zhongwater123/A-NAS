@@ -28,13 +28,17 @@ import (
 )
 
 var (
-	ErrForbidden         = errors.New("photo library access is forbidden")
-	ErrNotFound          = errors.New("photo library item not found")
-	ErrConflict          = errors.New("photo library item conflicts with its current state")
-	ErrInvalidName       = errors.New("invalid photo library name")
-	ErrUnsupportedType   = errors.New("unsupported photo type")
-	ErrTooLarge          = errors.New("photo exceeds the import size limit")
-	ErrInsufficientSpace = errors.New("data volume reserve would be exhausted")
+	ErrForbidden = errors.New("photo library access is forbidden")
+	ErrNotFound  = errors.New("photo library item not found")
+	// ErrOriginalUnavailable: a NAS original cannot be opened now, as while
+	// the Product Service restarts or its member has no session; it may be
+	// there again later, so nothing is given up for it.
+	ErrOriginalUnavailable = errors.New("the original on the NAS cannot be opened now")
+	ErrConflict            = errors.New("photo library item conflicts with its current state")
+	ErrInvalidName         = errors.New("invalid photo library name")
+	ErrUnsupportedType     = errors.New("unsupported photo type")
+	ErrTooLarge            = errors.New("photo exceeds the import size limit")
+	ErrInsufficientSpace   = errors.New("data volume reserve would be exhausted")
 )
 
 const (

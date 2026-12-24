@@ -28,7 +28,7 @@ func nasSource(t *testing.T, s *photos.Service) (photos.NASSource, string) {
 	source := photos.NASSource{OwnerID: namedAlice.UserID, EntryID: "file:1", Name: info.Name(), Size: info.Size(), ModifiedMS: info.ModTime().UnixMilli()}
 	s.SetNASOpener(func(_ context.Context, got photos.NASSource) (*os.File, error) {
 		if got != source {
-			return nil, os.ErrPermission
+			return nil, photos.ErrNotFound
 		}
 		return os.Open(filename)
 	})
@@ -186,7 +186,7 @@ func TestNASAnalysisReopensTheOriginalAfterRestart(t *testing.T) {
 	f.restart(t)
 	f.service.SetNASOpener(func(_ context.Context, got photos.NASSource) (*os.File, error) {
 		if got != source {
-			return nil, os.ErrPermission
+			return nil, photos.ErrNotFound
 		}
 		return os.Open(path)
 	})
@@ -194,5 +194,75 @@ func TestNASAnalysisReopensTheOriginalAfterRestart(t *testing.T) {
 	analysis, vectors := f.analysis(t, namedAlice, grant.ID, asset.ID)
 	if len(vectors) == 0 || analysis.CardCount == 0 || len(analysis.CardList) == 0 {
 		t.Fatalf("expected windows and cards from the original: %+v", analysis)
+	}
+}
+
+// While the original cannot be opened, as while the Product Service restarts
+// or the member is signed out, no answer says that it is missing, which
+// VideoCut would drop the video for, and the analysis waits without spending
+// an attempt.
+func TestNASOriginalUnavailableIsNotMissing(t *testing.T) {
+	ctx := t.Context()
+	f := newMontageFixture(t)
+	f.enableCompute(t)
+	source, path := nasSource(t, f.service)
+	asset, err := f.service.ReferenceNAS(ctx, namedAlice, source)
+	if err != nil {
+		t.Fatal(err)
+	}
+	grant, _ := f.grant(t, namedAlice, "project:away", asset)
+	owner, ids := granting(namedAlice), []string{asset.ID}
+	away := true
+	f.service.SetNASOpener(func(context.Context, photos.NASSource) (*os.File, error) {
+		if away {
+			return nil, errors.New("connection refused")
+		}
+		return os.Open(path)
+	})
+	unavailable := func(what string, err error) {
+		t.Helper()
+		if !errors.Is(err, photos.ErrOriginalUnavailable) || errors.Is(err, photos.ErrNotFound) || errors.Is(err, photos.ErrGrantAssets) {
+			t.Fatalf("%s = %v; want the original unavailable", what, err)
+		}
+	}
+	_, err = f.service.LookupGrant(ctx, owner, grant.ID, ids)
+	unavailable("lookup", err)
+	_, _, err = f.service.OpenGrant(ctx, owner, grant.ID, asset.ID)
+	unavailable("open", err)
+	_, err = f.service.RegisterGrant(ctx, owner, "project:other", ids)
+	unavailable("register", err)
+	_, err = f.service.ReferenceNAS(ctx, namedAlice, source)
+	unavailable("reference", err)
+	_, err = f.service.NASPoster(ctx, namedAlice, asset.ID)
+	unavailable("poster", err)
+
+	// Each stage that reads the original waits a minute at a time, more
+	// often than a job has attempts, and goes on once it opens again.
+	embedder := newDescribingEmbedder()
+	embedder.model = "reader-1"
+	for _, derivation := range []string{"montage-windows/v1", qualityJob, describeJob} {
+		away = true
+		for range 5 {
+			processAI(t, f.service, embedder, f.gate)
+			f.wantJob(t, derivation, jobRow{state: "pending"})
+			f.clock.Advance(time.Minute)
+		}
+		away = false
+		for {
+			if _, left := f.job(t, derivation); !left {
+				break
+			}
+			if worked, err := f.service.ProcessAIJob(ctx, embedder, f.gate); !worked || err != nil {
+				t.Fatalf("%s once the original opens again = %v, %v", derivation, worked, err)
+			}
+		}
+	}
+	processAI(t, f.service, embedder, f.gate)
+	if looked, err := f.service.LookupGrant(ctx, owner, grant.ID, ids); err != nil || looked[0].Status != photos.GrantAvailable {
+		t.Fatalf("lookup once it opens again = %+v, %v", looked, err)
+	}
+	analysis, vectors := f.analysis(t, namedAlice, grant.ID, asset.ID)
+	if len(vectors) == 0 || analysis.CardCount == 0 || len(analysis.Descriptions) == 0 {
+		t.Fatalf("the analysis did not go on: %+v", analysis)
 	}
 }

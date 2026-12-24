@@ -255,6 +255,9 @@ func (g *grantServer) handleWith(ctx context.Context, request photosapi.GrantReq
 		return refused(photosapi.GrantAssetsRefused, "an asset cannot be granted"), nil
 	case errors.Is(err, photos.ErrTooManyIDs):
 		return refused(photosapi.GrantTooMany, "too many assets"), nil
+	case errors.Is(err, photos.ErrOriginalUnavailable):
+		g.logger.Warn("a granted original on the NAS cannot be opened now", "op", request.Op, "error", err)
+		return refused(photosapi.GrantOriginalUnavailable, "an original on the NAS cannot be opened now"), nil
 	case errors.Is(err, photos.ErrNotFound):
 		return refused(photosapi.GrantAssetNotFound, "the asset is not available"), nil
 	case errors.Is(err, photos.ErrInsufficientSpace):

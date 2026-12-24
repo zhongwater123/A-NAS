@@ -537,7 +537,7 @@ func jobGrantError(err error, ids []string) error {
 	switch photosapi.GrantErrorCode(err) {
 	case photosapi.GrantNotFound, photosapi.GrantAssetNotFound:
 		return &stepNeeds{reason: NeedMissing, missing: ids, err: err}
-	case photosapi.GrantOwnerInactive, photosapi.GrantUnavailable:
+	case photosapi.GrantOwnerInactive, photosapi.GrantUnavailable, photosapi.GrantOriginalUnavailable:
 		return &stepWait{reason: WaitPhotos, delay: waitPoll}
 	case photosapi.GrantInvalid, photosapi.GrantTooMany:
 		return domain.Failed("photo library refused the job's inputs: %v", err)

@@ -12,6 +12,7 @@ import (
 
 	"github.com/zhongwater123/A-NAS/internal/ffmpegworker"
 	"github.com/zhongwater123/A-NAS/internal/photos"
+	"github.com/zhongwater123/A-NAS/internal/photosapi"
 	"github.com/zhongwater123/A-NAS/internal/videocut/app"
 	"github.com/zhongwater123/A-NAS/internal/videocut/domain"
 )
@@ -175,7 +176,7 @@ func TestVenusNASRealFFmpegExport(t *testing.T) {
 	root := t.TempDir()
 	lib.SetNASOpener(func(_ context.Context, s photos.NASSource) (*os.File, error) {
 		if s.OwnerID != nasAlice || filepath.Base(s.Name) != s.Name {
-			return nil, os.ErrPermission
+			return nil, photos.ErrNotFound
 		}
 		return os.Open(filepath.Join(root, s.Name))
 	})
@@ -231,4 +232,59 @@ func TestVenusNASRealFFmpegExport(t *testing.T) {
 		t.Fatalf("export %s %+v", result.State, result.ExportFailure)
 	}
 	t.Logf("verified %d original opens, %.3fs MP4, %d bytes", r.opens, result.Film.Duration, *result.Film.Size)
+}
+
+// An original on the NAS that cannot be opened now, as while the Product
+// Service restarts or its member is signed out, is waited for and not
+// skipped: the film has it once it opens again.
+func TestAnOriginalUnavailableForNowIsNotSkipped(t *testing.T) {
+	e := newVenusJobEnv(t)
+	project := e.generating("k", "a.mov", "b.mov")
+	const away = "asset:k:a.mov"
+	setAway := func(on bool) { e.lib.set(func() { e.lib.away = map[string]bool{away: on} }) }
+	setAway(true)
+	for range 10 {
+		e.clock.advance(time.Minute)
+		// The sweep moves nothing on, and says why.
+		if err := e.store.SweepVenus(t.Context()); photosapi.GrantErrorCode(err) != photosapi.GrantOriginalUnavailable {
+			t.Fatalf("the sweep = %v", err)
+		}
+		e.store.RunOnce(t.Context())
+	}
+	job, state := e.venusJob(project.ID)
+	if state != app.JobWaiting || e.store.Text(t, "SELECT wait_reason FROM jobs WHERE id = ?", job) != app.WaitPhotos {
+		t.Fatalf("job %s %s", job, state)
+	}
+	if n := e.store.Count(t, "SELECT COUNT(*) FROM venus_files WHERE project_id = ? AND analysis = 'skipped'", project.ID); n != 0 {
+		t.Fatalf("%d videos skipped", n)
+	}
+	setAway(false)
+	e.sweepAfter(time.Minute)
+	if got := e.runVenus(project.ID); got.State != domain.VenusReady {
+		t.Fatalf("once it opens again: %s %+v", got.State, got.Failure)
+	}
+	if n := e.store.Count(t, "SELECT COUNT(*) FROM venus_files WHERE project_id = ? AND analysis = 'done'", project.ID); n != 2 {
+		t.Fatalf("%d videos analysed, want both", n)
+	}
+}
+
+// One member's original that cannot be opened now holds only its own proxy
+// back; the others' are made meanwhile.
+func TestAProxyWaitingForItsOriginalDoesNotHoldTheQueue(t *testing.T) {
+	e, _, id := newProxyEnv(t)
+	e.lib.set(func() { e.lib.away = map[string]bool{proxyVideo: true} })
+	if hold, err := e.store.ProxyHold(t.Context()); err != nil || hold != 0 {
+		t.Fatalf("the queue holds %v, %v", hold, err)
+	}
+	if state, _, tries := e.proxyRow(id); state != "pending" || tries != 0 {
+		t.Fatalf("away: %s after %d tries", state, tries)
+	}
+	e.lib.set(func() { e.lib.away = nil })
+	e.clock.advance(time.Hour)
+	if !e.proxyOnce() {
+		t.Fatal("not tried again")
+	}
+	if state, _, _ := e.proxyRow(id); state != "ready" {
+		t.Fatalf("once it opens again: %s", state)
+	}
 }
