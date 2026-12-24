@@ -12,7 +12,8 @@ cannot tell which is which. The judge marks:
   any number of them) or a note, before the story counts as judged;
 - which of the two reads best, or 差不多 (G3: does the model beat the template).
 
-Answers stay in the browser and export as JSON; `score` reads that file.
+Answers stay in the browser and export as JSON; `score` reads that file and leaves out
+the answers whose story has been written again since.
 
     python -m eval.memories_judge page --results runs/memories/stage5.json --out D:\\A-NAS-datasets\\labels\\s5
     python -m eval.memories_judge score --results runs/memories/stage5.json --judged s5.json
@@ -172,7 +173,7 @@ function exported(a) {{
   return out;
 }}
 document.getElementById("export").addEventListener("click", () => {{
-  const data = {{stories: STORIES.map(s => ({{key: s.key, user: s.user, order: s.order, answers: exported(answers[s.id])}}))}};
+  const data = {{stories: STORIES.map(s => ({{key: s.key, id: s.id, user: s.user, order: s.order, answers: exported(answers[s.id])}}))}};
   const a = document.createElement("a");
   a.href = URL.createObjectURL(new Blob([JSON.stringify(data, null, 1)], {{type: "application/json"}}));
   a.download = "{download}"; document.body.appendChild(a); a.click(); a.remove();
@@ -393,18 +394,42 @@ def write_page(results, captions, out, only=None, storage_key="s5-judging", name
     return path, len(stories)
 
 
-def score(results, judged):
+def judged_as_is(row, story):
+    """Whether an exported story was judged on what the results hold now (its answer_id). None
+    where that cannot be told: an export from before 2026-12-24 has no id, and a row from before
+    memories_generate stored them has no key photos."""
+    if not story.get("id") or not row.get("key_photos"):
+        return None
+    return story["id"] == answer_id(row, story["order"], row["key_photos"], story["order"] == ["captioned"])
+
+
+def score(results, judged, recheck=()):
+    """recheck: the stories of a later export; an answered one replaces the judged one. Answers
+    given on another title, card or photos than the results hold now count for nothing ("stale");
+    those that cannot be checked are counted, and "unverified" says how many."""
     by_key = {f"{r['user']}|{r['key']}": r for r in results}
+    stale, unverified = set(), 0
+
+    def usable(story):
+        row = by_key.get(story["key"])
+        if row is None or not story.get("answers"):
+            return False
+        if judged_as_is(row, story) is False:
+            stale.add(story["key"])
+            return False
+        return True
+
+    again = {s["key"]: s for s in recheck if usable(s)}
+    judged = [s for s in (again.get(s["key"], s) for s in judged) if usable(s)]
     caption_right = caption_total = 0
     truth = collections.defaultdict(lambda: [0, 0])  # version -> [true, judged], only titles shown as written
     why = collections.defaultdict(collections.Counter)  # version -> {reason: untrue titles giving it}
     notes = collections.defaultdict(list)  # version -> [{key, note}] of untrue titles
     best = collections.Counter()
     for story in judged:
-        answers = story.get("answers") or {}
-        row = by_key.get(story["key"])
-        if row is None:
-            continue
+        answers, row = story["answers"], by_key[story["key"]]
+        stale.discard(story["key"])  # only its other export was
+        unverified += judged_as_is(row, story) is None
         for value in (answers.get("captions") or {}).values():
             caption_total += 1
             caption_right += value == "right"
@@ -433,6 +458,8 @@ def score(results, judged):
         "why": {name: dict(sorted(counts.items())) for name, counts in sorted(why.items())},
         "notes": dict(sorted(notes.items())),
         "best": dict(best),
+        "stale": sorted(stale),
+        "unverified": unverified,
     }
 
 
@@ -483,11 +510,11 @@ def main():
         return
     with open(args.judged, encoding="utf-8") as file:
         judged = json.load(file)["stories"]
+    recheck = []
     if args.recheck:
         with open(args.recheck, encoding="utf-8") as file:
-            again = {s["key"]: s for s in json.load(file)["stories"] if s.get("answers")}
-        judged = [again.get(s["key"], s) for s in judged]
-    result = score(results, judged)
+            recheck = json.load(file)["stories"]
+    result = score(results, judged, recheck)
     memories_calibrate.write_report(args.report, "stage5-judged",
                                     {"results": args.results, "judged": args.judged, "recheck": args.recheck}, result)
     print(json.dumps(result, ensure_ascii=False, indent=1))

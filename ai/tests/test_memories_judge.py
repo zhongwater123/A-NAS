@@ -162,6 +162,30 @@ class JudgeTest(unittest.TestCase):
             self.assertNotEqual(shown(row("k")), first)
         self.assertNotEqual(shown(row("k"), truth_only=True), first)
 
+    def test_answers_given_before_the_story_was_written_again_do_not_count(self):
+        before = {**row("k", "template"), "key_photos": ["camroll:u/1", "camroll:u/2"]}
+        now = {**row("k"), "key_photos": ["camroll:u/1", "camroll:u/2"]}
+        now["captioned"]["title"] = "重写的标题"
+
+        def export(story, value, order=("captioned", "template")):
+            return {"key": "u|k", "order": list(order), "answers": {"truth": {"甲": value}},
+                    "id": judge.answer_id(story, list(order), story["key_photos"], len(order) == 1)}
+
+        def counts(results, *exports):
+            result = judge.score(results, *exports)
+            return {name: v["true"] for name, v in result["truth"].items()}, result["stale"], result["unverified"]
+
+        old, new = export(before, "true"), export(now, "false")
+        self.assertEqual(counts([before], [old]), ({"captioned:template": 1}, [], 0))
+        self.assertEqual(counts([now], [old]), ({}, ["u|k"], 0))
+        self.assertEqual(counts([now], [export(now, "true", ["captioned"])]), ({"captioned:model": 1}, [], 0))
+        self.assertEqual(counts([now], [old], [new]), ({"captioned:model": 0}, [], 0))  # judged again since
+        self.assertEqual(counts([now], [new], [old]), ({"captioned:model": 0}, [], 0))  # an old recheck replaces nothing
+        for key in ("id", "key_photos"):  # an export, or results, from before these were stored
+            export_, results = ({k: v for k, v in source.items() if k != key} for source in (new, now))
+            self.assertEqual(counts([results], [export_]), ({"captioned:model": 0}, [], 1))
+        self.assertIn("({{key: s.key, id: s.id,", judge.PAGE)
+
     def test_a_page_of_one_version_scores(self):
         results = [row("k1")]
         judged = [{"key": "u|k1", "order": ["captioned"], "answers": {"truth": {"甲": "false"}}},
