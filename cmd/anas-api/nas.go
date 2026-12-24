@@ -91,5 +91,5 @@ func nasError(err error) error {
 		errors.Is(err, fs.ErrNotExist), errors.Is(err, fs.ErrPermission):
 		return photos.ErrNotFound
 	}
-	return fmt.Errorf("%w: %w", photos.ErrOriginalUnavailable, err)
+	return fmt.Errorf("%w: %v", photos.ErrOriginalUnavailable, err)
 }

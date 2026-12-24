@@ -69,7 +69,9 @@ func (s *Service) openNAS(ctx context.Context, source NASSource) (*os.File, stri
 	case errors.Is(err, ErrNotFound):
 		return nil, "", ErrNotFound
 	case err != nil:
-		return nil, "", fmt.Errorf("%w: %w", ErrOriginalUnavailable, err)
+		// Its text only: the socket of a stopped Product Service does not
+		// exist either, and fs.ErrNotExist says that the original is gone.
+		return nil, "", fmt.Errorf("%w: %v", ErrOriginalUnavailable, err)
 	case file == nil:
 		return nil, "", ErrNotFound
 	}

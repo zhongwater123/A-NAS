@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"strings"
@@ -215,7 +216,8 @@ func TestNASOriginalUnavailableIsNotMissing(t *testing.T) {
 	away := true
 	f.service.SetNASOpener(func(context.Context, photos.NASSource) (*os.File, error) {
 		if away {
-			return nil, errors.New("connection refused")
+			// As dialing the socket a stopped Product Service removed.
+			return nil, fmt.Errorf("dial unix: %w", fs.ErrNotExist)
 		}
 		return os.Open(path)
 	})

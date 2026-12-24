@@ -38,14 +38,14 @@ func RemoteNASOpener(socket string) NASOpener {
 		defer cancel()
 		conn, err := (&net.Dialer{}).DialContext(ctx, "unix", socket)
 		if err != nil {
-			return nil, fmt.Errorf("%w: %w", photos.ErrOriginalUnavailable, err)
+			return nil, fmt.Errorf("%w: %v", photos.ErrOriginalUnavailable, err)
 		}
 		defer conn.Close()
 		stop := context.AfterFunc(ctx, func() { _ = conn.Close() })
 		defer stop()
 		unixConn := conn.(*net.UnixConn)
 		if err := unixmsg.Write(unixConn, source, nil, nasRequestLimit); err != nil {
-			return nil, fmt.Errorf("%w: %w", photos.ErrOriginalUnavailable, err)
+			return nil, fmt.Errorf("%w: %v", photos.ErrOriginalUnavailable, err)
 		}
 		var reply nasReply
 		file, err := unixmsg.Read(unixConn, &reply, nasRequestLimit)
