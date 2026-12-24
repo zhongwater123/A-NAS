@@ -19,7 +19,7 @@ import { CatalogApp, readApps } from "./api";
 import styles from "./appcenter.module.css";
 import { CategoryPage, CategoryTile, Discover, Installed, listedAsInstalled, SearchResults } from "./Browse";
 import { InstallSheet, UninstallDialog } from "./InstallSheet";
-import { categories, categoryOf, isBusy, search } from "./model";
+import { categories, categoryOf, isBusy, otherCategory, search } from "./model";
 import { preloadMarkdown } from "./parts";
 
 const busyPollInterval = 1_500;
@@ -125,7 +125,8 @@ export function AppCenterPanel({ onOpenDocker }: { onOpenDocker?: (appID: string
   }
 
   const searching = query.trim() !== "";
-  const category = view.kind === "category" ? categories.find((item) => item.id === view.id) : undefined;
+  const category =
+    view.kind === "category" ? [...categories, otherCategory].find((item) => item.id === view.id) : undefined;
   const backLabel = searching ? "搜索结果" : view.kind === "installed" ? "已安装" : (category?.label ?? "发现");
   let page: ReactNode;
   if (!list) {
@@ -237,8 +238,8 @@ export function AppCenterPanel({ onOpenDocker }: { onOpenDocker?: (appID: string
           }
         />
         <p className={styles.acNavLabel}>分类</p>
-        {categories.map((item) => {
-          const count = apps.filter((app) => app.category === item.id).length;
+        {[...categories, ...(list ? [otherCategory] : [])].map((item) => {
+          const count = apps.filter((app) => categoryOf(app) === item).length;
           if (list && count === 0) return null;
           return (
             <NavItem
