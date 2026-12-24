@@ -366,20 +366,20 @@ export function FilePanel({
     setPreviewedID(selectedID);
     setFailedPreviewID("");
   }
-  const viewable = visibleItems.flatMap((item) =>
+  const visiblePreviews = visibleItems.flatMap((item) =>
     item.entry?.kind === "file" && isViewable(item.name) ? [item.entry] : [],
   );
+  const currentPreview = entries.find(
+    (entry) => entry.id === viewingID && entry.kind === "file" && isViewable(entry.name),
+  );
+  // A filter can hide the viewed file without removing it from the folder.
+  // Keep just that preview open; do not add other hidden files to navigation.
+  const viewable =
+    currentPreview && !visiblePreviews.some((entry) => entry.id === viewingID) ? [currentPreview] : visiblePreviews;
   const viewingIndex = viewable.findIndex((entry) => entry.id === viewingID);
   // A finished read can remove the preview without calling its close button.
   // A search filter or an unfinished/failed read must not retire the preview.
-  if (
-    viewingID &&
-    viewingIndex < 0 &&
-    spaceID &&
-    !loading &&
-    !listingError &&
-    !entries.some((entry) => entry.id === viewingID && entry.kind === "file" && isViewable(entry.name))
-  ) {
+  if (viewingID && viewingIndex < 0 && spaceID && !loading && !listingError && !currentPreview) {
     setViewingID("");
   }
   const selectedSpaceLabel = selectedSpace

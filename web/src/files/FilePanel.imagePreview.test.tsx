@@ -51,6 +51,37 @@ function fixture() {
 }
 
 describe("file image preview version", () => {
+  it("keeps an open preview when a same-file rename removes it from the folder search", async () => {
+    const { user, refresh } = fixture();
+    await row(/a\.heic/);
+    await refresh("a.marker.png");
+    const query = screen.getByRole("searchbox", { name: "搜索当前目录" });
+    await user.type(query, "a.");
+    await user.dblClick(await row(/a\.heic/));
+    await screen.findByRole("dialog", { name: "预览 a.heic" });
+    await refresh("a.updated.png", { ...v1, name: "z.heic" });
+    const preview = await screen.findByRole("dialog", { name: "预览 z.heic" });
+    expect(query).toHaveValue("a.");
+    expect(screen.queryByRole("row", { name: /z\.heic/ })).toBeNull();
+    expect(within(preview).queryByRole("button", { name: "下一个" })).toBeNull();
+    await user.keyboard("{ArrowRight}");
+    expect(preview).toBeVisible();
+    await user.keyboard("{Escape}");
+    expect(screen.queryByRole("dialog")).toBeNull();
+    await user.dblClick(await row(/a\.updated\.png/));
+    expect(await screen.findByRole("dialog", { name: "预览 a.updated.png" })).toBeVisible();
+  });
+
+  it("closes the preview when a successful folder refresh removes the viewed file", async () => {
+    const { user, refresh } = fixture();
+    await user.dblClick(await row(/a\.heic/));
+    await screen.findByRole("dialog", { name: "预览 a.heic" });
+    await refresh("b-replaced.png", { ...v1, id: "file:replacement", name: "replacement.heic" });
+    expect(screen.queryByRole("dialog")).toBeNull();
+    await user.dblClick(await row(/replacement\.heic/));
+    expect(await screen.findByRole("dialog", { name: "预览 replacement.heic" })).toBeVisible();
+  });
+
   it("recovers the details preview when the same file gets a new HEIF preview URL", async () => {
     const { user, refresh } = fixture();
     await user.click(await row(/a\.heic/));
