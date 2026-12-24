@@ -43,7 +43,7 @@ function AccountTodos({ userId, intent, onIntentHandled }: Props) {
   const reminders = useTodoReminders(userId);
   const acknowledgement = useAcknowledgeReminders(userId);
   const [editing, setEditing] = useState<Todo | "new">();
-  const [marked, setMarked] = useState<string>();
+  const [marked, setMarked] = useState<{ todoId: string }>();
   const root = useRef<HTMLDivElement>(null);
   const scroller = useRef<HTMLDivElement>(null);
   const { toast, element: toasts } = useToasts();
@@ -61,7 +61,7 @@ function AccountTodos({ userId, intent, onIntentHandled }: Props) {
     readTodos(userId)
       .then(
         (items) => {
-          if (current && items.some((item) => item.id === intent.todoId)) setMarked(intent.todoId);
+          if (current && items.some((item) => item.id === intent.todoId)) setMarked(intent);
         },
         () => undefined,
       )
@@ -78,7 +78,7 @@ function AccountTodos({ userId, intent, onIntentHandled }: Props) {
     if (!marked) return;
     const view = scroller.current;
     const row = [...(view?.querySelectorAll<HTMLElement>("[data-todo-id]") ?? [])].find(
-      (element) => element.dataset.todoId === marked,
+      (element) => element.dataset.todoId === marked.todoId,
     );
     if (view && row) scrollInside(view, row, true);
     const timer = window.setTimeout(() => setMarked(undefined), MARK_MS);
@@ -174,7 +174,7 @@ function AccountTodos({ userId, intent, onIntentHandled }: Props) {
     const waiting = todos.filter((item) => snoozed(item, now));
     const closed = todos.filter((item) => item.status !== "open");
     const row = (item: Todo, aside: ReactNode, actions: ReactNode) => (
-      <TodoRow key={item.id} item={item} marked={marked === item.id} aside={aside} actions={actions} />
+      <TodoRow key={item.id} item={item} marked={marked?.todoId === item.id} aside={aside} actions={actions} />
     );
     return (
       <div className={styles.tdScroll} ref={scroller}>
