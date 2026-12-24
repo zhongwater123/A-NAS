@@ -107,7 +107,20 @@ export function Sidebar({
         }}
       >
         {query && (
-          <button type="button" aria-label="清除搜索" onClick={() => onQuery("")}>
+          <button
+            type="button"
+            aria-label="清除搜索"
+            onClick={(event) => {
+              if (
+                event.detail === 0 &&
+                place.kind === "search" &&
+                event.currentTarget.ownerDocument.activeElement === event.currentTarget
+              ) {
+                searchRef.current?.focus();
+              }
+              onQuery("");
+            }}
+          >
             <X />
           </button>
         )}
