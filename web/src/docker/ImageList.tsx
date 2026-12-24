@@ -4,7 +4,7 @@ import { formatBytes } from "../lib/bytes";
 import { ContainerImage, ContainerSnapshot, ContainerSummary } from "./api";
 import { DetailTab } from "./ContainerDetail";
 import styles from "./docker.module.css";
-import { formatAgo, formatDateTime, imageUsers, matchesImageQuery, shortID, splitReference } from "./model";
+import { formatAgo, formatDateTime, matchesImageQuery, projectImageUsers, shortID, splitReference } from "./model";
 import { Empty } from "./parts";
 
 interface ImagePageProps {
@@ -23,10 +23,11 @@ interface Row {
 }
 
 export function ImagePage({ snapshot, query, refreshing, embedded, onRefresh, onOpen }: ImagePageProps) {
-  const rows: Row[] = snapshot.images
+  const images = snapshot.images
     .filter((image) => matchesImageQuery(image, query))
-    .sort((a, b) => Date.parse(b.createdAt) - Date.parse(a.createdAt))
-    .map((image) => ({ image, users: imageUsers(image, snapshot.containers) }));
+    .sort((a, b) => Date.parse(b.createdAt) - Date.parse(a.createdAt));
+  const users = projectImageUsers(images, snapshot.containers);
+  const rows: Row[] = images.map((image) => ({ image, users: users.get(image) ?? [] }));
 
   if (embedded) {
     if (rows.length === 0) return null;
