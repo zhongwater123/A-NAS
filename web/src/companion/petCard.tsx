@@ -33,11 +33,11 @@ import {
 } from "../assistant/taskNotices";
 import type { AssistantTaskNotice } from "../desktop/api";
 import { isLocalConsole, localConsoleCovered, onLocalConsoleDismissed } from "../lib/localConsole";
-import { MenuAt, MenuItem } from "../ui/Menu";
 import { companionPhysics, companionWeights, installedAnimations, workStatusTexts } from "./animations";
 import { BEHAVIORS, behaviorLine, shortDetail } from "./behaviors";
 import { behindWindow, useBehindWindow, watchBehindWindow } from "./behindWindow";
 import type { CompanionOpeners, InstalledAnimations } from "./Companion";
+import { CompanionMenu } from "./CompanionMenu";
 import styles from "./companion.module.css";
 import { prefersMov } from "./dsh-pet/client/pet/animation/media";
 import { createPetCard } from "./dsh-pet/client/pet/card/pet-card";
@@ -471,6 +471,11 @@ function Card({
   // what VNAS asks for plays as ever.
   const hidden = useBehindWindow();
   const [menu, setMenu] = useState<{ x: number; y: number } | null>(null);
+  const closeMenu = useCallback(() => setMenu(null), []);
+  const focusPet = useCallback(
+    () => clipSpeed.current?.querySelector<HTMLElement>(".dsh-pet-hit")?.focus(),
+    [clipSpeed],
+  );
   /**
    * A sleep or wake written while the page is hidden or under the local console's screen saver: it is
    * applied when the member is back, its animations being videos too.
@@ -938,12 +943,6 @@ function Card({
     if (hit && hit.getAttribute("aria-describedby") !== troubleLine) hit.setAttribute("aria-describedby", troubleLine);
   });
 
-  // A right click on the companion, a long press (dsh-pet's drag.ts sends the same contextmenu) or the
-  // menu key opens its own small menu (the desktop's Radix menu, ui/Menu.tsx): quiet (it sleeps) or wake,
-  // and hide on this device, the same modes as Settings (quiet.ts). Hidden, it is called back in Settings'
-  // overview.
-  const mode = useCompanionMode();
-
   const ask = useRef<() => boolean>(() => false);
   useEffect(() => {
     ask.current = () => {
@@ -1098,20 +1097,7 @@ function Card({
       <p className="sr-only" aria-live="polite">
         {spoken.text && <span key={spoken.count}>{spoken.text}</span>}
       </p>
-      <MenuAt
-        at={menu}
-        label="大肥鱼"
-        className={styles.menu}
-        onClose={() => setMenu(null)}
-        returnFocus={() => clipSpeed.current?.querySelector<HTMLElement>(".dsh-pet-hit")?.focus()}
-        keepOpenOn=".dsh-pet-hit"
-      >
-        <MenuItem onSelect={() => setCompanionMode(mode === "quiet" ? "normal" : "quiet")}>
-          {mode === "quiet" ? "叫醒她" : "让她安静"}
-        </MenuItem>
-        <MenuItem onSelect={() => setCompanionMode("hidden")}>隐藏伙伴</MenuItem>
-        <small>隐藏后在 设置 → 概览 里打开</small>
-      </MenuAt>
+      <CompanionMenu at={menu} onClose={closeMenu} returnFocus={focusPet} />
       {/* On the page from the start, so that a trouble that comes is read out as it comes. */}
       <p id={troubleLine} className="sr-only" aria-live="polite">
         {trouble ? `设备需要处理：${trouble.text}` : ""}

@@ -16,13 +16,9 @@ import styles from "./family.module.css";
 import { ItemMenu, MemberFace, type MenuItem, useMemberName } from "./parts";
 import { useWall } from "./useWall";
 
-// Members is 家人 (亲友团): who asks to join, who is in the family, and the
-// letters the family leaves for the baby to read when grown.
-export function Members({ baby }: { baby: FamilyBaby }) {
+function useMemberAction() {
   const family = useFamily();
-  const nameOf = useMemberName();
-  const { overview } = family;
-  const run = async (work: () => Promise<unknown>, done?: string) => {
+  return async (work: () => Promise<unknown>, done?: string) => {
     try {
       await work();
       await family.reload();
@@ -33,6 +29,57 @@ export function Members({ baby }: { baby: FamilyBaby }) {
       family.toast({ text: familyError(caught), tone: "error" });
     }
   };
+}
+
+// Join requests belong to the family, even before it has a baby channel.
+export function JoinRequests() {
+  const { overview } = useFamily();
+  const nameOf = useMemberName();
+  const run = useMemberAction();
+  if (!overview.me.guardian || !overview.requests.length) return null;
+  return (
+    <section className={styles.fcBoardSection}>
+      <h3>申请加入</h3>
+      <ul className={styles.fcRows}>
+        {overview.requests.map((request) => (
+          <li key={request.accountId}>
+            <MemberFace accountId={request.accountId} username={request.username} className={styles.fcFace} />
+            <span className={styles.fcRowMain}>
+              {nameOf(request.accountId, request.username).name}
+              <small>
+                想以“{request.role}”的身份加入 · {relativeTime(request.requestedAt)}
+              </small>
+            </span>
+            <button
+              type="button"
+              className={styles.fcSecondary}
+              onClick={() => void run(() => rejectJoin(request.accountId))}
+            >
+              拒绝
+            </button>
+            <button
+              type="button"
+              className={styles.fcPrimary}
+              onClick={() =>
+                void run(() => approveJoin(request.accountId, request.revision), `${request.role}已加入家庭`)
+              }
+            >
+              同意
+            </button>
+          </li>
+        ))}
+      </ul>
+    </section>
+  );
+}
+
+// Members is 家人 (亲友团): who asks to join, who is in the family, and the
+// letters the family leaves for the baby to read when grown.
+export function Members({ baby }: { baby: FamilyBaby }) {
+  const family = useFamily();
+  const nameOf = useMemberName();
+  const { overview } = family;
+  const run = useMemberAction();
 
   const menu = (member: FamilyMember): MenuItem[] => {
     const name = nameOf(member.accountId, member.username).name;
@@ -94,40 +141,7 @@ export function Members({ baby }: { baby: FamilyBaby }) {
         </div>
       </header>
 
-      {overview.requests.length > 0 && (
-        <section className={styles.fcBoardSection}>
-          <h3>申请加入</h3>
-          <ul className={styles.fcRows}>
-            {overview.requests.map((request) => (
-              <li key={request.accountId}>
-                <MemberFace accountId={request.accountId} username={request.username} className={styles.fcFace} />
-                <span className={styles.fcRowMain}>
-                  {nameOf(request.accountId, request.username).name}
-                  <small>
-                    想以“{request.role}”的身份加入 · {relativeTime(request.requestedAt)}
-                  </small>
-                </span>
-                <button
-                  type="button"
-                  className={styles.fcSecondary}
-                  onClick={() => void run(() => rejectJoin(request.accountId))}
-                >
-                  拒绝
-                </button>
-                <button
-                  type="button"
-                  className={styles.fcPrimary}
-                  onClick={() =>
-                    void run(() => approveJoin(request.accountId, request.revision), `${request.role}已加入家庭`)
-                  }
-                >
-                  同意
-                </button>
-              </li>
-            ))}
-          </ul>
-        </section>
-      )}
+      <JoinRequests />
 
       <ul className={styles.fcPeople} aria-label="家人">
         {overview.members.map((member) => {

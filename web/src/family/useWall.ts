@@ -3,6 +3,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 
 import { accessLost } from "../api/access";
 import { addWallMessage, deleteComment, type FamilyComment, familyError, listWall, requestKey } from "./api";
+import { useDraft } from "./drafts";
 import { familyQueryClient } from "./queries";
 
 type Page =
@@ -50,7 +51,7 @@ function applyReceipt(data: WallData | undefined, receipt: Receipt, error: strin
 
 export function useWall(userId: string, babyId: string, onWriteError: (error: unknown) => void) {
   const [queries] = useState(familyQueryClient);
-  const [draft, setDraft] = useState(() => newDraft(""));
+  const [draft, setDraft] = useDraft(`wall/${babyId}`, () => newDraft(""));
   const mounted = useRef(false);
   useEffect(() => {
     mounted.current = true;
@@ -106,9 +107,10 @@ export function useWall(userId: string, babyId: string, onWriteError: (error: un
       mutationKey: sendKey,
       mutationFn: (submitted: typeof draft) => submitted.send(babyId),
       onSuccess: (note, submitted) => {
-        if (!mounted.current) return;
-        // The user may have already written another draft, even with the same text.
+        // The user may have already written another draft, even with the same
+        // text. The draft outlives this wall, so it is sent either way.
         setDraft((current) => (current === submitted ? newDraft("") : current));
+        if (!mounted.current) return;
         return publish({ kind: "sent", note });
       },
       onError: writeFailed,
@@ -137,7 +139,7 @@ export function useWall(userId: string, babyId: string, onWriteError: (error: un
           : "");
   return {
     draft: draft.text,
-    edit: (text: string) => setDraft(newDraft(text)),
+    edit: (text: string) => setDraft(() => newDraft(text)),
     denied: Boolean(denied),
     sending: send.isPending,
     send: () => {

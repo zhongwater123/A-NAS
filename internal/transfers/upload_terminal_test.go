@@ -325,13 +325,20 @@ CREATE TRIGGER reject_marker BEFORE UPDATE ON transfers WHEN NEW.error_code = 'u
 BEGIN SELECT RAISE(ABORT, 'simulated marker failure'); END`); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := s.FinishUpload(f.ctx, f.alice, item.ID); err == nil {
-		t.Fatal("missing marker must prevent commit")
+	if _, err := s.FinishUpload(f.ctx, f.alice, item.ID); !errors.Is(err, ErrUploadReceiptPending) {
+		t.Fatalf("finish without a marker = %v, want ErrUploadReceiptPending", err)
 	}
 	if _, err := os.Stat(filepath.Join(f.root, "blocked.txt")); !errors.Is(err, os.ErrNotExist) {
 		t.Fatalf("unexpected destination after marker failure: %v", err)
 	}
-	if got := f.state(t, f.alice, item.ID); got.State != StateFailed {
-		t.Fatalf("state = %v", got.State)
+	if got := f.state(t, f.alice, item.ID); got.State != StateRunning {
+		t.Fatalf("state = %v, want the upload kept", got.State)
 	}
+	if _, err := s.store.db.ExecContext(f.ctx, "DROP TRIGGER reject_marker"); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := s.FinishUpload(f.ctx, f.alice, item.ID); err != nil || got.State != StateCompleted {
+		t.Fatalf("finish once the marker can be saved = %#v, %v", got, err)
+	}
+	f.wantContent(t, "blocked.txt", "hello")
 }

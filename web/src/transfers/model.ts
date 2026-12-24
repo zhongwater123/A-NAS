@@ -103,12 +103,24 @@ const phaseStatus: Record<UploadPhase, ItemStatus> = {
   skipped: "skipped",
 };
 
+// isSaving says that every byte was sent and the NAS is storing the file. It
+// may do so for a while after it ended the request, and the queue asks again.
+export const isSaving = (item: Pick<TransferItem, "direction" | "status" | "total" | "transferred" | "external">) =>
+  item.direction === "upload" &&
+  !item.external &&
+  item.status === "running" &&
+  item.total > 0 &&
+  item.transferred >= item.total;
+
 export function transferItems(snapshot: TransferSnapshot): TransferItem[] {
   const server = new Map(snapshot.server.map((transfer) => [transfer.id, transfer]));
   const owned = new Set<string>();
   const items: TransferItem[] = snapshot.uploads.map((upload) => {
     const remote = upload.transferId ? server.get(upload.transferId) : undefined;
     for (const id of [upload.transferId, ...(upload.superseded ?? [])]) if (id) owned.add(id);
+    // The NAS says why a file it has in full is not saved yet.
+    const waits = (upload.phase === "queued" || upload.phase === "running") && upload.transferred >= upload.size;
+    const error = upload.error ?? (waits ? remote?.error : undefined);
     return {
       // The NAS knows the folders a folder upload created; before it answers,
       // the target stands in.
@@ -122,8 +134,11 @@ export function transferItems(snapshot: TransferSnapshot): TransferItem[] {
       total: upload.size,
       transferred: upload.transferred,
       speed: upload.speed,
-      status: phaseStatus[upload.phase],
-      failure: upload.refused?.text ?? (upload.error ? failureText(upload.error.code) : undefined),
+      status:
+        upload.phase === "queued" && upload.size > 0 && upload.transferred >= upload.size
+          ? "running"
+          : phaseStatus[upload.phase],
+      failure: upload.refused?.text ?? (error ? failureText(error.code) : undefined),
       hold: upload.hold,
       savedName: upload.savedName ?? remote?.savedName,
       replaced: upload.replaced ?? remote?.replaced,

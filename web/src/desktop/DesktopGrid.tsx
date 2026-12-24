@@ -11,6 +11,7 @@ import {
 import { createPortal } from "react-dom";
 
 import styles from "./desktop.module.css";
+import { ignoreRestOfClicks } from "./launchClick";
 import { moveItem, useDesktopOrder } from "./useDesktopOrder";
 
 export interface DesktopApp {
@@ -138,9 +139,10 @@ export function DesktopGrid({ apps, phone }: { apps: DesktopApp[]; phone: boolea
   };
 
   useLayoutEffect(() => {
+    const reducedMotion = window.matchMedia?.("(prefers-reduced-motion: reduce)").matches;
     positions.current.forEach((previous, id) => {
       const slot = slots.current.get(id);
-      if (!slot || id === drag.current?.id || typeof slot.animate !== "function") return;
+      if (reducedMotion || !slot || id === drag.current?.id || typeof slot.animate !== "function") return;
       const x = previous.left - slot.offsetLeft;
       const y = previous.top - slot.offsetTop;
       if (x || y) {
@@ -258,6 +260,8 @@ export function DesktopGrid({ apps, phone }: { apps: DesktopApp[]; phone: boolea
     const step = keyboardSteps[event.key];
     if (!event.altKey || !step || !gridRef.current) return;
     event.preventDefault();
+    // The pointer gesture owns the order until it commits or cancels.
+    if (drag.current) return;
     const columns = Math.max(
       1,
       getComputedStyle(gridRef.current).gridTemplateColumns.split(" ").filter(Boolean).length,
@@ -308,7 +312,11 @@ export function DesktopGrid({ apps, phone }: { apps: DesktopApp[]; phone: boolea
                 aria-label={app.ariaLabel}
                 aria-disabled={app.unavailable && !app.onClick ? true : undefined}
                 disabled={app.disabled}
-                onClick={app.onClick}
+                onClick={(event) => {
+                  if (!app.onClick) return;
+                  ignoreRestOfClicks(event);
+                  app.onClick();
+                }}
               >
                 <ShortcutContents app={app} />
               </button>
