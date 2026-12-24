@@ -16,7 +16,7 @@ import { formatBytes } from "../lib/bytes";
 import { isPDFPreviewable, isTextPreviewable } from "../lib/fileTypes";
 import viewerStyles from "../ui/viewer.module.css";
 import { fileVisualURL } from "./preview";
-import { useFileText } from "./useTextPreview";
+import type { TextPreview } from "./useTextPreview";
 
 // A press that moved this far, in px, before its release was a drag, not a click.
 const dragDistance = 6;
@@ -27,6 +27,7 @@ const dragDistance = 6;
 // (docs/specs/basic-storage-and-sharing.md).
 export function FileViewer({
   entries,
+  content,
   index,
   onIndex,
   onClose,
@@ -34,6 +35,7 @@ export function FileViewer({
   vnasPrivate,
 }: {
   entries: FileEntry[];
+  content?: TextPreview;
   index: number;
   onIndex: (index: number) => void;
   onClose: () => void;
@@ -42,10 +44,19 @@ export function FileViewer({
   vnasPrivate?: string;
 }) {
   const layer = useRef<HTMLDivElement>(null);
+  const image = useRef<HTMLImageElement>(null);
+  const zoomControl = useRef<HTMLButtonElement | null>(null);
+  const setZoomControl = useCallback((node: HTMLButtonElement | null) => {
+    const previous = zoomControl.current;
+    // Retiring the focused zoom button must not strand the viewer keyboard.
+    // Never move focus back from the file list or another window.
+    if (!node && previous && document.activeElement === previous) layer.current?.focus({ preventScroll: true });
+    zoomControl.current = node;
+  }, []);
   const entry = entries[index];
   const pdf = isPDFPreviewable(entry.name);
   const text = !pdf && isTextPreviewable(entry.name);
-  const content = useFileText(text ? entry : undefined);
+  const src = fileVisualURL(entry);
   const [state, setState] = useState<"loading" | "ready" | "failed">("loading");
   const [size, setSize] = useState<{ width: number; height: number }>();
   const [zoomed, setZoomed] = useState(false);
@@ -74,8 +85,8 @@ export function FileViewer({
   // what both of its ends have in common, so one that selected text from or
   // to beyond its edge would otherwise count as a click beside the file.
   const beside = useRef<{ x: number; y: number }>(undefined);
-  // Another file starts afresh.
-  const shown = JSON.stringify([entry.id, pdf]);
+  // A changed preview URL belongs to a different rendition, even for the same file ID.
+  const shown = JSON.stringify([entry.id, pdf, src]);
   const [shownBefore, setShownBefore] = useState(shown);
   if (shownBefore !== shown) {
     setShownBefore(shown);
@@ -90,9 +101,29 @@ export function FileViewer({
       event.stopPropagation();
       onClose();
     }
-    // With Shift an arrow extends the selection in a text; with the other
-    // modifiers it is the browser's.
-    if (pdf || event.shiftKey || event.ctrlKey || event.altKey || event.metaKey) return;
+    if (pdf) return;
+    if (event.key === "Tab" && !event.defaultPrevented) {
+      const viewer = event.currentTarget;
+      const focused = viewer.ownerDocument.activeElement;
+      if (viewer.contains(focused)) {
+        // Include the scrollable text in the tab order. Collect the
+        // current controls because zoom, failure downloads and paging can change.
+        const controls = viewer.querySelectorAll<HTMLElement>("a[href], button:enabled, pre[tabindex]");
+        const first = controls[0];
+        const last = controls[controls.length - 1];
+        const next =
+          event.shiftKey && (focused === first || focused === viewer)
+            ? last
+            : !event.shiftKey && focused === last
+              ? first
+              : undefined;
+        if (next) {
+          event.preventDefault();
+          next.focus();
+        }
+      }
+    }
+    if (event.shiftKey || event.ctrlKey || event.altKey || event.metaKey) return;
     if (many && event.key === "ArrowLeft") {
       event.preventDefault();
       step(-1);
@@ -131,6 +162,7 @@ export function FileViewer({
             <button
               type="button"
               className={viewerStyles.fvIcon}
+              ref={setZoomControl}
               aria-label={zoomed ? "适合窗口" : "实际大小"}
               title={zoomed ? "适合窗口" : "实际大小"}
               onClick={() => setZoomed(!zoomed)}
@@ -142,7 +174,7 @@ export function FileViewer({
           {!text && (
             <a
               className={viewerStyles.fvIcon}
-              href={fileVisualURL(entry)}
+              href={src}
               target="_blank"
               rel="noopener noreferrer"
               aria-label="在新标签页打开"
@@ -179,7 +211,7 @@ export function FileViewer({
         }}
       >
         {pdf ? (
-          <iframe key={entry.id} className={viewerStyles.fvPdf} src={fileVisualURL(entry)} title={entry.name} />
+          <iframe key={entry.id} className={viewerStyles.fvPdf} src={src} title={entry.name} />
         ) : text ? (
           content?.content !== undefined ? (
             // A region the keyboard can focus, so a long text scrolls with it too.
@@ -228,17 +260,21 @@ export function FileViewer({
               </div>
             )}
             <img
-              key={entry.id}
+              key={src}
+              ref={image}
               className={state === "ready" ? viewerStyles.ready : ""}
-              src={fileVisualURL(entry)}
+              src={src}
               alt={entry.name}
               draggable={false}
               title={zoomed ? "点击适合窗口" : "点击查看实际大小"}
               onLoad={(event) => {
+                if (image.current !== event.currentTarget) return;
                 setState("ready");
                 setSize({ width: event.currentTarget.naturalWidth, height: event.currentTarget.naturalHeight });
               }}
-              onError={() => setState("failed")}
+              onError={(event) => {
+                if (image.current === event.currentTarget) setState("failed");
+              }}
               onClick={() => setZoomed(!zoomed)}
             />
           </>

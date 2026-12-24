@@ -2,11 +2,13 @@ package serviceproxy_test
 
 import (
 	"context"
+	"io"
 	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/zhongwater123/A-NAS/internal/accounts"
@@ -75,5 +77,57 @@ func TestOnlyTheVerifiedSessionTokenReachesTheService(t *testing.T) {
 		ServeHTTP(unreachable, httptest.NewRequest(http.MethodGet, "/api/v1/shares", nil))
 	if unreachable.Code != http.StatusServiceUnavailable || unreachable.Body.String() != `{"error":{"code":"service_unavailable","message":"gone"}}`+"\n" {
 		t.Fatalf("unreachable service = %d %s", unreachable.Code, unreachable.Body.String())
+	}
+}
+
+// answeredBody is a request's body as net/http leaves it once the answer has
+// begun: whole, and closed to any later read.
+type answeredBody struct {
+	io.Reader
+	ended bool
+}
+
+func (b *answeredBody) Read(p []byte) (int, error) {
+	if b.ended {
+		return 0, http.ErrBodyReadAfterClose
+	}
+	n, _ := b.Reader.Read(p)
+	b.ended = true
+	return n, io.EOF
+}
+
+func (b *answeredBody) Close() error { return nil }
+
+// An answer that begins while the transport still looks for the end of the
+// request's body arrives whole: the connection it is on stays open.
+func TestAnAnswerBegunAtTheEndOfTheBodyArrivesWhole(t *testing.T) {
+	// Unix socket paths are short; t.TempDir can exceed the limit.
+	dir, err := os.MkdirTemp("", "proxy")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(dir) })
+	socket := filepath.Join(dir, "service.sock")
+	listener, err := net.Listen("unix", socket)
+	if err != nil {
+		t.Fatal(err)
+	}
+	server := &http.Server{Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body, err := io.ReadAll(r.Body)
+		if err != nil {
+			t.Errorf("the service reads the request: %v", err)
+		}
+		_, _ = w.Write(append([]byte("received "), body...))
+	})}
+	go func() { _ = server.Serve(listener) }()
+	t.Cleanup(func() { _ = server.Close() })
+
+	request := httptest.NewRequest(http.MethodPost, "/api/v1/workspace/mcp", nil)
+	request.Body = &answeredBody{Reader: strings.NewReader("question")}
+	request.ContentLength = int64(len("question"))
+	recorder := httptest.NewRecorder()
+	serviceproxy.New(socket, serviceproxy.Unavailable{Code: "service_unavailable"}, nil).ServeHTTP(recorder, request)
+	if recorder.Code != http.StatusOK || recorder.Body.String() != "received question" {
+		t.Fatalf("answer: %d %q", recorder.Code, recorder.Body)
 	}
 }

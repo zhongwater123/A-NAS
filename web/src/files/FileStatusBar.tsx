@@ -13,6 +13,7 @@ export function FileStatusBar({
   filtered,
   spaceID,
   view,
+  preparingDownloads,
   onOpenTransfers,
 }: {
   // The items shown, after the search, of the total the folder holds.
@@ -21,6 +22,7 @@ export function FileStatusBar({
   filtered: boolean;
   spaceID: string;
   view: FileView;
+  preparingDownloads: number;
   onOpenTransfers: () => void;
 }) {
   const transfers = useTransfers();
@@ -45,7 +47,10 @@ export function FileStatusBar({
   ].filter(Boolean);
   return (
     <footer className={styles.fileStatusBar}>
-      <span>{counts.length ? counts.join("，") : "0 个项目"}</span>
+      <span>
+        {counts.length ? counts.join("，") : "0 个项目"}
+        <span aria-live="polite">{preparingDownloads > 0 && ` · 正在准备 ${preparingDownloads} 项下载…`}</span>
+      </span>
       <span>{filtered && `已筛选 ${shown.length}/${total} 项`}</span>
       <span>{totalSize > 0 && `文件共 ${formatBytes(totalSize)}`}</span>
       {uploadsHere.length > 0 && (

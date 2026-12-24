@@ -1,5 +1,5 @@
 import { CircleAlert, FolderPlus } from "lucide-react";
-import { type FormEvent, useId, useState } from "react";
+import { type FormEvent, type KeyboardEventHandler, useId, useState } from "react";
 
 import { nameProblem } from "../lib/fileNames";
 import styles from "./files.module.css";
@@ -10,12 +10,14 @@ import { messageOf } from "./model";
 // closes, instead of staying over the folder after 取消.
 export function NewFolderForm({
   busy,
+  onKeyDown,
   onCreate,
   onCancel,
 }: {
   busy: boolean;
+  onKeyDown: KeyboardEventHandler<HTMLInputElement | HTMLButtonElement>;
   // onCreate makes the folder; what it throws is shown under the form.
-  onCreate: (name: string) => Promise<void>;
+  onCreate: (name: string, form: HTMLFormElement) => Promise<void>;
   onCancel: () => void;
 }) {
   const [problem, setProblem] = useState("");
@@ -29,7 +31,7 @@ export function NewFolderForm({
       return;
     }
     try {
-      await onCreate(name);
+      await onCreate(name, event.currentTarget);
     } catch (caught) {
       setProblem(messageOf(caught));
     }
@@ -46,10 +48,13 @@ export function NewFolderForm({
           required
           aria-invalid={problem ? true : undefined}
           aria-describedby={problem ? problemID : undefined}
+          onKeyDown={onKeyDown}
           onChange={() => setProblem("")}
         />
-        <button disabled={busy}>创建</button>
-        <button type="button" onClick={onCancel}>
+        <button disabled={busy} onKeyDown={onKeyDown}>
+          创建
+        </button>
+        <button type="button" onClick={onCancel} onKeyDown={onKeyDown}>
           取消
         </button>
       </form>

@@ -2010,3 +2010,54 @@ describe("Installed apps on the desktop", () => {
     expect(stopped.getAttribute("aria-disabled")).toBe("true");
   });
 });
+
+it("retires the held Files resize when the real desktop minimizes by keyboard", async () => {
+  serveDesktop();
+  serveWindows();
+  const user = userEvent.setup();
+  render(<App />);
+  const desktop = await screen.findByRole("region", { name: "桌面应用" });
+  await user.click(within(desktop).getByRole("button", { name: "打开文件管理" }));
+  const frame = await screen.findByRole("dialog", { name: "文件管理" });
+  const pane = await within(frame).findByRole("separator", { name: "调整目录栏宽度" });
+  const manager = pane.parentElement!;
+  Object.defineProperty(manager, "clientWidth", { get: () => (frame.hidden ? 0 : 900) });
+  const width = () => manager.style.getPropertyValue("--file-left-pane");
+  const move = (x: number) => user.pointer({ target: document.body, coords: { clientX: x } });
+  const focusByTab = async (target: HTMLElement) => {
+    for (let tries = 0; tries < 60 && document.activeElement !== target; tries++) await user.tab();
+    expect(document.activeElement).toBe(target);
+  };
+  await user.pointer({ keys: "[MouseLeft>]", target: pane, coords: { clientX: 100 } });
+  expect(document.activeElement).toBe(pane);
+  await move(120);
+  expect(width()).toBe("225px");
+  const shelf = within(screen.getByRole("navigation", { name: "已打开窗口" }));
+  const minimize = shelf.getByRole("button", { name: "最小化文件管理" });
+  await focusByTab(minimize);
+  await user.keyboard("{Enter}");
+  expect(frame.hidden).toBe(true);
+  // The mouse remains held. React subtree and DOM node are deliberately kept.
+  const restore = shelf.getByRole("button", { name: "恢复文件管理" });
+  expect(restore).toBe(minimize);
+  expect(document.activeElement).toBe(restore);
+  await user.keyboard("{Enter}");
+  expect(frame.hidden).toBe(false);
+  expect(within(frame).getByRole("separator", { name: "调整目录栏宽度" })).toBe(pane);
+  await move(150);
+  const widthAfterRestore = width();
+  await user.pointer({ keys: "[/MouseLeft]" });
+  expect(widthAfterRestore).toBe("225px");
+
+  await user.pointer({ keys: "[MouseLeft>]", target: pane, coords: { clientX: 100 } });
+  await move(110);
+  expect(width()).toBe("235px");
+  const cancel = new MouseEvent("pointercancel", { bubbles: true });
+  Object.defineProperty(cancel, "pointerId", { value: 1 });
+  fireEvent(document.body, cancel);
+  await move(140);
+  expect(width()).toBe("235px");
+  await user.pointer({ keys: "[/MouseLeft]" });
+  await user.keyboard("{ArrowRight}");
+  expect(width()).toBe("247px");
+});

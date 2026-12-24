@@ -478,7 +478,7 @@ describe("to-do create receipts", () => {
     flow.expectSameCreate(2);
   });
 
-  it("keeps the existing conflict behavior if the row changes after the receipt", async () => {
+  it("keeps real edits, including zero, if an existing row changes after a lost create receipt", async () => {
     const flow = await openCreateWithLostReceipt();
     flow.changeOnServer({ title: "本月物业费", version: 2 });
     fireEvent.change(flow.amount, { target: { value: "0" } });
@@ -487,11 +487,26 @@ describe("to-do create receipts", () => {
     flow.changeOnServer({ title: "新的物业费", version: 3 });
     await flow.save();
 
-    expect(await screen.findByText(/别人刚改过这件事/)).toBeTruthy();
-    expect(screen.queryByRole("dialog")).toBeNull();
-    expect(await screen.findByText("新的物业费")).toBeTruthy();
+    const latest = await screen.findByRole("region", { name: "最新版待办" });
+    expect(within(latest).getByText("新的物业费")).toBeTruthy();
+    const edit = within(screen.getByRole("dialog", { name: "编辑待办" }));
+    expect(edit.getByRole("textbox", { name: "金额（元）" })).toHaveValue("0");
+    expect(edit.getByRole("button", { name: "保存" })).toBeDisabled();
     expect(flow.current()).toMatchObject({ title: "新的物业费", version: 3 });
+    expect(flow.current().amountCents).toBeUndefined();
     expect(flow.patched).toEqual([{ id: "todo_1", version: 2 }]);
+    flow.expectSameCreate(2);
+
+    await flow.user.click(edit.getByRole("radio", { name: "使用最新版：新的物业费" }));
+    await flow.user.click(edit.getByRole("button", { name: "应用选择并继续编辑" }));
+    expect(flow.patched).toEqual([{ id: "todo_1", version: 2 }]);
+    await flow.user.click(edit.getByRole("button", { name: "保存" }));
+    expect(await screen.findByText("已保存")).toBeTruthy();
+    expect(flow.current()).toMatchObject({ title: "新的物业费", version: 4, amountCents: 0 });
+    expect(flow.patched).toEqual([
+      { id: "todo_1", version: 2 },
+      { id: "todo_1", version: 3 },
+    ]);
     flow.expectSameCreate(2);
   });
 

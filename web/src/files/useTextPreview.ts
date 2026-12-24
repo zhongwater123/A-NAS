@@ -1,42 +1,68 @@
 import { QueryClient, useQuery } from "@tanstack/react-query";
 import { useState } from "react";
 
-import type { FileEntry } from "../api.generated";
+import { APIError } from "../api/client";
 import { isTextPreviewable } from "../lib/fileTypes";
 import { readFileTextPreview } from "./api";
 import { FileBrowserItem, messageOf } from "./model";
 
 const textPreviewLimit = 1024 * 1024;
 
-// useFileText reads the text of a file to show it; a file over 1 MiB is not
-// read and says why. It is a query (TanStack Query, #271): another file
-// cancels the download of the last one, and a file shown again is read again.
-export function useFileText(entry: FileEntry | undefined): { content?: string; error?: string } | undefined {
+// useTextPreview reads the text of a text file selected alone; a large one
+// says why it is not shown. It is a query (TanStack Query, #271): selecting
+// another file cancels the download of the last one, and a file selected
+// again is read again.
+export type TextPreview = {
+  id: string;
+  content?: string;
+  error?: string;
+  retry?: () => void;
+  retrying?: boolean;
+};
+
+export function useTextPreview(item: FileBrowserItem | undefined, count: number): TextPreview | undefined {
   const [client] = useState(
     () => new QueryClient({ defaultOptions: { queries: { retry: false, gcTime: 0, refetchOnWindowFocus: false } } }),
   );
-  const tooLarge = (entry?.sizeBytes ?? 0) > textPreviewLimit;
+  const [retryId, setRetryId] = useState<string>();
+  const shown = item?.entry?.kind === "file" && isTextPreviewable(item.name) && count === 1 ? item : undefined;
+  const tooLarge = (shown?.sizeBytes ?? 0) > textPreviewLimit;
   const text = useQuery(
     {
-      queryKey: ["files", "text", entry],
-      queryFn: ({ signal }) => readFileTextPreview(entry!.id, signal),
-      enabled: Boolean(entry) && !tooLarge,
+      queryKey: ["files", "text", shown?.id, shown?.entry, shown?.sizeBytes],
+      queryFn: ({ signal }) => readFileTextPreview(shown!.entry!.id, textPreviewLimit, signal),
+      enabled: Boolean(shown) && !tooLarge,
+      // A NAS on the local network can be reachable without internet access.
+      networkMode: "always",
     },
     client,
   );
-  if (!entry) return undefined;
-  if (tooLarge) return { error: "文本超过 1 MiB，请下载后查看完整内容。" };
-  if (text.data === null) return { error: "无法识别文本的编码，请下载后打开。" };
-  return { content: text.data, error: text.error ? messageOf(text.error) : undefined };
-}
-
-// useTextPreview reads the text of a text file selected alone, for the
-// details panel.
-export function useTextPreview(
-  item: FileBrowserItem | undefined,
-  count: number,
-): { id: string; content?: string; error?: string } | undefined {
-  const shown = item?.entry && isTextPreviewable(item.name) && count === 1 ? item : undefined;
-  const text = useFileText(shown?.entry);
-  return shown && text ? { id: shown.id, ...text } : undefined;
+  // Only keep the retry button mounted for the selection that initiated it.
+  // Query still owns the request, including paused work and cancellation.
+  if (retryId !== undefined && (retryId !== shown?.id || text.fetchStatus === "idle")) setRetryId(undefined);
+  if (!shown) return undefined;
+  if (tooLarge || text.data === null) return { id: shown.id, error: "文本超过 1 MiB，请下载后查看完整内容。" };
+  if (retryId === shown.id && text.fetchStatus !== "idle")
+    return { id: shown.id, error: "正在重试文本预览…", retrying: true };
+  if (text.data && text.data.content === undefined)
+    return { id: shown.id, error: "无法识别文本的编码，请下载后打开。" };
+  if (!text.error) return { id: shown.id, content: text.data?.content };
+  const status = text.error instanceof APIError ? text.error.status : 0;
+  const recoverable =
+    text.error instanceof TypeError ||
+    (text.error instanceof APIError && text.error.code === "network_error") ||
+    status === 408 ||
+    status === 429 ||
+    (status >= 500 && status < 600);
+  return {
+    id: shown.id,
+    content: text.data?.content,
+    error: messageOf(text.error),
+    retry: recoverable
+      ? () => {
+          setRetryId(shown.id);
+          void text.refetch({ cancelRefetch: false });
+        }
+      : undefined,
+  };
 }

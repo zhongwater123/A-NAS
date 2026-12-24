@@ -1,7 +1,7 @@
 import { type InfiniteData, useInfiniteQuery, useMutation } from "@tanstack/react-query";
 import { useEffect, useMemo, useRef, useState } from "react";
 
-import { APIError } from "../api/client";
+import { accessLost } from "../api/access";
 import { addWallMessage, deleteComment, type FamilyComment, familyError, listWall, requestKey } from "./api";
 import { useDraft } from "./drafts";
 import { familyQueryClient } from "./queries";
@@ -25,8 +25,7 @@ async function readPage(babyId: string, cursor: string, signal: AbortSignal): Pr
   } catch (error) {
     // A confirmed denial is a response with no usable notes or cursor, not a
     // transient failure of the last successful read.
-    if (error instanceof APIError && (error.status === 401 || error.status === 403 || error.status === 404))
-      return { kind: "denied", error: familyError(error) };
+    if (accessLost(error)) return { kind: "denied", error: familyError(error) };
     throw error;
   }
 }

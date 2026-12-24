@@ -47,6 +47,9 @@ func (h *handler) screenRoutes() map[string]route {
 		"PATCH /{screenID}":       h.changeScreen,
 		"DELETE /{screenID}":      h.removeScreen,
 		"GET /{screenID}/picture": h.screenPicture,
+		"GET /visitor":            h.visitor,
+		"PUT /visitor":            h.setVisitorWiFi,
+		"POST /visitor":           h.openVisitor,
 	}
 }
 
@@ -183,6 +186,53 @@ func (h *handler) screenPicture(w http.ResponseWriter, r *http.Request, _ family
 	_, _ = w.Write(encoded.Bytes())
 }
 
+// visitorWiFi is the guests' Wi-Fi an administrator saves; a password left
+// out keeps the saved one, an empty one makes the network open.
+type visitorWiFi struct {
+	SSID     string  `json:"ssid"`
+	Password *string `json:"password"`
+}
+
+type visitorSwitch struct {
+	On bool `json:"on"`
+}
+
+// visitor is visitor mode as Settings shows it, without the password
+// (docs/specs/eink-visitor-mode.md).
+func (h *handler) visitor(w http.ResponseWriter, r *http.Request, _ family.Actor) {
+	if !administrator(w, r) {
+		return
+	}
+	state, err := h.store.VisitorState(r.Context())
+	h.reply(w, r, http.StatusOK, state, err)
+}
+
+func (h *handler) setVisitorWiFi(w http.ResponseWriter, r *http.Request, _ family.Actor) {
+	if !administrator(w, r) {
+		return
+	}
+	var body visitorWiFi
+	if !httpjson.Read(w, r, 1<<10, &body) {
+		return
+	}
+	state, err := h.store.SetVisitorWiFi(r.Context(), body.SSID, body.Password)
+	h.reply(w, r, http.StatusOK, state, err)
+}
+
+// openVisitor turns visitor mode on for family.VisitorHours, or off. The
+// screens show it, or go back, the next time they ask.
+func (h *handler) openVisitor(w http.ResponseWriter, r *http.Request, _ family.Actor) {
+	if !administrator(w, r) {
+		return
+	}
+	var body visitorSwitch
+	if !httpjson.Read(w, r, 1<<10, &body) {
+		return
+	}
+	state, err := h.store.OpenVisitor(r.Context(), body.On)
+	h.reply(w, r, http.StatusOK, state, err)
+}
+
 // hostNotice is written at the bottom left of every picture while the
 // Product Service says the NAS needs an administrator.
 const hostNotice = "NAS 需要管理员看一下"
@@ -242,6 +292,7 @@ func (h *handler) deviceNext(w http.ResponseWriter, r *http.Request) {
 	decision := eink.Decide(eink.Ask{
 		Now: now, Known: screen.SeenAt != nil, Shown: shown, Current: key, Dirty: dirty, Pressed: pressed,
 		Poll: time.Duration(screen.PollMinutes) * time.Minute, Turn: content.turn,
+		Called: screen.NextAt != nil && eink.AtNight(screen.NextAt.In(now.Location())), Over: content.over(shown),
 	})
 	answer := deviceAnswer{Action: decision.Action, Reason: decision.Reason, Key: key, Bar: BarPath,
 		ServerTime: now.Format(deviceTime), NextAt: decision.NextAt.Format(deviceTime)}
@@ -361,23 +412,38 @@ type screenContent struct {
 	key  string
 	draw func(*eink.Fonts, time.Time) *image.Gray
 	turn time.Time
+	// ended is the key of the visitor page whose time is up, before any
+	// notice; empty while it is on or once someone turned it off.
+	ended string
+}
+
+// over tells whether shown, a key a screen reports, is the visitor page
+// whose time is up, with or without the notice it may have carried.
+func (c screenContent) over(shown string) bool {
+	return c.ended != "" && (shown == c.ended+":bw" || shown == family.WithNotice(c.ended, hostNotice)+":bw")
 }
 
 // morningTurn is written at the bottom of the morning page.
 var morningTurn = strconv.Itoa(family.MorningUntil) + ":00 后换回待办"
 
 // content is what a screen of role shows at now (docs/specs/eink-screens.md
-// and eink-screens-second-batch.md), with notice at its bottom left. Its key
+// and eink-screens-second-batch.md), with notice at its bottom left; while
+// visitor mode is on, every role shows the visitor page instead. Its key
 // goes by the words as f cuts them short on the picture, so that words past
 // a “…” do not redraw a screen; without fonts, f is nil and the key goes by
 // the whole words.
 func (h *handler) content(ctx context.Context, now time.Time, role, notice string, f *eink.Fonts) (screenContent, error) {
 	var content screenContent
-	var err error
-	switch role {
-	case family.RoleDoor:
+	visitor, guests, err := h.store.ScreenVisitor(ctx)
+	if err != nil {
+		return screenContent{}, err
+	}
+	switch {
+	case guests:
+		content = visitorContent(visitor, notice)
+	case role == family.RoleDoor:
 		content, err = h.doorContent(ctx, now, notice, f)
-	case family.RoleBaby:
+	case role == family.RoleBaby:
 		content, err = h.babyContent(ctx, notice, f)
 	default:
 		content, err = h.todoContent(ctx, now, notice, f)
@@ -386,6 +452,9 @@ func (h *handler) content(ctx context.Context, now time.Time, role, notice strin
 		return screenContent{}, err
 	}
 	content.key = family.WithNotice(content.key, notice)
+	if !guests && !visitor.Until.IsZero() {
+		content.ended = visitor.Key()
+	}
 	return content, nil
 }
 
@@ -455,6 +524,20 @@ func (h *handler) babyContent(ctx context.Context, notice string, f *eink.Fonts)
 			return f.Baby(babyPage(page), notice, at)
 		},
 	}, nil
+}
+
+// visitorContent is the visitor page every screen shows while visitor mode
+// is on, whatever its role; at its end the screens go back by themselves
+// (docs/specs/eink-visitor-mode.md).
+func visitorContent(page family.VisitorPage, notice string) screenContent {
+	return screenContent{
+		key: page.Key(),
+		draw: func(f *eink.Fonts, at time.Time) *image.Gray {
+			return f.Visitor(eink.VisitorPage{SSID: page.SSID, Password: page.Password, QR: page.QR(),
+				Until: page.Until.Format("15:04")}, notice, at)
+		},
+		turn: page.Until,
+	}
 }
 
 // rows are a board's rows as the screen draws them.

@@ -3,7 +3,10 @@
 // write in Chinese Windows (GBK is a part of it). It is undefined when the
 // bytes fit none of these.
 export function decodeText(bytes: ArrayBuffer): string | undefined {
-  const [first, second] = new Uint8Array(bytes, 0, Math.min(2, bytes.byteLength));
+  const [first, second, third] = new Uint8Array(bytes, 0, Math.min(3, bytes.byteLength));
+  // An explicit UTF-8 BOM wins even when the last character is incomplete.
+  // Replace malformed bytes instead of treating the whole file as GB18030.
+  if (first === 0xef && second === 0xbb && third === 0xbf) return new TextDecoder().decode(bytes);
   const encodings =
     first === 0xff && second === 0xfe
       ? ["utf-16le"]

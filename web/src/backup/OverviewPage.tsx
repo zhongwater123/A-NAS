@@ -340,9 +340,8 @@ interface DiskCoverage {
 }
 
 // diskCoverage says what a failed disk takes, from the data volume's layout
-// and health (ADR 0025). Only a mirror with both its disks and every file
-// copied to both keeps the files when one disk fails; snapshots sit on the
-// same volume and share its fate either way.
+// and health (ADR 0025). A mirror keeps two copies per file, which can
+// be on different pairs of disks. Snapshots share the volume's fate.
 export function diskCoverage(volume?: Volume | null): DiskCoverage {
   if (!volume) return { safe: false, text: "快照和文件保存在同一个数据卷上，数据卷损坏时会一起丢失。" };
   const label = layoutLabel(volume.layout);
@@ -352,21 +351,16 @@ export function diskCoverage(volume?: Volume | null): DiskCoverage {
   }
   const missing = volume.missingDisks?.length ?? 0;
   if (volume.state === "degraded" || missing) {
-    // A mirror without either disk keeps no copy at all; the storage
-    // settings count the missing disks the same way.
-    return missing > 1
-      ? {
-          safe: false,
-          badge: `缺少 ${missing} 块硬盘`,
-          text: `镜像缺少 ${missing} 块硬盘，接回或更换之前文件没有第二份。`,
-          replace: true,
-        }
-      : {
-          safe: false,
-          badge: "缺少一块硬盘",
-          text: "镜像缺少一块硬盘，现在每个文件只有一份，剩下的硬盘再坏就会丢失。",
-          replace: true,
-        };
+    const badge = missing > 1 ? `缺少 ${missing} 块硬盘` : "缺少一块硬盘";
+    const replace = volume.state === "degraded";
+    return {
+      safe: false,
+      badge,
+      replace,
+      text: replace
+        ? `镜像${badge}，部分文件可能只剩一份，再坏一块硬盘可能丢失文件。`
+        : `镜像${badge}，无法确认文件是否还有两份。请接回硬盘并检查数据卷状态。`,
+    };
   }
   if (volume.restoring) {
     return { safe: false, badge: "正在恢复冗余", text: "缺盘期间写入的文件正在复制到另一块硬盘，完成前它们只有一份。" };
@@ -387,7 +381,10 @@ export function diskCoverage(volume?: Volume | null): DiskCoverage {
   return {
     safe: true,
     badge: "已防护",
-    text: `数据卷为${label}，${layouts.mirror.loss}。两块硬盘都坏时，快照会和文件一起丢失。`,
+    text:
+      volume.diskIds.length > 2
+        ? "数据卷为镜像，坏一块硬盘，文件不丢。多块硬盘损坏时，文件和快照都可能丢失。"
+        : `数据卷为${label}，${layouts.mirror.loss}。两块硬盘都坏时，快照会和文件一起丢失。`,
   };
 }
 

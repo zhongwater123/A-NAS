@@ -64,6 +64,7 @@ describe("transfer notices on the desktop", () => {
       transferStore.enqueue([{ file: new File(["a"], "a.jpg") }, { file: new File(["b"], "b.jpg") }], target);
     });
     expect(screen.getByRole("button", { name: "传输中心：正在上传 a.jpg 等 2 个任务，已完成 0%" })).toBeTruthy();
+    await waitFor(() => expect(tus.uploads).toHaveLength(2));
     act(() => {
       tus.uploads[0].fail(409, "name_conflict");
     });
@@ -132,6 +133,7 @@ describe("transfer notices on the desktop", () => {
         target,
       );
     });
+    await waitFor(() => expect(tus.uploads).toHaveLength(3));
     act(() => {
       tus.uploads[0].options.onProgress(4, 8);
     });
@@ -175,11 +177,12 @@ describe("transfer notices on the desktop", () => {
     expect(screen.getByRole("button", { name: /正在上传 b\.jpg 等 2 个任务/ })).toBeTruthy();
   });
 
-  it("raises a held queue and stays quiet while the transfer center is in front", () => {
+  it("raises a held queue and stays quiet while the transfer center is in front", async () => {
     const { rerender } = render(<TransferToasts hidden={false} onOpen={() => undefined} />);
     act(() => {
       transferStore.enqueue([{ file: new File(["a"], "a.jpg") }], target);
     });
+    await waitFor(() => expect(tus.uploads).toHaveLength(1));
     act(() => {
       tus.uploads[0].fail(423, "volume_unavailable");
     });

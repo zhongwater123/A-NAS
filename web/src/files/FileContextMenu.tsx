@@ -13,13 +13,15 @@ import {
   Share2,
   Trash2,
 } from "lucide-react";
+import { DropdownMenu } from "radix-ui";
 
 import type { FileEntry } from "../api.generated";
+import { MenuAt, MenuItem } from "../ui/Menu";
 import { FileCommands } from "./FileToolbar";
 import styles from "./files.module.css";
 import { FileBrowserItem, isViewable, othersSpace, SelectionCommands } from "./model";
 
-export type FileContextMenuState = { x: number; y: number; item?: FileBrowserItem };
+export type FileContextMenuState = { x: number; y: number; item?: FileBrowserItem; trigger?: HTMLElement };
 
 // FileContextMenu is the right-click menu: on an item it offers what the
 // toolbar does with the selection; on empty space, a new folder, paste and
@@ -37,8 +39,9 @@ export function FileContextMenu({
   onCreateDirectory,
   onRefresh,
   onClose,
+  returnFocus,
 }: {
-  menu: FileContextMenuState;
+  menu?: FileContextMenuState;
   viewing: boolean;
   can: SelectionCommands;
   commands: FileCommands;
@@ -50,96 +53,94 @@ export function FileContextMenu({
   onCreateDirectory: () => void;
   onRefresh: () => void;
   onClose: () => void;
+  returnFocus: () => void;
 }) {
-  const choose = (action: () => void) => () => {
-    action();
-    onClose();
-  };
-  const { item } = menu;
+  const item = menu?.item;
   const file = item?.entry?.kind === "file" ? item.entry : undefined;
   return (
-    <div
+    <MenuAt
+      at={menu ?? null}
+      label="文件操作"
       className={styles.fileContextMenu}
-      role="menu"
-      aria-label="文件操作"
-      data-vnas-private={viewing ? othersSpace : undefined}
-      style={{ left: menu.x, top: menu.y }}
-      onPointerDown={(event) => event.stopPropagation()}
+      vnasPrivate={viewing ? othersSpace : undefined}
+      onClose={onClose}
+      returnFocus={returnFocus}
+      leaveOnTab
     >
       {item ? (
         <>
-          <button role="menuitem" onClick={choose(() => onOpen(item))}>
+          <MenuItem onSelect={() => onOpen(item)}>
             {file ? isViewable(item.name) ? <Eye /> : <Download /> : <FolderOpen />}
             <span>{file && isViewable(item.name) ? "预览" : file && can.entries.length <= 1 ? "下载" : "打开"}</span>
-          </button>
+          </MenuItem>
           {file && isViewable(item.name) && can.entries.length <= 1 && (
-            <button role="menuitem" onClick={choose(() => onDownload([file]))}>
+            <MenuItem onSelect={() => onDownload([file])}>
               <Download />
               <span>下载</span>
-            </button>
+            </MenuItem>
           )}
           {can.download && can.archive && (
-            <button role="menuitem" onClick={choose(commands.download)}>
+            <MenuItem onSelect={commands.download}>
               <Download />
               <span>{can.entries.length > 1 ? `打包下载 ${can.entries.length} 项` : "打包下载"}</span>
               <kbd>ZIP</kbd>
-            </button>
+            </MenuItem>
           )}
-          <i />
-          <button role="menuitem" disabled={!can.mutate} onClick={choose(commands.share)}>
+          <DropdownMenu.Separator />
+          <MenuItem disabled={!can.mutate} onSelect={commands.share}>
             <Share2 />
             <span>分享给成员</span>
-          </button>
-          <button role="menuitem" disabled={!can.mutate} onClick={choose(commands.cut)}>
+          </MenuItem>
+          <MenuItem disabled={!can.mutate} onSelect={commands.cut}>
             <Scissors />
             <span>剪切</span>
             <kbd>Ctrl+X</kbd>
-          </button>
-          <button role="menuitem" disabled={!can.mutate} onClick={choose(commands.copy)}>
+          </MenuItem>
+          <MenuItem disabled={!can.mutate} onSelect={commands.copy}>
             <Copy />
             <span>复制</span>
             <kbd>Ctrl+C</kbd>
-          </button>
-          <button role="menuitem" disabled={!can.rename} onClick={choose(commands.rename)}>
+          </MenuItem>
+          <MenuItem disabled={!can.rename} onSelect={commands.rename}>
             <Pencil />
             <span>重命名</span>
-          </button>
+          </MenuItem>
           {can.versions && (
-            <button role="menuitem" onClick={choose(commands.versions)}>
+            <MenuItem onSelect={commands.versions}>
               <History />
               <span>历史版本</span>
-            </button>
+            </MenuItem>
           )}
           {can.folders.length > 0 && (
-            <button role="menuitem" disabled={!can.pin} onClick={choose(commands.pin)}>
+            <MenuItem disabled={!can.pin} onSelect={commands.pin}>
               <Pin />
               <span>{can.allPinned ? "取消置顶" : "置顶文件夹"}</span>
-            </button>
+            </MenuItem>
           )}
-          <i />
-          <button className={styles.danger} role="menuitem" disabled={!canRemove} onClick={choose(commands.remove)}>
+          <DropdownMenu.Separator />
+          <MenuItem className={styles.danger} disabled={!canRemove} onSelect={commands.remove}>
             <Trash2 />
             <span>移到回收站</span>
-          </button>
+          </MenuItem>
         </>
       ) : (
         <>
-          <button role="menuitem" disabled={!canCreate} onClick={choose(onCreateDirectory)}>
+          <MenuItem disabled={!canCreate} onSelect={onCreateDirectory}>
             <FolderPlus />
             <span>新建文件夹</span>
-          </button>
-          <button role="menuitem" disabled={!can.paste} onClick={choose(commands.paste)}>
+          </MenuItem>
+          <MenuItem disabled={!can.paste} onSelect={commands.paste}>
             <ClipboardPaste />
             <span>粘贴</span>
             <kbd>Ctrl+V</kbd>
-          </button>
-          <i />
-          <button role="menuitem" disabled={!canRefresh} onClick={choose(onRefresh)}>
+          </MenuItem>
+          <DropdownMenu.Separator />
+          <MenuItem disabled={!canRefresh} onSelect={onRefresh}>
             <RefreshCw />
             <span>刷新</span>
-          </button>
+          </MenuItem>
         </>
       )}
-    </div>
+    </MenuAt>
   );
 }

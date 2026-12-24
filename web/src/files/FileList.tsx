@@ -4,6 +4,10 @@ import {
   MouseEvent as ReactMouseEvent,
   PointerEvent as ReactPointerEvent,
   RefObject,
+  useCallback,
+  useImperativeHandle,
+  useLayoutEffect,
+  useRef,
   useState,
 } from "react";
 
@@ -16,6 +20,7 @@ import { DragProps } from "./useDragReorder";
 import { FileOrder, FileSort, isPinned } from "./useFileOrder";
 
 type SelectionRect = { left: number; top: number; width: number; height: number };
+type ShowBox = (rect?: SelectionRect) => void;
 type Modifiers = Pick<ReactMouseEvent, "ctrlKey" | "metaKey" | "shiftKey">;
 
 const columns: Array<{ sort: Exclude<FileSort, "manual">; label: string; className?: string }> = [
@@ -24,6 +29,14 @@ const columns: Array<{ sort: Exclude<FileSort, "manual">; label: string; classNa
   { sort: "type", label: "类型", className: styles.fileTypeColumn },
   { sort: "sizeBytes", label: "大小" },
 ];
+
+// Moving the box without changing which files it covers should not render
+// the whole directory. Only the box needs its new coordinates.
+function SelectionBox({ show }: { show: RefObject<ShowBox | null> }) {
+  const [rect, setRect] = useState<SelectionRect>();
+  useImperativeHandle(show, () => setRect, []);
+  return rect && <div className={styles.fileSelectionBox} aria-hidden="true" style={rect} />;
+}
 
 // FileList shows the open folder as a list or as icons. A press on empty
 // space starts a selection box; the list says why it is empty when it is.
@@ -74,53 +87,114 @@ export function FileList({
   // The list itself, which the file manager gives the focus back when a dialog closes.
   shellRef: RefObject<HTMLDivElement | null>;
 }) {
-  const [selectionRect, setSelectionRect] = useState<SelectionRect>();
+  const showBox = useRef<ShowBox | null>(null);
+  const stopBox = useRef<(() => void) | null>(null);
+  useLayoutEffect(() => () => stopBox.current?.(), [view, query, loading]);
+  const [focusedRow, setFocusedRow] = useState("");
+  const tabRow = items.some((item) => item.id === focusedRow) ? focusedRow : items[0]?.id;
+  // A refresh or another folder removes the row in focus. The list takes the
+  // focus then, so that the keys go on working.
+  const passFocusOn = useCallback(
+    (row: HTMLElement | null) => () => {
+      if (row?.contains(document.activeElement)) shellRef.current?.focus({ preventScroll: true });
+    },
+    [shellRef],
+  );
   const { sortBy, direction } = order;
   const dateForRow = createFileDateFormatter();
   const beginBoxSelection = (event: ReactPointerEvent<HTMLDivElement>) => {
+    if (stopBox.current) return;
     const target = event.target as HTMLElement;
     const onControl = target.closest("button, a, input, select");
-    if (!onControl) shellRef.current?.focus({ preventScroll: true });
+    if (!onControl) {
+      const item = target.closest<HTMLElement>("[data-file-item]");
+      (item ?? shellRef.current)?.focus({ preventScroll: true });
+    }
     // A finger on empty space scrolls the list; a selection box is for a mouse.
     if (event.button !== 0 || event.pointerType === "touch" || onControl || target.closest("[data-file-item]")) return;
     const shell = shellRef.current;
     if (!shell) return;
     event.preventDefault();
     onBoxSelect([]);
-    const bounds = shell.getBoundingClientRect();
-    const startX = event.clientX;
-    const startY = event.clientY;
-    const move = (moveEvent: PointerEvent) => {
-      const left = Math.min(startX, moveEvent.clientX);
-      const top = Math.min(startY, moveEvent.clientY);
-      const right = Math.max(startX, moveEvent.clientX);
-      const bottom = Math.max(startY, moveEvent.clientY);
-      setSelectionRect({
+    const { pointerId, clientX: startX, clientY: startY } = event;
+    const trackPrimaryButton = event.pointerType === "mouse" && (event.buttons & 1) !== 0;
+    const controller = new AbortController();
+    const { signal } = controller;
+    let frame: number | undefined;
+    let x = startX;
+    let y = startY;
+    let selected: string[] = [];
+
+    const draw = () => {
+      if (signal.aborted) return;
+      frame = undefined;
+      // Read the current geometry: the list may have scrolled since the move.
+      const bounds = shell.getBoundingClientRect();
+      const left = Math.min(startX, x);
+      const top = Math.min(startY, y);
+      const right = Math.max(startX, x);
+      const bottom = Math.max(startY, y);
+      const matches: string[] = [];
+      for (const element of shell.querySelectorAll<HTMLElement>("[data-file-item]")) {
+        const rect = element.getBoundingClientRect();
+        if (rect.left < right && rect.right > left && rect.top < bottom && rect.bottom > top) {
+          const id = element.dataset.fileItem;
+          if (id) matches.push(id);
+        }
+      }
+      showBox.current?.({
         left: left - bounds.left + shell.scrollLeft,
         top: top - bounds.top + shell.scrollTop,
         width: right - left,
         height: bottom - top,
       });
-      const matches = Array.from(shell.querySelectorAll<HTMLElement>("[data-file-item]"))
-        .filter((element) => {
-          const rect = element.getBoundingClientRect();
-          return rect.left < right && rect.right > left && rect.top < bottom && rect.bottom > top;
-        })
-        .map((element) => element.dataset.fileItem!)
-        .filter(Boolean);
+      // FilePanel also uses the last ID as the anchor for a Shift click.
+      if (matches.length === selected.length && matches.every((id, index) => id === selected[index])) return;
+      selected = matches;
       onBoxSelect(matches);
     };
-    const stop = () => {
-      setSelectionRect(undefined);
-      window.removeEventListener("pointermove", move);
-      window.removeEventListener("pointerup", stop);
+    const move = (next: PointerEvent) => {
+      if (next.pointerId !== pointerId) return;
+      // The mouse can re-enter the window after releasing outside it.
+      if (trackPrimaryButton && (next.buttons & 1) === 0) {
+        stop();
+        return;
+      }
+      x = next.clientX;
+      y = next.clientY;
+      frame ??= requestAnimationFrame(draw);
     };
-    window.addEventListener("pointermove", move);
-    window.addEventListener("pointerup", stop, { once: true });
+    const stop = () => {
+      controller.abort();
+      if (frame !== undefined) cancelAnimationFrame(frame);
+      stopBox.current = null;
+      showBox.current?.();
+    };
+    const finish = (end: PointerEvent) => {
+      if (end.pointerId !== pointerId) return;
+      // A release commits the last move even before its frame. Cancellation
+      // keeps the last selection already shown, discarding any pending move.
+      if (end.type === "pointerup" && frame !== undefined) {
+        cancelAnimationFrame(frame);
+        draw();
+      }
+      stop();
+    };
+    stopBox.current = stop;
+    window.addEventListener("pointermove", move, { signal });
+    const capture = { signal, capture: true };
+    // A new press from this pointer retires the old box before the list can
+    // handle it, even if the browser never delivered the previous release.
+    window.addEventListener("pointerdown", finish, capture);
+    window.addEventListener("pointerup", finish, capture);
+    window.addEventListener("pointercancel", finish, capture);
+    window.addEventListener("lostpointercapture", finish, capture);
+    window.addEventListener("blur", stop, { signal });
   };
   const itemProps = (item: FileBrowserItem) => {
     const drag = dragProps(item);
     return {
+      ref: passFocusOn,
       "data-file-item": item.id,
       ...drag,
       ...rowGestures({
@@ -143,7 +217,10 @@ export function FileList({
       tabIndex={-1}
       onPointerDown={beginBoxSelection}
       onContextMenu={onContextMenu}
-      onKeyDown={onKeyDown}
+      onKeyDown={(event) => {
+        onKeyDown(event);
+        if (event.defaultPrevented || event.key === "Escape") stopBox.current?.();
+      }}
     >
       {view === "list" ? (
         <div className={styles.fileList} role="table" aria-label="文件列表" aria-busy={loading}>
@@ -170,6 +247,8 @@ export function FileList({
                 className={`${styles.fileListRow} ${selectedIDs.has(item.id) ? styles.selected : ""}`}
                 role="row"
                 key={item.id}
+                tabIndex={tabRow === item.id ? 0 : -1}
+                onFocus={() => setFocusedRow(item.id)}
                 aria-selected={selectedIDs.has(item.id)}
                 {...itemProps(item)}
               >
@@ -240,7 +319,7 @@ export function FileList({
             ))}
         </div>
       )}
-      {selectionRect && <div className={styles.fileSelectionBox} aria-hidden="true" style={selectionRect} />}
+      <SelectionBox show={showBox} />
       {discoveringSpaces ? (
         <div className={styles.fileEmptyState} role="status">
           <span className="loader" />

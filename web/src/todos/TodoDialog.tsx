@@ -1,8 +1,8 @@
-import { type ReactNode, type RefObject, useRef, useState } from "react";
+import { type ReactNode, type RefObject, useLayoutEffect, useRef, useState } from "react";
 
-import { APIError } from "../api/client";
+import { APIError, watchSession } from "../api/client";
 import { errorText } from "../api/errorMessages";
-import { formatYuan, parseYuan, yuanText } from "../lib/money";
+import { parseYuan } from "../lib/money";
 import { nameOfAccount, usePeople } from "../people/people";
 import { Modal, ModalClose } from "../ui/modal";
 import {
@@ -14,11 +14,11 @@ import {
   TITLE_MAX,
   type Todo,
   type TodoCategory,
-  type TodoFields,
   updateTodo,
 } from "./api";
 import { accountName } from "./format";
-import { useTodoOwners } from "./queries";
+import { forgetUnreadableTodos, readTodoEditList, useTodoOwners } from "./queries";
+import { asDraft, type Draft, DraftOnly, sameFields, summary, TodoConflict } from "./TodoConflict";
 import styles from "./todos.module.css";
 
 // TodoDialog adds a to-do, or edits one from the version it was read at.
@@ -31,7 +31,7 @@ export function TodoDialog({
   onClose,
   onSaved,
   onRecovered,
-  onChanged,
+  onUnchangedConflict,
 }: {
   userId: string;
   todo?: Todo;
@@ -39,30 +39,47 @@ export function TodoDialog({
   onClose: () => void;
   onSaved: (saved: Todo, created: boolean) => void;
   onRecovered: (existing: Todo) => void;
-  // Someone else saved the to-do since it was read.
-  onChanged: () => void;
+  onUnchangedConflict: () => void;
 }) {
   const people = usePeople();
   const active = useTodoOwners(userId);
-  const [title, setTitle] = useState(todo?.title ?? "");
+  const [draft, setDraft] = useState(() => asDraft(todo));
+  const { title, category, due, ownerId, amount } = draft;
+  const change = <K extends keyof Draft>(key: K, value: Draft[K]) => setDraft((old) => ({ ...old, [key]: value }));
+  const [editingTodo, setEditingTodo] = useState(todo);
+  const [reviewed, setReviewed] = useState(false);
   const titleInput = useRef<HTMLInputElement>(null);
-  const [category, setCategory] = useState<TodoCategory>(todo?.category ?? "other");
-  const [due, setDue] = useState(todo?.due ?? "");
-  const [ownerId, setOwnerId] = useState(todo?.ownerId ?? "");
-  const [amount, setAmount] = useState(todo?.amountCents === undefined ? "" : yuanText(todo.amountCents));
+  const focusTitle = useRef(false);
+  const lifetime = useRef<AbortController | undefined>(undefined);
+  const [sameSession] = useState(watchSession);
+  const sending = useRef(false);
+  const reading = useRef(false);
   const [busy, setBusy] = useState(false);
   const [problem, setProblem] = useState("");
-  // One key for every attempt from this dialog, so a retry adds it once.
+  // One key for every attempt to create from this dialog, so a retry adds it once.
   const key = useRef<string>(undefined);
   const unconfirmed = useRef(false);
-  const [recovery, setRecovery] = useState<{ existing: Todo; editing: boolean }>();
-  const needsEdit = recovery && !recovery.editing;
-  const editingTodo = todo ?? (recovery?.editing ? recovery.existing : undefined);
+  const [recovery, setRecovery] = useState<Todo>();
+  const needsEdit = recovery && !editingTodo;
+  const [conflict, setConflict] = useState<
+    { state: "checking" | "retry" | "inaccessible" } | { state: "review"; latest: Todo }
+  >();
+
+  useLayoutEffect(() => {
+    const dialog = new AbortController();
+    lifetime.current = dialog;
+    return () => dialog.abort();
+  }, []);
+  useLayoutEffect(() => {
+    if (focusTitle.current) {
+      focusTitle.current = false;
+      titleInput.current?.focus();
+    }
+  }, [editingTodo]);
 
   const length = [...title.trim()].length;
   const cents = amount.trim() ? parseYuan(amount) : undefined;
   const amountWrong = amount.trim() !== "" && cents === undefined;
-  const ready = length > 0 && length <= TITLE_MAX && !amountWrong;
   const fields = {
     title: title.trim(),
     category,
@@ -70,44 +87,109 @@ export function TodoDialog({
     ...(ownerId ? { ownerId } : {}),
     ...(cents === undefined ? {} : { amountCents: cents }),
   };
-  const dirty = amountWrong || !sameFields(fields, todo ?? recovery?.existing ?? { title: "" });
+  const dirty = amountWrong || !sameFields(fields, editingTodo ?? recovery ?? { title: "" });
   // Only active accounts are offered; a to-do's owner whose account was
   // disabled or is gone stays chosen, under the name it had.
-  const owners = active.map((owner) => ({ id: owner.id, name: nameOfAccount(people, owner.id, owner.username) }));
+  const owners: Array<{ id: string; name: string; disabled?: boolean }> = active.map((owner) => ({
+    id: owner.id,
+    name: nameOfAccount(people, owner.id, owner.username),
+  }));
   if (editingTodo?.ownerId && !owners.some((owner) => owner.id === editingTodo.ownerId))
     owners.push({ id: editingTodo.ownerId, name: accountName(people, editingTodo.ownerId, editingTodo.ownerName) });
+  const ownerUnavailable = reviewed && Boolean(ownerId) && !owners.some((owner) => owner.id === ownerId);
+  const draftOwner = !ownerId
+    ? "全家"
+    : (owners.find((owner) => owner.id === ownerId)?.name ?? accountName(people, ownerId, undefined));
+  if (ownerUnavailable) owners.push({ id: ownerId, name: draftOwner, disabled: true });
+  const ready = length > 0 && length <= TITLE_MAX && !amountWrong && !ownerUnavailable && (!reviewed || dirty);
+  const locked = busy || Boolean(conflict);
+
+  const sessionLost = (caught?: unknown) => {
+    if (sameSession() && !(caught instanceof APIError && caught.status === 401)) return false;
+    forgetUnreadableTodos(userId);
+    onClose();
+    return true;
+  };
+
+  const readLatest = async (base: Todo) => {
+    const signal = lifetime.current?.signal;
+    if (!signal || signal.aborted || reading.current || sessionLost()) return;
+    reading.current = true;
+    setConflict({ state: "checking" });
+    try {
+      const items = await readTodoEditList(userId, () => !signal.aborted && sameSession());
+      if (signal.aborted || sessionLost()) return;
+      const matches = items?.filter((item) => item.id === base.id);
+      if (!matches || matches.length > 1) {
+        setConflict({ state: "retry" });
+        return;
+      }
+      const latest = matches[0];
+      if (!latest || latest.scope !== base.scope) {
+        forgetUnreadableTodos(userId, base.id);
+        setConflict({ state: "inaccessible" });
+      } else if (!Number.isSafeInteger(latest.version) || latest.version <= base.version) {
+        setConflict({ state: "retry" });
+      } else {
+        setConflict({ state: "review", latest });
+      }
+    } catch (caught) {
+      if (signal.aborted || sessionLost(caught)) return;
+      if (caught instanceof APIError && (caught.status === 403 || caught.status === 404)) {
+        forgetUnreadableTodos(userId);
+        setConflict({ state: "inaccessible" });
+      } else setConflict({ state: "retry" });
+    } finally {
+      reading.current = false;
+    }
+  };
 
   const save = async () => {
-    if (!ready || busy || needsEdit) return;
+    const signal = lifetime.current?.signal;
+    if (!signal || signal.aborted || !ready || sending.current || needsEdit || conflict || sessionLost()) return;
+    sending.current = true;
     setBusy(true);
     setProblem("");
     try {
-      if (editingTodo) onSaved(await updateTodo(editingTodo.id, { ...fields, version: editingTodo.version }), false);
-      else {
+      if (editingTodo) {
+        const saved = await updateTodo(editingTodo.id, { ...fields, version: editingTodo.version }, signal);
+        if (!signal.aborted && !sessionLost()) onSaved(saved, false);
+      } else {
         key.current ??= requestKey();
         const saved = await addTodo({ requestKey: key.current, ...fields });
+        if (signal.aborted || sessionLost()) return;
         if (unconfirmed.current && !sameFields(saved, fields)) {
           // Another member may have edited the item even if this draft
           // never changed. Show the current row before offering an edit.
-          setRecovery({ existing: saved, editing: false });
+          setRecovery(saved);
           onRecovered(saved);
           setProblem("待办已存在，但未能确认这次填写的内容已保存。");
-          setBusy(false);
           return;
         }
         onSaved(saved, true);
       }
     } catch (caught) {
-      setBusy(false);
-      if (editingTodo && caught instanceof APIError && caught.code === "changed") onChanged();
-      else {
-        if (!editingTodo && caught instanceof APIError && (caught.status === 0 || caught.status >= 500)) {
-          // The server may have saved it and not got to say so: the connection
-          // broke, or the web entry answered 502 as the service restarted.
-          unconfirmed.current = true;
+      if (signal.aborted || sessionLost(caught)) return;
+      if (editingTodo && caught instanceof APIError) {
+        if (caught.status === 409 && caught.code === "changed") {
+          if (dirty) void readLatest(editingTodo);
+          else onUnchangedConflict();
+          return;
         }
-        setProblem(errorText(caught, "todos"));
+        if (caught.status === 404 || (caught.status === 403 && caught.code === "forbidden")) {
+          forgetUnreadableTodos(userId, editingTodo.id);
+          setConflict({ state: "inaccessible" });
+          return;
+        }
       }
+      if (!editingTodo && caught instanceof APIError && (caught.status === 0 || caught.status >= 500)) {
+        // The server may have saved it and not got to say so.
+        unconfirmed.current = true;
+      }
+      setProblem(errorText(caught, "todos"));
+    } finally {
+      sending.current = false;
+      if (!signal.aborted) setBusy(false);
     }
   };
 
@@ -124,121 +206,152 @@ export function TodoDialog({
           <ModalClose className={styles.tdSecondary} disabled={busy}>
             取消
           </ModalClose>
-          {!needsEdit && (
-            <button type="submit" form="td-dialog-form" className={styles.tdPrimary} disabled={!ready || busy}>
+          {!needsEdit && conflict?.state !== "inaccessible" && (
+            <button type="submit" form="td-dialog-form" className={styles.tdPrimary} disabled={!ready || locked}>
               {busy ? "正在保存…" : "保存"}
             </button>
           )}
         </>
       }
     >
-      <form
-        id="td-dialog-form"
-        className={styles.tdForm}
-        onSubmit={(event) => {
-          event.preventDefault();
-          void save();
-        }}
-      >
-        <Field
-          label="什么事"
-          hint={
-            <span className={length > TITLE_MAX ? styles.urgent : ""}>
-              {length}/{TITLE_MAX} 个字
-            </span>
-          }
+      {conflict?.state === "inaccessible" && editingTodo ? (
+        <DraftOnly base={editingTodo} draft={draft} owner={draftOwner} />
+      ) : (
+        <form
+          id="td-dialog-form"
+          className={styles.tdForm}
+          onSubmit={(event) => {
+            event.preventDefault();
+            void save();
+          }}
         >
-          <input ref={titleInput} value={title} onChange={(event) => setTitle(event.target.value)} disabled={busy} />
-        </Field>
-        <div className={styles.tdFormRow}>
-          <Field label="类别">
-            <select
-              value={category}
-              onChange={(event) => setCategory(event.target.value as TodoCategory)}
-              disabled={busy}
-            >
-              {CATEGORIES.map((value) => (
-                <option key={value} value={value}>
-                  {CATEGORY_LABEL[value]}（{CATEGORY_ACTION[value]}）
-                </option>
-              ))}
-            </select>
-          </Field>
-          <Field label="截止日">
-            <input type="date" value={due} onChange={(event) => setDue(event.target.value)} disabled={busy} />
-          </Field>
-        </div>
-        <div className={styles.tdFormRow}>
-          <Field label="谁的">
-            <select value={ownerId} onChange={(event) => setOwnerId(event.target.value)} disabled={busy}>
-              <option value="">全家</option>
-              {owners.map((owner) => (
-                <option key={owner.id} value={owner.id}>
-                  {owner.name}
-                </option>
-              ))}
-            </select>
-          </Field>
           <Field
-            label="金额（元）"
-            hint={amountWrong ? <span className={styles.urgent}>请填写数字，最多两位小数</span> : undefined}
+            label="什么事"
+            hint={
+              <span className={length > TITLE_MAX ? styles.urgent : ""}>
+                {length}/{TITLE_MAX} 个字
+              </span>
+            }
           >
             <input
-              value={amount}
-              inputMode="decimal"
-              onChange={(event) => setAmount(event.target.value)}
-              disabled={busy}
+              ref={titleInput}
+              value={title}
+              onChange={(event) => change("title", event.target.value)}
+              disabled={locked}
             />
           </Field>
-        </div>
-        {problem && (
-          <p className={styles.tdProblem} role="alert">
-            {problem}
-          </p>
-        )}
-        {recovery && (
-          <div>
-            <p className={styles.tdFieldHint}>
-              重试时查到的内容：
-              {[
-                recovery.existing.title,
-                CATEGORY_LABEL[recovery.existing.category],
-                recovery.existing.due ?? "不限日期",
-                recovery.existing.ownerId
-                  ? accountName(people, recovery.existing.ownerId, recovery.existing.ownerName)
-                  : "全家",
-                recovery.existing.amountCents === undefined ? "未填金额" : formatYuan(recovery.existing.amountCents),
-              ].join(" · ")}
-            </p>
-            {needsEdit && (
-              <button
-                type="button"
-                className={styles.tdPrimary}
-                onClick={() => {
-                  setProblem("");
-                  setRecovery({ ...recovery, editing: true });
-                  titleInput.current?.focus();
-                }}
+          <div className={styles.tdFormRow}>
+            <Field label="类别">
+              <select
+                value={category}
+                onChange={(event) => change("category", event.target.value as TodoCategory)}
+                disabled={locked}
               >
-                编辑已存在待办
-              </button>
-            )}
+                {CATEGORIES.map((value) => (
+                  <option key={value} value={value}>
+                    {CATEGORY_LABEL[value]}（{CATEGORY_ACTION[value]}）
+                  </option>
+                ))}
+              </select>
+            </Field>
+            <Field label="截止日">
+              <input
+                type="date"
+                value={due}
+                onChange={(event) => change("due", event.target.value)}
+                disabled={locked}
+              />
+            </Field>
           </div>
-        )}
-      </form>
+          <div className={styles.tdFormRow}>
+            <Field label="谁的" hint={ownerUnavailable ? "暂时不能选择这个账号，请重新选择。" : undefined}>
+              <select value={ownerId} onChange={(event) => change("ownerId", event.target.value)} disabled={locked}>
+                <option value="">全家</option>
+                {owners.map((owner) => (
+                  <option key={owner.id} value={owner.id} disabled={owner.disabled}>
+                    {owner.name}
+                  </option>
+                ))}
+              </select>
+            </Field>
+            <Field
+              label="金额（元）"
+              hint={amountWrong ? <span className={styles.urgent}>请填写数字，最多两位小数</span> : undefined}
+            >
+              <input
+                value={amount}
+                inputMode="decimal"
+                onChange={(event) => change("amount", event.target.value)}
+                disabled={locked}
+              />
+            </Field>
+          </div>
+          {problem && (
+            <p className={styles.tdProblem} role="alert">
+              {problem}
+            </p>
+          )}
+          {recovery && !conflict && !reviewed && (
+            <div>
+              <p className={styles.tdFieldHint}>
+                重试时查到的内容：
+                {summary(
+                  recovery,
+                  recovery.ownerId ? accountName(people, recovery.ownerId, recovery.ownerName) : "全家",
+                )}
+              </p>
+              {needsEdit && (
+                <button
+                  type="button"
+                  className={styles.tdPrimary}
+                  onClick={() => {
+                    setProblem("");
+                    setEditingTodo(recovery);
+                    titleInput.current?.focus();
+                  }}
+                >
+                  编辑已存在待办
+                </button>
+              )}
+            </div>
+          )}
+          {conflict?.state === "checking" && <p role="status">正在读取最新版，草稿还在…</p>}
+          {conflict?.state === "retry" && editingTodo && (
+            <div className={styles.tdConflict}>
+              <p className={styles.tdProblem} role="alert">
+                暂未读到更新的版本。你填写的内容仍在，不能保存。
+              </p>
+              <button type="button" className={styles.tdSecondary} onClick={() => void readLatest(editingTodo)}>
+                重新读取待办
+              </button>
+            </div>
+          )}
+          {conflict?.state === "review" && editingTodo && (
+            <TodoConflict
+              base={editingTodo}
+              draft={draft}
+              latest={conflict.latest}
+              people={people}
+              draftOwner={draftOwner}
+              onApply={(next) => {
+                if (sessionLost()) return;
+                focusTitle.current = true;
+                setEditingTodo(conflict.latest);
+                setDraft(next);
+                setConflict(undefined);
+                setRecovery(undefined);
+                setReviewed(true);
+              }}
+            />
+          )}
+          {reviewed && !conflict && !problem && (
+            <p className={styles.tdFieldHint} role="status">
+              {dirty ? "已按最新版整理草稿，还没有保存。" : "已采用最新版，没有其他更改。"}
+            </p>
+          )}
+        </form>
+      )}
     </Modal>
-  );
-}
-
-// Compare just the submitted fields, with omitted optional values treated
-// the same as the server's defaults. Zero is a supplied amount.
-function sameFields(a: TodoFields, b: TodoFields): boolean {
-  return (
-    a.title === b.title &&
-    (a.category ?? "other") === (b.category ?? "other") &&
-    (a.due ?? "") === (b.due ?? "") &&
-    (a.ownerId ?? "") === (b.ownerId ?? "") &&
-    a.amountCents === b.amountCents
   );
 }
 

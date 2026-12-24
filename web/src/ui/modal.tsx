@@ -29,6 +29,7 @@ export function Modal({
   wide,
   large,
   onClose,
+  onEscape,
   children,
   footer,
 }: {
@@ -44,6 +45,9 @@ export function Modal({
   // large holds a grid of photos, which scrolls on its own.
   large?: boolean;
   onClose: () => void;
+  // onEscape lets a dialog with steps of its own take Escape back a step;
+  // preventing the event keeps the dialog open.
+  onEscape?: (event: KeyboardEvent) => void;
   children: ReactNode;
   footer?: ReactNode;
 }) {
@@ -84,7 +88,11 @@ export function Modal({
             (start ?? content.current)?.focus();
           }}
           onEscapeKeyDown={(event) => {
-            if (escapeBelongsElsewhere(event, content.current)) event.preventDefault();
+            const target = event.target instanceof Element ? event.target : null;
+            const window = container.current;
+            const elsewhere = window && target && target !== target.ownerDocument.body && !window.contains(target);
+            if (elsewhere || escapeBelongsElsewhere(event, content.current)) event.preventDefault();
+            else onEscape?.(event);
           }}
         >
           <header className={styles.fcModalHead}>

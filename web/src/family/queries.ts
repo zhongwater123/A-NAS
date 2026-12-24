@@ -1,4 +1,4 @@
-import { type Query, QueryClient, useQuery } from "@tanstack/react-query";
+import { type Query, type QueryCache, QueryClient, useQuery } from "@tanstack/react-query";
 import { useState } from "react";
 
 import { type FamilyCatalog, type FamilyOverview, getCatalog, getFamily } from "./api";
@@ -8,8 +8,9 @@ import { type FamilyCatalog, type FamilyOverview, getCatalog, getFamily } from "
 // shows it. They read when the member asks, not when the page comes back into
 // view; a read that fails says so and waits for 重试. A browser that calls
 // itself offline may still reach the NAS on the LAN, so it is asked anyway.
-export const familyQueryClient = () =>
+export const familyQueryClient = (queryCache?: QueryCache) =>
   new QueryClient({
+    queryCache,
     defaultOptions: {
       queries: {
         retry: false,

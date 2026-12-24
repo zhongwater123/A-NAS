@@ -1,10 +1,19 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { ArrowDown, LockKeyhole, Send, X } from "lucide-react";
-import { Fragment, useEffect, useRef, useState } from "react";
+import { Fragment, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 
-import { APIError } from "../api/client";
+import { accessLost } from "../api/access";
+import { APIError, watchSession } from "../api/client";
 import { usePeople } from "../people/people";
-import { listMessages, type Message, markRead, requestKey, type Share, sendMessage } from "./api";
+import {
+  type Message,
+  markRead,
+  messagePageSize,
+  readConversationPage,
+  requestKey,
+  type Share,
+  sendMessage,
+} from "./api";
 import { Avatar, nameOf } from "./avatars";
 import { EmojiInput } from "./EmojiInput";
 import { clock, dayLabel, errorText, isActive, receipt } from "./format";
@@ -29,38 +38,89 @@ interface ReplyDraft {
 }
 const emptyDraft: ReplyDraft = { text: "", error: "", uncertain: new Map() };
 
+// The thread query's data. messages is the history as last read to its end,
+// absent until a read completes and after a denial. A catch-up that a transient
+// failure broke off keeps its whole pages in pending, beside the history they
+// continue, so the next poll resumes after them; they are neither shown nor
+// read until their batch reaches its last page.
+interface History {
+  messages?: Message[];
+  pending?: Message[];
+  error?: APIError;
+}
+
+const transient = (error: APIError) => error.status >= 500 || (error.status === 0 && error.code === "network_error");
+
 // useThread keeps one private conversation of a share current. It runs while
 // the conversation is collapsed too, so the header can show the newest line.
 // Each conversation is a query of its own, so a switch to another recipient
 // never shows, or marks read, the previous one for a render.
 export function useThread(shareId: string, recipientId: string, visible = true) {
   const queries = useQueryClient();
-  const key = threadKey(shareId, recipientId);
+  const key = useMemo(() => threadKey(shareId, recipientId), [shareId, recipientId]);
+  // Disabling a Query stops the timer but does not cancel an already started
+  // fetch. Minimize/visibility loss ends this visit's uncommitted catch-up.
+  useLayoutEffect(() => {
+    if (!visible) void queries.cancelQueries({ queryKey: key, exact: true });
+  }, [queries, key, visible]);
   const thread = useQuery({
     queryKey: key,
     // Messages are append-only. Keep the cached list on an idle poll and
     // reuse its message objects on append, without a full history comparison.
     structuralSharing: false,
-    queryFn: async ({ signal }) => {
-      const previous = queries.getQueryData<Message[]>(key) ?? noMessages;
-      const collected: Message[] = [];
-      let after = previous.at(-1)?.id ?? 0;
-      for (;;) {
-        const page = (await listMessages(shareId, recipientId, after, signal)).items ?? [];
-        const fresh = page.filter((message) => message.id > after);
-        collected.push(...fresh);
-        if (page.length < 100 || !fresh.length) break;
-        after = fresh[fresh.length - 1].id;
+    queryFn: async ({ signal }): Promise<History> => {
+      const base = queries.getQueryData<History>(key);
+      const committed = base?.messages;
+      const previous = committed ?? noMessages;
+      const collected = base?.pending ? [...base.pending] : [];
+      const sameSession = watchSession();
+      let after = collected.at(-1)?.id ?? previous.at(-1)?.id ?? 0;
+      try {
+        for (;;) {
+          signal.throwIfAborted();
+          if (!sameSession()) throw new DOMException("Session changed", "AbortError");
+          const page = await readConversationPage(shareId, recipientId, after, signal);
+          signal.throwIfAborted();
+          if (!sameSession()) throw new DOMException("Session changed", "AbortError");
+          // The store appends per-thread LastMessage+1 and returns ID>after
+          // in order. Repeats, gaps and out-of-order rows cannot establish a
+          // safe continuation point or certify that this batch is complete.
+          for (const message of page) {
+            if (message.id !== after + 1) throw new APIError(200, "malformed_response");
+            after = message.id;
+          }
+          collected.push(...page);
+          if (page.length < messagePageSize) break;
+        }
+        if (!collected.length && committed && !base?.error) return base;
+        return { messages: collected.length ? previous.concat(collected) : previous };
+      } catch (error) {
+        // Only this visit's own answer decides the next state; a cancelled or
+        // superseded read leaves the data to Query.
+        if (
+          signal.aborted ||
+          !sameSession() ||
+          queries.getQueryData<History>(key) !== base ||
+          !(error instanceof APIError)
+        )
+          throw error;
+        // A denial ends the history, and with it every cursor.
+        if (accessLost(error)) return { error };
+        // Only valid whole pages survive a transient failure; other failures
+        // start the next catch-up again after the history as last read.
+        const pending = transient(error) && collected.length ? collected : undefined;
+        return { messages: committed, pending, error };
       }
-      return collected.length ? previous.concat(collected) : previous;
     },
     enabled: Boolean(recipientId) && visible,
     refetchInterval: pollInterval,
   });
+  const history = thread.data;
+  const error = thread.error ?? history?.error;
   return {
-    messages: thread.data ?? noMessages,
-    error: thread.error ? errorText(thread.error) : "",
-    loaded: thread.data !== undefined,
+    messages: history?.messages ?? noMessages,
+    error: error ? errorText(error) : "",
+    loaded: history?.messages !== undefined,
   };
 }
 export type Thread = ReturnType<typeof useThread>;

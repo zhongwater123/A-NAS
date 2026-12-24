@@ -86,7 +86,11 @@ export function Channel({
 }) {
   const family = useFamily();
   const [board, setBoard] = useState<Board>(request?.board ?? "timeline");
-  const [draft, setDraft] = useState<Draft>();
+  const [draft, holdDraft] = useState<Draft>();
+  const [timelineDenied, setTimelineDenied] = useState(false);
+  const setDraft = (next?: Draft) => {
+    if (!timelineDenied || !next) holdDraft(next);
+  };
   const [editing, setEditing] = useState(false);
   // The vaccine plan as it was when its dialog opened.
   const [planning, setPlanning] = useState<string[]>();
@@ -114,14 +118,16 @@ export function Channel({
   const depth = useRef(0);
   const root = useRef<HTMLDivElement>(null);
   const changed = () => setVersion((value) => value + 1);
-  // A record saved shows where it was added from when that board holds its
-  // kind, and in the timeline otherwise.
+  // A quick journal can finish after another editor has opened.
+  const added = (record: FamilyRecord) => {
+    setFresh(record.id);
+    changed();
+  };
   const saved = (record: FamilyRecord) => {
     draft?.saved?.();
-    setDraft(undefined);
-    setFresh(record.id);
+    holdDraft((current) => (current === draft ? undefined : current));
+    added(record);
     if (!shows[board].includes(record.kind)) setBoard("timeline");
-    changed();
   };
 
   // start opens the composer with files the member brought: photos and
@@ -250,14 +256,19 @@ export function Channel({
         <div className={styles.fcScroll}>
           <Tabs.Content value="timeline" className={styles.fcBoard}>
             <Timeline
+              key={`${family.userId}:${baby.id}`}
               baby={baby}
               version={version}
               growth={growth}
               fresh={fresh}
               onChanged={changed}
-              onAdded={saved}
+              onAdded={added}
               onEdit={setDraft}
               onRecord={record}
+              onAccess={(allowed) => {
+                setTimelineDenied(!allowed);
+                if (!allowed) holdDraft(undefined);
+              }}
             />
           </Tabs.Content>
           <Tabs.Content value="album" className={styles.fcBoard}>
@@ -384,7 +395,9 @@ export function Channel({
         </DropdownMenu.Portal>
       </DropdownMenu.Root>
 
-      {draft && <Composer baby={baby} draft={draft} onClose={() => setDraft(undefined)} onSaved={saved} />}
+      {!timelineDenied && draft && (
+        <Composer baby={baby} draft={draft} onClose={() => setDraft(undefined)} onSaved={saved} />
+      )}
       {planning && (
         <PlanDialog baby={baby} plan={planning} onClose={() => setPlanning(undefined)} onPlanned={setSchedule} />
       )}

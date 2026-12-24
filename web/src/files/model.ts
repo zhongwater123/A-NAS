@@ -3,6 +3,7 @@ import type { FileEntry, Space, Volume } from "../api.generated";
 import { fileTypeLabel, isPDFPreviewable, isPreviewableImage, isTextPreviewable } from "../lib/fileTypes";
 import { spaceLabel as kindLabel } from "../lib/spaces";
 import { createDateFormatter } from "../lib/time";
+import type { TransferLocation } from "../transfers/api";
 import { FileOrder, FileSort, isPinned } from "./useFileOrder";
 
 export type FileView = "list" | "icons";
@@ -254,3 +255,6 @@ export function numberedFileName(entry: Pick<FileEntry, "name" | "kind">, number
 export function duplicateFileName(entry: Pick<FileEntry, "name" | "kind">, number: number): string {
   return withSuffix(entry, number ? ` - 副本 (${number + 1})` : " - 副本");
 }
+
+// Only an explicit receipt check must not fall back to a different location.
+export type FileLocationIntent = TransferLocation & { receiptTarget?: true };
