@@ -390,7 +390,7 @@ stories.forEach(card => {
   card.querySelectorAll('.rate[data-q="ok"] button').forEach(b => b.addEventListener("click", () => setOk(card, b.dataset.v === "1")));
   card.querySelectorAll('.rate[data-q="like"] button').forEach(b => b.addEventListener("click", () => setLike(card, +b.dataset.v)));
   card.querySelectorAll(".why input[type=checkbox]").forEach(c => c.addEventListener("change", () => {
-    rec(card).reasons = [...card.querySelectorAll(".why input[type=checkbox]:checked")].map(x => x.value); save();
+    rec(card).reasons = [...card.querySelectorAll(".why input[type=checkbox]:checked")].map(x => x.value); save(); paint(card); progress();
   }));
   card.querySelector(".note").addEventListener("input", e => { rec(card).note = e.target.value; save(); });
   paint(card);
