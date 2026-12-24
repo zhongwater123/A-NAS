@@ -175,8 +175,8 @@ def story_id(story):
 
 
 def titles_by_story(path):
-    """{user|key: {title, subtitle, lines, source, day, key_photos}} from memories_generate's output;
-    day and key_photos say which version of the story the title was written for."""
+    """{user|key: {title, subtitle, lines, source, day, key_photos, picks}} from memories_generate's output;
+    the last three say which version of the story the title was written for."""
     if not path:
         return {}
     with open(path, encoding="utf-8") as file:
@@ -184,7 +184,7 @@ def titles_by_story(path):
     out = {}
     for s in data.get("stories", []):
         version = s.get("captioned") or {}
-        written = {"day": s.get("day"), "key_photos": s.get("key_photos")}
+        written = {"day": s.get("day"), "key_photos": s.get("key_photos"), "picks": s.get("picks")}
         if version.get("source") == "model":
             lines = [seg.get("line", "") for seg in version.get("segments", []) if seg.get("line")]
             out[f"{s['user']}|{s['key']}"] = {"title": version.get("title", ""), "subtitle": version.get("subtitle", ""),
@@ -198,9 +198,12 @@ def titles_by_story(path):
 
 def shown_title(story, titles):
     """(title, subtitle, lines, source) the page shows: memories_generate's when it was written for this
-    day and these key photos; else the template ("stale" when a title for another version was set aside)."""
+    day, these photos (the words count them and give their dates and places) and this cover; else the
+    template ("stale" when a title for another version was set aside). A file written before the photos
+    were stored (2026-12-24) is matched by its key photos, so a finished round can still be scored."""
     written = titles.get(f"{story['user']}|{story['key']}")
-    if written and written.get("day") == story["day"] and written.get("key_photos") == key_order(story):
+    if (written and written.get("day") == story["day"] and written.get("key_photos") == key_order(story)
+            and written.get("picks") in (None, story["picks"])):
         return written["title"], written["subtitle"], written["lines"], written["source"]
     return (*fallback_title(story), [], "stale" if written else "template")
 

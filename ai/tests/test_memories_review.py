@@ -132,7 +132,7 @@ def story(n, picks):
 def generated(stories, title):
     """memories_generate's output for these stories, every one with a model title."""
     return {"stories": [{"user": s["user"], "key": s["key"], "day": s["day"], "kind": s["kind"],
-                         "key_photos": review.key_order(s), "template_title": "t", "template_subtitle": "",
+                         "picks": s["picks"], "key_photos": review.key_order(s), "template_title": "t", "template_subtitle": "",
                          "captioned": {"source": "model", "title": title, "subtitle": "副", "segments": []}}
                         for s in stories]}
 
@@ -167,6 +167,15 @@ class ContentVersionTest(unittest.TestCase):
         moved = {**self.before[0], "day": "2015-02-01"}
         self.assertEqual(review.shown_title(moved, old)[3], "stale")
         self.assertEqual(review.shown_title(self.after[0], {})[3], "template")
+
+    def test_a_title_written_for_fewer_photos_falls_back_though_the_key_photos_are_the_same(self):
+        grown = {**self.before[0], "picks": [*self.before[0]["picks"], "teamlib:P1/1d.jpg"]}
+        self.assertEqual(review.key_order(grown), review.key_order(self.before[0]))
+        old = self.titles(self.before)
+        self.assertEqual(review.shown_title(grown, old)[3], "stale")
+        for written in old.values():
+            written["picks"] = None  # a file from before the photos were stored
+        self.assertEqual(review.shown_title(grown, old)[3], "model")
 
     def test_the_page_shows_the_fallback_and_marks_each_story_with_its_version(self):
         folder = os.path.join(self.dir, "teamlib", "P1")

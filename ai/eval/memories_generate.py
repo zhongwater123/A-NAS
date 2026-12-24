@@ -320,6 +320,7 @@ def generate(stories, context, client, captions, on_story=None, check=False):
         facts = facts_for(story, context)
         title, subtitle = memories_titles.template_title(facts)
         row = {"key": story["key"], "kind": story["kind"], "user": story["user"], "day": story["day"],
+               "picks": story["picks"],  # the review page checks that it still shows what the words were written for
                "key_photos": key_order(story), "input_id": input_id(story, context, check),
                "template_title": title, "template_subtitle": subtitle}
         photos = key_photos(story, context, captions)
@@ -414,6 +415,9 @@ def main():
         ids = {(s["user"], s["key"]): input_id(s, context, args.look) for s in stories}
         with open(args.out, encoding="utf-8") as file:
             kept = finished(ids, json.load(file)["stories"])
+        picks = {(s["user"], s["key"]): s["picks"] for s in stories}
+        for row in kept:  # the same input, so the same photos; a file from before 2026-12-24 does not name them
+            row["picks"] = picks[row["user"], row["key"]]
         print(f"resuming: {len(kept)} stories kept from {args.out}", flush=True)
     kept_keys = {(r["user"], r["key"]) for r in kept}
     todo = [s for s in stories if (s["user"], s["key"]) not in kept_keys]
