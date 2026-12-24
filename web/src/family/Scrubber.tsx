@@ -22,7 +22,10 @@ export function Scrubber({
 }) {
   const track = useRef<HTMLDivElement>(null);
   const [hover, setHover] = useState<number>();
-  const pressed = useRef<number | undefined>(undefined);
+  const pressed = useRef<{ pointerId: number; month: number } | undefined>(undefined);
+  const endDrag = (pointerId: number) => {
+    if (pressed.current?.pointerId === pointerId) pressed.current = undefined;
+  };
   const span = Math.max(1, now);
   const at = (month: number) => `${((now - month) / span) * 100}%`;
   const monthAt = (clientY: number) => {
@@ -50,21 +53,25 @@ export function Scrubber({
         onJump(Math.min(now, Math.max(0, shown + step)), true);
       }}
       onPointerDown={(event) => {
+        if (pressed.current) return;
+        const month = monthAt(event.clientY);
         event.currentTarget.setPointerCapture(event.pointerId);
-        pressed.current = monthAt(event.clientY);
-        onJump(pressed.current, true);
+        pressed.current = { pointerId: event.pointerId, month };
+        onJump(month, true);
       }}
       onPointerMove={(event) => {
+        const drag = pressed.current;
+        if (drag && drag.pointerId !== event.pointerId) return;
         const month = monthAt(event.clientY);
         setHover(month);
-        if (pressed.current !== undefined && month !== pressed.current) {
-          pressed.current = month;
+        if (drag && month !== drag.month) {
+          drag.month = month;
           onJump(month, false);
         }
       }}
-      onPointerUp={() => {
-        pressed.current = undefined;
-      }}
+      onPointerUp={(event) => endDrag(event.pointerId)}
+      onPointerCancel={(event) => endDrag(event.pointerId)}
+      onLostPointerCapture={(event) => endDrag(event.pointerId)}
       onPointerLeave={() => setHover(undefined)}
     >
       <div className={styles.fcScrubberTrack} ref={track}>
