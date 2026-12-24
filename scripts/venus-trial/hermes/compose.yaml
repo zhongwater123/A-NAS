@@ -1,0 +1,79 @@
+# Only the planner can see the grant and the login secret. Only Hermes
+# receives the MCP endpoint. Each container has a private loopback network.
+x-trial: &trial
+  image: ${TRIAL_IMAGE:?}
+  user: "${TRIAL_UID:?}:${TRIAL_GID:?}"
+  init: true
+  network_mode: none
+  read_only: true
+  cap_drop: [ALL]
+  security_opt: [no-new-privileges:true]
+  tmpfs: ["/tmp:rw,nosuid,nodev,size=192m"]
+  pids_limit: 256
+  mem_limit: 2g
+  cpus: 2
+  stop_grace_period: 20s
+
+services:
+  planner:
+    <<: *trial
+    entrypoint: [/usr/lib/a-nas/assistant/runtime/venv/bin/python, -I, -B, /trial/planner.py]
+    environment:
+      HOME: /tmp
+      ANAS_VIDEOCUT_PLAN_MARKERS: /plan/markers
+      ANAS_ASSISTANT_PLAN_DIR: /plan/plans
+      ANAS_ASSISTANT_TOKEN_DIR: /state/tokens
+      ANAS_VIDEOCUT_PLANNER_STATE: /state/state.json
+      ANAS_VIDEOCUT_ASSISTANT_SOCKET: /plan/planner.sock
+      ANAS_ASSISTANT_PLAN_SOCKETS: /tmp/plan
+      ANAS_ASSISTANT_MODEL_SOCKET: /model/model.sock
+      ANAS_VIDEOCUT_PLAN_ROUNDS: /tmp/rounds
+      ANAS_VIDEOCUT_PROMPTS: /prompts
+      ANAS_VIDEOCUT_PLANNER_INTERVAL: "3"
+    volumes:
+      - ${TRIAL_RUNTIME:?}:/opt/a-nas/assistant-runtimes/spike:ro
+      - ${TRIAL_RUNTIME:?}:/usr/lib/a-nas/assistant/runtime:ro
+      - ${TRIAL_SOURCE:?}/scripts/venus-trial/hermes:/trial:ro
+      - ${TRIAL_SOURCE:?}/ai/assistant/videocut-planner.py:/planner.py:ro
+      - ${TRIAL_SOURCE:?}/ai/anas_videocut/prompts:/prompts:ro
+      - ${TRIAL_ROOT:?}/model:/model:ro
+      - ${TRIAL_ROOT:?}/plan:/plan:ro
+      - ${TRIAL_ROOT:?}/hermes/state:/state
+      - ${TRIAL_ROOT:?}/hermes/round:/round
+      - ${TRIAL_ROOT:?}/hermes/login:/login
+      - ${TRIAL_ROOT:?}/hermes/bridge:/bridge:ro
+      - ${TRIAL_ROOT:?}/hermes/managed:/managed:ro
+
+  hermes:
+    <<: *trial
+    entrypoint: [/bin/bash, /trial/serve.sh]
+    environment:
+      HOME: /nas/助手
+      HERMES_HOME: /var/lib/hermes-home
+      HERMES_WRITE_SAFE_ROOT: /nas/助手
+      HERMES_MANAGED_DIR: /usr/lib/a-nas/assistant/managed-plan
+      HERMES_TUI_TOOLSETS: videocut,memory,skills
+      ANAS_ASSISTANT_CHANNEL: plan
+      DEEPSEEK_API_KEY: not-a-secret
+      DEEPSEEK_BASE_URL: http://127.0.0.1:18001/v1
+      PYTHONDONTWRITEBYTECODE: "1"
+    volumes:
+      - ${TRIAL_SOURCE:?}/scripts/venus-trial/hermes:/trial:ro
+      - ${TRIAL_ROOT:?}/hermes/lib:/usr/lib/a-nas/assistant:ro
+      - ${TRIAL_RUNTIME:?}:/opt/a-nas/assistant-runtimes/spike:ro
+      - ${TRIAL_RUNTIME:?}:/usr/lib/a-nas/assistant/runtime:ro
+      - ${TRIAL_ROOT:?}/hermes/managed:/usr/lib/a-nas/assistant/managed-plan:ro
+      - ${TRIAL_ROOT:?}/hermes/home:/var/lib/hermes-home
+      - ${TRIAL_ROOT:?}/hermes/login/config.yaml:/var/lib/hermes-home/config.yaml:ro
+      - ${TRIAL_RUNTIME:?}/src/SOUL.md:/var/lib/hermes-home/SOUL.md:ro
+      - ${TRIAL_ROOT:?}/hermes/empty.env:/var/lib/hermes-home/.env:ro
+      - ${TRIAL_ROOT:?}/hermes/empty.env:/var/lib/hermes-home/active_profile:ro
+      - ${TRIAL_ROOT:?}/hermes/empty:/var/lib/hermes-home/hooks:ro
+      - ${TRIAL_ROOT:?}/hermes/empty:/var/lib/hermes-home/plugins:ro
+      - ${TRIAL_ROOT:?}/hermes/empty:/var/lib/hermes-home/profiles:ro
+      - ${TRIAL_ROOT:?}/hermes/files:/nas/助手
+      - ${TRIAL_ROOT:?}/model:/model:ro
+      - ${TRIAL_ROOT:?}/mcp:/run/anas-assistant-videocut:ro
+      - ${TRIAL_ROOT:?}/hermes/round:/run/anas-assistant-videocut/round:ro
+      - ${TRIAL_ROOT:?}/hermes/bridge:/bridge
+      - ${TRIAL_ROOT:?}/hermes/login:/login:ro

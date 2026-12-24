@@ -1,0 +1,22 @@
+{
+ admin off
+ auto_https off
+ persist_config off
+}
+:8080 {
+ @outside not remote_ip private_ranges
+ respond @outside 403
+ @lan host {$TRIAL_HOST}
+ handle @lan {
+  @credentials {
+   path /api/v1/assistant-key /api/v1/setup/admin
+   not method GET HEAD
+  }
+  respond @credentials "Use the private local setup URL" 403
+  reverse_proxy unix//access/product.sock {
+   header_up -Forwarded
+   header_up -X-Real-IP
+  }
+ }
+ respond 421
+}

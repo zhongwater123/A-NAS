@@ -1,0 +1,23 @@
+services:
+  lan:
+    image: caddy@sha256:003a97808e781aa9f7e75cc2f43d34d461099031faf5e20faefb9f61126836f0
+    user: "${TRIAL_UID:?}:${TRIAL_GID:?}"
+    init: true
+    network_mode: bridge
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    mem_limit: 192m
+    cpus: 0.75
+    pids_limit: 96
+    tmpfs: ["/tmp:rw,nosuid,nodev,size=32m"]
+    environment:
+      TRIAL_HOST: ${TRIAL_HOST:?}
+      XDG_CONFIG_HOME: /tmp/config
+      XDG_DATA_HOME: /tmp/data
+    entrypoint: ["caddy", "run", "--config", "/etc/caddy/Caddyfile", "--adapter", "caddyfile"]
+    ports:
+      - "${TRIAL_HOST:?}:${TRIAL_PORT:?}:8080"
+    volumes:
+      - ${TRIAL_ROOT:?}/access:/access:ro
+      - ${TRIAL_SOURCE:?}/scripts/venus-trial/LAN.Caddyfile:/etc/caddy/Caddyfile:ro
