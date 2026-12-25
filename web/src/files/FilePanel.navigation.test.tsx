@@ -60,6 +60,69 @@ function renderFiles() {
 beforeEach(() => localStorage.clear());
 afterEach(() => transferStore.reset());
 
+it("uses the original folder after a delayed directory drop and never queues partial files", async () => {
+  const next = folder("下一层", { id: "folder:next", spaceId: space.id, parentId: directory.id });
+  const marker = entry("下一层的文件.txt", { spaceId: space.id, parentId: next.id });
+  serve({ spaces: [space], entries: [directory, next, marker] });
+  const queued = vi.spyOn(transferStore, "enqueue").mockReturnValue("drop-batch");
+  const first = new File(["first"], "第一份.txt");
+  const last = new File(["last"], "第二份.txt");
+  let finish: (() => void) | undefined;
+  const dropped = {
+    isDirectory: true,
+    name: "拖入的文件夹",
+    createReader: () => {
+      const pages = [
+        [
+          {
+            isFile: true,
+            name: first.name,
+            file: (done: (file: File) => void) => done(first),
+          },
+          {
+            isFile: true,
+            name: last.name,
+            file: (done: (file: File) => void) => {
+              finish = () => done(last);
+            },
+          },
+        ],
+        [],
+      ];
+      return { readEntries: (done: (entries: unknown[]) => void) => done(pages.shift() ?? []) };
+    },
+  };
+  const dataTransfer = {
+    types: ["Files"],
+    items: [{ kind: "file", webkitGetAsEntry: () => dropped }],
+    files: [],
+  };
+  try {
+    const user = userEvent.setup();
+    renderFiles();
+    await user.dblClick(await screen.findByRole("row", { name: /B.*文件夹/ }));
+    const nextFolder = await screen.findByRole("row", { name: /下一层.*文件夹/ });
+    fireEvent.drop(screen.getByRole("region", { name: "文件浏览器" }), { dataTransfer });
+    await waitFor(() => expect(finish).toBeTypeOf("function"));
+    expect(queued).not.toHaveBeenCalled();
+
+    await user.dblClick(nextFolder);
+    await screen.findByRole("row", { name: /下一层的文件.txt/ });
+    expect(queued).not.toHaveBeenCalled();
+    await act(async () => finish?.());
+    expect(queued).toHaveBeenCalledExactlyOnceWith(
+      [
+        { file: first, directories: ["拖入的文件夹"] },
+        { file: last, directories: ["拖入的文件夹"] },
+      ],
+      expect.objectContaining({ spaceId: space.id, parentId: directory.id }),
+    );
+  } finally {
+    finish?.();
+    queued.mockRestore();
+  }
+});
+
 describe("file listing recovery", () => {
   it("does not mistake a failed space read for no spaces and can retry in place", async () => {
     let available = false;

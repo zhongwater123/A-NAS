@@ -67,44 +67,115 @@ export class DropReadError extends Error {
   }
 }
 
-const rejectRead = (reject: (reason: unknown) => void) => (cause: unknown) => reject(new DropReadError(cause));
+type DropEntry = {
+  entry: FileSystemEntry;
+  directories: string[];
+  file?: File;
+  children?: DropEntry[];
+};
+
+// Bound outstanding browser callbacks per drop, across files and directory
+// pages. The transfer queue still controls uploads separately.
+const dropReadConcurrency = 32;
 
 // pickedFromDrop reads dropped files and folders, in the order they came.
-// The entries must be taken while the drop event runs; their contents are
-// read afterwards, all at once. A dropped file the browser offers no entry
-// for comes as it is, outside any folder. Empty folders carry no file and are
-// not uploaded.
+// The entries and plain-file fallbacks must be taken while the drop event
+// runs; only the captured entries are used after it. Empty folders carry
+// no file and are not uploaded.
 export async function pickedFromDrop(transfer: DataTransfer): Promise<PickedFile[]> {
   const items = Array.from(transfer.items ?? []).filter((item) => item.kind === "file");
   if (!items.length) return Array.from(transfer.files).map((file) => ({ file, directories: [] }));
-  const dropped = items.map((item, index): FileSystemEntry | PickedFile => {
+  const dropped = items.map((item, index): DropEntry | PickedFile => {
     const entry = item.webkitGetAsEntry?.() ?? null;
-    if (entry) return entry;
+    if (entry) return { entry, directories: [] };
     const file = item.getAsFile() ?? (transfer.files.length === items.length ? transfer.files[index] : undefined);
     if (!file) throw new DropReadError(null);
     return { file, directories: [] };
   });
-  return (await Promise.all(dropped.map((item) => ("directories" in item ? [item] : walk(item, []))))).flat();
+  return readEntries(dropped);
 }
 
-async function walk(entry: FileSystemEntry, directories: string[]): Promise<PickedFile[]> {
-  if (entry.isFile) {
-    const file = await new Promise<File>((resolve, reject) =>
-      (entry as FileSystemFileEntry).file(resolve, rejectRead(reject)),
-    );
-    return [{ file, directories }];
+async function readEntries(dropped: (DropEntry | PickedFile)[]): Promise<PickedFile[]> {
+  let stopped = false;
+  function read<T>(start: (done: (value: T) => void, fail: (cause: unknown) => void) => void) {
+    return new Promise<T>((resolve, reject) => {
+      let settled = false;
+      const fail = (error: unknown) => {
+        if (settled) return;
+        stopped = true;
+        settled = true;
+        reject(error);
+      };
+      try {
+        start(
+          (value) => {
+            settled = true;
+            resolve(value);
+          },
+          (cause) => fail(new DropReadError(cause)),
+        );
+      } catch (error) {
+        fail(error);
+      }
+    });
   }
-  if (!entry.isDirectory) return [];
-  const reader = (entry as FileSystemDirectoryEntry).createReader();
-  const children: FileSystemEntry[] = [];
-  // readEntries returns a directory in pieces until it returns none.
-  for (;;) {
-    const piece = await new Promise<FileSystemEntry[]>((resolve, reject) =>
-      reader.readEntries(resolve, rejectRead(reject)),
-    );
-    if (!piece.length) break;
-    children.push(...piece);
+
+  async function load(node: DropEntry) {
+    if (stopped) return;
+    const { entry, directories } = node;
+    try {
+      if (entry.isFile) {
+        node.file = await read<File>((done, fail) => (entry as FileSystemFileEntry).file(done, fail));
+      } else if (entry.isDirectory) {
+        const reader = (entry as FileSystemDirectoryEntry).createReader();
+        const inside = [...directories, entry.name];
+        node.children = [];
+        // A directory's contents are not eligible until its last page
+        // succeeds; a later readEntries failure invalidates the drop.
+        while (!stopped) {
+          const page = await read<FileSystemEntry[]>((done, fail) => reader.readEntries(done, fail));
+          if (!page.length) break;
+          for (const entry of page) node.children.push({ entry, directories: inside });
+        }
+      }
+    } catch (error) {
+      stopped = true;
+      throw error;
+    }
   }
-  const inside = [...directories, entry.name];
-  return (await Promise.all(children.map((child) => walk(child, inside)))).flat();
+
+  const pending = dropped.filter((node) => "entry" in node);
+  let next = 0;
+  let active = 0;
+  await new Promise<void>((resolve, reject) => {
+    function advance() {
+      while (!stopped && active < dropReadConcurrency && next < pending.length) {
+        const node = pending[next++];
+        active++;
+        // A directory uses a slot only while reading its own pages. Free
+        // slots can read other nodes even if a file or directory is slow.
+        void load(node).then(() => {
+          active--;
+          if (stopped) return;
+          for (const child of node.children ?? []) pending.push(child);
+          advance();
+        }, reject);
+      }
+      if (!active && !stopped) resolve();
+    }
+    advance();
+  });
+
+  // Callback completion order has no effect on the depth-first result.
+  const picked: PickedFile[] = [];
+  const stack = [...dropped].reverse();
+  while (stack.length) {
+    const node = stack.pop()!;
+    if (!("entry" in node)) picked.push(node);
+    else if (node.file) picked.push({ file: node.file, directories: node.directories });
+    else if (node.children) {
+      for (let index = node.children.length - 1; index >= 0; index--) stack.push(node.children[index]);
+    }
+  }
+  return picked;
 }
