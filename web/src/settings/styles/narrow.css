@@ -1,0 +1,113 @@
+/* A narrow settings window shows one pane at a time: the section list as
+   grouped cards, or a section whose title carries the way back. */
+@container settingswindow (max-width: 640px) {
+  .set-shell {
+    --set-gutter: 16px;
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .set-shell[data-pane="page"] .set-side,
+  .set-shell[data-pane="sections"] .set-main {
+    display: none;
+  }
+  .set-side {
+    gap: 14px;
+    padding: 14px 16px 20px;
+    border-right: 0;
+    background: var(--set-bg);
+  }
+  .set-search input {
+    height: 38px;
+    background: var(--set-fill);
+  }
+  .set-nav-icon {
+    color: var(--set-accent);
+  }
+  .set-nav {
+    gap: 16px;
+  }
+  .set-nav-group,
+  .set-nav .set-nav-account {
+    overflow: hidden;
+    border: 1px solid var(--set-line);
+    border-radius: 14px;
+    background: #fff;
+  }
+  .set-nav-group {
+    gap: 0;
+  }
+  .set-nav button {
+    min-height: 50px;
+    padding: 8px 14px;
+    border-radius: 0;
+    font-weight: 500;
+  }
+  .set-nav .set-nav-account {
+    min-height: 68px;
+    margin-bottom: 0;
+    border-radius: 14px;
+  }
+  .set-nav-group button + button {
+    border-top: 1px solid var(--set-line);
+  }
+  .set-nav-pill {
+    display: none;
+  }
+  .set-nav-go {
+    display: block;
+  }
+  .set-results button {
+    min-height: 46px;
+    padding: 8px 12px;
+  }
+  .set-back {
+    display: grid;
+  }
+  .set-main {
+    padding-bottom: 28px;
+  }
+  .set-header h2 {
+    font-size: 21px;
+  }
+  .ov-art {
+    width: 200px;
+  }
+  .ov-facts {
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+  }
+  .ov-facts > :first-child {
+    grid-column: 1 / -1;
+  }
+  .set-value {
+    max-width: 55%;
+  }
+  .wiz-facts {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 2px;
+  }
+  .wiz-facts dd + dt {
+    margin-top: 8px;
+  }
+  .wiz-steps {
+    overflow-x: auto;
+  }
+  .wiz-foot {
+    flex-wrap: wrap;
+  }
+  .wiz-purposes {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .wiz-layout {
+    grid-template-columns: auto minmax(0, 1fr);
+  }
+  .wiz-layout-size {
+    grid-column: 2;
+    justify-items: start;
+    text-align: left;
+    grid-auto-flow: column;
+    align-items: baseline;
+    gap: 6px;
+  }
+  .spare-card {
+    flex-wrap: wrap;
+  }
+}
