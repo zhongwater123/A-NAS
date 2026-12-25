@@ -100,3 +100,16 @@ it("parses each modification timestamp at most once per sort and never caches ac
     parse.mockRestore();
   }
 });
+
+it.each(["ascending", "descending"] as const)(
+  "orders sub-millisecond file modification times (%s) before names",
+  (direction) => {
+    const older = { ...file("older", "Z"), modifiedAt: "2026-10-01T00:00:00.001000001Z" };
+    const newer = { ...file("newer", "A"), modifiedAt: "2026-10-01T00:00:00.001000002Z" };
+    const equal = { ...file("equal", "B"), modifiedAt: "2026-10-01T08:00:00.001000002+08:00" };
+    const order: FileOrder = { ...base, sortBy: "modifiedAt", direction };
+    const items = [newer, older, equal];
+    expect(sortFiles(items, order)).toEqual(direction === "ascending" ? [older, newer, equal] : [equal, newer, older]);
+    expect(items).toEqual([newer, older, equal]);
+  },
+);

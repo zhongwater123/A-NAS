@@ -84,12 +84,23 @@ export function sortFiles<T extends OrderableFile>(items: T[], order: FileOrder)
   if (items.length < 2) return [...items];
   const ranks = order.sortBy === "manual" ? new Map(order.manual.map((id, index) => [id, index])) : undefined;
   const modifiedTimes = order.sortBy === "modifiedAt" ? new Map<string, number>() : undefined;
+  const subMilliseconds = order.sortBy === "modifiedAt" ? new Map<string, number>() : undefined;
   const modifiedTime = (value: string) => {
     const cached = modifiedTimes?.get(value);
     if (cached !== undefined) return cached;
-    const timestamp = Date.parse(value) || 0;
+    const timestamp = Date.parse(value);
     modifiedTimes?.set(value, timestamp);
     return timestamp;
+  };
+  // Date.parse truncates RFC3339 fractional seconds to milliseconds. Only
+  // derive the remaining nanoseconds when two timestamps share a millisecond.
+  const subMillisecond = (value: string) => {
+    const cached = subMilliseconds?.get(value);
+    if (cached !== undefined) return cached;
+    const fraction = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.(\d{4,9})(?:Z|[+-]\d{2}:\d{2})$/.exec(value)?.[1];
+    const remainder = fraction && Number.isFinite(modifiedTime(value)) ? Number(fraction.padEnd(9, "0").slice(3)) : 0;
+    subMilliseconds?.set(value, remainder);
+    return remainder;
   };
   const nameCompare = (a: T, b: T) => compareNames(a.name, b.name) || a.id.localeCompare(b.id);
   return [...items].sort((a, b) => {
@@ -104,7 +115,11 @@ export function sortFiles<T extends OrderableFile>(items: T[], order: FileOrder)
     const group = groups[a.kind] - groups[b.kind];
     if (group) return group;
     let result = 0;
-    if (order.sortBy === "modifiedAt") result = modifiedTime(a.modifiedAt) - modifiedTime(b.modifiedAt);
+    if (order.sortBy === "modifiedAt") {
+      result = (modifiedTime(a.modifiedAt) || 0) - (modifiedTime(b.modifiedAt) || 0);
+      if (!result && a.modifiedAt !== b.modifiedAt)
+        result = subMillisecond(a.modifiedAt) - subMillisecond(b.modifiedAt);
+    }
     if (order.sortBy === "sizeBytes") result = a.sizeBytes - b.sizeBytes;
     if (order.sortBy === "type") result = compareNames(a.type, b.type);
     return (result || nameCompare(a, b)) * (order.direction === "ascending" ? 1 : -1);
