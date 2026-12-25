@@ -5,6 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { coarsePointer, installTouchInput } from "../lib/touch";
 import { SharesProvider } from "../shares/SharesProvider";
+import { finishExitAnimation } from "../test/animation";
 import { deferred } from "../test/deferred";
 import {
   downloads,
@@ -904,6 +905,72 @@ describe("file manager", () => {
     }
   });
 
+  it("closes the upload menu before the open view menu on Escape", async () => {
+    serve({ spaces: [sharedSpace], entries: [entry("old.txt", { id: "file:old" })] });
+    const user = userEvent.setup();
+    renderFiles();
+    await screen.findByText("old.txt");
+
+    const view = screen.getByRole("button", { name: "查看" });
+    const upload = screen.getByRole("button", { name: "上传到当前目录" });
+    await user.click(view);
+    expect(view).toHaveAttribute("aria-expanded", "true");
+    upload.focus();
+    await user.keyboard("{Enter}");
+    const item = await screen.findByRole("menuitem", { name: /^上传文件(?!夹)/ });
+    await waitFor(() => expect(item).toHaveFocus());
+
+    const uploadMenu = screen.getByRole("menu", { name: "上传" });
+    await user.keyboard("{Escape}");
+    finishExitAnimation(uploadMenu);
+    await waitFor(() => expect(upload).toHaveFocus());
+    expect(item).not.toBeInTheDocument();
+    expect(view).toHaveAttribute("aria-expanded", "true");
+
+    await user.keyboard("{Escape}");
+    expect(view).toHaveAttribute("aria-expanded", "false");
+  });
+
+  it("accepts an external file dropped on the upload menu scrim in the current folder", async () => {
+    const child = folder("Destination B", { id: "folder:b", spaceId: sharedSpace.id });
+    serve({
+      spaces: [sharedSpace],
+      entries: [child, entry("Inside B.txt", { id: "file:inside", spaceId: sharedSpace.id, parentId: child.id })],
+    });
+    server.use(http.get("/api/v1/transfers", ({ response }) => response(200).json({ items: [] })));
+    transferStore.attach("user:owner");
+    const user = userEvent.setup();
+    renderFiles();
+    await user.dblClick(await screen.findByRole("row", { name: /Destination B/ }));
+    await screen.findByText("Inside B.txt");
+    const fileInput = screen.getByLabelText<HTMLInputElement>("选择要上传的文件");
+    const folderInput = screen.getByLabelText<HTMLInputElement>("选择要上传的文件夹");
+    const openFile = vi.spyOn(fileInput, "click").mockImplementation(() => undefined);
+    const openFolder = vi.spyOn(folderInput, "click").mockImplementation(() => undefined);
+    await user.click(screen.getByRole("button", { name: "上传到当前目录" }));
+    const scrim = screen.getByRole("button", { name: "关闭上传菜单" });
+    expect(screen.getByRole("menuitem", { name: /上传文件夹/ })).toBeInTheDocument();
+
+    // Dispatch to the real scrim in the tree; JSDOM does not do hit testing.
+    const dataTransfer = { types: ["Files"], items: [], files: [new File(["dropped"], "c.txt")], dropEffect: "none" };
+    fireEvent.dragEnter(scrim, { dataTransfer });
+    expect(screen.getByText("松开即可上传")).toBeInTheDocument();
+    fireEvent.dragOver(scrim, { dataTransfer });
+    expect(dataTransfer.dropEffect).toBe("copy");
+    fireEvent.drop(scrim, { dataTransfer });
+
+    await waitFor(() => expect(tus.uploads).toHaveLength(1));
+    expect(tus.uploads[0].options.metadata).toMatchObject({
+      filename: "c.txt",
+      spaceId: sharedSpace.id,
+      parentId: child.id,
+      conflict: "ask",
+    });
+    expect(screen.queryByText("松开即可上传")).not.toBeInTheDocument();
+    expect(openFile).not.toHaveBeenCalled();
+    expect(openFolder).not.toHaveBeenCalled();
+  });
+
   it("uploads picked and dropped files through the transfer center without blocking the folder", async () => {
     const listed = vi.fn();
     serve({ spaces: [sharedSpace], entries: [entry("old.txt", { id: "file:old", sizeBytes: 3 })], onList: listed });
@@ -916,10 +983,17 @@ describe("file manager", () => {
     await screen.findByText("old.txt");
     await user.click(screen.getByRole("button", { name: "上传到当前目录" }));
     expect(screen.getByRole("menuitem", { name: /上传文件夹/ })).toBeTruthy();
-    await user.upload(screen.getByLabelText("选择要上传的文件"), [
-      new File(["hello"], "a.txt"),
-      new File(["world!"], "b.txt"),
-    ]);
+    const chooser = screen.getByLabelText<HTMLInputElement>("选择要上传的文件");
+    const openPicker = vi.spyOn(chooser, "click").mockImplementation(() => undefined);
+    const uploadMenu = screen.getByRole("menu", { name: "上传" });
+    await user.click(screen.getByRole("menuitem", { name: /^上传文件(?!夹)/ }));
+    expect(openPicker).toHaveBeenCalledTimes(1);
+    finishExitAnimation(uploadMenu);
+    expect(screen.queryByRole("menu")).not.toBeInTheDocument();
+    expect(tus.uploads).toHaveLength(0);
+    fireEvent.change(chooser, {
+      target: { files: [new File(["hello"], "a.txt"), new File(["world!"], "b.txt")] },
+    });
     expect(tus.uploads).toHaveLength(2);
     expect(tus.uploads[0].options.metadata).toMatchObject({
       filename: "a.txt",

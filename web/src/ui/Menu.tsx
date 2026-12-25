@@ -1,5 +1,5 @@
 import { DropdownMenu } from "radix-ui";
-import { type ReactNode, useRef } from "react";
+import { type ComponentProps, type ReactNode, useRef } from "react";
 import { createPortal } from "react-dom";
 
 import styles from "./floating.module.css";
@@ -13,26 +13,46 @@ export function Menu({
   label,
   trigger,
   triggerClassName,
+  title,
+  disabled,
+  contentLabel,
   className = "",
   align = "start",
+  side = "bottom",
+  open,
+  onOpenChange,
+  onPointerDownOutside,
+  onCloseAutoFocus,
   children,
 }: {
   label: string;
   trigger: ReactNode;
   triggerClassName?: string;
+  title?: string;
+  disabled?: boolean;
+  contentLabel?: string;
   className?: string;
   align?: "start" | "center" | "end";
+  side?: "top" | "bottom";
+  open?: boolean;
+  onOpenChange?: (open: boolean) => void;
+  onPointerDownOutside?: ComponentProps<typeof DropdownMenu.Content>["onPointerDownOutside"];
+  onCloseAutoFocus?: ComponentProps<typeof DropdownMenu.Content>["onCloseAutoFocus"];
   children: ReactNode;
 }) {
   return (
-    <DropdownMenu.Root modal={false}>
-      <DropdownMenu.Trigger className={triggerClassName} aria-label={label}>
+    <DropdownMenu.Root modal={false} open={open} onOpenChange={onOpenChange}>
+      <DropdownMenu.Trigger className={triggerClassName} aria-label={label} title={title} disabled={disabled}>
         {trigger}
       </DropdownMenu.Trigger>
       <DropdownMenu.Portal>
         <DropdownMenu.Content
           className={`${styles.floating} ${className}`}
           align={align}
+          side={side}
+          {...(contentLabel ? { "aria-label": contentLabel, "aria-labelledby": undefined } : {})}
+          onPointerDownOutside={onPointerDownOutside}
+          onCloseAutoFocus={onCloseAutoFocus}
           sideOffset={8}
           collisionPadding={12}
         >

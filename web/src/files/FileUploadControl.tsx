@@ -3,6 +3,7 @@ import { type ChangeEvent, type Ref, useImperativeHandle, useLayoutEffect, useRe
 
 import { watchSession } from "../api/client";
 import { type PickedFile, pickedFromInput } from "../lib/pickedFiles";
+import { Menu, MenuItem } from "../ui/Menu";
 import styles from "./files.module.css";
 
 type Kind = "files" | "folder";
@@ -21,6 +22,7 @@ export function FileUploadControl({
   onBeforePick,
   onUpload,
   pickerRef,
+  returnFocus = true,
 }: {
   enabled: boolean;
   menuOpen: boolean;
@@ -28,7 +30,9 @@ export function FileUploadControl({
   onBeforePick: () => void;
   onUpload: (picked: PickedFile[]) => void;
   pickerRef: Ref<FilePicker>;
+  returnFocus?: boolean;
 }) {
+  const scrimRef = useRef<HTMLButtonElement>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
   const folderInputRef = useRef<HTMLInputElement>(null);
   const opened = useRef<{ kind: Kind; signedIn: () => boolean; submit: typeof onUpload; retired?: boolean }>(undefined);
@@ -66,38 +70,54 @@ export function FileUploadControl({
   return (
     <div className={styles.fileUploadControl}>
       {menuOpen && (
-        <>
-          <div className={styles.fileUploadScrim} onPointerDown={() => onMenuOpen(false)} />
-          <div className={styles.fileUploadMenu} role="menu" aria-label="上传">
-            <button role="menuitem" onClick={() => choose("files")}>
-              <FileUp />
-              <span>
-                <strong>上传文件</strong>
-                <small>可多选</small>
-              </span>
-            </button>
-            <button role="menuitem" onClick={() => choose("folder")}>
-              <FolderUp />
-              <span>
-                <strong>上传文件夹</strong>
-                <small>保留文件夹结构</small>
-              </span>
-            </button>
-            <p>也可以把文件或文件夹直接拖进来</p>
-          </div>
-        </>
+        <button
+          type="button"
+          ref={scrimRef}
+          tabIndex={-1}
+          aria-label="关闭上传菜单"
+          className={styles.fileUploadScrim}
+          onPointerDown={(event) => event.preventDefault()}
+          onClick={(event) => {
+            event.stopPropagation();
+            onMenuOpen(false);
+          }}
+        />
       )}
-      <button
-        className={styles.fileFloatingUpload}
-        aria-label="上传到当前目录"
+      <Menu
+        label="上传到当前目录"
         title="上传到当前目录"
-        aria-haspopup="menu"
-        aria-expanded={menuOpen}
+        contentLabel="上传"
+        trigger={<Upload />}
+        triggerClassName={styles.fileFloatingUpload}
+        className={styles.fileUploadMenu}
+        side="top"
+        align="end"
         disabled={!enabled}
-        onClick={() => onMenuOpen(!menuOpen)}
+        open={menuOpen}
+        onOpenChange={onMenuOpen}
+        onPointerDownOutside={(event) => {
+          if (event.detail.originalEvent.target === scrimRef.current) event.preventDefault();
+        }}
+        onCloseAutoFocus={(event) => {
+          if (!returnFocus || !enabled) event.preventDefault();
+        }}
       >
-        <Upload />
-      </button>
+        <MenuItem onSelect={() => choose("files")}>
+          <FileUp />
+          <span>
+            <strong>上传文件</strong>
+            <small>可多选</small>
+          </span>
+        </MenuItem>
+        <MenuItem onSelect={() => choose("folder")}>
+          <FolderUp />
+          <span>
+            <strong>上传文件夹</strong>
+            <small>保留文件夹结构</small>
+          </span>
+        </MenuItem>
+        <p>也可以把文件或文件夹直接拖进来</p>
+      </Menu>
       <input
         ref={fileInputRef}
         type="file"
