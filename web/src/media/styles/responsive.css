@@ -1,0 +1,36 @@
+/* Narrow windows */
+@container (max-width: 640px) {
+  .mc-detail-main {
+    flex-direction: column;
+    align-items: flex-start;
+  }
+  .mc-detail-poster {
+    width: 120px;
+  }
+  .mc-detail-more {
+    padding-left: var(--mc-detail-pad);
+  }
+  .mc-hero-content {
+    width: calc(100% - 48px);
+  }
+  .mc-hero-dots {
+    display: none;
+  }
+  .mc-episode {
+    gap: 12px;
+  }
+  .mc-episode .mc-round {
+    display: none;
+  }
+  .mc-time span {
+    display: none;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .mc-app *,
+  .mc-app *::before,
+  .mc-app *::after {
+    animation-duration: 0.01ms !important;
+    transition-duration: 0.01ms !important;
+  }
+}
