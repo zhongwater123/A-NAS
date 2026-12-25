@@ -72,3 +72,21 @@ it("holds the last progress offline, reconnects to the same task once and waits 
   expect(screen.queryByRole("progressbar", { name: t.generating })).toBeNull();
   expect(await screen.findByText(m.generated)).toBeInTheDocument();
 });
+
+it("says what is being done now", async () => {
+  const fake = new VenusFake({ advanceOnRead: false });
+  server.use(...videocutHandlers(fake, http));
+  const { project } = fake.create("draft", [
+    { name: "snow.mp4", size: 100, modifiedAt: "2026-11-20T08:00:00Z", read: true, duration: 8 },
+  ]);
+  fake.generate(project.id, "start");
+  fake.step(project.id);
+  delete fake.project(project.id).progress.stage;
+  render(<VideoCutPanel poll={20} />);
+  await userEvent.click(await screen.findByRole("button", { name: project.name }));
+  expect(await screen.findByText(t.generating)).toBeInTheDocument();
+  for (const stage of ["picking", "planning", "arranging"] as const) {
+    fake.project(project.id).progress.stage = stage;
+    expect(await screen.findByText(m.makingStage[stage])).toBeInTheDocument();
+  }
+});

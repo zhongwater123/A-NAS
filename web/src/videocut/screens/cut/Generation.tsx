@@ -180,7 +180,9 @@ export function Generation({
                     : t.timeout
               : uploading
                 ? t.upload
-                : t.generating}
+                : work.progress.stage
+                  ? m.makingStage[work.progress.stage]
+                  : t.generating}
           </h2>
           <Progress
             key={uploading ? "upload" : "generate"}
