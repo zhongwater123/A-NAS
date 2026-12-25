@@ -48,7 +48,6 @@ import { Avatar, type SettingsKit, SettingsKitContext } from "./parts";
 import { StorageSection } from "./StorageSection";
 import { SystemUpdateSection } from "./SystemUpdateSection";
 import { type SearchEntry, searchEntries, searchSettings } from "./search";
-// After the sections' stylesheets, which these rules follow.
 import styles from "./settings.module.css";
 import { useStoragePlan } from "./storagePlan";
 import type { StoragePlanSlot } from "./storagePlanSlot";
