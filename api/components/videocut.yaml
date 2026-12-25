@@ -292,8 +292,8 @@ schemas:
         type: string
         minLength: 1
         description: >-
-          {标签} of the assistant's greeting and fixed sentences (M8-1, M8-6): the noun most often in the project's
-          descriptions, worked out once when the film is made, 海 where there is none. Absent before the film is made.
+          {标签} of the assistant's greeting and fixed sentences (M8-1, M8-6): the noun most often in the
+          film's plan, worked out once when the film is made, 海 where there is none. Absent before the film is made.
       film: { $ref: "#/schemas/VideoCutFilm" }
       coverFileId: { type: string }
       coverAssetId: { type: string }
@@ -353,7 +353,7 @@ schemas:
         type: string
         minLength: 1
         description: >-
-          段落名 (PRD 3.1): the content word most often in its shots' descriptions, 段落 N where there is none. After
+          段落名 (PRD 3.1): the noun most often in the plan's sentence on the part, 段落 N where there is none. After
           reorder_parts it goes with the shots.
       section: { type: string, enum: [intro, verse, chorus, outro], description: "前奏, 主歌, 副歌, 尾奏: the song's section the part is cut from; it stays with the place." }
       summary:

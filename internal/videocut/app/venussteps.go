@@ -46,8 +46,9 @@ func (s *Store) venusSteps() []step {
 	}
 }
 
-// venusCatalogVersion: a Venus catalog keeps the starred videos' cards.
-const venusCatalogVersion = "venus-catalog/v1"
+// venusCatalogVersion: a Venus catalog keeps the starred videos' cards, and
+// since v2 holds cards no one has described.
+const venusCatalogVersion = "venus-catalog/v2"
 
 // venusCatalog is the catalog with the cards of the starred videos kept,
 // junk or not: a starred video goes into the film (P3, PRD M3-3). Those
@@ -167,7 +168,9 @@ func (s *Store) checkVenusAssets(ctx context.Context, job claimed) error {
 // skipped; one whose analysis failed was skipped by the sweep, after asking
 // once again. With nothing left the project fails: as a corrupt file when
 // every video's analysis failed (P2), else as too few videos. A missing
-// local model fails it as service_down.
+// local model fails it as service_down. The analysis here is what the film
+// is made from (pictureStages): descriptions waiting, failed or never coming
+// for want of a text reader change nothing.
 func (s *Store) venusAnalysisKey(ctx context.Context, run *jobRun) (string, error) {
 	ids := make([]string, len(run.assets))
 	for i, asset := range run.assets {
@@ -250,7 +253,7 @@ func (s *Store) venusAnalysisKey(ctx context.Context, run *jobRun) (string, erro
 		}
 		return "", failVenusAs(VenusStepGenerate, VenusTooFewAssets, "没有可用的素材")
 	}
-	result, err := s.readAnalyses(ctx, run, about, func(assetID string) bool { return usable[assetID] })
+	result, err := s.readAnalyses(ctx, run, about, func(assetID string) bool { return usable[assetID] }, true)
 	if _, ok := errors.AsType[*stepNeeds](err); ok {
 		// Its content changed since the lookup: the next lookup skips it.
 		return "", &stepWait{reason: WaitAnalysis, delay: waitPoll}

@@ -168,7 +168,7 @@ T0–T5 是决策 6 记的时间点。
 ### 4. 问答只回事实字段
 
 - 用请求里的 `slot`：网页传选中的镜头，没选中时传播放头所在的镜头。超出镜头数的在登记这一轮时就回 400，不交给 Hermes（读时间线的镜头数）；没传 slot 不算错（搜索类用不到），模型选了 `shot_info` 时回 `fallback`。
-- 回 `VideoCutAssistantAnswer`：`slot`、`takenAt`、`sourceDuration`、`width`、`height`、`description`（这一镜这几秒对应的分析描述，没有就不带）。句子由网页拼。
+- 回 `VideoCutAssistantAnswer`：`slot`、`takenAt`、`sourceDuration`、`width`、`height`、`description`（这一镜这几秒对应的分析描述；没有，或成片后还没补上，就不带）。句子由网页拼。
 - 依赖第 9a 步读时间线（slot → 片段 → 素材）。
 
 ### 5. 存档、赞踩、导出存在剪辑服务

@@ -3,11 +3,11 @@ package app
 import (
 	"io"
 	"log/slog"
+	"slices"
 	"strings"
 	"testing"
 
 	"github.com/zhongwater123/A-NAS/internal/videocut/domain"
-	"github.com/zhongwater123/A-NAS/internal/videocutcompute"
 )
 
 // The segmenter finds the nouns of a description, places such as 海边 too
@@ -44,34 +44,31 @@ func TestTheRealSegmenterNamesNothingByACharacter(t *testing.T) {
 		t.Fatal(err)
 	}
 	music := domain.VenusMusic{Parts: []domain.VenusMusicPart{{}}}
-	whats := map[string]string{"a/1": "一张公交卡放在桌上", "a/2": "手里拿着门票卡", "a/3": "钱包里的信用卡和会员卡"}
-	shots := []domain.VenusShot{{Part: 1, Beat: "a/1"}, {Part: 1, Beat: "a/2"}, {Part: 1, Beat: "a/3"}}
-	if got := domain.VenusPartLabels(music, shots, whats, segment); len(got) != 1 || got[0] == "卡" {
+	summaries := []string{"一张公交卡放在桌上，手里拿着门票卡，再接钱包里的信用卡和会员卡"}
+	if got := domain.VenusPartLabels(music, summaries, segment); len(got) != 1 || got[0] == "卡" {
 		t.Fatalf("labels %v", got)
 	}
-	cards := map[string]videocutcompute.CatalogCard{"a": {Times: []float64{1, 2, 3}}}
-	if got := domain.VenusTag([]string{"a"}, cards, whats, segment); got == "卡" {
+	if got := domain.VenusTag(summaries, "", segment); got == "卡" {
 		t.Fatalf("tag %q", got)
+	}
+	// A plan of balloons: cut into 热气 and 球.
+	if got := domain.VenusTag([]string{"用热气球升空开场，航拍热气球群"}, "以热气球为主线", segment); got != "热气球" {
+		t.Fatalf("tag %q, want 热气球", got)
 	}
 }
 
-// The worst a film's names cost: 200 videos of 20 cards of 4 beats, each
-// described in 45 characters (G6; the PR states what it measures).
+// The worst a film's names cost: a plan of twelve parts of 120 characters
+// and a main line of 300 (G6).
 func BenchmarkNamingTheWorstFilm(b *testing.B) {
 	segment, err := venusSegmenter()
 	if err != nil {
 		b.Fatal(err)
 	}
 	what := strings.Repeat("一个穿红色外套的女孩在海边的礁石上看日落", 3)
-	what = string([]rune(what)[:45])
-	texts := make([]string, 200*20*4)
-	for i := range texts {
-		texts[i] = what
-	}
+	what = strings.Repeat(what, 5)
+	summaries := slices.Repeat([]string{string([]rune(what)[:120])}, 12)
 	for b.Loop() {
-		for _, text := range texts {
-			_ = segment(text)
-		}
+		_ = domain.VenusTag(summaries, string([]rune(what)[:300]), segment)
 	}
 }
 
@@ -83,7 +80,7 @@ func TestAPanickingSegmenterLeavesTheFilmUnnamed(t *testing.T) {
 	s := &Store{logger: slog.New(slog.NewTextHandler(io.Discard, nil))}
 	in := domain.VenusFillInput{}
 	newVenusSegmenter = func() (domain.VenusSegmenter, error) { panic("index out of range") }
-	labels, tag := s.venusNames(t.Context(), &jobRun{}, in, nil)
+	labels, tag := s.venusNames(t.Context(), &jobRun{}, in, "")
 	if labels != nil || tag != domain.VenusTagDefault {
 		t.Fatalf("names = %v %q", labels, tag)
 	}

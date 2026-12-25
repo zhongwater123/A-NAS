@@ -511,12 +511,47 @@ type CardAnalysis struct {
 	StartMs     int              `json:"startMs"`
 	EndMs       int              `json:"endMs"`
 	Times       []float64        `json:"times"`
-	Quality     *CardQuality     `json:"quality,omitempty"`
+	// Beats is the beat of each of Times, as the cards were cut; empty for
+	// cards cut before that was kept. BeatFrames reads it.
+	Beats   []int        `json:"beats,omitempty"`
+	Quality *CardQuality `json:"quality,omitempty"`
+}
+
+// BeatFrames are the card's beats, each by the place of its first key frame
+// in Times: what a description's beats start at too, one made from every key
+// frame (cardLayout).
+func (c CardAnalysis) BeatFrames() []int {
+	var first []int
+	beat := 0
+	for i, group := range beatGroups(c.Beats, len(c.Times)) {
+		if group != beat {
+			first, beat = append(first, i), group
+		}
+	}
+	return first
+}
+
+// beatGroups is the beat, from 1, of each of a card's frames key frames:
+// groups as the cards were cut, or a beat of its own for each where groups
+// do not count the beats in order, one a key frame.
+func beatGroups(groups []int, frames int) []int {
+	grouped := len(groups) == frames && frames > 0 && groups[0] == 1
+	for i := 1; grouped && i < len(groups); i++ {
+		grouped = groups[i]-groups[i-1] == 0 || groups[i]-groups[i-1] == 1
+	}
+	if grouped {
+		return groups
+	}
+	own := make([]int, frames)
+	for i := range own {
+		own[i] = i + 1
+	}
+	return own
 }
 
 // cardsOf reads a video's cards and the quality measured so far.
 func (s *Service) cardsOf(ctx context.Context, object, identity string) ([]CardAnalysis, error) {
-	rows, err := s.db.QueryContext(ctx, `SELECT c.card, c.start_ms, c.end_ms, c.keyframes, q.result FROM video_cards c
+	rows, err := s.db.QueryContext(ctx, `SELECT c.card, c.start_ms, c.end_ms, c.keyframes, c.beats, q.result FROM video_cards c
 		LEFT JOIN video_card_quality q ON q.object_id = c.object_id AND q.card = c.card AND q.identity = ?
         WHERE c.object_id = ? AND c.identity = ? ORDER BY c.card`, qualityVersion(identity), object, identity)
 	if err != nil {
@@ -526,13 +561,18 @@ func (s *Service) cardsOf(ctx context.Context, object, identity string) ([]CardA
 	var cards []CardAnalysis
 	for rows.Next() {
 		var card CardAnalysis
-		var times string
+		var times, beats string
 		var quality sql.NullString
-		if err := rows.Scan(&card.Index, &card.StartMs, &card.EndMs, &times, &quality); err != nil {
+		if err := rows.Scan(&card.Index, &card.StartMs, &card.EndMs, &times, &beats, &quality); err != nil {
 			return nil, err
 		}
 		if err := json.Unmarshal([]byte(times), &card.Times); err != nil {
 			return nil, err
+		}
+		if beats != "" {
+			if err := json.Unmarshal([]byte(beats), &card.Beats); err != nil {
+				return nil, fmt.Errorf("card %d of %s: beats: %w", card.Index, object, err)
+			}
 		}
 		if quality.Valid {
 			card.Quality = &CardQuality{}

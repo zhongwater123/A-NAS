@@ -10009,7 +10009,7 @@ export interface components {
             uploadBlocked?: boolean;
             /** @description While uploading or upload_interrupted, identifies the latest acquisition of the upload slot. Use it for upload heartbeats and to notify the server that this attempt's browser left. */
             uploadAttempt?: number;
-            /** @description {标签} of the assistant's greeting and fixed sentences (M8-1, M8-6): the noun most often in the project's descriptions, worked out once when the film is made, 海 where there is none. Absent before the film is made. */
+            /** @description {标签} of the assistant's greeting and fixed sentences (M8-1, M8-6): the noun most often in the film's plan, worked out once when the film is made, 海 where there is none. Absent before the film is made. */
             tag?: string;
             film?: components["schemas"]["VideoCutFilm"];
             coverFileId?: string;
@@ -10028,7 +10028,7 @@ export interface components {
         };
         VideoCutPart: {
             index: number;
-            /** @description 段落名 (PRD 3.1): the content word most often in its shots' descriptions, 段落 N where there is none. After reorder_parts it goes with the shots. */
+            /** @description 段落名 (PRD 3.1): the noun most often in the plan's sentence on the part, 段落 N where there is none. After reorder_parts it goes with the shots. */
             label: string;
             /**
              * @description 前奏, 主歌, 副歌, 尾奏: the song's section the part is cut from; it stays with the place.

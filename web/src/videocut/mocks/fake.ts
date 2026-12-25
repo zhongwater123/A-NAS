@@ -492,7 +492,7 @@ export class VenusFake {
           delete project.settings.lengths;
           project.settings.filmDuration = filmSeconds();
           project.film = { duration: stored.timeline.duration };
-          // {标签}: the noun the server finds most in the descriptions; the
+          // {标签}: the noun the server finds most in the film's plan; the
           // fake's beats are all of a beach, as its answers say (ask).
           project.tag = FAKE_TAG;
           project.coverAssetId = stored.timeline.shots[0]?.assetId;

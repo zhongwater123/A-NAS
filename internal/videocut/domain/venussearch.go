@@ -62,11 +62,13 @@ type VenusSearch struct {
 }
 
 // SearchBeat keeps frame location separate from the fused ranking.
+// Undescribed: no one has described its card, so it has no word scores.
 type SearchBeat struct {
 	Beat, Video    string
 	Start, End, At float64
 	Visual         *float64
 	Dense, BM25    float64
+	Undescribed    bool
 }
 
 // SearchFootage keeps text-only candidates at the beat midpoint.
@@ -166,13 +168,19 @@ func SearchFootage(input VenusSearchInput, hits []VenusWindowHit) []SearchBeat {
 // SegmentProbability is the raw-score LR fitted by videocut_fit_segments.py.
 // Missing windows (e.g. outside the top 200) have no observed similarity.
 // Impute the training mean, giving the visual term zero standardized weight.
+// An undescribed beat's word scores are missing the same way, which leaves it
+// to its picture: kept from about 0.704.
 func (b SearchBeat) SegmentProbability() float64 {
 	z := -1.734867499196044
-	z += 1.0485382221532284 * ((b.Dense - 0.4168827599345672) / 0.14092106734164833)
+	if !b.Undescribed {
+		z += 1.0485382221532284 * ((b.Dense - 0.4168827599345672) / 0.14092106734164833)
+	}
 	if b.Visual != nil {
 		z += 1.1190412571741715 * ((*b.Visual - 0.6691088648857894) / 0.04445329130466212)
 	}
-	z += 0.4424837834654933 * ((b.BM25 - 1.7194035810859427) / 2.7654168266581274)
+	if !b.Undescribed {
+		z += 0.4424837834654933 * ((b.BM25 - 1.7194035810859427) / 2.7654168266581274)
+	}
 	return 1 / (1 + math.Exp(-z))
 }
 

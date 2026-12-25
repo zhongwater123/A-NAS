@@ -47,7 +47,7 @@ const (
 // and fill read it (app.Card before #670). CutCard is the other kind: a
 // card the Worker just cut, before anything describes it. CatalogCard
 // carries its video, its bounds, its keyframes and the reader's
-// description (answer).
+// description (answer), which a Venus film's cards are without.
 type CatalogCard struct {
 	ID     string          `json:"id"`
 	Video  string          `json:"video"`
@@ -55,7 +55,7 @@ type CatalogCard struct {
 	End    float64         `json:"end"`
 	Times  []float64       `json:"times"`
 	Frames []string        `json:"frames"`
-	Answer json.RawMessage `json:"answer"`
+	Answer json.RawMessage `json:"answer,omitempty"`
 }
 
 // CatalogRequest asks which described cards may go into the film; Measures
@@ -207,11 +207,16 @@ type RetrievalRequest struct {
 	Documents []SearchDocument `json:"documents"`
 }
 
+// SearchDocument is a beat's words and picture score. Undescribed: no one has
+// described its card, so only its picture can match; it is not a card
+// described with nothing.
 type SearchDocument struct {
 	Scene   string   `json:"scene"`
 	Summary string   `json:"summary"`
 	What    string   `json:"what"`
 	Visual  *float64 `json:"visual,omitempty"`
+
+	Undescribed bool `json:"undescribed,omitempty"`
 }
 
 // SearchText holds raw similarities, independent of RRF contributions.
@@ -220,6 +225,8 @@ type SearchText struct {
 	BM25  float64 `json:"bm25"`
 }
 
+// SearchMatch is a document found. Text is null, and only then, for one
+// undescribed.
 type SearchMatch struct {
 	Text  *SearchText `json:"text"`
 	Index int         `json:"index"`

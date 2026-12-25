@@ -24,7 +24,7 @@ const StepArrange = "arrange"
 
 // venusFillVersion is the version of how arrange fills the slots; a new one
 // arranges again.
-const venusFillVersion = "venus-fill/v9"
+const venusFillVersion = "venus-fill/v10"
 
 // venusArranged is what the arrange step keeps.
 type venusArranged struct {
@@ -118,7 +118,7 @@ func (s *Store) arrange(ctx context.Context, run *jobRun) (any, error) {
 	s.logger.InfoContext(ctx, "a Venus film's candidates", "job", run.id, "project", run.venusProjectID,
 		"slots", total, "slotsWithSix", offered, "vectors", len(means) > 0)
 	// The parts' names and {标签}, once (G6).
-	labels, tag := s.venusNames(ctx, run, in, filled.Shots)
+	labels, tag := s.venusNames(ctx, run, in, run.venusFilm.Design)
 	film := domain.VenusTimelineWith(in.Music, filled.Shots, kept, labels...)
 	film.Summarize(in.Summaries)
 	// Before what editing works out from it is.

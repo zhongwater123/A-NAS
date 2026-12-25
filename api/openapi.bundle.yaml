@@ -21008,7 +21008,7 @@ components:
         tag:
           type: string
           minLength: 1
-          description: '{标签} of the assistant''s greeting and fixed sentences (M8-1, M8-6): the noun most often in the project''s descriptions, worked out once when the film is made, 海 where there is none. Absent before the film is made.'
+          description: '{标签} of the assistant''s greeting and fixed sentences (M8-1, M8-6): the noun most often in the film''s plan, worked out once when the film is made, 海 where there is none. Absent before the film is made.'
         film:
           $ref: '#/components/schemas/VideoCutFilm'
         coverFileId:
@@ -21062,7 +21062,7 @@ components:
         label:
           type: string
           minLength: 1
-          description: '段落名 (PRD 3.1): the content word most often in its shots'' descriptions, 段落 N where there is none. After reorder_parts it goes with the shots.'
+          description: '段落名 (PRD 3.1): the noun most often in the plan''s sentence on the part, 段落 N where there is none. After reorder_parts it goes with the shots.'
         section:
           type: string
           enum:

@@ -491,7 +491,7 @@ func (s *Store) shotFacts(ctx context.Context, owner, id string, slot int) (doma
 			facts.SourceDuration = file.Duration
 		}
 	}
-	facts.Description = s.beatDescription(ctx, id, shot.Beat)
+	facts.Description = s.beatDescription(ctx, project, id, shot.Beat)
 	return facts, "", nil
 }
 
@@ -526,26 +526,21 @@ func (s *Store) sampleShotFacts(facts domain.AssistantShotFacts, assetID string)
 }
 
 // beatDescription is what analysis saw at beat, as the card it is of
-// describes it in the project's latest job's catalog; "" where none does.
-func (s *Store) beatDescription(ctx context.Context, id, beat string) string {
+// describes it: in what the project's latest job read, or since, in the
+// photo library; "" where none does, or not yet.
+func (s *Store) beatDescription(ctx context.Context, project *venusProject, id, beat string) string {
 	cardID, n, ok := domain.SplitBeat(beat)
 	if !ok {
 		return ""
 	}
-	jobID, _, err := s.db.LatestVenusJob(ctx, id)
-	if err != nil {
+	generated, err := s.venusGenerated(ctx, project, id)
+	if err != nil || generated == nil {
 		return ""
 	}
-	kept, err := s.db.DoneCatalog(ctx, jobID)
-	if err != nil {
-		return ""
-	}
-	var catalog catalogResult
-	if json.Unmarshal([]byte(kept), &catalog) != nil {
-		return ""
-	}
+	video := generated.in.Cards[cardID].Video
+	cards := s.describeFootage(ctx, project.row.GrantID, generated.in, generated.videos, func(v videoHead) bool { return v.AssetID == video })
 	var about cardAbout
-	if card, ok := catalog.Cards[cardID]; !ok || json.Unmarshal(card.Answer, &about) != nil || n < 1 || n > len(about.Beats) {
+	if card, ok := cards[cardID]; !ok || json.Unmarshal(card.Answer, &about) != nil || n < 1 || n > len(about.Beats) {
 		return ""
 	}
 	return strings.TrimSpace(about.Beats[n-1].What)

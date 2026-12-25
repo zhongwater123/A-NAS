@@ -82,6 +82,9 @@ type Store struct {
 	// owed are the ends of runs still to be recorded; only the scheduler
 	// uses it.
 	owed []ending
+	// words are the descriptions of footage a search or a question read
+	// (footagewords.go).
+	words footageWords
 	// beat is how often a running job's lease is renewed (heartbeat).
 	beat time.Duration
 	// admits is capacity.Admits, which tests replace.

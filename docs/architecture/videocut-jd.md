@@ -8,6 +8,8 @@
 
 计算进程用 BGE-small-zh-v1.5 编码 `scene。summary。what`，查询前加“为这个句子生成表示以用于检索相关文章：”，最多 256 token，取归一化 CLS 内积。Jieba 0.42.1 默认词典搜索模式只分 `scene what`，查询去重并去掉“的了在有里上”。BM25 用 k1=1.2、b=0.75、IDF=ln((N+1)/(df+0.5))。缺字段或卡片描述读不出时按空字符串处理，后者记日志。既有素材直接用已存卡片，无需改库或重新分析视频。
 
+**还没有描述的卡片**（按画面选片的作品，[描述在成片后补](../specs/venus-pick-by-pictures.md#8-描述在成片后补)）：成片目录不带描述，搜索时由 `app/footagewords.go` 向相册现读，一次最多 3 秒，读到的留在内存里，读不到的留给下一次。卡片重切过的不用新描述。仍没有描述的片段标 `undescribed` 传给计算进程，和有描述的分开判断：查询的画面峰值至少 0.71 时，按画面分取前 20，不带文字分；有描述的那些照旧判空、排名，不受它们影响。Go 对没有文字分的片段把两项文字分按缺少观测处理，画面分约 0.704 以上才保留。没有一张卡片有描述时不加载文字模型。只看画面这一路没有单独标注验证。
+
 三路各取前 20，BM25 只取正分。每路从第 1 名开始加 1/(60+名次)，同分先比最好名次，再按目录顺序（拍摄顺序）排列。Go 在并集上应用卡位、黑名单或草稿筛选等规则，逐条去掉相关概率不足的片段，再把方向不符的排后、截取前六。计算进程把每个候选的原始稠密分和 BM25 分随融合分一并返回，即使该路未投票也传原分。旧计算进程缺这组分数时检索不可用。
 
 ## 逐片段筛选
@@ -63,4 +65,5 @@ Go 对业务过滤后的每个候选计算相关概率。按文字稠密、画�
 - [Go 检索入口](../../internal/videocut/app/retrieval.go)、[帧定位与逐片段筛选](../../internal/videocut/domain/venussearch.go)
 - [计算进程](../../ai/anas_videocut/retrieval.py)、[模型清单](../../deploy/models/videocut-jd.json)
 - [参数拟合](../../ai/eval/videocut_fit_segments.py)、[业务筛选测试](../../internal/videocut/domain/venussearch_test.go)
-- [检索测试](../../ai/tests/test_videocut_retrieval.py)、[跨进程测试](../../internal/videocutcompute/videocut_test.go)
+- [检索测试](../../ai/tests/test_videocut_retrieval.py)、[跨进程测试](../../internal/videocutcompute/videocut_test.go)，两边共读 [`jd.json`](../../ai/tests/jd.json) 与没有描述时的 [`jd-undescribed.json`](../../ai/tests/jd-undescribed.json)
+- [现读描述](../../internal/videocut/app/footagewords.go)及其[测试](../../internal/videocut/app/footagewords_test.go)
