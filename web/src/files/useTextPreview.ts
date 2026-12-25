@@ -44,7 +44,9 @@ export function useTextPreview(item: FileBrowserItem | undefined, count: number)
   if (tooLarge || text.data === null) return { id: shown.id, error: "文本超过 1 MiB，请下载后查看完整内容。" };
   if (retryId === shown.id && text.fetchStatus !== "idle")
     return { id: shown.id, error: "正在重试文本预览…", retrying: true };
-  if (!text.error) return { id: shown.id, content: text.data };
+  if (text.data && text.data.content === undefined)
+    return { id: shown.id, error: "无法识别文本的编码，请下载后打开。" };
+  if (!text.error) return { id: shown.id, content: text.data?.content };
   const status = text.error instanceof APIError ? text.error.status : 0;
   const recoverable =
     text.error instanceof TypeError ||
@@ -54,7 +56,7 @@ export function useTextPreview(item: FileBrowserItem | undefined, count: number)
     (status >= 500 && status < 600);
   return {
     id: shown.id,
-    content: text.data,
+    content: text.data?.content,
     error: messageOf(text.error),
     retry: recoverable
       ? () => {

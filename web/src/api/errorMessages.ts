@@ -198,6 +198,11 @@ const domains = {
     not_found: "这块屏已经移除了",
     forbidden: "只有管理员能管理墨水屏",
   },
+  einkVisitor: {
+    family_unavailable: "墨水屏暂时不可用（数据盘未就绪），请稍后再试",
+    validation_failed: "Wi-Fi 名称最多 32 字节（约 10 个汉字），密码要 8–63 个英文字母、数字或符号",
+    forbidden: "只有管理员能管理墨水屏",
+  },
   // Listing the screens finds no screen to have been removed: a not_found
   // there means this NAS does not serve them.
   einkList: {
