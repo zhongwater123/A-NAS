@@ -275,14 +275,16 @@ docker run --rm --privileged -e CGO_ENABLED=1 \
 - 剪辑中心已共用[没有待规划任务的回答](../../ai/tests/fixtures/montage-no-work.json)。成功领取、简报、答案、填槽请求与选段还没有共用的样例（[规划会话的“测试”](../architecture/montage-planning-session.md#测试)）。
 - 恢复类测试走到恢复后的下一次操作。比如[家庭恢复](../../internal/family/family_test.go)：用 Go 建库，运行真实 Python 导入工具，再用 Go 兑换恢复码，核对原宝宝 ID、家长权限和审计时间格式；另测恢复后的最后一位家长退出，仍需要新的恢复码。只看导入工具的退出码，不能证明这些行为。
 - 升级前的备份与更新失败后的恢复写在两处：软件包的 `preinst` 复制，更新服务的脚本放回。[`restore_test.go`](../../internal/systemupdate/updater/restore_test.go) 把两份脚本按原样接着运行，只把路径换到临时目录，再比较每个数据库的内容。数据卷上的数据库清单从 `preinst` 读出，所以只在 `preinst` 里加一个数据库时，这个测试会失败。
-- 对客户端承诺的准确边界，从客户端断言，不把正常波动时的容差带到边界。[SMB 系统测试](../../scripts/system-test.sh)在临时小卷低于保留线时用 `smbclient du` 断言可用空间恰为零。它证明客户端看到的数值，不证明服务端拒绝越线写入。
+- 对客户端承诺的准确边界，从客户端断言，不把正常波动时的容差带到边界。[SMB 系统测试](../../scripts/lib/system-test-storage.sh)在临时小卷低于保留线时用 `smbclient du` 断言可用空间恰为零。它证明客户端看到的数值，不证明服务端拒绝越线写入。
 
 ## 系统测试
+
+[主脚本](../../scripts/system-test.sh)在同一个 Bash 进程中按顺序加载各场景。后面的场景会复用前面建立的账号和文件，所有检查共用失败计数。新增场景时直接用 `.` 加载脚本，避免放进条件判断导致 `set -e` 在场景内失效。
 
 root 集成测试与相册冒烟都由测试进程直接启动服务，覆盖不到正式 systemd unit 的沙箱。[ADR 0008 升级后 Web 文件无法使用](../investigations/2026-10-08-host-agent-loses-setuid-under-systemd.md)正是这类缺口。系统测试在以 systemd 为 PID 1 的 Debian 13 容器中，从签名软件源用 apt 安装 A-NAS 的软件包（[ADR 0034](../adr/0034-release-as-signed-debian-packages-and-update-devices-with-sysupdate.md)），再按用户检查：
 
 - 软件包：先装上一 release、再升级到本 release，`a-nas-check` 通过，`dpkg --verify` 没有差异；软件源里被改过的包、签名之后被改过的索引，apt 都拒绝；本机设置从 `site.conf` 经 `a-nas-site` 生效；升级前系统盘、相册、共享与家庭的数据库被复制；升级带上本版本的 `a-nas-archive-keyring`，回滚不降级它；
-- [模拟安装中断](../../scripts/system-test.sh)要等更新服务写入 `installing` 且 dpkg 正在解包。只按进程名中断可能打断安装前的只读检查。恢复后若再次提供安装，须核对所有包（含依赖）的状态和版本都没改变，且 `dpkg --audit` 成功、无输出，见[安装中断电或重启](../specs/system-update.md#安装中断电或重启)；
+- [模拟安装中断](../../scripts/lib/system-test-upgrade.sh)要等更新服务写入 `installing` 且 dpkg 正在解包。只按进程名中断可能打断安装前的只读检查。恢复后若再次提供安装，须核对所有包（含依赖）的状态和版本都没改变，且 `dpkg --audit` 成功、无输出，见[安装中断电或重启](../specs/system-update.md#安装中断电或重启)；
 - 装好的单元经与 NAS 相同版本的 `systemd-analyze verify` 校验，警告也算失败。`make ops-check` 的 grep 只核对单元中的约定值，不做这项：校验要求单元启动的命令与依赖的单元都存在，开发机与 CI 的检查作业没有它们；
 - Host Agent 保留 `CAP_SETUID`/`CAP_SETGID` 并通过启动自检；
 - Web 文件的读写、下载、删除与恢复以登录用户 UID 落盘，成员与管理员互相不可见；
