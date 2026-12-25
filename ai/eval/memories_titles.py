@@ -21,27 +21,19 @@ what the owner reviews changed is in docs/research/photo-memories-owner-review-2
 
 Numbers in UI text follow the product's style, a space between digits and
 Chinese ("7 个月 14 天", web/src/family/format.ts).
-
-    python -m eval.memories_titles blind-sheet --results titles.json --out sheet.csv
-    python -m eval.memories_titles blind-score --sheet sheet.csv --judged judged.csv
 """
 
-import argparse
 import base64
-import csv
 import dataclasses
 import difflib
 import hashlib
 import ipaddress
 import json
 import math
-import os
 import re
 import urllib.parse
 import urllib.request
 from datetime import date, datetime, timedelta
-
-from eval.memories_types import wilson_lower
 
 TITLE_MAX = 16
 # Asked for in the prompt, below TITLE_MAX: the schema cuts a longer title mid-word
@@ -2005,95 +1997,3 @@ def theme_fields(theme, mainline=None):
     return {"mainline": mainline, "theme": theme,
             "no_theme": mainline == "说不出" or theme.strip(" 。，“”\"") in NO_THEME or not theme.strip()
             or any(word in theme for word in NO_THEME_WORDS)}
-
-
-# --- blind review (stage 5 hands it to stage 6) ------------------------------
-BLIND_HEADER = ("story", "A", "B")
-
-
-def key_path(sheet):
-    """Where a blind sheet's order is kept: beside it, never in it (judges read the sheet)."""
-    return os.path.splitext(sheet)[0] + "-key.csv"
-
-
-def write_blind(rows, out):
-    """rows: (story, A, B, order). The sheet for the judges holds story, A and B only;
-    the order (which version is A) goes to key_path(out), for scoring."""
-    with open(out, "w", encoding="utf-8", newline="") as sheet, \
-            open(key_path(out), "w", encoding="utf-8", newline="") as key:
-        judges, scorer = csv.writer(sheet), csv.writer(key)
-        judges.writerow(BLIND_HEADER)
-        scorer.writerow(["story", "order"])
-        for story, a, b, order in rows:
-            judges.writerow([story, a, b])
-            scorer.writerow([story, order])
-
-
-def blind_sheet(results, out):
-    """A CSV where each story's model and template titles are A and B in an order
-    fixed by a hash of the key, so judges cannot tell which is which; the order is
-    written to a separate file (key_path) that the judges are not given."""
-    rows = []
-    for story in sorted(results, key=lambda s: s["key"]):
-        if story.get("source") != "model":
-            continue
-        model = f"{story['title']}（{story['subtitle']}）"
-        template = f"{story['template_title']}（{story['template_subtitle']}）"
-        model_first = variant(story["key"], 2) == 0
-        rows.append((story["key"], model if model_first else template, template if model_first else model,
-                     "model-first" if model_first else "template-first"))
-    write_blind(rows, out)
-
-
-def blind_order(sheet):
-    """{story: order} from the sheet's key file; a sheet written before the order was
-    moved out still carries it in its own "order" column."""
-    path = key_path(sheet)
-    with open(path if os.path.exists(path) else sheet, encoding="utf-8", newline="") as file:
-        return {row["story"]: row["order"] for row in csv.DictReader(file)}
-
-
-# The two versions a blind sheet compares: blind_sheet's, and the finished trial of stories written without captions.
-BLIND_PAIRS = (("model", "template"), ("captioned", "structured"))
-
-
-def blind_score(sheet, judged):
-    """How often the judges prefer the first version of the sheet's pair (BLIND_PAIRS) over the
-    other (prefer: A, B or 同样), ties left out, with its Wilson lower bound."""
-    order = blind_order(sheet)
-    orders = set(order.values())
-    pair = next((p for p in BLIND_PAIRS if orders <= {f"{name}-first" for name in p}), None)
-    if pair is None:
-        raise ValueError(f"{sheet}: cannot tell which version is A from {sorted(orders)}")
-    wins = total = ties = 0
-    with open(judged, encoding="utf-8", newline="") as file:
-        for row in csv.DictReader(file):
-            prefer = row["prefer"].strip().upper()
-            if row["story"] not in order or prefer not in ("A", "B"):
-                ties += prefer not in ("A", "B")
-                continue
-            total += 1
-            wins += (prefer == "A") == (order[row["story"]] == f"{pair[0]}-first")
-    return {"version": pair[0], "against": pair[1], "judged": total, "ties": ties, "wins": wins, "share": wins / total if total else None,
-            "lower": wilson_lower(wins, total) if total else None}
-
-
-def main():
-    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    sub = parser.add_subparsers(dest="command", required=True)
-    sheet = sub.add_parser("blind-sheet")
-    sheet.add_argument("--results", required=True, help="JSON list of stories with key, title, subtitle, source, template_title, template_subtitle")
-    sheet.add_argument("--out", required=True)
-    score = sub.add_parser("blind-score")
-    score.add_argument("--sheet", required=True)
-    score.add_argument("--judged", required=True, help="CSV story,prefer (A, B or 同样)")
-    args = parser.parse_args()
-    if args.command == "blind-sheet":
-        with open(args.results, encoding="utf-8") as file:
-            blind_sheet(json.load(file), args.out)
-    else:
-        print(json.dumps(blind_score(args.sheet, args.judged), ensure_ascii=False, indent=2))
-
-
-if __name__ == "__main__":
-    main()
