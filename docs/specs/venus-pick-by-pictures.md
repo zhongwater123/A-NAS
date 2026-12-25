@@ -1,6 +1,6 @@
 # Venus 按画面选片
 
-状态：draft
+状态：accepted（用户 2026-12-25：“仍走 VNAS，开始”）
 更新时间：2026-12-25
 
 成员点“开始 AI 剪辑”后，画面怎样选、成片剪多长。用户的决定见[决定记录](../decisions/2026-12-25-venus-pick-by-pictures.md)，数字的来源见[试验](../research/venus-pick-by-pictures.md)。
@@ -31,7 +31,8 @@
 | 不够时从哪补 | 目录里的全部节拍 | 只从留下的画面 |
 
 - 节拍、关键帧、画质筛选照旧（[剪辑中心技术设计](../architecture/videocut-center.md)）。一个节拍送一张图：它的第一张关键帧。
-- 规划发起方以 root 运行，已经连着模型网关；成员的规划进程现在的配置不让图片进对话。
+- 规划发起方以 root 运行，已经连着模型网关；成员的规划进程现在的配置不让图片进对话，改一项配置就能收（[探针](../research/venus-pick-by-pictures.md#规划对话能不能收图片)）。
+- 剪辑中心已经能凭项目授权打开原片，再请 FFmpeg Worker 取 JPEG 帧（`Store.frameOf`），所以取关键帧不用改相册。
 
 ## 方案
 
@@ -74,7 +75,7 @@
 
 去重后的画面比所选长度的镜头少，就换短一档，直到够用；成员自己选的长度也一样。作品记下选的和实际剪的长度，成片页提示“好看的画面不够，已改成较短的版本”。
 
-最短一档也不够时：剪短到画面够用的小节数，至少 15 秒；还不够，用 6 分以下分数最高的补到 15 秒，提示“好看的画面较少”。总素材不够的判断（`too_few_assets`）照旧。
+最短一档也不够时：先剪短到画面够用的小节数，但不短于 15 秒；15 秒还放不满，才用 6 分以下分数最高的补到 15 秒，提示“好看的画面较少”。连低分的画面也没有了，有几个画面就剪几个小节。总素材不够的判断（`too_few_assets`）照旧，在打分之前做。
 
 ### 5. 排片
 
@@ -140,31 +141,140 @@
 ## 边界与失败
 
 - **隐私**：只发选片要用的关键帧，不发原片、文件名、地点与原图信息。发出的只有这个作品勾选的素材。确认 DeepSeek 密钥的页面和 Venus 的隐私说明要写明“剪辑时会把视频的关键帧发给模型”。
-- **权限**：相册按项目授权给出关键帧，每次复核成员当前的权限与原片版本。剪辑中心仍不能自己发起调用，没有规划授权就不打分。
+- **权限**：剪辑中心凭项目授权打开原片取关键帧，相册每次复核成员当前的权限与原片版本。剪辑中心仍不能自己发起调用，没有规划授权就不打分。
 - **等待**：生成页分别显示“正在挑选画面”和“正在排片”。模型连不上、密钥被拒、超时，沿用现在的等待时限与失败原因。
 - **回答不合格**：任何一步 3 次都不合格，这一轮算规划失败，按现在的规则自动重来，至多 3 轮。已经存下的步骤不重做。
 - **素材在途中被删**：去掉它的画面后重新核对长度，再排片；其他画面的分数照用。
-- **上限**：200 段视频的画面可能超过一次请求能放的量。先量出一次能放多少；超过时按拍摄顺序分批打分，去重仍一次做完。
+- **上限**：一次请求至多 100 张拼图（900 个画面）；实测模型一次收 250 张以内，28 MB 能过，35 MB 被拒。超过时按拍摄顺序分批打分，去重仍一次做完。
 - **旧作品**：打开、编辑、导出都用保存的配乐起止。
 
-## 提交划分
+## 技术设计
 
-一个功能一个 PR，按下面的顺序提交。第 0 步没过，先回来改方案。
+各块按这一节分头开发。跨进程的消息以样例文件 [`picture-rounds.json`](../../internal/videocut/domain/testdata/picture-rounds.json) 为准，Go 与 Python 的测试都读它；要改字段，先改样例和本节，再改代码。
 
-| 步 | 内容 | 怎样算做完 |
+### 任务的步骤
+
+`analysis` → `catalog` → `venus-song` → `venus-pictures` → `film` → `arrange`。
+
+- `venus-song`：算出这首歌的三种长度各自的配乐（`VenusMusic`），不只算选中的一种。
+- `venus-pictures`：列出要看的画面，取好每一格的关键帧，不等 VNAS。
+- `film`：等一轮规划。打分、去重、排片都在这一轮里，规划授权只计一次。答案收下后任务继续。
+- `arrange`：填卡位、找候选、写时间线。
+- 首版剪辑中心（两个方案、重剪）的步骤和 `outline`、`shots` 两个工具不动。
+
+### 画面
+
+- **编号**：`段/拍`，两个从 1 起的序号，比如 `12/3`：第几张素材卡（按拍摄先后），卡里第几个节拍。对照表只在剪辑中心里，模型和规划发起方看不到素材编号与文件名。
+- **看过的那一刻**：节拍的第一张关键帧的时间，即 `card.Times[k]`。打分、排片、取段都用它。
+- **哪些画面**：目录里（已去掉画质不合格的）全部节拍，加星标视频的全部节拍，横竖拍都要。
+- **格子**：`ffmpegworker` 的 JPEG，长边 512，一段视频一次取完。存在这个任务自己的临时目录，任务结束（完成、失败、取消）就删；剪辑中心不长期保存相册里的画面（ADR 0038 决定 2）。文件没了就重新取。
+- **拼图**：Go 里拼，九格一张，三个一行；格子 512 × 288，上方留 32 像素写编号，JPEG 质量 78；竖拍完整放进格子，两边留黑。编号用 `golang.org/x/image` 自带的字体。
+
+### 规划发起方与剪辑中心
+
+都在现有的助手套接字上，成员由套接字认定，请求都带这一轮的 `jobId` 与 `attemptToken`。
+
+| 接口 | 请求另带 | 回答 |
 |---|---|---|
-| 0 | 探针：规划进程的对话能不能收图片（内容方式的附件接口），图片留在哪里、怎样清 | 真实 Hermes 加 DeepSeek 排出一条合格的片子；写进研究文档 |
-| 1 | 三种长度、推荐、准备页与接口契约 | 曲库 20 首的起止都在小节线上；网页测试 |
-| 2 | 取段以看过的那一帧为中心，旧作品不变 | 试验的 73 个镜头都含那一帧 |
-| 3 | 相册按项目授权给出关键帧（公共代码，另提 `main`） | 权限、版本与删除的测试 |
-| 4 | 打分、去重、存结果 | 跨进程样例；断线后接着做 |
-| 5 | 看图排片、定长度、候选与提示 | 系统测试从素材走到时间线 |
-| 6 | 改文档，在演示机上剪四批素材 | 见下 |
+| `POST /v1/rounds/claim` | — | 照旧；这类任务的 `template` 是 `venus-pictures-v1` |
+| `POST /v1/pictures/next` | `model` | 下一步要做什么：`score`、`dedup`、`film` 的数据，或 `done`、`cancelled`、`round_over` |
+| `POST /v1/pictures/sheet` | `key`、`sheet`（从 0 起） | 一张拼图，`image/jpeg` |
+| `POST /v1/pictures/answer` | `key`、`model`、`answer` | 打分或去重的答案：`accepted`，或 `rejected` 加原因 |
+| `POST /v1/tools/film` | `answer` | 排片的答案，由模型调工具 `videocut_submit_film` 交来，回答同上 |
+
+- **谁决定下一步**：剪辑中心。规划发起方反复调 `next`：收到 `score` 或 `dedup` 就问模型、交答案；收到 `film` 就开 VNAS 对话。已经存下的步骤不会再给，所以断线重来自然从下一步接着做。
+- **`next` 的数据**：`pictures` 是这一步要看的画面（编号、这一段几秒、原片几秒），`sheets` 是每张拼图上依次有哪些编号，`key` 是这一步输入的摘要。`dedup` 另带 `scores` 与 `kept`；`film` 另带 `music`、`ask`、`chronological`、`starred`、`targetSeconds`。
+- **去重接着打分的对话**：规划发起方用 `pictures`、`sheets`、`scores` 重新拼出“打分的提问、模型的回答”，再问去重。打分分过批时，`pictures` 只含留下的画面。
+- **先报开始，再问模型**：领取后 5 分钟没有开始的轮次会被收回，而打分加去重要 4 到 6 分钟。所以规划发起方在第一次问模型之前就调 `POST /v1/rounds/{id}/started`，`runRef` 为空，同时在规划授权上计一次；VNAS 对话开好后再报一次，补上对话编号。剪辑中心允许已经开始、编号为空的轮次补一次编号。此后出错用 `end` 报告，不再用 `abandon`。
+- **密钥与连接**：第一次问模型之前照旧用 `model_check` 查。密钥被拒、网关连不上，这时还没有开始，按现在的规则报告。
+- **限流**：套接字每个成员每秒 5 次、可连续 20 次，取拼图遇到 429 就等 1 秒再取。
+- **校验在剪辑中心**，规则见方案 3 与 5。打分与去重不合格时，规划发起方把 `reasons` 写进同一次对话重问；连续 3 次不合格结束这一轮，沿用 `refuse`。
+- **存结果**：新表 `venus_picture_answers`，主键 `(project_id, key)`，另有 `step`、`model`、`answer`、`created_at`，随项目删除。`key` 是步骤、画面（素材的内容对象与时刻，按顺序）、模板版本与模型名的摘要。提示词一改，模板版本就加一。
+
+### 调模型（打分、去重）
+
+规划发起方向模型网关 `POST /v1/chat/completions`，流式接收；参数和试验一样：模型用规划进程配置里的默认模型，`thinking` 打开，图片以 `data:image/jpeg;base64` 放在 `image_url` 里，每张图前面一行文字按从左到右、从上到下列出编号与两个时长。答案是 JSON：`{"scores": {"12/3": 7, …}}` 与 `{"groups": [["留下的", "重复的", …], …]}`，没有重复的画面不用写。网关单次连接 300 秒没有数据会断，断开按连不上处理。日志只记步骤、张数、字节数、用时和用量，不记图片与回答全文。
+
+### 排片的对话
+
+- **收图片**：规划进程的托管策略设 `agent.image_input_mode: native`，由 `derive_plan_policy` 改；其他进程保持 `text`。
+- **发送**：每张拼图用 `image.attach_bytes {session_id, content_base64, filename}` 放进会话，再 `prompt.submit` 一条文字。模型先看到文字，后看到全部图片，所以文字里要写明第几张图上依次是哪些编号。
+- **交答案**：`{"design": "主线", "parts": [{"summary": "这一段", "pictures": ["12/3", …]}, …]}`。`design` 至多 300 字，`summary` 至多 120 字。
+- **清理**：图片会留在成员 Hermes 主目录的 `images/upload_*.jpg`，对话记录里只有路径。这一轮（包括后台复盘）结束后删掉这一轮附上的那几个文件，不动成员自己在对话里传的图。删除用成员的身份在沙箱内做，不让 root 顺着成员能改的路径去删。
+- 复盘照旧。
+
+### Go 里的接口
+
+各块之间只经下面这些函数与字段，名字先定好：
+
+```go
+// domain/venuslength.go（长度）
+type VenusLength string // "short" 一段主歌、"middle" 一段主歌加一段副歌、"full" 完整主歌加副歌
+type VenusLengthMusic struct { Length VenusLength; Music VenusMusic }
+// 从短到长；秒数相同的只留较短的一种；空表示这首歌不能用。
+func VenusLengths(structure videocutcompute.Structure) []VenusLengthMusic
+// 准备页的推荐：勾选的段数与总秒数。
+func VenusRecommendedLength(clips int, seconds float64) VenusLength
+type VenusFitted struct {
+    Length    VenusLength
+    Music     VenusMusic
+    Shortened bool // 比选的短
+    Spare     int  // 要从 6 分以下补几个，0 表示不用
+}
+// good 是去重后留下的画面数，spare 是其余画面数，stars 是星标视频数。
+func VenusFit(lengths []VenusLengthMusic, wanted VenusLength, good, spare, stars int) VenusFitted
+
+// domain/venusfill.go（取段与填卡位）
+// VenusFillInput 新增：
+//   Picked [][]string // 每段、每个卡位的节拍，模型排的
+//   Good   []string   // 留下的节拍，分数高的在前
+// Picked 不为空时走新规则：照 Picked 的顺序，以看过的那一刻为中心取，只从 Good 里换。
+// VenusTimeline 新增 Centre string（json:"centre,omitempty"）："seen" 是新规则，空是旧作品。
+
+// domain/venuspictures.go（画面、打分与去重）
+type VenusPicture struct { ID, Beat, Video, ObjectID string; At, Seconds, Source float64 }
+func VenusPicturesOf(in VenusFillInput) []VenusPicture
+type VenusPicked struct { Scores map[string]float64; Good, Rest []string } // 编号；Good 已去重，两个都是分数高的在前
+```
+
+接口契约（`api/components/videocut.yaml`）：
+
+- `VideoCutSettings` 新增 `length`（`short`、`middle`、`full`）、`lengthMode`（`auto`、`manual`）、`lengths`（只读：每种的 `length`、`seconds`、`recommended`）。`filmDuration` 是选中那种的秒数。`PATCH …/settings` 可带 `length` 与 `lengthMode`，规则和 `aspect`、`aspectMode` 一样。
+- `VideoCutProgress` 新增：`stage` 多一个 `picking`（打分与去重）；成片后的 `shortened`、`fewGoodPictures`，和 `fewAssets` 并列。
+
+旧项目没有 `length`：读作 `auto`，开始前的按素材推荐，已经生成的保留原来的配乐起止。
+
+### 几处已定的默认
+
+- 取段：`from = 看过的那一刻 − 镜头时长 / 2`，夹在原片的开头与结尾之间；原片比镜头短，整段放慢。
+- 星标视频：每段视频至少有一个画面进成片，用它分数最高的，不受 6 分线与去重影响；排片的答案漏了，按不合格退回并写明缺哪一段。星标比镜头多时，照现在的 `WithStarSlots` 多切卡位。
+- 竖拍：照样打分、去重、排片；放进横屏成片时照现在的裁剪规则。同等好看时横拍优先，由提示词说。
+- 相邻镜头出自同一段原片：允许，不再由程序拆开；画面不重叠即可。
+- 候选：`Good` 里没用上的按与这个镜头的相似度排在前，不够 6 个再列其余画面。
+- 模型排不出来，不退回旧的看文字规划，按规划失败处理。
+
+## 分工与提交
+
+四块可以同时开发，互不改同一个文件；第五块等前四块合到一起再做。都从 `feat/venus-pick-by-pictures` 拉分支，合回这个分支，最后一个 PR 提到 `videocut-center-v2`。
+
+| 块 | 做什么 | 只改这些文件 | 怎样算做完 |
+|---|---|---|---|
+| A 长度 | 三种长度、推荐、准备页的“时长”、接口契约 | `domain/venuslength.go`（新）、`venusmusic.go`、`venussongs.go`、`venus.go`；`app/venussongs.go`、`venusimport.go`、`venusmusic.go`、`venus.go`、`venusjob.go`；契约与生成文件；`web/src/videocut` 的准备页与替身 | 曲库 20 首的起止都在小节线上，每个卡位一小节；推荐的边界；动过以后不再自动改；旧作品的长度不变；网页测试 |
+| B 取段 | 按 `Picked` 填卡位、以看过的那一刻为中心、候选的来源、成片页的编辑用同一个取法 | `domain/venusfill.go`、`venuscandidates.go`、`venustimeline*.go`；`app/venusedit.go`、`venuscandidates.go` | 没碰到原片边界的镜头，看过的那一刻都在正中；碰到的也都含它；`Centre` 为空的旧作品，编辑结果和改之前一样 |
+| C 画面服务 | 列画面、取格子、拼图、存打分与去重、`next`、`sheet`、`answer` 三个接口（`next` 到 `dedup` 为止） | `domain/venuspictures.go`、`app/venuspictures.go`、`db/venuspictures.go`（都是新的）、`db/schema.go`、`protocol/assistant.go`，以及 `app/planning.go` 里的 `StartRound` | 样例逐条对上；断线后从下一步接着做；同一批画面不重新打分；素材换了版本不串用；任务结束后临时目录已删 |
+| D 规划发起方 | 提示词三份、问模型打分与去重、带图片开对话、`videocut_submit_film`、托管策略、清理图片 | `ai/assistant/videocut-planner.py`、`anas_videocut_mcp.py`、`ai/anas_videocut/prompts/venus-*.md`、`scripts/lib/assistant-units.sh` 与对应的单元、测试 | 样例逐条对上；假网关下的不合格重问、断线、密钥被拒；对话实例的配置没有变；首版模板的测试照旧通过 |
+| E 接通 | `film` 这一步：定长度、给排片的数据、校验答案；把 A 到 D 接进任务；提示文案、隐私说明、用时估计；改文档；系统测试 | `app/venussteps.go`、`venusarrange.go`、`briefs.go`、`planning.go`、`domain/venusestimate.go`、成片页与生成页的文案、下面列的文档 | 从素材走到时间线的系统测试，带真实 Hermes |
+
+- 表里 Go 的路径都在 `internal/videocut/` 下。测试文件跟着各自的代码。`docs/` 只由 E 改，其他块发现规格不对，写在交接里。
+- C 不改任务的步骤：`venus-pictures` 这一步写成函数，由 E 挂进去；`next` 在去重之后调一个留给 E 实现的函数，C 里它回答 `round_over`。
+- A 合进去之后，旧的规划照样能跑：只是配乐换成了选中的长度。B 的新规则只在 `Picked` 不为空时生效。C、D 的新接口与模板没有人用，不影响现在的任务。
+- E 要改的文档，都还写着“云端看不到画面”或两步规划：[规划会话](../architecture/videocut-planning-session.md)、[Venus 生成与编排](../architecture/venus-generate.md)、[技术设计](../architecture/videocut-center.md)、[Venus 规格](venus.md)、[剪辑中心规格](videocut-center.md)、[AI 助手规格](ai-assistant.md)、[2026-11-17 的决定](../decisions/2026-11-17-montage-center-first-version.md)与托管策略里的注释。
+- 合到一起之后跑一次完整门禁与系统测试，再在演示机上剪四批素材。
 
 ## 验收证据
 
 - 单元与契约测试：长度与推荐的边界，6 分线，降档，分数复用，星标，取段。
-- 跨进程的几处（剪辑服务与规划发起方、剪辑服务与相册、规划发起方与模型）两边读同一份样例，按[跨进程契约](../development/testing.md#跨进程契约)。
+- 剪辑服务与规划发起方两边读同一份样例，按[跨进程契约](../development/testing.md#跨进程契约)。
 - 带真实 Hermes 运行环境跑一次系统测试。
 - 川西、新西兰、品杰、土耳其各剪一条，和现在的产品并排给用户看；记下每批的用时和费用。
 - 成片里没有 6 分以下的画面，星标与最短一档补的除外。
