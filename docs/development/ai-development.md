@@ -210,6 +210,18 @@ bash ai/eval/videocut_plan_hermes_env.sh teardown admin
 - 同一个成员、同一个替身 socket 或规划策略副本所在的目录，同时只能有一个 run：第二个直接拒绝，不会去动第一个正在用的 Hermes 目录和策略。
 - 跑的期间不要以这个成员的身份做剪辑：规划器会把这个成员的轮次交给已经改绑替身的规划实例。
 
+## 照片重要性小头
+
+[重要性小头](../research/photo-importance-head.md)在 CUFED 的照片向量上训练。先按固定版本下载 CUFED 的 Hugging Face 镜像（702 MB，`images/` 与 `image_importance.json`；标注文件的 SHA-256 记在研究文档里），再算向量、交叉拟合评估并导出权重：
+
+```bash
+hf download Shawn-Huang/CUFED-AlbumBench --repo-type dataset --revision d1e9a034ed66a69bb4fb3a64d94fbe8d625f9dd7 --local-dir "$ANAS_DATASETS/cufed-albumbench"
+$AI -m eval.embed --model /models/embeddinggemma-2-740m.litertlm --weight-cache /xnnpack --tokens 70 --sets cufed --no-texts
+$AI -m eval.importance_head --vectors "/datasets/cache/<模型 ID>-e512" --report /datasets/runs/importance-head.json --export /datasets/runs/importance-head.npz
+```
+
+`--prefix` 指定缓存文件名的前缀，默认是 `eval.embed` 写的 `images`。
+
 ## 关联
 
 - [开发环境入口](LOCAL_ENVIRONMENT.md)

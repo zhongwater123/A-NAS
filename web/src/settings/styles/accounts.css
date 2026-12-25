@@ -1,0 +1,88 @@
+/* Account: the avatar and name head the page, the rest are rows. */
+.acct-hero {
+  display: grid;
+  justify-items: center;
+  gap: 2px;
+  padding: 4px 0 2px;
+  text-align: center;
+}
+.acct-hero h3 {
+  max-width: 100%;
+  margin-top: 12px;
+  overflow: hidden;
+  font-size: 22px;
+  font-weight: 650;
+  letter-spacing: -0.01em;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+.acct-hero p {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  color: var(--set-muted);
+  font-size: 13.5px;
+}
+.acct-hero .set-link {
+  margin-top: 2px;
+}
+/* An account's state, shown only when it is not the usual one. */
+.acct-state {
+  font-weight: 500;
+}
+.acct-state.status-pending {
+  color: var(--set-warning);
+}
+.acct-state.status-disabled {
+  color: var(--set-faint);
+}
+.acct-state.status-error,
+.acct-state.status-deleting {
+  color: var(--set-danger);
+}
+.acct-avatar {
+  position: relative;
+  flex: none;
+  padding: 0;
+  border: 0;
+  border-radius: 50%;
+  background: transparent;
+  cursor: pointer;
+}
+.acct-avatar .set-avatar {
+  box-shadow:
+    0 0 0 4px #fff,
+    0 8px 22px rgba(20, 30, 45, 0.14);
+  transition: filter 0.15s;
+}
+.acct-avatar:hover .set-avatar {
+  filter: brightness(0.94);
+}
+.acct-avatar-badge {
+  position: absolute;
+  right: -2px;
+  bottom: -2px;
+  width: 30px;
+  height: 30px;
+  display: grid;
+  place-items: center;
+  border-radius: 50%;
+  color: var(--set-text);
+  background: #fff;
+  box-shadow:
+    0 0 0 0.5px rgba(20, 30, 45, 0.1),
+    0 2px 6px rgba(20, 30, 45, 0.18);
+  transition: transform 0.15s var(--set-ease);
+}
+.acct-avatar:hover .acct-avatar-badge {
+  transform: scale(1.08);
+}
+.acct-avatar-badge svg {
+  width: 15px;
+  height: 15px;
+}
+
+/* Users */
+.user-row {
+  min-height: 60px;
+}

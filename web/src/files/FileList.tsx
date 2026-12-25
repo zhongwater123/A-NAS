@@ -263,7 +263,7 @@ export function FileList({
                       <strong>
                         {pinBadge(item)}
                         {item.name}
-                        {item.kind === "resource" && <em>{item.planned ? "规划中" : "应用资源"}</em>}
+                        {item.kind === "resource" && <em>{item.type}</em>}
                       </strong>
                       <small>{item.detail}</small>
                     </span>

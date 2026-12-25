@@ -1,7 +1,7 @@
 # 在实验 NAS 上启用剪辑中心的配乐分析
 
-状态：partial（旧版已在实验 NAS 完成第 4 步，新运行环境尚未打包和实机验证，见“已验证与未验证”）
-更新时间：2026-12-21（同步 main 的依赖升级；#669 改名：包名 `a-nas-videocut-music`，原来叫 `a-nas-montage-music`）
+状态：partial（`main` 的新运行环境已在实验 NAS 完成第 4 步，本分支的还没有打包和实机验证，见“已验证与未验证”）
+更新时间：2026-12-25（同步 main 的实机记录；#669 改名：包名 `a-nas-videocut-music`，原来叫 `a-nas-montage-music`）
 
 ## 目的
 
@@ -33,7 +33,9 @@
   - 第 1 步在 Windows 开发机的 WSL（x86_64）上完整跑过，得到运行环境 `40109f4bba9b6c36.tar.gz`；
   - 用签名软件源里的软件包装进 Debian 13 的 systemd 容器，一首 150 秒的歌分析到 `ready`：分离 88.8 秒、allin1 302.2 秒（7 线程），峰值 2145 MiB。
   - 2026-11-19，实验 NAS 上的第 4 步（`a-nas` `99446cf5f15a`）：套接字 `active`，`systemd-analyze verify` 没有输出，Worker 没有网络、看不到数据卷，运行环境里没有 madmom 的模型文件。
+  - 2026-11-19，实验 NAS 上用旧运行环境 `40109f4bba9b6c36` 分析过一首 202 秒的歌：共 499 秒，峰值约 2.2 GiB（[用时与内存](../architecture/videocut-music.md#用时与内存)）。
   - 2026-12-16，`main` 上依赖升级后的运行环境 `d396360b34512f58`：第 1 步在共享开发服务器（x86_64）上跑过，分析结果与 `40109f4bba9b6c36` 相同（[对照](../architecture/videocut-music.md#验证)）。本分支的锁文件与它相同，`sources.json` 只有说明文字带了新名字，所以 ID 是 `a87aef79a67bafd2`。
+  - 2026-12-24，`main` 的 `d396360b34512f58` 的第 3、4 步（改名前的包）：随 `a-nas` `ac4ef302f852` 装上实验 NAS，套接字 `active`，`systemd-analyze verify` 没有输出，运行环境里没有 madmom 的模型文件。还没有用它分析过歌。
 - **未验证**：`a87aef79a67bafd2` 的第 1 步本身，打成软件包后的第 3、4 步，以及在单元的沙箱里分析一首歌；实验 NAS 上的第 5 步，以及 10 首对照歌在 NAS 的处理器上的结果、用时与峰值内存。
 
 ## 步骤
@@ -70,6 +72,7 @@
    apt install /var/tmp/videocut-music/*.deb
    ```
 
+   - 已装过的设备升级 `a-nas` 时：`a-nas-videocut-music` 只依赖同一版本的 `a-nas`，所以要按新版本重新打包，和产品包写进同一条 apt 命令。运行环境的 ID 变了，也把新的运行环境包一起写上；权重包没变就不用再装。
    - 完成标准：`systemctl is-active anas-videocut-music.socket` 是 `active`，`a-nas-check` 没有 `FAIL`。
    - **装过改名前的包时**：`a-nas-videocut-music` 声明 `Conflicts`、`Replaces: a-nas-montage-music`，这条 `apt install` 会先卸掉 `a-nas-montage-music`（apt 列出 `REMOVED: a-nas-montage-music`，确认后继续）。旧的运行环境包是当时按文件名手动装的，不会随之卸掉，装好新包后以 root 删掉它和旧的缓存：
 

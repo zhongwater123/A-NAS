@@ -6,6 +6,7 @@ import { FormEvent, ReactNode, useCallback, useEffect, useEffectEvent, useRef, u
 
 import feedbackStyles from "./feedback.module.css";
 import { useReturnFocus } from "./useReturnFocus";
+import { toastPlaceInView } from "./useWindowShown";
 
 type DialogRequest =
   | {
@@ -148,12 +149,15 @@ export interface Toast {
 }
 
 // useToasts shows short outcomes at the bottom of the window; an action such
-// as undo stays a little longer.
+// as undo stays a little longer. inView says whether one shown now can be
+// seen, for an outcome the desktop tells of otherwise.
 export function useToasts() {
   // Whether a toast's details are unfolded is kept with it: a window may show
   // its toasts somewhere else meanwhile, as 相册 does over an open photo.
   const [toasts, setToasts] = useState<Array<Toast & { id: number; expanded?: boolean }>>([]);
   const next = useRef(0);
+  const stack = useRef<HTMLDivElement>(null);
+  const inView = useCallback(() => stack.current !== null && toastPlaceInView(stack.current), []);
   // Pending dismissals, by toast, end with the window that showed them.
   const timers = useRef(new Map<number, number>());
   useEffect(
@@ -201,7 +205,7 @@ export function useToasts() {
     [dismiss],
   );
   const element = (
-    <div className={feedbackStyles.phToasts} role="status" aria-live="polite">
+    <div ref={stack} className={feedbackStyles.phToasts} role="status" aria-live="polite">
       {toasts.map((item) => (
         <ToastView
           key={item.id}
@@ -213,7 +217,7 @@ export function useToasts() {
       ))}
     </div>
   );
-  return { toast, element };
+  return { toast, element, inView };
 }
 
 function ToastView({

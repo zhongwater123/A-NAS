@@ -147,6 +147,28 @@
     border-radius: var(--radius-sm);
     background: #fff;
   }
+  /* A text file reads as a page of plain text over the stage, as 分享's
+     preview shows one (.sh-preview-text). */
+  .fv-text {
+    box-sizing: border-box;
+    align-self: stretch;
+    justify-self: stretch;
+    min-height: 0;
+    margin: 0;
+    padding: 22px 26px;
+    overflow: auto;
+    border-radius: var(--radius-md);
+    color: var(--color-text);
+    background: var(--color-surface);
+    font:
+      13px / 1.65 ui-monospace,
+      "SF Mono",
+      "Cascadia Mono",
+      Consolas,
+      monospace;
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+  }
   .fv-loading {
     position: absolute;
     display: flex;
