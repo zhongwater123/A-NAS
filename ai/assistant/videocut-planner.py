@@ -391,8 +391,9 @@ def submitting(hermes, session, account, claim):
 def forget_rounds():
     """Take back what a planner that died in a round left."""
     with contextlib.suppress(FileNotFoundError):
-        for entry in os.listdir(ROUNDS):
-            take_back(entry)
+        for entry in os.scandir(ROUNDS):
+            if entry.is_dir(follow_symlinks=False):  # a stray file must not keep the service from starting
+                take_back(entry.name)
 
 
 def prompt_file(name):
@@ -402,14 +403,23 @@ def prompt_file(name):
 
 def parts(name):
     """A mode's file, PROMPTS/<name>.md, as its parts by name: each from its marker's next line to the next marker,
-    without the blank lines around it. What comes before the first marker is a note for whoever edits the file."""
-    split = PART.split(prompt_file(name))[1:]
+    without the blank lines around it. What comes before the first marker is a note for whoever edits the file.
+    ValueError for a line that begins as a marker and is none, which the model would read, and for a name twice, of
+    which one text would be lost."""
+    text = prompt_file(name)
+    for line in text.splitlines(keepends=True):
+        if line.lstrip().startswith("<!--") and not PART.fullmatch(line):
+            raise ValueError(f"{name}.md: {line.strip()!r} is no part's marker")
+    split = PART.split(text)[1:]
+    if len(set(split[::2])) < len(split[::2]):
+        raise ValueError(f"{name}.md has a part twice")
     return {key: text.strip("\n") for key, text in zip(split[::2], split[1::2], strict=True)}
 
 
 def assembled(template, message):
     """One of a round's messages (MESSAGES) for the template a claim names, the round's own fields left to fill: its
-    mode's parts (plan-defaults.md, where plan-<mode>.md says nothing) in the fragments, each part written once."""
+    mode's parts (plan-defaults.md, where plan-<mode>.md says nothing) in the fragments, each part written once.
+    ValueError for a "$" that Messages.text could not fill: the round is refused at its claim, not once it started."""
     mode = TEMPLATES[template]
     said = {**parts("plan-defaults"), **parts("plan-cutting"), **parts("plan-" + mode.replace("_", "-"))}
     kept = {field: "$" + field for field in ROUND_FIELDS}
@@ -421,7 +431,11 @@ def assembled(template, message):
             blocks.append(name)
         elif said.get(name):
             blocks.append(said[name])
-    return "\n\n".join(blocks) + "\n"
+    text = "\n\n".join(blocks) + "\n"
+    left = string.Template(text)
+    if not left.is_valid() or not set(left.get_identifiers()) <= set(ROUND_FIELDS):
+        raise ValueError(f"the {message} message of {template} has a $ that names none of the round's fields")
+    return text
 
 
 def checked(claim):
@@ -753,6 +767,10 @@ async def converse(account, key, claim, texts, title):
         return abandon(account, round_id, "error", f"{type(broken).__name__}: {broken}")
     try:
         token = await asyncio.to_thread(login, account)
+        if not os.path.isdir(os.path.join(ROUNDS, account)):
+            # Its unit makes the folder (hand_round): one without it was started before an upgrade brought that. It
+            # stops once idle, sooner than VideoCut asks again.
+            raise Unreachable("它没有交接这一轮的目录，是升级前启动的，停下后再试")
         hermes = await connect(account, token)
     except Unreachable as broken:
         return abandon(account, round_id, "unreachable", f"VNAS 的规划进程连不上：{broken}")
