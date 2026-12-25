@@ -41,7 +41,7 @@
 | 长度 | 取歌的哪一段 | 约多长 |
 |---|---|---|
 | 一段主歌 | 第一段主歌，从它的第一个小节起 | 15–30 秒 |
-| 一段主歌加一段副歌 | 第一段副歌整段，加它前面至少 4 个小节，总长取最接近 45 秒的 | 45–50 秒 |
+| 一段主歌加一段副歌 | 第一段副歌整段，加它前面至少 4 个小节（前面不够 4 个就全取），总长取最接近 45 秒的 | 44–50 秒 |
 | 完整主歌加副歌 | 现在的 `VenusFilmSpan`：主歌起，到相连的副歌止 | 60–90 秒，至多 150 秒 |
 
 - 起止都在小节线上，一小节一个镜头，不另设镜头秒数的范围。卡位现有的硬限制（最短 0.5 秒、最长 12 秒）照旧。
@@ -154,11 +154,11 @@
 
 ### 任务的步骤
 
-`analysis` → `catalog` → `venus-song` → `venus-pictures` → `film` → `arrange`。
+`analysis` → `catalog` → `venus-song` → `venus-pictures` → `pick` → `arrange`。
 
 - `venus-song`：算出这首歌的三种长度各自的配乐（`VenusMusic`），不只算选中的一种。
 - `venus-pictures`：列出要看的画面，取好每一格的关键帧，不等 VNAS。
-- `film`：等一轮规划。打分、去重、排片都在这一轮里，规划授权只计一次。答案收下后任务继续。
+- `pick`：等一轮规划。打分、去重、排片都在这一轮里，规划授权只计一次。答案收下后任务继续。步骤名沿用 `pick`：领取、清扫与 `plan_answers` 的约束都认它，不用改表；Venus 不再有 `shots` 这一步。消息里这一步仍叫 `film`。
 - `arrange`：填卡位、找候选、写时间线。
 - 首版剪辑中心（两个方案、重剪）的步骤和 `outline`、`shots` 两个工具不动。
 
@@ -167,7 +167,7 @@
 - **编号**：`段/拍`，两个从 1 起的序号，比如 `12/3`：第几张素材卡（按拍摄先后），卡里第几个节拍。对照表只在剪辑中心里，模型和规划发起方看不到素材编号与文件名。
 - **看过的那一刻**：节拍的第一张关键帧的时间，即 `card.Times[k]`。打分、排片、取段都用它。
 - **哪些画面**：目录里（已去掉画质不合格的）全部节拍，加星标视频的全部节拍，横竖拍都要。
-- **格子**：`ffmpegworker` 的 JPEG，长边 512，一段视频一次取完。存在这个任务自己的临时目录，任务结束（完成、失败、取消）就删；剪辑中心不长期保存相册里的画面（ADR 0038 决定 2）。文件没了就重新取。
+- **格子**：`ffmpegworker` 的 JPEG，长边 512，一段视频一次取完。存在这个任务自己的临时目录，任务结束（完成、失败、取消、删除项目、服务重启）就删；剪辑中心不长期保存相册里的画面（ADR 0038 决定 2）。文件没了就重新取。
 - **拼图**：Go 里拼，九格一张，三个一行；格子 512 × 288，上方留 32 像素写编号，JPEG 质量 78；竖拍完整放进格子，两边留黑。编号用 `golang.org/x/image` 自带的字体。
 
 ### 规划发起方与剪辑中心
@@ -185,11 +185,13 @@
 - **谁决定下一步**：剪辑中心。规划发起方反复调 `next`：收到 `score` 或 `dedup` 就问模型、交答案；收到 `film` 就开 VNAS 对话。已经存下的步骤不会再给，所以断线重来自然从下一步接着做。
 - **`next` 的数据**：`pictures` 是这一步要看的画面（编号、这一段几秒、原片几秒），`sheets` 是每张拼图上依次有哪些编号，`key` 是这一步输入的摘要。`dedup` 另带 `scores` 与 `kept`；`film` 另带 `music`、`ask`、`chronological`、`starred`、`targetSeconds`。
 - **去重接着打分的对话**：规划发起方用 `pictures`、`sheets`、`scores` 重新拼出“打分的提问、模型的回答”，再问去重。打分分过批时，`pictures` 只含留下的画面。
-- **先报开始，再问模型**：领取后 5 分钟没有开始的轮次会被收回，而打分加去重要 4 到 6 分钟。所以规划发起方在第一次问模型之前就调 `POST /v1/rounds/{id}/started`，`runRef` 为空，同时在规划授权上计一次；VNAS 对话开好后再报一次，补上对话编号。剪辑中心允许已经开始、编号为空的轮次补一次编号。此后出错用 `end` 报告，不再用 `abandon`。
+- **`sheet` 的错误**：409 是这一轮已结束、已取消或素材没了，404 是 `key` 或张数不对，503 是取帧服务或相册暂时不可用。`answer` 的 `key` 不是当前这一步的，回 404；同一答案重复交，仍回 `accepted`。
+- **先报开始，再问模型**：领取后 5 分钟没有开始的轮次会被收回，而打分加去重要 4 到 6 分钟。所以规划发起方在第一次问模型之前就调 `POST /v1/rounds/{id}/started`，`runRef` 为空，同时在规划授权上计一次；VNAS 对话开好后再报一次，补上对话编号。剪辑中心允许已经开始、编号为空的轮次补一次编号。此后出错用 `end` 报告，不再用 `abandon`。打分去重都已存过的一轮没有这一段，照旧在对话开好后报一次。
 - **密钥与连接**：第一次问模型之前照旧用 `model_check` 查。密钥被拒、网关连不上，这时还没有开始，按现在的规则报告。
 - **限流**：套接字每个成员每秒 5 次、可连续 20 次，取拼图遇到 429 就等 1 秒再取。
 - **校验在剪辑中心**，规则见方案 3 与 5。打分与去重不合格时，规划发起方把 `reasons` 写进同一次对话重问；连续 3 次不合格结束这一轮，沿用 `refuse`。
-- **存结果**：新表 `venus_picture_answers`，主键 `(project_id, key)`，另有 `step`、`model`、`answer`、`created_at`，随项目删除。`key` 是步骤、画面（素材的内容对象与时刻，按顺序）、模板版本与模型名的摘要。提示词一改，模板版本就加一。
+- **排片收下之后**，`next` 回答 `done`；仍回 `due` 会被规划发起方记成“排片没有收下”。
+- **存结果**：新表 `venus_picture_answers`，主键 `(project_id, key)`，另有 `step`、`model`、`answer`、`created_at`，随项目删除。`key` 是步骤、画面（编号、素材的内容对象与时刻，按顺序）、提示词版本与模型名的摘要，去重另加分数。提示词一改，对应的版本就加一（`venusScorePrompt`、`venusDedupPrompt`、`venusFilmPrompt`）。留下的画面不到 2 个时不问去重。
 
 ### 调模型（打分、去重）
 
@@ -200,8 +202,8 @@
 - **收图片**：规划进程的托管策略设 `agent.image_input_mode: native`，由 `derive_plan_policy` 改；其他进程保持 `text`。
 - **发送**：每张拼图用 `image.attach_bytes {session_id, content_base64, filename}` 放进会话，再 `prompt.submit` 一条文字。模型先看到文字，后看到全部图片，所以文字里要写明第几张图上依次是哪些编号。
 - **交答案**：`{"design": "主线", "parts": [{"summary": "这一段", "pictures": ["12/3", …]}, …]}`。`design` 至多 300 字，`summary` 至多 120 字。
-- **清理**：图片会留在成员 Hermes 主目录的 `images/upload_*.jpg`，对话记录里只有路径。这一轮（包括后台复盘）结束后删掉这一轮附上的那几个文件，不动成员自己在对话里传的图。删除用成员的身份在沙箱内做，不让 root 顺着成员能改的路径去删。
-- 复盘照旧。
+- **清理**：图片会留在成员 Hermes 主目录的 `images/upload_*.jpg`，对话记录里只有路径。规划发起方把这一轮附上的文件名写进轮次目录的 `uploads.json`；规划单元停下时（对话断开约 45 秒后，复盘已结束），`videocut-uploads.py` 以成员身份在沙箱里按名单删，不动成员自己传的图。设备断电会丢名单，那一轮的图片会留下。
+- 复盘照旧；提示词保留首版的“不要把这一轮的任何内容写进记忆”，因为素材是私人视频。
 
 ### Go 里的接口
 
@@ -226,15 +228,17 @@ func VenusFit(lengths []VenusLengthMusic, wanted VenusLength, good, spare, stars
 
 // domain/venusfill.go（取段与填卡位）
 // VenusFillInput 新增：
-//   Picked [][]string // 每段、每个卡位的节拍，模型排的
-//   Good   []string   // 留下的节拍，分数高的在前
+//   Picked [][]string // 每段、每个卡位的节拍，模型排的。Picked 与 Good 都是节拍编号（v3-0/2），不是给模型看的“段/拍”
+//   Good   []string   // 留下的节拍，分数高的在前；含每段星标视频分数最高的一个
 // Picked 不为空时走新规则：照 Picked 的顺序，以看过的那一刻为中心取，只从 Good 里换。
 // VenusTimeline 新增 Centre string（json:"centre,omitempty"）："seen" 是新规则，空是旧作品。
+// 生成写时间线后、算推荐顺序前调 VenusTimeline.KeepCentre(in)，漏了编辑会按旧作品处理。
 
 // domain/venuspictures.go（画面、打分与去重）
 type VenusPicture struct { ID, Beat, Video, ObjectID string; At, Seconds, Source float64 }
 func VenusPicturesOf(in VenusFillInput) []VenusPicture
-type VenusPicked struct { Scores map[string]float64; Good, Rest []string } // 编号；Good 已去重，两个都是分数高的在前
+// 编号，分数高的在前。Good 是去重后留下的；Rest 只有低于 6 分的，重复的两个里都没有。
+type VenusPicked struct { Scores map[string]float64; Good, Rest []string }
 ```
 
 接口契约（`api/components/videocut.yaml`）：
@@ -255,12 +259,12 @@ type VenusPicked struct { Scores map[string]float64; Good, Rest []string } // �
 
 ## 分工与提交
 
-四块可以同时开发，互不改同一个文件；第五块等前四块合到一起再做。都从 `feat/venus-pick-by-pictures` 拉分支，合回这个分支，最后一个 PR 提到 `videocut-center-v2`。
+四块可以同时开发，互不改同一个文件；第五块等前四块合到一起再做。A 到 D 已于 2026-12-25 合到一起。都从 `feat/venus-pick-by-pictures` 拉分支，合回这个分支，最后一个 PR 提到 `videocut-center-v2`。
 
 | 块 | 做什么 | 只改这些文件 | 怎样算做完 |
 |---|---|---|---|
 | A 长度 | 三种长度、推荐、准备页的“时长”、接口契约 | `domain/venuslength.go`（新）、`venusmusic.go`、`venussongs.go`、`venus.go`；`app/venussongs.go`、`venusimport.go`、`venusmusic.go`、`venus.go`、`venusjob.go`；契约与生成文件；`web/src/videocut` 的准备页与替身 | 曲库 20 首的起止都在小节线上，每个卡位一小节；推荐的边界；动过以后不再自动改；旧作品的长度不变；网页测试 |
-| B 取段 | 按 `Picked` 填卡位、以看过的那一刻为中心、候选的来源、成片页的编辑用同一个取法 | `domain/venusfill.go`、`venuscandidates.go`、`venustimeline*.go`；`app/venusedit.go`、`venuscandidates.go` | 没碰到原片边界的镜头，看过的那一刻都在正中；碰到的也都含它；`Centre` 为空的旧作品，编辑结果和改之前一样 |
+| B 取段 | 按 `Picked` 填卡位、以看过的那一刻为中心、候选的来源、成片页的编辑用同一个取法 | `domain/venusfill.go`、`venuscandidates.go`、`venustimeline*.go`；`app/venusedit.go`、`venuscandidates.go` | 没碰到原片边界、也没为避开同源镜头挪动的镜头，看过的那一刻都在正中；碰到的也都含它；`Centre` 为空的旧作品，编辑结果和改之前一样 |
 | C 画面服务 | 列画面、取格子、拼图、存打分与去重、`next`、`sheet`、`answer` 三个接口（`next` 到 `dedup` 为止） | `domain/venuspictures.go`、`app/venuspictures.go`、`db/venuspictures.go`（都是新的）、`db/schema.go`、`protocol/assistant.go`，以及 `app/planning.go` 里的 `StartRound` | 样例逐条对上；断线后从下一步接着做；同一批画面不重新打分；素材换了版本不串用；任务结束后临时目录已删 |
 | D 规划发起方 | 提示词三份、问模型打分与去重、带图片开对话、`videocut_submit_film`、托管策略、清理图片 | `ai/assistant/videocut-planner.py`、`anas_videocut_mcp.py`、`ai/anas_videocut/prompts/venus-*.md`、`scripts/lib/assistant-units.sh` 与对应的单元、测试 | 样例逐条对上；假网关下的不合格重问、断线、密钥被拒；对话实例的配置没有变；首版模板的测试照旧通过 |
 | E 接通 | `film` 这一步：定长度、给排片的数据、校验答案；把 A 到 D 接进任务；提示文案、隐私说明、用时估计；改文档；系统测试 | `app/venussteps.go`、`venusarrange.go`、`briefs.go`、`planning.go`、`domain/venusestimate.go`、成片页与生成页的文案、下面列的文档 | 从素材走到时间线的系统测试，带真实 Hermes |
