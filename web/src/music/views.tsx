@@ -23,6 +23,7 @@ import {
   ReactNode,
   useCallback,
   useEffect,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
@@ -941,6 +942,7 @@ export function SearchField({
   onChange,
   className,
   children,
+  onKeyDown,
   ...props
 }: Pick<ComponentProps<"input">, "ref" | "onFocus" | "onKeyDown" | "className" | "children"> & {
   value: string;
@@ -956,11 +958,20 @@ export function SearchField({
     settlement.current = undefined;
   }, []);
   useEffect(() => cancelSettlement, [cancelSettlement]);
-  const commit = (input: HTMLInputElement) => {
+  const discardDraft = useCallback(() => {
     phase.current = "idle";
     cancelSettlement();
     setDraft(undefined);
-    onChange(input.value);
+  }, [cancelSettlement]);
+  // An externally replaced query (including the clear button) supersedes an
+  // unfinished local edit. A local commit has already returned to idle.
+  useLayoutEffect(() => {
+    if (phase.current !== "idle") discardDraft();
+  }, [value, discardDraft]);
+  const commit = (input: HTMLInputElement) => {
+    const settled = input.value;
+    discardDraft();
+    onChange(settled);
   };
 
   return (
@@ -994,6 +1005,12 @@ export function SearchField({
           const input = event.currentTarget;
           setDraft(input.value);
           settlement.current = window.setTimeout(() => commit(input), 0);
+        }}
+        onKeyDown={(event) => {
+          // The sidebar clears then blurs on Escape. Retire the old edit before
+          // delegating, otherwise blur can synchronously publish the old draft.
+          if (onKeyDown && event.key === "Escape" && !event.nativeEvent.isComposing) discardDraft();
+          onKeyDown?.(event);
         }}
         onBlur={(event) => {
           phase.current = "idle";
