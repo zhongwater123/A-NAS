@@ -1,0 +1,72 @@
+/* 网页搜索: the engines of each kind and the runtime's packages. */
+.set-packages {
+  border-top: 1px solid var(--set-line);
+}
+.set-packages summary {
+  padding: 12px 16px;
+  color: var(--set-muted);
+  font-size: 13.5px;
+  cursor: pointer;
+}
+.set-packages table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 12.5px;
+  font-variant-numeric: tabular-nums;
+}
+.set-packages th,
+.set-packages td {
+  padding: 6px 16px;
+  border-top: 1px solid var(--set-line);
+  text-align: left;
+}
+.set-packages th {
+  color: var(--set-muted);
+  font-weight: 500;
+}
+a.set-btn {
+  text-decoration: none;
+}
+.set-engines + .set-engines {
+  border-top: 1px solid var(--set-line);
+}
+.set-engines summary {
+  min-height: 50px;
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  padding: 10px 16px;
+  font-weight: 500;
+  list-style: none;
+  cursor: pointer;
+  transition: background 0.12s;
+}
+.set-engines summary::-webkit-details-marker {
+  display: none;
+}
+.set-engines summary:hover {
+  background: rgba(20, 30, 45, 0.035);
+}
+.set-engines summary span {
+  flex: 1;
+}
+.set-engines summary svg {
+  width: 16px;
+  height: 16px;
+  color: var(--set-faint);
+  transition: transform 0.15s ease;
+}
+.set-engines[open] summary svg {
+  transform: rotate(90deg);
+}
+.set-engines summary small,
+.set-engines p {
+  color: var(--set-muted);
+  font-size: 13px;
+  font-weight: 400;
+}
+.set-engines p {
+  margin: 0;
+  padding: 0 16px 14px;
+  line-height: 1.7;
+}
