@@ -48,22 +48,25 @@ export function ignoreRestOfClicks(event: { detail: number; clientX: number; cli
     next.preventDefault();
     next.stopPropagation();
   };
-  // held is the pointer whose press was dropped, until its release.
-  let held: number | undefined;
+  // Track each dropped press until its own release or cancellation.
+  const held = new Set<number>();
   const ignorePress = (next: PointerEvent) => {
     const near =
       Math.abs(next.clientX - event.clientX) <= doubleClickPx &&
       Math.abs(next.clientY - event.clientY) <= doubleClickPx;
-    held = next.pointerType === "mouse" && near ? next.pointerId : undefined;
-    if (held !== undefined) next.stopPropagation();
+    if (next.pointerType !== "mouse" || !near) {
+      held.delete(next.pointerId);
+      return;
+    }
+    held.add(next.pointerId);
+    next.stopPropagation();
   };
   const ignoreRelease = (next: PointerEvent) => {
-    if (next.pointerId !== held) return;
-    held = undefined;
-    next.stopPropagation();
+    if (held.delete(next.pointerId)) next.stopPropagation();
   };
   for (const type of multiClickEvents) window.addEventListener(type, ignore, { capture: true, signal });
   window.addEventListener("pointerdown", ignorePress, { capture: true, signal: presses.signal });
   window.addEventListener("pointerup", ignoreRelease, { capture: true, signal });
+  window.addEventListener("pointercancel", ignoreRelease, { capture: true, signal });
   window.addEventListener("keydown", end, { capture: true, signal });
 }
