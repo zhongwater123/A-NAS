@@ -501,7 +501,7 @@ export function PhotoScroller({
             return (
               <div
                 key={item.key}
-                className={`${styles.phEntry} ph-entry-${styles[entry.kind] ?? ""}`}
+                className={styles.phEntry}
                 style={{ transform: `translateY(${item.start}px)`, height: entry.size, left: inset, right: insetRight }}
               >
                 {entry.kind === "row"

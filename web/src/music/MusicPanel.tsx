@@ -79,8 +79,6 @@ import {
   SearchView,
   SongsView,
 } from "./views";
-import "../photos/photos.module.css";
-
 import feedbackStyles from "../ui/feedback.module.css";
 import styles from "./music.module.css";
 

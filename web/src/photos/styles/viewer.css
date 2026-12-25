@@ -236,6 +236,7 @@
     height 0.3s;
 }
 .ph-filmstrip button {
+  position: relative;
   height: 44px;
   flex: none;
   overflow: hidden;

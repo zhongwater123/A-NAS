@@ -77,10 +77,6 @@
   height: 7px;
   fill: currentColor;
 }
-.ph-filmstrip button {
-  position: relative;
-}
-
 .ph-viewer-stage:fullscreen {
   background: #000;
 }
