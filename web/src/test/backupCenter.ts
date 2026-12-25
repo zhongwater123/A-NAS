@@ -1,4 +1,4 @@
-import type { FileEntry, Space } from "../api.generated";
+import type { FileEntry, Space, Volume } from "../api.generated";
 import type { Snapshot, SnapshotEntry } from "../backup/api";
 import { type BackupOptions, backupHandlers, schedule } from "./handlers/backup";
 import { filesHandlers } from "./handlers/files";
@@ -89,9 +89,13 @@ export const liveDocs: FileEntry = {
 // snapshots and a daily schedule, the shared one with one snapshot and none,
 // and alice's space, viewed through Administrative Viewing Mode. options
 // replace any of that; entries are what the spaces hold now.
-export function serve({ entries = [liveDocs], ...options }: BackupOptions & { entries?: FileEntry[] } = {}) {
+export function serve({
+  entries = [liveDocs],
+  volumes = [],
+  ...options
+}: BackupOptions & { entries?: FileEntry[]; volumes?: Volume[] } = {}) {
   server.use(
-    ...filesHandlers({ spaces: [personal, shared, viewed], entries }),
+    ...filesHandlers({ spaces: [personal, shared, viewed], entries, volumes }),
     ...backupHandlers({
       snapshots: [nightly, manual, familyShot],
       schedules: [

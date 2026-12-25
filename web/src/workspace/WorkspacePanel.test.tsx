@@ -170,7 +170,7 @@ describe("共享工作区", () => {
     const reasons = [
       "空.html：文件是空的",
       "需求.html：不是 UTF-8 编码，在编辑器里另存为 UTF-8 再上传",
-      "搬走了.html：无法读取本地文件，可能已被移动或删除",
+      "搬走了.html：无法读取本地文件，可能已被修改、移动或删除",
       "大.html：页面不能超过 20 MB",
     ];
     expect(screen.getAllByRole("listitem").map((item) => item.textContent)).toEqual(expect.arrayContaining(reasons));

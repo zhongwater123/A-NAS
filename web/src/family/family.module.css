@@ -314,6 +314,8 @@
 
 /* A blank page: no baby yet, an empty timeline or album. */
 .fc-blank {
+  max-height: 100%;
+  overflow: auto;
   display: flex;
   flex-direction: column;
   align-items: flex-start;
@@ -1135,6 +1137,38 @@
   color: var(--fc-muted);
   font-size: 12px;
   line-height: 1.75;
+}
+/* Who the baby is and how old, above the boards when the side panel has no room. */
+.fc-brief {
+  flex: none;
+  display: none;
+  align-items: center;
+  gap: 12px;
+  padding: 16px 40px 0;
+}
+.fc-brief .fc-portrait-button {
+  margin-bottom: 0;
+}
+.fc-brief-face {
+  width: 44px;
+  height: 44px;
+  font-size: 18px;
+}
+.fc-brief h1 {
+  margin: 0;
+  font: 600 18px / 1.3 var(--fc-serif);
+}
+.fc-brief h1 small {
+  margin-left: 6px;
+  color: var(--fc-muted);
+  font-family: system-ui, sans-serif;
+  font-size: 12px;
+  font-weight: 400;
+}
+.fc-brief p {
+  margin: 2px 0 0;
+  color: var(--fc-ink-2);
+  font-size: 12.5px;
 }
 .fc-side-block {
   display: flex;
@@ -2622,6 +2656,9 @@
   .fc-side {
     display: none;
   }
+  .fc-brief {
+    display: flex;
+  }
   .fc-fab {
     display: grid;
   }
@@ -2631,6 +2668,7 @@
   }
 }
 @container familywindow (max-width: 640px) {
+  .fc-brief,
   .fc-tabs,
   .fc-board {
     padding-right: 20px;

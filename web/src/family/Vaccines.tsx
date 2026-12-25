@@ -23,21 +23,19 @@ const doseKey = (dose: FamilyScheduledDose) => `${dose.code}-${dose.dose}`;
 // The ages already done fold into one line. The channel reads the schedule
 // for this board and the side panel; null means it failed.
 export function Vaccines({
-  baby,
   schedule,
   fresh,
-  onPlanned,
+  onPlan,
   onRecord,
 }: {
-  baby: FamilyBaby;
   schedule?: FamilyVaccineSchedule | null;
   // fresh is the record just saved: a dose it gave has its stamp pressed.
   fresh?: string;
-  onPlanned: (schedule: FamilyVaccineSchedule) => void;
+  // onPlan opens the plan for changing (PlanDialog).
+  onPlan: (plan: string[]) => void;
   onRecord: (draft: Draft) => void;
 }) {
   const family = useFamily();
-  const [planning, setPlanning] = useState(false);
   const [showDone, setShowDone] = useState(false);
 
   const groups = useMemo(() => {
@@ -67,7 +65,7 @@ export function Vaccines({
         <div>
           <h2>接种本</h2>
         </div>
-        <button type="button" className={styles.fcSecondary} onClick={() => setPlanning(true)}>
+        <button type="button" className={styles.fcSecondary} onClick={() => onPlan(schedule.plan)}>
           <ListChecks size={14} /> 自费疫苗
         </button>
         <button type="button" className={styles.fcSecondary} onClick={() => onRecord({ kind: "vaccine" })}>
@@ -134,21 +132,6 @@ export function Vaccines({
       <p className={styles.fcSource}>
         依据{schedule.title}（{schedule.source}），以当地接种门诊的安排为准。
       </p>
-
-      {planning && (
-        <PlanDialog
-          plan={schedule.plan}
-          onClose={() => setPlanning(false)}
-          onSave={async (codes) => {
-            try {
-              onPlanned(await setVaccinePlan(baby.id, codes));
-              setPlanning(false);
-            } catch (caught) {
-              family.toast({ text: familyError(caught), tone: "error" });
-            }
-          }}
-        />
-      )}
     </div>
   );
 }
@@ -225,16 +208,18 @@ function DoseRow({ dose, pressed, onRecord }: { dose: FamilyScheduledDose; press
 
 // PlanDialog picks the non-programme vaccines the family plans and, where
 // the region chooses between two programme schedules, which one.
-function PlanDialog({
+export function PlanDialog({
+  baby,
   plan,
   onClose,
-  onSave,
+  onPlanned,
 }: {
+  baby: FamilyBaby;
   plan: string[];
   onClose: () => void;
-  onSave: (codes: string[]) => Promise<void>;
+  onPlanned: (schedule: FamilyVaccineSchedule) => void;
 }) {
-  const { catalog, container } = useFamily();
+  const { catalog, container, toast } = useFamily();
   const vaccines = catalog.vaccines.vaccines;
   const [chosen, setChosen] = useState(new Set(plan));
   const [busy, setBusy] = useState(false);
@@ -266,7 +251,12 @@ function PlanDialog({
             disabled={busy}
             onClick={async () => {
               setBusy(true);
-              await onSave([...chosen]);
+              try {
+                onPlanned(await setVaccinePlan(baby.id, [...chosen]));
+                onClose();
+              } catch (caught) {
+                toast({ text: familyError(caught), tone: "error" });
+              }
               setBusy(false);
             }}
           >

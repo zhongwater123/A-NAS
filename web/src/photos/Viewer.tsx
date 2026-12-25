@@ -61,6 +61,9 @@ interface Props {
   // The window's toasts and the progress of its actions, shown over the photo:
   // the viewer covers the rest of the window.
   notices?: ReactNode;
+  // Changes with what the photo's albums may be, such as after 加入相册, so
+  // its details are read again.
+  albumsKey?: number;
 }
 
 const idleDelay = 2600;
@@ -196,6 +199,7 @@ export function Viewer({
   onChanged,
   actions,
   notices,
+  albumsKey,
 }: Props) {
   const listed = assets[index];
   const [details, setDetails] = useState<PhotoAsset>();
@@ -237,7 +241,7 @@ export function Viewer({
     if (assetId) preloadNeighbours();
   }, [assetId]);
   // Details carry tags and albums; lists leave them out. A photo that became
-  // a Live Photo meanwhile is asked for again.
+  // a Live Photo or joined an album meanwhile is asked for again.
   const motionKind = asset?.motion?.kind;
   const liveVideoMissing = asset?.liveVideoMissing;
   useEffect(() => {
@@ -252,7 +256,7 @@ export function Viewer({
     return () => {
       live = false;
     };
-  }, [assetId, motionKind, liveVideoMissing]);
+  }, [assetId, motionKind, liveVideoMissing, albumsKey]);
 
   // Opening grows the photo from its tile.
   const growFromTile = useEffectEvent(() => {

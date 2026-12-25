@@ -22,7 +22,7 @@ type FileSystem interface {
 	Lstat(ctx context.Context, path string) (FileInfo, error)
 	// Scan lists everything below path in pre-order. It does not follow
 	// symlinks, does not descend into skipped names, and lists opaque and
-	// unreadable directories without their contents.
+	// unreadable directories without their contents, the latter Unlisted.
 	Scan(ctx context.Context, path string, skip ScanSkip) ([]ScanEntry, error)
 	Mkdir(ctx context.Context, path string) error
 	MkdirAll(ctx context.Context, path string) error
@@ -40,8 +40,8 @@ type FileSystem interface {
 	// Usage returns the total size of the regular files at or below path.
 	Usage(ctx context.Context, path string) (int64, error)
 	// SetModTime sets the modification time of a regular file and leaves
-	// its access time; it never follows a symlink. Restores use it so a
-	// file comes back as it was saved.
+	// its access time; it never follows a symlink. Restores and uploads use
+	// it so a file keeps the time it had.
 	SetModTime(ctx context.Context, path string, modTime time.Time) error
 }
 
@@ -54,6 +54,9 @@ var (
 	ErrVolumeUnavailable = errors.New("data volume is unavailable")
 	ErrInsufficientSpace = errors.New("data volume reserve would be exhausted")
 	ErrInvalidSelection  = errors.New("download selection is invalid")
+	// ErrUnauthenticated reports that the File Broker does not know the
+	// session a request came with: it ended. Such an error is ErrForbidden too.
+	ErrUnauthenticated = errors.New("the session has ended")
 	// ErrNameTooLong reports a name over the 255 bytes Linux allows for one
 	// path component: 85 Chinese characters fill it.
 	ErrNameTooLong = fmt.Errorf("%w: longer than %d bytes", ErrInvalidName, MaxNameBytes)
@@ -89,6 +92,9 @@ type ScanEntry struct {
 	// Path is slash-separated and relative to the scanned directory.
 	Path string   `json:"path"`
 	Info FileInfo `json:"info"`
+	// Unlisted marks a directory the caller cannot read, so what it holds is
+	// missing from the scan.
+	Unlisted bool `json:"unlisted,omitempty"`
 }
 
 type ScanSkip struct {
