@@ -20,13 +20,13 @@ func beatsOfShots(shots []domain.VenusShot) []string {
 func TestEachSlotKeepsEightCandidatesNotInTheFilm(t *testing.T) {
 	// 6 slots from 12 videos of 20 s, 24 beats.
 	in := fillInput(t, slices.Repeat([]float64{20}, 12)...)
-	filled, err := domain.VenusFill(in)
+	shots, err := domain.VenusFill(pickRest(in))
 	if err != nil {
 		t.Fatal(err)
 	}
-	inFilm := beatsOfShots(filled.Shots)
-	c := domain.NewVenusCandidates(in, filled.Shots, nil)
-	for n, shot := range filled.Shots {
+	inFilm := beatsOfShots(shots)
+	c := domain.NewVenusCandidates(in, shots, nil)
+	for n, shot := range shots {
 		list := c.For(n)
 		if len(list) != domain.VenusCandidatesKept {
 			t.Fatalf("slot %d: %d candidates", n+1, len(list))
@@ -43,7 +43,7 @@ func TestEachSlotKeepsEightCandidatesNotInTheFilm(t *testing.T) {
 			}
 		}
 	}
-	if got := c.For(len(filled.Shots)); len(got) != 0 {
+	if got := c.For(len(shots)); len(got) != 0 {
 		t.Fatalf("past the film: %v", got)
 	}
 }

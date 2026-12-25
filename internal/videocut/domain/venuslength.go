@@ -164,12 +164,8 @@ func venusShortSpan(structure videocutcompute.Structure, downbeats []float64, ch
 // venusAtLeast is the first downbeat seconds or more after start, the last
 // one when the song ends before.
 func venusAtLeast(downbeats []float64, start, seconds float64) float64 {
-	for _, line := range downbeats {
-		if line >= start+seconds-venusSameTime {
-			return line
-		}
-	}
-	return downbeats[len(downbeats)-1]
+	at, _ := slices.BinarySearch(downbeats, start+seconds-venusSameTime)
+	return downbeats[min(at, len(downbeats)-1)]
 }
 
 // venusMiddleSpan is 一段主歌加一段副歌: the whole first chorus, with the

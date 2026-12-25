@@ -201,7 +201,7 @@
 | `POST /v1/tools/film` | `answer` | 排片的答案，由模型调工具 `videocut_submit_film` 交来，回答同上 |
 
 - **谁决定下一步**：剪辑中心。规划发起方反复调 `next`：收到 `score` 或 `dedup` 就问模型、交答案；收到 `film` 就开 VNAS 对话。已经存下的步骤不会再给，所以断线重来自然从下一步接着做。
-- **`next` 的数据**：`pictures` 是这一步要看的画面（编号、这一段几秒、原片几秒），`sheets` 是每张拼图上依次有哪些编号，`key` 是这一步输入的摘要。`dedup` 另带 `scores` 与 `kept`；`film` 另带 `music`、`ask`、`chronological`、`portrait`、`starred`、`targetSeconds`。
+- **`next` 的数据**：`pictures` 是这一步要看的画面（编号、这一段几秒、原片几秒），`sheets` 是每张拼图上依次有哪些编号，`key` 是这一步输入的摘要。`dedup` 另带 `scores` 与 `kept`；`film` 另带 `music`、`ask`、`chronological`、`portrait`、`starred`。
 - **去重接着打分的对话**：规划发起方用 `pictures`、`sheets`、`scores` 重新拼出“打分的提问、模型的回答”，再问去重。打分分过批时，`pictures` 只含留下的画面。
 - **`sheet` 的错误**：409 是这一轮已结束、已取消或素材没了，404 是 `key` 或张数不对，503 是取帧服务或相册暂时不可用。`answer` 的 `key` 不是当前这一步的，回 404；同一答案重复交，仍回 `accepted`。
 - **先报开始，再问模型**：领取后 5 分钟没有开始的轮次会被收回，而打分加去重要 4 到 6 分钟。所以规划发起方在第一次问模型之前就调 `POST /v1/rounds/{id}/started`，`runRef` 为空，同时在规划授权上计一次；VNAS 对话开好后再报一次，补上对话编号。剪辑中心允许已经开始、编号为空的轮次补一次编号。此后出错用 `end` 报告，不再用 `abandon`。打分去重都已存过的一轮没有这一段，照旧在对话开好后报一次，不会报两次。

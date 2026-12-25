@@ -63,9 +63,8 @@ func venusMaterial(run *jobRun) domain.VenusFillInput {
 	return in
 }
 
-// arrange fills the slots and writes the film's timeline (决策 4). Too few
-// clips fail the project as too_few_assets; a timeline that fails the
-// structural check is not written, and fails it as busy.
+// arrange fills the slots and writes the film's timeline (决策 4). One that
+// fails the structural check is not written, and fails the project as busy.
 func (s *Store) arrange(ctx context.Context, run *jobRun) (any, error) {
 	in := run.venusFilm.Fill(venusMaterial(run))
 	total := in.Music.Slots()
@@ -73,19 +72,14 @@ func (s *Store) arrange(ctx context.Context, run *jobRun) (any, error) {
 	if err := s.db.SetVenusFilled(ctx, run.venusProjectID, 0, total); err != nil {
 		return nil, err
 	}
-	filled, err := domain.VenusFill(in)
+	shots, err := domain.VenusFill(in)
 	if errors.Is(err, domain.ErrVenusStarUnavailable) {
 		return nil, failVenusAs(VenusStepAnalysis, VenusCorruptFile, "星标素材不可用，请补回素材或取消星标")
-	}
-	if errors.Is(err, domain.ErrVenusTooFew) {
-		return nil, failVenusAs(VenusStepGenerate, VenusTooFewAssets, "%v", err)
 	}
 	if err != nil {
 		return nil, err
 	}
-	// The clips filling had, counted as it counted them (zero-length beats
-	// are none).
-	if err := domain.VenusCheck(in.Music, filled.Shots, in.Cards, filled.Clips, in.Starred...); err != nil {
+	if err := domain.VenusCheck(in.Music, shots, in.Cards); err != nil {
 		s.logger.ErrorContext(ctx, "a Venus film's timeline failed its structural check", "job", run.id, "project", run.venusProjectID, "error", err)
 		return nil, failVenusAs(VenusStepGenerate, VenusBusy, "结构自检不通过：%v", err)
 	}
@@ -95,8 +89,8 @@ func (s *Store) arrange(ctx context.Context, run *jobRun) (any, error) {
 	if err := s.venusMeans(ctx, run, in, means); err != nil {
 		return nil, err
 	}
-	candidates := domain.NewVenusCandidates(in, filled.Shots, means)
-	kept := make([][]domain.VenusShot, len(filled.Shots))
+	candidates := domain.NewVenusCandidates(in, shots, means)
+	kept := make([][]domain.VenusShot, len(shots))
 	// A part filled at a time, its shots and candidates, each in a write of
 	// its own.
 	done, offered := 0, 0
@@ -119,7 +113,7 @@ func (s *Store) arrange(ctx context.Context, run *jobRun) (any, error) {
 		"slots", total, "slotsWithSix", offered, "vectors", len(means) > 0)
 	// The parts' names and {标签}, once (G6).
 	labels, tag := s.venusNames(ctx, run, in, run.venusFilm.Design)
-	film := domain.VenusTimelineWith(in.Music, filled.Shots, kept, labels...)
+	film := domain.VenusTimelineWith(in.Music, shots, kept, labels...)
 	film.Summarize(in.Summaries)
 	// Before what editing works out from it is.
 	film.KeepCentre(in)

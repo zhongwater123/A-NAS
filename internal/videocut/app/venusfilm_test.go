@@ -19,7 +19,6 @@ type filmRequest struct {
 	Status, Step, Key string
 	Pictures          []struct{ ID string }
 	Starred           [][]string
-	TargetSeconds     int
 	Portrait          bool
 	Music             []struct{ Seconds []float64 }
 }
@@ -106,7 +105,7 @@ func TestAFilmIsMadeOfThePicturesPicked(t *testing.T) {
 		t.Fatalf("stage %q while the pictures are picked", stage)
 	}
 	request := e.film(pictureModel)
-	if len(request.Pictures) != 16 || request.TargetSeconds < 10 {
+	if len(request.Pictures) != 16 {
 		t.Fatalf("film %+v", request)
 	}
 	good, order := request.pictured()

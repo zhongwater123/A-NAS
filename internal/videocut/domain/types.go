@@ -217,9 +217,8 @@ type VenusJobSettings struct {
 	Aspect string `json:"aspect"`
 	// Length is the length asked for; empty in a job from before there were
 	// three.
-	Length       VenusLength `json:"length,omitempty"`
-	FilmDuration *float64    `json:"filmDuration,omitempty"`
-	Starred      []string    `json:"starred,omitempty"`
+	Length  VenusLength `json:"length,omitempty"`
+	Starred []string    `json:"starred,omitempty"`
 }
 
 // RecutSettings is a recut's sentence and the plan it starts from: the

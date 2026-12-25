@@ -35,7 +35,6 @@ const pictureDone = "done"
 // filmRequest is the film's request as the planner gets it.
 type filmRequest struct {
 	pictureRequest
-	TargetSeconds int        `json:"targetSeconds"`
 	Ask           string     `json:"ask"`
 	Chronological bool       `json:"chronological"`
 	Portrait      bool       `json:"portrait"`
@@ -90,7 +89,7 @@ func (s *Store) nextVenusFilm(ctx context.Context, work venusPictureWork, picked
 		starred = [][]string{}
 	}
 	return filmRequest{Status: toolDue, Step: stepFilm, Key: key, Pictures: shownPictures(film.Pictures), Sheets: sheetIDs(sheets),
-		TargetSeconds: int(math.Round(film.Music.Span.Seconds())), Ask: work.settings.Ask, Chronological: work.settings.Chronological,
+		Ask: work.settings.Ask, Chronological: work.settings.Chronological,
 		Portrait: work.in.Aspect == domain.VenusPortrait, Starred: starred, Music: filmMusic(film.Music)}, nil
 }
 

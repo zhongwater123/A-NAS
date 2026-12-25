@@ -138,7 +138,8 @@ ELICITATION = "mcp_elicitation"
 ROUND_FILE = "round.json"
 ROUND_PARTIAL = ".round.json.new"  # while it is written
 # The template of a round that picks its film by the pictures, and its three calls on VideoCut's socket: both sides read
-# internal/videocut/domain/testdata/picture-rounds.json. Its version counts the changes of the venus-*.md fragments' words.
+# internal/videocut/domain/testdata/picture-rounds.json. The words of the venus-*.md fragments have versions of their own, in
+# VideoCut (venusScorePrompt and its like).
 PICTURES = "venus-pictures-v1"
 NEXT, SHEET, ANSWER = "/v1/pictures/next", "/v1/pictures/sheet", "/v1/pictures/answer"
 STEPS = {"score": "打分", "dedup": "去重"}  # those this process asks the model for

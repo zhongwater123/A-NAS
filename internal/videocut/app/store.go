@@ -5,6 +5,7 @@ package app
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -13,6 +14,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	lru "github.com/hashicorp/golang-lru/v2"
 	"github.com/zhongwater123/A-NAS/internal/capacity"
 	"github.com/zhongwater123/A-NAS/internal/keylock"
 	"github.com/zhongwater123/A-NAS/internal/videocut/db"
@@ -84,7 +86,7 @@ type Store struct {
 	owed []ending
 	// words are the descriptions of footage a search or a question read
 	// (footagewords.go).
-	words footageWords
+	words *lru.Cache[footageKey, map[int]json.RawMessage]
 	// beat is how often a running job's lease is renewed (heartbeat).
 	beat time.Duration
 	// admits is capacity.Admits, which tests replace.
@@ -192,7 +194,11 @@ func Open(ctx context.Context, root string, options Options) (*Store, error) {
 	if err != nil {
 		return nil, err
 	}
-	store := &Store{db: database, root: root, grants: options.Grants, media: options.Media, music: options.Music, compute: options.Compute,
+	words, err := lru.New[footageKey, map[int]json.RawMessage](footageWordsVideos)
+	if err != nil {
+		return nil, errors.Join(err, database.Close())
+	}
+	store := &Store{db: database, root: root, words: words, grants: options.Grants, media: options.Media, music: options.Music, compute: options.Compute,
 		assistant: assistant, assistantModel: options.AssistantModel,
 		now: options.Now, logger: options.Logger, wake: make(chan struct{}, 1), filmRender: venusFilmRenderOf(options.Release),
 		jobCompute: options.JobCompute, editing: options.Editing, planner: options.Planner, search: options.WindowSearch, thumbnails: make(chan struct{}, MaxThumbnails),

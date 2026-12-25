@@ -1,4 +1,4 @@
-按画面选片的第一步，打分（docs/specs/venus-pick-by-pictures.md）。规划发起方（ai/assistant/videocut-planner.py）拼成一条消息：before，然后每张拼图前面一行它的编号，最后 after。规则取自试验用过的 score，改了字，模板版本（venus-pictures-v1）就加一。
+按画面选片的第一步，打分（docs/specs/venus-pick-by-pictures.md）。规划发起方（ai/assistant/videocut-planner.py）拼成一条消息：before，然后每张拼图前面一行它的编号，最后 after。规则取自试验用过的 score，改了字，`venusScorePrompt`（internal/videocut/app/venuspictures.go）就加一，不然沿用旧答案。
 
 <!-- before -->
 你是一条旅行音乐混剪的剪辑师。先不排片，这一步只给画面打分，把不好看的淘汰掉。

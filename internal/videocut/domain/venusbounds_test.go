@@ -121,11 +121,11 @@ func TestTheStructuralCheckRefusesAShotExportCannotRender(t *testing.T) {
 	}
 	first, second := verse.Slots[0], verse.Slots[1]
 	verse.Slots = append([]domain.VenusMusicSlot{{Start: first.Start, End: second.End, Bars: 2}}, verse.Slots[2:]...)
-	filled, err := domain.VenusFill(in)
+	shots, err := domain.VenusFill(pickRest(in))
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := domain.VenusCheck(in.Music, filled.Shots, in.Cards, beatsOf(in)); err == nil || !strings.Contains(err.Error(), "longer than") {
+	if err := domain.VenusCheck(in.Music, shots, in.Cards); err == nil || !strings.Contains(err.Error(), "longer than") {
 		t.Fatalf("a 16-second shot: %v", err)
 	}
 }
@@ -176,11 +176,11 @@ func TestTheStructuralCheckRefusesAFilmExportCannotRender(t *testing.T) {
 		last.Slots = append(last.Slots, domain.VenusMusicSlot{Start: end, End: end + 4, Bars: 2})
 		last.End, in.Music.Span.End = end+4, in.Music.Span.End+4
 	}
-	filled, err := domain.VenusFill(in)
+	shots, err := domain.VenusFill(pickRest(in))
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := domain.VenusCheck(in.Music, filled.Shots, in.Cards, beatsOf(in)); err == nil || !strings.Contains(err.Error(), "the film lasts") {
+	if err := domain.VenusCheck(in.Music, shots, in.Cards); err == nil || !strings.Contains(err.Error(), "the film lasts") {
 		t.Fatalf("a %g-second film: %v", in.Music.Span.Seconds(), err)
 	}
 }

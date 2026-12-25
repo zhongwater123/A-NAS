@@ -6,7 +6,6 @@ import (
 	"maps"
 	"strconv"
 	"strings"
-	"sync"
 	"time"
 
 	"github.com/zhongwater123/A-NAS/internal/videocut/domain"
@@ -29,31 +28,10 @@ const (
 	footageWordsVideos = 400
 )
 
-// footageKey is the video, its content and the cards its words are of.
+// footageKey is the video, its content and the cards its words are of: what
+// Store.words keeps them by, each card's, by its index, as a CatalogCard's
+// Answer.
 type footageKey struct{ asset, object, cards string }
-
-// footageWords keeps the words read of videos, by card index, each card's as
-// a CatalogCard's Answer. The zero value is ready to use.
-type footageWords struct {
-	mu     sync.Mutex
-	videos map[footageKey]map[int]json.RawMessage
-}
-
-func (w *footageWords) get(key footageKey) (map[int]json.RawMessage, bool) {
-	w.mu.Lock()
-	defer w.mu.Unlock()
-	words, ok := w.videos[key]
-	return words, ok
-}
-
-func (w *footageWords) keep(key footageKey, words map[int]json.RawMessage) {
-	w.mu.Lock()
-	defer w.mu.Unlock()
-	if w.videos == nil || len(w.videos) >= footageWordsVideos {
-		w.videos = map[footageKey]map[int]json.RawMessage{}
-	}
-	w.videos[key] = words
-}
 
 // describeFootage is in's cards, those of the videos ready takes with the
 // photo library's descriptions where in has none. What cannot be read, or not
@@ -97,7 +75,7 @@ func (s *Store) describeFootage(ctx context.Context, grantID string, in domain.V
 // not there.
 func (s *Store) videoWords(ctx context.Context, grantID string, video videoHead) (map[int]json.RawMessage, bool) {
 	key := footageKey{asset: video.AssetID, object: video.ObjectID, cards: video.CardsIdentity}
-	if words, ok := s.words.get(key); ok {
+	if words, ok := s.words.Get(key); ok {
 		return words, true
 	}
 	if ctx.Err() != nil {
@@ -122,7 +100,7 @@ func (s *Store) videoWords(ctx context.Context, grantID string, video videoHead)
 			}
 		}
 	}
-	s.words.keep(key, words)
+	s.words.Add(key, words)
 	return words, true
 }
 

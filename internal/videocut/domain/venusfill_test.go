@@ -51,26 +51,36 @@ func fillInputAt(t *testing.T, bpm float64, seconds ...float64) domain.VenusFill
 	return in
 }
 
-func beatsOf(in domain.VenusFillInput) int {
-	n := 0
-	for _, id := range in.Catalog {
-		n += len(in.Cards[id].Times)
+// pickRest is in with each slot past those picked given the next beat, in
+// shooting order, that is not picked.
+func pickRest(in domain.VenusFillInput) domain.VenusFillInput {
+	picked := slices.Concat(in.Picked...)
+	n := len(picked)
+	for _, beat := range domain.VenusBeats(in) {
+		if !slices.Contains(picked[:n], beat.Beat) {
+			picked = append(picked, beat.Beat)
+		}
 	}
-	return n
+	in.Picked = nil
+	for _, part := range in.Music.Parts {
+		k := min(len(part.Slots), len(picked))
+		in.Picked, picked = append(in.Picked, picked[:k]), picked[k:]
+	}
+	return in
 }
 
 // A clip near the video's end moves inside it; a video shorter than its
 // slot is slowed to fill it, with no lower limit.
 func TestAWindowStaysInsideItsVideoAndAShortVideoIsSlowed(t *testing.T) {
 	in := fillInput(t, 5, 1, 9, 9)
-	filled, err := domain.VenusFill(in)
+	shots, err := domain.VenusFill(pickRest(in))
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := domain.VenusCheck(in.Music, filled.Shots, in.Cards, beatsOf(in)); err != nil {
+	if err := domain.VenusCheck(in.Music, shots, in.Cards); err != nil {
 		t.Fatal(err)
 	}
-	for _, shot := range filled.Shots {
+	for _, shot := range shots {
 		length := shot.End - shot.Start
 		switch {
 		case shot.SourceDuration < length:
@@ -84,43 +94,37 @@ func TestAWindowStaysInsideItsVideoAndAShortVideoIsSlowed(t *testing.T) {
 }
 
 // Less than half the film's length of clips is too few (PRD 3.1), known
-// before any picture is picked; and so is a film with a slot no picture is
-// left for. A starred video with no clip stops it.
+// before any picture is picked. A starred video with no clip stops it.
 func TestTooFewClipsMakeNoFilm(t *testing.T) {
 	if err := domain.VenusEnough(fillInput(t, 7)); !errors.Is(err, domain.ErrVenusTooFew) {
 		t.Fatalf("7 s for a film of 16: %v", err)
 	}
-	in := fillInput(t, 30)
-	if err := domain.VenusEnough(in); err != nil {
+	if err := domain.VenusEnough(fillInput(t, 30)); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := domain.VenusFill(in); !errors.Is(err, domain.ErrVenusTooFew) {
-		t.Fatalf("2 pictures for 6 slots: %v", err)
-	}
-	in = fillInput(t, 20, 20, 20, 20)
+	in := fillInput(t, 20, 20, 20, 20)
 	in.Starred = []string{"asset:gone"}
-	if _, err := domain.VenusFill(in); !errors.Is(err, domain.ErrVenusStarUnavailable) {
+	if _, err := domain.VenusFill(pickRest(in)); !errors.Is(err, domain.ErrVenusStarUnavailable) {
 		t.Fatalf("a missing star must stop generation, got %v", err)
 	}
 }
 
-// A beat of no length (two key frames at one instant) is no clip, and none
-// is counted for it (round 1, M1).
+// A beat of no length (two key frames at one instant) is no clip (round 1,
+// M1).
 func TestZeroLengthBeatsAreNoClips(t *testing.T) {
 	in := fillInput(t, 20, 20, 20)
 	for id, card := range in.Cards {
 		card.Times = []float64{0, 10, 10}
 		in.Cards[id] = card
-		in.Good = append(in.Good, domain.BeatID(id, 3))
 	}
-	filled, err := domain.VenusFill(in)
+	shots, err := domain.VenusFill(pickRest(in))
 	if err != nil {
 		t.Fatal(err)
 	}
-	if filled.Clips != 6 || beatsOf(in) != 9 {
-		t.Fatalf("%d clips, %d beats", filled.Clips, beatsOf(in))
+	if beats := domain.VenusBeats(in); len(beats) != 6 {
+		t.Fatalf("%d clips of 9 beats, 3 of them of no length", len(beats))
 	}
-	if err := domain.VenusCheck(in.Music, filled.Shots, in.Cards, filled.Clips); err != nil {
+	if err := domain.VenusCheck(in.Music, shots, in.Cards); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -133,19 +137,18 @@ func TestAVeryShortVideoFillsALongSlot(t *testing.T) {
 		t.Run(fmt.Sprint(short), func(t *testing.T) {
 			// 114 bpm: the verse's slots last 4.21 s.
 			in := fillInputAt(t, 114, short, 40, 40, 40)
-			in.Picked = [][]string{{"v1-0/1"}}
-			filled, err := domain.VenusFill(in)
+			shots, err := domain.VenusFill(pickRest(in))
 			if err != nil {
 				t.Fatal(err)
 			}
-			if err := domain.VenusCheck(in.Music, filled.Shots, in.Cards, filled.Clips); err != nil {
+			if err := domain.VenusCheck(in.Music, shots, in.Cards); err != nil {
 				t.Fatal(err)
 			}
-			first := filled.Shots[0]
+			first := shots[0]
 			switch {
 			case short < 0.0005:
-				if first.AssetID == "asset:1" || filled.Clips != 6 {
-					t.Fatalf("a video of no length gave clips: %+v, %d clips", first, filled.Clips)
+				if beats := len(domain.VenusBeats(in)); first.AssetID == "asset:1" || beats != 6 {
+					t.Fatalf("a video of no length gave clips: %+v, %d clips", first, beats)
 				}
 			case first.AssetID != "asset:1" || first.Speed >= 1 || first.From != 0:
 				t.Fatalf("first shot %+v", first)
@@ -159,14 +162,14 @@ func TestAVeryShortVideoFillsALongSlot(t *testing.T) {
 		in.Music = domain.VenusMusic{Span: domain.VenusSpan{Start: 0, End: 2.07}, Parts: []domain.VenusMusicPart{{Section: domain.VenusVerse,
 			Start: 0, End: 2.07, Slots: []domain.VenusMusicSlot{{Start: 0, End: 0.07, Bars: 1}, {Start: 0.07, End: 2.07, Bars: 1}}}}}
 		in.Picked = [][]string{{"v2-0/1", "v1-0/1"}}
-		filled, err := domain.VenusFill(in)
+		shots, err := domain.VenusFill(pickRest(in))
 		if err != nil {
 			t.Fatal(err)
 		}
-		if err := domain.VenusCheck(in.Music, filled.Shots, in.Cards, filled.Clips); err != nil {
+		if err := domain.VenusCheck(in.Music, shots, in.Cards); err != nil {
 			t.Fatal(err)
 		}
-		if second := filled.Shots[1]; second.AssetID != "asset:1" || second.Speed > 1 || second.To != 2 {
+		if second := shots[1]; second.AssetID != "asset:1" || second.Speed > 1 || second.To != 2 {
 			t.Fatalf("second shot %+v", second)
 		}
 	})
@@ -175,43 +178,32 @@ func TestAVeryShortVideoFillsALongSlot(t *testing.T) {
 // The structural check refuses a shot off its slot.
 func TestTheStructuralCheckRefusesAShotOffItsSlot(t *testing.T) {
 	in := fillInput(t, 20, 20, 20)
-	filled, err := domain.VenusFill(in)
+	shots, err := domain.VenusFill(pickRest(in))
 	if err != nil {
 		t.Fatal(err)
 	}
-	filled.Shots[1].End += 0.5
-	if err := domain.VenusCheck(in.Music, filled.Shots, in.Cards, beatsOf(in)); err == nil {
+	shots[1].End += 0.5
+	if err := domain.VenusCheck(in.Music, shots, in.Cards); err == nil {
 		t.Fatal("a shot off its slot passed")
 	}
 }
 
 func TestStarredFilesSplitSlotsWithoutChangingFilmSpan(t *testing.T) {
-	for _, last := range []string{"asset:5", "asset:4"} {
-		in := fillInput(t, 12, 12, 12, 12, 12)
-		in.Music.Parts = in.Music.Parts[:1]
-		in.Music.Span.End = in.Music.Span.Start + in.Music.Parts[0].End
-		in.Starred = []string{"asset:1", "asset:2", "asset:3", "asset:4", last}
-		original := in.Music
-		in.Music = original.WithStarSlots(len(in.Starred))
-		if original.Slots() != 2 || in.Music.Slots() != 5 || in.Music.Span != original.Span {
-			t.Fatalf("wrong slots: %v -> %v", original, in.Music)
-		}
-		filled, err := domain.VenusFill(in)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if err := domain.VenusCheck(in.Music, filled.Shots, in.Cards, filled.Clips, in.Starred...); err != nil {
-			t.Fatal(err)
-		}
-		count := map[string]int{}
-		for _, shot := range filled.Shots {
-			count[shot.AssetID]++
-		}
-		for _, star := range in.Starred {
-			count[star]--
-			if count[star] < 0 {
-				t.Fatalf("lost %s in %v", star, filled.Shots)
-			}
-		}
+	in := fillInput(t, 12, 12, 12, 12, 12)
+	in.Music.Parts = in.Music.Parts[:1]
+	in.Music.Span.End = in.Music.Span.Start + in.Music.Parts[0].End
+	in.Starred = []string{"asset:1", "asset:2", "asset:3", "asset:4", "asset:5"}
+	original := in.Music
+	in.Music = original.WithStarSlots(len(in.Starred))
+	if original.Slots() != 2 || in.Music.Slots() != 5 || in.Music.Span != original.Span {
+		t.Fatalf("wrong slots: %v -> %v", original, in.Music)
+	}
+	in.Picked = [][]string{{"v1-0/1", "v2-0/1", "v3-0/1", "v4-0/1", "v5-0/1"}}
+	shots, err := domain.VenusFill(in)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := domain.VenusCheck(in.Music, shots, in.Cards); err != nil {
+		t.Fatal(err)
 	}
 }

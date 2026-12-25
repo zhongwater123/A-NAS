@@ -1,4 +1,4 @@
-按画面选片的第三步，排片，在成员的 VNAS 里问（docs/specs/venus-pick-by-pictures.md）。Hermes 把图片都放在文字后面，所以文字里写明每张图上依次是哪些画面。规则取自试验用过的 plan，改了字，模板版本（venus-pictures-v1）就加一。landscape、portrait 按成片的比例用一段。没有星标、不要求按时间时，那一行整行不写。
+按画面选片的第三步，排片，在成员的 VNAS 里问（docs/specs/venus-pick-by-pictures.md）。Hermes 把图片都放在文字后面，所以文字里写明每张图上依次是哪些画面。规则取自试验用过的 plan，改了字，`venusFilmPrompt`（internal/videocut/app/venusfilm.go）就加一，不然沿用旧答案。landscape、portrait 按成片的比例用一段。没有星标、不要求按时间时，那一行整行不写。
 
 <!-- ask -->
 现在排片。从用户的素材里选出画面，剪成一条配乐短片。成片只有画面和给定的音乐，不用原声，不加字幕。只能用下面列出的留下来的画面，它们你都看过了。

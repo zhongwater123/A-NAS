@@ -133,7 +133,7 @@ func (s *Store) venusJobFor(ctx context.Context, tx *db.Tx, projectID string) er
 	}
 	settings := domain.VenusPlanning(kept.VenusSettings)
 	settings.ProjectName = row.Name
-	venus := &domain.VenusJobSettings{Aspect: kept.Aspect, Length: kept.Length, FilmDuration: kept.FilmDuration}
+	venus := &domain.VenusJobSettings{Aspect: kept.Aspect, Length: kept.Length}
 	for _, file := range files {
 		if file.Starred {
 			venus.Starred = append(venus.Starred, file.AssetID)

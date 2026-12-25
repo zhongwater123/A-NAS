@@ -122,16 +122,6 @@ func (m VenusMusic) WithStarSlots(required int) VenusMusic {
 	return m
 }
 
-// VenusMusicOf is the music of a film of 完整主歌加副歌, the span
-// VenusFilmSpan gives (venusMusicForSpan). False when the song has none.
-func VenusMusicOf(structure videocutcompute.Structure) (VenusMusic, bool) {
-	span, ok := VenusFilmSpan(structure)
-	if !ok {
-		return VenusMusic{}, false
-	}
-	return venusMusicForSpan(structure, span), true
-}
-
 // venusMusicForSpan is the music of a film cut to span of structure's song
 // (决策 2): each of allin1's sections within it is a part, its edges moved
 // to the nearest downbeat, and a part shorter than a second merged into the

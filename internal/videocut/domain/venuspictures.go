@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"slices"
 	"strconv"
 	"strings"
@@ -97,11 +98,7 @@ func CheckVenusScores(answer json.RawMessage, shown []VenusPicture) (map[string]
 		}
 		delete(said.Scores, picture.ID)
 	}
-	var unknown []string
-	for id := range said.Scores {
-		unknown = append(unknown, id)
-	}
-	slices.Sort(unknown)
+	unknown := slices.Sorted(maps.Keys(said.Scores))
 	var reasons []string
 	reasons = appendNamed(reasons, "少了这些画面的分数", missing)
 	reasons = appendNamed(reasons, "没有这些画面，不要给分", unknown)

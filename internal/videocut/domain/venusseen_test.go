@@ -42,14 +42,14 @@ func pickedInput(seconds []float64, picked, good []string, clips ...clip) domain
 
 func fillPicked(t *testing.T, in domain.VenusFillInput) []domain.VenusShot {
 	t.Helper()
-	filled, err := domain.VenusFill(in)
+	shots, err := domain.VenusFill(in)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := domain.VenusCheck(in.Music, filled.Shots, in.Cards, filled.Clips, in.Starred...); err != nil {
+	if err := domain.VenusCheck(in.Music, shots, in.Cards); err != nil {
 		t.Fatal(err)
 	}
-	return filled.Shots
+	return shots
 }
 
 type window struct{ from, to float64 }
@@ -118,44 +118,32 @@ func TestAPickWithNoRoomGivesWayToAGoodPicture(t *testing.T) {
 	}
 }
 
-// Slots the picks leave empty, or give a picture unknown or used, take the
-// good ones not used, best first. When none is left the film is not made:
-// a picture is not played twice, nor one below the line put in unasked.
-func TestSlotsWithoutAPickTakeGoodPictures(t *testing.T) {
-	in := pickedInput([]float64{2, 2, 2, 2}, []string{"a/1", "a/1", "gone/1"}, []string{"a/1", "c/1", "b/1", "d/1"},
-		clip{20, []float64{5}}, clip{20, []float64{5}}, clip{20, []float64{5}}, clip{20, []float64{5}}, clip{20, []float64{5}})
-	if got, want := beatsOfShots(fillPicked(t, in)), []string{"a/1", "c/1", "b/1", "d/1"}; !slices.Equal(got, want) {
-		t.Fatalf("beats %v, want %v", got, want)
-	}
-	in.Good = in.Good[:3]
-	if _, err := domain.VenusFill(in); !errors.Is(err, domain.ErrVenusTooFew) {
-		t.Fatalf("three pictures for four slots: %v", err)
+// A film is filled from a picture picked for each slot: one missing, or not
+// in the catalog, makes none.
+func TestAFilmIsFilledFromAPictureForEachSlot(t *testing.T) {
+	for _, picked := range [][]string{{"a/1"}, {"a/1", "gone/1"}} {
+		in := pickedInput([]float64{2, 2}, picked, []string{"a/1", "b/1"}, clip{20, []float64{5}}, clip{20, []float64{5}})
+		if shots, err := domain.VenusFill(in); err == nil {
+			t.Errorf("%v made a film of %v", picked, beatsOfShots(shots))
+		}
 	}
 }
 
-// A starred video the picks left out goes in with its best good picture: in
-// an empty slot, else in place of the shot nearest it. One whose shot has no
-// room keeps it, and the other shot of the video gives way.
-func TestStarredVideosArePlayedWhateverWasPicked(t *testing.T) {
-	clips := []clip{{20, []float64{5}}, {20, []float64{5}}, {20, []float64{3, 9, 15}}, {20, []float64{5}}}
-	in := pickedInput([]float64{2, 2}, []string{"a/1"}, []string{"d/1", "c/3", "a/1", "c/2"}, clips...)
-	in.Starred = []string{"asset:c"}
-	if got := beatsOfShots(fillPicked(t, in)); !slices.Equal(got, []string{"a/1", "c/3"}) {
-		t.Fatalf("in an empty slot: %v", got)
+// A starred video that is gone, or that no picture was picked of, makes no
+// film. One whose shot has no room keeps it, and the other shot of the video
+// gives way.
+func TestStarredVideosArePlayed(t *testing.T) {
+	in := pickedInput([]float64{2, 2}, []string{"a/1", "b/1"}, nil, clip{20, []float64{5}}, clip{20, []float64{5}}, clip{20, []float64{5}})
+	for _, star := range []string{"asset:gone", "asset:c"} {
+		in.Starred = []string{star}
+		if _, err := domain.VenusFill(in); !errors.Is(err, domain.ErrVenusStarUnavailable) {
+			t.Fatalf("%s: %v", star, err)
+		}
 	}
-	in.Picked = [][]string{{"a/1", "b/1"}}
-	if got := beatsOfShots(fillPicked(t, in)); !slices.Contains(got, "c/3") {
-		t.Fatalf("in place of a shot: %v", got)
-	}
-	in.Starred = []string{"asset:gone"}
-	if _, err := domain.VenusFill(in); !errors.Is(err, domain.ErrVenusStarUnavailable) {
-		t.Fatalf("a starred video that is gone: %v", err)
-	}
-	// Two files of one starred video too short for two shots.
 	in = pickedInput([]float64{4, 4}, []string{"a/1", "a/2"}, []string{"b/1"}, clip{5, []float64{1, 3}}, clip{20, []float64{5}})
-	in.Starred = []string{"asset:a", "asset:a"}
-	if got := beatsOfShots(fillPicked(t, in)); !slices.Equal(got, []string{"a/1", "a/2"}) {
-		t.Fatalf("a video starred twice: %v", got)
+	in.Starred = []string{"asset:a"}
+	if got := beatsOfShots(fillPicked(t, in)); !slices.Equal(got, []string{"a/1", "b/1"}) {
+		t.Fatalf("a starred video too short for two shots: %v", got)
 	}
 }
 
@@ -234,26 +222,34 @@ func TestEditsOfAPickedFilmKeepTheMomentSeen(t *testing.T) {
 	}
 }
 
-// randomPicks picks in's film by pictures drawn from r: as many beats as
-// slots where there are, some repeated or unknown, and more good ones.
-func randomPicks(in domain.VenusFillInput, r *rand.Rand) domain.VenusFillInput {
-	var beats []string
-	for _, beat := range domain.VenusBeats(in) {
-		beats = append(beats, beat.Beat)
+// randomPicks picks in's film by pictures drawn from r, one of each starred
+// video among them, and more good ones; false where it has too few.
+func randomPicks(in domain.VenusFillInput, r *rand.Rand) (domain.VenusFillInput, bool) {
+	var beats, picks []string
+	left := slices.Clone(in.Starred)
+	all := domain.VenusBeats(in)
+	r.Shuffle(len(all), func(i, j int) { all[i], all[j] = all[j], all[i] })
+	for _, beat := range all {
+		if k := slices.Index(left, beat.Video); k >= 0 {
+			left = slices.Delete(left, k, k+1)
+			picks = append(picks, beat.Beat)
+		} else {
+			beats = append(beats, beat.Beat)
+		}
 	}
-	r.Shuffle(len(beats), func(i, j int) { beats[i], beats[j] = beats[j], beats[i] })
-	in.Good = beats[:min(len(beats), in.Music.Slots()+r.IntN(6))]
-	picks := slices.Clone(in.Good)
+	slots := in.Music.Slots()
+	if len(left) > 0 || len(picks) > slots || len(all) < slots {
+		return in, false
+	}
+	more := slots - len(picks)
+	picks = append(picks, beats[:more]...)
+	in.Good = slices.Concat(picks, beats[more:more+r.IntN(min(6, len(beats)-more+1))])
+	r.Shuffle(len(in.Good), func(i, j int) { in.Good[i], in.Good[j] = in.Good[j], in.Good[i] })
 	r.Shuffle(len(picks), func(i, j int) { picks[i], picks[j] = picks[j], picks[i] })
-	if r.IntN(4) == 0 {
-		picks[0] = picks[len(picks)-1]
-	}
 	for _, part := range in.Music.Parts {
-		n := min(len(part.Slots), len(picks))
-		in.Picked = append(in.Picked, picks[:n])
-		picks = picks[n:]
+		in.Picked, picks = append(in.Picked, picks[:len(part.Slots)]), picks[len(part.Slots):]
 	}
-	return in
+	return in, true
 }
 
 // playsMoment checks shot plays the moment it is taken around, a frame of it
@@ -280,21 +276,18 @@ func TestAnyPickedFilmPlaysTheMomentsSeen(t *testing.T) {
 	made, edits, offered, middles := 0, 0, 0, 0
 	for seed := range 400 {
 		in, means, r := randomFootage(uint64(seed))
-		in = randomPicks(in, r)
+		in, ok := randomPicks(in, r)
+		if !ok {
+			continue
+		}
 		film, err := madeTimeline(in, means)
-		if errors.Is(err, domain.ErrVenusTooFew) {
-			continue
-		}
-		if err != nil && !errors.Is(err, domain.ErrVenusStarUnavailable) {
-			t.Fatalf("film %d: %v", seed, err)
-		}
 		if err != nil {
-			continue
+			t.Fatalf("film %d: %v", seed, err)
 		}
 		made++
 		film.KeepCentre(in)
 		again, _ := domain.VenusFill(in)
-		if !slices.Equal(windows(again.Shots), windows(film.Shots)) || !slices.Equal(beatsOfShots(again.Shots), beatsOfShots(film.Shots)) {
+		if !slices.Equal(windows(again), windows(film.Shots)) || !slices.Equal(beatsOfShots(again), beatsOfShots(film.Shots)) {
 			t.Fatalf("film %d is made two ways", seed)
 		}
 		played, count := beatsOfShots(film.Shots), map[string]int{}

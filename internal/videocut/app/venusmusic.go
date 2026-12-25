@@ -21,10 +21,9 @@ import (
 const venusMusicVersion = "venus-music/v5-lengths"
 
 // venusSongResult is what the venus-song step keeps: the song it read, the
-// length the film is cut to and its music, with the slots cut for the
-// starred videos (WithStarSlots), and the music of every length the song
-// has, without them: a film whose pictures are too few for its length takes
-// a shorter one of these (domain.VenusFit). Length and Lengths are empty in
+// length asked for with its music, and the music of every length the song
+// has: a film whose pictures are too few for its length takes a shorter one
+// of these, and cuts slots for the starred videos (domain.VenusFit). Length and Lengths are empty in
 // a film made before there were three.
 type venusSongResult struct {
 	Song    domain.VenusSong          `json:"song"`
@@ -93,13 +92,6 @@ func venusSongStepError(err error) error {
 	return err
 }
 
-func venusStarCount(run *jobRun) int {
-	if run.settings.Venus == nil {
-		return 0
-	}
-	return len(run.settings.Venus.Starred)
-}
-
 // venusJobLength is the length run's film was asked for. A job from before
 // there were three takes the one its project reads as (settleLength).
 func (s *Store) venusJobLength(ctx context.Context, run *jobRun) (domain.VenusLength, error) {
@@ -126,7 +118,7 @@ func (s *Store) venusSongKey(ctx context.Context, run *jobRun) (string, error) {
 		return "", err
 	}
 	run.venusStructure = &structure
-	return digest(song.Source, song.ID, digestJSON(structure), string(length), digestJSON(venusStarCount(run)), venusMusicVersion), nil
+	return digest(song.Source, song.ID, digestJSON(structure), string(length), venusMusicVersion), nil
 }
 
 // venusSongStep cuts the film's parts and slots from the song its key read.
@@ -147,7 +139,7 @@ func (s *Store) venusSongStep(ctx context.Context, run *jobRun) (any, error) {
 	if !ok {
 		return nil, failVenusAs(VenusStepGenerate, VenusServiceDown, "成片的歌找不到可剪的段落")
 	}
-	return venusSongResult{Song: song, Length: chosen.Length, Music: chosen.Music.WithStarSlots(venusStarCount(run)), Lengths: lengths}, nil
+	return venusSongResult{Song: song, Length: chosen.Length, Music: chosen.Music, Lengths: lengths}, nil
 }
 
 // venusSongDone is what jobID's venus-song step kept, read from q, the

@@ -2,7 +2,6 @@ package app
 
 import (
 	"encoding/json"
-	"fmt"
 	"testing"
 )
 
@@ -27,17 +26,5 @@ func TestADescriptionIsReadByTheCardsBeats(t *testing.T) {
 	}
 	if _, err := byBeats(json.RawMessage(`[`), []int{0}); err == nil {
 		t.Fatal("an unreadable description was read")
-	}
-}
-
-// The words kept are bounded.
-func TestTheWordsKeptAreBounded(t *testing.T) {
-	var words footageWords
-	for i := range 3 * footageWordsVideos {
-		key := footageKey{asset: fmt.Sprint(i)}
-		words.keep(key, map[int]json.RawMessage{})
-		if _, ok := words.get(key); !ok || len(words.videos) > footageWordsVideos {
-			t.Fatalf("video %d: %d kept", i, len(words.videos))
-		}
 	}
 }

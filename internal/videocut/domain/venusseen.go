@@ -51,74 +51,37 @@ func (t *VenusTimeline) goodFirst() func(beat string) int {
 }
 
 // VenusFill fills the film's slots with the pictures picked, one a slot in
-// the order given. A slot whose picture is missing, unknown or already used
-// takes that of a starred video left out, then the best good one not used;
-// ErrVenusTooFew when none is left, as a picture is played once and those
-// not kept are the planning's to add. A starred video still left out takes
-// the place of the shot nearest it in shooting order.
-func VenusFill(in VenusFillInput) (VenusFilled, error) {
-	clips, byBeat := venusClips(in)
+// the order given: the planning's answer was accepted with a picture for
+// each, none twice, and one at least of each starred video (CheckVenusFilm).
+// A starred video without a beat has none to pick: ErrVenusStarUnavailable.
+func VenusFill(in VenusFillInput) ([]VenusShot, error) {
+	_, byBeat := venusClips(in)
+	shots := make([]VenusShot, 0, in.Music.Slots())
+	for p, part := range in.Music.Parts {
+		if p >= len(in.Picked) || len(in.Picked[p]) != len(part.Slots) {
+			return nil, fmt.Errorf("part %d has not a picture picked for each of its %d slots", p+1, len(part.Slots))
+		}
+		for _, beat := range in.Picked[p] {
+			clip, ok := byBeat[beat]
+			if !ok {
+				return nil, fmt.Errorf("the beat %s picked is not in the catalog", beat)
+			}
+			shots = append(shots, in.shot(p, len(shots), clip))
+		}
+	}
+	for _, video := range in.Starred {
+		if !slices.ContainsFunc(shots, func(shot VenusShot) bool { return shot.AssetID == video }) {
+			return nil, ErrVenusStarUnavailable
+		}
+	}
 	var good []venusClip
 	for _, beat := range in.Good {
 		if clip, ok := byBeat[beat]; ok {
 			good = append(good, clip)
 		}
 	}
-	good = in.fittedLast(good)
-	used := map[string]bool{}
-	chosen := make([]venusClip, 0, in.Music.Slots())
-	var empty []int
-	missing := map[string]int{}
-	for _, video := range in.Starred {
-		missing[video]++
-	}
-	for p, part := range in.Music.Parts {
-		for k := range part.Slots {
-			var clip venusClip
-			if p < len(in.Picked) && k < len(in.Picked[p]) {
-				clip = byBeat[in.Picked[p][k]]
-			}
-			if clip.beat == "" || used[clip.beat] {
-				clip = venusClip{}
-				empty = append(empty, len(chosen))
-			}
-			used[clip.beat] = true
-			missing[clip.video]--
-			chosen = append(chosen, clip)
-		}
-	}
-	for _, n := range empty {
-		var next *venusClip
-		for _, video := range in.Starred {
-			if missing[video] > 0 {
-				if next = in.starClip(video, clips, used); next != nil {
-					break
-				}
-			}
-		}
-		for i := 0; next == nil && i < len(good); i++ {
-			if !used[good[i].beat] {
-				next = &good[i]
-			}
-		}
-		if next == nil {
-			return VenusFilled{}, fmt.Errorf("%w: no picture kept for slot %d of %d", ErrVenusTooFew, n+1, len(chosen))
-		}
-		used[next.beat] = true
-		missing[next.video]--
-		chosen[n] = *next
-	}
-	shots := make([]VenusShot, 0, len(chosen))
-	for p, part := range in.Music.Parts {
-		for range part.Slots {
-			shots = append(shots, in.shot(p, len(shots), chosen[len(shots)]))
-		}
-	}
-	if !in.placeStars(shots, clips, used) {
-		return VenusFilled{}, ErrVenusStarUnavailable
-	}
-	in.separateSeen(shots, good)
-	return VenusFilled{Shots: shots, Clips: len(clips)}, nil
+	in.separateSeen(shots, in.fittedLast(good))
+	return shots, nil
 }
 
 // separateSeen leaves no two shots playing the same footage: the shots of a
@@ -127,17 +90,16 @@ func VenusFill(in VenusFillInput) (VenusFilled, error) {
 // shot goes first, and gives its slot only to another picture of the video.
 // Without such a picture the shot is taken as clearOf takes it.
 func (in VenusFillInput) separateSeen(shots []VenusShot, good []venusClip) {
-	// A picture a starred video took the place of can come back.
 	used := inFilm(shots)
-	needed := map[string]int{}
+	needed := map[string]bool{}
 	for _, video := range in.Starred {
-		needed[video]++
+		needed[video] = true
 	}
 	starred := make([]bool, len(shots))
 	var order, others []int
 	for i, shot := range shots {
-		if needed[shot.AssetID] > 0 {
-			needed[shot.AssetID]--
+		if needed[shot.AssetID] {
+			needed[shot.AssetID] = false
 			starred[i] = true
 			order = append(order, i)
 		} else {

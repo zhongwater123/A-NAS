@@ -47,8 +47,9 @@ type VenusFillInput struct {
 	// each part, in the order they play: the film is filled from them, each
 	// shot around the moment the model saw (venusseen.go).
 	Picked [][]string
-	// Good are the beats whose pictures were kept, best first: what takes a
-	// picked beat's place, and what candidates offer first.
+	// Good are the beats whose pictures were kept, best first: what takes the
+	// place of a picked beat there is no room for (separateSeen), and what
+	// candidates offer first.
 	Good []string
 }
 
@@ -73,14 +74,6 @@ type VenusShot struct {
 	// timeline centred on what was seen has it (VenusTimeline.Centre), for
 	// editing; the film page is not told (VenusTimeline.Answer).
 	Around *float64 `json:"around,omitempty"`
-}
-
-// VenusFilled is a film's shots, one a slot in order.
-type VenusFilled struct {
-	Shots []VenusShot
-	// Clips is how many clips filling had: what VenusCheck counts beats by,
-	// so that both read them the same way.
-	Clips int
 }
 
 // venusClip is a beat of a card: its id, video and span in the video, and
@@ -174,16 +167,6 @@ func apart(shot VenusShot, before []VenusShot) VenusShot {
 	return moved
 }
 
-// when is when a clip was shot, for ordering: its video's time and its
-// start in it; a video without a time keeps the catalog's order.
-func (in VenusFillInput) when(c venusClip) time.Time {
-	base := time.Unix(0, 0)
-	if v := in.Videos[c.video]; v.TakenAt != nil {
-		base = *v.TakenAt
-	}
-	return base.Add(time.Duration((c.start + float64(c.order)*1e-6) * float64(time.Second)))
-}
-
 // fittedLast puts the clips whose orientation is not the film's after the
 // others, each keeping its order.
 func (in VenusFillInput) fittedLast(order []venusClip) []venusClip {
@@ -221,92 +204,14 @@ func (in VenusFillInput) slot(n int) VenusMusicSlot {
 	return VenusMusicSlot{}
 }
 
-// placeStars reserves one shot per starred file, even when two files
-// refer to the same library asset. Extra appearances are replaceable.
-func (in VenusFillInput) placeStars(shots []VenusShot, clips []venusClip, used map[string]bool) bool {
-	required, available := map[string]int{}, map[string]int{}
-	for _, video := range in.Starred {
-		required[video]++
-	}
-	for _, shot := range shots {
-		available[shot.AssetID]++
-	}
-	for _, video := range in.Starred {
-		if available[video] >= required[video] {
-			continue
-		}
-		best := in.starClip(video, clips, used)
-		if best == nil {
-			return false
-		}
-		target := -1
-		for i, shot := range slices.Backward(shots) {
-			if available[shot.AssetID] <= required[shot.AssetID] {
-				continue
-			}
-			if target < 0 || math.Abs(float64(in.when(*best).Sub(in.shotWhen(shot)))) < math.Abs(float64(in.when(*best).Sub(in.shotWhen(shots[target])))) {
-				target = i
-			}
-		}
-		if target < 0 {
-			return false
-		}
-		available[shots[target].AssetID]--
-		available[video]++
-		used[best.beat] = true
-		replaced := in.shot(shots[target].Part-1, shots[target].Slot-1, *best)
-		shots[target] = replaced
-	}
-	return true
-}
-
-// starClip is the clip a starred video goes in with, one not used before one
-// that is: the best of its good pictures, where the pictures were scored,
-// else its longest beat; nil when it has none.
-func (in VenusFillInput) starClip(video string, clips []venusClip, used map[string]bool) *venusClip {
-	good := func(c venusClip) int {
-		if i := slices.Index(in.Good, c.beat); i >= 0 {
-			return i
-		}
-		return len(in.Good)
-	}
-	var best *venusClip
-	for i := range clips {
-		c := clips[i]
-		if c.video != video {
-			continue
-		}
-		if best == nil || used[best.beat] && !used[c.beat] || used[best.beat] == used[c.beat] &&
-			(good(c) < good(*best) || good(c) == good(*best) && c.end-c.start > best.end-best.start) {
-			best = &clips[i]
-		}
-	}
-	return best
-}
-
-func (in VenusFillInput) shotWhen(s VenusShot) time.Time {
-	base := time.Unix(0, 0)
-	if v := in.Videos[s.AssetID]; v.TakenAt != nil {
-		base = *v.TakenAt
-	}
-	return base.Add(time.Duration(s.From * float64(time.Second)))
-}
-
 // VenusCheck is the structural check before a timeline is written (决策 4,
 // the first release's "checking the timeline"): one shot a slot, in order,
 // each the slot's start, end and bars, end to end over the span; each
 // window inside its whole video and as long as the slot at its speed; a beat
-// from the catalog, and no beat twice unless there were fewer beats than
-// slots; the moment a shot is taken around within its window, where it has
-// one; and nothing export cannot render, a shot over 12 seconds or a film
-// over 480 (#899 review).
-func VenusCheck(music VenusMusic, shots []VenusShot, catalog map[string]videocutcompute.CatalogCard, beats int, stars ...string) error {
-	// Only identical starred files backed by one catalog beat can require
-	// a repeated beat even when other assets offer unused alternatives.
-	extra := map[string]int{}
-	for _, id := range stars {
-		extra[id]++
-	}
+// from the catalog, and no beat twice; the moment a shot is taken around
+// within its window, where it has one; and nothing export cannot render, a
+// shot over 12 seconds or a film over 480 (#899 review).
+func VenusCheck(music VenusMusic, shots []VenusShot, catalog map[string]videocutcompute.CatalogCard) error {
 	if len(shots) != music.Slots() {
 		return fmt.Errorf("%d shots for %d slots", len(shots), music.Slots())
 	}
@@ -335,11 +240,8 @@ func VenusCheck(music VenusMusic, shots []VenusShot, catalog map[string]videocut
 			if c, found := catalog[card]; !ok || !found || c.Video != s.AssetID {
 				return fmt.Errorf("shot %d's beat %s is not the catalog's", n, s.Beat)
 			}
-			if seen[s.Beat] && beats >= music.Slots() {
-				if extra[s.AssetID] < 2 {
-					return fmt.Errorf("beat %s is in the film twice", s.Beat)
-				}
-				extra[s.AssetID]--
+			if seen[s.Beat] {
+				return fmt.Errorf("beat %s is in the film twice", s.Beat)
 			}
 			seen[s.Beat] = true
 			at = s.End
@@ -379,12 +281,6 @@ type VenusTimeline struct {
 	// Good are the beats whose pictures were kept (VenusFillInput.Good):
 	// offered before the others. Only with VenusCentreSeen.
 	Good []string `json:"good,omitempty"`
-}
-
-// VenusTimelineOf is the first revision of a film's timeline, with no
-// candidates.
-func VenusTimelineOf(music VenusMusic, shots []VenusShot) VenusTimeline {
-	return VenusTimelineWith(music, shots, nil)
 }
 
 // VenusTimelineWith is the first revision of a film's timeline with each

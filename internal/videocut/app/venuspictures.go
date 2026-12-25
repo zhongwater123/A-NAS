@@ -321,11 +321,14 @@ type (
 	}
 )
 
-// pictureMoment names a picture by what stays the same when another video
+// pictureDigest names a picture by what stays the same when another video
 // goes: its video, that video's content, and the moment.
-func pictureMoment(picture domain.VenusPicture) string {
-	return digest(picture.Video, picture.ObjectID, exact(picture.At))[:20]
+func pictureDigest(picture domain.VenusPicture) string {
+	return digest(picture.Video, picture.ObjectID, exact(picture.At))
 }
+
+// pictureMoment is pictureDigest cut short, as the answers kept name it.
+func pictureMoment(picture domain.VenusPicture) string { return pictureDigest(picture)[:20] }
 
 func answeredFor(jobID, prompt string, pictures []domain.VenusPicture) answeredOf {
 	of := answeredOf{Job: jobID, Prompt: prompt, Moments: make(map[string]string, len(pictures))}
@@ -754,7 +757,7 @@ func (n *notOpened) Unwrap() error { return n.err }
 // takeCells takes the frames of pictures from the originals, each video
 // opened once under the project's grant: the photo library checks there that
 // the member may still see it, and a video of other content than the
-// analysis read is ErrNotFound, as one gone is (frameOf). each gets every
+// analysis read is ErrNotFound, as one gone is (openContent). each gets every
 // picture with its frame.
 func (s *Store) takeCells(ctx context.Context, grantID string, pictures []domain.VenusPicture, each func(domain.VenusPicture, []byte) error) error {
 	if len(pictures) == 0 {
@@ -780,17 +783,14 @@ func (s *Store) takeCells(ctx context.Context, grantID string, pictures []domain
 }
 
 func (s *Store) takeVideoCells(ctx context.Context, grantID, video string, pictures []domain.VenusPicture, each func(domain.VenusPicture, []byte) error) error {
-	file, object, err := s.grants.Open(ctx, grantID, video)
-	if assetGone(err) {
-		return domain.ErrNotFound
+	file, err := s.openContent(ctx, grantID, video, pictures[0].ObjectID)
+	if errors.Is(err, domain.ErrNotFound) {
+		return err
 	}
 	if err != nil {
 		return &notOpened{video: video, err: err}
 	}
 	defer func() { _ = file.Close() }()
-	if object != pictures[0].ObjectID {
-		return domain.ErrNotFound
-	}
 	// The worker takes instants that increase.
 	pictures = slices.Clone(pictures)
 	slices.SortStableFunc(pictures, func(a, b domain.VenusPicture) int { return cmp.Compare(a.At, b.At) })
@@ -830,10 +830,8 @@ func (s *Store) takeVideoCells(ctx context.Context, grantID, video string, pictu
 	return nil
 }
 
-// cellName names a picture's frame by its video, content and moment.
-func cellName(picture domain.VenusPicture) string {
-	return digest(picture.Video, picture.ObjectID, exact(picture.At)) + ".jpg"
-}
+// cellName is the file a picture's frame is kept in.
+func cellName(picture domain.VenusPicture) string { return pictureDigest(picture) + ".jpg" }
 
 func (s *Store) hasCell(jobID string, picture domain.VenusPicture) bool {
 	info, err := os.Stat(filepath.Join(s.jobDir(jobID), picturesDir, cellName(picture)))

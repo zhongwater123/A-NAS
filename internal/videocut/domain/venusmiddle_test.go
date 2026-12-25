@@ -86,19 +86,19 @@ func randomFootage(seed uint64) (domain.VenusFillInput, map[string][]float32, *r
 
 // madeTimeline generates in's film as arranging does.
 func madeTimeline(in domain.VenusFillInput, means map[string][]float32) (domain.VenusTimeline, error) {
-	filled, err := domain.VenusFill(in)
+	shots, err := domain.VenusFill(in)
 	if err != nil {
 		return domain.VenusTimeline{}, err
 	}
-	if err := domain.VenusCheck(in.Music, filled.Shots, in.Cards, filled.Clips, in.Starred...); err != nil {
+	if err := domain.VenusCheck(in.Music, shots, in.Cards); err != nil {
 		return domain.VenusTimeline{}, err
 	}
-	candidates := domain.NewVenusCandidates(in, filled.Shots, means)
-	kept := make([][]domain.VenusShot, len(filled.Shots))
+	candidates := domain.NewVenusCandidates(in, shots, means)
+	kept := make([][]domain.VenusShot, len(shots))
 	for n := range kept {
 		kept[n] = candidates.For(n)
 	}
-	film := domain.VenusTimelineWith(in.Music, filled.Shots, kept)
+	film := domain.VenusTimelineWith(in.Music, shots, kept)
 	film.Refinement = map[int][]string{}
 	for _, shot := range film.Shots {
 		if order := film.RefinementOrder(film.RefinementShots(shot.Slot), means); len(order) > 0 {

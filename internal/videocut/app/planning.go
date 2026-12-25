@@ -8,7 +8,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"math"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -507,14 +506,8 @@ func (s *Store) ClaimRound(ctx context.Context, owner string) (domain.Claim, err
 		if json.Unmarshal([]byte(settings), &kept) == nil {
 			claim.Project = kept.ProjectName
 		}
-		if kept.Venus != nil {
-			// A Venus film lasts its song's span (#852).
-			song, err := venusSongDone(ctx, tx, claim.JobID)
-			if err != nil {
-				return err
-			}
-			claim.TargetSeconds = int(math.Round(song.Music.Span.Seconds()))
-		} else {
+		// A Venus film's round is told its length by its music (filmRequest).
+		if kept.Venus == nil {
 			excerpt, err := tx.DoneExcerpt(ctx, claim.JobID)
 			if err != nil && !errors.Is(err, db.ErrNotFound) {
 				return err

@@ -1,4 +1,4 @@
-按画面选片的第二步，去重，接着打分的对话问（docs/specs/venus-pick-by-pictures.md）。规则取自试验用过的 dedup，改了字，模板版本（venus-pictures-v1）就加一。
+按画面选片的第二步，去重，接着打分的对话问（docs/specs/venus-pick-by-pictures.md）。规则取自试验用过的 dedup，改了字，`venusDedupPrompt`（internal/videocut/app/venuspictures.go）就加一，不然沿用旧答案。
 
 <!-- ask -->
 还不排片，这一步只做去重。只看下面列出的、留下来的画面。
