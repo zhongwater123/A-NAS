@@ -430,7 +430,7 @@ videocut/
 | `quality` | 相册 | 一张卡片的全部位移与各帧数值 | 模糊、抖动、遮挡、失焦与不可用原因 | `domain/picture.py`、`domain/quality.py` |
 | `catalog` | 剪辑中心 | 卡片、描述、画质、选项 | 可用卡片的目录文本 | `domain/catalog.py` |
 | `music` | 剪辑中心 | allin1 的结构（节拍、重拍、段落与标签）、响度序列、目标秒数、起点 | 选段、音乐段落、小节槽 | `domain/music.py` |
-| `plan_brief` | 剪辑中心 | 目录、音乐段落、要求、顺序，Venus 的 `venus`、重剪的 `change` 与 `base`；第二步再加第一步的答案 | 一步规划的数据与这一轮的精确 Schema；规则不在这里，见“规划” | `domain/plan.py`（`pick_request`、`shots_request` 的 Schema 与数据，拼文字的部分 #1178 删掉）、`domain/music.py` 的音乐段落 |
+| `plan_brief` | 剪辑中心 | 目录、音乐段落、要求、顺序，Venus 的 `venus`、重剪的 `change` 与 `base`；第二步再加第一步的答案 | 一步规划的数据与这一轮的精确 Schema；规则不在这里，见“规划” | `domain/plan.py`（现在是 `algo/plan.py` 的 `pick_schema`、`shots_plan`，数据由 `ops/brief.py` 的 `pick_brief`、`shots_brief` 整理；拼文字的部分 #1178 删掉）、`domain/music.py` 的音乐段落 |
 | `shots_answer` | 剪辑中心 | 第二步的答案 | 整理后的镜头 | `domain/plan.py` |
 | `fill` | 剪辑中心 | 大纲、镜头、卡片、槽、窗口向量、已知的无遮挡区间；可选的 `pins`（按成片顺序列出每个槽与钉住的节拍，#596） | 时间线（每个镜头的起止帧）与没填满的槽；或者 `need`：还缺哪一段的无遮挡区间 | `domain/fill.py` |
 | `likeness` | 剪辑中心 | 两个节拍各自覆盖的窗口向量 | 两组均值的余弦（#596：删除一镜时选哪一边延长） | 新增，第八版没有 |
