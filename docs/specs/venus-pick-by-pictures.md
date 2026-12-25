@@ -171,6 +171,7 @@
 
 ## 关联
 
+- 功能 issue：[#1427](https://github.com/zhongwater123/A-NAS/issues/1427)
 - 决定：[按画面选片与三种长度](../decisions/2026-12-25-venus-pick-by-pictures.md)
 - 依据：[看图选片的试验](../research/venus-pick-by-pictures.md)
 - 架构：[Venus 生成与编排](../architecture/venus-generate.md)、[规划会话](../architecture/videocut-planning-session.md)，随实现改写
