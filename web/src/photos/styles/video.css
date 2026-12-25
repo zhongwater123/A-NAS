@@ -81,6 +81,7 @@
   background: #000;
 }
 .ph-video {
+  container: ph-video / inline-size;
   position: absolute;
   inset: 0;
   overflow: hidden;
@@ -369,14 +370,43 @@
   margin: 0 6px 0 2px;
   opacity: 1;
 }
-@media (max-width: 640px) {
+/* Photos, Family and Montage can all give the player less room than the
+   viewport. Keep the volume slider from pushing fullscreen off the edge. */
+@container ph-video (max-width: 640px) {
   .ph-video-controls {
     left: 8px;
     right: 8px;
     bottom: 8px;
     gap: 6px;
   }
-  .ph-video-mode,
+  .ph-video-volume {
+    position: relative;
+  }
+  .ph-video-volume input {
+    position: absolute;
+    right: 0;
+    bottom: 100%;
+  }
+}
+/* Keep the conversion mode visible without squeezing the seek track. */
+@container ph-video (max-width: 420px) {
+  .ph-video-mode {
+    position: absolute;
+    left: 0;
+    bottom: calc(100% + 6px);
+    background: rgba(20, 22, 28, 0.78);
+  }
+}
+@container ph-video (max-width: 340px) {
+  .ph-video-controls {
+    gap: 3px;
+    padding-inline: 3px;
+  }
+  .ph-video-scrub {
+    min-width: 40px;
+  }
+}
+@media (max-width: 640px) {
   .ph-video-volume input {
     display: none;
   }

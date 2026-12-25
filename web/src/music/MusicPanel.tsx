@@ -16,6 +16,7 @@ import { errorText } from "../api/errorMessages";
 import { formatBytes } from "../lib/bytes";
 import { spaceLabel } from "../lib/spaces";
 import { useDialogs, useToasts } from "../ui/feedback";
+import feedbackStyles from "../ui/feedback.module.css";
 import { useLocalQueryClient } from "../ui/useLocalQueryClient";
 import { useStoredState } from "../ui/useStoredState";
 import { useWindowShown } from "../ui/useWindowShown";
@@ -54,6 +55,7 @@ import {
   unknownArtist,
 } from "./library";
 import { type MenuState, TrackMenu } from "./Menu";
+import styles from "./music.module.css";
 import { NowPlaying } from "./NowPlaying";
 import { openingKeys, useOpeningResource } from "./opening";
 import { PlayerBar } from "./PlayerBar";
@@ -79,8 +81,6 @@ import {
   SearchView,
   SongsView,
 } from "./views";
-import feedbackStyles from "../ui/feedback.module.css";
-import styles from "./music.module.css";
 
 interface Props {
   userId: string;
