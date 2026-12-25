@@ -1763,9 +1763,12 @@ else:
     assert answer["blur"] == 2.0 and answer["shake"] == 0.0 and answer["reasons"] == [], answer
 PY
 # What root's planner puts a round's messages together from (ai/assistant/videocut-planner.py):
-# every file of the checkout's, so that a new fragment needs no line here.
+# every .md of the checkout's and nothing else, so that a new fragment needs no
+# line here and a file an editor or the Finder left in the checkout is no fault.
+# shellcheck disable=SC2016
 check "the prompt fragments of planning are installed" \
-  diff -r /src/ai/anas_videocut/prompts /usr/lib/a-nas/assistant/videocut-prompts
+  bash -c 'diff <(cd "$1" && sha256sum -- *.md) <(cd "$2" && sha256sum -- *)' _ \
+  /src/ai/anas_videocut/prompts /usr/lib/a-nas/assistant/videocut-prompts
 check "the compute socket is available to the photo service" \
   test "$(stat -c '%a %G' /run/a-nas-videocut-compute/compute.sock)" = "660 a-nas-photos"
 check "the photo service can activate the compute worker" \

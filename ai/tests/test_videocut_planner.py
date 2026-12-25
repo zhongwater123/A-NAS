@@ -382,6 +382,8 @@ class PlannerTests(unittest.TestCase):
         planner.hand_round("alice", {"roundId": "round:" + "B" * 26, "jobId": JOB, "attemptToken": second})
         self.assertEqual(json.loads(self.round_file().read_text())["attemptToken"], second)
         (self.root / "rounds" / "bob").mkdir()
+        # A file that is no member's folder does not keep the service from starting.
+        (self.root / "rounds" / "stray").write_text("")
         # One that died while it wrote the file left it under its other name.
         self.round_file().with_name(planner.ROUND_PARTIAL).write_text(TOKEN)
         planner.forget_rounds()
@@ -391,16 +393,49 @@ class PlannerTests(unittest.TestCase):
         self.assertTrue(self.round_file().parent.is_dir())
 
     def test_an_instance_without_the_rounds_folder_gets_no_prompt(self):
-        """It binds none, so it would be told of every answer that the round is over: the round ends with the fault."""
+        """It binds none, so it would be told of every answer that the round is over: one an upgrade left running. The
+        round is asked for again later, not counted as a planning that failed."""
         self.member("alice")
         self.instance()
         self.round_file().parent.rmdir()
         planner.Planner().cycle(self.now)
-        self.assertEqual(self.hermes.calls("prompt.submit"), [])
-        self.assertEqual([round_["result"] for round_ in self.ended], ["error"])
-        self.assertIn("FileNotFoundError", self.ended[0]["outcome"])
-        self.assertNotIn(TOKEN, json.dumps(self.ended) + "".join(self.said))
-        self.assertEqual(list(self.counts().values()), [0])
+        self.assertEqual((self.connected, self.started, self.ended), ([], [], []))
+        self.assertEqual([round_["failure"] for round_ in self.abandoned], ["unreachable"])
+        self.assertIn("没有交接这一轮的目录", self.abandoned[0]["outcome"])
+        self.assertNotIn(TOKEN, json.dumps(self.abandoned) + "".join(self.said))
+        self.assertEqual(self.counts(), {})
+
+    def test_a_fragment_with_a_wrong_dollar_or_marker_is_refused_before_the_round_starts(self):
+        """The second message's too: it was filled only after the round had started."""
+        self.instance()
+        marker = "<!-- beats -->\n"
+        # A fragment is filled twice, a part put into one once: "$$" is a dollar in a part alone.
+        for file, wrong in (("plan-step-2", "$tarjet"), ("plan-step-2", "5 $$ 一张"), ("plan-venus", "$tarjet"), ("plan-venus", "5 $ 一张")):
+            with self.subTest(file=file, wrong=wrong):
+                self.refused(file, lambda text, wrong=wrong: text + "\n" + wrong + "\n")
+        for name, change in {"another case": lambda text: text.replace(marker, "<!-- Beats -->\n"),
+                             "a space after it": lambda text: text.replace(marker, "<!-- beats --> \n"),
+                             "no space in it": lambda text: text.replace(marker, "<!--beats-->\n"),
+                             "twice": lambda text: text + "\n" + marker + "另一段\n"}.items():
+            with self.subTest(marker=name):
+                self.refused("plan-venus", change)
+
+    def refused(self, file, change):
+        """A Venus round's claim with the fragment changed: abandoned as an error, with no conversation."""
+        path = self.root / "prompts" / f"{file}.md"
+        text = path.read_text(encoding="utf-8")
+        self.assertNotEqual(change(text), text)
+        path.write_text(change(text), encoding="utf-8")
+        self.claim["template"] = "venus-v4"
+        for said in (self.connected, self.started, self.ended, self.abandoned):
+            said.clear()
+        self.member("alice", rounds=9)
+        try:
+            planner.Planner().cycle(self.now)
+        finally:
+            path.write_text(text, encoding="utf-8")
+        self.assertEqual((self.connected, self.started, self.ended), ([], [], []))
+        self.assertEqual([round_["failure"] for round_ in self.abandoned], ["error"])
 
     def test_each_steps_brief_comes_in_its_own_message_of_the_same_conversation(self):
         self.member("alice")
