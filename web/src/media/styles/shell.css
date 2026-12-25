@@ -28,9 +28,8 @@
   font-size: 13px;
   color-scheme: dark;
 }
-.mc-app button,
-.mc-app input,
-.mc-app select {
+/* A control's own class must win over the window's inherited defaults. */
+:where(.mc-app) :where(button, input, select) {
   font: inherit;
   color: inherit;
 }
@@ -93,7 +92,7 @@
     background 0.15s;
 }
 .mc-primary {
-  color: #fff !important;
+  color: #fff;
   background: var(--mc-gradient);
   box-shadow: 0 10px 26px rgba(53, 104, 237, 0.35);
 }
