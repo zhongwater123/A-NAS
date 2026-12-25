@@ -31,7 +31,7 @@
 
 ## 关联
 
-- 代码：[`domain.VenusStylePrompt`、`domain.VenusPlanning`](../../internal/videocut/domain/venusstyle.go)；Go 与 Python 共用的样例 [`venus-style-planning.json`](../../internal/videocut/domain/testdata/venus-style-planning.json)；规则片段 [`plan-step-1.md`](../../ai/anas_videocut/prompts/plan-step-1.md) 的 `order`；准备页 [`Settings.tsx`](../../web/src/videocut/screens/prepare/Settings.tsx) 的 `StylePicker`
+- 代码：[`domain.VenusStylePrompt`、`domain.VenusPlanning`](../../internal/videocut/domain/venusstyle.go)；风格换成任务设置的样例 [`venus-style-planning.json`](../../internal/videocut/domain/testdata/venus-style-planning.json)；排片的提示词 [`venus-film.md`](../../ai/anas_videocut/prompts/venus-film.md)；准备页 [`Settings.tsx`](../../web/src/videocut/screens/prepare/Settings.tsx) 的 `StylePicker`
 - 规格：[Venus 开始页与准备页](../specs/venus-start-prepare.md)的“剪辑风格”
 - 技术设计：[开始页与准备页](../architecture/venus-start-prepare.md)的剪辑风格
 - Issue：[#778](https://github.com/zhongwater123/A-NAS/issues/778)
