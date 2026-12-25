@@ -15,11 +15,16 @@ compares their bounds and keyframes with cards-<group>.json. It also checks
 quality from the prototype's sources and keyframes and reports input hashes.
 The saved prototype results must match in all three comparisons. A quality
 mismatch reports the affected cards separately for shake and reasons.
+
+Run it on the Mac itself, where the prototype measured: in a Linux virtual
+machine there the quality of a card of every group differed (#638). The first
+line says the system and FFmpeg of the run, to compare two runs by.
 """
 
 import hashlib
 import json
 import os
+import platform
 import subprocess
 import sys
 from pathlib import Path
@@ -176,7 +181,7 @@ def quality_case(root, key, index, hashed):
     measures = load(card_dir / f"quality-{key}.json")
     if not cards or any(cid != card.get("id") or cid not in measures for cid, card in cards.items()):
         return False, f"{key}: incomplete prototype quality fixtures"
-    differences = {}
+    differences, apart = {}, {}
     for cid, card in cards.items():
         measured = measures[cid]
         try:
@@ -186,23 +191,37 @@ def quality_case(root, key, index, hashed):
         except Exception as error:
             error.add_note(f"{key}: quality check incomplete at {cid}")
             if differences:
-                error.add_note(quality_differences(key, differences, len(cards)))
+                error.add_note(quality_differences(key, differences, apart, len(cards)))
             raise
         if shake or reasons:
             differences[cid] = shake, reasons
+            if shake:
+                apart[cid] = measured["shake"], actual["shake"]
     if differences:
-        return False, quality_differences(key, differences, len(cards))
+        return False, quality_differences(key, differences, apart, len(cards))
     return True, f"{key}: shake and quality reasons identical for {len(cards)} cards"
 
 
-def quality_differences(key, differences, total):
+def quality_differences(key, differences, apart, total):
+    """What differs, and by how much at most: a rounding of another FFmpeg looks unlike a broken rule. apart is the
+    shake stored and measured of each card whose shake differs."""
     shake = [cid for cid, (diff, _) in differences.items() if diff]
     reasons = [cid for cid, (_, diff) in differences.items() if diff]
-    return "\n".join((
+    lines = [
         f"{key}: quality differs for {next(iter(differences))} (first; {len(differences)} of {total} cards differ)",
         f"{key}: shake differences ({len(shake)}): {', '.join(shake) or 'none'}",
         f"{key}: reasons differences ({len(reasons)}): {', '.join(reasons) or 'none'}",
-    ))
+    ]
+    if apart:
+        cid, (stored, measured) = max(apart.items(), key=lambda item: abs(item[1][1] - item[1][0]))
+        lines.append(f"{key}: largest shake difference: {cid}, {stored} stored, {measured} measured")
+    return "\n".join(lines)
+
+
+def environment():
+    """The system and FFmpeg of this run."""
+    said = subprocess.run(["ffmpeg", "-version"], capture_output=True, text=True, check=True).stdout.split()
+    return f"{platform.system()} {platform.machine()}, FFmpeg {said[2]}, NumPy {np.__version__}"
 
 
 def card_quality(root, key, windows, card, measured, hashed):
@@ -239,6 +258,7 @@ def main():
     root = Path(root).expanduser()
     failed = False
     hashed = set()
+    print(environment(), flush=True)
     for key, index in CASES.items():
         card_dir, cut_dir = root / CARDS, root / CUTS
         folder = window_folder(root, index)

@@ -86,7 +86,15 @@ class GoldenQualityTest(unittest.TestCase):
             "fixture: quality differs for shake-only (first; 3 of 4 cards differ)",
             "fixture: shake differences (2): shake-only, both",
             "fixture: reasons differences (2): reason-only, both",
+            "fixture: largest shake difference: both, 0.5 stored, 99.0 measured",
         ])
+
+    def test_no_shake_difference_is_said_when_only_reasons_differ(self):
+        answers = self.matched()
+        answers[0] = {"shake": 0.5, "reasons": ["抖动"]}
+        (passed, result), _ = self.quality(answers, set())
+        self.assertFalse(passed)
+        self.assertNotIn("largest shake difference", result)
 
     def test_exact_match_keeps_success_result(self):
         (passed, result), calls = self.quality(self.matched(), set())
@@ -132,6 +140,7 @@ class GoldenQualityTest(unittest.TestCase):
         with (
             patch.dict(os.environ, {"ANAS_VIDEOCUT_SAMPLES": str(self.root)}),
             patch.object(golden, "CASES", {self.key: self.key}),
+            patch.object(golden, "environment", return_value="Fixture OS, FFmpeg 0"),
             patch.object(golden, "cards_case", return_value=(True, "cards passed")),
             patch.object(golden, "fill_case", return_value=(True, "fill passed")),
             patch.object(golden, "gray_frames", return_value=np.zeros(0, dtype=np.uint8)),
@@ -150,4 +159,5 @@ class GoldenQualityTest(unittest.TestCase):
     def test_main_keeps_zero_exit_when_all_comparisons_match(self):
         code, printed = self.run_main(self.matched())
         self.assertEqual(code, 0)
+        self.assertEqual(printed.splitlines()[0], "Fixture OS, FFmpeg 0")
         self.assertIn("fixture: shake and quality reasons identical for 4 cards", printed)

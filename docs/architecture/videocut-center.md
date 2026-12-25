@@ -462,6 +462,8 @@ videocut/
 - 后两个目录 2026-11-23 之前叫 `第五版` 和 `第四版/剪法24（2026-11-08）`。原型的 [`mac-dev.toml`](https://github.com/zhongwater123/A-NAS/blob/19f2d6db/ai/montage_v8/profiles/mac-dev.toml) 仍写旧名，开发机 C 上的旧名是指向新目录的符号链接，删掉它们原型就找不到样本。卡片与镜头表里写着的关键帧绝对路径用的也是旧名，同样靠这两个符号链接解析；黄金比对不比较这些路径。2026-11-23 曾把 22 个文件里的路径随目录改成新名，2026-11-24 已换回原文件，内容与 M6 时逐字节相同，输入的 SHA-256 见 [#584](https://github.com/zhongwater123/A-NAS/issues/584)。
 - 成片基准 `cut-<组>-recut-1.json`：`ch` 一直是第六版的结果，与第八版逐镜相同。`pj`、`ne` 原来也是第六版的，第八版的填槽在 pj 的 1 个、ne 的 4 个镜头上选得不同，比对一直失败；2026-11-26 按用户决定，用第八版原型（`19f2d6db`，`cut --free --no-render`，配乐只读已有结果）重新填槽、覆盖这两个文件，原型同时把当年没量过的 5 个遮挡区间补进 `held-pj.json`、`held-ne.json`。第六版的原文件备份在 `~/A-NAS-datasets/archive/2026-11-26-第六版pj与ne成片基准/`；新旧 SHA-256 与做法见 [#675](https://github.com/zhongwater123/A-NAS/pull/675)。
 - 组名见原型的 [`cases.toml`](https://github.com/zhongwater123/A-NAS/blob/19f2d6db/ai/montage_v8/profiles/cases.toml)：`pj`（品杰，新西兰）、`ne`（新西兰）、`ch`（川西）。
+- **直接在开发机 C 的 macOS 上跑，不要在它的 Linux 虚拟机里跑**：Python 要有 NumPy 与 Pillow，FFmpeg 用本机的，全部比完要几十分钟。2026-12-25 在 macOS（Apple 芯片、FFmpeg 9.0.2）上，三组的卡片、成片与画质都与原型逐个相同。2026-11 在 Colima 的 Linux 虚拟机里，三组各有卡片的画质不同；抽 15 张卡片比过软件解码与 `-hwaccel videotoolbox`，结果相同，所以不是解码方式的差别，更可能是两边 FFmpeg 的差别，虚拟机已删，没有查到底（[#638](https://github.com/zhongwater123/A-NAS/issues/638)）。脚本第一行打印系统与 FFmpeg 版本；画质不同时还列出差得最多的一张。
+- 三项比对有任何不同都算失败，不设“已知差异”：成片比对里“直接调用第八版”用的是搬进来的同一份代码，放行会漏掉真的回归。
 - 黄金比对的测试从环境变量给出的目录读样本，没有样本时跳过，所以证据层是“开发机”。M6 的 PR 列出所用各文件的 SHA-256；首版闭环所用的 11 段视频清单与摘要记在 M10 的 PR 里。
 
 `music` 的输入仍是 allin1 的结构，原样迁移：黄金比对用第八版的 allin1 结构文件跑 10 首测试歌。allin1 本身不在计算 Worker 里，见“配乐”。
