@@ -220,7 +220,7 @@ def quality_differences(key, differences, apart, total):
 
 def environment():
     """The system and FFmpeg of this run."""
-    said = subprocess.run(["ffmpeg", "-version"], capture_output=True, text=True, check=True).stdout.split()
+    said = subprocess.run(["ffmpeg", "-version"], capture_output=True, text=True, check=True).stdout.split()  # noqa: S607 - the development machine's own FFmpeg, as gray_frames runs it
     return f"{platform.system()} {platform.machine()}, FFmpeg {said[2]}, NumPy {np.__version__}"
 
 
