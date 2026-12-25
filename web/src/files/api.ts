@@ -1,5 +1,6 @@
 import { APIError, call, client } from "../api/client";
 import { compareEntries } from "../lib/fileNames";
+import { decodeText } from "../lib/textEncoding";
 
 export const listSpaces = async (signal?: AbortSignal) => (await call(client.GET("/api/v1/spaces", { signal }))).items;
 export const readEntries = async (spaceId: string, parentId = "", signal?: AbortSignal) =>
@@ -32,7 +33,7 @@ export async function readFileTextPreview(
   fileId: string,
   maxBytes: number,
   signal?: AbortSignal,
-): Promise<string | null> {
+): Promise<{ content?: string } | null> {
   const { data, response } = await client.GET("/api/v1/files/{fileId}/content", {
     params: { path: { fileId } },
     parseAs: "stream",
@@ -43,7 +44,7 @@ export async function readFileTextPreview(
     void data?.cancel().catch(() => undefined);
     throw new APIError(response.status, "preview_failed", "无法读取文件预览");
   }
-  if (!data) return "";
+  if (!data) return { content: "" };
 
   const encoding = response.headers.get("Content-Encoding")?.toLowerCase();
   const length = response.headers.get("Content-Length");
@@ -53,20 +54,28 @@ export async function readFileTextPreview(
   }
 
   const reader = data.getReader();
-  const decoder = new TextDecoder();
+  const chunks: Uint8Array[] = [];
   let bytes = 0;
-  let text = "";
   try {
     for (;;) {
       const { done, value } = await reader.read();
-      if (done) return text + decoder.decode();
+      if (done) {
+        // Decode once, after enforcing the limit even for chunked responses.
+        const body = new Uint8Array(bytes);
+        let offset = 0;
+        for (const chunk of chunks) {
+          body.set(chunk, offset);
+          offset += chunk.byteLength;
+        }
+        return { content: decodeText(body.buffer) };
+      }
       bytes += value.byteLength;
       if (bytes > maxBytes) {
         // Report the limit without waiting for the transport to finish closing.
         void reader.cancel().catch(() => undefined);
         return null;
       }
-      text += decoder.decode(value, { stream: true });
+      chunks.push(value);
     }
   } finally {
     reader.releaseLock();

@@ -20,6 +20,7 @@ import { formatBytes } from "../lib/bytes";
 import { compareNames } from "../lib/fileNames";
 import { usePeople } from "../people/people";
 import type { TransferLocation } from "../transfers/api";
+import { WindowAlert, WindowAlertClose, WindowAlertDescription, WindowAlertTitle } from "../ui/windowAlert";
 import { getShare, type Job, listJobs, revokeShare, type Share, type ShareEntry, viewShare } from "./api";
 import { Avatar, nameOf, names } from "./avatars";
 import { Conversation, type Thread, useThread } from "./Conversation";
@@ -537,51 +538,68 @@ export function ShareDetail({
         )}
       {confirmRevoke &&
         layer(
-          <div className={`${palette.shPalette} ${styles.shLayer}`}>
-            <section
-              className={`${styles.shDialog} ${styles.shConfirm}`}
-              role="alertdialog"
-              aria-modal="true"
-              aria-labelledby="sh-revoke-title"
-              aria-describedby="sh-revoke-text"
-            >
-              <span className={styles.shConfirmMark}>
-                <Undo2 />
-              </span>
-              <h2 id="sh-revoke-title">撤回这次分享？</h2>
-              <p id="sh-revoke-text">
-                {names(
-                  people,
-                  share.recipients.map((item) => item.userId),
-                  3,
-                )}
-                将不能继续预览、保存或回复，正在进行的保存会停止。已经保存的文件无法收回。
-              </p>
-              <footer className={styles.shDialogFoot}>
-                <button
-                  className={styles.shBtn}
-                  disabled={revoke.isPending}
-                  onClick={() => {
-                    // A failed attempt's error leaves with the dialog.
-                    revoke.reset();
-                    setConfirmRevoke(false);
-                  }}
-                >
-                  取消
-                </button>
-                <button
-                  className={`${styles.shBtn} ${styles.danger}`}
-                  autoFocus
-                  disabled={revoke.isPending}
-                  onClick={() => revoke.mutate()}
-                >
-                  {revoke.isPending ? "正在撤回…" : "确认撤回"}
-                </button>
-              </footer>
-            </section>
-          </div>,
+          <RevokeDialog
+            recipients={names(
+              people,
+              share.recipients.map((item) => item.userId),
+              3,
+            )}
+            pending={revoke.isPending}
+            onRevoke={() => revoke.mutate()}
+            onClose={() => {
+              // A failed attempt's error leaves with the dialog.
+              revoke.reset();
+              setConfirmRevoke(false);
+            }}
+          />,
         )}
     </section>
+  );
+}
+
+// RevokeDialog asks before a share is taken back, starting on 取消.
+function RevokeDialog({
+  recipients,
+  pending,
+  onRevoke,
+  onClose,
+}: {
+  recipients: string;
+  pending: boolean;
+  onRevoke: () => void;
+  onClose: () => void;
+}) {
+  const keep = useRef<HTMLButtonElement>(null);
+  return (
+    <div className={`${palette.shPalette} ${styles.shLayer}`}>
+      <WindowAlert
+        className={`${styles.shDialog} ${styles.shConfirm}`}
+        busy={pending}
+        initialFocus={keep}
+        onClose={onClose}
+      >
+        <span className={styles.shConfirmMark}>
+          <Undo2 />
+        </span>
+        <WindowAlertTitle asChild>
+          <h2>撤回这次分享？</h2>
+        </WindowAlertTitle>
+        <WindowAlertDescription>
+          {/* A Latin name keeps a space before the Chinese words, as in mom 将不能. */}
+          {recipients}
+          {/[A-Za-z0-9]$/.test(recipients) ? " " : ""}
+          将不能继续预览、保存或回复，正在进行的保存会停止。已经保存的文件无法收回。
+        </WindowAlertDescription>
+        <footer className={styles.shDialogFoot}>
+          <WindowAlertClose ref={keep} className={styles.shBtn} disabled={pending}>
+            取消
+          </WindowAlertClose>
+          <button className={`${styles.shBtn} ${styles.danger}`} disabled={pending} onClick={onRevoke}>
+            {pending ? "正在撤回…" : "确认撤回"}
+          </button>
+        </footer>
+      </WindowAlert>
+    </div>
   );
 }
 

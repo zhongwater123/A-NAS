@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"slices"
+	"sync"
 	"testing"
 	"time"
 
@@ -666,9 +667,12 @@ func TestUploadsWaitingToImportAreBoundedAndImportOnceSlotsFree(t *testing.T) {
 
 	// At most two import at a time once the slots are free, until the line is empty.
 	var mostRunning int
+	var mu sync.Mutex
 	defer photos.SetAfterUploadImport(func(string) {
 		_, running := service.ImportsInLine()
+		mu.Lock()
 		mostRunning = max(mostRunning, running)
+		mu.Unlock()
 	})()
 	release()
 	service.WaitUploads()
