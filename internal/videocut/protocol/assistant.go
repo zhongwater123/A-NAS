@@ -60,6 +60,9 @@ func Assistant(store *app.Store, logger *slog.Logger) http.Handler {
 		"POST /pictures/next":   h.nextPictures,
 		"POST /pictures/sheet":  h.pictureSheet,
 		"POST /pictures/answer": h.answerPictures,
+		// The film itself, which the member's VNAS picks and hands back by
+		// the tool videocut_submit_film.
+		"POST /tools/film": h.film,
 		// The film page's assistant (#887 12e, docs/architecture/venus-assistant.md
 		// 决策 2): the table of its tools, and a call of one of them, which
 		// carries the round's token.
@@ -255,6 +258,20 @@ func (h *assistantHandler) tool(step string, submit bool) func(http.ResponseWrit
 		}
 		httpjson.Write(w, http.StatusOK, answer)
 	}
+}
+
+// film takes the film the model of a round picked by the pictures.
+func (h *assistantHandler) film(w http.ResponseWriter, r *http.Request, owner string) {
+	var request toolRequest
+	if !httpjson.Read(w, r, maxAssistantBytes, &request) {
+		return
+	}
+	said, err := h.store.SubmitFilm(r.Context(), owner, request.JobID, request.AttemptToken, request.Answer)
+	if err != nil {
+		h.fail(w, r, err)
+		return
+	}
+	httpjson.Write(w, http.StatusOK, said)
 }
 
 // picturesRequest is the planner's call about a round's pictures: the round,

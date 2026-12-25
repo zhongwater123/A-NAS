@@ -488,7 +488,6 @@ class PlannerTests(unittest.TestCase):
         # The briefs of the first step VideoCut gives in turn (the last one asks whether another 方案 is due), and
         # the headings each message has.
         rounds = {
-            "venus-v4": ([], [[*first, "## 第一步：大纲", "## 冲突时", "## 样例"], shots]),
             "recut-v4": ([], [[*first, "## 重剪", "## 第一步：大纲", "## 冲突时", "## 样例"], ["## 重剪", *shots]]),
             "two_versions-v4": ([OUTLINE, SECOND, SECOND], [[*first, "## 第一步：大纲", "## 冲突时", "## 样例"], shots, [], []])}
         self.assertEqual(set(rounds), set(planner.TEMPLATES))
@@ -781,11 +780,12 @@ class PlannerTests(unittest.TestCase):
         self.member("alice")
         self.instance()
         # plan-v2 is the name of the two-version words before the fragments (#1178), venus-v2 that of Venus's while the
-        # messages said the job and token (#1179): a VideoCut that still says one is not this planner's.
+        # messages said the job and token (#1179), venus-v4 the last by the descriptions alone: a VideoCut that still
+        # says one is not this planner's.
         for broken in ({"template": "../x"}, {"jobId": "job:short"}, {"targetSeconds": True}, {"template": "plan-v2"},
                        {"template": "venus-v2"},
-                       {"template": "venus-v9"}, {"template": ["venus-v4"]}, {"missing": "plan-shots"},
-                       {"missing": "plan-shots-again"}, {"missing": "plan-step-2"}, {"missing": "plan-cutting"}, {"missing": "plan-venus", "template": "venus-v4"}):
+                       {"template": "venus-v4"}, {"template": ["recut-v4"]}, {"missing": "plan-shots"},
+                       {"missing": "plan-shots-again"}, {"missing": "plan-step-2"}, {"missing": "plan-cutting"}, {"missing": "plan-recut", "template": "recut-v4"}):
             with self.subTest(claim=broken):
                 self.abandoned.clear()
                 self.claim = {"roundId": ROUND, "jobId": JOB, "attemptToken": TOKEN, "template": "two_versions-v4", "targetSeconds": 12,
@@ -931,17 +931,13 @@ class TemplateTests(unittest.TestCase):
                 for mode, messages in self.messages.items():
                     self.assertIn("## 冲突时\n" + order.rstrip("\n"), messages[message], mode)
 
-    def test_one_versions_modes_say_so_and_venus_cuts_a_beat_a_shot(self):
-        two, recut, venus = (self.messages[mode]["first"] + self.messages[mode]["shots"] for mode in ("two_versions", "recut", "venus"))
+    def test_a_mode_of_one_version_says_so(self):
+        two, recut = (self.messages[mode]["first"] + self.messages[mode]["shots"] for mode in ("two_versions", "recut"))
         self.assertIn("还有下一版", two)
         self.assertIn("全部方案都已收下", two)
-        for text in (recut, venus):
-            self.assertIn("只出一版", text)
-            self.assertNotIn("还有下一版", text)
-        self.assertIn("一个镜头只放一个节拍", venus)
-        self.assertNotIn("超过 6 秒才在小节上切开", venus)
+        self.assertIn("只出一版", recut)
+        self.assertNotIn("还有下一版", recut)
         self.assertIn("超过 6 秒才在小节上切开", two)
-        self.assertNotIn("必须用", venus)
         # Data before rules (改动 4): each step's brief, then its rules.
         for messages in self.messages.values():
             self.assertLess(messages["first"].index("$materials"), messages["first"].index("## 第一步：大纲"))
@@ -952,7 +948,7 @@ class TemplateTests(unittest.TestCase):
         such outlines before: a recut that keeps its base as it is would be sent back until the round is over."""
         first = self.messages["recut"]["first"]
         self.assertIn("两个画面的 query 一样时，画面和卡片都照旧，只把后一个的 query 按它自己的卡片重写", first)
-        self.assertNotIn("两个画面的 query 一样时", self.messages["venus"]["first"])
+        self.assertNotIn("两个画面的 query 一样时", self.messages["two_versions"]["first"])
 
     def test_a_recut_starts_from_base_with_the_same_steps_rules(self):
         for message, heading in (("first", "## 第一步：大纲"), ("shots", "## 第二步：挑节拍")):

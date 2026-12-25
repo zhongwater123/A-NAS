@@ -410,9 +410,15 @@ type planner struct {
 	shots  int
 	last   domain.PlanInput
 	unknow bool
+	// film answers a Venus job's pick (newVenusJobEnvSearching).
+	film func(ctx context.Context, jobID string) (json.RawMessage, error)
 }
 
-func (p *planner) Pick(_ context.Context, input domain.PlanInput) (json.RawMessage, error) {
+func (p *planner) useFilms(film func(ctx context.Context, jobID string) (json.RawMessage, error)) {
+	p.film = film
+}
+
+func (p *planner) Pick(ctx context.Context, input domain.PlanInput) (json.RawMessage, error) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	if p.unknow {
@@ -420,6 +426,9 @@ func (p *planner) Pick(_ context.Context, input domain.PlanInput) (json.RawMessa
 	}
 	p.picks++
 	p.last = input
+	if input.Settings.Venus != nil {
+		return p.film(ctx, input.JobID)
+	}
 	return json.RawMessage(`{"parts":[{"scenes":[]}]}`), nil
 }
 

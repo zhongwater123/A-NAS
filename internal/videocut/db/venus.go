@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"errors"
 	"reflect"
+	"strings"
 	"time"
 
 	"github.com/zhongwater123/A-NAS/internal/sqlitedb"
@@ -35,17 +36,24 @@ type VenusProjectRow struct {
 	// LegacyBusyError is the last job's error for projects saved as busy
 	// before a planning failure had its own reason.
 	LegacyBusyError string
-	// The current job step and the current planning epoch's latest round.
+	// The current job step and the current planning epoch's latest round;
+	// GeneratingConversation says that round opened its conversation.
 	GeneratingStep, GeneratingWait, GeneratingRound string
+	GeneratingConversation                          bool
 	// BackfillFailingSince is since when the photo library could not be
 	// asked for its old videos' content, while generating waits for it (J1).
 	BackfillFailingSince *time.Time
 	// FilledSlots of TotalSlots are how far arranging is, nil before it
-	// starts (决策 7); FewAssets and StarredLeftOut what the film tells once
-	// made (决策 4). The server writes them alone.
+	// starts (决策 7); FewAssets and StarredLeftOut what a film made before
+	// it was picked by its pictures tells (决策 4). The server writes them
+	// alone.
 	FilledSlots, TotalSlots *int
 	FewAssets               bool
 	StarredLeftOut          int
+	// Shortened and FewGoodPictures are what a film picked by its pictures
+	// tells too: shorter than the length asked for, or with pictures scored
+	// below the line.
+	Shortened, FewGoodPictures bool
 	// UploadStarted is when it began uploading; Estimate the estimate the
 	// sweep last kept, nil for none (G8, 决策 7). The server writes them.
 	UploadStarted *time.Time
@@ -140,7 +148,7 @@ const venusCoverFile = ` FROM venus_files f
 	ORDER BY f.position LIMIT 1`
 
 const venusProjectColumns = "id, owner_user_id, name, state, settings_json, reported_at, created_at, updated_at, grant_id, queued_at, " +
-	"failure_step, failure_reason, failure_retries, backfill_failing_since, filled_slots, total_slots, few_assets, starred_left_out, " +
+	"failure_step, failure_reason, failure_retries, backfill_failing_since, filled_slots, total_slots, few_assets, starred_left_out, shortened, few_good_pictures, " +
 	"upload_started_at, upload_attempt, estimate_seconds, estimate_at, estimate_first, estimate_started_at, tag, resumed_at, " +
 	"export_requested_at, export_started_at, export_done, export_total, export_failure_reason, export_failed_at, export_failures, " +
 	"exported_at, film_size, film_duration, film_render, " +
@@ -167,7 +175,7 @@ const venusProjectColumns = "id, owner_user_id, name, state, settings_json, repo
 	"ORDER BY j.created_at DESC, j.id DESC LIMIT 1) END, " +
 	"CASE WHEN p.state = 'generating' THEN (SELECT j.wait_reason FROM jobs j " +
 	"WHERE j.venus_project_id = p.id AND j.state IN ('running', 'waiting') ORDER BY j.created_at DESC, j.id DESC LIMIT 1) END, " +
-	"CASE WHEN p.state = 'generating' THEN (SELECT r.state FROM rounds r JOIN jobs j ON j.id = r.job_id " +
+	"CASE WHEN p.state = 'generating' THEN (SELECT r.state || ' ' || r.run_ref FROM rounds r JOIN jobs j ON j.id = r.job_id " +
 	"JOIN steps k ON k.job_id = j.id AND k.name = 'pick' AND k.input_key = r.input_key " +
 	"WHERE j.id = (SELECT l.id FROM jobs l WHERE l.venus_project_id = p.id AND l.state IN ('running', 'waiting') ORDER BY l.created_at DESC, l.id DESC LIMIT 1) " +
 	"AND r.epoch = j.plan_epoch ORDER BY r.claimed_at DESC, r.id DESC LIMIT 1) END"
@@ -182,7 +190,7 @@ func scanVenusProject(scan func(...any) error, extra ...any) (VenusProjectRow, e
 	var cover, coverFile sql.NullString
 	var lastRound, legacyBusyError, generatingStep, generatingWait, generatingRound sql.NullString
 	dest := append([]any{&row.ID, &row.Owner, &row.Name, &row.State, &row.Settings, &reported, &created, &updated, &row.GrantID,
-		&queued, &row.FailureStep, &row.FailureReason, &row.FailureRetries, &failing, &filled, &slots, &row.FewAssets, &row.StarredLeftOut,
+		&queued, &row.FailureStep, &row.FailureReason, &row.FailureRetries, &failing, &filled, &slots, &row.FewAssets, &row.StarredLeftOut, &row.Shortened, &row.FewGoodPictures,
 		&uploadStarted, &row.UploadAttempt, &estimate, &estimateAt, &estimateFirst, &estimateStarted, &row.Tag, &resumed,
 		&requested, &started, &row.ExportDone, &row.ExportTotal, &row.ExportFailureReason, &failed, &row.ExportFailures,
 		&exported, &size, &duration, &row.FilmRender, &played, &cover, &coverAt, &coverFile, &lastRound, &legacyBusyError, &generatingStep, &generatingWait, &generatingRound}, extra...)
@@ -190,7 +198,10 @@ func scanVenusProject(scan func(...any) error, extra ...any) (VenusProjectRow, e
 		return VenusProjectRow{}, err
 	}
 	row.UploadStarted, row.Resumed = timeOrNil(uploadStarted), timeOrNil(resumed)
-	row.GeneratingStep, row.GeneratingWait, row.GeneratingRound = generatingStep.String, generatingWait.String, generatingRound.String
+	row.GeneratingStep, row.GeneratingWait = generatingStep.String, generatingWait.String
+	var conversation string
+	row.GeneratingRound, conversation, _ = strings.Cut(generatingRound.String, " ")
+	row.GeneratingConversation = conversation != ""
 	if estimate.Valid && estimateFirst.Valid && estimateAt.Valid && estimateStarted.Valid {
 		row.Estimate = &VenusEstimateRow{Seconds: int(estimate.Int64), At: timeOrZero(estimateAt.String), First: int(estimateFirst.Int64),
 			Started: timeOrZero(estimateStarted.String)}

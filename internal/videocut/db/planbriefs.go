@@ -13,6 +13,14 @@ func (d *DB) PlanBrief(ctx context.Context, jobID, step, key string) (string, er
 	return kept, err
 }
 
+// PutPlanBrief keeps brief for jobID's step under key, in place of the one
+// kept there.
+func (d *DB) PutPlanBrief(ctx context.Context, jobID, step, key, brief string) error {
+	_, err := d.db.ExecContext(ctx, `INSERT INTO plan_briefs(job_id, step, input_key, brief_json) VALUES(?, ?, ?, ?)
+		ON CONFLICT(job_id, step, input_key) DO UPDATE SET brief_json = excluded.brief_json`, jobID, step, key, brief)
+	return err
+}
+
 // KeepPlanBrief keeps brief for jobID's step and input key; nothing when
 // one is kept already.
 func (d *DB) KeepPlanBrief(ctx context.Context, jobID, step, key, brief string) error {

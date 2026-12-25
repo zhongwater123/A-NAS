@@ -98,9 +98,10 @@ PLANNER = HERE.parent / "assistant" / "videocut-planner.py"
 # docs/specs/videocut-plan-prompt.md): the model read them with two tools of its own. baseline plays it, and the
 # variants that hand its rules out otherwise cut them from it.
 FROZEN = HERE / "videocut_plan_variants" / "baseline.md"
-# The template a Venus round's claim names, which the product's planner puts together from the fragments in PROMPTS
-# (internal/videocut/app/planning.go, videocut-planner.py's assembled).
-TEMPLATE = "venus-v4"
+# The template a first-release round's claim names, which the product's planner puts together from the fragments in
+# PROMPTS (internal/videocut/app/planning.go, videocut-planner.py's assembled). A round here ends with its first 方案.
+# Venus's own template by the descriptions is gone: its films are picked by the pictures (docs/specs/venus-pick-by-pictures.md).
+TEMPLATE = "two_versions-v4"
 
 # The planning tools' routes on VideoCut's assistant socket, by the step they serve, and the tools' names
 # (anas_videocut_mcp.TOOLS).
@@ -312,16 +313,16 @@ def texts(value: object, path: tuple[str, ...]):
 
 
 class Round:
-    """One planning round of a case as VideoCut's assistant socket answers it: a Venus film's one plan, the two
+    """One planning round of a case as VideoCut's assistant socket answers it: one 方案, the two
     briefs, each step's first good answer kept, and three refusals in a row ending the round. It also knows which of
     the conversation's messages the model is answering (message), and so when a second one is due."""
 
     def __init__(self, case: dict, variant: Variant):
         self.case, self.variant = case, variant
         self.job, self.token, self.round_id = JOB, secrets.token_hex(16), ROUND
-        # What VideoCut asks the compute Worker's plan_brief with for a Venus job (briefOf, venusBriefRequest).
+        # What VideoCut asks the compute Worker's plan_brief with (briefOf).
         self.request = {"cards": injected(case), "music": case["music"], "ask": case.get("ask", ""),
-                        "chronological": case.get("chronological", True), "venus": True}
+                        "chronological": case.get("chronological", True)}
         # As VideoCut rounds the song's length for the claim (math.Round in planning.go): half a second up, where
         # Python's round() would go to the even number.
         self.target = math.floor(float(case["music"]["seconds"]) + 0.5)

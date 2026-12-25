@@ -15,17 +15,15 @@ import (
 // A Venus job's steps (docs/architecture/venus-generate.md, 决策 1): the
 // analysis and the catalog as the first release has them, but skipping what
 // the first release stopped for; the song, cut to the film's parts and
-// slots (决策 2); the planning and the arranging follow (G3, G4).
+// slots (决策 2); the pictures' frames, the film picked from them
+// (docs/specs/venus-pick-by-pictures.md), and the arranging.
 
 // StepVenusSong is a Venus job's song step.
 const StepVenusSong = "venus-song"
 
-// venusPromptVersion is the version of a Venus job's planning (VenusTemplate
-// and its brief); a new one plans again.
-const venusPromptVersion = "venus-plan/v1"
-
-// venusSteps are a Venus job's steps, in order. The planning steps are the
-// first release's, for one 方案, with VenusTemplate (决策 3).
+// venusSteps are a Venus job's steps, in order. The pick step waits for one
+// round, in which the model scores the pictures the step before took the
+// frames of, compares them, and picks the film (VenusTemplate).
 func (s *Store) venusSteps() []step {
 	return []step{
 		{name: "analysis", key: s.venusAnalysisKey, do: s.analyse,
@@ -36,18 +34,14 @@ func (s *Store) venusSteps() []step {
 		}, do: s.venusCatalog, load: func(run *jobRun, b []byte) error { return json.Unmarshal(b, &run.catalog) }},
 		{name: StepVenusSong, key: s.venusSongKey, do: s.venusSongStep,
 			load: func(run *jobRun, b []byte) error { return json.Unmarshal(b, &run.venusSong) }},
+		s.venusPicturesStep(),
 		{name: StepOutline, plan: 1, key: func(_ context.Context, run *jobRun) (string, error) {
-			// 素材不足 is known before the planning is asked (#952 a): failed
-			// here, in the key, no round of VNAS is spent on it.
-			if err := domain.VenusEnough(venusMaterial(run)); err != nil {
-				return "", failVenusAs(VenusStepGenerate, VenusTooFewAssets, "%v", err)
-			}
 			return digest(run.keys["catalog"], run.settings.Ask, fmt.Sprint(run.settings.Chronological), run.keys[StepVenusSong],
-				venusPromptVersion), nil
-		}, do: s.pick, load: func(run *jobRun, b []byte) error { run.picked = b; return nil }},
-		{name: StepShots, plan: 1, key: func(_ context.Context, run *jobRun) (string, error) {
-			return shotsKey(run.keys[StepOutline], run.picked), nil
-		}, do: s.shots, load: func(run *jobRun, b []byte) error { run.planned = b; return nil }},
+				venusFilmPrompt), nil
+		}, do: s.pickVenusFilm, load: func(run *jobRun, b []byte) error {
+			run.picked, run.venusFilm = b, domain.VenusPickedFilm{}
+			return json.Unmarshal(b, &run.venusFilm)
+		}},
 		{name: StepArrange, plan: 1, key: s.arrangeKey, do: s.arrange, load: func(*jobRun, []byte) error { return nil }},
 	}
 }

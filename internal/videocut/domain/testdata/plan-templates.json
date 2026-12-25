@@ -10,11 +10,5 @@
     "mode": "recut",
     "request": ["change", "base"],
     "data": ["change", "base"]
-  },
-  {
-    "template": "venus-v4",
-    "mode": "venus",
-    "request": ["venus"],
-    "data": []
   }
 ]

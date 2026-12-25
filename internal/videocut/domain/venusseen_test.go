@@ -167,7 +167,7 @@ func TestGoodPicturesAreOfferedFirst(t *testing.T) {
 		one, clip{20, []float64{5, 5.5}}, one, one, one, one, one)
 	means := map[string][]float32{"a/1": {1, 0}, "c/1": {0, 1}, "e/1": {1, 0.1}, "f/1": {0.1, 1}, "g/1": {1, 0}}
 	shots := fillPicked(t, in)
-	list := domain.NewVenusCandidates(in, shots, domain.VenusFound{Means: means}).For(0)
+	list := domain.NewVenusCandidates(in, shots, means).For(0)
 	// e looks like a, c does not, d is not known to. Of the others g does;
 	// b/2 is seen within b/1's shot, so it cannot be played clear of it.
 	if got, want := beatsOfShots(list), []string{"e/1", "c/1", "d/1", "g/1", "f/1"}; !slices.Equal(got, want) {
@@ -242,7 +242,6 @@ func randomPicks(in domain.VenusFillInput, r *rand.Rand) domain.VenusFillInput {
 		beats = append(beats, beat.Beat)
 	}
 	r.Shuffle(len(beats), func(i, j int) { beats[i], beats[j] = beats[j], beats[i] })
-	in.Pictures = nil
 	in.Good = beats[:min(len(beats), in.Music.Slots()+r.IntN(6))]
 	picks := slices.Clone(in.Good)
 	r.Shuffle(len(picks), func(i, j int) { picks[i], picks[j] = picks[j], picks[i] })

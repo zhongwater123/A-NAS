@@ -284,12 +284,16 @@ func TestTheRoundOfPicturesIsAsTheSharedSampleSays(t *testing.T) {
 	}
 	var sample struct {
 		Next struct {
-			Request      struct{ Model string }
-			Score, Dedup map[string]any
-			Over         []map[string]any
+			Request            struct{ Model string }
+			Score, Dedup, Film map[string]any
+			Over               []map[string]any
 		}
 		Answer struct {
 			Score, Dedup       struct{ Answer json.RawMessage }
+			Accepted, Rejected map[string]any
+		}
+		Film struct {
+			Request            struct{ Answer json.RawMessage }
 			Accepted, Rejected map[string]any
 		}
 	}
@@ -344,12 +348,27 @@ func TestTheRoundOfPicturesIsAsTheSharedSampleSays(t *testing.T) {
 	dedup, said := e.next(model)
 	same("dedup", said, sample.Next.Dedup, dedup.Key)
 	same("the groups", answer(dedup.Key, sample.Answer.Dedup.Answer), sample.Answer.Accepted, "")
-	_, said = e.next(model)
-	same("after both", said, sample.Next.Over[2], "")
 	if picked, due := e.store.Picked(t, "user:alice", e.job, model); due != "" || !slices.Equal(picked.Good, []string{"1/1", "3/1"}) ||
 		!slices.Equal(picked.Rest, []string{"2/1"}) {
 		t.Errorf("picked %+v, still due %q", picked, due)
 	}
+	// The sample's film: two bars of two and a half seconds, the third video
+	// starred.
+	e.store.Exec(t, `UPDATE steps SET result_json = json_set(result_json, '$.length', 'short', '$.lengths', json('[{"length":"short","music":{"span":{"start":0,"end":5},
+		"parts":[{"start":0,"end":5,"level":"中等","label":"verse","section":"verse","slots":[{"start":0,"end":2.5,"bars":1},{"start":2.5,"end":5,"bars":1}]}]}}]'))
+		WHERE job_id = ? AND name = ?`, e.job, app.StepVenusSong)
+	e.store.Exec(t, `UPDATE jobs SET settings_json = json_set(settings_json, '$.venus.starred', json('["asset:k:c.mov"]')) WHERE id = ?`, e.job)
+	film, said := e.next(model)
+	same("film", said, sample.Next.Film, film.Key)
+	submit := func(answer json.RawMessage) []byte {
+		t.Helper()
+		return raw(e.store.SubmitFilm(t.Context(), "user:alice", e.job, e.claim.AttemptToken, answer))
+	}
+	short = bytes.Replace(sample.Film.Request.Answer, []byte(`"1/1",`), nil, 1)
+	same("a film one short", submit(short), sample.Film.Rejected, "")
+	same("the film", submit(sample.Film.Request.Answer), sample.Film.Accepted, "")
+	_, said = e.next(model)
+	same("after the film", said, sample.Next.Over[0], "")
 }
 
 // card is a card of a stand-in video: its span in milliseconds and its key
@@ -404,10 +423,6 @@ func TestNoVideoIsNamedToThePlanner(t *testing.T) {
 // sheets then take none. A frame lost is taken again, and only that sheet's.
 func TestTheSheetsAreMadeOfTheFramesTakenAhead(t *testing.T) {
 	e := planning(t, "a.mov", "b.mov", "c.mov") // 12 pictures, two sheets
-	e.frames.taken()
-	if taken, _, _, err := e.store.TakePictures(t, "user:alice", e.job); err != nil || taken != 12 {
-		t.Fatalf("taken %d, %v", taken, err)
-	}
 	if len(e.frames.asked) != 3 || !slices.Equal(e.frames.asked[0].Times, []float64{1, 3, 5, 8}) || e.frames.asked[0].LongEdge != 512 ||
 		e.frames.asked[0].Format != ffmpegworker.FormatJPEG {
 		t.Fatalf("asked %+v", e.frames.asked)
@@ -521,7 +536,7 @@ func TestAnotherRoundGoesOnFromWhatWasAnswered(t *testing.T) {
 	if len(dedup.Kept) != 8 || dedup.Scores["1/1"] != 8 {
 		t.Fatalf("dedup %+v", dedup)
 	}
-	if request, _ := e.next(pictureModel); request.Status != "round_over" {
+	if request, _ := e.next(pictureModel); request.Step != "film" {
 		t.Fatalf("after both: %+v", request)
 	}
 	// Another model answers for itself.
@@ -567,6 +582,7 @@ func TestTheSamePicturesAreScoredOnce(t *testing.T) {
 		t.Fatalf("%s %q", status, reasons)
 	}
 	e.compared(pictureModel)
+	e.frames.taken()
 	song := "demo-medium"
 	e.again("generate:another-song", func() {
 		if _, err := e.store.SetVenusSettings(t.Context(), "user:alice", e.project.ID, app.VenusSettingsChange{BuiltinSong: &song}); err != nil {
@@ -576,9 +592,8 @@ func TestTheSamePicturesAreScoredOnce(t *testing.T) {
 	if picked, due := e.store.Picked(t, "user:alice", e.job, pictureModel); due != "" || len(picked.Good) != 2 || len(picked.Rest) != 10 {
 		t.Fatalf("another song: due %q, %+v", due, picked)
 	}
-	e.frames.taken()
-	if taken, _, _, err := e.store.TakePictures(t, "user:alice", e.job); err != nil || taken != 2 {
-		t.Fatalf("another song took %d frames, %v", taken, err)
+	if taken := e.frames.taken(); taken != 2 {
+		t.Fatalf("another song took %d frames", taken)
 	}
 	// One of the videos is another version now; the aspect makes it a new
 	// job, and changes no picture.
@@ -705,6 +720,7 @@ func TestThePicturesGoWithTheirJob(t *testing.T) {
 func TestAVideoGoneIsNotShown(t *testing.T) {
 	e := planning(t, "a.mov", "b.mov", "c.mov")
 	request, _ := e.next(pictureModel)
+	e.store.DropPictures(t, e.job)
 	e.lib.add("asset:k:b.mov", "user:alice", "object:other", 2)
 	if _, _, waits, err := e.store.TakePictures(t, "user:alice", e.job); err != nil || !waits {
 		t.Fatalf("the step: waits %v, %v", waits, err)
@@ -725,6 +741,7 @@ func TestAVideoGoneIsNotShown(t *testing.T) {
 func TestWhatKeepsAPictureFromBeingTaken(t *testing.T) {
 	e := planning(t, "a.mov", "b.mov")
 	request, _ := e.next(pictureModel)
+	e.store.DropPictures(t, e.job)
 	e.frames.err = errors.New("the worker is restarting")
 	if _, err := e.sheet(request.Key, 0); !errors.Is(err, domain.ErrMediaUnavailable) {
 		t.Errorf("no FFmpeg Worker: %v", err)

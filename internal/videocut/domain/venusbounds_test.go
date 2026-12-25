@@ -114,7 +114,7 @@ func TestAGapWithoutDownbeatsIsCutUntilEverySlotIsExported(t *testing.T) {
 // over (#899 review).
 func TestTheStructuralCheckRefusesAShotExportCannotRender(t *testing.T) {
 	// 30 bpm: a bar is 8 seconds; the verse's slots are one bar each.
-	in := fillInputAt(t, 30, 60, 60, 60)
+	in := fillInputAt(t, 30, 60, 60, 60, 60)
 	verse := &in.Music.Parts[0]
 	if len(verse.Slots) < 2 {
 		t.Fatalf("verse slots %+v", verse.Slots)
@@ -161,7 +161,7 @@ func TestASlotAtTheLimitIsCutAsRoundingCanPushItOver(t *testing.T) {
 // The structural check refuses a film longer than export renders, its
 // slots each short enough (#899 review).
 func TestTheStructuralCheckRefusesAFilmExportCannotRender(t *testing.T) {
-	seconds := make([]float64, 40)
+	seconds := make([]float64, 200)
 	for i := range seconds {
 		seconds[i] = 60
 	}

@@ -4,8 +4,10 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"testing"
 
 	"github.com/zhongwater123/A-NAS/internal/videocut/domain"
@@ -81,7 +83,7 @@ func (s *Store) Picked(t testing.TB, owner, jobID, model string) (domain.VenusPi
 	if err != nil {
 		t.Fatal(err)
 	}
-	due, picked, err := s.pictureStep(t.Context(), owner, work.projectID, model, work.pictures)
+	due, picked, err := s.pictureStep(t.Context(), owner, work.projectID, jobID, model, work.pictures)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -89,4 +91,48 @@ func (s *Store) Picked(t testing.TB, owner, jobID, model string) (domain.VenusPi
 		return picked, due.name
 	}
 	return picked, ""
+}
+
+// AnyVenusFilm is the film a member's VNAS would hand back for Venus job
+// jobID were every picture good: the first ones in shooting order, those of
+// the starred videos put in from the end.
+func (s *Store) AnyVenusFilm(ctx context.Context, jobID string) (json.RawMessage, error) {
+	owner, _, _, err := s.db.JobPlanning(ctx, jobID)
+	if err != nil {
+		return nil, err
+	}
+	work, err := s.venusPictureWork(ctx, owner, roundCall{jobID: jobID}, "stand-in")
+	if err != nil {
+		return nil, err
+	}
+	scores := map[string]float64{}
+	for _, picture := range work.pictures {
+		scores[picture.ID] = 8
+	}
+	film := domain.VenusPickedFilmOf(work.pictures, domain.VenusPickedOf(work.pictures, scores, work.pictures, nil),
+		work.song.Lengths, work.song.Length, work.in.Starred)
+	film.Model = work.model
+	ids := make([]string, film.Music.Slots())
+	for i := range ids {
+		ids[i] = film.Pictures[i].ID
+	}
+	for i, row := range film.Starred {
+		if !slices.ContainsFunc(row, func(id string) bool { return slices.Contains(ids, id) }) {
+			ids[len(ids)-1-i] = row[0]
+		}
+	}
+	answer := map[string]any{"design": "从海边开始", "parts": []any{}}
+	for _, part := range film.Music.Parts {
+		answer["parts"] = append(answer["parts"].([]any), map[string]any{"summary": "海边", "pictures": ids[:len(part.Slots)]})
+		ids = ids[len(part.Slots):]
+	}
+	encoded, err := json.Marshal(answer)
+	if err != nil {
+		return nil, err
+	}
+	film, reasons := domain.CheckVenusFilm(encoded, film)
+	if len(reasons) > 0 {
+		return nil, fmt.Errorf("the stand-in's film: %q", reasons)
+	}
+	return json.Marshal(film)
 }

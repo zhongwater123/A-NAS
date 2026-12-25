@@ -2,73 +2,15 @@ package app
 
 import (
 	"context"
-	"slices"
 
 	"github.com/zhongwater123/A-NAS/internal/videocut/domain"
 )
 
 // What a Venus film's candidates ask of the photo library
-// (docs/architecture/venus-generate.md, 决策 5): the windows each picture's
-// query finds, and the window vectors beneath each beat. Neither fails the
-// job: a source the library cannot give is left out, and the others fill
-// the slots (相册的检索不可用时跳过第 2 个来源; the vectors likewise, the
-// author's default). Only the job being stopped stops it.
-
-// venusFound asks the photo library for the candidates of a run's film.
-func (s *Store) venusFound(ctx context.Context, run *jobRun, in domain.VenusFillInput) (domain.VenusFound, error) {
-	found := domain.VenusFound{Searched: map[string][]string{}, Means: map[string][]float32{}}
-	if err := s.venusSearched(ctx, run, in, found.Searched); err != nil {
-		return found, err
-	}
-	if err := s.venusMeans(ctx, run, in, found.Means); err != nil {
-		return found, err
-	}
-	return found, nil
-}
-
-// venusSearched finds, for each picture's query that can be searched for,
-// the beats beneath the windows it finds, best first.
-func (s *Store) venusSearched(ctx context.Context, run *jobRun, in domain.VenusFillInput, into map[string][]string) error {
-	var texts []string
-	for _, pictures := range in.Pictures {
-		for _, picture := range pictures {
-			if searchable(picture.Query) && !slices.Contains(texts, picture.Query) {
-				texts = append(texts, picture.Query)
-			}
-		}
-	}
-	if len(texts) == 0 || s.search == nil {
-		return nil
-	}
-	hits, err := s.search.SearchWindows(ctx, run.grantID, texts, searchWindows)
-	if ctx.Err() != nil {
-		return ctx.Err()
-	}
-	if err != nil || len(hits) != len(texts) {
-		s.logger.WarnContext(ctx, "a Venus film's candidates go without searching", "job", run.id, "project", run.venusProjectID, "error", err)
-		return nil
-	}
-	// Each video's windows by number, as seconds into it.
-	spans := map[string]map[int][2]float64{}
-	for _, video := range run.analysis.Videos {
-		spans[video.AssetID] = map[int][2]float64{}
-		for _, window := range video.Windows {
-			spans[video.AssetID][window.Index] = [2]float64{float64(window.StartMs) / 1000, float64(window.EndMs) / 1000}
-		}
-	}
-	for t, list := range hits {
-		var found []domain.VenusWindowHit
-		for _, hit := range list {
-			span, ok := spans[hit.AssetID][hit.Window]
-			if !ok {
-				continue
-			}
-			found = append(found, domain.VenusWindowHit{Video: hit.AssetID, Start: span[0], End: span[1], Score: hit.Score})
-		}
-		into[texts[t]] = domain.VenusHitBeats(in, found)
-	}
-	return nil
-}
+// (docs/architecture/venus-generate.md, 决策 5): the window vectors beneath
+// each beat, which say how alike two pictures are. The library not giving
+// them does not fail the job: the candidates then go by their scores and the
+// shooting order. Only the job being stopped stops it.
 
 // venusMeans reads each video's window vectors, once, and keeps each beat's
 // mean. A video gone from the library, or analysed again since the job

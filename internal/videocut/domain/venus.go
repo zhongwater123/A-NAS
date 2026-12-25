@@ -252,10 +252,14 @@ type VenusProgress struct {
 	Percent          *int `json:"percent,omitempty"`
 	RemainingSeconds *int `json:"remainingSeconds,omitempty"`
 	Slow             bool `json:"slow"`
-	// Once the film is made (#852, 决策 4): its clips were few, and how many
-	// starred files it could not use.
+	// Once made, of a film from before it was picked by its pictures (#852,
+	// 决策 4): its clips were few, and how many starred files it left out.
 	FewAssets      bool `json:"fewAssets,omitempty"`
 	StarredLeftOut int  `json:"starredLeftOut,omitempty"`
+	// The film is shorter than the length asked for, as too few pictures
+	// were good; or has some that were not.
+	Shortened       bool `json:"shortened,omitempty"`
+	FewGoodPictures bool `json:"fewGoodPictures,omitempty"`
 }
 
 // VenusFailure is why a project failed (VideoCutFailure). Cause says more

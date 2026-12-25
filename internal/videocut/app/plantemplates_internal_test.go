@@ -43,7 +43,6 @@ func TestEachModeIsPlannedWithItsListedTemplateAndAsksForItsData(t *testing.T) {
 	settings := map[string]domain.JobSettings{
 		"two_versions": {Ask: "多一点海"},
 		"recut":        {Recut: &domain.RecutSettings{Change: "结尾留长一点", Base: base}},
-		"venus":        {Venus: &domain.VenusJobSettings{}},
 	}
 	// The fields every request has; what a mode adds to them is its own.
 	always := requestFields(t, videocutcompute.PlanBriefRequest{})
@@ -71,6 +70,9 @@ func TestEachModeIsPlannedWithItsListedTemplateAndAsksForItsData(t *testing.T) {
 				t.Errorf("a %s job's %s request asks %v; the list says %v", entry.Mode, step, got, want)
 			}
 		}
+	}
+	if got := templateOf(domain.JobSettings{Venus: &domain.VenusJobSettings{}}); got != VenusTemplate || slices.ContainsFunc(list, func(entry planTemplate) bool { return entry.Template == got }) {
+		t.Errorf("a Venus job is planned with %s, which asks for no brief", got)
 	}
 	slices.Sort(modes)
 	if want := slices.Sorted(maps.Keys(settings)); !slices.Equal(modes, want) {
