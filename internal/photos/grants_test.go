@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/zhongwater123/A-NAS/internal/ffmpegworker"
 	"github.com/zhongwater123/A-NAS/internal/photos"
 )
 
@@ -54,6 +55,11 @@ func TestAProjectGrantReachesTheOwnersVideosAndNothingElse(t *testing.T) {
 	file, objectID, err := s.OpenGrant(ctx, granting(alice), grant.ID, video.ID)
 	if err != nil || objectID != looked[0].ObjectID {
 		t.Fatalf("OpenGrant() = %v, %v", objectID, err)
+	}
+	// The montage center hands this original to the FFmpeg worker, which
+	// takes only read-only inputs; the library's own decoding opens it alike.
+	if err := ffmpegworker.ReadOnly(file); err != nil {
+		t.Fatal(err)
 	}
 	content, _ := io.ReadAll(file)
 	_ = file.Close()

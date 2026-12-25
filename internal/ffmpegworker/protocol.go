@@ -41,6 +41,8 @@ const (
 	OpSegment = "segment"
 	// OpAssemble joins the pieces with a song into the film.
 	OpAssemble = "assemble"
+	// OpProxy makes a video's preview proxy (proxy.go).
+	OpProxy = "proxy"
 )
 
 var (
@@ -128,6 +130,9 @@ type Response struct {
 	// finish their output before they answer (segment and assemble), so that
 	// a body cut short by a lost worker reads as an error.
 	Size int64 `json:"size,omitempty"`
+	// Duration is the source's length in seconds, which a proxy's response
+	// carries.
+	Duration float64 `json:"duration,omitempty"`
 }
 
 var subtitleFormats = map[string]bool{"srt": true, "ass": true, "webvtt": true}

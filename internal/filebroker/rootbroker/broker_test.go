@@ -16,6 +16,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/zhongwater123/A-NAS/internal/ffmpegworker"
 	"github.com/zhongwater123/A-NAS/internal/filebroker"
 	"github.com/zhongwater123/A-NAS/internal/filebroker/wire"
 
@@ -77,6 +78,11 @@ func TestClientRunsFileOperationsThroughAWorker(t *testing.T) {
 	reader, err := fsys.Open(ctx, target)
 	if err != nil {
 		t.Fatalf("Open() error = %v", err)
+	}
+	// The descriptor the broker passes on stays read-only, as the FFmpeg
+	// worker requires of every input.
+	if err := ffmpegworker.ReadOnly(reader); err != nil {
+		t.Fatal(err)
 	}
 	contents, _ := io.ReadAll(reader)
 	_ = reader.Close()

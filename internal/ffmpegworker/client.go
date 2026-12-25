@@ -122,11 +122,21 @@ func (l Local) dial(ctx context.Context, op string) (*net.UnixConn, func(), erro
 }
 
 func (l Local) connect(ctx context.Context) (*net.UnixConn, error) {
-	pair, err := unix.Socketpair(unix.AF_UNIX, unix.SOCK_STREAM|unix.SOCK_CLOEXEC, 0)
+	conns, err := unixPair()
 	if err != nil {
 		return nil, err
 	}
-	conns := make([]*net.UnixConn, 2)
+	go func() { _ = Serve(context.WithoutCancel(ctx), conns[1], l.Tools) }()
+	return conns[0], nil
+}
+
+// unixPair is a connected pair of Unix stream sockets.
+func unixPair() ([2]*net.UnixConn, error) {
+	var conns [2]*net.UnixConn
+	pair, err := unix.Socketpair(unix.AF_UNIX, unix.SOCK_STREAM|unix.SOCK_CLOEXEC, 0)
+	if err != nil {
+		return conns, err
+	}
 	for i, descriptor := range pair {
 		file := os.NewFile(uintptr(descriptor), "ffmpeg-worker")
 		conn, err := net.FileConn(file)
@@ -138,12 +148,11 @@ func (l Local) connect(ctx context.Context) (*net.UnixConn, error) {
 			if i == 0 {
 				_ = unix.Close(pair[1])
 			}
-			return nil, err
+			return [2]*net.UnixConn{}, err
 		}
 		conns[i] = conn.(*net.UnixConn)
 	}
-	go func() { _ = Serve(context.WithoutCancel(ctx), conns[1], l.Tools) }()
-	return conns[0], nil
+	return conns, nil
 }
 
 // body is a response body; closing it closes the connection and frees its
@@ -186,6 +195,9 @@ func call(ctx context.Context, dial dialer, request Request, file *os.File) (io.
 // send is call for any request: message must ask for an acknowledgement.
 // It returns the open body and the response that preceded it.
 func send(ctx context.Context, dial dialer, op string, message any, files []*os.File) (body, Response, error) {
+	if err := ReadOnly(files...); err != nil {
+		return body{}, Response{}, err
+	}
 	conn, release, err := dial(ctx, op)
 	if err != nil {
 		return body{}, Response{}, err
@@ -224,6 +236,26 @@ func send(ctx context.Context, dial dialer, op string, message any, files []*os.
 		return fail(responseError(response))
 	}
 	return body{UnixConn: conn, ctx: ctx, stop: stop, done: done}, response, nil
+}
+
+// ReadOnly refuses an input that could write, as every request does before
+// it takes a slot: ADR 0017 hands the worker read-only descriptors, so a
+// decoder taken over by a malicious file can only read what it was given.
+func ReadOnly(files ...*os.File) error {
+	for _, file := range files {
+		// A nil file has no name for the errors below to print.
+		if file == nil {
+			return errors.New("ffmpeg worker input is missing")
+		}
+		flags, err := unix.FcntlInt(file.Fd(), unix.F_GETFL, 0)
+		if err != nil {
+			return fmt.Errorf("ffmpeg worker input %s: %w", file.Name(), err)
+		}
+		if flags&unix.O_ACCMODE != unix.O_RDONLY {
+			return fmt.Errorf("ffmpeg worker input %s is open for writing", file.Name())
+		}
+	}
+	return nil
 }
 
 // responseError is the error a response that is not OK reports.

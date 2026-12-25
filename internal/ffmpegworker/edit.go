@@ -117,8 +117,11 @@ type FramesResult struct {
 
 // SegmentRequest renders Frames frames (at FilmRate) of a video from Start
 // seconds as MPEG-TS, H.264 without sound: 1920×1080, or 1080×1920 when
-// Portrait. Slow (1 or more, no upper bound) stretches the source with
-// setpts, so it reads Frames/FilmRate/Slow seconds of it and does not freeze:
+// Portrait. The first frame is the source frame shown at Start (one less
+// than half a film frame after it counts), the last one when Start lies
+// past it. Slow (1 or more, no upper bound) stretches
+// the source with setpts, so it reads Frames/FilmRate/Slow seconds of it
+// and does not freeze:
 // each film frame shows the source frame of its moment, and a source with
 // more than FilmRate×Slow frames a second loses the rest to fps. A picture of
 // another shape than the film's is fitted inside it on black bars; Blurred
@@ -174,7 +177,11 @@ type (
 	}
 )
 
-func isEditing(op string) bool { return op == OpFrames || op == OpSegment || op == OpAssemble }
+// isEditing reports the operations decoded strictly that run as background
+// work: the editing operations, and the preview proxy (proxy.go).
+func isEditing(op string) bool {
+	return op == OpFrames || op == OpSegment || op == OpAssemble || op == OpProxy
+}
 
 // count checks the request against every limit before FFmpeg starts and
 // returns how many frames it may produce.
@@ -380,30 +387,54 @@ func (r SegmentRequest) picture() string {
 	return "scale=" + size + ":force_original_aspect_ratio=decrease,pad=" + size + ":(ow-iw)/2:(oh-ih)/2:color=black,setsar=1,format=yuv420p"
 }
 
+// segmentCommand renders a segment. The source's time starts at Start, and
+// the frames from the keyframe the seek lands on to Start stay
+// (-noaccurate_seek, FFmpeg's documented way to keep what the seek decodes):
+// fps=…:start_time=0 then takes for every film frame the source frame shown
+// at its moment, the first one included, even when Start lies after the
+// source's last frame (#863). With the accurate seek, FFmpeg dropped those
+// frames and wrote nothing.
+//
+// Measured with FFmpeg 6.1 and 7.1 (#863):
+//   - Nothing bounds the source by time: FFmpeg stops reading once
+//     trim=end_frame has the segment, as fast as with a bound for a shot in
+//     the middle of a ten-minute video. A bound cut the first frame away
+//     when the pictures begin after Start (later than the sound) and the
+//     shot is slowed, and the segment came out empty.
+//   - tpad repeats the last frame for ever, so fps never reaches the end of
+//     its input. There fps drops the frames before 0, which leaves nothing
+//     when the source's pictures end before Start (shorter than its sound),
+//     and makes every frame up to the end, which slowed lies far past the
+//     segment and fills the memory. tpad comes before setpts: after it,
+//     FFmpeg 7.1 does not end.
+//   - Only the time from Start on is slowed: the frames before it are only
+//     there for fps to pick the one shown at Start. fps picks the frame
+//     nearest each film frame, so a frame less than half a film frame after
+//     Start counts as shown at Start; setpts keeps it there however slow
+//     the shot. Otherwise a shot slowed from a cut, whose Start in whole
+//     milliseconds lies just before the cut, showed the shot before it.
+//   - trim=end_frame follows fps: after the picture, the frames fps repeats
+//     between two slowed source frames are scaled before trim drops them,
+//     and fill the memory.
 func (t Tools) segmentCommand(r SegmentRequest) (string, []string) {
 	slow := min(r.Slow, stillSlow)
 	if slow == 0 {
 		slow = 1
 	}
-	graph := turn(r.Turned) + r.picture()
+	graph := "tpad=stop_mode=clone:stop=-1,"
 	if slow != 1 {
-		graph += ",setpts=" + strconv.FormatFloat(slow, 'f', -1, 64) + "*PTS"
+		graph += "setpts=if(lt(PTS\\,0)\\,PTS\\,if(lt(PTS\\,1/" + strconv.Itoa(2*FilmRate) + "/TB)\\,0\\," + strconv.FormatFloat(slow, 'f', -1, 64) + "*PTS)),"
 	}
-	// tpad repeats the last frame when the source ends a frame or two early,
-	// so the segment always has Frames frames. It must come before setpts:
-	// after it, FFmpeg 7.1 ends the stream without padding.
-	graph += ",fps=" + strconv.Itoa(FilmRate) + ",tpad=stop_mode=clone:stop=-1,setpts=PTS-STARTPTS,trim=end_frame=" + strconv.Itoa(r.Frames)
+	graph += "fps=" + strconv.Itoa(FilmRate) + ":start_time=0,trim=end_frame=" + strconv.Itoa(r.Frames) + "," + turn(r.Turned) + r.picture()
 	if r.FadeFrames > 0 {
 		graph += ",fade=t=out:start_frame=" + strconv.Itoa(r.Frames-r.FadeFrames) + ":nb_frames=" + strconv.Itoa(r.FadeFrames)
 	}
-	// Two frames more of source than needed: the frames land on 1/30 s.
-	input := float64(r.Frames)/FilmRate/slow + 2.0/FilmRate
 	offset := strconv.FormatFloat(float64(r.Offset)/FilmRate, 'f', 6, 64)
 	args := editingFilters()
 	if r.Start > 0 {
-		args = append(args, "-ss", seconds(r.Start))
+		args = append(args, "-noaccurate_seek", "-ss", seconds(r.Start))
 	}
-	args = append(args, "-t", strconv.FormatFloat(input, 'f', 6, 64), "-i", "fd:", "-map", "0:v:0", "-an", "-sn", "-dn",
+	args = append(args, "-i", "fd:", "-map", "0:v:0", "-an", "-sn", "-dn",
 		"-vf", graph, "-frames:v", strconv.Itoa(r.Frames),
 		"-c:v", "libx264", "-preset", "veryfast", "-crf", "23", "-maxrate", "16M", "-bufsize", "16M", "-pix_fmt", "yuv420p",
 		"-r", strconv.Itoa(FilmRate), "-threads", editThreads,
@@ -469,7 +500,7 @@ func allowEditStatus(ctx context.Context, conn *net.UnixConn) {
 // came with it, already at their start.
 func serveEditing(ctx context.Context, conn *net.UnixConn, tools Tools, op string, body []byte, files []*os.File) error {
 	invalid := func(err error) error { return writeFrame(conn, Response{Code: CodeInvalid, Message: err.Error()}, nil) }
-	want := map[string]int{OpFrames: 1, OpSegment: 1, OpAssemble: 2}[op]
+	want := map[string]int{OpFrames: 1, OpSegment: 1, OpAssemble: 2, OpProxy: 1}[op]
 	if len(files) != want {
 		return invalid(fmt.Errorf("%s takes %d file descriptors", op, want))
 	}
@@ -482,6 +513,13 @@ func serveEditing(ctx context.Context, conn *net.UnixConn, tools Tools, op strin
 	defer cancel()
 	go func() { _, _ = conn.Read(make([]byte, 1)); cancel() }()
 	switch op {
+	case OpProxy:
+		// A proxy request has no fields to check: the worker decides
+		// everything about the proxy.
+		if err := decodeStrict(body, new(proxyWire)); err != nil {
+			return invalid(err)
+		}
+		return serveProxy(ctx, conn, tools, files[0])
 	case OpFrames:
 		var request framesWire
 		if err := decodeStrict(body, &request); err != nil {
@@ -667,13 +705,19 @@ func serveFrames(ctx context.Context, conn *net.UnixConn, tools Tools, request F
 }
 
 func writeFramesTrailer(ctx context.Context, conn *net.UnixConn, result Response, frames FramesResult) error {
-	allowEditStatus(ctx, conn)
-	if err := unixmsg.WriteBody(conn, nil, nil); err != nil {
-		return err
-	}
 	trailer := framesTrailer{Response: result}
 	if result.OK {
 		trailer.FramesResult = frames
+	}
+	return writeTrailer(ctx, conn, trailer)
+}
+
+// writeTrailer ends a run of messages, as frames and proxy send them: an
+// empty message, then the trailer.
+func writeTrailer(ctx context.Context, conn *net.UnixConn, trailer any) error {
+	allowEditStatus(ctx, conn)
+	if err := unixmsg.WriteBody(conn, nil, nil); err != nil {
+		return err
 	}
 	body, err := unixmsg.Encode(trailer, maxFrame)
 	if err != nil {
