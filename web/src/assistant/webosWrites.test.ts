@@ -250,7 +250,9 @@ describe("writeRisk", () => {
   it("refuses web search (#359) and adding an e-ink screen outright, and nothing else", () => {
     expect(writeRefusal("POST", "/api/v1/web-search/query")).toContain("网页搜索不给 VNAS 使用");
     expect(writeRefusal("POST", "/api/v1/eink/screens")).toContain("添加墨水屏要管理员自己来");
+    expect(writeRefusal("POST", "/api/v1/cloak/profiles/p1/done")).toContain("只有本人能记");
     expect(writeRefusal("PATCH", "/api/v1/eink/screens/scr_1")).toBeUndefined();
+    expect(writeRefusal("PUT", "/api/v1/cloak/profile")).toBeUndefined();
     expect(writeRefusal("POST", "/api/v1/web-search/query/x")).toBeUndefined();
     expect(writeRefusal("PUT", "/api/v1/web-search")).toBeUndefined();
     expect(writeRefusal("POST", "/api/v1/spaces/s1/directories")).toBeUndefined();

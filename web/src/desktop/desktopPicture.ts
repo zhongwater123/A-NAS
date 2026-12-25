@@ -48,6 +48,8 @@ export function blankSecret(cloned: Node): void {
   if (cloned.nodeType !== Node.ELEMENT_NODE || !(cloned as Element).hasAttribute(PICTURE_BLANK)) return;
   const element = cloned as HTMLElement;
   if ("value" in element) (element as HTMLTextAreaElement).value = "";
+  // The copy of a text field is drawn from this attribute, not from its value.
+  element.removeAttribute("value");
   element.replaceChildren();
   element.setAttribute("placeholder", "");
   element.style.setProperty("color", "transparent", "important");

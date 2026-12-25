@@ -76,9 +76,12 @@ const RULES: Rule[] = [
 // Nor does VNAS add an e-ink screen: its device token is shown once, for the
 // administrator to write into the screen, and never enters a conversation
 // (docs/specs/eink-screens-second-batch.md, “VNAS 调屏”).
+// Nor does it say for a member what they did about a broker: that is their own
+// word, kept in a ledger that is never changed (docs/architecture/cloak.md).
 const REFUSED: Rule[] = [
   route("POST", "web-search/query", "网页搜索不给 VNAS 使用：搜索会把文字发给外部搜索引擎"),
   route("POST", "eink/screens", "添加墨水屏要管理员自己来：令牌只给人看，不进对话"),
+  route("POST", `cloak/profiles/${ID}/done`, "隐形斗篷里自己办了什么，只有本人能记：请他在设置页自己按"),
 ];
 
 /** Why a step of VNAS may never cause the write, or undefined when the member may allow it. */
