@@ -1,7 +1,6 @@
 package domain
 
 import (
-	"encoding/json"
 	"fmt"
 	"math"
 	"slices"
@@ -277,38 +276,6 @@ func VenusPartsOf(music VenusMusic) []VenusPart {
 // VenusStructureOf is the answer of GET .../song for song and its music.
 func VenusStructureOf(song VenusSong, music VenusMusic) VenusSongStructure {
 	return VenusSongStructure{Song: song, From: music.Span.Start, To: music.Span.End, Parts: VenusPartsOf(music), Beats: music.Beats}
-}
-
-// VenusPlanMusic is music as the planning reads it (决策 2): the first
-// release's shape (ai/anas_videocut/algo/music.py from_structure), each
-// part's start, end, level and slots in seconds into the film, with the
-// song's title. The Python side's tests read the same sample
-// (testdata/venus-plan-brief.json).
-func VenusPlanMusic(title string, music VenusMusic) json.RawMessage {
-	type part struct {
-		Start float64      `json:"start"`
-		End   float64      `json:"end"`
-		Level string       `json:"level"`
-		Label string       `json:"label"`
-		Slots [][2]float64 `json:"slots"`
-	}
-	parts := make([]part, 0, len(music.Parts))
-	for _, p := range music.Parts {
-		slots := make([][2]float64, 0, len(p.Slots))
-		for _, s := range p.Slots {
-			slots = append(slots, [2]float64{s.Start, s.End})
-		}
-		parts = append(parts, part{Start: p.Start, End: p.End, Level: p.Level, Label: p.Label, Slots: slots})
-	}
-	encoded, _ := json.Marshal(struct {
-		Song    string     `json:"song"`
-		Tempo   float64    `json:"tempo"`
-		Bar     float64    `json:"bar"`
-		Excerpt [2]float64 `json:"excerpt"`
-		Seconds float64    `json:"seconds"`
-		Parts   []part     `json:"parts"`
-	}{title, music.Tempo, music.Bar, [2]float64{music.Span.Start, music.Span.End}, venusRound(music.Span.Seconds()), parts})
-	return encoded
 }
 
 // venusRound keeps a time to the hundredth of a second allin1 gives it in,

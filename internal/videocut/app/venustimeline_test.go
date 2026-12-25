@@ -30,7 +30,7 @@ func TestTheFilmPageReadsTheTimelineGeneratingWrote(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := domain.VenusTimelineAnswer{Revision: 1, Duration: kept.Duration, Parts: kept.Parts, Shots: kept.Shots}
+	want := domain.VenusTimelineAnswer{Revision: 1, Duration: kept.Duration, Parts: kept.Parts, Shots: kept.Answer(false, false).Shots}
 	if len(read.Shots) == 0 || len(read.Parts) == 0 || !reflect.DeepEqual(read, want) {
 		t.Fatalf("read %+v\nkept %+v", read, kept)
 	}

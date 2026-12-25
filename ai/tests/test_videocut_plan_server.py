@@ -56,7 +56,7 @@ class PlanServerTest(unittest.TestCase):
 
     def test_the_products_server_submits_for_the_round_it_is_started_with(self):
         center = self.center({"status": "accepted"})
-        claim = {"roundId": "round:" + "A" * 26, "jobId": "job:" + "A" * 26, "attemptToken": "a-token", "template": "venus-v4"}
+        claim = {"roundId": "round:" + "A" * 26, "jobId": "job:" + "A" * 26, "attemptToken": "a-token", "template": "two_versions-v4"}
         names, result, _ = self.calling(center, ["--round", json.dumps(claim)], "videocut_submit_outline", {"answer": {"design": "海"}})
         self.assertEqual(names, ["videocut_submit_outline", "videocut_submit_shots", "videocut_submit_film"])
         self.assertEqual(center.received, [("/v1/tools/outline", {"jobId": claim["jobId"], "attemptToken": "a-token", "answer": {"design": "海"}})])

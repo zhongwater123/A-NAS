@@ -28,6 +28,14 @@ func (d *DB) VenusPictureAnswer(ctx context.Context, owner, projectID, key strin
 	return answer, err
 }
 
+// VenusPictureAnswers are model's answers to step kept for owner's project
+// projectID, the latest first.
+func (d *DB) VenusPictureAnswers(ctx context.Context, owner, projectID, step, model string) ([]string, error) {
+	return column[string](ctx, d.db, `SELECT a.answer FROM venus_picture_answers a JOIN venus_projects p ON p.id = a.project_id
+		WHERE p.owner_user_id = ? AND a.project_id = ? AND a.step = ? AND a.model = ? ORDER BY a.created_at DESC, a.key`,
+		owner, projectID, step, model)
+}
+
 // VenusPictureModels are the models that scored pictures of owner's project
 // projectID, the latest first.
 func (d *DB) VenusPictureModels(ctx context.Context, owner, projectID string) ([]string, error) {

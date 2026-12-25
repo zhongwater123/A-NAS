@@ -22,12 +22,13 @@ const lateRounds = `(state = 'claimed' AND claimed_at <= ?) OR (state = 'started
 
 // RoundStanding is a round as a tool call finds it, with its job: the
 // round's id, state, epoch and the first step's input key it plans for;
-// the job's epoch, whether it is being cancelled, how many 方案 it makes,
+// the job's kind, epoch, whether it is being cancelled, how many 方案 it makes,
 // and the first step's input key it has now (not valid when none).
 type RoundStanding struct {
 	ID, State string
 	Epoch     int
 	InputKey  string
+	Kind      string
 	JobEpoch  int
 	Cancelled bool
 	Plans     int
@@ -38,10 +39,10 @@ type RoundStanding struct {
 // ErrNotFound when there is none.
 func (c *conn) RoundStanding(ctx context.Context, owner, jobID, token string) (RoundStanding, error) {
 	var r RoundStanding
-	err := queryRow(ctx, c.q, `SELECT r.id, r.state, r.epoch, r.input_key, j.plan_epoch, j.cancel_requested, j.plans,
+	err := queryRow(ctx, c.q, `SELECT r.id, r.state, r.epoch, r.input_key, j.kind, j.plan_epoch, j.cancel_requested, j.plans,
 		(SELECT input_key FROM steps WHERE job_id = j.id AND name = 'pick')
 		FROM rounds r JOIN jobs j ON j.id = r.job_id WHERE r.job_id = ? AND r.owner_user_id = ? AND r.attempt_token = ?`,
-		jobID, owner, token).Scan(&r.ID, &r.State, &r.Epoch, &r.InputKey, &r.JobEpoch, &r.Cancelled, &r.Plans, &r.PickKey)
+		jobID, owner, token).Scan(&r.ID, &r.State, &r.Epoch, &r.InputKey, &r.Kind, &r.JobEpoch, &r.Cancelled, &r.Plans, &r.PickKey)
 	return r, err
 }
 

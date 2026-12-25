@@ -24,16 +24,11 @@ const venusSeenMs = 34
 
 func venusMs(t float64) int { return int(math.Round(t * 1000)) }
 
-// seen reports whether the film is filled from the model's picks.
-func (in VenusFillInput) seen() bool { return len(in.Picked) > 0 }
-
 // KeepCentre notes in a timeline just generated from in what editing it has
 // to know: that its shots are taken around the moments seen, and which
-// pictures are good. Nothing for a film the model did not pick by pictures.
+// pictures are good.
 func (t *VenusTimeline) KeepCentre(in VenusFillInput) {
-	if in.seen() {
-		t.Centre, t.Good = VenusCentreSeen, slices.Clone(in.Good)
-	}
+	t.Centre, t.Good = VenusCentreSeen, slices.Clone(in.Good)
 }
 
 // goodFirst ranks beats: 0 for a good picture the film does not play, 1 for
@@ -55,13 +50,13 @@ func (t *VenusTimeline) goodFirst() func(beat string) int {
 	}
 }
 
-// fillPicked fills the film's slots with the pictures picked, one a slot in
+// VenusFill fills the film's slots with the pictures picked, one a slot in
 // the order given. A slot whose picture is missing, unknown or already used
 // takes that of a starred video left out, then the best good one not used;
 // ErrVenusTooFew when none is left, as a picture is played once and those
 // not kept are the planning's to add. A starred video still left out takes
 // the place of the shot nearest it in shooting order.
-func (in VenusFillInput) fillPicked() (VenusFilled, error) {
+func VenusFill(in VenusFillInput) (VenusFilled, error) {
 	clips, byBeat := venusClips(in)
 	var good []venusClip
 	for _, beat := range in.Good {
@@ -123,7 +118,7 @@ func (in VenusFillInput) fillPicked() (VenusFilled, error) {
 		return VenusFilled{}, ErrVenusStarUnavailable
 	}
 	in.separateSeen(shots, good)
-	return VenusFilled{Shots: shots, FewAssets: len(clips)*2 < len(shots), Clips: len(clips)}, nil
+	return VenusFilled{Shots: shots, Clips: len(clips)}, nil
 }
 
 // separateSeen leaves no two shots playing the same footage: the shots of a
@@ -333,50 +328,4 @@ func clearOf(shot VenusShot, film []VenusShot) VenusShot {
 	})
 	shot.From, shot.To = float64(from)/1000, float64(from+length)/1000
 	return shot
-}
-
-// byPicture is the candidates of slot n in a film picked by pictures, at
-// most VenusCandidatesKept: the good pictures the film does not play, those
-// most like the shot's first, then best first; after them the other
-// pictures, those most like it first, then the nearest in shooting order.
-// The page shows six, so the others show only where fewer than six good ones
-// are left. Within each, those of another orientation go last. A picture
-// whose moment cannot be played clear of the film's shots is not offered.
-func (c *VenusCandidates) byPicture(n int) []VenusShot {
-	shot := c.shots[n]
-	alike := c.alike(shot.Beat)
-	good := make(map[string]bool, len(c.in.Good))
-	for _, beat := range c.in.Good {
-		good[beat] = true
-	}
-	near := slices.Clone(c.clips)
-	at := c.byBeat[shot.Beat].order
-	slices.SortStableFunc(near, func(a, b venusClip) int {
-		return max(a.order-at, at-a.order) - max(b.order-at, at-b.order)
-	})
-	others := slices.Clone(alike)
-	for _, clip := range near {
-		others = append(others, clip.beat)
-	}
-	seen := map[string]bool{}
-	ranked := func(beats []string, wanted bool) []venusClip {
-		var out []venusClip
-		for _, beat := range beats {
-			if clip, ok := c.byBeat[beat]; ok && good[beat] == wanted && !seen[beat] && !c.inFilm[beat] {
-				seen[beat] = true
-				out = append(out, clip)
-			}
-		}
-		return c.in.fittedLast(out)
-	}
-	out := make([]VenusShot, 0, VenusCandidatesKept)
-	for _, clip := range append(ranked(append(alike, c.in.Good...), true), ranked(others, false)...) {
-		if len(out) == VenusCandidatesKept {
-			break
-		}
-		if candidate, ok := seenWindow(c.in.shot(shot.Part-1, n, clip), c.shots); ok {
-			out = append(out, candidate)
-		}
-	}
-	return out
 }

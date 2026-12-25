@@ -83,11 +83,13 @@ type VenusStepTime struct {
 // VenusRecentSteps are the steps of the latest Venus jobs done on this NAS,
 // but those of projects tried again: a step their job went on with kept when
 // it first started, so its time holds the hours between failing and trying
-// again (review round 1 M1).
+// again (review round 1 M1). Those planned from words alone, with no
+// pictures step, say nothing of how long a pick takes now.
 func (c *conn) VenusRecentSteps(ctx context.Context) ([]VenusStepTime, error) {
 	return c.venusSteps(ctx, `SELECT s.name, s.state, s.started_at, s.finished_at FROM steps s JOIN jobs j ON j.id = s.job_id
 		JOIN venus_projects p ON p.id = j.venus_project_id
 		WHERE j.kind = 'venus' AND j.state = 'done' AND s.state = 'done' AND s.finished_at IS NOT NULL AND p.failure_retries = 0
+			AND EXISTS (SELECT 1 FROM steps w WHERE w.job_id = j.id AND w.name = 'venus-pictures')
 		ORDER BY s.finished_at DESC LIMIT ?`, venusRecent*6)
 }
 

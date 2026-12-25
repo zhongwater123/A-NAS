@@ -1,14 +1,11 @@
 package app_test
 
 import (
-	"context"
 	"encoding/json"
 	"slices"
-	"sync"
 	"testing"
 	"time"
 
-	"github.com/zhongwater123/A-NAS/internal/photos"
 	"github.com/zhongwater123/A-NAS/internal/videocut/app"
 	"github.com/zhongwater123/A-NAS/internal/videocut/domain"
 )
@@ -118,96 +115,6 @@ func TestTheTimelineKeepsEachSlotsCandidates(t *testing.T) {
 	}
 }
 
-// pickingQueries plans as planner does, its outline asking for 海.
-type pickingQueries struct{ *planner }
-
-func (p pickingQueries) Pick(ctx context.Context, input domain.PlanInput) (json.RawMessage, error) {
-	if _, err := p.planner.Pick(ctx, input); err != nil {
-		return nil, err
-	}
-	return json.RawMessage(`{"parts":[{"scenes":[{"query":"海","cards":[]}]}]}`), nil
-}
-
-// blockingSearch holds a search until released.
-type blockingSearch struct {
-	asked, release chan struct{}
-	once           sync.Once
-}
-
-func (s *blockingSearch) SearchWindows(ctx context.Context, _ string, texts []string, _ int) ([][]photos.WindowMatch, error) {
-	s.once.Do(func() { close(s.asked) })
-	select {
-	case <-s.release:
-	case <-ctx.Done():
-		return nil, ctx.Err()
-	}
-	return make([][]photos.WindowMatch, len(texts)), nil
-}
-
-// runAll runs a store's jobs in the background until none is due after
-// done is closed.
-func (e *uploadEnv) runAll(done <-chan struct{}) <-chan struct{} {
-	finished := make(chan struct{})
-	go func() {
-		defer close(finished)
-		for range 60 {
-			if !e.store.RunOnce(context.Background()) {
-				select {
-				case <-done:
-					return
-				default:
-				}
-				e.clock.advance(3 * time.Minute)
-			}
-		}
-	}()
-	return finished
-}
-
-// While the candidates ask the photo library, nothing holds the database:
-// another write goes through (决策 4, arrange 的事务).
-func TestSearchingForCandidatesHoldsNoWrite(t *testing.T) {
-	search := &blockingSearch{asked: make(chan struct{}), release: make(chan struct{})}
-	e := newVenusJobEnvSearching(t, pickingQueries{&planner{}}, &compute{}, search)
-	project := e.generating("k", "a.mov", "b.mov")
-	e.sweepAfter(time.Second)
-	finished := e.runAll(search.release)
-	select {
-	case <-search.asked:
-	case <-time.After(10 * time.Second):
-		t.Fatal("the candidates never searched")
-	}
-	e.store.Exec(t, "UPDATE venus_projects SET filled_slots = 0 WHERE id = ?", project.ID)
-	close(search.release)
-	<-finished
-	if made := e.project("user:alice", project.ID); made.State != domain.VenusReady {
-		t.Fatalf("made: %s %+v", made.State, made.Failure)
-	}
-}
-
-// A project deleted while its candidates are searched for keeps nothing:
-// the last transaction writes no timeline.
-func TestAProjectDeletedWhileSearchingKeepsNothing(t *testing.T) {
-	search := &blockingSearch{asked: make(chan struct{}), release: make(chan struct{})}
-	e := newVenusJobEnvSearching(t, pickingQueries{&planner{}}, &compute{}, search)
-	project := e.generating("k", "a.mov", "b.mov")
-	e.sweepAfter(time.Second)
-	finished := e.runAll(search.release)
-	select {
-	case <-search.asked:
-	case <-time.After(10 * time.Second):
-		t.Fatal("the candidates never searched")
-	}
-	if err := e.store.DeleteVenusProject(t.Context(), "user:alice", project.ID); err != nil {
-		t.Fatal(err)
-	}
-	close(search.release)
-	<-finished
-	if n := e.store.Count(t, "SELECT COUNT(*) FROM venus_timelines WHERE project_id = ?", project.ID); n != 0 {
-		t.Fatal("a timeline was written")
-	}
-}
-
 // The sweep gives a project generating its estimate, without changing
 // updatedAt; a job held up past 1.5 times its first estimate is 比预计慢
 // (M5-1); a project queued has none (G8, 决策 7).
@@ -263,7 +170,7 @@ func TestARetryHoursLaterNeitherShortensTheEstimateNorSkewsTheAverages(t *testin
 		t.Fatal(err)
 	}
 	e.sweepAfter(time.Second)
-	least := int(domain.VenusDefaultStepSeconds["pick"] + domain.VenusDefaultStepSeconds["shots"] + domain.VenusDefaultStepSeconds["arrange"])
+	least := int(domain.VenusDefaultStepSeconds["pick"] + domain.VenusDefaultStepSeconds["arrange"])
 	got := e.project("user:alice", project.ID)
 	// The planning step has run for the second the sweep came after, not
 	// five hours.

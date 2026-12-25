@@ -163,19 +163,6 @@ func venusSongDone(ctx context.Context, q interface {
 	return song, json.Unmarshal([]byte(kept), &song)
 }
 
-// venusPlanMusic is a Venus film's music as the planning reads it.
-func venusPlanMusic(song venusSongResult) json.RawMessage {
-	return domain.VenusPlanMusic(song.Song.Title, song.Music)
-}
-
-// venusBriefRequest is request for a job of settings: a Venus job's says so
-// (决策 3); any other's is left as it is. Starred videos are not named to
-// the planning: the fill puts them in.
-func venusBriefRequest(request videocutcompute.PlanBriefRequest, settings domain.JobSettings) videocutcompute.PlanBriefRequest {
-	request.Venus = settings.Venus != nil
-	return request
-}
-
 // VenusSongStructure is owner's project id's film parts and slots as its
 // song makes them (GET .../song): ErrNoSong without a song, ErrSongNotReady
 // while it is analysed or when it cannot be used. A part's label is 段落 N
@@ -195,7 +182,7 @@ func (s *Store) VenusSongStructure(ctx context.Context, owner, id string) (domai
 		if err != nil {
 			return domain.VenusSongStructure{}, err
 		}
-		kept, err := venusSongDone(ctx, s.db, jobID)
+		kept, err := venusCut(ctx, s.db, jobID)
 		if err != nil {
 			return domain.VenusSongStructure{}, err
 		}

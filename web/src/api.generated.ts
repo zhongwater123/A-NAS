@@ -9682,12 +9682,16 @@ export interface components {
             /** @description Past the estimate by half: 比预计慢，仍在处理. */
             slow: boolean;
             /**
-             * @description Current generation stage when known. Absent during upload, analysis, and after generation.
+             * @description picking: the model scores the videos' pictures and leaves out those that repeat (正在挑选画面); planning: VNAS picks the film from those kept (正在排片). Current generation stage when known. Absent during upload, analysis, and after generation.
              * @enum {string}
              */
-            stage?: "waiting_vnas" | "planning" | "arranging";
-            /** @description Once the film is made: its clips were fewer than half its slots, so some videos show more than once (素材较少，成片可能重复, PRD 3.1). Absent before. */
+            stage?: "waiting_vnas" | "picking" | "planning" | "arranging";
+            /** @description Films made before shots were picked by their pictures only: its clips were fewer than half its slots, so some videos show more than once (素材较少，成片可能重复, PRD 3.1). Absent before. */
             fewAssets?: boolean;
+            /** @description Once the film is made: too few pictures were good for the length asked for, so it is a shorter one (好看的画面不够，已改成较短的版本). Absent before. */
+            shortened?: boolean;
+            /** @description Once the film is made: the good pictures did not fill even the shortest length (好看的画面较少). Absent before. */
+            fewGoodPictures?: boolean;
             /** @description Legacy films only. New generations cannot finish with a missing star. */
             starredLeftOut?: number;
         };

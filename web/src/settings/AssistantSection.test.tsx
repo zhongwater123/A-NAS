@@ -48,6 +48,7 @@ describe("Settings → VNAS", () => {
     await user.click(screen.getByRole("button", { name: "填写" }));
     const dialog = await screen.findByRole("dialog", { name: "填写 DeepSeek 密钥" });
     expect(dialog).toHaveTextContent("都会发到 DeepSeek 的服务器处理");
+    expect(dialog).toHaveTextContent("剪辑时会把视频的关键帧发给模型");
     await user.type(screen.getByLabelText("API 密钥"), testKey);
     const save = screen.getByRole("button", { name: "保存" });
     expect(save).toBeDisabled();

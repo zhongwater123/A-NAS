@@ -13,7 +13,8 @@ import (
 
 // fillInput is a film of a verse of 4 bars and a chorus of 4 at 120 bpm
 // (2 + 4 slots, 16 s), and videos of seconds each, every one a card of two
-// beats split at its middle, shot a minute apart.
+// beats split at its middle, shot a minute apart. Every beat is good, in
+// order, and none is picked: a slot then takes the next good one.
 func fillInput(t *testing.T, seconds ...float64) domain.VenusFillInput {
 	t.Helper()
 	return fillInputAt(t, 120, seconds...)
@@ -45,6 +46,7 @@ func fillInputAt(t *testing.T, bpm float64, seconds ...float64) domain.VenusFill
 		in.Videos[video] = domain.VenusFillVideo{Duration: length, Width: 1920, Height: 1080, TakenAt: &taken}
 		in.Cards[card] = videocutcompute.CatalogCard{ID: card, Video: video, Start: 0, End: length, Times: []float64{0, length / 2}}
 		in.Catalog = append(in.Catalog, card)
+		in.Good = append(in.Good, domain.BeatID(card, 1), domain.BeatID(card, 2))
 	}
 	return in
 }
@@ -55,31 +57,6 @@ func beatsOf(in domain.VenusFillInput) int {
 		n += len(in.Cards[id].Times)
 	}
 	return n
-}
-
-// One clip a slot, around the beat's middle within the whole video, the
-// timeline passing the structural check (决策 4).
-func TestEachSlotTakesOneClipAroundItsBeatsMiddle(t *testing.T) {
-	in := fillInput(t, 20, 20, 20)
-	in.Pictures = [][]domain.VenusFillPicture{{{Beats: []string{"v2-0/2"}, Slots: [][2]float64{{0, 4}, {4, 8}}}}}
-	filled, err := domain.VenusFill(in)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := domain.VenusCheck(in.Music, filled.Shots, in.Cards, beatsOf(in)); err != nil {
-		t.Fatal(err)
-	}
-	// The planning's beat first: v2-0/2 runs 10–20 s, its middle 15 s, a
-	// 4-second slot 13–17 s.
-	var found bool
-	for _, shot := range filled.Shots {
-		if shot.Beat == "v2-0/2" {
-			found = shot.From == 13 && shot.To == 17 && shot.Speed == 1
-		}
-	}
-	if !found || filled.FewAssets || filled.StarredLeftOut != 0 {
-		t.Fatalf("shots %+v", filled.Shots)
-	}
 }
 
 // A clip near the video's end moves inside it; a video shorter than its
@@ -106,92 +83,45 @@ func TestAWindowStaysInsideItsVideoAndAShortVideoIsSlowed(t *testing.T) {
 	}
 }
 
-// Less than half the film's length of clips is too few (PRD 3.1); fewer
-// clips than half the slots is made, and says the clips were few; more
-// slots than clips take other moments of the videos used.
-func TestTooFewAndFewClips(t *testing.T) {
-	if _, err := domain.VenusFill(fillInput(t, 7)); !errors.Is(err, domain.ErrVenusTooFew) {
+// Less than half the film's length of clips is too few (PRD 3.1), known
+// before any picture is picked; and so is a film with a slot no picture is
+// left for. A starred video with no clip stops it.
+func TestTooFewClipsMakeNoFilm(t *testing.T) {
+	if err := domain.VenusEnough(fillInput(t, 7)); !errors.Is(err, domain.ErrVenusTooFew) {
 		t.Fatalf("7 s for a film of 16: %v", err)
 	}
 	in := fillInput(t, 30)
-	filled, err := domain.VenusFill(in)
-	if err != nil {
+	if err := domain.VenusEnough(in); err != nil {
 		t.Fatal(err)
 	}
-	if !filled.FewAssets {
-		t.Fatal("2 clips for 6 slots are not few")
+	if _, err := domain.VenusFill(in); !errors.Is(err, domain.ErrVenusTooFew) {
+		t.Fatalf("2 pictures for 6 slots: %v", err)
 	}
-	if err := domain.VenusCheck(in.Music, filled.Shots, in.Cards, beatsOf(in)); err != nil {
-		t.Fatal(err)
-	}
-	// Taken again, a video gives a moment no shot before took, where it has one.
-	for i, a := range filled.Shots {
-		for _, b := range filled.Shots[:i] {
-			if a.AssetID == b.AssetID && a.From < b.To && b.From < a.To && a.SourceDuration >= 12 {
-				t.Errorf("shots %+v and %+v take the same moment", b, a)
-			}
-		}
-	}
-}
-
-// A video whose orientation is not the film's goes after the others and is
-// marked fitted; a starred video left out takes a shot's place (P3).
-func TestFittedClipsGoLastAndAStarredVideoIsPutIn(t *testing.T) {
-	in := fillInput(t, 20, 20, 20, 20, 20)
-	portrait := in.Videos["asset:1"]
-	portrait.Width, portrait.Height = 1080, 1920
-	in.Videos["asset:1"] = portrait
-	in.Starred = []string{"asset:5"}
-	// The planning put every slot to the first four videos.
-	in.Pictures = [][]domain.VenusFillPicture{
-		{{Beats: []string{"v2-0/1", "v3-0/1"}, Slots: [][2]float64{{0, 4}, {4, 8}}}},
-		{{Beats: []string{"v2-0/2", "v3-0/2", "v4-0/1", "v4-0/2"}, Slots: [][2]float64{{8, 10}, {10, 12}, {12, 14}, {14, 16}}}},
-	}
-	filled, err := domain.VenusFill(in)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := domain.VenusCheck(in.Music, filled.Shots, in.Cards, beatsOf(in)); err != nil {
-		t.Fatal(err)
-	}
-	starred := false
-	for _, shot := range filled.Shots {
-		if shot.AssetID == "asset:1" {
-			t.Errorf("the portrait video was taken before the others ran out: %+v", shot)
-		}
-		starred = starred || shot.AssetID == "asset:5"
-	}
-	if !starred || filled.StarredLeftOut != 0 {
-		t.Fatalf("the starred video: in %v, left out %d", starred, filled.StarredLeftOut)
-	}
-	// A starred video without a clip is left out, and counted.
-	in.Starred = append(in.Starred, "asset:gone")
+	in = fillInput(t, 20, 20, 20, 20)
+	in.Starred = []string{"asset:gone"}
 	if _, err := domain.VenusFill(in); !errors.Is(err, domain.ErrVenusStarUnavailable) {
-		t.Fatalf("missing star must stop generation, got %v", err)
+		t.Fatalf("a missing star must stop generation, got %v", err)
 	}
 }
 
-// A beat of no length (two key frames at one instant) is no clip: with fewer
-// clips than slots, a beat taken twice passes the check when it counts the
-// clips filling had (round 1, M1). Counting the cards' beats would refuse it.
-func TestZeroLengthBeatsAreNotCountedAsClips(t *testing.T) {
-	in := fillInput(t, 20, 20)
+// A beat of no length (two key frames at one instant) is no clip, and none
+// is counted for it (round 1, M1).
+func TestZeroLengthBeatsAreNoClips(t *testing.T) {
+	in := fillInput(t, 20, 20, 20)
 	for id, card := range in.Cards {
 		card.Times = []float64{0, 10, 10}
 		in.Cards[id] = card
+		in.Good = append(in.Good, domain.BeatID(id, 3))
 	}
 	filled, err := domain.VenusFill(in)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if filled.Clips != 4 || beatsOf(in) != 6 || in.Music.Slots() != 6 {
-		t.Fatalf("%d clips, %d beats, %d slots", filled.Clips, beatsOf(in), in.Music.Slots())
+	if filled.Clips != 6 || beatsOf(in) != 9 {
+		t.Fatalf("%d clips, %d beats", filled.Clips, beatsOf(in))
 	}
 	if err := domain.VenusCheck(in.Music, filled.Shots, in.Cards, filled.Clips); err != nil {
 		t.Fatal(err)
-	}
-	if err := domain.VenusCheck(in.Music, filled.Shots, in.Cards, beatsOf(in)); err == nil {
-		t.Fatal("counting the cards' beats took a beat twice")
 	}
 }
 
@@ -202,8 +132,8 @@ func TestAVeryShortVideoFillsALongSlot(t *testing.T) {
 	for _, short := range []float64{4.2, 1.7, 0.5, 0.05, 0.003, 0.0016, 0.0004, 0} {
 		t.Run(fmt.Sprint(short), func(t *testing.T) {
 			// 114 bpm: the verse's slots last 4.21 s.
-			in := fillInputAt(t, 114, short, 40)
-			in.Pictures = [][]domain.VenusFillPicture{{{Beats: []string{"v1-0/1"}, Slots: [][2]float64{{0, in.Music.Parts[0].Slots[0].End}}}}}
+			in := fillInputAt(t, 114, short, 40, 40, 40)
+			in.Picked = [][]string{{"v1-0/1"}}
 			filled, err := domain.VenusFill(in)
 			if err != nil {
 				t.Fatal(err)
@@ -214,7 +144,7 @@ func TestAVeryShortVideoFillsALongSlot(t *testing.T) {
 			first := filled.Shots[0]
 			switch {
 			case short < 0.0005:
-				if first.AssetID == "asset:1" || filled.Clips != 2 {
+				if first.AssetID == "asset:1" || filled.Clips != 6 {
 					t.Fatalf("a video of no length gave clips: %+v, %d clips", first, filled.Clips)
 				}
 			case first.AssetID != "asset:1" || first.Speed >= 1 || first.From != 0:
@@ -228,8 +158,7 @@ func TestAVeryShortVideoFillsALongSlot(t *testing.T) {
 		in := fillInput(t, 1.9996, 0.5)
 		in.Music = domain.VenusMusic{Span: domain.VenusSpan{Start: 0, End: 2.07}, Parts: []domain.VenusMusicPart{{Section: domain.VenusVerse,
 			Start: 0, End: 2.07, Slots: []domain.VenusMusicSlot{{Start: 0, End: 0.07, Bars: 1}, {Start: 0.07, End: 2.07, Bars: 1}}}}}
-		in.Pictures = [][]domain.VenusFillPicture{{{Beats: []string{"v2-0/1"}, Slots: [][2]float64{{0, 0.07}}},
-			{Beats: []string{"v1-0/1"}, Slots: [][2]float64{{0.07, 2.07}}}}}
+		in.Picked = [][]string{{"v2-0/1", "v1-0/1"}}
 		filled, err := domain.VenusFill(in)
 		if err != nil {
 			t.Fatal(err)
@@ -253,27 +182,6 @@ func TestTheStructuralCheckRefusesAShotOffItsSlot(t *testing.T) {
 	filled.Shots[1].End += 0.5
 	if err := domain.VenusCheck(in.Music, filled.Shots, in.Cards, beatsOf(in)); err == nil {
 		t.Fatal("a shot off its slot passed")
-	}
-}
-
-func TestFillSeparatesOverlappingWindowsOfDistinctBeats(t *testing.T) {
-	in := fillInput(t, 60)
-	card := in.Cards["v1-0"]
-	card.Times = []float64{0, 1, 2, 3, 4, 5}
-	in.Cards[card.ID] = card
-	filled, err := domain.VenusFill(in)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := domain.VenusCheck(in.Music, filled.Shots, in.Cards, filled.Clips); err != nil {
-		t.Fatal(err)
-	}
-	for i, shot := range filled.Shots {
-		for _, before := range filled.Shots[:i] {
-			if before.From < shot.To && shot.From < before.To {
-				t.Fatalf("different beats play the same source frames: %+v and %+v", before, shot)
-			}
-		}
 	}
 }
 

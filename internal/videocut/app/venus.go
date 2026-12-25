@@ -247,10 +247,16 @@ func venusSummary(row db.VenusProjectRow, counts db.VenusCounts, now time.Time) 
 	// How far arranging is, once it started (#852, 决策 7).
 	if summary.State == domain.VenusGenerating {
 		switch {
-		case row.GeneratingRound == RoundStarted &&
-			(row.GeneratingStep == StepOutline || row.GeneratingStep == StepShots) &&
+		case row.GeneratingRound == RoundStarted && row.GeneratingStep == StepOutline &&
 			(row.GeneratingWait == "" || row.GeneratingWait == WaitVNAS):
-			summary.Progress.Stage = "planning"
+			// A round scores and compares the pictures before it opens the
+			// conversation the film is planned in.
+			summary.Progress.Stage = "picking"
+			if row.GeneratingConversation {
+				summary.Progress.Stage = "planning"
+			}
+		case row.GeneratingStep == StepVenusPictures && row.GeneratingWait == "":
+			summary.Progress.Stage = "picking"
 		case row.GeneratingWait == WaitVNAS:
 			summary.Progress.Stage = "waiting_vnas"
 		case row.GeneratingStep == StepArrange && row.GeneratingWait == "":
@@ -270,6 +276,7 @@ func venusSummary(row db.VenusProjectRow, counts db.VenusCounts, now time.Time) 
 	// What the film tells once made (#852, 决策 4).
 	if summary.State == domain.VenusReady || summary.State == domain.VenusExporting || summary.State == domain.VenusExported {
 		summary.Progress.FewAssets, summary.Progress.StarredLeftOut = row.FewAssets, row.StarredLeftOut
+		summary.Progress.Shortened, summary.Progress.FewGoodPictures = row.Shortened, row.FewGoodPictures
 	}
 	// Why it failed, while it is failed (#852).
 	if summary.State == domain.VenusFailed && row.FailureReason != "" {
@@ -492,9 +499,11 @@ func (s *Store) settleLength(project *venusProject) {
 
 // recommendedLength is the length for the videos chosen, as far as they are
 // read.
-func (p *venusProject) recommendedLength() domain.VenusLength {
+func (p *venusProject) recommendedLength() domain.VenusLength { return venusRecommendedLength(p.files) }
+
+func venusRecommendedLength(files []db.VenusFileRow) domain.VenusLength {
 	clips, seconds := 0, 0.0
-	for _, file := range p.files {
+	for _, file := range files {
 		if !file.Selected || !file.Read || file.ReadFailed {
 			continue
 		}

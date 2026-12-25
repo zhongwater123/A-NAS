@@ -49,6 +49,11 @@ func newVenusJobEnvSearching(t *testing.T, plans app.Planner, worker app.Compute
 	t.Cleanup(func() { _ = store.Close() })
 	store.SetRoom(true)
 	store.UseMusic(music{})
+	if stand, ok := plans.(interface {
+		useFilms(film func(ctx context.Context, jobID string) (json.RawMessage, error))
+	}); ok {
+		stand.useFilms(store.AnyVenusFilm)
+	}
 	return &uploadEnv{venusEnv: &venusEnv{t: t, store: store, clock: c}, lib: lib, root: root, keys: map[string]string{}}
 }
 
@@ -368,6 +373,8 @@ func TestVenusProgressFollowsJobAndVNASRound(t *testing.T) {
 		}
 	}
 	check("", nil)
+	e.store.Exec(t, "UPDATE jobs SET step = 'venus-pictures', state = 'running' WHERE id = ?", job)
+	check("picking", nil)
 	e.store.Exec(t, "UPDATE jobs SET step = 'pick', state = 'waiting', wait_reason = 'vnas' WHERE id = ?", job)
 	check("waiting_vnas", nil)
 	e.store.Exec(t, `INSERT INTO steps(job_id, name, input_key, state, started_at)
@@ -376,6 +383,9 @@ func TestVenusProgressFollowsJobAndVNASRound(t *testing.T) {
 		SELECT 'round:test', id, owner_user_id, 'attempt:test', 'started', created_at, plan_epoch, 'old-key' FROM jobs WHERE id = ?`, job)
 	check("waiting_vnas", nil)
 	e.store.Exec(t, "UPDATE rounds SET input_key = 'current-key' WHERE job_id = ?", job)
+	// The round scores and compares the pictures, then opens a conversation.
+	check("picking", nil)
+	e.store.Exec(t, "UPDATE rounds SET run_ref = 'conversation:1' WHERE job_id = ?", job)
 	check("planning", nil)
 	e.store.Exec(t, "UPDATE jobs SET wait_reason = 'photos' WHERE id = ?", job)
 	check("", nil)
@@ -697,9 +707,9 @@ type trashingPlanner struct {
 	trash func()
 }
 
-func (p *trashingPlanner) Shots(ctx context.Context, input domain.PlanInput) (json.RawMessage, error) {
-	p.once.Do(p.trash)
-	return p.planner.Shots(ctx, input)
+func (p *trashingPlanner) Pick(ctx context.Context, input domain.PlanInput) (json.RawMessage, error) {
+	defer p.once.Do(p.trash)
+	return p.planner.Pick(ctx, input)
 }
 
 // A video put in the trash after the analysis was read is skipped, and the

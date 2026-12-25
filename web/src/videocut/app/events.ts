@@ -33,6 +33,13 @@ export function useWorkEvents(work: Project | undefined, legacyDownload = true) 
     // The refinement screen announces completion once its first frame is visible.
     if (legacyDownload && last && making.has(last.state) && work.state === "ready") toast(messages.generated);
     if (hasFilm(work.state) && work.progress.fewAssets && tell(`fewAssets:${work.id}`)) toast(messages.fewAssets);
+    // Both hold of a film too short for its shortest length: the pictures are
+    // the reason then, and one toast says it.
+    const { shortened, fewGoodPictures } = work.progress;
+    if (hasFilm(work.state) && (shortened || fewGoodPictures)) {
+      const said = fewGoodPictures ? "fewGoodPictures" : "shortened";
+      if (tell(`${said}:${work.id}`)) toast(messages[said]);
+    }
     if (work.progress.skipped > 0 && hasFilm(work.state)) {
       if (tell(`skipped:${work.id}:${work.progress.skipped}`)) toast(messages.skipped(work.progress.skipped));
     }

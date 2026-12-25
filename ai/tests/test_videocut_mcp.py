@@ -253,7 +253,7 @@ class RoundTests(unittest.TestCase):
         self.asked = []
 
     def hand(self, **other):
-        self.planner.hand_round("alice", {**STANDING, "template": "venus-v4", **other})
+        self.planner.hand_round("alice", {**STANDING, "template": "two_versions-v4", **other})
 
     def submit(self, action="accept", tool="videocut_submit_outline"):
         """The status of a submission whose conversation's client answers the server's question with action: a word, an

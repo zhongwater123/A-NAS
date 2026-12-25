@@ -22,7 +22,8 @@ func (e *uploadEnv) stepResult(projectID, step string) string {
 // slots, and GET .../song draws the same ones (决策 2).
 func TestTheSongStepAndGetSongCutTheSameParts(t *testing.T) {
 	e := newVenusJobEnv(t)
-	project := e.generating("k", "a.mov")
+	// Enough pictures for a shot each: fewer would cut the film shorter.
+	project := e.generating("k", "a.mov", "b.mov", "c.mov")
 	e.sweepAfter(time.Second)
 	e.store.RunOnce(t.Context())
 	var kept struct {
@@ -73,6 +74,8 @@ func TestCompletedVenusSongRetainsItsSavedSpan(t *testing.T) {
 	}
 	job, _ := e.venusJob(project.ID)
 	e.store.Exec(t, "UPDATE steps SET result_json=json_set(result_json,'$.music.span.start',2,'$.music.span.end',20) WHERE job_id=? AND name=?", job, app.StepVenusSong)
+	// As a job from before the film's own music was kept with its pick.
+	e.store.Exec(t, `UPDATE steps SET result_json='{"design":"","parts":[]}' WHERE job_id=? AND name=?`, job, app.StepOutline)
 	e.store.Exec(t, "UPDATE venus_timelines SET timeline_json=json_set(timeline_json,'$.duration',18) WHERE project_id=?", project.ID)
 	// As a project from before there were three lengths: it has none of them.
 	e.store.Exec(t, "UPDATE venus_projects SET settings_json=json_remove(json_set(settings_json,'$.filmDuration',18),'$.length','$.lengthMode') WHERE id=?", project.ID)

@@ -308,6 +308,8 @@ func (s *Store) settleJob(ctx context.Context, job claimed, err error, stopping 
 		// job's song is its project's, which stays (#852).
 		if job.kind != KindVenus {
 			s.releaseSong(ctx, job.owner)
+		} else {
+			s.removeJobFiles(job.id) // the pictures' frames
 		}
 		return
 	}

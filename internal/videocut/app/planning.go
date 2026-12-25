@@ -44,10 +44,10 @@ const (
 	// RecutTemplate is a recut's (#596): one 方案, starting from the
 	// version's plan and changing only what the member's sentence asks.
 	RecutTemplate = "recut-v4"
-	// VenusTemplate is a Venus job's (#852, docs/architecture/venus-generate.md
-	// 决策 3): one 方案, a slot a shot taken from the beat's middle, two
-	// spare beats, no merged chorus shots.
-	VenusTemplate = "venus-v4"
+	// VenusTemplate is a Venus job's (docs/specs/venus-pick-by-pictures.md):
+	// the model scores and compares the videos' pictures, then VNAS picks
+	// the film from those kept.
+	VenusTemplate = "venus-pictures-v1"
 )
 
 // templateOf is the template a job with these settings is planned with.
@@ -185,6 +185,14 @@ func (s *Store) VNASPlanner() Planner { return vnasPlanner{s} }
 type vnasPlanner struct{ s *Store }
 
 func (p vnasPlanner) Pick(ctx context.Context, input domain.PlanInput) (json.RawMessage, error) {
+	if input.Settings.Venus != nil {
+		// A film picked by its pictures has no brief of the compute Worker's.
+		answer, taken, err := p.s.planAnswer(ctx, input.JobID, StepOutline, input.PickKey)
+		if err == nil && !taken {
+			err = p.s.awaitPlan(ctx, input.JobID, input.PickKey)
+		}
+		return answer, err
+	}
 	return p.s.planned(ctx, input, StepOutline)
 }
 

@@ -924,5 +924,19 @@ CREATE TABLE venus_picture_answers (
 `, Down: `
 DROP TABLE venus_picture_answers;
 `},
+		// What a film picked by its pictures tells once made: it is shorter
+		// than the length asked for, or has pictures scored below the line.
+		// A Venus job has no shots step any more: one on its way, queued or
+		// half planned when VideoCut was upgraded, plans again under its new
+		// pick key, and the row nothing would take away goes here. Going back
+		// makes the job plan both steps again.
+		{Up: `
+ALTER TABLE venus_projects ADD COLUMN shortened INTEGER NOT NULL DEFAULT 0 CHECK (shortened IN (0, 1));
+ALTER TABLE venus_projects ADD COLUMN few_good_pictures INTEGER NOT NULL DEFAULT 0 CHECK (few_good_pictures IN (0, 1));
+DELETE FROM steps WHERE name = 'shots' AND job_id IN (SELECT id FROM jobs WHERE kind = 'venus' AND state <> 'done');
+`, Down: `
+ALTER TABLE venus_projects DROP COLUMN few_good_pictures;
+ALTER TABLE venus_projects DROP COLUMN shortened;
+`},
 	},
 }

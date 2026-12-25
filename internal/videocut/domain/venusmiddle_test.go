@@ -1,11 +1,11 @@
 package domain_test
 
 import (
+	"bytes"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
-	"maps"
 	"math/rand/v2"
 	"os"
 	"slices"
@@ -16,14 +16,15 @@ import (
 	"github.com/zhongwater123/A-NAS/internal/videocutcompute"
 )
 
-// middleFilms is what films without VenusTimeline.Centre came to before
-// there was one: a digest of each random film's timeline as generated, and
-// one of a run of edits on it. Films already made must keep them.
+// middleFilms are films made before there was a VenusTimeline.Centre, as
+// generating wrote them then, each with the footage it was made from and a
+// digest of a run of edits on it. Films already made must keep them.
 const middleFilms = "testdata/venus-middle-films.json"
 
 type middleFilm struct {
-	Made   string `json:"made"`
-	Edited string `json:"edited"`
+	Timeline domain.VenusTimeline  `json:"timeline"`
+	Footage  domain.VenusFillInput `json:"footage"`
+	Edited   string                `json:"edited"`
 }
 
 // randomFootage is a film and its videos drawn from seed, every time on the
@@ -49,7 +50,6 @@ func randomFootage(seed uint64) (domain.VenusFillInput, map[string][]float32, *r
 	in.Music.Span = domain.VenusSpan{End: at}
 	base := time.Date(2026, 11, 2, 10, 0, 0, 0, time.UTC)
 	means := map[string][]float32{}
-	var beats []string
 	for v := range 1 + r.IntN(9) {
 		video := fmt.Sprintf("asset:%d", v+1)
 		taken := base.Add(time.Duration(v) * time.Minute)
@@ -75,19 +75,11 @@ func randomFootage(seed uint64) (domain.VenusFillInput, map[string][]float32, *r
 			in.Catalog = append(in.Catalog, card.ID)
 			for n := range card.Times {
 				beat := domain.BeatID(card.ID, n+1)
-				beats = append(beats, beat)
 				if r.IntN(8) > 0 {
 					means[beat] = []float32{r.Float32(), r.Float32(), r.Float32()}
 				}
 			}
 		}
-	}
-	for _, part := range in.Music.Parts {
-		picture := domain.VenusFillPicture{Query: "海", Beats: []string{beats[r.IntN(len(beats))], beats[r.IntN(len(beats))]}}
-		for _, slot := range part.Slots {
-			picture.Slots = append(picture.Slots, [2]float64{slot.Start, slot.End})
-		}
-		in.Pictures = append(in.Pictures, []domain.VenusFillPicture{picture})
 	}
 	return in, means, r
 }
@@ -101,8 +93,7 @@ func madeTimeline(in domain.VenusFillInput, means map[string][]float32) (domain.
 	if err := domain.VenusCheck(in.Music, filled.Shots, in.Cards, filled.Clips, in.Starred...); err != nil {
 		return domain.VenusTimeline{}, err
 	}
-	found := domain.VenusFound{Searched: map[string][]string{"海": slices.Sorted(maps.Keys(means))[:min(2, len(means))]}, Means: means}
-	candidates := domain.NewVenusCandidates(in, filled.Shots, found)
+	candidates := domain.NewVenusCandidates(in, filled.Shots, means)
 	kept := make([][]domain.VenusShot, len(filled.Shots))
 	for n := range kept {
 		kept[n] = candidates.For(n)
@@ -151,31 +142,25 @@ func randomEdit(film domain.VenusTimeline, in domain.VenusFillInput, r *rand.Ran
 	return domain.VenusEdit{Kind: domain.VenusRemove, Slot: slot}
 }
 
-// A film made before there was a Centre is generated and edited to exactly
-// what it was. Only a change meant for those films may write the file anew:
+// A film made before there was a Centre is edited to exactly what it was.
+// Only a change meant for those films may write the digests anew:
 // ANAS_WRITE_MIDDLE_FILMS=1 go test ./internal/videocut/domain -run TestFilmsWithoutACentre
 func TestFilmsWithoutACentreKeepTheirWindows(t *testing.T) {
-	digest := func(value any) string {
-		encoded, err := json.Marshal(value)
-		if err != nil {
-			t.Fatal(err)
-		}
-		sum := sha256.Sum256(encoded)
-		return hex.EncodeToString(sum[:8])
+	raw, err := os.ReadFile(middleFilms)
+	if err != nil {
+		t.Fatal(err)
 	}
-	got := make([]middleFilm, 200)
+	var films []middleFilm
+	if err := json.Unmarshal(raw, &films); err != nil {
+		t.Fatal(err)
+	}
 	edited := 0
-	for seed := range got {
-		in, means, r := randomFootage(uint64(seed))
-		film, err := madeTimeline(in, means)
-		if err != nil {
-			got[seed].Made = err.Error()
-			continue
-		}
-		got[seed].Made = digest(film)
-		var steps []any
+	for n := range films {
+		film, in := films[n].Timeline, films[n].Footage
+		r := rand.New(rand.NewPCG(uint64(n), 852))
 		sources := domain.SourcesOf(in)
-		for range 16 {
+		var steps []any
+		for range 80 {
 			edit := randomEdit(film, in, r)
 			next, err := film.Edit(edit, sources)
 			if err != nil {
@@ -187,32 +172,24 @@ func TestFilmsWithoutACentreKeepTheirWindows(t *testing.T) {
 			answer, _ := film.CandidatesAnswer(1+r.IntN(len(film.Shots)), r.IntN(2) == 0)
 			steps = append(steps, next, answer, film.Answer(true, false))
 		}
-		got[seed].Edited = digest(steps)
+		encoded, err := json.Marshal(steps)
+		if err != nil {
+			t.Fatal(err)
+		}
+		sum := sha256.Sum256(encoded)
+		got := hex.EncodeToString(sum[:8])
+		if os.Getenv("ANAS_WRITE_MIDDLE_FILMS") != "" {
+			raw = bytes.Replace(raw, []byte(`"edited":"`+films[n].Edited+`"}`), []byte(`"edited":"`+got+`"}`), 1)
+		} else if got != films[n].Edited {
+			t.Errorf("film %d is edited to %s, was %s", n, got, films[n].Edited)
+		}
 	}
-	if edited < 1000 {
+	if edited < 400 {
 		t.Fatalf("only %d edits were made", edited)
 	}
 	if os.Getenv("ANAS_WRITE_MIDDLE_FILMS") != "" {
-		encoded, _ := json.MarshalIndent(got, "", " ")
-		if err := os.WriteFile(middleFilms, append(encoded, '\n'), 0o644); err != nil {
+		if err := os.WriteFile(middleFilms, raw, 0o644); err != nil {
 			t.Fatal(err)
-		}
-		return
-	}
-	raw, err := os.ReadFile(middleFilms)
-	if err != nil {
-		t.Fatal(err)
-	}
-	var want []middleFilm
-	if err := json.Unmarshal(raw, &want); err != nil {
-		t.Fatal(err)
-	}
-	if len(want) != len(got) {
-		t.Fatalf("%d films kept, %d made", len(want), len(got))
-	}
-	for seed := range got {
-		if got[seed] != want[seed] {
-			t.Errorf("film %d is %+v, was %+v", seed, got[seed], want[seed])
 		}
 	}
 }

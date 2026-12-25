@@ -78,7 +78,7 @@ func TestAVenusEditIsUndoneAndRedoneOnce(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if undone.Revision != 3 || undone.CanUndo || !undone.CanRedo || !reflect.DeepEqual(undone.Shots[0], kept.Shots[0]) || !slices.Equal(undone.ChangedSlots, []int{1}) {
+	if undone.Revision != 3 || undone.CanUndo || !undone.CanRedo || !reflect.DeepEqual(undone.Shots[0], kept.Answer(false, false).Shots[0]) || !slices.Equal(undone.ChangedSlots, []int{1}) {
 		t.Fatalf("undone %+v", undone)
 	}
 	if again, _ := e.store.VenusCandidates(ctx, alice, id, 1, false); !slices.Equal(again.Items, before.Items) {
@@ -358,7 +358,7 @@ func TestVenusReorderIsUndoneInOneStep(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !reflect.DeepEqual(undone.Shots, kept.Shots) || undone.Parts[0].Label != kept.Parts[0].Label {
+	if !reflect.DeepEqual(undone.Shots, kept.Answer(false, false).Shots) || undone.Parts[0].Label != kept.Parts[0].Label {
 		t.Fatal("undo did not put the parts back")
 	}
 	for slot := 1; slot <= len(kept.Shots); slot++ {
@@ -494,7 +494,7 @@ func TestVenusRefusesExpiredFootage(t *testing.T) {
 	e.lib.forget(id)
 	check(edit)
 	kept, err := e.store.VenusTimeline(ctx, alice, id)
-	if err != nil || kept.Revision != film.Revision || kept.CanUndo || !reflect.DeepEqual(kept.Shots, film.Shots) {
+	if err != nil || kept.Revision != film.Revision || kept.CanUndo || !reflect.DeepEqual(kept.Shots, film.Answer(false, false).Shots) {
 		t.Fatalf("failed edit changed film: %+v, %v", kept, err)
 	}
 }

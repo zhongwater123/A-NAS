@@ -97,6 +97,11 @@ func (s *Store) venusPicturesStep() step {
 }
 
 func (s *Store) venusPicturesKey(_ context.Context, run *jobRun) (string, error) {
+	// 素材不足 is known before the model is asked (#952 a): failed here, in
+	// the key, no frame is taken and no round of VNAS spent on it.
+	if err := domain.VenusEnough(venusMaterial(run)); err != nil {
+		return "", failVenusAs(VenusStepGenerate, VenusTooFewAssets, "%v", err)
+	}
 	return digest(run.keys["catalog"], venusPicturesVersion), nil
 }
 
@@ -151,7 +156,7 @@ func (s *Store) venusPicturesWanted(ctx context.Context, run *jobRun) ([]domain.
 	if err != nil || len(models) == 0 {
 		return pictures, err
 	}
-	due, picked, err := s.pictureStep(ctx, run.owner, run.venusProjectID, models[0], pictures)
+	due, picked, err := s.pictureStep(ctx, run.owner, run.venusProjectID, run.id, models[0], pictures)
 	if err != nil || due != nil {
 		return pictures, err
 	}
@@ -183,6 +188,7 @@ type venusPictureWork struct {
 	owner, projectID, model string
 	call                    roundCall
 	settings                domain.JobSettings
+	song                    venusSongResult
 	in                      domain.VenusFillInput
 	pictures                []domain.VenusPicture
 }
@@ -224,7 +230,7 @@ func (s *Store) venusPictureWork(ctx context.Context, owner string, call roundCa
 			return venusPictureWork{}, fmt.Errorf("the job's %s step: %w", name, err)
 		}
 	}
-	work := venusPictureWork{owner: owner, projectID: projectID, model: model, call: call, settings: run.settings}
+	work := venusPictureWork{owner: owner, projectID: projectID, model: model, call: call, settings: run.settings, song: run.venusSong}
 	work.in, work.pictures = venusPicturesOf(run)
 	return work, nil
 }
@@ -233,8 +239,10 @@ func (s *Store) venusPictureWork(ctx context.Context, owner string, call roundCa
 // once it answered them all, what it picked. Up to a hundred sheets are
 // scored at a time. The pictures that stayed are then compared at once: after
 // a single request the model is shown the same sheets, so that this goes on
-// from it; after several, only those that stayed.
-func (s *Store) pictureStep(ctx context.Context, owner, projectID, model string, pictures []domain.VenusPicture) (*venusPictureStep, domain.VenusPicked, error) {
+// from it; after several, only those that stayed. A video gone while jobID is
+// made changes the pictures' numbers, and so every request: what the job was
+// answered of those left still holds (pictureMemory).
+func (s *Store) pictureStep(ctx context.Context, owner, projectID, jobID, model string, pictures []domain.VenusPicture) (*venusPictureStep, domain.VenusPicked, error) {
 	none := domain.VenusPicked{}
 	kept := func(key string, into any) (bool, error) {
 		answer, err := s.db.VenusPictureAnswer(ctx, owner, projectID, key)
@@ -246,6 +254,7 @@ func (s *Store) pictureStep(ctx context.Context, owner, projectID, model string,
 		}
 		return true, json.Unmarshal([]byte(answer), into)
 	}
+	memory := pictureMemory{s: s, owner: owner, projectID: projectID, jobID: jobID, model: model}
 	scores := make(map[string]float64, len(pictures))
 	batches := domain.VenusPictureBatches(pictures)
 	for i, batch := range batches {
@@ -255,7 +264,12 @@ func (s *Store) pictureStep(ctx context.Context, owner, projectID, model string,
 		if found, err := kept(due.key, &answer); err != nil {
 			return nil, none, err
 		} else if !found {
-			return &due, none, nil
+			if answer.Scores, err = memory.scores(ctx, batch); err != nil {
+				return nil, none, err
+			}
+			if answer.Scores == nil {
+				return &due, none, nil
+			}
 		}
 		maps.Copy(scores, answer.Scores)
 	}
@@ -275,21 +289,138 @@ func (s *Store) pictureStep(ctx context.Context, owner, projectID, model string,
 		if found, err := kept(due.key, &groups); err != nil {
 			return nil, none, err
 		} else if !found {
-			return &due, none, nil
+			var known bool
+			if groups.Groups, known, err = memory.groups(ctx, stayed); err != nil {
+				return nil, none, err
+			}
+			if !known {
+				return &due, none, nil
+			}
 		}
 	}
 	return nil, domain.VenusPickedOf(pictures, scores, stayed, groups.Groups), nil
 }
 
-// The answers as they are kept.
+// The answers as they are kept, each with what it was answered of.
 type (
 	keptScores struct {
 		Scores map[string]float64 `json:"scores"`
+		answeredOf
 	}
 	keptGroups struct {
 		Groups [][]string `json:"groups"`
+		answeredOf
+	}
+	// answeredOf is the job asked for, the prompt, and the moment
+	// (pictureMoment) of each picture the answer says something of, by its
+	// number then.
+	answeredOf struct {
+		Job     string            `json:"job"`
+		Prompt  string            `json:"prompt"`
+		Moments map[string]string `json:"moments"`
 	}
 )
+
+// pictureMoment names a picture by what stays the same when another video
+// goes: its video, that video's content, and the moment.
+func pictureMoment(picture domain.VenusPicture) string {
+	return digest(picture.Video, picture.ObjectID, exact(picture.At))[:20]
+}
+
+func answeredFor(jobID, prompt string, pictures []domain.VenusPicture) answeredOf {
+	of := answeredOf{Job: jobID, Prompt: prompt, Moments: make(map[string]string, len(pictures))}
+	for _, picture := range pictures {
+		of.Moments[picture.ID] = pictureMoment(picture)
+	}
+	return of
+}
+
+// pictureMemory is what a model answered before of a job's pictures. Another
+// job's answers are not in it: a member who changes the videos and makes the
+// film again has them scored together again.
+type pictureMemory struct {
+	s                              *Store
+	owner, projectID, jobID, model string
+}
+
+// scores are the scores of pictures, by their numbers now; nil when one of
+// them was never scored.
+func (m pictureMemory) scores(ctx context.Context, pictures []domain.VenusPicture) (map[string]float64, error) {
+	answers, err := m.s.db.VenusPictureAnswers(ctx, m.owner, m.projectID, StepScore, m.model)
+	if err != nil {
+		return nil, err
+	}
+	known := map[string]float64{}
+	for _, answer := range answers {
+		var kept keptScores
+		if err := json.Unmarshal([]byte(answer), &kept); err != nil {
+			return nil, err
+		}
+		if kept.Job != m.jobID || kept.Prompt != venusScorePrompt {
+			continue
+		}
+		for id, moment := range kept.Moments {
+			if _, later := known[moment]; !later {
+				known[moment] = kept.Scores[id]
+			}
+		}
+	}
+	scores := make(map[string]float64, len(pictures))
+	for _, picture := range pictures {
+		score, ok := known[pictureMoment(picture)]
+		if !ok {
+			return nil, nil
+		}
+		scores[picture.ID] = score
+	}
+	return scores, nil
+}
+
+// groups are the repeats among stayed, by their numbers now, when all of
+// them were compared before; false when they were not. Where the picture to
+// keep of a group is gone, the next one is.
+func (m pictureMemory) groups(ctx context.Context, stayed []domain.VenusPicture) ([][]string, bool, error) {
+	answers, err := m.s.db.VenusPictureAnswers(ctx, m.owner, m.projectID, StepDedup, m.model)
+	if err != nil {
+		return nil, false, err
+	}
+	now := make(map[string]string, len(stayed))
+	for _, picture := range stayed {
+		now[pictureMoment(picture)] = picture.ID
+	}
+	for _, answer := range answers {
+		var kept keptGroups
+		if err := json.Unmarshal([]byte(answer), &kept); err != nil {
+			return nil, false, err
+		}
+		if kept.Job != m.jobID || kept.Prompt != venusDedupPrompt {
+			continue
+		}
+		compared := 0
+		for _, moment := range kept.Moments {
+			if now[moment] != "" {
+				compared++
+			}
+		}
+		if compared != len(stayed) {
+			continue
+		}
+		var groups [][]string
+		for _, group := range kept.Groups {
+			var left []string
+			for _, id := range group {
+				if at := now[kept.Moments[id]]; at != "" {
+					left = append(left, at)
+				}
+			}
+			if len(left) > 1 {
+				groups = append(groups, left)
+			}
+		}
+		return groups, true, nil
+	}
+	return nil, false, nil
+}
 
 // pictureKey names a request by what the model answers from: the step, its
 // prompt, the model, and the pictures in order, each by its number, which the
@@ -372,7 +503,8 @@ func sheetIDs(sheets [][]domain.VenusPicture) [][]string {
 
 // NextPictures is what owner's round on jobID asks model next: to score the
 // pictures, to compare those that stayed, then what the film needs
-// (nextVenusFilm); or that the round is over or the job cancelled.
+// (nextVenusFilm); or that the film is taken, the round over or the job
+// cancelled.
 func (s *Store) NextPictures(ctx context.Context, owner, jobID, token, model string) (any, error) {
 	if !pictureModelFormat.MatchString(model) {
 		return nil, domain.ErrInvalid
@@ -384,6 +516,12 @@ func (s *Store) NextPictures(ctx context.Context, owner, jobID, token, model str
 	if over != nil {
 		return pictureStatusOf(*over), nil
 	}
+	// Taken, the job has gone on, and may have ended: nothing of it is read.
+	if _, taken, err := s.planAnswer(ctx, jobID, StepOutline, call.pickKey); err != nil {
+		return nil, err
+	} else if taken && call.venus {
+		return pictureStatus{Status: pictureDone}, nil
+	}
 	work, err := s.venusPictureWork(ctx, owner, call, model)
 	if errors.Is(err, domain.ErrRoundOver) {
 		return pictureStatus{Status: ToolRoundOver}, nil
@@ -391,7 +529,7 @@ func (s *Store) NextPictures(ctx context.Context, owner, jobID, token, model str
 	if err != nil {
 		return nil, err
 	}
-	due, picked, err := s.pictureStep(ctx, owner, work.projectID, model, work.pictures)
+	due, picked, err := s.pictureStep(ctx, owner, work.projectID, jobID, model, work.pictures)
 	if err != nil {
 		return nil, err
 	}
@@ -408,13 +546,6 @@ func (s *Store) NextPictures(ctx context.Context, owner, jobID, token, model str
 		request.Kept = pictureIDs(due.kept)
 	}
 	return request, nil
-}
-
-// nextVenusFilm is what comes once the pictures are picked: the film's own
-// request (docs/specs/venus-pick-by-pictures.md, 分工与提交, E). Until that is
-// built the round has nothing more to do.
-func (s *Store) nextVenusFilm(_ context.Context, _ venusPictureWork, _ domain.VenusPicked) (any, error) {
-	return pictureStatus{Status: ToolRoundOver}, nil
 }
 
 // AnswerPictures checks model's answer to the request key of owner's round on
@@ -445,7 +576,7 @@ func (s *Store) AnswerPictures(ctx context.Context, owner, jobID, token, key, mo
 	} else if !errors.Is(err, db.ErrNotFound) {
 		return nil, err
 	}
-	due, _, err := s.pictureStep(ctx, owner, work.projectID, model, work.pictures)
+	due, _, err := s.pictureStep(ctx, owner, work.projectID, jobID, model, work.pictures)
 	if err != nil {
 		return nil, err
 	}
@@ -459,11 +590,11 @@ func (s *Store) AnswerPictures(ctx context.Context, owner, jobID, token, key, mo
 	} else if due.name == StepScore {
 		var scores map[string]float64
 		scores, reasons = domain.CheckVenusScores(answer, due.pictures)
-		good = keptScores{Scores: scores}
+		good = keptScores{Scores: scores, answeredOf: answeredFor(jobID, venusScorePrompt, due.pictures)}
 	} else {
 		var groups [][]string
 		groups, reasons = domain.CheckVenusGroups(answer, due.kept)
-		good = keptGroups{Groups: groups}
+		good = keptGroups{Groups: groups, answeredOf: answeredFor(jobID, venusDedupPrompt, due.kept)}
 	}
 	if len(reasons) > 0 {
 		refused, err := s.refuse(ctx, owner, jobID, token, reasons)

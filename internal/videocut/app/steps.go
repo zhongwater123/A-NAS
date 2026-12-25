@@ -76,9 +76,10 @@ type jobRun struct {
 	timeline timelineResult
 	render   renderResult
 	// A Venus job's (#852): the song's structure its venus-song key read,
-	// and the step's result.
+	// the step's result, and the film picked.
 	venusStructure *videocutcompute.Structure
 	venusSong      venusSongResult
+	venusFilm      domain.VenusPickedFilm
 }
 
 // stepKey names a step's input for a run: a step whose key is the one its
@@ -967,12 +968,7 @@ func (s *Store) planInput(run *jobRun, step string) domain.PlanInput {
 	for _, id := range run.catalog.Catalog {
 		cards = append(cards, run.catalog.Cards[id])
 	}
-	music := run.excerpt.Music
-	if run.settings.Venus != nil {
-		// A Venus job's music is its venus-song step's (#852).
-		music = venusPlanMusic(run.venusSong)
-	}
-	return domain.PlanInput{JobID: run.id, Plan: run.plan, Cards: cards, Music: music, Settings: run.settings, Picked: run.picked,
+	return domain.PlanInput{JobID: run.id, Plan: run.plan, Cards: cards, Music: run.excerpt.Music, Settings: run.settings, Picked: run.picked,
 		StepKey: run.keys[planStep(step, run.plan)], PickKey: run.keys["pick"]}
 }
 
@@ -990,24 +986,30 @@ func (s *Store) plan(ctx context.Context, run *jobRun, step string, ask func(con
 		return answer, err
 	}
 	answer, err := ask(ctx, s.planInput(run, step))
-	switch {
-	case errors.Is(err, domain.ErrPlanPending):
-		return nil, &stepWait{reason: WaitVNAS, delay: waitPoll, detail: planDetail(err)}
-	case errors.Is(err, domain.ErrPlanUnknown):
-		return nil, &stepNeeds{reason: NeedVNASUnknown, err: err}
-	case errors.Is(err, domain.ErrPlanInvalid):
-		return nil, &stepNeeds{reason: NeedPlanInvalid, err: err}
-	case errors.Is(err, domain.ErrPlanFailed):
-		// Planned as many rounds as a job is, none finished: the job fails
-		// and says why, and the member plans it again with one click (Replan).
-		return nil, &domain.StepFailed{Err: err, Reason: FailPlanning}
-	case err != nil:
-		return nil, err
+	if err != nil {
+		return nil, planStepError(err)
 	}
 	if !json.Valid(answer) {
 		return nil, &stepNeeds{reason: NeedPlanInvalid, err: errors.New("the plan is not JSON")}
 	}
 	return answer, s.db.AcceptPlan(ctx, run.id, run.plan, step, run.keys["catalog"], string(answer), s.now())
+}
+
+// planStepError is what a planning step makes of the planner's err.
+func planStepError(err error) error {
+	switch {
+	case errors.Is(err, domain.ErrPlanPending):
+		return &stepWait{reason: WaitVNAS, delay: waitPoll, detail: planDetail(err)}
+	case errors.Is(err, domain.ErrPlanUnknown):
+		return &stepNeeds{reason: NeedVNASUnknown, err: err}
+	case errors.Is(err, domain.ErrPlanInvalid):
+		return &stepNeeds{reason: NeedPlanInvalid, err: err}
+	case errors.Is(err, domain.ErrPlanFailed):
+		// Planned as many rounds as a job is, none finished: the job fails
+		// and says why, and the member plans it again with one click (Replan).
+		return &domain.StepFailed{Err: err, Reason: FailPlanning}
+	}
+	return err
 }
 
 func (s *Store) pick(ctx context.Context, run *jobRun) (any, error) {

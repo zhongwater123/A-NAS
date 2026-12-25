@@ -36,6 +36,11 @@ export const cut = {
   partName: (section: string, n?: number) => (n === undefined ? section : `${section} ${n}`),
   partSummary: "段落描述",
   fewAssets: "素材较少，成片可能重复",
+  // The film's pictures were chosen by a model that saw them
+  // (docs/specs/venus-pick-by-pictures.md): too few good ones for the length
+  // asked for, or for even the shortest.
+  shortened: "好看的画面不够，已改成较短的版本",
+  fewGoodPictures: "好看的画面较少",
   slow: "比预计慢，仍在处理",
   // 生成中 (M5-1): the three bars, then the estimate line's three parts,
   // joined by · as the spec and the prepare page write them (12-06).
@@ -56,7 +61,8 @@ export const cut = {
   makingKeepOpen: "上传期间请勿关闭页面",
   makingStage: {
     waiting_vnas: "正在等待 VNAS",
-    planning: "VNAS 正在规划",
+    picking: "正在挑选画面",
+    planning: "正在排片",
     arranging: "正在拼接成片",
   },
   // 生成失败 (M5-3), as the prototype's #wait-fail: the reason after it.
