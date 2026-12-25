@@ -45,7 +45,7 @@ export function useSnapshot<T>(read: (signal: AbortSignal) => Promise<T>, shown 
     // A refetch would read even while disabled. The buttons that call this are
     // out of sight then, so a call that comes anyway does nothing.
     retry: () => {
-      if (enabled) void query.refetch();
+      if (enabled) void query.refetch({ cancelRefetch: false });
     },
   };
 }
