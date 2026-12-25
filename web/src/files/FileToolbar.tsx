@@ -105,7 +105,9 @@ export function FileNavigationBar({
       </select>
       <nav className={styles.fileBreadcrumb} aria-label="当前路径">
         <FolderOpen />
-        <button onClick={() => onNavigate(0)}>{locationLabel || "空间"}</button>
+        <button aria-current={trail.length === 0 ? "page" : undefined} onClick={() => onNavigate(0)}>
+          {locationLabel || "空间"}
+        </button>
         {trail.map((item, index) => (
           <span key={item.id}>
             <ChevronRight />
