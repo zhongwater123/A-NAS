@@ -53,7 +53,7 @@ func TestEditingRequestsAreBoundedBeforeFFmpegRuns(t *testing.T) {
 		jpeg(FramesRequest{Times: []float64{1}, LongEdge: 512}),
 		jpeg(FramesRequest{Start: 2, End: 62, Rate: 0.5, LongEdge: 1920}),
 		jpeg(FramesRequest{End: 300, Rate: 2, Width: 64}),
-		gray(FramesRequest{Start: 0, End: 30, Rate: 10, Width: 320, Height: 180}),
+		gray(FramesRequest{Start: 0, End: 30, Rate: 10, Width: 320, Height: 180, Threads: 2}),
 		gray(FramesRequest{Times: []float64{4.25}, Width: 1920, Height: 3414, Turned: true}),
 		// 64 MiB of gray frames exactly: 1,024 frames of 256×256.
 		gray(FramesRequest{End: 1024, Rate: 1, Width: 256, Height: 256}),
@@ -85,6 +85,8 @@ func TestEditingRequestsAreBoundedBeforeFFmpegRuns(t *testing.T) {
 	invalid := []FramesRequest{
 		{Times: []float64{1}, Width: 512, Quality: 3},
 		jpeg(FramesRequest{Width: 512}),
+		jpeg(FramesRequest{Times: []float64{1}, Width: 512, Threads: 5}),
+		jpeg(FramesRequest{Times: []float64{1}, Width: 512, Threads: -1}),
 		jpeg(FramesRequest{Times: []float64{2, 1}, Width: 512}),
 		jpeg(FramesRequest{Times: []float64{1, 1}, Width: 512}),
 		jpeg(FramesRequest{Times: []float64{-1}, Width: 512}),
@@ -197,6 +199,10 @@ func TestEditingCommandsAreBuiltFromNumbers(t *testing.T) {
 	if joined := strings.Join(args, " "); !strings.Contains(joined, "-ss 2.500 -i fd:") || !strings.Contains(joined, "-vf hflip,vflip,scale=512:-2") ||
 		!strings.HasSuffix(joined, "-q:v 3 -c:v mjpeg -f image2 pipe:1") || !strings.Contains(joined, "-filter_threads 4 -threads 4") {
 		t.Errorf("frame command = %s", joined)
+	}
+	_, args = tools.frameCommand(FramesRequest{Format: FormatJPEG, Width: 512, Quality: 3, Threads: 2}, 2.5)
+	if joined := strings.Join(args, " "); !strings.Contains(joined, "-filter_threads 2 -threads 2 -ss 2.500") {
+		t.Errorf("frame command of two threads = %s", joined)
 	}
 	// A range reads a step before Start and past End, and stops at its count.
 	_, args = tools.rangeCommand(FramesRequest{Format: FormatGray, Start: 1, End: 3, Rate: 10, Width: 320, Height: 180})

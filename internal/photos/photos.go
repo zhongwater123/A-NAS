@@ -212,8 +212,12 @@ type Options struct {
 	// videos the montage center's grants ask for and measures their quality
 	// (ADR 0038); nil leaves that analysis waiting after the windows.
 	Compute MontageCompute
-	Now     func() time.Time
-	Random  io.Reader
+	// MontageLanes is how many of those videos RunAI analyses at once; 0 or
+	// 1 is one after another. The caller, which knows the machine, sets it;
+	// the FFmpeg worker has room for two (ffmpegworker.Analysis).
+	MontageLanes int
+	Now          func() time.Time
+	Random       io.Reader
 	// TrashRetention defaults to DefaultTrashRetention.
 	TrashRetention time.Duration
 	// MaxImportBytes defaults to DefaultMaxImportBytes.
@@ -373,7 +377,7 @@ func Open(root string, options Options) (*Service, error) {
 		return nil, err
 	}
 	service := &Service{
-		db: db, root: opened, rootPath: root, release: options.Release, media: options.Media, compute: options.Compute,
+		db: db, root: opened, rootPath: root, release: options.Release, media: options.Media, compute: takingTurns(options.Compute),
 		streams: mediaplay.NewSlots(mediaplay.Conversions, mediaplay.ConversionWait),
 		now:     options.Now, random: options.Random,
 		trashRetention: options.TrashRetention, maxImportBytes: options.MaxImportBytes, maxVideoBytes: options.MaxVideoBytes,
@@ -384,7 +388,7 @@ func Open(root string, options Options) (*Service, error) {
 		vectors: options.Vectors, onVectorFallback: options.OnVectorFallback,
 	}
 	service.closed, service.closeWorkers = context.WithCancel(context.Background())
-	service.ai = newAIRunner(service)
+	service.ai = newAIRunner(service, options.MontageLanes)
 	if options.DisableCapacityReserve {
 		service.admits = func(string, int64) (bool, error) { return true, nil }
 	}

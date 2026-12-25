@@ -181,7 +181,7 @@ func runPhotoService(logger *slog.Logger) error {
 		Logger:              logger,
 		AI:                  aiworker.Client{SocketPath: config.AISocket},
 		AIQuietPeriod:       config.Quiet,
-		Photos: photos.Options{Media: config.Media.client(), Release: version,
+		Photos: photos.Options{Media: config.Media.client(), Release: version, MontageLanes: photoservice.MontageLanes(),
 			Compute: photoservice.MontageCompute(videocutcompute.Client{SocketPath: config.ComputeSocket})},
 		Vectors: vectors,
 	})

@@ -26,6 +26,11 @@ type aiRunner struct {
 	// ahead is the detection rendered while the Worker detected the one
 	// before.
 	ahead detectionAhead
+	// lanes is how many videos of the montage center are analysed at once
+	// (montagelanes.go), and encoding gives their frames turns at the
+	// Worker.
+	lanes    int
+	encoding turns
 
 	mu sync.Mutex
 	// model, detector, faces, animals, reader and describer are the
@@ -33,6 +38,8 @@ type aiRunner struct {
 	// empty until a round asks. windows is the identity of the window
 	// vectors that model makes.
 	model, detector, faces, animals, reader, describer, windows string
+	// info is what the Worker said when model was recorded.
+	info EmbedderInfo
 	// generation counts the times they were forgotten, so that a requeue
 	// running meanwhile does not record them again.
 	generation int
@@ -47,8 +54,8 @@ type aiRunner struct {
 	scanned int
 }
 
-func newAIRunner(lib *Service) *aiRunner {
-	return &aiRunner{lib: lib, wake: make(chan struct{}, 1), need: lib.storedMemoryNeed()}
+func newAIRunner(lib *Service, lanes int) *aiRunner {
+	return &aiRunner{lib: lib, wake: make(chan struct{}, 1), need: lib.storedMemoryNeed(), lanes: lanes, encoding: newTurns()}
 }
 
 // workerFile keeps what the AI Worker last said about itself, across starts
@@ -180,7 +187,12 @@ func (r *aiRunner) run(ctx context.Context, embedder Embedder, gate Gate, idle t
 		}
 	}()
 	for {
-		processed, err := r.round(ctx, embedder, gate)
+		processed, err := r.montagePictures(ctx, embedder, gate)
+		if err == nil {
+			var worked bool
+			worked, err = r.round(ctx, embedder, gate)
+			processed = processed || worked
+		}
 		if err != nil && ctx.Err() == nil && logError != nil {
 			logError(err)
 		}
@@ -894,7 +906,7 @@ ON CONFLICT(object_id, derivation) DO NOTHING`, now, now, petsDerivation, info.A
 	defer r.mu.Unlock()
 	if r.generation == generation {
 		r.model, r.detector, r.faces, r.animals, r.reader = info.Model, info.Detector, info.Faces, info.Animals, info.OCR
-		r.describer = info.Describer
+		r.describer, r.info = info.Describer, info
 		r.windows = windowsIdentity(info.Model, info.Dimensions)
 	}
 	return nil

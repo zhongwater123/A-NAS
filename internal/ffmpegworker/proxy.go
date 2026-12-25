@@ -178,7 +178,7 @@ func proxyTimeout(duration float64) time.Duration {
 // one between.
 func proxyEncoder() []string {
 	return []string{"-c:v", "libx264", "-preset", "veryfast", "-crf", "23", "-maxrate", "4M", "-bufsize", "8M",
-		"-force_key_frames", "expr:gte(t,n_forced)", "-pix_fmt", "yuv420p", "-threads", editThreads}
+		"-force_key_frames", "expr:gte(t,n_forced)", "-pix_fmt", "yuv420p", "-threads", strconv.Itoa(editThreads)}
 }
 
 // proxyScale caps the shorter side at proxyShortSide without enlarging,
