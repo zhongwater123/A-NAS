@@ -24,8 +24,8 @@
   outline: none;
   user-select: none;
 }
-.ph-app button,
-.ph-app input {
+/* The toolbar and other controls supply their own weights and colors. */
+:where(.ph-app) :where(button, input) {
   font: inherit;
   color: inherit;
 }
