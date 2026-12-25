@@ -303,7 +303,7 @@ db.execute("INSERT INTO pending_snapshots(id, space_id, created_at) VALUES(?,?,?
 db.commit()
 PY
 systemctl start anas-api
-for _ in $(seq 1 100); do curl -fsS "$api/healthz" >/dev/null 2>&1 && break; sleep 0.2; done
+wait_for_api "$api" 100 "after restarting for the upload checks"
 check "after the Product Service restarts, Web resolves the SMB-renamed upload only by its new name" \
   quiet resumed_web_read /tmp/resumable-after-restart.bin
 check "the SMB replacement hash survives the Product Service restart" \

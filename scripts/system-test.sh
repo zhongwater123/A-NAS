@@ -410,7 +410,10 @@ done
 # service restarts after it, as the package orders them: a restarted Product
 # Service gives the share bridge a new generation, and until the share
 # service's next check notices, every new share fails as withdrawn.
-for _ in $(seq 1 100); do curl -fsS http://127.0.0.1:8080/healthz >/dev/null 2>&1 && break; sleep 0.2; done
+# shellcheck source=lib/system-test-health.sh
+. /src/scripts/lib/system-test-health.sh
+api=http://127.0.0.1:8080
+wait_for_api "$api" 100 "before recording the data volume"
 systemctl stop anas-shares anas-api
 setpriv --reuid=a-nas --regid=a-nas --init-groups python3 - "$data_disk" "$volume_uuid" <<'PY'
 import json, sqlite3, sys
@@ -576,7 +579,6 @@ verified() { # UNIT_FILE...: systemd-analyze verify reports nothing, not even a 
   printf '%s\n' "$report" >&2
   return 1
 }
-api=http://127.0.0.1:8080
 data=/srv/a-nas/data
 
 # --- The first install took over from the installation before the packages.
@@ -733,7 +735,7 @@ lacks_group() {
 check "the local console is not in the staging account's group" lacks_group a-nas-kiosk anas-dev
 check "the package leaves the local console disabled" \
   test "$(systemctl is-enabled anas-kiosk@tty1.service 2>/dev/null)" = disabled
-for _ in $(seq 1 50); do curl -fsS "$api/healthz" >/dev/null 2>&1 && break; sleep 0.2; done
+wait_for_api "$api" 50 "before creating the test accounts"
 
 # --- Accounts: an administrator and a member, each with one Linux identity.
 owner_password=$(secret)

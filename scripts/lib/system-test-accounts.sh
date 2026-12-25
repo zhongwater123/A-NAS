@@ -40,7 +40,7 @@ kill "$carol_client" 2>/dev/null || true
 # Every start synchronizes identities, the disabled member's SMB entry too.
 synced_at=$(journal_mark)
 systemctl restart anas-api
-for _ in $(seq 1 100); do curl -fsS "$api/healthz" >/dev/null 2>&1 && break; sleep 0.2; done
+wait_for_api "$api" 100 "after restarting with a disabled member"
 check "the Product Service's start synchronizes identities with a disabled SMB account" \
   journal_wait 30 "$synced_at" 'identity synchronization succeeded' -u anas-api
 

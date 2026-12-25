@@ -359,7 +359,7 @@ check "the montage center is not served while its switch is off" \
 printf 'Environment=ANAS_MONTAGE_ENABLED=1\n' >> /etc/systemd/system/anas-api.service.d/system-test.conf
 systemctl daemon-reload
 systemctl restart anas-api
-for _ in $(seq 1 50); do curl -fsS "$api/healthz" >/dev/null 2>&1 && break; sleep 0.2; done
+wait_for_api "$api" 50 "after enabling montage"
 check "with its switch on the desktop is told the montage center is there" \
   test "$(status_of -b /tmp/alice.jar "$api/api/v1/montage")" = 204
 check "a member lists her montage projects through the montage service" \

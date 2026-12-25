@@ -98,7 +98,7 @@ check "file previews return an ETag" test -n "$preview_etag"
 check "file preview cache is private to Product Service" test "$(stat -c '%a %U' /var/lib/a-nas/file-previews)" = "700 a-nas"
 systemctl stop anas-ffmpeg.socket
 systemctl restart anas-api
-for _ in $(seq 1 100); do curl -fsS "$api/healthz" >/dev/null 2>&1 && break; sleep 0.2; done
+wait_for_api "$api" 100 "after restarting without the decoder"
 check "video preview survives restart without the decoder" \
   curl -fsS -b /tmp/alice.jar "$api/api/v1/files/$video_file/preview?size=thumbnail" -o /tmp/video-preview-restarted.jpg
 check "persisted video preview is unchanged" cmp /tmp/video-preview.jpg /tmp/video-preview-restarted.jpg
