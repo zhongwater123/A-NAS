@@ -1,0 +1,165 @@
+/* A toolbar without room for everything in it (useRowFit). First the slider
+   of the photo size goes, its two buttons stay, and 添加照片 keeps its icon
+   alone; the selection's buttons move closer. Then the search box and the
+   photo size take a second row, as on a phone, and the selection's buttons
+   keep their icons alone. */
+.ph-toolbar-row[data-tight] .ph-zoom input,
+.ph-toolbar-row[data-tight] > .ph-button:not(:global(.primary)) span {
+  display: none;
+}
+.ph-selection-row[data-tight] {
+  gap: 4px;
+}
+.ph-selection-row[data-tight] > button:not(.ph-icon-button) {
+  padding: 0 9px;
+}
+.ph-toolbar-row[data-tight="2"]:not(.ph-selection-row) {
+  flex-wrap: wrap;
+  row-gap: 8px;
+}
+.ph-toolbar-row[data-tight="2"]:not(.ph-selection-row) > .ph-search {
+  order: 1;
+  flex: 1 1 calc(100% - 74px);
+}
+.ph-toolbar-row[data-tight="2"]:not(.ph-selection-row) > .ph-zoom {
+  order: 2;
+}
+/* Out of sight, but still the buttons' names. */
+.ph-selection-row[data-tight="2"] > button span {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+}
+
+/* Narrow windows: the sidebar slides over the photos. */
+.ph-app.narrow .ph-sidebar {
+  position: absolute;
+  z-index: 20;
+  top: 0;
+  bottom: 0;
+  left: 0;
+  box-shadow: 0 0 40px rgba(10, 14, 22, 0.25);
+  animation: ph-slide 0.22s var(--ph-ease);
+}
+.ph-scrim {
+  position: absolute;
+  z-index: 19;
+  inset: 0;
+  background: rgba(15, 18, 25, 0.25);
+}
+.ph-app.narrow .ph-zoom input {
+  display: none;
+}
+.ph-app.narrow .ph-search {
+  width: auto;
+  flex: 1;
+}
+.ph-app.narrow .ph-title small {
+  display: none;
+}
+/* Phone width: the search box gets the second row, so the title, the photo
+   size and 上传 stay on the first and in sight. */
+.ph-app.compact .ph-toolbar-row:not(.ph-selection-row) {
+  flex-wrap: wrap;
+  row-gap: 8px;
+}
+.ph-app.compact .ph-toolbar-row:not(.ph-selection-row) > .ph-search {
+  order: 1;
+  flex: 1 1 calc(100% - 74px);
+}
+/* The photo size follows the search box on the second row; a page without
+   the search box gives it a row of its own at the end. */
+.ph-app.compact .ph-toolbar-row:not(.ph-selection-row) > .ph-zoom {
+  order: 2;
+}
+.ph-app.compact .ph-toolbar-row > .ph-button:not(:global(.primary)) span {
+  display: none;
+}
+.ph-app.compact .ph-title {
+  min-width: 0;
+}
+/* Six actions of an album's photos beside the count, on a 360px phone. */
+.ph-app.compact .ph-selection-row[data-tight="2"] > button:not(.ph-icon-button) {
+  padding: 0 6px;
+}
+/* A phone: no sidebar. Its places are a row under the toolbar (PlacesBar).
+   上传 keeps its word as on a computer (.narrow:not(.phone) below). */
+.ph-places {
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  overflow-x: auto;
+  margin: 0 -14px -10px -12px;
+  padding: 0 14px 0 12px;
+  scrollbar-width: none;
+}
+.ph-places::-webkit-scrollbar {
+  display: none;
+}
+.ph-places .ph-libraries {
+  flex: none;
+  margin: 0;
+  padding: 2px;
+}
+.ph-places .ph-libraries button {
+  flex: none;
+  height: 28px;
+  padding: 0 12px;
+}
+.ph-place-tabs {
+  flex: none;
+  display: flex;
+  gap: 2px;
+}
+.ph-place-tabs button {
+  position: relative;
+  height: 40px;
+  border: 0;
+  padding: 0 10px;
+  color: var(--ph-muted);
+  background: transparent;
+  font-weight: 600;
+  white-space: nowrap;
+}
+.ph-place-tabs button.active {
+  color: var(--ph-ink);
+}
+.ph-place-tabs button.active::after {
+  content: "";
+  position: absolute;
+  left: 10px;
+  right: 10px;
+  bottom: 0;
+  height: 2px;
+  border-radius: 2px;
+  background: var(--ph-accent);
+}
+.ph-app.narrow:not(.phone) .ph-button:global(.primary) span,
+.ph-app.narrow .ph-selection-hint {
+  display: none;
+}
+.ph-app.narrow .ph-image-replace span {
+  display: none;
+}
+/* The viewer's information goes below the photo instead of beside it, so the
+   bar and the arrows stay on the photo. */
+.ph-app.narrow .ph-viewer {
+  flex-direction: column;
+}
+.ph-app.narrow .ph-viewer-info {
+  width: auto;
+  height: 0;
+  transition: height 0.3s var(--ph-ease);
+}
+.ph-app.narrow .ph-viewer.with-info .ph-viewer-info {
+  width: auto;
+  height: 55%;
+  border-left: 0;
+  border-top: 1px solid rgba(255, 255, 255, 0.06);
+}
+.ph-app.narrow .ph-details {
+  width: auto;
+}

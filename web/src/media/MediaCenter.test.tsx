@@ -13,7 +13,7 @@ import { transferStore } from "../transfers/store";
 import type { Episode, MediaLibrary, ShowDetail, Title, TitleResults, VideoDetail } from "./api";
 import { LibraryDialog } from "./Libraries";
 import { MediaCenter } from "./MediaCenter";
-import { Player } from "./Player";
+import { Player, subtitleFor } from "./Player";
 
 const art = { poster: true, backdrop: true, thumb: true, version: "1" };
 const film: Title = {
@@ -589,7 +589,7 @@ describe("MediaCenter", () => {
     );
     const user = userEvent.setup();
     render(<MediaCenter userId="user:admin" isAdmin />);
-    expect(await screen.findByRole("heading", { name: "把你的视频变成私人影院" })).toBeTruthy();
+    expect(await screen.findByRole("heading", { name: "还没有媒体库" })).toBeTruthy();
     await user.click(screen.getByRole("button", { name: "新建媒体库" }));
 
     const dialog = await screen.findByRole("dialog", { name: "新建媒体库" });
@@ -677,6 +677,17 @@ describe("MediaCenter", () => {
     expect(document.activeElement).toBe(dialog);
     fireEvent.keyDown(dialog, { key: "Escape" });
     expect(screen.queryByRole("dialog", { name: "上传视频" })).toBeNull();
+  });
+
+  it("keeps the shelf link and play button typography above the window defaults", async () => {
+    serve([library]);
+    render(<MediaCenter userId="user:admin" isAdmin />);
+    const recent = await screen.findByRole("region", { name: "最近添加" });
+    const more = getComputedStyle(within(recent).getByRole("button", { name: "查看全部" }));
+    expect(more.fontSize).toBe("12px");
+    expect(more.fontWeight).toBe("600");
+    const hero = screen.getByRole("region", { name: "精选" });
+    expect(getComputedStyle(within(hero).getByRole("button", { name: /继续播放/ })).fontWeight).toBe("650");
   });
 
   it("shows the home rows and navigates the sidebar", async () => {
@@ -1498,6 +1509,102 @@ describe("MediaCenter", () => {
     // A key leaves a notice of what it did.
     fireEvent.keyDown(document.activeElement!, { key: "ArrowDown" });
     expect(within(player).getByText("音量 90%")).toBeTruthy();
+  });
+
+  it("keeps the subtitle picked on one episode for the next, and keeps it off once turned off", async () => {
+    // Each episode names its tracks with IDs of its own.
+    const episode = (number: number): VideoDetail =>
+      detail(
+        {
+          ...film,
+          id: `video:blossoms-${number}`,
+          type: "episode",
+          title: `第 ${number} 集`,
+          showId: show.id,
+          showTitle: "繁花",
+          season: 1,
+          episode: number,
+        },
+        {
+          nextId: `video:blossoms-${number + 1}`,
+          subtitles: [
+            { id: `e${number}-en`, label: "English", language: "en", external: false, default: true },
+            { id: `e${number}-zh`, label: "简体中文", language: "zh-Hans", external: true },
+          ],
+        },
+      );
+    serve([library], {
+      videos: (videoId) => {
+        const match = /^video:blossoms-(\d)$/.exec(videoId);
+        return match ? episode(Number(match[1])) : undefined;
+      },
+      playback: (videoId) =>
+        /^video:blossoms-\d$/.test(videoId) ? playback("/api/v1/media/videos/x/file") : undefined,
+    });
+    const user = userEvent.setup();
+    const shown = (videoId: string) => (
+      <Player request={{ videoId }} onClose={() => undefined} onNavigate={() => undefined} onSaved={() => undefined} />
+    );
+    const { rerender } = render(shown("video:blossoms-1"));
+    const player = await screen.findByRole("dialog", { name: "播放 繁花" });
+    const track = () => player.querySelector("track")?.getAttribute("src");
+    await waitFor(() => expect(track()).toBe("/api/v1/media/videos/video%3Ablossoms-1/subtitles/e1-en"));
+
+    await user.click(within(player).getByRole("button", { name: "字幕" }));
+    await user.click(within(player).getByRole("menuitemradio", { name: /简体中文/ }));
+    rerender(shown("video:blossoms-2"));
+    await waitFor(() => expect(within(player).getByText("S1 · E2")).toBeTruthy());
+    expect(track()).toBe("/api/v1/media/videos/video%3Ablossoms-2/subtitles/e2-zh");
+
+    await user.click(within(player).getByRole("button", { name: "字幕" }));
+    await user.click(within(player).getByRole("menuitemradio", { name: "关闭字幕" }));
+    rerender(shown("video:blossoms-3"));
+    await waitFor(() => expect(within(player).getByText("S1 · E3")).toBeTruthy());
+    expect(track()).toBeUndefined();
+  });
+
+  it("starts a video with the subtitle most like the one picked before", () => {
+    const tracks = [
+      { id: "a", label: "简体中文", language: "zh-Hans", external: false },
+      { id: "b", label: "简体中文", language: "zh-Hans", external: true },
+      { id: "c", label: "English", language: "en", external: false, default: true },
+      { id: "d", label: "导演评论", external: false },
+    ];
+    // With nothing picked, the video's default track.
+    expect(subtitleFor(tracks)).toBe("c");
+    // The same language from the same kind of source, else any source.
+    expect(subtitleFor(tracks, { language: "zh-Hans", label: "中文", external: true })).toBe("b");
+    expect(subtitleFor(tracks.slice(0, 1), { language: "zh-Hans", label: "中文", external: true })).toBe("a");
+    // A track without a language is known by its name.
+    expect(subtitleFor(tracks, { label: "导演评论", external: false })).toBe("d");
+    // A language this video lacks falls back to its default.
+    expect(subtitleFor(tracks, { language: "ja", label: "日本語", external: true })).toBe("c");
+    // A subtitle file's en is the video's own eng, and its zh-Hans is chi
+    // when no track says which script.
+    const embedded = [
+      { id: "j", label: "日本語", language: "jpn", external: false, default: true },
+      { id: "e", label: "English", language: "eng", external: false },
+      { id: "z", label: "中文", language: "chi", external: false },
+    ];
+    expect(subtitleFor(embedded, { language: "en", label: "English", external: true })).toBe("e");
+    expect(subtitleFor(embedded, { language: "zh-Hans", label: "简体中文", external: true })).toBe("z");
+    // Among tracks of one language, the one of the same name.
+    const twins = [
+      { id: "s", label: "简体中文", language: "chi", external: false },
+      { id: "t", label: "繁体中文", language: "chi", external: false },
+      { id: "f", label: "Forced", language: "eng", external: false },
+      { id: "l", label: "Full", language: "eng", external: false },
+      { id: "x", label: "繁体中文", language: "chi", external: true },
+    ];
+    expect(subtitleFor(twins, { language: "chi", label: "繁体中文", external: false })).toBe("t");
+    expect(subtitleFor(twins, { language: "eng", label: "Full", external: false })).toBe("l");
+    // The same kind of source counts before the name, and the name decides
+    // when only the other kind is left.
+    expect(subtitleFor(twins, { language: "chi", label: "简体中文", external: true })).toBe("x");
+    expect(subtitleFor(twins, { language: "eng", label: "Full", external: true })).toBe("l");
+    // An undetermined language is no language: the name decides.
+    expect(subtitleFor(embedded, { language: "und", label: "English", external: false })).toBe("e");
+    expect(subtitleFor(tracks, "off")).toBe("off");
   });
 
   it("switches the player's library list between libraries", async () => {

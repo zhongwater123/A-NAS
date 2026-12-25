@@ -99,7 +99,7 @@ export function PhotosPanel({ userId, userName, isAdmin, intent, onIntentHandled
   const searchInput = useRef<HTMLInputElement>(null);
   const scroller = useRef<ScrollerHandle>(null);
   const dialogs = useDialogs();
-  const { toast, element: toastElement } = useToasts();
+  const { toast, element: toastElement, inView: toastsInView } = useToasts();
   const reportError = useCallback((message: string) => toast({ text: message, tone: "error" }), [toast]);
   // Results that mix libraries mark the photos that are not the caller's own.
   const sourceBadge = useCallback((asset: PhotoAsset) => <SourceBadge caller={caller} asset={asset} />, [caller]);
@@ -156,6 +156,7 @@ export function PhotosPanel({ userId, userName, isAdmin, intent, onIntentHandled
     mine,
     viewingLibrary,
     toast,
+    visible: toastsInView,
     setRefreshKey,
     setAlbumsKey,
   });
@@ -358,7 +359,7 @@ export function PhotosPanel({ userId, userName, isAdmin, intent, onIntentHandled
   return (
     <div
       ref={root}
-      className={`${styles.phApp}${sidebarOpen ? " nav-open" : ""}${narrow ? ` ${styles.narrow}` : ""}${width < compactWidth ? ` ${styles.compact}` : ""}${phone ? ` ${styles.phone}` : ""}${selection.selected.size ? ` ${styles.selecting}` : ""}${dragging ? ` ${styles.dragging}` : ""}`}
+      className={`${styles.phApp}${narrow ? ` ${styles.narrow}` : ""}${width < compactWidth ? ` ${styles.compact}` : ""}${phone ? ` ${styles.phone}` : ""}${selection.selected.size ? ` ${styles.selecting}` : ""}${dragging ? ` ${styles.dragging}` : ""}`}
       tabIndex={-1}
       onKeyDown={keyDown}
       // Another member's library under a viewing grant is beyond what VNAS may
@@ -491,6 +492,7 @@ export function PhotosPanel({ userId, userName, isAdmin, intent, onIntentHandled
           onChanged={() => undefined}
           actions={viewerActions}
           notices={notices}
+          albumsKey={albumsKey}
         />
       )}
       {focused && focusedOpen && (
@@ -509,6 +511,7 @@ export function PhotosPanel({ userId, userName, isAdmin, intent, onIntentHandled
           onChanged={() => undefined}
           actions={focusedActions}
           notices={notices}
+          albumsKey={albumsKey}
         />
       )}
       {slideshow && (
