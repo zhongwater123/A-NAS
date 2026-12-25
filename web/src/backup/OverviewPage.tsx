@@ -18,6 +18,7 @@ import workspaceStyles from "../ui/workspace.module.css";
 import type { Snapshot } from "./api";
 import { protectionReadState, type SpaceData, SpaceReadRetry, useBackup } from "./BackupCenter";
 import styles from "./backup.module.css";
+import { compareInstant } from "./chronology";
 import {
   describeSchedule,
   formatCount,
@@ -59,19 +60,6 @@ function firstSnapshotText(names: string, nextRunAt: string | undefined): string
   // 12 分钟后, 明天 03:00, 即将开始: a figure next to Chinese text gets a space.
   const when = formatUntil(nextRunAt).replace(/^\d/, " $&").replace(/\d$/, "$& ");
   return `${names}${when}拍第一份快照`.trimStart();
-}
-
-// The server emits UTC RFC3339Nano timestamps. A whole second ends in Z,
-// which sorts after a fractional second in the same second. Compare seconds
-// first and right-pad the fractional digits to retain nanosecond precision.
-function compareInstant(a: string, b: string): number {
-  if (a === b) return 0;
-  const aSecond = a.slice(0, 19);
-  const bSecond = b.slice(0, 19);
-  if (aSecond !== bSecond) return aSecond < bSecond ? -1 : 1;
-  const aFraction = a.slice(20, -1).padEnd(9, "0");
-  const bFraction = b.slice(20, -1).padEnd(9, "0");
-  return aFraction < bFraction ? -1 : aFraction > bFraction ? 1 : 0;
 }
 
 export function OverviewPage() {

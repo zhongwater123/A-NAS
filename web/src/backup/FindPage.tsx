@@ -17,6 +17,7 @@ import {
 } from "./api";
 import { useBackup } from "./BackupCenter";
 import styles from "./backup.module.css";
+import { compareInstant } from "./chronology";
 import { type FindProgress, type FindScope, useFindReads } from "./findReads";
 import { formatCount, formatDateTime, formatDay, snapshotTitle } from "./format";
 
@@ -324,7 +325,7 @@ function RemovedList({ scope }: { scope: FindScope }) {
   const { restore, openTrash } = useBackup();
   const result = useFindReads(scope, listRemovedEntries);
   const { progress } = result;
-  const items = result.items.sort((a, b) => b.item.lastSeenAt.localeCompare(a.item.lastSeenAt));
+  const items = result.items.sort((a, b) => compareInstant(b.item.lastSeenAt, a.item.lastSeenAt));
   const feedback = <ReadFeedback progress={progress} search={false} />;
   if (!items.length) {
     const title = result.truncated
