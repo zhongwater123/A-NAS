@@ -15,7 +15,7 @@ import (
 // PRD 3.1): one clip a slot, taken around the middle of its beat within the
 // whole video, slowed only when the whole video is shorter than the slot. A
 // pure function, so that generating and the cut page's edits fill the same
-// way.
+// way. A film whose pictures the model picked is filled by venusseen.go.
 
 // ErrVenusStarUnavailable prevents completing a film without a required file.
 var ErrVenusStarUnavailable = errors.New("starred footage unavailable")
@@ -58,6 +58,13 @@ type VenusFillInput struct {
 	Starred  []string
 	// Summaries are the planning's sentence on each part, in order.
 	Summaries []string
+	// Picked are the beats the model picked by their pictures, one a slot of
+	// each part, in the order they play. With any, the film is filled from
+	// them, each shot around the moment the model saw (venusseen.go).
+	Picked [][]string
+	// Good are the beats whose pictures were kept, best first: what takes a
+	// picked beat's place, and what candidates offer first.
+	Good []string
 }
 
 // VenusShot is a shot of the timeline (VideoCutShot).
@@ -76,6 +83,11 @@ type VenusShot struct {
 	Anchor         bool       `json:"anchor"`
 	Fitted         bool       `json:"fitted"`
 	TakenAt        *time.Time `json:"takenAt,omitempty"`
+	// Around is the second of the video the shot is taken around: the moment
+	// the model saw, or the middle of a window the member chose. Only a
+	// timeline centred on what was seen has it (VenusTimeline.Centre), for
+	// editing; the film page is not told (VenusTimeline.Answer).
+	Around *float64 `json:"around,omitempty"`
 }
 
 // VenusFilled is a film's shots, one a slot in order, whether its clips are
@@ -90,10 +102,13 @@ type VenusFilled struct {
 	Clips int
 }
 
-// venusClip is a beat of a card: its id, video and span in the video.
+// venusClip is a beat of a card: its id, video and span in the video, and
+// its key frame, the moment the model saw: the first beat's comes after its
+// start.
 type venusClip struct {
 	beat, video string
 	start, end  float64
+	seen        float64
 	order       int
 }
 
@@ -123,7 +138,7 @@ func venusClips(in VenusFillInput) ([]venusClip, map[string]venusClip) {
 			if end <= start {
 				continue
 			}
-			clip := venusClip{beat: BeatID(card.ID, k+1), video: card.Video, start: start, end: end, order: len(clips)}
+			clip := venusClip{beat: BeatID(card.ID, k+1), video: card.Video, start: start, end: end, seen: card.Times[k], order: len(clips)}
 			clips = append(clips, clip)
 			byBeat[clip.beat] = clip
 		}
@@ -137,11 +152,11 @@ func (in VenusFillInput) fitted(video string) bool {
 	return (v.Width >= v.Height) != (in.Aspect != VenusPortrait)
 }
 
-// take is the clip's window for a slot of length seconds: around the beat's
-// middle, moved inside the whole video where it meets the video's start or
-// end; the whole video, slowed, when it is shorter than the slot.
-func (in VenusFillInput) take(clip venusClip, length float64) (from, to, speed float64) {
-	duration := in.Videos[clip.video].Duration
+// venusTake is the window of a video of duration seconds for a slot of
+// length seconds around center: moved inside the video where it meets its
+// start or end; the whole video, slowed, when it is shorter than the slot
+// (PRD 3.1). Generating and editing take every window with it.
+func venusTake(duration, center, length float64) (from, to, speed float64) {
 	if duration <= length {
 		// The speed from the window as kept, not rounded itself: the window
 		// at that speed lasts the slot exactly (round 1, M2). A slot's length
@@ -151,7 +166,7 @@ func (in VenusFillInput) take(clip venusClip, length float64) (from, to, speed f
 		to = venusRound3(duration)
 		return 0, to, min(to/length, 1)
 	}
-	from = min(max(clip.center()-length/2, 0), duration-length)
+	from = min(max(center-length/2, 0), duration-length)
 	return venusRound3(from), venusRound3(from + length), 1
 }
 
@@ -189,7 +204,12 @@ func venusEnough(clips []venusClip, music VenusMusic) error {
 // more slots than clips, a video already used gives another moment of
 // itself. A starred video left out takes the place of the last shot not
 // starred of the picture nearest it in shooting order (author's default).
+//
+// With the model's own picks (Picked) none of this holds: fillPicked.
 func VenusFill(in VenusFillInput) (VenusFilled, error) {
+	if in.seen() {
+		return in.fillPicked()
+	}
 	clips, byBeat := venusClips(in)
 	if err := venusEnough(clips, in.Music); err != nil {
 		return VenusFilled{}, err
@@ -633,10 +653,16 @@ func (in VenusFillInput) pick(order []venusClip, used map[string]bool, before []
 // shot is the shot of slot n, in part p, from clip.
 func (in VenusFillInput) shot(p, n int, clip venusClip) VenusShot {
 	slot := in.slot(n)
-	from, to, speed := in.take(clip, slot.End-slot.Start)
 	v := in.Videos[clip.video]
+	center := clip.center()
+	var around *float64
+	if in.seen() {
+		center = venusRound3(min(max(clip.seen, 0), v.Duration))
+		around = &center
+	}
+	from, to, speed := venusTake(v.Duration, center, slot.End-slot.Start)
 	return VenusShot{Slot: n + 1, Part: p + 1, Start: slot.Start, End: slot.End, Bars: slot.Bars, Beat: clip.beat, AssetID: clip.video,
-		SourceDuration: v.Duration, From: from, To: to, Speed: speed, Fitted: in.fitted(clip.video), TakenAt: v.TakenAt}
+		SourceDuration: v.Duration, From: from, To: to, Speed: speed, Fitted: in.fitted(clip.video), TakenAt: v.TakenAt, Around: around}
 }
 
 func (in VenusFillInput) slot(n int) VenusMusicSlot {
@@ -663,17 +689,7 @@ func (in VenusFillInput) placeStars(shots []VenusShot, clips []venusClip, used m
 		if available[video] >= required[video] {
 			continue
 		}
-		var best *venusClip
-		for i := range clips {
-			c := clips[i]
-			if c.video != video {
-				continue
-			}
-			if best == nil || used[best.beat] && !used[c.beat] ||
-				used[best.beat] == used[c.beat] && c.end-c.start > best.end-best.start {
-				best = &clips[i]
-			}
-		}
+		best := in.starClip(video, clips, used)
 		if best == nil {
 			return false
 		}
@@ -698,6 +714,30 @@ func (in VenusFillInput) placeStars(shots []VenusShot, clips []venusClip, used m
 	return true
 }
 
+// starClip is the clip a starred video goes in with, one not used before one
+// that is: the best of its good pictures, where the pictures were scored,
+// else its longest beat; nil when it has none.
+func (in VenusFillInput) starClip(video string, clips []venusClip, used map[string]bool) *venusClip {
+	good := func(c venusClip) int {
+		if i := slices.Index(in.Good, c.beat); in.seen() && i >= 0 {
+			return i
+		}
+		return len(in.Good)
+	}
+	var best *venusClip
+	for i := range clips {
+		c := clips[i]
+		if c.video != video {
+			continue
+		}
+		if best == nil || used[best.beat] && !used[c.beat] || used[best.beat] == used[c.beat] &&
+			(good(c) < good(*best) || good(c) == good(*best) && c.end-c.start > best.end-best.start) {
+			best = &clips[i]
+		}
+	}
+	return best
+}
+
 func (in VenusFillInput) shotWhen(s VenusShot) time.Time {
 	base := time.Unix(0, 0)
 	if v := in.Videos[s.AssetID]; v.TakenAt != nil {
@@ -711,7 +751,8 @@ func (in VenusFillInput) shotWhen(s VenusShot) time.Time {
 // each the slot's start, end and bars, end to end over the span; each
 // window inside its whole video and as long as the slot at its speed; a beat
 // from the catalog, and no beat twice unless there were fewer beats than
-// slots; and nothing export cannot render, a shot over 12 seconds or a film
+// slots; the moment a shot is taken around within its window, where it has
+// one; and nothing export cannot render, a shot over 12 seconds or a film
 // over 480 (#899 review).
 func VenusCheck(music VenusMusic, shots []VenusShot, catalog map[string]videocutcompute.CatalogCard, beats int, stars ...string) error {
 	// Only identical starred files backed by one catalog beat can require
@@ -738,6 +779,8 @@ func VenusCheck(music VenusMusic, shots []VenusShot, catalog map[string]videocut
 				return fmt.Errorf("shot %d takes %g–%g of %g s at %g", n, s.From, s.To, s.SourceDuration, s.Speed)
 			case math.Abs((s.To-s.From)/s.Speed-(s.End-s.Start)) > 0.01:
 				return fmt.Errorf("shot %d lasts %g s at %g for a slot of %g s", n, s.To-s.From, s.Speed, s.End-s.Start)
+			case s.Around != nil && (*s.Around < s.From-0.001 || *s.Around > s.To+0.001):
+				return fmt.Errorf("shot %d takes %g–%g, without %g, the moment seen", n, s.From, s.To, *s.Around)
 			case venusFrame(s.End)-venusFrame(s.Start) > MaxVenusSegmentFrames:
 				// What export could never render (VenusSegments).
 				return fmt.Errorf("shot %d lasts %g s, longer than a film's shot is exported", n, s.End-s.Start)
@@ -783,6 +826,13 @@ type VenusTimeline struct {
 	// Refinement is the optional order of replacement suggestions by slot.
 	// Only beat IDs are persisted, never the source vectors.
 	Refinement map[int][]string `json:"refinement,omitempty"`
+	// Centre is what the film's windows are taken around: VenusCentreSeen,
+	// or none for a film made before, around the middle of its beats, which
+	// editing keeps doing.
+	Centre string `json:"centre,omitempty"`
+	// Good are the beats whose pictures were kept (VenusFillInput.Good):
+	// offered before the others. Only with VenusCentreSeen.
+	Good []string `json:"good,omitempty"`
 }
 
 // VenusTimelineOf is the first revision of a film's timeline, with no

@@ -7,6 +7,7 @@ import (
 	"math"
 	"reflect"
 	"slices"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -495,5 +496,58 @@ func TestVenusRefusesExpiredFootage(t *testing.T) {
 	kept, err := e.store.VenusTimeline(ctx, alice, id)
 	if err != nil || kept.Revision != film.Revision || kept.CanUndo || !reflect.DeepEqual(kept.Shots, film.Shots) {
 		t.Fatalf("failed edit changed film: %+v, %v", kept, err)
+	}
+}
+
+// A film centred on what the model saw keeps to it through the store: an
+// edit takes the shot around its moment, undo and redo keep the centre, and
+// neither the centre nor the moments are in what the film page reads.
+func TestAFilmCentredOnWhatWasSeenIsEditedAroundIt(t *testing.T) {
+	e := newVenusJobEnv(t)
+	id, kept := madeFilm(t, e, 2)
+	kept.Centre, kept.Good = domain.VenusCentreSeen, []string{"x1/1"}
+	length := kept.Shots[0].End - kept.Shots[0].Start
+	for i := range kept.Candidates {
+		for k := range kept.Candidates[i] {
+			// A window that does not last the slot, to be taken again.
+			c := &kept.Candidates[i][k]
+			c.From, c.To, c.Around = 4, 4.2, new(10.0)
+		}
+	}
+	encoded, err := json.Marshal(kept)
+	if err != nil {
+		t.Fatal(err)
+	}
+	e.store.Exec(t, "UPDATE venus_timelines SET timeline_json = ? WHERE project_id = ?", string(encoded), id)
+	stored := func() (film domain.VenusTimeline) {
+		t.Helper()
+		if err := json.Unmarshal([]byte(e.store.Text(t, "SELECT timeline_json FROM venus_timelines WHERE project_id = ?", id)), &film); err != nil {
+			t.Fatal(err)
+		}
+		return film
+	}
+	ctx := t.Context()
+	removed, err := e.store.EditVenusTimeline(ctx, alice, id, 1, domain.VenusEdit{Kind: domain.VenusRemove, Slot: 1})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if s := removed.Shots[0]; s.Beat != "x1/1" || math.Abs((s.From+s.To)/2-10) > 0.001 || math.Abs(s.To-s.From-length) > 0.001 {
+		t.Fatalf("filled with %+v", s)
+	}
+	if page, _ := json.Marshal(removed); strings.Contains(string(page), "around") || strings.Contains(string(page), "centre") {
+		t.Fatalf("the film page reads %s", page)
+	}
+	if film := stored(); film.Centre != domain.VenusCentreSeen || film.Shots[0].Around == nil || *film.Shots[0].Around != 10 {
+		t.Fatalf("kept as %+v", film)
+	}
+	if _, err := e.store.UndoVenusTimeline(ctx, alice, id, 2); err != nil {
+		t.Fatal(err)
+	}
+	if film := stored(); film.Centre != domain.VenusCentreSeen || !slices.Equal(film.Good, kept.Good) || film.Shots[0].Beat != kept.Shots[0].Beat {
+		t.Fatalf("undone, kept as %+v", film)
+	}
+	redone, err := e.store.RedoVenusTimeline(ctx, alice, id, 3)
+	if err != nil || !reflect.DeepEqual(redone.Shots[0], removed.Shots[0]) {
+		t.Fatalf("redone %+v, %v", redone, err)
 	}
 }
