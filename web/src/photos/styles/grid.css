@@ -1,0 +1,594 @@
+/* Scroller */
+.ph-scroll-frame {
+  position: relative;
+  min-height: 0;
+  flex: 1;
+}
+.ph-scroll {
+  position: absolute;
+  inset: 0;
+  overflow-y: auto;
+  overflow-x: hidden;
+  overscroll-behavior: contain;
+}
+.ph-scroll-content {
+  position: relative;
+  width: 100%;
+}
+.ph-entry {
+  position: absolute;
+  top: 0;
+}
+.ph-month {
+  height: 100%;
+  display: flex;
+  align-items: flex-end;
+  gap: 10px;
+  padding-bottom: 10px;
+}
+.ph-month h2 {
+  margin: 0;
+  font-size: 22px;
+  font-weight: 750;
+  letter-spacing: -0.02em;
+}
+.ph-month small {
+  color: var(--ph-muted);
+  font-size: 12px;
+}
+.ph-heading {
+  height: 100%;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+.ph-heading h2 {
+  margin: 0;
+  font-size: 16px;
+  font-weight: 700;
+}
+.ph-heading small {
+  color: var(--ph-muted);
+}
+.ph-day {
+  height: 100%;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding-top: 6px;
+}
+.ph-day h3 {
+  margin: 0;
+  font-size: 14px;
+  font-weight: 650;
+}
+.ph-day small {
+  color: var(--ph-muted);
+  font-size: 11.5px;
+  opacity: 0;
+  transition: opacity 0.15s;
+}
+.ph-day:hover small,
+.ph-day.selecting small {
+  opacity: 1;
+}
+.ph-day-check {
+  width: 0;
+  height: 20px;
+  display: grid;
+  place-items: center;
+  overflow: hidden;
+  margin-right: -8px;
+  border: 2px solid #b7bdc8;
+  border-radius: 50%;
+  padding: 0;
+  color: transparent;
+  background: transparent;
+  opacity: 0;
+  transition:
+    width 0.18s var(--ph-ease),
+    margin 0.18s var(--ph-ease),
+    opacity 0.15s,
+    background 0.15s;
+}
+.ph-day:hover .ph-day-check,
+.ph-day.selecting .ph-day-check,
+.ph-day-check:focus-visible {
+  width: 20px;
+  margin-right: 0;
+  opacity: 1;
+}
+.ph-day-check svg {
+  width: 12px;
+  height: 12px;
+}
+.ph-day-check.on {
+  border-color: var(--ph-accent);
+  color: #fff;
+  background: var(--ph-accent);
+}
+.ph-floating-date {
+  position: absolute;
+  z-index: 5;
+  left: 22px;
+  padding: 6px 12px;
+  border-radius: 99px;
+  background: rgba(255, 255, 255, 0.86);
+  box-shadow: 0 2px 10px rgba(16, 24, 40, 0.12);
+  backdrop-filter: blur(12px);
+  font-size: 12.5px;
+  font-weight: 650;
+  pointer-events: none;
+  animation: ph-fade-in 0.2s var(--ph-ease);
+}
+.ph-marquee {
+  position: absolute;
+  z-index: 4;
+  border: 1px solid rgba(47, 111, 237, 0.8);
+  border-radius: 4px;
+  background: rgba(47, 111, 237, 0.14);
+  pointer-events: none;
+}
+.ph-more,
+.ph-end {
+  height: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  color: var(--ph-muted);
+  font-size: 12px;
+}
+.ph-read-notice {
+  position: absolute;
+  z-index: 5;
+  left: 50%;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: max-content;
+  max-width: calc(100% - 24px);
+  padding: 6px 10px;
+  border: 1px solid var(--ph-line);
+  border-radius: var(--radius-sm);
+  color: var(--ph-ink-2);
+  background: var(--ph-surface);
+  box-shadow: 0 2px 10px rgba(16, 24, 40, 0.12);
+  transform: translateX(-50%);
+}
+/* Search results: the less related photos follow a divider. */
+.ph-divider {
+  height: 100%;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  padding: 0 4px;
+}
+.ph-divider-title {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  color: var(--ph-ink-2);
+  font-size: 13px;
+  font-weight: 650;
+  white-space: nowrap;
+}
+.ph-divider-title::before,
+.ph-divider-title::after {
+  content: "";
+  flex: 1;
+  height: 1px;
+  background: linear-gradient(90deg, transparent, rgba(20, 26, 38, 0.26));
+}
+.ph-divider-title::after {
+  background: linear-gradient(90deg, rgba(20, 26, 38, 0.26), transparent);
+}
+.ph-divider-title svg {
+  width: 15px;
+  height: 15px;
+  margin-right: -7px;
+  color: var(--ph-muted);
+}
+.ph-divider small {
+  color: var(--ph-muted);
+  font-size: 12px;
+  text-align: center;
+}
+.ph-loading {
+  display: grid;
+  place-items: center;
+  min-height: 240px;
+}
+
+/* Tiles */
+.ph-tile {
+  position: absolute;
+  top: 0;
+  overflow: hidden;
+  border-radius: 4px;
+  background: var(--ph-tile);
+  transition: background 0.2s;
+}
+.ph-tile-open {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  border: 0;
+  padding: 0;
+  background: transparent;
+  transition: transform 0.2s var(--ph-ease);
+}
+.ph-tile img {
+  width: 100%;
+  height: 100%;
+  display: block;
+  object-fit: cover;
+  opacity: 0;
+  transition:
+    opacity 0.35s ease,
+    border-radius 0.2s var(--ph-ease);
+}
+.ph-tile img.loaded {
+  opacity: 1;
+}
+.ph-tile::after {
+  content: "";
+  position: absolute;
+  inset: 0 0 auto;
+  height: 56px;
+  pointer-events: none;
+  background: linear-gradient(rgba(0, 0, 0, 0.32), transparent);
+  opacity: 0;
+  transition: opacity 0.18s;
+}
+.ph-tile:hover::after,
+.ph-tile.selecting::after {
+  opacity: 1;
+}
+.ph-tile.selected {
+  background: var(--ph-accent-soft);
+}
+.ph-tile.selected::after {
+  opacity: 0;
+}
+.ph-tile.selected .ph-tile-open {
+  transform: scale(0.86);
+}
+.ph-tile.selected .ph-tile-open img {
+  border-radius: var(--radius-xs);
+}
+.ph-tile-open:focus-visible {
+  outline: 3px solid var(--ph-accent);
+  outline-offset: -3px;
+}
+.ph-check {
+  position: absolute;
+  z-index: 2;
+  top: 7px;
+  left: 7px;
+  width: 22px;
+  height: 22px;
+  display: grid;
+  place-items: center;
+  border: 2px solid rgba(255, 255, 255, 0.92);
+  border-radius: 50%;
+  padding: 0;
+  color: transparent;
+  background: rgba(0, 0, 0, 0.12);
+  opacity: 0;
+  transform: scale(0.85);
+  transition:
+    opacity 0.15s,
+    transform 0.15s var(--ph-ease),
+    background 0.15s;
+}
+.ph-check svg {
+  width: 12px;
+  height: 12px;
+}
+.ph-tile:hover .ph-check,
+.ph-tile.selecting .ph-check,
+.ph-check:focus-visible {
+  opacity: 1;
+  transform: none;
+}
+.ph-check:hover {
+  background: rgba(255, 255, 255, 0.35);
+}
+/* A touch screen (lib/touch.ts) has no hover: the circle shows only while
+   choosing, and an unseen one does not catch taps meant for the photo. It is
+   bigger to hit. */
+:global(:root[data-touch]) .ph-tile:not(.selecting) .ph-check {
+  pointer-events: none;
+}
+:global(:root[data-touch]) .ph-tile:hover:not(.selecting) .ph-check {
+  opacity: 0;
+}
+:global(:root[data-touch]) .ph-check {
+  top: 4px;
+  left: 4px;
+  width: 28px;
+  height: 28px;
+}
+.ph-tile.selected .ph-check {
+  border-color: #fff;
+  color: #fff;
+  background: var(--ph-accent);
+  box-shadow: 0 1px 4px rgba(0, 0, 0, 0.25);
+}
+.ph-tile-badge,
+.ph-tile-days {
+  position: absolute;
+  z-index: 1;
+  right: 6px;
+  bottom: 6px;
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  padding: 2px 7px;
+  border-radius: 99px;
+  color: #fff;
+  background: rgba(15, 18, 25, 0.58);
+  backdrop-filter: blur(6px);
+  font-size: 10.5px;
+  font-weight: 600;
+}
+.ph-tile-badge svg {
+  width: 10px;
+  height: 10px;
+}
+/* Where a result comes from, when results mix libraries. */
+.ph-tile-source {
+  position: absolute;
+  z-index: 1;
+  left: 6px;
+  bottom: 6px;
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  padding: 2px 7px;
+  border-radius: 99px;
+  color: #fff;
+  background: rgba(41, 98, 196, 0.78);
+  backdrop-filter: blur(6px);
+  font-size: 10.5px;
+  font-weight: 600;
+  pointer-events: none;
+}
+.ph-tile-source svg {
+  width: 10px;
+  height: 10px;
+}
+.ph-tile[draggable="true"] {
+  cursor: default;
+}
+.ph-drag-ghost {
+  position: fixed;
+  top: -100px;
+  left: 0;
+  padding: 7px 12px;
+  border-radius: 99px;
+  color: #fff;
+  background: var(--ph-accent);
+  box-shadow: 0 6px 18px rgba(47, 111, 237, 0.35);
+  font:
+    600 12px Inter,
+    "PingFang SC",
+    "Microsoft YaHei UI",
+    sans-serif;
+}
+.ph-pending img {
+  opacity: 0.55;
+  filter: saturate(0.7);
+}
+.ph-pending.done img {
+  opacity: 1;
+  filter: none;
+  transition:
+    opacity 0.4s,
+    filter 0.4s;
+}
+.ph-progress-ring {
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  width: 36px;
+  height: 36px;
+  margin: -18px 0 0 -18px;
+  transform: rotate(-90deg);
+  filter: drop-shadow(0 1px 3px rgba(0, 0, 0, 0.3));
+}
+.ph-progress-ring circle {
+  fill: none;
+  stroke-width: 3.5;
+}
+.ph-progress-ring .track {
+  stroke: rgba(255, 255, 255, 0.35);
+}
+.ph-progress-ring .value {
+  stroke: #fff;
+  stroke-linecap: round;
+  transition: stroke-dashoffset 0.25s;
+}
+.ph-pending.waiting .ph-progress-ring {
+  animation: ph-spin 1.2s linear infinite;
+}
+.ph-pending-failed {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  border: 0;
+  padding: 8px;
+  color: #fff;
+  background: rgba(140, 20, 34, 0.55);
+  text-align: center;
+  font-size: 11px;
+}
+.ph-pending-failed svg {
+  width: 18px;
+  height: 18px;
+}
+.ph-pending-failed small {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  font-weight: 600;
+}
+.ph-pending-failed small svg {
+  width: 12px;
+  height: 12px;
+}
+
+/* Placeholders while a month loads */
+.ph-skeleton {
+  height: calc(100% - 4px);
+  border-radius: var(--radius-xs);
+  background: repeating-linear-gradient(
+    180deg,
+    #e8ebf0 0 calc(var(--row, 194px) - 4px),
+    transparent calc(var(--row, 194px) - 4px) var(--row, 194px)
+  );
+  -webkit-mask-image: linear-gradient(90deg, #000 0 60%, rgba(0, 0, 0, 0.4));
+  mask-image: linear-gradient(90deg, #000 0 60%, rgba(0, 0, 0, 0.4));
+  animation: ph-pulse 1.6s ease-in-out infinite;
+}
+.ph-skeleton.failed {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  color: var(--ph-muted);
+  background: #eef0f4;
+  animation: none;
+  -webkit-mask-image: none;
+  mask-image: none;
+}
+
+.ph-timeline-frame {
+  position: relative;
+  display: flex;
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+}
+.ph-month-notice {
+  position: absolute;
+  z-index: 5;
+  left: 50%;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: max-content;
+  max-width: calc(100% - 24px);
+  padding: 6px 10px;
+  border: 1px solid var(--ph-line);
+  border-radius: var(--radius-sm);
+  color: var(--ph-ink-2);
+  background: var(--ph-surface);
+  box-shadow: 0 2px 10px rgba(16, 24, 40, 0.12);
+  transform: translateX(-50%);
+}
+
+/* Month scrubber */
+.ph-scroll.with-scrubber {
+  scrollbar-width: none;
+}
+.ph-scroll.with-scrubber::-webkit-scrollbar {
+  display: none;
+}
+.ph-scrubber {
+  position: absolute;
+  z-index: 5;
+  right: 0;
+  width: 44px;
+  outline: none;
+  touch-action: none;
+  cursor: default;
+}
+.ph-scrubber::before {
+  content: "";
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  right: 7px;
+  width: 2px;
+  border-radius: 2px;
+  background: rgba(20, 26, 38, 0.05);
+  transition: background 0.2s;
+}
+.ph-scrubber:hover::before,
+.ph-scrubber.dragging::before,
+.ph-scrubber:focus-visible::before {
+  background: rgba(20, 26, 38, 0.1);
+}
+.ph-scrubber-year {
+  position: absolute;
+  right: 16px;
+  transform: translateY(-50%);
+  color: var(--ph-muted);
+  font-size: 10px;
+  font-weight: 650;
+  font-variant-numeric: tabular-nums;
+  opacity: 0.55;
+  transition: opacity 0.2s;
+  pointer-events: none;
+}
+.ph-scrubber:hover .ph-scrubber-year,
+.ph-scrubber.dragging .ph-scrubber-year {
+  opacity: 1;
+}
+.ph-scrubber-tick {
+  position: absolute;
+  right: 6px;
+  width: 4px;
+  height: 1px;
+  background: rgba(20, 26, 38, 0.26);
+  pointer-events: none;
+}
+.ph-scrubber-thumb {
+  position: absolute;
+  right: 5px;
+  width: 6px;
+  border-radius: var(--radius-xs);
+  background: rgba(20, 26, 38, 0.3);
+  cursor: grab;
+  transition:
+    width 0.15s,
+    right 0.15s,
+    background 0.15s;
+}
+.ph-scrubber:hover .ph-scrubber-thumb,
+.ph-scrubber:focus-visible .ph-scrubber-thumb {
+  right: 4px;
+  width: 8px;
+  background: rgba(20, 26, 38, 0.45);
+}
+.ph-scrubber.dragging .ph-scrubber-thumb {
+  right: 4px;
+  width: 8px;
+  background: var(--ph-accent);
+  cursor: grabbing;
+}
+.ph-scrubber-bubble {
+  position: absolute;
+  right: 22px;
+  transform: translateY(-50%);
+  padding: 5px 11px;
+  border-radius: 99px;
+  color: #fff;
+  background: #1b1e24;
+  box-shadow: 0 4px 14px rgba(0, 0, 0, 0.2);
+  font-size: 12px;
+  font-weight: 650;
+  white-space: nowrap;
+  pointer-events: none;
+  animation: ph-fade-in 0.12s ease;
+}
