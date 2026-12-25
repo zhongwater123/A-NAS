@@ -2996,8 +2996,8 @@ export interface paths {
         options?: never;
         head?: never;
         /**
-         * The project name, aspect, style, or one of the catalog's songs (M4), saved as they change. An id the catalog does not have is validation_failed (400)
-         * @description Send name alone to rename in any state. The name is trimmed, nonblank and need not be unique. Other changes are only allowed while importing or pending (project_state, 409 otherwise). Choosing an aspect makes aspectMode manual; aspectMode auto has the server set it by the selected files again, so an aspect with aspectMode auto is validation_failed (400). style is a preset of the catalog or custom; styleText follows any of them. Once generating was asked for the settings are its snapshot, and changing them is project_state (409).
+         * The project name, aspect, length, style, or one of the catalog's songs (M4), saved as they change. An id the catalog does not have is validation_failed (400)
+         * @description Send name alone to rename in any state. The name is trimmed, nonblank and need not be unique. Other changes are only allowed while importing or pending (project_state, 409 otherwise). Choosing an aspect makes aspectMode manual; aspectMode auto has the server set it by the selected files again, so an aspect with aspectMode auto is validation_failed (400). length and lengthMode go the same way: choosing a length makes lengthMode manual, auto has the server set it again, and a length with lengthMode auto is validation_failed (400). style is a preset of the catalog or custom; styleText follows any of them. Once generating was asked for the settings are its snapshot, and changing them is project_state (409).
          */
         patch: operations["updateVideoCutSettings"];
         trace?: never;
@@ -9826,6 +9826,17 @@ export interface components {
                 title: string;
             };
         };
+        /**
+         * @description short is a verse (一段主歌), middle a chorus with bars of the verse before it (一段主歌加一段副歌), full the whole verse and the choruses after it (完整主歌加副歌).
+         * @enum {string}
+         */
+        VideoCutLength: "short" | "middle" | "full";
+        VideoCutLengthOption: {
+            length: components["schemas"]["VideoCutLength"];
+            seconds: number;
+            /** @description The one for the selected files: one of the lengths is. */
+            recommended: boolean;
+        };
         VideoCutSettings: {
             song?: components["schemas"]["VideoCutProjectSong"];
             /** @description An aspect's id from the catalog. */
@@ -9839,7 +9850,16 @@ export interface components {
             style: string;
             /** @description The member's own words, put after the chosen preset's sentence whatever the style; with custom they are all the style says, and empty, it is as 智能推荐. */
             styleText?: string;
-            /** @description 长度 (M4-3), read only: the full catalog recording or an analyzed excerpt for a legacy import. Completed films retain their saved duration. */
+            /** @description How much of the song the film takes. When the one chosen would last no longer than a shorter one, as in a short song, it is that one. Absent in a film made before there were three. */
+            length?: components["schemas"]["VideoCutLength"];
+            /**
+             * @description For auto the server sets length by the selected files, as they change: the one recommended. manual once the member chose a length: it is not changed for them again.
+             * @enum {string}
+             */
+            lengthMode: "auto" | "manual";
+            /** @description The lengths the project's song has, the shortest first, read only; one that would last no longer than the one before is left out. Absent while the song is analysed or cannot be used, and once the film is made. */
+            lengths?: components["schemas"]["VideoCutLengthOption"][];
+            /** @description 长度 (M4-3), read only: the seconds of length. A film made keeps the ones it was made with. */
             filmDuration?: number;
         };
         VideoCutProjectFile: {
@@ -10724,6 +10744,8 @@ export type VideoCutExportFailure = components['schemas']['VideoCutExportFailure
 export type VideoCutExportProgress = components['schemas']['VideoCutExportProgress'];
 export type VideoCutSongSource = components['schemas']['VideoCutSongSource'];
 export type VideoCutProjectSong = components['schemas']['VideoCutProjectSong'];
+export type VideoCutLength = components['schemas']['VideoCutLength'];
+export type VideoCutLengthOption = components['schemas']['VideoCutLengthOption'];
 export type VideoCutSettings = components['schemas']['VideoCutSettings'];
 export type VideoCutProjectFile = components['schemas']['VideoCutProjectFile'];
 export type VideoCutProject = components['schemas']['VideoCutProject'];
@@ -16845,6 +16867,9 @@ export interface operations {
                     aspect?: string;
                     /** @enum {string} */
                     aspectMode?: "auto" | "manual";
+                    length?: components["schemas"]["VideoCutLength"];
+                    /** @enum {string} */
+                    lengthMode?: "auto" | "manual";
                     style?: string;
                     /** @description The member's own words; they follow whichever style is chosen. */
                     styleText?: string;

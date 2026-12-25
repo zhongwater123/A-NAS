@@ -214,9 +214,12 @@ type JobSettings struct {
 // as the server may replace it after generating starts
 // (docs/architecture/venus-generate.md, 决策 1 and 2).
 type VenusJobSettings struct {
-	Aspect       string   `json:"aspect"`
-	FilmDuration *float64 `json:"filmDuration,omitempty"`
-	Starred      []string `json:"starred,omitempty"`
+	Aspect string `json:"aspect"`
+	// Length is the length asked for; empty in a job from before there were
+	// three.
+	Length       VenusLength `json:"length,omitempty"`
+	FilmDuration *float64    `json:"filmDuration,omitempty"`
+	Starred      []string    `json:"starred,omitempty"`
 }
 
 // RecutSettings is a recut's sentence and the plan it starts from: the

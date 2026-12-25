@@ -135,6 +135,22 @@ export function fitInto<T extends Pick<VideoCutShot, "sourceDuration" | "from" |
 
 const filmSeconds = () => partsOfSong().at(-1)?.end ?? 0;
 
+// The lengths every song has here. The film made is the shortest whatever is
+// chosen: a fake song has only the parts above.
+const LENGTHS: [length: NonNullable<VideoCutProject["settings"]["length"]>, seconds: number][] = [
+  ["short", filmSeconds()],
+  ["middle", 46],
+  ["full", 72],
+];
+
+// The length for the videos chosen, as the server recommends it.
+const recommendedLength = (files: VideoCutProjectFile[]) => {
+  const chosen = files.filter((file) => file.selected && file.read && !file.readFailed);
+  const seconds = chosen.reduce((sum, file) => sum + (file.duration ?? 0), 0);
+  if (chosen.length < 30 || seconds < 20 * 60) return "short";
+  return chosen.length <= 120 ? "middle" : "full";
+};
+
 // The song's loudness, one sample a beat: quiet in 前奏 and 尾奏, loudest in 副歌.
 function energyOf(parts: VideoCutPart[]): number[] {
   const samples = Math.round(filmSeconds() / BEAT_SECONDS) + 1;
@@ -327,6 +343,7 @@ export class VenusFake {
         song: this.builtinSong(catalog.defaults.song),
         aspect: "16:9",
         aspectMode: "auto",
+        lengthMode: "auto",
         style: catalog.defaults.style,
         filmDuration: 30,
       },
@@ -471,6 +488,9 @@ export class VenusFake {
         if (progress.percent >= 100) {
           stored.timeline = this.makeTimeline(stored);
           project.state = "ready";
+          // A film made keeps its own length and offers no other.
+          delete project.settings.lengths;
+          project.settings.filmDuration = filmSeconds();
           project.film = { duration: stored.timeline.duration };
           // {标签}: the noun the server finds most in the descriptions; the
           // fake's beats are all of a beach, as its answers say (ask).
@@ -563,7 +583,7 @@ export class VenusFake {
           project.files = read;
           project.fileCount = read.length;
           project.filesRead = read.length;
-          this.autoAspect(project);
+          this.settle(project);
           break;
         }
         case "uploading":
@@ -604,8 +624,8 @@ export class VenusFake {
         song: this.builtinSong(catalog.defaults.song),
         aspect: catalog.defaults.aspect,
         aspectMode: "manual",
+        lengthMode: "auto",
         style: catalog.defaults.style,
-        filmDuration: filmSeconds(),
       },
       files: [],
     };
@@ -674,7 +694,7 @@ export class VenusFake {
     project.fileCount = next.length;
     project.filesRead = next.filter((file) => file.read).length;
     if (project.state === "importing" && isRead(next)) project.state = "pending";
-    if (project.state === "importing" || project.state === "pending") this.autoAspect(project);
+    if (project.state === "importing" || project.state === "pending") this.settle(project);
   }
 
   private projectName(folder?: string) {
@@ -695,6 +715,24 @@ export class VenusFake {
     }
     const suffix = " " + String(highest + 1n);
     return fit(suffix.length) + suffix;
+  }
+
+  // settle sets what follows the selected files and the song.
+  private settle(project: VideoCutProject) {
+    this.autoAspect(project);
+    this.autoLength(project);
+  }
+
+  // autoLength sets the length by the selected files while it is automatic,
+  // and the lengths of the song, which has none until it is analysed.
+  private autoLength({ settings, files }: VideoCutProject) {
+    const recommended = recommendedLength(files);
+    if (settings.lengthMode === "auto") settings.length = recommended;
+    delete settings.lengths;
+    delete settings.filmDuration;
+    if (settings.song?.status !== "ready") return;
+    settings.lengths = LENGTHS.map(([length, seconds]) => ({ length, seconds, recommended: length === recommended }));
+    settings.filmDuration = settings.lengths.find((l) => l.length === settings.length)?.seconds;
   }
 
   // autoAspect sets the aspect by the selected files while it is automatic:
@@ -768,7 +806,7 @@ export class VenusFake {
     stored.project.fileCount = files.length;
     stored.project.filesRead = files.filter((file) => file.read).length;
     if (stored.project.state === "importing" && isRead(files)) stored.project.state = "pending";
-    this.autoAspect(stored.project);
+    this.settle(stored.project);
     this.touch(stored);
     return stored.project;
   }
@@ -788,7 +826,7 @@ export class VenusFake {
     }
     if (next.filter((file) => file.starred).length > MAX_STARS) throw new FakeError(422, "too_many_stars");
     stored.project.files = next;
-    this.autoAspect(stored.project);
+    this.settle(stored.project);
     this.touch(stored);
     return stored.project;
   }
@@ -799,6 +837,8 @@ export class VenusFake {
       name?: string;
       aspect?: string;
       aspectMode?: "auto" | "manual";
+      length?: "short" | "middle" | "full";
+      lengthMode?: "auto" | "manual";
       style?: string;
       styleText?: string;
       builtinSong?: string;
@@ -824,6 +864,8 @@ export class VenusFake {
     }
     // Choosing an aspect is manual: with auto too, the request says both.
     if (change.aspect !== undefined && change.aspectMode === "auto") throw new FakeError(400, "validation_failed");
+    // And so is choosing a length.
+    if (change.length !== undefined && change.lengthMode === "auto") throw new FakeError(400, "validation_failed");
     if (
       change.style !== undefined &&
       change.style !== CUSTOM_STYLE &&
@@ -844,13 +886,18 @@ export class VenusFake {
       settings.aspectMode = "manual";
     }
     if (change.aspectMode !== undefined) settings.aspectMode = change.aspectMode;
-    this.autoAspect(project);
+    if (change.length !== undefined) {
+      settings.length = change.length;
+      settings.lengthMode = "manual";
+    }
+    if (change.lengthMode !== undefined) settings.lengthMode = change.lengthMode;
     if (change.style !== undefined) settings.style = change.style;
     if (change.styleText !== undefined) settings.styleText = change.styleText;
     if (song) {
       settings.song = song;
       stored.before = undefined;
     }
+    this.settle(project);
     this.touch(stored);
     return project;
   }
@@ -866,6 +913,7 @@ export class VenusFake {
     if (before?.source === "builtin") stored.before = before.id;
     else stored.before ??= catalog.defaults.song;
     stored.project.settings.song = { ...song, status: "analysing" };
+    this.settle(stored.project);
     this.touch(stored);
     return stored.project;
   }
@@ -877,6 +925,7 @@ export class VenusFake {
     if (!project.settings.song) throw new FakeError(404, "not_found");
     project.settings.song.status = "ready";
     project.settings.song.highlightStart ??= 20;
+    this.autoLength(project);
     return project;
   }
 
@@ -900,6 +949,7 @@ export class VenusFake {
       };
       stored.before = undefined;
     }
+    this.autoLength(project);
     return project;
   }
 

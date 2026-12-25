@@ -242,39 +242,63 @@ function SongList({
 export function AspectPicker({ work }: { work: Project }) {
   const catalog = useCatalog().data;
   const settings = useSettings(work.id);
-  const { aspect, song } = work.settings;
-  const length =
-    song?.source === "imported"
-      ? work.settings.filmDuration
-      : (song?.duration ?? catalog?.songs.find((item) => item.id === song?.id)?.duration);
+  const { aspect } = work.settings;
   return (
-    <>
-      <section className={styles.setting} aria-label={messages.aspect}>
-        <h3>{messages.aspect}</h3>
-        <div role="radiogroup" aria-label={messages.aspect} className={styles.segmented}>
-          {catalog?.aspects.map((item) => (
+    <section className={styles.setting} aria-label={messages.aspect}>
+      <h3>{messages.aspect}</h3>
+      <div role="radiogroup" aria-label={messages.aspect} className={styles.segmented}>
+        {catalog?.aspects.map((item) => (
+          <button
+            key={item.id}
+            type="button"
+            role="radio"
+            aria-checked={aspect === item.id}
+            aria-label={item.label}
+            disabled={!editable(work.state)}
+            onClick={() => void settings.set({ aspect: item.id })}
+          >
+            <span className={styles.shape} data-portrait={item.id === "9:16" || undefined} />
+            {item.id}
+          </button>
+        ))}
+      </div>
+    </section>
+  );
+}
+
+/**
+ * 成片时长 (docs/specs/venus-pick-by-pictures.md, 方案 2): the lengths the
+ * song has, each with its seconds and one recommended for the videos chosen.
+ * The server chooses it until the member does. A song still analysed has
+ * none yet.
+ */
+export function LengthPicker({ work }: { work: Project }) {
+  const settings = useSettings(work.id);
+  const { length, lengths } = work.settings;
+  return (
+    <section className={styles.setting} aria-label={messages.durationLabel}>
+      <h3>{messages.durationLabel}</h3>
+      {lengths?.length ? (
+        <div role="radiogroup" aria-label={messages.durationLabel} className={`${styles.segmented} ${styles.lengths}`}>
+          {lengths.map((item) => (
             <button
-              key={item.id}
+              key={item.length}
               type="button"
               role="radio"
-              aria-checked={aspect === item.id}
-              aria-label={item.label}
+              aria-checked={length === item.length}
               disabled={!editable(work.state)}
-              onClick={() => void settings.set({ aspect: item.id })}
+              onClick={() => void settings.set({ length: item.length })}
             >
-              <span className={styles.shape} data-portrait={item.id === "9:16" || undefined} />
-              {item.id}
+              <span>{messages.lengthSeconds(Math.round(item.seconds))}</span>{" "}
+              <small>{messages.lengthNames[item.length]}</small>
+              {item.recommended && <em>{messages.recommended}</em>}
             </button>
           ))}
         </div>
-      </section>
-      <section className={styles.setting} aria-label={messages.durationLabel}>
-        <h3>{messages.durationLabel}</h3>
-        <span aria-live="polite" className={styles.estimate}>
-          {length ? messages.estimatedLength(Math.round(length)) : "—"}
-        </span>
-      </section>
-    </>
+      ) : (
+        <span className={styles.estimate}>—</span>
+      )}
+    </section>
   );
 }
 

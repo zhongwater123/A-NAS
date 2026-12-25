@@ -3,6 +3,7 @@ package app_test
 import (
 	"encoding/json"
 	"errors"
+	"math"
 	"testing"
 	"time"
 
@@ -25,8 +26,10 @@ func TestTheSongStepAndGetSongCutTheSameParts(t *testing.T) {
 	e.sweepAfter(time.Second)
 	e.store.RunOnce(t.Context())
 	var kept struct {
-		Song  domain.VenusSong  `json:"song"`
-		Music domain.VenusMusic `json:"music"`
+		Song    domain.VenusSong          `json:"song"`
+		Length  domain.VenusLength        `json:"length"`
+		Music   domain.VenusMusic         `json:"music"`
+		Lengths []domain.VenusLengthMusic `json:"lengths"`
 	}
 	if err := json.Unmarshal([]byte(e.stepResult(project.ID, app.StepVenusSong)), &kept); err != nil {
 		t.Fatalf("venus-song: %v", err)
@@ -38,10 +41,15 @@ func TestTheSongStepAndGetSongCutTheSameParts(t *testing.T) {
 	if kept.Song.ID != project.Settings.Song.ID || structure.Song.ID != kept.Song.ID {
 		t.Fatalf("songs %s and %s, the project's %s", kept.Song.ID, structure.Song.ID, project.Settings.Song.ID)
 	}
-	if structure.From != 0 || structure.To != *project.Settings.Song.Duration || kept.Music.Span.End != structure.To {
-		t.Fatalf("music %+v did not cover the full recording %v", kept.Music.Span, *project.Settings.Song.Duration)
+	if kept.Music.Span != (domain.VenusSpan{Start: structure.From, End: structure.To}) {
+		t.Fatalf("the step cut %+v, GET %g to %g", kept.Music.Span, structure.From, structure.To)
 	}
-	if got, want := structure.To-structure.From, *project.Settings.FilmDuration; got != want {
+	// Every length the song has is kept beside the one chosen.
+	if kept.Length != domain.VenusShort || len(kept.Lengths) != 2 || kept.Lengths[0].Music.Span != kept.Music.Span ||
+		kept.Lengths[1].Seconds() <= kept.Lengths[0].Seconds() {
+		t.Fatalf("length %s of %+v", kept.Length, kept.Lengths)
+	}
+	if got, want := structure.To-structure.From, *project.Settings.FilmDuration; math.Abs(got-want) > 0.005 {
 		t.Fatalf("the parts last %g, the film %g", got, want)
 	}
 	if parts := domain.VenusPartsOf(kept.Music); len(parts) != len(structure.Parts) || len(parts) == 0 ||
@@ -65,10 +73,15 @@ func TestCompletedVenusSongRetainsItsSavedSpan(t *testing.T) {
 	}
 	job, _ := e.venusJob(project.ID)
 	e.store.Exec(t, "UPDATE steps SET result_json=json_set(result_json,'$.music.span.start',2,'$.music.span.end',20) WHERE job_id=? AND name=?", job, app.StepVenusSong)
-	e.store.Exec(t, "UPDATE venus_projects SET settings_json=json_set(settings_json,'$.filmDuration',18) WHERE id=?", project.ID)
+	e.store.Exec(t, "UPDATE venus_timelines SET timeline_json=json_set(timeline_json,'$.duration',18) WHERE project_id=?", project.ID)
+	// As a project from before there were three lengths: it has none of them.
+	e.store.Exec(t, "UPDATE venus_projects SET settings_json=json_remove(json_set(settings_json,'$.filmDuration',18),'$.length','$.lengthMode') WHERE id=?", project.ID)
 	saved, err := e.store.VenusProject(t.Context(), "user:alice", project.ID)
 	if err != nil || saved.Settings.FilmDuration == nil || *saved.Settings.FilmDuration != 18 {
 		t.Fatalf("saved duration = %v: %v", saved.Settings.FilmDuration, err)
+	}
+	if s := saved.Settings; s.Length != "" || s.LengthMode != "auto" || len(s.Lengths) != 0 {
+		t.Fatalf("an old film's length = %+v", s)
 	}
 	got, err := e.store.VenusSongStructure(t.Context(), "user:alice", project.ID)
 	if err != nil || got.From != 2 || got.To != 20 {

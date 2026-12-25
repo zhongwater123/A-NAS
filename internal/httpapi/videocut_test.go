@@ -212,6 +212,9 @@ func TestVideoCutCenterKeepsToTheContract(t *testing.T) {
 	owner.do(http.MethodGet, "/api/v1/videocut/songs/demo-slow/audio", "", map[string]string{"If-None-Match": catalogSong.Header().Get("ETag")}, http.StatusNotModified)
 	owner.do(http.MethodGet, "/api/v1/videocut/songs/other/audio", "", nil, http.StatusNotFound)
 	owner.do(http.MethodPatch, path+"/settings", `{"builtinSong":"demo-slow","aspect":"9:16","style":"custom","styleText":"先风景后人物"}`, nil, http.StatusOK)
+	owner.do(http.MethodPatch, path+"/settings", `{"length":"full"}`, nil, http.StatusOK)
+	owner.do(http.MethodPatch, path+"/settings", `{"length":"full","lengthMode":"auto"}`, nil, http.StatusBadRequest)
+	owner.do(http.MethodPatch, path+"/settings", `{"lengthMode":"auto"}`, nil, http.StatusOK)
 	owner.do(http.MethodPatch, path+"/settings", `{"builtinSong":"other"}`, nil, http.StatusBadRequest)
 	bob.do(http.MethodPatch, path+"/settings", `{"style":"smart"}`, nil, http.StatusNotFound)
 	// A song from the browser (#777), then the project's song to listen to.

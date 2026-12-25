@@ -522,6 +522,31 @@
   align-items: center;
   justify-content: center;
 }
+.segmented.lengths button {
+  position: relative;
+  flex-direction: column;
+  gap: 1px;
+  height: 46px;
+}
+.lengths small {
+  color: #85858c;
+  font-size: var(--vn-text-11, 11px);
+}
+.lengths button[aria-checked="true"] small {
+  color: #cbcbcf;
+}
+.lengths em {
+  position: absolute;
+  top: -7px;
+  right: 4px;
+  border-radius: 5px;
+  padding: 1px 5px;
+  background: #233934;
+  color: var(--vn-brand);
+  font-size: 10px;
+  font-style: normal;
+  line-height: 14px;
+}
 .chips {
   gap: 2px;
 }

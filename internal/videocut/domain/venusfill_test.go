@@ -3,6 +3,7 @@ package domain_test
 import (
 	"errors"
 	"fmt"
+	"slices"
 	"testing"
 	"time"
 
@@ -25,6 +26,15 @@ func fillInputAt(t *testing.T, bpm float64, seconds ...float64) domain.VenusFill
 	music, ok := domain.VenusMusicOf(structure)
 	if !ok {
 		t.Fatal("no music")
+	}
+	// The verse in slots of two bars, up to the 12 seconds export renders:
+	// filling takes slots of any length, not only the bar each a song gives.
+	verse := &music.Parts[0]
+	for i := 0; i+1 < len(verse.Slots); i++ {
+		if first, second := verse.Slots[i], verse.Slots[i+1]; second.End-first.Start <= 12 {
+			verse.Slots[i] = domain.VenusMusicSlot{Start: first.Start, End: second.End, Bars: 2}
+			verse.Slots = slices.Delete(verse.Slots, i+1, i+2)
+		}
 	}
 	in := domain.VenusFillInput{Music: music, Aspect: domain.VenusLandscape, Cards: map[string]videocutcompute.CatalogCard{},
 		Videos: map[string]domain.VenusFillVideo{}}
