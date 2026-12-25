@@ -4,11 +4,8 @@
 // word from PRD appendix A.3 (ui/messages/cut.ts), with {标签} filled in.
 // Under each reply, its 赞 and 踩 (M8-7).
 import type { AssistantReply } from "../../api/client";
-import { useCut, useCutStore } from "../../app/cutStore";
-import { dragCandidate } from "../../app/drag";
-import { useEditor } from "../../app/editor";
-import { frameURL } from "../../app/media";
-import { trackPick } from "../../app/track";
+import { dragCandidate, trackPick, useCut, useCutScreen } from "../../app/cut";
+import { frameURL } from "../../app/shell";
 import { duration } from "../../lib/time";
 import { ActionButton } from "../../ui/ActionButton";
 import { useActionLock } from "../../ui/lock";
@@ -38,7 +35,7 @@ export function Reply({
       ) : (
         <p className={styles.line}>{sentenceOf(reply, tag)}</p>
       )}
-      <Rating workId={workId} messageId={reply.id} rating={rating} />
+      <Rating messageId={reply.id} rating={rating} />
     </article>
   );
 }
@@ -118,9 +115,8 @@ function answerOf(answer: NonNullable<AssistantReply["answer"]>): string | undef
 // (待产品确认). While the film cannot be edited (the sample, an edit being
 // made, 导出中) they are grey and cannot be dragged.
 function Results({ workId, messageId, group }: { workId: string; messageId: string; group: Group }) {
-  const store = useCutStore();
+  const { store, editor } = useCutScreen();
   const toast = useToast();
-  const editor = useEditor(workId);
   const locked = useActionLock();
   const selected = useCut((state) => state.selectedSlot);
   const { title, items } = group;

@@ -1,12 +1,13 @@
-import { useMutation } from "@tanstack/react-query";
 import { useState } from "react";
 
 import { chooseFiles } from "../../../lib/pickedFiles";
 import type { Project } from "../../api/client";
-import { useGenerate, useProjectFiles, useUpload } from "../../app/features";
+import { usePrepareScreen, useProjectFiles, useResumeCheck } from "../../app/prepare";
+import { useUpload } from "../../app/shell";
 import { ACCEPT } from "../../lib/localRead";
 import { editable as isEditable, isUnsent, waitsForUploadSlot } from "../../lib/pages";
 import { ConfirmDialog } from "../../ui/ConfirmDialog";
+import { uploadFailureText } from "../../ui/errors";
 import { messages } from "../../ui/messages";
 import { filmText as t } from "../../ui/messages/refine";
 import { useToast } from "../../ui/Toast";
@@ -15,8 +16,8 @@ import styles from "./prepare.module.css";
 export function RecoverFiles({ work }: { work: Project }) {
   const files = useProjectFiles(work);
   const upload = useUpload(work);
-  const generate = useGenerate(work.id);
-  const probe = useMutation({ mutationFn: upload.resumeMissing });
+  const { generate } = usePrepareScreen();
+  const probe = useResumeCheck(work);
   const [confirmation, setConfirmation] = useState<{
     workId: string;
     attempt: Project["uploadAttempt"];
@@ -45,12 +46,9 @@ export function RecoverFiles({ work }: { work: Project }) {
   const current = confirmation && work.files.find((file) => file.id === confirmation.missing[confirmation.index]);
   // Only the latest check still on screen may open the dialog or resume.
   const goOn = (chosen: File[] = []) => {
-    probe.mutate(chosen, {
-      onSuccess(missing) {
-        if (missing.length)
-          setConfirmation({ workId: work.id, attempt: work.uploadAttempt, chosen, missing, index: 0 });
-        else upload.resume(chosen);
-      },
+    probe.check(chosen, (missing) => {
+      if (missing.length) setConfirmation({ workId: work.id, attempt: work.uploadAttempt, chosen, missing, index: 0 });
+      else upload.resume(chosen);
     });
   };
   const chooseToGoOn = () => chooseFiles({ accept: ACCEPT, multiple: true }, goOn);
@@ -83,7 +81,7 @@ export function RecoverFiles({ work }: { work: Project }) {
               type="button"
               className={styles.link}
               onClick={chooseToGoOn}
-              disabled={probe.isPending || generate.starting || upload.resuming || (uploadBlocked && received === 0)}
+              disabled={probe.checking || generate.starting || upload.resuming || (uploadBlocked && received === 0)}
             >
               {messages.chooseFiles}
             </button>
@@ -93,14 +91,14 @@ export function RecoverFiles({ work }: { work: Project }) {
               type="button"
               className={styles.link}
               onClick={() => goOn()}
-              disabled={probe.isPending || generate.starting || upload.resuming || (uploadBlocked && sendable > 0)}
+              disabled={probe.checking || generate.starting || upload.resuming || (uploadBlocked && sendable > 0)}
             >
               {messages.resumeUpload}
             </button>
           )}
           {uploadBlocked && <span className={styles.muted}>{messages.uploadBusy}</span>}
           {upload.state?.failure && (
-            <span className={styles.muted}>{messages.uploadFailure(upload.state.failure)}</span>
+            <span className={styles.muted}>{messages.uploadFailure(uploadFailureText(upload.state.failure))}</span>
           )}
         </p>
       )}

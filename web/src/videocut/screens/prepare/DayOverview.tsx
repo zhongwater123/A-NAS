@@ -3,12 +3,17 @@ import { useEffect, useRef, useState } from "react";
 
 import { chooseFiles } from "../../../lib/pickedFiles";
 import type { Project } from "../../api/client";
-import { exampleNumber } from "../../app/example";
-import { useProjectFiles, useSelection } from "../../app/features";
-import { keyOf, type LocalEntry, projectFileKey } from "../../app/localImport";
-import { fileThumbnailURL } from "../../app/media";
-import { useNasPreview } from "../../app/nas";
-import { useObjectURL, usePreview } from "../../app/resources";
+import { usePrepareScreen, useProjectFiles } from "../../app/prepare";
+import {
+  exampleNumber,
+  fileThumbnailURL,
+  keyOf,
+  type LocalEntry,
+  projectFileKey,
+  useNasPreview,
+  useObjectURL,
+  usePreview,
+} from "../../app/shell";
 import { dayOf } from "../../lib/days";
 import { ACCEPT } from "../../lib/localRead";
 import { editable as isEditable } from "../../lib/pages";
@@ -54,8 +59,8 @@ const dayLabel = (day: string | undefined) =>
 const dateLabel = new Intl.DateTimeFormat("zh-CN", { month: "long", day: "numeric", timeZone: "UTC" });
 const ready = (file: ProjectFile) => file.read && !file.readFailed && !file.missingOnResume;
 
-export function DayOverview({ work, paused }: { work: Project; paused: boolean }) {
-  const selection = useSelection(work.id);
+export function DayOverview({ work }: { work: Project }) {
+  const { selection, paused } = usePrepareScreen();
   const toast = useToast();
   const starCount = work.files.filter((file) => file.starred).length;
   const toggleStar = async (file: ProjectFile) => {

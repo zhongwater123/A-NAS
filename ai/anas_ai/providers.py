@@ -25,14 +25,12 @@ import pathlib
 import re
 import shutil
 import socket
-import ssl
 import struct
 import subprocess
 import sys
 import tempfile
 import threading
 import time
-import urllib.parse
 
 from anas_ai import describe as montage_card
 
@@ -105,18 +103,27 @@ def verify_file(model_path, manifest, stopped=None):
     stopped, when given, is asked between chunks and raises Cancelled once it
     says so: hashing gigabytes takes seconds.
     """
-    try:
-        size = os.stat(model_path).st_size
-    except OSError as error:
-        raise Unavailable(f"model file {model_path}: {error.strerror}") from error
-    if size != manifest["sizeBytes"]:
-        raise Unavailable(f"model file {model_path} has {size} bytes, the manifest pins {manifest['sizeBytes']}")
+    if (not isinstance(manifest, dict) or type(manifest.get("sizeBytes")) is not int
+            or not isinstance(manifest.get("sha256"), str)):
+        raise Unavailable(f"model file {model_path} needs a sizeBytes and sha256 pin")
+
+    def check_size(size):
+        if size != manifest["sizeBytes"]:
+            raise Unavailable(f"model file {model_path} has {size} bytes, the manifest pins {manifest['sizeBytes']}")
+
     digest = hashlib.sha256()
-    with open(model_path, "rb") as file:
-        for chunk in iter(lambda: file.read(1 << 20), b""):
-            if stopped is not None and stopped():
-                raise Cancelled()
-            digest.update(chunk)
+    try:
+        # Reject a size mismatch before opening, then check the file we
+        # actually hash in case the path changed between stat and open.
+        check_size(os.stat(model_path).st_size)
+        with open(model_path, "rb") as file:
+            check_size(os.fstat(file.fileno()).st_size)
+            for chunk in iter(lambda: file.read(1 << 20), b""):
+                if stopped is not None and stopped():
+                    raise Cancelled()
+                digest.update(chunk)
+    except OSError as error:
+        raise Unavailable(f"model file {model_path}: {error.strerror or error}") from error
     if digest.hexdigest() != manifest["sha256"]:
         raise Unavailable(f"model file {model_path} does not match the manifest's SHA-256")
 
@@ -131,12 +138,14 @@ def model_parts(model_path, manifest):
     part first: llama.cpp opens the first and finds the others by its name.
     """
     parts = manifest.get("parts")
+    if parts is not None and not isinstance(parts, list):
+        raise Unavailable(f"the manifest of {model_path} must list its parts as an array")
     if not parts:
         return ((model_path, manifest),)
     directory = os.path.dirname(os.path.realpath(model_path))
     files = []
     for part in parts:
-        name = part.get("file")
+        name = part.get("file") if isinstance(part, dict) else None
         if not isinstance(name, str) or not name or os.path.basename(name) != name:
             raise Unavailable(f"the manifest of {model_path} lists a part without a plain file name")
         files.append((os.path.join(directory, name), part))
@@ -267,6 +276,37 @@ class RunHandle:
     terminate = False
 
 
+def _check_cancelled(run):
+    """Do not start another stage once the request watcher has stopped this run."""
+    if run.terminate:
+        raise Cancelled()
+
+
+def _run_session(load, inputs, run, outputs=None):
+    """Runs the ONNX Runtime session load returns on what inputs makes of it, unless run is told to stop first.
+
+    The session leaves this frame before an exception does, and Cancelled is
+    raised outside the handler: whoever keeps the exception would otherwise
+    keep the session, its memory and its threads, after release()
+    (docs/investigations/2026-10-13-ai-worker-kept-cancelled-detector-sessions.md).
+    """
+    _check_cancelled(run)
+    session = None
+    try:
+        session = load()
+        _check_cancelled(run)
+        feeds = inputs(session)
+        _check_cancelled(run)
+        return session.run(outputs, feeds, run)
+    except Exception:  # pylint: disable=broad-except
+        # A terminated run fails with ONNX Runtime's generic error.
+        if not run.terminate:
+            raise
+    finally:
+        del session
+    raise Cancelled()
+
+
 class OnnxDetector:
     """D-FINE (Objects365) exported with its post-processing, through ONNX Runtime.
 
@@ -302,20 +342,11 @@ class OnnxDetector:
     def detect(self, data, run):
         import numpy
 
+        _check_cancelled(run)
         pixels = detector_pixels(data)
         size = numpy.array([[DETECTOR_INPUT, DETECTOR_INPUT]], dtype=numpy.int64)
-        try:
-            labels, boxes, scores = self._load().run(["labels", "boxes", "scores"],
-                                                     {"images": pixels, "orig_target_sizes": size}, run)
-        except Exception:  # pylint: disable=broad-except
-            # A terminated run fails with ONNX Runtime's generic error.
-            if not run.terminate:
-                raise
-            labels = None
-        # Raised outside the handler, so no traceback keeps this frame, or the
-        # session it ran, alive after a release.
-        if labels is None:
-            raise Cancelled()
+        labels, boxes, scores = _run_session(
+            self._load, lambda _: {"images": pixels, "orig_target_sizes": size}, run, ["labels", "boxes", "scores"])
         return kept_boxes(labels[0].tolist(), (boxes[0] / DETECTOR_INPUT).tolist(), scores[0].tolist())
 
     def release(self):
@@ -352,11 +383,16 @@ def detector_pixels(data):
 
     try:
         with Image.open(io.BytesIO(data)) as opened:
-            image = ImageOps.exif_transpose(opened).convert("RGB")
+            # The photo service sends upright RGB JPEGs. Avoid copying that
+            # decoded image for both orientation and RGB conversion.
+            ImageOps.exif_transpose(opened, in_place=True)
+            image = opened if opened.mode == "RGB" else opened.convert("RGB")
             resized = image.resize((DETECTOR_INPUT, DETECTOR_INPUT), Image.Resampling.BILINEAR)
     except (UnidentifiedImageError, OSError, ValueError) as error:
         raise InvalidInput(f"not an image: {error}") from error
-    return (numpy.asarray(resized, dtype=numpy.float32) / 255.0).transpose(2, 0, 1)[None]
+    pixels = numpy.asarray(resized, dtype=numpy.float32)
+    pixels /= 255.0
+    return pixels.transpose(2, 0, 1)[None]
 
 
 def kept_boxes(labels, boxes, scores):
@@ -494,19 +530,28 @@ class FaceProvider:
         import cv2
         import numpy
 
+        _check_cancelled(run)
         image = cv2.imdecode(numpy.frombuffer(data, numpy.uint8), cv2.IMREAD_COLOR)
         if image is None:
             raise InvalidInput("not an image")
         height, width = image.shape[:2]
+        _check_cancelled(run)
         detector = self._load_detector()
-        detector.setInputSize((width, height))
-        _, found = detector.detect(image)
-        if run.terminate:
-            raise Cancelled()
+        try:
+            detector.setInputSize((width, height))
+            _check_cancelled(run)
+            _, found = detector.detect(image)
+        finally:
+            # No exception keeps the model after release(), as in _run_session.
+            del detector
+        _check_cancelled(run)
         rows = [] if found is None else [row for row in found.tolist() if row[14] >= FACE_MIN_SCORE]
         rows.sort(key=lambda row: -row[14])
         rows = rows[:MAX_FACES]
-        crops = [align_face(image, numpy.array(row[4:14]).reshape(5, 2)) for row in rows]
+        crops = []
+        for row in rows:
+            _check_cancelled(run)
+            crops.append(align_face(image, numpy.array(row[4:14]).reshape(5, 2)))
         vectors = self._embed(crops, run) if crops else []
         faces = []
         for row, vector in zip(rows, vectors, strict=True):
@@ -526,26 +571,17 @@ class FaceProvider:
         import numpy
 
         if self.kind == "sface":
+            _check_cancelled(run)
             recognizer = self._load_embedder()
             vectors = []
             for crop in crops:
-                if run.terminate:
-                    raise Cancelled()
+                _check_cancelled(run)
                 vectors.append(recognizer.feature(crop).reshape(-1))
             vectors = numpy.stack(vectors)
         else:
-            session = self._load_embedder()
-            blob = cv2.dnn.blobFromImages(crops, 1 / 127.5, (ALIGNED_FACE, ALIGNED_FACE), (127.5, 127.5, 127.5),
-                                          swapRB=True)
-            try:
-                vectors = session.run(None, {session.get_inputs()[0].name: blob}, run)[0]
-            except Exception:  # pylint: disable=broad-except
-                # A terminated run fails with ONNX Runtime's generic error.
-                if not run.terminate:
-                    raise
-                vectors = None
-            if vectors is None:
-                raise Cancelled()
+            vectors = _run_session(self._load_embedder, lambda session: {
+                session.get_inputs()[0].name: cv2.dnn.blobFromImages(
+                    crops, 1 / 127.5, (ALIGNED_FACE, ALIGNED_FACE), (127.5, 127.5, 127.5), swapRB=True)}, run)[0]
         return vectors / numpy.linalg.norm(vectors, axis=1, keepdims=True)
 
     def release(self):
@@ -681,26 +717,20 @@ class AnimalProvider:
         import cv2
         import numpy
 
+        _check_cancelled(run)
         image = cv2.imdecode(numpy.frombuffer(data, numpy.uint8), cv2.IMREAD_COLOR)
         if image is None:
             raise InvalidInput("not an image")
         if not boxes:
             return []
         mean, std = numpy.array(IMAGENET_MEAN, numpy.float32), numpy.array(IMAGENET_STD, numpy.float32)
-        batch = numpy.stack([
-            ((cv2.resize(animal_crop(image, box), (ANIMAL_INPUT, ANIMAL_INPUT), interpolation=cv2.INTER_AREA)
-              [:, :, ::-1].astype(numpy.float32) / 255 - mean) / std).transpose(2, 0, 1)
-            for box in boxes])
-        session = self._load()
-        try:
-            found = session.run(None, {session.get_inputs()[0].name: batch}, run)[0]
-        except Exception:  # pylint: disable=broad-except
-            # A terminated run fails with ONNX Runtime's generic error.
-            if not run.terminate:
-                raise
-            found = None
-        if found is None:
-            raise Cancelled()
+        crops = []
+        for box in boxes:
+            _check_cancelled(run)
+            crop = cv2.resize(animal_crop(image, box), (ANIMAL_INPUT, ANIMAL_INPUT), interpolation=cv2.INTER_AREA)
+            crops.append(((crop[:, :, ::-1].astype(numpy.float32) / 255 - mean) / std).transpose(2, 0, 1))
+        batch = numpy.stack(crops)
+        found = _run_session(self._load, lambda session: {session.get_inputs()[0].name: batch}, run)[0]
         # last_hidden_state: the CLS token after the final norm.
         vectors = found[:, 0] if found.ndim == 3 else found
         return [encode_unit(vector / numpy.linalg.norm(vector)) for vector in vectors]
@@ -865,72 +895,6 @@ def looping(text, repeats=8, longest=300, shortest=LOOP_CHARACTERS, blank=LOOP_B
     return False
 
 
-def describe_card(complete, local, frames, offsets, groups, duration, run):
-    """Describes a montage card from its key frames (anas_ai.describe), with the prototype's settings.
-
-    complete(body, run) asks the model with llama-server's request body and
-    returns as LlamaReader._complete; local says the model is llama-server's
-    own, with its context of OCR_CONTEXT tokens.
-
-    The answer is asked for with the schema as the server's grammar and
-    checked again here; one that does not fit, or repeats itself, is asked
-    again with a stronger repeat penalty, three times in all, and then
-    raises InvalidResult.
-
-    The answer may take MAX_TOKENS, which the context must still hold
-    after the prompt. A card whose key frames leave less, such as 12 or
-    more of a video filmed upright, is described from as many of them as
-    fit, spread evenly (montage_card.fitting), and each beat's "frames"
-    still count among all of the card's. A card that fits is asked about
-    exactly as the prototype asks. Should the estimate be too low, the
-    server refuses the prompt or the context cuts the answer short
-    (InvalidInput): the card goes undescribed until the next release,
-    which tries the cards that failed once more.
-    """
-    if any(not data for data in frames):
-        raise InvalidInput("empty image")
-    count, each = len(frames), describe_frame_tokens(frames)
-    most, estimate = count, "no"
-    if each is not None:
-        room = OCR_CONTEXT - montage_card.MAX_TOKENS - DESCRIBE_PROMPT_TOKENS
-        most = max(montage_card.FEWEST_FRAMES, room // each)
-    kept, offsets, groups = montage_card.fitting(offsets, groups, most)
-    if each is not None:
-        estimate = DESCRIBE_PROMPT_TOKENS + each * len(kept)
-    frames = [frames[index] for index in kept]
-    content, answer_schema, spans = montage_card.request(offsets, groups, duration)
-    parts = [{"type": "text", "text": value} if kind == "text" else
-             {"type": "image_url", "image_url": {"url": "data:image/jpeg;base64," + base64.b64encode(frames[value]).decode()}}
-             for kind, value in content]
-    errors = []
-    for penalty in montage_card.REPEAT_PENALTIES:
-        body = {
-            "messages": [{"role": "system", "content": montage_card.SYSTEM_PROMPT}, {"role": "user", "content": parts}],
-            "temperature": montage_card.TEMPERATURE, "repeat_penalty": penalty, "max_tokens": montage_card.MAX_TOKENS,
-            "response_format": {"type": "json_schema", "json_schema": {"name": "answer", "schema": answer_schema}},
-            "cache_prompt": True, "stream": True, "stream_options": {"include_usage": True},
-            "chat_template_kwargs": {"enable_thinking": False},
-        }
-        text, _, finish, prompt_tokens = complete(body, run)
-        if not errors:
-            # Evidence for the estimate, which the NAS has yet to confirm.
-            log.info("card description from %d of %d key frames: %s prompt tokens estimated, %d counted",
-                     len(kept), count, estimate, prompt_tokens)
-        # Frame dimensions determine the image token count. When the
-        # context cut this answer short, retrying the same frames cannot
-        # make room for the requested answer budget.
-        # (Not for a remote describer, whose context is not llama-server's.)
-        if local and finish == "length" and prompt_tokens + montage_card.MAX_TOKENS > OCR_CONTEXT:
-            raise InvalidInput(f"{prompt_tokens} prompt tokens leave insufficient room for the card description")
-        try:
-            if finish != "stop":
-                raise montage_card.InvalidAnswer(f"the answer ended with {finish}")
-            return montage_card.numbered(montage_card.parse(text, answer_schema, spans), kept)
-        except montage_card.InvalidAnswer as error:
-            errors.append(f"repeat_penalty={penalty}: {error}")
-    raise InvalidResult("; ".join(errors))
-
-
 class UnixHTTPConnection(http.client.HTTPConnection):
     """HTTP to llama-server over its UNIX socket, the only kind the Worker's unit allows."""
 
@@ -983,6 +947,29 @@ class ReadingRun:
                     sock.shutdown(socket.SHUT_RDWR)
 
 
+def ocr_model(model_path, manifest_path):
+    """Returns a model's manifest and files (model_parts) once the manifest gives all the reader takes from it.
+
+    The files are hashed only before the first reading: a manifest that lacks
+    something must say so now, before the Worker offers to read text.
+    """
+    manifest = read_manifest(manifest_path)
+    name = manifest.get("name")
+    if not isinstance(name, str) or not name.strip():
+        raise Unavailable(f"the manifest {manifest_path} gives no model name")
+    files = model_parts(model_path, manifest)
+    for path, pin in files:
+        size = pin.get("sizeBytes")
+        if type(size) is not int or size < 0:
+            raise Unavailable(f"the manifest {manifest_path} gives no valid sizeBytes for {path}")
+    # The manifest's own digest names the model, also when its parts have theirs.
+    for pin in (manifest, *(pin for _, pin in files)):
+        digest = pin.get("sha256")
+        if not isinstance(digest, str) or re.fullmatch("[0-9a-f]{64}", digest) is None:
+            raise Unavailable(f"the manifest {manifest_path} gives no valid sha256")
+    return manifest, files
+
+
 class LlamaReader:
     """Reads the text in photos through a llama-server child of the Worker.
 
@@ -996,16 +983,19 @@ class LlamaReader:
 
     def __init__(self, server, model_path, model_manifest, mmproj_path, mmproj_manifest, runtime_manifest,
                  threads=None, cache_dir=None):
-        model, mmproj = read_manifest(model_manifest), read_manifest(mmproj_manifest)
+        model, model_files = ocr_model(model_path, model_manifest)
+        mmproj, mmproj_files = ocr_model(mmproj_path, mmproj_manifest)
         try:
             with open(runtime_manifest, encoding="utf-8") as file:
-                version = json.load(file)["version"]
-        except (OSError, ValueError, KeyError) as error:
+                runtime = json.load(file)
+        except (OSError, ValueError) as error:
             raise Unavailable(f"the llama.cpp manifest {runtime_manifest}: {error}") from error
+        version = runtime.get("version") if isinstance(runtime, dict) else None
+        if not isinstance(version, str) or not version.strip():
+            raise Unavailable(f"the llama.cpp manifest {runtime_manifest} gives no version")
         self._server = list(server)
-        model_files = model_parts(model_path, model)
-        self._files = (*model_files, (mmproj_path, mmproj))
-        self._model_file, self._mmproj_file = model_files[0][0], mmproj_path
+        self._files = (*model_files, *mmproj_files)
+        self._model_file, self._mmproj_file = model_files[0][0], mmproj_files[0][0]
         self._cache_dir = cache_dir
         self._verified = False
         self._process = None
@@ -1045,18 +1035,76 @@ class LlamaReader:
         return {"text": text, "logprobs": tokens, "finish": finish}
 
     def describe(self, frames, offsets, groups, duration, run):
-        """Describes a montage card from its key frames through llama-server (describe_card)."""
-        return describe_card(self._complete, True, frames, offsets, groups, duration, run)
+        """Describes a montage card from its key frames (anas_ai.describe), with the prototype's settings.
+
+        The answer is asked for with the schema as llama-server's grammar and
+        checked again here; one that does not fit, or repeats itself, is asked
+        again with a stronger repeat penalty, three times in all, and then
+        raises InvalidResult.
+
+        The answer may take MAX_TOKENS, which the context must still hold
+        after the prompt. A card whose key frames leave less, such as 12 or
+        more of a video filmed upright, is described from as many of them as
+        fit, spread evenly (montage_card.fitting), and each beat's "frames"
+        still count among all of the card's. A card that fits is asked about
+        exactly as the prototype asks. Should the estimate be too low, the
+        server refuses the prompt or the context cuts the answer short
+        (InvalidInput): the card goes undescribed until the next release,
+        which tries the cards that failed once more.
+        """
+        if any(not data for data in frames):
+            raise InvalidInput("empty image")
+        count, each = len(frames), describe_frame_tokens(frames)
+        most, estimate = count, "no"
+        if each is not None:
+            room = OCR_CONTEXT - montage_card.MAX_TOKENS - DESCRIBE_PROMPT_TOKENS
+            most = max(montage_card.FEWEST_FRAMES, room // each)
+        kept, offsets, groups = montage_card.fitting(offsets, groups, most)
+        if each is not None:
+            estimate = DESCRIBE_PROMPT_TOKENS + each * len(kept)
+        frames = [frames[index] for index in kept]
+        content, answer_schema, spans = montage_card.request(offsets, groups, duration)
+        parts = [{"type": "text", "text": value} if kind == "text" else
+                 {"type": "image_url", "image_url": {"url": "data:image/jpeg;base64," + base64.b64encode(frames[value]).decode()}}
+                 for kind, value in content]
+        errors = []
+        for penalty in montage_card.REPEAT_PENALTIES:
+            body = {
+                "messages": [{"role": "system", "content": montage_card.SYSTEM_PROMPT}, {"role": "user", "content": parts}],
+                "temperature": montage_card.TEMPERATURE, "repeat_penalty": penalty, "max_tokens": montage_card.MAX_TOKENS,
+                "response_format": {"type": "json_schema", "json_schema": {"name": "answer", "schema": answer_schema}},
+                "cache_prompt": True, "stream": True, "stream_options": {"include_usage": True},
+                "chat_template_kwargs": {"enable_thinking": False},
+            }
+            text, _, finish, prompt_tokens = self._complete(body, run)
+            if not errors:
+                # Evidence for the estimate, which the NAS has yet to confirm.
+                log.info("card description from %d of %d key frames: %s prompt tokens estimated, %d counted",
+                         len(kept), count, estimate, prompt_tokens)
+            # Frame dimensions determine the image token count. When the
+            # context cut this answer short, retrying the same frames cannot
+            # make room for the requested answer budget.
+            if finish == "length" and prompt_tokens + montage_card.MAX_TOKENS > OCR_CONTEXT:
+                raise InvalidInput(f"{prompt_tokens} prompt tokens leave insufficient room for the card description")
+            try:
+                if finish != "stop":
+                    raise montage_card.InvalidAnswer(f"the answer ended with {finish}")
+                return montage_card.numbered(montage_card.parse(text, answer_schema, spans), kept)
+            except montage_card.InvalidAnswer as error:
+                errors.append(f"repeat_penalty={penalty}: {error}")
+        raise InvalidResult("; ".join(errors))
 
     def _complete(self, body, run):
         """Streams the text, [token, log probability] pairs, finish reason and reported prompt token count.
 
         Raises Cancelled once run is told to stop, InvalidInput for a request
         the server refuses (4xx), and Failed for a server that fails
-        otherwise; the server is then stopped, so the next call starts anew.
+        otherwise. A connection that breaks off, or an answer that is not what
+        llama-server sends, raises its own error. The server is stopped after
+        any such failure, so the next call starts anew.
         """
         path = self._start(run)
-        text, tokens, finish, refused, failed = [], [], None, None, None
+        text, tokens, finish, refused, failed, broken = [], [], None, None, None, None
         prompt_tokens = 0
         connection = UnixHTTPConnection(path, OCR_SILENCE_SECONDS)
         try:
@@ -1071,7 +1119,16 @@ class LlamaReader:
                 else:
                     failed = answer
             else:
+                event_lines = []
                 for line in response:
+                    if line in (b"\n", b"\r\n"):
+                        # Only a complete, standalone [DONE] event can replace
+                        # the HTTP end, for an answer with content and a reason.
+                        if event_lines == [b"data: [DONE]"] and finish in ("stop", "length") and text:
+                            break
+                        event_lines = []
+                        continue
+                    event_lines.append(line.rstrip(b"\r\n"))
                     if not line.startswith(b"data: ") or line.strip() == b"data: [DONE]":
                         continue
                     event = json.loads(line[6:])
@@ -1083,6 +1140,8 @@ class LlamaReader:
                         break
                     for choice in event.get("choices") or []:
                         piece = (choice.get("delta") or {}).get("content")
+                        if piece is not None and not isinstance(piece, str):
+                            raise TypeError("llama-server returned non-text content")
                         if piece:
                             text.append(piece)
                         tokens.extend(
@@ -1093,9 +1152,10 @@ class LlamaReader:
                     if len(text) >= 400 and len(text) % 50 == 0 and looping("".join(text)):
                         finish = "repetition"
                         break  # closing the connection makes llama-server stop generating
-        except (OSError, http.client.HTTPException):
-            if not run.terminate:
-                raise
+        except Exception as error:  # noqa: BLE001  raised again below
+            # The connection broke off, also inside a data line when its close
+            # ends the response, or a line is not what llama-server sends.
+            broken = error
         finally:
             connection.close()
         if run.terminate:
@@ -1107,6 +1167,11 @@ class LlamaReader:
                 # at once; it keeps nothing, and the next reading starts it.
                 self.release(kill=True)
             raise Cancelled()
+        if broken is not None:
+            # As with a failed response, do not reuse the broken child.
+            # The caller already owns retry policy for the failed reading.
+            self.release()
+            raise broken
         if refused is not None:
             # The server checks the request; one it refuses fails again.
             raise InvalidInput(refused)
@@ -1232,214 +1297,6 @@ class LlamaReader:
                 return file.read().decode(errors="replace")
         except OSError:
             return ""
-
-
-# How long a busy card describer (429, 5xx) is waited for before it is asked
-# again: a shared endpoint that refuses a request cools down for about 5 s.
-DESCRIBE_BUSY_WAITS = (5, 10, 20, 40)
-# How long looking the card describer up, connecting to it and, for https,
-# the handshake may take in all, over all of its addresses.
-DESCRIBE_CONNECT_SECONDS = 15
-# A 400 that says this card's request is too long for the model: the one
-# answer that is the card's own, which asking again cannot change.
-TOO_LONG = re.compile(r"context length|context window|maximum context|too long", re.IGNORECASE)
-# The only hosts a card describer may be reached at over plain http.
-LOOPBACK_HOSTS = ("127.0.0.1", "::1", "localhost")
-
-
-class _Busy(Exception):
-    """The card describer is busy: ask again later."""
-
-
-class RemoteDescriber:
-    """Describes montage cards through an OpenAI-compatible endpoint, for the internal test only (#648).
-
-    Describing a card on the experimental NAS takes over a minute. This
-    sends the key frames off the device, and needs the Worker's network,
-    against ADR 0016: the commit that adds it is reverted before
-    videocut-center goes into main. The Worker uses it only when its unit
-    sets ANAS_AI_DESCRIBE_URL (docs/runbooks/enable-remote-card-descriptions.md).
-
-    It stands in for the text reader's describe() (describe_card) and needs
-    none of the reader's files: the Worker describes with it whether or not
-    it has a text reader, which still reads the text in photos. It loads
-    nothing here, so its memory is 0, and the photo library weighs only the
-    Worker's own before a description (#952 P0-8).
-
-    The request is llama-server's, but for the endpoint's model name, vLLM's
-    name for the repeat penalty and no prompt cache. The descriptions count
-    as the endpoint's model's, at its host: model names them.
-    """
-
-    memory = 0
-
-    def __init__(self, url, model, key="", busy_waits=DESCRIBE_BUSY_WAITS, timeout=OCR_SILENCE_SECONDS):
-        try:
-            parts = urllib.parse.urlsplit(url)
-            port = parts.port
-        except ValueError as error:
-            raise Unavailable(f"the remote card describer's URL: {error}") from error
-        if parts.scheme not in ("http", "https") or not parts.hostname or not model:
-            raise Unavailable("a remote card describer needs an https URL and a model name")
-        # The key frames and the key go over the network: in the clear only
-        # to this machine, as the tests' stand-in does.
-        if parts.scheme != "https" and parts.hostname not in LOOPBACK_HOSTS:
-            raise Unavailable(f"the remote card describer at {parts.hostname} needs https")
-        self.host = parts.hostname
-        self._connection = http.client.HTTPSConnection if parts.scheme == "https" else http.client.HTTPConnection
-        self._port = port
-        self._path = urllib.parse.urlunsplit(("", "", parts.path or "/", parts.query, ""))
-        self._model, self._key = model, key
-        self._busy_waits, self._timeout = tuple(busy_waits), timeout
-        self.model = f"remote:{model}@{self.host}"
-
-    def run_options(self):
-        return ReadingRun()
-
-    def describe(self, frames, offsets, groups, duration, run):
-        """Describes a montage card from its key frames at the endpoint (describe_card)."""
-        return describe_card(lambda body, run: self.complete(self.request(body), run), False,
-                             frames, offsets, groups, duration, run)
-
-    def release(self):
-        """Nothing to release: the model is not here."""
-
-    def request(self, body):
-        """llama-server's request body as the endpoint takes it."""
-        sent = dict(body, model=self._model)
-        sent.pop("cache_prompt", None)
-        if "repeat_penalty" in sent:
-            sent["repetition_penalty"] = sent.pop("repeat_penalty")
-        return sent
-
-    def complete(self, body, run):
-        """As LlamaReader._complete: the text, no log probabilities, the finish reason and the prompt tokens.
-
-        A busy endpoint (429, 5xx) is asked again after each of busy_waits.
-        Anything else it answers but 200 is the endpoint's, not the card's:
-        a key or a URL it does not take, a redirect, a request it cannot
-        serve as configured. That, one still busy, or an endpoint it cannot
-        reach is Unavailable: the photo library waits and asks again,
-        without counting it against the card. Only a 400 that says the
-        request is too long (TOO_LONG) is InvalidInput, as from llama-server.
-        """
-        for wait in self._busy_waits:
-            try:
-                return self._post(body, run)
-            except _Busy as busy:
-                log.warning("%s; asking again in %g s", busy, wait)
-            deadline = time.monotonic() + wait
-            while time.monotonic() < deadline:
-                if run.terminate:
-                    raise Cancelled()
-                time.sleep(min(0.2, wait))
-        try:
-            return self._post(body, run)
-        except _Busy as busy:
-            raise Unavailable(str(busy)) from busy
-
-    def _open(self, run):
-        """The socket to the endpoint, connected and, for https, encrypted, within DESCRIBE_CONNECT_SECONDS in all.
-
-        The name is looked up on a thread of its own, so that a stop is
-        noticed at once while the resolver waits; connecting and the
-        handshake share what is left of the time over all of the addresses,
-        and a stop is noticed between them.
-        """
-        deadline = time.monotonic() + DESCRIBE_CONNECT_SECONDS
-        https = self._connection is http.client.HTTPSConnection
-        port = self._port or (443 if https else 80)
-        found = {}
-
-        def look_up():
-            try:
-                found["addresses"] = socket.getaddrinfo(self.host, port, type=socket.SOCK_STREAM)
-            except OSError as error:
-                found["error"] = error
-
-        thread = threading.Thread(target=look_up, name="describer-lookup", daemon=True)
-        thread.start()
-        while thread.is_alive():
-            if run.terminate:
-                raise Cancelled()
-            if time.monotonic() >= deadline:
-                raise Unavailable(f"the card describer at {self.host}: no address within {DESCRIBE_CONNECT_SECONDS} s")
-            thread.join(0.2)
-        if "error" in found:
-            raise Unavailable(f"the card describer at {self.host}: {found['error']}")
-        failure = f"the card describer at {self.host}: not reached within {DESCRIBE_CONNECT_SECONDS} s"
-        for family, kind, proto, _, address in found["addresses"]:
-            left = deadline - time.monotonic()
-            if run.terminate:
-                raise Cancelled()
-            if left <= 0:
-                break
-            sock = socket.socket(family, kind, proto)
-            try:
-                sock.settimeout(left)
-                sock.connect(address)
-                if https:
-                    sock.settimeout(max(deadline - time.monotonic(), 0.1))
-                    sock = ssl.create_default_context().wrap_socket(sock, server_hostname=self.host)
-                return sock
-            except OSError as error:
-                sock.close()
-                failure = f"the card describer at {self.host}: {error}"
-        raise Unavailable(failure)
-
-    def _post(self, body, run):
-        headers = {"Content-Type": "application/json"}
-        if self._key:
-            headers["Authorization"] = "Bearer " + self._key
-        connection = self._connection(self.host, self._port, timeout=self._timeout)
-        text, finish, prompt_tokens, failed = [], None, 0, None
-        try:
-            connection.sock = self._open(run)
-            # The answer may take as long as llama-server's.
-            connection.sock.settimeout(self._timeout)
-            run.attach(connection.sock)
-            connection.request("POST", self._path, json.dumps(body), headers)
-            response = connection.getresponse()
-            if response.status != 200:
-                answer = f"the card describer answered {response.status}: {response.read(500).decode(errors='replace')}"
-                if response.status == 429 or response.status >= 500:
-                    raise _Busy(answer)
-                if response.status == 400 and TOO_LONG.search(answer):
-                    raise InvalidInput(answer)
-                raise Unavailable(answer)
-            for line in response:
-                if not line.startswith(b"data: ") or line.strip() == b"data: [DONE]":
-                    continue
-                try:
-                    event = json.loads(line[6:])
-                except ValueError:
-                    failed = f"the card describer sent {line[:200]!r}"
-                    break
-                if event.get("usage"):
-                    prompt_tokens = event["usage"].get("prompt_tokens", 0)
-                if "error" in event:
-                    failed = f"the card describer failed mid-answer: {json.dumps(event['error'], ensure_ascii=False)[:500]}"
-                    break
-                for choice in event.get("choices") or []:
-                    piece = (choice.get("delta") or {}).get("content")
-                    if piece:
-                        text.append(piece)
-                    finish = choice.get("finish_reason") or finish
-                if len(text) >= 400 and len(text) % 50 == 0 and looping("".join(text)):
-                    finish = "repetition"
-                    break
-        except (OSError, http.client.HTTPException) as error:
-            if not run.terminate:
-                raise Unavailable(f"the card describer at {self.host}: {error}") from error
-        finally:
-            connection.close()
-        if run.terminate:
-            raise Cancelled()
-        if failed is None and finish is None:
-            failed = "the card describer ended the answer without saying why"
-        if failed is not None:
-            raise Failed(failed)
-        return "".join(text), [], finish, prompt_tokens
 
 
 def fake_fields(schema, digest):
@@ -1575,8 +1432,7 @@ class AestheticScorer:
         if not data:
             raise InvalidInput("empty image")
         try:
-            if run.terminate:
-                raise Cancelled()
+            _check_cancelled(run)
             if self._process is None:
                 self._connection, child = multiprocessing.Pipe()
                 with child:

@@ -86,44 +86,47 @@ unix_path() {
   fi
 }
 
-# A string field of the hook input, JSON escapes for \ and " undone; no jq,
-# which the Windows machines have only inside WSL.
-json_field() {
-  local pattern="\"$1\"[[:space:]]*:[[:space:]]*\"(([^\"\\\\]|\\\\.)*)\""
-  [[ $input =~ $pattern ]] || return 1
-  local value=${BASH_REMATCH[1]}
-  value=${value//\\\"/\"}
-  printf '%s\n' "${value//\\\\/\\}"
+# Decode before matching patch headers. Git Bash can have Python only in WSL.
+hook_paths() {
+  local decoder
+  decoder=$(dirname -- "$0")/format_hook.py
+  if [[ $OSTYPE == msys* ]] && command -v python >/dev/null && [[ $(command -v python) != */WindowsApps/* ]]; then
+    python -I "$decoder"
+  elif command -v python3 >/dev/null && [[ $(command -v python3) != */WindowsApps/* ]]; then
+    python3 -I "$decoder"
+  elif command -v wsl.exe >/dev/null; then
+    MSYS_NO_PATHCONV=1 wsl.exe -e python3 -I -c "$(cat "$decoder")"
+  fi
+}
+
+web_source() {
+  case $1 in
+    *.ts | *.tsx | *.js | *.jsx | *.mjs | *.cjs | *.json | *.jsonc | *.css) return 0 ;;
+    *) return 1 ;;
+  esac
 }
 
 files=()
 dir=$PWD
 if $hook; then
-  input=$(cat)
-  if named=$(json_field file_path); then
-    files+=("$named")
-  else
-    # apply_patch: "*** Add File: <path>", "*** Update File: <path>" and "*** Move to: <path>",
-    # each ended by the JSON-escaped newline (or a real one).
-    rest=$input
-    pattern=$'\*\*\* (Add File|Update File|Move to): ([^\\\\"\n\r]+)'
-    while [[ $rest =~ $pattern ]]; do
-      files+=("${BASH_REMATCH[2]}")
-      rest=${rest#*"${BASH_REMATCH[0]}"}
-    done
-  fi
-  # Most edits touch neither Go nor Web files: let them pass before Git or WSL starts.
+  # No decoder output means a deletion or an invalid event. Never broaden
+  # such an edit to every dirty file.
+  {
+    IFS= read -r -d '' cwd || exit 0
+    if [[ -n $cwd ]]; then dir=$(unix_path "$cwd"); fi
+    while IFS= read -r -d '' file; do files+=("$file"); done
+  } < <(hook_paths)
+  # A hook may name a file relative to a working directory under web/. Only
+  # filter by extension here; Git gives us the checkout root to compare to.
   if ((${#files[@]})); then
     relevant=false
     for file in "${files[@]}"; do
-      case ${file//\\//} in
-        *.go | web/* | */web/*) relevant=true ;;
-      esac
+      if [[ $file == *.go ]] || web_source "$file"; then
+        relevant=true
+        break
+      fi
     done
     $relevant || exit 0
-  fi
-  if cwd=$(json_field cwd); then
-    dir=$(unix_path "$cwd")
   fi
 else
   files=("$@")
@@ -153,11 +156,23 @@ for file in "${files[@]}"; do
   file=$(unix_path "$file")
   [[ $file == /* ]] || file=$dir/$file
   [[ -f $file && $file == "$checkout"/* ]] || continue
+  # Explicit paths can spell the same directory with ./ or ../. Resolve just
+  # those parent paths before classifying a file, then recheck its checkout.
+  case $file in
+    */./* | */../* | *//*)
+      parent=$(cd -P -- "${file%/*}" && pwd -P) || continue
+      file=$parent/${file##*/}
+      [[ $file == "$checkout"/* ]] || continue
+      ;;
+  esac
   relative=${file#"$checkout"/}
   case $relative in
     .claude/worktrees/* | */node_modules/*) continue ;;
     *.go) need_go=true ;;
-    web/*.ts | web/*.tsx | web/*.js | web/*.jsx | web/*.mjs | web/*.cjs | web/*.json | web/*.jsonc | web/*.css) need_node=true ;;
+    web/*)
+      web_source "$relative" || continue
+      need_node=true
+      ;;
     *) continue ;;
   esac
   relatives+=("$relative")

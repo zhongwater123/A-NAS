@@ -114,6 +114,7 @@ A、B 各用一个浏览器会话登录，B 是没有加入家庭中心的测试
 
 ### 应用中心与 Docker
 
+- 安装回滚时若遇到[读取日志迟迟没有结果](../investigations/2026-12-15-app-logs-delay-rollback.md)，核对容器代理日志和任务输出，确认诊断命令超时退出后仍继续回滚，并检查应用数据仍在。不要在使用中的设备上人为挂起 Docker。
 - 软件包切换（#472）：按[部署手册](deploy-a-nas-packages.md)装包后，只读核对 `a-nas-docker-policy` 已安装并在 `apt-mark showmanual` 中，`/usr/lib/a-nas-docker-policy/check-address-pool` 返回 0，Docker 地址池、`docker0` 与切换前一致。不要在正在使用的 NAS 上清空配置或试验默认网段；无效配置与历史包回滚由一次性 systemd 容器验证（[调查](../investigations/2026-11-12-docker-policy-survives-product-rollback.md)）。
 - 系统盘保护（#186）：更新产品服务、Host Agent 和容器代理后，在设置概览核对系统盘用量；选定可丢弃应用，备份需要保留的数据，按[容器代理手册](install-container-agent.md)验证新容器的日志轮转与卸载后的资源/数据保留。不要用真实应用或全局 prune 做破坏性压力测试，见[调查](../investigations/2026-10-27-app-system-disk-growth.md)。
 

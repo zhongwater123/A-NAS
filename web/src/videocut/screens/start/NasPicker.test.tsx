@@ -5,8 +5,7 @@ import { expect, it, vi } from "vitest";
 
 import { entry, filesHandlers, folder, ownSpace, sharedSpace, space } from "../../../test/handlers/files";
 import { apiError, http, server } from "../../../test/server";
-import { projectFileKey } from "../../app/localImport";
-import type { NasVideo } from "../../app/nas";
+import { type NasVideo, projectFileKey } from "../../app/shell";
 import { VenusFake } from "../../mocks/fake";
 import { NasPicker } from "./NasPicker";
 

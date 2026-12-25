@@ -1,7 +1,7 @@
 import type { ReactNode } from "react";
 
 import type { Project } from "../../api/client";
-import { useCatalog } from "../../app/features";
+import { useCatalog } from "../../app/shell";
 import { clock, knownLength } from "../../lib/time";
 import { messages } from "../../ui/messages";
 import styles from "./making.module.css";

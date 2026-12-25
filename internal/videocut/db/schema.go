@@ -906,5 +906,21 @@ ALTER TABLE venus_projects ADD COLUMN film_render TEXT NOT NULL DEFAULT '';
 `, Down: `
 ALTER TABLE venus_projects DROP COLUMN film_render;
 `},
+		// The projects VideoCut made: reconciling revokes a grant no project
+		// holds only when it was one of these, and leaves the photo grants of
+		// the montage center from before the rename to its projects, which a
+		// release going back still opens. Every project kept so far is one;
+		// a project goes from here only with its member.
+		{Up: `
+CREATE TABLE own_projects (
+    owner_user_id TEXT NOT NULL,
+    id TEXT NOT NULL,
+    PRIMARY KEY (owner_user_id, id)
+) WITHOUT ROWID;
+INSERT INTO own_projects(owner_user_id, id)
+    SELECT owner_user_id, id FROM projects UNION SELECT owner_user_id, id FROM venus_projects;
+`, Down: `
+DROP TABLE own_projects;
+`},
 	},
 }

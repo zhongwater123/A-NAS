@@ -81,7 +81,7 @@
   get:
     operationId: listMusicFavorites
     responses:
-      "200": { description: "Favorites, newest first", content: { application/json: { schema: { type: object, additionalProperties: false, required: [items], properties: { items: { type: array, items: { $ref: "../components/music.yaml#/schemas/MusicFavorite" } } } } } } }
+      "200": { description: "Favorites, newest first", content: { application/json: { schema: { $ref: "../components/music.yaml#/schemas/MusicFavorites" } } } }
 /api/v1/music/favorites/{trackId}:
   put:
     operationId: addMusicFavorite
@@ -116,7 +116,7 @@
   get:
     operationId: listMusicPlaylists
     responses:
-      "200": { description: The caller's playlists, content: { application/json: { schema: { type: object, additionalProperties: false, required: [items], properties: { items: { type: array, items: { $ref: "../components/music.yaml#/schemas/MusicPlaylist" } } } } } } }
+      "200": { description: The caller's playlists, content: { application/json: { schema: { $ref: "../components/music.yaml#/schemas/MusicPlaylists" } } } }
   post:
     operationId: createMusicPlaylist
     parameters: [{ $ref: "../components/common.yaml#/parameters/CSRFToken" }]
@@ -148,3 +148,4 @@
     responses:
       "200": { description: Tracks appended, content: { application/json: { schema: { $ref: "../components/music.yaml#/schemas/MusicPlaylist" } } } }
       "404": { $ref: "../components/common.yaml#/responses/ProductError" }
+      "422": { $ref: "../components/common.yaml#/responses/ProductError" }

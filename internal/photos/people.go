@@ -146,6 +146,13 @@ type clusterMember struct {
 // library by library, and reports whether it changed anything.
 func (s *Service) clusterPeople(ctx context.Context) (bool, error) {
 	s.ai.clustered()
+	// The idle runner comes here every minute, and finding out that every face
+	// is placed reads them all. While no row has changed since that was the
+	// answer, it still is.
+	state, err := s.catalogState(ctx)
+	if err != nil || s.ai.peopleSettled(state) {
+		return false, err
+	}
 	rows, err := s.db.QueryContext(ctx, `
 SELECT DISTINCT a.library_id, o.kind, o.model FROM occurrences o
 JOIN assets a ON a.object_id = o.object_id
@@ -183,6 +190,9 @@ JOIN occurrences o ON o.id = po.occurrence_id WHERE po.source = 'moved'`)
 			return changed, err
 		}
 		changed = changed || done
+	}
+	if !changed {
+		s.ai.settlePeople(state)
 	}
 	return changed, nil
 }

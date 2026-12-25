@@ -27,7 +27,9 @@ type NASSource struct {
 }
 
 // SetNASOpener wires the authenticated read-only FD bridge at startup,
-// before the photo service starts accepting work.
+// before the photo service starts accepting work. open answers ErrNotFound
+// only when the file is gone, changed or no longer the member's to read;
+// any other error says that it cannot be opened now.
 func (s *Service) SetNASOpener(open func(context.Context, NASSource) (*os.File, error)) {
 	s.nasOpen = open
 }
@@ -63,7 +65,14 @@ func (s *Service) openNAS(ctx context.Context, source NASSource) (*os.File, stri
 		return nil, "", ErrNotFound
 	}
 	file, err := s.nasOpen(ctx, source)
-	if err != nil || file == nil {
+	switch {
+	case errors.Is(err, ErrNotFound):
+		return nil, "", ErrNotFound
+	case err != nil:
+		// Its text only: the socket of a stopped Product Service does not
+		// exist either, and fs.ErrNotExist says that the original is gone.
+		return nil, "", fmt.Errorf("%w: %v", ErrOriginalUnavailable, err)
+	case file == nil:
 		return nil, "", ErrNotFound
 	}
 	flags, err := unix.FcntlInt(file.Fd(), unix.F_GETFL, 0)
@@ -184,6 +193,9 @@ func (s *Service) NASPoster(ctx context.Context, p Principal, assetID string) ([
 		return nil, ErrNotFound
 	}
 	file, _, err := s.openReference(ctx, s.db, record.objectID)
+	if errors.Is(err, ErrOriginalUnavailable) {
+		return nil, err
+	}
 	if err != nil {
 		return nil, ErrNotFound
 	}
@@ -192,18 +204,21 @@ func (s *Service) NASPoster(ctx context.Context, p Principal, assetID string) ([
 	return frame, err
 }
 
-func (s *Service) lookupNAS(ctx context.Context, q queryer, owner Principal, record assetRecord) *NASSource {
+// lookupNAS is record's source, nil when owner can no longer read it. An
+// original that cannot be opened now is an error, never a missing one: what
+// asks would drop the video for good.
+func (s *Service) lookupNAS(ctx context.Context, q queryer, owner Principal, record assetRecord) (*NASSource, error) {
 	if record.library.ownerUserID != owner.UserID {
-		return nil
+		return nil, nil
 	}
 	file, source, err := s.openReference(ctx, q, record.objectID)
+	if errors.Is(err, ErrNotFound) || errors.Is(err, sql.ErrNoRows) {
+		return nil, nil
+	}
 	if err != nil {
-		return nil
+		return nil, err
 	}
-	if file.Close() != nil {
-		return nil
-	}
-	return source
+	return source, file.Close()
 }
 
 func (s *Service) openReference(ctx context.Context, q queryer, object string) (*os.File, *NASSource, error) {

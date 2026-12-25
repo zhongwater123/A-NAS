@@ -9,7 +9,7 @@
 // card selects it (the player follows the selection to its start); the
 // card again, or the blank between, takes the selection away. While the
 // film plays into another part, the player turns the track to it
-// (app/player.ts), and the current shot's card is kept in sight
+// (app/cut/player.ts), and the current shot's card is kept in sight
 // (useFollowPlaying). 1023 wide and less, the tool row's part name, times
 // and count give way (the prototype). A card pressed and dragged sideways
 // moves its shot to another slot of the part (useCardDrag): the cards it
@@ -18,18 +18,24 @@ import type { CSSProperties, PointerEvent as ReactPointerEvent, RefObject } from
 import { useEffect, useRef, useState } from "react";
 
 import type { Shot } from "../../api/client";
-import { select, useCut, useCutStore } from "../../app/cutStore";
-import { carriesCandidate, droppedCandidate } from "../../app/drag";
-import { useEditor } from "../../app/editor";
-import { useSongStructure, useTimeline } from "../../app/features";
-import { useFootageHost, useLocalFootage } from "../../app/localFootage";
-import { frameURL } from "../../app/media";
-import { partName } from "../../app/parts";
-import { shotAt } from "../../app/player";
-import { trackPick } from "../../app/track";
+import {
+  carriesCandidate,
+  droppedCandidate,
+  select,
+  trackPick,
+  useCut,
+  useCutScreen,
+  useFootageHost,
+  useLocalFootage,
+  useSongStructure,
+  useTimeline,
+} from "../../app/cut";
+import { frameURL } from "../../app/shell";
+import { shotAt } from "../../lib/shots";
 import { clock, duration } from "../../lib/time";
 import { messages } from "../../ui/messages";
 import { DragPartsHint, PartChips } from "./PartOverview";
+import { partName } from "./partName";
 import styles from "./tracks.module.css";
 
 // A drag stops just short of the part's end, so the playhead stays in it.
@@ -52,7 +58,7 @@ const fractionIn = (shot: Shot, t: number, last: boolean): number | null =>
 // (VideoCutSongStructure.beats); while the song's structure has none, the
 // band is drawn without them.
 export function ShotTrack({ workId }: { workId: string }) {
-  const store = useCutStore();
+  const { store, editor } = useCutScreen();
   const timelineQuery = useTimeline(workId, false);
   const timeline = timelineQuery.data;
   const song = useSongStructure(workId).data;
@@ -65,7 +71,6 @@ export function ShotTrack({ workId }: { workId: string }) {
   const exporting = useCut((state) => state.mode === "exporting");
   const busy = useCut((state) => state.busy);
   const locked = exporting || busy;
-  const editor = useEditor(workId);
   // Videos from this computer waiting for their slots (M7-4) live as long
   // as the track does: the made film's page.
   useFootageHost(workId);
@@ -108,7 +113,7 @@ export function ShotTrack({ workId }: { workId: string }) {
   };
 
   // A press on the blank between the cards takes the selection away; with
-  // the keys, Esc does (app/shortcuts.ts). A press on the band or the
+  // the keys, Esc does (app/cut/shortcuts.ts). A press on the band or the
   // playhead drags the playhead: the film pauses, and the playhead stays
   // where it is let go. The selection stays.
   const press = (event: ReactPointerEvent<HTMLDivElement>) => {
@@ -225,7 +230,7 @@ export function ShotTrack({ workId }: { workId: string }) {
               style={cardDrag.styleOf(shot.slot)}
               onPointerDown={(event) => cardDrag.press(event, shot.slot)}
               // The space bar on a card plays and pauses, as anywhere on the
-              // page, and does not click it (app/shortcuts.ts; the product
+              // page, and does not click it (app/cut/shortcuts.ts; the product
               // manager's decision of 12-04).
               // A click selecting the card also puts the playhead where it
               // lands in the card, so the player shows that moment, not the

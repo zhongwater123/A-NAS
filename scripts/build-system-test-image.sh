@@ -16,6 +16,9 @@ set -euo pipefail
 image=${1:-anas-systemd:trixie}
 builder=${2:-debian:bookworm}
 repo=$(cd "$(dirname "$0")/.." && pwd)
+key=$(bash "$repo/scripts/system-test-image-key.sh")
+week=${key%-*} inputs=${key##*-}
+source_commit=$(git -C "$repo" rev-parse HEAD 2>/dev/null || echo unknown)
 lock=$repo/deploy/upstream/packages.json
 packages=systemd,systemd-sysv,dbus,
 # The packages that a-nas-host, a-nas-docker-policy and the upstream packages
@@ -48,9 +51,13 @@ docker run --rm --privileged -v "$work:/out" -e PACKAGES="$packages" "$builder" 
   rm -rf /rootfs/var/cache/apt/archives/*.deb
   tar -C /rootfs -czf /out/rootfs.tar.gz .
   chmod 0644 /out/rootfs.tar.gz'
-key=$(bash "$repo/scripts/system-test-image-key.sh")
-week=${key%-*} inputs=${key##*-}
-source_commit=$(git -C "$repo" rev-parse HEAD 2>/dev/null || echo unknown)
+# Do not relabel an already built image with the inputs of a checkout that
+# changed while debootstrap was running. The week records when it started.
+current_inputs=$(bash "$repo/scripts/system-test-image-key.sh" --inputs)
+if [[ "$current_inputs" != "$inputs" ]]; then
+  echo "system-test image inputs changed during the build; retry with unchanged inputs" >&2
+  exit 1
+fi
 docker import --change 'CMD ["/sbin/init"]' --change 'STOPSIGNAL SIGRTMIN+3' \
   --change "LABEL anas.image.inputs=$inputs" --change "LABEL anas.image.week=$week" \
   --change "LABEL anas.image.commit=$source_commit" \

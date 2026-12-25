@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -156,6 +157,66 @@ func TestListingReconcilesOnlyTheListedFolder(t *testing.T) {
 	}
 	if written := f.writes() - before; written != 0 {
 		t.Fatalf("listing unchanged folders wrote %d rows, want 0", written)
+	}
+}
+
+func TestWholeReconcileDropsManyMissingRowsAtomically(t *testing.T) {
+	f := newScopeFixture(t)
+	const count = 520
+	for i := range count {
+		f.smb(fmt.Sprintf("已移除/%04d.txt", i), "old")
+	}
+	f.smb("保留.txt", "keep")
+	f.smb("回收.txt", "trash")
+	original := f.tree("")
+	trashed, err := f.service.Delete(f.ctx, f.owner, f.space.ID, original["回收.txt"])
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.RemoveAll(filepath.Join(f.root, "已移除")); err != nil {
+		t.Fatal(err)
+	}
+
+	// Fail on the first row of the second 256-row batch in deleteMissing.
+	// Even the first batch must roll back.
+	if _, err := f.db.Exec(`
+CREATE TABLE test_deleted_counter(n INTEGER NOT NULL);
+INSERT INTO test_deleted_counter VALUES(0);
+CREATE TRIGGER test_late_delete_failure BEFORE DELETE ON entries BEGIN
+  UPDATE test_deleted_counter SET n = n + 1;
+  SELECT CASE WHEN (SELECT n FROM test_deleted_counter) = 257 THEN RAISE(ABORT, 'test delete failure') END;
+END;`); err != nil {
+		t.Fatal(err)
+	}
+	writes := f.writes()
+	if _, err := f.service.Tree(f.ctx, f.owner, f.space.ID, ""); err == nil || !strings.Contains(err.Error(), "test delete failure") {
+		t.Fatalf("whole tree error = %v, want the simulated late delete failure", err)
+	}
+	var stillListed int
+	if err := f.db.QueryRow("SELECT count(*) FROM entries WHERE space_id = ? AND trashed = 0", f.space.ID).Scan(&stillListed); err != nil {
+		t.Fatal(err)
+	}
+	if stillListed != count+2 || f.writes() != writes {
+		t.Fatalf("after failure: %d catalog rows and %d writes, want %d rows and no writes", stillListed, f.writes()-writes, count+2)
+	}
+
+	if _, err := f.db.Exec("DROP TRIGGER test_late_delete_failure"); err != nil {
+		t.Fatal(err)
+	}
+	if got := f.tree(""); len(got) != 1 || got["保留.txt"] != original["保留.txt"] {
+		t.Fatalf("whole tree = %v, want the original remaining entry only", got)
+	}
+	if changed := f.writes() - writes; changed != count+1 {
+		t.Fatalf("catalog wrote %d rows, want the %d files and their folder", changed, count)
+	}
+	trash, err := f.service.ListTrash(f.ctx, f.owner)
+	if err != nil || len(trash) != 1 || trash[0].ID != trashed.ID {
+		t.Fatalf("trash = %+v, %v; want unchanged item %s", trash, err, trashed.ID)
+	}
+	writes = f.writes()
+	f.tree("")
+	if changed := f.writes() - writes; changed != 0 {
+		t.Fatalf("unchanged follow-up wrote %d rows", changed)
 	}
 }
 
@@ -343,6 +404,113 @@ func TestANewFileDoesNotTakeTheIDOfAGoneOne(t *testing.T) {
 	if rows != 0 {
 		t.Fatal("the gone file's row is still there")
 	}
+}
+
+// Nor does an upload whose rename took place although its answer was lost:
+// the next commit finds the file, and a row with its inode that it did not
+// see before the rename can only be the one a listing gave the file.
+func TestARecoveredUploadDoesNotTakeTheIDOfAGoneFile(t *testing.T) {
+	for _, listed := range []bool{false, true} {
+		t.Run(fmt.Sprintf("listed=%t", listed), func(t *testing.T) {
+			lost := &lostRename{}
+			f := newRaceFixtureOn(t, func(fsys files.FileSystem) files.FileSystem {
+				lost.FileSystem = fsys
+				return lost
+			})
+			gone := f.upload("", "旧.txt", "old")
+			if err := os.Remove(filepath.Join(f.root, "旧.txt")); err != nil {
+				t.Fatal(err)
+			}
+			if got := f.ids(""); len(got) != 0 {
+				t.Fatalf("the space lists %v, want nothing", got)
+			}
+			upload, err := f.service.BeginUpload(f.ctx, f.owner, files.UploadRequest{SpaceID: f.space.ID, Name: "新.txt", Size: 3, Conflict: files.ConflictAsk})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := f.service.WriteUpload(f.ctx, upload, 0, strings.NewReader("new")); err != nil {
+				t.Fatal(err)
+			}
+			temporaries, err := filepath.Glob(filepath.Join(f.root, ".a-nas-upload-*"))
+			if err != nil || len(temporaries) != 1 {
+				t.Fatalf("temporaries = %v, %v", temporaries, err)
+			}
+			if _, err := f.db.Exec("UPDATE entries SET inode = ? WHERE id = ?", inodeOf(t, temporaries[0]), gone.ID); err != nil {
+				t.Fatal(err)
+			}
+			lost.answer = errors.New("the file broker went away")
+			if _, err := f.service.CommitUpload(f.ctx, f.owner, upload); !errors.Is(err, lost.answer) || !upload.Retryable(err) || !upload.MayBeSaved() {
+				t.Fatalf("CommitUpload() = %v, retryable %t, may be saved %t", err, upload.Retryable(err), upload.MayBeSaved())
+			}
+			var id string
+			if listed {
+				id = f.ids("")["新.txt"]
+			}
+			lost.answer = nil
+			committed, err := f.service.CommitUpload(f.ctx, f.owner, upload)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if committed.Entry.ID == gone.ID || listed && committed.Entry.ID != id {
+				t.Fatalf("the upload has the ID %s; the gone file had %s and the listing gave it %q", committed.Entry.ID, gone.ID, id)
+			}
+		})
+	}
+}
+
+// A rename without an answer may take effect only after the next commit saw
+// the temporary: that commit's own rename then finds nothing to rename.
+func TestAnUploadRenamedLateIsFound(t *testing.T) {
+	lost := &lostRename{}
+	f := newRaceFixtureOn(t, func(fsys files.FileSystem) files.FileSystem {
+		lost.FileSystem = fsys
+		return lost
+	})
+	upload, err := f.service.BeginUpload(f.ctx, f.owner, files.UploadRequest{SpaceID: f.space.ID, Name: "新.txt", Size: 3, Conflict: files.ConflictAsk})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.service.WriteUpload(f.ctx, upload, 0, strings.NewReader("new")); err != nil {
+		t.Fatal(err)
+	}
+	lost.answer, lost.late = errors.New("the file broker went away"), true
+	for attempt := range 2 {
+		if _, err := f.service.CommitUpload(f.ctx, f.owner, upload); err == nil || !upload.Retryable(err) || !upload.MayBeSaved() {
+			t.Fatalf("attempt %d: CommitUpload() = %v, retryable %t, may be saved %t", attempt, err, upload.Retryable(err), upload.MayBeSaved())
+		}
+	}
+	committed, err := f.service.CommitUpload(f.ctx, f.owner, upload)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := f.ids(""); len(got) != 1 || got["新.txt"] != committed.Entry.ID {
+		t.Fatalf("the space lists %v, want only the upload %s", got, committed.Entry.ID)
+	}
+}
+
+// lostRename renames, and then answers with an error. When late, the first
+// rename takes effect only once the next one is asked for.
+type lostRename struct {
+	files.FileSystem
+	answer  error
+	late    bool
+	delayed func() error
+}
+
+func (l *lostRename) Rename(ctx context.Context, from, to string) error {
+	rename := func() error { return l.FileSystem.Rename(ctx, from, to) }
+	if l.delayed != nil {
+		if err := l.delayed(); err != nil {
+			return err
+		}
+		l.delayed = nil
+		return rename()
+	}
+	if l.late {
+		l.late, l.delayed = false, rename
+		return l.answer
+	}
+	return errors.Join(rename(), l.answer)
 }
 
 // A tree below a folder scans that folder, and writes only what changed.

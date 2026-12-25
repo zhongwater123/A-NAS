@@ -126,10 +126,147 @@
       }
     },
     {
-      // 剪辑中心's pages and components (#690): they get what they show from app/, which alone calls an api/ folder.
-      // As for lib/ above, every relative path into an api/ folder, videocut's or the site-wide src/api/, is held to
-      // types.
-      "files": ["src/videocut/screens/**", "src/videocut/ui/**"],
+      // 剪辑中心's View (docs/specs/videocut-web-layers.md): the pages, and the window's own components at the root
+      // of videocut/. They show what videocut/app/ gives them and call its commands; data is videocut/model/'s, which
+      // they do not reach. As for lib/ above, every relative path into an api/ folder, videocut's or the site-wide
+      // src/api/, is held to types. Only VideoCutPanel.tsx makes the window's QueryClient: the pages use none.
+      "files": ["src/videocut/screens/**"],
+      "rules": {
+        "no-restricted-imports": [
+          "error",
+          {
+            "paths": [
+              {
+                "name": "@tanstack/react-query",
+                "message": "videocut/screens/ reads no cache: use a hook of videocut/app/."
+              }
+            ],
+            "patterns": [
+              {
+                "regex": "^(\\.\\.?/)+(videocut/)?api(/.*)?$",
+                "allowTypeImports": true,
+                "message": "videocut/screens/ calls no api/ folder: use a hook of videocut/app/."
+              },
+              {
+                "regex": "^(\\.\\./)+model(/|$)",
+                "message": "videocut/screens/ does not use videocut/model/: use a hook or a function videocut/app/ passes on."
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      // Each screen of the View takes app/ from its own ViewModel and app/shell alone, both through their index.ts
+      // (docs/specs/videocut-web-layers.md, step 6). As later overrides these take the place of the one above, so
+      // they say its rules again. Rust's regex has no lookahead: app/thin.test.ts keeps app/'s product files in
+      // shell/ and the screens' folders, which is what lets these name only the other two screens.
+      "files": ["src/videocut/screens/start/**"],
+      "rules": {
+        "no-restricted-imports": [
+          "error",
+          {
+            "paths": [
+              {
+                "name": "@tanstack/react-query",
+                "message": "videocut/screens/ reads no cache: use a hook of videocut/app/."
+              }
+            ],
+            "patterns": [
+              {
+                "regex": "^(\\.\\.?/)+(videocut/)?api(/.*)?$",
+                "allowTypeImports": true,
+                "message": "videocut/screens/ calls no api/ folder: use a hook of videocut/app/."
+              },
+              {
+                "regex": "^(\\.\\./)+model(/|$)",
+                "message": "videocut/screens/ does not use videocut/model/: use a hook or a function videocut/app/ passes on."
+              },
+              {
+                "regex": "^\\.\\./\\.\\./app/(prepare|cut)$",
+                "message": "videocut/screens/start/ takes app/ only from app/start and app/shell: another screen's ViewModel is its page's."
+              },
+              {
+                "regex": "^\\.\\./\\.\\./app/[^/]+/",
+                "message": "videocut/screens/ takes app/start and app/shell through their index.ts, not their files."
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "files": ["src/videocut/screens/prepare/**"],
+      "rules": {
+        "no-restricted-imports": [
+          "error",
+          {
+            "paths": [
+              {
+                "name": "@tanstack/react-query",
+                "message": "videocut/screens/ reads no cache: use a hook of videocut/app/."
+              }
+            ],
+            "patterns": [
+              {
+                "regex": "^(\\.\\.?/)+(videocut/)?api(/.*)?$",
+                "allowTypeImports": true,
+                "message": "videocut/screens/ calls no api/ folder: use a hook of videocut/app/."
+              },
+              {
+                "regex": "^(\\.\\./)+model(/|$)",
+                "message": "videocut/screens/ does not use videocut/model/: use a hook or a function videocut/app/ passes on."
+              },
+              {
+                "regex": "^\\.\\./\\.\\./app/(start|cut)$",
+                "message": "videocut/screens/prepare/ takes app/ only from app/prepare and app/shell: another screen's ViewModel is its page's."
+              },
+              {
+                "regex": "^\\.\\./\\.\\./app/[^/]+/",
+                "message": "videocut/screens/ takes app/prepare and app/shell through their index.ts, not their files."
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "files": ["src/videocut/screens/cut/**"],
+      "rules": {
+        "no-restricted-imports": [
+          "error",
+          {
+            "paths": [
+              {
+                "name": "@tanstack/react-query",
+                "message": "videocut/screens/ reads no cache: use a hook of videocut/app/."
+              }
+            ],
+            "patterns": [
+              {
+                "regex": "^(\\.\\.?/)+(videocut/)?api(/.*)?$",
+                "allowTypeImports": true,
+                "message": "videocut/screens/ calls no api/ folder: use a hook of videocut/app/."
+              },
+              {
+                "regex": "^(\\.\\./)+model(/|$)",
+                "message": "videocut/screens/ does not use videocut/model/: use a hook or a function videocut/app/ passes on."
+              },
+              {
+                "regex": "^\\.\\./\\.\\./app/(start|prepare)$",
+                "message": "videocut/screens/cut/ takes app/ only from app/cut and app/shell: another screen's ViewModel is its page's."
+              },
+              {
+                "regex": "^\\.\\./\\.\\./app/[^/]+/",
+                "message": "videocut/screens/ takes app/cut and app/shell through their index.ts, not their files."
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "files": ["src/videocut/*.tsx"],
       "rules": {
         "no-restricted-imports": [
           "error",
@@ -138,12 +275,318 @@
               {
                 "regex": "^(\\.\\.?/)+(videocut/)?api(/.*)?$",
                 "allowTypeImports": true,
-                "message": "videocut/screens/ and videocut/ui/ call no api/ folder: use a hook of videocut/app/."
+                "message": "The videocut window's own components call no api/ folder: use a hook of videocut/app/."
+              },
+              {
+                "regex": "^\\./model(/|$)",
+                "message": "The videocut window's own components do not use videocut/model/: use a hook or a function videocut/app/ passes on."
+              },
+              {
+                "regex": "^\\./app/(start|prepare|cut)(/|$)",
+                "message": "The videocut window's own components take app/ only from app/shell: a screen's ViewModel is its page's."
+              },
+              {
+                "regex": "^\\./app/[^/]+/",
+                "message": "The videocut window's own components take app/shell through its index.ts, not its files."
               }
             ]
           }
         ]
       }
+    },
+    {
+      // 剪辑中心's ViewModel: page state, commands and announcements. It tells the member nothing in words and shows
+      // nothing (videocut/ui/ is the View's), and calls no request itself: videocut/model/ does. app/'s files are one
+      // folder deep (shell/ and a folder a screen), so ../../ui is videocut's own ui/; the site-wide ../../../ui/ is
+      // allowed.
+      "files": ["src/videocut/app/**"],
+      "rules": {
+        "no-restricted-imports": [
+          "error",
+          {
+            "patterns": [
+              {
+                "regex": "^\\.\\./\\.\\./(ui|screens)(/|$)",
+                "message": "videocut/app/ does not use videocut/ui/ or videocut/screens/: send an announcement (app/shell/announce.ts)."
+              },
+              {
+                "regex": "^\\.\\./\\.\\./[A-Z][^/]*$",
+                "message": "videocut/app/ does not use the window's own components at the root of videocut/: they are the View's."
+              },
+              {
+                "regex": "^(\\.\\.?/)+(videocut/)?api(/.*)?$",
+                "allowTypeImports": true,
+                "message": "videocut/app/ takes only types from an api/ folder: requests are videocut/model/'s."
+              },
+              {
+                "regex": "^\\.\\./\\.\\./\\.\\./(photos/api|transfers/store)$",
+                "allowTypeImports": true,
+                "message": "videocut/app/ takes only types from the photo library's client and the transfer queue: videocut/model/ uses them."
+              }
+            ]
+          }
+        ],
+        "no-restricted-globals": [
+          "error",
+          {
+            "name": "fetch",
+            "message": "videocut/app/ sends no request: videocut/model/ defines it, and app/ binds it with useQuery or useMutation."
+          },
+          {
+            "name": "XMLHttpRequest",
+            "message": "videocut/app/ sends no request: videocut/model/ defines it, and app/ binds it with useQuery or useMutation."
+          },
+          {
+            "name": "setTimeout",
+            "message": "videocut/app/ keeps no timer or frame loop: an engine is videocut/model/'s (docs/specs/videocut-web-layers.md, step 5)."
+          },
+          {
+            "name": "setInterval",
+            "message": "videocut/app/ keeps no timer or frame loop: an engine is videocut/model/'s (docs/specs/videocut-web-layers.md, step 5)."
+          },
+          {
+            "name": "requestAnimationFrame",
+            "message": "videocut/app/ keeps no timer or frame loop: an engine is videocut/model/'s (docs/specs/videocut-web-layers.md, step 5)."
+          }
+        ]
+      }
+    },
+    {
+      // The one timer videocut/app/ keeps: turning to a part when a drag hovers on it (interaction state, not an
+      // engine). As a later override this rule takes the place of the one above for this file.
+      "files": ["src/videocut/app/cut/drag.ts"],
+      "rules": {
+        "no-restricted-globals": [
+          "error",
+          {
+            "name": "fetch",
+            "message": "videocut/app/ sends no request: videocut/model/ defines it, and app/ binds it with useQuery or useMutation."
+          },
+          {
+            "name": "XMLHttpRequest",
+            "message": "videocut/app/ sends no request: videocut/model/ defines it, and app/ binds it with useQuery or useMutation."
+          },
+          {
+            "name": "setInterval",
+            "message": "videocut/app/ keeps no timer or frame loop: an engine is videocut/model/'s (docs/specs/videocut-web-layers.md, step 5)."
+          },
+          {
+            "name": "requestAnimationFrame",
+            "message": "videocut/app/ keeps no timer or frame loop: an engine is videocut/model/'s (docs/specs/videocut-web-layers.md, step 5)."
+          }
+        ]
+      }
+    },
+    {
+      // 剪辑中心's Model: requests, the query keys and options, the cache, the desktop-level uploads. Plain functions
+      // and objects with no React, nor TanStack Query's hooks (its query and mutation options and QueryClient are
+      // allowed); it answers and updates data, and never reaches back to the View or the ViewModel.
+      "files": ["src/videocut/model/**"],
+      "rules": {
+        "no-restricted-imports": [
+          "error",
+          {
+            "paths": [
+              {
+                "name": "@tanstack/react-query",
+                "importNames": [
+                  "useQuery",
+                  "useQueries",
+                  "useInfiniteQuery",
+                  "useSuspenseQuery",
+                  "useSuspenseQueries",
+                  "useSuspenseInfiniteQuery",
+                  "usePrefetchQuery",
+                  "usePrefetchInfiniteQuery",
+                  "useMutation",
+                  "useMutationState",
+                  "useQueryClient",
+                  "useIsFetching",
+                  "useIsMutating",
+                  "useIsRestoring",
+                  "useQueryErrorResetBoundary",
+                  "QueryClientProvider"
+                ],
+                "message": "videocut/model/ uses no React: give query or mutation options, and let videocut/app/ call the hook."
+              }
+            ],
+            "patterns": [
+              {
+                "regex": "^react(-dom)?(/.*)?$",
+                "message": "videocut/model/ uses no React: hooks are videocut/app/'s."
+              },
+              {
+                "regex": "^\\.\\./(ui|app|screens)(/|$)",
+                "message": "videocut/model/ answers and updates data, and does not reach videocut/app/, ui/ or screens/."
+              },
+              {
+                "regex": "^\\.\\./[A-Z][^/]*$",
+                "message": "videocut/model/ does not reach the window's own components at the root of videocut/: they are the View's."
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      // 剪辑中心's component library: what the View shows, its toasts and banner, and its words. It does not reach the
+      // ViewModel or the Model, nor any api/ folder, not even for types.
+      "files": ["src/videocut/ui/**"],
+      "rules": {
+        "no-restricted-imports": [
+          "error",
+          {
+            "patterns": [
+              {
+                "regex": "^(\\.\\.?/)+(videocut/)?api(/.*)?$",
+                "message": "videocut/ui/ takes nothing from an api/ folder: a component gets what it shows from its page."
+              },
+              {
+                "regex": "^(\\.\\./)+(app|model)(/|$)",
+                "message": "videocut/ui/ is used by the View and does not use videocut/app/ or videocut/model/."
+              },
+              {
+                "regex": "^(\\.\\./)+[A-Z][^/]*$",
+                "message": "videocut/ui/ is used by the View and does not use the window's own components at the root of videocut/."
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      // ui/errors.ts says a failure in words: the one file of videocut/ui/ that takes the site's error words
+      // (src/api/errorMessages.ts, a table that sends no request). As a later override it takes the place of the
+      // rule above for this file.
+      "files": ["src/videocut/ui/errors.ts"],
+      "rules": {
+        "no-restricted-imports": [
+          "error",
+          {
+            "patterns": [
+              {
+                "group": ["../api", "../api/*", "../../api", "../../api/*", "!../../api/errorMessages"],
+                "message": "videocut/ui/errors.ts takes only the site's error words from an api/ folder."
+              },
+              {
+                "regex": "^\\.\\./(app|model)(/|$)",
+                "message": "videocut/ui/ is used by the View and does not use videocut/app/ or videocut/model/."
+              },
+              {
+                "regex": "^(\\.\\./)+[A-Z][^/]*$",
+                "message": "videocut/ui/ is used by the View and does not use the window's own components at the root of videocut/."
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      // Tests stay under their folder's rule, with what a test needs taken out; as later overrides these take the
+      // place of the ones above. The pages' tests stand in for videocut/model/ (vi.mock) and make their own
+      // QueryClient; an api/ folder is still held to types (#690), and each page's tests to its screen.
+      "files": ["src/videocut/screens/start/**/*.test.tsx"],
+      "rules": {
+        "no-restricted-imports": [
+          "error",
+          {
+            "patterns": [
+              {
+                "regex": "^(\\.\\.?/)+(videocut/)?api(/.*)?$",
+                "allowTypeImports": true,
+                "message": "videocut/screens/'s tests take only types from an api/ folder: requests go to the stand-ins."
+              },
+              {
+                "regex": "^\\.\\./\\.\\./app/(prepare|cut)$",
+                "message": "videocut/screens/start/ takes app/ only from app/start and app/shell: another screen's ViewModel is its page's."
+              },
+              {
+                "regex": "^\\.\\./\\.\\./app/[^/]+/",
+                "message": "videocut/screens/ takes app/start and app/shell through their index.ts, not their files."
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "files": ["src/videocut/screens/prepare/**/*.test.tsx"],
+      "rules": {
+        "no-restricted-imports": [
+          "error",
+          {
+            "patterns": [
+              {
+                "regex": "^(\\.\\.?/)+(videocut/)?api(/.*)?$",
+                "allowTypeImports": true,
+                "message": "videocut/screens/'s tests take only types from an api/ folder: requests go to the stand-ins."
+              },
+              {
+                "regex": "^\\.\\./\\.\\./app/(start|cut)$",
+                "message": "videocut/screens/prepare/ takes app/ only from app/prepare and app/shell: another screen's ViewModel is its page's."
+              },
+              {
+                "regex": "^\\.\\./\\.\\./app/[^/]+/",
+                "message": "videocut/screens/ takes app/prepare and app/shell through their index.ts, not their files."
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "files": ["src/videocut/screens/cut/**/*.test.tsx"],
+      "rules": {
+        "no-restricted-imports": [
+          "error",
+          {
+            "patterns": [
+              {
+                "regex": "^(\\.\\.?/)+(videocut/)?api(/.*)?$",
+                "allowTypeImports": true,
+                "message": "videocut/screens/'s tests take only types from an api/ folder: requests go to the stand-ins."
+              },
+              {
+                "regex": "^\\.\\./\\.\\./app/(start|prepare)$",
+                "message": "videocut/screens/cut/ takes app/ only from app/cut and app/shell: another screen's ViewModel is its page's."
+              },
+              {
+                "regex": "^\\.\\./\\.\\./app/[^/]+/",
+                "message": "videocut/screens/ takes app/cut and app/shell through their index.ts, not their files."
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      // videocut/app/'s tests set up a session and errors and read through the stand-ins' requests, and may wait;
+      // they still do not use videocut/ui/ or screens/.
+      "files": ["src/videocut/app/**/*.test.ts", "src/videocut/app/**/*.test.tsx"],
+      "rules": {
+        "no-restricted-globals": "off",
+        "no-restricted-imports": [
+          "error",
+          {
+            "patterns": [
+              {
+                "regex": "^\\.\\./\\.\\./(ui|screens)(/|$)",
+                "message": "videocut/app/ does not use videocut/ui/ or videocut/screens/, in its tests either."
+              },
+              {
+                "regex": "^\\.\\./\\.\\./[A-Z][^/]*$",
+                "message": "videocut/app/ does not use the window's own components at the root of videocut/, in its tests either."
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      // The window's own tests drive the whole window and app/'s hooks against the stand-ins, reading through their
+      // requests, as they did before these rules.
+      "files": ["src/videocut/*.test.tsx"],
+      "rules": { "no-restricted-imports": "off" }
     }
   ],
   "ignorePatterns": ["src/assistant/hermes/**", "src/companion/dsh-pet/**", "src/*.generated.ts"]

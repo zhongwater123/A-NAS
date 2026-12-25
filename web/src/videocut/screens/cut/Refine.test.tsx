@@ -1,10 +1,11 @@
 import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+
+import { frameURL } from "../../app/shell";
 import "../../../test/resizeObserver";
 
 import { apiError, http, server } from "../../../test/server";
-import { frameURL } from "../../app/media";
 import { VenusFake } from "../../mocks/fake";
 import { videocutHandlers } from "../../mocks/handlers";
 import { messages as m } from "../../ui/messages";
@@ -209,6 +210,7 @@ describe("editing one timeline", () => {
     fireEvent.change(axis, { target: { value: "1.25" } });
     await userEvent.click(button(m.export));
     expect(await screen.findByText(t.unapplied)).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: t.startExport })).toBeNull();
     await userEvent.click(button(t.reset));
     expect(edit).not.toHaveBeenCalled();
     fireEvent.change(axis, { target: { value: "1.5" } });
@@ -316,6 +318,25 @@ describe("editing one timeline", () => {
     await userEvent.click(button(t.startExport));
     await screen.findByRole("button", { name: m.export });
     expect(seen).toEqual([fake.timeline(work.id).revision]);
+  });
+  it("reads the film again after a conflicting export, and leaves this opening nothing to undo", async () => {
+    const work = await openFilm();
+    // Another window moved the film on; the export names the revision shown here.
+    fake.edit(work.id, 1, { kind: "set_in_point", slot: 1, from: 1.25 });
+    server.use(
+      http.post("/api/v1/videocut/projects/{projectId}/export", ({ response }) =>
+        response(409).json(apiError("timeline_conflict")),
+      ),
+    );
+    expect(screen.getByRole("slider", { name: t.start })).toHaveValue("0");
+    await userEvent.click(button(m.export));
+    fireEvent.load(document.querySelector("figure img") as HTMLImageElement);
+    await userEvent.click(button(t.startExport));
+    await screen.findByRole("button", { name: m.export });
+    expect(screen.queryByRole("button", { name: t.startExport })).toBeNull();
+    await waitFor(() => expect(screen.getByRole("slider", { name: t.start })).toHaveValue("1.25"));
+    expect(fake.timeline(work.id).canUndo).toBe(true);
+    expect(button(m.undo)).toBeDisabled();
   });
   it("excludes the applied asset, de-duplicates candidates and keeps a trial while searching", async () => {
     server.use(

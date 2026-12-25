@@ -59,7 +59,7 @@
       again returns the same project (200); the key of another request is a conflict. The same file twice in the list
       counts once. More than 200 files is too_many_files (422), a file over 4 GB file_too_large (422). A member keeps
       999 projects at most, the sample aside: one more is too_many_projects (422), and the page asks them to delete some
-      first. Making it counts as the project's first 报到.
+      first. Making it counts as the project's first 报到. Answers 404 while the VideoCut center is switched off.
     parameters: [{ $ref: "../components/common.yaml#/parameters/CSRFToken" }]
     requestBody:
       required: true
@@ -853,6 +853,7 @@
   get:
     operationId: listVideoCutNotices
     summary: "The desktop's notices of the caller's jobs: waiting for VNAS to plan them (with why, when there is a reason), being planned by a round of VNAS, needing the member, and films saved or jobs failed in the last day"
+    description: Answers 404 while the VideoCut center is switched off.
     responses:
       "200": { description: "The notices, newest first", content: { application/json: { schema: { $ref: "../components/videocut.yaml#/schemas/VideoCutNotices" } } } }
       "404": { $ref: "../components/common.yaml#/responses/ProductError" }

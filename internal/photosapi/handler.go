@@ -694,6 +694,8 @@ func describe(err error) (status int, code, message string) {
 		return http.StatusBadRequest, "invalid_multipart", "multipart upload is invalid"
 	case errors.Is(err, photos.ErrNotFound):
 		return http.StatusNotFound, "not_found", "photo library item was not found"
+	case errors.Is(err, photos.ErrOriginalUnavailable):
+		return http.StatusServiceUnavailable, "original_unavailable", "the original on the NAS cannot be opened now; try again later"
 	case errors.Is(err, photos.ErrNotVideo):
 		return http.StatusNotFound, "not_video", "this photo library item is not a video"
 	case errors.Is(err, photos.ErrInvalidStart):

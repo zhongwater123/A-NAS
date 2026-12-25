@@ -1,5 +1,6 @@
-import { apiFetch, call, client, failure } from "../api/client";
+import { APIError, apiFetch, call, client, failure } from "../api/client";
 import type { CreateMemberShare, MemberShareEntry, operations, SaveMemberShare } from "../api.generated";
+import { validateMemberShareMessage } from "../shares.validators.generated";
 
 export type ShareEntry = MemberShareEntry;
 export type {
@@ -24,15 +25,52 @@ export const getShare = (shareId: string, signal?: AbortSignal) =>
 export const viewShare = (shareId: string) => call(client.POST("/api/v1/shares/{shareId}/view", share(shareId)));
 export const createShare = (body: CreateMemberShare) => call(client.POST("/api/v1/shares", { body }));
 export const revokeShare = (shareId: string) => call(client.POST("/api/v1/shares/{shareId}/revoke", share(shareId)));
+export const messagePageSize = 100;
+const messagesRequest = (shareId: string, recipientId: string, after: number, signal?: AbortSignal) =>
+  client.GET("/api/v1/shares/{shareId}/messages", {
+    params: { path: { shareId }, query: { recipientId, after, limit: messagePageSize } },
+    signal,
+  });
 export const listMessages = (shareId: string, recipientId: string, after = 0, signal?: AbortSignal) =>
-  call(
-    client.GET("/api/v1/shares/{shareId}/messages", {
-      params: { path: { shareId }, query: { recipientId, after, limit: 100 } },
-      signal,
+  call(messagesRequest(shareId, recipientId, after, signal));
+export async function readConversationPage(shareId: string, recipientId: string, after: number, signal: AbortSignal) {
+  const page = await call(
+    messagesRequest(shareId, recipientId, after, signal).then((result) => {
+      const { data, response } = result;
+      if (
+        response.ok &&
+        (response.status !== 200 ||
+          !Array.isArray(data?.items) ||
+          data.items.length > messagePageSize ||
+          !data.items.every((item) => validateMemberShareMessage(item) && Number.isSafeInteger(item.id) && item.id > 0))
+      ) {
+        throw new APIError(response.status, "malformed_response");
+      }
+      return result;
     }),
   );
-export const sendMessage = (shareId: string, body: { recipientId: string; requestId: string; text: string }) =>
-  call(client.POST("/api/v1/shares/{shareId}/messages", { ...share(shareId), body }));
+  return page.items;
+}
+type Reply = operations["sendShareMessage"]["requestBody"]["content"]["application/json"];
+export const sendMessage = (shareId: string, body: Reply, userId: string) =>
+  call(
+    client.POST("/api/v1/shares/{shareId}/messages", { ...share(shareId), body }).then((result) => {
+      const { data, response } = result;
+      if (
+        response.ok &&
+        (response.status !== 201 ||
+          !data ||
+          !validateMemberShareMessage(data) ||
+          data.sender.id !== userId ||
+          data.text !== body.text ||
+          !Number.isSafeInteger(data.id) ||
+          data.id < 1)
+      ) {
+        throw new APIError(response.status, "malformed_response");
+      }
+      return result;
+    }),
+  );
 export const markRead = (shareId: string, recipientId: string, through: number) =>
   call(client.POST("/api/v1/shares/{shareId}/read", { ...share(shareId), body: { recipientId, through } }));
 export const saveShare = (shareId: string, body: SaveMemberShare) =>

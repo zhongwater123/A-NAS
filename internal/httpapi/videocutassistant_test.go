@@ -57,7 +57,7 @@ func TestTheFilmPagesSentenceIsAskedOfThePlanningInstance(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = store.Close() })
-	users := accounts.NewService(store, apiCredentials{}, accounts.Options{})
+	users := accounts.NewService(store, apiCredentials{}, accounts.Options{PasswordCost: fixturePasswordCost})
 	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
 	if err := os.Mkdir(filepath.Join(dir, "videocut"), 0o700); err != nil {
 		t.Fatal(err)

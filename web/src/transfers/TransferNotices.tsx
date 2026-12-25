@@ -16,6 +16,7 @@ import {
 import { useEffect, useMemo, useState } from "react";
 
 import { formatRate } from "../lib/bytes";
+import { claimOf, useClaims } from "./announcedElsewhere";
 import {
   holdText,
   type ItemStatus,
@@ -27,11 +28,12 @@ import {
   transferTotals,
 } from "./model";
 import notices from "./notices.module.css";
-import { type Hold, transferStore, useTransfers } from "./store";
+import { type Hold, transferStore, unfinishedPhases, unknownOutcome, useTransfers } from "./store";
 
 // listOrder puts what moves first in the indicator's list.
 const listOrder: ItemStatus[] = [
   "running",
+  "canceling",
   "conflict",
   "waiting",
   "failed",
@@ -140,29 +142,38 @@ const holdIcons: Record<Hold, typeof WifiOff> = {
 // not on screen, and say when a batch finished.
 export function TransferToasts({ hidden, onOpen }: { hidden: boolean; onOpen: () => void }) {
   const snapshot = useTransfers();
-  const [finished, setFinished] = useState<Array<{ batch: string; done: number; failed: number; place: string }>>([]);
+  const claims = useClaims();
+  const [finished, setFinished] = useState<
+    Array<{ batch: string; done: number; failed: number; unknown: number; place: string }>
+  >([]);
   const [dismissed, setDismissed] = useState<Hold[]>([]);
 
   // Each batch that ends is announced once.
   const [announced, setAnnounced] = useState<ReadonlySet<string>>(() => new Set());
-  const [checked, setChecked] = useState<{ batches: unknown; uploads: unknown }>();
-  if (checked?.batches !== snapshot.batches || checked.uploads !== snapshot.uploads) {
-    setChecked({ batches: snapshot.batches, uploads: snapshot.uploads });
+  const [checked, setChecked] = useState<{ batches: unknown; uploads: unknown; claims: number }>();
+  if (checked?.batches !== snapshot.batches || checked.uploads !== snapshot.uploads || checked.claims !== claims) {
+    setChecked({ batches: snapshot.batches, uploads: snapshot.uploads, claims });
     const ended = new Set<string>();
     const fresh: typeof finished = [];
     for (const batch of snapshot.batches) {
       const uploads = snapshot.uploads.filter((upload) => upload.batch === batch.id);
       if (!uploads.length || announced.has(batch.id)) continue;
-      if (uploads.some((upload) => ["queued", "running", "paused", "waiting", "conflict"].includes(upload.phase)))
-        continue;
-      ended.add(batch.id);
+      if (uploads.some((upload) => unfinishedPhases.includes(upload.phase))) continue;
       const done = uploads.filter((upload) => upload.phase === "completed").length;
-      const failed = uploads.filter((upload) => upload.phase === "failed").length;
-      if (done + failed)
+      const unknown = uploads.filter(unknownOutcome).length;
+      const failed = uploads.filter((upload) => upload.phase === "failed").length - unknown;
+      // The window that sent them tells where they were saved, or it hands
+      // the batch back as it closes; a failure is told here all the same.
+      const claim = failed || unknown ? undefined : claimOf(batch.id);
+      if (claim === "waiting") continue;
+      ended.add(batch.id);
+      if (claim === "told") continue;
+      if (done + failed + unknown)
         fresh.push({
           batch: batch.id,
           done,
           failed,
+          unknown,
           place: batch.target.label ?? locationParts(batch.target).join(" › "),
         });
     }
@@ -277,17 +288,29 @@ export function TransferToasts({ hidden, onOpen }: { hidden: boolean; onOpen: ()
       {finished.slice(0, 1).map((entry) => (
         <section
           key={entry.batch}
-          className={`${notices.tcToast} ${entry.failed ? `${notices.danger}` : notices.success}`}
+          className={`${notices.tcToast} ${entry.failed || entry.unknown ? `${notices.danger}` : notices.success}`}
           role="status"
         >
-          {entry.failed ? (
+          {entry.failed || entry.unknown ? (
             <CircleAlert className={notices.tcToastIcon} />
           ) : (
             <CircleCheck className={notices.tcToastIcon} />
           )}
           <div className={notices.tcToastCopy}>
-            <strong>{entry.failed ? `${entry.failed} 个文件未能上传` : `已上传 ${entry.done} 个文件`}</strong>
-            <span>{entry.failed ? `另有 ${entry.done} 个已上传到 ${entry.place}。` : `保存在 ${entry.place}。`}</span>
+            <strong>
+              {entry.unknown
+                ? `${entry.unknown} 个文件的上传结果未确认`
+                : entry.failed
+                  ? `${entry.failed} 个文件未能上传`
+                  : `已上传 ${entry.done} 个文件`}
+            </strong>
+            <span>
+              {entry.unknown
+                ? `已上传 ${entry.done} 个，失败 ${entry.failed} 个。请核对目标文件夹。`
+                : entry.failed
+                  ? `另有 ${entry.done} 个已上传到 ${entry.place}。`
+                  : `保存在 ${entry.place}。`}
+            </span>
             <div className={notices.tcToastActions}>
               <button type="button" className={notices.tcButton} onClick={onOpen}>
                 查看传输

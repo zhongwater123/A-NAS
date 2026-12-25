@@ -1,9 +1,8 @@
 import { Plus } from "lucide-react";
 
 import type { Project } from "../../api/client";
-import { useImportIssues, useLocalFiles, useProjectFiles } from "../../app/features";
-import { importingFiles } from "../../app/importBatch";
-import { MAX_FILES } from "../../app/localImport";
+import { useImportIssues, usePrepareScreen, useProjectFiles } from "../../app/prepare";
+import { MAX_FILES } from "../../app/shell";
 import { editable } from "../../lib/pages";
 import { messages } from "../../ui/messages";
 import { useToast } from "../../ui/Toast";
@@ -11,7 +10,7 @@ import { Picker } from "../start/ImportPanel";
 import styles from "./prepare.module.css";
 export function AddFiles({ work }: { work: Project }) {
   const files = useProjectFiles(work);
-  const { entries } = useLocalFiles();
+  const { importing } = usePrepareScreen();
   const issues = useImportIssues(work.id);
   const toast = useToast();
   if (!editable(work.state)) return null;
@@ -20,7 +19,7 @@ export function AddFiles({ work }: { work: Project }) {
     <button
       type="button"
       className={styles.addFiles}
-      disabled={importingFiles(work, entries)}
+      disabled={importing}
       onClick={full ? () => toast(messages.maximum) : undefined}
     >
       <Plus size={15} />

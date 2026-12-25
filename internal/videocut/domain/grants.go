@@ -20,6 +20,8 @@ func GrantError(err error) error {
 		return ErrSessionEnded
 	case photosapi.GrantNotFound:
 		return ErrGrantRevoked
+	case photosapi.GrantOriginalUnavailable:
+		return ErrOriginalUnavailable
 	}
 	return fmt.Errorf("%w: %v", ErrPhotosUnavailable, err)
 }

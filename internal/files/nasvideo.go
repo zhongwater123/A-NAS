@@ -2,6 +2,8 @@ package files
 
 import (
 	"context"
+	"database/sql"
+	"errors"
 	"os"
 	"time"
 
@@ -22,7 +24,9 @@ func (s *Service) SelectVideo(ctx context.Context, actor accounts.User, video En
 }
 
 // OpenSelectedVideo is the photo service's read-only access to the source
-// video. Neither a session nor a path is part of a selection.
+// video. Neither a session nor a path is part of a selection. A video gone,
+// changed, not selected or no longer allowed is ErrNotFound, ErrForbidden or
+// one of fs's; any other error says it cannot be opened now.
 func (s *Service) OpenSelectedVideo(ctx context.Context, actor accounts.User, video Entry) (*os.File, error) {
 	return s.openVideo(ctx, actor, video, false)
 }
@@ -31,13 +35,17 @@ func (s *Service) openVideo(ctx context.Context, actor accounts.User, video Entr
 	var spaceID string
 	var inode uint64
 	var changedNS int64
-	if err := s.store.db.QueryRowContext(ctx, `
+	err := s.store.db.QueryRowContext(ctx, `
         SELECT e.space_id, e.inode, COALESCE(v.changed_ns, 0)
         FROM entries e LEFT JOIN nas_video_selections v
             ON v.entry_id=e.id AND v.owner_id=? AND v.inode=e.inode
         WHERE e.id=? AND e.trashed=0 AND (? OR v.entry_id IS NOT NULL)`,
-		actor.ID, video.ID, selecting).Scan(&spaceID, &inode, &changedNS); err != nil {
+		actor.ID, video.ID, selecting).Scan(&spaceID, &inode, &changedNS)
+	if errors.Is(err, sql.ErrNoRows) {
 		return nil, ErrNotFound
+	}
+	if err != nil {
+		return nil, err
 	}
 	// As for sharing, a read-only administrative view cannot supply videos.
 	root, err := s.shareRoot(ctx, actor, spaceID)
@@ -45,7 +53,10 @@ func (s *Service) openVideo(ctx context.Context, actor accounts.User, video Entr
 		return nil, err
 	}
 	entry, path, err := s.entryPath(ctx, root, spaceID, video.ID)
-	if err != nil || entry.Kind != EntryKindFile || entry.Name != video.Name || entry.SizeBytes != video.SizeBytes || entry.ModifiedAt.UnixMilli() != video.ModifiedAt.UnixMilli() {
+	if err != nil {
+		return nil, err
+	}
+	if entry.Kind != EntryKindFile || entry.Name != video.Name || entry.SizeBytes != video.SizeBytes || entry.ModifiedAt.UnixMilli() != video.ModifiedAt.UnixMilli() {
 		return nil, ErrNotFound
 	}
 	file, err := s.fs.Open(ctx, path)

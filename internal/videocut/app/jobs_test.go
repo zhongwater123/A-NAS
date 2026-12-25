@@ -45,6 +45,9 @@ func (l *library) Open(_ context.Context, grantID, assetID string) (*os.File, st
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	v, err := l.grantedVideo(grantID, assetID)
+	if err == nil && l.away[assetID] {
+		err = refused(photosapi.GrantOriginalUnavailable)
+	}
 	if err != nil {
 		return nil, "", err
 	}
@@ -964,6 +967,47 @@ func TestCancellationSurvivesARestartAndReleasesTheProject(t *testing.T) {
 		t.Fatalf("recovered job = %+v", got)
 	}
 	env.generate(t, "next")
+}
+
+// A full disk may keep the end of a run from being recorded. The job does not
+// stay running for that: the end is recorded once the database takes it, and
+// a cancellation asked for meanwhile counts.
+func TestAnEndTheDatabaseDidNotTakeIsRecordedLater(t *testing.T) {
+	for _, cancel := range []bool{false, true} {
+		t.Run(fmt.Sprintf("cancel=%v", cancel), func(t *testing.T) {
+			ctx := t.Context()
+			env := newJobEnv(t)
+			env.compute.failFill = 1
+			job := env.generate(t, "first")
+			env.store.Exec(t, `CREATE TRIGGER fault BEFORE UPDATE OF lease_until ON jobs WHEN OLD.state = 'running' AND NEW.lease_until IS NULL
+				BEGIN SELECT RAISE(ABORT, 'injected failure'); END`)
+			if !env.store.RunOnce(ctx) {
+				t.Fatal("job not claimed")
+			}
+			for range 2 {
+				if got := env.job(t, job.ID); got.State != app.JobRunning {
+					t.Fatalf("job = %+v", got)
+				}
+				if wait := env.store.NextDue(ctx); wait > time.Minute {
+					t.Fatalf("the scheduler would look again in %v", wait)
+				}
+				if env.store.RunOnce(ctx) {
+					t.Fatal("a job ran while its end was not recorded")
+				}
+			}
+			if cancel {
+				if _, err := env.store.Cancel(ctx, "user:alice", job.ID); err != nil {
+					t.Fatal(err)
+				}
+			}
+			env.store.Exec(t, "DROP TRIGGER fault")
+			done := env.settle(t, job.ID)
+			if want := map[bool]string{false: app.JobDone, true: app.JobCancelled}[cancel]; done.State != want {
+				t.Fatalf("job = %+v, want %s", done, want)
+			}
+			env.generate(t, "next")
+		})
+	}
 }
 
 func TestANewStepHasItsOwnRetryBudget(t *testing.T) {

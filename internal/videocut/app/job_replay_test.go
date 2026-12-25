@@ -33,15 +33,18 @@ func TestRestartAfterLostPhotoReplyReconcilesDespiteTrashedInput(t *testing.T) {
 	}
 }
 
-// Without the local model that describes the cards, the job needs the model
-// and not one video or another: analysing again or dropping a video does not
-// help, and the member goes on once the model is installed.
-func TestUnavailableAnalysisAsksMemberForLocalModel(t *testing.T) {
+// Without the local model that describes the cards the job waits, saying why,
+// and asks nothing of the member: it goes on by itself once the model is
+// installed (#637). The videos that can be analysed meanwhile are asked for.
+func TestAJobWaitsForTheLocalModelAndGoesOnByItself(t *testing.T) {
 	ctx := t.Context()
 	env := newJobEnv(t)
 	env.lib.set(func() { env.lib.states["asset:a1"] = photos.AnalysisUnavailable })
 	job := env.settle(t, env.generate(t, "model:unavailable").ID)
-	if job.State != app.JobNeedsInput || job.WaitReason != app.NeedModel || len(job.Missing) != 0 {
+	waits := func(job domain.Job) bool {
+		return job.State == app.JobWaiting && job.WaitReason == app.WaitAnalysis && strings.Contains(job.Error, "本地模型不可用") && len(job.Missing) == 0
+	}
+	if !waits(job) {
 		t.Fatalf("%+v", job)
 	}
 	if _, err := env.store.RetryAnalysis(ctx, "user:alice", job.ID); !errors.Is(err, domain.ErrJobState) {
@@ -50,15 +53,29 @@ func TestUnavailableAnalysisAsksMemberForLocalModel(t *testing.T) {
 	if _, err := env.store.DropAssets(ctx, "user:alice", job.ID, []string{"asset:a1"}); !errors.Is(err, domain.ErrJobState) {
 		t.Fatalf("DropAssets() without the model = %v", err)
 	}
-	// Still not installed: the job stops again, it does not poll.
-	if _, err := env.store.Retry(ctx, "user:alice", job.ID); err != nil {
-		t.Fatal(err)
-	}
-	if again := env.settle(t, job.ID); again.State != app.JobNeedsInput || again.WaitReason != app.NeedModel {
-		t.Fatalf("%+v", again)
+	// Still not installed, however long: it waits on, and no attempt counts.
+	for range 5 {
+		env.clock.advance(3 * time.Minute)
+		if again := env.settle(t, job.ID); !waits(again) {
+			t.Fatalf("%+v", again)
+		}
 	}
 	env.lib.set(func() { delete(env.lib.states, "asset:a1") })
-	if _, err := env.store.Retry(ctx, "user:alice", job.ID); err != nil {
+	env.clock.advance(3 * time.Minute)
+	if done := env.settle(t, job.ID); done.State != app.JobDone {
+		t.Fatalf("%+v", done)
+	}
+}
+
+// A job the missing model stopped before jobs waited for it is still tried
+// again by the member.
+func TestAJobStoppedForTheLocalModelBeforeIsStillRetried(t *testing.T) {
+	env := newJobEnv(t)
+	env.lib.set(func() { env.lib.states["asset:a1"] = photos.AnalysisUnavailable })
+	job := env.settle(t, env.generate(t, "model:stopped").ID)
+	env.store.Exec(t, "UPDATE jobs SET state = ?, wait_reason = ? WHERE id = ?", app.JobNeedsInput, app.NeedModel, job.ID)
+	env.lib.set(func() { delete(env.lib.states, "asset:a1") })
+	if _, err := env.store.Retry(t.Context(), "user:alice", job.ID); err != nil {
 		t.Fatal(err)
 	}
 	if done := env.settle(t, job.ID); done.State != app.JobDone {

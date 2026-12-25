@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -12,6 +13,7 @@ import (
 	"testing"
 
 	"github.com/zhongwater123/A-NAS/internal/accounts"
+	"github.com/zhongwater123/A-NAS/internal/filebroker/wire"
 	"github.com/zhongwater123/A-NAS/internal/files"
 	"github.com/zhongwater123/A-NAS/internal/photos"
 	"github.com/zhongwater123/A-NAS/internal/photosapi"
@@ -77,14 +79,23 @@ func TestNASSelectionAndDescriptorBridge(t *testing.T) {
 	}
 	defer stop()
 	remote := photoservice.RemoteNASOpener(path)
-	refuse := func(open photoservice.NASOpener) {
+	// Both ways to open it tell a video that is not the member's to read
+	// from one that cannot be opened now, which VideoCut waits for.
+	refuse := func(want error, openers ...photoservice.NASOpener) {
 		t.Helper()
-		if file, err := open(ctx, selected); err == nil {
-			_ = file.Close()
-			t.Fatal("opened video without permission")
+		for _, open := range openers {
+			file, err := open(ctx, selected)
+			if err == nil {
+				_ = file.Close()
+				t.Fatal("opened video without permission")
+			}
+			if !errors.Is(err, want) || errors.Is(err, photos.ErrNotFound) != errors.Is(want, photos.ErrNotFound) {
+				t.Fatalf("refused with %v, want %v", err, want)
+			}
 		}
 	}
-	refuse(remote)
+	refuse(photos.ErrNotFound, bridge.open, remote) // not selected
+	refuse(photos.ErrOriginalUnavailable, photoservice.RemoteNASOpener(filepath.Join(root, "nobody.sock")))
 	register := func(ctx context.Context, entry files.Entry, want int) {
 		t.Helper()
 		data, err := json.Marshal(photosapi.NASVideoRequest{EntryID: entry.ID, Name: entry.Name, Size: entry.SizeBytes, ModifiedAt: entry.ModifiedAt})
@@ -137,9 +148,32 @@ func TestNASSelectionAndDescriptorBridge(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer deny()
-	refuse(photoservice.RemoteNASOpener(deniedPath))
+	refuse(photos.ErrOriginalUnavailable, photoservice.RemoteNASOpener(deniedPath))
 	if err := members.EndSession(ctx, session.Token); err != nil {
 		t.Fatal(err)
 	}
-	refuse(remote)
+	refuse(photos.ErrOriginalUnavailable, bridge.open, remote) // signed out
+	session, err = members.Authenticate(ctx, "owner", password)
+	if err != nil {
+		t.Fatal(err)
+	}
+	signed = accounts.WithSessionToken(ctx, session.Token)
+	if _, err := service.Delete(signed, owner, source.SpaceID, source.ID); err != nil {
+		t.Fatal(err)
+	}
+	refuse(photos.ErrNotFound, bridge.open, remote) // in the recycle bin
+}
+
+// A session that ended between being remembered and the File Broker's check
+// says nothing about the file; a denial does.
+func TestNASErrorTellsAnEndedSessionFromADenial(t *testing.T) {
+	for code, want := range map[string]error{
+		wire.CodeUnauthenticated: photos.ErrOriginalUnavailable, wire.CodeUnavailable: photos.ErrOriginalUnavailable,
+		wire.CodeVolumeUnavailable: photos.ErrOriginalUnavailable,
+		wire.CodeForbidden:         photos.ErrNotFound, wire.CodePermission: photos.ErrNotFound, wire.CodeNotFound: photos.ErrNotFound,
+	} {
+		if err := nasError(&wire.Error{Code: code}); !errors.Is(err, want) || errors.Is(err, photos.ErrNotFound) != errors.Is(want, photos.ErrNotFound) {
+			t.Errorf("%s: %v, want %v", code, err, want)
+		}
+	}
 }

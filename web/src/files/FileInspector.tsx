@@ -1,5 +1,5 @@
 import { Copy, FileText, FolderOpen, History } from "lucide-react";
-import { ReactNode } from "react";
+import { ReactNode, useLayoutEffect, useRef, useState } from "react";
 
 import type { FileEntry } from "../api.generated";
 import { formatBytes } from "../lib/bytes";
@@ -15,6 +15,7 @@ import { FileIcon } from "./FileIcon";
 import styles from "./files.module.css";
 import { FileBrowserItem, formatFileDate, othersSpace } from "./model";
 import { fileVisualURL } from "./preview";
+import type { TextPreview } from "./useTextPreview";
 
 // FileInspector is the details pane: a preview of the selected item and
 // what it is, or how many items are selected.
@@ -34,7 +35,7 @@ export function FileInspector({
   // The folder the item is in.
   location: string;
   viewing: boolean;
-  textPreview?: { content?: string; error?: string };
+  textPreview?: TextPreview;
   // The item's picture could not be loaded; it shows its icon instead.
   previewFailed: boolean;
   onPreviewFailed: () => void;
@@ -70,9 +71,7 @@ export function FileInspector({
               {/* The type is the line under the name; a row says only what that line does not. */}
               {item.kind === "resource" && (
                 <>
-                  <dt>资源类型</dt>
-                  <dd>应用资源</dd>
-                  <dt>内容</dt>
+                  <dt>打开方式</dt>
                   <dd>{item.detail}</dd>
                 </>
               )}
@@ -98,9 +97,7 @@ export function FileInspector({
               </button>
             )}
             {item.resource === "photos" && (
-              <p className={styles.fileInspectorHint}>
-                这是相册中个人图库的图库投影。打开后交由相册处理，不暴露受管存储路径。
-              </p>
+              <p className={styles.fileInspectorHint}>个人图库的照片由相册保存和整理，不作为文件显示在这里。</p>
             )}
             {item.resource === "movies" && (
               <p className={styles.fileInspectorHint}>
@@ -110,7 +107,6 @@ export function FileInspector({
             {item.resource === "music" && (
               <p className={styles.fileInspectorHint}>音乐会自动整理个人空间和共享空间里的音乐文件，文件留在原处。</p>
             )}
-            {item.planned && <p className={styles.fileInspectorHint}>该资源入口已预留，功能尚未开发。</p>}
           </div>
         </>
       ) : (
@@ -132,36 +128,22 @@ function InspectorPreview({
   onView,
 }: {
   item: FileBrowserItem;
-  textPreview?: { content?: string; error?: string };
+  textPreview?: TextPreview;
   failed: boolean;
   onFailed: () => void;
   onView: (entry: FileEntry) => void;
 }): ReactNode {
   const entry = item.entry?.kind === "file" ? item.entry : undefined;
-  if (entry && isPreviewableImage(item.name) && !failed)
-    return (
-      <button
-        type="button"
-        className={styles.fileInspectorZoom}
-        title="点击预览"
-        aria-label={`预览 ${item.name}`}
-        onClick={() => onView(entry)}
-      >
-        <img src={fileVisualURL(entry)} alt={`${item.name} 的预览`} onError={onFailed} />
-      </button>
-    );
+  if (entry && isPreviewableImage(item.name)) {
+    const src = fileVisualURL(entry);
+    return <InspectorImage src={src} item={item} onOpen={() => onView(entry)} />;
+  }
   if (entry && isVideoFile(item.name) && !failed)
     return <img src={fileVisualURL(entry)} alt={`${item.name} 的预览`} onError={onFailed} />;
   if (entry && isPDFPreviewable(item.name))
     return <iframe src={filePreviewURL(entry.id)} title={`${item.name} 的预览`} />;
   if (entry && isTextPreviewable(item.name))
-    return textPreview?.content !== undefined ? (
-      <pre>{textPreview.content}</pre>
-    ) : textPreview?.error ? (
-      <span className={styles.filePreviewMessage}>{textPreview.error}</span>
-    ) : (
-      <span className="loader" />
-    );
+    return <InspectorTextPreview key={JSON.stringify([entry.spaceId, entry.id])} preview={textPreview} />;
   if (entry && isOfficeDocument(item.name))
     return (
       <div className={styles.filePreviewUnavailable}>
@@ -171,4 +153,81 @@ function InspectorPreview({
       </div>
     );
   return <FileIcon item={item} />;
+}
+
+function InspectorImage({ src, item, onOpen }: { src: string; item: FileBrowserItem; onOpen: () => void }) {
+  // Failures belong to this rendered URL, not to the editable file ID.
+  const [attempt, setAttempt] = useState({ src, failed: false });
+  const image = useRef<HTMLImageElement>(null);
+  if (attempt.src !== src) setAttempt({ src, failed: false });
+  if (attempt.src === src && attempt.failed) return <FileIcon item={item} />;
+  return (
+    <button
+      type="button"
+      className={styles.fileInspectorZoom}
+      title="点击预览"
+      aria-label={`预览 ${item.name}`}
+      onClick={onOpen}
+    >
+      <img
+        key={src}
+        ref={image}
+        src={src}
+        alt={`${item.name} 的预览`}
+        onError={(event) => {
+          if (image.current === event.currentTarget) setAttempt({ src, failed: true });
+        }}
+      />
+    </button>
+  );
+}
+
+function InspectorTextPreview({ preview }: { preview?: TextPreview }) {
+  const content = useRef<HTMLPreElement>(null);
+  const status = useRef<HTMLSpanElement>(null);
+  const retry = useRef<HTMLButtonElement>(null);
+  const canRetry = preview?.content === undefined && Boolean(preview?.retry || preview?.retrying);
+  const [retryFocused, setRetryFocused] = useState(false);
+  const keepRetry = retryFocused && (preview?.content !== undefined || Boolean(preview?.error));
+
+  useLayoutEffect(() => {
+    // Keep the retiring button in the DOM until we can check its actual focus.
+    if (!canRetry && retry.current && retry.current.ownerDocument.activeElement === retry.current) {
+      (content.current ?? status.current)?.focus({ preventScroll: true });
+    }
+  }, [canRetry, keepRetry]);
+
+  return (
+    <>
+      {preview?.content !== undefined && (
+        <pre ref={content} tabIndex={-1}>
+          {preview.content}
+        </pre>
+      )}
+      {preview?.error || canRetry || keepRetry ? (
+        <div className={styles.filePreviewMessage}>
+          {preview?.error && (
+            <span ref={status} role="status" tabIndex={-1}>
+              {preview.error}
+            </span>
+          )}
+          {(canRetry || keepRetry) && (
+            <button
+              ref={retry}
+              onFocus={() => setRetryFocused(true)}
+              onBlur={() => setRetryFocused(false)}
+              type="button"
+              className={styles.fileInspectorAction}
+              aria-disabled={!canRetry || preview?.retrying}
+              onClick={canRetry ? preview?.retry : undefined}
+            >
+              重试文本预览
+            </button>
+          )}
+        </div>
+      ) : preview?.content === undefined ? (
+        <span className="loader" />
+      ) : null}
+    </>
+  );
 }

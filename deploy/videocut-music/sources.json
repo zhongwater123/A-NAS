@@ -8,8 +8,10 @@
       "file": "natten-0.17.1.tar.gz",
       "sizeBytes": 10848470,
       "sha256": "a2142722faa41fa3ae6d22e91ed527b2a6da5c4fe09a006f36d68edccaf9c643",
+      "patch": "natten-0.17.1.patch",
+      "patchSha256": "3db947d4425b038b0af292d82d50f081825cfc2c4c5fb9fc888c5ec0299680cb",
       "license": "MIT",
-      "why": "The release the development machine's allin1 environment runs, with the neighbourhood-attention ops allin1 1.1.0 calls (natten.functional.natten1dqkrpb and the like); its CPU kernels are compiled against the runtime's PyTorch. 0.17.5 asks CUDA for its device at import and fails on a processor-only PyTorch."
+      "why": "The release the development machine's allin1 environment runs, with the neighbourhood-attention ops allin1 1.1.0 calls (natten.functional.natten1dqkrpb and the like); its CPU kernels are compiled against the runtime's PyTorch. 0.17.5 asks CUDA for its device at import and fails on a processor-only PyTorch. The patch is for PyTorch 2.14, whose headers need C++20 and whose torch.cuda no longer has the type alias NATTEN's annotations import. It also turns the compiler's optimization on, which NATTEN's setup.py does only on Windows."
     },
     {
       "name": "madmom",

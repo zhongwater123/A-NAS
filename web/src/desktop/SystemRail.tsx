@@ -4,10 +4,13 @@ import { KeyboardEvent, ReactNode, RefObject, useEffect, useEffectEvent, useId, 
 import type { Session, User } from "../api.generated";
 import { composing } from "../lib/keys";
 import { calendarDate, formatClock } from "../lib/time";
+import { lastPointerWasTouch } from "../lib/touch";
 import { PersonAvatar } from "../people/PersonAvatar";
 import { displayName } from "../people/people";
 import type { DesktopApp } from "./DesktopGrid";
 import styles from "./desktop.module.css";
+import { ignoreRestOfClicks } from "./launchClick";
+import { searchApps } from "./launcherSearch";
 import { useDesktopOrder } from "./useDesktopOrder";
 
 // "windows": some app window is visible; "revealed": the rail hid them and can
@@ -275,18 +278,15 @@ function Launcher({ apps, onLaunch }: { apps: DesktopApp[]; onLaunch: (app: Desk
   const search = useRef<HTMLInputElement>(null);
   const grid = useRef<HTMLDivElement>(null);
   const appsByID = new Map(apps.map((app) => [app.id, app]));
-  const terms = query.trim().toLocaleLowerCase("zh-CN").split(/\s+/).filter(Boolean);
-  const matches = order
-    .map((id) => appsByID.get(id))
-    .filter((app): app is DesktopApp => Boolean(app))
-    .filter((app) =>
-      terms.every((term) => `${app.label} ${app.id} ${app.keywords ?? ""}`.toLocaleLowerCase("zh-CN").includes(term)),
-    );
+  const searching = query.trim() !== "";
+  const ordered = order.map((id) => appsByID.get(id)).filter((app): app is DesktopApp => Boolean(app));
+  const matches = searching ? searchApps(ordered, query) : ordered.filter((app) => !app.searchOnly);
   const available = matches.filter((app) => !app.disabled);
   const planned = matches.filter((app) => app.disabled);
 
   useEffect(() => {
-    search.current?.focus();
+    // Focus in a text field brings up the on-screen keyboard over the apps a tap opened the launcher to show.
+    if (!lastPointerWasTouch()) search.current?.focus();
   }, []);
 
   const tiles = () => Array.from(grid.current?.querySelectorAll<HTMLButtonElement>(`.${styles.launcherTile}`) ?? []);
@@ -343,16 +343,19 @@ function Launcher({ apps, onLaunch }: { apps: DesktopApp[]; onLaunch: (app: Desk
         {available.length > 0 && (
           <>
             <h2 className={styles.launcherHeading}>
-              {terms.length ? "搜索结果" : "应用"}
+              {searching ? "搜索结果" : "应用"}
               <small>{available.length}</small>
             </h2>
             <div ref={grid} className={styles.launcherGrid} onKeyDown={gridKey}>
               {available.map((app, index) => (
                 <button
                   key={app.id}
-                  className={`${styles.launcherTile} ${app.active ? styles.running : ""} ${app.unavailable ? styles.unavailable : ""} ${terms.length && index === 0 ? styles.suggested : ""}`}
+                  className={`${styles.launcherTile} ${app.active ? styles.running : ""} ${app.unavailable ? styles.unavailable : ""} ${searching && index === 0 ? styles.suggested : ""}`}
                   aria-label={app.ariaLabel}
-                  onClick={() => onLaunch(app)}
+                  onClick={(event) => {
+                    ignoreRestOfClicks(event);
+                    onLaunch(app);
+                  }}
                 >
                   <span className={`${styles.launcherIcon} ${styles[`icon-${app.tone}`] ?? ""}`} aria-hidden="true">
                     {app.icon}

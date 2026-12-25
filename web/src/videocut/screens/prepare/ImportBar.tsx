@@ -3,13 +3,18 @@ import { Dialog } from "radix-ui";
 import { useEffect, useState } from "react";
 
 import type { Project } from "../../api/client";
-import { restoreExample } from "../../app/example";
-import { useImportIssues, useLocalFiles, useProjectFiles, useSelection } from "../../app/features";
-import { batchProgress, type Rejection } from "../../app/importBatch";
-import { keyOf, localImport, projectFileKey } from "../../app/localImport";
-import { useNav } from "../../app/nav";
-import { useOffline } from "../../app/network";
-import { usePreview } from "../../app/resources";
+import { useImportIssues, usePrepareScreen, useProjectFiles } from "../../app/prepare";
+import {
+  batchProgress,
+  keyOf,
+  projectFileKey,
+  type Rejection,
+  restoreExample,
+  useLocalFiles,
+  useNav,
+  useOffline,
+  usePreview,
+} from "../../app/shell";
 import { ConfirmDialog } from "../../ui/ConfirmDialog";
 import { messages as m } from "../../ui/messages";
 import { useToast } from "../../ui/Toast";
@@ -42,7 +47,7 @@ export function ImportBar({ work }: { work: Project }) {
   const root = useWindowRoot();
   const failed = work.files.filter((f) => f.readFailed);
   const protectedFiles = failed.filter((f) => f.starred);
-  const selection = useSelection(work.id);
+  const { selection } = usePrepareScreen();
   const protectedNotice = protectedFiles.length > 0 && (
     <>
       <p>{m.missingStarOriginal}</p>
@@ -89,7 +94,7 @@ export function ImportBar({ work }: { work: Project }) {
       if (leave) goBack();
       return;
     }
-    localImport.pause(work.id, true);
+    files.pause(true);
     const keys = new Set(batch?.keys);
     setAsk({
       leave,
@@ -98,7 +103,7 @@ export function ImportBar({ work }: { work: Project }) {
     });
   }
   function cancel() {
-    localImport.pause(work.id, Boolean(ask?.paused));
+    files.pause(Boolean(ask?.paused));
     setAsk(undefined);
   }
   async function stop() {
@@ -121,14 +126,14 @@ export function ImportBar({ work }: { work: Project }) {
     } finally {
       setAction(undefined);
       setAsk(undefined);
-      localImport.pause(work.id, false);
+      files.pause(false);
     }
   }
   async function retry() {
     if (busy || active) return;
     setAction("retry");
     setAgain(false);
-    localImport.beginRetry(work.id, retryable);
+    files.beginRetry(retryable);
     try {
       const results = await Promise.all(retryable.map((key) => files.retry(key)));
       setAgain(results.every((ok) => !ok));
@@ -175,12 +180,7 @@ export function ImportBar({ work }: { work: Project }) {
               {m.batchReady(ready, total)}
               {estimate && <span className={styles.eta}>{" · " + m.etaBatch(estimate)}</span>}
             </span>
-            <button
-              type="button"
-              title={pauseText}
-              aria-label={pauseText}
-              onClick={() => localImport.pause(work.id, !paused)}
-            >
+            <button type="button" title={pauseText} aria-label={pauseText} onClick={() => files.pause(!paused)}>
               {paused ? <Play size={16} /> : <Pause size={16} />}
             </button>
             <button type="button" title={m.cancelReading} aria-label={m.cancelReading} onClick={() => request(false)}>
@@ -289,7 +289,7 @@ export function ImportBar({ work }: { work: Project }) {
                   const added = chosen.length ? await files.add(chosen) : undefined;
                   if (chosen.length && !added?.keys.length) return false;
                   if (restored.length) {
-                    localImport.beginRetry(work.id, [
+                    files.beginRetry([
                       ...(added?.keys ?? []),
                       ...restored.map((file) => keyOf(file, file.lastModified)),
                     ]);

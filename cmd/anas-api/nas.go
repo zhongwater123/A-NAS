@@ -3,12 +3,16 @@ package main
 import (
 	"bytes"
 	"context"
+	"errors"
+	"fmt"
 	"io"
+	"io/fs"
 	"net/http"
 	"os"
 	"time"
 
 	"github.com/zhongwater123/A-NAS/internal/accounts"
+	"github.com/zhongwater123/A-NAS/internal/filebroker/wire"
 	"github.com/zhongwater123/A-NAS/internal/files"
 	"github.com/zhongwater123/A-NAS/internal/httpjson"
 	"github.com/zhongwater123/A-NAS/internal/photos"
@@ -44,7 +48,12 @@ func (n nasFiles) guard(next http.Handler) http.Handler {
 			return
 		}
 		entry := files.Entry{ID: selected.EntryID, Name: selected.Name, SizeBytes: selected.Size, ModifiedAt: selected.ModifiedAt}
-		if err := n.files.SelectVideo(ctx, current.User, entry); err != nil {
+		err = nasError(n.files.SelectVideo(ctx, current.User, entry))
+		if errors.Is(err, photos.ErrOriginalUnavailable) {
+			httpjson.WriteError(w, http.StatusServiceUnavailable, "original_unavailable", "the original on the NAS cannot be opened now; try again later")
+			return
+		}
+		if err != nil {
 			httpjson.WriteError(w, http.StatusNotFound, "not_found", "video not found")
 			return
 		}
@@ -61,8 +70,26 @@ func (n nasFiles) open(ctx context.Context, source photos.NASSource) (*os.File, 
 		if session.User.ID == source.OwnerID {
 			ctx = accounts.WithSessionToken(ctx, session.Token)
 			video := files.Entry{ID: source.EntryID, Name: source.Name, SizeBytes: source.Size, ModifiedAt: time.UnixMilli(source.ModifiedMS)}
-			return n.files.OpenSelectedVideo(ctx, session.User, video)
+			file, err := n.files.OpenSelectedVideo(ctx, session.User, video)
+			return file, nasError(err)
 		}
 	}
-	return nil, photos.ErrNotFound
+	return nil, fmt.Errorf("%w: its member has no session", photos.ErrOriginalUnavailable)
+}
+
+// nasError tells a video gone or no longer allowed (photos.ErrNotFound),
+// which VideoCut drops from the work, from one that cannot be opened now,
+// which it waits for.
+func nasError(err error) error {
+	var broker *wire.Error
+	switch {
+	case err == nil:
+		return nil
+	case errors.As(err, &broker) && broker.Code == wire.CodeUnauthenticated:
+		// The session ended just now, not the member's access to the file.
+	case errors.Is(err, files.ErrNotFound), errors.Is(err, files.ErrForbidden),
+		errors.Is(err, fs.ErrNotExist), errors.Is(err, fs.ErrPermission):
+		return photos.ErrNotFound
+	}
+	return fmt.Errorf("%w: %v", photos.ErrOriginalUnavailable, err)
 }

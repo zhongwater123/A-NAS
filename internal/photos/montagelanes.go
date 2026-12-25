@@ -267,7 +267,7 @@ func (r *aiRunner) knownWindowsChunk(ctx context.Context, embedder Embedder, gat
 		return false, false, nil
 	case err != nil:
 		return false, false, err
-	case usableInfo(info, embedder) != known:
+	case info.Model != known.Model || info.Dimensions != known.Dimensions:
 		return false, false, nil
 	}
 	return r.montageWindows(ctx, embedder, gate, known)

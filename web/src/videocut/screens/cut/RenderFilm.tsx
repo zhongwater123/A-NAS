@@ -2,28 +2,25 @@ import { CircleCheck, Clapperboard, Download } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 
 import type { Project, Timeline } from "../../api/client";
-import { useCut, useCutStore } from "../../app/cutStore";
-import { exportFailureText } from "../../app/events";
-import { useExport } from "../../app/features";
-import { downloadTold, frameURL } from "../../app/media";
+import { useCut, useCutScreen } from "../../app/cut";
+import { frameURL } from "../../app/shell";
 import { filmClock } from "../../lib/time";
+import { exportFailureText } from "../../ui/errors";
 import { messages as m } from "../../ui/messages";
 import { filmText as t } from "../../ui/messages/refine";
-import { useToast } from "../../ui/Toast";
 import s from "./refine.module.css";
 import { StudioHeader } from "./StudioHeader";
 
 export function RenderFilm({ work, timeline, close }: { work: Project; timeline: Timeline; close: () => void }) {
-  const store = useCutStore();
+  const { store, exporting } = useCutScreen();
+  const { start, download } = exporting;
   const audioFailed = useCut((s) => s.audioFailed);
   const [name, setName] = useState(work.name);
   const [attempt, setAttempt] = useState(0);
   const [cover, setCover] = useState<"pending" | "failed" | "ready">("pending");
   const [started, setStarted] = useState(work.state === "exporting");
   const [busy, setBusy] = useState(false);
-  const { start } = useExport(work.id);
   const first = timeline.shots[0];
-  const toast = useToast();
   // Only the window whose request queued this render starts the download.
   // A reused export is downloaded immediately by useExport instead.
   const queued = useRef<string | undefined>(undefined);
@@ -31,8 +28,8 @@ export function RenderFilm({ work, timeline, close }: { work: Project; timeline:
     if (!queued.current || work.state === "exporting") return;
     const name = queued.current;
     queued.current = undefined;
-    if (work.state === "exported" && work.film?.exportedAt) downloadTold(toast, work.id, work.film.size, name);
-  }, [work, toast]);
+    if (work.state === "exported" && work.film?.exportedAt) download(work.film.size, name);
+  }, [work, download]);
   const done = started && work.state === "exported" && !busy;
   const rendering = work.state === "exporting" || busy;
   const file = name

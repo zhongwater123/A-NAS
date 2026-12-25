@@ -4,11 +4,11 @@ import { HttpResponse } from "msw";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { http, server } from "../../../test/server";
-import { localImport } from "../../app/localImport";
-import * as tracking from "../../app/track";
-import { venusUpload } from "../../app/venusUpload";
 import { CUSTOM_STYLE, VenusFake } from "../../mocks/fake";
 import { videocutHandlers } from "../../mocks/handlers";
+import { localImport } from "../../model/localImport";
+import * as tracking from "../../model/track";
+import { venusUpload } from "../../model/venusUpload";
 import { VideoCutPanel } from "../../VideoCutPanel";
 import { sampleStart } from "./Settings";
 
@@ -192,6 +192,30 @@ describe("生成设置", () => {
     } finally {
       vi.useRealTimers();
     }
+  });
+
+  it("takes 开始生成 while a song is still saved, and generates with it once saved", async () => {
+    const music = await open();
+    let release = () => {};
+    const saving = new Promise<void>((go) => {
+      release = go;
+    });
+    server.use(
+      http.patch("/api/v1/videocut/projects/{projectId}/settings", async () => {
+        await saving;
+        return undefined;
+      }),
+    );
+    const generated = vi.spyOn(fake, "generate");
+    await userEvent.click(await within(music).findByRole("radio", { name: "初雪" }));
+    await userEvent.click(screen.getByRole("button", { name: "开始 AI 剪辑" }));
+    await waitFor(() => expect(screen.getByRole("button", { name: "开始 AI 剪辑" })).toBeDisabled());
+    // The time a request sent at once would take.
+    await act(() => new Promise((resolve) => setTimeout(resolve, 50)));
+    expect(generated).not.toHaveBeenCalled();
+    release();
+    await waitFor(() => expect(generated).toHaveBeenCalledOnce());
+    expect(fake.project(workId).settings.song?.id).toBe("builtin:snow");
   });
 
   it("sets the aspect independently of the file filter", async () => {

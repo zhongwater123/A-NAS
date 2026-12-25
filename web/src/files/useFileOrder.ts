@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useMemo, useState } from "react";
 
 import { compareNames } from "../lib/fileNames";
 
@@ -6,7 +6,7 @@ export type FileSort = "name" | "modifiedAt" | "type" | "sizeBytes" | "manual";
 export type FileOrder = {
   sortBy: FileSort;
   direction: "ascending" | "descending";
-  pinned: string[];
+  pinned: ReadonlySet<string>;
   manual: string[];
 };
 export type OrderableFile = {
@@ -17,15 +17,24 @@ export type OrderableFile = {
   type: string;
   sizeBytes: number;
 };
-const defaults: FileOrder = { sortBy: "name", direction: "ascending", pinned: [], manual: [] };
+const defaults: FileOrder = { sortBy: "name", direction: "ascending", pinned: new Set(), manual: [] };
 
 export function fileOrderKey(userID: string, spaceID: string, parentID: string) {
   return `a-nas.file-order.v1:${JSON.stringify([userID, spaceID, parentID])}`;
 }
 
-function readOrder(key: string): FileOrder {
+function readStoredOrder(key: string): string | null {
   try {
-    const value = JSON.parse(localStorage.getItem(key) ?? "null");
+    return localStorage.getItem(key);
+  } catch {
+    return null;
+  }
+}
+
+function parseOrder(raw: string | null): FileOrder {
+  if (raw === null) return defaults;
+  try {
+    const value = JSON.parse(raw);
     if (
       !value ||
       !["name", "modifiedAt", "type", "sizeBytes", "manual"].includes(value.sortBy) ||
@@ -36,7 +45,7 @@ function readOrder(key: string): FileOrder {
     return {
       sortBy: value.sortBy,
       direction: value.direction,
-      pinned: [...new Set<string>(value.pinned)],
+      pinned: new Set<string>(value.pinned),
       manual: [...new Set<string>(value.manual)],
     };
   } catch {
@@ -50,11 +59,15 @@ export function useFileOrder(userID: string, spaceID: string, parentID: string) 
   const key = fileOrderKey(userID, spaceID, parentID);
   const [cache, setCache] = useState<Record<string, FileOrder>>({});
   const [storageError, setStorageError] = useState("");
-  const order = cache[key] ?? readOrder(key);
+  const saved = cache[key];
+  // Keep reading the current stored preference on render, but don't rebuild
+  // a validated order object for the very same stored value.
+  const stored = saved ? null : readStoredOrder(key);
+  const order = useMemo(() => saved ?? parseOrder(stored), [saved, stored]);
   const save = (next: FileOrder) => {
     setCache((current) => ({ ...current, [key]: next }));
     try {
-      localStorage.setItem(key, JSON.stringify(next));
+      localStorage.setItem(key, JSON.stringify({ ...next, pinned: [...next.pinned] }));
       setStorageError("");
     } catch {
       setStorageError("浏览器无法保存排序偏好；本次打开期间仍然有效。");
@@ -64,16 +77,17 @@ export function useFileOrder(userID: string, spaceID: string, parentID: string) 
 }
 
 export function isPinned(item: OrderableFile, order: FileOrder) {
-  return item.kind === "directory" && order.pinned.includes(item.id);
+  return item.kind === "directory" && order.pinned.has(item.id);
 }
 
 export function sortFiles<T extends OrderableFile>(items: T[], order: FileOrder): T[] {
-  const ranks = new Map(order.manual.map((id, index) => [id, index]));
+  if (items.length < 2) return [...items];
+  const ranks = order.sortBy === "manual" ? new Map(order.manual.map((id, index) => [id, index])) : undefined;
   const nameCompare = (a: T, b: T) => compareNames(a.name, b.name) || a.id.localeCompare(b.id);
   return [...items].sort((a, b) => {
-    const pin = Number(isPinned(b, order)) - Number(isPinned(a, order));
+    const pin = order.pinned.size ? Number(isPinned(b, order)) - Number(isPinned(a, order)) : 0;
     if (pin) return pin;
-    if (order.sortBy === "manual") {
+    if (ranks) {
       return (
         (ranks.get(a.id) ?? Number.MAX_SAFE_INTEGER) - (ranks.get(b.id) ?? Number.MAX_SAFE_INTEGER) || nameCompare(a, b)
       );
