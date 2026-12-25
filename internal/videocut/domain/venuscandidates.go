@@ -117,10 +117,14 @@ func NewVenusCandidates(in VenusFillInput, shots []VenusShot, found VenusFound) 
 // window vectors), then the catalog nearest the picture in shooting order;
 // none of them in the film, none twice. The ones whose orientation is not
 // the film's go after the others, each keeping its order. Each is the slot's
-// shot from that clip, its window taken as filling takes one.
+// shot from that clip, its window taken as filling takes one. Where the
+// model picked by pictures, the good ones come first instead (byPicture).
 func (c *VenusCandidates) For(n int) []VenusShot {
 	if n < 0 || n >= len(c.shots) {
 		return []VenusShot{}
+	}
+	if c.in.seen() {
+		return c.byPicture(n)
 	}
 	shot := c.shots[n]
 	pic := c.owners[n]
@@ -368,16 +372,23 @@ func (t *VenusTimeline) RefinementPool(slot int) []VenusShot {
 			return
 		}
 		seen[c.AssetID] = true
-		pool = append(pool, into(t.Shots[i], c))
+		shot, _ := clearInto(t.Shots[i], c, t.Shots)
+		pool = append(pool, shot)
 	}
 	if i < len(t.Candidates) {
 		for _, c := range t.Candidates[i] {
 			add(c)
 		}
 	}
-	for _, candidates := range t.Candidates {
-		for _, c := range candidates {
-			add(c)
+	// The good pictures of the other slots before the rest of them.
+	good := t.goodFirst()
+	for rank := range 2 {
+		for _, candidates := range t.Candidates {
+			for _, c := range candidates {
+				if good(c.Beat) == rank {
+					add(c)
+				}
+			}
 		}
 	}
 	for _, c := range t.Shots {
@@ -402,7 +413,8 @@ func (t *VenusTimeline) RefinementShots(slot int) []VenusShot {
 
 // RefinementOrder combines the planned/applied picture and its neighbours.
 // Similarity to both sides favours a bridge over matching one side alone.
-// Preserve planning order when context and playback features tie.
+// Preserve planning order when context and playback features tie. In a film
+// picked by pictures the good ones not in it come before the others.
 func (t *VenusTimeline) RefinementOrder(shots []VenusShot, means map[string][]float32) []string {
 	base := unitOf(means[shots[0].Beat])
 	if base == nil {
@@ -447,9 +459,10 @@ func (t *VenusTimeline) RefinementOrder(shots []VenusShot, means map[string][]fl
 		scores[c.Beat] = r
 		order = append(order, c.Beat)
 	}
+	good := t.goodFirst()
 	slices.SortStableFunc(order, func(a, b string) int {
 		x, y := scores[a], scores[b]
-		return cmp.Or(y.similarity-x.similarity, y.normal-x.normal, y.fresh-x.fresh)
+		return cmp.Or(good(a)-good(b), y.similarity-x.similarity, y.normal-x.normal, y.fresh-x.fresh)
 	})
 	return order
 }
