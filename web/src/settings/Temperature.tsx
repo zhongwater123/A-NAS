@@ -54,7 +54,7 @@ export function TemperatureGauge({ temperature, label }: { temperature: Temperat
       className={`${styles.tempGauge} ${levelClass[level] ?? ""}`}
       role="meter"
       aria-label={`${label}温度`}
-      aria-valuenow={celsius}
+      aria-valuenow={Math.min(ceiling, Math.max(gaugeFloor, celsius))}
       aria-valuemin={gaugeFloor}
       aria-valuemax={ceiling}
       aria-valuetext={`${celsius} °C${level === "hot" ? "，偏高" : ""}`}
