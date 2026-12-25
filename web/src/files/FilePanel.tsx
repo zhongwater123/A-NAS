@@ -307,17 +307,16 @@ export function FilePanel({
     if (intent) intentHandled(intent);
   }, [intent]);
   useEffect(() => {
-    if (!pendingDelete && !renaming && !viewMenuOpen && !uploadMenuOpen) return;
+    if (!pendingDelete && !viewMenuOpen && !uploadMenuOpen) return;
     const closeOnEscape = (event: KeyboardEvent) => {
       if (event.key !== "Escape" || activity) return;
       setPendingDelete(undefined);
-      setRenaming(undefined);
       setViewMenuOpen(false);
       setUploadMenuOpen(false);
     };
     window.addEventListener("keydown", closeOnEscape);
     return () => window.removeEventListener("keydown", closeOnEscape);
-  }, [pendingDelete, renaming, viewMenuOpen, uploadMenuOpen, activity]);
+  }, [pendingDelete, viewMenuOpen, uploadMenuOpen, activity]);
   useEffect(() => {
     if (!contextMenu) return;
     const close = () => setContextMenu(undefined);

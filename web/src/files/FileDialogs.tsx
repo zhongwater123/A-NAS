@@ -1,5 +1,5 @@
 import { Pencil, Trash2 } from "lucide-react";
-import { FormEvent, useEffect, useRef } from "react";
+import { FormEvent, type KeyboardEvent, useEffect, useRef } from "react";
 
 import type { FileEntry } from "../api.generated";
 import styles from "./files.module.css";
@@ -92,6 +92,13 @@ export function RenameDialog({
   useEffect(() => {
     if (error) input.current?.focus();
   }, [error]);
+  const handleEscape = (event: KeyboardEvent<HTMLInputElement | HTMLButtonElement>) => {
+    if (event.key !== "Escape") return;
+    event.stopPropagation();
+    if (event.defaultPrevented || event.nativeEvent.isComposing) return;
+    event.preventDefault();
+    if (!busy) onCancel();
+  };
   return (
     <div className={styles.fileDialogBackdrop}>
       <form className={styles.fileRenameDialog} aria-label={`重命名 ${entry.name}`} onSubmit={onSubmit}>
@@ -110,6 +117,7 @@ export function RenameDialog({
             defaultValue={entry.name}
             readOnly={busy}
             required
+            onKeyDown={handleEscape}
             onChange={() => {
               if (error) onEdit();
             }}
@@ -121,10 +129,10 @@ export function RenameDialog({
           )}
         </div>
         <footer>
-          <button type="button" disabled={busy} onClick={onCancel}>
+          <button type="button" disabled={busy} onClick={onCancel} onKeyDown={handleEscape}>
             取消
           </button>
-          <button className="primary" disabled={busy}>
+          <button className="primary" disabled={busy} onKeyDown={handleEscape}>
             保存
           </button>
         </footer>
