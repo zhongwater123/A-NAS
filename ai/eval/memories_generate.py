@@ -431,8 +431,6 @@ def main():
         return report
 
     report = save(generate(todo, context, client, captions, on_story=save, check=args.look), done=True)
-    results = report["stories"]
-    memories_titles.blind_sheet([{**r, **r["captioned"]} for r in results], os.path.splitext(args.out)[0] + "-model-vs-template.csv")
     print(json.dumps(report["summary"], ensure_ascii=False, indent=1))
 
 
