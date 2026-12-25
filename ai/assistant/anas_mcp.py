@@ -21,6 +21,14 @@ document type, its fields and the whole text. The photo service has already
 replaced every sensitive number with a handle such as ⟦身份证号·1a2b3c⟧; the
 model writes the handle in its answer and the A-NAS window shows the member
 the number in its place, so no tool here ever holds one.
+
+The cloak's tools (docs/architecture/cloak.md) reach the product service's
+companion socket, which knows the member by the caller's UID. Those that only
+read answer at once; those that change something (a profile, letters to data
+brokers or an appeal, a DROP record, a reply's verdict, a consent withdrawn) wait for the
+member's card, and the product service carries out only what the card showed.
+The assistant never goes online itself: the product service sends and reads
+the member's mail.
 """
 import base64
 import contextlib
@@ -36,6 +44,7 @@ from mcp_types import CallToolResult, ImageContent, TextContent, ToolAnnotations
 
 BROKER = "/run/anas-change-agent/agent.sock"
 PHOTOS = "/run/anas-assistant-photos/photos.sock"
+CLOAK = "/run/anas-assistant-companion/companion.sock"
 READ_ONLY = ToolAnnotations(read_only_hint=True)
 
 server = MCPServer("anas", instructions=(
@@ -45,13 +54,13 @@ server = MCPServer("anas", instructions=(
 
 
 class UnixHTTP(http.client.HTTPConnection):
-    def __init__(self, path: str):
-        super().__init__("localhost")
+    def __init__(self, path: str, timeout: float = 120):
+        super().__init__("localhost", timeout=timeout)
         self.path = path
 
     def connect(self):
         self.sock = socket.socket(socket.AF_UNIX)
-        self.sock.settimeout(120)
+        self.sock.settimeout(self.timeout)
         self.sock.connect(self.path)
 
 
@@ -413,6 +422,164 @@ def look_at_photo(photo_id: str):
     ])
 
 
+# The cloak's tools hand the product service their arguments exactly as the model wrote them:
+# the card the member confirmed was made from the same call, and a default here that the
+# model did not write would make it another call. So every optional argument defaults to
+# its empty value and empty values are left out.
+
+# Where a DROP screenshot may be read from, and how large it may be.
+NAS = "/nas/"
+MAX_SCREENSHOT = 10 << 20
+
+
+def cloak(op: str, body: dict) -> str:
+    """One call of the cloak on the companion socket; the answer, as JSON text, is for the model."""
+    conn = UnixHTTP(CLOAK)
+    try:
+        conn.request("POST", "/cloak/" + op, json.dumps(body, ensure_ascii=False).encode(), {"Content-Type": "application/json"})
+        response = conn.getresponse()
+        raw = response.read()
+    except OSError:
+        return json.dumps({"error": "隐形斗篷暂时连不上，请稍后再试"}, ensure_ascii=False)
+    finally:
+        conn.close()
+    if response.status != 200:
+        return json.dumps({"error": "隐形斗篷没有在这台 NAS 上打开"}, ensure_ascii=False)
+    return raw.decode()
+
+
+def written(**args) -> dict:
+    return {key: value for key, value in args.items() if value not in ("", None, [], {})}
+
+
+def apply(tool: str, args: dict, attachment: bytes = b"") -> str:
+    answer = json.loads(cloak("apply", {"tool": "mcp__anas__" + tool, "args": args,
+                                        "attachment": base64.b64encode(attachment).decode()}))
+    return answer.get("result") or answer.get("error") or "隐形斗篷没有回答"
+
+
+# The cloak's tools, registered when the server starts and only while the cloak is on
+# (cloak_on), so that a NAS without it spends none of the model's context on them.
+CLOAK_TOOLS = []
+
+
+def cloak_tool(**options):
+    def keep(function):
+        CLOAK_TOOLS.append((function, options))
+        return function
+
+    return keep
+
+
+def cloak_on() -> bool:
+    """Whether the product service has the cloak: it answers 404 under /cloak/ while the cloak is
+    off, and in a run without a window (a scheduled task) nothing listens there. Any other failure
+    is not an answer, so the tools stay and say themselves what is wrong."""
+    conn = UnixHTTP(CLOAK, timeout=5)
+    try:
+        conn.request("POST", "/cloak/brokers", b"{}", {"Content-Type": "application/json"})
+        return conn.getresponse().status != 404
+    except (FileNotFoundError, ConnectionRefusedError):
+        return False
+    except (OSError, http.client.HTTPException):
+        return True
+    finally:
+        conn.close()
+
+
+def add_cloak_tools() -> None:
+    for function, options in CLOAK_TOOLS:
+        server.tool(**options)(function)
+
+
+# What holds for every tool of the cloak, in the description of the one that is read first. Not in
+# the server's instructions: Hermes (8fd9f706) does not hand those to the model.
+CLOAK_NOTE = ("隐形斗篷：替家里人向美国的数据经纪商（查人网站等）行使删除权。只用法定通道：加州居民走州政府的 DROP，"
+              "本人在自己的浏览器里提交；其他州由本人的邮箱寄删除信。档案存在这台 NAS 上，由本人在 A-NAS 网页的"
+              "“设置 → 隐形斗篷”里填（这次试用先不新建孩子的档案），你建不了也改不了。对话里的话会发到云端的模型："
+              "不要在对话里问或记下住址、电话、邮箱、曾用名，用户说了也不要复述，请他到设置页去填。"
+              "用户自己办的事（点过经纪商的确认链接、在它的网页提交了、补过材料、决定不办）由他在设置页那一行点“我办完了”记下，"
+              "你没有记这件事的工具，不要说已经记下。"
+              "你不能上网，信由 NAS 发、回信由 NAS 收。")
+
+
+@cloak_tool(annotations=READ_ONLY, description=(
+    CLOAK_NOTE + "看斗篷现在的情况：你自己和你代管的孩子的档案（只有编号、姓名、州、是否未成年；还没有就请用户去设置页填）、走哪条法定通道、每家经纪商到了哪一步（已发出、等回信、"
+    "已删、要补材料、退信、过期没回……）、待复核的回信（只有编号、日期和为什么要本人看，没有发件人、主题和内容）。"
+    "profile：档案编号或姓名，不填看全部。"))
+def cloak_status(profile: str = "") -> str:
+    return cloak("status", written(profile=profile))
+
+
+@cloak_tool(annotations=READ_ONLY, description=(
+    "隐形斗篷：列出要本人做的事：开始或回去看 DROP、要点的确认链接、要补的材料、退信、过期没回、待复核的回信。"))
+def cloak_todo() -> str:
+    return cloak("todo", {})
+
+
+@cloak_tool(annotations=READ_ONLY, description=(
+    "隐形斗篷：topic=drop：加州 DROP 的一步步说明（只给住在加州的成年人，带官方出处）；"
+    "topic=channel 加 state（两个字母，如 TX）：这个州的信按哪条法律写、有没有法定期限。"))
+def cloak_guide(topic: str = "", state: str = "") -> str:
+    return cloak("guide", written(topic=topic, state=state))
+
+
+@cloak_tool(annotations=READ_ONLY, description=(
+    "隐形斗篷：能寄删除信的经纪商名单（id、名称、收信地址），取自加州数据经纪商登记册，附出处和取数日期。"))
+def cloak_brokers() -> str:
+    return cloak("brokers", {})
+
+
+@cloak_tool(description=(
+    "隐形斗篷：从本人的邮箱给几家经纪商寄删除信（每张卡最多 12 封）。用户会在卡片上看到每一封信的全文，确认后才寄出；"
+    "加州居民不寄信，先走 DROP。profile：档案编号或姓名（自己填 self）；brokers：cloak_brokers 里的 id。"))
+def cloak_send_letters(profile: str, brokers: list[str]) -> str:
+    return apply("cloak_send_letters", written(profile=profile, brokers=brokers))
+
+
+@cloak_tool(description=(
+    "隐形斗篷：把本人在 DROP 做的一步记进账本：stage=started（开始了，还在身份核实）、submitted（已提交）、"
+    "status（看过各家的处理状态）。submitted 和 status 要一张截图：screenshot 是 /nas/ 下的图片路径（PNG、JPEG、WebP "
+    "或 PDF，不超过 10 MiB）。用户确认卡片后才入账。note：可选的说明。"))
+def cloak_record_drop(profile: str, stage: str, screenshot: str = "", note: str = "") -> str:
+    attachment = b""
+    if screenshot:
+        path = os.path.realpath(screenshot)
+        if not path.startswith(NAS):
+            return "没有执行：截图要在 /nas/ 下面（个人空间或共享空间）。"
+        try:
+            with open(path, "rb") as file:
+                attachment = file.read(MAX_SCREENSHOT + 1)
+        except OSError:
+            return f"没有执行：读不到截图 {screenshot}。"
+        if len(attachment) > MAX_SCREENSHOT:
+            return "没有执行：截图超过 10 MiB。"
+    return apply("cloak_record_drop", written(profile=profile, stage=stage, screenshot=screenshot, note=note), attachment)
+
+
+@cloak_tool(description=(
+    "隐形斗篷：记下本人对一封待复核回信的判断（这封信验证不了真假、分不出是什么，或者对不上状态）。"
+    "你看不到信里写了什么：先请用户到 A-NAS 网页的“设置 → 隐形斗篷 → 往来邮件”看原文，再告诉你怎么判；不要猜信的内容，也不要替用户判断。"
+    "verdict：deleted、no_data、verification、needs_info、rejected、bounced、received，或 not_broker（不是这家发的，不算数）。"
+    "reply：cloak_status 里待复核回信的编号。用户确认卡片后才记，卡片上有发件人、主题和摘要给用户核对。"))
+def cloak_review_reply(profile: str, reply: str, verdict: str, note: str = "") -> str:
+    return apply("cloak_review_reply", written(profile=profile, reply=reply, verdict=verdict, note=note))
+
+
+@cloak_tool(description=(
+    "隐形斗篷：撤回一份档案的同意：之后不再以这个人的名义寄任何信、也不再提醒；档案和账本留着。用户确认卡片后才撤回。"))
+def cloak_withdraw_consent(profile: str) -> str:
+    return apply("cloak_withdraw_consent", written(profile=profile))
+
+
+@cloak_tool(description=(
+    "隐形斗篷：经纪商拒绝了删除请求时，按原信引用的州法寄一封上诉信，接在原来那封信的邮件线程里。一家只上诉一次；"
+    "自愿请求（没有州法包的州）和没有法定上诉的州不能上诉。用户会在卡片上看到上诉信全文，确认后才寄出。"
+    "profile：档案编号或姓名（自己填 self）；broker：cloak_status 里那家经纪商的 id。"))
+def cloak_send_appeal(profile: str, broker: str) -> str:
+    return apply("cloak_send_appeal", written(profile=profile, broker=broker))
+
+
 if os.environ.get("ANAS_SPIKE_PHOTO_PIXELS"):
     # Only for photos-vision.sh: what Hermes does when a tool hands the model an
     # image. The photo service gives assistants no thumbnails, so this paints one:
@@ -435,4 +602,6 @@ if os.environ.get("ANAS_SPIKE_PHOTO_PIXELS"):
 
 if __name__ == "__main__":
     import anyio
+    if cloak_on():
+        add_cloak_tools()
     anyio.run(server.run_stdio_async)

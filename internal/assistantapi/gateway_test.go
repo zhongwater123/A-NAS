@@ -37,15 +37,19 @@ type harness struct {
 
 // newHarness serves the assistant API as the Product Service would for
 // alice, signed in with the session "alice-session".
-func newHarness(t *testing.T) *harness {
+func newHarness(t *testing.T, configure ...func(*Options)) *harness {
 	t.Helper()
 	serve := newFakeServe(t)
 	changes, tasks := &fakeChanges{}, &askedTasks{}
-	api := New(Options{
+	options := Options{
 		Connector: NewSocketConnector(serve.dir, serve.dir),
 		SocketDir: serve.dir, Changes: changes, Tasks: tasks,
 		Logger: slog.New(slog.NewTextHandler(io.Discard, nil)),
-	})
+	}
+	for _, change := range configure {
+		change(&options)
+	}
+	api := New(options)
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		ctx := accounts.WithUser(accounts.WithSessionToken(r.Context(), "alice-session"), accounts.User{ID: "u-alice", Username: "alice"})
 		api.ServeHTTP(w, r.WithContext(ctx))

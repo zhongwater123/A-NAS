@@ -62,10 +62,12 @@ type card struct {
 	StoredSessionID string          `json:"storedSessionId,omitempty"`
 	Status          string          `json:"status"`
 	Change          json.RawMessage `json:"change,omitempty"`
-	Command         *commandRequest `json:"command,omitempty"`
-	Questions       []question      `json:"questions,omitempty"`
-	Answers         map[string]any  `json:"answers,omitempty"`
-	CreatedAt       int64           `json:"createdAt"`
+	// Cloak is the cloak's card (internal/cloak.Card) for kind cloak.
+	Cloak     json.RawMessage `json:"cloak,omitempty"`
+	Command   *commandRequest `json:"command,omitempty"`
+	Questions []question      `json:"questions,omitempty"`
+	Answers   map[string]any  `json:"answers,omitempty"`
+	CreatedAt int64           `json:"createdAt"`
 
 	changeID string
 	toolID   string
@@ -105,8 +107,9 @@ type liveSession struct {
 	// ended is when its last turn ended, until Hermes reports that turn's
 	// background review (review.summary) or a new turn starts.
 	ended time.Time
-	// submit is the arguments of the call of 提交更改 that started and has
-	// neither completed nor been paired with an approval.
+	// submit is the arguments of the call of 提交更改, or of a cloak tool
+	// that changes something, that started and has neither completed nor
+	// been paired with an approval.
 	submit *startedCall
 	// stopping is set from the window's session.interrupt to the turn's
 	// message.complete: the turn's companion calls are no longer sent.
@@ -140,6 +143,8 @@ type liveSession struct {
 type startedCall struct {
 	toolID string
 	args   json.RawMessage
+	// name is the tool and kind the card its approval becomes.
+	name, kind string
 }
 
 // member holds one account's live sessions, cards and connections. Every
@@ -291,7 +296,7 @@ func (h *Handler) observe(m *member, u *upstream, ev event) {
 		ToolName       string `json:"tool_name"`
 	}
 	_ = json.Unmarshal(ev.Payload, &payload)
-	var ended []*card
+	var ended, confirmed []*card
 	var completed *card
 	var release *companionCommand
 	m.mu.Lock()
@@ -312,8 +317,8 @@ func (h *Handler) observe(m *member, u *upstream, ev event) {
 			s.ended = time.Time{}
 		}
 	case "tool.start":
-		if s != nil && s.turn && payload.Name == submitTool && len(payload.Args) > 0 && string(payload.Args) != "null" {
-			s.submit = &startedCall{toolID: payload.ToolID, args: payload.Args}
+		if kind := h.confirmable(payload.Name); s != nil && s.turn && kind != "" && len(payload.Args) > 0 && string(payload.Args) != "null" {
+			s.submit = &startedCall{toolID: payload.ToolID, args: payload.Args, name: payload.Name, kind: kind}
 		}
 		if s != nil {
 			m.companionStarted(s, payload.ToolID, payload.Name, payload.Args)
@@ -326,14 +331,14 @@ func (h *Handler) observe(m *member, u *upstream, ev event) {
 		if s != nil {
 			m.companionDone(s, payload.ToolID)
 		}
-		if s != nil && payload.Name == submitTool {
+		if kind := h.confirmable(payload.Name); s != nil && kind != "" {
 			if s.submit != nil && s.submit.toolID == payload.ToolID {
 				s.submit = nil
 			}
 			for _, c := range m.cards {
 				// Hermes may finish the call before the member's request has
 				// recorded the card as approved.
-				if c.Kind == kindChange && c.SessionID == ev.SessionID && c.toolID == payload.ToolID && c.confirming &&
+				if c.Kind == kind && c.SessionID == ev.SessionID && c.toolID == payload.ToolID && c.confirming &&
 					(c.Status == cardApproved || c.Status == "deciding") {
 					completed = c
 				}
@@ -350,6 +355,11 @@ func (h *Handler) observe(m *member, u *upstream, ev event) {
 			}
 			s.turn, s.submit, s.stopping, s.ended = false, nil, false, time.Now()
 			ended = m.endCards(func(c *card) bool { return c.SessionID == ev.SessionID }, status)
+			for _, c := range m.cards {
+				if c.Kind == kindCloak && c.SessionID == ev.SessionID && (c.Status == cardApproved || c.Status == "deciding") {
+					confirmed = append(confirmed, c)
+				}
+			}
 			release = m.companionTurnEnded(ev.SessionID, s, stopped)
 		}
 	case "request.cancel":
@@ -364,6 +374,9 @@ func (h *Handler) observe(m *member, u *upstream, ev event) {
 	m.mu.Unlock()
 	for _, c := range ended {
 		h.expire(m, u, c)
+	}
+	for _, c := range confirmed {
+		h.void(m, u, c)
 	}
 	if completed != nil {
 		go h.refresh(m, u, completed)
@@ -449,7 +462,8 @@ func (h *Handler) approval(m *member, u *upstream, request frame) {
 	go func() {
 		ctx, cancel := context.WithTimeout(accounts.WithSessionToken(context.Background(), u.session), requestTimeout)
 		defer cancel()
-		change, err := h.options.Changes.Prepare(ctx, m.account, Submission{SessionID: params.SessionID, RequestID: params.RequestID, Args: call.args})
+		change, err := h.store(call.kind).Prepare(ctx, m.account, Submission{SessionID: params.SessionID, RequestID: params.RequestID,
+			Tool: call.name, Args: call.args})
 		switch {
 		case errors.Is(err, ErrInvalidSubmission):
 			// No card: the tool runs and tells the assistant what is wrong,
@@ -461,8 +475,10 @@ func (h *Handler) approval(m *member, u *upstream, request frame) {
 			u.answer(request.ID, "deny")
 			return
 		}
-		h.raise(m, &card{RequestID: params.RequestID, Kind: kindChange, SessionID: params.SessionID, StoredSessionID: stored,
-			Change: change.Raw, changeID: change.ID, toolID: call.toolID, owner: u})
+		c := &card{RequestID: params.RequestID, Kind: call.kind, SessionID: params.SessionID, StoredSessionID: stored,
+			changeID: change.ID, toolID: call.toolID, owner: u}
+		c.setRaw(change)
+		h.raise(m, c)
 	}()
 }
 
@@ -551,9 +567,9 @@ func (h *Handler) decide(ctx context.Context, m *member, requestID string, confi
 		}
 	}
 	var change Change
-	if c.Kind == kindChange {
+	if executed(c.Kind) {
 		var err error
-		change, err = h.options.Changes.Decide(ctx, m.account, c.changeID, decision)
+		change, err = h.store(c.Kind).Decide(ctx, m.account, c.changeID, decision)
 		if err != nil {
 			m.mu.Lock()
 			if c.Status == "deciding" {
@@ -570,8 +586,8 @@ func (h *Handler) decide(ctx context.Context, m *member, requestID string, confi
 	gone := err != nil || !resolved
 	m.mu.Lock()
 	c.decided = time.Now()
-	if c.Kind == kindChange {
-		c.Change = change.Raw
+	if executed(c.Kind) {
+		c.setRaw(change)
 	}
 	if gone {
 		c.Status = cardExpired
@@ -579,10 +595,10 @@ func (h *Handler) decide(ctx context.Context, m *member, requestID string, confi
 		c.Status = status
 	}
 	m.mu.Unlock()
-	if gone && confirm && c.Kind == kindChange {
-		if change, expireErr := h.options.Changes.Decide(ctx, m.account, c.changeID, Expire); expireErr == nil {
+	if gone && confirm && executed(c.Kind) {
+		if change, expireErr := h.store(c.Kind).Decide(ctx, m.account, c.changeID, Expire); expireErr == nil {
 			m.mu.Lock()
-			c.Change = change.Raw
+			c.setRaw(change)
 			m.mu.Unlock()
 		}
 	}
@@ -700,16 +716,16 @@ func (h *Handler) respond(ctx context.Context, m *member, c *card, choice string
 
 // expire ends what a card Hermes withdrew still holds: the executor's change.
 func (h *Handler) expire(m *member, u *upstream, c *card) {
-	if c.Kind != kindChange {
+	if !executed(c.Kind) {
 		h.broadcast(m, c)
 		return
 	}
 	go func() {
 		ctx, cancel := context.WithTimeout(accounts.WithSessionToken(context.Background(), u.session), requestTimeout)
 		defer cancel()
-		if change, err := h.options.Changes.Decide(ctx, m.account, c.changeID, Expire); err == nil {
+		if change, err := h.store(c.Kind).Decide(ctx, m.account, c.changeID, Expire); err == nil {
 			m.mu.Lock()
-			c.Change = change.Raw
+			c.setRaw(change)
 			m.mu.Unlock()
 		} else if !errors.Is(err, ErrChangeDecided) {
 			h.logger.Warn("assistant change could not be expired", "account", m.account, "error", err)
@@ -718,17 +734,42 @@ func (h *Handler) expire(m *member, u *upstream, c *card) {
 	}()
 }
 
+// void ends, once the turn is over, the grant of a confirmed cloak card that
+// its tool never used, as when the call failed before it reached the cloak:
+// a later turn must ask again. The cloak leaves a grant already used alone
+// and says it was decided.
+func (h *Handler) void(m *member, u *upstream, c *card) {
+	go func() {
+		ctx, cancel := context.WithTimeout(accounts.WithSessionToken(context.Background(), u.session), requestTimeout)
+		defer cancel()
+		change, err := h.store(c.Kind).Decide(ctx, m.account, c.changeID, Expire)
+		if err != nil {
+			if !errors.Is(err, ErrChangeDecided) {
+				h.logger.Warn("assistant grant could not be voided", "account", m.account, "error", err)
+			}
+			return
+		}
+		m.mu.Lock()
+		c.setRaw(change)
+		if c.Status == cardApproved || c.Status == "deciding" {
+			c.Status, c.decided = cardExpired, time.Now()
+		}
+		m.mu.Unlock()
+		h.broadcast(m, c)
+	}()
+}
+
 // refresh reads the executor's outcome once the tool applied a change.
 func (h *Handler) refresh(m *member, u *upstream, c *card) {
 	ctx, cancel := context.WithTimeout(accounts.WithSessionToken(context.Background(), u.session), requestTimeout)
 	defer cancel()
-	change, err := h.options.Changes.Get(ctx, m.account, c.changeID)
+	change, err := h.store(c.Kind).Get(ctx, m.account, c.changeID)
 	if err != nil {
 		h.logger.Warn("assistant change outcome unreadable", "account", m.account, "error", err)
 		return
 	}
 	m.mu.Lock()
-	c.Change = change.Raw
+	c.setRaw(change)
 	if change.Status == "applied" || change.Status == "failed" {
 		c.Status = change.Status
 	}

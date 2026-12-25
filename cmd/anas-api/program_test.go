@@ -239,7 +239,7 @@ func TestADeletedAccountLeavesEveryPartInOrder(t *testing.T) {
 		}
 	}
 	steps := accountDeletionSteps(Config{Mode: ModeFake}, accounts.NewService(store, &developmentOperations{}, accounts.Options{}), nil, nil,
-		forget("shares"), forget("family"), forget("montage"), forget("workspace"), nil, nil, nil)
+		forget("shares"), forget("family"), forget("montage"), forget("workspace"), nil, nil, nil, nil)
 	var names []string
 	for _, step := range steps {
 		names = append(names, step.Name)
@@ -250,7 +250,7 @@ func TestADeletedAccountLeavesEveryPartInOrder(t *testing.T) {
 			t.Errorf("%s: %v", step.Name, err)
 		}
 	}
-	if want := []string{"photos", "files", "host", "shares", "family", "montage", "music", "media", "transfers", "workspace"}; !slices.Equal(names, want) {
+	if want := []string{"photos", "files", "host", "shares", "family", "montage", "music", "media", "transfers", "cloak", "workspace"}; !slices.Equal(names, want) {
 		t.Errorf("steps = %v, want %v", names, want)
 	}
 	if want := []string{"shares user:bob", "family user:bob", "montage user:bob", "workspace user:bob"}; !slices.Equal(asked, want) {

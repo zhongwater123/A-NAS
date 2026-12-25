@@ -1,0 +1,129 @@
+/api/v1/cloak/mailbox:
+  get:
+    operationId: getCloakMailbox
+    summary: "The caller's own mailbox that the cloak sends their deletion letters from and reads the brokers' replies in (docs/architecture/cloak.md), without its password; not found when none is set"
+    responses:
+      "200": { description: The mailbox, content: { application/json: { schema: { $ref: "../components/cloak.yaml#/schemas/CloakMailbox" } } } }
+      "404": { $ref: "../components/common.yaml#/responses/ProductError" }
+      "500": { $ref: "../components/common.yaml#/responses/ProductError" }
+      "503": { $ref: "../components/common.yaml#/responses/ProductError" }
+  put:
+    operationId: setCloakMailbox
+    summary: "Keep the caller's mailbox for the cloak: their own address and an app password they made for it, which never passes through the assistant. Only TLS or STARTTLS are offered. An empty password keeps the one kept already while the address, user name and servers stay the same, and is refused (422) when any of them changes"
+    parameters: [{ $ref: "../components/common.yaml#/parameters/CSRFToken" }]
+    requestBody: { required: true, content: { application/json: { schema: { $ref: "../components/cloak.yaml#/schemas/CloakMailboxFields" } } } }
+    responses:
+      "200": { description: The mailbox, content: { application/json: { schema: { $ref: "../components/cloak.yaml#/schemas/CloakMailbox" } } } }
+      "400": { $ref: "../components/common.yaml#/responses/ProductError" }
+      "413": { $ref: "../components/common.yaml#/responses/ProductError" }
+      "422": { $ref: "../components/common.yaml#/responses/ProductError" }
+      "500": { $ref: "../components/common.yaml#/responses/ProductError" }
+      "503": { $ref: "../components/common.yaml#/responses/ProductError" }
+  delete:
+    operationId: deleteCloakMailbox
+    summary: "Forget the caller's mailbox and how far its inbox was read; letters already sent stay in the ledger"
+    parameters: [{ $ref: "../components/common.yaml#/parameters/CSRFToken" }]
+    responses:
+      "204": { description: Forgotten }
+      "404": { $ref: "../components/common.yaml#/responses/ProductError" }
+      "500": { $ref: "../components/common.yaml#/responses/ProductError" }
+      "503": { $ref: "../components/common.yaml#/responses/ProductError" }
+/api/v1/cloak/mailbox/check:
+  post:
+    operationId: checkCloakMailbox
+    summary: "Log in to the caller's kept mailbox, SMTP and IMAP, and open the inbox read-only: nothing is sent and nothing in the mailbox changes. Each server's part says in the member's words what is wrong, if anything"
+    parameters: [{ $ref: "../components/common.yaml#/parameters/CSRFToken" }]
+    responses:
+      "200": { description: How the check went, content: { application/json: { schema: { $ref: "../components/cloak.yaml#/schemas/CloakMailboxCheck" } } } }
+      "404": { $ref: "../components/common.yaml#/responses/ProductError" }
+      "500": { $ref: "../components/common.yaml#/responses/ProductError" }
+      "503": { $ref: "../components/common.yaml#/responses/ProductError" }
+/api/v1/cloak/status:
+  get:
+    operationId: getCloakStatus
+    summary: "Where the caller's cloak stands (docs/architecture/cloak.md): their own profile and those of the minors they manage, each one's legal channel, DROP and the case with each broker, and what waits for them. Only the name and state of each profile. Read-only: profiles are filled in with putCloakProfile, other changes go through VNAS and its cards"
+    responses:
+      "200": { description: The caller's cloak, content: { application/json: { schema: { $ref: "../components/cloak.yaml#/schemas/CloakStatus" } } } }
+      "500": { $ref: "../components/common.yaml#/responses/ProductError" }
+      "503": { $ref: "../components/common.yaml#/responses/ProductError" }
+/api/v1/cloak/profile:
+  put:
+    operationId: putCloakProfile
+    summary: "Keep a profile the caller filled in on their settings page (docs/architecture/cloak.md#档案在设置页填): their own, or a minor's they look after, which never passes through the assistant. The consent must be the text getCloakProfileConsent gave for the same name and state, or nothing is kept (422); the ledger records the profile and the consent. A member has one profile of their own: saving it again updates it. Only the name and state are required"
+    parameters: [{ $ref: "../components/common.yaml#/parameters/CSRFToken" }]
+    requestBody: { required: true, content: { application/json: { schema: { $ref: "../components/cloak.yaml#/schemas/CloakProfileFields" } } } }
+    responses:
+      "200": { description: The profile as kept, content: { application/json: { schema: { $ref: "../components/cloak.yaml#/schemas/CloakProfileEdit" } } } }
+      "400": { $ref: "../components/common.yaml#/responses/ProductError" }
+      "404": { $ref: "../components/common.yaml#/responses/ProductError" }
+      "413": { $ref: "../components/common.yaml#/responses/ProductError" }
+      "422": { $ref: "../components/common.yaml#/responses/ProductError" }
+      "500": { $ref: "../components/common.yaml#/responses/ProductError" }
+      "503": { $ref: "../components/common.yaml#/responses/ProductError" }
+/api/v1/cloak/profiles/{profileID}/mail:
+  get:
+    operationId: listCloakMail
+    summary: "The letters sent and the replies taken for a profile the caller may see, newest first, without their words. A letter the mail server refused is not listed"
+    parameters: [{ name: profileID, in: path, required: true, schema: { type: string } }]
+    responses:
+      "200": { description: The mail, content: { application/json: { schema: { $ref: "../components/cloak.yaml#/schemas/CloakMailList" } } } }
+      "404": { $ref: "../components/common.yaml#/responses/ProductError" }
+      "500": { $ref: "../components/common.yaml#/responses/ProductError" }
+      "503": { $ref: "../components/common.yaml#/responses/ProductError" }
+/api/v1/cloak/profiles/{profileID}/mail/{mailID}:
+  get:
+    operationId: getCloakMail
+    summary: "One letter or reply with its words as plain text, at most 64 KiB. A reply's words are the broker's, shown as they are and never as a page"
+    parameters: [{ name: profileID, in: path, required: true, schema: { type: string } }, { name: mailID, in: path, required: true, schema: { type: string } }]
+    responses:
+      "200": { description: The mail, content: { application/json: { schema: { $ref: "../components/cloak.yaml#/schemas/CloakMailText" } } } }
+      "404": { $ref: "../components/common.yaml#/responses/ProductError" }
+      "500": { $ref: "../components/common.yaml#/responses/ProductError" }
+      "503": { $ref: "../components/common.yaml#/responses/ProductError" }
+/api/v1/cloak/profiles/{profileID}/export:
+  get:
+    operationId: exportCloakLedger
+    summary: "The profile's ledger as a ZIP to keep: events.jsonl as written, any lines set aside, cases.csv, and every letter, reply and screenshot kept as evidence. A failure once it began cuts the connection"
+    parameters: [{ name: profileID, in: path, required: true, schema: { type: string } }]
+    responses:
+      "200": { description: The ledger, content: { application/zip: { schema: { type: string, format: binary } } } }
+      "404": { $ref: "../components/common.yaml#/responses/ProductError" }
+      "500": { $ref: "../components/common.yaml#/responses/ProductError" }
+      "503": { $ref: "../components/common.yaml#/responses/ProductError" }
+/api/v1/cloak/profiles/{profileID}/done:
+  post:
+    operationId: markCloakTaskDone
+    summary: "Records what the caller did themselves about one broker of a profile they may act for: clicked its confirmation link, filed its form, sent the papers it asked for, or decided not to (with a note). Moves the case on; 422 says why it does not apply"
+    parameters: [{ $ref: "../components/common.yaml#/parameters/CSRFToken" }, { name: profileID, in: path, required: true, schema: { type: string } }]
+    requestBody: { required: true, content: { application/json: { schema: { $ref: "../components/cloak.yaml#/schemas/CloakDone" } } } }
+    responses:
+      "200": { description: The case as it is now, content: { application/json: { schema: { $ref: "../components/cloak.yaml#/schemas/CloakCase" } } } }
+      "400": { $ref: "../components/common.yaml#/responses/ProductError" }
+      "404": { $ref: "../components/common.yaml#/responses/ProductError" }
+      "413": { $ref: "../components/common.yaml#/responses/ProductError" }
+      "422": { $ref: "../components/common.yaml#/responses/ProductError" }
+      "500": { $ref: "../components/common.yaml#/responses/ProductError" }
+      "503": { $ref: "../components/common.yaml#/responses/ProductError" }
+/api/v1/cloak/profile/consent:
+  post:
+    operationId: getCloakProfileConsent
+    summary: "The consent the caller agrees to by saving a profile with these fields, for the form to show beside its checkbox; 422 says what is wrong with the fields. Nothing is kept"
+    parameters: [{ $ref: "../components/common.yaml#/parameters/CSRFToken" }]
+    requestBody: { required: true, content: { application/json: { schema: { $ref: "../components/cloak.yaml#/schemas/CloakProfileFields" } } } }
+    responses:
+      "200": { description: The consent, content: { application/json: { schema: { $ref: "../components/cloak.yaml#/schemas/CloakProfileConsent" } } } }
+      "400": { $ref: "../components/common.yaml#/responses/ProductError" }
+      "404": { $ref: "../components/common.yaml#/responses/ProductError" }
+      "413": { $ref: "../components/common.yaml#/responses/ProductError" }
+      "422": { $ref: "../components/common.yaml#/responses/ProductError" }
+      "503": { $ref: "../components/common.yaml#/responses/ProductError" }
+/api/v1/cloak/profiles/{profileID}:
+  get:
+    operationId: getCloakProfile
+    summary: "One profile in full, for the caller to edit: their own, or a minor's they look after. Another adult's is not found"
+    parameters: [{ name: profileID, in: path, required: true, schema: { type: string } }]
+    responses:
+      "200": { description: The profile, content: { application/json: { schema: { $ref: "../components/cloak.yaml#/schemas/CloakProfileEdit" } } } }
+      "404": { $ref: "../components/common.yaml#/responses/ProductError" }
+      "500": { $ref: "../components/common.yaml#/responses/ProductError" }
+      "503": { $ref: "../components/common.yaml#/responses/ProductError" }
