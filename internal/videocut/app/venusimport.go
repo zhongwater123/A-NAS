@@ -15,7 +15,7 @@ import (
 // A song imported from the browser (M4-1 导入; docs/specs/venus-start-prepare.md,
 // 配乐): kept as the first version keeps the songs it copies, by content,
 // and analysed in the background by allin1 (AnalyzeSongs). Venus needs only
-// the structure: the film is cut to the verse and chorus (VenusFilmSpan),
+// the structure: the film is cut to bars of its verse and chorus (VenusLengths),
 // so the song is ready once allin1 found them, and unusable when it found
 // no downbeats or the song could not be analysed. The compute Worker's
 // excerpt, which the first version's films follow, plays no part.
@@ -105,6 +105,7 @@ func (s *Store) ImportVenusSong(ctx context.Context, owner, id, name string, bod
 		if err := s.importedSong(ctx, tx, project); err != nil {
 			return err
 		}
+		s.settleLength(project)
 		answer, err = project.answerWithUploadSlot(ctx, tx)
 		return err
 	})
@@ -134,18 +135,19 @@ func venusSongTitle(name string) string {
 	return title
 }
 
-// importedSong brings an imported song's status, and the film's length with
-// it, up to its analysis: ready once allin1 found a verse and chorus to cut
-// to, unusable when it found no downbeats or the song could not be
-// analysed, analysing until then.
+// importedSong brings an imported song's status up to its analysis: ready
+// once allin1 found bars to cut to, unusable when it found no downbeats or
+// the song could not be analysed, analysing until then. settleLength then
+// works out the film's lengths from the structure left in the project.
 func (s *Store) importedSong(ctx context.Context, q venusQueryer, project *venusProject) error {
 	song := project.settings.Song
+	project.imported = nil
 	if song == nil || song.Source != domain.VenusSongImported {
 		return nil
 	}
 	kept, err := q.Song(ctx, song.ID)
 	if errors.Is(err, db.ErrNotFound) {
-		song.Status, project.settings.FilmDuration = domain.VenusSongUnusable, nil
+		song.Status = domain.VenusSongUnusable
 		return nil
 	}
 	if err != nil {
@@ -158,20 +160,18 @@ func (s *Store) importedSong(ctx context.Context, q venusQueryer, project *venus
 	song.HighlightStart = nil
 	switch structure := row.analysis.Structure; {
 	case structure != nil:
-		span, ok := domain.VenusFilmSpan(*structure)
-		if !ok {
-			song.Status, project.settings.FilmDuration = domain.VenusSongUnusable, nil
+		if _, ok := domain.VenusFilmSpan(*structure); !ok {
+			song.Status = domain.VenusSongUnusable
 			return nil
 		}
-		length := span.Seconds()
-		song.Status, project.settings.FilmDuration = domain.VenusSongReady, &length
+		song.Status, project.imported = domain.VenusSongReady, structure
 		// 试听 plays its highlight as it would a song of the catalog's.
 		highlight := domain.VenusHighlight(*structure, row.Duration)
 		song.HighlightStart = &highlight
 	case row.State == SongUnusable:
-		song.Status, project.settings.FilmDuration = domain.VenusSongUnusable, nil
+		song.Status = domain.VenusSongUnusable
 	default:
-		song.Status, project.settings.FilmDuration = domain.VenusSongAnalysing, nil
+		song.Status = domain.VenusSongAnalysing
 	}
 	return nil
 }
@@ -189,18 +189,17 @@ func (s *Store) catalogSong(project *venusProject) {
 	}
 	found, ok := s.catalog.Song(song.ID)
 	if !ok {
-		song.Status, song.HighlightStart, project.settings.FilmDuration = domain.VenusSongUnusable, nil, nil
+		song.Status, song.HighlightStart = domain.VenusSongUnusable, nil
 		return
 	}
-	// A completed timeline keeps the duration of its original music span.
-	// Upgrading to full catalog tracks must not stretch an existing film.
-	if project.in(domain.VenusReady, domain.VenusExporting, domain.VenusExported) == nil {
+	// A film made keeps the song as it was made with.
+	if project.made() {
 		return
 	}
 	// The same id may name another file, as when the licensed song takes
-	// the test song's place: its span, and the film's length, go with it.
+	// the test song's place: its bars, and the film's length, go with it.
 	replaced := song.Replaced
-	builtin(&project.settings, found)
+	project.settings.Song = found.ProjectSong()
 	project.settings.Song.Replaced = replaced
 }
 

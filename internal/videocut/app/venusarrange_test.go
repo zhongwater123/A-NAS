@@ -287,6 +287,7 @@ func TestTooFewClipsFailAsTooFewAssets(t *testing.T) {
 	plans := &planner{}
 	e := newVenusJobEnvWith(t, plans, &compute{})
 	project := e.generating("k", "a.mov")
+	e.wantsLongFilm(project.ID)
 	e.sweepAfter(time.Second)
 	if failed := e.runVenus(project.ID); failed.Failure == nil || *failed.Failure != (domain.VenusFailure{Step: "generate", Reason: "too_few_assets"}) {
 		t.Fatalf("failed: %s %+v", failed.State, failed.Failure)

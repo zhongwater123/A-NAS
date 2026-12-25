@@ -72,19 +72,6 @@ func TestTheHighlightStartsOnTheBeatNearestTheFirstChorus(t *testing.T) {
 	}
 }
 
-func TestCatalogMusicIncludesFirstAndLastFrames(t *testing.T) {
-	structure, duration := bars(120, "intro", 2, "verse", 112, "outro", 6)
-	if at := domain.VenusHighlight(structure, duration); at != 116 {
-		t.Fatalf("middle preview %v", at)
-	}
-	structure.Downbeats = structure.Downbeats[1:]
-	duration += 0.45
-	music, ok := domain.VenusProjectMusic(domain.VenusSong{Source: domain.VenusSongBuiltin, Duration: &duration}, structure)
-	if !ok || music.Span.Start != 0 || music.Span.End != duration || music.Parts[0].Start != 0 || music.Parts[len(music.Parts)-1].End != duration {
-		t.Fatalf("whole music span %+v", music.Span)
-	}
-}
-
 func entry(id, tempo string, pinned bool) domain.VenusCatalogEntry {
 	structure, duration := bars(120, "intro", 2, "verse", 8, "chorus", 8, "outro", 2)
 	mood := map[string]string{domain.VenusFast: "欢快", domain.VenusMedium: "轻松", domain.VenusSlow: "静谧"}[tempo]

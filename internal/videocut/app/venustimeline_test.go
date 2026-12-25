@@ -79,9 +79,11 @@ func TestThereIsNoTimelineBeforeTheFilmIsMade(t *testing.T) {
 			t.Fatalf("%s: %v", id, err)
 		}
 	}
-	// One video is too few: generating fails, and writes no timeline.
+	// One video is too few for a film of the whole verse and chorus:
+	// generating fails, and writes no timeline.
 	f := newVenusJobEnv(t)
 	failed := f.generating("k", "a.mov")
+	f.wantsLongFilm(failed.ID)
 	f.sweepAfter(time.Second)
 	if made := f.runVenus(failed.ID); made.State != domain.VenusFailed {
 		t.Fatalf("one video: %s", made.State)

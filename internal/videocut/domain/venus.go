@@ -176,12 +176,30 @@ type VenusReplacedSong struct {
 // VenusSettings are a project's settings (VideoCutSettings): from
 // uploading on, the snapshot taken when generating was asked for.
 type VenusSettings struct {
-	Song         *VenusSong `json:"song,omitempty"`
-	Aspect       string     `json:"aspect"`
-	AspectMode   string     `json:"aspectMode"`
-	Style        string     `json:"style"`
-	StyleText    string     `json:"styleText,omitempty"`
-	FilmDuration *float64   `json:"filmDuration,omitempty"`
+	Song       *VenusSong `json:"song,omitempty"`
+	Aspect     string     `json:"aspect"`
+	AspectMode string     `json:"aspectMode"`
+	Style      string     `json:"style"`
+	StyleText  string     `json:"styleText,omitempty"`
+	// Length is how long the film is, by how much of the song it takes, and
+	// LengthMode whether it follows the videos chosen (VenusLengthAuto) or is
+	// the member's own; Length is empty in a film made before there were
+	// three. Lengths are those the song has, read only: worked out at every
+	// read until the film is made, never kept.
+	Length     VenusLength         `json:"length,omitempty"`
+	LengthMode string              `json:"lengthMode"`
+	Lengths    []VenusLengthOption `json:"lengths,omitempty"`
+	// FilmDuration is the seconds of Length; the film keeps the ones it was
+	// made with.
+	FilmDuration *float64 `json:"filmDuration,omitempty"`
+}
+
+// VenusLengthOption is a length the project's song has
+// (VideoCutLengthOption): Recommended is the one for the videos chosen.
+type VenusLengthOption struct {
+	Length      VenusLength `json:"length"`
+	Seconds     float64     `json:"seconds"`
+	Recommended bool        `json:"recommended"`
 }
 
 // The aspects and style presets a film can take (M4-2, M4-4); 自定义 is
@@ -199,7 +217,7 @@ const (
 
 // DefaultVenusSettings are what a new project starts with.
 func DefaultVenusSettings() VenusSettings {
-	return VenusSettings{Aspect: VenusLandscape, AspectMode: VenusAspectAuto, Style: VenusStyleSmart}
+	return VenusSettings{Aspect: VenusLandscape, AspectMode: VenusAspectAuto, LengthMode: VenusLengthAuto, Style: VenusStyleSmart}
 }
 
 // VenusAspect is the aspect automatic settings take (M4-2): landscape or

@@ -23,8 +23,8 @@ func layout(music domain.VenusMusic) string {
 	return strings.Join(out, " | ")
 }
 
-// covers checks the slots cover the film's span end to end, every edge on
-// a downbeat (PRD 3.0: 时长 = 卡位、总时长 = 主歌 + 副歌).
+// covers checks the slots cover the film's span end to end, each a bar, every
+// edge on a downbeat (PRD 3.0: 时长 = 卡位、总时长 = 主歌 + 副歌).
 func covers(t *testing.T, music domain.VenusMusic, structure videocutcompute.Structure) {
 	t.Helper()
 	at := 0.0
@@ -33,7 +33,7 @@ func covers(t *testing.T, music domain.VenusMusic, structure videocutcompute.Str
 			t.Fatalf("part at %g, want %g", part.Start, at)
 		}
 		for _, slot := range part.Slots {
-			if slot.Start != at || slot.End <= slot.Start || slot.Bars < 1 || slot.Bars > 2 {
+			if slot.Start != at || slot.End <= slot.Start || slot.Bars != 1 {
 				t.Fatalf("slot %+v after %g", slot, at)
 			}
 			if !domain.OnBeat(structure.Downbeats, slot.End+music.Span.Start) {
@@ -50,8 +50,8 @@ func covers(t *testing.T, music domain.VenusMusic, structure videocutcompute.Str
 	}
 }
 
-// Each section within the span is a part; a chorus takes a slot a bar,
-// the others one every two bars (决策 2).
+// Each section within the span is a part, and takes a slot a bar (决策 2;
+// docs/specs/venus-pick-by-pictures.md, 方案 1).
 func TestAFilmsPartsAreTheSectionsOfItsSpan(t *testing.T) {
 	// 120 bpm: a bar is 2 seconds. The span is the verse at 8 s to the
 	// second chorus's end at 52 s.
@@ -60,11 +60,11 @@ func TestAFilmsPartsAreTheSectionsOfItsSpan(t *testing.T) {
 	if !ok {
 		t.Fatal("no music")
 	}
-	want := "verse 0-16: 2 2 2 2 | verse 16-20: 2 | chorus 20-36: 1 1 1 1 1 1 1 1 | chorus 36-44: 1 1 1 1"
+	want := "verse 0-16: 1 1 1 1 1 1 1 1 | verse 16-20: 1 1 | chorus 20-36: 1 1 1 1 1 1 1 1 | chorus 36-44: 1 1 1 1"
 	if got := layout(music); got != want {
 		t.Fatalf("parts\n%s\nwant\n%s", got, want)
 	}
-	if music.Parts[1].Label != "inst" || music.Parts[1].Level != "中等" || music.Parts[2].Level != "高潮" || music.Slots() != 17 {
+	if music.Parts[1].Label != "inst" || music.Parts[1].Level != "中等" || music.Parts[2].Level != "高潮" || music.Slots() != 22 {
 		t.Fatalf("labels and levels: %+v", music.Parts)
 	}
 	if music.Bar != 2 || music.Beats[0] != 0 || music.Beats[len(music.Beats)-1] != 44 {
@@ -73,13 +73,12 @@ func TestAFilmsPartsAreTheSectionsOfItsSpan(t *testing.T) {
 	covers(t, music, structure)
 }
 
-// The film's last part, when it is not a chorus, is counted back from its
-// end: an odd bar falls at its start, and the last shot is whole.
-func TestTheLastPartIsCountedBackFromItsEnd(t *testing.T) {
+// Without a chorus too, an odd bar is a slot of its own.
+func TestASongWithoutAChorusTakesASlotABar(t *testing.T) {
 	// No chorus: the first 60 seconds, an intro of 3 bars and a verse.
 	structure, _ := bars(120, "intro", 3, "verse", 40)
 	music, _ := domain.VenusMusicOf(structure)
-	want := "intro 0-6: 2 1 | verse 6-60: 1 2 2 2 2 2 2 2 2 2 2 2 2 2"
+	want := "intro 0-6: 1 1 1 | verse 6-60:" + strings.Repeat(" 1", 27)
 	if got := layout(music); got != want {
 		t.Fatalf("parts\n%s\nwant\n%s", got, want)
 	}
@@ -95,7 +94,7 @@ func TestSectionEdgesMoveToDownbeatsAndAShortOneIsMerged(t *testing.T) {
 	structure.Segments = []videocutcompute.Section{{Start: 0, End: 16.3, Label: "verse"}, {Start: 16.3, End: 16.6, Label: "inst"},
 		{Start: 16.6, End: 32, Label: "chorus"}, {Start: 32, End: 36, Label: "outro"}}
 	music, _ := domain.VenusMusicOf(structure)
-	want := "verse 0-16: 2 2 2 2 | chorus 16-32: 1 1 1 1 1 1 1 1"
+	want := "verse 0-16: 1 1 1 1 1 1 1 1 | chorus 16-32: 1 1 1 1 1 1 1 1"
 	if got := layout(music); got != want {
 		t.Fatalf("parts\n%s\nwant\n%s", got, want)
 	}
@@ -115,7 +114,7 @@ func TestTheSongStructureNumbersTheSlotsOverTheFilm(t *testing.T) {
 	music, _ := domain.VenusMusicOf(structure)
 	answer := domain.VenusStructureOf(domain.VenusSong{ID: "s"}, music)
 	if answer.From != 0 || answer.To != 12 || len(answer.Parts) != 2 || answer.Parts[1].Label != "段落 2" ||
-		answer.Parts[1].Slots[0].Slot != 3 || answer.Parts[1].Slots[1].Slot != 4 {
+		answer.Parts[1].Slots[0].Slot != 5 || answer.Parts[1].Slots[1].Slot != 6 {
 		t.Fatalf("structure %+v", answer)
 	}
 }

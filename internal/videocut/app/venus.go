@@ -15,6 +15,7 @@ import (
 
 	"github.com/zhongwater123/A-NAS/internal/videocut/db"
 	"github.com/zhongwater123/A-NAS/internal/videocut/domain"
+	"github.com/zhongwater123/A-NAS/internal/videocutcompute"
 )
 
 // Venus's projects (docs/specs/venus.md, docs/architecture/venus-start-prepare.md):
@@ -76,6 +77,12 @@ type venusProject struct {
 	kept []db.VenusFileRow
 	// now is when it was read: what its estimate counts down to (G8).
 	now time.Time
+	// imported is the structure of its imported song, once analysed.
+	imported *videocutcompute.Structure
+	// cut is the one of its song's lengths its film is cut to: the length
+	// asked for, or a shorter one that lasts the same; "" while there are
+	// none (settleLength).
+	cut domain.VenusLength
 	// before is the catalog's song chosen before the song was imported,
 	// "" while the song is not imported (replaceUnusable).
 	before string
@@ -105,6 +112,12 @@ func (p *venusProject) in(states ...domain.VenusState) error {
 		}
 	}
 	return domain.ErrProjectState
+}
+
+// made reports whether its film is made: from then on the film keeps the
+// music, and the length, it was made with.
+func (p *venusProject) made() bool {
+	return p.in(domain.VenusReady, domain.VenusExporting, domain.VenusExported) == nil
 }
 
 // allRead reports whether every file of the list is read, or failed to be.
@@ -140,7 +153,7 @@ func (p *venusProject) answer() domain.VenusProject {
 		files = append(files, venusFile(file))
 		countFile(&counts, file)
 	}
-	answer := domain.VenusProject{VenusSummary: venusSummary(p.row, counts, p.now), Settings: p.settings, Files: files}
+	answer := domain.VenusProject{VenusSummary: venusSummary(p.row, counts, p.now), Settings: p.answerSettings(), Files: files}
 	if answer.State == domain.VenusUploading || answer.State == domain.VenusUploadInterrupted {
 		answer.UploadAttempt = p.row.UploadAttempt
 	}
@@ -408,7 +421,100 @@ func (s *Store) readVenus(ctx context.Context, q venusQueryer, owner, id string)
 		return nil, err
 	}
 	s.catalogSong(project)
+	s.settleLength(project)
 	return project, nil
+}
+
+// songStructure is the structure of the project's song, once it can be cut
+// to: the catalog's, or an imported one's as its analysis found it.
+func (s *Store) songStructure(project *venusProject) (videocutcompute.Structure, bool) {
+	song := project.settings.Song
+	if song == nil || song.Status != domain.VenusSongReady {
+		return videocutcompute.Structure{}, false
+	}
+	if song.Source == domain.VenusSongBuiltin {
+		found, ok := s.catalog.Song(song.ID)
+		return found.Structure, ok
+	}
+	if project.imported == nil {
+		return videocutcompute.Structure{}, false
+	}
+	return *project.imported, true
+}
+
+// settleLength brings the film's length up to the project's song and videos
+// (docs/specs/venus-pick-by-pictures.md, 方案 2). While the member prepares
+// it, an automatic length is the one recommended for the videos chosen; one
+// asked for before there were three takes it once. From uploading on the
+// length is the snapshot's. The lengths the song has, and the seconds of
+// this one, follow the song until the film is made, and there are none
+// while it is analysed. A film made lasts as long as its timeline plays.
+func (s *Store) settleLength(project *venusProject) {
+	settings := &project.settings
+	if settings.LengthMode == "" {
+		settings.LengthMode = domain.VenusLengthAuto
+	}
+	settings.Lengths, project.cut = nil, ""
+	if project.made() {
+		if project.row.TimelineDuration != nil {
+			played := *project.row.TimelineDuration
+			settings.FilmDuration = &played
+		}
+		return
+	}
+	recommended := project.recommendedLength()
+	preparing := project.in(domain.VenusImporting, domain.VenusPending) == nil
+	if settings.Length == "" || preparing && settings.LengthMode == domain.VenusLengthAuto {
+		settings.Length = recommended
+	}
+	if s.catalog == nil && settings.Song != nil && settings.Song.Source == domain.VenusSongBuiltin {
+		// A catalog that failed to load says nothing of its songs.
+		return
+	}
+	settings.FilmDuration = nil
+	structure, ok := s.songStructure(project)
+	if !ok {
+		return
+	}
+	lengths := domain.VenusLengths(structure)
+	chosen, ok := domain.VenusLengthFor(lengths, settings.Length)
+	if !ok {
+		return
+	}
+	seconds := chosen.Seconds()
+	settings.FilmDuration, project.cut = &seconds, chosen.Length
+	best, _ := domain.VenusLengthFor(lengths, recommended)
+	for _, length := range lengths {
+		settings.Lengths = append(settings.Lengths, domain.VenusLengthOption{Length: length.Length, Seconds: length.Seconds(),
+			Recommended: length.Length == best.Length})
+	}
+}
+
+// recommendedLength is the length for the videos chosen, as far as they are
+// read.
+func (p *venusProject) recommendedLength() domain.VenusLength {
+	clips, seconds := 0, 0.0
+	for _, file := range p.files {
+		if !file.Selected || !file.Read || file.ReadFailed {
+			continue
+		}
+		clips++
+		if file.Duration != nil {
+			seconds += *file.Duration
+		}
+	}
+	return domain.VenusRecommendedLength(clips, seconds)
+}
+
+// answerSettings are the settings as the page reads them: the length is the
+// one of the song's lengths the film is cut to. The one asked for is kept,
+// so that a song that has it takes it again.
+func (p *venusProject) answerSettings() domain.VenusSettings {
+	settings := p.settings
+	if p.cut != "" {
+		settings.Length = p.cut
+	}
+	return settings
 }
 
 // errVenusUnchanged is what a change answers that leaves the project as it
@@ -486,7 +592,8 @@ func (s *Store) changeVenusLocked(ctx context.Context, owner, id string, reporte
 }
 
 // keepVenus preserves the assigned name. Legacy automatic aspect projects
-// still follow selection until the member chooses an aspect.
+// still follow selection until the member chooses an aspect, and so does an
+// automatic length (settleLength).
 func (s *Store) keepVenus(ctx context.Context, tx *db.Tx, project *venusProject) error {
 	if state := project.state(); state == domain.VenusImporting || state == domain.VenusPending {
 		var sides [][2]int
@@ -504,7 +611,10 @@ func (s *Store) keepVenus(ctx context.Context, tx *db.Tx, project *venusProject)
 			project.settings.Aspect = domain.VenusAspect(sides)
 		}
 	}
-	settings, err := json.Marshal(venusSettingsKept{VenusSettings: project.settings, Before: project.before, Recovery: project.recovery})
+	s.settleLength(project)
+	keeping := project.settings
+	keeping.Lengths = nil
+	settings, err := json.Marshal(venusSettingsKept{VenusSettings: keeping, Before: project.before, Recovery: project.recovery})
 	if err != nil {
 		return err
 	}

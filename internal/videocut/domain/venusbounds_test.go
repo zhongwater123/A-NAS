@@ -47,12 +47,11 @@ func TestAFilmLongerThanExportRendersEndsOnABarLineWithin(t *testing.T) {
 	exportable(t, music)
 }
 
-// A slow song's two bars, at the limit export renders (12 s), which rounding
-// to frames can push over, are cut at the bar line between them (#899
-// review).
-func TestASlowSongsTwoBarsAreCutInTwo(t *testing.T) {
-	// 40 bpm: a bar is 6 seconds, two of them 12.
-	structure, _ := bars(40, "verse", 8, "chorus", 4, "outro", 1)
+// A slow song's bar, at the limit export renders (12 s), which rounding to
+// frames can push over, is cut at the beat in its middle (#899 review).
+func TestABarAsLongAsExportRendersIsCutInTwo(t *testing.T) {
+	// 20 bpm: a bar is 12 seconds.
+	structure, _ := bars(20, "verse", 4, "chorus", 2, "outro", 1)
 	music, ok := domain.VenusMusicOf(structure)
 	if !ok {
 		t.Fatal("no music")
@@ -61,7 +60,6 @@ func TestASlowSongsTwoBarsAreCutInTwo(t *testing.T) {
 	if got := layout(music); got != want {
 		t.Fatalf("parts\n%s\nwant\n%s", got, want)
 	}
-	covers(t, music, structure)
 	exportable(t, music)
 }
 
@@ -141,10 +139,13 @@ func TestASlotAtTheLimitIsCutAsRoundingCanPushItOver(t *testing.T) {
 	const offset = 27.03
 	var structure videocutcompute.Structure
 	structure.BPM = 40
-	for _, at := range []float64{0, 3.05, 9.05, 15.05, 21.05, 27.05, 33.05, 39.05, 45.05, 51.05, 57.05, 63.05, 69.05, 75.05, 81.05, 87.05} {
-		structure.Downbeats = append(structure.Downbeats, offset+at)
+	for i, at := range []float64{0, 3.05, 9.05, 15.05, 21.05, 27.05, 33.05, 39.05, 45.05, 51.05, 57.05, 63.05, 69.05, 75.05, 81.05, 87.05} {
 		structure.Beats = append(structure.Beats, offset+at)
+		if i%2 == 0 {
+			structure.Downbeats = append(structure.Downbeats, offset+at)
+		}
 	}
+	structure.Downbeats = append(structure.Downbeats, offset+87.05)
 	structure.Segments = []videocutcompute.Section{
 		{Start: offset, End: offset + 57.05, Label: "verse"},
 		{Start: offset + 57.05, End: offset + 81.05, Label: "chorus"},
