@@ -1,0 +1,105 @@
+/* Row menus (Radix's dropdown menu) and dialogs, inside the window. */
+.set-menu {
+  z-index: 40;
+  min-width: 200px;
+  padding: 5px;
+  border: 1px solid var(--set-line);
+  border-radius: var(--radius-lg);
+  background: rgba(255, 255, 255, 0.98);
+  box-shadow: 0 14px 36px rgba(20, 30, 45, 0.18);
+  transform-origin: var(--radix-dropdown-menu-content-transform-origin);
+  animation: set-pop 0.14s ease-out;
+}
+.set-menu [role="menuitem"] {
+  min-height: 34px;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 0 10px;
+  border-radius: var(--radius-sm);
+  color: var(--set-text);
+  font-size: 13.5px;
+  outline: none;
+  cursor: default;
+  user-select: none;
+}
+.set-menu [role="menuitem"] svg {
+  width: 16px;
+  height: 16px;
+  color: var(--set-muted);
+}
+.set-menu [role="menuitem"][data-highlighted] {
+  background: var(--set-fill);
+}
+.set-menu [role="menuitem"].danger,
+.set-menu [role="menuitem"].danger svg {
+  color: var(--set-danger);
+}
+.set-menu [role="menuitem"].danger[data-highlighted] {
+  background: var(--set-danger-soft);
+}
+.set-menu [role="menuitem"][data-disabled] {
+  opacity: 0.45;
+}
+.set-menu-line {
+  height: 1px;
+  margin: 4px 6px;
+  background: var(--set-line);
+}
+.set-dialog-layer {
+  position: absolute;
+  inset: 0;
+  z-index: 30;
+  display: grid;
+  place-items: center;
+  padding: 20px;
+  background: rgba(18, 26, 38, 0.32);
+  backdrop-filter: blur(4px);
+  animation: set-fade 0.16s ease-out;
+}
+.set-dialog {
+  width: min(440px, 100%);
+  max-height: 100%;
+  overflow: auto;
+  border-radius: 18px;
+  background: #fff;
+  box-shadow: 0 28px 70px rgba(15, 22, 40, 0.3);
+  animation: set-pop 0.2s var(--set-ease);
+}
+.set-dialog:focus {
+  outline: none;
+}
+.set-dialog-head {
+  display: grid;
+  justify-items: start;
+  gap: 6px;
+  padding: 24px 24px 0;
+}
+.set-dialog-head .set-tile {
+  margin-bottom: 8px;
+}
+.set-dialog-head h2 {
+  font-size: 18px;
+  font-weight: 650;
+  letter-spacing: -0.01em;
+}
+.set-dialog-head p {
+  color: var(--set-muted);
+  font-size: 13.5px;
+  line-height: 1.6;
+}
+.set-dialog-form {
+  display: grid;
+  gap: 16px;
+  padding: 18px 24px 22px;
+}
+.set-dialog-form footer {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+  margin-top: 6px;
+}
+.set-dialog-form footer .set-btn {
+  min-width: 84px;
+  min-height: 36px;
+}
