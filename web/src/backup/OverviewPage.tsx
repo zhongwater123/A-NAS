@@ -61,6 +61,19 @@ function firstSnapshotText(names: string, nextRunAt: string | undefined): string
   return `${names}${when}拍第一份快照`.trimStart();
 }
 
+// The server emits UTC RFC3339Nano timestamps. A whole second ends in Z,
+// which sorts after a fractional second in the same second. Compare seconds
+// first and right-pad the fractional digits to retain nanosecond precision.
+function compareInstant(a: string, b: string): number {
+  if (a === b) return 0;
+  const aSecond = a.slice(0, 19);
+  const bSecond = b.slice(0, 19);
+  if (aSecond !== bSecond) return aSecond < bSecond ? -1 : 1;
+  const aFraction = a.slice(20, -1).padEnd(9, "0");
+  const bFraction = b.slice(20, -1).padEnd(9, "0");
+  return aFraction < bFraction ? -1 : aFraction > bFraction ? 1 : 0;
+}
+
 export function OverviewPage() {
   const { spaces, data, navigate, canManage, createSnapshot } = useBackup();
   const states = spaces.map((space) => stateOf(space, data[space.id]));
@@ -80,7 +93,7 @@ export function OverviewPage() {
   // the subset that happened to answer.
   const all = incomplete
     ? []
-    : states.flatMap((state) => state.data.snapshots ?? []).sort((a, b) => b.createdAt.localeCompare(a.createdAt));
+    : states.flatMap((state) => state.data.snapshots ?? []).sort((a, b) => compareInstant(b.createdAt, a.createdAt));
   const latest = all[0];
   const oldest = all.at(-1);
   const upcoming = incomplete
@@ -88,7 +101,7 @@ export function OverviewPage() {
     : scheduled
         .map((state) => ({ state, at: state.data.schedule?.nextRunAt }))
         .filter((item): item is { state: SpaceState; at: string } => Boolean(item.at))
-        .sort((a, b) => a.at.localeCompare(b.at))[0];
+        .sort((a, b) => compareInstant(a.at, b.at))[0];
   const plans = new Set(scheduled.map((state) => describeSchedule(state.data.schedule!)));
 
   let tone: Tone;
@@ -114,7 +127,7 @@ export function OverviewPage() {
   } else if (waiting.length > 0 && scheduled.length === states.length) {
     const some = waiting.length < states.length;
     const names = some ? waiting.map((state) => spaceLabel(state.space)).join("、") : "";
-    const next = waiting.flatMap((state) => state.data.schedule?.nextRunAt ?? []).sort()[0];
+    const next = waiting.flatMap((state) => state.data.schedule?.nextRunAt ?? []).sort(compareInstant)[0];
     tone = some ? "attention" : "idle";
     label = some ? "部分空间还没有快照" : "还没有快照";
     headline = firstSnapshotText(names, next);

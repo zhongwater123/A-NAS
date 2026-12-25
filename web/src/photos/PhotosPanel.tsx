@@ -359,7 +359,7 @@ export function PhotosPanel({ userId, userName, isAdmin, intent, onIntentHandled
   return (
     <div
       ref={root}
-      className={`${styles.phApp}${sidebarOpen ? " nav-open" : ""}${narrow ? ` ${styles.narrow}` : ""}${width < compactWidth ? ` ${styles.compact}` : ""}${phone ? ` ${styles.phone}` : ""}${selection.selected.size ? ` ${styles.selecting}` : ""}${dragging ? ` ${styles.dragging}` : ""}`}
+      className={`${styles.phApp}${narrow ? ` ${styles.narrow}` : ""}${width < compactWidth ? ` ${styles.compact}` : ""}${phone ? ` ${styles.phone}` : ""}${selection.selected.size ? ` ${styles.selecting}` : ""}${dragging ? ` ${styles.dragging}` : ""}`}
       tabIndex={-1}
       onKeyDown={keyDown}
       // Another member's library under a viewing grant is beyond what VNAS may

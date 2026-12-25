@@ -186,6 +186,14 @@ const resultOrder = () =>
   );
 
 describe("PhotosPanel timeline", () => {
+  it("keeps the upload button's own font weight in the toolbar", async () => {
+    serve({ timelines: mine(() => [asset("photo:a")]) });
+    render(<PhotosPanel userId="user:alice" userName="alice" isAdmin={false} />);
+
+    const upload = await screen.findByRole("button", { name: "上传" });
+    expect(getComputedStyle(upload).fontWeight).toBe("600");
+  });
+
   it("opens the caller's library by month and day, with thumbnails or originals", async () => {
     serve({
       timelines: mine(() => [

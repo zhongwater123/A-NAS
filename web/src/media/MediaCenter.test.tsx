@@ -679,6 +679,17 @@ describe("MediaCenter", () => {
     expect(screen.queryByRole("dialog", { name: "上传视频" })).toBeNull();
   });
 
+  it("keeps the shelf link and play button typography above the window defaults", async () => {
+    serve([library]);
+    render(<MediaCenter userId="user:admin" isAdmin />);
+    const recent = await screen.findByRole("region", { name: "最近添加" });
+    const more = getComputedStyle(within(recent).getByRole("button", { name: "查看全部" }));
+    expect(more.fontSize).toBe("12px");
+    expect(more.fontWeight).toBe("600");
+    const hero = screen.getByRole("region", { name: "精选" });
+    expect(getComputedStyle(within(hero).getByRole("button", { name: /继续播放/ })).fontWeight).toBe("650");
+  });
+
   it("shows the home rows and navigates the sidebar", async () => {
     const lists = listed();
     const favorites: string[] = [];
