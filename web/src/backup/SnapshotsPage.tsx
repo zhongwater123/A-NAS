@@ -11,7 +11,7 @@ import {
   RefreshCw,
   Trash2,
 } from "lucide-react";
-import { useEffect, useId, useMemo, useRef, useState } from "react";
+import { type MouseEvent, type Ref, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
 
 import { formatBytes } from "../lib/bytes";
 import { spaceLabel } from "../lib/spaces";
@@ -89,6 +89,19 @@ export function SnapshotsPage() {
   const [width, setWidth] = useState(1000);
   const root = useRef<HTMLDivElement>(null);
   const twoPane = width >= twoPaneWidth;
+  const selectedOptionRef = useRef<HTMLButtonElement>(null);
+  const detailHeadingRef = useRef<HTMLHeadingElement>(null);
+  const focusAfterNavigation = useRef<"detail" | "timeline" | undefined>(undefined);
+
+  useLayoutEffect(() => {
+    const target = focusAfterNavigation.current;
+    focusAfterNavigation.current = undefined;
+    if (!target || !root.current) return;
+    const document = root.current.ownerDocument;
+    // Only recover focus lost as the narrow view replaces the focused control.
+    if (document.activeElement && document.activeElement !== document.body) return;
+    (target === "detail" ? detailHeadingRef : selectedOptionRef).current?.focus({ preventScroll: true });
+  }, [showDetail, selectedId]);
 
   useEffect(() => {
     const element = root.current;
@@ -243,7 +256,11 @@ export function SnapshotsPage() {
                         aria-selected={snapshot.id === selected?.id}
                         disabled={showPrevious}
                         className={`${styles.bkSnap}${snapshot.id === selected?.id ? ` ${styles.active} ${workspaceStyles.active}` : ""}${snapshot.origin === "manual" ? ` ${workspaceStyles.manual}` : ""}`}
-                        onClick={() => {
+                        ref={snapshot.id === selected?.id ? selectedOptionRef : undefined}
+                        onClick={(event) => {
+                          if (!twoPane && event.currentTarget === event.currentTarget.ownerDocument.activeElement) {
+                            focusAfterNavigation.current = "detail";
+                          }
                           setSelectedId(snapshot.id);
                           setShowDetail(true);
                         }}
@@ -277,7 +294,17 @@ export function SnapshotsPage() {
               key={selected.id}
               snapshot={selected}
               manage={manageSelected}
-              onBack={twoPane ? undefined : () => setShowDetail(false)}
+              headingRef={detailHeadingRef}
+              onBack={
+                twoPane
+                  ? undefined
+                  : (event) => {
+                      if (event.currentTarget === event.currentTarget.ownerDocument.activeElement) {
+                        focusAfterNavigation.current = "timeline";
+                      }
+                      setShowDetail(false);
+                    }
+              }
             />
           )}
         </div>
@@ -286,7 +313,17 @@ export function SnapshotsPage() {
   );
 }
 
-function SnapshotBrowser({ snapshot, manage, onBack }: { snapshot: Snapshot; manage: boolean; onBack?: () => void }) {
+function SnapshotBrowser({
+  snapshot,
+  manage,
+  headingRef,
+  onBack,
+}: {
+  snapshot: Snapshot;
+  manage: boolean;
+  headingRef: Ref<HTMLHeadingElement>;
+  onBack?: (event: MouseEvent<HTMLButtonElement>) => void;
+}) {
   const { userId, queryClient, spaces, restore, restoredBySpace, snapshotManagement } = useBackup();
   const space = spaces.find((item) => item.id === snapshot.spaceId)!;
   const restored = restoredBySpace.get(snapshot.spaceId) ?? 0;
@@ -351,6 +388,17 @@ function SnapshotBrowser({ snapshot, manage, onBack }: { snapshot: Snapshot; man
   const open = (entry: SnapshotEntry) => {
     if (entry.kind === "directory") setTrail([...trail, { id: entry.id, name: entry.name }]);
   };
+  const openWithFocus = (entry: SnapshotEntry, control: HTMLElement) => {
+    if (entry.kind !== "directory") return;
+    if (control === control.ownerDocument.activeElement) entriesRef.current?.focus({ preventScroll: true });
+    open(entry);
+  };
+  const navigateFolder = (event: MouseEvent<HTMLButtonElement>, next: Crumb[]) => {
+    if (event.currentTarget === event.currentTarget.ownerDocument.activeElement) {
+      entriesRef.current?.focus({ preventScroll: true });
+    }
+    setTrail(next);
+  };
   const source = { id: snapshot.id, name: snapshotTitle(snapshot), createdAt: snapshot.createdAt };
   const restoreEntry = (entry: SnapshotEntry) =>
     restore({
@@ -398,7 +446,9 @@ function SnapshotBrowser({ snapshot, manage, onBack }: { snapshot: Snapshot; man
           </button>
         )}
         <div className={styles.bkBrowserTitle}>
-          <h3>{snapshot.name}</h3>
+          <h3 tabIndex={-1} ref={headingRef}>
+            {snapshot.name}
+          </h3>
           <p>
             {formatDateTime(snapshot.createdAt)} · <OriginBadge origin={snapshot.origin} /> ·{" "}
             {formatCount(snapshot.fileCount)} 个文件 · {formatBytes(snapshot.sizeBytes)}
@@ -441,7 +491,7 @@ function SnapshotBrowser({ snapshot, manage, onBack }: { snapshot: Snapshot; man
       </header>
       <div className={styles.bkBrowserBar}>
         <nav className={styles.bkCrumbs} aria-label="快照中的位置">
-          <button type="button" disabled={!trail.length} onClick={() => setTrail([])}>
+          <button type="button" disabled={!trail.length} onClick={(event) => navigateFolder(event, [])}>
             <FolderOpen />
             {spaceLabel(space)}
           </button>
@@ -451,7 +501,7 @@ function SnapshotBrowser({ snapshot, manage, onBack }: { snapshot: Snapshot; man
               <button
                 type="button"
                 disabled={index === trail.length - 1}
-                onClick={() => setTrail(trail.slice(0, index + 1))}
+                onClick={(event) => navigateFolder(event, trail.slice(0, index + 1))}
               >
                 {crumb.name}
               </button>
@@ -565,7 +615,8 @@ function SnapshotBrowser({ snapshot, manage, onBack }: { snapshot: Snapshot; man
               className={`${styles.bkEntry}${selected === entry.id ? ` ${styles.selected}` : ""}`}
               {...rowGestures({ open: () => open(entry), select: () => setSelected(entry.id) })}
               onKeyDown={(event) => {
-                if (event.key === "Enter" && event.target === event.currentTarget) open(entry);
+                if (event.key === "Enter" && event.target === event.currentTarget)
+                  openWithFocus(entry, event.currentTarget);
               }}
             >
               <span role="gridcell" className={styles.bkEntryName}>
@@ -576,7 +627,7 @@ function SnapshotBrowser({ snapshot, manage, onBack }: { snapshot: Snapshot; man
                     className={styles.bkEntryLink}
                     onClick={(event) => {
                       event.stopPropagation();
-                      open(entry);
+                      openWithFocus(entry, event.currentTarget);
                     }}
                   >
                     {entry.name}
