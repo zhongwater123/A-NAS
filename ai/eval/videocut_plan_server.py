@@ -156,6 +156,7 @@ def naming(product, refused=NAMING_REFUSED):
     product.call = lambda tool, arguments, _round=None: call(tool, arguments, named(arguments or {}))
     product.TOOLS = {name: (route, reads, does.replace(*NAMING_RETURNS), {**NAMING_IDS, **properties})
                      for name, (route, reads, does, properties) in product.TOOLS.items()}
+    product.FILM_TOOLS = {}  # the film's tool came later (docs/specs/venus-pick-by-pictures.md)
     product.SAID = {**product.SAID, **NAMING_SAID}
     product.server.instructions = NAMING_INSTRUCTIONS
     confirming(product, {})
