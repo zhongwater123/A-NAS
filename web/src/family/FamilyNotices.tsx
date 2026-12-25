@@ -13,6 +13,7 @@ import { useEffect, useState } from "react";
 import { nameOf, usePeople } from "../people/people";
 import { DeskNotice } from "../ui/DeskNotice";
 import { type FamilyHint, listHints, markHintsSeen } from "./api";
+import type { FamilyIntent } from "./FamilyPanel";
 import styles from "./notices.module.css";
 
 // The hints are read after signing in, once a minute while the page is in
@@ -34,7 +35,8 @@ export function FamilyNotices({
   account: string;
   /** On the local console, subscribes to someone waking the screen; the desktop passes it in. */
   onWake?: (listener: () => void) => () => void;
-  onOpen: () => void;
+  /** Opens the family window where the notice points. */
+  onOpen: (target: FamilyIntent) => void;
 }) {
   const people = usePeople();
   // The key carries the account, so the next account signed in on this page
@@ -73,11 +75,20 @@ export function FamilyNotices({
       source="家庭中心"
       icon={<HeartHandshake />}
       lines={summarize(showing, (username) => nameOf(people, username))}
-      onOpen={onOpen}
+      onOpen={() => onOpen(destination(showing))}
       onDismiss={dismiss}
       onHide={hide}
     />
   );
+}
+
+// destination is where 去看看 leads: the family's members when someone asks
+// to join, as the notice asks a guardian to answer; otherwise the vaccine
+// schedule of the first baby with a dose due.
+export function destination(hints: FamilyHint[]): FamilyIntent {
+  if (hints.some((hint) => hint.kind === "join_request")) return { board: "family" };
+  const dose = hints.find((hint) => hint.kind === "vaccine" && hint.babyId);
+  return dose ? { babyId: dose.babyId, board: "vaccines" } : {};
 }
 
 // summarize turns the hints into a line per baby and one for join requests,

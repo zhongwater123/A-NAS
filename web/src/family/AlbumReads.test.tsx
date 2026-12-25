@@ -9,6 +9,7 @@ import { asset } from "../test/handlers/photos";
 import { apiError, http, server } from "../test/server";
 import { Album } from "./Album";
 import { type Family, FamilyContext } from "./context";
+import { Drafts } from "./drafts";
 import { FamilyPanel } from "./FamilyPanel";
 
 const albumPath = "/api/v1/family/babies/{babyId}/album";
@@ -104,6 +105,7 @@ function mountAlbum(version = 0) {
   const onShowPhoto = vi.fn();
   const toast = vi.fn();
   const family: Family = {
+    drafts: new Drafts(),
     userId: "user:mom",
     overview: familyOverview(),
     catalog: familyCatalog,

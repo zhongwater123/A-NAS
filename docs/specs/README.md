@@ -49,6 +49,7 @@
 - [家庭待办](family-todos.md)（implemented）
 - [墨水屏（第一批：配对、客厅待办屏）](eink-screens.md)（implemented）
 - [墨水屏（第二批：屏的岗位、宝宝、玄关、NAS 健康、VNAS 调屏）](eink-screens-second-batch.md)（implemented）
+- [墨水屏访客模式](eink-visitor-mode.md)（draft）
 - [剪辑中心](videocut-center.md)（implemented；首版，二次编辑见 ADR 0039，已被 Venus 的 ADR 0041 取代）
 - [Venus](venus.md)（draft；剪辑中心按 PRD v3 改版的共用规则）
 - [Venus 成片页](venus-cut.md)（draft；PRD M5–M9）
@@ -57,6 +58,7 @@
 - [Venus 预览代理片](venus-preview-proxy.md)（draft；第 10a 步，素材上传后预转 720p 代理片）
 - [剪辑中心网页的 MVVM 分层](videocut-web-layers.md)（implemented；行为不变的重构，#1272）
 - [共享工作区](shared-workspace.md)（partial；共享页面与 agent 修改）
+- [相册回忆](photo-memories.md)（draft；离线实验中，相册服务未实现）
 
 状态词取自各篇标题下的状态行，`make docs-check` 核对两处一致：`draft` 还没有实现，`partial` 实现了一部分（哪一部分写在状态行），`implemented` 已实现，`superseded` 已被替代。状态只表示规格的实现阶段。哪些功能已部署到 Experimental NAS、哪些实机验收未完成，统一记录在[当前状态](../status/CURRENT.md)，规格中不再重复。
 

@@ -91,7 +91,7 @@ describe("TodosPanel", () => {
 
     // A deleted account is named as it was.
     const closed = screen.getByRole("region", { name: "最近处理" });
-    expect(within(closed).getByText("续保 · 全家 · grandpa处理")).toBeTruthy();
+    expect(within(closed).getByText("续保 · 全家 · grandpa 处理")).toBeTruthy();
     expect(within(closed).getByText("已处理 · 3 天前")).toBeTruthy();
   });
 
@@ -260,7 +260,7 @@ describe("TodosPanel", () => {
     await waitFor(() => expect(served.sent.updated).toHaveLength(1));
     expect(served.sent.status).toEqual([]);
     const after = screen.getByRole("region", { name: "最近处理" });
-    expect(await within(after).findByText("续保 · 全家 · ¥3,200.00 · grandpa处理")).toBeTruthy();
+    expect(await within(after).findByText("续保 · 全家 · ¥3,200.00 · grandpa 处理")).toBeTruthy();
   });
 
   it("offers only active accounts, and keeps the owner a to-do already has", async () => {
