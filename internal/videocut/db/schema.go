@@ -906,5 +906,23 @@ ALTER TABLE venus_projects ADD COLUMN film_render TEXT NOT NULL DEFAULT '';
 `, Down: `
 ALTER TABLE venus_projects DROP COLUMN film_render;
 `},
+		// What the model answered of a project's pictures
+		// (docs/specs/venus-pick-by-pictures.md): their scores and which of
+		// them repeat, each once for the pictures, the prompt and the model
+		// its key is of, so that another song, length or style asks neither
+		// again. They go with the project. Going back forgets them.
+		{Up: `
+CREATE TABLE venus_picture_answers (
+    project_id TEXT NOT NULL REFERENCES venus_projects(id) ON DELETE CASCADE,
+    key TEXT NOT NULL,
+    step TEXT NOT NULL CHECK (step IN ('score', 'dedup')),
+    model TEXT NOT NULL,
+    answer TEXT NOT NULL,
+    created_at TEXT NOT NULL,
+    PRIMARY KEY (project_id, key)
+);
+`, Down: `
+DROP TABLE venus_picture_answers;
+`},
 	},
 }
