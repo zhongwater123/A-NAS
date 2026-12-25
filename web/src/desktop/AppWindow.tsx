@@ -6,6 +6,7 @@ import { CodeMissing } from "../ui/lazyCode";
 import { phoneLayout } from "../ui/usePhoneLayout";
 import { apps } from "./apps";
 import styles from "./desktop.module.css";
+import { WindowActiveContext } from "./windowActivation";
 import { useFullscreen, WindowFullscreenContext } from "./windowFullscreen";
 import { releaseSnapshotReveal, WINDOW_ID } from "./windowSnapshot";
 import { MAXIMIZED_INSET, MIN_WINDOW, WindowAction, WindowModel } from "./windows";
@@ -13,10 +14,12 @@ import { MAXIMIZED_INSET, MIN_WINDOW, WindowAction, WindowModel } from "./window
 export function AppWindow({
   model,
   dispatch,
+  active = true,
   children,
 }: {
   model: WindowModel;
   dispatch: (action: WindowAction) => void;
+  active?: boolean;
   children: ReactNode;
 }) {
   // While the pointer moves, the window keeps its place and size here and
@@ -167,11 +170,13 @@ export function AppWindow({
         </div>
       </div>
       <div ref={content} className={`${styles.windowContent} ${styles[`window-content-${model.id}`] ?? ""}`}>
-        <WindowFullscreenContext.Provider value={fullscreen}>
-          <ErrorBoundary FallbackComponent={WindowFailed} onError={logWindowError(model.id)}>
-            {children}
-          </ErrorBoundary>
-        </WindowFullscreenContext.Provider>
+        <WindowActiveContext.Provider value={active && !model.minimized}>
+          <WindowFullscreenContext.Provider value={fullscreen}>
+            <ErrorBoundary FallbackComponent={WindowFailed} onError={logWindowError(model.id)}>
+              {children}
+            </ErrorBoundary>
+          </WindowFullscreenContext.Provider>
+        </WindowActiveContext.Provider>
       </div>
       {!model.maximized && <div className={styles.resizeHandle} aria-hidden="true" onPointerDown={beginResize} />}
     </section>

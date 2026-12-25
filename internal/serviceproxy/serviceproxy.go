@@ -8,6 +8,7 @@ package serviceproxy
 
 import (
 	"context"
+	"io"
 	"log/slog"
 	"net"
 	"net/http"
@@ -78,6 +79,9 @@ func New(socketPath string, unavailable Unavailable, logger *slog.Logger) http.H
 			request.Out.URL.Host = "service"
 			request.Out.Host = "service"
 			onlyTheSession(request.In.Context(), request.Out.Header)
+			if body := request.Out.Body; body != nil && body != http.NoBody {
+				request.Out.Body = &endedBody{ReadCloser: body}
+			}
 		},
 		Transport: transport,
 		ErrorHandler: func(w http.ResponseWriter, r *http.Request, err error) {
@@ -85,6 +89,25 @@ func New(socketPath string, unavailable Unavailable, logger *slog.Logger) http.H
 			httpjson.WriteError(w, http.StatusServiceUnavailable, unavailable.Code, unavailable.Message)
 		},
 	}
+}
+
+// endedBody keeps answering io.EOF once a request's body ended. The transport
+// reads once more after the last byte, to see that nothing follows. By then the
+// service may have begun to answer, and net/http closes the browser's body as
+// the proxy passes that answer on: the read would fail, and the transport would
+// close the connection with the answer still on it.
+type endedBody struct {
+	io.ReadCloser
+	ended bool
+}
+
+func (b *endedBody) Read(p []byte) (int, error) {
+	if b.ended {
+		return 0, io.EOF
+	}
+	n, err := b.ReadCloser.Read(p)
+	b.ended = err == io.EOF
+	return n, err
 }
 
 // Local hands requests to a service's handler in this process, as

@@ -423,11 +423,11 @@ func (s *Service) replaceWithSnapshotFile(ctx context.Context, actor accounts.Us
 	}
 	upload, err := s.BeginUpload(ctx, actor, UploadRequest{
 		SpaceID: snapshot.SpaceID, ParentID: targetParentID, Name: targetName, Size: object.SizeBytes, Conflict: ConflictReplace,
+		ModTime: entry.ModifiedAt,
 	})
 	if err != nil {
 		return Entry{}, err
 	}
-	upload.modTime = entry.ModifiedAt
 	committed := false
 	defer func() {
 		if !committed {
@@ -438,7 +438,11 @@ func (s *Service) replaceWithSnapshotFile(ctx context.Context, actor accounts.Us
 		return Entry{}, err
 	}
 	result, err := s.CommitUpload(ctx, actor, upload)
-	if err != nil {
+	// With either of these the file is in its folder. That a power cut may
+	// still take its name back is no failure here: the snapshot keeps the
+	// file. One that is not in the catalog yet has no ID, and the browser then
+	// asks the user to check the folder.
+	if err != nil && !errors.Is(err, ErrUploadUnsettled) && !errors.Is(err, ErrUploadUnlisted) {
 		return Entry{}, err
 	}
 	committed = true

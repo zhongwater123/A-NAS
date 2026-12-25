@@ -1,15 +1,19 @@
 import { Disc3, ListMusic, Mic2, Music2 } from "lucide-react";
-import { createContext, useContext, useState } from "react";
+import { createContext, type ReactNode, type RefObject, useContext, useLayoutEffect, useRef, useState } from "react";
 
+import { MenuItem } from "../ui/Menu";
 import { coverURL, type Playlist } from "./api";
+import { CoverRecoveryProvider, useFailedCoverRecovery } from "./coverRecovery";
 import { hue, type LibraryIndex } from "./library";
 import styles from "./music.module.css";
 import type { Player } from "./player";
 
 // Place is what the main area shows; detail places sit on a back stack.
+export type SourceRoot = { spaceId: string; folderId: string };
+
 export type Place =
   | { kind: "songs" }
-  | { kind: "folders"; key?: string }
+  | { kind: "folders"; key?: string; sourceRoot?: SourceRoot }
   | { kind: "albums" }
   | { kind: "album"; id: string }
   | { kind: "genres" }
@@ -23,24 +27,102 @@ export type Place =
 
 // MenuTarget is what a context menu acts on. Positions name the rows of a
 // playlist, where one track can appear twice.
+export interface TrackMenuOrigin {
+  isCurrent: () => boolean;
+  restoreFocus: () => void;
+  allowFocusAfterPlaylistRemoval?: () => void;
+}
+
 export interface MenuTarget {
   ids: string[];
   playlist?: { id: string; positions: number[] };
+}
+
+export interface PendingMusicRead {
+  failed: boolean;
+  retry: () => void;
+}
+
+// An unknown collection is not an empty one. In a menu the retry is a menu
+// item, so the arrow keys reach it, and retrying leaves the menu open.
+export function MusicReadNotice({
+  name,
+  read,
+  inMenu = false,
+}: {
+  name: string;
+  read: PendingMusicRead;
+  inMenu?: boolean;
+}) {
+  const label = `重试读取${name}`;
+  return (
+    <div>
+      <p className={styles.muMenuTitle} role="status">
+        {read.failed ? `暂时无法读取${name}` : `正在读取${name}…`}
+      </p>
+      {read.failed &&
+        (inMenu ? (
+          <MenuRetry label={label} retry={read.retry} />
+        ) : (
+          <button type="button" className={styles.muSecondary} onClick={read.retry}>
+            {label}
+          </button>
+        ))}
+    </div>
+  );
+}
+
+// The read that lands replaces this item. If the item still has the focus
+// then, its menu takes it, so the keyboard stays in the menu.
+function MenuRetry({ label, retry }: { label: string; retry: () => void }) {
+  const own = useRef<HTMLSpanElement>(null);
+  useLayoutEffect(() => {
+    const wrapper = own.current;
+    return () => {
+      const menu = wrapper?.closest<HTMLElement>("[role=menu]");
+      if (wrapper && menu && wrapper.contains(wrapper.ownerDocument.activeElement)) menu.focus({ preventScroll: true });
+    };
+  }, []);
+  return (
+    <span ref={own}>
+      <MenuItem
+        asButton
+        onSelect={(event) => {
+          event.preventDefault();
+          retry();
+        }}
+      >
+        {label}
+      </MenuItem>
+    </span>
+  );
 }
 
 export interface Music {
   index: LibraryIndex;
   player: Player;
   favorites: ReadonlySet<string>;
+  favoriteLocked?: ReadonlySet<string>;
+  favoritesReady: boolean;
   playlists: Playlist[];
+  playlistsPending?: PendingMusicRead;
   open: (place: Place) => void;
+  markFavorites: (trackIds: readonly string[], on: boolean) => void;
   toggleFavorite: (trackId: string) => void;
-  showMenu: (point: { clientX: number; clientY: number }, target: MenuTarget) => void;
+  showMenu: (point: { clientX: number; clientY: number; keyboardOrigin?: TrackMenuOrigin }, target: MenuTarget) => void;
   // A missing playlist ID asks for a new playlist's name first.
   addToPlaylist: (playlistId: string | undefined, ids: string[]) => void;
 }
 
 export const MusicContext = createContext<Music | null>(null);
+
+export function MusicProviders({ value, shown, children }: { value: Music; shown: boolean; children: ReactNode }) {
+  return (
+    <MusicContext.Provider value={value}>
+      <CoverRecoveryProvider shown={shown}>{children}</CoverRecoveryProvider>
+    </MusicContext.Provider>
+  );
+}
 
 export function useMusic(): Music {
   const music = useContext(MusicContext);
@@ -86,18 +168,37 @@ export function Cover({
   size?: "small" | "large";
   className?: string;
 }) {
-  const [failed, setFailed] = useState<string>();
-  const Icon = fallbackIcons[kind];
-  const shade = hue(name || kind);
-  if (id && failed !== id) {
-    return (
-      <span className={`${styles.muCover} ${styles[kind] ?? ""} ${className}`}>
-        <img src={coverURL(id, size)} alt="" loading="lazy" draggable={false} onError={() => setFailed(id)} />
-      </span>
-    );
+  if (!id) return <CoverFallback name={name} kind={kind} className={className} />;
+  const src = coverURL(id, size);
+  // A different artwork URL starts a fresh attempt without retaining an old placeholder.
+  return <CoverImage key={src} src={src} name={name} kind={kind} className={className} />;
+}
+
+function CoverImage({ src, name, kind, className }: FallbackProps & { src: string }) {
+  const [failed, setFailed] = useState(false);
+  if (failed) {
+    return <RecoveringCoverFallback name={name} kind={kind} className={className} retry={() => setFailed(false)} />;
   }
   return (
+    <span className={`${styles.muCover} ${styles[kind] ?? ""} ${className}`}>
+      <img src={src} alt="" loading="lazy" draggable={false} onError={() => setFailed(true)} />
+    </span>
+  );
+}
+
+type FallbackProps = { name: string; kind: CoverKind; className: string };
+
+function RecoveringCoverFallback(props: FallbackProps & { retry: () => void }) {
+  const root = useFailedCoverRecovery(props.retry);
+  return <CoverFallback {...props} root={root} />;
+}
+
+function CoverFallback({ name, kind, className, root }: FallbackProps & { root?: RefObject<HTMLSpanElement | null> }) {
+  const Icon = fallbackIcons[kind];
+  const shade = hue(name || kind);
+  return (
     <span
+      ref={root}
       className={`${styles.muCover} ${styles[kind] ?? ""} ${styles.fallback} ${className}`}
       style={{ background: `linear-gradient(140deg, hsl(${shade} 62% 72%), hsl(${(shade + 40) % 360} 58% 52%))` }}
     >
@@ -112,7 +213,7 @@ export function Mosaic({ coverIds, name }: { coverIds: string[]; name: string })
   return (
     <span className={`${styles.muCover} ${styles.muMosaic}`}>
       {coverIds.slice(0, 4).map((id) => (
-        <img key={id} src={coverURL(id)} alt="" loading="lazy" draggable={false} />
+        <Cover key={id} id={id} name={name} kind="playlist" />
       ))}
     </span>
   );

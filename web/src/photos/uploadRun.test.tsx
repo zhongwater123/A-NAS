@@ -41,6 +41,8 @@ import { APIError, setSession } from "../api/client";
 import { session } from "../test/fixtures";
 import { transfersHandlers } from "../test/handlers/transfers";
 import { server } from "../test/server";
+import { claimOf } from "../transfers/announcedElsewhere";
+import { clearFinished } from "../transfers/records";
 import { transferStore } from "../transfers/store";
 import { previewOf } from "./previews";
 import { useUploads } from "./uploads";
@@ -127,6 +129,108 @@ describe("the upload queue's count", () => {
 
     act(() => result.current.add(photos("e.jpg"), target));
     expect(result.current.run).toEqual({ total: 1, done: 0, video: false });
+  });
+
+  it("tells each album about its own batch even while another is paused", async () => {
+    const settled = vi.fn();
+    const { result, unmount } = renderHook(() => useUploads(settled, { announces: true }));
+    const home = { libraryId: "library:mine", albumId: "album:home", label: "相册“家”" };
+    // a goes to one album; b, chosen in another, is still on its way when a is in.
+    act(() => result.current.add(photos("a.jpg"), target));
+    act(() => result.current.add(photos("b.jpg"), home));
+    const [first, second] = transferStore.getSnapshot().batches;
+    const other = transferStore.getSnapshot().uploads.find((upload) => upload.batch === second.id)!;
+    act(() => transferStore.pause(other.key));
+    expect(transferStore.getSnapshot().uploads.find((upload) => upload.key === other.key)?.phase).toBe("paused");
+    await finish("a.jpg");
+    expect(settled).toHaveBeenCalledOnce();
+    expect(settled.mock.calls[0][0]).toMatchObject({ targets: [target], photos: 1 });
+    expect([claimOf(first.id), claimOf(second.id)]).toEqual(["told", "waiting"]);
+    act(() => result.current.prune());
+    act(() => transferStore.resume(other.key));
+    await finish("b.jpg");
+    expect(settled).toHaveBeenCalledTimes(2);
+    expect(settled.mock.calls[1][0]).toMatchObject({ targets: [home], photos: 1 });
+    expect([claimOf(first.id), claimOf(second.id)]).toEqual(["told", "told"]);
+    // Closing the window afterwards hands nothing back to the desktop.
+    unmount();
+    expect(claimOf(first.id)).toBe("told");
+    await clearFinished(transferStore);
+    expect(claimOf(first.id)).toBeUndefined();
+    expect(claimOf(second.id)).toBeUndefined();
+  });
+
+  it("hands a completed batch back to the desktop while a second stays paused and clears claims at logout", async () => {
+    const settled = vi.fn(() => false);
+    const { result, unmount } = renderHook(() => useUploads(settled, { announces: true }));
+    act(() => result.current.add(photos("first.jpg", "next.jpg"), target));
+    act(() => result.current.add(photos("paused.jpg"), target));
+    const { batches, uploads } = transferStore.getSnapshot();
+    act(() => transferStore.pause(uploads[2].key));
+    await finish("first.jpg");
+    act(() => result.current.prune());
+    expect(settled).not.toHaveBeenCalled();
+    await finish("next.jpg");
+    expect(settled).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ photos: 2 }));
+    expect(claimOf(batches[0].id)).toBeUndefined();
+    expect(claimOf(batches[1].id)).toBe("waiting");
+    act(() => transferStore.reset());
+    expect(claimOf(batches[1].id)).toBeUndefined();
+    unmount();
+  });
+
+  it("tells of a dropped file though the run's last file failed", async () => {
+    const settled = vi.fn();
+    const { result } = renderHook(() => useUploads(settled, { announces: true }));
+    act(() => result.current.add(photos("a.jpg"), target));
+    act(() => result.current.add(photos("b.jpg"), target));
+    const [first, second] = transferStore.getSnapshot().batches;
+    await finish("a.jpg");
+    act(() => result.current.prune());
+    await fail("b.jpg");
+    expect(settled).toHaveBeenCalledOnce();
+    expect(settled.mock.calls[0][0]).toMatchObject({ targets: [target], photos: 1 });
+    expect(claimOf(first.id)).toBe("told");
+    // A failure is the desktop's to tell.
+    expect(claimOf(second.id)).toBe("waiting");
+  });
+
+  it.each([
+    ["last, with the other file in", true, "told"],
+    ["first", false, "told"],
+    ["last, where what the window says cannot be seen", true, undefined],
+  ] as const)("ends a batch with a file canceled %s", async (_when, canceledLast, claim) => {
+    const settled = vi.fn(() => claim === "told");
+    const { result, unmount } = renderHook(() => useUploads(settled, { announces: true }));
+    act(() => result.current.add(photos("a.jpg", "b.jpg"), target));
+    const { batches, uploads } = transferStore.getSnapshot();
+    const cancel = () =>
+      act(async () => {
+        transferStore.cancel(uploads[1].key);
+        await tick();
+      });
+    if (!canceledLast) await cancel();
+    await finish("a.jpg");
+    if (canceledLast) {
+      expect(claimOf(batches[0].id)).toBe("waiting");
+      await cancel();
+    }
+    expect(settled).toHaveBeenCalledOnce();
+    expect(claimOf(batches[0].id)).toBe(claim);
+    // Closing the window later brings nothing up again.
+    unmount();
+    expect(claimOf(batches[0].id)).toBe(claim);
+  });
+
+  it("leaves the batches of a window that shows no notice, as 剪辑中心, to the desktop", async () => {
+    const settled = vi.fn();
+    const { result } = renderHook(() => useUploads(settled));
+    act(() => result.current.add(photos("a.jpg"), target));
+    const [batch] = transferStore.getSnapshot().batches;
+    expect(claimOf(batch.id)).toBeUndefined();
+    await finish("a.jpg");
+    expect(settled).toHaveBeenCalledOnce();
+    expect(claimOf(batch.id)).toBeUndefined();
   });
 
   it("leaves refused files out and counts a retried one once", async () => {

@@ -8,6 +8,10 @@ export const weekdayShort = ["日", "一", "二", "三", "四", "五", "六"];
 
 export const formatCount = (count: number) => count.toLocaleString("zh-CN");
 
+// snapshotTitle drops the timestamp a scheduled snapshot's name repeats.
+export const snapshotTitle = (snapshot: Pick<Snapshot, "name" | "origin">) =>
+  snapshot.origin === "scheduled" && snapshot.name.startsWith("定时快照 ") ? "定时快照" : snapshot.name;
+
 export { formatClock } from "../lib/time";
 
 // formatDay names a calendar day: 今天, 昨天, 10月10日 周六, or with the year

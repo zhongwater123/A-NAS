@@ -1,0 +1,362 @@
+/* Settings: a sidebar of sections beside one page at a time. A page is a
+   title that stays in view over grouped lists whose rows are the controls. */
+.set-shell {
+  --set-bg: #f4f5f8;
+  --set-side: transparent;
+  --set-card: var(--color-surface);
+  --set-line: var(--color-line);
+  --set-line-strong: var(--color-line-strong);
+  --set-text: var(--color-text);
+  --set-muted: var(--color-muted);
+  --set-faint: var(--color-faint);
+  --set-accent: var(--color-accent);
+  --set-accent-soft: var(--color-accent-soft);
+  --set-danger: var(--color-danger);
+  --set-danger-soft: var(--color-danger-soft);
+  --set-success: var(--color-success);
+  --set-success-soft: var(--color-success-soft);
+  --set-warning: var(--color-warning);
+  --set-warning-soft: var(--color-warning-soft);
+  /* The quiet fill of buttons, the search field and segmented controls. */
+  --set-fill: rgba(20, 30, 45, 0.06);
+  --set-fill-strong: rgba(20, 30, 45, 0.1);
+  --set-ease: cubic-bezier(0.22, 0.8, 0.26, 1);
+  /* The page's side padding, which its sticky title bleeds across. */
+  --set-gutter: 32px;
+  /* The window's toasts (ui/feedback) follow this palette. */
+  --ph-accent: var(--set-accent);
+  --ph-accent-soft: rgba(47, 111, 228, 0.18);
+  --ph-danger: var(--set-danger);
+  --ph-ink: var(--set-text);
+  --ph-ink-2: var(--set-muted);
+  --ph-muted: var(--set-muted);
+  --ph-surface: #fff;
+  --ph-ease: var(--set-ease);
+  --ph-toasts-bottom: 22px;
+  position: relative;
+  height: 100%;
+  min-height: 0;
+  display: grid;
+  grid-template-columns: 248px minmax(0, 1fr);
+  color: var(--set-text);
+  /* Latin and digits take a face with real medium and semibold weights;
+     Chinese falls through to the system's. */
+  font-family:
+    Inter, "SF Pro Text", "Segoe UI Variable Text", "Segoe UI", "PingFang SC", "Microsoft YaHei UI", system-ui,
+    sans-serif;
+  font-size: 14px;
+  line-height: 1.45;
+  /* The window behind is frosted glass (desktop.module.css): the sidebar
+     shows it, the page covers it. */
+  background: transparent;
+}
+.set-shell button,
+.set-shell input {
+  font: inherit;
+}
+.set-shell h2,
+.set-shell h3,
+.set-shell h4,
+.set-shell p {
+  margin: 0;
+}
+
+/* Sidebar: search, the account, then the sections in groups. */
+.set-side {
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 2px 10px 12px;
+  border-right: 1px solid rgba(20, 30, 45, 0.09);
+  background: var(--set-side);
+}
+.set-search {
+  position: relative;
+  flex: none;
+}
+.set-search > svg {
+  position: absolute;
+  top: 50%;
+  left: 11px;
+  width: 15px;
+  height: 15px;
+  color: var(--set-faint);
+  transform: translateY(-50%);
+  pointer-events: none;
+}
+.set-search input {
+  width: 100%;
+  height: 32px;
+  padding: 0 32px 0 33px;
+  border: 1px solid rgba(20, 30, 45, 0.06);
+  border-radius: 9px;
+  color: var(--set-text);
+  background: rgba(255, 255, 255, 0.5);
+  font-size: 13px;
+  transition:
+    background 0.15s,
+    border-color 0.15s,
+    box-shadow 0.15s;
+}
+.set-search input::placeholder {
+  color: var(--set-faint);
+}
+.set-shell .set-search input:focus {
+  outline: none;
+  border-color: var(--set-accent);
+  background: #fff;
+  box-shadow: 0 0 0 3px rgba(47, 111, 228, 0.16);
+}
+.set-search button {
+  position: absolute;
+  top: 50%;
+  right: 7px;
+  width: 20px;
+  height: 20px;
+  display: grid;
+  place-items: center;
+  padding: 0;
+  border: 0;
+  border-radius: 50%;
+  color: #fff;
+  background: rgba(20, 30, 45, 0.3);
+  transform: translateY(-50%);
+  cursor: pointer;
+}
+.set-search button svg {
+  width: 12px;
+  height: 12px;
+  stroke-width: 2.6;
+}
+.set-results {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  display: grid;
+  align-content: start;
+  gap: 2px;
+}
+.set-results button {
+  width: 100%;
+  min-height: 38px;
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 8px 10px;
+  border: 0;
+  border-radius: var(--radius-md);
+  color: var(--set-text);
+  background: transparent;
+  text-align: left;
+  cursor: pointer;
+}
+.set-results button.active {
+  background: #fff;
+  box-shadow:
+    0 1px 2px rgba(20, 30, 45, 0.08),
+    0 0 0 0.5px rgba(20, 30, 45, 0.06);
+}
+.set-results button span {
+  min-width: 0;
+  font-weight: 500;
+}
+.set-results button small {
+  flex: none;
+  color: var(--set-faint);
+  font-size: 12px;
+}
+.set-results p {
+  padding: 18px 10px;
+  color: var(--set-muted);
+  font-size: 13px;
+  text-align: center;
+  overflow-wrap: anywhere;
+}
+.set-nav {
+  position: relative;
+  isolation: isolate;
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  /* Every section sits the same distance from the next: the groups show as
+     separate cards only in a narrow window. */
+  gap: 2px;
+}
+.set-nav-group {
+  display: grid;
+  gap: 2px;
+}
+.set-nav button {
+  position: relative;
+  z-index: 1;
+  width: 100%;
+  min-height: 34px;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 4px 10px;
+  border: 0;
+  border-radius: 9px;
+  color: #2a3442;
+  font-size: 13.5px;
+  background: transparent;
+  text-align: left;
+  cursor: pointer;
+  transition: background 0.15s;
+}
+.set-nav button > span:not([class]) {
+  min-width: 0;
+  flex: 1;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+.set-nav button:hover:not(.active) {
+  background: rgba(20, 30, 45, 0.05);
+}
+.set-nav button.active {
+  color: var(--set-text);
+}
+.set-nav-icon {
+  width: 17px;
+  height: 17px;
+  flex: none;
+  color: #6b7686;
+  stroke-width: 1.8;
+  transition: color 0.2s;
+}
+.set-nav button.active .set-nav-icon {
+  color: var(--set-accent);
+}
+/* The raised pill behind the current section glides from one to the next. */
+.set-nav-pill {
+  position: absolute;
+  top: 0;
+  right: 0;
+  left: 0;
+  border-radius: 9px;
+  background: rgba(255, 255, 255, 0.82);
+  transition:
+    transform 0.28s var(--set-ease),
+    height 0.28s var(--set-ease);
+  box-shadow:
+    0 1px 2.5px rgba(20, 30, 45, 0.1),
+    0 0 0 0.5px rgba(20, 30, 45, 0.05);
+}
+.set-nav-go {
+  display: none;
+  width: 16px;
+  height: 16px;
+  flex: none;
+  color: var(--set-faint);
+}
+.set-nav .set-nav-account {
+  flex: none;
+  min-height: 54px;
+  gap: 10px;
+  margin-bottom: 8px;
+  padding: 7px 8px;
+}
+.set-nav-account > span:not([class]) {
+  display: grid;
+  gap: 1px;
+}
+.set-nav-account strong {
+  overflow: hidden;
+  font-size: 14px;
+  font-weight: 600;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+.set-nav-account small {
+  color: var(--set-muted);
+  font-size: 12px;
+  font-weight: 400;
+}
+
+/* Icon tiles and avatars */
+.set-tile {
+  width: 26px;
+  height: 26px;
+  flex: none;
+  display: grid;
+  place-items: center;
+  border-radius: 7.5px;
+  color: #586274;
+  background: #eceff3;
+}
+.set-tile svg {
+  width: 15px;
+  height: 15px;
+  stroke-width: 2.1;
+}
+.set-tile.lg {
+  width: 40px;
+  height: 40px;
+  border-radius: 11px;
+}
+.set-tile.lg svg {
+  width: 20px;
+  height: 20px;
+  stroke-width: 2;
+}
+.set-tile.storage,
+.set-tile.ssd {
+  color: #0d8479;
+  background: #e0f4f1;
+}
+.set-tile.users,
+.set-tile.accent {
+  color: var(--set-accent);
+  background: var(--set-accent-soft);
+}
+.set-tile.security {
+  color: #1a8a4f;
+  background: #e2f5ea;
+}
+.set-tile.warning {
+  color: #c46c06;
+  background: #fff0d9;
+}
+.set-tile.hdd {
+  color: #4560d6;
+  background: #e8ecff;
+}
+.set-tile.danger {
+  color: var(--color-danger);
+  background: var(--set-danger-soft);
+}
+.set-avatar {
+  width: 36px;
+  height: 36px;
+  flex: none;
+  display: grid;
+  place-items: center;
+  border-radius: 50%;
+  font-size: 15px;
+  font-weight: 650;
+  text-shadow: 0 1px 1px rgba(0, 0, 0, 0.14);
+  box-shadow: inset 0 0 0 0.5px rgba(0, 0, 0, 0.08);
+}
+.set-avatar.lg {
+  width: 40px;
+  height: 40px;
+  font-size: 17px;
+}
+.set-avatar.xl {
+  width: 96px;
+  height: 96px;
+  font-size: 40px;
+}
+.set-handle {
+  overflow: hidden;
+  color: var(--set-faint);
+  font-size: 12.5px;
+  font-weight: 400;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}

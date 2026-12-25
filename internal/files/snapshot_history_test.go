@@ -4,7 +4,9 @@ import (
 	"context"
 	"errors"
 	"io"
+	"os"
 	"slices"
+	"syscall"
 	"testing"
 	"time"
 
@@ -280,4 +282,46 @@ func entryNames(entries []files.Entry) []string {
 	}
 	slices.Sort(names)
 	return names
+}
+
+// A restore whose file is in its folder succeeded, even when its name did not
+// reach the disk for certain or the catalog could not take it.
+func TestAReplacingRestoreThatTookPlaceIsNoFailure(t *testing.T) {
+	for _, trouble := range []string{"its name is not synced", "it is not cataloged"} {
+		t.Run(trouble, func(t *testing.T) {
+			f := newSnapshotFixture(t)
+			f.open()
+			ctx := context.Background()
+			plan := f.upload(f.admin, f.private, "", "plan.txt", "first draft")
+			snapshot, err := f.files.CreateSnapshot(ctx, f.admin, f.private.ID, "A")
+			if err != nil {
+				t.Fatal(err)
+			}
+			saved, err := f.files.ListSnapshotEntries(ctx, f.admin, snapshot.ID, "")
+			if err != nil || len(saved) != 1 {
+				t.Fatalf("ListSnapshotEntries() = %v, %v", saved, err)
+			}
+			syncs := 0
+			files.SetSyncFile(f.files, func(*os.File) error {
+				syncs++
+				if syncs < 2 {
+					return nil
+				}
+				if trouble == "its name is not synced" {
+					return syscall.EIO
+				}
+				// The file has its name; the catalog refuses it from here on.
+				_, err := catalogDB(t, f.catalogPath).Exec(`CREATE TRIGGER refuse BEFORE INSERT ON entries BEGIN SELECT RAISE(ABORT, 'refused'); END`)
+				return err
+			})
+			restored, err := f.files.RestoreSnapshotEntry(ctx, f.admin, snapshot.ID, saved[0].ID, "", "plan.txt", true)
+			if err != nil || restored.Name != "plan.txt" || restored.ID == plan.ID || (restored.ID == "") != (trouble == "it is not cataloged") {
+				t.Fatalf("RestoreSnapshotEntry(replace) = %+v, %v", restored, err)
+			}
+			items, err := f.files.ListTrash(ctx, f.admin)
+			if err != nil || len(items) != 1 || items[0].EntryID != plan.ID {
+				t.Fatalf("ListTrash() = %v, %v; want the replaced plan", items, err)
+			}
+		})
+	}
 }

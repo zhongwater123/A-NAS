@@ -1340,6 +1340,17 @@ describe("what VNAS asks of the companion", () => {
   });
 
   describe("its own menu", () => {
+    it("cancels a pending first menu on Escape without putting the companion to sleep", async () => {
+      serve([IDLE]);
+      const { pet } = await mount();
+      fireEvent.contextMenu(pet);
+      fireEvent.keyDown(pet, { key: "Escape" });
+      await act(async () => vi.dynamicImportSettled());
+      expect(screen.queryByRole("menu")).toBeNull();
+      expect(companionMode()).toBe("normal");
+      expect(pet).toHaveFocus();
+    });
+
     it("dismisses the open menu when the page narrows and keeps it closed when the page widens", async () => {
       serve([IDLE]);
       const { pet } = await mount(
@@ -1349,30 +1360,34 @@ describe("what VNAS asks of the companion", () => {
       );
       const desktop = screen.getByRole("main");
       fireEvent.contextMenu(pet);
-      expect(screen.getByRole("menu", { name: "大肥鱼" })).toContainElement(document.activeElement as HTMLElement);
+      const menu = await screen.findByRole("menu", { name: "大肥鱼" });
+      expect(menu).toContainElement(document.activeElement as HTMLElement);
 
       act(() => desktop.setAttribute("data-phone", ""));
       await waitFor(() => expect(pet.closest("[inert]")).not.toBeNull());
+      finishExitAnimation(menu);
       expect(screen.queryByRole("menu")).toBeNull();
 
       act(() => desktop.removeAttribute("data-phone"));
       await waitFor(() => expect(pet.closest("[inert]")).toBeNull());
       expect(screen.queryByRole("menu")).toBeNull();
       fireEvent.contextMenu(pet);
-      expect(screen.getByRole("menu", { name: "大肥鱼" })).toBeInTheDocument();
+      expect(await screen.findByRole("menu", { name: "大肥鱼" })).toBeInTheDocument();
     });
 
     it("opens on a right click and makes it quiet, then wakes it", async () => {
       serve([IDLE, "睡觉-开始", "睡觉-循环", "睡觉-起来"]);
       const { pet } = await mount();
       fireEvent.contextMenu(pet, { clientX: 900, clientY: 640 });
-      const menu = screen.getByRole("menu", { name: "大肥鱼" });
+      const menu = await screen.findByRole("menu", { name: "大肥鱼" });
       expect(menu).toContainElement(document.activeElement as HTMLElement);
       fireEvent.click(within(menu).getByRole("menuitem", { name: "让她安静" }));
+      finishExitAnimation(menu);
       expect(screen.queryByRole("menu")).toBeNull();
       expect(companionMode()).toBe("quiet");
       await plays("睡觉-开始");
       fireEvent.contextMenu(pet, { clientX: 900, clientY: 640 });
+      await screen.findByRole("menu", { name: "大肥鱼" });
       fireEvent.click(screen.getByRole("menuitem", { name: "叫醒她" }));
       expect(companionMode()).toBe("normal");
     });
@@ -1381,7 +1396,7 @@ describe("what VNAS asks of the companion", () => {
       serve([IDLE]);
       const { pet } = await mount();
       fireEvent.contextMenu(pet);
-      expect(screen.getByRole("menu")).toHaveTextContent("隐藏后在 设置 → 概览 里打开");
+      expect(await screen.findByRole("menu", { name: "大肥鱼" })).toHaveTextContent("隐藏后在 设置 → 概览 里打开");
       fireEvent.click(screen.getByRole("menuitem", { name: "隐藏伙伴" }));
       expect(companionMode()).toBe("hidden");
       await waitFor(() => expect(screen.queryByLabelText("大肥鱼")).toBeNull());
@@ -1391,7 +1406,7 @@ describe("what VNAS asks of the companion", () => {
       serve([IDLE]);
       const { pet } = await mount();
       fireEvent.contextMenu(pet);
-      const firstMenu = screen.getByRole("menu");
+      const firstMenu = await screen.findByRole("menu", { name: "大肥鱼" });
       fireEvent.keyDown(within(firstMenu).getByRole("menuitem", { name: "让她安静" }), { key: "Escape" });
       finishExitAnimation(firstMenu);
       expect(screen.queryByRole("menu")).toBeNull();
@@ -1409,7 +1424,7 @@ describe("what VNAS asks of the companion", () => {
       serve([IDLE]);
       const { pet } = await mount();
       fireEvent.contextMenu(pet);
-      const menu = screen.getByRole("menu", { name: "大肥鱼" });
+      const menu = await screen.findByRole("menu", { name: "大肥鱼" });
       const quiet = within(menu).getByRole("menuitem", { name: "让她安静" });
       const hide = within(menu).getByRole("menuitem", { name: "隐藏伙伴" });
       fireEvent.keyDown(document.activeElement!, { key: "ArrowDown" });
@@ -1437,9 +1452,10 @@ describe("what VNAS asks of the companion", () => {
       // mousedown focuses her hit area.
       fireEvent.contextMenu(pet, { clientX: 900, clientY: 640 });
       act(() => pet.focus());
-      expect(screen.getByRole("menu", { name: "大肥鱼" })).toBeInTheDocument();
+      const menu = await screen.findByRole("menu", { name: "大肥鱼" });
       // Esc closes it from there as from the menu: the focus stays on her, and she does not go quiet.
       fireEvent.keyDown(pet, { key: "Escape" });
+      finishExitAnimation(menu);
       expect(screen.queryByRole("menu")).toBeNull();
       expect(pet).toHaveFocus();
       expect(companionMode()).toBe("normal");
@@ -1451,8 +1467,9 @@ describe("what VNAS asks of the companion", () => {
       const field = document.body.appendChild(document.createElement("input"));
       try {
         fireEvent.contextMenu(pet);
-        expect(screen.getByRole("menu")).toBeInTheDocument();
+        const menu = await screen.findByRole("menu", { name: "大肥鱼" });
         act(() => field.focus());
+        finishExitAnimation(menu);
         expect(screen.queryByRole("menu")).toBeNull();
         expect(field).toHaveFocus();
         // Nothing of the menu's takes that Esc, and she does not go quiet.
@@ -1468,7 +1485,7 @@ describe("what VNAS asks of the companion", () => {
       serve([IDLE, "工作状态-原地踱步张望"]);
       const { pet } = await mount();
       fireEvent.contextMenu(pet);
-      const menu = screen.getByRole("menu");
+      const menu = await screen.findByRole("menu", { name: "大肥鱼" });
       const hide = within(menu).getByRole("menuitem", { name: "隐藏伙伴" });
       hide.focus();
       // The card renders again with a turn of VNAS's.
@@ -2010,7 +2027,7 @@ describe("walking, throwing and resting", () => {
         fireEvent.pointerUp(pet, at);
         fireEvent.click(pet, at);
         expect(chats).toEqual([]);
-        expect(screen.getByRole("menu")).toBeInTheDocument();
+        expect(await screen.findByRole("menu")).toBeInTheDocument();
         // The next press is a click of its own.
         fireEvent.pointerDown(document.body);
         fireEvent.pointerDown(pet, at);

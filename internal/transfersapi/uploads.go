@@ -59,7 +59,7 @@ func (s uploadStore) NewUpload(ctx context.Context, info tusd.FileInfo) (tusd.Up
 	if err != nil {
 		return nil, s.failure(ctx, err)
 	}
-	return &upload{store: s, user: user, id: t.ID}, nil
+	return &upload{store: s, user: user, id: t.ID, initialEmpty: info.Size == 0}, nil
 }
 
 func (s uploadStore) GetUpload(ctx context.Context, id string) (tusd.Upload, error) {
@@ -78,9 +78,10 @@ func (s uploadStore) AsTerminatableUpload(value tusd.Upload) tusd.TerminatableUp
 }
 
 type upload struct {
-	store uploadStore
-	user  accounts.User
-	id    string
+	store        uploadStore
+	user         accounts.User
+	id           string
+	initialEmpty bool // only on the NewUpload handle, never a known-ID lookup
 }
 
 // GetInfo reports a completed upload at its full length, so a client that
@@ -128,6 +129,12 @@ func (u *upload) GetReader(context.Context) (io.ReadCloser, error) {
 
 func (u *upload) FinishUpload(ctx context.Context) error {
 	if _, err := u.store.service.FinishUpload(ctx, u.user, u.id); err != nil {
+		if u.initialEmpty && (errors.Is(err, transfers.ErrUploadReceiptPending) || errors.Is(err, files.ErrUploadUnsettled)) {
+			// The initial POST may have saved a zero-byte file without returning its URL.
+			// A browser retries 423 and would send a second creation request.
+			failure := transfers.FailureOf(err)
+			return uploadError(http.StatusUnprocessableEntity, failure.Code, failure.Message)
+		}
 		return u.store.failure(ctx, err)
 	}
 	return nil

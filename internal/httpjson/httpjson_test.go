@@ -32,7 +32,31 @@ func TestWriteAnswersJSONAndLogsAValueThatCannotBeEncoded(t *testing.T) {
 	if recorder.Code != http.StatusInternalServerError || !strings.Contains(recorder.Body.String(), `"code":"internal_error"`) {
 		t.Fatalf("Write(NaN) = %d %s", recorder.Code, recorder.Body.String())
 	}
-	if !strings.Contains(logs.String(), "JSON response could not be encoded") {
+	if !strings.Contains(logs.String(), "JSON response could not be encoded") || !strings.Contains(logs.String(), "unsupported value") {
+		t.Fatalf("logs = %q", logs.String())
+	}
+}
+
+// secretMarshaler fails to encode with its secret in the error, as json then
+// quotes it.
+type secretMarshaler struct{ secret string }
+
+func (s secretMarshaler) MarshalJSON() ([]byte, error) { return nil, errors.New(s.secret) }
+
+// A value that cannot be encoded may hold a secret, and json's error can
+// quote it: the log says what kind of value and why, never what it held.
+func TestWriteNeverLogsWhatAValueHeld(t *testing.T) {
+	var logs bytes.Buffer
+	previous := slog.Default()
+	slog.SetDefault(slog.New(slog.NewTextHandler(&logs, nil)))
+	t.Cleanup(func() { slog.SetDefault(previous) })
+	recorder := httptest.NewRecorder()
+	httpjson.Write(recorder, http.StatusOK, map[string]any{"wifi": secretMarshaler{secret: "guest-password-123"}})
+	if recorder.Code != http.StatusInternalServerError || strings.Contains(recorder.Body.String(), "guest-password-123") {
+		t.Fatalf("Write() = %d %s", recorder.Code, recorder.Body.String())
+	}
+	if strings.Contains(logs.String(), "guest-password-123") || !strings.Contains(logs.String(), "MarshalJSON") ||
+		!strings.Contains(logs.String(), "map[string]interface {}") {
 		t.Fatalf("logs = %q", logs.String())
 	}
 }

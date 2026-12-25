@@ -12,6 +12,7 @@ import (
 	"mime"
 	"mime/multipart"
 	"net/http"
+	"reflect"
 )
 
 // Error is the body of every error answer.
@@ -31,12 +32,40 @@ type ErrorDetail struct {
 func Write(w http.ResponseWriter, status int, value any) {
 	body, err := json.Marshal(value)
 	if err != nil {
-		slog.Error("JSON response could not be encoded", "status", status, "type", fmt.Sprintf("%T", value), "error", err)
+		// The value may hold a secret, and json's errors can quote it (an
+		// unsupported value, a MarshalJSON method's own error): the log names
+		// the kind of value and why it failed, never what it held.
+		slog.Error("JSON response could not be encoded", "status", status, "type", typeName(value), "reason", encodeFailure(err))
 		status, body = http.StatusInternalServerError, []byte(`{"error":{"code":"internal_error","message":"response could not be encoded"}}`)
 	}
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(status)
 	_, _ = w.Write(append(body, '\n'))
+}
+
+// typeName is the Go type of value, which a log may name.
+func typeName(value any) string {
+	if t := reflect.TypeOf(value); t != nil {
+		return t.String()
+	}
+	return "nil"
+}
+
+// encodeFailure says why json.Marshal failed without the error's text, which
+// can quote the value.
+func encodeFailure(err error) string {
+	var unsupportedType *json.UnsupportedTypeError
+	var unsupportedValue *json.UnsupportedValueError
+	var marshaler *json.MarshalerError
+	switch {
+	case errors.As(err, &unsupportedType):
+		return "unsupported type"
+	case errors.As(err, &unsupportedValue):
+		return "unsupported value"
+	case errors.As(err, &marshaler):
+		return "a MarshalJSON or MarshalText method failed"
+	}
+	return "encoding failed"
 }
 
 // WriteError answers status with the error shape.

@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"database/sql/driver"
+	"errors"
 	"fmt"
 	"io"
 	"path/filepath"
@@ -14,6 +15,7 @@ import (
 
 	sqlite3 "github.com/mattn/go-sqlite3"
 
+	"github.com/zhongwater123/A-NAS/internal/accounts"
 	"github.com/zhongwater123/A-NAS/internal/sqlitedb"
 )
 
@@ -72,5 +74,27 @@ func UploadReceiptFixture(t *testing.T, ownerID, receiptID string) (service *Ser
 	return &Service{store: receipts}, func(at int64) {
 		driver.reads.Store(0)
 		driver.failAt.Store(at)
+	}
+}
+
+// LostAnswerFixture is a service whose File Broker gives finished uploads
+// their names and goes away before it answers. names lists what the shared
+// space holds then.
+func LostAnswerFixture(t *testing.T) (service *Service, owner accounts.User, spaceID string, names func() []string) {
+	t.Helper()
+	f, fsys := newSavingFixture(t)
+	fsys.rename = func(_ context.Context, _, _ string, rename func() error) error {
+		return errors.Join(rename(), errors.New("the file broker went away"))
+	}
+	return f.service, f.alice, f.shared.ID, func() []string {
+		entries, err := f.files.List(f.ctx, f.alice, f.shared.ID, "")
+		if err != nil {
+			t.Fatal(err)
+		}
+		var names []string
+		for _, entry := range entries {
+			names = append(names, entry.Name)
+		}
+		return names
 	}
 }

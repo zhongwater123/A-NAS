@@ -78,6 +78,13 @@ export const searchEntries: SearchEntry[] = [
     keywords: "水墨屏 电子墨水 屏幕 配对 令牌",
     adminOnly: true,
   },
+  {
+    section: "eink",
+    title: "访客模式",
+    anchor: "eink-visitor",
+    keywords: "访客 客人 wi-fi wifi 无线 二维码 水墨屏",
+    adminOnly: true,
+  },
   { section: "web-search", title: "种子搜索", anchor: "torrents", keywords: "bt 磁力 下载", adminOnly: true },
   { section: "web-search", title: "搜索引擎", anchor: "engines", adminOnly: true },
   { section: "web-search", title: "开源许可", anchor: "license", keywords: "searxng 源码 许可证", adminOnly: true },

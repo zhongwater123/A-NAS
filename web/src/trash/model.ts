@@ -77,7 +77,7 @@ export function expiryOf(
 // space root when that folder is gone.
 export function locationOf(item: TrashItem, space?: Pick<Space, "kind">): { folders: string[]; text: string } {
   const folders = item.originalGone || !item.originalPath ? [] : item.originalPath.split("/");
-  return { folders, text: [spaceLabel(space), ...folders].join(" / ") };
+  return { folders, text: [space ? spaceLabel(space) : "空间未确认", ...folders].join(" / ") };
 }
 
 // restoredName suggests a free name beside a taken one: 计划 (恢复).txt,
@@ -230,10 +230,12 @@ export function restoredText(
   location: string,
   choice: RestoreConflict,
 ): string {
-  if (restored.replaced) return `已恢复“${restored.name}”到 ${location}，原来的同名文件已移到回收站`;
+  const where = location ? `到 ${location}` : "";
+  const recovery = `已恢复“${restored.name}”${where}`;
+  if (restored.replaced) return `${recovery}，原来的同名文件已移到回收站`;
   if (choice === "replace" && restored.name !== asked)
-    return `那里的“${asked}”是文件夹，不会被替换；已恢复为“${restored.name}”`;
-  return `已恢复“${restored.name}”到 ${location}`;
+    return `那里的“${asked}”是文件夹，不会被替换；已恢复为“${restored.name}”${where}`;
+  return recovery;
 }
 
 // messageOf words an error of the recycle bin, or of 共享工作区 for its pages.

@@ -5,6 +5,8 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
+	"time"
 
 	"github.com/zhongwater123/A-NAS/internal/accounts"
 	"github.com/zhongwater123/A-NAS/internal/files"
@@ -42,6 +44,7 @@ func (s *Service) BeginUpload(ctx context.Context, owner accounts.User, request 
 	if open >= maxLiveUploads {
 		return Transfer{}, ErrTooManyUploads
 	}
+	request.ModTime = modTime(request.LastModified)
 	pending, err := s.files.BeginUpload(ctx, owner, request.UploadRequest)
 	if err != nil {
 		return Transfer{}, err
@@ -66,15 +69,26 @@ func (s *Service) BeginUpload(ctx context.Context, owner accounts.User, request 
 	return t, nil
 }
 
+// modTime is a file's modification time from the milliseconds its browser
+// reports: none for 0, which browsers give for an unknown one, or for a time
+// that Unix nanoseconds cannot hold.
+func modTime(milliseconds int64) time.Time {
+	if milliseconds <= 0 || milliseconds > math.MaxInt64/int64(time.Millisecond) {
+		return time.Time{}
+	}
+	return time.UnixMilli(milliseconds)
+}
+
 // UploadStatus reports an upload for resuming it: how far a live one is,
 // or its durable outcome. A client that missed the final response must
 // distinguish an unavailable receipt or a known terminal failure from an
-// upload the service no longer knows.
+// upload the service no longer knows. An upload whose bytes have all arrived
+// is not complete until it is saved, so it has no receipt yet either.
 func (s *Service) UploadStatus(ctx context.Context, owner accounts.User, id string) (Transfer, error) {
 	if live := s.liveUpload(owner, id); live != nil {
 		s.mu.Lock()
 		defer s.mu.Unlock()
-		if live.uploadEnding != uploadNotEnding {
+		if live.uploadEnding != uploadNotEnding || live.received() && live.upload.Size > 0 {
 			return Transfer{}, ErrUploadReceiptPending
 		}
 		if live.upload == nil {
@@ -124,73 +138,6 @@ func (s *Service) WriteUpload(ctx context.Context, owner accounts.User, id strin
 		return written, fmt.Errorf("%w: %v", ErrInterrupted, err)
 	}
 	return written, err
-}
-
-// FinishUpload saves a complete upload in its folder. When that fails the
-// bytes are discarded and the transfer fails with the reason.
-func (s *Service) FinishUpload(ctx context.Context, owner accounts.User, id string) (Transfer, error) {
-	live := s.liveUpload(owner, id)
-	if live == nil {
-		t, err := s.store.get(ctx, owner.ID, id)
-		if err != nil {
-			return Transfer{}, err
-		}
-		if t.Direction != Upload || t.State != StateCompleted {
-			return Transfer{}, ErrNotFound
-		}
-		t.decorate()
-		return t, nil
-	}
-	live.op.Lock()
-	defer s.unlockUpload(ctx, live)
-	s.mu.Lock()
-	if live.uploadEnding != uploadNotEnding {
-		s.mu.Unlock()
-		t, err := s.persistUploadReceipt(context.WithoutCancel(ctx), live)
-		if err == nil && t.State != StateCompleted {
-			return t, ErrCanceled
-		}
-		return t, err
-	}
-	if s.live[id] != live || live.canceled || live.upload == nil {
-		s.mu.Unlock()
-		return Transfer{}, ErrCanceled
-	}
-	live.uploadEnding = uploadFinalizing
-	upload := live.upload
-	s.mu.Unlock()
-
-	var committed files.CommittedUpload
-	commitErr := s.store.markFinalizing(ctx, owner.ID, id)
-	if commitErr == nil {
-		committed, commitErr = s.files.CommitUpload(ctx, owner, upload)
-	}
-	if commitErr != nil {
-		s.abort(context.WithoutCancel(ctx), live)
-		s.mu.Lock()
-		s.captureUploadReceipt(live, live.snapshot(s.now()), StateFailed, FailureOf(commitErr))
-		s.mu.Unlock()
-	} else {
-		s.mu.Lock()
-		live.upload = nil
-		t := live.snapshot(s.now())
-		t.TransferredBytes = t.TotalBytes
-		t.EntryID = committed.Entry.ID
-		t.Replaced = committed.Replaced
-		if committed.Entry.Name != t.Name {
-			t.SavedName = committed.Entry.Name
-		}
-		s.captureUploadReceipt(live, t, StateCompleted, nil)
-		s.mu.Unlock()
-	}
-	t, err := s.persistUploadReceipt(context.WithoutCancel(ctx), live)
-	if commitErr == nil && s.changed != nil {
-		s.changed(ctx, owner, committed.Entry.SpaceID)
-	}
-	if err != nil {
-		return Transfer{}, err
-	}
-	return t, commitErr
 }
 
 func (s *Service) liveUpload(owner accounts.User, id string) *liveTransfer {

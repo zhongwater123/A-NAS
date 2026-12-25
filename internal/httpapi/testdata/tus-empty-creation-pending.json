@@ -1,0 +1,8 @@
+{
+  "status": 422,
+  "headers": {
+    "Content-Type": "application/json",
+    "Tus-Resumable": "1.0.0"
+  },
+  "body": "{\"error\":{\"code\":\"upload_receipt_pending\",\"message\":\"the upload receipt is not yet available\"}}"
+}
