@@ -316,7 +316,8 @@
   gap: 16px;
   margin-bottom: 28px;
 }
-.mc-folder {
+.mc-folder,
+.mc-collection {
   display: grid;
   gap: 10px;
   border: 0;
@@ -369,7 +370,8 @@
     0 16px 34px rgba(0, 0, 0, 0.5),
     inset 0 0 0 1px rgba(255, 255, 255, 0.12);
 }
-.mc-folder-text {
+.mc-folder-text,
+.mc-collection-text {
   display: grid;
   gap: 3px;
   padding: 0 2px;
@@ -380,7 +382,8 @@
   text-overflow: ellipsis;
   white-space: nowrap;
 }
-.mc-folder-text small {
+.mc-folder-text small,
+.mc-collection-text small {
   color: var(--mc-muted);
   font-size: 11.5px;
 }
@@ -393,15 +396,6 @@
   display: grid;
   grid-template-columns: repeat(auto-fill, minmax(min(100%, 200px), 1fr));
   gap: 22px 16px;
-}
-.mc-collection {
-  display: grid;
-  gap: 10px;
-  border: 0;
-  padding: 0;
-  color: inherit;
-  background: transparent;
-  text-align: left;
 }
 .mc-collage {
   position: relative;
@@ -442,17 +436,8 @@
 .mc-collection:hover .mc-collage {
   transform: translateY(-3px);
 }
-.mc-collection-text {
-  display: grid;
-  gap: 3px;
-  padding: 0 2px;
-}
 .mc-collection-text strong {
   font-size: 13.5px;
-}
-.mc-collection-text small {
-  color: var(--mc-muted);
-  font-size: 11.5px;
 }
 
 /* Libraries */

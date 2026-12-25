@@ -1,5 +1,6 @@
 /* Player */
 .mc-player {
+  --mc-panel-w: min(380px, 92%);
   position: absolute;
   z-index: 50;
   inset: 0;

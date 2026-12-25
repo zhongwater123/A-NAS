@@ -1,5 +1,8 @@
 /* Detail */
 .mc-detail {
+  --mc-detail-pad: clamp(20px, 4cqw, 48px);
+  --mc-detail-poster: clamp(150px, 19cqw, 230px);
+  --mc-detail-gap: clamp(20px, 3cqw, 36px);
   position: relative;
   min-height: 100%;
   padding-bottom: 40px;
@@ -23,11 +26,6 @@
     linear-gradient(90deg, rgba(11, 14, 20, 0.96) 0%, rgba(11, 14, 20, 0.78) 40%, rgba(11, 14, 20, 0.25) 100%),
     linear-gradient(0deg, var(--mc-bg) 2%, rgba(11, 14, 20, 0) 55%);
 }
-.mc-detail {
-  --mc-detail-pad: clamp(20px, 4cqw, 48px);
-  --mc-detail-poster: clamp(150px, 19cqw, 230px);
-  --mc-detail-gap: clamp(20px, 3cqw, 36px);
-}
 .mc-detail-main {
   position: relative;
   display: flex;
@@ -46,6 +44,9 @@
     0 0 0 1px rgba(255, 255, 255, 0.08);
 }
 .mc-detail-info {
+  min-width: 0;
+  flex: 1;
+  max-width: 760px;
   padding-top: 6px;
 }
 .mc-detail-more {
@@ -58,11 +59,6 @@
 }
 .mc-detail-main.wide {
   padding-top: clamp(150px, 34cqh, 300px);
-}
-.mc-detail-info {
-  min-width: 0;
-  flex: 1;
-  max-width: 760px;
 }
 .mc-detail-original {
   margin: 0 0 6px;
@@ -437,6 +433,7 @@
   gap: 18px;
   padding: 10px;
   border-radius: 14px;
+  cursor: pointer;
   transition: background 0.15s;
 }
 .mc-episode:hover {
@@ -474,9 +471,6 @@
   color: #0b0e14;
   background: rgba(255, 255, 255, 0.92);
   fill: currentColor;
-}
-.mc-episode {
-  cursor: pointer;
 }
 .mc-episode:hover .mc-episode-play {
   opacity: 1;

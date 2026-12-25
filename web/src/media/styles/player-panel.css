@@ -1,7 +1,4 @@
 /* Picking another episode or title while playing */
-.mc-player {
-  --mc-panel-w: min(380px, 92%);
-}
 .mc-player.paneled .mc-player-top,
 .mc-player.paneled .mc-player-bottom {
   right: var(--mc-panel-w);
