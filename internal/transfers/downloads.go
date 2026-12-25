@@ -90,7 +90,19 @@ func (s *Service) ServeDownload(w http.ResponseWriter, r *http.Request, owner ac
 	}
 	defer close(live.done)
 	s.begin(live)
-	writer := &countingWriter{ResponseWriter: w, report: func(bytes int64) { s.progress(live, bytes) }}
+	writer := &countingWriter{
+		ResponseWriter: w,
+		writing: func(end int64) {
+			s.mu.Lock()
+			// Time spent opening the file does not make its first Write stale.
+			if !live.moved {
+				live.lastActivity = s.now()
+			}
+			live.writeEnd = end
+			s.mu.Unlock()
+		},
+		report: func(bytes int64) { s.progress(live, bytes) },
+	}
 	var failure error
 	if t.Kind == KindArchive {
 		failure = s.serveArchive(ctx, writer, owner, live, t)
@@ -138,11 +150,13 @@ func (s *Service) ServeDownload(w http.ResponseWriter, r *http.Request, owner ac
 func (s *Service) trackDownload(ctx context.Context, owner accounts.User, id string, start int64, cut func()) (*liveTransfer, Transfer, error) {
 	deadline := time.NewTimer(3 * s.stalledAfter)
 	defer deadline.Stop()
+	var previous *liveTransfer
 	for {
-		live, t, present, err := s.claimDownload(ctx, owner, id, start, cut)
+		live, t, present, err := s.claimDownload(ctx, owner, id, start, cut, previous)
 		if err != nil || live != nil {
 			return live, t, err
 		}
+		previous = present
 		select {
 		case <-present.done:
 		case <-time.After(s.stalledAfter / 10):
@@ -159,7 +173,7 @@ func (s *Service) trackDownload(ctx context.Context, owner accounts.User, id str
 // single connection from reading the download until the download is live, as
 // Cancel and settle do for ending one: a download canceled while a request
 // waits for its connection does not start again.
-func (s *Service) claimDownload(ctx context.Context, owner accounts.User, id string, start int64, cut func()) (live *liveTransfer, t Transfer, present *liveTransfer, err error) {
+func (s *Service) claimDownload(ctx context.Context, owner accounts.User, id string, start int64, cut func(), previous *liveTransfer) (live *liveTransfer, t Transfer, present *liveTransfer, err error) {
 	conn, err := s.store.db.Conn(ctx)
 	if err != nil {
 		return nil, Transfer{}, nil, err
@@ -182,17 +196,26 @@ func (s *Service) claimDownload(ctx context.Context, owner accounts.User, id str
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	present, busy := s.live[id]
+	// A blocked Write can have delivered a prefix to the browser. Once
+	// the old request ends, only its actual byte count justifies a resume.
+	if previous != nil && present != previous && start > previous.transfer.TransferredBytes {
+		return nil, Transfer{}, nil, ErrState
+	}
 	if !busy {
 		live = &liveTransfer{owner: owner, transfer: t, lastActivity: s.now(), cancel: cut, done: make(chan struct{})}
 		live.meter.reset(s.now(), t.TransferredBytes)
 		s.live[id] = live
 		return live, t, nil, nil
 	}
-	if start > present.transfer.TransferredBytes {
+	limit := present.transfer.TransferredBytes
+	if present.writeEnd != 0 {
+		limit = present.writeEnd
+	}
+	if start > limit {
 		return nil, Transfer{}, nil, ErrState
 	}
-	// One that has sent nothing yet still finds out what to send.
-	if present.moved && s.now().Sub(present.lastActivity) >= s.stalledAfter {
+	// Even the very first Write can stall after delivering some bytes.
+	if (present.moved || present.writeEnd != 0) && s.now().Sub(present.lastActivity) >= s.stalledAfter {
 		present.superseded = true
 		present.cancel()
 	}
@@ -388,6 +411,7 @@ func archiveSize(items []files.ArchiveItem) int64 {
 // files it reads instead.
 type countingWriter struct {
 	http.ResponseWriter
+	writing  func(int64)
 	report   func(int64)
 	status   int
 	started  bool
@@ -420,6 +444,9 @@ func (w *countingWriter) WriteHeader(status int) {
 func (w *countingWriter) Write(data []byte) (int, error) {
 	if !w.started {
 		w.WriteHeader(http.StatusOK)
+	}
+	if w.counting {
+		w.writing(w.start + w.written + int64(len(data)))
 	}
 	count, err := w.ResponseWriter.Write(data)
 	if w.counting {
