@@ -73,6 +73,12 @@ schemas:
             spaceKind: { type: string, enum: [private, shared] }
             folderId: { type: string }
             path: { type: string }
+  MusicFavorites:
+    type: object
+    additionalProperties: false
+    required: [items]
+    properties:
+      items: { type: array, items: { $ref: "#/schemas/MusicFavorite" } }
   MusicFavorite:
     type: object
     additionalProperties: false
@@ -88,6 +94,12 @@ schemas:
       trackId: { type: string }
       playedAt: { type: string, format: date-time }
       plays: { type: integer, minimum: 1 }
+  MusicPlaylists:
+    type: object
+    additionalProperties: false
+    required: [items]
+    properties:
+      items: { type: array, items: { $ref: "#/schemas/MusicPlaylist" } }
   MusicPlaylist:
     type: object
     additionalProperties: false

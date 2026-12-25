@@ -72,7 +72,7 @@
   stroke-linecap: round;
   transition: stroke-dasharray 0.4s var(--tc-ease);
 }
-.tc-overview:not(.busy) .tc-ring .track {
+.tc-overview.complete .tc-ring .track {
   stroke: var(--tc-success-soft);
 }
 .tc-ring > span {

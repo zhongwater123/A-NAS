@@ -6,9 +6,9 @@ import { X } from "lucide-react";
 import { Dialog } from "radix-ui";
 import { type ReactNode, type RefObject, useRef, useState } from "react";
 
-import { composing } from "../lib/keys";
 import { lastPointerWasTouch } from "../lib/touch";
 import styles from "./modal.module.css";
+import { escapeBelongsElsewhere } from "./windowAlert";
 
 // ModalClose is the dialog's own 取消: it closes it as the × does, so it
 // asks about unsaved content too.
@@ -29,6 +29,7 @@ export function Modal({
   wide,
   large,
   onClose,
+  onEscape,
   children,
   footer,
 }: {
@@ -44,6 +45,9 @@ export function Modal({
   // large holds a grid of photos, which scrolls on its own.
   large?: boolean;
   onClose: () => void;
+  // onEscape lets a dialog with steps of its own take Escape back a step;
+  // preventing the event keeps the dialog open.
+  onEscape?: (event: KeyboardEvent) => void;
   children: ReactNode;
   footer?: ReactNode;
 }) {
@@ -84,11 +88,11 @@ export function Modal({
             (start ?? content.current)?.focus();
           }}
           onEscapeKeyDown={(event) => {
-            // Radix hears Escape anywhere on the page. One that drops pinyin
-            // candidates, or is meant for a dialog opened over this one or
-            // in another window, does not close this one.
-            const pressedIn = event.target instanceof Element ? event.target.closest("[role$=dialog]") : null;
-            if (composing(event) || (pressedIn && !pressedIn.contains(content.current))) event.preventDefault();
+            const target = event.target instanceof Element ? event.target : null;
+            const window = container.current;
+            const elsewhere = window && target && target !== target.ownerDocument.body && !window.contains(target);
+            if (elsewhere || escapeBelongsElsewhere(event, content.current)) event.preventDefault();
+            else onEscape?.(event);
           }}
         >
           <header className={styles.fcModalHead}>

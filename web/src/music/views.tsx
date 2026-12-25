@@ -16,11 +16,21 @@ import {
   Tags,
   Trash2,
 } from "lucide-react";
-import { MouseEvent, ReactNode, useMemo, useRef } from "react";
+import {
+  type ComponentProps,
+  MouseEvent,
+  memo,
+  ReactNode,
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
 
 import { spaceLabel } from "../lib/spaces";
 import { coverURL, type MusicSources, type Playlist, type Play as PlayRecord, type Track } from "./api";
-import { Cover, Mosaic, useMusic } from "./context";
+import { Cover, Mosaic, type Music, type SourceRoot, useMusic } from "./context";
 import {
   type Album,
   type Artist,
@@ -28,7 +38,6 @@ import {
   folderTracks,
   type Genre,
   hue,
-  type LibraryIndex,
   relativeTime,
   type SearchResults,
   type SongSort,
@@ -67,6 +76,7 @@ interface HeroProps {
   label: string;
   title: ReactNode;
   meta?: ReactNode;
+  missing?: number;
   tracks: Track[];
   actions?: ReactNode;
   backdrop?: string;
@@ -74,7 +84,7 @@ interface HeroProps {
 }
 
 // Hero heads a collection: its art, name, what it holds and how to play it.
-function Hero({ art, label, title, meta, tracks, actions, backdrop, tone }: HeroProps) {
+function Hero({ art, label, title, meta, missing = 0, tracks, actions, backdrop, tone }: HeroProps) {
   return (
     <header
       className={`${styles.muHero}${backdrop || tone !== undefined ? ` ${styles.tinted}` : ""}`}
@@ -87,10 +97,18 @@ function Hero({ art, label, title, meta, tracks, actions, backdrop, tone }: Hero
       <div className={styles.muHeroText}>
         <small>{label}</small>
         <h1>{title}</h1>
-        <p>{meta ?? summary(tracks)}</p>
+        <p>{meta ?? `${summary(tracks)}${missing ? ` · ${missing} 首暂不可用` : ""}`}</p>
         <Actions tracks={tracks}>{actions}</Actions>
       </div>
     </header>
+  );
+}
+
+function Unavailable({ icon, title }: { icon: ReactNode; title: string }) {
+  return (
+    <Empty icon={icon} title={title}>
+      这些歌曲目前不在已读取的音乐库中。
+    </Empty>
   );
 }
 
@@ -198,26 +216,50 @@ export function SongsView({
 
 // --- Albums ----------------------------------------------------------------
 
-function albumMenu(music: ReturnType<typeof useMusic>, event: MouseEvent, tracks: Track[]) {
+// A volume change replaces the player, but it does not change how a card
+// opens, plays or shows its menu. Keep the grid off that update path.
+function useCardActions({ open, showMenu, player: { play } }: Music) {
+  return useMemo(() => ({ open, showMenu, play }), [open, showMenu, play]);
+}
+
+function albumMenu(music: Pick<Music, "showMenu">, event: MouseEvent, tracks: Track[]) {
   event.preventDefault();
   music.showMenu(event, { ids: tracks.map((track) => track.id) });
 }
 
-export function AlbumCard({ album }: { album: Album }) {
+function AlbumCards({ albums }: { albums: Album[] }) {
   const music = useMusic();
-  const ids = album.tracks.map((track) => track.id);
-  const playing = music.player.current?.albumId === album.id;
+  const actions = useCardActions(music);
+  const current = music.player.current?.albumId;
+  return useMemo(
+    () =>
+      albums.map((album) => (
+        <AlbumCard key={album.id} album={album} actions={actions} playing={current === album.id} />
+      )),
+    [albums, actions, current],
+  );
+}
+
+const AlbumCard = memo(function AlbumCard({
+  album,
+  actions,
+  playing,
+}: {
+  album: Album;
+  actions: ReturnType<typeof useCardActions>;
+  playing: boolean;
+}) {
   return (
     <article
       className={`${styles.muCard}${playing ? ` ${styles.playing}` : ""}`}
-      onContextMenu={(event) => albumMenu(music, event, album.tracks)}
+      onContextMenu={(event) => albumMenu(actions, event, album.tracks)}
     >
       <div className={styles.muCardMedia}>
         <button
           type="button"
           className={styles.muCardArt}
           aria-label={`打开专辑 ${album.title}`}
-          onClick={() => music.open({ kind: "album", id: album.id })}
+          onClick={() => actions.open({ kind: "album", id: album.id })}
         >
           <Cover id={album.coverId} name={album.title} size="large" />
         </button>
@@ -225,12 +267,21 @@ export function AlbumCard({ album }: { album: Album }) {
           type="button"
           className={styles.muCardPlay}
           aria-label={`播放专辑 ${album.title}`}
-          onClick={() => music.player.play(ids, 0)}
+          onClick={() =>
+            actions.play(
+              album.tracks.map((track) => track.id),
+              0,
+            )
+          }
         >
           <Play />
         </button>
       </div>
-      <button type="button" className={styles.muCardTitle} onClick={() => music.open({ kind: "album", id: album.id })}>
+      <button
+        type="button"
+        className={styles.muCardTitle}
+        onClick={() => actions.open({ kind: "album", id: album.id })}
+      >
         {album.title}
       </button>
       <p className={styles.muCardMeta}>
@@ -239,7 +290,7 @@ export function AlbumCard({ album }: { album: Album }) {
       </p>
     </article>
   );
-}
+});
 
 type AlbumSort = "title" | "artist" | "year" | "added";
 
@@ -271,9 +322,7 @@ export function AlbumsView({ sort, onSort }: { sort: AlbumSort; onSort: (sort: A
       </Heading>
       {albums.length ? (
         <div className={styles.muGrid}>
-          {albums.map((album) => (
-            <AlbumCard key={album.id} album={album} />
-          ))}
+          <AlbumCards albums={albums} />
         </div>
       ) : (
         <Empty icon={<Disc3 />} title="还没有专辑">
@@ -329,9 +378,7 @@ export function AlbumView({ album }: { album?: Album }) {
         <section className={styles.muSection}>
           <h2>更多来自 {album.artist}</h2>
           <div className={styles.muGrid}>
-            {more.slice(0, 12).map((other) => (
-              <AlbumCard key={other.id} album={other} />
-            ))}
+            <AlbumCards albums={more.slice(0, 12)} />
           </div>
         </section>
       )}
@@ -341,19 +388,32 @@ export function AlbumView({ album }: { album?: Album }) {
 
 // --- Artists ----------------------------------------------------------------
 
-export function ArtistCard({ artist }: { artist: Artist }) {
-  const music = useMusic();
+function ArtistCards({ artists }: { artists: Artist[] }) {
+  const actions = useCardActions(useMusic());
+  return useMemo(
+    () => artists.map((artist) => <ArtistCard key={artist.key} artist={artist} actions={actions} />),
+    [artists, actions],
+  );
+}
+
+const ArtistCard = memo(function ArtistCard({
+  artist,
+  actions,
+}: {
+  artist: Artist;
+  actions: ReturnType<typeof useCardActions>;
+}) {
   return (
     <article
       className={`${styles.muCard} ${styles.artist}`}
-      onContextMenu={(event) => albumMenu(music, event, artist.tracks)}
+      onContextMenu={(event) => albumMenu(actions, event, artist.tracks)}
     >
       <div className={styles.muCardMedia}>
         <button
           type="button"
           className={styles.muCardArt}
           aria-label={`打开歌手 ${artist.name}`}
-          onClick={() => music.open({ kind: "artist", key: artist.key })}
+          onClick={() => actions.open({ kind: "artist", key: artist.key })}
         >
           <Cover id={artist.coverId} name={artist.name} kind="artist" size="large" />
         </button>
@@ -362,7 +422,7 @@ export function ArtistCard({ artist }: { artist: Artist }) {
           className={styles.muCardPlay}
           aria-label={`播放 ${artist.name} 的歌曲`}
           onClick={() =>
-            music.player.play(
+            actions.play(
               artist.tracks.map((track) => track.id),
               0,
             )
@@ -374,7 +434,7 @@ export function ArtistCard({ artist }: { artist: Artist }) {
       <button
         type="button"
         className={styles.muCardTitle}
-        onClick={() => music.open({ kind: "artist", key: artist.key })}
+        onClick={() => actions.open({ kind: "artist", key: artist.key })}
       >
         {artist.name}
       </button>
@@ -384,7 +444,7 @@ export function ArtistCard({ artist }: { artist: Artist }) {
       </p>
     </article>
   );
-}
+});
 
 export function ArtistsView() {
   const { index } = useMusic();
@@ -393,9 +453,7 @@ export function ArtistsView() {
       <Heading title="歌手" meta={`${index.artists.length} 位歌手`} />
       {index.artists.length ? (
         <div className={`${styles.muGrid} ${styles.artists}`}>
-          {index.artists.map((artist) => (
-            <ArtistCard key={artist.key} artist={artist} />
-          ))}
+          <ArtistCards artists={index.artists} />
         </div>
       ) : (
         <Empty icon={<Mic2 />} title="还没有歌手" />
@@ -432,9 +490,7 @@ export function ArtistView({ artist, plays }: { artist?: Artist; plays: Map<stri
         <section className={styles.muSection}>
           <h2>专辑</h2>
           <div className={styles.muGrid}>
-            {artist.albums.map((album) => (
-              <AlbumCard key={album.id} album={album} />
-            ))}
+            <AlbumCards albums={artist.albums} />
           </div>
         </section>
       )}
@@ -449,17 +505,20 @@ export function ArtistView({ artist, plays }: { artist?: Artist; plays: Map<stri
 // --- Genres ----------------------------------------------------------------
 
 export function GenresView() {
-  const music = useMusic();
-  const genres = music.index.genres;
+  const {
+    index: { genres },
+    open,
+    showMenu,
+  } = useMusic();
+  const cards = useMemo(
+    () => genres.map((genre) => <GenreCard key={genre.key} genre={genre} open={open} showMenu={showMenu} />),
+    [genres, open, showMenu],
+  );
   return (
     <div className={styles.muView}>
       <Heading title="类型" meta={`${genres.length} 种类型`} />
       {genres.length ? (
-        <div className={styles.muGenres}>
-          {genres.map((genre) => (
-            <GenreCard key={genre.key} genre={genre} />
-          ))}
-        </div>
+        <div className={styles.muGenres}>{cards}</div>
       ) : (
         <Empty icon={<Tags />} title="还没有类型">
           歌曲的“流派”标签会出现在这里。
@@ -469,16 +528,19 @@ export function GenresView() {
   );
 }
 
-function GenreCard({ genre }: { genre: Genre }) {
-  const music = useMusic();
+const GenreCard = memo(function GenreCard({
+  genre,
+  open,
+  showMenu,
+}: { genre: Genre } & Pick<Music, "open" | "showMenu">) {
   const tone = hue(genre.name);
   return (
     <button
       type="button"
       className={styles.muGenre}
       style={{ ["--mu-tone" as string]: tone }}
-      onClick={() => music.open({ kind: "genre", key: genre.key })}
-      onContextMenu={(event) => albumMenu(music, event, genre.tracks)}
+      onClick={() => open({ kind: "genre", key: genre.key })}
+      onContextMenu={(event) => albumMenu({ showMenu }, event, genre.tracks)}
     >
       <strong>{genre.name}</strong>
       <small>{genre.tracks.length} 首</small>
@@ -489,7 +551,7 @@ function GenreCard({ genre }: { genre: Genre }) {
       )}
     </button>
   );
-}
+});
 
 export function GenreView({ genre }: { genre?: Genre }) {
   const { scrollRef } = useList();
@@ -520,27 +582,53 @@ export function GenreView({ genre }: { genre?: Genre }) {
 
 // --- Folders ----------------------------------------------------------------
 
-export function FoldersView({ folderKey, sources }: { folderKey?: string; sources?: MusicSources }) {
+export function FoldersView({
+  folderKey,
+  sourceRoot,
+  sources,
+  sourceRefresh,
+}: {
+  folderKey?: string;
+  sourceRoot?: SourceRoot;
+  sources?: MusicSources;
+  sourceRefresh?: "reading" | "failed";
+}) {
   const music = useMusic();
   const { scrollRef } = useList();
-  const folder = folderKey ? music.index.folders.get(folderKey) : undefined;
+  const selected =
+    sourceRoot &&
+    sources?.items.find((source) => source.spaceId === sourceRoot.spaceId && source.folderId === sourceRoot.folderId);
+  const folder = sourceRoot
+    ? selected && sourceFolder(music.index, selected)
+    : folderKey
+      ? music.index.folders.get(folderKey)
+      : undefined;
   const roots = useMemo(
     () => (sources?.items ?? []).map((source) => ({ source, folder: sourceFolder(music.index, source) })),
     [sources, music.index],
   );
   const all = useMemo(() => (folder ? folderTracks(folder) : []), [folder]);
-  if (!folderKey) {
+  const sourceAvailability = sourceRefresh === "reading" ? "正在读取音乐来源" : "未能读取最新音乐来源";
+  if (!folderKey && !sourceRoot) {
     return (
       <div className={styles.muView}>
         <Heading title="文件夹" meta="按音乐所在的文件夹浏览" />
         <div className={styles.muFolders}>
           {roots.map(({ source, folder: root }) => (
             <button
-              key={`${source.spaceId}:${source.path}`}
+              key={JSON.stringify([source.spaceId, source.folderId ?? null, source.folderId ? null : source.path])}
               type="button"
               className={styles.muFolder}
               disabled={!root}
-              onClick={() => root && music.open({ kind: "folders", key: root.key })}
+              onClick={() => {
+                if (!root) return;
+                const { spaceId, folderId } = source;
+                music.open(
+                  folderId
+                    ? { kind: "folders", sourceRoot: { spaceId, folderId } }
+                    : { kind: "folders", key: root.key },
+                );
+              }}
             >
               <span className={styles.muFolderIcon}>
                 <FolderOpen />
@@ -549,7 +637,7 @@ export function FoldersView({ folderKey, sources }: { folderKey?: string; source
                 <strong>{source.path ? source.path.split("/").at(-1) : spaceLabel({ kind: source.spaceKind })}</strong>
                 <small>{source.path ? `${spaceLabel({ kind: source.spaceKind })} / ${source.path}` : "整个空间"}</small>
               </span>
-              <em>{root ? `${root.total} 首` : "没有音乐"}</em>
+              <em>{root ? `${root.total} 首` : sourceRefresh && source.folderId ? sourceAvailability : "没有音乐"}</em>
               <ChevronRight />
             </button>
           ))}
@@ -560,7 +648,7 @@ export function FoldersView({ folderKey, sources }: { folderKey?: string; source
   if (!folder)
     return (
       <div className={styles.muView}>
-        <Empty icon={<FolderIcon />} title="文件夹里没有音乐" />
+        <Empty icon={<FolderIcon />} title={sourceRoot && sourceRefresh ? sourceAvailability : "文件夹里没有音乐"} />
       </div>
     );
   const kind = sources?.items.find((source) => source.spaceId === folder.spaceId)?.spaceKind ?? "private";
@@ -581,7 +669,11 @@ export function FoldersView({ folderKey, sources }: { folderKey?: string; source
             <button
               type="button"
               onClick={() =>
-                music.open({ kind: "folders", key: `${folder.spaceId}\u0000${trail.slice(0, at + 1).join("/")}` })
+                music.open(
+                  sourceRoot && at === trail.length - 1
+                    ? { kind: "folders", sourceRoot }
+                    : { kind: "folders", key: `${folder.spaceId}\u0000${trail.slice(0, at + 1).join("/")}` },
+                )
               }
             >
               {name}
@@ -621,7 +713,17 @@ export function FoldersView({ folderKey, sources }: { folderKey?: string; source
 
 // --- Recent, favorites and playlists ------------------------------------------
 
-export function RecentView({ recent, onClear }: { recent: PlayRecord[]; onClear: () => void }) {
+export function RecentView({
+  recent,
+  onClear,
+  clearBusy,
+  onClearRetry,
+}: {
+  recent: PlayRecord[];
+  onClear: () => void;
+  clearBusy?: boolean;
+  onClearRetry?: () => void;
+}) {
   const { index } = useMusic();
   const { scrollRef } = useList();
   const rows = useMemo(
@@ -644,12 +746,19 @@ export function RecentView({ recent, onClear }: { recent: PlayRecord[]; onClear:
         label="我的"
         title="最近播放"
         tracks={tracks}
+        missing={recent.length - tracks.length}
         actions={
-          rows.length > 0 && (
-            <button type="button" className={styles.muGhost} onClick={onClear}>
-              <Trash2 />
-              <span>清空记录</span>
+          onClearRetry ? (
+            <button type="button" className={styles.muGhost} onClick={onClearRetry}>
+              重新读取
             </button>
+          ) : (
+            rows.length > 0 && (
+              <button type="button" className={styles.muGhost} onClick={onClear} disabled={clearBusy}>
+                <Trash2 />
+                <span>清空记录</span>
+              </button>
+            )
           )
         }
       />
@@ -659,6 +768,8 @@ export function RecentView({ recent, onClear }: { recent: PlayRecord[]; onClear:
           scrollRef={scrollRef}
           extra={{ label: "播放时间", render: (_, position) => relativeTime(rows[position].play.playedAt) }}
         />
+      ) : recent.length ? (
+        <Unavailable icon={<Clock3 />} title="最近播放的歌曲暂不可用" />
       ) : (
         <Empty icon={<Clock3 />} title="还没有播放记录">
           听过的歌曲会按时间出现在这里。
@@ -683,9 +794,12 @@ export function FavoritesView({ order }: { order: string[] }) {
         label="我的"
         title="我的收藏"
         tracks={tracks}
+        missing={order.length - tracks.length}
       />
       {tracks.length ? (
         <List tracks={tracks} scrollRef={scrollRef} />
+      ) : order.length ? (
+        <Unavailable icon={<Heart />} title="收藏的歌曲暂不可用" />
       ) : (
         <Empty icon={<Heart />} title="还没有收藏">
           点歌曲右侧的 ♡，喜欢的歌就会收进这里。
@@ -695,23 +809,36 @@ export function FavoritesView({ order }: { order: string[] }) {
   );
 }
 
-export function playlistCovers(playlist: Playlist, index: LibraryIndex): string[] {
+export function playlistCovers(trackIds: readonly string[], tracks: ReadonlyMap<string, Track>): string[] {
   const covers: string[] = [];
-  for (const id of playlist.trackIds) {
-    const cover = index.byId.get(id)?.coverId;
+  for (const id of trackIds) {
+    const cover = tracks.get(id)?.coverId;
     if (cover && !covers.includes(cover)) covers.push(cover);
     if (covers.length === 4) break;
   }
   return covers;
 }
 
+export type PlaylistCheck = "unknown" | "checking" | "unconfirmed" | "failed";
+
+const playlistCheckText: Record<PlaylistCheck, string> = {
+  unknown: "歌单修改结果未确认，核对前不能继续编辑。",
+  checking: "正在读取歌单当前内容。",
+  unconfirmed: "还未看到预期的歌单内容，暂不能继续编辑。",
+  failed: "暂未读取到有效的歌单内容，仍未解除编辑限制。",
+};
+
 export function PlaylistView({
   playlist,
+  check,
+  onCheck,
   onRename,
   onDelete,
   onReorder,
 }: {
   playlist?: Playlist;
+  check?: PlaylistCheck;
+  onCheck: () => void;
   onRename: () => void;
   onDelete: () => void;
   onReorder: (positions: number[], to: number) => void;
@@ -720,26 +847,28 @@ export function PlaylistView({
   const { scrollRef } = useList();
   // Rows keep their playlist positions so edits address the right entry
   // even when tracks missing from the library are hidden.
-  const rows = useMemo(
-    () =>
-      (playlist?.trackIds ?? []).flatMap((id, position) => {
-        const track = music.index.byId.get(id);
-        return track ? [{ track, position }] : [];
-      }),
-    [playlist, music.index.byId],
-  );
+  const { tracks, slots } = useMemo(() => {
+    const tracks: Track[] = [];
+    const slots: number[] = [];
+    for (const [position, id] of (playlist?.trackIds ?? []).entries()) {
+      const track = music.index.byId.get(id);
+      if (!track) continue;
+      tracks.push(track);
+      slots.push(position);
+    }
+    return { tracks, slots };
+  }, [playlist, music.index.byId]);
   if (!playlist)
     return (
       <div className={styles.muView}>
         <Empty icon={<ListMusic />} title="歌单不存在" />
       </div>
     );
-  const tracks = rows.map((row) => row.track);
-  const missing = playlist.trackIds.length - rows.length;
+  const missing = playlist.trackIds.length - slots.length;
   return (
-    <div className={styles.muView} ref={scrollRef}>
+    <div className={styles.muView} ref={scrollRef} role="region" aria-label={playlist.name} tabIndex={-1}>
       <Hero
-        art={<Mosaic coverIds={playlistCovers(playlist, music.index)} name={playlist.name} />}
+        art={<Mosaic coverIds={playlistCovers(playlist.trackIds, music.index.byId)} name={playlist.name} />}
         label="歌单"
         title={playlist.name}
         tracks={tracks}
@@ -760,6 +889,7 @@ export function PlaylistView({
               className={`${styles.muGhost} ${styles.icon} ${styles.danger}`}
               aria-label="删除歌单"
               title="删除歌单"
+              disabled={check !== undefined}
               onClick={onDelete}
             >
               <Trash2 />
@@ -767,7 +897,15 @@ export function PlaylistView({
           </>
         }
       />
-      {rows.length ? (
+      {check && (
+        <div className={styles.muPlaylistCheck}>
+          <p role="status">{playlistCheckText[check]}</p>
+          <button type="button" className={styles.muSecondary} onClick={onCheck} disabled={check === "checking"}>
+            查看歌单状态
+          </button>
+        </div>
+      )}
+      {tracks.length ? (
         <TrackList
           tracks={tracks}
           scrollRef={scrollRef}
@@ -779,13 +917,12 @@ export function PlaylistView({
           }
           playlist={{
             id: playlist.id,
-            reorder: (from, to) =>
-              onReorder(
-                from.map((row) => rows[row].position),
-                to < rows.length ? rows[to].position : playlist.trackIds.length,
-              ),
+            slots,
+            reorder: (from, to) => onReorder(from, slots[to] ?? playlist.trackIds.length),
           }}
         />
+      ) : missing ? (
+        <Unavailable icon={<ListMusic />} title="歌单中的歌曲暂不可用" />
       ) : (
         <Empty icon={<ListMusic />} title="歌单还是空的">
           在歌曲上点右键选择“添加到歌单”，或把歌曲拖到左侧的歌单。
@@ -797,18 +934,74 @@ export function PlaylistView({
 
 // --- Search ------------------------------------------------------------------
 
-// SearchField is the search page's own field, shown when a narrow window
-// folds the sidebar and its search box away.
-function SearchField({ value, onChange }: { value: string; onChange: (value: string) => void }) {
+// Keep uncommitted IME text in the input: phonetic keystrokes are neither
+// a pinyin search nor a term to save in the member's search history.
+export function SearchField({
+  value,
+  onChange,
+  className,
+  children,
+  ...props
+}: Pick<ComponentProps<"input">, "ref" | "onFocus" | "onKeyDown" | "className" | "children"> & {
+  value: string;
+  onChange: (value: string) => void;
+}) {
+  const [draft, setDraft] = useState<string>();
+  // IME events can share a render. Decide which input to publish from the
+  // live composition, not from the draft React last rendered.
+  const phase = useRef<"idle" | "composing" | "ended">("idle");
+  const settlement = useRef<number | undefined>(undefined);
+  const cancelSettlement = useCallback(() => {
+    window.clearTimeout(settlement.current);
+    settlement.current = undefined;
+  }, []);
+  useEffect(() => cancelSettlement, [cancelSettlement]);
+  const commit = (input: HTMLInputElement) => {
+    phase.current = "idle";
+    cancelSettlement();
+    setDraft(undefined);
+    onChange(input.value);
+  };
+
   return (
-    <label className={`${styles.muSearch} ${styles.muSearchInline}`}>
+    <label className={className ?? `${styles.muSearch} ${styles.muSearchInline}`}>
       <Search />
       <input
+        {...props}
         type="search"
+        aria-label="搜索歌曲、歌手、专辑"
         placeholder="搜索歌曲、歌手、专辑"
-        value={value}
-        onChange={(event) => onChange(event.target.value)}
+        value={draft ?? value}
+        onCompositionStart={(event) => {
+          cancelSettlement();
+          phase.current = "composing";
+          setDraft(event.currentTarget.value);
+        }}
+        onChange={(event) => {
+          if (
+            phase.current === "composing" ||
+            (phase.current === "idle" && event.nativeEvent instanceof InputEvent && event.nativeEvent.isComposing)
+          ) {
+            phase.current = "composing";
+            setDraft(event.currentTarget.value);
+          } else commit(event.currentTarget);
+        }}
+        onCompositionEnd={(event) => {
+          if (phase.current !== "composing") return;
+          phase.current = "ended";
+          // The final input may follow compositionend. Let it commit the whole
+          // field; otherwise read the settled value, not just the inserted part.
+          const input = event.currentTarget;
+          setDraft(input.value);
+          settlement.current = window.setTimeout(() => commit(input), 0);
+        }}
+        onBlur={(event) => {
+          phase.current = "idle";
+          if (settlement.current !== undefined) commit(event.currentTarget);
+          else setDraft(undefined);
+        }}
       />
+      {children}
     </label>
   );
 }
@@ -816,26 +1009,30 @@ function SearchField({ value, onChange }: { value: string; onChange: (value: str
 export function SearchView({
   query,
   input,
+  inputRef,
   onInput,
   results,
   history,
   onPick,
-  pinyinReady,
+  pinyinStatus,
+  onRetryPinyin,
 }: {
   query: string;
   input: string;
+  inputRef?: ComponentProps<"input">["ref"];
   onInput: (value: string) => void;
   results: SearchResults;
   history: string[];
   onPick: (query: string) => void;
-  pinyinReady: boolean;
+  pinyinStatus?: "loading" | "failed";
+  onRetryPinyin: () => void;
 }) {
   const { scrollRef } = useList();
   const trimmed = query.trim();
   if (!trimmed) {
     return (
       <div className={styles.muView}>
-        <SearchField value={input} onChange={onInput} />
+        <SearchField ref={inputRef} value={input} onChange={onInput} />
         <Heading title="搜索" meta="歌名、歌手和专辑都能搜，也支持拼音和首字母" />
         <div className={styles.muSearchTips}>
           <p>
@@ -861,7 +1058,7 @@ export function SearchView({
   const total = results.tracks.length + results.albums.length + results.artists.length;
   return (
     <div className={styles.muView} ref={scrollRef}>
-      <SearchField value={input} onChange={onInput} />
+      <SearchField ref={inputRef} value={input} onChange={onInput} />
       <Heading
         title={`“${trimmed}”`}
         meta={
@@ -869,19 +1066,28 @@ export function SearchView({
             ? `${results.tracks.length} 首歌曲 · ${results.albums.length} 张专辑 · ${results.artists.length} 位歌手`
             : undefined
         }
-      />
-      {!total && (
-        <Empty icon={<Search />} title="没有找到">
-          {pinyinReady ? "换个关键词，或检查是否拼写正确。" : "正在加载拼音搜索…"}
+      >
+        {pinyinStatus === "loading" ? (
+          <span role="status">正在加载拼音搜索…</span>
+        ) : pinyinStatus === "failed" ? (
+          <>
+            <span role="status">拼音搜索暂不可用，仅匹配文字。</span>
+            <button type="button" className={styles.muSecondary} onClick={onRetryPinyin}>
+              重试拼音搜索
+            </button>
+          </>
+        ) : null}
+      </Heading>
+      {!total && pinyinStatus !== "loading" && (
+        <Empty icon={<Search />} title={pinyinStatus === "failed" ? "没有找到匹配的文字" : "没有找到"}>
+          换个关键词，或检查是否拼写正确。
         </Empty>
       )}
       {results.artists.length > 0 && (
         <section className={styles.muSection}>
           <h2>歌手</h2>
           <div className={`${styles.muGrid} ${styles.artists} single-row`}>
-            {results.artists.slice(0, 6).map((artist) => (
-              <ArtistCard key={artist.key} artist={artist} />
-            ))}
+            <ArtistCards artists={results.artists.slice(0, 6)} />
           </div>
         </section>
       )}
@@ -889,9 +1095,7 @@ export function SearchView({
         <section className={styles.muSection}>
           <h2>专辑</h2>
           <div className={`${styles.muGrid} single-row`}>
-            {results.albums.slice(0, 6).map((album) => (
-              <AlbumCard key={album.id} album={album} />
-            ))}
+            <AlbumCards albums={results.albums.slice(0, 6)} />
           </div>
         </section>
       )}
@@ -910,28 +1114,38 @@ export function SearchView({
 // --- Library states ----------------------------------------------------------
 
 export function LibraryEmpty({
-  scanning,
+  scanState,
   progress,
   volumeOffline,
   onOpenFiles,
   onSources,
   onRescan,
 }: {
-  scanning: boolean;
+  scanState?: "starting" | "scanning" | "unknown";
   progress?: string;
   volumeOffline: boolean;
   onOpenFiles?: () => void;
   onSources: () => void;
   onRescan: () => void;
 }) {
-  if (scanning) {
+  if (scanState) {
     return (
       <div className={`${styles.muView} ${styles.muWelcome}`}>
-        <span className={`${styles.muWelcomeArt} ${styles.scanning}`}>
+        <span className={`${styles.muWelcomeArt} ${scanState === "unknown" ? styles.offline : styles.scanning}`}>
           <Music2 />
         </span>
-        <h1>正在整理你的音乐</h1>
-        <p>A-NAS 正在读取个人空间和共享空间里的音乐文件，整理成专辑、歌手和类型。{progress}</p>
+        <h1>
+          {scanState === "starting"
+            ? "正在请求扫描音乐库"
+            : scanState === "unknown"
+              ? "尚未确认扫描请求"
+              : "正在整理你的音乐"}
+        </h1>
+        {scanState === "unknown" ? (
+          <p>可以在音乐库状态中查看当前是否在扫描。</p>
+        ) : scanState === "scanning" ? (
+          <p>A-NAS 正在读取个人空间和共享空间里的音乐文件，整理成专辑、歌手和类型。{progress}</p>
+        ) : null}
       </div>
     );
   }

@@ -4,16 +4,20 @@ import {
   PointerEvent as ReactPointerEvent,
   RefObject,
   useCallback,
+  useEffect,
+  useRef,
   useState,
 } from "react";
 
 type Side = "left" | "right";
-
 // usePaneWidths sizes the folder tree and the details pane beside the file
 // list, by dragging their separators or with the arrow keys; the list keeps
-// room for itself.
-export function usePaneWidths(managerRef: RefObject<HTMLDivElement | null>) {
+// room for itself. A drag ends when the window is hidden.
+export function usePaneWidths(managerRef: RefObject<HTMLDivElement | null>, windowShown: boolean) {
   const [paneWidths, setPaneWidths] = useState({ left: 205, right: 238 });
+  const endDrag = useRef<(() => void) | null>(null);
+  useEffect(() => () => endDrag.current?.(), [windowShown]);
+
   const setPaneWidth = useCallback(
     (side: Side, value: number) => {
       setPaneWidths((current) => {
@@ -27,21 +31,32 @@ export function usePaneWidths(managerRef: RefObject<HTMLDivElement | null>) {
     [managerRef],
   );
   const beginPaneResize = (side: Side, event: ReactPointerEvent<HTMLDivElement>) => {
+    if (event.button !== 0 || endDrag.current) return;
     event.preventDefault();
     event.currentTarget.focus();
-    const startX = event.clientX;
+    const { clientX: startX, pointerId } = event;
     const startWidth = paneWidths[side];
-    const move = (moveEvent: PointerEvent) =>
-      setPaneWidth(
-        side,
-        side === "left" ? startWidth + moveEvent.clientX - startX : startWidth - moveEvent.clientX + startX,
-      );
+    const move = (moveEvent: PointerEvent) => {
+      if (moveEvent.pointerId !== pointerId) return;
+      const delta = moveEvent.clientX - startX;
+      setPaneWidth(side, startWidth + (side === "left" ? delta : -delta));
+    };
     const stop = () => {
       window.removeEventListener("pointermove", move);
-      window.removeEventListener("pointerup", stop);
+      window.removeEventListener("pointerup", stopPointer);
+      window.removeEventListener("pointercancel", stopPointer);
+      window.removeEventListener("blur", stop);
+      endDrag.current = null;
     };
+    const stopPointer = (endEvent: PointerEvent) => {
+      if (endEvent.pointerId === pointerId) stop();
+    };
+
+    endDrag.current = stop;
     window.addEventListener("pointermove", move);
-    window.addEventListener("pointerup", stop, { once: true });
+    window.addEventListener("pointerup", stopPointer);
+    window.addEventListener("pointercancel", stopPointer);
+    window.addEventListener("blur", stop);
   };
   const resizePaneWithKeyboard = (side: Side, event: ReactKeyboardEvent<HTMLDivElement>) => {
     if (event.key !== "ArrowLeft" && event.key !== "ArrowRight") return;

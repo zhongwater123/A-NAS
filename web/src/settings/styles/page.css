@@ -1,0 +1,242 @@
+/* Page layout */
+.set-main {
+  min-height: 0;
+  overflow-y: auto;
+  padding: 0 var(--set-gutter) 40px;
+  scroll-padding-top: 76px;
+  background: var(--set-bg);
+  container: settingsmain / inline-size;
+}
+/* The column never outgrows the page: in a narrow window a long title or row
+   shrinks and ellipsizes instead of widening what .set-main scrolls. */
+.set-page {
+  max-width: 664px;
+  margin: 0 auto;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 22px;
+  animation: set-page-in 0.22s var(--set-ease);
+}
+/* The title stays at the top of the scrolling page. Its background and the
+   line under it reach across the page's side padding; once the page has
+   scrolled, the title shrinks in place without moving the content.
+   Both reach out as shadows cut to their own height: a box reaching past
+   .set-main's edges would widen what it scrolls, a shadow does not. */
+.set-header {
+  position: sticky;
+  top: 0;
+  z-index: 5;
+  min-height: 52px;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 0 calc(-1 * var(--set-gutter)) -8px;
+  padding: 6px var(--set-gutter) 8px;
+  background: var(--set-bg);
+  box-shadow: 0 0 0 100vmax var(--set-bg);
+  clip-path: inset(0 -100vmax);
+}
+.set-header::after {
+  content: "";
+  position: absolute;
+  right: 0;
+  bottom: 0;
+  left: 0;
+  height: 1px;
+  background: var(--set-line-strong);
+  box-shadow: 0 0 0 100vmax var(--set-line-strong);
+  clip-path: inset(0 -100vmax);
+  opacity: 0;
+  transition: opacity 0.2s;
+}
+.set-main[data-scrolled] .set-header::after {
+  opacity: 1;
+}
+.set-header h2 {
+  min-width: 0;
+  flex: 1;
+  overflow: hidden;
+  color: var(--set-text);
+  font-size: 24px;
+  font-weight: 650;
+  letter-spacing: -0.01em;
+  line-height: 1.25;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  transform-origin: left center;
+  transition: transform 0.22s var(--set-ease);
+}
+.set-main[data-scrolled] .set-header h2 {
+  transform: scale(0.78);
+}
+.set-header-actions {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+/* The way back to the section list shows only in a narrow window. */
+.set-back {
+  display: none;
+  width: 34px;
+  height: 34px;
+  flex: none;
+  place-items: center;
+  margin-left: -8px;
+  padding: 0;
+  border: 0;
+  border-radius: var(--radius-md);
+  color: var(--set-accent);
+  background: transparent;
+  cursor: pointer;
+}
+.set-back:hover {
+  background: var(--set-fill);
+}
+.set-back svg {
+  width: 22px;
+  height: 22px;
+}
+.set-group {
+  min-width: 0;
+  display: grid;
+  gap: 8px;
+}
+.set-group-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 0 6px;
+}
+.set-group-head h3 {
+  color: var(--set-muted);
+  font-size: 12.5px;
+  font-weight: 500;
+}
+.set-group-head span {
+  color: var(--set-faint);
+  font-size: 12.5px;
+}
+.set-card {
+  overflow: hidden;
+  border-radius: 14px;
+  background: var(--set-card);
+  box-shadow:
+    0 0 0 1px rgba(20, 30, 45, 0.045),
+    0 1px 2px rgba(20, 30, 45, 0.04);
+}
+.set-row {
+  position: relative;
+  min-height: 50px;
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 10px 16px;
+}
+/* A row that is itself the control. */
+button.set-row {
+  width: 100%;
+  border: 0;
+  color: inherit;
+  background: transparent;
+  text-align: left;
+  cursor: pointer;
+  transition: background 0.12s;
+}
+button.set-row:hover {
+  background: rgba(20, 30, 45, 0.035);
+}
+button.set-row:active {
+  background: rgba(20, 30, 45, 0.07);
+}
+.set-row + .set-row::before,
+.set-card > * + .set-row::before {
+  content: "";
+  position: absolute;
+  top: 0;
+  right: 0;
+  left: 16px;
+  height: 1px;
+  background: var(--set-line);
+}
+.set-row-text {
+  min-width: 0;
+  flex: 1;
+  display: grid;
+  gap: 2px;
+}
+.set-row-text > span {
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-weight: 400;
+}
+.set-row-text > span strong {
+  overflow: hidden;
+  font-weight: 500;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+.set-row-text > small {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 4px 8px;
+  color: var(--set-muted);
+  font-size: 12.5px;
+  font-weight: 400;
+  line-height: 1.5;
+}
+.set-row-end {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.set-value {
+  min-width: 0;
+  flex: 0 1 auto;
+  max-width: 62%;
+  color: var(--set-muted);
+  text-align: right;
+  overflow-wrap: anywhere;
+}
+.set-row-go {
+  width: 16px;
+  height: 16px;
+  flex: none;
+  margin: 0 -4px 0 -6px;
+  color: var(--set-faint);
+}
+.set-row-warn {
+  width: 20px;
+  height: 20px;
+  flex: none;
+  align-self: flex-start;
+  margin-top: 2px;
+  color: #ec8510;
+}
+/* A row that is a single command, such as signing out. */
+button.set-row-command {
+  justify-content: center;
+  color: var(--set-accent);
+  font-weight: 500;
+  text-align: center;
+}
+button.set-row-command.danger {
+  color: var(--set-danger);
+}
+.set-mono {
+  font-family: ui-monospace, SFMono-Regular, Consolas, monospace;
+  font-size: 12.5px;
+}
+/* The row or group the search led to is ringed for a moment. */
+[data-found] {
+  animation: set-found 2s ease-out;
+}
+.set-group[data-found] {
+  border-radius: 16px;
+  animation-name: set-found-group;
+}

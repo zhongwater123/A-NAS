@@ -4,7 +4,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { http, server } from "../test/server";
 import type { FamilyHint } from "./api";
-import { FamilyNotices } from "./FamilyNotices";
+import { destination, FamilyNotices } from "./FamilyNotices";
 
 const request: FamilyHint = {
   key: "join:grandma",
@@ -91,5 +91,24 @@ describe("FamilyNotices", () => {
     act(() => woken.forEach((listener) => listener()));
     expect(await screen.findByText(/想以/)).toBeTruthy();
     expect(seen).toEqual([]);
+  });
+});
+
+describe("destination", () => {
+  const dose: FamilyHint = {
+    key: "vaccine:baby_2:dtap:2",
+    kind: "vaccine",
+    babyId: "baby_2",
+    babyName: "二宝",
+    vaccine: "百白破疫苗",
+    dose: 2,
+  };
+
+  it("leads a join request to the family's members, before any dose", () => {
+    expect(destination([dose, request])).toEqual({ board: "family" });
+  });
+
+  it("leads a dose coming due to that baby's vaccine schedule", () => {
+    expect(destination([dose])).toEqual({ babyId: "baby_2", board: "vaccines" });
   });
 });

@@ -9,6 +9,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import App from "./App";
 import type { AppShortcut, MemberShareJob, TodoReminder, Transfer } from "./api.generated";
+import { installTouchInput } from "./lib/touch";
 import { resetSystemUpdate } from "./systemupdate/status";
 import { finishExitAnimation } from "./test/animation";
 import { deferred } from "./test/deferred";
@@ -1169,6 +1170,38 @@ describe("A-NAS v1.0.1 desktop", () => {
     expect(screen.getByRole("dialog", { name: "设置" })).toBeTruthy();
   });
 
+  it("leaves the launcher's search unfocused after a tap, so no keyboard covers the apps", async () => {
+    serveDesktop();
+    serveWindows();
+    const uninstall = installTouchInput();
+    try {
+      const user = userEvent.setup();
+      render(<App />);
+      const rail = await screen.findByRole("complementary", { name: "系统快捷栏" });
+      await user.pointer({ keys: "[TouchA]", target: within(rail).getByRole("button", { name: "全部应用" }) });
+      const launcher = screen.getByRole("dialog", { name: "全部应用" });
+      expect(document.activeElement).not.toBe(within(launcher).getByRole("searchbox", { name: "搜索应用" }));
+    } finally {
+      uninstall();
+    }
+  });
+
+  it("opens an app once on a double click and keeps the second press out of its window", async () => {
+    serveDesktop();
+    serveWindows();
+    const user = userEvent.setup();
+    render(<App />);
+    const desktop = await screen.findByRole("region", { name: "桌面应用" });
+    await user.dblClick(within(desktop).getByRole("button", { name: "打开设置" }));
+    const settings = screen.getByRole("dialog", { name: "设置" });
+    // The second press lands where the icon was, now inside the window.
+    const minimize = within(settings).getByRole("button", { name: "最小化设置" });
+    fireEvent.click(minimize, { detail: 2 });
+    expect(screen.getByRole("dialog", { name: "设置" })).toBeTruthy();
+    await user.click(minimize);
+    expect(screen.getByRole("button", { name: "恢复设置" })).toBeTruthy();
+  });
+
   it("opens the app a search names before the ones it only describes", async () => {
     serveDesktop({ webSearch: webSearchStatus() });
     serveWindows();
@@ -1976,4 +2009,55 @@ describe("Installed apps on the desktop", () => {
     const stopped = within(desktop).getByRole("button", { name: "Navidrome，没有在运行" });
     expect(stopped.getAttribute("aria-disabled")).toBe("true");
   });
+});
+
+it("retires the held Files resize when the real desktop minimizes by keyboard", async () => {
+  serveDesktop();
+  serveWindows();
+  const user = userEvent.setup();
+  render(<App />);
+  const desktop = await screen.findByRole("region", { name: "桌面应用" });
+  await user.click(within(desktop).getByRole("button", { name: "打开文件管理" }));
+  const frame = await screen.findByRole("dialog", { name: "文件管理" });
+  const pane = await within(frame).findByRole("separator", { name: "调整目录栏宽度" });
+  const manager = pane.parentElement!;
+  Object.defineProperty(manager, "clientWidth", { get: () => (frame.hidden ? 0 : 900) });
+  const width = () => manager.style.getPropertyValue("--file-left-pane");
+  const move = (x: number) => user.pointer({ target: document.body, coords: { clientX: x } });
+  const focusByTab = async (target: HTMLElement) => {
+    for (let tries = 0; tries < 60 && document.activeElement !== target; tries++) await user.tab();
+    expect(document.activeElement).toBe(target);
+  };
+  await user.pointer({ keys: "[MouseLeft>]", target: pane, coords: { clientX: 100 } });
+  expect(document.activeElement).toBe(pane);
+  await move(120);
+  expect(width()).toBe("225px");
+  const shelf = within(screen.getByRole("navigation", { name: "已打开窗口" }));
+  const minimize = shelf.getByRole("button", { name: "最小化文件管理" });
+  await focusByTab(minimize);
+  await user.keyboard("{Enter}");
+  expect(frame.hidden).toBe(true);
+  // The mouse remains held. React subtree and DOM node are deliberately kept.
+  const restore = shelf.getByRole("button", { name: "恢复文件管理" });
+  expect(restore).toBe(minimize);
+  expect(document.activeElement).toBe(restore);
+  await user.keyboard("{Enter}");
+  expect(frame.hidden).toBe(false);
+  expect(within(frame).getByRole("separator", { name: "调整目录栏宽度" })).toBe(pane);
+  await move(150);
+  const widthAfterRestore = width();
+  await user.pointer({ keys: "[/MouseLeft]" });
+  expect(widthAfterRestore).toBe("225px");
+
+  await user.pointer({ keys: "[MouseLeft>]", target: pane, coords: { clientX: 100 } });
+  await move(110);
+  expect(width()).toBe("235px");
+  const cancel = new MouseEvent("pointercancel", { bubbles: true });
+  Object.defineProperty(cancel, "pointerId", { value: 1 });
+  fireEvent(document.body, cancel);
+  await move(140);
+  expect(width()).toBe("235px");
+  await user.pointer({ keys: "[/MouseLeft]" });
+  await user.keyboard("{ArrowRight}");
+  expect(width()).toBe("247px");
 });

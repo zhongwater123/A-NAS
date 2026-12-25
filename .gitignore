@@ -47,3 +47,6 @@ diagnostics/
 
 # Suites vnas_eval.mine writes; the cases worth keeping go into scenarios/injection.yaml.
 ai/assistant-spike/scenarios/mined/
+
+# Results of the evaluations in ai/eval; they belong under $ANAS_DATASETS/runs and can name private photos.
+ai/runs/

@@ -104,20 +104,26 @@ export function CloakSection() {
           detail="只走法定通道：加州居民走州政府的 DROP，其他州从你的邮箱寄删除信。档案在这里填，存在这台 NAS 上，不经过 VNAS。寄信、记 DROP 在 VNAS 里说，每一步都要你在卡片上确认；对 VNAS 说的话会发到云端的模型。"
         />
       </Group>
-      <Group title="发信邮箱" anchor="cloak-mailbox">
+      {/* The mailbox and what waits (which can quote the mail server) are the member's to read;
+          VNAS has its own reading of the state, without them (internal/cloakapi/assistant.go). */}
+      <Group title="发信邮箱" anchor="cloak-mailbox" vnasPrivate="隐形斗篷的发信邮箱">
         <Row
           label={
             <>
-              {mailbox ? mailbox.address : "还没有填写"}
+              {mailbox ? <span data-picture-blank="">{mailbox.address}</span> : "还没有填写"}
               {mailbox !== undefined && (
                 <Pill tone={mailbox ? "success" : "neutral"}>{mailbox ? "已填写" : "未填写"}</Pill>
               )}
             </>
           }
           detail={
-            mailbox
-              ? `${mailbox.displayName ? `经纪商看到的发件人：${mailbox.displayName} · ` : ""}${mailbox.smtpHost}`
-              : "删除信从你自己的邮箱发出；经纪商的回信也只在这里读，只读，不标已读。"
+            mailbox ? (
+              <span data-picture-blank="">
+                {`${mailbox.displayName ? `经纪商看到的发件人：${mailbox.displayName} · ` : ""}${mailbox.smtpHost}`}
+              </span>
+            ) : (
+              "删除信从你自己的邮箱发出；经纪商的回信也只在这里读，只读，不标已读。"
+            )
           }
         >
           {mailbox && (
@@ -147,9 +153,14 @@ export function CloakSection() {
         )}
       </Group>
       {status && status.todo.length > 0 && (
-        <Group title="等你做的事" anchor="cloak-todo">
+        <Group title="等你做的事" anchor="cloak-todo" vnasPrivate="隐形斗篷里等你做的事">
           {status.todo.map((item, index) => (
-            <Row key={index} label={item.what} detail={item.name}>
+            // One about no broker is about the mailbox, and can hold its address and server's words.
+            <Row
+              key={index}
+              label={item.broker ? item.what : <span data-picture-blank="">{item.what}</span>}
+              detail={item.name}
+            >
               {item.url && <BrokerLink url={item.url} />}
             </Row>
           ))}
@@ -247,7 +258,7 @@ export function CloakSection() {
 
 function CheckRow({ label, result }: { label: string; result: CloakMailboxCheck["smtp"] }) {
   return (
-    <Row label={label} detail={result.problem}>
+    <Row label={label} detail={result.problem && <span data-picture-blank="">{result.problem}</span>}>
       <Pill tone={result.ok ? "success" : "danger"}>{result.ok ? "能登录" : "不能登录"}</Pill>
     </Row>
   );
@@ -453,7 +464,13 @@ function MailboxDialog({
   const title = mailbox ? "修改发信邮箱" : "填写发信邮箱";
   return (
     <Modal title={title} icon={<IconTile tone="accent" icon={Mail} size="lg" />} busy={busy} onClose={onClose}>
-      <form className={styles.setDialogForm} aria-label={title} autoComplete="off" onSubmit={submit}>
+      <form
+        className={styles.setDialogForm}
+        aria-label={title}
+        autoComplete="off"
+        data-vnas-private="隐形斗篷的发信邮箱"
+        onSubmit={submit}
+      >
         <Field label="邮箱服务商" group>
           <Segmented
             label="邮箱服务商"
@@ -468,6 +485,7 @@ function MailboxDialog({
         <Field label="邮箱地址" hint="信从这个地址寄出，经纪商也回信到这里">
           <input
             className={styles.setInput}
+            data-picture-blank=""
             name="address"
             type="email"
             required
@@ -477,7 +495,13 @@ function MailboxDialog({
           />
         </Field>
         <Field label="发件人名字（可不填）" hint="经纪商会看到。不填就只显示邮箱地址">
-          <input className={styles.setInput} name="displayName" maxLength={200} defaultValue={mailbox?.displayName} />
+          <input
+            className={styles.setInput}
+            data-picture-blank=""
+            name="displayName"
+            maxLength={200}
+            defaultValue={mailbox?.displayName}
+          />
         </Field>
         <Field
           label="应用专用密码"
@@ -489,13 +513,16 @@ function MailboxDialog({
                 : ""
           }只存在这台 NAS 上，不经过 VNAS，保存后不再显示`}
         >
-          <PasswordInput name="password" autoComplete="off" required={!sameAccount} />
+          <span data-picture-blank="">
+            <PasswordInput name="password" autoComplete="off" required={!sameAccount} />
+          </span>
         </Field>
         <details className={styles.setPackages} open={provider === "other"}>
           <summary>服务器设置</summary>
           <Field label="用户名" hint="不填就用邮箱地址">
             <input
               className={styles.setInput}
+              data-picture-blank=""
               name="username"
               value={username}
               onChange={(event) => setUsername(event.target.value)}
@@ -504,6 +531,7 @@ function MailboxDialog({
           <Field label="SMTP 服务器">
             <input
               className={styles.setInput}
+              data-picture-blank=""
               required
               value={servers.smtpHost}
               onChange={(event) => setServers({ ...servers, smtpHost: event.target.value.trim() })}
@@ -512,6 +540,7 @@ function MailboxDialog({
           <Field label="SMTP 端口">
             <input
               className={styles.setInput}
+              data-picture-blank=""
               type="number"
               min={1}
               max={65535}
@@ -531,6 +560,7 @@ function MailboxDialog({
           <Field label="IMAP 服务器" hint="只用 TLS（通常是 993 端口）">
             <input
               className={styles.setInput}
+              data-picture-blank=""
               required
               value={servers.imapHost}
               onChange={(event) => setServers({ ...servers, imapHost: event.target.value.trim() })}
@@ -539,6 +569,7 @@ function MailboxDialog({
           <Field label="IMAP 端口">
             <input
               className={styles.setInput}
+              data-picture-blank=""
               type="number"
               min={1}
               max={65535}
@@ -557,6 +588,7 @@ function MailboxDialog({
           >
             <input
               className={styles.setInput}
+              data-picture-blank=""
               value={servers.trustedAuthServId}
               onChange={(event) => setServers({ ...servers, trustedAuthServId: event.target.value.trim() })}
             />

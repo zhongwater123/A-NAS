@@ -57,7 +57,13 @@ export function DoneDialog({
       busy={busy}
       onClose={onClose}
     >
-      <form className={styles.setDialogForm} aria-label={title} onSubmit={submit}>
+      {/* Only the member says what they did: VNAS neither reads this nor presses it. */}
+      <form
+        className={styles.setDialogForm}
+        aria-label={title}
+        data-vnas-private="隐形斗篷的办理记录"
+        onSubmit={submit}
+      >
         {target.choices.length > 1 && (
           <Field label="办了什么" group>
             <Segmented
@@ -74,6 +80,7 @@ export function DoneDialog({
         >
           <textarea
             className={styles.setInput}
+            data-picture-blank=""
             rows={2}
             maxLength={500}
             required={what === "not_doing"}

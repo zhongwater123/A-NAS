@@ -467,7 +467,7 @@ function UserDialogView({
       label: "添加成员",
       icon: UserPlus,
       tone: "accent",
-      description: "成员拥有自己的个人空间和私有图库，并可使用 Shared 共享空间。",
+      description: "成员拥有自己的个人空间和私有图库，并可使用共享空间。",
       submit: "创建成员",
       danger: false,
     },

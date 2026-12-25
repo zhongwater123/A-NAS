@@ -2,6 +2,7 @@ import { createContext, type ReactNode, type RefObject, use } from "react";
 
 import type { Toast } from "../ui/feedback";
 import type { FamilyCatalog, FamilyMember, FamilyOverview } from "./api";
+import type { Drafts } from "./drafts";
 
 // FamilyContext is what every part of the window shares: who is reading, the
 // family, the catalog, and the window's dialogs and toasts.
@@ -23,6 +24,8 @@ export interface Family {
   // container is the window, where dialogs open.
   container: RefObject<HTMLDivElement | null>;
   onShowPhoto: (assetId: string) => void;
+  /** What was typed on the boards and not sent yet (useDraft). */
+  drafts: Drafts;
 }
 
 export const FamilyContext = createContext<Family | undefined>(undefined);

@@ -124,6 +124,7 @@ function CropStage({
             zoomSpeed={0.25}
             aspect={1}
             cropShape="round"
+            classes={{ cropAreaClassName: styles.avdCropFrame }}
             showGrid={false}
             objectFit="contain"
             onCropChange={setCrop}

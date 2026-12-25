@@ -1,11 +1,13 @@
-import { render, screen, waitFor, within } from "@testing-library/react";
+import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { HttpResponse } from "msw";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 
-import type { FileEntry, FileTransfer } from "../api.generated";
+import type { FileEntry, FileTransfer, Volume } from "../api.generated";
 import { SharesProvider } from "../shares/SharesProvider";
+import { deferred } from "../test/deferred";
 import { entry, filesHandlers, folder, ownSpace, sharedSpace } from "../test/handlers/files";
+import { sharesHandlers } from "../test/handlers/shares";
 import { apiError, http, server } from "../test/server";
 import { transferStore } from "../transfers/store";
 import { FilePanel } from "./FilePanel";
@@ -21,6 +23,7 @@ function setup(
   mode: "复制" | "剪切",
   failure: "conflict" | "lost" | "first" | "unread" | "unsent" | "none" = "conflict",
   extra: FileEntry[] = [],
+  volumes?: () => Promise<Volume[]>,
 ) {
   const user = userEvent.setup();
   const conflict = entry(failure === "first" ? "A.bin" : "B.bin", { id: "existing:conflict" });
@@ -66,8 +69,7 @@ function setup(
   }
   server.use(
     ...filesHandlers({ spaces: [ownSpace, sharedSpace], entries }),
-    http.get("/api/v1/shares/unread", ({ response }) => response(200).json({ received: 0, sent: 0 })),
-    http.get("/api/v1/shares/notifications", ({ response }) => response(200).json({ items: [] })),
+    ...sharesHandlers(),
     http.post("/api/v1/files/{fileId}/copies", async ({ params, request, response }) => {
       const result = write(params.fileId, await request.json(), false);
       if (result === "conflict") return response(409).json(apiError("name_conflict"));
@@ -83,6 +85,8 @@ function setup(
       return response(200).json(result);
     }),
   );
+  if (volumes)
+    server.use(http.get("/api/v1/volumes", async ({ response }) => response(200).json({ items: await volumes() })));
   const noop = () => undefined;
   render(
     <SharesProvider userId="user:owner" active={false} onOpen={noop}>
@@ -115,6 +119,50 @@ beforeEach(() => localStorage.clear());
 afterEach(() => transferStore.reset());
 
 describe("batch paste", () => {
+  it.each(["none", "unread"] as const)(
+    "settles a batch while its ancillary capacity read is still pending (%s)",
+    async (failure) => {
+      const { promise: delayed, resolve: release } = deferred<Volume[]>();
+      let reads = 0;
+      const initial: Volume = {
+        id: "volume:data",
+        layout: "single",
+        state: "available",
+        diskIds: [],
+        capacityBytes: 100,
+        availableBytes: 70,
+      };
+      const { user, start, written } = setup("复制", failure, [], async () => {
+        reads++;
+        return reads === 1 ? [initial] : delayed;
+      });
+      try {
+        await screen.findByRole("progressbar", { name: "数据卷已使用 30%" });
+        await start();
+        await waitFor(() => expect(reads).toBe(2));
+        if (failure === "none") {
+          await fileRow("C.bin");
+          await waitFor(() => expect(button("粘贴")).toBeEnabled());
+          expect(written()).toEqual(sources.map((item) => item.id));
+          expect(screen.queryByText(/正在复制/)).not.toBeInTheDocument();
+        } else {
+          const retry = await screen.findByRole("button", { name: "重试读取目录" });
+          expect(button("继续剩余 2 项")).toBeDisabled();
+          expect(button("核对后跳过此项")).toBeDisabled();
+          await user.click(retry);
+          await fileRow("B.bin");
+          await waitFor(() => expect(button("继续剩余 2 项")).toBeEnabled());
+          expect(written()).toEqual([sources[0].id, sources[1].id]);
+        }
+        expect(reads).toBe(failure === "none" ? 2 : 3);
+        await act(async () => release([{ ...initial, availableBytes: 50 }]));
+        expect(await screen.findByRole("progressbar", { name: "数据卷已使用 50%" })).toBeVisible();
+      } finally {
+        release([]);
+      }
+    },
+  );
+
   it("requires a fresh listing before resuming a paste after a lost reply", async () => {
     const { user, start, written } = setup("复制", "unread");
     await start();
@@ -361,7 +409,8 @@ describe("pasting onto taken names", () => {
     await fileRow("B.bin"); // It landed before the response was lost.
     await user.click(unknown);
     const alert = await screen.findByRole("alert");
-    await waitFor(() => expect(alert).toHaveTextContent("“B.bin”未粘贴：这里已有同名项目"));
+    await waitFor(() => expect(alert).toHaveTextContent("“B.bin”的本次请求被拒绝：这里已有同名项目"));
+    expect(alert).toHaveTextContent("此前发送的这项结果仍未确认");
     expect(named()).toEqual(["A.bin", "A (1).bin", "B.bin", "B.bin"]);
     await user.click(screen.getByRole("button", { name: "跳过" }));
     await fileRow("C.bin");

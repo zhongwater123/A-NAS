@@ -64,6 +64,14 @@
 
   链路测试的每一项在收尾时都核对服务在 5 秒内停下，超时就失败并打出服务的日志。2026-12-04 本机有一次链路测试包用了 15.5 秒，之后 115 次重跑（含竞态检测与 CPU 满载）都没有复现，原因未查明。
 
+### 2026-12-22：流偶尔仍被掐断，原因在代理
+
+`TestStoppingEndsAnAgentsListenStream` 在 CI 上偶发失败：`the listen stream was cut off: unexpected EOF`，代理记 `use of closed network connection`。与停止无关：
+
+- Go 的 `http.Transport` 发完请求正文后会再读一次，确认后面没有内容（`net/http/transfer.go` 的 `nextra`）。服务若已开始回答，产品服务的 `net/http` 在写回响应头时已关闭浏览器一侧的正文，这次读取得到 `http: invalid Read on closed Body`，`Transport` 随即关掉还在传回答的连接。在 `persistConn.closeLocked` 里打印调用栈确认。
+- 凡是经 [`serviceproxy`](../../internal/serviceproxy/serviceproxy.go) 转发、带正文的请求都可能碰到：回答中途断开，或答 503，而服务其实已经处理。
+- 修复：代理转发的正文读到结尾后一直答 `io.EOF`。[`TestAnAnswerBegunAtTheEndOfTheBodyArrivesWhole`](../../internal/serviceproxy/serviceproxy_test.go) 修复前必定失败（503）。限到 3 个核反复跑原来的测试（带竞态检测）：修复前 246 次失败 5 次，修复后 245 次没有失败；不带竞态检测再跑 1,051 次，也没有失败。
+
 ## 后续工作
 
 - 产品服务（`cmd/anas-api/main.go` 的 `serve`）同样不取消请求的上下文。单独重启 `anas-api`、共享工作区服务还在时，经它转发的监听流会让它等满 15 秒再掐断（只记警告）。按代码推断，未实测。

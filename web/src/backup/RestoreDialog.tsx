@@ -4,12 +4,14 @@ import { FormEvent, useEffect, useEffectEvent, useRef, useState } from "react";
 import { APIError } from "../api/client";
 import type { FileEntry, Space } from "../api.generated";
 import { listEntries } from "../files/api";
+import { foldersOnly, usePickerEntries } from "../files/usePickerEntries";
 import { spaceLabel } from "../lib/spaces";
 import { Dialog, EntryIcon, Spinner } from "../ui/workspace";
 import workspaceStyles from "../ui/workspace.module.css";
-import { messageOf, restoreEntry, restoreSnapshot } from "./api";
+import { messageOf, refused } from "./api";
 import styles from "./backup.module.css";
 import { formatDateTime, restoredName } from "./format";
+import { RestoreUnconfirmed, restoreCopy } from "./restoreCopy";
 
 export interface RestoreRequest {
   space: Space;
@@ -32,6 +34,15 @@ export interface Crumb {
   name: string;
 }
 
+export type RestoreAttempt = { name: string; location: string; folders: Crumb[]; failure?: string };
+
+export function restoreReviewText({ name, location, failure }: RestoreAttempt) {
+  const target = `“${name}”到 ${location}`;
+  return failure
+    ? `恢复${target}未完成：${failure}。已恢复的部分保留在目标位置，请先核对目标文件夹。`
+    : `未收到有效回执，无法确认${target}是否已完整恢复。请先在文件管理中核对目标文件夹，再决定是否重新发起恢复。`;
+}
+
 // The folder's names in the way the server compares them: letter case aside,
 // as SMB clients cannot tell such names apart.
 const nameKey = (name: string) => name.trim().toLowerCase();
@@ -45,6 +56,8 @@ export function RestoreDialog({
   onBackground,
   onRestored,
   onFailed,
+  onReview,
+  onCheckTarget,
   onOpenTrash,
 }: {
   request: RestoreRequest;
@@ -52,6 +65,8 @@ export function RestoreDialog({
   onBackground: () => void;
   onRestored: (entry: FileEntry, location: string, folders: Crumb[]) => void;
   onFailed: (message: string) => void;
+  onReview?: (attempt: RestoreAttempt) => void;
+  onCheckTarget?: (folders: Crumb[]) => void;
   onOpenTrash?: () => void;
 }) {
   const { space, snapshot, entry } = request;
@@ -73,6 +88,8 @@ export function RestoreDialog({
   const [hidden, setHidden] = useState(false);
   const [error, setError] = useState("");
   const [conflict, setConflict] = useState(false);
+  const [review, setReview] = useState<RestoreAttempt>();
+  const phase = useRef<"ready" | "sending" | "settled">("ready");
   const hiddenRef = useRef(false);
 
   // Start where the entry used to be: the deepest folder of its original
@@ -154,54 +171,99 @@ export function RestoreDialog({
   const clash = !busy && name.trim() !== "" && Boolean(taken?.has(nameKey(name)));
   const alternative = restoredName(name.trim() || initialName, entry.kind);
 
+  useEffect(() => {
+    if (!busy || hidden) return;
+    const timer = window.setTimeout(() => setSlow(true), backgroundAfter);
+    return () => window.clearTimeout(timer);
+  }, [busy, hidden]);
+
   const submit = async (event?: FormEvent) => {
     event?.preventDefault();
-    if (!target || !taken || busy || clash) return;
+    if (picking || !target || !taken || phase.current !== "ready" || clash) return;
     const finalName = name.trim();
     if (!finalName) return;
+    phase.current = "sending";
     setBusy(true);
     setError("");
     setConflict(false);
-    const timer = window.setTimeout(() => setSlow(true), backgroundAfter);
+    const attempted = { name: finalName, location, folders: target };
     try {
-      const parentId = target.at(-1)?.id ?? "";
-      const restored = request.whole
-        ? await restoreSnapshot(snapshot.id, parentId, finalName)
-        : await restoreEntry(snapshot.id, entry.id, parentId, finalName);
+      const restored = await restoreCopy(
+        { snapshotId: snapshot.id, entryId: request.whole ? undefined : entry.id },
+        { spaceId: space.id, parentId: target.at(-1)?.id ?? "", name: finalName, kind: entry.kind },
+      );
+      phase.current = "settled";
       onRestored(restored, location, target);
     } catch (caught) {
-      const message = messageOf(caught);
-      if (hiddenRef.current) {
-        onFailed(
-          entry.kind === "directory"
-            ? `恢复“${finalName}”未完成：${message}。已恢复的部分保留在目标位置。`
-            : `恢复“${finalName}”失败：${message}`,
-        );
+      const code = caught instanceof APIError ? caught.code : "";
+      // A recursive restore can report errors from a child after creating
+      // the new folder. Only a denied write gate or an invalid new name
+      // (which the child keeps instead of choosing) is known to be refused.
+      const partial = entry.kind === "directory" && !refused(caught) && code !== "name_not_portable";
+      if (caught instanceof RestoreUnconfirmed || partial) {
+        phase.current = "settled";
+        const review =
+          caught instanceof RestoreUnconfirmed
+            ? attempted
+            : { ...attempted, failure: code === "name_conflict" ? "遇到同名项目" : messageOf(caught) };
+        if (!hiddenRef.current) setReview(review);
+        else if (onReview) onReview(review);
+        else onFailed(restoreReviewText(review));
         return;
       }
-      const isConflict = caught instanceof APIError && caught.code === "name_conflict";
-      setConflict(isConflict);
-      setError(
-        isConflict
-          ? `“${location}”中已有名为“${finalName}”的项目。`
-          : entry.kind === "directory"
-            ? `${message}。已恢复的部分保留在目标位置。`
-            : message,
-      );
+      const nameConflict = code === "name_conflict";
+      const message = nameConflict ? `“${location}”中已有名为“${finalName}”的项目。` : messageOf(caught);
+      if (hiddenRef.current) {
+        onFailed(`恢复“${finalName}”失败：${message}`);
+        return;
+      }
+      setConflict(nameConflict);
+      setError(message);
     } finally {
-      window.clearTimeout(timer);
+      if (phase.current === "sending") phase.current = "ready";
       setBusy(false);
       setSlow(false);
     }
   };
 
   const toBackground = () => {
+    if (phase.current !== "sending") return;
     hiddenRef.current = true;
     setHidden(true);
     onBackground();
   };
 
   if (hidden) return null;
+  if (review) {
+    return (
+      <Dialog
+        key="review"
+        title={review.failure ? "恢复未完成" : "恢复结果未确认"}
+        icon={<ArchiveRestore />}
+        onClose={onClose}
+        footer={
+          <>
+            {onCheckTarget && (
+              <button
+                type="button"
+                className={workspaceStyles.bkSecondary}
+                onClick={() => onCheckTarget(review.folders)}
+              >
+                核对目标文件夹
+              </button>
+            )}
+            <button type="button" className={workspaceStyles.bkSecondary} onClick={onClose}>
+              完成
+            </button>
+          </>
+        }
+      >
+        <p className={workspaceStyles.bkDialogText} role="alert">
+          {restoreReviewText(review)}
+        </p>
+      </Dialog>
+    );
+  }
   return (
     <Dialog
       title={request.whole ? "恢复整份快照" : `恢复${entry.kind === "directory" ? "文件夹" : "文件"}`}
@@ -223,7 +285,7 @@ export function RestoreDialog({
             type="submit"
             form="bk-restore-form"
             className={workspaceStyles.bkPrimary}
-            disabled={!target || !taken || busy || !name.trim() || clash}
+            disabled={picking || !target || !taken || busy || !name.trim() || clash}
           >
             {busy ? (
               <>
@@ -248,6 +310,7 @@ export function RestoreDialog({
               <button
                 type="button"
                 className={`${styles.bkLink} ${workspaceStyles.bkLink}`}
+                disabled={busy}
                 onClick={() => {
                   onOpenTrash();
                   onClose();
@@ -397,31 +460,11 @@ export function RestoreDialog({
 // FolderPicker browses the folders of the live space to choose a target.
 function FolderPicker({ space, start, onPick }: { space: Space; start: Crumb[]; onPick: (trail: Crumb[]) => void }) {
   const [trail, setTrail] = useState<Crumb[]>(start);
-  const [folders, setFolders] = useState<FileEntry[]>();
-  const [error, setError] = useState("");
   const parentId = trail.at(-1)?.id ?? "";
-
-  // Each folder shows nothing until its own folders arrive.
-  const browsed = JSON.stringify([space.id, parentId]);
-  const [browsedBefore, setBrowsedBefore] = useState(browsed);
-  if (browsedBefore !== browsed) {
-    setBrowsedBefore(browsed);
-    setFolders(undefined);
-    setError("");
-  }
-  useEffect(() => {
-    const controller = new AbortController();
-    listEntries(space.id, parentId, controller.signal)
-      .then((items) => {
-        if (!controller.signal.aborted) setFolders(items.filter((item) => item.kind === "directory"));
-      })
-      .catch((caught) => {
-        if (!controller.signal.aborted) setError(messageOf(caught));
-      });
-    return () => {
-      controller.abort();
-    };
-  }, [space.id, parentId]);
+  const listing = usePickerEntries(space.id, parentId, foldersOnly);
+  const ready = listing.isSuccess && !listing.isFetching;
+  const folders = ready ? listing.data : undefined;
+  const unusable = listing.error instanceof APIError && [401, 403, 404].includes(listing.error.status);
 
   return (
     <div className={styles.bkPicker} role="group" aria-label="选择恢复位置">
@@ -449,8 +492,19 @@ function FolderPicker({ space, start, onPick }: { space: Space; start: Crumb[]; 
             上一级
           </button>
         )}
-        {error ? (
-          <p className={styles.bkPickerNote}>{error}</p>
+        {listing.isError && !listing.isFetching ? (
+          <div className={workspaceStyles.bkInlineError} role="alert">
+            <span>无法读取文件夹。{messageOf(listing.error)}</span>
+            {!unusable && (
+              <button
+                type="button"
+                className={styles.bkLink}
+                onClick={() => void listing.refetch({ cancelRefetch: false })}
+              >
+                重试读取此文件夹
+              </button>
+            )}
+          </div>
         ) : !folders ? (
           <p className={styles.bkPickerNote}>
             <Spinner small />
@@ -481,6 +535,7 @@ function FolderPicker({ space, start, onPick }: { space: Space; start: Crumb[]; 
         <button
           type="button"
           className={`${workspaceStyles.bkPrimary} ${styles.small} ${workspaceStyles.small}`}
+          disabled={!ready}
           onClick={() => onPick(trail)}
         >
           恢复到这里
