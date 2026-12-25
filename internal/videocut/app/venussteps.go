@@ -15,17 +15,15 @@ import (
 // A Venus job's steps (docs/architecture/venus-generate.md, 决策 1): the
 // analysis and the catalog as the first release has them, but skipping what
 // the first release stopped for; the song, cut to the film's parts and
-// slots (决策 2); the planning and the arranging follow (G3, G4).
+// slots (决策 2); the pictures' frames, the film picked from them
+// (docs/specs/venus-pick-by-pictures.md), and the arranging.
 
 // StepVenusSong is a Venus job's song step.
 const StepVenusSong = "venus-song"
 
-// venusPromptVersion is the version of a Venus job's planning (VenusTemplate
-// and its brief); a new one plans again.
-const venusPromptVersion = "venus-plan/v1"
-
-// venusSteps are a Venus job's steps, in order. The planning steps are the
-// first release's, for one 方案, with VenusTemplate (决策 3).
+// venusSteps are a Venus job's steps, in order. The pick step waits for one
+// round, in which the model scores the pictures the step before took the
+// frames of, compares them, and picks the film (VenusTemplate).
 func (s *Store) venusSteps() []step {
 	return []step{
 		{name: "analysis", key: s.venusAnalysisKey, do: s.analyse,
@@ -36,24 +34,21 @@ func (s *Store) venusSteps() []step {
 		}, do: s.venusCatalog, load: func(run *jobRun, b []byte) error { return json.Unmarshal(b, &run.catalog) }},
 		{name: StepVenusSong, key: s.venusSongKey, do: s.venusSongStep,
 			load: func(run *jobRun, b []byte) error { return json.Unmarshal(b, &run.venusSong) }},
+		s.venusPicturesStep(),
 		{name: StepOutline, plan: 1, key: func(_ context.Context, run *jobRun) (string, error) {
-			// 素材不足 is known before the planning is asked (#952 a): failed
-			// here, in the key, no round of VNAS is spent on it.
-			if err := domain.VenusEnough(venusMaterial(run)); err != nil {
-				return "", failVenusAs(VenusStepGenerate, VenusTooFewAssets, "%v", err)
-			}
-			return digest(run.keys["catalog"], run.settings.Ask, fmt.Sprint(run.settings.Chronological), run.keys[StepVenusSong],
-				venusPromptVersion), nil
-		}, do: s.pick, load: func(run *jobRun, b []byte) error { run.picked = b; return nil }},
-		{name: StepShots, plan: 1, key: func(_ context.Context, run *jobRun) (string, error) {
-			return shotsKey(run.keys[StepOutline], run.picked), nil
-		}, do: s.shots, load: func(run *jobRun, b []byte) error { run.planned = b; return nil }},
+			return digest(run.keys["catalog"], run.settings.Ask, fmt.Sprint(run.settings.Chronological), venusMaterial(run).Aspect,
+				run.keys[StepVenusSong], venusFilmPrompt), nil
+		}, do: s.pickVenusFilm, load: func(run *jobRun, b []byte) error {
+			run.picked, run.venusFilm = b, domain.VenusPickedFilm{}
+			return json.Unmarshal(b, &run.venusFilm)
+		}},
 		{name: StepArrange, plan: 1, key: s.arrangeKey, do: s.arrange, load: func(*jobRun, []byte) error { return nil }},
 	}
 }
 
-// venusCatalogVersion: a Venus catalog keeps the starred videos' cards.
-const venusCatalogVersion = "venus-catalog/v1"
+// venusCatalogVersion: a Venus catalog keeps the starred videos' cards, and
+// since v2 holds cards no one has described.
+const venusCatalogVersion = "venus-catalog/v2"
 
 // venusCatalog is the catalog with the cards of the starred videos kept,
 // junk or not: a starred video goes into the film (P3, PRD M3-3). Those
@@ -173,7 +168,9 @@ func (s *Store) checkVenusAssets(ctx context.Context, job claimed) error {
 // skipped; one whose analysis failed was skipped by the sweep, after asking
 // once again. With nothing left the project fails: as a corrupt file when
 // every video's analysis failed (P2), else as too few videos. A missing
-// local model fails it as service_down.
+// local model fails it as service_down. The analysis here is what the film
+// is made from (pictureStages): descriptions waiting, failed or never coming
+// for want of a text reader change nothing.
 func (s *Store) venusAnalysisKey(ctx context.Context, run *jobRun) (string, error) {
 	ids := make([]string, len(run.assets))
 	for i, asset := range run.assets {
@@ -256,7 +253,7 @@ func (s *Store) venusAnalysisKey(ctx context.Context, run *jobRun) (string, erro
 		}
 		return "", failVenusAs(VenusStepGenerate, VenusTooFewAssets, "没有可用的素材")
 	}
-	result, err := s.readAnalyses(ctx, run, about, func(assetID string) bool { return usable[assetID] })
+	result, err := s.readAnalyses(ctx, run, about, func(assetID string) bool { return usable[assetID] }, true)
 	if _, ok := errors.AsType[*stepNeeds](err); ok {
 		// Its content changed since the lookup: the next lookup skips it.
 		return "", &stepWait{reason: WaitAnalysis, delay: waitPoll}

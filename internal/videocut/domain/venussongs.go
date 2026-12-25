@@ -7,16 +7,15 @@ import (
 	"github.com/zhongwater123/A-NAS/internal/videocutcompute"
 )
 
-// Catalog tracks are used in full. Legacy imports keep the original
-// verse-and-chorus excerpt rule. Both offer eight-second previews.
+// VenusHighlightSeconds is how long 试听 plays a song's highlight, of the
+// catalog or imported.
 const VenusHighlightSeconds = 8.0
 
 // venusNoSectionsSeconds is how much of a song with beats but no verse and
 // chorus a film takes (docs/specs/venus.md, 生成).
 const venusNoSectionsSeconds = 60.0
 
-// venusMaxFilmSeconds retains the historical excerpt cap. The FFmpeg
-// Worker also bounds each individual slot. Keep one frame short
+// venusMaxFilmSeconds is the longest a film lasts. The FFmpeg Worker also bounds each individual slot. Keep one frame short
 // of each, so that rounding a slot's edges to frames stays within (#899
 // review: a film the Worker refuses could not be exported, ever).
 const (
@@ -33,12 +32,13 @@ type VenusSpan struct {
 // Seconds is how long the span lasts.
 func (s VenusSpan) Seconds() float64 { return s.End - s.Start }
 
-// VenusFilmSpan is the part of a song a film is cut to (主歌加副歌): from
+// VenusFilmSpan is the longest part of a song a film is cut to (完整主歌加
+// 副歌; the shorter ones are VenusLengths'), of the catalog or imported: from
 // the first verse before the first chorus, or the first downbeat without
 // one, to the end of the choruses that follow one another from there, each
 // end on its nearest downbeat so that every cut falls on a bar line. A song
 // with downbeats but no chorus takes its first 60 seconds, to the nearest
-// downbeat. A span longer than the legacy excerpt limit (150 seconds) ends
+// downbeat. A span longer than venusMaxFilmSeconds (150 seconds) ends
 // on the last downbeat within it. Without downbeats there is no span: the
 // song cannot be used.
 func VenusFilmSpan(structure videocutcompute.Structure) (VenusSpan, bool) {

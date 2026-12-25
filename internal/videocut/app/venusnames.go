@@ -26,7 +26,7 @@ var newVenusSegmenter = venusSegmenter
 // the same way rather than end anas-api, which serves every product service
 // and would run the same film into the same panic each time it started
 // again (#837 review).
-func (s *Store) venusNames(ctx context.Context, run *jobRun, in domain.VenusFillInput, shots []domain.VenusShot) (labels []string, tag string) {
+func (s *Store) venusNames(ctx context.Context, run *jobRun, in domain.VenusFillInput, design string) (labels []string, tag string) {
 	defer func() {
 		if r := recover(); r != nil {
 			s.logger.WarnContext(ctx, "a Venus film's parts go unnamed: the segmenter panicked", "job", run.id,
@@ -39,8 +39,7 @@ func (s *Store) venusNames(ctx context.Context, run *jobRun, in domain.VenusFill
 		s.logger.WarnContext(ctx, "a Venus film's parts go unnamed", "job", run.id, "project", run.venusProjectID, "error", err)
 		return nil, domain.VenusTagDefault
 	}
-	whats := domain.VenusBeatWhats(in.Cards)
-	return domain.VenusPartLabels(in.Music, shots, whats, segment), domain.VenusTag(in.Catalog, in.Cards, whats, segment)
+	return domain.VenusPartLabels(in.Music, in.Summaries, segment), domain.VenusTag(in.Summaries, design, segment)
 }
 
 // venusSegmenter loads a segmenter, for one goroutine to use; an error when

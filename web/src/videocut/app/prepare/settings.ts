@@ -1,4 +1,4 @@
-// The prepare page's settings (M4): the song, aspect and style, saved as
+// The prepare page's settings (M4): the song, aspect, length and style, saved as
 // they change, and the last song of the catalog each project had ready
 // (model/lastSong.ts).
 import { useCallback } from "react";
@@ -10,7 +10,7 @@ import { useSay, useWorkMutation } from "../shell/say";
 export { lastSongOf, rememberSong } from "../../model/lastSong";
 
 /**
- * The song, aspect and style (M4), saved as they change: set answers
+ * The song, aspect, length and style (M4), saved as they change: set answers
  * whether the server took it, and says a refusal here. importSong sends a
  * song file of the browser as the project's song.
  */

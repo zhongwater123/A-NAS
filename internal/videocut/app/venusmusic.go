@@ -18,13 +18,18 @@ import (
 
 // venusMusicVersion is the version of how venus-song cuts the parts and
 // slots; a new one redoes the step and the planning after it.
-const venusMusicVersion = "venus-music/v4-star-slots"
+const venusMusicVersion = "venus-music/v5-lengths"
 
-// venusSongResult is what the venus-song step keeps: the song it read and
-// the film's music.
+// venusSongResult is what the venus-song step keeps: the song it read, the
+// length asked for with its music, and the music of every length the song
+// has: a film whose pictures are too few for its length takes a shorter one
+// of these, and cuts slots for the starred videos (domain.VenusFit). Length and Lengths are empty in
+// a film made before there were three.
 type venusSongResult struct {
-	Song  domain.VenusSong  `json:"song"`
-	Music domain.VenusMusic `json:"music"`
+	Song    domain.VenusSong          `json:"song"`
+	Length  domain.VenusLength        `json:"length,omitempty"`
+	Music   domain.VenusMusic         `json:"music"`
+	Lengths []domain.VenusLengthMusic `json:"lengths,omitempty"`
 }
 
 // venusSong is owner's project id's song as it is now, with its structure:
@@ -87,23 +92,33 @@ func venusSongStepError(err error) error {
 	return err
 }
 
-func venusStarCount(run *jobRun) int {
-	if run.settings.Venus == nil {
-		return 0
+// venusJobLength is the length run's film was asked for. A job from before
+// there were three takes the one its project reads as (settleLength).
+func (s *Store) venusJobLength(ctx context.Context, run *jobRun) (domain.VenusLength, error) {
+	if run.settings.Venus != nil && run.settings.Venus.Length != "" {
+		return run.settings.Venus.Length, nil
 	}
-	return len(run.settings.Venus.Starred)
+	project, err := s.liveVenus(ctx, s.db, run.owner, run.venusProjectID)
+	if err != nil {
+		return "", err
+	}
+	return project.settings.Length, nil
 }
 
 // venusSongKey is the venus-song step's key: the song's source, id and
 // structure as read now, so that a song replaced or analysed again redoes
-// the step and the planning after it.
+// the step and the planning after it, and the length asked for.
 func (s *Store) venusSongKey(ctx context.Context, run *jobRun) (string, error) {
 	song, structure, err := s.venusSong(ctx, run.owner, run.venusProjectID)
 	if err != nil {
 		return "", venusSongStepError(err)
 	}
+	length, err := s.venusJobLength(ctx, run)
+	if err != nil {
+		return "", err
+	}
 	run.venusStructure = &structure
-	return digest(song.Source, song.ID, digestJSON(song.Duration), digestJSON(structure), digestJSON(venusStarCount(run)), venusMusicVersion), nil
+	return digest(song.Source, song.ID, digestJSON(structure), string(length), venusMusicVersion), nil
 }
 
 // venusSongStep cuts the film's parts and slots from the song its key read.
@@ -115,11 +130,16 @@ func (s *Store) venusSongStep(ctx context.Context, run *jobRun) (any, error) {
 	if run.venusStructure == nil || digestJSON(structure) != digestJSON(*run.venusStructure) {
 		return nil, errors.New("the song changed while its parts were being cut")
 	}
-	music, ok := domain.VenusProjectMusic(song, structure)
+	length, err := s.venusJobLength(ctx, run)
+	if err != nil {
+		return nil, err
+	}
+	lengths := domain.VenusLengths(structure)
+	chosen, ok := domain.VenusLengthFor(lengths, length)
 	if !ok {
 		return nil, failVenusAs(VenusStepGenerate, VenusServiceDown, "成片的歌找不到可剪的段落")
 	}
-	return venusSongResult{Song: song, Music: music.WithStarSlots(venusStarCount(run))}, nil
+	return venusSongResult{Song: song, Length: chosen.Length, Music: chosen.Music, Lengths: lengths}, nil
 }
 
 // venusSongDone is what jobID's venus-song step kept, read from q, the
@@ -133,19 +153,6 @@ func venusSongDone(ctx context.Context, q interface {
 	}
 	var song venusSongResult
 	return song, json.Unmarshal([]byte(kept), &song)
-}
-
-// venusPlanMusic is a Venus film's music as the planning reads it.
-func venusPlanMusic(song venusSongResult) json.RawMessage {
-	return domain.VenusPlanMusic(song.Song.Title, song.Music)
-}
-
-// venusBriefRequest is request for a job of settings: a Venus job's says so
-// (决策 3); any other's is left as it is. Starred videos are not named to
-// the planning: the fill puts them in.
-func venusBriefRequest(request videocutcompute.PlanBriefRequest, settings domain.JobSettings) videocutcompute.PlanBriefRequest {
-	request.Venus = settings.Venus != nil
-	return request
 }
 
 // VenusSongStructure is owner's project id's film parts and slots as its
@@ -162,12 +169,12 @@ func (s *Store) VenusSongStructure(ctx context.Context, owner, id string) (domai
 	if err != nil {
 		return domain.VenusSongStructure{}, err
 	}
-	if p.in(domain.VenusReady, domain.VenusExporting, domain.VenusExported) == nil {
+	if p.made() {
 		jobID, _, err := s.db.LatestVenusJob(ctx, id)
 		if err != nil {
 			return domain.VenusSongStructure{}, err
 		}
-		kept, err := venusSongDone(ctx, s.db, jobID)
+		kept, err := venusCut(ctx, s.db, jobID)
 		if err != nil {
 			return domain.VenusSongStructure{}, err
 		}
@@ -180,7 +187,7 @@ func (s *Store) VenusSongStructure(ctx context.Context, owner, id string) (domai
 	case err != nil:
 		return domain.VenusSongStructure{}, err
 	}
-	music, ok := domain.VenusProjectMusic(song, structure)
+	chosen, ok := domain.VenusLengthFor(domain.VenusLengths(structure), p.settings.Length)
 	if !ok {
 		return domain.VenusSongStructure{}, domain.ErrSongNotReady
 	}
@@ -190,5 +197,5 @@ func (s *Store) VenusSongStructure(ctx context.Context, owner, id string) (domai
 			stars++
 		}
 	}
-	return domain.VenusStructureOf(song, music.WithStarSlots(stars)), nil
+	return domain.VenusStructureOf(song, chosen.Music.WithStarSlots(stars)), nil
 }

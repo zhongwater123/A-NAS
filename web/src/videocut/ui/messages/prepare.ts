@@ -88,10 +88,16 @@ export const prepare = {
   songGone: (title: string) => `原来的配乐已不在曲库里，换成了「${title}」`,
   aspect: "画面比例",
   durationLabel: "成片时长",
-  estimatedLength: (seconds: number) => {
+  lengthNames: {
+    short: "一段主歌",
+    middle: "主歌加副歌",
+    full: "完整主副歌",
+  },
+  lengthSeconds: (seconds: number) => {
     const minutes = Math.floor(seconds / 60);
     const rest = seconds % 60;
-    return minutes ? `约 ${minutes} 分${rest ? ` ${rest} 秒` : "钟"}` : `约 ${rest} 秒`;
+    return minutes ? `${minutes} 分${rest ? ` ${rest} 秒` : "钟"}` : `${rest} 秒`;
   },
+  recommended: "推荐",
   style: "剪辑风格",
 } as const;

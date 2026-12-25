@@ -104,6 +104,9 @@ func (l *library) Analysis(_ context.Context, grantID, assetID string) (photos.G
 	if l.described != nil {
 		l.described(assetID, &analysis)
 	}
+	if state, ok := l.writing[assetID]; ok && state != done {
+		analysis.Described, analysis.Descriptions = state, nil
+	}
 	vectors := make([]byte, 5*768*4)
 	for i := range 5 {
 		analysis.List = append(analysis.List, photos.Window{Index: i, StartMs: 2000 * i, EndMs: 2000*i + 2000})
@@ -413,9 +416,15 @@ type planner struct {
 	shots  int
 	last   domain.PlanInput
 	unknow bool
+	// film answers a Venus job's pick (newVenusJobEnvSearching).
+	film func(ctx context.Context, jobID string) (json.RawMessage, error)
 }
 
-func (p *planner) Pick(_ context.Context, input domain.PlanInput) (json.RawMessage, error) {
+func (p *planner) useFilms(film func(ctx context.Context, jobID string) (json.RawMessage, error)) {
+	p.film = film
+}
+
+func (p *planner) Pick(ctx context.Context, input domain.PlanInput) (json.RawMessage, error) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	if p.unknow {
@@ -423,6 +432,9 @@ func (p *planner) Pick(_ context.Context, input domain.PlanInput) (json.RawMessa
 	}
 	p.picks++
 	p.last = input
+	if input.Settings.Venus != nil {
+		return p.film(ctx, input.JobID)
+	}
 	return json.RawMessage(`{"parts":[{"scenes":[]}]}`), nil
 }
 
@@ -1545,9 +1557,14 @@ func TestAJobKeepsTheNumberOfPlansItStartedWith(t *testing.T) {
 func (*compute) Retrieve(_ context.Context, r videocutcompute.RetrievalRequest) ([]videocutcompute.SearchMatch, error) {
 	var matches []videocutcompute.SearchMatch
 	for i, d := range r.Documents {
-		if d.Visual != nil && *d.Visual == 0.9 {
-			matches = append(matches, videocutcompute.SearchMatch{Index: i, Score: 1.0 / 61, Text: &videocutcompute.SearchText{Dense: .7}})
+		if d.Visual == nil || *d.Visual != 0.9 {
+			continue
 		}
+		match := videocutcompute.SearchMatch{Index: i, Score: 1.0 / 61}
+		if !d.Undescribed {
+			match.Text = &videocutcompute.SearchText{Dense: .7}
+		}
+		matches = append(matches, match)
 	}
 	return matches, nil
 }

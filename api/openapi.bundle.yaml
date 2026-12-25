@@ -5484,8 +5484,8 @@ paths:
   /api/v1/videocut/projects/{projectId}/settings:
     patch:
       operationId: updateVideoCutSettings
-      summary: The project name, aspect, style, or one of the catalog's songs (M4), saved as they change. An id the catalog does not have is validation_failed (400)
-      description: Send name alone to rename in any state. The name is trimmed, nonblank and need not be unique. Other changes are only allowed while importing or pending (project_state, 409 otherwise). Choosing an aspect makes aspectMode manual; aspectMode auto has the server set it by the selected files again, so an aspect with aspectMode auto is validation_failed (400). style is a preset of the catalog or custom; styleText follows any of them. Once generating was asked for the settings are its snapshot, and changing them is project_state (409).
+      summary: The project name, aspect, length, style, or one of the catalog's songs (M4), saved as they change. An id the catalog does not have is validation_failed (400)
+      description: 'Send name alone to rename in any state. The name is trimmed, nonblank and need not be unique. Other changes are only allowed while importing or pending (project_state, 409 otherwise). Choosing an aspect makes aspectMode manual; aspectMode auto has the server set it by the selected files again, so an aspect with aspectMode auto is validation_failed (400). length and lengthMode go the same way: choosing a length makes lengthMode manual, auto has the server set it again, and a length with lengthMode auto is validation_failed (400). style is a preset of the catalog or custom; styleText follows any of them. Once generating was asked for the settings are its snapshot, and changing them is project_state (409).'
       parameters:
         - $ref: '#/components/parameters/VideoCutProjectID'
         - $ref: '#/components/parameters/CSRFToken'
@@ -5506,6 +5506,13 @@ paths:
                   type: string
                   minLength: 1
                 aspectMode:
+                  type: string
+                  enum:
+                    - auto
+                    - manual
+                length:
+                  $ref: '#/components/schemas/VideoCutLength'
+                lengthMode:
                   type: string
                   enum:
                     - auto
@@ -20514,12 +20521,19 @@ components:
           type: string
           enum:
             - waiting_vnas
+            - picking
             - planning
             - arranging
-          description: Current generation stage when known. Absent during upload, analysis, and after generation.
+          description: 'picking: the model scores the videos'' pictures and leaves out those that repeat (正在挑选画面); planning: VNAS picks the film from those kept (正在排片). Current generation stage when known. Absent during upload, analysis, and after generation.'
         fewAssets:
           type: boolean
-          description: 'Once the film is made: its clips were fewer than half its slots, so some videos show more than once (素材较少，成片可能重复, PRD 3.1). Absent before.'
+          description: 'Films made before shots were picked by their pictures only: its clips were fewer than half its slots, so some videos show more than once (素材较少，成片可能重复, PRD 3.1). Absent before.'
+        shortened:
+          type: boolean
+          description: 'Once the film is made: too few pictures were good for the length asked for, so it is a shorter one (好看的画面不够，已改成较短的版本). Absent before.'
+        fewGoodPictures:
+          type: boolean
+          description: 'Once the film is made: the good pictures did not fill even the shortest length (好看的画面较少). Absent before.'
         starredLeftOut:
           type: integer
           minimum: 0
@@ -20788,6 +20802,29 @@ components:
             title:
               type: string
               description: The imported song's title.
+    VideoCutLength:
+      type: string
+      enum:
+        - short
+        - middle
+        - full
+      description: short is a verse (一段主歌), middle a chorus with bars of the verse before it (一段主歌加一段副歌), full the whole verse and the choruses after it (完整主歌加副歌).
+    VideoCutLengthOption:
+      type: object
+      additionalProperties: false
+      required:
+        - length
+        - seconds
+        - recommended
+      properties:
+        length:
+          $ref: '#/components/schemas/VideoCutLength'
+        seconds:
+          type: number
+          minimum: 0
+        recommended:
+          type: boolean
+          description: 'The one for the selected files: one of the lengths is.'
     VideoCutSettings:
       type: object
       additionalProperties: false
@@ -20795,6 +20832,7 @@ components:
         - aspect
         - aspectMode
         - style
+        - lengthMode
       properties:
         song:
           $ref: '#/components/schemas/VideoCutProjectSong'
@@ -20814,10 +20852,25 @@ components:
           type: string
           maxLength: 100
           description: The member's own words, put after the chosen preset's sentence whatever the style; with custom they are all the style says, and empty, it is as 智能推荐.
+        length:
+          $ref: '#/components/schemas/VideoCutLength'
+          description: How much of the song the film takes. When the one chosen would last no longer than a shorter one, as in a short song, it is that one. Absent in a film made before there were three.
+        lengthMode:
+          type: string
+          enum:
+            - auto
+            - manual
+          description: 'For auto the server sets length by the selected files, as they change: the one recommended. manual once the member chose a length: it is not changed for them again.'
+        lengths:
+          type: array
+          maxItems: 3
+          items:
+            $ref: '#/components/schemas/VideoCutLengthOption'
+          description: The lengths the project's song has, the shortest first, read only; one that would last no longer than the one before is left out. Absent while the song is analysed or cannot be used, and once the film is made.
         filmDuration:
           type: number
           minimum: 0
-          description: '长度 (M4-3), read only: the full catalog recording or an analyzed excerpt for a legacy import. Completed films retain their saved duration.'
+          description: '长度 (M4-3), read only: the seconds of length. A film made keeps the ones it was made with.'
     VideoCutProjectFile:
       type: object
       additionalProperties: false
@@ -20955,7 +21008,7 @@ components:
         tag:
           type: string
           minLength: 1
-          description: '{标签} of the assistant''s greeting and fixed sentences (M8-1, M8-6): the noun most often in the project''s descriptions, worked out once when the film is made, 海 where there is none. Absent before the film is made.'
+          description: '{标签} of the assistant''s greeting and fixed sentences (M8-1, M8-6): the noun most often in the film''s plan, worked out once when the film is made, 海 where there is none. Absent before the film is made.'
         film:
           $ref: '#/components/schemas/VideoCutFilm'
         coverFileId:
@@ -21009,7 +21062,7 @@ components:
         label:
           type: string
           minLength: 1
-          description: '段落名 (PRD 3.1): the content word most often in its shots'' descriptions, 段落 N where there is none. After reorder_parts it goes with the shots.'
+          description: '段落名 (PRD 3.1): the noun most often in the plan''s sentence on the part, 段落 N where there is none. After reorder_parts it goes with the shots.'
         section:
           type: string
           enum:

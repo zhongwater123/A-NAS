@@ -320,3 +320,15 @@ func TestDistinctSearchRanksRelevantMatchesByFilmContext(t *testing.T) {
 		t.Fatalf("search order %v", got.Items)
 	}
 }
+
+// A beat no one has described is kept by its picture alone: from about
+// 0.704, near the bound of a query that shares no word (0.71). The word
+// scores it does not have count neither way.
+func TestABeatNoOneDescribedIsKeptByItsPicture(t *testing.T) {
+	for visual, keep := range map[float64]bool{.69: false, .70: false, .71: true, .9: true} {
+		b := domain.SearchBeat{Visual: &visual, Undescribed: true}
+		if b.KeepSegment() != keep {
+			t.Errorf("at %v: kept %v, %v", visual, b.KeepSegment(), b.SegmentProbability())
+		}
+	}
+}

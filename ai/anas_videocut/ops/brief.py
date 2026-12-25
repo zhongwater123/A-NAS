@@ -4,9 +4,10 @@ puts together for the round's mode (ai/assistant/videocut-planner.py); the data 
 which call this through the compute Worker's plan_brief.
 
 The data is what the eighth version's requests said in their text, as fields: the catalog lines, the music's parts,
-the outline's pictures with their beats. The schemas are algo/plan.py's. What a request asks decides the data: venus
-a slot a shot, change and base a recut's; internal/videocut/domain/testdata/plan-templates.json says which mode asks
-which, and the tests of VideoCut, of the planner and of this module read it.
+the outline's pictures with their beats. The schemas are algo/plan.py's. What a request asks decides the data: change
+and base a recut's; internal/videocut/domain/testdata/plan-templates.json says which mode asks which, and the tests of
+VideoCut, of the planner and of this module read it. A Venus film is picked by its pictures and asks for no brief
+(prompts/venus-*.md).
 """
 
 import statistics
@@ -48,7 +49,7 @@ def music_parts(m):
 def recut(request, data):
     """A recut's brief (#596) also carries the member's sentence and the plan it starts from: base holds the version's
     outline and, for each part and picture, the beats it was cut with, what it shows and how it links."""
-    if request.get("venus") or not request.get("change"):
+    if not request.get("change"):
         return data
     base = request.get("base") or {}
     outline = base.get("outline") or {}
@@ -76,14 +77,13 @@ def pick_brief(request):
 
 def shots_brief(request):
     """The second step: {data, schema, slots, pictures}. request: picked (the outline taken), cards (the catalog, in
-    shooting order, so the videos are numbered as in the first step), music, ask, chronological, and venus for a Venus
-    film (#852, docs/architecture/venus-generate.md 决策 3: a slot a shot, two spare beats; starred videos are not
-    marked, the fill puts them in, venusfill.go). slots and pictures stay with VideoCut: the fill reads the slots, and
-    the answer is turned back with the pictures (shots_answer)."""
+    shooting order, so the videos are numbered as in the first step), music, ask and chronological. slots and
+    pictures stay with VideoCut: the fill reads the slots, and the answer is turned back with the pictures
+    (shots_answer)."""
     case, opts = case_of(request)
     m, picked = request["music"], request["picked"]
     cards = {c["id"]: c for c in numbered(request["cards"])}
-    built = planrules.shots_plan(picked, cards, m, venus=bool(request.get("venus")))
+    built = planrules.shots_plan(picked, cards, m)
     slots = built["slots"]
     parts = []
     for n, (p, secs) in enumerate(zip(picked["parts"], built["seconds"], strict=True), 1):

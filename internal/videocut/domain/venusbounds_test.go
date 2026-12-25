@@ -47,12 +47,11 @@ func TestAFilmLongerThanExportRendersEndsOnABarLineWithin(t *testing.T) {
 	exportable(t, music)
 }
 
-// A slow song's two bars, at the limit export renders (12 s), which rounding
-// to frames can push over, are cut at the bar line between them (#899
-// review).
-func TestASlowSongsTwoBarsAreCutInTwo(t *testing.T) {
-	// 40 bpm: a bar is 6 seconds, two of them 12.
-	structure, _ := bars(40, "verse", 8, "chorus", 4, "outro", 1)
+// A slow song's bar, at the limit export renders (12 s), which rounding to
+// frames can push over, is cut at the beat in its middle (#899 review).
+func TestABarAsLongAsExportRendersIsCutInTwo(t *testing.T) {
+	// 20 bpm: a bar is 12 seconds.
+	structure, _ := bars(20, "verse", 4, "chorus", 2, "outro", 1)
 	music, ok := domain.VenusMusicOf(structure)
 	if !ok {
 		t.Fatal("no music")
@@ -61,7 +60,6 @@ func TestASlowSongsTwoBarsAreCutInTwo(t *testing.T) {
 	if got := layout(music); got != want {
 		t.Fatalf("parts\n%s\nwant\n%s", got, want)
 	}
-	covers(t, music, structure)
 	exportable(t, music)
 }
 
@@ -116,18 +114,18 @@ func TestAGapWithoutDownbeatsIsCutUntilEverySlotIsExported(t *testing.T) {
 // over (#899 review).
 func TestTheStructuralCheckRefusesAShotExportCannotRender(t *testing.T) {
 	// 30 bpm: a bar is 8 seconds; the verse's slots are one bar each.
-	in := fillInputAt(t, 30, 60, 60, 60)
+	in := fillInputAt(t, 30, 60, 60, 60, 60)
 	verse := &in.Music.Parts[0]
 	if len(verse.Slots) < 2 {
 		t.Fatalf("verse slots %+v", verse.Slots)
 	}
 	first, second := verse.Slots[0], verse.Slots[1]
 	verse.Slots = append([]domain.VenusMusicSlot{{Start: first.Start, End: second.End, Bars: 2}}, verse.Slots[2:]...)
-	filled, err := domain.VenusFill(in)
+	shots, err := domain.VenusFill(pickRest(in))
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := domain.VenusCheck(in.Music, filled.Shots, in.Cards, beatsOf(in)); err == nil || !strings.Contains(err.Error(), "longer than") {
+	if err := domain.VenusCheck(in.Music, shots, in.Cards); err == nil || !strings.Contains(err.Error(), "longer than") {
 		t.Fatalf("a 16-second shot: %v", err)
 	}
 }
@@ -141,10 +139,13 @@ func TestASlotAtTheLimitIsCutAsRoundingCanPushItOver(t *testing.T) {
 	const offset = 27.03
 	var structure videocutcompute.Structure
 	structure.BPM = 40
-	for _, at := range []float64{0, 3.05, 9.05, 15.05, 21.05, 27.05, 33.05, 39.05, 45.05, 51.05, 57.05, 63.05, 69.05, 75.05, 81.05, 87.05} {
-		structure.Downbeats = append(structure.Downbeats, offset+at)
+	for i, at := range []float64{0, 3.05, 9.05, 15.05, 21.05, 27.05, 33.05, 39.05, 45.05, 51.05, 57.05, 63.05, 69.05, 75.05, 81.05, 87.05} {
 		structure.Beats = append(structure.Beats, offset+at)
+		if i%2 == 0 {
+			structure.Downbeats = append(structure.Downbeats, offset+at)
+		}
 	}
+	structure.Downbeats = append(structure.Downbeats, offset+87.05)
 	structure.Segments = []videocutcompute.Section{
 		{Start: offset, End: offset + 57.05, Label: "verse"},
 		{Start: offset + 57.05, End: offset + 81.05, Label: "chorus"},
@@ -160,7 +161,7 @@ func TestASlotAtTheLimitIsCutAsRoundingCanPushItOver(t *testing.T) {
 // The structural check refuses a film longer than export renders, its
 // slots each short enough (#899 review).
 func TestTheStructuralCheckRefusesAFilmExportCannotRender(t *testing.T) {
-	seconds := make([]float64, 40)
+	seconds := make([]float64, 200)
 	for i := range seconds {
 		seconds[i] = 60
 	}
@@ -175,11 +176,11 @@ func TestTheStructuralCheckRefusesAFilmExportCannotRender(t *testing.T) {
 		last.Slots = append(last.Slots, domain.VenusMusicSlot{Start: end, End: end + 4, Bars: 2})
 		last.End, in.Music.Span.End = end+4, in.Music.Span.End+4
 	}
-	filled, err := domain.VenusFill(in)
+	shots, err := domain.VenusFill(pickRest(in))
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := domain.VenusCheck(in.Music, filled.Shots, in.Cards, beatsOf(in)); err == nil || !strings.Contains(err.Error(), "the film lasts") {
+	if err := domain.VenusCheck(in.Music, shots, in.Cards); err == nil || !strings.Contains(err.Error(), "the film lasts") {
 		t.Fatalf("a %g-second film: %v", in.Music.Span.Seconds(), err)
 	}
 }

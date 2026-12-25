@@ -1,0 +1,11 @@
+{
+  "query": "鲸鱼",
+  "peak": 0.9,
+  "documents": [
+    {"scene": "", "summary": "", "what": "", "visual": 0.9, "undescribed": true},
+    {"scene": "草地", "summary": "远景", "what": "小狗", "visual": 0.65},
+    {"scene": "", "summary": "", "what": "", "undescribed": true},
+    {"scene": "海面", "summary": "近景", "what": "鲸鱼", "visual": 0.8},
+    {"scene": "", "summary": "", "what": "", "visual": 0.75, "undescribed": true}
+  ]
+}

@@ -104,6 +104,9 @@ func (s *Store) retrieve(ctx context.Context, grant, query string, input domain.
 		// No usable window remains to supply the required visual peak.
 		return nil, nil
 	}
+	input.In.Cards = s.describeFootage(ctx, grant, input.In, videos, func(v videoHead) bool {
+		return shown[v.AssetID] && allDone(assets[visible[v.AssetID]].Descriptions)
+	})
 	beats := domain.SearchFootage(input, windows)
 	beats = slices.DeleteFunc(beats, func(b domain.SearchBeat) bool { return !shown[b.Video] })
 	if len(beats) == 0 {
@@ -111,12 +114,15 @@ func (s *Store) retrieve(ctx context.Context, grant, query string, input domain.
 	}
 	var last string
 	var about cardAbout
+	var undescribed bool
 	for _, b := range beats {
 		id, n, _ := domain.SplitBeat(b.Beat)
 		if id != last {
 			last = id
 			about = cardAbout{}
-			if raw := input.In.Cards[id].Answer; len(raw) > 0 {
+			raw := input.In.Cards[id].Answer
+			undescribed = len(raw) == 0
+			if !undescribed {
 				if err := json.Unmarshal(raw, &about); err != nil {
 					// One unreadable card is searched without its words
 					// rather than failing every search of the project.
@@ -125,7 +131,7 @@ func (s *Store) retrieve(ctx context.Context, grant, query string, input domain.
 				}
 			}
 		}
-		doc := videocutcompute.SearchDocument{Scene: about.Scene, Summary: about.Summary, Visual: b.Visual}
+		doc := videocutcompute.SearchDocument{Scene: about.Scene, Summary: about.Summary, Visual: b.Visual, Undescribed: undescribed}
 		if n > 0 && n <= len(about.Beats) {
 			doc.What = about.Beats[n-1].What
 		}
@@ -141,7 +147,11 @@ func (s *Store) retrieve(ctx context.Context, grant, query string, input domain.
 	out := make([]rankedBeat, 0, len(matches))
 	for _, m := range matches {
 		beat := beats[m.Index]
-		beat.Dense, beat.BM25 = m.Text.Dense, m.Text.BM25
+		if m.Text == nil {
+			beat.Undescribed = true
+		} else {
+			beat.Dense, beat.BM25 = m.Text.Dense, m.Text.BM25
+		}
 		out = append(out, rankedBeat{beat, m.Score})
 	}
 	return out, nil

@@ -185,7 +185,8 @@ func TestMemberNamesThatYAMLReadsAsOtherThingsStayNames(t *testing.T) {
 }
 
 // The policy of a member's planning instance is the assistant's policy with VideoCut's
-// planning server and a review after every planning, and nothing else changed
+// planning server, a review after every planning and the attached pictures
+// reaching the model, and nothing else changed
 // (docs/architecture/videocut-planning-session.md). The package makes it by splicing text
 // (scripts/lib/assistant-units.sh), which no check of the text shows to be the YAML it should
 // be: here the package's own function makes it from the files the package ships, and it is read
@@ -244,11 +245,18 @@ func TestThePlanPolicyIsThePolicyWithTheVideoCutServerAndReviews(t *testing.T) {
 	if skills["creation_nudge_interval"] != 1 {
 		t.Fatalf("the planning policy's skills = %#v", skills)
 	}
+	// The pictures root's planner attaches reach the model in this instance alone
+	// (docs/specs/venus-pick-by-pictures.md).
+	agent, _ := plan["agent"].(map[string]any)
+	if everyday, _ := policy["agent"].(map[string]any); agent["image_input_mode"] != "native" || everyday["image_input_mode"] != "text" {
+		t.Fatalf("image_input_mode: %v for planning, %v for every other unit", agent["image_input_mode"], everyday["image_input_mode"])
+	}
+	agent["image_input_mode"] = "text"
 	// Without them the two are the same: every other server, toolset and setting.
 	delete(servers, "videocut")
 	delete(skills, "creation_nudge_interval")
 	if !reflect.DeepEqual(plan, policy) {
-		t.Fatal("the planning policy differs from the assistant's policy in more than the videocut server and the reviews")
+		t.Fatal("the planning policy differs from the assistant's policy in more than the videocut server, the reviews and the pictures")
 	}
 	if base, _ := policy["mcp_servers"].(map[string]any); base["videocut"] != nil || len(base) == 0 {
 		t.Fatalf("the assistant's own policy has servers %v", base)

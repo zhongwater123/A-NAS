@@ -116,21 +116,14 @@ func audioType(name string) string {
 }
 
 // newVenusSettings are a new project's settings: the catalog's defaults,
-// its first song with the film's length when there is a catalog.
+// its first song when there is a catalog. keepVenus gives them the length.
 func (s *Store) newVenusSettings() domain.VenusSettings {
 	settings := domain.DefaultVenusSettings()
 	settings.AspectMode = venusAspectManual
 	if s.catalog != nil {
-		builtin(&settings, s.catalog.Initial())
+		settings.Song = s.catalog.Initial().ProjectSong()
 	}
 	return settings
-}
-
-// builtin makes song the settings' song.
-func builtin(settings *domain.VenusSettings, song domain.VenusBuiltinSong) {
-	settings.Song = song.ProjectSong()
-	length := song.Span.Seconds()
-	settings.FilmDuration = &length
 }
 
 // VenusSettingsChange is what PATCH .../settings changes; nil leaves it.
@@ -141,6 +134,9 @@ type VenusSettingsChange struct {
 	Style       *string `json:"style,omitempty"`
 	StyleText   *string `json:"styleText,omitempty"`
 	BuiltinSong *string `json:"builtinSong,omitempty"`
+	// Length and LengthMode change as Aspect and AspectMode do.
+	Length     *domain.VenusLength `json:"length,omitempty"`
+	LengthMode *string             `json:"lengthMode,omitempty"`
 }
 
 // MaxVenusStyleText bounds 自定义's words (M4-4): they go whole into the
@@ -157,7 +153,8 @@ func (c VenusSettingsChange) check(catalog *domain.VenusSongs) error {
 		}
 		return nil
 	}
-	if c.Aspect == nil && c.AspectMode == nil && c.Style == nil && c.StyleText == nil && c.BuiltinSong == nil {
+	if c.Aspect == nil && c.AspectMode == nil && c.Style == nil && c.StyleText == nil && c.BuiltinSong == nil &&
+		c.Length == nil && c.LengthMode == nil {
 		return domain.ErrInvalid
 	}
 	if c.Aspect != nil && *c.Aspect != domain.VenusLandscape && *c.Aspect != domain.VenusPortrait {
@@ -168,6 +165,16 @@ func (c VenusSettingsChange) check(catalog *domain.VenusSongs) error {
 	}
 	// An aspect is chosen by hand: with auto the server sets it.
 	if c.Aspect != nil && c.AspectMode != nil && *c.AspectMode == domain.VenusAspectAuto {
+		return domain.ErrInvalid
+	}
+	if c.Length != nil && !c.Length.Known() {
+		return domain.ErrInvalid
+	}
+	if c.LengthMode != nil && *c.LengthMode != domain.VenusLengthAuto && *c.LengthMode != domain.VenusLengthManual {
+		return domain.ErrInvalid
+	}
+	// As the aspect, a length is chosen by hand.
+	if c.Length != nil && c.LengthMode != nil && *c.LengthMode == domain.VenusLengthAuto {
 		return domain.ErrInvalid
 	}
 	if c.Style != nil && !domain.VenusStyle(*c.Style) {
@@ -187,8 +194,9 @@ func (c VenusSettingsChange) check(catalog *domain.VenusSongs) error {
 const venusAspectManual = "manual"
 
 // SetVenusSettings changes owner's project id's settings while it is
-// importing or pending, saved as they change (M4). Choosing an aspect makes
-// it manual; making it automatic again sets it by the selection. From
+// importing or pending, saved as they change (M4). Choosing an aspect or a
+// length makes it manual; making it automatic again sets it by the
+// selection (keepVenus). From
 // uploading on the settings are the snapshot generating took, and nothing
 // changes them but the server, which puts the song before in place of an
 // imported song found unusable (replaceUnusable; PRD v0.5 3.4).
@@ -219,6 +227,12 @@ func (s *Store) SetVenusSettings(ctx context.Context, owner, id string, change V
 		if change.AspectMode != nil {
 			settings.AspectMode = *change.AspectMode
 		}
+		if change.Length != nil {
+			settings.Length, settings.LengthMode = *change.Length, domain.VenusLengthManual
+		}
+		if change.LengthMode != nil {
+			settings.LengthMode = *change.LengthMode
+		}
 		if change.Style != nil {
 			settings.Style = *change.Style
 		}
@@ -228,7 +242,7 @@ func (s *Store) SetVenusSettings(ctx context.Context, owner, id string, change V
 		if change.BuiltinSong != nil {
 			released = settings.Song != nil && settings.Song.Source == domain.VenusSongImported
 			song, _ := s.catalog.Song(*change.BuiltinSong)
-			builtin(settings, song)
+			settings.Song = song.ProjectSong()
 			// The song before matters only while one is imported.
 			project.before = ""
 		}
@@ -266,7 +280,7 @@ func (s *Store) replaceUnusable(project *venusProject) bool {
 		found = s.catalog.Initial()
 	}
 	imported := song.Title
-	builtin(&project.settings, found)
+	project.settings.Song = found.ProjectSong()
 	project.settings.Song.Replaced = &domain.VenusReplacedSong{Title: imported}
 	project.before = ""
 	return true

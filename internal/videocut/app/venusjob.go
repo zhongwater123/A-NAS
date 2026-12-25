@@ -133,7 +133,7 @@ func (s *Store) venusJobFor(ctx context.Context, tx *db.Tx, projectID string) er
 	}
 	settings := domain.VenusPlanning(kept.VenusSettings)
 	settings.ProjectName = row.Name
-	venus := &domain.VenusJobSettings{Aspect: kept.Aspect, FilmDuration: kept.FilmDuration}
+	venus := &domain.VenusJobSettings{Aspect: kept.Aspect, Length: kept.Length}
 	for _, file := range files {
 		if file.Starred {
 			venus.Starred = append(venus.Starred, file.AssetID)
@@ -496,7 +496,8 @@ func (p *venusProject) generationInputs() string {
 	if settings.Song != nil {
 		source, song = settings.Song.Source, settings.Song.ID
 	}
-	parts := []string{source, song, p.before, settings.Aspect, settings.AspectMode, settings.Style, settings.StyleText}
+	parts := []string{source, song, p.before, settings.Aspect, settings.AspectMode, string(settings.Length), settings.LengthMode,
+		settings.Style, settings.StyleText}
 	for _, file := range p.files {
 		if file.Selected && file.Read && !file.ReadFailed {
 			parts = append(parts, file.ID, fmt.Sprint(file.Starred))

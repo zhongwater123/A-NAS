@@ -72,17 +72,15 @@ describe("生成设置", () => {
     ]);
   });
 
-  it("uses the inline catalog and estimates the full selected track", async () => {
+  it("uses the inline catalog, a song's own length beside it", async () => {
     const music = await open();
     const radios = await within(music).findAllByRole("radio");
     expect(radios).toHaveLength(6);
     expect(radios[0]).toHaveAttribute("aria-checked", "true");
-    expect(screen.getByText("约 1 分 36 秒")).toBeInTheDocument();
     expect(within(music).getByText("欢快 · 01:36")).toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "导入音乐" })).toBeNull();
     await userEvent.click(within(music).getByRole("radio", { name: "初雪" }));
-    expect(await screen.findByText("约 1 分 50 秒")).toBeInTheDocument();
-    expect(fake.project(workId).settings.song?.id).toBe("builtin:snow");
+    await waitFor(() => expect(fake.project(workId).settings.song?.id).toBe("builtin:snow"));
   });
 
   it("plays the marked eight seconds or the whole song independently of selection", async () => {
@@ -109,7 +107,6 @@ describe("生成设置", () => {
     expect(whole).toHaveAttribute("aria-pressed", "true");
     await userEvent.click(whole);
     expect(whole).toHaveAttribute("aria-pressed", "false");
-    expect(screen.getByText("约 1 分 36 秒")).toBeInTheDocument();
     expect(fake.project(workId).settings.song?.id).toBe("builtin:summer");
   });
 
@@ -229,9 +226,41 @@ describe("生成设置", () => {
     expect(within(aspect).getByRole("radio", { name: "竖屏 9:16" })).toHaveAttribute("aria-checked", "true");
   });
 
-  it("shows the film's length, and the four styles without 自定义 or words (M4-3, M4-4, 用户 12-11)", async () => {
+  it("offers the song's three lengths, the recommended one chosen until the member chooses", async () => {
     await open();
-    expect(screen.getByText("约 1 分 36 秒")).toBeInTheDocument();
+    const picker = () => within(screen.getByRole("radiogroup", { name: "成片时长" }));
+    expect(
+      picker()
+        .getAllByRole("radio")
+        .map((radio) => radio.textContent),
+    ).toEqual(["30 秒 一段主歌推荐", "46 秒 主歌加副歌", "1 分 12 秒 完整主副歌"]);
+    expect(picker().getByRole("radio", { name: /一段主歌/ })).toHaveAttribute("aria-checked", "true");
+    await userEvent.click(picker().getByRole("radio", { name: /完整主副歌/ }));
+    await waitFor(() =>
+      expect(fake.project(workId).settings).toMatchObject({ length: "full", lengthMode: "manual", filmDuration: 72 }),
+    );
+    // Another song leaves the member's choice, and the recommendation.
+    await userEvent.click(screen.getByRole("radio", { name: "回家" }));
+    await waitFor(() => expect(fake.project(workId).settings.song?.title).toBe("回家"));
+    expect(picker().getByRole("radio", { name: /完整主副歌/ })).toHaveAttribute("aria-checked", "true");
+    expect(picker().getByRole("radio", { name: /推荐/ })).toHaveTextContent("一段主歌");
+  });
+
+  it("offers only the lengths the song has, and none while it is analysed", async () => {
+    const { settings } = fake.project(workId);
+    settings.lengths = settings.lengths?.slice(0, 2);
+    await open();
+    const length = screen.getByRole("region", { name: "成片时长" });
+    expect(within(length).getAllByRole("radio")).toHaveLength(2);
+    fake.chooseSong(workId, { source: "imported", id: "song:我的歌.mp3", title: "我的歌" });
+    expect(await within(length).findByText("—")).toBeInTheDocument();
+    expect(within(length).queryByRole("radio")).toBeNull();
+    fake.songReady(workId);
+    expect(await within(length).findAllByRole("radio")).toHaveLength(3);
+  });
+
+  it("shows the four styles without 自定义 or words (M4-4, 用户 12-11)", async () => {
+    await open();
     const style = screen.getByRole("region", { name: "剪辑风格" });
     expect(await within(style).findByRole("radio", { name: "智能推荐" })).toHaveAttribute("aria-checked", "true");
     expect(
@@ -245,14 +274,6 @@ describe("生成设置", () => {
     expect(within(style).getByRole("radio", { name: "人物优先" })).toHaveAttribute("aria-checked", "true");
   });
 
-  it("keeps the analyzed excerpt length for a previously imported song", async () => {
-    const { settings } = fake.project(workId);
-    settings.song = { source: "imported", id: "song:legacy", title: "旧歌", duration: 180, status: "ready" };
-    settings.filmDuration = 65;
-    await open();
-    expect(screen.getByText("约 1 分 5 秒")).toBeInTheDocument();
-  });
-
   it("shows the film's length while the catalog is not in (交叉评审)", async () => {
     server.use(
       http.get("/api/v1/videocut/catalog", () =>
@@ -260,7 +281,7 @@ describe("生成设置", () => {
       ),
     );
     const music = await open();
-    expect(await screen.findByText("约 1 分 36 秒")).toBeInTheDocument();
+    expect(await screen.findByRole("radio", { name: /一段主歌/ })).toBeChecked();
     expect(within(music).queryByRole("radiogroup")).toBeNull();
   });
 
@@ -279,6 +300,7 @@ describe("生成设置", () => {
     await open();
     expect(await screen.findByRole("radio", { name: "竖屏 9:16" })).toBeDisabled();
     expect(screen.getByRole("radio", { name: "人物优先" })).toBeDisabled();
+    expect(screen.getByRole("radio", { name: /一段主歌/ })).toBeDisabled();
     expect(screen.queryByRole("button", { name: "音乐库" })).toBeNull();
   });
 });

@@ -58,29 +58,24 @@ func (v *vnas) Pick(ctx context.Context, input domain.PlanInput) (json.RawMessag
 	return v.planner.Pick(ctx, input)
 }
 
-// The planning of a Venus job reads its song's music and its own settings,
-// one 方案, and the steps keep what it handed back.
-func TestAVenusJobPlansFromItsSongsMusic(t *testing.T) {
+// The planning of a Venus job reads its own settings, one 方案, and the pick
+// step keeps what it handed back: the film, with its length and music. No
+// second planning step follows.
+func TestAVenusJobKeepsTheFilmPicked(t *testing.T) {
 	v := &vnas{}
 	e := newVenusJobEnvWith(t, v, &compute{})
-	project := e.generating("k", "a.mov", "b.mov")
+	project := e.generating("k", "a.mov", "b.mov", "c.mov", "d.mov", "e.mov")
 	e.sweepAfter(time.Second)
 	e.store.RunOnce(t.Context())
-	if e.stepResult(project.ID, app.StepOutline) == "" || e.stepResult(project.ID, app.StepShots) == "" {
-		t.Fatal("the planning steps kept nothing")
+	var film domain.VenusPickedFilm
+	if err := json.Unmarshal([]byte(e.stepResult(project.ID, app.StepOutline)), &film); err != nil {
+		t.Fatal(err)
 	}
-	var music struct {
-		Seconds float64 `json:"seconds"`
-		Parts   []struct {
-			Level string       `json:"level"`
-			Slots [][2]float64 `json:"slots"`
-		} `json:"parts"`
+	if film.Length != project.Settings.Length || film.Music.Span.Seconds() != *project.Settings.FilmDuration || film.Shortened || len(film.Parts) != len(film.Music.Parts) {
+		t.Fatalf("film %+v", film)
 	}
-	if err := json.Unmarshal(v.input.Music, &music); err != nil || len(music.Parts) == 0 || music.Seconds != *project.Settings.FilmDuration {
-		t.Fatalf("music %s, %v", v.input.Music, err)
-	}
-	if v.input.Settings.Venus == nil || v.input.Plan != 1 {
-		t.Fatalf("input %+v", v.input)
+	if v.input.Settings.Venus == nil || v.input.Plan != 1 || v.input.PickKey == "" || v.shots != 0 || e.stepResult(project.ID, app.StepShots) != "" {
+		t.Fatalf("input %+v, %d second steps", v.input, v.shots)
 	}
 }
 

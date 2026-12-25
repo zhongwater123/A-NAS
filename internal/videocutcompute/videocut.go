@@ -118,6 +118,10 @@ func (c Client) Likeness(ctx context.Context, a, b []float32, dimensions int) (f
 	return answer.Likeness, waitedError(err)
 }
 
+// maxMatches is the most documents the Worker lists: 20 a route, three
+// routes for those described and one for the others.
+const maxMatches = 80
+
 // Retrieve returns the ranked union, or no matches if the query failed the gate.
 func (c Client) Retrieve(ctx context.Context, request RetrievalRequest) ([]SearchMatch, error) {
 	var answer struct {
@@ -126,12 +130,13 @@ func (c Client) Retrieve(ctx context.Context, request RetrievalRequest) ([]Searc
 	if err := c.withBody(ctx, "retrieve", request, nil, &answer); err != nil {
 		return nil, err
 	}
-	if answer.Matches == nil || len(*answer.Matches) > 60 {
+	if answer.Matches == nil || len(*answer.Matches) > maxMatches {
 		return nil, ErrWorkerRefused
 	}
 	seen := map[int]bool{}
 	for _, m := range *answer.Matches {
-		if m.Text == nil || m.Text.BM25 < 0 || m.Index < 0 || m.Index >= len(request.Documents) || seen[m.Index] || !(m.Score > 0 && m.Score <= 3.0/61) {
+		if m.Index < 0 || m.Index >= len(request.Documents) || seen[m.Index] || !(m.Score > 0 && m.Score <= 3.0/61) ||
+			(m.Text == nil) != request.Documents[m.Index].Undescribed || m.Text != nil && m.Text.BM25 < 0 {
 			return nil, ErrWorkerRefused
 		}
 		seen[m.Index] = true

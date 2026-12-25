@@ -272,7 +272,7 @@ docker run --rm --privileged -e CGO_ENABLED=1 \
 
 - 这类接缝的样例（请求、回答、编号与 token 的格式）只放一处，两边的测试都读它；或者一边的测试从另一边的实现读出格式，例如 [`planner_ids_test.go`](../../internal/videocut/app/planner_ids_test.go) 从规划发起方读出它认的编号，用剪辑中心真实生成的编号核对。
 - 能生成就生成：接缝两边有一边能导出 JSON Schema 时，另一边按它校验，不再手写一份。
-- 剪辑中心已共用[没有待规划任务的回答](../../ai/tests/fixtures/videocut-no-work.json)。成功领取、简报、答案、填槽请求与选段还没有共用的样例（[规划会话的“测试”](../architecture/videocut-planning-session.md#测试)）；简报请求里只有 Venus 风格换成的 `ask` 与 `chronological` 有：[`venus-style-planning.json`](../../internal/videocut/domain/testdata/venus-style-planning.json)。
+- 剪辑中心已共用[没有待规划任务的回答](../../ai/tests/fixtures/videocut-no-work.json)。成功领取、简报、答案、填槽请求与选段还没有共用的样例（[规划会话的“测试”](../architecture/videocut-planning-session.md#测试)）；简报请求里只有 Venus 风格换成的 `ask` 与 `chronological` 有：[`venus-style-planning.json`](../../internal/videocut/domain/testdata/venus-style-planning.json)；按画面选片的一轮也有：[`picture-rounds.json`](../../internal/videocut/domain/testdata/picture-rounds.json)。
 - 规划的模板清单 [`plan-templates.json`](../../internal/videocut/domain/testdata/plan-templates.json)：领取回答里的模板名（`template`）、它的模式（`mode`）、这个模式的简报请求比别的多带哪几项（`request`）、只有这个模式的数据带的字段（`data`，它的规则提到这些字段）。剪辑中心的测试核对 `templateOf` 与简报请求，规划发起方的测试核对它认的模板名与拼出的文字，计算 Worker 的测试核对它给的数据。加模式或改版本号时先改这份清单。
 - 交答案前的确认 [`plan-round-confirm.json`](../../internal/videocut/domain/testdata/plan-round-confirm.json)：MCP 服务器问的话，和真实 Hermes 据此发给规划发起方的审批请求。MCP 服务器与规划发起方的测试都读它；`round.json` 的格式由 MCP 服务器的测试用规划发起方的 `hand_round` 真写一份来核对。升级 Hermes 时重录。
 - 恢复类测试走到恢复后的下一次操作。比如[家庭恢复](../../internal/family/family_test.go)：用 Go 建库，运行真实 Python 导入工具，再用 Go 兑换恢复码，核对原宝宝 ID、家长权限和审计时间格式；另测恢复后的最后一位家长退出，仍需要新的恢复码。只看导入工具的退出码，不能证明这些行为。
@@ -332,7 +332,7 @@ root 集成测试与相册冒烟都由测试进程直接启动服务，覆盖不
   - 沙箱探针在沙箱外运行时，要报出具体的发现；
   - 助手探针的 `expect_refused` 写明预期的错误；沙箱中看不到的目标用 `expect_hidden`，由系统测试在沙箱外确认存在。
 - 部署前按 [system-test 的真实模型变体](../../.agents/skills/system-test/SKILL.md#变体)复测；模型准备见[AI 开发与评估](ai-development.md)。
-- CI 没有 Hermes 的运行环境，AI 助手与剪辑规划在 CI 里只查沙箱与布局。这两项的改动合入后、交部署之前，设 `ANAS_SYSTEM_TEST_ASSISTANT_RUNTIME` 跑一次（[变体](../../.agents/skills/system-test/SKILL.md#变体)）：它让真实的 Hermes 走一遍对话，并让脚本化模型在规划进程里走一遍剪辑规划（后一半现在跳过，见[规划会话的测试](../architecture/videocut-planning-session.md#测试)）。
+- CI 没有 Hermes 的运行环境，AI 助手与剪辑规划在 CI 里只查沙箱与布局。这两项的改动合入后、交部署之前，设 `ANAS_SYSTEM_TEST_ASSISTANT_RUNTIME` 跑一次（[变体](../../.agents/skills/system-test/SKILL.md#变体)）：它让真实的 Hermes 走一遍对话，并让一部 Venus 成片从素材走到时间线（见[规划会话的测试](../architecture/videocut-planning-session.md#测试)）。
 
 ## CI
 

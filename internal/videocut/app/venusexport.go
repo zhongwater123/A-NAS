@@ -400,14 +400,14 @@ func (s *Store) renderVenus(ctx context.Context, id string) (int64, float64, err
 }
 
 // venusFilmSongStart is where in its song project id's film starts: the
-// span its job's venus-song step cut the timeline to, which must still be
-// as long as the timeline.
+// span its job cut the timeline to (venusCut), which must still be as long
+// as the timeline.
 func (s *Store) venusFilmSongStart(ctx context.Context, id string, timeline domain.VenusTimeline) (float64, error) {
 	jobID, _, err := s.db.LatestVenusJob(ctx, id)
 	if err != nil {
 		return 0, fmt.Errorf("project %s job: %w", id, err)
 	}
-	song, err := venusSongDone(ctx, s.db, jobID)
+	song, err := venusCut(ctx, s.db, jobID)
 	if err != nil {
 		return 0, err
 	}

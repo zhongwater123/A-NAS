@@ -91,9 +91,11 @@ func TestANewProjectStartsWithTheDefaultSongAndItsLength(t *testing.T) {
 	if song == nil || song.Source != "builtin" || song.ID != "demo-fast" || song.Status != "ready" || song.Title != "演示·快" {
 		t.Fatalf("song = %+v", song)
 	}
-	// Every bar of the demo track, including its intro.
-	if length == nil || *length != *song.Duration {
-		t.Fatalf("length = %v", length)
+	// One video: 一段主歌, over 15 seconds, is recommended and chosen.
+	settings := project.Settings
+	if settings.LengthMode != "auto" || settings.Length != domain.VenusShort || len(settings.Lengths) != 2 || !settings.Lengths[0].Recommended ||
+		length == nil || *length != settings.Lengths[0].Seconds || *length < 15 || *length > 30 {
+		t.Fatalf("length = %v of %+v", length, settings)
 	}
 }
 
@@ -105,12 +107,13 @@ func TestTheSettingsChangeAsTheMemberChoosesUntilGenerating(t *testing.T) {
 		return e.store.SetVenusSettings(t.Context(), owner, project.ID, change)
 	}
 	text := func(s string) *string { return &s }
+	length := func(l domain.VenusLength) *domain.VenusLength { return &l }
 	changed, err := set(app.VenusSettingsChange{BuiltinSong: text("demo-slow"), Aspect: text("9:16"), Style: text("custom"), StyleText: text("先风景后人物")})
 	if err != nil {
 		t.Fatal(err)
 	}
 	settings := changed.Settings
-	if settings.Song.ID != "demo-slow" || *settings.FilmDuration != *settings.Song.Duration ||
+	if settings.Song.ID != "demo-slow" || *settings.FilmDuration != settings.Lengths[0].Seconds ||
 		settings.Aspect != "9:16" || settings.AspectMode != "manual" || settings.Style != "custom" || settings.StyleText != "先风景后人物" {
 		t.Fatalf("settings = %+v", settings)
 	}
@@ -129,6 +132,9 @@ func TestTheSettingsChangeAsTheMemberChoosesUntilGenerating(t *testing.T) {
 		"a style":         {Style: text("fast")},
 		"a mode":          {AspectMode: text("sometimes")},
 		"an aspect, auto": {Aspect: text("9:16"), AspectMode: text("auto")},
+		"a length":        {Length: length("long")},
+		"a length, auto":  {Length: length("full"), LengthMode: text("auto")},
+		"a length mode":   {LengthMode: text("sometimes")},
 		"too many words":  {StyleText: text(string(long))},
 		"a NUL in words":  {StyleText: text("先风景\x00后人物")},
 	} {

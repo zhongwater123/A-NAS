@@ -203,18 +203,9 @@ func (s *Service) nextDescription(ctx context.Context, object, reader string) (*
 // from 1 in order, one a keyframe, leave each frame a beat of its own, as
 // the prototype did.
 func cardLayout(card describeCard, instants []int) CardLayout {
-	layout := CardLayout{Duration: float64(card.endMs-card.startMs) / 1000}
-	grouped := len(card.groups) == len(instants) && len(instants) > 0 && card.groups[0] == 1
-	for i := 1; grouped && i < len(card.groups); i++ {
-		grouped = card.groups[i]-card.groups[i-1] == 0 || card.groups[i]-card.groups[i-1] == 1
-	}
-	for i, at := range instants {
+	layout := CardLayout{Duration: float64(card.endMs-card.startMs) / 1000, Groups: beatGroups(card.groups, len(instants))}
+	for _, at := range instants {
 		layout.Offsets = append(layout.Offsets, float64(max(0, at-card.startMs))/1000)
-		if grouped {
-			layout.Groups = append(layout.Groups, card.groups[i])
-		} else {
-			layout.Groups = append(layout.Groups, i+1)
-		}
 	}
 	return layout
 }

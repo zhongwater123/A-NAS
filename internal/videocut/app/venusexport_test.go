@@ -34,15 +34,16 @@ func exportWithGrants(t *testing.T, lib *library, grants app.Grants) *exportEnv 
 	if err := app.WriteDemoCatalog(filepath.Join(root, app.CatalogDir)); err != nil {
 		t.Fatal(err)
 	}
-	edit := &editing{}
+	edit, plans := &editing{}, &planner{}
 	store, err := app.Open(context.Background(), root, app.Options{Grants: grants, JobCompute: &compute{}, Editing: edit,
-		Planner: &planner{}, Now: c.now, Plans: 1})
+		Planner: plans, Now: c.now, Plans: 1})
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = store.Close() })
 	store.SetRoom(true)
 	store.UseMusic(music{})
+	plans.useFilms(store.AnyVenusFilm)
 	return &exportEnv{uploadEnv: &uploadEnv{venusEnv: &venusEnv{t: t, store: store, clock: c}, lib: lib, keys: map[string]string{}}, editing: edit}
 }
 

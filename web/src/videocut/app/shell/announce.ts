@@ -44,6 +44,9 @@ export type Announcement =
   | { kind: "failed"; failure: Failure }
   | { kind: "generated" }
   | { kind: "fewAssets" }
+  // Too few good pictures for the length asked for, or for even the shortest.
+  | { kind: "shortened" }
+  | { kind: "fewGoodPictures" }
   | { kind: "skipped"; count: number }
   // An export done and downloading, as name if given: the View offers it again (downloadFilm).
   | { kind: "exported"; workId: string; size?: number; name?: string }

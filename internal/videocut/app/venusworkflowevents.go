@@ -36,6 +36,7 @@ func (s *Store) recordSettingsChanges(ctx context.Context, tx *db.Tx, p *venusPr
 	}{
 		{"aspect", old.Aspect, next.Aspect}, {"aspectMode", old.AspectMode, next.AspectMode},
 		{"style", old.Style, next.Style}, {"songId", workflowSongID(old.Song), workflowSongID(next.Song)},
+		{"length", string(old.Length), string(next.Length)}, {"lengthMode", old.LengthMode, next.LengthMode},
 		{"filmDuration", optionalDurationValue(old.FilmDuration), optionalDurationValue(next.FilmDuration)},
 	} {
 		if change.old != change.next {
@@ -187,7 +188,14 @@ func (s *Store) recordGenerationStart(ctx context.Context, tx *db.Tx, row db.Ven
 	if err := json.Unmarshal([]byte(row.Settings), &settings); err != nil {
 		return err
 	}
-	fields := workflowFields{"aspect": settings.Aspect, "aspectMode": settings.AspectMode, "style": settings.Style,
+	_, files, err := tx.VenusProject(ctx, row.Owner, row.ID)
+	if err != nil {
+		return err
+	}
+	// The length asked for and the one recommended; the one cut is at
+	// generate.done.
+	fields := workflowFields{"length": string(settings.Length), "lengthMode": settings.LengthMode,
+		"recommendedLength": string(venusRecommendedLength(files)), "aspect": settings.Aspect, "aspectMode": settings.AspectMode, "style": settings.Style,
 		"customStylePresent": settings.StyleText != "", "songId": workflowSongID(settings.Song), "retry": retry}
 	if settings.FilmDuration != nil {
 		fields["filmSeconds"] = *settings.FilmDuration

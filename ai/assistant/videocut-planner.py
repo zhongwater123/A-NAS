@@ -15,7 +15,7 @@ INTERVAL seconds it gives one member with a job waiting for a plan a round, one 
    conversation's stored id, and prompt.submit with the claim's template (assembled: the fragments in PROMPTS put
    together for its mode) filled with the claim's target seconds and the brief, fenced as data
    (materials). The planning instance gives the
-   model the two videocut tools that hand the answers in, with memory and skills, and nothing else.
+   model the videocut tools that hand the answers in, with memory and skills, and nothing else.
    The round's job and token go to the videocut MCP server past the model: before the prompt, into ROUNDS/<account>/,
    which only the member's planning instance binds (hand_round), and out again once the conversation ended. The server
    submits with them only when this process confirms that the call is this conversation's (Hermes.confirms), so a call
@@ -35,10 +35,19 @@ INTERVAL seconds it gives one member with a job waiting for a plan a round, one 
    called a videocut tool and the conversation did not complete, which planned nothing. The briefs this process asks
    for are not the model's calls.
 
+A claim of the template PICTURES picks its film by the pictures themselves (docs/specs/venus-pick-by-pictures.md):
+VideoCut says each step that is due (NEXT) and keeps every answer it took, so a round begun again goes on where the last
+one stopped. This process asks the model itself, through its gateway, to score the pictures and to group those that
+repeat, so that they stay out of VNAS's conversations; the film alone is a conversation as above, its sheets of pictures
+attached before its one message (Hermes.attach). Such a round is reported started, and counted, before the model is
+first asked, for a claim not started is taken back after five minutes; the conversation's id follows. The files Hermes
+keeps of what was attached are named to the instance's unit (UPLOADS), which deletes them once it stops.
+
 When VideoCut's socket does not answer, nothing is claimed for 2, 4, 8 and then 15 minutes, or until a
 member registers a new grant. Anything else that waits is VideoCut's to say (internal/videocut/app/planning.go).
 """
 import asyncio
+import base64
 import contextlib
 import http.client
 import json
@@ -62,6 +71,7 @@ MODEL = os.environ.get("ANAS_ASSISTANT_MODEL_SOCKET", "/run/anas-assistant-gw/mo
 HOST_SOCKET = os.environ.get("ANAS_HOST_AGENT_SOCKET", "/run/a-nas/host-agent.sock")
 ROUNDS = os.environ.get("ANAS_VIDEOCUT_PLAN_ROUNDS", "/run/anas-videocut-planner")
 PROMPTS = os.environ.get("ANAS_VIDEOCUT_PROMPTS", "/usr/lib/a-nas/assistant/videocut-prompts")
+POLICY = os.environ.get("ANAS_ASSISTANT_PLAN_POLICY", "/usr/lib/a-nas/assistant/managed-plan/config.yaml")
 INTERVAL = int(os.environ.get("ANAS_VIDEOCUT_PLANNER_INTERVAL", "15"))
 
 ACCOUNT = re.compile(r"[a-z_][a-z0-9_-]{0,31}")
@@ -93,7 +103,7 @@ SOURCES = {"outline": "videocut_brief", "shots": "videocut_shots_brief"}
 # The templates a claim may name, <mode>-v<version>, and their modes; the version counts the changes of one mode's
 # words. VideoCut names one by the job (templateOf in internal/videocut/app/planning.go); both sides' tests and the
 # compute Worker's read internal/videocut/domain/testdata/plan-templates.json.
-TEMPLATES = {"two_versions-v4": "two_versions", "recut-v4": "recut", "venus-v4": "venus"}
+TEMPLATES = {"two_versions-v4": "two_versions", "recut-v4": "recut"}
 # A round's messages, each in order, a blank line between two (assembled): the fragments PROMPTS/<name>.md, the brief
 # (materials) and parts of the mode's (length, now_outline, now_shots) or of one mode alone (versions, recut, recut_shots).
 # Each is for one step and ends with it: the step's rules and its half of the sample come in the first message for
@@ -127,6 +137,24 @@ CONFIRM = "videocut round "
 ELICITATION = "mcp_elicitation"
 ROUND_FILE = "round.json"
 ROUND_PARTIAL = ".round.json.new"  # while it is written
+# The template of a round that picks its film by the pictures, and its three calls on VideoCut's socket: both sides read
+# internal/videocut/domain/testdata/picture-rounds.json. The words of the venus-*.md fragments have versions of their own, in
+# VideoCut (venusScorePrompt and its like).
+PICTURES = "venus-pictures-v1"
+NEXT, SHEET, ANSWER = "/v1/pictures/next", "/v1/pictures/sheet", "/v1/pictures/answer"
+STEPS = {"score": "打分", "dedup": "去重"}  # those this process asks the model for
+TRIES = 3  # answers to one step before the round is over
+AGAIN = "上一次的回答不合格（{}），请重新回答，只输出 JSON。"
+MOST_SHEET = 8 << 20  # bytes of one sheet; nine pictures are some 400 KB
+# VideoCut answers five requests a second for one member, twenty at once (assistantRate): seconds to wait at a 429, and
+# how often before it counts as not answering.
+RATE_WAIT, RATE_TRIES = 1, 60
+# Seconds the model may say nothing: the gateway gives up on DeepSeek after 300.
+SILENCE = 330
+# What Hermes calls an attached picture in its home's images folder (stage_image_bytes in tui_gateway), and the file in
+# ROUNDS/<account>/ that names this instance's (UPLOADS in videocut-uploads.py).
+UPLOAD = re.compile(r"upload_[A-Za-z0-9_]{1,64}\.jpe?g")
+UPLOADS = "uploads.json"
 REVIEW = 150
 VIDEOCUT_WAITS = (120, 240, 480, 900)
 TITLE = "剪辑规划 · "
@@ -148,6 +176,10 @@ class Over(Exception):
     """The round is no longer wanted: its job was cancelled or planned again meanwhile. Nothing failed."""
 
 
+class OutOfTime(Exception):
+    """The round's time is up."""
+
+
 class UnixHTTP(http.client.HTTPConnection):
     """The standard HTTP client over a Unix socket."""
 
@@ -161,13 +193,14 @@ class UnixHTTP(http.client.HTTPConnection):
         self.sock.connect(self.socket_path)
 
 
-def request(path, method, route, body=None, headers=None, timeout=30):
-    """(status, headers, body) of one HTTP request on a Unix socket; Unreachable when it does not answer."""
+def request(path, method, route, body=None, headers=None, timeout=30, most=1 << 20):
+    """(status, headers, body) of one HTTP request on a Unix socket, at most most bytes of the body; Unreachable when it
+    does not answer."""
     conn = UnixHTTP(path, timeout)
     try:
         conn.request(method, route, None if body is None else json.dumps(body).encode(), headers or {})
         response = conn.getresponse()
-        return response.status, response.headers, response.read(1 << 20)
+        return response.status, response.headers, response.read(most)
     except (OSError, http.client.HTTPException) as broken:
         raise Unreachable(f"{os.path.basename(path)}: {broken}") from None
     finally:
@@ -354,18 +387,24 @@ def hand_round(account, claim):
     """Give the member's planning instance the round's id, job and token, for its videocut MCP server alone to read
     (ROUND in anas_videocut_mcp.py): root's file, the member's group's to read, in the directory the instance's unit
     binds. Whole at once, for the server may be reading."""
-    directory, gid = os.path.join(ROUNDS, account), pwd.getpwnam(account).pw_gid
     # The unit made the directory when the instance started, and the instance holds that very one. Without it this fails:
     # an instance that binds none would be told of every answer that the round is over.
     take_back(account)
+    leave(account, ROUND_FILE, {key: claim[key] for key in ("roundId", "jobId", "attemptToken")})
+
+
+def leave(account, name, what):
+    """Write what as the file name in the directory of the member's planning instance: root's, the member's group's to
+    read, and whole at once."""
+    directory, gid = os.path.join(ROUNDS, account), pwd.getpwnam(account).pw_gid
     partial = os.path.join(directory, ROUND_PARTIAL)
     fd = os.open(partial, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
     with os.fdopen(fd, "w", encoding="utf-8") as out:
-        json.dump({key: claim[key] for key in ("roundId", "jobId", "attemptToken")}, out)
+        json.dump(what, out)
         out.flush()
         os.fchown(fd, -1, gid)
         os.fchmod(fd, 0o440)
-    os.replace(partial, os.path.join(directory, ROUND_FILE))
+    os.replace(partial, os.path.join(directory, name))
 
 
 def take_back(account):
@@ -386,6 +425,13 @@ def submitting(hermes, session, account, claim):
     finally:
         hermes.round = None
         take_back(account)
+
+
+def note_upload(account, name):
+    """Add a file Hermes made of an attached picture to those the instance's unit deletes when it stops. The list is the
+    unit's to clear, as it starts: a round after this one may find the instance still running."""
+    known = json.loads(regular_file(os.path.join(ROUNDS, account, UPLOADS), 1 << 20, owner=os.geteuid()) or b"[]")
+    leave(account, UPLOADS, [*known, name])
 
 
 def forget_rounds():
@@ -442,15 +488,18 @@ def checked(claim):
     """The claim's template and the conversation's title, once its ids, token and target seconds are what a round's
     are and the texts its messages are filled from can be read: (texts by message, title)."""
     template = claim.get("template", "")
-    if not isinstance(template, str) or template not in TEMPLATES:
+    if not isinstance(template, str) or template not in (*TEMPLATES, PICTURES):
         raise ValueError(f"template {template!r}")
     for key, pattern in (("roundId", ROUND_ID), ("jobId", JOB_ID), ("attemptToken", TOKEN)):
         if not isinstance(claim.get(key), str) or not pattern.fullmatch(claim[key]):
             raise ValueError(f"{key} is not what a round's is")
-    target = claim.get("targetSeconds")
-    if not isinstance(target, int) or isinstance(target, bool) or not 1 <= target <= 3600:
-        raise ValueError("targetSeconds is not a whole number of seconds")
-    texts = {message: assembled(template, message) for message in MESSAGES}
+    if template == PICTURES:
+        texts = {step: parts("venus-" + step) for step in ("score", "dedup", "film")}
+    else:
+        target = claim.get("targetSeconds")
+        if not isinstance(target, int) or isinstance(target, bool) or not 1 <= target <= 3600:
+            raise ValueError("targetSeconds is not a whole number of seconds")
+        texts = {message: assembled(template, message) for message in MESSAGES}
     project = claim.get("project") if isinstance(claim.get("project"), str) else ""
     project = "".join(ch for ch in project if ch.isprintable()).strip()[:60] or "未命名项目"
     # Hermes keeps the previous rounds in history and requires unique titles.
@@ -473,12 +522,17 @@ def brief(account, claim, step):
     """VideoCut's answer to the step's brief for the claimed round, asked as root for the member with the round's job
     and token: the data and schema, or a status (outline_first, round_over, cancelled), as the model's tool read it
     before. Unreachable when VideoCut does not answer, Broken when it answers neither, each after a second try."""
+    return twice(account, f"for the {step} brief of round {claim['roundId']}", lambda: brief_once(account, claim, step))
+
+
+def twice(account, what, once):
+    """What once gives, tried a second time when VideoCut did not answer it or answered what it should not."""
     try:
-        return brief_once(account, claim, step)
+        return once()
     except (Unreachable, Broken) as broken:
-        say(f"{account}: asking again for the {step} brief of round {claim['roundId']}: {broken}")
+        say(f"{account}: asking again {what}: {broken}")
     time.sleep(BRIEF_AGAIN)
-    return brief_once(account, claim, step)
+    return once()
 
 
 def brief_once(account, claim, step):
@@ -497,6 +551,13 @@ class Messages:
     the model): the second step's brief, once the outline is taken, or the next 方案's first, once its shots are.
     The second step's rules come with the first of its briefs in the conversation, whichever 方案 that is for: a
     round may start at the second. stopped says why none was due."""
+    started = used = False  # the round begins with its conversation, and only that calls the model
+    sheets = ()
+
+    @staticmethod
+    def left():
+        """The seconds the conversation has."""
+        return TURN
 
     def __init__(self, claim, texts, fetch):
         self.claim, self.texts, self.fetch = claim, texts, fetch
@@ -539,6 +600,249 @@ class Messages:
                 return None  # the same 方案 still: its shots, the last, are in
         self.stopped = STOPPED.get(answer["status"], answer["status"])
         return None
+
+
+# --- a round that picks its film by the pictures ---
+
+def ask_pictures(account, claim, route, more, most=1 << 20):
+    """(headers, body) of VideoCut's answer to one of the pictures' calls for the claimed round. Over when the round is
+    no longer VideoCut's; Unreachable or Broken when a second try got no answer either."""
+    body = {"jobId": claim["jobId"], "attemptToken": claim["attemptToken"], **more}
+
+    def once():
+        for _ in range(RATE_TRIES):
+            status, headers, raw = request(VIDEOCUT, "POST", route, body,
+                                           {"Content-Type": "application/json", "X-A-NAS-Account": account}, BRIEF, most + 1)
+            if status != 429:
+                break
+            time.sleep(RATE_WAIT)
+        if status in (429, 503):
+            raise Unreachable(f"VideoCut answered {status} to {route}")
+        if status in (404, 409):
+            raise Over(STOPPED["not_found" if status == 404 else "round_over"])
+        if status != 200 or len(raw) > most:
+            raise Broken(f"VideoCut answered {status} and {len(raw)} bytes to {route}")
+        return headers, raw
+
+    return twice(account, f"{route} of round {claim['roundId']}", once)
+
+
+def ask_status(account, claim, route, more):
+    """VideoCut's JSON answer to one of the pictures' calls, which always has a status."""
+    _, raw = ask_pictures(account, claim, route, more)
+    try:
+        answer = json.loads(raw)
+    except ValueError:
+        answer = None
+    if not isinstance(answer, dict) or not isinstance(answer.get("status"), str):
+        raise Broken(f"VideoCut answered {route} without a status")
+    return answer
+
+
+def default_model():
+    """The model the planning instance talks to, from its policy (model.default)."""
+    from hermes_yaml import safe_load  # the runtime's; the tests have none
+
+    with open(POLICY, encoding="utf-8") as source:
+        model = safe_load(source)["model"]["default"]
+    if not isinstance(model, str) or not model:
+        raise ValueError("the planning policy names no model")
+    return model
+
+
+def ask_model(messages, model, deadline):
+    """(answer, finish reason, usage) of one streamed call of the model through its gateway, with thinking on, as the
+    trials asked it. Unreachable when the connection fails or ends before the answer does. The stream is read here, not
+    with the runtime's openai: a data line holds one whole JSON object, and the tests run without the runtime."""
+    body = json.dumps({"model": model, "messages": messages, "stream": True, "stream_options": {"include_usage": True},
+                       "thinking": {"type": "enabled"}}, ensure_ascii=False).encode()
+    said, finish, usage = [], None, {}
+    conn = UnixHTTP(MODEL, max(1.0, min(SILENCE, deadline - time.monotonic())))
+    try:
+        conn.request("POST", "/v1/chat/completions", body, {"Content-Type": "application/json", "Accept": "text/event-stream"})
+        response = conn.getresponse()
+        if response.status != 200:
+            # The gateway answers 502 for a DeepSeek it cannot reach; what DeepSeek wrote may quote the request.
+            busy = response.status == 429 or response.status >= 500
+            raise (Unreachable if busy else Broken)(f"the model answered {response.status}")
+        for line in response:
+            if time.monotonic() > deadline:
+                raise OutOfTime("the round's time was up while the model answered")
+            if not line.startswith(b"data:") or line[5:].strip() in (b"", b"[DONE]"):
+                continue
+            event = json.loads(line[5:])
+            if event.get("error"):
+                raise Broken("the model broke off its answer with an error")
+            usage = event.get("usage") or usage
+            for choice in event.get("choices") or []:
+                said.append((choice.get("delta") or {}).get("content") or "")
+                finish = choice.get("finish_reason") or finish
+    except (OSError, http.client.HTTPException) as broken:
+        if time.monotonic() > deadline:
+            raise OutOfTime("the round's time was up while the model answered") from None
+        raise Unreachable(f"the model's gateway: {type(broken).__name__}: {broken}") from None
+    except (ValueError, AttributeError, TypeError) as broken:
+        raise Broken(f"the model's stream cannot be read: {type(broken).__name__}") from None
+    finally:
+        conn.close()
+    if finish is None:
+        raise Unreachable("the model's gateway: the answer broke off")
+    return "".join(said), finish, usage
+
+
+def object_in(text):
+    """The JSON object in a model's answer, whatever it wrote around it; ValueError when there is none."""
+    def refuse(constant):
+        raise ValueError(constant)
+
+    answer = json.loads(text[text.find("{"):text.rfind("}") + 1], parse_constant=refuse)
+    if not isinstance(answer, dict):
+        raise ValueError("not an object")
+    return answer
+
+
+def seconds(n):
+    return f"{n:.1f}" if n < 10 else f"{n:.0f}"
+
+
+def named(due):
+    """What the messages say of each picture, by its number: the number and the two lengths."""
+    return {p["id"]: f"{p['id']}（这一段 {seconds(p['seconds'])} 秒，原片 {seconds(p['source'])} 秒）" for p in due["pictures"]}
+
+
+def song(music):
+    """A line for each part of the music: when, how strong, how many shots and how long they are."""
+    lines = []
+    for n, part in enumerate(music, 1):
+        each = [round(length, 1) for length in part["seconds"]]
+        lengths = f"各约 {each[0]} 秒" if max(each) - min(each) <= 0.1 else "依次约 " + "、".join(map(str, each)) + " 秒"
+        lines.append(f"第 {n} 段（{part['start']:.1f}–{part['end']:.1f} 秒，{part['level']}，{part['label']}）：{len(each)} 个镜头，{lengths}")
+    return "\n".join(lines)
+
+
+class Pictures:
+    """The round's messages when it picks by the pictures, in Messages' place: first has the model score them and group
+    the repeated ones, as far as VideoCut has no answer yet, and gives the film's message, whose sheets the conversation
+    is to have attached; no message follows it. started: the round was reported started and counted. used: the model
+    was asked, and answered."""
+
+    def __init__(self, account, key, claim, texts):
+        self.account, self.key, self.claim, self.texts = account, key, claim, texts
+        self.started = self.used = False
+        self.sheets, self.stopped, self.deadline, self.model = (), "", None, None
+        self.taken = set()  # the steps' keys whose answers VideoCut took
+
+    def left(self):
+        """The seconds the round has left, which began when it was reported started."""
+        return TURN if self.deadline is None else round(max(0.0, self.deadline - time.monotonic()), 1)
+
+    def due(self):
+        return ask_status(self.account, self.claim, NEXT, {"model": self.model})
+
+    def first(self):
+        self.model = default_model()
+        while (due := self.due())["status"] == "due" and due["step"] in STEPS:
+            if due["key"] in self.taken:
+                raise Broken(f"VideoCut asks again for the {due['step']} answer it took")
+            self.start()
+            self.judge(due)
+            self.taken.add(due["key"])
+        if due["status"] != "due":
+            raise Over(STOPPED.get(due["status"], due["status"]))
+        if due["step"] != "film":
+            raise Broken(f"VideoCut asks for the step {due['step']!r}")
+        self.sheets = self.images(due)
+        if self.started and self.left() < LEAST:
+            raise OutOfTime(f"less than {LEAST} s of {TURN} s left for the film")
+        return self.film(due)
+
+    def next(self):
+        """None: the film is one message. stopped says so when VideoCut has not taken its answer."""
+        due = self.due()
+        if due["status"] != "done":
+            self.stopped = "排片没有收下" if due["status"] == "due" else STOPPED.get(due["status"], due["status"])
+
+    def start(self):
+        """Report the round started, with no conversation yet, and count it: a claim not started within five minutes is
+        taken back, and the steps before the film take longer."""
+        if self.started:
+            return
+        status, _ = videocut(self.account, f"/v1/rounds/{self.claim['roundId']}/started", {"runRef": ""})
+        if status != 204:
+            raise Over(f"the round was not recorded as started ({status})")
+        count(self.key, 1)
+        self.started, self.deadline = True, time.monotonic() + TURN
+
+    def judge(self, due):
+        """Ask the model for a step's answer until VideoCut takes one, each refusal with its reasons in the same
+        conversation."""
+        messages, step = self.asked(due), due["step"]
+        for _ in range(TRIES):
+            began = time.monotonic()
+            said, finish, usage = ask_model(messages, self.model, self.deadline)
+            self.used = True
+            pictures = [block for m in messages if isinstance(m["content"], list) for block in m["content"] if block["type"] == "image_url"]
+            say(f"{self.account}: round {self.claim['roundId']}: {step}"
+                + (f" {due['batch']} of {due['batches']}" if due.get("batches", 1) > 1 else "")
+                + f": {len(pictures)} sheets, {sum(len(p['image_url']['url']) for p in pictures)} bytes, {time.monotonic() - began:.0f} s, "
+                + f"{usage.get('prompt_tokens')} tokens in and {usage.get('completion_tokens')} out, {finish}")
+            try:
+                answer = object_in(said)
+            except (ValueError, RecursionError):
+                reasons = ["回答里没有一个完整的 JSON 对象"]
+            else:
+                verdict = ask_status(self.account, self.claim, ANSWER, {"key": due["key"], "model": self.model, "answer": answer})
+                if verdict["status"] == "accepted":
+                    return
+                if verdict["status"] != "rejected":
+                    raise Over(STOPPED.get(verdict["status"], verdict["status"]))
+                reasons = verdict.get("reasons") or []
+            messages += [{"role": "assistant", "content": said}, {"role": "user", "content": AGAIN.format("；".join(map(str, reasons)))}]
+        raise Broken(f"{STEPS[step]}的回答连续 {TRIES} 次不合格")
+
+    def asked(self, due):
+        """A step's conversation up to its question. The dedup goes on from the scoring, put together again from what
+        VideoCut kept of it."""
+        messages = [{"role": "user", "content": self.score(due)}]
+        if due["step"] == "dedup":
+            kept = "，".join(f"{key}（{due['scores'][key]:g}）" for key in due["kept"])
+            asked = string.Template(self.texts["dedup"]["ask"]).substitute(count=len(due["kept"]), kept=kept)
+            messages += [{"role": "assistant", "content": json.dumps({"scores": due["scores"]}, ensure_ascii=False)},
+                         {"role": "user", "content": asked}]
+        return messages
+
+    def score(self, due):
+        """The scoring's question: its rules, each sheet after a line for every picture on it, and what to answer."""
+        which = f"下面是素材的第 {due['batch']} 批（共 {due['batches']} 批）" if due.get("batches", 1) > 1 else "下面是全部素材"
+        said, names = self.texts["score"], named(due)
+        blocks = [{"type": "text", "text": string.Template(said["before"]).substitute(which=which, count=len(due["pictures"]))}]
+        for sheet, image in zip(due["sheets"], self.images(due), strict=True):
+            data = base64.b64encode(image).decode()
+            blocks += [{"type": "text", "text": "\n".join(names[key] for key in sheet)},
+                       {"type": "image_url", "image_url": {"url": f"data:image/jpeg;base64,{data}"}}]
+        return [*blocks, {"type": "text", "text": said["after"]}]
+
+    def film(self, due):
+        """The film's message. Hermes puts every picture after the text, which says what is on each sheet."""
+        said, names = self.texts["film"], named(due)
+        wishes = [said["chronological"]] if due["chronological"] else []
+        if due["starred"]:
+            wishes.append(string.Template(said["starred"]).substitute(starred="\n".join("· " + "，".join(video) for video in due["starred"])))
+        return string.Template(said["ask"]).substitute(
+            ask="；".join(filter(None, (said["default_ask"], due["ask"]))), aspect=said["portrait" if due["portrait"] else "landscape"],
+            wishes="".join("\n" + wish for wish in wishes), parts=len(due["music"]),
+            music=song(due["music"]), count=len(due["pictures"]), sheets=len(due["sheets"]),
+            pictures="\n".join(f"第 {n} 张图：" + "，".join(names[key] for key in sheet) for n, sheet in enumerate(due["sheets"], 1)))
+
+    def images(self, due):
+        """The step's sheets, as VideoCut draws them."""
+        images = []
+        for n in range(len(due["sheets"])):
+            headers, image = ask_pictures(self.account, self.claim, SHEET, {"key": due["key"], "sheet": n}, MOST_SHEET)
+            if headers.get("Content-Type") != "image/jpeg":
+                raise Broken(f"sheet {n} is {headers.get('Content-Type')}")
+            images.append(image)
+        return images
 
 
 def login(account):
@@ -664,6 +968,17 @@ class Hermes:
         except TimeoutError:
             raise TimeoutError from None
 
+    async def attach(self, session, account, sheets):
+        """Put the sheets in the conversation, for its next message, and name the files Hermes made of them to the
+        instance's unit, each as soon as it is known."""
+        for n, sheet in enumerate(sheets, 1):
+            made = await self.call("image.attach_bytes", {"session_id": session, "filename": f"sheet-{n}.jpg",
+                                                          "content_base64": base64.b64encode(sheet).decode()})
+            name = made.get("name")
+            if not isinstance(name, str) or not UPLOAD.fullmatch(name):
+                raise Broken("image.attach_bytes did not name its file")
+            note_upload(account, name)
+
     async def turn(self, session, limit):
         """(result, what to report) of the prompt's turn: until its message.complete, the connection closing, or limit
         seconds."""
@@ -744,7 +1059,17 @@ def end(account, round_id, result, outcome):
         say(f"{account}: the end of round {round_id} was not reported ({broken}); VideoCut ends it itself")
 
 
-async def converse(account, key, claim, texts, title):
+def not_handed(account, key, round_id, messages, result, reason):
+    """The round stopped before its conversation had its prompt: abandoned, or, once it was reported started, ended with
+    result and given back to the grant when the model answered nothing."""
+    if not messages.started:
+        return abandon(account, round_id, "error" if result == "error" else "unreachable", reason)
+    if not messages.used:
+        count(key, -1)
+    end(account, round_id, result, reason)
+
+
+async def converse(account, key, claim, messages, title):
     """Hand the claimed round to the member's planning instance and see it to its end. Reports it either way."""
     round_id = claim["roundId"]
     check, status = model_check()
@@ -754,17 +1079,19 @@ async def converse(account, key, claim, texts, title):
     if check != "ok":
         said = "模型网关没有回应" if status is None else f"模型网关回答 {status}"
         return abandon(account, round_id, "unreachable", f"VNAS 的模型连不上：{said}")
-    messages = Messages(claim, texts, lambda step: brief(account, claim, step))
     try:
         # The first brief before anything else: no conversation for a round VideoCut gives none for.
         text = await asyncio.to_thread(messages.first)
     except Unreachable as broken:
-        return abandon(account, round_id, "unreachable", f"剪辑中心没有给出第一步的数据：{broken}")
+        what = str(broken) if messages.started else f"剪辑中心没有给出第一步的数据：{broken}"
+        return not_handed(account, key, round_id, messages, "interrupted", what)
     except Over as over:
         # Not a planning that failed, which VideoCut would count as one tried if it still holds the round.
-        return abandon(account, round_id, "unreachable", str(over))
+        return not_handed(account, key, round_id, messages, "complete", str(over))
+    except OutOfTime as late:
+        return not_handed(account, key, round_id, messages, "timeout", str(late))
     except Exception as broken:  # noqa: BLE001 - any failure before the prompt is the planning's, reported as such.
-        return abandon(account, round_id, "error", f"{type(broken).__name__}: {broken}")
+        return not_handed(account, key, round_id, messages, "error", f"{type(broken).__name__}: {broken}")
     try:
         token = await asyncio.to_thread(login, account)
         if not os.path.isdir(os.path.join(ROUNDS, account)):
@@ -773,9 +1100,9 @@ async def converse(account, key, claim, texts, title):
             raise Unreachable("它没有交接这一轮的目录，是升级前启动的，停下后再试")
         hermes = await connect(account, token)
     except Unreachable as broken:
-        return abandon(account, round_id, "unreachable", f"VNAS 的规划进程连不上：{broken}")
+        return not_handed(account, key, round_id, messages, "interrupted", f"VNAS 的规划进程连不上：{broken}")
     except Exception as broken:  # noqa: BLE001 - any failure before the prompt is the planning's, reported as such.
-        return abandon(account, round_id, "error", f"{type(broken).__name__}: {broken}")
+        return not_handed(account, key, round_id, messages, "error", f"{type(broken).__name__}: {broken}")
     stage = "before"  # before the prompt went in, while the conversation runs, after it ended
     try:
         await hermes.start()
@@ -785,19 +1112,23 @@ async def converse(account, key, claim, texts, title):
         if not isinstance(session, str) or not isinstance(stored, str) or not STORED.fullmatch(stored):
             raise Broken(f"session.create answered {json.dumps(created, ensure_ascii=False)[:200]}")
         await hermes.call("session.title", {"session_id": session, "title": title})
+        await hermes.attach(session, account, messages.sheets)
         status, _ = await asyncio.to_thread(videocut, account, f"/v1/rounds/{round_id}/started", {"runRef": stored})
         if status != 204:
             # Abandoned or over meanwhile: no model call without a recorded start.
             say(f"{account}: round {round_id} was not recorded as started ({status}); its prompt is not sent")
+            if messages.started and not messages.used:
+                count(key, -1)
             return
         say(f"{account}: round {round_id} handed to VNAS as conversation {stored}")
         # Counted before the prompt goes in: a round is never planned uncounted, also if this process dies.
-        count(key, 1)
+        if not messages.started:
+            count(key, 1)
         stage = "turn"
         with submitting(hermes, session, account, claim):
-            result, outcome, said = await hermes.conversation(session, text, messages, TURN)
+            result, outcome, said = await hermes.conversation(session, text, messages, messages.left())
         stage = "after"
-        if hermes.tools == 0 and result != "complete":
+        if hermes.tools == 0 and not messages.used and result != "complete":
             count(key, -1)  # the model planned nothing: the round is given back
         if said > 1:
             say(f"{account}: round {round_id} took {said} messages")
@@ -811,9 +1142,9 @@ async def converse(account, key, claim, texts, title):
         reason = f"{type(broken).__name__}: {broken}"
         cut = isinstance(broken, Unreachable)
         if stage == "before":
-            abandon(account, round_id, "unreachable" if cut else "error", reason)
+            not_handed(account, key, round_id, messages, "interrupted" if cut else "error", reason)
         elif stage == "turn":
-            if hermes.tools == 0:
+            if hermes.tools == 0 and not messages.used:
                 count(key, -1)  # a prompt refused, or the turn's events lost, before the model called a videocut tool
             end(account, round_id, "interrupted" if cut else "error", reason)
         else:
@@ -843,8 +1174,12 @@ def plan_round(account, key):
         texts, title = checked(claim)
     except (OSError, ValueError, KeyError) as broken:
         abandon(account, round_id, "error", f"the claim cannot be planned here: {broken}")
+        return False
+    if claim["template"] == PICTURES:
+        messages = Pictures(account, key, claim, texts)
     else:
-        asyncio.run(converse(account, key, claim, texts, title))
+        messages = Messages(claim, texts, lambda step: brief(account, claim, step))
+    asyncio.run(converse(account, key, claim, messages, title))
     return False
 
 

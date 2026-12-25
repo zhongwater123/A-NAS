@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"slices"
 	"strings"
 
 	"github.com/zhongwater123/A-NAS/internal/videocut/db"
@@ -23,13 +24,15 @@ const StepArrange = "arrange"
 
 // venusFillVersion is the version of how arrange fills the slots; a new one
 // arranges again.
-const venusFillVersion = "venus-fill/v8"
+const venusFillVersion = "venus-fill/v10"
 
 // venusArranged is what the arrange step keeps.
 type venusArranged struct {
-	Slots          int  `json:"slots"`
-	FewAssets      bool `json:"fewAssets"`
-	StarredLeftOut int  `json:"starredLeftOut"`
+	Slots int `json:"slots"`
+	// Of the film picked (domain.VenusPickedFilm): shorter than asked for,
+	// and with pictures scored below the line.
+	Shortened       bool `json:"shortened"`
+	FewGoodPictures bool `json:"fewGoodPictures"`
 }
 
 func (s *Store) arrangeKey(_ context.Context, run *jobRun) (string, error) {
@@ -37,7 +40,7 @@ func (s *Store) arrangeKey(_ context.Context, run *jobRun) (string, error) {
 	if venus := run.settings.Venus; venus != nil {
 		aspect, starred = venus.Aspect, strings.Join(venus.Starred, ",")
 	}
-	return digest(run.keys[StepShots], digest(string(run.planned)), venusFillVersion, aspect, starred), nil
+	return digest(run.keys[StepOutline], digest(string(run.picked)), venusFillVersion, aspect, starred), nil
 }
 
 // venusMaterial is what filling reads of a run before the planning: the
@@ -46,7 +49,13 @@ func venusMaterial(run *jobRun) domain.VenusFillInput {
 	in := domain.VenusFillInput{Music: run.venusSong.Music, Cards: run.catalog.Cards, Catalog: run.catalog.Catalog,
 		Videos: map[string]domain.VenusFillVideo{}}
 	if venus := run.settings.Venus; venus != nil {
-		in.Aspect, in.Starred = venus.Aspect, venus.Starred
+		in.Aspect = venus.Aspect
+		// Two starred files of the same content are one video.
+		for _, video := range venus.Starred {
+			if !slices.Contains(in.Starred, video) {
+				in.Starred = append(in.Starred, video)
+			}
+		}
 	}
 	for _, video := range run.analysis.Videos {
 		in.Videos[video.AssetID] = domain.VenusFillVideo{Duration: video.Duration, Width: video.Width, Height: video.Height, TakenAt: video.TakenAt}
@@ -54,93 +63,34 @@ func venusMaterial(run *jobRun) domain.VenusFillInput {
 	return in
 }
 
-// venusFillInput is what filling reads of a run: venusMaterial, the
-// outline's cards and the shots planned.
-func venusFillInput(run *jobRun) (domain.VenusFillInput, error) {
-	in := venusMaterial(run)
-	var planned struct {
-		Answer struct {
-			Parts []struct {
-				Pictures []struct {
-					Beats []string `json:"beats"`
-				} `json:"pictures"`
-			} `json:"parts"`
-		} `json:"answer"`
-		Slots [][][][2]float64 `json:"slots"`
-	}
-	if err := json.Unmarshal(run.planned, &planned); err != nil {
-		return in, err
-	}
-	var picked struct {
-		Parts []struct {
-			Summary string `json:"summary"`
-			Scenes  []struct {
-				Cards []string `json:"cards"`
-				Query string   `json:"query"`
-			} `json:"scenes"`
-		} `json:"parts"`
-	}
-	if err := json.Unmarshal(run.picked, &picked); err != nil {
-		return in, err
-	}
-	for _, part := range picked.Parts {
-		in.Summaries = append(in.Summaries, strings.TrimSpace(part.Summary))
-	}
-	for p, slots := range planned.Slots {
-		var pictures []domain.VenusFillPicture
-		for k, pictureSlots := range slots {
-			picture := domain.VenusFillPicture{Slots: pictureSlots}
-			if p < len(planned.Answer.Parts) && k < len(planned.Answer.Parts[p].Pictures) {
-				picture.Beats = planned.Answer.Parts[p].Pictures[k].Beats
-			}
-			if p < len(picked.Parts) && k < len(picked.Parts[p].Scenes) {
-				picture.Cards = picked.Parts[p].Scenes[k].Cards
-				picture.Query = picked.Parts[p].Scenes[k].Query
-			}
-			pictures = append(pictures, picture)
-		}
-		in.Pictures = append(in.Pictures, pictures)
-	}
-	return in, nil
-}
-
-// arrange fills the slots and writes the film's timeline (决策 4). Too few
-// clips fail the project as too_few_assets; a timeline that fails the
-// structural check is not written, and fails it as busy.
+// arrange fills the slots and writes the film's timeline (决策 4). One that
+// fails the structural check is not written, and fails the project as busy.
 func (s *Store) arrange(ctx context.Context, run *jobRun) (any, error) {
-	in, err := venusFillInput(run)
-	if err != nil {
-		return nil, err
-	}
+	in := run.venusFilm.Fill(venusMaterial(run))
 	total := in.Music.Slots()
 	// Arranging starts: 生成中 shows how far it is from here (决策 7).
 	if err := s.db.SetVenusFilled(ctx, run.venusProjectID, 0, total); err != nil {
 		return nil, err
 	}
-	filled, err := domain.VenusFill(in)
+	shots, err := domain.VenusFill(in)
 	if errors.Is(err, domain.ErrVenusStarUnavailable) {
 		return nil, failVenusAs(VenusStepAnalysis, VenusCorruptFile, "星标素材不可用，请补回素材或取消星标")
-	}
-	if errors.Is(err, domain.ErrVenusTooFew) {
-		return nil, failVenusAs(VenusStepGenerate, VenusTooFewAssets, "%v", err)
 	}
 	if err != nil {
 		return nil, err
 	}
-	// The clips filling had, counted as it counted them (zero-length beats
-	// are none).
-	if err := domain.VenusCheck(in.Music, filled.Shots, in.Cards, filled.Clips, in.Starred...); err != nil {
+	if err := domain.VenusCheck(in.Music, shots, in.Cards); err != nil {
 		s.logger.ErrorContext(ctx, "a Venus film's timeline failed its structural check", "job", run.id, "project", run.venusProjectID, "error", err)
 		return nil, failVenusAs(VenusStepGenerate, VenusBusy, "结构自检不通过：%v", err)
 	}
 	// The candidates (决策 5): what the photo library finds is asked for
 	// here, outside any write transaction.
-	found, err := s.venusFound(ctx, run, in)
-	if err != nil {
+	means := map[string][]float32{}
+	if err := s.venusMeans(ctx, run, in, means); err != nil {
 		return nil, err
 	}
-	candidates := domain.NewVenusCandidates(in, filled.Shots, found)
-	kept := make([][]domain.VenusShot, len(filled.Shots))
+	candidates := domain.NewVenusCandidates(in, shots, means)
+	kept := make([][]domain.VenusShot, len(shots))
 	// A part filled at a time, its shots and candidates, each in a write of
 	// its own.
 	done, offered := 0, 0
@@ -160,15 +110,17 @@ func (s *Store) arrange(ctx context.Context, run *jobRun) (any, error) {
 	}
 	// 候选 ≥6 张的卡位 ≥95% (PRD 3.0) is measured over these.
 	s.logger.InfoContext(ctx, "a Venus film's candidates", "job", run.id, "project", run.venusProjectID,
-		"slots", total, "slotsWithSix", offered, "searched", len(found.Searched) > 0, "vectors", len(found.Means) > 0)
+		"slots", total, "slotsWithSix", offered, "vectors", len(means) > 0)
 	// The parts' names and {标签}, once (G6).
-	labels, tag := s.venusNames(ctx, run, in, filled.Shots)
-	film := domain.VenusTimelineWith(in.Music, filled.Shots, kept, labels...)
+	labels, tag := s.venusNames(ctx, run, in, run.venusFilm.Design)
+	film := domain.VenusTimelineWith(in.Music, shots, kept, labels...)
 	film.Summarize(in.Summaries)
-	if len(found.Means) > 0 {
+	// Before what editing works out from it is.
+	film.KeepCentre(in)
+	if len(means) > 0 {
 		film.Refinement = map[int][]string{}
 		for _, shot := range film.Shots {
-			if order := film.RefinementOrder(film.RefinementShots(shot.Slot), found.Means); len(order) > 0 {
+			if order := film.RefinementOrder(film.RefinementShots(shot.Slot), means); len(order) > 0 {
 				film.Refinement[shot.Slot] = order
 			}
 		}
@@ -177,7 +129,7 @@ func (s *Store) arrange(ctx context.Context, run *jobRun) (any, error) {
 	if err != nil {
 		return nil, err
 	}
-	result := venusArranged{Slots: total, FewAssets: filled.FewAssets, StarredLeftOut: filled.StarredLeftOut}
+	result := venusArranged{Slots: total, Shortened: run.venusFilm.Shortened, FewGoodPictures: run.venusFilm.FewGood()}
 	encoded, err := json.Marshal(result)
 	if err != nil {
 		return nil, err
@@ -194,7 +146,8 @@ func (s *Store) arrange(ctx context.Context, run *jobRun) (any, error) {
 			return err
 		}
 		now := s.now()
-		if ok, err := tx.FinishVenus(ctx, run.venusProjectID, string(timeline), filled.FewAssets, filled.StarredLeftOut, now); err != nil || !ok {
+		if ok, err := tx.FinishVenus(ctx, run.venusProjectID, string(timeline),
+			db.VenusMade{Shortened: result.Shortened, FewGoodPictures: result.FewGoodPictures}, now); err != nil || !ok {
 			return err
 		}
 		if err := tx.SetVenusTag(ctx, run.venusProjectID, tag); err != nil {
@@ -214,7 +167,8 @@ func (s *Store) arrange(ctx context.Context, run *jobRun) (any, error) {
 		for _, choices := range kept {
 			candidateCount += len(choices)
 		}
-		fields := workflowFields{"slots": total, "meanCandidates": float64(candidateCount) / float64(max(1, total))}
+		fields := workflowFields{"slots": total, "length": string(run.venusFilm.Length), "filmSeconds": film.Duration,
+			"shortened": result.Shortened, "goodPictures": len(run.venusFilm.Good), "meanCandidates": float64(candidateCount) / float64(max(1, total))}
 		if err := s.recordGenerationEnd(ctx, tx, row, "generate.done", fields); err != nil {
 			return err
 		}

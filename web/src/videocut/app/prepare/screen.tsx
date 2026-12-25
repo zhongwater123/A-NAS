@@ -21,7 +21,7 @@ function useViewModel(work: Project) {
     work,
     /** 勾选 and 星标, saved as they change. */
     selection,
-    /** The song, aspect and style, saved as they change, and the last song of the catalog the project had ready. */
+    /** The song, aspect, length and style, saved as they change, and the last song of the catalog the project had ready. */
     settings: { ...settings, lastSongOf, rememberSong },
     /** 开始生成. */
     generate,

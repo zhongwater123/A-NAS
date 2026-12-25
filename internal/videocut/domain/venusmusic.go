@@ -1,7 +1,6 @@
 package domain
 
 import (
-	"encoding/json"
 	"fmt"
 	"math"
 	"slices"
@@ -123,43 +122,17 @@ func (m VenusMusic) WithStarSlots(required int) VenusMusic {
 	return m
 }
 
-// VenusMusicOf is the music of a film cut to structure's song (决策 2):
-// the span VenusFilmSpan gives; each of allin1's sections within it is a
-// part, its edges moved to the nearest downbeat, and a part shorter than a
-// second merged into the one before (the first into the next). A chorus
-// takes a slot a bar, the other sections one every two bars, counted from
-// the part's start, the film's last part counted back from its end so that
-// its last shot is whole (music.py's parts); a slot shorter than half a
+// venusMusicForSpan is the music of a film cut to span of structure's song
+// (决策 2): each of allin1's sections within it is a part, its edges moved
+// to the nearest downbeat, and a part shorter than a second merged into the
+// one before (the first into the next). Every section takes a slot a bar
+// (docs/specs/venus-pick-by-pictures.md, 方案 1); a slot shorter than half a
 // second is merged into the one before (the first into the next). A slot
-// longer than the FFmpeg Worker renders (12 seconds, as a slow song's two
-// bars or a gap in the downbeats can make) is cut at the downbeat nearest
-// its middle, a beat without one, its middle without beats, until none is
-// (#899 review). The slots cover the span end to end, every edge on a
-// downbeat but those cuts. False when the song has no span.
-func VenusMusicOf(structure videocutcompute.Structure) (VenusMusic, bool) {
-	span, ok := VenusFilmSpan(structure)
-	if !ok {
-		return VenusMusic{}, false
-	}
-	return venusMusicForSpan(structure, span)
-}
-
-// VenusProjectMusic covers the full catalog recording, even if the first
-// downbeat comes after silence or the last bar ends before the recording.
-// Only legacy imported songs keep their original excerpt rule.
-func VenusProjectMusic(song VenusSong, structure videocutcompute.Structure) (VenusMusic, bool) {
-	if song.Source != VenusSongBuiltin {
-		return VenusMusicOf(structure)
-	}
-	downbeats := sortedPositive(structure.Downbeats)
-	if song.Duration == nil || !(*song.Duration >= venusMinPart && *song.Duration <= VenusMaxSongSeconds) ||
-		len(downbeats) < 2 || downbeats[1] > *song.Duration {
-		return VenusMusic{}, false
-	}
-	return venusMusicForSpan(structure, VenusSpan{End: *song.Duration})
-}
-
-func venusMusicForSpan(structure videocutcompute.Structure, span VenusSpan) (VenusMusic, bool) {
+// longer than the FFmpeg Worker renders (12 seconds, as a gap in the
+// downbeats can make) is cut at the downbeat nearest its middle, a beat
+// without one, its middle without beats, until none is (#899 review). The
+// slots cover the span end to end, every edge on a downbeat but those cuts.
+func venusMusicForSpan(structure videocutcompute.Structure, span VenusSpan) VenusMusic {
 	downbeats := sortedPositive(structure.Downbeats)
 	beats := sortedPositive(structure.Beats)
 	music := VenusMusic{Span: span, Tempo: structure.BPM, Bar: medianStep(downbeats), Beats: []float64{}}
@@ -200,33 +173,19 @@ func venusMusicForSpan(structure videocutcompute.Structure, span VenusSpan) (Ven
 		}
 		pieces = slices.Delete(pieces, i, i+1)
 	}
-	for n, p := range pieces {
+	for _, p := range pieces {
 		section := VenusSection(p.label)
 		level, ok := venusLevels[p.label]
 		if !ok {
 			level = "中等"
 		}
-		var inside []float64
+		cuts := []float64{p.start}
 		for _, line := range downbeats {
 			if p.start+venusMinSlot < line && line < p.end-venusMinSlot {
-				inside = append(inside, line)
+				cuts = append(cuts, line)
 			}
 		}
-		lines := inside
-		if section != VenusChorus {
-			lines = nil
-			if n == len(pieces)-1 {
-				// Back from the end: an odd bar falls at the part's start.
-				for k := len(inside) - 2; k >= 0; k -= 2 {
-					lines = append([]float64{inside[k]}, lines...)
-				}
-			} else {
-				for k := 1; k < len(inside); k += 2 {
-					lines = append(lines, inside[k])
-				}
-			}
-		}
-		cuts := append(append([]float64{p.start}, lines...), p.end)
+		cuts = append(cuts, p.end)
 		for i := 1; i < len(cuts) && len(cuts) > 2; {
 			if cuts[i]-cuts[i-1] >= venusMinSlot {
 				i++
@@ -252,7 +211,7 @@ func venusMusicForSpan(structure videocutcompute.Structure, span VenusSpan) (Ven
 		}
 		music.Parts = append(music.Parts, part)
 	}
-	return music, true
+	return music
 }
 
 // VenusSlotSpan is a slot as the contract names it (VideoCutSlotSpan):
@@ -307,38 +266,6 @@ func VenusPartsOf(music VenusMusic) []VenusPart {
 // VenusStructureOf is the answer of GET .../song for song and its music.
 func VenusStructureOf(song VenusSong, music VenusMusic) VenusSongStructure {
 	return VenusSongStructure{Song: song, From: music.Span.Start, To: music.Span.End, Parts: VenusPartsOf(music), Beats: music.Beats}
-}
-
-// VenusPlanMusic is music as the planning reads it (决策 2): the first
-// release's shape (ai/anas_videocut/algo/music.py from_structure), each
-// part's start, end, level and slots in seconds into the film, with the
-// song's title. The Python side's tests read the same sample
-// (testdata/venus-plan-brief.json).
-func VenusPlanMusic(title string, music VenusMusic) json.RawMessage {
-	type part struct {
-		Start float64      `json:"start"`
-		End   float64      `json:"end"`
-		Level string       `json:"level"`
-		Label string       `json:"label"`
-		Slots [][2]float64 `json:"slots"`
-	}
-	parts := make([]part, 0, len(music.Parts))
-	for _, p := range music.Parts {
-		slots := make([][2]float64, 0, len(p.Slots))
-		for _, s := range p.Slots {
-			slots = append(slots, [2]float64{s.Start, s.End})
-		}
-		parts = append(parts, part{Start: p.Start, End: p.End, Level: p.Level, Label: p.Label, Slots: slots})
-	}
-	encoded, _ := json.Marshal(struct {
-		Song    string     `json:"song"`
-		Tempo   float64    `json:"tempo"`
-		Bar     float64    `json:"bar"`
-		Excerpt [2]float64 `json:"excerpt"`
-		Seconds float64    `json:"seconds"`
-		Parts   []part     `json:"parts"`
-	}{title, music.Tempo, music.Bar, [2]float64{music.Span.Start, music.Span.End}, venusRound(music.Span.Seconds()), parts})
-	return encoded
 }
 
 // venusRound keeps a time to the hundredth of a second allin1 gives it in,
