@@ -89,6 +89,13 @@ import styles from "./transfers.module.css";
 type View = "current" | "uploads" | "downloads" | "history";
 type HistoryFilter = "all" | "upload" | "download" | "unfinished";
 
+const historyFilters: ReadonlyArray<readonly [HistoryFilter, string]> = [
+  ["all", "全部"],
+  ["upload", "上传"],
+  ["download", "下载"],
+  ["unfinished", "失败与取消"],
+];
+
 // visibleFiles bounds how many rows an expanded batch shows at first.
 const visibleFiles = 100;
 
@@ -101,6 +108,7 @@ export function TransferCenter({
 }) {
   const snapshot = useTransfers();
   const root = useRef<HTMLDivElement>(null);
+  const heading = useRef<HTMLHeadingElement>(null);
   const shown = useWindowShown(root);
   useEffect(() => (shown ? transferStore.watch() : undefined), [shown]);
   const [view, setView] = useState<View>("current");
@@ -195,7 +203,9 @@ export function TransferCenter({
       <main className={styles.tcMain}>
         <header className={styles.tcHead}>
           <div>
-            <h2>{titles[view][0]}</h2>
+            <h2 ref={heading} tabIndex={-1}>
+              {titles[view][0]}
+            </h2>
             {subtitle && <p id={historyHintID}>{subtitle}</p>}
           </div>
           <div className={styles.tcHeadActions}>
@@ -235,7 +245,9 @@ export function TransferCenter({
         </header>
 
         <div className={styles.tcScroll}>
-          {snapshot.listError && <ListReadFailure stale={snapshot.loaded} />}
+          {snapshot.listError && (
+            <ListReadFailure stale={snapshot.loaded} onFocusedRetry={() => heading.current?.focus()} />
+          )}
           {/* In every view: a failed upload is removed from the running ones. */}
           {[...(snapshot.dismissals?.values() ?? [])].map((attempt) => (
             <div key={attempt.id} role="status">
@@ -282,21 +294,40 @@ export function TransferCenter({
           )}
           {view === "history" && history.length > 0 && (
             <div className={styles.tcFilters} role="radiogroup" aria-label="筛选传输记录">
-              {(
-                [
-                  ["all", "全部"],
-                  ["upload", "上传"],
-                  ["download", "下载"],
-                  ["unfinished", "失败与取消"],
-                ] as Array<[HistoryFilter, string]>
-              ).map(([value, label]) => (
+              {historyFilters.map(([value, label], index) => (
                 <button
                   key={value}
                   type="button"
                   role="radio"
                   aria-checked={filter === value}
+                  tabIndex={filter === value ? 0 : -1}
                   className={filter === value ? styles.active : ""}
                   onClick={() => setFilter(value)}
+                  onKeyDown={(event) => {
+                    if (event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return;
+                    let next: number;
+                    switch (event.key) {
+                      case "ArrowLeft":
+                      case "ArrowUp":
+                        next = (index + historyFilters.length - 1) % historyFilters.length;
+                        break;
+                      case "ArrowRight":
+                      case "ArrowDown":
+                        next = (index + 1) % historyFilters.length;
+                        break;
+                      case "Home":
+                        next = 0;
+                        break;
+                      case "End":
+                        next = historyFilters.length - 1;
+                        break;
+                      default:
+                        return;
+                    }
+                    event.preventDefault();
+                    setFilter(historyFilters[next][0]);
+                    event.currentTarget.parentElement?.querySelectorAll<HTMLButtonElement>("button")[next]?.focus();
+                  }}
                 >
                   {label}
                 </button>
@@ -391,7 +422,7 @@ function Overview({
   );
 }
 
-function ListReadFailure({ stale }: { stale: boolean }) {
+function ListReadFailure({ stale, onFocusedRetry }: { stale: boolean; onFocusedRetry: () => void }) {
   const [retrying, startRetry] = useTransition();
   return (
     <div className={`${styles.tcBanner} ${styles.warning} ${notices.warning}`}>
@@ -406,7 +437,10 @@ function ListReadFailure({ stale }: { stale: boolean }) {
         type="button"
         className={`${styles.tcButton} ${notices.tcButton}`}
         disabled={retrying}
-        onClick={() => startRetry(() => transferStore.retryList())}
+        onClick={(event) => {
+          if (document.activeElement === event.currentTarget) onFocusedRetry();
+          startRetry(() => transferStore.retryList());
+        }}
       >
         <RotateCcw />
         {retrying ? "正在重试…" : "重试读取"}
