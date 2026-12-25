@@ -1,4 +1,5 @@
 import { APIError, call, client } from "../api/client";
+import type { FileSearchMatch } from "../api.generated";
 import { compareEntries } from "../lib/fileNames";
 import { decodeText } from "../lib/textEncoding";
 
@@ -11,6 +12,10 @@ export const listEntries = async (spaceId: string, parentId = "", signal?: Abort
       client.GET("/api/v1/spaces/{spaceId}/entries", { signal, params: { path: { spaceId }, query: { parentId } } }),
     )
   ).items.sort(compareEntries);
+export type { FileSearchMatch };
+// searchFiles finds files and folders by name in every space the member sees.
+export const searchFiles = (q: string, signal?: AbortSignal) =>
+  call(client.GET("/api/v1/files/search", { params: { query: { q } }, signal }));
 export const createDirectory = (spaceId: string, parentId: string, name: string) =>
   call(
     client.POST("/api/v1/spaces/{spaceId}/directories", { params: { path: { spaceId } }, body: { parentId, name } }),

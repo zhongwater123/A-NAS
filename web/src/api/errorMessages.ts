@@ -56,6 +56,12 @@ const domains = {
     invalid_motion_photo: "动态照片无效：视频须完整且不超过 30 秒",
     interrupted: "相册服务重启，这个文件没有导入完，请重新上传",
   },
+  fileSearch: {
+    // The query is empty or longer than the server takes.
+    validation_failed: "搜索词需要 1 到 100 个字",
+    // More searches of the member's run or wait than the server keeps.
+    search_busy: "同时进行的搜索太多，请稍后再试",
+  },
   shares: {
     request_id_unavailable: "浏览器无法生成请求标识，请更新浏览器后重试。",
     share_not_found: "找不到这次分享，可能已被删除",

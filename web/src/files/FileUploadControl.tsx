@@ -13,9 +13,11 @@ export interface FilePicker {
 
 // FileUploadControl is the floating upload button and its menu: files, or a
 // folder that keeps its structure. The picker stays bound to the visit that
-// opened it, including when it opens as a fallback from a failed drop.
+// opened it, including when it opens as a fallback from a failed drop: that
+// also works while the button is not shown.
 export function FileUploadControl({
   enabled,
+  buttonShown,
   menuOpen,
   onMenuOpen,
   onBeforePick,
@@ -23,6 +25,7 @@ export function FileUploadControl({
   pickerRef,
 }: {
   enabled: boolean;
+  buttonShown: boolean;
   menuOpen: boolean;
   onMenuOpen: (open: boolean) => void;
   onBeforePick: () => void;
@@ -87,17 +90,19 @@ export function FileUploadControl({
           </div>
         </>
       )}
-      <button
-        className={styles.fileFloatingUpload}
-        aria-label="上传到当前目录"
-        title="上传到当前目录"
-        aria-haspopup="menu"
-        aria-expanded={menuOpen}
-        disabled={!enabled}
-        onClick={() => onMenuOpen(!menuOpen)}
-      >
-        <Upload />
-      </button>
+      {buttonShown && (
+        <button
+          className={styles.fileFloatingUpload}
+          aria-label="上传到当前目录"
+          title="上传到当前目录"
+          aria-haspopup="menu"
+          aria-expanded={menuOpen}
+          disabled={!enabled}
+          onClick={() => onMenuOpen(!menuOpen)}
+        >
+          <Upload />
+        </button>
+      )}
       <input
         ref={fileInputRef}
         type="file"

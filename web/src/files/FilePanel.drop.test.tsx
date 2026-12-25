@@ -307,6 +307,27 @@ it.each(["same", "changed"] as const)(
   },
 );
 
+// The results hide the upload button, but what is dropped still goes into the
+// open folder, and a drop that could not be read falls back to the picker.
+it("reviews a drop made while File Search's results are shown", async () => {
+  const { enqueue } = await openFiles();
+  const native = vi.spyOn(HTMLInputElement.prototype, "click").mockImplementation(() => undefined);
+  await userEvent.click(screen.getByRole("button", { name: "所有空间" }));
+  await userEvent.type(screen.getByLabelText("搜索所有空间"), "没有");
+  await screen.findByText("没有找到“没有”");
+  expect(screen.queryByRole("button", { name: "上传到当前目录" })).not.toBeInTheDocument();
+  dropEntries([partial()]);
+  const picker = screen.getByLabelText("选择要上传的文件") as HTMLInputElement;
+  await userEvent.click(within(await review()).getByRole("button", { name: "改用文件选择器" }));
+  expect(native.mock.contexts).toEqual([picker]);
+  const replacement = txt("new.txt");
+  fireEvent.change(picker, { target: { files: [replacement] } });
+  expect(enqueue).toHaveBeenCalledExactlyOnceWith([{ file: replacement, directories: [] }], {
+    ...destination(),
+    parentId: "",
+  });
+});
+
 it("does not intercept a foreground sibling's Escape and retains its own review until explicit action", async () => {
   const siblingEscape = vi.fn();
   function DesktopProbe({ panel }: { panel: ReactNode }) {

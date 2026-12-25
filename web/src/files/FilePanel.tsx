@@ -18,6 +18,7 @@ import { VersionsDialog } from "../backup/VersionsDialog";
 import { useWindowActive } from "../desktop/windowActivation";
 import { nameErrorText, nameProblem } from "../lib/fileNames";
 import { carriesFiles, type PickedFile } from "../lib/pickedFiles";
+import { scrollInside } from "../lib/scroll";
 import { spaceLabel as kindLabel } from "../lib/spaces";
 import { lastPointerWasTouch, touchScreen } from "../lib/touch";
 import { displayName, usePeople } from "../people/people";
@@ -26,12 +27,13 @@ import { useShares } from "../shares/SharesProvider";
 import { transferStore, type UploadTarget } from "../transfers/store";
 import { useToasts } from "../ui/feedback";
 import { useWindowShown } from "../ui/useWindowShown";
-import { createDirectory, unconfirmedFileReceipt } from "./api";
+import { createDirectory, type FileSearchMatch, unconfirmedFileReceipt } from "./api";
 import { FileContextMenu, FileContextMenuState } from "./FileContextMenu";
 import { DeleteDialog, RenameDialog, type RenameError } from "./FileDialogs";
 import { FileDropReview } from "./FileDropReview";
 import { FileInspector } from "./FileInspector";
 import { FileList } from "./FileList";
+import { FileSearchResults } from "./FileSearchResults";
 import { FileSidebar } from "./FileSidebar";
 import { FileStatusBar } from "./FileStatusBar";
 import { FileCommandBar, FileCommands, FileNavigationBar, FileOrderBar } from "./FileToolbar";
@@ -197,6 +199,16 @@ export function FilePanel({
   // An automatic refresh of a listing already read does not hold it back.
   const unverified = receiptTarget && (loading || Boolean(listingError || spaceError || receiptSpaceMissing));
   const [query, setQuery] = useState("");
+  // The search box searches every space the member sees instead of filtering
+  // the open folder; the choice stays while the window is open.
+  const [searchAll, setSearchAll] = useState(false);
+  // revealing is the File Search match to show once its folder has loaded;
+  // an empty ID only gives the list the focus.
+  const revealing = useRef<{ id: string }>(undefined);
+  // arrivingID is the File Search match to select when its folder opens.
+  const [arrivingID, setArrivingID] = useState("");
+  // Refresh asks File Search again while its results stand in for the folder.
+  const [searchRevision, setSearchRevision] = useState(0);
   const [view, setView] = useState<FileView>("list");
   const [viewMenuOpen, setViewMenuOpen] = useState(false);
   // Shift keeps the last-clicked anchor even if a modifier click deselected it.
@@ -296,9 +308,10 @@ export function FilePanel({
   if (moved || requested) {
     setQuery("");
     if (moved || !viewingID) {
-      setSelectedItemID("");
-      setSelectedItemIDs([]);
+      setSelectedItemID(arrivingID);
+      setSelectedItemIDs(arrivingID ? [arrivingID] : []);
     }
+    if (arrivingID) setArrivingID("");
     setPendingDelete(undefined);
     setContextMenu(undefined);
   }
@@ -330,7 +343,6 @@ export function FilePanel({
   }, [contextMenu]);
   const selectedSpace = spaces.find((space) => space.id === spaceID);
   const viewing = selectedSpace?.viewing;
-  const creatingFolder = creatingDirectory && !viewing;
   const showResources = selectedSpace?.kind === "private" && !viewing && trail.length === 0;
   const opens = touchScreen() ? "点按" : "双击";
   const browserItems = useMemo(
@@ -340,9 +352,13 @@ export function FilePanel({
   // Searching changes visibility, not the folder's existing order.
   const orderedItems = useMemo(() => sortFiles(browserItems, order), [browserItems, order]);
   const normalizedQuery = query.trim().toLocaleLowerCase("zh-CN");
-  const visibleItems = orderedItems.filter((item) =>
-    `${item.name} ${item.type}`.toLocaleLowerCase("zh-CN").includes(normalizedQuery),
-  );
+  // While File Search's results stand in for the folder, no item of the
+  // folder is shown, so none is acted on.
+  const searchingAll = searchAll && normalizedQuery !== "";
+  const creatingFolder = creatingDirectory && !viewing && !searchingAll;
+  const visibleItems = searchingAll
+    ? []
+    : orderedItems.filter((item) => `${item.name} ${item.type}`.toLocaleLowerCase("zh-CN").includes(normalizedQuery));
   // The commands, the details pane, the menus and taps act on what the list
   // shows: an item the search hides is not acted on, and comes back selected
   // when the search is cleared.
@@ -405,7 +421,7 @@ export function FilePanel({
     !renaming &&
     !viewingID &&
     !versionsOf &&
-    !creatingDirectory &&
+    !creatingFolder &&
     !activity &&
     !uploadMenuOpen
       ? dropped.drop
@@ -424,6 +440,27 @@ export function FilePanel({
     };
   }, [overlay]);
 
+  useEffect(() => {
+    const list = listRef.current;
+    const target = revealing.current;
+    if (!target || !list || loading) return;
+    if (target.id && !selectedItemIDs.includes(target.id)) {
+      revealing.current = undefined;
+      return;
+    }
+    const element = Array.from(list.querySelectorAll<HTMLElement>("[data-file-item]")).find(
+      (candidate) => candidate.dataset.fileItem === target.id,
+    );
+    if (target.id && !element) return;
+    if (element) scrollInside(list, element, false, 0.3);
+    // The result that was clicked is gone, so the focus is on the page;
+    // focus the member moved meanwhile, to a form or the search box, stays.
+    const focused = document.activeElement;
+    if (!focused || focused === document.body || list.contains(focused)) list.focus({ preventScroll: true });
+    revealing.current = undefined;
+  }, [loading, entries, selectedItemIDs]);
+
+  // Nothing is pasted or made in the folder File Search's results hide.
   const available = selectionCommands({
     items: selectedItems,
     item: selectedItem,
@@ -433,7 +470,7 @@ export function FilePanel({
     parentID,
     viewing: Boolean(viewing),
     loading: loading || unverified,
-    busy: Boolean(activity),
+    busy: Boolean(activity) || searchingAll,
   });
   // At a stopped destination, only the explicit continuation may send writes.
   const renameNeedsRead = Boolean(renameHere && !listingFresh);
@@ -466,7 +503,7 @@ export function FilePanel({
       setError(`“${renaming.name}”的重命名未确认：${renameError.text}`);
     setReselect(confirmationUnavailable ? (listingUnavailable ? undefined : "unavailable") : "changed");
   } else if (pendingDelete && !activity && !canRemove) setPendingDelete(undefined);
-  const canCreate = Boolean(spaceID) && !viewing && !activity && !unverified;
+  const canCreate = Boolean(spaceID) && !viewing && !activity && !unverified && !searchingAll;
   const canReorder = order.sortBy === "manual" && !normalizedQuery && !loading && !activity;
   const reorderPeers =
     canReorder && selectedItem
@@ -536,8 +573,36 @@ export function FilePanel({
     setReceiptTarget(false);
     setTrail((value) => [...value, { id: entry.id, name: entry.name }]);
   };
+  // openMatch opens the folder that holds a File Search match and selects
+  // it; a folder that matched opens itself. The list takes the focus, and
+  // the match is scrolled to once its folder has loaded.
+  const openMatch = (match: FileSearchMatch) => {
+    const folders = match.folders.map((folder) => ({ id: folder.id, name: folder.name }));
+    const folder = match.kind === "directory";
+    const target = folder ? match.id : (match.parentId ?? "");
+    setReceiptTarget(false);
+    revealing.current = { id: folder ? "" : match.id };
+    // The open folder is read again: the match may have come after its
+    // listing.
+    if (match.spaceId === spaceID && target === parentID) reload();
+    // A change of folder clears the selection; the match is selected there.
+    else setArrivingID(folder ? "" : match.id);
+    setSpaceID(match.spaceId);
+    setTrail(folder ? [...folders, { id: match.id, name: match.name }] : folders);
+    setQuery("");
+    setSelectedItemID(folder ? "" : match.id);
+    setSelectedItemIDs(folder ? [] : [match.id]);
+    setCreatingDirectory(false);
+    setContextMenu(undefined);
+    setCollapsedSpaceIDs((current) => current.filter((id) => id !== match.spaceId));
+  };
+  const spaceName = (id: string) => {
+    const space = spaces.find((candidate) => candidate.id === id);
+    return space ? spaceLabel(space, ownerName(space)) : "空间";
+  };
   const rediscoverReceipt = receiptTarget && Boolean(receiptSpaceMissing || spaceError);
   const refreshAll = () => {
+    if (searchingAll) setSearchRevision((value) => value + 1);
     if (!spaceID || rediscoverReceipt) void loadSpaces();
     else reload();
     if (!receiptTarget) void refreshVolume();
@@ -1072,6 +1137,8 @@ export function FilePanel({
           locationLabel={selectedSpaceLabel}
           query={query}
           onQuery={setQuery}
+          searchAll={searchAll}
+          onSearchAll={setSearchAll}
           onNavigate={navigateTo}
           onRefresh={refreshAll}
           onChooseSpace={chooseSpace}
@@ -1271,33 +1338,44 @@ export function FilePanel({
           />
         )}
 
-        <FileList
-          view={view}
-          items={visibleItems}
-          selectedIDs={selectedSet}
-          order={order}
-          loading={loading}
-          hasSpace={Boolean(spaceID)}
-          discoveringSpaces={!spaceID && discoveringSpaces}
-          readFailed={Boolean(readError)}
-          query={query}
-          viewing={Boolean(viewing)}
-          dragProps={dragProps}
-          onSort={changeSort}
-          onSelect={selectItem}
-          onBoxSelect={selectBox}
-          onOpen={tapItem}
-          onContextMenu={showContextMenu}
-          onClearQuery={() => setQuery("")}
-          onKeyDown={keyDown}
-          shellRef={listRef}
-        />
+        {searchingAll ? (
+          <FileSearchResults
+            userID={userID}
+            query={query}
+            revision={searchRevision}
+            spaceName={spaceName}
+            onOpen={openMatch}
+          />
+        ) : (
+          <FileList
+            view={view}
+            items={visibleItems}
+            selectedIDs={selectedSet}
+            order={order}
+            loading={loading}
+            hasSpace={Boolean(spaceID)}
+            discoveringSpaces={!spaceID && discoveringSpaces}
+            readFailed={Boolean(readError)}
+            query={query}
+            viewing={Boolean(viewing)}
+            dragProps={dragProps}
+            onSort={changeSort}
+            onSelect={selectItem}
+            onBoxSelect={selectBox}
+            onOpen={tapItem}
+            onContextMenu={showContextMenu}
+            onClearQuery={() => setQuery("")}
+            onKeyDown={keyDown}
+            shellRef={listRef}
+          />
+        )}
         {!viewing && spaceID && (
           <FileUploadControl
             key={orderScope}
             pickerRef={pickerRef}
             enabled={Boolean(uploadTarget)}
-            menuOpen={Boolean(uploadTarget) && uploadMenuOpen}
+            buttonShown={!searchingAll}
+            menuOpen={Boolean(uploadTarget) && uploadMenuOpen && !searchingAll}
             onMenuOpen={setUploadMenuOpen}
             onBeforePick={dropped.reset}
             onUpload={upload}
@@ -1316,15 +1394,17 @@ export function FilePanel({
             </div>
           </div>
         )}
-        <FileStatusBar
-          shown={visibleItems}
-          total={browserItems.length}
-          filtered={Boolean(query)}
-          spaceID={spaceID}
-          view={view}
-          preparingDownloads={preparing}
-          onOpenTransfers={onOpenTransfers}
-        />
+        {!searchingAll && (
+          <FileStatusBar
+            shown={visibleItems}
+            total={browserItems.length}
+            filtered={Boolean(query)}
+            spaceID={spaceID}
+            view={view}
+            preparingDownloads={preparing}
+            onOpenTransfers={onOpenTransfers}
+          />
+        )}
       </section>
 
       <div
