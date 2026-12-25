@@ -149,34 +149,44 @@ export interface Toast {
 // className, on the toasts' container, lets a window's own stylesheet tell
 // them apart.
 export function useToasts(className = "") {
-  const [toasts, setToasts] = useState<Toast[]>([]);
+  const [toasts, setToasts] = useState<(Toast & { expiresAt: number })[]>([]);
   const next = useRef(0);
-  // Pending dismissals end with the window that showed them; a timer left
-  // behind would fire after a test's jsdom is gone.
-  const timers = useRef(new Set<number>());
+  const timers = useRef(new Map<number, number>());
   useEffect(
     () => () => {
-      for (const timer of timers.current) window.clearTimeout(timer);
+      for (const timer of timers.current.values()) window.clearTimeout(timer);
+      timers.current.clear();
     },
     [],
   );
   const dismiss = useCallback((id: number) => setToasts((current) => current.filter((toast) => toast.id !== id)), []);
-  const toast = useCallback(
-    (text: string, tone: Toast["tone"] = "success", action?: Toast["action"]) => {
-      if (!text) return;
-      const id = ++next.current;
-      setToasts((current) => [...current.slice(-2), { id, text, tone, action }]);
+  // Only committed, visible messages own timers. Keep the original deadline
+  // for surviving messages rather than resetting the clock on each insertion.
+  useEffect(() => {
+    for (const [id, timer] of timers.current) {
+      if (!toasts.some((item) => item.id === id)) {
+        window.clearTimeout(timer);
+        timers.current.delete(id);
+      }
+    }
+    for (const item of toasts) {
+      if (timers.current.has(item.id)) continue;
       const timer = window.setTimeout(
         () => {
-          timers.current.delete(timer);
-          dismiss(id);
+          timers.current.delete(item.id);
+          dismiss(item.id);
         },
-        tone === "error" ? 7000 : 4500,
+        Math.max(0, item.expiresAt - performance.now()),
       );
-      timers.current.add(timer);
-    },
-    [dismiss],
-  );
+      timers.current.set(item.id, timer);
+    }
+  }, [toasts, dismiss]);
+  const toast = useCallback((text: string, tone: Toast["tone"] = "success", action?: Toast["action"]) => {
+    if (!text) return;
+    const id = ++next.current;
+    const expiresAt = performance.now() + (tone === "error" ? 7000 : 4500);
+    setToasts((current) => [...current.slice(-2), { id, text, tone, action, expiresAt }]);
+  }, []);
   const element = (
     <div className={`${workspaceStyles.bkToasts} ${className}`} aria-live="polite">
       {toasts.map((item) => (
