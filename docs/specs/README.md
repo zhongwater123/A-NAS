@@ -54,6 +54,7 @@
 - [Venus 成片页](venus-cut.md)（draft；PRD M5–M9）
 - [Venus v2 开始页及素材导入](venus-v2-import.md)（draft，v1.12）
 - [Venus 开始页与准备页](venus-start-prepare.md)（draft；PRD M1–M4）
+- [Venus 按画面选片](venus-pick-by-pictures.md)（draft；看图打分、去重、排片，三种成片长度）
 - [Venus 预览代理片](venus-preview-proxy.md)（draft；第 10a 步，素材上传后预转 720p 代理片）
 - [共享工作区](shared-workspace.md)（draft；第一步：共享页面与 agent 修改）
 
