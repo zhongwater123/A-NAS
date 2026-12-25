@@ -549,9 +549,12 @@ func (s *Store) newPlanEpoch(ctx context.Context, tx *db.Tx, jobID, why string) 
 	return tx.EndRounds(ctx, jobID, s.now(), why)
 }
 
-// StartRound records that the round was handed to the member's planning
-// instance as the conversation runRef, before its prompt goes in; a round
-// abandoned or over is refused, and the planner hands nothing to the model.
+// StartRound records that the round was handed to the model, before the
+// first prompt goes in; a round abandoned or over is refused, and the planner
+// hands nothing to the model. runRef is its conversation in the member's
+// planning instance. A round that asks the model about pictures first starts
+// without one, "", and is named once, when its conversation opens
+// (docs/specs/venus-pick-by-pictures.md); a round named keeps its name.
 func (s *Store) StartRound(ctx context.Context, owner, roundID, runRef string) error {
 	if len(runRef) > 128 {
 		return domain.ErrInvalid
@@ -565,7 +568,17 @@ func (s *Store) StartRound(ctx context.Context, owner, roundID, runRef string) e
 		if err != nil {
 			return err
 		}
-		if r.State != RoundClaimed || cancelled {
+		if cancelled {
+			return domain.ErrRoundOver
+		}
+		if r.State == RoundStarted && runRef != "" {
+			named, err := tx.NameStartedRound(ctx, roundID, runRef)
+			if err == nil && !named {
+				return domain.ErrRoundOver
+			}
+			return err
+		}
+		if r.State != RoundClaimed {
 			return domain.ErrRoundOver
 		}
 		return tx.StartRound(ctx, roundID, runRef, s.now())
