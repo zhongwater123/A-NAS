@@ -17,7 +17,7 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-from tests import test_videocut_planner as base
+from tests import test_companion_mcp as companion_tests, test_videocut_planner as base
 
 planner = base.planner
 SAMPLE = json.loads(base.TEMPLATES.with_name("picture-rounds.json").read_text(encoding="utf-8"))
@@ -123,6 +123,30 @@ class PictureRoundTests(unittest.TestCase):
 
     def asked(self, path):
         return [body for _, route, _, body in self.videocut_calls if route == path]
+
+    def test_the_system_tests_scripted_model_answers_a_rounds_requests(self):
+        """The system test's model (ai/assistant-spike/fake_model.py) knows the round's three requests by words of the
+        prompts and answers each from what it lists: without a Hermes runtime the system test leaves the round out, and
+        a change of those words would go unseen."""
+        path = Path(__file__).resolve().parents[1] / "assistant-spike" / "fake_model.py"
+        with patch("sys.argv", [str(path), "model.sock", "model.jsonl"]):
+            model = companion_tests._exec("fake_model", path)
+        self.model_answers = []
+        self.cycle()
+        score, dedup = (body["messages"] for _, _, _, body in self.model_calls)
+        ids = [p["id"] for p in NEXT["score"]["pictures"]]
+        self.assertEqual(model.asked(score), ("score", ids))
+        self.assertEqual(json.loads(model.decide(score)["text"]), {"scores": {key: 7 if n else 4 for n, key in enumerate(ids)}})
+        self.assertEqual(json.loads(model.decide(dedup)["text"]), {"groups": [NEXT["dedup"]["kept"][:2]]})
+        prompt = next(m["params"]["text"] for m in self.hermes.sent if m.get("method") == "prompt.submit")
+        messages, tool = [{"role": "user", "content": prompt}], "mcp__videocut__videocut_submit_film"
+        self.assertEqual(model.asked(messages), ("film", [p["id"] for p in NEXT["film"]["pictures"]]))
+        for said, want in (("不合格：第 1 段要 2 个画面，给了 1 个", ["1/1"]), ("排片已收下", ["1/1", "3/1"])):
+            chosen = model.decide(messages, [tool])
+            self.assertEqual(chosen.get("tool"), tool, chosen)
+            self.assertEqual(json.loads(chosen["args"])["answer"]["parts"], [{"summary": "系统测试的第 1 段", "pictures": want}])
+            messages += [{"role": "assistant", "content": ""}, {"role": "tool", "content": said}]
+        self.assertEqual(model.decide(messages, [tool]), {"text": "[SILENT]"})
 
     def test_a_round_goes_as_the_shared_sample_says(self):
         self.cycle()
