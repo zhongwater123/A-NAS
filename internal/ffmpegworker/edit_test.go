@@ -530,13 +530,14 @@ func TestASegmentCutShortIsAnError(t *testing.T) {
 	}
 }
 
-// realSample makes a test video with FFmpeg, or skips.
+// realSample makes a test video with FFmpeg, or ends the test as a missing
+// codec: skipped, or failed when the codecs are required (#864).
 func realSample(t *testing.T, tools Tools, name, source string) *os.File {
 	t.Helper()
 	path := filepath.Join(t.TempDir(), name)
 	output, err := exec.Command(tools.FFmpeg, append([]string{"-hide_banner", "-v", "error"}, append(strings.Fields(source), path)...)...).CombinedOutput()
 	if err != nil {
-		t.Skipf("FFmpeg cannot make %s: %v %s", name, err, output)
+		codectest.Missing(t, "FFmpeg cannot make %s: %v %s", name, err, output)
 	}
 	file, err := os.Open(path)
 	if err != nil {
@@ -577,7 +578,7 @@ func probeJSON(t *testing.T, tools Tools, path string, args ...string) map[strin
 func TestRealFFmpegFrames(t *testing.T) {
 	tools, ok := LocalTools()
 	if !ok {
-		t.Skip("FFmpeg is not installed")
+		codectest.Missing(t, "FFmpeg is not installed")
 	}
 	video := realSample(t, tools, "wide.mp4", "-f lavfi -i testsrc2=size=1280x720:rate=29.97:duration=4 -c:v libx264 -pix_fmt yuv420p")
 	local := Local{Tools: cappedTools(t, tools)}
@@ -644,7 +645,7 @@ func TestRealFFmpegFrames(t *testing.T) {
 func TestRealFFmpegRangesJoin(t *testing.T) {
 	tools, ok := LocalTools()
 	if !ok {
-		t.Skip("FFmpeg is not installed")
+		codectest.Missing(t, "FFmpeg is not installed")
 	}
 	// Every frame of testsrc2 differs from the one before it.
 	video := realSample(t, tools, "moving.mp4", "-f lavfi -i testsrc2=size=640x360:rate=29.97:duration=7 -c:v libx264 -pix_fmt yuv420p")
@@ -713,7 +714,7 @@ func TestRealFFmpegRangesJoin(t *testing.T) {
 func TestRealFFmpegFilm(t *testing.T) {
 	tools, ok := LocalTools()
 	if !ok {
-		t.Skip("FFmpeg is not installed")
+		codectest.Missing(t, "FFmpeg is not installed")
 	}
 	wide := realSample(t, tools, "wide.mp4", "-f lavfi -i testsrc2=size=1280x720:rate=29.97:duration=8 -c:v libx264 -pix_fmt yuv420p -g 60")
 	tall := realSample(t, tools, "tall.mp4", "-f lavfi -i testsrc2=size=720x1280:rate=30:duration=5 -c:v libx264 -pix_fmt yuv420p")
@@ -845,7 +846,7 @@ func TestRealFFmpegFilm(t *testing.T) {
 func TestRealFFmpegPortraitFilm(t *testing.T) {
 	tools, ok := LocalTools()
 	if !ok {
-		t.Skip("FFmpeg is not installed")
+		codectest.Missing(t, "FFmpeg is not installed")
 	}
 	// White in the middle 440 columns of 1280, black at the sides: cut about
 	// the centre to 9:16 (the middle 405 columns) it is white edge to edge.
@@ -971,7 +972,7 @@ func TestRealFFmpegPortraitFilm(t *testing.T) {
 func TestRealFFmpegSparseSourcesSlowed(t *testing.T) {
 	tools, ok := LocalTools()
 	if !ok {
-		t.Skip("FFmpeg is not installed")
+		codectest.Missing(t, "FFmpeg is not installed")
 	}
 	// Frames at 0 to 5 s; the container lasts 6 s.
 	sparse := realSample(t, tools, "sparse.mp4", "-f lavfi -i testsrc2=size=640x360:rate=1:duration=6 -c:v libx264 -pix_fmt yuv420p")
@@ -1109,7 +1110,7 @@ func TestRealFFmpegSlowingTakesNoMoreMemory(t *testing.T) {
 func TestRealFFmpegSamples(t *testing.T) {
 	tools, ok := LocalTools()
 	if !ok {
-		t.Skip("FFmpeg is not installed")
+		codectest.Missing(t, "FFmpeg is not installed")
 	}
 	song := realSample(t, tools, "song.flac", "-f lavfi -i sine=frequency=440:duration=3:sample_rate=48000 -f lavfi -i sine=frequency=660:duration=3:sample_rate=48000 -filter_complex [0][1]amerge=inputs=2 -c:a flac")
 	for _, request := range []AudioRequest{

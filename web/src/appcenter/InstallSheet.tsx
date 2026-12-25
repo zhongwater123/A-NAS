@@ -14,9 +14,11 @@ import {
   Waypoints,
   X,
 } from "lucide-react";
-import { ReactNode, useCallback, useEffect, useEffectEvent, useState } from "react";
+import { ReactNode, useCallback, useEffect, useEffectEvent, useLayoutEffect, useRef, useState } from "react";
 
-import { APIError } from "../api/client";
+import { APIError, watchSession } from "../api/client";
+import { readInTime } from "../api/readInTime";
+import { validateAppJob } from "../appcenter.validators.generated";
 import { AppJob, CatalogApp, InstallPlan, installApp, readPlan, uninstallApp } from "./api";
 import styles from "./appcenter.module.css";
 import {
@@ -35,72 +37,245 @@ import { AppIcon, JobOutput, Layer, Logins, Progress, RichText } from "./parts";
 
 interface SheetProps {
   app: CatalogApp;
-  onChanged: () => Promise<void>;
+  onChanged: () => Promise<unknown>;
   onClose: () => void;
+}
+
+// Planning and reserving each have a 20s agent deadline. Preparation has
+// a separate minute. Bound the receipt wait, not the background install.
+const receiptLimit = 120_000;
+// Center.Plan reads the catalog, looks up the Host identity and then asks
+// the container agent to render the plan. Two agent calls can each take 20 s.
+const planReadLimit = 60_000;
+
+// The list has a server start time, not a request ID. A same-second or
+// older record cannot establish a newer job; never compare it to this browser's clock.
+function observedInstallStage(app: CatalogApp, previousStart?: string) {
+  const job = app.job;
+  if (job?.appId !== app.id || job.action !== "install" || !validateAppJob(job)) return;
+  if (
+    previousStart !== undefined &&
+    !(Math.floor(Date.parse(job.startedAt) / 1000) > Math.floor(Date.parse(previousStart) / 1000))
+  )
+    return;
+  if (job.state === "running" && app.state === "installing") return "running";
+  if (job.state === "succeeded" && app.state === "installed") return "done";
+  if (job.state === "failed" && (app.state === "available" || app.state === "failed")) return "failed";
 }
 
 // Plan → confirm → progress → result, in one sheet. Once the install is
 // submitted, the stage follows the app's state from the server, so closing
 // the sheet never stops the install.
-export function InstallSheet({ app, busyApp, onChanged, onClose }: SheetProps & { busyApp?: CatalogApp }) {
-  const [submitted, setSubmitted] = useState(app.state === "installing");
+export function InstallSheet({
+  appId,
+  observing,
+  app,
+  busyApp,
+  offline,
+  onChanged,
+  onClose,
+}: Omit<SheetProps, "app"> & {
+  appId: string;
+  observing: boolean;
+  app?: CatalogApp;
+  busyApp?: CatalogApp;
+  offline: ReactNode;
+}) {
+  const [sameSession] = useState(watchSession);
+  const authorized = sameSession();
+  const canReadPlan = authorized && app !== undefined;
+  const [submitted, setSubmitted] = useState(observing);
   // The job this sheet started; until the list catches up, an earlier failed job is not ours.
   const [started, setStarted] = useState<AppJob>();
   const [plan, setPlan] = useState<InstallPlan>();
   // A sheet that opens before the install plans at once.
-  const [planning, setPlanning] = useState(app.state !== "installing");
+  const [planning, setPlanning] = useState(!observing);
   const [submitting, setSubmitting] = useState(false);
   const [failure, setFailure] = useState<string>();
-
-  const fetchPlan = useCallback(
-    () =>
-      readPlan(app.id)
-        .then(setPlan)
-        .catch((error: unknown) => {
-          setFailure(describeError(error));
-        })
-        .finally(() => setPlanning(false)),
-    [app.id],
+  const [missingReceipt, setMissingReceipt] = useState<{ previousStart?: string; reason?: string }>();
+  const [catalogLost, setCatalogLost] = useState(false);
+  const [observedStart, setObservedStart] = useState(() =>
+    observing && app && observedInstallStage(app) ? app.job?.startedAt : undefined,
   );
+  const mounted = useRef(false);
+  const deadline = useRef<number | undefined>(undefined);
+
+  const planRead = useRef<AbortController>(undefined);
+  const present = useRef(false);
+  const attempted = submitting || submitted || missingReceipt !== undefined;
+  if (authorized && attempted && !app && !catalogLost) setCatalogLost(true);
+  if (
+    authorized &&
+    !catalogLost &&
+    observedStart === undefined &&
+    app &&
+    missingReceipt &&
+    observedInstallStage(app, missingReceipt.previousStart)
+  ) {
+    setObservedStart(app.job?.startedAt);
+  }
+  const retirePlan = useCallback(() => {
+    const previous = planRead.current;
+    planRead.current = undefined;
+    previous?.abort();
+  }, []);
+  useLayoutEffect(() => {
+    present.current = canReadPlan;
+    if (canReadPlan) return;
+    retirePlan();
+    // An omitted app retires an unsubmitted plan, not the user's already
+    // submitted or observed job. That operation still owns its receipt.
+    if (!attempted || !authorized) onClose();
+  }, [attempted, authorized, canReadPlan, onClose, retirePlan]);
+
+  const fetchPlan = useCallback(async () => {
+    if (!present.current || !sameSession()) return;
+    retirePlan();
+    const read = new AbortController();
+    planRead.current = read;
+    try {
+      const next = await readInTime((signal) => readPlan(appId, signal), read.signal, planReadLimit);
+      if (planRead.current === read && sameSession()) setPlan(next);
+    } catch (error) {
+      if (planRead.current !== read || !sameSession()) return;
+      const problem =
+        error instanceof DOMException && error.name === "TimeoutError" ? new APIError(0, "plan_read_timeout") : error;
+      setFailure(describeError(problem));
+    } finally {
+      if (planRead.current === read) {
+        planRead.current = undefined;
+        setPlanning(false);
+      }
+    }
+  }, [appId, retirePlan, sameSession]);
   const loadPlan = useCallback(() => {
+    if (!present.current || !sameSession()) return;
     setPlanning(true);
     setPlan(undefined);
     return fetchPlan();
-  }, [fetchPlan]);
-  // Plan once per opening; a retry reloads explicitly.
+  }, [fetchPlan, sameSession]);
+  const dismiss = useCallback(() => {
+    retirePlan();
+    onClose();
+  }, [onClose, retirePlan]);
+  // Plan once per opening; hiding or restoring the window does not replan.
   const planOnOpen = useEffectEvent(() => {
     if (!submitted) void fetchPlan();
   });
-  useEffect(() => planOnOpen(), []);
+  useEffect(() => {
+    mounted.current = true;
+    // Let cleanup retire a development effect replay before it starts a plan.
+    let open = true;
+    queueMicrotask(() => {
+      if (open) planOnOpen();
+    });
+    return () => {
+      open = false;
+      mounted.current = false;
+      retirePlan();
+      window.clearTimeout(deadline.current);
+    };
+  }, [retirePlan]);
 
   const confirm = async () => {
-    if (!plan) return;
+    if (!app || !plan) return;
+    const previousStart = app.job?.startedAt;
     setSubmitting(true);
     setFailure(undefined);
+    const controller = new AbortController();
+    deadline.current = window.setTimeout(() => controller.abort(), receiptLimit);
     try {
-      setStarted(await installApp(app.id, plan.digest));
+      const job = await installApp(app.id, plan.digest, controller.signal);
+      if (!mounted.current) return;
+      if (!validateAppJob(job) || job.appId !== app.id || job.action !== "install") {
+        throw new APIError(202, "malformed_response");
+      }
+      setStarted(job);
       setSubmitted(true);
-      await onChanged();
     } catch (error) {
-      setFailure(describeError(error));
-      if (error instanceof APIError && error.code === "plan_changed") void loadPlan();
+      if (!mounted.current) return;
+      // A lost response from CommitInstall can also reach the browser
+      // as a gateway error. Only a definite rejection allows another POST.
+      if (
+        error instanceof APIError &&
+        (error.code === "apps_disabled" || (error.status >= 400 && error.status < 500 && error.status !== 408))
+      ) {
+        setFailure(describeError(error));
+        if (error.code === "plan_changed") void loadPlan();
+        return;
+      }
+      setMissingReceipt({
+        previousStart,
+        reason: error instanceof APIError && error.status >= 500 ? describeError(error) : undefined,
+      });
     } finally {
+      window.clearTimeout(deadline.current);
       setSubmitting(false);
     }
+    void onChanged();
   };
   const retry = () => {
     setSubmitted(false);
     setStarted(undefined);
+    setMissingReceipt(undefined);
+    setCatalogLost(false);
+    setObservedStart(undefined);
     setFailure(undefined);
     void loadPlan();
   };
 
+  if (!authorized || (!app && !attempted)) return null;
+
+  const statusActions = (
+    <footer className={styles.acSheetFoot}>
+      <button className={styles.acBtn} onClick={dismiss}>
+        关闭
+      </button>
+      <button className={`${styles.acBtn} primary`} onClick={() => void onChanged()}>
+        <RotateCcw />
+        刷新安装状态
+      </button>
+    </footer>
+  );
+  // Returning to the catalog is not proof about the operation whose view
+  // lost its status. Only the same verified receipt or previously observed
+  // job may resume this sheet; never use an unrelated job as its result.
+  const expectedStart = started?.startedAt ?? observedStart;
+  const resumed =
+    catalogLost && app && expectedStart !== undefined && app.job?.startedAt === expectedStart
+      ? observedInstallStage(app)
+      : undefined;
+  if (!app || (catalogLost && !resumed)) {
+    return (
+      <Layer key="catalog-missing" label="安装状态未确认" onDismiss={dismiss}>
+        {offline}
+        <div className={styles.acSheetBody}>
+          <h2>安装状态未确认</h2>
+          <p role="status">
+            {app ? "当前应用清单没有能与这次安装对应的状态" : "当前应用清单没有返回这个应用"}
+            ，不能据此判断安装结果。关闭此面板不会取消已开始的安装。
+          </p>
+        </div>
+        {statusActions}
+      </Layer>
+    );
+  }
+
   // One layer for every stage, so focus and the open animation carry over.
   const failed = installFailed(app) && (!started || app.job?.startedAt === started.startedAt);
-  const stage = !submitted ? "plan" : app.state === "installed" ? "done" : failed ? "failed" : "running";
-  const labels = { plan: "安装计划", running: "安装进度", done: "安装完成", failed: "安装失败" };
+  const observed = missingReceipt && observedInstallStage(app, missingReceipt.previousStart);
+  const submittedStage = app.state === "installed" ? "done" : failed ? "failed" : "running";
+  const stage = resumed ?? (missingReceipt ? (observed ?? "unconfirmed") : submitted ? submittedStage : "plan");
+  const labels = {
+    plan: "安装计划",
+    unconfirmed: "安装状态未确认",
+    running: "安装进度",
+    done: "安装完成",
+    failed: "安装失败",
+  };
   return (
-    <Layer label={labels[stage]} onDismiss={submitting ? undefined : onClose}>
+    <Layer label={labels[stage]} onDismiss={submitting ? undefined : dismiss}>
+      {offline}
       {stage === "plan" && (
         <Review
           app={app}
@@ -114,10 +289,28 @@ export function InstallSheet({ app, busyApp, onChanged, onClose }: SheetProps & 
             setFailure(undefined);
             void loadPlan();
           }}
-          onClose={onClose}
+          onClose={dismiss}
         />
       )}
-      {stage === "running" && <Installing app={app} onClose={onClose} />}
+      {stage === "unconfirmed" && (
+        <>
+          <SheetHead app={app} title={labels.unconfirmed} detail={app.title} />
+          <div className={styles.acSheetBody}>
+            <p role="alert">
+              {missingReceipt?.reason && <>{missingReceipt.reason}。</>}
+              未收到安装回执。请刷新查看应用状态；关闭此面板不会取消已开始的安装。
+            </p>
+          </div>
+          {statusActions}
+        </>
+      )}
+      {observed && (
+        <div className={`${styles.acBannerNote} ${styles.warning}`} role="note">
+          <CircleAlert />
+          未收到安装回执，以下是应用的当前状态。
+        </div>
+      )}
+      {stage === "running" && <Installing app={app} started={started} onClose={onClose} />}
       {stage === "done" && <Finished app={app} onClose={onClose} />}
       {stage === "failed" && <Failed app={app} onClose={onClose} onRetry={retry} />}
     </Layer>
@@ -146,7 +339,13 @@ function Review({ app, plan, planning, submitting, failure, busyApp, onConfirm, 
       <SheetHead
         app={app}
         title={`安装 ${app.title}`}
-        detail={plan ? `版本 ${plan.version || app.version} · 确认后 A-NAS 将执行下列操作` : "正在生成安装计划…"}
+        detail={
+          plan
+            ? `版本 ${plan.version || app.version} · 确认后 A-NAS 将执行下列操作`
+            : planning
+              ? "正在生成安装计划…"
+              : "没有取得可确认的安装计划"
+        }
         onClose={submitting ? undefined : onClose}
       />
       <div className={styles.acSheetBody}>
@@ -353,9 +552,10 @@ function PlanItem({
   );
 }
 
-function Installing({ app, onClose }: { app: CatalogApp; onClose: () => void }) {
-  const elapsed = useElapsed(app.job?.startedAt, app.job?.state === "running");
-  const latest = app.job?.output.at(-1);
+function Installing({ app, started, onClose }: { app: CatalogApp; started?: AppJob; onClose: () => void }) {
+  const job = started && started.startedAt !== app.job?.startedAt ? started : app.job;
+  const elapsed = useElapsed(job?.startedAt, job?.state === "running");
+  const latest = job?.output.at(-1);
   return (
     <>
       <div className={styles.acStage}>
@@ -366,7 +566,7 @@ function Installing({ app, onClose }: { app: CatalogApp; onClose: () => void }) 
         <p>拉取镜像和启动容器可能需要几分钟{elapsed && ` · 已用时 ${elapsed}`}</p>
         <Progress />
         <code className={styles.acLatest}>{latest ?? "正在准备文件夹与运行身份…"}</code>
-        {app.job && <JobOutput job={app.job} />}
+        {job && <JobOutput job={job} />}
       </div>
       <footer className={styles.acSheetFoot}>
         <small>关闭后安装会在后台继续。</small>

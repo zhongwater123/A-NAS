@@ -11,6 +11,7 @@ import {
 import { createPortal } from "react-dom";
 
 import styles from "./desktop.module.css";
+import { ignoreRestOfClicks } from "./launchClick";
 import { moveItem, useDesktopOrder } from "./useDesktopOrder";
 
 export interface DesktopApp {
@@ -19,6 +20,8 @@ export interface DesktopApp {
   ariaLabel: string;
   // Extra search terms for the launcher.
   keywords?: string;
+  // The launcher's search finds it, but it has no icon of its own: it opens from elsewhere.
+  searchOnly?: boolean;
   tone: string;
   icon: ReactNode;
   onClick?: () => void;
@@ -288,7 +291,11 @@ export function DesktopGrid({ apps, phone }: { apps: DesktopApp[]; phone: boolea
                 aria-label={app.ariaLabel}
                 aria-disabled={app.unavailable && !app.onClick ? true : undefined}
                 disabled={app.disabled}
-                onClick={app.onClick}
+                onClick={(event) => {
+                  if (!app.onClick) return;
+                  ignoreRestOfClicks(event);
+                  app.onClick();
+                }}
               >
                 <ShortcutContents app={app} />
               </button>

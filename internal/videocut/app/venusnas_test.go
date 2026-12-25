@@ -5,12 +5,14 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/zhongwater123/A-NAS/internal/ffmpegworker"
 	"github.com/zhongwater123/A-NAS/internal/photos"
+	"github.com/zhongwater123/A-NAS/internal/photosapi"
 	"github.com/zhongwater123/A-NAS/internal/videocut/app"
 	"github.com/zhongwater123/A-NAS/internal/videocut/domain"
 )
@@ -95,6 +97,40 @@ func TestVenusNASAdmissionChecksRevisionAndAccess(t *testing.T) {
 	}
 }
 
+// A NAS draft's grant is registered before its project is kept. Stopped in
+// between, reconciling revokes it, and leaves alone one VideoCut did not make.
+func TestVenusNASGrantWithoutItsProjectIsRevoked(t *testing.T) {
+	e := newUploadEnv(t)
+	ctx := t.Context()
+	f := nasClip(e.lib, "draft.mp4", "d")
+	other, err := e.lib.Register(ctx, "alice", "project:montage", []string{f.NASAssetID})
+	if err != nil {
+		t.Fatal(err)
+	}
+	e.store.Exec(t, "CREATE TRIGGER fault BEFORE INSERT ON venus_projects BEGIN SELECT RAISE(ABORT, 'injected failure'); END")
+	if _, _, err := e.store.CreateVenusWithSources(ctx, nasAlice, "alice", "draft", "", "", []domain.VenusLocalFile{f}); err == nil {
+		t.Fatal("the project was kept")
+	}
+	e.store.Exec(t, "DROP TRIGGER fault")
+	var left []string
+	e.lib.mu.Lock()
+	for id := range e.lib.grants {
+		if id != other.ID {
+			left = append(left, id)
+		}
+	}
+	e.lib.mu.Unlock()
+	if len(left) != 1 {
+		t.Fatalf("grants registered for the draft = %v", left)
+	}
+	_ = e.store.Close()
+	e.store = openStore(t, e.root, e.lib, e.clock.now)
+	e.store.Upkeep(ctx)
+	if revoked := e.lib.revokedGrants(); !slices.Equal(revoked, left) {
+		t.Fatalf("revoked = %v; want the draft's grant alone, %v", revoked, left)
+	}
+}
+
 // The model and planner are deterministic fixtures. Every source FD the
 // renderer receives must come from the real Catalog and project grant.
 type nasRenderer struct {
@@ -140,7 +176,7 @@ func TestVenusNASRealFFmpegExport(t *testing.T) {
 	root := t.TempDir()
 	lib.SetNASOpener(func(_ context.Context, s photos.NASSource) (*os.File, error) {
 		if s.OwnerID != nasAlice || filepath.Base(s.Name) != s.Name {
-			return nil, os.ErrPermission
+			return nil, photos.ErrNotFound
 		}
 		return os.Open(filepath.Join(root, s.Name))
 	})
@@ -196,4 +232,59 @@ func TestVenusNASRealFFmpegExport(t *testing.T) {
 		t.Fatalf("export %s %+v", result.State, result.ExportFailure)
 	}
 	t.Logf("verified %d original opens, %.3fs MP4, %d bytes", r.opens, result.Film.Duration, *result.Film.Size)
+}
+
+// An original on the NAS that cannot be opened now, as while the Product
+// Service restarts or its member is signed out, is waited for and not
+// skipped: the film has it once it opens again.
+func TestAnOriginalUnavailableForNowIsNotSkipped(t *testing.T) {
+	e := newVenusJobEnv(t)
+	project := e.generating("k", "a.mov", "b.mov")
+	const away = "asset:k:a.mov"
+	setAway := func(on bool) { e.lib.set(func() { e.lib.away = map[string]bool{away: on} }) }
+	setAway(true)
+	for range 10 {
+		e.clock.advance(time.Minute)
+		// The sweep moves nothing on, and says why.
+		if err := e.store.SweepVenus(t.Context()); photosapi.GrantErrorCode(err) != photosapi.GrantOriginalUnavailable {
+			t.Fatalf("the sweep = %v", err)
+		}
+		e.store.RunOnce(t.Context())
+	}
+	job, state := e.venusJob(project.ID)
+	if state != app.JobWaiting || e.store.Text(t, "SELECT wait_reason FROM jobs WHERE id = ?", job) != app.WaitPhotos {
+		t.Fatalf("job %s %s", job, state)
+	}
+	if n := e.store.Count(t, "SELECT COUNT(*) FROM venus_files WHERE project_id = ? AND analysis = 'skipped'", project.ID); n != 0 {
+		t.Fatalf("%d videos skipped", n)
+	}
+	setAway(false)
+	e.sweepAfter(time.Minute)
+	if got := e.runVenus(project.ID); got.State != domain.VenusReady {
+		t.Fatalf("once it opens again: %s %+v", got.State, got.Failure)
+	}
+	if n := e.store.Count(t, "SELECT COUNT(*) FROM venus_files WHERE project_id = ? AND analysis = 'done'", project.ID); n != 2 {
+		t.Fatalf("%d videos analysed, want both", n)
+	}
+}
+
+// One member's original that cannot be opened now holds only its own proxy
+// back; the others' are made meanwhile.
+func TestAProxyWaitingForItsOriginalDoesNotHoldTheQueue(t *testing.T) {
+	e, _, id := newProxyEnv(t)
+	e.lib.set(func() { e.lib.away = map[string]bool{proxyVideo: true} })
+	if hold, err := e.store.ProxyHold(t.Context()); err != nil || hold != 0 {
+		t.Fatalf("the queue holds %v, %v", hold, err)
+	}
+	if state, _, tries := e.proxyRow(id); state != "pending" || tries != 0 {
+		t.Fatalf("away: %s after %d tries", state, tries)
+	}
+	e.lib.set(func() { e.lib.away = nil })
+	e.clock.advance(time.Hour)
+	if !e.proxyOnce() {
+		t.Fatal("not tried again")
+	}
+	if state, _, _ := e.proxyRow(id); state != "ready" {
+		t.Fatalf("once it opens again: %s", state)
+	}
 }

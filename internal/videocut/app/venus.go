@@ -742,6 +742,12 @@ func (s *Store) CreateVenusWithSources(ctx context.Context, owner, session, requ
 			return domain.VenusProject{}, false, err
 		}
 		if made == "" {
+			// The grant is registered before the project is kept. Recorded as
+			// VideoCut's own first, one left without its project is revoked
+			// (reconcile).
+			if err := s.db.Update(ctx, func(tx *db.Tx) error { return tx.AddOwnProject(ctx, projectID, owner) }); err != nil {
+				return domain.VenusProject{}, false, err
+			}
 			refs, err = s.grantNAS(ctx, owner, session, projectID, files)
 			if err != nil {
 				return domain.VenusProject{}, false, err

@@ -95,6 +95,9 @@ var (
 	ErrGrantRevoked = errors.New("the project's grant was revoked")
 	// ErrPhotosUnavailable: the photo library did not answer, or cannot now.
 	ErrPhotosUnavailable = errors.New("the photo library is not available")
+	// ErrOriginalUnavailable, one kind of it: the original of a video on the
+	// NAS cannot be opened now; other videos may be.
+	ErrOriginalUnavailable = fmt.Errorf("%w: an original on the NAS cannot be opened now", ErrPhotosUnavailable)
 	// ErrSessionEnded: the member's session is no longer valid.
 	ErrSessionEnded = errors.New("the member's session is not valid")
 )

@@ -4,8 +4,8 @@ import { useState } from "react";
 import type { FileEntry } from "../../../api.generated";
 import { formatBytes } from "../../../lib/bytes";
 import type { Project } from "../../api/client";
-import { keyOf, MAX_FILES, projectFileKey } from "../../app/localImport";
-import { type NasVideo, useNasListing, useNasRead } from "../../app/nas";
+import { keyOf, MAX_FILES, type NasVideo, projectFileKey, useNasListing, useNasRead } from "../../app/shell";
+import { nasFailureText } from "../../ui/errors";
 import { nasText as m } from "../../ui/messages/nas";
 import styles from "./nas.module.css";
 
@@ -154,7 +154,7 @@ export function NasPicker({
         )}
       </div>
       <small>{full ? m.limit(MAX_FILES) : m.limits}</small>
-      {reading.error && <div role="alert">{m.failed(reading.error.name, reading.error.message)}</div>}
+      {reading.error && <div role="alert">{m.failed(reading.error.name, nasFailureText(reading.error))}</div>}
       <div className={styles.footer}>
         <span>
           {m.selected(chosen.size)}

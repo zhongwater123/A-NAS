@@ -1,7 +1,7 @@
 # 硬盘用途与数据卷冗余
 
-状态：M1 implemented；M2 implemented，待实机验收；M3 draft
-更新时间：2026-11-06
+状态：partial（M1、M2 implemented；M3 draft）
+更新时间：2026-12-15
 
 ## 目标
 
@@ -187,10 +187,14 @@
 - 执行前，Host Agent 重新枚举并核对：
   - 新盘的身份，变化时返回 `disk_changed`；
   - 数据卷的文件系统 UUID、成员与冗余方式，变化时返回 `volume_changed`。
+- 加盘计划第一次执行前，产品服务按刚读到的已用空间再核对一次容量（重试时，Host Agent 没有这次操作的记录就重新核对，已有记录则由它继续未完成的步骤）：文件已经放不进目标冗余方式时返回 `422 layout_too_small`，不碰硬盘，计划仍是“已确认”，到期前可以再次执行。已用空间读不全、或读数不能确定属于登记的数据卷时，不据此拒绝。
+- 登记了一个数据卷、挂载点上却是另一个文件系统时，登记的数据卷显示“离线”，不套用另一个文件系统的容量、冗余与错误计数（[系统健康](system-health.md)）。
 - 新盘加入后即属于数据卷，即使后台转换随后失败（例如空间不足或 I/O 错误）。目标冗余方式记在卷标记 `.a-nas-volume.json` 的 `layout` 中，Host Agent 在启动时和每 15 分钟检查一次，只转换还不在目标方式中的数据（`soft` 过滤），所以停下的转换会接着做。
 - 转换停下时，卡片显示“转换为镜像已暂停”、已转换的比例，说明系统会自动继续、停下的原因记在“日志”的系统日志中，并提供“继续转换”（`POST /api/v1/volumes/{volumeId}/conversion`）立即再试。文件不丢，冗余以实际为准。
 - 执行在设备上进行（[#165](https://github.com/zhongwater123/A-NAS/issues/165)）：
   - 关闭窗口、刷新页面、断网或重启产品服务都不会打断它。执行接口返回 `202` 与进行中的计划；向导显示进行到哪一步（清除硬盘、格式化、挂载、准备空间、加入数据卷），并写明可以关闭页面。页面回来时，存储页找回进行中的计划（`GET /api/v1/storage/plans`）并接着显示。
+  - 首次执行或重试没有收到可用的回应时（断网、网关返回空错误，或回应不完整、不是这项计划），页面显示“执行结果待确认”并读取同一计划（`GET /api/v1/operations/{planId}`），读到之前不提供任何写操作，也从不自动重发；“刷新存储状态”再读一次，向导可以收起。读到执行中或已结束的计划就照常显示。读到的计划仍是“已确认”时，设备还没有开始执行它：页面说明这一点，由管理员再次执行、取消或在过期后重新开始。重复的执行请求不会让设备做两次。
+  - 读不到未完成的计划列表时，存储页写明“无法读取未完成的存储操作”，点“刷新存储状态”重试。
   - 执行中 Host Agent 重启或断电时，计划进入 `needs_attention`，不自动重做。存储页显示“上次的存储操作没有完成”与停下的步骤，“查看并处理”打开向导，“重试”再次执行同一计划：设备再核对一次硬盘身份，已经完成的步骤不会重做。新卷挂载前从头清除并格式化，挂载后只补齐剩下的准备；已加入数据卷的硬盘不再清除。之后运行过的新计划取代它，提示随之消失。
   - 加盘时目标冗余方式在加入硬盘之前就记进卷标记；硬盘已经加入、进程却被杀时，Host Agent 的检查照样按它转换。
   - 转换阶段被中断时（停止 Host Agent 或关机会取消正在进行的 balance），由 Host Agent 的检查接着转换。
@@ -208,6 +212,7 @@
 M1：
 
 - 存储服务（[`layout_test.go`](../../internal/storage/layout_test.go)）：两块盘默认镜像、冗余方式与硬盘数不符、加入硬盘的计划与容量、转换进度与 `volume_busy`、继续转换、已有文件放不进镜像、离线数据卷的成员不可清除、单盘时期存下的计划仍可读取。
+- 加盘前的容量核对（[`add_capacity_test.go`](../../internal/storage/add_capacity_test.go)）：已用空间增长后拒绝并保留计划、读数不可用或属于另一个文件系统时不据此拒绝、核对期间计划被执行、取消或过期。
 - 宿主机状态（[`datavolume_test.go`](../../internal/hoststate/linux/datavolume_test.go)、[`reader_test.go`](../../internal/hoststate/linux/reader_test.go) 的 `TestDeviceInUseOnlyForActiveStorageStacks`）：按文件系统 UUID 找到数据卷的每块盘、从 sysfs 读出各 profile 的用量与正在进行的 balance、只有正在使用的阵列、卷组、加密卷或 swap 才算使用中。
 - Host Agent（[`volume_test.go`](../../internal/hostops/linux/volume_test.go)、[`volume_internal_test.go`](../../internal/hostops/linux/volume_internal_test.go)、[`volume_test.go`](../../internal/hoststate/agent/rootagent/volume_test.go)）：多盘格式化的命令与卷标记、新分区再清一次签名、身份变化或使用中的盘在任何命令前被拒绝、数据卷未挂载时不加盘、只转换不在目标方式中的数据、暂停的 balance 被恢复、IPC 文档的往返与校验。
 - 接口契约（[`storage_test.go`](../../internal/httpapi/storage_test.go)）：两块盘的计划、确认、执行、数据卷列表与继续转换都符合 [OpenAPI](../../api/openapi.yaml)。
@@ -222,13 +227,14 @@ M1：
 - root 集成测试（[`root_volume_integration_test.go`](../../internal/hostops/linux/root_volume_integration_test.go)）：真实 Btrfs 上先记下镜像、再加入硬盘，检查把它转为镜像。
 - 接口契约（[`storage_test.go`](../../internal/httpapi/storage_test.go)）与 Host Agent IPC（[`agent_test.go`](../../internal/hoststate/agent/rootagent/agent_test.go)）：执行返回 `202` 与步骤、`GET /api/v1/storage/plans`、`GET /v1/storage/operations/{planId}` 与错误码。
 - React（[`SettingsPanel.test.tsx`](../../web/src/settings/SettingsPanel.test.tsx)）：页面回来后接着显示进行中的计划直到完成；停下的计划显示步骤并重试；重试再次停下时显示新的原因。
+- 没有回应的执行：React（[`SettingsPanel.test.tsx`](../../web/src/settings/SettingsPanel.test.tsx) 的 `storage execution receipts`）：只发送一次、只读取同一计划、读取失败与不可信的回应、收起向导后的概况、设备没有开始执行时再次执行、取消与重新开始、桌面关闭后不再读取；列表读取失败后的刷新。存储服务（[`operation_test.go`](../../internal/storage/operation_test.go) 的 `TestAPlanWhoseStartWasNotStoredStaysAsItWas`）：开始执行没能存下时，计划仍是“已确认”。
 
 给多块硬盘组成的数据卷加盘：
 
 - 计算“用不上”的空间（[`layout_test.go`](../../internal/datavolume/layout_test.go)）：两块满盘加一块空盘、原有硬盘有空间、一次加两块、一大两小、已经分散、扩容与条带、太少不必分散、小数据卷。
 - 读出每块盘的分配（[`datavolume_test.go`](../../internal/hoststate/linux/datavolume_test.go) 的 `TestVolumeDevicesNeedEveryDeviceOfTheFilesystem` 与 [`FuzzBtrfsDevices`](../../internal/hoststate/linux/fuzz_test.go)）：另一个文件系统、缺盘、数量不符、sysfs 多出一块、分配量超过大小、重复的 devid；IPC 的往返与拒绝（[`volume_test.go`](../../internal/hoststate/agent/rootagent/volume_test.go)）。
 - 存储服务（[`layout_test.go`](../../internal/storage/layout_test.go) 的 `TestDisksJoinAMirrorAsAMirror`、`TestAMirrorShowsTheSpaceItCannotUseYet` 与 `TestNoDiskJoinsWhileBtrfsBalances`）：拒绝改为扩容或条带、缺省保持镜像、原有硬盘有空间时只加盘、快满时计划多出分散、分散中、暂停与停下的显示、继续分散、分散完不再显示、只读的数据卷不显示分散；balance 进行中（空间已全部可用时也一样）既不生成也不执行加盘计划。
-- Host Agent（[`volume_internal_test.go`](../../internal/hostops/linux/volume_internal_test.go)）：先打包再完整 balance、空间全部可用时取消 balance、只有镜像分散、做完仍用不上时记下硬盘并在重启后也不重试、硬盘变化后再分散、“继续分散”清除记录；转换、分散或 balance 进行中不清除硬盘也不加盘，加盘期间不开始分散。宿主机状态（[`datavolume_test.go`](../../internal/hoststate/linux/datavolume_test.go) 的 `TestVolumeDevicesAreReadOnceInAWhile`、[`volume_test.go`](../../internal/hoststate/agent/rootagent/volume_test.go) 的 `TestClientReadsWhetherSpreadingStopped`）：每块盘的分配 30 秒内只读一次、带超时；“停下”经 Host Agent 套接字传给产品服务。
+- Host Agent（[`volume_internal_test.go`](../../internal/hostops/linux/volume_internal_test.go)）：先打包再完整 balance、空间全部可用时取消 balance、只有镜像分散、做完仍用不上时记下硬盘并在重启后也不重试、硬盘变化后再分散、“继续分散”清除记录；转换、分散或 balance 进行中不清除硬盘也不加盘，加盘期间不开始分散。宿主机状态（[`datavolume_test.go`](../../internal/hoststate/linux/datavolume_test.go) 的 `TestVolumeDevicesAreReadOnceInAWhile`、[`volume_test.go`](../../internal/hoststate/agent/rootagent/volume_test.go) 的 `TestClientReadsWhetherSpreadingStopped`）：每块盘的分配按 30 秒缓存、读取带超时；刷新期间调用方取消或到期不更新缓存，下一次读取重新观测。命令自身超时或失败时仍缓存未知分配量。“停下”经 Host Agent 套接字传给产品服务。
 - root 集成测试（[`root_volume_integration_test.go`](../../internal/hostops/linux/root_volume_integration_test.go) 的 `TestRootAMirrorSpreadsOntoAJoinedDisk`）：真实 Btrfs 上两块 1 GiB 盘的镜像加入一块 2 GiB 的盘，检查分散后全部空间可用，块组仍全是 RAID1。
 - React（[`SettingsPanel.test.tsx`](../../web/src/settings/SettingsPanel.test.tsx)）：镜像加盘没有冗余方式这一步、显示加入前后的容量、计划请求不带冗余方式；分散暂停与停下的显示和继续分散；balance 进行中“设置用途…”不可用。
 

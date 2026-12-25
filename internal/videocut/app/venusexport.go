@@ -470,7 +470,7 @@ func (s *Store) renderVenusSegment(ctx context.Context, grantID, object, assetID
 	file, opened, err := s.grants.Open(ctx, grantID, assetID)
 	if err != nil {
 		switch code := photosapi.GrantErrorCode(err); code {
-		case "", photosapi.GrantUnavailable, photosapi.GrantOwnerInactive:
+		case "", photosapi.GrantUnavailable, photosapi.GrantOriginalUnavailable, photosapi.GrantOwnerInactive:
 			return &venusExportFailure{reason: domain.VenusExportBusy, err: err}
 		default:
 			return &venusExportFailure{reason: domain.VenusExportRenderFailed, err: err}

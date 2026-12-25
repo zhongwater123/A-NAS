@@ -15,19 +15,17 @@ after IDLE_SECONDS without one, or when told to release everything, releasing
 the models' memory; systemd starts it again on the next connection.
 
 The image vector model is needed for search, so without it the Worker answers
-"unavailable" to everything. The object detector, the face models, the animal
-model, the text reader and the aesthetic scorer only serve background work:
-without one, only its operation is unavailable. The text reader runs
-llama-server as a child, which release and the Worker's exit stop.
-
-Montage cards are described by the text reader, or, when the unit sets
-ANAS_AI_DESCRIBE_URL, by an endpoint off the device (remote_describer), with
-or without a text reader here.
+"unavailable" to everything, and exits after IDLE_SECONDS although it is asked,
+for the next start to read the model again. The object detector, the face
+models, the animal model, the text reader and the aesthetic scorer only serve
+background work: without one, only its operation is unavailable. The text
+reader runs llama-server as a child, which release and the Worker's exit stop.
 """
 
 import argparse
 import base64
 import contextlib
+import errno
 import logging
 import os
 import resource
@@ -56,8 +54,8 @@ log = logging.getLogger("anas-ai")
 
 
 class Detector:
-    """A background model (the object detector, the face or animal models, the text reader, the card
-    describer, the aesthetic scorer), or why there is none."""
+    """A background model (the object detector, the face or animal models, the text reader, the aesthetic
+    scorer), or why there is none."""
 
     def __init__(self, provider=None, reason=None):
         self.provider = provider
@@ -93,34 +91,40 @@ def started_memory():
 
 
 def serve(listener, provider, unavailable_reason=None, idle_seconds=IDLE_SECONDS, detector=None, faces=None,
-          animals=None, started=0, reader=None, scorer=None, describer=None):
+          animals=None, started=0, reader=None, scorer=None):
     """Answers connections until none arrives for idle_seconds or one asks it to release everything.
 
+    Without its image model it stays idle_seconds in all: the photo service
+    asks every minute while it has work, which would keep it from ever being
+    idle, and only a new start reads a model file that failed to read once.
+
     started is what the Worker held before serving, which info adds to its models' memory.
-    describer describes montage cards; without one, the text reader does.
     """
     detector = detector or Detector(reason="no object detector")
     faces = faces or Detector(reason="no face models")
     animals = animals or Detector(reason="no animal model")
     reader = reader or Detector(reason="no text reader")
     scorer = scorer or Detector(reason="no aesthetic scorer")
-    describer = describer or reader
-    listener.settimeout(idle_seconds)
+    leave_at = None if unavailable_reason is None else time.monotonic() + idle_seconds
     while True:
+        remaining = idle_seconds if leave_at is None else leave_at - time.monotonic()
+        if remaining <= 0:
+            break
+        listener.settimeout(remaining)
         try:
             conn, _ = listener.accept()
         except TimeoutError:
-            log.info("idle for %d s; exiting", idle_seconds)
-            return
+            break
         with conn:
             conn.settimeout(None)
-            if handle(conn, provider, unavailable_reason, detector, faces, animals, started, reader, scorer, describer):
+            if handle(conn, provider, unavailable_reason, detector, faces, animals, started, reader, scorer):
                 log.info("released everything; exiting")
                 return
+    log.info("%s for %d s; exiting", "idle" if leave_at is None else "unavailable", idle_seconds)
 
 
 def handle(conn, provider, unavailable_reason, detector, faces=None, animals=None, started=0, reader=None,
-           scorer=None, describer=None):
+           scorer=None):
     """Answers one request; returns whether the Worker should exit."""
     try:
         request, fds = protocol.read_request(conn, protocol.MAX_FDS)
@@ -133,7 +137,7 @@ def handle(conn, provider, unavailable_reason, detector, faces=None, animals=Non
         return False
     try:
         response = respond(request, fds, provider, unavailable_reason, detector, conn, faces, animals, started, reader,
-                           scorer, describer)
+                           scorer)
     finally:
         for fd in fds:
             os.close(fd)
@@ -147,16 +151,12 @@ def handle(conn, provider, unavailable_reason, detector, faces=None, animals=Non
 
 
 def respond(request, fds, provider, unavailable_reason, detector, conn=None, faces=None, animals=None, started=0,
-            reader=None, scorer=None, describer=None):
-    """The response to request, or None when the caller hung up before it was ready.
-
-    describer describes montage cards; without one, the text reader does.
-    """
+            reader=None, scorer=None):
+    """The response to request, or None when the caller hung up before it was ready."""
     faces = faces or Detector(reason="no face models")
     animals = animals or Detector(reason="no animal model")
     reader = reader or Detector(reason="no text reader")
     scorer = scorer or Detector(reason="no aesthetic scorer")
-    describer = describer or reader
     if unavailable_reason is not None:
         return protocol.failure(protocol.CODE_UNAVAILABLE, unavailable_reason)
     op = request.get("op")
@@ -176,12 +176,6 @@ def respond(request, fds, provider, unavailable_reason, detector, conn=None, fac
             # (docs/architecture/photo-ocr.md#资源策略).
             fields["ocrModel"] = reader.provider.model
             fields["ocrMemoryBytes"] = started + reader.provider.memory
-        if describer.provider is not None:
-            # The text reader's memory, a phase of its own as for reading;
-            # none for a describer off the device, which loads nothing here
-            # (#952 P0-8).
-            fields["describeModel"] = describer.provider.model
-            fields["describeMemoryBytes"] = started + describer.provider.memory
         if scorer.provider is not None:
             # Scoring holds a vision tower of its own in PyTorch, about as
             # large as the other models together: a phase of its own too.
@@ -234,8 +228,8 @@ def respond(request, fds, provider, unavailable_reason, detector, conn=None, fac
             return protocol.failure(protocol.CODE_INVALID_INPUT, "score_aesthetic needs exactly one image descriptor")
         return detected(Scoring(scorer.provider), fds[0], conn, "scores")
     if op == protocol.OP_DESCRIBE_FRAMES:
-        if describer.provider is None:
-            return protocol.failure(protocol.CODE_UNAVAILABLE, describer.reason)
+        if reader.provider is None:
+            return protocol.failure(protocol.CODE_UNAVAILABLE, reader.reason)
         offsets, groups, duration = request.get("offsets"), request.get("groups"), request.get("duration")
         if not describe.valid_layout(offsets, groups, duration) or len(fds) != len(offsets):
             return protocol.failure(protocol.CODE_INVALID_REQUEST, (
@@ -246,13 +240,9 @@ def respond(request, fds, provider, unavailable_reason, detector, conn=None, fac
             frames = [read_limited(fd, MAX_KEYFRAME_BYTES) for fd in fds]
         except providers.InvalidInput as error:
             return protocol.failure(protocol.CODE_INVALID_INPUT, str(error))
-        began = time.monotonic()
-        found = watched(Describing(describer.provider, offsets, groups, duration), frames, conn, "description")
-        # Each card's time, to weigh the describer's throughput by (#952 P0-7).
-        outcome = ("not described (cancelled)" if found is None else "described" if found["ok"] else
-                   f"not described ({found['error']['code']})")
-        log.info("card of %d key frames %s by %s in %.1f s", len(frames), outcome, describer.provider.model,
-                 time.monotonic() - began)
+        except OSError as error:
+            return image_read_failure(error)
+        found = watched(Describing(reader.provider, offsets, groups, duration), frames, conn, "description")
         if found is not None and found["ok"]:
             found["template"] = describe.TEMPLATE
         return found
@@ -260,7 +250,7 @@ def respond(request, fds, provider, unavailable_reason, detector, conn=None, fac
         what = request.get("what")
         if what not in ("detector", "all"):
             return protocol.failure(protocol.CODE_INVALID_INPUT, 'release needs "what": "detector" or "all"')
-        for background in (detector, faces, animals, reader, scorer) + (() if describer is reader else (describer,)):
+        for background in (detector, faces, animals, reader, scorer):
             if background.provider is not None:
                 background.provider.release()
         return protocol.ok()
@@ -363,7 +353,16 @@ def detected(detector, fd, conn, key):
         data = read_limited(fd, MAX_IMAGE_BYTES)
     except providers.InvalidInput as error:
         return protocol.failure(protocol.CODE_INVALID_INPUT, str(error))
+    except OSError as error:
+        return image_read_failure(error)
     return watched(detector, data, conn, key)
+
+
+def image_read_failure(error):
+    """Answers for one input that could not be read; the log tells a failing disk from a full table or memory."""
+    name = type(error).__name__
+    log.warning("could not read an input image descriptor: %s (%s)", name, errno.errorcode.get(error.errno, error.errno))
+    return protocol.failure(protocol.CODE_INTERNAL, name)
 
 
 def watched(detector, data, conn, key):
@@ -373,7 +372,17 @@ def watched(detector, data, conn, key):
     when the photo service hangs up because the user became active, the work
     is told to stop and the Worker is free at once.
     """
-    run = detector.run_options()
+    # A request can already be cancelled by the time it reaches the provider.
+    if conn is not None and hung_up(conn):
+        log.info("detection cancelled")
+        return None
+    try:
+        run = detector.run_options()
+    except (ImportError, OSError) as error:
+        # ONNX Runtime's package metadata can be present even when its
+        # native library cannot load. This happens before the worker thread.
+        log.error("cannot start %s: %s", detector.model, error)
+        return protocol.failure(protocol.CODE_UNAVAILABLE, f"cannot start {detector.model}: {type(error).__name__}")
     outcome = {}
 
     def work():
@@ -432,26 +441,6 @@ def read_limited(fd, limit):
         if size > limit:
             raise providers.InvalidInput(f"image larger than {limit} bytes")
         chunks.append(chunk)
-
-
-def remote_describer(environ):
-    """The describer of montage cards at ANAS_AI_DESCRIBE_URL, when its unit sets it: the internal test only (#648).
-
-    It needs no text reader here, which still reads the text in photos when
-    there is one. Without a URL, the text reader describes the cards, and so
-    it does, saying why, for a URL that cannot be used.
-    """
-    url = environ.get("ANAS_AI_DESCRIBE_URL")
-    if not url:
-        return None
-    try:
-        remote = providers.RemoteDescriber(url, environ.get("ANAS_AI_DESCRIBE_MODEL", ""),
-                                           environ.get("ANAS_AI_DESCRIBE_KEY", ""))
-    except providers.Unavailable as error:
-        log.error("cards are described here: %s", error)
-        return None
-    log.warning("cards are described by %s, off this device (#648)", remote.host)
-    return Detector(remote)
 
 
 def main(argv=None):
@@ -543,7 +532,6 @@ def main(argv=None):
         except providers.Unavailable as error:
             reader = Detector(reason=str(error))
             log.error("text reader unavailable: %s", error)
-    describer = remote_describer(os.environ) or reader
     scorer = Detector(reason="no aesthetic scorer")
     if args.fake_scorer:
         scorer = Detector(providers.FakeScorer())
@@ -564,8 +552,6 @@ def main(argv=None):
         log.info("telling pets apart with %s", animals.provider.model)
     if reader.provider is not None:
         log.info("reading text with %s", reader.provider.model)
-    if describer.provider is not None:
-        log.info("describing cards with %s", describer.provider.model)
     if scorer.provider is not None:
         log.info("scoring photos with %s", scorer.provider.model)
     started = started_memory()
@@ -576,8 +562,7 @@ def main(argv=None):
     signal.signal(signal.SIGTERM, lambda *_: sys.exit(0))
     with listening_socket(args.socket) as listener:
         try:
-            serve(listener, provider, reason, args.idle_seconds, detector, faces, animals, started, reader, scorer,
-                  describer)
+            serve(listener, provider, reason, args.idle_seconds, detector, faces, animals, started, reader, scorer)
         except SystemExit:
             pass
         finally:

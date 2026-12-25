@@ -4,6 +4,12 @@
 
 ## 索引
 
+- [2026-12-25：下载停在一次写入中途，浏览器从已收到的位置续传被拒绝](2026-12-25-download-resume-during-write.md)
+- [2026-12-23：显示“已完成”的上传在断电后消失](2026-12-23-finished-upload-lost-on-power-cut.md)
+- [2026-12-16：AI Worker 恢复测试偶尔多算一个描述符](2026-12-16-worker-recovery-socket-count.md)
+- [2026-12-16：全量包清单读取失败引发误回退](2026-12-16-interrupted-install-package-list.md)
+- [2026-12-15：读取容器日志拖延安装失败后的回滚](2026-12-15-app-logs-delay-rollback.md)
+- [2026-12-11：添加素材上限测试在等作品卡片时超时](2026-12-11-videocut-file-limit-test-times-out.md)
 - [2026-12-08：剪辑中心在不同节拍播放了重叠画面，用完节拍后候选全空](2026-12-08-videocut-source-windows.md)
 - [2026-12-06：向量索引的就绪脚本把启动中的 Qdrant 当成已退出](2026-12-06-vector-readiness-takes-a-starting-qdrant-for-exited.md)
 - [2026-12-04：相册上传后的照片没有位置或拍摄时间](2026-12-04-photo-upload-loses-location-and-time.md)

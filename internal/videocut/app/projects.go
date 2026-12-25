@@ -713,7 +713,10 @@ func (s *Store) unfinished(ctx context.Context) bool {
 // videocut.db and the Catalog may have been restored to different times, and
 // a request may have stopped half way. Member by member, under the member's
 // lock, so that no registration is half done while it looks:
-//   - a grant no project holds is queued for revocation;
+//   - a grant no project holds is queued for revocation when VideoCut made
+//     its project (own_projects): the montage center from before the
+//     rename made grants VideoCut has no project for, which its projects
+//     use again when a release goes back to it;
 //   - a project whose grant was registered again, by an addition after the
 //     Catalog lost the first, takes that grant;
 //   - an unfinished batch is settled by the round after the one that first
@@ -760,15 +763,23 @@ func (s *Store) reconcileMember(ctx context.Context, owner string, grants []phot
 	if err != nil {
 		return err
 	}
+	own, err := s.db.OwnProjects(ctx, owner)
+	if err != nil {
+		return err
+	}
 	listed := map[string]string{}
 	for _, grant := range grants {
 		listed[grant.ProjectID] = grant.ID
 		project, known := projects[grant.ProjectID]
 		switch {
-		case !known:
+		case !known && own[grant.ProjectID]:
 			s.logger.InfoContext(ctx, "revoking a photo grant no project holds", "grant", grant.ID)
 			if err := s.queueRevocation(ctx, s.db, grant.ID); err != nil {
 				return err
+			}
+		case !known:
+			if first {
+				s.logger.InfoContext(ctx, "keeping a photo grant VideoCut did not make", "grant", grant.ID)
 			}
 		case strings.HasPrefix(project.State, db.VenusPrefix) && project.GrantID != grant.ID:
 			s.logger.InfoContext(ctx, "a Venus project takes the grant registered for it again", "project", grant.ProjectID, "grant", grant.ID)

@@ -283,10 +283,19 @@ def secret(account):
 
 def marked():
     """The members with a job waiting for a plan, the longest waiting first."""
+    entries = []
     try:
-        entries = [(e.stat(follow_symlinks=False).st_mtime, e.name) for e in os.scandir(MARKERS)
-                   if ACCOUNT.fullmatch(e.name) and e.is_file(follow_symlinks=False)]
-    except OSError:
+        with os.scandir(MARKERS) as markers:
+            for entry in markers:
+                if not ACCOUNT.fullmatch(entry.name):
+                    continue
+                try:
+                    info = entry.stat(follow_symlinks=False)
+                except FileNotFoundError:
+                    continue  # VideoCut no longer needs this marker.
+                if stat.S_ISREG(info.st_mode):
+                    entries.append((info.st_mtime, entry.name))
+    except FileNotFoundError:
         return []
     return [name for _, name in sorted(entries)]
 
@@ -427,8 +436,9 @@ def note_upload(account, name):
 def forget_rounds():
     """Take back what a planner that died in a round left."""
     with contextlib.suppress(FileNotFoundError):
-        for entry in os.listdir(ROUNDS):
-            take_back(entry)
+        for entry in os.scandir(ROUNDS):
+            if entry.is_dir(follow_symlinks=False):  # a stray file must not keep the service from starting
+                take_back(entry.name)
 
 
 def prompt_file(name):
@@ -438,14 +448,23 @@ def prompt_file(name):
 
 def parts(name):
     """A mode's file, PROMPTS/<name>.md, as its parts by name: each from its marker's next line to the next marker,
-    without the blank lines around it. What comes before the first marker is a note for whoever edits the file."""
-    split = PART.split(prompt_file(name))[1:]
+    without the blank lines around it. What comes before the first marker is a note for whoever edits the file.
+    ValueError for a line that begins as a marker and is none, which the model would read, and for a name twice, of
+    which one text would be lost."""
+    text = prompt_file(name)
+    for line in text.splitlines(keepends=True):
+        if line.lstrip().startswith("<!--") and not PART.fullmatch(line):
+            raise ValueError(f"{name}.md: {line.strip()!r} is no part's marker")
+    split = PART.split(text)[1:]
+    if len(set(split[::2])) < len(split[::2]):
+        raise ValueError(f"{name}.md has a part twice")
     return {key: text.strip("\n") for key, text in zip(split[::2], split[1::2], strict=True)}
 
 
 def assembled(template, message):
     """One of a round's messages (MESSAGES) for the template a claim names, the round's own fields left to fill: its
-    mode's parts (plan-defaults.md, where plan-<mode>.md says nothing) in the fragments, each part written once."""
+    mode's parts (plan-defaults.md, where plan-<mode>.md says nothing) in the fragments, each part written once.
+    ValueError for a "$" that Messages.text could not fill: the round is refused at its claim, not once it started."""
     mode = TEMPLATES[template]
     said = {**parts("plan-defaults"), **parts("plan-cutting"), **parts("plan-" + mode.replace("_", "-"))}
     kept = {field: "$" + field for field in ROUND_FIELDS}
@@ -457,7 +476,11 @@ def assembled(template, message):
             blocks.append(name)
         elif said.get(name):
             blocks.append(said[name])
-    return "\n\n".join(blocks) + "\n"
+    text = "\n\n".join(blocks) + "\n"
+    left = string.Template(text)
+    if not left.is_valid() or not set(left.get_identifiers()) <= set(ROUND_FIELDS):
+        raise ValueError(f"the {message} message of {template} has a $ that names none of the round's fields")
+    return text
 
 
 def checked(claim):
@@ -1070,6 +1093,10 @@ async def converse(account, key, claim, messages, title):
         return not_handed(account, key, round_id, messages, "error", f"{type(broken).__name__}: {broken}")
     try:
         token = await asyncio.to_thread(login, account)
+        if not os.path.isdir(os.path.join(ROUNDS, account)):
+            # Its unit makes the folder (hand_round): one without it was started before an upgrade brought that. It
+            # stops once idle, sooner than VideoCut asks again.
+            raise Unreachable("它没有交接这一轮的目录，是升级前启动的，停下后再试")
         hermes = await connect(account, token)
     except Unreachable as broken:
         return not_handed(account, key, round_id, messages, "interrupted", f"VNAS 的规划进程连不上：{broken}")
@@ -1126,29 +1153,33 @@ async def converse(account, key, claim, messages, title):
 
 
 def plan_round(account, key):
-    """Claim a round for the member and see it through. Unreachable when VideoCut does not answer."""
+    """Claim a round for the member and see it through. True lets the cycle try the next member: VideoCut said
+    that this one has nothing to plan. Any other answer may stand for a round, so the cycle ends with it.
+    Unreachable when VideoCut does not answer."""
     status, claim = videocut(account, "/v1/rounds/claim")
-    if status == 409:
-        say(f"{account}: no job to plan")
-        return
     if status != 200:
+        error = claim.get("error") if isinstance(claim, dict) else None
+        if status == 409 and isinstance(error, dict) and error.get("code") == "no_plan_wanted":
+            say(f"{account}: no job to plan")
+            return True
         say(f"{account}: the claim answered {status}")
-        return
+        return False
     round_id = claim.get("roundId", "") if isinstance(claim, dict) else ""
     if not isinstance(round_id, str) or not ROUND_ID.fullmatch(round_id):
         say(f"{account}: the claim named no round")
-        return
+        return False
     say(f"{account}: round {round_id} of job {claim.get('jobId')} claimed")
     try:
         texts, title = checked(claim)
     except (OSError, ValueError, KeyError) as broken:
         abandon(account, round_id, "error", f"the claim cannot be planned here: {broken}")
-        return
+        return False
     if claim["template"] == PICTURES:
         messages = Pictures(account, key, claim, texts)
     else:
         messages = Messages(claim, texts, lambda step: brief(account, claim, step))
     asyncio.run(converse(account, key, claim, messages, title))
+    return False
 
 
 # --- the loop ---
@@ -1163,6 +1194,7 @@ class Planner:
 
     def cycle(self, now):
         """Give the first member who may plan now a round."""
+        started = time.monotonic()
         members = []
         for account in marked():
             grant = plan_grant(account, now)
@@ -1175,6 +1207,7 @@ class Planner:
             self.until = 0.0
         prune(now)
         counts = load_state()["counts"]
+        answered = False
         for account, (issued, rounds) in members:
             key = f"{account}|{issued}"
             if counts.get(key, 0) >= rounds or not os.path.isfile(os.path.join(TOKENS, f"{account}.env")):
@@ -1184,16 +1217,24 @@ class Planner:
                     continue
             except Unreachable:
                 continue
+            # Earlier members and the account check can take time. Do not
+            # claim against an expired, revoked or replaced grant.
+            if plan_grant(account, now + (time.monotonic() - started)) != (issued, rounds):
+                continue
             try:
-                plan_round(account, key)
+                try_next = plan_round(account, key)
             except Unreachable as broken:
                 wait = VIDEOCUT_WAITS[min(self.waits, len(VIDEOCUT_WAITS) - 1)]
                 self.waits += 1
                 self.since, self.until = now, now + wait
                 say(f"VideoCut does not answer ({broken}); claiming again in {wait // 60} minutes")
                 return
+            answered = True
+            if not try_next:
+                break
+        # A no-work reply must not reset the backoff if a later claim failed.
+        if answered:
             self.waits = 0
-            return
 
 
 def main():

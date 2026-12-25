@@ -32,7 +32,7 @@ NAS 选片以原文件为准，剪辑期间需保留原片及其读取权限。�
 
 ## 验收与关联
 
-- [NAS 选择器测试](../../web/src/videocut/screens/start/NasPicker.test.tsx)覆盖目录选择、引用登记、取消和错误处理。[上传队列测试](../../web/src/videocut/app/venusUpload.test.ts)覆盖混合项目只上传本机视频。
+- [NAS 选择器测试](../../web/src/videocut/screens/start/NasPicker.test.tsx)覆盖目录选择、引用登记、取消和错误处理。[上传队列测试](../../web/src/videocut/model/venusUpload.test.ts)覆盖混合项目只上传本机视频。
 - [开始页组件测试](../../web/src/videocut/screens/start/StartPage.test.tsx)覆盖 NAS 选片、追加、草稿回访、慢目录扫描、取消、上限、部分不符、示例回访与名称校验。
 - [准备页测试](../../web/src/videocut/screens/prepare/PreparePage.test.tsx)与[选曲测试](../../web/src/videocut/screens/prepare/Settings.test.tsx)覆盖批次隔离、失败重试、选片和配乐。
-- [本地读取](../../web/src/videocut/app/localImport.ts)、[示例文件](../../web/src/videocut/app/example.ts)、[成片页](venus-cut.md)。
+- [本地读取](../../web/src/videocut/model/localImport.ts)、[示例文件](../../web/src/videocut/model/example.ts)、[成片页](venus-cut.md)。

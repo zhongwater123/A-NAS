@@ -2,11 +2,8 @@ import { Clapperboard, Minus, Music2, Plus, Redo2, Undo2 } from "lucide-react";
 import { type PointerEvent, useLayoutEffect, useRef, useState } from "react";
 
 import type { Shot, Timeline } from "../../api/client";
-import { useCut, useCutStore } from "../../app/cutStore";
-import { useEditor } from "../../app/editor";
-import { useSongStructure } from "../../app/features";
-import { frameURL } from "../../app/media";
-import { usePlayer, usePlayerView } from "../../app/player";
+import { useCut, useCutScreen, usePlayerView, useSongStructure } from "../../app/cut";
+import { frameURL } from "../../app/shell";
 import { filmClock } from "../../lib/time";
 import { ActionButton } from "../../ui/ActionButton";
 import { messages as m } from "../../ui/messages";
@@ -31,9 +28,7 @@ export function Composition({
   current: Shot;
   drag: TrackDrag;
 }) {
-  const store = useCutStore();
-  const editor = useEditor(workId);
-  const player = usePlayer(workId);
+  const { store, editor, player } = useCutScreen();
   const [zoom, setZoom] = useState(1);
   const [width, setWidth] = useState(720);
   const scroll = useRef<HTMLDivElement>(null);
@@ -237,7 +232,7 @@ function Wave({
 }) {
   const song = useSongStructure(workId);
   const failed = useCut((state) => state.audioFailed);
-  const player = usePlayer(workId);
+  const { player } = useCutScreen();
   const energy = song.data?.energy;
   const step = song.data?.energyStep ?? duration / (energy?.length || 1);
   const bars = Math.max(1, Math.floor(pixels / 4));

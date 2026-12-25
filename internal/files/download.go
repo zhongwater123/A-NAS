@@ -29,7 +29,10 @@ type ArchiveItem struct {
 	Kind    EntryKind
 	Size    int64
 	ModTime time.Time
-	source  string
+	// Unlisted marks a folder the actor cannot read: what it holds is not
+	// among the items.
+	Unlisted bool
+	source   string
 }
 
 // Folder is one folder on the way from a space root to an entry.
@@ -41,7 +44,7 @@ type Folder struct {
 // ArchiveItems lists what a download of the given entries of one space
 // holds, in the order an archive writes it: each entry under its own name,
 // folders followed by everything below them. Folders the actor cannot read
-// appear empty, as they do over SMB.
+// are Unlisted.
 func (s *Service) ArchiveItems(ctx context.Context, actor accounts.User, entryIDs []string) ([]ArchiveItem, error) {
 	if len(entryIDs) == 0 || len(entryIDs) > maxArchiveEntries {
 		return nil, ErrInvalidSelection
@@ -89,7 +92,7 @@ func (s *Service) ArchiveItems(ctx context.Context, actor accounts.User, entryID
 			case KindFile:
 				archived.Kind, archived.Size = EntryKindFile, item.Info.Size
 			case KindDirectory:
-				archived.Kind = EntryKindDirectory
+				archived.Kind, archived.Unlisted = EntryKindDirectory, item.Unlisted
 			default:
 				continue
 			}

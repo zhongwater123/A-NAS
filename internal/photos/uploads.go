@@ -263,6 +263,8 @@ func (s *Service) UploadStatus(ctx context.Context, p Principal, id string) (Upl
 // WriteUpload appends a part that starts at offset and returns how many of
 // its bytes were written.
 func (s *Service) WriteUpload(ctx context.Context, p Principal, id string, offset int64, part io.Reader) (int64, error) {
+	s.markWriting(id, 1)
+	defer s.markWriting(id, -1)
 	row, err := s.uploadOf(ctx, p, id)
 	if err != nil {
 		return 0, err
@@ -298,6 +300,18 @@ func (s *Service) WriteUpload(ctx context.Context, p Principal, id string, offse
 		}
 	}
 	return written, err
+}
+
+// markWriting counts a part of upload id starting (1) or ending (-1).
+func (s *Service) markWriting(id string, delta int) {
+	s.writingMu.Lock()
+	defer s.writingMu.Unlock()
+	if s.writing == nil {
+		s.writing = map[string]int{}
+	}
+	if s.writing[id] += delta; s.writing[id] <= 0 {
+		delete(s.writing, id)
+	}
 }
 
 // receive writes a part, keeping to the capacity reserve as it goes.
@@ -358,29 +372,67 @@ const abandonedAfter = 2 * time.Minute
 // video limit, and one of its member's maxReceivingUploads for a day (#719
 // review). It takes only the same member's uploads of the same file (library,
 // name, size and modification time) that are still receiving parts and no
-// part reached for abandonedAfter; one with all its bytes waits to import and
-// stays. A failure is logged: the upload sent whole is fine either way.
+// part reached for abandonedAfter (reclaimUpload decides again); one with all
+// its bytes waits to import and stays. A failure is logged: the upload sent
+// whole is fine either way.
 func (s *Service) reclaimAbandoned(ctx context.Context, p Principal, row uploadRow) {
 	if row.modifiedMS <= 0 {
 		return
 	}
 	// Read whole before any is discarded: the Catalog has one connection.
+	cutoff := formatTime(s.now().Add(-abandonedAfter))
 	ids, err := s.strings(ctx, `SELECT id FROM uploads WHERE user_id = ? AND library_id = ? AND name = ?
 AND size_bytes = ? AND modified_ms = ? AND state = 'receiving' AND id <> ? AND updated_at < ?`,
-		p.UserID, row.libraryID, row.name, row.size, row.modifiedMS, row.id, formatTime(s.now().Add(-abandonedAfter)))
+		p.UserID, row.libraryID, row.name, row.size, row.modifiedMS, row.id, cutoff)
 	if err != nil {
 		s.logUploadError(row.id, err)
 		return
 	}
 	for _, id := range ids {
+		if afterReclaimQuery != nil {
+			afterReclaimQuery(id)
+		}
 		if received, err := s.received(id); err == nil && received == row.size {
 			continue
 		}
-		if err := s.CancelUpload(ctx, p, id); err != nil && !errors.Is(err, ErrNotFound) && !errors.Is(err, ErrUploadState) {
+		if err := s.reclaimUpload(ctx, id, cutoff); err != nil {
 			s.logUploadError(id, err)
 		}
 	}
 }
+
+// reclaimUpload discards upload id unless a part is being written or one
+// arrived since cutoff (it touched updated_at), as the member may have
+// resumed it since the query. writingMu keeps a part from starting until the
+// row is gone; one that starts after finds no upload, so the part file is
+// no one's by then.
+func (s *Service) reclaimUpload(ctx context.Context, id, cutoff string) error {
+	if gone, err := s.deleteIfLeft(ctx, id, cutoff); err != nil || !gone {
+		return err
+	}
+	if err := s.root.Remove(uploadPath(id)); err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return err
+	}
+	return nil
+}
+
+func (s *Service) deleteIfLeft(ctx context.Context, id, cutoff string) (bool, error) {
+	s.writingMu.Lock()
+	defer s.writingMu.Unlock()
+	if s.writing[id] > 0 {
+		return false, nil
+	}
+	deleted, err := s.db.ExecContext(ctx, "DELETE FROM uploads WHERE id = ? AND state = 'receiving' AND updated_at < ?", id, cutoff)
+	if err != nil {
+		return false, err
+	}
+	count, err := deleted.RowsAffected()
+	return count == 1, err
+}
+
+// afterReclaimQuery, when set, runs before reclaimAbandoned decides on each
+// upload it found. Tests set it.
+var afterReclaimQuery func(uploadID string)
 
 // importQueue lines up received uploads for importSlots, since each import
 // reads its whole original once more. An upload waiting in line stays
@@ -754,25 +806,85 @@ func (s *Service) MatchAssets(ctx context.Context, p Principal, libraryID string
 	if err != nil {
 		return nil, err
 	}
-	statement, err := s.db.PrepareContext(ctx, `SELECT a.id FROM assets a JOIN objects o ON o.id = a.object_id
-WHERE a.library_id = ? AND a.name = ? AND a.modified_ms = ? AND o.size_bytes = ? AND `+listedAssets(p, "a")+`
-ORDER BY a.imported_at, a.id LIMIT 1`)
+	matches := make([]string, len(files))
+	if len(files) == 0 {
+		return matches, nil
+	}
+	// Below five files, building the batch costs more than individual lookups.
+	if len(files) >= 5 {
+		if err := s.matchAssetBatch(ctx, p, lib, files, matches); err != nil {
+			return nil, err
+		}
+		return matches, nil
+	}
+
+	statement, err := s.db.PrepareContext(ctx, matchAssetSQL(p, "a.name = ? AND a.modified_ms = ? AND o.size_bytes = ?"))
 	if err != nil {
 		return nil, err
 	}
 	defer func() { _ = statement.Close() }()
-	matches := make([]string, len(files))
 	for i, file := range files {
-		name, ok := cleanName(file.Name)
-		if !ok || file.ModifiedMS <= 0 || file.Size < 0 {
+		key, ok := matchFileKey(file)
+		if !ok {
 			continue
 		}
-		err := statement.QueryRowContext(ctx, lib.id, name, file.ModifiedMS, file.Size).Scan(&matches[i])
+		err := statement.QueryRowContext(ctx, lib.id, key.Name, key.ModifiedMS, key.Size).Scan(&matches[i])
 		if err != nil && !errors.Is(err, sql.ErrNoRows) {
 			return nil, err
 		}
 	}
 	return matches, nil
+}
+
+func matchFileKey(file FileKey) (FileKey, bool) {
+	name, ok := cleanName(file.Name)
+	file.Name = name
+	return file, ok && file.ModifiedMS > 0 && file.Size >= 0
+}
+
+// matchAssetSQL finds the first visible asset for a file key. Both lookup
+// paths use the same eligibility and tie-break; keyCondition is fixed SQL.
+func matchAssetSQL(p Principal, keyCondition string) string {
+	return `SELECT a.id FROM assets a JOIN objects o ON o.id = a.object_id
+WHERE a.library_id = ? AND ` + keyCondition + " AND " + listedAssets(p, "a") + `
+ORDER BY a.imported_at, a.id LIMIT 1`
+}
+
+// matchAssetBatch feeds the same indexed lookup using one SQLite statement.
+// json_each's integer key supplies the input position, including skipped keys.
+func (s *Service) matchAssetBatch(ctx context.Context, p Principal, lib library, files []FileKey, matches []string) error {
+	keys := make([]FileKey, len(files))
+	hasValid := false
+	for i, file := range files {
+		if key, ok := matchFileKey(file); ok {
+			keys[i] = key
+			hasValid = true
+		}
+	}
+	if !hasValid {
+		return nil
+	}
+	data, err := json.Marshal(keys)
+	if err != nil {
+		return err
+	}
+	lookup := matchAssetSQL(p, `a.name = json_extract(input.value, '$.name')
+AND a.modified_ms = json_extract(input.value, '$.lastModified') AND o.size_bytes = json_extract(input.value, '$.size')`)
+	rows, err := s.db.QueryContext(ctx, `SELECT input.key, (`+lookup+`)
+FROM json_each(?) AS input WHERE json_extract(input.value, '$.lastModified') > 0`, lib.id, string(data))
+	if err != nil {
+		return err
+	}
+	defer func() { _ = rows.Close() }()
+	for rows.Next() {
+		var i int
+		var id sql.NullString
+		if err := rows.Scan(&i, &id); err != nil {
+			return err
+		}
+		matches[i] = id.String
+	}
+	return rows.Err()
 }
 
 // sameContent finds a photo or video p sees in lib with the bytes of

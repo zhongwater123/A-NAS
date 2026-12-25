@@ -12,8 +12,15 @@
 # each time: root's planner or a member's planning instance that connects to it
 # starts the service again (its Service=), which would then run on after the
 # rollback, or write videocut.db while the next release's preinst copies it.
-# It starts again with the VideoCut service (its Wants=). Removing the product
-# also stops the planner and the members' planning instances. The shared
+# It starts again with the VideoCut service (its Wants=). Root's planner stops
+# first on an upgrade too: a release before VideoCut has no unit for it, so it
+# would run on as root after a rollback; the next release's postinst restarts
+# it. Members' planning instances are the next release's to stop, as every
+# release's postinst does. Removing the product
+# also stops the planner, VNAS's gateway, which holds the cloud model's key,
+# and every member's assistant: first what starts other units (the timer, the
+# path and the waker), last the assistants, which the services before them
+# start again. An update that is running ends by itself. The shared
 # workspace service (ADR 0040) stops on an upgrade for the VideoCut service's
 # reason: a rollback to a release before it would leave it running.
 set -euo pipefail
@@ -30,6 +37,7 @@ if [[ -d /run/systemd/system ]]; then
   esac
   case "${1:-}" in
     remove)
+      systemctl stop anas-update.timer anas-update.path anas-assistant-cron-waker.service || true
       systemctl stop anas-videocut-planner.service 'anas-assistant-planapi@*.service' 'anas-assistant-plan@*.service' || true
       systemctl stop anas-videocut-assistant.socket || true
       systemctl stop 'anas-kiosk@*.service' anas-search.service anas-search-dns.path anas-search-dns.service \
@@ -37,9 +45,12 @@ if [[ -d /run/systemd/system ]]; then
         anas-host-agent.service \
         anas-ai.socket anas-ai.service anas-ffmpeg.socket anas-photos-grants.socket 'anas-vectors-proxy@*.socket' \
         'anas-vectors-proxy@*.service' 'anas-vectors@*.service' anas-container-agent.service anas-internet-firewall.service \
-        anas-site.service anas-videocut-compute.socket anas-videocut-compute.service || true
+        anas-site.service anas-videocut-compute.socket anas-videocut-compute.service \
+        anas-photos-assistant.socket anas-companion-assistant.socket 'anas-ffmpeg@*.service' || true
+      systemctl stop 'anas-assistant*' || true
       ;;
     upgrade)
+      systemctl stop anas-videocut-planner.service || true
       systemctl stop anas-videocut-assistant.socket || true
       systemctl stop anas-videocut.service anas-photos-grants.socket anas-videocut-compute.socket anas-videocut-compute.service \
         anas-workspace.service || true

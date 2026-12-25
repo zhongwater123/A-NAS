@@ -230,6 +230,12 @@ type Page struct {
 	ScannedThrough *time.Time `json:"scannedThrough,omitempty"`
 	// Overflow is set when an After read found more lines than Limit.
 	Overflow bool `json:"overflow,omitempty"`
+	// Latest is where following continues, as After: the newest line a read
+	// from the newest line saw, or the last line an After read reached, match
+	// or not. Following from the newest listed line instead would scan the
+	// same unmatched lines again on every poll. Empty on Before reads and
+	// when the read saw no line.
+	Latest string `json:"latest,omitempty"`
 }
 
 // Reader reads service logs.

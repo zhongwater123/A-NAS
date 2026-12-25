@@ -143,6 +143,10 @@ type Store struct {
 	jobs         map[string]*appstore.Job
 	preparations map[string]*installPreparation
 	wait         sync.WaitGroup
+
+	// unsavedJobEnds holds, by app, the final record of its latest job while
+	// that could not be written; Stop tries again. mu guards it, like jobs.
+	unsavedJobEnds map[string]appstore.Job
 }
 
 func New(entries []appstore.Entry, policy appstore.Policy, stateDir string, docker Inspector, runner Runner) *Store {
@@ -155,6 +159,8 @@ func New(entries []appstore.Entry, policy appstore.Policy, stateDir string, dock
 		now:          time.Now,
 		jobs:         map[string]*appstore.Job{},
 		preparations: map[string]*installPreparation{},
+
+		unsavedJobEnds: map[string]appstore.Job{},
 
 		startupWindow: defaultStartupWindow,
 		startupPoll:   defaultStartupPoll,
@@ -396,8 +402,11 @@ func (s *Store) install(ctx context.Context, id, digest string, identity appstor
 		if errors.Is(context.Cause(ctx), errStopping) {
 			failure = errStopping
 		} else if errors.Is(failure, appstore.ErrAppNotRunning) && ctx.Err() == nil {
-			// The app's own words on why it stopped go into the output.
-			_ = s.runner.Run(ctx, append(compose, "logs", "--no-color", "--tail", "20"), output)
+			// Diagnostics must not spend the remaining install budget while
+			// containers wait to be rolled back.
+			logs, cancel := context.WithTimeout(ctx, 10*time.Second)
+			_ = s.runner.Run(logs, append(compose, "logs", "--no-color", "--tail", "20"), output)
+			cancel()
 		}
 		// Docker did not start the app, keep it inside its plan or keep it
 		// running, or the agent is stopping: roll it back, even when the
@@ -588,24 +597,27 @@ func (s *Store) Uninstall(ctx context.Context, id string) (appstore.Job, error) 
 	if _, ok := s.entries[id]; !ok {
 		return appstore.Job{}, appstore.ErrNotFound
 	}
-	containers, err := s.docker.Containers(ctx)
-	if err != nil {
-		return appstore.Job{}, fmt.Errorf("%w: %v", appstore.ErrUnavailable, err)
-	}
-	installed := false
-	for _, container := range containers {
-		installed = installed || container.AppID == id
-	}
-	if !installed {
-		pending, err := s.hasImages(id)
+	check := func(*appstore.Job) error {
+		containers, err := s.docker.Containers(ctx)
 		if err != nil {
-			return appstore.Job{}, fmt.Errorf("%w: %v", appstore.ErrUnavailable, err)
+			return fmt.Errorf("%w: %v", appstore.ErrUnavailable, err)
 		}
-		if !pending {
-			return appstore.Job{}, appstore.ErrNotInstalled
+		installed := false
+		for _, container := range containers {
+			installed = installed || container.AppID == id
 		}
+		if !installed {
+			pending, err := s.hasImages(id)
+			if err != nil {
+				return fmt.Errorf("%w: %v", appstore.ErrUnavailable, err)
+			}
+			if !pending {
+				return appstore.ErrNotInstalled
+			}
+		}
+		return nil
 	}
-	return s.start(id, appstore.JobUninstall, uninstallTimeout, func(ctx context.Context, output io.Writer) error {
+	return s.startChecked(id, appstore.JobUninstall, uninstallTimeout, check, func(ctx context.Context, output io.Writer) error {
 		return s.cleanup(ctx, id, takeDown(id), output)
 	})
 }
@@ -662,6 +674,8 @@ func (s *Store) startChecked(id string, action appstore.JobAction, timeout time.
 	s.active, s.cancel = id, cancel
 	s.jobEpoch++
 	s.jobs[id] = job
+	// The durable running record replaced the previous job.
+	delete(s.unsavedJobEnds, id)
 
 	s.wait.Go(func() {
 		timed, stop := context.WithTimeout(ctx, timeout)
@@ -724,10 +738,14 @@ func (w *jobWriter) Write(data []byte) (int, error) {
 	w.store.mu.Lock()
 	defer w.store.mu.Unlock()
 	written, err := w.lines.Write(data)
-	if extra := len(w.job.Output) - outputTailLines; extra > 0 {
-		w.job.Output = append([]string(nil), w.job.Output[extra:]...)
-	}
+	trimJobOutput(w.job)
 	return written, err
+}
+
+func trimJobOutput(job *appstore.Job) {
+	if extra := len(job.Output) - outputTailLines; extra > 0 {
+		job.Output = append([]string(nil), job.Output[extra:]...)
+	}
 }
 
 // add keeps a line, cut to outputLineRunes; s.mu is held.

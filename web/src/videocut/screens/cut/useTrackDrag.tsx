@@ -2,9 +2,7 @@ import { type MouseEvent, type PointerEvent as ReactPointerEvent, useLayoutEffec
 import { createPortal } from "react-dom";
 
 import type { Shot, Timeline } from "../../api/client";
-import { useCutStore } from "../../app/cutStore";
-import { useEditor } from "../../app/editor";
-import { usePlayer } from "../../app/player";
+import { useCutScreen } from "../../app/cut";
 import { numberOfShot, filmText as t } from "../../ui/messages/refine";
 import s from "./refine.module.css";
 
@@ -20,10 +18,8 @@ export function insertionSlot(source: number, target: number, after: boolean) {
 
 // Pointer capture keeps a drag local to this studio, including when two
 // projects are open. No file or asset identifier goes on the OS clipboard.
-export function useTrackDrag(workId: string, timeline: Timeline, slot: number) {
-  const player = usePlayer(workId);
-  const editor = useEditor(workId);
-  const store = useCutStore();
+export function useTrackDrag(timeline: Timeline, slot: number) {
+  const { workId, store, editor, player } = useCutScreen();
   const row = useRef<HTMLDivElement>(null);
   const ghost = useRef<HTMLDivElement>(null);
   const marker = useRef<HTMLDivElement>(null);

@@ -318,6 +318,7 @@
 - 实例以本人 Linux 身份运行，附加组只有 `a-nas-users`；看不到实例外的进程，不能 ptrace，没有任何能力。两处空间的回收站在实例中只显示本人的文件夹。
 - 助手在每个对话中都知道它代表哪位成员、目录规则与暂存流程（随系统提供的技能），不需要先探索。
 - 模型网关不可用时，助手报告“模型暂不可用”；文件、相册与其他功能不受影响（[架构不变量](../architecture/OVERVIEW.md#不变量) 1）。
+- 上游在网关发出响应前断开，网关只返回一次 502。事件流已经开始时，保留已经转发的字节并关闭连接，不再写第二个状态行，也不补成功标记。网关不会重发请求。没有长度或分块边界的响应，单靠连接关闭无法判定回答是否完整。回答的结束原因由客户端判断，不能把 HTTP 200 当作模型已经答完。
 - 窗口只显示中文的失败说明，按错误码选择（实例无响应、正忙、对话不存在、重名、更改已处理等）；Hermes 与模型服务商的英文错误只留在日志中。
 - 数据卷离线时助手不可用，不回退到系统盘；实例崩溃时由下一次请求重新启动，进行中的确认随这一轮作废。
 - 一轮没有正常结束时（服务商出错、被停止等），对话中这一轮已执行的步骤照常显示，下面是 Hermes 的一行中文提示（“这一轮没有完成，其中一些操作可能已经执行；重新发送前请先确认结果。”），以后打开这个对话也一样。一个对话仍然显示不了时，只有这个对话区显示“这个对话暂时无法显示”，侧栏、其他对话与等成员回答的卡片照常可用，可以开始新对话，不需要重新载入 WebOS；对话的记录再变化时重新显示（[调查](../investigations/2026-10-21-vnas-window-crash-and-stacked-cards.md)）。
@@ -348,6 +349,8 @@
 - 密钥与开启：Host Agent 用 `systemd-creds` 加密保存、重启网关、只为已启用的成员准备助手、删除后停止全部成员的助手而保留数据（停止被新的启动取消时再停一次），实例的登录哈希是 Hermes 文档写明的格式（用 Python 的 `hashlib.scrypt` 生成的向量核对），成员配置再准备时不变，`yes`、`null` 这类账号名在配置里仍是名字（[`assistant_test.go`](../../internal/hostops/linux/assistant_test.go)、[`assistant_internal_test.go`](../../internal/hostops/linux/assistant_internal_test.go)）；同步一个登记表还没有的已启用账号时照样登记，助手准备失败时重新启用账号照常成功（[`account_test.go`](../../internal/hostops/linux/account_test.go)）；没有密钥时文件代理拒绝立即运行（[`assistant_run_test.go`](../../internal/filebroker/rootbroker/assistant_run_test.go)）；接口只给管理员、没有同意不保存（[`routes_test.go`](../../internal/httpapi/routes_test.go)）；DeepSeek 拒绝的密钥不保存、之前的密钥放回，问不到时保存（[`assistant_test.go`](../../internal/hostops/linux/assistant_test.go)、[`assistantkeyapi_test.go`](../../internal/assistantkeyapi/assistantkeyapi_test.go)）；设置页见 [`AssistantSection.test.tsx`](../../web/src/settings/AssistantSection.test.tsx)，没有密钥时的桌面图标见 [`apps.test.tsx`](../../web/src/desktop/apps.test.tsx)。系统测试从软件包安装：没有密钥时成员的状态是 `no_key`、网关不运行；成员保存被拒、管理员不同意被拒；保存后凭据只有 root 读得到且不是明文、页面与服务日志里没有密钥、网关以成员组的套接字运行并拒绝 Hermes 不会发的请求、三个成员的助手都准备好；停用的账号在再次保存后仍然关着，删除后它的助手目录、实例密钥、配置与套接字都不在、单元不再屏蔽；删除密钥后网关与唤醒器停止、成员的状态回到 `no_key`、仍到达的启动不运行沙箱、目录与实例密钥保留，再次保存后成员的助手回来（[`system-test.sh`](../../ai/assistant-spike/system-test.sh)、[`disable-system-test.sh`](../../ai/assistant-spike/disable-system-test.sh)）。
 
 ## 关联
+
+- [网关](../../ai/assistant/gateway.py)与[断流回归](../../ai/tests/test_product_gateway_reply.py)。当前固定版本 Hermes 对只有正文、没有结束原因和用量的流会标记不完整，见[上游实现](https://github.com/NousResearch/hermes-agent/blob/8fd9f70600f143b2d8e294f3848e0874377c206d/agent/chat_completion_helpers.py#L3308-L3316)与[上游回归](https://github.com/NousResearch/hermes-agent/blob/8fd9f70600f143b2d8e294f3848e0874377c206d/tests/agent/test_partial_stream_finish_reason.py#L169-L192)。
 
 - 手册：[启用 AI 助手（VNAS）](../runbooks/enable-ai-assistant.md)
 - [Agent空间 保留目录与 Landlock 调查](../investigations/2026-10-27-agent-space-policy-directories.md)：Web 保留名、Host Agent 修复、SMB 访问边界及回归证据。

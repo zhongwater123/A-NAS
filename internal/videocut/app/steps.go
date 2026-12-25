@@ -33,7 +33,7 @@ import (
 const (
 	catalogVersion = "catalog/v1"
 	promptVersion  = "plan/v8"
-	fillVersion    = "fill/v10"
+	fillVersion    = "fill/v11"
 	renderVersion  = "render/v1"
 )
 
@@ -527,8 +527,9 @@ const WaitPhotos = "photos_unavailable"
 
 // NeedTooLong: a video is longer than the photo library analyses; trying
 // again fails again, so the member takes it out. NeedModel: the photo
-// library has no local model to describe the cards with; the member tries
-// again once an administrator installed it.
+// library had no local model to describe the cards with, of jobs stopped
+// before 2026-12-25, which can still be tried again (Retry); a job waits for
+// the model since (analysisReady).
 const (
 	NeedTooLong = "video_too_long"
 	NeedModel   = "model_unavailable"
@@ -538,7 +539,7 @@ func jobGrantError(err error, ids []string) error {
 	switch photosapi.GrantErrorCode(err) {
 	case photosapi.GrantNotFound, photosapi.GrantAssetNotFound:
 		return &stepNeeds{reason: NeedMissing, missing: ids, err: err}
-	case photosapi.GrantOwnerInactive, photosapi.GrantUnavailable:
+	case photosapi.GrantOwnerInactive, photosapi.GrantUnavailable, photosapi.GrantOriginalUnavailable:
 		return &stepWait{reason: WaitPhotos, delay: waitPoll}
 	case photosapi.GrantInvalid, photosapi.GrantTooMany:
 		return domain.Failed("photo library refused the job's inputs: %v", err)
@@ -655,9 +656,10 @@ func allStages(video photos.GrantedAsset) []photos.AnalysisState {
 // analysisReady answers what keeps a step from reading the analysis of
 // videos, by the stages of it the step reads: the videos too long to
 // analyse and those whose analysis failed need the member, every such video
-// at once, then a missing local model an administrator; a stage not done
-// yet is asked for, again changing nothing for one already queued, and
-// waited for. Nil when every stage is done.
+// at once; a stage not done yet is asked for, again changing nothing for one
+// already queued, and waited for. So is a missing local model, which an
+// administrator installs: the photo library then analyses the videos on its
+// own, and the job goes on (#637). Nil when every stage is done.
 func (s *Store) analysisReady(ctx context.Context, grantID string, videos []photos.GrantedAsset, stages func(photos.GrantedAsset) []photos.AnalysisState) error {
 	var pending, broken, long []string
 	unavailable := false
@@ -679,12 +681,16 @@ func (s *Store) analysisReady(ctx context.Context, grantID string, videos []phot
 		return &stepNeeds{reason: NeedTooLong, missing: long, err: errors.New("视频超过窗口分析时长上限，请移除此素材")}
 	case len(broken) > 0:
 		return &stepNeeds{reason: NeedAnalysis, missing: broken}
-	case unavailable:
-		return &stepNeeds{reason: NeedModel, err: errors.New("素材分析所需的本地模型不可用")}
-	case len(pending) > 0:
+	}
+	if len(pending) > 0 {
 		if err := s.analyzeAssets(ctx, grantID, pending, false); err != nil {
 			return jobGrantError(err, pending)
 		}
+	}
+	switch {
+	case unavailable:
+		return &stepWait{reason: WaitAnalysis, detail: "素材分析所需的本地模型不可用", delay: waitPoll}
+	case len(pending) > 0:
 		return &stepWait{reason: WaitAnalysis, delay: waitPoll}
 	}
 	return nil

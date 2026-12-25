@@ -199,6 +199,11 @@ func briefRequest(step string, in domain.PlanInput) (videocutcompute.PlanBriefRe
 	request := videocutcompute.PlanBriefRequest{Step: step, Cards: in.Cards, Music: in.Music, Ask: in.Settings.Ask,
 		Chronological: in.Settings.Chronological, Picked: in.Picked}
 	if recut := in.Settings.Recut; recut != nil {
+		// Without it the Worker briefs a first plan, though the recut's
+		// words tell the model to read change and base (ops/brief.py).
+		if strings.TrimSpace(recut.Change) == "" {
+			return videocutcompute.PlanBriefRequest{}, errors.New("a recut's job says no change")
+		}
 		request.Change = recut.Change
 		var err error
 		if request.Base, err = alignBase(recut.Base, recut.Cards, in.Cards); err != nil {

@@ -96,7 +96,8 @@
 | 单段分析失败（`analysis_failed`）、超长（`video_too_long`） | 停下等成员 | 请相册以 `retry=true` 再分析一次，仍失败就跳过、计数 |
 | 素材在相册被删（`asset_missing`）、进回收站（`WaitTrashed`） | 停下等成员 / 一直等 | 跳过、计数；`checkAssets` 每步开始前和运行中每 10 分钟的检查也这样处理，见[失败路径](#失败路径) |
 | 目录为空、可用片段不够（`no_usable_footage`） | 停下等成员 | 失败 `too_few_assets` |
-| 缺本地模型（`model_unavailable`）、空间不足（`storage_full`） | 停下等成员 | 失败 `service_down` |
+| 缺本地模型 | 等待，装好后自己继续（2026-12-25 起，[决定](../decisions/2026-12-25-videocut-missing-model-waits.md)；之前停下等成员，`model_unavailable`） | 失败 `service_down` |
+| 空间不足（`storage_full`） | 停下等成员 | 失败 `service_down` |
 | 规划交回未知或不合格（`vnas_unknown`、`plan_invalid`、`plan_error`） | 停下等成员 | 按一轮没交回计，自动重来；3 轮后失败 `planning_failed` |
 | 歌不可用（`music_invalid`） | 停下等成员 | 见决策 2 |
 | 等 VNAS：没有规划授权（`DetailVNASOff`）、授权过期、10 分钟没人接手、连不上（按 2、4、8 分钟退避，最多隔 15 分钟） | 一直等（`WaitVNAS`，不计次，没有上限） | 照样等，但累计满 15 分钟就失败 `service_down`（决定记录 U1） |

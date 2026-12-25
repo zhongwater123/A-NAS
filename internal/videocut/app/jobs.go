@@ -436,8 +436,8 @@ func (s *Store) RetryAnalysis(ctx context.Context, owner, jobID string) (domain.
 }
 
 // Retry goes on from the step a job stopped at, once the member has made
-// room or otherwise fixed what it needed, or the local model it lacked is
-// installed.
+// room or otherwise fixed what it needed, or, of a job stopped before
+// 2026-12-25, the local model it lacked is installed.
 func (s *Store) Retry(ctx context.Context, owner, jobID string) (domain.Job, error) {
 	job, err := s.Job(ctx, owner, jobID)
 	if err != nil {

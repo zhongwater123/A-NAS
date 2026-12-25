@@ -2,14 +2,19 @@ import { Upload } from "lucide-react";
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 
 import type { Project, Timeline } from "../../api/client";
-import { CutProvider, createCutStore, useCut, useCutStore } from "../../app/cutStore";
-import { useEditor } from "../../app/editor";
-import { useAssistantLeave, useKeepAssistantWarm, useTimeline } from "../../app/features";
-import { useNav } from "../../app/nav";
-import { shotAt, usePlayer, usePlayerView } from "../../app/player";
-import { useShortcuts } from "../../app/shortcuts";
-import { useTracking } from "../../app/track";
+import {
+  CutScreen,
+  createCutStore,
+  useCut,
+  useCutScreen,
+  usePlayerView,
+  useShortcuts,
+  useStudioPage,
+  useTimeline,
+} from "../../app/cut";
+import { useNav } from "../../app/shell";
 import { cutModeOf, isMaking } from "../../lib/pages";
+import { shotAt } from "../../lib/shots";
 import { ActionLock } from "../../ui/lock";
 import { messages as m } from "../../ui/messages";
 import { filmText as t } from "../../ui/messages/refine";
@@ -28,20 +33,18 @@ export function CutPage({ work }: Props) {
   const [store] = useState(() => createCutStore({ mode: cutModeOf(work.state), sample: work.sample }));
   useLayoutEffect(() => store.set({ mode: cutModeOf(work.state) }), [store, work.state]);
   return (
-    <CutProvider store={store}>
+    <CutScreen workId={work.id} store={store}>
       <Film work={work} />
-    </CutProvider>
+    </CutScreen>
   );
 }
 function Film({ work }: Props) {
   const generating = isMaking(cutModeOf(work.state));
   const timeline = useTimeline(work.id, !generating);
-  useTracking(work);
-  useAssistantLeave(work.id);
-  useKeepAssistantWarm(work.id, !generating);
+  useStudioPage(work);
   const [waiting, setWaiting] = useState(generating);
   const player = usePlayerView();
-  const { retryPicture } = usePlayer(work.id);
+  const { retryPicture } = useCutScreen().player;
   const toast = useToast();
   const wasWaiting = useRef(waiting);
   useEffect(() => {
@@ -76,16 +79,14 @@ function Film({ work }: Props) {
   );
 }
 function Studio({ work, timeline, waiting }: Props & { timeline: Timeline; waiting: boolean }) {
-  const store = useCutStore();
+  const { store, editor, player } = useCutScreen();
   const toast = useToast();
   const nav = useNav();
-  const editor = useEditor(work.id);
-  const player = usePlayer(work.id);
   const page = useRef<HTMLDivElement>(null);
   const [exportOpen, setExportOpen] = useState(work.state === "exporting");
   const exporting = exportOpen || work.state === "exporting";
   const current = useCut((state) => shotAt(timeline.shots, state.playhead)) ?? timeline.shots[0];
-  const drag = useTrackDrag(work.id, timeline, current.slot);
+  const drag = useTrackDrag(timeline, current.slot);
   const trial = useCut((state) => state.trial);
   const audioFailed = useCut((state) => state.audioFailed);
   const toggle = useRef<() => void>(() => {});

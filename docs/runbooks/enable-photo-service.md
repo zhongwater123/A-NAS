@@ -1,6 +1,6 @@
 # 启用相册服务
 
-状态：服务身份、存储与 IPC 已在 Experimental NAS 部署；用户功能验收待完成
+状态：partial（服务身份、存储与 IPC 已在 Experimental NAS 部署；用户功能验收待完成）
 更新时间：2026-11-11
 
 ## 目的

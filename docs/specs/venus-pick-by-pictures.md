@@ -1,6 +1,6 @@
 # Venus 按画面选片
 
-状态：accepted（用户 2026-12-25：“仍走 VNAS，开始”）
+状态：partial（用户 2026-12-25：“仍走 VNAS，开始”；代码在 [#1431](https://github.com/zhongwater123/A-NAS/pull/1431)，真实素材验收未做）
 更新时间：2026-12-25
 
 成员点“开始 AI 剪辑”后，画面怎样选、成片剪多长。用户的决定见[决定记录](../decisions/2026-12-25-venus-pick-by-pictures.md)，数字的来源见[试验](../research/venus-pick-by-pictures.md)。

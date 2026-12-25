@@ -242,6 +242,11 @@ func (s *Store) settleProxy(ctx context.Context, proxy db.VenusProxyRow, seconds
 	case errors.Is(cause, errProxyStore):
 		// VideoCut's own disk, not the worker: it waits for it, uncounted.
 		log.WarnContext(ctx, "a Venus proxy waits for the VideoCut store to keep it", "error", cause)
+	case errors.Is(cause, domain.ErrOriginalUnavailable):
+		// This video's alone, as while its member has no session: it waits,
+		// and the queue goes on.
+		wait = proxyRetry
+		log.InfoContext(ctx, "a Venus proxy waits for its original on the NAS", "error", cause)
 	case errors.Is(cause, domain.ErrPhotosUnavailable):
 		wait, hold = proxyRetry, proxyRetry
 		log.WarnContext(ctx, "a Venus proxy's video could not be reached", "error", cause)

@@ -12,9 +12,9 @@
 1. 用户确认选片后，浏览器向 `POST /api/v1/photos/nas-videos` 发送条目 ID、名称、大小和修改时间。产品服务校验会话、CSRF 和文件权限，拒绝只读代看空间。每次取文件都按用户当前有效会话打开，核对目录、inode、大小、修改和状态变更时间。开发模式在进程内传递只读文件描述符，独立服务还要通过 Unix 对端 UID 检查。相册不能通过此接口提交路径或创建选择授权。
 2. 相册用媒体工作进程探测原文件并返回时长、尺寸和可选 JPEG。引用只供所有者的项目授权使用，普通相册列表、原图下载、搜索与上传匹配都看不到。相同版本重复选择复用引用。准备页只传小图，NAS 原片不进入浏览器、相册原片目录或上传队列。
 3. 新建和追加在项目授权下核对素材版本，草稿保存素材 ID。开始剪辑时再次检查勾选的引用，再启动预览代理与分析。混合项目的上传队列只处理本机文件。分析和渲染经原有项目授权读取 NAS 原文件。代理片、预览图、分析结果和成片仍占用空间。
-4. 退出登录、会话失效或服务重启后，后台读取需要用户重新建立有效会话。移动、改名、修改、删除或撤权可能使引用失效。系统不改读同名替换文件。删除草稿或回滚不删除 NAS 文件。
+4. 退出登录、会话失效或服务重启后，后台读取需要用户重新建立有效会话。这时原片是“暂时打不开”，不当成文件没了：产品服务连不上、名额占满、文件代理或数据卷不可用时也一样。分析任务一分钟后再试，不消耗次数；预览代理只推迟这一段，队列照常；生成会等，累计 15 分钟仍打不开就以 `service_down` 失败，用户可以重试，素材不会被跳过；等待期间它占着设备唯一的生成位置，排队的作品要等它结束。移动、改名、修改、删除或撤权可能使引用失效，这时素材才按缺失处理。系统不改读同名替换文件。删除草稿或回滚不删除 NAS 文件。
 
-`files.db` 第 1 步新增选择记录，Catalog 第 28 步新增 NAS 引用，`videocut.db` 沿用原有资产与对象字段。回滚前应先保留所需的导出成片。降级会删除选择记录、NAS 引用及其分析和授权关联，普通相册原片保留，依赖这些引用的旧项目可能需要重新选片或重建。无项目引用的 NAS 元数据由相册在宽限期后清理。
+`files.db` 第 4 步新增选择记录（V2 分支的早期构建把它用作第 1 步，打开时自动改号并保留记录，见[迁移步骤](../../internal/files/catalog.go)），Catalog 第 28 步新增 NAS 引用，`videocut.db` 沿用原有资产与对象字段。回滚前应先保留所需的导出成片。降级会删除选择记录、NAS 引用及其分析和授权关联，普通相册原片保留，依赖这些引用的旧项目可能需要重新选片或重建。无项目引用的 NAS 元数据由相册在宽限期后清理。
 
 关联 [文件版本检查](../../internal/files/nasvideo.go)、[只读描述符传递](../../internal/photoservice/nas.go)、[相册引用](../../internal/photos/nas.go)、[草稿绑定](../../internal/videocut/app/venusnas.go)、[相册与访问测试](../../internal/photos/nas_test.go)、[混选与 FFmpeg 导出测试](../../internal/videocut/app/venusnas_test.go)。
 
@@ -24,7 +24,7 @@
 
 - **网页**：骨架已有（[#695](https://github.com/zhongwater123/A-NAS/issues/695)）。
   - `screens/start/StartPage.tsx` 与 `screens/prepare/PreparePage.tsx` 只有布局和 `<Slot id="M…">` 占位。
-  - `app/features.ts` 里的 `useLocalImport` 只记文件列表、建项目，不读文件。`read` 固定为 `false`。
+  - `app/features.ts` 里的 `useLocalImport` 只记文件列表、建项目，不读文件（[MVVM 第 6 步](../specs/videocut-web-layers.md)拆掉了 `features.ts`；Venus v1.12 起选好文件就建项目，`useLocalImport` 由 `app/shell/localFiles.ts` 的 `useBeginWork` 取代）。`read` 固定为 `false`。
   - `useSelection`、`useSettings`、`useGenerate` 已接契约。
   - `useUpload` 只有“上传中断后继续”。
 - **契约**：Venus 的接口都在 `api/paths/videocut.yaml`。下面这些已能覆盖开始页与准备页的大部分：
@@ -64,7 +64,7 @@
   - 浏览器一时读不了文件（`NotReadableError` 一类，如文件正被移动、被别的程序占用、在网盘或网络盘上）时，隔 0.5 秒、2 秒各重读一次，仍不行才算读取失败，原因记到控制台（[#952](https://github.com/zhongwater123/A-NAS/issues/952) P2-13）。mediainfo.js 的分析一次只跑一个（`queued`）：0.3.9 的 `analyzeData` 在已有分析进行中被拒时也会清掉 `isAnalyzing`，并发调用会让两次分析共用解析器、结果残缺，升级或改调用方式时要保留串行。
 - **读首帧**：`<video preload="metadata" muted>` 跳到第 0.1 秒，画到 canvas，存成 JPEG 的 `Blob`。实测 106 段 4K HEVC 约 3 秒读完（[研究](../research/venus-local-import.md)）。
 - **并行与存放**：
-  - 同时读 4 段，读取队列放在 `app/resources.ts` 旁边（`app/localImport.ts`）；
+  - 同时读 4 段，读取队列用 `model/pool.ts` 的并发池（`model/localImport.ts`）；
   - 本机文件、读出的元数据和首帧 `Blob` 是桌面级资源，关剪辑窗口不丢；
   - 每个页面显示时，再由 `Blob` 生成自己的 objectURL。
 - **报给服务端**：每读完一段（或读取失败），用 `POST /projects/{id}/files` 报上这段的元数据。服务端据此算“导入中 → 待生成”，网页不自己判状态。
@@ -128,7 +128,7 @@
   - 相册的 `assets` 表现在只有文件名，原文件的修改时间要新加一列（迁移带 `Down`）；tus 上传时由网页随元数据带上。
   - 按这三项认文件是在省流量和误判之间取舍：两个不同文件三项都相同的概率很低，撞上时成片会用错画面（[规格](../specs/venus-start-prepare.md#边界与失败)）。
 - **Venus 的上传**：
-  - 整条上传由桌面级的“Venus 上传资源”负责（[`app/venusUpload.ts`](../../web/src/videocut/app/venusUpload.ts)，与 `app/localImport.ts` 并列），关剪辑窗口不停：`POST /generate` 成功后，它先去重，再按拍摄时间把勾选且没在相册里的段交给上传队列；每段传完，按上传 id 向相册查到资产 id，再调 `POST /projects/{id}/assets` 交给项目，服务端从这时开始分析这一段。
+  - 整条上传由桌面级的“Venus 上传资源”负责（[`model/venusUpload.ts`](../../web/src/videocut/model/venusUpload.ts)，与 `model/localImport.ts` 并列），关剪辑窗口不停：`POST /generate` 成功后，它先去重，再按拍摄时间把勾选且没在相册里的段交给上传队列；每段传完，按上传 id 向相册查到资产 id，再调 `POST /projects/{id}/assets` 交给项目，服务端从这时开始分析这一段。
   - 相册那一侧（按文件特征查已有资产、上传并拿到资产 id）是资源里的一个接口 `Album`，由 #779 的相册接口实现；那边进 `videocut-center` 之前没有实现，开始生成后上传原地等待，测试用替身。
   - 剪辑窗口里的 `useUpload` 读取上传资源的进度和失败，也发起成员主动选择素材的续传。只把上传队列放到桌面级不够：查资产 id 和交给项目若留在窗口里，关窗后段照常传进相册，却没人交给作品。
   - 当前标签页收到自己发起的开始生成或续传结果后，才接手这次上传。首次发送 tus 请求、断网恢复或返回浏览器缓存页前，先用带轮次号的报到确认名额。第一次续传必须仍对应客户端指定的旧轮次。响应丢失时，用同一 `requestKey` 和相同输入查回该请求的结果。已提交的续传重放也不重新登记规划授权。浏览器缓存的相册上传地址先用 HEAD 查询偏移，地址确认失效后才新建上传。字节传完后也保留该地址，直到相册返回这次上传的处理结果。
@@ -146,7 +146,7 @@
   - 本标签页还有这个作品的上传任务、而且没有因需要成员处理的失败而停下时，上传中断不切页、不出横幅，由上传资源在网络恢复后调 `POST /resume` 接着传（`pageOf` 的 `uploadingHere`，[`lib/pages.ts`](../../web/src/videocut/lib/pages.ts)）；只有拿不到文件或任务已停下时才进准备页（2026-12-04 用户决定：代码按[规格](../specs/venus.md#作品状态机)改）。上传中断不弹横幅：准备页在导入进度行的位置显示“文件在本机，重新选择文件继续”和“选择文件”，本标签页还有部分文件时另有“继续上传”（[`ImportStatus.tsx`](../../web/src/videocut/screens/prepare/ImportStatus.tsx)）；成片页的“上传中断·重新选择文件继续”文案已备好，等生成中态（M5-1）放进去（2026-12-04 PRD v0.5 附录 A.2）。
   - 服务端在上传中断时仍收晚到的带 `fileId` 的 `POST /assets`，记下中断前已传完的段，项目状态等 `POST /resume` 再改。续传重新登记规划授权，有待传文件时再检查上传名额。登记失败或名额还被占用时，原标签页的上传资源稍后重试。
   - Venus 上传资源在网络恢复、看到项目是上传中断时，仍调 `POST /resume`，用于恢复后一时没有段传完的情况。这时不切页，也不出“重新选择文件”的提示。标签页关掉以后才需要重新选择文件。
-- **上传卡住**：上传队列挂起（卷满、卷不可用、断网、会话过期）、成员在传输中心暂停，或相册与作品的请求一直出错重试时，网页继续尝试报到。即使报到成功，连续 5 分钟没有进展也会释放上传名额。作品窗口顶部的横幅说明原因（`useUploadStall`，[`app/features.ts`](../../web/src/videocut/app/features.ts)），恢复后横幅消失（2026-12-04 用户决定）。
+- **上传卡住**：上传队列挂起（卷满、卷不可用、断网、会话过期）、成员在传输中心暂停，或相册与作品的请求一直出错重试时，网页继续尝试报到。即使报到成功，连续 5 分钟没有进展也会释放上传名额。作品窗口顶部的横幅说明原因（`useUploadStall`，[`app/shell/uploads.ts`](../../web/src/videocut/app/shell/uploads.ts)），恢复后横幅消失（2026-12-04 用户决定）。
 
 ## 接口变更
 
@@ -198,6 +198,8 @@
 | 点“下一步”后、作品建好前点了 × | 浏览器 | 这一段已作为未读发给服务端：作品建好后网页调 `DELETE /files/{fileId}` 删掉它，失败就在下次报到时再删；否则作品一直等它读完，2 分钟后作废。全部点掉时删掉刚建的作品，留在开始页 |
 | 作品在别的标签页删了或已被作废 | 报到或报读取结果收到 `not_found` | 网页丢掉这个作品的段，不再报到、不再重发 |
 | 报读或勾回时作品已开始生成 | 收到 `project_state` | 作品不再收清单的改动：这一段不再重发 |
+| 建作品的请求还没应答时又加了段 | 浏览器 | 开始页这时不收新文件；`model/localImport.ts` 仍收到的，作品建好后立即作为未读补进清单，服务端等它们读完才让生成；补不进的从本机清单去掉，准备页的“N 个文件未导入”列出原因（[#878](https://github.com/zhongwater123/A-NAS/issues/878)） |
+| 报读被拒，重发也一样（4xx，401、408、429 除外） | 浏览器 | 不再重发。作品已满 200 段（如睡眠期间没读完的段被清掉，别处又加满）时去掉这一段，准备页的“N 个文件未导入”列出原因；其他拒绝改报 `readFailed`，按读取失败显示、可重试，连这也被拒才去掉并列出。网络错误、5xx 和 401、408、429 随下次报到重发 |
 | 上传断网 | `transferStore` | 挂起队列等网络，确认名额后从服务端记下的偏移接着传；过期先调 `POST /resume`；中断前传完的段照常交给作品 |
 | 关掉剪辑窗口、上传在排队 | Venus 上传资源 | 照常交资产、替作品报到，不转上传中断 |
 | 某段上传或交给作品失败 | Venus 上传资源 | 网络错误、服务端自身的失败（5xx、408、429）和登录过期（401：重新登录后传输队列接着传）5 秒后重试。重试也不会好的失败会停下这轮上传、通知服务端中断当前轮次。通知未送达时由 75 秒报到期限兜底。准备页显示“上传中断”和原因，点“继续上传”或选择文件后恢复。缺失的原段取消勾选前要先确认。重新取得名额后恢复相册上传，已经交给作品的段保留 |
@@ -272,5 +274,5 @@
 - 研究：[本机导入要多久](../research/venus-local-import.md)
 - 技术设计：[剪辑中心](videocut-center.md#venus-改版的网页结构)、[配乐](videocut-music.md)
 - ADR：[0019](../adr/0019-resume-uploads-over-tus-with-broker-held-files.md)、[0038](../adr/0038-keep-montage-media-in-the-photo-library.md)、[0041](../adr/0041-edit-venus-films-on-one-timeline-per-project.md)
-- 代码：[`web/src/videocut/app/features.ts`](../../web/src/videocut/app/features.ts)、[`web/src/videocut/app/localImport.ts`](../../web/src/videocut/app/localImport.ts)、[`web/src/videocut/lib/localRead.ts`](../../web/src/videocut/lib/localRead.ts)、[`internal/videocut/app/venus.go`](../../internal/videocut/app/venus.go)、[`web/src/photos/api.ts`](../../web/src/photos/api.ts)、[`web/src/transfers/store.ts`](../../web/src/transfers/store.ts)、[`internal/transfersapi/uploads.go`](../../internal/transfersapi/uploads.go)、[`internal/videocut/protocol/handler.go`](../../internal/videocut/protocol/handler.go)
+- 代码：[`web/src/videocut/app/start/`](../../web/src/videocut/app/start/)、[`web/src/videocut/app/prepare/`](../../web/src/videocut/app/prepare/)、[`web/src/videocut/model/localImport.ts`](../../web/src/videocut/model/localImport.ts)、[`web/src/videocut/lib/localRead.ts`](../../web/src/videocut/lib/localRead.ts)、[`internal/videocut/app/venus.go`](../../internal/videocut/app/venus.go)、[`web/src/photos/api.ts`](../../web/src/photos/api.ts)、[`web/src/transfers/store.ts`](../../web/src/transfers/store.ts)、[`internal/transfersapi/uploads.go`](../../internal/transfersapi/uploads.go)、[`internal/videocut/protocol/handler.go`](../../internal/videocut/protocol/handler.go)
 - Issue：[#709](https://github.com/zhongwater123/A-NAS/issues/709)、[#952](https://github.com/zhongwater123/A-NAS/issues/952)

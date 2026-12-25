@@ -28,13 +28,17 @@ import (
 )
 
 var (
-	ErrForbidden         = errors.New("photo library access is forbidden")
-	ErrNotFound          = errors.New("photo library item not found")
-	ErrConflict          = errors.New("photo library item conflicts with its current state")
-	ErrInvalidName       = errors.New("invalid photo library name")
-	ErrUnsupportedType   = errors.New("unsupported photo type")
-	ErrTooLarge          = errors.New("photo exceeds the import size limit")
-	ErrInsufficientSpace = errors.New("data volume reserve would be exhausted")
+	ErrForbidden = errors.New("photo library access is forbidden")
+	ErrNotFound  = errors.New("photo library item not found")
+	// ErrOriginalUnavailable: a NAS original cannot be opened now, as while
+	// the Product Service restarts or its member has no session; it may be
+	// there again later, so nothing is given up for it.
+	ErrOriginalUnavailable = errors.New("the original on the NAS cannot be opened now")
+	ErrConflict            = errors.New("photo library item conflicts with its current state")
+	ErrInvalidName         = errors.New("invalid photo library name")
+	ErrUnsupportedType     = errors.New("unsupported photo type")
+	ErrTooLarge            = errors.New("photo exceeds the import size limit")
+	ErrInsufficientSpace   = errors.New("data volume reserve would be exhausted")
 )
 
 const (
@@ -279,6 +283,8 @@ type Service struct {
 	mediaWake chan struct{}
 	// ai runs local AI and owns what its rounds share (airunner.go).
 	ai *aiRunner
+	// organised keeps the counts AIStatus gives until the Catalog changes.
+	organised organisedCounts
 	// filmMu keeps two saves of one film from both importing it.
 	filmMu keylock.Map[filmKey]
 	// compute is Options.Compute.
@@ -339,6 +345,10 @@ type Service struct {
 	// imports lines up the resumable uploads whose bytes all arrived for an
 	// import slot (startImports).
 	imports importQueue
+	// writing counts, by upload, the parts arriving now: reclaimAbandoned
+	// leaves those uploads however long a part takes over a slow link.
+	writingMu sync.Mutex
+	writing   map[string]int
 }
 
 const (

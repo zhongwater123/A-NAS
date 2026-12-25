@@ -27,12 +27,12 @@ M6-1 要求点镜头半秒内开播、连续播 10 条无黑场、音乐不断�
 
 - 配乐用一个 `<audio>`，从 `getVideoCutSongAudio` 取（支持 Range）；它的 `currentTime` 换算成成片时间就是播放头。
 - 当前镜头和下一镜的 `<video>` 交替，下一镜提前载入代理片（`getVideoCutProxy`）并跳到 `from`。以配乐时间为准切换，不等 `seeked`。`speed` 小于 1 的镜头设 `playbackRate`。播放器最多保留六个元素以复用已经载入的代理片。暂停且当前请求空闲时，逐个预载当前段落已转好的其他代理片。切换时优先复用已经出画的元素，播放时继续优先加载当前和下一镜。
-- **放慢的边界**：浏览器的 `playbackRate` 只支持约 0.0625–16，超出会抛 `NotSupportedError`。预览里 `speed` 低于 0.0625 的镜头按 0.0625 放，放完原片后停在最后一帧直到这一镜结束；导出渲染用 FFmpeg 的 `setpts`，不受这个限制（见决策 6）。所以契约的 `speed` 只要求大于 0。
-- 播放头写进 `useCutStore`，每帧都变，所以只有三条轨的指针和时码订阅它。`usePlayer` 现在的签名会返回 `playhead`，用它的播放器组件就会每帧重画；骨架调整时去掉这个返回值，播放头只经 `useCut((s) => s.playhead)` 按需订阅。播放器、`<video>` 与 `<audio>` 都是页面级资源（`app/resources.ts`），离开成片页时释放。
+- **放慢的边界**：浏览器的 `playbackRate` 只支持约 0.0625–16，超出会抛 `NotSupportedError`。预览里 `speed` 低于 0.0625 的镜头不播放，按配乐时间逐帧定位画面（`model/player.ts`），速度与成片一致；导出渲染用 FFmpeg 的 `setpts`，不受这个限制（见决策 6）。所以契约的 `speed` 只要求大于 0。
+- 播放头写进 `useCutStore`，每帧都变，所以只有三条轨的指针和时码订阅它。`usePlayer` 现在的签名会返回 `playhead`，用它的播放器组件就会每帧重画；骨架调整时去掉这个返回值，播放头只经 `useCut((s) => s.playhead)` 按需订阅。播放器、`<video>` 与 `<audio>` 都是页面级资源（`app/shell/resources.ts`），离开成片页时释放。
 - 时间线变了（编辑、撤销、换序）时，从 `changedSlots` 的第一个开始重放；正在播的就是那一镜时从它的起点重放。
-- 这一镜的画面还没出来时显示灰块“加载中”，配乐不停；这一镜轮到显示后满 10 秒（暂停也算）还没出画面，换成“这段画面加载失败”+“重试”，“重试”给代理片地址加一个变化的参数、只重拉这一镜；同一镜在本次打开内失败到第 3 次起提示“多次失败，请联系我们”。断网时（浏览器离线，或项目、时间线请求连续 2 次在网络层失败，`app/network.ts`）不逐镜报错，顶栏下一行“网络中断，请重试”；从第一次网络层失败起画面就不再计失败，确认断网时收回前台这一镜刚报的失败（[决定记录](../decisions/2026-12-02-venus-cut-page.md)第 10、11 条）。
+- 这一镜的画面还没出来时显示灰块“加载中”，配乐不停；这一镜轮到显示后满 10 秒（暂停也算）还没出画面，换成“这段画面加载失败”+“重试”，“重试”给代理片地址加一个变化的参数、只重拉这一镜；同一镜在本次打开内失败到第 3 次起提示“多次失败，请联系我们”。断网时（浏览器离线，或项目、时间线请求连续 2 次在网络层失败，`app/shell/network.ts`）不逐镜报错，顶栏下一行“网络中断，请重试”；从第一次网络层失败起画面就不再计失败，确认断网时收回前台这一镜刚报的失败（[决定记录](../decisions/2026-12-02-venus-cut-page.md)第 10、11 条）。
 
-这块逻辑放进 `app/player.ts` 的 `usePlayer`（签名只去掉 `playhead`，其余补全）；`M6-1` 插槽里只放画面、传输行与全屏按钮。
+这块逻辑放进 `app/player.ts` 的 `usePlayer`（签名只去掉 `playhead`，其余补全；[MVVM 第 6 步](../specs/videocut-web-layers.md)起在 `app/cut/player.ts`，页面经 `useCutScreen().player` 取），播放引擎本身在 `model/player.ts`（[MVVM 第 5 步](../specs/videocut-web-layers.md)）；`M6-1` 插槽里只放画面、传输行与全屏按钮。
 
 **预览的画面从哪来**：所有素材都预先转成 720p、H.264、30 帧、无声的 MP4 代理片，照 PRD v0.4“代理片一律转 H.264”。依据是第 0 步（[#841](https://github.com/zhongwater123/A-NAS/issues/841)）的实测（调研记录 `docs/research/venus-cut-preview-proxy.md`，随 #841 合入），2026-12-04 用户（陈信）定“照 PRD 全部预转”（[决定](../decisions/2026-12-02-venus-cut-page.md#预览的代理片12-04)）。
 
@@ -50,13 +50,13 @@ M6-1 要求点镜头半秒内开播、连续播 10 条无黑场、音乐不断�
 - 助手的对话放进 `useCutStore`（技术设计已定“存在成片页的共享状态里”，但字段还没有），切页签不丢、离开成片页清空。
 - 候选拖到镜头卡的拖放数据格式由骨架定在 `app/`（技术设计已定，代码还没有），助手与镜头轨按同一格式读写。
 
-这是骨架代码（`app/cutStore.tsx`、`CutPage.tsx`、`app/` 的拖放格式），按 [web/src/videocut/AGENTS.md](../../web/src/videocut/AGENTS.md) 单独一个子 issue，由骨架负责人审。“分镜”的改名 #719 已做。
+这是骨架代码（`app/cutStore.tsx`、`CutPage.tsx`、`app/` 的拖放格式；[MVVM 第 6 步](../specs/videocut-web-layers.md)起在 `app/cut/cutStore.tsx` 与 `app/cut/drag.ts`），按 [web/src/videocut/AGENTS.md](../../web/src/videocut/AGENTS.md) 单独一个子 issue，由骨架负责人审。“分镜”的改名 #719 已做。
 
 ### 3. 导出中只在顶栏显示（要改骨架）
 
 PRD 12-02 版去掉导出中的横幅。顶栏的状态由外壳按项目状态写，所以由骨架在顶栏留固定位置，按原型的顺序“小字·反馈·下载·导出”：`M9-2` 插槽放导出中的小字，`M9-3` 放“反馈”，`M9-1` 放“下载”链接和“导出”按钮（固定最小宽度）。小字原来也放在 `M9-1` 里，那样排不出原型的顺序，12-04 用户定小字单独一个插槽；顶栏下沿的 2 px 进度线由 `CutPage` 按项目的导出进度画；去掉 `mode === "exporting"` 时的覆盖层（原来盖在页面上的那个 `M9-2` 插槽；现在的 `M9-2` 在顶栏里），检查器、时间轴、右侧栏的变灰由 `ActionLock` 和页面状态做。
 
-骨架 `app/events.ts` 里另外几处提示条也按 PRD 12-02 版改，[剪辑中心技术设计](videocut-center.md#venus-改版的网页结构)“提示条”一节同步改：
+骨架 `app/events.ts` 里另外几处提示条也按 PRD 12-02 版改（这个文件在 [MVVM 第 1 步](../specs/videocut-web-layers.md)拆掉了：只做一次的事在 [`app/shell/workAnnouncements.ts`](../../web/src/videocut/app/shell/workAnnouncements.ts)，导出失败的 `useExportFailure` 在 [`app/cut/export.ts`](../../web/src/videocut/app/cut/export.ts)，它们发的事件由 [`Announcer.tsx`](../../web/src/videocut/Announcer.tsx) 说成 toast），[剪辑中心技术设计](videocut-center.md#venus-改版的网页结构)“提示条”一节同步改：
 
 - 排队中：不走提示条，由 M5-1 的估时行显示。
 - 导出后的手动下载（成片页开着时的补救、成片页没开时完成的导出）：不走提示条，用“导出”左侧的“下载”链接；自动下载后的提示改用 toast，且总带“点此下载”，因为浏览器悄悄拦下下载时页面收不到信号，不做拦截检测（2026-12-02 用户（陈信）定，见规格“待定”下的“已定”）。
@@ -171,10 +171,10 @@ sudo -u a-nas-videocut /usr/lib/a-nas/anas-api videocut-export events > events.c
 
 ## 数据流
 
-- **打开成片页**：外壳按项目状态给出页面状态；生成中读 `useSongStructure` 画空段落块与音乐轴，已完成读 `useTimeline`。项目每 5 秒读一次（骨架已有），状态从生成中变为已完成时 `useWorkEvents` 提示一次。
+- **打开成片页**：外壳按项目状态给出页面状态；生成中读 `useSongStructure` 画空段落块与音乐轴，已完成读 `useTimeline`。项目每 5 秒读一次（骨架已有），状态从生成中变为已完成时 `useWorkAnnouncements` 发一次事件，由 `Announcer` 提示。
 - **镜头操作**：组件 → `useEditor`（加锁、带 `baseRevision`）→ `editVideoCutTimeline` / `undoVideoCutTimeline` → 新时间线写进查询缓存 → 播放器从 `changedSlots` 的第一个重放、toast。409 冲突时重新读时间线并清空撤销。
 - **助手**：输入 → `useAssistant`（一次一条，30 秒超时）→ 回复存进成片页共享状态里的对话 → M8 组件按 `kind` 渲染；点候选 → `useEditor` 的 `replace`（带 `at`）；拖候选 → 骨架定的拖放数据格式 → 镜头卡读到后调 `useEditor`。
-- **导出**：`useExport` → `exportVideoCutFilm` → 项目变为导出中，页面只读；轮询项目拿 `exportProgress`；变为已导出时 `useWorkEvents` 触发下载（骨架已做），失败时按 `exportFailure.at` 提示一次。
+- **导出**：`useExport` → `exportVideoCutFilm` → 项目变为导出中，页面只读；轮询项目拿 `exportProgress`；变为已导出时 `useWorkAnnouncements` 触发下载（骨架已做），失败时按 `exportFailure.at` 提示一次。
 - **添加本机文件**（M7-4）：选文件 → 桌面级上传队列（与 #709 的 #780 同一条）→ `addVideoCutProjectAsset` 不带 `fileId` → 等分析完 → `useEditor` 的 `place`；等待的槽记在 `useCutStore.waitingSlots`（骨架已有）。服务端（#880）：视频记成作品 `venus_files` 里 `added_on_cut`、不勾选的一行（不进生成快照与导入清单），sweep 推进它的分析；`place` 时 `editSources` 经作品授权现读它的分析，全部卡片并进来源（决定记录第 36–39 条）。
 
 ## 失败路径

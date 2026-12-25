@@ -41,9 +41,23 @@ func (c *conn) Project(ctx context.Context, owner, id string) (ProjectRow, error
 // its videos, made at at.
 func (tx *Tx) AddRegisteringProject(ctx context.Context, id, owner, name string, at time.Time) error {
 	now := sqlitedb.FormatTime(at)
-	_, err := tx.tx.ExecContext(ctx, `INSERT INTO projects(id, owner_user_id, name, state, created_at, updated_at)
-				VALUES(?, ?, ?, 'registering', ?, ?)`, id, owner, name, now, now)
+	if _, err := tx.tx.ExecContext(ctx, `INSERT INTO projects(id, owner_user_id, name, state, created_at, updated_at)
+				VALUES(?, ?, ?, 'registering', ?, ?)`, id, owner, name, now, now); err != nil {
+		return err
+	}
+	return tx.AddOwnProject(ctx, id, owner)
+}
+
+// AddOwnProject records projectID as one VideoCut made, before any grant is
+// registered for it.
+func (tx *Tx) AddOwnProject(ctx context.Context, projectID, owner string) error {
+	_, err := tx.tx.ExecContext(ctx, "INSERT OR IGNORE INTO own_projects(id, owner_user_id) VALUES(?, ?)", projectID, owner)
 	return err
+}
+
+// OwnProjects are the projects of owner that VideoCut made, gone or not.
+func (d *DB) OwnProjects(ctx context.Context, owner string) (map[string]bool, error) {
+	return set(column[string](ctx, d.db, "SELECT id FROM own_projects WHERE owner_user_id = ?", owner))
 }
 
 // SetRegisteringGrant records grantID as projectID's grant while it is
@@ -76,9 +90,13 @@ func (tx *Tx) DeleteProject(ctx context.Context, id string) error {
 	return err
 }
 
-// DeleteOwnerProjects forgets every project of owner.
+// DeleteOwnerProjects forgets every project of owner, and that VideoCut
+// made them: the photo library took their grants with the account.
 func (tx *Tx) DeleteOwnerProjects(ctx context.Context, owner string) error {
-	_, err := tx.tx.ExecContext(ctx, "DELETE FROM projects WHERE owner_user_id = ?", owner)
+	if _, err := tx.tx.ExecContext(ctx, "DELETE FROM projects WHERE owner_user_id = ?", owner); err != nil {
+		return err
+	}
+	_, err := tx.tx.ExecContext(ctx, "DELETE FROM own_projects WHERE owner_user_id = ?", owner)
 	return err
 }
 
