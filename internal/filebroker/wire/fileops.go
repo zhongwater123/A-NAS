@@ -24,7 +24,15 @@ func (c *FileOps) simple(ctx context.Context, req Request) error {
 }
 
 func (c *FileOps) Lstat(ctx context.Context, path string) (filesystem.FileInfo, error) {
-	result, file, err := c.Call(ctx, Request{Op: OpLstat, Path: path})
+	return c.info(ctx, Request{Op: OpLstat, Path: path})
+}
+
+func (c *FileOps) LstatListed(ctx context.Context, root, path string) (filesystem.FileInfo, error) {
+	return c.info(ctx, Request{Op: OpLstatListed, Path: root, Target: path})
+}
+
+func (c *FileOps) info(ctx context.Context, request Request) (filesystem.FileInfo, error) {
+	result, file, err := c.Call(ctx, request)
 	CloseFile(file)
 	if err != nil {
 		return filesystem.FileInfo{}, err

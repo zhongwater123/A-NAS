@@ -49,6 +49,82 @@ func TestRootFileSystemStaysBeneathItsBase(t *testing.T) {
 	}
 }
 
+// LstatListed finds what browsing from the root shows: a folder that can be
+// passed through but not listed (only x) hides what is in it, at any depth,
+// and shows itself.
+func TestLstatListedNeedsEveryFolderAboveToBeListed(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root lists every folder")
+	}
+	ctx := context.Background()
+	base := t.TempDir()
+	r := NewRootFileSystem(base, false)
+	space := filepath.Join(base, "spaces", "shared")
+	box := filepath.Join(space, "box")
+	if err := os.MkdirAll(filepath.Join(box, "inner"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"box/a.txt", "box/inner/b.txt", "c.txt"} {
+		if err := os.WriteFile(filepath.Join(space, name), []byte("x"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.Symlink(box, filepath.Join(space, "link")); err != nil {
+		t.Fatal(err)
+	}
+	if info, err := r.LstatListed(ctx, space, filepath.Join(box, "inner", "b.txt")); err != nil || info.Kind != KindFile || info.Name != "b.txt" || info.Size != 1 {
+		t.Fatalf("LstatListed() = %#v, %v", info, err)
+	}
+	if _, err := r.LstatListed(ctx, space, filepath.Join(space, "link", "a.txt")); err == nil {
+		t.Fatal("LstatListed() followed a symlinked folder")
+	}
+	if _, err := r.LstatListed(ctx, space, filepath.Join(space, "missing", "a.txt")); !errors.Is(err, fs.ErrNotExist) {
+		t.Fatalf("LstatListed(missing) error = %v, want fs.ErrNotExist", err)
+	}
+	for _, outside := range []string{space, filepath.Join(base, "spaces"), filepath.Join(space, "..", "other", "a.txt"), "/etc/passwd"} {
+		if _, err := r.LstatListed(ctx, space, outside); !errors.Is(err, ErrForbidden) {
+			t.Errorf("LstatListed(%q) error = %v, want ErrForbidden", outside, err)
+		}
+	}
+	if _, err := r.LstatListed(ctx, "/etc", "/etc/passwd"); !errors.Is(err, ErrForbidden) {
+		t.Errorf("LstatListed below a root outside the base error = %v, want ErrForbidden", err)
+	}
+
+	if err := os.Chmod(box, 0o100); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(box, 0o700) })
+	// A folder that lets its names be listed but no one in: what lies in it
+	// cannot be looked at either.
+	names := filepath.Join(space, "names")
+	if err := os.Mkdir(names, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(names, "d.txt"), []byte("x"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(names, 0o400); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(names, 0o700) })
+	if _, err := r.LstatListed(ctx, space, filepath.Join(names, "d.txt")); !errors.Is(err, fs.ErrPermission) {
+		t.Errorf("LstatListed(names/d.txt) error = %v, want fs.ErrPermission", err)
+	}
+	for _, name := range []string{"box/a.txt", "box/inner/b.txt"} {
+		if _, err := r.Lstat(ctx, filepath.Join(space, name)); err != nil {
+			t.Fatalf("Lstat(%s) = %v; the folder lets one through", name, err)
+		}
+		if _, err := r.LstatListed(ctx, space, filepath.Join(space, name)); !errors.Is(err, fs.ErrPermission) {
+			t.Errorf("LstatListed(%s) error = %v, want fs.ErrPermission", name, err)
+		}
+	}
+	for _, name := range []string{"box", "c.txt"} {
+		if _, err := r.LstatListed(ctx, space, filepath.Join(space, name)); err != nil {
+			t.Errorf("LstatListed(%s) = %v; the space lists it", name, err)
+		}
+	}
+}
+
 func TestCopyPreservesFileAndDirectoryModificationTimes(t *testing.T) {
 	base := t.TempDir()
 	source := filepath.Join(base, "source")

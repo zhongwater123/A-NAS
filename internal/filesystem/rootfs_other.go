@@ -20,6 +20,9 @@ var errRootFileSystemUnsupported = errors.New("the data-volume file system requi
 func (*RootFileSystem) Lstat(context.Context, string) (FileInfo, error) {
 	return FileInfo{}, errRootFileSystemUnsupported
 }
+func (*RootFileSystem) LstatListed(context.Context, string, string) (FileInfo, error) {
+	return FileInfo{}, errRootFileSystemUnsupported
+}
 func (*RootFileSystem) Scan(context.Context, string, ScanSkip) ([]ScanEntry, error) {
 	return nil, errRootFileSystemUnsupported
 }

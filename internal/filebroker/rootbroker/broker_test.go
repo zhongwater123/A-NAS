@@ -87,6 +87,12 @@ func TestClientRunsFileOperationsThroughAWorker(t *testing.T) {
 	if err != nil || info.Kind != filesystem.KindFile || info.Size != int64(len(contents)) || info.Inode == 0 {
 		t.Fatalf("Lstat() = %#v, %v", info, err)
 	}
+	if listed, err := fsys.LstatListed(ctx, space, target); err != nil || listed != info {
+		t.Fatalf("LstatListed() = %#v, %v; want %#v", listed, err, info)
+	}
+	if _, err := fsys.LstatListed(ctx, filepath.Join(space, "docs"), space); !errors.Is(err, filesystem.ErrForbidden) {
+		t.Fatalf("LstatListed() of a folder above the root error = %v, want ErrForbidden", err)
+	}
 	saved := time.Date(2026, 9, 24, 10, 0, 0, 123456789, time.UTC)
 	if err := fsys.SetModTime(ctx, target, saved); err != nil {
 		t.Fatalf("SetModTime() error = %v", err)
@@ -127,6 +133,36 @@ func TestClientRunsFileOperationsThroughAWorker(t *testing.T) {
 	}
 	if got := harness.spawned.Load(); got != 1 {
 		t.Fatalf("spawned %d workers, want one reused worker", got)
+	}
+}
+
+// TestLstatListedRefusalCrossesTheBroker: a folder that lets the caller in
+// but not list it answers fs.ErrPermission on the client's side too, which
+// the search goes by to leave its files out.
+func TestLstatListedRefusalCrossesTheBroker(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root may list every folder")
+	}
+	harness := newHarness(t)
+	ctx := accountid.WithSessionToken(context.Background(), "alice-token")
+	space := filepath.Join(harness.volume, "spaces", "alice")
+	box := filepath.Join(space, "box")
+	if err := os.MkdirAll(box, 0o770); err != nil {
+		t.Fatal(err)
+	}
+	file := filepath.Join(box, "a.txt")
+	if err := os.WriteFile(file, []byte("x"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(box, 0o100); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(box, 0o700) })
+	if _, err := harness.client.Lstat(ctx, file); err != nil {
+		t.Fatalf("Lstat() = %v; the folder lets one through", err)
+	}
+	if _, err := harness.client.LstatListed(ctx, space, file); !errors.Is(err, fs.ErrPermission) {
+		t.Fatalf("LstatListed() error = %v, want fs.ErrPermission", err)
 	}
 }
 

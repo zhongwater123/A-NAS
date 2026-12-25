@@ -113,6 +113,41 @@ func (r *RootFileSystem) Lstat(_ context.Context, name string) (FileInfo, error)
 	return infoFromStat(path.Base(relative), &stat), nil
 }
 
+// LstatListed opens root and each folder below it for reading, as Scan does,
+// so that the kernel decides what the caller may list.
+func (r *RootFileSystem) LstatListed(_ context.Context, root, name string) (FileInfo, error) {
+	relativeRoot, err := r.relative(root)
+	if err != nil {
+		return FileInfo{}, err
+	}
+	below, err := filepath.Rel(filepath.Clean(root), filepath.Clean(name))
+	if err != nil || below == "." || below == ".." || strings.HasPrefix(below, ".."+string(filepath.Separator)) {
+		return FileInfo{}, fmt.Errorf("%w: %s is not below %s", ErrForbidden, name, root)
+	}
+	dir, err := r.openDirectory(relativeRoot, unix.O_RDONLY)
+	if err != nil {
+		return FileInfo{}, err
+	}
+	defer func() { unix.Close(dir) }()
+	folders := strings.Split(filepath.ToSlash(below), "/")
+	last := folders[len(folders)-1]
+	walked := relativeRoot
+	for _, folder := range folders[:len(folders)-1] {
+		walked = path.Join(walked, folder)
+		next, err := unix.Openat(dir, folder, unix.O_RDONLY|unix.O_DIRECTORY|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0)
+		if err != nil {
+			return FileInfo{}, &fs.PathError{Op: "open", Path: walked, Err: err}
+		}
+		unix.Close(dir)
+		dir = next
+	}
+	var stat unix.Stat_t
+	if err := unix.Fstatat(dir, last, &stat, unix.AT_SYMLINK_NOFOLLOW); err != nil {
+		return FileInfo{}, &fs.PathError{Op: "lstat", Path: path.Join(walked, last), Err: err}
+	}
+	return infoFromStat(last, &stat), nil
+}
+
 func infoFromStat(name string, stat *unix.Stat_t) FileInfo {
 	kind := KindOther
 	switch stat.Mode & unix.S_IFMT {

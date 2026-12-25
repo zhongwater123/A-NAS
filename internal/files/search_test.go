@@ -165,11 +165,11 @@ type keptOutOf struct {
 	folder, session string
 }
 
-func (k keptOutOf) Lstat(ctx context.Context, path string) (files.FileInfo, error) {
+func (k keptOutOf) LstatListed(ctx context.Context, root, path string) (files.FileInfo, error) {
 	if accountid.SessionToken(ctx) == k.session && strings.HasPrefix(path, k.folder+string(filepath.Separator)) {
 		return files.FileInfo{}, &fs.PathError{Op: "lstat", Path: path, Err: fs.ErrPermission}
 	}
-	return k.FileSystem.Lstat(ctx, path)
+	return k.FileSystem.LstatListed(ctx, root, path)
 }
 
 // TestFileSearchLeavesOutWhatTheMemberCannotReach: the catalog is shared by
@@ -204,6 +204,41 @@ func TestFileSearchLeavesOutWhatTheMemberCannotReach(t *testing.T) {
 	}
 	if got, want := search(f.bob, "bob-session", "财务"), []string{"财务"}; !sameNames(got, want) {
 		t.Fatalf("Bob finds %q, want %q", got, want)
+	}
+}
+
+// TestFileSearchLeavesOutWhatTheMemberCannotList: a folder whose permissions
+// let a member through but not list it (only x) keeps the names in it, and in
+// the folders below it, out of the results, as browsing there would: opening
+// such a name still works for someone who knows it. The permissions are real,
+// on the volume the service reads.
+func TestFileSearchLeavesOutWhatTheMemberCannotList(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root lists every folder")
+	}
+	f := newSearchFixtureOn(t, nil)
+	box := f.mkdir(t, f.admin, f.shared.ID, "", "投递箱")
+	inner := f.mkdir(t, f.admin, f.shared.ID, box.ID, "内层")
+	f.upload(t, f.admin, f.shared.ID, box.ID, "预算甲.xlsx")
+	f.upload(t, f.admin, f.shared.ID, inner.ID, "预算乙.xlsx")
+	f.upload(t, f.admin, f.shared.ID, "", "预算丙.xlsx")
+	if got, want := f.names(t, f.alice, "预算"), []string{"预算甲.xlsx", "预算乙.xlsx", "预算丙.xlsx"}; !sameNames(got, want) {
+		t.Fatalf("while the folder is listed: found %q, want %q", got, want)
+	}
+
+	folder := filepath.Join(f.volumeRoot, "spaces", "shared", "投递箱")
+	if err := os.Chmod(folder, 0o111); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(folder, 0o770) })
+	if _, err := os.Lstat(filepath.Join(folder, "预算甲.xlsx")); err != nil {
+		t.Fatalf("the folder should still let one through: %v", err)
+	}
+	if got, want := f.names(t, f.alice, "预算"), []string{"预算丙.xlsx"}; !sameNames(got, want) {
+		t.Fatalf("in a folder that cannot be listed: found %q, want %q", got, want)
+	}
+	if got, want := f.names(t, f.alice, "投递箱"), []string{"投递箱"}; !sameNames(got, want) {
+		t.Fatalf("the folder itself: found %q, want %q", got, want)
 	}
 }
 

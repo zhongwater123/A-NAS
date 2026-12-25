@@ -549,14 +549,14 @@ WHERE e.space_id IN (`+sqlitedb.Placeholders(len(visible))+`) AND e.trashed = 0 
 	return ranked, nil
 }
 
-// reachableMatches keeps, in rank order, the matches the member reaches
-// through the file system, which production makes the File Broker acting as
-// them: the catalog is shared by every member, but a folder's permissions
-// may keep one out of it, and listing the folder would show them nothing
-// (ADR 0008). It checks until searchResults+1 are kept or searchChecks are
-// checked; stopped says that it ran out of checks with matches left. A
-// folder that refuses one match refuses all in it, so the others are left
-// out unasked: one closed folder does not use up the checks.
+// reachableMatches keeps, in rank order, the matches the member could find
+// by listing folders through the file system, which production makes the
+// File Broker acting as them: the catalog is shared by every member, but a
+// folder's permissions may keep one from entering or listing it (ADR 0008).
+// It checks until searchResults+1 are kept or searchChecks are checked;
+// stopped says that it ran out of checks with matches left. A folder that
+// refuses one match refuses all in it, so the others are left out unasked:
+// one closed folder does not use up the checks.
 func (s *Service) reachableMatches(ctx context.Context, roots map[string]string, ranked []rankedMatch) ([]SearchMatch, bool, error) {
 	out := make([]SearchMatch, 0, min(len(ranked), searchResults+1))
 	closed, asked := map[string]bool{}, map[string]bool{}
@@ -594,9 +594,9 @@ func (s *Service) reachableMatches(ctx context.Context, roots map[string]string,
 			group, groupCtx := errgroup.WithContext(ctx)
 			group.SetLimit(searchCheckers)
 			for _, i := range round {
-				_, path, _ := matchPath(roots, batch[i])
+				root, path, _ := matchPath(roots, batch[i])
 				group.Go(func() (err error) {
-					found[i], err = s.reaches(groupCtx, path)
+					found[i], err = s.reaches(groupCtx, root, path)
 					return err
 				})
 			}
@@ -606,7 +606,7 @@ func (s *Service) reachableMatches(ctx context.Context, roots map[string]string,
 			for _, i := range round {
 				_, path, _ := matchPath(roots, batch[i])
 				asked[filepath.Dir(path)] = true
-				if found[i] == reachRefused {
+				if found[i] == reachClosed {
 					closed[filepath.Dir(path)] = true
 				}
 			}
@@ -649,25 +649,26 @@ func underClosed(closed map[string]bool, root, folder string) bool {
 type reach int
 
 const (
-	reachNo      reach = iota // it is no longer at its path, or not asked
-	reachRefused              // a folder above it does not let them through
+	reachNo     reach = iota // it is no longer at its path, or not asked
+	reachClosed              // nor is anything else in its folder: they may not list one above it, or it was replaced
 	reachYes
 )
 
-// reaches says whether the member reaches the entry at path: that every
-// folder above it lets them through. An entry that is no longer there is
-// left out too, until a pass finds where it went; so is one whose folder was
-// replaced by a file or a symbolic link, which the File Broker reports as an
-// unsupported type.
-func (s *Service) reaches(ctx context.Context, path string) (reach, error) {
-	_, err := s.fs.Lstat(ctx, path)
+// reaches says whether the member finds the entry at path by browsing from
+// root: that they can list every folder above it. A folder that only lets
+// them through (x without r) would not show them its names, so the results
+// do not either. An entry that is no longer there is left out too, until a
+// pass finds where it went; so is one whose folder was replaced by a file or
+// a symbolic link, which the File Broker reports as an unsupported type.
+func (s *Service) reaches(ctx context.Context, root, path string) (reach, error) {
+	_, err := s.fs.LstatListed(ctx, root, path)
 	switch {
 	case err == nil:
 		return reachYes, nil
-	case errors.Is(err, fs.ErrPermission):
-		return reachRefused, nil
-	case errors.Is(err, ErrForbidden), errors.Is(err, fs.ErrNotExist), errors.Is(err, ErrNotFound),
+	case errors.Is(err, fs.ErrPermission),
 		errors.Is(err, ErrUnsupportedType), errors.Is(err, syscall.ENOTDIR), errors.Is(err, syscall.ELOOP):
+		return reachClosed, nil
+	case errors.Is(err, ErrForbidden), errors.Is(err, fs.ErrNotExist), errors.Is(err, ErrNotFound):
 		return reachNo, nil
 	}
 	return reachNo, err
