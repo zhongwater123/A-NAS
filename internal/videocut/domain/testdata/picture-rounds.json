@@ -116,6 +116,7 @@
       "targetSeconds": 5,
       "ask": "",
       "chronological": false,
+      "portrait": false,
       "starred": [
         [
           "3/1"

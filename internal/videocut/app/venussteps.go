@@ -36,8 +36,8 @@ func (s *Store) venusSteps() []step {
 			load: func(run *jobRun, b []byte) error { return json.Unmarshal(b, &run.venusSong) }},
 		s.venusPicturesStep(),
 		{name: StepOutline, plan: 1, key: func(_ context.Context, run *jobRun) (string, error) {
-			return digest(run.keys["catalog"], run.settings.Ask, fmt.Sprint(run.settings.Chronological), run.keys[StepVenusSong],
-				venusFilmPrompt), nil
+			return digest(run.keys["catalog"], run.settings.Ask, fmt.Sprint(run.settings.Chronological), venusMaterial(run).Aspect,
+				run.keys[StepVenusSong], venusFilmPrompt), nil
 		}, do: s.pickVenusFilm, load: func(run *jobRun, b []byte) error {
 			run.picked, run.venusFilm = b, domain.VenusPickedFilm{}
 			return json.Unmarshal(b, &run.venusFilm)

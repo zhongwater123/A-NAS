@@ -20,6 +20,7 @@ type filmRequest struct {
 	Pictures          []struct{ ID string }
 	Starred           [][]string
 	TargetSeconds     int
+	Portrait          bool
 	Music             []struct{ Seconds []float64 }
 }
 
@@ -50,6 +51,19 @@ func (e *pictureEnv) submit(answer any) (string, []string) {
 	encoded, _ = json.Marshal(said)
 	_ = json.Unmarshal(encoded, &status)
 	return status.Status, status.Reasons
+}
+
+// The model prefers pictures of the film's own orientation, so it is told
+// which that is.
+func TestThePlannerIsToldAPortraitFilm(t *testing.T) {
+	e := planning(t, "a.mov", "b.mov", "c.mov")
+	e.scored(pictureModel)
+	e.compared(pictureModel)
+	wide := e.film(pictureModel)
+	e.store.Exec(t, `UPDATE jobs SET settings_json = json_set(settings_json, '$.venus.aspect', '9:16') WHERE id = ?`, e.job)
+	if tall := e.film(pictureModel); wide.Portrait || !tall.Portrait || tall.Key == wide.Key {
+		t.Fatalf("landscape: %v %s, portrait: %v %s", wide.Portrait, wide.Key, tall.Portrait, tall.Key)
+	}
 }
 
 // pictured is the answer that plays the pictures given from the last to the

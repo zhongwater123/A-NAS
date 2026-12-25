@@ -805,7 +805,8 @@ class Pictures:
         if due["starred"]:
             wishes.append(string.Template(said["starred"]).substitute(starred="\n".join("· " + "，".join(video) for video in due["starred"])))
         return string.Template(said["ask"]).substitute(
-            ask=due["ask"] or said["default_ask"], wishes="".join("\n" + wish for wish in wishes), parts=len(due["music"]),
+            ask="；".join(filter(None, (said["default_ask"], due["ask"]))), aspect=said["portrait" if due["portrait"] else "landscape"],
+            wishes="".join("\n" + wish for wish in wishes), parts=len(due["music"]),
             music=song(due["music"]), count=len(due["pictures"]), sheets=len(due["sheets"]),
             pictures="\n".join(f"第 {n} 张图：" + "，".join(names[key] for key in sheet) for n, sheet in enumerate(due["sheets"], 1)))
 

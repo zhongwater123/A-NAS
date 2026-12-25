@@ -38,6 +38,7 @@ type filmRequest struct {
 	TargetSeconds int        `json:"targetSeconds"`
 	Ask           string     `json:"ask"`
 	Chronological bool       `json:"chronological"`
+	Portrait      bool       `json:"portrait"`
 	Starred       [][]string `json:"starred"`
 	Music         []filmPart `json:"music"`
 }
@@ -79,7 +80,7 @@ func (s *Store) nextVenusFilm(ctx context.Context, work venusPictureWork, picked
 	if err := s.db.PutPlanBrief(ctx, work.call.jobID, StepOutline, work.call.roundID, string(kept)); err != nil {
 		return nil, err
 	}
-	key := digest(stepFilm, venusFilmPrompt, digestJSON(film), work.settings.Ask, fmt.Sprint(work.settings.Chronological))
+	key := digest(stepFilm, venusFilmPrompt, digestJSON(film), work.settings.Ask, fmt.Sprint(work.settings.Chronological), work.in.Aspect)
 	sheets := domain.VenusPictureSheets(film.Pictures)
 	if err := s.keepSheets(ctx, work.call.jobID, key, sheets); err != nil {
 		return nil, err
@@ -90,7 +91,7 @@ func (s *Store) nextVenusFilm(ctx context.Context, work venusPictureWork, picked
 	}
 	return filmRequest{Status: toolDue, Step: stepFilm, Key: key, Pictures: shownPictures(film.Pictures), Sheets: sheetIDs(sheets),
 		TargetSeconds: int(math.Round(film.Music.Span.Seconds())), Ask: work.settings.Ask, Chronological: work.settings.Chronological,
-		Starred: starred, Music: filmMusic(film.Music)}, nil
+		Portrait: work.in.Aspect == domain.VenusPortrait, Starred: starred, Music: filmMusic(film.Music)}, nil
 }
 
 // SubmitFilm checks the film the model of owner's round on jobID picked and
