@@ -27,8 +27,8 @@ PROMPTS = Path(__file__).resolve().parents[1] / "anas_videocut" / "prompts"
 
 
 # The question before a submission, and how Hermes hands it to the planner (the planner's test reads it too).
-CONFIRM = json.loads((Path(__file__).resolve().parents[2] / "internal" / "videocut" / "domain" / "testdata" / "plan-round-confirm.json")
-                     .read_text(encoding="utf-8"))
+CONFIRM_FILE = Path(__file__).resolve().parents[2] / "internal" / "videocut" / "domain" / "testdata" / "plan-round-confirm.json"
+CONFIRM = json.loads(CONFIRM_FILE.read_text(encoding="utf-8"))
 # A round as root's planner hands it over: {"roundId", "jobId", "attemptToken"}.
 STANDING = {"roundId": CONFIRM["roundId"], "jobId": "job:" + "B" * 26, "attemptToken": "ab" * 16}
 
@@ -186,6 +186,46 @@ class VideoCutToolTests(unittest.TestCase):
         result = self.module.call("videocut_submit_outline", {"answer": {}}, STANDING)
         self.assertEqual(result.structured_content, {"status": "round_over"})
         self.assertEqual(self.said(result), "这一轮已结束。")
+
+
+class FilmToolTests(unittest.TestCase):
+    """The film of a round that picks by the pictures, as the sample both sides read has it."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.module = videocut_server()
+        cls.film = json.loads(CONFIRM_FILE.with_name("picture-rounds.json").read_text(encoding="utf-8"))["film"]
+
+    def submitted(self, status, body):
+        center = companion_tests._Companion(self, self.module, attribute="SOCKET")
+        center.serve(status, body)
+        round_ = {"roundId": STANDING["roundId"], **{key: self.film["request"][key] for key in ("jobId", "attemptToken")}}
+        result = self.module.call(self.film["tool"], {"answer": self.film["request"]["answer"]}, round_)
+        self.assertEqual(center.received, [(self.film["path"], self.film["request"])])
+        self.assertIs(result.is_error, False)
+        return result
+
+    def test_the_shared_sample_reaches_videocut_and_its_answers_the_model(self):
+        accepted = self.submitted(200, self.film["accepted"])
+        self.assertEqual((accepted.structured_content, accepted.content[0].text), (self.film["accepted"], "排片已收下。"))
+        rejected = self.submitted(200, self.film["rejected"])
+        self.assertEqual(rejected.structured_content, self.film["rejected"])
+        self.assertEqual(rejected.content[0].text, "不合格，原因：\n- " + self.film["rejected"]["reasons"][0])
+        self.assertEqual(self.submitted(404, {"error": {"code": "not_found"}}).structured_content, {"status": "round_over"})
+
+    def test_the_message_says_what_to_do_with_each_answer(self):
+        said = (PROMPTS / "venus-film.md").read_text(encoding="utf-8")
+        for word in (self.module.FILM_ACCEPTED, *(self.module.SAID[s] for s in ("rejected", "cancelled", "round_over", "unavailable"))):
+            self.assertIn(f"“{word.rstrip('。').removesuffix('，原因：')}”", said)
+        self.assertIn(self.film["tool"], said)
+
+    def test_it_takes_the_answer_alone_and_is_confirmed_as_the_others_are(self):
+        self.assertEqual(list(self.module.FILM_TOOLS), [self.film["tool"]])
+        self.assertEqual(list(self.module.FILM_TOOLS[self.film["tool"]][3]), ["answer"])
+        params = types.SimpleNamespace(name=self.film["tool"], arguments={"answer": {}})
+        with patch.object(self.module, "ROUND", "/nowhere"):
+            result = asyncio.run(self.module.call_tool(None, params))
+        self.assertEqual(result.structured_content, {"status": "round_over"})
 
 
 class RoundTests(unittest.TestCase):
@@ -429,8 +469,9 @@ class CutToolTests(unittest.TestCase):
         tools = self.module.tools()
         table = json.loads(TABLE.read_text(encoding="utf-8"))
         names = [tool.name for tool in tools]
-        self.assertEqual(names, list(self.module.TOOLS) + [t["name"] for t in table["tools"]])
-        for tool, listed in zip(tools[len(self.module.TOOLS):], table["tools"], strict=True):
+        planning = [*self.module.TOOLS, *self.module.FILM_TOOLS]
+        self.assertEqual(names, planning + [t["name"] for t in table["tools"]])
+        for tool, listed in zip(tools[len(planning):], table["tools"], strict=True):
             self.assertEqual(tool.input_schema, listed["inputSchema"])
             self.assertEqual(tool.description, listed["description"])
             self.assertIs(tool.annotations.readOnlyHint, True)
@@ -438,7 +479,7 @@ class CutToolTests(unittest.TestCase):
 
     def test_without_the_table_only_the_planning_tools_are_listed(self):
         _VideoCut(self, self.module, table_status=503)
-        self.assertEqual([tool.name for tool in self.module.tools()], list(self.module.TOOLS))
+        self.assertEqual([tool.name for tool in self.module.tools()], [*self.module.TOOLS, *self.module.FILM_TOOLS])
 
     def test_each_call_of_the_shared_samples_reaches_videocut_as_written_and_comes_back_a_result(self):
         cases = self.samples["cases"] + self.samples["searches"]

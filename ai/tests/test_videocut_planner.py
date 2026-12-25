@@ -52,7 +52,8 @@ class UnixServer(socketserver.ThreadingMixIn, socketserver.UnixStreamServer):
 
 
 def serve(path, answer):
-    """An HTTP server on a Unix socket: answer(method, path, headers, body) gives (status, headers, body)."""
+    """An HTTP server on a Unix socket: answer(method, path, headers, body) gives (status, headers, body), the body
+    sent as JSON, or as it is when it is bytes."""
     calls = []
 
     class Handler(BaseHTTPRequestHandler):
@@ -67,7 +68,7 @@ def serve(path, answer):
             body = json.loads(raw) if raw else None
             calls.append((method, self.path, dict(self.headers), body))
             status, headers, out = answer(method, self.path, self.headers, body)
-            data = json.dumps(out).encode() if out is not None else b""
+            data = out if isinstance(out, bytes) else json.dumps(out).encode() if out is not None else b""
             self.send_response(status)
             for name, value in headers:
                 self.send_header(name, value)
@@ -82,7 +83,8 @@ def serve(path, answer):
             self.handle_one("GET")
 
     server = UnixServer(path, Handler)
-    threading.Thread(target=server.serve_forever, daemon=True).start()
+    # A short poll: shutdown waits for the next one.
+    threading.Thread(target=server.serve_forever, kwargs={"poll_interval": 0.02}, daemon=True).start()
     return server, calls
 
 

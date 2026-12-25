@@ -58,7 +58,7 @@ class PlanServerTest(unittest.TestCase):
         center = self.center({"status": "accepted"})
         claim = {"roundId": "round:" + "A" * 26, "jobId": "job:" + "A" * 26, "attemptToken": "a-token", "template": "venus-v4"}
         names, result, _ = self.calling(center, ["--round", json.dumps(claim)], "videocut_submit_outline", {"answer": {"design": "海"}})
-        self.assertEqual(names, ["videocut_submit_outline", "videocut_submit_shots"])
+        self.assertEqual(names, ["videocut_submit_outline", "videocut_submit_shots", "videocut_submit_film"])
         self.assertEqual(center.received, [("/v1/tools/outline", {"jobId": claim["jobId"], "attemptToken": "a-token", "answer": {"design": "海"}})])
         self.assertIn("大纲已收下", result.content[0].text)
 

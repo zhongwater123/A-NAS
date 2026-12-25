@@ -1,8 +1,9 @@
 """VideoCut's tools for a member's VNAS (docs/architecture/videocut-planning-session.md, venus-assistant.md).
 
 A stdio server inside the member's planning instance (anas-assistant-plan@.service). Each call goes to VideoCut's
- assistant socket, which knows the member by the caller's UID and answers only for their jobs. Two planning tools:
-the two steps' submissions. The steps' briefs (data and exact schema) are in the messages, which root's planner fills
+ assistant socket, which knows the member by the caller's UID and answers only for their jobs. The planning tools
+are submissions: the two steps' (TOOLS), and the film's of a round that picks by the pictures (FILM_TOOLS,
+docs/specs/venus-pick-by-pictures.md). The steps' briefs (data and exact schema) are in the messages, which root's planner fills
 with them (videocut-planner.py), so the model needs no call to read them. VideoCut checks each answer and keeps the
 first good one.
 
@@ -90,6 +91,17 @@ TOOLS = {
                              {"answer": ANSWER}),
 }
 
+# The film of a round that picks by the pictures, whose one message says when to call it and what to do with each answer
+# (prompts/venus-film.md). Apart from the two steps' tools, with which it shares the rest: Hermes lists the instance's
+# tools once, before it knows the round, so every planning is offered all three, and each says which rounds it is for.
+FILM_TOOLS = {
+    "videocut_submit_film": ("/v1/tools/film", False,
+                            "交看图排片的答案，剪辑中心检查后收下第一份合格的。只在消息里带着画面、要求用这个工具交答案时调用。"
+                            "收下返回 status accepted（排片已收下）。" + RETURNS.replace("/parts/1/scenes/0/cards/1", "第 1 段"),
+                            {"answer": {"type": "object", "description": "答案，一个 JSON 对象，按消息里给的格式写"}}),
+}
+FILM_ACCEPTED = "排片已收下。"
+
 # What the model reads of each status: the result alone. What to do next is in the messages (plan-common.md).
 SAID = {
     "accepted": "已收下。",
@@ -109,6 +121,11 @@ ACCEPTED = {"videocut_submit_outline": "outline_accepted", "videocut_submit_shot
 
 # What to fix in a call VideoCut refuses as a request.
 REFUSED = "调用的参数不对：answer 是一个 JSON 对象"
+
+
+def submissions() -> dict:
+    """The planning tools, which hand an answer in for the round."""
+    return {**TOOLS, **FILM_TOOLS}
 
 
 def ask(route: str, body: dict) -> dict:
@@ -168,7 +185,7 @@ def cut_tools() -> list[dict]:
         return []
     return [tool for tool in answered[1].get("tools") or []
             if isinstance(tool, dict) and isinstance(tool.get("name"), str) and CUT_NAME.match(tool["name"])
-            and tool["name"] not in TOOLS and isinstance(tool.get("inputSchema"), dict)]
+            and tool["name"] not in submissions() and isinstance(tool.get("inputSchema"), dict)]
 
 
 def ask_cut(tool: str, arguments: dict) -> dict:
@@ -202,6 +219,8 @@ def line(data: dict, tool: str = "") -> str:
     if status is None:
         # Not an answer VideoCut gives to a submission: said as it is.
         return json.dumps(data, ensure_ascii=False)
+    if status == "accepted" and tool in FILM_TOOLS:
+        return FILM_ACCEPTED
     if status == "accepted" and tool in ACCEPTED:
         status = ACCEPTED[tool]
     said = SAID.get(status, status)
@@ -255,7 +274,7 @@ def mended(tool: str, answer: object) -> object:
 def call(tool: str, arguments: dict | None, round_: dict | None = None) -> CallToolResult:
     """One tool call's result; round_ is the planning round it was confirmed in (confirmed), which a submission needs."""
     arguments = arguments or {}
-    if tool not in TOOLS:
+    if tool not in submissions():
         # The film page's: VideoCut's table knows its tools, and refuses any other name as a result.
         data = ask_cut(tool, arguments)
         return CallToolResult(content=[TextContent(type="text", text=cut_line(data))], structured_content=data, is_error=False)
@@ -265,7 +284,7 @@ def call(tool: str, arguments: dict | None, round_: dict | None = None) -> CallT
         with contextlib.suppress(ValueError):
             answer = json.loads(answer) if isinstance(answer, str) else answer
         body["answer"] = mended(tool, answer)
-    return told(tool, ask(TOOLS[tool][0], body))
+    return told(tool, ask(submissions()[tool][0], body))
 
 
 def told(tool: str, data: dict) -> CallToolResult:
@@ -283,7 +302,7 @@ def tools() -> list[Tool]:
     planning = [Tool(name=name, description=description,
                      input_schema={"type": "object", "properties": properties, "required": list(properties)},
                      annotations=ToolAnnotations(readOnlyHint=read_only))
-                for name, (_route, read_only, description, properties) in TOOLS.items()]
+                for name, (_route, read_only, description, properties) in submissions().items()]
     cut = [Tool(name=tool["name"], description=str(tool.get("description") or ""), input_schema=tool["inputSchema"],
                 annotations=ToolAnnotations(readOnlyHint=tool.get("readOnly") is True))
            for tool in cut_tools()]
@@ -296,7 +315,7 @@ async def list_tools(_context, _params) -> ListToolsResult:
 
 async def call_tool(context, params) -> CallToolResult:
     round_ = None
-    if params.name in TOOLS:
+    if params.name in submissions():
         round_, why = await confirmed(context)
         if round_ is None:
             return told(params.name, {"status": why})
