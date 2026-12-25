@@ -22,8 +22,45 @@
   .mc-episode .mc-round {
     display: none;
   }
+  /* Keep the transport controls together, then start a second row for
+     the library, subtitles, settings and fullscreen. */
+  .mc-player-bottom {
+    padding-inline: 8px;
+  }
+  .mc-controls {
+    flex-wrap: wrap;
+    justify-content: center;
+    row-gap: 0;
+  }
+  .mc-controls-gap {
+    flex-basis: 100%;
+  }
+  .mc-controls .mc-player-button:not(.labeled) {
+    width: min(40px, 11cqw);
+  }
+  .mc-time {
+    margin-left: 0;
+  }
   .mc-time span {
     display: none;
+  }
+  .mc-player.chrome .mc-cues {
+    bottom: 172px;
+  }
+  .mc-player.paneled .mc-player-bottom {
+    right: 0;
+  }
+}
+/* The expanded volume slider needs another 86px even in the single-row layout. */
+@container (max-width: 720px) {
+  .mc-volume {
+    position: relative;
+  }
+  .mc-volume input {
+    position: absolute;
+    right: 0;
+    bottom: 100%;
+    margin: 0;
   }
 }
 @media (prefers-reduced-motion: reduce) {
