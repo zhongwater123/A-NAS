@@ -1,4 +1,4 @@
-import { CircleAlert, CopyPlus, FolderPlus, FolderUp, ShieldCheck, SkipForward } from "lucide-react";
+import { CircleAlert, CopyPlus, FolderUp, ShieldCheck, SkipForward } from "lucide-react";
 import {
   FormEvent,
   DragEvent as ReactDragEvent,
@@ -61,6 +61,7 @@ import {
   withPins,
 } from "./model";
 import { copyFile, deleteFile, moveFile } from "./mutationReceipts";
+import { NewFolderForm } from "./NewFolderForm";
 import { useDownloadPreparation } from "./useDownloadPreparation";
 import { useDragReorder } from "./useDragReorder";
 import { useFileListing } from "./useFileListing";
@@ -529,7 +530,13 @@ export function FilePanel({
     enabled: canReorder,
     save: saveOrder,
   });
-  const textPreview = useTextPreview(selectedItem, selectedItems.length);
+  // Enter can open a focused row without changing the selection. While the
+  // viewer is open its file owns the read, shared with matching details.
+  const viewingFile = viewable[viewingIndex];
+  const textPreview = useTextPreview(
+    viewingFile ? browserItem(viewingFile) : selectedItem,
+    viewingFile ? 1 : selectedItems.length,
+  );
 
   const chooseSpace = (nextSpaceID: string) => {
     setReceiptTarget(false);
@@ -729,17 +736,9 @@ export function FilePanel({
     const containingScope = fileOrderKey(userID, spaceID, trail.at(-2)?.id ?? "");
     if (mayMoveSource || visibleScope === orderScope || visibleScope === containingScope) reload();
   };
-  const makeDirectory = async (event: FormEvent<HTMLFormElement>) => {
-    event.preventDefault();
+  const makeDirectory = async (name: string, form: HTMLFormElement) => {
     const visit = activeVisit.current;
     if (!canCreate || !visit) return;
-    const form = event.currentTarget;
-    const name = String(new FormData(form).get("name"));
-    const problem = nameProblem(name);
-    if (problem) {
-      setError(problem);
-      return;
-    }
     const locationName = [selectedSpaceLabel, ...trail.map(({ name }) => name)].join(" / ");
     setActivity(`正在创建“${name}”…`);
     try {
@@ -753,7 +752,7 @@ export function FilePanel({
       refreshListingAfterWrite(visible.scope);
     } catch (caught) {
       const visible = activeVisit.current;
-      if (visible === visit && form.isConnected) setError(messageOf(caught));
+      if (visible === visit && form.isConnected) throw caught;
       else if (visible?.userID === visit.userID)
         toast({
           tone: "error",
@@ -1082,7 +1081,7 @@ export function FilePanel({
       if (command || event.shiftKey || event.altKey) return;
       const focused = visibleItems.find((item) => item.id === fromItem.dataset.fileItem);
       // Focus can move without changing the selection used by batch commands.
-      if (!focused || focused.planned) return;
+      if (!focused) return;
       openItem(focused, true);
     } else if (key === "Enter" && selectedItems.length === 1) openItem(selectedItems[0]);
     else if (key === "Escape" && selectedItemIDs.length) selectBox([]);
@@ -1331,27 +1330,12 @@ export function FilePanel({
         )}
 
         {creatingFolder && (
-          <form
-            className={styles.fileCreateForm}
-            aria-label="新建文件夹"
-            onSubmit={(event) => void makeDirectory(event)}
-          >
-            <FolderPlus />
-            <input
-              autoFocus
-              name="name"
-              aria-label="新文件夹名称"
-              placeholder="输入文件夹名称"
-              required
-              onKeyDown={handleCreateFolderEscape}
-            />
-            <button disabled={!canCreate} onKeyDown={handleCreateFolderEscape}>
-              创建
-            </button>
-            <button type="button" onClick={() => setCreatingDirectory(false)} onKeyDown={handleCreateFolderEscape}>
-              取消
-            </button>
-          </form>
+          <NewFolderForm
+            busy={!canCreate}
+            onKeyDown={handleCreateFolderEscape}
+            onCreate={makeDirectory}
+            onCancel={() => setCreatingDirectory(false)}
+          />
         )}
 
         {searchingAll ? (
@@ -1437,7 +1421,7 @@ export function FilePanel({
         count={selectedItems.length}
         location={trail.at(-1)?.name ?? selectedSpaceLabel}
         viewing={Boolean(viewing)}
-        textPreview={textPreview}
+        textPreview={textPreview?.id === selectedID ? textPreview : undefined}
         previewFailed={Boolean(selectedItem) && failedPreviewID === selectedItem?.id}
         onPreviewFailed={() => selectedItem && setFailedPreviewID(selectedItem.id)}
         onView={showViewer}
@@ -1477,6 +1461,7 @@ export function FilePanel({
       {viewingIndex >= 0 && (
         <FileViewer
           entries={viewable}
+          content={textPreview}
           index={viewingIndex}
           onIndex={(index) => showViewer(viewable[index])}
           onClose={() => setViewingID("")}

@@ -70,14 +70,13 @@ export function FileSidebar({
                       <button
                         key={resource.id}
                         className={`${styles.fileTreeChild} ${styles.resource}`}
-                        disabled={resource.planned}
                         onClick={() => resource.resource && onOpenResource(resource.resource)}
                       >
                         <span>
                           <FileIcon item={resource} />
                         </span>
                         <strong>{resource.name}</strong>
-                        <small>{resource.planned ? "规划中" : "打开"}</small>
+                        <small>打开</small>
                       </button>
                     ))}
                   <button

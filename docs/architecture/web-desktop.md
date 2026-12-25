@@ -15,7 +15,7 @@ Web 桌面是 `web/` 下的 React + TypeScript 单页应用（[ADR 0003](../adr/
 | `desktop/` | 桌面外壳：窗口注册表 `apps.tsx`、窗口状态、`AppWindow`、程序坞、系统快捷栏、状态栏、桌面图标、通知、壁纸与屏保；外壳读取的接口在 `desktop/api.ts`，样式在 `desktop.module.css`（开机画面与根错误边界的兜底页也用它） |
 | 功能目录 | 每个应用窗口一个目录：`files`、`trash`、`settings`、`appcenter`、`docker`、`media`、`music`、`photos`、`backup`、`transfers`、`shares`、`assistant`、`family`、`todos`（家庭待办，另有外壳上的待办提醒）、`scoring`（可移除模块照片打分，模块未安装时不显示）、`workspace`（共享工作区，管理员加入的成员才显示；隔离框架里的辅助脚本在 `workspace/frame/`，由 `vite.frame.config.ts` 单独构建）；设置窗口的分区在 `settings/` 下（如 `settings/logs`、`settings/taskmanager`）；桌面上的 `feedback` |
 | 领域目录 | 不是窗口的领域：`auth`（登录与会话，登录画面的样式在 `auth.module.css`）、`people`（各账号的名字与头像）、`boot`（开机画面） |
-| `ui/` | 不认识任何功能的共享组件、钩子与样式：窗口内的对话框与提示（`feedback`）、家庭中心、待办、工作区与音乐共用的表单对话框（`modal`，挂到调用方给出的容器里）、列表行末的“更多操作”菜单（`RowMenu`）、按钮旁打开的卡片（`Popover`）与选项菜单（`Menu`，两者共用 `floating.module.css` 的卡片样式）、各功能留在桌面上的提示（`DeskNotice`，桌面把它们上下排开）、文件查看器的外框（`viewer`）、备份中心与回收站共用的工作区部件（`workspace`）、存进 localStorage 的状态（`useStoredState`）、窗口最小化时停止轮询（`useWindowShown`）、每两秒读一次的快照（`useSnapshot`，状态栏与任务管理器用，窗口最小化时不读）与图表要的历史（`useHistory`）、桌面是否按手机布局（`usePhoneLayout`）、列表行的点按与双击（`rowGestures`）、按需加载组件（`lazyCode`）。从功能移来的部件暂时保留原来的类名前缀 |
+| `ui/` | 不认识任何功能的共享组件、钩子与样式：窗口内的对话框与提示（`feedback`）、家庭中心、待办、工作区与音乐共用的表单对话框（`modal`，挂到调用方给出的容器里）、做不可撤销的事之前在窗口里问一句的对话框（`windowAlert`，焦点从“取消”开始，样式由功能给出，与 `modal` 共用 Escape 的归属判断）、列表行末的“更多操作”菜单（`RowMenu`）、按钮旁打开的卡片（`Popover`）与选项菜单（`Menu`，两者共用 `floating.module.css` 的卡片样式）、各功能留在桌面上的提示（`DeskNotice`，桌面把它们上下排开）、文件查看器的外框（`viewer`）、备份中心与回收站共用的工作区部件（`workspace`）、存进 localStorage 的状态（`useStoredState`）、窗口最小化时停止轮询（`useWindowShown`）、每两秒读一次的快照（`useSnapshot`，状态栏与任务管理器用，窗口最小化时不读）与图表要的历史（`useHistory`）、桌面是否按手机布局（`usePhoneLayout`）、列表行的点按与双击（`rowGestures`）、按需加载组件（`lazyCode`）。从功能移来的部件暂时保留原来的类名前缀 |
 | `lib/` | 不依赖 React 与接口的函数：容量、时间、纯日期与人民币金额的格式化，文件名与类型、剪贴板、读取拖入或选择的文件、只在窗口的滚动区内滚到某一项（`scroll`）、手指与鼠标的区分（`touch`；iOS 的长按 `longPress` 与开发用的 `touchSimulator` 按需加载）、输入法的选词按键（`keys`）、照片横滑的阈值（`swipe`）、页面是否开在本机屏幕上、屏保是否盖住页面（`localConsole`） |
 | `test/` | 测试基础设施：按领域的请求处理器、测试数据与渲染帮助函数 |
 | `assets/` | 静态图片 |
@@ -155,10 +155,17 @@ Web 桌面是 `web/` 下的 React + TypeScript 单页应用（[ADR 0003](../adr/
 
 - 计入的文件从 Vite 的 manifest（`.vite/manifest.json`）读出：`index.html` 加载的块、它们导入的块、这些块的样式，以及响应校验函数的块。
 - 响应校验函数是单独的块，页面一开始就在第一个请求旁下载它，所以也计入：第一个请求（设置状态）就要校验。下载失败时，等它的响应失败，下一个响应重新下载。
-- 窗口的代码不计入：首次打开时才加载。
+- 窗口的代码不计入：首次打开时才加载。[窗口栏](../../web/src/desktop/WindowDock.tsx)在首次开窗后加载预览，下载期间或失败时仍可最小化、切换和恢复窗口。伙伴的[菜单](../../web/src/companion/CompanionMenu.tsx)等到右键、长按或菜单键触发才加载，避免在桌面空闲时又带入预览共用的定位代码。
+- [传输队列](../../web/src/transfers/store.ts)常驻，首次有可发送的文件才加载上传引擎。文件在等待时仍可暂停、取消。加载完成后按当前账号和队列重新调度，失败的文件可以重试。
 - 外壳一开始就显示的部件不导入窗口的样式模块，否则整个窗口的样式进入首屏；它们用自己的小模块，例如 `transfers/notices.module.css`、`shares/toasts.module.css`。问题反馈在首屏只有按钮（`feedback/feedbackButton.module.css`），面板第一次打开时才加载；屏保只在本机屏幕上加载，桌面与共享页面的标签页都是（`desktop/DeviceScreenSaver.tsx`）。
 - 只有每次访问都需要的内容才能让上限上调，并在 PR 中写明原因。
 - JavaScript 上限 2026-10-30 从 170 kB 放宽到 200 kB，给桌面外壳留出余量（[决定](../decisions/2026-10-30-desktop-js-budget.md)）。
+
+### 查看 PR 的体积变化
+
+涉及 Web 构建输入的 PR 在 Project checks 的摘要里显示基线与试合并版本的 Brotli 字节变化和文件数。[对照脚本](../../scripts/compare-web-js.sh)复用本轮构建，只重建基线。包清单和锁文件相同时复用依赖。已有两份产物时，也可在仓库根运行 `node web/first-load-report.js 基线产物目录 internal/webui/dist`。
+
+[摘要](../../web/first-load-report.js)与构建上限共用[清单遍历](../../web/first-load.js)。第一行按预算计量，另列入口、校验器与其余共享代码。空桌面加入家庭和待办提醒，启用伙伴再加入空闲期加载的卡片。两种场景只观察，不设门禁，不含剪辑提醒、本机屏保、接口和媒体资源。动态入口调整后用浏览器冷启动核对实际请求，并同步场景清单。每次访问的实际传输量还取决于代理协商的压缩格式和浏览器缓存。
 
 ## 关联
 

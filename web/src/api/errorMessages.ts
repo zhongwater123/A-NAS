@@ -25,7 +25,7 @@ const messages: Record<string, string> = {
   malformed_response: "服务返回的内容不完整，请稍后重试",
   not_allowed_for_vnas: "没有允许 VNAS 这一步，什么都没有改",
   request_failed: "请求失败，请稍后重试",
-  file_unreadable: "无法读取本地文件，可能已被移动或删除",
+  file_unreadable: "无法读取本地文件，可能已被修改、移动或删除",
 };
 const domains = {
   phoneHotspot: {
@@ -81,10 +81,11 @@ const domains = {
     validation_failed: "文件名无效，或 NAS 不接受这个请求",
     file_too_large: "文件大于数据卷可用空间",
     too_many_uploads: "未完成的上传过多",
+    upload_engine_unavailable: "上传组件加载失败，请重试。如果仍无法加载，请刷新页面后重新选择文件",
     upload_lost: "NAS 上的上传进度已丢失",
     upload_cancellation_unknown: "找不到取消记录，文件可能已保存，请检查目标文件夹",
     upload_history_missing: "找不到上传记录，文件可能已经保存，请检查目标文件夹",
-    upload_result_unknown: "NAS 在保存时重启，重试前请检查目标文件夹",
+    upload_result_unknown: "NAS 没有确认保存结果，重试前请检查目标文件夹",
     upload_receipt_failed: "NAS 报告上传失败，重试前请检查目标文件夹",
     upload_creation_unconfirmed: "文件可能已经保存，请检查目标文件夹；确认没有文件后再手动上传",
     service_restarted: "NAS 服务重启，上传需要重新开始",
@@ -182,6 +183,11 @@ const domains = {
     validation_failed: "填写的内容不符合要求，名字要 1–6 个字",
     conflict: "已经有一块屏叫这个名字",
     not_found: "这块屏已经移除了",
+    forbidden: "只有管理员能管理墨水屏",
+  },
+  einkVisitor: {
+    family_unavailable: "墨水屏暂时不可用（数据盘未就绪），请稍后再试",
+    validation_failed: "Wi-Fi 名称最多 32 字节（约 10 个汉字），密码要 8–63 个英文字母、数字或符号",
     forbidden: "只有管理员能管理墨水屏",
   },
   // Listing the screens finds no screen to have been removed: a not_found

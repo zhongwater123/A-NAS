@@ -1,4 +1,4 @@
-import { type QueryCache, QueryClient, useQuery } from "@tanstack/react-query";
+import { type Query, type QueryCache, QueryClient, useQuery } from "@tanstack/react-query";
 import { useState } from "react";
 
 import { type FamilyCatalog, type FamilyOverview, getCatalog, getFamily } from "./api";
@@ -23,6 +23,8 @@ export const familyQueryClient = (queryCache?: QueryCache) =>
     },
   });
 
+const waitingPollMs = 10_000;
+
 interface FamilyWindow {
   overview: FamilyOverview;
   catalog: FamilyCatalog;
@@ -39,6 +41,9 @@ export function useFamilyWindow(userId: string) {
   return useQuery(
     {
       queryKey,
+      // Someone waiting to join sees a guardian's answer without reopening the window.
+      refetchInterval: (query: Query<FamilyWindow>) =>
+        query.state.data?.overview.me.status === "pending" ? waitingPollMs : false,
       queryFn: async ({ signal }): Promise<FamilyWindow> => {
         const [overview, catalog] = await Promise.all([
           getFamily(signal),
