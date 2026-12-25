@@ -15,10 +15,12 @@ import {
   MAX_COMMENT_IMAGES,
   MAX_COMMENT_TEXT,
 } from "./api";
-import { Draft, emptyDraft, releaseDraft } from "./draft";
+import type { useFeedbackDraft } from "./draft";
+import { EditConflict } from "./EditConflict";
 import { FeedbackEditor } from "./FeedbackEditor";
 import styles from "./feedback.module.css";
 import { describeTime, fullTime } from "./time";
+import { useEdit } from "./useEdit";
 
 interface ThreadProps {
   id: string;
@@ -26,10 +28,10 @@ interface ThreadProps {
   // Opening an empty thread is asking to write in it.
   focusComposer: boolean;
   // The card keeps the draft, so closing the thread does not lose it.
-  draft: Draft;
-  onDraft: (draft: Draft) => void;
+  composer: ReturnType<typeof useFeedbackDraft>;
   onChange: (item: FeedbackItem) => void;
   onRemove: (id: string) => void;
+  onKeepVisible: () => void;
   onRefresh: () => Promise<FeedbackItem[] | undefined>;
   onPreview: (urls: string[], index: number) => void;
   onCaptured: () => void;
@@ -41,16 +43,15 @@ export function FeedbackThread({
   id,
   item,
   focusComposer,
-  draft,
-  onDraft,
+  composer,
   onChange,
   onRemove,
+  onKeepVisible,
   onRefresh,
   onPreview,
   onCaptured,
 }: ThreadProps) {
-  const [sending, setSending] = useState(false);
-  const [error, setError] = useState("");
+  const { draft, sending, setSending, error, setError } = composer;
 
   const send = async () => {
     setSending(true);
@@ -61,8 +62,7 @@ export function FeedbackThread({
         draft.text,
         draft.added.map((image) => image.blob),
       );
-      releaseDraft(draft);
-      onDraft(emptyDraft);
+      composer.sent(draft);
       onChange(next);
     } catch (caught) {
       if (caught instanceof APIError && caught.code === "not_found") onRemove(item.id);
@@ -83,6 +83,7 @@ export function FeedbackThread({
               comment={comment}
               onChange={onChange}
               onRemove={onRemove}
+              onKeepVisible={onKeepVisible}
               onRefresh={onRefresh}
               onPreview={onPreview}
               onCaptured={onCaptured}
@@ -95,8 +96,8 @@ export function FeedbackThread({
         label="写评论"
         draft={draft}
         onChange={(next) => {
-          onDraft(next);
-          setError("");
+          onKeepVisible();
+          composer.change(next);
         }}
         placeholder="写评论，可以粘贴截图…"
         submitLabel="评论"
@@ -118,21 +119,32 @@ interface CommentRowProps {
   comment: FeedbackComment;
   onChange: (item: FeedbackItem) => void;
   onRemove: (id: string) => void;
+  onKeepVisible: () => void;
   onRefresh: () => Promise<FeedbackItem[] | undefined>;
   onPreview: (urls: string[], index: number) => void;
   onCaptured: () => void;
 }
 
 // Like items, any account may edit or delete any comment.
-function CommentRow({ item, comment, onChange, onRemove, onRefresh, onPreview, onCaptured }: CommentRowProps) {
+function CommentRow({
+  item,
+  comment,
+  onChange,
+  onRemove,
+  onKeepVisible,
+  onRefresh,
+  onPreview,
+  onCaptured,
+}: CommentRowProps) {
   const people = usePeople();
   const [mode, setMode] = useState<"view" | "edit" | "delete">("view");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
-  const [draft, setDraft] = useState<Draft>(emptyDraft);
-  const [detached, setDetached] = useState<string[]>([]);
-  const [baseVersion, setBaseVersion] = useState(comment.version);
-  const [changedBy, setChangedBy] = useState("");
+  const edit = useEdit(comment, async () => {
+    const list = await onRefresh();
+    const latest = list?.find((candidate) => candidate.id === item.id);
+    return list && (latest?.comments.find((candidate) => candidate.id === comment.id) ?? null);
+  });
   const imageURLs = comment.images.map((image) => feedbackImageURL(item.id, image.id));
 
   const fail = (caught: unknown) => {
@@ -149,53 +161,39 @@ function CommentRow({ item, comment, onChange, onRemove, onRefresh, onPreview, o
   };
 
   const startEdit = () => {
-    setDraft({ text: comment.text, added: [] });
-    setDetached([]);
-    setBaseVersion(comment.version);
-    setChangedBy("");
+    // A poll may move the item out of the filter even before the first save.
+    onKeepVisible();
+    edit.start();
     setError("");
     setMode("edit");
   };
-  const cancelEdit = () => {
-    releaseDraft(draft);
-    setDraft(emptyDraft);
-    setMode("view");
+  const leaveEdit = () => {
+    edit.leave();
     setError("");
+    setMode("view");
   };
 
   const save = async () => {
+    const stillEditing = edit.track();
     setBusy(true);
     setError("");
     try {
-      const keep = comment.images.filter((image) => !detached.includes(image.id)).map((image) => image.id);
       const next = await editComment(
         item.id,
         comment.id,
-        baseVersion,
-        draft.text,
-        keep,
-        draft.added.map((image) => image.blob),
+        edit.base.version,
+        edit.draft.text,
+        edit.images.map((image) => image.id),
+        edit.draft.added.map((image) => image.blob),
       );
-      releaseDraft(draft);
-      setDraft(emptyDraft);
       onChange(next);
-      setMode("view");
+      if (stillEditing()) leaveEdit();
     } catch (caught) {
-      if (caught instanceof APIError && caught.code === "comment_changed") {
-        // Keep the draft; show what changed and save over it on the next try.
-        const latest = (await onRefresh())
-          ?.find((candidate) => candidate.id === item.id)
-          ?.comments.find((candidate) => candidate.id === comment.id);
-        if (latest) {
-          setBaseVersion(latest.version);
-          setChangedBy(
-            latest.updatedBy
-              ? nameOfAccount(people, latest.updatedById, latest.updatedBy)
-              : nameOfAccount(people, latest.createdById, latest.createdBy),
-          );
-        }
-      } else fail(caught);
+      if (!stillEditing()) return;
+      if (caught instanceof APIError && caught.code === "comment_changed") void edit.check();
+      else fail(caught);
     } finally {
+      // Leaving the editor does not take back a save on its way.
       setBusy(false);
     }
   };
@@ -211,36 +209,30 @@ function CommentRow({ item, comment, onChange, onRemove, onRefresh, onPreview, o
   };
 
   if (mode === "edit") {
-    const attached = comment.images
-      .filter((image) => !detached.includes(image.id))
-      .map((image) => ({ id: image.id, url: feedbackImageURL(item.id, image.id) }));
     return (
       <li className={`${styles.fbComment} ${styles.editing}`}>
         <FeedbackEditor
           compact
           label="编辑评论"
-          draft={draft}
-          onChange={setDraft}
-          attached={attached}
-          onDetach={(id) => setDetached((ids) => [...ids, id])}
+          draft={edit.draft}
+          onChange={edit.change}
+          attached={edit.images.map((image) => ({ id: image.id, url: feedbackImageURL(item.id, image.id) }))}
+          onDetach={edit.detach}
           placeholder="评论内容"
           submitLabel="保存"
           busy={busy}
+          submitDisabled={edit.blocked}
           error={error}
           autoFocus
           maxImages={MAX_COMMENT_IMAGES}
           maxText={MAX_COMMENT_TEXT}
           notice={
-            changedBy && (
-              <div className={styles.fbConflict} role="status">
-                <strong>{changedBy} 刚刚修改了这条评论</strong>
-                {comment.text && <blockquote>{comment.text}</blockquote>}
-                <span>你的内容还在下面，再次保存将以你的版本为准。</span>
-              </div>
+            edit.conflict && (
+              <EditConflict what="评论" conflict={edit.conflict} latest={edit.base} onCheck={() => void edit.check()} />
             )
           }
           onSubmit={() => void save()}
-          onCancel={cancelEdit}
+          onCancel={leaveEdit}
           onPreview={onPreview}
           onCaptured={onCaptured}
         />

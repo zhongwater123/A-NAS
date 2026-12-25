@@ -78,6 +78,17 @@ func TestEachModeIsPlannedWithItsListedTemplateAndAsksForItsData(t *testing.T) {
 	}
 }
 
+// A recut without its sentence would be briefed as a first plan, which its
+// template does not fit: it fails here instead.
+func TestARecutWithoutItsSentenceIsNotBriefed(t *testing.T) {
+	for _, change := range []string{"", " \n"} {
+		in := domain.PlanInput{Settings: domain.JobSettings{Recut: &domain.RecutSettings{Change: change, Base: json.RawMessage(`{}`)}}}
+		if _, err := briefRequest(StepOutline, in); err == nil {
+			t.Errorf("a recut that says %q was briefed", change)
+		}
+	}
+}
+
 // requestFields are the fields a brief request carries on the wire.
 func requestFields(t *testing.T, request videocutcompute.PlanBriefRequest) map[string]json.RawMessage {
 	t.Helper()

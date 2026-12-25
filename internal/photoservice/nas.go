@@ -2,6 +2,8 @@ package photoservice
 
 import (
 	"context"
+	"errors"
+	"fmt"
 	"net"
 	"os"
 	"sync"
@@ -14,6 +16,7 @@ import (
 // The photo service receives only read-only descriptors (ADR 0011). This
 // reverse connection carries neither a client-supplied path nor a session.
 // The Product Service independently checks the member's selection and ACL.
+// Its errors are as photos.Service.SetNASOpener has them.
 type NASOpener func(context.Context, photos.NASSource) (*os.File, error)
 
 const (
@@ -21,8 +24,12 @@ const (
 	nasTimeout      = 15 * time.Second
 )
 
+// nasReply says whether the descriptor is beside it and, when not, whether
+// the file is missing: gone, changed or not the member's to read. Neither is
+// a file that cannot be opened now, as no answer at all is.
 type nasReply struct {
 	Available bool `json:"available"`
+	Missing   bool `json:"missing,omitempty"`
 }
 
 func RemoteNASOpener(socket string) NASOpener {
@@ -31,14 +38,14 @@ func RemoteNASOpener(socket string) NASOpener {
 		defer cancel()
 		conn, err := (&net.Dialer{}).DialContext(ctx, "unix", socket)
 		if err != nil {
-			return nil, err
+			return nil, fmt.Errorf("%w: %v", photos.ErrOriginalUnavailable, err)
 		}
 		defer conn.Close()
 		stop := context.AfterFunc(ctx, func() { _ = conn.Close() })
 		defer stop()
 		unixConn := conn.(*net.UnixConn)
 		if err := unixmsg.Write(unixConn, source, nil, nasRequestLimit); err != nil {
-			return nil, err
+			return nil, fmt.Errorf("%w: %v", photos.ErrOriginalUnavailable, err)
 		}
 		var reply nasReply
 		file, err := unixmsg.Read(unixConn, &reply, nasRequestLimit)
@@ -46,7 +53,10 @@ func RemoteNASOpener(socket string) NASOpener {
 			if file != nil {
 				_ = file.Close()
 			}
-			return nil, photos.ErrNotFound
+			if err == nil && reply.Missing {
+				return nil, photos.ErrNotFound
+			}
+			return nil, errors.Join(photos.ErrOriginalUnavailable, err)
 		}
 		return file, nil
 	}
@@ -115,5 +125,5 @@ func serveNASFile(ctx context.Context, conn *net.UnixConn, open NASOpener) {
 	if err != nil {
 		file = nil
 	}
-	_ = unixmsg.Write(conn, nasReply{Available: file != nil}, file, nasRequestLimit)
+	_ = unixmsg.Write(conn, nasReply{Available: file != nil, Missing: errors.Is(err, photos.ErrNotFound)}, file, nasRequestLimit)
 }

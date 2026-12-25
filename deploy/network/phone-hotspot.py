@@ -308,6 +308,8 @@ https://{host}:{HTTPS_PORT} {{
     bind {ADDRESS}
     tls {web}/fullchain.pem {web}/privkey.pem
 {portal_routes}    handle {{
+        @assets path /assets/*
+        encode @assets zstd gzip
         reverse_proxy unix/{web}/upstream.sock
     }}
 }}

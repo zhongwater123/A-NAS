@@ -240,8 +240,8 @@ func TestAnEditWaitsForWindowsBeingMade(t *testing.T) {
 }
 
 // An edit has no analysis step of its own: windows no one is making it asks
-// for, and windows that could not be made it leaves to the member, as the
-// analysis step does, rather than waiting for ever.
+// for, windows that could not be made it leaves to the member, and a missing
+// local model it waits for, as the analysis step does.
 func TestAnEditDoesNotWaitForWindowsNoOneMakes(t *testing.T) {
 	for _, c := range []struct {
 		state  photos.AnalysisState
@@ -252,11 +252,11 @@ func TestAnEditDoesNotWaitForWindowsNoOneMakes(t *testing.T) {
 	}{
 		{photos.AnalysisNone, JobWaiting, WaitAnalysis, true, false},
 		{photos.AnalysisFailed, JobNeedsInput, NeedAnalysis, false, false},
-		{photos.AnalysisUnavailable, JobNeedsInput, NeedModel, false, false},
+		{photos.AnalysisUnavailable, JobWaiting, WaitAnalysis, false, false},
 		// Too long to analyse, as the analysis step tells it.
 		{photos.AnalysisFailed, JobNeedsInput, NeedTooLong, false, true},
 	} {
-		t.Run(c.reason, func(t *testing.T) {
+		t.Run(string(c.state)+" "+c.reason, func(t *testing.T) {
 			env := newEditEnv(t)
 			ctx := t.Context()
 			draft, err := env.store.VersionDraft(ctx, editOwner, env.version)

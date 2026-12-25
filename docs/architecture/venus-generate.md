@@ -94,7 +94,8 @@
 | 单段分析失败（`analysis_failed`）、超长（`video_too_long`） | 停下等成员 | 请相册以 `retry=true` 再分析一次，仍失败就跳过、计数 |
 | 素材在相册被删（`asset_missing`）、进回收站（`WaitTrashed`） | 停下等成员 / 一直等 | 跳过、计数；`checkAssets` 每步开始前和运行中每 10 分钟的检查也这样处理，见[失败路径](#失败路径) |
 | 目录为空、可用片段不够（`no_usable_footage`） | 停下等成员 | 失败 `too_few_assets` |
-| 缺本地模型（`model_unavailable`）、空间不足（`storage_full`） | 停下等成员 | 失败 `service_down` |
+| 缺本地模型 | 等待，装好后自己继续（2026-12-25 起，[决定](../decisions/2026-12-25-videocut-missing-model-waits.md)；之前停下等成员，`model_unavailable`） | 失败 `service_down` |
+| 空间不足（`storage_full`） | 停下等成员 | 失败 `service_down` |
 | 规划交回未知或不合格（`vnas_unknown`、`plan_invalid`、`plan_error`） | 停下等成员 | 按一轮没交回计，自动重来；3 轮后失败 `planning_failed` |
 | 歌不可用（`music_invalid`） | 停下等成员 | 见决策 2 |
 | 等 VNAS：没有规划授权（`DetailVNASOff`）、授权过期、10 分钟没人接手、连不上（按 2、4、8 分钟退避，最多隔 15 分钟） | 一直等（`WaitVNAS`，不计次，没有上限） | 照样等，但累计满 15 分钟就失败 `service_down`（决定记录 U1） |
@@ -146,7 +147,7 @@
 - 新加 `ai/anas_videocut/prompts/plan-v4.md`，照 `plan-v2.md` 的规则、只出一版（`plan-v3.md` 是重剪的模板，不照它）。任务种类 `venus` 用它：`app/planning.go` 的 `templateOf` 按种类给 `plan-v4`，`app/briefs.go` 的模板校验认它。规则只在模板里（[`internal/videocut/AGENTS.md`](../../internal/videocut/AGENTS.md)）。[#1178](https://github.com/zhongwater123/A-NAS/issues/1178) 之后三份模板合成片段，这一份叫 `venus-v1`（[#1179](https://github.com/zhongwater123/A-NAS/issues/1179) 改写规则后为 `venus-v2`，[#1180](https://github.com/zhongwater123/A-NAS/issues/1180) 起 `venus-v3`），和首版不同的说法在 `plan-venus.md`，运行时不再核对模板名（见[剪辑中心技术设计](videocut-center.md#规划)）。
 - 与 `plan-v2.md` 不同的规则：一个卡位放一个片段；片段从中间取；每个画面列出的节拍不少于它分到的卡位数，再多列两个备用；高潮段不合并卡位。星标素材不在规划里标出（用户 12-07 定，原先标“必须用”）：星标的段由编排放进成片，见下面“星标”。
 - 第二步的卡位分配（`algo/music.py` 的 `slotted`）加一个不合并的开关，Venus 打开，首版不变，第八版黄金比对不受影响。
-- **简报请求怎样标明 Venus**（用户 12-05 选 A）：`internal/videocutcompute` 的 `PlanBriefRequest` 加一个可省略的字段 `venus`（布尔）。带 `venus` 的请求按 `plan-v4` 出简报、`slotted` 不合并、每个画面的节拍下限是镜头数加 2；首版的请求不带这个字段，Worker 收到的内容与之前完全相同。原先还有 `starred`（星标素材的卡片 id，用来标“必须用”），12-07 随“必须用”一起删掉；已收下的规划照用，Venus 规划的版本（`venus-plan/v1`）不升。没选的 B：把这项放进 Go 传给 Python 的 `music` 里，不改那个包，但语义不对。两边的测试读 `internal/videocut/domain/testdata/venus-plan-brief.json`，带与不带这个字段各测一次。这个包主要由 Mr-Trizzy 写，PR 说明里单列。
+- **简报请求怎样标明 Venus**（用户 12-05 选 A）：`internal/videocutcompute` 的 `PlanBriefRequest` 加一个可省略的字段 `venus`（布尔）。带 `venus` 的请求按 Venus 的要求出简报、`slotted` 不合并、每个画面的节拍下限是镜头数加 2；首版的请求不带这个字段，Worker 收到的内容与之前完全相同。原先还有 `starred`（星标素材的卡片 id，用来标“必须用”），12-07 随“必须用”一起删掉；已收下的规划照用，Venus 规划的版本（`venus-plan/v1`）不升。没选的 B：把这项放进 Go 传给 Python 的 `music` 里，不改那个包，但语义不对。两边的测试读 `internal/videocut/domain/testdata/venus-plan-brief.json`，带与不带这个字段各测一次。这个包主要由 Mr-Trizzy 写，PR 说明里单列。
 - 风格仍经 `VenusPlanning` 进 `ask` 与 `chronological`。
 - 质量：三套评测素材各出一条，人工对比（提示词改了，不在黄金比对之内）；验收数字见[验收](#验收)。
 

@@ -3,7 +3,7 @@ import { beforeEach, describe, expect, it } from "vitest";
 import { parse } from "yaml";
 
 import { http, server } from "../../test/server";
-import { localFootageServed } from "../app/localFootage";
+import { localFootageServed } from "../app/cut/localFootage";
 import { CUSTOM_STYLE, catalog, FAKE_TAG, type FakeError, SAMPLE_ID, VenusFake } from "./fake";
 import { operationOf, partlyServed, served, standIns, videocutHandlers } from "./handlers";
 

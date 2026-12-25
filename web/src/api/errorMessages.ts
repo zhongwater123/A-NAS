@@ -3,6 +3,8 @@ import { nameErrors } from "../lib/fileNames";
 import { passwordRuleText, ssidRuleText } from "../settings/network/rules";
 import { APIError } from "./client";
 
+export const dropReadMessage = "无法读取拖入的文件";
+
 // Only known product copy reaches the interface. Server/browser messages
 // remain diagnostic data on APIError, never the fallback presented to users.
 const messages: Record<string, string> = {
@@ -23,7 +25,7 @@ const messages: Record<string, string> = {
   malformed_response: "服务返回的内容不完整，请稍后重试",
   not_allowed_for_vnas: "没有允许 VNAS 这一步，什么都没有改",
   request_failed: "请求失败，请稍后重试",
-  file_unreadable: "无法读取本地文件，可能已被移动或删除",
+  file_unreadable: "无法读取本地文件，可能已被修改、移动或删除",
 };
 const domains = {
   phoneHotspot: {
@@ -33,6 +35,13 @@ const domains = {
   imageSearch: {
     unsupported_media_type: "无法读取这张图片，换一张试试",
     too_large: "图片太大，换一张小一些的试试",
+    search_expired: "这次图片搜索已过期，请重新载入。",
+  },
+  photoList: {
+    forbidden: "没有权限查看这些照片。",
+    not_found: "这个列表已不存在，或你已无法查看。",
+    invalid_cursor: "分页状态已失效，请重新载入照片。",
+    read_interrupted: "载入中断，请重试。",
   },
   photos: {
     unsupported_media_type: "支持 JPEG、PNG、HEIC 照片与 MP4、MOV 等常见视频",
@@ -66,11 +75,18 @@ const domains = {
     validation_failed: "文件名无效，或 NAS 不接受这个请求",
     file_too_large: "文件大于数据卷可用空间",
     too_many_uploads: "未完成的上传过多",
+    upload_engine_unavailable: "上传组件加载失败，请重试。如果仍无法加载，请刷新页面后重新选择文件",
     upload_lost: "NAS 上的上传进度已丢失",
+    upload_cancellation_unknown: "找不到取消记录，文件可能已保存，请检查目标文件夹",
+    upload_history_missing: "找不到上传记录，文件可能已经保存，请检查目标文件夹",
+    upload_result_unknown: "NAS 没有确认保存结果，重试前请检查目标文件夹",
+    upload_receipt_failed: "NAS 报告上传失败，重试前请检查目标文件夹",
+    upload_creation_unconfirmed: "文件可能已经保存，请检查目标文件夹；确认没有文件后再手动上传",
     service_restarted: "NAS 服务重启，上传需要重新开始",
     expired: "超过一天没有继续，已自动清除",
     not_started: "浏览器没有开始下载，可能被拦截",
     canceled: "已在其他设备上取消",
+    archive_changed: "打包时文件发生变化，请等写入结束后重新下载",
     interrupted: "连接中断",
     transfer_state: "传输状态已变化",
     internal_error: "NAS 处理失败",
@@ -100,6 +116,7 @@ const domains = {
     not_found: "内容不存在或已被移除。",
   },
   apps: {
+    plan_read_timeout: "读取安装计划超时，未提交安装",
     plan_changed: "应用清单已变化，请重新确认安装计划",
     app_busy: "另一个应用正在安装或卸载，请稍候",
     already_installed: "该应用已经安装",
@@ -117,6 +134,7 @@ const domains = {
   nasVideo: {
     validation_failed: "文件名不符合要求，请重新选择视频原片",
     not_found: "原片已移动、已删除或当前无法访问，请重新选择",
+    original_unavailable: "原片暂时打不开，请稍后重试",
     forbidden: "当前账号没有读取原片的权限",
     source_changed: "原片已更改，请重新选择",
     too_large: "单段素材不能超过 4 GiB",
@@ -178,6 +196,11 @@ const domains = {
     validation_failed: "填写的内容不符合要求，名字要 1–6 个字",
     conflict: "已经有一块屏叫这个名字",
     not_found: "这块屏已经移除了",
+    forbidden: "只有管理员能管理墨水屏",
+  },
+  einkVisitor: {
+    family_unavailable: "墨水屏暂时不可用（数据盘未就绪），请稍后再试",
+    validation_failed: "Wi-Fi 名称最多 32 字节（约 10 个汉字），密码要 8–63 个英文字母、数字或符号",
     forbidden: "只有管理员能管理墨水屏",
   },
   // Listing the screens finds no screen to have been removed: a not_found

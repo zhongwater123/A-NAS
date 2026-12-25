@@ -13,12 +13,14 @@ import (
 // answering; starting the service does not wait for it.
 const systemUpdateTimeout = 20 * time.Second
 
+const systemUpdateEstimate = "?" + wire.SystemUpdateEstimateQuery + "=1"
+
 // SystemUpdate reads the system update service's state.
 func (c *Client) SystemUpdate(ctx context.Context) (systemupdate.Status, error) {
 	ctx, cancel := context.WithTimeout(ctx, systemUpdateTimeout)
 	defer cancel()
 	var status systemupdate.Status
-	err := c.doJSON(ctx, c.operationClient, http.MethodGet, wire.SystemUpdatePath, nil, &status)
+	err := c.doJSON(ctx, c.operationClient, http.MethodGet, wire.SystemUpdatePath+systemUpdateEstimate, nil, &status)
 	return status, err
 }
 
@@ -28,7 +30,7 @@ func (c *Client) RequestSystemUpdate(ctx context.Context, request systemupdate.R
 	ctx, cancel := context.WithTimeout(ctx, systemUpdateTimeout)
 	defer cancel()
 	var status systemupdate.Status
-	err := c.doJSON(ctx, c.operationClient, http.MethodPost, wire.SystemUpdatePath, request, &status)
+	err := c.doJSON(ctx, c.operationClient, http.MethodPost, wire.SystemUpdatePath+systemUpdateEstimate, request, &status)
 	return status, err
 }
 
@@ -37,7 +39,7 @@ func (c *Client) SetSystemUpdateSettings(ctx context.Context, settings systemupd
 	ctx, cancel := context.WithTimeout(ctx, systemUpdateTimeout)
 	defer cancel()
 	var status systemupdate.Status
-	err := c.doJSON(ctx, c.operationClient, http.MethodPut, wire.SystemUpdateSettingsPath, settings, &status)
+	err := c.doJSON(ctx, c.operationClient, http.MethodPut, wire.SystemUpdateSettingsPath+systemUpdateEstimate, settings, &status)
 	return status, err
 }
 

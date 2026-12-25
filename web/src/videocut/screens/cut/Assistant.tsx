@@ -8,9 +8,8 @@
 import { ArrowUp } from "lucide-react";
 import { type FormEvent, useEffect, useRef, useState } from "react";
 
-import { awaitingReply, type ChatEntry, useCut, useCutStore } from "../../app/cutStore";
-import { useAssistant, useAssistantWarm, useTimeline } from "../../app/features";
-import { shotAt } from "../../app/player";
+import { awaitingReply, type ChatEntry, useAssistantWarm, useCut, useCutScreen, useTimeline } from "../../app/cut";
+import { shotAt } from "../../lib/shots";
 import { messages } from "../../ui/messages";
 import venus from "../../ui/venus.module.css";
 import styles from "./cut.module.css";
@@ -64,14 +63,14 @@ export function namedShot(text: string, count: number): number | undefined {
 }
 
 export function Assistant({ workId, tag = messages.chat.defaultTag }: { workId: string; tag?: string }) {
-  const store = useCutStore();
+  const { store, assistant } = useCutScreen();
   const chat = useCut((state) => state.chat);
   const selected = useCut((state) => state.selectedSlot);
   const awaiting = useCut(awaitingReply);
   const editing = useCut((state) => state.busy);
   const exporting = useCut((state) => state.mode === "exporting");
   const shots = useTimeline(workId, false).data?.shots;
-  const { send } = useAssistant(workId);
+  const { send } = assistant;
   const warm = useAssistantWarm(workId);
   const [text, setText] = useState("");
   const closed = exporting || editing || awaiting;
@@ -159,5 +158,5 @@ export function Assistant({ workId, tag = messages.chat.defaultTag }: { workId: 
 function Line({ workId, tag, entry }: { workId: string; tag: string; entry: ChatEntry }) {
   if (entry.from === "member") return <p className={styles.said}>{entry.text}</p>;
   if ("reply" in entry) return <Reply workId={workId} tag={tag} reply={entry.reply} rating={entry.rating} />;
-  return <p className={styles.line}>{entry.failed}</p>;
+  return <p className={styles.line}>{messages.chat[entry.failed]}</p>;
 }

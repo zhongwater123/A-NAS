@@ -62,13 +62,23 @@
 
 2026-11-18 用户选定：照 AI 运行环境与模型的做法（[ADR 0016](../adr/0016-ship-photo-ai-as-a-built-in-offline-capability.md)、[ADR 0034](../adr/0034-release-as-signed-debian-packages-and-update-devices-with-sysupdate.md)）做成内容包，NAS 上不跑 pip、不联网。考虑过的另两种：运行环境自带一份 Python 3.12 以直接用 NATTEN 的预编译轮子（多一份解释器要单独跟安全更新）；待议期间只写实验 NAS 的联网安装脚本（偏离“NAS 不跑 pip”，交付要做两次）。
 
-- **锁文件**：[`deploy/videocut-music/requirements.in`](../../deploy/videocut-music/requirements.in) 由 `scripts/build-videocut-music-runtime.sh --lock` 解析成按哈希锁定的 `requirements.txt`，目标同 AI 运行环境：Debian 13 的 Python 3.13、x86_64。PyTorch 取 PyTorch 自己的 CPU 版索引（`torch==2.6.0+cpu`）。Hydra 与 OmegaConf 限定新版本，否则解析器会退到 Hydra 0.11；它们依赖的 antlr4 运行时只有源码包，是纯 Python，锁文件按源码包的哈希装。
+- **锁文件**：[`deploy/videocut-music/requirements.in`](../../deploy/videocut-music/requirements.in) 由 `scripts/build-videocut-music-runtime.sh --lock` 解析成按哈希锁定的 `requirements.txt`，目标同 AI 运行环境：Debian 13 的 Python 3.13、x86_64。PyTorch 取 PyTorch 自己的 CPU 版索引（`torch==2.14.1+cpu`，与 AI 运行环境同版本）。Hydra 与 OmegaConf 限定新版本，否则解析器会退到 Hydra 0.11；它们依赖的 antlr4 运行时只有源码包，是纯 Python，锁文件按源码包的哈希装。
 - **没有轮子的两个包**：NATTEN 与 madmom 没有 Python 3.13 的轮子，[`deploy/videocut-music/sources.json`](../../deploy/videocut-music/sources.json) 固定它们的源码与 SHA-256，构建时下载、核对、编译：
   - NATTEN 用 0.17.1（开发机的 allin1 环境就是这一版）。0.17.5 在导入时就向 CUDA 查询设备，只有 CPU 的 PyTorch 上直接失败。NATTEN 的 CPU 算子按构建机的处理器编译，所以 NAS 用的运行环境要在 x86_64 的机器上构建；单个源文件编译时约占 2 GiB，8 GB 的机器上开 4 个并行会被内存不足杀掉，默认 2 个。
+    构建前打一个补丁（[`natten-0.17.1.patch`](../../deploy/videocut-music/natten-0.17.1.patch)，SHA-256 记在 `sources.json`），不改算子的代码：PyTorch 2.14 的头文件要求 C++20，`torch.cuda` 也不再有 NATTEN 类型注解用到的别名；另外打开编译优化，NATTEN 的 `setup.py` 只在 Windows 上设 Release，不设时算子按 `-O0` 编译，推理慢好几倍。
   - madmom 用 GitHub 上一个提交的压缩包。它的模型与数据文件（CC BY-NC-SA 4.0）是 git 子模块，压缩包里没有；构建写一个空的 `madmom/models/__init__.py` 占位，最后检查运行环境里没有任何这类文件。allin1 只用 madmom 的谱处理与 DBN，不加载这些文件。
 - **运行环境**：`scripts/build-videocut-music-runtime.sh` 在 Debian 13 的构建镜像里建虚拟环境、按锁文件装、编出两个包，压成 `build/videocut-music-runtime/<id>.tar.gz`。ID 由锁文件、`sources.json` 与 Python 版本算出（`scripts/lib/content.sh` 的 `videocut_music_runtime_id`）。`scripts/build-content-packages.sh --videocut-music` 把它打成内容包 `a-nas-videocut-music-runtime-<id>`，装到 `/opt/a-nas/videocut-music-runtimes/<id>`。
 - **权重**：清单 [`allin1-harmonix-all.json`](../../deploy/models/allin1-harmonix-all.json)（8 个分折模型，每个按 `parts` 记大小与 SHA-256，整体的 SHA-256 是这 8 行摘要清单的摘要）与 [`htdemucs.json`](../../deploy/models/htdemucs.json)，各自固定 Hugging Face 的提交。同一脚本把它们打成模型内容包，装到 `/opt/a-nas/models/<sha256>/`。Worker 启动时逐个核对。
 - **可选软件包**：`scripts/build-packages.sh --videocut-music` 另打 `a-nas-videocut-music`：Worker 的代码、两个单元、清单，以及指向运行环境与权重的链接。它依赖同版本的 `a-nas` 与上面的内容包。`a-nas` 不依赖它，`make packages` 与 release 都不打它。
+
+### 升级依赖
+
+`make vuln-check` 报这份锁文件有已知漏洞，或要跟随 AI 运行环境换 PyTorch 时，按下面的步骤手工升级。Dependabot 升不了它：找不到 PyTorch 自己索引上的 `+cpu` 版本。
+
+1. 在 `requirements.in` 改 PyTorch 的版本，用 `scripts/build-videocut-music-runtime.sh --lock --upgrade-package <包>==<版本>` 重锁，只取发布满 7 天的版本。
+2. 构建。NATTEN 要对着新的 PyTorch 重新编译，编不过或导入失败时先看上游怎么处理，再改补丁。运行环境的 ID 会变。
+3. 用同一台机器、同几首歌、同一份权重跑旧、新两个运行环境：旧的回答存成 `structure-<歌>.json`，新的用 [`videocut_music_allin1.py`](../../ai/eval/videocut_music_allin1.py) 与它比，误差范围见“验证”。再跑一首接近 8 分钟的，看峰值内存离单元的 `MemoryMax` 还有多远。
+4. 在 NAS 上按[启用手册](../runbooks/enable-videocut-music.md)换上新的运行环境。
 
 ### 版权待议期间
 
@@ -81,6 +91,8 @@
 ## 验证
 
 **选段的黄金比对**（开发机 C，[`ai/eval/videocut_music_golden.py`](../../ai/eval/videocut_music_golden.py)）：第八版的 10 个 allin1 结构文件，经剪辑服务发出的 JSON 与 float32 响度交给 `op_music`，选段与小节槽和第八版的 `Allin1.music` 逐个相同（10/10）；第八版那次运行留下的 5 个 `music-*.json` 也逐个相同。
+
+两个命令在找不到任何结构文件时均返回失败。allin1 对照的 `--only` 若没有匹配，也不会写入空报告覆盖上次结果。
 
 **allin1 与开发机结构文件的对照**（[`ai/eval/videocut_music_allin1.py`](../../ai/eval/videocut_music_allin1.py)，每首起一个 Worker，经套接字与两条管道交歌，与剪辑服务相同）。本票定的误差范围：
 
@@ -107,9 +119,34 @@
 
 10 首都在范围内：段落与槽的个数全部相同。Apartment No. 2 的边界差得最多：结尾 144–177 秒的副歌，这次在 168 秒处分出了一段尾奏（开发机文件里是副歌一直到 177 秒）。选段在 84 秒结束，不受影响。
 
+**从 PyTorch 2.6.0 升到 2.14.1**（2026-12-16，filelock 4.2.12 同时升到 4.3.3）：旧运行环境 `40109f4bba9b6c36` 与新运行环境 `d396360b34512f58` 在共享开发服务器（x86_64）上用同一份权重分析同样 11 首歌，节拍、重拍、段落、标签、速度与选段逐个相同。歌取自 [incompetech.com](https://incompetech.com/)（Kevin MacLeod，CC BY 4.0），因为上表的 10 首只在开发机 C 上：
+
+| 歌 | 时长（秒） | 旧：峰值（MiB） | 新：峰值（MiB） |
+|---|---|---|---|
+| Carefree | 205.1 | 1905 | 1758 |
+| Cool Vibes | 218.4 | 2351 | 1833 |
+| Electrodoodle | 166.1 | 2146 | 2007 |
+| Funkorama | 201.5 | 2259 | 2210 |
+| Life of Riley | 235.4 | 2520 | 2066 |
+| Local Forecast - Elevator | 189.2 | 2211 | 1878 |
+| Monkeys Spinning Monkeys | 125.1 | 1779 | 1557 |
+| Pixelland | 233.8 | 2569 | 2049 |
+| Wallpaper | 220.1 | 2400 | 1816 |
+| Who Likes to Party | 257.5 | 2701 | 1959 |
+| Carefree、Pixelland、Funkorama 接起来 | 479.0 | 4409 | 3443 |
+
+共享开发服务器当时还有别人的任务，用时在开发机的 WSL（x86_64，8 个线程）上另测，125 秒的 Monkeys Spinning Monkeys，两个运行环境轮流各跑两次：
+
+| 轮次 | 旧：整首（秒） | 旧：8 折推理（秒） | 新：整首（秒） | 新：8 折推理（秒） |
+|---|---|---|---|---|
+| 1 | 1028 | 600 | 305 | 68 |
+| 2 | 673 | 465 | 196 | 38 |
+
+快的是 NATTEN 打开了编译优化。只换 PyTorch、NATTEN 仍按 `-O0` 编译时，同一首歌反而从 344 秒变成 411 秒。两轮之间差得多，是开发机同时有别的事在跑。
+
 ## 用时与内存
 
-每首歌起一个 Worker，从启动、核对权重、读入两条流到回答为止计时，峰值内存是这个进程的最大常驻内存（模型在内）。实验 NAS 的 x86 处理器还没测，按[启用手册](../runbooks/enable-videocut-music.md)第 5 步补。
+每首歌起一个 Worker，从启动、核对权重、读入两条流到回答为止计时，峰值内存是这个进程的最大常驻内存（模型在内）。实验 NAS（i3-12100）只有旧运行环境 `40109f4bba9b6c36` 的一次记录：2026-11-19 分析一首 202 秒的歌共 499 秒（分离 76.7 秒，allin1 412.7 秒，4 线程），单元的内存峰值约 2.2 GiB。`main` 的新运行环境 `d396360b34512f58` 2026-12-24 装上，还没有分析过歌；本分支的是 `a87aef79a67bafd2`，还没有装过（[原因](../runbooks/enable-videocut-music.md#已验证与未验证)），按[启用手册](../runbooks/enable-videocut-music.md)第 5 步补。
 
 | 歌 | 时长（秒） | 开发机 C：用时（秒） | 开发机 C：峰值（MiB） | 虚拟机：用时（秒） | 虚拟机：峰值（MiB） |
 |---|---|---|---|---|---|
@@ -125,7 +162,7 @@
 | Forever | 171.4 | 227 | 2280 | 148 | 2015 |
 
 - **开发机 C**：macOS，Apple 芯片 10 核，开发机原有的 allin1 环境（Python 3.11、PyTorch 2.4.1），PyTorch 用 4 个线程。
-- **虚拟机**：开发机 C 上的 Colima `anas` 虚拟机（aarch64，6 核，8 GiB），Debian 13 容器里的 Python 3.13、PyTorch 2.6.0、NATTEN 0.17.1、madmom 按 `sources.json` 的提交，与 NAS 的运行环境同版本，只是处理器不同。两边的节拍、重拍、段落与标签结果逐个相同。
+- **虚拟机**：开发机 C 上的 Colima `anas` 虚拟机（aarch64，6 核，8 GiB），Debian 13 容器里的 Python 3.13、PyTorch 2.6.0、NATTEN 0.17.1、madmom 按 `sources.json` 的提交，与当时 NAS 的运行环境同版本，只是处理器不同。两边的节拍、重拍、段落与标签结果逐个相同。
 - **各步用时**：以虚拟机上的 Fortnight 为例，分离音轨 85 秒、谱 2 秒、8 折推理 108 秒、找重拍与段落 2 秒。推理时 NATTEN 的 CPU 算子占大头。
 - **一首 4 分钟的歌**：虚拟机上约 4–4.5 分钟、峰值约 2.5 GiB，是 8 GB 预算的三分之一。
 - **更长的歌**：峰值随歌长增长，主要在找重拍与段落（madmom 的 DBN）和 8 折推理两步。

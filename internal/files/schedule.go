@@ -45,6 +45,8 @@ const (
 	// A failed run is retried after scheduleRetryDelay until the next run is due.
 	scheduleRetryDelay = 15 * time.Minute
 	scheduleTick       = time.Minute
+	// scheduleReceiptTimeout gives the final catalog write a short deadline.
+	scheduleReceiptTimeout = 2 * time.Second
 	// snapshotSweepInterval separates sweeps after the first one ran.
 	snapshotSweepInterval = time.Hour
 	// systemActor records scheduled snapshots and their expiry in the audit log.
@@ -93,8 +95,9 @@ type SnapshotSchedule struct {
 	// NextRunAt is when the next attempt is expected; zero when disabled.
 	NextRunAt time.Time `json:"nextRunAt,omitzero"`
 	// CanManage tells the caller whether they may change the schedule.
-	CanManage   bool `json:"canManage"`
-	minuteOfDay int
+	CanManage       bool `json:"canManage"`
+	minuteOfDay     int
+	cadenceRevision int64
 }
 
 // ScheduleRun is the outcome of a schedule's latest attempt.
@@ -171,6 +174,8 @@ func (s *Service) UpdateSnapshotSchedule(ctx context.Context, actor accounts.Use
 		return SnapshotSchedule{}, err
 	}
 	defer unlock()
+	// Invalidate queued work even if the schedule is disabled and restored
+	// during one pass. Retention edits and unused clock fields leave it valid.
 	tiers := settings.Tiers
 	if _, err := s.store.db.ExecContext(ctx, `
 INSERT INTO snapshot_schedules(space_id, enabled, frequency, minute_of_day, weekday, keep, retention,
@@ -180,7 +185,11 @@ ON CONFLICT(space_id) DO UPDATE SET enabled = excluded.enabled, frequency = excl
     minute_of_day = excluded.minute_of_day, weekday = excluded.weekday, keep = excluded.keep,
     retention = excluded.retention, keep_hourly = excluded.keep_hourly, keep_daily = excluded.keep_daily,
     keep_weekly = excluded.keep_weekly, keep_monthly = excluded.keep_monthly,
-    updated_by = excluded.updated_by, updated_at = excluded.updated_at`,
+    updated_by = excluded.updated_by, updated_at = excluded.updated_at,
+    cadence_revision = cadence_revision + (enabled <> excluded.enabled OR frequency <> excluded.frequency
+        OR minute_of_day % 60 <> excluded.minute_of_day % 60
+        OR (frequency <> 'hourly' AND minute_of_day <> excluded.minute_of_day)
+        OR (frequency = 'weekly' AND weekday <> excluded.weekday))`,
 		spaceID, settings.Enabled, settings.Frequency, minuteOfDay, settings.Weekday, settings.Keep, settings.Retention,
 		tiers.Hourly, tiers.Daily, tiers.Weekly, tiers.Monthly, actor.ID, formatTime(s.now())); err != nil {
 		return SnapshotSchedule{}, err
@@ -263,7 +272,7 @@ func (s *Service) visibleSpace(ctx context.Context, actor accounts.User, spaceID
 func (s *Service) loadSchedules(ctx context.Context, where string, args ...any) ([]SnapshotSchedule, error) {
 	rows, err := s.store.db.QueryContext(ctx, `
 SELECT space_id, enabled, frequency, minute_of_day, weekday, keep, retention, keep_hourly, keep_daily, keep_weekly, keep_monthly,
-    updated_at, last_run_at, last_status, last_error, last_snapshot_id
+    updated_at, last_run_at, last_status, last_error, last_snapshot_id, cadence_revision
 FROM snapshot_schedules `+where+` ORDER BY space_id`, args...)
 	if err != nil {
 		return nil, err
@@ -276,7 +285,7 @@ FROM snapshot_schedules `+where+` ORDER BY space_id`, args...)
 		tiers := &schedule.Tiers
 		if err := rows.Scan(&schedule.SpaceID, &schedule.Enabled, &schedule.Frequency, &schedule.minuteOfDay, &schedule.Weekday,
 			&schedule.Keep, &schedule.Retention, &tiers.Hourly, &tiers.Daily, &tiers.Weekly, &tiers.Monthly,
-			&updatedAt, &lastRunAt, &lastStatus, &lastError, &lastSnapshotID); err != nil {
+			&updatedAt, &lastRunAt, &lastStatus, &lastError, &lastSnapshotID, &schedule.cadenceRevision); err != nil {
 			return nil, err
 		}
 		schedule.Time = fmt.Sprintf("%02d:%02d", schedule.minuteOfDay/60, schedule.minuteOfDay%60)
@@ -290,7 +299,8 @@ FROM snapshot_schedules `+where+` ORDER BY space_id`, args...)
 }
 
 // latestSlot is the most recent time at or before now that the schedule
-// named, in the given time zone.
+// named, in the given time zone. Keep the effective clock fields here
+// in sync with cadence_revision in UpdateSnapshotSchedule.
 func (s SnapshotSchedule) latestSlot(now time.Time, location *time.Location) time.Time {
 	local := now.In(location)
 	year, month, day := local.Date()
@@ -464,26 +474,51 @@ VALUES(?,?,?,?,?,?,?,?) ON CONFLICT(space_id) DO NOTHING`,
 	return nil
 }
 
-// errScheduleGone reports a schedule that was switched off or deleted after
-// RunDueSnapshots read it: nothing is taken for it and nothing recorded.
-var errScheduleGone = errors.New("the snapshot schedule is no longer on")
+// errScheduleStale reports an enumerated cadence that is no longer current
+// or enabled at admission. Its queued capture does not run or write a receipt.
+var errScheduleStale = errors.New("the queued snapshot schedule is no longer current")
+
+type scheduledSnapshotAdmission struct {
+	schedule SnapshotSchedule
+	admitted bool
+}
+
+const currentSnapshotCadence = `space_id = ? AND enabled = 1 AND cadence_revision = ?`
 
 func (s *Service) runSchedule(ctx context.Context, spaces SpaceLookup, schedule SnapshotSchedule, now time.Time, logger *slog.Logger) error {
-	snapshot, err := s.takeScheduledSnapshot(ctx, spaces, schedule.SpaceID, now)
-	if errors.Is(err, errScheduleGone) {
+	admission := scheduledSnapshotAdmission{schedule: schedule}
+	snapshot, err := s.takeScheduledSnapshot(ctx, spaces, &admission, now)
+	if errors.Is(err, errScheduleStale) {
 		return nil
 	}
 	run := ScheduleRun{At: s.now().UTC(), Status: ScheduleRunSucceeded, SnapshotID: snapshot.ID}
+	var requireCadence *SnapshotSchedule
 	if err != nil {
 		run.Status, run.Error = ScheduleRunFailed, scheduleErrorCode(err)
+		if admission.admitted {
+			logger.WarnContext(ctx, "scheduled snapshot failed", "space_id", schedule.SpaceID, "error", err)
+		} else {
+			// A failed preflight must not replace the current cadence's
+			// receipt or delay its next slot.
+			requireCadence = &schedule
+		}
+	}
+	recorded, writeErr := s.recordScheduleRun(ctx, schedule.SpaceID, run, requireCadence)
+	if requireCadence != nil && (recorded || writeErr != nil) {
 		logger.WarnContext(ctx, "scheduled snapshot failed", "space_id", schedule.SpaceID, "error", err)
 	}
-	if _, err := s.store.db.ExecContext(ctx,
-		"UPDATE snapshot_schedules SET last_run_at = ?, last_status = ?, last_error = ?, last_snapshot_id = ? WHERE space_id = ?",
-		formatTime(run.At), run.Status, run.Error, run.SnapshotID, schedule.SpaceID); err != nil {
-		return err
+	if canceled := ctx.Err(); err == nil && errors.Is(canceled, context.Canceled) && errors.Is(writeErr, canceled) {
+		// The snapshot is already in the catalog. Losing only its receipt
+		// can take another one in this slot and expire older restore points.
+		// Retry the same receipt once, never the capture or its retention.
+		receiptCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), scheduleReceiptTimeout)
+		_, writeErr = s.recordScheduleRun(receiptCtx, schedule.SpaceID, run, nil)
+		cancel()
 	}
-	if err == nil {
+	if writeErr != nil {
+		return writeErr
+	}
+	if err == nil && ctx.Err() == nil {
 		if err := s.expireScheduledSnapshots(ctx, schedule.SpaceID); err != nil {
 			logger.ErrorContext(ctx, "expiring scheduled snapshots failed", "space_id", schedule.SpaceID, "error", err)
 		}
@@ -491,8 +526,24 @@ func (s *Service) runSchedule(ctx context.Context, spaces SpaceLookup, schedule 
 	return nil
 }
 
-func (s *Service) takeScheduledSnapshot(ctx context.Context, spaces SpaceLookup, spaceID string, now time.Time) (Snapshot, error) {
-	space, err := spaces.Space(ctx, spaceID)
+func (s *Service) recordScheduleRun(ctx context.Context, spaceID string, run ScheduleRun, requireCadence *SnapshotSchedule) (bool, error) {
+	query := "UPDATE snapshot_schedules SET last_run_at = ?, last_status = ?, last_error = ?, last_snapshot_id = ? WHERE "
+	args := []any{formatTime(run.At), run.Status, run.Error, run.SnapshotID}
+	if requireCadence == nil {
+		_, err := s.store.db.ExecContext(ctx, query+"space_id = ?", append(args, spaceID)...)
+		return err == nil, err
+	}
+	result, err := s.store.db.ExecContext(ctx, query+currentSnapshotCadence, append(args, spaceID, requireCadence.cadenceRevision)...)
+	if err != nil {
+		return false, err
+	}
+	changed, err := result.RowsAffected()
+	return changed != 0, err
+}
+
+func (s *Service) takeScheduledSnapshot(ctx context.Context, spaces SpaceLookup, admission *scheduledSnapshotAdmission, now time.Time) (Snapshot, error) {
+	schedule := admission.schedule
+	space, err := spaces.Space(ctx, schedule.SpaceID)
 	if err != nil {
 		return Snapshot{}, err
 	}
@@ -506,10 +557,10 @@ func (s *Service) takeScheduledSnapshot(ctx context.Context, spaces SpaceLookup,
 	s.spaceRootsMu.Unlock()
 	local := now.In(s.location)
 	name := "定时快照 " + local.Format("2006-01-02 15:04")
-	snapshot, err := s.createSnapshot(ctx, space.ID, systemActor, name, SnapshotOriginScheduled)
+	snapshot, err := s.createSnapshot(ctx, space.ID, systemActor, name, admission)
 	if errors.Is(err, ErrConflict) {
 		// A retry within the minute of an earlier snapshot.
-		snapshot, err = s.createSnapshot(ctx, space.ID, systemActor, name+local.Format(":05"), SnapshotOriginScheduled)
+		snapshot, err = s.createSnapshot(ctx, space.ID, systemActor, name+local.Format(":05"), admission)
 	}
 	return snapshot, err
 }

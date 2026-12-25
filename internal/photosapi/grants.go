@@ -51,20 +51,24 @@ const (
 // model than the text encoder's and must be made again first, and
 // GrantAIUnavailable that the text could not be encoded now.
 const (
-	GrantModelMismatch  = "model_mismatch"
-	GrantAIUnavailable  = "ai_unavailable"
-	GrantInvalid        = "invalid_request"
-	GrantUnauthorized   = "authentication_required"
-	GrantNotFound       = "grant_not_found"
-	GrantOwnerInactive  = "owner_inactive"
-	GrantAssetsRefused  = "assets_not_grantable"
-	GrantTooMany        = "too_many_assets"
-	GrantAssetNotFound  = "not_found"
-	GrantUnavailable    = "photos_unavailable"
-	GrantNoSpace        = "insufficient_storage"
-	grantMessageLimit   = 256 << 10
-	grantRequestTimeout = time.Minute
-	SaveFilmTimeout     = 30 * time.Minute
+	GrantModelMismatch = "model_mismatch"
+	GrantAIUnavailable = "ai_unavailable"
+	GrantInvalid       = "invalid_request"
+	GrantUnauthorized  = "authentication_required"
+	GrantNotFound      = "grant_not_found"
+	GrantOwnerInactive = "owner_inactive"
+	GrantAssetsRefused = "assets_not_grantable"
+	GrantTooMany       = "too_many_assets"
+	GrantAssetNotFound = "not_found"
+	GrantUnavailable   = "photos_unavailable"
+	// GrantOriginalUnavailable: the original of a video on the NAS cannot be
+	// opened now, as while its member has no session. Only that video's work
+	// waits; the photo library itself answers.
+	GrantOriginalUnavailable = "original_unavailable"
+	GrantNoSpace             = "insufficient_storage"
+	grantMessageLimit        = 256 << 10
+	grantRequestTimeout      = time.Minute
+	SaveFilmTimeout          = 30 * time.Minute
 )
 
 // GrantListPage is how many grants one list answer carries at most. A grant

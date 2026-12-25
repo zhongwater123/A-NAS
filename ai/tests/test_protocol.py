@@ -10,6 +10,7 @@ import struct
 import tempfile
 import threading
 import unittest
+from unittest.mock import Mock
 
 from anas_ai import protocol
 
@@ -99,6 +100,29 @@ class ProtocolTest(unittest.TestCase):
         self.assertEqual(conn.reads[:3], [3, 2, 1])
         self.assertGreater(len(conn.reads), 4)
         self.assertTrue(all(size > 0 for size in conn.reads))
+
+    def test_utf8_retry_keeps_frames_that_already_fit_unchanged(self):
+        conn = Mock()
+        protocol.write_response(conn, {"text": "海🌊"}, utf8_if_needed=True)
+        payload = br'{"text":"\u6d77\ud83c\udf0a"}'
+        conn.sendall.assert_called_once_with(struct.pack(">I", len(payload)) + payload)
+
+    def test_utf8_retry_obeys_the_byte_limit_before_writing(self):
+        for char in ("海", "🌊", "\x7f"):
+            with self.subTest(char=char):
+                count, padding = divmod(protocol.MAX_FRAME - len(b'{"text":""}'), len(char.encode()))
+                text = char * count + "x" * padding
+                conn = Mock()
+                protocol.write_response(conn, {"text": text}, utf8_if_needed=True)
+                payload = b'{"text":"' + text.encode() + b'"}'
+                self.assertEqual(len(payload), protocol.MAX_FRAME)
+                conn.sendall.assert_called_once_with(struct.pack(">I", len(payload)) + payload)
+
+                for value, retry in ((text, False), (text + "x", True), (text + "\ud800", True)):
+                    conn = Mock()
+                    with self.assertRaises(protocol.ProtocolError):
+                        protocol.write_response(conn, {"text": value}, utf8_if_needed=retry)
+                    conn.sendall.assert_not_called()
 
     def test_accepts_exactly_max_frame_bytes(self):
         payload = b'{"text":"' + b"x" * (protocol.MAX_FRAME - 11) + b'"}'

@@ -685,6 +685,9 @@ func (r *aiRunner) montageWindows(ctx context.Context, embedder Embedder, gate G
 	if errors.Is(err, fs.ErrNotExist) {
 		return true, false, lib.failJob(ctx, job, jobErrorMissingOriginal)
 	}
+	if errors.Is(err, ErrOriginalUnavailable) {
+		return true, false, lib.releaseJob(ctx, job)
+	}
 	if err != nil {
 		return false, false, errors.Join(err, lib.releaseJob(ctx, job))
 	}
@@ -707,7 +710,7 @@ func (r *aiRunner) montageWindows(ctx context.Context, embedder Embedder, gate G
 	request := ffmpegworker.FramesRequest{Times: times, Format: ffmpegworker.FormatJPEG, Width: windowFrameEdge, Quality: 2}
 	var done []Window
 	var vectors [][]float32
-	_, err = taker.Frames(ffmpegworker.WithPriority(working, ffmpegworker.Background), original, request, func(frame []byte) error {
+	_, err = r.frames(taker).Frames(ffmpegworker.WithPriority(working, ffmpegworker.Background), original, request, func(frame []byte) error {
 		window := chunk[len(done)]
 		data, _, _, err := renderUpright(working, bytes.NewReader(frame), 1, thumbnailEdge, thumbnailQuality)
 		if err != nil {
@@ -717,7 +720,14 @@ func (r *aiRunner) montageWindows(ctx context.Context, embedder Embedder, gate G
 		if err != nil {
 			return err
 		}
+		// One frame of the analysis at a time at the Worker, however many
+		// videos are under way: a member's search waits for one at most.
+		turnOver, err := r.encoding.take(working)
+		if err != nil {
+			return err
+		}
 		vector, err := embedFrame(working, embedder, data, info.Dimensions)
+		turnOver()
 		if err != nil {
 			return err
 		}

@@ -28,7 +28,14 @@ export const start = {
     " 段，还可以添加 " +
     (200 - existing) +
     " 段。请减少后重新选择。",
-  reasons: { format: "格式不支持", too_large: "超过 4 GB", empty: "文件为空", read: "读取失败，请检查文件或连接" },
+  reasons: {
+    format: "格式不支持",
+    too_large: "超过 4 GB",
+    empty: "文件为空",
+    read: "读取失败，请检查文件或连接",
+    over: "作品已满 200 段",
+    refused: "没能加进作品，请重新添加",
+  },
   renameWork: "重命名",
   emptyName: "请输入作品名称",
   renameFailed: "重命名失败，请重试",
@@ -54,9 +61,7 @@ export const start = {
   createFailed: "没能建好作品，请重试",
   addFailed: "没能加进作品，请重试",
   removeFailed: "没能去掉这段，请重试",
-  removeTooLate: "作品已开始生成，不能再去掉",
   feedback: "反馈",
-  feedbackSource: "列表",
   skippedFormat: (n: number) => "跳过" + n + "个不支持的文件",
   skippedLarge: (n: number) => "跳过" + n + "个超过4 GB的文件",
   batchReady: (n: number, total: number) => "已就绪 " + n + " / " + total + " 段",

@@ -1,6 +1,6 @@
 # 相册与本地智能检索
 
-状态：M1 切片 1–6 implemented；M2 的自然语言搜索、相册与用户元数据 implemented（手工位置随地点功能实现），AI 内置安装 implemented，AI 标签改为只在 AI 聚合中展示（2026-10-10）；普通视频 implemented（2026-10-19，[相册视频](photo-video.md)）；OCR 的[实施方案](../architecture/photo-ocr.md)步骤 1–5 已部署，步骤 6 待实验 NAS 验收；M3 draft
+状态：partial；M1 切片 1–6 implemented；M2 的自然语言搜索、相册与用户元数据 implemented（手工位置随地点功能实现），AI 内置安装 implemented，AI 标签改为只在 AI 聚合中展示（2026-10-10）；普通视频 implemented（2026-10-19，[相册视频](photo-video.md)）；OCR 的[实施方案](../architecture/photo-ocr.md)步骤 1–5 已部署，步骤 6 待实验 NAS 验收；M3 draft
 更新时间：2026-12-07
 
 ## 决策状态

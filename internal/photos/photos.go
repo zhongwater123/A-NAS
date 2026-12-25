@@ -28,13 +28,17 @@ import (
 )
 
 var (
-	ErrForbidden         = errors.New("photo library access is forbidden")
-	ErrNotFound          = errors.New("photo library item not found")
-	ErrConflict          = errors.New("photo library item conflicts with its current state")
-	ErrInvalidName       = errors.New("invalid photo library name")
-	ErrUnsupportedType   = errors.New("unsupported photo type")
-	ErrTooLarge          = errors.New("photo exceeds the import size limit")
-	ErrInsufficientSpace = errors.New("data volume reserve would be exhausted")
+	ErrForbidden = errors.New("photo library access is forbidden")
+	ErrNotFound  = errors.New("photo library item not found")
+	// ErrOriginalUnavailable: a NAS original cannot be opened now, as while
+	// the Product Service restarts or its member has no session; it may be
+	// there again later, so nothing is given up for it.
+	ErrOriginalUnavailable = errors.New("the original on the NAS cannot be opened now")
+	ErrConflict            = errors.New("photo library item conflicts with its current state")
+	ErrInvalidName         = errors.New("invalid photo library name")
+	ErrUnsupportedType     = errors.New("unsupported photo type")
+	ErrTooLarge            = errors.New("photo exceeds the import size limit")
+	ErrInsufficientSpace   = errors.New("data volume reserve would be exhausted")
 )
 
 const (
@@ -212,8 +216,12 @@ type Options struct {
 	// videos the montage center's grants ask for and measures their quality
 	// (ADR 0038); nil leaves that analysis waiting after the windows.
 	Compute MontageCompute
-	Now     func() time.Time
-	Random  io.Reader
+	// MontageLanes is how many of those videos RunAI analyses at once; 0 or
+	// 1 is one after another. The caller, which knows the machine, sets it;
+	// the FFmpeg worker has room for two (ffmpegworker.Analysis).
+	MontageLanes int
+	Now          func() time.Time
+	Random       io.Reader
 	// TrashRetention defaults to DefaultTrashRetention.
 	TrashRetention time.Duration
 	// MaxImportBytes defaults to DefaultMaxImportBytes.
@@ -279,6 +287,8 @@ type Service struct {
 	mediaWake chan struct{}
 	// ai runs local AI and owns what its rounds share (airunner.go).
 	ai *aiRunner
+	// organised keeps the counts AIStatus gives until the Catalog changes.
+	organised organisedCounts
 	// filmMu keeps two saves of one film from both importing it.
 	filmMu keylock.Map[filmKey]
 	// compute is Options.Compute.
@@ -339,6 +349,10 @@ type Service struct {
 	// imports lines up the resumable uploads whose bytes all arrived for an
 	// import slot (startImports).
 	imports importQueue
+	// writing counts, by upload, the parts arriving now: reclaimAbandoned
+	// leaves those uploads however long a part takes over a slow link.
+	writingMu sync.Mutex
+	writing   map[string]int
 }
 
 const (
@@ -373,7 +387,7 @@ func Open(root string, options Options) (*Service, error) {
 		return nil, err
 	}
 	service := &Service{
-		db: db, root: opened, rootPath: root, release: options.Release, media: options.Media, compute: options.Compute,
+		db: db, root: opened, rootPath: root, release: options.Release, media: options.Media, compute: takingTurns(options.Compute),
 		streams: mediaplay.NewSlots(mediaplay.Conversions, mediaplay.ConversionWait),
 		now:     options.Now, random: options.Random,
 		trashRetention: options.TrashRetention, maxImportBytes: options.MaxImportBytes, maxVideoBytes: options.MaxVideoBytes,
@@ -384,7 +398,7 @@ func Open(root string, options Options) (*Service, error) {
 		vectors: options.Vectors, onVectorFallback: options.OnVectorFallback,
 	}
 	service.closed, service.closeWorkers = context.WithCancel(context.Background())
-	service.ai = newAIRunner(service)
+	service.ai = newAIRunner(service, options.MontageLanes)
 	if options.DisableCapacityReserve {
 		service.admits = func(string, int64) (bool, error) { return true, nil }
 	}

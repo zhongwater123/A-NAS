@@ -2,11 +2,8 @@
 // 添加素材 (M7-4) and 删除 (M7-3). M7-1 is the sample the other operations
 // follow: read through a capability (useCandidates), change through
 // useEditor, and leave the lock, the replay and the toast to them.
-import { useCutStore } from "../../app/cutStore";
-import { useEditor } from "../../app/editor";
-import { useCandidates, useTimeline } from "../../app/features";
-import { frameURL } from "../../app/media";
-import { partName } from "../../app/parts";
+import { useCandidates, useCutScreen, useTimeline } from "../../app/cut";
+import { frameURL } from "../../app/shell";
 import { clock, duration } from "../../lib/time";
 import { ActionButton } from "../../ui/ActionButton";
 import { Empty } from "../../ui/Empty";
@@ -15,6 +12,7 @@ import { AddFootage } from "./AddFootage";
 import styles from "./cut.module.css";
 import { DeleteShot } from "./DeleteShot";
 import { InPoint } from "./InPoint";
+import { partName } from "./partName";
 import { Untarget } from "./Untarget";
 
 export function ThisShot({ workId, slot }: { workId: string; slot: number }) {
@@ -43,7 +41,7 @@ export function ThisShot({ workId, slot }: { workId: string; slot: number }) {
         </p>
       </div>
       {/* The prototype's order: the in point, the candidates, 添加素材, 删除. */}
-      <InPoint workId={workId} shot={shot} />
+      <InPoint shot={shot} />
       <Candidates workId={workId} slot={slot} />
       <AddFootage workId={workId} slot={slot} part={part} />
       <DeleteShot workId={workId} slot={slot} />
@@ -57,7 +55,7 @@ export function ThisShot({ workId, slot }: { workId: string; slot: number }) {
 // only; an export says so in the top bar, PRD M9-2).
 function Candidates({ workId, slot }: { workId: string; slot: number }) {
   const candidates = useCandidates(workId, slot);
-  const editor = useEditor(workId);
+  const { editor } = useCutScreen();
   const items = candidates.data?.items;
   return (
     <section aria-label={messages.candidates} className={styles.candidates}>
@@ -96,7 +94,7 @@ function Candidates({ workId, slot }: { workId: string; slot: number }) {
 // link to 助手 (the selection stays). Putting focus in 助手's input is
 // M8's, once it is there.
 function NoCandidates() {
-  const store = useCutStore();
+  const { store } = useCutScreen();
   const { before, search, after } = messages.noCandidates;
   return (
     <p className={styles.noCandidates}>

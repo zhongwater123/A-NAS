@@ -104,6 +104,9 @@ func (s *Service) finishMontageError(ctx context.Context, job claimedJob, err er
 		return false, s.returnJob(context.WithoutCancel(ctx), job)
 	case errors.Is(err, ErrComputeUnavailable), errors.Is(err, ffmpegworker.ErrUnavailable), errors.Is(err, context.Canceled):
 		return false, s.releaseJob(ctx, job)
+	case errors.Is(err, ErrOriginalUnavailable):
+		// This video's alone: it waits, its attempt kept, and others go on.
+		return true, s.releaseJob(ctx, job)
 	case errors.Is(err, ErrComputeInvalidResult):
 		return true, s.failJob(ctx, job, jobErrorInvalidResult)
 	case errors.Is(err, ErrComputeFailed), errors.Is(err, context.DeadlineExceeded):
@@ -158,6 +161,28 @@ func (s *Service) dropUnreferencedCards(ctx context.Context) error {
 	return err
 }
 
+// montageCardsDue reports whether a card or quality job is due.
+func (s *Service) montageCardsDue(ctx context.Context) (bool, error) {
+	now := formatTime(s.now())
+	var due bool
+	err := s.db.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM jobs j
+        WHERE ((j.derivation = ? AND `+cardsAfter+`) OR (j.derivation = ? AND `+qualityAfter+`))
+        AND ((j.state = 'pending' AND j.not_before <= ?) OR (j.state = 'running' AND j.lease_until <= ?)))`,
+		cardsDerivation, qualityDerivation, now, now).Scan(&due)
+	return due, err
+}
+
+// montagePicturesDue reports whether windows, cards or their quality are
+// due: what the lanes do (montagelanes.go).
+func (s *Service) montagePicturesDue(ctx context.Context) (bool, error) {
+	if s.compute != nil {
+		if due, err := s.montageCardsDue(ctx); err != nil || due {
+			return due, err
+		}
+	}
+	return s.montageWorkWaiting(ctx)
+}
+
 // montageCards runs a due card or quality job, one card's quality a round.
 // It reports whether it did any work, and whether the round ends with it, as
 // a chunk of windows does (montageWindows): the gate hung the work up, or
@@ -175,12 +200,7 @@ func (r *aiRunner) montageCards(ctx context.Context, gate Gate, detector Detecto
 	}
 	// Most rounds have none: a read says so before any write. It also sees
 	// the jobs of videos no grant refers to any more, which go first.
-	now := formatTime(lib.now())
-	var due bool
-	err = lib.db.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM jobs j
-        WHERE ((j.derivation = ? AND `+cardsAfter+`) OR (j.derivation = ? AND `+qualityAfter+`))
-        AND ((j.state = 'pending' AND j.not_before <= ?) OR (j.state = 'running' AND j.lease_until <= ?)))`,
-		cardsDerivation, qualityDerivation, now, now).Scan(&due)
+	due, err := lib.montageCardsDue(ctx)
 	if err != nil || !due {
 		return false, false, err
 	}
@@ -375,7 +395,7 @@ func (s *Service) measureCard(ctx context.Context, r *aiRunner) (bool, error) {
 	stopLease := s.keepLease(ctx, job)
 	defer stopLease()
 	r.progress.set(AIWorking, "", "")
-	quality, err := s.cardQuality(ffmpegworker.WithPriority(ctx, ffmpegworker.Background), taker, job, card)
+	quality, err := s.cardQuality(ffmpegworker.WithPriority(ctx, ffmpegworker.Background), r.frames(taker), job, card)
 	if err != nil || ctx.Err() != nil {
 		return s.finishMontageError(ctx, job, err)
 	}
@@ -411,7 +431,7 @@ func (s *Service) cardQuality(ctx context.Context, taker FrameTaker, job claimed
 		return CardQuality{}, errors.Join(ErrComputeFailed, err)
 	}
 	original, err := s.openMontageObject(ctx, job.objectID)
-	if err != nil && !errors.Is(err, fs.ErrNotExist) {
+	if err != nil && !errors.Is(err, fs.ErrNotExist) && !errors.Is(err, ErrOriginalUnavailable) {
 		// A storage fault, not an original that cannot be read: tried again
 		// like the Catalog's above, and as a thumbnail's is (renderJob).
 		return CardQuality{}, errors.Join(ErrComputeFailed, err)

@@ -24,6 +24,7 @@ export function releaseDraft(draft: Draft) {
 export function useFeedbackDraft() {
   const [draft, setDraft] = useState(emptyDraft);
   const [error, setError] = useState("");
+  const [sending, setSending] = useState(false);
   const current = useRef(draft);
   const lastPrefill = useRef("");
 
@@ -49,5 +50,5 @@ export function useFeedbackDraft() {
     change(emptyDraft);
   }
 
-  return { draft, change, prefill, sent, error, setError };
+  return { draft, change, prefill, sent, error, setError, sending, setSending };
 }

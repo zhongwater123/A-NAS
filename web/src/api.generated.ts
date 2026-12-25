@@ -591,7 +591,7 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** @description Starts a confirmed plan on the Host Agent, which runs it apart from this request: closing the page or restarting the product service does not stop it. 202 with the plan running, whose step tells how far it came; GET /api/v1/operations/{planId} follows it. 200 when it already ended. A plan in needs_attention is retried: the Host Agent checks the disks again and continues after the steps that are done, and takes over a data volume the plan made before it stopped. Executing a running or succeeded plan returns it unchanged. */
+        /** @description Starts a confirmed plan on the Host Agent, which runs it apart from this request: closing the page or restarting the product service does not stop it. 202 with the plan running, whose step tells how far it came; GET /api/v1/operations/{planId} follows it. 200 when it already ended. A plan in needs_attention is retried: the Host Agent checks the disks again and continues after the steps that are done, and takes over a data volume the plan made before it stopped. Executing a running or succeeded plan returns it unchanged. 422 layout_too_small when fresh usage shows the files no longer fit an unstarted add-disk plan; the plan stays confirmed until its original expiry. */
         post: operations["executeStoragePlan"];
         delete?: never;
         options?: never;
@@ -1042,7 +1042,7 @@ export interface paths {
         };
         /**
          * Read A-NAS service logs from the systemd journal through the Host Agent, newest first
-         * @description Administrators only. The Host Agent reads only the allowlisted A-NAS services (ADR 0020); levels, messages and fields of JSON log lines come from the line itself. A page stops after 20,000 scanned lines; next then continues from the last line scanned.
+         * @description Administrators only. The Host Agent reads only the allowlisted A-NAS services (ADR 0020); levels, messages and fields of JSON log lines come from the line itself. A page stops after 20,000 scanned lines; next, or latest when following, then continues from the last line scanned.
          */
         get: operations["listSystemLogs"];
         put?: never;
@@ -1316,7 +1316,10 @@ export interface paths {
             };
             cookie?: never;
         };
-        /** One of the account's transfers */
+        /**
+         * One of the account's transfers
+         * @description While an upload's terminal receipt is not durable, retry this read later.
+         */
         get: operations["getTransfer"];
         put?: never;
         post?: never;
@@ -1336,7 +1339,7 @@ export interface paths {
         };
         /**
          * A download's content, sent as an attachment and followed as it is sent
-         * @description A single file honours Range and If-Range, so a browser resumes it after a dropped connection; an archive is streamed and starts over. Once the response began, a failure or a cancellation cuts the connection, so the browser never keeps a truncated file as complete. A second request while one is being sent answers transfer_state.
+         * @description A single file honours Range and If-Range, so a browser resumes it after a dropped connection; an archive is streamed and starts over. Once the response began, a failure or a cancellation cuts the connection, so the browser never keeps a truncated file as complete. A request that starts at or before the point reached takes over from a connection that has stalled; any other request while one is being sent answers transfer_state.
          */
         get: operations["getDownloadContent"];
         put?: never;
@@ -1373,7 +1376,10 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** Stop a transfer from any browser: an upload's bytes are discarded, a download's connection is cut */
+        /**
+         * Request cancellation of a transfer from any browser
+         * @description Cancellation discards an upload only while the file is not being saved; otherwise this returns the upload's durable outcome, or upload_receipt_pending if it is not yet available. A download's connection is cut.
+         */
         post: operations["cancelTransfer"];
         delete?: never;
         options?: never;
@@ -1392,7 +1398,7 @@ export interface paths {
         put?: never;
         /**
          * tus 1.0 creation (ADR 0019): open an upload of one file whose parts follow by PATCH
-         * @description Upload-Metadata carries base64 values: filename, spaceId, parentId (empty for the space root), relativePath (folders to create below it, separated by /), conflict (ask, rename or replace; default ask), lastModified (milliseconds) and batch. With conflict=ask a taken name answers name_conflict before any byte is sent; a name taken while the bytes arrive keeps both. replace sends the existing file to the trash. The whole file must fit in the volume reserve. An empty file is saved at once.
+         * @description Upload-Metadata carries base64 values: filename, spaceId, parentId (empty for the space root), relativePath (folders to create below it, separated by /), conflict (ask, rename or replace; default ask), lastModified (milliseconds; the saved file keeps it) and batch. With conflict=ask a taken name answers name_conflict before any byte is sent; a name taken while the bytes arrive keeps both. replace sends the existing file to the trash. The whole file must fit in the volume reserve. An empty file is saved at once. If its initial creation answers 422 upload_receipt_pending or upload_result_unknown, the file may have been saved; do not retry creation automatically.
          */
         post: operations["createUpload"];
         delete?: never;
@@ -1413,12 +1419,15 @@ export interface paths {
         get?: never;
         put?: never;
         post?: never;
-        /** tus termination: cancel an upload and discard its bytes */
+        /** tus termination: discard an open upload. An already committed upload cannot be canceled and returns 423. */
         delete: operations["terminateUpload"];
         options?: never;
-        /** tus offset: where to resume an upload. A completed upload reports its full length, so a browser that missed the final response does not send it again; a lost one answers 404 and starts over. */
+        /** tus offset: where to resume an upload. A completed upload reports its full length, so a browser that missed the final response does not send it again; unknown uploads and progress lost to restart or expiry answer 404. */
         head: operations["getUploadOffset"];
-        /** tus append: write a part at Upload-Offset. The last part saves the file in its folder. */
+        /**
+         * tus append: write a part at Upload-Offset. The last part saves the file in its folder.
+         * @description Saving goes on when the request ends first, and is tried again after a failure that can pass. The request then answers 423 upload_receipt_pending, or volume_unavailable or insufficient_storage when that is why, and the upload keeps every byte: ask for its offset until it is saved. The transfer's error says meanwhile that the volume is why.
+         */
         patch: operations["appendUpload"];
         trace?: never;
     };
@@ -2404,6 +2413,25 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/eink/screens/visitor": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Visitor mode (docs/specs/eink-visitor-mode.md): the guests' Wi-Fi without its password, and until when visitor mode is on. Administrators only */
+        get: operations["getEinkVisitor"];
+        /** Save the Wi-Fi guests may join, which the screens show as a QR code while visitor mode is on. A password left out keeps the saved one; an empty one is an open network. Administrators only */
+        put: operations["setEinkVisitorWiFi"];
+        /** Turn visitor mode on for four hours, or off. While it is on every screen shows the guests' Wi-Fi as a QR code the next time it asks, whatever its role, and goes back by itself when it ends. Turning it on before a Wi-Fi is saved is 422. Administrators only */
+        post: operations["switchEinkVisitor"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/eink/screens/{screenId}": {
         parameters: {
             query?: never;
@@ -2538,7 +2566,7 @@ export interface paths {
             };
             cookie?: never;
         };
-        /** A page with all its versions, newest first, and who has it open. The page's tab reads it every 3 seconds while it can be seen, to follow new versions and who is there */
+        /** A page, its version history, and who has it open. The page's tab reads it every 3 seconds while it can be seen */
         get: operations["getWorkspacePage"];
         put?: never;
         post?: never;
@@ -2861,7 +2889,7 @@ export interface paths {
         /** The caller's projects, the most recently changed first, and last the sample every member has, unless the caller deleted it (M1-1) */
         get: operations["listVideoCutProjects"];
         put?: never;
-        /** @description Make a project of the files the browser has (M2-2): their list only, no video (docs/specs/venus.md#本机文件). It is importing while a file of the list is not read yet, and pending once all are, with the catalog's defaults as its settings. A file whose reading failed (readFailed) counts as read and is not selected. The same requestKey again returns the same project (200); the key of another request is a conflict. The same file twice in the list counts once. More than 200 files is too_many_files (422), a file over 4 GB file_too_large (422). A member keeps 999 projects at most, the sample aside: one more is too_many_projects (422), and the page asks them to delete some first. Making it counts as the project's first 报到. */
+        /** @description Make a project of the files the browser has (M2-2): their list only, no video (docs/specs/venus.md#本机文件). It is importing while a file of the list is not read yet, and pending once all are, with the catalog's defaults as its settings. A file whose reading failed (readFailed) counts as read and is not selected. The same requestKey again returns the same project (200); the key of another request is a conflict. The same file twice in the list counts once. More than 200 files is too_many_files (422), a file over 4 GB file_too_large (422). A member keeps 999 projects at most, the sample aside: one more is too_many_projects (422), and the page asks them to delete some first. Making it counts as the project's first 报到. Answers 404 while the VideoCut center is switched off. */
         post: operations["createVideoCutProject"];
         delete?: never;
         options?: never;
@@ -3423,7 +3451,10 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** The desktop's notices of the caller's jobs: waiting for VNAS to plan them (with why, when there is a reason), being planned by a round of VNAS, needing the member, and films saved or jobs failed in the last day */
+        /**
+         * The desktop's notices of the caller's jobs: waiting for VNAS to plan them (with why, when there is a reason), being planned by a round of VNAS, needing the member, and films saved or jobs failed in the last day
+         * @description Answers 404 while the VideoCut center is switched off.
+         */
         get: operations["listVideoCutNotices"];
         put?: never;
         post?: never;
@@ -3671,7 +3702,10 @@ export interface paths {
         /** Every batch with its import progress and coverage, newest first */
         get: operations["listScoringAdminBatches"];
         put?: never;
-        /** Start importing a folder as a new batch */
+        /**
+         * Start importing a folder as a new batch
+         * @description The JSON request body is limited to 64 KiB.
+         */
         post: operations["createScoringBatch"];
         delete?: never;
         options?: never;
@@ -5736,6 +5770,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/feedback/summary": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Unresolved feedback count for the desktop's closed feedback panel */
+        get: operations["getFeedbackSummary"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/feedback/{feedbackId}": {
         parameters: {
             query?: never;
@@ -6665,6 +6716,9 @@ export interface components {
             restoring?: boolean;
             spread?: components["schemas"]["VolumeSpread"];
         };
+        VolumeList: {
+            items: components["schemas"]["Volume"][];
+        };
         /** @description Present while data or metadata are outside the layout's Btrfs profiles, after disks were added. */
         VolumeConversion: {
             /**
@@ -7081,6 +7135,8 @@ export interface components {
             scannedThrough?: string;
             /** @description An after query found more new lines than one page holds. */
             overflow?: boolean;
+            /** @description Pass as after to follow the log: the newest line a read without before saw, or the last line an after read reached, whether it matched or not. Absent on before reads and when the read saw no line. */
+            latest?: string;
             dataSource: components["schemas"]["DataSource"];
         };
         /**
@@ -7240,7 +7296,7 @@ export interface components {
             url?: string;
             thumbnail?: string;
         };
-        /** @description Part of a page, sent as the tab's engines answer; each field holds only what is new since the update before. */
+        /** @description Part of a page, sent as the tab's engines answer; each field holds only what is new since the update before, except the counts pending and answered. */
         WebSearchUpdate: {
             /** @description To show after the results of the updates before: the engines that answered since take turns in the tab's order, each with its own results in its own order. */
             results: components["schemas"]["WebSearchResult"][];
@@ -7257,6 +7313,8 @@ export interface components {
             busy: string[];
             /** @description The engines still searching or waiting for their turn; 0 in the last update. */
             pending: number;
+            /** @description The engines that have answered this search so far, whether or not they found anything. 0 in the last update, with engines under unresponsive, paused or busy, means that nothing is known about the page. */
+            answered: number;
         };
         WebSearchFound: {
             /** Format: uri */
@@ -7337,11 +7395,13 @@ export interface components {
             checkedAt?: string;
             /** Format: date-time */
             installedAt?: string;
-            /** @description The version an operation in progress installs, or that waits for a restart. */
+            /** @description The target of the requested operation or the version awaiting restart. During automatic rollback this identifies the failed version, not the version being restored. */
             target?: string;
             /** Format: date-time */
             startedAt?: string;
             problem?: components["schemas"]["SystemUpdateProblem"];
+            /** @description At least one package in the apt candidate's plan does not report its installed size. This notice does not by itself prevent download or installation. */
+            spaceEstimateIncomplete?: boolean;
             /** @description The last ten outcomes, newest first. */
             records: components["schemas"]["SystemUpdateRecord"][];
             settings: components["schemas"]["SystemUpdateSettings"];
@@ -7371,20 +7431,21 @@ export interface components {
              * @enum {string}
              */
             state: "pending" | "running" | "paused" | "interrupted" | "completed" | "failed" | "canceled";
+            /** @description Why the transfer failed, or why the volume keeps a received upload that is still running from being saved. */
             error?: components["schemas"]["TransferFailure"];
             /** @description Groups the uploads one action started. */
             batch?: string;
             /** @description Folders a folder upload created below its target. */
             relativePath?: string;
-            /** @description The uploaded file's modification time in milliseconds, as its browser saw it. */
+            /** @description The uploaded file's modification time in milliseconds, as its browser saw it. The saved file keeps it. */
             lastModified?: number;
             /** @description The saved file of a completed upload. */
             entryId?: string;
             /** @description The name an upload was saved under when the requested one was taken. */
             savedName?: string;
-            /** @description The upload sent the file it replaced to the trash. */
+            /** @description The upload sent the file it replaced to the trash, even when it was canceled or failed afterwards. */
             replaced?: boolean;
-            /** @description Files an archive could not read; they are listed in a text file inside it. */
+            /** @description Files and folders whose contents an archive could not read; they are listed in a text file inside it. */
             skipped?: number;
             /** @description Where a download's browser fetches it. */
             contentUrl?: string;
@@ -8358,7 +8419,7 @@ export interface components {
         PhotoSearchResults: {
             items: components["schemas"]["PhotoAsset"][];
             next?: string;
-            /** @description False when local AI could not encode the query and only names and user tags were matched. */
+            /** @description False when local AI could not encode the query. Names, user tags and text read from photos can still match. */
             semantic: boolean;
             /** @description How many results, counted over all pages, make up the closest group: the name and user tag matches, the photos whose text holds the query, then the photos the object detector found the query's things in or, without those, the photos within a small similarity of the best match. The results after them are less related; every page carries the same count. */
             closest: number;
@@ -9461,6 +9522,26 @@ export interface components {
          * @enum {integer}
          */
         EinkPollMinutes: 15 | 5 | 1;
+        EinkVisitor: {
+            /** @description The guests' Wi-Fi; empty until an administrator saves one. */
+            ssid: string;
+            /** @description False for an open network. The password itself is never returned. */
+            passwordConfigured: boolean;
+            /**
+             * Format: date-time
+             * @description When visitor mode turns itself off; absent while it is off.
+             */
+            until?: string;
+        };
+        EinkVisitorWiFi: {
+            /** @description 1–32 bytes, without control characters. */
+            ssid: string;
+            /** @description Empty for an open network, else 8–63 printable ASCII characters; left out, the saved one stays. */
+            password?: string;
+        };
+        EinkVisitorSwitch: {
+            on: boolean;
+        };
         /** @description What to change; a field left out stays as it is. */
         EinkScreenChange: {
             /** @description Where the screen hangs, such as 客厅; 1–6 characters after trimming spaces. */
@@ -9540,8 +9621,10 @@ export interface components {
             /** Format: date-time */
             createdAt: string;
             latest: components["schemas"]["WorkspaceVersion"];
-            /** @description Newest first */
+            /** @description Newest first. Empty only when the client sent the current history key. */
             versions: components["schemas"]["WorkspaceVersion"][];
+            /** @description An opaque key for the complete version list. Supplied only when requested. */
+            historyKey?: string;
             presence: components["schemas"]["WorkspacePresence"];
         };
         WorkspacePageChanged: {
@@ -10226,6 +10309,16 @@ export interface components {
             /** @description Current answers to photos shown again; rows with include repeats. */
             repeats: number;
         };
+        MusicFavorites: {
+            items: components["schemas"]["MusicFavorite"][];
+        };
+        MusicPlaylists: {
+            items: components["schemas"]["MusicPlaylist"][];
+        };
+        FeedbackSummary: {
+            /** @description The number of unresolved feedback items. */
+            pending: number;
+        };
     };
     responses: {
         /** @description Product operation error. */
@@ -10469,6 +10562,7 @@ export type Wallpaper = components['schemas']['Wallpaper'];
 export type WallpaperStyleChange = components['schemas']['WallpaperStyleChange'];
 export type VolumeLayout = components['schemas']['VolumeLayout'];
 export type Volume = components['schemas']['Volume'];
+export type VolumeList = components['schemas']['VolumeList'];
 export type VolumeConversion = components['schemas']['VolumeConversion'];
 export type VolumeSpread = components['schemas']['VolumeSpread'];
 export type StorageAction = components['schemas']['StorageAction'];
@@ -10687,6 +10781,9 @@ export type FamilyReaction = components['schemas']['FamilyReaction'];
 export type FamilyAssetIDs = components['schemas']['FamilyAssetIDs'];
 export type EinkScreenRole = components['schemas']['EinkScreenRole'];
 export type EinkPollMinutes = components['schemas']['EinkPollMinutes'];
+export type EinkVisitor = components['schemas']['EinkVisitor'];
+export type EinkVisitorWiFi = components['schemas']['EinkVisitorWiFi'];
+export type EinkVisitorSwitch = components['schemas']['EinkVisitorSwitch'];
 export type EinkScreenChange = components['schemas']['EinkScreenChange'];
 export type WorkspaceAccess = components['schemas']['WorkspaceAccess'];
 export type WorkspacePerson = components['schemas']['WorkspacePerson'];
@@ -10759,6 +10856,9 @@ export type ScoringDimensionChoice = components['schemas']['ScoringDimensionChoi
 export type ScoringDimensionStats = components['schemas']['ScoringDimensionStats'];
 export type ScoringExportField = components['schemas']['ScoringExportField'];
 export type ScoringExportSummary = components['schemas']['ScoringExportSummary'];
+export type MusicFavorites = components['schemas']['MusicFavorites'];
+export type MusicPlaylists = components['schemas']['MusicPlaylists'];
+export type FeedbackSummary = components['schemas']['FeedbackSummary'];
 export type ResponseProductError = components['responses']['ProductError'];
 export type ResponseMethodNotAllowed = components['responses']['MethodNotAllowed'];
 export type ResponseStateUnavailable = components['responses']['StateUnavailable'];
@@ -11911,9 +12011,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": {
-                        items: components["schemas"]["Volume"][];
-                    };
+                    "application/json": components["schemas"]["VolumeList"];
                 };
             };
         };
@@ -11992,6 +12090,7 @@ export interface operations {
                     "application/json": components["schemas"]["StoragePlan"];
                 };
             };
+            404: components["responses"]["ProductError"];
             409: components["responses"]["ProductError"];
             422: components["responses"]["ProductError"];
             423: components["responses"]["ProductError"];
@@ -12025,6 +12124,7 @@ export interface operations {
                     "application/json": components["schemas"]["StoragePlan"];
                 };
             };
+            404: components["responses"]["ProductError"];
             410: components["responses"]["ProductError"];
         };
     };
@@ -12059,7 +12159,9 @@ export interface operations {
                     "application/json": components["schemas"]["StoragePlan"];
                 };
             };
+            404: components["responses"]["ProductError"];
             409: components["responses"]["ProductError"];
+            422: components["responses"]["ProductError"];
             503: components["responses"]["ProductError"];
         };
     };
@@ -12109,6 +12211,7 @@ export interface operations {
                     "application/json": components["schemas"]["StoragePlan"];
                 };
             };
+            404: components["responses"]["ProductError"];
         };
     };
     listSpaces: {
@@ -12550,6 +12653,7 @@ export interface operations {
                     };
                 };
             };
+            403: components["responses"]["ProductError"];
         };
     };
     createSnapshot: {
@@ -12581,6 +12685,7 @@ export interface operations {
                 };
             };
             403: components["responses"]["ProductError"];
+            422: components["responses"]["ProductError"];
         };
     };
     getSnapshotSchedule: {
@@ -12662,6 +12767,7 @@ export interface operations {
                     };
                 };
             };
+            403: components["responses"]["ProductError"];
             422: components["responses"]["ProductError"];
         };
     };
@@ -12719,6 +12825,7 @@ export interface operations {
                     "application/json": components["schemas"]["FileEntry"];
                 };
             };
+            404: components["responses"]["ProductError"];
             409: components["responses"]["ProductError"];
         };
     };
@@ -12746,6 +12853,7 @@ export interface operations {
                     };
                 };
             };
+            404: components["responses"]["ProductError"];
         };
     };
     restoreSnapshotEntry: {
@@ -12775,6 +12883,7 @@ export interface operations {
                     "application/json": components["schemas"]["FileEntry"];
                 };
             };
+            404: components["responses"]["ProductError"];
             409: components["responses"]["ProductError"];
         };
     };
@@ -12826,6 +12935,7 @@ export interface operations {
                 };
             };
             403: components["responses"]["ProductError"];
+            404: components["responses"]["ProductError"];
         };
     };
     deleteSnapshot: {
@@ -12848,6 +12958,7 @@ export interface operations {
                 };
                 content?: never;
             };
+            404: components["responses"]["ProductError"];
         };
     };
     listActivity: {
@@ -12895,7 +13006,7 @@ export interface operations {
                 q?: string;
                 /** @description Continue with lines older than this cursor (the next value of the previous page). */
                 before?: string;
-                /** @description Only lines newer than this cursor, for following the log. */
+                /** @description Only lines newer than this cursor, for following the log (the latest value of the previous page). */
                 after?: string;
                 limit?: number;
             };
@@ -13363,6 +13474,8 @@ export interface operations {
                 };
             };
             404: components["responses"]["ProductError"];
+            423: components["responses"]["ProductError"];
+            500: components["responses"]["ProductError"];
         };
     };
     removeTransfer: {
@@ -13467,7 +13580,7 @@ export interface operations {
         };
         requestBody?: never;
         responses: {
-            /** @description The canceled transfer; a finished one is returned unchanged */
+            /** @description The durable outcome; a finished transfer is returned unchanged */
             200: {
                 headers: {
                     [name: string]: unknown;
@@ -13477,6 +13590,7 @@ export interface operations {
                 };
             };
             404: components["responses"]["ProductError"];
+            423: components["responses"]["ProductError"];
         };
     };
     createUpload: {
@@ -13539,6 +13653,7 @@ export interface operations {
                 };
                 content?: never;
             };
+            423: components["responses"]["ProductError"];
         };
     };
     getUploadOffset: {
@@ -13563,9 +13678,18 @@ export interface operations {
                 };
                 content?: never;
             };
-            /** @description The upload is unknown, canceled, failed or lost in a restart */
+            /** @description Only an explicit lost state confirms that the upload can start again. An unknown ID may have lost its receipt. */
             404: {
                 headers: {
+                    "Upload-Receipt-State"?: "lost";
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description The offset or durable receipt is temporarily unavailable, every byte arrived but the file is not saved yet, or the known upload ended without a completed receipt. An Upload-Receipt-State header identifies a known terminal state that cannot resume. */
+            423: {
+                headers: {
+                    "Upload-Receipt-State"?: "failed" | "canceled" | "unknown";
                     [name: string]: unknown;
                 };
                 content?: never;
@@ -13601,7 +13725,16 @@ export interface operations {
             };
             400: components["responses"]["ProductError"];
             403: components["responses"]["ProductError"];
-            404: components["responses"]["ProductError"];
+            /** @description Only a lost state confirms that the upload can start again. */
+            404: {
+                headers: {
+                    "Upload-Receipt-State"?: "lost";
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
             409: components["responses"]["ProductError"];
             410: components["responses"]["ProductError"];
             423: components["responses"]["ProductError"];
@@ -15562,6 +15695,90 @@ export interface operations {
             503: components["responses"]["ProductError"];
         };
     };
+    getEinkVisitor: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Visitor mode */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["EinkVisitor"];
+                };
+            };
+            403: components["responses"]["ProductError"];
+            503: components["responses"]["ProductError"];
+        };
+    };
+    setEinkVisitorWiFi: {
+        parameters: {
+            query?: never;
+            header: {
+                "X-CSRF-Token": components["parameters"]["CSRFToken"];
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["EinkVisitorWiFi"];
+            };
+        };
+        responses: {
+            /** @description Visitor mode */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["EinkVisitor"];
+                };
+            };
+            400: components["responses"]["ProductError"];
+            403: components["responses"]["ProductError"];
+            413: components["responses"]["ProductError"];
+            422: components["responses"]["ProductError"];
+            503: components["responses"]["ProductError"];
+        };
+    };
+    switchEinkVisitor: {
+        parameters: {
+            query?: never;
+            header: {
+                "X-CSRF-Token": components["parameters"]["CSRFToken"];
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["EinkVisitorSwitch"];
+            };
+        };
+        responses: {
+            /** @description Visitor mode */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["EinkVisitor"];
+                };
+            };
+            400: components["responses"]["ProductError"];
+            403: components["responses"]["ProductError"];
+            413: components["responses"]["ProductError"];
+            422: components["responses"]["ProductError"];
+            503: components["responses"]["ProductError"];
+        };
+    };
     removeEinkScreen: {
         parameters: {
             query?: never;
@@ -15829,7 +16046,10 @@ export interface operations {
     };
     getWorkspacePage: {
         parameters: {
-            query?: never;
+            query?: {
+                /** @description Opt in to history reuse. Send an empty value the first time, and then the key returned with a full version list. An unchanged key returns an empty versions list but fresh summary and presence. Without this parameter the response always has all versions and no key. */
+                historyKey?: string;
+            };
             header?: never;
             path: {
                 pageId: components["parameters"]["WorkspacePageID"];
@@ -15903,8 +16123,10 @@ export interface operations {
                     "application/json": components["schemas"]["WorkspacePageSummary"];
                 };
             };
+            400: components["responses"]["ProductError"];
             403: components["responses"]["ProductError"];
             404: components["responses"]["ProductError"];
+            413: components["responses"]["ProductError"];
             422: components["responses"]["ProductError"];
         };
     };
@@ -16107,6 +16329,7 @@ export interface operations {
             400: components["responses"]["ProductError"];
             403: components["responses"]["ProductError"];
             404: components["responses"]["ProductError"];
+            413: components["responses"]["ProductError"];
         };
     };
     clearWorkspaceViewing: {
@@ -16159,8 +16382,10 @@ export interface operations {
                 };
                 content?: never;
             };
+            400: components["responses"]["ProductError"];
             403: components["responses"]["ProductError"];
             404: components["responses"]["ProductError"];
+            413: components["responses"]["ProductError"];
             422: components["responses"]["ProductError"];
         };
     };
@@ -18154,6 +18379,7 @@ export interface operations {
             };
             400: components["responses"]["ProductError"];
             403: components["responses"]["ProductError"];
+            413: components["responses"]["ProductError"];
             422: components["responses"]["ProductError"];
             507: components["responses"]["ProductError"];
         };
@@ -19396,6 +19622,7 @@ export interface operations {
                     "application/json": components["schemas"]["PhotoAsset"];
                 };
             };
+            400: components["responses"]["ProductError"];
             404: components["responses"]["ProductError"];
             413: components["responses"]["ProductError"];
             415: components["responses"]["ProductError"];
@@ -19674,6 +19901,7 @@ export interface operations {
                     "application/json": components["schemas"]["PhotoDirectory"];
                 };
             };
+            404: components["responses"]["ProductError"];
             409: components["responses"]["ProductError"];
             422: components["responses"]["ProductError"];
         };
@@ -19748,6 +19976,7 @@ export interface operations {
                 };
                 content?: never;
             };
+            404: components["responses"]["ProductError"];
             409: components["responses"]["ProductError"];
         };
     };
@@ -19782,7 +20011,9 @@ export interface operations {
                 };
             };
             403: components["responses"]["ProductError"];
+            404: components["responses"]["ProductError"];
             409: components["responses"]["ProductError"];
+            422: components["responses"]["ProductError"];
         };
     };
     getPhotoAsset: {
@@ -19831,6 +20062,7 @@ export interface operations {
                 };
             };
             403: components["responses"]["ProductError"];
+            404: components["responses"]["ProductError"];
         };
     };
     changePhotoAsset: {
@@ -19864,7 +20096,9 @@ export interface operations {
                 };
             };
             403: components["responses"]["ProductError"];
+            404: components["responses"]["ProductError"];
             409: components["responses"]["ProductError"];
+            422: components["responses"]["ProductError"];
         };
     };
     uploadLivePhoto: {
@@ -19906,6 +20140,7 @@ export interface operations {
             415: components["responses"]["ProductError"];
             422: components["responses"]["ProductError"];
             503: components["responses"]["ProductError"];
+            507: components["responses"]["ProductError"];
         };
     };
     attachLivePhotoVideo: {
@@ -20540,6 +20775,7 @@ export interface operations {
                 };
             };
             403: components["responses"]["ProductError"];
+            404: components["responses"]["ProductError"];
             409: components["responses"]["ProductError"];
         };
     };
@@ -20565,6 +20801,7 @@ export interface operations {
                     "application/json": components["schemas"]["PhotoAsset"];
                 };
             };
+            404: components["responses"]["ProductError"];
             409: components["responses"]["ProductError"];
         };
     };
@@ -20588,6 +20825,7 @@ export interface operations {
                 };
                 content?: never;
             };
+            404: components["responses"]["ProductError"];
             409: components["responses"]["ProductError"];
         };
     };
@@ -21779,9 +22017,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": {
-                        items: components["schemas"]["MusicFavorite"][];
-                    };
+                    "application/json": components["schemas"]["MusicFavorites"];
                 };
             };
         };
@@ -21917,9 +22153,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": {
-                        items: components["schemas"]["MusicPlaylist"][];
-                    };
+                    "application/json": components["schemas"]["MusicPlaylists"];
                 };
             };
         };
@@ -22039,6 +22273,7 @@ export interface operations {
                 };
             };
             404: components["responses"]["ProductError"];
+            422: components["responses"]["ProductError"];
         };
     };
     listApps: {
@@ -22479,6 +22714,37 @@ export interface operations {
             400: components["responses"]["ProductError"];
             413: components["responses"]["ProductError"];
             415: components["responses"]["ProductError"];
+        };
+    };
+    getFeedbackSummary: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Unresolved feedback count */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["FeedbackSummary"];
+                };
+            };
+            401: components["responses"]["ProductError"];
+            500: components["responses"]["ProductError"];
+            /** @description feedback_unavailable: the feedback list is not running */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
         };
     };
     editFeedback: {

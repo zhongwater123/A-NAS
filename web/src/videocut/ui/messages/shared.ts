@@ -30,12 +30,9 @@ export const shared = {
   loading: "正在读取…",
   tooManyRetries: "多次失败，请联系我们",
   queued: "排队中 · 上一条完成后自动开始",
-  // The days of a trip (lib/days.ts, the prepare page's days). The server
-  // names projects in the same words (domain.VenusName): change both.
+  // A clip without a day (lib/days.ts). The server names projects in the
+  // same words (domain.VenusName): change both.
   unknownDay: "未知日期",
-  dayCount: (n: number) => `${n}天`,
-  dayRange: (first: string, last: string) => `${first}至${last}`,
-  dayList: (days: readonly string[]) => days.join("、"),
   // Why making the film failed (M5-3), and why an export did (M9-4).
   failure: {
     busy: "服务繁忙",

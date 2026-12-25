@@ -1,11 +1,12 @@
 # 动态照片
 
-状态：实现 iPhone Live Photo 与安卓 Motion Photo 的导入、预览、播放及完整原件下载；实际设备导出的格式矩阵仍需持续补样。
+状态：implemented；支持 iPhone Live Photo 与安卓 Motion Photo 的导入、预览、播放及完整原件下载；实际设备导出的格式矩阵仍需持续补样。
 
 ## 导入和资产
 
 - 一张动态照片只有一个照片资产 ID。相册成员、标签、权限、复制、改名、回收站和彻底删除都作用于这个资产。
-- iPhone：在同一次选择中提交同目录、同名的 JPEG/HEIC 与 MOV，扩展名及文件名大小写不敏感。前端拒绝缺失照片或同名候选不唯一的组合。服务端读取 Apple MakerNote 的 ContentIdentifier 与 MOV 的 `com.apple.quicktime.content.identifier`；只要一端有标识，就要求两端存在且相同。两端均无标识的导出件允许以用户明确选择的唯一同名组合导入。跨批次只按 Apple 标识精确配对，见“补传视频”；任何时候都不按文件名或后台猜测配对。
+- iPhone：同一次选择中，同目录、同名的 JPEG、HEIC 或 HEIF 与 MOV 各有一份时成对提交。浏览器提供相对路径时，目录名区分大小写，文件名和扩展名忽略大小写。两类文件都有但任一类候选不唯一时，前端提示分开选择。只有照片时按照片上传，只有 MOV 时按视频上传，见[补传视频](#补传视频)。
+- 成对提交时，服务端读取 Apple MakerNote 的 ContentIdentifier 与 MOV 的 `com.apple.quicktime.content.identifier`。只要一端有标识，就要求两端存在且相同。两端均无标识的导出件允许以用户明确选择的唯一同名组合导入。跨批次只按 Apple 标识精确配对。
 - 安卓：识别 Google Camera XMP 中的 MotionPhoto + Container Directory，以及旧式 MicroVideo + MicroVideoOffset。按命名空间读取属性和元素，不依赖前缀；视频位置由文件尾和声明长度确定，支持视频前有 GainMap 的组合。MotionPhoto=0 明确表示普通照片。已识别的声明若缺视频、长度越界或视频无法探测，整个导入失败，不默默降级成静态照片。
 - JPEG 从扫描数据前的 APP1 读取 XMP。HEIC 当前从前 4 MiB 读取完整 XMP packet；非标准厂商封装、扩展 XMP、超出窗口的元数据及 AVIF 暂不保证动态识别。浏览器或分享软件已经移除的视频不能恢复，上传界面提示选择未修改原件。
 - 每个原文件最多 256 MiB；iPhone 两个文件分别计限。动态视频须有有效视频轨且时长大于 0、不超过 30 秒。独立视频作为普通视频导入（[相册视频](photo-video.md)），不当作照片。

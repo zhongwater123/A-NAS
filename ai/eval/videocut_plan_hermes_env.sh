@@ -81,9 +81,10 @@ setup)
   install -m 0644 "$repo/ai/assistant/anas_videocut_mcp.py" "$repo/ai/assistant/anas_window_call.py" "$lib/managed-plan-eval/videocut/"
   # The unit's binds again, with VideoCut's socket replaced by the stand-in's (a reset list, so that no two binds
   # share a destination). systemd keeps BindPaths and BindReadOnlyPaths in one list, which an empty assignment of
-  # either clears: both kinds are given again.
-  binds=$(systemctl cat "$unit" | grep -E '^Bind(ReadOnly)?Paths=' | sed -e 's#^BindReadOnlyPaths=-/run/a-nas-videocut-assistant/assistant.sock:#BindReadOnlyPaths=/run/vc-eval/videocut.sock:#')
-  grep -q '^BindReadOnlyPaths=/run/vc-eval/videocut.sock:/run/anas-assistant-videocut/videocut.sock$' <<<"$binds" ||
+  # either clears: both kinds are given again. The - stays: the stand-in's socket is there only during a round, and
+  # the instance must start between two as well.
+  binds=$(systemctl cat "$unit" | grep -E '^Bind(ReadOnly)?Paths=' | sed -e 's#^BindReadOnlyPaths=-/run/a-nas-videocut-assistant/assistant.sock:#BindReadOnlyPaths=-/run/vc-eval/videocut.sock:#')
+  grep -q '^BindReadOnlyPaths=-/run/vc-eval/videocut.sock:/run/anas-assistant-videocut/videocut.sock$' <<<"$binds" ||
     { echo "the unit binds VideoCut's socket otherwise than expected" >&2; exit 1; }
   # Where this checkout's planner and MCP server hand a round over (hand_round in videocut-planner.py). A package from
   # before that has neither the directories nor the bind.

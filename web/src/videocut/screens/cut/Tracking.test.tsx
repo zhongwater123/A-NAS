@@ -31,7 +31,7 @@ beforeEach(() => {
 
 afterEach(() => vi.restoreAllMocks());
 
-// What a dragged candidate is carried as (app/drag.ts).
+// What a dragged candidate is carried as (app/cut/drag.ts).
 const TYPE = "application/x-venus-candidate";
 
 // A drag as jsdom can carry it: the data set at dragstart, read at drop.
@@ -71,7 +71,7 @@ async function say(text: string) {
 }
 
 // kept is what the stand-in kept, oldest first, the heartbeats left out
-// (a heartbeat test of its own is in app/track.test.ts).
+// (a heartbeat test of its own is in app/cut/track.test.ts).
 const kept = () =>
   [...fake.eventsOf(workId)].sort((a, b) => a.at.localeCompare(b.at)).filter((event) => event.name !== "heartbeat");
 const named = (name: string) => kept().filter((event) => event.name === name);
@@ -300,7 +300,7 @@ describe("埋点 (PRD 3.6): the film page's user side", () => {
     await userEvent.click(screen.getByRole("button", { name: new RegExp(`^${messages.export}`) }));
     // The page keeps export.done when it reads the work exported, not when the
     // stand-in's server has it so: leave only once the page told it (the
-    // toast, app/events.ts), else the page may leave before that read.
+    // toast, app/shell/workAnnouncements.ts), else the page may leave before that read.
     const told = messages.exported().split(" · ")[0];
     await screen.findByText((text) => text.startsWith(told));
     await userEvent.click(button(messages.back));

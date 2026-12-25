@@ -1,4 +1,4 @@
-/* The banners over the file list: a failed action and administrative viewing. */
+/* The banners over the file list: failed reads/actions and administrative viewing. */
 .status-banner {
   display: flex;
   align-items: center;
@@ -20,6 +20,7 @@
   background: #fff6e5;
   color: #6b4a00;
 }
+.read-error button,
 .viewing-banner button {
   margin-left: auto;
 }
@@ -591,6 +592,38 @@
 .file-browser > .status-banner span {
   min-width: 0;
   flex: 1;
+}
+.file-browser > .paste-conflict {
+  flex-wrap: wrap;
+  color: var(--color-text);
+  background: var(--color-warning-soft);
+}
+.file-browser > .paste-conflict > svg {
+  color: var(--color-warning);
+}
+.file-browser > .paste-conflict > span {
+  flex-basis: 240px;
+}
+.paste-conflict > div {
+  display: flex;
+  gap: 6px;
+  margin-left: auto;
+}
+.paste-conflict button {
+  min-height: 28px;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 0 9px;
+  border: 1px solid var(--color-line-strong);
+  border-radius: var(--radius-xs);
+  color: var(--color-text);
+  background: var(--color-surface);
+  font-size: 11px;
+}
+.paste-conflict button svg {
+  width: 13px;
+  height: 13px;
 }
 .file-clipboard-state {
   min-height: 25px;
@@ -1403,47 +1436,37 @@
 }
 
 .file-context-menu {
-  position: absolute;
-  z-index: 40;
   width: 178px;
+  max-height: var(--radix-dropdown-menu-content-available-height);
+  overflow: auto;
   display: grid;
   gap: 2px;
   padding: 6px;
-  border: 1px solid #d8e0e8;
-  border-radius: var(--radius-md);
-  color: #35485b;
-  background: rgba(255, 255, 255, 0.98);
-  box-shadow: 0 16px 42px rgba(24, 39, 57, 0.22);
-  backdrop-filter: blur(16px);
 }
-.file-context-menu button {
+.file-context-menu [role="menuitem"] {
   min-width: 0;
   min-height: 32px;
-  border: 0;
   border-radius: 7px;
   display: grid;
   grid-template-columns: 18px minmax(0, 1fr) auto;
   align-items: center;
   gap: 8px;
   padding: 0 8px;
-  color: inherit;
-  background: transparent;
-  text-align: left;
   font-size: 10px;
 }
-.file-context-menu button:hover:not(:disabled) {
+.file-context-menu [role="menuitem"][data-highlighted]:not([data-disabled]) {
   color: #225f9c;
   background: #edf5fd;
 }
-.file-context-menu button.danger:hover:not(:disabled) {
+.file-context-menu [role="menuitem"].danger[data-highlighted]:not([data-disabled]) {
   color: #a33b49;
   background: #fbecef;
 }
-.file-context-menu button svg {
+.file-context-menu [role="menuitem"] svg {
   width: 15px;
   height: 15px;
 }
-.file-context-menu button kbd {
+.file-context-menu [role="menuitem"] kbd {
   color: #97a2ad;
   font:
     8px / 1 ui-monospace,
@@ -1451,10 +1474,20 @@
     Consolas,
     monospace;
 }
-.file-context-menu > i {
+.file-context-menu > [role="separator"] {
   height: 1px;
   margin: 3px 5px;
   background: #e5e9ee;
+}
+
+.file-context-menu [role="menuitem"][data-disabled] {
+  opacity: 0.5;
+  cursor: default;
+}
+
+.file-list-row:focus-visible {
+  outline: 2px solid var(--color-accent);
+  outline-offset: -2px;
 }
 
 .file-dialog-backdrop {
@@ -1562,6 +1595,61 @@
   background: #2876c8;
 }
 
+.file-drop-review {
+  width: min(470px, 100%);
+  max-height: 100%;
+  overflow-y: auto;
+  outline: none;
+  border-color: var(--color-line-strong);
+  background: var(--color-surface);
+  box-shadow: var(--shadow-window);
+}
+.file-drop-review .file-confirm-icon {
+  color: var(--color-warning);
+  background: var(--color-warning-soft);
+}
+.file-drop-review h3 {
+  color: var(--color-text);
+}
+.file-drop-review p {
+  color: var(--color-muted);
+}
+.file-drop-details {
+  grid-column: 1 / -1;
+  display: grid;
+  gap: var(--space-2);
+}
+.file-drop-details summary {
+  color: var(--color-text);
+  cursor: pointer;
+}
+.file-drop-details ul {
+  max-height: 9em;
+  margin: var(--space-1) 0 0;
+  overflow-y: auto;
+  padding-inline-start: var(--space-5);
+  color: var(--color-muted);
+  overflow-wrap: anywhere;
+}
+.file-drop-review .file-confirm-actions {
+  flex-wrap: wrap;
+}
+.file-drop-review .file-confirm-actions button {
+  color: var(--color-text);
+  border-color: var(--color-muted);
+  background: var(--color-surface);
+}
+.file-drop-review .file-confirm-actions :global(.primary) {
+  color: var(--color-surface);
+  border-color: var(--color-accent);
+  background: var(--color-accent);
+}
+.file-drop-details summary:focus-visible,
+.file-drop-review .file-confirm-actions button:focus-visible {
+  outline: 2px solid var(--color-accent);
+  outline-offset: 2px;
+}
+
 /* A finger (lib/touch.ts) needs a taller target; the bar has no room to make
    them wider. */
 :global(:root[data-touch]) .file-manager .file-command-button {
@@ -1617,9 +1705,6 @@
     min-width: 26px;
     padding-inline: 4px;
   }
-  .file-command-optional {
-    display: none;
-  }
 }
 @container filewindow (max-width: 760px) {
   .file-manager {
@@ -1640,5 +1725,22 @@
   }
   .file-space-select {
     display: block;
+  }
+  /* The space picker joins the path in the first row, so the search box takes
+     the next one. */
+  .file-navigation-bar {
+    grid-template-columns: auto minmax(0, 1fr) minmax(0, 1fr);
+  }
+  .file-search {
+    grid-column: 1 / -1;
+  }
+}
+/* A phone has no room for both: the path gets a row, not the buttons' column. */
+@container filewindow (max-width: 440px) {
+  .file-navigation-bar {
+    grid-template-columns: auto minmax(0, 1fr);
+  }
+  .file-breadcrumb {
+    grid-column: 1 / -1;
   }
 }

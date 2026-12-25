@@ -1,8 +1,6 @@
 import { Redo2, RotateCw, Undo2 } from "lucide-react";
 
-import { useCut } from "../../app/cutStore";
-import { useEditor } from "../../app/editor";
-import { useRefresh } from "../../app/features";
+import { useCut, useCutScreen } from "../../app/cut";
 import { isMaking } from "../../lib/pages";
 import { ActionButton } from "../../ui/ActionButton";
 import { messages } from "../../ui/messages";
@@ -17,10 +15,9 @@ import styles from "./cut.module.css";
 // the page has nothing for it (useEditor). 刷新 reads the whole work again
 // (useRefresh). An edit being made, or the film exporting, greys all three
 // (PRD A.5); while the film is made they are not there (the prototype's
-// .only-edit). The keys do the same as the first two (app/shortcuts.ts).
-export function UndoButton({ workId }: { workId: string }) {
-  const editor = useEditor(workId);
-  const { refresh } = useRefresh(workId);
+// .only-edit). The keys do the same as the first two (app/cut/shortcuts.ts).
+export function UndoButton() {
+  const { editor, refresh } = useCutScreen();
   const mode = useCut((state) => state.mode);
   const busy = useCut((state) => state.busy);
   if (isMaking(mode)) return null;

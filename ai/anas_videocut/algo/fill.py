@@ -5,8 +5,11 @@
 填完后一个画面的几个槽按拍摄先后排（in_shooting_order）。拼接过的素材（Footage.parts），一个镜头不跨过拼接点。
 """
 
+import math
+from bisect import bisect_left, bisect_right
 from collections.abc import Callable
 from dataclasses import dataclass, field
+from operator import itemgetter
 
 import numpy as np
 
@@ -50,6 +53,15 @@ class Footage:
     parts: dict = field(default_factory=dict)
 
 
+def _source_frames(start: float, end: float, fps: int) -> int:
+    frames = (end - start) * fps
+    # Subtracting seek positions can lose precision before we count frames.
+    # Only allow for endpoint representation and multiplication roundoff;
+    # an actually incomplete frame must still round down.
+    error = (math.ulp(start) + math.ulp(end)) * fps + math.ulp(frames)
+    return max(0, math.floor(frames + error))
+
+
 def in_shooting_order(pieces: list[dict], slots: list, fps: int, rank: Callable[[str], int]) -> list[dict]:
     """一个画面的镜头按拍摄先后排（rank：卡片在拍摄顺序里的位置），不管第二步把节拍排成什么顺序。（2026-11-17，
     用户：潜水 dv-020 从 13 秒跳回 2 秒；同一段录像就该按先后放，第二步排第一的、开头和结尾的画面也一样。）每个槽连同
@@ -69,6 +81,40 @@ def in_shooting_order(pieces: list[dict], slots: list, fps: int, rank: Callable[
     return [x for n in order for x in groups[n]]
 
 
+def _window_lookup(rows: list) -> Callable[[dict], list[int]]:
+    """本轮填槽只索引一次。相册的窗口按视频成组，起止都不递减；保留原行序，向量求均值的顺序不变。"""
+    def scan(card):
+        return [i for i, (v, a, b) in enumerate(rows) if v == card["video"] and a < card["end"] and b > card["start"]]
+
+    bounds = {}
+    for i, (video, a, b) in enumerate(rows):
+        if not isinstance(video, str):
+            return scan
+        first, stop = bounds.get(video, (i, i))
+        if stop != i or (first < i and not (rows[i - 1][1] <= a and rows[i - 1][2] <= b)):
+            # 同一视频的窗口散在不同组或乱序时仍按原条件逐行找，不重新排序。
+            return scan
+        bounds[video] = first, i + 1
+
+    def lookup(card):
+        if not rows or not isinstance(card["video"], str):
+            return scan(card)
+        first, stop = bounds.get(card["video"], (0, 0))
+        if first == stop:
+            return []
+        # 只碰到卡片边界的窗口不算相交。先排除起点不早于卡片终点的，再跳过终点不晚于卡片起点的。
+        stop = bisect_left(rows, card["end"], first, stop, key=itemgetter(1))
+        if first == stop:
+            return []
+        # bisect_right 把 b > start 反过来比。非数值仍走原比较，保留 Worker 拒绝输入的错误信息。
+        if not isinstance(card["start"], (int, float)):
+            return scan(card)
+        first = bisect_right(rows, card["start"], first, stop, key=itemgetter(2))
+        return list(range(first, stop))
+
+    return lookup
+
+
 def fill(m: dict, planned: dict, picked: dict, footage: Footage, held: Held, *, fps: int, labels: dict | None = None,
          pins: list[dict] | None = None) -> tuple[list[dict], list[tuple]]:
     """(clips, short)：成片的镜头和没填满的槽。planned：shots-*.json；picked：第一步的回答。
@@ -80,6 +126,7 @@ def fill(m: dict, planned: dict, picked: dict, footage: Footage, held: Held, *, 
     labels = labels or {}
     cards, catalog, ix, joined = footage.cards, footage.catalog, footage.index, footage.parts
     seen_as = {}
+    window_rows = _window_lookup(ix.rows)
 
     def source(cid):
         """连续镜头按原片数：拼接文件按卡片所在的那条原片（一个拼接文件能长达几个小时）。"""
@@ -91,7 +138,7 @@ def fill(m: dict, planned: dict, picked: dict, footage: Footage, held: Held, *, 
         """卡片的平均画面：它覆盖的索引窗口的向量平均。"""
         if cid not in seen_as:
             c = cards[cid]
-            rows = [i for i, (v, a, b) in enumerate(ix.rows) if v == c["video"] and a < c["end"] and b > c["start"]]
+            rows = window_rows(c)
             v = ix.frames[rows].mean(axis=0)
             seen_as[cid] = v / np.linalg.norm(v)
         return seen_as[cid]
@@ -164,14 +211,15 @@ def fill(m: dict, planned: dict, picked: dict, footage: Footage, held: Held, *, 
             start = max(lo, seen - need / fps / 3)
             start = max([start] + [y for v, _x, y in taken if v == cid and y <= seen + 0.01])
             room = min([hi] + [x for v, x, _y in taken if v == cid and x > start])
-            frames = min(need, int((room - start) * fps))
+            frames = min(need, _source_frames(start, room, fps))
             slow = 1.0
             if frames < need and first:      # 一个节拍填整个槽：在卡片里往前挪
                 earliest = max([lo] + [y for v, _x, y in taken if v == cid and y <= start + 0.01])
-                if room - earliest >= need / fps:
-                    start, frames = room - need / fps, need
+                available = _source_frames(earliest, room, fps)
+                if available >= need:
+                    start, frames = max(earliest, room - need / fps), need
                 else:
-                    start, frames = earliest, min(need, int((room - earliest) * fps))
+                    start, frames = earliest, available
             shown = frames
             if may_slow and first and 0 < frames < need:
                 # 结尾自己的节拍不够最后一个槽：放慢拉长，不接邻居。
@@ -185,7 +233,7 @@ def fill(m: dict, planned: dict, picked: dict, footage: Footage, held: Held, *, 
                 slow = shown / frames
             if shown < min(need, least):
                 continue
-            end = start + frames / fps
+            end = min(room, start + frames / fps)
             clips.append({"card": cid, "beats": [int(j)], "start": start, "end": end, "video": c["video"],
                           "key": c["times"][int(j) - 1], "part": about["part"], "partName": about["partName"],
                           "picture": about["picture"], "level": about["level"], "slot": [a, b], "query": about["query"],

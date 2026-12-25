@@ -7,6 +7,7 @@ import { type UploadItem, UploadTray } from "./uploads";
 const target = { libraryId: "library:mine", label: "我的图库" };
 const item = (key: string, change: Partial<UploadItem> = {}): UploadItem => ({
   key,
+  batch: "batch",
   name: `${key}.jpg`,
   file: new File(["x"], `${key}.jpg`, { type: "image/jpeg" }),
   target,

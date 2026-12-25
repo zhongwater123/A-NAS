@@ -3,14 +3,8 @@ import { DropdownMenu } from "radix-ui";
 import { useEffect, useRef, useState } from "react";
 
 import type { ProjectSummary } from "../../api/client";
-import { sampleFiles } from "../../app/example";
-import { useBeginWork, useLocalFiles } from "../../app/features";
-import { useEntryOf } from "../../app/localImport";
-import { fileThumbnailURL, frameURL } from "../../app/media";
-import { useNav } from "../../app/nav";
-import { useObjectURL } from "../../app/resources";
-import { keepDraft, uploadDraftVisible } from "../../app/uploadDraft";
-import { useRemoveWork, useRename, useWork, useWorks } from "../../app/works";
+import { fileThumbnailURL, frameURL, useEntryOf, useLocalFiles, useNav, useObjectURL, useWork } from "../../app/shell";
+import { useExample, useRename, useStartScreen } from "../../app/start";
 import { draftCoverFile } from "../../lib/cover";
 import { ConfirmDialog } from "../../ui/ConfirmDialog";
 import { Empty } from "../../ui/Empty";
@@ -58,24 +52,7 @@ export function editedAt(value: string, now = new Date()) {
 }
 
 function Example() {
-  const begin = useBeginWork();
-  const toast = useToast();
-  const [busy, setBusy] = useState(false);
-  const controller = useRef<AbortController | undefined>(undefined);
-  useEffect(() => () => controller.current?.abort(), []);
-  async function start() {
-    setBusy(true);
-    const abort = new AbortController();
-    controller.current = abort;
-    try {
-      const files = await sampleFiles(abort.signal);
-      if (!abort.signal.aborted) await begin(files, m.sampleName);
-    } catch {
-      if (!abort.signal.aborted) toast(m.createFailed);
-    } finally {
-      setBusy(false);
-    }
-  }
+  const example = useExample();
   return (
     <div className={styles.empty}>
       <div aria-hidden="true">
@@ -87,7 +64,7 @@ function Example() {
         <h3>{m.noWorks}</h3>
         <p>{m.emptyHint}</p>
       </div>
-      <button type="button" disabled={busy} onClick={() => void start()}>
+      <button type="button" disabled={example.starting} onClick={() => void example.start(m.sampleName)}>
         <Play size={15} />
         {m.trySample}
       </button>
@@ -96,39 +73,30 @@ function Example() {
 }
 
 export function WorkCards() {
-  const works = useWorks();
-  useEffect(() => {
-    for (const work of works.data ?? []) {
-      if (work.state === "upload_interrupted" || work.state === "uploading") keepDraft(work);
-    }
-  }, [works.data]);
-  const [deleting, setDeleting] = useState<ProjectSummary>();
-  const remove = useRemoveWork();
+  const { list, removeWork } = useStartScreen();
+  const { works } = list;
   const toast = useToast();
-  // Recompute relative dates even when a successful poll returned identical projects.
-  const now = new Date(works.dataUpdatedAt);
-  const projects = works.data
-    ?.filter((w) => !w.sample && uploadDraftVisible(w))
-    .sort((a, b) => Date.parse(b.updatedAt) - Date.parse(a.updatedAt));
+  const [deleting, setDeleting] = useState<ProjectSummary>();
+  const now = new Date(list.readAt);
   return (
     <section className={styles.works} aria-label={m.works}>
       <h2>
-        {m.works} {!works.isError && <small>{projects?.length}</small>}
+        {m.works} {!list.failed && <small>{works?.length}</small>}
       </h2>
-      {works.isError ? (
+      {list.failed ? (
         <Empty
           text={m.worksFailed}
           action={
-            <button type="button" disabled={works.isFetching} onClick={() => void works.refetch()}>
+            <button type="button" disabled={list.reading} onClick={list.readAgain}>
               {m.retry}
             </button>
           }
         />
-      ) : projects?.length === 0 ? (
+      ) : works?.length === 0 ? (
         <Example />
       ) : (
         <div className={styles.grid}>
-          {projects?.map((work) => (
+          {works?.map((work) => (
             <Card now={now} key={work.id} work={work} onDelete={() => setDeleting(work)} />
           ))}
         </div>
@@ -141,7 +109,7 @@ export function WorkCards() {
           onCancel={() => setDeleting(undefined)}
           onConfirm={() => {
             setDeleting(undefined);
-            remove.mutateAsync(deleting.id).then(
+            removeWork.mutateAsync(deleting.id).then(
               () => toast(m.deleted),
               () => toast(m.deleteFailed),
             );

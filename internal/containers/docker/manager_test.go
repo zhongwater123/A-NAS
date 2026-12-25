@@ -3,6 +3,8 @@ package docker
 import (
 	"bytes"
 	"encoding/binary"
+	"fmt"
+	"io"
 	"net/netip"
 	"strings"
 	"testing"
@@ -131,5 +133,51 @@ func TestMapImageDropsUntaggedPlaceholders(t *testing.T) {
 	img := mapImage(image.Summary{ID: "sha256:abc", RepoTags: []string{"<none>:<none>", "nginx:1.29"}, Size: 42, Created: 1_790_000_000})
 	if len(img.Tags) != 1 || img.Tags[0] != "nginx:1.29" || img.SizeBytes != 42 {
 		t.Fatalf("image = %+v", img)
+	}
+}
+
+func TestParseLogsKeepsTheNewestOfALongLog(t *testing.T) {
+	var log strings.Builder
+	for i := range 400 {
+		fmt.Fprintf(&log, "2026-10-07T00:00:00Z %03d %s\n", i, strings.Repeat("x", 8<<10))
+	}
+	log.WriteString("2026-10-07T00:00:01Z why it stopped\n")
+	for _, tty := range []bool{false, true} {
+		var input io.Reader = strings.NewReader(log.String())
+		if !tty {
+			input = bytes.NewReader(frame(2, log.String()))
+		}
+		lines, err := parseLogs(input, tty)
+		if err != nil {
+			t.Fatal(err)
+		}
+		size := 0
+		for _, line := range lines {
+			size += len(line.Text)
+		}
+		if last := lines[len(lines)-1].Text; last != "why it stopped" || size > maxLogBytes || len(lines) < 100 {
+			t.Fatalf("tty %v: %d lines of %d bytes end in %.20q; want the newest %d bytes", tty, len(lines), size, last, maxLogBytes)
+		}
+	}
+}
+
+func TestParseLogsKeepsTheEndOfALineThatNeverEnds(t *testing.T) {
+	lines, err := parseLogs(io.MultiReader(strings.NewReader(strings.Repeat("progress ", 1<<18)), strings.NewReader("100%")), true)
+	if err != nil || len(lines) != 1 || len(lines[0].Text) != maxLogBytes || !strings.HasSuffix(lines[0].Text, "100%") {
+		t.Fatalf("%d lines, %v; want one with its last %d bytes", len(lines), err, maxLogBytes)
+	}
+}
+
+func TestParseLogsBoundsTerminatedLinesAcrossChunksAndFrames(t *testing.T) {
+	prefix := strings.Repeat("x", maxLogBytes)
+	for name, input := range map[string]io.Reader{
+		"tty":    io.MultiReader(strings.NewReader(prefix), strings.NewReader("end\n")),
+		"frame":  bytes.NewReader(frame(1, prefix+"end\n")),
+		"frames": io.MultiReader(bytes.NewReader(frame(2, prefix)), bytes.NewReader(frame(2, "end\n"))),
+	} {
+		lines, err := parseLogs(input, name == "tty")
+		if err != nil || len(lines) != 1 || len(lines[0].Text) != maxLogBytes || !strings.HasSuffix(lines[0].Text, "end") {
+			t.Fatalf("%s: %d lines, %v; want the last MiB of one line", name, len(lines), err)
+		}
 	}
 }

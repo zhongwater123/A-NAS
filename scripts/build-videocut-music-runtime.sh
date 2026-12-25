@@ -7,12 +7,12 @@
 # /opt/a-nas/videocut-music-runtimes/<id> (scripts/build-content-packages.sh
 # --videocut-music). NATTEN and madmom publish no wheels for that Python:
 # deploy/videocut-music/sources.json pins their sources, which this script
-# downloads, checks and compiles in the builder image. madmom's source is
-# GitHub's archive of a commit, without the git submodule of model files
-# (CC BY-NC-SA 4.0); an empty madmom/models/__init__.py takes its place, and
-# the build fails if any such file is in the runtime. The ID derives from the
-# lock, the sources and the Python version (scripts/lib/content.sh); an
-# existing tarball for that ID is reused.
+# downloads, checks and compiles in the builder image, NATTEN with the patch
+# named there. madmom's source is GitHub's archive of a commit, without the git
+# submodule of model files (CC BY-NC-SA 4.0); an empty madmom/models/__init__.py
+# takes its place, and the build fails if any such file is in the runtime. The
+# ID derives from the lock, the sources and the Python version
+# (scripts/lib/content.sh); an existing tarball for that ID is reused.
 #
 # Usage: scripts/build-videocut-music-runtime.sh [IMAGE]
 #        scripts/build-videocut-music-runtime.sh --lock [UV-OPTION...]
@@ -57,27 +57,20 @@ fi
 
 # The sources, each checked against sources.json.
 sources=$repo/build/videocut-music-sources
-mkdir -p "$sources"
+source_rows=$(jq -er '.packages[] | [.source, .file, .sizeBytes, .sha256] | @tsv' "$music/sources.json")
 while IFS=$'\t' read -r -u 3 url file size sha; do
-  target=$sources/$file
-  if ! { [[ -f "$target" && "$(stat -c %s "$target")" == "$size" ]] &&
-    printf '%s  %s\n' "$sha" "$target" | sha256sum --check --quiet - >/dev/null 2>&1; }; then
-    curl --fail --location --silent --show-error --proto '=https' --retry 3 --output "$target.partial" "$url"
-    if [[ "$(stat -c %s "$target.partial")" != "$size" ]] ||
-      ! printf '%s  %s\n' "$sha" "$target.partial" | sha256sum --check --quiet - >/dev/null 2>&1; then
-      echo "the download does not match deploy/videocut-music/sources.json: $url" >&2
-      exit 4
-    fi
-    mv -f -- "$target.partial" "$target"
-  fi
-done 3< <(jq -r '.packages[] | [.source, .file, .sizeBytes, .sha256] | @tsv' "$music/sources.json")
+  ensure_runtime_source "$url" "$sources/$file" "$size" "$sha"
+done 3<<<"$source_rows"
 natten=$(jq -er '.packages[] | select(.name == "natten") | .file' "$music/sources.json")
+patch=$(jq -er '.packages[] | select(.name == "natten") | .patch' "$music/sources.json")
+jq -er '.packages[] | select(.name == "natten") | .patchSha256 + "  " + .patch' "$music/sources.json" |
+  (cd "$music" && sha256sum --check --quiet --strict - >&2)
 madmom=$(jq -er '.packages[] | select(.name == "madmom") | .file' "$music/sources.json")
 
 id=$(videocut_music_runtime_id "$repo")
 out=$repo/build/videocut-music-runtime
 tarball=$out/$id.tar.gz
-mkdir -p "$out"
+prepare_runtime_output "$out" "$tarball"
 if [[ ! -f "$tarball" ]]; then
   # uv installs the lock again with --require-hashes, so a wheel it does not
   # pin fails the build. pip compiles bytecode as it installs and uv does not,
@@ -100,11 +93,14 @@ if [[ ! -f "$tarball" ]]; then
     fi
     printf '%s\n' '# Left empty by scripts/build-videocut-music-runtime.sh: madmom'\"'\"'s model files' \
       '# (CC BY-NC-SA 4.0) are not part of the A-NAS runtime.' > /tmp/madmom/madmom/models/__init__.py
+    mkdir /tmp/natten
+    tar -C /tmp/natten --strip-components=1 -xzf /sources/$natten
+    patch -d /tmp/natten -p1 --fuzz=0 < /music/$patch
     rm -rf /out/wheels.partial && mkdir /out/wheels.partial
     \"\$runtime/bin/python\" -m pip wheel --quiet --no-deps --no-build-isolation --wheel-dir /out/wheels.partial \
-      /sources/$natten /tmp/madmom
+      /tmp/natten /tmp/madmom
     uv pip install --quiet --python \"\$runtime/bin/python\" --no-deps --compile-bytecode /out/wheels.partial/*.whl
-    problems=\$(\"\$runtime/bin/python\" -m pip check || true)
+    problems=\$(\"\$runtime/bin/python\" -m pip check)
     if [[ \"\$problems\" != 'No broken requirements found.' ]]; then
       echo \"pip check: \$problems\" >&2
       exit 1
@@ -122,10 +118,10 @@ if [[ ! -f "$tarball" ]]; then
   mv "$out/wheels.partial" "$out/$id.wheels"
   mv "$tarball.partial" "$tarball"
 fi
-write_runtime_manifest "$tarball" "$id" "$python" "$repo/build/videocut-music-runtime.json" >/dev/null
 # The wheels this build compiled, by SHA-256: compiling again need not give
 # the same bytes, so the runtime's manifest records the ones it holds.
-wheels=$(cd "$out/$id.wheels" && sha256sum -- *.whl | jq -Rn '[inputs | split("  ") | {file: .[1], sha256: .[0]}]')
-jq --argjson wheels "$wheels" '. + {builtWheels: $wheels}' "$repo/build/videocut-music-runtime.json" >"$repo/build/videocut-music-runtime.json.partial"
-mv -f -- "$repo/build/videocut-music-runtime.json.partial" "$repo/build/videocut-music-runtime.json"
-cat "$repo/build/videocut-music-runtime.json"
+wheels=$(cd "$out/$id.wheels" && sha256sum -- *.whl | jq -Ren '
+  [inputs | split("  ") | {file: .[1], sha256: .[0]}] |
+  if (map(.file | split("-")[0]) | sort) == ["madmom", "natten"]
+  then . else error("expected one madmom and one natten wheel") end')
+write_runtime_manifest "$tarball" "$id" "$python" "$repo/build/videocut-music-runtime.json" "$wheels"

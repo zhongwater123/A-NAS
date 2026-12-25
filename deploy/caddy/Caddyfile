@@ -4,10 +4,15 @@
 # X-Forwarded-For from the client's address, so LAN browsers never receive the
 # local console's lasting session. anas-site.service writes this file to
 # /etc/caddy at every boot and after each install (deploy/site/apply.sh).
+#
+# Only the desktop's own code and styles are compressed, here and at the other
+# entries: API answers include files, media and event streams.
 {
 	auto_https off
 }
 
 :80 {
+	@assets path /assets/*
+	encode @assets zstd gzip
 	reverse_proxy 127.0.0.1:8080
 }

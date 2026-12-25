@@ -64,7 +64,7 @@ const (
 	stillSlow   = 1e5
 	filmFadeIn  = 0.3
 	filmFadeOut = 2.5
-	editThreads = "4"
+	editThreads = 4
 	// backgroundNice lowers FFmpeg below playback; raising one's own nice
 	// value needs no privilege.
 	backgroundNice = 10
@@ -87,6 +87,11 @@ const (
 // Height bytes, one per pixel, scaled to exactly that size: the caller
 // keeps the picture's shape. Turned turns the picture half way round, for a
 // camera held upside down.
+//
+// Threads is how many threads decode the video, by default and at most
+// editThreads; the frames are the same with any. Requests that run beside
+// others take fewer: a single frame gains little from more, and at 4K four
+// threads are slower than two, as they also decode frames after it.
 type FramesRequest struct {
 	Times    []float64 `json:"times,omitempty"`
 	Start    float64   `json:"start,omitempty"`
@@ -99,6 +104,7 @@ type FramesRequest struct {
 	Quality  int       `json:"quality,omitempty"`
 	Blur     bool      `json:"blur,omitempty"`
 	Turned   bool      `json:"turned,omitempty"`
+	Threads  int       `json:"threads,omitempty"`
 }
 
 // FramesResult describes the frames once all of them came. Times are the
@@ -188,6 +194,9 @@ func isEditing(op string) bool {
 // returns how many frames it may produce.
 func (r FramesRequest) count() (int, error) {
 	invalid := func(why string) (int, error) { return 0, fmt.Errorf("invalid frames request: %s", why) }
+	if r.Threads < 0 || r.Threads > editThreads {
+		return invalid("bad threads")
+	}
 	var count int
 	if len(r.Times) > 0 {
 		if r.Start != 0 || r.End != 0 || r.Rate != 0 {
@@ -296,7 +305,18 @@ func decodeStrict(body []byte, value any) error {
 func quiet() []string { return []string{"-nostdin", "-hide_banner", "-v", "error"} }
 
 func editingFilters() []string {
-	return append(quiet(), "-filter_threads", editThreads, "-threads", editThreads)
+	return filtering(editThreads)
+}
+
+func filtering(threads int) []string {
+	return append(quiet(), "-filter_threads", strconv.Itoa(threads), "-threads", strconv.Itoa(threads))
+}
+
+func (r FramesRequest) filters() []string {
+	if r.Threads == 0 {
+		return editingFilters()
+	}
+	return filtering(r.Threads)
 }
 
 func turn(turned bool) string {
@@ -320,11 +340,11 @@ func (r FramesRequest) scaled() string {
 
 // frameCommand takes the first frame at or after at.
 func (t Tools) frameCommand(r FramesRequest, at float64) (string, []string) {
-	args := editingFilters()
+	args := r.filters()
 	if at > 0 {
 		args = append(args, "-ss", seconds(at))
 	}
-	args = append(args, "-i", "fd:", "-map", "0:v:0", "-an", "-sn", "-dn", "-frames:v", "1", "-vf", turn(r.Turned)+r.scaled(), "-threads", editThreads)
+	args = append(args, "-i", "fd:", "-map", "0:v:0", "-an", "-sn", "-dn", "-frames:v", "1", "-vf", turn(r.Turned)+r.scaled(), "-threads", strconv.Itoa(editThreads))
 	if r.Format == FormatGray {
 		return t.FFmpeg, append(args, "-f", "rawvideo", "pipe:1")
 	}
@@ -340,13 +360,13 @@ func (t Tools) frameCommand(r FramesRequest, at float64) (string, []string) {
 func (t Tools) rangeCommand(r FramesRequest) (string, []string) {
 	step := 1 / r.Rate
 	lead := min(r.Start, step)
-	args := editingFilters()
+	args := r.filters()
 	if from := r.Start - lead; from > 0 {
 		args = append(args, "-ss", strconv.FormatFloat(from, 'f', 6, 64))
 	}
 	args = append(args, "-t", strconv.FormatFloat(r.End-r.Start+lead+step, 'f', 6, 64), "-i", "fd:", "-map", "0:v:0", "-an", "-sn", "-dn",
 		"-vf", turn(r.Turned)+"setpts=PTS-"+strconv.FormatFloat(lead, 'f', 6, 64)+"/TB,fps="+strconv.FormatFloat(r.Rate, 'f', -1, 64)+":start_time=0,"+r.scaled(),
-		"-frames:v", strconv.Itoa(r.rangeCount()), "-threads", editThreads)
+		"-frames:v", strconv.Itoa(r.rangeCount()), "-threads", strconv.Itoa(editThreads))
 	if r.Format == FormatGray {
 		return t.FFmpeg, append(args, "-f", "rawvideo", "pipe:1")
 	}
@@ -444,7 +464,7 @@ func (t Tools) segmentCommand(r SegmentRequest) (string, []string) {
 	args = append(args, "-i", "fd:", "-map", "0:v:0", "-an", "-sn", "-dn",
 		"-vf", graph, "-frames:v", strconv.Itoa(r.Frames),
 		"-c:v", "libx264", "-preset", "veryfast", "-crf", "23", "-maxrate", rate, "-bufsize", buffer, "-pix_fmt", "yuv420p",
-		"-r", strconv.Itoa(FilmRate), "-threads", editThreads,
+		"-r", strconv.Itoa(FilmRate), "-threads", strconv.Itoa(editThreads),
 		// Without it the first segment, whose B-frames start before zero, is
 		// moved two frames later than the others.
 		"-avoid_negative_ts", "disabled", "-output_ts_offset", offset, "-f", "mpegts", "pipe:1")

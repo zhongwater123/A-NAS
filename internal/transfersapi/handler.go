@@ -188,17 +188,19 @@ func (h *handler) upload(w http.ResponseWriter, r *http.Request, _ accounts.User
 
 // statuses gives each failure code of transfers.FailureOf its HTTP status.
 var statuses = map[string]int{
-	"forbidden":            http.StatusForbidden,
-	"not_found":            http.StatusNotFound,
-	"name_conflict":        http.StatusConflict,
-	"folder_blocked":       http.StatusConflict,
-	"transfer_state":       http.StatusConflict,
-	"canceled":             http.StatusGone,
-	"interrupted":          http.StatusBadRequest,
-	"validation_failed":    http.StatusUnprocessableEntity,
-	"volume_unavailable":   http.StatusLocked,
-	"too_many_uploads":     http.StatusTooManyRequests,
-	"insufficient_storage": http.StatusInsufficientStorage,
+	"forbidden":              http.StatusForbidden,
+	"not_found":              http.StatusNotFound,
+	"name_conflict":          http.StatusConflict,
+	"folder_blocked":         http.StatusConflict,
+	"transfer_state":         http.StatusConflict,
+	"canceled":               http.StatusGone,
+	"upload_receipt_pending": http.StatusLocked,
+	"upload_result_unknown":  http.StatusLocked,
+	"interrupted":            http.StatusBadRequest,
+	"validation_failed":      http.StatusUnprocessableEntity,
+	"volume_unavailable":     http.StatusLocked,
+	"too_many_uploads":       http.StatusTooManyRequests,
+	"insufficient_storage":   http.StatusInsufficientStorage,
 }
 
 func statusOf(failure *transfers.Failure) int {
