@@ -218,6 +218,9 @@ type liveTransfer struct {
 	cancel            context.CancelFunc
 	done              chan struct{}
 	moved, superseded bool
+	// writeEnd is the exclusive end of the file Write in progress. Its
+	// bytes are not counted as transferred until Write returns.
+	writeEnd int64
 }
 
 // Open opens transfers.db and settles transfers a restart interrupted.
@@ -470,6 +473,7 @@ func (s *Service) progress(live *liveTransfer, transferred int64) {
 	defer s.mu.Unlock()
 	now := s.now()
 	live.transfer.TransferredBytes = transferred
+	live.writeEnd = 0
 	live.lastActivity = now
 	live.moved = true
 	live.dirty = true

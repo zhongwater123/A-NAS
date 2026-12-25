@@ -46,14 +46,17 @@ func TestAResumedDownloadTakesOverAStalledConnection(t *testing.T) {
 		t.Fatal(err)
 	}
 	// The service's server gives a connection a minute for each write.
+	finished := make(chan struct{})
 	server := httptest.NewServer(httpidle.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		started, err := f.service.ServeDownload(w, r, f.alice, download.ID)
-		if err != nil && started {
+		if err == nil {
+			close(finished)
+			return
+		}
+		if started {
 			panic(http.ErrAbortHandler)
 		}
-		if err != nil {
-			w.WriteHeader(http.StatusConflict)
-		}
+		w.WriteHeader(http.StatusConflict)
 	}), time.Minute))
 	t.Cleanup(server.Close)
 
@@ -116,14 +119,93 @@ func TestAResumedDownloadTakesOverAStalledConnection(t *testing.T) {
 			}
 		}
 	})
+	defer func() {
+		close(answered)
+		clock.Wait()
+	}()
 	status := get(received)
-	close(answered)
-	clock.Wait()
 	if status != http.StatusPartialContent {
 		t.Fatalf("a resume after the connection stalled = %d, want 206", status)
 	}
+	// Reading Content-Length bytes does not wait for ServeDownload to save the result.
+	select {
+	case <-finished:
+	case <-time.After(5 * time.Second):
+		t.Fatal("resumed download did not finish")
+	}
 	if got := f.state(t, f.alice, download.ID); got.State != StateCompleted || got.TransferredBytes != size {
 		t.Fatalf("resumed download = %#v", got)
+	}
+}
+
+// A socket can deliver part of a Write and then block. Only the write
+// deadline reveals how many bytes actually went out.
+type partialResponse struct {
+	*httptest.ResponseRecorder
+	blocked, release chan struct{}
+	once             sync.Once
+}
+
+func (w *partialResponse) Write(p []byte) (int, error) {
+	n, _ := w.ResponseRecorder.Write(p[:1024])
+	close(w.blocked)
+	<-w.release
+	return n, os.ErrDeadlineExceeded
+}
+
+func (w *partialResponse) unblock() {
+	w.once.Do(func() { close(w.release) })
+}
+
+func (w *partialResponse) SetWriteDeadline(time.Time) error {
+	w.unblock()
+	return nil
+}
+
+func TestResumeWithinABlockedWrite(t *testing.T) {
+	f := newFixture(t)
+	f.service.stalledAfter = time.Second
+	content := strings.Repeat("0123456789", 8192)
+	entry, err := f.files.Upload(f.ctx, f.alice, f.shared.ID, "", "movie.mkv", strings.NewReader(content))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, offset := range []int{1024, 1025} {
+		download, err := f.service.CreateDownload(f.ctx, f.alice, []string{entry.ID})
+		if err != nil {
+			t.Fatal(err)
+		}
+		first := &partialResponse{ResponseRecorder: httptest.NewRecorder(), blocked: make(chan struct{}), release: make(chan struct{})}
+		t.Cleanup(first.unblock)
+		ended := make(chan error, 1)
+		go func() {
+			_, err := f.service.ServeDownload(first, httptest.NewRequest(http.MethodGet, "/", nil), f.alice, download.ID)
+			ended <- err
+		}()
+		select {
+		case <-first.blocked:
+		case err := <-ended:
+			t.Fatalf("first request ended before writing: %v", err)
+		}
+		f.advance(time.Minute)
+		req := httptest.NewRequest(http.MethodGet, "/", nil)
+		req.Header.Set("Range", fmt.Sprintf("bytes=%d-", offset))
+		second := httptest.NewRecorder()
+		started, err := f.service.ServeDownload(second, req, f.alice, download.ID)
+		first.unblock()
+		oldErr := <-ended
+		if offset > first.Body.Len() {
+			if started || !errors.Is(err, ErrState) {
+				t.Fatalf("resume past delivered bytes: started %t, err %v", started, err)
+			}
+			continue
+		}
+		if !started || err != nil || second.Code != http.StatusPartialContent || !errors.Is(oldErr, ErrInterrupted) {
+			t.Fatalf("resume at %d: started %t, err %v, status %d, first %v", offset, started, err, second.Code, oldErr)
+		}
+		if first.Body.String()+second.Body.String() != content {
+			t.Fatal("resuming lost or duplicated bytes")
+		}
 	}
 }
 

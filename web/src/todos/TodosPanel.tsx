@@ -329,7 +329,10 @@ function details(item: Todo, people: People): string[] {
     item.ownerId ? accountName(people, item.ownerId, item.ownerName) : "全家",
   ];
   if (item.amountCents !== undefined) parts.push(formatYuan(item.amountCents));
-  if (item.status !== "open" && item.closedById)
-    parts.push(`${accountName(people, item.closedById, item.closedByName)}${item.status === "done" ? "处理" : "忽略"}`);
+  if (item.status !== "open" && item.closedById) {
+    const by = accountName(people, item.closedById, item.closedByName);
+    // A Latin name keeps a space before the Chinese word, as in grandpa 处理.
+    parts.push(`${by}${/[A-Za-z0-9]$/.test(by) ? " " : ""}${item.status === "done" ? "处理" : "忽略"}`);
+  }
   return parts;
 }
