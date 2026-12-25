@@ -973,7 +973,7 @@ web/src/videocut/
 - 迁移回退：加 `kind` 的那一步，Down 自己删掉 `edit`、`recut` 任务名下的步骤、素材、轮次、规划和它们存下的版本的修改稿。回退时外键是关着的，级联不生效。
 - `edit` 与 `recut` 任务不改项目的设置，也不改 `project_assets`。
 - 任务的设置从来源版本的任务快照抄来，只留自己这一种的：`recut` 任务不带 `edit` 的 `pins`，改自重剪版本的 `edit` 任务也不带重剪的那句话与 `base`。所以存出的版本是“改自第 N 版”，不再显示那句重剪的话，也不把重剪的 `base` 再存一遍。
-- 填槽要读窗口向量。`generate` 与 `recut` 的分析步骤先看过各视频的分析状态；`edit` 任务没有分析步骤，由第一步 `source` 照同一套规则（`analysisReady`）看目录里还有卡片的视频的窗口：没做或正在排队就请相册分析并等待（`analysis`），做失败了停下等成员（`analysis_failed`，可以重新分析；超过时长上限的是 `video_too_long`），本地模型不可用停下（`model_unavailable`）。不会一直等一个没人在做的分析。填槽时窗口又变得没做完或换了内容，按可重试故障处理，任务从第一步重新判断。`edit` 任务读到的窗口已做完、身份或维度却与来源版本的分析结果不同，直接失败，原因与 `analysis_changed` 相同，不渲染也不存回；`generate` 与 `recut` 任务照旧当作分析正在变化、按可重试故障处理。
+- 填槽要读窗口向量。`generate` 与 `recut` 的分析步骤先看过各视频的分析状态；`edit` 任务没有分析步骤，由第一步 `source` 照同一套规则（`analysisReady`）看目录里还有卡片的视频的窗口：没做或正在排队就请相册分析并等待（`analysis`），做失败了停下等成员（`analysis_failed`，可以重新分析；超过时长上限的是 `video_too_long`），本地模型不可用就等待（`analysis`，写明原因），装好后自己继续（用户 2026-12-25 定，[#637](https://github.com/zhongwater123/A-NAS/issues/637)）。除了等模型，不会一直等一个没人在做的分析。填槽时窗口又变得没做完或换了内容，按可重试故障处理，任务从第一步重新判断。`edit` 任务读到的窗口已做完、身份或维度却与来源版本的分析结果不同，直接失败，原因与 `analysis_changed` 相同，不渲染也不存回；`generate` 与 `recut` 任务照旧当作分析正在变化、按可重试故障处理。
 
 **重剪的规划**
 - `POST /versions/{id}/recut` 加进 `protocol.PlanningRoutes`，成为第五条登记规划授权的请求，行为与另外四条相同（见“规划授权”）。
