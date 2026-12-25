@@ -581,6 +581,27 @@ describe("the prepare page's files", () => {
     await waitFor(() => expect(fake.project(project.id).fileCount).toBe(1));
     await waitFor(() => expect(localImport.getSnapshot().entries.map((e) => e.file.name)).toEqual(["a.mov"]));
   });
+  it("says which file the full work no longer took, until ignored (#878)", async () => {
+    reading.held.add("b.mov");
+    const work = await prepare(["a.mov", "b.mov"]);
+    // The computer slept: the server let the unread file go, and another
+    // tab filled its place.
+    fake.removeFile(work.id, work.files[1].id);
+    fake.addFiles(
+      work.id,
+      Array.from({ length: 199 }, (_, i) => listed(`other-${i}.mov`)),
+    );
+    reading.held.clear();
+    for (const go of reading.waiting.splice(0)) go();
+    await userEvent.click(await screen.findByRole("button", { name: /^1 .*查看/ }));
+    const dialog = screen.getByRole("dialog");
+    expect(within(dialog).getByText("b.mov")).toBeInTheDocument();
+    expect(within(dialog).getByText("作品已满 200 段")).toBeInTheDocument();
+    await userEvent.click(within(dialog).getByRole("button", { name: /忽略/ }));
+    expect(screen.queryByRole("button", { name: /^1 .*查看/ })).not.toBeInTheDocument();
+    expect(localImport.getSnapshot().refused.size).toBe(0);
+  });
+
   it("retries the whole failed batch in place", async () => {
     reading.broken.add("bad-1.mov");
     const project = await prepare(["bad-1.mov"]);

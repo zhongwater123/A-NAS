@@ -923,3 +923,164 @@ describe("跳过 the last file", () => {
     await expect(getProject(made.id)).rejects.toMatchObject({ code: "not_found" });
   });
 });
+
+describe("files the server does not have, or will not take (#878)", () => {
+  // The project is made, and its answer waits until let go.
+  const slowCreate = () => {
+    let answer = () => {};
+    const held = new Promise<void>((resolve) => {
+      answer = resolve;
+    });
+    const reader = fakeReader();
+    const store = createLocalImport({
+      reader,
+      run: (task) => task(),
+      api: {
+        create: async (files) => {
+          const { project } = fake.create("slow", files);
+          await held;
+          return project;
+        },
+        add: addFiles,
+        thumbnail: async () => undefined,
+        remove: removeFile,
+        report,
+        delete: deleteProject,
+        select: updateSelection,
+      },
+    });
+    stores.push(store);
+    return { store, reader, answer };
+  };
+  const names = (store: LocalImport) => store.getSnapshot().entries.map((entry) => entry.file.name);
+  const filesPath = (id: string) => `POST /api/v1/videocut/projects/${encodeURIComponent(id)}/files`;
+
+  it("has the server wait for a file added while 下一步 makes the project, and takes it out on ×", async () => {
+    const { store, reader, answer } = slowCreate();
+    reader.held.add("late.mov");
+    await store.addToPanel([video("a.mov")]);
+    await settled(store);
+    const making = store.create();
+    await store.addToPanel([video("late.mov")]);
+    answer();
+    const { id } = await making;
+    const listed = await getProject(id);
+    expect(listed.files.map(({ name, read }) => [name, read])).toEqual([
+      ["a.mov", true],
+      ["late.mov", false],
+    ]);
+    await expect(generate(id)).rejects.toMatchObject({ code: "files_unread" });
+    reader.letGo();
+    await vi.waitFor(async () => expect((await getProject(id)).filesRead).toBe(2));
+    const late = store.getSnapshot().entries[1];
+    await vi.waitFor(() => expect(store.getSnapshot().entries[1]).toMatchObject({ told: true }));
+    expect((await store.skip(id, listed.files[1].id, late.key))?.fileCount).toBe(1);
+    expect(names(store)).toEqual(["a.mov"]);
+  });
+
+  it("keeps the project for a file added while 下一步 made it, every other one taken off", async () => {
+    const { store, reader, answer } = slowCreate();
+    reader.held.add("late.mov");
+    await store.addToPanel([video("a.mov")]);
+    await settled(store);
+    const making = store.create();
+    await store.addToPanel([video("late.mov")]);
+    store.forget(store.getSnapshot().entries[0].key);
+    answer();
+    const { id } = await making;
+    expect((await getProject(id)).files.map((file) => file.name)).toEqual(["late.mov"]);
+  });
+
+  it("says which file added while 下一步 made the project the server did not take", async () => {
+    const { store, answer } = slowCreate();
+    await store.addToPanel([video("a.mov")]);
+    await settled(store);
+    const making = store.create();
+    await store.addToPanel([video("late.mov")]);
+    server.use(http.post("/api/v1/videocut/projects/{projectId}/files", () => HttpResponse.error(), { once: true }));
+    answer();
+    const { id } = await making;
+    expect(names(store)).toEqual(["a.mov"]);
+    expect(store.getSnapshot().refused.get(id)).toEqual([{ name: "late.mov", reason: "refused" }]);
+  });
+
+  it("tells once a file the full project no longer has, and says it was not added", async () => {
+    const { store, reader } = tab();
+    reader.held.add("b.mov");
+    await store.addToPanel([video("a.mov"), video("b.mov")]);
+    await vi.waitFor(() => expect(store.getSnapshot().entries[0].state).toBe("read"));
+    const project = await store.create();
+    // The computer slept: the server let the unread file go, and another
+    // tab filled its place.
+    fake.removeFile(project.id, project.files[1].id);
+    fake.addFiles(
+      project.id,
+      Array.from({ length: 199 }, (_, i) => ({
+        name: `other-${i}.mov`,
+        size: 10,
+        modifiedAt: new Date(modified).toISOString(),
+        read: true,
+      })),
+    );
+    requests = [];
+    reader.letGo();
+    await vi.waitFor(() => expect(requests).toContain(filesPath(project.id)));
+    await store.tick();
+    await store.tick();
+    expect(requests.filter((request) => request === filesPath(project.id))).toHaveLength(1);
+    expect(names(store)).toEqual(["a.mov"]);
+    expect(store.getSnapshot().refused.get(project.id)).toEqual([{ name: "b.mov", reason: "over" }]);
+    store.dismissRefused(project.id);
+    expect(store.getSnapshot().refused.size).toBe(0);
+  });
+
+  it("counts as 读取失败 a file whose reading the server refuses, and does not send it again", async () => {
+    vi.spyOn(console, "warn").mockImplementation(() => undefined);
+    const { store, reader } = tab();
+    reader.held.add("b.mov");
+    await store.addToPanel([video("a.mov"), video("b.mov")]);
+    await vi.waitFor(() => expect(store.getSnapshot().entries[0].state).toBe("read"));
+    const { id } = await store.create();
+    server.use(
+      http.post("/api/v1/videocut/projects/{projectId}/files", async ({ request, params, response }) => {
+        const { files } = await request.clone().json();
+        if (files.some((file) => file.duration !== undefined))
+          return HttpResponse.json({ error: { code: "validation_failed", message: "" } }, { status: 400 });
+        return response(200).json(fake.addFiles(params.projectId, files));
+      }),
+    );
+    reader.letGo();
+    await vi.waitFor(async () => expect((await getProject(id)).state).toBe("pending"));
+    expect((await getProject(id)).files[1]).toMatchObject({ read: true, readFailed: true, selected: false });
+    await vi.waitFor(() => expect(store.getSnapshot().entries[1]).toMatchObject({ state: "failed", told: true }));
+    requests = [];
+    await store.tick();
+    expect(requests.filter((request) => request === filesPath(id))).toEqual([]);
+    // 重试 reads it, and says the server still refuses it.
+    expect(await store.retry(store.getSnapshot().entries[1].key, id)).toBe(false);
+  });
+
+  it.each([401, 408, 429, 500])("tells a file again with the next 报到 after a %i", async (status) => {
+    const { store, reader } = tab();
+    reader.held.add("b.mov");
+    await store.addToPanel([video("a.mov"), video("b.mov")]);
+    await vi.waitFor(() => expect(store.getSnapshot().entries[0].state).toBe("read"));
+    const { id } = await store.create();
+    let refusals = 0;
+    server.use(
+      http.post(
+        "/api/v1/videocut/projects/{projectId}/files",
+        () => {
+          refusals += 1;
+          return HttpResponse.json({ error: { code: "later", message: "" } }, { status });
+        },
+        { once: true },
+      ),
+    );
+    reader.letGo();
+    await vi.waitFor(() => expect(store.getSnapshot().entries[1].state).toBe("read"));
+    await vi.waitFor(() => expect(refusals).toBe(1));
+    await store.tick();
+    expect((await getProject(id)).files[1]).toMatchObject({ read: true, readFailed: false });
+  });
+});

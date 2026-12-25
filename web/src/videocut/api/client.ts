@@ -32,6 +32,16 @@ export const isGone = (error: unknown) => error instanceof APIError && error.cod
 // isPastImport is whether an answer says the project's list takes no more
 // changes: it was generated (project_state), so asking again gets the same.
 export const isPastImport = (error: unknown) => error instanceof APIError && error.code === "project_state";
+
+// isTooManyFiles is whether an answer says the project's list is full.
+export const isTooManyFiles = (error: unknown) => error instanceof APIError && error.code === "too_many_files";
+
+// isLasting is whether asking again would be refused the same way: a refusal
+// (4xx) but an ended session, a timeout or too many requests. A network
+// error or the server's own failure may not come again.
+export const isLasting = (error: unknown) =>
+  error instanceof APIError && error.status >= 400 && error.status < 500 && ![401, 408, 429].includes(error.status);
+
 export const isUploadBusy = (error: unknown) => error instanceof APIError && error.code === "upload_busy";
 
 // isTooManyProjects is whether an answer says the member keeps as many

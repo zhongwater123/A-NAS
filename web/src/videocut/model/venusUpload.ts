@@ -13,7 +13,16 @@
 // part (Album) is album.ts, on #779's endpoints; the tests set a stand-in.
 import { APIError } from "../../api/client";
 import { requestKey } from "../../api/requestKey";
-import { getProject, giveVideo, isPastImport, isUploadBusy, type Project, report, resumeUpload } from "../api/client";
+import {
+  getProject,
+  giveVideo,
+  isLasting,
+  isPastImport,
+  isUploadBusy,
+  type Project,
+  report,
+  resumeUpload,
+} from "../api/client";
 import { shotAt } from "../lib/cover";
 import { isUnsent, waitsForUploadSlot } from "../lib/pages";
 import { type LocalEntry, localFileOf, localImport } from "./localImport";
@@ -62,13 +71,10 @@ export interface UploadFailure {
 }
 
 // lasting says whether trying again would fail the same way: a refusal
-// (4xx but an ended session, a timeout or too many requests), or
-// UploadStopped. A network error or the server's own failure is tried
-// again, and so is an ended session: the member signs in again in this tab
-// and the transfer queue goes on (transferStore holds for it).
-const lasting = (error: unknown) =>
-  error instanceof UploadStopped ||
-  (error instanceof APIError && error.status >= 400 && error.status < 500 && ![401, 408, 429].includes(error.status));
+// (isLasting), or UploadStopped. A network error or the server's own
+// failure is tried again, and so is an ended session: the member signs in
+// again in this tab and the transfer queue goes on (transferStore holds for it).
+const lasting = (error: unknown) => error instanceof UploadStopped || isLasting(error);
 
 // gone says whether the project went on or went away, so that this tab has
 // nothing more to give it. A file given another video (conflict) is not:

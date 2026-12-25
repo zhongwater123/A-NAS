@@ -14,7 +14,9 @@ import {
   createProject,
   deleteProject,
   isGone,
+  isLasting,
   isPastImport,
+  isTooManyFiles,
   isTooManyProjects,
   type LocalFile,
   type Project,
@@ -112,8 +114,17 @@ export interface Batch {
   since: number;
   paused?: number;
 }
+
+/** A file of a project the server did not take, which this tab let go: the page says so. */
+export interface Refused {
+  name: string;
+  reason: "over" | "refused";
+}
+
 interface Snapshot {
   batches: ReadonlyMap<string, Batch>;
+  // By project, until the page's 忽略 (dismissRefused).
+  refused: ReadonlyMap<string, readonly Refused[]>;
 
   entries: readonly LocalEntry[];
   // About how many minutes the files a project has still waiting here take
@@ -162,7 +173,8 @@ export function createLocalImport({
   let panel: string | undefined;
   let panelVersion = 0;
   const batches = new Map<string, Batch>();
-  let snapshot: Snapshot = { batches, entries, panelVersion, creating: false, minutesLeft: {} };
+  const refused = new Map<string, readonly Refused[]>();
+  let snapshot: Snapshot = { batches, refused, entries, panelVersion, creating: false, minutesLeft: {} };
   // When this tab started reading each project's waiting files, how many
   // it had read then, and how many files it had: more (添加素材) start it again.
   const reading = new Map<string, { since: number; from: number; files: number; minutes?: number }>();
@@ -236,6 +248,7 @@ export function createLocalImport({
   const changed = () => {
     snapshot = {
       batches: new Map(batches),
+      refused: new Map(refused),
       entries,
       panel,
       panelVersion,
@@ -278,10 +291,27 @@ export function createLocalImport({
   const lost = (projectId: string) => {
     for (const entry of entries) if (entry.projectId === projectId) parked.delete(entry.id);
     batches.delete(projectId);
+    refused.delete(projectId);
     telemetry?.discard(entries.filter((entry) => entry.projectId === projectId).map(({ id }) => id));
     entries = entries.filter((e) => e.projectId !== projectId);
     dropping = dropping.filter((d) => d.projectId !== projectId);
     if (panel === projectId) resetPanel();
+    changed();
+  };
+
+  // refuse lets go of files the server will not take into the project, and
+  // keeps their names for the page to say so.
+  const refuse = (projectId: string, files: Entry[], error: unknown) => {
+    const gone = new Set(files.map(({ id }) => id));
+    for (const id of gone) parked.delete(id);
+    telemetry?.discard([...gone]);
+    entries = entries.filter((entry) => !gone.has(entry.id));
+    for (const id of gone) holding.delete(id);
+    const reason = isTooManyFiles(error) ? "over" : "refused";
+    refused.set(projectId, [
+      ...(refused.get(projectId) ?? []),
+      ...files.map(({ file }) => ({ name: file.name, reason }) as const),
+    ]);
     changed();
   };
 
@@ -333,9 +363,12 @@ export function createLocalImport({
   // tell sends what was read of an entry to its project; one the server
   // did not take is told again with the next 报到. A retry that read is
   // told once it is selected again too. A project generated meanwhile
-  // takes nothing more, and is told nothing more. An entry's tellings go
-  // one after another, so the server never takes an older one last (a
-  // failure still being told when 重试 reads it).
+  // takes nothing more, and is told nothing more. A file refused for good
+  // (isLasting, #878) is told as 读取失败 instead, as the server's list may
+  // still wait for it, and let go when that is refused too, or when the
+  // list is full. An entry's tellings go one after another, so the server
+  // never takes an older one last (a failure still being told when 重试
+  // reads it).
   function tell(id: number): Promise<void> {
     const next = (telling.get(id) ?? Promise.resolve()).then(() => tellNow(id));
     telling.set(id, next);
@@ -358,6 +391,13 @@ export function createLocalImport({
       // Past import, no thumbnail can be saved any more.
       else if (isPastImport(error) && byId(id) === entry)
         update(id, { told: true, retried: false, thumbnailSent: true });
+      else if (isLasting(error) && byId(id) === entry) {
+        console.warn(`Venus's server refused ${entry.file.name}`, error);
+        // A full project has not the file in its list: nothing waits for it.
+        if (entry.state === "failed" || isTooManyFiles(error)) return refuse(projectId, [entry], error);
+        update(id, { state: "failed", metadata: undefined, frame: undefined });
+        return tellNow(id);
+      }
       return;
     }
     const file = project.files.find((f) => projectFileKey(f) === entry.key);
@@ -590,13 +630,26 @@ export function createLocalImport({
     telemetry?.closeDraft(importDraftId);
     batches.set(project.id, { keys: [...kept], since: Date.now() });
     panel = project.id;
+    // Files added meanwhile are not in the server's list: it would call the
+    // project read without them, and generate it (#878).
+    const late = entries.filter((entry) => entry.projectId === project.id && !listed.has(entry.key));
+    for (const { id } of late) holding.add(id);
     changed();
-    const trimming = dropping.some((removal) => removal.projectId === project.id) ? drop(project.id) : undefined;
     for (const entry of entries) {
       if (entry.projectId === project.id && !entry.told && !unread(entry)) void tell(entry.id);
     }
-    if (!trimming) return project;
-    const trimmed = await trimming;
+    const trims = dropping.some((removal) => removal.projectId === project.id);
+    if (late.length === 0 && !trims) return project;
+    let last: Project | undefined;
+    // Before the others are taken out: the last one out deletes the project.
+    if (late.length > 0) {
+      last = await join(project.id, late).catch((error: unknown) => {
+        if (isGone(error)) lost(project.id);
+        else refuse(project.id, late, error);
+        return undefined;
+      });
+    }
+    if (trims) last = (await drop(project.id)) ?? last;
     if (panel !== project.id) {
       // Closing the panel keeps its files. Clearing them abandons the draft.
       if (!entries.some((entry) => entry.projectId === project.id)) {
@@ -604,7 +657,27 @@ export function createLocalImport({
       }
       throw new ListEmptied();
     }
-    return trimmed ?? project;
+    return last ?? project;
+  }
+
+  // join adds taken, held until now, to the project's list all at once, not
+  // read. Refused, it rejects and none is in it: they stay held until the
+  // caller lets them go. The ones read meanwhile are told once it answers.
+  async function join(projectId: string, taken: Entry[]): Promise<Project> {
+    sending.set(projectId, (sending.get(projectId) ?? 0) + taken.length);
+    let project: Project;
+    try {
+      project = answered(await api.add(projectId, taken.map(local)));
+    } finally {
+      const left = (sending.get(projectId) ?? 0) - taken.length;
+      if (left > 0) sending.set(projectId, left);
+      else sending.delete(projectId);
+    }
+    for (const entry of taken) {
+      holding.delete(entry.id);
+      if (!byId(entry.id)?.told) void tell(entry.id);
+    }
+    return project;
   }
 
   function resumeMissing(project: Project, chosen: File[]): string[] {
@@ -683,30 +756,18 @@ export function createLocalImport({
       if (taken.length === 0) return added;
       batches.set(projectId, { keys: added.keys, since: Date.now() });
       changed();
-      sending.set(projectId, (sending.get(projectId) ?? 0) + taken.length);
       try {
-        answered(
-          await api.add(
-            projectId,
-            taken.map((entry) => local(entry)),
-          ),
-        );
+        await join(projectId, taken);
       } catch (error) {
         // By id: their reading has changed the entries since.
-        const refused = new Set(taken.map((e) => e.id));
-        telemetry?.discard(taken.map(({ id }) => id));
-        entries = entries.filter((e) => !refused.has(e.id));
+        const gone = new Set(taken.map((e) => e.id));
+        telemetry?.discard([...gone]);
+        entries = entries.filter((e) => !gone.has(e.id));
+        for (const id of gone) holding.delete(id);
         if (kept) reading.set(projectId, kept);
         changed();
         throw error;
-      } finally {
-        const left = (sending.get(projectId) ?? 0) - taken.length;
-        if (left > 0) sending.set(projectId, left);
-        else sending.delete(projectId);
-        for (const entry of taken) holding.delete(entry.id);
       }
-      // The ones read while the choice was on its way are told now.
-      for (const entry of taken) if (!byId(entry.id)?.told) void tell(entry.id);
       return added;
     },
 
@@ -992,6 +1053,7 @@ export function createLocalImport({
       telemetry?.clear();
       pendingCreate = undefined;
       batches.clear();
+      refused.clear();
       parked.clear();
       entries = [];
       dropping = [];
@@ -1001,6 +1063,11 @@ export function createLocalImport({
 
     /** Forgets a deleted project's files. */
     dropProject: lost,
+
+    /** The page said which files of the project the server refused, and the member let them go. */
+    dismissRefused(projectId: string) {
+      if (refused.delete(projectId)) changed();
+    },
 
     tick,
   };
