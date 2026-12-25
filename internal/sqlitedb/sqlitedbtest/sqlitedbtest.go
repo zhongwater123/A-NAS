@@ -116,6 +116,55 @@ FROM pragma_foreign_key_list(?) ORDER BY id, seq`, name) {
 	return out.String()
 }
 
+// UnindexedForeignKeys lists the foreign keys of db's tables whose columns
+// lead no index, as "child(columns) -> parent". Deleting a parent row, or
+// changing its key, makes SQLite find the rows that point at it; without
+// such an index it reads the whole child table once for every parent row
+// (https://www.sqlite.org/foreignkeys.html#fk_indexes). A partial index
+// does not count: the lookup must find every row. The list is sorted.
+func UnindexedForeignKeys(t testing.TB, db *sql.DB) []string {
+	t.Helper()
+	var missing []string
+	for _, table := range rowsOf(t, db, 1, `SELECT name FROM sqlite_master
+WHERE type = 'table' AND name NOT LIKE 'sqlite\_%' ESCAPE '\' ORDER BY name`) {
+		name := table[0]
+		// A table's primary key leads the index that keeps it, or is the rowid.
+		leading := [][]string{columnsOf(rowsOf(t, db, 1, `SELECT name FROM pragma_table_info(?) WHERE pk > 0 ORDER BY pk`, name))}
+		for _, index := range rowsOf(t, db, 1, `SELECT name FROM pragma_index_list(?) WHERE partial = 0`, name) {
+			leading = append(leading, columnsOf(rowsOf(t, db, 1, `SELECT IFNULL(name, '') FROM pragma_index_info(?) ORDER BY seqno`, index[0])))
+		}
+		keys := map[string][]string{}
+		parents := map[string]string{}
+		var ids []string
+		for _, f := range rowsOf(t, db, 3, `SELECT id, "table", "from" FROM pragma_foreign_key_list(?) ORDER BY id, seq`, name) {
+			if keys[f[0]] == nil {
+				ids = append(ids, f[0])
+			}
+			keys[f[0]] = append(keys[f[0]], f[2])
+			parents[f[0]] = f[1]
+		}
+		for _, id := range ids {
+			want := slices.Sorted(slices.Values(keys[id]))
+			if !slices.ContainsFunc(leading, func(columns []string) bool {
+				return len(columns) >= len(want) && slices.Equal(slices.Sorted(slices.Values(columns[:len(want)])), want)
+			}) {
+				missing = append(missing, fmt.Sprintf("%s(%s) -> %s", name, strings.Join(keys[id], ", "), parents[id]))
+			}
+		}
+	}
+	// SQLite numbers a table's foreign keys from the last declared.
+	slices.Sort(missing)
+	return missing
+}
+
+func columnsOf(rows [][]string) []string {
+	columns := make([]string, 0, len(rows))
+	for _, row := range rows {
+		columns = append(columns, row[0])
+	}
+	return columns
+}
+
 // Declared lists the CHECK constraints and COLLATE clauses of a CREATE TABLE
 // statement, each with the column it belongs to or "table", whitespace
 // collapsed. No pragma reports them, and ALTER TABLE ADD COLUMN keeps the

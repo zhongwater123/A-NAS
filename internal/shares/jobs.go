@@ -234,6 +234,41 @@ func correctFolderReceipts(r *record) {
 	}
 }
 
+// publishedEntry is one entry a save job published into its target.
+type publishedEntry struct {
+	id string
+	// marksSaved: a file, or a folder that was empty in the full share,
+	// shows that the recipient saved something. isFile: it counts as a
+	// saved file.
+	marksSaved, isFile bool
+}
+
+// confirmPublished counts an entry a save job published, once.
+func confirmPublished(r *record, j *storedJob, e publishedEntry) {
+	if slices.Contains(j.Job.CompletedIDs, e.id) {
+		return
+	}
+	j.Job.CompletedIDs = append(j.Job.CompletedIDs, e.id)
+	user := j.Job.UserID
+	p := recipient(r, user)
+	if p == nil {
+		return
+	}
+	if e.marksSaved {
+		p.Saved = true
+	}
+	if r.Saved == nil {
+		r.Saved = map[string]map[string]bool{}
+	}
+	if r.Saved[user] == nil {
+		r.Saved[user] = map[string]bool{}
+	}
+	if e.isFile {
+		r.Saved[user][e.id] = true
+	}
+	p.SavedFiles = len(r.Saved[user])
+}
+
 func (s *Store) save(ctx context.Context, u User, shareID, jobID string, entries, manifest []Entry, target Target) {
 	defer s.wg.Done()
 	hasChildren := nonemptyFolders(manifest)
@@ -276,19 +311,9 @@ func (s *Store) save(ctx context.Context, u User, shareID, jobID string, entries
 		if err := publish(); err != nil {
 			return err
 		}
-		j.Job.CompletedIDs = append(j.Job.CompletedIDs, id)
-		p := recipient(r, u.ID)
-		if !e.IsDir || !hasChildren[e.Path] {
-			p.Saved = true
-		}
-		if r.Saved[u.ID] == nil {
-			r.Saved[u.ID] = map[string]bool{}
-		}
-		if !e.IsDir {
-			r.Saved[u.ID][id] = true
-		}
-		p.SavedFiles = len(r.Saved[u.ID])
-		if err := s.persist(r); err != nil {
+		published := publishedEntry{id: id, marksSaved: !e.IsDir || !hasChildren[e.Path], isFile: !e.IsDir}
+		confirmPublished(r, j, published)
+		if err := s.recordPublished(r, jobID, published); err != nil {
 			return errors.Join(errCommitRecord, err)
 		}
 		return nil
