@@ -145,7 +145,8 @@ def naming(product, refused=NAMING_REFUSED):
     call, ask = product.call, product.ask
 
     def asked(route, body):
-        answer = ask(route, body)
+        # A name the model left out was not sent, rather than sent as null.
+        answer = ask(route, {key: value for key, value in body.items() if value is not None})
         if answer == {"status": "round_over"}:  # what it makes of a 404: VideoCut's own answer brings a message
             return {"status": "not_found"}
         # What it makes of a 400 names the arguments the model writes now.
@@ -181,7 +182,15 @@ def fail(notes: str, tool: str, error: Exception):
     note(notes, tool, error=f"{type(error).__name__}: {error}")
 
 
+def started(arguments: list[str]) -> bool:
+    """Whether the server is started as the module's words say."""
+    how = arguments[2:]
+    return how in (["--naming"], ["--fetching"]) or (len(how) == 2 and how[0] == "--round")
+
+
 def main():
+    if not started(sys.argv[1:]):
+        sys.exit("usage: videocut_plan_server.py <socket> <notes> (--round <json> | --naming | --fetching)")
     import anyio
     from mcp_types import CallToolResult, TextContent
 

@@ -10,6 +10,7 @@ make check runs it with that Python (make ai-sdk-test)."""
 
 import importlib.util
 import json
+import subprocess
 import sys
 import tempfile
 import types
@@ -71,6 +72,20 @@ class PlanServerTest(unittest.TestCase):
                 center = self.center({"status": "accepted"})
                 self.calling(center, how, "videocut_submit_shots", {**names, "answer": wrong})
                 self.assertEqual(center.received[-1][1]["answer"], sent)
+
+    def test_the_old_ways_send_no_name_the_model_left_out(self):
+        for how, tool in (("--naming", "videocut_submit_shots"), ("--fetching", "videocut_brief")):
+            with self.subTest(how=how):
+                center = self.center({"status": "accepted"})
+                self.calling(center, [how], tool, {"attemptToken": "a-token"})
+                self.assertEqual(center.received[-1][1], {"attemptToken": "a-token"})
+
+    def test_started_wrongly_it_says_how(self):
+        for how in ([], ["a.sock"], ["a.sock", "notes"], ["a.sock", "notes", "--round"], ["a.sock", "notes", "--name"]):
+            with self.subTest(how=how):
+                ran = subprocess.run([sys.executable, str(SERVER), *how], capture_output=True, text=True, check=False)
+                self.assertEqual(ran.returncode, 1)
+                self.assertTrue(ran.stderr.startswith("usage: videocut_plan_server.py <socket> <notes> "), ran.stderr)
 
     def test_the_server_of_the_old_ways_says_the_old_words(self):
         """What the model read before: the product's words of now would point it at what its messages do not have."""
