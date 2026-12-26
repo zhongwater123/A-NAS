@@ -1,5 +1,16 @@
 import { Clock3, Grid2X2, Home, LogOut, Monitor, Search, Settings, Share2, UserRound } from "lucide-react";
-import { KeyboardEvent, ReactNode, RefObject, useEffect, useEffectEvent, useId, useRef, useState } from "react";
+import {
+  KeyboardEvent,
+  ReactNode,
+  RefObject,
+  useCallback,
+  useEffect,
+  useEffectEvent,
+  useId,
+  useLayoutEffect,
+  useRef,
+  useState,
+} from "react";
 
 import type { Session, User } from "../api.generated";
 import { composing } from "../lib/keys";
@@ -277,6 +288,13 @@ function Launcher({ apps, onLaunch }: { apps: DesktopApp[]; onLaunch: (app: Desk
   const [query, setQuery] = useState("");
   const search = useRef<HTMLInputElement>(null);
   const grid = useRef<HTMLDivElement>(null);
+  const retiredFocus = useRef<HTMLButtonElement | null>(null);
+  const tileRef = useCallback((tile: HTMLButtonElement | null) => {
+    if (!tile) return;
+    return () => {
+      if (document.activeElement === tile) retiredFocus.current = tile;
+    };
+  }, []);
   const appsByID = new Map(apps.map((app) => [app.id, app]));
   const searching = query.trim() !== "";
   const ordered = order.map((id) => appsByID.get(id)).filter((app): app is DesktopApp => Boolean(app));
@@ -288,6 +306,14 @@ function Launcher({ apps, onLaunch }: { apps: DesktopApp[]; onLaunch: (app: Desk
     // Focus in a text field brings up the on-screen keyboard over the apps a tap opened the launcher to show.
     if (!lastPointerWasTouch()) search.current?.focus();
   }, []);
+
+  // A catalogue refresh may remove the focused result without a blur event.
+  // Restore keyboard navigation only if that exact tile lost focus by removal.
+  useLayoutEffect(() => {
+    const retired = retiredFocus.current;
+    retiredFocus.current = null;
+    if (retired && !retired.isConnected && document.activeElement === document.body) search.current?.focus();
+  });
 
   const tiles = () => Array.from(grid.current?.querySelectorAll<HTMLButtonElement>(`.${styles.launcherTile}`) ?? []);
   const columns = () =>
@@ -350,6 +376,7 @@ function Launcher({ apps, onLaunch }: { apps: DesktopApp[]; onLaunch: (app: Desk
               {available.map((app, index) => (
                 <button
                   key={app.id}
+                  ref={tileRef}
                   className={`${styles.launcherTile} ${app.active ? styles.running : ""} ${app.unavailable ? styles.unavailable : ""} ${searching && index === 0 ? styles.suggested : ""}`}
                   aria-label={app.ariaLabel}
                   onClick={(event) => {

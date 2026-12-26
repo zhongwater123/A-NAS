@@ -10,6 +10,7 @@ import {
   TAGLINE,
   taglineGlyphs,
 } from "./bootIdent";
+import { createRenderer } from "./crtRenderer";
 
 afterEach(() => {
   vi.restoreAllMocks();
@@ -42,7 +43,7 @@ describe("boot ident timeline", () => {
 
   it("does not start when the browser cannot draw on a canvas", () => {
     vi.spyOn(HTMLCanvasElement.prototype, "getContext").mockImplementation(() => null);
-    expect(startBootIdent(document.createElement("canvas"), hooks())).toBeNull();
+    expect(startBootIdent(document.createElement("canvas"), hooks(), createRenderer)).toBeNull();
   });
 
   it("does not start, and says why, when the canvas fails while the scene is drawn", () => {
@@ -50,7 +51,7 @@ describe("boot ident timeline", () => {
     vi.spyOn(HTMLCanvasElement.prototype, "getContext").mockImplementation(
       () => ({}) as unknown as CanvasRenderingContext2D,
     );
-    expect(startBootIdent(document.createElement("canvas"), hooks())).toBeNull();
+    expect(startBootIdent(document.createElement("canvas"), hooks(), createRenderer)).toBeNull();
     expect(warned).toHaveBeenCalledWith("A-NAS boot ident cannot start", expect.any(TypeError));
   });
 
@@ -58,7 +59,7 @@ describe("boot ident timeline", () => {
     drawableCanvas();
     const frames = animationFrames();
     const on = hooks();
-    const player = startBootIdent(document.createElement("canvas"), on);
+    const player = startBootIdent(document.createElement("canvas"), on, createRenderer);
     expect(player).not.toBeNull();
     expect(on.onShow).not.toHaveBeenCalled();
 
@@ -74,7 +75,7 @@ describe("boot ident timeline", () => {
     const clears = drawableCanvas();
     const frames = animationFrames();
     const on = hooks();
-    expect(startBootIdent(document.createElement("canvas"), on)).not.toBeNull();
+    expect(startBootIdent(document.createElement("canvas"), on, createRenderer)).not.toBeNull();
 
     clears.mockImplementation(() => {
       throw new Error("context lost");

@@ -8,7 +8,7 @@ export interface PickedImage {
 }
 
 // A draft owns its local URL from selection through preview, even while decoding.
-export function useImageDraft() {
+export function useImageDraft(beforePreview: () => void) {
   const [picked, setPicked] = useState<PickedImage>();
   const [opening, setOpening] = useState(false);
   const [error, setError] = useState("");
@@ -32,6 +32,7 @@ export function useImageDraft() {
       try {
         const image = await loadImage(url);
         if (active.current !== draft) return;
+        beforePreview();
         setPicked({ url, image });
       } catch {
         if (active.current !== draft) return;
@@ -40,7 +41,7 @@ export function useImageDraft() {
       }
       setOpening(false);
     },
-    [discard],
+    [discard, beforePreview],
   );
 
   // reset goes back to choosing a picture; message says what was wrong with

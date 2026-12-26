@@ -15,18 +15,7 @@ const HIDE_MS = 15_000;
 // it, such as a to-do and when it is due.
 export type DeskNoticeLine = string | { key: string; text: string; note?: string };
 
-export function DeskNotice({
-  label,
-  source,
-  icon,
-  lines,
-  more,
-  action,
-  onOpen,
-  onDismiss,
-  onHide,
-  className,
-}: {
+type DeskNoticeProps = {
   // label names the notice for assistive technology; source is the feature, as the notice shows it.
   label: string;
   source: string;
@@ -43,29 +32,55 @@ export function DeskNotice({
   onDismiss: () => void;
   onHide?: () => void;
   className?: string;
-}) {
-  const [held, setHeld] = useState(false);
+};
+
+export function DeskNotice(props: DeskNoticeProps) {
+  // A fresh notice must not inherit the pointer/focus state of a removed one.
+  return props.lines.length ? <NoticeBody {...props} /> : null;
+}
+
+function NoticeBody({
+  label,
+  source,
+  icon,
+  lines,
+  more,
+  action,
+  onOpen,
+  onDismiss,
+  onHide,
+  className,
+}: DeskNoticeProps) {
+  const [pointed, setPointed] = useState(false);
+  const [focused, setFocused] = useState(false);
+  const held = pointed || focused;
   const dismiss = useEffectEvent(onHide ?? onDismiss);
   // The desktop re-renders the notice every few seconds as it polls; the
   // timer starts over only when what the notice says changes or it is let go.
-  const says = lines.map((line) => (typeof line === "string" ? line : line.key)).join("\n");
+  const says = JSON.stringify([
+    source,
+    lines.map((line) => (typeof line === "string" ? [line, ""] : [line.text, line.note ?? ""])),
+    more ?? "",
+    action?.label ?? null,
+  ]);
 
   useEffect(() => {
-    if (!says || held) return;
+    if (held) return;
     const timer = window.setTimeout(dismiss, HIDE_MS);
     return () => window.clearTimeout(timer);
   }, [says, held]);
 
-  if (!lines.length) return null;
   return (
     // Pointing at the notice or focusing it keeps it up.
     <div
       className={`${styles.deskNotice} ${className ?? ""}`}
       data-vnas-overlay=""
-      onPointerEnter={() => setHeld(true)}
-      onPointerLeave={() => setHeld(false)}
-      onFocus={() => setHeld(true)}
-      onBlur={() => setHeld(false)}
+      onPointerEnter={() => setPointed(true)}
+      onPointerLeave={() => setPointed(false)}
+      onFocus={() => setFocused(true)}
+      onBlur={(event) => {
+        if (!event.currentTarget.contains(event.relatedTarget)) setFocused(false);
+      }}
     >
       <section className={styles.deskNoticeToast} role="status" aria-label={label}>
         <span className={styles.deskNoticeMark} aria-hidden="true">

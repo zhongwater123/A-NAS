@@ -1,13 +1,15 @@
 import { ArrowLeft, Wallpaper as WallpaperIcon, X } from "lucide-react";
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useState } from "react";
 
 import type { WallpaperStyle } from "../api.generated";
 import { useWallpaper, wallpaperBackdrop } from "../desktop/wallpaper";
+import { PickerLayer, PickerTitle } from "../ui/PickerDialog";
 import { DesktopPreview } from "./DesktopPreview";
 import { ImageSources } from "./ImageSources";
 import { Banner, messageOf } from "./parts";
 import styles from "./settings.module.css";
 import { useImageDraft } from "./useImageDraft";
+import { useImagePickerDialog } from "./useImagePickerDialog";
 import { uploadWallpaper } from "./wallpaperApi";
 
 // WallpaperDialog lets an administrator pick the picture every desktop shows,
@@ -27,20 +29,14 @@ export function WallpaperDialog({
   onClose: () => void;
   onSaved: () => void;
 }) {
-  const { picked, opening, error, setError, open, reset } = useImageDraft();
   const [saving, setSaving] = useState(false);
   const { busy, save: saveWallpaper } = useWallpaper();
 
   const close = useCallback(() => {
     if (!saving) onClose();
   }, [saving, onClose]);
-  useEffect(() => {
-    const onKey = (event: KeyboardEvent) => {
-      if (event.key === "Escape") close();
-    };
-    window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
-  }, [close]);
+  const { dialog, active, beforePreview, beforeReselect } = useImagePickerDialog();
+  const { picked, opening, error, setError, open, reset } = useImageDraft(beforePreview);
 
   const save = async () => {
     if (!picked || busy) return;
@@ -62,73 +58,77 @@ export function WallpaperDialog({
 
   const size = picked && fitted(picked.image.naturalWidth, picked.image.naturalHeight);
   return (
-    <div
-      className={styles.setDialogLayer}
-      onPointerDown={(event) => {
-        if (event.target === event.currentTarget) close();
-      }}
+    <PickerLayer
+      owner={{ dialog, active, label: "更换壁纸" }}
+      backdrop={styles.setDialogLayer}
+      className={`${styles.setDialog} ${styles.avd} ${picked ? styles.wpd : ""}`}
+      onClose={close}
     >
-      <div
-        className={`${styles.setDialog} ${styles.avd} ${picked ? styles.wpd : ""}`}
-        role="dialog"
-        aria-modal="true"
-        aria-label="更换壁纸"
-      >
-        <header className={styles.avdHead}>
-          {picked ? (
-            <button className={styles.setIconBtn} aria-label="重新选择图片" onClick={() => reset()} disabled={saving}>
-              <ArrowLeft />
-            </button>
-          ) : (
-            <span className={`${styles.setTile} ${styles.personalize} ${styles.lg}`}>
-              <WallpaperIcon />
-            </span>
-          )}
-          <div>
+      <header className={styles.avdHead}>
+        {picked ? (
+          <button
+            className={styles.setIconBtn}
+            aria-label="重新选择图片"
+            onClick={() => {
+              beforeReselect();
+              reset();
+            }}
+            disabled={saving}
+          >
+            <ArrowLeft />
+          </button>
+        ) : (
+          <span className={`${styles.setTile} ${styles.personalize} ${styles.lg}`}>
+            <WallpaperIcon />
+          </span>
+        )}
+        <div>
+          <PickerTitle asChild>
             <h3>{picked ? "设为壁纸" : "更换壁纸"}</h3>
+          </PickerTitle>
+          <p>
+            {picked
+              ? "这是它在桌面上的样子。设为壁纸后，所有账号的桌面都会换成这张图片。"
+              : "选择一张图片作为所有账号的桌面壁纸。"}
+          </p>
+        </div>
+        <button className={styles.setIconBtn} aria-label="关闭" onClick={close} disabled={saving}>
+          <X />
+        </button>
+      </header>
+      {error && (
+        <div className={styles.avdBanner}>
+          <Banner tone="error">{error}</Banner>
+        </div>
+      )}
+      {picked && size ? (
+        <>
+          <div className={styles.wpdStage}>
+            <DesktopPreview picture={{ url: picked.url, ...size }} style={style} label="新壁纸在桌面上的预览" />
             <p>
-              {picked
-                ? "这是它在桌面上的样子。设为壁纸后，所有账号的桌面都会换成这张图片。"
-                : "选择一张图片作为所有账号的桌面壁纸。"}
+              {picked.image.naturalWidth} × {picked.image.naturalHeight} 像素
+              {size.width < picked.image.naturalWidth ? `，保存时缩小到 ${size.width} × ${size.height}` : ""}
             </p>
           </div>
-          <button className={styles.setIconBtn} aria-label="关闭" onClick={close} disabled={saving}>
-            <X />
-          </button>
-        </header>
-        {error && (
-          <div className={styles.avdBanner}>
-            <Banner tone="error">{error}</Banner>
-          </div>
-        )}
-        {picked && size ? (
-          <>
-            <div className={styles.wpdStage}>
-              <DesktopPreview picture={{ url: picked.url, ...size }} style={style} label="新壁纸在桌面上的预览" />
-              <p>
-                {picked.image.naturalWidth} × {picked.image.naturalHeight} 像素
-                {size.width < picked.image.naturalWidth ? `，保存时缩小到 ${size.width} × ${size.height}` : ""}
-              </p>
-            </div>
-            <footer className={styles.avdFoot}>
-              <button className={styles.setBtn} onClick={close} disabled={saving}>
-                取消
-              </button>
-              <button className={`${styles.setBtn} primary`} onClick={() => void save()} disabled={saving || busy}>
-                {saving ? "正在保存…" : "设为壁纸"}
-              </button>
-            </footer>
-          </>
-        ) : (
-          <ImageSources
-            opening={opening}
-            onPick={(url, revoke) => void open(url, revoke)}
-            onClearError={() => setError("")}
-            onReject={reset}
-          />
-        )}
-      </div>
-    </div>
+          <footer className={styles.avdFoot}>
+            <button className={styles.setBtn} onClick={close} disabled={saving}>
+              取消
+            </button>
+            <button className={`${styles.setBtn} primary`} onClick={() => void save()} disabled={saving || busy}>
+              {saving ? "正在保存…" : "设为壁纸"}
+            </button>
+          </footer>
+        </>
+      ) : (
+        <ImageSources
+          dialog={dialog}
+          opening={opening}
+          onPick={(url, revoke) => void open(url, revoke)}
+          onClearError={() => setError("")}
+          onReject={reset}
+        />
+      )}
+    </PickerLayer>
   );
 }
 

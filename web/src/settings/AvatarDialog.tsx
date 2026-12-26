@@ -1,13 +1,15 @@
 import { ArrowLeft, ImagePlus, X, ZoomIn, ZoomOut } from "lucide-react";
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useState } from "react";
 import Cropper, { type Area } from "react-easy-crop";
 
 import type { User } from "../api.generated";
 import { uploadAvatar } from "../auth/api";
+import { PickerLayer, PickerTitle } from "../ui/PickerDialog";
 import { ImageSources } from "./ImageSources";
 import { Banner, messageOf } from "./parts";
 import styles from "./settings.module.css";
 import { type PickedImage, useImageDraft } from "./useImageDraft";
+import { useImagePickerDialog } from "./useImagePickerDialog";
 
 // AvatarDialog lets the user pick a picture from this computer, from their
 // NAS files or from the photo library, crop it to a circle and save it. The
@@ -18,19 +20,13 @@ import { type PickedImage, useImageDraft } from "./useImageDraft";
 const croppedEdge = 512;
 
 export function AvatarDialog({ onClose, onSaved }: { onClose: () => void; onSaved: (user: User) => void }) {
-  const { picked, opening, error, setError, open, reset } = useImageDraft();
   const [saving, setSaving] = useState(false);
 
   const close = useCallback(() => {
     if (!saving) onClose();
   }, [saving, onClose]);
-  useEffect(() => {
-    const onKey = (event: KeyboardEvent) => {
-      if (event.key === "Escape") close();
-    };
-    window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
-  }, [close]);
+  const { dialog, active, beforePreview, beforeReselect } = useImagePickerDialog();
+  const { picked, opening, error, setError, open, reset } = useImageDraft(beforePreview);
 
   const save = async (pixels: Area) => {
     if (!picked) return;
@@ -45,52 +41,61 @@ export function AvatarDialog({ onClose, onSaved }: { onClose: () => void; onSave
   };
 
   return (
-    <div
-      className={styles.setDialogLayer}
-      onPointerDown={(event) => {
-        if (event.target === event.currentTarget) close();
-      }}
+    <PickerLayer
+      owner={{ dialog, active, label: "更换头像" }}
+      backdrop={styles.setDialogLayer}
+      className={`${styles.setDialog} ${styles.avd}`}
+      onClose={close}
     >
-      <div className={`${styles.setDialog} ${styles.avd}`} role="dialog" aria-modal="true" aria-label="更换头像">
-        <header className={styles.avdHead}>
-          {picked ? (
-            <button className={styles.setIconBtn} aria-label="重新选择图片" onClick={() => reset()} disabled={saving}>
-              <ArrowLeft />
-            </button>
-          ) : (
-            <span className={`${styles.setTile} ${styles.accent} ${styles.lg}`}>
-              <ImagePlus />
-            </span>
-          )}
-          <div>
-            <h3>{picked ? "调整头像" : "更换头像"}</h3>
-            <p>
-              {picked
-                ? "拖动照片调整位置，滚动或拖动滑块缩放。"
-                : "选择一张照片，下一步裁成圆形。保存后会压缩成小图，打开页面时不会加载原图。"}
-            </p>
-          </div>
-          <button className={styles.setIconBtn} aria-label="关闭" onClick={close} disabled={saving}>
-            <X />
-          </button>
-        </header>
-        {error && (
-          <div className={styles.avdBanner}>
-            <Banner tone="error">{error}</Banner>
-          </div>
-        )}
+      <header className={styles.avdHead}>
         {picked ? (
-          <CropStage picked={picked} saving={saving} onCancel={close} onSave={(pixels) => void save(pixels)} />
+          <button
+            className={styles.setIconBtn}
+            aria-label="重新选择图片"
+            onClick={() => {
+              beforeReselect();
+              reset();
+            }}
+            disabled={saving}
+          >
+            <ArrowLeft />
+          </button>
         ) : (
-          <ImageSources
-            opening={opening}
-            onPick={(url, revoke) => void open(url, revoke)}
-            onClearError={() => setError("")}
-            onReject={reset}
-          />
+          <span className={`${styles.setTile} ${styles.accent} ${styles.lg}`}>
+            <ImagePlus />
+          </span>
         )}
-      </div>
-    </div>
+        <div>
+          <PickerTitle asChild>
+            <h3>{picked ? "调整头像" : "更换头像"}</h3>
+          </PickerTitle>
+          <p>
+            {picked
+              ? "拖动照片调整位置，滚动或拖动滑块缩放。"
+              : "选择一张照片，下一步裁成圆形。保存后会压缩成小图，打开页面时不会加载原图。"}
+          </p>
+        </div>
+        <button className={styles.setIconBtn} aria-label="关闭" onClick={close} disabled={saving}>
+          <X />
+        </button>
+      </header>
+      {error && (
+        <div className={styles.avdBanner}>
+          <Banner tone="error">{error}</Banner>
+        </div>
+      )}
+      {picked ? (
+        <CropStage picked={picked} saving={saving} onCancel={close} onSave={(pixels) => void save(pixels)} />
+      ) : (
+        <ImageSources
+          dialog={dialog}
+          opening={opening}
+          onPick={(url, revoke) => void open(url, revoke)}
+          onClearError={() => setError("")}
+          onReject={reset}
+        />
+      )}
+    </PickerLayer>
   );
 }
 

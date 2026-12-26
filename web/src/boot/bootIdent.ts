@@ -1,4 +1,4 @@
-import { type CrtParams, createRenderer, type Renderer } from "./crtRenderer";
+import type { CrtParams, Renderer } from "./crtRenderer";
 
 // The A-NAS startup ident: an 80s TV-station logo on a CRT. A drive array is
 // built bottom-up, the roof is drawn over it, the name locks in like a VHS
@@ -661,7 +661,11 @@ export interface BootIdentPlayer {
 
 // Returns null when the browser cannot draw the ident, so the caller can go
 // straight to the desktop; a canvas that throws while the scene is drawn counts.
-export function startBootIdent(canvas: HTMLCanvasElement, hooks: BootIdentHooks): BootIdentPlayer | null {
+export function startBootIdent(
+  canvas: HTMLCanvasElement,
+  hooks: BootIdentHooks,
+  createRenderer: typeof import("./crtRenderer").createRenderer,
+): BootIdentPlayer | null {
   let scene: IdentScene | null, renderer: Renderer | null;
   try {
     scene = createIdentScene();
