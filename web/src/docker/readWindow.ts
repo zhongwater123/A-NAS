@@ -27,7 +27,6 @@ export async function readWhileShown<T>(
   canRead: () => boolean,
   signal: AbortSignal,
   read: (signal: AbortSignal) => Promise<T>,
-  accept?: (data: T) => void,
 ): Promise<T> {
   const signedIn = watchSession();
   const check = () => {
@@ -41,6 +40,5 @@ export async function readWhileShown<T>(
     // Also fence transports that finish after body decoding despite abort.
     check();
   }
-  accept?.(value);
   return value;
 }

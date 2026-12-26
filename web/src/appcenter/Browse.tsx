@@ -84,7 +84,7 @@ export function Discover({
               <h3>{category.label}</h3>
               <p>{category.blurb}</p>
             </div>
-            {shelf.length > shelfSize && category.id && (
+            {shelf.length > shelfSize && (
               <button className={styles.acLinkButton} onClick={() => onCategory(category.id)}>
                 全部 {shelf.length} 个<ChevronRight />
               </button>

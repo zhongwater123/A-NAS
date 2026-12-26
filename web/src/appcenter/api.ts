@@ -29,8 +29,15 @@ export const installApp = (appId: string, digest: string, signal: AbortSignal) =
     }),
   );
 
-export const uninstallApp = (appId: string) =>
-  call(client.POST("/api/v1/apps/{appId}/uninstall", { params: { path: { appId } }, body: {} }));
+export const uninstallApp = (appId: string, signal?: AbortSignal) =>
+  call(
+    client.POST("/api/v1/apps/{appId}/uninstall", {
+      params: { path: { appId } },
+      body: {},
+      signal,
+      middleware: [expectedStatus(202)],
+    }),
+  );
 
 export function iconURL(id: string): string {
   return `/api/v1/apps/${id}/icon`;
