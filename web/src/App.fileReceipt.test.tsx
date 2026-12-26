@@ -1,0 +1,45 @@
+import { render, screen, waitFor, within } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import { expect, it } from "vitest";
+
+import App from "./App";
+import { serveFileReceiptNavigation, submitFileRestore } from "./test/fileReceiptNavigation";
+
+it("takes the unconfirmed snapshot restore to exactly its original Files folder", async () => {
+  const fixture = serveFileReceiptNavigation();
+  const { live, reads, sent } = fixture;
+  const user = userEvent.setup();
+  render(<App />);
+  await user.click(await screen.findByRole("button", { name: "打开文件管理" }));
+  await screen.findByRole("row", { name: /原始子目录/ });
+  await submitFileRestore(user, fixture);
+  const receipt = within(await screen.findByRole("dialog", { name: "恢复结果未确认" }));
+  fixture.beginHandoff();
+  await user.click(receipt.getByRole("button", { name: "核对目标文件夹" }));
+  const files = within(await screen.findByRole("dialog", { name: "文件管理" }));
+  await waitFor(() => expect(reads).toHaveLength(1));
+  expect(await files.findByRole("alert")).toHaveTextContent("暂时无法核对目标文件夹");
+  expect(files.queryByRole("row", { name: new RegExp(live.name) })).toBeNull();
+  expect(reads).toEqual([live.id]);
+  expect(sent).toHaveLength(1);
+  await user.click(files.getByRole("button", { name: "最小化文件管理" }));
+  const dock = within(screen.getByRole("navigation", { name: "已打开窗口" }));
+  await user.click(dock.getByRole("button", { name: "恢复文件管理" }));
+  expect(files.getByRole("alert")).toHaveTextContent("暂时无法核对目标文件夹");
+  expect(reads).toEqual([live.id]);
+  await user.click(files.getByRole("button", { name: "重试读取目录" }));
+  await waitFor(() => expect(reads).toEqual([live.id, live.id]));
+  expect(await files.findByRole("alert")).toHaveTextContent("暂时无法核对目标文件夹");
+  expect(files.queryByText("目标核对项.bin")).toBeNull();
+  expect(sent).toHaveLength(1);
+  await user.click(files.getByRole("button", { name: "重试读取目录" }));
+  expect(await files.findByText("目标核对项.bin")).toBeInTheDocument();
+  expect(reads).toEqual([live.id, live.id, live.id]);
+  await user.click(files.getByRole("button", { name: "关闭文件管理" }));
+  await user.click(screen.getByRole("button", { name: "打开文件管理" }));
+  const reopened = within(await screen.findByRole("dialog", { name: "文件管理" }));
+  await reopened.findByRole("row", { name: /原始子目录/ });
+  expect(reopened.queryByText("目标核对项.bin")).toBeNull();
+  expect(reads.filter((id) => id === live.id)).toEqual([live.id, live.id, live.id]);
+  expect(sent).toHaveLength(1);
+});

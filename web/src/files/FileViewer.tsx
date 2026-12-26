@@ -9,7 +9,7 @@ import {
   ZoomIn,
   ZoomOut,
 } from "lucide-react";
-import { KeyboardEvent, useCallback, useEffect, useRef, useState } from "react";
+import { KeyboardEvent, useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 
 import type { FileEntry } from "../api.generated";
 import { formatBytes } from "../lib/bytes";
@@ -53,6 +53,30 @@ export function FileViewer({
     if (!node && previous && document.activeElement === previous) layer.current?.focus({ preventScroll: true });
     zoomControl.current = node;
   }, []);
+  const previousPager = useRef<HTMLButtonElement | null>(null);
+  const nextPager = useRef<HTMLButtonElement | null>(null);
+  const retiredPager = useRef<{ direction: "previous" | "next"; node: HTMLButtonElement } | null>(null);
+  const setPreviousPager = useCallback((node: HTMLButtonElement | null) => {
+    const previous = previousPager.current;
+    if (!node && previous && document.activeElement === previous)
+      retiredPager.current = { direction: "previous", node: previous };
+    previousPager.current = node;
+  }, []);
+  const setNextPager = useCallback((node: HTMLButtonElement | null) => {
+    const previous = nextPager.current;
+    if (!node && previous && document.activeElement === previous)
+      retiredPager.current = { direction: "next", node: previous };
+    nextPager.current = node;
+  }, []);
+  useLayoutEffect(() => {
+    const retired = retiredPager.current;
+    retiredPager.current = null;
+    if (!retired || retired.node.isConnected || document.activeElement !== document.body) return;
+    // Image and PDF layouts have different pager nodes. Keep the logical
+    // navigation control, or focus the viewer if paging is no longer possible.
+    const replacement = retired.direction === "previous" ? previousPager.current : nextPager.current;
+    (replacement ?? layer.current)?.focus({ preventScroll: true });
+  });
   const entry = entries[index];
   const pdf = isPDFPreviewable(entry.name);
   const text = !pdf && isTextPreviewable(entry.name);
@@ -286,6 +310,7 @@ export function FileViewer({
           <button
             type="button"
             className={`${viewerStyles.fvStep} ${viewerStyles.prev}`}
+            ref={setPreviousPager}
             aria-label="上一个"
             title="上一个 (←)"
             onClick={() => step(-1)}
@@ -295,6 +320,7 @@ export function FileViewer({
           <button
             type="button"
             className={`${viewerStyles.fvStep} ${viewerStyles.next}`}
+            ref={setNextPager}
             aria-label="下一个"
             title="下一个 (→)"
             onClick={() => step(1)}
@@ -305,13 +331,13 @@ export function FileViewer({
       )}
       {many && pdf && (
         <nav className={viewerStyles.fvPager} aria-label="切换文件">
-          <button type="button" aria-label="上一个" onClick={() => step(-1)}>
+          <button type="button" ref={setPreviousPager} aria-label="上一个" onClick={() => step(-1)}>
             <ChevronLeft />
           </button>
           <span>
             {index + 1} / {entries.length}
           </span>
-          <button type="button" aria-label="下一个" onClick={() => step(1)}>
+          <button type="button" ref={setNextPager} aria-label="下一个" onClick={() => step(1)}>
             <ChevronRight />
           </button>
         </nav>

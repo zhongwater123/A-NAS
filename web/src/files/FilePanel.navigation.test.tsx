@@ -1416,7 +1416,7 @@ describe("file operations across navigation", () => {
 
     // In the icon view the card itself holds the focus.
     await user.click(screen.getByRole("button", { name: /查看/ }));
-    await user.click(screen.getByRole("button", { name: "图标视图" }));
+    await user.click(screen.getByRole("menuitem", { name: "图标视图" }));
     await user.click(await screen.findByRole("option", { name: /A.bin/ }));
     await user.keyboard("{F2}");
     await user.click(within(screen.getByRole("form", { name: "重命名 A.bin" })).getByRole("button", { name: "取消" }));
@@ -1679,4 +1679,46 @@ it("says a refused folder was not created after leaving its place", async () => 
   answer();
   expect(await screen.findByText(/归档”未创建：/)).toBeVisible();
   expect(screen.queryByText(/创建结果未确认/)).toBeNull();
+});
+
+it("returns keyboard focus to the view control after selection and Escape", async () => {
+  serve({ spaces: [space], entries: [file, directory] });
+  const user = userEvent.setup();
+  renderFiles();
+  await user.click(await screen.findByRole("row", { name: /A.bin/ }));
+  const trigger = screen.getByRole("button", { name: "查看" });
+
+  trigger.focus();
+  await user.keyboard("{Enter}");
+  await waitFor(() => expect(screen.getByRole("menuitem", { name: "列表视图" })).toHaveFocus());
+  await user.keyboard("{ArrowDown}");
+  await user.keyboard("{Enter}");
+  expect(await screen.findByRole("option", { name: /A.bin/ })).toHaveAttribute("aria-selected", "true");
+  await waitFor(() => expect(trigger).toHaveFocus());
+
+  await user.keyboard("{Enter}");
+  await user.keyboard("{Escape}");
+  await waitFor(() => expect(screen.queryByRole("menuitem", { name: "列表视图" })).toBeNull());
+  expect(screen.getByRole("option", { name: /A.bin/ })).toHaveAttribute("aria-selected", "true");
+  await waitFor(() => expect(trigger).toHaveFocus());
+
+  await user.keyboard("{Enter}");
+  await user.keyboard("{Enter}");
+  expect(await screen.findByRole("row", { name: /A.bin/ })).toHaveAttribute("aria-selected", "true");
+  await waitFor(() => expect(trigger).toHaveFocus());
+});
+
+it("does not reclaim a user's focus outside the open view control", async () => {
+  serve({ spaces: [space], entries: [file, directory] });
+  const user = userEvent.setup();
+  renderFiles();
+  await screen.findByRole("row", { name: /A.bin/ });
+  const trigger = screen.getByRole("button", { name: "查看" });
+  await user.click(trigger);
+  const search = screen.getByRole("searchbox", { name: "搜索当前目录" });
+  await user.click(search);
+  await user.keyboard("{Escape}");
+  await waitFor(() => expect(screen.queryByRole("menuitem", { name: "列表视图" })).toBeNull());
+  expect(search).toHaveFocus();
+  expect(screen.getByRole("row", { name: /A.bin/ })).toBeInTheDocument();
 });

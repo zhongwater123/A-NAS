@@ -21,6 +21,7 @@ import {
 } from "lucide-react";
 
 import type { Space } from "../api.generated";
+import { Menu, MenuItem } from "../ui/Menu";
 import styles from "./files.module.css";
 import { FileFolder, FileView, fileSortLabel, SelectionCommands, spaceLabel } from "./model";
 import { FileOrder, FileSort } from "./useFileOrder";
@@ -104,7 +105,9 @@ export function FileNavigationBar({
       </select>
       <nav className={styles.fileBreadcrumb} aria-label="当前路径">
         <FolderOpen />
-        <button onClick={() => onNavigate(0)}>{locationLabel || "空间"}</button>
+        <button aria-current={trail.length === 0 ? "page" : undefined} onClick={() => onNavigate(0)}>
+          {locationLabel || "空间"}
+        </button>
         {trail.map((item, index) => (
           <span key={item.id}>
             <ChevronRight />
@@ -142,8 +145,6 @@ export function FileCommandBar({
   onOrder,
   view,
   onView,
-  viewMenuOpen,
-  onViewMenuOpen,
   activity,
 }: {
   can: SelectionCommands;
@@ -155,8 +156,6 @@ export function FileCommandBar({
   onOrder: (order: FileOrder) => void;
   view: FileView;
   onView: (view: FileView) => void;
-  viewMenuOpen: boolean;
-  onViewMenuOpen: (open: boolean) => void;
   // What is running, if anything.
   activity: string;
 }) {
@@ -257,41 +256,29 @@ export function FileCommandBar({
         <span>排序</span>
       </button>
       <div className={styles.fileViewControl}>
-        <button
-          className={styles.fileCommandButton}
-          aria-label="查看"
-          title="切换列表或图标视图"
-          aria-expanded={viewMenuOpen}
-          onClick={() => onViewMenuOpen(!viewMenuOpen)}
+        <Menu
+          label="查看"
+          triggerTitle="切换列表或图标视图"
+          align="end"
+          className={styles.fileViewMenu}
+          triggerClassName={styles.fileCommandButton}
+          trigger={
+            <>
+              {view === "list" ? <List /> : <Grid2X2 />}
+              <span>查看</span>
+              <ChevronDown />
+            </>
+          }
         >
-          {view === "list" ? <List /> : <Grid2X2 />}
-          <span>查看</span>
-          <ChevronDown />
-        </button>
-        {viewMenuOpen && (
-          <div className={styles.fileViewMenu}>
-            <button
-              className={view === "list" ? styles.active : ""}
-              onClick={() => {
-                onView("list");
-                onViewMenuOpen(false);
-              }}
-            >
-              <List />
-              列表视图
-            </button>
-            <button
-              className={view === "icons" ? styles.active : ""}
-              onClick={() => {
-                onView("icons");
-                onViewMenuOpen(false);
-              }}
-            >
-              <Grid2X2 />
-              图标视图
-            </button>
-          </div>
-        )}
+          <MenuItem current={view === "list"} onSelect={() => onView("list")}>
+            <List />
+            列表视图
+          </MenuItem>
+          <MenuItem current={view === "icons"} onSelect={() => onView("icons")}>
+            <Grid2X2 />
+            图标视图
+          </MenuItem>
+        </Menu>
       </div>
       {activity && (
         <span className={styles.fileActivity} role="status">

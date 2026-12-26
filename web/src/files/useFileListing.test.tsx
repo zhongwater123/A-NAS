@@ -535,3 +535,100 @@ describe("listing with a native query", () => {
     expect(api.listEntries).toHaveBeenCalledTimes(2);
   });
 });
+
+describe("minimized automatic refresh", () => {
+  afterEach(() => vi.useRealTimers());
+
+  it("lets admitted reads settle without starting the hidden follow-up until shown", async () => {
+    const view = renderHook(({ shown }) => useFileListing(false, shown), { initialProps: { shown: true } });
+    await waitFor(() => expect(view.result.current.listingFresh).toBe(true));
+    vi.mocked(api.listEntries).mockClear();
+    vi.mocked(settingsApi.listVolumes).mockClear();
+    vi.useFakeTimers();
+    const first = pendingList();
+    act(() => announceRestored("space:a"));
+    await advance(400);
+    expect(api.listEntries).toHaveBeenCalledTimes(1);
+    expect(settingsApi.listVolumes).toHaveBeenCalledTimes(1);
+    view.rerender({ shown: false });
+    act(() => announceRestored("space:a"));
+    expect(view.result.current.listingFresh).toBe(false);
+    await act(async () => first.resolve([entry("admitted")]));
+    await advance(3000);
+    expect(view.result.current.entries).toEqual([entry("admitted")]);
+    expect(view.result.current.listingFresh).toBe(false);
+    expect(api.listEntries).toHaveBeenCalledTimes(1);
+    expect(settingsApi.listVolumes).toHaveBeenCalledTimes(1);
+    vi.mocked(api.listEntries).mockResolvedValue([entry("latest")]);
+    view.rerender({ shown: true });
+    await advance(1000);
+    expect(api.listEntries).toHaveBeenCalledTimes(2);
+    expect(settingsApi.listVolumes).toHaveBeenCalledTimes(2);
+    expect(view.result.current).toMatchObject({ listingFresh: true, entries: [entry("latest")] });
+  });
+
+  it("retains shared capacity but discards the old directory duty after explicit hidden navigation", async () => {
+    const view = renderHook(({ shown }) => useFileListing(false, shown), { initialProps: { shown: true } });
+    await waitFor(() => expect(view.result.current.listingFresh).toBe(true));
+    vi.mocked(api.listEntries).mockClear();
+    vi.mocked(settingsApi.listVolumes).mockClear();
+    vi.useFakeTimers();
+    view.rerender({ shown: false });
+    act(() => announceRestored("space:a"));
+    await advance(1000);
+    expect(api.listEntries).not.toHaveBeenCalled();
+    expect(settingsApi.listVolumes).not.toHaveBeenCalled();
+    act(() => view.result.current.setSpaceID("space:b"));
+    await advance(1000);
+    expect(vi.mocked(api.listEntries).mock.calls.map(([space]) => space)).toEqual(["space:b"]);
+    expect(settingsApi.listVolumes).not.toHaveBeenCalled();
+    act(() => announceRestored("space:a"));
+    view.rerender({ shown: true });
+    await advance(1000);
+    expect(api.listEntries).toHaveBeenCalledTimes(1);
+    expect(settingsApi.listVolumes).toHaveBeenCalledTimes(1);
+    expect(view.result.current.listingFresh).toBe(true);
+  });
+
+  it("a hidden explicit refresh covers the dirty shared capacity and a close retires the pending directory", async () => {
+    const view = renderHook(({ shown }) => useFileListing(false, shown), { initialProps: { shown: true } });
+    await waitFor(() => expect(view.result.current.listingFresh).toBe(true));
+    vi.mocked(api.listEntries).mockClear();
+    vi.mocked(settingsApi.listVolumes).mockClear();
+    vi.useFakeTimers();
+    view.rerender({ shown: false });
+    act(() => announceRestored("space:a"));
+    await act(() => view.result.current.refreshVolume());
+    expect(settingsApi.listVolumes).toHaveBeenCalledTimes(1);
+    expect(api.listEntries).not.toHaveBeenCalled();
+    view.unmount();
+    await advance(3000);
+    expect(settingsApi.listVolumes).toHaveBeenCalledTimes(1);
+    expect(api.listEntries).not.toHaveBeenCalled();
+  });
+});
+
+it("does not add a refresh on an empty minimize and resumes a pending quiet-period change once", async () => {
+  const view = renderHook(({ shown }) => useFileListing(false, shown), { initialProps: { shown: true } });
+  await waitFor(() => expect(view.result.current.listingFresh).toBe(true));
+  vi.mocked(api.listEntries).mockClear();
+  vi.mocked(settingsApi.listVolumes).mockClear();
+  vi.useFakeTimers();
+  try {
+    view.rerender({ shown: false });
+    view.rerender({ shown: true });
+    await advance(1000);
+    expect(api.listEntries).not.toHaveBeenCalled();
+    expect(settingsApi.listVolumes).not.toHaveBeenCalled();
+    act(() => announceRestored("space:a"));
+    await advance(100);
+    view.rerender({ shown: false });
+    await advance(100);
+    view.rerender({ shown: true });
+    await advance(1000);
+    expect(api.listEntries).toHaveBeenCalledTimes(1);
+    expect(settingsApi.listVolumes).toHaveBeenCalledTimes(1);
+  } finally {
+    vi.useRealTimers();
+  }
+});

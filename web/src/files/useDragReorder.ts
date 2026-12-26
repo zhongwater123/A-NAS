@@ -1,4 +1,4 @@
-import { DragEvent as ReactDragEvent, useRef, useState } from "react";
+import { DragEvent as ReactDragEvent, useLayoutEffect, useRef, useState } from "react";
 
 import { carriesFiles } from "../lib/pickedFiles";
 import { FileBrowserItem } from "./model";
@@ -23,6 +23,14 @@ export function useDragReorder({
 }) {
   const draggedItem = useRef<{ id: string; scope: string } | undefined>(undefined);
   const [dropTarget, setDropTarget] = useState("");
+  const [gestureContext, setGestureContext] = useState({ enabled, scope });
+  if (gestureContext.enabled !== enabled || gestureContext.scope !== scope) {
+    setGestureContext({ enabled, scope });
+    setDropTarget("");
+  }
+  useLayoutEffect(() => {
+    draggedItem.current = undefined;
+  }, [enabled, scope]);
   return (item: FileBrowserItem) => ({
     draggable: enabled,
     onDragStart: (event: ReactDragEvent<HTMLElement>) => {

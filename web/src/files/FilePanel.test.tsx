@@ -303,7 +303,7 @@ describe("file manager", () => {
     expect(order()).toEqual(["b", "c", "a"]);
     expect(screen.getByRole("button", { name: "上移所选项目" }).hasAttribute("disabled")).toBe(true);
     await user.click(screen.getByRole("button", { name: "查看" }));
-    await user.click(screen.getByRole("button", { name: "图标视图" }));
+    await user.click(screen.getByRole("menuitem", { name: "图标视图" }));
     expect(order()).toEqual(["b", "c", "a"]);
     const dataTransfer = { types: ["text/plain"], setData: vi.fn(), effectAllowed: "", dropEffect: "" };
     fireEvent.dragStart(item("a"), { dataTransfer });
@@ -1208,7 +1208,7 @@ describe("file context menu keyboard", () => {
       await screen.findByRole("row", { name: /Alpha\.png/ });
       if (mode === "grid") {
         await user.click(screen.getByRole("button", { name: "查看" }));
-        await user.click(screen.getByRole("button", { name: "图标视图" }));
+        await user.click(screen.getByRole("menuitem", { name: "图标视图" }));
       }
       const role = mode === "grid" ? "option" : "row";
       const a = screen.getByRole(role, { name: /Alpha\.png/ });
@@ -1290,7 +1290,19 @@ describe("file context menu keyboard", () => {
     const outside = screen.getByRole("button", { name: "查看" });
     await user.click(outside);
     await waitFor(() => expect(screen.queryByRole("menu", { name: "文件操作" })).not.toBeInTheDocument());
-    expect(outside).toHaveFocus();
+    // The view menu opens on pointer down. Closing the context menu must
+    // not move focus back to the table or away from this new menu.
+    const views = await screen.findByRole("menu", { name: "查看" });
+    expect(views).toHaveFocus();
+    await user.keyboard("{Escape}");
+    await waitFor(() => expect(outside).toHaveFocus());
+
+    fireEvent.contextMenu(list);
+    await screen.findByRole("menu", { name: "文件操作" });
+    const search = screen.getByRole("searchbox", { name: "搜索当前目录" });
+    await user.click(search);
+    await waitFor(() => expect(screen.queryByRole("menu", { name: "文件操作" })).toBeNull());
+    expect(search).toHaveFocus();
     expect(writes.trashed).toEqual([]);
     expect(writes.moves).toEqual([]);
   });

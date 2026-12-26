@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 
 import { type FileOrder, type OrderableFile, sortFiles } from "./useFileOrder";
 
@@ -68,3 +68,48 @@ describe("large folder ordering", () => {
     }
   });
 });
+
+it("parses each modification timestamp at most once per sort and never caches across calls", () => {
+  const shared = { ...file("shared", "Shared"), modifiedAt: "invalid" };
+  const items = [
+    ...Array.from({ length: 400 }, (_, i) => ({
+      ...file(String(i), `File ${i % 20}`, i % 2 ? "resource" : "directory"),
+      modifiedAt: new Date(1700000000000 + ((i * 53) % 401) * 1000).toISOString(),
+    })),
+    shared,
+    shared,
+  ];
+  const order: FileOrder = { ...base, sortBy: "modifiedAt", pinned: new Set(["101", "102"]) };
+  const parse = vi.spyOn(Date, "parse");
+  try {
+    const sorted = sortFiles(items, order);
+    expect(parse.mock.calls.length).toBeLessThanOrEqual(items.length);
+    expect(sorted[0]?.id).toBe("102");
+    expect(sorted.filter((item) => item === shared)).toHaveLength(2);
+    expect(sorted).not.toBe(items);
+    parse.mockClear();
+    shared.modifiedAt = "2126-01-01";
+    const next = sortFiles(items, order);
+    expect(next.indexOf(shared)).toBeGreaterThan(sorted.indexOf(shared));
+    expect(parse.mock.calls.length).toBeLessThanOrEqual(items.length);
+    parse.mockClear();
+    sortFiles(items, { ...order, sortBy: "name" });
+    sortFiles(items, { ...order, sortBy: "manual" });
+    expect(parse).not.toHaveBeenCalled();
+  } finally {
+    parse.mockRestore();
+  }
+});
+
+it.each(["ascending", "descending"] as const)(
+  "orders sub-millisecond file modification times (%s) before names",
+  (direction) => {
+    const older = { ...file("older", "Z"), modifiedAt: "2026-10-01T00:00:00.001000001Z" };
+    const newer = { ...file("newer", "A"), modifiedAt: "2026-10-01T00:00:00.001000002Z" };
+    const equal = { ...file("equal", "B"), modifiedAt: "2026-10-01T08:00:00.001000002+08:00" };
+    const order: FileOrder = { ...base, sortBy: "modifiedAt", direction };
+    const items = [newer, older, equal];
+    expect(sortFiles(items, order)).toEqual(direction === "ascending" ? [older, newer, equal] : [equal, newer, older]);
+    expect(items).toEqual([newer, older, equal]);
+  },
+);

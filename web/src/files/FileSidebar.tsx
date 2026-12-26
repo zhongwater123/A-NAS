@@ -81,6 +81,7 @@ export function FileSidebar({
                     ))}
                   <button
                     className={`${styles.fileTreeChild} ${trail.length === 0 ? styles.current : ""}`}
+                    aria-current={trail.length === 0 ? "page" : undefined}
                     onClick={() => onNavigate(0)}
                   >
                     <span>
@@ -92,6 +93,7 @@ export function FileSidebar({
                     <button
                       key={item.id}
                       className={`${styles.fileTreeChild} ${styles.path} ${index === trail.length - 1 ? styles.current : ""}`}
+                      aria-current={index === trail.length - 1 ? "page" : undefined}
                       onClick={() => onNavigate(index + 1)}
                     >
                       <span>

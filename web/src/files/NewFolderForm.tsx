@@ -21,19 +21,24 @@ export function NewFolderForm({
   onCancel: () => void;
 }) {
   const [problem, setProblem] = useState("");
+  const [submitting, setSubmitting] = useState(false);
   const problemID = useId();
   const submit = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
+    if (busy || submitting) return;
     const name = String(new FormData(event.currentTarget).get("name"));
     const found = nameProblem(name);
     if (found) {
       setProblem(found);
       return;
     }
+    setSubmitting(true);
     try {
       await onCreate(name, event.currentTarget);
     } catch (caught) {
       setProblem(messageOf(caught));
+    } finally {
+      setSubmitting(false);
     }
   };
   return (
@@ -46,12 +51,13 @@ export function NewFolderForm({
           aria-label="新文件夹名称"
           placeholder="输入文件夹名称"
           required
+          readOnly={submitting}
           aria-invalid={problem ? true : undefined}
           aria-describedby={problem ? problemID : undefined}
           onKeyDown={onKeyDown}
           onChange={() => setProblem("")}
         />
-        <button disabled={busy} onKeyDown={onKeyDown}>
+        <button disabled={busy || submitting} onKeyDown={onKeyDown}>
           创建
         </button>
         <button type="button" onClick={onCancel} onKeyDown={onKeyDown}>
