@@ -125,6 +125,26 @@ export const restoredSnapshotName = (title: string, createdAt: string) => `${tit
 export function restoredName(name: string, kind: "file" | "directory", now = new Date()): string {
   const suffix = ` (恢复 ${stamp(now)})`;
   const dot = name.lastIndexOf(".");
-  if (kind === "directory" || dot <= 0) return `${name}${suffix}`;
-  return `${name.slice(0, dot)}${suffix}${name.slice(dot)}`;
+  const hasExtension = kind === "file" && dot > 0;
+  const stem = hasExtension ? name.slice(0, dot) : name;
+  const extension = hasExtension ? name.slice(dot) : "";
+  const encoder = new TextEncoder();
+  const suggestion = `${stem}${suffix}${extension}`;
+  if (encoder.encode(suggestion).length <= 255) return suggestion;
+
+  // Keep complete code points and reserve room for the suffix and extension.
+  const prefix = (value: string, budget: number) => {
+    let result = "";
+    for (const character of value) {
+      budget -= encoder.encode(character).length;
+      if (budget < 0) break;
+      result += character;
+    }
+    return result;
+  };
+  const stemBudget = 255 - encoder.encode(suffix).length;
+  const shortened = prefix(stem, stemBudget - encoder.encode(extension).length);
+  if (shortened) return `${shortened}${suffix}${extension}`;
+  // An exceptionally long extension may leave no room for even one stem character.
+  return `${prefix(name, stemBudget)}${suffix}`;
 }
