@@ -52,6 +52,7 @@ export function SegmentedRadio({
           aria-checked={option.id === value}
           tabIndex={option.id === value ? 0 : -1}
           onKeyDown={(event) => {
+            if (event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return;
             let next: number;
             switch (event.key) {
               case "ArrowLeft":
