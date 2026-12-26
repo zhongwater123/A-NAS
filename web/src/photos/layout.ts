@@ -140,6 +140,99 @@ function estimateMonth(photos: number, width: number, rowHeight: number) {
   return rows * (rowHeight + tileGap) + days * sizes.day;
 }
 
+type MonthProjection = (
+  month: PhotoMonth,
+  state: MonthState | undefined,
+  width: number,
+  rowHeight: number,
+  now: Date,
+) => Entry[];
+
+function monthEntries(month: PhotoMonth, state: MonthState | undefined, width: number, rowHeight: number, now: Date) {
+  const entries: Entry[] = [];
+  const label = fullMonthLabel(month.month);
+  const prefix = state?.assets;
+  const partial = Boolean(state?.progress && prefix);
+  const complete = Boolean(prefix && !state?.progress);
+  const photos = complete && prefix ? prefix.length : month.photos;
+  const videos = complete && prefix ? prefix.filter((asset) => asset.video).length : (month.videos ?? 0);
+  if (complete && !photos) return [];
+  entries.push({
+    kind: "month",
+    key: `month:${month.month}`,
+    size: sizes.month,
+    label,
+    month: month.month,
+    photos,
+    videos,
+    partial,
+  });
+  const bodyStart = entries.length;
+  const through = state?.progress?.through;
+  const openDay = through === undefined ? undefined : dayKey(new Date(through));
+  for (const day of groupByDay(prefix ?? [])) {
+    const dayName = dayLabel(day.date, now);
+    // Months follow the device's time zone and days the browser's; the
+    // month keeps keys unique should the two differ.
+    entries.push({
+      kind: "day",
+      key: `day:${month.month}:${day.key}`,
+      size: sizes.day,
+      label: dayName,
+      ids: day.assets.map((asset) => asset.id),
+      partial: day.key === openDay,
+    });
+    entries.push(...rowEntries(day.assets, width, rowHeight, dayName, `row:${month.month}:${day.key}`));
+  }
+  if (!complete) {
+    let occupied = 0;
+    for (let i = bodyStart; i < entries.length; i++) occupied += entries[i].size;
+    entries.push({
+      kind: "placeholder",
+      // The new tail starts lower than the original placeholder. A shared
+      // key would anchor the viewer to the *end* of the appearing prefix.
+      key: `${partial ? "tail" : "placeholder"}:${month.month}`,
+      size: Math.max(sizes.more, Math.round(estimateMonth(month.photos, width, rowHeight)) - occupied),
+      label,
+      month: month.month,
+      photos: month.photos,
+      failed: state?.progress !== undefined && state.progress.state !== "loading",
+      partial,
+    });
+  }
+  return entries;
+}
+
+// A timeline instance reuses unchanged month layouts while another month loads.
+// Geometry, date labels and the published month state all participate in the key.
+export function createTimelineProjector() {
+  let previous = new Map<string, { month: PhotoMonth; state: MonthState | undefined; entries: Entry[] }>();
+  let geometry: string | undefined;
+  return (
+    months: PhotoMonth[],
+    loaded: Map<string, MonthState>,
+    pending: PendingPhoto[],
+    width: number,
+    rowHeight: number,
+    now = new Date(),
+  ) => {
+    const key = `${width}:${rowHeight}:${dayKey(now)}`;
+    const next = new Map<string, { month: PhotoMonth; state: MonthState | undefined; entries: Entry[] }>();
+    const result = timelineEntries(months, loaded, pending, width, rowHeight, now, (month, state) => {
+      const cached = geometry === key ? previous.get(month.month) : undefined;
+      const entries =
+        cached && cached.state === state && cached.month.photos === month.photos && cached.month.videos === month.videos
+          ? cached.entries
+          : monthEntries(month, state, width, rowHeight, now);
+      next.set(month.month, { month, state, entries });
+      return entries;
+    });
+    previous = next;
+    geometry = key;
+    return result;
+  };
+}
+
 export function timelineEntries(
   months: PhotoMonth[],
   loaded: Map<string, MonthState>,
@@ -147,6 +240,7 @@ export function timelineEntries(
   width: number,
   rowHeight: number,
   now = new Date(),
+  projectMonth: MonthProjection = monthEntries,
 ): Entry[] {
   const entries: Entry[] = [];
   if (pending.length) {
@@ -169,57 +263,7 @@ export function timelineEntries(
     }
   }
   for (const month of months) {
-    const state = loaded.get(month.month);
-    const label = fullMonthLabel(month.month);
-    const prefix = state?.assets;
-    const partial = Boolean(state?.progress && prefix);
-    const complete = Boolean(prefix && !state?.progress);
-    const photos = complete && prefix ? prefix.length : month.photos;
-    const videos = complete && prefix ? prefix.filter((asset) => asset.video).length : (month.videos ?? 0);
-    if (complete && !photos) continue;
-    entries.push({
-      kind: "month",
-      key: `month:${month.month}`,
-      size: sizes.month,
-      label,
-      month: month.month,
-      photos,
-      videos,
-      partial,
-    });
-    const bodyStart = entries.length;
-    const through = state?.progress?.through;
-    const openDay = through === undefined ? undefined : dayKey(new Date(through));
-    for (const day of groupByDay(prefix ?? [])) {
-      const dayName = dayLabel(day.date, now);
-      // Months follow the device's time zone and days the browser's; the
-      // month keeps keys unique should the two differ.
-      entries.push({
-        kind: "day",
-        key: `day:${month.month}:${day.key}`,
-        size: sizes.day,
-        label: dayName,
-        ids: day.assets.map((asset) => asset.id),
-        partial: day.key === openDay,
-      });
-      entries.push(...rowEntries(day.assets, width, rowHeight, dayName, `row:${month.month}:${day.key}`));
-    }
-    if (!complete) {
-      let occupied = 0;
-      for (let i = bodyStart; i < entries.length; i++) occupied += entries[i].size;
-      entries.push({
-        kind: "placeholder",
-        // The new tail starts lower than the original placeholder. A shared
-        // key would anchor the viewer to the *end* of the appearing prefix.
-        key: `${partial ? "tail" : "placeholder"}:${month.month}`,
-        size: Math.max(sizes.more, Math.round(estimateMonth(month.photos, width, rowHeight)) - occupied),
-        label,
-        month: month.month,
-        photos: month.photos,
-        failed: state?.progress !== undefined && state.progress.state !== "loading",
-        partial,
-      });
-    }
+    entries.push(...projectMonth(month, loaded.get(month.month), width, rowHeight, now));
   }
   return entries;
 }

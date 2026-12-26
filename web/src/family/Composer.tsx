@@ -1,5 +1,5 @@
 import { ImagePlus, Images, Mic, Square, TriangleAlert, X } from "lucide-react";
-import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { lazy, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 
 import { errorText } from "../api/errorMessages";
 import { listPhotoLibraries, type PhotoAsset, uploadPhoto } from "../photos/api";
@@ -47,7 +47,6 @@ export interface Draft {
 interface Pending {
   key: string;
   file: File;
-  preview?: string;
   progress: number;
   photo?: PhotoAsset;
   failed?: string;
@@ -140,14 +139,6 @@ export function Composer({
     };
   }, [kind, baby.id, editing?.id, occurredOn]);
 
-  // Previews are let go when the composer closes; a file removed before that
-  // keeps its few bytes until then.
-  const previews = useRef<Pending[]>([]);
-  useEffect(() => {
-    previews.current = files;
-  }, [files]);
-  useEffect(() => () => previews.current.forEach((item) => item.preview && URL.revokeObjectURL(item.preview)), []);
-
   const others = family.overview.babies.filter((item) => item.id !== baby.id);
   const heading = editing
     ? `编辑${kindLabels[kind]}`
@@ -220,8 +211,20 @@ export function Composer({
     return false;
   };
 
+  const photoCount = kept.length + files.length + picked.length;
+  // The library picker already budgets selection entries. Apply that same
+  // limit to local files before looking up the shared library or uploading.
+  // An unchanged edit still omits the existing references as before.
+  const unchangedPhotoEdit =
+    editing &&
+    files.length === 0 &&
+    picked.length === 0 &&
+    kept.length === editing.photos.length &&
+    kept.every((photo, index) => photo.assetId === editing.photos[index].assetId);
+  const photoLimitExceeded = photoCount > maxPhotos && !unchangedPhotoEdit;
+
   const save = async () => {
-    if (busy || !check()) return;
+    if (busy || photoLimitExceeded || !check()) return;
     setBusy(true);
     setProblem("");
     try {
@@ -300,7 +303,6 @@ export function Composer({
     }
   };
 
-  const photoCount = kept.length + files.length + picked.length;
   const ready = (() => {
     switch (kind) {
       case "photos":
@@ -344,11 +346,22 @@ export function Composer({
       onClose={onClose}
       footer={
         <>
-          <span className={styles.fcGrow} />
+          {photoLimitExceeded ? (
+            <p className={`${styles.fcProblem} ${styles.fcGrow}`} role="alert">
+              每次最多选择 {maxPhotos} 张，当前已选 {photoCount} 张，请移除超出的文件后保存。
+            </p>
+          ) : (
+            <span className={styles.fcGrow} />
+          )}
           <ModalClose className={styles.fcSecondary} disabled={busy}>
             取消
           </ModalClose>
-          <button type="button" className={styles.fcPrimary} onClick={() => void save()} disabled={!ready || busy}>
+          <button
+            type="button"
+            className={styles.fcPrimary}
+            onClick={() => void save()}
+            disabled={!ready || busy || photoLimitExceeded}
+          >
             {busy ? "正在保存…" : warning ? "仍然保存" : "保存"}
           </button>
         </>
@@ -519,7 +532,7 @@ export function Composer({
           <LibraryPicker
             babyId={kind === "photos" ? baby.id : undefined}
             imagesOnly={kind === "vaccine"}
-            room={maxPhotos - photoCount}
+            room={Math.max(0, maxPhotos - photoCount)}
             onPick={(assets) => {
               setPicked((current) => [
                 ...current,
@@ -552,15 +565,41 @@ export function Composer({
   );
 }
 
-// pendingOf lists chosen files to upload, with a preview for the images a
-// browser shows.
+// pendingOf lists chosen files to upload. A mounted preview owns its own URL.
 function pendingOf(list: FileList | File[]): Pending[] {
   return [...list].map((file) => ({
     key: `${file.name}-${file.size}-${file.lastModified}-${Math.random()}`,
     file,
-    preview: file.type.startsWith("image/") && !/hei[cf]$/i.test(file.name) ? URL.createObjectURL(file) : undefined,
     progress: 0,
   }));
+}
+
+// A preview URL belongs to the mounted media element, not the draft list.
+// Removing one tile must release only its URL, and effect replay must give
+// the still-mounted element a fresh URL instead of leaving a revoked src.
+function useLocalPreview<T extends HTMLImageElement | HTMLAudioElement>(blob: Blob) {
+  const element = useRef<T>(null);
+  useLayoutEffect(() => {
+    const target = element.current;
+    if (!target) return;
+    const url = URL.createObjectURL(blob);
+    target.src = url;
+    return () => {
+      if (target.getAttribute("src") === url) target.removeAttribute("src");
+      URL.revokeObjectURL(url);
+    };
+  }, [blob]);
+  return element;
+}
+
+function LocalImagePreview({ file }: { file: File }) {
+  const image = useLocalPreview<HTMLImageElement>(file);
+  return <img ref={image} alt="" />;
+}
+
+function LocalAudioPreview({ blob }: { blob: Blob }) {
+  const audio = useLocalPreview<HTMLAudioElement>(blob);
+  return <audio controls ref={audio} className={styles.fcAudio} />;
 }
 
 // Problem is a reason the composer explains itself.
@@ -720,8 +759,8 @@ function PhotoPicker({
             className={`${styles.fcPick} ${item.failed ? styles.failed : ""}`}
             title={item.failed ?? item.file.name}
           >
-            {item.preview ? (
-              <img src={item.preview} alt="" />
+            {item.file.type.startsWith("image/") && !/hei[cf]$/i.test(item.file.name) ? (
+              <LocalImagePreview file={item.file} />
             ) : (
               <span className={styles.fcPickName}>{item.file.name}</span>
             )}
@@ -807,13 +846,6 @@ function AudioPicker({
     window.isSecureContext &&
     Boolean(navigator.mediaDevices?.getUserMedia) &&
     typeof MediaRecorder !== "undefined";
-  const url = useMemo(() => (audio ? URL.createObjectURL(audio.blob) : undefined), [audio]);
-  useEffect(
-    () => () => {
-      if (url) URL.revokeObjectURL(url);
-    },
-    [url],
-  );
   useEffect(() => {
     if (!recording) return;
     const timer = window.setInterval(() => setSeconds((value) => value + 1), 1000);
@@ -869,9 +901,9 @@ function AudioPicker({
     <div className={styles.fcField}>
       <span className={styles.fcFieldLabel}>录音</span>
       <div className={styles.fcAudioPick}>
-        {audio && url ? (
+        {audio ? (
           <>
-            <audio controls src={url} className={styles.fcAudio} />
+            <LocalAudioPreview blob={audio.blob} />
             <button type="button" className={styles.fcLink} onClick={() => onAudio(undefined)} disabled={disabled}>
               重新选择
             </button>

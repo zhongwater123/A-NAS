@@ -20,6 +20,7 @@ import { accountName } from "./format";
 import { forgetUnreadableTodos, readTodoEditList, useTodoOwners } from "./queries";
 import { asDraft, type Draft, DraftOnly, sameFields, summary, TodoConflict } from "./TodoConflict";
 import styles from "./todos.module.css";
+import { todoActionBlocked, useTodoActionStates } from "./useTodoActions";
 
 // TodoDialog adds a to-do, or edits one from the version it was read at.
 // Only what it is about is required; a to-do added by hand is the whole
@@ -102,7 +103,8 @@ export function TodoDialog({
     : (owners.find((owner) => owner.id === ownerId)?.name ?? accountName(people, ownerId, undefined));
   if (ownerUnavailable) owners.push({ id: ownerId, name: draftOwner, disabled: true });
   const ready = length > 0 && length <= TITLE_MAX && !amountWrong && !ownerUnavailable && (!reviewed || dirty);
-  const locked = busy || Boolean(conflict);
+  const actionStates = useTodoActionStates(userId);
+  const locked = busy || Boolean(conflict) || Boolean(editingTodo && actionStates.get(editingTodo.id));
 
   const sessionLost = (caught?: unknown) => {
     if (sameSession() && !(caught instanceof APIError && caught.status === 401)) return false;
@@ -146,7 +148,17 @@ export function TodoDialog({
 
   const save = async () => {
     const signal = lifetime.current?.signal;
-    if (!signal || signal.aborted || !ready || sending.current || needsEdit || conflict || sessionLost()) return;
+    if (
+      !signal ||
+      signal.aborted ||
+      !ready ||
+      sending.current ||
+      needsEdit ||
+      conflict ||
+      (editingTodo && todoActionBlocked(userId, editingTodo.id)) ||
+      sessionLost()
+    )
+      return;
     sending.current = true;
     setBusy(true);
     setProblem("");
