@@ -39,7 +39,9 @@ export function FileStatusBar({
   const uploadPercent = uploadBytes
     ? Math.round((uploadsHere.reduce((sum, upload) => sum + upload.transferred, 0) / uploadBytes) * 100)
     : 0;
-  const uploadAttention = uploadsHere.some((upload) => upload.phase === "conflict" || upload.phase === "waiting");
+  const uploadAttention = uploadsHere.filter(
+    (upload) => upload.phase === "conflict" || upload.phase === "waiting",
+  ).length;
   const counts = [
     resourceCount && `${resourceCount} 个快捷方式`,
     directoryCount && `${directoryCount} 个文件夹`,
@@ -59,14 +61,14 @@ export function FileStatusBar({
           title="在传输中心查看上传"
           aria-label={
             uploadAttention
-              ? `${uploadsHere.length} 个上传需要处理，在传输中心查看`
+              ? `${uploadAttention} 个上传需要处理，本空间上传总进度 ${uploadPercent}%，在传输中心查看`
               : `正在上传 ${uploadsHere.length} 个文件，已完成 ${uploadPercent}%，在传输中心查看`
           }
           onClick={onOpenTransfers}
         >
           <span className={styles.fileTransferRing} style={{ "--percent": uploadPercent } as CSSProperties} />
           <span>
-            {uploadAttention ? `${uploadsHere.length} 个需处理` : `上传 ${uploadsHere.length} · ${uploadPercent}%`}
+            {uploadAttention ? `${uploadAttention} 个需处理` : `上传 ${uploadsHere.length} · ${uploadPercent}%`}
           </span>
         </button>
       )}
