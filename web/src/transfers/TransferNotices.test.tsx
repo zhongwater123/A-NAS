@@ -63,13 +63,13 @@ describe("transfer notices on the desktop", () => {
     act(() => {
       transferStore.enqueue([{ file: new File(["a"], "a.jpg") }, { file: new File(["b"], "b.jpg") }], target);
     });
-    expect(screen.getByRole("button", { name: "传输中心：正在上传 a.jpg 等 2 个任务，已完成 0%" })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "传输中心：上传 a.jpg（等待中） 等 2 个任务，已完成 0%" })).toBeTruthy();
     await waitFor(() => expect(tus.uploads).toHaveLength(2));
     act(() => {
       tus.uploads[0].fail(409, "name_conflict");
     });
     expect(screen.getByRole("alertdialog", { name: "同名文件" }).textContent).toContain("共享空间 中已有 a.jpg");
-    expect(screen.getByRole("button", { name: /有任务需要处理/ })).toBeTruthy();
+    expect(screen.getByRole("button", { name: /1 个需处理，总进度 0%/ })).toBeTruthy();
     await user.click(screen.getByRole("button", { name: /跳过/ }));
     expect(screen.queryByRole("alertdialog")).toBeNull();
     act(() => {
