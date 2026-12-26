@@ -11,7 +11,10 @@ interface Click {
 // on the same row this soon belongs to the same gesture and opens nothing
 // more, or a file that cannot be previewed would download two or three times.
 const DOUBLE_TAP_MS = 500;
-const tappedAt = new WeakMap<EventTarget, number>();
+// A tap on a different row breaks the sequence, even inside the time window.
+// Keep only weak row keys so removed rows are not retained.
+let tapSequence = 0;
+const tappedAt = new WeakMap<EventTarget, { at: number; sequence: number }>();
 
 // rowGestures is how a list row answers a mouse and a finger alike: a click
 // selects and a double click opens, but a tap opens, as people expect on a
@@ -36,8 +39,10 @@ export function rowGestures<C extends Click>({
       }
       const row = click.currentTarget;
       const now = performance.now();
-      const again = row !== null && now - (tappedAt.get(row) ?? Number.NEGATIVE_INFINITY) < DOUBLE_TAP_MS;
-      if (row) tappedAt.set(row, now);
+      const previous = row ? tappedAt.get(row) : undefined;
+      const again = previous?.sequence === tapSequence && now - previous.at < DOUBLE_TAP_MS;
+      tapSequence++;
+      if (row) tappedAt.set(row, { at: now, sequence: tapSequence });
       if (!again) open();
     },
     onDoubleClick: () => {

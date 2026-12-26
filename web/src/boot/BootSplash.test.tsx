@@ -1,4 +1,4 @@
-import { act, fireEvent, render, screen } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { HttpResponse } from "msw";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -47,11 +47,12 @@ const signedOut = () =>
   HttpResponse.json(apiError("authentication_required", "authentication is required"), { status: 401 });
 
 describe("boot splash", () => {
-  it("plays once per account, counted from its first frame, and hands over to the desktop when it ends", () => {
+  it("plays once per account, counted from its first frame, and hands over to the desktop when it ends", async () => {
     const { container, unmount } = render(<BootSplash userId={owner} />);
     expect(splashIn(container)?.querySelector("canvas")).not.toBeNull();
     expect(localStorage.getItem(bootIdentSeenKey(owner))).toBeNull();
 
+    await waitFor(() => expect(ident.hooks).toBeDefined());
     act(() => ident.hooks!.onShow());
     expect(localStorage.getItem(bootIdentSeenKey(owner))).toBe("1");
 
@@ -67,23 +68,26 @@ describe("boot splash", () => {
     expect(splashIn(render(<BootSplash userId={owner} />).container)).toBeNull();
   });
 
-  it("does not count an ident that ends before its first frame", () => {
+  it("does not count an ident that ends before its first frame", async () => {
     const { container } = render(<BootSplash userId={owner} />);
+    await waitFor(() => expect(ident.hooks).toBeDefined());
     act(() => ident.hooks!.onDone());
     expect(splashIn(container)).toBeNull();
     expect(shouldPlayBootIdent(owner)).toBe(true);
   });
 
-  it("still plays for another account in the same browser", () => {
+  it("still plays for another account in the same browser", async () => {
     localStorage.setItem(bootIdentSeenKey(owner), "1");
     expect(shouldPlayBootIdent(alice)).toBe(true);
     expect(splashIn(render(<BootSplash userId={alice} />).container)).not.toBeNull();
+    await waitFor(() => expect(ident.hooks).toBeDefined());
     act(() => ident.hooks!.onShow());
     expect(localStorage.getItem(bootIdentSeenKey(alice))).toBe("1");
   });
 
-  it("closes in a tab that has drawn nothing once another tab records it", () => {
+  it("closes in a tab that has drawn nothing once another tab records it", async () => {
     const { container } = render(<BootSplash userId={owner} />);
+    await waitFor(() => expect(ident.hooks).toBeDefined());
     const stored = (key: string | null) =>
       act(() => {
         window.dispatchEvent(new StorageEvent("storage", { key, newValue: key && "1" }));
@@ -98,8 +102,9 @@ describe("boot splash", () => {
     expect(ident.stop).toHaveBeenCalled();
   });
 
-  it("keeps playing in a tab that has drawn it when another tab records it too", () => {
+  it("keeps playing in a tab that has drawn it when another tab records it too", async () => {
     const { container } = render(<BootSplash userId={owner} />);
+    await waitFor(() => expect(ident.hooks).toBeDefined());
     act(() => ident.hooks!.onShow());
     act(() => {
       window.dispatchEvent(new StorageEvent("storage", { key: bootIdentSeenKey(owner), newValue: "1" }));
@@ -107,7 +112,7 @@ describe("boot splash", () => {
     expect(splashIn(container)).not.toBeNull();
   });
 
-  it("plays every time when the browser keeps no storage", () => {
+  it("plays every time when the browser keeps no storage", async () => {
     // Seen before the storage fails, so only a failing read lets it play.
     localStorage.setItem(bootIdentSeenKey(owner), "1");
     vi.spyOn(Storage.prototype, "getItem").mockImplementation(() => {
@@ -118,12 +123,14 @@ describe("boot splash", () => {
     });
     expect(shouldPlayBootIdent(owner)).toBe(true);
     const { container } = render(<BootSplash userId={owner} />);
+    await waitFor(() => expect(ident.hooks).toBeDefined());
     act(() => ident.hooks!.onShow());
     expect(splashIn(container)).not.toBeNull();
   });
 
-  it("skips on a pointer or any key without letting keys reach the page", () => {
+  it("skips on a pointer or any key without letting keys reach the page", async () => {
     const { container } = render(<BootSplash userId={owner} />);
+    await waitFor(() => expect(ident.hooks).toBeDefined());
     const pageKeys = vi.fn();
     document.body.addEventListener("keydown", pageKeys);
 
@@ -137,16 +144,18 @@ describe("boot splash", () => {
     document.body.removeEventListener("keydown", pageKeys);
   });
 
-  it("goes straight to the desktop when the ident cannot start, and does not count it as seen", () => {
+  it("goes straight to the desktop when the ident cannot start, and does not count it as seen", async () => {
     ident.supported = false;
-    expect(splashIn(render(<BootSplash userId={owner} />).container)).toBeNull();
+    const { container } = render(<BootSplash userId={owner} />);
+    await waitFor(() => expect(splashIn(container)).toBeNull());
     expect(localStorage.getItem(bootIdentSeenKey(owner))).toBeNull();
   });
 
-  it("never plays for users who prefer reduced motion", () => {
+  it("never plays for users who prefer reduced motion", async () => {
     vi.stubGlobal("matchMedia", (query: string) => ({ matches: query.includes("reduce") }));
     expect(shouldPlayBootIdent(owner)).toBe(false);
-    expect(splashIn(render(<BootSplash userId={owner} />).container)).toBeNull();
+    const { container } = render(<BootSplash userId={owner} />);
+    await waitFor(() => expect(splashIn(container)).toBeNull());
     expect(localStorage.getItem(bootIdentSeenKey(owner))).toBeNull();
   });
 });
@@ -168,7 +177,7 @@ describe("boot splash on the desktop", () => {
     await user.click(screen.getByRole("button", { name: "登录" }));
     await screen.findByRole("region", { name: "桌面应用" });
     expect(signIn.isConnected).toBe(false);
-    expect(ident.hooks).toBeDefined();
+    await waitFor(() => expect(ident.hooks).toBeDefined());
   });
 
   it("does not play when a page opens with the session of an account that has seen it", async () => {
@@ -193,6 +202,6 @@ describe("boot splash on the desktop", () => {
     await user.click(screen.getByRole("button", { name: "保存新密码" }));
     await screen.findByRole("region", { name: "桌面应用" });
     expect(form.isConnected).toBe(false);
-    expect(ident.hooks).toBeDefined();
+    await waitFor(() => expect(ident.hooks).toBeDefined());
   });
 });

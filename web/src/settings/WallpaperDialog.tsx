@@ -1,5 +1,5 @@
 import { ArrowLeft, Wallpaper as WallpaperIcon, X } from "lucide-react";
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useState } from "react";
 
 import type { WallpaperStyle } from "../api.generated";
 import { useWallpaper, wallpaperBackdrop } from "../desktop/wallpaper";
@@ -8,6 +8,7 @@ import { ImageSources } from "./ImageSources";
 import { Banner, messageOf } from "./parts";
 import styles from "./settings.module.css";
 import { useImageDraft } from "./useImageDraft";
+import { useImagePickerDialog } from "./useImagePickerDialog";
 import { uploadWallpaper } from "./wallpaperApi";
 
 // WallpaperDialog lets an administrator pick the picture every desktop shows,
@@ -27,20 +28,14 @@ export function WallpaperDialog({
   onClose: () => void;
   onSaved: () => void;
 }) {
-  const { picked, opening, error, setError, open, reset } = useImageDraft();
   const [saving, setSaving] = useState(false);
   const { busy, save: saveWallpaper } = useWallpaper();
 
   const close = useCallback(() => {
     if (!saving) onClose();
   }, [saving, onClose]);
-  useEffect(() => {
-    const onKey = (event: KeyboardEvent) => {
-      if (event.key === "Escape") close();
-    };
-    window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
-  }, [close]);
+  const { dialog, onKeyDown, beforePreview, beforeReselect } = useImagePickerDialog(close);
+  const { picked, opening, error, setError, open, reset } = useImageDraft(beforePreview);
 
   const save = async () => {
     if (!picked || busy) return;
@@ -68,7 +63,12 @@ export function WallpaperDialog({
         if (event.target === event.currentTarget) close();
       }}
     >
+      {/* The dialog owns Escape from its focused descendants. */}
+      {/* oxlint-disable-next-line jsx-a11y/no-noninteractive-element-interactions */}
       <div
+        ref={dialog}
+        tabIndex={-1}
+        onKeyDown={onKeyDown}
         className={`${styles.setDialog} ${styles.avd} ${picked ? styles.wpd : ""}`}
         role="dialog"
         aria-modal="true"
@@ -76,7 +76,15 @@ export function WallpaperDialog({
       >
         <header className={styles.avdHead}>
           {picked ? (
-            <button className={styles.setIconBtn} aria-label="重新选择图片" onClick={() => reset()} disabled={saving}>
+            <button
+              className={styles.setIconBtn}
+              aria-label="重新选择图片"
+              onClick={() => {
+                beforeReselect();
+                reset();
+              }}
+              disabled={saving}
+            >
               <ArrowLeft />
             </button>
           ) : (
@@ -121,6 +129,7 @@ export function WallpaperDialog({
           </>
         ) : (
           <ImageSources
+            dialog={dialog}
             opening={opening}
             onPick={(url, revoke) => void open(url, revoke)}
             onClearError={() => setError("")}

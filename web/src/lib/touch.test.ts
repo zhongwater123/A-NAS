@@ -71,11 +71,79 @@ describe("long press", () => {
     expect(menu.mock.calls[0][0]).toMatchObject({ clientX: 20, clientY: 30 });
 
     expect(touch("touchend", item).defaultPrevented).toBe(true);
-    item.click();
+    item.dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true, detail: 1 }));
     expect(click).not.toHaveBeenCalled();
     // The next tap is a tap again.
     item.click();
     expect(click).toHaveBeenCalledTimes(1);
+  });
+
+  it("does not swallow an unrelated keyboard click after a completed long press", () => {
+    uninstall = installLongPress();
+    item.addEventListener("contextmenu", (event) => event.preventDefault());
+    const other = document.createElement("button");
+    document.body.append(other);
+    try {
+      const activated = vi.fn();
+      other.addEventListener("click", activated);
+      touch("touchstart", item);
+      vi.advanceTimersByTime(LONG_PRESS_MS);
+      expect(touch("touchend", item).defaultPrevented).toBe(true);
+      const click = new MouseEvent("click", { bubbles: true, cancelable: true, detail: 0 });
+      other.dispatchEvent(click);
+      expect(click.defaultPrevented).toBe(false);
+      expect(activated).toHaveBeenCalledTimes(1);
+    } finally {
+      other.remove();
+    }
+  });
+
+  it("keeps ordinary activation on the same control or another control", () => {
+    uninstall = installLongPress();
+    item.addEventListener("contextmenu", (event) => event.preventDefault());
+    const other = document.createElement("button");
+    document.body.append(other);
+    try {
+      for (const [target, detail] of [
+        [item, 0],
+        [other, 1],
+      ] as const) {
+        touch("touchstart", item);
+        vi.advanceTimersByTime(LONG_PRESS_MS);
+        touch("touchend", item);
+        const click = new MouseEvent("click", { bubbles: true, cancelable: true, detail });
+        expect(target.dispatchEvent(click)).toBe(true);
+        expect(item.dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true, detail: 1 }))).toBe(true);
+      }
+    } finally {
+      other.remove();
+    }
+  });
+
+  it("suppresses the common-ancestor click when the mouse leaves a nested label", () => {
+    uninstall = installLongPress({ mouse: true });
+    const label = document.createElement("span");
+    item.append(label);
+    const options = { bubbles: true, pointerType: "mouse", pointerId: 7, button: 0 };
+    item.addEventListener("contextmenu", (event) => event.preventDefault());
+    label.dispatchEvent(new PointerEvent("pointerdown", options));
+    vi.advanceTimersByTime(LONG_PRESS_MS);
+    item.dispatchEvent(new PointerEvent("pointerup", { ...options, clientX: 3 }));
+    const click = () => item.dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true, detail: 1 }));
+    expect(click()).toBe(false);
+    expect(click()).toBe(true);
+  });
+
+  it("cancels an unfinished simulated mouse press when its pointer is canceled", () => {
+    uninstall = installLongPress({ mouse: true });
+    const menu = vi.fn((event: MouseEvent) => event.preventDefault());
+    item.addEventListener("contextmenu", menu);
+    item.dispatchEvent(
+      new PointerEvent("pointerdown", { bubbles: true, pointerType: "mouse", pointerId: 7, button: 0 }),
+    );
+    item.dispatchEvent(new PointerEvent("pointercancel", { bubbles: true, pointerType: "mouse", pointerId: 7 }));
+    vi.advanceTimersByTime(LONG_PRESS_MS);
+    expect(menu).not.toHaveBeenCalled();
   });
 
   // Each press is left to run its full time after it ends, so only the end of
@@ -203,7 +271,7 @@ describe("the phone simulator", () => {
     vi.advanceTimersByTime(LONG_PRESS_MS);
     expect(menu).toHaveBeenCalledTimes(1);
     item.dispatchEvent(new PointerEvent("pointerup", { bubbles: true, pointerType: "mouse" }));
-    item.click();
+    item.dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true, detail: 1 }));
     expect(click).not.toHaveBeenCalled();
 
     uninstall();

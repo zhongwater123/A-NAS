@@ -24,15 +24,15 @@ const snapshotTiming = { rest: 120, fresh: 2000 };
 export function Dock({ entries, focusedID, onOpen, onMinimize, onClose }: DockProps) {
   const rendered = useRenderedEntries(entries);
   const [previewID, setPreviewID] = useState<string>();
-  // A click hides the preview until the pointer leaves that icon, so the
-  // hover and focus that came with the click do not bring it back.
-  const dismissed = useRef<string | undefined>(undefined);
+  // Dismiss until the activation gesture leaves: pointer clicks wait for
+  // pointer leave, while keyboard activation also permits a fresh focus.
+  const dismissed = useRef<{ id: string; keyboard: boolean } | undefined>(undefined);
   const snapshots = useSnapshots(entries);
   const resting = useRef<number | undefined>(undefined);
   useEffect(() => () => window.clearTimeout(resting.current), []);
 
   const changePreview = (id: string, open: boolean) => {
-    if (open && dismissed.current === id) return;
+    if (open && dismissed.current?.id === id) return;
     setPreviewID((current) => (open ? id : current === id ? undefined : current));
   };
   const highlights = useRef(new Map<string, HTMLSpanElement>());
@@ -104,9 +104,12 @@ export function Dock({ entries, focusedID, onOpen, onMinimize, onClose }: DockPr
                   if (element) highlights.current.set(entry.id, element);
                   else highlights.current.delete(entry.id);
                 }}
-                onDismiss={() => {
-                  dismissed.current = entry.id;
+                onDismiss={(keyboard) => {
+                  dismissed.current = { id: entry.id, keyboard };
                   setPreviewID(undefined);
+                }}
+                onBlur={() => {
+                  if (dismissed.current?.id === entry.id && dismissed.current.keyboard) dismissed.current = undefined;
                 }}
                 onPointerEnter={(event) => {
                   if (event.pointerType === "touch") return;
@@ -115,7 +118,7 @@ export function Dock({ entries, focusedID, onOpen, onMinimize, onClose }: DockPr
                 }}
                 onPointerLeave={() => {
                   window.clearTimeout(resting.current);
-                  if (dismissed.current === entry.id) dismissed.current = undefined;
+                  if (dismissed.current?.id === entry.id) dismissed.current = undefined;
                 }}
               />
             </HoverCard.Trigger>

@@ -2364,7 +2364,7 @@ describe("Avatars and nicknames", () => {
     await user.click(screen.getByRole("button", { name: "更换头像" }));
     const picker = screen.getByRole("dialog", { name: "更换头像" });
     await user.upload(within(picker).getByLabelText("从本机选择图片"), pictures.file("older.png"));
-    pictures.paste("newer.png");
+    pictures.paste(picker, "newer.png");
 
     await pictures.complete("newer.png");
     expect(within(picker).getByTestId("cropper").getAttribute("data-image")).toBe("blob:newer.png");
@@ -2411,13 +2411,14 @@ describe("Avatars and nicknames", () => {
     expect(pictures.revoke).not.toHaveBeenCalled();
     await user.click(within(picker).getByRole("tab", { name: "本机图片" }));
 
-    fireEvent.paste(window, { clipboardData: { files: [], getData: () => "ordinary text" } });
+    picker.focus();
+    fireEvent.paste(picker, { clipboardData: { files: [], getData: () => "ordinary text" } });
     expect(within(picker).getByText("正在打开图片…")).toBeTruthy();
     expect(pictures.revoke).not.toHaveBeenCalled();
 
     const oversized = pictures.file("oversized.png");
     Object.defineProperty(oversized, "size", { value: 64 * 1024 * 1024 + 1 });
-    pictures.paste(oversized);
+    pictures.paste(picker, oversized);
     await pictures.complete("older.png", false);
     expect(within(picker).getByRole("alert").textContent).toContain("64 MB 以内");
     expect(within(picker).queryByTestId("cropper")).toBeNull();

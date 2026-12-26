@@ -1,5 +1,5 @@
 import { ArrowLeft, ImagePlus, X, ZoomIn, ZoomOut } from "lucide-react";
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useState } from "react";
 import Cropper, { type Area } from "react-easy-crop";
 
 import type { User } from "../api.generated";
@@ -8,6 +8,7 @@ import { ImageSources } from "./ImageSources";
 import { Banner, messageOf } from "./parts";
 import styles from "./settings.module.css";
 import { type PickedImage, useImageDraft } from "./useImageDraft";
+import { useImagePickerDialog } from "./useImagePickerDialog";
 
 // AvatarDialog lets the user pick a picture from this computer, from their
 // NAS files or from the photo library, crop it to a circle and save it. The
@@ -18,19 +19,13 @@ import { type PickedImage, useImageDraft } from "./useImageDraft";
 const croppedEdge = 512;
 
 export function AvatarDialog({ onClose, onSaved }: { onClose: () => void; onSaved: (user: User) => void }) {
-  const { picked, opening, error, setError, open, reset } = useImageDraft();
   const [saving, setSaving] = useState(false);
 
   const close = useCallback(() => {
     if (!saving) onClose();
   }, [saving, onClose]);
-  useEffect(() => {
-    const onKey = (event: KeyboardEvent) => {
-      if (event.key === "Escape") close();
-    };
-    window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
-  }, [close]);
+  const { dialog, onKeyDown, beforePreview, beforeReselect } = useImagePickerDialog(close);
+  const { picked, opening, error, setError, open, reset } = useImageDraft(beforePreview);
 
   const save = async (pixels: Area) => {
     if (!picked) return;
@@ -51,10 +46,28 @@ export function AvatarDialog({ onClose, onSaved }: { onClose: () => void; onSave
         if (event.target === event.currentTarget) close();
       }}
     >
-      <div className={`${styles.setDialog} ${styles.avd}`} role="dialog" aria-modal="true" aria-label="更换头像">
+      {/* The dialog owns Escape from its focused descendants. */}
+      {/* oxlint-disable-next-line jsx-a11y/no-noninteractive-element-interactions */}
+      <div
+        ref={dialog}
+        tabIndex={-1}
+        onKeyDown={onKeyDown}
+        className={`${styles.setDialog} ${styles.avd}`}
+        role="dialog"
+        aria-modal="true"
+        aria-label="更换头像"
+      >
         <header className={styles.avdHead}>
           {picked ? (
-            <button className={styles.setIconBtn} aria-label="重新选择图片" onClick={() => reset()} disabled={saving}>
+            <button
+              className={styles.setIconBtn}
+              aria-label="重新选择图片"
+              onClick={() => {
+                beforeReselect();
+                reset();
+              }}
+              disabled={saving}
+            >
               <ArrowLeft />
             </button>
           ) : (
@@ -83,6 +96,7 @@ export function AvatarDialog({ onClose, onSaved }: { onClose: () => void; onSave
           <CropStage picked={picked} saving={saving} onCancel={close} onSave={(pixels) => void save(pixels)} />
         ) : (
           <ImageSources
+            dialog={dialog}
             opening={opening}
             onPick={(url, revoke) => void open(url, revoke)}
             onClearError={() => setError("")}

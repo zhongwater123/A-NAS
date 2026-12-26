@@ -9,6 +9,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import App from "./App";
 import type { AppShortcut, MemberShareJob, TodoReminder, Transfer } from "./api.generated";
+import { bootIdentSeenKey } from "./boot/BootSplash";
 import { installTouchInput } from "./lib/touch";
 import { resetSystemUpdate } from "./systemupdate/status";
 import { finishExitAnimation } from "./test/animation";
@@ -811,6 +812,8 @@ describe("A-NAS v1.0.1 desktop", () => {
   });
 
   it("animates the first reorder after a reflow from the current grid cells", async () => {
+    // This is a desktop geometry test, not a first-boot key interception test.
+    localStorage.setItem(bootIdentSeenKey(session.user.id), "1");
     serveDesktop();
     render(<App />);
     const desktop = await screen.findByRole("region", { name: "桌面应用" });

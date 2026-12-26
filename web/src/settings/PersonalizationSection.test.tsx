@@ -347,7 +347,7 @@ describe("Settings → 个性化", () => {
     await user.click(await screen.findByRole("button", { name: "更换图片…" }));
     const dialog = screen.getByRole("dialog", { name: "更换壁纸" });
     await user.upload(within(dialog).getByLabelText("从本机选择图片"), pictures.file("older.png"));
-    pictures.paste("newer.png");
+    pictures.paste(dialog, "newer.png");
 
     await pictures.complete("newer.png");
     const preview = within(dialog).getByRole("img", { name: "新壁纸在桌面上的预览" });
@@ -372,7 +372,7 @@ describe("Settings → 个性化", () => {
     await user.click(await screen.findByRole("button", { name: "更换图片…" }));
     const dialog = screen.getByRole("dialog", { name: "更换壁纸" });
     await user.upload(within(dialog).getByLabelText("从本机选择图片"), pictures.file("older.png"));
-    pictures.paste("newer.png");
+    pictures.paste(dialog, "newer.png");
 
     await pictures.complete("older.png");
     expect(within(dialog).getByRole("status").textContent).toContain("正在打开图片");
@@ -402,7 +402,7 @@ describe("Settings → 个性化", () => {
 
       const oversized = pictures.file("oversized.png");
       Object.defineProperty(oversized, "size", { value: 64 * 1024 * 1024 + 1 });
-      if (method === "paste") pictures.paste(oversized);
+      if (method === "paste") pictures.paste(dialog, oversized);
       if (method === "chooser") await user.upload(within(dialog).getByLabelText("从本机选择图片"), oversized);
       if (method === "drop") {
         fireEvent.drop(within(dialog).getByText("把照片拖到这里"), {
@@ -423,7 +423,7 @@ describe("Settings → 个性化", () => {
       expect(releasedOnRejection).toBe(1);
       expect(sent.images).toHaveLength(0);
 
-      pictures.paste("valid.png");
+      pictures.paste(dialog, "valid.png");
       await pictures.complete("valid.png");
       expect(within(dialog).queryByRole("alert")).toBeNull();
       await user.click(within(dialog).getByRole("button", { name: "设为壁纸" }));

@@ -67,4 +67,25 @@ describe("row gestures", () => {
     gestures.onClick(click(other));
     expect(open).toHaveBeenCalledTimes(3);
   });
+
+  it("opens every nonconsecutive tap when returning to an earlier row", () => {
+    const openFirst = vi.fn();
+    const openSecond = vi.fn();
+    const select = vi.fn();
+    const first = rowGestures({ open: openFirst, select });
+    const second = rowGestures({ open: openSecond, select });
+    recordPointer("touch");
+    first.onClick(click(row));
+    vi.advanceTimersByTime(100);
+    second.onClick(click(other));
+    vi.advanceTimersByTime(100);
+    first.onClick(click(row));
+    expect(openFirst).toHaveBeenCalledTimes(2);
+    expect(openSecond).toHaveBeenCalledTimes(1);
+    // Still suppress a genuinely consecutive second tap and its dblclick.
+    first.onClick(click(row));
+    first.onDoubleClick();
+    expect(openFirst).toHaveBeenCalledTimes(2);
+    expect(select).not.toHaveBeenCalled();
+  });
 });
