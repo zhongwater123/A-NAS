@@ -58,3 +58,15 @@ it("preserves ordinary running progress and existing hold fallback", () => {
   expect(screen.getByText("2 个需处理")).toBeVisible();
   expect(screen.getByRole("button", { name: /2 个需处理.*45%/ })).toBeVisible();
 });
+
+it("names the queued lead and announces exact conflict count before progress", () => {
+  snapshot.external = [item("first", "queued", 0), item("second", "queued", 0)];
+  const { unmount } = render(<TransferIndicator onOpen={vi.fn()} />);
+  expect(screen.getByRole("button", { name: "传输中心：上传 first（等待中） 等 2 个任务，已完成 0%" })).toBeVisible();
+  unmount();
+  snapshot.external = [item("first", "conflict", 0), item("second", "running", 0)];
+  render(<TransferIndicator onOpen={vi.fn()} />);
+  expect(
+    screen.getByRole("button", { name: "传输中心：正在上传 second 等 2 个任务，1 个需处理，总进度 0%" }),
+  ).toBeVisible();
+});
