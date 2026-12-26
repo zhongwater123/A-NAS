@@ -15,10 +15,9 @@ import (
 type ReconcileReport struct {
 	// StagingRemoved counts partial imports abandoned by a crash or restart.
 	StagingRemoved int `json:"stagingRemoved"`
-	// OrphanObjectsRemoved counts content objects that no photo asset
-	// references, left by a crash between publishing and committing, or
-	// between purging and unlinking.
-	OrphanObjectsRemoved int `json:"orphanObjectsRemoved"`
+	// UnreferencedObjects counts originals on disk without an asset in this
+	// Catalog. A restored Catalog may predate them. Leave them in place.
+	UnreferencedObjects int `json:"unreferencedObjects"`
 	// MissingObjects counts referenced originals whose file is gone; their
 	// assets cannot be opened until the original is restored from a backup.
 	MissingObjects int `json:"missingObjects"`
@@ -40,9 +39,9 @@ var knownDerivations = []string{thumbnailDerivation}
 // sheet that went missing is scanned again.
 var sheetDerivations = []string{facesDerivation, petsDerivation}
 
-// Reconcile brings the content store back in line with the Catalog after a
-// crash. It never removes an object that any photo asset references, and it
-// skips staging files that imports are still writing.
+// Reconcile cleans up staging and derived data after a crash. It only
+// reports discrepancies for originals: a missing reference cannot tell a
+// crash leftover from a committed import newer than a database backup.
 func (s *Service) Reconcile(ctx context.Context) (ReconcileReport, error) {
 	s.commitMu.Lock()
 	defer s.commitMu.Unlock()
@@ -66,13 +65,13 @@ func (s *Service) Reconcile(ctx context.Context) (ReconcileReport, error) {
 		report.StagingRemoved++
 	}
 
-	// Rows without assets cannot normally exist, because purge deletes the
-	// row together with its last reference; treat any as orphans as well.
-	if _, err := s.db.ExecContext(ctx, "DELETE FROM objects WHERE NOT EXISTS (SELECT 1 FROM assets WHERE assets.object_id = objects.id OR assets.motion_object_id = objects.id)"); err != nil {
-		return report, err
-	}
+	// Deleting an object row would also discard user corrections. Only a
+	// transaction removing the last asset can establish that it is unused.
 	referenced := make(map[string]bool)
-	rows, err := s.db.QueryContext(ctx, "SELECT id FROM objects")
+	rows, err := s.db.QueryContext(ctx, `
+SELECT id FROM objects WHERE EXISTS (
+    SELECT 1 FROM assets WHERE assets.object_id = objects.id OR assets.motion_object_id = objects.id
+)`)
 	if err != nil {
 		return report, err
 	}
@@ -104,10 +103,7 @@ func (s *Service) Reconcile(ctx context.Context) (ReconcileReport, error) {
 			referenced[id] = true
 			return nil
 		}
-		if err := s.removeObject(id); err != nil {
-			return err
-		}
-		report.OrphanObjectsRemoved++
+		report.UnreferencedObjects++
 		return nil
 	})
 	if err != nil {

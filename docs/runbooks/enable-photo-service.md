@@ -1,7 +1,7 @@
 # 启用相册服务
 
 状态：partial（服务身份、存储与 IPC 已在 Experimental NAS 部署；用户功能验收待完成）
-更新时间：2026-11-11
+更新时间：2026-12-26
 
 ## 目的
 
@@ -82,7 +82,8 @@
   5. 成员上传一张照片；管理员在“设置 → 用户与权限”（`173cbb5499ce` 及更早版本为“账号管理”）中对该成员选择“查看私有图库”，填写原因并输入自己的密码。管理员在相册中看到“只读查看 · <成员>”，可以浏览和下载，但没有修改或复制按钮。
   6. 成员下次登录看到“管理员……开启了对你私有图库的只读查看”通知；管理员点击“结束查看”后，该图库立即从列表消失。
   7. 文件管理中不会因此出现该成员的个人空间。
-- **审计与对账**：`journalctl -u anas-photos` 中启动时的 `photo store reconciled` 报告只在异常停止后出现，正常重启后为空。
+- **审计与对账**：用 `journalctl -u anas-photos` 查看启动时的 `photo store reconciled`。报告全为零时没有这条日志。`UnreferencedObjects`（JSON 中为 `unreferencedObjects`）表示盘上有原件但当前 Catalog 没有照片资产引用，`MissingObjects`（`missingObjects`）表示有引用却找不到原件。任一非零时会告警，差异仍在时下次打开还会报告。先保全整个 `photos` 子卷，再核对恢复点，不要据此删除文件。
+- **数据库缺失**：日志出现 `photo catalog is missing or empty but the object store contains files` 时保留现场。相册会等待重试。按[软件包恢复手册](deploy-a-nas-packages.md#回滚或恢复)核对数据库和原件的备份时间，不要创建空库或清空对象目录。
 - **数据卷故障**：相册服务每 2 秒复查存储区。数据卷离线、只读或被重新挂载时，日志出现 `photo store lost`，桌面相册提示“相册暂时不可用”，其余功能不受影响；卷恢复后相册服务会自行重新打开并记录 `photo service ready`，无需重启服务。若持续停留在不可用，按 `photo store unavailable; waiting` 中的原因排查数据卷，不要手动创建 `photos` 目录。
 
 ## 首次实机部署证据
@@ -111,4 +112,4 @@
 - 架构：[相册技术设计](../architecture/photo-library.md)、[存储与文件](../architecture/storage-and-files.md)
 - 代码：[`anas-photos.service`](../../deploy/systemd/system/anas-photos.service)、[账号](../../deploy/sysusers.d/a-nas.conf)、[`a-nas` 的 `preinst`](../../deploy/debian/a-nas/DEBIAN/preinst)、[`internal/photoservice`](../../internal/photoservice/photoservice.go)、[`internal/hostops/linux/photos.go`](../../internal/hostops/linux/photos.go)
 - 测试：[root 集成测试](../../internal/hostops/linux/root_photos_integration_test.go)
-- 调查：不涉及
+- 调查：[恢复旧 Catalog 后误删原件](../investigations/2026-12-26-photo-catalog-restore.md)
