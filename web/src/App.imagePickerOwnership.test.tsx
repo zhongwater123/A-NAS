@@ -1,4 +1,4 @@
-import { fireEvent, render, screen, within } from "@testing-library/react";
+import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { expect, it, vi } from "vitest";
 
@@ -102,7 +102,7 @@ it.each(["avatar", "wallpaper"] as const)("sibling Escape does not discard the o
     if (!fx.picker.isConnected) return;
     fireEvent.keyDown(close, { key: "Escape" });
     expect(fx.picker.isConnected).toBe(false);
-    expect(fx.opener).toHaveFocus();
+    await waitFor(() => expect(fx.opener).toHaveFocus());
     expect(fx.pictures.revoke.mock.calls).toEqual([["blob:original.png"]]);
     fx.noWrites();
   } finally {
@@ -136,7 +136,7 @@ it.each([
     fx.noWrites();
     if (!fx.picker.isConnected) return;
     await fx.user.click(within(fx.picker).getByRole("button", { name: "关闭" }));
-    expect(fx.opener).toHaveFocus();
+    await waitFor(() => expect(fx.opener).toHaveFocus());
   } finally {
     fx.cleanup();
   }
@@ -183,7 +183,7 @@ it.each(["avatar", "wallpaper"] as const)(
       if (!fx.picker.isConnected) return;
       fireEvent.keyDown(tab, { key: "Escape" });
       expect(fx.picker.isConnected).toBe(false);
-      expect(fx.opener).toHaveFocus();
+      await waitFor(() => expect(fx.opener).toHaveFocus());
       fx.noWrites();
     } finally {
       fx.cleanup();
@@ -217,7 +217,7 @@ it.each([
     expect(fx.picker.contains(document.activeElement)).toBe(true);
     await fx.user.keyboard("{Escape}");
     expect(fx.picker.isConnected).toBe(false);
-    expect(fx.opener).toHaveFocus();
+    await waitFor(() => expect(fx.opener).toHaveFocus());
     fx.noWrites();
   } finally {
     fx.cleanup();
@@ -238,7 +238,7 @@ it.each(["avatar", "wallpaper"] as const)(
       expect(fx.picker.contains(document.activeElement)).toBe(true);
       await fx.user.keyboard("{Escape}");
       expect(fx.picker).not.toBeInTheDocument();
-      expect(fx.opener).toHaveFocus();
+      await waitFor(() => expect(fx.opener).toHaveFocus());
 
       await fx.user.click(fx.opener);
       const second = within(fx.settings).getByRole("dialog", { name: title(kind) });
@@ -247,7 +247,7 @@ it.each(["avatar", "wallpaper"] as const)(
       expect(second.contains(document.activeElement)).toBe(true);
       await fx.user.keyboard("{Escape}");
       expect(second).not.toBeInTheDocument();
-      expect(fx.opener).toHaveFocus();
+      await waitFor(() => expect(fx.opener).toHaveFocus());
       fx.noWrites();
     } finally {
       fx.cleanup();

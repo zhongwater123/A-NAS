@@ -1,5 +1,7 @@
 import { useState } from "react";
 
+import { appWindowShown } from "./useWindowShown";
+
 // useReturnFocus is what a dialog opened over the window calls as it closes,
 // with Radix as its onCloseAutoFocus: the focus goes back to what had it when
 // the dialog opened, such as the photo viewer's 加入相册, so that the viewer's
@@ -11,7 +13,12 @@ export function useReturnFocus() {
   const [opener] = useState(() => document.activeElement);
   return (event?: Event) => {
     event?.preventDefault();
-    if (opener instanceof HTMLElement && opener.isConnected && document.activeElement?.contains(opener))
+    if (
+      opener instanceof HTMLElement &&
+      opener.isConnected &&
+      appWindowShown(opener) &&
+      document.activeElement?.contains(opener)
+    )
       opener.focus({ preventScroll: true });
   };
 }
