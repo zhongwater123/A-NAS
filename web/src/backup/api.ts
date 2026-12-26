@@ -1,12 +1,14 @@
 import { APIError, call, client, normalizeAPIError } from "../api/client";
 import { errorCodeText, errorText } from "../api/errorMessages";
 import { receipt } from "../api/receipt";
-import type { Snapshot, SnapshotEntry, SnapshotSchedule, SnapshotScheduleSettings } from "../api.generated";
+import type { FileEntry, Snapshot, SnapshotEntry, SnapshotSchedule, SnapshotScheduleSettings } from "../api.generated";
 import { validateSnapshot } from "../backup.validators.generated";
 import { validateFileEntry } from "../file-entry.validators.generated";
 import { announceRestored, announceTrashed } from "../files/changes";
 import { compareEntries } from "../lib/fileNames";
+import { validateSnapshotMatch } from "../snapshot-match.validators.generated";
 import { validateSnapshotSchedule } from "../snapshot-schedule.validators.generated";
+import { validateSnapshotSearch } from "../snapshot-search.validators.generated";
 
 export type {
   RemovedEntry,
@@ -129,9 +131,23 @@ export async function restoreEntry(
 }
 export const listRemovedEntries = (spaceId: string, signal?: AbortSignal) =>
   call(client.GET("/api/v1/spaces/{spaceId}/removed-entries", { ...space(spaceId), signal }));
-// listVersions reads the versions snapshots hold of a file in the space.
+// listVersions reads the live catalog path and versions of a file or directory.
 export const listVersions = (fileId: string, signal?: AbortSignal) =>
-  call(client.GET("/api/v1/files/{fileId}/versions", { params: { path: { fileId } }, signal }));
+  receipt(
+    client.GET("/api/v1/files/{fileId}/versions", { params: { path: { fileId } }, signal }),
+    200,
+    // The endpoint reports the live name and path, but no current file ID.
+    (data) => validateSnapshotMatch(data) && !!data?.name && data.path.split("/").at(-1) === data.name,
+  );
+
+// Actionable history must still belong to the entry opened by the person.
+// A parent folder may have been renamed; the basename must remain the same.
+export const listVerifiedFileVersions = async (file: Pick<FileEntry, "id" | "name" | "kind">, signal?: AbortSignal) => {
+  const found = await listVersions(file.id, signal);
+  if (!found.inSpace || found.name !== file.name || found.kind !== file.kind)
+    throw new APIError(200, "malformed_response");
+  return found;
+};
 const scheduleReceipt = (spaceId: string, pending: ReturnType<typeof getScheduleResponse>) =>
   receipt(pending, 200, (data) => validateSnapshotSchedule(data) && data?.spaceId === spaceId);
 const getScheduleResponse = (spaceId: string, signal?: AbortSignal) =>
@@ -150,11 +166,13 @@ export const scheduleSaveUnconfirmed = (error: unknown) => {
   return status !== 422 && !refused(error);
 };
 export const searchSnapshots = (spaceId: string, query: string, signal?: AbortSignal) =>
-  call(
+  receipt(
     client.GET("/api/v1/spaces/{spaceId}/snapshot-search", {
       params: { path: { spaceId }, query: { q: query } },
       signal,
     }),
+    200,
+    validateSnapshotSearch,
   );
 
 // messageOf words a failed request for people; the server's messages are for logs.

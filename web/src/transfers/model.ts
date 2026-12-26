@@ -1,7 +1,7 @@
 import { errorCodeText } from "../api/errorMessages";
 import { formatRate } from "../lib/bytes";
 import { spaceLabel } from "../lib/spaces";
-import { aboutDuration } from "../lib/time";
+import { aboutDuration, formatDate } from "../lib/time";
 import type { Transfer, TransferDirection, TransferLocation } from "./api";
 import type {
   ExternalUpload,
@@ -328,8 +328,8 @@ export function speedText(bytesPerSecond: number, remainingBytes: number): strin
   return [formatRate(bytesPerSecond), formatRemaining(remainingBytes, bytesPerSecond)].filter(Boolean).join(" · ");
 }
 
-export function formatClock(value: number): string {
-  return new Intl.DateTimeFormat("zh-CN", { hour: "2-digit", minute: "2-digit", hour12: false }).format(value);
+export function formatClock(value: number, timeZone?: string): string {
+  return formatDate(value, { hour: "2-digit", minute: "2-digit", hour12: false, timeZone });
 }
 
 // dayLabel names the day a transfer finished for the history's headings.

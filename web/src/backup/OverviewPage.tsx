@@ -18,6 +18,7 @@ import workspaceStyles from "../ui/workspace.module.css";
 import type { Snapshot } from "./api";
 import { protectionReadState, type SpaceData, SpaceReadRetry, useBackup } from "./BackupCenter";
 import styles from "./backup.module.css";
+import { compareInstant } from "./chronology";
 import {
   describeSchedule,
   formatCount,
@@ -80,7 +81,7 @@ export function OverviewPage() {
   // the subset that happened to answer.
   const all = incomplete
     ? []
-    : states.flatMap((state) => state.data.snapshots ?? []).sort((a, b) => b.createdAt.localeCompare(a.createdAt));
+    : states.flatMap((state) => state.data.snapshots ?? []).sort((a, b) => compareInstant(b.createdAt, a.createdAt));
   const latest = all[0];
   const oldest = all.at(-1);
   const upcoming = incomplete
@@ -88,7 +89,7 @@ export function OverviewPage() {
     : scheduled
         .map((state) => ({ state, at: state.data.schedule?.nextRunAt }))
         .filter((item): item is { state: SpaceState; at: string } => Boolean(item.at))
-        .sort((a, b) => a.at.localeCompare(b.at))[0];
+        .sort((a, b) => compareInstant(a.at, b.at))[0];
   const plans = new Set(scheduled.map((state) => describeSchedule(state.data.schedule!)));
 
   let tone: Tone;
@@ -114,7 +115,7 @@ export function OverviewPage() {
   } else if (waiting.length > 0 && scheduled.length === states.length) {
     const some = waiting.length < states.length;
     const names = some ? waiting.map((state) => spaceLabel(state.space)).join("、") : "";
-    const next = waiting.flatMap((state) => state.data.schedule?.nextRunAt ?? []).sort()[0];
+    const next = waiting.flatMap((state) => state.data.schedule?.nextRunAt ?? []).sort(compareInstant)[0];
     tone = some ? "attention" : "idle";
     label = some ? "部分空间还没有快照" : "还没有快照";
     headline = firstSnapshotText(names, next);
@@ -520,12 +521,15 @@ function ActivityStrip({ snapshots }: { snapshots: Snapshot[] }) {
   const days = Array.from({ length: stripDays }, (_, index) => {
     const day = new Date(today.getFullYear(), today.getMonth(), today.getDate() - (stripDays - 1 - index));
     const next = new Date(day.getFullYear(), day.getMonth(), day.getDate() + 1);
-    const count = snapshots.filter((snapshot) => {
-      const at = new Date(snapshot.createdAt);
-      return at >= day && at < next;
-    }).length;
-    return { day, count };
+    return { day, start: day.getTime(), end: next.getTime(), count: 0 };
   });
+  // Each snapshot belongs to at most one of these local calendar days.
+  // Compare actual midnight boundaries rather than assuming every day is 24 hours.
+  for (const snapshot of snapshots) {
+    const at = new Date(snapshot.createdAt).getTime();
+    const bucket = days.find((day) => at >= day.start && at < day.end);
+    if (bucket) bucket.count++;
+  }
   const peak = Math.max(1, ...days.map((item) => item.count));
   return (
     <div className={styles.bkStrip}>

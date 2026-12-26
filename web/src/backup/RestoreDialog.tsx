@@ -1,5 +1,5 @@
 import { ArchiveRestore, ChevronRight, CornerLeftUp, Folder, FolderOpen, MapPin, Trash2 } from "lucide-react";
-import { FormEvent, useEffect, useEffectEvent, useRef, useState } from "react";
+import { FormEvent, useEffect, useEffectEvent, useId, useRef, useState } from "react";
 
 import { APIError } from "../api/client";
 import type { FileEntry, Space } from "../api.generated";
@@ -62,7 +62,7 @@ export function RestoreDialog({
 }: {
   request: RestoreRequest;
   onClose: () => void;
-  onBackground: () => void;
+  onBackground?: () => void;
   onRestored: (entry: FileEntry, location: string, folders: Crumb[]) => void;
   onFailed: (message: string) => void;
   onReview?: (attempt: RestoreAttempt) => void;
@@ -70,6 +70,7 @@ export function RestoreDialog({
   onOpenTrash?: () => void;
 }) {
   const { space, snapshot, entry } = request;
+  const formId = useId();
   const initialName = request.name ?? entry.name;
   const [target, setTarget] = useState<Crumb[]>();
   const [lookupAttempt, setLookupAttempt] = useState(0);
@@ -171,11 +172,12 @@ export function RestoreDialog({
   const clash = !busy && name.trim() !== "" && Boolean(taken?.has(nameKey(name)));
   const alternative = restoredName(name.trim() || initialName, entry.kind);
 
+  const canBackground = Boolean(onBackground);
   useEffect(() => {
-    if (!busy || hidden) return;
+    if (!busy || hidden || !canBackground) return;
     const timer = window.setTimeout(() => setSlow(true), backgroundAfter);
     return () => window.clearTimeout(timer);
-  }, [busy, hidden]);
+  }, [busy, hidden, canBackground]);
 
   const submit = async (event?: FormEvent) => {
     event?.preventDefault();
@@ -227,7 +229,7 @@ export function RestoreDialog({
   };
 
   const toBackground = () => {
-    if (phase.current !== "sending") return;
+    if (!onBackground || phase.current !== "sending") return;
     hiddenRef.current = true;
     setHidden(true);
     onBackground();
@@ -272,7 +274,7 @@ export function RestoreDialog({
       onClose={onClose}
       footer={
         <>
-          {busy && slow ? (
+          {busy && slow && canBackground ? (
             <button type="button" className={workspaceStyles.bkSecondary} onClick={toBackground}>
               在后台继续
             </button>
@@ -283,7 +285,7 @@ export function RestoreDialog({
           )}
           <button
             type="submit"
-            form="bk-restore-form"
+            form={formId}
             className={workspaceStyles.bkPrimary}
             disabled={picking || !target || !taken || busy || !name.trim() || clash}
           >
@@ -299,7 +301,7 @@ export function RestoreDialog({
         </>
       }
     >
-      <form id="bk-restore-form" className="bk-restore" onSubmit={(event) => void submit(event)}>
+      <form id={formId} className="bk-restore" onSubmit={(event) => void submit(event)}>
         {request.inTrash && (
           <div className={styles.bkTrashHint}>
             <Trash2 />

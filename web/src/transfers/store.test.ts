@@ -1209,10 +1209,10 @@ describe("the upload queue", () => {
       const reading = store.refresh();
       await store.download(["file:a"]);
       expect(store.getSnapshot().server).toEqual([started]);
-      // Sent before the download began, so it does not know of it.
+      // Sent before the download began; its reply must not erase the new ticket.
       older.resolve([]);
       await reading;
-      expect(store.getSnapshot().server).toEqual([]);
+      expect(store.getSnapshot().server).toEqual([started]);
       await vi.advanceTimersByTimeAsync(500);
       expect(list).toHaveBeenCalledTimes(2);
       expect(store.getSnapshot().server).toMatchObject([{ id: "download-new", state: "completed" }]);

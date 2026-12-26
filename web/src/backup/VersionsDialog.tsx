@@ -1,6 +1,7 @@
 import { CopyPlus, Download, History, RotateCcw } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 
+import { APIError } from "../api/client";
 import type { FileEntry, Space } from "../api.generated";
 import { listEntries } from "../files/api";
 import { formatBytes } from "../lib/bytes";
@@ -9,7 +10,7 @@ import { Dialog, EmptyState, EntryIcon, Notice, Spinner } from "../ui/workspace"
 import workspaceStyles from "../ui/workspace.module.css";
 import {
   canRetryBackupRead,
-  listVersions,
+  listVerifiedFileVersions,
   messageOf,
   refused,
   restoreEntry,
@@ -62,6 +63,7 @@ function FileVersions({ file, space, folders, onClose }: VersionsDialogProps) {
   const [error, setError] = useState("");
   const [retryRead, setRetryRead] = useState(false);
   const [readAttempt, setReadAttempt] = useState(0);
+  const [savedRetry, setSavedRetry] = useState<{ entry: FileEntry; version: SnapshotVersion }>();
   const [replacing, setReplacing] = useState<{ version: SnapshotVersion; entry: FileEntry; path: string }>();
   const [replaceError, setReplaceError] = useState("");
   const [copying, setCopying] = useState<RestoreRequest>();
@@ -71,22 +73,24 @@ function FileVersions({ file, space, folders, onClose }: VersionsDialogProps) {
   const [checking, setChecking] = useState(false);
   // Either sheet can receive keyboard events. Claim the interaction before
   // React renders disabled controls.
-  const action = useRef<"check" | "confirm" | "replace" | undefined>(undefined);
+  const action = useRef<"check" | "confirm" | "replace" | "copy" | undefined>(undefined);
 
   useEffect(() => {
     const controller = new AbortController();
     const { signal } = controller;
-    listVersions(file.id, signal)
+    listVerifiedFileVersions({ id: file.id, name: file.name, kind: file.kind }, signal)
       .then((items) => {
         if (!signal.aborted) setMatch(items);
       })
       .catch((caught: unknown) => {
         if (signal.aborted) return;
         setError(messageOf(caught));
-        setRetryRead(canRetryBackupRead(caught));
+        setRetryRead(
+          canRetryBackupRead(caught) || (caught instanceof APIError && caught.code === "malformed_response"),
+        );
       });
     return () => controller.abort();
-  }, [file.id, readAttempt]);
+  }, [file.id, file.name, file.kind, readAttempt]);
 
   const currentFolders = match ? match.path.split("/").slice(0, -1) : folders;
   const location = [spaceLabel(space), ...currentFolders].join(" / ");
@@ -95,7 +99,9 @@ function FileVersions({ file, space, folders, onClose }: VersionsDialogProps) {
     name: snapshotTitle({ name: version.snapshotName, origin: version.origin }),
     createdAt: version.createdAt,
   });
-  const copy = (version: SnapshotVersion) =>
+  const copy = (version: SnapshotVersion) => {
+    if (action.current) return;
+    action.current = "copy";
     setCopying({
       space,
       folders: currentFolders,
@@ -103,6 +109,15 @@ function FileVersions({ file, space, folders, onClose }: VersionsDialogProps) {
       entry: { id: version.entryId, name: entry.name, kind: "file" },
       name: restoredName(entry.name, "file"),
     });
+  };
+  const closeCopy = () => {
+    if (action.current !== "copy") return;
+    action.current = undefined;
+    setCopying(undefined);
+  };
+  const closeHistory = () => {
+    if (action.current !== "copy") onClose();
+  };
   const clearHistory = () => {
     setCurrent(undefined);
     setMatch(undefined);
@@ -131,7 +146,7 @@ function FileVersions({ file, space, folders, onClose }: VersionsDialogProps) {
         setError(movedFile);
         return;
       }
-      const found = await listVersions(original.id, signal);
+      const found = await listVerifiedFileVersions(original, signal);
       // History is keyed by the file's current path, not the snapshot path.
       // Do not silently transfer an open confirmation to a different file.
       if (!found.inSpace || found.kind !== "file" || found.name !== original.name || found.path !== unconfirmed.path) {
@@ -148,7 +163,35 @@ function FileVersions({ file, space, folders, onClose }: VersionsDialogProps) {
     }
   };
 
-  const canChoose = Boolean(!busy && !checking && !replacing && match && current?.spaceId === space.id);
+  const retrySavedHistory = async () => {
+    if (action.current || !savedRetry) return;
+    const signal = lifetime.current?.signal;
+    action.current = "check";
+    setChecking(true);
+    setError("");
+    try {
+      const found = await listVerifiedFileVersions(savedRetry.entry, signal);
+      if (signal?.aborted) return;
+      setCurrent(savedRetry.entry);
+      setMatch(found);
+      setSavedRetry(undefined);
+      setNotice({
+        tone: "success",
+        text: `已还原到 ${versionTime(savedRetry.version)} 的版本：“${[spaceLabel(space), ...found.path.split("/")].join(" / ")}”。`,
+      });
+    } catch (caught) {
+      if (signal?.aborted) return;
+      setError("暂时无法读取已还原文件的位置和历史版本。");
+      if (!canRetryBackupRead(caught) && !(caught instanceof APIError && caught.code === "malformed_response")) {
+        setSavedRetry(undefined);
+      }
+    } finally {
+      action.current = undefined;
+      if (!signal?.aborted) setChecking(false);
+    }
+  };
+
+  const canChoose = Boolean(!busy && !checking && !replacing && !copying && match && current?.spaceId === space.id);
   const chooseReplacement = (version: SnapshotVersion) => {
     if (action.current || !canChoose || !current || !match) return;
     action.current = "confirm";
@@ -177,6 +220,7 @@ function FileVersions({ file, space, folders, onClose }: VersionsDialogProps) {
       const inPlace = restored.name === target.name;
       setReplacing(undefined);
       setUnconfirmed(undefined);
+      setSavedRetry(undefined);
       clearHistory();
 
       // A parent keeps its ID through a rename. Read the saved file's own
@@ -189,7 +233,16 @@ function FileVersions({ file, space, folders, onClose }: VersionsDialogProps) {
             : `未在原位置还原，已另存为“${path}”。`,
         });
       report(restored.name);
-      const savedHistory = await listVersions(restored.id).catch(() => undefined);
+      const savedHistory = await listVerifiedFileVersions(restored).catch((caught: unknown) => {
+        if (
+          inPlace &&
+          restored.spaceId === space.id &&
+          (canRetryBackupRead(caught) || (caught instanceof APIError && caught.code === "malformed_response"))
+        ) {
+          setSavedRetry({ entry: restored, version });
+        }
+        return undefined;
+      });
       if (savedHistory && restored.spaceId === space.id) {
         report([spaceLabel(space), ...savedHistory.path.split("/")].join(" / "));
       }
@@ -201,7 +254,7 @@ function FileVersions({ file, space, folders, onClose }: VersionsDialogProps) {
               (item) => item.kind === "file" && item.name === target.name,
             );
         if (original) {
-          const found = inPlace ? savedHistory : await listVersions(original.id);
+          const found = inPlace ? savedHistory : await listVerifiedFileVersions(original);
           if (found) {
             setCurrent(original);
             setMatch(found);
@@ -240,21 +293,27 @@ function FileVersions({ file, space, folders, onClose }: VersionsDialogProps) {
         title="历史版本"
         icon={<History />}
         wide
-        busy={busy}
-        onClose={onClose}
+        busy={busy || Boolean(copying)}
+        onClose={closeHistory}
         footer={
           <>
             {unconfirmed && (
               <button
                 type="button"
                 className={workspaceStyles.bkSecondary}
-                disabled={busy || checking || Boolean(replacing)}
+                disabled={busy || checking || Boolean(replacing) || Boolean(copying)}
                 onClick={() => void refreshOriginal()}
               >
                 刷新原位置
               </button>
             )}
-            <button type="button" className={workspaceStyles.bkSecondary} data-autofocus onClick={onClose}>
+            <button
+              type="button"
+              className={workspaceStyles.bkSecondary}
+              data-autofocus
+              disabled={Boolean(copying)}
+              onClick={closeHistory}
+            >
               完成
             </button>
           </>
@@ -290,11 +349,16 @@ function FileVersions({ file, space, folders, onClose }: VersionsDialogProps) {
         {error ? (
           <Notice tone="danger">
             {error}
-            {retryRead && (
+            {(retryRead || savedRetry) && (
               <button
                 type="button"
                 className={workspaceStyles.bkLink}
+                disabled={checking || busy}
                 onClick={() => {
+                  if (savedRetry) {
+                    void retrySavedHistory();
+                    return;
+                  }
                   setError("");
                   setRetryRead(false);
                   setReadAttempt((attempt) => attempt + 1);
@@ -350,6 +414,7 @@ function FileVersions({ file, space, folders, onClose }: VersionsDialogProps) {
                     className={styles.bkTextButton}
                     aria-label={`把 ${versionTime(version)} 的版本另存一份`}
                     title="在原文件夹另存一份，不动现在的文件"
+                    disabled={busy || checking || Boolean(replacing) || Boolean(copying)}
                     onClick={() => copy(version)}
                   >
                     <CopyPlus />
@@ -422,14 +487,13 @@ function FileVersions({ file, space, folders, onClose }: VersionsDialogProps) {
       {copying && (
         <RestoreDialog
           request={copying}
-          onClose={() => setCopying(undefined)}
-          onBackground={() => undefined}
+          onClose={closeCopy}
           onRestored={(restored) => {
-            setCopying(undefined);
+            closeCopy();
             setNotice({ tone: "success", text: `已另存为“${restored.name}”。` });
           }}
           onFailed={(message) => {
-            setCopying(undefined);
+            closeCopy();
             setNotice({ tone: "danger", text: message });
           }}
         />

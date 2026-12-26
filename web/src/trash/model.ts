@@ -198,6 +198,9 @@ export interface BatchOutcome {
   skipped: TrashItem[];
   gone: BinItem[];
   failed: string[];
+  unconfirmed?: TrashItem;
+  unattempted: BinItem[];
+  unresolved: TrashItem[];
 }
 
 export const emptyOutcome = (): BatchOutcome => ({
@@ -207,11 +210,17 @@ export const emptyOutcome = (): BatchOutcome => ({
   skipped: [],
   gone: [],
   failed: [],
+  unattempted: [],
+  unresolved: [],
 });
 
 // restoreSummary words what restoring several items did.
 export function restoreSummary(outcome: BatchOutcome): { text: string; tone: "success" | "error" } {
-  let restored = outcome.done.length ? `已恢复 ${outcome.done.length} 项` : "没有恢复任何项目";
+  let restored = outcome.done.length
+    ? `已恢复 ${outcome.done.length} 项`
+    : outcome.unconfirmed
+      ? "尚无已确认恢复的项目"
+      : "没有恢复任何项目";
   const how = [];
   if (outcome.renamed) how.push(`${outcome.renamed} 项改用了新名称`);
   if (outcome.replaced) how.push(`${outcome.replaced} 项替换了同名文件，原来的文件已移到回收站`);
@@ -220,7 +229,10 @@ export function restoreSummary(outcome: BatchOutcome): { text: string; tone: "su
   if (outcome.skipped.length) parts.push(`跳过 ${outcome.skipped.length} 项，仍在回收站中`);
   if (outcome.gone.length) parts.push(`${outcome.gone.length} 项已不在回收站`);
   if (outcome.failed.length) parts.push(`${outcome.failed.length} 项失败：${outcome.failed[0]}`);
-  return { text: parts.join("；"), tone: outcome.failed.length ? "error" : "success" };
+  if (outcome.unconfirmed) parts.push(`“${outcome.unconfirmed.name}”的恢复结果未确认，请核对回收站`);
+  if (outcome.unattempted.length) parts.push(`另有 ${outcome.unattempted.length} 项未尝试`);
+  if (outcome.unresolved.length) parts.push(`另有 ${outcome.unresolved.length} 项同名冲突未处理`);
+  return { text: parts.join("；"), tone: outcome.failed.length || outcome.unconfirmed ? "error" : "success" };
 }
 
 // restoredText words where a single restored item went and under what name.

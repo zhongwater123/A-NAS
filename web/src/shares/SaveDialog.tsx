@@ -1,6 +1,6 @@
 import { useQuery } from "@tanstack/react-query";
 import { ChevronRight, Folder, FolderPlus, HardDrive, LoaderCircle, Users, X } from "lucide-react";
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 
 import { accessLost } from "../api/access";
 import { APIError } from "../api/client";
@@ -110,18 +110,22 @@ export function SaveDialog({
   const spaceReady = (discoveryOutcome ?? spaceProof.state) === "ready" && Boolean(space);
   const [trail, setTrail] = useState<FileEntry[]>([]);
   const [operationError, setError] = useState("");
-  const [working, setWorking] = useState<"" | "save" | "create">("");
+  const [working, setWorking] = useState<"" | "save" | "create" | "check-create">("");
+  const [unknownCreates, setUnknownCreates] = useState<ReadonlyMap<string, string>>(() => new Map());
   const busy = working !== "";
   const [provenKey, setProvenKey] = useState<string>();
   const [naming, setNaming] = useState<string>();
   const begin = useDialogAttempts();
   const layer = useRef<HTMLDivElement>(null);
   const parentId = trail.at(-1)?.id ?? "";
+  const parentKey = JSON.stringify([spaceId, parentId]);
+  const unknownCreate = unknownCreates.get(parentKey);
+  const listingKey = ["shares", "save-target", spaceId, parentId, spaceProof.epoch] as const;
   // A denied discovery retires the entire previous key lifetime. Even if the
   // observer still holds data, a successful discovery must get a new listing.
   const listing = useQuery(
     {
-      queryKey: ["shares", "save-target", spaceId, parentId, spaceProof.epoch],
+      queryKey: listingKey,
       queryFn: ({ signal }) => listEntries(spaceId, parentId, signal),
       enabled: spaceReady,
       select: foldersOnly,
@@ -131,12 +135,19 @@ export function SaveDialog({
     discoveryClient,
   );
   const key = JSON.stringify([spaceId, parentId, spaceProof.epoch]);
+  const listingOwner = useRef<{ key: string; ready: boolean }>(undefined);
+  useLayoutEffect(() => {
+    listingOwner.current = { key, ready: spaceReady };
+  }, [key, spaceReady]);
   const revoked = accessLost(listing.error);
   const verified = spaceReady && !revoked && (listing.isSuccess || provenKey === key);
   const folders = verified ? (listing.data ?? []) : [];
   const loading = discovery.isLoading || listing.isLoading;
-  const error =
+  const readError =
     operationError || (discovery.error ? errorText(discovery.error) : listing.error ? errorText(listing.error) : "");
+  const error = [unknownCreate && `“${unknownCreate}”创建结果未确认，先核对当前文件夹。`, readError]
+    .filter(Boolean)
+    .join(" ");
   // A transient retry may retain the current folder's last proof, but a
   // rejected destination is retired until this exact key succeeds again.
   const proven = revoked ? undefined : listing.isSuccess ? key : provenKey;
@@ -153,9 +164,31 @@ export function SaveDialog({
     if (discovery.isError || missingSpace) void discovery.refetch({ cancelRefetch: false });
     else void listing.refetch({ cancelRefetch: false });
   }
+  const focusOwner = useRef<{ opener: Element | null; entered: boolean }>(undefined);
+  useLayoutEffect(() => {
+    focusOwner.current = { opener: layer.current?.ownerDocument.activeElement ?? null, entered: false };
+  }, []);
   useEffect(() => {
-    layer.current?.querySelector<HTMLElement>(`.${styles.shSaveSpaces} button`)?.focus();
-  }, [spaces.length]);
+    const dialog = layer.current;
+    const owner = focusOwner.current;
+    if (!dialog || !owner) return;
+    const doc = dialog.ownerDocument;
+    const active = doc.activeElement;
+    const inside = active && active.isConnected && dialog.contains(active);
+    // Discovery can add or replace spaces while the person is using another
+    // control. Keep that focus; only place the default or recover lost focus.
+    if (inside && !active.matches(":disabled")) {
+      owner.entered = true;
+      return;
+    }
+    if (active && active.isConnected && !inside && active !== doc.body && active !== doc.documentElement) {
+      if (owner.entered || active !== owner.opener) return;
+    }
+    const first = dialog.querySelector<HTMLButtonElement>(`.${styles.shSaveSpaces} button:not(:disabled)`);
+    if (!first) return;
+    first.focus();
+    owner.entered = true;
+  }, [spaces]);
 
   const { chosen, bytes } = useMemo(() => summarizeSelection(share.entries, entryIds), [share.entries, entryIds]);
   const summary = chosen.length === 1 ? leaf(chosen[0].path) : `${leaf(chosen[0]?.path ?? "")} 等 ${chosen.length} 项`;
@@ -180,34 +213,84 @@ export function SaveDialog({
         folders: trail.map(({ id, name }) => ({ id, name })),
       });
     } catch (error) {
-      if (request.current()) setError(errorText(error));
+      if (request.current()) {
+        setError(
+          error instanceof APIError && error.code === "malformed_response"
+            ? "保存结果待确认，请先核对已有保存任务，或在原目标重试。"
+            : errorText(error),
+        );
+      }
     } finally {
       if (request.finish()) setWorking("");
     }
   };
   const create = async () => {
     const name = naming?.trim();
-    if (!name || busy || !verified || !space) return;
+    if (!name || busy || !verified || !space || unknownCreate !== undefined) return;
+    const request = begin();
+    if (!request) return;
     setWorking("create");
     setError("");
     try {
       const folder = await createDirectory(spaceId, parentId, name);
+      if (!request.current()) return;
       if (
         !folder?.id ||
         folder.kind !== "directory" ||
+        folder.name !== name ||
         folder.spaceId !== spaceId ||
         (folder.parentId ?? "") !== parentId
       ) {
-        throw new APIError(201, "malformed_response");
+        // The success channel did not identify the exact requested child.
+        setUnknownCreates((current) => new Map(current).set(parentKey, name));
+        return;
       }
       // The create receipt identifies the child; it does not list that child.
-      navigate([...trail, folder]);
+      if (listingOwner.current?.key === key && listingOwner.current.ready) navigate([...trail, folder]);
     } catch (error) {
-      setError(errorText(error));
+      if (!request.current()) return;
+      // A lost transport reply or an invalid creation receipt cannot tell
+      // us whether the requested directory was already created.
+      if (
+        error instanceof APIError &&
+        ((error.status === 0 && (error.code === "network_error" || error.code === "malformed_response")) ||
+          (error.status === 201 && error.code === "malformed_response"))
+      ) {
+        setUnknownCreates((current) => new Map(current).set(parentKey, name));
+      } else setError(errorText(error));
     } finally {
-      setWorking("");
+      if (request.finish()) setWorking("");
     }
   };
+  const checkCreate = async () => {
+    if (!unknownCreate || busy || !spaceReady) return;
+    const request = begin();
+    if (!request) return;
+    setWorking("check-create");
+    setError("");
+    const owns = () => request.current() && listingOwner.current?.key === key && listingOwner.current.ready;
+    try {
+      // A read that began before the mkdir cannot settle a later check.
+      // Supersede it and let the existing observer own the fresh read.
+      await discoveryClient.cancelQueries({ queryKey: listingKey, exact: true });
+      if (!owns()) return;
+      const fresh = await listing.refetch({ cancelRefetch: true });
+      if (!owns() || !fresh.isSuccess) return;
+      setUnknownCreates((current) => {
+        if (current.get(parentKey) !== unknownCreate) return current;
+        const next = new Map(current);
+        next.delete(parentKey);
+        return next;
+      });
+      // The current list is evidence of what exists now, not a receipt of
+      // the earlier write. Keep the draft and let the person choose a folder.
+    } catch (error) {
+      if (owns()) setError(errorText(error));
+    } finally {
+      if (request.finish()) setWorking("");
+    }
+  };
+
   return (
     <div
       ref={layer}
@@ -295,7 +378,7 @@ export function SaveDialog({
                   <button
                     type="submit"
                     className={`${styles.shBtn} primary ${styles.small}`}
-                    disabled={busy || !verified || !naming.trim()}
+                    disabled={busy || !verified || unknownCreate !== undefined || !naming.trim()}
                   >
                     创建
                   </button>
@@ -338,7 +421,12 @@ export function SaveDialog({
             {error}
           </p>
         )}
-        {(discovery.isError || missingSpace || listing.isError) && (
+        {unknownCreate !== undefined && spaceReady && !discovery.isError && !missingSpace && (
+          <button type="button" className={styles.shBtn} disabled={busy} onClick={() => void checkCreate()}>
+            核对当前文件夹
+          </button>
+        )}
+        {(discovery.isError || missingSpace || (listing.isError && unknownCreate === undefined)) && (
           <button
             type="button"
             className={styles.shBtn}
@@ -351,7 +439,7 @@ export function SaveDialog({
         <footer className={styles.shDialogFoot}>
           <button
             className={`${styles.shBtn} ${styles.ghost}`}
-            disabled={!verified || busy || naming !== undefined}
+            disabled={!verified || busy || naming !== undefined || unknownCreate !== undefined}
             onClick={() => {
               setNaming("");
             }}

@@ -1,7 +1,6 @@
-import { call, client, watchSession } from "../api/client";
+import { call, client } from "../api/client";
 import { receipt } from "../api/receipt";
 import type { TrashRestore } from "../api.generated";
-import { announceRestored } from "../files/changes";
 
 export const listTrash = async (signal?: AbortSignal) => (await call(client.GET("/api/v1/trash", { signal }))).items;
 // RestoreConflict is what a restore does when its name is taken: ask answers
@@ -14,16 +13,7 @@ const requestRestore = (trashId: string, name: string, conflict: RestoreConflict
     body: { parentId: "", name, conflict },
   });
 
-export async function restoreTrash(trashId: string, name: string, conflict: RestoreConflict = "ask") {
-  const sameSession = watchSession();
-  const restored = await call(requestRestore(trashId, name, conflict));
-  // A completed restore still affects other Files windows in this login,
-  // even if Trash closed after admission. Never notify a different login.
-  if (sameSession()) announceRestored(restored.spaceId);
-  return restored;
-}
-
-// Single restore notices need the HTTP receipt as well as its entry.
+// Restore notices need the HTTP receipt as well as its entry.
 // The panel confirms the scope before announcing success to other windows.
 export const restoreTrashReceipt = (trashId: string, name: string, conflict: RestoreConflict) =>
   call(
