@@ -88,6 +88,10 @@ interface LoadedSelection {
   releasedOnPause?: boolean;
 }
 
+function retainsSelection(source: LoadedSelection | undefined, id: string | undefined, generation: number) {
+  return !!id && !!source && source.id === id && source.generation === generation && !source.failed;
+}
+
 // The media handle can outlive a catalogue entry. Publish load changes
 // separately from playback time so controls follow the actual selection.
 class LoadedSelectionStore {
@@ -111,7 +115,7 @@ export interface Player {
   queue: string[];
   index: number;
   current?: Track;
-  // The selected entry is in the catalog, or is the source already loaded for it.
+  // The selected entry is in the catalog, or is a healthy source already loaded for it.
   canPlayCurrent: boolean;
   // Identifies a selected playback occurrence, not its position in the queue.
   playbackSelection: string;
@@ -135,7 +139,8 @@ export interface Player {
   move: (from: number, to: number, queue: string[], traversal: number) => void;
   queueTraversal: number;
   clearUpcoming: () => void;
-  setVolume: (volume: number) => void;
+  setVolume: (volume: number, pointer?: boolean) => void;
+  finishVolumeGesture: () => void;
   toggleMute: () => void;
   toggleShuffle: () => void;
   cycleRepeat: () => void;
@@ -422,9 +427,13 @@ export function usePlayer({
     [media, loaded, time],
   );
 
+  const volumeGesture = useRef(false);
+  const immediateVolumeSave = useRef(false);
+  const lastSaveAttempt = useRef<{ state: QueueState; generation: number } | undefined>(undefined);
   const save = useCallback(() => {
+    const value = stateRef.current;
+    lastSaveAttempt.current = { state: value, generation: generationRef.current };
     try {
-      const value = stateRef.current;
       const selected = value.queue[value.index];
       const source = loaded.get();
       // A new occurrence can commit before its audio is loaded, even with the same track ID.
@@ -439,8 +448,36 @@ export function usePlayer({
     }
   }, [loaded, positionNow, storageKey]);
   useEffect(() => {
+    const previous = lastSaveAttempt.current;
+    // Continuous pointer volume updates affect the audio immediately, but
+    // need not rewrite the entire queue until the gesture ends. Any actual
+    // queue/selection or mode change still keeps its normal save.
+    if (
+      volumeGesture.current &&
+      !immediateVolumeSave.current &&
+      previous &&
+      previous.generation === generationRef.current &&
+      previous.state.queue === state.queue &&
+      previous.state.index === state.index &&
+      previous.state.queueTraversal === state.queueTraversal &&
+      previous.state.original === state.original &&
+      previous.state.originalPositions === state.originalPositions &&
+      previous.state.shuffle === state.shuffle &&
+      previous.state.repeat === state.repeat
+    )
+      return;
+    immediateVolumeSave.current = false;
     save();
   }, [state, save]);
+  const finishVolumeGesture = useCallback(() => {
+    if (!volumeGesture.current) return;
+    volumeGesture.current = false;
+    if (
+      lastSaveAttempt.current?.state !== stateRef.current ||
+      lastSaveAttempt.current?.generation !== generationRef.current
+    )
+      save();
+  }, [save]);
 
   // A page reload can discard React without running its effect cleanup.
   // Do not touch the audio: a page returning from the back/forward cache
@@ -504,15 +541,20 @@ export function usePlayer({
     [decoding, go, moveTo, release],
   );
 
+  const failedMissing = useCallback(() => {
+    const source = loaded.get();
+    return !!source?.failed && !tracksRef.current.has(source.id);
+  }, [loaded]);
+
   const previous = useCallback(() => {
     const value = stateRef.current;
     if (positionNow() > 3 || (value.index <= 0 && value.repeat !== "all")) {
-      moveTo(0);
+      if (!failedMissing()) moveTo(0);
       return;
     }
     const index = value.index > 0 ? value.index - 1 : value.queue.length - 1;
     go(index, value.queue[index], wantPlay.current || !media().paused);
-  }, [media, go, moveTo, positionNow]);
+  }, [media, go, moveTo, positionNow, failedMissing]);
 
   useEffect(() => {
     const audio = media();
@@ -585,27 +627,37 @@ export function usePlayer({
       }
       next(true);
     };
+    const stopFailedPlayback = () => {
+      wantPlay.current = false;
+      setPlaying(false);
+    };
     const onError = () => {
       const source = currentSource();
       if (!source) return;
+      // A refreshed catalog may omit the loaded track. Its media error
+      // still owns this attempt even when there is no current metadata.
       const track = tracksRef.current.get(source.id);
-      if (!track) return;
-      source.failed = true;
+      const failed = { ...source, failed: true };
+      loaded.set(failed);
       cancelPending();
       setLoading(false);
-      reportError(track);
+      if (track) reportError(track);
       if (!wantPlay.current) return;
       errors.current += 1;
       // Skip an unplayable file, but stop rather than spin through a queue
       // that cannot play at all.
-      if (errors.current < 3 && stateRef.current.queue.length > 1) {
+      if (!admissionRef.current && errors.current < 3 && stateRef.current.queue.length > 1) {
         skip.current = window.setTimeout(() => {
           skip.current = undefined;
-          if (wantPlay.current && loaded.get() === source) next(true);
+          if (!wantPlay.current || loaded.get() !== failed) return;
+          // Saving music sources may have blocked admission since this
+          // error. Stop the failed attempt instead of losing its skip
+          // while still presenting it as playing.
+          if (admissionRef.current) stopFailedPlayback();
+          else next(true);
         }, 1200);
       } else {
-        wantPlay.current = false;
-        setPlaying(false);
+        stopFailedPlayback();
       }
     };
     const events: Array<[string, () => void]> = [
@@ -665,7 +717,7 @@ export function usePlayer({
     // unless it is the source already loaded for this selection.
     const selected = queue[index];
     const source = loaded.get();
-    const retained = source?.id === selected && source?.generation === generationRef.current;
+    const retained = retainsSelection(source, selected, generationRef.current);
     if (!selected || (!tracksRef.current.has(selected) && !retained)) return;
     // A manual play request owns this selection even when it reuses the
     // already-loaded source and doesn't advance the selection generation.
@@ -703,9 +755,9 @@ export function usePlayer({
 
   const seek = useCallback(
     (seconds: number) => {
-      if (Number.isFinite(seconds)) moveTo(seconds);
+      if (Number.isFinite(seconds) && !failedMissing()) moveTo(seconds);
     },
-    [moveTo],
+    [moveTo, failedMissing],
   );
 
   const play = useCallback(
@@ -766,6 +818,8 @@ export function usePlayer({
     },
     [go, setState],
   );
+
+  const enqueue = useCallback((ids: string[]) => insert(ids, false), [insert]);
 
   const jump = useCallback(
     (index: number) => {
@@ -906,19 +960,23 @@ export function usePlayer({
     [setState],
   );
   const setVolume = useCallback(
-    (volume: number) =>
-      setState((value) => ({ ...value, volume: Math.min(1, Math.max(0, volume)), muted: volume <= 0 })),
+    (volume: number, pointer = false) => {
+      volumeGesture.current = pointer;
+      // Keyboard/mute may share the commit with a pointer move.
+      if (!pointer) immediateVolumeSave.current = true;
+      setState((value) => ({ ...value, volume: Math.min(1, Math.max(0, volume)), muted: volume <= 0 }));
+    },
     [setState],
   );
-  const toggleMute = useCallback(
-    () =>
-      setState((value) => ({
-        ...value,
-        muted: !value.muted,
-        volume: value.muted && value.volume === 0 ? 0.5 : value.volume,
-      })),
-    [setState],
-  );
+  const toggleMute = useCallback(() => {
+    volumeGesture.current = false;
+    immediateVolumeSave.current = true;
+    setState((value) => ({
+      ...value,
+      muted: !value.muted,
+      volume: value.muted && value.volume === 0 ? 0.5 : value.volume,
+    }));
+  }, [setState]);
 
   // Media keys, headset buttons and the system media panel.
   const mediaOwner = useRef<object>(null);
@@ -989,8 +1047,7 @@ export function usePlayer({
     queueTraversal: state.queueTraversal,
     index: state.index,
     current,
-    canPlayCurrent:
-      !!current || (!!currentId && loadedSelection?.id === currentId && loadedSelection.generation === generation),
+    canPlayCurrent: !!current || retainsSelection(loadedSelection, currentId, generation),
     playbackSelection: `${generation}:${currentId ?? ""}`,
     playing,
     loading,
@@ -1002,7 +1059,7 @@ export function usePlayer({
     play,
     playShuffled,
     playNext: (ids) => insert(ids, true),
-    enqueue: (ids) => insert(ids, false),
+    enqueue,
     toggle,
     next: () => next(false),
     previous,
@@ -1012,6 +1069,7 @@ export function usePlayer({
     move,
     clearUpcoming,
     setVolume,
+    finishVolumeGesture,
     toggleMute,
     toggleShuffle,
     cycleRepeat,

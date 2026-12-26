@@ -236,12 +236,20 @@ export function folderTracks(folder: Folder): Track[] {
 export type SongSort = "title" | "artist" | "album" | "added" | "duration";
 
 export function sortTracks(tracks: Track[], sort: SongSort, descending = false): Track[] {
-  const compare: Record<SongSort, (left: Track, right: Track) => number> = {
+  if (sort === "artist") {
+    const sorted = tracks
+      .map((track) => ({ track, artist: artistLine(track) }))
+      .sort(
+        (left, right) =>
+          compareText(left.artist, right.artist) ||
+          compareText(left.track.album, right.track.album) ||
+          byAlbumOrder(left.track, right.track),
+      )
+      .map((entry) => entry.track);
+    return descending ? sorted.reverse() : sorted;
+  }
+  const compare: Record<Exclude<SongSort, "artist">, (left: Track, right: Track) => number> = {
     title: (left, right) => compareText(left.title, right.title),
-    artist: (left, right) =>
-      compareText(artistLine(left), artistLine(right)) ||
-      compareText(left.album, right.album) ||
-      byAlbumOrder(left, right),
     album: (left, right) => compareText(left.album, right.album) || byAlbumOrder(left, right),
     added: (left, right) => left.addedAt.localeCompare(right.addedAt),
     duration: (left, right) => (left.durationMs ?? 0) - (right.durationMs ?? 0),

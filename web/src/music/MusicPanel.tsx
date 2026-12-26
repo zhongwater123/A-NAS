@@ -122,7 +122,7 @@ const placeKey = (place: Place) => {
       return `${place.kind}:${place.key}`;
     case "folders":
       return place.sourceRoot
-        ? `source:${JSON.stringify([place.sourceRoot.spaceId, place.sourceRoot.folderId])}`
+        ? `source:${JSON.stringify([place.sourceRoot.spaceId, place.sourceRoot.folderId, place.sourceRoot.relative ?? []])}`
         : `folders:${place.key ?? ""}`;
     default:
       return place.kind;
@@ -341,6 +341,7 @@ function MemberMusicPanel({ userId, onOpenFiles }: Props) {
     markFavorites,
     toggleFavorite,
     locked: favoriteLocked,
+    saving: favoriteSaving,
     check: favoriteCheck,
     checkFavorites,
   } = useFavoriteIntents(userId, client, toast, writeSignal);
@@ -434,11 +435,11 @@ function MemberMusicPanel({ userId, onOpenFiles }: Props) {
   const playlistsRead = useOpeningResource(client, loadAttempt, "playlists", listPlaylists, opening, sessionActive);
   // The newest scan result a sources read is known to reflect: a read that
   // starts after a finished scan was seen needs no refresh for that scan.
-  const sourcesFreshFor = useRef(0);
+  const [sourcesFreshFor, setSourcesFreshFor] = useState(0);
   const readSources = useCallback(async (signal: AbortSignal) => {
     const covers = currentSourceTarget.current ?? 0;
     const result = await listSources(signal);
-    sourcesFreshFor.current = Math.max(sourcesFreshFor.current, covers);
+    setSourcesFreshFor((current) => Math.max(current, covers));
     return result;
   }, []);
   const sourcesRead = useOpeningResource(client, loadAttempt, "sources", readSources, opening, sessionActive);
@@ -467,7 +468,15 @@ function MemberMusicPanel({ userId, onOpenFiles }: Props) {
 
   const scanning = status?.scan.state === "scanning";
   const shown = useWindowShown(appRef);
-  if (!shown && menu) setMenu(undefined);
+  // Transient surfaces belong to the tracks that could be selected in the
+  // accepted catalog. A later scan must not revive an old dialog or let a
+  // stale menu act on a song that is no longer available.
+  const unavailableMenuTarget = useMemo(
+    () => menu?.target.ids.some((id) => !index.byId.has(id)) ?? false,
+    [menu, index.byId],
+  );
+  if (info && library && !index.byId.has(info.id)) setInfo(undefined);
+  if (menu && (!shown || (library && unavailableMenuTarget))) setMenu(undefined);
 
   const refreshSources = useQuery(
     {
@@ -476,7 +485,7 @@ function MemberMusicPanel({ userId, onOpenFiles }: Props) {
         shown &&
         query.state.status !== "error" &&
         sourceRead !== undefined &&
-        sourceRead > sourcesFreshFor.current &&
+        sourceRead > sourcesFreshFor &&
         sources?.custom === true &&
         sources.items.some((source) => !!source.folderId),
       staleTime: Infinity,
@@ -491,7 +500,7 @@ function MemberMusicPanel({ userId, onOpenFiles }: Props) {
           scope === catalogScope.current &&
           sourceRead === currentSourceTarget.current
         ) {
-          sourcesFreshFor.current = Math.max(sourcesFreshFor.current, sourceRead ?? 0);
+          setSourcesFreshFor((current) => Math.max(current, sourceRead ?? 0));
           setSourcesState(() => next);
         }
         return next;
@@ -593,6 +602,20 @@ function MemberMusicPanel({ userId, onOpenFiles }: Props) {
         : "reading"
       : undefined;
   const retryCatalog = () => void catalog.refetch();
+  // A completed scan gives the source path and track reads a common minimum
+  // catalog version. Each can finish first (or wait for an explicit GET).
+  const sourceMetadataPending =
+    sourceRead !== undefined &&
+    sourceRead > sourcesFreshFor &&
+    sources?.custom &&
+    sources.items.some((source) => !!source.folderId);
+  const sourceMetadataRefresh = sourceMetadataPending ? (refreshSources.isError ? "failed" : "reading") : undefined;
+  const sourceCatalogRefresh =
+    sourceRead !== undefined && library && library.version < sourceRead
+      ? catalog.fetchStatus === "idle" && (catalog.isError || (catalog.data !== undefined && catalog.data < sourceRead))
+        ? "failed"
+        : "reading"
+      : undefined;
 
   const pendingHistoryPlays = useRef(0);
   const recentRecovery = useRef<RecentRecovery | undefined>(undefined);
@@ -683,6 +706,9 @@ function MemberMusicPanel({ userId, onOpenFiles }: Props) {
       }
       const recovery = updated ? prepareRecentRecovery(signal, "ready") : undefined;
       void recordPlay(trackId, signal)
+        // A failed receipt can follow a committed play. Reconcile the owned
+        // snapshot rather than replaying the write or retaining a phantom play.
+        .catch(() => false)
         .then((confirmed) => {
           if (confirmed || !recovery?.ownsRead()) return;
           const current = recentRecovery.current;
@@ -1085,9 +1111,13 @@ function MemberMusicPanel({ userId, onOpenFiles }: Props) {
     try {
       confirmed = await clearRecent(signalAtOpen);
     } catch (caught) {
-      if (ownsRead() && recentRecovery.current === clear) toast({ tone: "error", text: messageOf(caught) });
+      // The clear may have completed before its transport response was lost.
+      const lost = caught instanceof APIError && caught.status === 0 && caught.code === "network_error";
+      if (ownsRead() && recentRecovery.current === clear)
+        toast({ tone: "error", text: lost ? "未收到清空确认，正在读取最新播放记录。" : messageOf(caught) });
       if (recentRecovery.current === clear) {
-        if (ownsRead() && clear.playNeedsRead) {
+        if (ownsRead() && (lost || clear.playNeedsRead)) {
+          if (lost) clear.clearResult = false;
           clear.phase = "ready";
           await clear.flush();
           return;
@@ -1430,16 +1460,22 @@ function MemberMusicPanel({ userId, onOpenFiles }: Props) {
       case "folders":
         content = (
           <>
-            {refreshSources.isError ? (
+            {sourceMetadataRefresh === "failed" ? (
               <button type="button" onClick={() => void refreshSources.refetch({ cancelRefetch: false })}>
                 重试读取音乐来源
+              </button>
+            ) : null}
+            {sourceCatalogRefresh === "failed" && catalogRefresh !== "failed" && (!place.key || place.sourceRoot) ? (
+              <button type="button" onClick={retryCatalog}>
+                重试读取歌曲
               </button>
             ) : null}
             <FoldersView
               folderKey={place.key}
               sourceRoot={place.sourceRoot}
               sources={sources}
-              sourceRefresh={refreshSources.isFetching ? "reading" : refreshSources.isError ? "failed" : undefined}
+              sourceRefresh={sourceMetadataRefresh}
+              catalogRefresh={sourceCatalogRefresh}
             />
           </>
         );
@@ -1541,6 +1577,11 @@ function MemberMusicPanel({ userId, onOpenFiles }: Props) {
               </button>
             )}
           </div>
+          {favoriteSaving && (
+            <div className={styles.muFavoriteStatus}>
+              <p role="status">正在保存收藏，关闭窗口会停止尚未发送的修改。</p>
+            </div>
+          )}
           {favoriteLocked.size > 0 && (
             <div className={styles.muFavoriteStatus}>
               <p role="status">
@@ -1570,6 +1611,7 @@ function MemberMusicPanel({ userId, onOpenFiles }: Props) {
         )}
         <PlayerBar
           view={overlay}
+          shown={shown}
           onView={(next, opener) => {
             setLyricsOpener(next === "lyrics" ? opener : undefined);
             setOverlay(next);

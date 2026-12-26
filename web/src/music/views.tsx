@@ -23,11 +23,13 @@ import {
   ReactNode,
   useCallback,
   useEffect,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
 } from "react";
 
+import { composing } from "../lib/keys";
 import { spaceLabel } from "../lib/spaces";
 import { coverURL, type MusicSources, type Playlist, type Play as PlayRecord, type Track } from "./api";
 import { Cover, Mosaic, type Music, type SourceRoot, useMusic } from "./context";
@@ -35,6 +37,7 @@ import {
   type Album,
   type Artist,
   artistKey,
+  compareText,
   folderTracks,
   type Genre,
   hue,
@@ -299,10 +302,7 @@ export function AlbumsView({ sort, onSort }: { sort: AlbumSort; onSort: (sort: A
   const albums = useMemo(() => {
     const list = [...index.albums];
     if (sort === "artist")
-      list.sort(
-        (left, right) =>
-          left.artist.localeCompare(right.artist, "zh-CN") || left.title.localeCompare(right.title, "zh-CN"),
-      );
+      list.sort((left, right) => compareText(left.artist, right.artist) || compareText(left.title, right.title));
     if (sort === "year") list.sort((left, right) => (right.year ?? 0) - (left.year ?? 0));
     if (sort === "added") list.sort((left, right) => right.addedAt.localeCompare(left.addedAt));
     return list;
@@ -587,19 +587,30 @@ export function FoldersView({
   sourceRoot,
   sources,
   sourceRefresh,
+  catalogRefresh,
 }: {
   folderKey?: string;
   sourceRoot?: SourceRoot;
   sources?: MusicSources;
   sourceRefresh?: "reading" | "failed";
+  catalogRefresh?: "reading" | "failed";
 }) {
   const music = useMusic();
   const { scrollRef } = useList();
   const selected =
     sourceRoot &&
     sources?.items.find((source) => source.spaceId === sourceRoot.spaceId && source.folderId === sourceRoot.folderId);
+  // A completed scan refreshes the source paths and catalog independently.
+  // Do not interpret either side of the pair using the other, stale side.
+  const waitingForSource = Boolean(sourceRoot && (sourceRefresh || catalogRefresh));
+  const root = !waitingForSource && selected ? sourceFolder(music.index, selected) : undefined;
+  // Resolve only under the configured source, never an old absolute path
+  // that another folder may now occupy.
   const folder = sourceRoot
-    ? selected && sourceFolder(music.index, selected)
+    ? (sourceRoot.relative ?? []).reduce<typeof root>(
+        (parent, name) => parent?.folders.find((child) => child.name === name),
+        root,
+      )
     : folderKey
       ? music.index.folders.get(folderKey)
       : undefined;
@@ -609,38 +620,54 @@ export function FoldersView({
   );
   const all = useMemo(() => (folder ? folderTracks(folder) : []), [folder]);
   const sourceAvailability = sourceRefresh === "reading" ? "正在读取音乐来源" : "未能读取最新音乐来源";
+  const catalogAvailability = catalogRefresh === "reading" ? "正在读取更新后的歌曲" : "暂未读取到最新歌曲";
   if (!folderKey && !sourceRoot) {
     return (
       <div className={styles.muView}>
         <Heading title="文件夹" meta="按音乐所在的文件夹浏览" />
         <div className={styles.muFolders}>
-          {roots.map(({ source, folder: root }) => (
-            <button
-              key={JSON.stringify([source.spaceId, source.folderId ?? null, source.folderId ? null : source.path])}
-              type="button"
-              className={styles.muFolder}
-              disabled={!root}
-              onClick={() => {
-                if (!root) return;
-                const { spaceId, folderId } = source;
-                music.open(
-                  folderId
-                    ? { kind: "folders", sourceRoot: { spaceId, folderId } }
-                    : { kind: "folders", key: root.key },
-                );
-              }}
-            >
-              <span className={styles.muFolderIcon}>
-                <FolderOpen />
-              </span>
-              <span>
-                <strong>{source.path ? source.path.split("/").at(-1) : spaceLabel({ kind: source.spaceKind })}</strong>
-                <small>{source.path ? `${spaceLabel({ kind: source.spaceKind })} / ${source.path}` : "整个空间"}</small>
-              </span>
-              <em>{root ? `${root.total} 首` : sourceRefresh && source.folderId ? sourceAvailability : "没有音乐"}</em>
-              <ChevronRight />
-            </button>
-          ))}
+          {roots.map(({ source, folder: root }) => {
+            const waiting = Boolean(source.folderId && (sourceRefresh || catalogRefresh));
+            return (
+              <button
+                key={JSON.stringify([source.spaceId, source.folderId ?? null, source.folderId ? null : source.path])}
+                type="button"
+                className={styles.muFolder}
+                disabled={!root || waiting}
+                onClick={() => {
+                  if (!root || waiting) return;
+                  const { spaceId, folderId } = source;
+                  music.open(
+                    folderId
+                      ? { kind: "folders", sourceRoot: { spaceId, folderId } }
+                      : { kind: "folders", key: root.key },
+                  );
+                }}
+              >
+                <span className={styles.muFolderIcon}>
+                  <FolderOpen />
+                </span>
+                <span>
+                  <strong>
+                    {source.path ? source.path.split("/").at(-1) : spaceLabel({ kind: source.spaceKind })}
+                  </strong>
+                  <small>
+                    {source.path ? `${spaceLabel({ kind: source.spaceKind })} / ${source.path}` : "整个空间"}
+                  </small>
+                </span>
+                <em>
+                  {waiting
+                    ? sourceRefresh
+                      ? sourceAvailability
+                      : catalogAvailability
+                    : root
+                      ? `${root.total} 首`
+                      : "没有音乐"}
+                </em>
+                <ChevronRight />
+              </button>
+            );
+          })}
         </div>
       </div>
     );
@@ -648,11 +675,26 @@ export function FoldersView({
   if (!folder)
     return (
       <div className={styles.muView}>
-        <Empty icon={<FolderIcon />} title={sourceRoot && sourceRefresh ? sourceAvailability : "文件夹里没有音乐"} />
+        <Empty
+          icon={<FolderIcon />}
+          title={
+            sourceRoot && sourceRefresh
+              ? sourceAvailability
+              : sourceRoot && catalogRefresh
+                ? catalogAvailability
+                : "文件夹里没有音乐"
+          }
+        />
       </div>
     );
   const kind = sources?.items.find((source) => source.spaceId === folder.spaceId)?.spaceKind ?? "private";
   const trail = folder.path ? folder.path.split("/") : [];
+  const relative = sourceRoot?.relative ?? [];
+  const rootDepth = trail.length - relative.length;
+  const sourcePlace = (parts: string[]) => ({
+    kind: "folders" as const,
+    sourceRoot: sourceRoot && { ...sourceRoot, relative: parts },
+  });
   return (
     <div className={styles.muView} ref={scrollRef}>
       <nav className={styles.muCrumbs} aria-label="文件夹路径">
@@ -660,7 +702,14 @@ export function FoldersView({
           文件夹
         </button>
         <ChevronRight />
-        <button type="button" onClick={() => music.open({ kind: "folders", key: `${folder.spaceId}\u0000` })}>
+        <button
+          type="button"
+          onClick={() =>
+            music.open(
+              sourceRoot && rootDepth === 0 ? sourcePlace([]) : { kind: "folders", key: `${folder.spaceId}\u0000` },
+            )
+          }
+        >
           {spaceLabel({ kind })}
         </button>
         {trail.map((name, at) => (
@@ -670,8 +719,8 @@ export function FoldersView({
               type="button"
               onClick={() =>
                 music.open(
-                  sourceRoot && at === trail.length - 1
-                    ? { kind: "folders", sourceRoot }
+                  sourceRoot && at >= rootDepth - 1
+                    ? sourcePlace(relative.slice(0, at - rootDepth + 1))
                     : { kind: "folders", key: `${folder.spaceId}\u0000${trail.slice(0, at + 1).join("/")}` },
                 )
               }
@@ -691,7 +740,9 @@ export function FoldersView({
               key={child.key}
               type="button"
               className={styles.muFolder}
-              onClick={() => music.open({ kind: "folders", key: child.key })}
+              onClick={() =>
+                music.open(sourceRoot ? sourcePlace([...relative, child.name]) : { kind: "folders", key: child.key })
+              }
               onContextMenu={(event) => albumMenu(music, event, folderTracks(child))}
             >
               <span className={styles.muFolderIcon}>
@@ -941,6 +992,7 @@ export function SearchField({
   onChange,
   className,
   children,
+  onKeyDown,
   ...props
 }: Pick<ComponentProps<"input">, "ref" | "onFocus" | "onKeyDown" | "className" | "children"> & {
   value: string;
@@ -949,18 +1001,30 @@ export function SearchField({
   const [draft, setDraft] = useState<string>();
   // IME events can share a render. Decide which input to publish from the
   // live composition, not from the draft React last rendered.
-  const phase = useRef<"idle" | "composing" | "ended">("idle");
+  const phase = useRef<"idle" | "composing" | "ended" | "retired">("idle");
   const settlement = useRef<number | undefined>(undefined);
   const cancelSettlement = useCallback(() => {
     window.clearTimeout(settlement.current);
     settlement.current = undefined;
   }, []);
   useEffect(() => cancelSettlement, [cancelSettlement]);
+  const discardDraft = useCallback(
+    (retire = false) => {
+      phase.current = retire ? "retired" : "idle";
+      cancelSettlement();
+      setDraft(undefined);
+    },
+    [cancelSettlement],
+  );
+  // An externally replaced query (including the clear button) supersedes an
+  // unfinished local edit. A local commit has already returned to idle.
+  useLayoutEffect(() => {
+    if (phase.current !== "idle") discardDraft(true);
+  }, [value, discardDraft]);
   const commit = (input: HTMLInputElement) => {
-    phase.current = "idle";
-    cancelSettlement();
-    setDraft(undefined);
-    onChange(input.value);
+    const settled = input.value;
+    discardDraft();
+    onChange(settled);
   };
 
   return (
@@ -978,9 +1042,18 @@ export function SearchField({
           setDraft(event.currentTarget.value);
         }}
         onChange={(event) => {
+          const input = event.nativeEvent;
+          if (
+            phase.current === "retired" &&
+            input instanceof InputEvent &&
+            (input.inputType === "insertFromComposition" ||
+              input.inputType === "insertCompositionText" ||
+              input.isComposing)
+          )
+            return;
           if (
             phase.current === "composing" ||
-            (phase.current === "idle" && event.nativeEvent instanceof InputEvent && event.nativeEvent.isComposing)
+            (phase.current === "idle" && input instanceof InputEvent && input.isComposing)
           ) {
             phase.current = "composing";
             setDraft(event.currentTarget.value);
@@ -995,7 +1068,15 @@ export function SearchField({
           setDraft(input.value);
           settlement.current = window.setTimeout(() => commit(input), 0);
         }}
+        onKeyDown={(event) => {
+          // The sidebar clears then blurs on Escape. Retire the old edit before
+          // delegating, otherwise blur can synchronously publish the old draft.
+          if (onKeyDown && event.key === "Escape" && !composing(event.nativeEvent))
+            discardDraft(phase.current !== "idle");
+          onKeyDown?.(event);
+        }}
         onBlur={(event) => {
+          if (phase.current === "retired") return;
           phase.current = "idle";
           if (settlement.current !== undefined) commit(event.currentTarget);
           else setDraft(undefined);
