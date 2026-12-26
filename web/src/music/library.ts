@@ -72,6 +72,36 @@ export const byAlbumOrder = (left: Track, right: Track) =>
   (left.trackNo ?? 0) - (right.trackNo ?? 0) ||
   compareText(left.name, right.name);
 
+// UTC timestamps from Go omit trailing fractional zeroes. Normalize the
+// fraction without losing nanosecond precision.
+function addedOrderKey(addedAt: string): string {
+  return addedAt.replace(
+    /^(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2})(?:\.(\d{1,9}))?Z$/,
+    (_, seconds: string, fraction = "") => `${seconds}.${fraction.padEnd(9, "0")}Z`,
+  );
+}
+
+function addedOrderKeys(rows: readonly { addedAt: string }[]): Map<string, string> {
+  const keys = new Map<string, string>();
+  for (const { addedAt } of rows) {
+    if (!keys.has(addedAt)) keys.set(addedAt, addedOrderKey(addedAt));
+  }
+  return keys;
+}
+
+function latestAddedAt(tracks: Track[]): string {
+  let latest = "";
+  let latestKey = "";
+  for (const { addedAt } of tracks) {
+    const key = addedOrderKey(addedAt);
+    if (key > latestKey) {
+      latest = addedAt;
+      latestKey = key;
+    }
+  }
+  return latest;
+}
+
 export function buildIndex(tracks: Track[]): LibraryIndex {
   // Bound temporary keys for catalogs with mostly unique credits.
   const keyLimit = 4096;
@@ -108,7 +138,7 @@ export function buildIndex(tracks: Track[]): LibraryIndex {
       tracks: list,
       coverId: list.find((track) => track.coverId)?.coverId,
       durationMs: list.reduce((sum, track) => sum + (track.durationMs ?? 0), 0),
-      addedAt: list.reduce((latest, track) => (track.addedAt > latest ? track.addedAt : latest), ""),
+      addedAt: latestAddedAt(list),
     });
   }
   albums.sort(
@@ -235,7 +265,13 @@ export function folderTracks(folder: Folder): Track[] {
 
 export type SongSort = "title" | "artist" | "album" | "added" | "duration";
 
+export function sortAlbumsByAdded(albums: Album[]): Album[] {
+  const keys = addedOrderKeys(albums);
+  return [...albums].sort((left, right) => keys.get(right.addedAt)!.localeCompare(keys.get(left.addedAt)!));
+}
+
 export function sortTracks(tracks: Track[], sort: SongSort, descending = false): Track[] {
+  const addedKeys = sort === "added" ? addedOrderKeys(tracks) : new Map<string, string>();
   const compare: Record<SongSort, (left: Track, right: Track) => number> = {
     title: (left, right) => compareText(left.title, right.title),
     artist: (left, right) =>
@@ -243,7 +279,7 @@ export function sortTracks(tracks: Track[], sort: SongSort, descending = false):
       compareText(left.album, right.album) ||
       byAlbumOrder(left, right),
     album: (left, right) => compareText(left.album, right.album) || byAlbumOrder(left, right),
-    added: (left, right) => left.addedAt.localeCompare(right.addedAt),
+    added: (left, right) => addedKeys.get(left.addedAt)!.localeCompare(addedKeys.get(right.addedAt)!),
     duration: (left, right) => (left.durationMs ?? 0) - (right.durationMs ?? 0),
   };
   const sorted = [...tracks].sort(compare[sort]);
