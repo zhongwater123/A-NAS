@@ -1,5 +1,6 @@
 import { errorCodeText } from "../api/errorMessages";
 import type { Space } from "../api.generated";
+import { withSuffix } from "../lib/nameSuffix";
 import { calendarLabel, calendarMoment, relativeTime, relativeUnit } from "../lib/time";
 import type { Frequency, RetentionTiers, ScheduleSettings, Snapshot, SnapshotSchedule } from "./api";
 
@@ -118,13 +119,15 @@ const stamp = (value: string | Date) => {
 
 // restoredSnapshotName names the folder a whole snapshot is restored into:
 // 定时快照 10-12 03.00. Like restoredName it avoids ":".
-export const restoredSnapshotName = (title: string, createdAt: string) => `${title} ${stamp(createdAt)}`;
+export function restoredSnapshotName(title: string, createdAt: string): string {
+  const suffix = ` ${stamp(createdAt)}`;
+  const label = title.replaceAll(":", ".");
+  return withSuffix({ name: label, kind: "directory" }, suffix);
+}
 
 // restoredName suggests a name beside an existing one: 报告 (恢复 10-12 14.30).docx.
 // It avoids ":", which Windows cannot show over SMB.
 export function restoredName(name: string, kind: "file" | "directory", now = new Date()): string {
   const suffix = ` (恢复 ${stamp(now)})`;
-  const dot = name.lastIndexOf(".");
-  if (kind === "directory" || dot <= 0) return `${name}${suffix}`;
-  return `${name.slice(0, dot)}${suffix}${name.slice(dot)}`;
+  return withSuffix({ name, kind }, suffix);
 }

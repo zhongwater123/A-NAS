@@ -1,5 +1,5 @@
 import { ArchiveRestore, ChevronRight, Download, FileSearch, History, Layers, Search, X } from "lucide-react";
-import { type ReactNode, useState } from "react";
+import { type ReactNode, useCallback, useEffect, useRef, useState } from "react";
 
 import { watchSession } from "../api/client";
 import type { Space } from "../api.generated";
@@ -17,8 +17,10 @@ import {
 } from "./api";
 import { useBackup } from "./BackupCenter";
 import styles from "./backup.module.css";
+import { compareInstant } from "./chronology";
 import { type FindProgress, type FindScope, useFindReads } from "./findReads";
 import { formatCount, formatDateTime, formatDay, snapshotTitle } from "./format";
+import { SegmentedRadio } from "./parts";
 
 const collapsedVersions = 3;
 const allSpaces = "all";
@@ -80,8 +82,38 @@ export function FindPage({ shown }: { shown: boolean }) {
   // starts across all of them.
   const [chosen, setScope] = useState(allSpaces);
   const [query, setQuery] = useState("");
+  const [draft, setDraft] = useState<string>();
+  // Composition can settle after compositionend (including a final input
+  // event). Only the settled field owns a search, never its phonetic text.
+  const composition = useRef<"idle" | "composing" | "ended" | "retired">("idle");
+  const settlement = useRef<number | undefined>(undefined);
+  const cancelSettlement = useCallback(() => {
+    window.clearTimeout(settlement.current);
+    settlement.current = undefined;
+  }, []);
+  useEffect(() => cancelSettlement, [cancelSettlement]);
+  const commit = (value: string) => {
+    composition.current = "idle";
+    cancelSettlement();
+    setDraft(undefined);
+    setQuery(value);
+  };
+  const cancelComposition = useCallback(() => {
+    if (composition.current === "idle" || composition.current === "retired") return;
+    composition.current = "retired";
+    cancelSettlement();
+    setDraft(undefined);
+  }, [cancelSettlement]);
+  useEffect(() => {
+    if (!shown) cancelComposition();
+  }, [shown, cancelComposition]);
+  const searchInput = useRef<HTMLInputElement>(null);
   const scope = spaces.some(({ id }) => id === chosen) ? chosen : allSpaces;
   const targets = scope === allSpaces ? spaces : spaces.filter(({ id }) => id === scope);
+  const changeScope = (id: string) => {
+    if (id !== scope) cancelComposition();
+    setScope(id);
+  };
   const text = query.trim();
   // The input and scope can stay while the window is minimized. The result
   // owner cannot: opening, changing the term/range or switching account
@@ -111,34 +143,23 @@ export function FindPage({ shown }: { shown: boolean }) {
         </div>
         {spaces.length > 1 && (
           <div className={styles.bkHeadActions}>
-            <div
-              className={`${styles.bkSegmented} ${workspaceStyles.bkSegmented}`}
-              role="radiogroup"
-              aria-label="查找范围"
-            >
-              <button
-                type="button"
-                role="radio"
-                aria-checked={scope === allSpaces}
-                className={scope === allSpaces ? `${styles.active} ${workspaceStyles.active}` : ""}
-                onClick={() => setScope(allSpaces)}
-              >
-                <Layers />
-                全部空间
-              </button>
-              {spaces.map((space) => (
-                <button
-                  key={space.id}
-                  type="button"
-                  role="radio"
-                  aria-checked={scope === space.id}
-                  className={scope === space.id ? `${styles.active} ${workspaceStyles.active}` : ""}
-                  onClick={() => setScope(space.id)}
-                >
-                  {spaceLabel(space)}
-                </button>
-              ))}
-            </div>
+            <SegmentedRadio
+              label="查找范围"
+              options={[
+                {
+                  id: allSpaces,
+                  label: (
+                    <>
+                      <Layers />
+                      全部空间
+                    </>
+                  ),
+                },
+                ...spaces.map((space) => ({ id: space.id, label: spaceLabel(space) })),
+              ]}
+              value={scope}
+              onChange={changeScope}
+            />
           </div>
         )}
       </header>
@@ -147,14 +168,66 @@ export function FindPage({ shown }: { shown: boolean }) {
         <Search />
         <input
           autoFocus
-          value={query}
+          ref={searchInput}
+          value={draft ?? query}
           maxLength={100}
           placeholder="输入文件名的一部分，例如“合同”或“.pdf”"
           aria-label="在快照中查找"
-          onChange={(event) => setQuery(event.target.value)}
+          onCompositionStart={(event) => {
+            cancelSettlement();
+            composition.current = "composing";
+            setDraft(event.currentTarget.value);
+          }}
+          onChange={(event) => {
+            const input = event.nativeEvent;
+            if (composition.current === "retired") {
+              // A final composition input may arrive after an explicit clear
+              // or scope change. Ignore only composition-marked input; the
+              // next ordinary key or new composition starts normally.
+              if (
+                input instanceof InputEvent &&
+                (input.isComposing ||
+                  input.inputType === "insertCompositionText" ||
+                  input.inputType === "deleteCompositionText" ||
+                  input.inputType === "insertFromComposition")
+              )
+                return;
+              composition.current = "idle";
+            }
+            if (
+              composition.current === "composing" ||
+              (composition.current === "idle" &&
+                event.nativeEvent instanceof InputEvent &&
+                event.nativeEvent.isComposing)
+            ) {
+              composition.current = "composing";
+              setDraft(event.currentTarget.value);
+            } else commit(event.currentTarget.value);
+          }}
+          onCompositionEnd={(event) => {
+            if (composition.current !== "composing") return;
+            composition.current = "ended";
+            const input = event.currentTarget;
+            setDraft(input.value);
+            settlement.current = window.setTimeout(() => commit(input.value), 0);
+          }}
+          onBlur={(event) => {
+            if (composition.current === "ended") commit(event.currentTarget.value);
+            else cancelComposition();
+          }}
         />
-        {query && (
-          <button type="button" className={workspaceStyles.bkIconButton} aria-label="清除" onClick={() => setQuery("")}>
+        {(draft ?? query) && (
+          <button
+            type="button"
+            className={workspaceStyles.bkIconButton}
+            aria-label="清除"
+            onClick={(event) => {
+              if (event.currentTarget === document.activeElement) searchInput.current?.focus();
+              const interrupted = composition.current !== "idle";
+              commit("");
+              if (interrupted) composition.current = "retired";
+            }}
+          >
             <X />
           </button>
         )}
@@ -324,7 +397,7 @@ function RemovedList({ scope }: { scope: FindScope }) {
   const { restore, openTrash } = useBackup();
   const result = useFindReads(scope, listRemovedEntries);
   const { progress } = result;
-  const items = result.items.sort((a, b) => b.item.lastSeenAt.localeCompare(a.item.lastSeenAt));
+  const items = result.items.sort((a, b) => compareInstant(b.item.lastSeenAt, a.item.lastSeenAt));
   const feedback = <ReadFeedback progress={progress} search={false} />;
   if (!items.length) {
     const title = result.truncated

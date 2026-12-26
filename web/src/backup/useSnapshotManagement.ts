@@ -57,11 +57,12 @@ export function useSnapshotManagement(
       const key = keyOf(target);
       const operation = operations.current.get(key);
       if (!session || !operation || operation.status === "writing" || operation.checking) return;
-      operations.current.set(key, { ...operation, checking: true });
+      const checking = { ...operation, checking: true };
+      operations.current.set(key, checking);
       publish();
       try {
         const snapshots = await read(target.spaceId);
-        if (owner.current !== session) return;
+        if (owner.current !== session || operations.current.get(key) !== checking) return;
         // The strict list read rejects wrong-scope rows; no list is no proof of absence.
         if (!snapshots) return;
         const snapshot = snapshots.find((item) => item.id === target.id);
@@ -69,6 +70,7 @@ export function useSnapshotManagement(
         // A list can show current state, but never substitute for the original receipt.
         if (reflected || operation.status === "unknown") {
           operations.current.delete(key);
+          publish();
           if (operation.status === "unknown") {
             const current = reflected
               ? snapshot
@@ -81,8 +83,10 @@ export function useSnapshotManagement(
       } catch {
         // Keep the pending operation available for an explicit read-only retry.
       } finally {
-        if (owner.current === session) {
-          if (operations.current.has(key)) operations.current.set(key, operation);
+        // Another accepted list can settle this check and allow a new
+        // operation on the same snapshot before the old read returns.
+        if (owner.current === session && operations.current.get(key) === checking) {
+          operations.current.set(key, operation);
           publish();
         }
       }

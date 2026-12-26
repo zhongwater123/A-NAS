@@ -832,6 +832,9 @@ export class TransferStore {
     try {
       const transfer = await createDownload(entryIds);
       if (!active()) return;
+      // A list admitted before the new ticket can omit it. Do not let that
+      // snapshot replace the confirmed receipt before the next poll.
+      void this.listClient?.cancelQueries();
       this.merge(transfer);
       fetchDownload(transfer);
       this.poll(500);
@@ -841,11 +844,24 @@ export class TransferStore {
     }
   }
 
-  // retryDownload fetches an interrupted or failed download again; a single
-  // file resumes in the browser where its connection dropped.
+  // retryDownload reuses a live retryable ticket; a single file may resume
+  // in the browser where its connection dropped.
   retryDownload(transfer: Transfer) {
-    this.merge({ ...transfer, state: "pending", error: undefined });
-    fetchDownload(transfer);
+    const current = this.snapshot.server.find((item) => item.id === transfer.id);
+    if (
+      !canRetryDownload(transfer) ||
+      !current ||
+      !canRetryDownload(current) ||
+      this.snapshot.serverCancels?.has(current.id)
+    )
+      return;
+    // A list that started before this gesture still describes the old
+    // attempt. Retire it before showing pending, without deferring the
+    // browser download out of this explicit click. The existing poll
+    // observes the new attempt afterwards.
+    void this.listClient?.cancelQueries();
+    this.merge({ ...current, state: "pending", error: undefined, finishedAt: undefined, skipped: undefined });
+    fetchDownload(current);
     this.poll(500);
   }
 
@@ -925,8 +941,18 @@ export class TransferStore {
       refetchIntervalInBackground: true,
       refetchInterval: this.listInterval,
     });
-    this.list.subscribe(({ isFetching, isFetched, isError, data }) => {
+    const list = this.list;
+    let observedData = 0;
+    let observedErrors = 0;
+    list.subscribe(({ isFetching, isFetched, isError, data }) => {
       if (isFetching || !isFetched) return;
+      // Cancellation restores the previous query state. That is not a new
+      // list response: replaying it here can erase locally confirmed tickets
+      // that arrived since the cached response (including concurrent downloads).
+      const { dataUpdateCount, errorUpdateCount } = list.getCurrentQuery().state;
+      if (dataUpdateCount === observedData && errorUpdateCount === observedErrors) return;
+      observedData = dataUpdateCount;
+      observedErrors = errorUpdateCount;
       if (isError || !data) {
         if (!this.snapshot.listError) this.set({ listError: true });
         return;
@@ -1608,6 +1634,16 @@ async function terminate(engine: typeof Upload | undefined, url: string) {
   } catch {
     // Unreachable: the destination drops it later.
   }
+}
+
+// The NAS can reuse failed, completed and partial download tickets, but a
+// canceled one is retired.
+export function canRetryDownload(transfer: Transfer): boolean {
+  return (
+    transfer.direction === "download" &&
+    Boolean(transfer.contentUrl) &&
+    ["interrupted", "failed", "completed"].includes(transfer.state)
+  );
 }
 
 // fetchDownload lets the browser save a download as it saves any file.

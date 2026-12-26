@@ -28,7 +28,7 @@ import {
   transferTotals,
 } from "./model";
 import notices from "./notices.module.css";
-import { type Hold, transferStore, unfinishedPhases, unknownOutcome, useTransfers } from "./store";
+import { type Hold, type LocalUpload, transferStore, unfinishedPhases, unknownOutcome, useTransfers } from "./store";
 
 // listOrder puts what moves first in the indicator's list.
 const listOrder: ItemStatus[] = [
@@ -143,6 +143,15 @@ const holdIcons: Record<Hold, typeof WifiOff> = {
 export function TransferToasts({ hidden, onOpen }: { hidden: boolean; onOpen: () => void }) {
   const snapshot = useTransfers();
   const claims = useClaims();
+  const uploadsByBatch = useMemo(() => {
+    const grouped = new Map<string, LocalUpload[]>();
+    for (const upload of snapshot.uploads) {
+      const members = grouped.get(upload.batch);
+      if (members) members.push(upload);
+      else grouped.set(upload.batch, [upload]);
+    }
+    return grouped;
+  }, [snapshot.uploads]);
   const [finished, setFinished] = useState<
     Array<{ batch: string; done: number; failed: number; unknown: number; place: string }>
   >([]);
@@ -156,7 +165,7 @@ export function TransferToasts({ hidden, onOpen }: { hidden: boolean; onOpen: ()
     const ended = new Set<string>();
     const fresh: typeof finished = [];
     for (const batch of snapshot.batches) {
-      const uploads = snapshot.uploads.filter((upload) => upload.batch === batch.id);
+      const uploads = uploadsByBatch.get(batch.id) ?? [];
       if (!uploads.length || announced.has(batch.id)) continue;
       if (uploads.some((upload) => unfinishedPhases.includes(upload.phase))) continue;
       const done = uploads.filter((upload) => upload.phase === "completed").length;
@@ -197,8 +206,8 @@ export function TransferToasts({ hidden, onOpen }: { hidden: boolean; onOpen: ()
   const conflicts = snapshot.batches
     .map((batch) => ({
       batch,
-      names: snapshot.uploads
-        .filter((upload) => upload.batch === batch.id && upload.phase === "conflict")
+      names: (uploadsByBatch.get(batch.id) ?? [])
+        .filter((upload) => upload.phase === "conflict")
         .map((upload) => upload.name),
     }))
     .filter((entry) => entry.names.length > 0);

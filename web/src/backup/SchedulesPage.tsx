@@ -1,7 +1,6 @@
 import { CalendarClock, CircleAlert, CircleCheck, Clock3, Info, SlidersHorizontal } from "lucide-react";
-import { Fragment, useRef, useState } from "react";
+import { Fragment, useState } from "react";
 
-import { watchSession } from "../api/client";
 import type { Space } from "../api.generated";
 import { spaceLabel } from "../lib/spaces";
 import { Notice, Spinner } from "../ui/workspace";
@@ -9,14 +8,10 @@ import workspaceStyles from "../ui/workspace.module.css";
 import {
   type Frequency,
   maxKeep,
-  messageOf,
   type Retention,
   type RetentionTiers,
   type ScheduleSettings,
   type SnapshotSchedule,
-  saveSchedule,
-  scheduleSaveUnconfirmed,
-  statedReason,
 } from "./api";
 import { SpaceReadRetry, useBackup } from "./BackupCenter";
 import styles from "./backup.module.css";
@@ -81,6 +76,9 @@ const sameSettings = (left: ScheduleSettings, right: ScheduleSettings) => {
     sameTiers(a.tiers, b.tiers)
   );
 };
+
+type NumberField = "keep" | Tier;
+type NumberEdits = Partial<Record<NumberField, string>>;
 
 type Plan = Pick<ScheduleSettings, "frequency" | "retention" | "keep" | "tiers">;
 
@@ -196,21 +194,26 @@ const cleanEditor = (stored: ScheduleSettings, readOnly: boolean) => ({
 });
 
 function ScheduleCard({ space, schedule }: { space: Space; schedule: SnapshotSchedule }) {
-  const { setSchedule, checkSchedule, toast, data } = useBackup();
+  const { scheduleOperations, data } = useBackup();
   const stored = settingsOf(schedule);
   const readOnly = !schedule.canManage;
   const [editor, setEditor] = useState(() => cleanEditor(stored, readOnly));
-  const [saving, setSaving] = useState(false);
-  const writing = useRef(false);
-  // Why the service said the save failed, or empty when it gave no reason.
-  const [unconfirmed, setUnconfirmed] = useState<string>();
+  // Keep incomplete number input visible without replacing the valid numeric
+  // draft. A whole-settings PUT must never silently send that old number.
+  const [numberEdits, setNumberEdits] = useState<NumberEdits>({});
+  const invalidNumbers = Object.keys(numberEdits).length > 0;
+  const [owner] = useState<object>(() => ({}));
+  const operation = scheduleOperations.pending.get(space.id);
+  const pending = operation?.signedIn() ? operation : undefined;
+  const saving = pending?.status === "writing" || Boolean(pending?.checking);
+  const unconfirmed = pending?.status === "unknown" ? (pending.reason ?? "") : undefined;
   // custom shows the full editor; a schedule outside the plans starts there.
   const [custom, setCustom] = useState(() => !planOf(stored));
 
   if (!sameSettings(editor.reported, stored) || editor.readOnly !== readOnly) {
     // A new report follows the clean editor, but not unsaved changes. Clear
     // any review before rendering a new pair, even if an older value returns.
-    const wasClean = sameSettings(editor.draft, editor.reported);
+    const wasClean = !invalidNumbers && sameSettings(editor.draft, editor.reported);
     const converged = sameSettings(editor.draft, stored);
     setEditor({
       reported: stored,
@@ -221,7 +224,8 @@ function ScheduleCard({ space, schedule }: { space: Space; schedule: SnapshotSch
     });
   }
   const draft = readOnly ? stored : editor.draft;
-  const dirty = !sameSettings(draft, stored);
+  const dirty = (!readOnly && invalidNumbers) || !sameSettings(draft, stored);
+  const invalidRetention = draft.retention === "tiered" && tierTotal(draft.tiers) < 1;
   const conflict = dirty && !sameSettings(editor.basis, stored);
   const reviewing = conflict && editor.reviewed;
   const chosen = custom ? undefined : planOf(draft);
@@ -236,7 +240,23 @@ function ScheduleCard({ space, schedule }: { space: Space; schedule: SnapshotSch
         reviewed: current.reviewed && sameSettings(draft, current.draft),
       };
     });
-  const update = (change: Partial<ScheduleSettings>) =>
+  const editNumber = (field: NumberField, text: string | undefined) => {
+    setNumberEdits((current) => {
+      if (current[field] === text) return current;
+      const next = { ...current };
+      if (text === undefined) delete next[field];
+      else next[field] = text;
+      return next;
+    });
+    if (numberEdits[field] !== text)
+      setEditor((current) => (current.reviewed ? { ...current, reviewed: false } : current));
+  };
+  const update = (change: Partial<ScheduleSettings>) => {
+    if (
+      (change.frequency !== undefined && change.frequency !== draft.frequency) ||
+      (change.retention !== undefined && change.retention !== draft.retention)
+    )
+      setNumberEdits({});
     editDraft((current) => {
       const next = { ...current, ...change };
       // A new frequency brings its usual retention unless the person chose one.
@@ -246,48 +266,17 @@ function ScheduleCard({ space, schedule }: { space: Space; schedule: SnapshotSch
       }
       return next;
     });
+  };
   const busy = readOnly || saving;
   const [hour, minute] = draft.time.split(":");
   const minutes = fiveMinutes.includes(minute) ? fiveMinutes : [...fiveMinutes, minute].sort();
 
   const save = async () => {
-    if (writing.current) return;
-    writing.current = true;
-    setSaving(true);
-    const sameSession = watchSession();
-    try {
-      const next = await saveSchedule(space.id, saved(draft));
-      if (!sameSession()) return;
-      setSchedule(next);
-      setEditor(cleanEditor(settingsOf(next), !next.canManage));
-      toast(
-        next.enabled
-          ? `${spaceLabel(space)}将${describeSchedule(next)}拍摄快照`
-          : `已关闭${spaceLabel(space)}的定时快照`,
-      );
-    } catch (caught) {
-      if (!sameSession()) return;
-      if (scheduleSaveUnconfirmed(caught)) setUnconfirmed(statedReason(caught));
-      else toast(messageOf(caught), "error");
-    } finally {
-      writing.current = false;
-      setSaving(false);
-    }
-  };
-
-  const reread = async () => {
-    if (writing.current) return;
-    writing.current = true;
-    setSaving(true);
-    const sameSession = watchSession();
-    try {
-      if ((await checkSchedule(space.id)) && sameSession()) setUnconfirmed(undefined);
-    } catch (caught) {
-      if (sameSession()) toast(messageOf(caught), "error");
-    } finally {
-      writing.current = false;
-      setSaving(false);
-    }
+    if (invalidNumbers || invalidRetention) return;
+    const next = await scheduleOperations.write(space, saved(draft), owner);
+    if (!next) return;
+    setEditor(cleanEditor(settingsOf(next), !next.canManage));
+    setNumberEdits({});
   };
 
   return (
@@ -329,6 +318,7 @@ function ScheduleCard({ space, schedule }: { space: Space; schedule: SnapshotSch
                 disabled={busy}
                 onClick={() => {
                   setCustom(false);
+                  setNumberEdits({});
                   editDraft((current) => ({ ...current, ...item.plan }));
                 }}
               >
@@ -487,6 +477,8 @@ function ScheduleCard({ space, schedule }: { space: Space; schedule: SnapshotSch
                         label="保留份数"
                         disabled={busy}
                         onChange={(keep) => update({ keep })}
+                        invalidText={numberEdits.keep}
+                        onInvalidText={(text) => editNumber("keep", text)}
                       />
                       <span>份定时快照</span>
                     </div>
@@ -496,6 +488,8 @@ function ScheduleCard({ space, schedule }: { space: Space; schedule: SnapshotSch
                       tiers={draft.tiers}
                       disabled={busy}
                       onChange={(tiers) => update({ tiers })}
+                      numberEdits={numberEdits}
+                      onInvalidText={editNumber}
                     />
                   )}
                 </>
@@ -518,14 +512,24 @@ function ScheduleCard({ space, schedule }: { space: Space; schedule: SnapshotSch
       {readOnly && draft.enabled && (
         <p className={styles.bkReadonlyNote}>共享空间的定时快照由管理员设置，你可以浏览和恢复其中的文件。</p>
       )}
+      {pending?.status === "writing" && (!dirty || pending.editor !== owner) && (
+        <Notice>这份定时快照设置正在保存，收到结果后才能再次保存。</Notice>
+      )}
       {unconfirmed !== undefined && (
         <Notice>
           <span>
-            无法确认保存结果，草稿仍在。{unconfirmed && `${unconfirmed}。`}先读取设备当前设置，再决定是否保存。
+            {pending?.editor === owner && dirty ? "无法确认保存结果，草稿仍在。" : "无法确认此前保存结果。"}
+            {unconfirmed && `${unconfirmed}。`}先读取设备当前设置，再决定是否保存。
           </span>
-          <button type="button" disabled={saving} onClick={() => void reread()}>
+          <button type="button" disabled={saving} onClick={() => void scheduleOperations.verify(space.id)}>
             读取设备设置
           </button>
+        </Notice>
+      )}
+      {!readOnly && (invalidNumbers || invalidRetention) && (
+        <Notice tone="warning">
+          {invalidNumbers ? "请输入范围内的整数，修正后才能保存。" : "智能保留至少要保留一份定时快照。"}
+          {!draft.enabled && "请重新开启定时快照以修改保留设置，或还原草稿后关闭。"}
         </Notice>
       )}
       {conflict && (
@@ -547,6 +551,7 @@ function ScheduleCard({ space, schedule }: { space: Space; schedule: SnapshotSch
             disabled={saving}
             onClick={() => {
               setEditor(cleanEditor(stored, readOnly));
+              setNumberEdits({});
               setCustom(!planOf(stored));
             }}
           >
@@ -567,7 +572,7 @@ function ScheduleCard({ space, schedule }: { space: Space; schedule: SnapshotSch
             <button
               type="button"
               className={`${workspaceStyles.bkPrimary} ${styles.small} ${workspaceStyles.small}`}
-              disabled={saving || unconfirmed !== undefined}
+              disabled={saving || unconfirmed !== undefined || invalidNumbers || invalidRetention}
               onClick={() => void save()}
             >
               {saving ? (
@@ -673,11 +678,15 @@ function TierEditor({
   tiers,
   disabled,
   onChange,
+  numberEdits,
+  onInvalidText,
 }: {
   frequency: Frequency;
   tiers: RetentionTiers;
   disabled: boolean;
   onChange: (tiers: RetentionTiers) => void;
+  numberEdits: NumberEdits;
+  onInvalidText: (field: Tier, text: string | undefined) => void;
 }) {
   const total = tierTotal(tiers);
   return (
@@ -692,6 +701,8 @@ function TierEditor({
             disabled={disabled}
             label={`保留最近几${tierLabel[tier].span}`}
             onChange={(value) => onChange({ ...tiers, [tier]: value })}
+            invalidText={numberEdits[tier]}
+            onInvalidText={(text) => onInvalidText(tier, text)}
           />
           <span className={styles.bkTierSpan}>
             {tiers[tier] ? `最近 ${tiers[tier]} ${tierLabel[tier].span}` : "不保留"}

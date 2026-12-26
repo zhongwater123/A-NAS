@@ -1,4 +1,4 @@
-import { act, render, screen, waitFor, within } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { HttpResponse } from "msw";
 import { Profiler } from "react";
@@ -40,6 +40,7 @@ const tus = vi.hoisted(() => {
 });
 vi.mock("tus-js-client", () => ({ Upload: tus.FakeUpload }));
 
+import * as fileTypes from "../lib/fileTypes";
 import { deferred } from "../test/deferred";
 import { transfer, transfersHandlers } from "../test/handlers/transfers";
 import { apiError, http, server } from "../test/server";
@@ -803,6 +804,52 @@ describe("传输中心", () => {
     expect(screen.queryByText("数据卷空间不足")).toBeNull();
   });
 
+  it("counts a partially finished upload batch only once it moves into history", async () => {
+    const done = transfer({
+      id: "done",
+      direction: "upload",
+      batch: "batch-docs",
+      name: "完成.txt",
+      contentUrl: undefined,
+    });
+    const waiting = transfer({
+      id: "waiting",
+      direction: "upload",
+      batch: "batch-docs",
+      name: "进行.txt",
+      state: "running",
+      transferredBytes: 512,
+      finishedAt: undefined,
+      contentUrl: undefined,
+    });
+    const unrelated = transfer({ id: "unrelated", name: "独立.txt" });
+    listed = [done, waiting, unrelated];
+    const observed = transfersHandlers(() => listed);
+    server.use(...observed.handlers);
+    transferStore.attach("user:alice");
+    open();
+    const user = userEvent.setup();
+    await screen.findByRole("region", { name: "上传 2 个文件" });
+    const history = screen.getByRole("button", { name: /传输记录/ });
+    await user.click(history);
+    await screen.findByText("独立.txt");
+    expect(screen.getByText("最近 1 条，保留 30 天")).toBeVisible();
+    expect(history).toHaveTextContent("1");
+    expect(screen.queryByText("完成.txt")).toBeNull();
+    await user.click(screen.getByRole("radio", { name: "上传" }));
+    expect(screen.queryByText("独立.txt")).toBeNull();
+    listed = [done, { ...waiting, state: "completed", transferredBytes: 1024, finishedAt: done.finishedAt }, unrelated];
+    await act(() => transferStore.refresh());
+    await screen.findByText("最近 3 条，保留 30 天");
+    await screen.findByText("上传 2 个文件");
+    await user.click(screen.getByRole("button", { name: "展开文件" }));
+    expect(screen.getByText("完成.txt")).toBeVisible();
+    expect(screen.getByText("进行.txt")).toBeVisible();
+    expect(history).toHaveTextContent("3");
+    expect(observed.sent).toEqual([]);
+    expect(tus.uploads).toHaveLength(0);
+  });
+
   it("lists finished transfers by day and fetches a download again", async () => {
     const yesterday = new Date(Date.now() - 86_400_000).toISOString();
     listed = [
@@ -865,4 +912,280 @@ describe("传输中心", () => {
     expect(await screen.findByText("没有正在进行的传输")).toBeTruthy();
     expect(screen.getByRole("button", { name: /打开文件管理/ })).toBeTruthy();
   });
+});
+
+describe("download ticket reuse", () => {
+  const item = (state: Transfer["state"], extra: Partial<Transfer> = {}) =>
+    transfer({
+      id: state,
+      name: `${state} 文档.txt`,
+      state,
+      contentUrl: `/api/v1/transfers/${state}/content`,
+      ...extra,
+    });
+  const historyRow = (name: string) => screen.getByText(name).closest<HTMLElement>(`.${styles.tcHistoryRow}`)!;
+
+  it("keeps canceled download history available for removal without offering its retired ticket", async () => {
+    const canceled = item("canceled");
+    listed = [canceled];
+    transferStore.attach("user:alice");
+    open();
+    const user = userEvent.setup();
+    await user.click(await screen.findByRole("button", { name: /传输记录/ }));
+    await screen.findByText(canceled.name);
+    const row = within(historyRow(canceled.name));
+    expect(row.getByRole("button", { name: "从列表移除" })).toBeEnabled();
+    expect(row.queryByRole("button", { name: "重新下载" })).toBeNull();
+  });
+
+  it("does not use a stale or canceled ticket passed to the action", async () => {
+    const canceled = item("canceled");
+    listed = [canceled];
+    transferStore.attach("user:alice");
+    open();
+    await waitFor(() => expect(transferStore.getSnapshot().server).toEqual([canceled]));
+    const click = vi.spyOn(HTMLAnchorElement.prototype, "click").mockImplementation(() => {});
+    act(() => transferStore.retryDownload(canceled));
+    expect(click).not.toHaveBeenCalled();
+    expect(transferStore.getSnapshot().server).toEqual([canceled]);
+    act(() => transferStore.retryDownload({ ...canceled, state: "failed" }));
+    expect(click).not.toHaveBeenCalled();
+    expect(transferStore.getSnapshot().server).toEqual([canceled]);
+  });
+
+  it.each(["failed", "completed"] as const)("moves a %s ticket to a fresh current attempt", async (state) => {
+    const prior = item(state, {
+      kind: "archive",
+      skipped: 3,
+      error: state === "failed" ? { code: "interrupted", message: "" } : undefined,
+    });
+    listed = [prior];
+    transferStore.attach("user:alice");
+    open();
+    const user = userEvent.setup();
+    await user.click(await screen.findByRole("button", { name: /传输记录/ }));
+    await screen.findByText(prior.name);
+    const click = vi.spyOn(HTMLAnchorElement.prototype, "click").mockImplementation(() => {});
+    await user.click(within(historyRow(prior.name)).getByRole("button", { name: "重新下载" }));
+    expect(click).toHaveBeenCalledTimes(1);
+    expect(click.mock.contexts[0]).toHaveProperty("href", expect.stringContaining(prior.contentUrl!));
+    expect(transferStore.getSnapshot().server[0]).toMatchObject({ state: "pending", id: prior.id });
+    await user.click(screen.getByRole("button", { name: /正在传输/ }));
+    const active = await screen.findByRole("article", { name: `下载 ${prior.name}` });
+    expect(within(active).getByRole("button", { name: "取消" })).toBeEnabled();
+    expect(within(active).queryByRole("button", { name: "从列表移除" })).toBeNull();
+    expect(transferStore.getSnapshot().server[0].finishedAt).toBeUndefined();
+    expect(transferStore.getSnapshot().server[0].skipped).toBeUndefined();
+    expect(transferStore.getSnapshot().server[0].error).toBeUndefined();
+  });
+
+  it("keeps a partial download current and retryable without marking it failed", async () => {
+    const partial = item("interrupted", { finishedAt: undefined, transferredBytes: 512 });
+    listed = [partial];
+    transferStore.attach("user:alice");
+    open();
+    const active = await screen.findByRole("article", { name: `下载 ${partial.name}` });
+    expect(within(active).getByText("连接中断，浏览器可继续下载")).toBeVisible();
+    expect(within(active).queryByRole("button", { name: "从列表移除" })).toBeNull();
+    const click = vi.spyOn(HTMLAnchorElement.prototype, "click").mockImplementation(() => {});
+    fireEvent.click(within(active).getByRole("button", { name: "重新下载" }));
+    expect(click).toHaveBeenCalledTimes(1);
+    expect(click.mock.contexts[0]).toHaveProperty("href", expect.stringContaining(partial.contentUrl!));
+    expect(transferStore.getSnapshot().server[0]).toMatchObject({ state: "pending", transferredBytes: 512 });
+    expect(transferStore.getSnapshot().server[0].finishedAt).toBeUndefined();
+  });
+});
+
+it.each(["failed", "completed", "interrupted"] as const)(
+  "does not reopen a %s download action from a list admitted before retry",
+  async (state) => {
+    const old = transfer({
+      id: "held-download",
+      name: "旧文档.txt",
+      contentUrl: "/api/v1/transfers/held-download/content",
+      state,
+      error: state === "failed" ? { code: "interrupted", message: "" } : undefined,
+      finishedAt: state === "interrupted" ? undefined : new Date().toISOString(),
+      transferredBytes: state === "completed" ? 1024 : 256,
+    });
+    listed = [old];
+    const { promise: held, resolve: release } = deferred();
+    const received = deferred();
+    let holdNext = false;
+    let staleSignal: AbortSignal | undefined;
+    let reads = 0;
+    server.use(
+      http.get("/api/v1/transfers", async ({ request, response }) => {
+        reads++;
+        const captured = listed;
+        if (holdNext) {
+          holdNext = false;
+          staleSignal = request.signal;
+          received.resolve();
+          await held;
+        }
+        return response(200).json({ items: captured });
+      }),
+    );
+    transferStore.attach("user:alice");
+    open();
+    const user = userEvent.setup();
+    if (state !== "interrupted") await user.click(await screen.findByRole("button", { name: /传输记录/ }));
+    await screen.findByRole("button", { name: "重新下载" });
+    const click = vi.spyOn(HTMLAnchorElement.prototype, "click").mockImplementation(() => {});
+    try {
+      holdNext = true;
+      let staleRead: Promise<void> | undefined;
+      act(() => {
+        staleRead = transferStore.retryList();
+      });
+      await received.promise;
+      const oldReads = reads;
+      await user.click(screen.getByRole("button", { name: "重新下载" }));
+      expect(click).toHaveBeenCalledTimes(1);
+      expect(click.mock.contexts[0]).toHaveProperty("href", expect.stringContaining(old.contentUrl!));
+      expect(transferStore.getSnapshot().server[0]).toMatchObject({ id: old.id, state: "pending" });
+      listed = [
+        {
+          ...old,
+          state: "running",
+          finishedAt: undefined,
+          error: undefined,
+          skipped: undefined,
+          transferredBytes: 384,
+        },
+      ];
+      await act(async () => {
+        release();
+        await staleRead;
+      });
+      const resurrected = screen.queryByRole("button", { name: "重新下载" });
+      if (resurrected) await user.click(resurrected);
+      expect(click).toHaveBeenCalledTimes(1);
+      expect(staleSignal?.aborted).toBe(true);
+      expect(transferStore.getSnapshot().server[0]).toMatchObject({ id: old.id, state: "pending" });
+      expect(screen.queryByRole("button", { name: "从列表移除" })).toBeNull();
+      await act(async () => {
+        await transferStore.refresh();
+      });
+      expect(reads).toBeGreaterThan(oldReads);
+      await user.click(screen.getByRole("button", { name: /正在传输/ }));
+      const active = await screen.findByRole("article", { name: `下载 ${old.name}` });
+      expect(within(active).getByRole("button", { name: "取消" })).toBeEnabled();
+      expect(within(active).queryByRole("button", { name: "重新下载" })).toBeNull();
+      expect(transferStore.getSnapshot().server[0]).toMatchObject({
+        id: old.id,
+        state: "running",
+        transferredBytes: 384,
+      });
+      expect(click).toHaveBeenCalledTimes(1);
+    } finally {
+      release();
+    }
+  },
+);
+
+it("keeps all expanded history rows quiet on unrelated progress while updating changed rows, actions and destination callbacks", async () => {
+  const first = transfer({
+    id: "history-first",
+    name: "完成甲.txt",
+    direction: "upload",
+    batch: "history-batch",
+    contentUrl: undefined,
+  });
+  const second = transfer({
+    id: "history-second",
+    name: "完成乙.txt",
+    direction: "upload",
+    batch: "history-batch",
+    contentUrl: undefined,
+  });
+  const direct = transfer({ id: "history-direct", name: "独立下载.txt" });
+  listed = [first, second, direct];
+  const checks = vi.spyOn(fileTypes, "isPreviewableImage");
+  const openA = vi.fn();
+  const openB = vi.fn();
+  transferStore.attach("user:alice");
+  const panel = render(<TransferCenter onOpenFiles={() => undefined} onOpenLocation={openA} />);
+  await userEvent.setup().click(await screen.findByRole("button", { name: /传输记录/ }));
+  await screen.findByText(direct.name);
+  fireEvent.click(screen.getByRole("button", { name: "展开文件" }));
+  const row = (name: string) => screen.getByText(name).closest<HTMLElement>(`.${styles.tcHistoryRow}`)!;
+  expect(row(first.name)).toBeVisible();
+  expect(row(second.name)).toBeVisible();
+  expect(row(direct.name)).toBeVisible();
+  const active = {
+    key: "unrelated",
+    app: "photos" as const,
+    label: "其他上传",
+    name: "正在上传.txt",
+    size: 1000,
+    phase: "running" as const,
+    progress: 0,
+    createdAt: Date.now(),
+  };
+  checks.mockClear();
+  for (let progress = 1; progress <= 3; progress++) {
+    act(() => transferStore.set({ external: [{ ...active, progress: progress / 10 }] }));
+  }
+  expect(checks).not.toHaveBeenCalled();
+  expect(row(first.name)).toBeVisible();
+  expect(row(second.name)).toBeVisible();
+  expect(row(direct.name)).toBeVisible();
+
+  const changed = {
+    ...second,
+    name: "失败乙.txt",
+    state: "failed" as const,
+    error: { code: "interrupted", message: "" },
+    savedName: "另存乙.txt",
+  };
+  listed = [first, changed, direct];
+  checks.mockClear();
+  await act(() => transferStore.refresh());
+  const updated = row(changed.name);
+  expect(updated).toHaveTextContent("失败");
+  expect(updated).toHaveTextContent("连接中断");
+  expect(updated).toHaveTextContent("已保存为“另存乙.txt”");
+  expect(checks.mock.calls.map(([name]) => name)).toEqual([changed.name]);
+  expect(screen.queryByText(second.name)).toBeNull();
+
+  // A dismissal is store state outside the row's props; RowActions still
+  // follows its existing independent subscription even when the row is quiet.
+  checks.mockClear();
+  act(() =>
+    transferStore.set({
+      dismissals: new Map([[first.id, { id: first.id, name: first.name, server: first, state: "pending" }]]),
+    }),
+  );
+  expect(within(row(first.name)).queryByRole("button", { name: "从列表移除" })).toBeNull();
+  expect(within(updated).getByRole("button", { name: "从列表移除" })).toBeEnabled();
+  expect(checks).not.toHaveBeenCalled();
+  act(() => transferStore.set({ dismissals: undefined }));
+  expect(within(row(first.name)).getByRole("button", { name: "从列表移除" })).toBeEnabled();
+
+  panel.rerender(<TransferCenter onOpenFiles={() => undefined} onOpenLocation={openB} />);
+  fireEvent.click(within(row(first.name)).getByRole("button", { name: /上传到/ }));
+  expect(openA).not.toHaveBeenCalled();
+  expect(openB).toHaveBeenCalledExactlyOnceWith(first.location);
+});
+
+it("updates a memoized history row's clock on the next render when the host time zone changes", async () => {
+  const finishedAt = "2026-10-12T08:34:00Z";
+  listed = [transfer({ id: "zoned-history", name: "时区记录.txt", finishedAt })];
+  let zone = "UTC";
+  const resolvedOptions = Intl.DateTimeFormat.prototype.resolvedOptions;
+  vi.spyOn(Intl.DateTimeFormat.prototype, "resolvedOptions").mockImplementation(function (this: Intl.DateTimeFormat) {
+    return { ...resolvedOptions.call(this), timeZone: zone };
+  });
+  transferStore.attach("user:alice");
+  open();
+  await userEvent.setup().click(await screen.findByRole("button", { name: /传输记录/ }));
+  const row = (await screen.findByText("时区记录.txt")).closest<HTMLElement>(`.${styles.tcHistoryRow}`)!;
+  expect(row.querySelector("time")).toHaveTextContent("08:34");
+  const terminal = transferStore.getSnapshot().server;
+  zone = "Asia/Shanghai";
+  act(() => transferStore.set({ rates: { ...transferStore.getSnapshot().rates, upload: 1 } }));
+  expect(transferStore.getSnapshot().server).toBe(terminal);
+  expect(row.querySelector("time")).toHaveTextContent("16:34");
 });

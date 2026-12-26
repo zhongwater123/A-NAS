@@ -28,6 +28,7 @@ import {
   X,
 } from "lucide-react";
 import {
+  memo,
   type ReactNode,
   useEffect,
   useId,
@@ -40,6 +41,7 @@ import {
 
 import { formatBytes, formatRate } from "../lib/bytes";
 import { isAudioFile, isPreviewableImage, isVideoFile } from "../lib/fileTypes";
+import { SegmentedChoice } from "../ui/SegmentedChoice";
 import { useWindowShown } from "../ui/useWindowShown";
 import type { Transfer, TransferLocation } from "./api";
 import {
@@ -77,20 +79,30 @@ import {
 } from "./records";
 import {
   type ConflictChoice,
+  canRetryDownload,
   type Hold,
   hasFailedReceipt,
   sendingEmptyFile,
   transferStore,
   unknownOutcome,
-  useTransfers,
 } from "./store";
 import styles from "./transfers.module.css";
 
 type View = "current" | "uploads" | "downloads" | "history";
 type HistoryFilter = "all" | "upload" | "download" | "unfinished";
 
+const historyFilters: ReadonlyArray<readonly [HistoryFilter, string]> = [
+  ["all", "全部"],
+  ["upload", "上传"],
+  ["download", "下载"],
+  ["unfinished", "失败与取消"],
+];
+
 // visibleFiles bounds how many rows an expanded batch shows at first.
 const visibleFiles = 100;
+// The minimized center retains its view controls but does not follow progress.
+// Other store subscribers, including the rail indicator, remain live.
+const subscribeWhileHidden = () => () => undefined;
 
 export function TransferCenter({
   onOpenFiles,
@@ -99,9 +111,13 @@ export function TransferCenter({
   onOpenFiles: () => void;
   onOpenLocation: (location: TransferLocation) => void;
 }) {
-  const snapshot = useTransfers();
   const root = useRef<HTMLDivElement>(null);
+  const heading = useRef<HTMLHeadingElement>(null);
   const shown = useWindowShown(root);
+  const snapshot = useSyncExternalStore(
+    shown ? transferStore.subscribe : subscribeWhileHidden,
+    transferStore.getSnapshot,
+  );
   useEffect(() => (shown ? transferStore.watch() : undefined), [shown]);
   const [view, setView] = useState<View>("current");
   const [filter, setFilter] = useState<HistoryFilter>("all");
@@ -109,7 +125,15 @@ export function TransferCenter({
   const items = useMemo(() => transferItems(snapshot), [snapshot]);
   const totals = useMemo(() => transferTotals(items, snapshot.rates), [items, snapshot.rates]);
   const current = items.filter(isCurrent);
-  const history = items.filter((item) => !isCurrent(item));
+  const finished = items.filter((item) => !isCurrent(item));
+  // Mirror the list's batch membership for its unfiltered record count.
+  // Finished members of an active upload batch still appear in the current view.
+  const activeUploadBatches = new Set(
+    current.filter((item) => item.direction === "upload" && item.batch).map((item) => item.batch),
+  );
+  const historyCount = finished.filter(
+    (item) => item.direction !== "upload" || !item.batch || !activeUploadBatches.has(item.batch),
+  ).length;
   const listReady = snapshot.loaded && !snapshot.listError;
   const clearBlocked = historyClearBlock(snapshot);
   const historyHintID = useId();
@@ -139,10 +163,7 @@ export function TransferCenter({
     current: ["正在传输", current.length ? `${current.length} 个任务` : "没有进行中的任务"],
     uploads: ["上传", totals.uploads ? `${totals.uploads} 个上传任务` : "没有进行中的上传"],
     downloads: ["下载", totals.downloads ? `${totals.downloads} 个下载任务` : "没有进行中的下载"],
-    history: [
-      "传输记录",
-      history.length ? `最近 ${history.length} 条，保留 30 天` : "完成、失败和取消的传输会记录在这里",
-    ],
+    history: ["传输记录", historyCount ? `最近 ${historyCount} 条，保留 30 天` : "完成、失败和取消的传输会记录在这里"],
   };
   const subtitle = view === "history" && clearBlocked ? clearBlocked : listReady ? titles[view][1] : undefined;
 
@@ -180,7 +201,7 @@ export function TransferCenter({
             icon={<History />}
             tone="history"
             label="传输记录"
-            count={history.length}
+            count={historyCount}
             muted
             active={view === "history"}
             onClick={() => setView("history")}
@@ -195,7 +216,9 @@ export function TransferCenter({
       <main className={styles.tcMain}>
         <header className={styles.tcHead}>
           <div>
-            <h2>{titles[view][0]}</h2>
+            <h2 ref={heading} tabIndex={-1}>
+              {titles[view][0]}
+            </h2>
             {subtitle && <p id={historyHintID}>{subtitle}</p>}
           </div>
           <div className={styles.tcHeadActions}>
@@ -219,7 +242,7 @@ export function TransferCenter({
                 全部暂停
               </button>
             )}
-            {view === "history" && history.length > 0 && (
+            {view === "history" && finished.length > 0 && (
               <button
                 type="button"
                 className={`${styles.tcButton} ${notices.tcButton}`}
@@ -235,7 +258,9 @@ export function TransferCenter({
         </header>
 
         <div className={styles.tcScroll}>
-          {snapshot.listError && <ListReadFailure stale={snapshot.loaded} />}
+          {snapshot.listError && (
+            <ListReadFailure stale={snapshot.loaded} onFocusedRetry={() => heading.current?.focus()} />
+          )}
           {/* In every view: a failed upload is removed from the running ones. */}
           {[...(snapshot.dismissals?.values() ?? [])].map((attempt) => (
             <div key={attempt.id} role="status">
@@ -280,28 +305,15 @@ export function TransferCenter({
               onClose={() => (notice ? setNotice("") : dismissServerCancelUnavailable(transferStore))}
             />
           )}
-          {view === "history" && history.length > 0 && (
-            <div className={styles.tcFilters} role="radiogroup" aria-label="筛选传输记录">
-              {(
-                [
-                  ["all", "全部"],
-                  ["upload", "上传"],
-                  ["download", "下载"],
-                  ["unfinished", "失败与取消"],
-                ] as Array<[HistoryFilter, string]>
-              ).map(([value, label]) => (
-                <button
-                  key={value}
-                  type="button"
-                  role="radio"
-                  aria-checked={filter === value}
-                  className={filter === value ? styles.active : ""}
-                  onClick={() => setFilter(value)}
-                >
-                  {label}
-                </button>
-              ))}
-            </div>
+          {view === "history" && historyCount > 0 && (
+            <SegmentedChoice<HistoryFilter>
+              label="筛选传输记录"
+              value={filter}
+              onChange={setFilter}
+              options={historyFilters.map(([id, label]) => ({ id, label }))}
+              className={styles.tcFilters}
+              activeClassName={styles.active}
+            />
           )}
           {!groups.length ? (
             listReady ? (
@@ -391,7 +403,7 @@ function Overview({
   );
 }
 
-function ListReadFailure({ stale }: { stale: boolean }) {
+function ListReadFailure({ stale, onFocusedRetry }: { stale: boolean; onFocusedRetry: () => void }) {
   const [retrying, startRetry] = useTransition();
   return (
     <div className={`${styles.tcBanner} ${styles.warning} ${notices.warning}`}>
@@ -406,7 +418,10 @@ function ListReadFailure({ stale }: { stale: boolean }) {
         type="button"
         className={`${styles.tcButton} ${notices.tcButton}`}
         disabled={retrying}
-        onClick={() => startRetry(() => transferStore.retryList())}
+        onClick={(event) => {
+          if (document.activeElement === event.currentTarget) onFocusedRetry();
+          startRetry(() => transferStore.retryList());
+        }}
       >
         <RotateCcw />
         {retrying ? "正在重试…" : "重试读取"}
@@ -563,7 +578,9 @@ function BatchCard({
     "skipped",
     "canceled",
   ];
-  const sorted = [...group.items].sort((left, right) => order.indexOf(left.status) - order.indexOf(right.status));
+  const sorted = open
+    ? [...group.items].sort((left, right) => order.indexOf(left.status) - order.indexOf(right.status))
+    : [];
   const answer = (choice: ConflictChoice) => transferStore.resolveConflicts(batch, choice, remember);
   const local = group.items.some((item) => item.local);
   return (
@@ -912,7 +929,7 @@ function RowActions({ item }: { item: TransferItem }) {
     ) : null;
   return (
     <>
-      {server.direction === "download" && ["interrupted", "failed", "canceled", "completed"].includes(server.state) && (
+      {canRetryDownload(server) && (
         <IconButton label="重新下载" onClick={() => transferStore.retryDownload(server)}>
           <RotateCcw />
         </IconButton>
@@ -938,6 +955,8 @@ function HistoryList({
   groups: TransferGroup[];
   onOpenLocation: (location: TransferLocation) => void;
 }) {
+  // The host zone can change while a history record stays the same.
+  const timeZone = new Intl.DateTimeFormat().resolvedOptions().timeZone;
   const days = new Map<string, TransferGroup[]>();
   for (const group of [...groups].sort(
     (left, right) => (right.finishedAt ?? right.createdAt) - (left.finishedAt ?? left.createdAt),
@@ -955,9 +974,9 @@ function HistoryList({
           <div className={styles.tcHistoryCard}>
             {entries.map((group) =>
               group.batch && group.items.length > 1 ? (
-                <HistoryBatch key={group.key} group={group} onOpenLocation={onOpenLocation} />
+                <HistoryBatch key={group.key} group={group} timeZone={timeZone} onOpenLocation={onOpenLocation} />
               ) : (
-                <HistoryRow key={group.key} item={group.items[0]} onOpenLocation={onOpenLocation} />
+                <HistoryRow key={group.key} {...group.items[0]} timeZone={timeZone} onOpenLocation={onOpenLocation} />
               ),
             )}
           </div>
@@ -984,13 +1003,14 @@ function nasCancellationLabel(item: TransferItem): string | undefined {
   }
 }
 
-function HistoryRow({
-  item,
+// The display fields are derived again on each progress update, but a
+// finished row's flat props (including its raw records and actions) usually
+// stay the same. Keep all rows mounted and let React compare every field.
+const HistoryRow = memo(function HistoryRow({
+  timeZone,
   onOpenLocation,
-}: {
-  item: TransferItem;
-  onOpenLocation: (location: TransferLocation) => void;
-}) {
+  ...item
+}: TransferItem & { timeZone: string; onOpenLocation: (location: TransferLocation) => void }) {
   const notes: string[] = [];
   if (item.savedName) notes.push(`已保存为“${item.savedName}”`);
   if (item.replaced) notes.push(replacedText);
@@ -1024,19 +1044,21 @@ function HistoryRow({
         </div>
       </div>
       <span className={styles.tcHistorySize}>{formatBytes(item.total)}</span>
-      <time>{formatClock(item.finishedAt ?? item.createdAt)}</time>
+      <time>{formatClock(item.finishedAt ?? item.createdAt, timeZone)}</time>
       <div className={styles.tcActions}>
         <RowActions item={item} />
       </div>
     </div>
   );
-}
+});
 
 function HistoryBatch({
   group,
+  timeZone,
   onOpenLocation,
 }: {
   group: TransferGroup;
+  timeZone: string;
   onOpenLocation: (location: TransferLocation) => void;
 }) {
   const [open, setOpen] = useState(false);
@@ -1080,7 +1102,7 @@ function HistoryBatch({
       {open && (
         <div className={styles.tcHistoryChildren}>
           {group.items.map((item) => (
-            <HistoryRow key={item.id} item={item} onOpenLocation={onOpenLocation} />
+            <HistoryRow key={item.id} {...item} timeZone={timeZone} onOpenLocation={onOpenLocation} />
           ))}
         </div>
       )}

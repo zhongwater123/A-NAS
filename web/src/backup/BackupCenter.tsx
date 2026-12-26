@@ -7,17 +7,20 @@ import {
   useCallback,
   useContext,
   useEffect,
+  useEffectEvent,
   useLayoutEffect,
   useMemo,
   useRef,
   useState,
 } from "react";
 
-import { watchSession } from "../api/client";
+import { currentSessionEpoch, watchSession } from "../api/client";
 import { readInTime } from "../api/readInTime";
 import type { FileEntry, Space, Volume } from "../api.generated";
 import { BackupCenterIcon } from "../desktop/AppIconArtwork";
+import { useWindowActive } from "../desktop/windowActivation";
 import { listSpaces } from "../files/api";
+import { onRestored } from "../files/changes";
 import type { FileLocationIntent } from "../files/model";
 import { spaceLabel } from "../lib/spaces";
 import { listVolumes } from "../settings/api";
@@ -51,6 +54,7 @@ import {
 } from "./RestoreDialog";
 import { SchedulesPage } from "./SchedulesPage";
 import { SnapshotsPage } from "./SnapshotsPage";
+import { useScheduleOperations } from "./useScheduleOperations";
 import { useSnapshotManagement } from "./useSnapshotManagement";
 
 export type Page = "overview" | "snapshots" | "find" | "schedules" | "external";
@@ -118,8 +122,7 @@ interface Backup {
   navigate: (page: Page, options?: { spaceId?: string; focus?: string }) => void;
   refresh: (spaceId?: string) => Promise<void>;
   snapshotManagement: ReturnType<typeof useSnapshotManagement>;
-  setSchedule: (schedule: SnapshotSchedule) => void;
-  checkSchedule: (spaceId: string) => Promise<boolean>;
+  scheduleOperations: ReturnType<typeof useScheduleOperations>;
   canManage: (space: Space) => boolean;
   createSnapshot: (space: Space) => void;
   restore: (request: RestoreRequest) => void;
@@ -169,6 +172,13 @@ export function SpaceReadRetry({ space }: { space: Space }) {
 const refreshEvery = 60_000;
 const spaceReadLimit = 30_000;
 const narrowWidth = 720;
+
+const restoreReader = (userId: string) => ({
+  userId,
+  sameSession: watchSession(),
+  pending: new Set<string>(),
+  revisions: new Map<string, number>(),
+});
 
 function readTimedOut(error: unknown) {
   return error instanceof DOMException && error.name === "TimeoutError";
@@ -237,11 +247,13 @@ export function BackupCenter({
     [userId],
   );
   const [restores, setRestores] = useState<RestoreJob[]>([]);
-  const [restoredBySpace, setRestoredBySpace] = useState<ReadonlyMap<string, number>>(() => new Map());
+  const [restoreReads, setRestoreReads] = useState(() => restoreReader(userId));
+  const restoredBySpace = restoreReads.revisions;
   const [width, setWidth] = useState(1000);
   const [drawer, setDrawer] = useState(false);
   const root = useRef<HTMLDivElement>(null);
   const shown = useWindowShown(root);
+  const active = useWindowActive();
   const client = useLocalQueryClient();
   const readRound = useRef(0);
   const restoreKey = useRef(0);
@@ -276,6 +288,34 @@ export function BackupCenter({
   }, [spaceAttempt]);
 
   const visible = useCallback(() => !!root.current && appWindowShown(root.current), []);
+  // The recycle bin, history and this window announce the same confirmed
+  // restore once. Keep the affected spaces while another window is active.
+  // Apply their revisions before rendering returning Find readers, so no
+  // old-revision GET starts when a minimized comparison is shown again.
+  if (restoreReads.userId !== userId) {
+    setRestoreReads(restoreReader(userId));
+  } else if (active && shown && restoreReads.pending.size) {
+    const revisions = new Map(restoreReads.revisions);
+    if (restoreReads.sameSession())
+      for (const id of restoreReads.pending) {
+        if (spaces?.some((space) => space.id === id)) revisions.set(id, (revisions.get(id) ?? 0) + 1);
+      }
+    setRestoreReads({ ...restoreReads, pending: new Set(), revisions });
+  }
+  const restoredElsewhere = useEffectEvent((spaceId: string) => {
+    if (!spaces?.some((space) => space.id === spaceId)) return;
+    setRestoreReads((current) =>
+      current.userId !== userId || !current.sameSession() || current.pending.has(spaceId)
+        ? current
+        : { ...current, pending: new Set(current.pending).add(spaceId) },
+    );
+  });
+  useLayoutEffect(() => {
+    const sameSession = watchSession();
+    return onRestored((id) => {
+      if (sameSession()) restoredElsewhere(id);
+    });
+  }, [userId]);
   const patchPair = useCallback(
     (id: string, patch: Partial<PairState>) => {
       client.setQueryData<PairState>(pairKey(userId, id), (known) => ({ round: 0, ...known, ...patch }));
@@ -321,11 +361,14 @@ export function BackupCenter({
       if (!owns()) return {};
       const snapshotReadKey = snapshotsKey(userId, id);
       const scheduleReadKey = scheduleKey(userId, id);
-      const publish = (key: typeof snapshotReadKey | typeof scheduleReadKey, patch: SpaceData) => {
-        if (owns()) {
-          client.setQueryData<DetailState>(key, (known) =>
-            known && known.round > round ? known : { ...known, ...patch, round },
-          );
+      const publish = (
+        key: typeof snapshotReadKey | typeof scheduleReadKey,
+        patch: SpaceData,
+        accepted?: () => void,
+      ) => {
+        if (owns() && (client.getQueryData<DetailState>(key)?.round ?? 0) <= round) {
+          client.setQueryData<DetailState>(key, (known) => ({ ...known, ...patch, round }));
+          accepted?.();
         }
         return patch;
       };
@@ -347,10 +390,9 @@ export function BackupCenter({
               queryFn: ({ signal: detail }) => readInTime((child) => listSnapshots(id, child), detail, spaceReadLimit),
             })
             .then(
-              (items) => {
-                settleSnapshots(id, items);
-                return publish(snapshotReadKey, snapshotRead(items));
-              },
+              // A superseded list must not settle an operation on a snapshot
+              // that the newer visible list still contains.
+              (items) => publish(snapshotReadKey, snapshotRead(items), () => settleSnapshots(id, items)),
               (error: unknown) => publish(snapshotReadKey, snapshotFailure(error)),
             ),
           client
@@ -515,12 +557,13 @@ export function BackupCenter({
     async (id: string) => {
       if (!shown || !visible()) return false;
       const signedIn = watchSession();
+      const epoch = currentSessionEpoch();
       const round = ++readRound.current;
       const schedule = await client.fetchQuery({
         queryKey: [...scheduleKey(userId, id), round],
         queryFn: ({ signal }) => readInTime((child) => getSchedule(id, child), signal, spaceReadLimit),
       });
-      if (!signedIn() || !visible()) return false;
+      if (!signedIn() || currentSessionEpoch() !== epoch || !visible()) return false;
       const known = client.getQueryData<DetailState>(scheduleKey(userId, id));
       if (known && known.round > round) return false;
       publishSchedule(schedule, round);
@@ -528,6 +571,7 @@ export function BackupCenter({
     },
     [client, publishSchedule, shown, userId, visible],
   );
+  const scheduleOperations = useScheduleOperations(userId, setSchedule, checkSchedule, toast);
   const restore = useCallback((request: RestoreRequest) => {
     setRestores((current) => [...current, { key: ++restoreKey.current, request, background: false }]);
   }, []);
@@ -561,8 +605,7 @@ export function BackupCenter({
       navigate,
       refresh,
       snapshotManagement,
-      setSchedule,
-      checkSchedule,
+      scheduleOperations,
       canManage,
       createSnapshot: openCreate,
       restore,
@@ -586,8 +629,7 @@ export function BackupCenter({
       navigate,
       refresh,
       snapshotManagement,
-      setSchedule,
-      checkSchedule,
+      scheduleOperations,
       canManage,
       openCreate,
       restore,
@@ -761,10 +803,6 @@ export function BackupCenter({
               }
               onRestored={(entry: FileEntry, location: string, folders: Crumb[]) => {
                 finishRestore(job.key);
-                setRestoredBySpace((before) => {
-                  const spaceId = job.request.space.id;
-                  return new Map(before).set(spaceId, (before.get(spaceId) ?? 0) + 1);
-                });
                 toast(
                   `已恢复“${entry.name}”到 ${location}`,
                   "success",
