@@ -303,7 +303,7 @@ describe("file manager", () => {
     expect(order()).toEqual(["b", "c", "a"]);
     expect(screen.getByRole("button", { name: "上移所选项目" }).hasAttribute("disabled")).toBe(true);
     await user.click(screen.getByRole("button", { name: "查看" }));
-    await user.click(screen.getByRole("button", { name: "图标视图" }));
+    await user.click(screen.getByRole("menuitem", { name: "图标视图" }));
     expect(order()).toEqual(["b", "c", "a"]);
     const dataTransfer = { types: ["text/plain"], setData: vi.fn(), effectAllowed: "", dropEffect: "" };
     fireEvent.dragStart(item("a"), { dataTransfer });
@@ -1208,7 +1208,7 @@ describe("file context menu keyboard", () => {
       await screen.findByRole("row", { name: /Alpha\.png/ });
       if (mode === "grid") {
         await user.click(screen.getByRole("button", { name: "查看" }));
-        await user.click(screen.getByRole("button", { name: "图标视图" }));
+        await user.click(screen.getByRole("menuitem", { name: "图标视图" }));
       }
       const role = mode === "grid" ? "option" : "row";
       const a = screen.getByRole(role, { name: /Alpha\.png/ });

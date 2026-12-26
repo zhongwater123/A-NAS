@@ -17,6 +17,7 @@ import type { FileEntry, Space } from "../api.generated";
 import { VersionsDialog } from "../backup/VersionsDialog";
 import { useWindowActive } from "../desktop/windowActivation";
 import { nameErrorText, nameProblem } from "../lib/fileNames";
+import { composing } from "../lib/keys";
 import { carriesFiles, type PickedFile } from "../lib/pickedFiles";
 import { spaceLabel as kindLabel } from "../lib/spaces";
 import { lastPointerWasTouch, touchScreen } from "../lib/touch";
@@ -169,6 +170,8 @@ export function FilePanel({
     const owner = people.byId(space.ownerUserId);
     return owner ? displayName(owner) : space.name;
   };
+  const managerRef = useRef<HTMLDivElement>(null);
+  const windowShown = useWindowShown(managerRef);
   const [receiptTarget, setReceiptTarget] = useState(false);
   const {
     spaces,
@@ -192,13 +195,12 @@ export function FilePanel({
     reload,
     refreshVolume,
     listingFresh,
-  } = useFileListing(receiptTarget);
+  } = useFileListing(receiptTarget, windowShown);
   // Nothing is written into a receipt target before its listing is read.
   // An automatic refresh of a listing already read does not hold it back.
   const unverified = receiptTarget && (loading || Boolean(listingError || spaceError || receiptSpaceMissing));
   const [query, setQuery] = useState("");
   const [view, setView] = useState<FileView>("list");
-  const [viewMenuOpen, setViewMenuOpen] = useState(false);
   // Shift keeps the last-clicked anchor even if a modifier click deselected it.
   const [selectedItemID, setSelectedItemID] = useState("");
   const [selectedItemIDs, setSelectedItemIDs] = useState<string[]>([]);
@@ -257,9 +259,7 @@ export function FilePanel({
     setSelectedItemID("");
     setSelectedItemIDs([]);
   }
-  const managerRef = useRef<HTMLDivElement>(null);
   const listRef = useRef<HTMLDivElement>(null);
-  const windowShown = useWindowShown(managerRef);
   const dragDepth = useRef(0);
   const panes = usePaneWidths(managerRef, windowShown);
   const { order, save: saveOrder, storageError, scope: orderScope } = useFileOrder(userID, spaceID, parentID);
@@ -307,17 +307,15 @@ export function FilePanel({
     if (intent) intentHandled(intent);
   }, [intent]);
   useEffect(() => {
-    if (!pendingDelete && !renaming && !viewMenuOpen && !uploadMenuOpen) return;
+    if (!pendingDelete && !uploadMenuOpen) return;
     const closeOnEscape = (event: KeyboardEvent) => {
       if (event.key !== "Escape" || activity) return;
       setPendingDelete(undefined);
-      setRenaming(undefined);
-      setViewMenuOpen(false);
       setUploadMenuOpen(false);
     };
     window.addEventListener("keydown", closeOnEscape);
     return () => window.removeEventListener("keydown", closeOnEscape);
-  }, [pendingDelete, renaming, viewMenuOpen, uploadMenuOpen, activity]);
+  }, [pendingDelete, uploadMenuOpen, activity]);
   useEffect(() => {
     if (!contextMenu) return;
     const close = () => setContextMenu(undefined);
@@ -340,8 +338,14 @@ export function FilePanel({
   // Searching changes visibility, not the folder's existing order.
   const orderedItems = useMemo(() => sortFiles(browserItems, order), [browserItems, order]);
   const normalizedQuery = query.trim().toLocaleLowerCase("zh-CN");
-  const visibleItems = orderedItems.filter((item) =>
-    `${item.name} ${item.type}`.toLocaleLowerCase("zh-CN").includes(normalizedQuery),
+  const visibleItems = useMemo(
+    () =>
+      normalizedQuery
+        ? orderedItems.filter((item) =>
+            `${item.name} ${item.type}`.toLocaleLowerCase("zh-CN").includes(normalizedQuery),
+          )
+        : orderedItems,
+    [orderedItems, normalizedQuery],
   );
   // The commands, the details pane, the menus and taps act on what the list
   // shows: an item the search hides is not acted on, and comes back selected
@@ -366,20 +370,22 @@ export function FilePanel({
     setPreviewedID(selectedID);
     setFailedPreviewID("");
   }
-  const viewable = visibleItems.flatMap((item) =>
-    item.entry?.kind === "file" && isViewable(item.name) ? [item.entry] : [],
+  const visiblePreviews = useMemo(
+    () => visibleItems.flatMap((item) => (item.entry?.kind === "file" && isViewable(item.name) ? [item.entry] : [])),
+    [visibleItems],
   );
-  const viewingIndex = viewable.findIndex((entry) => entry.id === viewingID);
+  const visibleIndex = viewingID ? visiblePreviews.findIndex((entry) => entry.id === viewingID) : -1;
+  // A filter can hide the viewed file without removing it from the folder.
+  // Keep just that preview open; do not add other hidden files to navigation.
+  const currentPreview =
+    viewingID && visibleIndex < 0
+      ? entries.find((entry) => entry.id === viewingID && entry.kind === "file" && isViewable(entry.name))
+      : undefined;
+  const viewable = currentPreview ? [currentPreview] : visiblePreviews;
+  const viewingIndex = currentPreview ? 0 : visibleIndex;
   // A finished read can remove the preview without calling its close button.
   // A search filter or an unfinished/failed read must not retire the preview.
-  if (
-    viewingID &&
-    viewingIndex < 0 &&
-    spaceID &&
-    !loading &&
-    !listingError &&
-    !entries.some((entry) => entry.id === viewingID && entry.kind === "file" && isViewable(entry.name))
-  ) {
+  if (viewingID && viewingIndex < 0 && spaceID && !loading && !listingError) {
     setViewingID("");
   }
   const selectedSpaceLabel = selectedSpace
@@ -888,7 +894,18 @@ export function FilePanel({
       setSelectedItemIDs([]);
       reload();
     } catch (caught) {
-      if (activeVisit.current !== visit) return;
+      const currentVisit = activeVisit.current;
+      if (currentVisit !== visit) {
+        // The old dialog is retired, but an incomplete receipt can still
+        // follow an applied rename in the directory the user has reopened.
+        // Check that directory without reviving the old confirmation.
+        if (currentVisit && currentVisit.scope === visit?.scope && unconfirmedFileReceipt(caught)) {
+          setSelectedItemID((id) => (id === renaming.id ? "" : id));
+          setSelectedItemIDs((ids) => ids.filter((id) => id !== renaming.id));
+          reload();
+        }
+        return;
+      }
       if (unconfirmedFileReceipt(caught)) {
         setStoppedRename({
           spaceID: renaming.spaceId,
@@ -913,7 +930,8 @@ export function FilePanel({
     }
   };
   const removeEntry = async () => {
-    if (!pendingDelete?.length || !canRemove || retired) return;
+    const visit = activeVisit.current;
+    if (!pendingDelete?.length || !canRemove || retired || !visit) return;
     const location = { spaceID: pendingDelete[0].spaceId, parentID: pendingDelete[0].parentId ?? "" };
     let confirmed = 0;
     setActivity(`正在移动 ${pendingDelete.length} 个项目…`);
@@ -922,10 +940,12 @@ export function FilePanel({
         await deleteFile(entry);
         confirmed++;
       }
-      setStoppedRemoval((current) =>
-        current?.spaceID === location.spaceID && current.parentID === location.parentID ? undefined : current,
-      );
+      if (activeVisit.current?.userID === visit.userID)
+        setStoppedRemoval((current) =>
+          current?.spaceID === location.spaceID && current.parentID === location.parentID ? undefined : current,
+        );
     } catch (caught) {
+      if (activeVisit.current?.userID !== visit.userID) return;
       // A refreshed directory is not a receipt: the failed request may
       // already have moved this item. Never send the old batch again.
       setStoppedRemoval({
@@ -938,10 +958,16 @@ export function FilePanel({
         listingWasReady: false,
       });
     } finally {
-      setPendingDelete(undefined);
-      selectBox([]);
-      refreshAll();
-      setActivity("");
+      // Navigation already retired the old confirmation. Its response must
+      // not clear a new selection in the directory now being browsed.
+      if (activeVisit.current === visit) {
+        setPendingDelete(undefined);
+        selectBox([]);
+      }
+      if (activeVisit.current?.userID === visit.userID) {
+        refreshAll();
+        setActivity("");
+      }
     }
   };
   const commands: FileCommands = {
@@ -1027,7 +1053,7 @@ export function FilePanel({
   const handleCreateFolderEscape = (event: ReactKeyboardEvent<HTMLInputElement | HTMLButtonElement>) => {
     if (event.key !== "Escape") return;
     event.stopPropagation();
-    if (event.nativeEvent.isComposing) return;
+    if (composing(event.nativeEvent)) return;
     event.preventDefault();
     if (!activity) setCreatingDirectory(false);
   };
@@ -1086,8 +1112,6 @@ export function FilePanel({
           onOrder={saveOrder}
           view={view}
           onView={setView}
-          viewMenuOpen={viewMenuOpen}
-          onViewMenuOpen={setViewMenuOpen}
           activity={activity}
         />
         <FileOrderBar

@@ -531,42 +531,30 @@
 .file-view-control {
   position: relative;
 }
-.file-view-control .file-command-button svg:last-child {
-  width: 11px;
-}
+/* Rendered in the shared menu portal outside the file panel. */
 .file-view-menu {
-  position: absolute;
-  z-index: 9;
-  top: calc(100% + 5px);
-  right: 0;
-  width: 135px;
-  display: grid;
-  gap: 2px;
+  min-width: 135px;
   padding: 5px;
-  border: 1px solid #dce3ea;
-  border-radius: 9px;
-  background: #fff;
-  box-shadow: 0 13px 32px rgba(31, 47, 66, 0.17);
 }
-.file-view-menu button {
-  height: 31px;
-  border: 0;
-  border-radius: var(--radius-xs);
+.file-view-menu[data-state="closed"] {
+  animation: none;
+}
+.file-view-menu [role="menuitem"] {
   display: flex;
   align-items: center;
   gap: 7px;
-  padding: 0 8px;
-  color: #43586d;
-  background: transparent;
-  font-size: 9px;
+  padding: 7px 10px;
+  border-radius: var(--radius-xs);
 }
-.file-view-menu button:hover,
-.file-view-menu button.active {
-  color: #2265a8;
-  background: #edf5fd;
+.file-view-menu [data-current] {
+  font-weight: 600;
 }
 .file-view-menu svg {
-  width: 14px;
+  width: 16px;
+  height: 16px;
+}
+.file-view-control .file-command-button svg:last-child {
+  width: 11px;
 }
 .file-activity {
   min-width: 0;
