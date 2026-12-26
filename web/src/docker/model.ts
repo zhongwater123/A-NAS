@@ -242,6 +242,33 @@ export function imageUsers(image: ContainerImage, items: ContainerSummary[]): Co
   );
 }
 
+// Index only the displayed images, then visit each container once in snapshot order.
+export function projectImageUsers(
+  images: ContainerImage[],
+  items: ContainerSummary[],
+): Map<ContainerImage, ContainerSummary[]> {
+  const users = new Map<ContainerImage, ContainerSummary[]>();
+  const ids = new Map<string, Set<ContainerImage>>();
+  const tags = new Map<string, Set<ContainerImage>>();
+  const add = (index: Map<string, Set<ContainerImage>>, key: string, image: ContainerImage) => {
+    const matches = index.get(key) ?? new Set<ContainerImage>();
+    matches.add(image);
+    index.set(key, matches);
+  };
+  for (const image of images) {
+    users.set(image, []);
+    add(ids, image.id, image);
+    for (const tag of image.tags) add(tags, normalizeReference(tag), image);
+  }
+  for (const item of items) {
+    const matches = item.imageId
+      ? ids.get(item.imageId)
+      : new Set([...(ids.get(item.image) ?? []), ...(tags.get(normalizeReference(item.image)) ?? [])]);
+    for (const image of matches ?? []) users.get(image)?.push(item);
+  }
+  return users;
+}
+
 // docker.io/library/nginx@sha256:… and nginx:latest name the same image.
 function normalizeReference(reference: string): string {
   let value = reference.replace(/@sha256:[a-f0-9]+$/i, "");

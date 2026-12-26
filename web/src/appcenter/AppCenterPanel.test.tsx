@@ -1181,6 +1181,41 @@ describe("AppCenterPanel", () => {
     ).toBeTruthy();
   });
 
+  it("opens all uncategorized applications from the discover shelf and navigation", async () => {
+    const uncategorized = Array.from({ length: 6 }, (_, index) =>
+      app(`tool-${index}`, { title: `Utility ${index}`, category: "" }),
+    );
+    const posts = serve(() => [...uncategorized, app("memos", { title: "Notes", category: "notes" })]);
+    const user = userEvent.setup();
+    render(<AppCenterPanel />);
+
+    const shelf = await screen.findByRole("region", { name: "其他" });
+    const names = (container: HTMLElement) =>
+      within(container)
+        .getAllByRole("button", { name: /，可安装$/ })
+        .map((button) => button.textContent);
+    expect(names(shelf)).toEqual(["Utility 0", "Utility 1", "Utility 2", "Utility 3"]);
+    await user.click(within(shelf).getByRole("button", { name: "全部 6 个" }));
+    const main = screen.getByRole("main");
+    const nav = screen.getByRole("navigation", { name: "应用中心导航" });
+    expect(within(main).getByRole("heading", { name: "其他" })).toBeTruthy();
+    expect(names(main)).toEqual(uncategorized.map((item) => item.title));
+
+    await user.type(within(nav).getByRole("textbox", { name: "搜索应用" }), "Utility 5");
+    expect(names(main)).toEqual(["Utility 5"]);
+    await user.keyboard("{Escape}");
+    expect(names(main)).toEqual(uncategorized.map((item) => item.title));
+    await user.click(within(nav).getByRole("button", { name: /笔记与知识/ }));
+    expect(names(main)).toEqual(["Notes"]);
+    await user.click(within(nav).getByRole("button", { name: /其他/ }));
+    expect(names(main)).toEqual(uncategorized.map((item) => item.title));
+    await user.click(within(nav).getByRole("button", { name: "发现" }));
+    expect(names(await screen.findByRole("region", { name: "其他" }))).toEqual(
+      uncategorized.slice(0, 4).map((item) => item.title),
+    );
+    expect(posts).toEqual([]);
+  });
+
   // Moved from the desktop's tests.
   it("explains install conflicts and a disabled App Center", async () => {
     server.use(

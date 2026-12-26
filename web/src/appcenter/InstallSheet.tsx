@@ -83,7 +83,6 @@ export function InstallSheet({
 }) {
   const [sameSession] = useState(watchSession);
   const authorized = sameSession();
-  const canReadPlan = authorized && app !== undefined;
   const [submitted, setSubmitted] = useState(observing);
   // The job this sheet started; until the list catches up, an earlier failed job is not ours.
   const [started, setStarted] = useState<AppJob>();
@@ -103,6 +102,8 @@ export function InstallSheet({
   const planRead = useRef<AbortController>(undefined);
   const present = useRef(false);
   const attempted = submitting || submitted || missingReceipt !== undefined;
+  const installable = app?.state === "available" || app?.state === "failed";
+  const canReadPlan = authorized && installable;
   if (authorized && attempted && !app && !catalogLost) setCatalogLost(true);
   if (
     authorized &&
@@ -123,8 +124,8 @@ export function InstallSheet({
     present.current = canReadPlan;
     if (canReadPlan) return;
     retirePlan();
-    // An omitted app retires an unsubmitted plan, not the user's already
-    // submitted or observed job. That operation still owns its receipt.
+    // An unavailable or omitted app retires an unsubmitted plan, not the
+    // user's already submitted or observed job. That operation still owns its receipt.
     if (!attempted || !authorized) onClose();
   }, [attempted, authorized, canReadPlan, onClose, retirePlan]);
 
@@ -178,7 +179,7 @@ export function InstallSheet({
   }, [retirePlan]);
 
   const confirm = async () => {
-    if (!app || !plan) return;
+    if (!app || !plan || !installable) return;
     const previousStart = app.job?.startedAt;
     setSubmitting(true);
     setFailure(undefined);
@@ -224,7 +225,7 @@ export function InstallSheet({
     void loadPlan();
   };
 
-  if (!authorized || (!app && !attempted)) return null;
+  if (!authorized || (!installable && !attempted)) return null;
 
   const statusActions = (
     <footer className={styles.acSheetFoot}>
@@ -660,23 +661,179 @@ function Failed({ app, onClose, onRetry }: { app: CatalogApp; onClose: () => voi
   );
 }
 
-export function UninstallDialog({ app, onChanged, onClose }: SheetProps) {
-  const [submitting, setSubmitting] = useState(false);
-  const [failure, setFailure] = useState<string>();
-  const confirm = async () => {
-    setSubmitting(true);
-    setFailure(undefined);
-    try {
-      await uninstallApp(app.id);
-      await onChanged();
-      onClose();
-    } catch (error) {
-      setFailure(describeError(error));
-      setSubmitting(false);
-    }
+export interface UninstallTarget {
+  state: CatalogApp["state"];
+  job?: Pick<AppJob, "appId" | "action" | "startedAt" | "state">;
+}
+
+// Confirm the deployment/job that was actually shown, not just this stable app ID.
+export function uninstallTarget(app: CatalogApp): UninstallTarget {
+  const job = app.job;
+  return {
+    state: app.state,
+    job: job && { appId: job.appId, action: job.action, startedAt: job.startedAt, state: job.state },
   };
+}
+
+function sameUninstallTarget(app: CatalogApp, target: UninstallTarget) {
+  const before = target.job;
+  const after = app.job;
   return (
-    <Layer label={`确认卸载${app.title}`} size="sm" onDismiss={submitting ? undefined : onClose}>
+    app.state === target.state &&
+    (app.state === "installed" || app.state === "failed") &&
+    before?.appId === after?.appId &&
+    before?.action === after?.action &&
+    before?.startedAt === after?.startedAt &&
+    before?.state === after?.state
+  );
+}
+
+function observedUninstall(app: CatalogApp | undefined) {
+  const job = app?.job;
+  if (!app || !job || !validateAppJob(job) || job.appId !== app.id || job.action !== "uninstall") return;
+  if (job.state === "running" && app.state === "uninstalling") return "正在卸载";
+  if (job.state === "succeeded" && app.state === "available") return "可安装";
+  if (job.state === "failed" && app.state === "failed") return "卸载未完成";
+}
+
+function refusedUninstall(error: unknown) {
+  // The engine's admission check returns these two business refusals before
+  // starting an uninstall job. Treat other receipts conservatively.
+  return (
+    error instanceof APIError && error.status === 409 && (error.code === "app_busy" || error.code === "not_installed")
+  );
+}
+
+type UninstallStage = { kind: "review" | "submitting" | "unknown" } | { kind: "accepted"; job: AppJob };
+
+export function UninstallDialog({
+  appId,
+  app,
+  target,
+  busyApp,
+  offline,
+  listFailed,
+  onChanged,
+  onClose,
+}: Omit<SheetProps, "app"> & {
+  appId: string;
+  app?: CatalogApp;
+  target: UninstallTarget;
+  busyApp?: CatalogApp;
+  offline: ReactNode;
+  listFailed: boolean;
+}) {
+  const [stage, setStage] = useState<UninstallStage>({ kind: "review" });
+  const [failure, setFailure] = useState<string>();
+  const mounted = useRef(false);
+  const admitted = useRef(false);
+  const deadline = useRef<number | undefined>(undefined);
+  useEffect(() => {
+    mounted.current = true;
+    return () => {
+      mounted.current = false;
+      window.clearTimeout(deadline.current);
+    };
+  }, []);
+
+  const eligible = !!app && sameUninstallTarget(app, target);
+  const observed = observedUninstall(app);
+  const reached = stage.kind === "accepted" && observed !== undefined && app?.job?.startedAt === stage.job.startedAt;
+  // An unsubmitted confirmation cannot survive a different observed target.
+  // A submitted receipt is still owned even if the app disappears from the list.
+  useLayoutEffect(() => {
+    if ((stage.kind === "review" && !eligible) || reached) onClose();
+  }, [eligible, onClose, reached, stage.kind]);
+
+  const confirm = async () => {
+    if (admitted.current || stage.kind !== "review" || !app || !eligible || busyApp || listFailed) return;
+    admitted.current = true;
+    setStage({ kind: "submitting" });
+    setFailure(undefined);
+    // As for install, bound the client receipt wait, not the background job.
+    const controller = new AbortController();
+    deadline.current = window.setTimeout(() => controller.abort(), receiptLimit);
+    try {
+      const receipt = await uninstallApp(appId, controller.signal);
+      if (!mounted.current) return;
+      if (
+        !validateAppJob(receipt) ||
+        receipt.appId !== appId ||
+        receipt.action !== "uninstall" ||
+        receipt.state !== "running" ||
+        !Number.isFinite(Date.parse(receipt.startedAt)) ||
+        (target.job &&
+          (!Number.isFinite(Date.parse(target.job.startedAt)) ||
+            Date.parse(receipt.startedAt) < Date.parse(target.job.startedAt) ||
+            (target.job.action === "uninstall" && Date.parse(receipt.startedAt) === Date.parse(target.job.startedAt))))
+      ) {
+        throw new APIError(202, "malformed_response");
+      }
+      setStage({ kind: "accepted", job: receipt });
+    } catch (error) {
+      if (!mounted.current) return;
+      // This endpoint's definite rejections happen before admission. Transport,
+      // gateway and malformed receipt errors cannot prove the job did not start.
+      if (refusedUninstall(error)) {
+        setFailure(describeError(error));
+        await onChanged();
+        if (!mounted.current) return;
+        admitted.current = false;
+        setStage({ kind: "review" });
+        return;
+      }
+      setStage({ kind: "unknown" });
+    } finally {
+      window.clearTimeout(deadline.current);
+    }
+    void onChanged();
+  };
+
+  if ((stage.kind === "review" && !eligible) || reached) return null;
+  if (stage.kind !== "review") {
+    const waiting = stage.kind === "submitting";
+    const accepted = stage.kind === "accepted";
+    const label = waiting ? "正在等待卸载回执" : accepted ? "卸载已提交" : "卸载状态未确认";
+    const currentJob = app?.job;
+    const newerObserved =
+      stage.kind === "unknown" &&
+      observed &&
+      currentJob &&
+      (!target.job ||
+        Math.floor(Date.parse(currentJob.startedAt) / 1000) > Math.floor(Date.parse(target.job.startedAt) / 1000));
+    return (
+      <Layer label={label} size="sm" onDismiss={waiting ? undefined : onClose}>
+        {offline}
+        <div className={styles.acSheetBody}>
+          <h2>{label}</h2>
+          <p role="status">
+            {waiting
+              ? "正在等待本次卸载的回执。"
+              : accepted
+                ? "已收到卸载回执，正在等待应用列表更新。关闭此对话框不会取消卸载。"
+                : "未收到有效卸载回执，请刷新查看应用的当前状态。关闭此对话框不会取消已开始的卸载。"}
+          </p>
+          {newerObserved && <p>当前应用状态：{observed}。这不能证明上次请求的执行结果。</p>}
+        </div>
+        {!waiting && (
+          <footer className={styles.acSheetFoot}>
+            <button className={styles.acBtn} onClick={onClose}>
+              关闭
+            </button>
+            <button className={`${styles.acBtn} primary`} onClick={() => void onChanged()}>
+              <RotateCcw />
+              刷新卸载状态
+            </button>
+          </footer>
+        )}
+      </Layer>
+    );
+  }
+
+  if (!app) return null;
+  return (
+    <Layer label={`确认卸载${app.title}`} size="sm" onDismiss={onClose}>
+      {offline}
       <div className={styles.acConfirm}>
         <AppIcon app={app} size="lg" />
         <h3>卸载 {app.title}？</h3>
@@ -701,12 +858,27 @@ export function UninstallDialog({ app, onChanged, onClose }: SheetProps) {
           </div>
         )}
       </div>
+      {busyApp && (
+        <div className={`${styles.acBannerNote} ${styles.warning}`} role="status">
+          {busyApp.title} 正在执行安装或卸载，完成后才能开始卸载。
+        </div>
+      )}
       <footer className={styles.acSheetFoot}>
-        <button className={styles.acBtn} onClick={onClose} disabled={submitting}>
+        <button className={styles.acBtn} onClick={onClose}>
           取消
         </button>
-        <button className={`${styles.acBtn} ${styles.danger}`} onClick={() => void confirm()} disabled={submitting}>
-          {submitting ? "正在卸载…" : "确认卸载"}
+        {listFailed && (
+          <button className={styles.acBtn} onClick={() => void onChanged()}>
+            <RotateCcw />
+            刷新卸载状态
+          </button>
+        )}
+        <button
+          className={`${styles.acBtn} ${styles.danger}`}
+          onClick={() => void confirm()}
+          disabled={Boolean(busyApp) || listFailed}
+        >
+          确认卸载
         </button>
       </footer>
     </Layer>
