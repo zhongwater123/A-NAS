@@ -13,6 +13,7 @@ export function Menu({
   label,
   trigger,
   triggerClassName,
+  triggerTitle,
   className = "",
   align = "start",
   children,
@@ -20,13 +21,14 @@ export function Menu({
   label: string;
   trigger: ReactNode;
   triggerClassName?: string;
+  triggerTitle?: string;
   className?: string;
   align?: "start" | "center" | "end";
   children: ReactNode;
 }) {
   return (
     <DropdownMenu.Root modal={false}>
-      <DropdownMenu.Trigger className={triggerClassName} aria-label={label}>
+      <DropdownMenu.Trigger className={triggerClassName} aria-label={label} title={triggerTitle}>
         {trigger}
       </DropdownMenu.Trigger>
       <DropdownMenu.Portal>

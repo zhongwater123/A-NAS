@@ -258,6 +258,7 @@ export function FileCommandBar({
       <div className={styles.fileViewControl}>
         <Menu
           label="查看"
+          triggerTitle="切换列表或图标视图"
           align="end"
           className={styles.fileViewMenu}
           triggerClassName={styles.fileCommandButton}

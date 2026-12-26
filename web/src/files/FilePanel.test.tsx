@@ -1290,7 +1290,19 @@ describe("file context menu keyboard", () => {
     const outside = screen.getByRole("button", { name: "查看" });
     await user.click(outside);
     await waitFor(() => expect(screen.queryByRole("menu", { name: "文件操作" })).not.toBeInTheDocument());
-    expect(outside).toHaveFocus();
+    // The view menu opens on pointer down. Closing the context menu must
+    // not move focus back to the table or away from this new menu.
+    const views = await screen.findByRole("menu", { name: "查看" });
+    expect(views).toHaveFocus();
+    await user.keyboard("{Escape}");
+    await waitFor(() => expect(outside).toHaveFocus());
+
+    fireEvent.contextMenu(list);
+    await screen.findByRole("menu", { name: "文件操作" });
+    const search = screen.getByRole("searchbox", { name: "搜索当前目录" });
+    await user.click(search);
+    await waitFor(() => expect(screen.queryByRole("menu", { name: "文件操作" })).toBeNull());
+    expect(search).toHaveFocus();
     expect(writes.trashed).toEqual([]);
     expect(writes.moves).toEqual([]);
   });
