@@ -1,6 +1,6 @@
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { PlugZap, Plus, Search, Trash2, Upload, Users } from "lucide-react";
-import { type DragEvent, useMemo, useRef, useState } from "react";
+import { type DragEvent, useCallback, useMemo, useRef, useState } from "react";
 
 import { APIError, watchSession } from "../api/client";
 import { errorText } from "../api/errorMessages";
@@ -8,7 +8,7 @@ import { carriesFiles } from "../lib/pickedFiles";
 import { relativeTime } from "../lib/time";
 import { PersonAvatar } from "../people/PersonAvatar";
 import { person, usePeople } from "../people/people";
-import { useDialogs, useToasts } from "../ui/feedback";
+import { useToasts } from "../ui/feedback";
 import { RowMenu } from "../ui/RowMenu";
 import { useWindowShown } from "../ui/useWindowShown";
 import { validateWorkspacePage, validateWorkspacePageList } from "../workspace.validators.generated";
@@ -16,7 +16,7 @@ import {
   createPage,
   deletePage,
   fileURL,
-  getPage,
+  getPageForVersionConflict,
   readPageList,
   renamePage,
   restorePage,
@@ -26,7 +26,7 @@ import {
   type WorkspacePageSummary,
 } from "./api";
 import { ConnectAgent } from "./ConnectAgent";
-import type { Kit } from "./kit";
+import { type Kit, useWorkspaceDialogs } from "./kit";
 import { Members } from "./Members";
 import { Presence } from "./Presence";
 import { acceptHTML, Failed, HTMLPicker, readPage } from "./parts";
@@ -72,8 +72,22 @@ function Workspace({ userId, admin }: { userId: string; admin: boolean }) {
   const root = useRef<HTMLDivElement>(null);
   const shown = useWindowShown(root);
   const { toast, element: toasts } = useToasts();
-  const { confirm, prompt, dialog } = useDialogs();
-  const kit = useMemo<Kit>(() => ({ toast, confirm, prompt }), [toast, confirm, prompt]);
+  const current = useCallback(() => root.current !== null, []);
+  const { confirm, prompt, dialog } = useWorkspaceDialogs(current);
+  const kit = useMemo<Kit>(() => ({ toast, confirm, prompt, current }), [toast, confirm, prompt, current]);
+  // A page's operation belongs to the window, even if a filter temporarily
+  // removes its card. Claim synchronously before reading a file or asking.
+  const pageOwners = useRef(new Set<string>());
+  const [busyPages, setBusyPages] = useState<ReadonlySet<string>>(new Set());
+  const claimPage = (id: string) => {
+    if (!current() || pageOwners.current.has(id)) return undefined;
+    pageOwners.current.add(id);
+    setBusyPages(new Set(pageOwners.current));
+    return () => {
+      pageOwners.current.delete(id);
+      if (current()) setBusyPages(new Set(pageOwners.current));
+    };
+  };
   const queries = useQueryClient();
   const list = useQuery({
     queryKey: pagesKey,
@@ -298,6 +312,8 @@ function Workspace({ userId, admin }: { userId: string; admin: boolean }) {
               userId={userId}
               canDelete={admin || page.createdBy.id === userId}
               kit={kit}
+              busy={busyPages.has(page.id)}
+              claim={() => claimPage(page.id)}
               onChanged={refresh}
             />
           ))}
@@ -349,6 +365,8 @@ function PageCard({
   userId,
   canDelete,
   kit,
+  busy,
+  claim,
   onChanged,
 }: {
   page: WorkspacePageSummary;
@@ -356,73 +374,109 @@ function PageCard({
   userId: string;
   canDelete: boolean;
   kit: Kit;
+  busy: boolean;
+  claim: () => (() => void) | undefined;
   onChanged: () => void;
 }) {
   const people = usePeople();
   const upload = useRef<HTMLInputElement>(null);
-  const [busy, setBusy] = useState(false);
   const failed = (error: unknown) => kit.toast({ text: errorText(error, "workspace"), tone: "error" });
-
-  // A new version goes on the one the wall showed; one saved since is the
-  // member's to keep or to save over.
-  const uploadVersion = async (file: File, base: number) => {
-    setBusy(true);
+  const owned = async (run: (current: () => boolean, windowCurrent: () => boolean) => Promise<void>) => {
+    const release = claim();
+    if (!release) return;
+    const sameSession = watchSession();
+    const windowCurrent = () => kit.current() && sameSession();
+    const current = () => upload.current !== null && windowCurrent();
     try {
-      const saved = await saveVersion(page.id, base, file);
-      onChanged();
-      kit.toast({ text: `“${page.title}”已保存为 v${saved.version}` });
-    } catch (error) {
-      if (error instanceof APIError && error.code === "page_changed") {
-        const latest = await getPage(page.id).then(
-          (current) => current.latest,
-          () => undefined,
-        );
-        if (latest) {
-          setBusy(false);
-          const again = await kit.confirm({
-            title: "页面已有新版本",
-            message: `${latest.savedBy.name} 刚保存了 v${latest.version}。仍然上传，你的文件会成为 v${latest.version + 1}，v${latest.version} 的修改不在里面。`,
-            confirm: `上传为 v${latest.version + 1}`,
-          });
-          if (again) await uploadVersion(file, latest.version);
+      await run(current, windowCurrent);
+    } finally {
+      release();
+    }
+  };
+  // A new version goes on the one the wall showed; a later version is
+  // the member's to keep or save over. Each new conflict needs a new answer.
+  const uploadVersion = async (file: File, base: number, current: () => boolean, windowCurrent: () => boolean) => {
+    while (current()) {
+      try {
+        const saved = await saveVersion(page.id, base, file);
+        if (windowCurrent()) {
+          onChanged();
+          kit.toast({ text: `“${page.title}”已保存为 v${saved.version}` });
+        }
+        return;
+      } catch (error) {
+        if (!current()) {
+          // Filtering can retire the card after its version was sent, not
+          // the window that owns the outcome. A lost reply says nothing
+          // about whether the version was saved; only reread the page list.
+          if (windowCurrent() && error instanceof APIError && error.status === 0 && error.code === "network_error") {
+            onChanged();
+            kit.toast({ text: `“${page.title}”上传结果未确认，请核对页面当前版本。`, tone: "error" });
+          }
           return;
         }
+        if (!(error instanceof APIError) || error.status !== 409 || error.code !== "page_changed") {
+          failed(error);
+          return;
+        }
+        const latest = await getPageForVersionConflict(page.id).then(
+          (full) =>
+            validateWorkspacePage(full) &&
+            full.id === page.id &&
+            Number.isSafeInteger(full.latest.version) &&
+            full.latest.version > base
+              ? full.latest
+              : undefined,
+          () => undefined,
+        );
+        if (!current()) return;
+        if (!latest) {
+          kit.toast({ text: `“${page.title}”读不到最新版本，这个文件未重新上传，请重新选择文件。`, tone: "error" });
+          return;
+        }
+        const again = await kit.confirm(
+          {
+            title: "页面已有新版本",
+            message: `“${page.title}”：${latest.savedBy.name} 刚保存了 v${latest.version}。仍然上传，你的文件会成为 v${latest.version + 1}，v${latest.version} 的修改不在里面。`,
+            confirm: `上传为 v${latest.version + 1}`,
+          },
+          current,
+        );
+        if (!again || !current()) return;
+        base = latest.version;
       }
-      failed(error);
-    } finally {
-      setBusy(false);
     }
   };
-  // newVersion checks a chosen file and uploads it. The sheet is busy from
-  // the start: reading a large file takes a moment, and a second file chosen
-  // meanwhile would go on the same base and be refused as a conflict with the
-  // first.
-  const newVersion = async (file: File) => {
-    setBusy(true);
-    const read = await readPage(file);
-    if ("refused" in read) {
-      setBusy(false);
-      kit.toast({ text: `${file.name}：${read.refused}`, tone: "error" });
-      return;
-    }
-    await uploadVersion(read.page, page.latest.version);
-  };
-  const rename = async () => {
-    const title = await kit.prompt({
-      title: "改名",
-      label: "标题",
-      value: page.title,
-      confirm: "保存",
-      maxLength: 200,
+  const newVersion = (file: File) =>
+    owned(async (current, windowCurrent) => {
+      const read = await readPage(file);
+      if (!current()) return;
+      if ("refused" in read) {
+        kit.toast({ text: `${file.name}：${read.refused}`, tone: "error" });
+        return;
+      }
+      await uploadVersion(read.page, page.latest.version, current, windowCurrent);
     });
-    if (title === undefined || title.trim() === page.title) return;
-    try {
-      await renamePage(page.id, title.trim());
-      onChanged();
-    } catch (error) {
-      failed(error);
-    }
-  };
+  const rename = () =>
+    owned(async (current, windowCurrent) => {
+      const title = await kit.prompt(
+        {
+          title: "改名",
+          label: "标题",
+          value: page.title,
+          confirm: "保存",
+          maxLength: 200,
+        },
+        current,
+      );
+      if (!current() || title === undefined || title.trim() === page.title) return;
+      try {
+        await renamePage(page.id, title.trim());
+        if (windowCurrent()) onChanged();
+      } catch (error) {
+        if (current()) failed(error);
+      }
+    });
   const exportLatest = () => {
     const link = document.createElement("a");
     link.href = fileURL(page.id, page.latest.version);
@@ -430,28 +484,37 @@ function PageCard({
     link.click();
   };
   // A deleted page waits in the trash; the toast takes it back at once.
-  const remove = async () => {
-    const ok = await kit.confirm({
-      title: `删除“${page.title}”？`,
-      message: `全部 ${page.latest.version} 个版本一起移到回收站，所有人都看不到。30 天内可以从回收站恢复。`,
-      confirm: "删除",
-      danger: true,
+  const remove = () =>
+    owned(async (current, windowCurrent) => {
+      const ok = await kit.confirm(
+        {
+          title: `删除“${page.title}”？`,
+          message: `全部 ${page.latest.version} 个版本一起移到回收站，所有人都看不到。30 天内可以从回收站恢复。`,
+          confirm: "删除",
+          danger: true,
+        },
+        current,
+      );
+      if (!ok || !current()) return;
+      try {
+        await deletePage(page.id);
+        if (!windowCurrent()) return;
+        onChanged();
+        kit.toast({
+          text: `已删除“${page.title}”`,
+          action: { label: "撤销", run: () => void restorePage(page.id).then(onChanged, failed) },
+        });
+      } catch (error) {
+        if (current()) failed(error);
+      }
     });
-    if (!ok) return;
-    try {
-      await deletePage(page.id);
-      onChanged();
-      kit.toast({
-        text: `已删除“${page.title}”`,
-        action: { label: "撤销", run: () => void restorePage(page.id).then(onChanged, failed) },
-      });
-    } catch (error) {
-      failed(error);
-    }
-  };
 
   return (
-    <li className={styles.wsCard} style={{ animationDelay: `${Math.min(at, 12) * 30}ms` }}>
+    <li
+      aria-busy={busy || undefined}
+      className={styles.wsCard}
+      style={{ animationDelay: `${Math.min(at, 12) * 30}ms` }}
+    >
       <a
         className={styles.wsCardOpen}
         href={tabURL(page.id)}
@@ -480,10 +543,19 @@ function PageCard({
         label={`更多操作：${page.title}`}
         triggerClassName={`${styles.wsIconButton} ${styles.wsCardMenu}`}
         items={[
-          { label: "上传新版本…", run: () => upload.current?.click() },
-          { label: "改名…", run: () => void rename() },
+          ...(!busy
+            ? [
+                {
+                  label: "上传新版本…",
+                  run: () => {
+                    if (!busy) upload.current?.click();
+                  },
+                },
+                { label: "改名…", run: () => void rename() },
+              ]
+            : []),
           { label: `导出 v${page.latest.version}`, run: exportLatest },
-          ...(canDelete ? [{ label: "删除…", run: () => void remove() }] : []),
+          ...(!busy && canDelete ? [{ label: "删除…", run: () => void remove() }] : []),
         ]}
       />
       <HTMLPicker ref={upload} disabled={busy} toast={kit.toast} onFiles={([file]) => void newVersion(file)} />

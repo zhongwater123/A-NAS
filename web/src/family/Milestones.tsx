@@ -28,7 +28,10 @@ export function Milestones({
     let live = true;
     listMilestones(baby.id).then(
       (items) => {
-        if (live) setEntries(items);
+        if (live) {
+          setEntries(items);
+          setFailure("");
+        }
       },
       (caught: unknown) => {
         if (live) setFailure(familyError(caught));

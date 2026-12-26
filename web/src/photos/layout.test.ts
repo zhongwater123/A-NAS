@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 
 import type { PhotoAsset } from "./api";
-import { assetAspect, flatEntries, justify, tileGap, timelineEntries } from "./layout";
+import { assetAspect, createTimelineProjector, flatEntries, justify, tileGap, timelineEntries } from "./layout";
 import { dayLabel } from "./model";
 
 const photo = (id: string, takenAt: string, width = 4000, height = 3000): PhotoAsset => ({
@@ -130,4 +130,35 @@ describe("flatEntries", () => {
     expect(at0.map((entry) => entry.kind)).toEqual(["divider", "row", "divider", "row"]);
     expect(at0.filter((entry) => entry.kind === "divider").map((entry) => entry.title)).toEqual([texts.title, "其他"]);
   });
+});
+
+it("reuses only unchanged month layouts and retires old projection keys", () => {
+  const months = [
+    { month: "2026-05", photos: 2, videos: 0 },
+    { month: "2026-04", photos: 3, videos: 0 },
+  ];
+  const may = { assets: [photo("may", "2026-05-02T08:00:00Z")] };
+  const april = { assets: [photo("april", "2026-04-02T08:00:00Z")] };
+  const loaded = new Map([
+    ["2026-05", may],
+    ["2026-04", april],
+  ]);
+  const now = new Date("2026-05-02T08:00:00Z");
+  const project = createTimelineProjector();
+  const old = project(months, loaded, [], 900, 180, now);
+  const next = new Map(loaded).set("2026-04", { assets: [...april.assets, photo("new", "2026-04-01T08:00:00Z")] });
+  const updated = project(months, next, [], 900, 180, now);
+  expect(updated).toEqual(timelineEntries(months, next, [], 900, 180, now));
+  expect(updated[1]).toBe(old[1]);
+  expect(updated.find((entry) => entry.key === "month:2026-04")).not.toBe(
+    old.find((entry) => entry.key === "month:2026-04"),
+  );
+  const tomorrow = new Date("2026-05-03T08:00:00Z");
+  expect(project(months, next, [], 1000, 160, tomorrow)).toEqual(
+    timelineEntries(months, next, [], 1000, 160, tomorrow),
+  );
+  project([months[1]], next, [], 1000, 160, tomorrow);
+  const restored = project(months, next, [], 1000, 160, tomorrow);
+  expect(restored).toEqual(timelineEntries(months, next, [], 1000, 160, tomorrow));
+  expect(restored[1]).not.toBe(updated[1]);
 });
