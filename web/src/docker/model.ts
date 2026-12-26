@@ -1,3 +1,4 @@
+import { formatBytes } from "../lib/bytes";
 import { compareNames } from "../lib/fileNames";
 import { formatClock as clock, formatDate, relativeTime, relativeUnit } from "../lib/time";
 import { ContainerImage, ContainerSummary } from "./api";
@@ -217,6 +218,7 @@ export function matchesImageQuery(image: ContainerImage, query: string): boolean
 export interface Totals {
   total: number;
   running: number;
+  sampledRunning: number;
   cpuPercent: number;
   memoryBytes: number;
 }
@@ -226,11 +228,23 @@ export function totals(items: ContainerSummary[]): Totals {
     (sum, item) => ({
       total: sum.total + 1,
       running: sum.running + (item.state === "running" ? 1 : 0),
+      sampledRunning: sum.sampledRunning + (item.state === "running" && item.usage !== undefined ? 1 : 0),
       cpuPercent: sum.cpuPercent + (item.usage?.cpuPercent ?? 0),
       memoryBytes: sum.memoryBytes + (item.usage?.memoryBytes ?? 0),
     }),
-    { total: 0, running: 0, cpuPercent: 0, memoryBytes: 0 },
+    { total: 0, running: 0, sampledRunning: 0, cpuPercent: 0, memoryBytes: 0 },
   );
+}
+
+// Only strictly running containers are sampled. A timeout can omit usage
+// altogether; an observed zero is different from an absent measurement.
+export function formatUsageSummary(sum: Totals): { cpu: string; memory: string; coverage?: string } {
+  if (sum.running > 0 && sum.sampledRunning === 0) return { cpu: "—", memory: "—", coverage: "暂无采样" };
+  return {
+    cpu: formatPercent(sum.cpuPercent),
+    memory: formatBytes(sum.memoryBytes),
+    coverage: sum.sampledRunning < sum.running ? `已采样 ${sum.sampledRunning}/${sum.running}（部分）` : undefined,
+  };
 }
 
 // The containers running an image: by engine image ID, or by reference from an

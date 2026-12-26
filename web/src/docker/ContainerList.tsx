@@ -24,6 +24,7 @@ import {
   appLink,
   describeContainer,
   formatPercent,
+  formatUsageSummary,
   Group,
   groupKey,
   totals as sumTotals,
@@ -62,6 +63,7 @@ export function ContainerPage({
   onOpen,
 }: PageProps) {
   const sum = sumTotals(items);
+  const usage = formatUsageSummary(sum);
   const link = app && appLink(app);
   return (
     <div className={styles.dkPage}>
@@ -98,8 +100,8 @@ export function ContainerPage({
       {totals && items.length > 0 && (
         <div className={styles.dkStats}>
           <Stat icon={<Activity />} label="运行中" value={`${sum.running}`} unit={`/ ${sum.total}`} />
-          <Stat icon={<Cpu />} label="CPU" value={formatPercent(sum.cpuPercent)} />
-          <Stat icon={<MemoryStick />} label="内存" value={formatBytes(sum.memoryBytes)} />
+          <Stat icon={<Cpu />} label="CPU" value={usage.cpu} unit={usage.coverage} />
+          <Stat icon={<MemoryStick />} label="内存" value={usage.memory} unit={usage.coverage} />
         </div>
       )}
 
