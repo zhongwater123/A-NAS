@@ -63,7 +63,15 @@ export function TransferIndicator({ onOpen }: { onOpen: () => void }) {
   const left = current.filter((item) => isActive(item.status)).length;
   const others = current.length - 1;
   const speed = totals.uploadSpeed + totals.downloadSpeed;
-  const label = `传输中心：${lead.direction === "upload" ? "正在上传" : "正在下载"} ${lead.name}${others ? ` 等 ${current.length} 个任务` : ""}，${attention ? "有任务需要处理" : `已完成 ${percent}%`}`;
+  const direction = lead.direction === "upload" ? "上传" : "下载";
+  const leadLabel =
+    lead.status === "running"
+      ? `正在${direction} ${lead.name}`
+      : `${direction} ${lead.name}（${statusText[lead.status]}）`;
+  const summary = attention
+    ? `${totals.attention || snapshot.holds.length} 个需处理，总进度 ${percent}%`
+    : `已完成 ${percent}%`;
+  const label = `传输中心：${leadLabel}${others ? ` 等 ${current.length} 个任务` : ""}，${summary}`;
   const Direction = lead.direction === "upload" ? ArrowUp : ArrowDown;
   return (
     <div className={notices.statusTransfersWrap}>
