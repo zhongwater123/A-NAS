@@ -14,6 +14,14 @@ import (
 	"go.yaml.in/yaml/v4"
 )
 
+// SetSyncDir replaces how a directory is synced, for a test that sees what is on disk when
+// it is; the function it returns puts the real one back.
+func SetSyncDir(sync func(string) error) func() {
+	before := syncDir
+	syncDir = sync
+	return func() { syncDir = before }
+}
+
 // Hermes's own hash_password with this salt (Python's hashlib.scrypt, n=2**14, r=8, p=1,
 // dklen=32): the login of `hermes serve` accepts what the Host Agent writes.
 const hermesVector = "scrypt$16384$8$1$AAECAwQFBgcICQoLDA0ODw==$OL7PHos5hOEdPmJED5VMC0CYrthdsc1eXfDp7rbrYLs="
