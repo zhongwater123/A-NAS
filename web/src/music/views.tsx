@@ -41,6 +41,7 @@ import {
   relativeTime,
   type SearchResults,
   type SongSort,
+  sortAlbumsByAdded,
   sortTracks,
   sourceFolder,
   summary,
@@ -297,6 +298,7 @@ type AlbumSort = "title" | "artist" | "year" | "added";
 export function AlbumsView({ sort, onSort }: { sort: AlbumSort; onSort: (sort: AlbumSort) => void }) {
   const { index } = useMusic();
   const albums = useMemo(() => {
+    if (sort === "added") return sortAlbumsByAdded(index.albums);
     const list = [...index.albums];
     if (sort === "artist")
       list.sort(
@@ -304,7 +306,6 @@ export function AlbumsView({ sort, onSort }: { sort: AlbumSort; onSort: (sort: A
           left.artist.localeCompare(right.artist, "zh-CN") || left.title.localeCompare(right.title, "zh-CN"),
       );
     if (sort === "year") list.sort((left, right) => (right.year ?? 0) - (left.year ?? 0));
-    if (sort === "added") list.sort((left, right) => right.addedAt.localeCompare(left.addedAt));
     return list;
   }, [index.albums, sort]);
   return (
