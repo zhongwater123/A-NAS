@@ -578,3 +578,125 @@ func TestMatchAssetBatchOmitsVideoForAssistant(t *testing.T) {
 		t.Fatalf("assistant's matches = %q, %v", assistantMatches, err)
 	}
 }
+
+// The lookups the montage center measures and resumes with answer for what
+// is out of a grant's reach as for a video that does not exist: one never
+// in the grant, another member's private one, and, once in reach, one taken
+// out of the grant or purged. Another member's grant, a revoked one and
+// none at all refuse alike, whoever asks. A video in the trash answers as
+// the plain lookup does, and shows no upload receipt.
+func TestGrantLookupsAnswerForWhatIsOutOfReachAsForNothing(t *testing.T) {
+	ctx := context.Background()
+	s, _, _ := videoService(t, phoneVideo())
+	alicePrivate, shared := libraries(t, s, namedAlice)
+	bobPrivate, _ := libraries(t, s, namedBob)
+	const project = "project:trip"
+	content := mp4Bytes(1)
+	trip := sendUpload(t, s, namedAlice, photos.UploadRequest{LibraryID: alicePrivate.ID, Name: "trip.mp4", ModifiedMS: modified, VenusProjectID: project}, content, 1<<20)
+	file := photos.FileKey{Name: "trip.mp4", Size: int64(len(content)), ModifiedMS: modified}
+	other := importPhoto(t, s, namedAlice, alicePrivate.ID, "", "other.mp4", mp4Bytes(2))
+	bobs := importPhoto(t, s, namedBob, bobPrivate.ID, "", "bobs.mp4", mp4Bytes(3))
+	party := importPhoto(t, s, namedBob, shared.ID, "", "party.mp4", mp4Bytes(4))
+	alice, bob := granting(namedAlice), granting(namedBob)
+	grant, err := s.RegisterGrant(ctx, alice, project, []string{trip.AssetID, party.ID})
+	if err != nil {
+		t.Fatal(err)
+	}
+	bobsGrant, err := s.RegisterGrant(ctx, bob, "project:bob", []string{bobs.ID})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	type answer struct {
+		lookup, measured, windows []photos.GrantedAsset
+		transfer                  *photos.GrantedTransfer
+		errs                      [4]string
+	}
+	// ask puts one video to every grant lookup; the asset ID asked for is
+	// left out of the answer, so that two videos can be compared.
+	ask := func(p photos.Principal, grantID, assetID string) answer {
+		var a answer
+		var err error
+		a.lookup, err = s.LookupGrant(ctx, p, grantID, []string{assetID})
+		a.errs[0] = errorString(err)
+		a.measured, err = s.LookupMeasuredGrant(ctx, p, grantID, assetID, time.Time{})
+		a.errs[1] = errorString(err)
+		a.windows, err = s.LookupDescriptionWindows(ctx, p, grantID, assetID, []photos.DescriptionWindow{{End: time.Now()}})
+		a.errs[2] = errorString(err)
+		a.transfer, err = s.LookupGrantedTransfer(ctx, p, grantID, assetID, file)
+		a.errs[3] = errorString(err)
+		for _, list := range [][]photos.GrantedAsset{a.lookup, a.measured, a.windows} {
+			for i := range list {
+				list[i].AssetID = ""
+			}
+		}
+		return a
+	}
+	nothing := ask(alice, grant.ID, "asset:none")
+	if nothing.lookup[0].Status != photos.GrantMissing || nothing.transfer != nil {
+		t.Fatalf("a video that does not exist = %+v", nothing)
+	}
+	asNothing := func(stage string, got answer) {
+		t.Helper()
+		if !reflect.DeepEqual(got, nothing) {
+			t.Errorf("%s: %+v\nwant as for no video: %+v", stage, got, nothing)
+		}
+	}
+	noGrant := ask(alice, "grant:missing", trip.AssetID)
+	if gone := photos.ErrGrantNotFound.Error(); noGrant.errs != [4]string{gone, gone, gone, gone} {
+		t.Fatalf("no grant = %+v", noGrant)
+	}
+	asNoGrant := func(stage string, got answer) {
+		t.Helper()
+		if !reflect.DeepEqual(got, noGrant) {
+			t.Errorf("%s: %+v\nwant as for no grant: %+v", stage, got, noGrant)
+		}
+	}
+
+	// In reach, the trip has its receipt.
+	if in := ask(alice, grant.ID, trip.AssetID); in.lookup[0].Status != photos.GrantAvailable || in.transfer == nil || in.transfer.Bytes == nil {
+		t.Fatalf("the trip in reach = %+v", in)
+	}
+	asNothing("her video never in the grant", ask(alice, grant.ID, other.ID))
+	asNothing("Bob's private video", ask(alice, grant.ID, bobs.ID))
+	asNoGrant("Bob with Alice's grant", ask(bob, grant.ID, trip.AssetID))
+	asNoGrant("Alice with Bob's grant", ask(alice, bobsGrant.ID, bobs.ID))
+
+	// In the trash, a video answers as the plain lookup says, and its
+	// receipt is not shown: Bob's in the library they share, Alice's own.
+	if _, err := s.Trash(ctx, namedBob, party.ID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.Trash(ctx, namedAlice, trip.AssetID); err != nil {
+		t.Fatal(err)
+	}
+	for name, id := range map[string]string{"Bob's shared video": party.ID, "her trip": trip.AssetID} {
+		got := ask(alice, grant.ID, id)
+		if got.lookup[0].Status != photos.GrantTrashed || !reflect.DeepEqual(got.measured, got.lookup) ||
+			!reflect.DeepEqual(got.windows, got.lookup) || got.transfer != nil || got.errs != nothing.errs {
+			t.Errorf("%s in the trash: %+v", name, got)
+		}
+	}
+	if _, err := s.Restore(ctx, namedAlice, trip.AssetID); err != nil {
+		t.Fatal(err)
+	}
+	if back := ask(alice, grant.ID, trip.AssetID); back.transfer == nil || back.transfer.Bytes == nil {
+		t.Fatalf("the trip restored = %+v", back)
+	}
+
+	// Purged, or taken out of the grant: as if it never was.
+	if err := s.Purge(ctx, namedBob, party.ID); err != nil {
+		t.Fatal(err)
+	}
+	asNothing("Bob's shared video purged", ask(alice, grant.ID, party.ID))
+	if err := s.RemoveFromGrant(ctx, alice, grant.ID, []string{trip.AssetID}); err != nil {
+		t.Fatal(err)
+	}
+	asNothing("the trip out of the grant", ask(alice, grant.ID, trip.AssetID))
+
+	// Revoked, the grant is as one that never was.
+	if err := s.RevokeGrant(ctx, grant.ID); err != nil {
+		t.Fatal(err)
+	}
+	asNoGrant("the revoked grant", ask(alice, grant.ID, trip.AssetID))
+}

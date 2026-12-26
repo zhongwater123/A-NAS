@@ -171,6 +171,16 @@ func (s *Service) importOrReuse(ctx context.Context, p Principal, lib library, n
 			return Asset{}, false, err
 		}
 		if existing != "" {
+			// The same file asked about again (MatchAssets) finds it then:
+			// one uploaded before modification times were kept, or by a
+			// request that sends none, takes this upload's, under its own
+			// name only.
+			if request.ModifiedMS > 0 {
+				if _, err := s.db.ExecContext(ctx, "UPDATE assets SET modified_ms = ? WHERE id = ? AND modified_ms IS NULL AND name = ?",
+					request.ModifiedMS, existing, name); err != nil {
+					return Asset{}, false, err
+				}
+			}
 			asset, err := s.Get(ctx, p, existing)
 			return asset, err == nil, err
 		}

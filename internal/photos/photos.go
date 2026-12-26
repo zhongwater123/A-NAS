@@ -340,6 +340,10 @@ type Service struct {
 	// imports lines up the resumable uploads whose bytes all arrived for an
 	// import slot (startImports).
 	imports importQueue
+	// writing counts, by upload, the parts arriving now: reclaimAbandoned
+	// leaves those uploads however long a part takes over a slow link.
+	writingMu sync.Mutex
+	writing   map[string]int
 }
 
 const (

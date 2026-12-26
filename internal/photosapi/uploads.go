@@ -19,6 +19,9 @@ import (
 // transfer center's /api/v1/uploads does, into the photo library.
 const UploadsPath = PathPrefix + "/uploads"
 
+// VenusProjectUploadMetadata is the tus metadata key that scopes a receipt to a work.
+const VenusProjectUploadMetadata = "venusProject"
+
 func (h *handler) uploadRoutes() {
 	// The configuration is fixed here; tusd refuses only a malformed one.
 	uploads, err := tusupload.New(tusupload.Config{
@@ -89,6 +92,7 @@ func (h *handler) matchAssets(w http.ResponseWriter, r *http.Request) {
 //	lastModified  the file's modification time in milliseconds
 //	reuse         "true" returns a photo or video of the library with the
 //	              same bytes instead of adding a duplicate
+//	venusProject  scope of a Venus work's upload receipt
 type uploadStore struct {
 	service *photos.Service
 	logger  *slog.Logger
@@ -111,7 +115,7 @@ func (s uploadStore) NewUpload(ctx context.Context, info tusd.FileInfo) (tusd.Up
 	modified, _ := strconv.ParseInt(meta["lastModified"], 10, 64)
 	id, err := s.service.BeginUpload(ctx, principal, photos.UploadRequest{
 		LibraryID: meta["libraryId"], DirectoryID: meta["directoryId"], Name: meta["filename"],
-		Size: info.Size, ModifiedMS: modified, Reuse: meta["reuse"] == "true",
+		Size: info.Size, ModifiedMS: modified, Reuse: meta["reuse"] == "true", VenusProjectID: meta[VenusProjectUploadMetadata],
 	})
 	if err != nil {
 		return nil, s.failure(ctx, err)
@@ -130,9 +134,12 @@ func (s uploadStore) GetUpload(ctx context.Context, id string) (tusd.Upload, err
 	return &upload{store: s, principal: principal, id: id}, nil
 }
 
-// lookupFailure answers a lookup of an upload. Only one that is gone or
-// not the caller's is not found: a client takes that to start the file over,
-// so a fault reading the store answers as itself and the client asks again.
+// lookupFailure answers a request about an upload that exists already: a
+// lookup, a part, its end or its cancellation. Only one that is gone or not
+// the caller's is not found, tusd's own 404: a client takes that to start
+// this file over. The photo API's not_found would tell it the library or
+// directory is gone, failing every upload bound there; and a fault reading
+// the store answers as itself, so the client asks again.
 func (s uploadStore) lookupFailure(ctx context.Context, err error) error {
 	if errors.Is(err, photos.ErrNotFound) {
 		return tusd.ErrNotFound
@@ -163,7 +170,7 @@ func (u *upload) GetInfo(ctx context.Context) (tusd.FileInfo, error) {
 func (u *upload) WriteChunk(ctx context.Context, offset int64, src io.Reader) (int64, error) {
 	written, err := u.store.service.WriteUpload(ctx, u.principal, u.id, offset, src)
 	if err != nil {
-		return written, u.store.failure(ctx, err)
+		return written, u.store.lookupFailure(ctx, err)
 	}
 	return written, nil
 }
@@ -174,14 +181,14 @@ func (u *upload) GetReader(context.Context) (io.ReadCloser, error) {
 
 func (u *upload) FinishUpload(ctx context.Context) error {
 	if err := u.store.service.FinishUpload(ctx, u.principal, u.id); err != nil {
-		return u.store.failure(ctx, err)
+		return u.store.lookupFailure(ctx, err)
 	}
 	return nil
 }
 
 func (u *upload) Terminate(ctx context.Context) error {
 	if err := u.store.service.CancelUpload(ctx, u.principal, u.id); err != nil {
-		return u.store.failure(ctx, err)
+		return u.store.lookupFailure(ctx, err)
 	}
 	return nil
 }

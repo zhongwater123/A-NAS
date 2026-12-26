@@ -4181,7 +4181,7 @@ export interface paths {
         put?: never;
         /**
          * tus 1.0 creation (ADR 0019): open a resumable upload of one photo or video original
-         * @description Upload-Metadata carries base64 values: filename, libraryId, directoryId (empty for the library root), lastModified (the file's modification time in milliseconds) and reuse (true returns a photo or video of the library with the same bytes instead of adding a duplicate, for the montage center). The caller must be able to add to the library, the length must be within the video limit (4 GiB) and fit in the volume reserve. The last part starts the same import as uploads does; ask GET /api/v1/photos/uploads/{uploadId} what it became. A member may have 64 uploads receiving parts at once (429 too_many_uploads) and keeps the newest 1000 results. A Live Photo's still and MOV chosen together still go through live-photos.
+         * @description Upload-Metadata carries base64 values: filename, libraryId, directoryId (empty for the library root), lastModified (the file's modification time in milliseconds) and reuse (true returns a photo or video of the library with the same bytes instead of adding a duplicate, for the montage center). Venus tus uploads also send venusProject for their work-scoped completion receipt. The caller must be able to add to the library, the length must be within the video limit (4 GiB) and fit in the volume reserve. The last part starts the same import as uploads does; ask GET /api/v1/photos/uploads/{uploadId} what it became. A member may have 64 uploads receiving parts at once (429 too_many_uploads) and keeps the newest 1000 results. A Live Photo's still and MOV chosen together still go through live-photos.
          */
         post: operations["createPhotoUpload"];
         delete?: never;
@@ -19011,7 +19011,13 @@ export interface operations {
                 content?: never;
             };
             403: components["responses"]["ProductError"];
-            404: components["responses"]["ProductError"];
+            /** @description The upload is unknown, canceled or expired: tus's own answer, as HEAD gives it, so the browser sends this file again from the start */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
             409: components["responses"]["ProductError"];
             507: components["responses"]["ProductError"];
         };
