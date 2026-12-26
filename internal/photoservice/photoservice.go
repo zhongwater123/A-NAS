@@ -511,6 +511,8 @@ func preparingVectors(service *photos.Service, next http.Handler) http.Handler {
 func maintain(ctx context.Context, service *photos.Service, logger *slog.Logger) {
 	if report, err := service.Reconcile(ctx); err != nil {
 		logger.ErrorContext(ctx, "photo reconciliation failed", "error", err)
+	} else if report.UnreferencedObjects > 0 || report.MissingObjects > 0 {
+		logger.WarnContext(ctx, "photo store reconciled", "report", report)
 	} else if report != (photos.ReconcileReport{}) {
 		logger.InfoContext(ctx, "photo store reconciled", "report", report)
 	}
