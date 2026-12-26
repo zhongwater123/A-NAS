@@ -160,9 +160,16 @@ const WINDOW_SCHEMAS = [
   { schema: "WebSearchUpdate", file: "websearch.validators.generated.ts" },
   // Music never uses an incomplete status to settle a scan request.
   { schema: ["MusicStatus", "MusicSources"], file: "music.validators.generated.ts" },
+  // Recent plays have an inline list schema.
+  {
+    schema: "MusicRecent",
+    file: "music-recent.validators.generated.ts",
+    response: ["paths", "/api/v1/music/recent", "get", "responses", "200", "content", "application/json", "schema"],
+    dates: true,
+  },
   // Music checks uncertain favorite and playlist writes against complete replies.
   {
-    schema: ["MusicFavorites", "MusicPlaylists", "MusicPlaylist"],
+    schema: ["MusicLibrary", "MusicFavorites", "MusicPlaylists", "MusicPlaylist"],
     file: "music-lists.validators.generated.ts",
     dates: true,
   },

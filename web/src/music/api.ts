@@ -4,9 +4,11 @@ import type { MusicSources, MusicStatus, MusicTrack } from "../api.generated";
 import { validateMusicSources, validateMusicStatus } from "../music.validators.generated";
 import {
   validateMusicFavorites,
+  validateMusicLibrary,
   validateMusicPlaylist,
   validateMusicPlaylists,
 } from "../music-lists.validators.generated";
+import { validateMusicRecent } from "../music-recent.validators.generated";
 
 export type {
   MusicFavorite as Favorite,
@@ -29,7 +31,8 @@ export const getMusicStatus = (signal: AbortSignal) =>
   receipt(client.GET("/api/v1/music/library", { signal }), 200, validateMusicStatus);
 export const scanMusic = (signal?: AbortSignal) =>
   receipt(client.POST("/api/v1/music/library/scan", { signal }), 202, validateMusicStatus);
-export const readTracks = (signal?: AbortSignal) => call(client.GET("/api/v1/music/tracks", { signal }));
+export const readTracks = (signal?: AbortSignal) =>
+  receipt(client.GET("/api/v1/music/tracks", { signal }), 200, validateMusicLibrary);
 export const listTracks = () => readTracks();
 export const getLyrics = async (trackId: string, signal?: AbortSignal) =>
   (await call(client.GET("/api/v1/music/tracks/{trackId}/lyrics", { ...track(trackId), signal }))).text;
@@ -47,9 +50,8 @@ export const setSources = (
 ) => receipt(client.PUT("/api/v1/music/sources", { body: { custom, items }, signal }), 200, validateMusicSources);
 
 export const listFavorites = async (signal?: AbortSignal) =>
-  (await call(client.GET("/api/v1/music/favorites", { signal }))).items;
-export const readFavoriteStatus = async (signal?: AbortSignal) =>
   (await receipt(client.GET("/api/v1/music/favorites", { signal }), 200, validateMusicFavorites)).items;
+export const readFavoriteStatus = listFavorites;
 
 export const setFavorite = (trackId: string, favorite: boolean, signal?: AbortSignal) =>
   receipt(
@@ -60,7 +62,7 @@ export const setFavorite = (trackId: string, favorite: boolean, signal?: AbortSi
   );
 
 export const listRecent = async (signal?: AbortSignal) =>
-  (await call(client.GET("/api/v1/music/recent", { signal }))).items;
+  (await receipt(client.GET("/api/v1/music/recent", { signal }), 200, validateMusicRecent)).items;
 export const clearRecent = async (signal?: AbortSignal) => {
   const pending = client.DELETE("/api/v1/music/recent", { signal });
   await call(pending);

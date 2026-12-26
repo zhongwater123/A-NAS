@@ -25,12 +25,14 @@ import { usePlaybackTime } from "./player";
 
 interface SliderProps {
   label: string;
+  disabled?: boolean;
   value: number;
   max: number;
   buffered?: number;
   step: number;
   format?: (value: number) => string;
-  onChange: (value: number) => void;
+  onChange: (value: number, pointer?: boolean) => void;
+  onGestureEnd?: () => void;
   // Seeking applies on release, so dragging does not reload audio each step.
   commitOnRelease?: boolean;
   // A release must not apply to a different item than the press did.
@@ -41,12 +43,14 @@ interface SliderProps {
 // Slider is a pointer- and keyboard-operable range with a buffered track.
 export function Slider({
   label,
+  disabled = false,
   value,
   max,
   buffered,
   step,
   format,
   onChange,
+  onGestureEnd,
   commitOnRelease,
   dragScope,
   className = "",
@@ -54,14 +58,16 @@ export function Slider({
   const track = useRef<HTMLDivElement>(null);
   const gesture = useRef<{ pointerId: number; scope?: string }>(undefined);
   const [preview, setPreview] = useState<{ value: number; scope?: string }>();
+  if (preview && preview.scope !== dragScope) setPreview(undefined);
   const dragging = preview?.scope === dragScope ? preview?.value : undefined;
   useLayoutEffect(() => {
     const previous = gesture.current;
-    if (!previous || previous.scope === dragScope) return;
+    if (!previous || (!disabled && previous.scope === dragScope)) return;
     gesture.current = undefined;
     const target = track.current;
     if (target?.hasPointerCapture(previous.pointerId)) target.releasePointerCapture(previous.pointerId);
-  }, [dragScope]);
+    onGestureEnd?.();
+  }, [dragScope, disabled, onGestureEnd]);
   const shown = dragging ?? value;
   const fraction = max > 0 ? Math.min(1, Math.max(0, shown / max)) : 0;
   const at = (event: PointerEvent) => {
@@ -69,14 +75,15 @@ export function Slider({
     return Math.min(1, Math.max(0, (event.clientX - box.left) / box.width)) * max;
   };
   const down = (event: PointerEvent<HTMLDivElement>) => {
-    if (max <= 0 || event.button !== 0 || gesture.current) return;
+    if (disabled || max <= 0 || event.button !== 0 || gesture.current) return;
     event.currentTarget.setPointerCapture(event.pointerId);
     gesture.current = { pointerId: event.pointerId, scope: dragScope };
     const next = at(event);
     if (commitOnRelease) setPreview({ value: next, scope: dragScope });
-    else onChange(next);
+    else onChange(next, true);
   };
   const owns = (event: PointerEvent<HTMLDivElement>) =>
+    !disabled &&
     gesture.current?.pointerId === event.pointerId &&
     gesture.current.scope === dragScope &&
     event.currentTarget.hasPointerCapture(event.pointerId);
@@ -84,7 +91,7 @@ export function Slider({
     if (!owns(event)) return;
     const next = at(event);
     if (commitOnRelease) setPreview({ value: next, scope: dragScope });
-    else onChange(next);
+    else onChange(next, true);
   };
   const end = (event: PointerEvent<HTMLDivElement>) => {
     if (gesture.current?.pointerId !== event.pointerId) return;
@@ -92,6 +99,7 @@ export function Slider({
     const target = event.currentTarget;
     if (target.hasPointerCapture(event.pointerId)) target.releasePointerCapture(event.pointerId);
     setPreview(undefined);
+    onGestureEnd?.();
   };
   const up = (event: PointerEvent<HTMLDivElement>) => {
     const commit = commitOnRelease && owns(event);
@@ -110,8 +118,9 @@ export function Slider({
     if (delta === undefined) return;
     event.preventDefault();
     event.stopPropagation();
-    onChange(Math.min(max, Math.max(0, value + delta)));
+    if (!disabled) onChange(Math.min(max, Math.max(0, value + delta)));
   };
+  if (disabled && preview) setPreview(undefined);
   return (
     <div
       ref={track}
@@ -119,6 +128,7 @@ export function Slider({
       role="slider"
       tabIndex={0}
       aria-label={label}
+      aria-disabled={disabled || undefined}
       aria-valuemin={0}
       aria-valuemax={Math.round(max)}
       aria-valuenow={Math.round(shown)}
@@ -143,7 +153,7 @@ export function Slider({
   );
 }
 
-function Progress() {
+function Progress({ shown }: { shown: boolean }) {
   const { player } = useMusic();
   const time = usePlaybackTime(player);
   const duration = time.duration || (player.current?.durationMs ?? 0) / 1000;
@@ -152,12 +162,13 @@ function Progress() {
       <span>{formatDuration(time.position * 1000)}</span>
       <Slider
         label="播放进度"
+        disabled={!player.canPlayCurrent}
         value={time.position}
         max={duration}
         buffered={time.buffered}
         step={5}
         commitOnRelease
-        dragScope={player.playbackSelection}
+        dragScope={shown ? player.playbackSelection : undefined}
         format={(value) => formatDuration(value * 1000)}
         onChange={(value) => player.seek(value)}
       />
@@ -170,11 +181,12 @@ const repeatLabels = { off: "列表播放完停止", all: "列表循环", one: "
 
 interface Props {
   view: "lyrics" | "queue" | undefined;
+  shown?: boolean;
   onView: (view: "lyrics" | "queue" | undefined, opener?: HTMLButtonElement) => void;
 }
 
 // PlayerBar is the console along the bottom of the window.
-export function PlayerBar({ view, onView }: Props) {
+export function PlayerBar({ view, onView, shown = true }: Props) {
   const music = useMusic();
   const { player } = music;
   const track = player.current;
@@ -230,6 +242,11 @@ export function PlayerBar({ view, onView }: Props) {
               </button>
             )}
           </>
+        ) : player.index >= 0 && player.index < player.queue.length ? (
+          <div className={styles.muNowText}>
+            <strong>当前歌曲暂未在曲库中</strong>
+            {player.playing && player.canPlayCurrent && <span className={styles.muLinks}>音频仍在播放</span>}
+          </div>
         ) : (
           <p className={styles.muNowIdle}>选一首歌开始播放</p>
         )}
@@ -290,7 +307,7 @@ export function PlayerBar({ view, onView }: Props) {
             {player.repeat === "one" ? <Repeat1 /> : <Repeat />}
           </button>
         </div>
-        <Progress />
+        <Progress shown={shown} />
       </div>
 
       <div className={styles.muExtras}>
@@ -331,7 +348,9 @@ export function PlayerBar({ view, onView }: Props) {
             max={100}
             step={5}
             format={(value) => `${Math.round(value)}%`}
-            onChange={(value) => player.setVolume(value / 100)}
+            onChange={(value, pointer) => player.setVolume(value / 100, pointer)}
+            onGestureEnd={player.finishVolumeGesture}
+            dragScope={shown ? "shown" : "hidden"}
             className={styles.volume}
           />
         </div>

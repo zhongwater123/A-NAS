@@ -16,6 +16,7 @@ import {
 import { DragEvent, ReactNode, RefObject, useMemo, useState } from "react";
 
 import { errorCodeText } from "../api/errorMessages";
+import { composing } from "../lib/keys";
 import type { MusicStatus, Track } from "./api";
 import { carriesTracks, Mosaic, MusicReadNotice, type Place, readDrag, useMusic } from "./context";
 import styles from "./music.module.css";
@@ -100,14 +101,27 @@ export function Sidebar({
           if (place.kind !== "search") onPlace({ kind: "search" });
         }}
         onKeyDown={(event) => {
-          if (event.key === "Escape" && !event.nativeEvent.isComposing) {
+          if (event.key === "Escape" && !composing(event.nativeEvent)) {
             onQuery("");
             event.currentTarget.blur();
           }
         }}
       >
         {query && (
-          <button type="button" aria-label="清除搜索" onClick={() => onQuery("")}>
+          <button
+            type="button"
+            aria-label="清除搜索"
+            onClick={(event) => {
+              if (
+                event.detail === 0 &&
+                place.kind === "search" &&
+                event.currentTarget.ownerDocument.activeElement === event.currentTarget
+              ) {
+                searchRef.current?.focus();
+              }
+              onQuery("");
+            }}
+          >
             <X />
           </button>
         )}
