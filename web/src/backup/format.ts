@@ -118,7 +118,23 @@ const stamp = (value: string | Date) => {
 
 // restoredSnapshotName names the folder a whole snapshot is restored into:
 // 定时快照 10-12 03.00. Like restoredName it avoids ":".
-export const restoredSnapshotName = (title: string, createdAt: string) => `${title} ${stamp(createdAt)}`;
+export function restoredSnapshotName(title: string, createdAt: string): string {
+  const suffix = ` ${stamp(createdAt)}`;
+  const label = title.replaceAll(":", ".");
+  const encoder = new TextEncoder();
+  return `${prefixWithinBytes(label, 255 - encoder.encode(suffix).length, encoder)}${suffix}`;
+}
+
+// Keep complete code points within the UTF-8 byte budget.
+function prefixWithinBytes(value: string, budget: number, encoder: TextEncoder): string {
+  let result = "";
+  for (const character of value) {
+    budget -= encoder.encode(character).length;
+    if (budget < 0) break;
+    result += character;
+  }
+  return result;
+}
 
 // restoredName suggests a name beside an existing one: 报告 (恢复 10-12 14.30).docx.
 // It avoids ":", which Windows cannot show over SMB.
@@ -132,19 +148,10 @@ export function restoredName(name: string, kind: "file" | "directory", now = new
   const suggestion = `${stem}${suffix}${extension}`;
   if (encoder.encode(suggestion).length <= 255) return suggestion;
 
-  // Keep complete code points and reserve room for the suffix and extension.
-  const prefix = (value: string, budget: number) => {
-    let result = "";
-    for (const character of value) {
-      budget -= encoder.encode(character).length;
-      if (budget < 0) break;
-      result += character;
-    }
-    return result;
-  };
+  // Reserve room for the suffix and extension.
   const stemBudget = 255 - encoder.encode(suffix).length;
-  const shortened = prefix(stem, stemBudget - encoder.encode(extension).length);
+  const shortened = prefixWithinBytes(stem, stemBudget - encoder.encode(extension).length, encoder);
   if (shortened) return `${shortened}${suffix}${extension}`;
   // An exceptionally long extension may leave no room for even one stem character.
-  return `${prefix(name, stemBudget)}${suffix}`;
+  return `${prefixWithinBytes(name, stemBudget, encoder)}${suffix}`;
 }
