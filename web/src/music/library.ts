@@ -149,9 +149,15 @@ export function buildIndex(tracks: Track[]): LibraryIndex {
   const albumsById = new Map(albums.map((album) => [album.id, album]));
 
   const artistsByKey = new Map<string, Artist>();
+  // Distinct raw credits can normalize to the same group. Count each track
+  // once per group while keeping the original display spelling.
+  const memberKeys = new Set<string>();
   for (const track of tracks) {
+    memberKeys.clear();
     for (const name of artistsOf(track)) {
       const key = normalizedKey(name);
+      if (memberKeys.has(key)) continue;
+      memberKeys.add(key);
       let artist = artistsByKey.get(key);
       if (!artist) {
         artist = { key, name, tracks: [], albums: [] };
@@ -182,8 +188,11 @@ export function buildIndex(tracks: Track[]): LibraryIndex {
 
   const genresByKey = new Map<string, Genre>();
   for (const track of tracks) {
+    memberKeys.clear();
     for (const name of track.genres ?? []) {
       const key = normalizedKey(name);
+      if (memberKeys.has(key)) continue;
+      memberKeys.add(key);
       let genre = genresByKey.get(key);
       if (!genre) {
         genre = { key, name, tracks: [], coverIds: [] };
