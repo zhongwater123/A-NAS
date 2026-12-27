@@ -1,7 +1,7 @@
 # 共享工作区
 
 状态：partial（第一步 M1：上传、隔离浏览、选中元素、agent 修改、版本与导出 implemented；第二步 M2 未开始）
-更新时间：2026-11-30
+更新时间：2026-12-28
 
 ## 目标
 
@@ -197,6 +197,12 @@
   - A 点“恢复”，提示“已恢复“需求文档”到 共享工作区”，点提示里的“打开共享工作区”打开窗口，页面连同 3 个版本在列表原来的位置；
   - 别人上传、别人删除的页面不在 A 的回收站里，在共享工作区窗口的“回收站”里能看到。
 
+### 确认彻底删除期间，页面又被删了一次
+
+上传者在桌面或共享工作区的回收站里确认彻底删除时，管理员可能已经恢复同一页面、保存新版本，再把它放进回收站。页面 ID 没变，原来的确认只适用于当时看到的那次删除。
+
+两个窗口都要把确认时所见条目的 `deletedAt`（保留小数秒的全部精度）和 `versions` 作为查询参数传给 `DELETE /api/v1/workspace/trash/{pageId}`。服务在同一事务内核对删除时间和版本数，任一项变化都返回 `409 trash_changed`，保留所有版本。用户刷新回收站、核对新条目后才能再次确认。参数缺失或无效时返回 `400 invalid_request`，仍在用旧版网页的用户需要刷新网页后再操作。
+
 ### 回收站里的页面到期
 
 - Given：B 在 30 天前删除了“旧方案”，没有人恢复。
@@ -263,3 +269,4 @@
 - 架构：[共享工作区技术设计](../architecture/shared-workspace.md)、[架构总览](../architecture/OVERVIEW.md)、[Web 桌面结构与约定](../architecture/web-desktop.md)
 - 术语：[共享工作区、共享页面、页面版本、选中、Agent令牌](../../CONTEXT.md)
 - 规格：[重新启用与删除账号](account-enable-and-delete.md)、[日志](logs.md)、[局域网 Web 访问](lan-web-access.md)
+- 彻底删除的确认：[接口契约](../../api/paths/workspace.yaml)、[回收站存储](../../internal/workspace/trash.go)、[删除时间与版本数测试](../../internal/workspace/trash_test.go)、[跨窗口操作测试](../../internal/httpapi/workspace_test.go)
