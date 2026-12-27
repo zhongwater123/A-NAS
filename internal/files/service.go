@@ -1193,33 +1193,69 @@ func (s *Service) copyEntry(ctx context.Context, actor accounts.User, entryID, s
 	// restart leaves behind, reconciliation removes.
 	s.holdTemporary(filepath.Base(temporary), true)
 	defer s.holdTemporary(filepath.Base(temporary), false)
+	published := false
+	defer func() {
+		if !published {
+			_ = s.fs.RemoveAll(context.WithoutCancel(ctx), temporary)
+		}
+	}()
 	if err := s.fs.Copy(ctx, source, temporary); err != nil {
-		_ = s.fs.RemoveAll(context.WithoutCancel(ctx), temporary)
 		return Entry{}, err
+	}
+	// Only the inodes of our private copy are new. Once the name is
+	// visible, another writer can put an already catalogued file there
+	// or swap a descendant without changing the top folder's mtime.
+	expected, err := s.fs.Lstat(ctx, temporary)
+	if err != nil {
+		return Entry{}, err
+	}
+	var children map[string]FileInfo
+	if expected.Kind == KindDirectory {
+		skip := reconcileSkip
+		skip.Strict = true
+		items, err := s.fs.Scan(ctx, temporary, skip)
+		if err != nil {
+			return Entry{}, err
+		}
+		children = make(map[string]FileInfo, len(items))
+		for _, item := range items {
+			if item.Unlisted {
+				return Entry{}, ErrSourceChanged
+			}
+			children[item.Path] = item.Info
+		}
 	}
 	// Reconciliation skips the temporary, so the copy becomes a change only
 	// when it takes its name.
 	done, err := s.change(ctx, targetSpaceID)
 	if err != nil {
-		_ = s.fs.RemoveAll(context.WithoutCancel(ctx), temporary)
 		return Entry{}, err
 	}
 	defer done()
 	if err := s.fs.Rename(ctx, temporary, target); err != nil {
-		_ = s.fs.RemoveAll(context.WithoutCancel(ctx), temporary)
 		if errors.Is(err, fs.ErrExist) {
 			return Entry{}, ErrConflict
 		}
 		return Entry{}, err
 	}
-	copied, err := s.registerTree(ctx, targetSpaceID, targetParentID, root, target)
-	return copied, err
+	published = true
+	return s.registerTree(ctx, targetSpaceID, targetParentID, root, target, expected, children)
 }
 
-// registerTree catalogs a file or folder that A-NAS has just put at target,
-// with everything below it, as reconciliation would.
-func (s *Service) registerTree(ctx context.Context, spaceID, parentID, root, target string) (Entry, error) {
-	info, err := s.fs.Lstat(ctx, target)
+// registerTree verifies the published copy before newInode can discard
+// any rows. A changed target belongs to the next reconciliation.
+func (s *Service) registerTree(ctx context.Context, spaceID, parentID, root, target string, expected FileInfo, children map[string]FileInfo) (Entry, error) {
+	same := func(a, b FileInfo) bool {
+		return a.Inode == b.Inode && a.Kind == b.Kind && a.Size == b.Size && a.ModTime.Equal(b.ModTime)
+	}
+	publishedInfo := func() (FileInfo, error) {
+		info, err := s.fs.Lstat(ctx, target)
+		if errors.Is(err, fs.ErrNotExist) || (err == nil && !same(expected, info)) {
+			return FileInfo{}, ErrSourceChanged
+		}
+		return info, err
+	}
+	info, err := publishedInfo()
 	if err != nil {
 		return Entry{}, err
 	}
@@ -1230,7 +1266,28 @@ func (s *Service) registerTree(ctx context.Context, spaceID, parentID, root, tar
 	relative = filepath.ToSlash(relative)
 	var below []ScanEntry
 	if info.Kind == KindDirectory {
-		if below, err = s.fs.Scan(ctx, target, reconcileSkip); err != nil {
+		skip := reconcileSkip
+		skip.Strict = true
+		below, err = s.fs.Scan(ctx, target, skip)
+		if errors.Is(err, fs.ErrNotExist) {
+			return Entry{}, ErrSourceChanged
+		}
+		if err != nil {
+			return Entry{}, err
+		}
+		for _, item := range below {
+			before, ok := children[item.Path]
+			if !ok || item.Unlisted || !same(before, item.Info) {
+				return Entry{}, ErrSourceChanged
+			}
+			delete(children, item.Path)
+		}
+		if len(children) != 0 {
+			return Entry{}, ErrSourceChanged
+		}
+		// Scan can finish through an open directory descriptor even
+		// after a replacement has taken the folder's place.
+		if _, err := publishedInfo(); err != nil {
 			return Entry{}, err
 		}
 	}
