@@ -5,6 +5,7 @@
 ## 索引
 
 - [2026-12-25：下载停在一次写入中途，浏览器从已收到的位置续传被拒绝](2026-12-25-download-resume-during-write.md)
+- [2026-12-28：文件替换、跨空间剪切与快照恢复的完成条件](2026-12-28-file-operation-integrity.md)
 - [2026-12-23：显示“已完成”的上传在断电后消失](2026-12-23-finished-upload-lost-on-power-cut.md)
 - [2026-12-16：AI Worker 恢复测试偶尔多算一个描述符](2026-12-16-worker-recovery-socket-count.md)
 - [2026-12-16：全量包清单读取失败引发误回退](2026-12-16-interrupted-install-package-list.md)
