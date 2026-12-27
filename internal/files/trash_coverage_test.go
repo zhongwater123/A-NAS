@@ -30,8 +30,10 @@ func (fs *sambaTrashScan) Scan(_ context.Context, name string, skip ScanSkip) ([
 }
 
 func sambaScanEntry(path, name, kind string, inode uint64) ScanEntry {
-	return ScanEntry{Path: path, Info: FileInfo{Name: name, Kind: kind, Inode: inode, Size: 10}}
+	return ScanEntry{Path: path, Info: FileInfo{Name: name, Kind: kind, Inode: inode, Size: 10, ModTime: sambaScanTime}}
 }
+
+var sambaScanTime = time.Date(2026, time.December, 10, 0, 0, 0, 0, time.UTC)
 
 func TestReconcileSambaTrashPreservesDirectoryCoverageAndIDs(t *testing.T) {
 	ctx := t.Context()
@@ -65,7 +67,7 @@ func TestReconcileSambaTrashPreservesDirectoryCoverageAndIDs(t *testing.T) {
 	t.Cleanup(func() { _ = store.Close() })
 	space := accounts.Space{ID: "space:synthetic"}
 	actor := accounts.User{ID: "user:synthetic", Username: "owner"}
-	now := time.Date(2026, time.December, 10, 0, 0, 0, 0, time.UTC)
+	now := sambaScanTime
 	service := NewService(store, root, nil, fake, Options{Now: func() time.Time { return now }})
 
 	seedEntry := func(id, name, kind, relative string, inode uint64, trashID string) {

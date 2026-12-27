@@ -587,6 +587,9 @@ FROM trash WHERE space_id = ? AND deleted_by = ? AND deleted_at <= ?`, spaceID, 
 			return ErrNotFound
 		}
 		purged, err := s.purgeTrashContent(ctx, spaceID, root, item.id, item.relative)
+		if errors.Is(err, ErrNotFound) {
+			continue // already restored, purged or replaced since the query
+		}
 		if err != nil {
 			return err
 		}
@@ -600,31 +603,51 @@ FROM trash WHERE space_id = ? AND deleted_by = ? AND deleted_at <= ?`, spaceID, 
 // purgeTrashContent removes a recycle-bin item's files and then its rows. It
 // reports false, leaving both, when the actor may not remove the files.
 func (s *Service) purgeTrashContent(ctx context.Context, spaceID, root, trashID, trashRelative string) (bool, error) {
-	done, err := s.change(ctx, spaceID)
+	done, err := s.changeTrash(ctx, spaceID)
 	if err != nil {
 		return false, err
 	}
 	defer done()
-	err = s.fs.RemoveAll(ctx, filepath.Join(root, filepath.FromSlash(trashRelative)))
+	target := filepath.Join(root, filepath.FromSlash(trashRelative))
+	kind, err := s.checkTrashContent(ctx, spaceID, trashID, trashRelative, target)
+	if err == nil {
+		if kind == KindDirectory {
+			err = s.fs.RemoveAll(ctx, target)
+		} else {
+			err = s.fs.Remove(ctx, target)
+		}
+	}
 	if errors.Is(err, ErrForbidden) || errors.Is(err, fs.ErrPermission) {
 		return false, nil
 	}
-	if err != nil && !errors.Is(err, fs.ErrNotExist) {
-		return false, err
+	if errors.Is(err, fs.ErrNotExist) {
+		// A previous attempt removed the file but not its rows. Never
+		// issue a second unlink against a path that may already be reused.
+		if err := s.deleteTrashRows(ctx, trashID); err != nil {
+			return false, err
+		}
+		return false, ErrNotFound
 	}
-	s.removeEmptyTrashParents(ctx, root, trashRelative)
-	tx, err := s.store.db.BeginTx(ctx, nil)
 	if err != nil {
 		return false, err
 	}
+	s.removeEmptyTrashParents(ctx, root, trashRelative)
+	return true, s.deleteTrashRows(ctx, trashID)
+}
+
+func (s *Service) deleteTrashRows(ctx context.Context, trashID string) error {
+	tx, err := s.store.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
 	defer func() { _ = tx.Rollback() }()
 	if _, err := tx.ExecContext(ctx, "DELETE FROM entries WHERE trash_id = ?", trashID); err != nil {
-		return false, err
+		return err
 	}
 	if _, err := tx.ExecContext(ctx, "DELETE FROM trash WHERE id = ?", trashID); err != nil {
-		return false, err
+		return err
 	}
-	return true, tx.Commit()
+	return tx.Commit()
 }
 
 // reconcileSambaTrash imports files that Samba recycle moved into the actor's
@@ -665,12 +688,24 @@ func (s *Service) reconcileSambaTrash(ctx context.Context, actor accounts.User, 
 			continue
 		}
 		trashRelative := userRelative + "/" + item.Path
-		if known[trashRelative] {
+		record, found := known[trashRelative]
+		// Web containers have a dedicated path per deletion. Keep even
+		// a damaged folder's rows together for recovery.
+		if found && (record.webContainer(trashRelative) || record.matches(trashRelative, item.Info)) {
 			if item.Info.Kind == KindDirectory {
 				knownDirectories[item.Path] = true
 				recentPrefix = item.Path + "/"
 			}
 			continue
+		}
+		if found {
+			// Samba reused a vacated path. Retire only the stale rows.
+			// A replacement directory must not hide its children as if
+			// it were a Web folder deleted as a unit.
+			imported = true
+			if err := s.deleteTrashRows(ctx, record.id); err != nil {
+				return err
+			}
 		}
 		if item.Info.Kind != KindFile {
 			continue
@@ -705,19 +740,74 @@ func hasKnownSambaTrashAncestor(directories map[string]bool, recentPrefix, relat
 	return false
 }
 
-func (s *Service) trashPaths(ctx context.Context, spaceID string) (map[string]bool, error) {
-	rows, err := s.store.db.QueryContext(ctx, "SELECT trash_relative_path FROM trash WHERE space_id = ?", spaceID)
+type trashRecord struct {
+	id         string
+	kind       string
+	inode      uint64
+	size       int64
+	modifiedAt string
+}
+
+func (r trashRecord) webContainer(relative string) bool {
+	return path.Base(relative) == "content" && path.Base(path.Dir(relative)) == safeSegment(r.id)
+}
+
+func (r trashRecord) matches(relative string, info FileInfo) bool {
+	if r.inode != info.Inode || r.kind != info.Kind {
+		return false
+	}
+	// Even the inode number may be recycled. Changes to an SMB file
+	// make its old deletion time unreliable. A Web item has its own path.
+	return info.Kind != KindFile || r.webContainer(relative) ||
+		(r.size == info.Size && r.modifiedAt == formatTime(info.ModTime))
+}
+
+// A missing or reassigned entry cannot vouch for the content at the path.
+const trashRecords = `SELECT t.trash_relative_path, t.id, IFNULL(e.kind, ''), IFNULL(e.inode, 0),
+    IFNULL(e.size_bytes, 0), IFNULL(e.modified_at, '')
+FROM trash t LEFT JOIN entries e ON e.id = t.entry_id AND e.space_id = t.space_id
+    AND e.trashed = 1 AND e.trash_id = t.id WHERE t.space_id = ?`
+
+// Recheck after taking changeTrash. The original lookup or expiry scan
+// can predate another restore, purge or import of a new file at this path.
+func (s *Service) checkTrashContent(ctx context.Context, spaceID, trashID, relative, target string) (string, error) {
+	var recorded string
+	var record trashRecord
+	err := s.store.db.QueryRowContext(ctx, trashRecords+" AND t.id = ?", spaceID, trashID).
+		Scan(&recorded, &record.id, &record.kind, &record.inode, &record.size, &record.modifiedAt)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", ErrNotFound
+	}
+	if err != nil {
+		return "", err
+	}
+	if recorded != relative {
+		return "", ErrNotFound
+	}
+	info, err := s.fs.Lstat(ctx, target)
+	if err != nil {
+		return "", err
+	}
+	if !record.matches(relative, info) {
+		return "", ErrNotFound
+	}
+	return info.Kind, nil
+}
+
+func (s *Service) trashPaths(ctx context.Context, spaceID string) (map[string]trashRecord, error) {
+	rows, err := s.store.db.QueryContext(ctx, trashRecords, spaceID)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
-	paths := make(map[string]bool)
+	paths := make(map[string]trashRecord)
 	for rows.Next() {
 		var path string
-		if err := rows.Scan(&path); err != nil {
+		var record trashRecord
+		if err := rows.Scan(&path, &record.id, &record.kind, &record.inode, &record.size, &record.modifiedAt); err != nil {
 			return nil, err
 		}
-		paths[path] = true
+		paths[path] = record
 	}
 	return paths, rows.Err()
 }
@@ -742,8 +832,8 @@ WHERE space_id = ? AND relative_path = ? AND kind = ? AND trashed = 0`, spaceID,
 	defer func() { _ = tx.Rollback() }()
 	switch {
 	case queryErr == nil:
-		_, err = tx.ExecContext(ctx, "UPDATE entries SET relative_path = ?, trashed = 1, trash_id = ? WHERE id = ?",
-			trashRelative, trashID, entryID)
+		_, err = tx.ExecContext(ctx, `UPDATE entries SET relative_path = ?, size_bytes = ?, modified_at = ?,
+    trashed = 1, trash_id = ? WHERE id = ?`, trashRelative, info.Size, formatTime(info.ModTime), trashID, entryID)
 	case errors.Is(queryErr, sql.ErrNoRows):
 		_, err = tx.ExecContext(ctx, `INSERT INTO entries
 (id, space_id, parent_id, name, kind, relative_path, inode, size_bytes, modified_at, trashed, trash_id)
@@ -833,7 +923,7 @@ FROM trash t LEFT JOIN entries e ON e.id = t.entry_id WHERE t.id = ?`, trashID).
 	if item.DeletedBy != actor.ID {
 		return Restored{}, ErrForbidden
 	}
-	done, err := s.change(ctx, item.SpaceID)
+	done, err := s.changeTrash(ctx, item.SpaceID)
 	if err != nil {
 		return Restored{}, err
 	}
@@ -860,6 +950,13 @@ FROM trash t LEFT JOIN entries e ON e.id = t.entry_id WHERE t.id = ?`, trashID).
 	source := filepath.Join(root, filepath.FromSlash(trashRelative))
 	if !withinRoot(root, source) || !withinRoot(root, filepath.Join(parent, targetName)) {
 		return Restored{}, ErrNotFound
+	}
+	// Check before ConflictReplace moves the current destination away.
+	if _, err := s.checkTrashContent(ctx, item.SpaceID, trashID, trashRelative, source); err != nil {
+		if errors.Is(err, fs.ErrNotExist) {
+			return Restored{}, ErrNotFound
+		}
+		return Restored{}, err
 	}
 	if isAgentPolicyDirectory(root, item.SpaceID, filepath.Join(parent, targetName)) {
 		return Restored{}, ErrForbidden

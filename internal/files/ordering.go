@@ -21,6 +21,9 @@ type spaceOrder struct {
 	// Retention decisions and policy changes share a separate gate. Taking
 	// a snapshot does not hold it, so a slow manifest cannot block settings.
 	snapshotRetention *semaphore.Weighted
+	// Restores and purges must not both act on the same recycle path
+	// between checking its identity and committing the result.
+	trashAction *semaphore.Weighted
 	// generation counts changes begun and ended and scans that changed
 	// rows when written. A scan that found the rows as they were leaves it,
 	// so listing folders does not stop a longer scan from being written.
@@ -43,10 +46,33 @@ func (s *Service) order(spaceID string) *spaceOrder {
 	defer s.ordersMu.Unlock()
 	order, ok := s.orders[spaceID]
 	if !ok {
-		order = &spaceOrder{idle: make(chan struct{}), wholeSlot: make(chan struct{}, 1), snapshotRetention: semaphore.NewWeighted(1)}
+		order = &spaceOrder{
+			idle:              make(chan struct{}),
+			wholeSlot:         make(chan struct{}, 1),
+			snapshotRetention: semaphore.NewWeighted(1),
+			trashAction:       semaphore.NewWeighted(1),
+		}
 		s.orders[spaceID] = order
 	}
 	return order
+}
+
+// changeTrash also excludes imports via change. A restore may itself put
+// another file into the bin, so regular changes must still be able to nest.
+func (s *Service) changeTrash(ctx context.Context, spaceID string) (func(), error) {
+	gate := s.order(spaceID).trashAction
+	if err := gate.Acquire(ctx, 1); err != nil {
+		return nil, err
+	}
+	done, err := s.change(ctx, spaceID)
+	if err != nil {
+		gate.Release(1)
+		return nil, err
+	}
+	return func() {
+		done()
+		gate.Release(1)
+	}, nil
 }
 
 func (s *Service) lockSnapshotRetention(ctx context.Context, spaceID string) (func(), error) {
