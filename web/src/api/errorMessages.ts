@@ -14,7 +14,7 @@ const messages: Record<string, string> = {
   ...accountErrors,
   ...nameErrors,
   volume_unavailable: "数据卷当前不可用，请检查存储状态后重试",
-  source_changed: "复制期间源文件或目标内容已变化，请核对两处内容后重试",
+  source_changed: "源文件在复制期间被修改，请停止写入后重试",
   network_error: "网络连接中断，请检查网络后重试",
   authentication_required: "登录已失效或账号不可用，请重新登录",
   csrf_failed: "登录状态已变化，请刷新页面后重试",
@@ -26,6 +26,7 @@ const messages: Record<string, string> = {
   not_allowed_for_vnas: "没有允许 VNAS 这一步，什么都没有改",
   request_failed: "请求失败，请稍后重试",
   file_unreadable: "无法读取本地文件，可能已被修改、移动或删除",
+  destination_changed: "复制期间目标内容已变化，请核对目标文件夹后重试",
 };
 const domains = {
   phoneHotspot: {

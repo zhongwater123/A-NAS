@@ -74,8 +74,8 @@ func TestCopyRejectsReplacementAfterPublication(t *testing.T) {
 			if test.move {
 				operation = f.service.Move
 			}
-			if got, err := operation(f.ctx, f.owner, source.ID, f.space.ID, "", ""); !errors.Is(err, files.ErrSourceChanged) {
-				t.Errorf("published replacement = %+v, %v, want ErrSourceChanged", got, err)
+			if got, err := operation(f.ctx, f.owner, source.ID, f.space.ID, "", ""); !errors.Is(err, files.ErrDestinationChanged) {
+				t.Errorf("published replacement = %+v, %v, want ErrDestinationChanged", got, err)
 			}
 			entries, err := f.service.List(f.ctx, f.owner, shared, "")
 			if err != nil || len(entries) != 1 || entries[0].ID != source.ID {
@@ -125,8 +125,8 @@ func TestCopyChecksTheWholePublishedTree(t *testing.T) {
 				if err != nil || len(f.ids(copied.ID)) != 2 {
 					t.Fatalf("reordered tree = %+v, %v", copied, err)
 				}
-			} else if !errors.Is(err, files.ErrSourceChanged) {
-				t.Fatalf("incomplete tree = %+v, %v, want ErrSourceChanged", copied, err)
+			} else if !errors.Is(err, files.ErrDestinationChanged) {
+				t.Fatalf("incomplete tree = %+v, %v, want ErrDestinationChanged", copied, err)
 			}
 		})
 	}

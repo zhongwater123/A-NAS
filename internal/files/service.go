@@ -22,9 +22,10 @@ import (
 )
 
 var (
-	ErrConflict        = errors.New("file entry already exists")
-	ErrInvalidQuery    = errors.New("search text must hold 1 to 100 characters")
-	ErrInvalidSchedule = errors.New("invalid snapshot schedule")
+	ErrConflict           = errors.New("file entry already exists")
+	ErrDestinationChanged = errors.New("destination changed during copy")
+	ErrInvalidQuery       = errors.New("search text must hold 1 to 100 characters")
+	ErrInvalidSchedule    = errors.New("invalid snapshot schedule")
 )
 
 type Entry struct {
@@ -1274,7 +1275,7 @@ func (s *Service) copyEntry(ctx context.Context, actor accounts.User, entryID, s
 		children = make(map[string]FileInfo, len(items))
 		for _, item := range items {
 			if item.Unlisted {
-				return Entry{}, ErrSourceChanged
+				return Entry{}, ErrDestinationChanged
 			}
 			children[item.Path] = item.Info
 		}
@@ -1305,7 +1306,7 @@ func (s *Service) registerTree(ctx context.Context, spaceID, parentID, root, tar
 	publishedInfo := func() (FileInfo, error) {
 		info, err := s.fs.Lstat(ctx, target)
 		if errors.Is(err, fs.ErrNotExist) || (err == nil && !same(expected, info)) {
-			return FileInfo{}, ErrSourceChanged
+			return FileInfo{}, ErrDestinationChanged
 		}
 		return info, err
 	}
@@ -1324,7 +1325,7 @@ func (s *Service) registerTree(ctx context.Context, spaceID, parentID, root, tar
 		skip.Strict = true
 		below, err = s.fs.Scan(ctx, target, skip)
 		if errors.Is(err, fs.ErrNotExist) {
-			return Entry{}, ErrSourceChanged
+			return Entry{}, ErrDestinationChanged
 		}
 		if err != nil {
 			return Entry{}, err
@@ -1332,12 +1333,12 @@ func (s *Service) registerTree(ctx context.Context, spaceID, parentID, root, tar
 		for _, item := range below {
 			before, ok := children[item.Path]
 			if !ok || item.Unlisted || !same(before, item.Info) {
-				return Entry{}, ErrSourceChanged
+				return Entry{}, ErrDestinationChanged
 			}
 			delete(children, item.Path)
 		}
 		if len(children) != 0 {
-			return Entry{}, ErrSourceChanged
+			return Entry{}, ErrDestinationChanged
 		}
 		// Scan can finish through an open directory descriptor even
 		// after a replacement has taken the folder's place.

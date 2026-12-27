@@ -459,7 +459,9 @@ func WriteError(w http.ResponseWriter, r *http.Request, logger *slog.Logger, err
 	case errors.Is(err, files.ErrNotFound):
 		httpjson.WriteError(w, http.StatusNotFound, "not_found", "file resource was not found")
 	case errors.Is(err, files.ErrSourceChanged):
-		httpjson.WriteError(w, http.StatusConflict, "source_changed", "source or destination changed during copy; check both before retrying")
+		httpjson.WriteError(w, http.StatusConflict, "source_changed", "source changed during copy; retry after writes finish")
+	case errors.Is(err, files.ErrDestinationChanged):
+		httpjson.WriteError(w, http.StatusConflict, "destination_changed", "destination changed during copy; check the destination before retrying")
 	case errors.Is(err, files.ErrConflict):
 		httpjson.WriteError(w, http.StatusConflict, "name_conflict", "a file with this name already exists")
 	case errors.Is(err, files.ErrNameTooLong), errors.Is(err, syscall.ENAMETOOLONG):
