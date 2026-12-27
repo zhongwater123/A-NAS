@@ -3,6 +3,7 @@ package files_test
 import (
 	"context"
 	"errors"
+	"io"
 	"os"
 	"path/filepath"
 	"testing"
@@ -116,6 +117,92 @@ func TestSambaRecycleReusedInode(t *testing.T) {
 	f.restore(items[0], files.ConflictAsk)
 	if b, err := os.ReadFile(filepath.Join(f.root, "report")); err != nil || string(b) != "new" {
 		t.Fatalf("restored file = %q, %v", b, err)
+	}
+}
+
+func TestSambaRecycleInPlaceEditKeepsFileID(t *testing.T) {
+	f := newRaceFixture(t)
+	video := f.upload("", "clip.mp4", "original")
+	bin := filepath.Join(f.root, ".a-nas-trash", "owner")
+	if err := os.MkdirAll(bin, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	recycled := filepath.Join(bin, video.Name)
+	if err := os.Rename(filepath.Join(f.root, video.Name), recycled); err != nil {
+		t.Fatal(err)
+	}
+	items, err := f.service.ListTrash(f.ctx, f.owner)
+	if err != nil || len(items) != 1 || items[0].EntryID != video.ID {
+		t.Fatalf("first import = %+v, %v", items, err)
+	}
+	first := items[0]
+	if _, err := f.db.Exec("UPDATE trash SET deleted_at = '2000-01-01T00:00:00Z' WHERE id = ?", first.ID); err != nil {
+		t.Fatal(err)
+	}
+	const edited = "updated content"
+	if err := os.WriteFile(recycled, []byte(edited), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	// A failed renewal must not detach the entry from its old trash row.
+	if _, err := f.db.Exec("CREATE TRIGGER interrupt BEFORE UPDATE OF id ON trash BEGIN SELECT RAISE(ABORT, 'interrupted'); END"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.service.ListTrash(f.ctx, f.owner); err == nil {
+		t.Fatal("interrupted renewal unexpectedly succeeded")
+	}
+	if _, err := f.db.Exec("DROP TRIGGER interrupt"); err != nil {
+		t.Fatal(err)
+	}
+	var linked string
+	if err := f.db.QueryRow("SELECT id FROM entries WHERE trash_id = ?", first.ID).Scan(&linked); err != nil || linked != video.ID {
+		t.Fatalf("failed renewal left entry %q, %v", linked, err)
+	}
+	before := time.Now()
+	items, err = f.service.ListTrash(f.ctx, f.owner)
+	if err != nil || len(items) != 1 || items[0].ID == first.ID || items[0].PurgeAt.Before(before.Add(30*24*time.Hour)) {
+		t.Fatalf("expected a renewed trash item, got %+v, %v", items, err)
+	}
+	if err := f.service.Purge(f.ctx, f.owner, first.ID); !errors.Is(err, files.ErrNotFound) {
+		t.Fatalf("purge by old trash ID = %v", err)
+	}
+	restored := f.restore(items[0], files.ConflictAsk)
+	// Media playback opens the original entry ID, not the trash ID.
+	content, err := f.service.OpenContent(f.ctx, f.owner, video.ID)
+	if err != nil {
+		t.Fatalf("open original ID %s after restoring %s: %v", video.ID, restored.ID, err)
+	}
+	defer func() { _ = content.Reader.Close() }()
+	if got, err := io.ReadAll(content.Reader); err != nil || string(got) != edited || content.SizeBytes != int64(len(edited)) {
+		t.Fatalf("restored content = %q, size %d, %v", got, content.SizeBytes, err)
+	}
+}
+
+func TestSambaRecycleReusedPathCannotTakeAnotherTrashEntry(t *testing.T) {
+	f, _, _, recycled := interruptedSambaPurge(t)
+	kept := f.upload("", "kept", "original")
+	item, err := f.service.Delete(f.ctx, f.owner, f.space.ID, kept.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var relative string
+	if err := f.db.QueryRow("SELECT trash_relative_path FROM trash WHERE id = ?", item.ID).Scan(&relative); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Link(filepath.Join(f.root, filepath.FromSlash(relative)), recycled); err != nil {
+		t.Fatal(err)
+	}
+	items, err := f.service.ListTrash(f.ctx, f.owner)
+	if err != nil || len(items) != 1 || items[0].ID != item.ID || items[0].EntryID != kept.ID {
+		t.Fatalf("another link took the existing trash entry: %+v, %v", items, err)
+	}
+	if restored := f.restore(item, files.ConflictAsk); restored.ID != kept.ID {
+		t.Fatalf("restored entry = %s, want %s", restored.ID, kept.ID)
+	}
+	if items, err := f.service.ListTrash(f.ctx, f.owner); err != nil || len(items) != 0 {
+		t.Fatalf("another link took the restored entry: %+v, %v", items, err)
+	}
+	if got := f.ids("")[kept.Name]; got != kept.ID {
+		t.Fatalf("entry after another scan = %s, want %s", got, kept.ID)
 	}
 }
 

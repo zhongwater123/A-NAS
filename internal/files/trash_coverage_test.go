@@ -2,6 +2,7 @@ package files
 
 import (
 	"context"
+	"io/fs"
 	"path/filepath"
 	"slices"
 	"testing"
@@ -27,6 +28,11 @@ func (fs *sambaTrashScan) Scan(_ context.Context, name string, skip ScanSkip) ([
 	}
 	fs.scans++
 	return fs.entries, nil
+}
+
+// Samba has moved each live file in the fixture out of its former path.
+func (*sambaTrashScan) Lstat(context.Context, string) (FileInfo, error) {
+	return FileInfo{}, fs.ErrNotExist
 }
 
 func sambaScanEntry(path, name, kind string, inode uint64) ScanEntry {

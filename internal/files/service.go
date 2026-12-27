@@ -699,10 +699,16 @@ func (s *Service) reconcileSambaTrash(ctx context.Context, actor accounts.User, 
 			continue
 		}
 		if found {
+			imported = true
+			if record.kind == KindFile && item.Info.Kind == KindFile && record.inode == item.Info.Inode {
+				if err := s.renewSambaTrashFile(ctx, record.id, item.Info); err != nil {
+					return err
+				}
+				continue
+			}
 			// Samba reused a vacated path. Retire only the stale rows.
 			// A replacement directory must not hide its children as if
 			// it were a Web folder deleted as a unit.
-			imported = true
 			if err := s.deleteTrashRows(ctx, record.id); err != nil {
 				return err
 			}
@@ -711,7 +717,7 @@ func (s *Service) reconcileSambaTrash(ctx context.Context, actor accounts.User, 
 			continue
 		}
 		imported = true
-		if err := s.importSambaTrashFile(ctx, space.ID, trashRelative, path.Dir(item.Path), actor.ID, item.Info); err != nil {
+		if err := s.importSambaTrashFile(ctx, root, space.ID, trashRelative, path.Dir(item.Path), actor.ID, item.Info); err != nil {
 			return err
 		}
 	}
@@ -812,7 +818,23 @@ func (s *Service) trashPaths(ctx context.Context, spaceID string) (map[string]tr
 	return paths, rows.Err()
 }
 
-func (s *Service) importSambaTrashFile(ctx context.Context, spaceID, trashRelative, deletedFrom, deletedBy string, info FileInfo) error {
+// An open file can still change after Samba recycles it. Keep the inode's
+// entry ID and the original parent, but invalidate old confirmations and
+// restart retention. Neither row may point at a half-renewed item.
+func (s *Service) renewSambaTrashFile(ctx context.Context, oldID string, info FileInfo) error {
+	newID := s.randomID("trash")
+	return sqlitedb.WithTx(ctx, s.store.db, func(tx *sql.Tx) error {
+		if _, err := tx.ExecContext(ctx, `UPDATE entries SET trash_id = ?, size_bytes = ?, modified_at = ?
+WHERE trash_id = ? AND inode = ?`, newID, info.Size, formatTime(info.ModTime), oldID, info.Inode); err != nil {
+			return err
+		}
+		_, err := tx.ExecContext(ctx, "UPDATE trash SET id = ?, deleted_at = ? WHERE id = ?",
+			newID, formatTime(s.now().UTC()), oldID)
+		return err
+	})
+}
+
+func (s *Service) importSambaTrashFile(ctx context.Context, root, spaceID, trashRelative, deletedFrom, deletedBy string, info FileInfo) error {
 	originalParentID := ""
 	if deletedFrom != "." {
 		err := s.store.db.QueryRowContext(ctx, `SELECT id FROM entries
@@ -823,8 +845,14 @@ WHERE space_id = ? AND relative_path = ? AND kind = ? AND trashed = 0`, spaceID,
 	}
 	trashID := s.randomID("trash")
 	entryID := s.randomID("file")
-	queryErr := s.store.db.QueryRowContext(ctx, "SELECT id FROM entries WHERE space_id = ? AND inode = ? AND kind = ?",
-		spaceID, info.Inode, EntryKindFile).Scan(&entryID)
+	var previous string
+	queryErr := s.store.db.QueryRowContext(ctx, "SELECT id, relative_path FROM entries WHERE space_id = ? AND inode = ? AND kind = ?",
+		spaceID, info.Inode, EntryKindFile).Scan(&entryID, &previous)
+	// An additional hard link must not take the ID of a live file or
+	// another recycle item. Only a move frees the old catalog path.
+	if queryErr == nil && previous != trashRelative && s.mayHoldInode(ctx, root, previous, info.Inode) {
+		return nil
+	}
 	tx, err := s.store.db.BeginTx(ctx, nil)
 	if err != nil {
 		return err
@@ -1772,14 +1800,20 @@ func (s *Service) releaseTrashedInode(ctx context.Context, q queryer, root, spac
 	if err != nil || !trashed {
 		return row, err
 	}
-	if strings.HasPrefix(row.relativePath, ".a-nas-trash/") {
-		info, err := s.fs.Lstat(ctx, filepath.Join(root, filepath.FromSlash(row.relativePath)))
-		if (err == nil && info.Inode == inode) || (err != nil && !errors.Is(err, fs.ErrNotExist)) {
-			return knownRow{}, errHeldInTrash
-		}
+	if strings.HasPrefix(row.relativePath, ".a-nas-trash/") && s.mayHoldInode(ctx, root, row.relativePath, inode) {
+		return knownRow{}, errHeldInTrash
 	}
 	_, err = q.ExecContext(ctx, "DELETE FROM entries WHERE id = ?", row.id)
 	return knownRow{}, err
+}
+
+func (s *Service) mayHoldInode(ctx context.Context, root, relative string, inode uint64) bool {
+	target := filepath.Join(root, filepath.FromSlash(relative))
+	if !withinRoot(root, target) {
+		return true
+	}
+	info, err := s.fs.Lstat(ctx, target)
+	return (err == nil && info.Inode == inode) || (err != nil && !errors.Is(err, fs.ErrNotExist))
 }
 
 func (s *Service) findByInode(ctx context.Context, q queryer, spaceID string, inode uint64) (Entry, error) {
