@@ -343,6 +343,28 @@ func TestPhotoWriteErrorsFollowTheContract(t *testing.T) {
 		t.Fatalf("trash after stale confirmation = %+v", list)
 	}
 	owner.call(http.MethodDelete, purgeURL+"?trashedAt="+list.Items[0].Trash.TrashedAt.Format(time.RFC3339Nano), nil, http.StatusNoContent, nil)
+
+	// The same count can now refer to a completely different selection.
+	trashURL := libraryURL + "/trash"
+	other, err := service.Import(t.Context(), photos.Principal{UserID: session.User.ID, Username: "owner"}, photos.ImportRequest{
+		LibraryID: libraryID, Name: "another.png", Content: bytes.NewReader(tinyPNG(t)),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	owner.call(http.MethodDelete, "/api/v1/photos/assets/"+other.ID, nil, http.StatusOK, nil)
+	owner.call(http.MethodDelete, trashURL, nil, http.StatusBadRequest, nil)
+	owner.call(http.MethodDelete, trashURL+"?revision="+list.Revision, nil, http.StatusConflict, nil)
+	var current photos.TrashListing
+	owner.call(http.MethodGet, trashURL, nil, http.StatusOK, &current)
+	if len(current.Items) != 1 || current.Items[0].ID != other.ID || current.Revision == list.Revision {
+		t.Fatalf("trash after stale empty request = %+v", current)
+	}
+	var emptied struct{ Purged int }
+	owner.call(http.MethodDelete, trashURL+"?revision="+current.Revision, nil, http.StatusOK, &emptied)
+	if emptied.Purged != 1 {
+		t.Fatalf("purged %d, want 1", emptied.Purged)
+	}
 }
 
 func tinyPNG(t *testing.T) []byte {

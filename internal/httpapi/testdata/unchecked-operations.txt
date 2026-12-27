@@ -69,7 +69,6 @@ PATCH /api/v1/photos/albums/{albumId}
 GET /api/v1/photos/albums/{albumId}/assets
 POST /api/v1/photos/albums/{albumId}/assets
 DELETE /api/v1/photos/albums/{albumId}/assets/{assetId}
-DELETE /api/v1/photos/assets/{assetId}
 PATCH /api/v1/photos/assets/{assetId}
 DELETE /api/v1/photos/assets/{assetId}/ai-labels/{labelId}
 POST /api/v1/photos/assets/{assetId}/copies
@@ -80,7 +79,6 @@ GET /api/v1/photos/assets/{assetId}/motion/play
 GET /api/v1/photos/assets/{assetId}/original
 PUT /api/v1/photos/assets/{assetId}/people/{occurrenceId}
 GET /api/v1/photos/assets/{assetId}/preview
-POST /api/v1/photos/assets/{assetId}/restore
 POST /api/v1/photos/assets/{assetId}/tags
 DELETE /api/v1/photos/assets/{assetId}/tags/{name}
 PUT /api/v1/photos/assets/{assetId}/text/fields/{field}
