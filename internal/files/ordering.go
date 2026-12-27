@@ -2,6 +2,7 @@ package files
 
 import (
 	"context"
+	"maps"
 	"sync"
 	"time"
 
@@ -36,6 +37,28 @@ type spaceOrder struct {
 	wholeStarted uint64
 	wholeWritten uint64
 	wholeAt      time.Time
+	// A replacement with no rename reply may still own a recycle
+	// container until the next commit attempt or cancellation.
+	pendingTrash map[string]Entry
+}
+
+func (o *spaceOrder) holdTrash(move *trashMove, hold bool) {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	if !hold {
+		delete(o.pendingTrash, move.relative)
+		return
+	}
+	if o.pendingTrash == nil {
+		o.pendingTrash = make(map[string]Entry)
+	}
+	o.pendingTrash[move.relative] = move.entry
+}
+
+func (o *spaceOrder) unresolvedTrash() map[string]Entry {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	return maps.Clone(o.pendingTrash)
 }
 
 func (s *Service) order(spaceID string) *spaceOrder {

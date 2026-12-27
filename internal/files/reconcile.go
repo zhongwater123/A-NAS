@@ -252,6 +252,40 @@ func dropMissing(ctx context.Context, q queryer, spaceID string, sc scope, known
 	return wrote, nil
 }
 
+// A whole scan cannot see into a pending replacement's recycle container.
+// Treat a missing candidate as a partial listing would until the upload
+// checks what actually moved. Other missing rows still expire normally.
+func parkPendingTrash(ctx context.Context, q queryer, spaceID string, pending map[string]Entry, known map[uint64]knownRow, seen map[uint64]struct{}) (bool, error) {
+	if len(pending) == 0 {
+		return false, nil
+	}
+	type location struct{ parentID, name string }
+	locations := make(map[location]bool, len(pending))
+	for _, entry := range pending {
+		locations[location{entry.ParentID, entry.Name}] = true
+	}
+	roots := make(map[uint64]knownRow)
+	for inode, row := range known {
+		if _, present := seen[inode]; present {
+			continue
+		}
+		if locations[location{row.parentID, row.name}] {
+			roots[inode] = row
+			delete(known, inode)
+		}
+	}
+	for _, root := range roots {
+		if root.kind == EntryKindDirectory {
+			for inode, row := range known {
+				if strings.HasPrefix(row.relativePath, root.relativePath+"/") {
+					delete(known, inode)
+				}
+			}
+		}
+	}
+	return dropMissing(ctx, q, spaceID, scope{shallow: true}, roots, seen)
+}
+
 // deleteMissing batches confirmed deletions by ID in the full scan's
 // transaction. Unlike unplacing moved entries, deletion needs no path order.
 func deleteMissing(ctx context.Context, q queryer, known map[uint64]knownRow, seen map[uint64]struct{}) (bool, error) {
