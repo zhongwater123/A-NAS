@@ -171,6 +171,15 @@ func TestReplacementUndoFollowsMovedParent(t *testing.T) {
 }
 
 func TestReplacementUndoKeepsDirectoryTogether(t *testing.T) {
+	for _, name := range []string{"", "child", "distinct"} {
+		t.Run("replacement child "+name, func(t *testing.T) {
+			checkReplacementDirectory(t, name)
+		})
+	}
+}
+
+func checkReplacementDirectory(t *testing.T, newcomer string) {
+	t.Helper()
 	w := &replacementWindow{loseReply: true}
 	f := newUploadFixtureOn(t, func(volume string) files.FileSystem {
 		w.FileSystem = files.NewRootFileSystem(volume, true)
@@ -198,14 +207,39 @@ func TestReplacementUndoKeepsDirectoryTogether(t *testing.T) {
 	if items, err := f.service.ListTrash(f.ctx, f.alice); err != nil || len(items) != 0 {
 		t.Errorf("unresolved move exposed as deleted files: %v, %v", items, err)
 	}
+	// A different writer can claim the path before the next whole scan.
+	// A matching child name conflicts if the new subtree is parked twice.
+	var newID string
+	if newcomer != "" {
+		dir := filepath.Join(f.root, "draft.txt")
+		if err := os.Mkdir(dir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		newID = f.send(t, files.UploadRequest{Name: "incoming"}, "new").Entry.ID
+		if err := os.Rename(filepath.Join(f.root, "incoming"), filepath.Join(dir, newcomer)); err != nil {
+			t.Fatal(err)
+		}
+	}
 	if err := f.service.ReconcileVisibleSpaces(f.ctx, f.alice); err != nil {
 		t.Fatal(err)
+	}
+	if newcomer != "" {
+		if _, path, err := f.service.Lookup(f.ctx, f.alice, newID); err != nil || path != "draft.txt/"+newcomer {
+			t.Errorf("new child after reconciliation = %q, %v", path, err)
+		}
 	}
 	if saved, err := f.service.CommitUpload(f.ctx, f.alice, late); err != nil || saved.Replaced || saved.Entry.Name != "draft (1).txt" {
 		t.Errorf("retry = %+v, %v", saved, err)
 	}
 	if entry, _, err := f.service.Lookup(f.ctx, f.alice, child.ID); err != nil || entry.ParentID != child.ParentID {
 		t.Errorf("child lost its ID or parent: %+v, %v", entry, err)
+	}
+	if newcomer != "" {
+		for name, want := range map[string]string{"draft.txt/" + newcomer: "new", "draft.txt (恢复)/child": "keep"} {
+			if data, err := os.ReadFile(filepath.Join(f.root, name)); err != nil || string(data) != want {
+				t.Errorf("reading %q = %q, %v, want %q", name, data, err, want)
+			}
+		}
 	}
 	if items, err := f.service.ListTrash(f.ctx, f.alice); err != nil || len(items) != 0 {
 		t.Errorf("unexpected trash after undo: %v, %v", items, err)

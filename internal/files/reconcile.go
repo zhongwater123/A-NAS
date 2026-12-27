@@ -274,13 +274,20 @@ func parkPendingTrash(ctx context.Context, q queryer, spaceID string, pending ma
 			delete(known, inode)
 		}
 	}
-	for _, root := range roots {
+	for rootInode, root := range roots {
 		if root.kind == EntryKindDirectory {
 			for inode, row := range known {
 				if strings.HasPrefix(row.relativePath, root.relativePath+"/") {
 					delete(known, inode)
 				}
 			}
+			// Membership above uses the pre-scan paths. Registration may
+			// already have unplaced this tree to make room for a new
+			// folder at the same path. Never move the new children too.
+			if err := q.QueryRowContext(ctx, "SELECT relative_path FROM entries WHERE id = ?", root.id).Scan(&root.relativePath); err != nil {
+				return false, err
+			}
+			roots[rootInode] = root
 		}
 	}
 	return dropMissing(ctx, q, spaceID, scope{shallow: true}, roots, seen)
