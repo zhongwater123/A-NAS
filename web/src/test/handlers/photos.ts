@@ -153,7 +153,7 @@ export function photosHandlers(options: PhotosOptions = {}) {
       response(200).json({ items: options.albums?.[params.libraryId]?.() ?? [] }),
     ),
     http.get("/api/v1/photos/libraries/{libraryId}/trash", ({ params, response }) =>
-      response(200).json({ items: options.trash?.[params.libraryId]?.() ?? [] }),
+      response(200).json({ items: options.trash?.[params.libraryId]?.() ?? [], revision: "a".repeat(64) }),
     ),
     http.get("/api/v1/photos/assets/{assetId}", ({ params, response }) => {
       const photo = held().find((item) => item.id === params.assetId);

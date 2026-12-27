@@ -102,7 +102,6 @@ GET /api/v1/photos/people/{personId}/assets
 DELETE /api/v1/photos/people/{personId}/assets/{assetId}
 POST /api/v1/photos/people/{personId}/merge
 GET /api/v1/photos/text-handles/{handle}
-DELETE /api/v1/photos/trash/{assetId}
 POST /api/v1/shares
 GET /api/v1/shares/jobs/{jobId}
 GET /api/v1/shares/{shareId}

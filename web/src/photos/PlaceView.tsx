@@ -238,7 +238,7 @@ export function PlaceView({
           onOpen={(asset) => selection.toggle(asset, false)}
           onDragIds={undefined}
           listKey={`trash:${place.libraryId}`}
-          load={async (_, signal) => ({ items: await listPhotoTrash(place.libraryId, signal) })}
+          load={(_, signal) => listPhotoTrash(place.libraryId, signal)}
           onCount={setCount}
           badge={(asset) =>
             asset.trash && <span className={styles.phTileDays}>{daysLeft(asset.trash.purgeAfter)} 天后删除</span>

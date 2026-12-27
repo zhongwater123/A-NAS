@@ -2668,7 +2668,10 @@ export interface paths {
         get?: never;
         put?: never;
         post?: never;
-        /** Remove a page in the trash and all its versions for good. Only the account that uploaded it and administrators may (403 forbidden); a page not in the trash is 404 */
+        /**
+         * Permanently remove the page and versions confirmed in the trash
+         * @description Only the uploader and administrators may purge a page. Missing or invalid confirmation fields return 400 invalid_request. A page outside the trash returns 404. If either field changed, 409 trash_changed leaves the page intact. Refresh the list and confirm again.
+         */
         delete: operations["purgeWorkspacePage"];
         options?: never;
         head?: never;
@@ -4242,7 +4245,7 @@ export interface paths {
         get: operations["listPhotoTrash"];
         put?: never;
         post?: never;
-        /** Permanently delete every trashed photo asset the caller may purge */
+        /** Permanently delete the confirmed selection. If it changed, refresh the trash and confirm again */
         delete: operations["emptyPhotoTrash"];
         options?: never;
         head?: never;
@@ -15841,7 +15844,12 @@ export interface operations {
     };
     purgeWorkspacePage: {
         parameters: {
-            query?: never;
+            query: {
+                /** @description The deletion time from WorkspaceTrashedPage with all fractional seconds preserved */
+                deletedAt: string;
+                /** @description The version count from the same WorkspaceTrashedPage */
+                versions: number;
+            };
             header: {
                 "X-CSRF-Token": components["parameters"]["CSRFToken"];
             };
@@ -15859,8 +15867,10 @@ export interface operations {
                 };
                 content?: never;
             };
+            400: components["responses"]["ProductError"];
             403: components["responses"]["ProductError"];
             404: components["responses"]["ProductError"];
+            409: components["responses"]["ProductError"];
             503: components["responses"]["ProductError"];
         };
     };
@@ -19061,7 +19071,7 @@ export interface operations {
         };
         requestBody?: never;
         responses: {
-            /** @description Trashed photo assets */
+            /** @description Trashed photo assets and the revision of this selection */
             200: {
                 headers: {
                     [name: string]: unknown;
@@ -19069,6 +19079,7 @@ export interface operations {
                 content: {
                     "application/json": {
                         items: components["schemas"]["PhotoAsset"][];
+                        revision: string;
                     };
                 };
             };
@@ -19076,7 +19087,10 @@ export interface operations {
     };
     emptyPhotoTrash: {
         parameters: {
-            query?: never;
+            query: {
+                /** @description The revision returned by listPhotoTrash for the selection being confirmed */
+                revision: string;
+            };
             header: {
                 "X-CSRF-Token": components["parameters"]["CSRFToken"];
             };
@@ -19098,6 +19112,8 @@ export interface operations {
                     };
                 };
             };
+            400: components["responses"]["ProductError"];
+            409: components["responses"]["ProductError"];
         };
     };
     deletePhotoDirectory: {
@@ -19951,7 +19967,10 @@ export interface operations {
     };
     purgePhotoAsset: {
         parameters: {
-            query?: never;
+            query: {
+                /** @description The original trash.trashedAt value from the confirmed asset including fractional seconds */
+                trashedAt: string;
+            };
             header: {
                 "X-CSRF-Token": components["parameters"]["CSRFToken"];
             };
@@ -19969,6 +19988,7 @@ export interface operations {
                 };
                 content?: never;
             };
+            400: components["responses"]["ProductError"];
             404: components["responses"]["ProductError"];
             409: components["responses"]["ProductError"];
         };

@@ -135,6 +135,28 @@ func (f fixture) page(t *testing.T) workspace.Page {
 	return page
 }
 
+func TestPurgePageRequiresOneDeletionTimeAndVersionCount(t *testing.T) {
+	f := newFixture(t)
+	page := f.page(t)
+	if err := f.store.DeletePage(t.Context(), f.alice.Actor, page.ID); err != nil {
+		t.Fatal(err)
+	}
+	const stamp = "deletedAt=2026-12-01T02:03:04.123456789Z"
+	for _, query := range []string{
+		"", "versions=1", stamp, "deletedAt=bad&versions=1", stamp + "&versions=0",
+		stamp + "&versions=-1", stamp + "&versions=1.5", stamp + "&versions=1&versions=2",
+		stamp + "&" + stamp + "&versions=1",
+	} {
+		got := f.call(&f.alice, http.MethodDelete, workspaceapi.PathPrefix+"/trash/"+page.ID+"?"+query, nil)
+		if got.Code != http.StatusBadRequest || code(got) != "invalid_request" {
+			t.Fatalf("purge with %q = %d %s", query, got.Code, got.Body.String())
+		}
+	}
+	if _, err := f.store.RestorePage(t.Context(), f.alice.Actor, page.ID); err != nil {
+		t.Fatalf("restore after invalid requests: %v", err)
+	}
+}
+
 func TestACallNobodyIsConfirmedForIsRefused(t *testing.T) {
 	f := newFixture(t)
 	for _, path := range []string{

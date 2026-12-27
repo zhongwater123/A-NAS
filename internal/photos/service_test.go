@@ -437,7 +437,7 @@ func TestTrashRestoreAndPurge(t *testing.T) {
 	if page, _ := service.Timeline(ctx, alice, private.ID, "", 10); len(page.Assets) != 0 {
 		t.Fatalf("trashed asset still in timeline")
 	}
-	if trash, err := service.ListTrash(ctx, alice, private.ID); err != nil || len(trash) != 1 || trash[0].ID != asset.ID {
+	if trash, err := service.ListTrash(ctx, alice, private.ID); err != nil || len(trash.Items) != 1 || trash.Items[0].ID != asset.ID {
 		t.Fatalf("ListTrash() = %+v, %v", trash, err)
 	}
 	if _, err := service.Restore(ctx, alice, asset.ID); err != nil {

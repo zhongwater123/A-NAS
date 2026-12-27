@@ -4815,15 +4815,34 @@ paths:
       - $ref: '#/components/parameters/WorkspacePageID'
     delete:
       operationId: purgeWorkspacePage
-      summary: Remove a page in the trash and all its versions for good. Only the account that uploaded it and administrators may (403 forbidden); a page not in the trash is 404
+      summary: Permanently remove the page and versions confirmed in the trash
+      description: Only the uploader and administrators may purge a page. Missing or invalid confirmation fields return 400 invalid_request. A page outside the trash returns 404. If either field changed, 409 trash_changed leaves the page intact. Refresh the list and confirm again.
       parameters:
         - $ref: '#/components/parameters/CSRFToken'
+        - name: deletedAt
+          in: query
+          required: true
+          schema:
+            type: string
+            format: date-time
+          description: The deletion time from WorkspaceTrashedPage with all fractional seconds preserved
+        - name: versions
+          in: query
+          required: true
+          schema:
+            type: integer
+            minimum: 1
+          description: The version count from the same WorkspaceTrashedPage
       responses:
         '204':
           description: Removed for good
+        '400':
+          $ref: '#/components/responses/ProductError'
         '403':
           $ref: '#/components/responses/ProductError'
         '404':
+          $ref: '#/components/responses/ProductError'
+        '409':
           $ref: '#/components/responses/ProductError'
         '503':
           $ref: '#/components/responses/ProductError'
@@ -7701,7 +7720,7 @@ paths:
         - $ref: '#/components/parameters/PhotoLibraryID'
       responses:
         '200':
-          description: Trashed photo assets
+          description: Trashed photo assets and the revision of this selection
           content:
             application/json:
               schema:
@@ -7709,17 +7728,28 @@ paths:
                 additionalProperties: false
                 required:
                   - items
+                  - revision
                 properties:
                   items:
                     type: array
                     items:
                       $ref: '#/components/schemas/PhotoAsset'
+                  revision:
+                    type: string
+                    minLength: 1
     delete:
       operationId: emptyPhotoTrash
-      summary: Permanently delete every trashed photo asset the caller may purge
+      summary: Permanently delete the confirmed selection. If it changed, refresh the trash and confirm again
       parameters:
         - $ref: '#/components/parameters/PhotoLibraryID'
         - $ref: '#/components/parameters/CSRFToken'
+        - name: revision
+          in: query
+          required: true
+          description: The revision returned by listPhotoTrash for the selection being confirmed
+          schema:
+            type: string
+            minLength: 1
       responses:
         '200':
           description: Number of purged assets
@@ -7734,6 +7764,10 @@ paths:
                   purged:
                     type: integer
                     minimum: 0
+        '400':
+          $ref: '#/components/responses/ProductError'
+        '409':
+          $ref: '#/components/responses/ProductError'
   /api/v1/photos/directories/{directoryId}:
     patch:
       operationId: changePhotoDirectory
@@ -8497,9 +8531,18 @@ paths:
       parameters:
         - $ref: '#/components/parameters/PhotoAssetID'
         - $ref: '#/components/parameters/CSRFToken'
+        - name: trashedAt
+          in: query
+          required: true
+          description: The original trash.trashedAt value from the confirmed asset including fractional seconds
+          schema:
+            type: string
+            format: date-time
       responses:
         '204':
           description: Photo asset permanently deleted
+        '400':
+          $ref: '#/components/responses/ProductError'
         '404':
           $ref: '#/components/responses/ProductError'
         '409':

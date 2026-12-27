@@ -13,6 +13,7 @@ import (
 	"log/slog"
 	"mime"
 	"net/http"
+	"net/url"
 	"strconv"
 	"time"
 
@@ -586,7 +587,13 @@ func (h *handler) restoreAsset(w http.ResponseWriter, r *http.Request) {
 
 func (h *handler) purgeAsset(w http.ResponseWriter, r *http.Request) {
 	principal, _ := principalFrom(r)
-	if err := h.service.Purge(r.Context(), principal, r.PathValue("assetID")); err != nil {
+	query, queryErr := url.ParseQuery(r.URL.RawQuery)
+	at, err := time.Parse(time.RFC3339Nano, query.Get("trashedAt"))
+	if queryErr != nil || len(query["trashedAt"]) != 1 || err != nil {
+		httpjson.WriteError(w, http.StatusBadRequest, "invalid_request", "refresh the trash and supply trashedAt")
+		return
+	}
+	if err := h.service.PurgeTrashedAt(r.Context(), principal, r.PathValue("assetID"), at); err != nil {
 		h.fail(w, r, err)
 		return
 	}
@@ -595,12 +602,12 @@ func (h *handler) purgeAsset(w http.ResponseWriter, r *http.Request) {
 
 func (h *handler) listTrash(w http.ResponseWriter, r *http.Request) {
 	principal, _ := principalFrom(r)
-	assets, err := h.service.ListTrash(r.Context(), principal, r.PathValue("libraryID"))
+	list, err := h.service.ListTrash(r.Context(), principal, r.PathValue("libraryID"))
 	if err != nil {
 		h.fail(w, r, err)
 		return
 	}
-	httpjson.Write(w, http.StatusOK, itemsResponse[photos.Asset]{Items: assets})
+	httpjson.Write(w, http.StatusOK, list)
 }
 
 type emptyTrashResponse struct {
@@ -609,7 +616,13 @@ type emptyTrashResponse struct {
 
 func (h *handler) emptyTrash(w http.ResponseWriter, r *http.Request) {
 	principal, _ := principalFrom(r)
-	purged, err := h.service.EmptyTrash(r.Context(), principal, r.PathValue("libraryID"))
+	query, err := url.ParseQuery(r.URL.RawQuery)
+	revision := query.Get("revision")
+	if err != nil || len(query["revision"]) != 1 || revision == "" {
+		httpjson.WriteError(w, http.StatusBadRequest, "invalid_request", "refresh the trash and supply revision")
+		return
+	}
+	purged, err := h.service.EmptyTrashAt(r.Context(), principal, r.PathValue("libraryID"), revision)
 	if err != nil {
 		h.fail(w, r, err)
 		return
@@ -710,6 +723,8 @@ func describe(err error) (status int, code, message string) {
 			"the photo's text is not read yet; until it is, an assistant gets no view of it"
 	case errors.Is(err, photos.ErrForbidden):
 		return http.StatusForbidden, "forbidden", "this photo library item cannot be changed by you"
+	case errors.Is(err, photos.ErrTrashChanged):
+		return http.StatusConflict, "trash_changed", "the trash changed; refresh and confirm again"
 	case errors.Is(err, photos.ErrConflict):
 		return http.StatusConflict, "conflict", "the item conflicts with its current state or an existing name"
 	case errors.Is(err, photos.ErrInvalidName):

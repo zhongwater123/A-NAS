@@ -6,6 +6,24 @@ import (
 	"time"
 )
 
+// Tests of other operations confirm the current selection immediately.
+// Production callers must supply the state from the list they showed.
+func (s *Service) Purge(ctx context.Context, p Principal, assetID string) error {
+	var at time.Time
+	if r, err := s.visibleAsset(ctx, s.db, p, assetID); err == nil && r.Trash != nil {
+		at = r.Trash.TrashedAt
+	}
+	return s.PurgeTrashedAt(ctx, p, assetID, at)
+}
+
+func (s *Service) EmptyTrash(ctx context.Context, p Principal, libraryID string) (int, error) {
+	list, err := s.ListTrash(ctx, p, libraryID)
+	if err != nil {
+		return 0, err
+	}
+	return s.EmptyTrashAt(ctx, p, libraryID, list.Revision)
+}
+
 // AppleTIFFID and JPEGAPP1 expose the hand-written Exif readers to their fuzz
 // test; imagemeta drops Apple's ContentIdentifier (see appleContentID).
 var (

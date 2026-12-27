@@ -22,10 +22,12 @@ import (
 	"log/slog"
 	"mime"
 	"net/http"
+	"net/url"
 	"regexp"
 	"slices"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/zhongwater123/A-NAS/internal/accountid"
 	"github.com/zhongwater123/A-NAS/internal/activity"
@@ -254,6 +256,8 @@ func (h *handler) fail(w http.ResponseWriter, r *http.Request, err error) {
 			"error":  map[string]string{"code": "page_changed", "message": changed.Error()},
 			"latest": changed.Latest,
 		})
+	case errors.Is(err, workspace.ErrTrashChanged):
+		httpjson.WriteError(w, http.StatusConflict, "trash_changed", err.Error())
 	case errors.Is(err, workspace.ErrNotFound):
 		httpjson.WriteError(w, http.StatusNotFound, "not_found", "resource not found")
 	case errors.Is(err, workspace.ErrForbidden):
@@ -389,7 +393,15 @@ func (h *handler) restorePage(w http.ResponseWriter, r *http.Request, caller wor
 }
 
 func (h *handler) purgePage(w http.ResponseWriter, r *http.Request, caller workspace.Caller) {
-	if err := h.store.PurgePage(r.Context(), caller.Actor, r.PathValue("pageID")); err != nil {
+	query, queryErr := url.ParseQuery(r.URL.RawQuery)
+	deletedAt, timeErr := time.Parse(time.RFC3339Nano, query.Get("deletedAt"))
+	versions, countErr := strconv.Atoi(query.Get("versions"))
+	if queryErr != nil || len(query["deletedAt"]) != 1 || len(query["versions"]) != 1 ||
+		timeErr != nil || countErr != nil || versions < 1 {
+		httpjson.WriteError(w, http.StatusBadRequest, "invalid_request", "give deletedAt and versions from the trash listing")
+		return
+	}
+	if err := h.store.PurgePage(r.Context(), caller.Actor, r.PathValue("pageID"), deletedAt, versions); err != nil {
 		h.fail(w, r, err)
 		return
 	}

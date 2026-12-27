@@ -221,19 +221,22 @@ func TestOrganiseTrashAndCopy(t *testing.T) {
 	if asset.Trash == nil {
 		t.Fatalf("trashed asset has no trash state")
 	}
-	var trash struct {
-		Items []photos.Asset `json:"items"`
-	}
-	owner.json(http.MethodGet, "/api/v1/photos/libraries/"+private.ID+"/trash", nil, http.StatusOK, &trash)
-	if len(trash.Items) != 1 {
+	var trash photos.TrashListing
+	trashPath := "/api/v1/photos/libraries/" + private.ID + "/trash"
+	owner.json(http.MethodGet, trashPath, nil, http.StatusOK, &trash)
+	if len(trash.Items) != 1 || trash.Revision == "" {
 		t.Fatalf("trash = %+v", trash)
 	}
 	owner.json(http.MethodPost, "/api/v1/photos/assets/"+asset.ID+"/restore", nil, http.StatusOK, &asset)
 	owner.json(http.MethodDelete, "/api/v1/photos/assets/"+asset.ID, nil, http.StatusOK, nil)
+	owner.json(http.MethodDelete, trashPath, nil, http.StatusBadRequest, nil)
+	owner.json(http.MethodDelete, trashPath+"?revision=old&revision=new", nil, http.StatusBadRequest, nil)
+	owner.json(http.MethodDelete, trashPath+"?revision="+trash.Revision, nil, http.StatusConflict, nil)
+	owner.json(http.MethodGet, trashPath, nil, http.StatusOK, &trash)
 	var emptied struct {
 		Purged int `json:"purged"`
 	}
-	owner.json(http.MethodDelete, "/api/v1/photos/libraries/"+private.ID+"/trash", nil, http.StatusOK, &emptied)
+	owner.json(http.MethodDelete, trashPath+"?revision="+trash.Revision, nil, http.StatusOK, &emptied)
 	if emptied.Purged != 1 {
 		t.Fatalf("empty trash purged %d", emptied.Purged)
 	}

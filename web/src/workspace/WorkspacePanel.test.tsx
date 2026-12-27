@@ -366,6 +366,29 @@ describe("共享工作区", () => {
     await waitFor(() => expect(within(dialog).queryByText("旧草稿")).toBeNull());
   });
 
+  it("refreshes a restored and re-deleted page without purging its new versions", async () => {
+    const user = userEvent.setup();
+    const page = workspacePage("page_draft", "旧草稿", [version(1)]);
+    store.trash = [{ page, deletedBy: reader, deletedAt: "2026-12-24T15:00:00.123456789Z" }];
+    render(<WorkspacePanel userId={reader.id} admin />);
+    await user.click(screen.getByRole("button", { name: "回收站" }));
+    const bin = await screen.findByRole("dialog", { name: "回收站" });
+    await user.click(await within(bin).findByRole("button", { name: "彻底删除“旧草稿”" }));
+    const confirm = await screen.findByRole("dialog", { name: "彻底删除“旧草稿”？" });
+    store.trash = [
+      {
+        page: workspacePage(page.id, "新草稿", [version(1), version(2)]),
+        deletedBy: reader,
+        deletedAt: "2026-12-24T15:00:00.123456790Z",
+      },
+    ];
+    await user.click(within(confirm).getByRole("button", { name: "彻底删除" }));
+    expect(await screen.findByText(/回收站内容已变更/)).toBeTruthy();
+    expect(await within(bin).findByText("新草稿")).toBeTruthy();
+    expect(store.trash).toHaveLength(1);
+    expect(screen.queryByText("已彻底删除“旧草稿”")).toBeNull();
+  });
+
   it("retries a failed workspace trash read without closing the dialog", async () => {
     const user = userEvent.setup();
     server.use(http.get("/api/v1/workspace/trash", () => HttpResponse.error()));

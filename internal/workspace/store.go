@@ -45,6 +45,8 @@ const (
 var (
 	ErrNotFound  = errors.New("not found")
 	ErrForbidden = errors.New("not allowed")
+	// ErrTrashChanged means a permanent deletion was confirmed for a different deletion of this page.
+	ErrTrashChanged = errors.New("the page in the trash has changed")
 	// ErrInvalid wraps what a request got wrong; its message says what.
 	ErrInvalid = errors.New("invalid request")
 	// ErrTooLarge reports a page over MaxPageBytes.

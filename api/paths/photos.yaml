@@ -414,13 +414,18 @@
     summary: List trashed photo assets the caller may restore or purge
     parameters: [{ $ref: "../components/photos.yaml#/parameters/PhotoLibraryID" }]
     responses:
-      "200": { description: Trashed photo assets, content: { application/json: { schema: { type: object, additionalProperties: false, required: [items], properties: { items: { type: array, items: { $ref: "../components/photos.yaml#/schemas/PhotoAsset" } } } } } } }
+      "200": { description: Trashed photo assets and the revision of this selection, content: { application/json: { schema: { type: object, additionalProperties: false, required: [items, revision], properties: { items: { type: array, items: { $ref: "../components/photos.yaml#/schemas/PhotoAsset" } }, revision: { type: string, minLength: 1 } } } } } }
   delete:
     operationId: emptyPhotoTrash
-    summary: Permanently delete every trashed photo asset the caller may purge
-    parameters: [{ $ref: "../components/photos.yaml#/parameters/PhotoLibraryID" }, { $ref: "../components/common.yaml#/parameters/CSRFToken" }]
+    summary: Permanently delete the confirmed selection. If it changed, refresh the trash and confirm again
+    parameters:
+      - { $ref: "../components/photos.yaml#/parameters/PhotoLibraryID" }
+      - { $ref: "../components/common.yaml#/parameters/CSRFToken" }
+      - { name: revision, in: query, required: true, description: The revision returned by listPhotoTrash for the selection being confirmed, schema: { type: string, minLength: 1 } }
     responses:
       "200": { description: Number of purged assets, content: { application/json: { schema: { type: object, additionalProperties: false, required: [purged], properties: { purged: { type: integer, minimum: 0 } } } } } }
+      "400": { $ref: "../components/common.yaml#/responses/ProductError" }
+      "409": { $ref: "../components/common.yaml#/responses/ProductError" }
 /api/v1/photos/directories/{directoryId}:
   patch:
     operationId: changePhotoDirectory
@@ -749,9 +754,13 @@
 /api/v1/photos/trash/{assetId}:
   delete:
     operationId: purgePhotoAsset
-    parameters: [{ $ref: "../components/photos.yaml#/parameters/PhotoAssetID" }, { $ref: "../components/common.yaml#/parameters/CSRFToken" }]
+    parameters:
+      - { $ref: "../components/photos.yaml#/parameters/PhotoAssetID" }
+      - { $ref: "../components/common.yaml#/parameters/CSRFToken" }
+      - { name: trashedAt, in: query, required: true, description: The original trash.trashedAt value from the confirmed asset including fractional seconds, schema: { type: string, format: date-time } }
     responses:
       "204": { description: Photo asset permanently deleted }
+      "400": { $ref: "../components/common.yaml#/responses/ProductError" }
       "404": { $ref: "../components/common.yaml#/responses/ProductError" }
       "409": { $ref: "../components/common.yaml#/responses/ProductError" }
 /api/v1/photos/uploads:

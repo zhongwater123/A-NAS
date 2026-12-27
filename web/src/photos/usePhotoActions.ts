@@ -1,6 +1,6 @@
 import { type Dispatch, type SetStateAction, useLayoutEffect, useMemo, useRef, useState } from "react";
 
-import { APIError } from "../api/client";
+import { APIError, watchSession } from "../api/client";
 import type { FamilyBaby } from "../family/api";
 import { endViewing } from "../settings/api";
 import type { useDialogs, useToasts } from "../ui/feedback";
@@ -13,6 +13,7 @@ import {
   downloadURL,
   emptyPhotoTrash,
   hideAILabel,
+  listPhotoTrash,
   mergePeople,
   type PhotoAlbum,
   type PhotoAsset,
@@ -93,6 +94,7 @@ export function usePhotoActions({
   const [channelPicker, setChannelPicker] = useState<PhotoAsset[]>();
   const [photoPicker, setPhotoPicker] = useState<PhotoAlbum>();
   const [busy, setBusy] = useState<{ label: string; done: number; total: number }>();
+  const [emptying, setEmptying] = useState(false);
   // Hide markers belong to one visit. Leaving and reopening even the same
   // group reads again and can hide photos in a newer operation.
   const groupKey =
@@ -100,9 +102,11 @@ export function usePhotoActions({
       ? `album:${place.album.id}`
       : place?.kind === "tag"
         ? JSON.stringify([place.viewing, place.tag.name])
-        : place
-          ? ""
-          : undefined;
+        : place?.kind === "trash"
+          ? `trash:${place.libraryId}`
+          : place
+            ? ""
+            : undefined;
   const currentVisit = useRef<symbol | undefined>(undefined);
   useLayoutEffect(() => {
     currentVisit.current = groupKey === undefined ? undefined : Symbol(groupKey);
@@ -392,6 +396,8 @@ export function usePhotoActions({
     );
   };
   const purge = async (assets: PhotoAsset[]) => {
+    const visit = currentVisit.current;
+    const signedIn = watchSession();
     if (
       !(await dialogs.confirm({
         title: `永久删除 ${assetsLabel(assets)}？`,
@@ -401,10 +407,26 @@ export function usePhotoActions({
       }))
     )
       return;
-    const result = await batch("正在永久删除", assets, (asset) => purgePhoto(asset.id));
+    if (!signedIn() || currentVisit.current !== visit) return;
+    const result = await batch("正在永久删除", assets, purgePhoto);
+    if (!signedIn() || currentVisit.current !== visit) return;
     hide(result.succeeded.map((entry) => entry.item.id));
     selection.clear();
-    report(`已永久删除 ${result.succeeded.length} 张`, result.details);
+    if (result.failed.length) {
+      setRefreshKey((value) => value + 1);
+      const changed = result.failed.find(
+        ({ error }) =>
+          error instanceof APIError && (error.code === "trash_changed" || error.code === "trash_unverified"),
+      );
+      const done = result.succeeded.length ? `已永久删除 ${result.succeeded.length} 项，` : "";
+      toast({
+        text: `${done}${result.failed.length} 项未确认删除。${changed ? messageOf(changed.error) : "请核对回收站"}`,
+        tone: "error",
+        details: result.details,
+      });
+      return;
+    }
+    report(`已永久删除 ${assetsLabel(assets)}`, result.details);
   };
   const download = async (assets: PhotoAsset[]) => {
     if (
@@ -482,22 +504,40 @@ export function usePhotoActions({
     }
   };
   const emptyTrash = async () => {
-    if (place?.kind !== "trash") return;
-    if (
-      !(await dialogs.confirm({
+    if (place?.kind !== "trash" || emptying) return;
+    const visit = currentVisit.current;
+    const signedIn = watchSession();
+    const current = () => signedIn() && currentVisit.current === visit;
+    setEmptying(true);
+    try {
+      // Keep the revision and the count together across the confirmation.
+      const { items, revision } = await listPhotoTrash(place.libraryId);
+      if (!current()) return;
+      if (typeof revision !== "string" || !revision.trim()) throw new APIError(0, "trash_unverified");
+      if (!items.length) {
+        setRefreshKey((value) => value + 1);
+        toast({ text: "回收站是空的" });
+        return;
+      }
+      const confirmed = await dialogs.confirm({
         title: "清空回收站？",
-        message: "回收站中你可以清除的照片都会被永久删除，无法恢复。",
+        message: `将永久删除回收站中的 ${assetsLabel(items)}，无法恢复。`,
         confirm: "清空回收站",
         danger: true,
-      }))
-    )
-      return;
-    try {
-      const purged = await emptyPhotoTrash(place.libraryId);
+      });
+      if (!confirmed || !current()) return;
+      const purged = await emptyPhotoTrash(place.libraryId, revision);
+      if (!current()) return;
+      if (purged !== items.length) throw new APIError(200, "malformed_response");
+      selection.clear();
       setRefreshKey((value) => value + 1);
-      toast({ text: `已永久删除 ${purged} 张照片` });
+      toast({ text: `已永久删除 ${assetsLabel(items)}` });
     } catch (caught) {
+      if (!current()) return;
+      setRefreshKey((value) => value + 1);
       reportError(messageOf(caught));
+    } finally {
+      setEmptying(false);
     }
   };
   const stopViewing = async () => {
@@ -557,6 +597,7 @@ export function usePhotoActions({
     renameCurrentAlbum,
     deleteCurrentAlbum,
     emptyTrash,
+    emptying,
     stopViewing,
     dropOnAlbum,
     dropOnLibrary,

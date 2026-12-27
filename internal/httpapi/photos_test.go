@@ -295,7 +295,7 @@ func TestPhotoWriteErrorsFollowTheContract(t *testing.T) {
 	}{
 		{"trash missing asset", http.MethodDelete, missingAsset, nil, http.StatusNotFound},
 		{"delete missing directory", http.MethodDelete, missingDirectory, nil, http.StatusNotFound},
-		{"purge missing trash entry", http.MethodDelete, "/api/v1/photos/trash/does-not-exist", nil, http.StatusNotFound},
+		{"purge missing trash entry", http.MethodDelete, "/api/v1/photos/trash/does-not-exist?trashedAt=2026-01-01T00:00:00Z", nil, http.StatusNotFound},
 		{"rename missing asset", http.MethodPatch, missingAsset, normalName, http.StatusNotFound},
 		{"reject invalid asset name", http.MethodPatch, "/api/v1/photos/assets/" + asset.ID, invalidName, http.StatusUnprocessableEntity},
 		{"rename missing directory", http.MethodPatch, missingDirectory, normalName, http.StatusNotFound},
@@ -325,6 +325,24 @@ func TestPhotoWriteErrorsFollowTheContract(t *testing.T) {
 	if response.Code != http.StatusBadRequest || answerCode(response) != "file_required" {
 		t.Fatalf("upload without a file = %d %s", response.Code, response.Body.String())
 	}
+
+	assetURL := "/api/v1/photos/assets/" + asset.ID
+	purgeURL := "/api/v1/photos/trash/" + asset.ID
+	var deleted photos.Asset
+	owner.call(http.MethodDelete, assetURL, nil, http.StatusOK, &deleted)
+	first := deleted.Trash.TrashedAt.Format(time.RFC3339Nano)
+	owner.call(http.MethodPost, assetURL+"/restore", nil, http.StatusOK, nil)
+	owner.call(http.MethodDelete, assetURL, nil, http.StatusOK, &deleted)
+	owner.call(http.MethodDelete, purgeURL, nil, http.StatusBadRequest, nil)
+	owner.call(http.MethodDelete, purgeURL+"?trashedAt=invalid", nil, http.StatusBadRequest, nil)
+	owner.call(http.MethodDelete, purgeURL+"?trashedAt="+first+"&trashedAt="+first, nil, http.StatusBadRequest, nil)
+	owner.call(http.MethodDelete, purgeURL+"?trashedAt="+first, nil, http.StatusConflict, nil)
+	var list photos.TrashListing
+	owner.call(http.MethodGet, libraryURL+"/trash", nil, http.StatusOK, &list)
+	if len(list.Items) != 1 || list.Items[0].ID != asset.ID || list.Revision == "" {
+		t.Fatalf("trash after stale confirmation = %+v", list)
+	}
+	owner.call(http.MethodDelete, purgeURL+"?trashedAt="+list.Items[0].Trash.TrashedAt.Format(time.RFC3339Nano), nil, http.StatusNoContent, nil)
 }
 
 func tinyPNG(t *testing.T) []byte {

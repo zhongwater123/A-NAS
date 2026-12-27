@@ -968,6 +968,38 @@ describe("TrashPanel", () => {
     expect(reads).toBe(count);
   });
 
+  it("purges only the page deletion and version count the member confirmed, then rereads on conflict", async () => {
+    serve([]);
+    const page = {
+      id: "page_3",
+      title: "旧方案",
+      createdBy: reader,
+      deletedBy: reader,
+      deletedAt: "2026-12-24T15:00:00.123456789Z",
+      purgeAt: at(29 * day),
+      versions: 3,
+      sizeBytes: 100,
+    };
+    let listed = page;
+    const requests: string[][] = [];
+    server.use(
+      http.get("/api/v1/workspace/trash", ({ response }) => response(200).json({ items: [listed] })),
+      http.delete("/api/v1/workspace/trash/{pageId}", ({ params, query, response }) => {
+        requests.push([params.pageId, query.get("deletedAt") ?? "", query.get("versions") ?? ""]);
+        listed = { ...page, versions: 4, deletedAt: at(-day), title: "新版方案" };
+        return response(409).json(apiError("trash_changed"));
+      }),
+    );
+    const user = userEvent.setup();
+    render(<Bin workspace />);
+    await user.click(await screen.findByRole("button", { name: "永久删除 旧方案" }));
+    const dialog = await screen.findByRole("dialog", { name: "永久删除？" });
+    await user.click(within(dialog).getByRole("button", { name: "永久删除" }));
+    expect(await screen.findByText(/无法永久删除“旧方案”：回收站内容已变更/)).toBeTruthy();
+    expect(await screen.findByRole("button", { name: "永久删除 新版方案" })).toBeTruthy();
+    expect(requests).toEqual([[page.id, page.deletedAt, "3"]]);
+  });
+
   it.each([
     [403, "forbidden", "只有删除它的人可以恢复或永久删除"],
     [423, "volume_unavailable", "数据卷当前不可用，请检查存储状态后重试"],

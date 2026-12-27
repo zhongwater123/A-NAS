@@ -75,9 +75,10 @@ func (s *Store) RestorePage(ctx context.Context, actor Actor, pageID string) (Pa
 	return page, nil
 }
 
-// PurgePage removes a page in the trash and all its versions for good. Only
-// the account that uploaded it and administrators may.
-func (s *Store) PurgePage(ctx context.Context, actor Actor, pageID string) error {
+// PurgePage removes the page and all its versions only for the deletion the
+// uploader or administrator confirmed. A restored page keeps its ID and
+// may return to the trash with new versions while the dialog is open.
+func (s *Store) PurgePage(ctx context.Context, actor Actor, pageID string, deletedAt time.Time, versions int) error {
 	s.writes.Lock()
 	defer s.writes.Unlock()
 	return sqlitedb.WithTx(ctx, s.db, func(tx *sql.Tx) error {
@@ -85,8 +86,15 @@ func (s *Store) PurgePage(ctx context.Context, actor Actor, pageID string) error
 		if err != nil {
 			return err
 		}
-		if _, err := tx.ExecContext(ctx, "DELETE FROM pages WHERE id = ?", pageID); err != nil {
+		result, err := tx.ExecContext(ctx, "DELETE FROM pages WHERE id = ? AND deleted_at = ? AND latest_version = ?",
+			pageID, formatTime(deletedAt), versions)
+		if err != nil {
 			return err
+		}
+		if n, err := result.RowsAffected(); err != nil {
+			return err
+		} else if n == 0 {
+			return ErrTrashChanged
 		}
 		return s.audit(ctx, tx, actor, "workspace.page_purged", "page", pageID, title)
 	})

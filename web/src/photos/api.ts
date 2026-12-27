@@ -1,6 +1,7 @@
 import { QueryClient, QueryObserver, queryOptions } from "@tanstack/react-query";
 
 import { APIError, call, client, rawBody, uploadForm } from "../api/client";
+import { expectedStatus } from "../api/expectedStatus";
 import type {
   operations,
   PhotoAsset,
@@ -297,11 +298,30 @@ export const copyPhoto = (assetId: string, libraryId: string) =>
 export const trashPhoto = (assetId: string) => call(client.DELETE("/api/v1/photos/assets/{assetId}", asset(assetId)));
 export const restorePhoto = (assetId: string) =>
   call(client.POST("/api/v1/photos/assets/{assetId}/restore", asset(assetId)));
-export const purgePhoto = (assetId: string) => call(client.DELETE("/api/v1/photos/trash/{assetId}", asset(assetId)));
-export const listPhotoTrash = async (libraryId: string, signal?: AbortSignal) =>
-  (await call(client.GET("/api/v1/photos/libraries/{libraryId}/trash", { ...library(libraryId), signal }))).items;
-export const emptyPhotoTrash = async (libraryId: string) =>
-  (await call(client.DELETE("/api/v1/photos/libraries/{libraryId}/trash", library(libraryId)))).purged;
+export async function purgePhoto({ id, trash }: PhotoAsset) {
+  const trashedAt = trash?.trashedAt;
+  if (typeof trashedAt !== "string" || !trashedAt.trim()) throw new APIError(0, "trash_unverified");
+  return call(
+    client.DELETE("/api/v1/photos/trash/{assetId}", {
+      params: { path: { assetId: id }, query: { trashedAt } },
+      middleware: [expectedStatus(204)],
+    }),
+  );
+}
+
+export const listPhotoTrash = (libraryId: string, signal?: AbortSignal) =>
+  call(client.GET("/api/v1/photos/libraries/{libraryId}/trash", { ...library(libraryId), signal }));
+
+export async function emptyPhotoTrash(libraryId: string, revision: string) {
+  if (typeof revision !== "string" || !revision.trim()) throw new APIError(0, "trash_unverified");
+  const result = await call(
+    client.DELETE("/api/v1/photos/libraries/{libraryId}/trash", {
+      params: { path: { libraryId }, query: { revision } },
+      middleware: [expectedStatus(200)],
+    }),
+  );
+  return result.purged;
+}
 
 export const listAlbums = async (libraryId: string, signal?: AbortSignal) =>
   (await call(client.GET("/api/v1/photos/libraries/{libraryId}/albums", { ...library(libraryId), signal }))).items;

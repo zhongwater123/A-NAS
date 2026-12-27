@@ -20,6 +20,7 @@ import (
 	"regexp"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
@@ -249,9 +250,21 @@ func TestTheWorkspaceKeepsToTheContract(t *testing.T) {
 	if got := f.member.call(t, http.MethodGet, "/api/v1/workspace/pages/"+page.ID, ""); got.Code != http.StatusNotFound {
 		t.Fatalf("a page in the trash = %d", got.Code)
 	}
-	if got := f.bob.call(t, http.MethodGet, "/api/v1/workspace/trash", ""); got.Code != http.StatusOK ||
-		!strings.Contains(got.Body.String(), `"id":"`+page.ID+`"`) || !strings.Contains(got.Body.String(), `"versions":2`) {
-		t.Fatalf("trash = %d %s", got.Code, got.Body.String())
+	purgeURL := func(reader signedIn, versions int) string {
+		t.Helper()
+		got := reader.call(t, http.MethodGet, "/api/v1/workspace/trash", "")
+		var trash struct{ Items []workspace.TrashedPage }
+		if got.Code != http.StatusOK || json.Unmarshal(got.Body.Bytes(), &trash) != nil || len(trash.Items) != 1 ||
+			trash.Items[0].ID != page.ID || trash.Items[0].Versions != versions {
+			t.Fatalf("trash = %d %s", got.Code, got.Body.String())
+		}
+		item := trash.Items[0]
+		return fmt.Sprintf("/api/v1/workspace/trash/%s?deletedAt=%s&versions=%d",
+			item.ID, url.QueryEscape(item.DeletedAt.Format(time.RFC3339Nano)), item.Versions)
+	}
+	confirmed := purgeURL(f.member, 2)
+	if got := f.bob.call(t, http.MethodDelete, purgeURL(f.bob, 2), ""); got.Code != http.StatusForbidden {
+		t.Fatalf("another member purges the page: %d", got.Code)
 	}
 	if got := f.bob.call(t, http.MethodPost, "/api/v1/workspace/trash/"+page.ID+"/restore", ""); got.Code != http.StatusForbidden {
 		t.Fatalf("another member restores the page: %d", got.Code)
@@ -260,11 +273,21 @@ func TestTheWorkspaceKeepsToTheContract(t *testing.T) {
 		!strings.Contains(got.Body.String(), `"version":2`) {
 		t.Fatalf("restore = %d %s", got.Code, got.Body.String())
 	}
-	if got := f.member.call(t, http.MethodDelete, "/api/v1/workspace/trash/"+page.ID, ""); got.Code != http.StatusNotFound {
+	if got := f.member.call(t, http.MethodDelete, confirmed, ""); got.Code != http.StatusNotFound {
 		t.Fatalf("purging a page in the list = %d", got.Code)
 	}
-	f.member.call(t, http.MethodDelete, "/api/v1/workspace/pages/"+page.ID, "")
-	if got := f.member.call(t, http.MethodDelete, "/api/v1/workspace/trash/"+page.ID, ""); got.Code != http.StatusNoContent {
+	// Another window saves a new version and deletes the same page while
+	// the original confirmation is still open.
+	if got := sendPage(f.owner, http.MethodPost, "/api/v1/workspace/pages/"+page.ID+"/versions?baseVersion=2", []byte("<title>v3</title>")); got.Code != http.StatusCreated {
+		t.Fatalf("save v3 = %d %s", got.Code, got.Body.String())
+	}
+	if got := f.owner.call(t, http.MethodDelete, "/api/v1/workspace/pages/"+page.ID, ""); got.Code != http.StatusNoContent {
+		t.Fatalf("delete again = %d %s", got.Code, got.Body.String())
+	}
+	if got := f.member.call(t, http.MethodDelete, confirmed, ""); got.Code != http.StatusConflict || answerCode(got) != "trash_changed" {
+		t.Fatalf("old confirmation purging three versions = %d %s, want 409 trash_changed", got.Code, got.Body.String())
+	}
+	if got := f.member.call(t, http.MethodDelete, purgeURL(f.member, 3), ""); got.Code != http.StatusNoContent {
 		t.Fatalf("purge = %d %s", got.Code, got.Body.String())
 	}
 	if got := f.member.call(t, http.MethodPost, "/api/v1/workspace/trash/"+page.ID+"/restore", ""); got.Code != http.StatusNotFound {

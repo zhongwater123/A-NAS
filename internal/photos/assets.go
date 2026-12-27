@@ -2,6 +2,7 @@ package photos
 
 import (
 	"context"
+	"crypto/sha256"
 	"database/sql"
 	"encoding/base64"
 	"errors"
@@ -697,18 +698,38 @@ func (s *Service) insertCopy(ctx context.Context, tx *sql.Tx, p Principal, sourc
 	return record, s.audit(ctx, tx, p.UserID, "photo.copied", id, source.ID)
 }
 
+// TrashListing identifies the exact selection the caller may empty.
+type TrashListing struct {
+	Items    []Asset `json:"items"`
+	Revision string  `json:"revision"`
+}
+
+var ErrTrashChanged = fmt.Errorf("%w: the trash has changed", ErrConflict)
+
+const confirmedPurge = "photo.purged"
+
+// restorableTrash orders the records by trash time and ID. The revision
+// changes even when an asset was restored and trashed again under the same ID.
+func trashRevision(records []assetRecord) string {
+	h := sha256.New()
+	for _, r := range records {
+		_, _ = fmt.Fprintf(h, "%s\t%s\n", r.ID, formatTime(r.Trash.TrashedAt))
+	}
+	return fmt.Sprintf("%x", h.Sum(nil))
+}
+
 // ListTrash returns the trashed assets of a library that p may restore or
 // purge, most recently trashed first.
-func (s *Service) ListTrash(ctx context.Context, p Principal, libraryID string) ([]Asset, error) {
+func (s *Service) ListTrash(ctx context.Context, p Principal, libraryID string) (TrashListing, error) {
 	records, err := s.restorableTrash(ctx, p, libraryID)
 	if err != nil {
-		return nil, err
+		return TrashListing{}, err
 	}
 	assets := make([]Asset, 0, len(records))
 	for _, record := range records {
 		assets = append(assets, record.Asset)
 	}
-	return assets, nil
+	return TrashListing{Items: assets, Revision: trashRevision(records)}, nil
 }
 
 func (s *Service) restorableTrash(ctx context.Context, p Principal, libraryID string) ([]assetRecord, error) {
@@ -730,8 +751,8 @@ func (s *Service) restorableTrash(ctx context.Context, p Principal, libraryID st
 	return restorable, nil
 }
 
-// Purge permanently deletes one trashed asset.
-func (s *Service) Purge(ctx context.Context, p Principal, assetID string) error {
+// PurgeTrashedAt permanently deletes the asset only for the confirmed deletion.
+func (s *Service) PurgeTrashedAt(ctx context.Context, p Principal, assetID string, trashedAt time.Time) error {
 	s.commitMu.Lock()
 	defer s.commitMu.Unlock()
 	record, err := s.visibleAsset(ctx, s.db, p, assetID)
@@ -741,17 +762,16 @@ func (s *Service) Purge(ctx context.Context, p Principal, assetID string) error 
 	if !canChange(p, record.library, record.UploadedBy) {
 		return ErrForbidden
 	}
-	if record.Trash == nil {
-		return ErrConflict
+	if record.Trash == nil || !record.Trash.TrashedAt.Equal(trashedAt) {
+		return ErrTrashChanged
 	}
-	_, err = s.purge(ctx, p.UserID, "photo.purged", []assetRecord{record})
+	_, err = s.purge(ctx, p.UserID, confirmedPurge, []assetRecord{record})
 	return err
 }
 
-// EmptyTrash permanently deletes every trashed asset of a library that p may
-// purge. An administrator can never empty a member's private trash, and an
-// assistant can never empty any.
-func (s *Service) EmptyTrash(ctx context.Context, p Principal, libraryID string) (int, error) {
+// EmptyTrashAt permanently deletes the caller's confirmed set, never a
+// later set. An assistant cannot empty any library.
+func (s *Service) EmptyTrashAt(ctx context.Context, p Principal, libraryID, revision string) (int, error) {
 	if p.Assistant {
 		return 0, ErrForbidden
 	}
@@ -761,7 +781,10 @@ func (s *Service) EmptyTrash(ctx context.Context, p Principal, libraryID string)
 	if err != nil {
 		return 0, err
 	}
-	return s.purge(ctx, p.UserID, "photo.purged", records)
+	if revision != trashRevision(records) {
+		return 0, ErrTrashChanged
+	}
+	return s.purge(ctx, p.UserID, confirmedPurge, records)
 }
 
 // ExpireTrash permanently deletes assets whose retention has elapsed. It runs
@@ -786,7 +809,15 @@ func (s *Service) purge(ctx context.Context, actorID, action string, records []a
 	err := s.withTx(ctx, func(tx *sql.Tx) error {
 		var objects []string
 		for _, record := range records {
-			result, err := tx.ExecContext(ctx, "DELETE FROM assets WHERE id = ? AND trashed_at IS NOT NULL", record.ID)
+			// Restore and Trash may both commit between the selection and
+			// this transaction. Only the selected period may be ended.
+			trash := record.Trash
+			if trash == nil {
+				return ErrTrashChanged
+			}
+			result, err := tx.ExecContext(ctx, `DELETE FROM assets
+WHERE id = ? AND trashed_at = ? AND purge_after = ? AND trashed_by = ?`,
+				record.ID, formatTime(trash.TrashedAt), formatTime(trash.PurgeAfter), trash.TrashedBy)
 			if err != nil {
 				return err
 			}
@@ -795,7 +826,9 @@ func (s *Service) purge(ctx context.Context, actorID, action string, records []a
 				return err
 			}
 			if deleted == 0 {
-				// Restored since it was listed.
+				if action == confirmedPurge {
+					return ErrTrashChanged // roll back the whole confirmation
+				}
 				continue
 			}
 			purged++
