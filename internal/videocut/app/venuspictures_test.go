@@ -740,6 +740,42 @@ func TestAVideoGoneIsNotShown(t *testing.T) {
 	}
 }
 
+// Nor from the frames kept: each sheet asks whether the member may still see
+// its videos, and only its own.
+func TestAFrameKeptIsNotShownOnceItsVideoIsGone(t *testing.T) {
+	for name, change := range map[string]struct {
+		do   func(e *pictureEnv)
+		want error
+	}{
+		"in the trash":         {func(e *pictureEnv) { e.lib.trash("asset:k:b.mov") }, domain.ErrRoundOver},
+		"of other content":     {func(e *pictureEnv) { e.lib.add("asset:k:b.mov", "user:alice", "object:other", 2) }, domain.ErrRoundOver},
+		"not the member's now": {func(e *pictureEnv) { e.lib.set(func() { delete(e.lib.videos, "asset:k:b.mov") }) }, domain.ErrRoundOver},
+		"the grant revoked": {func(e *pictureEnv) {
+			granted, _ := e.lib.grantOf(e.project.ID)
+			if err := e.lib.Revoke(e.t.Context(), granted.ID); err != nil {
+				e.t.Fatal(err)
+			}
+		}, domain.ErrRoundOver},
+		"the library away": {func(e *pictureEnv) { e.lib.setDown(true) }, domain.ErrPhotosUnavailable},
+	} {
+		t.Run(name, func(t *testing.T) {
+			e := planning(t, "a.mov", "b.mov", "c.mov")
+			request, _ := e.next(pictureModel)
+			if _, err := e.sheet(request.Key, 0); err != nil {
+				t.Fatal(err)
+			}
+			kept := len(e.store.PictureFiles(e.job, ".jpg"))
+			change.do(e)
+			if _, err := e.sheet(request.Key, 0); !errors.Is(err, change.want) {
+				t.Errorf("a sheet of kept frames: %v, want %v", err, change.want)
+			}
+			if kept != 12 || len(e.store.PictureFiles(e.job, ".jpg")) != kept {
+				t.Errorf("%d frames kept before, %d after", kept, len(e.store.PictureFiles(e.job, ".jpg")))
+			}
+		})
+	}
+}
+
 // The photo library or the FFmpeg Worker away is said so, not a lost video;
 // with no room, the frames are taken as the sheets ask.
 func TestWhatKeepsAPictureFromBeingTaken(t *testing.T) {

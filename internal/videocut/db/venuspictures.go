@@ -58,6 +58,14 @@ func (tx *Tx) KeepVenusPictureAnswer(ctx context.Context, owner, projectID, key,
 	return n > 0, err
 }
 
+// AdoptVenusPictureAnswer makes the answer kept under key for owner's project
+// projectID job jobID's.
+func (tx *Tx) AdoptVenusPictureAnswer(ctx context.Context, owner, projectID, key, jobID string) error {
+	_, err := tx.tx.ExecContext(ctx, `UPDATE venus_picture_answers SET answer = json_set(answer, '$.job', ?)
+		WHERE project_id = (SELECT id FROM venus_projects WHERE id = ? AND owner_user_id = ?) AND key = ?`, jobID, projectID, owner, key)
+	return err
+}
+
 // NameStartedRound gives round id, started before its conversation opened,
 // the conversation runRef; false when it has one already or is not started.
 func (tx *Tx) NameStartedRound(ctx context.Context, id, runRef string) (bool, error) {

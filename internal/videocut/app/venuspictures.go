@@ -247,7 +247,7 @@ func (s *Store) venusPictureWork(ctx context.Context, owner string, call roundCa
 // answered of those left still holds (pictureMemory).
 func (s *Store) pictureStep(ctx context.Context, owner, projectID, jobID, model string, pictures []domain.VenusPicture) (*venusPictureStep, domain.VenusPicked, error) {
 	none := domain.VenusPicked{}
-	kept := func(key string, into any) (bool, error) {
+	kept := func(key string, into any, of *answeredOf) (bool, error) {
 		answer, err := s.db.VenusPictureAnswer(ctx, owner, projectID, key)
 		if errors.Is(err, db.ErrNotFound) {
 			return false, nil
@@ -255,7 +255,12 @@ func (s *Store) pictureStep(ctx context.Context, owner, projectID, jobID, model 
 		if err != nil {
 			return false, err
 		}
-		return true, json.Unmarshal([]byte(answer), into)
+		if err := json.Unmarshal([]byte(answer), into); err != nil || of.Job == jobID {
+			return true, err
+		}
+		// An earlier job's, of these very pictures: this job's from now on, for
+		// when one of its videos goes (pictureMemory).
+		return true, s.db.Update(ctx, func(tx *db.Tx) error { return tx.AdoptVenusPictureAnswer(ctx, owner, projectID, key, jobID) })
 	}
 	memory := pictureMemory{s: s, owner: owner, projectID: projectID, jobID: jobID, model: model}
 	scores := make(map[string]float64, len(pictures))
@@ -264,7 +269,7 @@ func (s *Store) pictureStep(ctx context.Context, owner, projectID, jobID, model 
 		due := venusPictureStep{name: StepScore, key: pictureKey(StepScore, venusScorePrompt, model, batch, nil),
 			batch: i + 1, batches: len(batches), pictures: batch}
 		var answer keptScores
-		if found, err := kept(due.key, &answer); err != nil {
+		if found, err := kept(due.key, &answer, &answer.answeredOf); err != nil {
 			return nil, none, err
 		} else if !found {
 			if answer.Scores, err = memory.scores(ctx, batch); err != nil {
@@ -289,7 +294,7 @@ func (s *Store) pictureStep(ctx context.Context, owner, projectID, jobID, model 
 		for _, picture := range shown {
 			due.scores[picture.ID] = scores[picture.ID]
 		}
-		if found, err := kept(due.key, &groups); err != nil {
+		if found, err := kept(due.key, &groups, &groups.answeredOf); err != nil {
 			return nil, none, err
 		} else if !found {
 			var known bool
@@ -314,7 +319,7 @@ type (
 		Groups [][]string `json:"groups"`
 		answeredOf
 	}
-	// answeredOf is the job asked for, the prompt, and the moment
+	// answeredOf is the last job it was asked or used for, the prompt, and the moment
 	// (pictureMoment) of each picture the answer says something of, by its
 	// number then.
 	answeredOf struct {
@@ -341,9 +346,10 @@ func answeredFor(jobID, prompt string, pictures []domain.VenusPicture) answeredO
 	return of
 }
 
-// pictureMemory is what a model answered before of a job's pictures. Another
-// job's answers are not in it: a member who changes the videos and makes the
-// film again has them scored together again.
+// pictureMemory is what a model answered before of a job's pictures, for this
+// job or taken over by it as they stood (pictureStep). Another job's answers
+// are not in it: a member who changes the videos and makes the film again has
+// them scored together again.
 type pictureMemory struct {
 	s                              *Store
 	owner, projectID, jobID, model string
@@ -661,9 +667,11 @@ func (s *Store) keepSheets(ctx context.Context, jobID, key string, sheets [][]do
 }
 
 // PictureSheet is sheet n, from 0, of request key of owner's round on jobID:
-// a JPEG. A frame that is not kept any more is taken again. ErrRoundOver for
-// a round that is over, and where a video is gone: the job then looks at its
-// videos again and is planned without it.
+// a JPEG. The photo library is asked about its videos each time, for a frame
+// kept must not outlive the member's access to its video, nor its content; a
+// frame that is not kept any more is taken again. ErrRoundOver for a round
+// that is over, and where a video is gone: the job then looks at its videos
+// again and is planned without it.
 func (s *Store) PictureSheet(ctx context.Context, owner, jobID, token, key string, n int) ([]byte, error) {
 	if !pictureKeyFormat.MatchString(key) || n < 0 {
 		return nil, domain.ErrInvalid
@@ -689,7 +697,10 @@ func (s *Store) PictureSheet(ctx context.Context, owner, jobID, token, key strin
 	if n >= len(sheets) {
 		return nil, domain.ErrNotFound
 	}
-	cells, err := s.sheetCells(ctx, jobID, sheets[n])
+	var cells []image.Image
+	if err = s.checkPictures(ctx, jobID, sheets[n]); err == nil {
+		cells, err = s.sheetCells(ctx, jobID, sheets[n])
+	}
 	if errors.Is(err, domain.ErrNotFound) {
 		if err := s.db.Update(ctx, func(tx *db.Tx) error { return s.dueNow(ctx, tx, jobID) }); err != nil {
 			return nil, err
@@ -701,6 +712,52 @@ func (s *Store) PictureSheet(ctx context.Context, owner, jobID, token, key strin
 		return nil, err
 	}
 	return drawSheet(pictureIDs(sheets[n]), cells)
+}
+
+// checkPictures is ErrNotFound unless the photo library still gives the
+// member's job every video of a sheet's pictures, with the content they are
+// of.
+func (s *Store) checkPictures(ctx context.Context, jobID string, sheet []domain.VenusPicture) error {
+	grantID, err := s.pictureGrant(ctx, jobID)
+	if err != nil {
+		return err
+	}
+	objects := make(map[string]string, len(sheet))
+	for _, picture := range sheet {
+		objects[picture.Video] = picture.ObjectID
+	}
+	looked, err := s.lookupAssets(ctx, grantID, slices.Sorted(maps.Keys(objects)))
+	if err != nil {
+		return pictureGrantError(err)
+	}
+	for _, asset := range looked {
+		if grantAvailable(asset) && asset.ObjectID == objects[asset.AssetID] {
+			delete(objects, asset.AssetID)
+		}
+	}
+	if len(objects) > 0 {
+		return domain.ErrNotFound
+	}
+	return nil
+}
+
+// pictureGrant is the grant of the job's project; ErrNotFound when it has
+// none any more.
+func (s *Store) pictureGrant(ctx context.Context, jobID string) (string, error) {
+	grantID, err := s.db.JobGrant(ctx, jobID)
+	if errors.Is(err, db.ErrNotFound) || err == nil && !grantID.Valid {
+		return "", domain.ErrNotFound
+	}
+	return grantID.String, err
+}
+
+// pictureGrantError is the photo library's refusal, one of the whole grant
+// as of a video gone.
+func pictureGrantError(err error) error {
+	if err = domain.GrantError(err); errors.Is(err, domain.ErrGrantRevoked) {
+		return domain.ErrNotFound
+	}
+	return err
 }
 
 // sheetCells are the frames of a sheet's pictures, in order.
@@ -718,10 +775,7 @@ func (s *Store) sheetCells(ctx context.Context, jobID string, sheet []domain.Ven
 	if len(missing) == 0 {
 		return cells, nil
 	}
-	grantID, err := s.db.JobGrant(ctx, jobID)
-	if errors.Is(err, db.ErrNotFound) || err == nil && !grantID.Valid {
-		return nil, domain.ErrNotFound
-	}
+	grantID, err := s.pictureGrant(ctx, jobID)
 	if err != nil {
 		return nil, err
 	}
@@ -730,7 +784,7 @@ func (s *Store) sheetCells(ctx context.Context, jobID string, sheet []domain.Ven
 		return nil, err
 	}
 	defer release()
-	err = s.takeCells(ffmpegworker.WithPriority(ctx, ffmpegworker.Interactive), grantID.String, missing, func(picture domain.VenusPicture, frame []byte) error {
+	err = s.takeCells(ffmpegworker.WithPriority(ctx, ffmpegworker.Interactive), grantID, missing, func(picture domain.VenusPicture, frame []byte) error {
 		cell, err := decodeCell(frame)
 		if err != nil {
 			return err
@@ -748,9 +802,7 @@ func (s *Store) sheetCells(ctx context.Context, jobID string, sheet []domain.Ven
 	})
 	s.dropEndedPictures(ctx, jobID)
 	if closed, ok := errors.AsType[*notOpened](err); ok {
-		if err = domain.GrantError(closed.err); errors.Is(err, domain.ErrGrantRevoked) {
-			err = domain.ErrNotFound
-		}
+		err = pictureGrantError(closed.err)
 	}
 	return cells, err
 }

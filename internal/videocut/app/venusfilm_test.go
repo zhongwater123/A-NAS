@@ -233,6 +233,31 @@ func TestAVideoGoneWhilePlanningScoresNothingAgain(t *testing.T) {
 	}
 }
 
+// So it is where the job was answered nothing itself: made with another song,
+// it goes on from what an earlier job was answered of the same pictures.
+func TestAVideoGoneAfterAnotherSongScoresNothingAgain(t *testing.T) {
+	e := planning(t, "a.mov", "b.mov", "c.mov", "d.mov")
+	e.scored(pictureModel)
+	e.compared(pictureModel)
+	song := "demo-medium"
+	e.again("generate:another-song", func() {
+		if _, err := e.store.SetVenusSettings(t.Context(), "user:alice", e.project.ID, app.VenusSettingsChange{BuiltinSong: &song}); err != nil {
+			t.Fatal(err)
+		}
+	})
+	e.film(pictureModel)
+	e.lib.trash("asset:k:b.mov")
+	if err := e.store.EndRound(t.Context(), "user:alice", e.claim.RoundID, "", app.RoundComplete); err != nil {
+		t.Fatal(err)
+	}
+	e.store.Exec(t, "UPDATE jobs SET state = 'queued', wait_reason = '', not_before = created_at WHERE id = ?", e.job)
+	e.clock.advance(time.Minute)
+	e.round()
+	if film := e.film(pictureModel); len(film.Pictures) != 12 {
+		t.Fatalf("%d pictures of the three videos left", len(film.Pictures))
+	}
+}
+
 // A job half-way through the planning of an older version, its round still
 // open, is planned anew by the pictures; the round it had is over.
 func TestAJobOfTheOlderPlanningIsPlannedByThePictures(t *testing.T) {
