@@ -1,5 +1,5 @@
 import { Copy, FileText, FolderOpen, History } from "lucide-react";
-import { ReactNode, useLayoutEffect, useRef, useState } from "react";
+import { ReactNode, useId, useLayoutEffect, useRef, useState } from "react";
 
 import type { FileEntry } from "../api.generated";
 import { formatBytes } from "../lib/bytes";
@@ -42,6 +42,8 @@ export function FileInspector({
   onView: (entry: FileEntry) => void;
   onVersions: (entry: FileEntry) => void;
 }) {
+  const titleId = useId();
+  const textEntry = item?.entry?.kind === "file" && isTextPreviewable(item.name) ? item.entry : undefined;
   return (
     <aside className={styles.fileInspector} aria-label="详细信息" data-vnas-private={viewing ? othersSpace : undefined}>
       <header>详细信息</header>
@@ -54,10 +56,12 @@ export function FileInspector({
       ) : item ? (
         <>
           <div
+            key={textEntry && JSON.stringify([textEntry.spaceId, textEntry.id])}
             className={`${styles.fileInspectorPreview} ${styles[item.kind] ?? ""} ${styles[item.resource ?? ""] ?? ""} ${isPreviewableImage(item.name) || isVideoFile(item.name) ? styles.image : isPDFPreviewable(item.name) ? styles.pdf : isTextPreviewable(item.name) ? styles.text : isOfficeDocument(item.name) ? styles.office : ""}`}
           >
             <InspectorPreview
               item={item}
+              titleId={titleId}
               textPreview={textPreview}
               failed={previewFailed}
               onFailed={onPreviewFailed}
@@ -65,7 +69,7 @@ export function FileInspector({
             />
           </div>
           <div className={styles.fileInspectorCopy}>
-            <h3>{item.name}</h3>
+            <h3 id={textEntry ? titleId : undefined}>{item.name}</h3>
             <p>{item.type}</p>
             <dl>
               {/* The type is the line under the name; a row says only what that line does not. */}
@@ -122,12 +126,14 @@ export function FileInspector({
 
 function InspectorPreview({
   item,
+  titleId,
   textPreview,
   failed,
   onFailed,
   onView,
 }: {
   item: FileBrowserItem;
+  titleId: string;
   textPreview?: TextPreview;
   failed: boolean;
   onFailed: () => void;
@@ -142,8 +148,7 @@ function InspectorPreview({
     return <img src={fileVisualURL(entry)} alt={`${item.name} 的预览`} onError={onFailed} />;
   if (entry && isPDFPreviewable(item.name))
     return <iframe src={filePreviewURL(entry.id)} title={`${item.name} 的预览`} />;
-  if (entry && isTextPreviewable(item.name))
-    return <InspectorTextPreview key={JSON.stringify([entry.spaceId, entry.id])} preview={textPreview} />;
+  if (entry && isTextPreviewable(item.name)) return <InspectorTextPreview titleId={titleId} preview={textPreview} />;
   if (entry && isOfficeDocument(item.name))
     return (
       <div className={styles.filePreviewUnavailable}>
@@ -182,7 +187,7 @@ function InspectorImage({ src, item, onOpen }: { src: string; item: FileBrowserI
   );
 }
 
-function InspectorTextPreview({ preview }: { preview?: TextPreview }) {
+function InspectorTextPreview({ titleId, preview }: { titleId: string; preview?: TextPreview }) {
   const content = useRef<HTMLPreElement>(null);
   const status = useRef<HTMLSpanElement>(null);
   const retry = useRef<HTMLButtonElement>(null);
@@ -204,7 +209,7 @@ function InspectorTextPreview({ preview }: { preview?: TextPreview }) {
   }
 
   return (
-    <div role="region" aria-label="文本预览">
+    <div role="region" aria-label="文本预览" aria-describedby={titleId}>
       {showMessage && (
         <div className={styles.filePreviewMessage}>
           {message && (
