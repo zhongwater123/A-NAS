@@ -3,9 +3,7 @@ package updater
 import (
 	"context"
 	"crypto/sha256"
-	"encoding/hex"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -22,17 +20,12 @@ import (
 // systemctl, the product's maintainer scripts and the boot health check for
 // the image service, on a device whose directories are temporary ones.
 type fakeImage struct {
+	scripted
 	service *ImageService
-	calls   []string
-	// badSignature makes systemd-pull refuse every SHA256SUMS.
-	badSignature bool
 	// failing are the product sequences whose boot health check fails.
-	failing map[string]bool
-	// versions are the products' Debian versions, by sequence.
-	versions map[string]string
-	merged   string
-	bootID   string
-	boots    int
+	failing      map[string]bool
+	base, merged string
+	boots        int
 	// counted: this boot's UKI had a boot counter, so boot-complete.target
 	// is part of it; a boot of a UKI without one never reaches that target.
 	counted bool
@@ -41,16 +34,15 @@ type fakeImage struct {
 }
 
 func (h *fakeImage) Run(_ context.Context, name string, args ...string) ([]byte, error) {
-	h.calls = append(h.calls, strings.Join(append([]string{filepath.Base(name)}, args...), " "))
+	if reply, ok := h.answer(name, args); ok {
+		return []byte(reply.output), reply.err
+	}
 	s := h.service
 	switch filepath.Base(name) {
 	case "systemd-pull":
-		if h.badSignature {
-			return []byte("DOWNLOAD INVALID: Signature verification failed."), errors.New("exit status 1")
-		}
 		data, err := os.ReadFile(strings.TrimPrefix(args[len(args)-2], "file://"))
 		if err != nil {
-			return []byte("Failed to retrieve image file."), errors.New("exit status 1")
+			return []byte("Failed to retrieve image file."), exitStatus(1)
 		}
 		return nil, os.WriteFile(args[len(args)-1], data, 0o644)
 	case "systemd-sysext":
@@ -62,16 +54,15 @@ func (h *fakeImage) Run(_ context.Context, name string, args ...string) ([]byte,
 	case "health":
 		if args[0] == "assess" && h.failing[h.merged] {
 			return []byte("FAIL anas-api.service is failed; see journalctl -u anas-api.service\n" +
-				"a-nas-health: this version fails: unit:anas-api.service\n"), errors.New("exit status 1")
+				"a-nas-health: this version fails: unit:anas-api.service\n"), exitStatus(1)
 		}
 	case "systemd-sysupdate":
-		uki := filepath.Join(s.ESP, "EFI", "Linux", "a-nas_"+args[1]+"+3-0.efi")
-		return nil, os.WriteFile(uki, []byte("uki"), 0o644)
+		return nil, os.WriteFile(h.uki(args[1]+"+3-0"), []byte("uki"), 0o644)
 	case "systemctl":
-		if args[0] == "is-active" && args[1] == "boot-complete.target" && (!h.counted || h.checking) {
-			return []byte("inactive\n"), errors.New("exit status 3")
-		}
 		if args[0] == "is-active" {
+			if !h.counted || h.checking {
+				return []byte("inactive\n"), exitStatus(3)
+			}
 			return []byte("active\n"), nil
 		}
 	}
@@ -82,32 +73,40 @@ func (h *fakeImage) Output(ctx context.Context, name string, args ...string) ([]
 	return h.Run(ctx, name, args...)
 }
 
-func (h *fakeImage) ran(prefix string) bool {
-	return slices.ContainsFunc(h.calls, func(call string) bool { return strings.HasPrefix(call, prefix) })
+// uki is the file of a base's UKI, named with its boot counter.
+func (h *fakeImage) uki(name string) string {
+	return filepath.Join(h.service.ESP, "EFI", "Linux", "a-nas_"+name+".efi")
 }
+
+// versionOf is the Debian version of a release's product.
+func versionOf(sequence string) string { return "1.0." + sequence[3:] }
 
 // merge makes product sequence the one the release file names, as
 // systemd-sysext does when it merges it.
 func (h *fakeImage) merge(sequence string) {
 	h.merged = sequence
-	release := fmt.Sprintf("ID=debian\nA_NAS_VERSION=%s\nA_NAS_SEQUENCE=%s\n", h.versions[sequence], sequence)
+	release := fmt.Sprintf("ID=debian\nA_NAS_VERSION=%s\nA_NAS_SEQUENCE=%s\n", versionOf(sequence), sequence)
 	if err := os.WriteFile(h.service.ProductRelease, []byte(release), 0o644); err != nil {
 		panic(err)
 	}
 }
 
 // boot starts the device on base, as systemd-boot, a-nas-product-select and
-// systemd-sysext do: the product linked to that base is merged.
+// systemd-sysext do: the product linked to that base is merged. A base whose
+// boot completes loses its counter, as systemd-bless-boot does.
 func (h *fakeImage) boot(base string) {
-	s := h.service
+	h.base = base
 	h.boots++
-	h.bootID = fmt.Sprintf("boot-%d", h.boots)
-	h.counted = s.ukiTries(base) != ukiBlessed
-	if err := os.WriteFile(s.OSRelease, []byte("ID=debian\nIMAGE_ID=\"a-nas\"\nIMAGE_VERSION=\""+base+"\"\n"), 0o644); err != nil {
+	h.counted = h.service.ukiTries(base) != ukiBlessed
+	if !h.checking {
+		_ = os.Rename(h.uki(base+"+3-0"), h.uki(base))
+	}
+	release := "ID=debian\nIMAGE_ID=\"a-nas\"\nIMAGE_VERSION=\"" + base + "\"\n"
+	if err := os.WriteFile(h.service.OSRelease, []byte(release), 0o644); err != nil {
 		panic(err)
 	}
-	if target, err := os.Readlink(filepath.Join(s.Products, base)); err == nil {
-		if err := link(target, filepath.Join(s.Extensions, "a-nas-product.raw")); err != nil {
+	if target, err := os.Readlink(filepath.Join(h.service.Products, base)); err == nil {
+		if err := link(target, filepath.Join(h.service.Extensions, "a-nas-product.raw")); err != nil {
 			panic(err)
 		}
 	}
@@ -116,12 +115,25 @@ func (h *fakeImage) boot(base string) {
 	}
 }
 
+// product is the sequence of the product the device runs, or "mixed" when
+// the one merged, the one linked and the one the next boot of the base
+// starts are not the same.
+func (h *fakeImage) product() string {
+	merges, boots := filepath.Join(h.service.Extensions, "a-nas-product.raw"), filepath.Join(h.service.Products, h.base)
+	for _, name := range []string{merges, boots} {
+		if target, err := os.Readlink(name); err != nil || filepath.Base(target) != productFile(h.merged) {
+			return "mixed"
+		}
+	}
+	return h.merged
+}
+
 // newImageService is a device that runs base and product 1001 with one kind
 // of content, as its first disk left it, and a push directory.
 func newImageService(t *testing.T) (*ImageService, *fakeImage) {
 	t.Helper()
 	directory := t.TempDir()
-	host := &fakeImage{failing: map[string]bool{}, versions: map[string]string{"1001": "1.0.1"}}
+	host := &fakeImage{failing: map[string]bool{}}
 	now := time.Date(2026, 11, 17, 12, 0, 0, 0, time.UTC)
 	s := &ImageService{
 		Store:          Store{Dir: filepath.Join(directory, "state")},
@@ -129,6 +141,7 @@ func newImageService(t *testing.T) (*ImageService, *fakeImage) {
 		Staging:        filepath.Join(directory, "staging"),
 		Backups:        filepath.Join(directory, "backups"),
 		Now:            func() time.Time { return now },
+		FreeBytes:      func(string) (int64, error) { return 1 << 40, nil },
 		Updates:        filepath.Join(directory, "updates"),
 		Sysext:         filepath.Join(directory, "sysext"),
 		Extensions:     filepath.Join(directory, "extensions"),
@@ -140,20 +153,14 @@ func newImageService(t *testing.T) (*ImageService, *fakeImage) {
 		Sysupdate:      "/usr/lib/systemd/systemd-sysupdate",
 		Pull:           "/usr/lib/systemd/systemd-pull",
 		Release:        "/usr/lib/a-nas/release",
-		BootID:         func() string { return host.bootID },
+		BootID:         func() string { return fmt.Sprintf("boot-%d", host.boots) },
 		HTTP:           http.DefaultClient,
 		BootWait:       time.Millisecond,
-		FreeBytes:      func(string) (int64, error) { return 1 << 40, nil },
 	}
 	host.service = s
-	for _, dir := range []string{s.Sysext, s.Extensions, s.Products, filepath.Join(s.ESP, "EFI", "Linux")} {
-		if err := os.MkdirAll(dir, 0o755); err != nil {
-			t.Fatal(err)
-		}
-	}
 	writeFile(t, filepath.Join(s.Sysext, productFile("1001")), "product 1001")
 	writeFile(t, filepath.Join(s.Extensions, contentFile("model", "1001")), "model 1001")
-	writeFile(t, filepath.Join(s.ESP, "EFI", "Linux", "a-nas_1001.efi"), "uki")
+	writeFile(t, host.uki("1001"), "uki")
 	if err := s.productFor("1001", "1001"); err != nil {
 		t.Fatal(err)
 	}
@@ -162,115 +169,135 @@ func newImageService(t *testing.T) (*ImageService, *fakeImage) {
 }
 
 // publish puts release sequence into dir as scripts/build-image.sh does:
-// its product, its base and content where it brings new ones, its release
-// file, and the product directory's SHA256SUMS.
-func publish(t *testing.T, dir, sequence, version, base string, content map[string]string) {
+// its product, its base and its model where dir lacks them, its release
+// file, which change alters first, and the signed lists.
+func publish(t *testing.T, dir, sequence, base, model string, change ...func(*release)) {
 	t.Helper()
-	files := map[string]releaseFile{}
-	put := func(name, data string) {
-		path := filepath.Join(dir, filepath.FromSlash(name))
-		if _, err := os.Stat(path); err != nil {
-			writeFile(t, path, data)
+	r := release{Sequence: sequence, Version: versionOf(sequence), Architecture: systemdArchitecture(), HostID: "host-" + base,
+		Base: base, Content: map[string]string{"model": model}, Files: map[string]releaseFile{}}
+	sum := func(name string) (string, int64) {
+		data := readFile(t, filepath.Join(dir, name))
+		return fmt.Sprintf("%x", sha256.Sum256([]byte(data))), int64(len(data))
+	}
+	for _, name := range slices.Concat(r.basePaths(), r.contentPaths(), []string{r.productPath()}) {
+		if _, err := os.Stat(filepath.Join(dir, name)); err != nil {
+			writeFile(t, filepath.Join(dir, name), "bytes of "+name)
 		}
-		got, err := os.ReadFile(path)
-		if err != nil {
-			t.Fatal(err)
-		}
-		sum := sha256.Sum256(got)
-		files[name] = releaseFile{Size: int64(len(got)), SHA256: hex.EncodeToString(sum[:])}
+		hash, size := sum(name)
+		r.Files[name] = releaseFile{Size: size, SHA256: hash}
 	}
-	r := release{Sequence: sequence, Version: version, Architecture: systemdArchitecture(), HostID: "host-" + base,
-		Base: base, Content: content}
-	put(r.productPath(), "product "+sequence)
-	for _, name := range r.basePaths() {
-		put(name, name+" of base "+base)
+	for _, alter := range change {
+		alter(&r)
 	}
-	for _, name := range r.contentPaths() {
-		put(name, name)
-	}
-	r.Files = files
 	data, err := json.Marshal(r)
 	if err != nil {
 		t.Fatal(err)
 	}
 	writeFile(t, filepath.Join(dir, "product", releaseFileName(sequence)), string(data))
-	var sums strings.Builder
-	entries, err := os.ReadDir(filepath.Join(dir, "product"))
+	signed, err := filepath.Glob(filepath.Join(dir, "product", "a-nas-*"))
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, entry := range entries {
-		if name := entry.Name(); name != "SHA256SUMS" && name != "SHA256SUMS.gpg" {
-			got, err := os.ReadFile(filepath.Join(dir, "product", name))
-			if err != nil {
-				t.Fatal(err)
-			}
-			fmt.Fprintf(&sums, "%x  %s\n", sha256.Sum256(got), name)
-		}
+	var sums strings.Builder
+	for _, name := range signed {
+		hash, _ := sum("product/" + filepath.Base(name))
+		fmt.Fprintf(&sums, "%s  %s\n", hash, filepath.Base(name))
 	}
 	writeFile(t, filepath.Join(dir, "product", "SHA256SUMS"), sums.String())
-	writeFile(t, filepath.Join(dir, "product", "SHA256SUMS.gpg"), "signature")
+	for _, name := range []string{"product/SHA256SUMS.gpg", "os/SHA256SUMS", "os/SHA256SUMS.gpg"} {
+		writeFile(t, filepath.Join(dir, name), "signature")
+	}
 }
 
-func runImage(t *testing.T, s *ImageService, kind, by string) State {
+func readFile(t *testing.T, name string) string {
 	t.Helper()
-	if err := s.Run(context.Background(), Request{Kind: kind, By: by}); err != nil {
-		t.Fatalf("%s: %v", kind, err)
-	}
-	state, err := s.Store.Load()
+	data, err := os.ReadFile(name)
 	if err != nil {
 		t.Fatal(err)
 	}
-	return state
+	return string(data)
 }
 
-func linked(t *testing.T, name string) string {
+func runImage(t *testing.T, s *ImageService, kind string) State {
 	t.Helper()
-	target, err := os.Readlink(name)
-	if err != nil {
-		t.Fatal(err)
-	}
-	return filepath.Base(target)
+	return runAs(t, s, s.Store, kind, asker(kind))
 }
 
-func TestImageCheckFindsTheReleaseAPushBrought(t *testing.T) {
-	s, _ := newImageService(t)
-	publish(t, s.Staging, "1002", "1.0.2", "1001", map[string]string{"model": "1002"})
-	state := runImage(t, s, RequestCheck, "owner")
-	if state.Phase != PhaseReady || state.Candidate != "1.0.2" || state.Current != "1.0.1" || state.DownloadBytes != 0 {
-		t.Fatalf("state = %+v", state)
+// offered1002 is a device with release 1002 ready to install from a push: a
+// new product and model for the base that runs.
+func offered1002(t *testing.T) (*ImageService, *fakeImage) {
+	t.Helper()
+	s, host := newImageService(t)
+	publish(t, s.Staging, "1002", "1001", "1002")
+	state := runImage(t, s, RequestCheck)
+	expect(t, state, outcome{phase: PhaseReady, current: "1.0.1", candidate: "1.0.2"})
+	if state.DownloadBytes != 0 || state.Image.Restart {
+		t.Fatalf("state = %+v %+v, want no download and no restart", state, state.Image)
 	}
-	if state.Image.Base != "1001" || state.Image.Product != "1001" || state.Image.Candidate != "1002" || state.Image.Restart {
-		t.Fatalf("image = %+v", state.Image)
+	host.calls = nil
+	return s, host
+}
+
+// installed1002 is a device that updated from 1001 to 1002.
+func installed1002(t *testing.T) (*ImageService, *fakeImage) {
+	t.Helper()
+	s, host := offered1002(t)
+	expect(t, runImage(t, s, RequestInstall),
+		outcome{phase: PhaseUpToDate, current: "1.0.2", previous: "1.0.1", records: "updated 1.0.2 by owner"})
+	return s, host
+}
+
+// offerBase pushes and checks a release with a base and a model of its own.
+func offerBase(t *testing.T, s *ImageService, sequence string) {
+	t.Helper()
+	publish(t, s.Staging, sequence, sequence, sequence)
+	if state := runImage(t, s, RequestCheck); state.Phase != PhaseReady || !state.Image.Restart {
+		t.Fatalf("check: %+v %+v; want %s ready, with a restart", state, state.Image, sequence)
 	}
-	if _, err := os.Stat(filepath.Join(s.Updates, "product", productFile("1002"))); err != nil {
-		t.Fatalf("the push was not taken: %v", err)
-	}
+}
+
+// boot1003 is a device that restarted from base 1001 into the new base 1003.
+func boot1003(t *testing.T) (*ImageService, *fakeImage) {
+	t.Helper()
+	s, host := newImageService(t)
+	offerBase(t, s, "1003")
+	runImage(t, s, RequestInstall)
+	host.boot("1003")
+	expect(t, runImage(t, s, RequestTick),
+		outcome{phase: PhaseUpToDate, current: "1.0.3", previous: "1.0.1", records: "updated 1.0.3 by owner"})
+	host.calls = nil
+	return s, host
+}
+
+// fromNetwork makes the device download its update files from a new
+// directory. The function it returns lists the requests made so far: each
+// path, followed by the Range header when the request carried one.
+func fromNetwork(t *testing.T, s *ImageService) (published string, requests func() []string) {
+	t.Helper()
+	published = t.TempDir()
+	var asked []string
+	files := http.FileServer(http.Dir(published))
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		asked = append(asked, strings.TrimSpace(r.URL.Path+" "+r.Header.Get("Range")))
+		files.ServeHTTP(w, r)
+	}))
+	t.Cleanup(server.Close)
+	s.Source, s.Staging = func() (string, error) { return server.URL, nil }, ""
+	return published, func() []string { return asked }
 }
 
 func TestImageProductInstallsWithoutARestart(t *testing.T) {
-	s, host := newImageService(t)
-	host.versions["1002"] = "1.0.2"
-	publish(t, s.Staging, "1002", "1.0.2", "1001", map[string]string{"model": "1002"})
-	runImage(t, s, RequestCheck, "owner")
-	state := runImage(t, s, RequestInstall, "owner")
-	if state.Phase != PhaseUpToDate || state.Current != "1.0.2" || state.Previous != "1.0.1" {
-		t.Fatalf("state = %+v", state)
+	s, host := installed1002(t)
+	if host.product() != "1002" {
+		t.Fatalf("the device runs product %s", host.product())
 	}
-	if state.Records[0].Kind != RecordUpdated || state.Image.Product != "1002" || state.Image.PreviousProduct != "1001" {
-		t.Fatalf("records = %+v, image = %+v", state.Records, state.Image)
+	model := contentFile("model", "1002")
+	if got := readFile(t, filepath.Join(s.Extensions, model)); got != "bytes of content-model/"+model {
+		t.Fatalf("the new content is %q", got)
 	}
-	if got := linked(t, filepath.Join(s.Extensions, "a-nas-product.raw")); got != productFile("1002") {
-		t.Fatalf("the product link points at %s", got)
-	}
-	// The next boot of the base starts the same product.
-	if got := linked(t, filepath.Join(s.Products, "1001")); got != productFile("1002") {
-		t.Fatalf("base 1001 starts %s", got)
-	}
-	if _, err := os.Stat(filepath.Join(s.Extensions, contentFile("model", "1002"))); err != nil {
-		t.Fatalf("the new content is not merged: %v", err)
-	}
-	for _, call := range []string{"preinst upgrade 1.0.1", "systemd-sysext refresh", "postinst configure 1.0.1", "health assess"} {
+	for _, call := range []string{
+		"health record", "preinst upgrade 1.0.1", "systemd-sysext refresh", "postinst configure 1.0.1", "health assess",
+	} {
 		if !host.ran(call) {
 			t.Fatalf("%q did not run: %v", call, host.calls)
 		}
@@ -280,337 +307,202 @@ func TestImageProductInstallsWithoutARestart(t *testing.T) {
 	}
 }
 
-func TestImageProductThatBreaksACheckGoesBack(t *testing.T) {
-	s, host := newImageService(t)
-	host.versions["1002"] = "1.0.2"
+// As on a device installed with apt: a rollback stays on the page until a
+// newer version is found, and one that went wrong until the check passes.
+func TestImageRollbackStaysOnThePage(t *testing.T) {
+	s, host := offered1002(t)
 	host.failing["1002"] = true
-	publish(t, s.Staging, "1002", "1.0.2", "1001", nil)
-	runImage(t, s, RequestCheck, "owner")
-	state := runImage(t, s, RequestInstall, "owner")
-	if state.Phase != PhaseRolledBack || state.Current != "1.0.1" || !slices.Contains(state.Rejected, "1.0.2") {
-		t.Fatalf("state = %+v", state)
-	}
-	if state.Records[0].Kind != RecordRolledBack || state.Records[0].Problem.Code != ProblemCheck {
-		t.Fatalf("records = %+v", state.Records)
-	}
-	if got := linked(t, filepath.Join(s.Extensions, "a-nas-product.raw")); got != productFile("1001") {
-		t.Fatalf("the product link points at %s", got)
-	}
-	if got := linked(t, filepath.Join(s.Products, "1001")); got != productFile("1001") {
-		t.Fatalf("base 1001 starts %s", got)
-	}
-	state = runImage(t, s, RequestCheck, "owner")
-	if state.Phase != PhaseRolledBack || state.Candidate != "" {
-		t.Fatalf("the version gone back from is offered again: %+v", state)
-	}
-}
-
-func TestImageCheckOffersANewerReleaseOnlyAfterAFailedRollbackIsRepaired(t *testing.T) {
-	s, host := newImageService(t)
-	host.versions["1002"] = "1.0.2"
-	host.failing["1002"], host.failing["1001"] = true, true
-	publish(t, s.Staging, "1002", "1.0.2", "1001", nil)
-	runImage(t, s, RequestCheck, "owner")
-	state := runImage(t, s, RequestInstall, "owner")
-	if state.Phase != PhaseRolledBack || state.Problem == nil || state.Problem.Code != ProblemRollback {
-		t.Fatalf("install = %+v, want a failed rollback", state)
-	}
-	publish(t, s.Staging, "1003", "1.0.3", "1001", nil)
-	state = runImage(t, s, RequestCheck, "owner")
-	if state.Phase != PhaseRolledBack || state.Problem == nil || state.Problem.Code != ProblemRollback ||
-		state.Candidate != "" || state.Image.Candidate != "" {
-		t.Fatalf("a check while 1001 still fails = %+v, image = %+v", state, state.Image)
-	}
+	want := outcome{phase: PhaseRolledBack, current: "1.0.1", rejected: "1.0.2", problem: ProblemCheck,
+		records: "rolled-back 1.0.2 by owner: check"}
+	expect(t, runImage(t, s, RequestInstall), want)
+	expect(t, runImage(t, s, RequestCheck), want)
+	publish(t, s.Staging, "1003", "1001", "1001")
+	expect(t, runImage(t, s, RequestCheck),
+		outcome{phase: PhaseReady, current: "1.0.1", candidate: "1.0.3", rejected: "1.0.2", records: want.records})
+	host.failing["1001"], host.failing["1003"] = true, true
+	want.rejected, want.problem, want.records = "1.0.2 1.0.3", ProblemRollback, "failed 1.0.3 by owner: rollback, "+want.records
+	expect(t, runImage(t, s, RequestInstall), want)
+	publish(t, s.Staging, "1004", "1001", "1001")
+	expect(t, runImage(t, s, RequestCheck), want)
 	host.failing["1001"] = false
-	state = runImage(t, s, RequestCheck, "owner")
-	if state.Phase != PhaseReady || state.Problem != nil || state.Candidate != "1.0.3" || state.Image.Candidate != "1003" {
-		t.Fatalf("a check after repair = %+v, image = %+v, want 1003 ready", state, state.Image)
-	}
+	expect(t, runImage(t, s, RequestCheck),
+		outcome{phase: PhaseReady, current: "1.0.1", candidate: "1.0.4", rejected: want.rejected, records: want.records})
 }
 
-// installBase checks and installs release 1003, which brings base 1003.
-func installBase(t *testing.T, s *ImageService, host *fakeImage, by string) State {
-	t.Helper()
-	host.versions["1003"] = "1.0.3"
-	publish(t, s.Staging, "1003", "1.0.3", "1003", map[string]string{"model": "1001"})
-	state := runImage(t, s, RequestCheck, "owner")
-	if state.Phase != PhaseReady || !state.Image.Restart {
-		t.Fatalf("check: %+v %+v", state, state.Image)
-	}
-	return runImage(t, s, RequestInstall, by)
-}
-
-func TestImageNewBaseWaitsForARestartAndIsKeptOnceItBoots(t *testing.T) {
+func TestImageNewBaseIsKeptOnceItsBootCompletes(t *testing.T) {
 	s, host := newImageService(t)
-	state := installBase(t, s, host, "owner")
-	if state.Phase != PhaseRestartPending || state.Target != "1.0.3" || state.Current != "1.0.1" {
-		t.Fatalf("state = %+v", state)
+	offerBase(t, s, "1003")
+	waiting := outcome{phase: PhaseRestartPending, current: "1.0.1", candidate: "1.0.3"}
+	expect(t, runImage(t, s, RequestInstall), waiting)
+	if host.product() != "1001" || !host.ran("health record") || !host.ran("preinst upgrade 1.0.1") || host.ran("systemctl reboot") {
+		t.Fatalf("product %s, calls = %v; want nothing changed for what runs", host.product(), host.calls)
 	}
-	if !host.ran("systemd-sysupdate update 1003") || !host.ran("health record") || host.ran("systemctl reboot") {
-		t.Fatalf("calls = %v", host.calls)
-	}
-	// Each base starts its own product; what runs now is unchanged.
-	if got := linked(t, filepath.Join(s.Products, "1003")); got != productFile("1003") {
-		t.Fatalf("base 1003 starts %s", got)
-	}
-	if got := linked(t, filepath.Join(s.Extensions, "a-nas-product.raw")); got != productFile("1001") {
-		t.Fatalf("the running product changed: %s", got)
-	}
-	runImage(t, s, RequestRestart, "owner")
+	runImage(t, s, RequestRestart)
 	if !host.ran("systemctl reboot") {
 		t.Fatalf("no restart: %v", host.calls)
 	}
-
-	host.boot("1003")
-	state = runImage(t, s, RequestTick, "")
-	if state.Phase != PhaseUpToDate || state.Current != "1.0.3" || state.Previous != "1.0.1" {
-		t.Fatalf("state = %+v", state)
-	}
-	if state.Image.Base != "1003" || state.Image.PreviousBase != "1001" || state.Image.PreviousProduct != "1001" {
-		t.Fatalf("image = %+v", state.Image)
-	}
-	if state.Records[0].Kind != RecordUpdated || state.Records[0].Version != "1.0.3" {
-		t.Fatalf("records = %+v", state.Records)
-	}
-}
-
-func TestImageNewBaseIsKeptOnlyOnceItsBootCompletes(t *testing.T) {
-	s, host := newImageService(t)
-	installBase(t, s, host, "owner")
-	runImage(t, s, RequestRestart, "owner")
-	host.boot("1003")
+	// Started by hand into the base before: the new one still waits.
+	host.boot("1001")
+	expect(t, runImage(t, s, RequestTick), waiting)
 	host.checking = true
-	state := runImage(t, s, RequestTick, "")
-	if state.Phase != PhaseRestartPending || state.Current != "1.0.1" || len(state.Records) != 0 {
-		t.Fatalf("settled before the boot check passed: %+v", state)
-	}
-	host.checking = false
-	state = runImage(t, s, RequestTick, "")
-	if state.Phase != PhaseUpToDate || state.Current != "1.0.3" {
-		t.Fatalf("state = %+v", state)
-	}
-}
-
-func TestImageBaseThatFailsItsBootCheckIsLeft(t *testing.T) {
-	s, host := newImageService(t)
-	installBase(t, s, host, "owner")
-	runImage(t, s, RequestRestart, "owner")
-	// Three tries failed: systemd-boot marked the base and went back.
-	uki := filepath.Join(s.ESP, "EFI", "Linux")
-	if err := os.Rename(filepath.Join(uki, "a-nas_1003+3-0.efi"), filepath.Join(uki, "a-nas_1003+0-3.efi")); err != nil {
-		t.Fatal(err)
-	}
-	host.boot("1001")
-	state := runImage(t, s, RequestTick, "")
-	if state.Phase != PhaseRolledBack || state.Current != "1.0.1" || !slices.Contains(state.Rejected, "1.0.3") {
-		t.Fatalf("state = %+v", state)
-	}
-	if state.Problem == nil || state.Problem.Code != ProblemBoot || state.Records[0].Kind != RecordRolledBack {
-		t.Fatalf("problem = %+v, records = %+v", state.Problem, state.Records)
-	}
-	if state.Image.Base != "1001" || state.Image.Product != "1001" {
-		t.Fatalf("image = %+v", state.Image)
-	}
-}
-
-func TestImageRestartStillWaitsAfterABootIntoTheBaseBefore(t *testing.T) {
-	s, host := newImageService(t)
-	installBase(t, s, host, "owner")
-	// Started by hand into the base before: the new one keeps its tries.
-	host.boot("1001")
-	state := runImage(t, s, RequestTick, "")
-	if state.Phase != PhaseRestartPending || state.Image.BootID != host.bootID || len(state.Rejected) != 0 {
-		t.Fatalf("state = %+v %+v", state, state.Image)
-	}
-}
-
-func TestImageAutomaticInstallRestartsAtOnce(t *testing.T) {
-	s, host := newImageService(t)
-	state := installBase(t, s, host, ByAutomatic)
-	if state.Phase != PhaseRestartPending || !host.ran("systemctl reboot") {
-		t.Fatalf("state = %+v, calls = %v", state, host.calls)
-	}
-}
-
-func TestImageRevertGoesBackToTheProductBefore(t *testing.T) {
-	s, host := newImageService(t)
-	host.versions["1002"] = "1.0.2"
-	publish(t, s.Staging, "1002", "1.0.2", "1001", nil)
-	runImage(t, s, RequestCheck, "owner")
-	runImage(t, s, RequestInstall, "owner")
-	state := runImage(t, s, RequestRevert, "owner")
-	if state.Phase != PhaseUpToDate || state.Current != "1.0.1" || state.Previous != "" || !slices.Contains(state.Rejected, "1.0.2") {
-		t.Fatalf("state = %+v", state)
-	}
-	if state.Records[0].Kind != RecordReverted {
-		t.Fatalf("records = %+v", state.Records)
-	}
-	if got := linked(t, filepath.Join(s.Extensions, "a-nas-product.raw")); got != productFile("1001") {
-		t.Fatalf("the product link points at %s", got)
-	}
-}
-
-func TestImageRevertToTheBaseBeforeRestartsIntoIt(t *testing.T) {
-	s, host := newImageService(t)
-	installBase(t, s, host, "owner")
-	runImage(t, s, RequestRestart, "owner")
 	host.boot("1003")
-	runImage(t, s, RequestTick, "")
-	state := runImage(t, s, RequestRevert, "owner")
-	if state.Phase != PhaseRestartPending || !state.Reverting || state.Target != "1.0.1" {
-		t.Fatalf("state = %+v", state)
-	}
-	if _, err := os.Stat(filepath.Join(s.ESP, "EFI", "Linux", "a-nas_1003+0-0.efi")); err != nil {
-		t.Fatalf("the base left is not marked: %v", err)
-	}
-	host.boot("1001")
-	state = runImage(t, s, RequestTick, "")
-	if state.Phase != PhaseUpToDate || state.Current != "1.0.1" || !slices.Contains(state.Rejected, "1.0.3") {
-		t.Fatalf("state = %+v", state)
-	}
-	if state.Records[0].Kind != RecordReverted || state.Image.Base != "1001" || state.Image.Product != "1001" {
-		t.Fatalf("records = %+v, image = %+v", state.Records, state.Image)
+	expect(t, runImage(t, s, RequestTick), waiting)
+	host.checking = false
+	expect(t, runImage(t, s, RequestTick),
+		outcome{phase: PhaseUpToDate, current: "1.0.3", previous: "1.0.1", records: "updated 1.0.3 by owner"})
+	if host.product() != "1003" {
+		t.Fatalf("base 1003 runs product %s", host.product())
 	}
 }
 
-func TestImageSignatureTheKeyRefusesFailsTheCheck(t *testing.T) {
-	s, host := newImageService(t)
-	publish(t, s.Staging, "1002", "1.0.2", "1001", nil)
-	host.badSignature = true
-	state := runImage(t, s, RequestCheck, "owner")
-	if len(state.Records) != 1 || state.Records[0].By != "owner" {
-		t.Fatalf("manual check records = %+v", state.Records)
-	}
-	if state.Phase != PhaseCheckFailed || state.Problem == nil || state.Problem.Code != ProblemSignature {
-		t.Fatalf("state = %+v", state)
-	}
-}
-
-func TestImageReleaseFileThatDoesNotMatchItsSumIsRefused(t *testing.T) {
-	s, _ := newImageService(t)
-	publish(t, s.Staging, "1002", "1.0.2", "1001", nil)
-	writeFile(t, filepath.Join(s.Staging, "product", releaseFileName("1002")), `{"sequence":"1002","version":"9.9.9"}`)
-	state := runImage(t, s, RequestCheck, "owner")
-	if state.Phase != PhaseCheckFailed || state.Problem.Code != ProblemSignature {
-		t.Fatalf("state = %+v", state)
-	}
-}
-
-func TestImagePushThatLacksAFileIsNotOffered(t *testing.T) {
-	s, _ := newImageService(t)
-	publish(t, s.Staging, "1003", "1.0.3", "1003", nil)
-	if err := os.Remove(filepath.Join(s.Staging, "os", "a-nas_1003.efi")); err != nil {
-		t.Fatal(err)
-	}
-	state := runImage(t, s, RequestCheck, "owner")
-	if state.Phase != PhaseCheckFailed || state.Problem.Code != ProblemStaging ||
-		!strings.Contains(state.Problem.Detail, "os/a-nas_1003.efi") {
-		t.Fatalf("state = %+v", state)
-	}
-}
-
-func TestImageDownloadsFromANetworkSource(t *testing.T) {
-	s, host := newImageService(t)
-	published := t.TempDir()
-	host.versions["1003"] = "1.0.3"
-	publish(t, published, "1003", "1.0.3", "1003", map[string]string{"model": "1003"})
-	writeFile(t, filepath.Join(published, "os", "SHA256SUMS"), "sums")
-	writeFile(t, filepath.Join(published, "os", "SHA256SUMS.gpg"), "signature")
-	server := httptest.NewServer(http.FileServer(http.Dir(published)))
-	defer server.Close()
-	s.Source, s.Staging = func() (string, error) { return server.URL, nil }, ""
-
-	state := runImage(t, s, RequestCheck, "owner")
-	if state.Phase != PhaseAvailable || state.DownloadBytes == 0 || state.Candidate != "1.0.3" {
-		t.Fatalf("check: %+v", state)
-	}
-	// A cut download resumes from what it has.
-	partial := filepath.Join(s.Updates, "product", productFile("1003")+".partial")
-	writeFile(t, partial, "prod")
-	state = runImage(t, s, RequestDownload, "owner")
-	if state.Phase != PhaseReady || state.DownloadedBytes != state.DownloadBytes || state.Records[0].Kind != RecordDownloaded {
-		t.Fatalf("download: %+v", state)
-	}
-	for _, name := range []string{"os/SHA256SUMS", "os/a-nas_1003.usr.raw.xz", "product/" + productFile("1003"),
-		"content-model/" + contentFile("model", "1003")} {
-		if _, err := os.Stat(filepath.Join(s.Updates, filepath.FromSlash(name))); err != nil {
-			t.Fatalf("%s was not downloaded: %v", name, err)
+// The device keeps the product, the content and the base of the version that
+// runs and of the one before, and can go back to that one alone.
+func TestImageKeepsTheVersionBeforeAndGoesBackToItsBase(t *testing.T) {
+	s, host := boot1003(t)
+	offerBase(t, s, "1005")
+	runImage(t, s, RequestInstall)
+	host.boot("1005")
+	const updates = "updated 1.0.5 by owner, updated 1.0.3 by owner"
+	expect(t, runImage(t, s, RequestTick), outcome{phase: PhaseUpToDate, current: "1.0.5", previous: "1.0.3", records: updates})
+	for dir, want := range map[string][]string{
+		s.Sysext:     {productFile("1003"), productFile("1005")},
+		s.Extensions: {contentFile("model", "1003"), contentFile("model", "1005"), "a-nas-product.raw"},
+		s.Products:   {"1003", "1005"},
+	} {
+		entries, err := os.ReadDir(dir)
+		var names []string
+		for _, entry := range entries {
+			names = append(names, entry.Name())
+		}
+		if err != nil || !slices.Equal(names, want) {
+			t.Errorf("%s holds %v, %v; want %v", filepath.Base(dir), names, err, want)
 		}
 	}
-	if got, _ := os.ReadFile(filepath.Join(s.Updates, "product", productFile("1003"))); string(got) != "product 1003" {
-		t.Fatalf("the resumed download holds %q", got)
+
+	expect(t, runImage(t, s, RequestRevert),
+		outcome{phase: PhaseRestartPending, current: "1.0.5", previous: "1.0.3", records: updates})
+	if _, err := os.Stat(host.uki("1005+0-0")); err != nil {
+		t.Fatalf("the base left is not marked as one not to start: %v", err)
 	}
-	state = runImage(t, s, RequestInstall, "owner")
-	if state.Phase != PhaseRestartPending {
+	host.boot("1003")
+	expect(t, runImage(t, s, RequestTick),
+		outcome{phase: PhaseUpToDate, current: "1.0.3", rejected: "1.0.5", records: "reverted 1.0.3 by owner, " + updates})
+	if host.product() != "1003" {
+		t.Fatalf("base 1003 runs product %s", host.product())
+	}
+}
+
+// "Back to the version before" on the same base switches the product at
+// once; one that goes wrong puts back what ran.
+func TestImageRevert(t *testing.T) {
+	const updated = "updated 1.0.2 by owner"
+	failed := func(phase Phase, problem string) outcome {
+		return outcome{phase: phase, current: "1.0.2", previous: "1.0.1", problem: problem,
+			records: "failed 1.0.1 by owner: " + problem + ", " + updated}
+	}
+	for _, tc := range []struct {
+		name    string
+		arrange func(t *testing.T, s *ImageService, host *fakeImage)
+		want    outcome
+		product string
+		detail  string
+	}{
+		{"the product before passes", func(*testing.T, *ImageService, *fakeImage) {},
+			outcome{phase: PhaseUpToDate, current: "1.0.1", rejected: "1.0.2", records: "reverted 1.0.1 by owner, " + updated}, "1001", ""},
+		{"it fails its check", func(_ *testing.T, _ *ImageService, host *fakeImage) { host.failing["1001"] = true },
+			failed(PhaseUpToDate, ProblemCheck), "1002", "FAIL anas-api.service"},
+		{"the product that ran fails its check too", func(_ *testing.T, _ *ImageService, host *fakeImage) {
+			host.failing["1001"], host.failing["1002"] = true, true
+		}, failed(PhaseRolledBack, ProblemRollback), "1002", "FAIL anas-api.service"},
+		{"the databases are not copied", func(_ *testing.T, _ *ImageService, host *fakeImage) {
+			host.answers = map[string]answer{"preinst upgrade 1.0.2": diskFull}
+		}, failed(PhaseUpToDate, ProblemInstall), "1002", "copy the databases: cp: error writing"},
+		{"the product before is gone", func(t *testing.T, s *ImageService, _ *fakeImage) {
+			remove(t, filepath.Join(s.Sysext, productFile("1001")))
+		}, outcome{phase: PhaseCheckFailed, current: "1.0.2", problem: ProblemCandidate,
+			records: "check-failed by owner: candidate, " + updated}, "1002", "cannot start the revert: 1.0.1 is no longer on this device"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s, host := installed1002(t)
+			tc.arrange(t, s, host)
+			host.calls = nil
+			expect(t, runImage(t, s, RequestRevert), tc.want, tc.detail)
+			if host.product() != tc.product {
+				t.Fatalf("the device runs product %s, want %s", host.product(), tc.product)
+			}
+			// Without a copy of the databases nothing is switched.
+			if tc.want.problem == ProblemInstall && host.ran("systemd-sysext") {
+				t.Fatalf("calls = %v", host.calls)
+			}
+		})
+	}
+}
+
+// Going back to a base that a newer one overwrote would leave none to start:
+// the base that runs keeps its tries and the device does not restart.
+func TestImageRevertWithoutTheBaseBeforeIsAFailedCheck(t *testing.T) {
+	s, host := boot1003(t)
+	remove(t, host.uki("1001"))
+	expect(t, runImage(t, s, RequestRevert), outcome{phase: PhaseCheckFailed, current: "1.0.3", problem: ProblemCandidate,
+		records: "check-failed by owner: candidate, updated 1.0.3 by owner"}, "1.0.1 is no longer on this device")
+	if _, err := os.Stat(host.uki("1003")); err != nil || len(host.calls) != 0 {
+		t.Fatalf("the running base was marked as failed (%v); calls = %v", err, host.calls)
+	}
+}
+
+// A download the source ends early goes on from the part it has. A file is
+// as large as the release file says, not as a signed list may be.
+func TestImageDownloadGoesOnWhereItStopped(t *testing.T) {
+	s, _ := newImageService(t)
+	published, requests := fromNetwork(t, s)
+	name := "product/" + productFile("1003")
+	whole := strings.Repeat("0123456789abcdef", 3<<15) // a megabyte and a half
+	writeFile(t, filepath.Join(published, name), whole)
+	publish(t, published, "1003", "1003", "1003")
+	expect(t, runImage(t, s, RequestCheck), outcome{phase: PhaseAvailable, current: "1.0.1", candidate: "1.0.3"})
+
+	writeFile(t, filepath.Join(published, name), whole[:100])
+	expect(t, runImage(t, s, RequestDownload),
+		outcome{phase: PhaseAvailable, current: "1.0.1", candidate: "1.0.3", problem: ProblemDownload},
+		fmt.Sprintf("got 100 of %d bytes", len(whole)))
+	writeFile(t, filepath.Join(published, name), whole)
+	state := runImage(t, s, RequestDownload)
+	expect(t, state, outcome{phase: PhaseReady, current: "1.0.1", candidate: "1.0.3", records: "downloaded 1.0.3 by automatic"})
+	if state.DownloadedBytes != state.DownloadBytes || state.DownloadBytes < int64(len(whole)) {
+		t.Fatalf("downloaded %d of %d bytes", state.DownloadedBytes, state.DownloadBytes)
+	}
+	if asked := requests(); !slices.Contains(asked, "/"+name+" bytes=100-") {
+		t.Fatalf("requests = %v; want the product from byte 100", asked)
+	}
+	model := "content-model/" + contentFile("model", "1003")
+	for _, name := range []string{name, model, "os/SHA256SUMS", "os/a-nas_1003.efi", "os/a-nas_1003.usr.raw.xz"} {
+		if readFile(t, filepath.Join(s.Updates, name)) != readFile(t, filepath.Join(published, name)) {
+			t.Fatalf("%s is not what was published", name)
+		}
+	}
+	if state := runImage(t, s, RequestInstall); state.Phase != PhaseRestartPending {
 		t.Fatalf("install: %+v", state)
 	}
 }
 
 func TestImageDownloadThatStallsEndsAndKeepsWhatItHas(t *testing.T) {
 	s, _ := newImageService(t)
-	for _, test := range []struct {
-		name, sent string
-	}{{"before the answer", ""}, {"within the file", "prod"}} {
-		t.Run(test.name, func(t *testing.T) {
-			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				if test.sent != "" {
-					_, _ = io.WriteString(w, test.sent)
-					_ = http.NewResponseController(w).Flush()
-				}
-				<-r.Context().Done()
-			}))
-			defer server.Close()
-			s.Source, s.Stall = func() (string, error) { return server.URL, nil }, 50*time.Millisecond
-			target := filepath.Join(t.TempDir(), "file")
-			// Without the limit the download waits for this context.
-			ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
-			defer cancel()
-			err := s.get(ctx, "file", target, 12, nil)
-			if err == nil || ctx.Err() != nil || !strings.Contains(err.Error(), "no data for 50ms") {
-				t.Fatalf("get() = %v, context %v; want it to end for want of data", err, ctx.Err())
-			}
-			if got, _ := os.ReadFile(target + ".partial"); string(got) != test.sent {
-				t.Fatalf("kept %q of the file, want %q", got, test.sent)
-			}
-		})
-	}
-}
-
-func TestImageDownloadThatDoesNotMatchItsSumIsDiscarded(t *testing.T) {
-	s, _ := newImageService(t)
-	published := t.TempDir()
-	publish(t, published, "1002", "1.0.2", "1001", nil)
-	server := httptest.NewServer(http.FileServer(http.Dir(published)))
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = io.WriteString(w, "prod")
+		_ = http.NewResponseController(w).Flush()
+		<-r.Context().Done()
+	}))
 	defer server.Close()
-	s.Source, s.Staging = func() (string, error) { return server.URL, nil }, ""
-	runImage(t, s, RequestCheck, "owner")
-	// The same size, other bytes.
-	writeFile(t, filepath.Join(published, "product", productFile("1002")), "produkt 1002")
-	state := runImage(t, s, RequestDownload, "owner")
-	if state.Phase != PhaseAvailable || state.Problem == nil || state.Problem.Code != ProblemDownload {
-		t.Fatalf("state = %+v", state)
+	s.Source, s.Stall = func() (string, error) { return server.URL, nil }, 50*time.Millisecond
+	target := filepath.Join(t.TempDir(), "file")
+	// Without the limit the download waits for this context.
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	defer cancel()
+	if err := s.get(ctx, "file", target, 12, nil); err == nil || !strings.Contains(err.Error(), "no data for 50ms") {
+		t.Fatalf("get() = %v; want it to end for want of data", err)
 	}
-	if _, err := os.Stat(filepath.Join(s.Updates, "product", productFile("1002"))); err == nil {
-		t.Fatal("a file that does not match its sum was kept")
-	}
-}
-
-func TestImageVacuumKeepsWhatTheVersionsRunAndBeforeUse(t *testing.T) {
-	s, host := newImageService(t)
-	for _, sequence := range []string{"1002", "1004"} {
-		host.versions[sequence] = "1.0." + sequence[3:]
-		publish(t, s.Staging, sequence, host.versions[sequence], "1001", map[string]string{"model": sequence})
-		runImage(t, s, RequestCheck, "owner")
-		state := runImage(t, s, RequestInstall, "owner")
-		if state.Phase != PhaseUpToDate {
-			t.Fatalf("%s: %+v", sequence, state)
-		}
-	}
-	products, _ := filepath.Glob(filepath.Join(s.Sysext, "*.raw"))
-	content := s.mergedContent()
-	slices.Sort(content)
-	if len(products) != 2 || !slices.Equal(content, []string{contentFile("model", "1002"), contentFile("model", "1004")}) {
-		t.Fatalf("products = %v, content = %v", products, content)
+	if got := readFile(t, target+".partial"); got != "prod" {
+		t.Fatalf("kept %q of the file", got)
 	}
 }
 

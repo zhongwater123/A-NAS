@@ -5,91 +5,56 @@ import (
 	"time"
 )
 
-const candidatePolicy = "apt-cache policy a-nas"
-const unreadablePackageLists = "E: The package lists could not be read"
+// A check that fails says why, is one line of the history however often the
+// hourly timer meets the same failure, and is over once a check succeeds.
+func TestACheckThatFails(t *testing.T) {
+	const installed = "dpkg-query --show --showformat=${db:Status-Status} ${Version} "
+	unreadable := answer{"dpkg-query: error: failed to open package info file", exitStatus(2)}
+	for _, tc := range []struct {
+		name, command   string
+		answer          answer
+		problem, detail string
+	}{
+		{"the key refuses the source", "apt-get update",
+			answer{"W: OpenPGP signature verification failed: file:/var/local/a-nas-repository dev InRelease\n", exitStatus(100)},
+			ProblemSignature, "OpenPGP signature verification failed"},
+		{"the source is not reached", "apt-get update",
+			answer{"E: Failed to fetch https://example.invalid/dists/dev/InRelease\n", exitStatus(100)},
+			ProblemUnreachable, "Failed to fetch"},
+		{"dpkg cannot be read", installed + "a-nas", unreadable, ProblemCandidate, "failed to open"},
+		{"a-nas is not installed", installed + "a-nas", answer{"", exitStatus(1)}, ProblemNotInstalled, "not installed"},
+		{"the console may be installed", installed + "a-nas-console", unreadable, ProblemInstall, "a-nas-console"},
+		{"apt cannot read the candidate", "apt-cache policy a-nas", answer{"E: The package lists could not be read", exitStatus(100)},
+			ProblemCandidate, "read the candidate: exit status 100: E: The package lists could not be read"},
+		{"the versions cannot be compared", "dpkg --compare-versions", answer{"", exitStatus(2)},
+			ProblemCandidate, "compare package versions 2 and 1"},
+		{"apt cannot install the version", aptPlan,
+			answer{"E: Unable to correct problems, you have held broken packages.\n", exitStatus(100)},
+			ProblemInstall, "apt cannot install a-nas=2 a-nas-host=2: E: Unable to correct problems"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			host := newFakeHost()
+			host.versions = []string{"1"}
+			service, now := newService(t, host)
+			expect(t, run(t, service, RequestCheck), outcome{phase: PhaseUpToDate, current: "1"})
 
-func requireCandidateFailureRecord(t *testing.T, state State, at time.Time, by string) {
-	t.Helper()
-	want := Problem{Code: ProblemCandidate, Detail: "read the candidate: exit status 100: " + unreadablePackageLists}
-	if state.LastCheckProblem == nil || *state.LastCheckProblem != want {
-		t.Fatalf("last check problem = %+v, want %+v", state.LastCheckProblem, want)
-	}
-	if len(state.Records) == 0 {
-		t.Fatal("candidate failure was not recorded")
-	}
-	record := state.Records[0]
-	if record.Kind != RecordCheckFailed || record.By != by || record.Problem == nil || *record.Problem != want || !record.At.Equal(at) {
-		t.Fatalf("record = %+v, problem = %+v; want a check failure at %s by %s", record, record.Problem, at, by)
-	}
-}
+			host.versions, host.answers = []string{"1", "2"}, map[string]answer{tc.command: tc.answer}
+			failed := outcome{phase: PhaseCheckFailed, current: "1", problem: tc.problem, records: "check-failed by owner: " + tc.problem}
+			expect(t, run(t, service, RequestCheck), failed, tc.detail)
+			*now = now.Add(time.Hour)
+			state := run(t, service, RequestTick)
+			expect(t, state, failed, tc.detail)
+			if !state.CheckedAt.Equal(*now) {
+				t.Fatalf("checked at %s, want again after an hour", state.CheckedAt)
+			}
 
-func TestCandidateReadFailureRetriesOnNextTick(t *testing.T) {
-	host := newFakeHost()
-	host.versions = []string{"1"}
-	service, now := newService(t, host)
-	if state := run(t, service, RequestCheck); state.Phase != PhaseUpToDate || state.Problem != nil {
-		t.Fatalf("initial check = %+v, want up-to-date", state)
-	}
-
-	// The index refresh still works; only the local candidate lookup fails.
-	answers := map[string]answer{candidatePolicy: {unreadablePackageLists, exitStatus(100)}}
-	service.Commands = answering{Commands: host, answers: answers}
-	*now = now.Add(time.Minute)
-	firstFailure := *now
-	err := service.Run(t.Context(), Request{Kind: RequestCheck, By: "owner"})
-	state := load(t, service)
-	if err != nil || state.Phase != PhaseCheckFailed || state.Problem == nil ||
-		state.LastCheckProblem == nil || *state.Problem != *state.LastCheckProblem || len(state.Records) != 1 {
-		t.Fatalf("candidate lookup: err=%v, phase=%s, problem=%+v, records=%+v; want one check failure", err, state.Phase, state.Problem, state.Records)
-	}
-	requireCandidateFailureRecord(t, state, firstFailure, "owner")
-
-	host.calls = nil
-	*now = now.Add(time.Hour)
-	state = run(t, service, RequestTick)
-	if !host.ran("apt-get update") || !state.CheckedAt.Equal(*now) || state.Phase != PhaseCheckFailed || len(state.Records) != 1 {
-		t.Fatalf("next hourly tick = %+v, calls = %v; want a check without a duplicate record", state, host.calls)
-	}
-	requireCandidateFailureRecord(t, state, firstFailure, "owner")
-
-	delete(answers, candidatePolicy)
-	host.versions = []string{"1", "2"}
-	*now = now.Add(time.Hour)
-	state = run(t, service, RequestTick)
-	if state.Phase != PhaseReady || state.Candidate != "2" || state.Problem != nil ||
-		state.LastCheckProblem != nil || len(state.Records) != 1 {
-		t.Fatalf("recovered tick = %+v, want version 2 ready and the failure only in history", state)
-	}
-}
-
-func TestCandidateReadFailureKeepsRollbackWarning(t *testing.T) {
-	host := newFakeHost()
-	service, now := newService(t, host)
-	warning := Problem{Code: ProblemCheck, Detail: "the new version failed its health check"}
-	rolledBack := Record{At: *now, Kind: RecordRolledBack, Version: "2", By: ByAutomatic, Problem: &warning}
-	if err := service.Store.Save(State{
-		Phase: PhaseRolledBack, Current: "1", CheckedAt: *now, Problem: &warning, Records: []Record{rolledBack},
-	}); err != nil {
-		t.Fatal(err)
-	}
-	service.Commands = answering{Commands: host, answers: map[string]answer{
-		candidatePolicy: {unreadablePackageLists, exitStatus(100)},
-	}}
-	*now = now.Add(checkInterval)
-	checked := *now
-	err := service.Run(t.Context(), Request{Kind: RequestTick})
-	state := load(t, service)
-	if err != nil || state.Phase != PhaseRolledBack || state.Problem == nil || *state.Problem != warning ||
-		len(state.Records) != 2 || state.Records[1].Kind != RecordRolledBack ||
-		state.Records[1].Problem == nil || *state.Records[1].Problem != warning {
-		t.Fatalf("rollback with failed check: err=%v, phase=%s, problem=%+v, records=%+v; want the original warning and a separate failure", err, state.Phase, state.Problem, state.Records)
-	}
-	requireCandidateFailureRecord(t, state, checked, ByAutomatic)
-
-	host.calls = nil
-	*now = now.Add(time.Hour)
-	state = run(t, service, RequestTick)
-	if host.ran("apt-get update") || !state.CheckedAt.Equal(checked) {
-		t.Fatalf("the rollback's normal daily check interval was shortened: checked=%v, calls=%v", state.CheckedAt, host.calls)
+			host.answers = nil
+			*now = now.Add(time.Hour)
+			expect(t, run(t, service, RequestTick), outcome{phase: PhaseReady, current: "1", candidate: "2", records: failed.records})
+			// The same failure after a check that succeeded is a new line.
+			host.answers = map[string]answer{tc.command: tc.answer}
+			failed.candidate, failed.records = "2", failed.records+", "+failed.records
+			expect(t, run(t, service, RequestCheck), failed)
+		})
 	}
 }
