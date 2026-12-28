@@ -9,12 +9,19 @@ import { appURL, openApp } from "./model";
 // The Markdown renderer is its own chunk. Once loaded it renders synchronously
 // (React.lazy would still suspend once), so loading it with the App Center
 // keeps raw Markdown from flashing on an app's page.
-let markdown: typeof import("./AppMarkdown") | undefined;
-let loadingMarkdown: Promise<unknown> | undefined;
-export function preloadMarkdown(): Promise<unknown> {
-  loadingMarkdown ??= import("./AppMarkdown").then((module) => {
-    markdown = module;
-  });
+// Undefined means pending. A failed chunk (null) may be gone after an
+// update, so all sections keep the same result until the page reloads.
+let markdown: typeof import("./AppMarkdown") | null | undefined;
+let loadingMarkdown: Promise<void> | undefined;
+export function preloadMarkdown(): Promise<void> {
+  loadingMarkdown ??= import("./AppMarkdown").then(
+    (module) => {
+      markdown = module;
+    },
+    () => {
+      markdown = null;
+    },
+  );
   return loadingMarkdown;
 }
 
@@ -70,7 +77,7 @@ export const RichText = memo(function RichText({ text }: { text: string }) {
   const [renderer, setRenderer] = useState(markdown);
   useEffect(() => {
     // A preload may finish between rendering the placeholder and this effect.
-    if (renderer) return;
+    if (renderer !== undefined) return;
     let active = true;
     void preloadMarkdown().then(() => {
       if (active) setRenderer(markdown);
@@ -79,6 +86,13 @@ export const RichText = memo(function RichText({ text }: { text: string }) {
       active = false;
     };
   }, [renderer]);
+  if (renderer === null) {
+    return (
+      <div className={styles.acProse} role="status">
+        说明载入失败。请先保存其他窗口里的内容，再重新载入页面。
+      </div>
+    );
+  }
   const Markdown = renderer?.default;
   if (!Markdown) {
     return (
