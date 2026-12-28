@@ -197,18 +197,19 @@ function InspectorTextPreview({ preview }: { preview?: TextPreview }) {
     }
   }, [canRetry, keepRetry]);
 
+  const message = preview?.error || (preview?.content === "" ? "文本内容为空" : undefined);
+  const showMessage = Boolean(message) || canRetry || keepRetry;
+  if (!showMessage && preview?.content === undefined) {
+    return <span className="loader" role="status" aria-label="正在读取文本预览" />;
+  }
+
   return (
-    <>
-      {preview?.content !== undefined && (
-        <pre ref={content} tabIndex={-1}>
-          {preview.content}
-        </pre>
-      )}
-      {preview?.error || canRetry || keepRetry ? (
+    <div role="region" aria-label="文本预览">
+      {showMessage && (
         <div className={styles.filePreviewMessage}>
-          {preview?.error && (
+          {message && (
             <span ref={status} role="status" tabIndex={-1}>
-              {preview.error}
+              {message}
             </span>
           )}
           {(canRetry || keepRetry) && (
@@ -225,9 +226,12 @@ function InspectorTextPreview({ preview }: { preview?: TextPreview }) {
             </button>
           )}
         </div>
-      ) : preview?.content === undefined ? (
-        <span className="loader" />
-      ) : null}
-    </>
+      )}
+      {preview?.content !== undefined && (
+        <pre ref={content} tabIndex={-1}>
+          {preview.content}
+        </pre>
+      )}
+    </div>
   );
 }
