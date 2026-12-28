@@ -38,15 +38,23 @@ export function NasPicker({
   // Mirror inspectBatch's identity before fetching any bytes. A missing
   // original already owns a slot, even when the project is otherwise full.
   const attached = new Set(work?.files.map(projectFileKey));
-  const pending = new Set(selected.map(entryKey));
-  const full =
-    (work?.fileCount ?? 0) + selected.filter((file) => !recoverable?.has(entryKey(file))).length >= MAX_FILES;
-  function reason(entry: FileEntry) {
-    if (chosen.has(entry.id)) return;
+  const choice = (files: FileEntry[]) => ({
+    keys: new Set(files.map(entryKey)),
+    count: (work?.fileCount ?? 0) + files.filter((file) => !recoverable?.has(entryKey(file))).length,
+  });
+  const now = choice(selected);
+  const full = now.count >= MAX_FILES;
+  function reason(entry: FileEntry, { keys, count } = now) {
     const key = entryKey(entry);
-    if (pending.has(key) || (attached.has(key) && !recoverable?.has(key))) return m.already;
-    if (full && !recoverable?.has(key)) return m.full;
+    if (keys.has(key) || (attached.has(key) && !recoverable?.has(key))) return m.already;
+    if (count >= MAX_FILES && !recoverable?.has(key)) return m.full;
   }
+  // The videos of this folder alone, on all its pages: not those of the
+  // folders in it.
+  const videos = items.filter((entry): entry is FileEntry => entry.kind === "file");
+  const unchosen = videos.filter((entry) => !chosen.has(entry.id));
+  const free = unchosen.some((entry) => !reason(entry));
+  const left = unchosen.filter((entry) => reason(entry) === m.full).length;
   const total = selected.reduce((sum, file) => sum + file.sizeBytes, 0);
   const title = [m.title, ...path.map((part) => part.name)].join(" / ");
 
@@ -59,6 +67,21 @@ export function NasPicker({
     const next = new Map(chosen);
     if (next.has(entry.id)) next.delete(entry.id);
     else next.set(entry.id, entry);
+    setChosen(next);
+  }
+  function toggleAll() {
+    reading.clearError();
+    const next = new Map(chosen);
+    if (free) {
+      // In the order listed, until the project is full.
+      const taken = choice(selected);
+      for (const entry of unchosen) {
+        if (reason(entry, taken)) continue;
+        next.set(entry.id, entry);
+        taken.keys.add(entryKey(entry));
+        if (!recoverable?.has(entryKey(entry))) taken.count++;
+      }
+    } else for (const entry of videos) next.delete(entry.id);
     setChosen(next);
   }
   if (reading.progress) {
@@ -92,6 +115,16 @@ export function NasPicker({
         <strong className={styles.name} title={title}>
           {folder?.name ?? m.title}
         </strong>
+        {videos.length > 0 && (
+          <button
+            type="button"
+            className={styles.all}
+            disabled={!free && unchosen.length === videos.length}
+            onClick={toggleAll}
+          >
+            {free || unchosen.length === videos.length ? m.all : m.none}
+          </button>
+        )}
         {pages > 1 && (
           <>
             <button type="button" aria-label={m.previous} disabled={!current} onClick={() => setPage(current - 1)}>
@@ -139,21 +172,21 @@ export function NasPicker({
                 key={entry.id}
                 aria-pressed={chosen.has(entry.id)}
                 aria-label={entry.name}
-                disabled={Boolean(reason(entry))}
+                disabled={!chosen.has(entry.id) && Boolean(reason(entry))}
                 onClick={() => toggle(entry)}
               >
                 <Film size={18} />
                 <span className={styles.name} title={entry.name}>
                   {entry.name}
                 </span>
-                <small>{reason(entry) ?? formatBytes(entry.sizeBytes)}</small>
+                <small>{(!chosen.has(entry.id) && reason(entry)) || formatBytes(entry.sizeBytes)}</small>
                 <span className={styles.box}>{chosen.has(entry.id) && <Check size={13} />}</span>
               </button>
             ),
           )
         )}
       </div>
-      <small>{full ? m.limit(MAX_FILES) : m.limits}</small>
+      <small>{full ? m.limit(MAX_FILES, left) : m.limits}</small>
       {reading.error && <div role="alert">{m.failed(reading.error.name, nasFailureText(reading.error))}</div>}
       <div className={styles.footer}>
         <span>

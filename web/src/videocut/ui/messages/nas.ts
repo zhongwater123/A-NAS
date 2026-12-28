@@ -14,7 +14,10 @@ export const nasText = {
   limits: "支持 MP4、MOV，单个文件不超过 4 GiB。直接使用 NAS 原片，请保留原文件。",
   already: "已添加",
   full: "已达上限",
-  limit: (max: number) => `每件作品最多添加 ${max} 个视频`,
+  limit: (max: number, left: number) =>
+    `每件作品最多添加 ${max} 个视频` + (left ? `，此文件夹还有 ${left} 个没有选上` : ""),
+  all: "全选",
+  none: "取消全选",
   saving: "正在保存素材引用…",
   progress: (index: number, total: number) => `正在读取 ${index} / ${total}`,
   failed: (name: string, reason: string) => (name ? `未能读取「${name}」。${reason}` : `未能保存素材引用。${reason}`),

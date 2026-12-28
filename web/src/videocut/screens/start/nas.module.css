@@ -56,6 +56,7 @@
   overflow-wrap: anywhere;
 }
 .panel [role="alert"] button,
+.panel .all,
 .footer button {
   color: var(--vn-brand);
 }
@@ -66,6 +67,9 @@
   padding: 11px 17px;
   font-size: 14px;
   font-weight: 650;
+}
+.panel .all {
+  flex: none;
 }
 .footer .action {
   margin-left: auto;
