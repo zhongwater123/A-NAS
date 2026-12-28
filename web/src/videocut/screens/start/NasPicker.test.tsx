@@ -24,6 +24,29 @@ async function click(name: string) {
   fireEvent.click(await screen.findByRole("button", { name }));
 }
 
+const names = (onPick: ReturnType<typeof open>["onPick"]) => onPick.mock.calls[0][0].map(({ file }) => file.name);
+
+/** Answers each registration only when told to, by name. */
+function heldReads() {
+  const held = new Map<string, (ok?: boolean) => void>();
+  const aborted: string[] = [];
+  const handler = http.post("/api/v1/photos/nas-videos", async ({ request, response }) => {
+    const body = await request.json();
+    const ok = await new Promise<boolean>((resolve) => {
+      held.set(body.name, (ok = true) => {
+        held.delete(body.name);
+        resolve(ok);
+      });
+      request.signal.addEventListener("abort", () => {
+        aborted.push(body.name);
+        resolve(true);
+      });
+    });
+    return ok ? response(200).json(video("ref:" + body.entryId)) : response(404).json(apiError("not_found"));
+  });
+  return { held, aborted, handler };
+}
+
 const video = (assetId: string) => ({ assetId, duration: 8, width: 1920, height: 1080 });
 
 it("excludes hidden files before pagination and registers only the selected originals", async () => {
@@ -50,7 +73,9 @@ it("excludes hidden files before pagination and registers only the selected orig
   await click("视频-33.MOV");
   await click("导入所选视频");
   await waitFor(() => expect(onPick).toHaveBeenCalledTimes(1));
-  expect(seen).toEqual(["视频-2.MOV", "视频-33.MOV"]);
+  // Read at the same time, and given in the order chosen.
+  expect(seen).toHaveLength(2);
+  expect(names(onPick)).toEqual(["视频-2.MOV", "视频-33.MOV"]);
 });
 
 it("explains a rejected file name in the NAS picker", async () => {
@@ -111,8 +136,11 @@ it("registers only the selected videos in order without fetching any original", 
   expect(seen).toEqual([]);
   await click("导入所选视频");
   await waitFor(() => expect(onPick).toHaveBeenCalledTimes(1));
+  expect(seen).toHaveLength(2);
   expect(seen).toEqual(
-    [first, second].map((f) => ({ entryId: f.id, name: f.name, size: f.sizeBytes, modifiedAt: f.modifiedAt })),
+    expect.arrayContaining(
+      [first, second].map((f) => ({ entryId: f.id, name: f.name, size: f.sizeBytes, modifiedAt: f.modifiedAt })),
+    ),
   );
   expect(downloads).not.toHaveBeenCalled();
   expect(onPick.mock.calls[0][0].map(({ file }) => [file.name, file.nasAssetId, file.read])).toEqual([
@@ -229,5 +257,118 @@ it.each(["cancel", "close"])("aborts an in-flight read on %s", async (action) =>
   if (action === "cancel") await click("取消读取");
   else unmount();
   await waitFor(() => expect(signal?.aborted).toBe(true));
+  expect(onPick).not.toHaveBeenCalled();
+});
+
+it("selects every video of the folder at once, on all its pages, and leaves out those taken back", async () => {
+  const day = folder("第二天");
+  const entries = Array.from({ length: 65 }, (_, i) => entry(`v${String(i + 1).padStart(2, "0")}.mp4`));
+  server.use(
+    http.post("/api/v1/photos/nas-videos", async ({ request, response }) =>
+      response(200).json(video("ref:" + (await request.json()).entryId)),
+    ),
+    ...filesHandlers({
+      spaces: [sharedSpace],
+      entries: [day, entry("inside.mp4", { parentId: day.id }), entry("photo.jpg"), ...entries],
+    }),
+  );
+  const { onPick } = open();
+  await screen.findByText("共享空间");
+  expect(screen.queryByRole("button", { name: "全选" })).not.toBeInTheDocument();
+  await click("共享空间");
+  await click("全选");
+  expect(screen.getByText(/^已选 65 个/)).toBeInTheDocument();
+  expect(screen.getByRole("button", { name: "取消全选" })).toBeEnabled();
+  await click("v02.mp4");
+  await click("下一页");
+  await click("v40.mp4");
+  expect(screen.getByText(/^已选 63 个/)).toBeInTheDocument();
+  // Two are free again, so the button takes the whole folder once more.
+  expect(screen.getByRole("button", { name: "全选" })).toBeEnabled();
+  await click("导入所选视频");
+  await waitFor(() => expect(onPick).toHaveBeenCalledTimes(1));
+  expect(names(onPick)).toEqual(entries.map((e) => e.name).filter((name) => name !== "v02.mp4" && name !== "v40.mp4"));
+});
+
+it("takes back only this folder's videos and keeps those chosen elsewhere", async () => {
+  const day = folder("第二天");
+  server.use(
+    ...filesHandlers({
+      spaces: [sharedSpace],
+      entries: [day, entry("inside.mp4", { parentId: day.id }), entry("a.mp4"), entry("b.mp4")],
+    }),
+  );
+  open();
+  await click("共享空间");
+  await click("第二天");
+  await click("inside.mp4");
+  await click("返回上一级");
+  await click("全选");
+  expect(screen.getByText(/^已选 3 个/)).toBeInTheDocument();
+  await click("取消全选");
+  expect(screen.getByText(/^已选 1 个/)).toBeInTheDocument();
+});
+
+it("fills the project up to its limit, says how many are left out, and skips what it has", async () => {
+  const kept = Array.from({ length: 150 }, (_, i) => entry(`kept-${i}.mp4`));
+  const more = Array.from({ length: 80 }, (_, i) => entry(`more-${String(i).padStart(2, "0")}.mp4`));
+  const { project } = new VenusFake().create(
+    "nas",
+    kept.map(({ name, sizeBytes, modifiedAt }) => ({ name, size: sizeBytes, modifiedAt, read: true, duration: 8 })),
+  );
+  // The first of them lost its original: it has its place already.
+  const recoverable = new Set([projectFileKey(project.files[0])]);
+  server.use(
+    http.post("/api/v1/photos/nas-videos", async ({ request, response }) =>
+      response(200).json(video("ref:" + (await request.json()).entryId)),
+    ),
+    ...filesHandlers({ spaces: [sharedSpace], entries: [...kept, ...more] }),
+  );
+  const { onPick } = open({ work: project, recoverable });
+  await click("共享空间");
+  await click("全选");
+  expect(screen.getByText(/^已选 51 个/)).toBeInTheDocument();
+  expect(screen.getByText("每件作品最多添加 200 个视频，此文件夹还有 30 个没有选上")).toBeInTheDocument();
+  await click("导入所选视频");
+  await waitFor(() => expect(onPick).toHaveBeenCalledTimes(1));
+  expect(names(onPick)).toEqual(["kept-0.mp4", ...more.slice(0, 50).map((e) => e.name)]);
+});
+
+it("reads four at a time and keeps the order chosen whichever is done first", async () => {
+  const { held, handler } = heldReads();
+  const entries = ["a", "b", "c", "d", "e", "f"].map((name) => entry(name + ".mp4"));
+  server.use(handler, ...filesHandlers({ spaces: [sharedSpace], entries }));
+  const { onPick } = open();
+  await click("共享空间");
+  await click("全选");
+  await click("导入所选视频");
+  await waitFor(() => expect([...held.keys()].sort()).toEqual(["a.mp4", "b.mp4", "c.mp4", "d.mp4"]));
+  expect(screen.getByRole("status")).toHaveTextContent("正在读取 1 / 6");
+  held.get("d.mp4")?.();
+  await waitFor(() => expect(held.has("e.mp4")).toBe(true));
+  expect(held.size).toBe(4);
+  expect(screen.getByRole("status")).toHaveTextContent("正在读取 2 / 6");
+  expect(screen.getByText("a.mp4")).toBeInTheDocument();
+  for (const name of ["e.mp4", "c.mp4", "b.mp4", "a.mp4"]) held.get(name)?.();
+  await waitFor(() => expect(held.has("f.mp4")).toBe(true));
+  held.get("f.mp4")?.();
+  await waitFor(() => expect(onPick).toHaveBeenCalledTimes(1));
+  expect(names(onPick)).toEqual(entries.map((e) => e.name));
+});
+
+it("stops the other reads at the first failure, names it, and keeps the selection", async () => {
+  const { held, aborted, handler } = heldReads();
+  const entries = ["a", "b", "c", "d", "e"].map((name) => entry(name + ".mp4"));
+  server.use(handler, ...filesHandlers({ spaces: [sharedSpace], entries }));
+  const { onPick } = open();
+  await click("共享空间");
+  await click("全选");
+  await click("导入所选视频");
+  await waitFor(() => expect(held.size).toBe(4));
+  held.get("c.mp4")?.(false);
+  expect(await screen.findByRole("alert")).toHaveTextContent("未能读取「c.mp4」");
+  await waitFor(() => expect(aborted.sort()).toEqual(["a.mp4", "b.mp4", "d.mp4"]));
+  expect(held.has("e.mp4")).toBe(false);
+  expect(screen.getByText(/^已选 5 个/)).toBeInTheDocument();
   expect(onPick).not.toHaveBeenCalled();
 });

@@ -50,10 +50,26 @@ export const nasListingQuery = (folder?: NasFolder) =>
     retry: false,
   });
 
+/** A video of the NAS that could not be read (name), with what refused it as its cause. */
+export class NasReadError extends Error {
+  constructor(
+    readonly name: string,
+    cause: unknown,
+  ) {
+    super("NAS video not read", { cause });
+  }
+}
+
+// Four at once leave the media worker half of its 8 slots, and the browser
+// two of its 6 connections (measured in docs/specs/venus-v2-import.md).
+const readSource = pool(4);
+
 /**
- * readNasVideos registers the entries one after another, telling each before
- * it is read (its name; none once all are). It answers undefined when given
- * up or the session changed: never part of them.
+ * readNasVideos registers the entries, several at once, and answers them in
+ * the order given. Progress counts those done and names the first that is
+ * not (none once all are). It answers undefined when given up or the session
+ * changed, never part of them; the first failure stops the rest and is
+ * thrown as a NasReadError.
  */
 export async function readNasVideos(
   entries: readonly FileEntry[],
@@ -61,19 +77,40 @@ export async function readNasVideos(
   onProgress: (progress: NasProgress) => void,
 ): Promise<NasVideo[] | undefined> {
   const session = currentSessionEpoch();
-  const picked: NasVideo[] = [];
-  for (const entry of entries) {
+  const failed = new AbortController();
+  const either = AbortSignal.any([signal, failed.signal]);
+  const stopped = () => either.aborted || currentSessionEpoch() !== session;
+  const waiting = new Set(entries);
+  const report = () => {
+    const done = entries.length - waiting.size;
+    const [first] = waiting;
     onProgress({
-      name: entry.name,
-      index: picked.length + 1,
-      percent: Math.floor((picked.length * 100) / entries.length),
+      name: first?.name ?? "",
+      index: Math.min(done + 1, entries.length),
+      percent: Math.floor((done * 100) / entries.length),
     });
-    const video = await referenceNasVideo(entry, signal);
-    if (signal.aborted || currentSessionEpoch() !== session) return undefined;
-    picked.push(video);
-  }
-  onProgress({ name: "", index: picked.length, percent: 100 });
-  return picked;
+  };
+  report();
+  const picked = await Promise.all(
+    entries.map((entry) =>
+      readSource(async () => {
+        if (stopped()) return undefined;
+        try {
+          const video = await referenceNasVideo(entry, either);
+          if (stopped()) return undefined;
+          waiting.delete(entry);
+          report();
+          return video;
+        } catch (err) {
+          if (stopped()) return undefined;
+          failed.abort();
+          throw new NasReadError(entry.name, err);
+        }
+      }),
+    ),
+  );
+  const videos = picked.filter((video) => video !== undefined);
+  return stopped() || videos.length < entries.length ? undefined : videos;
 }
 
 // Only small preview JPEGs go back to the draft. A failed thumbnail must
