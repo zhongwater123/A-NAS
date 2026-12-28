@@ -431,28 +431,6 @@ func (r SegmentRequest) picture() string {
 // source's last frame (#863). With the accurate seek, FFmpeg dropped those
 // frames and wrote nothing.
 //
-// Measured with FFmpeg 6.1 and 7.1 (#863):
-//   - Nothing bounds the source by time: FFmpeg stops reading once
-//     trim=end_frame has the segment, as fast as with a bound for a shot in
-//     the middle of a ten-minute video. A bound cut the first frame away
-//     when the pictures begin after Start (later than the sound) and the
-//     shot is slowed, and the segment came out empty.
-//   - tpad repeats the last frame for ever, so fps never reaches the end of
-//     its input. There fps drops the frames before 0, which leaves nothing
-//     when the source's pictures end before Start (shorter than its sound),
-//     and makes every frame up to the end, which slowed lies far past the
-//     segment and fills the memory. tpad comes before setpts: after it,
-//     FFmpeg 7.1 does not end.
-//   - Only the time from Start on is slowed: the frames before it are only
-//     there for fps to pick the one shown at Start. fps picks the frame
-//     nearest each film frame, so a frame less than half a film frame after
-//     Start counts as shown at Start; setpts keeps it there however slow
-//     the shot. Otherwise a shot slowed from a cut, whose Start in whole
-//     milliseconds lies just before the cut, showed the shot before it.
-//   - trim=end_frame follows fps: after the picture, the frames fps repeats
-//     between two slowed source frames are scaled before trim drops them,
-//     and fill the memory.
-//
 // A Transition's pictures are a second input, on descriptor 3 (as the song
 // is assembleCommand's), made the film's the same way; xfade blends them
 // with the segment's first frames and passes on the rest. xfade describes
@@ -462,21 +440,20 @@ func (r SegmentRequest) picture() string {
 func (t Tools) segmentCommand(r SegmentRequest) (string, []string) {
 	args := append(editingFilters(), seekTo(r.Start)...)
 	args = append(args, "-i", "fd:")
-	graph, filter, from := r.frames(), "-vf", "0:v:0"
+	fade := ""
+	if r.FadeFrames > 0 {
+		fade = ",fade=t=out:start_frame=" + strconv.Itoa(r.Frames-r.FadeFrames) + ":nb_frames=" + strconv.Itoa(r.FadeFrames)
+	}
+	filter, graph, from := "-vf", r.frames()+fade, "0:v:0"
 	if before := r.Transition; before != nil {
-		args = append(append(args, "-filter_complex_threads", editThreads, "-threads", editThreads), seekTo(before.Start)...)
+		args = append(args, "-filter_complex_threads", editThreads, "-threads", editThreads)
+		args = append(args, seekTo(before.Start)...)
 		args = append(args, "-fd", "3", "-i", "fd:")
 		behind := SegmentRequest{Frames: before.Frames, Slow: before.Slow, Cropped: before.Cropped, Portrait: r.Portrait}
-		graph = "[1:v:0]" + behind.frames() + "[behind];[0:v:0]" + graph + ",split[shot][under];" +
-			"[under][behind]overlay=shortest=1:format=yuv420[before];[before][shot]xfade=transition=" + transitions[before.Kind] +
-			":duration=" + strconv.FormatFloat(float64(before.Frames)/FilmRate, 'f', 6, 64) + ":offset=0,format=yuv420p"
 		filter, from = "-filter_complex", "[film]"
-	}
-	if r.FadeFrames > 0 {
-		graph += ",fade=t=out:start_frame=" + strconv.Itoa(r.Frames-r.FadeFrames) + ":nb_frames=" + strconv.Itoa(r.FadeFrames)
-	}
-	if r.Transition != nil {
-		graph += from
+		graph = "[1:v:0]" + behind.frames() + "[behind];[0:v:0]" + r.frames() + ",split[shot][under];" +
+			"[under][behind]overlay=shortest=1:format=yuv420[before];[before][shot]xfade=transition=" + transitions[before.Kind] +
+			":duration=" + strconv.FormatFloat(float64(before.Frames)/FilmRate, 'f', 6, 64) + ":offset=0,format=yuv420p" + fade + from
 	}
 	offset := strconv.FormatFloat(float64(r.Offset)/FilmRate, 'f', 6, 64)
 	// Each segment starts with a fresh VBV buffer. Budget for up to 960
@@ -504,6 +481,28 @@ func seekTo(start float64) []string {
 }
 
 // frames is the filter that makes the source r.Frames frames of the film.
+//
+// Measured with FFmpeg 6.1 and 7.1 (#863):
+//   - Nothing bounds the source by time: FFmpeg stops reading once
+//     trim=end_frame has the segment, as fast as with a bound for a shot in
+//     the middle of a ten-minute video. A bound cut the first frame away
+//     when the pictures begin after Start (later than the sound) and the
+//     shot is slowed, and the segment came out empty.
+//   - tpad repeats the last frame for ever, so fps never reaches the end of
+//     its input. There fps drops the frames before 0, which leaves nothing
+//     when the source's pictures end before Start (shorter than its sound),
+//     and makes every frame up to the end, which slowed lies far past the
+//     segment and fills the memory. tpad comes before setpts: after it,
+//     FFmpeg 7.1 does not end.
+//   - Only the time from Start on is slowed: the frames before it are only
+//     there for fps to pick the one shown at Start. fps picks the frame
+//     nearest each film frame, so a frame less than half a film frame after
+//     Start counts as shown at Start; setpts keeps it there however slow
+//     the shot. Otherwise a shot slowed from a cut, whose Start in whole
+//     milliseconds lies just before the cut, showed the shot before it.
+//   - trim=end_frame follows fps: after the picture, the frames fps repeats
+//     between two slowed source frames are scaled before trim drops them,
+//     and fill the memory.
 func (r SegmentRequest) frames() string {
 	slow := min(r.Slow, stillSlow)
 	if slow == 0 {

@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 
 import type { Shot } from "../api/client";
-import { blendStyles, halfOf, runAt } from "./transitions";
+import { blendStyles, runAt } from "./transitions";
 
 const shot = (change: Partial<Shot> = {}): Shot => ({
   slot: 2,
@@ -47,9 +47,4 @@ describe("blendStyles", () => {
     for (const { filter } of [white.out, white.into]) expect(filter).toMatch(/^contrast\(0\.0\d+\) brightness\(/);
     expect(blendStyles("flash", 1).into).toMatchObject({ opacity: "1", filter: "contrast(1.000) brightness(1.000)" });
   });
-});
-
-it("is centred on the shot's start", () => {
-  expect(halfOf(shot({ transition: { kind: "flash", duration: 0.4 } }))).toBe(0.2);
-  expect(halfOf(shot())).toBe(0);
 });

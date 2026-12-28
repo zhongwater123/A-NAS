@@ -56,9 +56,10 @@ type VenusSegmentTransition struct {
 // the film's first frame, and the film's frames. A shot takes the frames
 // from its start's to its end's, each rounded to the nearest frame, so that
 // the shots meet without a gap. One with a transition starts half of it
-// earlier, and the one before ends there (venusTransitions). A timeline the FFmpeg Worker cannot render
-// (shots that do not meet, a shot over 12 seconds, a film over 480, a shot
-// sped up) is an error: nothing is rendered of it.
+// earlier, and the one before ends there (venusTransitions). A timeline the
+// FFmpeg Worker cannot render (shots that do not meet, a shot over 12
+// seconds, a film over 480, a shot sped up) is an error: nothing is rendered
+// of it.
 func VenusSegments(timeline VenusTimeline) ([]VenusSegment, int, error) {
 	if len(timeline.Shots) == 0 {
 		return nil, 0, errors.New("the timeline has no shots")

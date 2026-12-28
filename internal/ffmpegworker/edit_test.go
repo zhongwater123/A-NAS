@@ -899,10 +899,12 @@ func TestRealFFmpegTransitions(t *testing.T) {
 			t.Fatal(err)
 		}
 		// Its colours are described as its own video's, not the one before's.
-		colours, err := exec.Command(tools.FFprobe, "-v", "error", "-show_entries", "stream=color_space,color_transfer,color_primaries",
-			"-of", "default=nokey=1:noprint_wrappers=1", path).Output()
-		if err != nil || strings.Join(slices.Compact(strings.Fields(string(colours))), " ") != "bt709" {
-			t.Errorf("%s: described as %q, %v", kind, colours, err)
+		info := probeJSON(t, tools, path, "-show_entries", "stream=color_space,color_transfer,color_primaries")
+		stream := info["streams"].([]any)[0].(map[string]any)
+		for _, field := range []string{"color_space", "color_transfer", "color_primaries"} {
+			if stream[field] != "bt709" {
+				t.Errorf("%s: %s = %v", kind, field, stream[field])
+			}
 		}
 		// Each frame as two gray pixels: its left half and its right.
 		pixels, err := exec.Command(tools.FFmpeg, "-v", "error", "-i", path, "-vf", "scale=2:1:flags=area,format=gray", "-f", "rawvideo", "-").Output()

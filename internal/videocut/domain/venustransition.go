@@ -1,6 +1,9 @@
 package domain
 
-import "time"
+import (
+	"slices"
+	"time"
+)
 
 // Transitions of a Venus film (docs/specs/venus-pick-by-pictures.md, 转场):
 // worked out from the timeline whenever it is read or rendered, never kept,
@@ -58,10 +61,8 @@ func venusTransitions(timeline VenusTimeline) []*VenusTransition {
 // dissolved from any other.
 func venusTransitionKind(parts []VenusPart, before, shot VenusShot) string {
 	if shot.Part != before.Part {
-		for _, part := range parts {
-			if part.Index == shot.Part && part.Section == VenusChorus {
-				return VenusFlash
-			}
+		if slices.ContainsFunc(parts, func(p VenusPart) bool { return p.Index == shot.Part && p.Section == VenusChorus }) {
+			return VenusFlash
 		}
 		return VenusWipe
 	}

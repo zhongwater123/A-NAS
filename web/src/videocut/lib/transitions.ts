@@ -10,9 +10,6 @@ export type BlendStyle = Record<"visibility" | "zIndex" | "opacity" | "maskImage
 
 export const NO_BLEND: BlendStyle = { visibility: "", zIndex: "", opacity: "", maskImage: "", filter: "" };
 
-/** Half of the transition a shot comes in by, which its start is the middle of; 0 for a straight cut. */
-export const halfOf = (shot: Shot | undefined) => (shot?.transition?.duration ?? 0) / 2;
-
 /**
  * Where in its video a shot is t seconds into the film, before its start and
  * past its end as within it: undefined past the end of the video, where its
