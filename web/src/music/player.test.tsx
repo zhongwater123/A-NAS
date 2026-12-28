@@ -255,6 +255,8 @@ describe("a saved player", () => {
   it.each(["a", "d"])("comes back paused where song %s was after the page was reloaded", (id) => {
     const live = mountPlayer();
     live.play([id]);
+    // Nothing tells the page that the power is about to go.
+    expect(savedPlayer().queue).toEqual([id]);
     live.seek(60);
     live.audio.playTo(id === "a" ? 90 : 30);
     leavePage();
