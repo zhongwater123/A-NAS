@@ -23,7 +23,7 @@ import (
 
 // venusFilmPrompt is the version of the film's request (ai/anas_videocut/
 // prompts/venus-film) and of what goes with it; a new one plans again.
-const venusFilmPrompt = "venus-film/v3"
+const venusFilmPrompt = "venus-film/v4"
 
 // stepFilm is the film's request as its message names it. The job's step is
 // StepOutline.

@@ -192,7 +192,7 @@ class PictureRoundTests(unittest.TestCase):
     def test_the_films_message_says_what_is_on_each_sheet_and_the_wishes_there_are(self):
         self.cycle()
         text = self.hermes.calls("prompt.submit")[0]["params"]["text"]
-        for line in ("用户的要求：剪一段画面好看、节奏流畅的旅行音乐混剪 vlog\n用户星标了", "每一行至少用一个：\n· 3/1\n成片是横屏。同等好看时，优先用横拍的画面",
+        for line in ("用户的要求：剪一段画面好看、节奏流畅的旅行音乐混剪 vlog\n用户星标了", "每一行至少用一个：\n· 3/1\n成片是横屏，只用横拍的画面，横拍的不够时才用竖拍的",
                      "配乐共 1 段", "第 1 段（0.0–5.0 秒，中等，verse）：2 个镜头，各约 2.5 秒", "留下来的 2 个画面在后面的 1 张图里",
                      "第 1 张图：1/1（这一段 3.2 秒，原片 12 秒，8 分），3/1（这一段 4.1 秒，原片 30 秒，6.5 分）", "videocut_submit_film"):
             self.assertIn(line, text)
