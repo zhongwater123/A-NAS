@@ -372,3 +372,21 @@ it("stops the other reads at the first failure, names it, and keeps the selectio
   expect(screen.getByText(/^已选 5 个/)).toBeInTheDocument();
   expect(onPick).not.toHaveBeenCalled();
 });
+
+it("reads in a browser without AbortSignal.any, as Safari before 17.4", async () => {
+  const any = Object.getOwnPropertyDescriptor(AbortSignal, "any")!;
+  Object.defineProperty(AbortSignal, "any", { ...any, value: undefined });
+  try {
+    server.use(
+      http.post("/api/v1/photos/nas-videos", ({ response }) => response(200).json(video("ref"))),
+      ...filesHandlers({ spaces: [sharedSpace], entries: [entry("a.mp4")] }),
+    );
+    const { onPick } = open();
+    await click("共享空间");
+    await click("全选");
+    await click("导入所选视频");
+    await waitFor(() => expect(onPick).toHaveBeenCalledTimes(1));
+  } finally {
+    Object.defineProperty(AbortSignal, "any", any);
+  }
+});

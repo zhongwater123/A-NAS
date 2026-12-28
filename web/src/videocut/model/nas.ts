@@ -77,9 +77,12 @@ export async function readNasVideos(
   onProgress: (progress: NasProgress) => void,
 ): Promise<NasVideo[] | undefined> {
   const session = currentSessionEpoch();
-  const failed = new AbortController();
-  const either = AbortSignal.any([signal, failed.signal]);
-  const stopped = () => either.aborted || currentSessionEpoch() !== session;
+  // Given up or failed. AbortSignal.any would join the two, but Safari has it
+  // only since 17.4.
+  const stop = new AbortController();
+  if (signal.aborted) stop.abort();
+  signal.addEventListener("abort", () => stop.abort(), { once: true, signal: stop.signal });
+  const stopped = () => stop.signal.aborted || currentSessionEpoch() !== session;
   const waiting = new Set(entries);
   const report = () => {
     const done = entries.length - waiting.size;
@@ -96,14 +99,14 @@ export async function readNasVideos(
       readSource(async () => {
         if (stopped()) return undefined;
         try {
-          const video = await referenceNasVideo(entry, either);
+          const video = await referenceNasVideo(entry, stop.signal);
           if (stopped()) return undefined;
           waiting.delete(entry);
           report();
           return video;
         } catch (err) {
           if (stopped()) return undefined;
-          failed.abort();
+          stop.abort();
           throw new NasReadError(entry.name, err);
         }
       }),
