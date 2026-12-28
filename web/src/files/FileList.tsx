@@ -40,10 +40,7 @@ function SelectionBox({ show }: { show: RefObject<ShowBox | null> }) {
 
 // FileList shows the open folder as a list or as icons. A press on empty
 // space starts a selection box; the list says why it is empty when it is.
-// A press anywhere in it gives it the keyboard focus, for onKeyDown's
-// shortcuts: its rows are not focusable themselves. The shortcuts are
-// accelerators for the toolbar's buttons, so the list keeps its table and
-// listbox roles and listens for them itself.
+// The shell handles keyboard shortcuts from both the list and its items.
 export function FileList({
   view,
   items,
@@ -90,13 +87,31 @@ export function FileList({
   const showBox = useRef<ShowBox | null>(null);
   const stopBox = useRef<(() => void) | null>(null);
   useLayoutEffect(() => () => stopBox.current?.(), [view, query, loading]);
-  const [focusedRow, setFocusedRow] = useState("");
-  const tabRow = items.some((item) => item.id === focusedRow) ? focusedRow : items[0]?.id;
+  // Moving focus only changes two rows' tab indices. Remember the ID separately
+  // so that filtering out the focused row only temporarily falls back to the first.
+  const rows = useRef(new Map<string, HTMLElement>());
+  const focusedRow = useRef("");
+  const tabRow = useRef<HTMLElement | undefined>(undefined);
+  function moveTabStop(row: HTMLElement | undefined) {
+    if (tabRow.current === row) return;
+    if (tabRow.current) tabRow.current.tabIndex = -1;
+    if (row) row.tabIndex = 0;
+    tabRow.current = row;
+  }
+  useLayoutEffect(() => {
+    moveTabStop(rows.current.get(focusedRow.current) ?? rows.current.get(items[0]?.id));
+  });
   // A refresh or another folder removes the row in focus. The list takes the
   // focus then, so that the keys go on working.
   const passFocusOn = useCallback(
-    (row: HTMLElement | null) => () => {
-      if (row?.contains(document.activeElement)) shellRef.current?.focus({ preventScroll: true });
+    (row: HTMLElement | null) => {
+      if (!row) return;
+      const id = row.role === "row" ? row.dataset.fileItem : undefined;
+      if (id) rows.current.set(id, row);
+      return () => {
+        if (id) rows.current.delete(id);
+        if (row.contains(document.activeElement)) shellRef.current?.focus({ preventScroll: true });
+      };
     },
     [shellRef],
   );
@@ -247,8 +262,11 @@ export function FileList({
                 className={`${styles.fileListRow} ${selectedIDs.has(item.id) ? styles.selected : ""}`}
                 role="row"
                 key={item.id}
-                tabIndex={tabRow === item.id ? 0 : -1}
-                onFocus={() => setFocusedRow(item.id)}
+                tabIndex={-1}
+                onFocus={(event) => {
+                  focusedRow.current = item.id;
+                  moveTabStop(event.currentTarget);
+                }}
                 aria-selected={selectedIDs.has(item.id)}
                 {...itemProps(item)}
               >
