@@ -1,5 +1,5 @@
 import { Check, Copy, Eye, EyeOff, Loader, TriangleAlert } from "lucide-react";
-import { CSSProperties, KeyboardEvent, ReactNode, useEffect, useLayoutEffect, useRef, useState } from "react";
+import { CSSProperties, KeyboardEvent, memo, ReactNode, useEffect, useLayoutEffect, useRef, useState } from "react";
 
 import { copyText } from "../lib/clipboard";
 import { AppCredential, AppJob, CatalogApp, iconURL } from "./api";
@@ -66,12 +66,20 @@ export function AppAction({ app, onInstall }: { app: CatalogApp; onInstall: (app
 
 // Manifest Markdown. Until the renderer has loaded, a few placeholder lines
 // stand in, so raw Markdown never reaches the screen or a screen reader.
-export function RichText({ text }: { text: string }) {
-  const [, setLoaded] = useState(Boolean(markdown));
+export const RichText = memo(function RichText({ text }: { text: string }) {
+  const [renderer, setRenderer] = useState(markdown);
   useEffect(() => {
-    if (!markdown) void preloadMarkdown().then(() => setLoaded(true));
-  }, []);
-  const Markdown = markdown?.default;
+    // A preload may finish between rendering the placeholder and this effect.
+    if (renderer) return;
+    let active = true;
+    void preloadMarkdown().then(() => {
+      if (active) setRenderer(markdown);
+    });
+    return () => {
+      active = false;
+    };
+  }, [renderer]);
+  const Markdown = renderer?.default;
   if (!Markdown) {
     return (
       <div className={`${styles.acProse} ${styles.acProseLoading}`} role="status" aria-label="正在载入说明">
@@ -86,7 +94,7 @@ export function RichText({ text }: { text: string }) {
       <Markdown>{text}</Markdown>
     </div>
   );
-}
+});
 
 // Long text folds to a few lines with a control to show the rest.
 export function Folded({ children, lines = 6 }: { children: ReactNode; lines?: number }) {
