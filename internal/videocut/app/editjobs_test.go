@@ -64,7 +64,7 @@ func (*editCompute) Fill(_ context.Context, request videocutcompute.FillRequest,
 	return answer, nil
 }
 
-func (e *editFrames) Segment(_ context.Context, _ *os.File, request ffmpegworker.SegmentRequest) (io.ReadCloser, error) {
+func (e *editFrames) Segment(_ context.Context, _, _ *os.File, request ffmpegworker.SegmentRequest) (io.ReadCloser, error) {
 	e.rendered += request.Frames
 	return io.NopCloser(strings.NewReader("segment;")), nil
 }

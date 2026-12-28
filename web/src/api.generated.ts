@@ -10088,6 +10088,15 @@ export interface components {
         VideoCutProjectAssets: {
             items: components["schemas"]["VideoCutProjectAsset"][];
         };
+        /** @description How the shot comes in, half before its start and half after, over what the shot before goes on to show; absent for a straight cut. The server works it out from the timeline, and the export has the same. */
+        VideoCutTransition: {
+            /**
+             * @description 叠化, 推移 (from the right), 闪白.
+             * @enum {string}
+             */
+            kind: "dissolve" | "wipe" | "flash";
+            duration: number;
+        };
         VideoCutShot: {
             slot: number;
             part: number;
@@ -10113,6 +10122,7 @@ export interface components {
             fitted: boolean;
             /** Format: date-time */
             takenAt?: string;
+            transition?: components["schemas"]["VideoCutTransition"];
         };
         VideoCutTimeline: {
             /** @description Every edit names the revision it was made on. */
@@ -10856,6 +10866,7 @@ export type VideoCutSongStructure = components['schemas']['VideoCutSongStructure
 export type VideoCutResumeFiles = components['schemas']['VideoCutResumeFiles'];
 export type VideoCutProjectAsset = components['schemas']['VideoCutProjectAsset'];
 export type VideoCutProjectAssets = components['schemas']['VideoCutProjectAssets'];
+export type VideoCutTransition = components['schemas']['VideoCutTransition'];
 export type VideoCutShot = components['schemas']['VideoCutShot'];
 export type VideoCutTimeline = components['schemas']['VideoCutTimeline'];
 export type VideoCutEdit = components['schemas']['VideoCutEdit'];

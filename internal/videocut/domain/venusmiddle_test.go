@@ -170,7 +170,12 @@ func TestFilmsWithoutACentreKeepTheirWindows(t *testing.T) {
 			film = next.Timeline
 			edited++
 			answer, _ := film.CandidatesAnswer(1+r.IntN(len(film.Shots)), r.IntN(2) == 0)
-			steps = append(steps, next, answer, film.Answer(true, false))
+			page := film.Answer(true, false)
+			for i := range page.Shots {
+				// How a shot comes in is worked out of the windows, not kept.
+				page.Shots[i].Transition = nil
+			}
+			steps = append(steps, next, answer, page)
 		}
 		encoded, err := json.Marshal(steps)
 		if err != nil {

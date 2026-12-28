@@ -19,8 +19,9 @@ type Editing interface {
 	// are incomplete and must be dropped; an error from each stops it.
 	Frames(ctx context.Context, file *os.File, request FramesRequest, each func(frame []byte) error) (FramesResult, error)
 	// Segment returns a piece of the film as MPEG-TS. Reading it to the
-	// end without an error means all of it came.
-	Segment(ctx context.Context, file *os.File, request SegmentRequest) (io.ReadCloser, error)
+	// end without an error means all of it came. before is the video the
+	// request's Transition comes in from, nil without one.
+	Segment(ctx context.Context, file, before *os.File, request SegmentRequest) (io.ReadCloser, error)
 	// Assemble returns the film as MP4, from the segments written one after
 	// another into video and the song.
 	Assemble(ctx context.Context, video, song *os.File, request AssembleRequest) (io.ReadCloser, error)
@@ -111,8 +112,12 @@ func sizedCall(ctx context.Context, dial dialer, op string, message any, files [
 	return &sized{body: response, left: header.Size}, nil
 }
 
-func segment(ctx context.Context, dial dialer, file *os.File, request SegmentRequest) (io.ReadCloser, error) {
-	return sizedCall(ctx, dial, OpSegment, segmentWire{Op: OpSegment, Ack: true, SegmentRequest: request}, []*os.File{file})
+func segment(ctx context.Context, dial dialer, file, before *os.File, request SegmentRequest) (io.ReadCloser, error) {
+	files := []*os.File{file}
+	if before != nil {
+		files = append(files, before)
+	}
+	return sizedCall(ctx, dial, OpSegment, segmentWire{Op: OpSegment, Ack: true, SegmentRequest: request}, files)
 }
 
 func assemble(ctx context.Context, dial dialer, video, song *os.File, request AssembleRequest) (io.ReadCloser, error) {
@@ -122,8 +127,8 @@ func assemble(ctx context.Context, dial dialer, video, song *os.File, request As
 func (c Client) Frames(ctx context.Context, file *os.File, request FramesRequest, each func([]byte) error) (FramesResult, error) {
 	return frames(ctx, c.dial, file, request, each)
 }
-func (c Client) Segment(ctx context.Context, file *os.File, request SegmentRequest) (io.ReadCloser, error) {
-	return segment(ctx, c.dial, file, request)
+func (c Client) Segment(ctx context.Context, file, before *os.File, request SegmentRequest) (io.ReadCloser, error) {
+	return segment(ctx, c.dial, file, before, request)
 }
 func (c Client) Assemble(ctx context.Context, video, song *os.File, request AssembleRequest) (io.ReadCloser, error) {
 	return assemble(ctx, c.dial, video, song, request)
@@ -132,8 +137,8 @@ func (c Client) Assemble(ctx context.Context, video, song *os.File, request Asse
 func (l Local) Frames(ctx context.Context, file *os.File, request FramesRequest, each func([]byte) error) (FramesResult, error) {
 	return frames(ctx, l.dial, file, request, each)
 }
-func (l Local) Segment(ctx context.Context, file *os.File, request SegmentRequest) (io.ReadCloser, error) {
-	return segment(ctx, l.dial, file, request)
+func (l Local) Segment(ctx context.Context, file, before *os.File, request SegmentRequest) (io.ReadCloser, error) {
+	return segment(ctx, l.dial, file, before, request)
 }
 func (l Local) Assemble(ctx context.Context, video, song *os.File, request AssembleRequest) (io.ReadCloser, error) {
 	return assemble(ctx, l.dial, video, song, request)

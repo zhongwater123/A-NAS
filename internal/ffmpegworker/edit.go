@@ -141,6 +141,36 @@ type SegmentRequest struct {
 	FadeFrames int     `json:"fadeFrames,omitempty"`
 	Offset     int     `json:"offset"`
 	LongFilm   bool    `json:"longFilm,omitempty"`
+	// Hold keeps the first frame that many frames before the source moves
+	// on: a segment that comes in earlier than its video has pictures for.
+	Hold int `json:"hold,omitempty"`
+	// Transition blends the segment's first frames with the picture before
+	// it, from a second video sent with the first. The segment is as long
+	// with it as without.
+	Transition *Transition `json:"transition,omitempty"`
+}
+
+// The kinds of Transition: the new picture fades in over the old one, is
+// wiped in from the right with a soft edge, or comes out of a white flash.
+const (
+	TransitionDissolve = "dissolve"
+	TransitionWipe     = "wipe"
+	TransitionFlash    = "flash"
+)
+
+// transitions are FFmpeg's names of the kinds (the xfade filter).
+var transitions = map[string]string{TransitionDissolve: "fade", TransitionWipe: "smoothleft", TransitionFlash: "fadewhite"}
+
+// Transition is what a segment comes in from: Frames frames of the video
+// before it, from Start seconds, slowed Slow times, Cropped or fitted on
+// black as SegmentRequest says. A video that ends sooner holds its last
+// frame.
+type Transition struct {
+	Kind    string  `json:"kind"`
+	Start   float64 `json:"start"`
+	Frames  int     `json:"frames"`
+	Slow    float64 `json:"slow,omitempty"`
+	Cropped bool    `json:"cropped,omitempty"`
 }
 
 // AssembleRequest makes the film: the segments' pictures copied as they are,
@@ -265,8 +295,13 @@ func (r FramesRequest) timeout() time.Duration {
 
 func (r SegmentRequest) validate() error {
 	if !finiteIn(r.Start, 0, 1e6) || r.Frames < 1 || r.Frames > maxSegment || r.Slow != 0 && !finiteIn(r.Slow, 1, math.MaxFloat64) ||
-		r.Blurred && r.Cropped || r.FadeFrames < 0 || r.FadeFrames > r.Frames || r.Offset < 0 || r.Offset > maxFilm-r.Frames {
+		r.Blurred && r.Cropped || r.FadeFrames < 0 || r.FadeFrames > r.Frames || r.Offset < 0 || r.Offset > maxFilm-r.Frames ||
+		r.Hold < 0 || r.Hold >= r.Frames {
 		return errors.New("invalid segment request")
+	}
+	if t := r.Transition; t != nil && (transitions[t.Kind] == "" || !finiteIn(t.Start, 0, 1e6) || t.Frames < 1 || t.Frames >= r.Frames ||
+		t.Slow != 0 && !finiteIn(t.Slow, 1, math.MaxFloat64) || r.Blurred) {
+		return errors.New("invalid transition")
 	}
 	return nil
 }
@@ -396,6 +431,57 @@ func (r SegmentRequest) picture() string {
 // source's last frame (#863). With the accurate seek, FFmpeg dropped those
 // frames and wrote nothing.
 //
+// A Transition's pictures are a second input, on descriptor 3 (as the song
+// is assembleCommand's), made the film's the same way; xfade blends them
+// with the segment's first frames and passes on the rest. xfade describes
+// the colours of all of it (their space, transfer, primaries and range) as
+// its first input's, so the pictures before are first laid over the
+// segment's own, which gives them its description.
+func (t Tools) segmentCommand(r SegmentRequest) (string, []string) {
+	args := append(editingFilters(), seekTo(r.Start)...)
+	args = append(args, "-i", "fd:")
+	fade := ""
+	if r.FadeFrames > 0 {
+		fade = ",fade=t=out:start_frame=" + strconv.Itoa(r.Frames-r.FadeFrames) + ":nb_frames=" + strconv.Itoa(r.FadeFrames)
+	}
+	filter, graph, from := "-vf", r.frames()+fade, "0:v:0"
+	if before := r.Transition; before != nil {
+		args = append(args, "-filter_complex_threads", editThreads, "-threads", editThreads)
+		args = append(args, seekTo(before.Start)...)
+		args = append(args, "-fd", "3", "-i", "fd:")
+		behind := SegmentRequest{Frames: before.Frames, Slow: before.Slow, Cropped: before.Cropped, Portrait: r.Portrait}
+		filter, from = "-filter_complex", "[film]"
+		graph = "[1:v:0]" + behind.frames() + "[behind];[0:v:0]" + r.frames() + ",split[shot][under];" +
+			"[under][behind]overlay=shortest=1:format=yuv420[before];[before][shot]xfade=transition=" + transitions[before.Kind] +
+			":duration=" + strconv.FormatFloat(float64(before.Frames)/FilmRate, 'f', 6, 64) + ":offset=0,format=yuv420p" + fade + from
+	}
+	offset := strconv.FormatFloat(float64(r.Offset)/FilmRate, 'f', 6, 64)
+	// Each segment starts with a fresh VBV buffer. Budget for up to 960
+	// half-second slots and 480 seconds of video under the 512 MiB file cap.
+	rate, buffer := "16M", "16M"
+	if r.LongFilm {
+		rate, buffer = "6M", "1M"
+	}
+	args = append(args, "-map", from, "-an", "-sn", "-dn",
+		filter, graph, "-frames:v", strconv.Itoa(r.Frames),
+		"-c:v", "libx264", "-preset", "veryfast", "-crf", "23", "-maxrate", rate, "-bufsize", buffer, "-pix_fmt", "yuv420p",
+		"-r", strconv.Itoa(FilmRate), "-threads", editThreads,
+		// Without it the first segment, whose B-frames start before zero, is
+		// moved two frames later than the others.
+		"-avoid_negative_ts", "disabled", "-output_ts_offset", offset, "-f", "mpegts", "pipe:1")
+	return t.FFmpeg, args
+}
+
+// seekTo starts the next input at start, keeping what the seek decodes.
+func seekTo(start float64) []string {
+	if start <= 0 {
+		return nil
+	}
+	return []string{"-noaccurate_seek", "-ss", seconds(start)}
+}
+
+// frames is the filter that makes the source r.Frames frames of the film.
+//
 // Measured with FFmpeg 6.1 and 7.1 (#863):
 //   - Nothing bounds the source by time: FFmpeg stops reading once
 //     trim=end_frame has the segment, as fast as with a bound for a shot in
@@ -417,7 +503,7 @@ func (r SegmentRequest) picture() string {
 //   - trim=end_frame follows fps: after the picture, the frames fps repeats
 //     between two slowed source frames are scaled before trim drops them,
 //     and fill the memory.
-func (t Tools) segmentCommand(r SegmentRequest) (string, []string) {
+func (r SegmentRequest) frames() string {
 	slow := min(r.Slow, stillSlow)
 	if slow == 0 {
 		slow = 1
@@ -426,29 +512,11 @@ func (t Tools) segmentCommand(r SegmentRequest) (string, []string) {
 	if slow != 1 {
 		graph += "setpts=if(lt(PTS\\,0)\\,PTS\\,if(lt(PTS\\,1/" + strconv.Itoa(2*FilmRate) + "/TB)\\,0\\," + strconv.FormatFloat(slow, 'f', -1, 64) + "*PTS)),"
 	}
-	graph += "fps=" + strconv.Itoa(FilmRate) + ":start_time=0,trim=end_frame=" + strconv.Itoa(r.Frames) + "," + turn(r.Turned) + r.picture()
-	if r.FadeFrames > 0 {
-		graph += ",fade=t=out:start_frame=" + strconv.Itoa(r.Frames-r.FadeFrames) + ":nb_frames=" + strconv.Itoa(r.FadeFrames)
+	graph += "fps=" + strconv.Itoa(FilmRate) + ":start_time=0,trim=end_frame=" + strconv.Itoa(r.Frames-r.Hold) + ","
+	if r.Hold > 0 {
+		graph += "tpad=start_mode=clone:start=" + strconv.Itoa(r.Hold) + ","
 	}
-	offset := strconv.FormatFloat(float64(r.Offset)/FilmRate, 'f', 6, 64)
-	args := editingFilters()
-	if r.Start > 0 {
-		args = append(args, "-noaccurate_seek", "-ss", seconds(r.Start))
-	}
-	// Each segment starts with a fresh VBV buffer. Budget for up to 960
-	// half-second slots and 480 seconds of video under the 512 MiB file cap.
-	rate, buffer := "16M", "16M"
-	if r.LongFilm {
-		rate, buffer = "6M", "1M"
-	}
-	args = append(args, "-i", "fd:", "-map", "0:v:0", "-an", "-sn", "-dn",
-		"-vf", graph, "-frames:v", strconv.Itoa(r.Frames),
-		"-c:v", "libx264", "-preset", "veryfast", "-crf", "23", "-maxrate", rate, "-bufsize", buffer, "-pix_fmt", "yuv420p",
-		"-r", strconv.Itoa(FilmRate), "-threads", editThreads,
-		// Without it the first segment, whose B-frames start before zero, is
-		// moved two frames later than the others.
-		"-avoid_negative_ts", "disabled", "-output_ts_offset", offset, "-f", "mpegts", "pipe:1")
-	return t.FFmpeg, args
+	return graph + turn(r.Turned) + r.picture()
 }
 
 // assembleCommand reads the segments on standard input and the song on
@@ -508,7 +576,9 @@ func allowEditStatus(ctx context.Context, conn *net.UnixConn) {
 func serveEditing(ctx context.Context, conn *net.UnixConn, tools Tools, op string, body []byte, files []*os.File) error {
 	invalid := func(err error) error { return writeFrame(conn, Response{Code: CodeInvalid, Message: err.Error()}, nil) }
 	want := map[string]int{OpFrames: 1, OpSegment: 1, OpAssemble: 2, OpProxy: 1}[op]
-	if len(files) != want {
+	// A segment with a transition takes a second video, checked once the
+	// request is read.
+	if len(files) != want && (op != OpSegment || len(files) != 2) {
 		return invalid(fmt.Errorf("%s takes %d file descriptors", op, want))
 	}
 	if tools.FFmpeg == "" {
@@ -545,11 +615,15 @@ func serveEditing(ctx context.Context, conn *net.UnixConn, tools Tools, op strin
 		if err := request.validate(); err != nil {
 			return invalid(err)
 		}
+		if (request.Transition != nil) != (len(files) == 2) {
+			return invalid(errors.New("a transition takes the video before the segment's, and only it does"))
+		}
 		ctx, stop := editDeadline(ctx, conn, segmentTimeout)
 		defer stop()
 		program, args := tools.segmentCommand(request.SegmentRequest)
 		command, stderr := newCommand(ctx, program, args, true)
 		command.Stdin = files[0]
+		command.ExtraFiles = files[1:]
 		stdout := &limitedBuffer{limit: maxSegmentSize}
 		command.Stdout = stdout
 		err := command.Run()

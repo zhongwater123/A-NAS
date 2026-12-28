@@ -414,6 +414,17 @@ schemas:
       anchor: { type: boolean, description: "锚点: changed by the member, so automatic changes leave it." }
       fitted: { type: boolean, description: "Its video's orientation is not the film's: cropped to the film's in the middle (M4-2)." }
       takenAt: { type: string, format: date-time }
+      transition: { $ref: "#/schemas/VideoCutTransition" }
+  VideoCutTransition:
+    type: object
+    additionalProperties: false
+    required: [kind, duration]
+    description: >-
+      How the shot comes in, half before its start and half after, over what the shot before goes on to show; absent for
+      a straight cut. The server works it out from the timeline, and the export has the same.
+    properties:
+      kind: { type: string, enum: [dissolve, wipe, flash], description: "叠化, 推移 (from the right), 闪白." }
+      duration: { type: number, exclusiveMinimum: 0 }
   VideoCutTimeline:
     type: object
     additionalProperties: false

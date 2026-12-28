@@ -19,15 +19,13 @@ type VenusTimelineAnswer struct {
 }
 
 // Answer is timeline as the film page reads it, with whether the server has
-// a step to undo and one to redo.
+// a step to undo and one to redo, and how each shot comes in.
 func (timeline VenusTimeline) Answer(canUndo, canRedo bool) VenusTimelineAnswer {
-	shots := timeline.Shots
-	if timeline.Centre != "" {
+	shots := slices.Clone(timeline.Shots)
+	for i, transition := range venusTransitions(timeline) {
 		// What editing keeps with a shot is not VideoCutShot's.
-		shots = slices.Clone(shots)
-		for i := range shots {
-			shots[i].Around = nil
-		}
+		shots[i].Around = nil
+		shots[i].Transition = transition
 	}
 	return VenusTimelineAnswer{Revision: timeline.Revision, Duration: timeline.Duration, Parts: timeline.Parts, Shots: shots,
 		CanUndo: canUndo, CanRedo: canRedo}

@@ -352,7 +352,10 @@ func (e *editing) Frames(_ context.Context, _ *os.File, request ffmpegworker.Fra
 	return ffmpegworker.FramesResult{}, nil
 }
 
-func (e *editing) Segment(ctx context.Context, _ *os.File, request ffmpegworker.SegmentRequest) (io.ReadCloser, error) {
+func (e *editing) Segment(ctx context.Context, _, before *os.File, request ffmpegworker.SegmentRequest) (io.ReadCloser, error) {
+	if (before != nil) != (request.Transition != nil) {
+		return nil, ffmpegworker.ErrInvalid
+	}
 	e.mu.Lock()
 	e.segments++
 	e.requests = append(e.requests, request)

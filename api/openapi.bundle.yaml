@@ -21217,6 +21217,24 @@ components:
           maxItems: 1000
           items:
             $ref: '#/components/schemas/VideoCutProjectAsset'
+    VideoCutTransition:
+      type: object
+      additionalProperties: false
+      required:
+        - kind
+        - duration
+      description: How the shot comes in, half before its start and half after, over what the shot before goes on to show; absent for a straight cut. The server works it out from the timeline, and the export has the same.
+      properties:
+        kind:
+          type: string
+          enum:
+            - dissolve
+            - wipe
+            - flash
+          description: 叠化, 推移 (from the right), 闪白.
+        duration:
+          type: number
+          exclusiveMinimum: 0
     VideoCutShot:
       type: object
       additionalProperties: false
@@ -21284,6 +21302,8 @@ components:
         takenAt:
           type: string
           format: date-time
+        transition:
+          $ref: '#/components/schemas/VideoCutTransition'
     VideoCutTimeline:
       type: object
       additionalProperties: false
