@@ -21,6 +21,21 @@ const field = "input:not([type=file], [type=hidden]), select, textarea";
 const first =
   "input:enabled:not([type=file], [type=hidden], [type=date], [type=checkbox], [type=radio]), select:enabled, textarea:enabled";
 
+// Radix hears Escape on the document for whichever dialog is on top,
+// including the unsaved changes question. Keep the body fallback when
+// no control has focus.
+function handleEscape(
+  event: KeyboardEvent,
+  container: HTMLElement | null,
+  content: HTMLElement | null,
+  onEscape?: (event: KeyboardEvent) => void,
+) {
+  const target = event.target instanceof Element ? event.target : null;
+  const elsewhere = container && target && target !== target.ownerDocument.body && !container.contains(target);
+  if (elsewhere || escapeBelongsElsewhere(event, content)) event.preventDefault();
+  else onEscape?.(event);
+}
+
 export function Modal({
   title,
   container,
@@ -87,13 +102,7 @@ export function Modal({
             const start = lastPointerWasTouch() ? null : content.current?.querySelector<HTMLElement>(first);
             (start ?? content.current)?.focus();
           }}
-          onEscapeKeyDown={(event) => {
-            const target = event.target instanceof Element ? event.target : null;
-            const window = container.current;
-            const elsewhere = window && target && target !== target.ownerDocument.body && !window.contains(target);
-            if (elsewhere || escapeBelongsElsewhere(event, content.current)) event.preventDefault();
-            else onEscape?.(event);
-          }}
+          onEscapeKeyDown={(event) => handleEscape(event, container.current, content.current, onEscape)}
         >
           <header className={styles.fcModalHead}>
             <Dialog.Title>{title}</Dialog.Title>
@@ -139,6 +148,7 @@ function Unsaved({
   onStay: () => void;
   onDiscard: () => void;
 }) {
+  const content = useRef<HTMLDivElement>(null);
   const stay = useRef<HTMLButtonElement>(null);
   return (
     <Dialog.Root
@@ -151,10 +161,12 @@ function Unsaved({
       <Dialog.Portal container={container.current}>
         <Backdrop className={styles.over} onPress={onStay} />
         <Dialog.Content
+          ref={content}
           role="alertdialog"
           className={`${styles.fcModal} ${styles.unsaved}`}
           aria-describedby={undefined}
           onInteractOutside={(event) => event.preventDefault()}
+          onEscapeKeyDown={(event) => handleEscape(event, container.current, content.current)}
           onOpenAutoFocus={(event) => {
             event.preventDefault();
             stay.current?.focus();
