@@ -366,6 +366,11 @@ func (s *Service) placeUpload(ctx context.Context, actor accounts.User, spaceID,
 			}
 			return "", err
 		}
+		// A concurrent folder move takes the temporary along with it.
+		if parentPath, err = s.parentPath(ctx, root, spaceID, upload.ParentID); err != nil {
+			return "", err
+		}
+		temporary = filepath.Join(parentPath, upload.temporary)
 	}
 	// Renames never replace, so a name taken in the meantime keeps both.
 	for number := range maxNumberedCopies + 1 {

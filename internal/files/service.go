@@ -306,10 +306,9 @@ func (s *Service) trashEntry(ctx context.Context, actor accounts.User, spaceID, 
 		return TrashItem{}, err
 	}
 	destination := filepath.Join(root, filepath.FromSlash(trashRelative))
-	unrecorded := func(err error) error {
-		relative, _ := filepath.Rel(root, source)
-		return &unrecordedTrash{move: trashMove{id: trashID, relative: trashRelative, entry: entry, from: filepath.ToSlash(relative), expected: expected}, err: err}
-	}
+	relative, _ := filepath.Rel(root, source)
+	move := trashMove{id: trashID, relative: trashRelative, entry: entry, from: filepath.ToSlash(relative), expected: expected}
+	unrecorded := func(err error) error { return &unrecordedTrash{move: move, err: err} }
 	if err := s.fs.Rename(ctx, source, destination); err != nil {
 		cleanup, cancel := context.WithTimeout(context.WithoutCancel(ctx), s.trashUndoWithin)
 		defer cancel()
@@ -322,6 +321,13 @@ func (s *Service) trashEntry(ctx context.Context, actor accounts.User, spaceID, 
 	rollback := func(err error) error {
 		cleanup, cancel := context.WithTimeout(context.WithoutCancel(ctx), s.trashUndoWithin)
 		defer cancel()
+		if expected != nil {
+			info, statErr := s.fs.Lstat(cleanup, destination)
+			if statErr != nil || s.undoReplacement(cleanup, root, destination, move, info) != nil {
+				return unrecorded(err)
+			}
+			return err
+		}
 		if s.fs.Rename(cleanup, destination, source) != nil {
 			return unrecorded(err)
 		}
@@ -344,31 +350,28 @@ func (s *Service) trashEntry(ctx context.Context, actor accounts.User, spaceID, 
 		return TrashItem{}, rollback(err)
 	}
 	now := s.now().UTC()
-	tx, err := s.store.db.BeginTx(ctx, nil)
-	if err != nil {
-		return TrashItem{}, rollback(err)
-	}
-	defer func() { _ = tx.Rollback() }()
-	from, to := below(oldRelative)
-	if _, err := tx.ExecContext(ctx, `
+	// End the transaction before rollback looks up the parent and inode.
+	err = sqlitedb.WithTx(ctx, s.store.db, func(tx *sql.Tx) error {
+		from, to := below(oldRelative)
+		if _, err := tx.ExecContext(ctx, `
 UPDATE entries
 SET relative_path = ? || substr(relative_path, length(?) + 1), trashed = 1, trash_id = ?
 WHERE space_id = ? AND trashed = 0 AND (relative_path = ? OR relative_path >= ? AND relative_path < ?)`,
-		trashRelative, oldRelative, trashID, spaceID, oldRelative, from, to); err != nil {
-		return TrashItem{}, rollback(err)
-	}
-	// Earlier items deleted from these folders keep where the folders were.
-	if _, err := tx.ExecContext(ctx, `
+			trashRelative, oldRelative, trashID, spaceID, oldRelative, from, to); err != nil {
+			return err
+		}
+		// Earlier items deleted from these folders keep where the folders were.
+		if _, err := tx.ExecContext(ctx, `
 UPDATE trash SET original_path = (
     SELECT ? || substr(p.relative_path, length(?) + 1) FROM entries p WHERE p.id = trash.original_parent_id)
 WHERE original_parent_id IN (SELECT id FROM entries WHERE trash_id = ? AND kind = 'directory')`,
-		oldRelative, trashRelative, trashID); err != nil {
-		return TrashItem{}, rollback(err)
-	}
-	if err := insertTrash(ctx, tx, trashMove{id: trashID, relative: trashRelative, entry: entry, from: oldRelative}, actor.ID, now); err != nil {
-		return TrashItem{}, rollback(err)
-	}
-	if err := tx.Commit(); err != nil {
+			oldRelative, trashRelative, trashID); err != nil {
+			return err
+		}
+		move.from = oldRelative
+		return insertTrash(ctx, tx, move, actor.ID, now)
+	})
+	if err != nil {
 		return TrashItem{}, rollback(err)
 	}
 	if auditDelete {
@@ -384,6 +387,7 @@ type trashMove struct {
 	entry        Entry
 	from         string
 	expected     *replacedFile
+	restoreOwner string // only restores need the next trash scan to retry
 }
 
 // unrecordedTrash is the failure of a move to the recycle bin that may have
@@ -404,7 +408,7 @@ VALUES(?,?,?,?,?,?,?,?,?)`, move.id, move.entry.ID, move.entry.SpaceID, move.ent
 	return err
 }
 
-// undoReplacement returns a different file caught by a replacing upload
+// undoReplacement returns the object caught by a failed replacement
 // to its folder. Either the folder or the name may have moved meanwhile.
 func (s *Service) undoReplacement(ctx context.Context, root, destination string, move trashMove, info FileInfo) error {
 	parent, err := s.parentPath(ctx, root, move.entry.SpaceID, move.entry.ParentID)
@@ -413,12 +417,10 @@ func (s *Service) undoReplacement(ctx context.Context, root, destination string,
 	}
 	for number := range maxNumberedCopies + 1 {
 		info.Name = restoredName(move.entry.Name, EntryKind(info.Kind), number)
-		if number > 0 {
-			if _, taken, err := s.caseTwin(ctx, move.entry.SpaceID, move.entry.ParentID, info.Name, ""); err != nil {
-				return err
-			} else if taken {
-				continue
-			}
+		if _, taken, err := s.caseTwin(ctx, move.entry.SpaceID, move.entry.ParentID, info.Name, ""); err != nil {
+			return err
+		} else if taken {
+			continue
 		}
 		target := filepath.Join(parent, info.Name)
 		relative, err := filepath.Rel(root, target)
@@ -714,12 +716,21 @@ func (s *Service) reconcileSambaTrash(ctx context.Context, actor accounts.User, 
 	// A scan normally lists a directory immediately before its children.
 	var recentPrefix string
 	knownDirectories := make(map[string]bool)
-	// Until the upload settles a lost reply, the container and all its
-	// children belong to that operation, not to SMB recycle.
-	for pending := range order.unresolvedTrash() {
+	// This scan predates any recovery below. Skip the entire container
+	// even if the move is settled successfully in this pass.
+	for pending, move := range order.unresolvedTrash() {
 		if container, ok := strings.CutPrefix(path.Dir(pending), userRelative+"/"); ok {
 			knownDirectories[container] = true
 			recentPrefix = container + "/"
+			if move.restoreOwner == actor.ID {
+				if _, _, err := s.authorizedSpace(ctx, actor, space.ID, true); err != nil {
+					continue
+				}
+				imported = true
+				if _, err := s.findUnrecorded(ctx, actor, root, move); err == nil {
+					order.holdTrash(&move, false)
+				}
+			}
 		}
 	}
 	for _, item := range entries {
@@ -930,6 +941,20 @@ FROM trash t LEFT JOIN entries e ON e.id = t.entry_id WHERE t.id = ?`, trashID).
 	if conflict == ConflictReplace {
 		replaced, err = s.trashForReplacement(ctx, actor, item.SpaceID, root, targetParentID, parent, targetName, nil)
 		if err != nil {
+			// Unlike an upload, a restore has no session to retry cleanup.
+			var pending *unrecordedTrash
+			if errors.As(err, &pending) {
+				cleanup, cancel := context.WithTimeout(context.WithoutCancel(ctx), s.trashUndoWithin)
+				defer cancel()
+				if _, settleErr := s.findUnrecorded(cleanup, actor, root, pending.move); settleErr != nil {
+					pending.move.restoreOwner = actor.ID
+					s.order(item.SpaceID).holdTrash(&pending.move, true)
+					return Restored{}, errors.Join(err, settleErr)
+				}
+			}
+			return Restored{}, err
+		}
+		if parent, err = s.parentPath(ctx, root, item.SpaceID, targetParentID); err != nil {
 			return Restored{}, err
 		}
 	}
@@ -1860,7 +1885,7 @@ func (s *Service) writeScan(ctx context.Context, spaceID, root string, sc scope,
 	if err != nil {
 		return false, err
 	}
-	if sc.whole() {
+	if !sc.shallow {
 		parked, err := parkPendingTrash(ctx, tx, spaceID, s.order(spaceID).unresolvedTrash(), known, seen)
 		if err != nil {
 			return false, err

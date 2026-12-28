@@ -38,8 +38,8 @@ type spaceOrder struct {
 	wholeWritten uint64
 	wholeAt      time.Time
 	// A replacement with no rename reply may still own a recycle
-	// container until the next commit attempt or cancellation.
-	pendingTrash map[string]Entry
+	// container until upload retry, cancellation or a trash scan.
+	pendingTrash map[string]trashMove
 }
 
 func (o *spaceOrder) holdTrash(move *trashMove, hold bool) {
@@ -50,12 +50,12 @@ func (o *spaceOrder) holdTrash(move *trashMove, hold bool) {
 		return
 	}
 	if o.pendingTrash == nil {
-		o.pendingTrash = make(map[string]Entry)
+		o.pendingTrash = make(map[string]trashMove)
 	}
-	o.pendingTrash[move.relative] = move.entry
+	o.pendingTrash[move.relative] = *move
 }
 
-func (o *spaceOrder) unresolvedTrash() map[string]Entry {
+func (o *spaceOrder) unresolvedTrash() map[string]trashMove {
 	o.mu.Lock()
 	defer o.mu.Unlock()
 	return maps.Clone(o.pendingTrash)

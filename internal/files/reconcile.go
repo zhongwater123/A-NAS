@@ -252,19 +252,20 @@ func dropMissing(ctx context.Context, q queryer, spaceID string, sc scope, known
 	return wrote, nil
 }
 
-// A whole scan cannot see into a pending replacement's recycle container.
-// Treat a missing candidate as a partial listing would until the upload
-// checks what actually moved. Other missing rows still expire normally.
-func parkPendingTrash(ctx context.Context, q queryer, spaceID string, pending map[string]Entry, known map[uint64]knownRow, seen map[uint64]struct{}) (bool, error) {
+// Both a subtree and a whole scan must keep a pending directory together.
+// Otherwise a subtree pass unplaces each child separately and the next
+// whole scan deletes them before the replacement can be undone.
+func parkPendingTrash(ctx context.Context, q queryer, spaceID string, pending map[string]trashMove, known map[uint64]knownRow, seen map[uint64]struct{}) (bool, error) {
 	if len(pending) == 0 {
 		return false, nil
 	}
 	type location struct{ parentID, name string }
 	locations := make(map[location]bool, len(pending))
-	for _, entry := range pending {
-		locations[location{entry.ParentID, entry.Name}] = true
+	for _, move := range pending {
+		locations[location{move.entry.ParentID, move.entry.Name}] = true
 	}
 	roots := make(map[uint64]knownRow)
+	var folders []string
 	for inode, row := range known {
 		if _, present := seen[inode]; present {
 			continue
@@ -272,16 +273,33 @@ func parkPendingTrash(ctx context.Context, q queryer, spaceID string, pending ma
 		if locations[location{row.parentID, row.name}] {
 			roots[inode] = row
 			delete(known, inode)
+			if row.kind == EntryKindDirectory {
+				folders = append(folders, row.id)
+			}
+		}
+	}
+	if len(folders) > 0 {
+		children := make(map[string][]uint64)
+		for inode, row := range known {
+			if _, present := seen[inode]; !present {
+				children[row.parentID] = append(children[row.parentID], inode)
+			}
+		}
+		for len(folders) > 0 {
+			last := len(folders) - 1
+			id := folders[last]
+			folders = folders[:last]
+			for _, inode := range children[id] {
+				if child := known[inode]; child.kind == EntryKindDirectory {
+					folders = append(folders, child.id)
+				}
+				delete(known, inode)
+			}
 		}
 	}
 	for rootInode, root := range roots {
 		if root.kind == EntryKindDirectory {
-			for inode, row := range known {
-				if strings.HasPrefix(row.relativePath, root.relativePath+"/") {
-					delete(known, inode)
-				}
-			}
-			// Membership above uses the pre-scan paths. Registration may
+			// Membership above uses the pre-scan IDs. Registration may
 			// already have unplaced this tree to make room for a new
 			// folder at the same path. Never move the new children too.
 			if err := q.QueryRowContext(ctx, "SELECT relative_path FROM entries WHERE id = ?", root.id).Scan(&root.relativePath); err != nil {

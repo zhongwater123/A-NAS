@@ -16,7 +16,16 @@ import (
 type replacementWindow struct {
 	files.FileSystem
 	before    func()
+	after     func()
 	loseReply bool
+	offline   bool
+}
+
+func (w *replacementWindow) Lstat(ctx context.Context, name string) (files.FileInfo, error) {
+	if w.offline && filepath.Base(name) == "content" {
+		return files.FileInfo{}, errBrokerGone
+	}
+	return w.FileSystem.Lstat(ctx, name)
 }
 
 func (w *replacementWindow) Rename(ctx context.Context, from, to string) error {
@@ -28,6 +37,9 @@ func (w *replacementWindow) Rename(ctx context.Context, from, to string) error {
 	before()
 	if err := w.FileSystem.Rename(ctx, from, to); err != nil {
 		return err
+	}
+	if w.after != nil {
+		w.after()
 	}
 	if w.loseReply {
 		return errBrokerGone
@@ -46,6 +58,7 @@ func TestReplacementCommitDoesNotRecycleNewArrival(t *testing.T) {
 		{"listed before retry", true, false, "list"},
 		{"reconciled before retry", true, false, "reconcile"},
 		{"original name taken again", true, false, "third"},
+		{"case variant taken", true, false, "case"},
 		{"same inode edited", false, true, ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -75,6 +88,7 @@ func TestReplacementCommitDoesNotRecycleNewArrival(t *testing.T) {
 				currentID = first.Entry.ID
 			}
 			saved, err := f.service.CommitUpload(f.ctx, f.alice, late)
+			var third string
 			if tc.lost {
 				if !errors.Is(err, errBrokerGone) || !late.Retryable(err) {
 					t.Fatalf("lost reply = %v", err)
@@ -88,17 +102,24 @@ func TestReplacementCommitDoesNotRecycleNewArrival(t *testing.T) {
 					if err := f.service.ReconcileVisibleSpaces(f.ctx, f.alice); err != nil {
 						t.Fatal(err)
 					}
-				case "third":
-					if err := os.WriteFile(filepath.Join(f.root, request.Name), []byte("third"), 0o600); err != nil {
+				case "third", "case":
+					third = request.Name
+					if tc.meanwhile == "case" {
+						third = strings.ToUpper(third)
+					}
+					if err := os.WriteFile(filepath.Join(f.root, third), []byte("third"), 0o600); err != nil {
 						t.Fatal(err)
+					}
+					if tc.meanwhile == "case" {
+						f.names(t, "")
 					}
 				}
 				saved, err = f.service.CommitUpload(f.ctx, f.alice, late)
 			}
 			currentName := request.Name
-			if tc.meanwhile == "third" {
+			if third != "" {
 				currentName = "draft (恢复).txt"
-				if data, err := os.ReadFile(filepath.Join(f.root, request.Name)); err != nil || string(data) != "third" {
+				if data, err := os.ReadFile(filepath.Join(f.root, third)); err != nil || string(data) != "third" {
 					t.Errorf("latest file = %q, %v", data, err)
 				}
 			}
@@ -122,9 +143,9 @@ func TestReplacementCommitDoesNotRecycleNewArrival(t *testing.T) {
 }
 
 func TestReplacementUndoFollowsMovedParent(t *testing.T) {
-	for _, action := range []string{"retry", "cancel"} {
+	for _, action := range []string{"immediate", "retry", "cancel"} {
 		t.Run(action, func(t *testing.T) {
-			w := &replacementWindow{loseReply: true}
+			w := &replacementWindow{loseReply: action != "immediate"}
 			f := newUploadFixtureOn(t, func(volume string) files.FileSystem {
 				w.FileSystem = files.NewRootFileSystem(volume, true)
 				return w
@@ -141,14 +162,21 @@ func TestReplacementUndoFollowsMovedParent(t *testing.T) {
 			}
 			var current files.CommittedUpload
 			w.before = func() { current = f.send(t, request, "current") }
-			if _, err := f.service.CommitUpload(f.ctx, f.alice, late); !errors.Is(err, errBrokerGone) {
-				t.Fatalf("lost reply = %v", err)
+			moveParent := func() {
+				if _, err := f.service.Move(f.ctx, f.alice, dir.ID, "", "", "archive"); err != nil {
+					t.Fatal(err)
+				}
+				if _, err := f.service.CreateDirectory(f.ctx, f.alice, f.space.ID, "", "docs"); err != nil {
+					t.Fatal(err)
+				}
 			}
-			if _, err := f.service.Move(f.ctx, f.alice, dir.ID, "", "", "archive"); err != nil {
-				t.Fatal(err)
-			}
-			if _, err := f.service.CreateDirectory(f.ctx, f.alice, f.space.ID, "", "docs"); err != nil {
-				t.Fatal(err)
+			if action == "immediate" {
+				w.after = moveParent
+			} else {
+				if _, err := f.service.CommitUpload(f.ctx, f.alice, late); !errors.Is(err, errBrokerGone) {
+					t.Fatalf("lost reply = %v", err)
+				}
+				moveParent()
 			}
 			if action == "cancel" {
 				if err := f.service.AbortUpload(f.ctx, f.alice, late); err != nil {
@@ -170,23 +198,98 @@ func TestReplacementUndoFollowsMovedParent(t *testing.T) {
 	}
 }
 
-func TestReplacementUndoKeepsDirectoryTogether(t *testing.T) {
-	for _, name := range []string{"", "child", "distinct"} {
-		t.Run("replacement child "+name, func(t *testing.T) {
-			checkReplacementDirectory(t, name)
+func TestReplacementRestoreKeepsUnexpectedDirectory(t *testing.T) {
+	for _, name := range []string{"name taken during rollback", "lost reply", "offline until next scan"} {
+		t.Run(name, func(t *testing.T) {
+			lost := name != "name taken during rollback"
+			w := &replacementWindow{loseReply: lost}
+			f := newUploadFixtureOn(t, func(volume string) files.FileSystem {
+				w.FileSystem = files.NewRootFileSystem(volume, true)
+				return w
+			})
+			request := files.UploadRequest{Name: "draft.txt"}
+			old := f.send(t, request, "old")
+			item, err := f.service.Delete(f.ctx, f.alice, f.space.ID, old.Entry.ID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			current := f.send(t, request, "current")
+			var child files.Entry
+			w.before = func() {
+				if _, err := f.service.Move(f.ctx, f.alice, current.Entry.ID, "", "", "other.txt"); err != nil {
+					t.Fatal(err)
+				}
+				dir, err := f.service.CreateDirectory(f.ctx, f.alice, f.space.ID, "", request.Name)
+				if err != nil {
+					t.Fatal(err)
+				}
+				child = f.send(t, files.UploadRequest{ParentID: dir.ID, Name: "child"}, "keep").Entry
+			}
+			w.after = func() {
+				w.offline = name == "offline until next scan"
+				if err := os.WriteFile(filepath.Join(f.root, request.Name), []byte("third"), 0o600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			saved, err := f.service.Restore(f.ctx, f.alice, item.ID, "", "", files.ConflictReplace)
+			if lost {
+				if !errors.Is(err, errBrokerGone) {
+					t.Fatalf("lost reply = %v", err)
+				}
+			} else if err != nil || saved.Replaced || saved.Name != "draft (恢复).txt" {
+				t.Errorf("restore = %+v, %v", saved, err)
+			}
+			if w.offline {
+				if err := f.service.ReconcileVisibleSpaces(f.ctx, f.alice); err != nil {
+					t.Fatal(err)
+				}
+				w.offline = false
+			}
+			items, err := f.service.ListTrash(f.ctx, f.alice)
+			if err != nil || (lost && (len(items) != 1 || items[0].ID != item.ID)) || (!lost && len(items) != 0) {
+				t.Errorf("unexpected trash: %+v, %v", items, err)
+			}
+			childPath := "draft.txt (恢复)/child"
+			if _, path, err := f.service.Lookup(f.ctx, f.alice, child.ID); err != nil || path != childPath {
+				t.Errorf("child path = %q, %v", path, err)
+			}
+			for path, want := range map[string]string{childPath: "keep", request.Name: "third", "other.txt": "current"} {
+				if data, err := os.ReadFile(filepath.Join(f.root, path)); err != nil || string(data) != want {
+					t.Errorf("%s = %q, %v, want %q", path, data, err, want)
+				}
+			}
 		})
 	}
 }
 
-func checkReplacementDirectory(t *testing.T, newcomer string) {
+func TestReplacementUndoKeepsDirectoryTogether(t *testing.T) {
+	for _, name := range []string{"", "child", "distinct"} {
+		t.Run("replacement child "+name, func(t *testing.T) {
+			checkReplacementDirectory(t, name, false)
+		})
+	}
+	t.Run("subtree before whole", func(t *testing.T) {
+		checkReplacementDirectory(t, "", true)
+	})
+}
+
+func checkReplacementDirectory(t *testing.T, newcomer string, subtree bool) {
 	t.Helper()
 	w := &replacementWindow{loseReply: true}
 	f := newUploadFixtureOn(t, func(volume string) files.FileSystem {
 		w.FileSystem = files.NewRootFileSystem(volume, true)
 		return w
 	})
-	original := f.send(t, files.UploadRequest{Name: "draft.txt"}, "old")
-	late := f.begin(t, files.UploadRequest{Name: "draft.txt", Size: 4, Conflict: files.ConflictReplace})
+	var parentID string
+	if subtree {
+		dir, err := f.service.CreateDirectory(f.ctx, f.alice, f.space.ID, "", "docs")
+		if err != nil {
+			t.Fatal(err)
+		}
+		parentID = dir.ID
+	}
+	original := f.send(t, files.UploadRequest{ParentID: parentID, Name: "draft.txt"}, "old")
+	late := f.begin(t, files.UploadRequest{ParentID: parentID, Name: "draft.txt", Size: 4, Conflict: files.ConflictReplace})
 	if _, err := f.service.WriteUpload(f.ctx, late, 0, strings.NewReader("late")); err != nil {
 		t.Fatal(err)
 	}
@@ -195,7 +298,7 @@ func checkReplacementDirectory(t *testing.T, newcomer string) {
 		if _, err := f.service.Move(f.ctx, f.alice, original.Entry.ID, "", "", "other.txt"); err != nil {
 			t.Fatal(err)
 		}
-		dir, err := f.service.CreateDirectory(f.ctx, f.alice, f.space.ID, "", "draft.txt")
+		dir, err := f.service.CreateDirectory(f.ctx, f.alice, f.space.ID, parentID, "draft.txt")
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -206,6 +309,11 @@ func checkReplacementDirectory(t *testing.T, newcomer string) {
 	}
 	if items, err := f.service.ListTrash(f.ctx, f.alice); err != nil || len(items) != 0 {
 		t.Errorf("unresolved move exposed as deleted files: %v, %v", items, err)
+	}
+	if subtree {
+		if _, err := f.service.Tree(f.ctx, f.alice, f.space.ID, parentID); err != nil {
+			t.Fatal(err)
+		}
 	}
 	// A different writer can claim the path before the next whole scan.
 	// A matching child name conflicts if the new subtree is parked twice.
