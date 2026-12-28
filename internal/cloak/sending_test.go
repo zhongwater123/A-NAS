@@ -3,7 +3,9 @@ package cloak
 import (
 	"context"
 	"os"
+	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 )
 
@@ -75,10 +77,61 @@ func TestALetterTheServerTookIsNeverLost(t *testing.T) {
 	if err != nil || !strings.Contains(todoText(todo), "可能已寄出") {
 		t.Fatalf("todo = %+v, %v", todo, err)
 	}
+	// The desktop says it too.
+	if notices, err := s.Notices("ben"); err != nil || !slices.ContainsFunc(notices, func(n Notice) bool {
+		return n.Kind == TodoUnconfirmed && n.BrokerName == "TruthFinder, LLC"
+	}) {
+		t.Fatalf("notices = %+v, %v", notices, err)
+	}
 	refused(t, s, "ben", ToolSendLetters, map[string]any{"profile": "self", "brokers": []string{"truthfinder"}}, "")
 	if n := fake.sentCount(); n != 1 {
 		t.Fatalf("%d letters went out", n)
 	}
+}
+
+// While a letter is on its way nobody is told that it may have gone out:
+// the desktop reads this every minute, and a batch takes a while.
+func TestALetterOnItsWayIsNoReminder(t *testing.T) {
+	fake := newFakeMail(t)
+	s, _ := newTestService(t, fake.transport())
+	ben := saveSelf(t, s, "ben", "Ben Sample", "TX")
+	if _, err := s.SetMailbox("ben", fake.mailbox("ben@mail.test", "Ben Sample")); err != nil {
+		t.Fatal(err)
+	}
+	var during []string
+	fake.taken = func() {
+		c := caseOf(t, s, ben.ID, "truthfinder")
+		during = append(during, s.view(c, s.now()).Label)
+		if !c.Unconfirmed || unconfirmedNotice(t, s, "ben") {
+			t.Errorf("on its way: %+v", c)
+		}
+	}
+	confirm(t, s, "ben", ToolSendLetters, map[string]any{"profile": "self", "brokers": []string{"truthfinder"}}, nil)
+	if !slices.Equal(during, []string{"正在寄"}) || unconfirmedNotice(t, s, "ben") {
+		t.Fatalf("labels %q, notice after %v", during, unconfirmedNotice(t, s, "ben"))
+	}
+}
+
+// A letter whose answer never came is no longer on its way: the member is
+// asked to look for it.
+func TestALetterLeftWithoutAnAnswerIsAReminder(t *testing.T) {
+	fake := newFakeMail(t)
+	s, _ := newTestService(t, fake.transport())
+	saveSelf(t, s, "ben", "Ben Sample", "TX")
+	m := fake.mailbox("ben@mail.test", "Ben Sample")
+	m.SMTPPort = fake.flakySMTP(t, new(atomic.Int32), func() string { return "" })
+	if _, err := s.SetMailbox("ben", m); err != nil {
+		t.Fatal(err)
+	}
+	confirm(t, s, "ben", ToolSendLetters, map[string]any{"profile": "self", "brokers": []string{"truthfinder"}}, nil)
+	if !unconfirmedNotice(t, s, "ben") {
+		t.Fatalf("notices = %+v", noticesOf(t, s, "ben"))
+	}
+}
+
+func unconfirmedNotice(t *testing.T, s *Service, account string) bool {
+	t.Helper()
+	return slices.ContainsFunc(noticesOf(t, s, account), func(n Notice) bool { return n.Kind == TodoUnconfirmed })
 }
 
 // A letter the server refused did not go out: its broker can get a letter

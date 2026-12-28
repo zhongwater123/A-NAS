@@ -23,7 +23,7 @@ import (
 // The cloak's mailbox is the member's own: set on the web, shown back
 // without its password, checked without sending anything, and gone when
 // deleted. The status page shows the member's profiles without what they
-// hold beyond the name and state.
+// hold beyond the name and state, and the desktop tells what waits once.
 func TestCloakMailboxIsTheMembersOwn(t *testing.T) {
 	dir := t.TempDir()
 	store, err := accounts.OpenSQLite(filepath.Join(dir, "accounts.db"))
@@ -171,5 +171,24 @@ func TestCloakMailboxIsTheMembersOwn(t *testing.T) {
 	status = client.do(http.MethodGet, cloakapi.StatusPath, "", nil, http.StatusOK).Body.String()
 	if !strings.Contains(status, "“发信邮箱”里填") || strings.Contains(status, "不经过对话") || strings.Contains(status, "cloak_") {
 		t.Fatalf("the settings page's todo = %s", status)
+	}
+
+	// Without a mailbox, the desktop tells the member once, as it does each
+	// broker that takes no email.
+	var notices struct {
+		Items []cloak.Notice `json:"items"`
+	}
+	told := client.do(http.MethodGet, cloakapi.NoticesPath, "", nil, http.StatusOK)
+	if err := json.Unmarshal(told.Body.Bytes(), &notices); err != nil || len(notices.Items) < 2 || notices.Items[0].Kind != cloak.TodoMailbox ||
+		notices.Items[1].Kind != cloak.TodoBrokerTask {
+		t.Fatalf("notices = %s", told.Body.String())
+	}
+	keys := make([]string, len(notices.Items))
+	for i, n := range notices.Items {
+		keys[i] = `"` + n.Key + `"`
+	}
+	client.do(http.MethodPost, cloakapi.NoticesSeenPath, `{"keys":[`+strings.Join(keys, ",")+`]}`, nil, http.StatusNoContent)
+	if left := client.do(http.MethodGet, cloakapi.NoticesPath, "", nil, http.StatusOK).Body.String(); !strings.Contains(left, `"items":[]`) {
+		t.Fatalf("notices once told = %s", left)
 	}
 }

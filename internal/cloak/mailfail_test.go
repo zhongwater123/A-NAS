@@ -51,6 +51,12 @@ func TestAMailboxThatCannotBeReadIsSaid(t *testing.T) {
 		!strings.Contains(got[0].What, "请用户到 A-NAS 的斗篷设置里检查邮箱") {
 		t.Fatalf("two failed reads = %+v", got)
 	}
+	// The desktop tells Ben too, as his own.
+	if notices, err := f.s.Notices("ben"); err != nil || !slices.ContainsFunc(notices, func(n Notice) bool {
+		return n.Kind == TodoMailUnreadable && n.Mine
+	}) {
+		t.Fatalf("notices = %+v, %v", notices, err)
+	}
 	// Ava's mailbox reads; hers says nothing.
 	if got := readProblems(t, f.s, "ava"); len(got) != 0 {
 		t.Fatalf("another member's mailbox = %+v", got)
