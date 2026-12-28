@@ -655,11 +655,12 @@ export class FilmPlayer {
         this.load(turned, shot, { again: true, at });
         exact = true;
       }
-      // Cut to while it still seeks to where its transition would have
-      // started: it goes to where the shot is instead, or it would be that
-      // far behind for the whole shot, within DRIFT.
+      // Cut to with no transition shown, while it still seeks to where that
+      // would have started, or waits there: it goes to where the shot is
+      // instead, or it would be that far behind for the whole shot, within DRIFT.
       const element = turned.element;
-      if (!this.blend && element.seeking && Math.abs(element.currentTime - at) > FRAME_SLACK) exact = true;
+      const early = element.seeking || element.currentTime < shot.from;
+      if (!this.blend && early && Math.abs(element.currentTime - at) > FRAME_SLACK) exact = true;
       turned.used = ++this.pictureUse;
       this.showing = key;
       this.shown = index;
@@ -740,17 +741,28 @@ export class FilmPlayer {
   }
 
   // comeIn is the next shot's transition once the song is in it. Up to EARLY
-  // before, it moves the shot's picture to where the transition starts.
+  // before, it moves the shot's picture to where the transition starts, but
+  // not one still on screen, held through a jump (layLater). One the song has
+  // left behind there (its seek took longer, or the picture in front had no
+  // frame) goes to its in point and waits for the song (run).
   private comeIn(t: number): Blend | undefined {
     const out = this.pictures[this.view.front];
     const into = this.next;
     const leaving = this.film?.shots[this.shown];
     const coming = this.film?.shots[this.shown + 1];
     const transition = coming?.transition;
-    if (!out || !into || !leaving || !coming || !transition) return;
+    if (!out || !into || !leaving || !coming || !transition || this.layLater) return;
     if (into.shot !== keyOf(coming) || into.failed || !hasFrame(into)) return;
     const starts = coming.start - transition.duration / 2;
-    if (t >= starts) return this.frontShows ? { out, into, leaving, coming, transition } : undefined;
+    if (t >= starts) {
+      if (!this.frontShows) return;
+      const at = runAt(coming, t);
+      if (t < coming.start && at !== undefined && at - into.element.currentTime > FRAME_SLACK) {
+        into.element.currentTime = coming.from;
+        return;
+      }
+      return { out, into, leaving, coming, transition };
+    }
     const from = runAt(coming, starts);
     if (t >= starts - EARLY && from !== undefined && Math.abs(into.element.currentTime - from) > SAME) {
       into.element.currentTime = from;
@@ -973,8 +985,12 @@ export class FilmPlayer {
       this.stillCanvas.height = 0;
     }
     const lay = this.layLater;
-    this.layLater = undefined;
-    if (lay) afterPaint(lay);
+    if (lay) {
+      afterPaint(() => {
+        if (this.layLater === lay) this.layLater = undefined;
+        lay();
+      });
+    }
     if (held) this.letGo(held);
   }
 

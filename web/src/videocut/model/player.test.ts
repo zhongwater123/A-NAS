@@ -268,6 +268,7 @@ describe("transitions", () => {
     songAt(audio, 0.5);
     expect(second.currentTime).toBeCloseTo(1.8);
     expect(playing.has(second)).toBe(false);
+    songAt(audio, 0.81);
     songAt(audio, 0.9);
     expect(front()).toBe(first);
     expect(playing.has(second)).toBe(true);
@@ -301,6 +302,7 @@ describe("transitions", () => {
 
   it("stays as it is when paused in the middle, and goes on when played", () => {
     const { audio, player, videos, close } = dissolving();
+    songAt(audio, 0.81);
     songAt(audio, 0.9);
     player.pause();
     expect(videos.filter((video) => playing.has(video))).toEqual([]);
@@ -372,6 +374,76 @@ describe("transitions", () => {
     songAt(audio, 1.05);
     expect(videos.filter((video) => video.style.cssText)).toEqual([]);
     expect(second.currentTime).toBeCloseTo(2.05);
+    close();
+  });
+
+  // seeking makes one picture seek till the answer is called.
+  function seekingOf(video: HTMLVideoElement) {
+    let busy = true;
+    vi.spyOn(HTMLMediaElement.prototype, "seeking", "get").mockImplementation(function (this: HTMLMediaElement) {
+      return busy && this === video;
+    });
+    return () => {
+      busy = false;
+      video.dispatchEvent(new Event("seeked"));
+    };
+  }
+
+  it("goes to the shot when the one before never had a frame to come in over", () => {
+    const { audio, front, next, videos, close } = dissolving();
+    const second = next();
+    loaded.set(front(), 0);
+    front().dispatchEvent(new Event("emptied"));
+    songAt(audio, 0.5);
+    expect(second.currentTime).toBeCloseTo(1.8);
+    songAt(audio, 0.9);
+    expect(videos.filter((video) => video.style.cssText)).toEqual([]);
+    songAt(audio, 1.01);
+    expect(front()).toBe(second);
+    expect(second.currentTime).toBeCloseTo(2.01);
+    close();
+  });
+
+  it("waits at its in point when its seek to where the transition starts is done late", () => {
+    const { audio, front, next, close } = dissolving();
+    const second = next();
+    songAt(audio, 0.7);
+    const done = seekingOf(second);
+    songAt(audio, 0.85);
+    done();
+    songAt(audio, 0.9);
+    expect(second.currentTime).toBe(2);
+    songAt(audio, 0.95);
+    expect(second.style.visibility).toBe("visible");
+    expect(playing.has(second)).toBe(false);
+    songAt(audio, 1.01);
+    expect(front()).toBe(second);
+    expect(playing.has(second)).toBe(true);
+    expect(second.currentTime).toBe(2);
+    close();
+  });
+
+  it("leaves the next shot's picture alone while a jump back holds it on screen", async () => {
+    const { audio, player, store, videos, front, next, close } = dissolving();
+    const [first, second] = [front(), next()];
+    songAt(audio, 1.5);
+    second.currentTime = 2.5;
+    expect(front()).toBe(second);
+    const landed = seekingOf(first);
+    store.set({ playhead: 0.5 });
+    expect(front()).toBe(first);
+    expect(next()).toBe(second);
+    expect(videos[player.getView().visible]).toBe(second);
+    songAt(audio, 0.55);
+    expect(second.currentTime).toBe(2.5);
+    landed();
+    expect(videos[player.getView().visible]).toBe(first);
+    songAt(audio, 0.6);
+    expect(second.currentTime).toBe(2.5);
+    // Once the page has drawn it gone, it is laid again, and moved.
+    await vi.waitFor(() => expect(second.currentTime).not.toBe(2.5));
+    songAt(audio, 0.65);
+    expect(second.currentTime).toBeCloseTo(1.8);
     close();
   });
 

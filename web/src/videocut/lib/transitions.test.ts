@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 
 import type { Shot } from "../api/client";
-import { blendStyles, runAt } from "./transitions";
+import { blendStyles, NO_BLEND, runAt } from "./transitions";
 
 const shot = (change: Partial<Shot> = {}): Shot => ({
   slot: 2,
@@ -37,6 +37,14 @@ describe("blendStyles", () => {
     expect(blendStyles("dissolve", 0.25).into.opacity).toBe("0.250");
     expect(blendStyles("wipe", 0).into.maskImage).toContain("transparent 100.0%, #000 200.0%");
     expect(blendStyles("wipe", 1).into.maskImage).toContain("transparent -100.0%, #000 0.0%");
+  });
+
+  it("has both pictures cover the frame, bars and all", () => {
+    for (const kind of ["dissolve", "wipe", "flash"] as const) {
+      const { out, into } = blendStyles(kind, 0.5);
+      for (const style of [out, into]) expect(style.backgroundColor).toBe("#000");
+    }
+    expect(NO_BLEND.backgroundColor).toBe("");
   });
 
   it("goes from the old picture through white to the new one", () => {

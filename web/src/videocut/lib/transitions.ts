@@ -6,9 +6,23 @@ import type { Shot } from "../api/client";
 type Kind = NonNullable<Shot["transition"]>["kind"];
 
 /** What a transition sets on a picture; all of them are "" outside one. */
-export type BlendStyle = Record<"visibility" | "zIndex" | "opacity" | "maskImage" | "filter", string>;
+export type BlendStyle = Record<
+  "visibility" | "zIndex" | "opacity" | "maskImage" | "filter" | "backgroundColor",
+  string
+>;
 
-export const NO_BLEND: BlendStyle = { visibility: "", zIndex: "", opacity: "", maskImage: "", filter: "" };
+export const NO_BLEND: BlendStyle = {
+  visibility: "",
+  zIndex: "",
+  opacity: "",
+  maskImage: "",
+  filter: "",
+  backgroundColor: "",
+};
+
+// Each picture covers the whole frame, as the export pads it: a video of
+// another shape leaves bars, through which the picture under it would show.
+const BLENDING: BlendStyle = { ...NO_BLEND, visibility: "visible", backgroundColor: "#000" };
 
 /**
  * Where in its video a shot is t seconds into the film, before its start and
@@ -30,8 +44,8 @@ const whitened = (k: number) => `contrast(${(1 - k).toFixed(3)}) brightness(${(1
 
 /** The two pictures of a transition once done (0 to 1) of it is over: the new one lies on the old. */
 export function blendStyles(kind: Kind, done: number): { out: BlendStyle; into: BlendStyle } {
-  const out = { ...NO_BLEND, visibility: "visible", zIndex: "-1" };
-  const into = { ...NO_BLEND, visibility: "visible" };
+  const out = { ...BLENDING, zIndex: "-1" };
+  const into = { ...BLENDING };
   switch (kind) {
     case "dissolve":
       into.opacity = done.toFixed(3);
