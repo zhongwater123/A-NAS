@@ -26,6 +26,7 @@ const messages: Record<string, string> = {
   not_allowed_for_vnas: "没有允许 VNAS 这一步，什么都没有改",
   request_failed: "请求失败，请稍后重试",
   file_unreadable: "无法读取本地文件，可能已被修改、移动或删除",
+  destination_changed: "复制期间目标内容已变化，请核对目标文件夹后重试",
 };
 const domains = {
   phoneHotspot: {
