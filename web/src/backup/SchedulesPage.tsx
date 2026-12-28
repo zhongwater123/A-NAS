@@ -30,6 +30,7 @@ import {
   spaceAudience,
   suggestedTiers,
   type Tier,
+  tierHours,
   tierLabel,
   tierOrder,
   tiersFor,
@@ -704,19 +705,18 @@ function TierEditor({
 
 // The strip's axis: equal parts for the last day, week, month and year, each
 // linear inside, so a retention's thinning out shows at every distance.
-const zones: { until: number; label: string }[] = [
-  { until: 24, label: "1 天" },
-  { until: 168, label: "1 周" },
-  { until: 730, label: "1 个月" },
-  { until: 8760, label: "1 年" },
+const retentionZone = (tier: Tier) => ({ until: tierHours[tier], label: `1 ${tierLabel[tier].span}` });
+const zones = [
+  retentionZone("daily"),
+  retentionZone("weekly"),
+  retentionZone("monthly"),
+  { until: 12 * tierHours.monthly, label: "1 年" },
 ];
-const tierHours: Record<Tier, number> = { hourly: 1, daily: 24, weekly: 168, monthly: 730 };
-const frequencyHours: Record<Frequency, number> = { hourly: 1, daily: 24, weekly: 168 };
 
 // restorePoints estimates the ages, in hours, of the scheduled snapshots a
 // retention keeps when the device runs without a break.
 function restorePoints(settings: Pick<ScheduleSettings, "frequency" | "keep" | "retention" | "tiers">): number[] {
-  const step = frequencyHours[settings.frequency];
+  const step = tierHours[settings.frequency];
   if (settings.retention !== "tiered") return Array.from({ length: settings.keep }, (_, index) => (index + 1) * step);
   const ages: number[] = [];
   let reached = 0;
