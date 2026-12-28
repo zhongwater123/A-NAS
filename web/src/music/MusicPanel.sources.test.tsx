@@ -144,14 +144,25 @@ it.each([
   expect(saves).toBe(1);
 });
 
+it("offers to read the spaces again when they could not be read", async () => {
+  const { dialog } = await openSources(only("旧目录"));
+  server.use(rawHttp.get("*/api/v1/spaces", () => failure(503), { once: true }));
+  await press(dialog, "添加文件夹");
+  expect(await dialog.findByText("无法读取空间")).toBeVisible();
+  await press(dialog, "重试读取空间");
+  expect(await dialog.findByRole("button", { name: "个人空间" })).toBeVisible();
+});
+
+const elsewhere = { items: [{ ...live, spaceId: viewed.id }] };
 it.each([
-  { status: 503, path: "个人空间 / 唱片" },
-  { status: 403, path: "选择位置" },
-])("chooses no folder that answers $status, titled “$path”, until it can be read", async ({ status, path }) => {
+  { answer: "503", reply: () => failure(503), path: "个人空间 / 唱片" },
+  { answer: "403", reply: () => failure(403), path: "选择位置" },
+  { answer: "the folders of another space", reply: () => Response.json(elsewhere), path: "个人空间 / 唱片" },
+])("chooses no folder that answers $answer, titled “$path”, until it can be read", async ({ reply, path }) => {
   const { dialog } = await openSources(only("旧目录"));
   await press(dialog, "添加文件夹", "个人空间");
   await dialog.findByRole("button", { name: "唱片" });
-  server.use(rawHttp.get("*/api/v1/spaces/:spaceId/entries", () => failure(status), { once: true }));
+  server.use(rawHttp.get("*/api/v1/spaces/:spaceId/entries", reply, { once: true }));
   await press(dialog, "唱片");
   expect(await dialog.findByText("无法读取文件夹")).toBeVisible();
   expect(dialog.getByText(path)).toBeVisible();

@@ -139,8 +139,8 @@ export function chooseFromMenu(title: string, ...entries: Array<string | RegExp>
   for (const name of entries) fireEvent.click(screen.getByRole("menuitem", { name }));
 }
 
-// drag moves what is grabbed at from to another place of the window.
-export function drag(from: HTMLElement, to: () => HTMLElement) {
+// grab starts to drag what is at from and returns what the browser carries along.
+export function grab(from: HTMLElement) {
   const items = new Map<string, string>();
   const dataTransfer = {
     get types() {
@@ -151,6 +151,12 @@ export function drag(from: HTMLElement, to: () => HTMLElement) {
     setDragImage: vi.fn(),
   };
   fireEvent.dragStart(from, { dataTransfer });
+  return dataTransfer;
+}
+
+// drag moves what is grabbed at from to another place of the window.
+export function drag(from: HTMLElement, to: () => HTMLElement) {
+  const dataTransfer = grab(from);
   fireEvent.dragOver(to(), { dataTransfer });
   fireEvent.drop(to(), { dataTransfer });
 }

@@ -13,6 +13,7 @@ import {
   failsOnce,
   failure,
   goTo,
+  grab,
   library,
   openMusic,
   playlist,
@@ -122,6 +123,7 @@ describe("removing and reordering", () => {
       return Response.json({ ...list, trackIds });
     });
     await openList(original, handler);
+    expect(screen.getByText(/ · 2 首暂不可用 · /)).toBeVisible();
     const [, , second, third] = screen.getAllByRole("row");
     fireEvent.click(second);
     fireEvent.click(third, { ctrlKey: true });
@@ -145,6 +147,27 @@ describe("removing and reordering", () => {
     drag(rowOf("Lantern Light"), () => rowOf("晴天"));
     await waitFor(() => expect(writes).toEqual([[offline, c, a, b]]));
     expect(titles()).toEqual(["Lantern Light", "晴天", "以父之名"]);
+  });
+
+  it("ignores a drag that began before a refused removal brought a song back", async () => {
+    const saving = deferred();
+    const { writes, handler } = savesOrder(async () => {
+      await saving.promise;
+      return failure(422, "validation_failed");
+    });
+    await openList(list.trackIds, handler);
+    remove("以父之名");
+    const dataTransfer = grab(rowOf("Lantern Light"));
+    saving.resolve();
+    await screen.findByText("填写的内容不符合要求");
+    fireEvent.drop(rowOf("晴天"), { dataTransfer });
+    drag(rowOf("Lantern Light"), () => rowOf("晴天"));
+    await waitFor(() =>
+      expect(writes).toEqual([
+        [a, c],
+        [c, a, b],
+      ]),
+    );
   });
 
   // A refusal is final. Any other answer than the order sent leaves the result unknown.

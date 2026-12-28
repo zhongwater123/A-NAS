@@ -83,6 +83,8 @@ it("finds text while pinyin cannot be loaded, and pinyin after a retry", async (
   expect(await screen.findByText("拼音搜索暂不可用，仅匹配文字。")).toBeVisible();
   expect(screen.getByText("ZJL Demo")).toBeVisible();
   expect(screen.queryByText("晴天")).toBeNull();
+  // One word that needs pinyin is enough, also in full-width letters.
+  type("晴天 ｚｊｌ");
   fireEvent.click(screen.getByRole("button", { name: "重试拼音搜索" }));
   expect(await screen.findByText("晴天")).toBeVisible();
   expect(screen.queryByText("拼音搜索暂不可用，仅匹配文字。")).toBeNull();

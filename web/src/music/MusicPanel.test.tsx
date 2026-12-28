@@ -100,6 +100,7 @@ it.each([
   });
   await goTo(place);
   expect(await screen.findByText(says)).toBeVisible();
+  expect(screen.queryAllByText(/ · 1 首暂不可用/)).toHaveLength(lost.length);
   expect(screen.getByRole("button", { name: "播放全部" })).toBeDisabled();
 });
 

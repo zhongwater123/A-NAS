@@ -292,6 +292,14 @@ describe("a saved player", () => {
     expect(player().time.get().position).toBe(0);
   });
 
+  it("is given up while the browser stores nothing, and the music plays on", () => {
+    // Every use of blocked storage throws.
+    vi.stubGlobal("localStorage", undefined);
+    const { player, play } = mountPlayer();
+    play();
+    expect(player().playing).toBe(true);
+  });
+
   const repeated = ["a", "b", "a", "c"];
 
   it("finds the playing one of two equal songs again after shuffle, reload and shuffle off", () => {
@@ -346,6 +354,15 @@ describe("the queue", () => {
     expect(player().queue).toEqual(["a", "c", "d", "c", "b"]);
     act(() => player().toggleShuffle());
     expect(player()).toMatchObject({ queue: ["b", "a", "c", "d", "c"], index: 1 });
+  });
+
+  it("does not move a song that started to play while it was dragged", () => {
+    const { player, play } = mountPlayer();
+    play();
+    const { queue, queueTraversal } = player();
+    press("nexttrack");
+    act(() => player().move(1, 4, queue, queueTraversal));
+    expect(player().queue).toEqual(["a", "b", "c", "d"]);
   });
 
   it("moves a song down and clears the rest in a queue that is not shuffled", () => {
