@@ -580,7 +580,7 @@ function Accelerators({
   );
 }
 
-function Metric({
+export function Metric({
   title,
   value,
   detail,
@@ -606,30 +606,52 @@ function Metric({
   secondary?: { label: string; value: string; values: Array<number | null> };
 }) {
   const gradient = useId();
-  const ceiling =
-    max ?? Math.max(1, ...values.map((point) => point ?? 0), ...(secondary?.values ?? []).map((point) => point ?? 0));
-  const points = values.slice(-60);
-  const timestamps = times.slice(-60);
-  function paths(series: Array<number | null>) {
-    const result: string[] = [];
-    let current = "";
-    series.slice(-60).forEach((point, index) => {
-      if (point === null || !Number.isFinite(point)) {
-        if (current) result.push(current);
-        current = "";
-        return;
+  const recent = (series: Array<number | null>) =>
+    series.slice(-60).map((point) => (Number.isFinite(point) ? point : null));
+  const points = recent(values);
+  const other = recent(secondary?.values ?? []);
+  const length = Math.max(points.length, other.length);
+  const ceiling = max ?? Math.max(1, ...points.concat(other).map((point) => point ?? 0));
+  function plot(series: Array<number | null>, opacity?: number) {
+    const lines: string[] = [];
+    const dots: string[] = [];
+    let latest: ReactNode = null;
+    const timestamps = times.slice(Math.max(0, times.length - series.length));
+    const gapBefore = (index: number) => timestamps[index] - timestamps[index - 1] > 3000;
+    let count = 0;
+    series.forEach((point, index) => {
+      if (point === null) return;
+      count++;
+      const start = series[index - 1] == null || gapBefore(index);
+      const end = series[index + 1] == null || gapBefore(index + 1);
+      const x = (((60 - series.length + index) / 59) * 600).toFixed(2);
+      const y = (100 - Math.min(1, Math.max(0, point) / ceiling) * 94).toFixed(2);
+      if (start) lines.push(`M${x},${y}`);
+      else lines[lines.length - 1] += ` L${x},${y}`;
+      if (index === series.length - 1) {
+        latest = <circle cx={x} cy={y} r="2" fill="currentColor" opacity={opacity} />;
+      } else if (start && end) {
+        // A move alone draws nothing. Round caps on zero-length strokes
+        // let one path mark all the isolated readings in this series.
+        dots.push(`M${x},${y}h0`);
       }
-      if (index > 0 && timestamps[index] - timestamps[index - 1] > 3000) {
-        if (current) result.push(current);
-        current = "";
-      }
-      current += `${current ? " L" : "M"}${(((60 - points.length + index) / 59) * 600).toFixed(2)},${(100 - Math.min(1, Math.max(0, point) / ceiling) * 94).toFixed(2)}`;
     });
-    if (current) result.push(current);
-    return result;
+    const markers = dots.length > 0 && (
+      <path
+        d={dots.join(" ")}
+        stroke="currentColor"
+        strokeWidth="4"
+        strokeLinecap="round"
+        fill="none"
+        opacity={opacity}
+      />
+    );
+    return { lines, markers, latest, count };
   }
-  const lines = paths(values);
-  const fills = lines
+  const primary = plot(points);
+  const secondaryPlot = plot(other, 0.5);
+  const fills = primary.lines
+    .filter((path) => path.includes(" L"))
     .map((path) => `${path} L${path.match(/([\d.]+),[\d.]+$/)?.[1]},100 L${path.match(/^M([\d.]+)/)?.[1]},100 Z`)
     .join(" ");
   return (
@@ -665,7 +687,7 @@ function Metric({
       <svg
         viewBox="0 0 604 106"
         role="img"
-        aria-label={`${title}，最近 ${points.length} 个采样的趋势`}
+        aria-label={`${title}，最近 ${length} 个采样的趋势`}
         preserveAspectRatio="none"
       >
         <defs>
@@ -676,23 +698,17 @@ function Metric({
         </defs>
         <path className={styles.tmGridline} d="M0 6H604 M0 53H604 M0 100H604" />
         <path d={fills} fill={`url(#${gradient})`} />
-        <path className={styles.tmTrend} d={lines.join(" ")} />
-        {points.at(-1) != null && (
-          <circle
-            cx="600"
-            cy={100 - Math.min(1, Math.max(0, points.at(-1)!) / ceiling) * 94}
-            r="2"
-            fill="currentColor"
-          />
-        )}
+        <path className={styles.tmTrend} d={primary.lines.join(" ")} />
         {secondary && (
-          <path className={`${styles.tmTrend} ${styles.tmSecondaryTrend}`} d={paths(secondary.values).join(" ")} />
+          <path className={`${styles.tmTrend} ${styles.tmSecondaryTrend}`} d={secondaryPlot.lines.join(" ")} />
         )}
+        {primary.markers}
+        {secondaryPlot.markers}
+        {primary.latest}
+        {secondaryPlot.latest}
       </svg>
       <footer>
-        <span>
-          {points.filter((point) => point !== null).length < 2 ? "等待更多有效采样" : `最近 ${points.length} 次采样`}
-        </span>
+        <span>{Math.max(primary.count, secondaryPlot.count) < 2 ? "等待更多有效采样" : `最近 ${length} 次采样`}</span>
         <span>现在</span>
       </footer>
     </article>
