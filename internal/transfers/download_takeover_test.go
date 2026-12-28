@@ -170,16 +170,27 @@ func TestResumeWithinABlockedWrite(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, offset := range []int{1024, 1025} {
+	for _, test := range []struct {
+		offset int
+		retry  bool
+	}{{1024, false}, {1025, false}, {1024, true}, {1025, true}} {
+		offset := test.offset
 		download, err := f.service.CreateDownload(f.ctx, f.alice, []string{entry.ID})
 		if err != nil {
 			t.Fatal(err)
+		}
+		request := httptest.NewRequest(http.MethodGet, "/", nil)
+		if test.retry {
+			if w := f.serve(t, f.alice, download.ID, ""); w.Code != http.StatusOK {
+				t.Fatal(w.Code)
+			}
+			request.Header.Set("Range", "bytes=0-")
 		}
 		first := &partialResponse{ResponseRecorder: httptest.NewRecorder(), blocked: make(chan struct{}), release: make(chan struct{})}
 		t.Cleanup(first.unblock)
 		ended := make(chan error, 1)
 		go func() {
-			_, err := f.service.ServeDownload(first, httptest.NewRequest(http.MethodGet, "/", nil), f.alice, download.ID)
+			_, err := f.service.ServeDownload(first, request, f.alice, download.ID)
 			ended <- err
 		}()
 		select {

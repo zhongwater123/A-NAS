@@ -36,7 +36,8 @@ func (s *store) close() error { return s.db.Close() }
 const (
 	transferIdentity = `id, direction, kind, name, location, `
 	transferStatus   = `, total_bytes, transferred_bytes, state, error_code, error_message, batch, relative_path,
-last_modified, entry_id, saved_name, replaced, skipped, created_at, updated_at, finished_at`
+last_modified, entry_id, saved_name, replaced, skipped, created_at, updated_at, finished_at,
+download_mtime, prior_download_mtime`
 	transferColumns = transferIdentity + `entries` + transferStatus
 	// The polling response never uses the archive's selected entry IDs.
 	// Keep the column position for scanTransfer without loading the payload.
@@ -67,16 +68,17 @@ func saveTransfer(ctx context.Context, db interface {
 	}
 	_, err = db.ExecContext(ctx, `
 INSERT INTO transfers(owner_id, `+transferColumns+`)
-VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
 ON CONFLICT(id) DO UPDATE SET
 name = excluded.name, location = excluded.location, entries = excluded.entries, total_bytes = excluded.total_bytes,
 transferred_bytes = excluded.transferred_bytes, state = excluded.state, error_code = excluded.error_code,
 error_message = excluded.error_message, entry_id = excluded.entry_id, saved_name = excluded.saved_name,
-replaced = excluded.replaced, skipped = excluded.skipped, updated_at = excluded.updated_at, finished_at = excluded.finished_at
+replaced = excluded.replaced, skipped = excluded.skipped, updated_at = excluded.updated_at, finished_at = excluded.finished_at,
+download_mtime = excluded.download_mtime, prior_download_mtime = excluded.prior_download_mtime
 WHERE owner_id = excluded.owner_id`,
 		ownerID, t.ID, t.Direction, t.Kind, t.Name, string(location), string(entries), t.TotalBytes, t.TransferredBytes, t.State,
 		code, message, t.Batch, t.RelativePath, t.LastModified, t.EntryID, t.SavedName, t.Replaced, t.Skipped,
-		formatTime(t.CreatedAt), formatTime(t.UpdatedAt), finished)
+		formatTime(t.CreatedAt), formatTime(t.UpdatedAt), finished, t.downloadMtime, t.priorDownloadMtime)
 	return err
 }
 
@@ -209,7 +211,7 @@ func scanTransfer(row rowScanner) (Transfer, error) {
 	var entries sql.NullString
 	if err := row.Scan(&t.ID, &t.Direction, &t.Kind, &t.Name, &location, &entries, &t.TotalBytes, &t.TransferredBytes, &t.State,
 		&code, &message, &t.Batch, &t.RelativePath, &t.LastModified, &t.EntryID, &t.SavedName, &t.Replaced, &t.Skipped,
-		&created, &updated, &finished); err != nil {
+		&created, &updated, &finished, &t.downloadMtime, &t.priorDownloadMtime); err != nil {
 		return Transfer{}, err
 	}
 	if err := json.Unmarshal([]byte(location), &t.Location); err != nil {
@@ -240,6 +242,12 @@ func formatTime(value time.Time) string { return sqlitedb.FormatTime(value) }
 var databaseSchema = sqlitedb.Schema{
 	Name:     "transfers.db",
 	Baseline: sqlitedb.Statements(baselineStatements),
+	Steps: []sqlitedb.Step{{
+		Up: `ALTER TABLE transfers ADD COLUMN download_mtime TEXT NOT NULL DEFAULT '';
+ALTER TABLE transfers ADD COLUMN prior_download_mtime TEXT NOT NULL DEFAULT '';`,
+		Down: `ALTER TABLE transfers DROP COLUMN prior_download_mtime;
+ALTER TABLE transfers DROP COLUMN download_mtime;`,
+	}},
 }
 
 const baselineStatements = `

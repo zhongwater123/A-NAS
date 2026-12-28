@@ -33,8 +33,8 @@ const skippedListName = "未能读取的文件.txt"
 // out, a minute later.
 const stalledAfter = 3 * time.Second
 
-// errPartial marks a range that was sent whole but stops before the end of
-// the file, so the download is not complete yet.
+// errPartial marks a successful range response that does not finish
+// a contiguous download.
 var errPartial = errors.New("partial range")
 
 // CreateDownload prepares a download of entries the owner may read: one file
@@ -97,6 +97,7 @@ func (s *Service) ServeDownload(w http.ResponseWriter, r *http.Request, owner ac
 			// Time spent opening the file does not make its first Write stale.
 			if !live.moved {
 				live.lastActivity = s.now()
+				live.moved = true
 			}
 			live.writeEnd = end
 			s.mu.Unlock()
@@ -225,7 +226,7 @@ func (s *Service) claimDownload(ctx context.Context, owner accounts.User, id str
 		return nil, Transfer{}, nil, ErrState
 	}
 	// Even the very first Write can stall after delivering some bytes.
-	if (present.moved || present.writeEnd != 0) && s.now().Sub(present.lastActivity) >= s.stalledAfter {
+	if present.moved && s.now().Sub(present.lastActivity) >= s.stalledAfter {
 		present.superseded = true
 		present.cancel()
 	}
@@ -255,26 +256,69 @@ func rangeStart(r *http.Request) int64 {
 	return start
 }
 
+// prepareFile binds the confirmed prefix to what this request opened.
+// A directory listing may already have refreshed the catalog. Once the file
+// changes, only a validator newer than every previous version is unambiguous,
+// including when a restore brings an earlier modification date back.
+func (s *Service) prepareFile(ctx context.Context, live *liveTransfer, t Transfer, info os.FileInfo, ifRange string) (allowRange bool, err error) {
+	mtime := formatTime(info.ModTime())
+	first := t.State == StatePending || (t.Error != nil && t.Error.Code == "not_started")
+	if !first && t.downloadMtime == mtime && t.TotalBytes == info.Size() {
+		// HTTP dates have second precision. ServeContent checks that the
+		// validator itself matches the current date.
+		second := formatTime(info.ModTime().Truncate(time.Second))
+		return t.priorDownloadMtime == "" || (ifRange != "" && second > t.priorDownloadMtime), nil
+	}
+	prior := t.priorDownloadMtime
+	if !first {
+		if t.downloadMtime == "" {
+			// Older builds stored no validator. The current HTTP date
+			// could also refer to the bytes that build sent.
+			prior = mtime
+		} else {
+			prior = max(prior, t.downloadMtime)
+		}
+	}
+	// A restart can happen before the first periodic progress save.
+	_, saved, err := s.saveLive(ctx, live, func() bool {
+		live.transfer.downloadMtime = mtime
+		live.transfer.priorDownloadMtime = prior
+		live.transfer.TotalBytes = info.Size()
+		live.transfer.TransferredBytes = 0
+		live.meter.reset(s.now(), 0)
+		return true
+	})
+	if err != nil {
+		return false, err
+	}
+	if !saved {
+		return false, ErrCanceled
+	}
+	return first, nil
+}
+
 func (s *Service) serveFile(ctx context.Context, w *countingWriter, r *http.Request, owner accounts.User, live *liveTransfer, t Transfer) error {
 	content, err := s.files.OpenContent(ctx, owner, t.entries[0])
 	if err != nil {
 		return err
 	}
 	defer func() { _ = content.Reader.Close() }()
-	// The range validator describes the opened file, not its catalog entry.
-	// Without a live stat, give ServeContent no modification date.
-	var modifiedAt time.Time
-	if info, err := content.Reader.Stat(); err == nil {
-		modifiedAt = info.ModTime()
-		// HTTP dates have second precision. A known change within that same
-		// second makes a date-based resume ambiguous even with a live stat.
-		if r.Header.Get("If-Range") != "" && modifiedAt.Unix() == content.ModifiedAt.Unix() && !modifiedAt.Equal(content.ModifiedAt) {
-			r = r.Clone(ctx)
-			r.Header.Del("Range")
-		}
-		s.mu.Lock()
-		live.transfer.TotalBytes = info.Size()
-		s.mu.Unlock()
+	info, err := content.Reader.Stat()
+	if err != nil {
+		return err
+	}
+	modifiedAt := info.ModTime()
+	ifRange := r.Header.Get("If-Range")
+	allowRange, err := s.prepareFile(ctx, live, t, info, ifRange)
+	if err != nil {
+		return err
+	}
+	ambiguous := ifRange != "" && modifiedAt.Unix() == content.ModifiedAt.Unix() && !modifiedAt.Equal(content.ModifiedAt)
+	if !allowRange || ambiguous {
+		r = r.Clone(ctx)
+		r.Header.Del("Range")
+	} else {
+		w.prefix = t.TransferredBytes
 	}
 	// An attachment needs no sniffed type; the browser saves it as it is.
 	w.Header().Set("Content-Type", "application/octet-stream")
@@ -292,10 +336,7 @@ func (s *Service) serveFile(ctx context.Context, w *countingWriter, r *http.Requ
 	if w.written != w.length {
 		return io.ErrUnexpectedEOF
 	}
-	s.mu.Lock()
-	size := live.transfer.TotalBytes
-	s.mu.Unlock()
-	if w.start+w.length != size {
+	if !w.counting || w.start+w.length != info.Size() {
 		return errPartial
 	}
 	return nil
@@ -437,27 +478,34 @@ type countingWriter struct {
 	counting bool
 	// start and length are the range the response sends.
 	start, length, written int64
-	failed                 error
+	// prefix is the contiguous file data confirmed before this request.
+	prefix int64
+	failed error
 }
 
 func (w *countingWriter) WriteHeader(status int) {
 	if w.started {
 		return
 	}
-	w.started, w.status, w.counting = true, status, true
+	w.started, w.status = true, status
 	header := w.Header()
 	w.length, _ = strconv.ParseInt(header.Get("Content-Length"), 10, 64)
-	if status == http.StatusPartialContent {
+	switch status {
+	case http.StatusOK:
+		w.counting = true
+		w.prefix = 0
+	case http.StatusPartialContent:
+		// Multipart boundaries and data beyond a gap cannot advance the
+		// confirmed prefix. Keep serving the client's requested ranges.
 		// Content-Range: bytes start-end/size
 		if value, ok := strings.CutPrefix(header.Get("Content-Range"), "bytes "); ok {
 			first, _, _ := strings.Cut(value, "-")
-			w.start, _ = strconv.ParseInt(first, 10, 64)
+			var err error
+			w.start, err = strconv.ParseInt(first, 10, 64)
+			w.counting = err == nil && w.start <= w.prefix
 		}
 	}
 	w.ResponseWriter.WriteHeader(status)
-	if w.counting && w.start > 0 {
-		w.report(w.start)
-	}
 }
 
 func (w *countingWriter) Write(data []byte) (int, error) {
@@ -465,12 +513,18 @@ func (w *countingWriter) Write(data []byte) (int, error) {
 		w.WriteHeader(http.StatusOK)
 	}
 	if w.counting {
-		w.writing(w.start + w.written + int64(len(data)))
+		w.writing(max(w.prefix, w.start+w.written+int64(len(data))))
+	} else if w.status == http.StatusPartialContent {
+		// Even a disjoint or multipart response can stall. A takeover
+		// may only resume from the prefix confirmed before this write.
+		w.writing(w.prefix)
 	}
 	count, err := w.ResponseWriter.Write(data)
+	w.written += int64(count)
 	if w.counting {
-		w.written += int64(count)
-		w.report(w.start + w.written)
+		w.report(max(w.prefix, w.start+w.written))
+	} else if w.status == http.StatusPartialContent {
+		w.report(w.prefix)
 	}
 	if err != nil && w.failed == nil {
 		w.failed = err

@@ -147,6 +147,9 @@ type Transfer struct {
 
 	// entries are the files and folders a download reads.
 	entries []string
+	// The current file version and latest mtime of all earlier versions
+	// sent for this download, in sqlitedb's sortable UTC format.
+	downloadMtime, priorDownloadMtime string
 }
 
 // Spaces tells which spaces a user sees, to describe locations.
@@ -212,14 +215,14 @@ type liveTransfer struct {
 	// is in its folder.
 	mayBeSaved bool
 	// cancel cuts the request streaming a download, and done is closed once
-	// that request has recorded how it ended. moved says that it has sent
-	// something, and superseded that another request for the same download
+	// that request has recorded how it ended. moved says that it has begun
+	// writing, and superseded that another request for the same download
 	// takes its place.
 	cancel            context.CancelFunc
 	done              chan struct{}
 	moved, superseded bool
-	// writeEnd is the exclusive end of the file Write in progress. Its
-	// bytes are not counted as transferred until Write returns.
+	// writeEnd is the furthest contiguous offset the Write in progress
+	// could reach. Its bytes count only when Write returns.
 	writeEnd int64
 }
 

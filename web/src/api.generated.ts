@@ -1339,7 +1339,7 @@ export interface paths {
         };
         /**
          * A download's content, sent as an attachment and followed as it is sent
-         * @description A single file honours Range and If-Range, so a browser resumes it after a dropped connection; an archive is streamed and starts over. Once the response began, a failure or a cancellation cuts the connection, so the browser never keeps a truncated file as complete. A request that starts at or before the point reached takes over from a connection that has stalled; any other request while one is being sent answers transfer_state.
+         * @description A single file supports Range and If-Range. If the source changes or the server cannot match a resume to the previous version, it sends the whole file (200). Replace any partial copy on 200. Progress tracks the contiguous prefix sent for one version. An archive always starts over. A failure or cancellation after headers cuts the connection. Only a request starting at or before the point reached can take over a stalled connection. Other concurrent requests return transfer_state.
          */
         get: operations["getDownloadContent"];
         put?: never;
@@ -13094,6 +13094,7 @@ export interface operations {
             query?: never;
             header?: {
                 Range?: string;
+                "If-Range"?: string;
             };
             path: {
                 transferId: components["parameters"]["TransferID"];

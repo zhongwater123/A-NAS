@@ -104,4 +104,15 @@ func TestDownloadIfRangeUsesTheOpenFileModificationTime(t *testing.T) {
 		current.Body.String() != updated[6:] {
 		t.Fatalf("current-date continuation = HTTP %d, header %v, body %q", current.Code, current.Header(), current.Body.String())
 	}
+
+	// A restored file can go back to an earlier HTTP date. Even a second
+	// request must not accept the original version's date then.
+	if err := os.Chtimes(path, before.ModTime(), before.ModTime()); err != nil {
+		t.Fatal(err)
+	}
+	for range 2 {
+		if got := get("bytes=4-", oldDate); got.Code != http.StatusOK || got.Body.String() != updated {
+			t.Fatalf("reused date: HTTP %d %q", got.Code, got.Body.String())
+		}
+	}
 }
