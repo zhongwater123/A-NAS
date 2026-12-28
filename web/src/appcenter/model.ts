@@ -144,31 +144,31 @@ export function openApp(app: Pick<CatalogApp, "webPort" | "scheme" | "path">) {
   if (url) window.open(url, "_blank", "noopener,noreferrer");
 }
 
-// Apps matching every word, best first: a word in the name counts more than
-// one in the category or tagline, which count more than one in the description.
+// A name or ID match comes first, even when several words match another
+// app's category. Within each group, count each word in its best field.
 export function search(apps: CatalogApp[], query: string): CatalogApp[] {
-  const words = query.trim().toLowerCase().split(/\s+/).filter(Boolean);
+  const words = new Set(query.toLowerCase().split(/\s+/).filter(Boolean));
   const scored = apps.map((app) => {
-    const fields: Array<[string, number]> = [
-      [`${app.title} ${app.id}`, 8],
-      [categoryOf(app).label, 4],
-      [app.tagline, 3],
-      [app.description, 1],
-    ];
+    const name = `${app.title} ${app.id}`.toLowerCase();
+    const category = categoryOf(app).label.toLowerCase();
+    const tagline = app.tagline.toLowerCase();
+    const description = app.description.toLowerCase();
+    let nameMatch = false;
     let score = 0;
     for (const word of words) {
-      const best = Math.max(
-        0,
-        ...fields.filter(([text]) => text.toLowerCase().includes(word)).map(([, weight]) => weight),
-      );
-      if (best === 0) return { app, score: 0 };
-      score += best;
+      if (name.includes(word)) {
+        nameMatch = true;
+        score += 8;
+      } else if (category.includes(word)) score += 4;
+      else if (tagline.includes(word)) score += 3;
+      else if (description.includes(word)) score += 1;
+      else return { app, nameMatch: false, score: 0 };
     }
-    return { app, score };
+    return { app, nameMatch, score };
   });
   return scored
     .filter((item) => item.score > 0)
-    .sort((a, b) => b.score - a.score)
+    .sort((a, b) => Number(b.nameMatch) - Number(a.nameMatch) || b.score - a.score)
     .map((item) => item.app);
 }
 
