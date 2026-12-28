@@ -74,6 +74,10 @@ type VenusShot struct {
 	// timeline centred on what was seen has it (VenusTimeline.Centre), for
 	// editing; the film page is not told (VenusTimeline.Answer).
 	Around *float64 `json:"around,omitempty"`
+	// Transition is how the shot comes in, absent for a straight cut. Only
+	// the film page's answer has it (VenusTimeline.Answer): a kept timeline
+	// has none.
+	Transition *VenusTransition `json:"transition,omitempty"`
 }
 
 // venusClip is a beat of a card: its id, video and span in the video, and

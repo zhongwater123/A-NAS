@@ -26,6 +26,7 @@
 // elements and data (docs/specs/videocut-web-layers.md, step 5).
 import type { ProjectAsset, Shot } from "../api/client";
 import { rateOf, SAME, SLOWEST, shotAt, shotIndexAt, sourceAt } from "../lib/shots";
+import { blendStyles, halfOf, NO_BLEND, runAt } from "../lib/transitions";
 import { projectSongURL, proxyURL, releaseMedia } from "./media";
 
 // A picture this far from where the song says it should be is put back there.
@@ -34,6 +35,9 @@ const DRIFT = 0.3;
 // from its own time until the next one's, so the frame for 0.918s of a
 // 60fps video is the one at 0.9167s, and at 24fps up to 42ms before.
 const FRAME_SLACK = 0.05;
+// How long before a transition the next shot's picture is moved from its in
+// point, where a click finds it, to where the transition has it come in.
+const EARLY = 1;
 // How long after its seek is done a picture at the time jumped to is taken
 // as showing it when the browser tells no frame of it (not called for a
 // hidden <video>).
@@ -48,6 +52,15 @@ interface Landing {
   quiet?: boolean; // where a drag was let go: the picture in front stays on screen through the seek
   frame?: number; // the requestVideoFrameCallback asked for
   settle?: ReturnType<typeof setTimeout>; // done seeking at at: SETTLE runs
+}
+
+// A transition as it plays: the shot before in one picture, going on past
+// its end, and the shot it leads to in another, begun before its start.
+interface Blend {
+  out: Picture;
+  into: Picture;
+  leaving: Shot;
+  coming: Shot;
 }
 
 /**
@@ -170,6 +183,7 @@ export class FilmPlayer {
   // meanwhile: what is told for an earlier jump is not this one's.
   private landing: Landing | undefined;
   private held: Picture | undefined;
+  private blend: Blend | undefined;
   private stillCanvas: HTMLCanvasElement | null = null;
   private layLater: (() => void) | undefined; // the next shot's, in the picture held: laid once it is revealed
   private laid = 0; // each shot laid in front: a next shot's picture laid late is laid only for the last
@@ -344,6 +358,7 @@ export class FilmPlayer {
     for (const picture of this.pictures) {
       on(picture.element, "error", () => {
         picture.failed = true;
+        if (this.blending(picture)) this.endBlend();
         this.lookAgain();
         this.preparePart();
       });
@@ -443,6 +458,7 @@ export class FilmPlayer {
         picture !== this.pictures[this.view.front] &&
         picture !== this.next &&
         picture !== this.held &&
+        picture !== this.blend?.out &&
         this.loading(picture)
       ) {
         this.unload(picture);
@@ -590,6 +606,8 @@ export class FilmPlayer {
     const shot = film.shots[index];
     if (!shot) return;
     const key = keyOf(shot);
+    // Only playing on shows a transition: a jump shows the shot jumped to.
+    if (jump) this.endBlend();
     let front = this.view.front;
     let exact = jump;
     let turnedAt: number | undefined; // where in its video the shot laid again in front is
@@ -619,6 +637,8 @@ export class FilmPlayer {
         hasFrame(prepared) &&
         Math.abs(prepared.element.currentTime - at) <= (jump ? SAME : DRIFT);
       const turned = usePrepared ? prepared : this.pictureFor(film.workId, shot, at, previous);
+      if (this.blend?.into !== turned) this.endBlend();
+      const leaving = this.blend?.out;
       front = this.pictures.indexOf(turned);
       turnedAt = at;
       if (jump && !following && onScreen && onScreen !== turned && this.canHold(onScreen)) keep = onScreen;
@@ -639,10 +659,10 @@ export class FilmPlayer {
       this.showing = key;
       this.shown = index;
       this.layLater = undefined;
-      const behind = next && this.pictureFor(film.workId, next, next.from, prepared, turned);
+      const behind = next && this.pictureFor(film.workId, next, next.from, prepared, turned, leaving);
       this.next = behind;
       for (const picture of this.pictures) {
-        if (picture === turned) continue;
+        if (picture === turned || picture === leaving) continue;
         halt(picture.element);
         if (picture === behind || picture === keep || picture.proxy === undefined) continue;
         // Leave at most the previous foreground transfer in flight while
@@ -672,6 +692,7 @@ export class FilmPlayer {
     }
     const shown = this.pictures[front];
     this.place(shown, shot, t, exact);
+    if (!jump) this.transition(t);
     if (turnedAt !== undefined) {
       // The next shot laid in the picture on screen waits till that is off it.
       if (layBehind && this.next === onScreen) this.layLater = layBehind;
@@ -693,6 +714,73 @@ export class FilmPlayer {
     }
     this.lookAgain();
     if (prepare) this.preparePart();
+  }
+
+  // transition shows the one the song is in at t, if any, as the export
+  // renders it (VideoCutTransition). The next shot's picture comes in
+  // over the one in front half of it before the cut, and once turned to
+  // front, the one before goes on under it for the other half. One whose
+  // picture has no frame by the cut is a straight cut.
+  private transition(t: number) {
+    const film = this.film;
+    if (!film) return;
+    if (this.blend && t >= this.blend.coming.start + halfOf(this.blend.coming)) this.endBlend();
+    const front = this.pictures[this.view.front];
+    const leaving = film.shots[this.shown];
+    const coming = film.shots[this.shown + 1];
+    const into = this.next;
+    const starts = coming ? coming.start - halfOf(coming) : 0;
+    const ready =
+      coming?.transition && into?.shot === keyOf(coming) && !into.failed && hasFrame(into) && this.view.playing;
+    if (!this.blend && ready && front && leaving && t >= starts - EARLY) {
+      const from = runAt(coming, starts);
+      if (t >= starts) {
+        if (this.frontShows) this.blend = { out: front, into, leaving, coming };
+      } else if (from !== undefined && Math.abs(into.element.currentTime - from) > SAME) {
+        into.element.currentTime = from;
+      }
+    }
+    if (!this.blend) return;
+    const blend = this.blend;
+    const { duration, kind } = blend.coming.transition ?? { duration: 1, kind: "dissolve" };
+    // The one in front is where the song is already (place).
+    if (blend.into === front) this.run(blend.out, blend.leaving, t);
+    else this.run(blend.into, blend.coming, t);
+    const { out, into: over } = blendStyles(kind, (t - blend.coming.start) / duration + 0.5);
+    Object.assign(blend.out.element.style, out);
+    Object.assign(blend.into.element.style, over);
+  }
+
+  // run keeps the picture of a transition that is not in front with the song.
+  private run(picture: Picture, shot: Shot, t: number) {
+    const element = picture.element;
+    const at = runAt(shot, t);
+    const early = t < shot.start && shot.from + (t - shot.start) * shot.speed < 0;
+    if (at === undefined || early || shot.speed < SLOWEST) {
+      halt(element);
+      if (at !== undefined && !element.seeking && Math.abs(element.currentTime - at) > SAME) element.currentTime = at;
+      return;
+    }
+    if (!element.seeking && Math.abs(element.currentTime - at) > DRIFT) element.currentTime = at;
+    if (!this.view.playing || this.buffering) halt(element);
+    else if (element.paused) begin(element);
+  }
+
+  private blending(picture: Picture) {
+    return picture === this.blend?.out || picture === this.blend?.into;
+  }
+
+  // endBlend leaves the picture in front alone on screen.
+  private endBlend() {
+    const blend = this.blend;
+    if (!blend) return;
+    this.blend = undefined;
+    for (const picture of [blend.out, blend.into]) {
+      Object.assign(picture.element.style, NO_BLEND);
+      if (picture === this.pictures[this.view.front]) continue;
+      halt(picture.element);
+      this.letGo(picture);
+    }
   }
 
   // canHold is whether a picture shows a frame that may stay on screen
@@ -836,6 +924,7 @@ export class FilmPlayer {
         picture === this.pictures[this.view.visible] ||
         picture === this.next ||
         picture === this.held ||
+        this.blending(picture) ||
         picture === this.landing?.picture;
       if (!inUse) this.unload(picture);
     });
@@ -905,7 +994,12 @@ export class FilmPlayer {
       this.pictures.find((picture) => picture.proxy === undefined) ??
       this.pictures
         .filter(
-          (picture) => picture !== front && picture !== this.next && picture !== this.held && picture.part !== part,
+          (picture) =>
+            picture !== front &&
+            picture !== this.next &&
+            picture !== this.held &&
+            !this.blending(picture) &&
+            picture.part !== part,
         )
         .sort((a, b) => a.used - b.used)[0];
     if (!spare) return;
@@ -913,11 +1007,17 @@ export class FilmPlayer {
     spare.used = ++this.pictureUse;
   }
 
-  private pictureFor(workId: string, shot: Shot, at: number, preferred?: Picture, excluded?: Picture): Picture {
-    const available = this.pictures.filter((picture) => picture !== excluded);
+  private pictureFor(
+    workId: string,
+    shot: Shot,
+    at: number,
+    preferred?: Picture,
+    ...excluded: (Picture | undefined)[]
+  ): Picture {
+    const available = this.pictures.filter((picture) => !excluded.includes(picture));
     const key = keyOf(shot);
     const proxy = proxyURL(workId, shot.assetId);
-    if (preferred && preferred !== excluded && preferred.shot === key) return preferred;
+    if (preferred && !excluded.includes(preferred) && preferred.shot === key) return preferred;
     const matching = available.filter((picture) => picture.proxy === proxy);
     const ready = matching.filter((picture) => loadedWell(picture));
     return (
@@ -935,6 +1035,7 @@ export class FilmPlayer {
       this.reveal();
     }
     if (picture === this.landing?.picture) this.dropLanding();
+    if (this.blending(picture)) this.endBlend();
     picture.proxy = undefined;
     picture.shot = undefined;
     picture.part = undefined;

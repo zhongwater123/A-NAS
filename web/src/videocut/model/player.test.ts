@@ -247,6 +247,95 @@ describe("troubles", () => {
   });
 });
 
+describe("transitions", () => {
+  // Three shots of videos long enough to go on either side; the second dissolves in from 0.8 to 1.2.
+  function dissolving(coming: Partial<Timeline["shots"][number]> = {}) {
+    const dissolve = { transition: { kind: "dissolve", duration: 0.4 } } as const;
+    const long = { from: 2, to: 3, speed: 1, sourceDuration: 8 };
+    const pool = previewPool([1, 1, 1], [long, { ...long, ...dissolve, ...coming }, long]);
+    pool.videos.forEach((video) => load(video));
+    const waiting = pool.videos[pool.player.getView().next].currentTime;
+    pool.player.play();
+    const front = () => pool.videos[pool.player.getView().front];
+    return { ...pool, waiting, front, next: () => pool.videos[pool.player.getView().next] };
+  }
+
+  it("brings the next shot in over the one in front before the cut, and lets that go on under it after", () => {
+    const { audio, waiting, front, next, close } = dissolving();
+    const [first, second] = [front(), next()];
+    // From its in point, where a click finds it, to where it comes in: waiting unseen still.
+    expect(waiting).toBe(2);
+    songAt(audio, 0.5);
+    expect(second.currentTime).toBeCloseTo(1.8);
+    expect(playing.has(second)).toBe(false);
+    songAt(audio, 0.9);
+    expect(front()).toBe(first);
+    expect(playing.has(second)).toBe(true);
+    expect(first.style).toMatchObject({ visibility: "visible", zIndex: "-1" });
+    expect(second.style).toMatchObject({ visibility: "visible", opacity: "0.25" });
+    second.currentTime = 2.1;
+    songAt(audio, 1.1);
+    expect(front()).toBe(second);
+    expect(second.currentTime).toBe(2.1);
+    expect(second.style.opacity).toBe("0.75");
+    expect(playing.has(first)).toBe(true);
+    // The shot after is readied in neither of the two.
+    expect([first, second]).not.toContain(next());
+    songAt(audio, 1.25);
+    expect(playing.has(first)).toBe(false);
+    expect(playing.has(second)).toBe(true);
+    for (const video of [first, second]) expect(video.style.cssText).toBe("");
+    close();
+  });
+
+  it("shows only the shot jumped to, also from the middle of one", () => {
+    const { audio, front, videos, store, close } = dissolving();
+    songAt(audio, 0.9);
+    store.set({ playhead: 0.95 });
+    for (const video of videos) expect(video.style.cssText).toBe("");
+    store.set({ playhead: 2.5 });
+    songAt(audio, 2.6);
+    for (const video of videos) expect(playing.has(video)).toBe(video === front());
+    close();
+  });
+
+  it("stays as it is when paused in the middle, and goes on when played", () => {
+    const { audio, player, videos, close } = dissolving();
+    songAt(audio, 0.9);
+    player.pause();
+    expect(videos.filter((video) => playing.has(video))).toEqual([]);
+    expect(videos.filter((video) => video.style.visibility === "visible")).toHaveLength(2);
+    player.play();
+    expect(videos.filter((video) => playing.has(video))).toHaveLength(2);
+    songAt(audio, 1.3);
+    expect(videos.filter((video) => video.style.cssText)).toEqual([]);
+    close();
+  });
+
+  it("holds the video's first picture until the shot's own when there is nothing that early", () => {
+    const { audio, next, close } = dissolving({ from: 0.05, to: 1.05 });
+    const second = next();
+    songAt(audio, 0.5);
+    expect(second.currentTime).toBe(0);
+    songAt(audio, 0.9);
+    expect(second.style.visibility).toBe("visible");
+    expect(playing.has(second)).toBe(false);
+    songAt(audio, 0.97);
+    expect(playing.has(second)).toBe(true);
+    close();
+  });
+
+  it("cuts straight to a shot whose picture has no frame by the cut", () => {
+    const { audio, front, next, videos, close } = dissolving();
+    loaded.set(next(), 0);
+    songAt(audio, 0.9);
+    songAt(audio, 1.1);
+    expect(videos.filter((video) => video.style.cssText)).toEqual([]);
+    expect(front().style.visibility).toBe("");
+    close();
+  });
+});
+
 describe("the pictures it keeps", () => {
   it("lets the song and the pictures go when it is let go", () => {
     const { videos, audio, close } = previewPool([1, 1, 1]);

@@ -169,16 +169,31 @@ func TestAnExportRendersTheTimelineIntoAFilmToDownload(t *testing.T) {
 	if len(requests) != len(timeline.Shots) || len(requests) < 2 {
 		t.Fatalf("%d segments for %d shots", len(requests), len(timeline.Shots))
 	}
-	at := 0
+	at, blended, shown := 0, 0, timeline.Answer(false, false).Shots
 	for i, request := range requests {
-		shot := timeline.Shots[i]
-		if request.Offset != at || request.Start != shot.From || request.Portrait || request.Cropped != shot.Fitted || request.Slow != 0 {
+		// A shot starts half its transition earlier, as the film page is told.
+		shot, early := shown[i], 0
+		if (shot.Transition != nil) != (request.Transition != nil) {
+			t.Fatalf("segment %d: %+v for %+v", i+1, request, shot)
+		}
+		if shot.Transition != nil {
+			blended++
+			early = int(math.Round(shot.Transition.Duration * 15))
+			if request.Transition.Kind != shot.Transition.Kind || request.Transition.Frames != 2*early {
+				t.Fatalf("segment %d comes in by %+v, not %+v", i+1, request.Transition, shot.Transition)
+			}
+		}
+		if request.Offset != at || request.Offset+early != int(math.Round(shot.Start*30)) || request.Portrait || request.Cropped != shot.Fitted || request.Slow != 0 ||
+			math.Abs(request.Start-max(0, shot.From-float64(early-request.Hold)/30)) > 1e-9 {
 			t.Fatalf("segment %d: %+v for %+v", i+1, request, shot)
 		}
 		if fade := request.FadeFrames; (i == len(requests)-1) != (fade > 0) {
 			t.Fatalf("segment %d fades %d frames", i+1, fade)
 		}
 		at += request.Frames
+	}
+	if blended == 0 {
+		t.Fatal("no shot has a transition")
 	}
 	if at != int(math.Round(timeline.Duration*30)) || e.editing.assembled.Frames != at {
 		t.Fatalf("%d frames for %.3f seconds, assembled %d", at, timeline.Duration, e.editing.assembled.Frames)
