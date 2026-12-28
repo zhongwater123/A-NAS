@@ -26,6 +26,9 @@ const (
 	// lowered when few pictures reach it.
 	VenusGoodScore = 6.0
 	venusMostScore = 10.0
+	// VenusBlurredScore is the most a blurred picture has, as the scoring
+	// rules say of 不清晰 (ai/anas_videocut/prompts/venus-score.md).
+	VenusBlurredScore = 5.0
 	// venusNamed is how many pictures a reason names before it only counts.
 	venusNamed = 30
 )
@@ -107,6 +110,14 @@ func CheckVenusScores(answer json.RawMessage, shown []VenusPicture) (map[string]
 		return nil, reasons
 	}
 	return scores, nil
+}
+
+// CapBlurred scores the pictures named, which are blurred, at most
+// VenusBlurredScore.
+func CapBlurred(scores map[string]float64, blurred []string) {
+	for _, id := range blurred {
+		scores[id] = min(scores[id], VenusBlurredScore)
+	}
 }
 
 // VenusKept are the pictures that stay by their scores, in shooting order.

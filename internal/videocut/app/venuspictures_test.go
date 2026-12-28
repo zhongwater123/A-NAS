@@ -40,13 +40,14 @@ type cells struct {
 	mu       sync.Mutex
 	asked    []ffmpegworker.FramesRequest
 	portrait bool
+	soft     map[float64]bool // the moments out of focus
 	err      error
 }
 
 func (c *cells) Frames(_ context.Context, _ *os.File, request ffmpegworker.FramesRequest, each func([]byte) error) (ffmpegworker.FramesResult, error) {
 	c.mu.Lock()
 	c.asked = append(c.asked, request)
-	portrait, err := c.portrait, c.err
+	portrait, soft, err := c.portrait, c.soft, c.err
 	c.mu.Unlock()
 	if err != nil {
 		return ffmpegworker.FramesResult{}, err
@@ -55,9 +56,12 @@ func (c *cells) Frames(_ context.Context, _ *os.File, request ffmpegworker.Frame
 	if portrait {
 		size = image.Rect(0, 0, 288, 512)
 	}
-	for range request.Times {
+	for _, at := range request.Times {
 		frame := image.NewRGBA(size)
 		draw.Draw(frame, size, image.NewUniform(color.RGBA{R: 220, G: 30, B: 30, A: 255}), image.Point{}, draw.Src)
+		if soft[at] {
+			frame = blocks(size, 1, false)
+		}
 		var out bytes.Buffer
 		if err := jpeg.Encode(&out, frame, nil); err != nil {
 			return ffmpegworker.FramesResult{}, err
@@ -423,7 +427,7 @@ func TestNoVideoIsNamedToThePlanner(t *testing.T) {
 // sheets then take none. A frame lost is taken again, and only that sheet's.
 func TestTheSheetsAreMadeOfTheFramesTakenAhead(t *testing.T) {
 	e := planning(t, "a.mov", "b.mov", "c.mov") // 12 pictures, two sheets
-	if len(e.frames.asked) != 3 || !slices.Equal(e.frames.asked[0].Times, []float64{1, 3, 5, 8}) || e.frames.asked[0].LongEdge != 512 ||
+	if len(e.frames.asked) != 3 || !slices.Equal(e.frames.asked[0].Times, []float64{1, 3, 5, 8}) || e.frames.asked[0].LongEdge != 960 ||
 		e.frames.asked[0].Format != ffmpegworker.FormatJPEG {
 		t.Fatalf("asked %+v", e.frames.asked)
 	}

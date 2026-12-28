@@ -54,8 +54,8 @@ const (
 // venus-dedup) asks the model again: raise it with every change of the words.
 // venusPicturesVersion is of how the frames are taken.
 const (
-	venusPicturesVersion = "venus-pictures/v1"
-	venusScorePrompt     = "venus-score/v1"
+	venusPicturesVersion = "venus-pictures/v2"
+	venusScorePrompt     = "venus-score/v2"
 	venusDedupPrompt     = "venus-dedup/v1"
 )
 
@@ -67,6 +67,9 @@ const (
 	cellStrip    = 32
 	sheetColumns = 3
 	sheetQuality = 78
+	// frameEdge is the frames' longer side: what blurs shows at this size
+	// (blurred), and a cell shows it smaller.
+	frameEdge = 960
 	// cellQuality is the frames' JPEG quality scale (2 best, 31 worst).
 	cellQuality = 3
 	// cellFrames is the most frames asked of the FFmpeg Worker at once.
@@ -593,6 +596,14 @@ func (s *Store) AnswerPictures(ctx context.Context, owner, jobID, token, key, mo
 	} else if due.name == StepScore {
 		var scores map[string]float64
 		scores, reasons = domain.CheckVenusScores(answer, due.pictures)
+		if len(reasons) == 0 {
+			blurs, err := s.blurredOf(ctx, jobID, due.pictures, scores)
+			if err != nil {
+				return nil, err
+			}
+			domain.CapBlurred(scores, blurs)
+			s.logger.InfoContext(ctx, "blurred pictures scored down", "job", jobID, "pictures", len(blurs))
+		}
 		good = keptScores{Scores: scores, answeredOf: answeredFor(jobID, venusScorePrompt, due.pictures)}
 	} else {
 		var groups [][]string
@@ -806,7 +817,7 @@ func (s *Store) takeVideoCells(ctx context.Context, grantID, video string, pictu
 		came := 0
 		var stopped error
 		_, err := s.editing.Frames(ctx, file, ffmpegworker.FramesRequest{Times: asked, Format: ffmpegworker.FormatJPEG,
-			LongEdge: cellWidth, Quality: cellQuality}, func(frame []byte) error {
+			LongEdge: frameEdge, Quality: cellQuality}, func(frame []byte) error {
 			if came == len(asked) {
 				return errors.New("more frames than asked for")
 			}
@@ -880,7 +891,7 @@ func decodeCell(frame []byte) (image.Image, error) {
 	if err != nil {
 		return nil, fmt.Errorf("a picture's frame: %w", err)
 	}
-	if side := max(config.Width, config.Height); side > cellWidth+2 || min(config.Width, config.Height) < 1 {
+	if side := max(config.Width, config.Height); side > frameEdge+2 || min(config.Width, config.Height) < 1 {
 		return nil, fmt.Errorf("a picture's frame is %d×%d", config.Width, config.Height)
 	}
 	return jpeg.Decode(bytes.NewReader(frame))

@@ -13,6 +13,12 @@ import (
 	"github.com/zhongwater123/A-NAS/internal/videocut/domain"
 )
 
+// Blurred and Sharpness are how a blurred picture is told.
+var (
+	Blurred   = blurred
+	Sharpness = sharpness
+)
+
 // TakePictures runs the venus-pictures step of owner's job jobID from what
 // its earlier steps kept, as runSteps will once the job has the step: skipped
 // says its frames were all there still, waits that it waits to look again.
