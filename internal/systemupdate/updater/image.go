@@ -109,8 +109,6 @@ type ImageService struct {
 	// BootWait is how long a run after a restart waits for the boot to
 	// complete; 0 is bootWait.
 	BootWait time.Duration
-	// Stall is how long a download may bring no byte; 0 is downloadStall.
-	Stall time.Duration
 }
 
 // NewImageService is the service with the device's paths and the address in
@@ -792,10 +790,9 @@ func (s *ImageService) get(ctx context.Context, name, target string, size int64,
 	if err != nil {
 		return err
 	}
-	stall := cmp.Or(s.Stall, downloadStall)
 	ctx, cancel := context.WithCancelCause(ctx)
 	defer cancel(nil)
-	stalled := time.AfterFunc(stall, func() { cancel(fmt.Errorf("no data for %s", stall)) })
+	stalled := time.AfterFunc(downloadStall, func() { cancel(fmt.Errorf("no data for %s", downloadStall)) })
 	defer stalled.Stop()
 	request, err := http.NewRequestWithContext(ctx, http.MethodGet, strings.TrimSuffix(address, "/")+"/"+name, nil)
 	if err != nil {
@@ -830,7 +827,7 @@ func (s *ImageService) get(ctx context.Context, name, target string, size int64,
 	reader := io.LimitReader(response.Body, limit)
 	written := offset
 	_, err = io.Copy(out, &progressReader{reader: reader, add: func(n int) {
-		stalled.Reset(stall)
+		stalled.Reset(downloadStall)
 		written += int64(n)
 		if progress != nil {
 			progress(written)

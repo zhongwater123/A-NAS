@@ -13,6 +13,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 )
 
@@ -311,10 +312,14 @@ func TestImageProductInstallsWithoutARestart(t *testing.T) {
 // newer version is found, and one that went wrong until the check passes.
 func TestImageRollbackStaysOnThePage(t *testing.T) {
 	s, host := offered1002(t)
+	copyOf(t, s.Backups, "20261117T120000Z-1.0.1", s.now())
 	host.failing["1002"] = true
 	want := outcome{phase: PhaseRolledBack, current: "1.0.1", rejected: "1.0.2", problem: ProblemCheck,
 		records: "rolled-back 1.0.2 from 1.0.1 by owner: check"}
 	expect(t, runImage(t, s, RequestInstall), want)
+	if got := host.restored(); got != "" {
+		t.Fatalf("put back the databases of %s although 1.0.1 passes its check", got)
+	}
 	expect(t, runImage(t, s, RequestCheck), want)
 	publish(t, s.Staging, "1003", "1001", "1001")
 	expect(t, runImage(t, s, RequestCheck),
@@ -490,29 +495,46 @@ func TestImageDownloadGoesOnWhereItStopped(t *testing.T) {
 	}
 }
 
+// stalling is an update source that sends the start of a file and then nothing;
+// with nothing to send it never answers.
+type stalling string
+
+func (sent stalling) RoundTrip(r *http.Request) (*http.Response, error) {
+	silence := readerFunc(func([]byte) (int, error) {
+		<-r.Context().Done()
+		return 0, r.Context().Err()
+	})
+	if sent == "" {
+		_, err := silence(nil)
+		return nil, err
+	}
+	body := io.NopCloser(io.MultiReader(strings.NewReader(string(sent)), silence))
+	return &http.Response{StatusCode: http.StatusOK, Body: body, Request: r}, nil
+}
+
+type readerFunc func([]byte) (int, error)
+
+func (read readerFunc) Read(p []byte) (int, error) { return read(p) }
+
 func TestImageDownloadThatStallsEndsAndKeepsWhatItHas(t *testing.T) {
 	for name, sent := range map[string]string{"before the answer": "", "within the file": "prod"} {
 		t.Run(name, func(t *testing.T) {
-			s, _ := newImageService(t)
-			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				if sent != "" {
-					_, _ = io.WriteString(w, sent)
-					_ = http.NewResponseController(w).Flush()
+			// The clock of the bubble moves only while everything waits.
+			synctest.Test(t, func(t *testing.T) {
+				s, _ := newImageService(t)
+				s.HTTP = &http.Client{Transport: stalling(sent)}
+				s.Source = func() (string, error) { return "https://updates.example.invalid", nil }
+				target := filepath.Join(t.TempDir(), "file")
+				// Without the limit the download waits for this context.
+				ctx, cancel := context.WithTimeout(t.Context(), time.Hour)
+				defer cancel()
+				if err := s.get(ctx, "file", target, 12, nil); err == nil || !strings.Contains(err.Error(), "no data for 2m0s") {
+					t.Fatalf("get() = %v; want it to end for want of data", err)
 				}
-				<-r.Context().Done()
-			}))
-			defer server.Close()
-			s.Source, s.Stall = func() (string, error) { return server.URL, nil }, 50*time.Millisecond
-			target := filepath.Join(t.TempDir(), "file")
-			// Without the limit the download waits for this context.
-			ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
-			defer cancel()
-			if err := s.get(ctx, "file", target, 12, nil); err == nil || !strings.Contains(err.Error(), "no data for 50ms") {
-				t.Fatalf("get() = %v; want it to end for want of data", err)
-			}
-			if got, _ := os.ReadFile(target + ".partial"); string(got) != sent {
-				t.Fatalf("kept %q of the file, want %q", got, sent)
-			}
+				if got, _ := os.ReadFile(target + ".partial"); string(got) != sent {
+					t.Fatalf("kept %q of the file, want %q", got, sent)
+				}
+			})
 		})
 	}
 }
