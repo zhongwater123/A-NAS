@@ -184,6 +184,16 @@ const (
 	agentsCapExplanation = "keep only the rules every session needs and link the details"
 )
 
+// Every agent and developer reads CONTRIBUTING.md before opening a PR. It had
+// no cap, so rules that did not fit AGENTS.md went there: from 2026-11-17 to
+// 12-28 it grew from about 2,400 to 7,000 characters, and two open PRs would
+// have made it 9,300. It was then cut to 5.6 KB, which leaves room for a few rules.
+const (
+	contributingFile           = "CONTRIBUTING.md"
+	contributingMaxBytes       = 8 << 10
+	contributingCapExplanation = "keep only the rules every pull request needs and link the details"
+)
+
 func main() {
 	root, err := findRepositoryRoot()
 	if err != nil {
@@ -278,6 +288,9 @@ func validateDocumentation(root string) ([]string, int) {
 			if len(data) > limit {
 				problems = append(problems, fmt.Sprintf("%s is %d bytes, over the %d-byte cap: %s", relativePath, len(data), limit, agentsCapExplanation))
 			}
+		}
+		if relativePath == contributingFile && len(data) > contributingMaxBytes {
+			problems = append(problems, fmt.Sprintf("%s is %d bytes, over the %d-byte cap: %s", relativePath, len(data), contributingMaxBytes, contributingCapExplanation))
 		}
 		// A snapshot is an old current-state page, status phrases included.
 		snapshot := path.Dir(relativePath) == statusDirectory && snapshotFileName.MatchString(path.Base(relativePath))
