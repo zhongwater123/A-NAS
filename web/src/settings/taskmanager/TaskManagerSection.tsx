@@ -41,6 +41,7 @@ import {
   type Temperature,
 } from "./api";
 import { TaskIcon } from "./TaskIcon";
+import { taskCountText, taskEmptyText } from "./taskTableText";
 
 const deviceTabs = ["总览", "CPU", "GPU", "NPU", "内存", "网络", "硬盘"] as const;
 type DeviceTab = (typeof deviceTabs)[number];
@@ -835,7 +836,7 @@ function TaskTable({
             }}
           />
         </label>
-        <span>{readable ? `${rows.length} / ${group.items.length} 项` : "数量不可用"}</span>
+        <span>{taskCountText(group.status, rows.length, group.items.length)}</span>
       </div>
       <AvailabilityNote status={group.status} />
       {(readable || rows.length > 0) && (
@@ -912,17 +913,7 @@ function TaskTable({
             </tbody>
           </table>
           {rows.length === 0 && (
-            <p className={styles.tmEmpty}>
-              {needle
-                ? processes
-                  ? "没有匹配的进程"
-                  : "没有匹配的服务"
-                : group.status === "partial"
-                  ? "当前未获取到列表，数据不完整"
-                  : processes
-                    ? "没有可显示的进程"
-                    : "没有运行中的服务"}
-            </p>
+            <p className={styles.tmEmpty}>{taskEmptyText(group.status, Boolean(needle), processes)}</p>
           )}
         </div>
       )}
