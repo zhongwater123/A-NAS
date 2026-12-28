@@ -1,4 +1,4 @@
-import { QueryClient, useQuery } from "@tanstack/react-query";
+import { hashKey, QueryClient, useQuery } from "@tanstack/react-query";
 import { useState } from "react";
 
 import { APIError } from "../api/client";
@@ -24,12 +24,14 @@ export function useTextPreview(item: FileBrowserItem | undefined, count: number)
   const [client] = useState(
     () => new QueryClient({ defaultOptions: { queries: { retry: false, gcTime: 0, refetchOnWindowFocus: false } } }),
   );
-  const [retryId, setRetryId] = useState<string>();
+  const [retryKey, setRetryKey] = useState<string>();
   const shown = item?.entry?.kind === "file" && isTextPreviewable(item.name) && count === 1 ? item : undefined;
   const tooLarge = (shown?.sizeBytes ?? 0) > textPreviewLimit;
+  const queryKey = ["files", "text", shown?.id, shown?.entry, shown?.sizeBytes];
+  const previewKey = hashKey(queryKey);
   const text = useQuery(
     {
-      queryKey: ["files", "text", shown?.id, shown?.entry, shown?.sizeBytes],
+      queryKey,
       queryFn: ({ signal }) => readFileTextPreview(shown!.entry!.id, textPreviewLimit, signal),
       enabled: Boolean(shown) && !tooLarge,
       // A NAS on the local network can be reachable without internet access.
@@ -37,12 +39,12 @@ export function useTextPreview(item: FileBrowserItem | undefined, count: number)
     },
     client,
   );
-  // Only keep the retry button mounted for the selection that initiated it.
+  // Only keep the retry button mounted for the exact query that initiated it.
   // Query still owns the request, including paused work and cancellation.
-  if (retryId !== undefined && (retryId !== shown?.id || text.fetchStatus === "idle")) setRetryId(undefined);
+  if (retryKey !== undefined && (retryKey !== previewKey || text.fetchStatus === "idle")) setRetryKey(undefined);
   if (!shown) return undefined;
   if (tooLarge || text.data === null) return { id: shown.id, error: "文本超过 1 MiB，请下载后查看完整内容。" };
-  if (retryId === shown.id && text.fetchStatus !== "idle")
+  if (retryKey === previewKey && text.fetchStatus !== "idle")
     return { id: shown.id, error: "正在重试文本预览…", retrying: true };
   if (text.data && text.data.content === undefined)
     return { id: shown.id, error: "无法识别文本的编码，请下载后打开。" };
@@ -60,7 +62,7 @@ export function useTextPreview(item: FileBrowserItem | undefined, count: number)
     error: messageOf(text.error),
     retry: recoverable
       ? () => {
-          setRetryId(shown.id);
+          setRetryKey(previewKey);
           void text.refetch({ cancelRefetch: false });
         }
       : undefined,
