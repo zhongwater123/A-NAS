@@ -191,6 +191,31 @@ func TestSegmentsWithoutTheNewFieldsAreRenderedAsBefore(t *testing.T) {
 	}
 }
 
+func TestTransitionsAreBounded(t *testing.T) {
+	good := func() SegmentRequest {
+		return SegmentRequest{Frames: 40, Transition: &Transition{Kind: TransitionWipe, Start: 3, Frames: 14, Slow: 2, Cropped: true}}
+	}
+	if err := good().validate(); err != nil {
+		t.Fatal(err)
+	}
+	for name, change := range map[string]func(*SegmentRequest){
+		"no such kind":         func(r *SegmentRequest) { r.Transition.Kind = "fade=t=in" },
+		"no frames":            func(r *SegmentRequest) { r.Transition.Frames = 0 },
+		"the whole segment":    func(r *SegmentRequest) { r.Transition.Frames = 40 },
+		"before its video":     func(r *SegmentRequest) { r.Transition.Start = -1 },
+		"sped up":              func(r *SegmentRequest) { r.Transition.Slow = 0.5 },
+		"on a blurred picture": func(r *SegmentRequest) { r.Blurred = true },
+		"held throughout":      func(r *SegmentRequest) { r.Hold = 40 },
+		"held below nothing":   func(r *SegmentRequest) { r.Hold = -1 },
+	} {
+		request := good()
+		change(&request)
+		if err := request.validate(); err == nil {
+			t.Errorf("%s: accepted", name)
+		}
+	}
+}
+
 func TestEditingCommandsAreBuiltFromNumbers(t *testing.T) {
 	tools := Tools{FFmpeg: "/usr/bin/ffmpeg"}
 	_, args := tools.frameCommand(FramesRequest{Format: FormatJPEG, Width: 512, Quality: 3, Turned: true}, 2.5)
@@ -445,7 +470,7 @@ func TestFramesArriveOneByOneAndOverflowIsAnError(t *testing.T) {
 func TestEditingRunsBelowPlaybackAndChecksItsLength(t *testing.T) {
 	// The first command in the stand-in already runs at the intended nice.
 	local := Local{Tools: Tools{FFmpeg: script(t, "awk '{print $19}' /proc/$$/stat")}}
-	piece, err := local.Segment(context.Background(), openFile(t, "video"), SegmentRequest{Frames: 30})
+	piece, err := local.Segment(context.Background(), openFile(t, "video"), nil, SegmentRequest{Frames: 30})
 	if err != nil {
 		t.Fatalf("Segment() error = %v", err)
 	}
@@ -475,7 +500,7 @@ func TestEditingDeadlineReportsFailed(t *testing.T) {
 			case OpFrames:
 				_, err = client.Frames(ctx, video, FramesRequest{Format: FormatGray, Times: []float64{0}, Width: 16, Height: 16}, func([]byte) error { return nil })
 			case OpSegment:
-				_, err = client.Segment(ctx, video, SegmentRequest{Frames: 30})
+				_, err = client.Segment(ctx, video, nil, SegmentRequest{Frames: 30})
 			case OpAssemble:
 				_, err = client.Assemble(ctx, video, openFile(t, "song"), AssembleRequest{Frames: 30, Created: "2026-08-04T18:30:00Z"})
 			}
@@ -519,7 +544,7 @@ func TestASegmentCutShortIsAnError(t *testing.T) {
 		_ = writeFrame(conn, Response{OK: true, Size: 100}, nil)
 		_, _ = conn.Write([]byte("only ten b"))
 	})
-	piece, err := short.Segment(context.Background(), openFile(t, "x"), SegmentRequest{Frames: 30})
+	piece, err := short.Segment(context.Background(), openFile(t, "x"), nil, SegmentRequest{Frames: 30})
 	if err != nil {
 		t.Fatalf("Segment() error = %v", err)
 	}
@@ -739,7 +764,7 @@ func TestRealFFmpegFilm(t *testing.T) {
 		{tall, SegmentRequest{Start: 4.5, Frames: 45, FadeFrames: 15}},
 	} {
 		piece.request.Offset = offset
-		body, err := local.Segment(ctx, piece.file, piece.request)
+		body, err := local.Segment(ctx, piece.file, nil, piece.request)
 		if err != nil {
 			t.Fatalf("Segment(%+v) error = %v", piece.request, err)
 		}
@@ -840,6 +865,76 @@ func TestRealFFmpegFilm(t *testing.T) {
 	}
 }
 
+// TestRealFFmpegTransitions renders each kind of transition with FFmpeg when
+// it is installed: the segment has the frames asked for, starts on the
+// video before, ends on its own, and is between them in the middle; a held
+// first picture and a video before that runs out change nothing of that.
+func TestRealFFmpegTransitions(t *testing.T) {
+	tools, ok := LocalTools()
+	if !ok {
+		codectest.Missing(t, "FFmpeg is not installed")
+	}
+	dark := realSample(t, tools, "dark.mp4", "-f lavfi -i color=c=0x202020:size=1280x720:rate=30:duration=2 -c:v libx264 -pix_fmt yuv420p")
+	light := realSample(t, tools, "light.mp4", "-f lavfi -i color=c=0xa0a0a0:size=720x1280:rate=25:duration=4 -c:v libx264 -pix_fmt yuv420p")
+	local := Local{Tools: cappedTools(t, tools)}
+	for _, kind := range []string{TransitionDissolve, TransitionWipe, TransitionFlash} {
+		request := SegmentRequest{Start: 1, Frames: 40, Cropped: true, Hold: 3, Offset: 60,
+			Transition: &Transition{Kind: kind, Start: 1.8, Frames: 14, Slow: 1.5}}
+		body, err := local.Segment(context.Background(), light, dark, request)
+		if err != nil {
+			t.Fatalf("%s: %v", kind, err)
+		}
+		path := filepath.Join(t.TempDir(), kind+".ts")
+		data, err := io.ReadAll(body)
+		_ = body.Close()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, data, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		// Each frame as two gray pixels: its left half and its right.
+		pixels, err := exec.Command(tools.FFmpeg, "-v", "error", "-i", path, "-vf", "scale=2:1:flags=area,format=gray", "-f", "rawvideo", "-").Output()
+		if err != nil || len(pixels) != 2*request.Frames {
+			t.Fatalf("%s: %d pixels, %v", kind, len(pixels), err)
+		}
+		left := func(frame int) int { return int(pixels[2*frame]) }
+		right := func(frame int) int { return int(pixels[2*frame+1]) }
+		if left(0) > 60 || right(0) > 60 || left(14) < 130 || left(39) < 130 {
+			t.Errorf("%s goes from %d to %d and %d", kind, left(0), left(14), left(39))
+		}
+		switch middle := left(7); kind {
+		case TransitionDissolve:
+			if middle < 70 || middle > 120 {
+				t.Errorf("dissolve is %d in the middle", middle)
+			}
+		case TransitionWipe:
+			if right(7) < left(7)+40 {
+				t.Errorf("wipe is %d and %d in the middle", left(7), right(7))
+			}
+		case TransitionFlash:
+			if middle < 180 {
+				t.Errorf("flash is %d in the middle", middle)
+			}
+		}
+	}
+	// One video alone, or two without a transition, is refused.
+	for _, bad := range []struct {
+		before  *os.File
+		request SegmentRequest
+	}{
+		{nil, SegmentRequest{Frames: 40, Transition: &Transition{Kind: TransitionDissolve, Frames: 14}}},
+		{dark, SegmentRequest{Frames: 40}},
+	} {
+		if body, err := local.Segment(context.Background(), light, bad.before, bad.request); !errors.Is(err, ErrInvalid) {
+			if body != nil {
+				_ = body.Close()
+			}
+			t.Errorf("Segment(%+v) error = %v, want ErrInvalid", bad.request, err)
+		}
+	}
+}
+
 // TestRealFFmpegPortraitFilm renders a portrait film with FFmpeg when it is
 // installed: a wide picture cropped about its centre, fitted on black and
 // on its blurred self, and a shot slowed far past 2.5 times.
@@ -874,7 +969,7 @@ func TestRealFFmpegPortraitFilm(t *testing.T) {
 		{moving, SegmentRequest{Start: 1, Frames: 30, Portrait: true, Cropped: true, Slow: 1e9}}, // 180–209
 	} {
 		piece.request.Offset = offset
-		body, err := local.Segment(ctx, piece.file, piece.request)
+		body, err := local.Segment(ctx, piece.file, nil, piece.request)
 		if err != nil {
 			t.Fatalf("Segment(%+v) error = %v", piece.request, err)
 		}
@@ -1035,7 +1130,7 @@ func TestRealFFmpegSparseSourcesSlowed(t *testing.T) {
 		{"while the pictures have not begun, past stillSlow", late, SegmentRequest{Start: 0.1, Frames: 30, Slow: 1e9}, 0, 0},
 	} {
 		t.Run(test.name, func(t *testing.T) {
-			body, err := local.Segment(context.Background(), test.file, test.request)
+			body, err := local.Segment(context.Background(), test.file, nil, test.request)
 			if err != nil {
 				t.Fatalf("Segment(%+v) error = %v", test.request, err)
 			}
