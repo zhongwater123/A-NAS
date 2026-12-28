@@ -705,9 +705,10 @@ def seconds(n):
     return f"{n:.1f}" if n < 10 else f"{n:.0f}"
 
 
-def named(due):
-    """What the messages say of each picture, by its number: the number and the two lengths."""
-    return {p["id"]: f"{p['id']}（这一段 {seconds(p['seconds'])} 秒，原片 {seconds(p['source'])} 秒）" for p in due["pictures"]}
+def named(due, scores=None):
+    """What the messages say of each picture, by its number: the number, the two lengths, and its score if given."""
+    return {p["id"]: f"{p['id']}（这一段 {seconds(p['seconds'])} 秒，原片 {seconds(p['source'])} 秒"
+            + (f"，{scores[p['id']]:g} 分" if scores else "") + "）" for p in due["pictures"]}
 
 
 def song(music):
@@ -824,7 +825,7 @@ class Pictures:
 
     def film(self, due):
         """The film's message. Hermes puts every picture after the text, which says what is on each sheet."""
-        said, names = self.texts["film"], named(due)
+        said, names = self.texts["film"], named(due, due["scores"])
         wishes = [said["chronological"]] if due["chronological"] else []
         if due["starred"]:
             wishes.append(string.Template(said["starred"]).substitute(starred="\n".join("· " + "，".join(video) for video in due["starred"])))

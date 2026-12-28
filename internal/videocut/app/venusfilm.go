@@ -23,7 +23,7 @@ import (
 
 // venusFilmPrompt is the version of the film's request (ai/anas_videocut/
 // prompts/venus-film) and of what goes with it; a new one plans again.
-const venusFilmPrompt = "venus-film/v1"
+const venusFilmPrompt = "venus-film/v2"
 
 // stepFilm is the film's request as its message names it. The job's step is
 // StepOutline.
@@ -88,7 +88,7 @@ func (s *Store) nextVenusFilm(ctx context.Context, work venusPictureWork, picked
 	if starred == nil {
 		starred = [][]string{}
 	}
-	return filmRequest{Status: toolDue, Step: stepFilm, Key: key, Pictures: shownPictures(film.Pictures), Sheets: sheetIDs(sheets),
+	return filmRequest{Status: toolDue, Step: stepFilm, Key: key, Pictures: shownPictures(film.Pictures), Sheets: sheetIDs(sheets), Scores: film.Scores,
 		Ask: work.settings.Ask, Chronological: work.settings.Chronological,
 		Portrait: work.in.Aspect == domain.VenusPortrait, Starred: starred, Music: filmMusic(film.Music)}, nil
 }
