@@ -45,6 +45,7 @@ Web 桌面是 `web/` 下的 React + TypeScript 单页应用（[ADR 0003](../adr/
   - 存储计划从生成到执行完由 `settings/storagePlan.ts` 的 `StoragePlanStore` 管。它随设置窗口加载，实例放在桌面给的 `StoragePlanSlot` 里。每轮执行用一个 TanStack Query 观察器跟踪，同一时刻只读一次：关闭设置窗口后计划与查询继续，桌面关闭（退出登录、换账号）时结束。
 - **最大化与全屏：** 标题栏的最大化只在页面内放大窗口，留出快捷栏与程序坞。在 `apps.tsx` 中登记了 `fullscreen` 的应用（照片打分）没有这种最大化：标题栏的按钮与双击改为浏览器全屏窗口内容；应用自己的全屏入口经 `useWindowFullscreen()` 用同一个开关、读同一个状态（`desktop/windowFullscreen.ts`），两边始终一致。
 - **打开与跳转：** 窗口之间只通过桌面的 `open(id, intent)` 通信，意图的类型在 `WindowIntentPayloads` 中，例如文件管理的某个文件夹、相册的某张照片。窗口按对象身份比较意图：每次请求都是新对象，所以再次请求同一个地方仍会生效。窗口处理完后把它处理的那个意图交给 `onIntentHandled(intent)`；桌面只在这个意图仍是最新的时才清除，所以晚到的旧请求不会抹掉新请求。被新请求取代的旧请求不交回。
+- **跳转不丢输入：** 桌面提示或别的窗口让已打开的窗口跳到别处时，不经过关闭窗口时“放弃未保存的内容”那一步。新增或改动跳转时，列出窗口里所有没提交的输入，逐项决定保留、等待还是询问，并测试正在输入时收到跳转。
 - **出错：** 错误边界来自 react-error-boundary。
   - 每个窗口有自己的边界，“重新打开”只重新挂载这一个窗口；
   - 窗口的代码没有下载下来时（`lazyCode` 的 `CodeMissing`），窗口请用户重新载入页面：React 在页面存活期间一直记住这次失败，设备更新后页面引用的旧文件也已不存在；
@@ -94,6 +95,7 @@ Web 桌面是 `web/` 下的 React + TypeScript 单页应用（[ADR 0003](../adr/
   - 所以窗口自己的基础规则（如 `:where(.ws-app) :where(button, input) { font: inherit; color: inherit }`）也压过 `ui/` 部件里的同名属性，不管选择器多具体。`ui/` 部件在窗口里也必须保持的颜色与字体（深色按钮上的白字、提示里的操作色）写在层外，像 `ui/modal.module.css` 与 `ui/feedback.module.css` 那样。层外的规则还要压过窗口的基础规则：多数窗口的基础规则用 `:where()` 写，优先级为 0；相册的 `.ph-app button, .ph-app input` 是一个类加一个元素，所以 `ui/feedback` 层外的规则都比它更具体，打平时结果会取决于哪个样式表后加载；
   - 例外：带 `!important` 的声明按相反的层顺序比较，不要用它覆盖 `ui/` 的规则。
 - **不跨功能借用：** 两个功能需要同样的外观时，把部件与样式移进 `ui/`，不要导入另一个功能的样式文件。功能要调整 `ui/` 部件时，传 `className` 或设置部件读取的 CSS 变量，不要在自己的模块里选择部件的类。
+- **居中的浮层写明宽度：** 用 `left: 50%` 加 `translateX(-50%)` 居中时，同时写 `width: max-content; max-width: calc(100% - <边距>)`。不写宽度时它最多只有容器的一半宽，手机上一句提示会折成几行。
 - **检查：** 改动样式或懒加载后，在 Fake 预览栈中逐窗口核对外观（[fake-preview](../../.agents/skills/fake-preview/SKILL.md)）。
 
 ### 令牌

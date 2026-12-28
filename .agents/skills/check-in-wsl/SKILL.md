@@ -33,6 +33,10 @@ MSYS_NO_PATHCONV=1 wsl.exe -e bash -s -- "$(cygpath -w "$PWD")" <<'EOF'
 set -euo pipefail
 if [ -f ~/.anas-env ]; then . ~/.anas-env; fi
 src=$(wslpath -a "$1")
+# Say what is missing before the wait for the locks, not after it.
+bash "$src/scripts/check-node-runtime.sh"
+python3 -c "import packaging.requirements"
+python3 -c "import numpy, PIL" 2>/dev/null || echo "no NumPy or Pillow: the tests that need them will be skipped"
 copies=~/anas-check locks=~/.anas-check-copy-locks
 checkout=$(basename "$src")
 dst="$copies/$checkout"
@@ -55,7 +59,7 @@ EOF
 
 - 副本和锁按检出目录名选取；副本锁的文件留在 `~/.anas-check-copy-locks`，不随同步删除。不同路径若目录同名，会复用一个副本并排队。再次运行时，rsync 只同步改动，`web/node_modules` 留在副本中；锁文件没变时 `make web-install` 不会重新安装。
 - 默认发行版不是开发用的发行版时，在 `wsl.exe` 后加 `-d <发行版>`。开发机 A 的发行版与账号见上述 Windows 与 WSL 环境。
-- 只想跑其中几项时，把 `check-steps` 换成对应目标，例如 `make docs-check ops-check vet test`。
+- 只想跑其中几项时，把 `check-steps` 换成对应目标，例如 `make docs-check ops-check vet test`。每次同步都会删掉副本里构建出的网页（`internal/webui/dist`），所以在副本里直接 `go test ./internal/webui` 之前先运行 `make web-build`，否则它报 `embedded web UI is not built`。
 
 ## 结果
 
