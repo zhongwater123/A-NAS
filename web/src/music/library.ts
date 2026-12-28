@@ -462,8 +462,12 @@ export function formatTotal(ms: number): string {
 export const totalDuration = (tracks: Track[]) => tracks.reduce((sum, track) => sum + (track.durationMs ?? 0), 0);
 
 export function summary(tracks: Track[]): string {
+  const count = `${tracks.length} 首`;
+  const unknown = tracks.reduce((n, track) => (track.durationMs === undefined ? n + 1 : n), 0);
+  if (unknown > 0 && unknown === tracks.length) return `${count} · 时长未知`;
   const total = totalDuration(tracks);
-  return total ? `${tracks.length} 首 · ${formatTotal(total)}` : `${tracks.length} 首`;
+  if (unknown > 0) return `${count} · 已知时长 ${total ? formatTotal(total) : "0 秒"} · ${unknown} 首时长未知`;
+  return total ? `${count} · ${formatTotal(total)}` : count;
 }
 
 export function relativeTime(iso: string, now = Date.now()): string {
