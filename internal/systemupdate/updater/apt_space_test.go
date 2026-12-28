@@ -99,7 +99,8 @@ func TestAPackageWithoutAnInstalledSizeWarnsAndDoesNotBlock(t *testing.T) {
 	free = 1 << 40
 	want = outcome{phase: PhaseReady, current: "1", candidate: "2", records: "downloaded 2 by automatic"}
 	step(RequestDownload, true)
-	want = outcome{phase: PhaseUpToDate, current: "2", previous: "1", records: "updated 2 by owner, downloaded 2 by automatic"}
+	want = outcome{phase: PhaseUpToDate, current: "2", previous: "1",
+		records: "updated 2 from 1 by owner, downloaded 2 by automatic"}
 	step(RequestInstall, false)
 }
 

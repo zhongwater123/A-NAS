@@ -138,7 +138,8 @@ func TestARollbackPutsBackTheCopyOfTheDatabasesMadeForThisInstall(t *testing.T) 
 	writeFile(t, filepath.Join(service.Backups, "20261113T140000Z-1"), "a file, not a copy")
 	run(t, service, RequestCheck)
 	expect(t, run(t, service, RequestInstall),
-		outcome{phase: PhaseRolledBack, current: "1", rejected: "2", problem: ProblemInstall, records: "rolled-back 2 by owner: install"})
+		outcome{phase: PhaseRolledBack, current: "1", rejected: "2", problem: ProblemInstall,
+			records: "rolled-back 2 from 1 by owner: install"})
 	if got := host.restored(); got != "20261113T120000Z-1" {
 		t.Fatalf("restored %q, want the copy made for this install", got)
 	}
@@ -218,8 +219,11 @@ func TestImageCheckRefusesARelease(t *testing.T) {
 				records: "check-failed by owner: " + tc.problem}
 			expect(t, runImage(t, s, RequestCheck), failed, tc.detail)
 			expect(t, runImage(t, s, RequestTick), failed, tc.detail)
+			// A key that works again needs no new push.
+			if host.answers == nil {
+				publish(t, s.Staging, "1002", "1001", "1001")
+			}
 			host.answers = nil
-			publish(t, s.Staging, "1002", "1001", "1001")
 			expect(t, runImage(t, s, RequestTick),
 				outcome{phase: PhaseReady, current: "1.0.1", candidate: "1.0.2", records: failed.records})
 		})
@@ -275,7 +279,7 @@ func TestImageDownloadThatIsRefused(t *testing.T) {
 // An install that stops before it changes what runs says why and leaves the
 // version on offer. One that began is a line of the history.
 func TestImageInstallThatStopsLeavesWhatRuns(t *testing.T) {
-	const automatic, sysupdate = "failed 1.0.3 by automatic: install", "systemd-sysupdate: "
+	const automatic, sysupdate = "failed 1.0.3 from 1.0.1 by automatic: install", "systemd-sysupdate: "
 	for _, tc := range []struct {
 		name            string
 		arrange         func(t *testing.T, s *ImageService, host *fakeImage)
@@ -289,7 +293,7 @@ func TestImageInstallThatStopsLeavesWhatRuns(t *testing.T) {
 			publish(t, s.Updates, "1003", "1003", "1003", func(r *release) { r.Version = "1.0.9" })
 		}, ProblemStaging, "the release file changed since the check", ""},
 		{"an update file changed since the check", func(t *testing.T, s *ImageService, _ *fakeImage) {
-			name := filepath.Join(s.Updates, "product", productFile("1003"))
+			name := filepath.Join(s.Updates, "content-model", contentFile("model", "1003"))
 			writeFile(t, name, strings.ToUpper(readFile(t, name)))
 		}, ProblemInstall, "does not match the release file", automatic},
 		{"the databases are not copied", func(_ *testing.T, _ *ImageService, host *fakeImage) {
@@ -321,6 +325,12 @@ func TestImageInstallThatStopsLeavesWhatRuns(t *testing.T) {
 			if !strings.HasPrefix(tc.detail, sysupdate) && host.ran("systemd-sysupdate") {
 				t.Fatalf("a base was written: %v", host.calls)
 			}
+			// What stops before the copy of the databases leaves no file
+			// that the next merge would put over /usr.
+			if !host.ran("preinst") {
+				gone(t, filepath.Join(s.Extensions, contentFile("model", "1003")))
+				gone(t, filepath.Join(s.Sysext, productFile("1003")))
+			}
 		})
 	}
 }
@@ -330,7 +340,7 @@ func TestImageProductDoesNotSwitchWithoutACopyOfTheDatabases(t *testing.T) {
 	s, host := offered1002(t)
 	host.answers = map[string]answer{"preinst upgrade": diskFull}
 	expect(t, runImage(t, s, RequestInstall), outcome{phase: PhaseReady, current: "1.0.1", candidate: "1.0.2", problem: ProblemInstall,
-		records: "failed 1.0.2 by owner: install"}, "copy the databases: cp: error writing")
+		records: "failed 1.0.2 from 1.0.1 by owner: install"}, "copy the databases: cp: error writing")
 	if host.product() != "1001" || host.ran("systemd-sysext") {
 		t.Fatalf("product %s, calls = %v; want nothing switched", host.product(), host.calls)
 	}
@@ -367,7 +377,7 @@ func TestImageProductWhoseSwitchFailsGoesBack(t *testing.T) {
 			host.failing["1002"] = tc.unhealthy
 			host.answers = map[string]answer{tc.command: {jobFailed, exitStatus(1)}}
 			expect(t, runImage(t, s, RequestInstall), outcome{phase: PhaseRolledBack, current: "1.0.1", rejected: "1.0.2",
-				problem: tc.problem, records: tc.record + " 1.0.2 by owner: " + tc.problem}, tc.details...)
+				problem: tc.problem, records: tc.record + " 1.0.2 from 1.0.1 by owner: " + tc.problem}, tc.details...)
 			if host.product() != "1001" || !host.ran("postinst configure 1.0.2") {
 				t.Fatalf("the device runs product %s; calls = %v", host.product(), host.calls)
 			}
@@ -379,20 +389,26 @@ func TestImageProductWhoseSwitchFailsGoesBack(t *testing.T) {
 // meanwhile, and the service, which runs as root, acts on a request only in
 // the state that has something for it.
 func TestImageRequestTheStateHasNothingForChangesNothing(t *testing.T) {
+	// fromSource is a device that found 1.0.2 at its source, after these requests.
+	fromSource := func(requests ...string) func(t *testing.T) (*ImageService, *fakeImage) {
+		return func(t *testing.T) (*ImageService, *fakeImage) {
+			s, host := newImageService(t)
+			published, _ := fromNetwork(t, s)
+			publish(t, published, "1002", "1001", "1001")
+			for _, request := range requests {
+				runImage(t, s, request)
+			}
+			return s, host
+		}
+	}
 	for _, tc := range []struct {
 		name, request string
 		arrange       func(t *testing.T) (*ImageService, *fakeImage)
 	}{
 		{"a restart when no base waits for one", RequestRestart, offered1002},
-		{"a download of a release a push brought", RequestDownload, offered1002},
 		{"going back without a version before", RequestRevert, offered1002},
-		{"an install of a release that is not downloaded", RequestInstall, func(t *testing.T) (*ImageService, *fakeImage) {
-			s, host := newImageService(t)
-			published, _ := fromNetwork(t, s)
-			publish(t, published, "1002", "1001", "1001")
-			runImage(t, s, RequestCheck)
-			return s, host
-		}},
+		{"an install of a release that is not downloaded", RequestInstall, fromSource(RequestCheck)},
+		{"a download of a release that is downloaded", RequestDownload, fromSource(RequestCheck, RequestDownload)},
 		{"a check while a base waits", RequestCheck, waiting},
 		{"going back while a base waits", RequestRevert, waiting},
 		{"a push while a base waits", RequestTick, waiting},

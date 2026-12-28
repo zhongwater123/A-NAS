@@ -5,7 +5,7 @@ import (
 	"testing"
 )
 
-const updatedTo1003 = "updated 1.0.3 by owner"
+const updatedTo1003 = "updated 1.0.3 from 1.0.1 by owner"
 
 // leaving1003 is a device that waits for the restart into the base before.
 func leaving1003(t *testing.T) (*ImageService, *fakeImage) {
@@ -22,7 +22,7 @@ func leaving1003(t *testing.T) (*ImageService, *fakeImage) {
 func TestImageRestartThatDoesNotReachItsVersion(t *testing.T) {
 	revertFailed := func(problem string) outcome {
 		return outcome{phase: PhaseUpToDate, current: "1.0.3", previous: "1.0.1", problem: problem,
-			records: "failed 1.0.1 by owner: " + problem + ", " + updatedTo1003}
+			records: "failed 1.0.1 from 1.0.3 by owner: " + problem + ", " + updatedTo1003}
 	}
 	for _, tc := range []struct {
 		name    string
@@ -37,7 +37,8 @@ func TestImageRestartThatDoesNotReachItsVersion(t *testing.T) {
 			host.boot("1003")
 			host.merge("1001")
 			return s
-		}, outcome{phase: PhaseRolledBack, current: "1.0.1", problem: ProblemRollback, records: "failed 1.0.3 by owner: rollback"},
+		}, outcome{phase: PhaseRolledBack, current: "1.0.1", problem: ProblemRollback,
+			records: "failed 1.0.3 from 1.0.1 by owner: rollback"},
 			"the base 1003 started product 1001, not 1003"},
 		{"the base before starts the product left", func(t *testing.T) *ImageService {
 			s, host := leaving1003(t)
@@ -64,7 +65,7 @@ func TestImageBaseThatFailsItsBootIsLeft(t *testing.T) {
 	const backup = "20261117T120000Z-1.0.1"
 	rolledBack := func(kind, problem string) outcome {
 		return outcome{phase: PhaseRolledBack, current: "1.0.1", rejected: "1.0.3", problem: problem,
-			records: kind + " 1.0.3 by owner: " + problem}
+			records: kind + " 1.0.3 from 1.0.1 by owner: " + problem}
 	}
 	const wentBack, check = "the base 1003 did not pass its boot check; systemd-boot went back to 1001", "FAIL anas-api.service"
 	for _, tc := range []struct {
@@ -114,7 +115,8 @@ func TestImageRevertDoesNotRetireAnotherBase(t *testing.T) {
 	writeFile(t, other, "another base")
 	remove(t, host.uki("1003"))
 	expect(t, runImage(t, s, RequestRevert), outcome{phase: PhaseUpToDate, current: "1.0.3", previous: "1.0.1",
-		problem: ProblemRollback, records: "failed 1.0.1 by owner: rollback, " + updatedTo1003}, "no UKI of the base 1003")
+		problem: ProblemRollback,
+		records: "failed 1.0.1 from 1.0.3 by owner: rollback, " + updatedTo1003}, "no UKI of the base 1003")
 	if got := readFile(t, other); got != "another base" {
 		t.Fatalf("the other base's UKI holds %q", got)
 	}
@@ -123,7 +125,7 @@ func TestImageRevertDoesNotRetireAnotherBase(t *testing.T) {
 // What a power cut stopped on one base is finished by the next run, in the
 // direction and with the reason it was saved with.
 func TestImageNextRunFinishesWhatAPowerCutStopped(t *testing.T) {
-	const updated = "updated 1.0.2 by owner"
+	const updated = "updated 1.0.2 from 1.0.1 by owner"
 	for _, tc := range []struct {
 		name, request string
 		failing       string // the product that fails its check
@@ -133,17 +135,19 @@ func TestImageNextRunFinishesWhatAPowerCutStopped(t *testing.T) {
 	}{
 		{"an install before it changed anything", RequestInstall, "", "preinst",
 			outcome{phase: PhaseReady, current: "1.0.2", previous: "1.0.1", candidate: "1.0.3", problem: ProblemInstall,
-				records: "failed 1.0.3 by owner: install, " + updated}, "1002"},
+				records: "failed 1.0.3 from 1.0.2 by owner: install, " + updated}, "1002"},
 		{"an install after the switch", RequestInstall, "", "health assess",
-			outcome{phase: PhaseUpToDate, current: "1.0.3", previous: "1.0.2", records: updatedTo1003 + ", " + updated}, "1003"},
+			outcome{phase: PhaseUpToDate, current: "1.0.3", previous: "1.0.2",
+				records: "updated 1.0.3 from 1.0.2 by owner, " + updated}, "1003"},
 		{"a rollback", RequestInstall, "1003", "systemctl reset-failed",
 			outcome{phase: PhaseRolledBack, current: "1.0.2", previous: "1.0.1", rejected: "1.0.3", problem: ProblemCheck,
-				records: "rolled-back 1.0.3 by owner: check, " + updated}, "1002"},
+				records: "rolled-back 1.0.3 from 1.0.2 by owner: check, " + updated}, "1002"},
 		{"a revert", RequestRevert, "", "systemd-sysext refresh",
-			outcome{phase: PhaseUpToDate, current: "1.0.1", rejected: "1.0.2", records: "reverted 1.0.1 by owner, " + updated}, "1001"},
+			outcome{phase: PhaseUpToDate, current: "1.0.1", rejected: "1.0.2",
+				records: "reverted 1.0.1 from 1.0.2 by owner, " + updated}, "1001"},
 		{"putting 1.0.2 back after 1.0.1 failed", RequestRevert, "1001", "postinst configure 1.0.1",
 			outcome{phase: PhaseUpToDate, current: "1.0.2", previous: "1.0.1", problem: ProblemCheck,
-				records: "failed 1.0.1 by owner: check, " + updated}, "1002"},
+				records: "failed 1.0.1 from 1.0.2 by owner: check, " + updated}, "1002"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			s, host := installed1002(t)
@@ -173,7 +177,7 @@ func TestImageInstallCutDuringTheSwitchGoesBack(t *testing.T) {
 	host.failing["1001"] = true // until its databases are back
 	host.when("sh -c ", func() { host.failing["1001"] = false })
 	expect(t, runImage(t, s, RequestBoot), outcome{phase: PhaseRolledBack, current: "1.0.1", rejected: "1.0.2",
-		problem: ProblemNotInstalled, records: "rolled-back 1.0.2 by owner: not_installed"})
+		problem: ProblemNotInstalled, records: "rolled-back 1.0.2 from 1.0.1 by owner: not_installed"})
 	if host.product() != "1001" || host.restored() != backup {
 		t.Fatalf("product %s, restored %q; want 1001 with the copy made for this install", host.product(), host.restored())
 	}
@@ -189,12 +193,12 @@ func TestImageNextRunSettlesABaseAPowerCutStopped(t *testing.T) {
 		want outcome
 	}{
 		{"not written", "", "1001", outcome{phase: PhaseReady, current: "1.0.1", candidate: "1.0.3", problem: ProblemInstall,
-			records: "failed 1.0.3 by owner: install"}},
+			records: "failed 1.0.3 from 1.0.1 by owner: install"}},
 		{"written, not started yet", "1003+3-0", "1001", outcome{phase: PhaseRestartPending, current: "1.0.1", candidate: "1.0.3"}},
 		{"written and started", "1003+3-0", "1003",
 			outcome{phase: PhaseUpToDate, current: "1.0.3", previous: "1.0.1", records: updatedTo1003}},
 		{"written and failed its boot", "1003+0-3", "1001", outcome{phase: PhaseRolledBack, current: "1.0.1", rejected: "1.0.3",
-			problem: ProblemBoot, records: "rolled-back 1.0.3 by owner: boot"}},
+			problem: ProblemBoot, records: "rolled-back 1.0.3 from 1.0.1 by owner: boot"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			s, host := newImageService(t)

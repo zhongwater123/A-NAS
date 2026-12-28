@@ -17,7 +17,7 @@ var unreadableLists = answer{
 // has it; not being able to look does not hide a newer version either.
 func TestACheckLooksWhetherTheSourceStillHasTheVersionBefore(t *testing.T) {
 	service, host, _ := updated(t)
-	const records = "check-failed by owner: candidate, updated 2 by owner"
+	const records = "check-failed by owner: candidate, updated 2 from 1 by owner"
 	host.answers = map[string]answer{previousLookup: unreadableLists}
 	expect(t, run(t, service, RequestCheck),
 		outcome{phase: PhaseCheckFailed, current: "2", previous: "1", problem: ProblemCandidate, records: records}, "could not be read")
@@ -33,7 +33,7 @@ func TestACheckLooksWhetherTheSourceStillHasTheVersionBefore(t *testing.T) {
 // cannot be read by then, or has dropped that version, nothing is installed
 // and the administrator sees why; a version on offer stays.
 func TestARevertWithoutTheVersionBeforeIsAFailedCheck(t *testing.T) {
-	const updatedTo2 = "updated 2 by owner"
+	const updatedTo2 = "updated 2 from 1 by owner"
 	refused := outcome{phase: PhaseCheckFailed, current: "2", problem: ProblemCandidate,
 		records: "check-failed by owner: candidate, " + updatedTo2}
 	stillThere := refused

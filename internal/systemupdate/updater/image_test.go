@@ -243,7 +243,7 @@ func installed1002(t *testing.T) (*ImageService, *fakeImage) {
 	t.Helper()
 	s, host := offered1002(t)
 	expect(t, runImage(t, s, RequestInstall),
-		outcome{phase: PhaseUpToDate, current: "1.0.2", previous: "1.0.1", records: "updated 1.0.2 by owner"})
+		outcome{phase: PhaseUpToDate, current: "1.0.2", previous: "1.0.1", records: "updated 1.0.2 from 1.0.1 by owner"})
 	return s, host
 }
 
@@ -264,7 +264,7 @@ func boot1003(t *testing.T) (*ImageService, *fakeImage) {
 	runImage(t, s, RequestInstall)
 	host.boot("1003")
 	expect(t, runImage(t, s, RequestTick),
-		outcome{phase: PhaseUpToDate, current: "1.0.3", previous: "1.0.1", records: "updated 1.0.3 by owner"})
+		outcome{phase: PhaseUpToDate, current: "1.0.3", previous: "1.0.1", records: "updated 1.0.3 from 1.0.1 by owner"})
 	host.calls = nil
 	return s, host
 }
@@ -313,14 +313,15 @@ func TestImageRollbackStaysOnThePage(t *testing.T) {
 	s, host := offered1002(t)
 	host.failing["1002"] = true
 	want := outcome{phase: PhaseRolledBack, current: "1.0.1", rejected: "1.0.2", problem: ProblemCheck,
-		records: "rolled-back 1.0.2 by owner: check"}
+		records: "rolled-back 1.0.2 from 1.0.1 by owner: check"}
 	expect(t, runImage(t, s, RequestInstall), want)
 	expect(t, runImage(t, s, RequestCheck), want)
 	publish(t, s.Staging, "1003", "1001", "1001")
 	expect(t, runImage(t, s, RequestCheck),
 		outcome{phase: PhaseReady, current: "1.0.1", candidate: "1.0.3", rejected: "1.0.2", records: want.records})
 	host.failing["1001"], host.failing["1003"] = true, true
-	want.rejected, want.problem, want.records = "1.0.2 1.0.3", ProblemRollback, "failed 1.0.3 by owner: rollback, "+want.records
+	want.rejected, want.problem = "1.0.2 1.0.3", ProblemRollback
+	want.records = "failed 1.0.3 from 1.0.1 by owner: rollback, " + want.records
 	expect(t, runImage(t, s, RequestInstall), want)
 	publish(t, s.Staging, "1004", "1001", "1001")
 	expect(t, runImage(t, s, RequestCheck), want)
@@ -349,7 +350,7 @@ func TestImageNewBaseIsKeptOnceItsBootCompletes(t *testing.T) {
 	expect(t, runImage(t, s, RequestTick), waiting)
 	host.checking = false
 	expect(t, runImage(t, s, RequestTick),
-		outcome{phase: PhaseUpToDate, current: "1.0.3", previous: "1.0.1", records: "updated 1.0.3 by owner"})
+		outcome{phase: PhaseUpToDate, current: "1.0.3", previous: "1.0.1", records: "updated 1.0.3 from 1.0.1 by owner"})
 	if host.product() != "1003" {
 		t.Fatalf("base 1003 runs product %s", host.product())
 	}
@@ -362,7 +363,7 @@ func TestImageKeepsTheVersionBeforeAndGoesBackToItsBase(t *testing.T) {
 	offerBase(t, s, "1005")
 	runImage(t, s, RequestInstall)
 	host.boot("1005")
-	const updates = "updated 1.0.5 by owner, updated 1.0.3 by owner"
+	const updates = "updated 1.0.5 from 1.0.3 by owner, updated 1.0.3 from 1.0.1 by owner"
 	expect(t, runImage(t, s, RequestTick), outcome{phase: PhaseUpToDate, current: "1.0.5", previous: "1.0.3", records: updates})
 	for dir, want := range map[string][]string{
 		s.Sysext:     {productFile("1003"), productFile("1005")},
@@ -386,7 +387,8 @@ func TestImageKeepsTheVersionBeforeAndGoesBackToItsBase(t *testing.T) {
 	}
 	host.boot("1003")
 	expect(t, runImage(t, s, RequestTick),
-		outcome{phase: PhaseUpToDate, current: "1.0.3", rejected: "1.0.5", records: "reverted 1.0.3 by owner, " + updates})
+		outcome{phase: PhaseUpToDate, current: "1.0.3", rejected: "1.0.5",
+			records: "reverted 1.0.3 from 1.0.5 by owner, " + updates})
 	if host.product() != "1003" {
 		t.Fatalf("base 1003 runs product %s", host.product())
 	}
@@ -395,10 +397,10 @@ func TestImageKeepsTheVersionBeforeAndGoesBackToItsBase(t *testing.T) {
 // "Back to the version before" on the same base switches the product at
 // once; one that goes wrong puts back what ran.
 func TestImageRevert(t *testing.T) {
-	const updated = "updated 1.0.2 by owner"
+	const updated = "updated 1.0.2 from 1.0.1 by owner"
 	failed := func(phase Phase, problem string) outcome {
 		return outcome{phase: phase, current: "1.0.2", previous: "1.0.1", problem: problem,
-			records: "failed 1.0.1 by owner: " + problem + ", " + updated}
+			records: "failed 1.0.1 from 1.0.2 by owner: " + problem + ", " + updated}
 	}
 	for _, tc := range []struct {
 		name    string
@@ -408,7 +410,8 @@ func TestImageRevert(t *testing.T) {
 		detail  string
 	}{
 		{"the product before passes", func(*testing.T, *ImageService, *fakeImage) {},
-			outcome{phase: PhaseUpToDate, current: "1.0.1", rejected: "1.0.2", records: "reverted 1.0.1 by owner, " + updated}, "1001", ""},
+			outcome{phase: PhaseUpToDate, current: "1.0.1", rejected: "1.0.2",
+				records: "reverted 1.0.1 from 1.0.2 by owner, " + updated}, "1001", ""},
 		{"it fails its check", func(_ *testing.T, _ *ImageService, host *fakeImage) { host.failing["1001"] = true },
 			failed(PhaseUpToDate, ProblemCheck), "1002", "FAIL anas-api.service"},
 		{"the product that ran fails its check too", func(_ *testing.T, _ *ImageService, host *fakeImage) {
@@ -430,8 +433,10 @@ func TestImageRevert(t *testing.T) {
 			if host.product() != tc.product {
 				t.Fatalf("the device runs product %s, want %s", host.product(), tc.product)
 			}
-			// Without a copy of the databases nothing is switched.
-			if tc.want.problem == ProblemInstall && host.ran("systemd-sysext") {
+			// Without a copy of the databases nothing is switched, and
+			// without the product before nothing is run.
+			if tc.want.problem == ProblemInstall && host.ran("systemd-sysext") ||
+				tc.want.problem == ProblemCandidate && len(host.calls) != 0 {
 				t.Fatalf("calls = %v", host.calls)
 			}
 		})
@@ -444,7 +449,7 @@ func TestImageRevertWithoutTheBaseBeforeIsAFailedCheck(t *testing.T) {
 	s, host := boot1003(t)
 	remove(t, host.uki("1001"))
 	expect(t, runImage(t, s, RequestRevert), outcome{phase: PhaseCheckFailed, current: "1.0.3", problem: ProblemCandidate,
-		records: "check-failed by owner: candidate, updated 1.0.3 by owner"}, "1.0.1 is no longer on this device")
+		records: "check-failed by owner: candidate, updated 1.0.3 from 1.0.1 by owner"}, "1.0.1 is no longer on this device")
 	if _, err := os.Stat(host.uki("1003")); err != nil || len(host.calls) != 0 {
 		t.Fatalf("the running base was marked as failed (%v); calls = %v", err, host.calls)
 	}
@@ -486,23 +491,29 @@ func TestImageDownloadGoesOnWhereItStopped(t *testing.T) {
 }
 
 func TestImageDownloadThatStallsEndsAndKeepsWhatItHas(t *testing.T) {
-	s, _ := newImageService(t)
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		_, _ = io.WriteString(w, "prod")
-		_ = http.NewResponseController(w).Flush()
-		<-r.Context().Done()
-	}))
-	defer server.Close()
-	s.Source, s.Stall = func() (string, error) { return server.URL, nil }, 50*time.Millisecond
-	target := filepath.Join(t.TempDir(), "file")
-	// Without the limit the download waits for this context.
-	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
-	defer cancel()
-	if err := s.get(ctx, "file", target, 12, nil); err == nil || !strings.Contains(err.Error(), "no data for 50ms") {
-		t.Fatalf("get() = %v; want it to end for want of data", err)
-	}
-	if got := readFile(t, target+".partial"); got != "prod" {
-		t.Fatalf("kept %q of the file", got)
+	for name, sent := range map[string]string{"before the answer": "", "within the file": "prod"} {
+		t.Run(name, func(t *testing.T) {
+			s, _ := newImageService(t)
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if sent != "" {
+					_, _ = io.WriteString(w, sent)
+					_ = http.NewResponseController(w).Flush()
+				}
+				<-r.Context().Done()
+			}))
+			defer server.Close()
+			s.Source, s.Stall = func() (string, error) { return server.URL, nil }, 50*time.Millisecond
+			target := filepath.Join(t.TempDir(), "file")
+			// Without the limit the download waits for this context.
+			ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+			defer cancel()
+			if err := s.get(ctx, "file", target, 12, nil); err == nil || !strings.Contains(err.Error(), "no data for 50ms") {
+				t.Fatalf("get() = %v; want it to end for want of data", err)
+			}
+			if got, _ := os.ReadFile(target + ".partial"); string(got) != sent {
+				t.Fatalf("kept %q of the file, want %q", got, sent)
+			}
+		})
 	}
 }
 

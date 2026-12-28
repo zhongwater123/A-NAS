@@ -298,7 +298,7 @@ func run(t *testing.T, service *Service, kind string) State {
 
 // outcome is what the page shows of a state: where the update stands, the
 // versions, the code of the problem, and the history, newest first, each
-// record as "kind version by whom: problem".
+// record as "kind version from version by whom: problem".
 type outcome struct {
 	phase                        Phase
 	current, previous, candidate string
@@ -317,7 +317,11 @@ func expect(t *testing.T, state State, want outcome, details ...string) {
 	}
 	var records []string
 	for _, record := range state.Records {
-		line := strings.TrimSpace(record.Kind+" "+record.Version) + " by " + record.By
+		line := strings.TrimSpace(record.Kind + " " + record.Version)
+		if record.From != "" {
+			line += " from " + record.From
+		}
+		line += " by " + record.By
 		if record.Problem != nil {
 			line += ": " + record.Problem.Code
 		}
@@ -347,7 +351,7 @@ func updated(t *testing.T) (*Service, *fakeHost, *time.Time) {
 	service, now := newService(t, host)
 	run(t, service, RequestCheck)
 	state := run(t, service, RequestInstall)
-	expect(t, state, outcome{phase: PhaseUpToDate, current: "2", previous: "1", records: "updated 2 by owner"})
+	expect(t, state, outcome{phase: PhaseUpToDate, current: "2", previous: "1", records: "updated 2 from 1 by owner"})
 	if host.release() != "2" {
 		t.Fatalf("installed: %v, want the whole release at 2", host.installed)
 	}
@@ -419,7 +423,8 @@ func TestATickTakesAPushAndChecksOnceADay(t *testing.T) {
 func TestAnInstallThatGoesWrong(t *testing.T) {
 	const failed = "FAIL anas-api.service"
 	back := func(problem, record string) outcome {
-		return outcome{phase: PhaseRolledBack, current: "1", rejected: "2", problem: problem, records: record + " 2 by owner: " + problem}
+		return outcome{phase: PhaseRolledBack, current: "1", rejected: "2", problem: problem,
+			records: record + " 2 from 1 by owner: " + problem}
 	}
 	for _, tc := range []struct {
 		name      string
@@ -437,7 +442,8 @@ func TestAnInstallThatGoesWrong(t *testing.T) {
 			host.when(installs("2"), func() { host.installed["a-nas-docker-policy"] = "2" })
 		}, back(ProblemInstall, RecordRolledBack), "1", []string{"Could not get lock"}},
 		{"apt changed nothing", func(host *fakeHost) { host.answers = map[string]answer{installs("2"): aptLocked} },
-			outcome{phase: PhaseReady, current: "1", candidate: "2", problem: ProblemInstall, records: "failed 2 by owner: install"},
+			outcome{phase: PhaseReady, current: "1", candidate: "2", problem: ProblemInstall,
+				records: "failed 2 from 1 by owner: install"},
 			"1", []string{"Could not get lock"}},
 		{"the version before fails its check too", func(host *fakeHost) { host.checkFails["1"], host.checkFails["2"] = true, true },
 			back(ProblemRollback, RecordFailed), "1", []string{failed}},
@@ -478,7 +484,7 @@ func TestARollbackStaysOnThePage(t *testing.T) {
 	service, _ := newService(t, host)
 	run(t, service, RequestCheck)
 	want := outcome{phase: PhaseRolledBack, current: "1", rejected: "2", problem: ProblemCheck,
-		records: "rolled-back 2 by owner: check"}
+		records: "rolled-back 2 from 1 by owner: check"}
 	expect(t, run(t, service, RequestInstall), want)
 	expect(t, run(t, service, RequestCheck), want)
 	// A check that fails is only in the history.
@@ -490,7 +496,7 @@ func TestARollbackStaysOnThePage(t *testing.T) {
 	expect(t, run(t, service, RequestCheck),
 		outcome{phase: PhaseReady, current: "1", candidate: "3", rejected: "2", records: want.records})
 	host.checkFails["1"], host.checkFails["3"] = true, true
-	want.rejected, want.problem, want.records = "2 3", ProblemRollback, "failed 3 by owner: rollback, "+want.records
+	want.rejected, want.problem, want.records = "2 3", ProblemRollback, "failed 3 from 1 by owner: rollback, "+want.records
 	expect(t, run(t, service, RequestInstall), want)
 	host.versions = append(host.versions, "4")
 	expect(t, run(t, service, RequestCheck), want)
@@ -502,11 +508,13 @@ func TestARollbackStaysOnThePage(t *testing.T) {
 }
 
 // An install a power cut stopped is judged at the next boot by what dpkg
-// records of every package of the release.
+// records of every package of the release. Version 1 passes its check in every
+// case: the copy of the databases made for the install is not put back over
+// what members wrote since.
 func TestBootSettlesAnInstallAPowerCutStopped(t *testing.T) {
 	all := []string{"a-nas", "a-nas-host", "a-nas-console", hotspotRadio}
 	back := outcome{phase: PhaseRolledBack, current: "1", rejected: "2", problem: ProblemInstall,
-		records: "rolled-back 2 by owner: install"}
+		records: "rolled-back 2 from 1 by owner: install"}
 	for _, tc := range []struct {
 		name    string
 		landed  []string // the packages dpkg has at 2 by the cut
@@ -514,16 +522,19 @@ func TestBootSettlesAnInstallAPowerCutStopped(t *testing.T) {
 		answers map[string]answer
 		want    outcome
 	}{
-		{"everything landed", all, "", nil, outcome{phase: PhaseUpToDate, current: "2", previous: "1", records: "updated 2 by owner"}},
+		{"everything landed", all, "", nil, outcome{phase: PhaseUpToDate, current: "2", previous: "1",
+			records: "updated 2 from 1 by owner"}},
 		{"nothing changed", nil, "", nil,
-			outcome{phase: PhaseReady, current: "1", candidate: "2", problem: ProblemInstall, records: "failed 2 by owner: install"}},
+			outcome{phase: PhaseReady, current: "1", candidate: "2", problem: ProblemInstall,
+				records: "failed 2 from 1 by owner: install"}},
 		{"a dependency alone landed", []string{"a-nas-model-v2"}, "", nil, back},
 		{"a-nas is still at 1", all[1:], "", nil, back},
 		{"the console was being unpacked", []string{"a-nas", "a-nas-host", hotspotRadio}, "a-nas-console", nil, back},
 		{"the radio package is still at 1", all[:3], "", nil, back},
 		{"dpkg cannot finish", all, "", map[string]answer{"dpkg --configure": {"", exitStatus(1)}}, back},
 		{"dpkg reports a package half done", all, "", map[string]answer{"dpkg --audit": {output: "only half installed"}},
-			outcome{phase: PhaseRolledBack, current: "1", rejected: "2", problem: ProblemRollback, records: "failed 2 by owner: rollback"}},
+			outcome{phase: PhaseRolledBack, current: "1", rejected: "2", problem: ProblemRollback,
+				records: "failed 2 from 1 by owner: rollback"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			host := newFakeHost()
@@ -531,6 +542,7 @@ func TestBootSettlesAnInstallAPowerCutStopped(t *testing.T) {
 			service, _ := newService(t, host)
 			run(t, service, RequestCheck)
 			cut(t, &host.scripted, installs("2"), func() { run(t, service, RequestInstall) })
+			copyOf(t, service.Backups, "20261113T120000Z-1", service.now())
 			for _, name := range tc.landed {
 				host.installed[name] = "2"
 			}
@@ -541,6 +553,9 @@ func TestBootSettlesAnInstallAPowerCutStopped(t *testing.T) {
 			expect(t, run(t, service, RequestBoot), tc.want)
 			if host.release() != tc.want.current || !host.ran("dpkg --configure -a") {
 				t.Fatalf("installed: %v, half installed: %v; calls = %v", host.installed, host.halfInstalled, host.calls)
+			}
+			if got := host.restored(); got != "" {
+				t.Fatalf("put back the databases of %s", got)
 			}
 		})
 	}
@@ -556,9 +571,10 @@ func TestAnUnreadableDpkgDecidesNothing(t *testing.T) {
 		want        outcome
 	}{
 		{"one package", "dpkg-query --show --showformat=${db:Status-Status} ${Version}", "2",
-			outcome{phase: PhaseUpToDate, current: "2", previous: "1", records: "updated 2 by owner"}},
+			outcome{phase: PhaseUpToDate, current: "2", previous: "1", records: "updated 2 from 1 by owner"}},
 		{"the list of all packages", "dpkg-query --show --showformat=${db:Status-Status} ${binary:Package}", "1",
-			outcome{phase: PhaseReady, current: "1", candidate: "2", problem: ProblemInstall, records: "failed 2 by owner: install"}},
+			outcome{phase: PhaseReady, current: "1", candidate: "2", problem: ProblemInstall,
+				records: "failed 2 from 1 by owner: install"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			host := newFakeHost()
@@ -594,14 +610,16 @@ func TestTheNextRunFinishesGoingBackAfterAPowerCut(t *testing.T) {
 	}{
 		{"a rollback", RequestInstall, func(host *fakeHost) { host.checkFails["3"] = true }, installs("2"), "",
 			outcome{phase: PhaseRolledBack, current: "2", previous: "1", rejected: "3", problem: ProblemCheck,
-				records: "rolled-back 3 by owner: check, updated 2 by owner"}},
+				records: "rolled-back 3 from 2 by owner: check, updated 2 from 1 by owner"}},
 		{"a revert", RequestRevert, func(*fakeHost) {}, installs("1"), "",
-			outcome{phase: PhaseReady, current: "1", candidate: "3", rejected: "2", records: "reverted 1 by owner, updated 2 by owner"}},
+			outcome{phase: PhaseReady, current: "1", candidate: "3", rejected: "2",
+				records: "reverted 1 from 2 by owner, updated 2 from 1 by owner"}},
 		{"putting 2 back after 1 failed", RequestRevert, func(host *fakeHost) { host.broken["1"] = true }, installs("2"), installs("1"),
 			outcome{phase: PhaseUpToDate, current: "2", previous: "1", candidate: "3", problem: ProblemInstall,
-				records: "failed 1 by owner: install, updated 2 by owner"}},
+				records: "failed 1 from 2 by owner: install, updated 2 from 1 by owner"}},
 		{"planning 3 after a revert", RequestRevert, func(*fakeHost) {}, aptPlan, installs(""),
-			outcome{phase: PhaseReady, current: "1", candidate: "3", rejected: "2", records: "reverted 1 by owner, updated 2 by owner"}},
+			outcome{phase: PhaseReady, current: "1", candidate: "3", rejected: "2",
+				records: "reverted 1 from 2 by owner, updated 2 from 1 by owner"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			service, host, _ := updated(t)
@@ -623,9 +641,9 @@ func TestTheNextRunFinishesGoingBackAfterAPowerCut(t *testing.T) {
 func TestARevert(t *testing.T) {
 	failed := func(phase Phase, problem string) outcome {
 		return outcome{phase: phase, current: "2", previous: "1", candidate: "3", problem: problem,
-			records: "failed 1 by owner: " + problem + ", updated 2 by owner"}
+			records: "failed 1 from 2 by owner: " + problem + ", updated 2 from 1 by owner"}
 	}
-	const reverted = "reverted 1 by owner, updated 2 by owner"
+	const reverted = "reverted 1 from 2 by owner, updated 2 from 1 by owner"
 	for _, tc := range []struct {
 		name      string
 		arrange   func(host *fakeHost)
@@ -649,7 +667,7 @@ func TestARevert(t *testing.T) {
 		// The page shows again what it showed; the failure is in the history.
 		{"apt changed nothing", func(host *fakeHost) { host.answers = map[string]answer{installs("1"): aptLocked} },
 			outcome{phase: PhaseReady, current: "2", previous: "1", candidate: "3",
-				records: "failed 1 by owner: install, updated 2 by owner"}, "2"},
+				records: "failed 1 from 2 by owner: install, updated 2 from 1 by owner"}, "2"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			service, host, _ := updated(t)
@@ -662,6 +680,22 @@ func TestARevert(t *testing.T) {
 			}
 		})
 	}
+}
+
+// A rollback that failed is still what the page shows after a revert that
+// changed nothing, also when a power cut stops that revert.
+func TestARevertThatChangesNothingKeepsTheRollbackWarning(t *testing.T) {
+	service, host, _ := updated(t)
+	host.versions = append(host.versions, "3")
+	host.checkFails["2"], host.checkFails["3"] = true, true
+	run(t, service, RequestCheck)
+	want := outcome{phase: PhaseRolledBack, current: "2", previous: "1", rejected: "3", problem: ProblemRollback,
+		records: "failed 3 from 2 by owner: rollback, updated 2 from 1 by owner"}
+	expect(t, run(t, service, RequestInstall), want)
+	host.answers = map[string]answer{installs("1"): aptLocked}
+	cut(t, &host.scripted, installs("1"), func() { run(t, service, RequestRevert) })
+	want.records = "failed 1 from 2 by owner: install, " + want.records
+	expect(t, run(t, service, RequestTick), want)
 }
 
 // The release's own packages follow it; an optional one only when it is
@@ -962,7 +996,8 @@ func TestSyncCountsTheRoomThePushFrees(t *testing.T) {
 }
 
 // A push the system disk has no room for is not taken. It fails the check,
-// but a version already on offer stays, with the push only in the history.
+// which looks no further, but a version already on offer stays, with the push
+// only in the history.
 func TestAPushTheSystemDiskHasNoRoomForIsNotTaken(t *testing.T) {
 	packages, _ := newService(t, newFakeHost())
 	packages.Staging = t.TempDir()
@@ -989,11 +1024,14 @@ func TestAPushTheSystemDiskHasNoRoomForIsNotTaken(t *testing.T) {
 				if !strings.HasPrefix(path, filepath.Dir(tc.local)) {
 					t.Errorf("checked space on %s, want the file system holding %s", path, tc.local)
 				}
-				return free, nil
+				_, err := os.Stat(path) // statfs fails on a path that is not there
+				return free, err
 			}
 			tc.push()
-			const first = "check-failed by owner: disk_space"
-			expect(t, tc.run(RequestCheck), outcome{phase: PhaseCheckFailed, problem: ProblemDiskSpace, records: first})
+			const first = "check-failed by automatic: disk_space"
+			refused := outcome{phase: PhaseCheckFailed, problem: ProblemDiskSpace, records: first}
+			expect(t, tc.run(RequestTick), refused)
+			expect(t, tc.run(RequestCheck), refused)
 			gone(t, tc.local)
 
 			free = 1 << 40
@@ -1001,7 +1039,7 @@ func TestAPushTheSystemDiskHasNoRoomForIsNotTaken(t *testing.T) {
 			expect(t, tc.run(RequestCheck), tc.offered)
 			writeFile(t, filepath.Join(tc.service.Staging, tc.model), strings.Repeat("m", 100))
 			free = spaceMargin + 50
-			tc.offered.records = "check-failed by automatic: disk_space, " + first
+			tc.offered.records = first + ", " + first
 			expect(t, tc.run(RequestTick), tc.offered, "50")
 			gone(t, filepath.Join(tc.local, tc.model))
 		})
