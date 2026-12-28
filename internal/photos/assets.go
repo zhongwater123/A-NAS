@@ -855,8 +855,7 @@ func forgetUnusedObjects(ctx context.Context, tx *sql.Tx, objectIDs []string) (u
 }
 
 // removeObjectFiles removes the files of objects forgetUnusedObjects took out
-// of the catalog. A file left behind by a failure here has no catalog row;
-// Reconcile removes it.
+// of the catalog. Reconcile reports any leftover original on the next open.
 func (s *Service) removeObjectFiles(unused unusedObjects) error {
 	s.detected.forget(unused.ids)
 	var removeErr error

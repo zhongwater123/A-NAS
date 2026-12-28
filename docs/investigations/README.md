@@ -4,6 +4,7 @@
 
 ## 索引
 
+- [2026-12-26：相册恢复旧 Catalog 后，启动对账删除备份之后导入的原件](2026-12-26-photo-catalog-restore.md)
 - [2026-12-25：下载停在一次写入中途，浏览器从已收到的位置续传被拒绝](2026-12-25-download-resume-during-write.md)
 - [2026-12-28：文件替换、跨空间剪切与快照恢复的完成条件](2026-12-28-file-operation-integrity.md)
 - [2026-12-23：显示“已完成”的上传在断电后消失](2026-12-23-finished-upload-lost-on-power-cut.md)

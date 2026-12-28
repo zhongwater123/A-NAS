@@ -108,7 +108,7 @@ anas-vectors@<账号>.service（Qdrant，动态用户 a-nas-vec-<账号>）
 ### outbox（Catalog migration 14）
 
 - `vector_outbox(object_id PRIMARY KEY, version)` 不引用 `objects`：内容对象被删除时级联也会删掉 outbox 行，索引就永远不知道要删这个点。
-- 触发器建在 `embeddings`（插入、更新、删除）与 `assets`（插入、删除，以及 `trashed_at`、`library_id`、`object_id` 的更新）上。外键级联删除同样触发子表的删除触发器，所以彻底删除与 Reconcile 清理孤儿也覆盖到了；将来新增的写路径也不需要记得排队。
+- 触发器建在 `embeddings`（插入、更新、删除）与 `assets`（插入、删除，以及 `trashed_at`、`library_id`、`object_id` 的更新）上。彻底删除照片时，外键级联删除同样触发子表的删除触发器。将来新增的写路径也不需要记得排队。
 - 触发器里写入 outbox 必须用 `INSERT … ON CONFLICT(object_id) DO UPDATE SET version = version + 1`，不能用 `INSERT OR REPLACE`：计算向量时 `embeddings` 的 upsert 会让被触发的语句按 ABORT 处理冲突，`OR REPLACE` 会失效，任务随之失败。
 - `vector_index_state` 记录当前集合名。
 - `embeddings_by_age` 索引让每一批取“最新向量的模型”时不必扫描整张表。
