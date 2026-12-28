@@ -53,7 +53,8 @@
     {
       // Hand-written dialogs, menus, popovers and overlays: they take Esc and clicks on their backdrop
       // themselves. #268 moves them to Radix, which brings the keyboard and focus handling; remove a file
-      // from this list once it has none left. Do not add files.
+      // from this list once it has none left. Do not add files: where a handler is justified, put an
+      // oxlint-disable-next-line comment with the reason (`-- why`) on that element instead.
       "files": [
         "src/appcenter/AppDetail.tsx",
         "src/appcenter/parts.tsx",
