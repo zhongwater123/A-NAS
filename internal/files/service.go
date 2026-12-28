@@ -942,8 +942,7 @@ FROM trash t LEFT JOIN entries e ON e.id = t.entry_id WHERE t.id = ?`, trashID).
 		replaced, err = s.trashForReplacement(ctx, actor, item.SpaceID, root, targetParentID, parent, targetName, nil)
 		if err != nil {
 			// Unlike an upload, a restore has no session to retry cleanup.
-			var pending *unrecordedTrash
-			if errors.As(err, &pending) {
+			if pending, ok := errors.AsType[*unrecordedTrash](err); ok {
 				cleanup, cancel := context.WithTimeout(context.WithoutCancel(ctx), s.trashUndoWithin)
 				defer cancel()
 				if _, settleErr := s.findUnrecorded(cleanup, actor, root, pending.move); settleErr != nil {
