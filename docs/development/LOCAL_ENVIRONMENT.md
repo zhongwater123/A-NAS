@@ -1,8 +1,38 @@
 # 开发环境
 
-更新时间：2026-12-03
+更新时间：2026-12-28
 
 日常编辑、Fake 预览与小范围测试优先在本机运行。完整门禁、race 测试、系统测试和长时间的评估默认放到[共享开发服务器](environments/shared-dev-server.md)；模型已在服务器上，或本机的空间、内存不足时，也把计算放到那里。
+
+## 按任务选运行环境
+
+开发机是你编辑代码的电脑。文档里提到“宿主机”时，先看它承载什么：运行 WSL2 或 Colima 的宿主机是你的电脑；A-NAS 的 Host Agent 管理的是真实设备上的 Linux 系统。日常预览用 Fake 模式模拟后者。
+
+| 我要做什么 | 在哪里开始 | 怎样算完成 |
+|---|---|---|
+| 第一次打开网页桌面 | Linux 或 Windows 的 WSL2 终端按[快速开始](../../README.md#快速开始)运行；Mac 在本机终端按 [Colima 预览](environments/macos.md#fake-预览)启动并初始化测试管理员 | 在本机浏览器打开预览地址，用测试账号进入桌面 |
+| 跑完整检查（默认） | 提交改动后，在检出根目录按[共享开发服务器上的门禁步骤](../../.agents/skills/check-on-shared-server/SKILL.md#步骤)把提交拷到服务器上运行 | 记录 `PASS`、提交号和拷回本机的日志路径；失败时记录失败项和同一份日志 |
+| 服务器连不上时在 Windows 上跑完整检查 | 在检出根目录打开 **Git Bash**，按 [Windows 完整检查步骤](../../.agents/skills/check-in-wsl/SKILL.md#步骤)启动；测试在 WSL 的 ext4 副本里执行 | 记录 `PASS` 和日志路径；失败时记录失败项和同一份日志 |
+| Mac 上检查改动 | 在本机终端按 [macOS 运行检查](environments/macos.md#运行检查)把任务交给 Colima 虚拟机 | 记录实际通过的目标；ARM64 完整门禁受 Qdrant 限制，需要全量结果时用 Windows/WSL 或 CI |
+| 原生 Linux 上跑完整检查 | 配齐工具后，在检出根目录运行 `make check`；各目标的内容见[静态检查](testing.md#静态检查) | 记录 `PASS` 和提交号；失败时记录失败项和日志 |
+| 复测共享模型，或本机资源不足 | 按[共享开发服务器](environments/shared-dev-server.md#申请账号)向维护者申请个人账号，在服务器的个人工作目录检出待测提交 | 用指定输入复现结果，留下提交号、输入清单和运行命令 |
+| 改了文件权限，自动测试 Linux 账号、ACL 或 Samba | 在有 Docker 的开发环境按 [Root 集成测试](testing.md#root-集成测试)构建并启动一次性 Debian 容器；创建账号和修改 Samba 配置都在容器内执行 | 对应测试通过，能报告哪个提交通过了检查 |
+| 验收已安装版本的 Web 与 SMB 共享 | 先按[前提与停止条件](../runbooks/provision-v1.0.1-experimental-storage.md#前提与停止条件)核对实验 NAS 和可丢弃的测试数据；已安装设备直接做同页的[功能验收](../runbooks/provision-v1.0.1-experimental-storage.md#功能验收)，用浏览器与 SMB 客户端访问 | 记录设备版本、测试账号和两种客户端的读写结果 |
+
+## 在本地运行
+
+用模拟的宿主机启动内嵌网页桌面的产品服务。`ANAS_HOSTSTATE_MODE` 没有默认值：开发时写 `fake`，NAS 上由 `anas-api.service` 设为 `agent`，不设置时服务拒绝启动。
+
+```bash
+make web-build
+ANAS_HOSTSTATE_MODE=fake go run ./cmd/anas-api
+```
+
+- 浏览器打开 `http://127.0.0.1:8080/`。服务只监听回环地址，可用 `ANAS_HTTP_ADDR` 换成其他回环地址与端口。全部变量及其校验见 [`cmd/anas-api/config.go`](../../cmd/anas-api/config.go)，接口契约见 [OpenAPI](../../api/openapi.yaml)。
+- 终端默认关闭，要测试时加 `ANAS_TERMINAL=enabled`。本地模拟模式下 Shell 以开发进程用户运行，边界见[终端规格](../specs/web-terminal.md)。
+- 桌面上的“Docker”应用在模拟模式下使用确定性的 Fake 容器；连接真实 Docker 需要容器代理，见 [ADR 0009](../adr/0009-use-docker-engine-through-a-dedicated-container-agent.md) 与[安装手册](../runbooks/install-container-agent.md)。
+- 只改前端时运行 `cd web && npm run dev`，Vite 把 `/api` 和 `/healthz` 代理到本地的 Go 服务。
+- 同时开几套预览栈、互不登出：Windows 上用 [fake-preview](../../.agents/skills/fake-preview/SKILL.md)，macOS 见 [Colima 预览](environments/macos.md#fake-预览)。
 
 ## 登记开发环境与已知问题
 
@@ -19,7 +49,7 @@
 | 开发机 C：macOS、Colima `anas` ARM64 虚拟机 | [macOS 与 Colima](environments/macos.md) |
 | 共享开发服务器：WSL2 Ubuntu 24.04，多人共用 | [共享开发服务器](environments/shared-dev-server.md) |
 
-产品的 Go 服务面向 Linux。Windows/WSL 与 macOS/Colima 在虚拟机自己的目录中安装依赖和构建；具体同步命令见对应环境文档，宿主与虚拟机不共用 `node_modules`。所需版本以 [Go 版本](../../.go-version)、[Go 模块](../../go.mod)、[Web 锁文件](../../web/package-lock.json)、[Makefile](../../Makefile) 和各工具锁文件为准；机器表记录已安装状态。
+产品的 Go 服务面向 Linux。Windows/WSL 与 macOS/Colima 在虚拟机自己的目录中安装依赖和构建；具体同步命令见对应环境文档，宿主与虚拟机不共用 `node_modules`。所需版本以 [Go 版本](../../.go-version)、[Node 版本](../../.nvmrc)、[Go 模块](../../go.mod)、[Web 锁文件](../../web/package-lock.json)、[Makefile](../../Makefile) 和各工具锁文件为准；机器表记录已安装状态。构建另需 gcc（cgo SQLite）。选用 Go 与 React 的原因见 [ADR 0001](../adr/0001-use-go-for-product-services.md)、[ADR 0003](../adr/0003-use-react-typescript-for-web-desktop.md)。
 
 ## 共享开发服务器
 
