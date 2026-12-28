@@ -34,4 +34,50 @@ describe("RateMeter", () => {
     meter.add(10, 1_000_000);
     expect(meter.rate(10)).toBe(1_000_000);
   });
+
+  it("resets a sample from a previous clock epoch and measures new movement", () => {
+    const meter = new RateMeter(3000);
+    meter.add(100_000, 0);
+    meter.add(101_000, 1000);
+    expect(meter.rate(101_000)).toBe(1000);
+
+    meter.add(5000, 1000);
+    expect(meter.rate(5000)).toBe(0);
+    meter.add(6000, 2000);
+    expect(meter.rate(6000)).toBe(1000);
+    expect(meter.rate(9000)).toBe(0);
+  });
+
+  it("clears the previous epoch even when only the readout clock rolls back", () => {
+    const meter = new RateMeter(3000);
+    meter.add(100_000, 0);
+    meter.add(101_000, 1000);
+    expect(meter.rate(101_000)).toBe(1000);
+
+    expect(meter.rate(5000)).toBe(0);
+    meter.add(6000, 2000);
+    expect(meter.rate(6000)).toBe(1000);
+    expect(meter.rate(9000)).toBe(0);
+  });
+
+  it("preserves the greatest count reached when the clock rolls back", () => {
+    const meter = new RateMeter(3000);
+    meter.add(100_000, 0);
+    meter.add(101_000, 1000);
+    meter.add(5000, 900);
+    expect(meter.rate(5000)).toBe(0);
+    meter.add(6000, 1200);
+    expect(meter.rate(6000)).toBe(200);
+  });
+
+  it("still coalesces counts at the same clock tick", () => {
+    const meter = new RateMeter(3000);
+    meter.add(0, 0);
+    meter.add(1000, 1000);
+    meter.add(1000, 2000);
+    meter.add(1000, 1500);
+    expect(meter.rate(1000)).toBe(2000);
+    meter.add(2000, 3000);
+    expect(meter.rate(2000)).toBe(1500);
+  });
 });

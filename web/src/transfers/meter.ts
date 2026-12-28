@@ -9,7 +9,13 @@ export class RateMeter {
   // add records the count reached at a moment; counts never go down.
   add(at: number, bytes: number) {
     const last = this.samples.at(-1);
-    if (last && at <= last.at) {
+    // A backwards clock jump invalidates the previous time window, but not
+    // the count reached so far.
+    if (last && at < last.at) {
+      this.samples = [{ at, bytes: Math.max(last.bytes, bytes) }];
+      return;
+    }
+    if (last && at === last.at) {
       last.bytes = Math.max(last.bytes, bytes);
       return;
     }
@@ -23,6 +29,11 @@ export class RateMeter {
   // window. Measuring up to now, rather than up to the last sample, lets the
   // speed fall to zero within the window once nothing moves.
   rate(now: number): number {
+    const last = this.samples.at(-1);
+    if (last && now < last.at) {
+      this.samples = [{ at: now, bytes: last.bytes }];
+      return 0;
+    }
     const cutoff = now - this.window;
     // Keep one sample at or before the cutoff as the baseline.
     while (this.samples.length > 1 && this.samples[1].at <= cutoff) this.samples.shift();
