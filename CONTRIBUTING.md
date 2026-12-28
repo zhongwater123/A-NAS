@@ -59,20 +59,38 @@ make check
 - 一个功能或里程碑默认一个 PR。同一次评审或试用发现、适合一起评审和验证的小修放进同一个 PR，按可单独回退的改动拆提交，集中推送走同一轮 CI。不同目标的工作可从 `main` 单开 PR 并行评审，不必等前一个合入。
 - 提交信息用英文，格式为 `type(scope): summary`，常用的 type 有 `feat`、`fix`、`docs`、`test`、`build`、`refactor` 与 `ci`；正文写清为什么这样改。
 - PR 解决某个 issue 时，在描述里写 `Closes #编号`。只解决了一部分时，把剩下的写成新的 issue，PR 仍然关闭原来的 issue，不留下没关联的 PR。
-- 动手处理已有的 issue 之前，先看有没有开放的 PR 或新推送的分支在做同一件事（`gh pr list`、`git fetch`）；开 PR 之前再看一次。几个会话常常同时处理同一批 issue。
+- 动手处理已有的 issue 之前，先看有没有开放的 PR 或新推送的分支在做同一件事（`gh pr list`、`git fetch`）；开 PR 之前再看一次。几个会话常常同时处理同一批 issue。接手别人的 PR 或 issue 时，先在原处留言，写明由谁接手、从哪个提交开始。
 - PR 描述列出作者自行决定、没问过维护者的默认值与取舍（上限、阈值、措辞、行为），维护者可以只改其中一条。
 - PR 与 issue 的描述先写结论和它对用户的意义，再讲机制；用词照[文档的写入规则](docs/README.md#写入规则)：工作单位叫 issue、子 issue，不叫“票”，产品概念只用[领域语言](CONTEXT.md)里的词。
 - 推送前先 `git fetch`：维护者可能已经在 GitHub 上点过“Update branch”，或已经合并了 PR。先把远端合并进来再推，不强制推送（叠放 PR 的变基除外，见下）；PR 合并后才写的提交另开 PR。
+- 开着的 PR 只在最后一次合入 `main` 时改 `docs/status/CURRENT.md`；`main` 已经改了同一条时，以 `main` 为准，只补自己新增的事实。几个分支常在同一条上冲突，解完还要重跑文档检查。
+- 合入 `main` 后，把自己新加的数据库迁移步骤排到已有步骤之后：数据库只记跑过几步（`user_version`），插在中间的步骤在已升级的设备上不会运行。
+- 编译产物、模型与测试素材不提交进仓库。要刷写或安装到设备上的放本仓库的 Release，标签写成 `<组件>-<版本>` 并标为预发布；模型、运行环境与测试素材放 [A-NAS-assets](docs/development/testing.md#测试素材)。
 - 新加的接口操作要有一个经检查的成功响应，响应里的状态码都要在契约里声明，否则 `make test` 失败；`internal/httpapi/testdata/` 的两份清单只减不增，不能为了通过往里加行。怎样补，见[服务端的契约测试](docs/development/api-contract.md#服务端的契约测试)。
 - 提交前对照[文档路由的“何时更新”](docs/README.md#路由)核对本次差异。行为、操作步骤、开发环境或验证范围有变化时，同一 PR 更新对应文档，在 PR 描述链接到改动处并附验证结果。只有实现细节或依赖版本变化且现有说明仍准确时，简述依据即可。评审者按链接核对下一位开发者能否复现。
 
 ### 评审
 
+- **评审没有意见、检查全绿，还不等于可以合并。** 评审结论写明读了什么、跑了什么、没查什么；描述、规格和工具回答里说的行为，要能指到产生它的代码。改存储、更新、权限或写文件的 PR 另外回答四个问题，并在交付前由没参与编写的会话再评一次：
+  - 服务端已经做了，回应却丢了，再试一次会怎样？
+  - 保存失败时，页面怎样说，用户填的内容还在不在？
+  - 读取失败会不会被当成“没有”？
+  - 用户确认时，状态已经变了会怎样？
+- 评审前先读改动路径上的各级 AGENTS.md，评审工具也一样。
+- **Codex 评审：** 每次推送后在 PR 里留言 `@codex review`，等它评完当前的头提交，再逐条处理。交付前列出还没标为解决的讨论，逐条回复：
+
+  ```bash
+  gh api graphql -F n=<PR 编号> -f query='query($n:Int!){repository(owner:"zhongwater123",name:"A-NAS"){pullRequest(number:$n){reviewThreads(first:100){nodes{isResolved comments(first:1){nodes{url}}}}}}}' \
+    --jq '.data.repository.pullRequest.reviewThreads.nodes[] | select(.isResolved | not) | .comments.nodes[0].url'
+  ```
+
 - 处理完意见后在原讨论串写明改了什么、对应提交和验证；不改或暂缓则说明理由和去向。讨论标为解决不替代这条回复。
 - 交付前核对远端 `main` 和 PR 当前的头提交，记录该提交的必需检查结果。更新分支或推送后重新核对，不沿用旧提交的绿色结果。检查未结束可以请人评审，但应注明仍在验证，并跟进到结果出来。
 - 按字节数与近期修改次数（`git log --since`）衡量文件，不只看行数：超长的行让行数失真，改得最频繁的文件也是并行分支最常冲突的地方。
 - 提新 issue 前先查开放的评审索引 issue（[#159](https://github.com/zhongwater123/A-NAS/issues/159)、[#267](https://github.com/zhongwater123/A-NAS/issues/267)、[#319](https://github.com/zhongwater123/A-NAS/issues/319)、[#357](https://github.com/zhongwater123/A-NAS/issues/357)）及其子 issue。范围内已有的 issue 用新证据重新定级，不因为已有 issue 就略过；结构上的热点即使已有 issue，也在评审总结里点出。
-- 子代理或工具报出的高严重度问题，先自己复现核实再行动。CI 的“偶发失败”可能是两个 PR 合在一起的真冲突，先看随后的提交。
+- 子代理或工具报出的高严重度问题，先自己复现核实再行动。
+- **偶发失败先登记再重跑：** 当天在 issue 或调查里记下运行链接、测试名与报错，不能只重跑了事。先当成产品的问题查，再看是不是两个 PR 合在一起的真冲突，最后才怀疑测试（[并行](docs/development/testing.md#并行)）。修偶发失败的 PR 优先合入。
+- 评审或试用时发现、这次不修的问题，合并前写成 issue。
 - 安全问题不写成公开 issue：交给维护者以私有的安全公告草稿记录，写缺陷与修复方向，不写利用步骤。
 
 ### 叠放 PR
