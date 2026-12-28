@@ -188,25 +188,35 @@ func (s *Service) claimDownload(ctx context.Context, owner accounts.User, id str
 	if t.State == StateCanceled {
 		return nil, Transfer{}, nil, ErrState
 	}
-	// A failed or finished download starts again when its browser resumes
-	// it or fetches it anew.
-	t.State, t.Error, t.FinishedAt = StateRunning, nil, nil
-	// A retry creates a new archive; only this attempt may report skipped files.
-	t.Skipped = 0
 	s.mu.Lock()
-	defer s.mu.Unlock()
 	present, busy := s.live[id]
 	// A blocked Write can have delivered a prefix to the browser. Once
 	// the old request ends, only its actual byte count justifies a resume.
 	if previous != nil && present != previous && start > previous.transfer.TransferredBytes {
+		s.mu.Unlock()
 		return nil, Transfer{}, nil, ErrState
 	}
 	if !busy {
-		live = &liveTransfer{owner: owner, transfer: t, lastActivity: s.now(), cancel: cut, done: make(chan struct{})}
-		live.meter.reset(s.now(), t.TransferredBytes)
+		s.mu.Unlock()
+		// Clear the old receipt before history removal or expiry can see
+		// it. The single connection protects the claim while mu is free.
+		if t.Kind == KindArchive || start == 0 {
+			t.TransferredBytes = 0
+		}
+		current := t
+		current.State, current.Error, current.FinishedAt = StateRunning, nil, nil
+		current.Skipped, current.UpdatedAt = 0, s.now()
+		if err := saveTransfer(ctx, conn, owner.ID, current); err != nil {
+			return nil, Transfer{}, nil, err
+		}
+		live = &liveTransfer{owner: owner, transfer: current, lastActivity: s.now(), cancel: cut, done: make(chan struct{})}
+		live.meter.reset(s.now(), current.TransferredBytes)
+		s.mu.Lock()
 		s.live[id] = live
+		s.mu.Unlock()
 		return live, t, nil, nil
 	}
+	defer s.mu.Unlock()
 	limit := present.transfer.TransferredBytes
 	if present.writeEnd != 0 {
 		limit = present.writeEnd
