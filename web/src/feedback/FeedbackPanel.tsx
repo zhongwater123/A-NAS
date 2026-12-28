@@ -31,10 +31,10 @@ import { FeedbackEditor } from "./FeedbackEditor";
 import { FeedbackThread } from "./FeedbackThread";
 import styles from "./feedback.module.css";
 import { Lightbox } from "./Lightbox";
+import { type Filter, orderFeedback } from "./order";
 import { describeTime, fullTime } from "./time";
 import { useEdit } from "./useEdit";
 
-type Filter = "open" | "resolved" | "all";
 type Preview = { urls: string[]; index: number };
 
 const ui = { [FEEDBACK_UI]: "" };
@@ -107,11 +107,12 @@ export function FeedbackPanel({
   const all = items ?? [];
   const openCount = all.filter((item) => !item.resolved).length;
   const resolvedCount = all.length - openCount;
-  const shown = all
-    .filter(
+  const shown = orderFeedback(
+    all.filter(
       (item) => filter === "all" || lingering.includes(item.id) || (filter === "open" ? !item.resolved : item.resolved),
-    )
-    .sort((a, b) => order(a, b, filter));
+    ),
+    filter,
+  );
 
   return (
     <>
@@ -217,14 +218,6 @@ export function FeedbackPanel({
       )}
     </>
   );
-}
-
-// Open items newest first; handled ones by when they were handled.
-function order(a: FeedbackItem, b: FeedbackItem, filter: Filter) {
-  if (filter === "all" && a.resolved !== b.resolved) return a.resolved ? 1 : -1;
-  const at = (item: FeedbackItem) =>
-    filter !== "open" && item.resolved && item.resolvedAt ? item.resolvedAt : item.createdAt;
-  return at(b).localeCompare(at(a));
 }
 
 function EmptyState({ filter }: { filter: Filter }) {
