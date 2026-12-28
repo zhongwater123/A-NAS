@@ -868,14 +868,19 @@ func TestRealFFmpegFilm(t *testing.T) {
 // TestRealFFmpegTransitions renders each kind of transition with FFmpeg when
 // it is installed: the segment has the frames asked for, starts on the
 // video before, ends on its own, and is between them in the middle; a held
-// first picture and a video before that runs out change nothing of that.
+// first picture and a video before that runs out change nothing of that,
+// nor does one before in other colours (HLG).
 func TestRealFFmpegTransitions(t *testing.T) {
 	tools, ok := LocalTools()
 	if !ok {
 		codectest.Missing(t, "FFmpeg is not installed")
 	}
-	dark := realSample(t, tools, "dark.mp4", "-f lavfi -i color=c=0x202020:size=1280x720:rate=30:duration=2 -c:v libx264 -pix_fmt yuv420p")
-	light := realSample(t, tools, "light.mp4", "-f lavfi -i color=c=0xa0a0a0:size=720x1280:rate=25:duration=4 -c:v libx264 -pix_fmt yuv420p")
+	dark := realSample(t, tools, "dark.mp4", "-f lavfi -i color=c=0x202020:size=1280x720:rate=30:duration=2 "+
+		"-vf setparams=colorspace=bt2020nc:color_primaries=bt2020:color_trc=arib-std-b67 -c:v libx264 -pix_fmt yuv420p "+
+		"-colorspace bt2020nc -color_primaries bt2020 -color_trc arib-std-b67")
+	light := realSample(t, tools, "light.mp4", "-f lavfi -i color=c=0xa0a0a0:size=720x1280:rate=25:duration=4 "+
+		"-vf setparams=colorspace=bt709:color_primaries=bt709:color_trc=bt709 -c:v libx264 -pix_fmt yuv420p "+
+		"-colorspace bt709 -color_primaries bt709 -color_trc bt709")
 	local := Local{Tools: cappedTools(t, tools)}
 	for _, kind := range []string{TransitionDissolve, TransitionWipe, TransitionFlash} {
 		request := SegmentRequest{Start: 1, Frames: 40, Cropped: true, Hold: 3, Offset: 60,
@@ -892,6 +897,12 @@ func TestRealFFmpegTransitions(t *testing.T) {
 		}
 		if err := os.WriteFile(path, data, 0o600); err != nil {
 			t.Fatal(err)
+		}
+		// Its colours are described as its own video's, not the one before's.
+		colours, err := exec.Command(tools.FFprobe, "-v", "error", "-show_entries", "stream=color_space,color_transfer,color_primaries",
+			"-of", "default=nokey=1:noprint_wrappers=1", path).Output()
+		if err != nil || strings.Join(slices.Compact(strings.Fields(string(colours))), " ") != "bt709" {
+			t.Errorf("%s: described as %q, %v", kind, colours, err)
 		}
 		// Each frame as two gray pixels: its left half and its right.
 		pixels, err := exec.Command(tools.FFmpeg, "-v", "error", "-i", path, "-vf", "scale=2:1:flags=area,format=gray", "-f", "rawvideo", "-").Output()

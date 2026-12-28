@@ -455,7 +455,10 @@ func (r SegmentRequest) picture() string {
 //
 // A Transition's pictures are a second input, on descriptor 3 (as the song
 // is assembleCommand's), made the film's the same way; xfade blends them
-// with the segment's first frames and passes on the rest.
+// with the segment's first frames and passes on the rest. xfade describes
+// the colours of all of it (their space, transfer, primaries and range) as
+// its first input's, so the pictures before are first laid over the
+// segment's own, which gives them its description.
 func (t Tools) segmentCommand(r SegmentRequest) (string, []string) {
 	args := append(editingFilters(), seekTo(r.Start)...)
 	args = append(args, "-i", "fd:")
@@ -464,7 +467,8 @@ func (t Tools) segmentCommand(r SegmentRequest) (string, []string) {
 		args = append(append(args, "-filter_complex_threads", editThreads, "-threads", editThreads), seekTo(before.Start)...)
 		args = append(args, "-fd", "3", "-i", "fd:")
 		behind := SegmentRequest{Frames: before.Frames, Slow: before.Slow, Cropped: before.Cropped, Portrait: r.Portrait}
-		graph = "[1:v:0]" + behind.frames() + "[before];[0:v:0]" + graph + "[shot];[before][shot]xfade=transition=" + transitions[before.Kind] +
+		graph = "[1:v:0]" + behind.frames() + "[behind];[0:v:0]" + graph + ",split[shot][under];" +
+			"[under][behind]overlay=shortest=1:format=yuv420[before];[before][shot]xfade=transition=" + transitions[before.Kind] +
 			":duration=" + strconv.FormatFloat(float64(before.Frames)/FilmRate, 'f', 6, 64) + ":offset=0,format=yuv420p"
 		filter, from = "-filter_complex", "[film]"
 	}

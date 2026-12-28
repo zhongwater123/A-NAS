@@ -153,6 +153,13 @@ const begin = (element: HTMLMediaElement, refused: (error: unknown) => void = ()
   void Promise.resolve(element.play()).catch(refused);
 };
 
+// goOn plays a paused element on. One that has played to the end of its
+// video holds its last frame: play() would start it again from the first. A
+// proxy may end a little before the source's length, which its sound counts in.
+const goOn = (element: HTMLMediaElement) => {
+  if (element.paused && !element.ended) begin(element);
+};
+
 // afterPaint runs once the page has drawn what it shows now: the frame
 // after the next.
 const afterPaint = (run: () => void) => requestAnimationFrame(() => requestAnimationFrame(run));
@@ -655,6 +662,11 @@ export class FilmPlayer {
         this.load(turned, shot, { again: true, at });
         exact = true;
       }
+      // Cut to while it still seeks to where its transition would have
+      // started: it goes to where the shot is instead, or it would be that
+      // far behind for the whole shot, within DRIFT.
+      const element = turned.element;
+      if (!this.blend && element.seeking && Math.abs(element.currentTime - at) > FRAME_SLACK) exact = true;
       turned.used = ++this.pictureUse;
       this.showing = key;
       this.shown = index;
@@ -755,15 +767,20 @@ export class FilmPlayer {
   private run(picture: Picture, shot: Shot, t: number) {
     const element = picture.element;
     const at = runAt(shot, t);
-    const early = t < shot.start && shot.from + (t - shot.start) * shot.speed < 0;
-    if (at === undefined || early || shot.speed < SLOWEST) {
+    // Before the cut it waits where it is until the song gets there: at its
+    // video's start, or at its in point when its transition is begun late
+    // (played from just before the cut). Played at once, it would be ahead
+    // of the song for the whole shot, within DRIFT.
+    const ahead = element.currentTime - (shot.from + (t - shot.start) * shot.speed);
+    if (t < shot.start && element.paused && ahead > SAME) return;
+    if (at === undefined || shot.speed < SLOWEST) {
       halt(element);
       if (at !== undefined && !element.seeking && Math.abs(element.currentTime - at) > SAME) element.currentTime = at;
       return;
     }
     if (!element.seeking && Math.abs(element.currentTime - at) > DRIFT) element.currentTime = at;
     if (!this.view.playing || this.buffering) halt(element);
-    else if (element.paused) begin(element);
+    else goOn(element);
   }
 
   private blending(picture: Picture) {
@@ -1141,8 +1158,8 @@ export class FilmPlayer {
       return;
     }
     const moving = playing && !this.buffering;
-    if (moving && element.paused) begin(element);
-    else if (!moving) halt(element);
+    if (moving) goOn(element);
+    else halt(element);
   }
 
   // lookAgain says whether the front picture has a frame to show: one loaded

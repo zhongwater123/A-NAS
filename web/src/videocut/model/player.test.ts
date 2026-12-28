@@ -325,6 +325,56 @@ describe("transitions", () => {
     close();
   });
 
+  it("holds the last picture of a video that ends before its length says, rather than playing it again", () => {
+    const { audio, front, close } = dissolving();
+    const first = front();
+    const play = vi.mocked(HTMLMediaElement.prototype.play);
+    songAt(audio, 0.9);
+    // Played to its end, a browser pauses it: play() would start it again from its first picture.
+    vi.spyOn(HTMLMediaElement.prototype, "ended", "get").mockImplementation(function (this: HTMLMediaElement) {
+      return this === first;
+    });
+    playing.delete(first);
+    play.mockClear();
+    songAt(audio, 0.95);
+    songAt(audio, 1.1);
+    expect(first.style.visibility).toBe("visible");
+    expect(play.mock.contexts).not.toContain(first);
+    close();
+  });
+
+  it("waits at its in point for the song when played from just before the cut", () => {
+    const { audio, player, store, front, next, close } = dissolving();
+    player.pause();
+    store.set({ playhead: 0.9 });
+    const second = next();
+    expect(second.currentTime).toBe(2);
+    player.play();
+    songAt(audio, 0.95);
+    expect(second.style.visibility).toBe("visible");
+    expect(playing.has(second)).toBe(false);
+    songAt(audio, 1.01);
+    expect(front()).toBe(second);
+    expect(playing.has(second)).toBe(true);
+    expect(second.currentTime).toBe(2);
+    close();
+  });
+
+  it("goes to the shot when cut to while still seeking to where the transition starts", () => {
+    const { audio, next, videos, close } = dissolving();
+    const second = next();
+    songAt(audio, 0.7);
+    expect(second.currentTime).toBeCloseTo(1.8);
+    vi.spyOn(HTMLMediaElement.prototype, "seeking", "get").mockImplementation(function (this: HTMLMediaElement) {
+      return this === second;
+    });
+    songAt(audio, 0.9);
+    songAt(audio, 1.05);
+    expect(videos.filter((video) => video.style.cssText)).toEqual([]);
+    expect(second.currentTime).toBeCloseTo(2.05);
+    close();
+  });
+
   it("cuts straight to a shot whose picture has no frame by the cut", () => {
     const { audio, front, next, videos, close } = dissolving();
     loaded.set(next(), 0);
