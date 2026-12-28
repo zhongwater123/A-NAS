@@ -357,6 +357,15 @@ describe("reads that fail", () => {
     expect(screen.getByRole("button", { name: "在文件管理中打开 个人空间 / 文档 / 项目" })).toBeEnabled();
   });
 
+  it("restores a file while the shared pages cannot be read", async () => {
+    serve([plan]);
+    server.use(http.untyped.get("/api/v1/workspace/trash", failing(503, "workspace_unavailable")));
+    render(<Bin workspace />);
+    await screen.findByText(/^无法读取共享工作区的页面/);
+    await press("恢复 计划.docx");
+    expect(await screen.findByText("已恢复“计划.docx”到 个人空间根目录")).toBeVisible();
+  });
+
   it.each(["/api/v1/trash", "/api/v1/workspace/trash"])("does not call the bin empty without %s", async (path) => {
     serve([]);
     servePages();
@@ -464,16 +473,37 @@ describe("restoring", () => {
     await waitFor(() => expect(announced).toHaveBeenCalledExactlyOnceWith(ownSpace.id));
   });
 
+  it("restores the rest of a selection after the window closed", async () => {
+    const { restores } = serve(all);
+    const closed = deferred();
+    // serve answers each restore, once the window has closed.
+    server.use(http.untyped.post("/api/v1/trash/:trashId/restore", () => closed.promise));
+    const { unmount } = render(<Bin />);
+    await userEvent.click(await screen.findByRole("checkbox", { name: "全选" }));
+    await press("恢复");
+    await screen.findByText(/^正在恢复/);
+    unmount();
+    closed.resolve();
+    await waitFor(() => expect(restores.map(({ trashId }) => trashId)).toEqual(all.map(({ id }) => id)));
+  });
+
   const restored = restoredAs(plan, plan.name, { parentId: project.id });
   const replacement = { ...project, id: "folder:replacement" };
   const namesakeIn = ({ id: parentId }: FileEntry) =>
     entry(plan.name, { id: "file:other", spaceId: ownSpace.id, parentId });
   it.each([
-    { opens: "the root", parentId: undefined, entries: [docs, project], folders: [] },
+    { opens: "the root", space: sharedSpace, place: "共享空间根目录", entries: [docs, project], folders: [] },
     {
       opens: "the folder it came from",
       parentId: project.id,
       entries: [docs, project, restored],
+      folders: [docs, project],
+    },
+    {
+      opens: "nothing while a folder cannot be read, then that folder on another try",
+      parentId: project.id,
+      entries: [docs, project, restored],
+      interrupted: true,
       folders: [docs, project],
     },
     {
@@ -494,35 +524,47 @@ describe("restoring", () => {
       parentId: project.id,
       entries: [docs, project, namesakeIn(project)],
     },
-  ])("opens where the item went: $opens", async ({ parentId, entries, path, folders }) => {
+  ])("opens where the item went: $opens", async (went) => {
+    const { space = ownSpace, place = "个人空间", parentId, path, interrupted, folders } = went;
     const shown = vi.fn();
-    serve([plan], () => restoredAs(plan, plan.name, { parentId }), entries);
+    const item = { ...plan, spaceId: space.id };
+    const { restores } = serve(
+      [item],
+      () => restoredAs(item, item.name, { parentId }),
+      went.entries.map((listed) => ({ ...listed, spaceId: space.id })),
+    );
     if (path)
       server.use(
         http.get("/api/v1/files/{fileId}/versions", ({ response }) =>
-          response(200).json({ path, name: plan.name, kind: "file", inSpace: true, versions: [] }),
+          response(200).json({ path, name: item.name, kind: "file", inSpace: true, versions: [] }),
         ),
       );
+    if (interrupted)
+      server.use(http.untyped.get("/api/v1/spaces/:spaceId/entries", failing(503, "unavailable"), { once: true }));
     render(<Bin onShowInFiles={shown} />);
     await press("恢复 计划.docx");
-    expect(await screen.findByText(`已恢复“计划.docx”到 个人空间${parentId ? "" : "根目录"}`)).toBeVisible();
+    expect(await screen.findByText(`已恢复“计划.docx”到 ${place}`)).toBeVisible();
     await press("打开恢复目录");
-    if (folders)
-      await waitFor(() =>
-        expect(shown).toHaveBeenCalledExactlyOnceWith({
-          spaceId: ownSpace.id,
-          spaceKind: "private",
-          folders: folders.map(({ id, name }) => ({ id, name })),
-        }),
-      );
-    else {
+    if (interrupted || !folders) {
       expect(await screen.findByText("无法确认恢复位置，未打开文件管理")).toBeVisible();
       expect(shown).not.toHaveBeenCalled();
     }
+    if (interrupted) await press("重新查找位置");
+    if (folders)
+      await waitFor(() =>
+        expect(shown).toHaveBeenCalledExactlyOnceWith({
+          spaceId: space.id,
+          spaceKind: space.kind,
+          folders: folders.map(({ id, name }) => ({ id, name })),
+        }),
+      );
+    expect(restores).toHaveLength(1);
   });
 });
 
 describe("restoring to a name that is taken", () => {
+  const asked = { trashId: plan.id, parentId: "", name: "计划.docx", conflict: "ask" };
+
   it("keeps both", async () => {
     const { restores } = serve([plan], (_id, body) =>
       body.conflict === "ask" ? "name_conflict" : restoredAs(plan, "计划 (恢复).docx", { parentId: project.id }),
@@ -538,10 +580,7 @@ describe("restoring to a name that is taken", () => {
     await userEvent.click(keep);
 
     expect(await screen.findByText("已恢复“计划 (恢复).docx”到 个人空间")).toBeVisible();
-    expect(restores.map(({ name, conflict }) => [name, conflict])).toEqual([
-      ["计划.docx", "ask"],
-      ["计划.docx", "rename"],
-    ]);
+    expect(restores).toEqual([asked, { ...asked, conflict: "rename" }]);
   });
 
   it("takes a name of the user's own, or replaces the file, which goes to the recycle bin", async () => {
@@ -570,12 +609,7 @@ describe("restoring to a name that is taken", () => {
     await answer(/替换/);
 
     expect(await screen.findByText("已恢复“计划.docx”到 个人空间根目录，原来的同名文件已移到回收站")).toBeVisible();
-    expect(restores.map(({ name, conflict }) => [name, conflict])).toEqual([
-      ["计划.docx", "ask"],
-      ["计划 2.docx", "ask"],
-      ["计划.docx", "ask"],
-      ["计划.docx", "replace"],
-    ]);
+    expect(restores).toEqual([asked, { ...asked, name: "计划 2.docx" }, asked, { ...asked, conflict: "replace" }]);
     // The replaced file is listed in the recycle bin.
     await waitFor(() => expect(row("计划.docx")).toHaveTextContent("700 B"));
   });
@@ -693,14 +727,19 @@ describe("deleting for good", () => {
   });
 
   it.each([
-    ["计划.docx", 404, "not_found", "“计划.docx”已不在回收站"],
-    ["计划.docx", 403, "forbidden", "无法永久删除“计划.docx”：只有删除它的人可以恢复或永久删除"],
-    ["计划.docx", 423, "volume_unavailable", "无法永久删除“计划.docx”：数据卷当前不可用，请检查存储状态后重试"],
-    ["计划.docx", 500, "internal_error", "“计划.docx”的永久删除结果未确认，请核对回收站"],
-    ["计划.docx", 202, "accepted", "“计划.docx”的永久删除结果未确认，请核对回收站"],
-    ["旧方案", 404, "not_found", "“旧方案”已不在回收站"],
-    ["旧方案", 202, "accepted", "“旧方案”的永久删除结果未确认，请核对回收站"],
-  ])("claims no deletion of %s on %s %s, and does not send it again", async (name, status, code, said) => {
+    ["永久删除 计划.docx", 404, "not_found", "“计划.docx”已不在回收站"],
+    ["永久删除 计划.docx", 403, "forbidden", "无法永久删除“计划.docx”：只有删除它的人可以恢复或永久删除"],
+    [
+      "清空回收站",
+      423,
+      "volume_unavailable",
+      "无法永久删除“计划.docx”：数据卷当前不可用，请检查存储状态后重试；另有 1 项未尝试",
+    ],
+    ["永久删除 计划.docx", 500, "internal_error", "“计划.docx”的永久删除结果未确认，请核对回收站"],
+    ["永久删除 计划.docx", 202, "accepted", "“计划.docx”的永久删除结果未确认，请核对回收站"],
+    ["永久删除 旧方案", 404, "not_found", "“旧方案”已不在回收站"],
+    ["永久删除 旧方案", 202, "accepted", "“旧方案”的永久删除结果未确认，请核对回收站"],
+  ])("claims nothing and sends nothing more when %s gets %s %s", async (button, status, code, said) => {
     serve([plan]);
     servePages(oldPage);
     const reply = vi.fn(failing(status, code));
@@ -709,8 +748,8 @@ describe("deleting for good", () => {
       http.untyped.delete("/api/v1/workspace/trash/:pageId", reply),
     );
     render(<Bin workspace />);
-    await press(`永久删除 ${name}`);
-    await answer("永久删除");
+    await press(button);
+    await answer(/^(永久删除|清空回收站)$/);
     expect(await screen.findByText(said)).toBeVisible();
     expect(screen.queryByText(/^已永久删除/)).toBeNull();
     expect(reply).toHaveBeenCalledOnce();
@@ -721,7 +760,9 @@ describe("deleting for good", () => {
     let listed = [...all, last];
     serve(() => listed);
     const sent: string[] = [];
+    const reread = deferred();
     server.use(
+      http.untyped.get("/api/v1/trash", () => (sent.length ? reread.promise : undefined)),
       http.delete("/api/v1/trash/{trashId}", ({ params, response }) => {
         sent.push(params.trashId);
         if (params.trashId === plan.id) return response(204).empty();
@@ -735,6 +776,9 @@ describe("deleting for good", () => {
     expect(await screen.findByRole("alert")).toHaveTextContent(
       "已永久删除 1 项；1 项已不在回收站；“笔记.txt”的永久删除结果未确认，请核对回收站；另有 1 项未尝试",
     );
+    // Only what is known to be gone leaves the list before it is read again.
+    await waitFor(() => expect(names()).toEqual(["笔记.txt", "留存.txt"]));
+    reread.resolve();
     await waitFor(() => expect(names()).toEqual(["留存.txt"]));
     expect(sent).toEqual([plan.id, photos.id, notes.id]);
   });
