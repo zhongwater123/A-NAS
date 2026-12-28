@@ -328,6 +328,9 @@ func (s *Service) serveArchive(ctx context.Context, w *countingWriter, owner acc
 			continue
 		}
 		file, err := s.files.OpenArchiveItem(ctx, item)
+		if errors.Is(err, files.ErrSourceChanged) {
+			return errArchiveChanged
+		}
 		if err != nil {
 			skipped = append(skipped, item.Path)
 			continue
@@ -342,13 +345,19 @@ func (s *Service) serveArchive(ctx context.Context, w *countingWriter, owner acc
 			// central directory for a partial or inconsistent archive.
 			return err
 		}
+		// The file may have changed between checking the open descriptor
+		// and taking the baseline used for the streamed member.
+		if count != item.Size || !header.Modified.Equal(item.ModTime) {
+			return errArchiveChanged
+		}
 		copied += count
 	}
 	if len(skipped) > 0 {
 		s.mu.Lock()
 		live.transfer.Skipped = len(skipped)
 		s.mu.Unlock()
-		list, err := archive.CreateHeader(&zip.FileHeader{Name: skippedListName, Method: zip.Deflate, Modified: s.now()})
+		name := files.ArchiveNoteName(items, skippedListName)
+		list, err := archive.CreateHeader(&zip.FileHeader{Name: name, Method: zip.Deflate, Modified: s.now()})
 		if err != nil {
 			return err
 		}

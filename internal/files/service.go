@@ -253,14 +253,14 @@ func (s *Service) OpenContent(ctx context.Context, actor accounts.User, entryID 
 	if err != nil {
 		return Content{}, err
 	}
-	entry, path, err := s.entryPath(ctx, root, spaceID, entryID)
+	entry, path, info, err := s.entryPathWithInfo(ctx, root, spaceID, entryID)
 	if err != nil {
 		return Content{}, err
 	}
 	if entry.Kind != EntryKindFile {
 		return Content{}, ErrUnsupportedType
 	}
-	reader, err := s.fs.Open(ctx, path)
+	reader, _, err := s.openByInode(ctx, path, info.Inode)
 	if err != nil {
 		return Content{}, err
 	}
@@ -1500,6 +1500,13 @@ func (s *Service) parentPath(ctx context.Context, root, spaceID, parentID string
 }
 
 func (s *Service) entryPath(ctx context.Context, root, spaceID, entryID string) (Entry, string, error) {
+	entry, path, _, err := s.entryPathWithInfo(ctx, root, spaceID, entryID)
+	return entry, path, err
+}
+
+// entryPathWithInfo keeps the same observation that matched the catalog
+// so callers can check a later open against it.
+func (s *Service) entryPathWithInfo(ctx context.Context, root, spaceID, entryID string) (Entry, string, FileInfo, error) {
 	var entry Entry
 	var relativePath, modifiedAt string
 	var inode uint64
@@ -1510,29 +1517,29 @@ FROM entries WHERE id = ? AND space_id = ? AND trashed = 0`, entryID, spaceID).S
 		&entry.SizeBytes, &modifiedAt, &relativePath, &inode,
 	)
 	if errors.Is(err, sql.ErrNoRows) {
-		return Entry{}, "", ErrNotFound
+		return Entry{}, "", FileInfo{}, ErrNotFound
 	}
 	if err != nil {
-		return Entry{}, "", err
+		return Entry{}, "", FileInfo{}, err
 	}
 	entry.ModifiedAt, _ = time.Parse(time.RFC3339Nano, modifiedAt)
 	path := filepath.Join(root, filepath.FromSlash(relativePath))
 	if !withinRoot(root, path) {
-		return Entry{}, "", ErrNotFound
+		return Entry{}, "", FileInfo{}, ErrNotFound
 	}
 	info, err := s.fs.Lstat(ctx, path)
 	if errors.Is(err, fs.ErrNotExist) {
-		return Entry{}, "", errMoved
+		return Entry{}, "", FileInfo{}, errMoved
 	}
 	if err != nil {
-		return Entry{}, "", err
+		return Entry{}, "", FileInfo{}, err
 	}
 	// A row the catalog has not caught up with may name a path that now
 	// holds another object, for example a file replaced over SMB.
 	if info.Kind == KindSymlink || info.Inode != inode {
-		return Entry{}, "", errMoved
+		return Entry{}, "", FileInfo{}, errMoved
 	}
-	return entry, path, nil
+	return entry, path, info, nil
 }
 
 // registerCreated catalogs a file or folder that A-NAS has just created at
