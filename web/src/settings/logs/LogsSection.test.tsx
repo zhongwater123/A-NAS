@@ -344,7 +344,10 @@ describe("system log", () => {
     await press("重试");
     expect(await screen.findByText("已到最早的日志")).toBeVisible();
     expect(lines()).toHaveLength(3);
-    expect(sent.systemLogs.map((query) => query.get("before"))).toEqual([null, "scan-1", "scan-1"]);
+    await press("刷新系统日志");
+    await waitFor(() =>
+      expect(sent.systemLogs.map((query) => query.get("before"))).toEqual([null, "scan-1", "scan-1", null]),
+    );
   });
 
   it("exports the matching lines of all pages within one time range", async () => {
@@ -403,9 +406,10 @@ describe("system log", () => {
     let newest = systemLines;
     const sent = serve({
       systemLogs: (query) => {
+        if (query.has("before")) return { items: [logLine("line-0", 5)], dataSource: "live" };
         switch (query.get("after")) {
           case null:
-            return { items: newest, latest: "head-1", dataSource: "live" };
+            return { items: newest, next: "older", latest: "head-1", dataSource: "live" };
           case "head-1":
             return { items: [], latest: "head-2", dataSource: "live" };
           case "head-2":
@@ -438,6 +442,9 @@ describe("system log", () => {
     // keeps the animation shorthand as written and fills no longhands.)
     const flashes = lines().map((line) => getComputedStyle(line).getPropertyValue("animation").includes("lg-fresh"));
     expect(flashes).toEqual([true, false, false, false]);
+    await press("加载更早的日志");
+    await waitFor(() => expect(lines()).toHaveLength(5));
+    expect(lines()[0]).toHaveTextContent("new line");
 
     await follow("after a burst");
     expect(lines()).toHaveLength(1);

@@ -69,6 +69,12 @@ describe("the sections", () => {
       expect(currentSection()).toHaveTextContent(name);
       expect(await screen.findByRole("heading", { name, level: 2 })).toBeVisible();
     }
+    // A narrow window shows the list or the section, each with a way to the other.
+    const shell = document.querySelector("[data-pane]");
+    await userEvent.click(screen.getByLabelText("返回设置列表"));
+    expect(shell).toHaveAttribute("data-pane", "sections");
+    await openSection("终端");
+    expect(shell).toHaveAttribute("data-pane", "page");
   });
 
   it("are few for a member, who is shown 概览 for one of the others", async () => {

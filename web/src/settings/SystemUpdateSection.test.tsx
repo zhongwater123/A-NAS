@@ -6,6 +6,7 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { setSession } from "../api/client";
 import type { SystemUpdateStatus } from "../api.generated";
 import { reloadSystemUpdate, resetSystemUpdate } from "../systemupdate/status";
+import { deferred } from "../test/deferred";
 import { session } from "../test/fixtures";
 import {
   currentVersion,
@@ -105,6 +106,31 @@ describe("installing", () => {
     expect(screen.queryByRole("dialog")).toBeNull();
   });
 
+  it("goes on showing the install when an older answer to a changed setting arrives", async () => {
+    open(ready);
+    const held = deferred();
+    const before = systemUpdateStatus(ready);
+    server.use(
+      http.put("/api/v1/system/update/settings", async ({ response }) => {
+        await held.promise;
+        return response(200).json(before);
+      }),
+      http.post("/api/v1/system/update/actions", ({ response }) =>
+        response(202).json({ ...before, phase: "installing", running: true, target: nextVersion }),
+      ),
+    );
+    const setting = await screen.findByRole("switch", { name: "自动下载新版本" });
+    await userEvent.click(setting);
+    await press("安装");
+    await confirm(`安装 A-NAS ${next}？`, /服务会重启/, "安装");
+    expect(await heading(`正在安装 ${next}`)).toBeVisible();
+    // The restart leaves the page without another answer.
+    server.use(http.untyped.get("/api/v1/system/update", () => HttpResponse.error()));
+    held.resolve();
+    await waitFor(() => expect(setting).toBeEnabled());
+    expect(await heading(`正在安装 ${next}`)).toBeVisible();
+  });
+
   it("holds the install while an app is busy", async () => {
     open({ ...ready, waiting: ["apps"] });
     expect(await screen.findByText("有应用正在安装或卸载，结束后可以安装")).toBeVisible();
@@ -144,12 +170,15 @@ describe("checking", () => {
     await waitFor(() => expect(sent.actions).toEqual(["check"]));
   });
 
-  it("says why a check failed and checks again", async () => {
+  it("says why a check failed and checks again, as it does when all is well", async () => {
     const sent = open({ phase: "check-failed", problem: { code: "unreachable", detail: "E: Failed to fetch" } });
     expect(await heading("无法检查更新")).toBeVisible();
     expect(screen.getByText("连不上软件源")).toBeVisible();
     await press("重试");
     await waitFor(() => expect(sent.actions).toEqual(["check"]));
+    read({});
+    await press("检查更新");
+    await waitFor(() => expect(sent.actions).toEqual(["check", "check"]));
   });
 
   it("does not call a version the latest before the first check has ended", async () => {
@@ -202,10 +231,17 @@ describe("what it says", () => {
   const at = new Date(2026, 9, 12, 3, 10).toISOString();
   const wentBack = { at, kind: "rolled-back" as const, version: nextVersion, from: currentVersion, by: "automatic" };
 
-  it.each<{ title: string; also?: string[]; status: Partial<SystemUpdateStatus> }>([
-    { title: `有新版本 ${next}`, also: ["需要下载 400 MiB"], status: { phase: "available", downloadBytes: 400 << 20 } },
+  // offers is the only thing its card offers to do.
+  it.each<{ title: string; also?: string[]; offers?: string; status: Partial<SystemUpdateStatus> }>([
+    {
+      title: `有新版本 ${next}`,
+      also: ["需要下载 400 MiB"],
+      offers: "下载",
+      status: { phase: "available", downloadBytes: 400 << 20 },
+    },
     {
       title: `${next} 可以安装`,
+      offers: "安装",
       also: ["将在 03:00–05:00 之间自动安装", "部分软件包未提供安装大小，无法完整估算所需空间。"],
       status: {
         phase: "ready",
@@ -219,6 +255,7 @@ describe("what it says", () => {
     { title: `正在回到 ${next}`, status: { phase: "rolling-back", target: nextVersion } },
     {
       title: `${next} 安装后检查没有通过，已回到 ${current}`,
+      offers: "检查更新",
       also: ["FAIL anas-api.service is failed", "今天 03:10 · 自动 · 安装后的检查没有通过", "检查更新失败"],
       status: {
         phase: "rolled-back",
@@ -233,6 +270,7 @@ describe("what it says", () => {
     },
     {
       title: `${next} 重启后没有通过开机检查，已回到 ${current}`,
+      offers: "检查更新",
       status: {
         phase: "rolled-back",
         image: { base: "1001", restart: false },
@@ -242,11 +280,13 @@ describe("what it says", () => {
     },
     {
       title: "回到原版本时出错",
+      offers: "检查更新",
       also: ["A-NAS 可能无法正常运行，请按部署手册的“回滚或恢复”处理"],
       status: { phase: "rolled-back", problem: { code: "rollback", detail: "FAIL" } },
     },
     {
       title: "无法检查更新",
+      offers: "重试",
       also: ["无法读取候选版本", "今天 03:10 · 由 owner 发起 · 无法读取候选版本"],
       status: {
         phase: "check-failed",
@@ -254,10 +294,11 @@ describe("what it says", () => {
         records: [{ at, kind: "check-failed", by: "owner", problem: { code: "candidate" } }],
       },
     },
-  ])("$title", async ({ title, also = [], status }) => {
+  ])("$title", async ({ title, also = [], offers, status }) => {
     open({ candidate: nextVersion, ...status });
     expect(await heading(title)).toBeVisible();
     for (const text of also) expect(screen.getByText(text)).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: /^(检查更新|下载|安装|重试)$/ })?.textContent).toBe(offers);
   });
 
   it("shows the download as it goes", async () => {
@@ -292,9 +333,11 @@ it("saves the automatic download, the automatic install and its window", async (
     fireEvent.change(start, { target: { value: time } });
     fireEvent.blur(start);
   };
-  // The same time twice is no window: nothing is saved.
+  // The same time twice is no window: nothing is saved, which would lock the field.
+  await waitFor(() => expect(start).toBeEnabled());
   leave("05:00");
   expect(screen.getByText("开始与结束要是两个不同的时间")).toBeVisible();
+  expect(start).toBeEnabled();
   leave("23:30");
   const saved = { autoDownload: false, autoInstall: true, windowStart: "03:00", windowEnd: "05:00" };
   await waitFor(() =>

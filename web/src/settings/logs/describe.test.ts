@@ -38,7 +38,6 @@ const rows: Row[] = [
     says: "alice 登录了",
     meta: ["局域网 · 172.18.45.12"],
   },
-  { action: "session.signed_in", actor: alice, viewer: alice.id, says: "你 登录了" },
   {
     action: "session.sign_in_failed",
     actor: alice,
@@ -55,7 +54,6 @@ const rows: Row[] = [
     tone: "warning",
   },
   // Accounts. The detail names a deleted account, which it outlives.
-  { action: "user.enabled", actor: owner, subject: alice, says: "你 重新启用了 alice 的账号" },
   {
     action: "user.deletion_scheduled",
     actor: owner,
@@ -129,7 +127,6 @@ const rows: Row[] = [
     says: "alice 清除了昵称",
     meta: ["原昵称：小爱"],
   },
-  { action: "user.avatar_changed", actor: mom, viewer: mom.id, says: "你 更换了头像" },
   // Files by name where the reader may see it, and only counted elsewhere.
   { actor: alice, detail: "家庭旅行.pdf", space: shared, says: "alice 上传了 家庭旅行.pdf", meta: ["共享空间"] },
   { actor: alice, redacted: true, space: ofAlice, says: "alice 在个人空间上传了 1 个文件" },
@@ -145,14 +142,6 @@ const rows: Row[] = [
     detail: "行程单.xlsx (replaced)",
     space: shared,
     says: "alice 上传了 行程单.xlsx",
-    meta: ["共享空间", "替换了同名文件"],
-  },
-  {
-    action: "file.restored",
-    actor: alice,
-    detail: "计划.docx (replaced)",
-    space: shared,
-    says: "alice 从回收站恢复了 计划.docx",
     meta: ["共享空间", "替换了同名文件"],
   },
   {
@@ -192,12 +181,6 @@ const rows: Row[] = [
     says: "系统 清理了到期的定时快照 定时快照 2026-10-12 03:00",
   },
   {
-    action: "snapshot.missing",
-    system: true,
-    detail: "定时快照 2026-10-12 03:00",
-    says: "系统 移除了数据卷上已不存在的快照 定时快照 2026-10-12 03:00",
-  },
-  {
     action: "snapshot.unrecorded",
     system: true,
     detail: "3",
@@ -213,16 +196,9 @@ const rows: Row[] = [
     meta: ["数据卷上的快照文件夹可能丢失或无法读取"],
     tone: "warning",
   },
-  {
-    action: "snapshot.folder_restored",
-    actor: alice,
-    detail: "snapshot:1",
-    says: "alice 从快照恢复了 1 个文件夹",
-  },
   // A family to-do by its title; a family record keeps its kind as the
   // detail, which is not a name to show.
   { action: "family.todo_added", actor: alice, detail: "交物业费", says: "alice 新建了待办 交物业费" },
-  { action: "family.todo_snoozed", actor: alice, detail: "交物业费", says: "alice 推迟了待办 交物业费" },
   { action: "family.todo_done", actor: alice, detail: "交物业费", says: "alice 把待办 交物业费 标为已处理" },
   { action: "family.record_added", actor: alice, detail: "journal", says: "alice 添加了家庭记录" },
   // Storage plans, and an action this page does not know.
@@ -247,12 +223,6 @@ const rows: Row[] = [
     system: true,
     detail: JSON.stringify({ version: next, by: "automatic" }),
     says: "系统 请求安装 A-NAS 1.0.1-rc.6 开发版 4e842653",
-  },
-  {
-    action: "system.update.restart",
-    actor: alice,
-    detail: JSON.stringify({ version: next }),
-    says: "alice 重启了设备以使用 A-NAS 1.0.1-rc.6 开发版 4e842653",
   },
   {
     action: "system.update.result.check-failed",

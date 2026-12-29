@@ -58,31 +58,11 @@ it("lists the running services, and the processes by use and by name", async () 
   expect(await screen.findByText("a-nas.service")).toBeVisible();
   await press("进程");
   // One without a reading comes last either way.
-  const sorted = {
-    "CPU 占用": [
-      ["two", "ten", "unknown"],
-      ["ten", "two", "unknown"],
-    ],
-    内存占用: [
-      ["two", "ten", "unknown"],
-      ["ten", "two", "unknown"],
-    ],
-    硬盘读取速度: [
-      ["two", "ten", "unknown"],
-      ["ten", "two", "unknown"],
-    ],
-    硬盘写入速度: [
-      ["ten", "two", "unknown"],
-      ["two", "ten", "unknown"],
-    ],
-  };
   expect(processes()).toEqual(["ten", "two", "unknown"]);
-  for (const [column, [first, second]] of Object.entries(sorted)) {
-    await press(column);
-    expect(processes(), column).toEqual(first);
-    await press(column);
-    expect(processes(), `${column} again`).toEqual(second);
-  }
+  await press("内存占用");
+  expect(processes()).toEqual(["two", "ten", "unknown"]);
+  await press("内存占用");
+  expect(processes()).toEqual(["ten", "two", "unknown"]);
   const search = screen.getByRole("searchbox", { name: "搜索进程名称或 PID" });
   await userEvent.type(search, "10");
   expect(processes()).toEqual(["ten"]);

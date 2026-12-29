@@ -1,4 +1,4 @@
-import { act, renderHook, screen, waitFor, within } from "@testing-library/react";
+import { act, fireEvent, renderHook, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { HttpResponse } from "msw";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -50,10 +50,11 @@ const offers = () =>
     .map((button) => button.textContent);
 const advance = (ms: number) => act(() => vi.advanceTimersByTimeAsync(ms));
 
-// run confirms the plan on screen with its phrase and runs it.
-async function run(phrase: string, label: string) {
+// run confirms the plan on screen with its phrase, reads the last warning and runs it.
+async function run(phrase: string, warning: string, label: string) {
   await userEvent.type(await screen.findByLabelText(/输入确认短语/), phrase);
   await press("确认计划");
+  expect(await screen.findByText(warning)).toBeVisible();
   await press(label);
 }
 
@@ -180,12 +181,17 @@ describe("the disks and the data volume", () => {
         "Btrfs · 扩容（不冗余） · 2 块硬盘",
         "缺少 1 块硬盘",
         "接回缺少的硬盘并重启设备后，数据卷恢复在线。",
+        "数据盘",
+        "未使用",
+        "发现 1 块未使用的硬盘",
       ],
     },
   ])("say when the volume is $is", async ({ fields, says, bars = {}, offered = [] }) => {
     const shown = volume({ diskIds: ["disk:a"], ...fields });
     // The host shows the disks of a volume that is not mounted as unused.
-    const own = shown.diskIds!.map((id) => (shown.state === "unavailable" ? disk(id) : inVolume(id)));
+    const own = shown
+      .diskIds!.filter((id) => id !== "disk:gone")
+      .map((id) => (shown.state === "unavailable" ? disk(id) : inVolume(id)));
     serveSettings({ hostState: hostWith(...own, disk("disk:spare")), volumes: [shown] });
     openSettings("storage");
     for (const text of says) expect(await screen.findByText(text)).toBeVisible();
@@ -283,7 +289,12 @@ describe("a plan for the disks", () => {
     expect(screen.getByRole("button", { name: "确认计划" })).toBeDisabled();
     await press("取消计划并关闭");
     expect(await heading("尚未创建数据卷")).toBeVisible();
-    expect(sent.requests).toEqual(["POST /api/v1/storage/plans/plan%3Apending/cancel"]);
+    await press("初始化数据卷…");
+    await press("生成格式化计划");
+    await press("取消计划");
+    expect(await heading("尚未创建数据卷")).toBeVisible();
+    const cancel = "POST /api/v1/storage/plans/plan%3Apending/cancel";
+    expect(sent.requests).toEqual([cancel, cancel]);
     expect(offers()).toEqual(["初始化数据卷…"]);
   });
 
@@ -332,7 +343,11 @@ describe("a plan for the disks", () => {
     expect(adding.getByText("硬盘上有其他系统留下的数据")).toBeVisible();
     expect(adding.getByText("在后台把数据卷从单盘转换为镜像（RAID 1）")).toBeVisible();
     expect(sent.plans).toEqual([{ diskIds: ["disk:spare"], layout: "mirror" }]);
-    await run("ERASE k:spare", "清除硬盘并加入数据卷");
+    await run(
+      "ERASE k:spare",
+      "ST500DM002-1BD142 上的全部分区和数据将被永久清除，然后加入数据卷。数据卷上已有的文件不受影响。",
+      "清除硬盘并加入数据卷",
+    );
     expect(await adding.findByText("硬盘已加入数据卷")).toBeVisible();
     await press("完成");
     expect(screen.queryByRole("region", { name: "设置硬盘用途" })).toBeNull();
@@ -399,7 +414,11 @@ describe("a plan for the disks", () => {
     await press("生成计划");
     expect(await replacing.findByText("ST500DM002-1BD142（disk:gone）")).toBeVisible();
     expect(sent.plans).toEqual([{ diskIds: ["disk:large"] }]);
-    await run("ERASE k:large", "清除硬盘并重建镜像");
+    await run(
+      "ERASE k:large",
+      "WDC WD10EZEX 上的全部分区和数据将被永久清除，然后替换缺少的硬盘并重建镜像。数据卷上已有的文件不受影响。",
+      "清除硬盘并重建镜像",
+    );
     expect(await replacing.findByText("硬盘已更换")).toBeVisible();
   });
 
@@ -450,6 +469,8 @@ describe("a plan for the disks", () => {
       screen.getByText("创建数据卷在“挂载”这一步停下了。可以查看原因并重试，已经完成的步骤不会重做。"),
     ).toBeVisible();
     await press("查看并处理");
+    // The runbooks name the state as the device does.
+    expect(screen.getByText("需要人工处理 · needs_attention")).toBeVisible();
     expect(screen.getByText(/^创建数据卷在“挂载”这一步停下了：power was lost。/)).toBeVisible();
     await press("重试");
     expect(await screen.findByText(/：disk identity changed after planning。/)).toBeVisible();
@@ -509,6 +530,9 @@ describe("a plan run without an answer", () => {
     expect(screen.getByRole("heading", { name: "存储操作结果待确认" })).toBeVisible();
     expect(screen.getByRole("heading", { name: "上次读取未发现数据卷" })).toBeVisible();
     expect(offers()).toEqual(["查看待确认计划"]);
+    await press("查看待确认计划");
+    expect(screen.getByText("执行结果待确认")).toBeVisible();
+    await press("收起向导，查看存储概况");
     const converting = volume({ conversion: { state: "waiting", convertedBytes: 80, totalBytes: 200 } });
     server.use(http.get("/api/v1/volumes", ({ response }) => response(200).json({ items: [converting] })));
     await refresh();
@@ -547,12 +571,15 @@ describe("a plan run without an answer", () => {
       method === "POST" ? answer() : HttpResponse.json({ ...plan, state: "confirmed" }),
     );
     await rerun();
-    await screen.findByText(/设备还没有开始执行这项计划/);
+    // The plan is a confirmed one now, whose answer can be lost as well.
+    await press("清除硬盘并创建数据卷");
+    await waitFor(() => expect(asked).toEqual([execute, read, execute, read]));
+    expect(await screen.findByText(/设备还没有开始执行这项计划/)).toBeVisible();
     answer = () => HttpResponse.json({ ...plan, state: "succeeded" });
     await press("清除硬盘并创建数据卷");
     expect(await screen.findByText("数据卷已创建")).toBeVisible();
     expect(screen.queryByRole("alert")).toBeNull();
-    expect(asked).toEqual([execute, read, execute]);
+    expect(asked).toEqual([execute, read, execute, read, execute]);
   });
 
   it("is not in doubt when the device refused it", async () => {
@@ -673,7 +700,15 @@ describe("reading the data volume", () => {
     expect(screen.queryByRole("alert")).toBeNull();
   });
 
-  it("does not offer to erase disks by an empty result from before the page was left", async () => {
+  const tab = (hidden: boolean) => async () => {
+    vi.spyOn(document, "hidden", "get").mockReturnValue(hidden);
+    fireEvent(document, new Event("visibilitychange"));
+  };
+
+  it.each([
+    { left: "for another section", leave: () => openSection("我的账号"), back: () => openSection("存储") },
+    { left: "for another browser tab", leave: tab(true), back: tab(false) },
+  ])("does not offer to erase disks by an empty result from before it was left $left", async ({ leave, back }) => {
     const fresh = deferred<Response>();
     reading(
       () => list(),
@@ -681,8 +716,8 @@ describe("reading the data volume", () => {
     );
     openSettings("storage");
     expect(await screen.findByRole("button", { name: "初始化数据卷…" })).toBeEnabled();
-    await openSection("我的账号");
-    await openSection("存储");
+    await leave();
+    await back();
     expect(await heading("上次读取未发现数据卷")).toBeVisible();
     expect(offers()).toEqual([]);
     fresh.resolve(list());

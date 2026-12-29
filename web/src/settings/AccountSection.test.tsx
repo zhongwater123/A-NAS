@@ -1,4 +1,4 @@
-import { screen, waitFor, within } from "@testing-library/react";
+import { fireEvent, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, expect, it, vi } from "vitest";
 
@@ -106,6 +106,9 @@ it("crops a picture from this computer into the avatar, and removes it again", a
   const pictures = stubPictures({ width: 400, height: 320 });
   const { sent } = open();
   await press("更换头像");
+  const notes = new File(["text"], "notes.txt", { type: "text/plain" });
+  fireEvent.drop(screen.getByText("把照片拖到这里"), { dataTransfer: { files: [notes] } });
+  expect(screen.getByText("请选择图片文件。")).toBeVisible();
   await userEvent.upload(screen.getByLabelText("从本机选择图片"), pictures.file("me.png"));
   expect(await screen.findByTestId("cropper")).toHaveAttribute("data-image", "blob:me.png");
   await press("保存头像");
