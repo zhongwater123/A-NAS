@@ -109,7 +109,9 @@ export function TransferCenter({
   const items = useMemo(() => transferItems(snapshot), [snapshot]);
   const totals = useMemo(() => transferTotals(items, snapshot.rates), [items, snapshot.rates]);
   const current = items.filter(isCurrent);
-  const history = items.filter((item) => !isCurrent(item));
+  const history = groupItems(items)
+    .filter((group) => !group.items.some(isCurrent))
+    .flatMap((group) => group.items);
   const listReady = snapshot.loaded && !snapshot.listError;
   const clearBlocked = historyClearBlock(snapshot);
   const historyHintID = useId();
