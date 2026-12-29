@@ -15,18 +15,7 @@ const HIDE_MS = 15_000;
 // it, such as a to-do and when it is due.
 export type DeskNoticeLine = string | { key: string; text: string; note?: string };
 
-export function DeskNotice({
-  label,
-  source,
-  icon,
-  lines,
-  more,
-  action,
-  onOpen,
-  onDismiss,
-  onHide,
-  className,
-}: {
+interface DeskNoticeProps {
   // label names the notice for assistive technology; source is the feature, as the notice shows it.
   label: string;
   source: string;
@@ -43,7 +32,26 @@ export function DeskNotice({
   onDismiss: () => void;
   onHide?: () => void;
   className?: string;
-}) {
+}
+
+// Nothing to say takes the whole notice away: a pointer that was over it gets
+// no pointerleave, and must not hold the next one up.
+export function DeskNotice(props: DeskNoticeProps) {
+  return props.lines.length ? <ShownNotice {...props} /> : null;
+}
+
+function ShownNotice({
+  label,
+  source,
+  icon,
+  lines,
+  more,
+  action,
+  onOpen,
+  onDismiss,
+  onHide,
+  className,
+}: DeskNoticeProps) {
   const [held, setHeld] = useState(false);
   const dismiss = useEffectEvent(onHide ?? onDismiss);
   // The desktop re-renders the notice every few seconds as it polls; the
@@ -56,7 +64,6 @@ export function DeskNotice({
     return () => window.clearTimeout(timer);
   }, [says, held]);
 
-  if (!lines.length) return null;
   return (
     // Pointing at the notice or focusing it keeps it up.
     <div

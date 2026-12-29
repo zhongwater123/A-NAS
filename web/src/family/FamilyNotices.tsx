@@ -67,7 +67,6 @@ export function FamilyNotices({
     if (keys.length) void markHintsSeen(keys).catch(() => undefined);
   };
 
-  if (!showing.length) return null;
   return (
     <DeskNotice
       className={styles.fnNotice}
