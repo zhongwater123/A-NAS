@@ -3,12 +3,11 @@
 // time, less where in the song the film starts, is the playhead. The front
 // and next pictures take turns. The next waits at its in point, or where its
 // transition starts, so the turn is made on the song's time, without waiting
-// for a seek. While the film
-// plays, the shots after the next are loaded too, one at a time and only
-// once those two have what they need (prepareAhead): a bar is not always
-// long enough to load a shot in. The song never
-// waits for a picture: a shot whose video has not loaded, or cannot be,
-// shows grey and 加载中 while the song goes on.
+// for a seek. While the film plays, the shots after the next are loaded too,
+// one at a time and only once those two have what they need (prepareAhead): a
+// bar is not always long enough to load a shot in. The song never waits for a
+// picture: a shot whose video has not loaded, or cannot be, shows grey and
+// 加载中 while the song goes on.
 //
 // What plays is each video's preview proxy, made by the server ahead of time,
 // which may take minutes after the video is uploaded. Whether it is made is
@@ -686,8 +685,8 @@ export class FilmPlayer {
       this.layLater = undefined;
       // Played on, it waits where it comes in; laid by a jump or while
       // paused, at its in point, where a click finds it.
-      const nextAt = next && !jump && this.view.playing ? entry(next) : next?.from;
-      const behind = next && this.pictureFor(film.workId, next, nextAt ?? next.from, prepared, turned, leaving);
+      const waitsAt = !jump && this.view.playing ? entry : (coming: Shot) => coming.from;
+      const behind = next && this.pictureFor(film.workId, next, waitsAt(next), prepared, turned, leaving);
       this.next = behind;
       for (const picture of this.pictures) {
         if (picture === turned || picture === leaving) continue;
@@ -711,7 +710,7 @@ export class FilmPlayer {
         const laying = ++this.laid;
         layBehind = () => {
           if (laying !== this.laid || this.next !== behind || this.pictures[this.view.visible] === behind) return;
-          this.load(behind, next, { next: true, again: retryBehind, at: nextAt });
+          this.load(behind, next, { next: true, again: retryBehind, at: waitsAt(next) });
         };
         // The picture on screen may be the one the next shot is best laid
         // in (A, B, A: its video is here). Laid at once, it would show the
@@ -1054,9 +1053,10 @@ export class FilmPlayer {
   // hasEnough is whether a picture needs the network no more than it gets:
   // the browser expects to play it through, or has stopped loading it.
   private hasEnough(picture: Picture) {
-    if (picture.failed) return true;
     return (
-      picture.element.readyState >= HTMLMediaElement.HAVE_ENOUGH_DATA || (picture.framed && !this.loading(picture))
+      picture.failed ||
+      picture.element.readyState >= HTMLMediaElement.HAVE_ENOUGH_DATA ||
+      (picture.framed && !this.loading(picture))
     );
   }
 
@@ -1064,31 +1064,29 @@ export class FilmPlayer {
   // the soonest first, once the shot in front and the next have enough.
   // Loaded only as the next shot, a video had one shot's time to come, about
   // a bar of the song, and the cut to one that took longer was seen late.
-  // Each is loaded from where it comes in: loaded from its in point, the
-  // moment before it was asked for only once its transition was near.
+  // Each is loaded from where it comes in (comeIn).
   private prepareAhead() {
     const film = this.film;
     const front = this.pictures[this.view.front];
     if (!film || !front || this.offline || this.dragging || this.layLater || !this.hasEnough(front)) return;
     if (this.next && this.proxyOf(film.shots[this.shown + 1]) === "ready" && !this.hasEnough(this.next)) return;
-    const ahead = this.ahead().filter((shot) => this.proxies.get(shot.assetId) === "ready");
-    for (const shot of ahead) {
-      const laid = this.pictures.find((picture) => picture.shot === keyOf(shot));
-      if (laid && this.hasEnough(laid)) continue;
-      if (laid) return;
-      const proxy = proxyURL(film.workId, shot.assetId);
-      const spares = this.pictures.filter(
-        (picture) => !this.inUse(picture) && picture !== this.pictures[this.view.visible] && !this.isAhead(picture),
-      );
-      const spare =
-        spares.find((picture) => picture.proxy === proxy && loadedWell(picture)) ??
-        spares.find((picture) => picture.proxy === undefined || picture.failed) ??
-        spares.sort((a, b) => a.used - b.used)[0];
-      if (!spare) return;
-      this.load(spare, shot, { at: entry(shot) });
-      spare.used = ++this.pictureUse;
-      return;
-    }
+    const laidFor = (shot: Shot) => this.pictures.find((picture) => picture.shot === keyOf(shot));
+    const shot = this.ahead().find((coming) => {
+      const laid = laidFor(coming);
+      return this.proxies.get(coming.assetId) === "ready" && !(laid && this.hasEnough(laid));
+    });
+    if (!shot || laidFor(shot)) return; // all have enough, or the soonest that has not is loading
+    const proxy = proxyURL(film.workId, shot.assetId);
+    const spares = this.pictures.filter(
+      (picture) => !this.inUse(picture) && picture !== this.pictures[this.view.visible] && !this.isAhead(picture),
+    );
+    const spare =
+      spares.find((picture) => picture.proxy === proxy && loadedWell(picture)) ??
+      spares.find((picture) => picture.proxy === undefined || picture.failed) ??
+      spares.sort((a, b) => a.used - b.used)[0];
+    if (!spare) return;
+    this.load(spare, shot, { at: entry(shot) });
+    spare.used = ++this.pictureUse;
   }
 
   // While paused, the visible part is where the next click can land. Prepare
@@ -1164,9 +1162,10 @@ export class FilmPlayer {
 
   // load readies a picture for a shot, waiting at its in point, or at where
   // it is told. Again (重试, or its proxy made at last), its address takes a
-  // new query, so the browser loads it anew. The next shot's is asked for as a prefetch while
-  // its proxy is not known to be made; made, it takes the address the shot
-  // watched would, and the browser keeps one copy of the video.
+  // new query, so the browser loads it anew. The next shot's is asked for as
+  // a prefetch while its proxy is not known to be made; made, it takes the
+  // address the shot watched would, and the browser keeps one copy of the
+  // video.
   private load(picture: Picture, shot: Shot, { again = false, next = false, at = shot.from } = {}) {
     const film = this.film;
     if (!film) return;

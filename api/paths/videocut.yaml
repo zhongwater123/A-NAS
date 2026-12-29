@@ -521,8 +521,8 @@
       a shot as 加载中 until it is ready (M6-1). Asked before it is made, the proxy is proxy_not_ready (409), and the
       video is made next, before the project's other videos, and the project's before other projects'
       (docs/specs/venus-preview-proxy.md); one that could not be made is proxy_failed (409); a video not the
-      project's is not_found (404). A range with no end (bytes=N-) is answered with 2 MiB at most, so that a long video does not
-      hold a connection: the rest is asked for by its own range.
+      project's is not_found (404). A range with no end (bytes=N-) is answered with 2 MiB at most, so that a long
+      video does not hold a connection: the rest is asked for by its own range.
     parameters:
       - { $ref: "../components/videocut.yaml#/parameters/VideoCutProjectID" }
       - { $ref: "../components/videocut.yaml#/parameters/VideoCutAssetID" }

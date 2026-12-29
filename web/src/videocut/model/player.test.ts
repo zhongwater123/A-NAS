@@ -83,6 +83,21 @@ function load(video: HTMLVideoElement, ok = true) {
   video.dispatchEvent(new Event(ok ? "loadeddata" : "error"));
 }
 
+// network says which elements still download.
+const network = (loading: (element: HTMLMediaElement) => boolean) =>
+  vi.spyOn(HTMLMediaElement.prototype, "networkState", "get").mockImplementation(function (this: HTMLMediaElement) {
+    return loading(this) ? HTMLMediaElement.NETWORK_LOADING : HTMLMediaElement.NETWORK_IDLE;
+  });
+
+// forgetOnNewSource makes a new address have nothing loaded, as in a browser.
+function forgetOnNewSource() {
+  const setSource = found(Object.getOwnPropertyDescriptor(HTMLMediaElement.prototype, "src")?.set, "setter");
+  vi.spyOn(HTMLMediaElement.prototype, "src", "set").mockImplementation(function (this: HTMLMediaElement, url: string) {
+    loaded.delete(this);
+    setSource.call(this, url);
+  });
+}
+
 // previewPool is a player with its song and six pictures, playing a film
 // of one-second shots in the parts given, each of its own video, every
 // video's proxy made. It starts at the film's start, paused; a shot in
@@ -335,9 +350,7 @@ describe("transitions", () => {
     const { front, next } = pool.player.getView();
     pool.videos.forEach((video) => load(video));
     if (loading) loaded.set(pool.videos[front], HTMLMediaElement.HAVE_CURRENT_DATA);
-    vi.spyOn(HTMLMediaElement.prototype, "networkState", "get").mockImplementation(function (this: HTMLMediaElement) {
-      return loading && this === pool.videos[front] ? HTMLMediaElement.NETWORK_LOADING : HTMLMediaElement.NETWORK_IDLE;
-    });
+    network((element) => loading && element === pool.videos[front]);
     return { ...pool, second: pool.videos[next] };
   }
 
@@ -825,12 +838,7 @@ describe("the pictures it keeps", () => {
     // #1271 review: playing, the picture kept through a jump does not go on
     // taking the network from the one jumped to. loading says which videos
     // still download.
-    const loading = (...videos: HTMLVideoElement[]) =>
-      vi.spyOn(HTMLMediaElement.prototype, "networkState", "get").mockImplementation(function (this: HTMLMediaElement) {
-        return videos.includes(this as HTMLVideoElement)
-          ? HTMLMediaElement.NETWORK_LOADING
-          : HTMLMediaElement.NETWORK_IDLE;
-      });
+    const loading = (...videos: HTMLMediaElement[]) => network((element) => videos.includes(element));
     const paint = () => vi.advanceTimersByTime(40);
 
     it("playing, holds a still of the picture before in its place, and lets its download go at once", () => {
@@ -1126,9 +1134,7 @@ describe("the pictures it keeps", () => {
     const { player, videos, store, close } = previewPool([1, 1, 2, 2]);
     const original = videos[player.getView().front];
     load(original);
-    vi.spyOn(HTMLMediaElement.prototype, "networkState", "get").mockImplementation(function (this: HTMLMediaElement) {
-      return this === original ? HTMLMediaElement.NETWORK_LOADING : HTMLMediaElement.NETWORK_IDLE;
-    });
+    network((element) => element === original);
     const sources = vi.spyOn(HTMLMediaElement.prototype, "src", "set");
 
     store.set({ playhead: 2 });
@@ -1206,9 +1212,7 @@ describe("the pictures it keeps", () => {
       const { player, videos, assets, close } = previewPool([1, 1, 1]);
       const next = videos[player.getView().next];
       let loading = true;
-      vi.spyOn(HTMLMediaElement.prototype, "networkState", "get").mockImplementation(function (this: HTMLMediaElement) {
-        return this === next && loading ? HTMLMediaElement.NETWORK_LOADING : HTMLMediaElement.NETWORK_IDLE;
-      });
+      network((element) => element === next && loading);
       player.setProxies(assets.map((asset, i) => (i === 1 ? { ...asset, proxy } : asset)));
       load(videos[player.getView().front]);
       expect(videos.some((video) => video.src.endsWith("/asset-2/proxy"))).toBe(false);
@@ -1239,15 +1243,11 @@ describe("the pictures it keeps", () => {
   });
 
   describe("while the film plays", () => {
-    const network = (loading: (element: HTMLMediaElement) => boolean) =>
-      vi.spyOn(HTMLMediaElement.prototype, "networkState", "get").mockImplementation(function (this: HTMLMediaElement) {
-        return loading(this) ? HTMLMediaElement.NETWORK_LOADING : HTMLMediaElement.NETWORK_IDLE;
-      });
     const film = (parts: number[], overrides?: Parameters<typeof previewPool>[1]) => {
       const pool = previewPool(parts, overrides);
       const pictureOf = (index: number) =>
         pool.videos.find((video) => video.getAttribute("src")?.endsWith(`/asset-${index}/proxy`));
-      const loadShot = (index: number, ok = true) => load(found(pictureOf(index), `shot ${index}`), ok);
+      const loadShot = (index: number) => load(found(pictureOf(index), `shot ${index}`));
       return { ...pool, pictureOf, loadShot };
     };
 
@@ -1311,15 +1311,7 @@ describe("the pictures it keeps", () => {
     it("never takes the picture of a shot in use or to come, however long the film", () => {
       const count = 14;
       const { player, audio, videos, pictureOf, close } = film(Array.from({ length: count }, () => 1));
-      // A new address has nothing loaded.
-      const setSource = found(Object.getOwnPropertyDescriptor(HTMLMediaElement.prototype, "src")?.set, "setter");
-      vi.spyOn(HTMLMediaElement.prototype, "src", "set").mockImplementation(function (
-        this: HTMLMediaElement,
-        url: string,
-      ) {
-        loaded.delete(this);
-        setSource.call(this, url);
-      });
+      forgetOnNewSource();
       player.play();
       for (let shot = 0; shot < count; shot++) {
         songAt(audio, shot + 0.1);
@@ -1390,14 +1382,7 @@ describe("the pictures it keeps", () => {
   });
 
   it("makes room for the new part's prefetch when the retained pool is full (#952)", () => {
-    const setSource = found(Object.getOwnPropertyDescriptor(HTMLMediaElement.prototype, "src")?.set, "setter");
-    vi.spyOn(HTMLMediaElement.prototype, "src", "set").mockImplementation(function (
-      this: HTMLMediaElement,
-      url: string,
-    ) {
-      loaded.delete(this);
-      setSource.call(this, url);
-    });
+    forgetOnNewSource();
     const { player, videos, store, close } = previewPool([1, 1, 1, 1, 1, 1, 2, 2, 2]);
     const pictureFor = (index: number) =>
       videos.find((video) => video.getAttribute("src")?.endsWith(`/asset-${index}/proxy`));
