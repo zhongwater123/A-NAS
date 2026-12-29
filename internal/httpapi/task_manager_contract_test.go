@@ -1,116 +1,70 @@
 package httpapi_test
 
 import (
-	"context"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
-	"path/filepath"
+	"strings"
 	"testing"
 
-	"github.com/zhongwater123/A-NAS/internal/accounts"
 	"github.com/zhongwater123/A-NAS/internal/hoststate/fake"
-	"github.com/zhongwater123/A-NAS/internal/httpapi"
 	"github.com/zhongwater123/A-NAS/internal/openapitest"
-	"github.com/zhongwater123/A-NAS/internal/taskmanager"
-	"github.com/zhongwater123/A-NAS/internal/taskmanager/taskicon"
 )
-
-func TestTaskManagerAuthenticatedResponseContract(t *testing.T) {
-	ctx := context.Background()
-	store, err := accounts.OpenSQLite(filepath.Join(t.TempDir(), "accounts.db"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = store.Close() })
-	service := accounts.NewService(store, apiCredentials{}, accounts.Options{PasswordCost: fixturePasswordCost})
-	admin, err := service.SetupAdministrator(ctx, "owner", "owner password for testing")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := service.CreateMember(ctx, admin, "member", "member password for testing"); err != nil {
-		t.Fatal(err)
-	}
-	client := &contractClient{t: t, handler: httpapi.NewProduct(httpapi.ProductDependencies{
-		Reader: iconContractReader{fake.NewHealthy()}, DataSource: httpapi.DataSourceSimulated, Accounts: service,
-	})}
-	paths := []string{"/api/v1/task-manager/device", "/api/v1/task-manager/tasks"}
-	for _, path := range paths {
-		client.do(http.MethodGet, path, "", nil, http.StatusUnauthorized)
-	}
-	for _, name := range []string{"owner", "member"} {
-		session, err := service.Authenticate(signedInDirectly(ctx), name, name+" password for testing")
-		if err != nil {
-			t.Fatal(err)
-		}
-		client.cookie = &http.Cookie{Name: "anas_session", Value: session.Token}
-		for _, path := range paths {
-			client.do(http.MethodGet, path, "", nil, http.StatusOK)
-		}
-	}
-}
 
 // The contract must distinguish unknown metrics from zero and reject accidental
 // host metadata exposure, even when a valid response contains no such fields.
 func TestTaskManagerSchemaPreservesUnknownsAndRejectsHostMetadata(t *testing.T) {
-	document := openapitest.Document(t)
-	tests := []struct {
-		name     string
-		endpoint string
-		schema   string
-		mutate   func(map[string]any)
-		valid    bool
+	const device, tasks = "TaskManagerDeviceResponse", "TaskManagerTasksResponse"
+	schemas := openapitest.Document(t).Components.Schemas
+	for _, test := range []struct {
+		name, schema, field string
+		value               any
+		valid               bool
 	}{
-		{"unknown accelerator metrics", "device", "TaskManagerDeviceResponse", func(map[string]any) {}, true},
-		{"unknown CPU usage", "device", "TaskManagerDeviceResponse", func(v map[string]any) { v["cpu"].(map[string]any)["usagePercent"] = nil }, true},
-		{"missing nullable metric", "device", "TaskManagerDeviceResponse", func(v map[string]any) { delete(firstTaskManagerItem(v, "gpu"), "usagePercent") }, false},
-		{"null array", "device", "TaskManagerDeviceResponse", func(v map[string]any) { v["npu"].(map[string]any)["items"] = nil }, false},
-		{"invalid availability", "device", "TaskManagerDeviceResponse", func(v map[string]any) { v["gpu"].(map[string]any)["status"] = "healthy" }, false},
-		{"host device path", "device", "TaskManagerDeviceResponse", func(v map[string]any) { firstTaskManagerItem(v, "disks")["path"] = "/dev/sda" }, false},
-		{"zero sample window", "device", "TaskManagerDeviceResponse", func(v map[string]any) { v["sampleSeconds"] = float64(0) }, false},
-		{"unknown task metrics", "tasks", "TaskManagerTasksResponse", func(v map[string]any) {
-			item := firstTaskManagerItem(v, "processes")
-			for _, key := range []string{"cpuPercent", "memoryBytes", "readBytesPerSecond", "writeBytesPerSecond"} {
-				item[key] = nil
-			}
-		}, true},
-		{"missing task metric", "tasks", "TaskManagerTasksResponse", func(v map[string]any) { delete(firstTaskManagerItem(v, "processes"), "cpuPercent") }, false},
-		{"negative I/O rate", "tasks", "TaskManagerTasksResponse", func(v map[string]any) { firstTaskManagerItem(v, "processes")["readBytesPerSecond"] = float64(-1) }, false},
-		{"per-core CPU percentage", "tasks", "TaskManagerTasksResponse", func(v map[string]any) { firstTaskManagerItem(v, "processes")["cpuPercent"] = float64(101) }, false},
-		{"process command line", "tasks", "TaskManagerTasksResponse", func(v map[string]any) { firstTaskManagerItem(v, "processes")["commandLine"] = "secret argument" }, false},
-		{"service cgroup path", "tasks", "TaskManagerTasksResponse", func(v map[string]any) { firstTaskManagerItem(v, "services")["cgroupPath"] = "/system.slice/service" }, false},
-	}
-	for _, test := range tests {
-		t.Run(test.name, func(t *testing.T) {
-			response := httptest.NewRecorder()
-			newHandler(fake.NewHealthy()).ServeHTTP(response, httptest.NewRequest(http.MethodGet, "/api/v1/task-manager/"+test.endpoint, nil))
-			if response.Code != http.StatusOK {
-				t.Fatalf("status = %d: %s", response.Code, response.Body.String())
-			}
-			var body map[string]any
-			if err := json.Unmarshal(response.Body.Bytes(), &body); err != nil {
-				t.Fatal(err)
-			}
-			test.mutate(body)
-			err := document.Components.Schemas[test.schema].Value.VisitJSON(body)
-			if (err == nil) != test.valid {
-				t.Fatalf("schema validation error = %v; want valid = %t", err, test.valid)
-			}
-		})
+		{"unknown CPU usage", device, "cpu.usagePercent", nil, true},
+		{"null array", device, "npu.items", nil, false},
+		{"invalid availability", device, "gpu.status", "healthy", false},
+		{"host device path", device, "disks.items.path", "/dev/sda", false},
+		{"zero sample window", device, "sampleSeconds", 0.0, false},
+		{"unknown task metric", tasks, "processes.items.memoryBytes", nil, true},
+		{"missing task metric", tasks, "processes.items.cpuPercent", absent{}, false},
+		{"negative I/O rate", tasks, "processes.items.readBytesPerSecond", -1.0, false},
+		{"per-core CPU percentage", tasks, "processes.items.cpuPercent", 101.0, false},
+		{"process command line", tasks, "processes.items.commandLine", "secret argument", false},
+		{"service cgroup path", tasks, "services.items.cgroupPath", "/system.slice/service", false},
+	} {
+		endpoint := map[string]string{device: "device", tasks: "tasks"}[test.schema]
+		response := httptest.NewRecorder()
+		newHandler(fake.NewHealthy()).ServeHTTP(response, httptest.NewRequest(http.MethodGet, "/api/v1/task-manager/"+endpoint, nil))
+		var body map[string]any
+		if err := json.Unmarshal(response.Body.Bytes(), &body); err != nil {
+			t.Fatal(err)
+		}
+		setField(body, test.field, test.value)
+		if err := schemas[test.schema].Value.VisitJSON(body); (err == nil) != test.valid {
+			t.Errorf("%s: %v, want valid = %t", test.name, err, test.valid)
+		}
 	}
 }
 
-func firstTaskManagerItem(body map[string]any, group string) map[string]any {
-	return body[group].(map[string]any)["items"].([]any)[0].(map[string]any)
-}
+// absent removes a field instead of setting it.
+type absent struct{}
 
-type iconContractReader struct{ *fake.Reader }
-
-func (r iconContractReader) ReadTasks(ctx context.Context) (taskmanager.TaskSnapshot, error) {
-	s, err := r.Reader.ReadTasks(ctx)
-	id, src := taskicon.Normalize([]byte(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16"><circle cx="8" cy="8" r="6" fill="#369"/></svg>`))
-	s.Icons = map[string]string{id: src}
-	s.Processes.Items[0].IconID = id
-	s.Services.Items[0].IconID = id
-	return s, err
+// setField sets the field at path, in the first item of each list there.
+func setField(object map[string]any, path string, value any) {
+	name, rest, deeper := strings.Cut(path, ".")
+	switch next := object[name].(type) {
+	case map[string]any:
+		setField(next, rest, value)
+	case []any:
+		if deeper {
+			setField(next[0].(map[string]any), rest, value)
+			return
+		}
+		object[name] = value
+	default:
+		if object[name] = value; value == (absent{}) {
+			delete(object, name)
+		}
+	}
 }

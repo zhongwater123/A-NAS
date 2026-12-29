@@ -1,93 +1,127 @@
-package httpapi
+package httpapi_test
 
 import (
-	"context"
-	"encoding/json"
-	"io"
-	"log/slog"
+	"fmt"
 	"net/http"
-	"net/http/httptest"
-	"reflect"
+	"slices"
+	"strings"
 	"testing"
 
 	"github.com/zhongwater123/A-NAS/internal/hoststate"
 	"github.com/zhongwater123/A-NAS/internal/hoststate/fake"
+	"github.com/zhongwater123/A-NAS/internal/httpapi"
+	"github.com/zhongwater123/A-NAS/internal/serviceproxy"
+	"github.com/zhongwater123/A-NAS/internal/storage"
 )
 
-type systemStorageReader struct{ *fake.Reader }
+const (
+	registeredVolume = "01234567-abcd-4eee-8000-123456789abc"
+	anotherVolume    = "12345678-abcd-4eee-8000-123456789abc"
+)
 
-func (r systemStorageReader) Read(ctx context.Context) (hoststate.State, error) {
-	state, err := r.Reader.Read(ctx)
-	state.System.Storage = &hoststate.StorageUsage{TotalBytes: 100 << 30, AvailableBytes: 25 << 30}
-	return state, err
-}
-
-func TestSystemStorageReachesBothStateEndpoints(t *testing.T) {
-	handler := newStateHandler(systemStorageReader{fake.NewHealthy()}, DataSourceSimulated, "test-version", slog.New(slog.NewTextHandler(io.Discard, nil)))
-	for _, path := range []string{"/api/v1/system", "/api/v1/host-state"} {
-		recorder := httptest.NewRecorder()
-		handler.ServeHTTP(recorder, httptest.NewRequest(http.MethodGet, path, nil))
-		if recorder.Code != http.StatusOK {
-			t.Fatalf("%s: %s", path, recorder.Body.String())
-		}
-		var response struct {
-			Storage *systemStorageResponse `json:"storage"`
-			System  struct {
-				Storage *systemStorageResponse `json:"storage"`
-			} `json:"system"`
-		}
-		if err := json.Unmarshal(recorder.Body.Bytes(), &response); err != nil {
-			t.Fatal(err)
-		}
-		usage := response.Storage
-		if path == "/api/v1/host-state" {
-			usage = response.System.Storage
-		}
-		if usage == nil || usage.TotalBytes != 100<<30 || usage.AvailableBytes != 25<<30 {
-			t.Fatalf("%s usage = %+v", path, usage)
-		}
-	}
-}
-
-func readSystemHealth(t *testing.T, handler http.Handler) (string, []healthFindingResponse) {
-	t.Helper()
-	recorder := httptest.NewRecorder()
-	handler.ServeHTTP(recorder, httptest.NewRequest(http.MethodGet, "/api/v1/host-state", nil))
-	if recorder.Code != http.StatusOK {
-		t.Fatalf("status = %d; body = %s", recorder.Code, recorder.Body.String())
-	}
-	var body struct {
-		System struct {
-			Health         string                  `json:"health"`
-			HealthFindings []healthFindingResponse `json:"healthFindings"`
-		} `json:"system"`
-	}
-	if err := json.Unmarshal(recorder.Body.Bytes(), &body); err != nil {
-		t.Fatal(err)
-	}
-	return body.System.Health, body.System.HealthFindings
-}
-
-// The system's health is assessed from what was observed, not taken from the
-// reader, which on Linux never rates the system as a whole.
+// The system's health is assessed from what was observed and from the data
+// volume that was created, not taken from the reader, and an e-ink screen
+// hears of what an administrator has to act on. A mount that carries another
+// UUID than the volume created is not that volume; a Host Agent or a receipt
+// from before the UUID was recorded tells no difference.
 func TestHostStateAssessesTheSystemHealth(t *testing.T) {
-	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
-	warning := newStateHandler(fake.NewWarning(), DataSourceSimulated, "test-version", logger)
-	health, findings := readSystemHealth(t, warning)
-	temperature := int64(55)
-	want := []healthFindingResponse{
-		{Code: "disk_warning", Severity: "warning", DiskID: "disk:fake-data-01"},
-		{Code: "disk_hot", Severity: "warning", DiskID: "disk:fake-data-01", Value: &temperature},
+	mount := func(uuid string, missing int) func(*hoststate.State) {
+		return func(state *hoststate.State) {
+			disk := &state.Disks[0]
+			disk.Role = hoststate.DiskRoleData
+			disk.FilesystemCapacityBytes, disk.FilesystemAvailableBytes = new(uint64(700_000_000_000)), new(uint64(450_000_000_000))
+			state.DataVolume = &hoststate.DataVolume{FilesystemUUID: uuid, MissingDevices: missing}
+		}
 	}
-	if health != "warning" || !reflect.DeepEqual(findings, want) {
-		t.Fatalf("health = %q, findings = %+v; want warning, %+v", health, findings, want)
+	troubled := func(uuid string) func(*hoststate.State) {
+		return func(state *hoststate.State) {
+			mount(uuid, 1)(state)
+			disk := &state.Disks[0]
+			disk.Health, disk.SMARTStatus = hoststate.HealthCritical, hoststate.HealthCritical
+			disk.FilesystemReadOnly, disk.FilesystemErrors, disk.FilesystemAvailableBytes = true, new(uint64(12)), new(uint64(1000))
+			state.ReconcileFailed = true
+		}
 	}
+	for _, test := range []struct {
+		name string
+		// receipt is the UUID recorded when the volume was created.
+		receipt      string
+		neverCreated bool
+		observe      func(*hoststate.State)
+		health       hoststate.Health
+		findings     []string
+		attention    string
+	}{
+		{name: "the volume's UUID in capitals", receipt: registeredVolume, observe: mount(strings.ToUpper(registeredVolume), 0), health: "healthy"},
+		{name: "another healthy volume is mounted", receipt: registeredVolume, observe: mount(anotherVolume, 0), health: "critical",
+			findings: []string{"volume_offline critical"}, attention: "1"},
+		{name: "another volume does not hide the disk's and the reconcile's failure", receipt: registeredVolume, observe: troubled(anotherVolume), health: "critical",
+			findings: []string{"disk_failing critical disk:fake-data-01", "volume_offline critical", "volume_reconcile_failed warning"}, attention: "1"},
+		{name: "the volume keeps its findings", receipt: registeredVolume, observe: troubled(registeredVolume), health: "critical",
+			findings: []string{"disk_failing critical disk:fake-data-01", "volume_read_only critical disk:fake-data-01", "volume_full critical disk:fake-data-01 100",
+				"volume_degraded critical 1", "volume_errors warning disk:fake-data-01 12"}, attention: "1"},
+		{name: "an old Host Agent names only the disk's role", receipt: registeredVolume, observe: func(state *hoststate.State) {
+			state.Disks[0].Role = hoststate.DiskRoleData
+		}, health: "healthy"},
+		{name: "an old Host Agent leaves the UUID out", receipt: registeredVolume, observe: mount("", 1), health: "critical",
+			findings: []string{"volume_degraded critical 1"}, attention: "1"},
+		{name: "the volume is not mounted", receipt: registeredVolume, health: "critical", findings: []string{"volume_offline critical"}, attention: "1"},
+		{name: "no volume was created here", neverCreated: true, observe: mount(anotherVolume, 0), health: "healthy"},
+		{name: "an old receipt without the UUID", observe: mount(anotherVolume, 1), health: "critical", findings: []string{"volume_degraded critical 1"}, attention: "1"},
+		{name: "an old receipt without the UUID and nothing mounted", health: "healthy"},
+		{name: "a disk warns and is hot", neverCreated: true, observe: func(state *hoststate.State) {
+			state.Disks[0].Health, state.Disks[0].TemperatureCelsius = hoststate.HealthWarning, new(55)
+		}, health: "warning", findings: []string{"disk_warning warning disk:fake-data-01", "disk_hot warning disk:fake-data-01 55"}, attention: "1"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			volumes, err := storage.OpenService(fake.NewHealthy(), apiVolumeExecutor{uuid: test.receipt}, storage.Options{})
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(volumes.Close)
+			family := &screenFamily{}
+			h := openHousehold(t, httpapi.ProductDependencies{Storage: volumes})
+			if !test.neverCreated {
+				admin := volumeAdmin{h.owner}
+				plan := admin.plan(`["disk:fake-data-01"]`)
+				admin.confirm(plan)
+				admin.do(http.MethodPost, plan.path("execute"), `{}`, nil, http.StatusOK)
+			}
+			product := httpapi.NewProduct(householdDependencies(h.accounts, httpapi.ProductDependencies{
+				Reader: observedHost{fake.NewHealthy(), test.observe}, Storage: volumes, Family: serviceproxy.Local(family),
+			}))
 
-	// A created data volume that no disk carries is offline.
-	offline := newStateHandler(fake.NewHealthy(), DataSourceSimulated, "test-version", logger)
-	offline.dataVolumeFilesystemUUID = func() string { return "registered-volume" }
-	health, findings = readSystemHealth(t, offline)
-	if health != "critical" || len(findings) != 1 || findings[0].Code != "volume_offline" || findings[0].DiskID != "" {
-		t.Fatalf("health = %q, findings = %+v; want critical, volume_offline", health, findings)
+			type assessed struct {
+				Health   hoststate.Health
+				Findings []struct {
+					Code, Severity, DiskID string
+					Value                  *int64
+				} `json:"healthFindings"`
+			}
+			var alone assessed
+			var within struct{ System assessed }
+			owner := h.owner.at(product)
+			owner.read("/api/v1/system", &alone)
+			owner.read("/api/v1/host-state", &within)
+			for path, got := range map[string]assessed{"/api/v1/system": alone, "/api/v1/host-state": within.System} {
+				var findings []string
+				for _, finding := range got.Findings {
+					line := finding.Code + " " + finding.Severity
+					if finding.DiskID != "" {
+						line += " " + finding.DiskID
+					}
+					if finding.Value != nil {
+						line += fmt.Sprint(" ", *finding.Value)
+					}
+					findings = append(findings, line)
+				}
+				if got.Health != test.health || !slices.Equal(findings, test.findings) {
+					t.Errorf("%s: %s with %q, want %s with %q", path, got.Health, findings, test.health, test.findings)
+				}
+			}
+			if got := askAsScreen(t.Context(), product, nextPicture, "192.0.2.12", "right"); got.Code != http.StatusOK || family.attention != test.attention {
+				t.Errorf("the screen got %d with attention %q, want 200 with %q", got.Code, family.attention, test.attention)
+			}
+		})
 	}
 }
