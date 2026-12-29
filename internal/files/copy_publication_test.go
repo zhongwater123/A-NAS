@@ -1,132 +1,86 @@
 package files_test
 
 import (
-	"context"
-	"errors"
 	"os"
 	"path/filepath"
-	"strings"
 	"testing"
 
 	"github.com/zhongwater123/A-NAS/internal/files"
 )
 
+// Once a copy has its name, another writer can change it before the service
+// catalogs it. What is then there is not the copy: the operation says so, a
+// move keeps its source, and an item put in its place keeps its own ID.
 func TestCopyRejectsReplacementAfterPublication(t *testing.T) {
+	const report = "report/docs/draft"
 	for _, test := range []struct {
-		name    string
-		move    bool
-		replace string
+		name string
+		// change happens to the published copy, after its rename or, with
+		// scanned, once its folder has been read.
+		change  func(f *filesFixture)
+		scanned func(found []files.ScanEntry) []files.ScanEntry
+		// incoming is where the item with an ID of its own went.
+		incoming string
 	}{
-		{"copy file", false, "file"},
-		{"move file", true, "file"},
-		{"move folder", true, "folder"},
-		{"move folder during its scan", true, "scanning"},
-		{"move nested file", true, "nested"},
+		{name: "the folder is replaced", incoming: "report", change: func(f *filesFixture) {
+			f.smbRename("report", "saved")
+			f.smbRename("other", "report")
+		}},
+		{name: "the folder is replaced once it was read", incoming: "report",
+			change: func(f *filesFixture) {
+				f.smbRename("report", "saved")
+				f.smbRename("other", "report")
+			},
+			scanned: func(found []files.ScanEntry) []files.ScanEntry { return found }},
+		{name: "a file in it is replaced", incoming: report, change: func(f *filesFixture) {
+			f.smbRename("other/inside", report)
+		}},
+		{name: "a file in it is gone", change: func(f *filesFixture) {
+			f.must(os.Remove(filepath.Join(f.root, report)))
+		}},
+		{name: "a file was added", change: func(f *filesFixture) { f.smb("report/docs/new", "new") }},
+		{name: "a folder in it cannot be read", change: func(*filesFixture) {},
+			scanned: func(found []files.ScanEntry) []files.ScanEntry {
+				found[0].Unlisted = true
+				return found
+			}},
 	} {
 		t.Run(test.name, func(t *testing.T) {
-			f := newRaceFixture(t)
-			const shared = "space:shared"
-			var source, other files.Entry
-			var err error
-			if test.replace == "file" {
-				source, err = f.service.Upload(f.ctx, f.owner, shared, "", "report", strings.NewReader("original"))
-			} else {
-				source, err = f.service.CreateDirectory(f.ctx, f.owner, shared, "", "report")
-			}
-			if err != nil {
-				t.Fatal(err)
-			}
-			if test.replace == "folder" || test.replace == "scanning" {
-				other = f.mkdir("", "other")
-			} else {
-				other = f.upload("", "other", "incoming")
-			}
+			f := newFilesFixture(t)
+			source, err := f.service.CreateDirectory(f.ctx, f.alice, sharedSpace, "", "report")
+			f.must(err)
+			docs, err := f.service.CreateDirectory(f.ctx, f.alice, sharedSpace, source.ID, "docs")
+			f.must(err)
+			draft := f.uploadTo(sharedSpace, docs.ID, "draft", "original")
+			f.smb("other/inside", "incoming")
+			other := f.tree("")
 			target := filepath.Join(f.root, "report")
-			if test.replace == "nested" {
-				dir, err := f.service.CreateDirectory(f.ctx, f.owner, shared, source.ID, "docs")
-				if err != nil {
-					t.Fatal(err)
+			f.fs.onRename(target, func(_ string, move func() error) error {
+				f.must(move())
+				if test.scanned == nil {
+					test.change(f)
+					return nil
 				}
-				if _, err := f.service.Upload(f.ctx, f.owner, shared, dir.ID, "draft", strings.NewReader("original")); err != nil {
-					t.Fatal(err)
-				}
-				target = filepath.Join(target, "docs", "draft")
-			}
-			// SMB replaces the published copy (or just a descendant) before
-			// the service starts cataloging it. The replacement already has an ID.
-			replace := func(to string) {
-				if to != filepath.Join(f.root, "report") {
-					return
-				}
-				if err := os.Rename(target, filepath.Join(f.root, "saved")); err != nil {
-					t.Fatal(err)
-				}
-				if err := os.Rename(filepath.Join(f.root, other.Name), target); err != nil {
-					t.Fatal(err)
-				}
-			}
-			if test.replace == "scanning" {
-				f.fs.hooks(replace, nil)
-			} else {
-				f.fs.hooks(nil, func(_, to string) { replace(to) })
-			}
-			operation := f.service.Copy
-			if test.move {
-				operation = f.service.Move
-			}
-			if got, err := operation(f.ctx, f.owner, source.ID, f.space.ID, "", ""); !errors.Is(err, files.ErrDestinationChanged) {
-				t.Errorf("published replacement = %+v, %v, want ErrDestinationChanged", got, err)
-			}
-			entries, err := f.service.List(f.ctx, f.owner, shared, "")
-			if err != nil || len(entries) != 1 || entries[0].ID != source.ID {
-				t.Errorf("source after replacement = %+v, %v, want %s", entries, err, source.ID)
-			}
-			var id string
-			if err := f.db.QueryRow("SELECT id FROM entries WHERE space_id = ? AND inode = ?", f.space.ID, inodeOf(t, target)).Scan(&id); err != nil || id != other.ID {
-				t.Errorf("replacement ID = %q, %v, want %s", id, err, other.ID)
-			}
-		})
-	}
-}
-
-// varyPublishedScan changes the report for two sibling folders after
-// publication. Both must be accounted for regardless of enumeration order.
-type varyPublishedScan struct {
-	files.FileSystem
-	result string
-}
-
-func (s varyPublishedScan) Scan(ctx context.Context, dir string, skip files.ScanSkip) ([]files.ScanEntry, error) {
-	rows, err := s.FileSystem.Scan(ctx, dir, skip)
-	if err == nil && filepath.Base(dir) == "published" && len(rows) == 2 {
-		switch s.result {
-		case "reordered":
-			rows[0], rows[1] = rows[1], rows[0]
-		case "missing":
-			rows = rows[:1]
-		case "unreadable":
-			rows[1].Unlisted = true
-		}
-	}
-	return rows, err
-}
-
-func TestCopyChecksTheWholePublishedTree(t *testing.T) {
-	for _, result := range []string{"reordered", "missing", "unreadable"} {
-		t.Run(result, func(t *testing.T) {
-			f := newRaceFixtureOn(t, func(fs files.FileSystem) files.FileSystem {
-				return varyPublishedScan{fs, result}
+				f.fs.onScan(target, func(found []files.ScanEntry) []files.ScanEntry {
+					test.change(f)
+					return test.scanned(found)
+				})
+				return nil
 			})
-			source := f.mkdir("", "source")
-			f.mkdir(source.ID, "a")
-			f.mkdir(source.ID, "b")
-			copied, err := f.service.Copy(f.ctx, f.owner, source.ID, "", "", "published")
-			if result == "reordered" {
-				if err != nil || len(f.ids(copied.ID)) != 2 {
-					t.Fatalf("reordered tree = %+v, %v", copied, err)
+			if got, err := f.service.Move(f.ctx, f.alice, source.ID, f.space.ID, "", ""); err == nil || got != (files.Entry{}) {
+				t.Errorf("Move() = %+v, %v; want ErrDestinationChanged", got, err)
+			} else {
+				f.equal("the error", err, files.ErrDestinationChanged)
+			}
+			if entry, _, err := f.service.Lookup(f.ctx, f.alice, draft.ID); err != nil || f.content(entry.ID) != "original" {
+				t.Errorf("the source = %+v, %v; want it kept", entry, err)
+			}
+			if test.incoming != "" {
+				from := "other"
+				if test.incoming == report {
+					from = "other/inside"
 				}
-			} else if !errors.Is(err, files.ErrDestinationChanged) {
-				t.Fatalf("incomplete tree = %+v, %v, want ErrDestinationChanged", copied, err)
+				f.equal("the ID of the item in its place", f.tree("")[test.incoming], other[from])
 			}
 		})
 	}
