@@ -23,9 +23,10 @@ const (
 	// descriptions: a search has 8 seconds in all. What is read stays read,
 	// so the next one goes on from there.
 	footageWordsWait = 3 * time.Second
-	// footageWordsVideos is how many videos' words are kept: two of the
-	// largest projects.
-	footageWordsVideos = 400
+	// footageWordsVideos is how many videos' words are kept, a kilobyte or
+	// so each: ten of the largest projects, as every film page shown has its
+	// project's read ahead (KeepSearchWarm).
+	footageWordsVideos = 2000
 )
 
 // footageKey is the video, its content and the cards its words are of: what
@@ -37,6 +38,13 @@ type footageKey struct{ asset, object, cards string }
 // photo library's descriptions where in has none. What cannot be read, or not
 // in time, stays without: a search then goes by the pictures.
 func (s *Store) describeFootage(ctx context.Context, grantID string, in domain.VenusFillInput, videos []videoHead, ready func(videoHead) bool) map[string]videocutcompute.CatalogCard {
+	ctx, cancel := context.WithTimeout(ctx, footageWordsWait)
+	defer cancel()
+	return s.describedCards(ctx, grantID, in, videos, ready)
+}
+
+// describedCards is describeFootage for as long as ctx lasts.
+func (s *Store) describedCards(ctx context.Context, grantID string, in domain.VenusFillInput, videos []videoHead, ready func(videoHead) bool) map[string]videocutcompute.CatalogCard {
 	silent := map[string][]string{}
 	for _, id := range in.Catalog {
 		if card, ok := in.Cards[id]; ok && len(card.Answer) == 0 {
@@ -46,8 +54,6 @@ func (s *Store) describeFootage(ctx context.Context, grantID string, in domain.V
 	if len(silent) == 0 || s.grants == nil || grantID == "" {
 		return in.Cards
 	}
-	ctx, cancel := context.WithTimeout(ctx, footageWordsWait)
-	defer cancel()
 	cards := maps.Clone(in.Cards)
 	for _, video := range videos {
 		ids := silent[video.AssetID]

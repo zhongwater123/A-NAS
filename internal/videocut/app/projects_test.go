@@ -26,6 +26,8 @@ import (
 // answers grant_not_found and a project whose grant was revoked cannot
 // register again.
 type library struct {
+	// prepared is the grants the search was started ahead through.
+	prepared []string
 	mu       sync.Mutex
 	down     bool
 	inactive bool

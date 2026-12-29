@@ -26,6 +26,30 @@ type rankedBeat struct {
 	score float64
 }
 
+// searchWords is what a search compares of a card's description. One
+// unreadable card is searched without its words rather than failing every
+// search of the project.
+func (s *Store) searchWords(ctx context.Context, card videocutcompute.CatalogCard) cardAbout {
+	var about cardAbout
+	if len(card.Answer) == 0 {
+		return about
+	}
+	if err := json.Unmarshal(card.Answer, &about); err != nil {
+		s.logger.WarnContext(ctx, "a card's description cannot be read for search", "card", card.ID, "error", err)
+		return cardAbout{}
+	}
+	return about
+}
+
+// document is the words of the card's nth beat, from 1.
+func (about cardAbout) document(n int) videocutcompute.SearchDocument {
+	doc := videocutcompute.SearchDocument{Scene: about.Scene, Summary: about.Summary}
+	if n > 0 && n <= len(about.Beats) {
+		doc.What = about.Beats[n-1].What
+	}
+	return doc
+}
+
 // retrieve is shared by both interactive text searches. Generation and
 // shuffle have separate, batch picture queries and no query-level gate.
 func (s *Store) retrieve(ctx context.Context, grant, query string, input domain.VenusSearchInput, videos []videoHead) ([]rankedBeat, error) {
@@ -114,27 +138,14 @@ func (s *Store) retrieve(ctx context.Context, grant, query string, input domain.
 	}
 	var last string
 	var about cardAbout
-	var undescribed bool
 	for _, b := range beats {
 		id, n, _ := domain.SplitBeat(b.Beat)
 		if id != last {
 			last = id
-			about = cardAbout{}
-			raw := input.In.Cards[id].Answer
-			undescribed = len(raw) == 0
-			if !undescribed {
-				if err := json.Unmarshal(raw, &about); err != nil {
-					// One unreadable card is searched without its words
-					// rather than failing every search of the project.
-					s.logger.WarnContext(ctx, "a card's description cannot be read for search", "card", id, "error", err)
-					about = cardAbout{}
-				}
-			}
+			about = s.searchWords(ctx, input.In.Cards[id])
 		}
-		doc := videocutcompute.SearchDocument{Scene: about.Scene, Summary: about.Summary, Visual: b.Visual, Undescribed: undescribed}
-		if n > 0 && n <= len(about.Beats) {
-			doc.What = about.Beats[n-1].What
-		}
+		doc := about.document(n)
+		doc.Visual, doc.Undescribed = b.Visual, len(input.In.Cards[id].Answer) == 0
 		request.Documents = append(request.Documents, doc)
 	}
 	matches, err := s.jobCompute.Retrieve(ctx, request)
