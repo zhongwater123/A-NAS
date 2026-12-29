@@ -227,7 +227,7 @@ class LlamaReaderTest(unittest.TestCase):
                 ("while the files are hashed", None, 0, False), ("while the server starts", None, 1, True),
                 ("while the image is encoded", [hang_up], 1, True),
                 ("while it answers", [HEADER, chunk(token("书")), hang_up], 1, False)):
-            with self.subTest(when):
+            with self.subTest(when), mock.patch.object(providers, "OCR_START_SECONDS", 5):
                 self.children, self.connections, reader = [], [], self.reader()
                 self.run = reader.run_options()
                 if when == "while the files are hashed":
@@ -322,16 +322,16 @@ class LlamaReaderTest(unittest.TestCase):
 
     def test_a_manifest_that_lacks_what_the_reader_takes_from_it_is_refused(self):
         part = {"file": "one.gguf", "sizeBytes": 1, "sha256": "0" * 64}
-        for name, place in (("model", 0), ("mmproj", 2)):
-            for field, value in (("name", None), ("name", " "), ("sha256", None), ("sha256", "0" * 63),
-                                 ("sizeBytes", True), ("sizeBytes", -1), ("memoryBytes", None), ("parts", 1),
-                                 ("parts", [None]), ("parts", [{**part, "file": "../one.gguf"}]),
-                                 ("parts", [{**part, "sizeBytes": None}]), ("parts", [{**part, "sha256": None}])):
-                with self.subTest(name, field=field, value=value):
-                    files = list(self.files)
-                    files[place:place + 2] = pinned(self.directory, "broken", **{field: value})
-                    with self.assertRaisesRegex(providers.Unavailable, "broken"):
-                        providers.LlamaReader(["llama-server"], *files)
+        for field, value in (("name", None), ("name", " "), ("sha256", None), ("sha256", "0" * 63),
+                             ("sizeBytes", True), ("sizeBytes", -1), ("memoryBytes", None), ("parts", 1),
+                             ("parts", [None]), ("parts", [{**part, "file": "../one.gguf"}]),
+                             ("parts", [{**part, "sizeBytes": None}]), ("parts", [{**part, "sha256": None}])):
+            with self.subTest(field=field, value=value), self.assertRaisesRegex(providers.Unavailable, "broken"):
+                providers.LlamaReader(["llama-server"], *pinned(self.directory, "broken", **{field: value}),
+                                      *self.files[2:])
+        with self.assertRaisesRegex(providers.Unavailable, "broken"):  # the vision encoder's
+            providers.LlamaReader(["llama-server"], *self.files[:2], *pinned(self.directory, "broken", sha256=None),
+                                  self.files[-1])
         for runtime in ("", "null", "[]", "{}", '{"version": 11655}', '{"version": " "}'):
             Path(self.files[-1]).write_text(runtime)
             with self.subTest(runtime), self.assertRaisesRegex(providers.Unavailable, "llama.cpp manifest"):

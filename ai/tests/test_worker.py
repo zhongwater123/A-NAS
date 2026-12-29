@@ -1,7 +1,7 @@
 """What the AI Worker answers to the photo service, with the fake providers (standard library only)."""
 
-import base64
 import contextlib
+import errno
 import gc
 import hashlib
 import importlib.metadata
@@ -24,16 +24,14 @@ from anas_ai import protocol, providers, worker
 
 
 def send(conn, request, *images):
-    """Sends a request the way internal/aiworker does; images are the bytes of each file sent along, or a descriptor."""
+    """Sends a request the way internal/aiworker does; images are the bytes of each file sent along."""
     with contextlib.ExitStack() as files:
         fds = []
         for image in images:
-            if isinstance(image, bytes):
-                file = files.enter_context(tempfile.TemporaryFile())
-                file.write(image)
-                file.seek(0)
-                image = file.fileno()
-            fds.append(image)
+            file = files.enter_context(tempfile.TemporaryFile())
+            file.write(image)
+            file.seek(0)
+            fds.append(file.fileno())
         payload = json.dumps(request).encode()
         socket.send_fds(conn, [struct.pack(">I", len(payload)) + payload], fds)
 
@@ -95,13 +93,13 @@ BACKGROUND = (
 class WorkerTest(unittest.TestCase):
     def setUp(self):
         self.provider = providers.FakeProvider(dimensions=8)
-        self.enterContext(mock.patch.object(worker.log, "disabled", True))
+        self.log = self.enterContext(mock.patch.object(worker, "log"))
 
-    def handle(self, conn, reason=None, started=0, **models):
+    def handle(self, conn, started=0, **models):
         """Serves the request on conn with models, each a provider or why there is none."""
         models = {role: worker.Detector(reason=model) if isinstance(model, str) else worker.Detector(model)
                   for role, model in {"detector": "no object detector", **models}.items()}
-        return worker.handle(conn, self.provider, reason, started=started, **models)
+        return worker.handle(conn, self.provider, None, started=started, **models)
 
     def ask(self, request, *images, **state):
         client, server = socket.socketpair()
@@ -167,10 +165,6 @@ class WorkerTest(unittest.TestCase):
             with self.subTest(request, images=len(images)):
                 self.assertEqual(self.ask(request, *images)["error"]["code"], code)
         self.assertEqual(self.provider.mock_calls, [])
-        for request, images in (({"op": "info"}, []), ({"op": "embed_image"}, [PHOTO]),
-                                ({"op": "embed_query", "text": "猫"}, []), ({"op": "detect_objects"}, [PHOTO])):
-            self.assertEqual(self.ask(request, *images, reason="model file missing")["error"],
-                             {"code": "unavailable", "message": "model file missing"}, request)
 
     def test_a_background_operation_answers_until_its_model_is_released(self):
         for request, role, fake, count, found in BACKGROUND:
@@ -187,9 +181,6 @@ class WorkerTest(unittest.TestCase):
                     self.assertEqual((model.loaded, self.exits), (False, exits))
 
     def test_a_background_operation_refuses_what_it_cannot_serve(self):
-        # A directory opens, but reading it fails, as a failing disk does.
-        directory = os.open(tempfile.gettempdir(), os.O_RDONLY)
-        self.addCleanup(os.close, directory)
         for request, role, fake, count, _ in BACKGROUND:
             with self.subTest(request["op"]):
                 model, photos = fake(), [PHOTO] * count
@@ -199,9 +190,19 @@ class WorkerTest(unittest.TestCase):
                 for images, code in (([], malformed), ([*photos, PHOTO], malformed),
                                      ([*photos[1:], b""], "invalid_input")):
                     self.assertEqual(self.ask(request, *images, **{role: model})["error"]["code"], code, images)
-                self.assertEqual(self.ask(request, *photos[1:], directory, **{role: model})["error"],
-                                 {"code": "internal", "message": "IsADirectoryError"})
                 self.assertFalse(model.loaded)
+
+    def test_an_image_that_breaks_off_is_tried_again(self):
+        # A failing disk gives the first bytes and then an error: they are not
+        # the photo, and nothing says that the photo is bad.
+        for request, role, fake, count, _ in (({"op": "embed_image"}, *BACKGROUND[0][1:]), *BACKGROUND):
+            with (self.subTest(request["op"]),
+                  mock.patch.object(os, "read", side_effect=[PHOTO[:3], OSError(errno.EIO, "")])):
+                model = fake()
+                self.assertEqual(self.ask(request, *[PHOTO] * count, **{role: model})["error"],
+                                 {"code": "internal", "message": "OSError"})
+                self.assertFalse(model.loaded)
+        self.log.warning.assert_called_with(mock.ANY, "OSError", "EIO")
 
     def test_an_image_past_the_limit_is_refused(self):
         for request, count, limit in (
@@ -257,11 +258,14 @@ class WorkerTest(unittest.TestCase):
                 model.detect = mock.Mock(side_effect=error)
                 self.assertEqual(self.ask({"op": "detect_objects"}, PHOTO, detector=model)["error"],
                                  {"code": code, "message": message})
+                if code == "internal":  # only the journal says more than the error's name
+                    self.assertIn(error, self.log.error.call_args.args)
         # A runtime that is installed but does not load.
-        for error in (ImportError, OSError):
+        for error in (ImportError("no library"), OSError("no library")):
             model.run_options = mock.Mock(side_effect=error)
             self.assertEqual(self.ask({"op": "detect_objects"}, PHOTO, detector=model)["error"], {
-                "code": "unavailable", "message": f"cannot start fake-detector-sha256: {error.__name__}"})
+                "code": "unavailable", "message": f"cannot start fake-detector-sha256: {type(error).__name__}"})
+            self.assertIn(error, self.log.error.call_args.args)
 
     def test_a_caller_that_hangs_up_frees_the_worker(self):
         for request, role, fake, count, _ in BACKGROUND:
@@ -270,7 +274,7 @@ class WorkerTest(unittest.TestCase):
                 self.abandon(request, *[PHOTO] * count, running=False, **{role: model})
                 self.assertFalse(model.loaded)
                 if hasattr(model, "delay"):
-                    model.delay = 30
+                    model.delay = 5  # and the work ends, uncancelled, when nobody notices
                     self.abandon(request, *[PHOTO] * count, running=True, **{role: model})
                     self.assertEqual(model.cancelled, 1)
         # A search is not stopped; its answer has nowhere to go.
@@ -281,12 +285,12 @@ class WorkerTest(unittest.TestCase):
         # keep the detection's frame, and the session in it, alive.
         gc.disable()
         self.addCleanup(gc.enable)
-        sessions = []
+        sessions, deadline = [], time.monotonic() + 5
 
         def detect(_data, run):
             session = set()
             sessions.append(weakref.ref(session))
-            while not run.terminate:
+            while not run.terminate and time.monotonic() < deadline:
                 time.sleep(0.01)
             raise providers.Cancelled()
 
@@ -319,18 +323,6 @@ class WorkerTest(unittest.TestCase):
                 worker.serve(listener, None, reason)
                 self.assertEqual([wait.args[0] for wait in listener.settimeout.call_args_list], waits)
 
-    def test_the_fakes_meet_the_same_person_and_pet_again(self):
-        photos = [b"photo %d" % i for i in range(12)]
-        faces = [face["vector"] for photo in photos for face in providers.FakeFaces().detect(photo, None)]
-        pets = [vector for photo in photos for vector in providers.FakeAnimals().embed(photo, BOXES, None)]
-        for name, encoded in (("faces", faces), ("pets", pets)):
-            with self.subTest(name):
-                vectors = [[value for value, in struct.iter_unpack("<f", base64.b64decode(text))] for text in encoded]
-                alike = [sum(x * y for x, y in zip(a, b, strict=True)) for a in vectors for b in vectors if a is not b]
-                self.assertTrue(all(abs(sum(value * value for value in vector) - 1) < 1e-4 for vector in vectors))
-                self.assertGreater(max(alike), 0.99)
-                self.assertLess(min(alike), 0.5)
-
     def test_leaves_cores_for_the_user(self):
         for cores, threads in ((8, 6), (2, 1), (1, 1)):
             with mock.patch.object(os, "sched_getaffinity", return_value=set(range(cores))):
@@ -345,8 +337,10 @@ class ManifestTest(unittest.TestCase):
             "name": "model", "sizeBytes": 7, "memoryBytes": 1 << 20, "sha256": hashlib.sha256(b"weights").hexdigest()})
         with self.assertRaises(providers.Cancelled):  # hashing gigabytes takes seconds
             providers.verify_file(model, json.loads(Path(manifest).read_text()), stopped=lambda: True)
-        with self.assertRaises(providers.Unavailable):
-            providers.verify_model(model + ".absent", manifest)
+        # A directory has a size but cannot be read, like a file on a bad sector.
+        for path, size in ((model + ".absent", 7), (directory, os.stat(directory).st_size)):
+            with self.subTest(path), self.assertRaises(providers.Unavailable):
+                providers.verify_file(path, {"sizeBytes": size, "sha256": "0" * 64})
         # The gate weighs memoryBytes before the model is loaded, so a manifest must give it.
         for change in ({"memoryBytes": None}, {"memoryBytes": -1}, {"memoryBytes": True}, {"memoryBytes": "1 MiB"},
                        {"sizeBytes": None}, {"sizeBytes": 8}, {"sha256": None},

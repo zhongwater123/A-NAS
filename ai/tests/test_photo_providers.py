@@ -130,6 +130,8 @@ class PhotoProvidersTest(unittest.TestCase):
                 runtimes = Runtimes()
                 provider, call = self.provider(kind, runtimes)
                 self.assertEqual((provider.model, provider.memory), (model, (2 if "face" in kind else 1) << 20))
+                # Only its own kind of handle stops a run of ONNX Runtime.
+                self.assertEqual(provider.run_options() is runtimes.run, kind != "sface")
                 self.assertEqual(runtimes.steps, [])  # the memory is held only while there is work
                 self.assertEqual(call(), found)
                 self.assertEqual(runtimes.steps, steps)
@@ -189,7 +191,12 @@ class PhotoProvidersTest(unittest.TestCase):
         missing = importlib.metadata.PackageNotFoundError("onnxruntime")
         no_onnx = mock.patch.object(importlib.metadata, "version", side_effect=missing)
         no_opencv, no_mediapipe = mock.patch.dict(sys.modules, cv2=None), mock.patch.dict(sys.modules, mediapipe=None)
+        damaged = {"sha256": "0" * 64}
         for provider, files, broken, reason in (
+                (providers.OnnxDetector, [damaged], no_onnx, "SHA-256"),
+                (providers.AnimalProvider, [{"kind": "dinov2", **damaged}], no_onnx, "SHA-256"),
+                (providers.FaceProvider, [damaged, {"kind": "arcface"}], no_onnx, "SHA-256"),
+                (providers.FaceProvider, [{}, {"kind": "arcface", **damaged}], no_onnx, "SHA-256"),
                 (providers.OnnxDetector, [{}], no_onnx, "no ONNX Runtime"),
                 (providers.AnimalProvider, [{"kind": "dinov2"}], no_onnx, "onnxruntime"),
                 (providers.AnimalProvider, [{"kind": "dinov2"}], no_opencv, "cannot load OpenCV"),
