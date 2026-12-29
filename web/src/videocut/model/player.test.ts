@@ -327,29 +327,59 @@ describe("transitions", () => {
     close();
   });
 
-  it("moves the next shot to where it comes in as soon as the one in front has enough, and a second before at the latest", () => {
+  // Two shots, the second dissolving in from 1.4, the one in front still loading or not.
+  function comingIn(loading: boolean, coming: Partial<Timeline["shots"][number]> = {}) {
     const long = { start: 0, end: 1.6, from: 2, to: 3.6, speed: 1, sourceDuration: 8 };
-    const { player, videos, audio, close } = previewPool(
-      [1, 1],
-      [long, { ...long, start: 1.6, end: 2, transition: { kind: "dissolve", duration: 0.4 } }],
-    );
-    const { front, next } = player.getView();
-    videos.forEach((video) => load(video));
-    loaded.set(videos[front], HTMLMediaElement.HAVE_CURRENT_DATA);
-    let loading = true;
+    const dissolve = { transition: { kind: "dissolve", duration: 0.4 } } as const;
+    const pool = previewPool([1, 1], [long, { ...long, start: 1.6, end: 2, ...dissolve, ...coming }]);
+    const { front, next } = pool.player.getView();
+    pool.videos.forEach((video) => load(video));
+    if (loading) loaded.set(pool.videos[front], HTMLMediaElement.HAVE_CURRENT_DATA);
     vi.spyOn(HTMLMediaElement.prototype, "networkState", "get").mockImplementation(function (this: HTMLMediaElement) {
-      return loading && this === videos[front] ? HTMLMediaElement.NETWORK_LOADING : HTMLMediaElement.NETWORK_IDLE;
+      return loading && this === pool.videos[front] ? HTMLMediaElement.NETWORK_LOADING : HTMLMediaElement.NETWORK_IDLE;
     });
+    return { ...pool, second: pool.videos[next] };
+  }
+
+  it("moves the next shot to where it comes in at once when the one in front has enough", () => {
+    const { player, audio, second, close } = comingIn(false);
+    expect(second.currentTime).toBe(2);
+    player.play();
+    songAt(audio, 0.1);
+    expect(second.currentTime).toBeCloseTo(1.8);
+    close();
+  });
+
+  it("moves it a second before at the latest, while the one in front still loads", () => {
+    const { player, audio, second, close } = comingIn(true);
     player.play();
     songAt(audio, 0.3);
-    expect(videos[next].currentTime).toBe(2);
+    expect(second.currentTime).toBe(2);
     songAt(audio, 0.5);
-    expect(videos[next].currentTime).toBeCloseTo(1.8);
-    // Back at its in point, with the shot in front loaded: at once.
-    videos[next].currentTime = 2;
-    loading = false;
-    songAt(audio, 0.3);
-    expect(videos[next].currentTime).toBeCloseTo(1.8);
+    expect(second.currentTime).toBeCloseTo(1.8);
+    close();
+  });
+
+  it("sends it there once, though the video's first picture is a little after that", () => {
+    const { player, audio, second, close } = comingIn(false, { from: 0.1, to: 0.5 });
+    // Sent before its first picture, a browser's <video> stands at that.
+    const { get, set } = found(
+      Object.getOwnPropertyDescriptor(HTMLMediaElement.prototype, "currentTime"),
+      "currentTime",
+    );
+    const sent: number[] = [];
+    Object.defineProperty(second, "currentTime", {
+      get: () => get?.call(second) as number,
+      set: (t: number) => {
+        sent.push(t);
+        set?.call(second, Math.max(t, 0.07));
+      },
+    });
+    player.play();
+    for (const t of [0.1, 0.4, 0.7, 1, 1.3, 1.39]) songAt(audio, t);
+    expect(sent).toEqual([0]);
+    songAt(audio, 1.41);
+    expect(second.style.visibility).toBe("visible");
     close();
   });
 

@@ -142,6 +142,7 @@ interface Picture {
   // shot of the same video keeps the address but not the frame: until its
   // seek is done, what shows is the shot before (#919 review).
   framed: boolean;
+  sentTo?: number; // where in its video it was last sent to wait for its shot (load, comeIn)
 }
 
 // hasFrame is whether a picture has the frame at its current time loaded.
@@ -791,7 +792,11 @@ export class FilmPlayer {
     }
     const from = entry(coming);
     const due = t >= starts - EARLY || this.hasEnough(out);
-    if (due && Math.abs(into.element.currentTime - from) > SAME) into.element.currentTime = from;
+    // Sent once: a video whose first picture is a little after 0 stands at
+    // that when sent to 0, and by its time would be sent there on every tick.
+    if (!due || into.sentTo === from) return;
+    into.sentTo = from;
+    if (Math.abs(into.element.currentTime - from) > SAME) into.element.currentTime = from;
   }
 
   // run keeps the picture of a transition that is not in front with the song.
@@ -1153,6 +1158,7 @@ export class FilmPlayer {
     picture.framed = false;
     picture.prefetched = false;
     picture.retried = undefined;
+    picture.sentTo = undefined;
     releaseMedia(picture.element);
   }
 
@@ -1205,6 +1211,7 @@ export class FilmPlayer {
     picture.part = shot.part;
     element.defaultPlaybackRate = rateOf(shot);
     element.playbackRate = rateOf(shot);
+    picture.sentTo = at;
     if (!waiting) element.currentTime = at;
   }
 
