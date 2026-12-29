@@ -131,7 +131,6 @@ describe("editing one timeline", () => {
     const edit = vi.spyOn(fake, "edit");
     mockTrack();
     const { shots } = fake.timeline(work.id);
-    await userEvent.click(button(t.search));
     const field = screen.getByRole("textbox", { name: t.search });
     fireEvent.change(field, { target: { value: "lake" } });
     fireEvent.keyDown(field, { key: "Enter" });
@@ -151,7 +150,7 @@ describe("editing one timeline", () => {
     drag(await load(), 350);
     await waitFor(() => expect(button(m.shot(4))).toHaveAttribute("aria-pressed", "true"));
     expect(fake.timeline(work.id).shots[3].assetId).toEqual(shots[0].assetId);
-    expect(screen.queryByRole("textbox", { name: t.search })).toBeNull();
+    expect(screen.getByRole("textbox", { name: t.search })).toHaveValue("");
   });
   it("keeps the playhead on screen or anchors the viewport centre when changing zoom", () => {
     expect(zoomOffset(600, 0, 0.5, 1, 3)).toBe(600);
@@ -392,22 +391,251 @@ describe("editing one timeline", () => {
     expect(screen.getByText(t.partial)).toBeInTheDocument();
     await userEvent.click(button(m.retry));
     expect(button(t.option(1))).toHaveAttribute("aria-pressed", "true");
-    await userEvent.click(button(t.search));
     const field = screen.getByRole("textbox", { name: t.search });
-    expect(field).toHaveFocus();
     fireEvent.compositionStart(field);
     fireEvent.change(field, { target: { value: "日落" } });
     fireEvent.compositionEnd(field);
     fireEvent.keyDown(field, { key: "Enter" });
     await screen.findByText(t.noHits);
     fireEvent.keyDown(field, { key: "Escape" });
-    expect(button(t.search)).toHaveFocus();
+    expect(field).toHaveValue("");
     await screen.findByLabelText(t.option(1));
     fireEvent.load(candidateImage(1));
     expect(button(t.option(1))).toHaveAttribute("aria-pressed", "true");
     expect(button(t.apply)).toBeEnabled();
     await userEvent.click(button(t.option(1)));
     expect(screen.queryByRole("button", { name: t.apply })).toBeNull();
+  });
+});
+
+// The panel stays with the shot chosen while the film plays (docs/specs/venus-cut.md).
+describe("the chosen shot and the shot playing", () => {
+  const clips = [input, { ...input, name: "lake.mp4" }, { ...input, name: "sea.mp4" }];
+  const audio = () => document.querySelector("audio") as HTMLAudioElement;
+  const field = () => screen.getByRole("textbox", { name: t.search });
+  const pressed = (slot: number) => expect(button(m.shot(slot))).toHaveAttribute("aria-pressed", "true");
+  const panel = (slot: number) =>
+    expect(
+      within(screen.getByRole("complementary", { name: t.adjust })).getByText(`${m.shots} 0${slot}`),
+    ).toBeVisible();
+  // The song is the film's clock: it plays on to seconds into the film.
+  const playTo = (seconds: number) => {
+    audio().currentTime = seconds;
+    fireEvent.timeUpdate(audio());
+  };
+  const thumbnail = async (index: number) => {
+    const option = await screen.findByLabelText(t.option(index));
+    fireEvent.load(within(option).getByRole("presentation", { hidden: true }));
+    return screen.findByRole("button", { name: t.option(index) });
+  };
+  const loadAll = async () => {
+    await screen.findByLabelText(t.option(1));
+    for (const option of screen.getAllByLabelText(/^候选片段 \d$/))
+      fireEvent.load(within(option).getByRole("presentation", { hidden: true }));
+  };
+  const loading = () => screen.queryByText(t.loading) ?? screen.queryByText(t.waiting);
+  const spyCandidates = () => vi.spyOn(fake, "candidates");
+
+  it("keeps the panel, its candidates and what is typed while the film plays past cuts", async () => {
+    const asked = spyCandidates();
+    const work = await openFilm(60_000, clips);
+    const { shots } = fake.timeline(work.id);
+    await loadAll();
+    const option = button(t.option(1));
+    asked.mockClear();
+    await userEvent.click(button(m.play));
+    playTo(shots[1].start + 0.1);
+    playTo(shots[2].start + 0.1);
+    await waitFor(() => expect(button(m.shot(3))).toHaveAttribute("aria-current", "true"));
+    pressed(1);
+    panel(1);
+    expect(button(t.option(1))).toBe(option);
+    expect(asked).not.toHaveBeenCalled();
+    await userEvent.type(field(), "zzz");
+    playTo(shots[3].start + 0.1);
+    await waitFor(() => expect(button(m.shot(4))).toHaveAttribute("aria-current", "true"));
+    expect(field()).toHaveValue("zzz");
+    await userEvent.click(button(m.pause));
+    pressed(4);
+    panel(4);
+    expect(field()).toHaveValue("");
+  });
+  it("keeps an unapplied trial through playback, showing the film meanwhile", async () => {
+    const work = await openFilm(60_000, clips);
+    const { shots } = fake.timeline(work.id);
+    await userEvent.click(await thumbnail(1));
+    const preview = Array.from(document.querySelectorAll("video")).at(-1) as HTMLVideoElement;
+    fireEvent.loadedData(preview);
+    expect(preview).toHaveAttribute("data-front", "true");
+    expect(button(t.apply)).toBeEnabled();
+    // The play button plays the trial; a media key plays the film.
+    // jsdom's never plays: it says it does, as a song started so would.
+    const paused = vi.spyOn(audio(), "paused", "get").mockReturnValue(false);
+    fireEvent.play(audio());
+    paused.mockRestore();
+    playTo(shots[1].start + 0.1);
+    await waitFor(() => expect(button(m.shot(2))).toHaveAttribute("aria-current", "true"));
+    expect(preview).toBeInTheDocument();
+    expect(preview).toHaveAttribute("data-front", "false");
+    expect(button(t.apply)).toBeEnabled();
+    expect(button(t.option(1))).toHaveAttribute("aria-pressed", "true");
+    // Exporting asks to settle the trial first, on the shot it is for.
+    await userEvent.click(button(m.export));
+    expect(await screen.findByText(t.unapplied)).toBeInTheDocument();
+    pressed(1);
+    fireEvent.loadedData(preview); // jsdom decodes nothing: it waits for the picture again
+    expect(button(t.apply)).toBeEnabled();
+    expect(preview).toHaveAttribute("data-front", "true");
+  });
+  it("tries a candidate on the chosen shot while another plays", async () => {
+    const work = await openFilm(60_000, clips);
+    const { shots } = fake.timeline(work.id);
+    const option = await thumbnail(1);
+    await userEvent.click(button(m.play));
+    playTo(shots[2].start + 0.1);
+    await waitFor(() => expect(button(m.shot(3))).toHaveAttribute("aria-current", "true"));
+    await userEvent.click(option);
+    pressed(1);
+    expect(option).toHaveAttribute("aria-pressed", "true");
+    expect(audio().currentTime).toBe(shots[0].start);
+    fireEvent.loadedData(Array.from(document.querySelectorAll("video")).at(-1) as HTMLVideoElement);
+    await userEvent.click(button(t.apply));
+    await waitFor(() => expect(fake.timeline(work.id).revision).toBe(2));
+    expect(fake.timeline(work.id).shots[0].assetId).not.toBe(shots[0].assetId);
+    expect(fake.timeline(work.id).shots[2]).toEqual(shots[2]);
+  });
+  it("drags a candidate, or a shot, while another shot plays", async () => {
+    const work = await openFilm(60_000, clips);
+    mockTrack();
+    const { shots } = fake.timeline(work.id);
+    const option = await thumbnail(1);
+    await userEvent.click(button(m.play));
+    playTo(shots[2].start + 0.1);
+    await waitFor(() => expect(button(m.shot(3))).toHaveAttribute("aria-current", "true"));
+    drag(option, 350);
+    await waitFor(() => expect(fake.timeline(work.id).revision).toBe(2));
+    expect(fake.timeline(work.id).shots[3].beat).not.toBe(shots[3].beat);
+    await waitFor(() => pressed(4));
+    await waitFor(() => expect(button(m.undo)).toBeEnabled());
+    await userEvent.click(button(m.play));
+    playTo(shots[5].start + 0.1);
+    await waitFor(() => expect(button(m.shot(6))).toHaveAttribute("aria-current", "true"));
+    drag(button(m.shot(1)), 270);
+    await waitFor(() => expect(fake.timeline(work.id).shots[2].beat).toBe(shots[0].beat));
+    await waitFor(() => pressed(3));
+  });
+  it("turns to a shot clicked, or stepped to, while the film plays", async () => {
+    const work = await openFilm(60_000, clips);
+    const { shots } = fake.timeline(work.id);
+    await userEvent.click(button(m.play));
+    playTo(shots[3].start + 0.1);
+    await waitFor(() => expect(button(m.shot(4))).toHaveAttribute("aria-current", "true"));
+    await userEvent.click(button(m.shot(2)));
+    pressed(2);
+    panel(2);
+    await userEvent.click(button(m.play));
+    playTo(shots[3].start + 0.1);
+    await waitFor(() => expect(button(m.shot(4))).toHaveAttribute("aria-current", "true"));
+    pressed(2);
+    // The step is from the shot on screen.
+    await userEvent.click(button(t.next));
+    pressed(5);
+    panel(5);
+  });
+  it("turns to the shot under the playhead once it is let go", async () => {
+    await openFilm(60_000, clips);
+    const strip = button(m.shot(1)).parentElement?.parentElement as HTMLElement;
+    vi.spyOn(strip, "getBoundingClientRect").mockReturnValue(new DOMRect(0, 0, 1500, 180));
+    const ruler = strip.firstElementChild as HTMLElement;
+    fireEvent.pointerDown(ruler, { button: 0, pointerId: 1, clientX: 150 });
+    expect(button(m.shot(2))).toHaveAttribute("aria-current", "true");
+    pressed(1);
+    fireEvent.pointerUp(ruler, { pointerId: 1 });
+    pressed(2);
+    panel(2);
+  });
+  it("follows an undo made while another shot plays", async () => {
+    const work = await openFilm(60_000, clips);
+    const { shots } = fake.timeline(work.id);
+    await userEvent.click(button(t.next));
+    fireEvent.change(screen.getByRole("slider", { name: t.start }), { target: { value: "1.5" } });
+    await userEvent.click(button(t.apply));
+    await waitFor(() => expect(button(m.undo)).toBeEnabled());
+    await userEvent.click(button(t.prev));
+    await userEvent.click(button(m.play));
+    playTo(shots[4].start + 0.1);
+    await waitFor(() => expect(button(m.shot(5))).toHaveAttribute("aria-current", "true"));
+    pressed(1);
+    await userEvent.click(button(m.undo));
+    await waitFor(() => pressed(2));
+    expect(fake.timeline(work.id).shots[1].from).toBe(0);
+  });
+  it("shows a shot's candidates again without loading, and reads them again after an edit", async () => {
+    const work = await openFilm(60_000, clips);
+    await loadAll();
+    const shown = screen.getAllByRole("button", { name: /^候选片段 \d$/ }).length;
+    await userEvent.click(button(t.next));
+    await loadAll();
+    await userEvent.click(button(t.prev));
+    expect(loading()).toBeNull();
+    expect(screen.getAllByRole("button", { name: /^候选片段 \d$/ })).toHaveLength(shown);
+    const asked = spyCandidates();
+    await userEvent.click(button(t.option(1)));
+    fireEvent.loadedData(Array.from(document.querySelectorAll("video")).at(-1) as HTMLVideoElement);
+    await userEvent.click(button(t.apply));
+    await waitFor(() => expect(fake.timeline(work.id).revision).toBe(2));
+    await waitFor(() => expect(asked).toHaveBeenCalledWith(work.id, 1, true));
+    asked.mockClear();
+    await userEvent.click(button(t.next));
+    await waitFor(() => expect(asked).toHaveBeenCalledWith(work.id, 2, true));
+  });
+  it("changes only the pictures when another shot is chosen", async () => {
+    await openFilm(60_000, clips);
+    await loadAll();
+    const panel = screen.getByRole("complementary", { name: t.adjust });
+    const axis = () => screen.getByRole("slider", { name: t.start });
+    const frames = () => [...(axis().parentElement?.querySelectorAll("img") ?? [])];
+    // The places the candidates take: a picture's, or a blank one until it comes.
+    const places = () =>
+      [...(panel.querySelector("[data-count]")?.children ?? [])].filter((node) => !node.matches("[hidden]"));
+    const before = [field(), axis(), ...frames()];
+    fireEvent.change(field(), { target: { value: "lake" } });
+    fireEvent.change(field(), { target: { value: "" } });
+    const count = places().length;
+    fireEvent.click(button(t.next));
+    expect(within(panel).getByText(`${m.shots} 02`)).toBeVisible();
+    expect([field(), axis(), ...frames()]).toEqual(before);
+    for (const [i, node] of [field(), axis(), ...frames()].entries()) expect(node).toBe(before[i]);
+    expect(panel.querySelector("[aria-busy=true]")).not.toBeNull();
+    expect(places().length).toBeGreaterThanOrEqual(count);
+    // Each picture comes into its own place; none moves.
+    await screen.findByLabelText(t.option(1));
+    expect(places()).toHaveLength(count);
+    fireEvent.load(within(screen.getByLabelText(t.option(1))).getByRole("presentation", { hidden: true }));
+    expect(places()).toHaveLength(count);
+    expect(panel.querySelector("[data-count]")).toHaveAttribute("data-count", String(count));
+  });
+  it("shows the search box at once, and clearing it goes back to the recommended", async () => {
+    await openFilm(60_000, clips);
+    expect(field()).toBeVisible();
+    expect(field()).not.toHaveFocus();
+    expect(screen.queryByRole("button", { name: t.clear })).toBeNull();
+    await loadAll();
+    const play = vi.mocked(HTMLMediaElement.prototype.play);
+    play.mockClear();
+    await userEvent.type(field(), "没有 这个{Enter}");
+    expect(play).not.toHaveBeenCalled();
+    expect(await screen.findByText(t.noHits)).toBeInTheDocument();
+    await userEvent.click(button(t.clear));
+    expect(field()).toHaveValue("");
+    expect(field()).toHaveFocus();
+    expect(screen.queryByRole("button", { name: t.clear })).toBeNull();
+    expect(button(t.option(1))).toBeVisible();
+    await userEvent.type(field(), "没有{Enter}");
+    await screen.findByText(t.noHits);
+    await userEvent.keyboard("{Escape}");
+    expect(field()).toHaveValue("");
+    expect(button(t.option(1))).toBeVisible();
   });
 });
 

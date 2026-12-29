@@ -8,13 +8,13 @@ import {
   useCut,
   useCutScreen,
   usePlayerView,
+  useSelection,
   useShortcuts,
   useStudioPage,
   useTimeline,
 } from "../../app/cut";
 import { useNav } from "../../app/shell";
 import { cutModeOf, isMaking } from "../../lib/pages";
-import { shotAt } from "../../lib/shots";
 import { ActionLock } from "../../ui/lock";
 import { messages as m } from "../../ui/messages";
 import { filmText as t } from "../../ui/messages/refine";
@@ -85,14 +85,12 @@ function Studio({ work, timeline, waiting }: Props & { timeline: Timeline; waiti
   const page = useRef<HTMLDivElement>(null);
   const [exportOpen, setExportOpen] = useState(work.state === "exporting");
   const exporting = exportOpen || work.state === "exporting";
-  const current = useCut((state) => shotAt(timeline.shots, state.playhead)) ?? timeline.shots[0];
-  const drag = useTrackDrag(timeline, current.slot);
+  const selection = useSelection(work.id, timeline);
+  const { selected, showing } = selection;
+  const drag = useTrackDrag(timeline, selection.stay);
   const trial = useCut((state) => state.trial);
   const audioFailed = useCut((state) => state.audioFailed);
   const toggle = useRef<() => void>(() => {});
-  useLayoutEffect(() => {
-    store.set({ selectedSlot: current.slot, trial: undefined, trialPosition: undefined });
-  }, [store, current.slot, timeline.revision]);
   useShortcuts(
     page,
     exporting || waiting
@@ -105,12 +103,13 @@ function Studio({ work, timeline, waiting }: Props & { timeline: Timeline; waiti
         },
   );
   const open = () => {
-    player.pause();
     if (trial) {
+      selection.stay();
       store.set({ trial: { ...trial, autoplay: false }, trialPosition: trial.from });
       toast(t.unapplied);
       return;
     }
+    player.pause();
     if (audioFailed) {
       toast(t.audio);
       return;
@@ -126,9 +125,9 @@ function Studio({ work, timeline, waiting }: Props & { timeline: Timeline; waiti
             {m.export}
           </button>
         </StudioHeader>
-        <Viewer work={work} timeline={timeline} current={current} toggleRef={toggle} />
-        <Adjust key={current.slot} workId={work.id} shot={current} timeline={timeline} drag={drag} />
-        <Composition workId={work.id} timeline={timeline} current={current} drag={drag} />
+        <Viewer work={work} timeline={timeline} current={showing} toggleRef={toggle} />
+        <Adjust workId={work.id} shot={selected} timeline={timeline} drag={drag} stay={selection.stay} />
+        <Composition workId={work.id} timeline={timeline} selected={selected} showing={showing} drag={drag} />
         {drag.overlay}
       </div>
       {exporting && <RenderFilm work={work} timeline={timeline} close={() => setExportOpen(false)} />}

@@ -32,6 +32,9 @@ export const candidatesQuery = (workId: string, slot: number, distinctAssets = f
   queryOptions({
     queryKey: [...keys.candidates(workId, slot), distinctAssets] as const,
     queryFn: ({ signal }) => listCandidates(workId, slot, timed(signal), distinctAssets),
+    // Kept while the window is open: a slot turned back to shows them at
+    // once, however long ago. Any edit empties them (freshCandidates).
+    gcTime: Infinity,
   });
 
 /**

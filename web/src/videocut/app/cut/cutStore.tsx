@@ -48,7 +48,7 @@ export interface CutState {
   audioFailed?: boolean;
   downloadName?: string;
   loadedTrial?: Trial;
-  selectedSlot: number | null; // the shot track writes, through select; the inspector, the player and the assistant read
+  selectedSlot: number | null; // the shot track writes, through select (on the 精修 page, useSelection); the inspector, the player and the assistant read
   inspectorTab: InspectorTab; // the tabs write it, and select; 分镜 shows only while a shot is selected
   activePart: number; // the parts' overview writes; the shot track reads
   playhead: number; // seconds into the film; the player writes, the tracks read
