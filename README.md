@@ -79,7 +79,7 @@
 
 第一次体验网页桌面，只需自己的开发机。下面两条命令在 Linux 终端或 Windows 的 WSL2 终端运行，使用模拟数据，不碰真实磁盘。macOS 请用 [Colima 预览步骤](docs/development/environments/macos.md#fake-预览)。如果要跑检查、复测模型或验收设备，先[按任务选运行环境](docs/development/LOCAL_ENVIRONMENT.md#按任务选运行环境)。
 
-在检出根目录执行，需要 Go（版本见 `.go-version`）、Node（见 `.nvmrc`）与 gcc：
+在检出根目录执行，需要 make、gcc、Go（版本见 `.go-version`）与 Node（见 `.nvmrc`）；空的 Windows 电脑先按[从空电脑开始](docs/development/environments/windows.md#从空电脑开始)装好：
 
 ```bash
 make web-build

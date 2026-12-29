@@ -1,8 +1,6 @@
 # 开发环境
 
-更新时间：2026-12-28
-
-日常编辑、Fake 预览与小范围测试优先在本机运行。完整门禁、race 测试、系统测试和长时间的评估默认放到[共享开发服务器](environments/shared-dev-server.md)；模型已在服务器上，或本机的空间、内存不足时，也把计算放到那里。
+日常编辑、Fake 预览与小范围测试优先在本机运行。完整门禁、race 测试、系统测试和长时间的评估默认放到[共享开发服务器](environments/shared-dev-server.md)；模型已在服务器上，或本机的空间、内存不足时，也把计算放到那里。改了什么要跑哪些检查，见[按改动选检查](testing.md#按改动选检查)。
 
 ## 按任务选运行环境
 
@@ -10,7 +8,7 @@
 
 | 我要做什么 | 在哪里开始 | 怎样算完成 |
 |---|---|---|
-| 第一次打开网页桌面 | Linux 或 Windows 的 WSL2 终端按[快速开始](../../README.md#快速开始)运行；Mac 在本机终端按 [Colima 预览](environments/macos.md#fake-预览)启动并初始化测试管理员 | 在本机浏览器打开预览地址，用测试账号进入桌面 |
+| 第一次打开网页桌面 | 空的 Windows 电脑先[装好 WSL 与工具](environments/windows.md#从空电脑开始)；Linux 或 Windows 的 WSL2 终端按[快速开始](../../README.md#快速开始)运行；Mac 在本机终端按 [Colima 预览](environments/macos.md#fake-预览)启动并初始化测试管理员 | 在本机浏览器打开预览地址，用测试账号进入桌面 |
 | 跑完整检查（默认） | 提交改动后，在检出根目录按[共享开发服务器上的门禁步骤](../../.agents/skills/check-on-shared-server/SKILL.md#步骤)把提交拷到服务器上运行 | 记录 `PASS`、提交号和拷回本机的日志路径；失败时记录失败项和同一份日志 |
 | 服务器连不上时在 Windows 上跑完整检查 | 在检出根目录打开 **Git Bash**，按 [Windows 完整检查步骤](../../.agents/skills/check-in-wsl/SKILL.md#步骤)启动；测试在 WSL 的 ext4 副本里执行 | 记录 `PASS` 和日志路径；失败时记录失败项和同一份日志 |
 | Mac 上检查改动 | 在本机终端按 [macOS 运行检查](environments/macos.md#运行检查)把任务交给 Colima 虚拟机 | 记录实际通过的目标；ARM64 完整门禁受 Qdrant 限制，需要全量结果时用 Windows/WSL 或 CI |
