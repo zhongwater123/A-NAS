@@ -26,6 +26,8 @@ func TestTitlesFilterSortAndPage(t *testing.T) {
 		row{"id": "video:up", "title": "飞屋环游记", "year": 2009, "rating": 8, "genres": `["动画"]`, "library_id": "library:second"},
 		row{"id": "video:trip", "title": "旅行", "kind": "other", "library_id": "library:alice", "added_at": day(2)},
 		row{"id": "video:e1", "title": "午夜线索", "kind": "episode", "show_id": "show:season", "season": 1, "episode": 1, "added_at": day(6)})
+	seed(service, "progress", row{"user_id": "bob", "video_id": "video:dune", "position": 42})
+	seed(service, "favorites", row{"user_id": "bob", "target_id": "video:alien", "created_at": day(7)})
 	all := []string{"科幻", "剧情", "动画", "恐怖"}
 	for _, tc := range []struct {
 		name   string
@@ -57,6 +59,12 @@ func TestTitlesFilterSortAndPage(t *testing.T) {
 		if ids(got.Items) != tc.want || got.Total != tc.total || !slices.Equal(got.Genres, tc.genres) || got.Items == nil || got.Genres == nil {
 			t.Errorf("%s: %s of %d, genres %v\nwant %s of %d, genres %v", tc.name, ids(got.Items), got.Total, got.Genres, tc.want, tc.total, tc.genres)
 		}
+	}
+	// The page of one library reads less of the catalog for the same cards.
+	films := must(service.Titles(t.Context(), catalogBob, TitleQuery{Category: "movie"})).Items[:2]
+	page := must(service.Titles(t.Context(), catalogBob, TitleQuery{LibraryID: "library:shared", Category: "movie"})).Items
+	if !reflect.DeepEqual(page, films) || page[0].Progress == nil || page[0].Progress.Position != 42 || !page[1].Favorite {
+		t.Errorf("films of a library = %+v\nwant %+v with progress and favorite", page, films)
 	}
 	_, err := service.Titles(t.Context(), catalogBob, TitleQuery{Category: "music"})
 	wantErr(t, "an unknown category", err, ErrInvalid)

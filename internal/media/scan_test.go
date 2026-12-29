@@ -47,7 +47,7 @@ func TestMixedLibraryRecognisesFilmsShowsAndOtherVideos(t *testing.T) {
 		"电影/Heat.1995.chs.ass":       "text",
 		"电影/Heat.1995.vtt":           "text",
 		"电影/Heat.1995b.srt":          "another film's",
-		"电影/Inception (2010).mp4":    "video",
+		"电影/Inception (2010).f4v":    "video",
 		"剧集/漫长的季节 (2023)/poster.jpg": "poster",
 		"剧集/漫长的季节 (2023)/fanart.jpg": "fanart",
 		"剧集/漫长的季节 (2023)/tvshow.nfo": `<tvshow><title>漫长的季节</title><year>2022</year><plot>东北小城</plot>
@@ -58,6 +58,8 @@ func TestMixedLibraryRecognisesFilmsShowsAndOtherVideos(t *testing.T) {
 		"剧集/漫长的季节 (2023)/漫长的季节 花絮.mp4":                            "video",
 		"剧集/漫长的季节 (2023)/漫长的季节 花絮.nfo":                            "<episodedetails><title>花絮</title><season>0</season><episode>3</episode></episodedetails>",
 		"剧集/庆余年 第二季/[字幕组] 庆余年 第05集.mkv":                           "video",
+		// Nothing names the season.
+		"剧集/繁花 第05集.mkv": "video",
 		// A file that names another show than its folder is that show's.
 		"下载/Friends.S02E05.mkv":      "video",
 		"家庭/VID_20240501_123456.mp4": "video",
@@ -115,7 +117,7 @@ func TestMixedLibraryRecognisesFilmsShowsAndOtherVideos(t *testing.T) {
 				{EntryID: "电影/Heat.1995.vtt", Format: "webvtt", Label: "外挂字幕"},
 			},
 		},
-		"电影/Inception (2010).mp4": {Kind: TypeMovie, Title: "Inception", Year: 2010},
+		"电影/Inception (2010).f4v": {Kind: TypeMovie, Title: "Inception", Year: 2010},
 		"剧集/漫长的季节 (2023)/Season 1/S01E01 - Long Season.mp4": {
 			Kind: TypeEpisode, ShowID: "漫长的季节", Season: 1, Episode: 1, Title: "Long Season", EpisodeTitle: "Long Season",
 			Thumb: "剧集/漫长的季节 (2023)/Season 1/S01E01 - Long Season-thumb.jpg",
@@ -123,6 +125,7 @@ func TestMixedLibraryRecognisesFilmsShowsAndOtherVideos(t *testing.T) {
 		"剧集/漫长的季节 (2023)/Season 1/02.mp4": {Kind: TypeEpisode, ShowID: "漫长的季节", Season: 1, Episode: 2},
 		"剧集/漫长的季节 (2023)/漫长的季节 花絮.mp4":    {Kind: TypeEpisode, ShowID: "漫长的季节", Episode: 3, Title: "花絮"},
 		"剧集/庆余年 第二季/[字幕组] 庆余年 第05集.mkv":   {Kind: TypeEpisode, ShowID: "庆余年", Season: 2, Episode: 5},
+		"剧集/繁花 第05集.mkv":                  {Kind: TypeEpisode, ShowID: "繁花", Season: 1, Episode: 5},
 		"下载/Friends.S02E05.mkv":           {Kind: TypeEpisode, ShowID: "Friends", Season: 2, Episode: 5},
 		"家庭/VID_20240501_123456.mp4":      {Kind: TypeOther, Title: "VID_20240501_123456"},
 	} {
@@ -141,21 +144,24 @@ func TestMixedLibraryRecognisesFilmsShowsAndOtherVideos(t *testing.T) {
 			Poster: "剧集/漫长的季节 (2023)/poster.jpg", Backdrop: "剧集/漫长的季节 (2023)/fanart.jpg",
 		},
 		"庆余年":     {Title: "庆余年", Genres: []string{}},
+		"繁花":      {Title: "繁花", Genres: []string{}},
 		"Friends": {Title: "Friends", Genres: []string{}},
 	}; !reflect.DeepEqual(shows, want) {
 		t.Errorf("shows = %+v\nwant %+v", shows, want)
 	}
 }
 
-// A later scan follows each file: a renamed one keeps what the family did
-// with it, a changed one is read again, and a removed one is forgotten.
+// A later scan follows each file: a renamed or moved one keeps what the
+// family did with it, a changed one is read again, and a removed one is
+// forgotten.
 func TestRescanKeepsRenamedVideosAndDropsRemovedOnes(t *testing.T) {
 	env := newTestEnv(t, &fakeProcessor{})
 	for _, name := range []string{"Inception (2010)", "Up (2009)", "Heat (1995)"} {
 		env.writeOld(t, "电影/"+name+".mkv", video("matroska,webm", "h264", "aac", 1080, 100))
 	}
 	env.writeOld(t, "电影/Heat (1995).nfo", "<movie><title>盗火线</title></movie>")
-	library := env.library(t, env.admin, env.shared, LibraryMovies, "电影")
+	noErr(t, os.MkdirAll(env.path(env.shared, "新片/科幻"), 0o755))
+	library := env.library(t, env.admin, env.shared, LibraryMovies, "电影", "新片")
 	env.media.processPending(env.ctx)
 	first := env.titles(env.alice)
 	inception, up, heat := first["Inception"].ID, first["Up"].ID, first["盗火线"].ID
@@ -164,7 +170,7 @@ func TestRescanKeepsRenamedVideosAndDropsRemovedOnes(t *testing.T) {
 	noErr(t, env.media.SetFavorite(env.ctx, env.alice, up, true))
 	upCache := env.cache(t, up)
 
-	noErr(t, os.Rename(env.path(env.shared, "电影/Inception (2010).mkv"), env.path(env.shared, "电影/盗梦空间.2011.mkv")))
+	noErr(t, os.Rename(env.path(env.shared, "电影/Inception (2010).mkv"), env.path(env.shared, "新片/科幻/盗梦空间.2011.mkv")))
 	// As long as it was before.
 	env.write(t, env.shared, "电影/Heat (1995).mkv", video("matroska,webm", "hevc", "aac", 1080, 100))
 	// Added before the other is removed, whose inode it could get.
@@ -180,9 +186,12 @@ func TestRescanKeepsRenamedVideosAndDropsRemovedOnes(t *testing.T) {
 	if len(titles) != 3 || renamed.ID != inception || renamed.Year != 2011 || renamed.Duration != 100 || renamed.Progress == nil || renamed.Progress.Position != 60 {
 		t.Errorf("titles = %+v; want the renamed film with its progress", titles)
 	}
+	if folder := must(env.media.Video(env.ctx, env.alice, inception)).File.Folder; folder != "新片/科幻" {
+		t.Errorf("the film moved to another folder is shown in %q", folder)
+	}
 	// What was there at the first scan is as old as its file, what comes
-	// later is new.
-	if changed.ID != heat || !changed.AddedAt.Equal(longAgo) || !added.AddedAt.After(longAgo) {
+	// later is new. The NFO names no year, the file does.
+	if changed.ID != heat || changed.Year != 1995 || !changed.AddedAt.Equal(longAgo) || !added.AddedAt.After(longAgo) {
 		t.Errorf("changed film = %+v, added film = %+v", changed, added)
 	}
 	pending := map[string]bool{}
@@ -205,7 +214,7 @@ func TestRescanKeepsRenamedVideosAndDropsRemovedOnes(t *testing.T) {
 	if env.titles(env.alice)["Heat"].ID != heat {
 		t.Errorf("titles = %+v; want the changed NFO's title", env.titles(env.alice))
 	}
-	noErr(t, os.RemoveAll(env.path(env.shared, "电影")))
+	noErr(t, errors.Join(os.RemoveAll(env.path(env.shared, "电影")), os.RemoveAll(env.path(env.shared, "新片"))))
 	env.scan(t, library)
 	if gone := must(env.media.GetLibrary(env.ctx, env.admin, library.ID)); !gone.Folders[0].Missing || gone.Counts != (LibraryCounts{}) || gone.Scan.Error != "" {
 		t.Errorf("library whose folder is gone = %+v", gone)
@@ -218,21 +227,23 @@ func TestScanForgetsTitlesOnlyOfAFolderThatIsGone(t *testing.T) {
 	env := newTestEnv(t, nil)
 	env.write(t, env.shared, "电影/Moon (2009).mkv", "video")
 	env.write(t, env.shared, "搬家/Arrival (2016).mkv", "video")
-	env.write(t, env.shared, "note.txt", "text")
 	library := env.library(t, env.admin, env.shared, LibraryMovies, "电影", "搬家")
 	arrival := env.titles(env.bob)["Arrival"].ID
 	must(env.media.SaveProgress(env.ctx, env.bob, arrival, 42, 200))
-	// The file service answers so for a file moved behind its back.
-	note := env.entry(t, env.shared, "note.txt")
-	noErr(t, os.Rename(env.path(env.shared, "note.txt"), env.path(env.shared, "电影/note.txt")))
-	_, unresolved := env.files.OpenContent(env.ctx, env.admin, note)
-	if !files.IsLocationUnresolved(unresolved) {
-		t.Fatalf("reading a moved file: %v, want an unresolved location", unresolved)
-	}
-
 	before := env.titles(env.bob)
 	env.write(t, env.shared, "电影/Interstellar (2014).mkv", "video")
 	noErr(t, os.Rename(env.path(env.shared, "搬家"), env.path(env.shared, "新家")))
+	// While a change through the Web is under way, the file service cannot
+	// look for a folder that SMB moved, and must not say that it is gone.
+	var unresolved error
+	env.disk.mkdir = func() {
+		_, unresolved = env.files.Tree(env.ctx, env.admin, env.shared.ID, library.Folders[1].EntryID)
+	}
+	must(env.files.CreateDirectory(env.ctx, env.admin, env.shared.ID, "", "新文件夹"))
+	env.disk.mkdir = nil
+	if !files.IsLocationUnresolved(unresolved) {
+		t.Fatalf("listing the moved folder: %v, want an unresolved location", unresolved)
+	}
 	failing := func(answer error) error {
 		env.media.files = hooked{Files: env.files, tree: func(directoryID string) error {
 			if directoryID == library.Folders[1].EntryID {

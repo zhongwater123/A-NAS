@@ -55,6 +55,7 @@ func testClock() *clocktest.Clock {
 // testEnv is the media center over the real accounts and file services.
 type testEnv struct {
 	ctx               context.Context
+	disk              *hookedDisk
 	files             *files.Service
 	media             *Service
 	catalog           string // the media catalog's path
@@ -93,7 +94,8 @@ func newTestEnv(t *testing.T, processor Processor) *testEnv {
 			env.alices = space
 		}
 	}
-	env.files = files.NewLocalService(fileStore, env.volume, users, files.Options{DisableCapacityReserve: true, AllowUnverifiedVolume: true})
+	env.disk = &hookedDisk{FileSystem: files.NewRootFileSystem(env.volume, true)}
+	env.files = files.NewService(fileStore, env.volume, users, env.disk, files.Options{DisableCapacityReserve: true, AllowUnverifiedVolume: true})
 	env.media = must(NewService(store, Options{
 		Files: env.files, Spaces: users, Processor: processor, CacheDir: filepath.Join(dir, "cache"), Now: testClock().Now,
 		Sessions: func(context.Context) []accounts.Session { return sessions },
@@ -179,6 +181,19 @@ func wantFiles(t *testing.T, what string, there bool, paths ...string) {
 			t.Errorf("%s: %s is there = %v, want %v", what, filepath.Base(path), err == nil, there)
 		}
 	}
+}
+
+// hookedDisk lets a test step in while the file service creates a folder.
+type hookedDisk struct {
+	files.FileSystem
+	mkdir func()
+}
+
+func (d *hookedDisk) Mkdir(ctx context.Context, path string) error {
+	if d.mkdir != nil {
+		d.mkdir()
+	}
+	return d.FileSystem.Mkdir(ctx, path)
 }
 
 // hooked lets a test step in between the media center and the file service:
