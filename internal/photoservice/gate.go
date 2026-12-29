@@ -15,6 +15,8 @@ import (
 	"time"
 
 	"github.com/prometheus/procfs"
+
+	"github.com/zhongwater123/A-NAS/internal/meminfo"
 )
 
 // Gate lets background AI work start only while nobody is using the photo
@@ -82,7 +84,7 @@ const QuietPeriod = 5 * time.Minute
 // now. A nil logger records nothing.
 func NewGate(quiet time.Duration, logger *slog.Logger) *Gate {
 	watched := systemSlices("/proc/self/cgroup", "/sys/fs/cgroup")
-	gate := &Gate{quiet: quiet, now: time.Now, pressure: othersPressure(watched), available: memAvailable,
+	gate := &Gate{quiet: quiet, now: time.Now, pressure: othersPressure(watched), available: meminfo.Available,
 		workerMemory: cgroupMemory(workerCgroup("/proc/self/cgroup", "/sys/fs/cgroup")), watched: watched, logger: logger}
 	gate.Touch()
 	return gate
@@ -166,15 +168,24 @@ func (g *Gate) check(need uint64, running, member bool) (bool, string) {
 }
 
 // HasRoom reports whether the AI Worker may be started, or kept running, for
-// a search nobody asked for yet, whose models take need: memory alone
-// decides. Someone using the library, or the device being busy, is no reason
-// to let that search wait for the models.
-func (g *Gate) HasRoom(need uint64) bool {
+// a search nobody asked for yet, whose models take need, with leave bytes
+// still free afterwards: memory alone decides. Someone using the library, or
+// the device being busy, is no reason to let that search wait for the models.
+// It leaves what the gate last answered background work, and its log, alone.
+func (g *Gate) HasRoom(need, leave uint64) bool {
 	if g.available == nil {
 		return true
 	}
 	free, err := g.available()
-	return err != nil || !g.memoryShort(free) && !g.cannotLoad(free, need)
+	return err != nil || free >= leave+g.toLoad(need)
+}
+
+// toLoad is what the AI Worker does not hold yet of need.
+func (g *Gate) toLoad(need uint64) uint64 {
+	if g.workerMemory == nil {
+		return need
+	}
+	return need - min(need, g.workerMemory())
 }
 
 // cannotLoad reports whether loading what the AI Worker does not hold yet of
@@ -184,11 +195,7 @@ func (g *Gate) HasRoom(need uint64) bool {
 // (docs/architecture/photo-objects.md#资源策略), so the estimate errs towards
 // waiting.
 func (g *Gate) cannotLoad(free, need uint64) bool {
-	var held uint64
-	if g.workerMemory != nil {
-		held = g.workerMemory()
-	}
-	load := need - min(need, held)
+	load := g.toLoad(need)
 	waiting := free < MemoryReserve+load
 	g.mu.Lock()
 	defer g.mu.Unlock()
@@ -402,21 +409,6 @@ func cgroupSomeAvg10(path string) (float64, error) {
 		}
 	}
 	return 0, errors.New("no some avg10 in " + path)
-}
-
-func memAvailable() (uint64, error) {
-	fs, err := procfs.NewDefaultFS()
-	if err != nil {
-		return 0, err
-	}
-	info, err := fs.Meminfo()
-	if err != nil {
-		return 0, err
-	}
-	if info.MemAvailableBytes == nil {
-		return 0, errors.New("no MemAvailable")
-	}
-	return *info.MemAvailableBytes, nil
 }
 
 func someAvg10(resource string) (float64, error) {
