@@ -2668,7 +2668,7 @@ export interface paths {
         get?: never;
         put?: never;
         post?: never;
-        /** Remove a page in the trash and all its versions for good. Only the account that uploaded it and administrators may (403 forbidden); a page not in the trash is 404 */
+        /** Remove a page in the trash and all its versions for good. Only the account that uploaded it and administrators may (403 forbidden); a page not in the trash is 404, one restored and deleted again since deletedAt is 409 deleted_again */
         delete: operations["purgeWorkspacePage"];
         options?: never;
         head?: never;
@@ -15841,7 +15841,10 @@ export interface operations {
     };
     purgeWorkspacePage: {
         parameters: {
-            query?: never;
+            query: {
+                /** @description The page's deletedAt on the trash the caller confirmed, unchanged */
+                deletedAt: string;
+            };
             header: {
                 "X-CSRF-Token": components["parameters"]["CSRFToken"];
             };
@@ -15859,8 +15862,10 @@ export interface operations {
                 };
                 content?: never;
             };
+            400: components["responses"]["ProductError"];
             403: components["responses"]["ProductError"];
             404: components["responses"]["ProductError"];
+            409: components["responses"]["ProductError"];
             503: components["responses"]["ProductError"];
         };
     };

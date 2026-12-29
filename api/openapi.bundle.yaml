@@ -4815,15 +4815,26 @@ paths:
       - $ref: '#/components/parameters/WorkspacePageID'
     delete:
       operationId: purgeWorkspacePage
-      summary: Remove a page in the trash and all its versions for good. Only the account that uploaded it and administrators may (403 forbidden); a page not in the trash is 404
+      summary: Remove a page in the trash and all its versions for good. Only the account that uploaded it and administrators may (403 forbidden); a page not in the trash is 404, one restored and deleted again since deletedAt is 409 deleted_again
       parameters:
         - $ref: '#/components/parameters/CSRFToken'
+        - name: deletedAt
+          in: query
+          required: true
+          schema:
+            type: string
+            format: date-time
+          description: The page's deletedAt on the trash the caller confirmed, unchanged
       responses:
         '204':
           description: Removed for good
+        '400':
+          $ref: '#/components/responses/ProductError'
         '403':
           $ref: '#/components/responses/ProductError'
         '404':
+          $ref: '#/components/responses/ProductError'
+        '409':
           $ref: '#/components/responses/ProductError'
         '503':
           $ref: '#/components/responses/ProductError'

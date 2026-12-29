@@ -145,10 +145,11 @@ export function workspaceHandlers(store: WorkspaceStore) {
       store.pages = [...store.pages, trashed.page];
       return response(200).json(summaryOf(trashed.page));
     }),
-    http.delete("/api/v1/workspace/trash/{pageId}", ({ params, response }) => {
+    http.delete("/api/v1/workspace/trash/{pageId}", ({ params, query, response }) => {
       const trashed = store.trash.find((item) => item.page.id === params.pageId);
       if (!trashed) return response(404).json(apiError("not_found"));
       if (!mayManage(trashed.page)) return response(403).json(apiError("forbidden"));
+      if (query.get("deletedAt") !== trashed.deletedAt) return response(409).json(apiError("deleted_again"));
       store.trash = store.trash.filter((item) => item.page.id !== params.pageId);
       return response(204).empty();
     }),

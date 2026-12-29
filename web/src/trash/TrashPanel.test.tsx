@@ -755,6 +755,18 @@ describe("deleting for good", () => {
     expect(reply).toHaveBeenCalledOnce();
   });
 
+  it("keeps a page that was restored and deleted again since, and lists its new deletion", async () => {
+    serve([]);
+    const store = servePages(oldPage);
+    render(<Bin workspace />);
+    await press("永久删除 旧方案");
+    store.trash = [{ ...oldPage, deletedAt: at(-1 * day) }];
+    await answer("永久删除");
+    expect(await screen.findByText("无法永久删除“旧方案”：页面恢复后又被删除过，请核对回收站")).toBeVisible();
+    await waitFor(() => expect(row("旧方案")).toHaveTextContent("剩余 29 天"));
+    expect(store.trash).toHaveLength(1);
+  });
+
   it("stops at a deletion it cannot confirm, says what became of each item and reads the bin again", async () => {
     const last = trashItem("留存.txt", { deletedAt: at(-29.5 * day) });
     let listed = [...all, last];
