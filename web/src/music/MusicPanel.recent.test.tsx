@@ -1,7 +1,8 @@
-import { fireEvent, screen, waitFor, within } from "@testing-library/react";
-import { type RequestHandler, http as rawHttp } from "msw";
+import { screen, waitFor, within } from "@testing-library/react";
+import { HttpResponse, type RequestHandler, http as rawHttp } from "msw";
 import { expect, it } from "vitest";
 
+import { deferred } from "../test/deferred";
 import { http, server } from "../test/server";
 import {
   failsOnce,
@@ -46,14 +47,10 @@ async function answerClear(button: string) {
   await press(within(await screen.findByRole("dialog", { name: "清空播放记录" })), button);
 }
 
-it.each([
-  { when: "has been read", handlers: [] },
-  { when: "could not be read yet", handlers: [failsOnce("recent")] },
-])("records a song once and lists it first when the history $when", async ({ handlers }) => {
-  const nas = await openWithHistory(...handlers);
+it("records a song once and lists it first", async () => {
+  const nas = await openWithHistory();
   await goTo("最近播放");
-  if (handlers.length) await screen.findByRole("button", { name: "重试读取播放记录" });
-  else await waitFor(() => expect(titles()).toEqual(["Lantern Light"]));
+  await waitFor(() => expect(titles()).toEqual(["Lantern Light"]));
   await goTo("音乐库");
   hear("晴天");
   await goTo("最近播放");
@@ -61,36 +58,69 @@ it.each([
   expect(nas.recorded).toEqual(["file:a1"]);
 });
 
+it("takes a play that was not recorded off the list, without a word", async () => {
+  let tries = 0;
+  await openWithHistory(
+    rawHttp.post("*/api/v1/music/plays", () => {
+      tries++;
+      return HttpResponse.error();
+    }),
+  );
+  hear("晴天");
+  await goTo("最近播放");
+  await waitFor(() => expect(titles()).toEqual(["Lantern Light"]));
+  expect(tries).toBe(1);
+  expect(screen.queryByText(/没有收到 NAS 的答复/)).toBeNull();
+});
+
 it("clears the history only after a yes, and keeps it when the NAS refuses", async () => {
   const nas = await openWithHistory();
   await goTo("最近播放");
   await answerClear("取消");
   expect(nas.heard).toHaveLength(1);
-  server.use(rawHttp.delete("*/api/v1/music/recent", () => failure(503), { once: true }));
+  server.use(rawHttp.delete("*/api/v1/music/recent", () => failure(403, "not_allowed_for_vnas"), { once: true }));
   await answerClear("清空");
-  expect(await screen.findByText("服务暂时不可用，请稍后重试")).toBeVisible();
+  expect(await screen.findByText("没有允许 VNAS 这一步，什么都没有改")).toBeVisible();
   expect(titles()).toEqual(["Lantern Light"]);
   await answerClear("清空");
   expect(await screen.findByText("还没有播放记录")).toBeVisible();
-  expect(screen.queryByText("未收到清空确认，正在读取最新播放记录。")).toBeNull();
   expect(nas.heard).toEqual([]);
 });
 
-it.each([
-  { status: 204, says: "清空请求已完成，但未能读取最新播放记录。" },
-  { status: 202, says: "清空结果未确认，也未能读取最新播放记录。" },
-])("reads the history again on request when a clear was answered $status but not the read after it", async (row) => {
-  await openWithHistory(
+it("offers to read the history again when neither the clear nor the read after it was answered", async () => {
+  const nas = await openWithHistory();
+  await goTo("最近播放");
+  server.use(
+    failsOnce("recent"),
     rawHttp.delete("*/api/v1/music/recent", () => {
-      server.use(failsOnce("recent"));
-      return new Response(null, { status: row.status });
+      nas.heard = [];
+      return HttpResponse.error();
     }),
   );
-  await goTo("最近播放");
   await answerClear("清空");
-  expect(await screen.findByText(row.says)).toBeVisible();
-  expect(screen.queryByRole("button", { name: "清空记录" })).toBeNull();
-  fireEvent.click(screen.getByRole("button", { name: "重新读取" }));
-  await waitFor(() => expect(screen.getByRole("button", { name: "清空记录" })).toBeEnabled());
+  expect(await screen.findByText("没有收到 NAS 的答复，列表也没有更新")).toBeVisible();
   expect(titles()).toEqual(["Lantern Light"]);
+  await press(screen, "重新读取");
+  expect(await screen.findByText("还没有播放记录")).toBeVisible();
+  expect(screen.getByText("没有收到 NAS 的答复，请核对列表")).toBeVisible();
+});
+
+it("reads the history again only once a play under way is recorded", async () => {
+  const recording = deferred();
+  const nas = await openWithHistory(
+    rawHttp.post("*/api/v1/music/plays", async () => {
+      await recording.promise;
+      nas.heard.unshift("file:a1");
+      return new Response(null, { status: 204 });
+    }),
+    rawHttp.delete("*/api/v1/music/recent", () => HttpResponse.error()),
+  );
+  hear("晴天");
+  await goTo("最近播放");
+  await waitFor(() => expect(titles()).toEqual(["晴天", "Lantern Light"]));
+  await answerClear("清空");
+  await waitFor(() => expect(screen.getByRole("button", { name: "清空记录" })).toBeDisabled());
+  recording.resolve();
+  expect(await screen.findByText("没有收到 NAS 的答复，请核对列表")).toBeVisible();
+  expect(titles()).toEqual(["晴天", "Lantern Light"]);
 });

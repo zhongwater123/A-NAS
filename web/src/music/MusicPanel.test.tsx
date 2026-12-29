@@ -63,13 +63,14 @@ it.each([
     says: "数据卷暂时不可用",
   },
   { status: musicStatus(3, { version: 2 }), says: "歌曲列表尚未更新" },
-  { status: undefined, says: "尚未确认扫描请求" },
+  { status: undefined, says: "正在等待扫描状态" },
 ])("does not call the library empty while “$says” is what the scan tells", async ({ status, says }) => {
   server.use(...musicHandlers({ tracks: [] }));
   server.use(
     http.post("/api/v1/music/library/scan", ({ response }) =>
       status ? response(202).json(status) : HttpResponse.error(),
     ),
+    ...(status ? [] : [http.get("/api/v1/music/library", () => HttpResponse.error())]),
   );
   render(<MusicPanel userId="user:u1" />);
   expect(await screen.findByRole("heading", { name: says })).toBeVisible();

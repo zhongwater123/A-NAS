@@ -37,6 +37,8 @@ import (
 var (
 	ErrNotFound = errors.New("music resource not found")
 	ErrInvalid  = errors.New("music request is invalid")
+	// ErrPlaylistChanged: the order to store was made from an older playlist.
+	ErrPlaylistChanged = errors.New("the playlist has changed since it was read")
 	// ErrDecoderUnavailable reports that a track needs the media worker and
 	// none can be reached.
 	ErrDecoderUnavailable = errors.New("music decoder is unavailable")
@@ -735,15 +737,6 @@ func (s *Service) Playlists(ctx context.Context, actor accounts.User) ([]Playlis
 	return items, rows.Err()
 }
 
-func requirePlaylist(ctx context.Context, db musicReader, actor accounts.User, id string) error {
-	var present bool
-	err := db.QueryRowContext(ctx, "SELECT 1 FROM playlists WHERE id = ? AND user_id = ?", id, actor.ID).Scan(&present)
-	if errors.Is(err, sql.ErrNoRows) {
-		return ErrNotFound
-	}
-	return err
-}
-
 func readPlaylist(ctx context.Context, db musicReader, actor accounts.User, id string) (Playlist, error) {
 	item, err := scanPlaylist(db.QueryRowContext(ctx, playlistQuery+" AND p.id = ?", actor.ID, id))
 	if errors.Is(err, sql.ErrNoRows) {
@@ -806,10 +799,13 @@ func (s *Service) CreatePlaylist(ctx context.Context, actor accounts.User, name 
 	return finishPlaylist(ctx, tx, actor, id)
 }
 
-// PlaylistChange renames a playlist and/or replaces its tracks.
+// PlaylistChange renames a playlist and/or replaces its tracks. TrackIDs is
+// the whole list, so it names the UpdatedAt of the playlist it was made from:
+// a list made from an older one would drop what was added since.
 type PlaylistChange struct {
-	Name     *string   `json:"name,omitempty"`
-	TrackIDs *[]string `json:"trackIds,omitempty"`
+	Name      *string    `json:"name,omitempty"`
+	TrackIDs  *[]string  `json:"trackIds,omitempty"`
+	UpdatedAt *time.Time `json:"updatedAt,omitempty"`
 }
 
 func (s *Service) UpdatePlaylist(ctx context.Context, actor accounts.User, id string, change PlaylistChange) (Playlist, error) {
@@ -818,7 +814,11 @@ func (s *Service) UpdatePlaylist(ctx context.Context, actor accounts.User, id st
 		return Playlist{}, err
 	}
 	defer tx.Rollback()
-	if err := requirePlaylist(ctx, tx, actor, id); err != nil {
+	var updated string
+	err = tx.QueryRowContext(ctx, "SELECT updated_at FROM playlists WHERE id = ? AND user_id = ?", id, actor.ID).Scan(&updated)
+	if errors.Is(err, sql.ErrNoRows) {
+		return Playlist{}, ErrNotFound
+	} else if err != nil {
 		return Playlist{}, err
 	}
 	if change.Name != nil {
@@ -831,8 +831,11 @@ func (s *Service) UpdatePlaylist(ctx context.Context, actor accounts.User, id st
 		}
 	}
 	if change.TrackIDs != nil {
-		if !validTrackIDs(*change.TrackIDs) {
+		if change.UpdatedAt == nil || !validTrackIDs(*change.TrackIDs) {
 			return Playlist{}, ErrInvalid
+		}
+		if stored, err := time.Parse(time.RFC3339Nano, updated); err != nil || !stored.Equal(*change.UpdatedAt) {
+			return Playlist{}, ErrPlaylistChanged
 		}
 		if _, err := tx.ExecContext(ctx, "DELETE FROM playlist_tracks WHERE playlist_id = ?", id); err != nil {
 			return Playlist{}, err

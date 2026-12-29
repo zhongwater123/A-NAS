@@ -21,7 +21,7 @@ const fileRow = (name: string) => screen.findByRole("row", { name: new RegExp(na
 
 function setup(
   mode: "复制" | "剪切",
-  failure: "conflict" | "lost" | "first" | "unread" | "unsent" | "none" = "conflict",
+  failure: "conflict" | "lost" | "first" | "unread" | "unsent" | "copied" | "none" = "conflict",
   extra: FileEntry[] = [],
   volumes?: () => Promise<Volume[]>,
 ) {
@@ -61,10 +61,12 @@ function setup(
       id: "placed:" + writes.length,
     });
     entries.push(result);
-    if (move) entries.splice(index, 1);
-    if (failure === "unread" && source === sources[1].id) {
+    const refused = failure === "copied" && source === sources[1].id;
+    if (move && !refused) entries.splice(index, 1);
+    if (refused || (failure === "unread" && source === sources[1].id)) {
       server.use(http.get("/api/v1/spaces/{spaceId}/entries", () => HttpResponse.error(), { once: true }));
     }
+    if (refused) return "refused";
     return (failure === "lost" || failure === "unread") && source === sources[1].id ? "lost" : result;
   }
   server.use(
@@ -72,6 +74,7 @@ function setup(
     ...sharesHandlers(),
     http.post("/api/v1/files/{fileId}/copies", async ({ params, request, response }) => {
       const result = write(params.fileId, await request.json(), false);
+      if (result === "refused") return response(403).json(apiError("forbidden"));
       if (result === "conflict") return response(409).json(apiError("name_conflict"));
       if (result === "lost") return response.untyped(HttpResponse.error());
       if (result === "missing") return response(404).json(apiError("not_found"));
@@ -82,6 +85,7 @@ function setup(
       if (result === "conflict") return response(409).json(apiError("name_conflict"));
       if (result === "lost") return response.untyped(HttpResponse.error());
       if (result === "missing") return response(404).json(apiError("not_found"));
+      if (result === "refused") return response(403).json(apiError("forbidden"));
       return response(200).json(result);
     }),
   );
@@ -147,11 +151,11 @@ describe("batch paste", () => {
           expect(screen.queryByText(/正在复制/)).not.toBeInTheDocument();
         } else {
           const retry = await screen.findByRole("button", { name: "重试读取目录" });
-          expect(button("继续剩余 2 项")).toBeDisabled();
-          expect(button("核对后跳过此项")).toBeDisabled();
+          expect(button("继续")).toBeDisabled();
+          expect(button("跳过")).toBeDisabled();
           await user.click(retry);
           await fileRow("B.bin");
-          await waitFor(() => expect(button("继续剩余 2 项")).toBeEnabled());
+          await waitFor(() => expect(button("继续")).toBeEnabled());
           expect(written()).toEqual([sources[0].id, sources[1].id]);
         }
         expect(reads).toBe(failure === "none" ? 2 : 3);
@@ -163,36 +167,37 @@ describe("batch paste", () => {
     },
   );
 
-  it("requires a fresh listing before resuming a paste after a lost reply", async () => {
-    const { user, start, written } = setup("复制", "unread");
+  it("says that a move refused after its copy may have left one, and goes on once the folder was read", async () => {
+    const { user, start, named } = setup("剪切", "copied");
     await start();
+    const alert = await screen.findByText(/^已粘贴 1 项，还剩 2 项。“B.bin”未粘贴：.*；目标目录可能已生成副本。$/);
     const retry = await screen.findByRole("button", { name: "重试读取目录" });
-    expect(button("继续剩余 2 项")).toBeDisabled();
-    expect(button("核对后跳过此项")).toBeDisabled();
+    expect(button("继续")).toBeDisabled();
+    expect(button("跳过")).toBeDisabled();
     await user.click(retry);
-    await fileRow("B.bin");
-    expect(button("继续剩余 2 项")).toBeEnabled();
-    expect(written()).toEqual([sources[0].id, sources[1].id]);
+    await waitFor(() => expect(button("跳过")).toBeEnabled());
+    await user.click(button("跳过"));
+    await fileRow("C.bin");
+    expect(alert).not.toBeInTheDocument();
+    expect(named()).toEqual(["A.bin", "B.bin", "C.bin"]);
   });
 
   it.each(["复制", "剪切"] as const)(
-    "%s: refreshes acknowledged items and resumes only the unconfirmed suffix",
+    "%s: without an answer reads the folder again, and goes on with the same item only when told to",
     async (mode) => {
       const { user, start, written } = setup(mode, "unsent");
       await start();
       await waitFor(() => expect(written()).toEqual([sources[0].id, sources[1].id]));
       await fileRow("A.bin");
       const alert = await screen.findByRole("alert");
-      expect(alert).toHaveTextContent("已确认完成 1 项");
-      expect(alert).toHaveTextContent("B.bin");
-      expect(alert).toHaveTextContent("网络连接中断");
-      expect(within(alert).queryByRole("button", { name: "跳过" })).toBeNull();
+      const said = "已粘贴 1 项，还剩 2 项。“B.bin”粘贴时没有收到 NAS 的答复，请核对目标目录。";
+      expect(alert).toHaveTextContent(said);
       expect(button("粘贴")).toBeDisabled();
       await user.click(button("刷新文件列表"));
       await waitFor(() => expect(button("刷新文件列表")).toBeEnabled());
-      expect(alert).toHaveTextContent("网络连接中断");
+      expect(alert).toHaveTextContent(said);
       expect(written()).toEqual([sources[0].id, sources[1].id]);
-      await user.click(within(alert).getByRole("button", { name: "继续剩余 2 项" }));
+      await user.click(within(alert).getByRole("button", { name: "继续" }));
       await fileRow("C.bin");
       expect(screen.queryByRole("alert")).toBeNull();
       expect(written()).toEqual([sources[0].id, sources[1].id, sources[1].id, sources[2].id]);
@@ -217,7 +222,7 @@ describe("batch paste", () => {
       expect(screen.queryByRole("alert")).toBeNull();
       expect(button("粘贴")).toBeDisabled();
     } else {
-      await user.click(button("继续剩余 2 项"));
+      await user.click(button("继续"));
       await fileRow("C.bin");
       expect(written()).toEqual([sources[0].id, sources[1].id, sources[1].id, sources[2].id]);
     }
@@ -239,33 +244,15 @@ describe("batch paste", () => {
     expect(written()).toEqual(sources.map((item) => item.id));
   });
 
-  it("refreshes after a lost acknowledgement without replaying the entry that may already exist", async () => {
-    const { user, start, written } = setup("复制", "lost");
-    await start();
-    const alert = await screen.findByRole("alert");
-    expect(alert).toHaveTextContent("已确认完成 1 项");
-    expect(alert).toHaveTextContent("B.bin");
-    expect(alert).toHaveTextContent("网络连接中断");
-    expect(alert).toHaveTextContent("核对目标目录");
-    await fileRow("B.bin"); // The write itself landed before the response was lost.
-    expect(screen.queryByRole("row", { name: /C.bin/ })).toBeNull();
-    expect(written()).toEqual([sources[0].id, sources[1].id]);
-    // Refresh and the normal paste shortcut are not consent to replay an unknown write.
-    await user.click(button("刷新文件列表"));
-    await user.click(await fileRow("B.bin"));
-    await user.keyboard("{Control>}v{/Control}");
-    expect(written()).toEqual([sources[0].id, sources[1].id]);
-  });
-
   it("lets the member check and skip a cross-space move whose reply was lost", async () => {
     const { user, start, named } = setup("剪切", "lost");
     await start();
     await fileRow("B.bin");
-    await user.click(button("继续剩余 2 项"));
+    await user.click(button("继续"));
     await waitFor(() => expect(screen.getByRole("alert")).toHaveTextContent("内容已不存在"));
     expect(named()).toEqual(["A.bin", "B.bin", "B.bin"]);
-    await waitFor(() => expect(button("核对后跳过此项")).toBeEnabled());
-    await user.click(button("核对后跳过此项"));
+    await waitFor(() => expect(button("跳过")).toBeEnabled());
+    await user.click(button("跳过"));
     await fileRow("C.bin");
     expect(named()).toEqual(["A.bin", "B.bin", "B.bin", "C.bin"]);
     expect(screen.queryByRole("alert")).toBeNull();
@@ -274,7 +261,7 @@ describe("batch paste", () => {
   it("a rejected move to another folder does not clear the original lost-reply stop", async () => {
     const { user, start, written } = setup("剪切", "lost");
     await start();
-    expect(await screen.findByRole("alert")).toHaveTextContent("网络连接中断");
+    expect(await screen.findByRole("alert")).toHaveTextContent("没有收到 NAS 的答复");
     await fileRow("B.bin"); // Cross-space move landed and consumed the source ID.
 
     await user.dblClick(await fileRow(otherFolder.name));
@@ -289,9 +276,9 @@ describe("batch paste", () => {
     await user.keyboard("{Control>}v{/Control}");
     const original = await screen.findByRole("alert");
     expect(written()).toEqual([sources[0].id, sources[1].id]);
-    expect(original).toHaveTextContent("网络连接中断");
+    expect(original).toHaveTextContent("没有收到 NAS 的答复");
     expect(button("粘贴")).toBeDisabled();
-    expect(within(original).getByRole("button", { name: "继续剩余 2 项" })).toBeEnabled();
+    expect(within(original).getByRole("button", { name: "继续" })).toBeEnabled();
   });
 
   it("a confirmed move elsewhere clears only stops for the consumed source", async () => {
@@ -324,7 +311,7 @@ describe("batch paste", () => {
     expect(alert).toHaveTextContent("A.bin");
     expect(alert).toHaveTextContent("同名");
     expect(within(alert).getByRole("button", { name: "跳过" })).toBeEnabled();
-    expect(within(alert).queryByRole("button", { name: /继续剩余/ })).toBeNull();
+    expect(within(alert).queryByRole("button", { name: "继续" })).toBeNull();
     expect(written()).toEqual([sources[0].id]);
   });
 });
@@ -405,12 +392,11 @@ describe("pasting onto taken names", () => {
     const { user, start, named } = setup("复制", "lost", [entry("A.bin", { id: "existing:a" })]);
     await start();
     await user.click(await screen.findByRole("button", { name: "保留两者" })); // A.bin
-    const unknown = await screen.findByRole("button", { name: "继续剩余 2 项" });
+    const unknown = await screen.findByRole("button", { name: "继续" });
     await fileRow("B.bin"); // It landed before the response was lost.
     await user.click(unknown);
     const alert = await screen.findByRole("alert");
-    await waitFor(() => expect(alert).toHaveTextContent("“B.bin”的本次请求被拒绝：这里已有同名项目"));
-    expect(alert).toHaveTextContent("此前发送的这项结果仍未确认");
+    await waitFor(() => expect(alert).toHaveTextContent("“B.bin”未粘贴：这里已有同名项目"));
     expect(named()).toEqual(["A.bin", "A (1).bin", "B.bin", "B.bin"]);
     await user.click(screen.getByRole("button", { name: "跳过" }));
     await fileRow("C.bin");
@@ -430,7 +416,11 @@ describe("pasting onto taken names", () => {
     await user.click(button("粘贴"));
     const alert = await screen.findByRole("alert");
     expect(alert).toHaveTextContent("“照片”未粘贴：文件夹不能放进它自己里面");
-    expect(within(alert).queryByRole("button", { name: "保留两者" })).toBeNull();
+    expect(
+      within(alert)
+        .getAllByRole("button")
+        .map((item) => item.textContent),
+    ).toEqual(["跳过"]);
     await user.click(within(alert).getByRole("button", { name: "跳过" }));
     await fileRow("A.bin");
     expect(screen.queryByRole("alert")).toBeNull();

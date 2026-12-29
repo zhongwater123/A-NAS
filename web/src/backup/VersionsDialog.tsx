@@ -1,6 +1,7 @@
 import { CopyPlus, Download, History, RotateCcw } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 
+import { refusalReason } from "../api/unanswered";
 import type { FileEntry, Space } from "../api.generated";
 import { listEntries } from "../files/api";
 import { formatBytes } from "../lib/bytes";
@@ -16,7 +17,6 @@ import {
   type SnapshotMatch,
   type SnapshotVersion,
   snapshotDownloadURL,
-  statedReason,
 } from "./api";
 import styles from "./backup.module.css";
 import { formatDateTime, formatDay, restoredName, snapshotTitle } from "./format";
@@ -222,7 +222,7 @@ function FileVersions({ file, space, folders, onClose }: VersionsDialogProps) {
         // Discard the old confirmation before offering only a read.
         setReplacing(undefined);
         setNotice(undefined);
-        setUnconfirmed({ entry: target, path, hint: statedReason(caught) });
+        setUnconfirmed({ entry: target, path, hint: refusalReason(caught, "backup") });
         clearHistory();
       }
     } finally {

@@ -1190,10 +1190,8 @@ describe("the upload queue", () => {
     listed = [
       transfer({ id: "upload-a", direction: "upload", state: "completed", entryId: undefined, savedName: "a (1).mov" }),
     ];
-    await vi.waitFor(() => expect(store.getSnapshot().uploads[0].cancelUnconfirmed).toBe("unknown"));
-    await vi.advanceTimersByTimeAsync(500);
     await vi.waitFor(() => expect(phases()).toEqual(["completed"]));
-    expect(store.getSnapshot().uploads[0]).toMatchObject({ savedName: "a (1).mov", cancelUnconfirmed: undefined });
+    expect(store.getSnapshot().uploads[0]).toMatchObject({ savedName: "a (1).mov" });
   });
 
   it("reads the list again soon after a change when an older read answers in between", async () => {

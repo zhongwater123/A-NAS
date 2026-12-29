@@ -1,6 +1,7 @@
 import { call, client } from "../api/client";
 import { receipt } from "../api/receipt";
-import type { MusicSources, MusicStatus, MusicTrack } from "../api.generated";
+import { alreadyGone } from "../api/unanswered";
+import type { MusicPlaylist, MusicSources, MusicStatus, MusicTrack } from "../api.generated";
 import { validateMusicSources, validateMusicStatus } from "../music.validators.generated";
 import {
   validateMusicFavorites,
@@ -47,8 +48,6 @@ export const setSources = (
 ) => receipt(client.PUT("/api/v1/music/sources", { body: { custom, items }, signal }), 200, validateMusicSources);
 
 export const listFavorites = async (signal?: AbortSignal) =>
-  (await call(client.GET("/api/v1/music/favorites", { signal }))).items;
-export const readFavoriteStatus = async (signal?: AbortSignal) =>
   (await receipt(client.GET("/api/v1/music/favorites", { signal }), 200, validateMusicFavorites)).items;
 
 export const setFavorite = (trackId: string, favorite: boolean, signal?: AbortSignal) =>
@@ -61,32 +60,44 @@ export const setFavorite = (trackId: string, favorite: boolean, signal?: AbortSi
 
 export const listRecent = async (signal?: AbortSignal) =>
   (await call(client.GET("/api/v1/music/recent", { signal }))).items;
-export const clearRecent = async (signal?: AbortSignal) => {
-  const pending = client.DELETE("/api/v1/music/recent", { signal });
-  await call(pending);
-  return (await pending).response.status === 204;
-};
-export const recordPlay = async (trackId: string, signal?: AbortSignal) => {
-  const pending = client.POST("/api/v1/music/plays", { body: { trackId }, signal });
-  await call(pending);
-  return (await pending).response.status === 204;
-};
+export const clearRecent = (signal?: AbortSignal) => receipt(client.DELETE("/api/v1/music/recent", { signal }), 204);
+export const recordPlay = (trackId: string, signal?: AbortSignal) =>
+  receipt(client.POST("/api/v1/music/plays", { body: { trackId }, signal }), 204);
 
 export const listPlaylists = async (signal?: AbortSignal) =>
   (await receipt(client.GET("/api/v1/music/playlists", { signal }), 200, validateMusicPlaylists)).items;
+export const sameOrder = (a: readonly string[], b: readonly string[]) =>
+  a.length === b.length && a.every((trackId, index) => trackId === b[index]);
+// A reply about another playlist, or with another order than was sent, is no answer.
+const answers = (listId?: string, trackIds?: string[]) => (saved?: MusicPlaylist) =>
+  validateMusicPlaylist(saved) &&
+  (!listId || saved?.id === listId) &&
+  (!trackIds || sameOrder(saved?.trackIds ?? [], trackIds));
 export const createPlaylist = (name: string, trackIds: string[] = [], signal?: AbortSignal) =>
-  receipt(client.POST("/api/v1/music/playlists", { body: { name, trackIds }, signal }), 201, validateMusicPlaylist);
-export const updatePlaylist = (listId: string, change: { name?: string; trackIds?: string[] }, signal?: AbortSignal) =>
+  receipt(client.POST("/api/v1/music/playlists", { body: { name, trackIds }, signal }), 201, answers("", trackIds));
+// An order is the whole list: it names the updatedAt of the playlist it was
+// made from, and the NAS refuses it when the playlist has changed since.
+export const updatePlaylist = (
+  listId: string,
+  change: { name: string } | { trackIds: string[]; updatedAt: string },
+  signal?: AbortSignal,
+) =>
   receipt(
     client.PATCH("/api/v1/music/playlists/{playlistId}", { ...playlist(listId), body: change, signal }),
     200,
-    validateMusicPlaylist,
+    answers(listId, "trackIds" in change ? change.trackIds : undefined),
   );
 export const addToPlaylist = (listId: string, trackIds: string[], signal?: AbortSignal) =>
   receipt(
     client.POST("/api/v1/music/playlists/{playlistId}/tracks", { ...playlist(listId), body: { trackIds }, signal }),
     200,
-    validateMusicPlaylist,
+    answers(listId),
   );
 export const deletePlaylist = (listId: string, signal?: AbortSignal) =>
-  receipt(client.DELETE("/api/v1/music/playlists/{playlistId}", { ...playlist(listId), signal }), 204);
+  receipt(client.DELETE("/api/v1/music/playlists/{playlistId}", { ...playlist(listId), signal }), 204).then(
+    () => null,
+    (error: unknown) => {
+      if (alreadyGone(error)) return null;
+      throw error;
+    },
+  );

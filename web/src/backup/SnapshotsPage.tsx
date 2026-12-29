@@ -1,4 +1,4 @@
-import { useQuery } from "@tanstack/react-query";
+import { useIsMutating, useMutation, useQuery } from "@tanstack/react-query";
 import {
   ArchiveRestore,
   ArrowLeft,
@@ -13,6 +13,7 @@ import {
 } from "lucide-react";
 import { useEffect, useId, useMemo, useRef, useState } from "react";
 
+import { rereadLabel } from "../api/unanswered";
 import { formatBytes } from "../lib/bytes";
 import { spaceLabel } from "../lib/spaces";
 import { rowGestures } from "../ui/rowGestures";
@@ -20,7 +21,9 @@ import { Dialog, EmptyState, EntryIcon, Notice, Spinner } from "../ui/workspace"
 import workspaceStyles from "../ui/workspace.module.css";
 import {
   canRetryBackupRead,
+  deleteSnapshot,
   isVolumeOffline,
+  keepSnapshot,
   listSnapshotEntries,
   messageOf,
   type Snapshot,
@@ -76,7 +79,6 @@ export function SnapshotsPage() {
     createSnapshot,
     navigate,
     refresh,
-    snapshotManagement,
   } = useBackup();
   const space = spaces.find((item) => item.id === spaceId) ?? spaces[0];
   const spaceData = space ? detailData[space.id] : undefined;
@@ -175,18 +177,6 @@ export function SnapshotsPage() {
         </div>
       </header>
 
-      {snapshotManagement.pending
-        .filter((item) => item.spaceId === space.id && item.status !== "writing")
-        .map((item) => (
-          <Notice tone="warning" key={item.id}>
-            {item.status === "unknown"
-              ? `无法确认“${item.name}”的操作结果。${item.reason ? `${item.reason}。` : ""}`
-              : `“${item.name}”的操作已确认，快照列表尚未确认更新。`}{" "}
-            <button type="button" disabled={item.checking} onClick={() => void snapshotManagement.verify(item)}>
-              核对快照列表
-            </button>
-          </Notice>
-        ))}
       {spaceData?.error && (
         <Notice tone={spaceData.offline ? "warning" : "danger"}>
           {spaceData.offline ? "数据卷当前不可用，恢复后才能浏览快照。" : spaceData.error}
@@ -287,17 +277,13 @@ export function SnapshotsPage() {
 }
 
 function SnapshotBrowser({ snapshot, manage, onBack }: { snapshot: Snapshot; manage: boolean; onBack?: () => void }) {
-  const { userId, queryClient, spaces, restore, restoredBySpace, snapshotManagement } = useBackup();
+  const { userId, queryClient, spaces, restore, restoredBySpace, refresh, explainFailure, toast } = useBackup();
   const space = spaces.find((item) => item.id === snapshot.spaceId)!;
   const restored = restoredBySpace.get(snapshot.spaceId) ?? 0;
   const [trail, setTrail] = useState<Crumb[]>([]);
   const entriesRef = useRef<HTMLDivElement>(null);
   const [selected, setSelected] = useState<string>();
   const [confirming, setConfirming] = useState(false);
-  const operation = snapshotManagement.pending.find(
-    (item) => item.spaceId === snapshot.spaceId && item.id === snapshot.id,
-  );
-  const busy = operation?.status === "writing";
   const [onlyChanged, setOnlyChanged] = useState(false);
   const parentId = trail.at(-1)?.id ?? "";
   const snapshotId = snapshot.id;
@@ -384,10 +370,30 @@ function SnapshotBrowser({ snapshot, manage, onBack }: { snapshot: Snapshot; man
           },
     );
   };
-  const keep = () => snapshotManagement.run(snapshot, "keep");
-  const remove = async () => {
-    if (await snapshotManagement.run(snapshot, "delete")) setConfirming(false);
-  };
+  // The query client counts the write, so it stays busy while another
+  // snapshot or page is shown.
+  const writeKey = ["backup", userId, "snapshot", snapshotId];
+  const busy = useIsMutating({ mutationKey: writeKey }, queryClient) > 0;
+  const { mutate: write } = useMutation(
+    {
+      mutationKey: writeKey,
+      networkMode: "always",
+      mutationFn: async (action: "keep" | "delete") => {
+        try {
+          await (action === "keep" ? keepSnapshot(snapshot) : deleteSnapshot(snapshotId));
+        } catch (error) {
+          const { text, stale } = await explainFailure(error, space.id, "snapshots");
+          setConfirming(false);
+          toast(text, "error", stale ? { label: rereadLabel, run: () => void refresh(space.id) } : undefined);
+          return;
+        }
+        setConfirming(false);
+        toast(action === "keep" ? "已保留这份快照，它不会再被定时清理" : `已删除快照“${snapshot.name}”`);
+        await refresh(space.id);
+      },
+    },
+    queryClient,
+  );
 
   return (
     <section className={styles.bkBrowser} aria-label={`快照 ${snapshot.name}`} data-vnas-private="快照里的文件">
@@ -418,9 +424,9 @@ function SnapshotBrowser({ snapshot, manage, onBack }: { snapshot: Snapshot; man
             <button
               type="button"
               className={`${workspaceStyles.bkSecondary} ${styles.small} ${workspaceStyles.small}`}
-              disabled={Boolean(operation)}
+              disabled={busy}
               title="转为手动快照，不会再被定时清理"
-              onClick={() => void keep()}
+              onClick={() => write("keep")}
             >
               <Pin />
               长期保留
@@ -430,7 +436,7 @@ function SnapshotBrowser({ snapshot, manage, onBack }: { snapshot: Snapshot; man
             <button
               type="button"
               className={`${workspaceStyles.bkSecondary} ${styles.small} ${workspaceStyles.small} ${styles.danger} ${workspaceStyles.danger}`}
-              disabled={Boolean(operation)}
+              disabled={busy}
               onClick={() => setConfirming(true)}
             >
               <Trash2 />
@@ -646,7 +652,12 @@ function SnapshotBrowser({ snapshot, manage, onBack }: { snapshot: Snapshot; man
               >
                 取消
               </button>
-              <button type="button" className={workspaceStyles.bkDanger} disabled={busy} onClick={() => void remove()}>
+              <button
+                type="button"
+                className={workspaceStyles.bkDanger}
+                disabled={busy}
+                onClick={() => write("delete")}
+              >
                 {busy ? (
                   <>
                     <Spinner small />

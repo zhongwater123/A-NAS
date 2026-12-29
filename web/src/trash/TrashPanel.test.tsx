@@ -87,6 +87,9 @@ function servePages(...trash: WorkspaceStore["trash"]) {
   return store;
 }
 
+// unanswered is what is said of a write without an answer.
+const unanswered = "没有收到 NAS 的答复，请核对列表";
+
 // failing answers a request with an error.
 const failing = (status: number, code: string) => () => HttpResponse.json(apiError(code), { status });
 
@@ -416,39 +419,31 @@ describe("restoring", () => {
     await waitFor(() => expect(names()).toEqual(["旅行照片"]));
   });
 
+  const damaged = (changed: object, status = 200) =>
+    HttpResponse.json({ ...restoredAs(plan, plan.name), ...changed }, { status });
   it.each([
-    [404, "not_found", "这个项目已不在回收站，请刷新后重试", []],
-    [423, "volume_unavailable", "数据卷当前不可用，请检查存储状态后重试", ["计划.docx"]],
-  ])("says why nothing was restored: %s %s", async (status, code, said, left) => {
-    serve([plan]);
-    server.use(http.untyped.post("/api/v1/trash/:trashId/restore", failing(status, code)));
-    render(<Bin />);
-    await press("恢复 计划.docx");
-    expect(await screen.findByText(said)).toBeVisible();
-    await waitFor(() => expect(names()).toEqual(left));
-  });
-
-  it.each([
-    ["with another status", {}, 202],
-    ["about another item", { id: "file:other" }, 200],
-    ["from another space", { spaceId: sharedSpace.id }, 200],
-    ["that is damaged", { modifiedAt: "not a date" }, 200],
-  ])("claims nothing on a reply %s, and reads the bin again", async (_reply, changed, status) => {
+    ["is refused", failing(423, "volume_unavailable"), "数据卷当前不可用，请检查存储状态后重试"],
+    ["finds the item gone", failing(404, "not_found"), "这个项目已不在回收站，请刷新后重试"],
+    ["is lost", () => HttpResponse.error(), unanswered],
+    ["gets another status", () => damaged({}, 202), unanswered],
+    ["gets a reply about another item", () => damaged({ id: "file:other" }), unanswered],
+    ["gets a reply from another space", () => damaged({ spaceId: sharedSpace.id }), unanswered],
+    ["gets a damaged reply", () => damaged({ modifiedAt: "not a date" }), unanswered],
+  ])("claims nothing when a restore %s, and reads the bin again", async (_how, reply, said) => {
     let listed = [plan];
     serve(() => listed);
-    server.use(
-      http.untyped.post("/api/v1/trash/:trashId/restore", () => {
-        listed = [photos];
-        return HttpResponse.json({ ...restoredAs(plan, plan.name), ...changed }, { status });
-      }),
-    );
+    const sent = vi.fn(() => {
+      listed = [photos];
+      return reply();
+    });
+    server.use(http.untyped.post("/api/v1/trash/:trashId/restore", sent));
     const announced = vi.fn();
     onTestFinished(onRestored(announced));
     render(<Bin />);
     await press("恢复 计划.docx");
-    expect(await screen.findByText("恢复结果未确认，请核对回收站")).toBeVisible();
+    expect(await screen.findByText(`恢复“计划.docx”：${said}`)).toBeVisible();
     await waitFor(() => expect(names()).toEqual(["旅行照片"]));
-    expect(screen.queryByText(/^已恢复/)).toBeNull();
+    expect(sent).toHaveBeenCalledOnce();
     expect(announced).not.toHaveBeenCalled();
   });
 
@@ -614,6 +609,36 @@ describe("restoring to a name that is taken", () => {
     await waitFor(() => expect(row("计划.docx")).toHaveTextContent("700 B"));
   });
 
+  it.each([
+    { how: "is refused", reply: failing(423, "volume_unavailable"), left: [plan], said: /^数据卷当前不可用/ },
+    { how: "is lost", reply: () => HttpResponse.error(), left: [plan], said: unanswered },
+    {
+      how: "is lost after it took effect",
+      reply: () => HttpResponse.error(),
+      left: [photos],
+      said: `恢复“计划.docx”：${unanswered}`,
+    },
+  ])("stays open while the item is in the bin when the answer to it $how", async ({ reply, left, said }) => {
+    let listed = [plan];
+    serve(
+      () => listed,
+      () => "name_conflict",
+    );
+    render(<Bin />);
+    await press("恢复 计划.docx");
+    await screen.findByRole("dialog", { name: "同名项目" });
+    server.use(
+      http.untyped.post("/api/v1/trash/:trashId/restore", () => {
+        listed = left;
+        return reply();
+      }),
+    );
+    await answer(/保留两者/);
+    expect(await screen.findByText(said)).toBeVisible();
+    expect(screen.queryAllByRole("dialog")).toHaveLength(left.includes(plan) ? 1 : 0);
+    if (left.includes(plan)) expect(screen.getByRole("button", { name: /保留两者/ })).toBeEnabled();
+  });
+
   it("never offers to replace a folder", async () => {
     serve([photos], () => "name_conflict");
     render(<Bin />);
@@ -655,7 +680,15 @@ describe("restoring to a name that is taken", () => {
   });
 
   it("leaves the skipped items of a selection in the bin, still selected, and says what failed", async () => {
-    serve(all, (id, { name }) => (id === photos.id ? "name_conflict" : restoredAs(plan, name)));
+    let listed = all;
+    serve(
+      () => listed,
+      (id, { name }) => {
+        if (id === photos.id) return "name_conflict";
+        listed = [photos, notes];
+        return restoredAs(plan, name);
+      },
+    );
     server.use(
       http.untyped.post("/api/v1/trash/:trashId/restore", ({ params }) =>
         params.trashId === notes.id ? failing(423, "volume_unavailable")() : undefined,
@@ -727,18 +760,16 @@ describe("deleting for good", () => {
   });
 
   it.each([
-    ["永久删除 计划.docx", 404, "not_found", "“计划.docx”已不在回收站"],
-    ["永久删除 计划.docx", 403, "forbidden", "无法永久删除“计划.docx”：只有删除它的人可以恢复或永久删除"],
+    ["永久删除 计划.docx", 403, "forbidden", "永久删除“计划.docx”：只有删除它的人可以恢复或永久删除"],
     [
       "清空回收站",
       423,
       "volume_unavailable",
-      "无法永久删除“计划.docx”：数据卷当前不可用，请检查存储状态后重试；另有 1 项未尝试",
+      "永久删除“计划.docx”：数据卷当前不可用，请检查存储状态后重试；另有 1 项未尝试",
     ],
-    ["永久删除 计划.docx", 500, "internal_error", "“计划.docx”的永久删除结果未确认，请核对回收站"],
-    ["永久删除 计划.docx", 202, "accepted", "“计划.docx”的永久删除结果未确认，请核对回收站"],
-    ["永久删除 旧方案", 404, "not_found", "“旧方案”已不在回收站"],
-    ["永久删除 旧方案", 202, "accepted", "“旧方案”的永久删除结果未确认，请核对回收站"],
+    ["永久删除 计划.docx", 500, "internal_error", `永久删除“计划.docx”：${unanswered}`],
+    ["永久删除 计划.docx", 202, "accepted", `永久删除“计划.docx”：${unanswered}`],
+    ["永久删除 旧方案", 202, "accepted", `永久删除“旧方案”：${unanswered}`],
   ])("claims nothing and sends nothing more when %s gets %s %s", async (button, status, code, said) => {
     serve([plan]);
     servePages(oldPage);
@@ -751,7 +782,6 @@ describe("deleting for good", () => {
     await press(button);
     await answer(/^(永久删除|清空回收站)$/);
     expect(await screen.findByText(said)).toBeVisible();
-    expect(screen.queryByText(/^已永久删除/)).toBeNull();
     expect(reply).toHaveBeenCalledOnce();
   });
 
@@ -762,12 +792,12 @@ describe("deleting for good", () => {
     await press("永久删除 旧方案");
     store.trash = [{ ...oldPage, deletedAt: at(-1 * day) }];
     await answer("永久删除");
-    expect(await screen.findByText("无法永久删除“旧方案”：页面恢复后又被删除过，请核对回收站")).toBeVisible();
+    expect(await screen.findByText("永久删除“旧方案”：页面恢复后又被删除过，请核对回收站")).toBeVisible();
     await waitFor(() => expect(row("旧方案")).toHaveTextContent("剩余 29 天"));
     expect(store.trash).toHaveLength(1);
   });
 
-  it("stops at a deletion it cannot confirm, says what became of each item and reads the bin again", async () => {
+  it("counts what was gone already as deleted, and stops at a deletion without an answer", async () => {
     const last = trashItem("留存.txt", { deletedAt: at(-29.5 * day) });
     let listed = [...all, last];
     serve(() => listed);
@@ -785,12 +815,12 @@ describe("deleting for good", () => {
     );
     render(<Bin />);
     await emptyBin();
-    expect(await screen.findByRole("alert")).toHaveTextContent(
-      "已永久删除 1 项；1 项已不在回收站；“笔记.txt”的永久删除结果未确认，请核对回收站；另有 1 项未尝试",
-    );
     // Only what is known to be gone leaves the list before it is read again.
     await waitFor(() => expect(names()).toEqual(["笔记.txt", "留存.txt"]));
     reread.resolve();
+    expect(await screen.findByRole("alert")).toHaveTextContent(
+      `已永久删除 2 项；永久删除“笔记.txt”：${unanswered}；另有 1 项未尝试`,
+    );
     await waitFor(() => expect(names()).toEqual(["留存.txt"]));
     expect(sent).toEqual([plan.id, photos.id, notes.id]);
   });
@@ -873,6 +903,45 @@ describe("deleting for good", () => {
     act(announceTrashed);
     await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
     expect(purged).toEqual([]);
+  });
+});
+
+describe("a write without an answer when the bin cannot be read either", () => {
+  const nothing = "没有收到 NAS 的答复，列表也没有更新";
+  it.each([
+    { act: "恢复 计划.docx", said: `恢复“计划.docx”：${nothing}`, writes: 1 },
+    { act: "恢复", everything: true, said: `2 项${nothing}`, writes: 2 },
+    {
+      act: "永久删除",
+      everything: true,
+      confirm: true,
+      said: `永久删除“计划.docx”：${nothing}；另有 1 项未尝试`,
+      writes: 1,
+    },
+  ])("offers to read it again after $act: $said", async ({ act, everything, confirm, said, writes }) => {
+    let listed = [plan, photos];
+    let unreadable = false;
+    serve(() => listed);
+    const lost = vi.fn(() => {
+      unreadable = true;
+      return HttpResponse.error();
+    });
+    server.use(
+      http.untyped.get("/api/v1/trash", () => (unreadable ? failing(503, "unavailable")() : undefined)),
+      http.untyped.post("/api/v1/trash/:trashId/restore", lost),
+      http.untyped.delete("/api/v1/trash/:trashId", lost),
+    );
+    render(<Bin />);
+    const all = await screen.findByRole("checkbox", { name: "全选" });
+    if (everything) await userEvent.click(all);
+    await press(act);
+    if (confirm) await answer(act);
+    expect(await screen.findByText(said)).toBeVisible();
+    unreadable = false;
+    listed = [photos];
+    await press("重新读取");
+    await waitFor(() => expect(names()).toEqual(["旅行照片"]));
+    expect(lost).toHaveBeenCalledTimes(writes);
   });
 });
 

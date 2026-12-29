@@ -2,12 +2,12 @@ import { ChevronRight, CopyPlus, PencilLine, Replace } from "lucide-react";
 import { type FormEvent, type ReactNode, useEffect, useRef, useState } from "react";
 
 import { APIError } from "../api/client";
-import type { TrashItem } from "../api.generated";
+import type { RestoredEntry, TrashItem } from "../api.generated";
 import { formatBytes } from "../lib/bytes";
 import { Dialog } from "../ui/workspace";
-import { type RestoreConflict, type RestoreReceipt, restoreTrashReceipt } from "./api";
+import { type RestoreConflict, restoreTrash } from "./api";
 import { FileGlyph } from "./FileGlyph";
-import { type BinItem, messageOf, restoredName } from "./model";
+import { type BinItem, restoredName } from "./model";
 import { Name } from "./TrashRow";
 import styles from "./trash.module.css";
 
@@ -73,17 +73,15 @@ export function TakenDialog({
   onClose,
   onRestored,
   onFailed,
-  onGone,
 }: {
   item: TrashItem;
   blocked: boolean;
   canRestore: () => boolean;
   location: string;
   onClose: () => void;
-  onRestored: (receipt: RestoreReceipt, asked: string, choice: RestoreConflict) => void;
-  // onFailed says what went wrong once a refresh has closed the dialog.
-  onFailed: (message: string) => void;
-  onGone: (message: string) => void;
+  onRestored: (restored: RestoredEntry, asked: string, choice: RestoreConflict) => void;
+  // onFailed answers what to say here, or nothing once it closed the dialog.
+  onFailed: (caught: unknown) => Promise<string>;
 }) {
   // taken is the name found taken; without one the user is typing another.
   const [taken, setTaken] = useState(item.name);
@@ -104,15 +102,10 @@ export function TakenDialog({
     setBusy(choice);
     setError("");
     try {
-      onRestored(await restoreTrashReceipt(item.id, asked, choice), asked, choice);
+      onRestored(await restoreTrash(item, asked, choice), asked, choice);
     } catch (caught) {
-      if (caught instanceof APIError && caught.code === "not_found") {
-        onGone(messageOf(caught));
-        return;
-      }
-      if (!choices.current && !field.current) onFailed(messageOf(caught));
-      else if (caught instanceof APIError && caught.code === "name_conflict") setTaken(asked);
-      else setError(messageOf(caught));
+      if (caught instanceof APIError && caught.code === "name_conflict") setTaken(asked);
+      else setError(await onFailed(caught));
     } finally {
       setBusy(undefined);
     }

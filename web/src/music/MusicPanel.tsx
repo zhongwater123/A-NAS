@@ -11,8 +11,9 @@ import {
   useState,
 } from "react";
 
-import { APIError, watchSession } from "../api/client";
+import { watchSession } from "../api/client";
 import { errorText } from "../api/errorMessages";
+import { afterFailedWrite, rereadLabel } from "../api/unanswered";
 import { formatBytes } from "../lib/bytes";
 import { spaceLabel } from "../lib/spaces";
 import { useDialogs, useToasts } from "../ui/feedback";
@@ -37,6 +38,7 @@ import {
   type Play as PlayRecord,
   readTracks,
   recordPlay,
+  sameOrder,
   scanMusic,
   setSources,
   type Track,
@@ -62,7 +64,7 @@ import { PlayerBar } from "./PlayerBar";
 import { loadPinyin } from "./pinyin";
 import { usePlayer } from "./player";
 import { QueuePanel } from "./QueuePanel";
-import { Sidebar } from "./Sidebar";
+import { playlistsUnread, Sidebar } from "./Sidebar";
 import { SourcesDialog } from "./SourcesDialog";
 import { useFavoriteIntents } from "./useFavoriteIntents";
 import {
@@ -75,7 +77,6 @@ import {
   GenresView,
   GenreView,
   LibraryEmpty,
-  type PlaylistCheck,
   PlaylistView,
   RecentView,
   SearchView,
@@ -137,10 +138,6 @@ function sameCatalogScopes(previous: MusicSources, next: MusicSources): boolean 
   return before.size === after.size && [...before].every((scope) => after.has(scope));
 }
 
-function messageOf(error: unknown): string {
-  return errorText(error, "music");
-}
-
 // moveRows moves the entries at positions to just before target.
 export function moveRows<T>(items: T[], positions: number[], target: number): T[] {
   const moving = new Set(positions);
@@ -149,113 +146,12 @@ export function moveRows<T>(items: T[], positions: number[], target: number): T[
   return [...kept.slice(0, at), ...positions.map((position) => items[position]), ...kept.slice(at)];
 }
 
-type PlaylistMutation =
-  | { kind: "append" | "replace"; trackIds: string[] }
-  | { kind: "rename"; name: string }
-  | { kind: "delete" };
-
-interface PlaylistEdit {
-  kind: PlaylistMutation["kind"];
-  state: "pending" | "unknown" | "settled";
-  intended?: Playlist | null;
-  confirmed?: Playlist | null;
-}
-
-function sameOrder(a: string[], b: string[]) {
-  return a.length === b.length && a.every((id, index) => id === b[index]);
-}
-
-// Track IDs are ordered occurrences, not a set: both unavailable tracks
-// and repeated appearances matter when deciding whether a write took effect.
-function matchesPlaylist(actual: Playlist | null, intended: Playlist | null) {
-  if (!actual || !intended) return actual === intended;
-  return (
-    actual.id === intended.id &&
-    actual.createdAt === intended.createdAt &&
-    actual.name === intended.name &&
-    sameOrder(actual.trackIds, intended.trackIds)
-  );
-}
-
-function observesPlaylistChange(actual: Playlist | null, expected: Playlist | null, kind: PlaylistMutation["kind"]) {
-  if (kind === "delete") return actual === null;
-  if (
-    !actual ||
-    !expected ||
-    actual.id !== expected.id ||
-    actual.createdAt !== expected.createdAt ||
-    !actual.name.trim()
-  ) {
-    return false;
-  }
-  if (kind === "rename") return actual.name === expected.name;
-  return sameOrder(actual.trackIds, expected.trackIds);
-}
-
-function confirmsPlaylistWrite(
-  saved: Playlist | null,
-  list: Playlist,
-  expected: Playlist | null,
-  change: PlaylistMutation,
-) {
-  if (change.kind !== "append") return observesPlaylistChange(saved, expected, change.kind);
-  // The append receipt is transactional. It can include earlier server
-  // changes, but must show its new ordered suffix, not the old projection.
-  return (
-    saved !== null &&
-    saved.id === list.id &&
-    saved.createdAt === list.createdAt &&
-    saved.name.trim() !== "" &&
-    !sameOrder(saved.trackIds, list.trackIds) &&
-    sameOrder(saved.trackIds.slice(-change.trackIds.length), change.trackIds)
-  );
-}
-
-function projectPlaylist(list: Playlist, change: PlaylistMutation): Playlist | null {
-  switch (change.kind) {
-    case "append":
-      return { ...list, trackIds: [...list.trackIds, ...change.trackIds] };
-    case "replace":
-      return { ...list, trackIds: change.trackIds };
-    case "rename":
-      return { ...list, name: change.name };
-    case "delete":
-      return null;
-  }
-}
-
-async function writePlaylist(id: string, change: PlaylistMutation, signal: AbortSignal): Promise<Playlist | null> {
-  switch (change.kind) {
-    case "append":
-      return addToPlaylist(id, change.trackIds, signal);
-    case "replace":
-      return updatePlaylist(id, { trackIds: change.trackIds }, signal);
-    case "rename":
-      return updatePlaylist(id, { name: change.name }, signal);
-    case "delete":
-      await deletePlaylist(id, signal);
-      return null;
-  }
-}
-
 // MusicPanel is the music window: navigation on the left, the library in
 // the middle and the player console along the bottom. The library is
 // indexed on the NAS; this window loads it once and derives every view.
 export function MusicPanel(props: Props) {
   return <MemberMusicPanel key={props.userId} {...props} />;
 }
-
-type RecentRecovery = {
-  phase: "deleting" | "ready" | "reading" | "failed";
-  generation: number;
-  clearResult?: boolean;
-  playNeedsRead: boolean;
-  ownsRead: () => boolean;
-  ownsQuery: () => boolean;
-  retryRead: () => void;
-  cancelRead: () => void;
-  flush: () => Promise<void>;
-};
 
 function MemberMusicPanel({ userId, onOpenFiles }: Props) {
   const [stillSignedIn] = useState(watchSession);
@@ -266,7 +162,6 @@ function MemberMusicPanel({ userId, onOpenFiles }: Props) {
   const [status, setStatus] = useState<MusicStatus>();
   const [loadFailure, setLoadFailure] = useState("");
   const [loadAttempt, setLoadAttempt] = useState(0);
-  const [scanReceipt, setScanReceipt] = useState<"rejected" | "unknown" | "observed">();
   const catalogScope = useRef(0);
   const [sourceRevision, setSourceRevision] = useState(0);
   // A finished scan that advanced the library may have followed a renamed
@@ -335,15 +230,34 @@ function MemberMusicPanel({ userId, onOpenFiles }: Props) {
   const { prompt, confirm, dialog } = useDialogs();
   const { toast, element: toasts } = useToasts();
   const client = useLocalQueryClient();
-  const {
-    favorites,
-    loadFavorites,
-    markFavorites,
-    toggleFavorite,
-    locked: favoriteLocked,
-    check: favoriteCheck,
-    checkFavorites,
-  } = useFavoriteIntents(userId, client, toast, writeSignal);
+  const ended = useCallback((signal: AbortSignal) => !sessionActive() || signal.aborted, [sessionActive]);
+  // writeFailed reads the list again and tells the member how the write went.
+  // hold gets the retry of a list that could not be read.
+  const writeFailed = useCallback(
+    async function tell(
+      error: unknown,
+      signal: AbortSignal,
+      reread: (signal: AbortSignal) => Promise<unknown>,
+      hold?: (retry: () => void) => void,
+    ) {
+      if (ended(signal)) return;
+      const { text, stale } = await afterFailedWrite(error, reread, { domain: "music", cancelled: signal });
+      if (ended(signal)) return;
+      const retry = () => void tell(error, signal, reread, hold);
+      if (stale) hold?.(retry);
+      toast({ tone: "error", text, action: stale ? { label: rereadLabel, run: retry } : undefined });
+    },
+    [ended, toast],
+  );
+  const { favorites, loadFavorites, markFavorites, toggleFavorite } = useFavoriteIntents(writeSignal, writeFailed);
+  const readScanStatus = useCallback(
+    async (signal: AbortSignal) => {
+      const scope = catalogScope.current;
+      const next = await getMusicStatus(signal);
+      if (!signal.aborted && scope === catalogScope.current && sessionActive()) onScanStatus(next);
+    },
+    [onScanStatus, sessionActive],
+  );
   const appRef = useRef<HTMLDivElement>(null);
   const lyricsStage = useRef<HTMLElement>(null);
   const searchRef = useRef<HTMLInputElement>(null);
@@ -366,13 +280,11 @@ function MemberMusicPanel({ userId, onOpenFiles }: Props) {
       onSuccess: (started, intent) => {
         if (ownsScan(intent)) onScanStatus(started);
       },
-      onError: (caught, intent) => {
+      onError: async (caught, intent) => {
         if (!ownsScan(intent)) return;
-        // StartScan can start or queue the scan before returning its status.
-        // An error after sending the request is not proof that it did nothing.
-        const rejected = caught instanceof APIError && caught.status === 403 && caught.code === "not_allowed_for_vnas";
-        setScanReceipt(rejected ? "rejected" : "unknown");
-        toast({ tone: "error", text: rejected ? messageOf(caught) : "未收到扫描确认，可以查看当前扫描状态。" });
+        // The scan may run all the same, so the status shown so far is void.
+        setStatus(undefined);
+        await writeFailed(caught, intent.controller.signal, readScanStatus);
       },
     },
     client,
@@ -399,7 +311,6 @@ function MemberMusicPanel({ userId, onOpenFiles }: Props) {
     lifetime.addEventListener("abort", () => controller.abort(), { once: true });
     const intent = { scope, controller };
     scanIntent.current = intent;
-    setScanReceipt(undefined);
     requestScan(intent);
   }, [client, requestScan, writeSignal]);
 
@@ -421,15 +332,13 @@ function MemberMusicPanel({ userId, onOpenFiles }: Props) {
         if (signal.aborted || !sessionActive()) return;
         controller.abort();
         void client.cancelQueries({ queryKey: openingKeys(loadAttempt) });
-        setLoadFailure(messageOf(caught));
+        setLoadFailure(errorText(caught, "music"));
       },
     );
     return () => controller.abort();
   }, [client, loadAttempt, sessionActive, startScan]);
 
   const opening = !loadFailure;
-  const [earlyPlays, setEarlyPlays] = useState(0);
-  const [recentRevision, setRecentRevision] = useState(0);
   const favoritesRead = useOpeningResource(client, loadAttempt, "favorites", listFavorites, opening, sessionActive);
   const playlistsRead = useOpeningResource(client, loadAttempt, "playlists", listPlaylists, opening, sessionActive);
   // The newest scan result a sources read is known to reflect: a read that
@@ -442,20 +351,23 @@ function MemberMusicPanel({ userId, onOpenFiles }: Props) {
     return result;
   }, []);
   const sourcesRead = useOpeningResource(client, loadAttempt, "sources", readSources, opening, sessionActive);
-  const recentRead = useOpeningResource(
-    client,
-    loadAttempt,
-    `recent:${recentRevision}`,
-    listRecent,
-    opening && !earlyPlays,
-    sessionActive,
-  );
+  // A read while a play is being recorded could miss that play.
+  const playWrites = useRef<Promise<unknown>>(undefined);
+  const readRecent = useCallback(async (signal: AbortSignal) => {
+    for (;;) {
+      const writes = playWrites.current;
+      await writes;
+      const items = await listRecent(signal);
+      if (writes === playWrites.current) return items;
+    }
+  }, []);
+  const recentRead = useOpeningResource(client, loadAttempt, "recent", readRecent, opening, sessionActive);
   const { data: favoriteItems } = favoritesRead;
   const { data: playlistItems, update: setPlaylists } = playlistsRead;
   const { data: sources, update: setSourcesState } = sourcesRead;
-  const { data: recentItems, update: setRecent, cancel: cancelRecentRead } = recentRead;
-  // The opening read seeds the favorite intents; from then on they own the
-  // displayed set, so the read is never written back.
+  const { data: recentItems, update: setRecent } = recentRead;
+  // The opening read seeds the favorites; from then on the member's gestures
+  // and the reads after a failed write change them.
   useLayoutEffect(() => {
     if (favoriteItems) loadFavorites(favoriteItems);
   }, [favoriteItems, loadFavorites]);
@@ -499,35 +411,25 @@ function MemberMusicPanel({ userId, onOpenFiles }: Props) {
     },
     client,
   );
-  const scanUnknown = scanReceipt === "unknown";
-  const checkingScan = shown && scanUnknown;
-  const polling = shown && scanning && !scanUnknown;
-  const scanStatus = useQuery(
+  // Without a status nobody knows whether a scan runs: read until there is one.
+  const polling = shown && !!library && !scanStarting && (!status || scanning);
+  useQuery(
     {
-      queryKey: ["music", "status", userId, sourceRevision, polling, checkingScan],
+      queryKey: ["music", "status", userId, sourceRevision, polling],
       enabled: polling,
       initialData: null,
       staleTime: Infinity,
       refetchInterval: polling ? statusPoll : false,
       queryFn: async ({ signal }) => {
-        const scope = catalogScope.current;
         if (!sessionActive()) throw new DOMException("Scan status no longer belongs to this window", "AbortError");
-        const next = await getMusicStatus(signal);
-        if (!signal.aborted && scope === catalogScope.current && sessionActive()) {
-          onScanStatus(next);
-          // The GET describes the current scanner, not the lost POST receipt.
-          if (checkingScan) setScanReceipt("observed");
-        }
+        await readScanStatus(signal);
         return null;
       },
     },
     client,
   );
-  const readScanStatus = () => {
-    if (checkingScan && sessionActive()) void scanStatus.refetch({ cancelRefetch: false });
-  };
   const rescan = () => {
-    if (library && !scanUnknown && !scanning) startScan();
+    if (library && !scanning) startScan();
   };
 
   // A slow partial read can finish across several status polls. Switch
@@ -582,92 +484,25 @@ function MemberMusicPanel({ userId, onOpenFiles }: Props) {
     client,
   );
   const catalogRefresh =
-    !sourcePending &&
-    (!scanReceipt || scanReceipt === "observed") &&
-    !scanning &&
-    status &&
-    !status.scan.error &&
-    outdated
+    !sourcePending && !scanning && status && !status.scan.error && outdated
       ? !catalog.isFetching && (catalog.isError || (catalog.data !== undefined && catalog.data < status.version))
         ? "failed"
         : "reading"
       : undefined;
   const retryCatalog = () => void catalog.refetch();
 
-  const pendingHistoryPlays = useRef(0);
-  const recentRecovery = useRef<RecentRecovery | undefined>(undefined);
-  const [recentProgress, setRecentProgress] = useState<{ intent: RecentRecovery; failed: boolean }>();
-  const prepareRecentRecovery = useCallback(
-    (signal: AbortSignal, phase: "deleting" | "ready") => {
-      const filter = { queryKey: [...openingKeys(loadAttempt), `recent:${recentRevision}`], exact: true } as const;
-      const owner = client.getQueryCache().find(filter);
-      const ownsQuery = () => owner !== undefined && owner === client.getQueryCache().find(filter);
-      const ownsRead = () => writeSignal() === signal && ownsQuery() && owner?.isActive() === true;
-      const recovery: RecentRecovery = {
-        phase,
-        playNeedsRead: phase === "ready",
-        generation: 0,
-        ownsRead,
-        ownsQuery,
-        retryRead: () => {
-          if (!ownsRead() || recentRecovery.current !== recovery || recovery.phase !== "failed") return;
-          recovery.phase = "ready";
-          setRecentProgress({ intent: recovery, failed: false });
-          void recovery.flush();
-        },
-        cancelRead: () => void client.cancelQueries(filter),
-        flush: async () => {
-          if (
-            !ownsRead() ||
-            recentRecovery.current !== recovery ||
-            recovery.phase !== "ready" ||
-            pendingHistoryPlays.current
-          )
-            return;
-          const generation = recovery.generation;
-          recovery.phase = "reading";
-          const stillCurrent = () =>
-            ownsRead() && recentRecovery.current === recovery && recovery.generation === generation;
-          try {
-            await client.cancelQueries(filter);
-            if (!stillCurrent() || !owner) return;
-            await owner.fetch(undefined, { cancelRefetch: false });
-            if (stillCurrent()) {
-              recentRecovery.current = undefined;
-              setRecentProgress(undefined);
-            }
-          } catch {
-            if (!stillCurrent()) return;
-            recovery.phase = "failed";
-            setRecentProgress({ intent: recovery, failed: true });
-            toast({
-              tone: "error",
-              text:
-                recovery.clearResult === undefined
-                  ? "未能核对最新播放记录。"
-                  : recovery.clearResult
-                    ? "清空请求已完成，但未能读取最新播放记录。"
-                    : "清空结果未确认，也未能读取最新播放记录。",
-            });
-          }
-        },
-      };
-      return recovery;
+  const rereadRecent = useCallback(
+    async (signal: AbortSignal) => {
+      const items = await readRecent(signal);
+      setRecent(() => items);
     },
-    [client, loadAttempt, recentRevision, toast, writeSignal],
+    [readRecent, setRecent],
   );
   const onPlayed = useCallback(
     (trackId: string) => {
       const signal = writeSignal();
       if (!signal) return;
-      pendingHistoryPlays.current += 1;
-      const clear = recentRecovery.current;
-      if (clear?.phase === "reading" && clear.ownsRead()) {
-        clear.generation += 1;
-        clear.phase = "ready";
-        clear.cancelRead(); // synchronous Query cancel/revert before optimistic change
-      }
-      const updated = setRecent((current) => [
+      setRecent((current) => [
         {
           trackId,
           playedAt: new Date().toISOString(),
@@ -675,36 +510,11 @@ function MemberMusicPanel({ userId, onOpenFiles }: Props) {
         },
         ...current.filter((play) => play.trackId !== trackId),
       ]);
-      if (!updated) {
-        // Discard an initial read that might not include this play. Once
-        // early writes settle, Recent reads the server, never replays a POST.
-        cancelRecentRead();
-        setEarlyPlays((pending) => pending + 1);
-      }
-      const recovery = updated ? prepareRecentRecovery(signal, "ready") : undefined;
-      void recordPlay(trackId, signal)
-        .then((confirmed) => {
-          if (confirmed || !recovery?.ownsRead()) return;
-          const current = recentRecovery.current;
-          if (current?.ownsRead()) {
-            // Keep the play's obligation if a concurrent clear later fails.
-            current.playNeedsRead = true;
-            return;
-          }
-          recentRecovery.current = recovery;
-          setRecentProgress({ intent: recovery, failed: false });
-        })
-        .catch(() => undefined)
-        .finally(() => {
-          if (!updated) {
-            setEarlyPlays((pending) => pending - 1);
-            setRecentRevision((current) => current + 1);
-          }
-          pendingHistoryPlays.current -= 1;
-          void recentRecovery.current?.flush();
-        });
+      const write = recordPlay(trackId, signal);
+      playWrites.current = Promise.allSettled([playWrites.current, write]);
+      void write.catch(() => (ended(signal) ? undefined : rereadRecent(signal))).catch(() => undefined);
     },
-    [cancelRecentRead, prepareRecentRecovery, setRecent, writeSignal],
+    [ended, rereadRecent, setRecent, writeSignal],
   );
   const onError = useCallback(
     (track: Track) => {
@@ -725,7 +535,6 @@ function MemberMusicPanel({ userId, onOpenFiles }: Props) {
         status?.scan.state === "idle" &&
         status.scan.finishedAt &&
         !status.scan.error &&
-        !scanReceipt &&
         !scanStarting &&
         !sourcePending &&
         library.version === status.version,
@@ -758,353 +567,177 @@ function MemberMusicPanel({ userId, onOpenFiles }: Props) {
     else open({ kind: "folders" });
   };
 
-  // A whole-order PATCH must not cross an unresolved edit of this playlist.
-  // The tokens retain at most one intent and confirmation per edited ID in
-  // this window. A new edit expires its predecessor's undo immediately.
-  // Every write carries the window's write signal, so closing the window or
-  // an observed sign-out retires it.
-  const playlistEdits = useRef(new Map<string, PlaylistEdit>());
-  const [playlistChecks, setPlaylistChecks] = useState<Partial<Record<string, PlaylistCheck>>>({});
-  useLayoutEffect(
-    () => () => {
-      playlistEdits.current.clear();
-      void client.cancelQueries({ queryKey: ["music", "playlist-check", userId] });
-    },
-    [client, userId],
-  );
-  const markPlaylistCheck = useCallback((id: string, value?: PlaylistCheck) => {
-    setPlaylistChecks((current) => {
-      if (value) return { ...current, [id]: value };
-      const next = { ...current };
-      delete next[id];
-      return next;
-    });
-  }, []);
-  const replacePlaylist = useCallback(
-    (id: string, list: Playlist | null) => {
-      setPlaylists((current) =>
-        list ? current.map((item) => (item.id === id ? list : item)) : current.filter((item) => item.id !== id),
-      );
+  // Playlists with a write under way: true until it is answered, false during
+  // the read after a failure.
+  const playlistWrites = useRef(new Map<string, boolean>());
+  const changePlaylists = useCallback(
+    (change: (lists: Playlist[]) => Playlist[]) => {
+      setPlaylists(change);
+      // An open menu names rows of the list it was opened on.
+      setMenu((open) => (open?.target.playlist ? undefined : open));
     },
     [setPlaylists],
   );
-  const settlePlaylist = useCallback(
-    (id: string, edit: PlaylistEdit, list: Playlist | null) => {
-      edit.state = "settled";
-      edit.intended = undefined;
-      edit.confirmed = list;
-      replacePlaylist(id, list);
-      setMenu((menu) => (menu?.target.playlist?.id === id ? undefined : menu));
-      if (!list) {
-        setHistory((history) => {
-          const current = history.at(-1);
-          return current?.kind === "playlist" && current.id === id ? [{ kind: "songs" }] : history;
-        });
-      }
+  // Another try at creating a playlist or adding songs could do it twice, so
+  // both wait for this read once their answer and the list were lost.
+  const [readPlaylistsFirst, setReadPlaylistsFirst] = useState<() => void>();
+  const holdAdding = useCallback((retry: () => void) => setReadPlaylistsFirst(() => retry), []);
+  const addingHeld = useCallback(() => {
+    if (!readPlaylistsFirst) return false;
+    toast({ tone: "error", text: playlistsUnread, action: { label: rereadLabel, run: readPlaylistsFirst } });
+    return true;
+  }, [readPlaylistsFirst, toast]);
+  const rereadPlaylists = useCallback(
+    async (signal: AbortSignal) => {
+      const items = await listPlaylists(signal);
+      changePlaylists((lists) =>
+        items.map((item) => (playlistWrites.current.get(item.id) && lists.find(({ id }) => id === item.id)) || item),
+      );
+      setReadPlaylistsFirst(undefined);
     },
-    [replacePlaylist],
+    [changePlaylists],
   );
-  const checkPlaylist = async (id: string) => {
-    const edit = playlistEdits.current.get(id);
-    const key = ["music", "playlist-check", userId, id] as const;
-    if (
-      edit?.state !== "unknown" ||
-      edit.intended === undefined ||
-      !sessionActive() ||
-      client.isFetching({ queryKey: key, exact: true })
-    )
-      return;
-    const intended = edit.intended;
-    const current = () => edit.state === "unknown" && playlistEdits.current.get(id) === edit && sessionActive();
-    markPlaylistCheck(id, "checking");
-    try {
-      // The endpoint lists all playlists, but this GET owns only the target.
-      // Another playlist may have finished a newer edit while the GET was out.
-      const items = await client.fetchQuery({
-        queryKey: key,
-        queryFn: ({ signal }) => listPlaylists(signal),
-        staleTime: 0,
-      });
-      if (!current()) return;
-      const matches = items.filter((item) => item.id === id);
-      const actual = matches[0] ?? null;
-      if (matches.length > 1 || !observesPlaylistChange(actual, intended, edit.kind)) {
-        markPlaylistCheck(id, "unconfirmed");
-        return;
-      }
-      settlePlaylist(id, edit, actual);
-      markPlaylistCheck(id);
-      toast({
-        tone: "done",
-        text: actual ? "已读取歌单当前内容，可以继续编辑" : "当前列表已没有这个歌单",
-      });
-    } catch {
-      if (current()) markPlaylistCheck(id, "failed");
-    }
-  };
-  const editPlaylist = useCallback(
-    async (list: Playlist, change: PlaylistMutation, onSaved?: (saved: Playlist, current: () => boolean) => void) => {
-      const signal = writeSignal();
-      if (!playlistsReady || !signal) return;
+  // savePlaylist sends one change and shows the playlist the NAS answers with,
+  // or null once it is deleted. It resolves empty when the change failed.
+  const savePlaylist = useCallback(
+    async (
+      list: Playlist,
+      write: (signal: AbortSignal) => Promise<Playlist | null>,
+      { shown, hold }: { shown?: Playlist; hold?: (retry: () => void) => void } = {},
+    ) => {
       const { id } = list;
-      const last = playlistEdits.current.get(id);
-      if (last?.state === "pending" || last?.state === "unknown") {
-        toast({
-          tone: "error",
-          text: last.state === "pending" ? "这个歌单正在保存，请稍后再试" : "请先查看歌单当前内容",
-        });
+      const signal = writeSignal();
+      if (!signal) return;
+      if (playlistWrites.current.has(id)) {
+        toast({ tone: "error", text: "这个歌单正在保存，请稍后再试" });
         return;
       }
-      // The registry is updated before React paints the confirmed row. An
-      // already-rendered callback must not replace from the older snapshot.
-      if (
-        last?.confirmed !== undefined &&
-        (!matchesPlaylist(list, last.confirmed) || list.updatedAt !== last.confirmed?.updatedAt)
-      ) {
-        toast({ tone: "error", text: "歌单已更新，请重新选择后操作" });
-        return;
-      }
-      const expected = projectPlaylist(list, change);
-      if (expected && matchesPlaylist(list, expected)) return;
-      const edit: PlaylistEdit = { kind: change.kind, state: "pending", intended: expected };
-      playlistEdits.current.set(id, edit);
-      const current = () => playlistEdits.current.get(id) === edit && writeSignal() === signal;
-      const optimistic = change.kind === "replace";
-      if (optimistic) replacePlaylist(id, expected);
+      const show = (value: Playlist | null) =>
+        changePlaylists((lists) =>
+          value ? lists.map((item) => (item.id === id ? value : item)) : lists.filter((item) => item.id !== id),
+        );
+      playlistWrites.current.set(id, true);
+      if (shown) show(shown);
       try {
-        const saved = await writePlaylist(id, change, signal);
-        if (!current()) return;
-        if (!confirmsPlaylistWrite(saved, list, expected, change)) throw new APIError(200, "malformed_response");
-        settlePlaylist(id, edit, saved);
-        if (saved) onSaved?.(saved, current);
-        else toast({ tone: "done", text: `已删除歌单“${list.name}”` });
+        const saved = await write(signal);
+        if (ended(signal)) return;
+        show(saved);
+        return saved;
       } catch (caught) {
-        if (!current()) return;
-        if (optimistic) replacePlaylist(id, list);
-        const rejected =
-          caught instanceof APIError &&
-          ((change.kind !== "delete" && caught.status === 422 && caught.code === "validation_failed") ||
-            (caught.status === 404 && caught.code === "not_found") ||
-            (caught.status === 403 && caught.code === "not_allowed_for_vnas"));
-        if (rejected) {
-          edit.state = "settled";
-          edit.intended = undefined;
-          edit.confirmed = list;
-          toast({ tone: "error", text: messageOf(caught) });
-        } else {
-          edit.state = "unknown";
-          markPlaylistCheck(id, "unknown");
-          toast({
-            tone: "error",
-            text: "歌单修改未确认，请查看当前内容",
-            action: {
-              label: "查看歌单",
-              run: () => {
-                if (current()) open({ kind: "playlist", id });
-              },
-            },
-          });
-        }
+        playlistWrites.current.set(id, false);
+        if (shown) show(list);
+        await writeFailed(caught, signal, rereadPlaylists, hold);
       } finally {
-        if (current()) setMenu((open) => (open?.target.playlist?.id === id ? undefined : open));
+        playlistWrites.current.delete(id);
       }
     },
-    [markPlaylistCheck, open, playlistsReady, replacePlaylist, settlePlaylist, toast, writeSignal],
+    [changePlaylists, ended, rereadPlaylists, toast, writeFailed, writeSignal],
   );
-  const createIntent = useRef<{ phase: "creating" | "unknown" | "reading"; signal: AbortSignal } | undefined>(
-    undefined,
-  );
-  const [createRecovery, setCreateRecovery] = useState<"unknown" | "reading">();
+  const creating = useRef(false);
   const createPlaylistFlow = useCallback(
     async (ids: string[] = []) => {
       const signal = writeSignal();
-      if (!playlistsReady || !signal) return;
-      if (createIntent.current) {
-        toast({
-          tone: "error",
-          text: createIntent.current.phase === "creating" ? "正在创建歌单，请稍后再试" : "请先核对歌单",
-        });
+      if (!signal || addingHeld()) return;
+      if (creating.current) {
+        toast({ tone: "error", text: "正在创建歌单，请稍后再试" });
         return;
       }
-      const intent = { phase: "creating" as const, signal };
-      createIntent.current = intent;
-      const current = () => createIntent.current === intent && writeSignal() === signal;
+      const name = await prompt({ title: "新建歌单", label: "歌单名称", confirm: "创建", maxLength: 80 });
+      if (!name || ended(signal)) return;
+      creating.current = true;
       try {
-        const name = await prompt({ title: "新建歌单", label: "歌单名称", confirm: "创建", maxLength: 80 });
-        if (!name || !current()) return;
         const list = await createPlaylist(name, ids, signal);
-        if (!current()) return;
-        if (
-          list.name !== name.replace(/^\p{White_Space}+|\p{White_Space}+$/gu, "") ||
-          !sameOrder(list.trackIds, ids) ||
-          playlists.some((item) => item.id === list.id) ||
-          playlistEdits.current.has(list.id)
-        ) {
-          throw new APIError(201, "malformed_response");
-        }
-        setPlaylists((old) =>
-          old.some((item) => item.id === list.id) || playlistEdits.current.has(list.id) ? old : [...old, list],
-        );
+        if (ended(signal)) return;
+        setPlaylists((lists) => [...lists.filter((item) => item.id !== list.id), list]);
         toast({
           tone: "done",
           text: ids.length ? `已创建“${list.name}”，加入了 ${ids.length} 首` : `已创建歌单“${list.name}”`,
           action: { label: "查看", run: () => open({ kind: "playlist", id: list.id }) },
         });
       } catch (caught) {
-        if (!current()) return;
-        if (caught instanceof APIError && caught.status === 422 && caught.code === "validation_failed") {
-          toast({ tone: "error", text: messageOf(caught) });
-          return;
-        }
-        createIntent.current = { ...intent, phase: "unknown" };
-        setCreateRecovery("unknown");
-        toast({ tone: "error", text: "歌单创建结果未确认，请先核对歌单。" });
+        await writeFailed(caught, signal, rereadPlaylists, holdAdding);
       } finally {
-        if (createIntent.current === intent) createIntent.current = undefined;
+        creating.current = false;
       }
     },
-    [open, playlists, playlistsReady, prompt, setPlaylists, toast, writeSignal],
+    [addingHeld, ended, holdAdding, open, prompt, rereadPlaylists, setPlaylists, toast, writeFailed, writeSignal],
   );
-  const checkCreatedPlaylist = async () => {
-    const intent = createIntent.current;
-    if (intent?.phase !== "unknown" || writeSignal() !== intent.signal) return;
-    intent.phase = "reading";
-    setCreateRecovery("reading");
-    const current = () => createIntent.current === intent && writeSignal() === intent.signal;
-    try {
-      const items = await listPlaylists(intent.signal);
-      if (!current()) return;
-      if (new Set(items.map((item) => item.id)).size !== items.length) throw new APIError(200, "malformed_response");
-      setPlaylists((old) => {
-        const known = new Set(old.map((item) => item.id));
-        return [...old, ...items.filter((item) => !known.has(item.id) && !playlistEdits.current.has(item.id))];
-      });
-      createIntent.current = undefined;
-      setCreateRecovery(undefined);
-      toast({ tone: "done", text: "已核对当前歌单，无法确认上次创建结果。" });
-    } catch {
-      if (!current()) return;
-      intent.phase = "unknown";
-      setCreateRecovery("unknown");
-      toast({ tone: "error", text: "未能读取歌单，请重试核对。" });
-    }
-  };
   const addToPlaylistFlow = useCallback(
-    (playlistId: string | undefined, ids: string[]) => {
-      if (!ids.length || !playlistsReady || !writeSignal()) return;
-      if (!playlistId) {
-        void createPlaylistFlow(ids);
-        return;
-      }
+    async (playlistId: string | undefined, ids: string[]) => {
+      if (!ids.length) return;
+      if (!playlistId) return createPlaylistFlow(ids);
       const list = playlists.find((item) => item.id === playlistId);
-      if (!list) return;
-      void editPlaylist(list, { kind: "append", trackIds: ids }, (saved) => {
+      if (!list || addingHeld()) return;
+      const saved = await savePlaylist(list, (signal) => addToPlaylist(playlistId, ids, signal), { hold: holdAdding });
+      if (saved)
         toast({ tone: "done", text: `已加入歌单“${saved.name}”${ids.length > 1 ? `（${ids.length} 首）` : ""}` });
-      });
     },
-    [createPlaylistFlow, editPlaylist, playlists, playlistsReady, toast, writeSignal],
+    [addingHeld, createPlaylistFlow, holdAdding, playlists, savePlaylist, toast],
   );
-  const changePlaylist = (
-    list: Playlist,
-    trackIds: string[],
-    onSaved?: (saved: Playlist, current: () => boolean) => void,
-  ) => {
-    void editPlaylist(list, { kind: "replace", trackIds }, onSaved);
+  const orderPlaylist = (list: Playlist, trackIds: string[], shown?: Playlist) =>
+    savePlaylist(list, (signal) => updatePlaylist(list.id, { trackIds, updatedAt: list.updatedAt }, signal), { shown });
+  const reorderPlaylist = (list: Playlist, trackIds: string[]) => {
+    if (!sameOrder(trackIds, list.trackIds)) void orderPlaylist(list, trackIds, { ...list, trackIds });
   };
   const renamePlaylist = async (list: Playlist) => {
-    if (!playlistsReady || !writeSignal()) return;
-    const name = (
-      await prompt({
-        title: "重命名歌单",
-        label: "歌单名称",
-        value: list.name,
-        confirm: "保存",
-        maxLength: 80,
-      })
-    )?.trim();
-    if (!name || name === list.name) return;
-    await editPlaylist(list, { kind: "rename", name });
+    const name = await prompt({
+      title: "重命名歌单",
+      label: "歌单名称",
+      value: list.name,
+      confirm: "保存",
+      maxLength: 80,
+    });
+    if (name && name !== list.name) await savePlaylist(list, (signal) => updatePlaylist(list.id, { name }, signal));
   };
   const removePlaylist = async (list: Playlist) => {
-    if (!playlistsReady || !writeSignal()) return;
     const ok = await confirm({
       title: "删除歌单",
       message: <>删除“{list.name}”后无法恢复。歌单里的歌曲文件不会被删除。</>,
       confirm: "删除",
       danger: true,
     });
-    if (!ok) return;
-    await editPlaylist(list, { kind: "delete" });
+    if (!ok || (await savePlaylist(list, (signal) => deletePlaylist(list.id, signal))) !== null) return;
+    setHistory((history) => {
+      const current = history.at(-1);
+      return current?.kind === "playlist" && current.id === list.id ? [{ kind: "songs" }] : history;
+    });
+    toast({ tone: "done", text: `已删除歌单“${list.name}”` });
   };
-  const removeFromPlaylist = (playlistId: string, positions: number[]) => {
+  const removeFromPlaylist = async (playlistId: string, positions: number[]) => {
     const list = playlists.find((item) => item.id === playlistId);
     if (!list) return;
     const drop = new Set(positions);
-    changePlaylist(
+    const saved = await orderPlaylist(
       list,
       list.trackIds.filter((_, position) => !drop.has(position)),
-      (saved, current) => {
-        toast({
-          tone: "done",
-          text: `已从“${saved.name}”移除 ${drop.size} 首`,
-          action: {
-            label: "撤销",
-            run: () => {
-              if (!current()) {
-                toast({ tone: "error", text: "歌单已有其他操作，无法撤销这次移除" });
-                return;
-              }
-              changePlaylist(saved, list.trackIds);
-            },
-          },
-        });
-      },
     );
+    if (!saved) return;
+    toast({
+      tone: "done",
+      text: `已从“${saved.name}”移除 ${drop.size} 首`,
+      action: { label: "撤销", run: () => void orderPlaylist(saved, list.trackIds) },
+    });
   };
 
+  const [clearing, setClearing] = useState(false);
   const clearHistory = async () => {
-    const catalogAtOpen = catalogScope.current;
-    const signalAtOpen = recentItems && writeSignal();
-    if (!signalAtOpen) return;
-    const clear = prepareRecentRecovery(signalAtOpen, "deleting");
-    const { ownsRead } = clear;
-    const busy = () => recentRecovery.current?.ownsRead();
-    if (!ownsRead() || busy()) return;
+    const signal = writeSignal();
     const ok = await confirm({
       title: "清空播放记录",
       message: "最近播放的列表会被清空，不影响歌曲和收藏。",
       confirm: "清空",
       danger: true,
     });
-    if (!ok || !ownsRead() || catalogAtOpen !== catalogScope.current) return;
-    if (busy()) return;
-
-    recentRecovery.current = clear;
-    setRecentProgress({ intent: clear, failed: false });
-    let confirmed: boolean;
+    if (!ok || !signal || ended(signal)) return;
+    setClearing(true);
     try {
-      confirmed = await clearRecent(signalAtOpen);
+      await clearRecent(signal);
+      setRecent(() => []);
     } catch (caught) {
-      if (ownsRead() && recentRecovery.current === clear) toast({ tone: "error", text: messageOf(caught) });
-      if (recentRecovery.current === clear) {
-        if (ownsRead() && clear.playNeedsRead) {
-          clear.phase = "ready";
-          await clear.flush();
-          return;
-        }
-        recentRecovery.current = undefined;
-        if (ownsRead()) setRecentProgress(undefined);
-      }
-      return;
+      await writeFailed(caught, signal, rereadRecent);
+    } finally {
+      setClearing(false);
     }
-    if (!ownsRead() || recentRecovery.current !== clear) {
-      if (recentRecovery.current === clear) recentRecovery.current = undefined;
-      return;
-    }
-    if (!confirmed) toast({ tone: "error", text: "未收到清空确认，正在读取最新播放记录。" });
-    clear.clearResult = confirmed;
-    clear.phase = "ready";
-    await clear.flush();
   };
 
   const saveSources = async (custom: boolean, items: Array<{ spaceId: string; folderId?: string }>) => {
@@ -1200,7 +833,6 @@ function MemberMusicPanel({ userId, onOpenFiles }: Props) {
       player,
       favorites,
       favoritesReady,
-      favoriteLocked,
       playlists,
       playlistsPending,
       open,
@@ -1214,7 +846,6 @@ function MemberMusicPanel({ userId, onOpenFiles }: Props) {
       player,
       favorites,
       favoritesReady,
-      favoriteLocked,
       playlists,
       playlistsPending,
       open,
@@ -1396,7 +1027,7 @@ function MemberMusicPanel({ userId, onOpenFiles }: Props) {
     const progress = status?.scan.total ? `（${status.scan.done} / ${status.scan.total}）` : "";
     content = (
       <LibraryEmpty
-        scanState={scanStarting ? "starting" : scanUnknown ? "unknown" : scanning ? "scanning" : undefined}
+        scanState={scanning ? "scanning" : scanStarting || !status ? "waiting" : undefined}
         progress={progress}
         volumeOffline={status?.scan.error === "volume_unavailable"}
         onOpenFiles={onOpenFiles}
@@ -1444,18 +1075,9 @@ function MemberMusicPanel({ userId, onOpenFiles }: Props) {
           </>
         );
         break;
-      case "recent": {
-        const progress = recentProgress?.intent.ownsQuery() ? recentProgress : undefined;
-        content = (
-          <RecentView
-            recent={recent}
-            onClear={() => void clearHistory()}
-            clearBusy={Boolean(progress)}
-            onClearRetry={progress?.failed ? progress.intent.retryRead : undefined}
-          />
-        );
+      case "recent":
+        content = <RecentView recent={recent} onClear={() => void clearHistory()} clearing={clearing} />;
         break;
-      }
       case "favorites":
         content = <FavoritesView order={favoriteOrder} />;
         break;
@@ -1464,11 +1086,9 @@ function MemberMusicPanel({ userId, onOpenFiles }: Props) {
         content = (
           <PlaylistView
             playlist={list}
-            check={playlistChecks[place.id]}
-            onCheck={() => void checkPlaylist(place.id)}
             onRename={() => list && void renamePlaylist(list)}
             onDelete={() => list && void removePlaylist(list)}
-            onReorder={(positions, to) => list && changePlaylist(list, moveRows(list.trackIds, positions, to))}
+            onReorder={(positions, to) => list && reorderPlaylist(list, moveRows(list.trackIds, positions, to))}
           />
         );
         break;
@@ -1509,27 +1129,14 @@ function MemberMusicPanel({ userId, onOpenFiles }: Props) {
           searchRef={searchRef}
           status={status}
           libraryReady={Boolean(library)}
-          scanRequest={
-            scanStarting
-              ? "starting"
-              : scanUnknown
-                ? scanStatus.isFetching
-                  ? "checking"
-                  : scanStatus.isError
-                    ? "check-failed"
-                    : "unknown"
-                : scanReceipt
-          }
+          scanStarting={scanStarting}
           catalogRefresh={catalogRefresh}
           onRetryCatalog={retryCatalog}
-          onReadScanStatus={readScanStatus}
           counts={counts}
           onPlace={open}
           onQuery={setQuery}
           onCreatePlaylist={(ids) => void createPlaylistFlow(ids)}
-          createRecovery={createRecovery}
-          canCreatePlaylist={playlistsReady && !createRecovery}
-          onCheckCreate={() => void checkCreatedPlaylist()}
+          onReadPlaylists={readPlaylistsFirst}
           onRescan={rescan}
           onSources={openSources}
         />
@@ -1541,25 +1148,6 @@ function MemberMusicPanel({ userId, onOpenFiles }: Props) {
               </button>
             )}
           </div>
-          {favoriteLocked.size > 0 && (
-            <div className={styles.muFavoriteStatus}>
-              <p role="status">
-                {favoriteCheck === "observed"
-                  ? "已读取当前收藏状态，未确认的歌曲在本窗口仍不能修改。"
-                  : favoriteCheck === "failed"
-                    ? "暂未读到收藏状态，未确认的歌曲在本窗口仍不能修改。"
-                    : `${favoriteLocked.size} 首歌曲的收藏修改未确认，在本窗口不能再修改这些歌曲的收藏。`}
-              </p>
-              <button
-                type="button"
-                className={styles.muSecondary}
-                disabled={favoriteCheck === "reading"}
-                onClick={() => void checkFavorites()}
-              >
-                {favoriteCheck === "reading" ? "正在读取收藏状态…" : "查看收藏状态"}
-              </button>
-            </div>
-          )}
           <div className={styles.muContent} key={placeKey(place)}>
             {content}
           </div>

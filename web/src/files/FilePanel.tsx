@@ -1,4 +1,4 @@
-import { CircleAlert, CopyPlus, FolderUp, ShieldCheck, SkipForward } from "lucide-react";
+import { CircleAlert, CopyPlus, FolderUp, Play, ShieldCheck, SkipForward } from "lucide-react";
 import {
   FormEvent,
   DragEvent as ReactDragEvent,
@@ -13,6 +13,7 @@ import {
 } from "react";
 
 import { APIError } from "../api/client";
+import { afterFailedWrite, noAnswer, refusalReason, type WriteFailure } from "../api/unanswered";
 import type { FileEntry, Space } from "../api.generated";
 import { VersionsDialog } from "../backup/VersionsDialog";
 import { useWindowActive } from "../desktop/windowActivation";
@@ -27,7 +28,7 @@ import { useShares } from "../shares/SharesProvider";
 import { transferStore, type UploadTarget } from "../transfers/store";
 import { useToasts } from "../ui/feedback";
 import { useWindowShown } from "../ui/useWindowShown";
-import { createDirectory, unconfirmedFileReceipt } from "./api";
+import { createDirectory } from "./api";
 import { FileContextMenu, FileContextMenuState } from "./FileContextMenu";
 import { DeleteDialog, RenameDialog, type RenameError } from "./FileDialogs";
 import { FileDropReview } from "./FileDropReview";
@@ -76,33 +77,23 @@ type StoppedPaste = {
   confirmed: number;
   skipped: number;
   name: string;
+  // Empty when the NAS did not answer.
   reason: string;
-  // Why nothing was written: the name is taken there, or a folder was to go
-  // into itself. Without it the result is unknown, as after a lost response.
-  refused?: "name" | "inside" | "other";
-  // A success without its receipt may have written. This item stays out of
-  // the reusable batch, including in other folders, until it is acknowledged.
-  receiptUnconfirmed?: true;
-  // A refusal of a deliberate retry cannot settle its earlier lost reply.
-  earlierResultUnconfirmed?: true;
+  // The name is taken: what to do with it is asked.
+  taken: boolean;
+  // Something may have been written: pasting goes on after the folder was read.
+  unsure: boolean;
   // The answer to this paste's earlier name conflict, which covers later ones.
   choice?: PasteConflictChoice;
 };
 type PasteClipboard = FileClipboard & { stops?: StoppedPaste[] };
 
+// Where moving to the recycle bin stopped, by the scope of the folder.
+type StoppedRemoval = { scope: string; done: number; unsent: number; name: string; reason: string };
+
 // The server answers a taken name before it writes anything.
 const nameTaken = (caught: unknown) =>
   caught instanceof APIError && caught.status === 409 && caught.code === "name_conflict";
-const fileWriteRefused = (caught: unknown) =>
-  caught instanceof APIError &&
-  ([400, 401, 403, 404, 409, 422, 423].includes(caught.status) ||
-    (caught.status === 507 && caught.code === "insufficient_storage"));
-const receiptUnconfirmedText = "NAS 返回的内容不足以确认这次操作";
-
-// Where a write stopped with its result unknown, and whether the listing
-// there was up to date at the last render.
-type Stopped = { spaceID: string; parentID: string; listingWasReady: boolean };
-type StoppedRename = Stopped & { before: string; after: string };
 
 // Check the entire original selection, not the visible rows that survived a
 // refresh. A stable ID can now have another name or parent. Only an accepted
@@ -126,14 +117,6 @@ function changedTargets(entries: FileEntry[], targets: FileEntry[]) {
   // after focus returns to the list must not act on the remaining subset.
   return new Set(targets.map((entry) => entry.id));
 }
-
-type StoppedRemoval = Stopped & {
-  confirmed: number;
-  unsent: number;
-  name: string;
-  reason: string;
-  refused: boolean;
-};
 
 // A paste looks for a free name starting from what the list shows as taken.
 // The limit only ends a search that the server would refuse forever.
@@ -191,6 +174,7 @@ export function FilePanel({
     setError,
     loadSpaces,
     reload,
+    reread,
     refreshVolume,
     listingFresh,
   } = useFileListing(receiptTarget);
@@ -208,16 +192,9 @@ export function FilePanel({
   const [collapsedSpaceIDs, setCollapsedSpaceIDs] = useState<string[]>([]);
   const [clipboard, setClipboard] = useState<PasteClipboard>();
   const stoppedHere = clipboard?.stops?.find((stop) => stop.spaceID === spaceID && stop.parentID === parentID);
-  const quarantined = new Set(clipboard?.stops?.filter((stop) => stop.receiptUnconfirmed).map((stop) => stop.sourceID));
-  const reusableClipboard =
-    clipboard && quarantined.size
-      ? { ...clipboard, entries: clipboard.entries.filter((entry) => !quarantined.has(entry.id)) }
-      : clipboard;
   const unpasted =
     clipboard && stoppedHere
-      ? clipboard.entries
-          .slice(clipboard.entries.findIndex((entry) => entry.id === stoppedHere.sourceID))
-          .filter((entry) => !quarantined.has(entry.id)).length
+      ? clipboard.entries.length - clipboard.entries.findIndex((entry) => entry.id === stoppedHere.sourceID)
       : 0;
   const [activity, setActivity] = useState("");
   const { prepare, preparing } = useDownloadPreparation(userID);
@@ -230,8 +207,7 @@ export function FilePanel({
   const { toast, element: creationToasts } = useToasts();
   const [renaming, setRenaming] = useState<FileEntry>();
   // Why the last save in the rename dialog failed.
-  const [renameError, setRenameError] = useState<RenameError & { afterRequest?: true }>();
-  const [stoppedRename, setStoppedRename] = useState<StoppedRename>();
+  const [renameError, setRenameError] = useState<RenameError>();
   const [pendingDelete, setPendingDelete] = useState<FileEntry[]>();
   const [confirmationEpoch, setConfirmationEpoch] = useState(listingDenialEpoch);
   // History keeps the file's opening location even when a transfer opens another folder.
@@ -243,20 +219,6 @@ export function FilePanel({
   const [uploadMenuOpen, setUploadMenuOpen] = useState(false);
   const [dragging, setDragging] = useState(false);
   const [stoppedRemoval, setStoppedRemoval] = useState<StoppedRemoval>();
-  const stoppedAt = <Stop extends Stopped>(stop: Stop | undefined) =>
-    stop?.spaceID === spaceID && stop.parentID === parentID ? stop : undefined;
-  const removalHere = stoppedAt(stoppedRemoval);
-  const renameHere = stoppedAt(stoppedRename);
-  const removalChanged = removalHere && removalHere.listingWasReady !== listingFresh;
-  const renameChanged = renameHere && renameHere.listingWasReady !== listingFresh;
-  if (removalChanged) setStoppedRemoval({ ...removalHere, listingWasReady: listingFresh });
-  if (renameChanged) setStoppedRename({ ...renameHere, listingWasReady: listingFresh });
-  // Selections made while the affected listing was stale are not a fresh
-  // choice, even if an item still appears after the read.
-  if (listingFresh && (removalChanged || renameChanged)) {
-    setSelectedItemID("");
-    setSelectedItemIDs([]);
-  }
   const managerRef = useRef<HTMLDivElement>(null);
   const listRef = useRef<HTMLDivElement>(null);
   const windowShown = useWindowShown(managerRef);
@@ -427,7 +389,7 @@ export function FilePanel({
     items: selectedItems,
     item: selectedItem,
     order,
-    clipboard: reusableClipboard,
+    clipboard,
     spaceID,
     parentID,
     viewing: Boolean(viewing),
@@ -435,14 +397,14 @@ export function FilePanel({
     busy: Boolean(activity),
   });
   // At a stopped destination, only the explicit continuation may send writes.
-  const renameNeedsRead = Boolean(renameHere && !listingFresh);
-  const renameBlocked = listingUnavailable || renameNeedsRead;
-  const can =
-    stoppedHere || renameBlocked
-      ? { ...available, paste: available.paste && !stoppedHere, rename: available.rename && !renameBlocked }
-      : available;
-  const canAcknowledgeReceipt = listingFresh && !activity && !viewing;
-  const canRemove = can.mutate && !listingUnavailable && (!removalHere || listingFresh);
+  const can = {
+    ...available,
+    paste: available.paste && !stoppedHere,
+    rename: available.rename && !listingUnavailable,
+  };
+  const pasteReady = available.paste && (!stoppedHere?.unsure || listingFresh);
+  const removalHere = stoppedRemoval?.scope === orderScope ? stoppedRemoval : undefined;
+  const canRemove = can.mutate && !listingUnavailable;
   // A successful tail can arrive in the same render batch as a denial. It
   // allows a new confirmation but cannot restore a draft opened before it.
   const confirmationUnavailable = listingUnavailable || confirmationEpoch !== listingDenialEpoch;
@@ -461,8 +423,6 @@ export function FilePanel({
     const visible = new Set(selectedItems.map((item) => item.id));
     setSelectedItemIDs((ids) => ids.filter((id) => !retired.has(id) && !visible.has(id)));
     setSelectedItemID("");
-    if (confirmationUnavailable && renaming && renameError?.afterRequest)
-      setError(`“${renaming.name}”的重命名未确认：${renameError.text}`);
     setReselect(confirmationUnavailable ? (listingUnavailable ? undefined : "unavailable") : "changed");
   } else if (pendingDelete && !activity && !canRemove) setPendingDelete(undefined);
   const canCreate = Boolean(spaceID) && !viewing && !activity && !unverified;
@@ -670,7 +630,7 @@ export function FilePanel({
     const containingScope = fileOrderKey(userID, spaceID, trail.at(-2)?.id ?? "");
     if (mayMoveSource || visibleScope === orderScope || visibleScope === containingScope) reload();
   };
-  const makeDirectory = async (name: string, form: HTMLFormElement) => {
+  const makeDirectory = async (name: string, form: HTMLFormElement): Promise<WriteFailure | undefined> => {
     const visit = activeVisit.current;
     if (!canCreate || !visit) return;
     const locationName = [selectedSpaceLabel, ...trail.map(({ name }) => name)].join(" / ");
@@ -685,13 +645,11 @@ export function FilePanel({
       }
       refreshListingAfterWrite(visible.scope);
     } catch (caught) {
+      const failure = await afterFailedWrite(caught, reread);
       const visible = activeVisit.current;
-      if (visible === visit && form.isConnected) throw caught;
-      else if (visible?.userID === visit.userID)
-        toast({
-          tone: "error",
-          text: `“${locationName} / ${name}”${fileWriteRefused(caught) ? "未创建" : "的创建结果未确认"}：${messageOf(caught)}`,
-        });
+      if (visible === visit && form.isConnected) return failure;
+      if (visible?.userID === visit.userID)
+        toast({ tone: "error", text: `新建“${locationName} / ${name}”：${failure.text}` });
     } finally {
       setActivity("");
     }
@@ -733,22 +691,15 @@ export function FilePanel({
     },
   };
   const pasteEntry = async (continuation?: StoppedPaste, answer?: PasteConflictChoice) => {
-    if (!clipboard || continuation !== stoppedHere) return;
-    if (continuation?.receiptUnconfirmed ? !canAcknowledgeReceipt : !available.paste) return;
-    // An unknown result has to be checked against a fresh list first; a
-    // refusal certainly wrote nothing.
-    if (continuation && !continuation.refused && !listingFresh) return;
+    if (!clipboard || continuation !== stoppedHere || !pasteReady) return;
     const { entries: sources, mode } = clipboard;
     const visit = activeVisit.current;
-    const updateThisClipboard = (next: PasteClipboard | undefined) =>
-      setClipboard((current) => (current === clipboard ? next : current));
     const start = continuation ? sources.findIndex((source) => source.id === continuation.sourceID) : 0;
-    if (start < 0) return;
-    const pending = sources.slice(start).filter((source) => !quarantined.has(source.id));
-    const consumed = new Set(continuation?.receiptUnconfirmed ? [continuation.sourceID] : []);
+    const pending = sources.slice(start);
+    const consumed = new Set<string>();
     const otherStops = clipboard.stops?.filter((stop) => stop !== continuation) ?? [];
-    // A skip after checking an uncertain write applies only to that item, as does skipping a folder inside itself.
-    const choice = continuation?.refused === "name" ? answer : continuation?.choice;
+    // Skipping an item that failed for another reason applies to that item only.
+    const choice = continuation?.taken ? answer : continuation?.choice;
     // Names that differ only in case count as the same one.
     const taken = new Set(entries.map((entry) => entry.name.toLowerCase()));
     let skipped = 0;
@@ -762,9 +713,9 @@ export function FilePanel({
       const stopped = continuation?.sourceID === source.id ? continuation : undefined;
       if (stopped && answer === "skip") return false;
       if (trail.some((folder) => folder.id === source.id)) throw new Error("a folder cannot go into itself");
-      // After an unknown result the same name goes out again: if that write
-      // landed, the name can be taken or a cross-space move can have consumed the source ID.
-      const resent = stopped && !stopped.refused ? stopped.name : undefined;
+      // The same name goes out again: if the first request took effect after
+      // all, the name is taken now and is asked about, not pasted twice.
+      const resent = stopped && !stopped.taken ? stopped.name : undefined;
       // A copy beside its original always takes another name, without asking.
       const nameAt = (number: number) => (here ? duplicateFileName : numberedFileName)(source, number);
       const renames = here || choice === "rename";
@@ -789,15 +740,10 @@ export function FilePanel({
     // elsewhere; what was skipped is still cut.
     const settle = (stop?: StoppedPaste) => {
       const left = sources.filter((entry) => !consumed.has(entry.id));
-      const leftIDs = new Set(left.map((entry) => entry.id));
-      // A rejection elsewhere cannot resolve an unacknowledged write here.
-      const stops = otherStops.filter((prior) => leftIDs.has(prior.sourceID));
-      updateThisClipboard(left.length ? { mode, entries: left, stops: stop ? [...stops, stop] : stops } : undefined);
+      const stops = otherStops.filter((prior) => !consumed.has(prior.sourceID));
+      const next = left.length ? { mode, entries: left, stops: stop ? [...stops, stop] : stops } : undefined;
+      setClipboard((current) => (current === clipboard ? next : current));
     };
-    if (!pending.length) {
-      settle();
-      return;
-    }
     setActivity(`${mode === "copy" ? "正在复制" : "正在移动"} ${pending.length} 个项目…`);
     try {
       for (const source of pending) {
@@ -812,27 +758,12 @@ export function FilePanel({
         setSelectedItemIDs([]);
       }
     } catch (caught) {
-      // A lost response does not prove the write failed. Keep the first
-      // unacknowledged item; never replay it merely because the list refreshed.
       const source = pending[done + skipped];
       const inside = trail.some((folder) => folder.id === source.id);
-      const missingReceipt = unconfirmedFileReceipt(caught);
-      const crossSpace = mode === "move" && source.spaceId !== spaceID;
-      const knownRefusal = fileWriteRefused(caught);
-      const earlierUnknown =
-        continuation?.sourceID === source.id &&
-        !continuation.receiptUnconfirmed &&
-        (!continuation.refused || continuation.earlierResultUnconfirmed);
-      // A cross-space move can finish its copy before recycling fails. The
-      // name-conflict response is the one refusal before the copy starts.
-      const refused = inside
-        ? "inside"
-        : nameTaken(caught)
-          ? "name"
-          : !crossSpace && !earlierUnknown && knownRefusal
-            ? "other"
-            : undefined;
-      const checkCopy = crossSpace && knownRefusal && !refused;
+      const conflict = nameTaken(caught);
+      const reason = inside ? "文件夹不能放进它自己里面" : refusalReason(caught);
+      // A move to another space can finish its copy before it is refused.
+      const copied = !inside && !conflict && mode === "move" && source.spaceId !== spaceID;
       settle({
         spaceID,
         parentID,
@@ -840,16 +771,9 @@ export function FilePanel({
         confirmed: (continuation?.confirmed ?? 0) + done,
         skipped: (continuation?.skipped ?? 0) + skipped,
         name: targetName,
-        reason: inside
-          ? "文件夹不能放进它自己里面"
-          : missingReceipt
-            ? receiptUnconfirmedText
-            : checkCopy
-              ? `${messageOf(caught)}；目标目录可能已生成副本`
-              : messageOf(caught),
-        refused,
-        receiptUnconfirmed: missingReceipt || undefined,
-        earlierResultUnconfirmed: earlierUnknown || undefined,
+        reason: reason && copied ? `${reason}；目标目录可能已生成副本` : reason,
+        taken: conflict,
+        unsure: copied || !reason,
         choice,
       });
     } finally {
@@ -861,6 +785,12 @@ export function FilePanel({
       }
       setActivity("");
     }
+  };
+  // renameFailed says in the dialog why the name was not saved. The list it
+  // reads again closes the dialog when the item has changed.
+  const renameFailed = async (caught?: unknown) => {
+    const failure = await afterFailedWrite(caught, reread);
+    setRenameError({ ...failure, invalidName: nameErrorText(caught) !== undefined });
   };
   const renameEntry = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
@@ -887,54 +817,30 @@ export function FilePanel({
       setSelectedItemIDs([]);
       reload();
     } catch (caught) {
-      if (activeVisit.current !== visit) return;
-      if (unconfirmedFileReceipt(caught)) {
-        setStoppedRename({
-          spaceID: renaming.spaceId,
-          parentID: renaming.parentId ?? "",
-          before: renaming.name,
-          after: name,
-          listingWasReady: false,
-        });
-        setRenaming(undefined);
-        setSelectedItemID("");
-        setSelectedItemIDs((ids) => ids.filter((id) => id !== renaming.id));
-        reload();
-      } else {
-        setRenameError({
-          text: messageOf(caught),
-          invalidName: nameErrorText(caught) !== undefined,
-          afterRequest: true,
-        });
-      }
+      await renameFailed(caught);
     } finally {
       setActivity("");
     }
   };
   const removeEntry = async () => {
     if (!pendingDelete?.length || !canRemove || retired) return;
-    const location = { spaceID: pendingDelete[0].spaceId, parentID: pendingDelete[0].parentId ?? "" };
-    let confirmed = 0;
+    let done = 0;
+    setStoppedRemoval(undefined);
     setActivity(`正在移动 ${pendingDelete.length} 个项目…`);
     try {
       for (const entry of pendingDelete) {
+        // not_found stops too: a file saved again over SMB has another ID and
+        // is still in the folder.
         await deleteFile(entry);
-        confirmed++;
+        done++;
       }
-      setStoppedRemoval((current) =>
-        current?.spaceID === location.spaceID && current.parentID === location.parentID ? undefined : current,
-      );
     } catch (caught) {
-      // A refreshed directory is not a receipt: the failed request may
-      // already have moved this item. Never send the old batch again.
       setStoppedRemoval({
-        ...location,
-        confirmed,
-        unsent: pendingDelete.length - confirmed - 1,
-        name: pendingDelete[confirmed].name,
-        reason: unconfirmedFileReceipt(caught) ? receiptUnconfirmedText : messageOf(caught),
-        refused: fileWriteRefused(caught),
-        listingWasReady: false,
+        scope: orderScope,
+        done,
+        unsent: pendingDelete.length - done - 1,
+        name: pendingDelete[done].name,
+        reason: refusalReason(caught),
       });
     } finally {
       setPendingDelete(undefined);
@@ -952,7 +858,6 @@ export function FilePanel({
     rename: () => {
       if (!can.rename) return;
       setConfirmationEpoch(listingDenialEpoch);
-      if (renameHere) setStoppedRename(undefined);
       setRenameError(undefined);
       setRenaming(selectedEntry);
     },
@@ -1160,101 +1065,55 @@ export function FilePanel({
             </button>
           </div>
         )}
-        {reusableClipboard && reusableClipboard.entries.length > 0 && (
+        {clipboard && (
           <div className={styles.fileClipboardState} role="status">
-            {reusableClipboard.mode === "copy" ? "已复制" : "已剪切"}
-            {reusableClipboard.entries.length === 1
-              ? `“${reusableClipboard.entries[0].name}”`
-              : ` ${reusableClipboard.entries.length} 个项目`}
-            {reusableClipboard.mode === "move" &&
-              reusableClipboard.entries.some((entry) => entry.spaceId !== spaceID) && (
-                <span>；跨空间移动后，源内容保留在原空间回收站，清空或到期前仍占用容量。</span>
-              )}
+            {clipboard.mode === "copy" ? "已复制" : "已剪切"}
+            {clipboard.entries.length === 1 ? `“${clipboard.entries[0].name}”` : ` ${clipboard.entries.length} 个项目`}
+            {clipboard.mode === "move" && clipboard.entries.some((entry) => entry.spaceId !== spaceID) && (
+              <span>；跨空间移动后，源内容保留在原空间回收站，清空或到期前仍占用容量。</span>
+            )}
           </div>
         )}
 
-        {stoppedHere?.refused && !viewing && (
-          <div className={`${styles.statusBanner} ${styles.pasteConflict}`} role="alert">
+        {stoppedHere && !viewing && (
+          <div className={`${styles.statusBanner} ${styles.pasteStop}`} role="alert">
             <CircleAlert />
             <span>
               已粘贴 {stoppedHere.confirmed} 项，{stoppedHere.skipped > 0 && `跳过 ${stoppedHere.skipped} 项，`}还剩{" "}
               {unpasted} 项。“{stoppedHere.name}”
-              {stoppedHere.refused === "other" || stoppedHere.earlierResultUnconfirmed ? "的本次请求被拒绝" : "未粘贴"}
-              ：{stoppedHere.reason}。{stoppedHere.earlierResultUnconfirmed && "此前发送的这项结果仍未确认。"}
-              {stoppedHere.refused === "name" && unpasted > 1 && "这一批的同名项目都按你的选择处理。"}
+              {stoppedHere.reason ? `未粘贴：${stoppedHere.reason}` : `粘贴时${noAnswer("目标目录")}`}。
+              {stoppedHere.taken && unpasted > 1 && "这一批的同名项目都按你的选择处理。"}
             </span>
             <div>
-              <button disabled={!available.paste} onClick={() => void pasteEntry(stoppedHere, "skip")}>
+              <button disabled={!pasteReady} onClick={() => void pasteEntry(stoppedHere, "skip")}>
                 <SkipForward />
                 跳过
               </button>
-              {stoppedHere.refused === "name" && (
-                <button disabled={!available.paste} onClick={() => void pasteEntry(stoppedHere, "rename")}>
+              {stoppedHere.taken ? (
+                <button disabled={!pasteReady} onClick={() => void pasteEntry(stoppedHere, "rename")}>
                   <CopyPlus />
                   保留两者
                 </button>
+              ) : (
+                // A folder can never go into itself.
+                !trail.some((folder) => folder.id === stoppedHere.sourceID) && (
+                  <button disabled={!pasteReady} onClick={() => void pasteEntry(stoppedHere)}>
+                    <Play />
+                    继续
+                  </button>
+                )
               )}
             </div>
           </div>
         )}
-        {stoppedHere?.receiptUnconfirmed && !viewing && (
-          <div className={`${styles.statusBanner} ${styles.error}`} role="alert" aria-label="粘贴结果">
-            <CircleAlert />
-            <span>
-              已确认完成 {stoppedHere.confirmed} 项。“{stoppedHere.name}”的粘贴结果未确认，请核对目标目录；
-              这项不会从当前剪贴板重发。{unpasted > 0 && `另有 ${unpasted} 项尚未发送。`}
-            </span>
-            <button disabled={Boolean(activity) || loading} onClick={reload}>
-              核对目标目录
-            </button>
-            <button disabled={!canAcknowledgeReceipt} onClick={() => void pasteEntry(stoppedHere)}>
-              {unpasted ? `核对后继续剩余 ${unpasted} 项` : "核对后结束"}
-            </button>
-          </div>
-        )}
 
-        {stoppedHere && !stoppedHere.refused && !stoppedHere.receiptUnconfirmed && !viewing && (
+        {removalHere && !viewing && (
           <div className={`${styles.statusBanner} ${styles.error}`} role="alert">
             <CircleAlert />
             <span>
-              已确认完成 {stoppedHere.confirmed} 项。粘贴停在“{stoppedHere.name}”：{stoppedHere.reason}
-              。请先核对目标目录。
-            </span>
-            <button disabled={!available.paste || !listingFresh} onClick={() => void pasteEntry(stoppedHere)}>
-              继续剩余 {unpasted} 项
-            </button>
-            <button disabled={!available.paste || !listingFresh} onClick={() => void pasteEntry(stoppedHere, "skip")}>
-              核对后跳过此项
-            </button>
-          </div>
-        )}
-
-        {renameHere && !viewing && (
-          <div className={`${styles.statusBanner} ${styles.error}`} role="alert" aria-label="重命名结果">
-            <CircleAlert />
-            <span>
-              “{renameHere.before}”改为“{renameHere.after}”的结果未确认。请核对当前目录，再重新选择。
-            </span>
-            <button disabled={Boolean(activity) || loading} onClick={reload}>
-              核对当前目录
-            </button>
-          </div>
-        )}
-
-        {removalHere && !viewing && (
-          <div className={`${styles.statusBanner} ${styles.error}`} role="alert" aria-label="移到回收站结果">
-            <CircleAlert />
-            <span>
-              {removalHere.confirmed
-                ? `已确认移到回收站 ${removalHere.confirmed} 项。`
-                : "尚未确认任何项目移到回收站。"}
-              “{removalHere.name}”{removalHere.refused ? "的请求被拒绝" : "的结果未确认"}：
-              <span>{removalHere.reason}</span>。{removalHere.unsent > 0 && `另有 ${removalHere.unsent} 项尚未发送。`}
-              {listingFresh
-                ? "请核对当前列表，再重新选择要移到回收站的项目。"
-                : loading
-                  ? "正在刷新文件列表。"
-                  : "请先刷新文件列表，再核对并重新选择。"}
+              {removalHere.done > 0 && `已完成 ${removalHere.done} 项。`}“{removalHere.name}”
+              {removalHere.reason ? `未移到回收站：${removalHere.reason}` : `移到回收站时${noAnswer()}`}。
+              {removalHere.unsent > 0 && `另有 ${removalHere.unsent} 项没有处理。`}
             </span>
           </div>
         )}
@@ -1264,6 +1123,7 @@ export function FilePanel({
             busy={!canCreate}
             onKeyDown={handleCreateFolderEscape}
             onCreate={makeDirectory}
+            onReread={reload}
             onCancel={() => setCreatingDirectory(false)}
           />
         )}
@@ -1401,6 +1261,10 @@ export function FilePanel({
           error={renameError}
           onCancel={() => setRenaming(undefined)}
           onEdit={() => setRenameError(undefined)}
+          onReread={() => {
+            setActivity("正在读取目录…");
+            void renameFailed().finally(() => setActivity(""));
+          }}
           onSubmit={(event) => void renameEntry(event)}
         />
       )}

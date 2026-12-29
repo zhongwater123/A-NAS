@@ -4,6 +4,7 @@
 
 - 产品 API 的类型与响应校验从契约生成（`src/*.generated.ts`），不手改、不手写接口类型；改契约见 [api/AGENTS.md](../api/AGENTS.md)。调用只经 `src/api/client.ts` 的 `client`。
 - 对话框、菜单、提示与悬浮卡片用 `radix-ui`，封装在 `src/ui/`；容量、时间与错误文案用 `src/lib/` 和 `src/api/errorMessages.ts`，不在功能里另写。新代码不为接口数据手写缓存、去重与轮询（迁移到 TanStack Query，#271）；一次计算内部的临时查表不在此列。
+- 写操作失败后怎么办只有一条规则（[规格](../docs/specs/web-errors-and-time.md#写操作失败之后)），用 `src/api/unanswered.ts`。不为单个窗口另加“结果未确认”的状态、“核对”按钮或写入限制：2026-12 每个窗口各写一套，是修复总在改上一次修复的主要原因。
 - 样式用 CSS Modules 与 `src/styles/tokens.css` 的令牌；窗口一律经 `src/ui/lazyCode.ts` 懒加载。首屏体积有上限（`.size-limit.js`），超出即构建失败。写操作和核对结果的代码随窗口加载，不在操作时才 `import()`：NAS 升级后，旧页面引用的分块文件已经没有，写操作会因此失败。
 - 界面设计与文案按[界面设计与文案](../docs/architecture/web-desktop.md#界面设计与文案)：一次到位、文案只写事实与操作、不动 `.desktop-shell` 的尺寸与溢出。
 - 测试：Vitest 与 Testing Library，请求由 MSW 按契约应答（`src/test/handlers/`），按角色与可访问名称查元素。单个文件：`npx vitest run src/<路径>`；类型检查：`npm run typecheck`。在编码工具里跑 Vitest 时加 `--reporter=default`，否则看不到通过的测试打印的报错。

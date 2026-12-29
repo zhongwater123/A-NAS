@@ -133,9 +133,9 @@ func BenchmarkSavePlaylistTracks(b *testing.B) {
 			}
 			b.ReportAllocs()
 			for b.Loop() {
-				got, err := s.UpdatePlaylist(b.Context(), actor, p.ID, PlaylistChange{TrackIDs: &ids})
-				if err != nil || !slices.Equal(got.TrackIDs, ids) {
-					b.Fatalf("got %d tracks, err=%v", len(got.TrackIDs), err)
+				p, err = s.UpdatePlaylist(b.Context(), actor, p.ID, PlaylistChange{TrackIDs: &ids, UpdatedAt: &p.UpdatedAt})
+				if err != nil || !slices.Equal(p.TrackIDs, ids) {
+					b.Fatalf("got %d tracks, err=%v", len(p.TrackIDs), err)
 				}
 			}
 		})
@@ -160,7 +160,7 @@ WHEN NEW.track_id = 'synthetic:reject' BEGIN SELECT RAISE(ABORT, 'fixture failur
 	replacement := slices.Repeat([]string{"new:repeat"}, 501)
 	replacement[500] = "synthetic:reject"
 	name := "Do not keep this"
-	if _, err := s.UpdatePlaylist(ctx, actor, p.ID, PlaylistChange{Name: &name, TrackIDs: &replacement}); err == nil {
+	if _, err := s.UpdatePlaylist(ctx, actor, p.ID, PlaylistChange{Name: &name, TrackIDs: &replacement, UpdatedAt: &p.UpdatedAt}); err == nil {
 		t.Fatal("expected the rejected insert to fail the save")
 	}
 	saved, err := readPlaylist(ctx, s.store.db, actor, p.ID)
@@ -253,7 +253,7 @@ func BenchmarkAppendTracksToPlaylist(b *testing.B) {
 				}
 				b.StopTimer()
 				empty := []string{}
-				if _, err := s.UpdatePlaylist(b.Context(), actor, p.ID, PlaylistChange{TrackIDs: &empty}); err != nil {
+				if _, err := s.UpdatePlaylist(b.Context(), actor, p.ID, PlaylistChange{TrackIDs: &empty, UpdatedAt: &result.UpdatedAt}); err != nil {
 					b.Fatal(err)
 				}
 				b.StartTimer()

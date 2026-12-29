@@ -131,7 +131,7 @@ const domains = {
     docker_runtime_outdated: "Docker 或 Docker Compose 版本过旧，无法把应用限制在它的文件夹内，请先升级",
     apps_unavailable: "无法连接容器代理",
   },
-  music: { not_found: "内容已不存在" },
+  music: { not_found: "内容已不存在", playlist_changed: "歌单已更改，请核对后再操作" },
   montage: {
     not_found: "项目或任务已不存在",
     no_song: "先选一首歌",

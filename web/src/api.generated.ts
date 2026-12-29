@@ -5317,7 +5317,7 @@ export interface paths {
         delete: operations["deleteMusicPlaylist"];
         options?: never;
         head?: never;
-        /** @description Renames the playlist and/or replaces its tracks in order. */
+        /** @description Renames the playlist and/or replaces its tracks in order. trackIds is the whole list and needs updatedAt, the value of the playlist it was made from; 409 playlist_changed when the playlist has changed since. */
         patch: operations["updateMusicPlaylist"];
         trace?: never;
     };
@@ -21380,6 +21380,8 @@ export interface operations {
                 "application/json": {
                     name?: string;
                     trackIds?: string[];
+                    /** Format: date-time */
+                    updatedAt?: string;
                 };
             };
         };
@@ -21394,6 +21396,7 @@ export interface operations {
                 };
             };
             404: components["responses"]["ProductError"];
+            409: components["responses"]["ProductError"];
             422: components["responses"]["ProductError"];
         };
     };
