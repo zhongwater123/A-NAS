@@ -3,10 +3,12 @@ package app
 import (
 	"context"
 	"errors"
+	"fmt"
 	"slices"
 	"sync"
 	"time"
 
+	"github.com/zhongwater123/A-NAS/internal/photosapi"
 	"github.com/zhongwater123/A-NAS/internal/videocut/domain"
 	"github.com/zhongwater123/A-NAS/internal/videocutcompute"
 )
@@ -33,8 +35,19 @@ const (
 	// the minute the vector index's connection may idle, the shortest of
 	// their idle times.
 	searchWarmEvery = 30 * time.Second
-	// searchWarmTimeout bounds reaching them once, a cold start included.
-	searchWarmTimeout = time.Minute
+	// searchWarmTimeout bounds reaching them once, a cold start of some
+	// twenty seconds included. It ends before the next one is due, so a
+	// Worker busy with something long delays neither the vector index, which
+	// is reached first, nor the other side.
+	searchWarmTimeout = 25 * time.Second
+	// filmPrepareTimeout bounds preparing one project's descriptions.
+	filmPrepareTimeout = time.Minute
+	// retrievalMemory is what the compute Worker's text model takes, 352 MiB
+	// (deploy/models/videocut-jd.json, memoryBytes), rounded up.
+	retrievalMemory = 384 << 20
+	// retrievalRoomEvery is how often memory is looked at again while there
+	// is too little for that model.
+	retrievalRoomEvery = 5 * time.Second
 	// searchWarmDocuments is how many beats' words the compute Worker, which
 	// does one thing at a time, is given at once: a fifth of a second of work.
 	searchWarmDocuments = 48
@@ -51,6 +64,9 @@ type searchWarmth struct {
 	// order their pages asked, and whether prepareFilms runs.
 	films     []warmFilm
 	preparing bool
+	// libraryAsked is whether the photo library's side, which frees memory
+	// for the search and takes most of it, has had its turn.
+	libraryAsked bool
 }
 
 type warmFilm struct{ owner, id string }
@@ -62,6 +78,9 @@ func (w *searchWarmth) hold(grantID string) (start bool) {
 	defer w.mu.Unlock()
 	w.grantID, w.until = grantID, time.Now().Add(searchWarmFor)
 	start, w.running = !w.running, true
+	if start {
+		w.libraryAsked = false
+	}
 	return start
 }
 
@@ -139,47 +158,119 @@ func (s *Store) KeepSearchWarm(ctx context.Context, owner, id string) {
 	}
 }
 
-// warmSearch reaches what the search needs every searchWarmEvery while a film
-// page is shown. A failure is logged when it begins: a search then starts
-// them itself.
+// warmSearch reaches both sides of the search every searchWarmEvery while a
+// film page is shown, each on its own: one that is slow or fails holds the
+// other back no more than its next turn.
 func (s *Store) warmSearch(ctx context.Context) {
-	failing := false
+	turn := time.NewTicker(searchWarmEvery)
+	defer turn.Stop()
+	library, worker := warmSide{name: "photo library"}, warmSide{name: "compute worker"}
 	for {
 		grantID, wanted := s.warmth.next()
 		if !wanted {
 			return
 		}
-		err := s.prepareSearch(ctx, grantID)
-		if ctx.Err() != nil {
-			return
-		}
-		if err != nil && !failing {
-			s.logger.WarnContext(ctx, "the film page's search could not be started ahead", "error", err)
-		}
-		failing = err != nil
+		var both sync.WaitGroup
+		both.Go(func() {
+			s.warmSide(ctx, &library, func(ctx context.Context) error { return s.prepareLibrary(ctx, grantID) })
+		})
+		both.Go(func() {
+			s.warmSide(ctx, &worker, func(ctx context.Context) error { return s.prepareRetrieval(ctx, nil) })
+		})
 		select {
 		case <-ctx.Done():
+		case <-turn.C:
+		}
+		// Both have ended by now (searchWarmTimeout).
+		both.Wait()
+		if ctx.Err() != nil {
 			return
-		case <-time.After(searchWarmEvery):
 		}
 	}
 }
 
-// prepareSearch starts both sides at once, as each takes seconds, and waits
-// until they run.
-func (s *Store) prepareSearch(ctx context.Context, grantID string) error {
-	ctx, cancel := context.WithTimeout(ctx, searchWarmTimeout)
+// warmSide is one side of the search kept ready, and whether it was not
+// reached the last time.
+type warmSide struct {
+	name    string
+	failing bool
+}
+
+// warmSide reaches one side once. Not reaching it is logged when it begins: a
+// search then starts it itself. One that does not answer in time is most
+// likely busy, and running.
+func (s *Store) warmSide(ctx context.Context, side *warmSide, prepare func(context.Context) error) {
+	within, cancel := context.WithTimeout(ctx, searchWarmTimeout)
 	defer cancel()
-	var library, worker error
-	var both sync.WaitGroup
-	if grants, ok := s.grants.(searchPreparer); ok {
-		both.Go(func() { library = grants.PrepareSearch(ctx, grantID) })
+	err := prepare(within)
+	if ctx.Err() != nil {
+		return
 	}
-	if compute, ok := s.jobCompute.(retrievalPreparer); ok {
-		both.Go(func() { worker = compute.PrepareRetrieval(ctx, nil) })
+	if err != nil && !side.failing {
+		if within.Err() != nil && !errors.Is(err, errNoRetrievalRoom) {
+			s.logger.InfoContext(ctx, "the film page's search was not reached in time; it is busy or starting", "side", side.name)
+		} else {
+			s.logger.WarnContext(ctx, "the film page's search could not be started ahead", "side", side.name, "error", err)
+		}
 	}
-	both.Wait()
-	return errors.Join(library, worker)
+	side.failing = err != nil
+}
+
+// prepareLibrary starts the photo library's side and waits until it runs.
+func (s *Store) prepareLibrary(ctx context.Context, grantID string) error {
+	defer s.warmth.libraryDone()
+	grants, ok := s.grants.(searchPreparer)
+	if !ok {
+		return nil
+	}
+	return grants.PrepareSearch(ctx, grantID)
+}
+
+func (w *searchWarmth) libraryDone() {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	w.libraryAsked = true
+}
+
+var errNoRetrievalRoom = errors.New("too little memory to load the search's text model ahead")
+
+// prepareRetrieval has the compute Worker load its text model and keep the
+// vectors of documents, once there is memory for it.
+func (s *Store) prepareRetrieval(ctx context.Context, documents []videocutcompute.SearchDocument) error {
+	compute, ok := s.jobCompute.(retrievalPreparer)
+	if !ok {
+		return nil
+	}
+	for !s.retrievalRoom() {
+		select {
+		case <-ctx.Done():
+			return fmt.Errorf("%w: %w", errNoRetrievalRoom, ctx.Err())
+		case <-time.After(retrievalRoomEvery):
+		}
+	}
+	return compute.PrepareRetrieval(ctx, documents)
+}
+
+// retrievalRoom reports whether the text model may be loaded ahead. Until the
+// photo library has had its turn, what its side takes is left free too: the
+// two would otherwise both count on the same memory. A Worker that holds the
+// model already is not reached either while memory is this short, and loses
+// nothing by it: it does not stop when idle.
+func (s *Store) retrievalRoom() bool {
+	if s.freeMemory == nil {
+		return true
+	}
+	free, err := s.freeMemory()
+	if err != nil {
+		return true
+	}
+	need := uint64(photosapi.SearchMemoryFloor + retrievalMemory)
+	s.warmth.mu.Lock()
+	defer s.warmth.mu.Unlock()
+	if !s.warmth.libraryAsked {
+		need += photosapi.SearchMemory
+	}
+	return free >= need
 }
 
 // prepareFilms prepares the descriptions of the projects asked for, one after
@@ -200,11 +291,10 @@ func (s *Store) prepareFilms(ctx context.Context) {
 // prepareFilm reads film's descriptions as its search would (retrieve), and
 // has the compute Worker keep their vectors.
 func (s *Store) prepareFilm(ctx context.Context, film warmFilm) error {
-	compute, ok := s.jobCompute.(retrievalPreparer)
-	if !ok || s.grants == nil {
+	if _, ok := s.jobCompute.(retrievalPreparer); !ok || s.grants == nil {
 		return nil
 	}
-	ctx, cancel := context.WithTimeout(ctx, searchWarmTimeout)
+	ctx, cancel := context.WithTimeout(ctx, filmPrepareTimeout)
 	defer cancel()
 	project, err := s.liveVenus(ctx, s.db, film.owner, film.id)
 	if errors.Is(err, domain.ErrNotFound) {
@@ -254,7 +344,7 @@ func (s *Store) prepareFilm(ctx context.Context, film warmFilm) error {
 		}
 	}
 	for some := range slices.Chunk(documents, searchWarmDocuments) {
-		if err := compute.PrepareRetrieval(ctx, some); err != nil {
+		if err := s.prepareRetrieval(ctx, some); err != nil {
 			return err
 		}
 	}

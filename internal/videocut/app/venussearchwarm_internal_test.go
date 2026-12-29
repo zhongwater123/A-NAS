@@ -11,6 +11,7 @@ import (
 	"testing/synctest"
 	"time"
 
+	"github.com/zhongwater123/A-NAS/internal/photosapi"
 	"github.com/zhongwater123/A-NAS/internal/videocutcompute"
 )
 
@@ -23,6 +24,7 @@ type searchSides struct {
 	library []time.Duration
 	grants  []string
 	fail    error
+	busy    bool
 	worker  *searchWorker
 }
 
@@ -32,10 +34,16 @@ type searchWorker struct {
 	reached []time.Duration
 }
 
-func (s *searchSides) PrepareSearch(_ context.Context, grantID string) error {
+func (s *searchSides) PrepareSearch(ctx context.Context, grantID string) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.library, s.grants = append(s.library, time.Since(s.started)), append(s.grants, grantID)
+	if s.busy {
+		s.mu.Unlock()
+		<-ctx.Done()
+		s.mu.Lock()
+		return ctx.Err()
+	}
 	return s.fail
 }
 
@@ -136,4 +144,71 @@ func TestFilmsArePreparedOneAfterAnother(t *testing.T) {
 	if !w.ask(a) {
 		t.Fatal("asked again after the round ended, none is started")
 	}
+}
+
+// A photo library that does not answer, as while the AI Worker describes a
+// card, is asked again on time, holds the compute Worker back no more, and is
+// not logged as a failure to start.
+func TestABusySideDelaysNeitherItsNextTurnNorTheOther(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		var logged strings.Builder
+		s, sides := warmStore(t, &logged)
+		sides.busy = true
+		shown(s, "grant:1")
+		s.background.Wait()
+		want := []time.Duration{0, 30 * second, 60 * second}
+		if !slices.Equal(sides.library, want) || !slices.Equal(sides.worker.reached, want) {
+			t.Fatalf("reached the library at %v and the Worker at %v, want %v", sides.library, sides.worker.reached, want)
+		}
+		if strings.Contains(logged.String(), "WARN") || strings.Count(logged.String(), "INFO") != 1 {
+			t.Fatalf("logged %s", logged.String())
+		}
+	})
+}
+
+// The compute Worker's model is loaded ahead once there is memory for it: at
+// first for both sides, and what is left once the library has had its turn.
+func TestTheTextModelWaitsForMemory(t *testing.T) {
+	const alone = photosapi.SearchMemoryFloor + retrievalMemory
+	for _, c := range []struct {
+		name        string
+		free, later uint64
+		want        []time.Duration
+	}{
+		{"room for both", alone + photosapi.SearchMemory, alone, []time.Duration{0, 30 * second, 60 * second}},
+		{"room once the library is ready", alone, alone, []time.Duration{5 * second, 30 * second, 60 * second}},
+		{"room later", alone - 1, alone, []time.Duration{15 * second, 30 * second, 60 * second}},
+		{"no room", alone - 1, alone - 1, nil},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				var logged strings.Builder
+				s, sides := warmStore(t, &logged)
+				started := time.Now()
+				s.freeMemory = func() (uint64, error) {
+					if time.Since(started) < 12*second {
+						return c.free, nil
+					}
+					return c.later, nil
+				}
+				// The library takes three seconds to start.
+				s.grants = slowLibrary{sides}
+				shown(s, "grant:1")
+				s.background.Wait()
+				if !slices.Equal(sides.worker.reached, c.want) {
+					t.Fatalf("reached the Worker at %v, want %v", sides.worker.reached, c.want)
+				}
+				if n := strings.Count(logged.String(), errNoRetrievalRoom.Error()); (n == 1) != (c.want == nil) || n > 1 {
+					t.Fatalf("logged %s", logged.String())
+				}
+			})
+		})
+	}
+}
+
+type slowLibrary struct{ *searchSides }
+
+func (l slowLibrary) PrepareSearch(ctx context.Context, grantID string) error {
+	time.Sleep(3 * second)
+	return l.searchSides.PrepareSearch(ctx, grantID)
 }
