@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"slices"
 	"sync"
 	"testing"
 	"time"
@@ -23,6 +24,8 @@ type assistantSearch struct {
 	hits  []photos.WindowMatch
 	err   error
 	stuck bool
+	// takes is how long an answer takes, as while the models start.
+	takes time.Duration
 	asked int
 }
 
@@ -42,6 +45,15 @@ func (s *assistantSearch) hang() {
 func (s *assistantSearch) SearchWindows(ctx context.Context, _ string, texts []string, _ int) ([][]photos.WindowMatch, error) {
 	s.mu.Lock()
 	s.asked++
+	if takes := s.takes; takes > 0 {
+		s.mu.Unlock()
+		select {
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		case <-time.After(takes):
+		}
+		s.mu.Lock()
+	}
 	if s.stuck {
 		s.mu.Unlock()
 		<-ctx.Done()
@@ -405,6 +417,53 @@ func TestTheSampleCannotBeSearchedYet(t *testing.T) {
 	// Searching still works for the member's own projects.
 	if !e.store.AssistantStatus(t.Context()).Search {
 		t.Fatal("the sample turned searching off")
+	}
+}
+
+// The refinement panel's search waits for models that are starting past what a
+// round of the assistant can wait, though not without end.
+func TestTheRefinementSearchWaitsForTheModelsToStart(t *testing.T) {
+	app.ShortenAssistantSearch(t, 20*time.Millisecond)
+	e := newSearchEnv(t)
+	ctx := t.Context()
+	e.search.set(hot(e.assets, 4), nil)
+	e.search.takes = 200 * time.Millisecond
+	reply, err := e.store.SearchVenusCandidates(ctx, alice, e.project, "鲸鱼", new(2))
+	if err != nil || reply.Kind == domain.AssistantSearchUnavailable {
+		t.Fatalf("the panel's search: %+v, %v", reply, err)
+	}
+	if _, reply, _ := e.ask(new(2)); reply.Kind != domain.AssistantSearchUnavailable {
+		t.Fatalf("the assistant's search: %+v", reply)
+	}
+	app.ShortenRefineSearch(t, 20*time.Millisecond)
+	reply, err = e.store.SearchVenusCandidates(ctx, alice, e.project, "鲸鱼", new(2))
+	if err != nil || reply.Kind != domain.AssistantSearchUnavailable {
+		t.Fatalf("past the panel's limit: %+v, %v", reply, err)
+	}
+}
+
+// A film page starts its search ahead through its own project's grant; a
+// project not the member's, or gone, and the sample start nothing.
+func TestAFilmPageStartsItsSearchAhead(t *testing.T) {
+	e := newSearchEnv(t)
+	ctx := t.Context()
+	e.store.KeepSearchWarm(ctx, "user:bob", e.project)
+	e.store.KeepSearchWarm(ctx, alice, "venus:NOSUCHPROJECT")
+	e.store.KeepSearchWarm(ctx, alice, app.VenusSampleID)
+	if n := e.store.SearchHeld(); n != "" {
+		t.Fatalf("kept ready through %q", n)
+	}
+	e.store.KeepSearchWarm(ctx, alice, e.project)
+	grant := e.store.Text(t, "SELECT grant_id FROM venus_projects WHERE id = ?", e.project)
+	if grant == "" || e.store.SearchHeld() != grant {
+		t.Fatalf("kept ready through %q, want %q", e.store.SearchHeld(), grant)
+	}
+	// Closing the store ends the round and waits for it.
+	if err := e.store.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(e.lib.prepared, []string{grant}) {
+		t.Fatalf("started through %v", e.lib.prepared)
 	}
 }
 

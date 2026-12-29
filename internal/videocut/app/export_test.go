@@ -76,6 +76,14 @@ func ShortenAssistantSearch(t interface{ Cleanup(func()) }, d time.Duration) {
 	t.Cleanup(func() { assistantSearchTimeout = was })
 }
 
+// ShortenRefineSearch makes the refinement panel's search wait at most d
+// until the test ends.
+func ShortenRefineSearch(t interface{ Cleanup(func()) }, d time.Duration) {
+	was := refineSearchTimeout
+	refineSearchTimeout = d
+	t.Cleanup(func() { refineSearchTimeout = was })
+}
+
 // SetRoom makes the store see room, or none, for what it writes.
 func (s *Store) SetRoom(room bool) {
 	s.admits = func(string, int64) (bool, error) { return room, nil }
@@ -184,4 +192,11 @@ func (s *Store) NextProxy(ctx context.Context) (string, string, error) {
 		return "", "", nil
 	}
 	return proxy.ProjectID, proxy.AssetID, err
+}
+
+// SearchHeld is the grant the search is kept ready through, "" for none.
+func (s *Store) SearchHeld() string {
+	s.warmth.mu.Lock()
+	defer s.warmth.mu.Unlock()
+	return s.warmth.grantID
 }

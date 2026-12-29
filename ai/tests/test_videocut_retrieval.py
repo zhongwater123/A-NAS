@@ -34,6 +34,11 @@ class Retrieval(unittest.TestCase):
         self.assertEqual(len(jd.fuse(range(30), range(30, 60), range(60, 90))), 60)
         self.assertEqual(jd.fuse([0], [0], [0])[0]["score"], 3 / 61)
 
+    def test_prepare_loads_what_a_search_needs(self):
+        with patch.object(jd, "providers") as providers:
+            self.assertEqual(jd.prepare({}, {}), {})
+        providers.assert_called_once_with()
+
     @unittest.skipUnless(importlib.util.find_spec("numpy"), "needs numpy")
     def test_retrieve(self):
         import numpy as np

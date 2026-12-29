@@ -62,6 +62,9 @@ type Store struct {
 	// searchDown: the assistant's last search found the photo library's
 	// search not available (决策 5, 能不能搜索).
 	searchDown atomic.Bool
+	// warmth keeps the search ready while a film page is shown
+	// (venussearchwarm.go).
+	warmth searchWarmth
 	// thumbnails holds a place for each thumbnail being taken.
 	thumbnails chan struct{}
 	// proxies are the videos' preview proxies (venusmedia.go).

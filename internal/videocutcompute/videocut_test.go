@@ -209,6 +209,9 @@ retrieval.providers = lambda: (encode, list)
 		prelude = ""
 	}
 	client := startWorker(t, prelude)
+	if err := client.PrepareRetrieval(t.Context()); err != nil {
+		t.Fatalf("prepare: %v", err)
+	}
 	got, err := client.Retrieve(t.Context(), request)
 	if err != nil || len(got) != 3 || got[0].Index != 1 || got[0].Score != 3.0/61 || got[0].Text.Dense <= 0 || got[0].Text.BM25 <= 0 || got[2].Text.BM25 != 0 {
 		t.Fatalf("retrieve: %v, %v", got, err)
@@ -265,6 +268,19 @@ func TestRetrieveRejectsWordScoresThatDoNotFitTheDocument(t *testing.T) {
 		if !errors.Is(err, videocutcompute.ErrWorkerRefused) {
 			t.Fatalf("%+v: %v", c, err)
 		}
+	}
+}
+
+// A Worker that cannot load the model says so; the next search tries again.
+func TestPrepareRetrievalAcrossWorker(t *testing.T) {
+	client := startWorker(t, `
+from anas_videocut import retrieval
+def broken():
+    raise RuntimeError("missing VideoCut search bundle")
+retrieval.providers = broken
+`)
+	if err := client.PrepareRetrieval(t.Context()); !errors.Is(err, videocutcompute.ErrFailed) {
+		t.Fatalf("without the model: %v", err)
 	}
 }
 

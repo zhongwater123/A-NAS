@@ -143,3 +143,9 @@ func (c Client) Retrieve(ctx context.Context, request RetrievalRequest) ([]Searc
 	}
 	return *answer.Matches, nil
 }
+
+// PrepareRetrieval loads what Retrieve needs, its text model and dictionary,
+// ahead of a search, and answers once they are loaded.
+func (c Client) PrepareRetrieval(ctx context.Context) error {
+	return jobComputeError(c.Call(ctx, "prepare_retrieval", nil, nil, nil))
+}

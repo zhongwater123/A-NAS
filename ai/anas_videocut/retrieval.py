@@ -179,3 +179,9 @@ def retrieve(request, _arrays):
         matches = [{**match, "index": described[match["index"]]} for match in found] + matches
         matches.sort(key=lambda match: -match["score"])  # stable: a tie stays the described one's
     return {"matches": matches}
+
+
+def prepare(_request, _arrays):
+    """Loads the model and the dictionary ahead of a search."""
+    providers()
+    return {}
