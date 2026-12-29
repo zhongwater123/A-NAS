@@ -1084,6 +1084,8 @@ describe("A-NAS v1.0.1 desktop", () => {
   });
 
   it("shows 剪辑中心 only while the device turns it on, and opens its start page", async () => {
+    // Its code is loaded before the wait below, as VNAS's above: the first load can outlast the wait on a busy machine.
+    await import("./videocut/VideoCutPanel");
     serveDesktop({ videocut: true });
     serveWindows();
     const user = userEvent.setup();
