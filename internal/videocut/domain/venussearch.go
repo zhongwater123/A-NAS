@@ -58,7 +58,9 @@ type venusSpan struct {
 // the frame it was found at; or none, and why.
 type VenusSearch struct {
 	Items []VenusCandidate
-	None  string
+	// Tag is the tag the text named, whose pictures Items are.
+	Tag  string
+	None string
 }
 
 // SearchBeat keeps frame location separate from the fused ranking.

@@ -10277,6 +10277,8 @@ export interface components {
                 title: string;
                 /** @description The slot they are for, where a shot was selected. */
                 slot?: number;
+                /** @description The tag the text named, where items are its pictures; absent where the text was searched for (distinctAssets). */
+                tag?: string;
                 /** @description At most six, but for a text that names a tag (distinctAssets). */
                 items: components["schemas"]["VideoCutCandidate"][];
             };

@@ -38,10 +38,12 @@ type AssistantReply struct {
 
 // AssistantGroup is a search's results (VideoCutAssistantReply.group): the
 // words searched for as its title, the shot selected when the search was
-// asked, and the beats found, best first, at most six.
+// asked, and the beats found, best first: at most six, or all of Tag's where the
+// words named a tag and its pictures were found for it.
 type AssistantGroup struct {
 	Title string           `json:"title"`
 	Slot  *int             `json:"slot,omitempty"`
+	Tag   string           `json:"tag,omitempty"`
 	Items []VenusCandidate `json:"items"`
 }
 

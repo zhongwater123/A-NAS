@@ -801,6 +801,38 @@ describe("the tags above the candidates", () => {
     expect(names()).toEqual(before);
     expect(asked).not.toHaveBeenCalled();
   });
+  it("says a word's search is a search where it did not give the tag", async () => {
+    fake.tagging = true;
+    await open();
+    await screen.findByRole("group", { name: t.tags });
+    // The server gave up waiting for the tags and searched for the word.
+    await userEvent.type(field(), "食物{Enter}");
+    expect(await screen.findByText(t.likeText("食物"))).toBeVisible();
+    expect((await offered()).length).toBeLessThanOrEqual(6);
+    fake.tagging = false;
+    await waitFor(() => expect(names()).toHaveLength(6), { timeout: 4000 });
+    // What is shown is still that search: a click on the tag shows the tag.
+    noneOn();
+    await userEvent.click(tag("美食"));
+    on("美食");
+    expect(await offered()).toEqual([17, 18, 19, 5]);
+  });
+  it("shows the tag searched for among the rest though the tags come after it", async () => {
+    server.use(
+      http.get("/api/v1/videocut/projects/{projectId}/tags", ({ params, response }) =>
+        response(200).json({ ...fake.tags(params.projectId), ...(late ? { pending: true, items: [] } : {}) }),
+      ),
+    );
+    let late = true;
+    await open();
+    await userEvent.type(field(), "船只{Enter}");
+    await screen.findByText(t.ofTag("船"));
+    await offered();
+    late = false;
+    await screen.findByRole("group", { name: t.tags }, { timeout: 4000 });
+    expect(names()).toContain("船");
+    on("船");
+  });
   it("shows no row where there are no tags", async () => {
     server.use(
       http.get("/api/v1/videocut/projects/{projectId}/tags", ({ response }) =>

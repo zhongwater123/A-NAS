@@ -47,8 +47,8 @@ const venusMeansVideos = 2 * domain.VenusProjectVideos
 // venusTagsKept are a work's tags as kept.
 type venusTagsKept struct {
 	Tags map[string][]domain.VenusTagHit `json:"tags"`
-	// Left are the videos whose windows were not there to be searched: the
-	// tags are made again once one of them has them.
+	// Left are the videos that could not be searched, for want of windows or
+	// as they were in the trash: the tags are made again once one of them can.
 	Left []string `json:"left,omitempty"`
 }
 
@@ -219,15 +219,12 @@ func (s *Store) searchVenusTags(ctx context.Context, grant string, read *venusRe
 	spans := windowSpans{}
 	var videos []videoHead
 	for _, video := range read.videos {
-		asset, ok := visible[video.AssetID]
-		switch {
-		case !ok:
-		case !allDone(asset.Windows):
+		if asset, ok := visible[video.AssetID]; !ok || !allDone(asset.Windows) {
 			kept.Left = append(kept.Left, video.AssetID)
-		default:
-			spans.add(video)
-			videos = append(videos, video)
+			continue
 		}
+		spans.add(video)
+		videos = append(videos, video)
 	}
 	if len(videos) == 0 {
 		return kept, 0, nil
@@ -260,13 +257,17 @@ func (t *tagSearch) all(ctx context.Context, phrases []string, videos []videoHea
 	}
 	found := map[string][]domain.VenusWindowHit{}
 	peaks := make([]float64, 0, len(phrases))
-	var heard []string
+	var heard []int
 	for i, phrase := range phrases {
 		windows, peak := t.spans.read(hits[i])
-		if len(windows) > 0 {
-			found[phrase] = windows
-			heard, peaks = append(heard, phrase), append(peaks, peak)
+		if len(windows) == 0 {
+			if !mayHaveMore(hits[i]) {
+				continue
+			}
+			peak = hits[i][0].Score
 		}
+		found[phrase] = windows
+		heard, peaks = append(heard, i), append(peaks, peak)
 	}
 	if len(heard) == 0 {
 		return found, nil
@@ -276,13 +277,13 @@ func (t *tagSearch) all(ctx context.Context, phrases []string, videos []videoHea
 		return nil, fmt.Errorf("telling which phrases pass: %w", err)
 	}
 	var short []string
-	for i, phrase := range heard {
+	for n, i := range heard {
 		switch {
-		case !passes[i]:
-			delete(found, phrase)
-		case fullOfHits(found[phrase]):
-			delete(found, phrase)
-			short = append(short, phrase)
+		case !passes[n]:
+			delete(found, phrases[i])
+		case mayHaveMore(hits[i]):
+			delete(found, phrases[i])
+			short = append(short, phrases[i])
 		}
 	}
 	return found, t.apart(ctx, short, videos, found)
@@ -308,11 +309,11 @@ func (t *tagSearch) apart(ctx context.Context, phrases []string, videos []videoH
 		}
 		var short []string
 		for i, phrase := range phrases {
-			windows, _ := t.spans.read(hits[i])
-			if len(part) > 1 && fullOfHits(windows) {
+			if len(part) > 1 && mayHaveMore(hits[i]) {
 				short = append(short, phrase)
 				continue
 			}
+			windows, _ := t.spans.read(hits[i])
 			found[phrase] = append(found[phrase], windows...)
 		}
 		if err := t.apart(ctx, short, part, found); err != nil {
@@ -338,13 +339,14 @@ func (t *tagSearch) ask(ctx context.Context, phrases []string, videos []videoHea
 	return hits, nil
 }
 
-// fullOfHits reports whether windows, most alike first, took every place the
-// photo library has and the last of them still passes: there may be more.
-func fullOfHits(windows []domain.VenusWindowHit) bool {
-	if len(windows) < searchWindows {
+// mayHaveMore reports whether hits, a phrase's as the photo library answered
+// them, most alike first, took every place it has and the last of them still
+// passes. Windows the film's analysis does not have take places too.
+func mayHaveMore(hits []photoWindowMatch) bool {
+	if len(hits) < searchWindows {
 		return false
 	}
-	return domain.SearchBeat{Visual: &windows[len(windows)-1].Score, Undescribed: true}.KeepSegment()
+	return domain.SearchBeat{Visual: &hits[len(hits)-1].Score, Undescribed: true}.KeepSegment()
 }
 
 // halfOfWindows is where to part videos, two or more, for either side to have
@@ -456,17 +458,16 @@ func (s *Store) VenusTags(ctx context.Context, owner, id string) (domain.VenusFo
 	if err != nil {
 		return none, err
 	}
-	// A video left out for want of windows has them now.
-	if made && slices.ContainsFunc(kept.Left, func(video string) bool {
+	// They lack a video that was left out and can be searched now.
+	lacking := slices.ContainsFunc(kept.Left, func(video string) bool {
 		asset, ok := read.visible[video]
 		return ok && allDone(asset.Windows)
-	}) {
-		made = false
+	})
+	if (!made || lacking) && s.tagVenus(owner, id, false) != nil {
+		return domain.VenusFootageTags{Pending: true, Items: footage.Tags(nil)}, nil
 	}
-	if made {
-		return domain.VenusFootageTags{Items: footage.Tags(kept.Tags)}, nil
-	}
-	return domain.VenusFootageTags{Pending: s.tagVenus(owner, id, false) != nil, Items: footage.Tags(nil)}, nil
+	// Those kept, which are true of the others, where none can be made now.
+	return domain.VenusFootageTags{Items: footage.Tags(kept.Tags)}, nil
 }
 
 // VenusTagCandidates are the pictures of tag that slot of owner's project id

@@ -83,9 +83,10 @@ export function Adjust({
   const search = useSearch(workId, shot.slot, query, shot.assetId);
   const assets = useImported(workId);
   const result = query ? search : recommendation;
-  const items = query ? search.data : recommendation.data?.items;
+  const items = query ? search.data?.items : recommendation.data?.items;
   const pending = result.isPending || typed.trim() !== query || composing;
-  const named = tag ?? tagNamed(query); // the tag shown, clicked or searched for by a word that names it
+  // The tag shown: clicked, or searched for by a word that names it, for which the server may have searched as a text.
+  const named = tag ?? (search.data ? search.data.tag : tagNamed(query));
   const seen = new Set([shot.assetId]);
   const choices = items
     ?.filter(({ assetId }) => !seen.has(assetId) && seen.add(assetId))
@@ -319,11 +320,12 @@ function TagRow({
   pick: (name: string) => void;
 }) {
   const [all, setAll] = useState(false);
-  const [last, setLast] = useState(shown);
   const items = tags?.items ?? [];
-  if (last !== shown) {
-    setLast(shown);
-    if (items.some(({ name, first }) => name === shown && !first)) setAll(true);
+  const hidden = items.find(({ name, first }) => name === shown && !first)?.name;
+  const [last, setLast] = useState<string>();
+  if (last !== hidden) {
+    setLast(hidden);
+    if (hidden) setAll(true);
   }
   // Its height is kept while they are awaited, so that their coming moves nothing.
   if (!items.length) return waits || tags?.pending ? <div className={s.tags} /> : null;

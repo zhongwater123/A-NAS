@@ -318,6 +318,25 @@ func TestALongVideoLeavesNoOtherOutOfATag(t *testing.T) {
 	}
 }
 
+// Every place taken is every place taken, though one of the windows answered is
+// none the film's analysis has: there may be more, and they are asked for.
+func TestAWindowNotKnownTakesAPlaceToo(t *testing.T) {
+	for _, c := range []struct {
+		window int // the one that takes the places
+		want   string
+	}{{1, "海5"}, {98, "海4"}} {
+		found := map[string][]photos.WindowMatch{"海": slices.Concat(at(0, .71, "a", "b", "c", "d"), at(99, .95, "long"))}
+		for range 250 {
+			found["海"] = append(found["海"], at(c.window, .9, "long")...)
+		}
+		e, _, project := tagEnv(t, found, "a", "b", "long", "c", "d")
+		e.play(project, "a")
+		if got := e.tagsOf(project); got != c.want {
+			t.Errorf("window %d taking the places: %q, want %q", c.window, got, c.want)
+		}
+	}
+}
+
 // A video whose windows are being made is left out until a page opens the
 // work once it has them.
 func TestAVideoWithoutWindowsJoinsTheTagsLater(t *testing.T) {
@@ -334,6 +353,43 @@ func TestAVideoWithoutWindowsJoinsTheTagsLater(t *testing.T) {
 	e.lib.set(func() { delete(e.lib.states, asset("e")) })
 	if got := e.tagsOf(project); got != "美食5" {
 		t.Fatalf("with e's windows: %q", got)
+	}
+}
+
+// A video that was in the trash while the tags were made has them once it is
+// back, though its windows were there all along.
+func TestAVideoBackFromTheTrashJoinsTheTags(t *testing.T) {
+	e, _, project := tagEnv(t, map[string][]photos.WindowMatch{"虾": at(2, .8, "a", "b", "c", "d", "e")}, "a", "b", "c", "d", "e")
+	e.play(project, "a")
+	e.lib.trash(asset("e"))
+	e.store.Exec(t, "DELETE FROM venus_tags")
+	if got := e.tagsOf(project); got != "美食4" {
+		t.Fatalf("with e in the trash: %q", got)
+	}
+	e.lib.set(func() {
+		v := e.lib.videos[asset("e")]
+		v.trashed = false
+		e.lib.videos[asset("e")] = v
+	})
+	if got := e.tagsOf(project); got != "美食5" {
+		t.Fatalf("with e back: %q", got)
+	}
+}
+
+// Making the tags again for a video that was left out may fail: those made
+// before still show, for they are still true of the others.
+func TestTagsMadeBeforeShowWhereMakingThemAgainFails(t *testing.T) {
+	e, library, project := tagEnv(t, map[string][]photos.WindowMatch{"虾": at(2, .8, "a", "b", "c", "d", "e")}, "a", "b", "c", "d", "e")
+	e.play(project, "a")
+	e.lib.set(func() { e.lib.states[asset("e")] = photos.AnalysisQueued })
+	e.store.Exec(t, "DELETE FROM venus_tags")
+	if got := e.tagsOf(project); got != "美食4" {
+		t.Fatalf("without e's windows: %q", got)
+	}
+	e.lib.set(func() { delete(e.lib.states, asset("e")) })
+	library.set(func() { library.err = domain.ErrSearchUnavailable })
+	if got := e.tagsOf(project); got != "美食4" {
+		t.Fatalf("with the library's search down: %q", got)
 	}
 }
 
@@ -354,7 +410,8 @@ func TestSearchingForAWordThatNamesATag(t *testing.T) {
 	}
 	for _, text := range []string{"美食", " 食物 "} {
 		reply := search(text)
-		if reply.Kind != domain.AssistantResults || videosNamed(reply.Group.Items) != "b c d e f g h i" || reply.Group.Items[0].At == nil {
+		if reply.Kind != domain.AssistantResults || videosNamed(reply.Group.Items) != "b c d e f g h i" || reply.Group.Items[0].At == nil ||
+			reply.Group.Tag != "美食" {
 			t.Fatalf("%q: %+v", text, reply)
 		}
 	}

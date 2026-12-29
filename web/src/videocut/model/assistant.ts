@@ -53,7 +53,10 @@ export async function askAssistant(
   }
 }
 
-/** Videos for a slot by what they show, one of each: the 画面 panel's search, apart from the conversation. */
+/**
+ * Videos for a slot by what they show, one of each: the 画面 panel's search, apart from the conversation; and the tag
+ * they are the pictures of, where the text named one and the server had it.
+ */
 export const searchQuery = (workId: string, slot: number, text: string, assetId: string, opening: string) =>
   queryOptions({
     queryKey: ["videocut", "work", workId, "search", opening, slot, text, assetId] as const,
@@ -64,7 +67,7 @@ export const searchQuery = (workId: string, slot: number, text: string, assetId:
       const given = AbortSignal.any([signal, AbortSignal.timeout(ASSISTANT_TIMEOUT)]);
       const reply = await ask(workId, text, slot, opening, given, true);
       if (reply.kind !== "results" && reply.kind !== "none_found") throw new Error(reply.kind);
-      return reply.group?.items ?? [];
+      return { items: reply.group?.items ?? [], tag: reply.group?.tag };
     },
   });
 

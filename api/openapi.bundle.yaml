@@ -21681,6 +21681,11 @@ components:
               type: integer
               minimum: 1
               description: The slot they are for, where a shot was selected.
+            tag:
+              type: string
+              minLength: 1
+              maxLength: 20
+              description: The tag the text named, where items are its pictures; absent where the text was searched for (distinctAssets).
             items:
               type: array
               minItems: 1

@@ -1646,7 +1646,7 @@ export class VenusFake {
         : this.candidates(id, target, true).items.map((c) => ({ ...c, at: c.from + c.duration / 2 }));
       return !items.length || /没有/.test(text)
         ? { ...reply, kind: "none_found" }
-        : { ...reply, kind: "results", group: { title: text, slot: target, items } };
+        : { ...reply, kind: "results", group: { title: text, slot: target, ...(named.length && { tag }), items } };
     }
     for (const [words, category, effect] of UNSUPPORTED) {
       if (words.test(text)) return { ...reply, kind: "unsupported", category, ...(effect && { effect }) };
