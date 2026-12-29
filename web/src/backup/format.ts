@@ -57,6 +57,7 @@ const spanUnit: Record<Frequency, string> = { hourly: "小时", daily: "天", we
 
 export type Tier = keyof RetentionTiers;
 export const tierOrder: Tier[] = ["hourly", "daily", "weekly", "monthly"];
+export const tierHours: Record<Tier, number> = { hourly: 1, daily: 24, weekly: 168, monthly: 730 };
 export const tierLabel: Record<Tier, { every: string; span: string }> = {
   hourly: { every: "每小时", span: "小时" },
   daily: { every: "每天", span: "天" },
@@ -84,8 +85,9 @@ export function describeRetention(
   settings: Pick<ScheduleSettings, "frequency" | "keep" | "retention" | "tiers">,
 ): string {
   if (settings.retention !== "tiered") return `可回到最近 ${settings.keep} ${spanUnit[settings.frequency]}内的任一份`;
-  const widest = [...tierOrder].reverse().find((tier) => settings.tiers[tier] > 0);
-  if (!widest) return "没有保留任何定时快照";
+  const reach = (tier: Tier) => settings.tiers[tier] * tierHours[tier];
+  const widest = tierOrder.reduce((far, tier) => (reach(tier) >= reach(far) ? tier : far));
+  if (!reach(widest)) return "没有保留任何定时快照";
   return `越近越密，最远可回到约 ${settings.tiers[widest]} ${tierLabel[widest].span}前，最多 ${tierTotal(settings.tiers)} 份`;
 }
 

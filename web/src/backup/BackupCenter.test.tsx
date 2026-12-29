@@ -1265,6 +1265,10 @@ describe("BackupCenter", () => {
         },
       ]),
     );
+
+    // Seven weeks reach farther back than one month.
+    fireEvent.change(within(card).getByRole("spinbutton", { name: "保留最近几个月" }), { target: { value: "1" } });
+    expect(within(card).getByText("越近越密，最远可回到约 7 周前，最多 46 份")).toBeTruthy();
   });
 
   it("saves a plan as its schedule and puts back what was saved", async () => {
