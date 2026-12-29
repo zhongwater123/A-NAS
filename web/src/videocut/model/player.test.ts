@@ -146,6 +146,44 @@ describe("the song as the clock", () => {
     close();
   });
 
+  it("plays on when the song is paused and played again before either is told", async () => {
+    const { player, audio, close } = previewPool([1, 1]);
+    // As a browser: what play and pause change is told in a later task.
+    const told = { pause: 0, play: 0 };
+    const tell = (element: HTMLMediaElement, type: "pause" | "play") => {
+      if (element !== audio || told.pause + told.play >= 20) return;
+      told[type]++;
+      setTimeout(() => element.dispatchEvent(new Event(type)), 0);
+    };
+    vi.spyOn(HTMLMediaElement.prototype, "play").mockImplementation(function (this: HTMLMediaElement) {
+      if (!playing.has(this)) tell(this, "play");
+      playing.add(this);
+      return Promise.resolve();
+    });
+    vi.spyOn(HTMLMediaElement.prototype, "pause").mockImplementation(function (this: HTMLMediaElement) {
+      if (playing.has(this)) tell(this, "pause");
+      playing.delete(this);
+    });
+    const settled = () => new Promise((done) => setTimeout(done, 30));
+    player.play();
+    await settled();
+    audio.pause();
+    void audio.play();
+    await settled();
+    expect(told).toEqual({ pause: 1, play: 2 });
+    expect(player.getView().playing).toBe(true);
+    expect(playing.has(audio)).toBe(true);
+    // The other way round, it stays paused.
+    player.pause();
+    await settled();
+    void audio.play();
+    audio.pause();
+    await settled();
+    expect(told).toEqual({ pause: 3, play: 3 });
+    expect(player.getView().playing).toBe(false);
+    close();
+  });
+
   it("stops at the end on the last frame, and plays again from the start", () => {
     const { player, audio, store, close } = previewPool([1, 1]);
     player.play();

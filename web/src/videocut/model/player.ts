@@ -342,12 +342,16 @@ export class FilmPlayer {
     // The song is the clock, and others may stop or start it: a media key,
     // the system's media controls, a headset's button. Paused or played
     // from outside, the film follows; the player's own pause and play have
-    // already set playing by the time these come.
+    // already set playing by the time these come. They come late: paused and
+    // played again at once, the song plays by the time its pause is told.
+    // What counts is what the song does now. Following each as told, the
+    // player would pause for the first and play for the second, which tells
+    // both again, without end.
     on(audio, "pause", () => {
-      if (this.view.playing) this.pause();
+      if (this.view.playing && audio.paused) this.pause();
     });
     on(audio, "play", () => {
-      if (this.view.playing) return;
+      if (this.view.playing || audio.paused) return;
       if (this.film) this.play();
       else halt(audio);
     });
