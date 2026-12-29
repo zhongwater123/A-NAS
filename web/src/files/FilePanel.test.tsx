@@ -931,6 +931,17 @@ describe("file manager", () => {
     expect(screen.getByRole("button", { name: "新建" }).hasAttribute("disabled")).toBe(false);
     tus.uploads[0].options.onProgress(5, 5);
     expect(await screen.findByRole("button", { name: /正在上传 2 个文件/ })).toBeTruthy();
+    // A name conflict of one asks for one, not for the whole batch.
+    tus.uploads[1].options.onError(
+      Object.assign(new Error("name_conflict"), {
+        originalRequest: { getMethod: () => "POST" },
+        originalResponse: {
+          getStatus: () => 409,
+          getBody: () => JSON.stringify({ error: { code: "name_conflict", message: "name_conflict" } }),
+        },
+      }),
+    );
+    expect(await screen.findByText("1 个需处理")).toBeTruthy();
 
     const browser = screen.getByRole("region", { name: "文件浏览器" });
     const dataTransfer = { types: ["Files"], items: [], files: [new File(["dropped"], "c.txt")], dropEffect: "none" };
