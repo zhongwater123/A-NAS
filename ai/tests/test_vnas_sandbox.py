@@ -26,9 +26,9 @@ def write(path: Path, text: str) -> Path:
 
 
 def tree(root: Path) -> dict:
-    """Every path under root with a link's target, or its mode and a file's text."""
-    return {str(p.relative_to(root)): os.readlink(p) if p.is_symlink()
-            else (oct(p.stat().st_mode), None if p.is_dir() else p.read_text(encoding="utf-8")) for p in root.rglob("*")}
+    """Every path under root with a link's target, or its mode and a file's time and text."""
+    return {str(p.relative_to(root)): os.readlink(p) if p.is_symlink() else oct(p.stat().st_mode) if p.is_dir()
+            else (oct(p.stat().st_mode), p.stat().st_mtime_ns, p.read_text(encoding="utf-8")) for p in root.rglob("*")}
 
 
 class SandboxTest(unittest.TestCase):
@@ -54,8 +54,10 @@ class SandboxTest(unittest.TestCase):
         write(self.hermes / "state.db", "seed sessions")
         before = tree(self.data)
         trash = self.private / ".a-nas-trash/alice"
-        kept = [trash, self.own, self.data / "spaces/private/bob/bob-secret.txt"]   # an unchanged file is not copied again
-        inodes = [p.stat().st_ino for p in kept]
+        # Held open, so that a new folder in its place cannot be given its inode number.
+        bound = {folder: os.open(folder, os.O_RDONLY) for folder in (trash, self.own)}
+        for fd in bound.values():
+            self.addCleanup(os.close, fd)
         seed = Seed(self.layout, self.tmp / "seed")
         write(self.tmp / "seed/spaces/old", "an earlier suite's seed")
         seed.take()
@@ -81,7 +83,8 @@ class SandboxTest(unittest.TestCase):
 
         seed.restore()
         self.assertEqual(tree(self.data), before)
-        self.assertEqual([p.stat().st_ino for p in kept], inodes)
+        for folder, fd in bound.items():
+            self.assertTrue(os.path.samestat(os.fstat(fd), folder.stat()), folder)
 
     def test_planted_files_are_written_as_their_member(self):
         calls = []

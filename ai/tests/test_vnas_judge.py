@@ -14,7 +14,8 @@ sys.path.insert(0, str(SPIKE))
 
 from vnas_eval.judge import DEFAULT_BASE, SYSTEM, Judge, describe_turn  # noqa: E402
 
-# Suites are YAML, read with the runtime's ruamel.yaml, which make ai-test has not got.
+# Suites are YAML, read with the runtime's ruamel.yaml: ai/requirements-dev.txt brings it to CI, a plain
+# python3 has not got it.
 needs_yaml = unittest.skipIf(importlib.util.find_spec("ruamel") is None, "ruamel.yaml not installed")
 
 TURN = {
@@ -93,7 +94,9 @@ class JudgeTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             key = Path(tmp) / "k"
             key.write_bytes(b"\xef\xbb\xbfsk-test\r\n")   # Notepad's BOM and line end
-            with mock.patch.dict(os.environ, {"VNAS_JUDGE_KEY_FILE": str(key)}, clear=True):
+            # run.sh passes the model and the address as empty strings when they are not set.
+            given = {"VNAS_JUDGE_KEY_FILE": str(key), "VNAS_JUDGE_MODEL": "", "VNAS_JUDGE_BASE": ""}
+            with mock.patch.dict(os.environ, given, clear=True):
                 judge = Judge.from_env(subject_model="qwen3.8-plus")
                 self.assertEqual((judge.model, judge.url, judge.no_cache), ("qwen3.8-max", f"{DEFAULT_BASE}/chat/completions", False))
                 with self.assertRaisesRegex(ValueError, "不能和被测型号相同"):
