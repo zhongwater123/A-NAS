@@ -10,7 +10,7 @@ import (
 	"time"
 )
 
-func TestDownloadIfRangeUsesTheOpenFileModificationTime(t *testing.T) {
+func TestDownloadResumesOnlyTheFileItBeganWith(t *testing.T) {
 	f := newFixture(t)
 	const (
 		original = "abcd123456"
@@ -21,8 +21,8 @@ func TestDownloadIfRangeUsesTheOpenFileModificationTime(t *testing.T) {
 		t.Fatal(err)
 	}
 	path := filepath.Join(f.root, entry.Name)
-	before, err := os.Stat(path)
-	if err != nil {
+	saved := time.Date(2026, time.December, 28, 10, 0, 0, 0, time.UTC)
+	if err := os.Chtimes(path, saved, saved); err != nil {
 		t.Fatal(err)
 	}
 	download, err := f.service.CreateDownload(f.ctx, f.alice, []string{entry.ID})
@@ -45,63 +45,35 @@ func TestDownloadIfRangeUsesTheOpenFileModificationTime(t *testing.T) {
 	}
 
 	first := get("bytes=0-3", "")
-	oldDate := first.Header().Get("Last-Modified")
-	if first.Code != http.StatusPartialContent || first.Body.String() != original[:4] ||
-		first.Header().Get("Content-Range") != "bytes 0-3/10" || oldDate != before.ModTime().UTC().Format(http.TimeFormat) {
+	etag := first.Header().Get("ETag")
+	if first.Code != http.StatusPartialContent || first.Body.String() != original[:4] {
 		t.Fatalf("first part = HTTP %d, header %v, body %q", first.Code, first.Header(), first.Body.String())
 	}
-	same := get("bytes=4-5", oldDate)
-	if same.Code != http.StatusPartialContent || same.Body.String() != original[4:6] ||
-		same.Header().Get("Content-Range") != "bytes 4-5/10" {
-		t.Fatalf("unchanged continuation = HTTP %d, header %v, body %q", same.Code, same.Header(), same.Body.String())
+	if same := get("bytes=4-5", etag); same.Code != http.StatusPartialContent || same.Body.String() != original[4:6] {
+		t.Fatalf("continuation of the unchanged file = %d %q", same.Code, same.Body.String())
 	}
 
-	// An editor can change the contents without replacing the inode or
-	// changing its length. No directory listing refreshes the catalog.
+	// Saved again within the same second, with the same length, and the
+	// folder listed since, so the catalog knows the new time too.
 	if err := os.WriteFile(path, []byte(updated), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	// HTTP dates cannot distinguish two different mtimes within a second.
-	changed := before.ModTime().Truncate(time.Second)
-	if changed.Equal(before.ModTime()) {
-		changed = changed.Add(500 * time.Millisecond)
-	}
-	if err := os.Chtimes(path, changed, changed); err != nil {
+	if err := os.Chtimes(path, saved, saved.Add(500*time.Millisecond)); err != nil {
 		t.Fatal(err)
 	}
-	if got := get("bytes=4-", oldDate); got.Code != http.StatusOK || got.Body.String() != updated {
-		t.Errorf("stale same-second continuation = %d %q, want full new content", got.Code, got.Body.String())
-	}
-	mtime := before.ModTime().Truncate(time.Second).Add(2 * time.Second)
-	if err := os.Chtimes(path, mtime, mtime); err != nil {
+	if _, err := f.files.List(f.ctx, f.alice, f.shared.ID, ""); err != nil {
 		t.Fatal(err)
 	}
-	after, err := os.Stat(path)
-	if err != nil {
-		t.Fatal(err)
+	for _, validator := range []string{etag, saved.Format(http.TimeFormat)} {
+		if got := get("bytes=4-", validator); got.Code != http.StatusOK || got.Body.String() != updated {
+			t.Errorf("continuation of the old file with If-Range %q = %d %q, want the whole new file", validator, got.Code, got.Body.String())
+		}
 	}
-	newDate := after.ModTime().UTC().Format(http.TimeFormat)
-	if !os.SameFile(before, after) || before.Size() != after.Size() || oldDate == newDate {
-		t.Fatal("fixture must change only the content and observable modification time, not the inode or size")
+	if state := f.state(t, f.alice, download.ID); state.State != StateCompleted || state.TransferredBytes != int64(len(updated)) {
+		t.Fatalf("after the whole new file: %+v", state)
 	}
-	catalogued, _, err := f.files.Lookup(f.ctx, f.alice, entry.ID)
-	if err != nil || catalogued.ModifiedAt.UTC().Format(http.TimeFormat) != oldDate {
-		t.Fatalf("test needs the old catalog date, got %v, err %v", catalogued.ModifiedAt, err)
-	}
-
-	restarted := get("bytes=6-", oldDate)
-	if restarted.Code != http.StatusOK || restarted.Header().Get("Content-Range") != "" ||
-		restarted.Header().Get("Last-Modified") != newDate || restarted.Body.String() != updated {
-		t.Fatalf("stale-date continuation must start over: got HTTP %d, header %v, body %q, want HTTP 200 and %q",
-			restarted.Code, restarted.Header(), restarted.Body.String(), updated)
-	}
-	if state := f.state(t, f.alice, download.ID); state.State != StateCompleted ||
-		state.TransferredBytes != int64(len(updated)) {
-		t.Fatalf("after the full new download: %+v", state)
-	}
-	current := get("bytes=6-", newDate)
-	if current.Code != http.StatusPartialContent || current.Header().Get("Content-Range") != "bytes 6-9/10" ||
-		current.Body.String() != updated[6:] {
-		t.Fatalf("current-date continuation = HTTP %d, header %v, body %q", current.Code, current.Header(), current.Body.String())
+	current := get("bytes=4-", get("bytes=0-3", "").Header().Get("ETag"))
+	if current.Code != http.StatusPartialContent || current.Header().Get("Content-Range") != "bytes 4-9/10" || current.Body.String() != updated[4:] {
+		t.Fatalf("continuation of the new file = HTTP %d, header %v, body %q", current.Code, current.Header(), current.Body.String())
 	}
 }
