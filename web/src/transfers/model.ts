@@ -3,15 +3,7 @@ import { formatRate } from "../lib/bytes";
 import { spaceLabel } from "../lib/spaces";
 import { aboutDuration } from "../lib/time";
 import type { Transfer, TransferDirection, TransferLocation } from "./api";
-import type {
-  ExternalUpload,
-  Hold,
-  LocalUpload,
-  ServerCancelState,
-  TransferRates,
-  TransferSnapshot,
-  UploadPhase,
-} from "./store";
+import type { ExternalUpload, Hold, LocalUpload, TransferRates, TransferSnapshot, UploadPhase } from "./store";
 
 export type ItemStatus =
   | "queued"
@@ -52,9 +44,10 @@ export interface TransferItem {
   finishedAt?: number;
   batch?: string;
   local?: LocalUpload;
-  serverCancel?: ServerCancelState;
   server?: Transfer;
   external?: ExternalUpload;
+  // busy: a cancel or a removal is under way.
+  busy?: boolean;
 }
 
 export interface TransferGroup {
@@ -148,10 +141,12 @@ export function transferItems(snapshot: TransferSnapshot): TransferItem[] {
       batch: upload.batch,
       local: upload,
       server: remote,
+      busy: upload.transferId !== undefined && snapshot.busy.has(upload.transferId),
     };
   });
   for (const transfer of snapshot.server) {
     if (owned.has(transfer.id)) continue;
+    const busy = snapshot.busy.has(transfer.id);
     items.push({
       id: transfer.id,
       direction: transfer.direction,
@@ -162,7 +157,7 @@ export function transferItems(snapshot: TransferSnapshot): TransferItem[] {
       total: transfer.totalBytes,
       transferred: transfer.transferredBytes,
       speed: transfer.bytesPerSecond,
-      status: transfer.state,
+      status: busy && !transfer.finishedAt ? "canceling" : transfer.state,
       failure: transfer.error ? failureText(transfer.error.code) : undefined,
       savedName: transfer.savedName,
       replaced: transfer.replaced,
@@ -171,7 +166,7 @@ export function transferItems(snapshot: TransferSnapshot): TransferItem[] {
       finishedAt: transfer.finishedAt ? Date.parse(transfer.finishedAt) : undefined,
       batch: transfer.batch,
       server: transfer,
-      serverCancel: snapshot.serverCancels?.get(transfer.id),
+      busy,
     });
   }
   for (const upload of snapshot.external) {
@@ -360,7 +355,7 @@ export const statusText: Record<ItemStatus, string> = {
   waiting: "等待恢复",
   conflict: "同名冲突",
   interrupted: "已中断",
-  canceling: "正在确认取消",
+  canceling: "正在取消",
   completed: "已完成",
   failed: "失败",
   canceled: "已取消",

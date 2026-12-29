@@ -1,7 +1,6 @@
 # 传输中心
 
 状态：implemented
-更新时间：2026-12-23
 
 ## 目标
 
@@ -22,7 +21,7 @@
 - **概况**：总体进度环、当前上行与下行速度、剩余大小与预计时间。速度是最近 3 秒内实际移动的全部字节，不按单个文件计算，所以一批每个只需零点几秒的小文件也显示整体速度；上行包括本页的上传、相册与影视中心的上传以及其他浏览器正在进行的上传，下行按 NAS 每次报告的已发送字节计算；停止传输后 3 秒内回到 0。批次卡片的速度同样按整批计算。文件仍在传输时，每秒补记一次进度，所以一个分片发出后等 NAS 确认的停顿计为较慢的速度，下一个分片到达时不会显示为突增。
 - **分类**：正在传输（上传和下载）、上传、下载、传输记录。数量随任务变化。
 - **正在传输**：一次操作选择或拖入的一批文件合成一张批次卡片，显示整批进度、已完成与失败数量、速度与剩余时间，可整批暂停、继续、取消或展开到每个文件；单个文件或下载显示为一行。正在进行、等待、暂停、同名冲突与失败的任务都在这里，直到完成、取消或被移除；一批中最后一个文件结束后，整批移到传输记录。
-- **传输记录**：按完成日期（今天、昨天、日期）分组，可按全部、上传、下载、失败与取消筛选；保留 30 天，每名账号最多 500 条，可单条移除或清除全部。单条移除的结果未确认时可以核对：记录已不在就从列表去掉，仍在则可以再次移除。
+- **传输记录**：按完成日期（今天、昨天、日期）分组，可按全部、上传、下载、失败与取消筛选；保留 30 天，每名账号最多 500 条，可单条移除或清除全部。取消、移除与清除失败时，按[写操作失败之后](web-errors-and-time.md#写操作失败之后)处理。
 - 每个任务都显示所在位置（“到 共享空间 › 照片”“下载自 个人空间 › 文档”），点击位置在文件管理中打开该文件夹。
 - NAS 列表读取失败时，窗口保留本机任务和上次已知的记录并提示重试读取，不把缺失的结果当作空列表。重试只读取列表，不重发传输操作。读取失败后暂停清除全部记录；下一次读取成功才可手动清除。
 
@@ -88,9 +87,9 @@
 
 - When：已取得 NAS 任务编号后请求取消。
 - Then：本地停止发送，整批等待 NAS 回执再通知。保存已完成时显示实际保存名，并刷新目标目录一次；文件已保存、只是还没有编入目录的也算完成。已失败时可以移除记录或主动重试。旧服务可能在保存期间先报告取消，当前浏览器随后收到完成回执时以实际文件为准。
-- When：取消时断线。
-- Then：可只读查询取消结果。若 NAS 明确报告仍在上传、暂停或中断，用户可以主动再次请求取消。查询明确返回记录不存在时提示核对目标目录，只能移除本地行，不自动重传或再次取消。
-- When：普通文件仍在发送或有任务等待确认结果。
+- When：取消没有收到 NAS 的答复。
+- Then：任务保持“正在取消”，直到传输列表或再次取消的答复说明结果；用户可以“再次取消”。NAS 上已没有这个上传的记录时，提示检查目标文件夹，只能移除本地行，不自动重传。
+- When：普通文件仍在发送或正在取消。
 - Then：为保留回执，暂缓清除全部历史，其他已结束的记录仍可单独移除。已发出的批量清除结束前，新的普通上传先排队。
 
 ### 继续上传时读取回执
@@ -156,4 +155,4 @@
 - 代码：[上传会话](../../internal/files/upload.go)、[下载清单](../../internal/files/download.go)、[传输服务](../../internal/transfers/transfers.go)、[tus 数据存储](../../internal/transfersapi/uploads.go)、[传输 API](../../internal/transfersapi/handler.go)、[接口契约](../../api/openapi.yaml)、[传输队列](../../web/src/transfers/store.ts)、[记录的移除、清除与取消](../../web/src/transfers/records.ts)、[传输中心窗口](../../web/src/transfers/TransferCenter.tsx)、[桌面提示](../../web/src/transfers/TransferNotices.tsx)
 - 续传与下载测试：[选择文件时的任务变化](../../web/src/transfers/TransferCenter.reattach.test.tsx)、[单文件续传](../../internal/transfers/download_if_range_test.go)、[打包一致性](../../internal/transfers/download_archive_consistency_test.go)、[重新打包](../../internal/transfers/download_archive_retry_test.go)。
 - 保存与接管测试：[后台保存、保留与重试](../../internal/transfers/upload_save_test.go)、[同步与改名](../../internal/files/upload_durability_test.go)、[接替停住的下载连接](../../internal/transfers/download_takeover_test.go)。
-- 回执与轮询测试：[终态持久化](../../internal/transfers/upload_terminal_test.go)、[读取失败](../../internal/transfers/upload_receipt_http_test.go)、[列表查询](../../internal/transfers/store_list_test.go)、[取消与清除历史](../../web/src/transfers/TransferCenter.cancel.test.tsx)、[浏览器客户端重试](../../web/src/transfers/replay.test.ts)。其余测试见“验收证据”。
+- 回执与轮询测试：[终态持久化](../../internal/transfers/upload_terminal_test.go)、[读取失败](../../internal/transfers/upload_receipt_http_test.go)、[列表查询](../../internal/transfers/store_list_test.go)、[取消本页的上传](../../web/src/transfers/TransferCenter.cancel.test.tsx)、[取消、移除与清除失败后](../../web/src/transfers/TransferCenter.writes.test.tsx)、[浏览器客户端重试](../../web/src/transfers/replay.test.ts)。其余测试见“验收证据”。

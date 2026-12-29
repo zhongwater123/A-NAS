@@ -498,6 +498,12 @@
   color: var(--tc-danger);
   background: var(--tc-danger-soft);
 }
+.tc-icon-button:disabled {
+  color: var(--tc-muted);
+  background: transparent;
+  opacity: 0.45;
+  cursor: default;
+}
 .tc-icon-button svg.flipped {
   transform: rotate(180deg);
 }
