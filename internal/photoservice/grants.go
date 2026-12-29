@@ -33,6 +33,10 @@ type ActiveAccounts interface {
 // included.
 const grantDeadline = 2 * time.Minute
 
+// searchMemory is what the AI Worker takes to encode a search's text: 1,314
+// MiB at its peak on the demo machine (2026-12-29), rounded up.
+const searchMemory = 1536 << 20
+
 // grantServer answers the grant socket with the store open now.
 type grantServer struct {
 	listener net.Listener
@@ -194,7 +198,7 @@ func (g *grantServer) handleWith(ctx context.Context, request photosapi.GrantReq
 			response.Grant = &grant
 		}
 	case photosapi.GrantLookup, photosapi.GrantOpen, photosapi.GrantRemove, photosapi.GrantAnalyze, photosapi.GrantAnalysis, photosapi.GrantSaveFilm,
-		photosapi.GrantSearchWindows:
+		photosapi.GrantSearchWindows, photosapi.GrantPrepareSearch:
 		if request.Op == photosapi.GrantSearchWindows && g.gate != nil {
 			// As a photo search: someone is using the library until it is answered.
 			defer g.gate.Use()()
@@ -225,6 +229,16 @@ func (g *grantServer) handleWith(ctx context.Context, request photosapi.GrantReq
 			err = service.AnalyzeGrant(ctx, owner, request.GrantID, request.AssetIDs, request.Retry)
 		case photosapi.GrantSearchWindows:
 			response.Matches, err = service.SearchWindows(ctx, owner, request.GrantID, request.Texts, request.K)
+		case photosapi.GrantPrepareSearch:
+			// Nobody waits for it: it neither holds background work back nor
+			// takes the memory kept for what someone asks for.
+			if g.gate != nil && !g.gate.HasRoom(searchMemory) {
+				return refused(photosapi.GrantAIUnavailable, "too little memory to load the search's model ahead"), nil
+			}
+			if err = service.PrepareWindowSearch(ctx, owner, request.GrantID); errors.Is(err, photos.ErrAIUnavailable) {
+				// Asked for over and over: the asker logs it, once.
+				return refused(photosapi.GrantAIUnavailable, "local AI is not available"), nil
+			}
 		case photosapi.GrantAnalysis:
 			var analysis photos.GrantAnalysis
 			if analysis, opened, err = service.AnalysisOfGrant(ctx, owner, request.GrantID, request.AssetID); err == nil {

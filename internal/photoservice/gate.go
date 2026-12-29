@@ -165,6 +165,18 @@ func (g *Gate) check(need uint64, running, member bool) (bool, string) {
 	return true, ""
 }
 
+// HasRoom reports whether the AI Worker may be started, or kept running, for
+// a search nobody asked for yet, whose models take need: memory alone
+// decides. Someone using the library, or the device being busy, is no reason
+// to let that search wait for the models.
+func (g *Gate) HasRoom(need uint64) bool {
+	if g.available == nil {
+		return true
+	}
+	free, err := g.available()
+	return err != nil || !g.memoryShort(free) && !g.cannotLoad(free, need)
+}
+
 // cannotLoad reports whether loading what the AI Worker does not hold yet of
 // need would leave less than the reserve free. need and what the Worker
 // holds are both counted as its cgroup counts memory, page cache included;
