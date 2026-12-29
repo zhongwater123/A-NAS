@@ -1,8 +1,21 @@
 # 测试与验证
 
-更新时间：2026-12-02
+本文维护检查目标、测试依赖与覆盖范围。机器配置从[开发环境入口](LOCAL_ENVIRONMENT.md)选择；变更需要执行哪些检查，以 [AGENTS.md](../../AGENTS.md#验证) 为准，下表把它展开。
 
-本文维护检查目标、测试依赖与覆盖范围。机器配置从[开发环境入口](LOCAL_ENVIRONMENT.md)选择；变更需要执行哪些检查，以 [AGENTS.md](../../AGENTS.md#验证) 为准。
+## 按改动选检查
+
+| 改了什么 | 本机先跑 | 开 PR 前还要 |
+|---|---|---|
+| 只有文档（哪些文件算文档见 [CI](#ci)） | `make docs-check` | — |
+| 网页 `web/` | `cd web`，然后 `npx vitest run src/<文件>`、`npm run typecheck`、`npm run lint` | 界面变了，在 [Fake 预览](LOCAL_ENVIRONMENT.md#在本地运行)的浏览器里走一遍改到的流程，把预期与结果写进 PR。改文案先用 `git grep` 搜原文，规格与测试里的一起改 |
+| 接口契约 `api/` | `make api`，再跑受影响的 Go 与网页测试 | `make check`；生成的文件一起提交（[规则](../../api/AGENTS.md)） |
+| Go | `go test ./internal/<包> -run <名称>`；改了并发另跑 `make race-test` | `make check` |
+| Python `ai/` | `cd ai && python3 -m unittest <模块>`、`make ai-lint` | 改了与 Go 或 Hermes 的接缝，两边的测试都跑（[跨进程契约](#跨进程契约)） |
+| 单元、软件包、维护脚本 `deploy/` | `make ops-check` | `make check`；交部署前跑[系统测试](#系统测试) |
+| `Makefile`、CI、`scripts/`、`tools/` | `make ops-check` 或对应的 `go test ./tools/<名称>` | `make check` |
+
+- 提交前都运行一次 `make fmt`。同时改了几类，各行都要做。
+- 完整门禁默认在共享开发服务器上跑（下表）。还没有账号、本机也没配齐工具时：先跑“本机先跑”一栏，开草稿 PR 让 CI 跑完整的检查，全绿后转为正式 PR，并在描述里写明本机没跑哪些。CI 全量一轮十几分钟（2026-12-29）。
 
 ## 运行入口
 

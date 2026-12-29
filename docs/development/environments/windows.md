@@ -1,8 +1,56 @@
 # Windows 与 WSL 开发环境
 
-更新时间：2026-12-28
+先写空电脑怎样装起，再记录开发机 A、B 的配置与差异。检查目标见[测试与验证](../testing.md)；完整门禁命令统一维护在 [check-in-wsl](../../../.agents/skills/check-in-wsl/SKILL.md)，Fake 预览按 [fake-preview](../../../.agents/skills/fake-preview/SKILL.md)。
 
-记录开发机 A、B 的配置与差异。检查目标见[测试与验证](../testing.md)；完整门禁命令统一维护在 [check-in-wsl](../../../.agents/skills/check-in-wsl/SKILL.md)，Fake 预览按 [fake-preview](../../../.agents/skills/fake-preview/SKILL.md)。
+## 从空电脑开始
+
+装完能打开网页桌面、改网页和跑单个测试，不需要服务器账号。命令除第 1 步外都在 Ubuntu 终端里运行。
+
+1. 以管理员身份打开 PowerShell，装 WSL2 与 Ubuntu，重启后按提示建一个 Linux 用户：
+
+   ```powershell
+   wsl --install -d Ubuntu
+   ```
+
+2. 装构建工具：
+
+   ```bash
+   sudo apt-get update
+   sudo apt-get install -y git build-essential curl ca-certificates xz-utils
+   ```
+
+3. 把仓库克隆到 WSL 自己的目录，不放在 `/mnt/c`、`/mnt/d` 下：Windows 盘上的 Vitest 会超时，Vite 也看不到文件修改。
+
+   ```bash
+   git clone https://github.com/zhongwater123/A-NAS.git ~/src/A-NAS
+   cd ~/src/A-NAS
+   ```
+
+4. 按仓库固定的版本装 Go（约 70 MB）与 Node（约 35 MB），路径写进 `~/.anas-env`，仓库的技能也从这个文件取路径：
+
+   ```bash
+   go=$(cat .go-version) node=$(cat .nvmrc)
+   mkdir -p ~/.local/opt
+   curl -fsSL "https://go.dev/dl/go$go.linux-amd64.tar.gz" | tar -xz -C ~/.local/opt
+   curl -fsSL "https://nodejs.org/dist/v$node/node-v$node-linux-x64.tar.xz" | tar -xJ -C ~/.local/opt
+   echo "export PATH=\"\$HOME/.local/opt/go/bin:\$HOME/.local/opt/node-v$node-linux-x64/bin:\$PATH\"" > ~/.anas-env
+   echo '. ~/.anas-env' >> ~/.bashrc
+   . ~/.anas-env
+   bash scripts/check-node-runtime.sh
+   ```
+
+5. 构建并启动，在 Windows 的浏览器里打开 `http://127.0.0.1:8080/`，按提示创建管理员：
+
+   ```bash
+   make web-build
+   ANAS_HOSTSTATE_MODE=fake go run ./cmd/anas-api
+   ```
+
+6. 改网页时让上一步的服务开着，另开一个终端运行 `cd ~/src/A-NAS/web && npm run dev`，打开它打印的地址，保存后页面自动更新。
+
+编辑器经 WSL 扩展打开这个目录，或在资源管理器里打开 `\\wsl.localhost\Ubuntu\home\<用户>\src\A-NAS`。这样的检出直接运行 `make` 目标；[check-in-wsl](../../../.agents/skills/check-in-wsl/SKILL.md) 与 [fake-preview](../../../.agents/skills/fake-preview/SKILL.md) 是给放在 Windows 盘上的检出用的。
+
+完整门禁另要一批工具：`bash scripts/check-dev-env.sh` 列出还缺什么，固定的版本与装法见[静态检查](../testing.md#静态检查)。没配齐也能开 PR，见[按改动选检查](../testing.md#按改动选检查)。
 
 ## Windows 检出换行
 
