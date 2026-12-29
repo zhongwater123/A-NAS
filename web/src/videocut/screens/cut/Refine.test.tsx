@@ -469,7 +469,10 @@ describe("the chosen shot and the shot playing", () => {
     expect(preview).toHaveAttribute("data-front", "true");
     expect(button(t.apply)).toBeEnabled();
     // The play button plays the trial; a media key plays the film.
+    // jsdom's never plays: it says it does, as a song started so would.
+    const paused = vi.spyOn(audio(), "paused", "get").mockReturnValue(false);
     fireEvent.play(audio());
+    paused.mockRestore();
     playTo(shots[1].start + 0.1);
     await waitFor(() => expect(button(m.shot(2))).toHaveAttribute("aria-current", "true"));
     expect(preview).toBeInTheDocument();
