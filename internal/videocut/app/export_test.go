@@ -194,6 +194,12 @@ func (s *Store) NextProxy(ctx context.Context) (string, string, error) {
 	return proxy.ProjectID, proxy.AssetID, err
 }
 
+// PrepareFilm prepares the descriptions of owner's project id, as its film
+// page being shown does in the background.
+func (s *Store) PrepareFilm(ctx context.Context, owner, id string) error {
+	return s.prepareFilm(ctx, warmFilm{owner: owner, id: id})
+}
+
 // SearchHeld is the grant the search is kept ready through, "" for none.
 func (s *Store) SearchHeld() string {
 	s.warmth.mu.Lock()

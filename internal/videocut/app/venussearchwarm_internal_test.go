@@ -10,6 +10,8 @@ import (
 	"testing"
 	"testing/synctest"
 	"time"
+
+	"github.com/zhongwater123/A-NAS/internal/videocutcompute"
 )
 
 // searchSides stands in for the photo library and the compute Worker of the
@@ -37,7 +39,7 @@ func (s *searchSides) PrepareSearch(_ context.Context, grantID string) error {
 	return s.fail
 }
 
-func (w *searchWorker) PrepareRetrieval(context.Context) error {
+func (w *searchWorker) PrepareRetrieval(context.Context, []videocutcompute.SearchDocument) error {
 	w.sides.mu.Lock()
 	defer w.sides.mu.Unlock()
 	w.reached = append(w.reached, time.Since(w.sides.started))
@@ -113,4 +115,25 @@ func TestASearchNotStartedAheadIsLoggedOnce(t *testing.T) {
 			t.Fatalf("logged %d times: %s", n, logged.String())
 		}
 	})
+}
+
+// Pages asking while films are prepared start no second round, and a project
+// waiting its turn waits once.
+func TestFilmsArePreparedOneAfterAnother(t *testing.T) {
+	var w searchWarmth
+	a, b := warmFilm{"user:alice", "venus:A"}, warmFilm{"user:bob", "venus:B"}
+	if !w.ask(a) || w.ask(b) || w.ask(a) {
+		t.Fatal("one round is started, by the first to ask")
+	}
+	for _, want := range []warmFilm{a, b} {
+		if got, ok := w.film(); !ok || got != want {
+			t.Fatalf("next %v %v, want %v", got, ok, want)
+		}
+	}
+	if got, ok := w.film(); ok {
+		t.Fatalf("left over: %v", got)
+	}
+	if !w.ask(a) {
+		t.Fatal("asked again after the round ended, none is started")
+	}
 }

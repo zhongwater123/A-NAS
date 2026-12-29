@@ -209,7 +209,7 @@ retrieval.providers = lambda: (encode, list)
 		prelude = ""
 	}
 	client := startWorker(t, prelude)
-	if err := client.PrepareRetrieval(t.Context()); err != nil {
+	if err := client.PrepareRetrieval(t.Context(), nil); err != nil {
 		t.Fatalf("prepare: %v", err)
 	}
 	got, err := client.Retrieve(t.Context(), request)
@@ -271,6 +271,36 @@ func TestRetrieveRejectsWordScoresThatDoNotFitTheDocument(t *testing.T) {
 	}
 }
 
+// What was prepared is not turned into vectors again by the search.
+func TestASearchUsesThePreparedDocuments(t *testing.T) {
+	raw, err := os.ReadFile("../../ai/tests/jd.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var request videocutcompute.RetrievalRequest
+	if err := json.Unmarshal(raw, &request); err != nil {
+		t.Fatal(err)
+	}
+	client := startWorker(t, `
+from anas_videocut import retrieval
+import numpy as np
+prepared = []
+def encode(texts):
+    if len(texts) > 1:
+        if prepared:
+            raise RuntimeError("encoded again")
+        prepared.extend(texts)
+    return np.array([[1, 0] if "鲸鱼" in t else [0, 1] for t in texts])
+retrieval.providers = lambda: (encode, list)
+`)
+	if err := client.PrepareRetrieval(t.Context(), request.Documents); err != nil {
+		t.Fatalf("prepare: %v", err)
+	}
+	if got, err := client.Retrieve(t.Context(), request); err != nil || len(got) != 3 {
+		t.Fatalf("retrieve: %v, %v", got, err)
+	}
+}
+
 // A Worker that cannot load the model says so; the next search tries again.
 func TestPrepareRetrievalAcrossWorker(t *testing.T) {
 	client := startWorker(t, `
@@ -279,7 +309,7 @@ def broken():
     raise RuntimeError("missing VideoCut search bundle")
 retrieval.providers = broken
 `)
-	if err := client.PrepareRetrieval(t.Context()); !errors.Is(err, videocutcompute.ErrFailed) {
+	if err := client.PrepareRetrieval(t.Context(), nil); !errors.Is(err, videocutcompute.ErrFailed) {
 		t.Fatalf("without the model: %v", err)
 	}
 }

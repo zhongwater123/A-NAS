@@ -33,8 +33,8 @@ Operations:
                 in order, each with the beat that leads it, for a film edited
                 after it was made.
   retrieve      local JD ranking of the supplied catalogue descriptions and visual scores.
-  prepare_retrieval  loads what retrieve needs ahead of a search; answers
-                nothing more, at once when it is loaded.
+  prepare_retrieval  loads what retrieve needs ahead of a search, and keeps
+                the vectors of the documents given; answers nothing more.
   likeness      how alike two beats look: arrays a and b (float32, n × d),
                 the window vectors each beat covers; answers the cosine of
                 their means (#596: which neighbour a deleted shot's slot goes

@@ -467,6 +467,100 @@ func TestAFilmPageStartsItsSearchAhead(t *testing.T) {
 	}
 }
 
+// preparedRetrieval keeps the documents prepared, by request, and those of
+// the last search.
+type preparedRetrieval struct {
+	compute
+	mu       sync.Mutex
+	prepared [][]videocutcompute.SearchDocument
+	searched []videocutcompute.SearchDocument
+}
+
+func (p *preparedRetrieval) PrepareRetrieval(_ context.Context, documents []videocutcompute.SearchDocument) error {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.prepared = append(p.prepared, documents)
+	return nil
+}
+
+func (p *preparedRetrieval) Retrieve(ctx context.Context, request videocutcompute.RetrievalRequest) ([]videocutcompute.SearchMatch, error) {
+	p.mu.Lock()
+	p.searched = request.Documents
+	p.mu.Unlock()
+	return p.compute.Retrieve(ctx, request)
+}
+
+// searchedWords are documents without what a search adds to their words.
+func searchedWords(documents []videocutcompute.SearchDocument) []videocutcompute.SearchDocument {
+	var out []videocutcompute.SearchDocument
+	for _, d := range documents {
+		if !d.Undescribed {
+			out = append(out, videocutcompute.SearchDocument{Scene: d.Scene, Summary: d.Summary, What: d.What})
+		}
+	}
+	return out
+}
+
+// What is prepared of a film shown is what its search then compares, word for
+// word, given a little at a time; not what is not described yet, nor of a
+// video that is gone.
+func TestAFilmsDescriptionsArePreparedAsItsSearchReadsThem(t *testing.T) {
+	worker, search := &preparedRetrieval{}, &assistantSearch{}
+	e := newVenusJobEnvSearching(t, &planner{}, worker, search)
+	var names []string
+	for i := range 15 {
+		names = append(names, fmt.Sprintf("%d.mov", i))
+	}
+	e.write(photos.AnalysisQueued, names...)
+	e.lib.described = func(asset string, analysis *photos.GrantAnalysis) {
+		for i := range analysis.Descriptions {
+			analysis.Descriptions[i].Description = json.RawMessage(fmt.Sprintf(
+				`{"scene":"海边","summary":%q,"beats":[{"frames":[1,1],"what":"远处"},{"frames":[2,2],"what":"近处"}]}`, fmt.Sprint(asset, i)))
+		}
+	}
+	project := e.generating("k", names...)
+	e.sweepAfter(time.Second)
+	if made := e.runVenus(project.ID); made.State != domain.VenusReady {
+		t.Fatalf("made: %s", made.State)
+	}
+	ctx := t.Context()
+	prepare := func() []videocutcompute.SearchDocument {
+		t.Helper()
+		worker.prepared = nil
+		if err := e.store.PrepareFilm(ctx, alice, project.ID); err != nil {
+			t.Fatal(err)
+		}
+		return slices.Concat(worker.prepared...)
+	}
+	if got := prepare(); len(got) != 0 {
+		t.Fatalf("prepared %d before they are described", len(got))
+	}
+	e.write(photos.AnalysisDone, names...)
+	e.write(photos.AnalysisQueued, names[0])
+	e.lib.set(func() {
+		gone := e.lib.videos["asset:k:"+names[1]]
+		gone.trashed = true
+		e.lib.videos["asset:k:"+names[1]] = gone
+	})
+	got := prepare()
+	// Thirteen videos of two cards of two beats, 48 to a request.
+	if len(got) != 52 || len(worker.prepared) != 2 || len(worker.prepared[0]) != 48 {
+		t.Fatalf("prepared %d in %d requests", len(got), len(worker.prepared))
+	}
+	search.set(hot([]string{"asset:k:" + names[2]}, 4), nil)
+	if _, err := e.store.SearchVenusCandidates(ctx, alice, project.ID, "鲸鱼", new(1)); err != nil {
+		t.Fatal(err)
+	}
+	if want := searchedWords(worker.searched); !slices.Equal(got, want) {
+		t.Fatalf("prepared %v, the search compares %v", got, want)
+	}
+	// Another member's request prepares nothing of it.
+	worker.prepared = nil
+	if err := e.store.PrepareFilm(ctx, "user:bob", project.ID); err != nil || len(worker.prepared) != 0 {
+		t.Fatalf("for another member: %v, %v", worker.prepared, err)
+	}
+}
+
 func TestSearchVenusCandidates(t *testing.T) {
 	e := newSearchEnv(t)
 	ctx := t.Context()

@@ -57,6 +57,11 @@ def description_vectors(texts, encode):
     return rows
 
 
+def document_text(fields):
+    """The text a document's vector is of: its scene, summary and what."""
+    return "。".join(fields)
+
+
 class Index:
     def __init__(self, documents, encode, cut):
         self.cut = cut
@@ -66,7 +71,7 @@ class Index:
         lengths = [sum(words.values()) for words in self.words]
         avg = sum(lengths) / len(lengths) or 1
         self.norm = [1.2 * (.25 + .75 * length / avg) for length in lengths]
-        texts = ["。".join(fields) for fields in documents]
+        texts = [document_text(fields) for fields in documents]
         # Rows are shared with the vector cache; the matrix is built per query.
         self.rows = description_vectors(texts, encode)
 
@@ -181,7 +186,8 @@ def retrieve(request, _arrays):
     return {"matches": matches}
 
 
-def prepare(_request, _arrays):
-    """Loads the model and the dictionary ahead of a search."""
-    providers()
+def prepare(request, _arrays):
+    """Loads the model and the dictionary ahead of a search, and the vectors of the documents it will be among."""
+    encode, _ = providers()
+    description_vectors([document_text((r["scene"], r["summary"], r["what"])) for r in request["documents"]], encode)
     return {}
