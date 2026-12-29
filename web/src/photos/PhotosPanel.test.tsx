@@ -1017,6 +1017,8 @@ describe("the libraries of others", () => {
     await user.type(screen.getByRole("searchbox", { name: "搜索照片" }), "猫{Enter}");
     expect(await screen.findByText("没有找到相关照片")).toBeVisible();
     expect(reads).toContain(`${api}/search?q=%E7%8C%AB&limit=120&viewing=library%3Amine`);
+    await press(user, "AI 聚合");
+    await waitFor(() => expect(reads).toContain(`${api}/labels?viewing=library%3Amine`));
     await press(user, "结束查看");
     await waitFor(() => expect(screen.queryByRole("tab", { name: "alice" })).toBeNull());
     expect(await screen.findByText("把照片拖到这里")).toBeVisible();
