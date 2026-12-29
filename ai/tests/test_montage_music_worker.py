@@ -87,8 +87,9 @@ class WorkerTest(unittest.TestCase):
         self.assertGreaterEqual(answer.pop("seconds"), 0)
         loudness = base64.b64encode(struct.pack("<2f", 0.25, 0.5)).decode()
         self.assertEqual(answer, {"ok": True, "model": "stand-in", **FOUND, "loudness": loudness})
-        self.assertEqual([(y.shape, y.tobytes(), y.flags.writeable) for y in self.heard],
-                         [((44100,), self.mono.tobytes(), True), ((88200, 2), self.stereo.tobytes(), True)])
+        for heard, sent in zip(self.heard, (self.mono[:, 0], self.stereo), strict=True):
+            np.testing.assert_array_equal(heard, sent, strict=True)
+            self.assertTrue(heard.flags.writeable)
         # The decoding broke off: the pipes end as they would after a whole song, and the caller hangs up.
         self.heard.clear()
         with self.assertLogs(worker.log):

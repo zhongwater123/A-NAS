@@ -32,6 +32,7 @@ NO_WORK = SAMPLE["status"], SAMPLE["body"]
 ROUND, JOB, TOKEN, SECRET = "round:" + "A" * 26, "job:" + "B" * 26, "0123456789abcdef" * 2, "f" * 64
 CLAIM = {"roundId": ROUND, "jobId": JOB, "attemptToken": TOKEN, "template": "plan-v2", "targetSeconds": 12, "project": "海边"}
 STORED = "20261120_120000_abcdef"
+WEEK = 7 * 24 * 3600  # a grant's life, as the member was promised
 SESSION = {"session_id": "s1", "stored_session_id": STORED}
 
 
@@ -108,6 +109,7 @@ class PlannerTests(unittest.TestCase):
         self.journal, self.counted = [], None
         self.replies = {}
         self.started, self.login, self.model = 204, 200, 200
+        self.claimed = lambda: None  # what happens while a round is claimed
         self.cookies = [("Set-Cookie", "other=1"), ("Set-Cookie", "hermes_session_at=access; Path=/; HttpOnly")]
         self.greeting, self.results = [event("gateway.ready")], {"session.create": SESSION}
         self.turn = [TOOL, COMPLETE, event("review.summary")]
@@ -146,6 +148,7 @@ class PlannerTests(unittest.TestCase):
         account = headers["X-A-NAS-Account"]
         if path == "/v1/rounds/claim":
             self.journal.append(("claim", account))
+            self.claimed()
             status, reply = self.replies.get(account, NO_WORK)
             return status, [], reply
         self.journal.append((path.removeprefix(f"/v1/rounds/{ROUND}/"), body))
@@ -168,7 +171,7 @@ class PlannerTests(unittest.TestCase):
         os.utime(path, (self.now - waiting,) * 2)
 
         def login(path, _headers, body):
-            self.journal.append(("login", path, body))
+            self.journal.append(("login", account, path, body))
             return self.login, self.cookies, None
 
         if not (self.root / "plan" / f"{account}.sock").exists():
@@ -202,7 +205,7 @@ class PlannerTests(unittest.TestCase):
             template = template.replace(field, value)
         self.assertEqual(self.cycle(), [
             ("claim", "alice"),
-            ("login", "/auth/password-login", {"provider": "basic", "username": "alice", "password": SECRET}),
+            ("login", "alice", "/auth/password-login", {"provider": "basic", "username": "alice", "password": SECRET}),
             ("connect", str(self.root / "plan" / "alice.sock"), "ws://127.0.0.1:9120/api/ws?token=access"),
             ("client.capabilities", {"server_requests": True}),
             ("session.create", {"cols": 100}),
@@ -219,7 +222,7 @@ class PlannerTests(unittest.TestCase):
 
     def test_who_is_asked_for_a_round(self):
         """Members with a job, a grant that lasts, rounds left, VNAS and an account in use, the longest waiting first."""
-        self.member("expired", issued=self.now - planner.GRANT_LIFE - 1)
+        self.member("expired", issued=self.now - WEEK - 1)
         self.member("early", issued=self.now + 60)
         self.member("spent", rounds=0)
         for account in ("tokenless", "unmarked", "system", "deleted", "renamed", "replaced"):
@@ -230,7 +233,7 @@ class PlannerTests(unittest.TestCase):
         self.names[self.uids["renamed"]] = "somebody"
         del self.uids["deleted"]
         self.member("alice", waiting=10)
-        self.member("bob", waiting=20)
+        self.member("bob", waiting=20, issued=self.now - WEEK + 60)
         asked, montage = [], planner.montage
 
         def revoking(account, route):
@@ -275,7 +278,7 @@ class PlannerTests(unittest.TestCase):
         self.member("alice", rounds=2)
         self.replies["alice"] = (200, CLAIM)
         self.assertEqual([bool(self.cycle()) for _ in range(3)], [True, True, False])
-        self.now += planner.GRANT_LIFE + 60
+        self.now += WEEK + 60
         grant = self.member("alice")
         self.assertTrue(self.cycle())
         self.assertEqual(self.counts(), {grant: 1})
@@ -296,6 +299,10 @@ class PlannerTests(unittest.TestCase):
             *((f"claim {broken}", {"replies": {"alice": (200, {**CLAIM, **broken})}}, "error", "cannot be planned here")
               for broken in ({"template": "../x"}, {"template": "plan-v9"}, {"jobId": "job:short"},
                              {"attemptToken": TOKEN + "\n$x"}, {"targetSeconds": True}, {"targetSeconds": 3601})),
+            # These two stay as they are left: the secret is read before the instance is asked.
+            ("no instance", {"claimed": (self.root / "plan" / "alice.sock").unlink}, "unreachable", "VNAS 的规划进程连不上"),
+            ("a secret others may write", {"claimed": lambda: (self.root / "tokens" / "alice.env").chmod(0o666)}, "error",
+             "secret cannot be read"),
         ):
             with self.subTest(name), patch.multiple(self, **changes):
                 *before, (last, report) = self.cycle()
@@ -303,13 +310,6 @@ class PlannerTests(unittest.TestCase):
                 self.assertIn(outcome, report["outcome"])
                 self.assertFalse({"started", "prompt.submit", "end"} & {entry[0] for entry in before})
                 self.assertEqual(self.counts(), {})
-
-    def test_a_secret_others_may_write_is_not_used(self):
-        self.member("alice")
-        self.replies["alice"] = (200, CLAIM)
-        (self.root / "tokens" / "alice.env").chmod(0o666)
-        *_, (last, report) = self.cycle()
-        self.assertEqual((last, report["failure"]), ("abandon", "error"))
 
     def test_a_round_no_longer_standing_gets_no_prompt(self):
         self.member("alice")
@@ -364,7 +364,11 @@ class PlannerTests(unittest.TestCase):
             self.assertEqual((look(at, False), look(at + wait - 1, True)), (both, []), at)
         self.member("alice", waiting=10, issued=self.now + 1741)
         self.assertEqual(look(1742, True), both, "a grant registered since is tried at once")
-        self.assertEqual([look(at, False) for at in (1743, 1862, 1863)], [both, [], both], "and the waits begin again")
+        socket, stopped = self.root / "montage.sock", self.root / "stopped"
+        socket.rename(stopped)
+        self.assertEqual(look(1743, True), [], "the service is down: there is no socket")
+        stopped.rename(socket)
+        self.assertEqual([look(at, True) for at in (1862, 1863)], [[], both], "and the waits begin again")
 
     def test_notes_that_do_not_read_as_written_do_not_stop_planning(self):
         grant = self.member("alice")
