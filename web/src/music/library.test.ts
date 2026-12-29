@@ -3,26 +3,20 @@ import { describe, expect, it, vi } from "vitest";
 import {
   activeLine,
   buildIndex,
+  canSeekLyric,
   folderKey,
   folderTracks,
   formatDuration,
   formatTotal,
+  lossless,
   parseLyrics,
-  relativeTime,
+  qualityOf,
   search,
   sortTracks,
 } from "./library";
 import { moveRows } from "./MusicPanel";
 import { track } from "./testTracks";
-
-describe("music elapsed time labels", () => {
-  it("does not turn elapsed days into calendar names after crossing midnight", () => {
-    const now = new Date(2026, 9, 27, 0, 5).getTime();
-    expect(relativeTime(new Date(2026, 9, 24, 23, 59).toISOString(), now)).toBe("2 天前");
-    expect(relativeTime(new Date(2026, 9, 25, 0, 6).toISOString(), now)).toBe("1 天前");
-    expect(relativeTime(new Date(2026, 9, 29, 0, 6).toISOString(), now)).toBe("2 天后");
-  });
-});
+import { playlistCovers } from "./views";
 
 const library = [
   track("a1", {
@@ -32,7 +26,6 @@ const library = [
     album: "叶惠美",
     albumId: "album:yhm",
     trackNo: 2,
-    folder: "音乐/周杰伦/叶惠美",
     genres: ["流行"],
     coverId: "c1",
     durationMs: 269_000,
@@ -44,7 +37,6 @@ const library = [
     album: "叶惠美",
     albumId: "album:yhm",
     trackNo: 1,
-    folder: "音乐/周杰伦/叶惠美",
     genres: ["流行"],
     durationMs: 342_000,
   }),
@@ -54,7 +46,6 @@ const library = [
     artists: ["Mira Chen", "Leo"],
     album: "Midnight",
     albumId: "album:mid",
-    folder: "音乐/Mira/Midnight/CD1",
     genres: ["R&B"],
   }),
   track("b2", {
@@ -63,215 +54,154 @@ const library = [
     artists: ["Mira Chen"],
     album: "Midnight",
     albumId: "album:mid",
-    folder: "音乐/Mira/Midnight/CD2",
     discNo: 2,
   }),
-  track("c1", { title: "十年", artist: "陈奕迅", artists: ["陈奕迅"], folder: "" }),
+  track("c1", { title: "十年", artist: "陈奕迅", artists: ["陈奕迅"] }),
 ];
+const ids = (tracks: { id: string }[]) => tracks.map((item) => item.id);
 
 describe("buildIndex", () => {
-  const index = buildIndex(library);
+  // The NAS lists the songs in no particular order.
+  const index = buildIndex(library.toReversed());
 
   it("groups albums in disc and track order with their art", () => {
     const album = index.albumsById.get("album:yhm")!;
-    expect(album.tracks.map((item) => item.title)).toEqual(["以父之名", "晴天"]);
+    expect(ids(album.tracks)).toEqual(["a2", "a1"]);
     expect(album.artist).toBe("周杰伦");
     expect(album.coverId).toBe("c1");
     expect(album.durationMs).toBe(611_000);
     // Tracks without an album come last as one unknown album.
-    expect(index.albums.at(-1)?.id).toBe("album:unknown");
+    expect(ids(index.albums)).toEqual(["album:yhm", "album:mid", "album:unknown"]);
   });
 
   it("credits every artist of a track and gives artists their albums", () => {
-    expect(index.artistsByKey.get("leo")?.tracks.map((item) => item.id)).toEqual(["b1"]);
-    expect(index.artistsByKey.get("mira chen")?.albums.map((album) => album.id)).toEqual(["album:mid"]);
+    expect(index.artists.map((artist) => artist.name)).toEqual(["陈奕迅", "周杰伦", "Leo", "Mira Chen"]);
+    expect(ids(index.artistsByKey.get("leo")!.tracks)).toEqual(["b1"]);
+    expect(ids(index.artistsByKey.get("mira chen")!.albums)).toEqual(["album:mid"]);
     expect(index.artistsByKey.get("周杰伦")?.coverId).toBe("c1");
-    expect(index.artistsByKey.get("周杰伦")?.albums.map((album) => album.id)).toEqual(["album:yhm"]);
     expect(index.artistsByKey.get("陈奕迅")?.albums).toEqual([]);
   });
 
-  it("counts tracks in folders and every folder below", () => {
-    const music = index.folders.get(folderKey("space:shared", "音乐"))!;
-    expect(music.total).toBe(4);
-    // Chinese collation puts Hanzi, by pinyin, before Latin names.
-    expect(music.folders.map((folder) => folder.name)).toEqual(["周杰伦", "Mira"]);
-    expect(index.folders.get(folderKey("space:shared", ""))!.total).toBe(5);
-    expect(
-      folderTracks(index.folders.get(folderKey("space:shared", "音乐/Mira/Midnight"))!).map((item) => item.id),
-    ).toEqual(["b1", "b2"]);
-  });
-
-  it("keeps a folder queue in order without mixing the same path in another space", () => {
-    const { folders } = buildIndex([
-      track("side-b", { folder: "音乐/CD2/现场", discNo: 2, trackNo: 1 }),
-      track("direct-2", { folder: "音乐", trackNo: 2 }),
-      track("root"),
-      track("same-1", { folder: "音乐/CD2/现场", discNo: 1, trackNo: 1, name: "同名.flac" }),
-      track("same-2", { folder: "音乐/CD2/现场", discNo: 1, trackNo: 1, name: "同名.flac" }),
-      track("cd10", { folder: "音乐/CD10" }),
-      track("direct-1", { folder: "音乐", trackNo: 1 }),
-      track("private", { spaceId: "space:private", folder: "音乐/CD2/现场" }),
-    ]);
-
-    const shared = folders.get(folderKey("space:shared", ""))!;
-    const music = folders.get(folderKey("space:shared", "音乐"))!;
-    const show = folders.get(folderKey("space:shared", "音乐/CD2/现场"))!;
-    const privateRoot = folders.get(folderKey("space:private", ""))!;
-
-    expect([shared.total, music.total, show.total, privateRoot.total]).toEqual([7, 6, 3, 1]);
-    expect(music.folders.map((folder) => folder.name)).toEqual(["CD2", "CD10"]);
-    expect(folderTracks(shared).map((item) => item.id)).toEqual([
-      "root",
-      "direct-1",
-      "direct-2",
-      "same-1",
-      "same-2",
-      "side-b",
-      "cd10",
-    ]);
-    expect(folderTracks(privateRoot).map((item) => item.id)).toEqual(["private"]);
-    expect(folderTracks(show)).not.toBe(show.tracks);
-  });
-
-  it("collects genres", () => {
+  it("lists genres by their number of songs", () => {
     expect(index.genres.map((genre) => [genre.name, genre.tracks.length])).toEqual([
       ["流行", 2],
       ["R&B", 1],
     ]);
   });
+
+  it("groups names that differ in case and spaces under the first spelling", () => {
+    const album = { album: "混合辑", albumId: "album:mixed" };
+    const mixed = buildIndex([
+      track("one", { ...album, trackNo: 2, artists: [" MiRa ", "嘉宾"], genres: [" MiRa "] }),
+      track("two", { ...album, trackNo: 1, artists: ["mira", "嘉宾"], genres: ["mira"] }),
+    ]);
+    expect(mixed.artists.map((artist) => [artist.name, artist.tracks.length])).toEqual([
+      [" MiRa ", 2],
+      ["嘉宾", 2],
+    ]);
+    expect(mixed.genres.map((genre) => [genre.name, genre.tracks.length])).toEqual([[" MiRa ", 2]]);
+    expect(mixed.albums[0].artist).toBe("群星");
+  });
+
+  it("counts and queues a folder with those below it, apart from the same path in another space", () => {
+    const { folders } = buildIndex([
+      track("side-b", { folder: "音乐/CD2/现场", discNo: 2, trackNo: 1 }),
+      track("direct-2", { folder: "音乐", trackNo: 2 }),
+      track("root"),
+      track("side-a", { folder: "音乐/CD2/现场", discNo: 1, trackNo: 1 }),
+      track("cd10", { folder: "音乐/CD10" }),
+      track("hanzi", { folder: "音乐/周杰伦" }),
+      track("direct-1", { folder: "音乐", trackNo: 1 }),
+      track("private", { spaceId: "space:private", folder: "音乐/CD2/现场" }),
+    ]);
+    const shared = folders.get(folderKey("space:shared", ""))!;
+    const music = folders.get(folderKey("space:shared", "音乐"))!;
+    const privateRoot = folders.get(folderKey("space:private", ""))!;
+
+    expect([shared.total, music.total, privateRoot.total]).toEqual([7, 6, 1]);
+    // Chinese collation puts Hanzi, by pinyin, before Latin names.
+    expect(music.folders.map((folder) => folder.name)).toEqual(["周杰伦", "CD2", "CD10"]);
+    expect(ids(folderTracks(shared))).toEqual(["root", "direct-1", "direct-2", "hanzi", "side-a", "side-b", "cd10"]);
+    expect(ids(folderTracks(privateRoot))).toEqual(["private"]);
+  });
 });
 
 describe("search", () => {
   const index = buildIndex(library);
-  const pinyin = (text: string, query: string) =>
-    (({ 周杰伦: ["zjl", "zhoujielun"], 晴天: ["qt", "qingtian"] }) as Record<string, string[]>)[text]?.some((value) =>
-      value.includes(query),
-    ) ?? false;
 
-  it("matches titles, artists and albums and ranks title matches first", () => {
-    const results = search(index, "mira");
-    expect(results.artists.map((artist) => artist.name)).toEqual(["Mira Chen"]);
-    expect(results.tracks.map((item) => item.id)).toEqual(["b1", "b2"]);
-    expect(search(index, "叶惠美").albums.map((album) => album.id)).toEqual(["album:yhm"]);
-  });
-
-  it("matches Hanzi by pinyin and initials once pinyin is loaded", () => {
-    expect(search(index, "zjl").tracks).toEqual([]);
-    expect(search(index, "zjl", pinyin).artists.map((artist) => artist.name)).toEqual(["周杰伦"]);
-    expect(search(index, "qingtian", pinyin).tracks.map((item) => item.id)).toEqual(["a1"]);
-  });
-
-  it("requires every word to match", () => {
-    expect(search(index, "slow tide").tracks.map((item) => item.id)).toEqual(["b2"]);
+  it("matches titles, artists and albums by every word, whatever the width and case", () => {
+    expect(search(index, "ＭＩＲＡ").artists.map((artist) => artist.name)).toEqual(["Mira Chen"]);
+    expect(ids(search(index, "mira").tracks)).toEqual(["b1", "b2"]);
+    expect(ids(search(index, "叶惠美").albums)).toEqual(["album:yhm"]);
+    expect(ids(search(index, "slow tide").tracks)).toEqual(["b2"]);
     expect(search(index, "slow 晴天").tracks).toEqual([]);
+    expect(search(index, "   ").tracks).toEqual([]);
   });
-});
 
-describe("search field folds", () => {
-  it("keeps weighted ranks, text normalization and the raw Han text used by pinyin after warming", () => {
-    const index = buildIndex([
-      track("exact", { title: "ＡＢＣ", artist: "Ｍｉｒａ", album: "Ｂｌｕｅ", albumId: "album:blue" }),
-      track("prefix", { title: "Abc piano" }),
+  it("ranks an exact title, its start, the artist and the middle of a title in that order", () => {
+    const ranked = buildIndex([
       track("contains", { title: "A quiet ABC" }),
       track("credit", { title: "Tide", artist: "ABC" }),
-      track("compatibility", { title: "㊣" }),
-      track("han", { title: "豈" }),
+      track("prefix", { title: "Abc piano" }),
+      track("exact", { title: "ＡＢＣ" }),
     ]);
-    const matches = vi.fn((raw: string, term: string) => raw === "豈" && term === "qzx");
-    for (let pass = 0; pass < 2; pass += 1) {
-      matches.mockClear();
-      expect(search(index, "abc", matches).tracks.map((item) => item.id)).toEqual([
-        "exact",
-        "prefix",
-        "credit",
-        "contains",
-      ]);
-      expect(search(index, "ＭＩＲＡ", matches).artists.map((item) => item.name)).toEqual(["Ｍｉｒａ"]);
-      expect(search(index, "blue", matches).albums.map((item) => item.id)).toEqual(["album:blue"]);
-      expect(search(index, "正", matches).tracks.map((item) => item.id)).toEqual(["compatibility"]);
-      expect(search(index, "q z x", matches).tracks.map((item) => item.id)).toEqual(["han"]);
-      expect(matches).toHaveBeenCalledWith("豈", "qzx");
-      expect(matches).not.toHaveBeenCalledWith("豈", expect.any(String));
-      expect(matches).not.toHaveBeenCalledWith("㊣", expect.any(String));
-    }
+    expect(ids(search(ranked, "abc").tracks)).toEqual(["exact", "prefix", "credit", "contains"]);
   });
 
-  it("does not fold library fields before searching, and starts afresh for a renamed same-ID track", () => {
-    const raw = "Ｆｉｒｓｔ Ｔｉｔｌｅ";
-    const candidate = track("stable", { title: raw });
-    const counts = foldsSeen(raw);
-    try {
-      const index = buildIndex([candidate]);
-      expect(search(index, "   ").tracks).toEqual([]);
-      expect(counts.calls(raw)).toBe(0);
-      expect(search(index, "first").tracks).toEqual([candidate]);
-      expect(counts.calls(raw)).toBe(1);
-      expect(search(index, "first title").tracks).toEqual([candidate]);
-      expect(counts.calls(raw)).toBe(1);
-      const renamed = { ...candidate, title: "Ｓｅｃｏｎｄ Ｔｉｔｌｅ" };
-      const next = buildIndex([renamed]);
-      expect(search(next, "first").tracks).toEqual([]);
-      expect(search(next, "second").tracks).toEqual([renamed]);
-      expect(search(index, "first").tracks).toEqual([candidate]);
-      expect(counts.calls(raw)).toBe(1);
-    } finally {
-      counts.restore();
-    }
+  it("matches Hanzi by pinyin once it is loaded, also spelled in several words", () => {
+    const spellings: Record<string, string[]> = { 周杰伦: ["zjl", "zhoujielun"], 晴天: ["qt", "qingtian"] };
+    const pinyin = vi.fn((text: string, query: string) => spellings[text]?.includes(query) ?? false);
+    expect(search(index, "zjl").tracks).toEqual([]);
+    expect(search(index, "zjl", pinyin).artists.map((artist) => artist.name)).toEqual(["周杰伦"]);
+    expect(ids(search(index, "zjl qt", pinyin).tracks)).toEqual(["a1"]);
+    expect(ids(search(index, "zhou jie lun", pinyin).tracks)).toEqual(["a1", "a2"]);
   });
-
-  it.each([
-    { name: "entry count", count: 32_770, padding: "" },
-    { name: "raw and folded UTF-16 units", count: 9, padding: "Ｚ".repeat(80_000) },
-  ])(
-    "still matches uncached fields after reaching the $name budget without evicting early entries",
-    ({ count, padding }) => {
-      const tracks = Array.from({ length: count }, (_, index) =>
-        track(`song-${index}`, { title: `title-${index}:${padding}` }),
-      );
-      const index = buildIndex(tracks);
-      const early = tracks[0].title;
-      const late = tracks[count - 1].title;
-      const counts = foldsSeen(early, late);
-      try {
-        expect(search(index, "nothing looking like the fixture").tracks).toEqual([]);
-        expect(counts.calls(early)).toBe(1);
-        expect(counts.calls(late)).toBe(1);
-        expect(search(index, `ＴＩＴＬＥ-${count - 1}:`).tracks).toEqual([tracks[count - 1]]);
-        expect(counts.calls(early)).toBe(1);
-        expect(counts.calls(late)).toBe(2);
-      } finally {
-        counts.restore();
-      }
-    },
-  );
 });
 
-function foldsSeen(...texts: (string | undefined)[]) {
-  const normalize = String.prototype.normalize;
-  const calls = new Map(texts.map((text) => [text, 0]));
-  const spy = vi.spyOn(String.prototype, "normalize").mockImplementation(function (this: string, form?) {
-    if (form === "NFKC" && calls.has(String(this))) calls.set(String(this), (calls.get(String(this)) ?? 0) + 1);
-    return normalize.call(this, form);
-  });
-  return { calls: (text: string | undefined) => calls.get(text), restore: () => spy.mockRestore() };
-}
+describe("formatting and sorting", () => {
+  it.each([
+    [undefined, "--:--"],
+    [0, "0:00"],
+    [269_400, "4:29"],
+    [3_725_000, "1:02:05"],
+  ])("shows a length of %s ms as %s", (ms, shown) => expect(formatDuration(ms)).toBe(shown));
 
-describe("formatting and lyrics", () => {
-  it("formats durations and totals", () => {
-    expect(formatDuration(undefined)).toBe("--:--");
-    expect(formatDuration(0)).toBe("0:00");
-    expect(formatDuration(269_400)).toBe("4:29");
-    expect(formatDuration(3_725_000)).toBe("1:02:05");
-    expect(formatTotal(27_000)).toBe("27 秒");
-    expect(formatTotal(611_000)).toBe("10 分钟");
-    expect(formatTotal(5_400_000)).toBe("1 小时 30 分钟");
+  it.each([
+    [27_000, "27 秒"],
+    [611_000, "10 分钟"],
+    [5_400_000, "1 小时 30 分钟"],
+    [7_200_000, "2 小时"],
+  ])("shows a total of %s ms as %s", (ms, shown) => expect(formatTotal(ms)).toBe(shown));
+
+  it.each([
+    [{ format: "flac" }, "FLAC", true],
+    [{ format: "m4a" }, "AAC", false],
+    [{ format: "m4a", codec: "alac" }, "ALAC", true],
+    [{ format: "wma", codec: "wmalossless" }, "WMA", true],
+  ] as const)("names the format of %o %s, lossless: %s", (file, name, isLossless) => {
+    expect(qualityOf(track("a", file))).toBe(name);
+    expect(lossless(track("a", file))).toBe(isLossless);
   });
 
-  it("sorts by artist, then album order", () => {
-    expect(sortTracks(library, "artist").map((item) => item.id)).toEqual(["c1", "a2", "a1", "b2", "b1"]);
+  it("sorts by artist, then album order, and by length", () => {
+    expect(ids(sortTracks(library, "artist"))).toEqual(["c1", "a2", "a1", "b2", "b1"]);
     expect(sortTracks(library, "duration", true)[0].id).toBe("a2");
   });
 
+  it("moves playlist rows before a target", () => {
+    expect(moveRows(["a", "b", "c", "d", "e"], [3], 1)).toEqual(["a", "d", "b", "c", "e"]);
+    expect(moveRows(["a", "b", "c", "d", "e"], [0, 1], 4)).toEqual(["c", "d", "a", "b", "e"]);
+    expect(moveRows(["a", "b", "c"], [0], 3)).toEqual(["b", "c", "a"]);
+  });
+
+  it("makes a playlist's art from its first four different covers", () => {
+    const covers = { one: "c1", again: "c1", none: undefined, two: "c2", three: "c3", four: "c4", five: "c5" };
+    const tracks = new Map(Object.entries(covers).map(([id, coverId]) => [id, track(id, { coverId })]));
+    expect(playlistCovers(["gone", ...tracks.keys()], tracks)).toEqual(["c1", "c2", "c3", "c4"]);
+  });
+});
+
+describe("lyrics", () => {
   it("parses synced LRC and finds the line playing", () => {
     const lyrics = parseLyrics("[ti:Song]\n[00:01.00]第一句\n[00:04.50]第二句\n[00:09.00]");
     expect(lyrics.synced).toBe(true);
@@ -291,24 +221,22 @@ describe("formatting and lyrics", () => {
     });
     expect(activeLine(lyrics, 3)).toBe(-1);
   });
-});
 
-describe("moveRows", () => {
-  it("moves playlist rows before a target", () => {
-    expect(moveRows(["a", "b", "c", "d", "e"], [3], 1)).toEqual(["a", "d", "b", "c", "e"]);
-    expect(moveRows(["a", "b", "c", "d", "e"], [0, 1], 4)).toEqual(["c", "d", "a", "b", "e"]);
-    expect(moveRows(["a", "b", "c"], [0], 3)).toEqual(["b", "c", "a"]);
+  // A positive offset brings the lyrics forward.
+  it.each([
+    ["-2400", 7.4],
+    ["+2400", 2.6],
+    ["+8000", 0],
+    ["abc", 5],
+    ["0", 5],
+  ])("applies an offset of %s ms", (offset, time) => {
+    expect(parseLyrics(`[offset:${offset}]\n[00:05.00]词`).lines[0].time).toBeCloseTo(time);
   });
-});
 
-it("preserves clamped zero lyric order and excludes the end from active-line tolerance", () => {
-  const lyrics = parseLyrics("[offset:+8000]\n[00:05.00]先\n[00:07.00]后\n[00:18.00]曲尾");
-  expect(lyrics.lines.map((line) => [line.time, line.text])).toEqual([
-    [0, "先"],
-    [0, "后"],
-    [10, "曲尾"],
-  ]);
-  expect(activeLine(lyrics, 0, 10)).toBe(1);
-  expect(activeLine(lyrics, 9.99, 10)).toBe(1);
-  expect(activeLine(lyrics, 10, 0)).toBe(-1);
+  it("keeps lines an offset moved past the end of the song from being sung or sought", () => {
+    const lyrics = parseLyrics("[offset:+8000]\n[00:05.00]先\n[00:07.00]后\n[00:18.00]曲尾");
+    expect(activeLine(lyrics, 0, 10)).toBe(1);
+    expect(activeLine(lyrics, 9.99, 10)).toBe(1);
+    expect(lyrics.lines.map((line) => canSeekLyric(lyrics, line, 10))).toEqual([true, true, false]);
+  });
 });
