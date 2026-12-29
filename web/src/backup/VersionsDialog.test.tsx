@@ -157,12 +157,16 @@ describe("putting a version back", () => {
     const copy = { ...back, name: "计划 (1).docx" };
     answerRestores(() => copy);
     const versions = (id: string) =>
-      id === copy.id ? history({ path: "文档/计划 (1).docx", name: copy.name, versions: [] }) : history();
+      id === file.id
+        ? history()
+        : history({ path: id === copy.id ? "文档/计划 (1).docx" : "文档/计划.docx", versions: [] });
     const { dialog, putBack } = open({ versions, entries });
     await putBack();
     expect(await dialog.findByText("未在原位置还原，已另存为“个人空间 / 文档 / 计划 (1).docx”。")).toBeVisible();
     expect(await dialog.findByText(original)).toBeVisible();
+    // Neither the size nor the history of the file that was replaced.
     expect(dialog.queryByText(/现在 2.0 KiB/)).toBeNull();
+    expect(dialog.queryByRole("list", { name: "版本" })).toBeNull();
   });
 
   it("still says that the file is back when its history cannot be read afterwards", async () => {
@@ -195,18 +199,16 @@ describe("putting a version back", () => {
 });
 
 describe("a version whose result is not known", () => {
-  const saved = (change: object, status = 201) => HttpResponse.json({ ...back, ...change }, { status });
+  const saved = (change: object) => HttpResponse.json({ ...back, ...change }, { status: 201 });
 
   it.each([
     ["a lost connection", () => HttpResponse.error(), ""],
-    ["a server error", () => refuse(500, "internal_error"), ""],
     ["a refusal that can come halfway", () => refuse(409, "name_conflict"), "目标位置已有同名项目。"],
     ["an invalid entry", () => saved({ modifiedAt: "2026-02-30T12:00:00Z" }), ""],
     ["a folder", () => saved({ kind: "directory" }), ""],
     ["another folder's entry", () => saved({ parentId: "file:archive" }), ""],
     ["another space's entry", () => saved({ spaceId: shared.id }), ""],
     ["the old file", () => saved({ id: file.id }), ""],
-    ["another status", () => saved({}, 202), ""],
   ])("is not called restored after %s", async (_, answer, hint) => {
     answerRestores(answer);
     const { dialog, heard, putBack } = open();

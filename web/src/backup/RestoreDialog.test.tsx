@@ -15,6 +15,7 @@ import {
   plan,
   restored,
   serve,
+  shared,
 } from "../test/backupCenter";
 import { deferred } from "../test/deferred";
 import { entry, folder as liveFolder } from "../test/handlers/files";
@@ -26,10 +27,15 @@ const refuse = (status: number, code: string) => HttpResponse.json(apiError(code
 const renamed = "计划 (恢复 10-12 12.00).docx";
 const archive: FileEntry = { ...liveDocs, id: "file:archive", parentId: liveDocs.id, name: "归档" };
 
-// openRestore asks the window's snapshot page to restore the file, its folder
-// or everything.
-async function openRestore(source: "file" | "folder" | "whole", props?: Parameters<typeof openCenter>[1]) {
+// openRestore asks the window's snapshot page, for the space named, to restore
+// the file, its folder or everything.
+async function openRestore(
+  source: "file" | "folder" | "whole",
+  props?: Parameters<typeof openCenter>[1],
+  space = "个人空间",
+) {
   const center = await openCenter("快照", props);
+  await center.user.click(await screen.findByRole("radio", { name: space }));
   const browser = within(await screen.findByRole("region", { name: /^快照 / }));
   if (source === "file") await center.user.click(await browser.findByRole("button", { name: folder.name }));
   const names = { file: "恢复 计划.docx", folder: "恢复 文档", whole: "全部恢复" };
@@ -157,9 +163,11 @@ describe("where a restore goes", () => {
     serve({ entries: [liveDocs, archive] });
     failOnce(liveDocs.id, () => refuse(423, "volume_unavailable"));
     const sent = answerRestores(restored);
-    const { user, dialog, submit, press } = show({ folders: ["文档", "归档"] });
+    const { user, dialog, submit, press, name: field } = show({ folders: ["文档", "归档"] });
     expect(await dialog.findByText("无法查找原位置：数据卷当前不可用，请检查存储状态后重试")).toBeVisible();
     expect(submit).toBeDisabled();
+    // A name typed before the folder is known stays.
+    fireEvent.change(field, { target: { value: "新计划.docx" } });
     for (const name of buttons) {
       await waitFor(() => expect(dialog.getByRole("button", { name })).toBeEnabled());
       await user.click(dialog.getByRole("button", { name }));
@@ -167,7 +175,7 @@ describe("where a restore goes", () => {
     expect(await dialog.findByText(place)).toBeVisible();
     expect(dialog.queryByRole("alert")).toBeNull();
     await press(user);
-    await waitFor(() => expect(sent.map(({ body }) => body)).toEqual([{ parentId, name: "计划.docx" }]));
+    await waitFor(() => expect(sent.map(({ body }) => body)).toEqual([{ parentId, name: "新计划.docx" }]));
   });
 
   it("restores to the folder above an original folder that is gone, and says so", async () => {
@@ -246,21 +254,29 @@ describe("a restore whose result is not known", () => {
     { source: "whole" as const, name: "手动快照 2026-10-12 09.00 10-12 09.00", folders: [] },
   ])("sends the $source once and offers to check the folder, not to send it again", async (asked) => {
     const { source, name, folders, ...ids } = asked;
-    serve({ snapshots: [{ ...nightly, origin: "manual", name: "手动快照 2026-10-12 09:00" }] });
+    serve({
+      entries: [{ ...liveDocs, spaceId: shared.id }],
+      snapshots: [{ ...nightly, spaceId: shared.id, origin: "manual", name: "手动快照 2026-10-12 09:00" }],
+    });
     const sent = answerRestores(() => HttpResponse.error());
     const onShowInFiles = vi.fn();
-    const { user, submit, name: field } = await openRestore(source, { onShowInFiles });
+    const { user, submit, name: field } = await openRestore(source, { onShowInFiles }, "共享空间");
     await waitFor(() => expect(submit).toBeEnabled());
     act(() => {
       fireEvent.submit(field.closest("form")!);
       fireEvent.submit(field.closest("form")!);
     });
     const result = within(await screen.findByRole("dialog", { name: "恢复结果未确认" }));
-    const place = ["个人空间", ...folders.map((item) => item.name)].join(" / ");
+    const place = ["共享空间", ...folders.map((item) => item.name)].join(" / ");
     expect(result.getByRole("alert")).toHaveTextContent(unknown(`“${name}”到 ${place}`));
     expect(result.queryByRole("button", { name: "恢复" })).toBeNull();
     await user.click(result.getByRole("button", { name: "核对目标文件夹" }));
-    expect(onShowInFiles).toHaveBeenCalledExactlyOnceWith({ ...inDocs, folders });
+    expect(onShowInFiles).toHaveBeenCalledExactlyOnceWith({
+      spaceId: shared.id,
+      spaceKind: "shared",
+      folders,
+      receiptTarget: true,
+    });
     await user.click(result.getByRole("button", { name: "完成" }));
     expect(screen.queryByRole("dialog")).toBeNull();
     expect(sent).toEqual([{ snapshotId: nightly.id, ...ids, body: { parentId: folders[0]?.id ?? "", name } }]);

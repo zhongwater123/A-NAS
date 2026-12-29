@@ -1,4 +1,4 @@
-import { act, screen, waitFor, within } from "@testing-library/react";
+import { act, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import { HttpResponse } from "msw";
 import { describe, expect, it, vi } from "vitest";
 
@@ -194,7 +194,7 @@ describe("searching the snapshots", () => {
     expect(await screen.findByText("快照里的文件都还在")).toBeVisible();
   });
 
-  it("does not show what an earlier term finds late", async () => {
+  it("searches for a changed term and does not show what the earlier one finds late", async () => {
     const late = deferred();
     serve({ matches: { [personal.id]: [match("先前.txt"), match("新的.txt")], [shared.id]: [match("先前的.txt")] } });
     let asked = 0;
@@ -205,11 +205,11 @@ describe("searching the snapshots", () => {
         return late.promise;
       }),
     );
-    const { user, field } = await open("先前");
+    const { field } = await open("先前");
     expect(await screen.findByTitle("先前.txt")).toBeVisible();
     expect(asked).toBe(1);
-    await user.clear(field);
-    await user.type(field, "新的");
+    // In one step: an empty field between them would end the first search by itself.
+    fireEvent.change(field, { target: { value: "新的" } });
     expect(screen.queryByTitle("先前.txt")).toBeNull();
     late.resolve();
     expect(await screen.findByText("找到 1 项")).toBeVisible();

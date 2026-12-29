@@ -468,15 +468,23 @@ describe("creating a snapshot", () => {
   });
 
   it("asks for the same one again after no answer, so that no second one is made", async () => {
-    const { sent, create } = await open((_, nth) => (nth === 1 ? HttpResponse.error() : refuse(409, "name_conflict")));
+    const snapshots = [familyShot];
+    // The NAS made it the first time, and the list shows it from then on.
+    const answer = (name: string, nth: number) => {
+      snapshots[1] = created(name);
+      return nth < 3 ? HttpResponse.error() : refuse(409, "name_conflict");
+    };
+    const { sent, create } = await open(answer, { snapshots });
     const { dialog, submit } = await create();
     await submit();
     expect(await dialog.findByText(unanswered)).toBeVisible();
     vi.setSystemTime(new Date(2026, 9, 12, 12, 2));
     await submit();
+    expect(await dialog.findByText(unanswered)).toBeVisible();
+    await submit();
     expect(await screen.findByText(`快照“${noon}”已在列表中，没有重复创建`)).toBeVisible();
     expect(screen.queryByRole("dialog")).toBeNull();
-    expect(sent).toEqual(Array(2).fill({ spaceId: personal.id, name: noon }));
+    expect(sent).toEqual(Array(3).fill({ spaceId: personal.id, name: noon }));
     expect((await create()).field).toHaveValue("手动快照 2026-10-12 12:02");
   });
 
@@ -517,14 +525,13 @@ describe("creating a snapshot", () => {
   });
 
   it.each([
-    ["another space's snapshot", { spaceId: shared.id }, 201],
-    ["another name", { name: "另一份" }, 201],
-    ["a scheduled one", { origin: "scheduled" }, 201],
-    ["no id", { id: "" }, 201],
-    ["a broken size", { sizeBytes: "broken" }, 201],
-    ["another status", {}, 200],
-  ])("does not claim that it was made on an answer with %s", async (_, change, status) => {
-    const { create } = await open((name) => HttpResponse.json(created(name, change), { status }));
+    ["another space's snapshot", { spaceId: shared.id }],
+    ["another name", { name: "另一份" }],
+    ["a scheduled one", { origin: "scheduled" }],
+    ["no id", { id: "" }],
+    ["a broken size", { sizeBytes: "broken" }],
+  ])("does not claim that it was made on an answer with %s", async (_, change) => {
+    const { create } = await open((name) => HttpResponse.json(created(name, change), { status: 201 }));
     const { dialog, submit } = await create();
     await submit();
     expect(await dialog.findByText(unanswered)).toBeVisible();

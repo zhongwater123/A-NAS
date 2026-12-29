@@ -32,7 +32,8 @@ async function open(own: Partial<SnapshotSchedule> = {}, other: Partial<Snapshot
   const center = await openCenter("定时快照", { isAdmin: other.canManage !== false });
   const card = within(await screen.findByRole("region", { name: "个人空间的定时快照" }));
   const press = (name: string | RegExp, role = "button") => center.user.click(card.getByRole(role, { name }));
-  const hour = () => card.getByRole("combobox", { name: "小时" });
+  // Not from card, which is gone once another page was shown.
+  const hour = () => screen.getByRole("combobox", { name: "小时" });
   const editHour = (value: string) => fireEvent.change(hour(), { target: { value } });
   return { ...center, card, press, hour, editHour, device, sent };
 }
@@ -271,6 +272,9 @@ describe("a draft while the device's settings change", () => {
     expect(overview.getByText("定时 · 每天 04:00")).toBeVisible();
     await go("定时快照");
     expect(hour()).toHaveValue("04");
+    // A reading that begins after the save counts again.
+    await aMinuteLater();
+    await waitFor(() => expect(hour()).toHaveValue("03"));
   });
 });
 
@@ -297,20 +301,23 @@ describe("a schedule that was not saved", () => {
 
   it("waits for a reading of the schedule when that failed too", async () => {
     const { card, press, hour, editHour } = await open();
-    let failing = false;
+    let failing: string | undefined;
     server.use(
       http.put(path, () => {
-        failing = true;
+        failing = "request_failed";
         return HttpResponse.error();
       }),
-      http.get(path, () => (failing ? HttpResponse.error() : undefined)),
+      http.get(path, () => (failing ? HttpResponse.json(apiError(failing), { status: 503 }) : undefined)),
     );
     editHour("04");
     await press("保存");
     const line = "没有收到 NAS 的答复，设置也没有更新";
     expect(await card.findByText(line)).toBeVisible();
+    failing = "volume_unavailable";
+    await press("重新读取");
+    expect(await screen.findByText(/^无法读取个人空间的定时快照设置。数据卷当前不可用/)).toBeVisible();
     expect(card.getByRole("button", { name: "保存" })).toBeDisabled();
-    failing = false;
+    failing = undefined;
     await press("重新读取");
     await waitFor(() => expect(card.queryByText(line)).toBeNull());
     expect(card.getByRole("button", { name: "保存" })).toBeEnabled();

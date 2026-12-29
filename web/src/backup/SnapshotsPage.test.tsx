@@ -21,6 +21,7 @@ import { apiError, http, server } from "../test/server";
 import type { Snapshot, SnapshotEntry } from "./api";
 
 const lists = "/api/v1/spaces/{spaceId}/snapshots";
+const plans = "/api/v1/spaces/{spaceId}/snapshot-schedule";
 const refuse = (status: number, code: string) => HttpResponse.json(apiError(code), { status });
 const browser = async (name = nightly.name) => within(await screen.findByRole("region", { name: `快照 ${name}` }));
 const held = (name: string, more: Partial<SnapshotEntry> = {}): SnapshotEntry => ({
@@ -86,21 +87,28 @@ describe("the snapshots of a space", () => {
     const { user } = await openCenter("快照");
     expect(await screen.findByText(why)).toBeVisible();
     expect(screen.queryByRole("listbox")).toBeNull();
-    expect(screen.queryByText(/还没有快照/)).toBeNull();
+    expect(screen.queryByText(/还没有快照|正在读取快照/)).toBeNull();
     const create = screen.getByRole("button", { name: "创建快照" });
     if (usable) expect(create).toBeEnabled();
     else expect(create).toBeDisabled();
     failing = false;
     await user.click(screen.getByRole("button", { name: "刷新快照" }));
     expect(await screen.findByRole("option", { name: /交付前/ })).toBeEnabled();
+    failing = true;
+    await user.click(screen.getByRole("button", { name: "刷新快照" }));
+    expect(await screen.findByText(why)).toBeVisible();
+    expect(screen.queryByRole("listbox")).toBeNull();
   });
 
-  it("stay listed, but out of use, when reading them again takes over 30 seconds", async () => {
+  it("stay listed, but out of use, when reading them and the schedule takes over 30 seconds", async () => {
     serve();
-    await openCenter("快照");
+    const { go } = await openCenter("快照");
     await browser();
     const never = deferred();
-    server.use(http.get(lists, () => never.promise));
+    server.use(
+      http.get(lists, () => never.promise),
+      http.get(plans, () => never.promise),
+    );
     vi.useFakeTimers({ shouldAdvanceTime: true });
     try {
       fireEvent.click(screen.getByRole("button", { name: "刷新快照" }));
@@ -112,6 +120,8 @@ describe("the snapshots of a space", () => {
     expect(await screen.findByText("读取超时。仍显示上次读取的快照列表。")).toBeVisible();
     expect(screen.getByRole("option", { name: /交付前/ })).toBeDisabled();
     expect(screen.queryByRole("region", { name: /^快照 / })).toBeNull();
+    await go("定时快照");
+    expect(screen.getByText("无法读取个人空间的定时快照设置。读取超时。下方仍显示上次读取的设置。")).toBeVisible();
   });
 });
 
