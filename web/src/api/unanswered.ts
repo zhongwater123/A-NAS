@@ -30,6 +30,8 @@ export const alreadyGone = (error: unknown) =>
 
 const rereadLimit = 15_000;
 export const rereadLabel = "重新读取";
+// noAnswer asks the member to look at what the write should have changed.
+export const noAnswer = (shown = "列表") => `没有收到 NAS 的答复，请核对${shown}`;
 
 export interface WriteFailure {
   text: string;
@@ -38,17 +40,22 @@ export interface WriteFailure {
 }
 
 // afterFailedWrite reads the affected list again, whatever the failure was,
-// and says what to tell the member. reread rejects when the read failed.
+// and says what to tell the member. reread rejects when the read failed; shown
+// is what the member sees in place of a list.
 export async function afterFailedWrite(
   error: unknown,
   reread: (signal: AbortSignal) => Promise<unknown>,
-  { domain, cancelled = new AbortController().signal }: { domain?: ErrorDomain; cancelled?: AbortSignal } = {},
+  {
+    domain,
+    cancelled = new AbortController().signal,
+    shown = "列表",
+  }: { domain?: ErrorDomain; cancelled?: AbortSignal; shown?: string } = {},
 ): Promise<WriteFailure> {
   const reason = refusalReason(error, domain);
   try {
     await readInTime(reread, cancelled, rereadLimit);
-    return { text: reason || "没有收到 NAS 的答复，请核对列表", stale: false };
+    return { text: reason || noAnswer(shown), stale: false };
   } catch {
-    return { text: reason || "没有收到 NAS 的答复，列表也没有更新", stale: !reason };
+    return { text: reason || `没有收到 NAS 的答复，${shown}也没有更新`, stale: !reason };
   }
 }
