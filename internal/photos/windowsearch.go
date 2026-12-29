@@ -86,6 +86,18 @@ type searchedVideo struct {
 // counts towards k: the montage center knows a video by its asset, and
 // which of them a film was made with is not the photo library's to say.
 func (s *Service) SearchWindows(ctx context.Context, owner Principal, grantID string, texts []string, k int) ([][]WindowMatch, error) {
+	return s.SearchWindowsIn(ctx, owner, grantID, texts, k, nil)
+}
+
+// SearchWindowsIn is SearchWindows among assetIDs alone, none meaning every
+// video of the grant: a caller whose k windows were all taken asks again
+// about some of the videos at a time. It narrows the grant and never widens
+// it: an asset the grant does not hold, or its owner does not see, finds
+// nothing, as one that does not exist.
+func (s *Service) SearchWindowsIn(ctx context.Context, owner Principal, grantID string, texts []string, k int, assetIDs []string) ([][]WindowMatch, error) {
+	if len(assetIDs) > MaxGrantAssets {
+		return nil, ErrTooManyIDs
+	}
 	if len(texts) == 0 || len(texts) > MaxWindowSearchTexts || k < 1 || k > MaxWindowMatches || len(texts)*k > MaxWindowSearchHits {
 		return nil, ErrInvalidQuery
 	}
@@ -96,7 +108,7 @@ func (s *Service) SearchWindows(ctx context.Context, owner Principal, grantID st
 			return nil, ErrInvalidQuery
 		}
 	}
-	videos, identities, err := s.searchedVideos(ctx, owner, grantID)
+	videos, identities, err := s.searchedVideos(ctx, owner, grantID, assetIDs)
 	if err != nil {
 		return nil, err
 	}
@@ -146,16 +158,24 @@ func (s *Service) SearchWindows(ctx context.Context, owner Principal, grantID st
 	return matches, nil
 }
 
-// searchedVideos reads the grant's videos as its owner sees them now: those
-// whose window analysis is done, which a search ranks, and every identity
-// of the windows the available ones have, done or not.
-func (s *Service) searchedVideos(ctx context.Context, owner Principal, grantID string) (map[string]searchedVideo, map[string]bool, error) {
+// searchedVideos reads the grant's videos as its owner sees them now, those
+// among only when it names any: those whose window analysis is done, which a
+// search ranks, and every identity of the windows the available ones have,
+// done or not.
+func (s *Service) searchedVideos(ctx context.Context, owner Principal, grantID string, only []string) (map[string]searchedVideo, map[string]bool, error) {
 	if err := s.usableGrant(ctx, owner, grantID); err != nil {
 		return nil, nil, err
 	}
 	assetIDs, err := s.textColumn(ctx, "SELECT asset_id FROM montage_grant_assets WHERE grant_id = ? ORDER BY asset_id", grantID)
 	if err != nil {
 		return nil, nil, err
+	}
+	if len(only) > 0 {
+		wanted := make(map[string]bool, len(only))
+		for _, id := range only {
+			wanted[id] = true
+		}
+		assetIDs = slices.DeleteFunc(assetIDs, func(id string) bool { return !wanted[id] })
 	}
 	videos := map[string]searchedVideo{}
 	identities := map[string]bool{}
