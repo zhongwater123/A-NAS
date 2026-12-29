@@ -34,6 +34,22 @@ schemas:
       kind: { type: string, enum: [file, directory] }
       sizeBytes: { type: integer, format: int64, minimum: 0 }
       modifiedAt: { type: string, format: date-time }
+  FileSearchMatch:
+    type: object
+    additionalProperties: false
+    required: [id, spaceId, name, kind, sizeBytes, modifiedAt, folders]
+    properties:
+      id: { type: string }
+      spaceId: { type: string }
+      parentId: { type: string }
+      name: { type: string }
+      kind: { type: string, enum: [file, directory] }
+      sizeBytes: { type: integer, format: int64, minimum: 0 }
+      modifiedAt: { type: string, format: date-time }
+      folders:
+        type: array
+        description: Folders from the space root down to the folder that holds the match; empty at the root.
+        items: { type: object, additionalProperties: false, required: [id, name], properties: { id: { type: string }, name: { type: string } } }
   FileDestination:
     type: object
     additionalProperties: false

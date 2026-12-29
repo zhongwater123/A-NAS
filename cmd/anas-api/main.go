@@ -451,6 +451,8 @@ func run(logger *slog.Logger) error {
 	// snapshot that stopping interrupts is deleted again before the catalog
 	// closes.
 	tasks.Go(func() error { fileService.RunSnapshotSchedules(background, accountService, logger); return nil })
+	// File Search's name index follows the catalog's entries.
+	tasks.Go(func() error { fileService.RunNameIndex(background, logger); return nil })
 	tasks.Go(func() error { mediaService.Run(background); return nil })
 	// Its last flush of transfer progress lands before transfers.db closes.
 	tasks.Go(func() error { transferService.Run(background); return nil })

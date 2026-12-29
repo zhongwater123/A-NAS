@@ -284,11 +284,13 @@
   min-height: 47px;
   flex: none;
   display: grid;
-  /* The path takes three parts of the room to the search box's one. A
+  /* The path takes two parts of the room to the search box's one. A
      search track with a fixed maximum grew to it before the path got
      anything, so in a 900 px window the path had 130 px and cut
-     "个人空间 › 旅行照片" down to "个人… › 旅…". */
-  grid-template-columns: auto minmax(130px, 3fr) minmax(124px, 1fr);
+     "个人空间 › 旅行照片" down to "个人… › 旅…". The search track also
+     holds the 所有空间 switch; at three parts to one, a maximized window
+     left 44 px for the typed words. */
+  grid-template-columns: auto minmax(130px, 2fr) minmax(168px, 1fr);
   align-items: center;
   gap: 8px;
   padding: 6px 10px;
@@ -382,10 +384,10 @@
   min-width: 0;
   height: 34px;
   display: grid;
-  grid-template-columns: 15px minmax(0, 1fr);
+  grid-template-columns: 15px minmax(0, 1fr) auto;
   align-items: center;
   gap: 7px;
-  padding: 0 9px;
+  padding: 0 4px 0 9px;
   border: 1px solid #d5dde6;
   border-radius: var(--radius-sm);
   color: #8a96a4;
@@ -414,6 +416,109 @@
 }
 .file-search input::placeholder {
   color: #9ca6b2;
+}
+.file-search-scope {
+  height: 24px;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 0 7px;
+  border: 1px solid transparent;
+  border-radius: var(--radius-sm);
+  color: #5f6d7c;
+  background: #f1f4f7;
+  font-size: 10px;
+  white-space: nowrap;
+  cursor: pointer;
+}
+.file-search-scope svg {
+  width: 13px;
+  height: 13px;
+}
+.file-search-scope:hover {
+  background: #e6ebf0;
+}
+.file-search-scope[aria-pressed="true"] {
+  border-color: #88b9ec;
+  color: #1f5f9e;
+  background: #e8f2fc;
+}
+.file-search-results {
+  min-height: 0;
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  overflow: auto;
+}
+.file-search-state {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 0;
+  padding: 24px 16px;
+  color: #6b7785;
+  font-size: 12px;
+}
+.file-search-list {
+  margin: 0;
+  padding: 4px 8px;
+  list-style: none;
+}
+.file-search-list button {
+  width: 100%;
+  display: grid;
+  grid-template-columns: 22px minmax(0, 1fr) auto;
+  grid-template-areas:
+    "icon name meta"
+    "icon place meta";
+  align-items: center;
+  column-gap: 10px;
+  padding: 7px 8px;
+  border: 0;
+  border-radius: var(--radius-sm);
+  color: #243548;
+  background: transparent;
+  text-align: left;
+  cursor: pointer;
+}
+.file-search-list button:hover,
+.file-search-list button:focus-visible {
+  background: #eef4fb;
+}
+.file-search-icon {
+  grid-area: icon;
+}
+.file-search-name {
+  grid-area: name;
+  overflow: hidden;
+  font-size: 12px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.file-search-name mark {
+  border-radius: 2px;
+  color: inherit;
+  background: #fff1b8;
+}
+.file-search-place {
+  grid-area: place;
+  overflow: hidden;
+  color: #7a8796;
+  font-size: 10px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.file-search-meta {
+  grid-area: meta;
+  color: #7a8796;
+  font-size: 10px;
+  white-space: nowrap;
+}
+.file-search-footer {
+  margin: 0;
+  padding: 6px 16px 10px;
+  color: #6b7785;
+  font-size: 10px;
 }
 
 .file-action-bar {
@@ -1673,6 +1778,13 @@
   .file-command-button > span {
     display: none;
   }
+  /* The switch keeps its icon, so the typed words keep the room. */
+  .file-search-scope {
+    padding: 0 5px;
+  }
+  .file-search-scope > span {
+    display: none;
+  }
   .file-action-bar {
     gap: 1px;
   }
@@ -1690,6 +1802,9 @@
   }
   .file-search {
     grid-column: 1 / -1;
+  }
+  .file-search-meta {
+    display: none;
   }
   .file-navigation-bar {
     grid-template-columns: auto minmax(0, 1fr);

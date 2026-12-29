@@ -696,6 +696,26 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/files/search": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Find files and folders by name in every space the caller sees
+         * @description File Search looks in the Shared space and the caller's own private space; spaces an administrator reads through Administrative Viewing Mode, the recycle bin and entries the catalog has not placed are left out, and so is what the caller's own account cannot reach on the data volume, such as the files in a folder whose permissions keep them out. Every word of q must appear in the name, case and width folded. Exact names come first, then names that start with q, then the rest, each newest first. A q without letters, digits or ideographs is looked for in the 20,000 names indexed last. One member's searches run one at a time; while four run or wait, another is refused with 429 search_busy.
+         */
+        get: operations["searchFiles"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/files/{fileId}/content": {
         parameters: {
             query?: never;
@@ -6637,6 +6657,23 @@ export interface components {
             /** Format: date-time */
             modifiedAt: string;
         };
+        FileSearchMatch: {
+            id: string;
+            spaceId: string;
+            parentId?: string;
+            name: string;
+            /** @enum {string} */
+            kind: "file" | "directory";
+            /** Format: int64 */
+            sizeBytes: number;
+            /** Format: date-time */
+            modifiedAt: string;
+            /** @description Folders from the space root down to the folder that holds the match; empty at the root. */
+            folders: {
+                id: string;
+                name: string;
+            }[];
+        };
         FileDestination: {
             parentId?: string;
             name: string;
@@ -10176,6 +10213,7 @@ export type PlannedDisk = components['schemas']['PlannedDisk'];
 export type StoragePlan = components['schemas']['StoragePlan'];
 export type Space = components['schemas']['Space'];
 export type FileEntry = components['schemas']['FileEntry'];
+export type FileSearchMatch = components['schemas']['FileSearchMatch'];
 export type FileDestination = components['schemas']['FileDestination'];
 export type FileTransfer = components['schemas']['FileTransfer'];
 export type TrashItem = components['schemas']['TrashItem'];
@@ -11932,6 +11970,38 @@ export interface operations {
             422: components["responses"]["ProductError"];
             423: components["responses"]["ProductError"];
             507: components["responses"]["ProductError"];
+        };
+    };
+    searchFiles: {
+        parameters: {
+            query: {
+                q: string;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Up to 50 matches. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        items: components["schemas"]["FileSearchMatch"][];
+                        /** @description More names matched than were read, checked or returned; a longer query narrows them. */
+                        truncated: boolean;
+                        /** @description Names still wait to be indexed, as after an upgrade or a large copy, so some may be missing. */
+                        indexing: boolean;
+                    };
+                };
+            };
+            403: components["responses"]["ProductError"];
+            422: components["responses"]["ProductError"];
+            423: components["responses"]["ProductError"];
+            429: components["responses"]["ProductError"];
         };
     };
     downloadFile: {

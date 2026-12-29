@@ -36,8 +36,9 @@ func (walkingSnapshots) Survey(context.Context, []string) (files.SnapshotSurvey,
 
 // TestReconcileAtScale measures listing a folder, a tree below a folder (as
 // the media center and music read their libraries), passes over the whole
-// space and taking a snapshot, on a space of ANAS_SCALE_ENTRIES entries
-// (#167). It is skipped unless the variable is set:
+// space, taking a snapshot, and indexing and searching names, on a space of
+// ANAS_SCALE_ENTRIES entries (#167). It is skipped unless the variable is
+// set:
 //
 //	ANAS_SCALE_ENTRIES=100000 go test ./internal/files/ -run AtScale -v
 func TestReconcileAtScale(t *testing.T) {
@@ -141,6 +142,21 @@ func TestReconcileAtScale(t *testing.T) {
 		_, err := service.CreateSnapshot(ctx, owner, space.ID, "规模")
 		return err
 	})
+	// Searches index what waits before they read, a batch each.
+	measure("index every name, through searches", func() error {
+		for {
+			result, err := service.SearchNames(ctx, owner, "0042")
+			if err != nil || !result.Indexing {
+				return err
+			}
+		}
+	})
+	for _, query := range []string{"0042", "jpg", "影视", "影", "库 0042"} {
+		measure("search "+query, func() error {
+			_, err := service.SearchNames(ctx, owner, query)
+			return err
+		})
+	}
 
 	t.Logf("%-34s %12s %6s %16s %8s", "step", "elapsed (ms)", "scans", "entries scanned", "writes")
 	for _, measured := range steps {

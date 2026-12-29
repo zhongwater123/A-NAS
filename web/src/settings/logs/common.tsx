@@ -1,5 +1,5 @@
 import { Search, X } from "lucide-react";
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useState } from "react";
 
 import styles from "../settings.module.css";
 
@@ -26,15 +26,7 @@ export function forgetRememberedFilters() {
   remembered.clear();
 }
 
-// useDebounced settles typed search text before it becomes a request.
-export function useDebounced<T>(value: T, delay = 300): T {
-  const [settled, setSettled] = useState(value);
-  useEffect(() => {
-    const timer = window.setTimeout(() => setSettled(value), delay);
-    return () => window.clearTimeout(timer);
-  }, [value, delay]);
-  return settled;
-}
+export { useDebounced } from "../../lib/debounce";
 
 export function SearchField({
   value,

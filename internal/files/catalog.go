@@ -76,7 +76,7 @@ var databaseSchema = sqlitedb.Schema{
 		// rows: opening a folder asks once, restoring one once per folder.
 		Up:   "CREATE INDEX snapshot_entries_by_parent ON snapshot_entries(snapshot_id, parent_id)",
 		Down: "DROP INDEX snapshot_entries_by_parent",
-	}},
+	}, nameIndexStep},
 }
 
 // baseline is the structure the store made before it had steps.

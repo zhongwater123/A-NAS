@@ -22,6 +22,7 @@
 - [2026-10-13：文件管理的图片缩略图是否改用服务端生成](2026-10-13-file-manager-image-thumbnails.md)（pending）
 - [2026-10-21：FFmpeg Worker 的槽位、分层与内存上限](2026-10-21-ffmpeg-worker-slots-and-memory.md)（pending）
 - [2026-11-06：镜像缺盘的开机路径是否做成虚拟机回归测试](2026-11-06-mirror-boot-vm-test.md)（pending）
+- [2026-12-14：文件搜索的范围、上限与拼音](2026-12-14-file-search-scope-and-limits.md)（pending）
 
 ### 相册
 
