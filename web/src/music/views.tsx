@@ -35,6 +35,7 @@ import {
   type Album,
   type Artist,
   artistKey,
+  compareText,
   folderTracks,
   type Genre,
   hue,
@@ -299,10 +300,7 @@ export function AlbumsView({ sort, onSort }: { sort: AlbumSort; onSort: (sort: A
   const albums = useMemo(() => {
     const list = [...index.albums];
     if (sort === "artist")
-      list.sort(
-        (left, right) =>
-          left.artist.localeCompare(right.artist, "zh-CN") || left.title.localeCompare(right.title, "zh-CN"),
-      );
+      list.sort((left, right) => compareText(left.artist, right.artist) || compareText(left.title, right.title));
     if (sort === "year") list.sort((left, right) => (right.year ?? 0) - (left.year ?? 0));
     if (sort === "added") list.sort((left, right) => right.addedAt.localeCompare(left.addedAt));
     return list;
