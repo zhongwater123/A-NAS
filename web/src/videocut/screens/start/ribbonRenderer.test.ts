@@ -1,6 +1,14 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-import { along, bandMesh, COURSES, PHOTOS, type RibbonRenderer, runRibbon } from "./ribbonRenderer";
+import {
+  along,
+  bandMesh,
+  COURSES,
+  createRibbonRenderer,
+  PHOTOS,
+  type RibbonRenderer,
+  runRibbon,
+} from "./ribbonRenderer";
 
 describe("the band's course", () => {
   it("passes through its points", () => {
@@ -17,6 +25,19 @@ describe("the band's course", () => {
     // The near end, the mesh's last, is outside the box, so nobody sees it come in.
     const x = bandMesh(side).at(-5)!;
     expect(Math.abs(x)).toBeGreaterThan(1);
+  });
+});
+
+describe("createRibbonRenderer", () => {
+  it("asks for a context pictures of the page can read, and gives up without a graphics card", () => {
+    const canvas = document.createElement("canvas");
+    // A browser that would draw on the processor refuses such a context.
+    const getContext = vi.spyOn(canvas, "getContext").mockReturnValue(null);
+    expect(createRibbonRenderer(canvas, "left", new Image())).toBeNull();
+    expect(getContext).toHaveBeenCalledExactlyOnceWith(
+      "webgl2",
+      expect.objectContaining({ failIfMajorPerformanceCaveat: true, preserveDrawingBuffer: true }),
+    );
   });
 });
 

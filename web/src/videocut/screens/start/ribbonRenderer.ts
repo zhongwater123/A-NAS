@@ -140,13 +140,21 @@ export interface RibbonRenderer {
 }
 
 // photos holds the band's photos one under another. Null when the browser
-// cannot draw them.
+// cannot draw them, or only without the graphics card.
 export function createRibbonRenderer(
   canvas: HTMLCanvasElement,
   side: Side,
   photos: HTMLImageElement,
 ): RibbonRenderer | null {
-  const gl = canvas.getContext("webgl2", { antialias: false, depth: false });
+  const gl = canvas.getContext("webgl2", {
+    antialias: false,
+    depth: false,
+    // Drawn by the processor, two moving ribbons would keep it busy all the time.
+    failIfMajorPerformanceCaveat: true,
+    // The dock's previews and the desktop's pictures read the canvas between
+    // frames, when it would be blank (desktop/windowSnapshot.ts, desktopPicture.ts).
+    preserveDrawingBuffer: true,
+  });
   const program = gl && buildProgram(gl);
   if (!gl || !program) return null;
 
